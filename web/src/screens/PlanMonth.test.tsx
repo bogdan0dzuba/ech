@@ -351,11 +351,11 @@ describe("план месяца со статьями", () => {
     const pane = screen.getByTestId("plan-topic");
     await userEvent.click(await within(pane).findByRole("tab", { name: /^Telegram/ }));
     const panel = within(pane).getByRole("tabpanel");
-    await userEvent.type(within(panel).getByLabelText("Что изменить в тексте"), "Короче");
-    await userEvent.click(within(panel).getByRole("button", { name: "Переделать текст" }));
+    await userEvent.type(within(panel).getByLabelText("Что изменить?"), "Короче");
+    await userEvent.click(within(panel).getByRole("button", { name: "Перегенерировать пост" }));
     await waitFor(() => expect(row(first).textContent).toContain("Ждет «Утвердить»: Telegram и Дзен"), { timeout: 3000 });
     expect(within(pane).getByRole("tab", { name: /^Telegram/ }).getAttribute("aria-selected")).toBe("true"); // место не потеряно
-    await userEvent.click(within(panel).getByRole("button", { name: "Утвердить" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Применить вариант" }));
     await waitFor(() => expect(row(first).textContent).toContain("Утверждено: Сайт, Telegram и Дзен"), { timeout: 3000 });
     expect(row(first).textContent).not.toContain("Ждет «Утвердить»");
     expect(within(row(first)).getByRole("button").getAttribute("aria-current")).toBe("true");

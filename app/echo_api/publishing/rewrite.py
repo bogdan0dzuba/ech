@@ -6,6 +6,9 @@
   резервируется строкой draft_version под замком клиента до запроса, после ответа в ней остается настоящая.
 - В запрос уходят статья, черновик, открытые поля брифа и просьба. Личные данные в них заменены метками (labels.py), ссылки и
   @имена заменяются меткой CONTACT: приглашение с ними ставит сервер как призыв клиента (post_calls.py).
+- Просьба о рекламе для Telegram и Threads отклоняется сразу и бесплатно: `ask_ads` называет слова, которых там быть не может.
+- Новая версия это предложение (`offer`): клиент применяет ее или оставляет прежний текст (`keep`). Прежний, пока клиент
+  решает, не выходит, а после «оставить» возвращается в то состояние, в котором был.
 - Ответ проходит правила поста (`problems`): реклама, цены, числа не из статьи, обещания, длина, ссылка. Не прошел:
   нейросеть исправляет один раз, потом отказ, черновик прежний.
 Порядок вызова: start (под замком, commit), run (сеть, без транзакции), finish (под замком, commit).
@@ -18,15 +21,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import ai_gateway, ai_probe_limits, brief, labels, pii, service_hold, work_access
 from echo_api.ai_probe_store import moscow_day
 from echo_api.models import (
+    AppUser,
     Article,
     ArticleVariant,
+    AuditLog,
     Brief,
     Client,
     DraftPicture,
@@ -36,10 +41,11 @@ from echo_api.models import (
     Publication,
     Site,
 )
+from echo_api.telegram_publisher import MAX_TEXT
 
-from . import crosspost, post_calls, prices, promo
+from . import crosspost, post_calls, prices, promo, restore_guard
 from .announce import _MONEY, LIMITS, utf16
-from .content import MANUAL_CHANNELS, audit, lock_client
+from .content import MANUAL_CHANNELS, audit, lock_client, settle_offer
 from .marker import ARTICLE_URL_MARK, channel_key, post_sha, sha256_text
 
 CLIENT_MONTH_KOP = 30_000  # 300 рублей в месяц на клиента: выбор Кати 29.12.2026, поднять можно только решением
@@ -54,7 +60,7 @@ ON_KEY = "draft_rewrite.on"  # нет записи: выключено у все
 CONTACT = "КОНТАКТ"
 _CONTACT = re.compile(r"\b" + CONTACT + r"\d*\b")  # метка заглавными: «контакты розетки» и «ВКонтакте» это слова
 LEAST = 600  # копеек: примерно столько резервирует одна попытка у поста, у статьи больше (rewrite_site.LEAST)
-MIN_LEN, LONG_LEN = 200, 2800
+MIN_LEN = 200
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _PROMISE = re.compile(r"\bгарант\w+|\b100\s*%|\bперв\w+\s+(?:мест|позици|строчк)\w*|\b(?:в\s+)?топ(?:-?\s?\d+|е)?\b", re.I)
@@ -64,8 +70,27 @@ _SELL = re.compile(r"\b(?:купи(?:те)?|покупай(?:те)?|приобр
                    r"|остав\w+\s+(?:\w+\s+)?заявк\w*)", re.I)
 # рассказ о своих услугах: во ВКонтакте можно, в Telegram и Threads нет
 _OFFER = re.compile(r"\bпод\s+ключ\b|\bдарим\b|\bподар(?:им|ок|к[аиоу])|\bприходите\b|\bприезжайте\b|\bждем\s+вас\b"
-                    r"|\b(?:продаем|изготовим|изготавливаем|установим|подберем|предлагаем)\b|\bделаем\s+\w+\s+на\s+заказ\b", re.I)
+                    r"|\b(?:продаем|изготовим|изготавливаем|установим|подберем|предлагаем)\b|\bделаем\s+\w+\s+на\s+заказ\b"
+                    r"|\bпредложим\s+вам\b|\bприглашаем\s+(?:вас\s+)?(?:в|на)\s+(?:\w+\s+)?(?:магазин|салон|шоурум|замер|примерк\w*)"
+                    r"|\b(?:привезем|отдадим|сделаем|доставим)\s+(?:\w+\s+)?даром\b", re.I)
 _STRANGE = re.compile(r"\w+://|(?:\d{1,3}\.){3}\d")  # tg://..., http://1.2.3.4: post_calls._ADDRESS видит только имена
+# просьба написать рекламу. Слова темы («первые продажи», «цена ошибки») сюда не входят: ответ все равно проверит problems
+_ASK_AD = re.compile(
+    r"\b(?:(?:про|раз|по)?реклам\w*|прода(?:ющ|жн)\w*|прода(?:й|йте|вай|вайте)\b|чтобы\s+(?:\w+\s+)?(?:по)?купили|(?:по)?купи(?:те)?\b|покупай(?:те)?\b"
+    r"|закаж(?:и|ите)\b|заказывай(?:те)?\b|приобре(?:ти|тай)(?:те)?\b|\w*скид(?:к|ок|оч)\w*|промокод\w*|распродаж\w*|(?:промо)?акци(?:я|и|ю|ей|ям|ях)\b"
+    r"|рассрочк\w*|к[эе]шб[эе]к\w*|бесплатн\w*|спецпредложени\w*|специальн\w+\s+предложени\w*|остав\w+\s+(?:\w+\s+)?заявк\w*"
+    r"|(?:предложи|позови|пригласи)(?:те)?\s+(?:\w+\s+){0,2}(?:купить|заказать|(?:в|на)\s+(?:магазин|салон|шоурум|замер|примерк\w*))|(?:по)?дарим\b|даром\b"
+    r"|наш\w{0,3}\s+(?:\w+\s+)?(?:услуг|товар|продукт|сервис|компани|магазин|салон|цен)\w*|мы\s+(?:самые|лучш\w+)|(?:само\w*|пре)?(?:по)?хвали(?:те)?\s+(?:нас|нашу?)\b)", re.I)
+# во ВКонтакте об услугах можно, а условия сделки делают пост рекламой с маркировкой (erid)
+_ASK_DEAL = re.compile(
+    r"\b(?:\w*скид(?:к|ок|оч)\w*|промокод\w*|распродаж\w*|(?:промо)?акци(?:я|и|ю|ей|ям|ях)\b|рассрочк\w*|к[эе]шб[эе]к\w*|бесплатн\w*"
+    r"|спецпредложени\w*|специальн\w+\s+предложени\w*|(?:по)?купи(?:те)?\b|покупай(?:те)?\b|закаж(?:и|ите)\b|заказывай(?:те)?\b|остав\w+\s+(?:\w+\s+)?заявк\w*)", re.I)
+# «без скидок», «убери рекламу», «слишком рекламно»: это как раз то, что нужно. Дальше «добавь» или «но»: просьба уже другая
+_ASK_NOT = re.compile(
+    r"\b(?:без|не|нет|ни|убери(?:те)?|убрать|удали(?:те)?|исключи(?:те)?|сними(?:те)?|вместо|(?:по)?меньше|(?:по)?менее|избегай(?:те)?|никак\w+|слишком"
+    r"|чересчур|излишне|смягчи(?:те)?|приглуши(?:те)?|сбавь(?:те)?|уменьши(?:те)?|(?:звучит|выглядит)\s+как|похож\w*\s+на)\s+"
+    r"(?:(?!добав|напиш|сдела|постав|предлож|встав|расска|укаж|упомян|забу|забыв|но\b|а\b|больше|побольше)[\w«»-]+[\s,]+){0,3}[«\"„]?$", re.I)
+_ASK_NOT_LESS = re.compile(r"\bне\s+(?:менее|меньше|только)\b", re.I)  # «не менее продающий»: это просьба о рекламе
 _HIDDEN = re.compile(r"\[[^\]\[\n*]+\]\(" + re.escape(ARTICLE_URL_MARK) + r"\)")
 _BRIEF = (("company", "Компания"), ("services", "Услуги и товары"), ("facts", "Факты и ограничения"),
           ("tone", "Тон"), ("banned_words", "Запрещенные слова и темы"))
@@ -86,6 +111,7 @@ WORDS = {
     "format": "Ответ должен быть одним объектом JSON в заданном виде, без пояснений и хештегов.",
 }
 _YO = str.maketrans("ёЁ", "еЕ")  # в текстах сервиса буквы «ё» нет
+_TWINS = str.maketrans("aAcCeEoOpPxXyYkKMTBH", "аАсСеЕоОрРхХуУкКМТВН")  # «Cкидка» с латинской C это та же скидка
 # размер «120-60-75» похож на телефон и на дату. Сомнение в пользу метки: см. _size
 _SIZE = re.compile(r"(?<![\w+)/@.=-])(\d{2,3})-(\d{2,3})-(\d{2,3})(?![\d-])")
 _SIZE_WORD = re.compile(r"(?i)\b(?:размер|габарит)\w*:?[ \t]{1,2}\Z")
@@ -127,6 +153,8 @@ class Job:
 @dataclass(frozen=True)
 class Kind:
     """Чем отличается черновик поста от статьи на сайте (rewrite_site.py)."""
+    state: Callable  # (db, art, channel, now) -> в каком состоянии текст: хеш, согласие, цена (для keep)
+    back: Callable  # (db, art, channel, текст, состояние, user_id, now): вернуть прежний текст и его состояние
     planned: Callable  # (db, art, channel, now) -> данные черновика или RewriteError
     current: Callable  # (db, art, channel) -> нынешний текст
     # (art, channel, просьба, текст, данные, бриф, метки) -> (сообщения, наибольшая длина, черновик с метками) или Leak
@@ -189,6 +217,21 @@ def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[
         return (names or labels.Labels()).hide(text, ask=True), contacts
     except labels.Leak:
         raise RewriteError("ask_personal", 400) from None
+
+
+def ask_ads(channel: str, ask: str, known: str = "") -> tuple[list[str], bool]:
+    """(слова просьбы, из-за которых пост станет рекламой, запрещены ли они здесь совсем). В Telegram и Threads реклама
+    запрещена, просьбу не выполняем. Во ВКонтакте выполняем без этих слов. known: статья и черновик, слова их темы не в счет."""
+    if channel not in LIMITS:
+        return [], False
+    sells = channel in promo.SELLS
+    known, ask, found = known.lower().translate(_YO), ask.translate(_YO).translate(_TWINS), []
+    for m in (_ASK_DEAL if sells else _ASK_AD).finditer(ask):
+        word = " ".join(m.group(0).split())
+        before = _ASK_NOT_LESS.sub(" ", ask[:m.start()])[-80:]
+        if word.lower() not in found and word.lower()[:7] not in known and not _ASK_NOT.search(before):
+            found.append(word.lower())
+    return found, bool(found) and not sells
 
 
 # ---------- пределы ----------
@@ -261,7 +304,9 @@ def _planned(db: Session, art: Article, channel: str, now: datetime) -> dict:
     item = next((a for a in crosspost.for_article(db, art, now) if a["channel"] == channel), None)
     if item is None or item["state"] != "planned":
         raise RewriteError("not_decidable")
-    return item
+    # место под подпись клиента и ссылку: переделанный пост помещается в предел площадки вместе с ними
+    call = post_calls.longest_for(db, art.client_id, art.id, channel)
+    return {**item, "room": post_calls.room(call, channel, crosspost.sample_link(db, art, channel))}
 
 
 def _system(channel: str, longest: int) -> str:
@@ -326,6 +371,8 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
     body = kind.current(db, art, channel)
     if body is None:
         raise RewriteError("not_decidable")
+    if ask_ads(channel, ask, known_text(art, body))[1]:
+        raise RewriteError("ask_ad", 400)
     company, banned = _brief(db, art.client_id, names)
     try:
         messages, longest, draft = kind.request(art, channel, wish, body, item, company, names)
@@ -348,6 +395,10 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
                banned, promo.brand_of(site), longest, kind.max_tokens, names, frozenset(labels.Labels.private(draft)))
 
 
+def known_text(art: Article, body: str) -> str:
+    return "\n".join([art.title, art.body_md or "", body])
+
+
 def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
     """Запрос к нейросети и проверка ответа. Без базы. Неподходящий ответ исправляется, пока есть попытки."""
     messages, cost, error = list(job.messages), 0, "format"
@@ -361,15 +412,19 @@ def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
         if not found:
             return Outcome(body, invite, None, cost)
         error = found[0]
+        words = dict(WORDS)
+        if job.channel in LIMITS and body is not None:
+            words["length"] = "Длина текста %d знаков, а нужно от %d до %d." % (post_len(body), MIN_LEN, job.longest)
         messages = [*job.messages, {"role": "assistant", "content": reply.text[:2 * job.max_tokens]},
                     {"role": "user", "content": "Исправьте и верните ответ целиком в том же виде:\n" + "\n".join(
-                        "- " + WORDS[code] for code in found)}]
+                        "- " + words[code] for code in found)}]
     return Outcome(None, "", error, cost)
 
 
 def _request(art: Article, channel: str, wish: str, body: str, item: dict, company: str,
              names: labels.Labels) -> tuple[list, int, str]:
-    longest = LONG_LEN if channel == "tg" and (item["to_dzen"] or utf16(body) > LIMITS["tg"]) else LIMITS[channel] - 100
+    top = MAX_TEXT if crosspost.long_post(body, channel, item["to_dzen"]) else LIMITS[channel]
+    longest = max(MIN_LEN + 60, min(top - 100, top - item["room"] - 10))
     draft = names.hide(body)
     source = shorten(names.hide_lines("Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip())), 14_000)
     parts = [source, "Бриф компании:\n" + company if company else "", "Черновик поста:\n" + draft,
@@ -484,10 +539,13 @@ def too_long(text: str, job: Job) -> bool:
         500, max(map(len, job.old.split()), default=0))
 
 
+def post_len(body: str) -> int:
+    return utf16(body.replace("**", "").replace(ARTICLE_URL_MARK, ""))
+
+
 def problems(body: str, invite: str, job: Job) -> list[str]:
     """Что в новом тексте не так (коды WORDS). Слова, которые уже были в черновике, не нарушение: их приняли раньше."""
     out = []
-    plain = body.replace("**", "")
     rest = body.replace(ARTICLE_URL_MARK, " ")
     if hidden_symbols(body) or _said(_HASHTAG, rest) - _said(_HASHTAG, job.old):
         out.append("format")
@@ -496,7 +554,7 @@ def problems(body: str, invite: str, job: Job) -> list[str]:
     if body.count(ARTICLE_URL_MARK) != 1 or foreign or "@" in rest or _CONTACT.search(body) \
             or (job.channel == "tg") != hidden or (job.channel != "tg" and ("**" in body or "](" in body)):
         out.append("link")
-    if not MIN_LEN <= utf16(plain.replace(ARTICLE_URL_MARK, "")) <= job.longest:
+    if not MIN_LEN <= post_len(body) <= job.longest:
         out.append("length")
     rules = [_SELL, promo.BOAST, promo.CALL if job.channel in promo.SELLS else promo.AD]
     if job.channel not in promo.SELLS:
@@ -535,15 +593,27 @@ def finish(db: Session, art: Article, job: Job, got: Outcome, *, user_id, now: d
         audit(db, art.client_id, "draft_rewrite_failed", role="client", user_id=user_id, object_id=art.id, now=now,
               channel=job.channel, reason=error)
         return error
-    if db.scalar(select(DraftVersion.id).where(DraftVersion.article_id == art.id, DraftVersion.channel == job.channel,
-                                               DraftVersion.body == job.old).limit(1)) is None:
+    base = db.scalar(select(DraftVersion.id).where(
+        DraftVersion.article_id == art.id, DraftVersion.channel == job.channel, DraftVersion.body == job.old)
+        .order_by(DraftVersion.created_at.desc()).limit(1))
+    if base is None:
         # текст, с которого начали, всегда среди версий: после «правок у нас» это текст команды
-        db.add(DraftVersion(id=uuid.uuid4(), client_id=art.client_id, article_id=art.id, channel=job.channel,
+        base = uuid.uuid4()
+        db.add(DraftVersion(id=base, client_id=art.client_id, article_id=art.id, channel=job.channel,
                             status="original", ask="", body=job.old, cost_kop=0, day=row.day, created_by=None,
                             created_at=row.created_at - timedelta(microseconds=1)))
+    was = offer(db, art, job.channel)  # просят дальше, не решив о прошлом варианте: вернуться можно к тексту до него
+    row.base_id, state = (was.base_id, was.base_state) if was is not None else (base, kind.state(db, art, job.channel, now))
+    call = post_calls.own(db, art.client_id, art.id, job.channel)
+    if was is not None and (state or {}).get("invited") != call:
+        state = {**(state or {}), "call": call}  # подпись клиент с тех пор поставил сам: она остается
     row.status, row.body = "done", body
     row.error = _invite(db, art, job.channel, got.invite, row.ask, user_id=user_id, now=now) if got.invite else None
     kind.put(db, art, job.channel, body, now)
+    state = {**(state or {}), "offered": kind.state(db, art, job.channel, now)["sha"]}
+    if got.invite and row.error is None:
+        state["invited"] = post_calls.own(db, art.client_id, art.id, job.channel)
+    row.base_state = state
     audit(db, art.client_id, "draft_rewritten", role="client", user_id=user_id, object_id=art.id, now=now,
           channel=job.channel)
     return None
@@ -628,6 +698,7 @@ def choose(db: Session, art: Article, channel: str, version_id: str, *, user_id,
         raise RewriteError("not_found", 404)
     if row.body == kind.current(db, art, channel):
         return
+    settle_offer(db, art.id, channel)
     kind.put(db, art, channel, row.body or "", now)
     audit(db, art.client_id, "draft_version_chosen", role="client", user_id=user_id, object_id=art.id, now=now,
           channel=channel)
@@ -637,7 +708,109 @@ def _current(db: Session, art: Article, channel: str) -> str | None:
     return crosspost.draft_body(db, art, channel)
 
 
-POST = Kind(_planned, _current, _request, _answer, _fits, _put, MAX_TOKENS)
+def offer(db: Session, art: Article, channel: str) -> DraftVersion | None:
+    """Новый вариант, о котором клиент еще не решил. None: решил, выбрал другую версию или текст с тех пор сменился."""
+    row = db.scalar(select(DraftVersion).where(
+        DraftVersion.article_id == art.id, DraftVersion.client_id == art.client_id, DraftVersion.channel == channel,
+        DraftVersion.status == "done", DraftVersion.base_id.is_not(None))
+        .order_by(DraftVersion.created_at.desc()).limit(1).execution_options(populate_existing=True))
+    if row is None or row.base_state is None or row.base_state.get("decided"):
+        return None
+    var = variant(db, art, channel) if channel not in KINDS else None
+    sha, agreed = (art.content_sha256, art.approved_sha256) if channel in KINDS else (
+        (var.content_sha256, var.approved_sha256) if var is not None else (None, None))
+    return row if sha is not None and sha == row.base_state.get("offered") and agreed != sha else None
+
+
+def keep(db: Session, art: Article, channel: str, sha: str, *, user_id, now: datetime) -> None:
+    """«Оставить прежний»: новый вариант отклонен, прежний текст снова выходит так, как вышел бы до просьбы. sha: вариант,
+    который клиент видел."""
+    lock_client(db, art.client_id)
+    kind = kind_of(channel)
+    kind.planned(db, art, channel, now)
+    row = offer(db, art, channel)
+    base = db.get(DraftVersion, row.base_id) if row is not None else None
+    if row is None or row.base_state is None or row.base_state["offered"] != sha or base is None or base.body is None:
+        raise RewriteError("stale_version")
+    settle_offer(db, art.id, channel)
+    kind.back(db, art, channel, base.body, row.base_state, user_id, now)
+    audit(db, art.client_id, "draft_kept", role="client", user_id=user_id, object_id=art.id, now=now, channel=channel)
+
+
+def _state(db: Session, art: Article, channel: str, now: datetime) -> dict:
+    var, call = variant(db, art, channel), post_calls.own(db, art.client_id, art.id, channel)
+    out = {"call": call, "file": art.source_sha256 or art.content_sha256, "grant": _grant(db, art.client_id, channel)}
+    if var is None:
+        return {**out, "sha": None, "edited": False, "waits": False}
+    agreed = var.approved_sha256 is not None and var.approved_sha256 == var.content_sha256
+    return {**out, "sha": var.content_sha256, "format": var.format, "price_sha": var.price_sha, "origin": var.origin,
+            "edited": var.edited_at is not None, "waits": var.edited_at is not None and not agreed,
+            "approved_at": var.approved_at.isoformat() if agreed and var.approved_at else None,
+            "approved_by": str(var.approved_by) if agreed and var.approved_by else None, "approved": agreed}
+
+
+def _grant(db: Session, client_id, channel: str) -> str | None:
+    """Разрешение, при котором давали согласие: другой канал или канал включили заново, значит разрешение уже другое."""
+    row = crosspost.get(db, client_id, channel)
+    return row.since.isoformat() if row is not None and row.enabled else None
+
+
+def restored(db: Session, art: Article) -> bool:
+    """После восстановления базы эту статью и ее посты решает клиент (restore_guard)."""
+    return db.scalar(select(AuditLog.id).where(
+        AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id),
+        AuditLog.action == restore_guard.CLIENT_DECIDES).limit(1)) is not None
+
+
+def person(db: Session, state: dict) -> uuid.UUID | None:
+    """Кто согласовал прежний текст. Человека с тех пор могли удалить."""
+    who = db.get(AppUser, uuid.UUID(state["approved_by"])) if state.get("approved_by") else None
+    return who.id if who is not None else None
+
+
+def _back(db: Session, art: Article, channel: str, body: str, state: dict, user_id, now: datetime) -> None:
+    """Пост становится таким, каким был до просьбы. Клиент его не менял: он снова ничей, выходит сам и следит за статьей.
+    Файл статьи с тех пор сменился: собранный сервером пост соберется заново, остальные ждут «Утвердить», как после импорта.
+    Прежнее согласие не возвращаем и тогда, когда сменились канал или цены либо базу восстановили из копии.
+    Приглашение из отклоненного варианта уходит вместе с ним, если клиент с тех пор не поставил свое."""
+    if state.get("invited") is not None and post_calls.own(db, art.client_id, art.id, channel) == state["invited"]:
+        if state.get("call") is None:
+            post_calls.drop(db, art.client_id, art.id, channel)
+        else:
+            post_calls.put(db, art.client_id, art.id, channel, state["call"], user_id=user_id, now=now)
+    var, same = variant(db, art, channel), (art.source_sha256 or art.content_sha256) == state["file"]
+    if var is None:
+        raise RewriteError("not_decidable")
+    stands = state.get("grant") == _grant(db, art.client_id, channel) and not restored(db, art)
+    if not state["edited"] and (same or state["sha"] is None or state["origin"] == "auto"):
+        pub = select(Publication.id).where(Publication.variant_id == var.id)
+        if not same:
+            db.execute(delete(Publication).where(Publication.id.in_(pub)))
+            db.delete(var)
+            db.flush()
+            return
+        var.origin, var.body, var.body_sha256 = state.get("origin") or "auto", body, sha256_text(body)
+        var.content_sha256 = state["sha"] or var.body_sha256
+        var.format, var.price_sha, var.edited_at, var.updated_at = state.get("format"), state.get("price_sha"), None, now
+        if state.get("approved") and stands and not prices.changed(db, var):
+            var.approved_sha256, var.approved_by = var.content_sha256, person(db, state)
+            var.approved_at = datetime.fromisoformat(state["approved_at"]) if state["approved_at"] else now
+        if state["sha"] is None:  # как у закрепленного текста (crosspost.keep_texts): уйдет сам
+            db.execute(update(Publication).where(Publication.id.in_(pub)).values(mode="auto", updated_at=now))
+        db.flush()
+        return
+    _put(db, art, channel, body, now)
+    var = variant(db, art, channel)
+    if var is None:
+        raise RewriteError("not_decidable")
+    if state["sha"] is not None:
+        var.format, var.price_sha = state.get("format"), state.get("price_sha")
+        db.flush()
+    if state["edited"] and not state["waits"] and same and stands and not prices.changed(db, var):
+        crosspost.approve_edited(db, art, channel, var.content_sha256, True, user_id=user_id, now=now)
+
+
+POST = Kind(_state, _back, _planned, _current, _request, _answer, _fits, _put, MAX_TOKENS)
 KINDS: dict[str, Kind] = {}  # канал -> Kind, если это не пост (rewrite_site.py)
 
 
@@ -651,6 +824,7 @@ def approve(db: Session, art: Article, channel: str, sha: str, on: bool, *, user
     _planned(db, art, channel, now)
     if not crosspost.approve_edited(db, art, channel, sha, on, user_id=user_id, now=now):
         raise RewriteError("stale_version")
+    settle_offer(db, art.id, channel)
 
 
 # ---------- карточка ----------
@@ -671,8 +845,16 @@ def attach(db: Session, art: Article, items: list[dict], now: datetime) -> list[
         item["draft"] = {
             "sha": var.content_sha256 if var is not None else None, "edited": edited,
             "approved": agreed, "can_rewrite": ready, "left": left,
+            "offer": offered(db, art, item["channel"]),
             **history(db, art, item["channel"], var.body if var is not None else None, now)}
     return items
+
+
+def offered(db: Session, art: Article, channel: str) -> dict | None:
+    """Прежний текст, с которым клиент сравнивает новый вариант. null: решать нечего."""
+    row = offer(db, art, channel)
+    base = db.get(DraftVersion, row.base_id) if row is not None else None
+    return {"before": base.body} if base is not None and base.body is not None else None
 
 
 def state(db: Session, art: Article, now: datetime, least: int = LEAST) -> tuple[bool, int]:

@@ -539,7 +539,7 @@ function InviteCard({ onlyActive, main, project, domain, site, sender, client, t
   return <section ref={card} id="access-invite" tabIndex={-1} className="card stack" aria-labelledby="access-invite-title">
     <h2 id="access-invite-title">Запросить доступы у клиента</h2>
     <p>Сайт: <strong>{decodeHost(domain)}</strong>.{!data?.active && <> Отправьте клиенту одну ссылку: он подключит {asks.length > 1 ? `${asks.slice(0, -1).join(", ")} и ` : ""}{asks[asks.length - 1]}. Регистрация и пароли не нужны.</>}</p>
-    {client && <p className="small muted" data-asker>На странице по ссылке будет сказано, кто просит доступ: ваша почта или логин с маской и название проекта.</p>}
+    {client && <p className="small muted" data-asker>На странице по ссылке будет сказано, кто просит доступ: ваша почта или логин с маской и название проекта. Название, которое совпадает с вашим именем или логином либо содержит почту, не покажем.</p>}
     {error && <p role="alert">{error}</p>}
     {readError && <p role="alert">{readError}</p>}
     {notice && <p role="status">{notice}</p>}

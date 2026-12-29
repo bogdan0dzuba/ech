@@ -292,7 +292,7 @@ def prepare(db: Session, client_id, article_id, channel: str, now: datetime) -> 
     site = _site_row(db, article_id)
     try:
         body = compose(art, site.url, _site(db, client_id), channel,
-                       post_calls.text_for(db, client_id, article_id, channel))
+                       post_calls.longest_for(db, client_id, article_id, channel))
     except (announce.NoText, VariantError, telegram_publisher.PostError) as e:
         reason = str(e) if isinstance(e, (announce.NoText, VariantError)) else "text_rejected"
         audit(db, client_id, "announce_skipped", role="system", object_id=article_id, now=now, channel=channel,
@@ -415,7 +415,7 @@ def _draft(db: Session, art: Article, channel: str) -> str | None:
     site_url = _site(db, art.client_id)
     try:
         return compose(art, _page(art, site_url), site_url, channel,
-                       post_calls.text_for(db, art.client_id, art.id, channel))
+                       post_calls.longest_for(db, art.client_id, art.id, channel))
     except (announce.NoText, VariantError, telegram_publisher.PostError, ValueError):
         return None
 
@@ -462,17 +462,22 @@ def _broken(db: Session, client_id, channel: str) -> bool:
                                                    model.status == "needs_action")) is not None
 
 
+def dzen_copies(db: Session, client_id) -> bool:
+    """Дзен повторяет посты Telegram: канал есть, а ленту статей он еще не принял."""
+    from echo_api import dzen_setup  # по месту: он сам читает подключение публикации
+
+    client = db.get(Client, client_id)
+    return client is not None and client.dzen_url is not None and not dzen_setup.accepted(db, client)
+
+
 def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
     """Анонсы статьи для карточки: только каналы, где анонс уже есть, уйдет сам или снят клиентом.
     state: planned (уйдет после выхода статьи), declined, no_text (собрать не из чего), publishing, published, failed,
-    unknown (нужна сверка команды). body: текст с меткой {{article_url}}. cover: слова на картинке поста.
-    waits_channel: анонс ждет починки подключения. call: призыв клиента, он уже стоит в body (post_calls.py);
+    unknown (нужна сверка команды). body: текст с меткой {{article_url}}. size: длина вместе с призывом и предел.
+    cover: слова на картинке поста. waits_channel: анонс ждет починки подключения. call: призыв клиента, он уже стоит в body (post_calls.py);
     null: отказов и постов без текста он не касается. to_dzen: Синхробот Дзена повторит этот пост."""
     out = []
-    from echo_api import dzen_setup  # по месту: он сам читает подключение публикации
-
-    client = db.get(Client, art.client_id)
-    copied = client is not None and client.dzen_url is not None and not dzen_setup.accepted(db, client)
+    copied = dzen_copies(db, art.client_id)
     for channel in CHANNELS:
         pub = _own_row(db, art, channel)
         var = db.get(ArticleVariant, pub.variant_id) if pub is not None else None
@@ -490,10 +495,11 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
         else:
             body = None if _logged(db, art, "announce_skipped", channel) else _draft(db, art, channel)
             state = "planned" if body else "no_text"
-        call = None
+        call = size = None
         if body is not None:
             body, call = _with_call(db, art, body, channel, pub if state in ("publishing", "published", "unknown") else None)
-        out.append({"channel": channel, "state": state, "body": body, "url": url, "call": call,
+            size = _size(db, art, body, channel, copied)
+        out.append({"channel": channel, "state": state, "body": body, "url": url, "call": call, "size": size,
                     "to_dzen": channel == "tg" and copied and body is not None,
                     "cover": covers.shown(var.cover) if var is not None and body and var.picture_id is None else None,
                     "can_repost": pub is not None and state == "published" and _repostable(db, art, pub, channel, now),
@@ -501,30 +507,54 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
     return out
 
 
+def long_post(body: str, channel: str, to_dzen: bool) -> bool:
+    """Развернутый пост Telegram: его повторит Дзен или таким его написал автор. Предел у него свой."""
+    return channel == "tg" and (to_dzen or announce.utf16(body) > announce.LIMITS["tg"])
+
+
+def _size(db: Session, art: Article, body: str, channel: str, copied: bool) -> dict | None:
+    """Длина поста вместе с призывом и ссылкой и предел: {now, max}. None: адрес статьи не подходит, поста не будет."""
+    try:
+        link = sample_link(db, art, channel)
+    except VariantError:
+        return None
+    now = post_calls.size(body.replace(announce.ARTICLE_URL_MARK, link), channel, link)
+    return {"now": now, "max": telegram_publisher.MAX_TEXT if long_post(body, channel, copied) else announce.LIMITS[channel]}
+
+
 def _with_call(db: Session, art: Article, body: str, channel: str, sent: Publication | None) -> tuple[str, dict]:
     """Текст поста с призывом клиента и сам призыв для карточки. sent: строка поста, который ушел или мог уйти: призыв в
     нем тот, что был при отправке. fits: False, если площадка с ним пост не примет, тогда
-    пост уйдет без него. common: призыв для всех постов сети. last: что подставить, когда клиент пишет новый."""
+    пост уйдет без него. common и every: правило сети. own: у поста своя подпись или «без подписи». number: который это
+    пост в сети, у вышедшего null. last: что подставить, когда клиент пишет новый."""
     text = sent.call_text or "" if sent is not None else post_calls.text_for(db, art.client_id, art.id, channel)
     try:
         link = sample_link(db, art, channel)
         body, fits = post_calls.attach(body, text, channel, link)
     except VariantError:  # с таким адресом статьи анонс не уйдет и без призыва
         fits = not text
-    return body, {"text": text, "fits": fits, "common": post_calls.common(db, art.client_id, channel),
+    rule = post_calls.rule(db, art.client_id, channel)
+    return body, {"text": text, "fits": fits, "common": rule.text if rule is not None else "",
+                  "every": rule.every if rule is not None else 0,
+                  "own": post_calls.own(db, art.client_id, art.id, channel) is not None,
+                  "number": None if sent is not None else post_calls.number(db, art.client_id, art.id, channel),
                   "last": post_calls.last(db, art.client_id, channel)}
 
 
-def set_call(db: Session, art: Article, channel: str, text: str, every: bool, *, user_id, now: datetime) -> bool:
+def set_call(db: Session, art: Article, channel: str, text: str, every: bool, *, user_id, now: datetime,
+             by_rule: bool = False) -> bool:
     """Клиент записал призыв поста, который еще не отправлен. every: для всех постов этой сети. Пустой text убирает: у
-    этого поста или общий. False: пост уже отправляется, вышел или снят. CallError: текст не подходит."""
+    этого поста или общий. by_rule: своего у поста больше нет, снова действует правило сети. False: пост уже отправляется,
+    вышел или снят. CallError: текст не подходит."""
     lock_client(db, art.client_id)
     item = next((a for a in for_article(db, art, now) if a["channel"] == channel), None)
     stop_all = every and not text.strip()  # перестать ставить общий призыв можно и когда этот пост уже вышел
     if item is None or (item["state"] != "planned" and not stop_all):
         return False
     call = post_calls.clean(text, channel, _site(db, art.client_id)) if text.strip() else ""
-    if every and call:
+    if by_rule:
+        post_calls.drop(db, art.client_id, art.id, channel)
+    elif every and call:
         post_calls.put(db, art.client_id, None, channel, call, user_id=user_id, now=now)
         post_calls.drop(db, art.client_id, art.id, channel)
     elif every:
@@ -596,7 +626,7 @@ def repost_body(db: Session, art: Article, channel: str, now: datetime) -> tuple
         return pub, var.body
     try:
         return pub, compose(art, _site_row(db, art.id).url or "", _site(db, art.client_id), channel,
-                            post_calls.text_for(db, art.client_id, art.id, channel))
+                            post_calls.longest_for(db, art.client_id, art.id, channel))
     except (announce.NoText, VariantError, telegram_publisher.PostError):
         raise RepostError("not_repostable") from None
 

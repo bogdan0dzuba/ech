@@ -11,7 +11,7 @@ const SHOT = {
   google: img('google', 960, 1152, 'Карточка «Google», обведена синяя кнопка'),
   social: img('social', 960, 956, 'Карточка «Какие соцсети у вас есть?», обведена кнопка «Продолжить»'),
   telegram: img('telegram', 960, 608, 'Карточка «Telegram-канал», обведена синяя кнопка'),
-  wordpress: img('wordpress', 960, 1332, 'Карточка «Сайт на WordPress», три кнопки по порядку'),
+  wordpress: img('wordpress', 960, 1620, 'Карточка «Сайт на WordPress», три кнопки по порядку'),
   upload: img('wp-upload', 1060, 240, 'Админка WordPress: выбрать файл и нажать «Установить»'),
   activate: img('wp-activate', 1060, 300, 'Админка WordPress: кнопка «Активировать плагин»'),
   allow: img('wp-allow', 1088, 1430, 'Окно Echo AI Connect на вашем сайте: отметка про старые записи и кнопка «Разрешить»'),

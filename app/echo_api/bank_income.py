@@ -534,10 +534,10 @@ def message(account: Account, income: Income, show_payer: bool, fixed: bool = Fa
         lines.append(when)
         rows.append(["Когда", when])
     if show_payer:
-        if payer := payer_shown(clean(income.payer, 200)):
+        # пределы 200 и 400 знаков считаем после проверки: в половине имени, номера или почты личное уже не узнать
+        if payer := payer_shown(clean(income.payer, 4000))[:200]:
             lines.append("От: " + payer)
             rows.append(["От кого", payer])
-        # 400 знаков считаем после меток: в половине номера или почты личные данные уже не узнать
         if purpose := purpose_shown(clean(income.purpose, 4000))[:400]:
             lines.append("Назначение: " + purpose)
             rows.append(["Назначение", purpose])

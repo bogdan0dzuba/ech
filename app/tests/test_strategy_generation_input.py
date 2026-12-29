@@ -13,6 +13,7 @@ import sys
 import uuid
 import zipfile
 from datetime import timedelta
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
@@ -608,6 +609,23 @@ def test_address_with_a_person_is_not_the_closest_page(path, left):
     assert row["closest"] == (page if left else "нет")
     [row] = gen.rows_of(FakeDb(), "cid", [card(1, "имплантация зубов", nearest={**near, "slug": "vrach"})])[0]
     assert row["closest"] == (page if left else "vrach")
+    # slug бывает последней частью того же адреса
+    [row] = gen.rows_of(FakeDb(), "cid", [card(1, "имплантация зубов", nearest={**near, "slug": path})])[0]
+    assert row["closest"] == (page if left else "нет")
+    [row] = gen.rows_of(FakeDb(), "cid", [card(1, "имплантация зубов", nearest={**near, "url": None, "slug": path})])[0]
+    assert row["closest"] == (path if left else "нет")
+
+
+def test_client_name_in_the_address_keeps_the_closest_page():
+    """Имя-марка из названия компании публичное: такая страница остается ближайшей."""
+    class WithBrief(FakeDb):
+        def get(self, *_):
+            return SimpleNamespace(data={"company": "Кухни Мария"})
+
+    page = "https://kuhni.example/кухни-мария"
+    topic = card(1, "кухни на заказ", nearest={"url": page, "slug": None, "title": "О нас", "kind": "page"})
+    assert gen.rows_of(FakeDb(), "cid", [topic])[0][0]["closest"] == "нет"
+    assert gen.rows_of(WithBrief(), "cid", [topic])[0][0]["closest"] == page
 
 
 def test_suffix_slug_does_not_hit_existing_article():

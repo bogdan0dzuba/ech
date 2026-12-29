@@ -157,6 +157,8 @@ def chat(key: str, at: Price, messages: list[dict], max_tokens: int, post=post_j
         raise Failed("refused" if str(e) == "http_403" else "access", 0) from None
     except ProviderError as e:
         # шлюз отклонил запрос до модели (400, 402 «нет денег», 404, 413, 422): расхода нет
+        if getattr(e, "status", None) == 429:  # очередь шлюза, до модели запрос не дошел
+            raise Failed("queue", 0) from None
         if re.fullmatch(r"http_4\d\d", e.code):
             log.warning("шлюз отклонил запрос: %s", e.code)
             raise Failed("refused", 0) from None

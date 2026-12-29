@@ -124,7 +124,9 @@ def post_json(host: str, path: str, headers: dict, body: dict, *, connection=htt
         raise AccessRefused("http_%d" % status)
     if status == 429 or status >= 500:
         sleep(_retry_after(wait))
-        raise Retryable()
+        refused = Retryable()
+        refused.status = status
+        raise refused
     if status != 200 or len(raw) > MAX_BODY:
         raise _bad("http_%d" % status if status != 200 else "too_long")
     try:

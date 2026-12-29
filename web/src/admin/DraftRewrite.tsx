@@ -54,6 +54,7 @@ export default function DraftRewrite() {
         Клиент пишет, что изменить в черновике, нейросеть сразу дает новый текст. Предел на клиента: {rub(state.client_cap_kop)} и {state.client_asks} просьб в месяц.
       </p>
       <p style={{ margin: 0 }}>В этом месяце: {rub(state.month_kop)}, просьб {state.asks}, клиентов {state.clients}.</p>
+      {!state.enabled && <p className="small muted" style={{ margin: 0 }}>Пока выключено, у клиентов этой кнопки нет. Включайте, когда в политике конфиденциальности сказано, что просьбы уходят зарубежной нейросети.</p>}
       {!state.has_key && <Banner kind="warn">Добавьте выше ключ RouterAI с адресом https://routerai.ru/api/v1. Без него у клиентов этой кнопки нет.</Banner>}
       {reauth && <TotpReauth text={REAUTH_TEXT} onDone={() => { setReauth(false); setError(null); }} />}
       {error && <Banner kind="crit">{error}</Banner>}

@@ -7,7 +7,9 @@ from datetime import timedelta
 import pytest
 from helpers import sign_in
 from notify_support import HEADERS, client_of
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 from test_announce import BODY
 from test_article_announcements_api import URL, packet, shown
 from test_client_invites import boss, box  # noqa: F401
@@ -15,9 +17,9 @@ from test_client_seat import hire, listed, olga, pair  # noqa: F401
 from test_crosspost import CHAT, World, article
 from test_publisher import T0, consent, variant
 
-from echo_api import ai_gateway, ai_keys, articles_routes
+from echo_api import ai_gateway, ai_keys, articles_routes, brief
 from echo_api.ai_probe_live import _bad
-from echo_api.ai_providers import AccessRefused, NotSent, SentNoAnswer
+from echo_api.ai_providers import AccessRefused, NotSent, Retryable, SentNoAnswer
 from echo_api.main import app
 from echo_api.models import (
     AppUser,
@@ -66,6 +68,7 @@ def sample(web, gw, db):
     client = client_of(db, "ivan")
     admin = db.scalar(select(AppUser).limit(1))
     ai_keys.create(db, admin, "RouterAI", ai_gateway.BASE_URL, "", KEY, False)
+    rewrite.switch(db, admin, True, now())
     db.add(Site(client_id=client.id, url="https://kuhni.ru"))
     aid = content.import_article(db, client.id, packet(), now=T0).article_id
     consent(db, client.id, CHAT, now=now() - timedelta(days=1))
@@ -300,7 +303,7 @@ def test_bad_ask_costs_nothing(sample, db, text, code):
 
 
 JOB = rewrite.Job(None, "tg", PRICE, [], 2, "**Черновик**\n\nТекст.\n\n[Читать](%s)" % MARK, "Высота 60 см",
-                  ("дешевый пластик",), None, 900)
+                  ("дешевый пластик", "топ", "надёжн"), None, 900)
 
 
 @pytest.mark.parametrize("change,code", [
@@ -313,6 +316,14 @@ JOB = rewrite.Job(None, "tg", PRICE, [], 2, "**Черновик**\n\nТекст.
     (lambda t: t + " Скидка до пятницы.", "ad"), (lambda t: t + " Закажите кухню.", "ad"),
     (lambda t: t + " Цена 60 руб.", "price"), (lambda t: t + " Прослужит 25 лет.", "number"),
     (lambda t: t + " Гарантируем результат.", "promise"), (lambda t: t + " Не берите дешевый пластик.", "banned"),
+    (lambda t: t + " Это топ.", "banned"), (lambda t: t + " Поставьте стоп на дверь.", None),
+    (lambda t: t + " Фасад надежнее.", "banned"), (lambda t: t + " #кухни", "format"),
+    (lambda t: t + " Откройте tg://resolve?domain=x", "link"), (lambda t: t + " Смотрите http://1.2.3.4", "link"),
+    (lambda t: t + " Купи кухню.", "ad"), (lambda t: t + " Скидочка внутри.", "ad"),
+    (lambda t: t + " Дарим подарок.", "ad"),
+    (lambda t: t + " Оформите заказ.", "ad"), (lambda t: t + " Успей до пятницы.", "ad"),
+    (lambda t: t + " Приходите в салон.", "ad"), (lambda t: t + " Кухни под ключ.", "ad"),
+    (lambda t: t + " Проверьте размеры до заказа и покупки.", None),
     (lambda t: t + " Спросите мастера Ивана Петрова.", "personal"), (lambda t: JOB.old, "same")])
 def test_answer_is_checked(change, code):
     got = rewrite.problems(change(GOOD), "", JOB)
@@ -323,6 +334,10 @@ def test_answer_is_checked(change, code):
                                    "Подойдет контактная сварка."])
 def test_ordinary_words_are_not_the_contact_mark(words):
     assert rewrite.problems(GOOD.replace("Проверьте это", words + " Проверьте это", 1), "", JOB) == []
+
+
+def test_letter_yo_is_replaced():
+    assert rewrite._parse('{"post": "Ещё Ёлка", "invite": "Всё тут"}') == ("Еще Елка", "Все тут")
 
 
 def test_half_of_a_symbol_is_a_bad_answer():
@@ -350,6 +365,12 @@ def test_bad_answer_is_corrected_once_then_refused(sample, db):
     assert shown(web, aid)[0]["draft"]["left"] == 29  # неудача просьбу не тратит, а деньги считает
 
 
+def test_text_that_does_not_fit_with_the_real_link_is_not_saved(sample, db, monkeypatch):
+    web, _, aid = sample
+    monkeypatch.setattr(rewrite, "_fits", lambda *a: False)
+    assert ask(web, aid, Chat()).json() == {"error": "rewrite_length"} and rows(db, "done") == []
+
+
 def test_requests_of_all_clients_at_once_are_limited(sample, db, monkeypatch):
     web, client, aid = sample
     other = World(db)
@@ -362,6 +383,29 @@ def test_requests_of_all_clients_at_once_are_limited(sample, db, monkeypatch):
     db.execute(update(DraftVersion).values(created_at=now() - rewrite.BUSY - timedelta(seconds=1)))
     db.commit()
     assert ask(web, aid, Chat()).status_code == 200  # сервер перезапускали: старая строка место не занимает
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_two_requests_at_once_are_counted_one_by_one(sample, db, monkeypatch, same):
+    """Пока первая просьба не записана, вторая ждет: иначе обе увидят свободное место и деньги."""
+    web, client, aid = sample
+    other = World(db)
+    second = aid if same else article(db, other.cid)
+    db.commit()
+    monkeypatch.setattr(rewrite, "AT_ONCE", 1)
+    monkeypatch.setattr(rewrite, "available", lambda *a: True)
+    monkeypatch.setattr(rewrite, "_planned", lambda *a: {"to_dzen": False})
+    monkeypatch.setattr(crosspost, "draft_body", lambda *a: GOOD)
+    rewrite.start(db, db.get(Article, aid), "tg", "Короче", PRICE, user_id=None, now=now())
+    with Session(db.get_bind()) as late:
+        late.execute(text("SET LOCAL lock_timeout = '200ms'"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            rewrite.start(late, late.get(Article, second), "tg", "Короче", PRICE, user_id=None, now=now())
+        late.rollback()
+        db.commit()
+        with pytest.raises(rewrite.RewriteError) as e:
+            rewrite.start(late, late.get(Article, second), "tg", "Короче", PRICE, user_id=None, now=now())
+    assert e.value.code == ("rewrite_busy" if same else "rewrite_queue")
 
 
 # ---------- деньги ----------
@@ -427,10 +471,17 @@ def test_near_the_limit_only_one_try_is_paid(sample, db):
     assert ask(web, aid, chat).json() == {"error": "rewrite_format"} and len(chat.asked) == 1
 
 
+def _http(status):
+    error = Retryable()
+    error.status = status
+    return error
+
+
 @pytest.mark.parametrize("error,cost,code", [(NotSent(), 0, "not_sent"), (SentNoAnswer(), None, "no_answer"),
                                              (AccessRefused("http_401"), 0, "access"),
                                              (AccessRefused("http_403"), 0, "refused"),
                                              (_bad("http_402"), 0, "refused"),
+                                             (_http(429), 0, "queue"), (_http(503), None, "no_answer"),
                                              (_bad("too_long"), None, "no_answer")])
 def test_lost_answer_is_counted_as_paid(error, cost, code):
     def post(*a, **kw):
@@ -494,6 +545,10 @@ def test_no_key_means_no_button(sample, db):
     db.commit()
     assert shown(web, aid)[0]["draft"]["can_rewrite"] is False
     assert ask(web, aid, Chat()).json() == {"error": "rewrite_off"}
+
+
+def test_nothing_is_on_until_the_super_admin_turns_it_on(db):
+    assert rewrite.summary(db, now())["enabled"] is False
 
 
 def test_switch_of_the_super_admin(sample, db):
@@ -583,14 +638,43 @@ def test_versions_belong_to_one_post_and_return_without_the_old_approval(sample,
     assert choose(str(alien.id)).status_code == 404
 
 
+BRIEF = {"company": "Делаем кухни", "services": "Кухни на заказ", "regions": "Тверь", "facts": "Работаем с 2009 года",
+         "banned_words": "топ, пластик", "contact_phone": "+79001234567", "price_note": "от 90 000 руб."}
+
+
+def reviewed(db, client_id, data, after=None):
+    """Анкета, которую просмотрели в виде data; after: что поменяли уже после просмотра."""
+    row = Brief(client_id=client_id, data=data)
+    db.add(row)
+    db.flush()
+    row.approved_sha, row.approved_at = brief.public_state(db, client_id, row)["full_sha"], now()
+    row.data = {**data, **(after or {})}
+    db.commit()
+
+
 def test_article_is_sent_as_data_and_brief_without_contacts(sample, db):
     web, client, aid = sample
-    db.add(Brief(client_id=client.id, data={"company": "Делаем кухни\nДиректор Иван Петров",
-                                            "contact_phone": "+79001234567",
-                                            "price_note": "от 90 000 руб."}))
-    db.commit()
+    reviewed(db, client.id, BRIEF)
     chat = Chat()
     ask(web, aid, chat)
     said = json.dumps(chat.asked, ensure_ascii=False)
-    assert "Делаем кухни" in said and BODY[:40] in chat.asked[0][1]["content"]
-    assert "Петров" not in said and "9001234567" not in said and "90 000" not in said
+    assert "Делаем кухни" in said and "с 2009 года" in said and BODY[:40] in chat.asked[0][1]["content"]
+    assert "9001234567" not in said and "90 000" not in said
+
+
+@pytest.mark.parametrize("before,after", [
+    (None, BRIEF), (BRIEF, {"facts": "Работаем с 2009 года, отвечает Марина"}),
+    ({**BRIEF, "facts": "Директор Иван Петров"}, {}), ({**BRIEF, "services": ""}, {})])
+def test_brief_nobody_reviewed_stays_with_us(sample, db, before, after):
+    """Не просмотрена, изменена после просмотра, с личными данными или неполная: в запрос не идет ни одной строки."""
+    web, client, aid = sample
+    if before is None:
+        db.add(Brief(client_id=client.id, data=after))
+        db.commit()
+    else:
+        reviewed(db, client.id, before, after)
+    chat = Chat(answer(GOOD + " Это топ."), answer())
+    assert ask(web, aid, chat).status_code == 200
+    said = json.dumps(chat.asked, ensure_ascii=False)
+    assert "Бриф компании" not in said and "Делаем кухни" not in said and "2009" not in said and "Петров" not in said
+    assert len(chat.asked) == 2 and "запрещенных клиентом" in chat.asked[1][-1]["content"]  # запрет слов действует

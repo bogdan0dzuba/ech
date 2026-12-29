@@ -74,6 +74,7 @@ class Stock(NamedTuple):
     known: frozenset  # ключи тем действующего плана
     unwritten: int  # темы плана, статьи по которым еще ждем
     enough: bool  # работы хватает: следующий план пока не нужен
+    outdated: bool = False  # план собран до замера спроса: ненаписанные темы заменит план по новому набору
 
 
 def _quiet(db: Session, client_id, plan: dict) -> bool:
@@ -100,17 +101,47 @@ def _leftover(db: Session, client_id, plan: dict, skipped: list) -> bool:
     return _quiet(db, client_id, plan)
 
 
+def _before_demand(db: Session, client_id, plan: dict, unwritten: int) -> bool:
+    """План собран до первого замера спроса: числа нет ни у одной темы, а в новом наборе по тому же брифу тем с
+    числом, которых в плане нет, хватает на замену (`_enough_demand`). Дописывать такой план значит неделями писать статьи, которых никто не ищет (#1879).
+    Новый план собран уже по этому набору, поэтому замена бывает один раз. Клиенту, который согласует планы сам, его
+    план не меняем."""
+    if st.has_demand(plan["topics"]) or not svc.auto_approves(db, client_id):
+        return False
+    site = svc.site_of(db, client_id)
+    ts = svc.topic_set_of(db, client_id, site) if site is not None else None
+    if site is None or ts is None:
+        return False
+    row = db.scalar(select(Strategy).where(Strategy.site_id == site.id, Strategy.version == plan["version"]))
+    if row is None or row.topic_set_id == ts.id or ts.site_url != site.url or _brief_gap(db, client_id, ts) is not None:
+        return False
+    known = {t["key"] for t in plan["topics"]}
+    if known & svc._open_pins(db, client_id, site).keys():  # клиент сам поставил эту тему и ждет по ней статью
+        return False
+    fresh = writable(db, client_id, ts) - known
+    fresh -= set(svc._vetoes(db, client_id, site))
+    fresh -= {k for k, r in svc._reviews(db, client_id, site).items() if r["decision"] == "refuse"}
+    return _enough_demand({st.topic_key(t["query"]) for t in ts.topics if t.get("demand")} & fresh, unwritten)
+
+
+def _enough_demand(keys, unwritten: int) -> bool:
+    """Тем с числом не меньше половины заменяемых: иначе месяц работы ушел бы за одну-две темы."""
+    return len(keys) * 2 >= unwritten
+
+
 def stock(db: Session, client_id) -> Stock:
     cap = service_package.month_cap(db, client_id)[0] or 0
     plan = svc.approved_plan(db, client_id)
-    known, unwritten = frozenset(), 0  # плана не было или он по прежнему брифу или адресу: его никто уже не пишет
+    known, unwritten, outdated = frozenset(), 0, False  # плана не было или он по прежнему брифу или адресу: его никто уже не пишет
     if plan["status"] == "ok":
         known = frozenset(t["key"] for t in plan["topics"])
         rows, skipped = gen.rows_of(db, client_id, [t for t in plan["topics"] if t["decision"] == "new"])
         unwritten = 0 if rows and _leftover(db, client_id, plan, skipped) else len(rows)
-    ahead = unwritten + _waiting_articles(db, client_id)
+        outdated = unwritten > 0 and _before_demand(db, client_id, plan, unwritten)
+    held = 0 if outdated else unwritten
+    ahead = held + _waiting_articles(db, client_id)
     # без потолка следующий план не нужен, пока осталась хоть какая-то работа
-    return Stock(known, unwritten, unwritten * MONTH_DAYS > cap * UNWRITTEN_DAYS or ahead * MONTH_DAYS > cap * AHEAD_DAYS)
+    return Stock(known, unwritten, held * MONTH_DAYS > cap * UNWRITTEN_DAYS or ahead * MONTH_DAYS > cap * AHEAD_DAYS, outdated)
 
 
 def _waits_approval(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> bool:
@@ -132,7 +163,7 @@ def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> tupl
     тему сверх них. (None, None): план есть. (None, код WHY): план нужен, но собрать его не из чего."""
     if _waits_approval(db, client_id, site, ts):
         return None, None
-    known, unwritten, enough = stock(db, client_id)
+    known, unwritten, enough, outdated = stock(db, client_id)
     if enough:
         return None, None
     if service_hold.service_hold(db, client_id) is not None or not service_package.month_cap(db, client_id)[0]:
@@ -143,7 +174,8 @@ def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> tupl
     if gap is not None:
         return None, gap
     pkg = service_package.open_package(db, client_id)
-    if pkg is not None and service_package.remaining_of(db, pkg, reserve_queue=True, extra_queued=unwritten) <= 0:
+    if pkg is not None and service_package.remaining_of(db, pkg, reserve_queue=True,
+                                                            extra_queued=0 if outdated else unwritten) <= 0:
         return None, "limit"  # оплаченный объем уже занят написанным и согласованным
     closed = known | set(svc._vetoes(db, client_id, site))
     closed |= {k for k, r in svc._reviews(db, client_id, site).items() if r["decision"] == "refuse"}
@@ -182,12 +214,18 @@ def accept(db: Session, client_id, result: dict, known: frozenset) -> None:
         # тем для статей нет, но часть набора ждет решения человека: новый набор пока не нужен
         waits = any(t["decision"] == "check" and not t["vetoed"] and t["key"] not in known for t in result["topics"])
         raise svc.StrategyError("draft_not_ready", why="review" if waits else "empty")
+    have = stock(db, client_id)
+    if have.outdated and not _enough_demand({t["key"] for t in cards if t["decision"] == "new" and t.get("demand")}
+                                            - known, have.unwritten):
+        raise svc.StrategyError("draft_not_ready", why="empty")  # правила отсеяли темы с числом: прежний план остается
 
 
 def missing(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> str | None:
     """Чего не хватает новому плану (код WHY) для шагов админки. None: план есть или система соберет его ближайшим
     проходом. Тот же расчет, что у сборки, без записи и блокировок: годится и для сеанса READ ONLY."""
     known, why = due(db, client_id, site, ts)
+    if _still_written(db, client_id):
+        return None
     if known is None:
         return why
     try:
@@ -196,6 +234,11 @@ def missing(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> 
     except svc.StrategyError as exc:
         return exc.extra.get("why")
     return None
+
+
+def _still_written(db: Session, client_id) -> bool:
+    """Замена плана без спроса не вышла: по прежнему плану пишут, работа не стоит, и тревоги нет."""
+    return stock(db, client_id).outdated and writing(db, client_id)
 
 
 def approve_ready(db: Session, client_id) -> bool:
@@ -231,12 +274,14 @@ def run(db: Session, client_id) -> Step:
         return Step()
     known, why = due(db, client_id, site, svc.topic_set_of(db, client_id, site))
     if known is None:
-        return Step(why=why)
+        return Step(why=None if _still_written(db, client_id) else why)
     try:
         with db.begin_nested():
             row = svc.build(db, client_id, None, follow_up=True)
     except svc.StrategyError as exc:
         if exc.code not in WAITS:
             raise
+        if _still_written(db, client_id):
+            return Step()
         return Step(why=exc.extra.get("why") if exc.code == "draft_not_ready" else "limit")
     return Step(row, approve_ready(db, client_id))

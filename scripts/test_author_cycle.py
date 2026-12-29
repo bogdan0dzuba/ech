@@ -4,6 +4,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -173,6 +174,9 @@ class Model:
             if "shop-b.example" in text:  # одинаковые статьи двух клиентов в main не проходят (Issue #1569)
                 for topic in TOPICS:
                     r = r.replace(body(topic), body(topic, 1))
+            page = re.search(r"^- (https://\S+) \| ", text, re.M)  # автор ссылается на страницу из задания, если ее там назвали
+            if page and r.startswith("# "):
+                r += f"\nПосмотрите, [что делает мастерская]({page.group(1)}).\n"
         return {"model": payload["model"], "usage": {"prompt_tokens": 100, "completion_tokens": 200},
                 "choices": [{"finish_reason": finish, "message": {"content": r}}]}
 

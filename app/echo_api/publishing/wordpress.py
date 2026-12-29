@@ -580,6 +580,10 @@ class WordPressAdapter:
             return None
         return list({s["id"]: s for s in out}.values())
 
+    def segment_section(self):
+        """id рубрики для страниц под отрасли или None: такой рубрики нет, она не одна или список не прочитался."""
+        return wp_sections.pick_segment(self.sections(self._clock() + SECTION_DEADLINE) or [])
+
     # --- картинки в медиатеке --------------------------------------------------------------------------------------
 
     def _media_token(self, key, img):

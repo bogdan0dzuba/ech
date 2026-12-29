@@ -162,6 +162,7 @@ class Outgoing:
     images: tuple = ()   # Image: картинки версии (site или обложка для tg); адаптер без `supports_media` их не получает, публикатор не вызывает
     cover: str = ""      # канал: обложка поста «предмет: слова», картинку рисует адаптер (covers.py); важнее обложки статьи
     markdown: str = ""   # текст статьи после front matter, как в файле (только канал site)
+    segment: str = ""    # отрасль покупателя: страница под отрасль, у площадки для нее может быть свой раздел (только site)
     # markdown в базе не дает согласованный html (изменен мимо импорта): канал, которому нужен markdown, отказывает
     # (markdown_hash_mismatch), остальные идут по html, он сверен отдельно (html_hash_mismatch)
     markdown_mismatch: bool = False

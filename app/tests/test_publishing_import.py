@@ -196,6 +196,27 @@ def test_changed_text_resets_approval_and_variants(db, cid, tmp_path):
     assert v.approved_sha256 is None  # факты варианта взяты из статьи (14.6)
 
 
+def test_segment_is_saved_changed_and_checked(db, cid, tmp_path):
+    p = write(tmp_path)
+    run_import(tmp_path)
+    assert art(db).segment == ""
+    write(tmp_path, segment=" логистика ")
+    run_import(tmp_path)
+    assert art(db).segment == "логистика"
+    write(tmp_path, segment="я" * 60)
+    assert pa(p).segment == "я" * 60
+    for bad in ("я" * 61, "<b>"):
+        write(tmp_path, segment=bad)
+        with pytest.raises(ImportFileError, match="segment"):
+            pa(p)
+
+
+def test_new_article_keeps_its_segment(db, cid, tmp_path):
+    write(tmp_path, segment="логистика")
+    run_import(tmp_path)
+    assert art(db).segment == "логистика"
+
+
 def test_description_or_date_change_is_new_version(db, cid, tmp_path):
     write(tmp_path)
     run_import(tmp_path)

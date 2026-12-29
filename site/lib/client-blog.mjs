@@ -110,11 +110,13 @@ function postFromItem(it) {
   if (badHeadText(description)) problems.push('description');
   if (!validDate(it.date)) problems.push('date');
   if (typeof it.html !== 'string' || !it.html.trim() || it.html.length > MAX_HTML) problems.push('html');
+  const segment = it.segment === undefined ? '' : headText(it.segment);
+  if (badHeadText(segment)) problems.push('segment');
   if (problems.length) throw new Error(`неверные поля: ${problems.join(', ')}`);
   const text = it.html.replace(/<[^>]*>/g, ' ');
   return {
     slug: it.slug, title, description: description || title, date: it.date, updated: it.date,
-    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: it.html,
+    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: it.html, segment: segment.charAt(0).toUpperCase() + segment.slice(1),
     words: text.split(/\s+/).filter(Boolean).length,
   };
 }
@@ -152,6 +154,9 @@ export function loadClientPosts(data, cfg) {
 }
 
 // ---------- Страницы ----------
+
+// Страницы под отрасли покупателей (docs/STRATEGY.md, раздел 5а): отдельный список вместо общей ленты статей.
+const SEGMENTS = '/otrasli/';
 
 const url = (cfg, path) => `https://${cfg.host}${path}`;
 
@@ -210,7 +215,7 @@ ${metrika(cfg)}
 </head>
 <body>
 <a class="skip" href="#main">К содержанию</a>
-<header class="top"><div class="wrap bar"><a class="logo" href="/">${esc(cfg.name)}<span class="logo-s"> · блог</span></a>${toSite}</div></header>
+<header class="top"><div class="wrap bar"><a class="logo" href="/">${esc(cfg.name)}<span class="logo-s"> · блог</span></a>${page.segments ? html`<a class="to-site" href="${SEGMENTS}">Отрасли</a>` : ''}${toSite}</div></header>
 <main id="main">
 ${page.body}
 </main>
@@ -236,14 +241,25 @@ function indexPage(cfg, posts, year) {
   };
 }
 
+function segmentsPage(cfg, posts, year) {
+  const description = `Кому и в чем помогает ${cfg.name}: отдельная страница для каждой отрасли.`;
+  return {
+    path: SEGMENTS, title: `Отрасли: ${cfg.name}`, description, year,
+    breadcrumbs: [{ name: `Блог ${cfg.name}`, path: '/' }, { name: 'Отрасли', path: SEGMENTS }],
+    body: html`<section class="wrap prose"><nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Блог</a></nav>
+<h1>Отрасли</h1><p class="lead">${description}</p>
+<ul class="cards">${posts.map((p) => html`<li class="card"><p class="small faint">${p.segment}</p><a class="card-t" href="/${p.slug}/">${p.title}</a><p class="muted">${p.description}</p></li>`)}</ul></section>`,
+  };
+}
+
 function postPage(cfg, p, year) {
   const link = url(cfg, `/${p.slug}/`);
   const bodyUrl = `${link}#${ARTICLE_BODY_ID}`; // граница текста статьи: blog.mjs, ARTICLE_BODY_ID
   return {
     path: `/${p.slug}/`, title: p.title, description: p.description, year, ogType: 'article',
-    breadcrumbs: [{ name: `Блог ${cfg.name}`, path: '/' }, { name: p.title, path: `/${p.slug}/` }],
+    breadcrumbs: [{ name: `Блог ${cfg.name}`, path: '/' }, ...(p.segment ? [{ name: 'Отрасли', path: SEGMENTS }] : []), { name: p.title, path: `/${p.slug}/` }],
     body: html`<article class="wrap prose">
-<nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Блог</a></nav>
+<nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Блог</a>${p.segment ? html` / <a href="${SEGMENTS}">Отрасли</a>` : ''}</nav>
 <h1>${p.title}</h1>
 <p class="small muted"><time datetime="${p.date}">${p.dateRu}</time>${p.updated !== p.date ? html` · обновлено <time datetime="${p.updated}">${p.updatedRu}</time>` : ''}</p>
 <div id="${ARTICLE_BODY_ID}">${raw(p.content)}</div>
@@ -270,16 +286,24 @@ function css(cfg, base) {
 }
 
 // Набор файлов блога: путь внутри каталога клиента -> содержимое. Путь статьи = slug.
-export function renderClientBlog(cfg, posts, { today, cssBase }) {
+export function renderClientBlog(cfg, all, { today, cssBase }) {
   const year = today.slice(0, 4);
   const files = new Map();
+  // Адрес раздела занят обычной статьей: раздела нет, страницы отраслей стоят в общей ленте.
+  const taken = all.some((p) => `/${p.slug}/` === SEGMENTS);
+  const posts = taken ? all.map((p) => ({ ...p, segment: '' })) : all;
+  const byIndustry = posts.filter((p) => p.segment);
+  const segments = byIndustry.length > 0;
+  const plain = posts.filter((p) => !p.segment); // обычных статей еще нет: на главной блога стоят страницы отраслей
   // Порядок записи важен: сначала страницы статей и стили, список и sitemap последними (ссылки не ведут в пустоту).
-  for (const p of posts) files.set(`${p.slug}/index.html`, layout(cfg, postPage(cfg, p, year)));
+  for (const p of posts) files.set(`${p.slug}/index.html`, layout(cfg, { ...postPage(cfg, p, year), segments }));
+  if (segments) files.set('otrasli/index.html', layout(cfg, { ...segmentsPage(cfg, byIndustry, year), segments }));
   files.set('styles.css', css(cfg, cssBase));
-  files.set('404.html', layout(cfg, notFoundPage(cfg, year)));
-  files.set('index.html', layout(cfg, indexPage(cfg, posts, year)));
+  files.set('404.html', layout(cfg, { ...notFoundPage(cfg, year), segments }));
+  files.set('index.html', layout(cfg, { ...indexPage(cfg, plain.length ? plain : posts, year), segments }));
   const lastIndex = posts.map((x) => x.updated).sort().pop();
   const urls = [`  <url><loc>${url(cfg, '/')}</loc>${lastIndex ? `<lastmod>${lastIndex}</lastmod>` : ''}</url>`,
+    ...(segments ? [`  <url><loc>${url(cfg, SEGMENTS)}</loc><lastmod>${byIndustry.map((x) => x.updated).sort().pop()}</lastmod></url>`] : []),
     ...posts.map((p) => `  <url><loc>${url(cfg, `/${p.slug}/`)}</loc><lastmod>${p.updated}</lastmod></url>`)];
   files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
   // Файл ключа IndexNow только у индексируемого блога: закрытому от индексации блогу поисковики не нужны.

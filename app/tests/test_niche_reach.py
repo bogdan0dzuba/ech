@@ -94,19 +94,14 @@ def test_request_over_the_run_limit_is_refused():
 
 # ---------- Telegram ----------
 
-HEAD = ('<div class="tgme_channel_info_counters"><div class="tgme_channel_info_counter"><span class="counter_value">%s'
-        '</span> <span class="counter_type">subscribers</span></div><div class="tgme_channel_info_counter">'
-        '<span class="counter_value">900</span> <span class="counter_type">photos</span></div></div>')
-
-
-def test_text_media_and_members_of_a_telegram_page():
-    page = HEAD % "12.5K" + (
+def test_text_and_media_of_a_telegram_page():
+    page = (
         message(5, "1.2K", text='Котел шумит?<br/>Три причины:<div class="q">накипь</div>и воздух &amp; грязь',
                 extra='<a class="tgme_widget_message_photo_wrap" href="#"></a>')
         + message(6, "300", text="Опрос", extra='<div class="tgme_widget_message_poll"></div>')
         + message(7, "80", text=None, extra='<i class="tgme_widget_message_video_player"></i>'))
     got, asked = telegram(page)
-    assert (got.status, got.members, got.link) == ("ok", 12500, "https://t.me/lead/")
+    assert (got.status, got.link) == ("ok", "https://t.me/lead/")
     assert asked == ["https://t.me/s/lead", "https://t.me/s/lead?before=5"]
     five, six, seven = got.posts
     assert (five.id, five.views, five.day, five.media) == (5, 1200, DAY - timedelta(days=10), {"photo"})
@@ -164,8 +159,7 @@ def test_time_is_over():
 
 def record(number, views=100, days=10, text="Как выбрать котел", **kw):
     at = datetime.combine(DAY - timedelta(days=days), datetime.min.time(), nr.MSK) + timedelta(hours=12)
-    return {"id": number, "date": int(at.timestamp()), "text": text, "views": {"count": views}, "likes": {"count": 7},
-            "comments": {"count": 2}, "reposts": {"count": 1}, **kw}
+    return {"id": number, "date": int(at.timestamp()), "text": text, "views": {"count": views}, **kw}
 
 
 def api(group, *walls):
@@ -189,18 +183,17 @@ def vk(group, *walls):
     return nr.read_vk("kotly", SINCE, KEY, FAR, transport), calls
 
 
-OPEN = {"groups": [{"id": 7, "members_count": 1250, "is_closed": 0}]}
+OPEN = {"groups": [{"id": 7, "is_closed": 0}]}
 
 
 def test_vk_records():
     got, calls = vk(OPEN, [record(1, is_pinned=1), record(2, copy_history=[{}]), record(3, marked_as_ads=1),
                            record(4, attachments=[{"type": "photo"}, {"type": "link"}, None]),
                            {**record(5), "views": None}, {"id": "x"}, None])
-    assert (got.status, got.members, got.link) == ("ok", 1250, "https://vk.com/wall-7_")
+    assert (got.status, got.link) == ("ok", "https://vk.com/wall-7_")
     assert [(p.id, p.foreign, p.paid, p.views) for p in got.posts] == [(2, True, False, 100), (3, False, True, 100),
                                                                        (4, False, False, 100), (5, False, False, None)]
     assert got.posts[2].media == {"photo"} and got.posts[2].day == DAY - timedelta(days=10)
-    assert (got.posts[2].reactions, got.posts[2].comments, got.posts[2].reposts) == (7, 2, 1)
     assert [c[1].get("offset") for c in calls] == [None, "0"] and calls[1][1]["owner_id"] == "-7"
 
 
@@ -242,7 +235,7 @@ def test_small_channels_and_short_history():
     assert nr.compared([post(n, 0) for n in range(9)] + [post(9, 700)], DAY)[2][0].id == 9  # ноль просмотров не делит
 
 
-@pytest.mark.parametrize("text", ["Реклама. ООО Ромашка, erid: 2Vt", "Скидка\nРеклама", "Пост на правах рекламы",
+@pytest.mark.parametrize("text", ["Реклама. ООО Ромашка, erid: 2Vt", "Скидка\n\n реклама \n", "Пост на правах рекламы",
                                   "Котлы #реклама", "Рекламодатель ООО Ромашка"])
 def test_paid_posts(text):
     assert nr._PAID.search(text)
@@ -250,6 +243,15 @@ def test_paid_posts(text):
 
 def test_story_about_advertising_is_not_paid():
     assert not nr._PAID.search("Реклама в Директе съела бюджет: три причины") and not nr._PAID.search("перидот")
+
+
+@pytest.mark.parametrize("text, contest", [
+    ("Большой розыгрыш котла", True), ("Разыгрываем насос", True), ("Выиграйте котел", True), ("Гивэвей!", True),
+    ("Итоги нашего летнего конкурса", True), ("Участвуйте в конкурсе", True), ("Объявляем конкурс", True),
+    ("Как выиграть суд у застройщика", False), ("Конкурсный управляющий забрал дом", False),
+    ("Победитель тендера не вышел на объект", False), ("Условия, при которых котел шумит", False)])
+def test_contest_is_not_a_topic_but_a_lawsuit_is(text, contest):
+    assert bool(nr._CONTEST.search(text)) is contest
 
 
 def test_words_leave_without_people_links_and_nicks():
@@ -261,10 +263,28 @@ def test_words_leave_without_people_links_and_nicks():
     assert nr.said("\n 🔥 12 \n") is None and nr.said("") is None
 
 
+@pytest.mark.parametrize("text, want", [
+    ("Спросили [id229404|Мельник] о котле", "Спросили о котле"), ("@id229404 (Мельник) ответил", "ответил"),
+    ("В [club12|Котлы и печи] обзор", "В Котлы и печи обзор"), ("[https://vk.com/id5|Иван] о котле", "ИМЯ1 о котле"),
+    ("[idea.ru|Идеи] для кухни", "Идеи для кухни"), ("В телеграм marina_shop про котлы", "В про котлы"),
+    ("Инстаграм reels для салона", "Инстаграм reels для салона"), ("Магазин kotly.shop открылся", "Магазин открылся"),
+    ("мой-сайт.рф о котлах", "о котлах"), ("Пишем на Node.js, т.е. быстро", "Пишем на Node.js, т.е. быстро")])
+def test_pages_of_people_nicks_and_addresses_leave_nothing(text, want):
+    assert nr.said(text) == (want, "")
+
+
+def test_surname_on_the_next_line_is_hidden():
+    assert "Мельник" not in "".join(nr.said("Рассказывает Ольга\nМельник о котлах"))
+
+
 def test_long_words_are_cut():
     title, rest = nr.said("слово " * 60 + "\n" + "дальше " * 90)
     assert len(title) <= nr.TITLE + 1 and title.endswith("слово…")
     assert len(rest) <= nr.REST + 1 and rest.endswith("дальше…")
+    for size in range(150, 162):  # метка длиннее имени, а длиннее предела скрипт не примет ни одного ответа
+        names = "Оля и Аня рассказали " + "слово " * 40
+        title, rest = nr.said(names[:size] + "\n" + names + names[:size])
+        assert len(title) <= nr.TITLE + 1 and len(rest) <= nr.REST + 1, size
 
 
 def test_text_that_cannot_be_cleaned_does_not_leave(monkeypatch):
@@ -289,10 +309,10 @@ def test_signs(text, media, want):
 def test_client_snapshot():
     usual = [post(n, 100) for n in range(1, 21)]
     loud = [post(50 + n, 1000 + n, "Котел шумит? %d" % n) for n in range(8)]
-    club = [*usual, post(60, 2550, "Окна потеют", reposts=4), post(61, 9000, "")]
-    channels = {"big": nr.Source("ok", 5000, usual + loud, "https://t.me/big/"), "gone": nr.Source("closed"),
-                "small": nr.Source("ok", None, [post(1, 100)], "https://t.me/small/"),
-                "club": nr.Source("ok", 90, club, "https://vk.com/wall-7_")}
+    club = [*usual, post(60, 2550, "Окна потеют"), post(61, 9000, "")]
+    channels = {"big": nr.Source("ok", usual + loud, "https://t.me/big/"), "gone": nr.Source("closed"),
+                "small": nr.Source("ok", [post(1, 100)], "https://t.me/small/"),
+                "club": nr.Source("ok", club, "https://vk.com/wall-7_")}
     counts = Counter()
     asked = []
 
@@ -309,7 +329,7 @@ def test_client_snapshot():
         ("https://t.me/big/%d" % n, 10) for n in range(57, 51, -1)]
     assert got["posts"][0] == {
         "url": "https://vk.com/wall-7_60", "platform": "vk", "name": "club", "date": ago(10), "views": 2550,
-        "times": 25, "reactions": None, "comments": None, "reposts": 4, "title": "Окна потеют", "text": ""}
+        "times": 25, "title": "Окна потеют", "text": ""}
     seen = [8, 8, 2.29, 1.21]  # ждали 8 * 8 / 28
     assert got["forms"]["telegram"] == {"posts": 28, "hits": 8, "signs": {
         **{k: [0, 0, 0, 0] for k in nr.SIGNS}, "question": seen, "number": seen, "short": [28, 8, 8, 0]}}
@@ -321,8 +341,8 @@ def test_habit_of_one_channel_is_not_a_reason_for_views():
     """Канал, где фото в каждой записи, набирает чаще другого: по общей куче фото казалось бы причиной."""
     def channel(photo, loud):
         media = frozenset({"photo"} if photo else ())
-        return nr.Source("ok", 1, [nr.Post(n, DAY - timedelta(days=9), 5000 if n < loud else 1000, "Слово", media)
-                                   for n in range(20)], "https://t.me/x/")
+        return nr.Source("ok", [nr.Post(n, DAY - timedelta(days=9), 5000 if n < loud else 1000, "Слово", media)
+                                for n in range(20)], "https://t.me/x/")
     channels = {"lucky": channel(True, 8), "plain": channel(False, 1)}
     got = nr.client([("telegram", "lucky"), ("telegram", "plain")], DAY, lambda _p, name, _s: channels[name], Counter())
     form = got["forms"]["telegram"]
@@ -331,7 +351,7 @@ def test_habit_of_one_channel_is_not_a_reason_for_views():
 
 def test_one_client_does_not_get_more_than_the_limit():
     posts = [post(n, 100) for n in range(1, 21)] + [post(50 + n, 1000) for n in range(6)]
-    source = nr.Source("ok", 1, posts, "https://t.me/x/")
+    source = nr.Source("ok", posts, "https://t.me/x/")
     counts = Counter()
     got = nr.client([("telegram", "kanal%d" % n) for n in range(8)], DAY, lambda *_a: source, counts)
     assert len(got["posts"]) == counts["posts"] == nr.TOP
@@ -350,6 +370,19 @@ def test_build_without_the_key_still_reads_telegram(monkeypatch):
 
     monkeypatch.setattr(vk_reader, "_saved_key", broken)
     assert nr._key() is None
+
+
+@pytest.mark.parametrize("odd", [{"date": 10**18}, {"date": -10**14}, {"attachments": 5}, {"views": 5}])
+def test_strange_answer_of_one_channel_does_not_stop_the_others(odd):
+    fetch, _ = site(message(1))
+    items = [("a", [("vk", "kotly"), ("telegram", "lead")])]
+    got = nr.build(items, fetch, lambda: KEY, api(OPEN, [{**record(1), **odd}])[0], DAY)
+    assert [s["status"] for s in got["items"][0]["sources"]] == ["no_data", "few"]
+
+
+def test_long_text_is_read_only_from_the_start():
+    assert len(vk(OPEN, [record(1, text="слово " * 3000)])[0].posts[0].text) == nr.TEXT
+    assert len(telegram(message(1, text="слово " * 3000))[0].posts[0].text) == nr.TEXT
 
 
 def test_build_stops_at_the_run_budget(monkeypatch):
@@ -374,7 +407,7 @@ def test_repository_script_and_server_understand_each_other(tmp_path):
     items = nr.parse(json.dumps(script.build_request(tmp_path)[0]))
     assert items == [("klient", [("telegram", "lead"), ("telegram", "gone"), ("vk", "kotly")])]
     page = "".join(message(n, "100" if n < 20 else "5K", text="Совет %d " % n + "слово " * 200) for n in range(1, 22))
-    wall = [record(n, 9000 if n == 30 else 90, text="Окна\nтекут", likes={"count": 3}) for n in range(10, 31)]
+    wall = [record(n, 9000 if n == 30 else 90, text="Окна\nтекут") for n in range(10, 31)]
 
     def fetch(url):
         return page if "/lead" in url else "<html></html>"

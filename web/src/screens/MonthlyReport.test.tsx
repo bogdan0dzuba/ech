@@ -199,7 +199,7 @@ describe("страница отчета", () => {
     const r = demo();
     page({ ...r, materials: { ...r.materials, research: { materials: 2, topics: ["А", "Б", "В", "Г", "Д", "Е"] } } });
     const text = (await screen.findByRole("region", { name: "Что вышло" })).textContent;
-    expect(text).toContain("нашли в поиске 2 свежих материала о ваших услугах. В список");
+    expect(text).toContain("изучили 2 свежих материала других авторов по вашей теме. В список");
     expect(text).toContain("В список тем добавили: «А», «Б», «В», «Г», «Д» и еще 1.");
     cleanup();
     page({ ...r, materials: { ...r.materials, research: null } });

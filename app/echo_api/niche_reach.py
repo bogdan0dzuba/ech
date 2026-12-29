@@ -6,11 +6,12 @@ Telegram читаем с открытой страницы `t.me/s/<имя>`, В
 Наружу идут только записи, которые набрали в HIT раз больше и выше: ссылка, дата, числа, первая строка и начало
 текста без людей, ников и адресов (labels.py). Просмотры копятся первые дни, записи моложе READY дней не считаем.
 
-Реклама, розыгрыши, чужие и закрепленные записи набирают по другим причинам: темой они не становятся.
+Реклама, розыгрыши, репосты и закрепленные записи ВКонтакте набирают по другим причинам: темой они не становятся.
 В базу ничего не пишем, тексты на сервере не остаются. В счетчиках только числа: их печатает публичный журнал.
 """
 import json
 import re
+import signal
 import statistics
 import sys
 import time
@@ -20,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
-from echo_api import audit_activity, crypto, labels, post_results, vk_reader
+from echo_api import audit_activity, crypto, labels, vk_reader
 from echo_api.audit_activity import HOST, MSK
 from echo_api.site_probe import ProbeError
 
@@ -34,17 +35,25 @@ MIN_POSTS = 10  # по меньшему числу записей обычную
 HIT, MIN_VIEWS = 2, 500  # в крошечном канале и десятикратный рост ни о чем не говорит
 TOP_SOURCE, TOP = 6, 40  # записей от канала и от клиента: один удачливый канал не должен занять весь список
 TITLE, REST = 160, 240  # знаков первой строки и начала остального текста
+TEXT = 5000  # дальше запись не читаем: у ВКонтакте бывает и 16 тысяч знаков
 TG_PAGES, VK_PAGES = 6, 2  # на странице Telegram около 20 записей, у ВКонтакте 100
 SOURCE_BUDGET, RUN_BUDGET = 40.0, 900.0  # секунд на канал и на запуск
 PAUSE = 0.5  # перед каждым запросом: ВКонтакте разрешает три в секунду
 SHORT, LONG = 500, 1500
 SIGNS = ("question", "number", "short", "long", "list", "photo", "video", "poll")
 
-_PAID = re.compile(r"\berid\b|рекламодател|на правах реклам|#реклама|(?:^|[\n.!|•])\s*реклама\s*(?:[.|:\n]|$)", re.I)
-_CONTEST = re.compile(r"розыгрыш|разыгр|конкурс|гивэвей|\bgiveaway\b|выигра(?:й|ть|ет)|победител[ья]", re.I)
-_ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\b[\w.-]+\.(?:ru|com|me|org|net|io|рф|pro|online)\b\S*"
-                      r"|\S+@\S+|(?<!\w)@\w+", re.I)
-_ITEM = re.compile(r"^\s*(?:[-–—•▪◾▫✅✔➡👉🔹🔸📌*]|\d{1,2}[.)])", re.M)
+_PAID = re.compile(r"\berid\b|рекламодател|на правах реклам|#реклама"
+                   r"|(?:^|[\n.!|•])[ \t]*реклама[ \t]*(?:[.|:\n]|$)", re.I)
+# «выиграть суд», «конкурсный управляющий», «победитель тендера» это темы, а не розыгрыш
+_CONTEST = re.compile(r"розыгрыш|разыгр|гивэвей|\bgiveaway\b|\bвыиграй"
+                      r"|\b(?:наш|услови|итог|участ|победител|объявля)\w*\s+(?:\w+\s+){0,2}"
+                      r"конкурс(?:а|е|у|ы|ом|ов)?\b", re.I)
+# разметка ВКонтакте: [id1|Имя] и @id1 (Имя) это страница человека, [club1|Название] и [https://a.ru|текст] ссылки
+_PERSON = re.compile(r"\[id\d+\|[^\[\]\n]{0,300}\]|[@*]?\bid\d+\b(?:[ \t]*\([^()\n]{1,100}\))?")
+_LINKED = re.compile(r"\[[^\[\]|\n]{1,300}\|([^\[\]\n]{0,300})\]")
+_ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+|(?<!\w)@\w+|\b[\w.-]+\.(?:рф|сайт|онлайн|москва)\b\S*"
+                      r"|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?!js\b)[a-z]{2,24}\b\S*", re.I)
+_ITEM = re.compile(r"^[ \t]*(?:[-–—•▪◾▫✅✔➡👉🔹🔸📌*]|\d{1,2}[.)])", re.M)
 _WORD = re.compile(r"[а-яёa-z]{3}", re.I)
 _MEDIA = {"tgme_widget_message_photo_wrap": "photo", "tgme_widget_message_video_player": "video",
           "tgme_widget_message_roundvideo_player": "video", "tgme_widget_message_poll": "poll"}
@@ -63,15 +72,11 @@ class Post:
     media: frozenset = frozenset()
     foreign: bool = False  # репост: просмотры и тема не этого канала
     paid: bool = False
-    reactions: int | None = None
-    comments: int | None = None
-    reposts: int | None = None
 
 
 @dataclass
 class Source:
     status: str  # ok, few, closed, not_group, no_key, no_data
-    members: int | None = None
     posts: list[Post] = field(default_factory=list)
     link: str = ""  # начало адреса записи, дальше ее номер
 
@@ -100,20 +105,17 @@ def parse(text: str) -> list[tuple[str, list[tuple[str, str]]]]:
 
 # ---------- Telegram ----------
 
-class _Page(post_results._Feed):
-    """Страница t.me/s еще с текстом, вложениями и числом подписчиков."""
+class _Page(audit_activity._Feed):
+    """Страница t.me/s еще с текстом и вложениями записей."""
 
     def __init__(self):
         super().__init__()
         self.texts: dict[int, list[str]] = {}
         self.media: dict[int, set[str]] = {}
         self.foreign: set[int] = set()
-        self.members: int | None = None
         self._now: int | None = None  # запись, внутри которой мы сейчас; у служебной None
         self._depth = 0  # вложенность div внутри текста записи
         self._quote = False  # внутри строки записи, на которую отвечают: она с тем же классом, что и текст
-        self._counter: int | None = None
-        self._span = ""
 
     def handle_starttag(self, tag, attrs):
         before = len(self.posts)
@@ -124,7 +126,6 @@ class _Page(post_results._Feed):
             self._now, self._depth, self._quote = self.posts[-1][0] if len(self.posts) > before else None, 0, False
         elif tag == "a" and "tgme_widget_message_reply" in classes:
             self._quote = True
-        self._span = next((c for c in classes if c in ("counter_value", "counter_type")), "")
         if self._now is None:
             return
         if self._foreign:
@@ -147,21 +148,14 @@ class _Page(post_results._Feed):
         super().handle_data(data)
         if self._depth and self._now is not None:
             self.texts[self._now].append(data)
-        elif self._span == "counter_value":
-            found = audit_activity._VIEWS.fullmatch(data.strip())
-            scale = {"": 1, "K": 1000, "M": 1_000_000}
-            self._counter = int(float(found[1]) * scale[found[2].upper()]) if found else None
-        elif self._span == "counter_type" and data.strip().startswith("subscriber"):
-            self.members = self._counter
-        self._span = ""
 
     def read(self) -> list[Post]:
         out = []
         for number, day, views in self.posts:
             if day is not None:
                 text = "".join(self.texts.get(number, ()))
-                out.append(Post(number, day, views, text, frozenset(self.media.get(number, ())), number in self.foreign,
-                                bool(_PAID.search(text)), self.reactions.get(number)))
+                out.append(Post(number, day, views, text[:TEXT], frozenset(self.media.get(number, ())),
+                                number in self.foreign, bool(_PAID.search(text))))
         return out
 
 
@@ -181,14 +175,14 @@ def _again(fetch: Callable[[str], str], url: str, until: float) -> str:
 
 def read_telegram(name: str, since: date, fetch: Callable[[str], str], until: float) -> Source:
     posts: dict[int, Post] = {}
-    members, before, asked = None, None, False
+    before, asked = None, False
     for _ in range(TG_PAGES):
         page = _Page()
         try:
             page.feed(_again(fetch, "https://%s/s/%s%s" % (HOST, name, "?before=%d" % before if before else ""), until))
         except ProbeError:
             break  # что успели прочитать, то и сравним
-        asked, members = True, members or page.members
+        asked = True
         new = [p for p in page.read() if p.id not in posts]
         posts.update((p.id, p) for p in new)
         if not new or not page.lowest or page.lowest <= 1 or min(p.day for p in new) < since:
@@ -196,28 +190,22 @@ def read_telegram(name: str, since: date, fetch: Callable[[str], str], until: fl
         before = page.lowest
     if not posts:
         return Source("closed" if asked else "no_data")
-    return Source("ok", members, list(posts.values()), "https://%s/%s/" % (HOST, name))
+    return Source("ok", list(posts.values()), "https://%s/%s/" % (HOST, name))
 
 
 # ---------- ВКонтакте ----------
-
-def _number(raw: dict, name: str) -> int | None:
-    value = raw.get(name)
-    value = value.get("count") if isinstance(value, dict) else None
-    return value if type(value) is int and value >= 0 else None
-
 
 def _vk_post(raw) -> Post | None:
     """None: ответ без номера и даты или закрепленная запись. Она месяцами висит первой, и ее просмотры не сравнить."""
     if not isinstance(raw, dict) or raw.get("is_pinned") or type(raw.get("id")) is not int \
             or type(raw.get("date")) is not int:
         return None
-    text = raw.get("text") if isinstance(raw.get("text"), str) else ""
+    text, views = str(raw.get("text") or ""), (raw.get("views") or {}).get("count")
     kinds = {x.get("type") for x in raw.get("attachments") or () if isinstance(x, dict)}
-    return Post(raw["id"], datetime.fromtimestamp(raw["date"], UTC).astimezone(MSK).date(), _number(raw, "views"), text,
+    return Post(raw["id"], datetime.fromtimestamp(raw["date"], UTC).astimezone(MSK).date(),
+                views if type(views) is int and views >= 0 else None, text[:TEXT],
                 frozenset(kinds & {"photo", "video", "poll"}), bool(raw.get("copy_history")),
-                bool(raw.get("marked_as_ads") or _PAID.search(text)),
-                _number(raw, "likes"), _number(raw, "comments"), _number(raw, "reposts"))
+                bool(raw.get("marked_as_ads") or _PAID.search(text)))
 
 
 def read_vk(name: str, since: date, key: str, until: float, transport=None) -> Source:
@@ -240,9 +228,7 @@ def read_vk(name: str, since: date, key: str, until: float, transport=None) -> S
         posts.update((p.id, p) for p in new)
         if len(items) < vk_reader.PAGE or not new or min(p.day for p in new) < since:
             break
-    members = group.get("members_count")
-    return Source("ok", members if type(members) is int else None, list(posts.values()),
-                  "https://vk.com/wall-%d_" % group["id"])
+    return Source("ok", list(posts.values()), "https://vk.com/wall-%d_" % group["id"])
 
 
 # ---------- сравнение ----------
@@ -290,17 +276,19 @@ def _cut(text: str, limit: int) -> str:
 
 def said(text: str) -> tuple[str, str] | None:
     """Первая строка и начало остального без людей, адресов и ников. None: слов нет или человека скрыть не удалось."""
-    clean = "".join(ch for ch in _ADDRESS.sub(" ", text).replace("\t", " ").replace("#", " ")
+    clean = _ADDRESS.sub(" ", _LINKED.sub(r"\1", _PERSON.sub(" ", text)))
+    clean = labels._NICK.sub(lambda m: " " if re.search(r"[\d_.]", m[0]) else m[0], clean)
+    clean = "".join(ch for ch in clean.replace("\t", " ").replace("#", " ")
                     if ch == "\n" or unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co"))
     lines = [x for x in (" ".join(line.split()) for line in clean.splitlines()) if _WORD.search(x)]
     if not lines:
         return None
-    one = labels.Labels()
-    try:
-        return (one.hide(_cut(lines[0], TITLE), keep=frozenset()),
-                one.hide(_cut(" ".join(lines[1:]), REST), keep=frozenset()))
+    try:  # одним текстом: имя в конце первой строки, а фамилия в начале второй
+        hidden = labels.Labels().hide(_cut(lines[0], TITLE) + "\n" + _cut(" ".join(lines[1:]), REST), keep=frozenset())
     except labels.Leak:
         return None
+    title, _, rest = hidden.partition("\n")
+    return _cut(title, TITLE), _cut(rest, REST)  # еще раз: метка бывает длиннее имени
 
 
 def client(sources: list[tuple[str, str]], today: date, read: Callable[[str, str, date], Source],
@@ -314,8 +302,8 @@ def client(sources: list[tuple[str, str]], today: date, read: Callable[[str, str
         usual, fair, hits = compared(source.posts, today)
         status = "few" if source.status == "ok" and not usual else source.status
         counts["read_" + status] += 1
-        seen.append({"platform": platform, "name": name, "status": status, "members": source.members,
-                     "posts": len(fair), "median": int(usual), "hits": len(hits)})
+        seen.append({"platform": platform, "name": name, "status": status, "posts": len(fair), "median": int(usual),
+                     "hits": len(hits)})
         if not usual:
             continue
         form = forms.setdefault(platform, {"posts": 0, "hits": 0, "signs": {k: [0, 0, 0.0, 0.0] for k in SIGNS}})
@@ -331,8 +319,7 @@ def client(sources: list[tuple[str, str]], today: date, read: Callable[[str, str
                 continue
             shown += 1
             rows.append({"url": source.link + str(p.id), "platform": platform, "name": name, "date": p.day.isoformat(),
-                         "views": p.views, "times": int((p.views or 0) / usual), "reactions": p.reactions,
-                         "comments": p.comments, "reposts": p.reposts, "title": words[0], "text": words[1]})
+                         "views": p.views, "times": int((p.views or 0) / usual), "title": words[0], "text": words[1]})
     for form in forms.values():
         form["signs"] = {k: [a, b, round(c, 2), round(d, 2)] for k, (a, b, c, d) in form["signs"].items()}
     rows.sort(key=lambda r: (-r["times"], -r["views"], r["url"]))
@@ -354,9 +341,12 @@ def build(items: list, fetch=audit_activity.default_fetch, key: Callable[[], str
 
     def read(platform: str, name: str, since: date) -> Source:
         until = min(stop, time.monotonic() + SOURCE_BUDGET)
-        if platform == "telegram":
-            return read_telegram(name, since, fetch, until)
-        return read_vk(name, since, vk_key, until, transport) if vk_key else Source("no_key")
+        try:
+            if platform == "telegram":
+                return read_telegram(name, since, fetch, until)
+            return read_vk(name, since, vk_key, until, transport) if vk_key else Source("no_key")
+        except (ArithmeticError, AttributeError, LookupError, OSError, TypeError, ValueError):
+            return Source("no_data")  # странный ответ одного канала не останавливает остальных
 
     out = [{"slug": slug, **client(sources, today, read, counts)} for slug, sources in items]
     return {"schema": SCHEMA, "items": out, "counts": dict(counts)}
@@ -379,4 +369,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    signal.alarm(int(RUN_BUDGET) + 300)  # разбор текста в бюджет не входит, а замок замера вечно держать нельзя
     sys.exit(main())

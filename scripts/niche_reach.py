@@ -40,19 +40,21 @@ SIGNS = {"question": "вопрос в первой строке", "number": "ч�
          "long": "текст от 1500 знаков", "list": "список пунктов", "photo": "фото", "video": "видео", "poll": "опрос"}
 RUN_SOURCES, TOP = 60, 40  # каналов за запуск; записей в снимке клиента
 TITLE, REST = 161, 241  # знаков первой строки и начала текста, с многоточием
-MAX_SOURCES = 24  # на клиента
+MAX_SOURCES, MAX_TEXT = 24, 10_000  # на клиента: каналов и знаков в списке
 GOAL = {"telegram": 5, "vk": 3}  # меньше допустимо, но помощник ищет дальше
 FRESH_DAYS, USE_DAYS = 28, 62  # новый замер; сколько дней форме записей еще можно верить (как у разбора)
 TITLES = {"telegram": "Telegram", "vk": "ВКонтакте"}
 AUTHOR = "Echo AI niche-reach <niche-reach@users.noreply.github.com>"
-SOURCE_KEYS = {"platform", "name", "status", "members", "posts", "median", "hits"}
-POST_KEYS = {"url", "platform", "name", "date", "views", "times", "reactions", "comments", "reposts", "title", "text"}
+SOURCE_KEYS = {"platform", "name", "status", "posts", "median", "hits"}
+POST_KEYS = {"url", "platform", "name", "date", "views", "times", "title", "text"}
 BODY_KEYS = {"date", "sources", "posts", "forms"}
 SURE, LIFT, MIN_HITS = 2.5, 1.3, 5  # форма названа, только если разница не случайна, заметна и видна не по двум записям
 
 
 def parse_sources(text: str) -> tuple[list, list]:
     """([(площадка, имя)], ошибки). Ошибки с именами каналов печатает только check в сессии треда."""
+    if len(text) > MAX_TEXT:
+        return [], [f"файл длиннее {MAX_TEXT} знаков"]
     sources, errors = [], []
     for n, raw in enumerate(text.splitlines(), 1):
         line = " ".join(raw.split()).lower()
@@ -76,10 +78,7 @@ def _sources_file(cdir: Path) -> bytes | None:
     path = cdir / FOLDER / "sources.txt"
     if cdir.is_symlink() or path.parent.is_symlink() or path.is_symlink() or not path.is_file():
         return None
-    data = path.read_bytes()
-    if len(data) > 10_000:
-        raise Refuse("файл каналов больше предела")
-    return data
+    return path.read_bytes()
 
 
 def _order(name: str) -> tuple[str, int]:
@@ -96,8 +95,8 @@ def snapshots(cdir: Path) -> list[Path]:
                   key=lambda p: _order(p.name))
 
 
-def _whole(value, none: bool = False) -> bool:
-    return none and value is None or type(value) is int and 0 <= value < 10**12
+def _whole(value) -> bool:
+    return type(value) is int and 0 <= value < 10**12
 
 
 def _line(value, limit: int) -> bool:
@@ -108,7 +107,6 @@ def _good_post(p: dict, names: list) -> bool:
     address = {"telegram": rf"https://t\.me/{re.escape(p['name'])}/\d+", "vk": r"https://vk\.com/wall-\d+_\d+"}[p["platform"]]
     return set(p) == POST_KEYS and (p["platform"], p["name"]) in names and bool(re.fullmatch(address, p["url"])) \
         and bool(dt.date.fromisoformat(p["date"])) and _whole(p["views"]) and _whole(p["times"]) and p["times"] > 0 \
-        and all(_whole(p[k], none=True) for k in ("reactions", "comments", "reposts")) \
         and _line(p["title"], TITLE) and bool(p["title"].strip()) and _line(p["text"], REST)
 
 
@@ -123,7 +121,7 @@ def _good(body: dict) -> bool:
     names = [(s["platform"], s["name"]) for s in body["sources"]]
     return bool(dt.date.fromisoformat(body["date"])) and bool(names) and len(set(names)) == len(names) \
         and all(set(s) == SOURCE_KEYS and NAMES[s["platform"]].fullmatch(s["name"]) and s["status"] in STATUSES
-                and _whole(s["members"], none=True) and all(_whole(s[k]) for k in ("posts", "median", "hits")) for s in body["sources"]) \
+                and all(_whole(s[k]) for k in ("posts", "median", "hits")) for s in body["sources"]) \
         and len(body["posts"]) <= TOP and all(_good_post(p, names) for p in body["posts"]) \
         and set(body["forms"]) <= set(NAMES) and all(_good_form(f) for f in body["forms"].values())
 
@@ -227,7 +225,7 @@ def build_request(repo: Path) -> tuple[dict, dict]:
 
 def apply(repo: Path, data, today: dt.date) -> dict:
     """Снимки по файлам, один коммит на клиента. Клиент, чей список каналов изменился за время замера (changed), пропускается.
-    Не прочитан ни один канал из-за сети (failed): снимка нет, и следующий запуск повторит замер."""
+    Не прочитан ни один канал, и хотя бы один из-за сети (failed): снимка нет, следующий запуск повторит замер."""
     counts = {"written": 0, "changed": 0, "failed": 0}
     for item in check_answer(data)["items"]:
         cdir = repo / "content" / item["slug"]
@@ -235,7 +233,7 @@ def apply(repo: Path, data, today: dt.date) -> dict:
         if raw is None or parse_sources(raw.decode("utf-8", "replace"))[0] != [(s["platform"], s["name"]) for s in item["sources"]]:
             counts["changed"] += 1
             continue
-        if "no_data" in (got := {s["status"] for s in item["sources"]}) and got <= {"no_data", "no_key"}:
+        if "no_data" in (got := {s["status"] for s in item["sources"]}) and not got & {"ok", "few"}:
             counts["failed"] += 1
             continue
         now = [_order(p.name)[1] for p in snapshots(cdir) if _order(p.name)[0] == today.isoformat()]

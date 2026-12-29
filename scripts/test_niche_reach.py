@@ -17,11 +17,11 @@ TODAY = dt.date(2027, 1, 12)
 SOURCES = "telegram kotly_msk\nvk kotly.rf\n"
 SHA = hashlib.sha256(SOURCES.encode()).hexdigest()
 POST = {"url": "https://t.me/kotly_msk/5", "platform": "telegram", "name": "kotly_msk", "date": "2027-01-02", "views": 9000, "times": 9,
-        "reactions": 12, "comments": None, "reposts": None, "title": "Почему котел шумит по ночам", "text": "Три причины"}
+        "title": "Почему котел шумит по ночам", "text": "Три причины"}
 WALL = {**POST, "url": "https://vk.com/wall-7_60", "platform": "vk", "name": "kotly.rf", "times": 22, "text": ""}
-SOURCE = {"platform": "telegram", "name": "kotly_msk", "status": "ok", "members": 900, "posts": 60, "median": 1000, "hits": 1}
+SOURCE = {"platform": "telegram", "name": "kotly_msk", "status": "ok", "posts": 60, "median": 1000, "hits": 1}
 FORM = {"posts": 60, "hits": 20, "signs": {k: [10, 3, 3.0, 2.0] for k in nr.SIGNS}}
-ITEM = {"slug": "firma", "date": "2027-01-12", "sources": [SOURCE, {**SOURCE, "platform": "vk", "name": "kotly.rf", "members": None}],
+ITEM = {"slug": "firma", "date": "2027-01-12", "sources": [SOURCE, {**SOURCE, "platform": "vk", "name": "kotly.rf"}],
         "posts": [WALL, POST], "forms": {"telegram": FORM}}
 ANSWER = {"schema": 1, "items": [ITEM], "counts": {"clients": 1, "sources": 2, "read_ok": 2, "posts": 2}}
 
@@ -82,6 +82,8 @@ class SourcesTests(Base):
         many = [f"telegram kanal{n}" for n in range(nr.MAX_SOURCES + 1)]
         self.assertEqual(nr.parse_sources("\n".join(many[:-1]))[1], [])
         self.assertEqual(len(nr.parse_sources("\n".join(many))[1]), 1)
+        self.assertEqual(nr.parse_sources("vk kotly\n".ljust(nr.MAX_TEXT))[1], [])
+        self.assertEqual(nr.parse_sources("vk kotly\n".ljust(nr.MAX_TEXT + 1))[0], [])
 
     def test_check_before_the_commit(self):
         few = "каналов: Telegram 1, ВКонтакте 1 (мало: поискать еще)\n"
@@ -107,13 +109,14 @@ class RequestTests(Base):
         self.client("bez-spiska", None)
         self.client("bez-brifa", brief="")
         self.client("s-oshibkoi", "telegram @x\n")
+        self.client("ogromnyi", "\n" * 20_000)
         self.client("ne-tekst")
         (self.repo / "content/ne-tekst/reach/sources.txt").write_bytes(b"\xff")
         self.client("gotov")
         self.snapshot("2026-10-01", "gotov")
         body, counts = self.request()
         self.assertEqual(body, {"schema": 1, "items": [{"slug": "firma", "sources": [["telegram", "kotly_msk"], ["vk", "kotly.rf"]]}]})
-        self.assertEqual(counts, {"done": 1, "no_sources": 1, "bad_sources": 2, "waiting": 0})
+        self.assertEqual(counts, {"done": 1, "no_sources": 1, "bad_sources": 3, "waiting": 0})
 
     def test_same_channels_again_need_a_new_order(self):
         self.snapshot("2026-10-01")
@@ -189,9 +192,9 @@ class DeliverTests(Base):
     def test_silent_network_leaves_the_order_open(self):
         def got(*statuses):
             return answer(sources=[{**s, "status": x} for s, x in zip(ITEM["sources"], statuses)], posts=[])
-        for statuses in (("no_data", "no_data"), ("no_data", "no_key")):
+        for statuses in (("no_data", "no_data"), ("no_data", "no_key"), ("no_data", "closed")):
             self.assertEqual(self.apply(got(*statuses)), {"written": 0, "changed": 0, "failed": 1}, statuses)
-        for statuses in (("no_key", "no_key"), ("no_data", "closed")):  # ответ есть, повтор даст то же
+        for statuses in (("no_key", "closed"), ("no_data", "ok"), ("no_data", "few")):  # есть что показать либо повтор даст то же
             self.assertEqual(self.apply(got(*statuses))["written"], 1, statuses)
 
     def test_answer_of_a_wrong_kind_is_refused_whole(self):
@@ -202,10 +205,10 @@ class DeliverTests(Base):
             return answer(sources=[{**SOURCE, **over}, ITEM["sources"][1]])
         bad = [[], {}, {**ANSWER, "schema": 2}, {**ANSWER, "extra": 1}, {**ANSWER, "counts": {"Фирма": 1}}, {**ANSWER, "counts": {"x": -1}},
                answer(slug="../x"), answer(date="вчера"), answer(sources=[]), answer(sources=[SOURCE, SOURCE]), answer(note=1),
-               source(status="?"), source(name="https://x"), source(median=None), source(platform="dzen"), source(members="1"),
+               source(status="?"), source(name="https://x"), source(median=None), source(platform="dzen"), source(members=1),
                post(url="https://evil.com/kotly_msk/5"), post(url="https://t.me/drugoi/5"), post(url="https://t.me/kotly_msk/5?x=1"),
                post(name="drugoi", url="https://t.me/drugoi/5"), post(title="а\nб"), post(title=" "), post(title="я" * 162), post(text="я" * 242),
-               post(text="\u2028"), post(views=None), post(times=0), post(date="2027-13-01"), post(note=1), post(reposts=-1), post(views=True),
+               post(text="\u2028"), post(views=None), post(times=0), post(date="2027-13-01"), post(note=1), post(views=-1), post(views=True),
                answer(posts=[POST] * 41), answer(forms={"dzen": FORM}), answer(forms={"telegram": {**FORM, "signs": {}}}),
                answer(forms={"telegram": {**FORM, "signs": {**FORM["signs"], "photo": [1, 1, float("nan"), 0]}}})]
         for data in bad:

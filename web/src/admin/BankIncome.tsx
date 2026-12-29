@@ -158,7 +158,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
         <h2 id="bi-h">Приходы на счет</h2>
         {feed && <Badge tone={problem ? "crit" : on && !silent ? "ok" : undefined}>{problem ? "Есть ошибка" : silent ? "Без сообщений" : on ? "Включены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Бот пишет в Telegram, когда на счет в Т-Банке приходят деньги, кроме переводов между своими счетами. Операции сами попадают в <Link to="/admin/finance/transactions">«Финансы»</Link>, их видят все, кому открыт этот раздел.</p>
+      <p className="small muted">Бот пишет в Telegram, когда на счет в Т-Банке приходят деньги, кроме переводов между своими счетами. Операции счетов с галочками «Получать» и «Показывать» сами попадают в <Link to="/admin/finance/transactions">«Финансы»</Link>, их видят все, кому открыт этот раздел.</p>
       {loadError && (
         <Banner kind="warn">
           {loadError} <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button>
@@ -220,7 +220,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
             </Banner>
           )}
           {!feed.linked && feed.missed_since && (
-            <Banner kind="warn">Чат отключен. Приходы с {fmtDateTime(feed.missed_since)} в Telegram не придут, даже когда вы подключите чат снова. Они есть в <Link to="/admin/finance/transactions">«Финансах»</Link>.</Banner>
+            <Banner kind="warn">Чат отключен. Приходы с {fmtDateTime(feed.missed_since)} в Telegram не придут, даже когда вы подключите чат снова. Смотрите их в Т-Бизнесе или в <Link to="/admin/finance/transactions">«Финансах»</Link>.</Banner>
           )}
           {feed.linked && (
             <p className="small">{!feed.group ? "Бот пишет в личный чат." : feed.topic === null ? "Бот пишет в общий чат группы." : `Бот пишет в тему № ${feed.topic} группы.`}</p>

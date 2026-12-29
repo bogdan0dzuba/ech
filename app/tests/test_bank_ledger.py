@@ -979,6 +979,48 @@ def test_new_account_joins_reports_only_when_everything_is_shown(db, bank):
     assert db.scalar(select(FinTransaction.bank_ref)) == "c"  # операции получаем, но в отчет сами не ставим
 
 
+@pytest.mark.parametrize("steps", [
+    [],
+    [{"keys": 1, "show": 2, "notify": 2}, {"keys": 2, "show": 2, "notify": 2}],
+    [{"keys": 1, "show": 1, "notify": 1}, {"keys": 1, "show": 2, "notify": 2}, {"keys": 2, "show": 2, "notify": 2}],
+    [{"keys": 2, "show": 1, "notify": 0}, {"keys": 2, "show": 2, "notify": 0}, {"keys": 2, "show": 2, "notify": 2}],
+    [{"keys": 1, "show": 2, "notify": 0}, {"keys": 1, "show": 2, "notify": 2}, {"keys": 2, "show": 2, "notify": 2}],
+])
+def test_new_account_joins_whatever_the_order_of_ticks(db, bank, steps):
+    """Все галочки стоят: новый счет банка сразу в отчетах и в сообщениях, как бы к этому ни пришли."""
+    go(db, bank)
+    boss = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
+    keys = [a["key"] for a in bank_income.view(db)["accounts"]]
+    for step in steps:
+        bank_income.set_accounts(db, boss, **{name: keys[:n] for name, n in step.items()})
+    bank.accounts.append({"accountNumber": OTHER, "name": "Новый", "currency": "643"})
+    bank.ops[OTHER] = [came("c", "200")]
+    go(db, bank)
+    assert account(db, OTHER).hidden_at is None and [t.bank_ref for t in live(db)] == ["c"]
+    row = feed(db)
+    assert (row.only, row.shown, row.notify) == (None, None, None)
+
+
+def test_new_account_is_not_announced_until_every_account_is(db, bank):
+    choose(db, "1111", "2222", notify=["2222"])
+    choose(db, "2222", show=["1111", "2222"], notify=["2222"])
+    choose(db, "1111", "2222", notify=["2222"])
+    row = feed(db)
+    assert row.only is None and row.shown is None and len(row.notify) == 1
+
+
+@pytest.mark.parametrize("told, error", [(["2222"], "refused"), (["1111", "2222"], None)])
+def test_refusal_of_a_hidden_account_is_seen_where_it_is_ticked(db, bank, told, error):
+    choose(db, "1111", "2222", show=["2222"], notify=told)
+    bank.status[RS] = 403
+    go(db, bank)
+    seen = lambda: {a["last4"]: a["error"] for a in bank_income.view(db)["accounts"]}  # noqa: E731
+    assert account(db, RS).bank_error == "refused"
+    assert seen() == {"1111": error, "2222": None}  # о счете с «Писать» скажет сам проход приходов
+    choose(db, "2222", show=["2222"], notify=["2222"])
+    assert seen() == {"1111": None, "2222": None}
+
+
 def test_what_is_shown_changes_in_the_middle_of_the_pass(db, bank):
     bank.ops[RS], bank.ops[BOX] = [came("rs")], [came("box")]
 

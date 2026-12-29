@@ -85,9 +85,10 @@ TEXT_UNCLEAR = ("Echo AI: банк прислал операцию, котору
                 "Проверьте выписку в Т-Бизнесе. Об остальных приходах сообщаем как обычно.")
 TEXT_STATUS = "Сюда приходят сообщения о поступлениях на счет. Остановить: /stop"
 TEXT_STOPPED = ("Сообщения о поступлениях на счет остановлены. Включить снова можно в админке: Telegram-бот. Приходы, "
-                "которые пройдут до этого, сюда уже не придут: они останутся в админке, «Финансы», «Операции».")
+                "которые пройдут до этого, сюда уже не придут: смотрите их в Т-Бизнесе или в админке, «Финансы», "
+                "«Операции».")
 TEXT_MISSED = ("Пока сообщения были отключены, приходы могли пройти мимо этого чата: с %s по московскому времени до "
-               "этой минуты. Проверьте их в админке: «Финансы», «Операции».")
+               "этой минуты. Проверьте их в Т-Бизнесе или в админке: «Финансы», «Операции».")
 TEXT_SILENT = ("Echo AI: не получается прочитать выписку больше трех часов, сообщения о приходах могут опаздывать. "
                "Подробности в админке: Telegram-бот, «Приходы на счет».")
 
@@ -153,6 +154,7 @@ def _boss():
 
 def view(db: Session) -> dict:
     from echo_api import blog
+    from echo_api.finance.models import FinAccount
 
     row, server_ip = db.get(BankFeed, NAME), blog.server_ip()  # server_ip: его просит банк при выпуске токена
     if row is None:
@@ -160,6 +162,10 @@ def view(db: Session) -> dict:
                 "topic": None, "code_pending": False, "show_payer": False, "error": None, "ok_at": None,
                 "missed_since": None, "accounts": []}
     to, missed = make_target(row.tg_chat_id, row.tg_thread_id), missed_since(row)
+    # счет получают, но о нем не пишут: проход приходов его не читает, а о скрытом молчит и «Обзор»
+    refused = {key: code for key, code in db.execute(select(FinAccount.bank_key, FinAccount.bank_error).where(
+        FinAccount.bank_key.is_not(None), FinAccount.bank_error.is_not(None)))
+               if is_picked(row.only, key) and not is_picked(notified(row), key)}
     return {"server_ip": server_ip, "configured": True, "key_hint": "…" + row.token_hint,
             "linked": to is not None, "group": row.tg_chat_id is not None and row.tg_chat_id < 0,
             "topic": to.thread if to is not None else None,
@@ -167,7 +173,8 @@ def view(db: Session) -> dict:
             "show_payer": row.show_payer, "error": row.error,
             "ok_at": row.ok_at.isoformat() if row.ok_at else None,
             "missed_since": missed.isoformat() if missed else None,
-            "accounts": [{"key": a["key"], "name": a["name"], "last4": a["last4"], "error": a["error"],
+            "accounts": [{"key": a["key"], "name": a["name"], "last4": a["last4"],
+                          "error": a["error"] or refused.get(a["key"]),
                           "picked": is_picked(row.only, a["key"]), "shown": is_picked(shown(row), a["key"]),
                           "notify": is_picked(notified(row), a["key"])} for a in row.accounts]}
 
@@ -307,9 +314,12 @@ def _foreign(row: BankFeed, accounts: list[Account]) -> bool:
     return not any(account_key(a) in known for a in accounts)
 
 
-def _chosen(was: Optional[list], known: set[str], picked: list[str]) -> Optional[list]:
-    """Новый список одной галочки. None: все. Эту галочку не меняли: список остается прежним вместе со счетами, которых
-    банк больше не называет: на экране их нет, и снять с них галочку человек не мог."""
+def _chosen(was: Optional[list], known: set[str], picked: list[str], every: bool) -> Optional[list]:
+    """Новый список одной галочки. None: все. Операции получаем со всех счетов (every) и эта галочка стоит у всех: она
+    действует и на новые счета, в каком бы порядке ее ни ставили. Иначе, если галочку не меняли, список остается прежним
+    вместе со счетами, которых банк больше не называет: на экране их нет, и снять с них галочку человек не мог."""
+    if every and known == set(picked):
+        return None
     if {k for k in known if is_picked(was, k)} == set(picked):
         return was
     return None if known == set(picked) else sorted(set(picked))
@@ -328,8 +338,9 @@ def set_accounts(db: Session, actor, keys: list[str], show: Optional[list[str]] 
     known = {a["key"] for a in row.accounts}
     if not keys or not show or not known.issuperset([*keys, *show, *notify]):
         raise FeedError("bad_accounts")
-    seen, told = _chosen(shown(row), known, show), _chosen(notified(row), known, notify)
-    row.only = _chosen(row.only, known, keys)
+    every = known == set(keys)
+    seen, told = _chosen(shown(row), known, show, every), _chosen(notified(row), known, notify, every)
+    row.only = _chosen(row.only, known, keys, every)
     row.shown = None if seen == row.only else sorted(known | bank_sync.on_screen(db)) if seen is None else seen
     row.notify = None if told == row.only else sorted(known) if told is None else told
     row.accounts = [a if a["key"] in notify else {**a, "error": None, "read_at": None} for a in row.accounts]

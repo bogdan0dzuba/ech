@@ -146,7 +146,7 @@ describe("список статей", () => {
   });
   it.each([
     ["held", /Работа по сайту остановлена/, "Готова, ждет выпуска"],
-    ["index", /Новые статьи пока не выходят: ждем, когда Google/, "Готова, ждет выпуска"],
+    ["index", /Новые статьи пока не выходят: Google взял/, "Готова, ждет выпуска"],
     ["publisher", /остановлен на нашей стороне/, "Готова, ждет выпуска"],
     ["merge", /каждая приходит запросом в GitHub/, "Придет запросом в GitHub: 20.11.2026"],
     ["place", /Подключить блог/, "Готова, ждет выпуска"],
@@ -162,6 +162,10 @@ describe("список статей", () => {
     expect(screen.getByText(row)).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/выходят на сайт сами|Выйдет/);
     if (stopped !== "place") expect(screen.queryByText("Подключить блог")).toBeNull();
+    // запрет бывает и при выключенной проверке: сам он тогда не снимется, поэтому ведем туда, где причина и кнопка
+    expect(document.body.textContent).not.toMatch(stopped === "index" ? /ничего не нужно|ждем/i : /^$/);
+    const more = screen.queryByRole("link", { name: "Подробнее" })?.getAttribute("href") ?? null;
+    expect(more).toBe(({ index: "/analytics?tab=pages", merge: "/connect?step=access" } as Record<string, string>)[stopped] ?? null);
   });
   it("«Согласовать все»: после вопроса, по версии каждой статьи, чувствительные и сбои не прячем", async () => {
     const me: Me = {

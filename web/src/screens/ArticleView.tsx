@@ -8,7 +8,7 @@ import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 import { articleSiteNote, safePrUrl } from "../repoAccess";
-import { articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, RELEASE_STOP_NOTE, releaseStatus, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
+import { articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, RELEASE_STOP_NOTE, releaseStatus, releaseStopLink, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { Announcements } from "./articles/Announcements";
 import { heldArticle } from "./articles/heldArticle";
@@ -232,6 +232,7 @@ export default function ArticleView() {
       {!saved && a.stopped && a.publish_target?.ready !== false && ( // о подключении говорят плашки выше
         <Banner kind="info">
           <p data-release-stop={a.stopped}>{RELEASE_STOP_NOTE[a.stopped]}</p>
+          {decides(me) && releaseStopLink(a.stopped, isTeam(me)) && <Link className="btn sm" to={releaseStopLink(a.stopped, isTeam(me))!}>Подробнее</Link>}
         </Banner>
       )}
       {!saved && a.waits_numbers && (!a.stopped || a.stopped === "merge") && (

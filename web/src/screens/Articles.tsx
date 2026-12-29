@@ -2,12 +2,12 @@ import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleStatus, ArticleSummary } from "../api/types";
-import { useSessionOptional } from "../auth/session";
+import { useSessionOptional, useTeam } from "../auth/session";
 import { clientDecides as clientReviews, decides, isSeat } from "../roles";
 import { errorText } from "../errors";
 import { articleSiteNote } from "../repoAccess";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
-import { articleDateCaption, AUTO_ACCEPT_BADGE, needsDecision, RELEASE_STOP_NOTE, releaseStatus, workBadge } from "../ui/status";
+import { articleDateCaption, AUTO_ACCEPT_BADGE, needsDecision, RELEASE_STOP_NOTE, releaseStatus, releaseStopLink, workBadge } from "../ui/status";
 import "../styles/articles.css";
 import { BlogStatusLine } from "./BlogConnect";
 import { byDate, byTitle, FindAndSort, ListTools, PickRow, titleHas } from "./articles/ListTools";
@@ -85,6 +85,7 @@ export default function Articles() {
   const q = useAsync(() => api.listArticles(), [api]);
   const auto = useAsync(() => api.getAutoAccept().catch(() => null), [api]);
   const session = useSessionOptional();
+  const team = useTeam();
   const [params] = useSearchParams();
   const drafts = params.get("section") === "drafts";
   const [filter, setFilter] = useState<Filter | null>(null);
@@ -106,6 +107,7 @@ export default function Articles() {
   const seat = session?.state.status === "ready" && isSeat(session.state.me);
   // место не готово: об этом говорит строка подключения с кнопкой, второй раз не повторяем
   const stopped = auto.status === "ready" ? auto.data?.stopped ?? null : null;
+  const stopLink = stopped && releaseStopLink(stopped, team);
   const clientDecides = canEnable || (auto.status === "ready" && auto.data?.turned_off === true);
   const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
@@ -141,7 +143,7 @@ export default function Articles() {
       {!drafts && <section className="article-bar" aria-label="Согласование статей">
         {sub && <p data-release-stop={!hold && waiting === 0 ? stopped ?? undefined : undefined}>{sub}</p>}
         {!hold && waiting > 0 && stopped && stopped !== "place" && <p data-release-stop={stopped}>{RELEASE_STOP_NOTE[stopped]}</p>}
-        {!hold && stopped === "merge" && canDecide && <Link className="btn sm" to="/connect?step=access">Подробнее</Link>}
+        {!hold && stopLink && canDecide && <Link className="btn sm" to={stopLink}>Подробнее</Link>}
         {canDecide && !hold && <>
           <ApproveAll items={mine} hidden={mine.some((a) => !shown.includes(a))} onDone={(text) => { setProblem(text); q.retry(); }} />
           {(autoOn || canEnable) && <AutoAccept on={autoOn} stopped={stopped !== null} onChange={() => { auto.retry(); q.retry(); }} />}

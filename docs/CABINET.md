@@ -2203,7 +2203,7 @@ GA4: текущий день;
   PR: Issue #861
 - **GET /api/site/page-watch, PUT /api/site/page-watch/settings, POST /api/site/page-watch/tasks**
   Что делает: проверка страниц в поиске (решение 1344, docs/PAGE-WATCH.md).
-  Поле `problems`: причины, по которым страниц нет в поиске (`engine`, `code`, `title`, `text`, `pages` или null, `since`, `seen`);
+  Поле `problems`: причины, по которым страниц нет в поиске (`engine`, `code`, `title`, `text`, `pages` или null, `since`, `seen`, `links`: у `dead_link` список `page` и `to`, у остальных пустой);
   `starts_itself`: проверка выключена не человеком и включится сама в суточный проход (решение 1767).
   Поле `cycle`: итог последних двух недель `{from, to, before, after, topics, links, pace}` или null при выключенной проверке (docs/LEARNING-CYCLE.md, решение 1387).
   GET читают участники проекта;

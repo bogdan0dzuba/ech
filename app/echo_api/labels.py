@@ -546,17 +546,19 @@ def _other_line(text: str, found: list[tuple[int, int, str]], ask: bool) -> list
     starts, ends = {a for a, _, kind in found if kind == NAME}, {b for _, b, kind in found if kind == NAME}
 
     def last(word: str) -> bool:
-        low = word.lower()
-        return _last_name(word) or _surname(word) or ask and (low in _NOUN_SURNAMES or not _person(low)[2])
+        # незнакомое слово со строчной чаще услуга: «напишите про виниры\nОльга», а «Ольга» подпись
+        return _last_name(word) or _surname(word) or ask and word.lower() in _NOUN_SURNAMES
 
     out = []
     for m in _NEXT_LINE.finditer(text):
         before = text[max(0, m.start(1) - 60):m.end(1)] + " "
         # после должности незнакомое слово чаще услуга («стоматолог\nвиниры»), после имени чаще фамилия
-        if m.end(1) in ends and last(m[2]) or ask and (_last_name(m[2]) or m[2].lower() in _NOUN_SURNAMES) and (
-                _CUE.search(before) or _JOB.search(before)):
+        if m.end(1) in ends and (last(m[2]) or ask and not _person(m[2].lower())[2]) \
+                or ask and (_last_name(m[2]) or m[2].lower() in _NOUN_SURNAMES) and (
+                    _CUE.search(before) or _JOB.search(before)):
             out.append((*m.span(2), NAME))
-        elif m.start(2) in starts and _first_name(m[2]) and last(m[1]) and not _IN_TOWN.search(before[:-len(m[1]) - 1]):
+        elif m.start(2) in starts and _first_name(m[2]) and last(m[1]) \
+                and not _IN_TOWN.search(before[:-len(m[1]) - 1]):
             out.append((*m.span(1), NAME))
     if ask:  # «Иванов И.\nП.», «А. П.\nКириллова» и «Кириллова\nА. П.»; с конца, чтобы дойти до «А.\nП.\nКириллова»
         for m in reversed(list(_NEXT_INITIAL.finditer(text))):

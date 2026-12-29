@@ -543,6 +543,18 @@ def test_request_on_the_line_after_initials_stays(who, ask):
     assert Labels().hide(f"Добавьте отзыв {who}\n{ask}", ask=True) == f"Добавьте отзыв ЛИЧНОЕ1\n{ask}"
 
 
+@pytest.mark.parametrize("text,hidden", [
+    ("Напишите про виниры\nОльга", "Напишите про виниры\nИМЯ1"), ("Уберите клининг\nА. П.", "Уберите клининг\nА. П."),
+    ("Отзыв Анны К.\nвиниры дешевле", "Отзыв ЛИЧНОЕ1\nвиниры дешевле"),
+    ("мельник\nанна", "ИМЯ1\nИМЯ2"), ("Дзюба\nАнна", "ИМЯ1\nИМЯ2")])
+def test_service_beside_a_signature_stays(text, hidden):
+    assert Labels().hide(text, ask=True) == hidden
+
+
+def test_name_on_two_lines_in_a_note_to_an_edit():
+    assert Labels().hide("Дзюба\nОльга", ask=True, keep=KEEP) == "ИМЯ1\nИМЯ2"
+
+
 @pytest.mark.parametrize("text", ["Яр Анна Ивановна", "Анна Яр", "Еж Анна"])
 def test_last_name_of_two_letters_beside_a_name(text):
     assert Labels().hide(text, keep=KEEP) == "ЛИЧНОЕ1"
@@ -555,6 +567,8 @@ def test_company_named_with_a_noun_keeps_its_name():
     # «Береза» частая фамилия: такая прячется и в клинике с этим названием
     birch = "Клиника Береза А. И."
     assert Labels().hide(birch, keep=labels.public_words("Клиника Береза")) == "Клиника ЛИЧНОЕ1"
+    # фамилия, которая не обычное слово, прячется и в компании с этим названием
+    assert Labels().hide("мастер кириллова анна", keep=labels.public_words("Салон Кириллова")) == "мастер ЛИЧНОЕ1"
 
 
 @pytest.mark.parametrize("text,seen", [

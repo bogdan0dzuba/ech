@@ -105,7 +105,7 @@ def test_digest_failure_keeps_the_exit_code_and_is_recorded(db, team, monkeypatc
 def test_every_work_of_the_run_is_known():
     works = [work.job for work in (*sender.WORKS, sender.CHANNEL)]
     sweeps = [name for name, job in job_health.JOBS.items() if job.sweep]
-    assert sorted(works + sweeps) == sorted(job_health.JOBS)
+    assert sorted(works + sweeps + ["report_queue"]) == sorted(job_health.JOBS)  # report_queue пишет сборка
 
 
 def outcome(db, monkeypatch, result, hour=12, **work):
@@ -209,7 +209,7 @@ def test_message_waits_for_the_limit_and_is_not_repeated(db, team):
     at = fail_until("stall", 0, at + HOUR)  # ровно три часа
     assert report(at) == 1 and len(team) == 1
     assert "Поиск застрявших клиентов: не удается с 28.12 12:00, последний удачный проход: не было" in team[0]
-    assert "ошибок подряд: 4 (KeyError)" in team[0]
+    assert "ошибок подряд: 4 (KeyError)" in team[0] and "продолжает пробовать сам" in team[0]
     for n in range(1, 30):
         job_health.failed("stall", "KeyError", at + n * HOUR)
         assert report(at + n * HOUR) == 1
@@ -550,7 +550,7 @@ def test_failures_in_the_pool_reach_the_table(db, monkeypatch, module, job):
     assert loop().errors == 1
 
     class Pass:
-        need = None
+        need, refused = None, False
 
         def __init__(self, error=None):
             self.error, self.api = error, None
@@ -614,12 +614,12 @@ def test_start_follows_the_switch(db, monkeypatch, module, jobs, switch):
 # ---- строка для проверки на сервере ----
 
 def test_numbers_line_shows_the_state(db):
-    assert numbers_summary.run()[-1] == "jobs: known=0/%d succeeded=0 failing=- silent=-" % len(job_health.JOBS)
+    assert numbers_summary.run()[-1] == "jobs: known=0/%d succeeded=0 failing=- silent=-" % job_health.TOTAL
     job_health.ok("stall")
     job_health.failed("blog", "all:OSError")
     job_health.ok("site_plan", datetime.now(UTC) - 4 * HOUR)
     assert numbers_summary.run()[-1] == (
-        "jobs: known=3/%d succeeded=2 failing=blog/1/all:OSError silent=site_plan" % len(job_health.JOBS))
+        "jobs: known=3/%d succeeded=2 failing=blog/1/all:OSError silent=site_plan" % job_health.TOTAL)
 
 
 @pytest.mark.parametrize("at", [START, START + 30 * HOUR])
@@ -670,3 +670,60 @@ def test_hold_after_restore_is_not_a_failure(db, team):
     held = row(db, "client_mail")
     assert (held.last_ok_at, held.errors) == (None, 0) and team == []
     assert db.scalars(select(JobHealth.job).where(JobHealth.errors > 0)).all() == []
+
+
+# ---- после простоя и хвосты #1811 ----
+
+def test_outage_with_marks_apart_is_not_a_frozen_sweep(db, team):
+    """API стоит три часа, а обходы отмечались перед простоем не одновременно: у одних срок уже вышел, у других нет."""
+    job_health.ok("page_improve", START - timedelta(minutes=12))
+    job_health.ok("site_plan", START - timedelta(minutes=5))
+    job_health.ok("blog", START)
+    for minutes in range(160, 400, 5):
+        assert report(START + minutes * timedelta(minutes=1)) == 0, minutes
+    assert team == []
+
+
+def test_one_frozen_sweep_next_to_a_live_one_is_still_told(db, team):
+    job_health.ok("site_setup", START)
+    job_health.ok("blog", START + 3 * HOUR - timedelta(minutes=14))
+    assert report(START + 3 * HOUR) == 1 and len(team) == 1
+
+
+@pytest.mark.parametrize("name", ["weekly_report", "monthly_report"])
+def test_lost_report_is_told_at_once_and_nothing_hides_it(db, team, monkeypatch, name):
+    """Сборку зовет и прогон сводок, и суточная проверка подключений: отметку пишет сама сборка (`safe_run`)."""
+    home = __import__("echo_api." + name, fromlist=["safe_run"])
+    monkeypatch.setattr(home, "run", lambda *_a: sender.Counter({"built": 2, "queue_error": 1}))
+    team.answer = False
+    home.safe_run(session_factory())
+    now = datetime.now(UTC)
+    assert report(now) == 1 and "в очередь Telegram не поставлен" in team[0] and "пробовать сам" not in team[0]
+    job_health.ok(name)
+    job_health.failed(name, "KeyError")
+    team.answer = True
+    assert report(now + HOUR + timedelta(minutes=1)) == 1 and len(team) == 2 and "повтора не будет" in team[1]
+    assert report(now + 2 * HOUR) == 1 and len(team) == 2  # доставлено: не повторяем
+    assert "report_queue/1/lost:queue_error" in job_health.summary(db, now)
+
+
+def test_next_week_loss_is_told_again_and_an_old_one_leaves_the_numbers(db, team):
+    start = datetime.now(UTC) - 7 * 24 * HOUR
+    job_health.lost("queue_error", start)
+    assert report(start) == 1
+    assert report(start + 27 * HOUR) == 0 and "failing=-" in job_health.summary(db, start + 27 * HOUR)
+    job_health.lost("queue_error", start + 7 * 24 * HOUR)
+    assert report(start + 7 * 24 * HOUR) == 1 and len(team) == 2
+
+
+@pytest.mark.parametrize("result, expected", [
+    ({"send_failed": 1}, ("failed", "all:send_failed")), ({"client_failed": 1}, ("failed", "all:client_failed")),
+    ({"send_failed": 1, "sent": 1}, ("ok", None)), ({"no_chat": 1}, ("idle", None))])
+def test_format_requests_outcomes(db, monkeypatch, result, expected):
+    from echo_api import format_requests
+
+    monkeypatch.setattr(format_requests, "run", lambda factory: sender.Counter(result))
+    work = next(w for w in sender.WORKS if w.job == "format_requests")
+    sender.perform(work, sender.Counter())
+    found = row(db, "format_requests")
+    assert ("failed" if found.errors else "ok" if found.last_ok_at else "idle", found.error) == expected

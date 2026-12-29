@@ -2040,7 +2040,8 @@ CHANNELS = "('site', 'tg', 'max', 'vk', 'ok', 'dzen', 'threads')"
 
 
 class Article(Base):
-    """Статья клиента из main. Текст неизменен для хеша: content_sha256 = sha256 исходного файла."""
+    """Статья клиента из main. content_sha256 это версия: sha256 исходного файла, а если клиент переделал текст, sha256
+    его версии (publishing/rewrite_site.py), и файл назван в source_sha256."""
 
     __tablename__ = "article"
     __table_args__ = (

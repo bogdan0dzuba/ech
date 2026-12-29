@@ -8,7 +8,7 @@ from test_draft_rewrite import HEADERS, Chat, approve, ask, sample, var_of  # no
 from test_publisher import T0
 from test_rewrite_site import SHORT, site  # noqa: F401
 
-from echo_api.models import Article, AuditLog, ChannelAutopost, Client, Publication, now
+from echo_api.models import Article, ArticleVariant, AuditLog, ChannelAutopost, Client, Publication, now
 from echo_api.publishing import channel_marks, content, crosspost, rewrite
 
 
@@ -63,6 +63,8 @@ OUT = {"status": "published", "url": "https://kuhni.ru/a/", "published_at": T0}
     ([(Publication, OUT)], "out", "auto", "waits"),
     ([(Publication, {**OUT, "url": "https://chuzhoi.ru/a/"})], "out", None, None),
     ([(Publication, {**OUT, "published_at": None})], "out", None, "waits"),
+    # статья вышла раньше, чем клиент разрешил канал
+    ([(Publication, {**OUT, "published_at": now() - timedelta(days=3)})], "out", None, "waits"),
     ([(ChannelAutopost, {"since": T0 - timedelta(days=60)}),
       (Publication, {**OUT, "published_at": T0 - timedelta(days=20)})], "out", None, "waits")])
 def test_mark_says_what_the_card_says(sample, db, change, site_state, tg, mine):  # noqa: F811
@@ -86,6 +88,14 @@ def test_mark_says_what_the_card_says(sample, db, change, site_state, tg, mine):
         got = marks(db, client, aid)
         assert (got.get("site"), got.get("tg")) == (site_state, mine if touched else tg)
         assert of_card(db, client, aid) == got.get("tg")
+
+
+def test_consent_to_another_version_does_not_count(sample, db):  # noqa: F811
+    web, client, aid = sample
+    ask(web, aid, Chat())
+    db.execute(update(ArticleVariant).values(approved_sha256="0" * 64))
+    db.commit()
+    assert marks(db, client, aid)["tg"] == "waits" == of_card(db, client, aid)
 
 
 @pytest.mark.parametrize("status,state", [("published", "out"), ("failed", "failed"), ("unknown", "sent")])

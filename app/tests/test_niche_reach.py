@@ -31,7 +31,8 @@ def ago(days):
 
 def message(number, views="100", day=None, text="Как выбрать котел", extra="", cls="", name="lead"):
     body = "" if text is None else '<div class="tgme_widget_message_text js-message_text" dir="auto">%s</div>' % text
-    return ('<div class="tgme_widget_message js-widget_message %s" data-post="%s/%d">%s%s'
+    return ('<div class="tgme_widget_message js-widget_message %s" data-post="%s/%d">'
+            '<div class="tgme_widget_message_author"><a href="#"><span>Котлы</span></a></div>%s%s'
             '<div class="tgme_widget_message_footer"><span class="tgme_widget_message_views">%s</span>'
             '<time datetime="%sT10:00:00+00:00">13:00</time></div></div>'
             % (cls, name, number, extra, body, views, day or ago(10)))
@@ -193,13 +194,15 @@ OPEN = {"groups": [{"id": 7, "is_closed": 0}]}
 
 def test_vk_records():
     got, calls = vk(OPEN, [record(1, is_pinned=1), record(2, copy_history=[{}]), record(3, marked_as_ads=1),
-                           record(4, attachments=[{"type": "photo"}, {"type": "link"}, None]),
-                           {**record(5), "views": None}, {"id": "x"}, None])
+                           record(4, attachments=[{"type": "photo"}, {"type": "link"}]),
+                           {**record(5, text=None), "views": None}, record(6, text="Скидка. Реклама. ООО Котел")])
     assert (got.status, got.link) == ("ok", "https://vk.com/wall-7_")
     assert [(p.id, p.foreign, p.paid, p.views) for p in got.posts] == [(2, True, False, 100), (3, False, True, 100),
-                                                                       (4, False, False, 100), (5, False, False, None)]
-    assert got.posts[2].media == {"photo"} and got.posts[2].day == DAY - timedelta(days=10)
-    assert [c[1].get("offset") for c in calls] == [None, "0"] and calls[1][1]["owner_id"] == "-7"
+                                                                       (4, False, False, 100), (5, False, False, None),
+                                                                       (6, False, True, 100)]
+    assert got.posts[2].media == {"photo"} and got.posts[2].day == DAY - timedelta(days=10) and got.posts[3].text == ""
+    assert [c[1].get("offset") for c in calls] == [None, "0"]
+    assert calls[1][1]["owner_id"] == "-7" and calls[1][1]["filter"] == "owner"  # записи людей не читаем
 
 
 def test_vk_second_page_only_when_the_window_is_not_covered():
@@ -214,7 +217,8 @@ def test_vk_second_page_only_when_the_window_is_not_covered():
 
 @pytest.mark.parametrize("group, walls, status", [
     ({"groups": []}, [], "not_group"), (100, [], "not_group"), (5, [], "no_key"), (10, [], "no_data"),
-    ({}, [], "no_data"), ({"groups": [{"id": 7, "is_closed": 1}]}, [], "closed"),
+    ({}, [], "no_data"), ({"groups": [{"id": 0}]}, [], "no_data"),
+    ({"groups": [{"id": 7, "is_closed": 1}]}, [], "closed"),
     ({"groups": [{"id": 7, "deactivated": "banned"}]}, [], "closed"),
     (OPEN, [15], "closed"), (OPEN, [27], "no_key"), (OPEN, [10, 10], "no_data")])
 def test_vk_refusals(group, walls, status):
@@ -234,7 +238,9 @@ def test_hits_are_compared_with_the_usual_post():
 
 
 def test_small_channels_and_short_history():
-    assert nr.compared([post(n, 1000) for n in range(9)], DAY)[0] == 0
+    ads = [post(100 + n, 1000, paid=True) for n in range(20)]
+    assert nr.compared([post(n, 1000) for n in range(9)] + ads, DAY)[0] == 0
+    assert nr.compared([post(n, 100) for n in range(10)] + ads, DAY)[0] == 100  # реклама обычной записью не бывает
     median, _, hits = nr.compared([post(n, 40) for n in range(9)] + [post(50, 499), post(51, 500)], DAY)
     assert median == 40 and [p.id for p in hits] == [51]
     assert nr.compared([post(n, 0) for n in range(9)] + [post(9, 700)], DAY)[2][0].id == 9  # ноль просмотров не делит
@@ -369,6 +375,9 @@ def test_build_without_the_key_still_reads_telegram(monkeypatch):
     assert set(got) == {"schema", "items", "counts"} and got["schema"] == 1
     assert got["counts"] == {"clients": 1, "sources": 2, "read_no_key": 1, "read_ok": 1, "posts": 2}
     assert [p["times"] for p in got["items"][0]["posts"]] == [50, 50] and got["items"][0]["slug"] == "a"
+    days = [datetime.now(nr.MSK).date().isoformat()]
+    today = nr.build([("a", [("vk", "kotly")])], fetch, lambda: None)["items"][0]["date"]
+    assert today in days + [datetime.now(nr.MSK).date().isoformat()]
 
     def broken():
         raise crypto.CryptoError("нет ключа")
@@ -377,7 +386,7 @@ def test_build_without_the_key_still_reads_telegram(monkeypatch):
     assert nr._key() is None
 
 
-@pytest.mark.parametrize("odd", [{"date": 10**18}, {"date": -10**14}, {"attachments": 5}, {"views": 5}])
+@pytest.mark.parametrize("odd", [{"date": 10**18}, {"date": -10**14}, {"date": None}, {"attachments": 5}, {"views": 5}])
 def test_strange_answer_of_one_channel_does_not_stop_the_others(odd):
     fetch, _ = site(message(1))
     items = [("a", [("vk", "kotly"), ("telegram", "lead")])]
@@ -430,5 +439,7 @@ def test_command_line(tmp_path, capsys, monkeypatch):
     assert capsys.readouterr().out == '{"counts":{"clients":1},"items":[{"slug":"klient"}],"schema":1}\n'
     path.write_text(ask({"slug": "klient", "sources": [["vk", "ТАЙНА"]]}), encoding="utf-8")
     assert nr.main(["run", str(path)]) == 2 and nr.main(["run"]) == 2 and nr.main(["run", str(tmp_path / "нет")]) == 2
+    path.write_text(ask({"slug": "klient", "sources": [["vk", "ab"]]}), encoding="utf-8")
+    assert nr.main(["go", str(path)]) == 2
     said = capsys.readouterr()
     assert said.out == "" and "ТАЙНА" not in said.err and "klient" not in said.err

@@ -76,7 +76,7 @@ def parse_sources(text: str) -> tuple[list, list]:
 
 def _sources_file(cdir: Path) -> bytes | None:
     path = cdir / FOLDER / "sources.txt"
-    if cdir.is_symlink() or path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+    if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
         return None
     return path.read_bytes()
 
@@ -100,7 +100,7 @@ def _whole(value) -> bool:
 
 
 def _line(value, limit: int) -> bool:
-    return isinstance(value, str) and len(value) <= limit and not re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", value)
+    return len(value) <= limit and not re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", value)
 
 
 def _good_post(p: dict, names: list) -> bool:
@@ -140,9 +140,7 @@ def check_answer(data) -> dict:
 
 
 def load(path: Path) -> dict:
-    """Снимок; нет файла или он не того вида: ValueError."""
-    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-        raise ValueError("нет снимка")
+    """Снимок из списка snapshots. Не того вида: ValueError."""
     body = json.loads(path.read_text(encoding="utf-8"))
     try:
         ok = set(body) == BODY_KEYS | {"schema", "sources_sha"} and body["schema"] == 1 and _good(body)

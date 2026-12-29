@@ -121,11 +121,11 @@ class _Page(audit_activity._Feed):
     def handle_starttag(self, tag, attrs):
         before = len(self.posts)
         super().handle_starttag(tag, attrs)
-        a = {k: v or "" for k, v in attrs}
-        classes = a.get("class", "").split()
-        if "data-post" in a:
+        given = dict(attrs)
+        classes = (given.get("class") or "").split()
+        if "data-post" in given:
             self._now, self._depth, self._quote = self.posts[-1][0] if len(self.posts) > before else None, 0, False
-        elif tag == "a" and "tgme_widget_message_reply" in classes:
+        elif "tgme_widget_message_reply" in classes:
             self._quote = True
         if self._now is None:
             return
@@ -136,7 +136,7 @@ class _Page(audit_activity._Feed):
             self._depth += tag == "div"
             if tag == "br":
                 self.texts[self._now].append("\n")
-        elif tag == "div" and "tgme_widget_message_text" in classes and not self._quote:
+        elif "tgme_widget_message_text" in classes and not self._quote:
             self._depth = 1
             self.texts.setdefault(self._now, [])
 
@@ -192,13 +192,9 @@ def read_telegram(name: str, since: date, fetch: Callable[[str], str], until: fl
 
 # ---------- ВКонтакте ----------
 
-def _vk_post(raw) -> Post | None:
-    """None: ответ без номера и даты или закрепленная запись. Она месяцами висит первой, и ее просмотры не сравнить."""
-    if not isinstance(raw, dict) or raw.get("is_pinned") or type(raw.get("id")) is not int \
-            or type(raw.get("date")) is not int:
-        return None
+def _vk_post(raw: dict) -> Post:
     text = str(raw.get("text") or "")
-    kinds = {x.get("type") for x in raw.get("attachments") or () if isinstance(x, dict)}
+    kinds = {x["type"] for x in raw.get("attachments") or ()}
     return Post(raw["id"], datetime.fromtimestamp(raw["date"], UTC).astimezone(MSK).date(),
                 (raw.get("views") or {}).get("count"), text[:TEXT],
                 frozenset(kinds & {"photo", "video", "poll"}), bool(raw.get("copy_history")),
@@ -221,9 +217,10 @@ def read_vk(name: str, since: date, key: str, until: float, transport=None) -> S
                 break
             why = "no_key" if code in vk_reader.BAD_KEY else "closed" if code in vk_reader.CLOSED else "no_data"
             return Source(why)
-        new = [p for x in items if (p := _vk_post(x))]
+        # закрепленная месяцами висит первой, и ее просмотры с обычными не сравнить
+        new = [_vk_post(x) for x in items if not x.get("is_pinned")]
         posts.update((p.id, p) for p in new)
-        if len(items) < vk_reader.PAGE or not new or min(p.day for p in new) < since:
+        if len(items) < vk_reader.PAGE or min(p.day for p in new) < since:
             break
     return Source("ok", list(posts.values()), "https://vk.com/wall-%d_" % group["id"])
 
@@ -256,13 +253,14 @@ def _form(form: dict, fair: list[Post], good: set[int]) -> None:
 
 
 def compared(posts: list[Post], today: date) -> tuple[float, list[Post], list[Post]]:
-    """(обычные просмотры, записи без рекламы и розыгрышей, из них залетевшие по убыванию). Записей мало: обычные 0."""
+    """(обычные просмотры, свои записи без рекламы и розыгрышей, из них залетевшие по убыванию). Записей мало:
+    обычные 0."""
     first, last = today - timedelta(days=WINDOW), today - timedelta(days=READY)
-    whole = [p for p in posts if p.views is not None and not p.foreign and first <= p.day <= last]
-    fair = [p for p in whole if not p.paid and not _CONTEST.search(p.text)]
-    if len(whole) < MIN_POSTS:
+    fair = [p for p in posts if p.views is not None and first <= p.day <= last
+            and not (p.foreign or p.paid or _CONTEST.search(p.text))]
+    if len(fair) < MIN_POSTS:
         return 0, fair, []
-    usual = max(statistics.median(p.views or 0 for p in whole), 1)
+    usual = max(statistics.median(p.views or 0 for p in fair), 1)
     hits = [p for p in fair if (p.views or 0) >= max(HIT * usual, MIN_VIEWS)]
     return usual, fair, sorted(hits, key=lambda p: (-(p.views or 0), p.id))
 
@@ -304,8 +302,7 @@ def client(sources: list[tuple[str, str]], today: date, read: Callable[[str, str
         if not usual:
             continue
         form = forms.setdefault(platform, {"posts": 0, "hits": 0, "signs": {k: [0, 0, 0.0, 0.0] for k in SIGNS}})
-        if len(fair) > 1:
-            _form(form, fair, {p.id for p in hits})
+        _form(form, fair, {p.id for p in hits})
         shown = 0
         for p in hits:
             if shown == TOP_SOURCE:

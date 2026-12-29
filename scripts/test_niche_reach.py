@@ -137,6 +137,17 @@ class RequestTests(Base):
             if part != "reach":
                 target.parent.rmdir()
 
+        self.snapshot()
+        (self.repo / "content/ssylka/reach").symlink_to(self.dir / "reach")
+        self.assertEqual(nr.snapshots(self.repo / "content/ssylka"), [])
+        (self.dir / "reach/2027-01-13.json").symlink_to(self.dir / "reach/2027-01-12.json")
+        (self.dir / "reach/2027-01-14.json").mkdir()
+        self.assertEqual([p.name for p in nr.snapshots(self.dir)], ["2027-01-12.json"])
+        other = self.root / "other"
+        other.mkdir()
+        (other / "content").symlink_to(self.repo / "content")
+        self.assertEqual(nr.build_request(other)[0]["items"], [])
+
     def test_limit_of_a_run_and_order(self):
         """Первыми те, кого не мерили, затем самые давние; кто не влез, ждет, и меньший список за ним проходит."""
         (self.dir / "reach/sources.txt").unlink()
@@ -180,9 +191,16 @@ class DeliverTests(Base):
         self.assertEqual(nr.build_request(self.repo)[1]["done"], 1)
 
     def test_second_snapshot_of_a_day_does_not_replace_the_first(self):
+        self.snapshot("2026-12-01-5")
         for _ in range(11):
             self.apply()
-        self.assertEqual(self.names(), ["2027-01-12.json"] + [f"2027-01-12-{n}.json" for n in range(2, 12)])
+        self.assertEqual(self.names(), ["2026-12-01-5.json", "2027-01-12.json"] + [f"2027-01-12-{n}.json" for n in range(2, 12)])
+
+    def test_snapshot_is_not_written_through_a_link(self):
+        (self.dir / "reach/2027-01-12.json").symlink_to(self.root / "chuzhoi")
+        with self.assertRaises(FileExistsError):
+            self.apply()
+        self.assertFalse((self.root / "chuzhoi").exists())
 
     def test_changed_order_is_skipped_and_the_neighbour_is_written(self):
         self.client("sosed", "vk drugoi\n")
@@ -207,19 +225,22 @@ class DeliverTests(Base):
 
         def source(**over):
             return answer(sources=[{**SOURCE, **over}, ITEM["sources"][1]])
+
+        def form(row=None, **over):
+            return answer(forms={"telegram": {**FORM, "signs": {**FORM["signs"], "photo": row or [1, 1, 1, 1]}, **over}})
         bad = [[], {}, {**ANSWER, "schema": 2}, {**ANSWER, "extra": 1}, {**ANSWER, "counts": {"Фирма": 1}}, {**ANSWER, "counts": {"x": -1}},
                answer(slug="../x"), answer(date="вчера"), answer(sources=[]), answer(sources=[SOURCE, SOURCE]), answer(note=1),
                source(status="?"), source(name="https://x"), source(median=None), source(platform="dzen"), source(members=1),
                post(url="https://evil.com/kotly_msk/5"), post(url="https://t.me/drugoi/5"), post(url="https://t.me/kotly_msk/5?x=1"),
                post(name="drugoi", url="https://t.me/drugoi/5"), post(title="а\nб"), post(title=" "), post(title="я" * 162), post(text="я" * 242),
-               post(text="\u2028"), post(views=None), post(times=0), post(date="2027-13-01"), post(note=1), post(views=-1), post(views=True),
-               answer(posts=[POST] * 41), answer(forms={"dzen": FORM}), answer(forms={"telegram": {**FORM, "signs": {}}}),
-               answer(forms={"telegram": {**FORM, "signs": {**FORM["signs"], "photo": [1, 1, float("nan"), 0]}}})]
+               post(text="\u2028"), post(text=None), post(views=None), post(times=0), post(times=2.5), post(date="2027-13-01"), post(note=1), post(views=-1), post(views=True),
+               answer(posts=[POST] * 41), answer(forms={"dzen": FORM}), form(signs={}), form(posts=-1), form(hits=-1), form(note=1),
+               form([1, 1, 1]), form([-1, 1, 1, 1]), form([1, -1, 1, 1]), form([1, 1, float("nan"), 0]), form([1, 1, True, 1])]
         for data in bad:
             with self.assertRaises(wk.Refuse, msg=str(data)[:200]):
                 self.apply(data)
         self.assertEqual(self.names(), [])
-        self.assertEqual(self.apply(answer(posts=[POST] * 40))["written"], 1)
+        self.assertEqual(self.apply(answer(posts=[POST] * 40, forms=form()["items"][0]["forms"]))["written"], 1)
 
     def test_broken_answer_file_prints_no_details(self):
         path = self.root / "a.json"
@@ -248,7 +269,9 @@ class ReadTests(Base):
         self.snapshot("2027-01-09", posts=[POST])
         self.snapshot("2027-01-09-2")
         self.assertEqual(nr.latest(self.dir, TODAY)[0], "2027-01-10")
-        for broken in ("{", "[]", json.dumps({**ITEM, "schema": 1}), "[" * 100000):
+        whole = {"sources_sha": SHA, **{k: v for k, v in ITEM.items() if k != "slug"}}
+        for broken in ("{", "[]", json.dumps({**ITEM, "schema": 1}), "[" * 100000, json.dumps({**whole, "schema": 2}),
+                       json.dumps({**whole, "schema": 1, "sources": []})):
             self.write("content/firma/reach/2027-01-10.json", broken)
             self.assertEqual(nr.latest(self.dir, TODAY)[0], "2027-01-09-2", broken[:20])
         self.write("content/firma/reach/2027-02-30.json", "{}")

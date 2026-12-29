@@ -244,7 +244,7 @@ def check_topics(cdir: Path, topics: list, today: date | None = None, asked=lamb
     foreign = titles(cdir)
     fresh = latest(cdir, today or datetime.now(UTC).date())
     month, body = fresh if fresh else (None, {"materials": [], "angles": []})
-    known = [(tr.mark(m), tr.reach(m)) for m in marks(cdir, month, body)] if fresh else []
+    known = [(tr.mark(m), tr.reach(m)) for m in marks(cdir, month, body)]
     marked = 0
     for i, t in enumerate(topics, 1):
         for name in ("query", "asset"):

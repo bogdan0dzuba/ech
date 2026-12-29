@@ -168,7 +168,8 @@ def view(db: Session) -> dict:
             "ok_at": row.ok_at.isoformat() if row.ok_at else None,
             "missed_since": missed.isoformat() if missed else None,
             "accounts": [{"key": a["key"], "name": a["name"], "last4": a["last4"], "error": a["error"],
-                          "picked": is_picked(row.only, a["key"])} for a in row.accounts]}
+                          "picked": is_picked(row.only, a["key"]), "shown": is_picked(shown(row), a["key"]),
+                          "notify": is_picked(notified(row), a["key"])} for a in row.accounts]}
 
 
 def missed_since(row: BankFeed) -> Optional[datetime]:
@@ -179,8 +180,24 @@ def missed_since(row: BankFeed) -> Optional[datetime]:
         return None
     since = row.since_at  # что было до подключения чата, не обещали
     read = [max(since, datetime.fromisoformat(a["read_at"])) if a.get("read_at") else since
-            for a in row.accounts if is_picked(row.only, a["key"])]
+            for a in row.accounts if is_picked(notified(row), a["key"])]
     return min([row.ok_at or since, *read])
+
+
+def shown(row) -> Optional[list]:
+    """Счета, которые видны в «Финансах». Отдельно не выбирали: те же, чьи операции получаем."""
+    return row.only if row.shown is None else row.shown
+
+
+def notified(row) -> Optional[list]:
+    """Счета, о приходах на которые бот пишет. Отдельно не выбирали: те же, чьи операции получаем."""
+    return row.only if row.notify is None else row.notify
+
+
+def _used(row) -> Optional[list]:
+    """Счета, чью выписку читает хотя бы один из проходов."""
+    told = notified(row)
+    return None if row.only is None or told is None else sorted({*row.only, *told})
 
 
 def is_picked(only: Optional[list], key: str) -> bool:
@@ -249,7 +266,7 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
         api = BankApi(token, transport, time.monotonic() + CHECK_DEADLINE)
         accounts = api.accounts()
         prior = db.get(BankFeed, NAME, populate_existing=True)
-        only = None if prior is None or _foreign(prior, accounts) else prior.only
+        only = None if prior is None or _foreign(prior, accounts) else _used(prior)
         db.rollback()  # на время запросов к банку транзакцию не держим
         if accounts and not any(is_picked(only, account_key(a)) for a in accounts):
             raise FeedError("bank_not_picked")
@@ -265,14 +282,15 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
     foreign, dropped = _foreign(row, accounts), False  # выбор могли поменять, пока ждали банк: лишнего не стираем
     if foreign:  # прежний круг людей чужих сумм и плательщиков видеть не должен
         dropped = row.tg_chat_id is not None
-        row.only, row.show_payer, row.code_sha256, row.code_expires_at = None, False, None, None
+        row.only = row.shown = row.notify = None
+        row.show_payer, row.code_sha256, row.code_expires_at = False, None, None
         row.tg_chat_id = row.tg_thread_id = row.linked_at = row.linked_by = row.since_at = row.ok_at = None
         if dropped:
             _audit(db, actor, "bank_feed.unlinked", other_company=True)
         db.flush()
         bank_sync.detach(db, {account_key(a) for a in accounts})
     read = {a["key"]: a for a in row.accounts or []
-            if not foreign and a.get("read_at") and is_picked(row.only, a["key"])}
+            if not foreign and a.get("read_at") and is_picked(notified(row), a["key"])}
     briefs = [_brief(a, error, read.pop(account_key(a), {}).get("read_at")) for a, error in errors]
     row.accounts = briefs + _missing(read)  # счет забыли отметить при выпуске токена: проход скажет об этом в чат
     row.error, row.told = None, None
@@ -289,19 +307,30 @@ def _foreign(row: BankFeed, accounts: list[Account]) -> bool:
     return not any(account_key(a) in known for a in accounts)
 
 
-def set_accounts(db: Session, actor, keys: list[str]) -> dict:
-    """Какие счета вести: и сообщения о приходах, и «Финансы» (там счет скроет или вернет ближайший проход)."""
+def set_accounts(db: Session, actor, keys: list[str], show: Optional[list[str]] = None,
+                 notify: Optional[list[str]] = None) -> dict:
+    """Три независимых выбора: операции каких счетов получать (keys), какие счета видны в «Финансах» (show) и о каких
+    писать в Telegram (notify). Не назван: тот же, что keys. Операции выбор не меняет: скрывается и возвращается счет,
+    и сразу, банк для этого не нужен."""
+    from echo_api.finance import bank_sync
+
+    show, notify = keys if show is None else show, keys if notify is None else notify
     _lock(db)
     row = _need(db)
     known = {a["key"] for a in row.accounts}
-    if not keys or not known.issuperset(keys):
+    if not keys or not show or not known.issuperset([*keys, *show, *notify]):
         raise FeedError("bad_accounts")
     row.only = None if known == set(keys) else sorted(set(keys))
-    row.accounts = [a if a["key"] in keys else {**a, "error": None, "read_at": None} for a in row.accounts]
+    row.shown = None if set(show) == set(keys) else sorted(set(show))
+    row.notify = None if set(notify) == set(keys) else sorted(set(notify))
+    row.accounts = [a if a["key"] in notify else {**a, "error": None, "read_at": None} for a in row.accounts]
     row.error, row.told = None, None
     row.ledger_at, row.ledger_error = None, None
     _touch(row, actor)
-    _audit(db, actor, "bank_feed.accounts", picked=len(set(keys)), accounts=len(known))
+    _audit(db, actor, "bank_feed.accounts", picked=len(set(keys)), accounts=len(known), shown=len(set(show)),
+           notify=len(set(notify)))
+    db.flush()
+    bank_sync.arrange(db, row, now())
     db.commit()
     return view(db)
 
@@ -521,7 +550,7 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
         return counts
     chat = cast(Target, make_target(row.tg_chat_id, row.tg_thread_id))
     sealed, since_at, moment = bytes(row.token_enc), row.since_at, now()
-    only = row.only
+    only = notified(row)
     before = {a["key"]: a for a in row.accounts if a.get("read_at") and is_picked(only, a["key"])}
     deadline = time.monotonic() + DEADLINE
     try:
@@ -575,9 +604,9 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
         if counts["sent"] >= MAX_MESSAGES or time.monotonic() > deadline or not _current(db, sealed, chat):
             complete = False
             break
-        choice = db.execute(select(BankFeed.show_payer, BankFeed.only)).first()  # могли поменять посреди прохода
+        choice = db.execute(select(BankFeed.show_payer, BankFeed.only, BankFeed.notify)).first()  # могли поменять
         db.commit()
-        if choice is None or choice.only != only:  # счета выбрали заново: следующий проход прочитает только их
+        if choice is None or notified(choice) != only:  # счета выбрали заново: следующий проход прочитает только их
             complete = False
             break
         show_payer = choice.show_payer

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import hidden_projects
+from echo_api import bank_income, hidden_projects
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.finance import costs, payments, reports
@@ -81,10 +81,11 @@ def profit(month: str = Query("", max_length=7), admin: Admin = Depends(require_
 
 def chosen_account(db: Session) -> FinAccount:
     """Единственный счет, который владелец выбрал сам. Иначе 409: лишний счет показать хуже, чем не показать ничего.
-    Без сохраненного выбора (only пусто) ведутся все счета: новый токен привел бы сюда чужой счет. Считаем сам выбор, а
+    Без сохраненного выбора (bank_income.shown пусто) видны все счета: новый токен привел бы сюда чужой счет. Считаем сам выбор, а
     не то, что от него осталось в банке: выбрал два, один пропал, значит единственным второй никто не называл."""
     feed = db.get(BankFeed, "bank")
-    only = feed.only if feed and feed.only and len(feed.only) == 1 else []
+    only = (bank_income.shown(feed) or []) if feed else []
+    only = only if len(only) == 1 else []
     keys = [a["key"] for a in feed.accounts if a["key"] in only] if feed else []
     account = db.scalar(select(FinAccount).where(
         FinAccount.bank_key == keys[0], FinAccount.hidden_at.is_(None))) if len(keys) == 1 else None

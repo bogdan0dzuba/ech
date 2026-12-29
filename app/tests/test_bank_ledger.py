@@ -3,17 +3,27 @@ import ssl
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from fastapi import HTTPException
 from helpers import ORIGIN, sign_in
 from notify_support import make_user
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import OperationalError
 from test_bank_income import BANK_TOKEN, BOX, OWN_INN, RS, FakeBank, op
 
 from echo_api import bank_api, bank_income
 from echo_api.database import session_factory
-from echo_api.finance import bank_sync, business, reports
+from echo_api.finance import bank_sync, business, costs, payment_routes, reports
 from echo_api.finance.cost_models import SiteCost
-from echo_api.finance.models import FinAccount, FinBalanceCheck, FinCategory, FinImport, FinTransaction
+from echo_api.finance import payments as pay
+from echo_api.finance.models import (
+    ClientPayment,
+    FinAccount,
+    FinBalanceCheck,
+    FinCategory,
+    FinImport,
+    FinTransaction,
+    visible,
+)
 from echo_api.models import AppUser, BankFeed, Client, PlatformAuditLog, now
 from echo_api.notify import sender
 
@@ -89,7 +99,8 @@ def go(db, bank, again=True):
 
 
 def live(db):
-    return list(db.scalars(select(FinTransaction).where(FinTransaction.deleted_at.is_(None))
+    """Что видят отчеты и списки."""
+    return list(db.scalars(select(FinTransaction).where(visible())
                            .order_by(FinTransaction.direction, FinTransaction.amount_minor, FinTransaction.bank_ref)))
 
 
@@ -730,10 +741,28 @@ def test_only_bank_reading_cuts_the_last_day(db, bank):
 
 
 # ---------- выбор счетов ----------
-def choose(db, *last4):
+def choose(db, *last4, **lists):
+    """choose(db, "2222"): одно на все. show=[...], notify=[...]: показ и сообщения отдельно."""
     boss = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
-    found = bank_income.view(db)["accounts"]
-    bank_income.set_accounts(db, boss, [a["key"] for a in found if a["last4"] in last4])
+    found = {a["last4"]: a["key"] for a in bank_income.view(db)["accounts"]}
+    bank_income.set_accounts(db, boss, [found[n] for n in last4], **{k: [found[n] for n in v] for k, v in lists.items()})
+
+
+def raw(db):
+    """Все строки операций и месяцев как есть: выбор счетов их не меняет."""
+    db.expire_all()
+    return [sorted(repr(tuple(row)) for row in db.execute(select(*model.__table__.columns)))
+            for model in (FinTransaction, FinImport)]
+
+
+def old_release_hides(db, number):
+    """Так счет скрывал выпуск до миграции 0184 (решение 1630)."""
+    acc, moment = account(db, number), now()
+    db.execute(update(FinTransaction).where(FinTransaction.account_id == acc.id, FinTransaction.deleted_at.is_(None))
+               .values(deleted_at=moment))
+    db.execute(update(FinImport).where(FinImport.account_id == acc.id).values(status="rejected"))
+    acc.hidden_at, acc.bank_read_at, acc.bank_read_from = moment, None, None
+    db.commit()
 
 
 def test_unpicked_account_leaves_reports_and_comes_back_with_labels(db, bank):
@@ -759,11 +788,12 @@ def test_unpicked_account_leaves_reports_and_comes_back_with_labels(db, bank):
     assert feed(db).ledger_error is None and account(db).bank_error is None
     go(db, bank)
     assert len(live(db)) == 2
+    bank.ops[RS].append(came("new", "10", operationDate=day(0, "00:00:01")))
     choose(db, "1111", "2222")
+    assert len(live(db)) == 4  # вернулись сразу, банк для этого не нужен
     go(db, bank, again=False)
-    assert bank.since(RS)[-1].startswith("2025-12-31T21:00")
     back = {t.bank_ref: t for t in live(db)}
-    assert set(back) == {"box", "own", "rs", "tax"}
+    assert set(back) == {"box", "own", "rs", "tax", "new"}
     assert (back["tax"].id, back["tax"].note, back["tax"].status) == (note.id, "разметила", "confirmed")
     assert reports.dds(db, period)["currencies"][0]["complete"]
 
@@ -789,8 +819,17 @@ def totals(db):
     return rub["in_minor"], rub["complete"], business.receipts(db, reports.today())["statement_complete"]
 
 
+def not_read_today(db):
+    """Счет RS последний раз читали вчера."""
+    old = reports.today() - timedelta(days=1)
+    db.execute(update(FinImport).where(FinImport.account_id == account(db).id, FinImport.period_to > old)
+               .values(period_to=old, uploaded_at=now() - timedelta(days=1)))
+    db.commit()
+
+
 @pytest.mark.parametrize("trouble", ["down", "refused", "garbled", "empty"])
-def test_returned_account_is_not_a_full_zero_until_it_is_read(db, bank, trouble):
+def test_returned_account_keeps_its_money_when_the_bank_fails(db, bank, trouble):
+    """Вернули счет, а банк его не отдал: деньги на месте, а непрочитанные дни полными себя не называют."""
     bank.balance = {RS: 15000, BOX: 0}
     bank.ops[RS] = [came("rs", "15000")]
     go(db, bank)
@@ -798,6 +837,7 @@ def test_returned_account_is_not_a_full_zero_until_it_is_read(db, bank, trouble)
     assert whole == (1500000, True, True)
     choose(db, "2222")
     go(db, bank, again=False)
+    not_read_today(db)
     choose(db, "1111", "2222")
     if trouble == "empty":
         bank.ops[RS] = []
@@ -807,14 +847,182 @@ def test_returned_account_is_not_a_full_zero_until_it_is_read(db, bank, trouble)
         bank.status["accounts" if trouble == "down" else RS] = 500 if trouble == "down" else 403
     go(db, bank, again=False)
     go(db, bank)
-    assert totals(db) == (0, False, False)
+    assert totals(db) == (1500000, False, False)
     bank.status.clear()
     bank.garbled, bank.ops[RS] = None, [came("rs", "15000")]
     go(db, bank)
     assert totals(db) == whole and account(db).bank_error is None
 
 
-def test_operations_revived_by_the_previous_release_are_removed_again(db, bank):
+def linked(db, bank):
+    """Оплата клиента и расход сайта, связанные с операциями счета RS."""
+    [a] = owners(db, "A")
+    bank.ops[RS], bank.ops[BOX] = [came("in", "1000"), spent("out", "300"), spent("free", "40")], [came("box", "50")]
+    go(db, bank)
+    rows = {t.bank_ref: t for t in live(db)}
+    income, out = rows["in"], rows["out"]
+    income.client_id = a
+    db.add(ClientPayment(client_id=a, paid_on=income.occurred_on, amount_minor=100000, currency="RUB",
+                         period_from=income.occurred_on, period_to=income.occurred_on, fin_transaction_id=income.id))
+    db.add(SiteCost(client_id=a, fin_transaction_id=out.id, operation_hash="h", kind="work", amount_minor=30000,
+                    occurred_on=out.occurred_on))
+    db.commit()
+    return a, {ref: t.id for ref, t in rows.items()}
+
+
+def bonds(db, client):
+    """Состояние связей: оплата с выпиской, расход с выпиской, какие списания предлагают связать."""
+    db.expire_all()
+    payment = db.scalar(select(ClientPayment))
+    entries, free = costs._journal(db, reports.today() - timedelta(days=5), reports.today(), {client})
+    return (pay.link_of(payment, db.get(FinTransaction, payment.fin_transaction_id)).state,
+            [e["state"] for e in entries], len(free))
+
+
+def test_choice_of_accounts_never_touches_operations(db, bank):
+    a, _ = linked(db, bank)
+    before = raw(db)
+    assert bonds(db, a) == ("ok", ["matched"], 1)
+    choose(db, "2222")
+    assert [t.bank_ref for t in live(db)] == ["box"]  # отчет меняется сразу
+    assert raw(db) == before and bonds(db, a) == ("ok", ["matched"], 0)
+    bank.status["accounts"] = 500
+    go(db, bank, again=False)
+    assert raw(db) == before
+    choose(db, "1111", "2222")
+    bank_income.remove(db, db.scalar(select(AppUser)))  # банк отключили раньше, чем он ответил
+    assert raw(db) == before and len(live(db)) == 4 and bonds(db, a) == ("ok", ["matched"], 1)
+
+
+def test_hidden_operations_are_in_no_list_and_cannot_be_changed(db, bank, gw, boss):
+    a, ids = linked(db, bank)
+    sign_in(boss)
+    cat = FinCategory(name="Хостинг", direction="out", dds_section="operating")
+    db.add(cat)
+    db.flush()
+    db.get(FinTransaction, ids["free"]).category_id = cat.id
+    db.execute(update(ClientPayment).values(voided_at=now(), void_reason="x"))
+    db.commit()
+
+    def seen():
+        got = boss.get("/api/admin/finance/transactions").json()
+        text = boss.get("/api/admin/finance/transactions", params={"q": "Хостинг"}).json()
+        rec = boss.get("/api/admin/finance/reconciliation").json()
+        top = boss.get("/api/admin/finance").json()
+        return (got["total"], got["unlabeled"], text["total"], rec["no_period"]["total"], top["to_label"],
+                len(pay.candidate_transactions(db, a)), sum(bank_usage(boss)))
+
+    assert seen() == (4, 3, 2, 1, 3, 1, 1)
+    choose(db, "2222")
+    assert seen() == (1, 1, 0, 0, 1, 0, 0)
+    r = boss.post("/api/admin/finance/transactions/label", json={"ids": [str(ids["free"])], "note": "x"}, headers=H)
+    assert (r.status_code, r.json()) == (404, {"error": "transaction_not_found"})
+    with pytest.raises(HTTPException) as e:
+        payment_routes._transaction_for(db, str(ids["in"]), a)
+    assert e.value.detail == "transaction_not_found"
+    tx = db.get(FinTransaction, ids["free"])
+    r = boss.post("/api/admin/finance/costs", headers=H, json={
+        "client_id": str(a), "occurred_on": tx.occurred_on.isoformat(), "kind": "work", "amount_minor": 4000,
+        "fin_transaction_id": str(tx.id), "operation_key": "hidden", "confirm_similar": True})
+    assert (r.status_code, r.json()) == (409, {"error": "cost_mismatch"})
+
+
+def bank_usage(boss):
+    return [c["used"] for c in boss.get("/api/admin/finance/categories").json()["items"]]
+
+
+def test_account_is_read_while_hidden_from_reports(db, bank):
+    bank.ops[RS], bank.ops[BOX] = [came("rs", "100")], [came("box", "50")]
+    go(db, bank)
+    choose(db, "1111", "2222", show=["2222"])
+    bank.ops[RS].append(came("later", "7", operationDate=day(0, "00:00:01")))
+    assert go(db, bank, again=False)["added"] == 1
+    assert [t.bank_ref for t in live(db)] == ["box"] and totals(db) == (5000, True, True)
+    assert account(db).bank_read_at is not None and feed(db).ledger_error is None
+    bank.status["accounts"] = 500
+    choose(db, "1111", "2222")
+    assert {t.bank_ref for t in live(db)} == {"rs", "box", "later"}
+
+
+def test_account_is_shown_but_no_longer_read(db, bank):
+    bank.ops[RS], bank.ops[BOX] = [came("rs", "100")], [came("box", "50")]
+    go(db, bank)
+    account(db).bank_error = "refused"
+    db.commit()
+    choose(db, "2222", show=["1111", "2222"])
+    bank.calls.clear()
+    go(db, bank, again=False)
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == BOX]
+    go(db, bank)
+    assert bank.since(RS) == [] and {t.bank_ref for t in live(db)} == {"rs", "box"}
+    assert account(db).bank_error is None and feed(db).ledger_error is None  # не читаем: и отказа нет
+    not_read_today(db)
+    assert totals(db) == (15000, False, False)  # новых выписок нет: отчет честно неполный
+
+
+def test_new_account_joins_reports_only_when_everything_is_shown(db, bank):
+    choose(db, "1111", "2222")
+    go(db, bank)
+    boss = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
+    keys = [a["key"] for a in bank_income.view(db)["accounts"]]
+    bank_income.set_accounts(db, boss, keys, show=keys[:1])
+    bank.accounts.append({"accountNumber": OTHER, "name": "Новый", "currency": "643"})
+    bank.ops[OTHER] = [came("c", "200")]
+    go(db, bank, again=False)
+    assert account(db, OTHER).hidden_at is not None and live(db) == []
+    assert db.scalar(select(FinTransaction.bank_ref)) == "c"  # операции получаем, но в отчет сами не ставим
+
+
+def test_what_is_shown_changes_in_the_middle_of_the_pass(db, bank):
+    bank.ops[RS], bank.ops[BOX] = [came("rs")], [came("box")]
+
+    def change():
+        bank.on_statement = None
+        with session_factory()() as other:
+            choose(other, "1111", "2222", show=["2222"])
+
+    bank.on_statement = change
+    go(db, bank)
+    assert feed(db).ledger_at is None  # проход остановился, следующий начнет заново
+    go(db, bank, again=False)
+    assert [t.bank_ref for t in live(db)] == ["box"]
+    assert db.scalar(select(func.count()).select_from(FinTransaction)) == 2
+
+
+@pytest.mark.parametrize("read_on", [True, False])
+def test_account_hidden_by_the_previous_release_returns_without_the_bank(db, bank, read_on):
+    bank.ops[RS], bank.ops[BOX] = [came("rs", "100"), came("gone", "9")], [came("box", "50")]
+    go(db, bank)
+    bank.ops[RS] = bank.ops[RS][:1]
+    go(db, bank)  # банк отозвал операцию до того, как счет скрыли
+    db.execute(update(FinTransaction).where(FinTransaction.bank_ref == "gone")
+               .values(deleted_at=now() - timedelta(hours=1)))
+    db.commit()
+    row = feed(db)
+    row.only = [a["key"] for a in row.accounts if a["last4"] == "2222"]
+    old_release_hides(db, RS)
+    go(db, bank)
+    assert [t.bank_ref for t in live(db)] == ["box"]
+    bank.status["accounts"] = 500
+    choose(db, *(["1111"] if read_on else []), "2222", show=["1111", "2222"])
+    assert {t.bank_ref for t in live(db)} == {"rs", "box"}
+    assert set(db.scalars(select(FinImport.status))) == {"confirmed"}
+    del bank.status["accounts"]
+    go(db, bank)
+    assert {t.bank_ref for t in live(db)} == {"rs", "box"} and account(db).hidden_at is None
+
+
+def test_replaced_operation_does_not_return_with_the_account(db, bank):
+    bank.ops[RS] = [came("rs", "100")]
+    go(db, bank)
+    old_release_hides(db, RS)
+    db.execute(update(FinTransaction).values(dedup_key="del:x"))
+    db.commit()
+    choose(db, "1111", "2222")
+    assert live(db) == []
+
+
+def test_operations_revived_by_the_previous_release_stay_out_of_reports(db, bank):
     bank.ops[RS], bank.ops[BOX] = [came("rs", "7000")], [came("box", "100")]
     go(db, bank)
     choose(db, "2222")
@@ -1284,7 +1492,8 @@ def test_typed_and_file_rows_survive_another_company(db, bank):
     assert bank.since(RS) != ["2025-12-31T21:00:00Z"] or reports.today() < date(2026, 1, 12)
     another_company(db, bank, OTHER)
     go(db, bank, again=False)
-    assert {t.bank_ref for t in live(db)} == {"руками", "файл"}
+    assert {t.bank_ref for t in live(db)} == {"файл"}  # запись руками скрыта вместе со своим счетом, но цела
+    assert not db.scalars(select(FinTransaction).where(FinTransaction.deleted_at.is_not(None))).all()
     db.expire_all()
     assert db.get(FinAccount, cash.id).hidden_at is None and account(db).hidden_at is not None
     actions = set(db.scalars(select(PlatformAuditLog.action)))

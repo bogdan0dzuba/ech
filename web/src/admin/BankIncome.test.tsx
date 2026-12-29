@@ -4,11 +4,11 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { createHttpApi, normalizeBankCode, normalizeBankIncome } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { ApiRequestError, type Api, type BankIncome as Feed } from "../api/types";
+import { ApiRequestError, type Api, type BankIncome as Feed, type BankPick } from "../api/types";
 import BankIncome, { bankProblem } from "./BankIncome";
 
 const off: Feed = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, missed_since: null, accounts: [] };
-const saved: Feed = { ...off, configured: true, key_hint: "…6789", accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: true }] };
+const saved: Feed = { ...off, configured: true, key_hint: "…6789", accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: true, shown: true, notify: true }] };
 const on: Feed = { ...saved, linked: true, ok_at: "2026-12-24T10:00:00Z" };
 const CODE = { link: "https://t.me/echo_bot?start=bank-AbCdEfGhIjKlMnOpQrStUv", group_link: "https://t.me/echo_bot?startgroup=bank-AbCdEfGhIjKlMnOpQrStUv", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
 
@@ -23,7 +23,7 @@ async function show(over: Record<string, unknown>, onReauth = vi.fn(), path = "/
     ...over,
   };
   render(<ApiProvider api={api as unknown as Api}><MemoryRouter initialEntries={[path]}><BankIncome botReady onReauth={onReauth} /></MemoryRouter></ApiProvider>);
-  await waitFor(() => expect(screen.getByText(/^(Не подключены|Включены|Есть ошибка)$/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/^(Не подключены|Включены|Без сообщений|Есть ошибка)$/)).toBeTruthy());
   return api;
 }
 
@@ -101,7 +101,7 @@ describe("админка: приходы на счет", () => {
   });
 
   it("счет с пометкой говорит, что именно не так", async () => {
-    const accounts = [["Р", "1111", "refused"], ["Б", "2222", "bad_answer"], ["Налог", "", "refused"], ["С", "3333", "missing"]].map(([name, last4, error]) => ({ key: name, name, last4, error, picked: true }));
+    const accounts = [["Р", "1111", "refused"], ["Б", "2222", "bad_answer"], ["Налог", "", "refused"], ["С", "3333", "missing"]].map(([name, last4, error]) => ({ key: name, name, last4, error, picked: true, shown: true, notify: true }));
     await show({ setBankToken: vi.fn().mockResolvedValue({ ...saved, accounts, checked: { incomes: 0, unclear: 0, shape: "выписка {rows:number}" } }) });
     await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "t.token-0123456789-abc");
     await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
@@ -133,7 +133,7 @@ describe("админка: приходы на счет", () => {
   it("экран открывается с настоящим ответом сервера: checked в нем есть только после сохранения токена", async () => {
     // тела ответов bank_income.view и set_token, без демо-API: он этот разбор обходит
     const empty = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, missed_since: null, accounts: [] };
-    const filled = { ...empty, configured: true, key_hint: "…6789", accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: true }] };
+    const filled = { ...empty, configured: true, key_hint: "…6789", accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: true, shown: false, notify: true }] };
     const checked = { incomes: 4, unclear: 0, shape: "" };
     const answers = [empty, filled, { ...filled, checked }];
     const api = createHttpApi("https://api.example", (async () => new Response(JSON.stringify(answers.shift()), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch);
@@ -142,21 +142,41 @@ describe("админка: приходы на счет", () => {
     expect(await api.setBankToken("t.token-0123456789-abc")).toEqual({ ...filled, checked });
   });
 
-  it("можно вести только один счет, без счетов не сохранить", async () => {
-    const accounts = ["Налог", "ECHO AI", "Лида"].map((name, i) => ({ key: `k${i}`, name, last4: `000${i}`, error: i === 2 ? "refused" : null, picked: true }));
-    const setBankAccounts = vi.fn(async (keys: string[]) => ({ ...saved, accounts: accounts.map((a) => ({ ...a, picked: keys.includes(a.key) })) }));
-    await show({ getBankIncome: vi.fn().mockResolvedValue({ ...saved, accounts }), setBankAccounts });
-    const box = (name: RegExp) => screen.getByRole("checkbox", { name }) as HTMLInputElement;
+  it("получать, показывать и писать выбирают отдельно; пустой выбор не сохранить", async () => {
+    const accounts = ["Налог", "ECHO AI", "Лида"].map((name, i) => ({ key: `k${i}`, name, last4: `000${i}`, error: i === 2 ? "refused" : null, picked: true, shown: true, notify: true }));
+    const setBankAccounts = vi.fn(async (p: BankPick) => ({ ...on, accounts: accounts.map((a) => ({ ...a, picked: p.keys.includes(a.key), shown: p.show.includes(a.key), notify: p.notify.includes(a.key) })) }));
+    await show({ getBankIncome: vi.fn().mockResolvedValue({ ...on, accounts }), setBankAccounts });
+    const box = (name: string, what: string) => screen.getByRole("checkbox", { name: new RegExp(`${name}.*: ${what}`) }) as HTMLInputElement;
+    const button = () => screen.queryByRole("button", { name: "Сохранить выбор" }) as HTMLButtonElement | null;
     await screen.findByText(/Лида, …0002 \(банк не дает/);
-    expect(screen.queryByRole("button", { name: "Сохранить выбор" })).toBeNull();
-    for (const name of [/Налог/, /ECHO AI/, /Лида/]) await userEvent.click(box(name));
-    expect((screen.getByRole("button", { name: "Сохранить выбор" }) as HTMLButtonElement).disabled).toBe(true);
-    await userEvent.click(box(/ECHO AI/));
-    await userEvent.click(screen.getByRole("button", { name: "Сохранить выбор" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Сохранить выбор" })).toBeNull());
-    expect(setBankAccounts).toHaveBeenCalledWith(["k1"]);
-    expect([box(/Налог/).checked, box(/ECHO AI/).checked, box(/Лида/).checked]).toEqual([false, true, false]);
+    expect(button()).toBeNull();
+    for (const name of ["Налог", "ECHO AI", "Лида"]) await userEvent.click(box(name, "показывать"));
+    expect(button()!.disabled).toBe(true);
+    await userEvent.click(box("ECHO AI", "показывать"));
+    await userEvent.click(box("Лида", "писать"));
+    expect(screen.queryByText(/отчеты будут неполными/)).toBeNull();
+    await userEvent.click(button()!);
+    await waitFor(() => expect(button()).toBeNull());
+    expect(setBankAccounts).toHaveBeenLastCalledWith({ keys: ["k0", "k1", "k2"], show: ["k1"], notify: ["k0", "k1"] });
+    expect([box("Лида", "получать").checked, box("Лида", "показывать").checked, box("Лида", "писать").checked]).toEqual([true, false, false]);
     expect(screen.queryByText(/банк не дает/)).toBeNull();
+    await userEvent.click(box("ECHO AI", "получать"));
+    expect(screen.getByText(/отчеты будут неполными/)).toBeTruthy();
+    for (const name of ["Налог", "ECHO AI"]) await userEvent.click(box(name, "писать"));
+    await userEvent.click(button()!);
+    expect(await screen.findByText("Без сообщений")).toBeTruthy();
+  });
+
+  it("выбор уходит на сервер тремя списками; прежний ответ сервера читается как один выбор на все", async () => {
+    const sent: unknown[] = [];
+    const answer = { ...saved, accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: false }] };
+    const api = createHttpApi("https://api.example", (async (_url: unknown, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch);
+    const got = await api.setBankAccounts({ keys: ["a"], show: ["a", "b"], notify: [] });
+    expect(sent).toEqual([{ keys: ["a"], show: ["a", "b"], notify: [] }]);
+    expect(got.accounts[0]).toMatchObject({ picked: false, shown: false, notify: false });
   });
 
   it("тема группы: указать, ошибиться, вернуть общий чат", async () => {

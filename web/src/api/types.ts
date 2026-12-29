@@ -1283,13 +1283,16 @@ export interface BankIncome {
   ok_at: string | null;
   /** Чат отключен: с какого времени приходы никуда не ушли. null: чат подключен или его еще не было. */
   missed_since: string | null;
-  /** picked: счет ведем (сообщения и «Финансы»). */
-  accounts: { key: string; name: string; last4: string; error: string | null; picked: boolean }[];
+  /** Три независимых выбора. picked: получаем операции, shown: счет виден в «Финансах», notify: бот пишет о приходах. */
+  accounts: { key: string; name: string; last4: string; error: string | null; picked: boolean; shown: boolean; notify: boolean }[];
   /** Только в ответе на сохранение токена: что бот прочитал за неделю. shape: вид непонятого, без значений. */
   checked?: { incomes: number; unclear: number; shape: string };
   /** Только в ответе на сохранение токена: счета другой компании, чат сброшен. */
   chat_dropped?: boolean;
 }
+
+/** Ключи счетов банка: операции каких получать, какие показывать в «Финансах», о каких писать в Telegram. */
+export type BankPick = { keys: string[]; show: string[]; notify: string[] };
 
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
 export type NotifyFrequency = "daily1" | "daily2" | "daily3" | "weekly";
@@ -5275,7 +5278,7 @@ export interface Api {
   setBankToken(token: string): Promise<BankIncome>;
   setBankShowPayer(on: boolean): Promise<BankIncome>;
   /** Какие счета вести: сообщения о приходах и «Финансы». keys: ключи из accounts. */
-  setBankAccounts(keys: string[]): Promise<BankIncome>;
+  setBankAccounts(pick: BankPick): Promise<BankIncome>;
   issueBankCode(): Promise<BankCode>;
   /** Тема подключенной группы по ссылке из Telegram; пустая строка: общий чат. */
   setBankTopic(link: string): Promise<BankIncome>;

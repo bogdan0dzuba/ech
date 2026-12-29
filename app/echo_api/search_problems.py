@@ -143,7 +143,7 @@ SITE_TEXTS = {
     "sitemap": ("Карта сайта не открывается",
                 "По ней поисковики узнают о новых страницах. Добавьте sitemap.xml и укажите его в robots.txt."),
     "unreachable": ("Сайт не отвечает",
-                    "Два дня подряд сайт или его robots.txt не открылся. Проверьте сайт, домен и хостинг: пока он "
+                    "Два дня подряд сайт или его robots.txt не открылся. Проверьте сайт, домен, сертификат и хостинг: пока он "
                     "молчит, поисковики убирают страницы."),
 }
 
@@ -265,11 +265,14 @@ def view(db: Session, client_id, site: Site | None) -> list[dict]:
 
 # ---------- сообщение команде ----------
 
+def _grown(pages: int, was: int) -> bool:
+    return pages >= was * GROWTH and pages >= was + GROWTH_MIN
+
+
 def due(row: SearchProblem, total: int | None) -> bool:
     """alerted_pages пусто: сравнивать рост пока не с чем (_baseline)."""
     if row.alerted_at is not None:
-        return bool(row.pages and row.alerted_pages and row.pages >= row.alerted_pages * GROWTH
-                    and row.pages >= row.alerted_pages + GROWTH_MIN)
+        return bool(row.pages and row.alerted_pages and _grown(row.pages, row.alerted_pages))
     if row.engine == GOOGLE and row.code in WAITING:
         return (row.pages or 0) >= WAITING_MIN and (row.pages or 0) * WAITING_SHARE >= (total or 0)
     return True
@@ -342,12 +345,22 @@ def _whole_map(db: Session, client_id) -> bool:
     return total - known <= max(1, total // 20)
 
 
-def _spoken(db: Session, client_id, at: datetime) -> set[str]:
-    """Коды причин, о которых команде уже сказала наша проверка. Закрытую помним RETURN дней: Google еще долго держит в
-    памяти то, что мы увидели исправленным."""
-    return set(db.scalars(select(SearchProblem.code).where(
-        SearchProblem.client_id == client_id, SearchProblem.engine == SITE, SearchProblem.alerted_at.is_not(None),
-        or_(SearchProblem.resolved_at.is_(None), SearchProblem.resolved_at >= at - RETURN))))
+def _spoken(db: Session, client_id, site: Site | None, at: datetime) -> dict[str, int]:
+    """{код: страниц}: причины этого сайта, о которых команде уже сказала наша проверка. Закрытую помним RETURN дней:
+    Google еще долго держит в памяти то, что мы увидели исправленным."""
+    if site is None:
+        return {}
+    return {r.code: r.pages or 0 for r in db.scalars(select(SearchProblem).where(
+        SearchProblem.client_id == client_id, SearchProblem.engine == SITE, SearchProblem.subject == host_of(site.url),
+        SearchProblem.alerted_at.is_not(None),
+        or_(SearchProblem.resolved_at.is_(None), SearchProblem.resolved_at >= at - RETURN)))}
+
+
+def _told_by(r: SearchProblem, told: dict[str, int]) -> bool:
+    """Причина Google это та же поломка, что назвала наша проверка. Выбранный Google другой адрес (canonical) с
+    каноническим адресом страницы не одно и то же, а страниц заметно больше: это новость."""
+    return (r.engine == GOOGLE and r.alerted_at is None and r.code in told and r.code != "canonical"
+            and not _grown(r.pages or 0, told[r.code]))
 
 
 def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem], list[SearchProblem], int | None]:
@@ -357,15 +370,16 @@ def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem
     lock(db, client_id)
     yandex_step(db, client_id, at)
     whole = _whole_map(db, client_id)
-    rows = _open(db, client_id, db.scalar(select(Site).where(Site.client_id == client_id)))
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    rows = _open(db, client_id, site)
     watch = db.get(PageWatch, client_id)
-    spoken = _spoken(db, client_id, at)
+    spoken = _spoken(db, client_id, site, at)
     for r in rows:
-        if r.engine == GOOGLE and r.alerted_at is None and r.code in spoken:
+        if _told_by(r, spoken):
             r.alerted_at = at
     new = [r for r in rows if due(r, watch.total if watch is not None else None)]
-    named = {r.code for r in new if r.engine == SITE}
-    twins = [r for r in new if r.engine == GOOGLE and r.alerted_at is None and r.code in named]
+    named = {r.code: r.pages or 0 for r in new if r.engine == SITE}
+    twins = [r for r in new if _told_by(r, named)]
     new = [r for r in new if r not in twins]
     for r in rows:
         if r.alerted_at is None or r in new:

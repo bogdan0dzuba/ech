@@ -6,23 +6,25 @@ Google и Яндекс замечают noindex, 404 или запрет в robo
 2. страницы, которые прошлый раз были плохими (до AGAIN, давно не читанные первыми): иначе исправленное не закрыть;
 3. остальные по кругу, вразброс по разделам: общая поломка видна уже на них, а вся карта проходится за
    «адресов / десять» дней.
-Нагрузка на сайт: один запрос за раз с паузой, robots.txt и Crawl-delay соблюдаем, отказ 403 или 429 и пять сбоев подряд
-останавливают чтение (site_index.Reader).
+Вторые и третьи через одного: старые поломки не заслоняют новых.
+Нагрузка на сайт: один запрос за раз с паузой, robots.txt и Crawl-delay соблюдаем. Чтение останавливают 429, отказ 403
+главной, пять отказов или пять сбоев подряд (site_index.Reader).
 
 Память о плохих страницах лежит в page_check.bad, причины с числом страниц в search_problem (engine page_check.ENGINE),
 сообщение команде шлет search_problems.run. Причина закрывается, когда по этому коду не осталось ни одной плохой
-страницы: каждую мы перечитали и увидели исправленной или ее убрали из карты сайта.
+страницы: каждую мы перечитали и увидели исправленной, ее убрали из карты сайта или FORGET дней она нам не отвечает.
 
 Разовый сбой не причина: страница с ошибкой сервера или без связи, ненайденная карта и молчащий сайт становятся ею со
 второго прохода подряд. Отказ 403 и 429, защита от роботов и карта, которую не осилили мы сами (сжатая, большая),
-ничего не говорят о том, что видит поисковик: по ним не открываем и не закрываем.
+ничего не говорят о том, что видит поисковик: по ним причин не открываем.
 """
 import hashlib
 import logging
 import time
 import urllib.parse
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
+from itertools import zip_longest
 from typing import NamedTuple
 
 from sqlalchemy import or_, select
@@ -42,7 +44,8 @@ log = logging.getLogger("echo_api.page_check")
 ENGINE = search_problems.SITE
 LOCK_KEY = 355_001_768
 PORTION, AGAIN = 20, 9  # страниц за проход; из них прежних плохих, чтобы половина порции всегда была новой
-MAX_BAD = 30  # плохих страниц в памяти: исправленную общую поломку закрываем за несколько дней
+MAX_BAD = 30  # плохих страниц в памяти на причину: исправленную общую поломку закрываем за несколько дней
+FORGET = timedelta(days=14)  # столько не можем перечитать плохую страницу: о ней уже ничего не знаем
 MAX_URL = 1000
 CHECK_LIMIT = 3 * 60  # секунд на сайт
 RUN_DEADLINE = 30 * 60
@@ -64,6 +67,19 @@ def shut(rules: ac.Rules, url: str) -> bool:
     return any(not rules.allowed(path, next((n for n in names if n in named), names[-1])) for names in SEARCH_BOTS)
 
 
+def _html(text: str) -> bool:
+    return any(tag in text[:4000].lower() for tag in ("<html", "<!doctype html", "<title"))
+
+
+def _wall(answer) -> bool:
+    """Вместо ответа страница защиты от роботов: поисковик ее не видит."""
+    return (answer.status < 300 or answer.status == 503) and _html(answer.text) and site_probe.is_bot_wall(answer.text)
+
+
+def _same(one: str, two: str) -> bool:
+    return url_key(urllib.parse.unquote(one)) == url_key(urllib.parse.unquote(two))
+
+
 def _exact(url: str) -> tuple:
     scheme, host, _port, path = site_probe.parse_url(url)
     return scheme, host, urllib.parse.unquote(path)
@@ -77,6 +93,8 @@ def judge(url: str, answer) -> str:
         return UNKNOWN
     if answer.status in (404, 410):
         return "not_found"
+    if _wall(answer):
+        return UNKNOWN
     if answer.status >= 400:
         return DOWN
     try:
@@ -85,13 +103,12 @@ def judge(url: str, answer) -> str:
         kind = (answer.header("content-type") or [""])[0].lower()
         if kind and "html" not in kind:  # у документа разметки нет, запрет бывает только в заголовке ответа
             return "noindex" if site_probe.find_noindex(answer.headers, site_probe.parse_meta("")) else FINE
-        if site_probe.is_bot_wall(answer.text):
-            return UNKNOWN
         if site_probe.find_noindex(answer.headers, site_probe.parse_meta(answer.text)):
             return "noindex"
         page = ac.parse_page(answer.url, answer)
+        base = urllib.parse.urljoin(answer.url, page["links_base"] or "") if page["canonical"] else answer.url
         main = page["canonical"] or page["canonical_header"]
-        if main and url_key(urllib.parse.urljoin(answer.url, main)) != url_key(url):
+        if main and not _same(urllib.parse.urljoin(base, main), url):
             return "canonical"
     except (ValueError, site_probe.ProbeError):  # адрес на странице не разобрать: о ней самой это ничего не говорит
         return UNKNOWN
@@ -102,13 +119,16 @@ def judge(url: str, answer) -> str:
 
 class Seen(NamedTuple):
     """Что увидели за проход. pages: {адрес: код}; urls: {ключ: адрес} карты или None; home: главная; error: почему
-    прочитано не все; trouble: sitemap (карты нет) или unreachable (сайт молчит)."""
+    прочитано не все; trouble: sitemap (карты нет) или unreachable (сайт молчит); alive: карта отдается, хотя бы и не
+    по силам нам; answered: сайт хоть на что-то ответил."""
     pages: dict
     urls: dict | None
     home: str
     cursor: str | None
     error: str | None
     trouble: str | None
+    alive: bool
+    answered: bool
 
 
 def _order(url: str) -> str:
@@ -132,6 +152,21 @@ def still(bad: list[dict], urls: dict | None, home: str) -> list[dict]:
     return [r for r in bad if urls is None or r["url"] == home or urls.get(url_key(r["url"])) == r["url"]]
 
 
+def _mixed(again: list[str], new: list[str]) -> list[str]:
+    """Главная, затем прежние плохие и новые через одного: серия сбоев на старых поломках не должна каждый день
+    обрывать чтение раньше, чем дошло до новых страниц."""
+    return again[:1] + [u for pair in zip_longest(again[1:], new) for u in pair if u is not None]
+
+
+def _own(found, host: str) -> dict:
+    """{ключ: адрес}: адреса карты, которые принадлежат сайту."""
+    urls: dict[tuple, str] = {}
+    for url in found:
+        if host_of(url) == host_of(host) and "\x00" not in url and len(url.encode()) <= MAX_URL:
+            urls.setdefault(url_key(url), url)
+    return urls
+
+
 def _sitemap(scheme: str, host: str, fetch, budget: Budget) -> tuple[dict, str]:
     """({ключ: адрес}, имя сайта, на котором карта). Сайт с www и без www один и тот же. SitemapError: карты нет."""
     other = host[4:] if host.startswith("www.") else "www." + host
@@ -142,10 +177,7 @@ def _sitemap(scheme: str, host: str, fetch, budget: Budget) -> tuple[dict, str]:
         except sm.SitemapError as e:
             failed.append(e.code)
             continue
-        urls: dict[tuple, str] = {}
-        for url in found.urls:
-            if host_of(url) == host_of(name) and "\x00" not in url and len(url.encode()) <= MAX_URL:
-                urls.setdefault(url_key(url), url)
+        urls = _own(found.urls, name)
         if urls:
             return urls, name
         failed.append("empty")
@@ -153,42 +185,91 @@ def _sitemap(scheme: str, host: str, fetch, budget: Budget) -> tuple[dict, str]:
     raise sm.SitemapError(next(c for c in ("unreadable", "empty", "not_found", "site_unreachable") if c in failed))
 
 
+class _Net:
+    """Запросы одного прохода и то, что по ним видно о сайте в целом.
+    wall: вместо ответа страница защиты от роботов; alive: карта сайта отдается, даже если мы ее не осилили; foreign:
+    robots.txt называет карту, которую мы не читаем (другое имя, не XML); answered: сайт хоть раз ответил не ошибкой;
+    part: адреса из тех частей карты, что открылись."""
+
+    def __init__(self, fetch, host: str, budget: Budget, sleep):
+        self.fetch, self.host, self.budget, self.sleep = fetch, host, budget, sleep
+        self.pages = fetch or ac.default_fetch(host)
+        self.last: site_probe.Response | site_probe.ProbeError | None = None
+        self.wall = self.alive = self.foreign = self.answered = False
+        self.declared: set[str] = set()
+        self.part: list[str] = []
+        self.asked = 0
+
+    def _get(self, get, url: str, limit: int):
+        self.budget.check()
+        try:
+            got = self.last = get(url, limit)
+        except site_probe.ProbeError as e:
+            self.last = e
+            raise
+        self.answered = self.answered or got.status < 500
+        self.wall = self.wall or _wall(got)
+        return got
+
+    def page(self, url: str, limit: int):
+        return self._get(self.pages, url, limit)
+
+    def map(self, url: str, limit: int):
+        """robots.txt, карта и ее части: с паузой, а ждем дольше, чем страницу (большие карты сайт строит не сразу)."""
+        if self.asked:
+            self.sleep(ac.PAUSE)
+        self.asked += 1
+        got = self._get(self.fetch or site_probe.Fetcher(allowed_hosts=site_probe.site_hosts(self.host)).get, url, limit)
+        if got.status != 200:
+            return got
+        if url.endswith("/robots.txt"):
+            for value in site_probe.parse_robots(got.text)["sitemaps"]:
+                address = urllib.parse.urljoin(url, value)
+                self.declared.add(address)
+                self.foreign = self.foreign or host_of(address) != host_of(self.host)
+            return got
+        packed, kind = got.body[:2] == b"\x1f\x8b", sm._is_sitemap_xml(got.text)
+        self.alive = self.alive or packed or kind is not None
+        if url in self.declared and kind is None and got.text.strip() and not _html(got.text):
+            self.foreign = True
+        if kind == "urlset" and not got.truncated:
+            try:
+                self.part += sm._locs(got.text)
+            except sm.SitemapError:  # адресов больше предела протокола
+                pass
+        return got
+
+
 def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fetch=None, sleep=time.sleep) -> Seen:
     """Прочитать карту сайта и порцию страниц. Базы здесь нет."""
     scheme, host = site_probe.parse_url(site_url)[:2]
-    fetch = fetch or ac.default_fetch(host)
-    last: list = [None]
-
-    def asked(url, limit):
-        budget.check()
-        try:
-            last[0] = fetch(url, limit)
-        except site_probe.ProbeError as e:
-            last[0] = e
-            raise
-        return last[0]
-
+    net = _Net(fetch, host, budget, sleep)
     pages: dict[str, str] = {}
     urls, map_error, error, home = None, None, None, "%s://%s/" % (scheme, host)
-    reader = site_index.Reader(asked, scheme, host, sleep)
+    reader = site_index.Reader(net.page, scheme, host, sleep)
     try:
         try:
-            urls, host = _sitemap(scheme, host, asked, budget.child(SITEMAP_LIMIT))
+            urls, host = _sitemap(scheme, host, net.map, budget.child(SITEMAP_LIMIT))
             reader.home_host = host
-            home = urls.get(url_key(home), "%s://%s/" % (scheme, host))
         except sm.SitemapError as e:
             map_error = e.code
+        listed = urls if urls is not None else _own(net.part, host)
+        home = listed.get(url_key(home), "%s://%s/" % (scheme, host))
         if reader.open():
-            again, new = plan(urls or {}, home, still(bad, urls, home), cursor)
-            for url in again + new:
+            refused = 0
+            again, new = plan(listed, home, still(bad, urls, home), cursor)
+            for url in _mixed(again, new):
                 if shut(reader.rules, url):
                     said = "blocked"
                 elif not reader.rules.allowed(ac._target(url)):
                     said = UNKNOWN  # закрыто только нам
                 else:
                     reader.read(url)
-                    said = judge(url, last[0])
-                if url == home and url_key(home) not in (urls or {}) and said in ("redirect", "canonical"):
+                    said = judge(url, net.last)
+                    refused = refused + 1 if getattr(net.last, "status", None) == 403 else 0
+                    if refused and pages.get(home, UNKNOWN) != UNKNOWN and refused < ac.MAX_ERRORS_IN_ROW:
+                        reader.stop = None  # главную сайт нам отдал: закрыта эта страница, а не мы
+                if url == home and url_key(home) not in listed and said in ("redirect", "canonical"):
                     said = FINE  # главной нет в карте сайта: ее переадресация карте не противоречит
                 pages[url] = said
                 if url in new:
@@ -198,14 +279,17 @@ def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fet
         error = reader.stop
     except ClientTimeout:
         error = "timeout"
-    if reader.stop == "robots" or (map_error == "site_unreachable" and pages.get(home) == DOWN):
+    said = pages.get(home, UNKNOWN)
+    if net.wall:
+        trouble = None
+    elif reader.stop == "robots" or (map_error == "site_unreachable" and said == DOWN):
         trouble = "unreachable"
-    elif map_error in ("not_found", "empty") or (map_error == "site_unreachable" and pages.get(home) not in (
-            None, UNKNOWN)):
+    elif map_error in ("not_found", "empty", "site_unreachable") and said != UNKNOWN and not net.foreign:
         trouble = "sitemap"
     else:
         trouble = None
-    return Seen(pages, urls, home, cursor, "sitemap_" + map_error if map_error else error, trouble)
+    return Seen(pages, urls, home, cursor, "sitemap_" + map_error if map_error else error, trouble,
+                net.alive or net.foreign, net.answered)
 
 
 # ---------- память ----------
@@ -215,14 +299,19 @@ def remember(bad: list[dict], seen: Seen, at: str) -> list[dict]:
     rows = {r["url"]: dict(r) for r in still(bad, seen.urls, seen.home)}
     for url, said in seen.pages.items():
         row = rows.get(url)
+        if row and said in (UNKNOWN, DOWN) and row["code"] != "blocked" and seen.trouble != "unreachable" and (
+                datetime.fromisoformat(at) - datetime.fromisoformat(row["known"]) > FORGET):
+            del rows[url]
+            row = None
         if said == FINE:
             rows.pop(url, None)
         elif said == UNKNOWN or (said == DOWN and (seen.trouble == "unreachable" or row and row["code"] != "blocked")):
             if row:
                 row["at"] = at  # ответа нет: прежнее остается, страница уходит в конец очереди
-        elif row or len(rows) < MAX_BAD:
-            rows[url] = {"url": url, "code": "blocked" if said == DOWN else said, "at": at,
-                         "sure": said != DOWN or row is not None}
+        else:
+            code = "blocked" if said == DOWN else said
+            if row or url == seen.home or sum(r["code"] == code for r in rows.values()) < MAX_BAD:
+                rows[url] = {"url": url, "code": code, "at": at, "known": at, "sure": said != DOWN or row is not None}
     return list(rows.values())
 
 
@@ -245,10 +334,7 @@ def _save(db: Session, client_id, site_url: str, before: PageCheck | None, seen:
     def gone(code: str) -> bool:
         if code in PAGE_CODES:
             return code not in left
-        if code == "sitemap":
-            return seen.urls is not None
-        return seen.trouble != "unreachable" and (
-            seen.urls is not None or any(said not in (DOWN, UNKNOWN) for said in seen.pages.values()))
+        return seen.trouble != code and (seen.alive if code == "sitemap" else seen.answered)
 
     row.subject, row.run_at, row.run_error, row.trouble = subject, at, seen.error, seen.trouble
     row.total = len(seen.urls) if seen.urls is not None else None

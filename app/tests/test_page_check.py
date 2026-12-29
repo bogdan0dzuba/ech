@@ -112,9 +112,18 @@ def quiet(own, db):  # noqa: F811
     (reply(HTML % "", link='<https://example.ru/b/>; rel="canonical"'), "canonical"),
     (reply(HTML % '<link rel="canonical" href="http://www.example.ru/a">'), "fine"),
     (reply(HTML % '<link rel="canonical" href="https://[x/">'), "unknown"),
+    (reply(HTML % '<base href="https://example.ru/"><link rel="canonical" href="a/">'), "fine"),
+    (reply(HTML % '<base href="https://example.ru/b/"><link rel="canonical" href="a/">'), "canonical"),
+    (reply(HTML % '<base href="/b/">', link='<a/>; rel="canonical"', url=SITE + "/"), "fine"),
+    (reply(HTML % '<meta name="robots" content="index, max-image-preview:none">'), "fine"),
+    (reply(HTML % "", x_robots_tag="GPTBot: noindex, nofollow"), "fine"),
+    (reply(HTML % "", x_robots_tag="GPTBot: nofollow, googlebot: noindex"), "noindex"),
+    (reply("<title>Just a moment...</title>", status=503), "unknown"),
+    (reply("<title>Вы не робот?</title>", url=SITE + "/showcaptcha", chain=[(302, SITE + "/a/")]), "unknown"),
     (reply("%PDF", content_type="application/pdf"), "fine"),
     (reply("%PDF", content_type="application/pdf", x_robots_tag="noindex"), "noindex"),
     (reply(NOINDEX, content_type="text/plain"), "fine"),
+    (reply(NOINDEX, content_type=""), "noindex"), (site_probe.Response("", 200, [], NOINDEX.encode(), False, [], 5), "noindex"),
     (reply("<title>Just a moment...</title>" + NOINDEX), "unknown"),
 ])
 def test_what_an_answer_means(answer, code):
@@ -311,6 +320,70 @@ def test_map_lives_on_the_name_without_www(quiet, db):
     assert ours(db, quiet) == {"not_found": 1} and row(db, quiet).total == 2
 
 
+WALL = "<html><head><title>Just a moment...</title></head><body></body></html>"
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_wall_against_robots_is_not_a_breakage(quiet, db, status):
+    site, wall = Site_("/", "/a/"), reply(WALL, status=status)
+    site.robots = site.sitemap = wall
+    site.answers = {"/": wall, "/a/": wall}
+    for _ in range(3):
+        go(site)
+    assert ours(db, quiet) == {}
+    site.robots = OPEN  # закрыта только карта сайта
+    site.answers = {}
+    go(site)
+    go(site)
+    assert ours(db, quiet) == {}
+
+
+@pytest.mark.parametrize("where, body, found", [
+    ("https://cdn.ru/map.xml", None, {}), ("/map.txt", SITE + "/a/", {}),
+    ("/map.html", HTML % "", {"sitemap": None}), ("/map.txt", " ", {"sitemap": None}),
+])
+def test_declared_map_that_we_do_not_read_is_not_a_lost_map(quiet, db, where, body, found):
+    site = Site_("/", robots=OPEN + "Sitemap: " + where, answers={where: reply(body or "", content_type="text/plain")})
+    site.sitemap = reply(status=404)
+    go(site)
+    go(site)
+    assert ours(db, quiet) == found
+
+
+def test_map_that_appeared_but_is_too_hard_for_us_closes_the_reason(quiet, db):
+    site = Site_("/", "/a/")
+    site.sitemap = reply(status=404)
+    go(site)
+    go(site)
+    assert ours(db, quiet) == {"sitemap": None}
+    site.sitemap = reply("<sitemapindex>" + "<sitemap><loc>%s/m.xml</loc></sitemap>" % SITE * 12 + "</sitemapindex>",
+                         content_type="application/xml")
+    go(site)
+    assert ours(db, quiet) == {}
+
+
+def test_broken_part_of_the_map_does_not_hide_the_rest(quiet, db):
+    site = Site_("/", answers={"/m1.xml": reply(urlset("/a/", host=SITE)), "/m2.xml": reply(status=404),
+                               "/a/": reply(NOINDEX)})
+    site.sitemap = reply("<sitemapindex><sitemap><loc>%s/m1.xml</loc></sitemap><sitemap><loc>%s/m2.xml</loc></sitemap>"
+                         "</sitemapindex>" % (SITE, SITE), content_type="application/xml")
+    go(site)
+    assert ours(db, quiet) == {"noindex": 1} and row(db, quiet).run_error == "sitemap_unreadable"
+
+
+def test_site_that_answers_with_a_refusal_is_not_silent(quiet, db):
+    down = Site_("/")
+    down.host = "другой"
+    go(down)
+    go(down)
+    assert ours(db, quiet) == {"unreachable": None}
+    refusal = reply(status=403)
+    site = Site_("/", robots=refusal, answers={"/": refusal})
+    site.sitemap = refusal
+    go(site)
+    assert ours(db, quiet) == {}
+
+
 def test_map_of_another_site_is_not_ours(quiet, db):
     site = Site_("/")
     site.sitemap = reply(urlset("/a/", "/b/", host="https://chuzhoy.ru"), content_type="application/xml")
@@ -351,17 +424,76 @@ def test_portion_goes_round_the_map_and_reads_the_bad_ones_first(quiet, db):
     assert days == 4
 
 
-def test_bad_home_is_read_once_and_only_new_pages_move_the_circle(quiet, db):
+def test_bad_home_is_read_once_and_the_circle_moves_by_new_pages(quiet, db):
     paths = ["/", *("/p%02d/" % i for i in range(29))]
-    site = Site_(*paths, answers={"/": reply(NOINDEX)})
+    site = Site_(*paths, answers={"/": reply(NOINDEX), "/p00/": reply(NOINDEX)})
     go(site)
-    place, before = row(db, quiet).cursor, len(site.pages())
+    go(site)
+    before = len(site.pages())
     site.answers = {p: reply(status=500) for p in paths}
-    db.execute(update(PageCheck).values(bad=[{"url": SITE + p, "code": "noindex", "at": "2026", "sure": True}
-                                             for p in paths[:8]]))
+    go(site)  # пять сбоев подряд: главная, прежняя плохая и три новых
+    read = site.pages()[before:]
+    assert read[:2] == [SITE + "/", SITE + "/p00/"] and len(read) == len(set(read)) == 5
+    assert row(db, quiet).cursor == pc._order(read[-1])
+
+
+@pytest.mark.parametrize("answer", [reply(status=500), reply(status=403), fail("timeout")])
+def test_old_breakages_do_not_hide_new_ones(quiet, db, answer):
+    paths = ["/", *("/p%02d/" % i for i in range(60))]
+    site = Site_(*paths, answers={p: reply(NOINDEX) for p in paths[1:9]})
+    for _ in range(5):
+        go(site)
+    assert ours(db, quiet) == {"noindex": 8}
+    site.answers = {**{p: answer for p in paths[1:9]}, **{p: reply(status=404) for p in paths[31:]}}
+    for _ in range(6):
+        go(site)
+    assert ours(db, quiet)["not_found"] == 30
+
+
+def test_one_kind_of_breakage_does_not_take_the_place_of_another(quiet, db):
+    paths = ["/", *("/p%02d/" % i for i in range(60))]
+    site = Site_(*paths, answers={p: reply(status=404) for p in paths[1:41]})
+    for _ in range(12):
+        go(site)
+    assert ours(db, quiet) == {"not_found": pc.MAX_BAD}
+    site.answers |= {p: reply(NOINDEX) for p in ("/", *paths[41:])}
+    for _ in range(12):
+        go(site)
+    assert ours(db, quiet) == {"not_found": pc.MAX_BAD, "noindex": 21}
+
+
+@pytest.mark.parametrize("answer, then", [(reply(status=403), {}), (reply(status=500), {"blocked": 1})])
+def test_page_that_we_cannot_read_again_is_forgotten(quiet, db, answer, then):
+    go(Site_("/", "/a/", answers={"/a/": reply(NOINDEX)}))
+    closed = Site_("/", "/a/", answers={"/a/": answer})
+    go(closed)
+    assert ours(db, quiet) == {"noindex": 1}
+    bad = [{**r, "known": (now() - timedelta(days=15)).isoformat()} for r in row(db, quiet).bad]
+    db.execute(update(PageCheck).values(bad=bad))
     db.commit()
-    go(site)  # пять сбоев подряд на прежних плохих: до новых не дошли
-    assert site.pages()[before:] == [SITE + p for p in paths[:5]] and row(db, quiet).cursor == place
+    go(closed)
+    go(closed)
+    assert ours(db, quiet) == then
+
+
+def test_addresses_that_are_not_ours_or_do_not_fit_are_dropped():
+    found = [SITE + "/a/", "https://www.example.ru/a", "https://chuzhoy.ru/", SITE + "/x\x00y", SITE + "/" + "d" * 1000]
+    assert list(pc._own(found, "www.example.ru").values()) == [SITE + "/a/"]
+
+
+def test_page_without_an_answer_goes_to_the_end_of_the_queue():
+    old = [{"url": SITE + p, "code": "noindex", "at": "2026-12-01T00:00:00+00:00", "known": "2026-12-28T00:00:00+00:00",
+            "sure": True} for p in ("/a/", "/b/")]
+    seen = pc.Seen({SITE + "/a/": "unknown"}, None, SITE + "/", None, None, None, False, True)
+    rows = pc.remember(old, seen, "2026-12-29T00:00:00+00:00")
+    assert pc.plan({}, SITE + "/", rows, None)[0] == [SITE + p for p in ("/", "/b/", "/a/")]
+    assert {r["code"] for r in rows} == {"noindex"} and rows[0]["known"] == old[0]["known"]
+
+
+def test_nothing_is_read_after_the_deadline(quiet):
+    site = Site_("/")
+    pc.run(session_factory(), fetch=site, deadline=0, sleep=lambda s: None)
+    assert site.asked == []
 
 
 def test_small_site_reads_all_its_bad_pages(quiet, db):
@@ -377,7 +509,7 @@ def test_one_request_at_a_time_with_a_pause(quiet):
     slept = []
     site = Site_("/", "/a/", "/b/", robots="User-agent: *\nCrawl-delay: 3")
     pc.run(session_factory(), fetch=site, sleep=slept.append)
-    assert slept == [3.0] * 3
+    assert slept == [pc.ac.PAUSE] + [3.0] * 3  # перед картой сайта и перед каждой страницей
 
 
 @pytest.mark.parametrize("status, read, error", [(429, 1, "limited"), (403, 1, "limited"), (500, 5, "errors")])
@@ -396,7 +528,7 @@ def test_time_limit_keeps_what_was_read(quiet, db):
 
     budget = Budget(pc.CHECK_LIMIT, clock=lambda: clock[0])
     site = Site_("/", "/a/", "/b/", "/c/", "/d/", answers={"/": reply(NOINDEX)})
-    assert pc.collect_one(session_factory(), quiet, budget, site, tick) == Counter(pages=2, stopped_timeout=1)
+    assert pc.collect_one(session_factory(), quiet, budget, site, tick) == Counter(pages=1, stopped_timeout=1)
     assert ours(db, quiet) == {"noindex": 1} and row(db, quiet).run_error == "timeout"
 
 
@@ -534,6 +666,32 @@ def test_what_is_said_about_a_neighbour_does_not_silence_google(quiet, db):
     box = Box()
     scan(box)
     assert len(box.sent) == 1 and "Google: Страница закрыта" in box.sent[0]
+
+
+@pytest.mark.parametrize("code, ours_, google, told", [
+    ("noindex", 1, 10, False), ("noindex", 1, 11, True), ("not_found", 20, 39, False), ("canonical", 3, 3, True)])
+def test_google_speaks_when_it_found_much_more(quiet, db, code, ours_, google, told):
+    db.execute(update(Site).where(Site.client_id == quiet).values(gsc_site_url="sc-domain:example.ru"))
+    db.commit()
+    reason(db, quiet, code, ours_)
+    first, second = Box(), Box()
+    scan(first)
+    reason(db, quiet, code, google, "google")
+    scan(second)
+    assert len(first.sent) == 1 and len(second.sent) == told
+
+
+def test_what_was_said_about_the_previous_site_does_not_silence_google(quiet, db):
+    db.execute(update(Site).where(Site.client_id == quiet).values(gsc_site_url="sc-domain:example.ru"))
+    db.commit()
+    reason(db, quiet, "noindex", 1)
+    scan(Box())
+    db.execute(update(Site).where(Site.client_id == quiet).values(url="https://novyi.ru"))
+    db.commit()
+    reason(db, quiet, "noindex", 1, "google")
+    box = Box()
+    scan(box)
+    assert len(box.sent) == 1
 
 
 def test_unsent_message_does_not_silence_google(quiet, db):

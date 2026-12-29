@@ -2040,7 +2040,8 @@ CHANNELS = "('site', 'tg', 'max', 'vk', 'ok', 'dzen', 'threads')"
 
 
 class Article(Base):
-    """Статья клиента из main. Текст неизменен для хеша: content_sha256 = sha256 исходного файла."""
+    """Статья клиента из main. content_sha256 это версия: sha256 исходного файла, а если клиент переделал текст, sha256
+    его версии (publishing/rewrite_site.py), и файл назван в source_sha256."""
 
     __tablename__ = "article"
     __table_args__ = (
@@ -2127,6 +2128,9 @@ class ArticleVariant(Base):
         CheckConstraint("channel IN %s AND channel <> 'site'" % CHANNELS, name="ck_article_variant_channel"),
         CheckConstraint("origin IN ('import', 'auto')", name="ck_article_variant_origin"),
         Index("ix_article_variant_client", "client_id"),
+        ForeignKeyConstraint(["picture_id", "client_id"], ["draft_picture.id", "draft_picture.client_id"],
+                             ondelete="SET NULL (picture_id)", name="fk_article_variant_picture"),
+        Index("ix_article_variant_picture", "picture_id", postgresql_where=text("picture_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2148,6 +2152,8 @@ class ArticleVariant(Base):
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     # клиент менял текст (publishing/rewrite.py): без его «Утвердить» пост не выходит, импорт текст не трогает
     edited_at: Mapped[datetime | None] = _ts(nullable=True)
+    # картинка поста, которую клиент попросил нарисовать (publishing/pictures.py); пусто: обложка как раньше
+    picture_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -2199,6 +2205,53 @@ class DraftVersion(Base):
     cost_kop: Mapped[int] = mapped_column(Integer, default=0)
     day: Mapped[date] = mapped_column(Date)  # по Москве
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class DraftPicture(Base):
+    """Картинка поста или статьи по описанию клиента; original: прежняя обложка статьи (publishing/pictures.py).
+    Деньги и дни как у draft_version: предел общий."""
+
+    __tablename__ = "draft_picture"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_draft_picture_article"),
+        UniqueConstraint("id", "client_id", name="uq_draft_picture_id_client"),  # опора ключа article_variant
+        Index("ix_draft_picture_post", "article_id", "channel", "created_at"),
+        Index("ix_draft_picture_month", "client_id", "day"),
+        Index("ix_draft_picture_working", "created_at", postgresql_where=text("status = 'working'")),
+        CheckConstraint("status IN ('working', 'done', 'failed', 'original')", name="ck_draft_picture_status"),
+        CheckConstraint("(data IS NOT NULL) = (status IN ('done', 'original')) AND "
+                        "(sha256 IS NOT NULL) = (status IN ('done', 'original'))",
+                        name="ck_draft_picture_data"),
+        CheckConstraint("cost_kop >= 0", name="ck_draft_picture_cost"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    article_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    channel: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(8))
+    ask: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # JPEG 1280 на 720
+    name: Mapped[str | None] = mapped_column(String(70), nullable=True)  # original: имя файла обложки, подпись в ask
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    cost_kop: Mapped[int] = mapped_column(Integer, default=0)
+    day: Mapped[date] = mapped_column(Date)  # по Москве
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class PictureTemplate(Base):
+    """Описание картинки, которое клиент сохранил, чтобы подставлять его к другим постам (publishing/pictures.py)."""
+
+    __tablename__ = "picture_template"
+    __table_args__ = (UniqueConstraint("client_id", "name", name="uq_picture_template_name"),)
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(40))
+    text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _ts(default=now)
 
 

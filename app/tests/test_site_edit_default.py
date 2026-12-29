@@ -87,3 +87,12 @@ def test_only_the_site_the_mark_was_given_for(w):
     w.db.execute(update(SiteRow).values(url=SITE, engine="static"))
     w.db.commit()
     assert allowed(w) == OFF and w.db.scalar(select(SiteEditSetting.old_version)) in (None, se.NO_CHOICE)
+
+
+def test_agreement_works_when_nobody_ever_touched_the_permission(w):
+    """Так у всех, кто подключил сайт до решения 1639: строки разрешения нет."""
+    edit = w.propose()
+    w.db.query(SiteEditSetting).delete()
+    w.db.commit()
+    edit = w.act(se.approve, w.fresh(edit))
+    assert (edit.status, w.post["title"]["raw"]) == ("verified", NEW)

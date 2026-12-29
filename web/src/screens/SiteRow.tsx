@@ -41,7 +41,8 @@ export function useSiteFacts() {
   const me = useMe();
   const staff = me.platform_role !== "client";
   // Пункт, которого у человека в «Подключениях» нет, не предлагаем: Google включает сервер.
-  const shownService = (key: string, s: SiteSummary) => key !== "google" || googleVisible(me) || s.services.google !== "off";
+  const shownService = (key: string, s: SiteSummary) => key === "threads" ? ["on", "act"].includes(s.services.threads) // подключать пока открыто не всем (docs/THREADS.md)
+    : key !== "google" || googleVisible(me) || s.services.google !== "off";
   return {
     me, staff, shownService,
     // Тариф назначает roles.canSetPlan; без права ссылка ведет в карточку клиента

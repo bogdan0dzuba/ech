@@ -9,7 +9,7 @@ import { errorText } from "../errors";
 import type { Loadable } from "../connections";
 import { expectedButHost, isSiteChanged } from "../expectedSite";
 import { isOwner } from "../roles";
-import { badge, blogLag, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, pluginValues, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
+import { badge, blogLag, codeSteps, common, consentStale, developerTask, INSTALL_BLOG, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, pluginValues, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
@@ -432,7 +432,7 @@ function Active({ quiet, data, saved, plugin, lock, onYandex, onStart, onCheck, 
     <div className="stack">
       {data.busy && <p role="status">Работаем с сайтом. Страница обновится сама.</p>}
       {data.status === "done" && !main && <p>Все готово: счетчик работает, данные о посещениях идут. Дальше мы собираем их сами.</p>}
-      {data.status === "active" && !main && !data.busy && <p>Сейчас от вас ничего не нужно. Мы проверяем сайт сами и напишем здесь, если понадобится ваш шаг.</p>}
+      {data.status === "active" && !main && !data.busy && <p>{extra.length > 0 ? "Сайт проверяем сами. От вас нужно только разрешение ниже." : "Сейчас от вас ничего не нужно. Мы проверяем сайт сами и напишем здесь, если понадобится ваш шаг."}</p>}
       {main && (
         <div className="stack ss-need" data-need={main.need.code}>
           <h3>{main.text.title}</h3>
@@ -541,8 +541,9 @@ function Active({ quiet, data, saved, plugin, lock, onYandex, onStart, onCheck, 
       {extra.length > 0 && (
         <div className="stack small" style={{ gap: 6 }} data-extra-consent>
           <Consent title={stale ? "Список действий изменился. Нажимая «Разрешить», вы разрешаете нам:" : "Можем сделать еще, если разрешите"} list={extra} />
+          {data.values.counter_id && !data.blog_counter && extra.some((x) => x.code === INSTALL_BLOG) && <p>Пока счетчика на блоге нет, посещения статей не считаются.</p>}
           <div className="row">
-            <button type="button" className="btn sm" disabled={lock} onClick={() => onStart(extra.map((x) => x.code))}>
+            <button type="button" className={main ? "btn sm" : blue} disabled={lock} onClick={() => onStart(extra.map((x) => x.code))}>
               Разрешить
             </button>
           </div>

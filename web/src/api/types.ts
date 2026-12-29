@@ -1687,6 +1687,8 @@ export interface BlogInput {
   version?: string;
   /** Кнопка «Подключить блог»: ответ «на поддомене» сохраняется вместе с блогом. */
   place?: "subdomain";
+  /** У кнопки сказано, что на блог поставим счетчик Метрики сайта: это согласие настройки сайта. */
+  allow_counter?: true;
   host: string;
   description: string;
   metrika_id: string | null;

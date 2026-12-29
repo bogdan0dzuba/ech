@@ -1755,6 +1755,40 @@ def allow_plugin(db: Session, client_id, user_id) -> None:
                             "by_link": True}))
 
 
+def allow_blog(db: Session, client_id, user_id) -> None:
+    """Сотрудник подключил блог кнопкой, у которой сказано про счетчик: `install_blog` добавляется к согласию, с которым
+    он запустил настройку раньше, когда блога еще не было. Согласия сотрудника нет: не добавляем, действие будет в
+    списке у кнопки запуска (`_offer`). Без commit: одна транзакция с блогом, строки человека, клиента и сайта держит
+    `blog.save`. Домен еще не подтвержден: номер ставить некуда, настройку разбудит `on_blog_opened`."""
+    site = site_of(db, client_id)
+    setup = setup_of(db, client_id, lock=True)
+    if (site is None or setup is None or setup.status == "off" or setup.consent_source != "owner"
+            or setup.host != host_of(site.url) or "install_blog" in setup.consent_actions):
+        return
+    setup.consent_actions = [a for a in CONSENT if a in setup.consent_actions or a == "install_blog"]
+    setup.updated_at = now()
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.allow_blog",
+                    detail={"actions": setup.consent_actions, "consent_version": setup.consent_version}))
+    on_blog_opened(db, client_id)
+
+
+def on_blog_opened(db: Session, client_id) -> None:
+    """Домен блога подтвержден: счетчик ставим ближайшим обходом, до первой статьи, а не через сутки. Законченная
+    настройка для этого идет еще раз. Согласия на блог нет или номер в нем уже
+    верный либо вписан человеком: ничего не меняем. Без commit."""
+    row, setup = _open_blog(db, client_id), setup_of(db, client_id, lock=True)  # замок: проход мог как раз закончиться
+    if (row is None or setup is None or setup.status not in ("active", "done")
+            or "install_blog" not in setup.consent_actions):
+        return
+    if row.metrika_id is not None and _blog_lag(db, client_id, site_of(db, client_id)) is None:
+        return
+    moment = now()
+    if setup.status == "done":
+        setup.status, setup.deadline_at = "active", moment + DEADLINE
+    setup.next_at, setup.checks, setup.updated_at = moment, 0, moment
+    db.flush()
+
+
 def _switch_off(setup: SiteSetup) -> None:
     """Настройка остановлена, согласие снято. Журнал остается: по нему работает отмена."""
     setup.status, setup.next_at, setup.deadline_at = "off", None, None
@@ -2124,9 +2158,11 @@ def _offer(db: Session, client_id, site: Site, channel: str, conn, setup: SiteSe
         out.append("counter_create")
     if not (site.wm_state == "VERIFIED" and wm.host_matches(site)):
         out.append("webmaster_add")
-    row = _open_blog(db, client_id)
-    # прежний наш номер предлагаем заменить; счетчик сайта заведен для другого адреса: сначала разбираются с ним
-    if row is not None and (row.metrika_id is None or row.metrika_id != site.metrika_counter_id
+    row = blog.get(db, client_id)
+    # на пустой блог разрешение берем и до подтверждения домена: иначе о нем пришлось бы спрашивать второй раз.
+    # Прежний наш номер предлагаем заменить; счетчик сайта заведен для другого адреса: сначала разбираются с ним
+    if row is not None and row.enabled and (row.metrika_id is None or row.verified_at is not None
+                            and row.metrika_id != site.metrika_counter_id
                             and not _foreign(setup) and _put_by_us(db, site.id, host_of(site.url), row.metrika_id)):
         out.append("install_blog")
     if channel == "wordpress":

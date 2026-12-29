@@ -68,10 +68,13 @@ class Issue(Seen):
     forget: StrictBool = False
     # блог, имя которого показали у кнопки (`access_site.blog_offer`): запись домена клиент увидит по этой же ссылке
     blog: str | None = Field(default=None, max_length=300)
+    # рядом с блогом сказано, что на нем будет счетчик сайта (`site_setup.allow_blog`)
+    blog_counter: StrictBool = False
 
 
 class Blog(Target):
     blog: str = Field(min_length=1, max_length=300)
+    blog_counter: StrictBool = False
 
 
 class Secret(BaseModel):
@@ -211,7 +214,7 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
         invites.restart(db, ident)  # это отключение сделано ради новой ссылки, она действует после него
     started = body.setup is not None and _begin_setup(db, cur, body.setup)
     if body.blog:  # не вышло: ссылка все равно нужна, а карточка покажет, что блога нет
-        access_site.begin_blog(db, cur.client, cur.user.id, body.blog)
+        access_site.begin_blog(db, cur.client, cur.user.id, body.blog, body.blog_counter)
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.issue", object_id=str(ident), detail={"forget": body.forget}))
     db.commit()
@@ -231,7 +234,8 @@ def add_blog(body: Blog, cur: Current = Depends(_project), db=Depends(get_db)):
         raise HTTPException(409, "service_hold")
     last = invites.statuses(db, cur.client.id)  # ссылку отозвали в другом окне: записи по ней клиент не увидит
     if (last is None or not last["active"] or last["domain"] != domain
-            or not access_site.begin_blog(db, cur.client, cur.user.id, body.blog)):
+            or not access_site.begin_blog(db, cur.client, cur.user.id, body.blog,
+                                              body.blog_counter)):
         db.rollback()
         raise HTTPException(409, "blog_offer_changed")
     db.commit()

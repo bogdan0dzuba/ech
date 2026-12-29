@@ -125,7 +125,7 @@ export function privacyPage() {
 <article class="wrap prose">
 <nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Главная</a> / Политика конфиденциальности</nav>
 <h1>Политика конфиденциальности</h1>
-<p class="muted small">Редакция от 28.12.2026.</p>
+<p class="muted small">Редакция от 29.12.2026.</p>
 <h2>Кто обрабатывает данные</h2>
 <p>Данные посетителей сайта echo-ai.tech и клиентов сервиса Echo AI обрабатывает ${operator}. Почта для обращений: ${mail}.</p>
 <h2>Какие данные и зачем</h2>

@@ -1853,6 +1853,16 @@ def test_domain_is_locked_while_access_is_given_for_it(web, staff, phone, ya, db
     assert web.put("/api/site", headers=staff, json={"url": "other.org"}).status_code == 200
 
 
+def test_link_access_answer_does_not_mention_other_projects(web, staff, phone, goo, db):
+    """Доступ по ссылке у Google не отзываем никогда: ответ и пояснение прежние, есть ли у сотрудника другие проекты."""
+    assert give(phone, issue(web, staff), "google") == OK
+    other = create(web, "second.example.org")
+    connections.save_tokens(db, cid(other), conn(db, staff, "google").created_by, "",
+                            y.Tokens("a", "r", 9999999999, g.GSC_SCOPE), provider="google")
+    assert web.delete("/api/connections/google", headers=staff).json() == {"google_revoked": False}
+    assert goo.revoked == []
+
+
 def test_disconnect_and_deletion_keep_the_shared_google_grant(web, staff, phone, goo, db):
     assert give(phone, issue(web, staff), "google") == OK
     resp = web.delete("/api/connections/google", headers=staff)

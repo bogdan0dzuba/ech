@@ -587,11 +587,13 @@ describe("Google: клиент API", () => {
   });
 
   it("DELETE: google_revoked только при явном true, иначе совет проверить доступы", async () => {
-    const f = vi.fn().mockResolvedValueOnce(json({ google_revoked: true })).mockResolvedValueOnce(json({ google_revoked: false })).mockResolvedValueOnce(json({}));
+    const f = vi.fn().mockResolvedValueOnce(json({ google_revoked: true })).mockResolvedValueOnce(json({ google_revoked: false })).mockResolvedValueOnce(json({})).mockResolvedValueOnce(json({ google_revoked: false, google_shared: true })).mockResolvedValueOnce(json({ google_shared: "да" }));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
     expect(await api.revokeGoogle()).toEqual({ google_revoked: true });
     expect((f.mock.calls[0] as [string, RequestInit])[1].method).toBe("DELETE");
     expect(await api.revokeGoogle()).toEqual({ google_revoked: false });
+    expect(await api.revokeGoogle()).toEqual({ google_revoked: false });
+    expect(await api.revokeGoogle()).toEqual({ google_revoked: false, google_shared: true });
     expect(await api.revokeGoogle()).toEqual({ google_revoked: false });
   });
 

@@ -6,7 +6,8 @@ import { useMe } from "../../auth/session";
 import { isOwner, isSeat } from "../../roles";
 import { Badge, Banner, type Tone } from "../../ui/kit";
 import { channelName } from "./ListTools";
-import { DraftEdit, useDraftAct } from "./DraftEdit";
+import { channelLabel } from "./channelLabel";
+import { adError, DraftEdit, useDraftAct } from "./DraftEdit";
 import { PostCall } from "./PostCall";
 import { drawsPicture, PostPicture } from "./PostPicture";
 
@@ -15,6 +16,7 @@ import { drawsPicture, PostPicture } from "./PostPicture";
 export function announcementBadge(a: Announcement, articleOut: boolean): { tone?: Tone; label: string } {
   switch (a.state) {
     case "planned": if (a.waits_channel) return { tone: "warn", label: "Ждет канала" };
+      if (a.draft?.offer) return { tone: "warn", label: "Новый вариант" };
       if (a.draft?.edited && !a.draft.approved) return { tone: "warn", label: "Ждет «Утвердить»" };
       return { tone: "accent", label: articleOut ? "Скоро выйдет" : "Выйдет после статьи" };
     case "declined": return { label: "Не публикуем" };
@@ -46,22 +48,20 @@ function postText({ body, channel }: { body: string; channel: string }) {
 /** Кто меняет черновики: сервер решает так же (post_editor). */
 export const editsDrafts = (me: Me) => !me.support && (isOwner(me) || isSeat(me));
 
-/** Имя канала. Дзен повторяет пост Telegram, поэтому назван вместе с ним: текст у них один. */
-export const channelLabel = (c: { channel: string; to_dzen?: boolean }) => channelName(c.channel) + (c.to_dzen ? " и Дзен" : "");
-
 /** Вкладка канала. */
 export function channelTab(a: Announcement): { id: string; label: string; mark?: string } {
   return { id: a.channel, label: channelLabel(a), mark: a.draft?.edited && !a.draft.approved ? "ждет «Утвердить»" : undefined };
 }
 
 /** Анонс статьи в одном канале: посмотреть текст и, пока он не ушел, снять. Согласовывать их не нужно (решение 1272), кроме тех, что клиент менял сам. */
-export function PostPanel({ article, a, onDone, onStale }: { article: ArticleDetail; a: Announcement; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
+export function PostPanel({ article, a, onDone, onStale, onSaved }: { article: ArticleDetail; a: Announcement; onDone: (a: ArticleDetail) => void; onStale: () => void; onSaved: () => void }) {
   const api = useApi();
   const me = useMe();
   const [confirm, setConfirm] = useState(false);
-  const { busy, error, act } = useDraftAct(REPOST_ERROR, (next) => { setConfirm(false); onDone(next); }, onStale);
+  const { busy, error, act } = useDraftAct({ ...REPOST_ERROR, ...adError(a.channel) }, (next) => { setConfirm(false); onDone(next); }, onStale);
   const mayEdit = editsDrafts(me);
   const name = channelName(a.channel);
+  const edit = mayEdit && a.state === "planned";
   const badge = announcementBadge(a, article.status === "published");
   const head = <div className="row"><h2>Пост: {channelLabel(a)}</h2><Badge tone={badge.tone}>{badge.label}</Badge></div>;
 
@@ -76,27 +76,41 @@ export function PostPanel({ article, a, onDone, onStale }: { article: ArticleDet
   return (
     <section className="card stack" data-announcement={a.channel} aria-label={`Пост: ${name}`}>
       {head}
-      <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{postText({ body: a.body, channel: a.channel })}</p>
-      {a.cover && !(mayEdit && a.picture) && <p className="small muted">Слова на картинке поста: «{a.cover}»</p>}
-      {a.waits_channel && <p>Канал не принимает посты. <Link to={`/connect#${a.channel === "tg" ? "telegram" : a.channel}`}>Проверить подключение</Link></p>}
-      {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
-      {a.to_dzen && a.state === "planned" && <p className="small muted">Дзен повторит этот пост вместе с призывом. Изменится пост, изменится и текст в Дзене.</p>}
-      {error && <Banner kind="crit">{error}</Banner>}
-      {mayEdit && !confirm && a.draft && a.state === "planned" && <DraftEdit articleId={article.id} channel={a.channel} d={a.draft} busy={busy} act={act} />}
-      {mayEdit && !confirm && a.state === "planned" && a.channel !== "tg" && a.picture === null && <p className="small muted">Картинку сеть возьмет со страницы статьи.{drawsPicture(article.site_picture) ? " Поменять ее можно во вкладке «Сайт»." : ""}</p>}
-      {mayEdit && !confirm && a.picture && (a.picture.original || drawsPicture(a.picture)) && <PostPicture article={article} channel={a.channel} p={a.picture} locked={busy} onDone={onDone} onStale={onStale} />}
-      {mayEdit && !confirm && <PostCall article={article} a={a} busy={busy} act={act} />}
-      {a.state === "planned" && mayEdit && (confirm ? (
-        <>
-          <p>Не публиковать анонс этой статьи? Вернуть его нельзя. Сама статья выйдет.</p>
-          <div className="row">
-            <button type="button" className="btn danger" disabled={busy} onClick={() => void act(() => api.declineAnnouncement(article.id, a.channel), "Анонс снят")}>Да, не публиковать</button>
-            <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(false)}>Отмена</button>
+      <div className="draft-cols" data-two={edit}>
+        <div className="stack">
+          <p className="post-text">{postText({ body: a.body, channel: a.channel })}</p>
+          {a.draft?.offer?.before && (
+            <details className="compare"><summary>Сравнить с текущим текстом</summary><p className="post-text">{postText({ body: a.draft.offer.before, channel: a.channel })}</p></details>
+          )}
+          {a.size && a.state === "planned" && <p className="small muted" data-over={a.size.now > a.size.max}>Длина {a.size.now} из {a.size.max} знаков{a.call?.text && a.call.fits ? " вместе с подписью" : ""}</p>}
+          {a.cover && !(mayEdit && a.picture) && <p className="small muted">Слова на картинке поста: «{a.cover}»</p>}
+          {a.waits_channel && <p>Канал не принимает посты. <Link to={`/connect#${a.channel === "tg" ? "telegram" : a.channel}`}>Проверить подключение</Link></p>}
+          {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
+          {a.to_dzen && a.state === "planned" && <p className="small muted">Дзен повторит этот пост вместе с подписью. Изменится пост, изменится и текст в Дзене.</p>}
+          {edit && <PostCall article={article} a={a} busy={busy} act={act} onSaved={onSaved} />}
+          {edit && a.channel !== "tg" && a.picture === null && <p className="small muted">Картинку сеть возьмет со страницы статьи.{drawsPicture(article.site_picture) ? " Поменять ее можно там, где текст для сайта." : ""}</p>}
+        </div>
+        {edit && (
+          <div className="stack draft-side">
+            {error && <Banner kind="crit">{error}</Banner>}
+            {a.draft && <DraftEdit articleId={article.id} channel={a.channel} d={a.draft} busy={busy} act={act}
+              apply={() => api.approveDraft(article.id, a.channel, { sha: a.draft?.sha ?? "", on: true })} />}
+            {confirm ? (
+              <>
+                <p>Не публиковать анонс этой статьи? Вернуть его нельзя. Сама статья выйдет.</p>
+                <div className="row">
+                  <button type="button" className="btn danger" disabled={busy} onClick={() => void act(() => api.declineAnnouncement(article.id, a.channel), "Анонс снят")}>Да, не публиковать</button>
+                  <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(false)}>Отмена</button>
+                </div>
+              </>
+            ) : !a.draft?.offer && (
+              <div className="row"><button type="button" className="btn ghost sm" onClick={() => setConfirm(true)}>Не публиковать анонс</button></div>
+            )}
           </div>
-        </>
-      ) : (
-        <div className="row"><button type="button" className="btn" onClick={() => setConfirm(true)}>Не публиковать анонс</button></div>
-      ))}
+        )}
+        {edit && a.picture && (a.picture.original || drawsPicture(a.picture)) && <div className="draft-below"><PostPicture article={article} channel={a.channel} p={a.picture} locked={busy} onDone={onDone} onStale={onStale} /></div>}
+      </div>
+      {!edit && error && <Banner kind="crit">{error}</Banner>}
       {a.state === "published" && a.can_repost && isOwner(me) && !me.support && (confirm ? (
         <>
           <p>Старый пост удалим из канала вместе с просмотрами и реакциями. Новый выйдет в течение 10 минут в нынешнем виде.</p>

@@ -12,17 +12,18 @@
 (crosspost.keep_texts).
 """
 import re
+import uuid
 from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import labels
-from echo_api.models import Article, ArticleMedia
+from echo_api import labels, work_access
+from echo_api.models import AppUser, Article, ArticleMedia
 
 from . import crosspost, media, post_calls, prices, promo, rewrite
 from .announce import _MONEY
-from .content import out_of_reach
+from .content import approve_article, out_of_reach
 from .marker import sha256_text
 from .mdrender import render_markdown
 from .repo_format import too_heavy
@@ -252,8 +253,47 @@ def reseal(db: Session, art: Article, now: datetime) -> None:
     db.flush()
 
 
-rewrite.KINDS[CHANNEL] = rewrite.Kind(_planned, lambda db, art, channel: text_of(art), _request, _check, _fits, _put,
+_SEAL = ("content_sha256", "source_sha256", "price_sha", "html_sha256")
+
+
+def _state(db: Session, art: Article, channel: str, now: datetime) -> dict:
+    from .service_publication import automatic_ids  # здесь, а не наверху: модуль тянет пакеты и тарифы
+
+    agreed = art.approved_sha256 == art.content_sha256
+    return {"sha": art.content_sha256, **{key: getattr(art, key) for key in _SEAL},
+            "approved_at": art.approved_at.isoformat() if agreed and art.approved_at else None,
+            "approved_by": str(art.approved_by) if agreed and art.approved_by else None,
+            "approved": agreed, "auto": not agreed and art.id in automatic_ids(db, art.client_id, now)}
+
+
+def _back(db: Session, art: Article, channel: str, text: str, state: dict, user_id, now: datetime) -> None:
+    """Прежняя статья возвращается точно: тот же файл, то же согласие. Статья, которая вышла бы сама, согласована нажатием
+    клиента. Файл в репозитории с тех пор сменился или разбор дал другую страницу: текст прежний, но ждет «Утвердить»."""
+    file = art.source_sha256 or art.content_sha256
+    _put(db, art, channel, text, now)
+    if file != (state["source_sha256"] or state["content_sha256"]) or art.html_sha256 != state["html_sha256"]:
+        return
+    for key in _SEAL:
+        setattr(art, key, state[key])
+    if state["approved"]:
+        art.status, art.approved_sha256 = "approved", art.content_sha256
+        art.approved_at = datetime.fromisoformat(state["approved_at"]) if state["approved_at"] else now
+        # человека с тех пор могли удалить
+        who = db.get(AppUser, uuid.UUID(state["approved_by"])) if state["approved_by"] else None
+        art.approved_by = who.id if who is not None else None
+    db.flush()
+    if state["auto"] and work_access.allows(db, art.client_id, "approve"):
+        approve_article(db, art.client_id, art.id, art.content_sha256, user_id=user_id, role="client", now=now)
+        db.refresh(art)
+
+
+rewrite.KINDS[CHANNEL] = rewrite.Kind(_state, _back, _planned, lambda db, art, channel: text_of(art), _request, _check, _fits, _put,
                                       MAX_TOKENS)
+
+
+def page(db: Session, art: Article, text: str) -> str:
+    """html версии статьи для сравнения в карточке."""
+    return _render(db, art, split(text)[1]) or render_markdown(split(text)[1])
 
 
 def card(db: Session, art: Article, now: datetime) -> dict | None:
@@ -263,4 +303,4 @@ def card(db: Session, art: Article, now: datetime) -> dict | None:
     ready, left = rewrite.state(db, art, now, LEAST)
     return {"sha": art.content_sha256, "edited": art.source_sha256 is not None,
             "approved": art.source_sha256 is not None and art.approved_sha256 == art.content_sha256,
-            "can_rewrite": ready, "left": left, **rewrite.history(db, art, CHANNEL, text_of(art), now)}
+            "can_rewrite": ready, "left": left, "offer": rewrite.offered(db, art, CHANNEL), **rewrite.history(db, art, CHANNEL, text_of(art), now)}

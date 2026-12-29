@@ -2204,6 +2204,10 @@ class DraftVersion(Base):
     model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     cost_kop: Mapped[int] = mapped_column(Integer, default=0)
     day: Mapped[date] = mapped_column(Date)  # по Москве
+    # предложение клиенту: какой текст был до просьбы (draft_version.id) и в каком состоянии. «Оставить прежний»
+    # возвращает ровно это (rewrite.keep, миграция 0186). Пусто: версию писали до 0186
+    base_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    base_state: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
 
@@ -2255,9 +2259,26 @@ class PictureTemplate(Base):
     created_at: Mapped[datetime] = _ts(default=now)
 
 
+class CallTemplate(Base):
+    """Подпись, которую клиент сохранил под именем: у каждого проекта и площадки свои (publishing/post_calls.py)."""
+
+    __tablename__ = "call_template"
+    __table_args__ = (
+        UniqueConstraint("client_id", "channel", "name", name="uq_call_template_name"),
+        CheckConstraint("channel IN ('site', 'dzen', 'tg', 'vk', 'threads')", name="ck_call_template_channel"),
+        CheckConstraint("text <> '' AND char_length(text) <= 200", name="ck_call_template_text"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    channel: Mapped[str] = mapped_column(String(8))
+    name: Mapped[str] = mapped_column(String(45))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
 class PostCall(Base):
-    """Призыв клиента в конце поста соцсети (publishing/post_calls.py). article_id пуст: призыв для всех постов сети;
-    у строки поста пустой text значит «без призыва»."""
+    """Призыв клиента в конце поста соцсети (publishing/post_calls.py). article_id пуст: правило сети, призыв ставится в
+    каждый every-й пост; у строки поста пустой text значит «без призыва»."""
 
     __tablename__ = "post_call"
     __table_args__ = (
@@ -2268,12 +2289,17 @@ class PostCall(Base):
         CheckConstraint("channel IN ('tg', 'vk', 'threads')", name="ck_post_call_channel"),
         CheckConstraint("char_length(text) <= 200 AND (article_id IS NOT NULL OR text <> '')",
                         name="ck_post_call_text"),
+        CheckConstraint("every IN (1, 3, 5)", name="ck_post_call_every"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     article_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
     channel: Mapped[str] = mapped_column(String(8))
     text: Mapped[str] = mapped_column(Text)
+    every: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
+    # из какого сохраненного шаблона взят текст правила; пусто: написан прямо в посте
+    template_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("call_template.id", ondelete="SET NULL"), nullable=True)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
 

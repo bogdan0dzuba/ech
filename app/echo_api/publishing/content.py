@@ -914,7 +914,7 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
         raise ManualError("secret_missing", "у кабинета нет ECHO_MARKER_SECRET")
     try:
         # выданный текст мог уже выйти: второй раз и при «Вышло» он тот же, даже если призыв с тех пор сменили
-        call = pub.call_text or "" if shown else post_calls.text_for(db, client_id, art.id, pub.channel)
+        call = pub.call_text or "" if shown else post_calls.text_for(db, client_id, art.id, pub.channel, sending=True)
         template, _fits = post_calls.attach(var.body, call, pub.channel, article_link(site.url, pub.channel, "0" * 24))
         body = render_variant(template, article_url=site.url, site_url=site_url, key=pub.idempotency_key,
                               channel=pub.channel, secret=secret)
@@ -931,7 +931,7 @@ def _remember_call(db: Session, pub: Publication) -> None:
     """Записать призыв, с которым текст уходит к человеку. После первой выдачи не меняется."""
     if not _shown(db, pub.client_id, pub):
         db.execute(update(Publication).where(Publication.id == pub.id).values(
-            call_text=post_calls.text_for(db, pub.client_id, pub.article_id, pub.channel) or None))
+            call_text=post_calls.text_for(db, pub.client_id, pub.article_id, pub.channel, sending=True) or None))
 
 
 def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: str, now: datetime,

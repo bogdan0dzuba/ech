@@ -116,19 +116,19 @@ class Wish:
         return "\n".join(p for p in (self.style, self.scene) if p)
 
 
+def _clean(text: str, names: labels.Labels) -> str:
+    out = " ".join(rewrite._CONTACT.sub(" ", rewrite.clean_ask(text, names, MAX_PART)[0]).split())
+    if not any(ch.isalpha() for ch in out):  # был один адрес сайта: рисовать нечего
+        raise RewriteError("ask_empty", 400)
+    return out
+
+
 def prompt_of(art: Article, wish: Wish) -> str:
     """Весь промпт. Адреса убраны, личные данные заменены метками; не вышло спрятать: RewriteError."""
     names = labels.Labels()
-
-    def clean(text: str) -> str:
-        out = " ".join(rewrite._CONTACT.sub(" ", rewrite.clean_ask(text, names, MAX_PART)[0]).split())
-        if not any(ch.isalpha() for ch in out):  # был один адрес сайта: рисовать нечего
-            raise RewriteError("ask_empty", 400)
-        return out
-
-    lines = [names.hide_lines("Тема: " + art.title), "Пожелание клиента: " + clean(wish.style)]
+    lines = [names.hide_lines("Тема: " + art.title), "Пожелание клиента: " + _clean(wish.style, names)]
     if wish.scene:
-        lines.append("Сюжет этой картинки: " + clean(wish.scene))
+        lines.append("Сюжет этой картинки: " + _clean(wish.scene, names))
     return RULES + "\n\n" + "\n".join(line for line in lines if line)
 
 
@@ -147,7 +147,7 @@ def wish_of(db: Session, art: Article, channel: str) -> Wish | None:
     if row is not None:
         return Wish(row.style, row.scene)
     style = default_style(db, art.client_id, channel)
-    return Wish(style.text) if style is not None else None
+    return Wish.of(style.text) if style is not None else None
 
 
 def save_prompt(db: Session, art: Article, channel: str, style: str, scene: str, template_id: str | None, default: bool | None,
@@ -442,19 +442,21 @@ def templates(db: Session, client_id) -> list[dict]:
 
 
 def save_template(db: Session, client_id, name: str, text: str, *, user_id, now: datetime) -> None:
-    """Сохранить описание под именем. Имя уже есть: описание заменяется."""
+    """Сохранить описание под именем. Имя уже есть: описание заменяется. Проверки те же, что перед рисованием: шаблон
+    может стать стилем площадки."""
     lock_client(db, client_id)
-    rewrite.clean_ask(text, limit=MAX_PART)
+    text = Wish.of(text).style
+    _clean(text, labels.Labels())
     name = " ".join(name.split())
     if not name or len(name) > MAX_NAME or not name.isprintable():
         raise RewriteError("template_name", 400)
     row = db.scalar(select(PictureTemplate).where(PictureTemplate.client_id == client_id, PictureTemplate.name == name))
     if row is not None:
-        row.text = text.strip()
+        row.text = text
     elif (db.scalar(select(func.count()).where(PictureTemplate.client_id == client_id)) or 0) >= MAX_TEMPLATES:
         raise RewriteError("template_limit")
     else:
-        db.add(PictureTemplate(id=uuid.uuid4(), client_id=client_id, name=name, text=text.strip(), created_at=now))
+        db.add(PictureTemplate(id=uuid.uuid4(), client_id=client_id, name=name, text=text, created_at=now))
     audit(db, client_id, "picture_template_saved", role="client", user_id=user_id, object_id=client_id, now=now)
     db.flush()
 

@@ -134,10 +134,10 @@ describe("картинка поста по описанию", () => {
 
   it("отказ сервера виден в окне, текст остается", async () => {
     setup();
-    const box = await write(await block(), "Почта", "a@b.ru");
+    const box = await write(await block(), "Чертеж", "https://kuhni.ru");
     await userEvent.click(within(box).getByRole("button", { name: "Сохранить промпт" }));
-    expect((await within(box).findByRole("alert")).textContent).toContain("Уберите имена, телефоны и почту");
-    expect(value(box, "Сюжет только для этой публикации")).toBe("a@b.ru");
+    expect((await within(box).findByRole("alert")).textContent).toContain("одной ссылки мало");
+    expect(value(box, "Сюжет только для этой публикации")).toBe("https://kuhni.ru");
   });
 
   it("шаблон удалили в другом окне: его можно назвать и сохранить заново", async () => {
@@ -153,6 +153,25 @@ describe("картинка поста по описанию", () => {
     await userEvent.type(await within(box).findByLabelText("Название шаблона"), "Снова");
     await saveIt(box);
     expect(await within(el).findByText(/сохранен для этой публикации/)).toBeTruthy();
+  });
+
+  it("стиль площадки удалили в другом окне, галочка осталась: новый шаблон ее получает", async () => {
+    let api!: Api;
+    setup({ wrap: (x) => {
+      api = x;
+      const ready = x.savePicturePrompt("a1", "tg", { style: "Один предмет крупно на светлом фоне, без людей", scene: "", template: "t1", default: true });
+      return { getArticle: async (id) => { await ready; return x.getArticle(id); } };
+    } });
+    await userEvent.click(within(await block()).getByRole("button", { name: /промпт/ }));
+    const box = await screen.findByRole("dialog");
+    await api.deletePictureTemplate("a1", "t1");
+    expect(within(box).getByLabelText<HTMLInputElement>("По умолчанию для этой площадки").checked).toBe(true);
+    await userEvent.type(within(box).getByLabelText("Стиль и композиция"), " и тень");
+    await userEvent.click(within(box).getByRole("button", { name: "Сохранить шаблон" }));
+    await vi.waitFor(() => expect(pick(box).value).toMatch(/^t1-/));
+    await saveIt(box);
+    const a = await api.getArticle("a1");
+    expect(a.announcements!.find((x) => x.channel === "tg")!.picture!.default).toBe(a.picture_templates![0].id);
   });
 
   it("галочку не трогали: стиль площадки не меняется", async () => {

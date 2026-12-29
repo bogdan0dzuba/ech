@@ -20,6 +20,7 @@ from test_publisher import T0
 from test_rewrite_site import MD, SHORT, file
 
 from echo_api import admin_routes, ai_gateway, articles_routes
+from echo_api.article_card import _history
 from echo_api.main import app
 from echo_api.models import (
     AppUser,
@@ -521,6 +522,38 @@ def test_letters_of_two_codes_are_counted_once(post):
     web, _, aid = post
     assert panel(prompt(web, aid, "и\u0306" * 500))["prompt"]["style"] == "й" * 500
     assert drawn(web, aid, Draw()).status_code == 200
+
+
+@pytest.mark.parametrize("old", [True, False])
+def test_style_of_the_platform_with_letters_of_two_codes_is_drawn(post, db, old):
+    web, client, aid = post
+    flat = template(web, aid, text="Чертеж, линии\u0306")
+    if old:  # шаблон сохранен до этой правки
+        db.execute(update(PictureTemplate).values(text="Чертеж, лини\u0306"))
+        db.commit()
+    prompt(web, aid, "Другой", tpl=flat, default=True)
+    db.execute(delete(PicturePrompt))
+    db.commit()
+    assert drawn(web, aid, Draw()).status_code == 200
+
+
+def test_template_of_one_address_is_refused(post, db):
+    web, _, aid = post
+    r = web.post(f"{URL}/{aid}/picture-templates", json={"name": "Адрес", "text": "https://kuhni.ru"}, headers=HEADERS)
+    assert (r.status_code, r.json()) == (400, {"error": "ask_empty"})
+    assert db.scalar(select(PictureTemplate.id)) is None
+
+
+def test_prompt_of_a_post_is_not_in_the_history_of_the_article(page, db):
+    web, client, aid = page
+
+    def kinds():
+        return [h["kind"] for h in _history(db, client.id, db.get(Article, aid), [])]
+
+    prompt(web, aid, "Стиль поста")
+    assert "picture_prompt_saved" not in kinds()
+    prompt(web, aid, "Стиль сайта", channel="site")
+    assert kinds().count("picture_prompt_saved") == 1
 
 
 def test_prompts_and_styles_of_neighbours_do_not_mix(page, db):

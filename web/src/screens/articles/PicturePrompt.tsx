@@ -78,7 +78,7 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
       to = next.picture_templates?.find((t) => t.name === title)?.id ?? null;
       return next;
     }, "Шаблон сохранен");
-    if (to) { setPick(to); setName(""); }
+    if (to) { setPick(to); setName(""); if (usual) setTouched(true); } // прежний стиль площадки могли удалить: галочка теперь о новом
     return to;
   }
   async function save(e: FormEvent) {
@@ -87,7 +87,7 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
     // стиль площадки это всегда шаблон: новый сначала попадает в библиотеку
     const template = saved?.id ?? (usual ? await keep() : null);
     if (usual && !template) return;
-    if (await act(() => api.savePicturePrompt(article.id, channel, { style: style.trim(), scene: scene.trim(), template, default: touched ? usual : null }), "Промпт сохранен")) onClose();
+    if (await act(() => api.savePicturePrompt(article.id, channel, { style: style.trim(), scene: scene.trim(), template, default: touched || template && template !== pick ? usual : null }), "Промпт сохранен")) onClose();
     else api.getArticle(article.id).then(onDone, () => undefined); // шаблон могли удалить в другом окне
   }
   const alert = wrong ?? error;

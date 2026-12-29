@@ -2635,7 +2635,7 @@ GA4: текущий день;
   503: `rewrite_off` (нет цены модели в каталоге шлюза), `rewrite_queue` (много запросов сразу).
   PUT .../version `{id}` возвращает прежнюю версию (404 `not_found`). PUT .../approve `{sha, on}` утверждает версию `draft.sha` или снимает согласие (409 `stale_version`: текст уже другой)
   `picture` у поста Telegram, который еще не ушел, и `site_picture` у статьи, которую еще можно менять: `{can_draw, left, current, original, busy, prompt, default, versions: [{id, ask}]}` (решение 1942, SOCIAL-POSTS.md, раздел 1в), у других сетей `null`.
-  `prompt` `{style, scene, template}`: промпт этой публикации, `null`, если его не сохраняли; `default`: шаблон площадки, им рисуется публикация без своего промпта (решение __PR__).
+  `prompt` `{style, scene}`: промпт этой публикации, `null`, если его не сохраняли; `default`: шаблон площадки, им рисуется публикация без своего промпта (решение __PR__).
   PUT .../announcements/{tg|site}/picture-prompt `{style, scene, template, default}` сохраняет промпт бесплатно, согласие и картинку не трогает: стиль обязателен, стиль и сюжет до 800 знаков каждый.
   `default: true` делает `template` стилем площадки, `false` снимает его, если он им был, `null` стиль площадки не меняет.
   400: `ask_empty`, `ask_long`, `ask_symbols`, `ask_personal`; 409: `not_decidable`, `template_gone` (`default: true`, а шаблона нет).

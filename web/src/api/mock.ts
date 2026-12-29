@@ -1609,6 +1609,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoPictures = new Map<string, { list: { id: string; ask: string }[]; current: string | null }>(); // картинки: ключ «статья/канал»
   const demoTemplates: import("./types").PictureTemplate[] = [{ id: "t1", name: "Светлый фон, один предмет", text: "Один предмет крупно на светлом фоне, без людей" }];
   const demoPrompts = new Map<string, { style: string; scene: string }>(); // промпты картинок: ключ «статья/канал»
+  const demoNoWords = (t: string) => !/\p{L}/u.test(t.replace(/(https?:\/\/|www\.)?[\p{L}\d-]+(\.[\p{L}\d-]+)+\S*/gu, " ")); // один адрес сайта: рисовать нечего
   const demoStyles = new Map<string, string>(); // стиль площадки: канал и шаблон
   const demoLeft = () => 30 - [...demoDrafts.values()].reduce((n, x) => n + x.list.length - 1, 0) - [...demoPictures.values()].reduce((n, x) => n + x.list.length, 0);
   const demoPicture = (key: string, original: string | null): import("./types").PostPictures => ({ can_draw: true, left: demoLeft(), current: demoPictures.get(key)?.current ?? null, original, busy: false, versions: demoPictures.get(key)?.list ?? [], prompt: demoPrompts.get(key) ?? null, default: demoStyles.get(key.split("/")[1]) ?? null });
@@ -4370,7 +4371,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async savePicturePrompt(id, channel, { style, scene, template, default: usual }) {
       const a = await demoDraftArticle(id, channel);
-      if (/\d{6}|@/.test(style + scene)) throw new ApiRequestError("ask_personal", 400);
+      if (demoNoWords(style) || scene && demoNoWords(scene)) throw new ApiRequestError("ask_empty", 400);
       const has = demoTemplates.some((t) => t.id === template);
       if (usual && !has) throw new ApiRequestError("template_gone", 409);
       demoPrompts.set(`${id}/${channel}`, { style, scene });
@@ -4393,6 +4394,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async savePictureTemplate(id, { name, text }) {
       const a = await demoDraftArticle(id, "site");
+      if (demoNoWords(text)) throw new ApiRequestError("ask_empty", 400);
       if (!name.trim()) throw new ApiRequestError("template_name", 400);
       const old = demoTemplates.find((t) => t.name === name.trim());
       if (old) old.text = text; else demoTemplates.push({ id: `t${demoTemplates.length + 1}-${Date.now()}`, name: name.trim(), text });

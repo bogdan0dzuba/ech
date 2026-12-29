@@ -271,8 +271,10 @@ def _measure(pages: dict[str, PageWatchPage], key: str) -> dict | None:
     page = pages.get(key)
     if page is None:
         return None
+    host = key.split("/")[0]  # у клиента с блогом на поддомене среди страниц есть его статьи: это другой сайт
     return {"shows": page.impressions, "clicks": page.clicks or 0, "position": page.position,
-            "site_shows": sum(p.impressions or 0 for k, p in pages.items() if k != key)}
+            "site_shows": sum(p.impressions or 0 for k, p in pages.items()
+                              if k != key and k.split("/")[0] == host)}
 
 
 def weak_pages(db: Session, client_id, site: Site) -> list[str]:

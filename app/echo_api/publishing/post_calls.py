@@ -214,8 +214,7 @@ def number(db: Session, client_id, article_id, channel: str, *, sending: bool = 
     since = db.scalar(select(ChannelAutopost.since).where(  # вышедшее раньше разрешения само в канал не уйдет
         ChannelAutopost.client_id == client_id, ChannelAutopost.channel == channel))
     fresh = max(clock() - LATE, since) if since is not None else clock() - LATE
-    far = datetime.max.replace(tzinfo=clock().tzinfo)
-    when = func.coalesce(site.published_at, Article.publish_after, far)
+    when = func.coalesce(site.published_at, Article.publish_after)
     closed = select(AuditLog.id).where(
         AuditLog.client_id == client_id, AuditLog.object_id == cast(Article.id, String),
         AuditLog.action.in_(("channel_declined", "announce_skipped")),
@@ -225,10 +224,12 @@ def number(db: Session, client_id, article_id, channel: str, *, sending: bool = 
     mine = db.execute(rows.where(Article.id == article_id)).first()
     if mine is None:
         return out + 1
+    # Только для сравнения в SQL. При чтении datetime.max в зоне UTC+3 получился бы год 10000.
+    far = datetime.max.replace(tzinfo=clock().tzinfo)
     waiting = rows.outerjoin(own, and_(own.article_id == Article.id, own.channel == row)).where(
         Article.id != article_id, Article.withdrawn_at.is_(None), Article.source == "import",
-        Article.status.in_(("in_review", "approved")), tuple_(when, Article.created_at, Article.id) < tuple_(
-            literal(mine.at), literal(mine.created_at), literal(mine.id)),
+        Article.status.in_(("in_review", "approved")), tuple_(func.coalesce(when, far), Article.created_at, Article.id) < tuple_(
+            literal(mine.at or far), literal(mine.created_at), literal(mine.id)),
         or_(own.id.is_(None), and_(own.status == "pending", own.maybe_posted.is_(False), ~_issued(own, column))),
         or_(site.published_at.is_(None), site.published_at >= fresh), ~closed)
     return out + (db.scalar(select(func.count()).select_from(waiting.subquery())) or 0) + 1

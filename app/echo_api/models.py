@@ -442,6 +442,9 @@ class Site(Base):
     # NULL или пустой список = «цели заявок не выбраны» (не сумма всех целей и не ноль)
     lead_goal_ids: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     lead_goals_counter: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # набор взял сервер (Issue #2005, миграция 0191): отпечаток этого набора или причина, почему брать нечего
+    # (no_goals, unclear); NULL = выбирал человек или цели еще не смотрели (lead_goals.state)
+    lead_goals_auto: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # где у клиента выходят статьи, по его ответу в шаге «Как будут выходить статьи» (решение 768, миграция 0069):
     # path = раздел основного сайта (blog_url, например https://lida-ai.ru/blog/), subdomain = блог на поддомене,
     # который ведем мы (ClientBlog), none = блога нет. NULL = клиент еще не ответил: поддомен по умолчанию
@@ -4211,7 +4214,8 @@ class PageWatchPage(Base):
     """Адрес карты сайта в проверке страниц (решение 1344): состояние в индексе Google (bucket из page_watch.BUCKETS и
     ответ Google кодами, без сырого JSON), показы, клики и средняя позиция за 28 дней и за прежние 28 (NULL: не знаем,
     0: Google показов не прислал в полном списке), состояние в поиске Яндекса по полной выборке Вебмастера. Адрес ушел
-    из карты: строка удаляется. Стирается при отключении Google."""
+    из карты: строка удаляется. Здесь же последние статьи блога на поддомене (их отделяет page_watch_recent.own_pages).
+    Стирается при отключении Google."""
 
     __tablename__ = "page_watch_page"
     __table_args__ = (

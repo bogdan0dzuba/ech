@@ -45,7 +45,7 @@ def brand(db: Session, client_id) -> Brand:
 
 def count(rows: list, rule: Brand) -> dict:
     """Строки ответа Яндекса -> четыре числа. Переходов нет хоть у одной строки группы: их сумма неизвестна."""
-    out = dict.fromkeys(FIELDS, 0)
+    out: dict[str, int | None] = dict.fromkeys(FIELDS, 0)
     for row in rows:
         kind = "brand" if rule.named(row["query"]) else "other"
         for field, key in (("shows", "shows"), ("clicks", "clicks")):
@@ -127,15 +127,16 @@ def brand_growth_only(row: SearchSplit, before: SearchSplit | None) -> bool:
     """Переходов стало заметно больше, а по запросам без названия компании заметного роста нет."""
     if before is None or before.subject != row.subject:
         return False
-    numbers = (row.brand_clicks, row.other_clicks, before.brand_clicks, before.other_clicks)
-    if row.status != "ok" or before.status != "ok" or None in numbers:
+    brand_now, other_now, brand_was, other_was = (
+        row.brand_clicks, row.other_clicks, before.brand_clicks, before.other_clicks)
+    if brand_now is None or other_now is None or brand_was is None or other_was is None:
         return False
     # в месяцах разное число дней: прошлый приводим к длине этого
     scale = ((row.period_to - row.period_from).days + 1) / ((before.period_to - before.period_from).days + 1)
-    was, was_other = (before.brand_clicks + before.other_clicks) * scale, before.other_clicks * scale
-    total = row.brand_clicks + row.other_clicks
-    return was >= insights.MIN_BASE["clicks"] and total > was and insights.notable(total, was) \
-        and not (row.other_clicks > was_other and (was_other == 0 or insights.notable(row.other_clicks, was_other)))
+    total, was, was_other = brand_now + other_now, (brand_was + other_was) * scale, other_was * scale
+    if was < insights.MIN_BASE["clicks"] or total <= was or not insights.notable(total, was):
+        return False
+    return other_now <= was_other or (was_other > 0 and not insights.notable(other_now, was_other))
 
 
 def view(db: Session, client_id, month: date | None = None, hide_google: bool = False) -> dict:

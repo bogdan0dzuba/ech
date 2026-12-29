@@ -82,9 +82,8 @@ class Brand:
         self.alone: set[str] = set()  # слово названия, которого нет в словаре: называет компанию само («соколов»)
         self.lemmas: set[str] = set()  # как это слово и название из одного слова пишутся в начальной форме
         address = title and " " not in title.strip() and "." in title  # проект назван адресом сайта
-        for text in ([] if address else [title], _CALLED.findall(str(brief.get("company") or ""))):
-            for name in text:
-                self._add(_words(name), alone=True)
+        for name in (None if address else title, *_CALLED.findall(str(brief.get("company") or ""))):
+            self._add(_words(name), alone=True)
         for site in (*addresses, title if address else None):
             for label in phrases_gate._labels(site):
                 self._add(_words(label), alone=False)

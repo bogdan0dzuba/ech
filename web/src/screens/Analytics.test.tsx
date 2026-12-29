@@ -927,7 +927,7 @@ function WhenReady() {
 }
 
 describe("Аналитика в режиме поддержки", () => {
-  it("источники визитов и результаты статей не запрашиваются (вне ALLOWED_GET), страницы сайта видны", async () => {
+  it("источники визитов и страницы сайта видны, результаты статей не запрашиваются (вне ALLOWED_GET), про Google сказано (Issue #761)", async () => {
     const who = {
       user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
       client: { id: "c", name: "ВентПром", slug: "v" },
@@ -936,7 +936,9 @@ describe("Аналитика в режиме поддержки", () => {
       support: { expires_at: new Date(Date.now() + 600_000).toISOString() },
     } as unknown as Me;
     const pages = vi.fn(async (p: MetricPeriod) => demoSitePages(st(), p));
-    const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(), listPublishedResults: vi.fn(), getPostResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages, getPageEdit: vi.fn(async () => demoPageEdit()) };
+    const state = st();
+    const traffic = vi.fn(async (d, o) => demoTrafficSources(state, d, o));
+    const api = { me: vi.fn().mockResolvedValue({ ...who, google_available: true }), getTrafficSources: traffic, listPublishedResults: vi.fn(), getPostResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages, getPageEdit: vi.fn(async () => demoPageEdit()) };
     for (const tab of ["sources", "pages"]) {
       const { unmount } = render(
         <MemoryRouter initialEntries={[`/analytics?tab=${tab}`]}>
@@ -947,14 +949,37 @@ describe("Аналитика в режиме поддержки", () => {
           </ApiProvider>
         </MemoryRouter>,
       );
-      await screen.findByText("В режиме поддержки не показываются");
+      if (tab === "sources") await screen.findByRole("columnheader", { name: "Источник" });
+      else await screen.findByText("В режиме поддержки не показываются");
+      expect(screen.getByText("Числа Google в режиме поддержки скрыты.")).toBeTruthy();
       unmount();
     }
-    expect(api.getTrafficSources).not.toHaveBeenCalled();
+    expect(traffic).toHaveBeenCalled(); // сервер открыл маршрут поддержке (решение 149, п. 7)
     expect(api.listPublishedResults).not.toHaveBeenCalled();
     expect(api.getPostResults).not.toHaveBeenCalled();
     expect(api.listPublished).not.toHaveBeenCalled();
     expect(pages).toHaveBeenCalled(); // страницы сайта это числа Метрики: поддержке видны (решение 872)
+  });
+
+  it("Google не предлагается и не подключен: строки про скрытые числа нет", async () => {
+    const who = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "c", name: "ВентПром", slug: "v" }, platform_role: "admin", connections: [],
+      support: { expires_at: new Date(Date.now() + 600_000).toISOString() },
+    } as unknown as Me;
+    const state = st();
+    const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(async (d, o) => demoTrafficSources(state, d, o)) };
+    render(
+      <MemoryRouter initialEntries={["/analytics?tab=sources"]}>
+        <ApiProvider api={api as unknown as Api}>
+          <SessionProvider>
+            <WhenReady />
+          </SessionProvider>
+        </ApiProvider>
+      </MemoryRouter>,
+    );
+    await screen.findByRole("columnheader", { name: "Источник" });
+    expect(screen.queryByText("Числа Google в режиме поддержки скрыты.")).toBeNull();
   });
 
   it.each([false, true])("обзор: адреса Google не запрашиваются (решение 110), Яндекс виден; чужой кабинет на чтение: %s", async (viewOnly) => {
@@ -997,6 +1022,9 @@ describe("Аналитика в режиме поддержки", () => {
     // Google в переключателе выключен с причиной, разделение по материалам тоже
     fireEvent.click(screen.getByRole("button", { name: "Google" }));
     expect(screen.getByText("Числа Google видит только тот, кто ведет сайт.")).toBeTruthy();
+    // строка про поддержку только в поддержке: в чужом кабинете на чтение ее нет
+    expect(screen.queryByText("Числа Google в режиме поддержки скрыты.") === null).toBe(viewOnly);
+    expect(api.getTrafficSources).toHaveBeenCalled(); // «Откуда пришли» открыто и поддержке (Issue #761)
     expect(screen.getByRole("button", { name: "Материалы Echo AI" }).getAttribute("aria-disabled") === "true").toBe(!viewOnly);
     expect(api.getMetricHistory.mock.calls.map((c) => c[0]).filter((k) => String(k).startsWith("google"))).toEqual([]);
   });

@@ -1,6 +1,7 @@
+import type { TrafficLine } from "../api/types";
 import { describe, expect, it } from "vitest";
 import type { ArticlesContribution, MetricPeriods, MetricSeries, TrafficSources } from "../api/types";
-import { blockedText, chartLines, chartSources, compareCaption, dayNote, fmtChange, fmtValue, gapsText, hasDays, hasNumbers, indexingLines, lineFor, periodNotes, tilesFor, trafficBlocked, trafficNotes, unionDays } from "./analyticsModel";
+import { blockedText, chartLines, chartSources, compareCaption, dayNote, fmtChange, fmtValue, gapsText, hasDays, hasNumbers, indexingLines, lineFor, periodNotes, tilesFor, trafficBlocked, trafficNotes, unionDays , lineChangeText } from "./analyticsModel";
 import { reasonByCode } from "./siteHealthModel";
 import { contribConnect, contribReason, pct, scopeTiles } from "./analytics/overviewModel";
 
@@ -207,3 +208,10 @@ describe("плитки охвата по вкладу статей", () => {
   });
 });
 
+
+describe("порог визитов в «Сравнить визиты» (Issue #761)", () => {
+  it.each([[19, false], [20, true]])("прошлых визитов %i: процент показан %s", (prev, shown) => {
+    const line = { key: "direct", label: "Прямые", visits: 40, leads: null, previous: { visits: prev, leads: null }, change: { visits: { delta: 40 - prev, pct: 100 }, leads: null } };
+    expect(lineChangeText(line as unknown as TrafficLine).visits.includes("%")).toBe(shown);
+  });
+});

@@ -181,7 +181,9 @@ def _envelope(topics: list, sha: str, generator: str) -> dict:
             clean = st.validate_topic_set({**body, "topics": [{k: t[k] for k in TOPIC_FIELDS} for t in topics]})
     except st.TopicSetError as e:
         raise TopicsError(f"набор не прошел проверку сервера: {e.code}") from None
-    return {**clean, "topics": [{k: v for k, v in t.items() if k != "demand"} for t in clean["topics"]]}
+    # pages: [] это ответ «своих страниц о той же услуге нет»: набор, где поля нет ни у одной темы, check_topic_set не примет
+    return {**clean, "topics": [{**{k: v for k, v in t.items() if k != "demand"}, "pages": t.get("pages", [])}
+                                for t in clean["topics"]]}
 
 
 def build_set(text: str, brief_bytes: bytes, generator: str, *, pages_tsv: str = "", have_titles: list = (),

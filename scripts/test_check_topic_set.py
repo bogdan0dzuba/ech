@@ -188,6 +188,46 @@ class Check(unittest.TestCase):
             self.assertEqual(cts.read_pages(Path(d) / "none.tsv"), [])
 
 
+class Returns(unittest.TestCase):
+    """Выводы о прежних статьях и страницах доходят до нового набора (Issue #2067)."""
+
+    def returns(self, *topics, pages=PAGES, previous=()):
+        raw = body(*topics)
+        clean = cts.check(raw, BRIEF, list(pages))[2]
+        errors, notes = cts.returns(raw, clean, list(pages), list(previous))
+        return [f for _, f, _ in errors], [text for _, _, text in notes]
+
+    def test_author_answers_about_own_pages(self):
+        t = topic("кухонный уголок")
+        self.assertEqual(self.returns(t), (["pages"], []))
+        for value in ([], [PAGES[0][0]]):  # «таких страниц нет» это тоже ответ, хватает одной темы
+            self.assertEqual(self.returns(t, topic("шкаф купе на заказ", pages=value)), ([], []), value)
+        for pages in ((), [("https://shop.ru/", "Мебель", "")]):  # привязывать нечего
+            self.assertEqual(self.returns(t, pages=pages), ([], []))
+
+    def test_groups_of_the_former_set_need_a_pair(self):
+        new = [{**topic(q, pages=[]), "cluster": c} for q, c in (
+            ("кухонный уголок", "Подготовка экспертных статей"), ("шкаф купе на заказ", "Продвижение на картах"),
+            ("стол письменный", "Продвижение в соцсетях"))]
+        self.assertEqual(self.returns(*new, previous=["Экспертные статьи", "продвижения на карте"]), ([], []))
+        errors, notes = self.returns(*new, previous=["Продвижение", "Разработка сайтов"])
+        self.assertEqual((errors, len(notes)), ([], 2))
+        self.assertIn("«Продвижение на картах», «Продвижение в соцсетях»", notes[0])
+        self.assertIn("«Разработка сайтов» пары в новом наборе не нашла", notes[1])
+
+    def test_former_set_is_the_last_other_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(cts.previous_groups(Path(d), b""), [])
+            sets = Path(d) / "topics"
+            sets.mkdir()
+            new = body({**topic("кухонный уголок"), "cluster": "Новая"})
+            for name, raw in (("2026-11-01", body({**topic("стол"), "cluster": "Давняя"})),
+                              ("2026-12-01", body(topic("стул"), topic("диван"))), ("2026-12-02", b"{"),
+                              ("2026-12-03", b'{"topics": [1]}'), ("2026-12-28", new), ("notes", new + b" ")):
+                (sets / (name + ".json")).write_bytes(raw)
+            self.assertEqual(cts.previous_groups(Path(d), new), ["Мебель"])
+
+
 class Cli(unittest.TestCase):
     def test_exit_codes_and_output(self):
         with tempfile.TemporaryDirectory() as d:
@@ -195,6 +235,8 @@ class Cli(unittest.TestCase):
             inp.mkdir(parents=True)
             (inp / "brief-public.md").write_bytes(BRIEF)
             (inp / "site-pages.tsv").write_text("# url\ttitle\th1\n", encoding="utf-8")
+            (inp / "topics").mkdir()
+            (inp / "topics" / "2026-12-01.json").write_bytes(body({**topic("стул"), "cluster": "Стулья"}))
             good, bad = Path(d) / "good.json", Path(d) / "bad.json"
             good.write_bytes(body(topic("кухонный уголок")))
             bad.write_bytes(body(topic("кухонный уголок"), sha="0" * 64))
@@ -203,9 +245,16 @@ class Cli(unittest.TestCase):
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
             self.assertIn("можно загружать", ok.stdout)
             self.assertIn("источник ценности: общая тема 1", ok.stdout)
+            self.assertIn("группа прежнего набора «Стулья»", ok.stdout)
             no = subprocess.run(cmd + [str(bad)], capture_output=True, text=True)
             self.assertEqual(no.returncode, 1)
             self.assertIn("brief_sha", no.stdout)
+            (inp / "site-pages.tsv").write_text("# url\ttitle\th1\nhttps://shop.ru/divany\tДиваны\t\n", encoding="utf-8")
+            no = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
+            self.assertEqual((no.returncode, "поля pages нет ни у одной темы" in no.stdout), (1, True), no.stdout)
+            good.write_bytes(body(topic("кухонный уголок"), source="manual"))  # набор сотрудника решает человек
+            ok = subprocess.run([*cmd, str(good), "--manual"], capture_output=True, text=True)
+            self.assertEqual((ok.returncode, "прежнего набора" in ok.stdout), (0, False), ok.stdout)
 
 
 if __name__ == "__main__":

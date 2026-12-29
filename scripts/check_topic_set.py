@@ -15,6 +15,8 @@ model`, и в запросе, активе и отрасли не должно �
 Разбор чужих материалов (`research/` входа, docs/TOPIC-RESEARCH.md): запрос и актив не повторяют чужой заголовок, отметка
 «Разбор ...» в reason сверяется с последним файлом. Сервер этого не проверяет: файл на него не доставляется.
 Источник ценности (topic_value.py): asset начинается с источника, его слова в кавычках стоят в брифе. Сервер asset хранит как есть.
+Выводы о прежних статьях и страницах (Issue #2067, `returns`): у набора треда поле pages заполнено хотя бы у одной темы
+или стоит пустым списком (страниц о тех же услугах нет), иначе ошибка; группы прежнего набора нашли пару в новом.
 
 Сеть, база и модели не вызываются. Зависимость: snowballstemmer (scripts/requirements-articles.txt).
 """
@@ -27,7 +29,7 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1] / "app"
 sys.path.insert(0, str(APP))
-from echo_api import pii, query_norm  # noqa: E402
+from echo_api import pii, query_norm, topic_groups  # noqa: E402
 from echo_api import strategy as st  # noqa: E402
 
 import check_articles as ca  # noqa: E402
@@ -38,6 +40,7 @@ import wordstat_keys as wk  # noqa: E402
 SEGMENT_SHOWS = 10  # показов в месяц у запроса страницы отрасли: реже людей почти нет (порог предварительный)
 ASSET_MIN = 10  # как generation_input.ASSET_MIN: короче выгрузка для генерации тему пропустит (тест сверяет)
 MONTH_RE = re.compile(r"\d{4}-\d{2}")
+SET_RE = re.compile(r"\d{4}-\d{2}-\d{2}")  # имя файла набора без расширения
 
 CODES = {
     "bad_body": "неверный формат набора: разрешены только поля source, generator, brief_sha, topics",
@@ -53,6 +56,8 @@ CODES = {
     "bad_demand": "неверный спрос",
     "bad_pages": "pages это список до %d полных адресов страниц сайта (http или https, до %d знаков)" % (
         st.MAX_TOPIC_PAGES, st.MAX_PAGE_URL),
+    "no_page_answer": "поля pages нет ни у одной темы, а на сайте есть свои страницы: назовите у тем страницы о той же "
+                      "услуге (по ним сервер узнает, что уже приводит людей); таких страниц нет: поставьте \"pages\": []",
     "bad_segment": "segment: все слова отрасли должны быть в запросе вместе с услугой, одна тема на отрасль",
     "too_many_segments": "страниц под отрасли больше %d: оставить отрасли, которые ищут чаще" % st.MAX_SEGMENTS,
     "no_segment_demand": "отрасль без доказанного спроса: такого запроса нет в снимке Вордстата или его ищут реже %d раз в "
@@ -195,6 +200,35 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
     return errors, notes, clean
 
 
+def previous_groups(cdir: Path, body_bytes: bytes) -> list:
+    """Имена групп прежнего набора: последний файл topics/<ГГГГ-ММ-ДД>.json входа, кроме самого проверяемого."""
+    for f in sorted((cdir / "topics").glob("*.json"), reverse=True):
+        raw = f.read_bytes()
+        if not SET_RE.fullmatch(f.stem) or raw == body_bytes:
+            continue
+        try:
+            return list(dict.fromkeys(str(t["cluster"]) for t in json.loads(raw)["topics"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return []
+
+
+def returns(body_bytes: bytes, clean: dict, pages: list, previous: list) -> tuple[list, list]:
+    """(ошибки, замечания): дойдут ли до нового набора выводы о прежних страницах и статьях. previous: имена групп
+    прежнего набора; пару им ищет то же правило, что на сервере (topic_groups)."""
+    errors, notes = [], []
+    if any(not st.is_home(url) for url, _, _ in pages) and not any("pages" in t for t in json.loads(body_bytes)["topics"]):
+        errors.append((None, "pages", CODES["no_page_answer"]))
+    groups = topic_groups.Groups(t["cluster"] for t in clean["topics"])
+    for name in previous:
+        found = groups.matches(name)
+        if len(found) != 1:
+            why = "похожа сразу на несколько: %s" % ", ".join("«%s»" % n for n in found) if found else "пары в новом наборе не нашла"
+            notes.append((None, "cluster", "группа прежнего набора «%s» %s. Выводы о ее статьях в новый набор не перейдут: "
+                                           "если группа о той же услуге в нем есть, верните ей прежнее имя" % (name, why)))
+    return errors, notes
+
+
 def _line(kind: str, item) -> str:
     n, field, text = item
     where = ", ".join(x for x in ("тема %d" % n if n else "", "поле %s" % field if field else "") if x)
@@ -209,8 +243,11 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     brief_path = args.input / "brief-public.md"
     brief = brief_path.read_bytes() if brief_path.is_file() else None
-    errors, notes, clean = check(args.set.read_bytes(), brief, read_pages(args.input / "site-pages.tsv"), args.manual,
-                                 read_articles(args.input), wk.client_rows(args.input)[1])
+    raw, pages = args.set.read_bytes(), read_pages(args.input / "site-pages.tsv")
+    errors, notes, clean = check(raw, brief, pages, args.manual, read_articles(args.input), wk.client_rows(args.input)[1])
+    if clean is not None and not args.manual:
+        more = returns(raw, clean, pages, previous_groups(args.input, raw))
+        errors, notes = errors + more[0], notes + more[1]
     if clean is not None:
         keys = wk.client_rows(args.input)[1]
         more = cr.check_topics(args.input, clean["topics"], asked=lambda q: wk.asked(q, keys) is not None)

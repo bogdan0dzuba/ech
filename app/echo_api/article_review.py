@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 from echo_api import article_contribution as ac
 from echo_api import article_days as ad
 from echo_api import article_opportunities as ao
-from echo_api import article_reading, article_results, search_updates, site_pages
+from echo_api import article_reading, article_results, search_updates, site_pages, topic_groups
 from echo_api import connections as conns
 from echo_api import site_health as sh
 from echo_api import strategy as st
@@ -413,17 +413,22 @@ def part(ctx, change, google: bool = False) -> dict:
 
 def topics_by_slug(db: Session, client_id, site: Site) -> dict:
     """{slug: {"cluster", "intent"}}: темы всех недавних наборов этого сайта, новые наборы первыми. Выгрузка дает автору
-    slug из запроса темы (generation_input.translit), поэтому по нему статья узнает свою тему и после смены набора."""
+    slug из запроса темы (generation_input.translit), поэтому по нему статья узнает свою тему и после смены набора.
+    Группа названа именем из новейшего набора (topic_groups): по нему балл новой темы находит вывод о прежних статьях."""
     from echo_api.generation_input import translit  # модули ссылаются друг на друга
 
     by_slug: dict[str, dict] = {}
+    groups = None
     for topics in db.scalars(select(StrategyTopicSet.topics).where(
             StrategyTopicSet.client_id == client_id, StrategyTopicSet.site_id == site.id)
             .order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()).limit(MAX_TOPIC_SETS)):
-        for t in topics or []:
-            slug = translit(t["query"]) if isinstance(t, dict) and isinstance(t.get("query"), str) else ""
-            if slug:
-                by_slug.setdefault(slug, {"cluster": t.get("cluster"), "intent": t.get("intent")})
+        rows = [t for t in topics or [] if isinstance(t, dict)]
+        if groups is None:
+            groups = topic_groups.Groups(t.get("cluster") for t in rows)
+        for t in rows:
+            slug = translit(t["query"]) if isinstance(t.get("query"), str) else ""
+            if slug and slug not in by_slug:
+                by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent")}
     return by_slug
 
 

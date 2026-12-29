@@ -33,6 +33,7 @@ from echo_api import (
     lead_goals,
     search_updates,
     site_pages,
+    topic_groups,
 )
 from echo_api import article_review as rv
 from echo_api import connections as conns
@@ -833,6 +834,62 @@ def test_new_topic_set_remembers_groups_of_written_articles(db, full, monkeypatc
     monkeypatch.setattr(st, "_written", lambda articles: seen.setdefault("n", real(articles)))
     svc.calculate(db, full, site, ts)
     assert seen["n"] == {st.topic_key("Бойлеры"): 1}
+
+
+NEW_GROUPS = ("Поисковое продвижение (SEO)", "Подготовка экспертных статей", "Анализ поискового спроса и конкурентов",
+              "Продвижение на картах", "Продвижение в соцсетях")
+
+
+@pytest.mark.parametrize("old_name, now_name", [
+    ("Поисковые продвижения SEO", NEW_GROUPS[0]),  # то же имя в другой форме
+    ("Экспертная статья", NEW_GROUPS[1]),  # прежнее внутри нового
+    ("Анализ поискового спроса и конкурентов по отраслям", NEW_GROUPS[2]),  # новое внутри прежнего
+    ("Продвижение на картах и в соцсетях", None),  # внутри него две новые группы
+    ("Продвижение", None),  # похожи сразу три
+    ("Публикация материалов", None),
+])
+def test_former_group_continues_under_its_new_name(db, full, old_name, now_name):  # noqa: F811
+    """Набор каждый раз пишется заново: вывод о прежних статьях находит группу, даже если ее назвали иначе."""
+    topic_set(db, full, topic("proshlaya a", cluster=old_name))
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
+    db.commit()
+    topic_set(db, full, *[topic("novaya %d" % i, cluster=name) for i, name in enumerate(NEW_GROUPS)])
+    pid = published(db, full, "proshlaya-a", END - 40 * DAY)
+    put_days(db, full, "metrika", FIRST90, END, (10, None), {pid: (1, None)})
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    assert rv.topics_by_slug(db, full, site)["proshlaya-a"]["cluster"] == (now_name or old_name)
+    assert set(rv.topic_feedback(db, full, TODAY)["clusters"]) == {st.topic_key(now_name or old_name)}
+
+
+def test_similar_words_without_nesting_are_a_pair_too():
+    assert topic_groups.Groups(["Ремонт газовых котлов в квартире"]).now("Ремонт котлов в частной квартире") == (
+        "Ремонт газовых котлов в квартире")
+    assert topic_groups.Groups(["Ремонт газовых котлов"]).now("Ремонт старых насосов") == "Ремонт старых насосов"
+    assert topic_groups.Groups(["Цена", None, 5]).now("Цены") == "Цены"  # значимых слов нет: пары не бывает
+
+
+def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
+    other = make_client(db, n=2, counter=COUNTER)
+    topic_set(db, full, topic("statya a", cluster="Экспертные статьи"))
+    topic_set(db, other, topic("statya b", cluster="Подготовка экспертных статей"))
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    assert rv.topics_by_slug(db, full, site) == {
+        "statya-a": {"cluster": "Экспертные статьи", "intent": "обучение"}}
+
+
+def test_renamed_group_raises_its_new_topics(db, full, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(svc, "now", lambda: NOW)
+    topic_set(db, full, topic("remont a", cluster="Ремонт котлов"))
+    pid = published(db, full, "remont-a", END - 40 * DAY)
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
+    db.commit()
+    topic_set(db, full, topic("котел шумит", cluster="Ремонт газовых котлов"), topic("насос шумит", cluster="Насосы"))
+    put_days(db, full, "metrika", FIRST90, END, (10, None), {pid: (1, None)})
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    result, _, _ = svc.calculate(db, full, site, svc.topic_set_of(db, full, site))
+    assert result["article_feedback"]["groups"]["visits"] == 1
+    assert any("приводят людей из поиска" in r for r in card(result, "котел шумит")["reasons"])
+    assert not any("приводят людей из поиска" in r for r in card(result, "насос шумит")["reasons"])
 
 
 def test_telegram_does_not_call_a_technical_check_an_edit():

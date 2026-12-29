@@ -281,6 +281,17 @@ def test_demand_counts_up_to_what_the_site_can_reach():
     assert points(3000, yandex=shown)[1] is False and points(3000, yandex={**shown, "position": 10.1})[1] is True
 
 
+def test_wide_query_is_fine_for_a_site_already_on_the_first_page():
+    def reasons(position):
+        row = {"shows": 40, "clicks": 3, "queries": 1, "position": position}
+        meta = {"period_from": "2026-11-16", "period_to": "2026-12-13", "status": "ok", "count": 1}
+        r = build(topic(WIDE, demand=demand(50_000)), yandex={"keys": {st.topic_key(WIDE): row}, "meta": meta})
+        return " ".join(card(r, WIDE)["reasons"])
+
+    assert "сайт уже на первой странице Яндекса" in reasons(3.0) and st.WIDE_REASON not in reasons(3.0)
+    assert st.WIDE_REASON in reasons(15.0)
+
+
 def test_reach_without_numbers_is_the_minimum():
     for health in (None, {}, "сбой", {"sources": None}, {"sources": [None, {"key": "search", "items": None}]},
                    {"sources": [{"key": "search", "items": [None, {"key": "clicks", "value": None}]}]},

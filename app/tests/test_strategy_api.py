@@ -1,6 +1,7 @@
 """Стратегия продвижения в кабинете и админке (Issue #452, docs/STRATEGY.md): API, версии, отклонение тем, согласование,
 вход для генерации, изоляция клиентов, составные ключи в базе. Сеть не вызывается: сборка читает только базу."""
 import uuid
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -532,7 +533,8 @@ def test_wide_query_limit_grows_with_collected_yandex_clicks(web, db, gw, monkey
         return key
 
     assert first() == svc.st.topic_key(precise)
-    record(db, cid, "search", {"impressions": 90_000, "clicks": 3000, "avg_position": 9.0})
+    # сбор стоит 10 дней: действуют последние собранные числа
+    record(db, cid, "search", {"impressions": 90_000, "clicks": 3000, "avg_position": 9.0}, fetched_at=now() - timedelta(days=10))
     assert first() == svc.st.topic_key(wide)
     db.execute(update(Connection).values(status="revoked", revoked_at=now()))
     db.commit()

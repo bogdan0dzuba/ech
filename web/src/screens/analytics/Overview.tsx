@@ -16,6 +16,7 @@ import { fmtValue, NO_DATA, WHY_BELOW, periodLabel, periodNotes, periodRange, tr
 import { useSetupWhy, useStopWhy } from "../setupWhy";
 import { needsConnectLink } from "../siteHealthModel";
 import { FreshNow } from "../FreshNow";
+import { SearchSplitNow } from "../SearchSplitLines";
 import { ConnectLink } from "../ConnectLink";
 import { WhatChanged } from "../WhatChanged";
 import {
@@ -69,6 +70,7 @@ export function Overview({ period, range, system, scope, google, support, noGoog
       ) : (
         <WhatChanged period={period} range={range} system={noGoogle ? "yandex" : system} />
       )}
+      {scope === "site" && <SearchSplitNow system={system} />}
       {scope === "site" && !off && (
         <Section title="Сейчас на сайте">
           <FreshNow system={system} google={google} />

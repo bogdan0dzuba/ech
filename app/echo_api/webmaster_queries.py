@@ -27,7 +27,7 @@ from echo_api import connections as conns
 from echo_api import pii
 from echo_api import site_health as sh
 from echo_api import strategy as st
-from echo_api.models import Connection, Site, Strategy, WeeklySignal, WmQuery, now
+from echo_api.models import Connection, SearchSplit, Site, Strategy, WeeklySignal, WmQuery, now
 
 MAX_ROWS = 500
 MAX_QUERY = 200  # как запрос темы в наборе (strategy.LIMITS)
@@ -248,6 +248,8 @@ def erase(db: Session, client_id) -> None:
     запросов в своей транзакции и без этого записала бы находки по запросам уже после стирания (Issue #720)."""
     db.execute(select(func.pg_advisory_xact_lock(conns.REPORT_LOCK_NS, conns.report_lock_key(client_id))))
     db.execute(delete(WmQuery).where(WmQuery.client_id == client_id))
+    # числа переходов по названию компании (Issue #2055) посчитаны из тех же запросов
+    db.execute(delete(SearchSplit).where(SearchSplit.client_id == client_id, SearchSplit.system == "yandex"))
     # находки недельных сигналов по запросам Яндекса (Issue #720): HMAC-ключи запросов, текста в них нет, но и ключей
     # после отключения Яндекса не остается
     db.execute(delete(WeeklySignal).where(WeeklySignal.client_id == client_id, WeeklySignal.system == "yandex",

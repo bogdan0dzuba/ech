@@ -458,6 +458,26 @@ class GoogleApi:
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             raise ApiError("unavailable") from None
 
+    def gsc_brand_split(self, token, site_url, start, end):
+        """Показы и клики Google по названию компании и без него (разрез brandedClassification, Issue #2055):
+        {"BRANDED": {...}, "NON_BRANDED": {...}}, поля как у gsc_totals. Группы нет в ответе: нет и здесь, это не
+        ноль. None: Google запросы этого сайта не делит (их мало, поддомен или раздел сайта)."""
+        if not valid_site_url(site_url):
+            raise ApiError("bad_id")
+        url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
+        data = self.request("POST", url, self._auth(token), {
+            "startDate": start, "endDate": end, "dataState": "final", "dimensions": ["brandedClassification"]})
+        rows = data.get("rows")
+        if not rows:
+            return None
+        try:
+            out = {r["keys"][0]: gsc_row(r, generative=False) for r in rows}
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
+            raise ApiError("unavailable") from None
+        if not out.keys() <= {"BRANDED", "NON_BRANDED"} or len(out) != len(rows):
+            raise ApiError("unavailable")
+        return out
+
     def gsc_generative_totals(self, token, site_url, start, end):
         """Показы, клики и CTR генеративного поиска Google (AI Overviews, AI Mode) за даты start..end: тот же метод
         searchAnalytics.query с параметром scope=generativeAi (Google добавил его 9.12.2026, права те же

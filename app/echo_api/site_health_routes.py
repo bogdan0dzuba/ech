@@ -8,6 +8,8 @@ GET /api/site/health/history: ряд одного источника по дня
 правила видимости; поддержке он открыт тем же префиксом /api/site/health, ряд Google ей не виден (решение 110).
 GET /api/site/health/insights: блок «Что изменилось и что делать» по тем же числам периода (docs/WHAT-CHANGED.md,
 insights), без внешних вызовов; у поддержки выводов по Google нет (решение 110).
+GET /api/site/health/search-split: переходы из поиска по названию компании отдельно от остальных (search_split); у
+поддержки чисел Google нет (решение 110).
 GET /api/site/health/fresh: оперативные числа (сегодня, вчера, 7 дней) с пометкой «предварительные» и датой обновления
 (решение 937, fresh_numbers). Сам маршрут сервисы не вызывает: если числа старше 15 минут, ставит обновление в фоне
 (не в режиме «поддержка»); у поддержки чисел Google нет (решение 110).
@@ -22,6 +24,7 @@ from echo_api import (
     insights,
     metric_days,
     metric_history,
+    search_split,
     site_health,
 )
 from echo_api.api_routes import Current, current
@@ -64,6 +67,12 @@ def get_site_health_periods(source: str, period: str = "28", scope: str = "all",
     if cur.outsider:
         body = metric_days.hide_google(body)  # режим «поддержка»: чисел Google админ не видит (решение 110)
     return body
+
+
+@router.get("/health/search-split")
+def get_search_split(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Переходы из поиска по названию компании и без него за последние 28 дней (Issue #2055)."""
+    return search_split.view(db, cur.client.id, hide_google=cur.outsider)
 
 
 @router.get("/health/insights")

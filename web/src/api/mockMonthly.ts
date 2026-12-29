@@ -1,7 +1,7 @@
 // Демо отчетов по месяцам (Issue #1315). Числа выдуманы для показа экрана; правила как у сервера: «нет данных» это null.
 import type { MockAnalyticsState } from "./mockAnalytics";
-import { normalizeMonthlyReport, normalizeMonthlyReports } from "./client";
-import type { MonthlyReport, MonthlyReports } from "./types";
+import { normalizeMonthlyReport, normalizeMonthlyReports, normalizeSearchSplit } from "./client";
+import type { MonthlyReport, MonthlyReports, SearchSplit } from "./types";
 
 const has = (st: MockAnalyticsState) => Boolean(st.site) && st.scenario !== "fresh" && st.scenario !== "empty";
 
@@ -26,6 +26,16 @@ const change = (now: number | null, before: number | null, reason: string | null
 });
 
 const SITE = "https://ventprom.example";
+
+/** Демо: переходы по названию компании отдельно (Issue #2055). */
+export function demoSearchSplit(st: MockAnalyticsState): SearchSplit {
+  const google = Boolean(st.google) && st.google?.status === "connected";
+  const days = { from: "2027-01-19", to: "2027-02-15" };
+  return normalizeSearchSplit({
+    yandex: has(st) ? { status: "ok", reason: null, ...days, brand_clicks: 96, other_clicks: 268, total_clicks: 390 } : null,
+    google: has(st) && google ? { status: "no_data", reason: "few_data", ...days } : null,
+  });
+}
 
 export function demoMonthlyReport(st: MockAnalyticsState, month: string): MonthlyReport | null {
   if (!demoMonthlyReports(st).months.some((m) => m.month === month)) return null;
@@ -122,6 +132,10 @@ export function demoMonthlyReport(st: MockAnalyticsState, month: string): Monthl
         },
       },
       notes_google: { status: "no_data", body: { notes: [] } },
+    },
+    search_split: first ? {} : {
+      yandex: { status: "ok", reason: null, from: "2027-01-01", to: "2027-01-31", brand_clicks: 98, other_clicks: 290, total_clicks: null, brand_growth_only: false },
+      google: google ? { status: "no_data", reason: "few_data", from: "2027-01-01", to: "2027-01-31" } : null,
     },
   });
 }

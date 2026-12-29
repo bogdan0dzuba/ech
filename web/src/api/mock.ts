@@ -36,7 +36,7 @@ import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoWebmasterDetails } from "./mockWebmasterDetails";
 import { demoPostResults } from "./mockPostResults";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
-import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
+import { demoMonthlyReport, demoMonthlyReports, demoSearchSplit } from "./mockMonthly";
 import { demoHomeResults } from "./mockHome";
 import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -3369,6 +3369,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getArticleVisits(period) {
       need();
       return { period, from: "", to: "", status: "no_data", reason: "not_collected_yet", items: [] };
+    },
+    async getSearchSplit() {
+      need();
+      await delay(120);
+      return demoSearchSplit({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google });
     },
     async listMonthlyReports() {
       need();

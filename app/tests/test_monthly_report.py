@@ -20,7 +20,7 @@ from echo_api import monthly_report as mr
 from echo_api import numbers_summary, token_health
 from echo_api import weekly_report as wr
 from echo_api.database import session_factory
-from echo_api.models import Client, MonthlyReportPart, Site, SiteTrafficDay, StrategyTopicSet
+from echo_api.models import Client, MonthlyReportPart, SearchSplit, Site, SiteTrafficDay, StrategyTopicSet
 from echo_api.notify import sender
 
 H = {"Origin": ORIGIN}
@@ -732,3 +732,16 @@ def test_report_lost_on_the_way_to_the_queue_is_counted(db, full, monkeypatch):
     monkeypatch.setattr(mr.wr.notify_report, "enqueue", broken)
     found = run()
     assert found["built"] >= 1 and found["queue_error"] >= 1
+
+
+def test_report_carries_transitions_by_company_name_apart(db, google):
+    assert mr.build_month(session_factory(), google, JAN, READY) == "built"
+    for system, other in (("yandex", 7), ("google", 2)):
+        db.add(SearchSplit(client_id=google, system=system, span="2027-01", subject="x", status="ok", brand_shows=9,
+                           brand_clicks=5, other_shows=90, other_clicks=other, period_from=JAN, period_to=D1,
+                           fetched_at=FIRST_SEEN))
+    db.commit()
+    got = mr.month_view(db, google, JAN)["search_split"]
+    assert (got["yandex"]["other_clicks"], got["google"]["other_clicks"]) == (7, 2)
+    assert got["yandex"]["brand_growth_only"] is False  # сравнить не с чем
+    assert mr.month_view(db, google, JAN, hide_google=True)["search_split"]["google"] is None

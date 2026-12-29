@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from echo_api import alert_sites, alerts, job_health, search_updates, service_hold, topic_research
+from echo_api import alert_sites, alerts, job_health, search_split, search_updates, service_hold, topic_research
 from echo_api import connections as conns
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
@@ -454,4 +454,4 @@ def month_view(db: Session, client_id, month: date, hide_google: bool = False) -
              else {"status": r.status, "body": r.body} for name, r in sorted(rows.items())}
     return {"month": month.isoformat()[:7], "built_at": head.built_at.isoformat(), "late": head.late,
             "data_as_of": head.data_as_of and head.data_as_of.isoformat(), "rules_version": head.rules_version,
-            "parts": parts}
+            "parts": parts, "search_split": search_split.view(db, client_id, month, hide_google)}

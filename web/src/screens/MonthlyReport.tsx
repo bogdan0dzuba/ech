@@ -1,7 +1,7 @@
 import "../styles/analytics.css";
 import { Link, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type MonthlyReport, type MonthTrafficLine } from "../api/types";
+import { ApiRequestError, type MonthlyReport, type MonthSource, type MonthTrafficLine } from "../api/types";
 import { useSessionOptional } from "../auth/session";
 import { SITE_URL } from "../brand";
 import { decodeHost } from "../domain";
@@ -13,6 +13,7 @@ import { DeltaChip, KpiRow, KpiTile } from "../ui/KpiTile";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
 import { fmtValue, periodRange } from "./analyticsModel";
 import { capital, isMonthKey, lineDelta, materialRows, monthBlock, monthLabel, monthReason, monthScale, nextText } from "./monthlyReportModel";
+import { SearchSplitLines } from "./SearchSplitLines";
 import { withContact } from "../ui/contact";
 
 const LIST = "/analytics?tab=months";
@@ -63,12 +64,15 @@ export default function MonthlyReportPage() {
       <div className="stack-lg">
         <Materials r={r} />
         <Numbers r={r} />
+        <SearchSplitLines split={r.search_split} totals={{ yandex: monthClicks(r.yandex, "search"), google: monthClicks(r.google, "google_search") }} />
         <Traffic r={r} />
         <Notes r={r} />
       </div>
     </>
   );
 }
+
+const monthClicks = (sources: MonthSource[], key: string) => sources.find((s) => s.key === key)?.values?.clicks ?? null;
 
 const SHOWN_TOPICS = 5;
 /** Что нашли в поиске перед выбором тем: площадки не называем, в отметках их нет (docs/TOPIC-RESEARCH.md). */

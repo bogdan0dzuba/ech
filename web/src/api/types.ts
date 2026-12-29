@@ -3179,6 +3179,24 @@ export interface MonthSearchUpdate {
   link: string;
 }
 /** Сохраненный отчет одного месяца (Issue #1315, docs/MONTHLY-REPORT.md). */
+/** Переходы из поиска одной системы: по названию компании (brand) и по остальным запросам (other). null = неизвестно, не ноль. */
+export interface SearchSplitPart {
+  status: "ok" | "no_data";
+  /** few_data: Google не делит запросы этого сайта; no_name: название из обычных слов; empty: запросов нет. */
+  reason: string | null;
+  period: DateRange | null;
+  brand_clicks: number | null;
+  other_clicks: number | null;
+  /** Все переходы сайта за те же дни; null: сравнить не с чем. */
+  total_clicks: number | null;
+  /** За месяц прибавились только переходы по названию компании. */
+  brand_growth_only: boolean;
+}
+export interface SearchSplit {
+  yandex: SearchSplitPart | null;
+  google: SearchSplitPart | null;
+}
+
 export interface MonthlyReport {
   /** ГГГГ-ММ. */
   month: string;
@@ -3214,6 +3232,7 @@ export interface MonthlyReport {
   };
   notes: string[];
   updates: MonthSearchUpdate[];
+  search_split: SearchSplit;
 }
 export interface MonthlyReports {
   months: { month: string; built_at: string; late: boolean }[];
@@ -5195,6 +5214,8 @@ export interface Api {
   clientPageMerge(clientId: string): PageMergeApi;
   /** Снимки Яндекс Вебмастера клиента (Issue #973). Яндекс при этом не вызывается. */
   getClientWebmasterDetails(clientId: string): Promise<WebmasterDetails>;
+  /** GET /api/site/health/search-split: переходы по названию компании отдельно, последние 28 дней (Issue #2055). */
+  getSearchSplit(): Promise<SearchSplit>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */

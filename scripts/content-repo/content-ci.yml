@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -37,7 +37,7 @@ jobs:
           sha=$(tr -d '[:space:]' < ech.sha)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::в ech.sha нужен полный SHA коммита main репозитория ech (40 знаков hex)"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: bogdan0dzuba/ech
           ref: ${{ steps.pin.outputs.sha }}
@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
       - name: Правила только из main ech (коммит из форка или чужой ветки не принимается)
         run: git -C ech merge-base --is-ancestor HEAD origin/main || { echo "::error::SHA из ech.sha не входит в main репозитория ech"; exit 1; }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: "Основа сравнения (PR и ручной запуск: main, push: коммит до пуша)"

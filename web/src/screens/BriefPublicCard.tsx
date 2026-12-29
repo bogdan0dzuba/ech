@@ -47,8 +47,9 @@ function approvalError(e: unknown): string {
   return errorText(e);
 }
 
-/** Просмотр и согласие на конкретную сохраненную версию. */
-export default function BriefPublicCard({ version, dirty = false, onDone, onBusy, compact = false }: { compact?: boolean; version: string | null; dirty?: boolean; onDone?: () => void; onBusy?: (busy: boolean) => void }) {
+/** Просмотр и согласие на конкретную сохраненную версию. unfilled: чего нет и в анкете под карточкой; остальное из missing там
+ * уже есть (нашли на сайте), его осталось подтвердить, а не заполнять. */
+export default function BriefPublicCard({ version, dirty = false, onDone, onBusy, compact = false, unfilled, onOffer }: { unfilled?: string[]; /** ждет ли бриф подтверждения этим человеком */ onOffer?: (offer: boolean) => void; compact?: boolean; version: string | null; dirty?: boolean; onDone?: () => void; onBusy?: (busy: boolean) => void }) {
   const api = useApi();
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
@@ -63,16 +64,17 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
   const flight = useRef(false);
   const last = useRef<BriefPublic | null>(null);
   useEffect(() => { setError(null); }, [version, api, dirty, project]);
-  if (q.status === "error") return <ErrorState title="Не удалось загрузить текст для ИИ-автора" hint={errorText(q.error)} onRetry={q.retry} />;
   if (q.status === "ready") last.current = q.data;
   // Наверху настроек карточка стоит над анкетой: пока перечитываем версию, прежний вид остается на месте,
   // чтобы поле под курсором не прыгало. Согласие в это время недоступно.
-  const data = q.status === "ready" ? q.data : compact ? last.current : null;
-  if (!data) return <LoadingBlock rows={2} label="Загружаем текст для ИИ-автора" />;
-  const stale = q.status !== "ready";
-  const v = result?.base === data ? result.value : data;
+  const data = q.status === "ready" ? q.data : q.status === "loading" && compact ? last.current : null;
+  const v = data && result?.base === data ? result.value : data;
   // Есть что подтверждать (кнопка «Проверить и подтвердить»). Подтвердить можно только перечитанную версию.
-  const offer = owner && !dirty && v.ready && !v.deletion_pending && !v.approved && /^[a-f0-9]{64}$/.test(v.full_sha);
+  const offer = owner && !dirty && !!v && v.ready && !v.deletion_pending && !v.approved && /^[a-f0-9]{64}$/.test(v.full_sha);
+  useEffect(() => { onOffer?.(offer); }, [offer, onOffer]);
+  if (q.status === "error") return <ErrorState title="Не удалось загрузить текст для ИИ-автора" hint={errorText(q.error)} onRetry={q.retry} />;
+  if (!v) return <LoadingBlock rows={2} label="Загружаем текст для ИИ-автора" />;
+  const stale = q.status !== "ready";
   const permitted = offer && !stale;
   async function approve() {
     if (!permitted || (activeProject() && activeProject() !== project) || flight.current) return;
@@ -97,6 +99,7 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
   // в настройках пустые обязательные поля названы одной строкой, предупреждением остаются только находки проверки
   const problems = briefPublicProblems(compact ? { ...v, missing: [] } : v);
   const changed = briefChangedAfterExport(v);
+  const empty = unfilled ? v.missing.filter((m) => unfilled.includes(m)) : v.missing;
   // ни одного заполненного раздела: читать нечего, кроме адреса сайта
   const filled = v.ready || /^## /m.test(v.text);
   // Одна строка на все состояния: при наборе текста в анкете меняются слова, а не высота карточки.
@@ -104,7 +107,7 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
     // Место под строку остается: при первом знаке в поле карточка не растет.
     : v.approved ? (changed ? !v.ready ? "Статьи пишутся по прежним сведениям: передать новые автору нельзя, их нужно исправить." : "Статьи пока пишутся по прежним сведениям, эти начнут действовать после передачи автору."
       : v.exported_at ? "Статьи пишутся по этим сведениям." : !v.ready ? "Сведения подтверждены, но передать их автору статей нельзя: их нужно исправить." : "Сведения подтверждены, передадим их автору статей.")
-    : !v.ready ? (v.missing.length ? `Чтобы подтвердить бриф, заполните: ${v.missing.map((m) => `«${label(m)}»`).join(", ")}.` : "Дополните сведения, чтобы подтвердить бриф.")
+    : !v.ready ? (v.missing.length && !empty.length ? `Сначала проверьте сведения ниже и нажмите «Подтвердить изменения». После этого ${owner ? "прочитайте и подтвердите бриф здесь" : "бриф подтвердит владелец проекта"}.` : empty.length ? `Чтобы подтвердить бриф, заполните: ${empty.map((m) => `«${label(m)}»`).join(", ")}.` : "Дополните сведения, чтобы подтвердить бриф.")
     : owner ? (changed ? "Сведения изменились, статьи пока пишутся по прежним. Подтвердите новые." : "Подтвердите текст, по нему пишутся статьи.")
     : "Подтвердить эту версию может владелец проекта.";
   return (

@@ -7,18 +7,29 @@ from datetime import timedelta
 import pytest
 from helpers import sign_in, state_of
 from sqlalchemy import select
+from test_article_search_yandex import listing
 from test_connections import connect_start
 from test_google import connect as google_connect
 from test_google import ggw  # noqa: F401 - фикстура подмены шлюза Google
 from test_metrika_collect import World
 from test_resource_match import H, attach, client_of, gapi, genv, put_google, put_site, yapi  # noqa: F401
 from test_webmaster_collect import HOST, SITE, FakeWm
+from test_webmaster_queries import QWm
+from test_wm_details import DWm
 
 from echo_api import first_collect as fc
 from echo_api import site_health as sh
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import Client, Connection, Site, SiteMetric, now
+from echo_api.models import Client, Connection, Site, SiteMetric, WmQuery, WmSnapshot, now
+
+
+class FullWm(DWm, QWm):
+    """Вебмастер со всеми чтениями: подробности (DWm), популярные запросы (QWm) и мониторинг по адресам."""
+
+    def webmaster_query_analytics_urls(self, token, host_id, check=None):
+        self._hit("qa_urls", token, host_id)
+        return listing({})
 
 
 class Spy:
@@ -352,7 +363,7 @@ def test_webmaster_add_check_verify_schedule_only_when_verified(web, db, gw, spy
 
     assert again(["wm_not_loaded", "wm_not_indexed", "wm_not_loaded"]) == set()
     assert again(["wm_not_loaded"] * 3, fc.RECENT_OK + timedelta(minutes=1)) == {"webmaster"}
-    assert again(["wm_not_loaded", "forbidden", "wm_not_loaded"]) == {"webmaster"}
+    assert again(["forbidden"] * 3) == {"webmaster"}
     again(["wm_not_loaded"] * 3)
     reset_limit(db)
     wmfake.error["summary"] = ApiError("unavailable")
@@ -370,3 +381,160 @@ def test_webmaster_add_check_verify_schedule_only_when_verified(web, db, gw, spy
     reset_limit(db)
     assert web.post("/api/site/webmaster/add", headers=H).status_code == 200  # уже подтвержден в аккаунте клиента
     assert queued(cid) == {"webmaster"}
+
+
+def test_check_repeated_with_failing_diagnostics_gives_one_webmaster_run(web, db, gw, spy, wmfake, monkeypatch):
+    """#844: стабильно падающий показатель не должен превращать каждое «Проверить права» в полный прогон."""
+    from test_webmaster import ready, reset_limit
+
+    from echo_api.yandex_api import ApiError
+
+    monkeypatch.setenv("ECHO_WM_QUERIES", "1")
+    ready(web)
+    cid = client_of(web)
+    assert web.post("/api/site/webmaster/add", headers=H).status_code == 200
+    wmfake.state = {"state": "VERIFIED", "uin": None, "method": "META_TAG", "fail_reason": None, "checked_at": None}
+    api = FullWm()
+    api.fail["diagnostics"] = ApiError("forbidden")
+    app.dependency_overrides[fc.get_deps] = lambda: Deps(gw, api)
+
+    def press():
+        reset_limit(db)
+        assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "ok"
+
+    press()
+    assert queued(cid) == {"webmaster"}
+    press()  # задание еще ждет
+    spy.run()
+    seen = Counter(c[0] for c in api.calls)
+    assert seen["diagnostics"] >= 1 and seen["popular"] >= 1
+    press()
+    press()
+    assert spy.jobs == []
+    assert Counter(c[0] for c in api.calls) == seen
+    # прошло больше RECENT_OK: сбор снова ставится, но популярные запросы держат свою паузу
+    db.execute(SiteMetric.__table__.update().where(SiteMetric.client_id == cid)
+               .values(attempted_at=now() - fc.RECENT_OK - timedelta(minutes=1)))
+    db.commit()
+    press()
+    spy.run()
+    again = Counter(c[0] for c in api.calls)
+    assert again["diagnostics"] > seen["diagnostics"] and again["popular"] == seen["popular"]
+    # свежая попытка по другому сайту Вебмастера не в счет
+    db.execute(SiteMetric.__table__.update().where(SiteMetric.client_id == cid).values(subject="other"))
+    db.commit()
+    press()
+    assert queued(cid) == {"webmaster"}
+    # задание уже идет, а строки сводки еще нет: повторное нажатие второго не ставит
+    fc._pending.clear()
+    spy.jobs.clear()
+    db.execute(SiteMetric.__table__.delete().where(SiteMetric.client_id == cid))
+    db.commit()
+    fc._running[uuid.UUID(str(cid))] = {"webmaster"}
+    press()
+    assert queued(cid) == set() and spy.jobs == []
+
+
+@pytest.mark.parametrize(("codes", "age", "queued_now"), [
+    (("wm_not_loaded", "forbidden", None), timedelta(0), False),  # диагностика стабильно падает, данных еще нет
+    (("yandex_unavailable",) * 3, timedelta(0), True),  # разовый сбой связи: кнопка прочитала, значит прошло
+    (("rate_limited",) * 3, timedelta(0), True),
+    (("timeout", "timeout", "timeout"), timedelta(0), False),
+])
+def test_check_pending_counts_only_what_has_not_changed(web, db, gw, spy, wmfake, codes, age, queued_now):
+    from test_webmaster import ready, reset_limit
+
+    from echo_api.yandex_api import ApiError
+
+    ready(web)
+    cid = client_of(web)
+    web.post("/api/site/webmaster/add", headers=H)
+    wmfake.state = {"state": "VERIFIED", "uin": None, "method": "META_TAG", "fail_reason": None, "checked_at": None}
+    wmfake.error["summary"] = ApiError("not_loaded")
+    host = db.scalar(select(Site.webmaster_host_id).where(Site.client_id == cid))
+    for source, code in zip(fc.KEYS["webmaster"], codes, strict=True):
+        if code:  # поиск с пустым ответом строки не пишет
+            db.add(SiteMetric(client_id=cid, source=source, subject=host, status="error", error=code,
+                              fetched_at=now() - age, attempted_at=now() - age))
+    db.commit()
+    reset_limit(db)
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "pending"
+    assert (queued(cid) == {"webmaster"}) is queued_now
+
+
+def test_job_repeats_failed_expensive_reads_but_not_successful_ones(web, db, gw, on, monkeypatch):
+    monkeypatch.setenv("ECHO_WM_QUERIES", "1")
+    monkeypatch.setenv("ECHO_YANDEX_ARTICLE_SEARCH", "on")
+    monkeypatch.setenv("ECHO_WM_DETAILS", "on")
+    sign_in(web)
+    cid = db.scalar(select(Connection)).client_id
+    db.add(Site(client_id=cid, url=SITE, engine="wordpress", webmaster_host_id=HOST))
+    db.commit()
+    from test_metrika_collect import make_client
+    other = make_client(db, n=2, token="TOKEN-B")
+    for kind in ("events", "links_samples", "links_history"):  # чужой сбой паузу этого клиента не снимает
+        db.add(WmSnapshot(client_id=other, kind=kind, host_id=HOST, status="error", error="forbidden",
+                          attempted_at=now()))
+    db.commit()
+    api = FullWm()
+
+    def job():
+        db.execute(SiteMetric.__table__.delete().where(SiteMetric.client_id == cid))
+        db.commit()
+        api.calls.clear()
+        fc.run_client(cid, {"webmaster"}, Deps(gw, api))
+        return Counter(c[0] for c in api.calls)
+
+    first = job()
+    second = job()
+    assert first["popular"] >= 1 and second["popular"] == 0  # удачное чтение держит паузу
+    assert first["events"] >= 1 and second["events"] == 0
+    expensive = {name for name in first if first[name] and not second[name]}
+    assert len(expensive) >= 3, (first, second)  # запросы, подробности и поиск по адресам статей
+    for table in (WmQuery, WmSnapshot):
+        db.execute(table.__table__.update().where(table.client_id == cid).values(status="error", error="forbidden"))
+    db.commit()
+    third = job()
+    assert third["popular"] >= 1
+    assert all(third[name] for name in ("popular", "events", "links_samples", "links_history")), third
+    assert "qa_urls" in expensive, expensive
+
+
+def test_tried_looks_at_the_site_of_its_own_client(db, gw, on):
+    from test_metrika_collect import make_client
+
+    cids = [make_client(db, n=n, token="T%d" % n, webmaster_host_id="https:host%d.ru:443" % n) for n in (1, 2)]
+    for n, cid in enumerate(cids, 1):
+        db.add(SiteMetric(client_id=cid, source="indexing", subject=sh.subject_of("indexing", db.scalar(
+            select(Site).where(Site.client_id == cid))), status="ok", data={}, fetched_at=now(), attempted_at=now()))
+    db.commit()
+    assert all(fc.tried(db, cid, "ok") for cid in cids)
+
+
+def test_check_during_the_rest_of_a_refused_job_queues_a_new_one(web, db, gw, spy, wmfake, monkeypatch):
+    """Шаг Вебмастера уже получил отказ, задание еще читает числа по дням, клиент подтвердил права и нажал кнопку."""
+    from test_webmaster import ready, reset_limit
+
+    ready(web)
+    cid = client_of(web)
+    web.post("/api/site/webmaster/add", headers=H)
+    api = FakeWm()
+    api.verified = False
+    app.dependency_overrides[fc.get_deps] = lambda: Deps(gw, api)
+    fc.schedule(uuid.UUID(str(cid)), ("webmaster",), spy, Deps(gw, api))
+
+    def days(*args, **kwargs):
+        api.verified = True
+        wmfake.state = {"state": "VERIFIED", "uin": None, "method": "META_TAG", "fail_reason": None, "checked_at": None}
+        reset_limit(db)
+        assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "ok"
+        return Counter()
+
+    monkeypatch.setattr(fc.metric_days, "collect_client", days)
+    spy.run()
+    assert queued(cid) == {"webmaster"}
+    monkeypatch.setattr(fc.metric_days, "collect_client", lambda *args, **kwargs: Counter())
+    spy.run()
+    db.expire_all()
+    for key in fc.KEYS["webmaster"]:
+        assert db.get(SiteMetric, (uuid.UUID(str(cid)), key)).status == "ok", key

@@ -1,0 +1,19 @@
+/* Инженерные системы: схема отопления, подача красная, обратка синяя, манометр в зеленой зоне */
+.ind-inzh{--i-top:#f7ebe3;--accent:#1c5fae;--accent-2:#154a89;--i-tint:#fbf4ef;--i-deep:#1d2a33;--i-line:#e6d3c7;--i-focus:rgba(28,95,174,.24);--i-r:12px;--i-font:"Ind Sign","Arial Narrow",sans-serif;--i-ls:-.02em;--iz-hot:#d8432a;--iz-cold:#2673cf;
+--i-mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M10 1c4 5 6.5 8.5 6.5 11.5a6.5 6.5 0 0 1-13 0C3.5 9.5 6 6 10 1z'/%3E%3C/svg%3E")}
+.ind-inzh h1{font-size:clamp(42px,6.2vw,80px);line-height:.96}.ind-inzh h2{font-size:clamp(32px,4.1vw,52px);line-height:1}
+.ind-inzh .ih .audit-row,.ind-inzh .btn{border-radius:12px}
+.iz-plan{display:block;width:100%;height:auto;overflow:visible}
+.iz-hot,.iz-cold{fill:none;stroke-width:16;stroke-linejoin:round}.iz-hot{stroke:var(--iz-hot)}.iz-cold{stroke:var(--iz-cold)}
+.iz-flow{fill:none;stroke:#fff;stroke-width:4;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2 30;opacity:.85;animation:iz-run 1.6s linear infinite}@keyframes iz-run{to{stroke-dashoffset:-32}}
+.iz-sec{fill:#fff;stroke:#1d2a33;stroke-width:2.5}.iz-rib{stroke:#1d2a33;stroke-width:2.5;opacity:.35}
+.iz-boiler rect{fill:#fff;stroke:#1d2a33;stroke-width:3}.iz-boiler circle{fill:#1d2a33}.iz-boiler path{fill:#ffb038}.iz-boiler .iz-ctl{fill:none;stroke:#b9c3ca;stroke-width:6;stroke-linecap:round}
+.iz-dial{fill:#fff;stroke:#1d2a33;stroke-width:4}.iz-tick{stroke:#1d2a33;stroke-width:2.5}.iz-ok{fill:none;stroke:#2a9d5c;stroke-width:6}
+.iz-hand{stroke:var(--iz-hot);stroke-width:4;stroke-linecap:round;transform:rotate(14deg);animation:iz-rise 2.2s cubic-bezier(.3,1.5,.5,1) both}@keyframes iz-rise{from{transform:rotate(-120deg)}}
+.iz-q{position:absolute;margin:0;background:#1d2a33;color:#fff;border-radius:8px;padding:9px 15px 10px;font:650 16px/1.25 var(--display);max-width:230px}
+.iz-q1{left:44%;top:6%}.iz-q2{left:52%;top:59%}.iz-q3{left:0;bottom:30px}
+.iz-q1{border-left:5px solid var(--iz-hot)}.iz-q2{border-left:5px solid var(--iz-cold)}.iz-q3{border-left:5px solid #ffb038}
+.ind-inzh .ih figcaption{margin-top:58px}
+.ind-inzh .i-strip{background:linear-gradient(90deg,var(--iz-hot),#7b4f8c 55%,var(--iz-cold)) top/100% 8px no-repeat,#1d2a33}
+.ind-inzh .i-steps li::before{background:var(--iz-hot-ink,#b93319)}.ind-inzh .i-steps li:not(:last-child)::after{border-left:4px solid var(--iz-cold);left:17px}
+@media(max-width:700px){.iz-q{position:static;max-width:none;margin:8px 0 0;font-size:15px}.iz-plan{margin-bottom:14px}.ind-inzh .ih figcaption{margin-top:14px}}

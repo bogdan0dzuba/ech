@@ -335,6 +335,15 @@ describe("Настройка сайта: что нужно от человека
     expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "install_blog"]);
   });
 
+  it("не хватает только разрешения на счетчик блога: «ничего не нужно» не пишем, кнопка главная", async () => {
+    const BLOG = { code: "install_blog", text: "Поставить счетчик на ваш блог.", separate: false };
+    show(active({ needs: [], values, offer: { version: "v1", actions: [...ACTIONS, BLOG] } }));
+    expect(await screen.findByText("Сайт проверяем сами. От вас нужно только разрешение ниже.")).toBeTruthy();
+    expect(screen.getByText("Пока счетчика на блоге нет, посещения статей не считаются.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/ничего не нужно/);
+    expect(primary().map((b) => b.textContent)).toEqual(["Разрешить"]);
+  });
+
   const closed = { status: "done" as const, steps: { counter: true, webmaster: true, code: true, data: true } };
 
   it("пояснение стоит только у текущего шага: у сделанных и следующих его нет (№1206)", async () => {

@@ -644,6 +644,47 @@ class Variants(Base):
             self.variant(VARIANT_TG + "\n" + line + "\n")
             self.assertEqual("variant-ad" in codes(self.r.run()), bad, line)
 
+    def test_vk_speaks_about_the_service_and_other_networks_do_not(self):
+        """Катя, 29.12.2026: без рекламы только Telegram и Threads, во ВКонтакте и Дзене услуги продаем."""
+        for net, blocked in (("vk", False), ("dzen", False), ("tg", True), ("max", True), ("ok", True)):
+            post = self.variant(VARIANT_TG + "\nНаш сервис сделает это за вас. Acme готовит план работ.\n", channel=net)
+            found = self.r.run()
+            self.assertEqual("variant-ad" in codes(found), blocked, net)
+            self.assertEqual("variant-brand" in codes(found, "review"), blocked, net)
+            self.assertNotIn("variant-offer", codes(found, "review"), net)
+            post.unlink()
+
+    def test_vk_tells_about_the_service_but_does_not_call(self):
+        for line, code, level in (("Закажите аудит у Acme.", "variant-buy", "error"), ("Оставьте заявку на сайте.", "variant-call", "error"),
+                                  ("Скидка до конца недели.", "variant-call", "error"), ("Запишитесь на разбор.", "variant-call-maybe", "review"),
+                                  ("Аудит в рассрочку на год.", "variant-call-maybe", "review")):
+            self.variant(VARIANT_TG + "\n" + line + "\n", channel="vk")
+            self.assertIn(code, codes(self.r.run(), level), line)
+
+    def test_vk_number_still_comes_from_the_article_not_from_the_brief(self):
+        self.variant(VARIANT_TG + "\nНаш сервис: рост показов 46.\n", channel="vk")  # 46 есть только в брифе
+        self.assertIn("variant-number", codes(self.r.run()))
+
+    def test_vk_soft_calls_and_comparisons_go_to_the_reader(self):
+        for line, code in (("Начните с аудита в Acme.", "call-maybe"), ("Приходите к нам в салон.", "call-maybe"),
+                           ("Напишите нашему менеджеру.", "call-maybe"), ("Напишите в Acme.", "call-maybe"),
+                           ("Сделаем замер в подарок.", "call-maybe"), ("Мы дешевле.", "boast"), ("Мы № 1 в городе.", "boast"),
+                           ("Мы лучше всех.", "boast"), ("Проверьте договор. Acme готовит план.", None), ("Ошибки на сайте Acme находит на аудите.", None)):
+            self.variant(VARIANT_TG + "\n" + line + "\n", channel="vk")
+            found = {c[8:] for c in codes(self.r.run(), "review")} & {"call-maybe", "boast"}
+            self.assertEqual(found, {code} if code else set(), line)
+
+    def test_vk_still_has_no_price_and_no_empty_praise(self):
+        self.variant(VARIANT_TG + "\nНаш сервис лучший, аудит 7 500 руб.\n", channel="vk")
+        found = self.r.run()
+        self.assertIn("variant-price", codes(found))
+        self.assertIn("variant-boast", codes(found, "review"))
+
+    def test_vk_post_without_an_offer_is_noted(self):
+        for net, line, noted in (("tg", "", False), ("vk", "", True), ("vk", "Попробуйте сверить два отчета.", True), ("vk", "Acme готовит план.", False)):
+            self.variant(VARIANT_TG + "\n" + line + "\n", channel=net)
+            self.assertEqual("variant-offer" in codes(self.r.run(), "review"), noted, net)
+
     def test_words_that_may_be_an_ad_go_to_the_reader(self):
         for line in ("Обращайтесь к юристу, если срок прошел.", "Дешевле исправить договор до подписи.", "Первый аудит бесплатный.",
                      "Попробуйте сверить два отчета.", "Самый лучший срок назвать нельзя."):

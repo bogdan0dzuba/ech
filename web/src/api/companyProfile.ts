@@ -150,8 +150,8 @@ export function normalizeCompanyConfirm(raw: unknown): CompanyConfirmResult {
 export function normalizeAdminCompanyProfile(raw: unknown): AdminCompanyProfile {
   const r = obj(raw);
   const a = isObj(r.admin) ? r.admin : {};
-  const dropped: Record<string, number> = {};
-  if (isObj(a.dropped)) for (const [k, v] of Object.entries(a.dropped)) if (/^[a-z_]{1,40}$/.test(k)) dropped[k] = int(v);
+  const dropped: Record<string, number> | null = isObj(a.dropped) ? {} : null;
+  if (dropped && isObj(a.dropped)) for (const [k, v] of Object.entries(a.dropped)) if (/^[a-z_]{1,40}$/.test(k)) dropped[k] = int(v);
   const changes = list(a.changes).filter((o) => isObj(o) && (o.status === undefined || o.status === "pending"));
   return {
     profile: normalizeCompanyProfile(r),

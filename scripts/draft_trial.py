@@ -6,19 +6,22 @@
 Запускает workflow draft-trial.yml, только с main. Идет тем же кодом, что сервер: каталог цен, предел цены, запрос,
 проверка ответа, перекодирование картинки. Компания, статья и просьбы выдуманы: данных клиентов и базы нет, никуда не
 публикуется.
-Наибольшая стоимость считается до запросов: выше MAX_KOP запуск ничего не тратит. Ключ и сырой ответ не печатаются.
-Код 0: текст и картинка годятся; 1: что-то из них не годится, причина в отчете.
+Наибольшая стоимость считается до запросов: выше MAX_KOP запуск ничего не тратит. Ключ и содержимое ответа не
+печатаются.
+Код 0: текст и картинка годятся и не дороже расчета; 1: нет, причина в отчете.
 """
 import argparse
 import os
 import sys
 import uuid
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from echo_api import ai_gateway, labels  # noqa: E402
+from echo_api.ai_probe_live import _dict, _list, post_json  # noqa: E402
 from echo_api.publishing import pictures, rewrite  # noqa: E402
 from echo_api.publishing.marker import ARTICLE_URL_MARK  # noqa: E402
 
@@ -55,32 +58,61 @@ def rub(kop: int) -> str:
     return "%.2f руб." % (kop / 100)
 
 
-def trial(key: str, out: Path, chat=ai_gateway.chat, draw=ai_gateway.picture, fetcher=None) -> tuple[list[str], bool]:
-    """(строки отчета, все ли годится)."""
+def said(data) -> str:
+    """Что назвал шлюз, одной строкой без содержимого ответа: по ней видна причина отказа и настоящая цена."""
+    data = _dict(data)
+    choice, usage = _dict((_list(data.get("choices")) or [None])[0]), _dict(data.get("usage"))
+    images = _list(_dict(choice.get("message")).get("images"))
+    url = _dict(_dict((images or [None])[0]).get("image_url")).get("url")
+    paid = ["%s %s" % (name, usage[key]) for name, key in (
+        ("токенов на входе", "prompt_tokens"), ("на выходе", "completion_tokens"), ("рублей", "cost"))
+        if isinstance(usage.get(key), (int, float))]
+    end = ascii(choice.get("finish_reason"))[:30]
+    return "шлюз: %s; конец ответа %s; картинок %d%s" % (
+        ", ".join(paid) or "стоимость не назвал, берем наибольшую", end, len(images),
+        ", адрес начинается с %s" % ascii(url[:30]) if isinstance(url, str) else "")
+
+
+def trial(key: str, out: Path, say, post=post_json, fetcher=None) -> bool:
+    """Все ли годится. say(строка) пишет отчет сразу: при сбое посередине уже потраченное в нем есть."""
+    def heard(*a, **kw):
+        data = post(*a, **kw)
+        say(said(data))
+        return data
     try:
         text, image = ai_gateway.price(key, fetcher=fetcher), ai_gateway.picture_price(key, fetcher=fetcher)
     except ai_gateway.Unavailable as e:
-        return ["Каталог RouterAI не назвал модель или цену: %s. Запросов не было." % e], False
+        say("Каталог RouterAI не назвал модель или цену: %s. Запросов не было." % e)
+        return False
     job = text_job(text)
     prompt = pictures.prompt_of(SimpleNamespace(title=TITLE), PICTURE)
     chars = sum(len(m["content"]) for m in job.messages) + 2 * job.max_tokens + 2000
-    most = text.quote(chars, job.max_tokens) * job.tries + image.quote(len(prompt), ai_gateway.PICTURE_TOKENS)
-    lines = [*("%s: %s, %.0f и %.0f руб. за миллион токенов." % (what, at.model, at.tokens_in * 1e6,
-                                                                  at.tokens_out * 1e6)
-               for what, at in (("Текст", text), ("Картинка", image))),
-             "Наибольшая стоимость запуска: %s" % rub(most)]
-    if most > MAX_KOP:
-        return [*lines, "Это выше предела %s Запросов не было." % rub(MAX_KOP)], False
-    got = rewrite.run(key, job, chat)
-    lines.append("Пост: %s, %s" % (rub(got.cost), "отказ " + got.error if got.error else "годится"))
+    post_most = text.quote(chars, job.max_tokens) * job.tries
+    picture_most = image.quote(len(prompt), ai_gateway.PICTURE_TOKENS)
+    for what, at, most in (("Пост", text, post_most), ("Картинка", image, picture_most)):
+        say("%s: %s, %.0f и %.0f руб. за миллион токенов, расчет до %s" % (
+            what, at.model, at.tokens_in * 1e6, at.tokens_out * 1e6, rub(most)))
+    if post_most + picture_most > MAX_KOP:
+        say("Расчет выше предела %s Запросов не было." % rub(MAX_KOP))
+        return False
+    got = rewrite.run(key, job, partial(ai_gateway.chat, post=heard))
+    good = result(say, "Пост", got.cost, post_most, got.error)
+    if got.invite:
+        say("Пост: нейросеть вернула приглашение, о котором не просили")
     if got.body is not None:
         (out / "post.txt").write_text(got.body + "\n", encoding="utf-8")
-    data, error, cost = pictures.run(key, pictures.Job(uuid.uuid4(), pictures.POST, image, prompt), draw)
-    verdict = "отказ " + error if error else "годится, %d КБ" % (len(data or b"") // 1024)
-    lines.append("Картинка: %s, %s" % (rub(cost), verdict))
-    if data is not None:
-        (out / "picture.jpg").write_bytes(data)
-    return lines, got.error is None and error is None
+    ready, error, cost = pictures.run(key, pictures.Job(uuid.uuid4(), pictures.POST, image, prompt),
+                                      partial(ai_gateway.picture, post=heard))
+    if ready is not None:
+        (out / "picture.jpg").write_bytes(ready)
+    return result(say, "Картинка", cost, picture_most, error) and good
+
+
+def result(say, what: str, cost: int, most: int, error: str | None) -> bool:
+    say("%s: %s, %s" % (what, rub(cost), "отказ " + error if error else "годится"))
+    if cost > most:  # предел токенов не соблюден: сервер занял бы под просьбу меньше, чем она стоит
+        say("%s: дороже расчета, включать нельзя" % what)
+    return error is None and cost <= most
 
 
 def main() -> int:
@@ -92,11 +124,11 @@ def main() -> int:
         print("::error::не задан секрет router_ai_ru")
         return 1
     out.mkdir(parents=True, exist_ok=True)
-    lines, good = trial(key, out)
-    report = "\n".join("- " + line for line in lines)
-    print(report)
-    (out / "report.md").write_text(report + "\n", encoding="utf-8")
-    return 0 if good else 1
+    with (out / "report.md").open("w", encoding="utf-8") as report:
+        def say(line: str) -> None:
+            for file in (sys.stdout, report):
+                print("- " + line, file=file, flush=True)
+        return 0 if trial(key, out, say) else 1
 
 
 if __name__ == "__main__":

@@ -375,6 +375,7 @@ def test_build_without_the_key_still_reads_telegram(monkeypatch):
     assert set(got) == {"schema", "items", "counts"} and got["schema"] == 1
     assert got["counts"] == {"clients": 1, "sources": 2, "read_no_key": 1, "read_ok": 1, "posts": 2}
     assert [p["times"] for p in got["items"][0]["posts"]] == [50, 50] and got["items"][0]["slug"] == "a"
+    assert got["items"][0]["date"] == DAY.isoformat()
     days = [datetime.now(nr.MSK).date().isoformat()]
     today = nr.build([("a", [("vk", "kotly")])], fetch, lambda: None)["items"][0]["date"]
     assert today in days + [datetime.now(nr.MSK).date().isoformat()]

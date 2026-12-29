@@ -51,6 +51,9 @@ class Check(unittest.TestCase):
             self.assertIn(word, errors[0][2], raw)
 
     def test_page_links_are_checked(self):
+        for home in ("https://shop.ru", "https://shop.ru/en/", "https://shop.ru/index.php"):
+            notes = self.run_check(body(topic("кухонный уголок", pages=[home])))[1]
+            self.assertIn("главную страницу", notes[0][2], home)
         url = PAGES[0][0]
         errors, notes, _ = self.run_check(body(topic("кухонный уголок", pages=[url])))
         self.assertEqual((errors, notes), ([], []))
@@ -245,9 +248,15 @@ class Returns(unittest.TestCase):
     def test_page_people_already_find_needs_a_topic(self):
         first, second = PAGES[0][0], "https://shop.ru/krovati"
         for named, left in (([first], [second]), ([second, "http://www.shop.ru/divany/"], []), ([], [first, second])):
-            errors, notes = self.returns(topic("кухонный уголок", pages=named), found=[first, second])
+            errors, notes = self.returns(topic("шкаф купе на заказ"), topic("кухонный уголок", pages=named), found=[first, second])
             self.assertEqual((errors, len(notes)), ([], len(left) > 0), named)
             self.assertEqual([url for url in (first, second) if url in "".join(notes)], left)
+
+    def test_one_address_written_differently_is_one_page(self):
+        for one, other in (("https://a.ru/%d0%b0", "https://A.ru:443/%D0%B0/"), ("https://a.ru/а", "http://www.a.ru/%D0%B0?x=1#y"),
+                           ("https://окна.рф/x", "https://xn--80atjc.xn--p1ai/x")):
+            self.assertEqual(self.returns(topic("кухонный уголок", pages=[one]), found=[other]), ([], []), other)
+        self.assertEqual(len(self.returns(topic("кухонный уголок", pages=["https://a.ru/X"]), found=["https://a.ru/x"])[1]), 1)
 
     def test_mark_of_found_pages_is_the_servers(self):
         src = (HERE.parent / "app/echo_api/generation_input.py").read_text(encoding="utf-8")

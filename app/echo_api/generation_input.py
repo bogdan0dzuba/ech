@@ -279,15 +279,15 @@ FOUND_PAGES = 20
 def found_lines(pages: list, found: list[str]) -> str:
     """Отметки страниц списка pages, до FOUND_PAGES. found: ключи site_pages.page_key, первой та, куда приходит больше
     людей; в файле адреса стоят по алфавиту, порядок о числах не говорит. Под одним ключом несколько адресов: берется
-    адрес без параметров, а если его нет, чья это страница, неизвестно."""
+    адрес без параметров, а если его нет, чья это страница, неизвестно. Адрес, который поле темы не примет, пропущен."""
     listed: dict[str | None, list[str]] = {}
     for url, _title, _h1 in pages:
-        listed.setdefault(metrika_pages.page_key(url), []).append(url)
+        if st.page_url_ok(url):
+            listed.setdefault(metrika_pages.page_key(url), []).append(url)
     named = []
     for key in found:
         urls = listed.get(key, [])
-        urls = [url for url in urls if "?" not in url] or urls
-        named += urls if len(urls) == 1 else []
+        named += [url for url in urls if "?" not in url][:1] or (urls if len(urls) == 1 else [])
     return "".join(FOUND_MARK + url + "\n" for url in sorted(named[:FOUND_PAGES]))
 
 

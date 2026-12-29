@@ -516,8 +516,9 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
 
 
 def _one_page(key: str) -> bool:
-    """Ключ одной страницы: не главная (она не про одну услугу) и не скрытый адрес, под которым их несколько."""
-    return not site_pages._hidden(key) and site_pages.split_key(key)[1] != "/"
+    """Ключ одной страницы: не главная (она не про одну услугу) и не скрытый адрес, под которым их несколько. С номером
+    записи WordPress («/?p=5») это уже не главная."""
+    return not site_pages._hidden(key) and ("?" in key or not st.is_home(key))
 
 
 def _ours(db: Session, client_id) -> set:
@@ -528,13 +529,14 @@ def _ours(db: Session, client_id) -> set:
 
 def found_pages(db: Session, client_id, monday: date) -> list[str]:
     """Ключи страниц, которые были на сайте до нас и которые люди находят в поиске (Метрика, FEEDBACK_DAYS дней): первой
-    та, куда приходит больше людей. Числа дальше этой функции не идут. Окно кончается за неделю до понедельника monday:
-    такие дни Метрика уже не пересчитывает, поэтому список меняется раз в неделю. Нет хотя бы одного дня окна: пусто."""
+    та, куда приходит больше людей. Числа дальше этой функции не идут. Окно кончается раньше дней, которые сборщик на
+    неделе с понедельника monday еще перечитывает, поэтому список меняется раз в неделю. Нет дня окна: пусто."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
-    subject = sh.subject_of("goals", site) if site is not None else None
-    if subject is None or sh.gate("goals", site, conns.get(db, client_id)) is not None:
+    if sh.gate("goals", site, conns.get(db, client_id)) is not None:
         return []
-    last = monday - timedelta(days=8)
+    subject = sh.subject_of("goals", site) if site is not None else None
+    assert subject is not None  # без сайта и счетчика ответ дал gate
+    last = monday - timedelta(days=ac.LAG_DAYS + site_page_days.REFRESH_DAYS)
     window = site_page_days.snapshot(db, client_id, subject, last - timedelta(days=FEEDBACK_DAYS - 1), last, None)
     if window is None:
         return []

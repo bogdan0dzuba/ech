@@ -341,28 +341,30 @@ def test_pages_people_find_are_named_without_numbers(full, db, monkeypatch):
 def test_failed_page_marks_do_not_stop_the_input(full, db, monkeypatch):
     first = item_of(run(db))
 
-    def boom(*_a):
-        raise ValueError("shop.ru")
-
-    monkeypatch.setattr(ci.article_review, "found_pages", boom)
+    monkeypatch.setattr(ci.article_review, "found_pages", lambda db_, *_a: db_.execute(text("SELECT 1/0")))
     out = run(db)
     assert (item_of(out)["files"], out["counts"]["found_error"]) == (first["files"], 1)
 
 
 def test_page_mark_names_one_address_of_the_list():
-    pages = [(u, "", "") for u in ("https://www.shop.ru/b/", "http://shop.ru/a", "https://shop.ru/a?page=2",
-                                   "https://shop.ru/i.php?x=1", "https://shop.ru/i.php?x=2", "https://shop.ru/one?x=1")]
+    long = "https://shop.ru/" + "d" * 300  # такой адрес поле темы не примет
+    pages = [(u, "", "") for u in ("https://www.shop.ru/b/", "http://shop.ru/a", "https://shop.ru/a?page=2", long,
+                                   "https://shop.ru/i.php?x=1", "https://shop.ru/i.php?x=2", "https://shop.ru/one?x=1",
+                                   "https://shop.ru/%d0%b0", "https://shop.ru/%D0%B0")]
 
     def marked(pages, *found):
         lines = gen.site_pages_tsv(pages, frozenset(), found=list(found)).split("\n")
         return [x.removeprefix(gen.FOUND_MARK) for x in lines if x.startswith(gen.FOUND_MARK)]
 
     # под «i.php» разные страницы: чьи это визиты, неизвестно
-    assert marked(pages, "shop.ru/one", "shop.ru/i.php", "shop.ru/b", "shop.ru/a", "shop.ru/net") == [
-        "http://shop.ru/a", "https://shop.ru/one?x=1", "https://www.shop.ru/b/"]
-    many = [("https://shop.ru/%02d" % i, "", "") for i in range(gen.FOUND_PAGES + 5)]
-    assert marked(many, *["shop.ru/%02d" % i for i in reversed(range(gen.FOUND_PAGES + 5))]) == [
-        u for u, _, _ in many[5:]]  # остаются самые заметные, а стоят по алфавиту
+    assert marked(pages, "shop.ru/one", "shop.ru/i.php", "shop.ru/b", "shop.ru/a", "shop.ru/net", "shop.ru/а",
+                  long.removeprefix("https://")) == [
+        "http://shop.ru/a", "https://shop.ru/%d0%b0", "https://shop.ru/one?x=1", "https://www.shop.ru/b/"]
+    many = [("https://shop.ru/%02d" % i, "", "") for i in range(25)]
+    assert marked(many, *["shop.ru/%02d" % i for i in reversed(range(25))]) == [
+        "https://shop.ru/%02d" % i for i in range(5, 25)]  # двадцать самых заметных, а стоят по алфавиту
+    held = gen.site_pages_tsv(pages, frozenset(), hold=True, found=["shop.ru/a"])
+    assert held.startswith(gen.HOLD_MARK + "\n" + gen.FOUND_MARK)  # запрет очередь ищет только в первой строке
 
 
 def test_dzen_client_gets_long_post_mark(full, db):

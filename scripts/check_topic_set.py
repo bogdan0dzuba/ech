@@ -30,6 +30,7 @@ import hashlib
 import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1] / "app"
@@ -159,8 +160,10 @@ def read_articles(cdir: Path) -> list:
 
 
 def _page(url: str) -> str:
-    """Адрес для сравнения: без схемы, www, якоря, параметров и косой черты на конце (почти как site_pages.page_key)."""
-    return re.split(r"[?#]", url.split("://", 1)[-1])[0].removeprefix("www.").rstrip("/")
+    """Адрес для сравнения: без схемы, www, порта, %-кодов, якоря, параметров и косой черты на конце, имя сайта в punycode
+    (почти как site_pages.page_key)."""
+    host, slash, path = re.split(r"[?#]", url.split("://", 1)[-1])[0].partition("/")
+    return ca.ascii_host(host.partition(":")[0]).removeprefix("www.") + (slash + urllib.parse.unquote(path)).rstrip("/")
 
 
 def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = False,
@@ -224,7 +227,7 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
                     notes.append((i, "query", "слова раздела «%s»: статью с ymyl «нет» остановит проверка, возьмите "
                                               "другой запрос этой отрасли" % name))
         for url in t.get("pages", ()):
-            if "/" not in _page(url):
+            if st.is_home(url):
                 notes.append((i, "pages", "главную страницу сервер не учтет: она не про одну услугу"))
             elif _page(url) not in known:
                 notes.append((i, "pages", "страницы %s нет в site-pages.tsv: ее визиты, скорее всего, не учтутся" % url))

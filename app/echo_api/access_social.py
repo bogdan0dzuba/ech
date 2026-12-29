@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import access_invites as invites
-from echo_api import dzen_routes, service_hold
+from echo_api import dzen_routes, service_hold, vk_page
 from echo_api import tg_channel as tg
 from echo_api import vk_access as vk
 from echo_api.database import get_db
@@ -38,6 +38,10 @@ class VkKey(Secret):
     key: StrictStr = Field(max_length=2000, repr=False)
     consent: StrictBool
     consent_version: StrictStr = Field(max_length=32)
+
+
+class VkAddress(Secret):
+    address: StrictStr = Field(max_length=200)
 
 
 class DzenUrl(Secret):
@@ -163,6 +167,17 @@ def connect_vk(body: VkKey, db: Session = Depends(get_db), checker: vk.Checker =
     except vk.ConnectError as e:
         return _error("invalid_link", 410) if e.code == "owner_only" else _error(e.code, e.status)
     return _state(db, client_id)
+
+
+@subrouter.post("/vk-page")
+def vk_key_page(body: VkAddress, db: Session = Depends(get_db)):
+    """Ссылка на страницу ключей сообщества по его адресу (vk_page). Ничего не сохраняет."""
+    link = _open(db, body.token)
+    if isinstance(link, JSONResponse):
+        return link
+    who = str(link["client_id"])
+    db.rollback()  # ответа ВКонтакте ждем без открытой транзакции
+    return vk_page.find(body.address, who)
 
 
 @subrouter.post("/dzen")

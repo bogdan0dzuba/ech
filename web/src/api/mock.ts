@@ -23,7 +23,7 @@ import type { ReceiptAssigned, ReceiptItem } from "../admin/receiptTypes";
 import { expectedSite } from "../expectedSite";
 import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
 import { THREADS_CONSENT_VERSION } from "../threadsChannel";
-import { VK_CONSENT_VERSION } from "../vkChannel";
+import { VK_CONSENT_VERSION, vkName, vkPage } from "../vkChannel";
 import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
@@ -4026,6 +4026,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       };
       vkStates.set(telegramKey(), next);
       return { ...next };
+    },
+    async findVkPage(address) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const name = vkName(address);
+      return name ? { url: vkPage("club1"), problem: null } : { url: null, problem: "bad_address" };
     },
     async checkVkAccess() {
       need();

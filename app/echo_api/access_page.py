@@ -51,6 +51,8 @@ label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; font
 button:disabled { opacity: .55; cursor: wait }
 button:focus-visible, input:focus-visible { outline: 3px solid #e19b22; outline-offset: 2px }
 .muted { color: #46566b; font-size: 14px }
+.important { background: #fff1cc; border: 1px solid #e0b34a; border-radius: 10px; padding: 12px 14px }
+.path span { display: inline-block; border: 1px solid #c5cfdc; border-radius: 6px; padding: 0 8px; font-weight: 600 }
 .status { font-weight: 600 }
 a { color: #2358b8 }
 [hidden] { display: none!important }
@@ -252,8 +254,9 @@ a { color: #2358b8 }
    if (tgStatus === 'connected') {
      add(card, 'p', 'Подключено', 'status');
      add(card, 'p', 'Канал ' + tgName(tg) + ' подключен. ' + (tg.autopost === false
-       ? 'Автоматические анонсы сейчас выключены, сами они выходить не будут. '
-       : 'Анонсы новых статей будут выходить сами. ') + 'Пост с кодом можно удалить.');
+       ? 'Автоматические анонсы сейчас выключены, сами они выходить не будут.'
+       : 'Анонсы новых статей будут выходить сами.'));
+     add(card, 'p', 'Пост с кодом можно удалить. Нажимать ничего больше не нужно.', 'important');
      return {open:false, connected:true};
    }
    if (tgStatus === 'found') {
@@ -273,7 +276,8 @@ a { color: #2358b8 }
      const first = add(steps, 'li',
        'Добавьте бота @' + tg.bot + ' в администраторы канала с правом «Публикация сообщений».');
      botLink(first, tg);
-     const second = add(steps, 'li', 'Опубликуйте в канале код отдельным сообщением:');
+     const second = add(steps, 'li', 'Опубликуйте код отдельным сообщением в своем канале. Подписчики увидят ' +
+       'этот одноразовый код.');
      if (tgCode) {
        add(second, 'code', tgCode);
        add(second, 'button', 'Скопировать код', 'secondary').onclick = () => run(async () => {
@@ -281,7 +285,9 @@ a { color: #2358b8 }
          catch (_) { notice('Выделите код и скопируйте вручную.'); }
        });
      } else add(second, 'button', 'Показать новый код', 'secondary').onclick = tgAsk;
-     add(card, 'p', 'Вернитесь сюда после публикации: канал появится сам. Код действует 30 минут.', 'muted');
+     add(card, 'p', 'Порядок: опубликуйте отдельным постом → вернитесь на эту страницу → подтвердите найденный ' +
+       'канал → дождитесь статуса «Подключено» → удалите пост.', 'important');
+     add(card, 'p', 'Канал появится сам. Код действует 30 минут.', 'muted');
    } else {
      if (tgSkipped) add(card, 'p', labels.skipped, 'status');
      add(card, 'p', 'Если у вас есть канал, наш бот будет публиковать в нем анонсы новых статей сайта. ' +

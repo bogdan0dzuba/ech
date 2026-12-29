@@ -4705,6 +4705,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setThreadsAutopost: async (enabled: boolean) => normalizeThreads(await must<unknown>("PUT", "/api/connections/threads/autopost", { enabled })),
     disconnectThreads: async (expected) => ({ disconnected: asObj(await must<unknown>("DELETE", ifShown("/api/connections/threads", expected))).disconnected === true }),
     connectVk: async (input: VkConnect) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk", input)),
+    findVkPage: async (address: string) => {
+      const r = asObj(await must<unknown>("POST", "/api/connections/vk/page", { address }));
+      const url = typeof r.url === "string" && /^https:\/\/vk\.ru\/club[0-9]+\?act=tokens$/.test(r.url) ? r.url : null;
+      return { url, problem: url ? null : r.problem === "not_group" || r.problem === "bad_address" ? r.problem : "unknown" };
+    },
     checkVkAccess: async () => normalizeVk(await must<unknown>("POST", "/api/connections/vk/check")),
     setVkAutopost: async (enabled: boolean) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk/autopost", { enabled })),
     disconnectVk: async (expected) => ({ disconnected: asObj(await must<unknown>("DELETE", ifShown("/api/connections/vk", expected))).disconnected === true }),

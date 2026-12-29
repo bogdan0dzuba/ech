@@ -463,7 +463,7 @@ Google выключен с причиной без подключения и в 
   «Все уведомления» в этой строке видны только когда чат не работает в обычном режиме или действие не удалось.
   Отметка у заголовка: «Подключена», «Отчеты выключены», «Не подключена», «Нужно действие».
   Видит только владелец сайта вне режима поддержки. Кнопки и правила те же, что у отчета в списке сайтов (решение 1601).
-- Строка «Сообщество ВКонтакте» (`#vk`, web/src/screens/VkAccess.tsx, решение 1286): вставить ключ сообщества, одно нажатие подключает и разрешает анонсы;
+- Строка «Сообщество ВКонтакте» (`#vk`, web/src/screens/VkAccess.tsx, решение 1286): ссылка на сообщество, по ней прямая страница ключей (решение __PR__, docs/VK.md), вставить ключ сообщества, одно нажатие подключает и разрешает анонсы;
   переключатель, «Проверить», «Заменить ключ», «Отключить».
   В «Настройках» строка с состоянием и переходом.
 - Строка «Дзен» (`#dzen`, web/src/screens/DzenAccess.tsx, решения 1740 и 1934): адрес канала, лента полных статей с сайта и шаги бота Дзена, который копирует посты из Telegram.
@@ -3023,6 +3023,9 @@ GA4: текущий день;
   Ошибки `{error}`: `not_open` 403, `not_configured` 503, `consent_required`, `consent_outdated` 409, `service_hold` 409, `rate_limited` 429, `not_connected` 409, `no_site` 409;
   коды возврата: `denied`, `refused`, `network`, `profile_taken`, `no_site`, `owner_only`, `oauth_failed`, `session_expired`, `storage`, `not_open`, `not_configured`, `service_hold`
   PR: 1762
+- **POST /api/connections/vk/page**
+  Что делает: ссылка на страницу ключей сообщества по его адресу (решение __PR__, docs/VK.md). Только владелец, ничего не меняет.
+  `{address}` до 200 знаков, ответ `{url, problem}`: `url` только вида `https://vk.ru/club<номер>?act=tokens` или null; `problem` null, `bad_address`, `not_group`, `unknown` (номер не узнали).
 - **GET, PUT, DELETE /api/connections/vk, POST /api/connections/vk/check, PUT /api/connections/vk/autopost**
   Что делает: Сообщество ВКонтакте клиента (решение 1286, docs/VK.md).
   GET: `{status: none|active|needs_action, reason, group, group_url, checked_at, autopost, consent_version, available}`, ключа нет;
@@ -3311,6 +3314,7 @@ Google (Issue #342, шаг `google`): найти ресурс и поток GA4,
 «Пропустить» у ВКонтакте и Дзена ответ не меняет, его помнит только вкладка: сотрудник видит, что соцсеть есть, но не подключена.
 Предлагаются Telegram и Дзен (если настроен общий бот) и ВКонтакте (пока `vk_access.OPEN`); Дзен отмечает и Telegram.
 `POST /access-link/social/choose` `{token, channels}`, `/social/vk` `{token, key, consent, consent_version}`, `/social/dzen` `{token, url}`; ответ `{social}`.
+`POST /access-link/social/vk-page` `{token, address}`: ответ `{url, problem}`, как у `/api/connections/vk/page` (решение __PR__), ничего не сохраняет.
 Правила ключа и адреса те же, что в кабинете. Работающее подключение ссылка не меняет (`already_connected`).
 Сотрудник видит в карточке, что клиент выбрал, название сообщества и адрес Дзена.
 

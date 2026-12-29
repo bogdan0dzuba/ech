@@ -1,7 +1,7 @@
 """Карточки соцсетей на странице /access-link: вопрос «что у вас есть», ВКонтакте и Дзен (access_social).
 
 Карточка Telegram остается в access_page: здесь только решение, показывать ли ее. Общие помощники (add, run, request,
-notice, show, copyButton) объявлены на странице.
+notice, show, fold, copyButton) объявлены на странице.
 """
 from echo_api import access_social, vk_access
 
@@ -24,7 +24,8 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
    service_hold:'Работа с сайтом сейчас приостановлена. Напишите тому, кто прислал ссылку.'
  };
  // введенное живет только на странице: карточки рисуются заново, а ключ в память браузера не пишем
- let picks = null, vkKey = '', dzenUrl = '', netsEdit = false;
+ let picks = null, vkKey = '', vkAddress = '', dzenUrl = '', netsEdit = false;
+ let vkFound = {address:null}, vkTimer = 0, vkDraw = () => {};
  // «Пропустить» ответ клиента не меняет: сотрудник должен знать, что соцсеть есть, но не подключена
  let netSkipped = [];
  try { netSkipped = (sessionStorage.getItem(netSkip) || '').split(',').filter(Boolean); } catch (_) {}
@@ -108,6 +109,64 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
    add(card, 'button', 'Ничего из этого нет', 'secondary').onclick = () => netChoose(ready);
    return chosen ? 0 : 1;
  }
+ // страница ключей сообщества по его адресу; те же правила в кабинете (web/src/vkChannel.ts) и на сервере (vk_page)
+ const vkName = address => {
+   const name = address.trim().replace(/^(https?:\/\/)?((www|m)\.)?vk\.(com|ru)\//i, '').replace(/^@/, '')
+     .split(/[?#]/)[0].replace(/\/+$/, '').replace(/^(public|event|club)?([0-9]{1,15})$/i, 'club$2');
+   if (!/^[a-z0-9_.]{2,64}$/i.test(name) || !/[a-z]/i.test(name)) return null;
+   return /^(id[0-9]+|feed|im|groups|settings|.*\.(com|ru|me))$/i.test(name) ? null : name;
+ };
+ const vkPage = name => 'https://vk.ru/' + name + '?act=tokens';
+ const vkNumbered = name => /^club[0-9]+$/.test(name);
+ // номер короткого имени узнает сервер; не узнал: ссылки нет, человек идет по меню
+ const vkTyped = value => {
+   vkAddress = value; clearTimeout(vkTimer); vkDraw();
+   const name = vkName(value);
+   if (!name || vkNumbered(name) || vkFound.address === value && vkFound.problem !== 'unknown') return;
+   vkTimer = setTimeout(async () => {
+     let found;
+     try { found = await request('social/vk-page', {token, address:value}, netTexts); }
+     catch (_) { found = {url:null, problem:'unknown'}; }
+     if (vkAddress !== value) return;
+     vkFound = {...found, address:value}; vkDraw();
+   }, 600);
+ };
+ // шаги 1 и 2 из трех: ссылка на сообщество и страница его ключей
+ const vkLinkSteps = steps => {
+   const first = add(steps, 'li', 'Вставьте ссылку на свое сообщество ВКонтакте:');
+   netField(first, 'Ссылка на сообщество ВКонтакте', 200, vkAddress, vkTyped).placeholder = 'vk.ru/…';
+   const words = add(first, 'p', '', 'muted');
+   const second = add(steps, 'li', 'Создайте ключ.');
+   const buttons = add(second, 'div', '');
+   add(second, 'p', 'Откройте в браузере, где вы вошли во ВКонтакте как администратор сообщества. Нажмите ' +
+     '«Создать ключ» и скопируйте ключ в поле ниже.');
+   add(second, 'p', 'Отметьте только доступ к стене сообщества.', 'important');
+   const help = fold(second, 'Страница не открылась? Путь по меню');
+   add(help, 'p', 'Откройте свое сообщество и пройдите по кнопкам. Это схема, а не снимок ВКонтакте.');
+   const path = add(help, 'p', '', 'path');
+   ['Управление', 'Работа с API', 'Ключи доступа', 'Создать ключ', '☑ только стена'].forEach((part, i) => {
+     if (i) add(path, 'small', ' → ');
+     add(path, 'span', part);
+   });
+   vkDraw = () => {
+     const name = vkName(vkAddress);
+     const answer = name && !vkNumbered(name) && vkFound.address === vkAddress ? vkFound : null;
+     const url = !name ? null : vkNumbered(name) ? vkPage(name) : answer && answer.url;
+     words.textContent = !name ? (vkAddress.trim() ? 'Это не похоже на ссылку сообщества. Пример: vk.ru/club123.' : '')
+       : !vkNumbered(name) && !answer ? 'Определяем номер сообщества…'
+       : answer && answer.problem === 'not_group' ? 'Не нашли такое сообщество. Проверьте ссылку: нужно ' +
+         'сообщество, а не личная страница.'
+       : answer && answer.problem ? 'Не смогли узнать номер сообщества. Откройте ключи по шагам ниже.' : '';
+     const stuck = Boolean(answer && !answer.url); // прямой ссылки не будет: путь по меню открыт сразу
+     if (stuck) help.open = true;
+     words.hidden = !words.textContent;
+     buttons.replaceChildren();
+     if (!url) return stuck ? null : add(buttons, 'p', 'Кнопка появится после ссылки на сообщество.', 'muted');
+     netLink(buttons, 'Открыть ключи ВКонтакте', url);
+     copyButton(buttons, 'Скопировать ссылку', url);
+   };
+   vkDraw();
+ };
  function vkCard(cards, vk) {
    const card = netCard(cards, nets.vk), name = vk.group ? '«' + vk.group + '» ' : '';
    if (vk.status === 'connected') {
@@ -120,11 +179,11 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
    if (vk.status === 'lost') add(card, 'p', 'Прежний ключ сообщества ' + name + 'больше не действует, нужен новый.');
    add(card, 'p', 'Подключает администратор сообщества. Удобнее с компьютера.');
    const steps = add(card, 'ol', '');
-   add(steps, 'li', 'В своем сообществе откройте «Управление», «Работа с API» и нажмите «Создать ключ».');
-   add(steps, 'li', 'Отметьте только доступ к стене сообщества и подтвердите.');
-   const paste = add(steps, 'li', 'Скопируйте ключ и вставьте сюда:');
+   vkLinkSteps(steps);
+   const paste = add(steps, 'li', 'Скопируйте ключ и вставьте только сюда, не присылайте его в письмах и чатах:');
    netField(paste, 'Ключ сообщества ВКонтакте', 2000, vkKey, value => { vkKey = value; }).type = 'password';
    add(card, 'p', 'VKCONSENT', 'muted');
+   add(card, 'p', 'Автоматические анонсы включатся сразу после подключения.', 'status');
    add(card, 'button', 'Разрешить и подключить').onclick = () => run(async () => {
      if (!vkKey.trim()) return notice(netTexts.key_format);
      if (await netAsk('vk', {key:vkKey.trim(), consent:true, consent_version:'VKVERSION'})) vkKey = '';

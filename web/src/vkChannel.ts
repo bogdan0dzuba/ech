@@ -5,6 +5,20 @@ import type { VkAccess } from "./api/types";
 export const VK_CONSENT_VERSION = "2026-12-22.1";
 export const VK_CONSENT_TEXT = "Подключая, вы разрешаете Echo AI публиковать на стене этого сообщества анонсы новых статей после их выхода на сайте. Отключить можно в любой момент.";
 
+/** club123 или короткое имя из того, что вставил человек, null: это не адрес сообщества. Те же правила на сервере
+ * (vk_page.name_in) и на странице по ссылке клиента (access_social_page). */
+export function vkName(address: string): string | null {
+  const name = address.trim().replace(/^(https?:\/\/)?((www|m)\.)?vk\.(com|ru)\//i, "").replace(/^@/, "")
+    .split(/[?#]/)[0].replace(/\/+$/, "").replace(/^(public|event|club)?([0-9]{1,15})$/i, "club$2");
+  if (!/^[a-z0-9_.]{2,64}$/i.test(name) || !/[a-z]/i.test(name)) return null;
+  return /^(id[0-9]+|feed|im|groups|settings|.*\.(com|ru|me))$/i.test(name) ? null : name;
+}
+
+/** Страница ключей сообщества («Работа с API»). */
+export const vkPage = (name: string) => `https://vk.ru/${name}?act=tokens`;
+/** Номер уже в адресе: спрашивать сервер не о чем. */
+export const vkNumbered = (name: string) => /^club[0-9]+$/.test(name);
+
 const REASONS: Record<string, string> = {
   key_format: "Это не похоже на ключ сообщества. Скопируйте его целиком.",
   key_invalid: "Ключ не действует: его удалили или скопировали не полностью. Создайте новый.",

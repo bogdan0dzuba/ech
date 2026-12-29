@@ -7,7 +7,7 @@ import { ApiProvider } from "../api/context";
 import { setActiveProject } from "../api/project";
 import { ApiRequestError, type Api, type Me, type VkAccess as Access } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { VK_CONSENT_TEXT, VK_CONSENT_VERSION, vkHidden } from "../vkChannel";
+import { VK_CONSENT_TEXT, VK_CONSENT_VERSION, vkHidden, vkName } from "../vkChannel";
 import { VkAccess } from "./VkAccess";
 
 const me: Me = {
@@ -142,5 +142,56 @@ describe("Сообщество ВКонтакте", () => {
   it("ответ сервера: чужой адрес и неизвестный статус не проходят", () => {
     expect(normalizeVk({ ...connected, group_url: "javascript:alert(1)", autopost: "да" })).toMatchObject({ group_url: null, autopost: false });
     expect(() => normalizeVk({ status: "странный" })).toThrow();
+  });
+});
+
+it("из вставленного берется только имя сообщества, чужой адрес ссылкой не становится", () => {
+  const ok: Record<string, string> = {
+    "vk.com/kuhni": "kuhni", "https://vk.ru/kuhni_msk/?from=x": "kuhni_msk", "m.vk.com/public123": "club123",
+    "club123": "club123", "123": "club123", "@kuhni": "kuhni", " https://www.vk.com/event77 ": "club77",
+  };
+  for (const [address, name] of Object.entries(ok)) expect(vkName(address)).toBe(name);
+  for (const bad of ["", "vk.com", "https://vk.com/", "vk.com/id5", "vk.com/feed", "https://t.me/kanal", "site.ru",
+    "vk.com/kuhni/wall", "javascript:alert(1)", "кухни", "vk.com.evil.ru/x"]) expect(vkName(bad)).toBeNull();
+});
+
+describe("ссылка на ключи сообщества", () => {
+  const open = async (findVkPage: Api["findVkPage"]) => {
+    await show(me, { findVkPage });
+    await userEvent.click(button("Подключить ВКонтакте"));
+    return screen.getByLabelText("Вставьте ссылку на свое сообщество ВКонтакте");
+  };
+  const link = () => screen.queryByRole("link", { name: "Открыть ключи ВКонтакте" });
+
+  it("номер в адресе: ссылка сразу, сервер не спрашиваем, ее можно скопировать", async () => {
+    const find = vi.fn();
+    const address = await open(find);
+    expect(link()).toBeNull();
+    await userEvent.type(address, "https://vk.ru/club244657570{Enter}");
+    expect(link()?.getAttribute("href")).toBe("https://vk.ru/club244657570?act=tokens");
+    const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    await userEvent.click(button("Скопировать ссылку"));
+    expect(copy).toHaveBeenCalledWith("https://vk.ru/club244657570?act=tokens");
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it("короткое имя: номер узнает сервер", async () => {
+    const find = vi.fn().mockResolvedValue({ url: "https://vk.ru/club5?act=tokens", problem: null });
+    await userEvent.type(await open(find), "vk.com/kuhni");
+    await waitFor(() => expect(link()?.getAttribute("href")).toBe("https://vk.ru/club5?act=tokens"), { timeout: 3000 });
+    expect(find).toHaveBeenLastCalledWith("vk.com/kuhni");
+  });
+
+  it("такого сообщества нет: ссылки нет, есть объяснение", async () => {
+    await userEvent.type(await open(vi.fn().mockResolvedValue({ url: null, problem: "not_group" })), "vk.com/ivan");
+    await screen.findByText(/Не нашли такое сообщество/, undefined, { timeout: 3000 });
+    expect(link()).toBeNull();
+  });
+
+  it("номер не узнали: угаданной ссылки нет, путь по меню открыт", async () => {
+    await userEvent.type(await open(vi.fn().mockRejectedValue(new Error())), "vk.com/kuhni");
+    await screen.findByText(/Не смогли узнать номер/, undefined, { timeout: 3000 });
+    expect(link()).toBeNull();
+    expect(screen.getByText("Ключи доступа").closest("details")?.open).toBe(true);
   });
 });

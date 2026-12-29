@@ -35,6 +35,7 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [connected, setConnected] = useState(false); // только что подключили: напомнить убрать пост с кодом
   const [code, setCode] = useState<string | null>(null); // сервер показывает код один раз, после перезагрузки нужен новый
   const [hidden, setHidden] = useState(false); // «Отмена»: шаги свернуты, выданный код догорит сам
   const [confirm, setConfirm] = useAsked(data?.version);
@@ -137,6 +138,7 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
     order.current.acting = true;
     setError(null);
     setNotice(null);
+    setConnected(false);
     try {
       await run();
     } catch (e) {
@@ -154,7 +156,7 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
 
   const accept = (found_at: string) => act(async () => {
     const r = await api.confirmTelegram({ found_at, consent: true, consent_version: TELEGRAM_CONSENT_VERSION });
-    if (alive.current) { show(r); setNotice("Канал подключен, анонсы новых статей включены. Пост с кодом можно удалить."); }
+    if (alive.current) { show(r); setNotice("Канал подключен, анонсы новых статей включены."); setConnected(true); }
   });
 
   const check = () => act(async () => {
@@ -216,6 +218,7 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
       {loading && <LoadingBlock rows={1} label="Загружаем Telegram-канал" />}
       {error && <Banner kind="crit">{error}</Banner>}
       {notice && <Banner kind="info">{notice}</Banner>}
+      {connected && data?.status === "active" && <Banner kind="warn"><b>Пост с кодом можно удалить.</b> Нажимать «Проверить» не нужно.</Banner>}
       {!loading && !data && <div className="row"><button className="btn" onClick={() => void load()}>Повторить</button></div>}
       {!loading && data && <>
         {live && <p className="tg-now"><b>{channelUrl(data.channel) ? <a href={channelUrl(data.channel)!} target="_blank" rel="noopener noreferrer">{channelName(data)}</a> : channelName(data)}</b>{data.checked_at && <span className="muted small"> проверен {fmtDate(data.checked_at)}</span>}</p>}
@@ -240,13 +243,14 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
               {data.add_url && <div className="row"><a className="btn sm" href={data.add_url} target="_blank" rel="noopener noreferrer">Добавить в Telegram</a></div>}
             </li>
             <li>
-              Опубликуйте в канале код:
+              Опубликуйте код отдельным сообщением в своем канале. <b>Подписчики увидят этот одноразовый код.</b>
               {code
                 ? <div className="row tg-code"><code>{code}</code><CopyButton value={code} what="код" /></div>
                 : <div className="row"><button className="btn sm" disabled={busy} onClick={() => void start()}>Показать новый код</button></div>}
             </li>
           </ol>
-          <p className="small muted" role="status">Ждем код из канала. Он действует 30 минут, после подключения пост можно удалить.</p>
+          <Banner kind="warn">Порядок: опубликуйте отдельным постом → вернитесь в кабинет → подтвердите найденный канал → дождитесь статуса «Подключено» → <b>удалите пост</b>. Нажимать «Проверить» не нужно.</Banner>
+          <p className="small muted" role="status">Ждем код из канала. Он действует 30 минут.</p>
           <div className="row"><button className="btn" onClick={() => { setHidden(true); setCode(null); }}>Отмена</button></div>
         </div>}
 

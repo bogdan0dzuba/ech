@@ -4254,6 +4254,11 @@ export interface DzenFeed {
   ready: boolean;
   need: { items: number; recent: number; subscribers: number };
 }
+/** Страница ключей сообщества по его адресу. url нет: номер не узнали, сообщество не нашлось или это не его адрес. */
+export interface VkKeyPage {
+  url: string | null;
+  problem: "bad_address" | "not_group" | "unknown" | null;
+}
 export interface VkConnect {
   key: string;
   consent: boolean;
@@ -4824,6 +4829,8 @@ export interface Api {
   getDzenFeed(): Promise<DzenFeed>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
+  /** POST /api/connections/vk/page (только владелец): номер сообщества по адресу. Ничего не меняет. */
+  findVkPage(address: string): Promise<VkKeyPage>;
   checkVkAccess(): Promise<VkAccess>;
   setVkAutopost(enabled: boolean): Promise<VkAccess>;
   disconnectVk(expected?: string | null): Promise<{ disconnected: boolean }>;

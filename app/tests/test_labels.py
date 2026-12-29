@@ -205,7 +205,8 @@ def test_topic_with_a_full_name_is_not_a_topic():
 
 
 @pytest.mark.parametrize("path,there", [
-    ("/врачи/иванов-иван-петрович", True), ("/kontakty/+79001234567", True), ("/8-900-123-45-67", True),
+    ("/врачи/иванов-иван-петрович", True), ("/врачи/королев-лев", True),
+    ("/kontakty/+79001234567", True), ("/8-900-123-45-67", True),
     ("/a@mail.ru", True), ("/product/1234567890/", False), ("/catalog/81234567890", False), ("/p/100-20-30", False),
     ("/tovar/9001234567-stul", False), ("/uslugi/api-key-2024", False), ("/кухни-на-заказ", False)])
 def test_person_in_the_address_of_a_page(path, there):
@@ -283,3 +284,41 @@ def test_invisible_sign_inside_a_name():
 
 def test_street_named_after_a_person_is_hidden_with_the_house():
     assert Labels().hide("Адрес: ул. имени Калинина, 112") == "Адрес: ЛИЧНОЕ1"
+
+
+_FIRST = {"m": ("Иван", "Сергей", "Лев", "Роман"), "f": ("Елена", "Алиса", "Роза", "Вера")}
+_LAST = ("Королев", "Комаров", "Поляков", "Борисов", "Кириллов", "Ефремов", "Кузин", "Кулаков", "Мещеряков", "Родин")
+
+
+@pytest.mark.parametrize("phrase", ["Работает {}, стаж 10 лет", "Врач {}", "{} ведет приемы", "Вас встретит {}"])
+def test_surname_that_looks_like_a_town_is_hidden_beside_a_name(phrase):
+    """Находка приемки 1937: имя становилось меткой, а «Королев» и «Кириллова» оставались: словарь знает их городами."""
+    for last in _LAST:
+        for sex, end in (("m", ""), ("f", "а")):
+            for first in _FIRST[sex]:
+                for who in (f"{first} {last}{end}", f"{last}{end} {first}"):
+                    assert Labels().hide(phrase.format(who), keep=KEEP) == phrase.format("ЛИЧНОЕ1")
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Мастер Королев", "Мастер ИМЯ1"), ("Директор Комаров", "Директор ИМЯ1"), ("Врач Кириллова", "Врач ИМЯ1"),
+    ("Врач Кулаков", "Врач ИМЯ1"), ("ИП Петров", "ИП ИМЯ1"), ("Уберите Борисов из текста", "Уберите ИМЯ1 из текста"),
+    ("Кузнецов ведет прием", "ИМЯ1 ведет прием"), ("Соколов, стаж 5 лет", "ИМЯ1, стаж 5 лет"),
+    ("Кириллова ведет прием", "ИМЯ1 ведет прием"), ("Вчера Комаров прислал фото", "Вчера ИМЯ1 прислал фото"),
+    ("Работает Елена Пак", "Работает ЛИЧНОЕ1"), ("Кухни\nИван Комаров", "Кухни\nЛИЧНОЕ1"),
+])
+def test_surname_after_a_job_or_before_a_verb_is_hidden(text, hidden):
+    assert Labels().hide(text, keep=KEEP) == hidden
+
+
+@pytest.mark.parametrize("text", [
+    "Город Королев", "Королев, Мытищи, Химки", "Мастер в Королеве", "Доставка в Ростов, Саратов, Псков",
+    "Наши мастера Казани и Саратова", "Менеджер Проектов", "Основатель Школы Котлов рассказывает", "Яндекс Алиса",
+    "Лада Веста", "Комаров летом много",
+])
+def test_towns_and_plain_words_stay(text):
+    assert Labels().hide(text, keep=KEEP) == text
+
+
+def test_sole_trader_is_not_a_brand():
+    assert labels.public_words("ИП Петров") == frozenset()

@@ -40,7 +40,7 @@ EMAIL = re.compile(r"([\w.+-]{1,64}(?:[ \t]{0,2}@[ \t]{0,2}"
 _SPACES = dict.fromkeys((0xA0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000), " ")
 _WORD = re.compile(r"[А-ЯЁа-яё]{2,}")
 _CAPS = re.compile(r"\b[А-ЯЁ]{3,}\b")
-_TAIL, _HEAD = re.compile(r"\w*$"), re.compile(r"\w*")  # метка не должна слипнуться с соседней буквой или цифрой
+_TAIL, _HEAD = re.compile(r"\w*\Z"), re.compile(r"\w*")  # метка не должна слипнуться с соседней буквой или цифрой
 _LETTERS = re.compile(r"[А-ЯЁа-яё]+")
 # «John Smith», «J. Smith»; марка из двух слов тоже прячется и вернется на место, известные сервисы не прячем
 _LATIN = re.compile(r"\b(?:[A-Z]\.[ \t]?)*[A-Z][a-z]+(?:[ \t]+(?:[A-Z]\.|[A-Z][A-Za-z'’\-]*[a-z]))+"
@@ -84,7 +84,7 @@ _WORD_SURNAMES = frozenset(
     "голубь соловей воробей гусь чайка сорока муха медведь кузнец швец рыбак пастух король князь скляр бочар стрелец "
     "калина малина береза дуб верба заяц волк бык белых черных седых русских долгих крутых сухих гладких лебедь "
     "журавель карась щука ерш сом шевчук писарь дьяк гайдук чумак казак козак лось бобер барсук соболь хорек сыч "
-    "грач галка синица снегирь".split())
+    "грач галка синица снегирь кузин родин кулаков мещеряков".split())
 # после этих слов идет человек: «мастер Мельник», «подпишите: Ян», «от имени света»
 _CUE = re.compile(
     rf"(?i)\b(?:{pii._ROLES}|автор\w*|мастер\w*|директор\w*|менеджер\w*|дизайнер\w*|замерщик\w*|эксперт\w*"
@@ -107,10 +107,14 @@ _NAMED_AFTER = re.compile(
     r"(?i)\b(?:ул|улиц\w+|площад\w+|проспект\w*|переул\w+|шоссе|набережн\w+|метро|станци\w+|парк\w*|музе\w+"
     r"|театр\w*|болезн\w+|синдром\w*|симптом\w*|диет\w+|метод\w*|закон\w*|шкал\w+|тест\w*|проб\w+|икон\w+"
     r"|храм\w*)\b\.?[ \t]+$")
+_SOLE = re.compile(r"(?<!\w)ИП(?!\w)|(?i:\bпредпринимател)")  # «ИП Петров»: Петров это человек, а не марка
+_OV = re.compile(r"..(?:[оеё]в|[иы]н)(?:а|ой|у|ым)?$")
+_SHORT_SURNAMES = frozenset("ли пак ким цой хан тен юн".split())
+_SURNAME_END = re.compile(r"...(?:[оеё]в|[иы]н|[сц]к(?:ий|ой)|(?:[оеё]в|[иы]н|[сц]к)(?:а|ая|ой|у|ую|ым|ого|ому|им))$")
 _JOB = re.compile(
     r"(?i)\b(?:косметолог|парикмахер|массажист|логопед|нян|репетитор|адвокат|юрист|нотариус|риелтор|повар|фотограф"
     r"|визажист|стилист|барбер|тренер|преподавател|педагог|учител|психолог|бухгалтер|сотрудни|администратор"
-    r"|основател)\w*[ \t]+$")
+    r"|основател|ип|предпринимател)\w*[ \t]+$")
 _URL_PHONE = re.compile(
     r"(?<!\d)(?:\+7[ \-()]*(?:\d[ \-()]*){9}\d|[78][ \-(]+\d{3}[ \-)]+\d{3}[ \-]?\d\d[ \-]?\d\d)(?!\d)")
 # «- Катя, стаж 5 лет»: пункт списка людей
@@ -241,7 +245,7 @@ def public_words(brands: str, towns: str = "") -> frozenset[str]:
     for line in re.split(r"[\n,;]", brands):
         words = list(_WORD.finditer(line))
         pair = any(_NEAR.fullmatch(line, a.end(), b.start()) and _pair(a[0], b[0]) for a, b in zip(words, words[1:]))
-        if not pair and not pii.kinds(line, names=False):
+        if not pair and not _SOLE.search(line) and not pii.kinds(line, names=False):
             out.update(*(_lemmas(w[0].lower()) for w in words))
     for found in _WORD.finditer(towns):
         if _tag(found[0].lower(), "Geox"):
@@ -249,9 +253,37 @@ def public_words(brands: str, towns: str = "") -> frozenset[str]:
     return frozenset(out)
 
 
+def _clear_name(word: str) -> bool:
+    return _likely(word.lower())[0] >= 0.5 and _person(word.lower())[2] or word.lower() in _ALSO_NAMES
+
+
+def _maybe_surname(word: str) -> bool:
+    return len(word) > 2 and _person(word.lower())[1] >= (0.001 if word[0].isupper() else 0.1)
+
+
+def _ends_surname(word: str) -> bool:
+    """«Кириллова» для словаря только поселок, а рядом с именем это фамилия."""
+    return word[0].isupper() and word.lower() not in _NOT_NAME and bool(_SURNAME_END.search(word.lower())) and (
+        _tag(word.lower(), "Geox") > 0 or _maybe_surname(word))
+
+
+def _beside_name(word: str) -> bool:
+    """Рядом с явным именем фамилия и та, что словарь считает городом или словом: «Кириллова», «Кулаков», «Пак»."""
+    low = word.lower()
+    if _maybe_surname(word) or _ends_surname(word):
+        return True
+    thing = max((p.score for p in _morph().parse(low) if {"masc", "nomn", "inan"} in p.tag), default=0)
+    return word[0].isupper() and low not in _NOT_NAME and (
+        low in _SHORT_SURNAMES or bool(_OV.search(low)) and thing < 0.3 and _tag(low, "ADJF") < 0.5)
+
+
 def _pair(a: str, b: str) -> bool:
     """Два слова подряд это имя с фамилией."""
     (name_a, last_a, _), (name_b, last_b, _) = _likely(a.lower()), _likely(b.lower())
+    if _clear_name(a) and _beside_name(b) or _clear_name(b) and _beside_name(a):
+        return True
+    if name_a >= 0.1 and _ends_surname(b) or name_b >= 0.1 and _ends_surname(a):  # «Лев Королев»
+        return True
     return (name_a >= 0.1 and (_surname(b) or last_b >= 0.5 or name_b >= 0.5)
             or name_b >= 0.1 and (_surname(a) or last_a >= 0.5))
 
@@ -270,26 +302,32 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
     if word[0].islower():
         return known and names >= 0.8 and not _kept(word, keep)
     if _CUE.search(before) or _JOB.search(before):  # «мастер Анна» в «Салоне Анна» это человек
-        return (names >= 0.02 or _surname(word) and (known or not _kept(word, keep))) and not (
-            _tag(low, "Geox") >= 0.3 and low not in _ALSO_NAMES)
-    if _kept(word, keep) or _NAMED_AFTER.search(before) or len(word) < 3:
+        role = before.split()[-1].lower()
+        one = _tag(role, "nomn") > 0 and _tag(role, "sing") >= 0.5  # «врач Кириллова», но «мастера Саратова»
+        return len(word) > 2 and (names >= 0.02 or _maybe_surname(word) or one and _ends_surname(word)
+                                  or _surname(word) and (known or not _kept(word, keep)))
+    if len(word) < 3 or _NAMED_AFTER.search(before):
         return False
+    after = _NEXT.match(text, at.end())
+    does = after is not None and _tag(after[1], "VERB") >= 0.3
+    if _kept(word, keep):  # «Королев ведет прием»: город сам прием не ведет
+        return does and _ends_surname(word) and _lemmas(low).isdisjoint(keep) and _lemmas(low).isdisjoint(_BRANDS)
     if word.isupper() and (len(word) < 4 or surnames < 0.5 and (names < 0.5 or not known)):  # «АСТ», «ОКВЭД», «ИНН»
         return False
     if _START.search(before[-12:] if at.start() > 12 else before) and names + surnames < 0.7:
-        # «Роман о любви» это книга, «Вера ведет замеры» и «Вера, стаж 5 лет» человек
-        after = _NEXT.match(text, at.end())
-        does = after is not None and _tag(after[1], "VERB") >= 0.3
-        return names >= 0.1 and (does or bool(_AFTER.match(text, at.end())))
-    return names + surnames >= 0.5 if not known else names >= 0.05 or surnames >= 0.35
+        # «Роман о любви» это книга, «Вера ведет замеры» и «Соколов, стаж 5 лет» человек
+        return max(names, surnames) >= 0.1 and (does or bool(_AFTER.match(text, at.end())))
+    return names + surnames >= 0.5 if not known else (
+        names >= 0.05 or surnames >= 0.35  # «Вчера Комаров прислал фото», но «школа котлов рассказывает»
+        or does and _ends_surname(word) and _tag(low, "inan") < 0.5)
 
 
 def _people(text: str, keep: frozenset[str]) -> list[tuple[int, int, str]]:
     words = list(_WORD.finditer(text))
     out = [(m.start(), m.end(), NAME) for m in words if _is_person(text, m, keep)]
     for a, b in zip(words, words[1:]):  # «Анна Мельник» и «иванов иван» прячем, даже если «Анна» это название компании
-        if _NEAR.fullmatch(text, a.end(), b.start()) and _pair(a[0], b[0]) and not (
-                _kept(a[0], keep) and _kept(b[0], keep)):
+        if _NEAR.fullmatch(text, a.end(), b.start()) and _pair(a[0], b[0]) and (
+                _lemmas(a[0].lower()).isdisjoint(_BRANDS) or _lemmas(b[0].lower()).isdisjoint(_BRANDS)):
             out.append((a.start(), b.end(), NAME))
     return out + [(m.start(), m.end(), NAME) for m in _INITIALS.finditer(text) if _person(m[1].lower())[1] >= 0.5]
 
@@ -299,6 +337,8 @@ def _brand(found: str, keep: frozenset[str]) -> bool:
     words = [w[0] for w in _WORD.finditer(found)]
     if any(_tag(w.lower(), "Anum") >= 0.5 for w in words):  # «Петр Первый» это не имя с фамилией
         return True
+    if any(_ends_surname(w) and _lemmas(w.lower()).isdisjoint(keep) for w in words):  # «Уберите Борисов»: город или нет
+        return False
     return any(_kept(w, keep) for w in words) and all(
         _kept(w, keep) or sum(_likely(w.lower())[:2]) < 0.1 and not _surname(w) for w in words)
 
@@ -351,7 +391,7 @@ def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
         capital = word[0].isupper() and (word[1:].islower() or text[start:end].isupper())
         if capital and _may_be_surname(low) or ask and (low in _WORD_SURNAMES or not _person(low)[2]):
             end = after.end()
-    before = re.search(r"(?<!\w)([А-ЯЁа-яё]{3,})[ \t]+$", text[max(0, start - 40):start])
+    before = re.search(r"(?<!\w)([А-ЯЁа-яё]{3,})[ \t]+\Z", text[max(0, start - 40):start])
     if before:
         word, low = before[1], before[1].lower()
         at = start - len(before[0])
@@ -360,7 +400,7 @@ def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
                 word[0].isupper() and not first and _may_be_surname(low) and not _CUE.search(before[0])) or (
                 ask and not _person(low)[2]):
             start = at
-    initials = re.search(r"(?<!\w)(?:[А-ЯЁ]\.[ \t]?){1,2}$", text[max(0, start - 8):start])
+    initials = re.search(r"(?<!\w)(?:[А-ЯЁ]\.[ \t]?){1,2}\Z", text[max(0, start - 8):start])
     return start - len(initials[0]) if initials else start, end
 
 

@@ -1708,7 +1708,8 @@ def test_income_waits_after_restore(db, tg, bank, feed):
     ("ООО Ромашка", True), ('АО "Кухни Плюс"', True), ("Общество с ограниченной ответственностью Кедр", True),
     ("ИП Иванов Иван Иванович", False), ("Индивидуальный предприниматель Петрова Анна", False), ("Иванов И. И.", False),
     ("ПЕТРОВА МАРИНА СЕРГЕЕВНА", False), ("Кедр", False), ("КФХ Петров", False),
-    ("АО Т-Банк, Петрова Марина", False), ("Нотариус Банк Ольга", False), ("ИП Кедр, АО Банк", False)])
+    ("АО Т-Банк, Петрова Марина", False), ("Нотариус Банк Ольга", False), ("ИП Кедр, АО Банк", False),
+    ("АО АЛЬФА-БАНК КУЛАКОВ", False), ("ПАО СБЕРБАНК", True)])
 def test_a_person_who_paid_is_not_named_in_telegram(name, shown):
     """Катя 29.12.2026: личные данные за границу не уходят, Telegram тоже за границей."""
     assert bank_income.payer_shown(name) == (name if shown else bank_income.HIDDEN)

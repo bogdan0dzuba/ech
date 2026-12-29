@@ -448,6 +448,7 @@ _COMPANY = re.compile(
     r"(?i)(?<!\w)(?:[онпз]?ао|ооо|оао|ано|фгуп|гуп|муп|фгбу|гбу|мбу|фгку|тсж|снт|банк|"
     r"(?:общество\s+с\s+ограниченной|(?:публичное\s+|непубличное\s+|закрытое\s+|открытое\s+)?акционерное\s+общество)\w*)(?!\w)")
 _PERSON = re.compile(r"(?i)(?<!\w)(?:ип|индивидуальн\w+\s+предпринимател\w+|самозанят\w+|кфх)(?!\w)")
+_AFTER_BANK = re.compile(r"(?i)банк\w*[\s\"»)(.,]+(?!(?:ПАО|АО|ООО|НКО)\b)\w")
 HIDDEN = "человек или ИП, имя в админке: «Финансы», «Операции»"
 
 
@@ -456,7 +457,8 @@ def payer_shown(name: str) -> str:
     29.12.2026: личные данные за границу не уходят). Сомнение решается в пользу «без имени»."""
     if not name:
         return ""
-    person = _PERSON.search(name) or labels.found(name, frozenset())
+    # «АО Альфа-Банк Кулаков»: после банка в этом поле стоит его клиент
+    person = _PERSON.search(name) or _AFTER_BANK.search(name) or labels.found(name, frozenset())
     return name if _COMPANY.search(name) and not person else HIDDEN
 
 

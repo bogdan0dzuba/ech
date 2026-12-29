@@ -204,8 +204,8 @@ def test_revision_request_is_in_queue_and_export(db, web, monkeypatch):
     r4 = imp(db, cid, slug="metki")
     assert c.request_revision(db, cid, r3.article_id, "Позвоните мне, почта ivan sobaka mail tochka ru", user_id=None,
                               role="client", now=c.utcnow())
-    assert c.request_revision(db, cid, r4.article_id, "Мастера зовут не ольга, а Марина. Телефон +7 916 123-45-67",
-                              user_id=None, role="client", now=c.utcnow())
+    assert c.request_revision(db, cid, r4.article_id, "Мастера зовут не ольга, а Марина. Просит петров, "
+                              "+7 916 123-45-67", user_id=None, role="client", now=c.utcnow())
     db.commit()
     a = admin(web, monkeypatch)
     body = a.get("/api/admin/publications/attention", headers=H).json()
@@ -223,7 +223,7 @@ def test_revision_request_is_in_queue_and_export(db, web, monkeypatch):
     # телефон не остается ни текстом, ни цифрами; «916» ищем вне sha256, времени и заголовка (в них цифры случайны)
     stable = "\n".join(x for x in md.splitlines() if not x.startswith(("- Версия текста", "- Когда:", "Выгружено из")))
     assert "916" not in stable
-    assert "> Мастера зовут не ИМЯ1, а ИМЯ2. Телефон ЛИЧНОЕ1" in md and "Метки ИМЯ1" in md
+    assert "> Мастера зовут не ИМЯ1, а ИМЯ2. Просит ИМЯ3, ЛИЧНОЕ1" in md and "Метки ИМЯ1" in md
     assert "ольга" not in md and "Марина" not in md
     assert "Позвоните" not in md and "sobaka" not in md and "9161234567" not in re.sub(r"\D", "", md)
     assert "Комментарий не выгружен" in md

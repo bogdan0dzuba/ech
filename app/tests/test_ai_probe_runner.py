@@ -328,6 +328,11 @@ def test_questions_with_a_persons_name_do_not_leave_russia(db, ready, system, as
     db.commit()
     got = rn.questions_of(db, run)
     assert len(got) == asked and any("Иванов" in q.text for q in got) == (asked == 20)
+    for q in rn.svc.questions_of(db, run.panel_id):
+        if q.kind == "branded":  # проверка панели такое имя не узнает, метки узнают
+            q.text = "%s: хвалят ли психолога Эльвиру Каримову?" % q.question_key
+    db.commit()
+    assert len(rn.questions_of(db, run)) == asked
 
 
 def test_cost_not_reported_by_the_system_is_an_estimate_with_a_mark(db, ready):

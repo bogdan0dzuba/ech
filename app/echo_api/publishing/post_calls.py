@@ -4,26 +4,33 @@
 строку перед ссылкой на статью, одинаково в карточке, при отправке и в тексте для ручной публикации. Хранится отдельно от
 текста поста (post_call): новый текст статьи или поста призыв не стирает, а в репозиторий статей контакты клиента не уходят.
 С чем пост ушел или выдан человеку, записано в publication.call_text.
+Подпись под именем сохраняется шаблоном (call_template), у каждой сети свои. Правило сети одно: ставить текст в каждый, каждый
+третий или каждый пятый пост (строка post_call без статьи, столбец every). Номер поста это число уже вышедших в сети плюс
+один, он записан в publication.post_number при первой отправке: повтор того же поста номер не меняет. Своя подпись поста и «без подписи» важнее правила.
 Реклама не проходит: скидки, цены и «купите» запрещены во всех сетях (без пометки erid это нарушение), в Telegram и Threads
 еще и рассказ об услугах. Не помещается в предел площадки: пост уходит без призыва, карточка говорит об этом заранее.
 """
 import re
 import unicodedata
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select
-from sqlalchemy.orm import Session
+from sqlalchemy import String, and_, cast, delete, func, literal, or_, select, tuple_, update
+from sqlalchemy.orm import Session, aliased
 
 from echo_api import telegram_publisher
-from echo_api.models import PostCall
+from echo_api.models import Article, AuditLog, CallTemplate, ChannelAutopost, PostCall, Publication
+from echo_api.models import now as clock
 
 from . import promo
-from .announce import _BIG, _MONEY, _PHONE, LIMITS, text_size, utf16
+from .announce import _BIG, _MONEY, _PHONE, CARD_LINK, LIMITS, text_size, utf16
 from .marker import ARTICLE_URL_MARK, host_belongs
 from .threads_channel import split_link
 from .vk_channel import plain_text
 
+EVERY = (1, 3, 5)  # в каждый, каждый третий, каждый пятый пост
+MAX_TEMPLATES, MAX_NAME = 20, 45
+LATE = timedelta(days=7)  # статья вышла раньше, а поста нет: его уже не будет (crosspost.WINDOW)
 MAX_CALL = 200  # знаков UTF-16: это строка, а не второй пост
 # куда можно позвать: мессенджеры и соцсети, которые не под запретом, и свой сайт
 HOSTS = frozenset({"t.me", "telegram.me", "vk.com", "m.vk.com", "vk.ru", "vk.me", "max.ru", "ok.ru", "m.ok.ru",
@@ -132,16 +139,83 @@ def _row(db: Session, client_id, channel: str, article_id) -> PostCall | None:
         .execution_options(populate_existing=True))
 
 
+def rule(db: Session, client_id, channel: str) -> PostCall | None:
+    """Правило сети: какой призыв и в каждый какой пост ставить. None: сам не ставится."""
+    return _row(db, client_id, channel, None)
+
+
 def common(db: Session, client_id, channel: str) -> str:
-    """Призыв, который стоит во всех постах сети. Пусто: такого нет."""
-    row = _row(db, client_id, channel, None)
+    """Призыв, который сеть ставит сама. Пусто: такого нет."""
+    row = rule(db, client_id, channel)
     return row.text if row is not None else ""
 
 
-def text_for(db: Session, client_id, article_id, channel: str) -> str:
-    """Призыв, с которым пост уйдет: свой, а без него общий."""
+def text_for(db: Session, client_id, article_id, channel: str, *, sending: bool = False) -> str:
+    """Призыв, с которым пост уйдет: свой, а без него по правилу сети. sending: пост уходит сейчас, номер точный; иначе
+    номер по плану (`number`)."""
+    row = _row(db, client_id, channel, article_id)
+    if row is not None:
+        return row.text
+    row = rule(db, client_id, channel)
+    if row is None or row.every > 1 and number(db, client_id, article_id, channel, sending=sending) % row.every:
+        return ""
+    return row.text
+
+
+def own(db: Session, client_id, article_id, channel: str) -> str | None:
+    """Своя подпись этого поста. Пусто: решено выйти без подписи. None: своего решения нет, действует правило сети."""
+    row = _row(db, client_id, channel, article_id)
+    return row.text if row is not None else None
+
+
+def longest_for(db: Session, client_id, article_id, channel: str) -> str:
+    """Призыв, под который посту оставляют место: номер поста еще может сдвинуться, поэтому правило считаем сработавшим."""
     row = _row(db, client_id, channel, article_id)
     return row.text if row is not None else common(db, client_id, channel)
+
+
+def _issued(pub):
+    """Пост ждет, а номер у него уже есть: текст выдан человеку или площадка разово отказала и он уйдет снова. Номер за ним."""
+    return and_(pub.status == "pending", pub.post_number.is_not(None))
+
+
+def number(db: Session, client_id, article_id, channel: str, *, sending: bool = False) -> int:
+    """Который это пост в сети. Считаем разные посты, которые вышли, уходят, могли уйти или выданы человеку. Номер, с которым
+    пост уже отправляли, остается за ним, если площадка его не отвергла и номер с тех пор не занял другой пост. Пока пост не
+    уходит, добавляем те, что по плану выйдут раньше: клиент видит номер заранее, он уточнится в день выхода."""
+    here = and_(Publication.client_id == client_id, Publication.channel == channel)
+    sent = or_(Publication.status.in_(("published", "publishing", "unknown", "awaiting")), Publication.maybe_posted.is_(True),
+               _issued(Publication))
+    others = select(func.count(), func.max(Publication.post_number)).where(here, Publication.article_id != article_id, sent)
+    count, top = db.execute(others).one()
+    mine_no = db.scalar(select(Publication.post_number).where(here, Publication.article_id == article_id))
+    if mine_no is not None and not db.scalar(others.where(Publication.post_number == mine_no).with_only_columns(func.count())):
+        return mine_no
+    out = max(count, top or 0)
+    if sending:
+        return out + 1
+    site, own = aliased(Publication), aliased(Publication)
+    since = db.scalar(select(ChannelAutopost.since).where(  # вышедшее раньше разрешения само в канал не уйдет
+        ChannelAutopost.client_id == client_id, ChannelAutopost.channel == channel))
+    fresh = max(clock() - LATE, since) if since is not None else clock() - LATE
+    far = datetime.max.replace(tzinfo=clock().tzinfo)
+    when = func.coalesce(site.published_at, Article.publish_after, far)
+    closed = select(AuditLog.id).where(
+        AuditLog.client_id == client_id, AuditLog.object_id == cast(Article.id, String),
+        AuditLog.action.in_(("channel_declined", "announce_skipped")),
+        AuditLog.detail["channel"].as_string() == channel).correlate(Article).exists()
+    rows = (select(Article.id, Article.created_at, when.label("at")).outerjoin(site, and_(site.article_id == Article.id, site.channel == "site"))
+            .where(Article.client_id == client_id))
+    mine = db.execute(rows.where(Article.id == article_id)).first()
+    if mine is None:
+        return out + 1
+    waiting = rows.outerjoin(own, and_(own.article_id == Article.id, own.channel == channel)).where(
+        Article.id != article_id, Article.withdrawn_at.is_(None), Article.source == "import",
+        Article.status.in_(("in_review", "approved")), tuple_(when, Article.created_at, Article.id) < tuple_(
+            literal(mine.at), literal(mine.created_at), literal(mine.id)),
+        or_(own.id.is_(None), and_(own.status == "pending", own.maybe_posted.is_(False), ~_issued(own))),
+        or_(site.published_at.is_(None), site.published_at >= fresh), ~closed)
+    return out + (db.scalar(select(func.count()).select_from(waiting.subquery())) or 0) + 1
 
 
 def last(db: Session, client_id, channel: str) -> str:
@@ -151,20 +225,86 @@ def last(db: Session, client_id, channel: str) -> str:
         .order_by(PostCall.updated_at.desc(), PostCall.id).limit(1)) or ""
 
 
-def put(db: Session, client_id, article_id, channel: str, text: str, *, user_id, now: datetime) -> None:
-    """Записать призыв поста или общий (article_id None). Пустой текст у поста значит «без призыва, даже если есть общий»."""
+def put(db: Session, client_id, article_id, channel: str, text: str, *, user_id, now: datetime, every: int = 1,
+        template_id=None) -> None:
+    """Записать призыв поста или правило сети (article_id None; template_id: какая подпись его ставит). Пустой текст у поста значит «без призыва, даже если есть общий»."""
     row = _row(db, client_id, channel, article_id)
     if row is None:
         row = PostCall(id=uuid.uuid4(), client_id=client_id, article_id=article_id, channel=channel)
         db.add(row)
-    row.text, row.updated_by, row.updated_at = text, user_id, now
+    row.text, row.every, row.updated_by, row.updated_at = text, every, user_id, now
     db.flush()
+    if article_id is None:
+        _named(db, client_id, channel, template_id)
+
+
+def _named(db: Session, client_id, channel: str, template_id) -> None:
+    """Отметить подпись, которую ставит правило сети. None: такой нет, правило выключено или написано прямо в посте."""
+    mine = and_(CallTemplate.client_id == client_id, CallTemplate.channel == channel)
+    db.execute(update(CallTemplate).where(mine, CallTemplate.in_rule).values(in_rule=False))
+    if template_id is not None:
+        db.execute(update(CallTemplate).where(mine, CallTemplate.id == template_id).values(in_rule=True))
+
+
+def templates(db: Session, client_id, channel: str) -> list[CallTemplate]:
+    return list(db.scalars(select(CallTemplate).where(CallTemplate.client_id == client_id, CallTemplate.channel == channel)
+                           .order_by(CallTemplate.created_at, CallTemplate.id).execution_options(populate_existing=True)))
+
+
+def _uuid(raw: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        return None
+
+
+def save_template(db: Session, client_id, channel: str, template_id: str | None, name: str, text: str, every: int, *,
+                  user_id, now: datetime) -> CallTemplate:
+    """Сохранить подпись под именем и решить, ставить ли ее самой. every 0: только вручную. Правило у сети одно: новое
+    заменяет прежнее, а «вручную» выключает его, только если стояла эта подпись (у правила, поставленного прямо в посте,
+    имени нет: узнаем его по тексту). text уже проверен clean."""
+    name = " ".join(name.split())
+    if not name or len(name) > MAX_NAME or not name.isprintable():
+        raise CallError("template_name")
+    if every not in (0, *EVERY):
+        raise CallError("call_every")
+    have = templates(db, client_id, channel)
+    row = next((t for t in have if t.id == _uuid(template_id)), None) if template_id is not None else None
+    if template_id is not None and row is None:
+        raise CallError("template_gone")
+    if any(t.name.casefold() == name.casefold() and t is not row for t in have):
+        raise CallError("template_twice")
+    if row is None:
+        if len(have) >= MAX_TEMPLATES:
+            raise CallError("template_limit")
+        row = CallTemplate(id=uuid.uuid4(), client_id=client_id, channel=channel, created_at=now)
+        db.add(row)
+    row.name, row.text = name, text
+    db.flush()
+    now_rule, named = rule(db, client_id, channel), any(t.in_rule for t in have)
+    if every:
+        put(db, client_id, None, channel, text, user_id=user_id, now=now, every=every, template_id=row.id)
+    elif now_rule is not None and (row.in_rule or not named and now_rule.text == text):
+        drop(db, client_id, None, channel)
+    return row
+
+
+def delete_template(db: Session, client_id, channel: str, template_id: str) -> bool:
+    """Удалить подпись. Стояла сама: правило выключается. Подписи, уже поставленные в отдельные посты, остаются."""
+    wanted = _uuid(template_id)
+    if any(t.id == wanted and t.in_rule for t in templates(db, client_id, channel)):
+        drop(db, client_id, None, channel)
+    return wanted is not None and db.scalar(delete(CallTemplate).where(
+        CallTemplate.id == wanted, CallTemplate.client_id == client_id, CallTemplate.channel == channel)
+        .returning(CallTemplate.id)) is not None
 
 
 def drop(db: Session, client_id, article_id, channel: str) -> None:
     db.execute(delete(PostCall).where(
         PostCall.client_id == client_id, PostCall.channel == channel,
         PostCall.article_id.is_(None) if article_id is None else PostCall.article_id == article_id))
+    if article_id is None:
+        _named(db, client_id, channel, None)
 
 
 # ---------- текст поста ----------
@@ -186,6 +326,21 @@ def attach(body: str, call: str, channel: str, link: str) -> tuple[str, bool]:
             at -= 1  # «Вся таблица здесь:» и ссылку не разрываем
     out = "\n\n".join([*parts[:at], call, *parts[at:]])
     return (out, True) if _fits(out.replace(ARTICLE_URL_MARK, link), channel, link) else (body, False)
+
+
+def size(text: str, channel: str, link: str) -> int:
+    """Длина готового поста (со ссылкой на месте метки) так, как ее считает площадка: предел сравнивают с ней."""
+    if channel == "threads":
+        return text_size(split_link(plain_text(text), link)[0])
+    if channel == "tg":  # адрес спрятан в словах
+        return utf16(re.sub(r"\[([^\]\[]*)\]\([^()\s]*\)", r"\1", text).replace("**", ""))
+    return utf16(plain_text(text))
+
+
+def room(call: str, channel: str, link: str) -> int:
+    """Сколько знаков площадки займут призыв и ссылка: столько же остается сверх текста поста."""
+    taken = text_size(call) if channel == "threads" else utf16(call)
+    return (taken + 2 if call else 0) + (utf16(link) if channel not in CARD_LINK and channel != "tg" else 0)
 
 
 def _fits(text: str, channel: str, link: str) -> bool:

@@ -94,9 +94,13 @@ describe("Настройка сайта: запуск", () => {
   it("показывает, на что человек соглашается, и отправляет ровно этот список", async () => {
     const startSiteSetup = vi.fn().mockResolvedValue(active());
     show(setup(), { startSiteSetup });
+    const skipped = `echo.connections.skipped.v1:${me().client.id}`;
+    window.localStorage.setItem(skipped, '["metrika","webmaster","google"]');
     await userEvent.click(await screen.findByRole("button", { name: "Настроить сайт" }));
     expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add"]);
     expect(await screen.findByText(/Сейчас от вас ничего не нужно/)).toBeTruthy();
+    expect(window.localStorage.getItem(skipped)).toBe('["google"]'); // настройка взяла их на себя
+    window.localStorage.removeItem(skipped);
   });
 
   it("каждый шаг говорит о себе: «Сделано» только у сделанных", async () => {

@@ -80,6 +80,14 @@ describe("Объединение страниц", () => {
     else expect(screen.queryByText(/прежние переадресации/i)).toBeNull();
   });
 
+  it.each([[3, true], [0, false], [null, false], [undefined, false]])("на убираемую страницу ссылаются другие: %s", async (value, said) => {
+    const item = { ...proposed({ target: null, target_title: null }), info: { words: 5, heads: [], visited: null, linked_from: value } };
+    show(normalizePageMerge(demoPageMerge({ items: [item as PageMergeItem] })));
+    await screen.findByText(/Убрать из поиска/);
+    expect(!!screen.queryByText(/ссылаются другие страницы сайта \(3\)/)).toBe(said);
+    expect(!!screen.queryByText(/ссылаются/)).toBe(said);
+  });
+
   it("предпросмотр говорит, что потеряем, куда ведет и какой раздел появится", async () => {
     show(demoPageMerge({ items: [proposed({ section: "## Замер\n\nТекст раздела", has_section: true }), proposed({ id: "p2", target: null, target_title: null, info: { words: 5, heads: [], visited: null } })] }));
     const first = (await screen.findByText("Как выбрать кухню")).closest("li") as HTMLElement;

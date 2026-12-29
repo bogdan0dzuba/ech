@@ -310,7 +310,7 @@ describe("Аналитика", () => {
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
     await waitFor(() => expect(notes()).toMatch(/Яндекс Вебмастер:/));
     expect(notes()).not.toMatch(/пока не собираем/);
-    expect(notes()).toMatch(/Подключите Яндекс/);
+    expect(notes()).toMatch(/Яндекс не подключен/);
     const li = [...document.querySelectorAll('[data-role="source-notes"] li')].find((e) => e.textContent!.startsWith("Яндекс Вебмастер"))!;
     expect(li.querySelector('a[href="/connect"]')).toBeTruthy();
     // сбой фильтра на сервере: status error, reason internal, текста нет

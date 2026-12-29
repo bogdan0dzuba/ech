@@ -91,7 +91,7 @@ describe("картинка поста по описанию", () => {
   it("у ВКонтакте своей картинки нет, и об этом сказано", async () => {
     setup({ channel: "vk" });
     const panel = await screen.findByRole("tabpanel");
-    expect(within(panel).getByText("Картинку сеть возьмет со страницы статьи. Поменять ее можно во вкладке «Сайт».")).toBeTruthy();
+    expect(within(panel).getByText("Картинку сеть возьмет со страницы статьи. Поменять ее можно там, где текст для сайта.")).toBeTruthy();
     expect(within(panel).queryByLabelText("Что нарисовать")).toBeNull();
   });
 

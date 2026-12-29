@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { ConnectLink } from "./ConnectLink";
 import { useApi } from "../api/context";
 import { ApiRequestError, type PageTaskDone, type PageTaskKind, type PageTaskStatus, type PageTrial, type PageWatch, type PageWatchRow, type SearchProblem } from "../api/types";
 import { useSessionOptional } from "../auth/session";
@@ -26,10 +26,10 @@ const REASON: Record<string, string> = {
 };
 const STATUS: Record<PageTaskStatus, string> = { in_work: "В работе", done: "Сделано", dismissed: "Не нужно" };
 export const NOT_READY: Record<string, string> = {
-  not_connected: "Подключите Google Search Console, чтобы видеть, какие страницы есть в поиске.",
+  not_connected: "Google Search Console не подключен: без него не видно, какие страницы есть в поиске.",
   action_required: "Google просит подключить доступ заново.",
-  no_permission: "Нет доступа к Search Console: подключите Google заново и разрешите чтение.",
-  no_site: "Выберите сайт Search Console.",
+  no_permission: "Нет доступа к Search Console: Google нужно подключить заново и разрешить чтение.",
+  no_site: "Сайт Search Console не выбран.",
 };
 const RUN_ERROR: Record<string, string> = {
   timeout: "не хватило времени, остальные адреса проверим завтра", daily_limit: "проверили предел Google за сутки, остальные завтра",
@@ -138,6 +138,7 @@ export function Problems({ items }: { items: SearchProblem[] }) {
           <li key={p.engine + p.code} data-problem={p.code}>
             <b>{ENGINES[p.engine]}: {p.title}</b>{p.pages !== null && `, страниц: ${fmtValue(p.pages)}`}
             <div>{p.text}</div>
+            {!!p.links?.length && <details><summary>Где стоят ссылки ({fmtValue(p.links.length)})</summary><ul style={{ margin: 0, paddingLeft: 18 }}>{p.links.map((l) => <li key={l.page} style={{ overflowWrap: "anywhere" }}><a href={l.page} target="_blank" rel="noopener noreferrer">{l.page}</a> ведет на {l.to.join(", ")}</li>)}</ul></details>}
             {p.since && <div className="muted">Нашли {fmtDate(p.since)}{p.seen && fmtDate(p.seen) !== fmtDate(p.since) && `, данные на ${fmtDate(p.seen)}`}</div>}
           </li>
         ))}
@@ -187,7 +188,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
         <p className="small">Раз в сутки спрашиваем у Google про каждый адрес карты сайта, есть ли он в поиске, и собираем список страниц, которые стоит переделать, слить или исправить.</p>
         {w.gate.hold_new && <p className="small" data-role="hold">Новые статьи не выходят: {recent ? `${RECENT_RULE}. ${w.starts_itself ? "Сейчас проверка страниц выключена: когда включится, решим заново." : "Проверка страниц выключена, поэтому сам выпуск не возобновится."}` : "проверка страниц выключена, доля в индексе неизвестна."} {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(undefined, false)}>Снять запрет</button>}</p>}
         {w.not_ready ? (
-          <p className="small">{NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>
+          <p className="small">{NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <ConnectLink /></p>
         ) : w.starts_itself ? (
           <p className="small" data-role="starts-itself">Включится сама в ближайшие сутки. Будем хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем. {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(false, w.gate.hold_new)}>Не включать</button>}</p>
         ) : owner ? (
@@ -214,7 +215,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
   const trialBlock = (t: PageTrial) => <PageTrialBlock trial={t} busy={busy} onLink={onEdit ? (url) => onEdit(url, "link") : null} onLinks={onLinks} onSet={owner ? (on) => run(() => api.setPageTrial(on)) : null} />;
   return (
     <>
-      {w.not_ready && <p className="small" role="status" data-role="not-ready">Проверка стоит, числа ниже прежние. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>}
+      {w.not_ready && <p className="small" role="status" data-role="not-ready">Проверка стоит, числа ниже прежние. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <ConnectLink /></p>}
       <div className="an-tiles">
         <div className="an-tile"><div className="small muted">В индексе Google</div><div className="an-val">{share === null ? "нет данных" : `${share}%`}</div><div className="small muted">{w.total === null ? "первая проверка впереди" : checked === 0 ? `адресов в карте ${fmtValue(w.total)}, проверенных пока нет` : `${fmtValue(w.indexed)} из ${fmtValue(w.total)} адресов карты${all ? "" : `, проверено ${fmtValue(checked)}`}`}</div></div>
         <div className="an-tile"><div className="small muted">В поиске Яндекса</div><div className="an-val">{fmtValue(w.yandex_in_search)}</div><div className="small muted">адресов карты</div></div>

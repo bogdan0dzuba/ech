@@ -205,12 +205,16 @@ def second(db, client):
 def test_call_of_one_post(sample, db):
     web, client, aid = sample
     other = second(db, client)
-    assert shown(web, aid)[0]["call"] == {"text": "", "fits": True, "common": "", "last": ""}
+    free = {"text": "", "fits": True, "common": "", "every": 0, "own": False, "last": ""}
+    numbers = [shown(web, x)[0]["call"].pop("number") for x in (aid, other)]
+    assert sorted(numbers) == [1, 2]  # дня выхода нет у обеих, импорт был в одну секунду
+    free["number"] = numbers[0]
+    assert shown(web, aid)[0]["call"] == free
     [a] = put(web, aid).json()["announcements"]
-    assert a["call"] == {"text": CALL, "fits": True, "common": "", "last": CALL}
+    assert a["call"] == {**free, "text": CALL, "own": True, "last": CALL}
     assert a["body"].endswith("\n\n" + CALL + "\n\n[Читать статью]({{article_url}})")
     [b] = shown(web, other)
-    assert CALL not in b["body"] and b["call"] == {"text": "", "fits": True, "common": "", "last": CALL}
+    assert CALL not in b["body"] and b["call"] == {**free, "number": numbers[1], "last": CALL}
     assert "call" not in "".join(put(web, aid, "").json()["announcements"][0]["body"])
     assert CALL not in shown(web, aid)[0]["body"]
     assert actions(db, client)[-2:] == ["post_call_set", "post_call_removed"]

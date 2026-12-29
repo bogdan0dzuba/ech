@@ -139,6 +139,8 @@ export const ACTION_LABEL: Record<string, string> = {
   "account.password_changed": "Изменен пароль",
   "account.password_set": "Задан пароль",
   "account.password_removed": "Пароль удален",
+  "account.yandex_linked": "Добавлен вход через Яндекс",
+  "account.email_linked": "Добавлен вход по e-mail",
   "account.yandex_unlinked": "Отвязан вход через Яндекс",
   "account.email_unlinked": "Отвязан вход по e-mail",
   "account.session_ended": "Закрыта сессия",
@@ -211,7 +213,7 @@ const showValue = (v: AuditValue): string => (v === null ? "нет данных"
 const DETAIL_LABEL: Record<string, string> = {
   before: "было", after: "стало", old: "было", new: "стало", sections: "разделы", added: "открыто", removed: "закрыто", fields: "поля",
   reason: "причина", source: "откуда", status: "состояние", error: "ошибка", method: "способ", failures: "неверных попыток", minutes: "минут",
-  sessions_ended: "закрыто сессий", login_restored: "вход включен снова", totp_removed: "приложение снято", replaced: "замена прежнего", recovery_left: "осталось кодов",
+  sessions_ended: "закрыто сессий", merged: "аккаунты объединены", login_restored: "вход включен снова", totp_removed: "приложение снято", replaced: "замена прежнего", recovery_left: "осталось кодов",
   mail_status: "письмо", mail_attempted: "отправляли письмо", accounts: "счетов", picked: "выбрано", shown: "в отчетах", notify: "пишем в Telegram", on: "включено", test: "тестовый", internal: "наш сайт",
   entered_before: "была внесена вручную", other_project_confirmed: "похожая оплата другого сайта подтверждена", transaction_id: "номер операции",
   rows: "строк", rows_new: "новых строк", rows_removed: "удалено строк", errors: "ошибок", count: "количество", company: "компания", site: "сайт", plan: "тариф",

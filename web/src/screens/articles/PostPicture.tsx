@@ -41,7 +41,8 @@ export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
   const go = (step: number) => void act(() => api.setPicture(article.id, channel, list[at + step]), "Показываем другую картинку");
   async function draw() {
     setDrawing(true);
-    await act(() => api.drawPicture(article.id, channel, ask.trim()), "Готово, посмотрите картинку");
+    const ok = await act(() => api.drawPicture(article.id, channel, ask.trim()), "Готово, посмотрите картинку");
+    if (!ok) api.getArticle(article.id).then(onDone, () => undefined); // отметка «рисуется» могла устареть
     setDrawing(false);
   }
   async function save() {

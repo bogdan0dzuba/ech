@@ -7,7 +7,7 @@ import { createMockApi } from "../../api/mock";
 import { ApiRequestError, type Announcement, type Api, type PostDraft } from "../../api/types";
 import { SessionProvider, useSession } from "../../auth/session";
 import ArticleView from "../ArticleView";
-import { adError, DRAFT_ERROR, DRAFT_FAILED } from "./DraftEdit";
+import { adError, DRAFT_ERROR, DRAFT_FAILED, DraftEdit } from "./DraftEdit";
 
 function memoryStorage(): Storage {
   const m = new Map<string, string>();
@@ -154,6 +154,17 @@ describe("переделка черновика поста клиентом", ()
     await screen.findByText(adError("tg").rewrite_ad); // в Telegram говорим о законе, а не о маркировке
     expect(field(b).value).toBe("Добавь скидку");
     expect(button(b, "Перегенерировать пост").disabled).toBe(false);
+  });
+
+  it("пока шла просьба, карточку перечитали с отметкой «выполняется»: после отказа поле снова доступно", async () => {
+    const reread = vi.fn(), act = vi.fn(async () => false);
+    const api = { rewriteDraft: vi.fn(), checkAsk: async () => ({ words: [], refused: false }) } as unknown as Api;
+    render(<ApiProvider api={api}><DraftEdit articleId="a1" channel="site" d={none} busy={false} act={act} reread={reread} /></ApiProvider>);
+    await userEvent.type(screen.getByLabelText("Что изменить?"), "Короче");
+    expect(reread).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Перегенерировать статью" }));
+    await waitFor(() => expect(reread).toHaveBeenCalledTimes(1));
+    expect((screen.getByLabelText("Что изменить?") as HTMLTextAreaElement).value).toBe("Короче");
   });
 
   it("незнакомый сбой не показывает код", async () => {

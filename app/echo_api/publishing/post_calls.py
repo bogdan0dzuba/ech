@@ -6,7 +6,7 @@
 С чем пост ушел или выдан человеку, записано в publication.call_text.
 Подпись под именем сохраняется шаблоном (call_template), у каждой сети свои. Правило сети одно: ставить текст в каждый, каждый
 третий или каждый пятый пост (строка post_call без статьи, столбец every). Номер поста это число уже вышедших в сети плюс
-один: повтор отправки того же поста номер не меняет. Своя подпись поста и «без подписи» важнее правила.
+один, он записан в publication.post_number при первой отправке: повтор того же поста номер не меняет. Своя подпись поста и «без подписи» важнее правила.
 Реклама не проходит: скидки, цены и «купите» запрещены во всех сетях (без пометки erid это нарушение), в Telegram и Threads
 еще и рассказ об услугах. Не помещается в предел площадки: пост уходит без призыва, карточка говорит об этом заранее.
 """
@@ -19,7 +19,7 @@ from sqlalchemy import String, and_, cast, delete, func, literal, or_, select, t
 from sqlalchemy.orm import Session, aliased
 
 from echo_api import telegram_publisher
-from echo_api.models import Article, AuditLog, CallTemplate, PostCall, Publication
+from echo_api.models import Article, AuditLog, CallTemplate, ChannelAutopost, PostCall, Publication
 from echo_api.models import now as clock
 
 from . import promo
@@ -174,16 +174,30 @@ def longest_for(db: Session, client_id, article_id, channel: str) -> str:
     return row.text if row is not None else common(db, client_id, channel)
 
 
+def _issued(pub):
+    """Текст поста выдан человеку: номер за ним, отметки «Вышло» может еще не быть."""
+    return and_(pub.mode == "manual", pub.post_number.is_not(None))
+
+
 def number(db: Session, client_id, article_id, channel: str, *, sending: bool = False) -> int:
-    """Который это пост в сети. Считаем разные посты, которые вышли, уходят или могли уйти, без этого самого: повтор
-    отправки его второй раз не считает, а пост, который площадка не приняла, не считается совсем. Пока пост не уходит,
-    добавляем те, что по плану выйдут раньше: клиент видит номер заранее, он уточнится в день выхода."""
-    sent = or_(Publication.status.in_(("published", "publishing", "unknown", "awaiting")), Publication.maybe_posted.is_(True))
-    out = db.scalar(select(func.count()).select_from(Publication).where(
-        Publication.client_id == client_id, Publication.channel == channel, Publication.article_id != article_id, sent)) or 0
+    """Который это пост в сети. Считаем разные посты, которые вышли, уходят, могли уйти или выданы человеку. Номер, с которым
+    пост уже отправляли, остается за ним, если площадка его не отвергла и номер с тех пор не занял другой пост. Пока пост не
+    уходит, добавляем те, что по плану выйдут раньше: клиент видит номер заранее, он уточнится в день выхода."""
+    here = and_(Publication.client_id == client_id, Publication.channel == channel)
+    sent = or_(Publication.status.in_(("published", "publishing", "unknown", "awaiting")), Publication.maybe_posted.is_(True),
+               _issued(Publication))
+    others = select(func.count(), func.max(Publication.post_number)).where(here, Publication.article_id != article_id, sent)
+    count, top = db.execute(others).one()
+    mine_no = db.scalar(select(Publication.post_number).where(here, Publication.article_id == article_id))
+    if mine_no is not None and not db.scalar(others.where(Publication.post_number == mine_no).with_only_columns(func.count())):
+        return mine_no
+    out = max(count, top or 0)
     if sending:
         return out + 1
     site, own = aliased(Publication), aliased(Publication)
+    since = db.scalar(select(ChannelAutopost.since).where(  # вышедшее раньше разрешения само в канал не уйдет
+        ChannelAutopost.client_id == client_id, ChannelAutopost.channel == channel))
+    fresh = max(clock() - LATE, since) if since is not None else clock() - LATE
     far = datetime.max.replace(tzinfo=clock().tzinfo)
     when = func.coalesce(site.published_at, Article.publish_after, far)
     closed = select(AuditLog.id).where(
@@ -199,8 +213,8 @@ def number(db: Session, client_id, article_id, channel: str, *, sending: bool = 
         Article.id != article_id, Article.withdrawn_at.is_(None), Article.source == "import",
         Article.status.in_(("in_review", "approved")), tuple_(when, Article.created_at, Article.id) < tuple_(
             literal(mine.at), literal(mine.created_at), literal(mine.id)),
-        or_(own.id.is_(None), and_(own.status == "pending", own.maybe_posted.is_(False))),
-        or_(site.published_at.is_(None), site.published_at >= clock() - LATE), ~closed)
+        or_(own.id.is_(None), and_(own.status == "pending", own.maybe_posted.is_(False), ~_issued(own))),
+        or_(site.published_at.is_(None), site.published_at >= fresh), ~closed)
     return out + (db.scalar(select(func.count()).select_from(waiting.subquery())) or 0) + 1
 
 
@@ -237,7 +251,8 @@ def _uuid(raw: str) -> uuid.UUID | None:
 def save_template(db: Session, client_id, channel: str, template_id: str | None, name: str, text: str, every: int, *,
                   user_id, now: datetime) -> CallTemplate:
     """Сохранить подпись под именем и решить, ставить ли ее самой. every 0: только вручную. Правило у сети одно: новое
-    заменяет прежнее, а «вручную» выключает его, только если стояла эта подпись. text уже проверен clean."""
+    заменяет прежнее, а «вручную» выключает его, только если стояла эта подпись (у правила, поставленного прямо в посте,
+    имени нет: узнаем его по тексту). text уже проверен clean."""
     name = " ".join(name.split())
     if not name or len(name) > MAX_NAME or not name.isprintable():
         raise CallError("template_name")
@@ -259,7 +274,7 @@ def save_template(db: Session, client_id, channel: str, template_id: str | None,
     now_rule = rule(db, client_id, channel)
     if every:
         put(db, client_id, None, channel, text, user_id=user_id, now=now, every=every, template_id=row.id)
-    elif now_rule is not None and now_rule.template_id == row.id:
+    elif now_rule is not None and (now_rule.template_id == row.id or now_rule.template_id is None and now_rule.text == text):
         drop(db, client_id, None, channel)
     return row
 

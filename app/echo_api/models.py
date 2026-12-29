@@ -2349,6 +2349,8 @@ class Publication(Base):
     reconcile_first: Mapped[bool] = mapped_column(Boolean, default=False)  # перед повтором сверить (решение человека)
     # призыв клиента, с которым текст последний раз ушел на площадку или выдан человеку (post_calls.py, миграция 0178)
     call_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # который это пост в сети: пишется при отправке или выдаче, повтор его не меняет (post_calls.number, миграция 0186)
+    post_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # строка была в unknown и пост мог выйти: такая строка считается начатой (импорт, удаление, предел), пока сверка
     # не скажет «не найдено» или не выйдет пост
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -29,6 +29,7 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
   const [name, setName] = useState("");
   const [text, setText] = useState("");
   const [every, setEvery] = useState(0);
+  const [loose, setLoose] = useState(false); // на экране правило, у которого нет имени
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -38,12 +39,13 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
     const c = all.find((x) => x.channel === to);
     const t = want === NEW ? undefined : c?.templates.find((x) => x.id === (want ?? c.rule?.template)) ?? (want || c?.rule ? undefined : c?.templates[0]);
     // правило есть, а имени у подписи нет: ее написали раньше прямо в посте
-    const loose = !t && want !== NEW && c?.rule && !c.rule.template ? c.rule : null;
+    const nameless = !t && want !== NEW && c?.rule && !c.rule.template ? c.rule : null;
     setNet(to);
+    setLoose(!!nameless);
     setPick(t?.id ?? NEW);
     setName(t?.name ?? "");
-    setText(t?.text ?? loose?.text ?? "");
-    setEvery(t ? (c?.rule?.template === t.id ? c.rule.every : 0) : loose?.every ?? 0);
+    setText(t?.text ?? nameless?.text ?? "");
+    setEvery(t ? (c?.rule?.template === t.id ? c.rule.every : 0) : nameless?.every ?? 0);
     setError(null);
   }
   useEffect(() => {
@@ -56,7 +58,7 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
       const to = all.some((c) => c.channel === channel) ? channel! : all[0]?.channel ?? "";
       if (!to) return;
       show(all, to);
-      if (here) { setPick(NEW); setName(""); setText(here); setEvery(0); }
+      if (here) { setPick(NEW); setName(""); setText(here); setEvery(0); setLoose(false); }
     }, (e) => { if (live) setError(errorText(e)); });
     return () => { live = false; };
     // окно открывают заново на каждый пост: список читаем один раз
@@ -79,11 +81,15 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
       setBusy(false);
     }
   }
+  const rule = at?.rule ?? null;
   function save(e: FormEvent) {
     e.preventDefault();
-    void run(() => api.saveSignature(net, { id: pick === NEW ? null : pick, name, text, every }), "Подпись сохранена", true);
+    void run(async () => {
+      const next = await api.saveSignature(net, { id: pick === NEW ? null : pick, name, text, every });
+      // правило без имени показано здесь же: «только вручную» выключает его, даже если текст поправили
+      return loose && !every ? api.stopSignature(net) : next;
+    }, "Подпись сохранена", true);
   }
-  const rule = at?.rule ?? null;
   const ruled = at?.templates.find((t) => t.id === rule?.template);
   const replaces = rule && every > 0 && rule.template !== (pick === NEW ? "" : pick) && (ruled?.text ?? rule.text) !== text.trim();
   return (

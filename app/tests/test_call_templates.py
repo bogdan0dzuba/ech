@@ -11,7 +11,7 @@ from test_crosspost import CHAT, World, article
 from test_publisher import T0, consent, pub, variant
 
 from echo_api import telegram_publisher
-from echo_api.models import CallTemplate, Client, Membership, PostCall, Publication, now
+from echo_api.models import CallTemplate, ChannelAutopost, Client, Membership, PostCall, Publication, now
 from echo_api.publishing import announce, content, crosspost, post_calls
 
 SIGN = "/api/signatures"
@@ -58,6 +58,74 @@ def test_retry_of_the_same_post_is_not_counted_twice(db):
     done = db.scalars(select(Publication).where(Publication.channel == "tg").order_by(Publication.published_at)).all()
     assert [p.status for p in done] == ["published"] * 3 and w.tg_platform.calls == 4
     assert [p.call_text or "" for p in done] == ["", "", BOT]
+
+
+def posts(db, cid, n):
+    ids = [content.import_article(db, cid, content.ImportedArticle(
+        slug="s%d" % i, title="Часть %d" % i, html="<p>%d</p>" % i, content_sha256=("%d" % i) * 64, merge_sha="a" * 40,
+        meta_description="", body_md=BODY, variants=(variant("tg"),)), now=now()).article_id for i in range(n)]
+    db.commit()
+    return ids
+
+
+def sent(db, aid, status="published", number=None, **kw):
+    done = {"url": "https://t.me/c/1", "published_at": now()} if status == "published" else {}
+    db.execute(update(Publication).where(Publication.article_id == aid, Publication.channel == "tg").values(
+        status=status, post_number=number, **done, **kw))
+    db.commit()
+
+
+def test_number_stays_with_the_post_when_the_next_one_is_out(sample, db):  # noqa: F811
+    """Третий пост ушел без ответа площадки, четвертый вышел: повтор третьего остается третьим, с подписью."""
+    _, client, _ = sample
+    a, b, c, d, e = posts(db, client.id, 5)
+    for n, aid in enumerate((a, b, c, d), 1):
+        sent(db, aid, number=n)
+    sent(db, c, "pending", 3, maybe_posted=True, external_id=None, url=None, published_at=None)
+    assert post_calls.number(db, client.id, c, "tg", sending=True) == post_calls.number(db, client.id, c, "tg") == 3
+    sent(db, c, "pending", 3, maybe_posted=False)  # «Опубликовать заново»: пост удален и ждет отправки
+    assert post_calls.number(db, client.id, c, "tg", sending=True) == 3
+    assert post_calls.number(db, client.id, e, "tg", sending=True) == 5  # четвертый номер занят
+
+
+def test_refused_post_gives_its_number_to_the_next(sample, db):  # noqa: F811
+    _, client, _ = sample
+    a, b, c, d = posts(db, client.id, 4)
+    sent(db, a, number=1)
+    sent(db, b, number=2)
+    sent(db, c, "failed", 3)
+    assert post_calls.number(db, client.id, d, "tg", sending=True) == 3
+    sent(db, d, number=3)
+    assert post_calls.number(db, client.id, c, "tg", sending=True) == 4  # третий уже есть
+
+
+def test_text_given_to_a_person_takes_a_number(sample, db):  # noqa: F811
+    _, client, _ = sample
+    a, b = posts(db, client.id, 2)
+    sent(db, a, "pending", 1, mode="manual")
+    assert post_calls.number(db, client.id, b, "tg", sending=True) == 2
+
+
+def test_publisher_writes_the_number(db):
+    w = World(db)
+    w.allow()
+    ids = []
+    for n in range(2):
+        ids.append(article(db, w.cid, slug="s%d" % n, title="Кухня, часть %d" % n, now=T0 + timedelta(minutes=n)))
+        w.run(3, hours=9)
+    assert [pub(db, i, "tg").post_number for i in ids] == [1, 2] and pub(db, ids[0], "site").post_number is None
+
+
+def test_articles_out_before_the_permission_are_not_counted(sample, db):  # noqa: F811
+    web, client, aid = sample
+    old = posts(db, client.id, 2)
+    db.execute(update(Publication).where(Publication.article_id.in_(old), Publication.channel == "site").values(
+        status="published", url="https://kuhni.ru/a/", published_at=now() - timedelta(hours=2)))
+    db.commit()
+    assert shown(web, aid)[0]["call"]["number"] == 3
+    db.execute(update(ChannelAutopost).values(since=now() - timedelta(hours=1)))
+    db.commit()
+    assert shown(web, aid)[0]["call"]["number"] == 1
 
 
 def test_failed_post_and_other_network_do_not_count(sample, db):  # noqa: F811
@@ -176,6 +244,15 @@ def test_changed_text_goes_to_the_next_posts(sample, db):  # noqa: F811
     [bot] = tg(save(web))["templates"]
     save(web, "Бот", SITE, 1, row=bot["id"])
     assert shown(web, aid)[0]["call"]["text"] == SITE
+
+
+def test_rule_written_in_a_post_can_be_named_and_switched_off(sample, db):  # noqa: F811
+    """Призыв из решения 1924 имени не имеет: сохранили его под именем «только вручную», сам он больше не ставится."""
+    web, client, aid = sample
+    rule(db, client.id)
+    assert tg(save(web, "Другая", SITE, 0))["rule"] is not None
+    assert tg(save(web, "Бот", BOT, 0))["rule"] is None
+    assert shown(web, aid)[0]["call"]["text"] == ""
 
 
 def test_stop_and_delete(sample, db):  # noqa: F811

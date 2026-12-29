@@ -41,9 +41,11 @@ def upgrade() -> None:
                           ondelete='SET NULL')
     op.add_column('draft_version', sa.Column('base_id', sa.Uuid(), nullable=True))
     op.add_column('draft_version', sa.Column('base_state', postgresql.JSONB(astext_type=sa.Text()), nullable=True))
+    op.add_column('publication', sa.Column('post_number', sa.Integer(), nullable=True))
 
 
 def downgrade() -> None:
+    op.drop_column('publication', 'post_number')
     op.drop_column('draft_version', 'base_state')
     op.drop_column('draft_version', 'base_id')
     op.drop_constraint('post_call_template_id_fkey', 'post_call', type_='foreignkey')

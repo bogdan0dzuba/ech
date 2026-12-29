@@ -13,10 +13,11 @@ from datetime import datetime
 from urllib.parse import urlsplit
 
 from sqlalchemy import String, and_, case, cast, delete, func, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from echo_api import service_hold
-from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, Publication, Site
+from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, DraftVersion, Publication, Site
 from echo_api.models import now as utcnow
 
 from . import post_calls, prices, restore_guard
@@ -546,6 +547,13 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
 
 # ---------- согласование ----------
 
+def settle_offer(db: Session, article_id, channel: str) -> None:
+    """Клиент решил о предложенном варианте (rewrite.offer): снимут согласие потом, прежний текст снова не предлагаем."""
+    db.execute(update(DraftVersion).where(
+        DraftVersion.article_id == article_id, DraftVersion.channel == channel, DraftVersion.base_state.is_not(None))
+        .values(base_state=DraftVersion.base_state.op("||")(cast({"decided": True}, JSONB))))
+
+
 def approve_article(db: Session, client_id, article_id, expected_sha256: str, *, user_id, role: str,
                     now: datetime) -> bool:
     """Согласует ровно ту версию, которую видел человек: expected_sha256 должен совпасть с текущим хешем. Снятую статью
@@ -560,6 +568,7 @@ def approve_article(db: Session, client_id, article_id, expected_sha256: str, *,
                 updated_at=now)
     ).rowcount
     if done:
+        settle_offer(db, article_id, "site")
         audit(db, client_id, "article_approved", role=role, user_id=user_id, object_id=article_id, now=now,
               sha=expected_sha256)
     return bool(done)
@@ -581,7 +590,9 @@ def _decline_article(db: Session, client_id, article_id, expected_sha256, status
         .values(approved_sha256=None, approved_at=None, approved_by=None, status=status,
                 client_comment=comment.strip()[:2000], updated_at=now)
     ).rowcount
-    if done:  # текст комментария в журнал не пишем (без текстов): только длина
+    if done:
+        settle_offer(db, article_id, "site")
+        # текст комментария в журнал не пишем (без текстов): только длина
         audit(db, client_id, action, role=role, user_id=user_id, object_id=article_id, now=now,
               comment_len=len(comment.strip()[:2000]))
     return bool(done)
@@ -931,7 +942,9 @@ def _remember_call(db: Session, pub: Publication) -> None:
     """Записать призыв, с которым текст уходит к человеку. После первой выдачи не меняется."""
     if not _shown(db, pub.client_id, pub):
         db.execute(update(Publication).where(Publication.id == pub.id).values(
-            call_text=post_calls.text_for(db, pub.client_id, pub.article_id, pub.channel, sending=True) or None))
+            call_text=post_calls.text_for(db, pub.client_id, pub.article_id, pub.channel, sending=True) or None,
+            post_number=None if pub.channel == "site" else post_calls.number(
+                db, pub.client_id, pub.article_id, pub.channel, sending=True)))
 
 
 def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: str, now: datetime,

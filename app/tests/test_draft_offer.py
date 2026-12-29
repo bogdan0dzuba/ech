@@ -1,9 +1,11 @@
 """Новый вариант текста: применить или оставить прежний; реклама в просьбе (rewrite.py, rewrite_site.py)."""
+import uuid
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select, update
-from test_article_announcements_api import URL, shown
+from test_article_announcements_api import URL, packet, shown
 from test_crosspost import World, article
 from test_draft_rewrite import (  # noqa: F401
     FACT,
@@ -20,11 +22,11 @@ from test_draft_rewrite import (  # noqa: F401
     sample,
     var_of,
 )
-from test_publisher import T0, consent
+from test_publisher import T0, consent, variant
 from test_rewrite_site import MD, SHORT, art_of, card, file, reply, site  # noqa: F401
 
 from echo_api.models import Article, AuditLog, DraftVersion, now
-from echo_api.publishing import content, post_calls, rewrite, service_publication
+from echo_api.publishing import content, post_calls, restore_guard, rewrite, rewrite_site, service_publication
 
 BETTER = GOOD.replace("Где ошибаются", "Как не ошибиться")
 BOT = "Вопросы можно задать в боте @kuhni_bot"
@@ -32,6 +34,14 @@ BOT = "Вопросы можно задать в боте @kuhni_bot"
 
 def keep(web, aid, sha, channel="tg"):
     return web.put(f"{URL}/{aid}/announcements/{channel}/keep", json={"sha": sha}, headers=HEADERS)
+
+
+def new_file(**kw):
+    return replace(packet(**kw), title="Как выбрать ручки", content_sha256="9" * 64)
+
+
+def decide(web, aid, sha):
+    return web.post(f"{URL}/{aid}/decision", json={"decision": "approve", "content_sha256": sha}, headers=HEADERS)
 
 
 def draft(web, aid):
@@ -49,7 +59,8 @@ def test_kept_post_goes_as_if_nothing_was_asked(sample, db):  # noqa: F811
     got = keep(web, aid, a["draft"]["sha"])
     assert got.status_code == 200, got.text
     [a] = got.json()["announcements"]
-    assert a["body"] == before and a["draft"]["offer"] is None and a["draft"]["approved"] is True
+    assert a["body"] == before and a["draft"]["offer"] is None
+    assert (a["draft"]["edited"], a["draft"]["approved"]) == (False, False)  # снова ничей: выйдет сам
     assert keep(web, aid, a["draft"]["sha"]).json() == {"error": "stale_version"}  # решать больше нечего
     assert db.scalar(select(AuditLog.action).order_by(AuditLog.id.desc()).limit(1)) == "draft_kept"
 
@@ -150,6 +161,79 @@ def test_only_this_post_changes(sample, db):  # noqa: F811
     assert card(web, aid)["content_sha256"] == page["content_sha256"] and card(web, aid)["status"] == page["status"]
 
 
+def test_kept_post_follows_the_article_again(sample, db):  # noqa: F811
+    """Клиент ничего не менял: пришел новый файл статьи, пост собран из него и клиента не ждет."""
+    web, client, aid = sample
+    ask(web, aid, Chat())
+    keep(web, aid, draft(web, aid)["sha"])
+    content.import_article(db, client.id, new_file(), now=T0)
+    db.commit()
+    [a] = shown(web, aid)
+    assert "Как выбрать ручки" in a["body"] and a["draft"]["edited"] is False
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_new_file_during_the_offer_is_not_approved_by_keep(sample, db, own):  # noqa: F811
+    """Файл статьи сменился, пока клиент решал: текст из прежней статьи нажатие не согласует."""
+    web, client, aid = sample
+    post = {"variants": [variant("tg", GOOD.replace("Где", "Там, где"))]} if own else {}
+    if own:
+        content.import_article(db, client.id, packet(**post), now=T0)
+        db.commit()
+    before = shown(web, aid)[0]["body"]
+    ask(web, aid, Chat())
+    content.import_article(db, client.id, new_file(**post), now=T0)
+    db.commit()
+    [a] = keep(web, aid, draft(web, aid)["sha"]).json()["announcements"]
+    if own:  # пост автора сервер сам не соберет: ждет клиента
+        assert a["body"] == before and (a["draft"]["edited"], a["draft"]["approved"]) == (True, False)
+    else:
+        assert "Как выбрать ручки" in a["body"] and a["draft"]["edited"] is False
+
+
+def test_post_of_the_author_returns_as_it_was(sample, db):  # noqa: F811
+    web, client, aid = sample
+    content.import_article(db, client.id, packet(variants=[variant("tg", GOOD.replace("Где", "Там, где"))]), now=T0)
+    db.commit()
+    keys = ("origin", "body", "body_sha256", "content_sha256", "format", "price_sha", "edited_at", "approved_sha256")
+    was = [getattr(var_of(db, aid), k) for k in keys]
+    ask(web, aid, Chat())
+    assert keep(web, aid, draft(web, aid)["sha"]).status_code == 200
+    assert [getattr(var_of(db, aid), k) for k in keys] == was
+
+
+@pytest.mark.parametrize("reset", ["cancel", "file"])
+def test_applied_version_is_not_offered_again(sample, db, reset):  # noqa: F811
+    """Согласие с примененным вариантом снято: прежний текст обратно не предлагаем, дальше сравниваем с нынешним."""
+    web, client, aid = sample
+    ask(web, aid, Chat())
+    sha = draft(web, aid)["sha"]
+    approve(web, aid, sha)
+    if reset == "cancel":
+        approve(web, aid, sha, False)
+    else:
+        content.import_article(db, client.id, new_file(), now=T0)
+        db.commit()
+    d = draft(web, aid)
+    assert (d["offer"], d["edited"], d["approved"]) == (None, True, False)
+    assert keep(web, aid, sha).status_code == 409
+    [a] = ask(web, aid, Chat(answer(BETTER))).json()["announcements"]
+    assert a["draft"]["offer"] == {"before": GOOD}
+    [a] = keep(web, aid, a["draft"]["sha"]).json()["announcements"]
+    assert a["body"] == GOOD and a["draft"]["approved"] is False
+
+
+def test_signature_set_between_two_asks_stays(sample, db):  # noqa: F811
+    web, client, aid = sample
+    invite = answer(GOOD, "Вопросы можно задать в боте КОНТАКТ1")
+    ask(web, aid, Chat(), "Короче")
+    web.put(f"{URL}/{aid}/announcements/tg/call", json={"text": "Советы на kuhni.ru"}, headers=HEADERS)
+    ask(web, aid, Chat(answer(BETTER, "Вопросы можно задать в боте КОНТАКТ1")), "Пригласи в бот @kuhni_bot")
+    assert shown(web, aid)[0]["call"]["text"] == BOT and invite
+    [a] = keep(web, aid, draft(web, aid)["sha"]).json()["announcements"]
+    assert (a["call"]["text"], a["call"]["own"]) == ("Советы на kuhni.ru", True)
+
+
 # ---------- статья ----------
 
 
@@ -187,10 +271,56 @@ def test_approval_given_before_the_ask_comes_back_with_the_text(site, db):  # no
 def test_article_the_system_would_accept_is_approved_by_the_click(site, db, monkeypatch, auto):  # noqa: F811
     web, client, aid = site
     monkeypatch.setattr(service_publication, "automatic_ids", lambda *a: {aid} if auto else set())
+    monkeypatch.setattr(service_publication, "releases", lambda *a: True)
     got = ask(web, aid, Chat(SHORT), channel="site").json()
     assert got["status"] == "in_review"
     keep(web, aid, got["site_draft"]["sha"], "site")
     assert art_of(db, aid).status == ("approved" if auto else "in_review")
+
+
+@pytest.mark.parametrize("change", ["off", "restored", "client_joined", "prices"])
+def test_keep_is_not_a_consent_when_things_changed(site, db, monkeypatch, change):  # noqa: F811
+    """Пока вариант ждал, режим выключили, базу восстановили, вошел клиент или сменились цены: «Оставить текущий»
+    возвращает текст, а статья ждет решения."""
+    web, client, aid = site
+    monkeypatch.setattr(service_publication, "automatic_ids", lambda *a: {aid})
+    monkeypatch.setattr(service_publication, "releases", lambda *a: change != "off")
+    got = ask(web, aid, Chat(SHORT), channel="site").json()
+    if change == "restored":
+        content.audit(db, client.id, restore_guard.CLIENT_DECIDES, role="system", object_id=aid, now=T0)
+        db.commit()
+    if change == "client_joined":
+        monkeypatch.setattr(rewrite_site.client_seat, "joined", lambda *a: (None, SimpleNamespace(id=uuid.uuid4())))
+    if change == "prices":
+        monkeypatch.setattr(rewrite_site.prices, "changed", lambda *a: True)
+    r = keep(web, aid, got["site_draft"]["sha"], "site")
+    assert r.status_code == 200, r.text
+    art = art_of(db, aid)
+    assert (art.status, art.approved_sha256, art.body_md) == ("in_review", None, MD.strip())
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_acceptance_of_the_system_returns_only_while_the_mode_is_on(site, db, monkeypatch, on):  # noqa: F811
+    web, client, aid = site
+    db.execute(update(Article).values(status="approved", approved_sha256=Article.content_sha256, approved_at=T0))
+    db.commit()
+    got = ask(web, aid, Chat(SHORT), channel="site").json()
+    monkeypatch.setattr(service_publication, "enabled", lambda *a: on)
+    monkeypatch.setattr(service_publication, "authorized", lambda *a: True)
+    keep(web, aid, got["site_draft"]["sha"], "site")
+    art = art_of(db, aid)
+    assert (art.status, art.approved_by) == ("approved" if on else "in_review", None)
+    if not on:  # не застряла: клиент может утвердить
+        assert decide(web, aid, art.content_sha256).status_code == 200
+
+
+def test_applied_article_is_not_offered_again(site, db):  # noqa: F811
+    web, client, aid = site
+    got = ask(web, aid, Chat(SHORT), channel="site").json()
+    assert decide(web, aid, got["content_sha256"]).status_code == 200
+    db.execute(update(Article).values(status="in_review", approved_sha256=None))  # согласие сняло другое событие
+    db.commit()
+    assert card(web, aid)["site_draft"]["offer"] is None
 
 
 def test_article_with_a_new_file_waits_for_the_client_after_keep(site, db):  # noqa: F811

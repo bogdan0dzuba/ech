@@ -88,6 +88,17 @@ describe("каналы статьи", () => {
     expect(within(site).queryByRole("group", { name: "Новый вариант" })).toBeNull();
   });
 
+  it("новый вариант есть, а статья не нужна: отклонить можно", async () => {
+    const api = setup();
+    const decide = vi.spyOn(api, "decideArticle");
+    const site = await open(/^Сайт/);
+    await ask(site, "Добавьте пример");
+    await userEvent.click(within(site).getByRole("button", { name: "Отклонить" }));
+    await userEvent.type(within(site).getByLabelText("Почему отклоняете"), "Не наша тема");
+    await userEvent.click(within(site).getByRole("button", { name: "Отклонить статью" }));
+    expect(decide).toHaveBeenCalledWith("a1", { decision: "reject", comment: "Не наша тема", content_sha256: "demo-a1-site-1" });
+  });
+
   it("недописанная просьба не пропадает при переходе в другой канал", async () => {
     setup();
     await userEvent.type(within(await open(/^Telegram/)).getByLabelText("Что изменить?"), "Напишите про");

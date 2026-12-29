@@ -93,7 +93,7 @@ export function PostPanel({ article, a, onDone, onStale, onSaved }: { article: A
         {edit && (
           <div className="stack draft-side">
             {error && <Banner kind="crit">{error}</Banner>}
-            {a.draft && <DraftEdit articleId={article.id} channel={a.channel} d={a.draft} busy={busy} act={act}
+            {a.draft && <DraftEdit articleId={article.id} channel={a.channel} d={a.draft} busy={busy} act={act} reread={onSaved}
               apply={() => api.approveDraft(article.id, a.channel, { sha: a.draft?.sha ?? "", on: true })} />}
             {confirm ? (
               <>

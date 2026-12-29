@@ -97,9 +97,9 @@ export function useDraftAct(words: Record<string, string>, onDone: (a: ArticleDe
 
 /** Правая часть карточки: новый вариант применить или отклонить, иначе попросить изменить текст. Не трогали: выходит само.
  * apply: нет, если решение принимает другой человек. auto: выйдет без человека. */
-export function DraftEdit({ articleId, channel, d, auto = true, busy, act, apply }: {
+export function DraftEdit({ articleId, channel, d, auto = true, busy, act, apply, reread }: {
   articleId: string; channel: string; d: PostDraft; auto?: boolean; busy: boolean;
-  act: (run: () => Promise<ArticleDetail>, done: string) => Promise<boolean>; apply?: () => Promise<ArticleDetail>;
+  act: (run: () => Promise<ArticleDetail>, done: string) => Promise<boolean>; apply?: () => Promise<ArticleDetail>; reread: () => void;
 }) {
   const api = useApi();
   const id = useId();
@@ -117,6 +117,7 @@ export function DraftEdit({ articleId, channel, d, auto = true, busy, act, apply
     const ok = await act(() => api.rewriteDraft(articleId, channel, ask.trim()), "Готово, посмотрите новый вариант");
     setWriting(false);
     if (ok) setAsk("");
+    else reread(); // пока шла просьба, карточку могли перечитать: отметка «выполняется» уже неверна
   }
   const form = d.can_rewrite && (d.left === 0 ? <p className="small muted">{DRAFT_ERROR.rewrite_limit}</p> : (
     <form className="stack" onSubmit={(e) => { e.preventDefault(); void send(); }}>

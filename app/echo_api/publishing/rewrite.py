@@ -21,13 +21,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import ai_gateway, ai_probe_limits, brief, labels, pii, service_hold, work_access
 from echo_api.ai_probe_store import moscow_day
 from echo_api.models import (
+    AppUser,
     Article,
     ArticleVariant,
     Brief,
@@ -43,7 +44,7 @@ from echo_api.telegram_publisher import MAX_TEXT
 
 from . import crosspost, post_calls, prices, promo
 from .announce import _MONEY, LIMITS, utf16
-from .content import MANUAL_CHANNELS, audit, lock_client
+from .content import MANUAL_CHANNELS, audit, lock_client, settle_offer
 from .marker import ARTICLE_URL_MARK, channel_key, post_sha, sha256_text
 
 CLIENT_MONTH_KOP = 30_000  # 300 рублей в месяц на клиента: выбор Кати 29.12.2026, поднять можно только решением
@@ -584,6 +585,9 @@ def finish(db: Session, art: Article, job: Job, got: Outcome, *, user_id, now: d
                             created_at=row.created_at - timedelta(microseconds=1)))
     was = offer(db, art, job.channel)  # просят дальше, не решив о прошлом варианте: вернуться можно к тексту до него
     row.base_id, state = (was.base_id, was.base_state) if was is not None else (base, kind.state(db, art, job.channel, now))
+    call = post_calls.own(db, art.client_id, art.id, job.channel)
+    if was is not None and (state or {}).get("invited") != call:
+        state = {**(state or {}), "call": call}  # подпись клиент с тех пор поставил сам: она остается
     row.status, row.body = "done", body
     row.error = _invite(db, art, job.channel, got.invite, row.ask, user_id=user_id, now=now) if got.invite else None
     kind.put(db, art, job.channel, body, now)
@@ -675,6 +679,7 @@ def choose(db: Session, art: Article, channel: str, version_id: str, *, user_id,
         raise RewriteError("not_found", 404)
     if row.body == kind.current(db, art, channel):
         return
+    settle_offer(db, art.id, channel)
     kind.put(db, art, channel, row.body or "", now)
     audit(db, art.client_id, "draft_version_chosen", role="client", user_id=user_id, object_id=art.id, now=now,
           channel=channel)
@@ -690,7 +695,7 @@ def offer(db: Session, art: Article, channel: str) -> DraftVersion | None:
         DraftVersion.article_id == art.id, DraftVersion.client_id == art.client_id, DraftVersion.channel == channel,
         DraftVersion.status == "done", DraftVersion.base_id.is_not(None))
         .order_by(DraftVersion.created_at.desc()).limit(1).execution_options(populate_existing=True))
-    if row is None or row.base_state is None:
+    if row is None or row.base_state is None or row.base_state.get("decided"):
         return None
     var = variant(db, art, channel) if channel not in KINDS else None
     sha, agreed = (art.content_sha256, art.approved_sha256) if channel in KINDS else (
@@ -708,34 +713,66 @@ def keep(db: Session, art: Article, channel: str, sha: str, *, user_id, now: dat
     base = db.get(DraftVersion, row.base_id) if row is not None else None
     if row is None or row.base_state is None or row.base_state["offered"] != sha or base is None or base.body is None:
         raise RewriteError("stale_version")
+    settle_offer(db, art.id, channel)
     kind.back(db, art, channel, base.body, row.base_state, user_id, now)
     audit(db, art.client_id, "draft_kept", role="client", user_id=user_id, object_id=art.id, now=now, channel=channel)
 
 
 def _state(db: Session, art: Article, channel: str, now: datetime) -> dict:
     var, call = variant(db, art, channel), post_calls.own(db, art.client_id, art.id, channel)
+    out = {"call": call, "file": art.source_sha256 or art.content_sha256}
     if var is None:
-        return {"sha": None, "waits": False, "call": call}
-    return {"sha": var.content_sha256, "call": call, "format": var.format, "price_sha": var.price_sha,
-            "waits": var.edited_at is not None and var.approved_sha256 != var.content_sha256}
+        return {**out, "sha": None, "edited": False, "waits": False}
+    agreed = var.approved_sha256 is not None and var.approved_sha256 == var.content_sha256
+    return {**out, "sha": var.content_sha256, "format": var.format, "price_sha": var.price_sha, "origin": var.origin,
+            "edited": var.edited_at is not None, "waits": var.edited_at is not None and not agreed,
+            "approved_at": var.approved_at.isoformat() if agreed and var.approved_at else None,
+            "approved_by": str(var.approved_by) if agreed and var.approved_by else None, "approved": agreed}
+
+
+def person(db: Session, state: dict) -> uuid.UUID | None:
+    """Кто согласовал прежний текст. Человека с тех пор могли удалить."""
+    who = db.get(AppUser, uuid.UUID(state["approved_by"])) if state.get("approved_by") else None
+    return who.id if who is not None else None
 
 
 def _back(db: Session, art: Article, channel: str, body: str, state: dict, user_id, now: datetime) -> None:
-    """Пост, который ждал клиента, ждет его и дальше. Остальные выходят: клиент сам нажал «оставить». Приглашение из
-    отклоненного варианта уходит вместе с ним, если клиент с тех пор не поставил свое."""
+    """Пост становится таким, каким был до просьбы. Клиент его не менял: он снова ничей, выходит сам и следит за статьей.
+    Файл статьи с тех пор сменился: собранный сервером пост соберется заново, остальные ждут «Утвердить», как после импорта.
+    Приглашение из отклоненного варианта уходит вместе с ним, если клиент с тех пор не поставил свое."""
     if state.get("invited") is not None and post_calls.own(db, art.client_id, art.id, channel) == state["invited"]:
         if state.get("call") is None:
             post_calls.drop(db, art.client_id, art.id, channel)
         else:
             post_calls.put(db, art.client_id, art.id, channel, state["call"], user_id=user_id, now=now)
+    var, same = variant(db, art, channel), (art.source_sha256 or art.content_sha256) == state["file"]
+    if var is None:
+        raise RewriteError("not_decidable")
+    if not state["edited"] and (same or state["sha"] is None or state["origin"] == "auto"):
+        pub = select(Publication.id).where(Publication.variant_id == var.id)
+        if not same:
+            db.execute(delete(Publication).where(Publication.id.in_(pub)))
+            db.delete(var)
+            db.flush()
+            return
+        var.origin, var.body, var.body_sha256 = state.get("origin") or "auto", body, sha256_text(body)
+        var.content_sha256 = state["sha"] or var.body_sha256
+        var.format, var.price_sha, var.edited_at, var.updated_at = state.get("format"), state.get("price_sha"), None, now
+        if state.get("approved"):
+            var.approved_sha256, var.approved_by = var.content_sha256, person(db, state)
+            var.approved_at = datetime.fromisoformat(state["approved_at"]) if state["approved_at"] else now
+        if state["sha"] is None:  # как у закрепленного текста (crosspost.keep_texts): уйдет сам
+            db.execute(update(Publication).where(Publication.id.in_(pub)).values(mode="auto", updated_at=now))
+        db.flush()
+        return
     _put(db, art, channel, body, now)
     var = variant(db, art, channel)
     if var is None:
         raise RewriteError("not_decidable")
-    if state.get("sha") is not None:
+    if state["sha"] is not None:
         var.format, var.price_sha = state.get("format"), state.get("price_sha")
         db.flush()
-    if not state.get("waits"):
+    if state["edited"] and not state["waits"] and same:
         crosspost.approve_edited(db, art, channel, var.content_sha256, True, user_id=user_id, now=now)
 
 
@@ -753,6 +790,7 @@ def approve(db: Session, art: Article, channel: str, sha: str, on: bool, *, user
     _planned(db, art, channel, now)
     if not crosspost.approve_edited(db, art, channel, sha, on, user_id=user_id, now=now):
         raise RewriteError("stale_version")
+    settle_offer(db, art.id, channel)
 
 
 # ---------- карточка ----------

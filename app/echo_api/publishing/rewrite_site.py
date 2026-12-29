@@ -12,16 +12,15 @@
 (crosspost.keep_texts).
 """
 import re
-import uuid
 from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import labels, work_access
-from echo_api.models import AppUser, Article, ArticleMedia
+from echo_api import client_seat, labels, work_access
+from echo_api.models import Article, ArticleMedia, AuditLog
 
-from . import crosspost, media, post_calls, prices, promo, rewrite
+from . import crosspost, media, post_calls, prices, promo, restore_guard, rewrite
 from .announce import _MONEY
 from .content import approve_article, out_of_reach
 from .marker import sha256_text
@@ -267,24 +266,45 @@ def _state(db: Session, art: Article, channel: str, now: datetime) -> dict:
 
 
 def _back(db: Session, art: Article, channel: str, text: str, state: dict, user_id, now: datetime) -> None:
-    """Прежняя статья возвращается точно: тот же файл, то же согласие. Статья, которая вышла бы сама, согласована нажатием
-    клиента. Файл в репозитории с тех пор сменился или разбор дал другую страницу: текст прежний, но ждет «Утвердить»."""
+    """Прежняя статья возвращается точно: тот же файл, то же согласие. Согласие системы возвращаем, только если режим и
+    сейчас его допускает, а статью, которая вышла бы сама, согласует нажатием тот, кто решает о статьях. Файл, страница или
+    цены с тех пор сменились, базу восстановили из копии: текст прежний, но ждет «Утвердить»."""
+    from . import service_publication  # здесь, а не наверху: модуль тянет пакеты и тарифы
+
     file = art.source_sha256 or art.content_sha256
     _put(db, art, channel, text, now)
     if file != (state["source_sha256"] or state["content_sha256"]) or art.html_sha256 != state["html_sha256"]:
         return
     for key in _SEAL:
         setattr(art, key, state[key])
-    if state["approved"]:
-        art.status, art.approved_sha256 = "approved", art.content_sha256
-        art.approved_at = datetime.fromisoformat(state["approved_at"]) if state["approved_at"] else now
-        # человека с тех пор могли удалить
-        who = db.get(AppUser, uuid.UUID(state["approved_by"])) if state["approved_by"] else None
-        art.approved_by = who.id if who is not None else None
     db.flush()
-    if state["auto"] and work_access.allows(db, art.client_id, "approve"):
+    if prices.changed(db, art) or not work_access.allows(db, art.client_id, "approve"):
+        return
+    if state["approved"]:
+        who = rewrite.person(db, state)
+        # согласия человека больше нет вместе с ним; согласие системы живет, пока действует режим
+        if who is None and not (service_publication.enabled(db, art.client_id, now)
+                                and service_publication.authorized(db, art, now)):
+            return
+        art.status, art.approved_sha256, art.approved_by = "approved", art.content_sha256, who
+        art.approved_at = datetime.fromisoformat(state["approved_at"]) if state["approved_at"] else now
+        db.flush()
+    elif state["auto"] and service_publication.releases(db, art.client_id, now) and _decides(db, art.client_id, user_id) \
+            and not _restored(db, art):
         approve_article(db, art.client_id, art.id, art.content_sha256, user_id=user_id, role="client", now=now)
         db.refresh(art)
+
+
+def _decides(db: Session, client_id, user_id) -> bool:
+    seat = client_seat.joined(db, client_id)
+    return client_seat.may_consent(db, client_id, user_id) and (seat is None or seat[1].id == user_id)
+
+
+def _restored(db: Session, art: Article) -> bool:
+    """После восстановления базы эту статью решает клиент (restore_guard)."""
+    return db.scalar(select(AuditLog.id).where(
+        AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id),
+        AuditLog.action == restore_guard.CLIENT_DECIDES).limit(1)) is not None
 
 
 rewrite.KINDS[CHANNEL] = rewrite.Kind(_state, _back, _planned, lambda db, art, channel: text_of(art), _request, _check, _fits, _put,

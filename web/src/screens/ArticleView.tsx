@@ -58,7 +58,7 @@ function Body({ a, cover }: { a: ArticleDetail; cover: boolean }) {
   );
 }
 
-function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: (message: string) => void; onHold: () => void }) {
+function Decision({ a, offer, onDone, onStale, onHold }: { a: ArticleDetail; offer: boolean; onDone: (a: ArticleDetail) => void; onStale: (message: string) => void; onHold: () => void }) {
   const api = useApi();
   const me = useMe();
   const [mode, setMode] = useState<"idle" | "revision" | "reject">("idle");
@@ -100,12 +100,12 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
   }
   return (
     <section className="card decision" aria-labelledby="dec-h">
-      <h2 id="dec-h">{a.auto_accept ? "Не подходит?" : "Ваше решение"}</h2>
+      <h2 id="dec-h">{offer ? "Статья не нужна?" : a.auto_accept ? "Не подходит?" : "Ваше решение"}</h2>
       {error && <Banner kind="crit">{error}</Banner>}
       {mode === "idle" && (
         <div className="row">
-          {/* статья выйдет сама: утверждать нечего */}
-          {!a.auto_accept && <button className="btn primary" disabled={busy} onClick={() => void send({ decision: "approve" }, "Статья утверждена")}>
+          {/* статья выйдет сама: утверждать нечего. О новом варианте решают кнопками «Применить» и «Оставить» */}
+          {!a.auto_accept && !offer && <button className="btn primary" disabled={busy} onClick={() => void send({ decision: "approve" }, "Статья утверждена")}>
             Утвердить
           </button>}
           {/* текст клиент меняет сам в «Что изменить?»; команде пишет, только если нейросеть недоступна или просьбы кончились */}
@@ -142,7 +142,7 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
           </div>
         </div>
       )}
-      {(mode === "idle" || a.auto_accept || a.sensitive) && <p className="hint">{a.auto_accept ? "Утверждать не нужно. Решите до выхода." : a.sensitive ? "Тема касается здоровья, права, финансов или безопасности, поэтому без вашего решения статья не выйдет. Перед утверждением покажите текст своему специалисту." : "Утвержденная статья уходит в расписание публикации."}</p>}
+      {!offer && (mode === "idle" || a.auto_accept || a.sensitive) && <p className="hint">{a.auto_accept ? "Утверждать не нужно. Решите до выхода." : a.sensitive ? "Тема касается здоровья, права, финансов или безопасности, поэтому без вашего решения статья не выйдет. Перед утверждением покажите текст своему специалисту." : "Утвержденная статья уходит в расписание публикации."}</p>}
     </section>
   );
 }
@@ -152,14 +152,14 @@ const goesAlone = (a: ArticleDetail) => !needsDecision(a) && a.publish_target?.r
 
 /** Переделка текста статьи на сайте. Посты соцсетей меняются в своих вкладках. */
 const hasDraft = (d: ArticleDetail["site_draft"]): d is PostDraft => !!d && (d.can_rewrite || d.versions.length > 0 || d.edited);
-function SiteDraft({ a, d, onDone, onStale }: { a: ArticleDetail; d: PostDraft; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
+function SiteDraft({ a, d, onDone, onStale, reread }: { a: ArticleDetail; d: PostDraft; onDone: (a: ArticleDetail) => void; onStale: () => void; reread: () => void }) {
   const api = useApi();
   const me = useMe();
   const { busy, error, act } = useDraftAct(SITE_ERROR, onDone, onStale);
   return (
     <section className="card stack" aria-label="Текст на сайте">
       {error && <Banner kind="crit">{error}</Banner>}
-      <DraftEdit articleId={a.id} channel="site" d={d} auto={goesAlone(a)} busy={busy} act={act}
+      <DraftEdit articleId={a.id} channel="site" d={d} auto={goesAlone(a)} busy={busy} act={act} reread={reread}
         apply={decides(me) ? () => api.decideArticle(a.id, { decision: "approve", content_sha256: a.content_sha256 }) : undefined} />
     </section>
   );
@@ -223,7 +223,7 @@ export function ArticleCard({ id, embedded = false, channel, stamp = 0, onChange
   // обложку показывает блок «Картинка», второй раз в тексте она не нужна
   const draft = !saved && editsDrafts(me) && hasDraft(a.site_draft) ? a.site_draft : null;
   const offer = draft?.offer ?? null;
-  const asks = !saved && a.status === "in_review" && !(offer && decides(me)); // о новом варианте решают кнопками «Применить» и «Оставить»
+  const asks = !saved && a.status === "in_review";
   const picture = !saved && editsDrafts(me) && drawsPicture(a.site_picture) ? a.site_picture : null;
   return (
     <>
@@ -314,8 +314,8 @@ export function ArticleCard({ id, embedded = false, channel, stamp = 0, onChange
           </div>
           {(draft || asks) && (
             <div className="stack draft-side">
-              {draft && <SiteDraft key={`site-${a.id}`} a={a} d={draft} onDone={setOverride} onStale={siteGone} />}
-              {asks && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={reload} onHold={() => {
+              {draft && <SiteDraft key={`site-${a.id}`} a={a} d={draft} onDone={setOverride} onStale={siteGone} reread={reread} />}
+              {asks && <Decision a={a} offer={!!offer} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={reload} onHold={() => {
                 setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });
                 void refreshQuiet();
               }} />}

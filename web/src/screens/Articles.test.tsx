@@ -266,6 +266,17 @@ describe("список статей", () => {
     expect(screen.queryByText(/остальные проверьте/)).toBeNull();
     host.unmount();
   });
+  it("«Согласовать все»: статью с новым вариантом текста не трогаем и называем", async () => {
+    const list = [a("one", "in_review", "Первая"), a("two", "in_review", "Вторая")];
+    const decideArticle = vi.fn().mockResolvedValue({}), onDone = vi.fn();
+    const api = { getArticle: vi.fn(async (id: string) => ({ ...list.find((x) => x.id === id)!, content_sha256: "s", site_draft: id === "two" ? { offer: { title: "Прежняя", blocks: [] } } : null })), decideArticle };
+    render(<ApiProvider api={api as unknown as Api}><MemoryRouter><ApproveAll items={list} onDone={onDone} /></MemoryRouter></ApiProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать все (2)" }));
+    expect((await screen.findByText(/выберите, какой оставить/)).textContent).toMatch(/: Вторая\.$/);
+    await userEvent.click(screen.getByRole("button", { name: "Да, согласовать" }));
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith(null));
+    expect(decideArticle.mock.calls.map((c) => c[0])).toEqual(["one"]);
+  });
   it("«Согласовать все»: статьи уже решены в другом окне, список обновляется", async () => {
     const onDone = vi.fn(), one = a("one", "in_review", "Первая");
     const api = { getArticle: vi.fn().mockResolvedValue({ ...one, status: "approved" }) };

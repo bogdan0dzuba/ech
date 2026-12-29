@@ -66,6 +66,17 @@ describe("подписи и призывы", () => {
     expect((await field("Добавлять автоматически")).value).toBe("1");
   });
 
+  it.each([["0", 1], ["1", 0]])("правило без имени, выбрали «%s»: «только вручную» его выключает", async (every, stops) => {
+    const { api, onClose } = show([net({ templates: [], rule: { text: "Прежний призыв", every: 1, template: null } })]);
+    await userEvent.type(await field("Название"), "Призыв");
+    await userEvent.type(await field("Текст подписи"), " наш");
+    await userEvent.selectOptions(await field("Добавлять автоматически"), every);
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(api.saveSignature).toHaveBeenCalledWith("tg", { id: null, name: "Призыв", text: "Прежний призыв наш", every: Number(every) });
+    expect(api.stopSignature).toHaveBeenCalledTimes(stops);
+  });
+
   it("«Выключить» и «Удалить» оставляют окно открытым и показывают новое состояние", async () => {
     const { api, onClose } = show([net({ rule: RULE })], { stopSignature: vi.fn(async () => [net()]), deleteSignature: vi.fn(async () => [net({ templates: [SITE] })]) });
     await userEvent.click(await screen.findByRole("button", { name: "Выключить" }));

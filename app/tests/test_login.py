@@ -65,6 +65,12 @@ def test_new_client_needs_offer(web, db, gw):
     assert errors(sign_in(web)) is None and count(db, AppUser) == 1
 
 
+def test_offer_mark_does_not_outlive_the_return_from_yandex(web, db, gw):
+    """Отметка об оферте нужна на один вход: следующий новый человек в том же браузере принимает условия сам."""
+    assert errors(sign_in(web)) is None
+    assert "echo_offer" not in {c.name for c in web.cookies.jar}
+
+
 def test_existing_client_logs_in_without_offer(web, db, gw):
     sign_in(web)
     db.execute(delete(Consent).where(Consent.kind == "offer"))

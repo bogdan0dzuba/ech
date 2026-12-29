@@ -95,7 +95,7 @@ _ASK_NOT_LESS = re.compile(r"\bне\s+(?:менее|меньше|только)\b
 _HIDDEN = re.compile(HIDDEN_LINK % re.escape(ARTICLE_URL_MARK))
 _SEEN = re.compile(LINK_START + re.escape(ARTICLE_URL_MARK) + LINK_END)
 _MARK_NAME = ARTICLE_URL_MARK.strip("{}")
-_SAMPLE = "https://example.com/a"  # вместо адреса статьи в проверке problems: в пост не попадает
+_SAMPLE = "https://echo-ai.tech/a"  # вместо адреса статьи в проверке problems: в пост не попадает
 # {article_url}, {{ ARTICLE_URL }}, [слова](article_url): метка с лишним или потерянным знаком
 _BENT_MARK = re.compile(r"(?<!\$)\{+\s*" + _MARK_NAME + r"\s*\}+|(?<=\]\()" + _MARK_NAME + r"(?=\))", re.I)
 _BENT_LINK = re.compile(r"\[\**([^\]\[\n*]+)\**\]\s?\(\s?" + re.escape(ARTICLE_URL_MARK) + r"\s?\)")  # [**слова**] (метка)

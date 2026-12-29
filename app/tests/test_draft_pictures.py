@@ -712,7 +712,7 @@ def test_neighbours_do_not_mix(page, db):
     first = today.replace(day=1)
     theirs = db.get(Article, content.import_article(db, other.id, packet(), now=T0).article_id)
     second = db.get(Article, content.import_article(db, client.id, dataclasses.replace(file(), slug="second"),
-                                                    now=T0).article_id)
+                                                    now=T0 + timedelta(minutes=1)).article_id)  # в плане после нашей
     beside(db, theirs, mine.data, today)
     beside(db, second, mine.data, first - timedelta(days=1))  # та же компания, прошлый месяц
     for art in (theirs, second):

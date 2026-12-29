@@ -27,7 +27,7 @@ from echo_api import (
 )
 from echo_api import access_invites as invites
 from echo_api import yandex_oauth as y
-from echo_api.api_routes import Current, _site, owner
+from echo_api.api_routes import Current, _site, owner, still_owner
 from echo_api.config import get_settings
 from echo_api.database import get_db
 from echo_api.models import AppUser, AuditLog, Membership, Site
@@ -114,11 +114,6 @@ def _target(db, cur, domain=None):
     return own
 
 
-def _lock_actor(db, cur):
-    """Человек блокируется раньше клиента, как в `put_site`, и в том же режиме (db_locks)."""
-    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
-
-
 def _status(db, cur, domain):
     """Состояние для сотрудника. `lost`: по ссылке подключали, а доступ больше не работает: клиент отозвал права
     (вернуть можно и по той же ссылке) или сервис отключили в кабинете (причина `disconnected`, нужна новая ссылка).
@@ -196,7 +191,7 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
         raise HTTPException(409, "service_hold")
     if body.setup is not None and set(body.setup.actions) & set(site_setup.SEPARATE):
         raise HTTPException(422, "bad_action")  # эти действия спрашивают отдельной кнопкой
-    _lock_actor(db, cur)
+    still_owner(db, cur)
     try:
         ident, token = invites.issue(db, cur.client.id, domain, cur.user.id,
                                      ask=("yandex",) if access_site.extendable(db, cur.client.id) else (),
@@ -227,8 +222,7 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
 def add_blog(body: Blog, cur: Current = Depends(_project), db=Depends(get_db)):
     """Завести предложенный блог, когда ссылка уже выдана: клиент увидит запись домена по ней же."""
     domain = _target(db, cur, body.domain)
-    _lock_actor(db, cur)
-    invites.lock_client(db, cur.client.id)  # до сайта, как в `put_site`: журнал и блог ссылаются на клиента
+    still_owner(db, cur)  # клиент до сайта, как в `put_site`: журнал и блог ссылаются на клиента
     if service_hold.is_held(db, cur.client.id):  # под блокировкой: остановка могла прийти, пока ждали
         db.rollback()
         raise HTTPException(409, "service_hold")
@@ -245,7 +239,7 @@ def add_blog(body: Blog, cur: Current = Depends(_project), db=Depends(get_db)):
 @router.post("/api/access-link/revoke")
 def revoke(body: Seen, cur: Current = Depends(_project), db=Depends(get_db)):
     domain = _target(db, cur, body.domain)
-    _lock_actor(db, cur)
+    still_owner(db, cur)
     try:
         invites.revoke(db, cur.client.id, body.seen())
     except invites.Changed:

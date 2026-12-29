@@ -18,6 +18,10 @@ Group=echo
 WorkingDirectory=/opt/echo/current/api
 EnvironmentFile=/etc/echo/database.env
 EnvironmentFile=/etc/echo/token.env
+# ECHO_MARKER_SECRET: токен метки в ссылках ручных каналов, тот же, что у публикатора (Issue #426, решения 39, 94)
+EnvironmentFile=-/etc/echo/publisher.env
+# ключ GitHub App (ECHO_GH_APP_PRIVATE_KEY_B64, Issue #824): отдельный файл root 0600 только у служб, которым он нужен
+EnvironmentFile=-/etc/echo/github-app.env
 EnvironmentFile=-/etc/echo/api.env
 EnvironmentFile=-/etc/echo/api-public.env
 Environment=PYTHONPATH=/opt/echo/current/api PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 ECHO_PORT=8000

@@ -971,7 +971,7 @@ describe("«Подключения» глазами сотрудника (Issue 
       const box = card("report-group").querySelector<HTMLElement>("#b-report-group:not([hidden])")!;
       expect(await within(box).findByText("Группа «Кухни»")).toBeTruthy();
       expect(within(box).getByText("Подключена")).toBeTruthy();
-      expect(within(box).getByRole("button", { name: "Подключить группу" })).toBeTruthy();
+      expect(within(box).getByRole("button", { name: "Подключить другую группу" })).toBeTruthy();
       cleanup();
       await show({ ...mine, platform_role: "client" }, "/connect", { ...days, siteReport: groups() });
       expect(await screen.findByText("Не подключена")).toBeTruthy();

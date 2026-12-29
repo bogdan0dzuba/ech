@@ -76,7 +76,8 @@ export function breadcrumbLd(items) {
   };
 }
 
-// page: { path, title, description, body (Raw), ld: [] , ogType, noindex, breadcrumbs }
+// page: { path, title, description, body (Raw), ld: [] , ogType, noindex, breadcrumbs, scripts,
+//   styles (свои стили страницы после общих), fonts (файлы из /fonts, грузятся заранее), audit (форма проверки стоит на самой странице) }
 // footer: текстовые страницы (site/pages) со ссылкой в подвале; industries и services: страницы меню «Отрасли» и «Услуги»
 export function layout(page, { footer = [], industries = [], services = [] } = {}) {
   const canonical = abs(page.path);
@@ -84,6 +85,7 @@ export function layout(page, { footer = [], industries = [], services = [] } = {
   const graph = [organizationLd(), websiteLd(), ...(page.ld || [])];
   if (page.breadcrumbs) graph.push(breadcrumbLd(page.breadcrumbs));
   const ld = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c');
+  const audit = page.audit ? '#audit' : '/#audit';
   const navLinks = NAV.map((n) => html`<a href="${n.href}"${page.nav === n.href ? raw(' aria-current="page"') : ''}>${n.label}</a>`);
   return `<!doctype html>
 <html lang="ru">
@@ -110,8 +112,8 @@ export function layout(page, { footer = [], industries = [], services = [] } = {
 <meta property="og:image:height" content="${page.image?.height || 630}">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="/fonts/manrope-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css">
-<script type="application/ld+json">${ld}</script>
+${(page.fonts || []).map((f) => `<link rel="preload" href="/fonts/${esc(f)}.woff2" as="font" type="font/woff2" crossorigin>\n`).join('')}<link rel="stylesheet" href="/styles.css">
+${(page.styles || []).map((href) => `<link rel="stylesheet" href="${esc(href)}">\n`).join('')}<script type="application/ld+json">${ld}</script>
 ${page.scripts ? '<script>document.documentElement.classList.add(\'js\')</script>' : ''}
 ${(page.scripts || []).map((src) => `<script src="${esc(src)}" defer></script>`).join('\n')}
 ${metrikaChoice()}${metrika()}
@@ -121,8 +123,8 @@ ${metrikaNoscript()}
 <a class="skip" href="#main">К содержанию</a>
 <header class="top"><div class="wrap"><div class="bar">
 <a class="logo" href="/" aria-label="Echo AI, на главную"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2146e0"/><g transform="translate(4.6 3.4) scale(1.05)" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><circle cx="5" cy="12" r="2.6" fill="#fff" stroke="none"/><path d="M10 6.5a8 8 0 0 1 0 11"/><path d="M15 3.5a12.5 12.5 0 0 1 0 17" opacity=".6"/></g></svg><span>Echo AI</span></a>
-<nav class="nav" aria-label="Основное">${navLinks[0]}${servicesMenu(services)}${industriesMenu(industries)}${navLinks.slice(1).join('')}</nav>
-<div class="bar-cta"><a class="link-quiet" href="/kabinet/">Войти</a><a class="btn btn-accent btn-small" href="/#audit">Бесплатный аудит</a></div>
+<nav class="nav" aria-label="Основное">${navLinks[0]}${servicesMenu(services)}${industriesMenu(industries, audit)}${navLinks.slice(1).join('')}</nav>
+<div class="bar-cta"><a class="link-quiet" href="/kabinet/">Войти</a><a class="btn btn-accent btn-small" href="${audit}">Бесплатный аудит</a></div>
 </div></div></header>
 <main id="main">
 ${page.body}

@@ -471,7 +471,7 @@ describe("Коммерческое предложение", () => {
     expect(hint.textContent).not.toContain("расписание");
   });
 
-  it("при отклонении расписания подсказывает формат и дает сохранить исправленный текст", async () => {
+  it.each(["19.12 10.30 11.45", "29.12 10.30‑11.45"])("при отказе для %s подсказывает формат и дает сохранить исправление", async (schedule) => {
     const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source });
     const terms = "19 декабря с 10:30 до 11:45";
     const content = { ...draft.content, terms };
@@ -480,11 +480,11 @@ describe("Коммерческое предложение", () => {
     open({ listAuditProposals, createAuditProposal });
     fireEvent.click(await screen.findByRole("button", { name: "Подготовить новую версию" }));
     const field = screen.getByLabelText("Условия работы") as HTMLTextAreaElement;
-    fireEvent.change(field, { target: { value: "19.12 10.30 11.45" } });
+    fireEvent.change(field, { target: { value: schedule } });
     fireEvent.click(screen.getByText("Сохранить черновик"));
     const hint = await screen.findByText(/Проверка может принять расписание за телефон/);
     expect(hint.textContent).toContain(terms);
-    expect(field.value).toBe("19.12 10.30 11.45");
+    expect(field.value).toBe(schedule);
     fireEvent.change(field, { target: { value: terms } });
     fireEvent.click(screen.getByText("Сохранить черновик"));
     expect(await screen.findByText("Версия 2 · Черновик")).toBeTruthy();

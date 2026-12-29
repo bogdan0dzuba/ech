@@ -6,7 +6,7 @@ audit_crawl и site_index. Критерии Issue: сайт на 430 стран�
 """
 import pytest
 from helpers import ORIGIN, sign_in, stable_text
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from test_site_plan import HOME, Site, html, probe, sitemap
 from test_site_plan_api import FakeTools
 from test_strategy_api import client_of, sign_boss, t, topics_body
@@ -458,6 +458,38 @@ def test_pass_without_reading_does_not_make_strategy_stale(web, db, gw, monkeypa
     assert web.get("/api/strategy").json()["stale"] == []
 
 
+def test_stale_check_sees_new_index_without_reading_pages(web, db, gw, monkeypatch, tools):
+    """Сверка идет на каждый запрос стратегии: версия индекса из одной строки, без ссылок (Issue #654)."""
+    tools(big_site(n=150))
+    cid = setup(web, db, gw)
+    run_plan(web, db)
+    b = sign_boss(gw, monkeypatch)
+    import_topics(b, db, cid, t("ремонт газового котла"))
+    build(web)
+    asked = []
+
+    def spy(_conn, _cur, sql, *_rest):
+        asked.append(sql)
+
+    event.listen(db.get_bind().engine, "before_cursor_execute", spy)
+    try:
+        assert web.get("/api/strategy").json()["stale"] == []
+    finally:
+        event.remove(db.get_bind().engine, "before_cursor_execute", spy)
+    assert any("site_index" in sql for sql in asked)
+    assert not any("site_index_page" in sql or "site_index.targets" in sql for sql in asked)
+    for column in ("updated_at", "finished_at"):  # новый список адресов и конец прохода
+        db.execute(text(f"UPDATE site_index SET {column} = {column} + interval '1 second'"))
+        db.commit()
+        assert web.get("/api/strategy").json()["stale"] == ["index_changed"], column
+        db.execute(text(f"UPDATE site_index SET {column} = {column} - interval '1 second'"))
+        db.commit()
+        assert web.get("/api/strategy").json()["stale"] == [], column
+    db.execute(text("UPDATE site_index SET site_url = 'https://other.ru'"))  # индекс прежнего адреса не свой
+    db.commit()
+    assert web.get("/api/strategy").json()["stale"] == ["index_changed"]
+
+
 def test_support_mode_does_not_see_google_numbers_in_strategy(web, db, gw, monkeypatch):
     """Решение 110, п. 4: числа Search Console и GA4 видит только клиент, поддержка получает статус и причину."""
     import json
@@ -594,6 +626,18 @@ def test_summary_requires_sitemap_and_every_own_link():
     assert got["complete"] is False and got["cut"] is True
     why = st._index_why({**got, "cut": False, "lost": 2, "running": False}, {}, 2)
     assert "видны не все свои ссылки (не видно: 2" in why
+
+
+def test_link_outside_the_list_is_seen_on_any_page():
+    urls = ["https://shop.ru/", "https://shop.ru/a", "https://shop.ru/c"]
+    state = {"urls": urls, "sitemap_count": 3, "sitemap_state": "complete", "cut": False}
+    # те же страницы, записанные иначе: с www и со слешем в конце
+    page = {"kind": "page", "links": ["https://www.shop.ru/a/", "https://shop.ru/c"], "lost": 0}
+    assert site_index.summary(state, dict.fromkeys(urls, page))["complete"] is True
+    for i in range(3):
+        rows = dict.fromkeys(urls, page) | {urls[i]: {**page, "links": [*page["links"], "https://shop.ru/b"]}}
+        got = site_index.summary(state, rows)
+        assert got["cut"] is True and got["complete"] is False
 
 
 def _state(n, rows=None, **over):

@@ -7,3 +7,5 @@ export const LEGAL = {
   offerUrl: `${SITE_URL}/oferta/`,
 };
 export const CONTACT_URL = `${SITE_URL}/kontakty/`;
+/** Ящик команды, туда же приходят обращения «Написать нам»: app/echo_api/mail.py, SUPPORT. */
+export const SUPPORT_EMAIL = "info@echo-ai.tech";

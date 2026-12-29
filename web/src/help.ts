@@ -6,6 +6,7 @@ import type { BlogPlace, Engine } from "./api/types";
 import { ENGINE_LABEL, GUIDE } from "./guides";
 import { badgeOf, publishKind, serviceViews, type Extras, type ServiceId, type ServiceView } from "./connections";
 import { GOOGLE_PERMISSIONS_URL } from "./google";
+import { placeOf } from "./lastError";
 import type { Me } from "./api/types";
 
 export type TopicId =
@@ -584,8 +585,7 @@ export function buildHelpMessage(args: { me: Me; skipped: ReadonlySet<ServiceId>
   const site = me.site;
   const account = me.user.email ?? me.user.yandex_login ?? "не указан";
   // В сообщение идет только путь и шаг: остальные параметры адреса (возвраты со служб) нам не нужны.
-  const step = from ? new URLSearchParams(from.search).get("step") : null;
-  const where = from ? `${from.pathname}${step && /^[a-z]{1,20}$/.test(step) ? `?step=${step}` : ""}` : "страница помощи";
+  const where = from ? placeOf(from.pathname, from.search) : "страница помощи";
   const lines = [
     "Здравствуйте! Нужна помощь в кабинете Echo AI.",
     "",

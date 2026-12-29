@@ -4797,6 +4797,8 @@ export interface Api {
   logoutBrowser(): Promise<void>;
   /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
   getDeletionRequest(): Promise<DeletionState>;
+  /** «Написать нам»: номер обращения. code: последний отказ кабинета на этом шаге. */
+  sendHelp(input: { step: string; code: string | null; note: string }): Promise<{ number: number }>;
   /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут; у админа с TOTP свежий код). Данные не удаляются. */
   requestDeletion(confirm: string): Promise<DeletionState>;
   /** DELETE /api/me/deletion-request: отозвать заявку до рассмотрения. */

@@ -232,6 +232,7 @@ const demoRepoSuggestion = (): AdminRepoFormatSuggestion => ({
 });
 const demoFormats = (): AdminAttention["formats"] =>
   demoRepoAccess.status === "no_format" ? [{ client_id: "c2", client_name: "Кухни на заказ (демо)", site_url: "https://kitchens.example", reasons: ["unfilled_keys", "no_deploy_workflow"], has_format: true, since: "2026-12-15T10:00:00Z" }] : [];
+let demoHelpNumber = 17;
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] as const;
@@ -2673,6 +2674,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(100);
       return demoDeletionState();
+    },
+    async sendHelp(): Promise<{ number: number }> {
+      need();
+      await delay(200);
+      if (state.scenario === "failing") throw new ApiRequestError("help_unavailable", 503);
+      return { number: ++demoHelpNumber };
     },
     async requestDeletion(confirm: string): Promise<DeletionState> {
       need();

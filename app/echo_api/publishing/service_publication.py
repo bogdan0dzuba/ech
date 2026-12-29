@@ -20,7 +20,7 @@ RETURNED = "article_service_returned"
 # После этих событий статья ждет человека, даже если текст потом обновили: клиент просил правки или отказал, режим
 # выключали или базу восстановили из копии, и решение клиента могло пропасть
 # клиент менял черновик (publishing/rewrite.py и pictures.py); в поле channel записи: статья это site
-BY_CLIENT = ("draft_rewritten", "draft_version_chosen", "draft_picture_drawn", "draft_picture_chosen")
+BY_CLIENT = ("draft_rewritten", "draft_version_chosen", "draft_kept", "draft_picture_drawn", "draft_picture_chosen")
 DECIDED = ("article_revision_requested", "article_rejected", RETURNED, restore_guard.CLIENT_DECIDES)
 
 

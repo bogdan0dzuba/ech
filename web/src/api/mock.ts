@@ -1603,7 +1603,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const threadsNow = () => ({ ...(threadsStates.get(telegramKey()) ?? threadsEmpty()) });
   const telegramKey = () => activeProject() ?? "default";
   const declinedAnnouncements = new Set<string>();
-  type DemoDraft = { list: { id: string; ask: string; extra: string }[]; at: number; approved: boolean };
+  /** offer: новый вариант ждет решения, здесь то, к чему вернет «Оставить текущий». kept: статья вернулась к нетронутой. */
+  type DemoDraft = { list: { id: string; ask: string; extra: string }[]; at: number; approved: boolean; kept?: boolean; offer?: { at: number; approved: boolean; status: import("./types").ArticleStatus; sha: string } };
   const demoDrafts = new Map<string, DemoDraft>(); // версии черновика: ключ «статья/канал»
   const demoPictures = new Map<string, { list: { id: string; ask: string }[]; current: string | null }>(); // картинки: ключ «статья/канал»
   const demoTemplates: import("./types").PictureTemplate[] = [{ id: "t1", name: "Светлый фон, один предмет", text: "Один предмет крупно на светлом фоне, без людей" }];
@@ -1618,24 +1619,36 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   const demoDraft = (id: string, channel: string): import("./types").PostDraft => {
     const dr = demoDrafts.get(`${id}/${channel}`);
-    return { sha: dr ? `demo-${id}-${channel}-${dr.at}` : null, edited: !!dr, approved: !!dr?.approved, can_rewrite: true, left: demoLeft(), busy: false,
+    return { sha: dr ? `demo-${id}-${channel}-${dr.at}` : null, edited: !!dr && !dr.kept, approved: !!dr?.approved, can_rewrite: true, left: demoLeft(), busy: false,
       versions: (dr?.list ?? []).map((v, n) => ({ id: v.id, ask: v.ask, current: n === dr?.at, note: null })) };
   };
-  const postCalls = new Map<string, string>(); // призывы: по статье и общий (ключ "")
+  const postCalls = new Map<string, string>(); // свои подписи постов: ключ «статья/канал», пусто: без подписи
+  const demoSigns: import("./types").ChannelSignatures[] = ["tg", "vk"].map((channel) => ({ channel, on: true, to_dzen: channel === "tg" && search.includes("mock_posts=all"), templates: [], rule: null }));
+  /** Номер поста по плану: порядок невышедших статей. */
+  const demoCall = (id: string, channel: string): import("./types").AnnouncementCall => {
+    const rule = demoSigns.find((c) => c.channel === channel)?.rule ?? null, own = postCalls.get(`${id}/${channel}`);
+    const number = state.articles.filter((x) => ["in_review", "approved", "scheduled"].includes(x.status)).findIndex((x) => x.id === id) + 1;
+    return { text: own ?? (rule && number % rule.every === 0 ? rule.text : ""), fits: true, common: rule?.text ?? "", every: rule?.every ?? 0, own: own !== undefined, number, last: "" };
+  };
+  const demoSign = (text: string) => { // демо проверяет только скидку и пустоту: правила держит сервер
+    const call = text.trim().replace(/\s+/g, " ");
+    if (/скидк/i.test(call)) throw new ApiRequestError("call_sale", 400);
+    return call;
+  };
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
     const open = ["in_review", "approved", "scheduled"].includes(a.status);
     const extra = demoDrafts.get(`${a.id}/site`);
-    const card = { ...a, picture_templates: [...demoTemplates], blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra && a.status !== "in_review" } : null, site_picture: open ? demoPicture(`${a.id}/site`, a.cover?.alt ?? null) : null };
+    const card = { ...a, picture_templates: [...demoTemplates], blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra && !extra.kept && a.status !== "in_review", offer: extra?.offer && a.status === "in_review" ? { title: a.title, blocks: extra.offer.at ? [{ type: "p" as const, text: extra.list[extra.offer.at].extra.trim() }, ...a.blocks] : a.blocks } : null } : null, site_picture: open ? demoPicture(`${a.id}/site`, a.cover?.alt ?? null) : null };
     if (declinedAnnouncements.has(a.id)) return { ...card, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
     const all = params.get("mock_posts") === "all"; // все сети сразу: вкладки каналов в карточке статьи
     if (!open || !(telegramStates.get(telegramKey())?.autopost || params.get("mock_posts") === "1" || all)) return { ...card, announcements: [] };
-    const common = postCalls.get("") ?? "";
-    const call = { text: postCalls.get(a.id) ?? common, fits: true, common, last: [...postCalls.values()].filter(Boolean).pop() ?? "" };
     return { ...card, announcements: (all ? ["tg", "vk", "threads"] : ["tg"]).map((channel) => {
       const tg = channel === "tg", dr = demoDrafts.get(`${a.id}/${channel}`), link = tg ? "[Читать статью]({{article_url}})" : "Читать статью: {{article_url}}";
       const lead = tg ? `**${a.title}**` : channel === "vk" ? "Мы начинаем с одного вопроса: сколько воздуха нужно на самом деле" : "На складе душно? Проверьте расчет, а не мощность";
-      const text = `${lead}\n\n${dr?.list[dr.at].extra ?? ""}Разбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.${tg ? "\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета" : ""}`;
-      return { channel, state: "planned" as const, body: [text, tg ? call.text : "", link].filter(Boolean).join("\n\n"), url: null, waits_channel: false, to_dzen: all && tg, call: tg ? call : { text: "", fits: true, common: "", last: "" }, draft: demoDraft(a.id, channel), picture: tg ? demoPicture(`${a.id}/tg`, "Расчет воздухообмена") : null, cover: tg && !demoPictures.get(`${a.id}/tg`)?.current ? "Расчет воздухообмена" : null };
+      const text = (extra: string) => `${lead}\n\n${extra}Разбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.${tg ? "\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета" : ""}`;
+      const call = demoCall(a.id, channel);
+      const body = [text(dr?.list[dr.at].extra ?? ""), call.text, link].filter(Boolean).join("\n\n");
+      return { channel, state: "planned" as const, body, url: null, waits_channel: false, to_dzen: all && tg, call, size: { now: body.replace(/\*\*|\(?\{\{article_url\}\}\)?/g, "").length, max: channel === "threads" ? 500 : 1000 }, draft: { ...demoDraft(a.id, channel), offer: dr?.offer ? { before: [text(dr.list[dr.offer.at].extra), link].join("\n\n") } : null }, picture: tg ? demoPicture(`${a.id}/tg`, "Расчет воздухообмена") : null, cover: tg && !demoPictures.get(`${a.id}/tg`)?.current ? "Расчет воздухообмена" : null };
     }) };
   };
   const demoDraftArticle = async (id: string, channel: string) => {
@@ -1650,18 +1663,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   /** Другая версия черновика. Текст статьи другой: прежнее «Утвердить» к нему не относится. */
   const demoShow = (a: import("./types").ArticleDetail, channel: string, dr: DemoDraft, at: number) => {
-    demoDrafts.set(`${a.id}/${channel}`, { ...dr, at, approved: false });
+    demoDrafts.set(`${a.id}/${channel}`, { ...dr, at, approved: false, kept: false });
     if (channel === "site") { a.content_sha256 = `demo-${a.id}-site-${at}`; a.status = "in_review"; save(); }
     return withAnnouncements(a);
   };
-  /** Статья темы и метки каналов: то же, что во вкладках карточки. */
+  /** Метки каналов: то же, что во вкладках карточки. */
+  const demoMarksOf = (a: import("./types").ArticleDetail): import("./types").PlanChannel[] => {
+    if (!["in_review", "approved", "scheduled"].includes(a.status)) return [];
+    const site = a.status !== "in_review" ? "approved" as const : demoAutoAccept ? "auto" as const : "waits" as const;
+    return [{ channel: "site", state: site, to_dzen: false }, ...(withAnnouncements(a).announcements ?? []).filter((p) => p.state === "planned")
+      .map((p) => ({ channel: p.channel, state: !p.draft?.edited ? "auto" as const : p.draft.approved ? "approved" as const : "waits" as const, to_dzen: !!p.to_dzen }))];
+  };
+  /** Статья темы в плане. */
   const demoPlanCard = (key: string): Partial<StrategyPlanItem> => {
     const a = params.get("mock_plan") === "1" ? state.articles.find((x) => x.id === DEMO_PLAN_ARTICLES[key]) : undefined;
     if (!a) return {};
-    const posts = (withAnnouncements(a).announcements ?? []).filter((p) => p.state === "planned");
-    const site = a.status === "in_review" ? "waits" as const : "approved" as const;
-    return { stage: a.status === "in_review" ? "review" : "approved", article_id: a.id, title: a.title, needs_client: a.status === "in_review", channels: [{ channel: "site", state: site, to_dzen: false },
-      ...posts.map((p) => ({ channel: p.channel, state: !p.draft?.edited ? "auto" as const : p.draft.approved ? "approved" as const : "waits" as const, to_dzen: !!p.to_dzen }))] };
+    return { stage: a.status === "in_review" ? "review" : "approved", article_id: a.id, title: a.title, needs_client: a.status === "in_review", channels: demoMarksOf(a) };
   };
   const handedOver = new Set<string>();
   const accessLinks = new Map<string, import("./types").AccessLink>();
@@ -4223,7 +4240,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listArticles() {
       need();
       await delay(200);
-      return state.articles.map(({ blocks: _b, meta_description: _m, client_comment: _c, ...s }) => ({ ...s, ...(demoAutoAccept && s.status === "in_review" ? { auto_accept: true, stopped: releaseStop() } : s.status === "approved" ? { stopped: releaseStop() } : {}) }));
+      return state.articles.map(({ blocks: _b, meta_description: _m, client_comment: _c, ...s }) => ({ ...s, ...(demoAutoAccept && s.status === "in_review" ? { auto_accept: true, stopped: releaseStop() } : s.status === "approved" ? { stopped: releaseStop() } : {}), channels: demoMarksOf(state.articles.find((x) => x.id === s.id)!) }));
     },
     async getAutoAccept() {
       need();
@@ -4247,24 +4264,78 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       throw new ApiRequestError(state.articles.some((x) => x.id === id) ? "not_repostable" : "not_found", 409);
     },
-    async setAnnouncementCall(id, channel, { text, every }) { // в демо проверяем только скидку: правила держит сервер
+    async setAnnouncementCall(id, channel, { text, every, by_rule }) {
       need();
       await delay();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       const a = state.articles.find((x) => x.id === id);
-      if (!a || channel !== "tg") throw new ApiRequestError("not_found", 404);
-      if (withAnnouncements(a).announcements?.[0]?.state !== "planned") throw new ApiRequestError("not_decidable", 409);
-      const call = text.trim().replace(/\s+/g, " ");
-      if (/скидк/i.test(call)) throw new ApiRequestError("call_sale", 400);
-      if (!every) postCalls.set(id, call);
-      else if (call) { postCalls.set("", call); postCalls.delete(id); }
-      else postCalls.delete("");
+      const net = demoSigns.find((c) => c.channel === channel);
+      if (!a || !net) throw new ApiRequestError("not_found", 404);
+      if (withAnnouncements(a).announcements?.find((p) => p.channel === channel)?.state !== "planned") throw new ApiRequestError("not_decidable", 409);
+      const call = demoSign(text);
+      if (by_rule) postCalls.delete(`${id}/${channel}`);
+      else if (!every) postCalls.set(`${id}/${channel}`, call);
+      else { net.rule = call ? { text: call, every: 1, template: null } : null; if (call) postCalls.delete(`${id}/${channel}`); }
+      return withAnnouncements(a);
+    },
+    async getSignatures() {
+      need();
+      await delay(100);
+      return structuredClone(demoSigns);
+    },
+    async saveSignature(channel, { id, name, text, every }) {
+      need();
+      await delay();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const net = demoSigns.find((c) => c.channel === channel);
+      if (!net) throw new ApiRequestError("not_found", 404);
+      const call = demoSign(text);
+      if (!name.trim()) throw new ApiRequestError("template_name", 400);
+      if (!call) throw new ApiRequestError("call_empty", 400);
+      if (net.templates.some((t) => t.id !== id && t.name.toLowerCase() === name.trim().toLowerCase())) throw new ApiRequestError("template_twice", 400);
+      const t = net.templates.find((x) => x.id === id) ?? { id: `s${Date.now()}`, name: "", text: "" };
+      if (!net.templates.includes(t)) net.templates.push(t);
+      Object.assign(t, { name: name.trim(), text: call });
+      if (every) net.rule = { text: call, every, template: t.id };
+      else if (net.rule?.template === t.id) net.rule = null;
+      return structuredClone(demoSigns);
+    },
+    async stopSignature(channel) {
+      need();
+      await delay();
+      const net = demoSigns.find((c) => c.channel === channel);
+      if (net) net.rule = null;
+      return structuredClone(demoSigns);
+    },
+    async deleteSignature(channel, id) {
+      need();
+      await delay();
+      const net = demoSigns.find((c) => c.channel === channel);
+      if (!net?.templates.some((t) => t.id === id)) throw new ApiRequestError("not_found", 404);
+      net.templates = net.templates.filter((t) => t.id !== id);
+      if (net.rule?.template === id) net.rule = null;
+      return structuredClone(demoSigns);
+    },
+    async checkAsk(_id, channel, ask) {
+      need();
+      const words = channel === "site" ? [] : (ask.match(/прода(?:ющ|жн)[а-я]*|скидк[а-я]*|закажите|купите|реклам[а-я]*/gi) ?? []).map((w) => w.toLowerCase());
+      return { words: [...new Set(words)], refused: words.length > 0 && channel !== "vk" };
+    },
+    async keepDraft(id, channel, sha) {
+      const a = await demoDraftArticle(id, channel);
+      const key = `${id}/${channel}`, dr = demoDrafts.get(key);
+      if (!dr?.offer || sha !== `demo-${id}-${channel}-${dr.at}`) throw new ApiRequestError("stale_version", 409);
+      const { at, approved, status, sha: was } = dr.offer;
+      demoDrafts.set(key, { ...dr, at, approved, kept: channel === "site" && at === 0, offer: undefined });
+      if (channel === "site") { a.content_sha256 = was; a.status = status; save(); }
       return withAnnouncements(a);
     },
     async rewriteDraft(id, channel, ask) { // демо не пишет текст, а показывает путь: новая версия с пометкой о просьбе
       const a = await demoDraftArticle(id, channel);
-      if (/скидк/i.test(ask)) throw new ApiRequestError("rewrite_ad", 409);
-      const dr = demoDrafts.get(`${id}/${channel}`) ?? { list: [{ id: "v0", ask: "", extra: "" }], at: 0, approved: false };
+      if ((await this.checkAsk(id, channel, ask)).refused) throw new ApiRequestError("ask_ad", 400);
+      const old = demoDrafts.get(`${id}/${channel}`);
+      const dr: DemoDraft = old ?? { list: [{ id: "v0", ask: "", extra: "" }], at: 0, approved: true };
+      dr.offer ??= { at: dr.at, approved: dr.approved, status: a.status, sha: a.content_sha256 };
       dr.list.push({ id: `v${dr.list.length}`, ask, extra: "Здесь будет текст, переписанный по вашей просьбе.\n\n" });
       return demoShow(a, channel, dr, dr.list.length - 1);
     },
@@ -4273,14 +4344,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const dr = demoDrafts.get(`${id}/${channel}`);
       const at = dr?.list.findIndex((v) => v.id === version) ?? -1;
       if (!dr || at < 0) throw new ApiRequestError("not_found", 404);
-      return demoShow(a, channel, dr, at);
+      return demoShow(a, channel, { ...dr, offer: undefined }, at);
     },
     async approveDraft(id, channel, { sha, on }) {
       const a = await demoDraftArticle(id, channel);
       const key = `${id}/${channel}`, dr = demoDrafts.get(key);
       if (channel === "site") throw new ApiRequestError("not_found", 404); // статью утверждает decideArticle
       if (!dr || sha !== `demo-${id}-${channel}-${dr.at}`) throw new ApiRequestError("stale_version", 409);
-      demoDrafts.set(key, { ...dr, approved: on });
+      demoDrafts.set(key, { ...dr, approved: on, offer: undefined });
       return withAnnouncements(a);
     },
     async drawPicture(id, channel, ask) { // демо не рисует: цвет картинки зависит от описания
@@ -4347,6 +4418,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (a.status === "withdrawn") throw new ApiRequestError("withdrawn", 409);
       if (a.status !== "in_review") throw new ApiRequestError("not_decidable", 409);
       if (d.decision === "approve") {
+        const dr = demoDrafts.get(`${id}/site`);
+        if (dr) dr.offer = undefined;
         a.status = "approved";
         a.publish_target ??= { ready: true, kind: "wordpress", reason: null };
       }

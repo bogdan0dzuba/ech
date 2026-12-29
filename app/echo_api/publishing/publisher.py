@@ -1424,7 +1424,9 @@ class Publisher:
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
                             attempt_sha256=sha, target=target, reconcile_after=None, needs_human=False,
-                            call_text=post_calls.text_for(db, client_id, art.id, pub.channel) or None,
+                            call_text=post_calls.text_for(db, client_id, art.id, pub.channel, sending=True) or None,
+                            post_number=None if pub.channel == "site" else post_calls.number(
+                                db, client_id, art.id, pub.channel, sending=True),
                             merge_tries=case((Publication.merge_tries >= MERGE_STOPPED, Publication.merge_tries),
                                              else_=0), updated_at=now)
                 ).rowcount
@@ -1508,8 +1510,8 @@ class Publisher:
                 return images
         try:
             link = article_link(site_pub.url, pub.channel, "0" * TOKEN_LEN)
-            body, _fits = post_calls.attach(var.body, post_calls.text_for(db, client_id, art.id, pub.channel),
-                                            pub.channel, link)
+            call = post_calls.text_for(db, client_id, art.id, pub.channel, sending=True)
+            body, _fits = post_calls.attach(var.body, call, pub.channel, link)
             rendered = render_variant(body, article_url=site_pub.url, site_url=site_url,
                                       key=pub.idempotency_key, channel=pub.channel, secret=self._secret)
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title,

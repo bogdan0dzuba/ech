@@ -131,3 +131,55 @@ a.place-tag:hover { text-decoration: underline; }
   .wrow-link { flex-wrap: wrap; }
   .acard-history li { grid-template-columns: 84px minmax(0, 1fr); }
 }
+
+/* Раздел «Статьи» по макету (#1954): площадки кнопками в строке, текст открывается на месте */
+.find-signs { display: flex; gap: 10px; align-items: start; min-width: 0; }
+.find-signs > .find-sort { flex: 1 1 auto; min-width: 0; }
+.find-signs > .btn { flex: 0 0 auto; margin-left: auto; white-space: nowrap; }
+.places { display: flex; flex-wrap: wrap; gap: 6px; flex: 0 0 auto; }
+.places .btn { white-space: nowrap; }
+.places .btn[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.place-wait { padding: 0 7px; border-radius: var(--pill); background: var(--warn-soft); color: var(--warn); font-size: 12px; line-height: 20px; }
+.arow[data-open="true"] { box-shadow: inset 3px 0 0 var(--accent); }
+.arow-open { display: grid; gap: 16px; padding: 4px 16px 18px; min-width: 0; }
+
+/* Слева текст и подпись, справа что с ним сделать. Ширину дает блок, а не экран: карточка стоит и в плане месяца */
+.draft-cols { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: flex-start; min-width: 0; }
+.draft-cols > .stack { flex: 1000 1 440px; min-width: 0; max-width: 100%; }
+.draft-cols > .draft-side { flex: 700 1 300px; }
+.draft-cols > .draft-below { flex: 1 1 100%; min-width: 0; }
+.pic-shot { flex: 1 1 280px; max-width: 520px; min-width: 0; }
+.draft-side > p, .draft-side .row { min-width: 0; }
+.post-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-over="true"] { color: var(--crit); }
+.compare > summary { font-size: 14px; cursor: pointer; }
+.compare > :not(summary) { margin-top: 10px; padding: 12px 14px; border-radius: var(--r-sm); background: var(--surface-2); }
+.sign { display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--r-sm); background: var(--surface-2); min-width: 0; }
+.sign p { margin: 0; }
+.sign-text { overflow-wrap: anywhere; }
+
+.sign-dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 20px 22px; border: 0; border-radius: var(--r-lg); background: var(--surface); color: var(--fg); overflow-y: auto; box-shadow: 0 20px 70px rgb(25 38 62 / 25%); }
+/* длинное название в списке не должно растягивать окно шире экрана телефона */
+.sign-dialog form, .sign-dialog .field { grid-template-columns: minmax(0, 1fr); }
+.sign-dialog::backdrop { background: rgb(16 34 66 / 35%); }
+.sign-dialog-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.sign-dialog-h h2 { margin: 0; }
+.sign-pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.sign-pick .input { flex: 1 1 200px; width: auto; min-width: 0; }
+.sign-rule { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 8px 12px; border-radius: var(--r-sm); background: var(--accent-soft); overflow-wrap: anywhere; }
+.sign-rule > span { flex: 1 1 200px; min-width: 0; }
+.sign-plan { display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--r-sm); background: var(--surface-2); overflow-wrap: anywhere; }
+.sign-plan ol { display: flex; gap: 4px; list-style: none; margin: 0; padding: 0; }
+.sign-plan li { flex: 1 1 0; padding: 5px 0; border-radius: 6px; background: var(--surface); color: var(--muted); font-size: 13px; text-align: center; }
+.sign-plan li[data-on="true"] { background: var(--accent); color: #fff; }
+
+@media (max-width: 860px) {
+  .find-signs { flex-wrap: wrap; }
+  .find-signs > .find-sort { flex-basis: 100%; }
+  .find-signs > .btn { margin-left: 0; }
+  .places { flex: 1 1 100%; }
+  .places .btn { min-height: 40px; }
+  .arow-open { padding: 0 14px 16px; }
+  .sign-dialog { padding: 16px; }
+  .sign-dialog .input { font-size: 16px; }
+}

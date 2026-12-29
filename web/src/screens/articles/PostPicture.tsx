@@ -41,7 +41,8 @@ export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
   const go = (step: number) => void act(() => api.setPicture(article.id, channel, list[at + step]), "Показываем другую картинку");
   async function draw() {
     setDrawing(true);
-    await act(() => api.drawPicture(article.id, channel, ask.trim()), "Готово, посмотрите картинку");
+    const ok = await act(() => api.drawPicture(article.id, channel, ask.trim()), "Готово, посмотрите картинку");
+    if (!ok) api.getArticle(article.id).then(onDone, () => undefined); // отметка «рисуется» могла устареть
     setDrawing(false);
   }
   async function save() {
@@ -50,12 +51,14 @@ export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
   return (
     <section className="stack" aria-labelledby={`${id}-h`} data-picture={channel}>
       <h3 id={`${id}-h`}>Картинка</h3>
-      <div style={{ maxWidth: 520 }}>
+      <div className="draft-cols">
+      <div className="pic-shot">
         {shown ? <ArticleImage key={shown.id} post id={article.id} name={shown.id} alt={`Картинка по описанию: ${shown.ask}`} width={1280} height={720} />
           : site && article.cover ? <ArticleImage id={article.id} name={article.cover.name} alt={article.cover.alt} width={article.cover.width} height={article.cover.height} />
           : p.original ? <ArticleImage key="original" post id={article.id} name="original" alt={`Обложка со словами: ${p.original}`} width={1280} height={720} />
             : <p className="small muted">{site ? "Картинки у статьи пока нет." : "Своей картинки у поста нет."}</p>}
       </div>
+      <div className="stack draft-side">
       {list.length > 1 && (
         <div className="row">
           <button type="button" className="btn sm" disabled={stop || at === 0} aria-label="Прежняя картинка" onClick={() => go(-1)}>←</button>
@@ -66,7 +69,7 @@ export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
       {site && <p className="small muted">Ее увидят на странице статьи. ВКонтакте и Threads обычно показывают ее в карточке ссылки, Telegram возьмет ее, если у поста нет своей картинки.</p>}
       {shown && <p className="small muted" style={{ overflowWrap: "anywhere" }}>Описание: «{shown.ask}»</p>}
       {error && <Banner kind="crit">{error}</Banner>}
-      {p.can_draw && (p.left === 0 ? <p className="small muted">Просьбы на этот месяц закончились. Новые появятся первого числа.</p> : (
+      {p.can_draw && <details className="compare" open={wait || undefined}><summary>{list.length > 1 || p.original ? "Нарисовать другую картинку" : "Нарисовать картинку"}</summary>{p.left === 0 ? <p className="small muted">Просьбы на этот месяц закончились. Новые появятся первого числа.</p> : (
         <form className="stack" onSubmit={(e) => { e.preventDefault(); void draw(); }}>
           <div className="field">
             <label htmlFor={id}>Что нарисовать</label>
@@ -90,7 +93,7 @@ export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
             {wait && <span className="small muted" role="status">Обычно это до минуты.{p.busy && !drawing ? " Обновите страницу чуть позже." : ""}</span>}
           </div>
         </form>
-      ))}
+      )}
       {name !== null && (
         <form className="field" onSubmit={(e) => { e.preventDefault(); void save(); }}>
           <label htmlFor={`${id}-name`}>Название шаблона</label>
@@ -101,6 +104,9 @@ export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
           </div>
         </form>
       )}
+      </details>}
+      </div>
+      </div>
     </section>
   );
 }

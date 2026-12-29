@@ -6,11 +6,11 @@
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/stubs" "$T/state" "$T/down" "$T/sent"
+mkdir -p "$T/stubs" "$T/state" "$T/down" "$T/sent" "$T/certs"
 TOKEN='1234567890:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 
 sed -e "s#^export LC_ALL=C.UTF-8 PATH=.*#export LC_ALL=C.UTF-8 PATH=$T/stubs:/usr/bin:/bin#" \
-    -e "s#^CHANNEL=.*#CHANNEL=$T/channel.env#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^API_FLAG=.*#API_FLAG=$T/api-enabled#" \
+    -e "s#^CHANNEL=.*#CHANNEL=$T/channel.env#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^RUN_STATE=.*#RUN_STATE=$T/mem#" -e "s#^MEMINFO=.*#MEMINFO=$T/meminfo#" -e "s#^API_FLAG=.*#API_FLAG=$T/api-enabled#" \
     -e "s#^TOKEN_ENV=.*#TOKEN_ENV=$T/token.env#" -e "s#^BACKUP_CONF=.*#BACKUP_CONF=$T/backup.env#" -e "s#^BACKUP_OK=.*#BACKUP_OK=$T/last-ok#" \
     -e "s#^UPKEEP_OK=.*#UPKEEP_OK=$T/upkeep-ok#" -e "s#^UPKEEP_LOCK=.*#UPKEEP_LOCK=$T/upkeep.lock#" -e "s#^UPKEEP_TIMER=.*#UPKEEP_TIMER=$T/upkeep.timer#" -e "s#^UPKEEP_OFF=.*#UPKEEP_OFF=$T/upkeep.off#" \
     "$here/echo-watch" > "$T/echo-watch"
@@ -49,6 +49,19 @@ else
 fi
 EOF
 printf '#!/bin/bash\n[[ ! -e %s/down/hold ]] || echo caddy; echo cloud-init\n' "$T" > "$T/stubs/apt-mark"
+cat > "$T/stubs/df" <<EOF
+#!/bin/bash
+[[ ! -e $T/down/df ]] || exit 1
+if [[ \$1 == -Pi ]]; then echo "Filesystem Inodes IUsed IFree IUse% Mounted on"; v=\$(cat $T/inodes)
+else echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; v=\$(cat $T/disk); fi
+echo "/dev/vda1 100 1 1 \$v /"
+EOF
+cat > "$T/stubs/openssl" <<EOF
+#!/bin/bash
+[[ \$1 == s_client ]] || exec /usr/bin/openssl "\$@"
+[[ "\$*" == *"-connect 127.0.0.1:443 -servername "* ]] || echo "неожиданно: openssl \$*" >> $T/unexpected
+cat "$T/certs/\${@: -1}" 2>/dev/null
+EOF
 chmod +x "$T/stubs"/*
 
 fails=0
@@ -57,11 +70,15 @@ run() { bash "$T/echo-watch" run > "$T/out" 2>&1; }
 count() { ls "$T/sent" | wc -l; }
 last() { cat "$T/sent/$(ls "$T/sent" | tail -n 1)"; }
 channel() { printf 'TOKEN=%s\nCHAT=-1001234567890\n' "$TOKEN" > "$T/channel.env"; }
-reset() { rm -rf "$T/state" "$T/down" "$T/sent"; mkdir -p "$T/state" "$T/down" "$T/sent"; : > "$T/curl.args"; channel; }
+cert() { /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days "$2" -subj "/CN=$1" -keyout /dev/null -out "$T/certs/$1" 2>/dev/null; }  # cert ИМЯ ДНЕЙ
+mem() { printf 'MemTotal: 1000 kB\nMemFree: 1 kB\nMemAvailable: %s kB\n' "$1" > "$T/meminfo"; }
+reset() { echo 25% > "$T/disk"; echo 3% > "$T/inodes"; mem 800; rm -rf "$T/state" "$T/mem" "$T/down" "$T/sent"; mkdir -p "$T/state" "$T/down" "$T/sent"; : > "$T/curl.args"; channel; }
 age() {  # age КЛЮЧ СЕКУНДЫ: будто все, что записано о беде, случилось раньше
-  local f=$T/state/$1 a b c d; read -r a b c d < "$f"
+  local f=$T/mem/$1 a b c d; read -r a b c d < "$f"
   (( a == 0 )) || a=$((a - $2)); (( b == 0 )) || b=$((b - $2)); (( d == 0 )) || d=$((d - $2)); echo "$a $b $c $d" > "$f"
+  [[ -d $T/state/$1.tmp ]] || cp "$f" "$T/state/$1"
 }
+for d in echo-ai.tech www.echo-ai.tech app.echo-ai.tech api.echo-ai.tech; do cert "$d" 60; done
 echo 'TOKEN_ENC_KEY=x' > "$T/token.env"; : > "$T/api-enabled"; : > "$T/backup.env"
 echo "$(date +%s) db=x" > "$T/last-ok"
 
@@ -102,7 +119,7 @@ echo "== API, остановленный таймер, ключ, копия"
 reset; : > "$T/down/api"; : > "$T/down/stopped-echo-notify.timer"; run; age api 600; age timer_echo-notify 600; run
 chk '[[ $(count) == 2 ]] && grep -rq "API кабинета не отвечает" "$T/sent" && grep -rq "таймер echo-notify включен, но остановлен" "$T/sent"' "API и таймер"
 reset; rm "$T/api-enabled"; : > "$T/down/api"; run
-chk '[[ $(count) == 0 && ! -e $T/state/api ]]' "API выключен намеренно (нет api-enabled): не проверяется"
+chk '[[ $(count) == 0 && ! -e $T/mem/api ]]' "API выключен намеренно (нет api-enabled): не проверяется"
 : > "$T/api-enabled"
 reset; : > "$T/token.env"; run
 chk '[[ $(count) == 1 ]] && last | grep -q "token.env"' "пустой файл ключа"
@@ -126,6 +143,59 @@ chk '[[ $(count) == 0 ]] && grep -q "проход пропущен" "$T/out"' "�
 exec 5>&-; run; chk '[[ $(count) == 2 ]]' "обновление кончилось сбоем: сообщено о сбое и о сроке"
 rm "$T/upkeep.lock"; mkdir "$T/upkeep.lock"; reset; : > "$T/down/failed-echo-upkeep.service"; run; chk '[[ $(count) == 2 ]]' "файл блокировки не читается: сторож не молчит"
 rm -r "$T/upkeep.lock" "$T/upkeep.timer" "$T/upkeep-ok"
+
+echo "== место на диске: 80% заранее, 95% сразу"
+reset; echo 79% > "$T/disk"; echo 79% > "$T/inodes"; run
+chk '[[ $(count) == 0 && ! -e $T/mem/disk_low ]]' "79%: тишина"
+echo 80% > "$T/disk"; run
+chk '[[ $(count) == 0 ]]' "80% одним проходом: всплеск, еще не сообщаем"
+age disk_low 600; run
+chk '[[ $(count) == 1 ]] && last | grep -q "место на диске кончается: занято 80%"' "80% держится: сообщено"
+echo 94% > "$T/disk"; run; chk '[[ $(count) == 1 ]]' "94%: второго сообщения нет"
+echo 95% > "$T/disk"; run
+chk '[[ $(count) == 2 ]] && last | grep -q "диск почти полон: занято 95%"' "95%: сразу, хотя о 80% уже сказано"
+echo 25% > "$T/disk"; run; age disk_low 2000; age disk_full 2000; run
+chk '[[ $(count) == 4 ]] && grep -rq "прошло: место на диске" "$T/sent" && grep -rq "прошло: диск почти полон" "$T/sent"' "место освободили: прошло"
+reset; echo 80% > "$T/inodes"; run; age disk_low 600; run
+chk '[[ $(count) == 1 ]] && last | grep -q "место на диске кончается"' "кончаются inode при свободном месте: сообщено"
+reset; echo 100% > "$T/disk"; : > "$T/down/df"; run
+chk '[[ $(count) == 0 ]] && grep -q "место на диске не прочитано" "$T/out"' "df не ответил: пишем в журнал, не выдумываем"
+
+echo "== диск полон: отметки в памяти, без сообщения каждый проход"
+reset; mkdir -p "$T/state/disk_full.tmp"; echo 100% > "$T/disk"; run; run; run
+chk '[[ $(count) == 1 && ! -e $T/state/disk_full ]] && grep -q "отметка disk_full не записана на диск" "$T/out"' "на диск не записать: сообщение одно"
+echo 25% > "$T/disk"; run; age disk_full 2000; run
+chk '[[ $(count) == 2 ]] && last | grep -q "прошло: диск почти полон"' "отметка только в памяти: «прошло» тоже приходит"
+reset; echo 100% > "$T/disk"; run; rm -r "$T/mem"; run
+chk '[[ $(count) == 1 ]]' "после перезагрузки (память пуста) отметка берется с диска"
+mkdir "$T/mem/disk_full.tmp"; run
+chk '[[ $(count) == 1 && ! -e $T/mem/disk_full && -e $T/state/disk_full ]]' "в память не записать: старая отметка не остается"
+reset; echo 95% > "$T/disk"; run; rm -r "$T/mem"; : > "$T/mem"; run
+chk '[[ $(count) == 1 ]] && grep -q "отметки только на диске" "$T/out"' "нет каталога в памяти: работаем по диску"
+rm "$T/mem"
+
+echo "== память: доступно меньше 10%"
+reset; mem 100; run; chk '[[ $(count) == 0 && ! -e $T/mem/memory ]]' "10%: тишина"
+mem 99; run; chk '[[ $(count) == 0 ]]' "9% одним проходом: еще не сообщаем"
+age memory 600; run
+chk '[[ $(count) == 1 ]] && last | grep -q "мало свободной памяти: доступно меньше 10%"' "9% держится: сообщено"
+reset; echo мусор > "$T/meminfo"; run
+chk '[[ $(count) == 0 ]] && grep -q "память не прочитана" "$T/out"' "не прочитано: только журнал"
+
+echo "== сертификаты: меньше 14 дней"
+reset; cert app.echo-ai.tech 15; run; chk '[[ $(count) == 0 && ! -e $T/mem/cert ]]' "15 дней: тишина"
+cert app.echo-ai.tech 13; run; chk '[[ $(count) == 0 ]]' "13 дней одним проходом: еще не сообщаем"
+rm "$T/certs/api.echo-ai.tech"; age cert 600; run
+chk '[[ $(count) == 1 ]] && last | grep -q "сертификат HTTPS не продлен.*(app.echo-ai.tech, api.echo-ai.tech)"' "13 дней и сертификата нет: одно сообщение с обоими адресами"
+reset; : > "$T/down/stopped-caddy.service"; run
+chk '[[ ! -e $T/mem/cert ]]' "Caddy стоит: о сертификатах не гадаем"
+cert app.echo-ai.tech 60; cert api.echo-ai.tech 60
+chk 'diff <(sed -nE "s/^([a-z.-]*echo-ai\.tech) \{\$/\1/p" "$here/Caddyfile" | sort) <(sed -n "s/^CERT_DOMAINS=\"\(.*\)\"\$/\1/p" "$here/echo-watch" | tr " " "\n" | sort)' "проверяются все наши адреса из Caddyfile"
+
+echo "== настоящие df и /proc/meminfo читаются"
+reset; mv "$T/stubs/df" "$T/df.stub"; cp /proc/meminfo "$T/meminfo"; run
+chk '! grep -q "не прочитан" "$T/out"' "формат вывода разобран"
+mv "$T/df.stub" "$T/stubs/df"
 
 echo "== не доставлено: повтор следующим проходом"
 for how in telegram reject; do

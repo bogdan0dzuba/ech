@@ -259,9 +259,8 @@ def _sync_pages(db: Session, row: PageWatch, urls: dict | None, subject: str) ->
     списке статьи блога на поддомене. urls None: карту не прочитали, ее адреса остаются прежними. Ответ: есть ли о чем
     спрашивать, хотя карты нет (статьи блога)."""
     blog = page_watch_recent.blog_urls(db, row.client_id, subject, now())
-    if urls is None and not blog:
-        return False
-    if row.subject != subject:
+    known = urls is not None or bool(blog)
+    if known and row.subject != subject:
         forget(db, row.client_id)
         db.refresh(row)
         row.subject = subject
@@ -278,7 +277,7 @@ def _sync_pages(db: Session, row: PageWatch, urls: dict | None, subject: str) ->
         db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == row.client_id, PageWatchPage.url.in_(gone)))
     if keep - have:
         db.execute(insert(PageWatchPage), [{"client_id": row.client_id, "url": u} for u in sorted(keep - have)])
-    return True
+    return known
 
 
 def _inspect(to: _Target, google: _Google, api, budget: Budget, counts: Counter) -> str | None:

@@ -381,6 +381,16 @@ def test_blog_out_of_reach_is_unknown(blogger, db, ggw, change):  # noqa: F811
         assert (r.total, r.checked) == (31, 31)
 
 
+@pytest.mark.parametrize("change", [{"indexable": False}, {"enabled": False}])
+def test_blog_closed_later_is_not_asked_even_without_the_site_map(blogger, db, ggw, change):  # noqa: F811
+    blog_pass(db, blogger, ggw, 0)
+    db.execute(update(ClientBlog).values(**change))
+    db.commit()
+    r, api = blog_pass(db, blogger, ggw, 10, site=FakeSite({}))
+    assert (r.recent_state, r.total, r.checked, len(api.asked)) == (None, 31, 31, 31)
+    assert recent.look(db, blogger, now()).stuck == 0
+
+
 @pytest.mark.parametrize("off", ["enabled", "verified_at", "blog_place", "host"])
 def test_only_the_working_blog_counts(blogger, db, ggw, off):  # noqa: F811
     """Блог выключен, имя не подтверждено или чужое, статьи выходят в разделе сайта: как раньше, поддомен не в счет."""

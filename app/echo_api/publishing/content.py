@@ -453,6 +453,11 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
     for channel, var in current.items():
         pub = _pub(db, art.id, channel)
         started = _started(pub)
+        if var.edited_at is not None:
+            # текст переделал клиент (rewrite.py): файл из репозитория его не заменяет. Статья сменилась: пусть сверит снова
+            if article_changed and not started and var.approved_sha256 is not None:
+                var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
+            continue
         if var.origin == "auto":
             # анонс собрал сервер (crosspost.py), в репозитории статей его нет. Пока он ждет, готовый анонс из репозитория
             # его заменяет, а новый текст статьи снимает; отправленный не меняется, и это не отказ импорта

@@ -1598,15 +1598,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoLeft = () => 30 - [...demoDrafts.values()].reduce((n, x) => n + x.list.length - 1, 0);
   const demoDraft = (id: string, channel: string): import("./types").PostDraft => {
     const dr = demoDrafts.get(`${id}/${channel}`);
-    const site = channel === "site";
-    return { sha: dr ? `demo-${id}-${channel}-${dr.at}` : null, edited: site ? !!dr?.at : !!dr, approved: !!dr?.approved, can_rewrite: true, left: demoLeft(), busy: false,
+    return { sha: dr ? `demo-${id}-${channel}-${dr.at}` : null, edited: !!dr, approved: !!dr?.approved, can_rewrite: true, left: demoLeft(), busy: false,
       versions: (dr?.list ?? []).map((v, n) => ({ id: v.id, ask: v.ask, current: n === dr?.at, note: null })) };
   };
   const postCalls = new Map<string, string>(); // призывы: по статье и общий (ключ "")
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
     const open = ["in_review", "approved", "scheduled"].includes(a.status);
     const extra = demoDrafts.get(`${a.id}/site`);
-    const card = { ...a, blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra?.at && a.status !== "in_review" } : null };
+    const card = { ...a, blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra && a.status !== "in_review" } : null };
     if (declinedAnnouncements.has(a.id)) return { ...card, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
     const all = params.get("mock_posts") === "all"; // все сети сразу: вкладки каналов в карточке статьи
     if (!open || !(telegramStates.get(telegramKey())?.autopost || params.get("mock_posts") === "1" || all)) return { ...card, announcements: [] };
@@ -1632,7 +1631,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   /** Другая версия черновика. Текст статьи другой: прежнее «Утвердить» к нему не относится. */
   const demoShow = (a: import("./types").ArticleDetail, channel: string, dr: DemoDraft, at: number) => {
     demoDrafts.set(`${a.id}/${channel}`, { ...dr, at, approved: false });
-    if (channel === "site") { a.content_sha256 = at ? `demo-${a.id}-site-${at}` : `mock-${a.id}-v1`; a.status = "in_review"; save(); }
+    if (channel === "site") { a.content_sha256 = `demo-${a.id}-site-${at}`; a.status = "in_review"; save(); }
     return withAnnouncements(a);
   };
   const handedOver = new Set<string>();

@@ -3,8 +3,8 @@
 - Нейросеть видит статью абзацами с номерами и возвращает только измененные: остальное остается слово в слово, а
   просьба стоит меньше. Картинки и таблицы, которых просьба не касается, не меняются.
 - Измененная статья это другая версия: свой content_sha256, статус in_review. Записи импорта о ней нет, поэтому система
-  ее сама не примет (service_publication.acceptable), нужен «Утвердить» клиента. Вернули исходный текст: статья снова
-  та, что пришла из репозитория.
+  ее сама не примет (service_publication.acceptable), нужен «Утвердить» клиента. Возврат к первой версии ждет его же:
+  файл в репозитории с тех пор мог смениться, а выйдет то, что клиент видит на экране.
 - `Article.source_sha256` хранит хеш файла, из которого текст переделан: по нему импорт узнает, что файл прежний
   (content.import_article). Пусто: клиент статью не менял.
 Посты соцсетей этой правкой не меняются, кроме тех, которые сервер соберет из статьи после ее выхода.
@@ -15,20 +15,22 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api.models import Article, ArticleMedia, DraftVersion, Publication
+from echo_api.models import Article, ArticleMedia, Publication
 
 from . import media, post_calls, prices, promo, rewrite
 from .announce import _MONEY
-from .content import _started
+from .content import out_of_reach
 from .marker import sha256_text
 from .mdrender import render_markdown
 from .repo_format import too_heavy
 
 CHANNEL = "site"
 MAX_TOKENS = 6000
+LEAST = 1400  # копеек: столько резервирует одна попытка у статьи до 40 000 знаков
 MAX_SOURCE = 40_000  # знаков: длиннее статью целиком не показать, просьбу не принимаем
 MAX_TITLE = 150
-_LINK = re.compile(r"\]\(\s*<?([^\s)>]+)|(?:https?://|\bwww\.)[^\s)<>\]]+", re.I)
+# адрес в ссылке, в определении «[1]: адрес» и просто в тексте
+_LINK = re.compile(r"\]\(\s*<?([^\s)>]+)|^[ \t>]*\[[^\]\n]+\]:\s*<?([^\s>]+)|(?:https?://|\bwww\.)[^\s)<>\]]+", re.I | re.M)
 _IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _STEM = re.compile(r"\]\(([^()\s/]+)\.media/")
 _HTML = re.compile(r"<[a-zA-Z/!?]")
@@ -61,15 +63,11 @@ def blocks(body: str) -> list[str]:
     return ["\n".join(b) for b in out if b]
 
 
-def site_pub(db: Session, article_id) -> Publication | None:
-    return db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == CHANNEL)
-                     .execution_options(populate_existing=True))
-
-
 def open_for_edit(db: Session, art: Article) -> bool:
-    """Статья еще не уходила на сайт, не снята и не отклонена, а ее текст целиком в базе."""
+    """Статья еще не уходила на сайт и не выдана человеку для ручной публикации, не снята и не отклонена, а ее текст
+    целиком в базе."""
     return (art.source == "import" and art.withdrawn_at is None and art.status in ("in_review", "approved")
-            and bool((art.body_md or "").strip()) and not _started(site_pub(db, art.id)))
+            and bool((art.body_md or "").strip()) and not out_of_reach(db, art.client_id, art.id))
 
 
 def _planned(db: Session, art: Article, channel: str, now: datetime) -> dict:
@@ -116,7 +114,10 @@ def _merge(answer: str, old: str) -> str | None:
     for number, value in data["blocks"].items():
         if not re.fullmatch(r"\d{1,4}", number) or not 1 <= int(number) <= len(rows) or not isinstance(value, str):
             return None
-        rows[int(number) - 1] = value.strip().translate(rewrite._YO)
+        # абзац внутри пункта списка держится на отступе, а нейросеть его теряет
+        indent = re.match(r"[ \t]*", rows[int(number) - 1])[0]
+        value = value.strip().translate(rewrite._YO)
+        rows[int(number) - 1] = value and indent + re.sub(r"\n[ \t]*\n(?=\S)", "\n\n" + indent, value)
     return "# " + (" ".join(data.get("title", "").translate(rewrite._YO).split()) or title) + "\n\n" + "\n\n".join(r for r in rows if r)
 
 
@@ -126,20 +127,24 @@ def _check(answer: str, job: rewrite.Job) -> tuple[str | None, str, list[str]]:
 
 
 def _links(text: str) -> set[str]:
-    return {(m[1] or m[0]).rstrip(".,;:") for m in _LINK.finditer(text)}
+    return {(m[1] or m[2] or m[0]).rstrip(".,;:") for m in _LINK.finditer(text)}
+
+
+def _odd(text: str) -> set[str]:
+    return {ch for ch in text if rewrite.hidden_symbols(ch)}
 
 
 def problems(text: str, job: rewrite.Job) -> list[str]:
     """Что в новом тексте не так. Сравниваем с прежним: то, что в статье уже было, приняли раньше."""
     out = []
     (title, body), (_, old_body) = split(text), split(job.old)
-    if rewrite.hidden_symbols(text) or _H1.search(body) or re.search(r"[<>]", title) \
+    if _odd(text) - _odd(job.old) or _H1.search(body) or re.search(r"[<>]", title) \
             or len(_HTML.findall(body)) > len(_HTML.findall(old_body)):
         out.append("format")
-    foreign = _links(text) - _links(job.old) or any(
-        rewrite._said(rule, text) - rewrite._said(rule, job.old) for rule in (post_calls._ADDRESS, rewrite._STRANGE))
-    if foreign or sorted(_IMAGE.findall(body)) != sorted(_IMAGE.findall(old_body)) \
-            or "@" in rewrite.new_words(text, job.old) or rewrite._CONTACT.search(text):
+    foreign = any(rewrite._said(rule, text) - rewrite._said(rule, job.old)
+                  for rule in (post_calls._ADDRESS, rewrite._STRANGE, rewrite._CONTACT))
+    if foreign or _links(text) != _links(job.old) or sorted(_IMAGE.findall(body)) != sorted(_IMAGE.findall(old_body)) \
+            or "@" in rewrite.new_words(text, job.old):
         out.append("article_link")
     if not min(1000, len(old_body)) <= len(body) <= job.longest or len(body) < len(old_body) * 0.4 \
             or not 0 < len(title) <= max(MAX_TITLE, len(split(job.old)[0])) or too_heavy(body):
@@ -165,13 +170,8 @@ def _fits(db: Session, art: Article, channel: str, text: str) -> bool:
 
 def _put(db: Session, art: Article, channel: str, text: str, now: datetime) -> None:
     title, body = split(text)
-    source = art.source_sha256 or art.content_sha256
-    first = db.scalar(select(DraftVersion.body).where(
-        DraftVersion.article_id == art.id, DraftVersion.channel == CHANNEL, DraftVersion.status == "original"))
-    if text == first:  # вернули то, что пришло из репозитория: статья снова наша и выходит как раньше
-        art.source_sha256, art.content_sha256 = None, source
-    else:
-        art.source_sha256, art.content_sha256 = source, sha256_text("client\n" + str(art.id) + "\n" + text)
+    art.source_sha256 = art.source_sha256 or art.content_sha256
+    art.content_sha256 = sha256_text("client\n" + str(art.id) + "\n" + text)
     html = _render(db, art, body)
     if html is None:
         raise rewrite.RewriteError("rewrite_article_link")
@@ -191,7 +191,7 @@ def card(db: Session, art: Article, now: datetime) -> dict | None:
     """Состояние черновика статьи для карточки. None: менять уже нельзя."""
     if not open_for_edit(db, art):
         return None
-    ready, left = rewrite.state(db, art, now)
+    ready, left = rewrite.state(db, art, now, LEAST)
     return {"sha": art.content_sha256, "edited": art.source_sha256 is not None,
             "approved": art.source_sha256 is not None and art.approved_sha256 == art.content_sha256,
             "can_rewrite": ready, "left": left, **rewrite.history(db, art, CHANNEL, text_of(art), now)}

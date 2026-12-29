@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from sqlalchemy import String, and_, case, cast, delete, select, text, update
+from sqlalchemy import String, and_, case, cast, delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import service_hold
@@ -167,6 +167,11 @@ def site_started(db, article_id) -> bool:
     return _started(_pub(db, article_id, "site"))
 
 
+def file_sha(article=Article):
+    """Хеш файла в репозитории. У статьи, которую переделал клиент, свой content_sha256 (rewrite_site.py)."""
+    return func.coalesce(article.source_sha256, article.content_sha256)
+
+
 def out_of_reach(db: Session, client_id, article_id) -> bool:
     """Статью уже не остановить: выход на сайт начат или ее текст выдан человеку для ручной публикации."""
     site = _pub(db, article_id, "site")
@@ -215,8 +220,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         # вышла бы второй записью с тем же текстом; отказ, решает человек (Issue #619)
         twin = db.scalar(select(Article.id).join(Publication, (Publication.article_id == Article.id)
                                                  & (Publication.channel == "site"))
-                         .where(Article.client_id == client_id, Article.content_sha256 == item.content_sha256,
-                                Article.slug != item.slug,
+                         .where(Article.client_id == client_id, Article.slug != item.slug,
+                                file_sha(Article) == item.content_sha256,
                                 Publication.status.in_(STARTED) | Publication.maybe_posted.is_(True)).limit(1))
         if twin is not None:
             return ImportResult("refused", None, "same_text_started")
@@ -301,7 +306,7 @@ def _kept_by_client(db: Session, art: Article, item, now: datetime) -> bool:
     if art.source_sha256 is None or art.withdrawn_at is not None or art.status not in ("in_review", "approved"):
         return False
     if art.source_sha256 != item.content_sha256:
-        art.source_sha256 = item.content_sha256
+        art.source_sha256, art.publish_after = item.content_sha256, item.publish_after
         audit(db, art.client_id, "article_kept_by_client", role="system", object_id=art.id, now=now,
               new_sha=item.content_sha256, merge_sha=item.merge_sha)
     return True

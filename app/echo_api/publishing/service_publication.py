@@ -71,7 +71,7 @@ def acceptable():
     waits = select(AuditLog.id).where(AuditLog.client_id == twin.client_id, AuditLog.object_id == cast(twin.id, String),
                                       AuditLog.action == restore_guard.CLIENT_DECIDES)
     declined = select(twin.id).where(
-        twin.client_id == Article.client_id, twin.id != Article.id, twin.content_sha256 == Article.content_sha256,
+        twin.client_id == Article.client_id, twin.id != Article.id, content.file_sha(twin) == Article.content_sha256,
         twin.status.in_(("rejected", "revision_requested"))
         | and_(twin.approved_sha256.is_(None), waits.correlate(twin).exists()))
     return and_(

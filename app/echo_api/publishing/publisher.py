@@ -446,7 +446,8 @@ class Publisher:
                      service_publication.candidate(now))),
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
             # анонс без согласования варианта или без разрешения клиента на канал работой не считается
-            or_(Publication.channel == "site", and_(variant_ready, crosspost.may_send(now))),
+            or_(and_(Publication.channel == "site", ~crosspost.rewriting(Publication.article_id, "site", now)),
+                and_(variant_ready, crosspost.may_send(now))),
             # запрет новых статей, пока мало страниц в индексе Google (решение 1344): анонсы вышедших идут
             or_(Publication.channel != "site", not_(page_watch_gate.blocking(Client.id, now))))
         return or_(reconcile, restored, follow, claimable)
@@ -1250,6 +1251,8 @@ class Publisher:
                            and_(Publication.channel == "site", Article.status == "in_review",
                                 Article.source == "import", service_publication.candidate(now))),
                        Article.withdrawn_at.is_(None),
+                       # клиент ждет новый текст статьи (rewrite_site.py): прежний не выпускаем
+                       or_(Publication.channel != "site", ~crosspost.rewriting(Publication.article_id, "site", now)),
                        or_(Article.publish_after.is_(None), Article.publish_after <= now))
                 .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at,
                           Publication.channel)

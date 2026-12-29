@@ -89,6 +89,7 @@ from .content import (
     ImportedMedia,
     ImportedVariant,
     ImportResult,
+    file_sha,
     files_returned,
     import_article,
     lock_client,
@@ -508,7 +509,7 @@ def _active_state(db, client_id, slug: str) -> tuple[tuple[int, int] | None, boo
     """Месяц статьи, занятое место и хеш отклоненного текста. Вышедшую статью импорт не меняет.
     Отклоненная статья учитывается в потолке месяца, но вернется в очередь только при смене текста."""
     row = db.execute(select(Article.publish_after, Article.status, Article.withdrawn_at,
-                            func.coalesce(Article.source_sha256, Article.content_sha256).label("content_sha256"))
+                            file_sha().label("content_sha256"))
                      .where(Article.client_id == client_id, Article.slug == slug)).first()
     if row is None:
         return None, False, None

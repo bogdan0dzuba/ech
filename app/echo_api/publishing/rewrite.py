@@ -52,7 +52,7 @@ SHOWN = 20  # версий в карточке
 ON_KEY = "draft_rewrite.on"  # нет записи: выключено у всех, пока не включит суперадмин
 CONTACT = "КОНТАКТ"
 _CONTACT = re.compile(r"\b" + CONTACT + r"\d*\b")  # метка заглавными: «контакты розетки» и «ВКонтакте» это слова
-LEAST = 600  # копеек: примерно столько резервирует одна попытка
+LEAST = 600  # копеек: примерно столько резервирует одна попытка у поста, у статьи больше (rewrite_site.LEAST)
 MIN_LEN, LONG_LEN = 200, 2800
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
@@ -552,11 +552,11 @@ def attach(db: Session, art: Article, items: list[dict], now: datetime) -> list[
     return items
 
 
-def state(db: Session, art: Article, now: datetime) -> tuple[bool, int]:
+def state(db: Session, art: Article, now: datetime, least: int = LEAST) -> tuple[bool, int]:
     """(можно ли просить, сколько просьб осталось)."""
     spent, asks = _month(db, art.client_id, now)
     return bool(available(db, art.client_id, now)), (
-        max(0, ASKS_PER_MONTH - asks) if spent + LEAST <= CLIENT_MONTH_KOP else 0)
+        max(0, ASKS_PER_MONTH - asks) if spent + least <= CLIENT_MONTH_KOP else 0)
 
 
 def history(db: Session, art: Article, channel: str, body: str | None, now: datetime) -> dict:

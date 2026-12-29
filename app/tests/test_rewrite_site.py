@@ -1,14 +1,16 @@
 """Клиент переделывает текст статьи на сайте (publishing/rewrite_site.py): версии, проверка ответа, импорт. Без сети."""
 import dataclasses
 import json
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select, update
 from test_article_announcements_api import URL, packet
+from test_crosspost import World, article
 from test_draft_rewrite import HEADERS, PRICE, Chat, sample  # noqa: F401
 from test_publisher import T0
 
-from echo_api.models import Article, DraftVersion, Publication
+from echo_api.models import Article, DraftVersion, Publication, now
 from echo_api.publishing import content, publisher, rewrite, rewrite_site, service_publication
 from echo_api.publishing.mdrender import render_markdown
 
@@ -87,10 +89,112 @@ def test_system_never_accepts_the_text_of_the_client(site, db):
     assert db.scalar(ok) is None and art.title == "Где мерить высоту шкафов" and art.source_sha256 == source
     first = card(web, aid)["site_draft"]["versions"][0]["id"]
     back = web.put(f"{URL}/{aid}/announcements/site/version", json={"id": first}, headers=HEADERS)
-    assert back.status_code == 200 and back.json()["site_draft"]["edited"] is False
+    assert back.status_code == 200 and back.json()["site_draft"]["edited"] is True
     art = art_of(db, aid)
-    assert (art.content_sha256, art.source_sha256, art.html) == (source, None, render_markdown(MD))
-    assert db.scalar(ok) == aid  # вернули наш текст: выходит как раньше
+    assert (art.source_sha256, art.html) == (source, render_markdown(MD)) and art.content_sha256 != source
+    assert db.scalar(ok) is None
+
+
+@pytest.mark.parametrize("withdrawn", [True, False])
+def test_first_version_does_not_pass_for_the_new_file(site, db, withdrawn):
+    """Файл сменился после переделки: возврат первой версии это старый текст, система его не выпустит."""
+    web, client, aid = site
+    ask(web, aid, Chat(SHORT))
+    db.execute(update(Article).values(withdrawn_at=T0 if withdrawn else None))
+    db.commit()
+    new = file(MD + "\n\nНовый абзац.")
+    content.import_article(db, client.id, new, now=T0)
+    db.commit()
+    first = card(web, aid)["site_draft"]["versions"][0]["id"]
+    assert web.put(f"{URL}/{aid}/announcements/site/version", json={"id": first}, headers=HEADERS).status_code == 200
+    content.import_article(db, client.id, new, now=T0)
+    db.commit()
+    art = art_of(db, aid)
+    assert art.source_sha256 == new.content_sha256 != art.content_sha256 and art.html == render_markdown(MD)
+    assert db.scalar(select(Article.id).where(service_publication.acceptable())) is None
+
+
+def test_renamed_file_does_not_bring_the_declined_text_back(site, db):
+    web, client, aid = site
+    ask(web, aid, Chat(SHORT))
+    db.execute(update(Article).values(status="rejected"))
+    db.commit()
+    got = content.import_article(db, client.id, dataclasses.replace(file(), slug="drugoe-imya"), now=T0)
+    db.commit()
+    assert got.status == "created"
+    assert db.scalar(select(Article.id).where(service_publication.acceptable())) is None
+
+
+def test_renamed_file_of_a_published_article_is_refused(site, db):
+    web, client, aid = site
+    ask(web, aid, Chat(SHORT))
+    db.execute(update(Publication).where(Publication.channel == "site").values(status="published"))
+    db.commit()
+    got = content.import_article(db, client.id, dataclasses.replace(file(), slug="drugoe-imya"), now=T0)
+    assert (got.status, got.reason) == ("refused", "same_text_started")
+
+
+def test_new_date_of_the_file_reaches_the_edited_article(site, db):
+    web, client, aid = site
+    ask(web, aid, Chat(SHORT))
+    later = T0 + timedelta(days=9)
+    content.import_article(db, client.id, dataclasses.replace(file(MD + "\n\nЕще."), publish_after=later), now=T0)
+    db.commit()
+    assert art_of(db, aid).publish_after == later
+
+
+@pytest.mark.parametrize("change", [{"status": "revision_requested"}, {"status": "rejected"}, {"withdrawn_at": T0},
+                                    {"source": "api"}])
+def test_only_a_waiting_article_can_be_changed(site, db, change):
+    web, _, aid = site
+    db.execute(update(Article).values(**change))
+    db.commit()
+    assert card(web, aid)["site_draft"] is None
+    chat = Chat(SHORT)
+    assert ask(web, aid, chat).json() == {"error": "not_decidable"} and not chat.asked
+
+
+def test_text_given_to_a_person_is_not_changed(site, db):
+    """Текст уже скопировали для ручной публикации: на сайте окажется он."""
+    web, client, aid = site
+    pub = db.scalar(select(Publication.id).where(Publication.channel == "site"))
+    content.audit(db, client.id, "manual_text_shown", role="client", object_id=pub, now=T0)
+    db.commit()
+    assert ask(web, aid, Chat(SHORT)).json() == {"error": "not_decidable"}
+
+
+def test_approval_ends_with_the_change_and_old_price_stays_old(site, db):
+    web, _, aid = site
+    db.execute(update(Article).values(status="approved", approved_sha256=Article.content_sha256, approved_at=T0,
+                                      price_sha="0" * 64))
+    db.commit()
+    ask(web, aid, Chat(SHORT))
+    art = art_of(db, aid)
+    assert (art.approved_sha256, art.approved_at, art.approved_by) == (None, None, None)
+    assert art.price_sha in (None, "0" * 64)  # просьба старую цену не подтверждает
+
+
+def test_too_long_article_is_refused_before_paying(site, db):
+    web, _, aid = site
+    db.execute(update(Article).values(body_md=(P * 5 + "\n\n") * 100))
+    db.commit()
+    chat = Chat(SHORT)
+    assert ask(web, aid, chat).json() == {"error": "rewrite_long"} and not chat.asked
+
+
+def test_old_article_does_not_leave_while_the_new_one_is_written(db):
+    w = World(db)
+    aid = article(db, w.cid)
+    row = DraftVersion(client_id=w.cid, article_id=aid, channel="site", status="working", cost_kop=1, day=T0.date(),
+                       created_at=w.clock() + timedelta(minutes=20))
+    db.add(row)
+    db.commit()
+    w.run(times=4)
+    assert w.site.calls == 0
+    row.status = "failed"
+    db.commit()
+    w.run(times=3)
+    assert w.site.calls == 1
 
 
 @pytest.mark.parametrize("status,withdrawn,kept", [("in_review", False, True), ("revision_requested", False, False),
@@ -116,9 +220,11 @@ def test_new_file_from_the_repository(site, db, status, withdrawn, kept):
     ({"2": P * 4 + " <script>x</script>"}, "", "format"), ({"2": "# Заголовок\n\n" + P * 4}, "", "format"),
     ({"99": "нет такого"}, "", "format"), ({"2": P * 4 + " Всего 5 000 руб."}, "", "price"),
     ({"2": P * 4 + " Гарантируем результат."}, "", "promise"), ({"2": P * 4 + " Высота 91 см."}, "", "number"),
-    ({"2": "", "3": "", "4": "", "6": "", "7": ""}, "", "length"), ({}, "", "same"), ({}, "ш" * 200, "length"),
+    ({"2": "", "3": "", "4": "", "7": ""}, "", "length"), ({}, "", "same"), ({}, "ш" * 200, "length"),
     ({"2": P * 4 + " Спросите мастера Ивана Петрова."}, "", "personal"),
     ({"2": P * 4 + " Пишите КОНТАКТ1"}, "", "article_link"),
+    ({"6": P * 5}, "", "article_link"), ({"6": P * 5 + "[b][q]\n\n[q]: /zakaz"}, "", "article_link"),
+    ({"2": P * 4 + "[b][q]\n\n[q]: /zakaz"}, "", "article_link"), ({"2": P * 4 + "нев\u200bидимка"}, "", "format"),
     ({"2": P * 4 + "![x](01.media/a.png)"}, "", "article_link")])
 def test_answer_is_checked(site, db, blocks, title, code):
     web, _, aid = site
@@ -163,3 +269,31 @@ def test_full_answer_fits_the_limit():
     """Самая длинная обычная статья: две попытки дешевле 30 рублей, в 300 рублей входит от 10 просьб."""
     chars = 20_000 + len(rewrite_site.SYSTEM) + 2 * rewrite_site.MAX_TOKENS + 2000
     assert PRICE.quote(chars, rewrite_site.MAX_TOKENS) * rewrite.TRIES < 3000
+
+
+def test_odd_symbols_that_were_in_the_article_do_not_block_it(site, db):
+    """Импорт такие знаки принимает: просьба о другом абзаце из-за них не проваливается."""
+    web, client, aid = site
+    content.import_article(db, client.id, file(MD + "\n\nСлово\u00adперенос,\tтабуляция и КОНТАКТ1."), now=T0)
+    db.commit()
+    assert ask(web, aid, Chat(SHORT)).status_code == 200
+
+
+def test_paragraph_inside_a_list_item_keeps_its_place():
+    old = "# Т\n\n1. пол\n\n   продолжение\n\n2. стена"
+    text = rewrite_site._merge(reply({"2": "другое\n\nи еще"}), old)
+    assert text == "# Т\n\n1. пол\n\n   другое\n\n   и еще\n\n2. стена"
+    assert render_markdown(rewrite_site.split(text)[1]).count("<ol") == 1
+    assert rewrite_site._merge(reply({"2": ""}), old) == "# Т\n\n1. пол\n\n2. стена"
+
+
+def test_code_block_is_one_paragraph():
+    assert rewrite_site.blocks("а\n\n```\nб\n\nв\n```\n\nг") == ["а", "```\nб\n\nв\n```", "г"]
+
+
+@pytest.mark.parametrize("spent,left", [(28_600, 30), (28_700, 0)])
+def test_counter_promises_only_what_the_server_allows(site, db, spent, left):
+    web, client, aid = site
+    db.add(DraftVersion(client_id=client.id, article_id=aid, channel="site", status="failed", cost_kop=spent, day=now().date()))
+    db.commit()
+    assert card(web, aid)["site_draft"]["left"] == left

@@ -453,7 +453,14 @@ def test_retry_names_the_words_that_made_an_ad(sample, db):
     assert ask(web, aid, chat).status_code == 200
     assert "Уберите или замените: «бесплатный», «позвоните»." in chat.asked[1][-1]["content"]
     said = db.scalars(select(AuditLog.detail).where(AuditLog.action == "draft_rewritten")).one()
-    assert said["tried"] == ["ad"]
+    assert said["tried"] == ["ad %d/%d" % ((rewrite.post_len(bad),) * 2)]
+
+
+def test_empty_post_with_our_link_is_seen_in_the_log():
+    """Нейросеть вернула пустой пост, ссылку поставил сервер: без второго числа это похоже на короткий текст."""
+    got = rewrite.run(KEY, JOB, Chat(answer("")))
+    own = "[Читать](%s)" % MARK  # строка со ссылкой из черновика JOB
+    assert got.tried == ("length %d/0" % rewrite.post_len(own),) * 2
 
 
 def test_gateway_failure_ends_the_list_of_tries():
@@ -486,7 +493,7 @@ def test_every_refused_try_is_in_the_log(sample, db):
     short = "**Коротко**\n\n[Читать статью](%s)" % MARK
     assert ask(web, aid, Chat("не json", answer(short))).json() == {"error": "rewrite_length"}
     said = db.scalars(select(AuditLog.detail).where(AuditLog.action == "draft_rewrite_failed")).one()
-    assert said["reason"] == "length" and said["tried"] == ["format", "length %d" % rewrite.post_len(short)]
+    assert said["reason"] == "length" and said["tried"] == ["format", "length %d/%d" % ((rewrite.post_len(short),) * 2)]
 
 
 def test_shortest_post_is_measured_like_before_sending():

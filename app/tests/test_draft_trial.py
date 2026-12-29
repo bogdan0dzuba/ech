@@ -98,7 +98,7 @@ def test_only_text_asks_twice_and_keeps_every_reply(prices, tmp_path):
     bad = HARD_GOOD.replace("Добавьте", "Это бесплатный сервис. Добавьте")
     lines, left = [], [post_answer(bad), post_answer(HARD_GOOD), post_answer(HARD_GOOD)]
     assert trial.trial(KEY, tmp_path, lines.append, lambda *a, **kw: left.pop(0), only_text=True) and left == []
-    assert "Пост: отклоненные ответы: ad" in lines and not any("Картинка" in line for line in lines)
+    assert any("отклоненные ответы: ad " in line for line in lines) and not any("Картинка" in line for line in lines)
     assert "бесплатный" in (tmp_path / "answer-1.txt").read_text(encoding="utf-8")
     assert (tmp_path / "answer-3.txt").exists() and (tmp_path / "post-2.txt").exists()
     assert not any("бесплатный" in line for line in lines)

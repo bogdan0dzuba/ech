@@ -25,7 +25,7 @@ eval "$(grep -E '^(CT|EXT)_MAX_ENTRIES=[0-9]+ (CT|EXT)_MAX_BYTES=[0-9]+$' "$here
 [[ "$PUBLIC_CLIENTS" == echo-ai ]] || fail "PUBLIC_CLIENTS в echo-ctl: «$PUBLIC_CLIENTS»"
 [[ "$(sed -n 's/^EXT=//p;s/^EXT_OWNER=//p' "$here/echo-ctl" | tr '\n' ' ')" == '$ROOT/content-ext echo-deploy ' ]] || fail "EXT и EXT_OWNER в echo-ctl не /opt/echo/content-ext и echo-deploy"
 SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid; NSSWITCH_FILE=$T/no-nsswitch
-for fn in check_sha release_api lock_id check_content_tree id_taken subid_taken subid_files_only content_resolves content_id as_content \
+for fn in check_sha release_api lock_id schema_state schema_gate check_content_tree id_taken subid_taken subid_files_only content_resolves content_id as_content \
           live_content_procs kill_content_procs snapshot_content content_clients_check ext_marker_file ext_marker ext_marker_write \
           db_ext_marker content_ext_prepare stale_work_clean ext_space_check content_import_ext; do
   def=$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")

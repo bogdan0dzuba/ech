@@ -53,7 +53,7 @@ def get_access(cur: Current = Depends(current), db: Session = Depends(get_db)):
 def put_access(body: AccessBody, tasks: BackgroundTasks, cur: Current = Depends(owner), db: Session = Depends(get_db),
                checker: ra.Checker = Depends(ra.get_checker), post: repo_notice.Post = Depends(repo_notice.get_post)):
     """Проверить доступ чтением и сохранить. Непроверенный доступ не сохраняется, прежний остается как был. О новом
-    доступе узнают владельцы проекта и команда (решение __PR__)."""
+    доступе узнают владельцы проекта и команда (решение 2109)."""
     # одобренная или просроченная заявка на удаление, закрытый клиент (#627)
     if service_hold.is_held(db, cur.client.id, service_hold.FULL):
         db.rollback()
@@ -118,7 +118,7 @@ def put_auto_merge(body: AutoMergeBody, tasks: BackgroundTasks, cur: Current = D
                    db: Session = Depends(get_db), post: repo_notice.Post = Depends(repo_notice.get_post)):
     """Согласие «сливать статьи автоматически» (Issue #755): включение с версией текста из кабинета, выключение
     одним запросом. Под остановкой обслуживания включить нельзя, выключить можно всегда. О включении узнают владельцы
-    проекта и команда (решение __PR__)."""
+    проекта и команда (решение 2109)."""
     if body.enabled and service_hold.is_held(db, cur.client.id, service_hold.FULL):
         db.rollback()
         return _error("service_hold", 409)

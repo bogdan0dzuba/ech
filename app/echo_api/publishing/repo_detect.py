@@ -763,7 +763,7 @@ def _contract(client: GitHubClient, paths: list[str], branch: str, site_url: str
     out.evidence["dir"] = fmt.dir
     if fmt.body == "html" and is_astro(_text(client, "package.json", branch) if "package.json" in paths else None):
         # markdown понимает любой сборщик .md, а HTML сайт может показать текстом с тегами, и узнали бы мы это только по
-        # первой статье (решение __PR__)
+        # первой статье (решение 2109)
         fmt = replace(fmt, body="markdown")
     elif fmt.body == "html":
         # тело html годится только сборщику Astro: Liquid, Hugo, Nunjucks обработают {{ }} и {% %} в тексте статьи, Hugo

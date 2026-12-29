@@ -546,7 +546,7 @@ def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | 
     expected_repo: репозиторий, по которому админ составил формат (предложение, этап 4а); клиент мог сменить его
     между предложением и подтверждением: тогда 409 repo_changed, формат чужого репозитория не сохраняется.
     html_checked: админ проверил пробным файлом, что сайт показывает тело HTML оформленным; без отметки новый формат с
-    телом html не принимается (html_unchecked), уже подтвержденный с html правится как прежде (решение __PR__)."""
+    телом html не принимается (html_unchecked), уже подтвержденный с html правится как прежде (решение 2109)."""
     site = site_of(db, client_id)
     hold_place(db, client_id, admin_user_id)
     row = get(db, client_id, lock=True)
@@ -627,7 +627,7 @@ def _html_body(fmt) -> bool:
 
 
 def _proposal_stale(row: RepoAccess) -> bool:
-    """Предложению больше недели или оно составлено до решения __PR__ с телом html: кабинет изучит репозиторий снова."""
+    """Предложению больше недели или оно составлено до решения 2109 с телом html: кабинет изучит репозиторий снова."""
     prop = row.format_proposal
     if isinstance(prop, dict) and prop.get("confidence") == "high" and _html_body(prop.get("format")):
         return True

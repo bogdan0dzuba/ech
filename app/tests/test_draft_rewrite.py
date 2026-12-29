@@ -395,7 +395,8 @@ def leaves(body, channel):
     ("tg", "**[Читать статью]({{article_url}})**", True), ("tg", "**[Читать статью]({article_url})**", True),
     ("tg", "«{{article_url}}", True), ("tg", "\"{{article_url}}", True), ("tg", "👉 {{article_url}}", False),
     ("tg", "- {{article_url}}", True), ("tg", "[👉]({{article_url}})", False),
-    ("tg", "[article_url](article_url)", False), ("tg", "**Читать статью: [тут]({{article_url}})**", False), ("tg", "[Читать статью]({{article_url}})", True),
+    ("tg", "[article_url](article_url)", False),
+    ("tg", "**Читать статью: [тут]({{article_url}})**", False), ("tg", "[Читать статью]({{article_url}})", True),
     ("vk", "Читать статью: {article_url}", True), ("vk", "{article_url}/", False), ("vk", "www.{article_url}", False),
     ("vk", "Читать статью: ({{article_url}})", True), ("vk", "Читать статью: {{article_url}}", True)])
 def test_accepted_post_passes_the_check_before_sending(channel, last, ok):

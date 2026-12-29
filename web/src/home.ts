@@ -5,7 +5,6 @@ import type { AiResults, HomeDone, HomeResults, Me, MetricPeriod, MetricPeriods,
 import { metrikaLead } from "./setupLead";
 import type { SetupStep } from "./setup";
 import { atLeast, hasUnnamed, UNNAMED_WHY } from "./unnamed";
-import type { ChartPoint } from "./ui/LineChart";
 import { NUMBERS_WAIT_SHORT } from "./ui/status";
 import { reasonText } from "./screens/siteHealthModel";
 import { systemTitle } from "./screens/aiVisibilityModel";
@@ -110,33 +109,11 @@ export function periodReason(p: Pick<MetricPeriods, "status" | "reason" | "sourc
   return { text: long ?? "Нет данных", link };
 }
 
-/**
- * Причина внутри фразы («Google: линии нет, <причина>.»): первая буква строчная, кроме причин, которые начинаются с
- * названия системы или сервиса (Google, Search Console, Яндекс, Вебмастер, Метрика): «google не подключен» неверно (#760).
- */
-export function reasonInline(text: string): string {
-  const t = text.replace(/\.$/, ""); // точку в конце ставит фраза («...Подключения»..» было ошибкой)
-  const first = t.split(/[\s.,:]/, 1)[0];
-  if (/^[A-Z]/.test(first) || /^(Яндекс|Вебмастер|Метрик)/.test(first)) return t;
-  return t.charAt(0).toLowerCase() + t.slice(1);
-}
-
 /** Даты окна коротко: «17.11 – 14.12», год только если окно переходит через год. */
 export function rangeText(from: string, to: string): string {
   const d = (iso: string, year: boolean) => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}${year ? `.${iso.slice(0, 4)}` : ""}` : iso);
   const cross = from.slice(0, 4) !== to.slice(0, 4);
   return `${d(from, cross)} – ${d(to, cross)}`;
-}
-
-// ---------- график ----------
-
-/** Точки одного показателя ряда: день без сбора или битое число = null (линия рвется), не ноль. */
-/** Точки ряда по дням периода (Issue #808): день без чисел (пустой, не собран) = null, а не ноль. */
-export function dayPoints(p: MetricPeriods, key: string): ChartPoint[] {
-  return (p.days ?? []).map((d) => {
-    const v = d.state === "ok" ? d.values?.[key] : null;
-    return { x: d.day, y: typeof v === "number" && Number.isFinite(v) ? v : null };
-  });
 }
 
 // ---------- план ----------

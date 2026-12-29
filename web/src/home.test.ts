@@ -3,7 +3,7 @@ import type { SetupStep } from "./setup";
 import type { AiResults, AiRunRow, HomeResults } from "./api/types";
 import { emptyHomeResults } from "./screens/homeStubs";
 
-import { aiSummary, compareSplit, doneText, monthText, neverCollected, planSummary, launchMode, periodReason, queueText, rangeText, reasonInline, resultTiles, siteHost, workTiles } from "./home";
+import { aiSummary, compareSplit, doneText, monthText, neverCollected, planSummary, launchMode, periodReason, queueText, rangeText, resultTiles, siteHost, workTiles } from "./home";
 
 const step = (id: SetupStep["id"], state: SetupStep["state"], optional = false): SetupStep => ({ id, title: id, state, optional, note: "" });
 
@@ -19,18 +19,6 @@ describe("home.ts", () => {
     expect(periodReason({ status: "not_connected", reason: null, source: "google_search" })).toEqual({ text: "Google не подключен", link: "/connect?step=google" });
     expect(periodReason({ status: "action_required", reason: "refresh_rejected", source: "search" }).link).toBe("/connect");
     expect(periodReason({ status: "no_data", reason: "something_new", source: "search" }).text).toBe("Нет данных");
-  });
-
-  it("причина внутри фразы: строчная буква, кроме названий систем (#760)", () => {
-    expect(reasonInline("Google не подключен")).toBe("Google не подключен");
-    expect(reasonInline("Доступ к Search Console не выдан")).toBe("доступ к Search Console не выдан");
-    expect(reasonInline("Яндекс не подключен")).toBe("Яндекс не подключен");
-    expect(reasonInline("Вебмастер не ответил")).toBe("Вебмастер не ответил");
-    expect(reasonInline("Метрика: счетчик не выбран")).toBe("Метрика: счетчик не выбран");
-    expect(reasonInline("Числа появятся после первого сбора")).toBe("числа появятся после первого сбора");
-    expect(reasonInline("Не выбран сайт в Вебмастере")).toBe("не выбран сайт в Вебмастере");
-    expect(reasonInline("")).toBe("");
-    expect(reasonInline("Выдайте доступ на странице «Подключения».")).toBe("выдайте доступ на странице «Подключения»");
   });
 
   it("запуск: карточку держат только обязательные шаги; пока идут ответы, решения нет", () => {

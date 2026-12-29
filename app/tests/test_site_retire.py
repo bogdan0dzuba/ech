@@ -364,6 +364,33 @@ def test_what_waited_for_consent_does_not_point_at_the_one_that_left(w, field):
     assert w.act(se.approve, link).status == "verified"  # статья вернулась: предложение снова годится
 
 
+def test_article_the_owner_took_out_of_the_trash_may_be_linked_again(w):
+    """У нас она числится в корзине, а на сайте снова открыта: новому предложению это не помеха."""
+    third = w.fake.add_old("tretya", content="<p>Читайте статью об этом на сайте.</p>")
+    w.done(field="trash")
+    w.post.update(status="publish", slug=w.fake.bin.pop(w.post["id"]))
+    link = w.propose(url=third["link"], field="link", value=w.url)
+    assert w.act(se.approve, link).status == "verified"
+
+
+def test_article_that_may_have_left_is_not_edited(w):
+    title = w.propose(field="title")
+    w.fake.cached[w.url] = (200, ())
+    assert w.act(se.approve, w.propose()).status == "unknown"
+    assert refused(w.propose, field="title") == "retired" and refused(w.act, se.approve, title) == "retired"
+
+
+def test_permission_taken_back_while_we_read_the_site(w, monkeypatch):
+    facts = sr._facts
+
+    def off(db, *a):
+        db.execute(update(SiteEditSetting).values(old_version=None))
+        db.commit()
+        return facts(db, *a)
+    monkeypatch.setattr(sr, "_facts", off)
+    assert refused(w.propose) in ("permission_off", "retire_permission") and w.view()["edits"] == []
+
+
 def test_article_moved_without_us_is_not_touched(w):
     """В нашей базе следа нет (восстановили из копии), а на сайте адрес уже ведет."""
     w.fake.moved = {w.post["id"]: w.strong["id"]}

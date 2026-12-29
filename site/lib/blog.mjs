@@ -227,6 +227,9 @@ ${kase ? html`<p>Как мы измеряем результат на собст
 ${services.length ? html`<p>${services.length > 1 ? 'Услуги' : 'Услуга'} Echo AI по этой теме: ${services.map((x, i) => html`${i ? ', ' : ''}<a href="${x.page.path}">${x.name}</a>`)}.</p>` : ''}</aside>`;
 }
 
+// Статьи блога с этой даты проходят перед выходом две проверки: по более ранним (21.12) это не подтверждено.
+const CHECKED_SINCE = '2026-12-22';
+
 export function postPage(p, also = [], services = []) {
   const url = abs(`/blog/${p.slug}/`);
   const bodyUrl = `${url}#${ARTICLE_BODY_ID}`;
@@ -239,6 +242,7 @@ ${nextStep(p.content, services)}
 ${also.length ? html`<nav aria-labelledby="echo_read_also"><h2 id="echo_read_also">Читайте также</h2>
 <ul>${also.map((x) => html`<li><a href="/blog/${x.slug}/">${x.title}</a></li>`)}</ul></nav>` : ''}
 <hr>
+<p class="small muted">Статью подготовил сервис Echo AI: черновик пишет нейросеть${p.date >= CHECKED_SINCE ? ', перед выходом его проверяют программа и еще раз, независимо, нейросеть' : ''}. Так мы готовим и <a href="/#kak-rabotaet">статьи для клиентов</a>.</p>
 <p class="small muted">Echo AI не обещает позиции, трафик и упоминания в нейросетях. Нашли ошибку: <a href="/kontakty/">напишите нам</a>.</p>
 </article>`;
   return {

@@ -9,6 +9,7 @@ import { Hint } from "../ui/Hint";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { botsEmptyText, botsTotals, flagText, headlines, hitsText, missing, modelText, notNamed, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
 import { SourceCard } from "./SiteHealth";
+import { ConnectLink } from "./ConnectLink";
 import { HEALTH_STATUS, needsConnectLink, setupReason } from "./siteHealthModel";
 import "../styles/ai.css";
 import "./connections-screen.css";
@@ -327,9 +328,7 @@ function PeopleData() {
       {d.total && <PeopleNumbers d={d} total={d.total} />}
       {needsConnectLink({ status: d.status, reason: d.reason }) && (
         <div>
-          <Link className="btn sm" to="/connect">
-            Открыть «Подключения»
-          </Link>
+          <ConnectLink className="btn sm" />
         </div>
       )}
     </div>

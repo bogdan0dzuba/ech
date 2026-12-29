@@ -23,6 +23,7 @@ import {
   blockedText, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, indexingNotes, pastDaysNote, lineChangeText, trafficBlocked, trafficNotes,
   type System,
 } from "./analyticsModel";
+import { ConnectLink } from "./ConnectLink";
 import { GOOGLE_HIDDEN, GOOGLE_HIDDEN_SUPPORT, readOnly } from "../roles";
 
 type Tab = "overview" | "sources" | "pages" | "indexing" | "months";
@@ -82,7 +83,7 @@ function SourcesBody({ t, system }: { t: import("../api/types").TrafficSources; 
   if (off && !t.total) return <EmptyState title="Нет данных об источниках визитов" />;
   if (blocked && !off) {
     return (
-      <EmptyState title="Нет данных об источниках визитов" action={lead ? <Link className="btn sm" to={lead.to}>{lead.label}</Link> : needsConnectLink({ status: t.status, reason: t.reason }) ? <Link className="btn sm" to="/connect">Открыть «Подключения»</Link> : undefined}>
+      <EmptyState title="Нет данных об источниках визитов" action={lead || needsConnectLink({ status: t.status, reason: t.reason }) ? <ConnectLink lead={lead} className="btn sm" /> : undefined}>
         {lead ? sentence(lead.note) : blocked}
       </EmptyState>
     );

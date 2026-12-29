@@ -87,6 +87,18 @@ describe("шаг «Сайт»: выбор движка клиентом", () => 
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith(expect.objectContaining({ engine: "static" })));
   });
 
+  it("«Не знаю» принимаем: просьба выбрать уходит, рядом сказано, что это не помешает", async () => {
+    const api = await open(me("unknown"), probe("unknown"));
+    await screen.findByText("На чем сделан сайт", { selector: "legend" });
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(await screen.findByText(/Выберите, на чем сделан сайт/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("radio", { name: /Не знаю/ }));
+    expect(screen.queryByText(/Выберите, на чем сделан сайт/)).toBeNull();
+    expect(screen.getByText(/Это не помешает: нажмите «Дальше»/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith(expect.objectContaining({ engine: "unknown" })));
+  });
+
   it("движок еще не выбран, проба узнала: берем ответ пробы, как раньше", async () => {
     const api = await open(me("unknown"), probe("tilda"));
     expect(await screen.findByText(/Определили по коду сайта/)).toBeTruthy();

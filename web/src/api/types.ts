@@ -4281,6 +4281,26 @@ export interface DzenAccess {
   url: string | null;
   /** Публичное имя подключенного Telegram-канала без @: из него Дзен берет посты. null: переносить нечего. */
   telegram: string | null;
+  setup: DzenSetup;
+  /** Что показала проверка метатега: только в ответе на сохранение и проверку. */
+  check?: DzenCheck;
+}
+export interface DzenSteps { site: string | null; site_confirmed?: boolean; subscribers?: number; status?: "none" | "sent" | "accepted" | "rejected" }
+/** Шаги подключения. Подтверждение сайта, подписчиков и ответ Дзена называет клиент, Echo AI их не видит. */
+export interface DzenSetup {
+  site: string | null;
+  /** Кто ставит метатег: blog и plugin сами, manual тот, кто ведет сайт. */
+  via: "blog" | "plugin" | "manual" | null;
+  tag: string | null;
+  tag_seen_at: string | null;
+  site_confirmed: boolean;
+  subscribers: number | null;
+  status: "sent" | "accepted" | "rejected" | null;
+  status_at: string | null;
+}
+export interface DzenCheck {
+  found: "seen" | "absent" | "no_data";
+  problem: "no_plugin" | "no_access" | "paused" | "forbidden" | "failed" | "busy" | null;
 }
 /** Лента полных статей для Дзена (GET /api/connections/dzen/feed): то, что сейчас лежит на сайте клиента. */
 export interface DzenFeed {
@@ -4861,6 +4881,10 @@ export interface Api {
   checkThreadsAccess(): Promise<ThreadsAccess>;
   setThreadsAutopost(enabled: boolean): Promise<ThreadsAccess>;
   disconnectThreads(expected?: string | null): Promise<{ disconnected: boolean }>;
+  /** site: сайт на экране. Его сменили, а вкладка старая: сервер откажет (site_changed). */
+  saveDzenTag(tag: string, site: string | null): Promise<DzenAccess>;
+  checkDzenTag(): Promise<DzenAccess>;
+  saveDzenSteps(steps: DzenSteps): Promise<DzenAccess>;
   getDzenAccess(): Promise<DzenAccess>;
   saveDzenAccess(url: string): Promise<DzenAccess>;
   removeDzenAccess(): Promise<DzenAccess>;

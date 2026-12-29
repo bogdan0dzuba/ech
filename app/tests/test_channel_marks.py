@@ -8,7 +8,18 @@ from test_draft_rewrite import HEADERS, Chat, approve, ask, sample, var_of  # no
 from test_publisher import T0
 from test_rewrite_site import SHORT, site  # noqa: F401
 
-from echo_api.models import Article, ArticleVariant, AuditLog, ChannelAutopost, Client, Publication, Site, now
+from echo_api import dzen_setup
+from echo_api.models import (
+    Article,
+    ArticleVariant,
+    AuditLog,
+    ChannelAutopost,
+    Client,
+    DzenSetup,
+    Publication,
+    Site,
+    now,
+)
 from echo_api.publishing import channel_marks, content, crosspost, rewrite
 
 
@@ -142,6 +153,11 @@ def test_dzen_is_named_with_telegram(sample, db):  # noqa: F811
     db.commit()
     got = channel_marks.of(db, client.id, [aid], set(), now())[aid]
     assert [(m["channel"], m["to_dzen"]) for m in got] == [("site", False), ("tg", True)]
+    db.add(DzenSetup(client_id=client.id, host=dzen_setup.host_of(db, client.id), feed_status="accepted",
+                     feed_status_at=now()))
+    db.commit()
+    got = channel_marks.of(db, client.id, [aid], set(), now())[aid]
+    assert [m["to_dzen"] for m in got] == [False, False]  # Дзен берет статью лентой
 
 
 def test_foreign_article_is_not_read(sample, db):  # noqa: F811

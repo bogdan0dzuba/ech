@@ -1,24 +1,26 @@
 """Канал клиента в Дзене (Issue #1131, docs/research/dzen-sync-check.md): /api/connections/dzen.
 
-Дзен забирает посты из Telegram-канала сам, через своего бота, или полные статьи лентой с сайта (`dzen_feed`). Echo AI
-хранит только адрес канала, который назвал владелец проекта: в Дзен не обращается, работает ли перенос и принята ли
-лента, не знает и в ответе этого не утверждает.
+Дзен забирает посты из Telegram-канала сам, через своего бота, или полные статьи лентой с сайта (`dzen_feed`). Echo AI в
+Дзен не обращается: адрес канала, число подписчиков и ответ Дзена о ленте называет владелец проекта. Метатег
+подтверждения сайта ставим и проверяем мы (`dzen_setup`).
 """
 import re
 import threading
+from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import dzen_feed, service_hold, tg_channel
+from echo_api import dzen_feed, dzen_setup, service_hold, tg_channel
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
-from echo_api.models import AuditLog, Client
+from echo_api.models import AuditLog, Client, now
+from echo_api.publishing import restore_guard
 from echo_api.route_tools import reply
 
 router = APIRouter(prefix="/api/connections/dzen")
@@ -49,7 +51,9 @@ def channel_url(raw: str) -> str | None:
 def _view(db: Session, client_id) -> dict:
     """telegram: публичное имя канала Telegram, даже если наш бот потерял доступ: бот Дзена от нашего не зависит."""
     row = tg_channel.get(db, client_id)
+    host, via = dzen_setup.site_of(db, client_id)
     return {"url": db.scalar(select(Client.dzen_url).where(Client.id == client_id)),
+            "setup": {"site": host, "via": via, **dzen_setup.view(dzen_setup.current(db, client_id, host))},
             "telegram": row.chat_username if row is not None and row.status in ("active", "needs_action") else None}
 
 
@@ -68,6 +72,16 @@ _slots = threading.BoundedSemaphore(4)  # чтений чужих сайтов �
 
 def get_reader():
     return dzen_feed.check
+
+
+class Site:
+    """Сайт клиента: тесты подменяют."""
+    look = staticmethod(dzen_setup.look)
+    wordpress = staticmethod(dzen_setup.wordpress)
+
+
+def get_site():
+    return Site
 
 
 @router.get("/feed")
@@ -95,15 +109,24 @@ def get_feed(cur: Current = Depends(current), db: Session = Depends(get_db), rea
     return reply({**out, **found, "ready": dzen_feed.ready(found)})
 
 
-def _save(db: Session, cur: Current, url: str | None) -> None:
+def _lock(db: Session, cur: Current) -> Client:
     if not svc.lock_owner(db, cur.user.id, cur.client.id):  # проект передали другому, пока шел запрос (решение 1263)
         db.rollback()
         raise HTTPException(403, "owner_only")
-    client = db.get_one(Client, cur.client.id, populate_existing=True)
+    return db.get_one(Client, cur.client.id, populate_existing=True)
+
+
+def _log(db: Session, cur: Current, action: str, **detail) -> None:
+    db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client", action=action,
+                    detail=detail))
+
+
+def _save(db: Session, cur: Current, url: str | None) -> None:
+    client = _lock(db, cur)
     if client.dzen_url != url:
         client.dzen_url = url
-        db.add(AuditLog(client_id=client.id, actor_user_id=cur.user.id, actor_role="client",
-                        action="dzen_saved" if url else "dzen_removed", detail={}))
+        dzen_setup.forget(db, client.id)  # метатег и ответы Дзена были о прежнем канале
+        _log(db, cur, "dzen_saved" if url else "dzen_removed")
     db.commit()
 
 
@@ -122,4 +145,140 @@ def save_dzen(body: DzenBody, cur: Current = Depends(owner), db: Session = Depen
 def remove_dzen(cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Забыть адрес можно и под остановкой. Связь каналов в самом Дзене это не меняет."""
     _save(db, cur, None)
+    return reply(_view(db, cur.client.id))
+
+
+class TagBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    tag: StrictStr = Field(max_length=1000)
+    site: StrictStr | None = Field(default=None, max_length=300)
+
+
+def _setup_host(db: Session, cur: Current, shown: str | None = None) -> str:
+    """Имя сайта, к которому относятся шаги. Вызывают под блокировкой проекта. shown: сайт на экране клиента. Сайт
+    сменили, а вкладка открыта с прежним: отметка легла бы не на тот сайт."""
+    client = _lock(db, cur)
+    host = dzen_setup.host_of(db, client.id)
+    if service_hold.is_held(db, client.id, service_hold.FULL):
+        raise _Refusal("service_hold", 409)
+    if client.dzen_url is None:
+        raise _Refusal("no_channel", 409)
+    if host is None:
+        raise _Refusal("no_site", 409)
+    if shown is not None and shown != host:
+        raise _Refusal("site_changed", 409)
+    return host
+
+
+class _Refusal(Exception):
+    def __init__(self, code: str, status: int):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def _refuse(db: Session, e: _Refusal):
+    db.rollback()
+    return reply({"error": e.code}, e.status)
+
+
+def _writer(db: Session, cur: Current, host: str, code: str) -> tuple:
+    """(доступ к WordPress, почему писать нечем). Пока сайт отвечал, проект могли остановить или передать, а канал, сайт
+    и метатег сменить: сверяем под блокировкой прямо перед записью."""
+    if _setup_host(db, cur) != host or dzen_setup.tag_code(db, cur.client.id, host) != code:
+        return None, "busy"
+    if dzen_setup.site_of(db, cur.client.id)[1] != "plugin":
+        return None, None
+    # не пишем: проект приостановлен, есть заявка на удаление (DATA-DELETION 4.1) или база восстановлена из копии
+    if service_hold.is_held(db, cur.client.id) or restore_guard.outbound_block(db) is not None:
+        return None, "paused"
+    creds = dzen_setup.plugin_access(db, cur.client.id, host)
+    return creds, None if creds is not None else "no_access"
+
+
+def _place_tag(db: Session, cur: Current, host: str, code: str, site) -> dict:
+    """Проверить метатег на сайте, а если его там нет и сайт на WordPress, поставить и проверить снова. found: что
+    видно на главной; problem: почему не поставили сами. На блог на поддомене метатег кладет доставка."""
+    client_id = cur.client.id
+    db.rollback()  # соединение с базой не держим, пока отвечает чужой сайт
+    found, problem, wrote = site.look(host, code), None, False
+    if found != dzen_setup.SEEN:
+        creds, problem = _writer(db, cur, host, code)
+        db.rollback()
+        if creds is not None:
+            wrote, problem = True, dzen_setup.install(site.wordpress(creds), code)
+            if problem is None:
+                found = site.look(host, code)
+    _lock(db, cur)
+    if not dzen_setup.mark_seen(db, client_id, host, code, found, wrote):
+        problem = "busy"
+    db.commit()
+    return {"found": found, "problem": problem}
+
+
+def _checked(db: Session, cur: Current, host: str, code: str, site):
+    if not _slots.acquire(blocking=False):  # метатег уже сохранен, поэтому это не отказ
+        return reply({**_view(db, cur.client.id), "check": {"found": dzen_setup.NO_DATA, "problem": "busy"}})
+    try:
+        result = _place_tag(db, cur, host, code, site)
+    except _Refusal as e:
+        return _refuse(db, e)
+    finally:
+        _slots.release()
+    return reply({**_view(db, cur.client.id), "check": result})
+
+
+@router.put("/tag")
+def save_tag(body: TagBody, cur: Current = Depends(owner), db: Session = Depends(get_db), site=Depends(get_site)):
+    """Клиент вставил метатег из Студии: сохраняем, ставим на сайт, где есть доступ, и проверяем главную."""
+    code = dzen_setup.parse(body.tag)
+    if code is None:
+        return reply({"error": "bad_tag"}, 422)
+    try:
+        host = _setup_host(db, cur, body.site)
+    except _Refusal as e:
+        return _refuse(db, e)
+    dzen_setup.change(db, cur.client.id, host, cur.user.id, tag_code=code)
+    _log(db, cur, "dzen_tag_saved")
+    db.commit()
+    return _checked(db, cur, host, code, site)
+
+
+@router.post("/tag/check")
+def check_tag(cur: Current = Depends(owner), db: Session = Depends(get_db), site=Depends(get_site)):
+    try:
+        host = _setup_host(db, cur)
+    except _Refusal as e:
+        return _refuse(db, e)
+    code = dzen_setup.tag_code(db, cur.client.id, host)
+    if not code:
+        return _refuse(db, _Refusal("no_tag", 409))
+    return _checked(db, cur, host, code, site)
+
+
+class StepsBody(BaseModel):
+    """Что клиент видит в Студии. Присылают только то, что изменилось."""
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    site: StrictStr | None = Field(default=None, max_length=300)
+    site_confirmed: StrictBool | None = None
+    subscribers: StrictInt | None = Field(default=None, ge=0, le=100_000_000)
+    status: Literal["none", "sent", "accepted", "rejected"] | None = None
+
+
+@router.put("/steps")
+def save_steps(body: StepsBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    try:
+        host = _setup_host(db, cur, body.site)
+    except _Refusal as e:
+        return _refuse(db, e)
+    values: dict = {}
+    if body.site_confirmed is not None:
+        values["site_confirmed_at"] = now() if body.site_confirmed else None
+    if body.subscribers is not None:
+        values["subscribers"] = body.subscribers
+    if body.status is not None:
+        values["feed_status"] = None if body.status == "none" else body.status
+        _log(db, cur, "dzen_feed_status", status=body.status)
+    if values:
+        dzen_setup.change(db, cur.client.id, host, cur.user.id, **values)
+    db.commit()
     return reply(_view(db, cur.client.id))

@@ -8,7 +8,8 @@
                    запись в журнал выгрузки брифа (получатель ech-content, решение 87) сервер делает ДО выдачи файла
   site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input); первой строкой
                    HOLD_MARK, пока новые статьи стоят по индексу Google (page_watch_gate): новое не пишется;
-                   следом LONG_MARK, если назван канал в Дзене и включены анонсы в Telegram: пост туда развернутый
+                   следом LONG_MARK, если назван канал в Дзене, ленту сайта он еще не принял и включены анонсы в
+                   Telegram: пост туда развернутый
                    следом FORMATS_MARK, какие форматы постов для соцсетей брать чаще и реже (post_results), без чисел
   topic-phrases.txt  общие фразы об услугах (phrases_export, #1773): без чисел, дат, ссылок и названий, два слоя защиты
   queries-yandex.tsv  запросы с числами больше не передаются (решение 1853): лежащий файл заменяется пустым
@@ -56,6 +57,7 @@ from sqlalchemy.orm import Session
 from echo_api import (
     access,
     client_slug,
+    dzen_setup,
     page_improve,
     page_trials,
     page_watch_gate,
@@ -235,7 +237,9 @@ def _improve(db: Session, client_id, have: str | None, counts: Counter, served: 
 
 
 def _pages_text(db: Session, client: Client, pages: list) -> str:
-    long_posts = client.dzen_url is not None and crosspost.enabled(db, client.id, "tg")
+    # Дзен повторяет посты Telegram, пока не принял ленту статей
+    long_posts = (client.dzen_url is not None and crosspost.enabled(db, client.id, "tg")
+                  and not dzen_setup.accepted(db, client))
     at = now()
     hold = page_watch_gate.blocked(db, client.id, at)
     return gen.site_pages_tsv(pages, brief_mod.client_words(db, client.id), hold, long_posts,

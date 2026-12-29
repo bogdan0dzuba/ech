@@ -8,6 +8,7 @@ import { DELETION_STATUS } from "./deletion";
 import { useMe, useSession } from "../auth/session";
 import { errorText, linkErrorText } from "../errors";
 import { isConnectionChanged } from "../expectedSite";
+import { threadsHidden } from "../threadsChannel";
 import { vkHidden } from "../vkChannel";
 import { GUIDE, guideUrl } from "../guides";
 import { google, googleVisible } from "../google";
@@ -154,6 +155,7 @@ export default function Settings() {
       <Group title="Публикации">
         <TelegramRow />
         <VkRow />
+        <ThreadsRow />
         {me.site && <Row id="blog-connect" title="Подключение блога" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect key={me.site.url} onStatus={setBlog} /></Row>}
         <Row id="publishing" title="Пауза публикаций" value={paused === null ? null : paused === "error" ? "Нет данных" : paused ? <Badge tone="warn">На паузе</Badge> : "Выключена"}>
           <PublishingCard onPaused={setPaused} />
@@ -299,6 +301,20 @@ function VkRow() {
   const head = <><span className="set-name">Сообщество ВКонтакте</span><span className="set-value">{value}</span></>;
   if (!isOwner(me)) return <div className="set-row set-plain" data-setting="vk"><div className="set-head">{head}</div></div>;
   return <div className="set-row" data-setting="vk"><Link className="set-head" to="/connect#vk">{head}</Link></div>;
+}
+
+/** Профиль Threads: как сообщество ВКонтакте. */
+function ThreadsRow() {
+  const api = useApi();
+  const me = useMe();
+  const q = useAsync(() => api.getThreadsAccess(), [api, me.client.id]);
+  if (q.status === "loading" || threadsHidden(q.status === "ready" ? q.data : null)) return null;
+  const value = q.status === "error" ? "Нет данных"
+    : q.data.status === "active" ? `@${q.data.profile ?? ""}`
+    : q.data.status === "needs_action" ? <Badge tone="warn">Нужно действие</Badge> : "Не подключено";
+  const head = <><span className="set-name">Профиль Threads</span><span className="set-value">{value}</span></>;
+  if (!isOwner(me)) return <div className="set-row set-plain" data-setting="threads"><div className="set-head">{head}</div></div>;
+  return <div className="set-row" data-setting="threads"><Link className="set-head" to="/connect#threads">{head}</Link></div>;
 }
 
 /** Канал подключается в «Подключениях»: здесь только состояние и переход. */

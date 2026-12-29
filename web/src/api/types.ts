@@ -215,7 +215,7 @@ export interface ProjectList {
 }
 /** Состояние сервиса сайта в сводке: работает, ждем, нужно действие, не подключено, прочитать не удалось. */
 export type SiteServiceState = "on" | "wait" | "act" | "off" | "unknown";
-export type SiteService = "yandex" | "google" | "site" | "telegram" | "vk";
+export type SiteService = "yandex" | "google" | "site" | "telegram" | "vk" | "threads";
 export type SiteGroup = "act" | "wait" | "run" | "stopped";
 /** GET /api/projects/overview: что подключено на сайте, что мешает и что делать дальше (Issue #1316). Чисел Google нет (решение 110). */
 export interface SiteSummary {

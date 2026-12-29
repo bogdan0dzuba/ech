@@ -53,6 +53,7 @@ from echo_api.models import (
     Site,
     SiteProbe,
     TgChannel,
+    ThreadsChannelAccess,
     VkChannelAccess,
     WeeklyReportPart,
     access_invite,
@@ -427,7 +428,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
     drafts = company_profile_service.draft_states(db, list(sites.values()))
     publisher = pc.publisher_state(db)
     channels = {m: dict(db.execute(sa.select(m.client_id, m.status).where(m.client_id.in_(ids))).all())
-                for m in (TgChannel, VkChannelAccess)}
+                for m in (TgChannel, VkChannelAccess, ThreadsChannelAccess)}
     # Ссылка просит доступ у клиента. Сам клиент подключает сервис кнопкой, ждать ему некого.
     links, holds = _links(db, sites) if staff else {}, _holds(db, clients)
     no_google = _google_missing(db, sites) if staff else set()
@@ -493,6 +494,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
                 "site": "off" if cid not in sites else site_connections.PUBLISH.get(publish, "unknown"),
                 "telegram": site_connections.CHANNEL.get(channels[TgChannel].get(cid), "off"),
                 "vk": site_connections.CHANNEL.get(channels[VkChannelAccess].get(cid), "off"),
+                "threads": site_connections.CHANNEL.get(channels[ThreadsChannelAccess].get(cid), "off"),
             },
             "articles": {"published": count["pubs"]["published"], "in_review": count["articles"]["in_review"]},
             "package": {k: plan[k] for k in ("title", "kind", "started_on", "ends_on", "days_left")} | {

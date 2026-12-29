@@ -59,6 +59,7 @@ from echo_api import (
 )
 from echo_api import client_progress as progress
 from echo_api.models import Client, PlatformAuditLog, Site
+from echo_api.publishing import old_prices
 
 log = logging.getLogger("echo_api.client_stall")
 
@@ -78,6 +79,8 @@ MSK = ZoneInfo("Europe/Moscow")
 
 LOCK_KEY = 1257_001  # pg_try_advisory_lock: ручной запуск и таймер не шлют одно сообщение дважды (Н2)
 WHO_TEXT = {"client": "ждем клиента", "team": "за Echo AI", "system": "ждем сервер"}
+OLD_PRICES = "Поправить цены в вышедших статьях: %d"
+OLD_PRICES_TEXT = "В брифе сменились цены, а в вышедших статьях прежние. Список: «Ждет решения»."
 PROGRESS_FAILED = "progress_failed"  # ход работы не посчитался: не шаг из `progress.STEPS`
 PROGRESS_FAILED_TEXT = ("Расчет падает с ошибкой, в карточке вместо хода работы «нет данных»: смотрите журнал службы "
                         "echo-notify.")
@@ -313,9 +316,14 @@ def _run(factory, notify, moment: datetime, force: bool, ready) -> Counter:
 
 
 def queue(db: Session, moment: datetime) -> list[dict]:
-    """Очередь оператора (Issue #626): все, что сейчас мешает по клиентам, самое давнее первым. Читает только журнал
-    состояния застоя: расчет раз в час ведет `run`, здесь работа по клиентам не пересчитывается."""
+    """Очередь оператора (Issue #626): все, что сейчас мешает по клиентам, самое давнее первым. Застои читает из журнала
+    состояния: расчет раз в час ведет `run`, здесь работа по клиентам не пересчитывается. Вышедшие статьи с прежней
+    ценой (Issue #388) это не застой шага, они считаются здесь же и команде уходят в суточной сводке."""
     known = open_stalls(db)
+    for x in old_prices.queue(db, moment):
+        known[(str(x["client_id"]), old_prices.STEP)] = {
+            "code": None, "who": "team", "since": _aware(x["since"]), "title": OLD_PRICES % x["articles"],
+            "text": OLD_PRICES_TEXT}
     if not known:
         return []
     # метку «тестовый» видно в очереди сразу, не дожидаясь ближайшего расчета
@@ -329,7 +337,8 @@ def queue(db: Session, moment: datetime) -> list[dict]:
             continue
         name, slug, url = clients[obj]
         out.append({"client_id": obj, "client_name": name, "slug": slug, "site_url": url, "step": step,
-                    "title": stall_words.todo(step, v["who"], v["code"]), "text": v["text"], "who": v["who"],
+                    "title": v.get("title") or stall_words.todo(step, v["who"], v["code"]),
+                    "text": v["text"], "who": v["who"],
                     "since": v["since"].isoformat(),
                     "hours": max(0, int((moment - v["since"]).total_seconds() // 3600))})
     out.sort(key=lambda x: (x["since"], x["slug"], _order(x["step"])))
@@ -414,7 +423,9 @@ def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_s
                         PlatformAuditLog.action == DIGEST, PlatformAuditLog.created_at >= day_start).limit(1)):
                     return Counter()
                 # без исполнителя (запрет по доле страниц) это не застой: снимется сам, делать нечего
-                items = [x for x in queue(db, moment) if x["who"] in WHO_TEXT]
+                # скрытый проект в общий чат не называем (решение 1687): в списке его видит только суперадмин
+                hidden = {str(cid) for cid in hidden_projects.ids(db)}
+                items = [x for x in queue(db, moment) if x["who"] in WHO_TEXT and x["client_id"] not in hidden]
                 if not items or not ready() or _send_blocked(db, moment, DIGEST_FAILED):
                     return Counter()
                 with_site = {str(c) for c in db.scalars(select(Site.client_id))}

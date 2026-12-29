@@ -112,16 +112,18 @@ class SalesDataTests(unittest.TestCase):
 
     def test_masked_result_is_not_collected_again(self):
         """Люди в результате скрыты метками вручную: повтор вернул бы имена и телефоны в ech-content."""
-        for name in ("data.json", "compare.json"):
+        texts = [json.dumps({"gen": [{"text": t}]}, ensure_ascii=a) for a in (False, True)
+                 for t in ("Звоните: ЛИЧНОЕ1", "Врачи:\nИМЯ1", "_ИМЯ2_")]
+        for name, text in [(n, t) for n in ("data.json", "compare.json") for t in texts]:
             path = self.order.with_name(name)
-            path.write_text('{"gen": [{"text": "Звоните: ЛИЧНОЕ1"}]}', encoding="utf-8")
+            path.write_text(text, encoding="utf-8")
             self.commit()
             code, out = self.run_main("request", "--out", self.root / "request.json")
             self.assertEqual((code, "скрыт метками" in out), (1, True))
             self.assertFalse((self.root / "request.json").exists())
             with self.assertRaises(wk.Refuse):
                 sd.deliver(self.repo, DATA, N)
-            self.assertIn("ЛИЧНОЕ1", path.read_text(encoding="utf-8"))
+            self.assertEqual(path.read_text(encoding="utf-8"), text)
             path.write_bytes('{"gen": [{"text": "Личное дело №1"}]}'.encode() + b"\xff")  # испорченный файл не мешает
             self.commit()
             self.assertEqual(self.run_main("request", "--out", self.root / "request.json")[0], 0)

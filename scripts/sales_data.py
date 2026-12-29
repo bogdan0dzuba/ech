@@ -28,7 +28,7 @@ ORDER_RE = re.compile(r"\d{4}-\d{2}-\d{2}-[1-9]\d?")
 MAX_ANSWER = 5_000_000
 PARTS = {"фразы": "wordstat", "выдача": "serp", "вопросы": "gen"}
 COMPARE = {"ответы": "compare"}
-MASKED = re.compile(r"(?<!\w)(?:ИМЯ|ЛИЧНОЕ)\d+(?!\w)")  # метка labels.py вместо человека или контакта (решение 1937)
+MASKED = re.compile(r"(?:ИМЯ|ЛИЧНОЕ)\d")  # метка labels.py вместо человека или контакта (решение 1937)
 STATES = ("done", "wait", "sent", "failed", "unparsed", "missing")
 
 
@@ -43,7 +43,14 @@ def refuse_masked(repo: Path, order: str) -> None:
     """В результате люди уже скрыты метками вручную: новый сбор вернул бы их имена и телефоны за границу."""
     for name in ("data.json", "compare.json"):
         path = folder(repo, order) / name
-        if path.is_file() and not path.is_symlink() and MASKED.search(path.read_text(encoding="utf-8", errors="replace")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        try:  # json.dumps мог записать буквы кодами \u0418
+            text += json.dumps(json.loads(text), ensure_ascii=False)
+        except ValueError:
+            pass
+        if MASKED.search(text):
             raise wk.Refuse("результат этого заказа уже скрыт метками, повторный сбор закрыт (решение __PR__)")
 
 

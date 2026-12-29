@@ -13,6 +13,7 @@ import { connectGuidePages } from './lib/connect-guide.mjs';
 import { loadUpdates, updatesPages } from './lib/updates.mjs';
 import { METRIKA, policy, scriptHashes } from './lib/csp.mjs';
 import { postCovers } from './lib/post-covers.mjs';
+import { dzenFile } from './lib/dzen.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.env.SITE_OUT || join(root, 'dist'));
@@ -64,6 +65,10 @@ const urls = pages.filter((p) => !p.noindex).map((p) => {
   return `  <url><loc>${abs(p.path)}</loc><lastmod>${post ? post.updated : p.lastmod || lastmod[p.path] || SITE.updated}</lastmod></url>`;
 });
 writeFileSync(join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
+
+// Лента полных статей для Дзена; закрытый от поиска сайт ее не отдает
+const dzen = SITE.indexable && dzenFile(posts);
+if (dzen) writeFileSync(join(out, 'dzen.xml'), dzen);
 
 writeFileSync(join(out, 'robots.txt'), `User-agent: *\nAllow: /\n\n# Роботам нейросетей читать публичные страницы можно.\nUser-agent: GPTBot\nAllow: /\nUser-agent: OAI-SearchBot\nAllow: /\nUser-agent: ChatGPT-User\nAllow: /\nUser-agent: PerplexityBot\nAllow: /\nUser-agent: YandexAdditional\nAllow: /\n${SITE.indexable ? `Sitemap: ${abs('/sitemap.xml')}\n` : '# Индексация закрыта (SITE_INDEX=0), карта сайта не указана\n'}`);
 

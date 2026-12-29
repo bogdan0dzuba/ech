@@ -326,6 +326,7 @@ ISOLATION = {
     "page_watch_page": ROUTE + " (site/page-watch); запись: " + WORKER,
     "page_watch_day": ROUTE + " (site/page-watch); запись: " + WORKER,
     "search_problem": ROUTE + " (site/page-watch, поле problems); запись и сообщение команде: " + WORKER,
+    "page_check": WORKER + " (своя проверка страниц, Issue #1768); кабинет видит только причины в search_problem",
     "page_trial": ROUTE + " (site/page-watch/trial); итог: " + WORKER,
     "page_task": ROUTE + " (site/page-watch/tasks)",
     "page_edit_setting": ROUTE + " (site/page-edit)", "page_edit": ROUTE + " (site/page-edit)",

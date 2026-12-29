@@ -20,8 +20,11 @@ export async function postCovers(posts, load = () => import('./cover.mjs')) {
       files.set(path, png);
       // отпечаток в адресе: соцсети держат картинку по адресу, после смены заголовка возьмут новую
       post.image = { path: `${path}?v=${createHash('sha256').update(png).digest('hex').slice(0, 8)}`, ...cover.COVER };
+      const scene = `/blog/${post.slug}/scene.png`; // та же картинка без заголовка, в текст статьи для Дзена
+      files.set(scene, cover.coverPng(post, { bare: true }));
+      post.scene = scene;
     } catch (e) {
-      console.log(`::warning::статья ${post.slug} без своей картинки: ${line(e)}`);
+      console.log(`::warning::статья ${post.slug} без ${post.image ? 'картинки в тексте для Дзена' : 'своей картинки'}: ${line(e)}`);
     }
   }
   return files;

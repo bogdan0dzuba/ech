@@ -3945,14 +3945,15 @@ class PageWatch(Base):
 
 class SearchProblem(Base):
     """Причина, по которой страницы сайта не попадают в поиск (echo_api.search_problems, миграция 0154): строка на
-    причину. engine: google (состояния адресов из page_watch_page, стирается при отключении Google) или yandex (снимок
-    Вебмастера). code: состояние page_watch.BUCKETS, код проблемы Вебмастера или removed:<причина исключения>. subject:
-    сайт Search Console или Вебмастера, к которому относится. pages: страниц сейчас (NULL: сервис числа не дает).
+    причину. engine: google (состояния адресов из page_watch_page, стирается при отключении Google), yandex (снимок
+    Вебмастера) или site (своя проверка страниц, page_check). code: состояние page_watch.BUCKETS, код проблемы
+    Вебмастера, removed:<причина исключения>, sitemap или unreachable. subject: сайт Search Console, Вебмастера или
+    имя сайта, к которому относится. pages: страниц сейчас (NULL: сервис числа не дает).
     resolved_at: данные доказали, что причины больше нет. alerted_*: когда и о скольких страницах сказали команде."""
 
     __tablename__ = "search_problem"
     __table_args__ = (
-        CheckConstraint("engine IN ('google', 'yandex')", name="ck_search_problem_engine"),
+        CheckConstraint("engine IN ('google', 'yandex', 'site')", name="ck_search_problem_engine"),
         CheckConstraint("pages IS NULL OR pages > 0", name="ck_search_problem_pages"),
     )
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
@@ -3965,6 +3966,28 @@ class SearchProblem(Base):
     resolved_at: Mapped[datetime | None] = _ts(nullable=True)
     alerted_at: Mapped[datetime | None] = _ts(nullable=True)
     alerted_pages: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class PageCheck(Base):
+    """Своя суточная проверка страниц карты сайта (echo_api.page_check, миграция 0169): строка на клиента. subject: имя
+    сайта, к которому относится память. run_error: почему прошлый проход прочитал не все. trouble: карты сайта нет или
+    сайт молчит (причиной становится со второго прохода подряд). total, checked: адресов в карте и страниц с ответом в
+    прошлом проходе. cursor: докуда дошел круг по карте. bad: плохие страницы [{url, code, at, known, sure}], не
+    больше page_check.MAX_BAD на причину: at последняя попытка, known когда поломку видели, sure можно сообщать."""
+
+    __tablename__ = "page_check"
+    __table_args__ = (
+        CheckConstraint("trouble IS NULL OR trouble IN ('sitemap', 'unreachable')", name="ck_page_check_trouble"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))
+    run_at: Mapped[datetime] = _ts()
+    run_error: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    trouble: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    checked: Mapped[int] = mapped_column(Integer)
+    cursor: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    bad: Mapped[list] = mapped_column(JSONB)
 
 
 class PageWatchPage(Base):

@@ -89,6 +89,17 @@ def _same_host(url: str, host: str) -> bool:
         return False
 
 
+def declared(origin: str, robots: str) -> list[str]:
+    """Адреса карт из robots.txt. Строка, которая не адрес («https://[x/»), пропускается."""
+    out = []
+    for value in site_probe.parse_robots(robots)["sitemaps"]:
+        try:
+            out.append(urllib.parse.urljoin(origin + "/", value))
+        except ValueError:
+            continue
+    return out
+
+
 def _is_sitemap_xml(text: str) -> str | None:
     lowered = text[:200_000].lower()
     if "<sitemapindex" in lowered or ":sitemapindex" in lowered:
@@ -127,8 +138,7 @@ def read(origin: str, fetch=None, budget=None) -> Sitemap:
         robots = fetch(origin + "/robots.txt", site_probe.LIMIT_ROBOTS)
         kind = (robots.header("content-type") or [""])[0].lower()
         if robots.status == 200 and "html" not in kind:
-            for value in site_probe.parse_robots(robots.text)["sitemaps"][:MAX_SITEMAP_CANDIDATES]:
-                address = urllib.parse.urljoin(origin + "/", value)
+            for address in declared(origin, robots.text)[:MAX_SITEMAP_CANDIDATES]:
                 if _same_host(address, host) and address not in candidates:
                     candidates.append(address)
     except ProbeError:

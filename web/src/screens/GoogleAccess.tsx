@@ -663,7 +663,7 @@ export function GoogleStep({
   const body: GoogleSiteInput = {};
   if (data?.search_console.status === "ok" && gscValue !== savedGsc) body.gsc_site_url = gscValue;
   // «Не выбирать» при пустом выборе тоже отправляем: иначе отказ негде запомнить и ресурс подставится снова.
-  const gaRefused = gaPick === null && savedGa === null && !gaDeclined && gaMatch.length > 0;
+  const gaRefused = gaPick === null && savedGa === null; // null ставит только отметка «Не выбирать»
   if (ga4Open && data?.analytics.status === "ok" && (gaValue !== savedGa || gaRefused)) {
     body.ga4_property_id = gaValue;
     if (gaValue !== null) body.ga4_consent = true; // сервер согласия больше не требует, поле для совместимости со старым сервером
@@ -700,7 +700,7 @@ export function GoogleStep({
     setError(null);
     try {
       await api.saveGoogleSite({ [field]: null, expected: expectedGoogle(me.site, [field]) });
-      if (which === "ga4") setGaPick(null); // снятое не должно остаться отмеченным в этой вкладке
+      if (which === "ga4") setGaPick(undefined); // отмеченный в этой вкладке снятый ресурс не остается выбранным
       await refresh();
     } catch (e) {
       setError(googleErrorText(e));

@@ -378,6 +378,15 @@ describe("шаг мастера «Google»", () => {
       expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), ga4_property_id: null });
     });
 
+    it("«Не выбирать» без подходящих ресурсов тоже запоминается", async () => {
+      const unread = { ...discover().analytics.items[1] };
+      const api = await show(step(), old(), { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "ok", items: [unread] } })) });
+      await userEvent.click(await screen.findByRole("radio", { name: /Другой/ }));
+      await userEvent.click(none());
+      await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+      expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), ga4_property_id: null });
+    });
+
     it("«Снять выбор» у сохраненного: после перечитывания ресурс не отмечается снова", async () => {
       const [fit] = discover().analytics.items;
       const stale = { ...discover().analytics.items[1], property_id: "333", name: "Чужой", fits: false, streams: [] };

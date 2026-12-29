@@ -36,6 +36,7 @@ from echo_api.api_routes import Current, SiteExpected, _site, _site_view, curren
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.db_locks import client_first
 from echo_api.google_api import GoogleApi, get_google_api
 from echo_api.google_oauth import GoogleGateway, get_google_gateway
 from echo_api.models import AppUser, AuditLog, Site, now
@@ -474,6 +475,7 @@ def put_site_google(
         found = _verify_property(db, cur, gateway, api, ga4_value, checked_url)
     # блокировки в том же порядке, что в put_site: строка человека, потом строка сайта
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
+    client_first(db, cur.client.id)  # запись о выборе GA4 в журнал ссылается на клиента: берем его до сайта
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
     )

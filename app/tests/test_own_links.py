@@ -28,7 +28,7 @@ def test_only_pages_of_own_site_are_checked():
         "https://xn--h1aeawgfg.xn--p1ai/", "https://chuzhoy.ru/a", "https://mykuhni.ru/a", "mailto:a@kuhni.ru",
         "tel:+7", "#vverh", "sosed", "//cdn.other.ru/x", "ftp://kuhni.ru/a", SITE + "/poisk?q=1", SITE + "/blog/kak-vybrat/",
         SITE + "/blog/kak-vybrat.html", SITE + "/cdn-cgi/l/email-protection", "https://[битый", ""))
-    html += '<link href="%s/style">' % SITE
+    html += '<link href="/style">'
     assert own_links.of(html, "kak-vybrat", SITE) == [
         GONE, SITE + "/uslugi", "http://www.kuhni.ru/ceny", "https://shop.kuhni.ru/a"]
     assert own_links.of(html, "kak-vybrat", "") == []

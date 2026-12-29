@@ -946,15 +946,39 @@ def _is_topic(phrase: str) -> bool:
     return len(words) == 1 and words[0] in _TOPIC_STEMS
 
 
+# где кончается обещанное: «гарантируем чистоту; сроки зависят», «возврат денег при срыве срока». Перечень через запятую читается дальше
+_PROMISE_STOP = re.compile(r"[;:()—–]|\s-\s|(?<!\w)(?:а|но|зато|однако|если|когда|хотя|пока|как\w*|котор\w+|при|без|независимо|несмотря|кроме|вне|до|после|"
+                           r"за|перед|ведь|потому|поэтому|чтобы|где)(?!\w)")
+_TERM_OF = re.compile(r"^\s*на\s+срок(?!\w)|(?<!\w)срок\w*\s+(?:гарантии|действия)(?!\w)")  # «даем гарантию на срок 12 месяцев»: длительность
+
+
+def promised(sent: str, start: int, end: int) -> list:
+    """Куски предложения с тем, что обещано: дополнение глагола, остальные члены перечня, «сроки гарантируем»."""
+    rest = re.sub(r"^\s*,\s*что(?!\w)", " ", _WE_PROMISE.split(sent[end:end + 300], maxsplit=1)[0])  # второе обещание считается само
+    stop = _PROMISE_STOP.search(rest)
+    first, *more = re.split(r",", rest[:stop.start()] if stop else rest)
+    out = [_TERM_OF.sub(" ", first)]
+    for piece in more:  # «качество, сроки и чистоту»: в члене перечня одно-два слова, иначе это новая часть предложения
+        if any(len(tokens(x)) > 2 for x in re.split(r"\s+(?:и|или)\s+", piece)):
+            break
+        out.append(piece)
+    before = re.split(r"[,.;:()—–]", sent[max(0, start - 300):start])[-1]
+    if not tokens(first) and len(tokens(before)) <= 3:
+        out.append(before)
+    return out
+
+
 def banned_promises(text: str, topics: list):
-    """Темы, которые статья обещает: «гарантируем срок», «гарантированный срок». Чужие обещания и отрицания не считаются."""
+    """Темы, которые статья обещает: «гарантируем срок», «гарантированный срок». Чужие обещания и отрицания не считаются, другое
+    обещание рядом с темой тоже: «даем гарантию на работы, а цену называем после замера»."""
     left = list(topics)
     for line in _SENT.split(_SOFT_WRAP.sub(" ", key_text(text))) if left else ():
         for sent in _chunks(line.strip()):
             cl = _Clauses(sent)
-            ours = "?" not in sent and any(not cl.negated(m.start()) for m in _WE_PROMISE.finditer(sent))
+            said = [_stem_line(x) for m in _WE_PROMISE.finditer(sent) if "?" not in sent and not cl.negated(m.start())
+                    for x in promised(sent, m.start(), m.end())]
             stem_line = _stem_line(sent)
-            for topic in [t for t in left if phrase_in(stem_line, t if ours else f"гарантированный {t}")]:
+            for topic in [t for t in left if phrase_in(stem_line, f"гарантированный {t}") or any(phrase_in(x, t) for x in said)]:
                 left.remove(topic)
                 yield topic
 
@@ -2170,7 +2194,7 @@ def report(findings: list) -> str:
         lines.append(f"## Блокирующие нарушения ({len(errors)})")
         lines += [f"- `{f.file}` [{f.code}]: {f.message}" for f in errors]
     if reviews:
-        lines.append(f"## Список проверяющему ({len(reviews)}): ответить по каждой строке «из брифа», «есть источник» или «удалить»")
+        lines.append(f"## Список проверяющему ({len(reviews)}): ответить по каждой строке «из брифа», «есть источник», «условный пример» или «удалить»")
         lines += [f"- `{f.file}` [{f.code}]: {f.message}" for f in reviews]
     if not lines:
         lines.append("Нарушений нет.")

@@ -31,7 +31,7 @@ import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
 import { CompanyStep } from "./CompanyProfile";
 import { useCompanyOn } from "./companyProfile/useCompanyOn";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, sentence, toast } from "../ui/kit";
-import { resourceKind, splitResources, type ResourceFlags } from "../resources";
+import { ASKED_NOTE, ASKED_TITLE, resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { Found } from "./Found";
 import { getDiscover, isYandexDiscover, putDiscover, withSelected } from "../discoverCache";
@@ -239,9 +239,9 @@ function ResourceBlock<T extends ResourceFlags & { id: string }>({
   return (
     <div className="stack">
       {split.stale.map((x) => (
-        <StaleChoice key={x.id} what={staleWhat(x)} replacement={split.sole ? { label: replaceLabel(split.sole), onReplace: () => onPick(split.sole!.id) } : null} none={staleNone} />
+        <StaleChoice key={x.id} what={staleWhat(x)} replacement={split.sole ? { label: replaceLabel(split.sole), onReplace: () => onPick(split.sole!.id) } : null} none={split.asked.length > 0 ? <>Ниже есть счетчик с посещениями вашего сайта.</> : staleNone} />
       ))}
-      {split.list.length === 0 ? (
+      {split.list.length === 0 && split.asked.length === 0 ? (
         <Banner kind="info">{noFit}</Banner>
       ) : (
         <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
@@ -249,7 +249,7 @@ function ResourceBlock<T extends ResourceFlags & { id: string }>({
             {title}
           </legend>
           {split.list.map((x) => {
-            const pickable = resourceKind(x) === "fit" && (canPick?.(x) ?? true);
+            const pickable = split.pickable.includes(x);
             return (
               <label key={x.id}>
                 <input type="radio" name={title} checked={value === x.id} disabled={!pickable} onChange={() => onPick(x.id)} />
@@ -260,6 +260,17 @@ function ResourceBlock<T extends ResourceFlags & { id: string }>({
               </label>
             );
           })}
+          {split.asked.length > 0 && (
+            <p className="small">
+              <b>{ASKED_TITLE}.</b> {ASKED_NOTE}
+            </p>
+          )}
+          {split.asked.map((x) => (
+            <label key={x.id}>
+              <input type="radio" name={title} checked={value === x.id} onChange={() => onPick(x.id)} />
+              <span className="grow">{render(x)}</span>
+            </label>
+          ))}
         </fieldset>
       )}
       <OthersToggle items={split.hidden} idOf={(x) => x.id} render={render} />
@@ -614,7 +625,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const counterStale = counterValue !== null && Boolean(counterSplit?.stale.some((x) => x.id === counterValue));
   const hostStale = hostValue !== null && Boolean(hostSplit?.stale.some((x) => x.id === hostValue));
   // Подходящего нет (список пуст или в нем только чужое): возможно, вошли не в тот аккаунт (Issue #578). Сбой поиска сюда не относится.
-  const metrikaNoFit = yaOk && (metrikaRes?.status === "none" || (metrikaRes?.status === "ok" && counterSplit !== null && counterSplit.pickable.length === 0 && counterSplit.stale.length === 0));
+  const metrikaNoFit = yaOk && (metrikaRes?.status === "none" || (metrikaRes?.status === "ok" && counterSplit !== null && counterSplit.pickable.length === 0 && counterSplit.stale.length === 0 && !counterSplit.list.some((x) => x.id === savedCounter)));
+  // Визиты сайта видны в счетчике с другим адресом: «счетчика нет, создайте» было бы неправдой.
+  const byVisits = counterSplit?.pickable.some((x) => resourceKind(x) === "by_data") ?? false;
+  const visitsUnread = metrikaRes?.status === "ok" && metrikaRes.items.some((x) => x.by_data === null);
   const webmasterNoFit = yaOk && (webmasterRes?.status === "none" || (webmasterRes?.status === "ok" && hostSplit !== null && hostSplit.pickable.length === 0 && hostSplit.stale.length === 0 && wv.kind !== "unverified"));
   // Выбирать нечего, а счетчик или сайт ведет настройка: вместо «как создать» ее шаг. Нашлось подходящее: выбор остается.
   // На сайте чужой счетчик или, возможно, стоит невидимый нам: новый без отдельного согласия не создаем, поэтому не обещаем, а говорим только, что нужно.
@@ -752,7 +766,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <>
                 {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
                 {counterLead && <LeadBanner lead={counterLead} />}
-                {!(counterLead && mv.kind === "not_found") && <MetrikaVerdictBanner verdict={mv} probe={siteProbe} site={siteHost} listed={!counterLead} />}
+                {!((counterLead || byVisits) && mv.kind === "not_found") && <MetrikaVerdictBanner verdict={mv} probe={siteProbe} site={siteHost} listed={!counterLead && !byVisits && !visitsUnread} />}
                 {mv.kind !== "match" && (
                   <div className="row">
                     <button className="btn sm" type="button" disabled={busy || probeBusy} onClick={() => void recheckMetrika(me.site!.url)}>
@@ -797,6 +811,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                       mv.kind === "foreign" ? (
                         // Счетчик стоит на сайте, но его нет на аккаунте: ставить второй счетчик не нужно, скорее всего вошли не в тот аккаунт.
                         <>На этом Яндекс-аккаунте счетчика № {mv.counterId}, который стоит на вашем сайте, нет. Новый счетчик ставить не нужно: подключите аккаунт, на котором он заведен, или Метрику позже.</>
+                      ) : visitsUnread ? (
+                        <>
+                          Проверить все счетчики этого Яндекс-аккаунта не удалось: нужный может быть среди них. Повторите поиск позже или впишите адрес сайта в настройки своего счетчика в Метрике. Новый пока не создавайте.
+                        </>
                       ) : mv.kind === "no_data" && mv.installed ? (
                         <>
                           На этом Яндекс-аккаунте счетчика для этого сайта нет. Новый не создавайте: проверьте вставку, которая уже есть на сайте. Если ее счетчик на другом аккаунте, <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.

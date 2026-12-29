@@ -512,17 +512,25 @@ def unsure(w):
     return edit
 
 
-@pytest.mark.parametrize("when", ["queue", "read"])
-def test_hold_turned_on_while_the_action_waits_or_reads(db, w, when):
+@pytest.mark.parametrize("when", ["queue", "read", "lock"])
+def test_hold_turned_on_while_the_action_waits_or_reads(db, w, when, monkeypatch):
     """Запрет включили после нажатия: до записи на сайт действие не доходит, вернуть и согласовать можно потом."""
     undo = w.done(field="excerpt", value="Описание")
     edit = w.propose()
     w.fake.writes.clear()
+    lock = se._lock
+
+    def hold_then_lock(db_, *args):
+        monkeypatch.setattr(se, "_lock", lock)
+        restore_hold(db)
+        lock(db_, *args)
 
     class Later:
         def submit(self, fn):
             if when == "queue":
                 restore_hold(db)
+            elif when == "lock":  # запись прочитана, действие ждет замок сайта перед самой записью
+                monkeypatch.setattr(se, "_lock", hold_then_lock)
             else:
                 w.fake.after_read = lambda: restore_hold(db)
             fn()

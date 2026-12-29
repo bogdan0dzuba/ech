@@ -191,6 +191,7 @@ import {
   type AdminClientList,
   type AdminAttention,
   type AdminAttentionFormat,
+  type AdminOldPrices,
   type AdminAttentionArticle,
   type AdminBlogFile,
   type BlogFileKind,
@@ -2073,6 +2074,26 @@ function normalizeAttentionFormat(raw: unknown): AdminAttentionFormat | null {
   };
 }
 
+function normalizeOldPrices(raw: unknown): AdminOldPrices | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  // отпечаток цен уходит обратно с решением: без него строку не решить
+  if (!str(r.id) || !str(r.client_id) || typeof r.prices !== "string") return null;
+  const texts = (x: unknown) => (Array.isArray(x) ? x.filter((t): t is string => typeof t === "string") : []);
+  return {
+    id: str(r.id),
+    client_id: str(r.client_id),
+    client_name: str(r.client_name),
+    site_url: strOrNull(r.site_url),
+    title: str(r.title),
+    url: strOrNull(r.url),
+    since: strOrNull(r.since),
+    places: texts(r.places),
+    brief_prices: texts(r.brief_prices),
+    prices: r.prices,
+  };
+}
+
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
   return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true, reports_on: r.reports_on === true, asked: r.asked !== false };
@@ -2093,7 +2114,8 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const articles = nonNullRows(r.articles, normalizeAttentionArticle);
   const files = nonNullRows(r.files, normalizeBlogFile);
   const formats = nonNullRows(r.formats, normalizeAttentionFormat);
-  const dropped = [[r.publications, publications], [r.articles, articles], [r.files, files], [r.formats, formats]]
+  const old_prices = nonNullRows(r.old_prices, normalizeOldPrices);
+  const dropped = [[r.publications, publications], [r.articles, articles], [r.files, files], [r.formats, formats], [r.old_prices, old_prices]]
     .some(([from, to]) => from !== undefined && (!Array.isArray(from) || from.length !== (to as unknown[]).length));
   return {
     ...(dropped || !completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files", "formats"])
@@ -2101,6 +2123,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
     publications,
     articles,
     exhausted,
+    old_prices,
     files,
     formats,
     counts: {
@@ -4414,10 +4437,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       );
       return { status: str(r.status) };
     },
+    confirmPrices: async (clientId, publicationId, prices) => {
+      await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/prices-checked`, { prices });
+    },
     listManualMarks: async (clientId) => normalizeManualMarks(await must<unknown>("GET", `/api/admin/publications/${encodeURIComponent(clientId)}/manual`)),
     undoManualMark: async (clientId, publicationId, reason) => {
       const r = asObj(await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/undo-published`, { reason }));
-      return { sent_channels: ATTENTION_CHANNELS.filter((ch) => strings(r.sent_channels).includes(ch)) };
+      return { status: str(r.status), sent_channels: ATTENTION_CHANNELS.filter((ch) => strings(r.sent_channels).includes(ch)) };
     },
     downloadRevisions: async (clientId: string) => (await raw("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/revisions.md`)).blob(),
     listDeletionRequests: async (status?: DeletionStatus) =>

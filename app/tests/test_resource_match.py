@@ -1,6 +1,8 @@
 """Ресурс аналитики подходит к сайту клиента и не занят другим проектом аккаунта (Issue #494, docs/CONNECT-AUTO.md 4.2):
 правило resource_match, 422 resource_mismatch и 409 resource_in_other_project на сохранении, признаки discover."""
 import uuid
+from datetime import date
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,8 +19,8 @@ from echo_api import yandex_oauth as y
 from echo_api.google_api import get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
-from echo_api.models import AppUser, Client, Membership, Site, SiteProbe
-from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
+from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteProbe
+from echo_api.yandex_api import METRIKA_NO_ROBOTS, ApiError, YandexApi, get_api, host_of
 
 H = {"Origin": ORIGIN}
 PROJECT = "X-Echo-Project"
@@ -1075,3 +1077,218 @@ def test_old_window_loses_the_race_too(web, db, gw, yapi, monkeypatch):
     assert err(web.put("/api/site", headers=H, json=body)) == (409, {"error": "site_changed"})
     db.expire_all()
     assert db.scalar(select(Site.metrika_counter_id)) == 13
+
+
+# ---------- счетчик по данным за 28 дней (Issue #494, условие 3) ----------
+
+def counters_of(web, headers=H, db=None):
+    db.execute(update(Connection).values(last_discover_at=None))  # предел «поиск раз в 15 секунд» здесь не проверяем
+    db.commit()
+    items = web.post("/api/connections/yandex/discover", headers=headers).json()["metrika"]["items"]
+    return {c["id"]: c for c in items}
+
+
+@pytest.mark.parametrize("hosts, ours", [
+    ({"www.example.ru": 3, "example.ru": 2, "other.ru": 5}, True), ({"example.ru": 5, "other.ru": 6}, False),
+    ({"other.ru": 9}, False), ({}, False), ({"example.ru": 0}, False)])
+def test_visits_prove_the_counter_only_when_half_of_them_start_on_the_site(hosts, ours):
+    fake = FakeApi()
+    fake.visits = {12: hosts}
+    assert rm.visits_here(fake, "t", 12, "https://example.ru") is ours
+
+
+def test_visits_of_the_rows_outside_the_report_count_too():
+    class Cut(FakeApi):
+        def metrika_table(self, *args, **page):
+            return {**super().metrika_table(*args, **page), "totals": [100]}
+
+    fake = Cut()
+    fake.visits = {12: {"example.ru": 40}}
+    assert rm.visits_here(fake, "t", 12, "https://example.ru") is False
+
+
+def test_visits_request_with_the_real_api():
+    seen = []
+
+    def request(method, url, headers, body=None):
+        seen.append(dict(parse_qsl(urlsplit(url).query)))
+        return 200, {"data": [{"dimensions": [{"name": "example.ru"}], "metrics": [7.0]}], "total_rows": 1,
+                     "totals": [7.0], "sampled": False}
+
+    assert rm.visits_here(YandexApi(request=request), "t", 12, "https://example.ru") is True
+    asked = seen[0]
+    assert (asked["ids"], asked["dimensions"], asked["filters"]) == ("12", "ym:s:startURLDomain", METRIKA_NO_ROBOTS)
+    assert (date.fromisoformat(asked["date2"]) - date.fromisoformat(asked["date1"])).days == 27
+
+
+def test_counter_with_the_visits_of_the_site_is_offered_and_saved_but_not_marked_as_fitting(web, db, gw, yapi):
+    sign_in(web)
+    assert put_site(web, "gtm-site.ru").status_code == 200
+    yapi.visits = {12: {"gtm-site.ru": 9, "other.ru": 1}, 15: {"elsewhere.ru": 5}}
+    items = counters_of(web, db=db)
+    assert {i for i, c in items.items() if c["by_data"]} == {"12"}
+    assert items["12"]["fits"] is False and items["12"]["suggested"] is False
+    assert err(put_site(web, "gtm-site.ru", 15)) == (422, {"error": "resource_mismatch"})
+    assert put_site(web, "gtm-site.ru", 12).json()["metrika_counter_id"] == "12"
+    # выбран по визитам: и дальше виден своим, а не «относится к другому сайту»
+    assert counters_of(web, db=db)["12"]["by_data"] is True
+
+
+def test_metrika_silent_about_visits_is_no_data_neither_yes_nor_no(web, db, gw, yapi):
+    sign_in(web)
+    assert put_site(web, "gtm-site.ru").status_code == 200
+    yapi.visits = {11: "token_rejected", 12: {"gtm-site.ru": 9}, 13: "unavailable"}
+    items = counters_of(web, db=db)  # нет прав на один счетчик остальных не держит, сбой Метрики останавливает
+    assert [items[i]["by_data"] for i in ("11", "12", "13", "14")] == [None, True, None, None]
+    assert yapi.visits_asked == [11, 12, 13]
+    db.execute(update(Site).values(metrika_counter_id=15))
+    db.commit()
+    counters_of(web, db=db)
+    assert yapi.visits_asked[3:] == [15, 11, 12, 13]  # выбранный первым: до конца списка можем не дойти
+    db.execute(update(Site).values(metrika_counter_id=None))
+    db.commit()
+    assert err(put_site(web, "gtm-site.ru", 13)) == (409, {"error": "resource_unverifiable"})
+    db.expire_all()
+    assert db.scalar(select(Site.metrika_counter_id)) is None
+
+
+@pytest.mark.parametrize("refusal", [y.OAuthError("сбой"), y.OAuthRejected("отказ")])
+def test_counters_stay_in_the_answer_when_the_token_dies_on_webmaster(web, db, gw, yapi, monkeypatch, refusal):
+    sign_in(web)
+    assert put_site(web, "gtm-site.ru").status_code == 200
+    yapi.webmaster_error = "token_rejected"
+
+    def refresh(*args):
+        raise refusal
+
+    monkeypatch.setattr(conn_svc, "refresh", refresh)
+    assert {c["by_data"] for c in counters_of(web, db=db).values()} == {None} and yapi.visits_asked == []
+
+
+def test_visits_are_read_only_when_no_counter_fits_and_for_a_saved_stranger(web, db, gw, yapi):
+    sign_in(web)
+    assert put_site(web, "example.ru", 11).status_code == 200
+    assert all(c["by_data"] is False for c in counters_of(web, db=db).values()) and yapi.visits_asked == []
+    db.execute(update(Site).values(metrika_counter_id=12))
+    db.commit()
+    assert counters_of(web, db=db)["12"]["by_data"] is False and yapi.visits_asked == [12]
+
+
+def test_visits_lookups_are_limited_in_number_and_time(monkeypatch):
+    fake = FakeApi()
+    ids = [str(i) for i in range(1, 31)]
+    out = rm.by_visits(fake, "t", ids, "https://example.ru")
+    assert len(fake.visits_asked) == rm.DATA_LOOKUPS == 20
+    assert out["20"] is False and out["21"] is None and list(out) == ids
+    clock = iter([0.0, 1.0, 11.0])
+    monkeypatch.setattr(rm.time, "monotonic", lambda: next(clock))
+    assert rm.by_visits(fake, "t", ids[:3], "https://example.ru") == {"1": False, "2": None, "3": None}
+
+
+def test_counter_proved_by_visits_is_held_by_any_project_that_chose_it(web, db, gw, yapi):
+    """Доказательство слабое: устаревший выбор другого проекта, который домену уступил бы (решение 814), визитам нет."""
+    first, second = _echo_holds_lida_counter(web, db, yapi)
+    yapi.counters[-1]["site"] = "old-lida.ru"
+    yapi.visits = {21: {"lida-ai.ru": 5}}
+    item = counters_of(web, at(second), db)["21"]
+    assert item["by_data"] is True and item["in_other_project"] == {"name": "Echo AI"}
+    assert err(put_site(web, "lida-ai.ru", 21, at(second))) == (409, {"error": "resource_in_other_project"})
+    assert put_site(web, "echo-ai.tech", headers=at(first)).status_code == 200  # «Отключить» там
+    assert put_site(web, "lida-ai.ru", 21, at(second)).status_code == 200
+
+
+def test_access_by_link_to_one_domain_does_not_offer_counters_by_visits(web, db, gw, yapi):
+    sign_in(web)
+    assert put_site(web, "gtm-site.ru").status_code == 200
+    db.execute(update(Connection).values(delegated_domain="gtm-site.ru"))
+    db.commit()
+    yapi.visits = {12: {"gtm-site.ru": 9}}
+    counters_of(web, db=db)
+    assert err(put_site(web, "gtm-site.ru", 12)) == (422, {"error": "resource_mismatch"})
+    assert yapi.visits_asked == []
+
+
+def test_visits_of_the_previous_address_say_nothing_about_the_new_one(web, db, gw, yapi):
+    sign_in(web)
+    assert put_site(web, "gtm-site.ru").status_code == 200
+    inner = TestClient(app, follow_redirects=False)
+    inner.cookies.update(web.cookies)
+    plain, moved = yapi.metrika_table, []
+
+    def table(*args, **page):
+        if not moved:
+            moved.append(1)
+            assert put_site(inner, "new-site.ru").status_code == 200  # сайт сменили, пока читали визиты
+        return plain(*args, **page)
+
+    yapi.metrika_table = table
+    yapi.visits = {12: {"gtm-site.ru": 9}}
+    assert counters_of(web, db=db)["12"]["by_data"] is False
+
+
+# ---------- остатки приемок PR 814 и 532 (Issue #815, #494) ----------
+
+def test_counter_that_fits_the_holding_project_only_by_a_mirror_is_shown_as_taken(web, db, gw, yapi):
+    first, second = _echo_holds_lida_counter(web, db, yapi)
+    yapi.counters[-1]["mirrors"] = ["echo-ai.tech"]
+    assert metrika_items(web, second)["21"]["in_other_project"] == {"name": "Echo AI"}
+
+
+def test_ga4_holder_is_proved_by_the_stream_id_on_its_own_home_page(genv, web, db, gw, gapi):
+    sign_in(web)
+    first = client_of(web)
+    assert put_site(web, "echo-ai.tech").status_code == 200
+    second = new_project(web, "Лида", "lida-ai.ru")
+    attach(db, second, google=True)
+    gapi.props.append({"property_id": "888", "name": "Общий", "account": "Акк", "streams": [
+        {"measurement_id": "G-SHARED12", "uri": "https://lida-ai.ru"}]})
+    db.execute(Site.__table__.update().where(Site.client_id == first).values(ga4_property_id="888"))
+    db.commit()
+    set_probe_ga4(db, first, "https://echo-ai.tech", ["G-SHARED12"])
+    assert err(put_google(web, {"ga4_property_id": "888"}, at(second))) == (409, {"error": "resource_in_other_project"})
+    set_probe_ga4(db, first, "https://echo-ai.tech", ["G-OTHER999"])
+    assert put_google(web, {"ga4_property_id": "888"}, at(second)).status_code == 200
+
+
+def test_counter_chosen_in_two_projects_at_once_goes_to_one(web, db, gw, yapi):
+    """Оба проекта сверили счетчик, пока он был свободен. Второй ждет строку человека и видит, что счетчик занят."""
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    first = client_of(web)
+    second = new_project(web, "Лида", "lida-ai.ru")
+    attach(db, second)
+    yapi.counters[0]["mirrors"] = ["lida-ai.ru"]
+    one, two = meet(db, lambda: put_site(web, "example.ru", 11, at(first)), r"^UPDATE site SET",
+                    lambda: put_site(web, "lida-ai.ru", 11, at(second)))
+    assert one.status_code == 200 and err(two) == (409, {"error": "resource_in_other_project"})
+
+
+def test_ga4_with_unread_streams_is_left_to_the_check_on_saving(genv, web, db, gw, gapi):
+    """Экран и сервер отвечают одинаково: занят ли такой ресурс, видно только после точечного чтения его потоков."""
+    sign_in(web)
+    first = client_of(web)
+    assert put_site(web, "echo-ai.tech").status_code == 200
+    second = new_project(web, "Лида", "lida-ai.ru")
+    attach(db, second, google=True)
+    db.execute(Site.__table__.update().where(Site.client_id == first).values(ga4_property_id="444"))
+    db.commit()
+    body = web.post("/api/connections/google/discover", headers=at(second)).json()
+    item = next(p for p in body["analytics"]["items"] if p["property_id"] == "444")
+    assert item["fits"] is None and item["in_other_project"] is None
+    gapi.point["444"] = [{"measurement_id": None, "uri": u} for u in ("https://lida-ai.ru", "https://echo-ai.tech")]
+    assert err(put_google(web, {"ga4_property_id": "444"}, at(second))) == (409, {"error": "resource_in_other_project"})
+    gapi.point["444"].pop()
+    assert put_google(web, {"ga4_property_id": "444"}, at(second)).status_code == 200
+
+
+def test_put_site_google_does_not_write_the_old_search_console_site_back(genv, web, db, gw, gapi, monkeypatch):
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    attach(db, client_of(web), google=True)
+    assert put_google(web, {"gsc_site_url": "sc-domain:example.ru"}).status_code == 200
+    inner = TestClient(app, follow_redirects=False)
+    inner.cookies.update(web.cookies)
+    _after_site_read(monkeypatch, google_routes, lambda: put_google(inner, {"gsc_site_url": None}))
+    assert err(put_google(web, {"gsc_site_url": "sc-domain:example.ru"})) == (409, {"error": "site_changed"})
+    db.expire_all()
+    assert db.scalar(select(Site.gsc_site_url)) is None

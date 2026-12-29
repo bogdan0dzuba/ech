@@ -1218,6 +1218,8 @@ def _apply(db: Session, edit_id, editor) -> None:
         _lock(db, edit.client_id, edit.site_id)  # разрешение снимают под тем же замком: снятое до отметки о записи ее не пустит
         if not (enabled(db, edit.site_id) if edit.publication_id is not None and not edit.auto else _old_still_on(db, edit)):
             return _finish(db, edit_id, "applying", "failed", "permission_off", "refused", "read_before")
+        if _restored(db):  # запрет включили, пока согласованная правка ждала замок сайта
+            return _finish(db, edit_id, "applying", "failed", "restore_hold", "refused", "read_before")
         snap = _snapshot(st)
         if not _set(db, edit.client_id, edit.site_id, edit_id, "applying", snapshot=snap):
             return db.rollback()

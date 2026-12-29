@@ -373,6 +373,28 @@ test('«Главное, что мешает» говорит, что не так
   assert.doesNotMatch(top, /не закрыта/);
 });
 
+test('публикации: вывод виден сразу, таблица площадок только в открытом отчете', async () => {
+  const publications = { title: 'Мы нашли немного ваших публикаций', text: 'Пояснение вывода.', places: null };
+  const closed = visit({ ...report(), publications });
+  closed.start();
+  await flush();
+  const box = closed.out.querySelector('.arep-pub');
+  assert.match(box.textContent, /Мы нашли немного ваших публикаций.*Пояснение вывода\./);
+  assert.equal(box.querySelector('table'), null);
+
+  const places = [{ name: 'Дзен', now: 'На главной не нашли', add: 'Обсудим отдельно' }];
+  const open = visit({ ...report(true), publications: { ...publications, places } });
+  open.start();
+  await flush();
+  assert.match(open.out.querySelector('.arep-pub').querySelector('table').textContent, /Дзен.*На главной не нашли.*Обсудим отдельно/);
+
+  // отчет до этой правки: публикаций в ответе нет
+  const old = visit(report(true));
+  old.start();
+  await flush();
+  assert.equal(old.out.querySelector('.arep-pub'), null);
+});
+
 test('сервер проверки не подключен: форма открывает письмо с адресом сайта и ничего не отправляет сама', () => {
   const page = visit(null, { serverApi: '' });
   page.website.value = 'не адрес';

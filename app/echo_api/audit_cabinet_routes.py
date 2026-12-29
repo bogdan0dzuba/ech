@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import audit_checks, audit_pdf, audit_service
+from echo_api import audit_checks, audit_pdf, audit_publications, audit_service
 from echo_api.api_routes import Current, current, owner
 from echo_api.audit_service import AuditError, MemoryLimiter
 from echo_api.config import get_settings
@@ -163,7 +163,7 @@ def report_pdf(report_id: str, cur: Current = Depends(current), db: Session = De
     # контракт v2 (решение 71): оценки и страницы в PDF те же, что у публичного PDF этого отчета
     content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at),
                                row.site_status, data, unlocked, summary=audit_checks.summary(row.result, unlocked),
-                               pages=audit_checks.pages(row.result, unlocked))
+                               pages=audit_checks.pages(row.result, unlocked), activity=audit_publications.seen(row.result, row.site_status))
     return Response(content, media_type="application/pdf", headers={
         "Content-Disposition": 'attachment; filename="echo-ai-audit-%s.pdf"' % row.host,
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})

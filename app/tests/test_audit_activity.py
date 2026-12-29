@@ -341,21 +341,19 @@ def test_vk_goes_to_the_next_link_only_when_the_first_is_not_a_community():
     assert vk({}, {**home, "status": 503}) == {"status": "unread"}
 
 
-def test_staff_crawl_survives_a_failure(monkeypatch):
-    assert sales_audit._StaffProber(audit_service.get_prober())._crawler is audit_service.run_staff_crawl
+def test_crawl_with_publications_survives_a_failure(monkeypatch):
+    assert sales_audit._StaffProber(audit_service.get_prober())._crawler is audit_service.run_crawl
     assert sales_audit._StaffProber(lambda _url: {}).crawl is None  # проба без обхода так и остается без него
     seen = {}
     monkeypatch.setattr(audit_crawl, "crawl", lambda result, **kw: seen.update(kw) or crawled(page(telegram=[])))
-    assert audit_service.run_staff_crawl({})["activity"] == {"articles": None, "telegram": {"status": "none"},
+    assert audit_service.run_crawl({})["activity"] == {"articles": None, "telegram": {"status": "none"},
                                                              "platforms": dict.fromkeys(("vk", "dzen", "threads")),
                                                              "vk": {"status": "unread"}}
     assert seen["order"] is aa.blog_first and seen["dates"] is True
     monkeypatch.setattr(audit_crawl, "crawl", lambda _r, **kw: seen.update(kw) or {**crawled(page()), "unread": [("u", None)], "lastmod": {}})
-    assert not {"unread", "lastmod"} & set(audit_service.run_staff_crawl({}))  # тысячи адресов в базу не кладем
+    assert not {"unread", "lastmod"} & set(audit_service.run_crawl({}))  # тысячи адресов в базу не кладем
     monkeypatch.setattr(aa, "collect", lambda _crawl: 1 / 0)
-    assert audit_service.run_staff_crawl({})["activity"] is None
-    audit_service.run_crawl({})
-    assert seen["order"] is None and seen["dates"] is False  # открытая форма обходит как прежде
+    assert audit_service.run_crawl({})["activity"] is None
 
 
 # ---------------------------------------------------------------- PDF клиенту

@@ -937,7 +937,7 @@ def test_note_about_vk_is_a_message_of_its_own(linked, tg, monkeypatch):
     """Подпись файла при пересылке видит клиент: слова для сотрудника туда не попадают."""
     probe = audit_service.get_prober()
     lost = {"vk": {"status": "no_data", "code": 6}, "telegram": {"status": "no_link"}, "articles": None}
-    probe.staff_crawl = lambda result, progress=None: {**probe.crawl(result, progress), "activity": lost}
+    probe.crawl = lambda result, progress=None: {**CrawlingProber().crawl(result), "activity": lost}
     linked.text("lead-site.ru")
     linked.finish()
     [sent] = tg.files()
@@ -956,7 +956,7 @@ def test_note_about_vk_is_a_message_of_its_own(linked, tg, monkeypatch):
 def test_again_after_a_new_vk_key_checks_at_once(linked, tg):
     """Бот сам советует прислать адрес со словом «заново», когда ключ заменят: прежний файл тогда не годится."""
     probe, seen = audit_service.get_prober(), {"vk": {"status": "no_key", "code": 5}, "telegram": {"status": "no_link"}}
-    probe.staff_crawl = lambda result, progress=None: {**probe.crawl(result, progress), "activity": dict(seen)}
+    probe.crawl = lambda result, progress=None: {**CrawlingProber().crawl(result), "activity": dict(seen)}
     linked.text("lead-site.ru")
     linked.finish()
     assert linked.text("lead-site.ru") != site_bot.TEXT_STARTED % "lead-site.ru"  # без просьбы файл прежний

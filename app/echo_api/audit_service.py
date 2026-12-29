@@ -31,6 +31,7 @@ from echo_api import (
     audit_crawl,
     audit_leads,
     audit_links,
+    audit_publications,
     audit_source,
     crypto,
     site_plan,
@@ -45,7 +46,7 @@ from echo_api.models import AuditHit, AuditLog, AuditReport, Client, PlatformSet
 LOCK_KEY = 55_001  # первый ключ advisory-блокировки (не пересекается с 110_001 из site_check)
 WORKERS = 3  # одновременных проверок сайтов этого процесса
 MAX_PENDING = 12  # ждущих и идущих проверок всего: больше busy (худшее ожидание около 4 проб по 25 секунд)
-STALE_SECONDS = 800  # дольше этого проверка оборвана: проба до ~50 с + обход до ~110 с (бюджет 90 с вместе с robots.txt и картами, плюс последняя страница) + Telegram у сотрудника до 15 с и ВКонтакте до 20 с = ~195 с на проверку, до 4 кругов очереди по 3 потока (780 с); перезапуск службы теряет очередь
+STALE_SECONDS = 800  # дольше этого проверка оборвана: проба до ~50 с + обход до ~110 с (бюджет 90 с вместе с robots.txt и картами, плюс последняя страница) + Telegram до 15 с и ВКонтакте до 20 с = ~195 с на проверку, до 4 кругов очереди по 3 потока (780 с); перезапуск службы теряет очередь
 CRAWL_LOCK_WAIT = 60  # секунд ждать, пока другой отчет закончит обход того же домена (один обход домена за раз)
 FRESH_SECONDS = 15 * 60  # свежую проверку того же сайта другому посетителю отдаем без нового обхода сайта
 CONSENT_SETTING = "audit_consent_version"
@@ -265,14 +266,10 @@ def run_probe(url: str) -> dict:
     return site_probe.probe(url, same_site_only=True)
 
 
-def run_crawl(result: dict, progress=None, order=None, dates=False) -> dict:
-    """Обход страниц того же сайта (audit_crawl): только введенный сайт, потолки и пауза между запросами там."""
-    return audit_crawl.crawl(result, progress=progress, order=order, dates=dates, detail=True, missing=True)
-
-
-def run_staff_crawl(result: dict, progress=None) -> dict:
-    """Обход для отчета продаж: статьи раньше в очереди, затем публикации (audit_activity)."""
-    crawl = run_crawl(result, progress, audit_activity.blog_first, dates=True)
+def run_crawl(result: dict, progress=None) -> dict:
+    """Обход страниц того же сайта (audit_crawl): только введенный сайт, потолки и пауза между запросами там. Статьи раньше
+    в очереди, затем публикации компании (audit_activity). Один обход и для посетителя, и для сотрудника."""
+    crawl = audit_crawl.crawl(result, progress=progress, order=audit_activity.blog_first, dates=True, detail=True, missing=True)
     try:
         crawl["activity"] = audit_activity.collect(crawl)
     except Exception:  # noqa: BLE001 - дополнение не должно ронять проверку сайта
@@ -282,7 +279,6 @@ def run_staff_crawl(result: dict, progress=None) -> dict:
     return crawl
 
 
-run_probe.staff_crawl = run_staff_crawl  # type: ignore[attr-defined]
 run_probe.crawl = run_crawl  # у подставных проб в тестах атрибута нет: страницы не обходятся, сети нет
 
 
@@ -478,7 +474,7 @@ def copy_result(row: AuditReport, fresh: AuditReport) -> None:
     """Тот же сайт уже смотрели: результат тот же, дата проверки прежняя."""
     row.status, row.site_status, row.result = "done", fresh.site_status, fresh.result
     row.checked_at, row.copied_from = fresh.checked_at, fresh.id
-    row.finished_at = func.now()
+    row.finished_at = fresh.finished_at  # срок годности считается от настоящей проверки, а не от копии
 
 
 def spend(db: Session, host: str, free: bool, items: list, on_accept) -> None:
@@ -608,13 +604,15 @@ def view(row: AuditReport, db: Session, settings: Settings) -> dict:
         "pdf_url": "/public/audit/%s/pdf" % row.key,
         "error": None,
     }
-    out["summary"] = out["pages"] = out["progress"] = None
+    out["summary"] = out["pages"] = out["progress"] = out["publications"] = None
     if row.result and row.status in ("running", "done"):  # проверки сайта видны, пока страницы еще проверяются (v2)
         out["preview"] = audit_checks.preview(row.result)
         out["summary"] = audit_checks.summary(row.result, unlocked and row.status == "done")
         out["pages"] = audit_checks.pages(row.result, unlocked and row.status == "done")
         if unlocked and row.status == "done":
             out["full"] = audit_checks.full(row.result)
+        if row.status == "done":
+            out["publications"] = audit_publications.brief(audit_publications.seen(row.result, row.site_status), unlocked)
     if row.status == "running" and isinstance(row.progress, dict):
         out["progress"] = {k: row.progress.get(k) for k in ("stage", "pages_checked", "pages_total")}
     if row.status == "failed":

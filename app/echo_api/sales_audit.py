@@ -3,7 +3,8 @@
 Проверка та же, что у открытой формы (audit_service): те же очередь, защита от SSRF, лимит домена и общий потолок.
 Отличие одно: отчет принадлежит сотруднику (staff_at, staff_by), виден в админке целиком и живет год. Ключ такого
 отчета никому не выдается, поэтому открыть его с лендинга или привязать к кабинету нельзя. Контактов в нем нет.
-К проверке сотрудника добавляются публикации компании (audit_activity), поэтому отчет посетителя ей не замена.
+Публикации компании (audit_activity) собирает и проверка посетителя, поэтому свежий отчет посетителя сотрудник получает
+копией: сайт второй раз не обходим.
 Файлов два: клиенту (audit_offer_pdf) и подробный список правок сайта (audit_sales_pdf) для начала работы.
 """
 import hashlib
@@ -44,7 +45,7 @@ class _StaffProber:
 
     def __init__(self, prober):
         self._prober = prober
-        self._crawler = getattr(prober, "staff_crawl", None) or getattr(prober, "crawl", None)
+        self._crawler = getattr(prober, "crawl", None)
         self.crawl = self._crawler and self._staff
 
     def __call__(self, url):
@@ -66,21 +67,32 @@ COMPLETE = and_(AuditReport.status == "done", AuditReport.site_status == "ok",
                 AuditReport.result[("activity", "vk", "status")].as_string().is_distinct_from("no_data"))
 
 
+def _usable(again: bool):
+    keep = audit_service.FRESH_SECONDS if again else audit_sales_pdf.VALID_DAYS * 86400
+    vk = AuditReport.result[("activity", "vk", "status")].as_string()
+    refused = and_(vk == "no_key", AuditReport.result[("activity", "vk", "code")].as_string().is_not(None))
+    ready = and_(COMPLETE, func.coalesce(refused, False).is_(False)) if again else COMPLETE
+    return and_(ready, AuditReport.finished_at > func.now() - text("interval '%d seconds'" % keep))
+
+
 def _repeat(db: Session, host: str, again: bool) -> AuditReport | None:
     """Идущая проверка того же сайта, иначе последний полный отчет любого сотрудника не старше VALID_DAYS: один сайт
     вся команда проверяет один раз. again: сотрудник просит новую, тогда годится только отчет моложе 15 минут.
     Отчет, где ВКонтакте не принял ключ, на такую просьбу не годится сразу: ключ могли заменить.
     Блокировка живет до записи нового отчета в accept: два сотрудника разом не обойдут один сайт дважды."""
     audit_service._lock(db, "staff_host", host)
-    keep = audit_service.FRESH_SECONDS if again else audit_sales_pdf.VALID_DAYS * 86400
-    vk = AuditReport.result[("activity", "vk", "status")].as_string()
-    refused = and_(vk == "no_key", AuditReport.result[("activity", "vk", "code")].as_string().is_not(None))
-    ready = and_(COMPLETE, func.coalesce(refused, False).is_(False)) if again else COMPLETE
     return db.scalar(select(AuditReport).where(
-        AuditReport.host == host, AuditReport.staff_at.is_not(None), or_(
-            AuditReport.status.in_(ACTIVE),
-            and_(ready, AuditReport.finished_at > func.now() - text("interval '%d seconds'" % keep))))
+        AuditReport.host == host, AuditReport.staff_at.is_not(None),
+        or_(AuditReport.status.in_(ACTIVE), _usable(again)))
         .order_by(AuditReport.status.in_(ACTIVE).desc(), AuditReport.finished_at.desc()).limit(1))
+
+
+def _by_visitor(db: Session, host: str, again: bool) -> AuditReport | None:
+    """Полная проверка того же сайта с открытой формы, пока она годится: сроки те же, что у своих. Сбор публикаций
+    упал (activity пусто): такая не годится, сотруднику нужны именно они."""
+    return db.scalar(select(AuditReport).where(AuditReport.host == host, AuditReport.staff_at.is_(None), _usable(again),
+        AuditReport.result["activity"].as_string().is_not(None))
+        .order_by(AuditReport.finished_at.desc()).limit(1))
 
 
 def ready(db: Session, host: str) -> AuditReport | None:
@@ -92,18 +104,20 @@ def ready(db: Session, host: str) -> AuditReport | None:
 
 
 def start(db: Session, user: AppUser, raw_url, prober, runner, again: bool = False) -> tuple[AuditReport, bool]:
-    """(отчет, готовый ли он): готовый взят из прежних, сайт не открывали, лимиты не тронуты."""
+    """(отчет, готовый ли он): готовый взят из прежних, сайт не открывали. Копия отчета посетителя тратит
+    предел сотрудника, готовый отчет команды нет."""
     url, host, explicit = audit_service.parse_site(raw_url)
     audit_service.maybe_housekeeping(db)
     audit_service.reap(db)  # до блокировки: зависшая проверка не должна выдаваться за идущую
     row = _repeat(db, host, again)
     if row is not None:
         return row, row.status == "done"
-    row = audit_service.accept(db, url, host, explicit, None, [("staff", "staff", _subject(user), LIMIT_STAFF)],
+    seen = _by_visitor(db, host, again)
+    row = audit_service.accept(db, url, host, explicit, seen, [("staff", "staff", _subject(user), LIMIT_STAFF)],
                                _StaffProber(prober), _ThenDeliver(runner), staff_at=func.now(), staff_by=user.id)
     access.audit(db, user, "site_audit.create", row.id)
     db.commit()
-    return row, False
+    return row, seen is not None
 
 
 def listing(db: Session) -> list[dict]:

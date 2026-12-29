@@ -5,6 +5,8 @@
 живут там и не дублируются). Качество текста (карточка, цены, дубли) проверяет CI статей, здесь только структура,
 нужная для импорта. Сеть и модели не используются.
 
+- Файл, который не менялся с прошлого импорта, не разбирается заново (Issue #634): `unchanged.settled` отвечает за весь
+  каталог клиента сразу, а сомнительные файлы идут полным путем ниже.
 - Тяжелое тело (Issue #1706, пределы в md_weight.py) отклоняется `error body_too_heavy` до разбора markdown; прежняя версия
   статьи в базе не меняется.
 
@@ -456,11 +458,25 @@ def brief_sha_reason(db, client_id, brief_sha: str) -> str:
     return "" if found is not None else "brief_mismatch"
 
 
+def brief_is_current(db, client_id, row, brief_sha: str) -> bool:
+    """Статья с этим brief_sha написана по версии брифа `row`, которая одобрена и выгружена."""
+    from echo_api import brief
+
+    domain = brief.site_domain(db, client_id)
+    current = brief.public_full_sha(brief.public_text(row.data, domain))
+    if row.approved_sha != current:
+        return False
+    # Клиент только добавил площадку: слова брифа те же, статья по прежней версии остается годной
+    same = {s for s in {current} | brief.shas_before_channels(row.data, domain) if s.startswith(brief_sha)}
+    exported = set(db.scalars(select(BriefExport.sha).where(BriefExport.client_ref == str(client_id),
+                                                            BriefExport.sha.in_(same | {current}))))
+    return current in exported and bool(same & exported)
+
+
 def _stale_brief(db, client_id, parsed: ParsedArticle, *, now: datetime) -> ImportResult | None:
     """Под блокировкой импорта. История подтверждает клиента, но не актуальность задания автору. None: версия брифа
     текущая, импорт идет дальше. Иначе новая версия не принимается, а прежняя зависит от main: файл тот же, значит
     статья и согласование остаются; файл другой, значит прежний текст выйти не должен (снятие, остановка автослияния)."""
-    from echo_api import brief
     from echo_api.models import ArticleVariant, Brief, Site
 
     # Если есть только журнал выгрузок, сохраняем проверку принадлежности из brief_sha_reason.
@@ -469,15 +485,8 @@ def _stale_brief(db, client_id, parsed: ParsedArticle, *, now: datetime) -> Impo
         return None
     # Домен тоже входит в публичный текст. Блокировки действуют до завершения транзакции файла.
     db.scalar(select(Site.id).where(Site.client_id == client_id).with_for_update(read=True))
-    domain = brief.site_domain(db, client_id)
-    current = brief.public_full_sha(brief.public_text(row.data, domain))
-    if row.approved_sha == current:
-        # Клиент только добавил площадку: слова брифа те же, статья по прежней версии остается годной
-        same = {s for s in {current} | brief.shas_before_channels(row.data, domain) if s.startswith(parsed.brief_sha)}
-        exported = set(db.scalars(select(BriefExport.sha).where(BriefExport.client_ref == str(client_id),
-                                                                BriefExport.sha.in_(same | {current}))))
-        if current in exported and same & exported:
-            return None
+    if brief_is_current(db, client_id, row, parsed.brief_sha):
+        return None
 
     # Снятую статью не восстанавливаем: ее вернет только версия по текущему брифу.
     previous = db.scalar(select(Article).where(
@@ -639,7 +648,18 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                     probe_queue -= int(occupied)
         else:  # slug нечитаемого файла неизвестен: его статью снять было бы ошибкой, сверки нет до исправления файла
             removed = [FileReport(NO_FILE, "skipped", REMOVED + "_check")]
-    for path in article_files(root):
+    from .unchanged import settled
+
+    paths = article_files(root)
+    try:
+        with sessions() as db:
+            ready = settled(db, client_id, client_root, paths, dups, on=on)
+    except Exception:  # сбой у одного клиента не останавливает остальных: полный путь назовет его причину у каждого файла
+        ready = {}
+    for path in paths:
+        if path in ready:
+            reports.append(ready[path])
+            continue
         rel = path.relative_to(client_root).as_posix() if client_root in path.parents else path.name
         try:
             parsed = parse_article(path, client_root)

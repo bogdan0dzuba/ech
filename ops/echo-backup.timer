@@ -1,9 +1,10 @@
-# Управляется ops/launch-setup.sh.
+# Ставит ops/launch-setup.sh, обновляет ops/root-apply.sh (только файл: включен таймер или нет, решает launch-setup.sh).
 [Unit]
-Description=Echo AI: ежедневная резервная копия
+Description=Echo AI: резервная копия каждые три часа
 
 [Timer]
-OnCalendar=*-*-* 02:30:00
+# 02:30, 05:30 и дальше до 23:30 UTC: при потере сервера пропадает не больше трех с небольшим часов работы, а не сутки
+OnCalendar=*-*-* 02/3:30:00
 RandomizedDelaySec=900
 Persistent=true
 

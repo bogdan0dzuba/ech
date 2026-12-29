@@ -813,7 +813,7 @@ class OpsAppliedTests(unittest.TestCase):
         self.assertManual("не удалось узнать")
 
     def test_files_sysupdate_does_not_install_are_manual(self):
-        for name in ("sudoers-echo-deploy", "fix-sudoers.sh", "bootstrap.sh", "launch-setup.sh", "sysupdate-policy", "echo-backup.timer", "echo-api.service",
+        for name in ("sudoers-echo-deploy", "fix-sudoers.sh", "bootstrap.sh", "launch-setup.sh", "sysupdate-policy", "echo-api.service",
                      "upload-chunks.sh", "deploy-recover.sh", "check-health.sh", "README.md.sh", "systemd/new.service", "test-x.sh/y", "echo-ctl.bak"):
             self.files[1] = {"filename": "ops/" + name, "status": "modified"}
             self.assertManual("ops/" + name)

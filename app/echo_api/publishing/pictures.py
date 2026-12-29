@@ -10,7 +10,9 @@
   меняют. Сохранение бесплатно и согласия не трогает, рисует только отдельная кнопка.
 - Наружу уходят просьба без адресов и заголовок статьи, личные данные в них заменены метками (labels.py). Картинку сервер перекодирует сам.
 """
+import contextlib
 import io
+import re
 import unicodedata
 import uuid
 import warnings
@@ -116,8 +118,35 @@ class Wish:
         return "\n".join(p for p in (self.style, self.scene) if p)
 
 
-def _clean(text: str, names: labels.Labels) -> str:
-    out = " ".join(rewrite._CONTACT.sub(" ", rewrite.clean_ask(text, names, MAX_PART)[0]).split())
+_SURNAME = "Кириллова"  # для словаря это поселок: прячется только рядом с именем или должностью
+MAX_LINES = 20
+
+
+def _hidden(text: str) -> list[str]:
+    names = labels.Labels()
+    with contextlib.suppress(labels.Leak):
+        names.hide(text, ask=True)
+    return list(names.values.values())
+
+
+def _joined(text: str) -> str:
+    """Строки, между которыми разорваны имя, адрес или номер, одной фразой: порознь они не узнаются. Остальные переносы на месте,
+    иначе «Барбершоп» с новой строки сошел бы за фамилию."""
+    rows = [row.strip() for row in re.split(r"[\r\n]+", text) if row.strip()]
+    if len(rows) > MAX_LINES:
+        return " ".join(rows)
+    out = "".join(rows[:1])
+    for row in rows[1:]:
+        a, b = out[-80:], row[:80]
+        person = any(_SURNAME in value for value in _hidden(f"{a} {_SURNAME}"))  # строка кончается именем или должностью
+        across = any(value not in a and value not in b for value in _hidden(f"{a} {b}"))
+        out += (" " if person or across else "\n") + row
+    return out
+
+
+def _clean(text: str, names: labels.Labels, limit: int = MAX_PART) -> str:
+    rewrite.clean_ask(text, limit=limit)  # размер и знаки считаем в том виде, в каком текст ляжет в базу
+    out = " ".join(rewrite._CONTACT.sub(" ", rewrite.clean_ask(_joined(text), names, limit)[0]).split())
     if not any(ch.isalpha() for ch in out):  # был один адрес сайта: рисовать нечего
         raise RewriteError("ask_empty", 400)
     return out
@@ -126,9 +155,11 @@ def _clean(text: str, names: labels.Labels) -> str:
 def prompt_of(art: Article, wish: Wish) -> str:
     """Весь промпт. Адреса убраны, личные данные заменены метками; не вышло спрятать: RewriteError."""
     names = labels.Labels()
-    lines = [names.hide_lines("Тема: " + art.title), "Пожелание клиента: " + _clean(wish.style, names)]
-    if wish.scene:
-        lines.append("Сюжет этой картинки: " + _clean(wish.scene, names))
+    for part in (wish.style, wish.scene):
+        if part or part is wish.style:  # отказ называет поле: пустое, длинное, один адрес
+            _clean(part, labels.Labels())
+    # поля прячем одним текстом, как одну просьбу
+    lines = [names.hide_lines("Тема: " + art.title), "Пожелание клиента: " + _clean(wish.ask, names, 2 * MAX_PART + 1)]
     return RULES + "\n\n" + "\n".join(line for line in lines if line)
 
 

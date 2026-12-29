@@ -3,9 +3,11 @@ import base64
 import dataclasses
 import hashlib
 import io
+import itertools
 import json
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image as Picture
@@ -430,10 +432,39 @@ def test_picture_is_drawn_by_the_saved_prompt(post, db):
     assert got.status_code == 200, got.text
     [sent] = draw.asked
     assert sent.startswith(pictures.RULES)
-    parts = [sent.index(x) for x in ("Тема: ", "Пожелание клиента: Плоская иллюстрация", "Сюжет этой картинки: Склад")]
+    parts = [sent.index(x) for x in ("Тема: ", "Пожелание клиента: Плоская иллюстрация", "Склад")]
     assert parts == sorted(parts)
     assert "Петров" not in sent and "kuhni" not in sent
     assert panel(got)["versions"][0]["ask"] == "Плоская иллюстрация\nСклад Ивана Петрова, сайт kuhni.ru"
+
+
+def asked(*wish):
+    return pictures.prompt_of(SimpleNamespace(title="Кухня"), pictures.Wish(*wish)).split("Пожелание клиента: ")[1]
+
+
+@pytest.mark.parametrize(("first", "then"), [
+    *itertools.product(("Фото: доктор", "наш мастер", "На фото Анна", "Портрет: Иван", "отзыв от Романа"),
+                       ("Кириллова у окна", "Гук у окна", "Мельник", "петрова у стола")),
+    ("Хирург", "Кириллова у окна"), ("Кириллова", "Анна у окна"), ("рисуй Мельник", "Иван"), ("Иванов И.", "П. у окна"),
+    ("Кириллова", "И. П. у окна"), ("адрес: улица", "Ленина 5, кв 7"),
+    ("проспект", "Мира 5, кв 7"), ("телефон 8 912", "345-67-89 на стене"), ("почта ivan@", "mail.ru на стене")])
+def test_two_fields_are_hidden_like_one_text(first, then):
+    whole = asked(f"{first} {then}")
+    assert asked(first, then) == asked(f"{first}\n{then}") == whole != f"{first} {then}"
+
+
+def test_ordinary_scene_is_not_taken_for_a_person():
+    for scene in ("Барбершоп вечером", "Имплант крупно", "Хоумофис у окна", "Склад с коробками"):
+        assert asked("Плоская иллюстрация, светлый фон", scene) == f"Плоская иллюстрация, светлый фон {scene}"
+
+
+def test_fields_keep_their_own_limits():
+    for wish, code in ((("Фон" + "\n" * 900 + "а", ""), "ask_long"), (("Фон", "а\x0cб"), "ask_symbols"),
+                       (("", "Кухня"), "ask_empty"), (("Фон", "kuhni.ru"), "ask_empty")):
+        with pytest.raises(rewrite.RewriteError) as e:
+            asked(*wish)
+        assert e.value.code == code
+    assert "Кириллова" not in asked("а\n" * 30 + "На фото Анна\nКириллова")  # строк много: все одной фразой
 
 
 def test_style_of_the_network_is_used_until_the_post_has_its_own(post, db):
@@ -444,7 +475,7 @@ def test_style_of_the_network_is_used_until_the_post_has_its_own(post, db):
     db.commit()
     draw = Draw()
     drawn(web, aid, draw)
-    assert "Пожелание клиента: Плоская иллюстрация, светлый фон" in draw.asked[0] and "Сюжет" not in draw.asked[0]
+    assert "Пожелание клиента: Плоская иллюстрация, светлый фон" in draw.asked[0]
     # стиль площадки сменили: публикация со своим промптом рисуется прежним
     prompt(web, aid, "Свой стиль", tpl=flat, default=True)
     template(web, aid, text="Совсем другой стиль")
@@ -644,6 +675,9 @@ def test_price_of_a_picture_fits_the_promise():
     """Самая дорогая разрешенная картинка не дороже 15 рублей: в 300 рублей входит от 20."""
     top = ai_gateway.Price("x", ai_gateway.MAX_IN / 1e6, ai_gateway.MAX_PICTURE / 1e6)
     assert pictures.most(top) <= 1500
+    part = ("кухня " * 200)[:pictures.MAX_PART]
+    longest = pictures.prompt_of(SimpleNamespace(title="Т" * 200), pictures.Wish(part, part))
+    assert pictures.most(top) >= top.quote(len(longest), ai_gateway.PICTURE_TOKENS)  # цена в «Ключах ИИ» не занижена
 
 
 def test_switch_needs_a_price(boss, db):  # noqa: F811

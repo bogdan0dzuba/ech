@@ -164,6 +164,16 @@ def test_lead_goals_not_chosen_asks_client_once(web, db, client):
     assert not [a for a in insights(web)["actions"] if a["code"] == "lead_goals"]
 
 
+@pytest.mark.parametrize("ids,mark,asked", [([], None, 0), (None, "no_goals", 0), (None, "unclear", 1)])
+def test_goals_are_asked_for_only_when_there_is_something_to_mark(web, db, client, ids, mark, asked):
+    """Человек сам оставил пусто или целей в счетчике нет: просьба «отметьте цели» пустая (Issue #2005)."""
+    goals_current(db, client)
+    site = db.scalar(select(Site))
+    site.lead_goal_ids, site.lead_goals_counter, site.lead_goals_auto = ids, COUNTER, mark
+    db.commit()
+    assert len([a for a in insights(web)["actions"] if a["code"] == "lead_goals"]) == asked
+
+
 def test_leads_change_compared_when_chosen(web, db, client):
     site = db.scalar(select(Site))
     site.lead_goal_ids, site.lead_goals_counter = [11], COUNTER

@@ -274,9 +274,11 @@ class CaptureParser(html.parser.HTMLParser):
 
     def _soft(self):
         """Мягкий пробел границы строчного тега, не больше одного подряд: страница из пустых <a></a> или
-        <span></span> не дает длинной цепочки, которую разбор пробелов обходил бы квадратично (замечание С8)."""
-        if not self.buf or self.buf[-1] != SOFT:
-            self.buf.append(SOFT)
+        <span></span> не дает длинной цепочки, которую разбор пробелов обходил бы квадратично (замечание С8). Подпись
+        ссылки меню копится отдельно, пробел нужен и ей."""
+        for parts in (self.buf, self._link[1] if self._link else None):
+            if parts is not None and (not parts or parts[-1] != SOFT):
+                parts.append(SOFT)
 
     def _push(self, tag, hidden, nav_li) -> bool:
         if len(self.stack) >= MAX_DEPTH:
@@ -364,8 +366,11 @@ class CaptureParser(html.parser.HTMLParser):
                 self.scripts += 1
             if "ld+json" in a.get("type", "").lower():
                 self._ld, self._ld_len = [], 0
-        if tag == "br" and self._has(("pre",)) and not self._hidden():
-            self._flush()
+        if tag == "br":  # «Кухни<br>на заказ» это два слова; в <pre> перенос делит строки
+            if self._has(("pre",)) and not self._hidden():
+                self._flush()
+            else:
+                self._soft()
         if tag in VOID:
             return
         if tag in AUTO_CLOSE and self.open.get(tag):
@@ -422,7 +427,7 @@ class CaptureParser(html.parser.HTMLParser):
     def _end_link(self):
         href, parts = self._link
         self._link = None
-        text = norm("".join(parts))
+        text = norm(_soft_spaces("".join(parts)))
         if (not text or not self._has(NAV_ZONES) or len(self.nav) >= MAX_NAV or self.cut
                 or href.lower().startswith(("mailto:", "tel:", "javascript:"))):
             return  # почта и телефон в меню не захватываются

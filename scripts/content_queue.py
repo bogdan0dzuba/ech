@@ -50,7 +50,8 @@ PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос вхо�
 `no_services` (запуск установил, что в этом брифе нет ни одной услуги или товара: ветка
 `rejected/topics/<slug>/<время>-no_services-<имя>`; клиент ждет, пока текст брифа не сменится, ветка-отметка хранится
 столько же), `index_hold` (Google не читает накопленные страницы сайта, сервер остановил новые статьи и темы:
-docs/PAGE-WATCH.md, раздел 3; начатая работа доводится), `delete_failed` (ветку не удалось удалить, `--skip`: клиент ждет, остальные работают), `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
+docs/PAGE-WATCH.md, раздел 3; начатая работа доводится), `service_off` (сервер сообщил, что клиента не обслуживаем:
+остановка, заявка на удаление или нет права на работу; заданий нет, убирается только слитая ветка; #1856), `delete_failed` (ветку не удалось удалить, `--skip`: клиент ждет, остальные работают), `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
 брифе), `plan_done` (писать по плану больше нечего, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist`, `plan_error` и `no_services`
 названы отдельными списками; три последних и `hard_topics` считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
 
@@ -78,6 +79,7 @@ import check_research
 import check_topic_set as cts
 import generate_articles as ga
 import social_posts
+import wordstat_keys as wk
 
 HOLD_MARK = "# new_articles=index_share_hold"  # как app/echo_api/generation_input.HOLD_MARK (тест сверяет)
 MARK_PREFIX = "# plan_sha="  # как app/echo_api/content_input.MARK_PREFIX (тест сверяет)
@@ -447,6 +449,8 @@ def failed_articles(repo: Path, cdir: Path, info: dict) -> int:
 def human_marks(repo: Path, cdir: Path, info: dict) -> dict:
     """Чего ждет от человека план клиента, у которого открыта ветка работы. На выбор работы не влияет: без этого отметка
     в Issue «Очередь: нужен человек» снималась бы на время каждой проверки PR."""
+    if wk.service_off(cdir):
+        return {}
     brief, pages = _file(cdir, "brief-public.md"), _file(cdir, "site-pages.tsv")
     if brief is None or pages is None or valid_brief(brief) is None:
         return {}
@@ -499,6 +503,14 @@ def base_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset, imp
     slug = cdir.name
     item = {"slug": slug, "action": None, "branch": None, "reason": None}
     work, rejected = info.get("work", {}), info.get("rejected", {})
+    if wk.service_off(cdir):  # сервер не примет ни тем, ни статей: только убрать уже ненужную ветку
+        item["reason"] = "service_off"
+        for kind in ("gen", "topics", "improve", "research"):
+            act, br, why = branch_action(kind, work.get(kind, []))
+            if why in ("merged", "moved") and br not in skip:
+                item.update(action=act, branch=br, code=why)
+                break
+        return item
     # 1. Ветки работы: сначала то, что разблокирует (снять брошенное, проверить, слить)
     for kind in ("gen", "topics", "improve", "research"):
         act, br, why = branch_action(kind, work.get(kind, []))
@@ -639,7 +651,7 @@ def build(repo: Path, prs: list, now: int | None = None, skip: tuple = (), clean
                             if i["reason"] != "stuck" and (i.get("skip_topics") or i.get("hard"))],
             "plan_error": [i["slug"] for i in items if i.get("plan") == "error"],
             "no_services": [i["slug"] for i in items if idx.get(i["slug"], {}).get("no_services")
-                            and (i["reason"] == "no_services" or not has_current_set(content / i["slug"]))],
+                            and i["reason"] != "service_off" and (i["reason"] == "no_services" or not has_current_set(content / i["slug"]))],
             "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired,
             "tips": {name: sha for name, _ts, sha in heads if name in drop}}
 

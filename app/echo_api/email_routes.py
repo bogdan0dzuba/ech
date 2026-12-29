@@ -12,12 +12,12 @@ from pydantic import BaseModel, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import account_switch, mfa, passwords
+from echo_api import account_switch, mfa, passwords, session_cookie
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, current
-from echo_api.auth_routes import LINK_REF, NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
+from echo_api.auth_routes import LINK_REF, NONCE_COOKIE, OAUTH_PATH, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.email_auth import email_enabled, get_mailer
@@ -164,7 +164,7 @@ def login_verify(
         db, user.id)
     db.rollback()
     response = JSONResponse({"ok": True, "created": not existed, "password_offer": offer})
-    put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
+    session_cookie.put_session(response, raw, settings, settings.session_days * 86400)
     put_cookie(response, TRUST_COOKIE, ea.trust_token(row.email), settings, LOGIN_PATH, TRUST_DAYS * 86400)
     response.delete_cookie(LOGIN_FLOW_COOKIE, path=LOGIN_PATH)
     account_switch.after_login(request, response, db, user, raw, settings)  # прежний аккаунт браузера не теряется
@@ -240,7 +240,7 @@ def login_password(
         return _bad_credentials()
     db.commit()
     response = JSONResponse({"ok": True})
-    put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
+    session_cookie.put_session(response, raw, settings, settings.session_days * 86400)
     put_cookie(response, TRUST_COOKIE, ea.trust_token(email), settings, LOGIN_PATH, TRUST_DAYS * 86400)
     account_switch.after_login(request, response, db, user, raw, settings)  # прежний аккаунт браузера не теряется
     return response
@@ -282,7 +282,7 @@ def _switch_session(response, db, keep, cur: Current, settings: Settings, device
     """После слияния сессия должна вести в оставшийся аккаунт: если удален текущий, выдаем новую сессию."""
     if keep.id != cur.user.id:
         raw = svc.create_session(db, keep, settings, method="merge", device=device)
-        put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
+        session_cookie.put_session(response, raw, settings, settings.session_days * 86400)
 
 
 @router.post("/api/account/email/verify")

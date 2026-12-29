@@ -376,7 +376,8 @@ def test_index_hold_does_not_wait_for_brief_approval(full, db):
     assert item_of(run(db, manifest_of(after)))["files"] == {"site-pages.tsv": first["files"]["site-pages.tsv"]}
     db.get(Client, full[1]).status = "suspended"
     db.commit()
-    assert run(db, manifest_of(after))["items"] == []  # обслуживание остановлено: ничего не выдаем
+    # обслуживание остановлено: из файлов только пометка для очереди (#1856), ни брифа, ни страниц
+    assert item_of(run(db, manifest_of(after)))["files"] == {ci.IMPROVE: ci.improve_text([], off=True)}
 
 
 def test_new_approved_brief_gives_new_brief_and_second_journal_row(full, db):
@@ -771,6 +772,84 @@ def test_deletion_request_gives_nothing(full, db):
     db.commit()
     out = run(db)
     assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+
+
+def stop_client(db, cid, state):
+    if state == "deletion":
+        db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
+    else:
+        db.execute(text("UPDATE client SET status = :s WHERE id = :i"), {"s": state, "i": cid})
+    db.commit()
+
+
+def resume_client(db, cid, state):
+    if state == "deletion":
+        db.execute(text("UPDATE deletion_request SET status = 'withdrawn' WHERE client_id = :i"), {"i": cid})
+    else:
+        db.execute(text("UPDATE client SET status = 'active' WHERE id = :i"), {"i": cid})
+    db.commit()
+
+
+@pytest.mark.parametrize("state", ["suspended", "closed", "deletion", "unpaid"])
+def test_stopped_client_gets_off_mark_until_resumed(full, db, tmp_path, monkeypatch, state):
+    """#1856: очередь статей и замер Вордстата узнают об остановке и о возвращении из файла в ech-content."""
+    have = manifest_of(item_of(run(db)))  # файла заданий у клиента еще не было
+    if state == "unpaid":
+        monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    else:
+        stop_client(db, full[1], state)
+    out = run(db, have)
+    files = item_of(out)["files"]
+    assert files == {ci.IMPROVE: ci.improve_text([], off=True)}
+    assert counts_of(out) == {"blocked": 1, "file_improve_tasks": 1, "items": 1}  # причина в публичный журнал не идет
+    wk = load_script("wordstat_keys")
+    assert wk.OFF_FILE == ci.IMPROVE
+    (tmp_path / ci.IMPROVE).write_text(files[ci.IMPROVE], encoding="utf-8")
+    assert wk.service_off(tmp_path)
+    have += "shop-ru\t%s\t%s\n" % (ci.IMPROVE, sha(files[ci.IMPROVE]))
+    assert run(db, have)["items"] == []  # повтор ничего не шлет
+    if state == "unpaid":
+        monkeypatch.delenv("ECHO_PAID_ACCESS")
+    else:
+        resume_client(db, full[1], state)
+    back = item_of(run(db, have))["files"]
+    assert back[ci.IMPROVE] == ci.improve_text([])
+    (tmp_path / ci.IMPROVE).write_text(back[ci.IMPROVE], encoding="utf-8")
+    assert not wk.service_off(tmp_path)
+
+
+def test_off_mark_goes_away_even_if_title_tasks_fail(full, db, monkeypatch):
+    have = manifest_of(item_of(run(db)))
+    real = ci.page_improve.tasks
+    monkeypatch.setattr(ci.page_improve, "tasks", lambda *a: 1 / 0)
+    assert run(db, have + "shop-ru\t%s\t%s\n" % (ci.IMPROVE, "a" * 64))["items"] == []  # без пометки файл не трогаем
+    monkeypatch.setattr(ci.page_improve, "tasks", real)
+    stop_client(db, full[1], "suspended")
+    have += "shop-ru\t%s\t%s\n" % (ci.IMPROVE, sha(item_of(run(db, have))["files"][ci.IMPROVE]))
+    resume_client(db, full[1], "suspended")
+    monkeypatch.setattr(ci.page_improve, "tasks", lambda *a: 1 / 0)
+    assert item_of(run(db, have))["files"] == {ci.IMPROVE: ci.improve_text([])}
+
+
+def test_client_being_erased_is_off(full, db):
+    """Заявка исполняется: статус клиента еще не сменился, а выгрузка уже закрыта (решение 79)."""
+    have = manifest_of(item_of(run(db)))
+    db.add(DeletionRequest(client_id=full[1], client_ref=str(full[1]), status="done", executed_at=now()))
+    db.commit()
+    assert item_of(run(db, have))["files"] == {ci.IMPROVE: ci.improve_text([], off=True)}
+
+
+def test_stopped_client_without_folder_gets_no_folder(full, db):
+    stop_client(db, full[1], "suspended")
+    assert run(db)["items"] == []
+
+
+def test_waiting_brief_is_not_off(full, db):
+    have = manifest_of(item_of(run(db)))
+    row = db.get(Brief, full[1])
+    row.approved_sha = None
+    db.commit()
+    assert run(db, have)["items"] == []
 
 
 def test_pii_in_brief_gives_nothing(full, db):

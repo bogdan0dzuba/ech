@@ -258,7 +258,8 @@ def _dead_links(reader, net: _Net, listed: dict, bad: list[dict], pages: dict, l
     before = {k for page in links for k in known.get(page, ())}
     gone = {url_key(u) for u, said in pages.items() if said == "not_found"}
     alive = {url_key(u) for u, said in pages.items() if said not in ("not_found", UNKNOWN, DOWN)}
-    day, ours = now().date().isoformat(), {}
+    day = now().date().isoformat()
+    ours: dict[str, str] = {}
     for url in (u for found in links.values() for u in found if _worth(u)):
         k = url_key(url)
         if k not in gone and k not in alive and (k in before or k not in listed):

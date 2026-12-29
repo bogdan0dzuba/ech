@@ -654,8 +654,8 @@ def view(db: Session, client_id) -> dict:
     firsts = db.execute(select(Publication.site_url, func.min(Publication.published_at)).where(
         Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published")
         .group_by(Publication.site_url)).all()
-    first_change = min((at for sent_to, at in firsts if at is not None and _went_here(sent_to, site and site.url)),
-                       default=None)  # выход первой статьи на нынешнем сайте
+    home = site.url if site else None  # дальше выход первой статьи на нынешнем сайте, а не на прежнем домене
+    first_change = min((at for sent_to, at in firsts if at is not None and _went_here(sent_to, home)), default=None)
     total = db.scalar(select(func.count()).select_from(SiteBaseline).where(SiteBaseline.client_id == client_id))
     others = total - (1 if row else 0)  # срезы прежних адресов сайта: история, текущий адрес не открывают
     if row is None:

@@ -414,12 +414,13 @@ def part(ctx, change, google: bool = False) -> dict:
 def topics_by_slug(db: Session, client_id, site: Site) -> dict:
     """{slug: {"cluster", "intent"}}: темы всех недавних наборов этого сайта, новые наборы первыми. Выгрузка дает автору
     slug из запроса темы (generation_input.translit), поэтому по нему статья узнает свою тему и после смены набора.
-    Группа названа именем из новейшего набора (topic_groups): по нему балл новой темы находит вывод о прежних статьях."""
+    Группа названа именем из новейшего набора (topic_groups): по нему балл темы находит вывод о прежних статьях."""
     from echo_api.generation_input import translit  # модули ссылаются друг на друга
 
-    sets = [[t for t in topics or [] if isinstance(t, dict)] for topics in db.scalars(select(StrategyTopicSet.topics).where(
+    stored = db.scalars(select(StrategyTopicSet.topics).where(
         StrategyTopicSet.client_id == client_id, StrategyTopicSet.site_id == site.id)
-        .order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()).limit(MAX_TOPIC_SETS))]
+        .order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()).limit(MAX_TOPIC_SETS))
+    sets = [[t for t in topics or [] if isinstance(t, dict)] for topics in stored]
     names = [[t.get("cluster") for t in rows] for rows in sets]
     groups = topic_groups.Groups(names[0] if names else (), names[1:])
     by_slug: dict[str, dict] = {}

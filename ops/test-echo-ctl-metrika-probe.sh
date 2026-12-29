@@ -9,7 +9,7 @@ fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 die() { echo "die: $*" >&2; exit 1; }
 LOG=$T/ctl.log
 log() { echo "log: $*" >> "$T/log"; }
-eval "$(sed -n '/^metrika_probe() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^schema_state() {/,/^}/p; /^schema_gate() {/,/^}/p; /^metrika_probe() {/,/^}/p' "$here/echo-ctl")"
 [[ "$(type -t metrika_probe)" == function ]] || fail "функция metrika_probe не найдена в echo-ctl"
 
 SHA=$(printf 'c%.0s' {1..40})

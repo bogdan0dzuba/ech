@@ -248,8 +248,8 @@ def plan_tsv(rows: list, ymyl: dict) -> str:
 HOLD_MARK = "# new_articles=index_share_hold"
 
 
-# у клиента есть канал в Дзене, а Дзен берет посты из его Telegram: автор пишет туда развернутый текст, а не короткий
-# пост (scripts/social_posts.py, тест сверяет строку)
+# у клиента есть канал в Дзене, ленту сайта он еще не принял и берет посты из Telegram клиента: автор пишет туда
+# развернутый текст, а не короткий пост (scripts/social_posts.py, тест сверяет строку)
 LONG_MARK = "# post_long=tg"
 FORMATS_MARK = "# post_formats="  # вывод по откликам соцсетей (post_results), читает scripts/social_posts.py
 

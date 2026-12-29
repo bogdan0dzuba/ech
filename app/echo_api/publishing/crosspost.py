@@ -469,7 +469,10 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
     waits_channel: анонс ждет починки подключения. call: призыв клиента, он уже стоит в body (post_calls.py);
     null: отказов и постов без текста он не касается. to_dzen: Синхробот Дзена повторит этот пост."""
     out = []
-    copied = db.scalar(select(Client.dzen_url).where(Client.id == art.client_id)) is not None
+    from echo_api import dzen_setup  # по месту: он сам читает подключение публикации
+
+    client = db.get(Client, art.client_id)
+    copied = client is not None and client.dzen_url is not None and not dzen_setup.accepted(db, client)
     for channel in CHANNELS:
         pub = _own_row(db, art, channel)
         var = db.get(ArticleVariant, pub.variant_id) if pub is not None else None

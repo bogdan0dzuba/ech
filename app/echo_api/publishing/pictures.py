@@ -312,8 +312,9 @@ def site_card(db: Session, art: Article, now: datetime) -> dict | None:
     """Картинка статьи для карточки. None: статью уже не изменить."""
     if not rewrite_site.open_for_edit(db, art):
         return None
-    was = _cover(db, art) if _current(db, art, SITE) is None else None
-    row = _original_cover(db, art) if was is None else None
+    mine = _current(db, art, SITE) is not None
+    was = None if mine else _cover(db, art)
+    row = _original_cover(db, art) if mine else None  # без картинки клиента это обложка прошлого файла, ее уже нет
     return _panel(db, art, SITE, was.alt if was is not None else row.ask if row is not None else None,
                   _site_takes(db, art.client_id), now)
 

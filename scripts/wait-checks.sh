@@ -50,7 +50,7 @@ while :; do
     ci=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" -f head_sha="$sha" -f event=push -f per_page=100 \
       --jq '.workflow_runs | sort_by(.id) | last | if . == null then "none" else "\(.status) \(.conclusion)" end') || ci=""
     if [ "$ci" = "completed cancelled" ]; then
-      echo "::error::CI коммита $sha отменен до начала проверок (его вытеснило следующее слияние): выкат отклонен. Возьмите более новый коммит main с зелеными проверками" >&2
+      echo "::error::CI коммита $sha отменен до начала проверок (обычно его вытесняет следующее слияние): выкат отклонен. Возьмите более новый коммит main с зелеными проверками, а если это вершина main, перезапустите ее CI" >&2
       exit 1
     fi
   fi

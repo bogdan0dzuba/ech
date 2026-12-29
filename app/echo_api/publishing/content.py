@@ -19,7 +19,7 @@ from echo_api import service_hold
 from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, Publication, Site
 from echo_api.models import now as utcnow
 
-from . import prices, restore_guard
+from . import post_calls, prices, restore_guard
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .marker import ARTICLE_URL_MARK, article_link, channel_key, host_belongs, render_variant, sha256_text
 
@@ -884,7 +884,10 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
     if secret is None:
         raise ManualError("secret_missing", "у кабинета нет ECHO_MARKER_SECRET")
     try:
-        body = render_variant(var.body, article_url=site.url, site_url=site_url, key=pub.idempotency_key,
+        # выданный текст мог уже выйти: второй раз и при «Вышло» он тот же, даже если призыв с тех пор сменили
+        call = pub.call_text or "" if shown else post_calls.text_for(db, client_id, art.id, pub.channel)
+        template, _fits = post_calls.attach(var.body, call, pub.channel, article_link(site.url, pub.channel, "0" * 24))
+        body = render_variant(template, article_url=site.url, site_url=site_url, key=pub.idempotency_key,
                               channel=pub.channel, secret=secret)
     except ValueError as e:  # VariantError: нет метки или адрес статьи не на сайте клиента
         raise ManualError("variant_invalid", str(e)) from None
@@ -893,6 +896,13 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
 
 def manual_text(db: Session, client_id, publication_id, *, secret: bytes | None = None) -> str:
     return manual_material(db, client_id, publication_id, secret=secret).body
+
+
+def _remember_call(db: Session, pub: Publication) -> None:
+    """Записать призыв, с которым текст уходит к человеку. После первой выдачи не меняется."""
+    if not _shown(db, pub.client_id, pub):
+        db.execute(update(Publication).where(Publication.id == pub.id).values(
+            call_text=post_calls.text_for(db, pub.client_id, pub.article_id, pub.channel) or None))
 
 
 def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: str, now: datetime,
@@ -905,6 +915,7 @@ def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: s
     material = manual_material(db, client_id, publication_id, secret=secret)
     pub, art = _manual_row(db, client_id, publication_id)
     prices_ready(db, art if pub.channel == "site" else db.get_one(ArticleVariant, pub.variant_id))  # и повторно не выдаем
+    _remember_call(db, pub)
     audit(db, client_id, "manual_text_shown", role=role, user_id=user_id, object_id=publication_id, now=now,
           channel=material.channel)
     return material
@@ -987,6 +998,8 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
     elif refused := channel_url_error(material.channel, url):
         raise ManualError(refused, "нужен адрес самой публикации" if refused == "not_material"
                           else "адрес поста не на площадке этого канала")
+    if material.channel != "site":
+        _remember_call(db, _manual_row(db, client_id, publication_id)[0])
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.mode == "manual", Publication.status == "pending")

@@ -71,7 +71,7 @@ from echo_api.models import (
     Site,
 )
 
-from . import crosspost, live_page, media, prices, restore_guard, service_publication
+from . import crosspost, live_page, media, post_calls, prices, restore_guard, service_publication
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -100,7 +100,7 @@ from .content import (
     withdraw_article,
 )
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
-from .marker import VariantError, render_variant, sha256_text
+from .marker import TOKEN_LEN, VariantError, article_link, render_variant, sha256_text
 from .mdrender import render_markdown
 from .repo_format import too_heavy
 
@@ -1355,6 +1355,7 @@ class Publisher:
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
                             attempt_sha256=sha, target=target, reconcile_after=None, needs_human=False,
+                            call_text=post_calls.text_for(db, client_id, art.id, pub.channel) or None,
                             merge_tries=case((Publication.merge_tries >= MERGE_STOPPED, Publication.merge_tries),
                                              else_=0), updated_at=now)
                 ).rowcount
@@ -1430,7 +1431,10 @@ class Publisher:
             if isinstance(images, str):
                 return images
         try:
-            rendered = render_variant(var.body, article_url=site_pub.url, site_url=site_url,
+            link = article_link(site_pub.url, pub.channel, "0" * TOKEN_LEN)
+            body, _fits = post_calls.attach(var.body, post_calls.text_for(db, client_id, art.id, pub.channel),
+                                            pub.channel, link)
+            rendered = render_variant(body, article_url=site_pub.url, site_url=site_url,
                                       key=pub.idempotency_key, channel=pub.channel, secret=self._secret)
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title,
                             body=rendered, published_on=published_on, article_url=site_pub.url, images=images,

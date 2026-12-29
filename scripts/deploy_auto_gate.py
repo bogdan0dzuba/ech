@@ -11,7 +11,8 @@
                   status, то есть по факту сервера; еще пропуск, если в main есть более новый проверенный коммит с
                   путями релиза (его ожидающий запуск выкатит вершину, решение 932 (4)). Повтор закрывает гонки: откат, ручной выкат или стоп-кран между
                   заданиями, перезапуск упавших заданий со старым go=true.
-Запуск: python3 scripts/deploy_auto_gate.py --stage pick|verify|deploy [--prev SHA] SHA. Нужны gh и GH_TOKEN
+Запуск: python3 scripts/deploy_auto_gate.py --stage pick|verify|deploy [--prev SHA] SHA. Четвертый вызов,
+--stage manual, только у ручного выката перед переключением: он останавливается, если после его запуска был откат. Нужны gh и GH_TOKEN
 (contents, checks, actions и issues: read), GITHUB_REPOSITORY; GITHUB_RUN_ID исключает свой запуск из поиска отката.
 
 Итог verify и deploy (go=... в GITHUB_OUTPUT, причина в GITHUB_STEP_SUMMARY и в аннотации):
@@ -94,6 +95,8 @@ RUNS_LOOKBACK = 300
 RUNS_PAGE = 100
 DEPLOY_JOB = "Выкат на сервер"
 SWITCH_STEP = "Переключить релиз"
+# Этот шаг проходит, только если перезапускается релиз, на который ушли ручным откатом (сервер печатает rolledback=)
+RESTART_STEP = "Перезапуск после отката (откат остается в силе)"
 ROLLBACK_JOB = "Ручной откат"
 
 
@@ -162,37 +165,69 @@ def check_freeze(api, repo):
                    % (items[0].get("number"), FREEZE_LABEL))
 
 
-def last_server_action(api, repo, own_run):
-    """Последнее действие на сервере по запускам «Выкат»: ('deploy'|'rollback', номер запуска) или (None, None)."""
-    runs = []
-    for page in range(1, RUNS_LOOKBACK // RUNS_PAGE + 1):
-        got = api("repos/%s/actions/workflows/deploy.yml/runs?per_page=%d&page=%d" % (repo, RUNS_PAGE, page)).get(
-            "workflow_runs") or []
-        runs.extend(got)
-        if len(got) < RUNS_PAGE:
+NOT_YET = "9"  # больше любого времени ISO 8601: откат еще ждет очереди, идет или его время не прочитано
+
+
+def deploy_runs(api, repo):
+    """Запуски «Выкат» на main от недавно менявшихся к старым.
+
+    Ручные запуски читаются еще и отдельным списком: откат бывает только ручным, повторить его можно 30 дней, а в общий
+    список за эти дни его вытеснят автозапуски (300 запусков это около 6 дней)."""
+    runs = {}
+    for query, pages in (("", RUNS_LOOKBACK // RUNS_PAGE), ("&event=workflow_dispatch", RUNS_LOOKBACK // RUNS_PAGE)):
+        for page in range(1, pages + 1):
+            got = api("repos/%s/actions/workflows/deploy.yml/runs?branch=main%s&per_page=%d&page=%d" % (
+                repo, query, RUNS_PAGE, page)).get("workflow_runs") or []
+            for run in got:
+                runs.setdefault(run.get("id"), run)
+            if len(got) < RUNS_PAGE:
+                break
+    return sorted(runs.values(), key=lambda r: r.get("updated_at") or "", reverse=True)
+
+
+def server_action(jobs):
+    """Что запуск сделал на сервере и когда начал: ('deploy'|'rollback', время) или None."""
+    for job in jobs:
+        if job.get("name") == ROLLBACK_JOB and job.get("conclusion") != "skipped":
+            # идет, ждет очереди или закончился как угодно, кроме пропуска: откат мог произойти
+            return "rollback", job.get("conclusion") and job.get("started_at") or NOT_YET
+    for job in jobs:
+        # Выкат засчитывается, если шаг «Переключить релиз» прошел, а задание закончилось успешно или еще идет
+        # (проверка здоровья, журнал после переключения): идущий ручной выкат, уже переключивший релиз, и есть тот,
+        # кого надо назвать при «уже на сервере» (приемка PR 797, С1). Задание с failure не засчитывается: после
+        # сбоя сервер или deploy-recover вернул прежний релиз. Такой автоматический возврат откатом не считается:
+        # следующее слияние выкатывается, потому что исправление приходит им же (решение 1867, #745 С-Ж4).
+        if job.get("name") == DEPLOY_JOB and job.get("conclusion") in ("success", None):
+            passed = {st.get("name") for st in job.get("steps") or [] if st.get("conclusion") == "success"}
+            if SWITCH_STEP in passed and RESTART_STEP not in passed:
+                return "deploy", job.get("started_at") or ""
+    return None
+
+
+def last_action(api, repo, own_run):
+    """Последнее действие на сервере по запускам «Выкат»: ('deploy'|'rollback', номер запуска, время) или три None.
+
+    Сравнивается время самого задания (#745 С-Ж1). У повтора старого отката created_at запуска прежнее, а у повтора одних
+    упавших заданий run_started_at новое, хотя выкат в нем старый: GitHub переносит прошедшие задания с их временем."""
+    best = (None, None, None)
+    for run in deploy_runs(api, repo):
+        # запуск не менялся после найденного действия, значит и действовал раньше; дальше только более старые
+        if best[0] and (run.get("updated_at") or "") <= best[2]:
             break
-    for run in runs:  # от новых к старым
         if run.get("conclusion") == "skipped":
             continue  # все задания пропущены (CI из форка, отмененный CI): на сервере ничего не делалось
         rid = run.get("id")
         if str(rid) == str(own_run):
             continue
-        jobs = api("repos/%s/actions/runs/%s/jobs?per_page=50" % (repo, rid)).get("jobs") or []
-        for job in jobs:
-            if job.get("name") == ROLLBACK_JOB and job.get("conclusion") != "skipped":
-                # идет, ждет очереди или закончился как угодно, кроме пропуска: откат мог произойти
-                return "rollback", rid
-        for job in jobs:
-            # Выкат засчитывается, если шаг «Переключить релиз» прошел, а задание закончилось успешно или еще идет
-            # (проверка здоровья, журнал после переключения): идущий ручной выкат, уже переключивший релиз, и есть тот,
-            # кого надо назвать при «уже на сервере» (приемка PR 797, С1). Задание с failure не засчитывается: после
-            # сбоя deploy-recover вернул прежний релиз. Перезапуск (re-run) старого запуска стоит в списке по времени
-            # создания и может оказаться ниже более нового выката: тогда назван будет тот (известное ограничение).
-            if job.get("name") == DEPLOY_JOB and job.get("conclusion") in ("success", None):
-                for st in job.get("steps") or []:
-                    if st.get("name") == SWITCH_STEP and st.get("conclusion") == "success":
-                        return "deploy", rid
-    return None, None
+        found = server_action(api("repos/%s/actions/runs/%s/jobs?per_page=50" % (repo, rid)).get("jobs") or [])
+        if found and (not best[0] or found[1] > best[2]):
+            best = (found[0], rid, found[1])
+    return best
+
+
+def last_server_action(api, repo, own_run):
+    """Последнее действие на сервере: ('deploy'|'rollback', номер запуска) или (None, None)."""
+    return last_action(api, repo, own_run)[:2]
 
 
 def check_rollback(api, repo, own_run):
@@ -207,6 +242,27 @@ def check_rollback(api, repo, own_run):
     if kind is None:
         raise Stop("false", 1, "среди %d последних запусков «Выкат» нет ни выката, ни отката" % RUNS_LOOKBACK)
     return rid
+
+
+def check_manual(sha, prev, api, repo, own_run):
+    """Ручной выкат идет, только если его запустили после последнего отката (#630, #745).
+
+    Повтор (Re-run) старого запуска и запуск, вставший в очередь до отката, вернули бы откаченный код: человек, который их
+    запускал, об откате не знал. Откат, который еще ждет очереди, тоже останавливает: его запросили, когда наш релиз еще не
+    был на сервере, то есть из-за нынешнего. Новый ручной запуск после начала отката не ограничен."""
+    if sha == prev:
+        return "%s уже на сервере: повтор только перезапускает его" % sha
+    try:
+        kind, rid, when = last_action(api, repo, own_run)
+        if kind != "rollback":
+            return "последним на сервере был не откат"
+        own = api("repos/%s/actions/runs/%s" % (repo, own_run)).get("created_at") or ""
+    except Exception as e:  # noqa: BLE001
+        raise Stop("false", 1, "не удалось узнать, был ли откат после запуска этого выката: %s" % e)
+    if own <= when:
+        raise Stop("false", 1, "этот выкат запущен до начала ручного отката (запуск %s) и вернул бы откаченный код. Если версия "
+                   "выбрана уже после отката, запустите «Выкат» заново, а не повтором старого запуска" % rid)
+    return "запущен после отката (запуск %s)" % rid
 
 
 def compare(api, repo, a, b):
@@ -311,11 +367,17 @@ def manual_changes(api, repo, sha, files, ops_tries=1):
     return manual, sorted(additive), sorted(ops)
 
 
-def decide(sha, prev, api, repo, own_run, stage):
+def decide(sha, prev, api, repo, own_run, stage, rolledback=""):
     if not SHA_RE.match(sha or ""):
         raise Stop("false", 1, "нужен полный sha, получено '%s'" % sha)
     check_freeze(api, repo)
     last_run = check_rollback(api, repo, own_run)
+    if rolledback:
+        # Сервер знает об откате, даже если по запускам его не видно: перезапуск текущего релиза повтором запуска, созданного
+        # до решения 1867 (в нем нет шага RESTART_STEP), выглядит обычным выкатом
+        raise Stop("false", 1, "на сервере стоит релиз, на который ушли ручным откатом. Автовыкат вернул бы откаченный код: "
+                   "сначала revert-коммит в main, затем ручной выкат полным SHA revert-коммита (или более нового) "
+                   "с прошедшим CI main")
     if not prev:
         raise Stop("false", 1, "не удалось прочитать текущий релиз")
     if not SHA_RE.match(prev):
@@ -467,8 +529,9 @@ def pick(tip, prev, api, repo, limit=PICK_LIMIT):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("sha")
-    ap.add_argument("--stage", choices=("pick", "verify", "deploy"), required=True)
+    ap.add_argument("--stage", choices=("pick", "verify", "deploy", "manual"), required=True)
     ap.add_argument("--prev", default=None, help="текущий релиз; без него читается BASE_URL/version.txt")
+    ap.add_argument("--rolledback", default="", help="строка rolledback= из deploy-switch status (только --stage deploy)")
     a = ap.parse_args(argv)
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     out_file, summary = os.environ.get("GITHUB_OUTPUT"), os.environ.get("GITHUB_STEP_SUMMARY")
@@ -502,8 +565,17 @@ def main(argv=None):
                     f.write("Автовыкат (pick): %s\n" % text)
             print("sha=%s" % sha)
             return 0
-        text = decide(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", ""), a.stage)
+        if a.stage == "manual":
+            print("Ручной выкат: " + check_manual(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", "")))
+            return 0
+        text = decide(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", ""), a.stage, a.rolledback)
     except Stop as s:
+        if a.stage == "manual":
+            print("::error title=Ручной выкат остановлен::%s" % s.msg)
+            if summary:
+                with open(summary, "a", encoding="utf-8") as f:
+                    f.write("### Ручной выкат остановлен: %s\n" % s.msg)
+            return 1
         if s.code:
             # после шага 3 #931 у промежуточных коммитов main нет своего CI: SHA называем только при остановке по
             # ручным путям (коммит проверен и выкатывается как есть); иначе общий текст (после отката нужен revert)

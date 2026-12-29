@@ -1,0 +1,40 @@
+name: Доступность снаружи
+
+# Выключенный сервер сам о себе не скажет: сайт, кабинет и сервер приложения спрашивает GitHub (docs/decisions/__PR__.md).
+# Расписание GitHub опаздывает на часы, поэтому проверку будят и события репозитория, как пульс доставки (решение 1455).
+# Предел: в часы без событий сбой могут заметить лишь через несколько часов.
+# Секретов и окружения нет. Из события ничего не читается: оно только будит.
+on:
+  workflow_run:
+    workflows: [Проверка приложения, Выкат, Дорожная карта, Запуск API]
+    types: [completed]
+  schedule:
+    - cron: '4,19,34,49 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+# один проход за раз: два одновременных завели бы две задачи
+concurrency:
+  group: uptime-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Сайт, кабинет и API отвечают
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: scripts/uptime_watch.py
+          sparse-checkout-cone-mode: false
+      - name: Спросить адреса и записать итог в задачу
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/uptime_watch.py

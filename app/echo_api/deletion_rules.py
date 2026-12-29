@@ -133,6 +133,8 @@ DELETION_RULES: dict[str, Rule] = {
     "channel_autopost": Rule(DELETE, "Г", "разрешения автоматических анонсов в каналах"),
     "post_call": Rule(DELETE, "Г", "призывы клиента в постах соцсетей"),
     "draft_version": Rule(DELETE, "Г", "просьбы клиента к черновикам постов и их версии"),
+    "draft_picture": Rule(DELETE, "Г", "картинки постов и статей по описаниям клиента"),
+    "picture_template": Rule(DELETE, "Г", "описания картинок, которые клиент сохранил"),
     "notify_chat": Rule(DELETE, "Г", "чаты Telegram"),
     "notify_link_code": Rule(DELETE, "Г", "коды привязки чатов"),
     "notify_message": Rule(DELETE, "Г", "сводки в Telegram"),
@@ -212,6 +214,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "repo_blob_approval",
     "access_invite_provider", "access_invite", "service_activation", "service_package_event",
     "service_package", "tg_channel", "vk_channel", "threads_channel", "channel_autopost", "post_call", "draft_version",
+    "picture_template",
     "site_baseline_item", "site_edit_event", "site_edit_setting", "site_setup_op", "site_setup",
     "google_site",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_speed_run", "site_plan", "site_probe",
@@ -223,7 +226,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "wp_credential",
     "yandex_qa_day",
     "ai_panel_question", "ai_probe_run", "notify_chat", "site_baseline", "site_edit", "strategy_topic_set",
-    "ai_panel", "publication", "article_variant", "article_media", "site", "article",
+    "ai_panel", "publication", "article_variant", "draft_picture", "article_media", "site", "article",
 )
 
 # Данные человека удаляются в этом порядке; app_user последним (остальные ссылки на него обнуляет SET NULL).

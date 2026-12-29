@@ -1,14 +1,15 @@
-import { Fragment, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { StrategyPlanItem, StrategyState, StrategyTopic } from "../api/types";
+import type { PlanChannel, PlanChannelState, StrategyPlanItem, StrategyState, StrategyTopic } from "../api/types";
 import { Badge, fmtDate } from "../ui/kit";
+import { ArticleCard } from "./ArticleView";
+import { channelLabel } from "./articles/Announcements";
 import { safeHttps } from "./ManualPublishing";
 import { dateCaption, NOTE_MAX, scheduleText, stageText } from "./planMonthModel";
 import { DECISION, topicsByKey } from "./strategyModel";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
-type Panel = { key: string; kind: "swap" | "note" } | null;
 
 /** В сохраненном плане статус не должен звучать как задание или обещание продолжить работу. */
 const HELD_STAGE: Partial<Record<StrategyPlanItem["stage"], string>> = {
@@ -144,13 +145,130 @@ function NotePanel({ topic, busy, onSave, onClose }: { topic: StrategyTopic; bus
   );
 }
 
-/** План месяца: тема, зачем она, плановая дата, где она на пути до страницы; комментарий и замена из резерва. Данные дат и этапов
- * приходят с сервера (strategy.plan): на экране ничего не считается и не придумывается. */
-export default function PlanMonth({ data, owner, act, busy, held = false }: {
-  data: StrategyState; owner: boolean; act: Act; busy: boolean; held?: boolean;
+const STATE: Record<PlanChannelState, { label: string; tone?: "ok" | "warn" | "crit" }> = {
+  waits: { label: "Ждет «Утвердить»", tone: "warn" },
+  failed: { label: "Не вышло", tone: "crit" },
+  approved: { label: "Утверждено", tone: "ok" },
+  auto: { label: "Утверждать не нужно" },
+  sent: { label: "Отправлено, ждем выхода" },
+  out: { label: "Вышло", tone: "ok" },
+};
+
+/** Каналы статьи по состояниям: слово, а не только цвет. */
+function Channels({ list }: { list: PlanChannel[] }) {
+  return (
+    <span className="plan-marks">
+      {(Object.keys(STATE) as PlanChannelState[]).map((state) => {
+        const names = list.filter((c) => c.state === state).map(channelLabel);
+        return names.length > 0 && <Badge key={state} tone={STATE[state].tone}>{STATE[state].label}: {names.join(", ")}</Badge>;
+      })}
+    </span>
+  );
+}
+
+function When({ item, held }: { item: StrategyPlanItem | undefined; held: boolean }) {
+  if (!item?.date) return <span className="small muted">{item ? "без даты" : "нет данных"}</span>;
+  return (
+    <span className="small">
+      <strong>{fmtDate(item.date)}</strong> <span className={item.late && !held ? "" : "muted"}>{held && item.date_kind === "plan" ? "плановая дата" : dateCaption(item)}</span>
+    </span>
+  );
+}
+
+/** Тема целиком: зачем она, что с ней сейчас и, если статья готова, сама статья по каналам. */
+function Topic({ t, item, data, owner, act, busy, held, reserve, canSwap, onChange }: {
+  t: StrategyTopic; item: StrategyPlanItem | undefined; data: StrategyState; owner: boolean; act: Act; busy: boolean; held: boolean;
+  reserve: StrategyTopic[]; canSwap: boolean; onChange: () => void;
 }) {
   const api = useApi();
-  const [panel, setPanel] = useState<Panel>(null);
+  const [open, setOpen] = useState<"swap" | "note" | null>(null);
+  const close = () => setOpen(null);
+  const toggle = (kind: "swap" | "note") => setOpen(open === kind ? null : kind);
+  const d = DECISION[t.decision];
+  const mayAct = owner && !t.vetoed_now && item?.stage !== "published";
+  return (
+    <>
+      <section className="card stack" aria-label={`Тема «${t.query}»`}>
+        <div>
+          <When item={item} held={held} />
+          <h2>{item?.title || t.query}</h2>
+          {item?.title && <p className="small muted">Тема: {t.query}</p>}
+        </div>
+        {t.decision !== "new" && <div><Badge tone={d.tone}>{d.label}</Badge></div>}
+        <StageLine item={item} held={held} />
+        <Why t={t} />
+        {t.pinned && (
+          <div className="small" data-testid="pinned">
+            Вы выбрали эту тему вместо «{t.pinned.replaces ?? "другой"}»
+          </div>
+        )}
+        {t.note && (
+          <div className="small" data-testid="note">
+            Ваш комментарий: {t.note.text}
+          </div>
+        )}
+        {t.vetoed_now && (
+          <div className="stack">
+            <div><Badge tone="crit">Отклонена</Badge></div>
+            {t.vetoed_now.reason && <div className="small muted">{t.vetoed_now.reason}</div>}
+            {owner && (
+              <div>
+                <button className="btn ghost sm" disabled={busy} onClick={() => act(() => api.restoreStrategyTopic(t.key))}>
+                  Вернуть
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {mayAct && (
+          <div className="row">
+            <button className="btn ghost sm" disabled={busy} onClick={() => act(() => api.rejectStrategyTopic(t.key, ""))}>
+              Отклонить тему
+            </button>
+            {canSwap && !(data.auto_approve && item?.article_id) && (
+              <button className="btn ghost sm" disabled={busy} aria-expanded={open === "swap"} onClick={() => toggle("swap")}>
+                Заменить
+              </button>
+            )}
+            <button className="btn ghost sm" disabled={busy} aria-expanded={open === "note"} onClick={() => toggle("note")}>
+              {t.note ? "Изменить комментарий" : "Комментарий"}
+            </button>
+          </div>
+        )}
+        {mayAct && open === "swap" && <SwapPanel topic={t} reserve={reserve} auto={data.auto_approve === true} busy={busy} onClose={close} onSwap={(withKey) => {
+          close();
+          act(async () => {
+            const swapped = await api.swapStrategyTopic(t.key, withKey);
+            try {
+              return await api.buildStrategy();
+            } catch {
+              // замена уже сохранена: показываем ее состояние, экран сам скажет про устаревшую сборку
+              return await api.getStrategy().catch(() => swapped);
+            }
+          });
+        }} />}
+        {mayAct && open === "note" && <NotePanel topic={t} busy={busy} onClose={close} onSave={(text) => { close(); act(() => api.noteStrategyTopic(t.key, text)); }} />}
+      </section>
+      {item?.article_id && <ArticleCard key={item.article_id} id={item.article_id} embedded onChange={onChange} />}
+    </>
+  );
+}
+
+/** Что открыть первым: где нужен клиент, иначе ближайшее невышедшее. */
+const waitsClient = (i: StrategyPlanItem | undefined) => !!i && (i.needs_client || !!i.channels?.some((c) => c.state === "waits"));
+
+/** План месяца: слева темы по датам, справа выбранная. Этапы, даты и метки каналов приходят с сервера (strategy.plan): на экране
+ * ничего не считается и не придумывается. На телефоне виден сначала список, тема открывается вместо него. */
+export default function PlanMonth({ data, owner, act, busy, held = false, onChange }: {
+  data: StrategyState; owner: boolean; act: Act; busy: boolean; held?: boolean; onChange: () => void;
+}) {
+  const [params, setParams] = useSearchParams();
+  const pane = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const first = useRef<string | null>(null); // открытая сама тема остается открытой и после «Утвердить»
+  const asked = params.get("topic");
+  // на телефоне список закрыт темой: чтение и клавиатура продолжаются с нее, а не с начала страницы
+  useEffect(() => { if (asked && list.current && getComputedStyle(list.current).display === "none") pane.current?.focus(); }, [asked]);
   const s = data.strategy;
   if (!s) return null;
   const r = s.result;
@@ -160,121 +278,47 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
   const items = new Map((plan?.items ?? []).map((i) => [i.key, i]));
   const reserve = (plan?.reserve ?? []).map((k) => byKey.get(k)).filter((t): t is StrategyTopic => !!t);
   const canSwap = owner && !!plan?.swap && reserve.length > 0;
-  const close = () => setPanel(null);
-  const swap = (key: string, withKey: string) => {
-    close();
-    // замена делает версию устаревшей: сразу собираем новую, чтобы клиент увидел итоговый план, а его могли согласовать
-    act(() => api.swapStrategyTopic(key, withKey).then(() => api.buildStrategy().catch(() => api.getStrategy())));
-  };
+  const chosen = topics.find((t) => t.key === asked);
+  const shown = chosen ?? topics.find((t) => t.key === first.current) ?? topics.find((t) => waitsClient(items.get(t.key)) && !t.vetoed_now)
+    ?? topics.find((t) => items.get(t.key)?.stage !== "published" && !t.vetoed_now) ?? topics[0];
+  first.current = shown?.key ?? null;
+  // первый выбор остается в истории: на телефоне «Назад» возвращает к списку
+  const go = (key: string | null) => setParams((p) => {
+    if (key) p.set("topic", key); else p.delete("topic");
+    p.delete("channel");
+    return p;
+  }, { replace: !!chosen });
+  const schedule = plan ? scheduleText(plan.schedule) : "";
   return (
-    <div className="stack" data-testid="plan-month">
-      {plan && !held && scheduleText(plan.schedule) && (
-        <p className="small muted" data-testid="plan-schedule" data-basis={plan.schedule.basis ?? "none"}>
-          {scheduleText(plan.schedule)}
+    <div className="stack">
+      {schedule && !held && (
+        <p className="small muted" data-testid="plan-schedule">
+          {schedule}
         </p>
       )}
-      <div className="table-wrap cards-sm">
-        <table className="t t-cards" aria-label="План месяца">
-          <thead>
-            <tr>
-              <th>Когда</th>
-              <th>Тема</th>
-              <th>Что с ней сейчас</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {topics.map((t) => {
-              const item = items.get(t.key);
-              const d = DECISION[t.decision];
-              const open = panel?.key === t.key ? panel.kind : null;
-              return (
-                <Fragment key={t.key || t.query}>
-                  <tr data-topic={t.key} data-decision={t.decision} data-vetoed={t.vetoed_now ? "1" : "0"} data-stage={item?.stage ?? "none"}>
-                    <td className="small" data-label="Когда">
-                      {item?.date ? (
-                        <>
-                          <strong>{fmtDate(item.date)}</strong>
-                          <div className={item.late && !held ? "" : "muted"}>
-                            {held && item.date_kind === "plan" ? "плановая дата" : dateCaption(item)}
-                          </div>
-                        </>
-                      ) : (
-                        <span className="muted">нет данных</span>
-                      )}
-                    </td>
-                    <td className="wide" data-label="Тема">
-                      <strong>{t.query}</strong>
-                      {t.decision !== "new" && <> <Badge tone={d.tone}>{d.label}</Badge></>}
-                      <Why t={t} />
-                      {t.pinned && (
-                        <div className="small" data-testid="pinned">
-                          Вы выбрали эту тему вместо «{t.pinned.replaces ?? "другой"}»
-                        </div>
-                      )}
-                      {t.note && (
-                        <div className="small" data-testid="note">
-                          Ваш комментарий: {t.note.text}
-                        </div>
-                      )}
-                    </td>
-                    <td className="wide" data-label="Что с ней сейчас">
-                      <StageLine item={item} held={held} />
-                    </td>
-                    <td className="wide" data-label="Действия">
-                      {t.vetoed_now ? (
-                        <>
-                          <Badge tone="crit">Отклонена</Badge>
-                          {t.vetoed_now.reason && <div className="small muted">{t.vetoed_now.reason}</div>}
-                          {owner && (
-                            <button className="btn ghost sm" disabled={busy} onClick={() => act(() => api.restoreStrategyTopic(t.key))}>
-                              Вернуть
-                            </button>
-                          )}
-                        </>
-                      ) : (
-                        owner && item?.stage !== "published" && (
-                          <div className="row">
-                            <button className="btn ghost sm" disabled={busy} onClick={() => act(() => api.rejectStrategyTopic(t.key, ""))}>
-                              Отклонить
-                            </button>
-                            {canSwap && !(data.auto_approve && item?.article_id) && (
-                              <button className="btn ghost sm" disabled={busy} aria-expanded={open === "swap"} onClick={() => setPanel(open === "swap" ? null : { key: t.key, kind: "swap" })}>
-                                Заменить
-                              </button>
-                            )}
-                            <button className="btn ghost sm" disabled={busy} aria-expanded={open === "note"} onClick={() => setPanel(open === "note" ? null : { key: t.key, kind: "note" })}>
-                              {t.note ? "Изменить комментарий" : "Комментарий"}
-                            </button>
-                          </div>
-                        )
-                      )}
-                    </td>
-                  </tr>
-                  {open && (
-                    <tr data-panel={open}>
-                      <td colSpan={4} className="wide">
-                        {open === "swap" ? (
-                          <SwapPanel topic={t} reserve={reserve} auto={data.auto_approve === true} busy={busy} onSwap={(w) => swap(t.key, w)} onClose={close} />
-                        ) : (
-                          <NotePanel
-                            topic={t}
-                            busy={busy}
-                            onClose={close}
-                            onSave={(text) => {
-                              close();
-                              act(() => api.noteStrategyTopic(t.key, text));
-                            }}
-                          />
-                        )}
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              );
-            })}
-          </tbody>
-        </table>
+      <div className="plan-split" data-open={chosen ? "1" : "0"}>
+        <ul className="plan-list card" aria-label="План месяца" ref={list}>
+          {topics.map((t) => {
+            const item = items.get(t.key);
+            return (
+              <li key={t.key || t.query} data-topic={t.key} data-decision={t.decision} data-vetoed={t.vetoed_now ? "1" : "0"} data-stage={item?.stage ?? "none"}>
+                <button type="button" aria-current={t === shown ? "true" : undefined} onClick={() => go(t.key)}>
+                  <When item={item} held={held} />
+                  <strong>{item?.title || t.query}</strong>
+                  {t.vetoed_now ? <Badge tone="crit">Отклонена</Badge>
+                    : !held && item?.channels?.length ? <Channels list={item.channels} />
+                      : item && item.date_kind !== "published" && <span className="small muted">{(held && HELD_STAGE[item.stage]) || stageText(item)}</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {shown && (
+          <div className="plan-pane stack" ref={pane} tabIndex={-1} data-testid="plan-topic">
+            <button type="button" className="btn ghost sm plan-back" onClick={() => go(null)}>← К плану</button>
+            <Topic key={shown.key || shown.query} t={shown} item={items.get(shown.key)} data={data} owner={owner} act={act} busy={busy} held={held} reserve={reserve} canSwap={canSwap} onChange={onChange} />
+          </div>
+        )}
       </div>
     </div>
   );

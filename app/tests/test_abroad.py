@@ -32,15 +32,16 @@ ABROAD = {
     ("www.googleapis.com", "google_api.py"): "читаем числа поиска, шлем адрес сайта",
     ("www.googleapis.com", "google_oauth.py"): "вход клиента в его аккаунт Google",
     ("oauth2.googleapis.com", "google_oauth.py"): "вход клиента в его аккаунт Google",
-    ("routerai.ru", "ai_gateway.py"): "текст с метками (publishing/rewrite.py)",
+    ("routerai.ru", "ai_gateway.py"): "текст с метками (publishing/rewrite.py, publishing/pictures.py)",
     ("routerai.ru", "ai_probe_live.py"): "вопрос с именем человека зарубежной модели не отдаем (ai_probe_runner)",
 }
 # кто собирает тексты клиента для зарубежной нейросети или GitHub: модуль обязан прятать людей метками
 WITH_LABELS = ("brief.py", "generation_input.py", "page_improve.py", "ai_probe_runner.py", "bank_income.py",
-               "publishing/attention.py", "publishing/rewrite.py")
+               "publishing/attention.py", "publishing/rewrite.py", "publishing/pictures.py")
 PHRASES = "phrases_export.py"  # общие фразы из поиска: фраза с человеком не уходит совсем (query_mask, решение 1853)
-# кто зовет платную нейросеть; articles_routes передает ее в rewrite, сам текста не шлет
-GATEWAY = {"publishing/rewrite.py", "articles_routes.py"}
+# кто зовет платную нейросеть; articles_routes передает ее в rewrite и pictures, сам текста не шлет, admin_routes
+# спрашивает у каталога цену картинки
+GATEWAY = {"publishing/rewrite.py", "publishing/pictures.py", "articles_routes.py", "admin_routes.py"}
 
 
 _ADDRESS = re.compile(r"https://([a-z0-9.-]+\.[a-z]{2,})")

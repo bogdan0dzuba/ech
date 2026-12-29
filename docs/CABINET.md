@@ -81,7 +81,7 @@ Google (плитки, ряд графика, переключатель сист
 web/src/change.ts), ниже порога «было N, стало M;
 для процента мало данных»;
 изменение средней позиции только при 50 показах в обоих периодах.
-Вкладка «План месяца» (`/strategy`) показывает план одной таблицей и свернутые «Все темы по группам»;
+Вкладка «План месяца» (`/strategy`): слева темы по датам с метками каналов, справа выбранная тема и ее статья по каналам, ниже свернутые «Все темы по группам»;
 «Цели и текущее состояние» и «Что сделать на сайте до статей» видят только админ и режим поддержки. Основания темы раскрываются строкой «Почему эта тема».
 Отступление от редакции 2.3 (там вкладка только с планом месяца, пакетом по месяцам и согласованием) до экрана «Статьи» B14.12, ответственный тот, кто делает B14.12.
 Таблица ниже описывает подключение (раздел «Подключения» остается).
@@ -2293,7 +2293,8 @@ GA4: текущий день;
   План месяца для клиента (приоритет 3 владельца 18.12.2026, docs/STRATEGY.md, раздел 6е): `strategy.plan` несет плановые даты (ориентир: от согласования плюс 7 дней, темп по потолку пакета), этап по каждой теме от темы до опубликованной страницы и резерв тем;
   `topics/note` оставляет комментарий к теме без отклонения (видит команда, в генерацию не идет), `topics/swap` заменяет тему плана темой из резерва (если планы согласует клиент, то до согласования;
   версия потом собирается заново).
-  Экран `web/src/screens/PlanMonth.tsx` внутри экрана `/strategy`
+  У темы со статьей: `title` и `channels` `[{channel, state, to_dzen}]`, `state`: `waits` (ждет «Утвердить»), `approved`, `auto` (утверждать не нужно), `sent`, `out`, `failed` (решение 1942, `publishing/channel_marks.py`).
+  Экран `web/src/screens/PlanMonth.tsx` внутри экрана `/strategy`: статья справа это карточка из `ArticleView.tsx`, тема и канал стоят в адресе (`?topic=&channel=`)
   PR: Issue #452
 - **GET /api/analysis**
   Что делает: этапы анализа бизнеса и сайта (решение 958, `app/echo_api/client_analysis.py`): `stages[]` по порядку `site, company, pages, tech, demand, sources, competitors, directions`, у каждого `state` (done, partial, running, queued, waiting, action, failed, off), `reason` (код, у done null), `at`, `detail` (счетчики);
@@ -2576,6 +2577,7 @@ GA4: текущий день;
   POST /api/articles/{id}/announcements/{канал}/decline и /repost;
   PUT .../call `{text, every}`;
   POST .../rewrite `{ask}`;
+  POST .../picture `{ask}`, PUT .../picture `{id}`;
   PUT .../version `{id}`;
   PUT .../approve `{sha, on}`**
   Что делает: анонсы статьи в каналах, где они уходят сами (решения 1272 и 1288): `[{channel, state, body, cover, url, waits_channel, can_repost, call, to_dzen, draft}]`.
@@ -2600,10 +2602,18 @@ GA4: текущий день;
   `versions`: `[{id, ask, current, note}]`, первая с пустым `ask` это текст до просьб, `note` почему приглашение не стало призывом (коды `call_*`).
   POST .../rewrite `{ask}` (до 600 знаков) отвечает новой карточкой, запрос идет до нескольких минут. Пишут владелец и клиент, вошедший в кабинет сотрудника; так же /call и /decline.
   Просьба не подошла, 400: `ask_empty`, `ask_long`, `ask_symbols`, `ask_personal`;
-  409: `not_decidable`, `rewrite_busy` (прошлая еще идет), `rewrite_limit` (предел месяца), `rewrite_off`, `rewrite_access` (шлюз не принял ключ), `rewrite_refused` (шлюз отклонил запрос, расхода нет), `rewrite_no_answer`, `rewrite_not_sent`, `rewrite_bad_answer`, `rewrite_private` (личные данные черновика не удалось заменить метками, запрос не ушел), `rewrite_changed` (черновик за это время сменился);
+  409: `not_decidable`, `rewrite_busy` (прошлая еще идет), `rewrite_limit` (предел месяца), `rewrite_off`, `rewrite_access` (шлюз не принял ключ), `rewrite_refused` (шлюз отклонил запрос, расхода нет), `rewrite_no_answer`, `rewrite_not_sent`, `rewrite_bad_answer`, `rewrite_private` (личные данные черновика или статьи не удалось заменить метками, запрос не ушел), `rewrite_changed` (черновик за это время сменился);
   409, новый текст нарушил правило дважды: `rewrite_ad`, `rewrite_price`, `rewrite_number`, `rewrite_promise`, `rewrite_banned`, `rewrite_personal`, `rewrite_labels` (нейросеть испортила метку личных данных), `rewrite_length`, `rewrite_link`, `rewrite_same`, `rewrite_format`;
   503: `rewrite_off` (нет цены модели в каталоге шлюза), `rewrite_queue` (много запросов сразу).
   PUT .../version `{id}` возвращает прежнюю версию (404 `not_found`). PUT .../approve `{sha, on}` утверждает версию `draft.sha` или снимает согласие (409 `stale_version`: текст уже другой)
+  `picture` у поста Telegram, который еще не ушел, и `site_picture` у статьи, которую еще можно менять: `{can_draw, left, current, original, busy, versions: [{id, ask}]}` (решение 1942, SOCIAL-POSTS.md, раздел 1в), у других сетей `null`.
+  POST .../announcements/{tg|site}/picture `{ask}` рисует по описанию (отказы как у /rewrite, неудача 409 `picture_failed`), PUT того же адреса `{id}` ставит прежнюю картинку, `id: null` прежнюю обложку.
+  Другой канал: 404.
+  Статья выходит не на WordPress: `can_draw` ложь, 409 `not_decidable`.
+  Файл: GET /api/articles/{id}/pictures/{номер}, `original` это обложка сервера.
+  `picture_templates` `[{id, name, text}]`: описания картинок проекта.
+  POST /api/articles/{id}/picture-templates `{name, text}` (400 `template_name`, 409 `template_limit`), DELETE .../picture-templates/{номер}.
+  Все отвечают карточкой статьи.
   `site_draft`: черновик текста статьи на сайте (решение 1933, SOCIAL-POSTS.md, раздел 1в), вид как у `draft`, `null`, когда статья ушла, снята или отклонена.
   Меняют его те же /rewrite и /version с каналом `site`, /approve для него отвечает 404: статью утверждает обычное решение, в нем `content_sha256` новой версии.
   `rewrite_private` здесь о самой статье.

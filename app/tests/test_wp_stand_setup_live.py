@@ -153,9 +153,15 @@ def test_dzen_tag_is_only_on_the_home_page_and_leaves_with_the_plugin(plugin):
     assert "Сохранено" in dzen_form("  <meta name='zen-verification' content='AbC123_-xyz=' /> ")
     page = home()
     assert page.count(line) == 1 and page.index(line) < page.index("</head>") and "yandex-verification" in page
-    post = json.loads(php("echo wp_json_encode(get_permalink(wp_insert_post("
+    post = json.loads(php("wp_insert_post(array('post_title'=>'Т0','post_status'=>'publish'));"
+                          "update_option('posts_per_page',1);echo wp_json_encode(get_permalink(wp_insert_post("
                           "array('post_title'=>'Т','post_status'=>'publish'))));"))
-    assert "zen-verification" not in httpx.get(post, verify=_ctx(), timeout=30, follow_redirects=True).text
+    try:
+        for url in (post, STAND + "/?paged=2"):  # /page/2/ это тоже is_front_page()
+            r = httpx.get(url, verify=_ctx(), timeout=30, follow_redirects=True)
+            assert r.status_code == 200 and "zen-verification" not in r.text, url
+    finally:
+        php("update_option('posts_per_page',10);")
     out = dzen_form('<meta name="robots" content="noindex">')
     assert "Не сохранено" in out and "noindex" not in out and line in home()
     php("$_POST['echo_ai_connect_dzen_nonce']='x';$_POST['echo_dzen_tag']='';"
@@ -279,6 +285,7 @@ def test_allow_button_creates_an_author_and_returns_only_to_us(plugin):
     assert "/echo-ai-connect/v1/connect" in index["routes"]
     page, done = allow()
     assert "Подключить сайт к Echo AI" in page.text and done.status_code == 303
+    assert "метатег, которым Дзен подтверждает сайт" in page.text and "/dzen.xml" in page.text  # на что соглашаются
     where = urlsplit(done.headers["location"])
     assert where.scheme + "://" + where.netloc + where.path == (
         "https://api.echo-ai.tech/api/connections/wordpress/callback")

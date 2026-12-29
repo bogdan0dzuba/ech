@@ -35,8 +35,8 @@ function echo_ai_connect_dzen_line() {
 }
 
 add_action('wp_head', function () {
-    // только главная: отдельная страница записей это is_home() со своей страницей
-    $home = is_front_page() || (is_home() && !get_queried_object_id());
+    // только главная: отдельная страница записей это is_home() со своей страницей, /page/2/ это тоже is_front_page()
+    $home = !is_paged() && (is_front_page() || (is_home() && !get_queried_object_id()));
     $line = $home ? echo_ai_connect_dzen_line() : '';
     echo $line === '' ? '' : $line . "\n";
 });
@@ -102,7 +102,7 @@ function echo_ai_connect_dzen($wp) {
         return; // записей Echo AI нет или сайт закрыт от поиска: обычный ответ сайта «страницы нет»
     }
     // Дальше сайт отвечает как на запрос главной, а ленту отдаем последними: плагин «сайт на ремонте» или «только для своих»
-    // закрывает и ее. Страницей «не найдено» она не считается: такие другой плагин мог бы увести на главную.
+    // на template_redirect закрывает и ее (заглушка на template_include не закрывает, как и обычный /feed/). Страницей «не найдено» она не считается: такие другой плагин мог бы увести на главную.
     $wp->query_vars = array();
     add_filter('redirect_canonical', '__return_false');
     add_action('template_redirect', function () use ($feed) {

@@ -153,7 +153,11 @@ def test_wordpress_plugin_has_a_spare_address(web, db, client_id):
     app.dependency_overrides[dzen_routes.get_reader] = lambda: answers.__getitem__
     r = web.get(URL).json()
     assert (r["feed"], r["plugin"], r["managed"], r["ready"]) == (spare, True, False, True)
-    answers[spare] = {**full, "state": "not_found", "items": 0}
+    answers[main] = {**full, "state": "broken"}
+    assert web.get(URL).json()["feed"] == spare
+    answers[main] = {**full, "state": "no_data"}  # сайт молчит: второй раз его не ждем
+    assert (web.get(URL).json()["feed"], web.get(URL).json()["state"]) == (main, "no_data")
+    answers[main], answers[spare] = {**full, "state": "not_found"}, {**full, "state": "not_found", "items": 0}
     r = web.get(URL).json()
     assert (r["feed"], r["state"], r["ready"]) == (main, "not_found", False)
 

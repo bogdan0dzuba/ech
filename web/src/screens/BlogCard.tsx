@@ -399,6 +399,7 @@ export function BlogCard({ onlyIfEnabled = false, past = false, onChange }: { on
       el.scrollIntoView?.({ block: "center", behavior: "smooth" });
     }, 0);
   }
+  const active = Boolean(view?.configured && view.enabled);
   const save = () => {
     setHostTried(true);
     if (parsed.kind === "path" || parsed.kind === "root") {
@@ -410,12 +411,11 @@ export function BlogCard({ onlyIfEnabled = false, past = false, onChange }: { on
     const place = me.site?.blog_place ?? null;
     const answer = !onlyIfEnabled && (place === null || place === "path"); // нажатие «Подключить блог» и есть ответ «на поддомене»
     return run("save", async () => {
-      const saved = await api.saveBlog({ host: clean, description, metrika_id: counter.trim() || null, indexable, ...(view?.version ? { version: view.version } : {}), ...(answer ? { place: "subdomain" as const } : {}) });
+      const saved = await api.saveBlog({ host: clean, description, metrika_id: counter.trim() || null, indexable, ...(view?.version ? { version: view.version } : {}), ...(answer ? { place: "subdomain" as const } : {}), ...(active ? {} : { allow_counter: true as const }) });
       if (answer) void refreshQuiet();
       return saved;
     }, "Настройки блога сохранены");
   };
-  const active = Boolean(view?.configured && view.enabled);
   const hostFull = parsed.kind === "ok" ? (parsed.host.includes(".") || !siteDomain ? parsed.host : `${parsed.host}.${siteDomain}`) : host;
   const hostHint =
     parsed.kind === "path"
@@ -566,6 +566,7 @@ export function BlogCard({ onlyIfEnabled = false, past = false, onChange }: { on
               ) : (
                 hostField
               )}
+              <p className="small muted">Вместе с блогом вы разрешаете поставить на него счетчик Метрики сайта, чтобы посещения статей считались.</p>
               <div className="row">
                 <button className="btn primary" disabled={busy !== null || !host.trim()} onClick={() => void save()}>
                   {busy === "save" ? "Подключаем…" : "Подключить блог"}

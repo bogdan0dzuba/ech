@@ -1716,18 +1716,32 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
             err("forbidden-phrase", f"фраза «{phrase}» запрещена разделом брифа «Запретные слова и обещания»")
     for kind, frag in invented(body, c.__dict__.setdefault("_brief_stems", _stem_line(c.brief_text))):
         err("invented-claim", f"{kind}: «{frag}»: отзывы, кейсы, цитаты и «наши клиенты» только из брифа клиента")
+    said, promo = body.replace("**", ""), promo_module()
+    sells = code in promo.SELLS  # ВКонтакте и Дзен: услуги компании продаем (docs/SOCIAL-POSTS.md, раздел 1а)
     if re.search(BUY_VERBS, norm_text(body)):
         err("variant-buy", "призыв «купить/заказать» в варианте запрещен (раздел 14.3, п. 7)")
     elif re.search(r"\bзаказ\w*", norm_text(body)):
         out.append(Finding("review", doc.rel, "variant-order-noun", "слово «заказ» без глагола: проверить, что это не призыв"))
-    said, promo = body.replace("**", ""), promo_module()
     brand = promo.brand_of(domain or "")
-    ad = promo.AD.search(said)
-    if ad and meta.get("format") != "primer":  # в образце письма «наша компания» это слова читателя
-        err("variant-ad", f"похоже на рекламу: «{ad.group(0)}». Пост только информационный (docs/SOCIAL-POSTS.md, раздел 1а)")
+    ad = (promo.CALL if sells else promo.AD).search(said)
+    named = brand is not None and brand.search(said)
+    if sells:
+        if ad and meta.get("format") != "primer":  # в образце письма «отправьте нам» говорит читатель
+            err("variant-call", f"призыв или скидка: «{ad.group(0)}». Об услуге рассказываем, но не зовем: призыв могут счесть рекламой без маркировки (docs/SOCIAL-POSTS.md, раздел 1а)")
+        about = [s for s in re.split(r"(?<=[.!?…])\s+|\n", said) if promo.SELF.search(s) or (brand is not None and brand.search(s))]
+        calls = [m.group(0) for rule in (promo.CALL, promo.CALL_MAYBE) for m in rule.finditer(said)]
+        calls += [m.group(0) for s in about for m in promo.IMPERATIVE.finditer(s)]
+        for rule, found, what in (("variant-call-maybe", calls, "проверить, что это не призыв к клиенту"),
+                                  ("variant-boast", [m.group(0) for m in promo.BOAST.finditer(said)], "превосходство и сравнение только с доказательством, иначе убрать")):
+            if found:
+                out.append(Finding("review", doc.rel, rule, f"«{'», «'.join(dict.fromkeys(w.lower() for w in found))}»: {what}"))
+        if not about:
+            out.append(Finding("review", doc.rel, "variant-offer", "пост не говорит об услуге компании: в этой сети ее предлагаем (SOCIAL-POSTS.md, раздел 1а)"))
+    elif ad and meta.get("format") != "primer":  # в образце письма «наша компания» это слова читателя
+        err("variant-ad", f"похоже на рекламу: «{ad.group(0)}». В этой сети пост только информационный (docs/SOCIAL-POSTS.md, раздел 1а)")
     elif found := list(dict.fromkeys(m.group(0).lower() for rule in (promo.AD, promo.MAYBE) for m in rule.finditer(said))):
         out.append(Finding("review", doc.rel, "variant-ad-maybe", f"«{'», «'.join(found)}»: проверить, что это не реклама"))
-    if brand is not None and brand.search(said):  # не блок: адрес бывает обычным словом темы и меняется у вышедших постов
+    if named and not sells:  # не блок: адрес бывает обычным словом темы и меняется у вышедших постов
         out.append(Finding("review", doc.rel, "variant-brand", "названа компания клиента: оставить, только если это слово темы, а не она"))
     if any(line.count("**") % 2 or not all(p.strip() for p in line.split("**")[1::2]) for line in body.splitlines()) \
             or re.search("[\t\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", body) \

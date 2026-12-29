@@ -730,3 +730,14 @@ button.kpi:focus-visible { outline: 2px solid var(--accent); outline-offset: -2p
 .ss-need h3 { font-size: 16px; margin: 0; }
 .ss-journal { list-style: none; margin: 8px 0 0; padding: 0; display: grid; }
 .ss-journal li { padding: 10px 0; border-top: 1px solid var(--line); display: grid; gap: 6px; }
+
+/* Прежний и новый текст старой записи рядом (Issue #1590) */
+.old-text-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.old-text { max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-wrap: anywhere; }
+.old-text p, .old-text blockquote { margin: 0 0 0.7em; white-space: pre-line; }
+.old-text blockquote { border-left: 3px solid var(--line); padding-left: 10px; }
+.old-text-li { padding-left: 1.1em; position: relative; }
+.old-text-li::before { content: "•"; position: absolute; left: 0; }
+.old-text-insert { border: 1px dashed var(--line); border-radius: 6px; padding: 6px 8px; color: var(--muted); }
+.old-text-pair > .stack { align-content: start; }
+textarea.input.old-text-draft { min-height: 45vh; width: 100%; }

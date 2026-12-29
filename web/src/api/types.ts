@@ -4028,10 +4028,10 @@ export interface AdminCompanyProfile {
   facts: AdminCompanyFact[];
 }
 
-/** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Наши записи: заголовок и краткое описание. Старые записи сайта: еще и внутренняя ссылка в тексте. */
+/** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Наши записи: заголовок и краткое описание. Старые записи сайта: еще внутренняя ссылка в тексте и новый текст статьи. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
-/** link: внутренняя ссылка в тексте, только у старых записей. */
-export type SiteEditField = "title" | "excerpt" | "link";
+/** link: внутренняя ссылка в тексте, text: новый текст статьи; оба только у старых записей. */
+export type SiteEditField = "title" | "excerpt" | "link" | "text";
 /** Ссылка в тексте записи: куда ведет, на каких словах, и что читатель видит вокруг них. */
 /** line: ссылка встает отдельным абзацем «Читайте также» после абзаца before; иначе ею становятся слова words между before и after. */
 export interface SiteEditLink { url: string; title: string; words: string; before: string; after: string; line: boolean }
@@ -4087,15 +4087,25 @@ export interface SiteEditState {
   posts: SiteEditPost[];
   edits: SiteEditItem[];
   journal: SiteEditEvent[];
-  /** Старые записи сайта. open: их открывает доступ (отметка в плагине); enabled: владелец разрешил; allowed: сотрудник может править сейчас. */
-  old: { open: boolean; enabled: boolean; allowed: boolean; auto: boolean };
+  /** Старые записи сайта. open: их открывает доступ (отметка в плагине); enabled: владелец разрешил; allowed: сотрудник может править сейчас; text: и переписать текст статьи. */
+  old: { open: boolean; enabled: boolean; allowed: boolean; auto: boolean; text: boolean };
 }
+/** Кусок текста записи для показа. insert: видео, форма, скрипт, картинка или таблица с сайта, n: ее номер; more: граница анонса. */
+export interface OldTextBlock { kind: "h" | "p" | "li" | "quote" | "insert" | "more"; text: string; n: number }
+/** Прежний текст записи, с которого сотрудник начинает новый. must: вставка останется обязательно. min и max: знаков в новом тексте. */
+export interface OldText { url: string; title: string; words: number; blocks: OldTextBlock[]; draft: string; inserts: { n: number; what: string; must: boolean }[]; min: number; max: number }
+/** Прежний и новый текст рядом. dropped: картинки и таблицы, которых в новом нет; moved: вставки, которым места не назвали, они в конце. */
+export interface OldTextPair { before: OldTextBlock[]; after: OldTextBlock[]; dropped: string[]; moved: string[] }
 /** Правка старых записей сотрудником: /api/admin/clients/{id}/site-edit, раздел «Клиенты». Разрешение включает только владелец. */
 export interface OldPostsApi {
   getOldPosts(): Promise<SiteEditState>;
-  /** Предпросмотр по адресу записи: сайт только читаем. У поля link value это адрес страницы, куда поставить ссылку. */
+  /** Предпросмотр по адресу записи: сайт только читаем. У поля link value это адрес страницы, куда поставить ссылку, у text новый текст в Markdown. */
   proposeOldPost(input: { url: string; field: SiteEditField; value: string }): Promise<SiteEditState>;
   actOldPost(item: Pick<SiteEditItem, "id" | "before_sha">, kind: "approve" | "reject" | "rollback" | "check"): Promise<SiteEditState>;
+  /** POST .../text: прочитать прежний текст записи. На сайте ничего не меняется. */
+  readOldPost(url: string): Promise<OldText>;
+  /** GET .../{id}/text: прежний и новый текст правки. */
+  oldPostText(id: string): Promise<OldTextPair>;
 }
 /** Отметка «вышло», которую поставил человек в ручной публикации. Раздел «Клиенты». */
 export interface ManualMark {
@@ -4729,6 +4739,8 @@ export interface Api {
   rollbackSiteEdit(id: string): Promise<SiteEditItem>;
   /** POST /api/site/edit/{id}/check (только владелец): сверить правку с неизвестным исходом. */
   checkSiteEdit(id: string): Promise<SiteEditItem>;
+  /** GET /api/site/edit/{id}/text: прежний и новый текст старой записи, если правка шла на сайт. */
+  getSiteEditText(id: string): Promise<OldTextPair>;
   getTelegramAccess(): Promise<TelegramAccess>;
   /** POST /api/connections/telegram/code (только владелец): одноразовый код для поста в канале, второй раз его не показать. */
   issueTelegramCode(): Promise<TelegramAccess & { code: string }>;

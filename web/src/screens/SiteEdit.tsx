@@ -214,7 +214,7 @@ export default function SiteEdit() {
               {working && <Banner kind="info">Идет работа на сайте. Страница обновится сама.</Banner>}
               <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>
                 {data.edits.map((e) => (
-                  <EditCard key={e.id} item={e} owner={owner} enabled={data.enabled} busy={busy} onAct={onAct} />
+                  <EditCard key={e.id} item={e} owner={owner} enabled={data.enabled} busy={busy} readText={(id) => api.getSiteEditText(id)} onAct={onAct} />
                 ))}
               </ul>
             </section>

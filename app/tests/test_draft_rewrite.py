@@ -285,6 +285,15 @@ def test_bad_invite_is_named_and_the_text_stays(sample, db, invite, note):
     assert db.scalar(select(func.count()).select_from(PostCall)) == 0
 
 
+@pytest.mark.parametrize("invite", ["Напишите ЛИЧНОЕ1 в бот КОНТАКТ1", "Мы на ЛИЧНОЕ2, вопросы в КОНТАКТ1"])
+def test_full_name_and_address_do_not_get_into_the_call(sample, db, invite):
+    web, _, aid = sample
+    said = "Пригласите написать менеджеру Ивану Петрову в бот @kuhni_bot, мы на ул. Советская, 15"
+    [a] = ask(web, aid, Chat(answer(invite=invite)), said).json()["announcements"]
+    assert a["body"] == GOOD and a["draft"]["versions"][-1]["note"] == "call_personal"
+    assert db.scalar(select(func.count()).select_from(PostCall)) == 0
+
+
 # ---------- просьба и ответ ----------
 
 
@@ -351,6 +360,12 @@ def test_personal_data_of_the_ask_goes_as_labels_and_comes_back(sample, db):
     assert "Замеры ведет Марина." in var_of(db, aid).body and rows(db, "done")[0].ask == said  # просьба хранится у нас
 
 
+def test_letter_yo_of_the_ask_does_not_get_into_the_post(sample, db):
+    web, _, aid = sample
+    assert ask(web, aid, Chat(answer(GOOD + " Замеры ведет ИМЯ1.")), "Замеры ведет Артём").status_code == 200
+    assert "Замеры ведет Артем." in var_of(db, aid).body
+
+
 @pytest.mark.parametrize("extra,code", [(" Звоните: ЛИЧНОЕ1", "personal"), (" Ждет ИМЯ7.", "labels"),
                                         (" Ждет Имя1.", "labels"), (" Ждет ИМЯ 1.", "labels")])
 def test_labels_in_the_answer_are_checked(sample, db, extra, code):
@@ -375,6 +390,19 @@ def test_names_of_the_article_the_draft_and_the_brief_are_hidden(sample, db, mon
     sent = json.dumps(chat.asked, ensure_ascii=False)
     assert "Советует ИМЯ" in sent and "Замеры ведет ИМЯ" in sent
     assert not any(x in sent for x in ("Зульфи", "Марин", "Ильдар", "Хабибуллин", "Гульнар"))
+
+
+def test_full_name_of_the_draft_stays_and_a_new_one_is_refused(sample, db, monkeypatch):
+    web, _, aid = sample
+    monkeypatch.setattr(crosspost, "draft_body", lambda *a: GOOD + " Советует Иван Петров.")
+    chat = Chat(answer(GOOD + " Советует ЛИЧНОЕ1 и Сергей Сидоров."))
+    assert ask(web, aid, chat).json() == {"error": "rewrite_personal"} and "Петров" not in json.dumps(chat.asked)
+    assert ask(web, aid, Chat(answer(GOOD + " Коротко: советует ЛИЧНОЕ1."))).status_code == 200
+    assert "советует Иван Петров." in var_of(db, aid).body
+
+
+def test_names_in_the_ask_are_found_in_small_letters():
+    assert rewrite.clean_ask("Спросите марину о сроках")[0] == "Спросите ИМЯ1 о сроках"
 
 
 def test_draft_that_cannot_be_hidden_is_not_sent(sample, db, monkeypatch):

@@ -2562,7 +2562,7 @@ GA4: текущий день;
   `text` призыв этого поста, `common` призыв для всех постов сети, `last` прошлый (подставить в новый), `fits: false` пост с ним превысил бы предел площадки и выйдет без него.
   `to_dzen`: Дзен повторит этот пост Telegram, отдельного текста для Дзена нет.
   PUT .../call `{text, every}` пишет призыв, пока пост не отправляется: `every: false` этому посту (пустой `text`: без призыва, даже если есть общий), `every: true` всем постам сети, кроме тех, где есть свой (пустой `text`: больше не ставить, можно и когда этот пост уже вышел);
-  400: `call_empty`, `call_long` (200 знаков), `call_symbols`, `call_contact` (телефон, почта), `call_mention` (`@имя` вне Telegram), `call_links` (больше одной ссылки), `call_link` (чужой адрес), `call_sale` (скидка, цена, «купите»), `call_pitch` (реклама услуг в Telegram и Threads), `call_no_room` (в этот пост не помещается);
+  400: `call_empty`, `call_long` (200 знаков), `call_symbols`, `call_contact` (телефон, почта), `call_personal` (имя с фамилией или адрес из просьбы о переделке), `call_mention` (`@имя` вне Telegram), `call_links` (больше одной ссылки), `call_link` (чужой адрес), `call_sale` (скидка, цена, «купите»), `call_pitch` (реклама услуг в Telegram и Threads), `call_no_room` (в этот пост не помещается);
   409 `not_decidable`.
   `draft`: переделка черновика клиентом (решение 1929, SOCIAL-POSTS.md, раздел 1в), `null`, если пост уже не ждет отправки: `{sha, edited, approved, can_rewrite, left, busy, versions}`.
   `edited: true` без `approved`: пост не выйдет, пока его не утвердят.

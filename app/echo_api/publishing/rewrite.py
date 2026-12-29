@@ -4,7 +4,7 @@
   (crosspost.may_send смотрит на approved_sha256). Кто ничего не менял, у того пост выходит сам, как раньше.
 - Предел месяца на клиента: CLIENT_MONTH_KOP рублей и ASKS_PER_MONTH просьб (выбор Кати 29.12.2026). Наибольшая стоимость
   резервируется строкой draft_version под замком клиента до запроса, после ответа в ней остается настоящая.
-- В запрос уходят статья, черновик, открытые поля брифа и просьба. Персональные данные в просьбе не принимаются, ссылки и
+- В запрос уходят статья, черновик, открытые поля брифа и просьба. Личные данные в них заменены метками (labels.py), ссылки и
   @имена заменяются меткой CONTACT: приглашение с ними ставит сервер как призыв клиента (post_calls.py).
 - Ответ проходит правила поста (`problems`): реклама, цены, числа не из статьи, обещания, длина, ссылка. Не прошел:
   нейросеть исправляет один раз, потом отказ, черновик прежний.
@@ -220,7 +220,8 @@ def _system(channel: str, longest: int) -> str:
          "- Пост только полезный: без рассказа о компании и ее услугах, без «мы» и «наш», без призывов и рекламы."),
         "- Нет цен и сумм, обещаний результата, слов «лучший», «гарантируем», телефонов, почты и новых имен людей.",
         "- Слова %s и %s с номером это скрытые имена и контакты. Где они стоят в черновике, оставь их точно такими же, не "
-        "склоняй и номер не меняй. %s из статьи, брифа и просьбы в пост не вставляй." % (labels.NAME, labels.OTHER, labels.OTHER),
+        "склоняй и номер не меняй. %s из статьи, брифа и просьбы в пост не вставляй. %s из просьбы ставь в той же "
+        "форме фразы, что в просьбе: падеж скрытого имени не изменится." % (labels.NAME, labels.OTHER, labels.OTHER, labels.NAME),
         "- Метка %s стоит в посте ровно один раз. %s Других адресов нет." % (ARTICLE_URL_MARK, link),
         "- Первая строка говорит, что получит читатель." + (" Она выделена **так**." if channel == "tg" else " Разметки в тексте нет."),
         "- Длина от %d до %d знаков, если просьба не говорит о длине, держись длины черновика." % (MIN_LEN + 50, longest),
@@ -318,11 +319,15 @@ def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
     body, invite = _parse(text)
     if body is None:
         return None, "", ["format"]
-    if labels.Labels.private(body) - job.allowed:
+    # до restore: в отправленном тексте личных данных не было, любое имя с фамилией или телефон нейросеть придумала
+    if labels.Labels.private(body) - job.allowed or labels.Labels.found(body.replace(ARTICLE_URL_MARK, " ")):
         return None, "", ["personal"]
-    body, invite = job.names.restore(body), job.names.restore(invite)
-    if body is None or invite is None:
+    body = job.names.restore(body)
+    # полное имя, телефон или адрес в приглашении: метку не раскрываем, _invite ее не примет, а сам пост останется
+    said = invite if labels.Labels.private(invite) else job.names.restore(invite)
+    if body is None or said is None:
         return None, "", ["labels"]
+    body, invite = body.translate(_YO), said.translate(_YO)
     return body, invite, problems(body, invite, job)
 
 
@@ -438,6 +443,8 @@ def _invite(db: Session, art: Article, channel: str, invite: str, ask: str, *, u
     contacts = clean_ask(ask)[1]
     text = re.sub(CONTACT + r"(\d{1,2})", lambda m: contacts[int(m[1]) - 1] if 0 < int(m[1]) <= len(contacts) else m[0],
                   invite)
+    if labels.Labels.private(text):
+        return "call_personal"
     if _CONTACT.search(text):
         return "call_link"
     site = db.scalar(select(Site.url).where(Site.client_id == art.client_id)) or ""

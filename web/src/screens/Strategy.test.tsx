@@ -163,6 +163,12 @@ describe("Стратегия продвижения", () => {
     expect((await screen.findByTestId("site-actions")).textContent).toContain("план оптимизации еще не составлялся");
   });
 
+  it("режим поддержки видит «Что сделать на сайте до статей» (Issue #761)", async () => {
+    show({ me: vi.fn().mockResolvedValue({ ...me("owner", "client"), support: { expires_at: "2027-01-01T00:00:00Z" } }) });
+    await screen.findByRole("table", { name: "План месяца" });
+    expect(await screen.findByTestId("site-actions")).toBeTruthy();
+  });
+
   it("заметка плана со строчной (сервер) идет отдельным предложением с заглавной (Issue #696)", async () => {
     const st = state();
     st.strategy!.result.month_plan = { status: "ok", reason: "допущенных тем меньше потолка статей в месяц: план короче, объем не цель", month_articles: 4, topics: ["калькулятор котл"] };

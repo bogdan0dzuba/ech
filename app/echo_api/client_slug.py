@@ -212,11 +212,12 @@ def needs_manual(db: Session, client: Client) -> bool:
             and auto_candidate(db, client) is None)
 
 
-def auto_assign(db: Session, client_id, url: str | None = None) -> str | None:
+def auto_assign(db: Session, client_id, url: str | None = None, taken=frozenset()) -> str | None:
     """Заменить случайный slug читаемым из адреса сайта (решение 825). Только пока slug случайный и к нему ничего не
     привязано (те же правила `blocker`, `check_format`, занятость и журнал прежних имен, что у ручного переименования);
     ни одно имя не подошло: slug остается случайным, отказа нет. Пишет журнал платформы (`client.slug`, source auto:
     по нему `_was_used_by_other` не отдаст имя другому клиенту); журнал клиента не пишется (это не его действие).
+    `taken`: имена, занятые вне базы (папки, которые уже лежат в ech-content; знает только канал входа).
     Возвращает новый slug или None. Коммит делает вызывающий; сбой внутри не портит его транзакцию (точка
     сохранения)."""
     # читаемый slug: без блокировки строки клиента (сохранение сайта не ждет чужих вставок со ссылкой на клиента)
@@ -233,7 +234,7 @@ def auto_assign(db: Session, client_id, url: str | None = None) -> str | None:
     if base is None:
         return None
     for slug in candidates(base):
-        if not _free(db, client.id, slug):
+        if slug in taken or not _free(db, client.id, slug):
             continue
         try:
             with db.begin_nested():

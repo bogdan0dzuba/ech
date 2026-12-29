@@ -31,6 +31,9 @@ MIN_ICON, MAX_ICON = 120, 2048
 PAGE_LIMIT, ICON_LIMIT = 1024 * 1024, 2 * 1024 * 1024  # значки объявляют в начале страницы
 TRIES = 3  # сколько значков пробуем скачать
 FORMATS = ("PNG", "JPEG", "WEBP", "GIF")  # без ICO и SVG: размер внутри ICO заранее не проверить
+# Проходов в JPEG: у обычных файлов до двух десятков, а тысячи повторов занимают процессор на минуты,
+# и срок Fetcher на разбор картинки не действует
+MAX_SCANS = 30
 DARK = (31, 42, 68)
 ZONES = ("com", "co", "net", "org")  # вторая часть составной зоны: kuhni.com.ru
 
@@ -83,6 +86,8 @@ def square(data: bytes) -> bytes | None:
     try:
         with Image.open(io.BytesIO(data), formats=FORMATS) as raw:
             if min(raw.size) < MIN_ICON or max(raw.size) > MAX_ICON:
+                return None
+            if raw.format in ("JPEG", "MPO") and data.count(b"\xff\xda") > MAX_SCANS:  # до разбора точек
                 return None
             image = raw.convert("RGBA")
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):

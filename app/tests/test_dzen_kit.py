@@ -99,6 +99,25 @@ def test_square_refuses(data):
     assert k.square(data) is None
 
 
+def jpeg_with_scans(total):
+    """Прогрессивный JPEG, в котором последний проход повторен, пока проходов не станет total."""
+    out = io.BytesIO()
+    Image.new("RGB", (200, 200), (10, 90, 200)).save(out, "JPEG", progressive=True)
+    data = out.getvalue()
+    last = data[data.rindex(b"\xff\xda"):-2]
+    return data[:-2] + last * (total - data.count(b"\xff\xda")) + data[-2:]
+
+
+def test_square_refuses_a_jpeg_with_too_many_scans():
+    assert k.square(jpeg_with_scans(k.MAX_SCANS))
+    assert k.square(jpeg_with_scans(k.MAX_SCANS + 1)) is None
+
+
+def test_square_counts_scans_only_in_jpeg():
+    """В сжатых данных PNG те же два байта встречаются случайно."""
+    assert k.square(png() + b"\xff\xda" * 100)
+
+
 def test_initials():
     assert k.initials("lida-ai.ru") == "LA"
     assert k.initials("blog.kuhni.ru") == "K"

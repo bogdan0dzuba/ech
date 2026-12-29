@@ -172,10 +172,19 @@ describe("Клиенты: список", () => {
     mount({ me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }), listClients }, "/admin/clients?reason=google");
     await line("vent.ru");
     expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ reason: "google" }));
-    expect(screen.getByText("Нужно переподключить Google.")).toBeTruthy();
+    expect(screen.getByText(/^Нужно переподключить Google\./)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Сбросить" }));
     await waitFor(() => expect(listClients.mock.lastCall![0]).not.toHaveProperty("reason"));
     expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
+  });
+
+  it("отбор по причине подсказывает про архивные проекты и открывает их", async () => {
+    const found = list([item("1", { site_url: "https://vent.ru/" })]);
+    const listClients = vi.fn().mockResolvedValue({ ...found, counts: { ...found.counts, views: { ...found.counts.views, archive: 2 } } });
+    mount({ me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }), listClients }, "/admin/clients?reason=yandex");
+    await line("vent.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Еще в архиве: 2" }));
+    await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ reason: "yandex", view: "archive" })));
   });
 
   it.each([["/admin/clients?reason=google", "admin"], ["/admin/clients?reason=чужое", "super_admin"]])("отбор %s для роли %s не действует", async (path, role) => {

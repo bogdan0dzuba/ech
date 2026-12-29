@@ -280,6 +280,19 @@ def test_client_list_filters_by_the_reason_of_a_row(web, db, monkeypatch):
         assert len(names(key)) == result["sources"][key].get("error", 0) + result["sources"][key].get("stale", 0), key
     assert len(names("site_error")) == result["site"].get("error", 0)
     assert len(names("site_pending")) == result["site"].get("team_pending", 0)
+    # устаревшие числа тоже поломка, а сбой расчета одного проекта не роняет отбор
+    db.execute(update(SiteMetric).values(status="ok", error=None, fetched_at=now() - timedelta(days=5),
+                                         attempted_at=now() - timedelta(days=5)))
+    db.commit()
+    assert names("google_search") == ["Первый"]
+
+    def broken(session, cid, *args):
+        if cid == b.id:
+            raise RuntimeError("сбой")
+        return sites[cid]
+
+    monkeypatch.setattr(publish_connection, "status", broken)
+    assert names("site_error") == ["Первый"]
     assert web.get("/api/admin/clients", params={"reason": "other"}).status_code == 422
     user.platform_role = "admin"
     db.add(AdminAccess(user_id=user.id, section="clients"))

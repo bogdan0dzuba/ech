@@ -14,6 +14,7 @@ import { ClientRow } from "./ClientRow";
 import { STAGE, STAGES } from "./view";
 
 import "../../styles/clients.css";
+import { isReason, REASON_TITLE } from "../engineReasons";
 
 const PAGE = 50;
 type Sort = { id: string; label: string; sort: NonNullable<AdminClientsQuery["sort"]>; dir: "asc" | "desc" };
@@ -31,7 +32,6 @@ const SORTS: Sort[] = [
   { id: "email:asc", label: "По почте", sort: "email", dir: "asc" },
   { id: "stage:asc", label: "По этапу аналитики", sort: "stage", dir: "asc" },
 ];
-import { isReason, REASON_TITLE } from "../engineReasons";
 
 /** Обратный порядок: повторное нажатие на столбец и старые ссылки. В списке такая строка видна, только пока выбрана. */
 const BACK: Sort[] = [
@@ -191,8 +191,9 @@ export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; ver
       </form>
       {waits && me.platform_role === "super_admin" && <p className="small muted">Утром в рабочий день бот присылает в Telegram, кто ждет команду, если чат подключен. <Link to="/admin/telegram-bot">Куда присылать</Link></p>}
       {filtered && <div className="row" role="status">
-        {reason && <span className="small">{REASON_TITLE[reason]}.</span>}
+        {reason && <span className="small">{REASON_TITLE[reason]}. Пустые проекты сотрудников не показаны.</span>}
         {data && <span className="small muted">Найдено: {data.matched} из {data.total}</span>}
+        {reason && view !== "archive" && (counts?.views.archive ?? 0) > 0 && <button type="button" className="btn sm" onClick={() => patch({ tab: TAB_OF.archive, sort: null })}>Еще в архиве: {counts!.views.archive}</button>}
         <button type="button" className="btn ghost sm" onClick={reset}>Сбросить</button>
       </div>}
       {gone && <Banner kind="info"><span role="status">{gone.name} убран в архив.</span> <button type="button" className="btn sm" disabled={back.busy} onClick={() => void back.archive(gone.id, false)}>Вернуть</button></Banner>}

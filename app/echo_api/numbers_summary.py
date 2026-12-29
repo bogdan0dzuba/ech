@@ -70,7 +70,8 @@
   `google` (yes или no), `yandex` и `site` (коды);
 - строки `yandex pages` и `yandex page`: последнее событие каждой страницы в поиске Яндекса: `at` день события, `seen`
   последний заход робота, `counted` входит ли в причины `page watch`, `path` адрес без домена. Только у echo-ai.tech
-  (`OPEN_SITE`): его страницы лежат в этом открытом репозитории. У остальных, и у Лиды тоже, адресов и дат нет;
+  (`OPEN_SITE`): это наш публичный сайт, а в событиях только адреса, уже известные поиску. У остальных, и у Лиды тоже,
+  адресов и дат нет;
 - последняя строка `jobs` (Issue #1635): фоновые работы. `known` сколько работ отметились из скольких, `succeeded`
   сколько хоть раз получились, `failing` какие падают сейчас (`работа/ошибок подряд/класс ошибки`), `silent` какие
   обходы перестали отмечаться.
@@ -158,7 +159,7 @@ from echo_api.publishing.live import site_target
 SCHEMA = 1
 # внутренние клиенты по имени сайта (решение 99); имена сайта наружу не идут, только метка из этого списка
 INTERNAL_SITES = {"lida-ai.ru": "lida", "echo-ai.tech": "echo-ai"}
-OPEN_SITE = "echo-ai"  # страницы этого сайта собираются из открытого репозитория: их адреса можно печатать в журнал
+OPEN_SITE = "echo-ai"  # наш публичный сайт: адреса его страниц, известные Яндексу, можно печатать в открытый журнал
 YANDEX_PAGES = 60  # строк `yandex page`: сначала исключенные
 # движки сайта, ответы «где выходят статьи» и доступы к репозиторию (закрытые списки: в вывод идут только они)
 PUBLISH_ENGINES = frozenset({"wordpress", "tilda", "bitrix", "other", "unknown", "static"})
@@ -711,7 +712,7 @@ def _page_watch(db: Session, client: Client, site) -> dict:
             "check_why": _code(own.run_error) if own and own.run_error else "-"}
 
 
-_PATH = re.compile(r"/[a-z0-9_./-]{0,150}")  # адреса наших страниц; ключ или токен с заглавными буквами не пройдет
+_PATH = re.compile(r"/[a-z0-9_./-]{0,150}")  # вид адресов наших страниц, остальное «other»
 
 
 def _yandex_pages(db: Session, client_id, site: Site | None) -> dict:
@@ -737,8 +738,11 @@ def _yandex_pages(db: Session, client_id, site: Site | None) -> dict:
         return {"error": _code(type(exc).__name__.lower())}
 
 
-def _wm_moment(value) -> str:
-    return _moment(datetime.fromisoformat(value)) if value else "-"
+def _wm_moment(value: str | None) -> str:
+    try:
+        return _moment(datetime.fromisoformat(value)) if value else "-"
+    except (ValueError, OverflowError):  # одна странная дата не прячет остальные страницы
+        return "other"
 
 
 def _members(db: Session, client_id) -> dict:

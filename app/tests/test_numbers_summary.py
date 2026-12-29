@@ -752,7 +752,7 @@ def yandex_event(path, event, day, why=None, host="echo-ai.tech", http=None):
 
 
 def test_yandex_pages_show_dates_of_the_open_site_only(db, monkeypatch):
-    """Адреса страниц печатаются только у echo-ai.tech: его страницы и так в открытом репозитории."""
+    """Адреса страниц печатаются только у нашего публичного сайта."""
     client = new_client(db)
     add_site(db, client, url="https://echo-ai.tech/")
     host = "https:echo-ai.tech:443"
@@ -798,15 +798,18 @@ def test_yandex_pages_show_dates_of_the_open_site_only(db, monkeypatch):
     assert sorted(line.split(" at=")[0] + line[-11:] for line in said()[1:]) == [
         "yandex page: event=appeared_in_search why=- counted=no path=other",
         "yandex page: event=other why=other counted=no path=other"]
-    db.execute(update(WmSnapshot).values(items={"rows": [{"url": "/", "event_date": fresh.isoformat(),
-                                                          "last_access": "не дата"}]}))
+    db.execute(update(WmSnapshot).values(items={"rows": [
+        {**yandex_event("/", "APPEARED_IN_SEARCH", fresh.isoformat()), "last_access": "0001-01-01T00:00:00+03:00"}]}))
     db.commit()
-    assert said() == ["yandex pages: failed (valueerror)"]  # остальная сводка клиента цела
+    assert said()[1].endswith(" seen=other http=- path=/")
+    db.execute(update(WmSnapshot).values(items={"rows": [{"url": 7, "event_date": fresh.isoformat()}]}))
+    db.commit()
+    assert re.fullmatch(r"yandex pages: failed \([a-z]+\)", said()[0]) and len(said()) == 1  # остальное цело
     setup(True, subject="https:other.ru:443")  # снимок прежнего сайта Вебмастера не показываем
     assert said() == ["yandex pages: read=- truncated=- total=0 removed=0"]
     setup(False)  # сайт наш, а проект не отмечен внутренним: владение не подтверждено
     assert said() == []
-    setup(True, url=SECRET_URL)  # свой проект, но репозиторий сайта закрытый
+    setup(True, url=SECRET_URL)  # свой проект, но сайт другой
     assert said() == []
 
 

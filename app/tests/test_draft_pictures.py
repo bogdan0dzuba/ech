@@ -10,6 +10,7 @@ import pytest
 from PIL import Image as Picture
 from PIL import ImageDraw
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from test_article_announcements_api import URL, packet, shown
 from test_client_invites import boss, box  # noqa: F401
 from test_draft_rewrite import HEADERS, KEY, Chat, approve, sample, var_of, world  # noqa: F401
@@ -23,6 +24,7 @@ from echo_api.models import (
     AppUser,
     Article,
     ArticleMedia,
+    ArticleVariant,
     Client,
     DraftPicture,
     DraftVersion,
@@ -153,7 +155,11 @@ def test_other_networks_and_strangers_have_no_picture(post, db):
     r = web.post(f"{URL}/{foreign}/picture-templates", json={"name": "Кухня", "text": "Светлая"}, headers=HEADERS)
     assert r.status_code == 404 and db.scalar(select(func.count()).select_from(PictureTemplate)) == 0
     # чужая картинка и чужой шаблон по их номеру
-    db.execute(update(DraftPicture).values(client_id=other.id, article_id=foreign))
+    move = update(DraftPicture).values(client_id=other.id, article_id=foreign)
+    with pytest.raises(IntegrityError), db.begin_nested():  # пост одного клиента с картинкой другого база не примет
+        db.execute(move)
+    db.execute(update(ArticleVariant).values(picture_id=None))
+    db.execute(move)
     db.add(PictureTemplate(client_id=other.id, name="Чужой", text="т"))
     db.commit()
     assert web.get(f"{URL}/{aid}/pictures/{row.id}").status_code == 404 == choose(web, aid, str(row.id)).status_code

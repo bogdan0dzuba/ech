@@ -2128,6 +2128,9 @@ class ArticleVariant(Base):
         CheckConstraint("channel IN %s AND channel <> 'site'" % CHANNELS, name="ck_article_variant_channel"),
         CheckConstraint("origin IN ('import', 'auto')", name="ck_article_variant_origin"),
         Index("ix_article_variant_client", "client_id"),
+        ForeignKeyConstraint(["picture_id", "client_id"], ["draft_picture.id", "draft_picture.client_id"],
+                             ondelete="SET NULL (picture_id)", name="fk_article_variant_picture"),
+        Index("ix_article_variant_picture", "picture_id", postgresql_where=text("picture_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2150,8 +2153,7 @@ class ArticleVariant(Base):
     # клиент менял текст (publishing/rewrite.py): без его «Утвердить» пост не выходит, импорт текст не трогает
     edited_at: Mapped[datetime | None] = _ts(nullable=True)
     # картинка поста, которую клиент попросил нарисовать (publishing/pictures.py); пусто: обложка как раньше
-    picture_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("draft_picture.id", ondelete="SET NULL", name="fk_article_variant_picture"), nullable=True)
+    picture_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -2214,6 +2216,7 @@ class DraftPicture(Base):
     __table_args__ = (
         ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
                              name="fk_draft_picture_article"),
+        UniqueConstraint("id", "client_id", name="uq_draft_picture_id_client"),  # опора ключа article_variant
         Index("ix_draft_picture_post", "article_id", "channel", "created_at"),
         Index("ix_draft_picture_month", "client_id", "day"),
         Index("ix_draft_picture_working", "created_at", postgresql_where=text("status = 'working'")),

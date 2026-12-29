@@ -46,6 +46,7 @@ def upgrade() -> None:
                                 name='fk_draft_picture_article'),
         sa.ForeignKeyConstraint(['created_by'], ['app_user.id'], ondelete='SET NULL'),
         sa.PrimaryKeyConstraint('id'),
+        sa.UniqueConstraint('id', 'client_id', name='uq_draft_picture_id_client'),
     )
     op.create_index('ix_draft_picture_post', 'draft_picture', ['article_id', 'channel', 'created_at'])
     op.create_index('ix_draft_picture_month', 'draft_picture', ['client_id', 'day'])
@@ -63,11 +64,14 @@ def upgrade() -> None:
         sa.UniqueConstraint('client_id', 'name', name='uq_picture_template_name'),
     )
     op.add_column('article_variant', sa.Column('picture_id', sa.Uuid(), nullable=True))
-    op.create_foreign_key('fk_article_variant_picture', 'article_variant', 'draft_picture', ['picture_id'], ['id'],
-                          ondelete='SET NULL')
+    op.create_foreign_key('fk_article_variant_picture', 'article_variant', 'draft_picture',
+                          ['picture_id', 'client_id'], ['id', 'client_id'], ondelete='SET NULL (picture_id)')
+    op.create_index('ix_article_variant_picture', 'article_variant', ['picture_id'],
+                    postgresql_where=sa.text('picture_id IS NOT NULL'))
 
 
 def downgrade() -> None:
+    op.drop_index('ix_article_variant_picture', table_name='article_variant')
     op.drop_constraint('fk_article_variant_picture', 'article_variant', type_='foreignkey')
     op.drop_column('article_variant', 'picture_id')
     op.drop_table('picture_template')

@@ -98,6 +98,26 @@ describe("подписи и призывы", () => {
     expect(document.body.textContent).not.toContain("в этой сети она нарушает закон"); // во ВКонтакте об услугах можно
   });
 
+  it("набранное и не сохраненное переживает смену площадки и подписи", async () => {
+    show([net({ channel: "site", templates: [] }), net({ channel: "vk" })]);
+    await userEvent.type(await field("Название"), "Бот");
+    await userEvent.type(await field("Текст подписи"), "Пишите в бот");
+    await userEvent.selectOptions(await field("Добавлять автоматически"), "5");
+    await userEvent.selectOptions(await field("Площадка"), "vk");
+    expect((await field("Название")).value).toBe(BOT.name);
+    await userEvent.click(screen.getByRole("button", { name: "+ Создать" }));
+    await userEvent.type(await field("Название"), "Группа");
+    await userEvent.selectOptions(await field("Сохраненные подписи"), "s2");
+    await userEvent.click(screen.getByRole("button", { name: "+ Создать" }));
+    expect((await field("Название")).value).toBe("Группа");
+    await userEvent.selectOptions(await field("Площадка"), "site");
+    expect((await field("Название")).value).toBe("Бот");
+    expect((await field("Текст подписи")).value).toBe("Пишите в бот");
+    expect((await field("Добавлять автоматически")).value).toBe("5");
+    await userEvent.selectOptions(await field("Площадка"), "vk");
+    expect((await field("Название")).value).toBe("Группа");
+  });
+
   it.each([["call_sale"], ["call_pitch"], ["template_twice"], ["call_links"]])("отказ %s объясняется словами, текст остается", async (code) => {
     const { onClose } = show([net()], { saveSignature: vi.fn().mockRejectedValue(new ApiRequestError(code, 400)) });
     await userEvent.click(await screen.findByRole("button", { name: "Сохранить" }));

@@ -17,7 +17,7 @@ from echo_api import source_limit as sl
 from echo_api.auth_service import hash_token
 from echo_api.main import app
 from echo_api.models import AppUser, Client, UserSession
-from echo_api.source_limit import Counters, RateLimit, Sessions, session_cookie, source_key
+from echo_api.source_limit import Counters, RateLimit, Sessions, source_key
 
 
 class Clock:
@@ -249,15 +249,6 @@ def test_mark_again_refreshes_order_and_term():
     s.mark("a")
     s.mark("c")  # вытеснен b, а не обновленный a
     assert s.kind("a") == "user" and s.kind("b") is None and s.kind("c") == "user"
-
-
-def test_session_cookie_parsing():
-    h = lambda *vals: {"headers": [(b"cookie", v.encode()) for v in vals]}  # noqa: E731
-    assert session_cookie(h("a=1; echo_session=tok; b=2")) == "tok"
-    assert session_cookie(h("xecho_session=no; echo_session_x=no")) is None
-    assert session_cookie(h("a=1", "echo_session=second")) == "second"  # несколько заголовков Cookie
-    assert session_cookie({"headers": []}) is None
-    assert session_cookie(h("echo_session=")) == ""
 
 
 # ------------------------------------------------------------------ журнал

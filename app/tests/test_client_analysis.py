@@ -12,7 +12,7 @@ from test_site_plan_api import FakeTools, H, Hold, save_site
 
 from echo_api import client_analysis as ca
 from echo_api import site_plan_service as svc
-from echo_api import strategy_service, strategy_steps
+from echo_api import site_probe, strategy_service, strategy_steps
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AiPanel, AiPanelQuestion, AiProbeAnswer, AiProbeRun, Brief, Client, Site, SitePlan, WmQuery
@@ -955,3 +955,29 @@ def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
     db.execute(text("UPDATE site_plan SET result = result || '{\"status\": \"no_data\"}', site_url = 'https://old.ru'"))
     db.commit()
     assert (step()["who"], step()["code"]) == ("system", "no_pages")  # итог прежнего адреса причиной не служит
+
+
+@pytest.mark.parametrize("why, who, code", [
+    (site_probe.DNS_MISSING, "client", "plan_failed_address"),
+    ("Сайт не ответил вовремя", "team", "plan_failed")])
+def test_address_that_does_not_exist_is_not_held_by_the_team(web, db, gw, monkeypatch, why, who, code):
+    """Клиент 8 на сервере (site=dns): верный адрес знает только клиент; проект ведет сотрудник."""
+    from echo_api import client_progress, stall_words
+    cid, _ = fail_first(web, db, monkeypatch)
+    db.execute(text("UPDATE site_plan SET result = jsonb_set(result, '{reason}', to_jsonb(cast(:why as text)))"),
+               {"why": why})
+    db.commit()
+    monkeypatch.setattr(client_progress, "_staff_runs", lambda *a: True)
+    monkeypatch.setattr(strategy_steps.profile_svc, "draft_state", lambda *a: {"state": "unread"})
+    db.expire_all()
+    steps = {s["key"]: s for s in client_progress.build(db, db.get(Client, cid))["steps"]}
+    step = steps["site_study"]
+    assert (step["who"], step["code"]) == (who, code)
+    words = stall_words.todo("site_study", step["who"], step["code"])
+    assert (words == "Проверить адрес сайта") is (who == "client")
+    assert ("проверить адрес" in step["text"]) is (who == "client")
+    company = steps["company"]  # сведения о компании с этого сайта тоже не собрать: не команде их писать
+    assert (company["who"], company["code"]) == (
+        (who, "draft_unread_address") if who == "client" else ("team", "draft_unread"))
+    words = stall_words.todo("company", company["who"], company["code"])
+    assert (words == "Проверить адрес сайта") is (who == "client")

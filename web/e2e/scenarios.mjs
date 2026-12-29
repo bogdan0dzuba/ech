@@ -1523,8 +1523,10 @@ export const scenarios = {
     await page.getByRole("button", { name: "＋ Добавить администратора" }).click();
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
     await page.getByRole("button", { name: "Добавить админа" }).click();
+    const addForm = page.getByRole("form", { name: "Добавить админа" });
+    const refusal = addForm.getByRole("alert").filter({ hasText: "Ничего не изменено: сервер просит подтвердить вход" });
+    check(await visible(refusal), "рядом с кнопкой текст отказа, его слышит программа чтения");
     check(await page.getByLabel("Код из приложения").isVisible(), "после отказа плашка остается");
-    check(await page.getByRole("alert").filter({ hasText: "Ничего не изменено: сервер просит подтвердить вход" }).isVisible(), "рядом с кнопкой текст отказа, его слышит программа чтения");
     check(await page.getByRole("button", { name: "Добавить админа" }).isVisible(), "кнопка на месте, введенный логин не потерян");
     check((await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).inputValue()) === "new.person", "введенный логин остался в поле");
     await page.getByRole("button", { name: "Права: anna.sidorova" }).click();

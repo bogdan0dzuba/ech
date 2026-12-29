@@ -136,6 +136,24 @@ def test_run_limits_sends_and_stops_after_consecutive_failures(db):
         select(func.count()).select_from(Publication).where(Publication.alert_pending.is_(True)))
 
 
+def test_slow_telegram_does_not_bring_the_service_to_its_limit(db):
+    """Оповещение уходит за 200 секунд: на 600-й секунде службу обрывают, поэтому после 500-й новых нет."""
+    now, cid = [0.0], make_client(db)
+    for i in range(5):
+        new_article(db, cid, slug="stat-%d" % i)
+    alerts = Alerts()
+
+    def slow(message):
+        now[0] += 200
+        return alerts(message)
+
+    clock = FakeClock()
+    publisher(Source(site=FakeChannel(Platform(["reject"] * 5))), clock, slow, monotonic=lambda: now[0]).run_once()
+    assert len(alerts) == 3 and now[0] == 600.0  # последнее начато на 400-й
+    publisher(Source(site=FakeChannel(Platform())), clock, slow, monotonic=lambda: now[0]).run_once()
+    assert len(alerts) == 5
+
+
 def test_run_sends_at_most_limit(db):
     alerts = Alerts()
     cid = make_client(db)

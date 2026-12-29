@@ -156,7 +156,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
         <h2 id="ta-h">Оповещения команды</h2>
         {state && <Badge tone={linked ? "ok" : "warn"}>{linked ? "Подключены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Раз в день: кому из клиентов напомнить. Сразу: сбои, заявки на удаление, входы админов, опасные действия в админке.</p>
+      <p className="small muted">Утром в рабочий день: какие клиенты ждут вас. Сразу: сбои, заявки на удаление, входы админов, опасные действия в админке.</p>
       {loadError && <Banner kind="warn">{loadError}</Banner>}
       {notice && <Banner kind="crit">{notice}</Banner>}
       {state && linked && (

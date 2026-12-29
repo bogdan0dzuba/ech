@@ -81,7 +81,7 @@ import re
 import sys
 from collections import Counter
 from contextlib import nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import cast, func, literal, or_, select, text
@@ -93,6 +93,7 @@ from echo_api import (
     client_analysis,
     company_profile_service,
     job_health,
+    lead_goals,
     page_watch,
     page_watch_gate,
     repo_access,
@@ -360,13 +361,18 @@ def _share(part: int, whole: int) -> str:
     return "low" if part * 10 < whole else "some" if part * 2 < whole else "most"
 
 
-def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None) -> dict:
+# почему у заявок не выбраны цели (lead_goals.state): человек намеренно оставил пусто; целей в счетчике нет; есть, но
+# однозначных нет. Иначе not_checked: сборщик еще не читал цели этого счетчика
+LEADS_WHY = {lead_goals.DECLINED: "by_human", lead_goals.NO_GOALS: "no_goals", lead_goals.UNCLEAR: "unclear"}
+
+
+def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None, why: str = "not_checked") -> dict:
     """Одна строка сводки: статус как у клиента плюс даты и итог попытки. Значения показателей не читаются.
 
     Источники Google (решение 110, п. 4) печатаются не шире, чем видит поддержка (`hide_google_numbers`): статус и
     причина после этого правила, без счета показателей, даты и периода данных Google; итог попытки только `done` или
     код сбоя (факт «Google не вернул строк» и `no_rows` скрыты). Время попытки наше: оно показывает, что сборщик
-    ходил."""
+    ходил. why: почему не выбраны цели-заявки (LEADS_WHY), без номеров и названий целей."""
     if built is None:
         return {"key": key, "status": "other", "reason": "not_built"}
     google = key in sh.GOOGLE_KEYS
@@ -396,7 +402,7 @@ def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | N
                          else "differ" if with_robots != without else "same")
         lead = next((i for i in items if i.get("key") == "leads"), None)
         out["leads"] = ("-" if lead is None else "ok" if lead.get("value") is not None
-                        else "not_chosen" if lead.get("text") == sh.LEADS_NOT_CHOSEN else "no_data")
+                        else "not_chosen:" + why if lead.get("text") == sh.LEADS_NOT_CHOSEN else "no_data")
     if key == "sitemap":
         out["attempt"] = _moment(wm.attempted_at) if wm else "-"
         out["result"] = _code(wm.submit_status, SITEMAP_SENT) if wm else "-"
@@ -434,8 +440,9 @@ def client_view(db: Session, number: int, client: Client) -> dict:
         "google": dict(_connection(google), gsc=_yes(go.GSC_SCOPE in granted), ga4=_yes(go.GA4_SCOPE in granted)),
         "groups": [],
     }
+    why = LEADS_WHY.get(lead_goals.state(site) or "", "not_checked")
     for group, keys in GROUPS:
-        out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
+        out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm, why) for k in keys]))
     out["report"] = _report(db, client.id)
     out["month_report"] = _month_report(db, client.id)
     out["publish"] = _publish(db, client.id, site)
@@ -874,6 +881,35 @@ REPORT_SENT = frozenset({"ok", "queued", "no_bot", "no_chat", "expired", "unknow
                          "-"})
 
 
+REPORT_WHY = ("error", "stale", "action_required")  # состояния источника в шапке, из-за которых отчет не «ok»
+REPORT_WHY_MAX = 6
+
+
+def _report_why(db: Session, client_id, got: dict) -> str:
+    """Почему недели еще нет или она неполная: отставшие источники или первая неделя нового сайта (`from:дата`), у
+    собранной сбой части (`part:имя`), источник без части дней (`search:incomplete`) или со сбоем в «Здоровье сайта»
+    (`sitemap:error`). Источники Google одним словом: их состояние поддержке не показываем (решение 110). Только коды,
+    не больше REPORT_WHY_MAX: длинную строку echo-ctl не пропустит вместе со всей сводкой."""
+    from echo_api import weekly_report as wr
+
+    week = date.fromisoformat(got["week"])
+    if got["reason"] in ("sources_incomplete", "not_built"):
+        missing = wr.sources_complete(db, client_id, week + timedelta(days=6), wr._today())[1]
+        return ",".join(sorted({"google" if k in wr.GOOGLE_SOURCES else _code(k) for k in missing})) or "-"
+    if got["reason"] == "no_data_yet":  # сайт подключен позже начала недели: отчет начнется с названной недели
+        first = wr.first_week(db, client_id)
+        return "from:%s" % first.isoformat() if first is not None and first > week else "-"
+    parts = {p.part: p.body or {} for p in db.scalars(select(WeeklyReportPart).where(
+        WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == week,
+        WeeklyReportPart.part.in_(("header", "notes"))))}
+    why = ["part:%s" % _code(name) for name in parts.get("header", {}).get("failed_parts") or []]
+    why += ["%s:incomplete" % _code(key) for key in parts.get("notes", {}).get("incomplete_sources") or []]
+    why += ["%s:%s" % (_code(s.get("key")), s["status"]) for s in parts.get("header", {}).get("sources") or []
+            if s.get("status") in REPORT_WHY]
+    more = ["more:%d" % (len(why) - REPORT_WHY_MAX)] if len(why) > REPORT_WHY_MAX else []
+    return ",".join(why[:REPORT_WHY_MAX] + more) or "-"
+
+
 def _report(db: Session, client_id) -> dict:
     """Недельный отчет (Issue #719): итог последней полной недели без чисел: сборка отдельно от отправки в Telegram
     (sent=, Issue #722). Только коды из закрытых списков."""
@@ -883,7 +919,7 @@ def _report(db: Session, client_id) -> dict:
     return {"week": _date(got["week"]), "state": _code(got["report"], REPORT_STATES),
             "code": "-" if got["code"] is None else str(int(got["code"])) if str(got["code"]).isdigit() else "other",
             "reason": _code(got["reason"], REPORT_REASONS), "built": _date(got["built"]),
-            "sent": _code(_report_sent(db, client_id), REPORT_SENT)}
+            "why": _report_why(db, client_id, got), "sent": _code(_report_sent(db, client_id), REPORT_SENT)}
 
 
 MONTH_STATES = frozenset({"collecting", "delayed", "held", "later", "no_data"})
@@ -982,8 +1018,8 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         lines.append("  members: total=%d owners=%d email=%d yandex=%d staff=%d" % (
             m["total"], m["owners"], m["email"], m["yandex"], m["staff"]))
         r = v["report"]
-        lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s" % (
-            r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"]))
+        lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s why=%s" % (
+            r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"], r["why"]))
         mr = v["month_report"]
         lines.append("  month report: last=%s status=%s built=%s next=%s next_status=%s" % (
             mr["last"], mr["state"], mr["built"], mr["next"], mr["next_state"]))

@@ -161,7 +161,7 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
         <label htmlFor="ci-email">Электронная почта клиента</label>
         <input id="ci-email" type="email" className={`input ${shown ? "invalid" : ""}`} value={v.email} maxLength={254} autoComplete="off" spellCheck={false} placeholder="name@company.ru" onChange={(e) => set("email", e.target.value)} aria-invalid={shown ? true : undefined} aria-describedby={shown ? "ci-email-err" : undefined} />
       </div>
-      {data.paid_only ? (
+      {data.paid_only && (
         <div className="field">
           <label htmlFor="ci-card">Карточка клиента</label>
           <select id="ci-card" className="input" value={card?.id ?? ""} onChange={(e) => { setPrepared(e.target.value); setLocal(null); }}>
@@ -170,27 +170,34 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
           </select>
           {!data.prepared?.length && <span className="hint">Нет свободных карточек. Создайте карточку для оплаты.</span>}
         </div>
-      ) : <div className="field">
-        <label htmlFor="ci-company">Компания (необязательно)</label>
-        <input id="ci-company" className="input" value={v.company} maxLength={200} onChange={(e) => set("company", e.target.value)} aria-describedby="ci-company-h" />
-        <span id="ci-company-h" className="hint">{COMPANY_HINT}</span>
-      </div>}
-      <div className="row">
-        <div className="field">
-          <label htmlFor="ci-contact">Контактное лицо (необязательно)</label>
-          <input id="ci-contact" className="input" value={v.contactName} maxLength={200} autoComplete="off" onChange={(e) => set("contactName", e.target.value)} aria-describedby="ci-contact-h" />
+      )}
+      {/* впереди почта: остальное клиент заполнит сам или его добавят позже */}
+      <details>
+        <summary>Добавить сведения о компании</summary>
+        <div className="stack">
+          {!data.paid_only && <div className="field">
+            <label htmlFor="ci-company">Компания (необязательно)</label>
+            <input id="ci-company" className="input" value={v.company} maxLength={200} onChange={(e) => set("company", e.target.value)} aria-describedby="ci-company-h" />
+            <span id="ci-company-h" className="hint">{COMPANY_HINT}</span>
+          </div>}
+          <div className="row">
+            <div className="field">
+              <label htmlFor="ci-contact">Контактное лицо (необязательно)</label>
+              <input id="ci-contact" className="input" value={v.contactName} maxLength={200} autoComplete="off" onChange={(e) => set("contactName", e.target.value)} aria-describedby="ci-contact-h" />
+            </div>
+            <div className="field">
+              <label htmlFor="ci-phone">Телефон (необязательно)</label>
+              <input id="ci-phone" type="tel" className="input" value={v.contactPhone} maxLength={32} autoComplete="off" placeholder="+7 999 123-45-67" onChange={(e) => set("contactPhone", e.target.value)} aria-describedby="ci-contact-h" />
+            </div>
+          </div>
+          <span id="ci-contact-h" className="hint">{CONTACT_HINT}</span>
+          <div className="field">
+            <label htmlFor="ci-site">Сайт (необязательно)</label>
+            <input id="ci-site" className="input" value={v.site} maxLength={300} placeholder="company.ru" spellCheck={false} onChange={(e) => set("site", e.target.value)} aria-describedby="ci-site-h" />
+            <span id="ci-site-h" className="hint">{SITE_HINT}</span>
+          </div>
         </div>
-        <div className="field">
-          <label htmlFor="ci-phone">Телефон (необязательно)</label>
-          <input id="ci-phone" type="tel" className="input" value={v.contactPhone} maxLength={32} autoComplete="off" placeholder="+7 999 123-45-67" onChange={(e) => set("contactPhone", e.target.value)} aria-describedby="ci-contact-h" />
-        </div>
-      </div>
-      <span id="ci-contact-h" className="hint">{CONTACT_HINT}</span>
-      <div className="field">
-        <label htmlFor="ci-site">Сайт (необязательно)</label>
-        <input id="ci-site" className="input" value={v.site} maxLength={300} placeholder="company.ru" spellCheck={false} onChange={(e) => set("site", e.target.value)} aria-describedby="ci-site-h" />
-        <span id="ci-site-h" className="hint">{SITE_HINT}</span>
-      </div>
+      </details>
       {!data.paid_only && ((data.can_set_plan && data.plans.length > 0) || v.plan) && (
         <fieldset className="stack">
           <legend>Тариф и начало обслуживания</legend>

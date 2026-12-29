@@ -7,7 +7,7 @@ from test_dzen_setup import CODE, HOST, URL, H, sign_in, steps, with_blog, world
 
 from echo_api import dzen_setup, dzen_sweep, job_health, site_connections
 from echo_api.database import session_factory
-from echo_api.models import Client, DzenSetup, Site, now
+from echo_api.models import Client, ClientBlog, DzenSetup, Site, now
 from echo_api.notify import digest
 
 FULL = {"state": "ok", "items": 10, "recent": 3, "bad": 0}
@@ -72,6 +72,7 @@ def test_tag_appeared_after_the_delivery(world, net):  # noqa: F811
     assert said(world, t, at) == ["Метатег Дзена стоит на сайте: нажмите «Проверить» в Студии Дзена, потом отметьте "
                                   "это в «Подключениях»"]
     assert said(world, at, at + timedelta(days=1)) == []  # в следующей сводке не повторяем
+    assert net.run(at + timedelta(hours=12)) == 1 and row(world).tag_seen_at == at
     steps(world, site_confirmed=True)
     assert said(world, t, at) == []
 
@@ -152,8 +153,9 @@ def test_ready_is_said_once_and_the_day_does_not_move(world, net):  # noqa: F811
     assert said(world, t - timedelta(hours=1), t) == ["Лента для Дзена готова: подайте заявку по шагам в "
                                                      "«Подключениях», строка «Дзен»"]
     assert (dzen_row(world)["state"], dzen_row(world)["note"]) == ("act", "dzen_ready")
+    assert net.run(t + timedelta(hours=12)) == 1 and row(world).ready_at == t
     net.feed = {"state": "no_data", "items": 0, "recent": 0, "bad": 0}  # сайт молчит: готовность не снимаем
-    net.run(t + timedelta(hours=12))
+    assert net.run(t + timedelta(hours=24)) == 1
     assert row(world).ready_at == t
     steps(world, status="sent")
     assert row(world).ready_at is None
@@ -239,8 +241,79 @@ def test_other_site_channel_or_hold(world, net, monkeypatch):  # noqa: F811
     assert net.run(t + timedelta(days=1)) == 0 and dzen_setup.news(world.db, world.id, t) is None
 
 
-def test_one_broken_client_does_not_stop_the_rest(world, net):  # noqa: F811
+def test_unconnected_blog_gets_no_request(world, net):  # noqa: F811
+    with_blog(world)
+    world.db.execute(update(ClientBlog).where(ClientBlog.client_id == world.id).values(verified_at=None))
+    world.db.commit()
+    setup(world, host=HOST, tag_code=CODE, site_confirmed_at=None)
+    net.look = net.read = lambda *_: pytest.fail("Блог еще не подключен")
+    t = now()
+    assert net.run(t) == 1 and row(world).checked_at == t
+    assert row(world).tag_seen_at is None and row(world).feed_ok_at is None
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_exception_delays_only_unchanged_setup(world, net, changed):  # noqa: F811
     setup(world)
+    t = now()
+
+    def fail():
+        if changed:
+            steps(world, subscribers=7)
+        raise RuntimeError("сбой")
+
+    net.hook = fail
+    with pytest.raises(job_health.AllFailed):
+        net.run(t)
+    state = row(world)
+    assert state.checked_at == (None if changed else t)
+    assert state.ready_at is None and state.feed_down_at is None and state.feed_ok_at is None
+    net.hook = None
+    assert net.run(t + timedelta(minutes=10)) == int(changed)
+    if not changed:
+        assert net.run(t + timedelta(hours=12)) == 1
+
+
+def test_failure_does_not_move_a_newer_check_back(world, net):  # noqa: F811
+    t = now()
+    setup(world)
+    later = t + timedelta(minutes=5)
+
+    def fail():
+        world.db.execute(update(DzenSetup).where(DzenSetup.client_id == world.id).values(checked_at=later))
+        world.db.commit()
+        raise RuntimeError("сбой")
+
+    net.hook = fail
+    with pytest.raises(job_health.AllFailed):
+        net.run(t)
+    assert row(world).checked_at == later
+
+
+def test_pending_tag_keeps_short_interval_after_exception(world, net):  # noqa: F811
+    setup(world, tag_code=CODE, site_confirmed_at=None)
+    t = now()
+    look = net.look
+
+    def fail(host, code):
+        raise RuntimeError("сбой")
+
+    net.look = fail
+    with pytest.raises(job_health.AllFailed):
+        net.run(t)
+    net.look = look
+    assert net.run(t + timedelta(minutes=29)) == 0
+    assert net.run(t + timedelta(minutes=30)) == 1
+
+
+def test_one_broken_client_does_not_stop_the_rest(world, net):  # noqa: F811
+    t = now()
+    old = t - timedelta(days=1)
+    setup(world, checked_at=old, updated_at=old)
+    skipped = Client(name="Без канала", slug="without-dzen")
+    world.db.add(skipped)
+    world.db.flush()
+    world.db.add(DzenSetup(client_id=skipped.id, host="skip.example", checked_at=old, updated_at=old))
     other = Client(name="Второй", slug="vtoroi-dzen", dzen_url="https://dzen.ru/vtoroi")
     world.db.add(other)
     world.db.flush()
@@ -256,7 +329,10 @@ def test_one_broken_client_does_not_stop_the_rest(world, net):  # noqa: F811
         return FULL
 
     net.read = read
-    assert net.run(now()) == 1 and len(asked) == 2
+    assert net.run(t) == 1 and len(asked) == 2
+    assert row(world).checked_at == t
+    assert world.db.scalar(select(DzenSetup.checked_at).where(DzenSetup.client_id == skipped.id)) == old
+    assert "vtoroi.ru" in asked[0]  # еще не проверенный сайт идет первым
     net.sent = None
     world.db.execute(update(DzenSetup).values(checked_at=None))
     world.db.commit()

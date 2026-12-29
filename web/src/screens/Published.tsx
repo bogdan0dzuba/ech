@@ -11,7 +11,7 @@ import { Segmented } from "../ui/Segmented";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import "../styles/articles.css";
 import ArticleCard from "./articles/ArticleCard";
-import { byDate, byTitle, channelName, channelsOf, FindAndSort, ListTools, PickRow, PlaceTag, titleHas } from "./articles/ListTools";
+import { byDate, byTitle, channelName, channelsOf, FindAndSort, ListTools, PickRow, PlaceTag, titleHas, useKeptQuery } from "./articles/ListTools";
 import { cell, fmtInt, fmtPos, indexShort, SPAN_TEXT, systemState, SYSTEM_LABEL, totals, windowOf, type Cell, type Span, type System } from "./articles/cardView";
 
 /** Вышедшие материалы: дата, площадка, ссылка (Issue #317) и результаты по статьям в поиске (Issue #453). Подробности статьи
@@ -47,7 +47,7 @@ function NumCell({ c, label, pos, wide }: { c: Cell; label: string; pos?: boolea
 }
 
 /** Список без шапки: его же показывает вкладка «Страницы и статьи» в Аналитике. */
-export function PublishedList() {
+export function PublishedList({ tab = "published" }: { tab?: "published" | "analytics" }) {
   const off = useSiteOff();
   const api = useApi();
   const q = useAsync(() => api.listPublished(), [api]);
@@ -56,7 +56,7 @@ export function PublishedList() {
   const [span, setSpan] = useState<Span>("after28");
   const [sort, setSort] = useState<SortKey>("new");
   const [picked, setChannel] = useState("all");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useKeptQuery(tab);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [visitsEnabled, setVisitsEnabled] = useState(false);

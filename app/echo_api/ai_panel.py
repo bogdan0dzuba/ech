@@ -87,14 +87,18 @@ _SPLIT = re.compile(r"[\n;•·]+|,\s+|\s+[—–]\s+|\s{2,}")
 _BULLET = re.compile(r"^[\s\-*•·0-9.)]+")
 
 
+_FIRST = re.compile(r"(?i)^\s*в первую очередь:\s*")
+
+
 def parse_list(text, limit: int, maxlen: int = 80) -> list[str]:
     """Элементы списка из свободного текста брифа: по строкам, точкам с запятой и запятым; маркеры снимаются, повторы и
-    слишком длинные элементы (это абзац, а не название) отбрасываются, остается не больше limit."""
+    слишком длинные элементы (это абзац, а не название) отбрасываются, остается не больше limit. Начало строки «В первую
+    очередь: » (`company_draft.render`) не часть названия услуги."""
     if not isinstance(text, str):
         return []
     out, seen = [], set()
-    for part in _SPLIT.split(_CONTROL.sub(" ", text)):
-        item = _BULLET.sub("", part).strip(" \t.:«»\"'")
+    for part in _SPLIT.split(_CONTROL.sub(" ", unicodedata.normalize("NFC", text))):
+        item = _FIRST.sub("", _BULLET.sub("", part)).strip(" \t.:«»\"'")
         key = aa.fold(item)
         if len(item) < 3 or len(item) > maxlen or key in seen:
             continue
@@ -271,19 +275,19 @@ def brand_doubtful(value: str) -> bool:
 
 def generate(inp: PanelInputs, brands=()) -> tuple[list[QuestionDraft], list[str]]:
     """Вопросы панели по шаблонам: 15 `general` (услуги и регионы по кругу) и до 5 `branded`. Услуга или регион, где
-    есть название или домен клиента либо персональные данные, пропускаются (замечание в списке заметок). PanelError
-    brief_incomplete: нет ни одной подходящей услуги. Название, негодное для поиска (`usable_brand`), не используется:
-    вопросы о компании строятся только по домену."""
+    есть название или домен клиента, чужой адрес либо персональные данные, пропускаются (замечание в списке заметок).
+    PanelError brief_incomplete: нет ни одной подходящей услуги. Название, негодное для поиска (`usable_brand`), не
+    используется: вопросы о компании строятся только по домену."""
     company = inp.company.strip() if usable_brand(inp.company) else ""
     forbidden = forbidden_forms([b for b in (company, *brands) if usable_brand(b)], [inp.domain])
     notes, services, regions = [], [], []
     for item in inp.services:
-        if leaks(item, forbidden) or pii_problem(item):
+        if leaks(item, forbidden) or _URLISH.search(item) or pii_problem(item):
             notes.append("service_skipped")
         else:
             services.append(item)
     for item in inp.regions:
-        if leaks(item, forbidden) or pii_problem(item):
+        if leaks(item, forbidden) or _URLISH.search(item) or pii_problem(item):
             notes.append("region_skipped")
         else:
             regions.append(item)

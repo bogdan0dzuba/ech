@@ -1,6 +1,7 @@
 """API кабинета для бота уведомлений Telegram (/api/notify/*, решение 51, docs/TELEGRAM-NOTIFY.md).
 
-Только владелец клиента (зависимость owner), клиент берется из сессии, не из запроса; чат другого клиента: 404.
+Только владелец клиента (зависимость owner; письма на почту еще и клиент сотрудника, reader), клиент берется из сессии,
+не из запроса; чат другого клиента: 404.
 Каждое изменение пишется в audit_log клиента. Токена бота здесь нет: клиент видит только имя бота.
 """
 import uuid
@@ -12,8 +13,8 @@ from pydantic import BaseModel, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import client_mail
-from echo_api.api_routes import Current, owner
+from echo_api import client_mail, client_seat
+from echo_api.api_routes import Current, current, owner
 from echo_api.config import get_settings
 from echo_api.database import get_db
 from echo_api.db_locks import client_first, person_first
@@ -187,14 +188,21 @@ def _mail_view(cur: Current, member: Membership) -> dict:
             "asked": member.mail_notify is not None or member.mail_reports is not None}
 
 
+def reader(cur: Current = Depends(current), db: Session = Depends(get_db)) -> Current:
+    """Письма получает владелец проекта или клиент, который вошел в кабинет, где сайт ведет сотрудник (client_seat)."""
+    if cur.role == "owner" or (cur.role == "member" and client_seat.may_consent(db, cur.client.id, cur.user.id)):
+        return cur
+    raise HTTPException(403, "owner_only")
+
+
 @mail_router.get("")
-def mail_state(cur: Current = Depends(owner), db: Session = Depends(get_db)):
+def mail_state(cur: Current = Depends(reader), db: Session = Depends(get_db)):
     """Выбор самого вошедшего человека по этому проекту. address: почта входа, на нее и уходят письма."""
     return _mail_view(cur, _member(db, cur))
 
 
 @mail_router.put("")
-def mail_change(body: MailIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+def mail_change(body: MailIn, cur: Current = Depends(reader), db: Session = Depends(get_db)):
     if body.on is None and body.reports_on is None:
         return _error("invalid_request")
     if (body.on or body.reports_on) and not cur.user.email:

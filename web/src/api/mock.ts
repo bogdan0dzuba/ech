@@ -5622,7 +5622,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getMailNotify() {
       need();
-      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (state.scenario === "member" && params.get("mock_seat") !== "1") throw new ApiRequestError("owner_only", 403);
       await delay(100);
       return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn, asked: mailAsked };
     },

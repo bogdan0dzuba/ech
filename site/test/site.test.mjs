@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { postPage, readAlso } from '../lib/blog.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtures = join(root, 'test', 'fixtures', 'blog');
@@ -265,6 +266,36 @@ test('«Читайте также»: на каждую статью ведет �
   });
   assert.deepEqual(posts(2), [['p1'], ['p0']]);
   assert.deepEqual(posts(1), [[]]); // одна статья: пустого раздела нет
+});
+
+test('«Читайте также» подбирает по теме, ссылок на каждую статью поровну и в большом блоге', () => {
+  const topics = ['робот заходы журнал сервера', 'подрядчик договор приемка работ', 'карта страниц индексация адресов', 'вопросы продавцов покупатель', 'разметка организации поля'];
+  const posts = Array.from({ length: 60 }, (_, i) => ({ slug: `p${i}`, title: `Сайт ${topics[i % 5]}`, description: `Статья ${i}` }));
+  const all = readAlso(posts);
+  let same = 0;
+  const into = Object.fromEntries(posts.map((p) => [p.slug, 0]));
+  all.forEach((to, i) => {
+    assert.equal(new Set(to).size, 4);
+    assert.ok(!to.includes(posts[i]));
+    for (const p of to) { into[p.slug] += 1; same += p.title === posts[i].title; }
+  });
+  assert.ok(same >= 240 * 0.9, `на свою тему ${same} ссылок из 240`); // круг по списку дал бы ноль
+  assert.deepEqual([...new Set(Object.values(into))], [4]);
+  assert.deepEqual(readAlso(posts).flat().map((p) => p.slug), all.flat().map((p) => p.slug)); // сборка повторяется
+  assert.deepEqual(readAlso([]), []);
+});
+
+test('после статьи один следующий шаг: аудит и кейс, без повтора того, что уже есть в тексте', () => {
+  const side = (content) => {
+    const page = String(postPage({ slug: 'a', title: 'А', description: 'Б', date: '2026-12-01', updated: '2026-12-01', dateRu: '', updatedRu: '', words: 1, content }).body);
+    assert.ok(page.indexOf('echo_next_step') === -1 || page.indexOf('echo_next_step') > page.indexOf('echo_article'));
+    return page.match(/<aside[\s\S]*<\/aside>/)?.[0] ?? '';
+  };
+  assert.match(side('<p>Текст</p>'), /href="\/#audit"[\s\S]*href="\/kejs\/lida\/"/);
+  for (const url of ['/#audit', 'https://echo-ai.tech/#audit']) assert.ok(!side(`<a href="${url}">х</a>`).includes('#audit'));
+  for (const url of ['/', 'https://echo-ai.tech/', 'https://echo-ai.tech/kontakty/']) assert.ok(side(`<a href="${url}">х</a>`).includes('#audit'));
+  assert.equal(side('<a href="/#audit">х</a> <a href="https://echo-ai.tech/kejs/lida/">х</a>'), '');
+  assert.match(read(out, 'index.html'), /id="audit"/); // якорь, на который ведет кнопка
 });
 
 test('robots.txt: Sitemap только при открытой индексации', () => {

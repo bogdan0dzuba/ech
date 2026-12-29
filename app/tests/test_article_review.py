@@ -31,8 +31,11 @@ from echo_api import (
     article_reading,
     article_results,
     lead_goals,
+    metrika_collect,
     search_updates,
+    site_page_days,
     site_pages,
+    topic_groups,
 )
 from echo_api import article_review as rv
 from echo_api import connections as conns
@@ -46,6 +49,7 @@ from echo_api.models import (
     ArticleSearchDay,
     Publication,
     Site,
+    SitePageDay,
     SitePageWindow,
     StrategyTopicSet,
     YandexQaDay,
@@ -835,6 +839,93 @@ def test_new_topic_set_remembers_groups_of_written_articles(db, full, monkeypatc
     assert seen["n"] == {st.topic_key("Бойлеры"): 1}
 
 
+NEW_GROUPS = ("Поисковое продвижение (SEO)", "Подготовка экспертных статей", "Анализ поискового спроса и конкурентов",
+              "Продвижение на картах", "Продвижение в соцсетях")
+
+
+@pytest.mark.parametrize("old_name, now_name", [
+    ("Поисковые продвижения SEO", NEW_GROUPS[0]),  # то же имя в другой форме
+    ("Статьи", NEW_GROUPS[1]),  # прежнее внутри нового
+    ("Подготовка экспертных статей для сайтов производителей мебели", NEW_GROUPS[1]),  # новое внутри прежнего
+    ("Анализ рекламного спроса и конкурентов", None),  # общих слов большинство, но одно другое: услуга может быть иной
+    ("Продвижение на картах и в соцсетях", None),  # внутри него две новые группы
+    ("Продвижение", None),  # похожи сразу три
+    ("Публикация материалов", None),
+])
+def test_former_group_continues_under_its_new_name(db, full, old_name, now_name):  # noqa: F811
+    """Набор каждый раз пишется заново: вывод о прежних статьях находит группу, даже если ее назвали иначе."""
+    topic_set(db, full, topic("proshlaya a", cluster=old_name))
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
+    db.commit()
+    topic_set(db, full, *[topic("novaya %d" % i, cluster=name) for i, name in enumerate(NEW_GROUPS)])
+    pid = published(db, full, "proshlaya-a", END - 40 * DAY)
+    put_days(db, full, "metrika", FIRST90, END, (10, None), {pid: (1, None)})
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    assert rv.topics_by_slug(db, full, site)["proshlaya-a"]["cluster"] == (now_name or old_name)
+    assert set(rv.topic_feedback(db, full, TODAY)["clusters"]) == {st.topic_key(now_name or old_name)}
+
+
+def test_pair_of_names_without_a_guess():
+    def now(name, newest, *former):
+        return topic_groups.Groups(newest, former).now(name)
+
+    assert now("Продвижения", ["Продвижение на картах", "Продвижение"]) == "Продвижение"  # то же имя важнее вложенных
+    for newest in (["Цена", None, 5], ["Ремонт"]):
+        assert now("Цены", newest) == "Цены"  # значимых слов нет: пары не бывает
+    assert now(None, ["Продвижение"]) is None
+    # обе группы уже стояли рядом хотя бы в одном прежнем наборе: это разные группы
+    assert now("Ремонт", ["Ремонт котлов"], ["Ремонт котла"], ["Ремонт", "Насосы"]) == "Ремонт котлов"
+    assert now("Ремонт", ["Ремонт котлов"], ["Ремонт"], ["Ремонты", "Ремонт котла", None]) == "Ремонт"
+
+
+def test_group_that_kept_its_name_does_not_take_articles_of_a_neighbour(db, full):  # noqa: F811
+    topic_set(db, full, *[topic("remont %s" % x, cluster="Ремонт") for x in "abc"],
+              topic("kotel a", cluster="Ремонт котлов"), topic("nasos a", cluster="Насосы"))
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
+    db.commit()
+    topic_set(db, full, topic("kotel b", cluster="Ремонт котлов"), topic("nasos b", cluster="Насосы"))
+    long_ago = END - 40 * DAY
+    for slug in ("kotel-a", "nasos-a", "remont-b", "remont-c"):
+        published(db, full, slug, long_ago)
+    repair = published(db, full, "remont-a", long_ago)
+    put_days(db, full, "metrika", FIRST90, END, (10, None), {repair: (1, None)})
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Ремонт"): "visits"}
+
+
+def test_topic_of_two_sets_belongs_to_its_newest_group(db, full):  # noqa: F811
+    topic_set(db, full, topic("remont a", cluster="Насосы", intent="покупка"))
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
+    db.commit()
+    topic_set(db, full, topic("remont a", cluster="Котлы"), topic("remont b", cluster="Насосы"))
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    assert rv.topics_by_slug(db, full, site)["remont-a"] == {"cluster": "Котлы", "intent": "обучение"}
+
+
+def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
+    other = make_client(db, n=2, counter=COUNTER)
+    topic_set(db, full, topic("statya a", cluster="Экспертные статьи"), "не тема", {"cluster": "Без запроса"})
+    topic_set(db, other, topic("statya b", cluster="Подготовка экспертных статей"))
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    assert rv.topics_by_slug(db, full, site) == {
+        "statya-a": {"cluster": "Экспертные статьи", "intent": "обучение"}}
+
+
+def test_renamed_group_raises_its_new_topics(db, full, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(svc, "now", lambda: NOW)
+    topic_set(db, full, topic("remont a", cluster="Ремонт котлов"))
+    pid = published(db, full, "remont-a", END - 40 * DAY)
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
+    db.commit()
+    topic_set(db, full, topic("котел шумит", cluster="Ремонт газовых котлов"), topic("насос шумит", cluster="Насосы"))
+    put_days(db, full, "metrika", FIRST90, END, (10, None), {pid: (1, None)})
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    result, _, _ = svc.calculate(db, full, site, svc.topic_set_of(db, full, site))
+    assert result["article_feedback"]["groups"]["visits"] == 1
+    assert any("приводят людей из поиска" in r for r in card(result, "котел шумит")["reasons"])
+    assert not any("приводят людей из поиска" in r for r in card(result, "насос шумит")["reasons"])
+
+
 def test_telegram_does_not_call_a_technical_check_an_edit():
     from echo_api.notify import report
 
@@ -879,9 +970,10 @@ def verdicts(got):
 def test_old_pages_raise_their_group_by_search_visits_only(db, full, pages_clock):  # noqa: F811
     fp = pick_goals(db, full)
     put_pages(db, full, [NAME + "/a", 9, 6, 0], [NAME + "/b", 5, 4, 1], [NAME + "/c", 10, 10, 0],
-              [NAME + "/d", 90, 9, 9], leads_set=fp)
+              [NAME + "/d", 90, 9, 9], [NAME + "/e", 50, 50, 0], leads_set=fp)
     got = rv.page_feedback(db, full, [linked("Котлы", "/a/", "/b"), linked("Насосы", "/c"), linked("Реклама", "/d"),
-                                      linked("Тихо", "/net"), topic("без страниц", cluster="Пусто")])
+                                      linked("Тихо", "/net"), topic("без страниц", cluster="Пусто"),
+                                      linked("и на", "/e")])  # имя без значимых слов группой не считается
     assert (got["status"], got["from"], got["to"]) == ("ok", FIRST90.isoformat(), END.isoformat())
     assert verdicts(got) == {st.topic_key("Котлы"): "leads", st.topic_key("Насосы"): "visits"}
     assert not any("визит" in v["reason"] for v in got["clusters"].values())
@@ -939,3 +1031,71 @@ def test_strategy_prefers_own_articles_over_old_pages(db, full, old, pages_clock
     assert other["article_feedback"]["groups"]["silent"] == 0  # такой группы в нынешнем наборе нет
     both = both["topics"][0]["reasons"]
     assert "по статьям" in both and "по страницам" not in both
+
+
+# ---- страницы, которые люди находят в поиске: отметка автору набора тем --------------------------------------------
+
+MONDAY = date(2026, 12, 28)
+FOUND_LAST = date(2026, 12, 18)
+FOUND_FIRST = FOUND_LAST - 89 * DAY
+
+
+def put_page_days(db, cid, *rows, first=FOUND_FIRST, last=FOUND_LAST):  # noqa: F811
+    """Собранные дни окна. rows: (ключ страницы, визиты, из них из поиска[, день]); без дня визиты стоят в середине."""
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    per_day = {}
+    for key, visits, search, *day in rows:
+        per_day.setdefault(day[0] if day else first + 40 * DAY, []).append([key, visits, search, None])
+    for i in range((last - first).days + 1):
+        got = per_day.get(first + i * DAY, [])
+        db.add(SitePageDay(client_id=cid, site_id=site.id, subject=str(site.metrika_counter_id), day=first + i * DAY,
+                           basis="b", leads_set=None, fetched_at=NOW,
+                           data={"rows": got, "other": [0, 0, None], "no_page": [0, 0, None], "cut": None,
+                                 "total": [sum(r[1] for r in got), sum(r[2] for r in got), None]}))
+    db.commit()
+
+
+def test_found_pages_are_former_pages_with_visits_from_search(db, full):  # noqa: F811
+    published(db, full, "nasha", FIRST90 - DAY)
+    ours = site_pages.page_key(article_results.site_pages(db, full)[0][1])
+    put_page_days(db, full, (NAME + "/malo", 90, 2), (NAME + "/hvataet", 3, 3), (NAME + "/mnogo", 40, 40),
+                  *[(key, 99, 99) for key in (NAME, NAME + "/en", NAME + "/index.php", NAME + "/z/*", ours)],
+                  (NAME + "/?p=5", 9, 9))
+    assert rv.found_pages(db, full, MONDAY) == [NAME + "/mnogo", NAME + "/?p=5", NAME + "/hvataet"]
+    db.execute(Article.__table__.update().values(withdrawn_at=NOW))  # снятая статья «страницей до нас» не была
+    db.commit()
+    assert ours not in rv.found_pages(db, full, MONDAY)
+
+
+def test_found_window_ends_before_days_the_collector_still_rewrites():
+    """Сборщик каждый день переписывает последние дни. Войди такой день в окно, список менялся бы среди недели, а новая
+    в нем страница выдавала бы, что ее сумма только что дошла до порога."""
+    rewritten = [site_page_days.chunks([], metrika_collect.period(NOW + (MONDAY - TODAY) + i * DAY)[1].date())[0][0]
+                 for i in range(7)]
+    assert min(rewritten) == FOUND_LAST + DAY
+
+
+def test_found_pages_change_once_a_week(db, full):  # noqa: F811
+    outside = [(NAME + "/rano", 9, 9, FOUND_FIRST - DAY), (NAME + "/pozdno", 9, 9, FOUND_LAST + DAY)]
+    put_page_days(db, full, (NAME + "/kray", 2, 2, FOUND_FIRST), (NAME + "/kray", 1, 1, FOUND_LAST), *outside,
+                  first=FOUND_FIRST - 7 * DAY, last=FOUND_LAST + 7 * DAY)
+    assert rv.found_pages(db, full, MONDAY) == [NAME + "/kray"]
+    assert rv.found_pages(db, full, MONDAY + 7 * DAY) == [NAME + "/pozdno"]
+    db.execute(SitePageDay.__table__.delete().where(SitePageDay.day == FOUND_LAST - DAY))
+    db.commit()
+    assert rv.found_pages(db, full, MONDAY) == []  # дня нет: неполную сумму за вывод не выдаем
+
+
+def test_found_pages_belong_to_the_connected_counter_of_the_client(db, full):  # noqa: F811
+    other = make_client(db, n=2, counter=COUNTER)
+    published(db, other, "a", FIRST90 - DAY, url="https://%s/a" % NAME)  # чужая статья нашу страницу не закрывает
+    put_page_days(db, full, (NAME + "/a", 9, 9))
+    assert (rv.found_pages(db, full, MONDAY), rv.found_pages(db, other, MONDAY)) == ([NAME + "/a"], [])
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    site.metrika_counter_id = COUNTER + 1
+    db.commit()
+    assert rv.found_pages(db, full, MONDAY) == []
+    site.metrika_counter_id = COUNTER
+    conns.get(db, full).status = "revoked"
+    db.commit()
+    assert rv.found_pages(db, full, MONDAY) == []

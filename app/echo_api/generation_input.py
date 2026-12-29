@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
 from echo_api import client_slug, labels, page_trials, pii, service_hold, service_package, work_access
+from echo_api import site_pages as metrika_pages
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.models import Article, Client
@@ -269,6 +270,27 @@ FORMATS_MARK = "# post_formats="  # вывод по откликам соцсе�
 LINKS_HOME_MARK = "# links=home"
 
 
+# страницы, которые люди уже находят в поиске (article_review.found_pages): автор набора тем привязывает их к темам и
+# пишет рядом с ними больше (scripts/check_topic_set.py, тест сверяет строку). Строка на адрес, без чисел
+FOUND_MARK = "# from_search="
+FOUND_PAGES = 20
+
+
+def found_lines(pages: list, found: list[str]) -> str:
+    """Отметки страниц списка pages, до FOUND_PAGES. found: ключи site_pages.page_key, первой та, куда приходит больше
+    людей; в файле адреса стоят по алфавиту, порядок о числах не говорит. Под одним ключом несколько адресов: берется
+    адрес без параметров, а если его нет, чья это страница, неизвестно. Адрес, который поле темы не примет, пропущен."""
+    listed: dict[str | None, list[str]] = {}
+    for url, _title, _h1 in pages:
+        if st.page_url_ok(url):
+            listed.setdefault(metrika_pages.page_key(url), []).append(url)
+    named = []
+    for key in found:
+        urls = listed.get(key, [])
+        named += [url for url in urls if "?" not in url][:1] or (urls if len(urls) == 1 else [])
+    return "".join(FOUND_MARK + url + "\n" for url in sorted(named[:FOUND_PAGES]))
+
+
 def formats_line(standings: dict) -> str:
     """Одна строка «сеть:формат:слово» через запятую, без чисел; вывода нет, нет и строки."""
     said = ["%s:%s:%s" % (net, kind, word) for net, kinds in standings.items() for kind, word in kinds.items()]
@@ -290,12 +312,13 @@ def hide_personal(pages: list, keep: frozenset[str]) -> list:
 
 
 def site_pages_tsv(pages: list, keep: frozenset[str], hold: bool = False, long_posts: bool = False,
-                   standings: dict | None = None, links_home: bool = False) -> str:
+                   standings: dict | None = None, links_home: bool = False, found: list[str] | None = None) -> str:
     pages = hide_personal(pages, keep)
     if not pages:
         return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
     marks = (HOLD_MARK + "\n" if hold else "") + (LONG_MARK + "\n" if long_posts else "")
     marks += formats_line(standings or {}) + (LINKS_HOME_MARK + "\n" if links_home else "")
+    marks += found_lines(pages, found) if found else ""
     return marks + "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
 
 

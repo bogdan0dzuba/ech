@@ -7,8 +7,10 @@
 name: Авторы статей
 
 on:
-  schedule:
-    - cron: '35 * * * *'  # после content-input (11) и до content-deliver (23) следующего часа; GitHub может пропускать часы
+  # Расписание снято, пока mode = "off": каждый холостой запуск стоил минуту закрытого репозитория. Включая mode = "on",
+  # тем же PR вернуть эти две строки (docs/AUTHOR-CYCLE.md, раздел 2):
+  #  schedule:
+  #    - cron: '35 * * * *'  # после content-input (11) и до content-deliver (23) следующего часа; GitHub может пропускать часы
   workflow_dispatch:
     inputs:
       command:

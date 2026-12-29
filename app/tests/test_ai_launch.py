@@ -1,6 +1,8 @@
 """Команда `ai-launch`: ключи из GitHub и включение платных функций (решение 1988). Сеть не вызывается."""
 import io
 import json
+import re
+from pathlib import Path
 
 import pytest
 from helpers import sign_in
@@ -15,7 +17,16 @@ from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_live as live
 from echo_api import ai_probe_store as store
 from echo_api.database import session_factory
-from echo_api.models import Brief, Client, CompanyProfileDraft, PlatformAuditLog, PlatformSecret, PlatformSetting, Site
+from echo_api.models import (
+    AuditLog,
+    Brief,
+    Client,
+    CompanyProfileDraft,
+    PlatformAuditLog,
+    PlatformSecret,
+    PlatformSetting,
+    Site,
+)
 from echo_api.publishing import pictures, rewrite
 
 WHO = "octocat:123"
@@ -396,6 +407,22 @@ def test_status_changes_nothing(ready, db, capsys):
     assert code == 0 and "alice=missing perplexity=missing mode=live probe=off" in out
     assert "итог: rewriting key=missing rewrite=off pictures=off asks=0 month_kop=0" in out and "shop" not in out
     assert db.query(PlatformAuditLog).count() == before
+
+
+def test_status_names_only_the_codes_of_last_asks(ready, db, capsys):
+    said = [("draft_rewrite_failed", {"channel": "vk", "reason": "old", "tried": []}),
+            ("draft_rewrite_failed", {"channel": "tg", "reason": "length", "tried": ["ad+link", "length 18/0"]}),
+            ("draft_rewritten", {"channel": "site"}), ("draft_rewritten", {"channel": "tg", "tried": ["ad"]})]
+    for action, detail in said:
+        db.add(AuditLog(client_id=ready, actor_role="client", action=action, detail=detail))
+        db.flush()
+    db.commit()
+    lines = [line for line in run(capsys, "status")[1].splitlines() if " asked " in line]
+    assert lines == ["итог: asked channel=tg result=done first=ad", "итог: asked channel=site result=done",
+                     "итог: asked channel=tg result=length first=ad-link second=length-18-0"]
+    shape = r"итог: [a-z]{1,12}( [a-z_]{1,16}=[A-Za-z0-9_-]{1,48}){1,14}"  # тот же вид пропускает ops/echo-ctl
+    assert all(re.fullmatch(shape, line) for line in lines)
+    assert shape.removeprefix("итог: ") in (Path(__file__).resolve().parents[2] / "ops" / "echo-ctl").read_text("utf-8")
 
 
 def test_a_crash_prints_only_its_type(web, db, capsys, monkeypatch):

@@ -377,6 +377,14 @@ def failed_result(result) -> bool:
     return isinstance(result, dict) and result.get("status") == "no_data" and interrupted(result) == 0
 
 
+def address_missing(row: SitePlan | None, site: Site | None) -> bool:
+    """Проверка нынешнего адреса не нашла такого сайта (имя не находится). Тогда нужен верный адрес, его знает клиент."""
+    if row is None or site is None or row.site_url != site.url:
+        return False
+    own = own_result(row.result, site.url)
+    return failed_result(own) and str(own.get("reason") or "").startswith(site_probe.DNS_MISSING)
+
+
 def retries(result) -> int:
     """Сколько раз подряд проверку повторяли после «нет данных»."""
     n = result.get("retries") if isinstance(result, dict) else None

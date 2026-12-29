@@ -946,6 +946,14 @@ class DeadlineTests(ProbeCase):
         self.assertLess(spent, sp.TOTAL_TIMEOUT + 2.0)
         self.assertEqual(result['status'], 'unavailable')
 
+    def test_temporary_resolver_failure_is_not_a_missing_site(self):
+        for errno, code in ((socket.EAI_AGAIN, "timeout"), (socket.EAI_NONAME, "dns")):
+            with mock.patch.object(socket, "getaddrinfo", side_effect=socket.gaierror(errno, "x")):
+                with self.assertRaises(sp.ProbeError) as caught:
+                    sp.resolve("example.test", 443)
+            self.assertEqual(caught.exception.code, code)
+            self.assertEqual(str(caught.exception) == sp.DNS_MISSING, code == "dns")
+
     def test_default_resolver_gets_deadline(self):
         seen = []
         original = sp.resolve

@@ -224,6 +224,9 @@ def resolve(host, port, timeout=None):
     if 'ips' not in box:
         if thread.is_alive():
             raise ProbeError('timeout', 'Имя сайта не разрешилось вовремя')
+        if getattr(box.get('error'), 'errno', None) == socket.EAI_AGAIN:
+            # временный отказ службы имен не значит, что сайта нет: по DNS_MISSING просят клиента проверить адрес
+            raise ProbeError('timeout', 'Имя сайта не разрешилось: служба имен временно не отвечает')
         raise ProbeError('dns', DNS_MISSING)
     return box['ips']
 

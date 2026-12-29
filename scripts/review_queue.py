@@ -5,7 +5,9 @@
   python3 scripts/review_queue.py --take сломай --session session_…  взять самый старый свободный PR (комментарий-заявка в PR)
 
 Порядок работы: docs/COORDINATION.md, раздел 3. Роли и уровень считает review_gate.py, те же ворота, что ставят «Приемка»;
-сама очередь ничего не принимает и не сливает. Заявка живет CLAIM_MINUTES минут, пока не сменился head и роль не ответила.
+сама очередь ничего не принимает и не сливает. Предлагается только готовый PR (REVIEW-TIERS, У1): без конфликта, отказа и с
+зелеными обязательными проверками. Легкий и средний уровень принимает одна сессия, поэтому такой PR стоит в «документы».
+Заявка живет CLAIM_MINUTES минут, пока не сменился head и роль не ответила.
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 
 import pr_review_snapshot as snapshot
@@ -26,7 +29,9 @@ CLAIM_MINUTES = 30
 PER_REVIEWER = 3  # PR на одного приемщика: около 5 минут на вердикт (замер 29.12.2026), значит последний ждет до 15 минут
 CLAIM = re.compile(r"^Беру приемку \| head (" + gate.SHA + r") \| роль: «(сломай|документы)»[ \t]*$")
 SESSION = re.compile(r"session_[0-9A-Za-z]{8,}")
-RED = frozenset(("failure", "timed_out", "action_required", "startup_failure"))
+PASSED = frozenset(("success", "skipped", "neutral"))
+# Обязательные проверки правил main без самой «Приемки»: docs/REVIEW-TIERS.md, раздел 8
+REQUIRED = ("backend", "frontend", "bootstrap", "check", "Кабинет в браузере (демо-API)", "Нет содержимого внешних клиентов")
 
 
 def moment(value: str) -> dt.datetime:
@@ -53,6 +58,8 @@ class Item:
     seen: set[str] = field(default_factory=set)  # сессии автора: им этот PR брать нельзя
     by_role: dict[str, set[str]] = field(default_factory=dict)  # кто какую роль уже смотрел в этом PR
     author: str = ""  # почему ход за автором
+    waits: str = ""  # что ждет PR кроме приемщика: проверки или ворота при набранных ролях
+    comments: set[int] = field(default_factory=set)
     error: str = ""
 
     def free(self) -> list[str]:
@@ -75,19 +82,23 @@ def claims_of(comments: list[dict], head: str, now: dt.datetime) -> dict[str, Cl
     return out
 
 
-def missing_roles(calc: gate.Gate) -> tuple[str, list[str], bool]:
-    """(уровень, недостающие роли, есть ли отказ на этом head)."""
-    level = calc.level()[0]
-    roles = calc.roles_at(calc.head)
-    refused = any(r.verdict == gate.CHANGES for r in roles.values())
-    if level == "легкий":  # одна приемка любой ролью; очередь отдает ее «документам»
-        return level, [] if roles else ["документы"], refused
-    return level, [r for r in gate.ROLES if r not in roles], refused
+def missing_roles(level: str, roles: dict) -> list[str]:
+    """Роли, которым нужен приемщик. Легкий и средний принимает одна сессия: пока вердиктов нет, это одна строка очереди."""
+    if level == "легкий":
+        return [] if roles else ["документы"]
+    if level == "средний" and not roles:
+        return ["документы"]
+    return [r for r in gate.ROLES if r not in roles]
 
 
-def red_checks(api, sha: str) -> list[str]:
-    checks = snapshot.head_checks(api, sha)
-    return sorted({c["name"] for c in checks if c["source"] == "check_run" and c["state"] in RED})
+def checks_left(api, sha: str) -> tuple[list[str], list[str]]:
+    """Обязательные проверки head: (красные, еще не пройденные)."""
+    states: dict[str, set] = {name: set() for name in REQUIRED}
+    for c in snapshot.head_checks(api, sha):
+        if c["source"] == "check_run" and c["name"] in states:
+            states[c["name"]].add(c["state"])
+    red = [n for n, s in states.items() if s - PASSED - {"queued", "in_progress", "waiting", "pending", "requested", "cancelled"}]
+    return red, [n for n, s in states.items() if n not in red and (not s or s - PASSED)]
 
 
 def read_item(api, number: int, now: dt.datetime) -> Item:
@@ -100,7 +111,10 @@ def read_item(api, number: int, now: dt.datetime) -> Item:
     files, commits, comments = (api.pages(base + path % number) for path in
                                 ("/pulls/%d/files", "/pulls/%d/commits", "/issues/%d/comments"))
     calc = gate.Gate(api, pr, files, commits, comments)
-    item.level, item.need, refused = missing_roles(calc)
+    roles = calc.roles_at(item.head)
+    item.level = calc.level()[0]
+    item.need = missing_roles(item.level, roles)
+    item.comments = {int(c["id"]) for c in comments}
     pushed = [c["commit"]["committer"]["date"] for c in commits if c["sha"].lower() == item.head]
     item.since = max(moment(t) for t in [pr["created_at"], *pushed])
     item.claims = claims_of(comments, item.head, now)
@@ -108,12 +122,18 @@ def read_item(api, number: int, now: dt.datetime) -> Item:
     for v in calc.verdicts:
         for r in gate.ROLES if v.role == gate.BOTH else (v.role,):
             item.by_role.setdefault(r, set()).add(v.session.lower())
-    if refused:
+    if any(r.verdict == gate.CHANGES for r in roles.values()):
         item.author = "отказ на этом head"
     elif pr.get("mergeable") is False:
         item.author = "конфликт с main"
-    elif item.need and (red := red_checks(api, item.head)):
-        item.author = "красные проверки: " + ", ".join(red[:3])
+    else:
+        red, left = checks_left(api, item.head)
+        if red:
+            item.author = "красные проверки: " + ", ".join(red)
+        elif left:
+            item.waits = "проверки: " + ", ".join(left)
+        elif not item.need and (res := calc.evaluate()).state != "success":
+            item.waits = "роли есть, ворота не зеленые: " + res.title
     return item
 
 
@@ -135,7 +155,7 @@ def reviewers_needed(waiting: int) -> int:
 
 def render(items: list[Item], now: dt.datetime) -> str:
     lines = []
-    work = [i for i in items if i.need and not i.author and not i.error]
+    work = [i for i in items if i.need and not i.author and not i.waits and not i.error]
     for role in gate.ROLES:
         mine = [i for i in work if role in i.need]
         free = [i for i in mine if role not in i.claims]
@@ -150,6 +170,10 @@ def render(items: list[Item], now: dt.datetime) -> str:
     if ours:
         lines.append("Ход за автором:")
         lines += ["  #%d %s: %s" % (i.number, i.author, i.title[:70]) for i in ours]
+    waits = [i for i in items if i.waits]
+    if waits:
+        lines.append("Приемщик пока не нужен, PR ждет:")
+        lines += ["  #%d %s" % (i.number, i.waits) for i in waits]
     broken = [i for i in items if i.error]
     if broken:
         lines.append("Не прочитаны, проверить вручную:")
@@ -158,12 +182,14 @@ def render(items: list[Item], now: dt.datetime) -> str:
 
 
 def allowed(item: Item, role: str, session: str) -> bool:
-    """Сессия не автор этого PR и не смотрит в нем другую роль (роли полного уровня у разных сессий)."""
+    """Сессия не автор этого PR; на полном уровне она еще и не смотрит в нем другую роль."""
     who = session.lower()
     other = next(r for r in gate.ROLES if r != role)
     held = item.claims.get(other)
-    return (role in item.free() and not item.author and not item.error and who not in item.seen
-            and who not in item.by_role.get(other, set()) and not (held and held.session.lower() == who))
+    if role not in item.free() or item.author or item.waits or item.error or who in item.seen:
+        return False
+    return item.level != "полный" or (
+        who not in item.by_role.get(other, set()) and not (held and held.session.lower() == who))
 
 
 def order_for(item: Item, role: str, session: str) -> tuple:
@@ -180,13 +206,21 @@ def take(api, items: list[Item], role: str, session: str, now) -> Item | None:
     """Заявка и сверка: из двух одновременных действует та, чей комментарий раньше, опоздавший берет следующий PR."""
     for item in items:  # повтор команды не занимает второй PR, пока первый не отвечен
         held = item.claims.get(role)
-        if held and held.session.lower() == session.lower() and role in item.need and not item.author:
+        if held and held.session.lower() == session.lower() and role in item.need and not item.author and not item.waits:
             return item
     for item in sorted((i for i in items if allowed(i, role, session)), key=lambda i: order_for(i, role, session)):
         cid = post_claim(api, item.number, "Беру приемку | head %s | роль: «%s»\nsession=%s\n\n---\n"
                          "_Generated by [Claude Code](https://claude.ai/code)_" % (item.head, role, session))
         fresh = read_item(api, item.number, now())
-        if role in fresh.need and role in fresh.claims and fresh.claims[role].cid == cid:
+        for _ in range(3):  # список комментариев GitHub может отстать от записи
+            if cid in fresh.comments:
+                break
+            time.sleep(2)
+            fresh = read_item(api, item.number, now())
+        else:
+            if cid not in fresh.comments:
+                raise gate.ApiError("заявка в #%d записана, но не видна: повторите команду" % item.number)
+        if role in fresh.need and role in fresh.claims and fresh.claims[role].cid == cid and not fresh.author and not fresh.waits:
             return fresh
     return None
 
@@ -195,6 +229,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--take", choices=gate.ROLES, help="взять самый старый свободный PR в этой роли")
     parser.add_argument("--session", help="номер сессии приемщика, session_…")
+    parser.add_argument("--not-full", action="store_true", help="не брать полный уровень: его принимает только Opus high")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY") or snapshot.DEFAULT_REPO)
     args = parser.parse_args(argv)
     if args.take and not SESSION.fullmatch(args.session or ""):
@@ -208,6 +243,8 @@ def main(argv=None) -> int:
         if not args.take:
             print(render(items, now()))
             return 0
+        if args.not_full:
+            items = [i for i in items if i.level in ("легкий", "средний")]
         got = take(api, items, args.take, args.session, now)
     except gate.ApiError as exc:
         print("Ошибка GitHub: %s" % exc, file=sys.stderr)
@@ -215,6 +252,8 @@ def main(argv=None) -> int:
     if not got:
         print("Свободных PR для роли «%s» нет." % args.take)
         return 0
+    if got.level == "средний" and got.need == ["документы"] and not got.by_role:
+        print("Средний уровень: одна приемка на обе роли, вердикт с ролью «документы»+«сломай» (REVIEW-TIERS §1а)")
     print("Взят #%d, роль «%s», уровень «%s», head %s\n%s" % (got.number, args.take, got.level, got.head, got.title))
     return 0
 

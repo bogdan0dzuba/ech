@@ -1,7 +1,10 @@
 """Очередь приемки (scripts/review_queue.py): недостающие роли, заявки, кто может взять, гонка двух приемщиков."""
+import contextlib
 import datetime as dt
+import io
 import json
 import unittest
+from unittest import mock
 
 import pr_review_snapshot as snap
 import review_gate as gate
@@ -30,7 +33,7 @@ class World:
     """Поддельный GitHub: PR задаются списком, заявки из --take попадают в комментарии."""
 
     def __init__(self):
-        self.prs, self.posts, self.before_post = {}, [], None
+        self.prs, self.posts, self.before_post, self.lag = {}, [], None, False
 
     def add(self, number, comments=(), pushed="2026-12-29T11:40:00Z", files=("scripts/x.py",), conclusion="success", **pr):
         self.prs[number] = dict(
@@ -50,7 +53,8 @@ class World:
                 hook(number)
             cid = 1000 + len(self.posts)
             self.posts.append(number)
-            self.prs[number]["comments"].append(comment(cid, args[-1][len("body="):], 0))
+            if not self.lag:
+                self.prs[number]["comments"].append(comment(cid, args[-1][len("body="):], 0))
             return json.dumps({"id": cid})
         path = args[6][len("repos/%s/" % REPO):]
         if "page=1" not in args and any(a.startswith("page=") for a in args):
@@ -60,7 +64,8 @@ class World:
         parts = path.split("/")
         if parts[0] == "commits":
             state = {p["conclusion"] for p in self.prs.values()}.pop()
-            return json.dumps({"check_runs": [{"name": "backend", "head_sha": HEAD, "status": "completed", "conclusion": state}]}
+            return json.dumps({"check_runs": [] if state == "нет" else [
+                {"name": n, "head_sha": HEAD, "status": "completed" if state else "in_progress", "conclusion": state} for n in Q.REQUIRED]}
                               if parts[2] == "check-runs" else {"statuses": []})
         if parts[0] in ("pulls", "issues"):
             return json.dumps(self.prs[int(parts[1])][parts[2] if len(parts) > 2 else "pr"])
@@ -158,6 +163,61 @@ class Queue(unittest.TestCase):
         text = Q.render(list(w.items().values()), NOW)
         self.assertIn("«сломай»: ждут 4, из них свободны 3; приемщиков нужно 2", text)
         self.assertIn("#2 20 мин, уровень «полный», свободен", text)
+
+    def test_unfinished_checks_wait_without_reviewer(self):
+        for state in (None, "нет", "cancelled"):
+            with self.subTest(state):
+                w = World().add(1, conclusion=state)
+                self.assertIn("backend", w.items()[1].waits)
+                self.assertIn("приемщиков нужно 0", Q.render(list(w.items().values()), NOW))
+                self.assertIsNone(w.take("сломай", ONE))
+                self.assertEqual(w.posts, [])
+
+    def test_change_during_the_claim_gives_the_turn_back(self):
+        for change in ({"mergeable": False}, "refusal"):
+            with self.subTest(change):
+                w = World().add(1)
+
+                def hook(n, change=change):
+                    if change == "refusal":
+                        w.prs[n]["comments"].append(verdict(500, "документы", TWO, "CHANGES REQUESTED"))
+                    else:
+                        w.prs[n]["pr"].update(change)
+                w.before_post = hook
+                self.assertIsNone(w.take("сломай", ONE))
+
+    def test_medium_level_is_one_review(self):
+        body = "Уровень приемки: средний\nhttps://claude.ai/code/" + AUTHOR
+        w = World().add(1, files=("web/src/screens/Plan.tsx",), body=body)
+        item = w.items()[1]
+        self.assertEqual((item.level, item.need), ("средний", ["документы"]))
+        self.assertIsNone(w.take("сломай", ONE))
+        w.prs[1]["comments"].append(verdict(1, "документы", ONE))
+        self.assertEqual(w.take("сломай", ONE).number, 1)
+
+    def test_roles_present_but_gate_not_green_is_shown(self):
+        item = World().add(1, [verdict(1, "сломай", ONE), verdict(2, "документы", ONE)]).items()[1]
+        self.assertEqual(item.need, [])
+        self.assertIn("двух разных сессий", item.waits)
+        self.assertIn("#1 роли есть", Q.render([item], NOW))
+        self.assertEqual(World().add(1, [verdict(1, "сломай", ONE), verdict(2, "документы", TWO)]).items()[1].waits, "")
+
+    def test_not_full_skips_full_level(self):
+        for files, lines in ((("scripts/x.py",), "нет"), (("docs/STATUS.md",), "Взят #1")):
+            with self.subTest(files):
+                w, out = World().add(1, files=files), io.StringIO()
+                api = snap.ReadOnlyApi(REPO, w)
+                with mock.patch.object(Q.snapshot, "ReadOnlyApi", return_value=api), contextlib.redirect_stdout(out), \
+                        mock.patch.object(Q, "CLAIM_MINUTES", 10 ** 9):
+                    self.assertEqual(Q.main(["--take", "документы", "--session", ONE, "--not-full"]), 0)
+                self.assertIn(lines, out.getvalue())
+
+    def test_late_comment_list_does_not_scatter_claims(self):
+        w = World().add(1).add(2)
+        w.lag = True
+        with mock.patch.object(Q.time, "sleep"), self.assertRaises(gate.ApiError):
+            w.take("сломай", ONE)
+        self.assertEqual(w.posts, [1])
 
     def test_plain_run_only_reads(self):
         w = World().add(1)

@@ -39,14 +39,16 @@ export function useClientFacts(c: AdminClient) {
   const step = stepOf(site, project), gaps = gapsOf(site, project);
   // Сервис сломан или молчит, а шаг говорит о другом: иначе сбой остался бы под «Еще»
   const asks = c.asks ?? [];
-  const services = site ? SERVICES.filter((s) => shownService(s.key, site) && !named(s.key, s.name, site.next.code, step?.text ?? "")) : [];
+  // Сайт отключил сам клиент: чинить сервисы до включения незачем
+  const services = site && !c.site_off ? SERVICES.filter((s) => shownService(s.key, site) && !named(s.key, s.name, site.next.code, step?.text ?? "")) : [];
   return {
     me, mine, name, company, ours, lead, project, view, site, step, gaps, asks, staffOwner,
     /** Кабинет сайта открыт этому сотруднику. */
     opens: mine !== undefined && c.site_url !== null,
     fine: site?.next.code === "ok" && !site.next.reason && !brokenService(site) && gaps.length === 0 && c.asks !== null && asks.length === 0,
     broken: services.filter((s) => site?.services[s.key] === "act"), silent: services.filter((s) => site?.services[s.key] === "unknown"),
-    note: site?.report ? reportNote(site.report) : null,
+    // отправить отчет, пока сайт отключен, нельзя: о прошлом сбое молчим
+    note: site?.report && !c.site_off ? reportNote(site.report) : null,
     canReport: site !== undefined && !view && (site.services.yandex !== "off" || (site.report !== null && project.role === "owner")),
     offersGroup: site !== undefined && offersGroup(site, project, staff),
     canHide: owner && (!ours || c.hidden === true),

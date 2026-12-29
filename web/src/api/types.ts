@@ -1813,9 +1813,10 @@ export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
 /**
  * Состояние источника (решение 946). ok: данные поступают; stale: давние; waiting: подключено, данные ожидаются; no_visits: подключено,
  * проверка была, визитов за период анализа нет (не сбой); todo: клиент не выбрал счетчик, сайт или ресурс; reauth: нужно заново
- * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено.
+ * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено;
+ * paused: сайт отключил сам клиент, сбор стоит нарочно.
  */
-export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off";
+export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off" | "paused";
 /** Подробности значка источника в списке: причина, дата последней проверки (data: сбор чисел, access: доступ; у Google только доступ, решение 110), у Метрики визиты последних дней. */
 export interface ClientSourceDetail {
   reason: string | null;

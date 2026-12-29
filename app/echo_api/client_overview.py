@@ -282,6 +282,16 @@ def duplicates(db: Session, client_ids) -> dict[uuid.UUID, list[uuid.UUID]]:
     return out
 
 
+SITE_OFF = "site_off"
+
+
+def _stopped(sources: dict) -> dict:
+    """Источники сайта, который отключил клиент (решение 917): сбор стоит нарочно, чинить нечего. Прежнее состояние
+    (давние числа, отклоненный доступ) вернется после включения; не подключенный источник так и остается `off`."""
+    return {k: v if v["state"] == "off" else {**v, "state": "paused", "reason": SITE_OFF}
+            for k, v in sources.items()}
+
+
 def problem_of(info: dict) -> bool:
     """Нужно внимание: обязательный источник (Метрика, Вебмастер) требует действия (повторное разрешение, действие
     клиента, техническая ошибка) или публикация сломана. Нет визитов, ожидание первых данных и короткая история не
@@ -302,18 +312,19 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
     infos = stage_mod.stages(db, ids, pc.states)
     pack = plans(db, ids)
     dups = duplicates(db, ids)
-    marks = {cid: (internal, test, tag, hidden) for cid, internal, test, tag, hidden in db.execute(
-        select(Client.id, Client.internal, Client.test, Client.test_tag, Client.hidden)
+    marks = {cid: (internal, test, tag, hidden, off) for cid, internal, test, tag, hidden, off in db.execute(
+        select(Client.id, Client.internal, Client.test, Client.test_tag, Client.hidden, Client.site_off_at.is_not(None))
         .where(Client.id.in_(ids)))} if ids else {}
     archived = archived_ids(db) if ids else set()
     rows = []
     for cid, name, slug, created, status, url in base:
         info = infos[cid]
-        owner = who.get(cid)
+        owner, off = who.get(cid), marks[cid][4]
         rows.append({
             "id": cid, "name": name, "slug": slug, "created_at": created, "client_status": status, "site_url": url,
-            "owner": owner, "plan": pack.get(cid), "stage": info["stage"], "sources": info["sources"],
-            "publish": info["publish"], "ready": info["ready"], "problem": problem_of(info),
+            "owner": owner, "plan": pack.get(cid), "stage": info["stage"],
+            "sources": _stopped(info["sources"]) if off else info["sources"],
+            "publish": info["publish"], "ready": info["ready"], "problem": not off and problem_of(info),
             "last_activity_at": owner["last_activity_at"] if owner else None,
             "owner_state": owner["email_state"] if owner else cc.OWNER_ABSENT,
             "duplicates": [str(d) for d in dups.get(cid, [])],
@@ -498,24 +509,28 @@ def card(db: Session, client: Client, *, tariffs: bool = False) -> dict:
         publish = None
     stage = stage_mod.stage_of(site is not None, bool(db.scalar(
         select(func.count()).select_from(Connection).where(Connection.client_id == cid))), info["sources"])
-    parts = source_titles(db, cid)
+    parts, shown, off = source_titles(db, cid), info["sources"], client.site_off_at is not None
+    if off:  # чем закончился последний сбор, сейчас не важно: остаются только полученные числа
+        shown = _stopped(shown)
+        parts = {k: [p for p in v if p["status"] in ("ok", "stale")] for k, v in parts.items()}
     sources = [{"key": k, "state": v["state"], "reason": v["reason"], "checked_at": v["checked_at"],
                 "checked": v["checked"], "fresh_visits": v.get("fresh_visits"), "grace": bool(v.get("grace")),
                 "parts": parts.get(k, [])}
-               for k, v in info["sources"].items()]
+               for k, v in shown.items()]
     # Где нужно действие: все четыре источника, необязательные тоже (с пометкой на экране), но флаг списка ставят
     # только обязательные (problem_of)
     problems = [{"where": k, "reason": v["reason"], "state": v["state"]}
-                for k, v in info["sources"].items() if v["state"] in stage_mod.ATTENTION]
+                for k, v in shown.items() if v["state"] in stage_mod.ATTENTION]
     # Неподключенный блог (action_required) проблемой не считается, как в списке (`problem_of`): это следующий шаг
     # публикации (`next_publish`), а не сбой; сбой доступа (error) остается проблемой (решение 926).
-    if publish and publish["state"] == "error":
+    if publish and publish["state"] == "error" and not off:
         problems.append({"where": "publish", "reason": publish.get("fix") or publish.get("reason")})
     if client.publishing_paused_at is not None:
         problems.append({"where": "paused", "reason": client.publishing_paused_role})
     owner = owners(db, [cid]).get(cid)
     pack = plans(db, [cid]).get(cid)
     dups = duplicates(db, [cid]).get(cid, [])
+    stop = {"code": SITE_OFF, "who": "client"}
     return {
         "id": str(cid),
         "name": client.name,
@@ -531,13 +546,14 @@ def card(db: Session, client: Client, *, tariffs: bool = False) -> dict:
         "plan": pack,
         "stage": stage,
         "ready": stage_mod.is_ready(stage, publish["state"] if publish else None,
-                                    site_off=client.site_off_at is not None),
+                                    site_off=off),
         "sources": sources,
         "publish": None if publish is None else {
             k: publish.get(k) for k in ("state", "kind", "reason", "fix", "handoff", "blog_place")},
         "problems": problems,
-        "next_action": stage_mod.next_action(stage, info["sources"], info["setup"]),
-        "next_publish": progress.staff_publish(db, cid, stage_mod.next_publish(site is not None, publish)),
+        "next_action": stop if off else stage_mod.next_action(stage, info["sources"], info["setup"]),
+        "next_publish": stop if off else progress.staff_publish(
+            db, cid, stage_mod.next_publish(site is not None, publish)),
         # ход работы от сайта до вышедших статей и что мешает дальше (поручение 18.12, направление 6): тот же расчет,
         # что у строки cycle в echo-ctl numbers и у экрана «Стратегия»
         "progress": _progress(db, client, info, publish, tariffs),

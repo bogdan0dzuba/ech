@@ -39,6 +39,7 @@ export const STATE: Record<ClientSourceState, { label: string; tone?: Tone; mark
   problem: { label: "Нужно действие клиента", tone: "crit", mark: "!" },
   error: { label: "Техническая ошибка", tone: "crit", mark: "×" },
   off: { label: "Не подключено", mark: "–" },
+  paused: { label: "Сбор остановлен", mark: "‖" },
 };
 
 /**
@@ -97,6 +98,8 @@ export function sourceAdvice(source: ClientSourceKey, state: ClientSourceState, 
       if (d.reason === "site_missing") return "Сначала клиент добавляет сайт.";
       if (optional) return d.reason === "google_scope_not_granted" ? "Ничего: это право Google клиент не выдал, работа идет без него." : "Ничего: подключается по желанию клиента.";
       return "Клиенту подключить Яндекс в «Подключениях».";
+    case "paused":
+      return "Ничего: сайт отключен, включить его клиент может в «Настройках».";
   }
 }
 
@@ -132,6 +135,7 @@ export const publishLabel = (state: string | null | undefined) => (state ? (PUBL
 /** Что не так с источником: причина с сервера словами. Неизвестная причина показывается кодом, а не выдумкой. */
 const REASON: Record<string, string> = {
   site_missing: "У клиента нет сайта",
+  site_off: "Сайт отключен клиентом",
   not_connected: "Яндекс не подключен",
   google_not_connected: "Google не подключен",
   google_scope_not_granted: "Google подключен без этого права",
@@ -258,6 +262,8 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
       return { title: "Данные давно не обновлялись", hint: "Проверьте источник ниже: подключение живо, а сбор давно не писал числа. Это на нашей стороне." };
     case "fix_google":
       return { title: "Подключение Google требует действия клиента", hint: (why ?? "Клиент должен подключить Google заново в «Подключениях».") + " Google необязателен для работы." };
+    case "site_off":
+      return { title: "Сайт отключен клиентом", hint: "Чинить ничего не нужно. Включить сайт клиент может в «Настройках»." };
     case "none":
       return { title: "Все в порядке", hint: "Ничего делать не нужно." };
     default:

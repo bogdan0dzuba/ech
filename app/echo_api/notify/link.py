@@ -154,7 +154,7 @@ class Redeemed:
     client_name: str = ""
     chat_id: Optional[uuid.UUID] = None
     report: bool = False  # код от отчета: чату включены отчеты
-    site: Optional[str] = None  # адрес сайта, чей это отчет
+    site: Optional[str] = None  # адрес сайта проекта
     paused: bool = False
 
 
@@ -237,9 +237,10 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     client_audit(db, found.client_id, "notify.link", role="client", user_id=used.created_by, object_id=chat_id,
                  now=moment, chat_type=chat_type, **({"report": True} if found.report else {}))
     name = db.scalar(select(Client.name).where(Client.id == found.client_id)) or ""
+    site = db.scalar(select(Site.url).where(Site.client_id == found.client_id))
     if not found.report:
-        return Redeemed("ok", name, chat_id)
-    return Redeemed("ok", name, chat_id, True, db.scalar(select(Site.url).where(Site.client_id == found.client_id)),
+        return Redeemed("ok", name, chat_id, False, site)
+    return Redeemed("ok", name, chat_id, True, site,
                     db.scalar(select(NotifyChat.paused_at).where(NotifyChat.id == chat_id)) is not None)
 
 

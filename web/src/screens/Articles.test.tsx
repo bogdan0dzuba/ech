@@ -146,7 +146,7 @@ describe("список статей", () => {
   });
   it.each([
     ["held", /Работа по сайту остановлена/, "Готова, ждет выпуска"],
-    ["index", /Новые статьи пока не выходят: Google взял/, "Готова, ждет выпуска"],
+    ["index", /Новые статьи пока не выходят: Google взял/, "Готова, выпуск приостановлен"],
     ["publisher", /остановлен на нашей стороне/, "Готова, ждет выпуска"],
     ["merge", /каждая приходит запросом в GitHub/, "Придет запросом в GitHub: 20.11.2026"],
     ["place", /Подключить блог/, "Готова, ждет выпуска"],
@@ -166,6 +166,18 @@ describe("список статей", () => {
     expect(document.body.textContent).not.toMatch(stopped === "index" ? /ничего не нужно|ждем/i : /^$/);
     const more = screen.queryByRole("link", { name: "Подробнее" })?.getAttribute("href") ?? null;
     expect(more).toBe(({ index: "/analytics?tab=pages", merge: "/connect?step=access" } as Record<string, string>)[stopped] ?? null);
+  });
+  it("запрет из-за Google: причина, день проверки и что дальше", async () => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, membership_role: "owner",
+    };
+    const stop = { stopped: "index", stopped_index: { why: "share", checking: true, needs_google: false, starts_itself: false, next_check: "2026-12-30", then_merge: true } };
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept: vi.fn().mockResolvedValue({ enabled: true, ...stop }), listArticles: vi.fn().mockResolvedValue([{ ...a("a", "approved", "Статья"), stopped: "index" }]) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText("Выпуск новых статей приостановлен: по нашим проверкам Google взял в поиск мало страниц сайта. Проверяем раз в день, следующая проверка 30.12.2026. Ограничение действует, пока Google не возьмет больше страниц. Потом каждую статью еще нужно будет принять в GitHub.")).toBeTruthy();
+    expect(screen.getByText("Готова, выпуск приостановлен")).toBeTruthy();
   });
   it("«Согласовать все»: после вопроса, по версии каждой статьи, чувствительные и сбои не прячем", async () => {
     const me: Me = {

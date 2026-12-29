@@ -73,7 +73,7 @@
 - Сервер: `brief` `company_*` `client_analysis*` `page_capture` `pii` `labels`
 - Кабинет: `screens/Brief*` `screens/brief*` `screens/Company*` `screens/companyProfile/` `screens/AnalysisSteps*` `analysis.*` `brief*` `companyForm*` `connectPrompts*` `admin/Brief*`
 - Документы: `CABINET.md` `COMPANY-PROFILE.md` `ONBOARDING.md`
-- Тесты сервера: `cd app && pytest -q tests/test_brief*.py tests/test_company_*.py tests/test_eval_company_profile.py tests/test_client_analysis.py`
+- Тесты сервера: `cd app && pytest -q tests/test_brief*.py tests/test_company_*.py tests/test_eval_company_profile.py tests/test_client_analysis.py tests/test_labels.py tests/test_abroad.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/Brief src/screens/brief src/screens/Company src/screens/companyProfile/ src/screens/AnalysisSteps src/analysis. src/brief src/companyForm src/connectPrompts src/admin/Brief`
 
 ## [Стратегия](code-map/strategy.md)

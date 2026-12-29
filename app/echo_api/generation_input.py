@@ -29,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import client_slug, page_trials, pii, service_hold, service_package, work_access
+from echo_api import client_slug, labels, page_trials, pii, service_hold, service_package, work_access
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.models import Article, Client
@@ -126,6 +126,7 @@ def _plain(value) -> str | None:
 
 def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
     """(строки плана, пропущенные темы). Строка: словарь колонок plan.tsv без ymyl и ключ темы `key`."""
+    keep = brief_mod.client_words(db, client_id)
     taken = {a for (a,) in db.execute(select(Article.slug).where(Article.client_id == client_id))}
     used: set = set()
     rows, skipped = [], []
@@ -155,6 +156,8 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
             continue
         found = sorted(set(pii.kinds(query, names=False) + pii.kinds(asset, names=False)
                            + pii.kinds(field(card.get("segment")), names=False)))
+        if not found and any(labels.found(x, keep, full=True) for x in (query, asset, field(card.get("segment")))):
+            found = ["имя человека"]
         if found:  # plan.tsv уходит за пределы России, как облачный бриф (решение 87): без ПДн в теме
             skip(card, "в запросе или активе похоже на ПДн (%s): исправьте набор тем" % ", ".join(found), "topic_set")
             continue
@@ -269,8 +272,23 @@ def formats_line(standings: dict) -> str:
     return FORMATS_MARK + ",".join(said) + "\n" if said else ""
 
 
-def site_pages_tsv(pages: list, hold: bool = False, long_posts: bool = False, standings: dict | None = None,
-                   links_home: bool = False) -> str:
+def hide_personal(pages: list, keep: frozenset[str]) -> list:
+    """Список страниц для авторов: в title и H1 вместо имен людей и контактов метки, спрятать не вышло: пусто. Страница,
+    у которой личные данные в самом адресе, не уходит."""
+    found = labels.Labels()
+
+    def hide(text: str) -> str:
+        try:
+            return found.hide(text, keep=keep)
+        except labels.Leak:
+            return ""
+
+    return [(url, hide(title), hide(h1)) for url, title, h1 in pages if not labels.in_url(url, keep)]
+
+
+def site_pages_tsv(pages: list, keep: frozenset[str], hold: bool = False, long_posts: bool = False,
+                   standings: dict | None = None, links_home: bool = False) -> str:
+    pages = hide_personal(pages, keep)
     if not pages:
         return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
     marks = (HOLD_MARK + "\n" if hold else "") + (LONG_MARK + "\n" if long_posts else "")
@@ -361,7 +379,8 @@ def export(db: Session, client: Client, admin_user, ymyl_given, plan_sha) -> tup
     files = {"brief-public.md": exported["text"].encode("utf-8"),
              "plan.tsv": plan_tsv(prep["rows"], ymyl).encode("utf-8"),
              "site-pages.tsv": site_pages_tsv(
-                 site_pages(db, client.id), links_home=page_trials.running(db, client.id) is not None).encode("utf-8")}
+                 site_pages(db, client.id), brief_mod.client_words(db, client.id),
+                 links_home=page_trials.running(db, client.id) is not None).encode("utf-8")}
     summary = {"version": prep["plan"]["version"], "plan_sha": prep["plan"]["plan_sha"], "topics": len(prep["rows"]),
                "skipped": len(prep["skipped"]), "brief_sha": exported["full_sha"]}
     return archive(client.slug, files), summary

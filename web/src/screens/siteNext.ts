@@ -100,7 +100,7 @@ export const ownStep = ({ group, next }: SiteSummary): boolean => group === "act
 
 /** Google и соцсети необязательны и группу сайта не меняют, но при их сбое «ничего не нужно» неправда. Яндекс берем только при ok: пока его настраиваем или ждем клиента, он требует действия по праву. */
 export function brokenService(site: SiteSummary) {
-  return site.group === "stopped" || ownStep(site) ? undefined : SERVICES.find((s) => (site.next.code === "ok" || ["google", "telegram", "vk"].includes(s.key)) && site.services[s.key] === "act");
+  return site.group === "stopped" || ownStep(site) ? undefined : SERVICES.find((s) => (site.next.code === "ok" || ["google", "telegram", "vk", "threads"].includes(s.key)) && site.services[s.key] === "act");
 }
 
 /** Шаги о сведениях о компании: в «Клиентах» нажатие по самим словам открывает их, и на просмотр тоже. */
@@ -246,6 +246,7 @@ export const SERVICES: { key: SiteService; name: string; to: string }[] = [
   { key: "site", name: "Публикация", to: BLOG },
   { key: "telegram", name: "Telegram", to: "/connect#telegram" },
   { key: "vk", name: "ВКонтакте", to: "/connect#vk" },
+  { key: "threads", name: "Threads", to: "/connect#threads" },
 ];
 
 export const SERVICE_STATE: Record<SiteServiceState, { mark: string; text: string }> = {

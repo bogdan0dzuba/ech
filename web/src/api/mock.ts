@@ -1541,7 +1541,7 @@ function demoSite(group: SiteGroup, code: string, yandex: SiteServiceState, goog
     group,
     next: { code, who: group === "wait" ? "client" : code === "ok" ? "none" : "me", reason: null, count, date: null },
     package: null, visits: null, report: { auto: false, sent_at: null, problem: null },
-    services: { yandex, google, site, telegram: group === "run" ? "on" : "off", vk: "off" },
+    services: { yandex, google, site, telegram: group === "run" ? "on" : "off", vk: "off", threads: "off" },
     articles: { published: code === "ok" ? 4 : 0, in_review: count ?? 0 },
   };
 }

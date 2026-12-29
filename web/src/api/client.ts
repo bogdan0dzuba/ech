@@ -474,7 +474,8 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
         ? { title: str(plan.title), kind: plan.kind === "trial" || plan.kind === "free" ? plan.kind : "paid", started_on: str(plan.started_on), ends_on: str(plan.ends_on), days_left: days, renew: plan.renew === true, ...(plan.awaits_first_article === true ? { awaits_first_article: true } : {}) }
         : null,
       visits: seen !== null && str(visits.week_start) ? { week_start: str(visits.week_start), count: seen, before: num(visits.before), pct: num(visits.pct) } : null,
-      services: { yandex: state("yandex"), google: state("google"), site: state("site"), telegram: state("telegram"), vk: state("vk") },
+      services: { yandex: state("yandex"), google: state("google"), site: state("site"), telegram: state("telegram"), vk: state("vk"),
+        threads: services.threads === undefined ? "off" : state("threads") },
       report: report && { auto: report.auto === true, sent_at: strOrNull(report.sent_at), problem: report.problem === "failed" || report.problem === "unknown" ? report.problem : null },
       articles: { published: count(articles.published), in_review: count(articles.in_review) },
       ...(Array.isArray(r.gaps) ? { gaps: r.gaps.map(asObj).filter((g) => str(g.code)).map((g) => ({ code: str(g.code), who: str(g.who), count: count(g.count) || null })) } : {}),

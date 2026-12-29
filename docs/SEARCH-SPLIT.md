@@ -1,6 +1,6 @@
 # Запросы по названию компании отдельно
 
-Issue #2055, решение __PR__. Код: `app/echo_api/search_split.py`, `app/echo_api/brand_queries.py`, `web/src/screens/SearchSplitLines.tsx`.
+Issue #2055, решение 2111. Код: `app/echo_api/search_split.py`, `app/echo_api/brand_queries.py`, `web/src/screens/SearchSplitLines.tsx`.
 
 Те, кто искал компанию по названию, и так о ней знали. Рост таких переходов не результат статей, поэтому они показаны отдельно от запросов об услугах.
 

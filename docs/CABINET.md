@@ -2162,7 +2162,7 @@ GA4: текущий день;
   Сервисы маршрут не вызывает: числа старше 15 минут обновляются в фоне (`refreshing`), не в режиме «поддержка»;
   поддержке числа Google не отдаются (решение 110)
 - **GET /api/site/health/search-split**
-  Что делает: переходы и показы из поиска по названию компании отдельно от остальных запросов за последнее собранное окно (до 28 дней) (docs/SEARCH-SPLIT.md, решение __PR__): `{yandex, google}`, у каждой `status` (`ok`, `no_data`), `reason` (`few_data`, `no_name`, `empty`), `from`, `to`, `brand_shows`, `brand_clicks`, `other_shows`, `other_clicks`, `total_clicks` или `null`, если показать нечего.
+  Что делает: переходы и показы из поиска по названию компании отдельно от остальных запросов за последнее собранное окно (до 28 дней) (docs/SEARCH-SPLIT.md, решение 2111): `{yandex, google}`, у каждой `status` (`ok`, `no_data`), `reason` (`few_data`, `no_name`, `empty`), `from`, `to`, `brand_shows`, `brand_clicks`, `other_shows`, `other_clicks`, `total_clicks` или `null`, если показать нечего.
   Поддержке `google` всегда `null` (решение 110)
 - **GET /api/site/health/insights?period=**
   Что делает: блок «Что изменилось и что делать» за тот же период, что плитки (docs/WHAT-CHANGED.md, решение 871;

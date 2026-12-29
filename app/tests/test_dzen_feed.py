@@ -57,6 +57,12 @@ def test_not_a_feed(text):
     assert f.read(text, HOST, NOW) == {"state": "broken", "items": 0, "recent": 0, "bad": 0}
 
 
+def test_empty_item_and_date_without_zone_do_not_break_the_check():
+    zoneless = item(1).replace("+0000", "-0000")
+    text = feed(zoneless, "<item><title>без полей</title></item>", item(2, text="в тексте есть &lt;html"))
+    assert f.read(text, HOST, NOW) == {"state": "ok", "items": 3, "recent": 2, "bad": 1}
+
+
 class Fake:
     def __init__(self, status=200, text="", truncated=False, error=None):
         self.r = site_probe.Response("u", status, [], text.encode(), truncated, [], 1)
@@ -150,6 +156,18 @@ def test_route_reads_only_the_site_of_this_project(web, db, client_id):
     site(db, client_id)
     assert web.get(URL).json()["feed"] == "https://www.kuhni.ru/dzen.xml"
     assert asked == [None, "https://www.kuhni.ru/dzen.xml"]
+
+
+def test_switched_off_blog_and_plain_http_site(web, db, client_id):
+    asked = reads({"state": "not_found", "items": 0, "recent": 0, "bad": 0})
+    site(db, client_id)
+    db.add(ClientBlog(client_id=client_id, host=HOST, verify_token="a" * 32, verified_at=now(), enabled=False,
+                      description=""))
+    db.commit()
+    assert web.get(URL).json()["managed"] is False
+    site(db, client_id, "http://kuhni.ru")
+    assert web.get(URL).json()["feed"] is None
+    assert asked == ["https://www.kuhni.ru/dzen.xml", None]
 
 
 def test_reading_goes_only_to_the_same_site(monkeypatch):

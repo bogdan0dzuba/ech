@@ -55,7 +55,7 @@ def _recent(raw: str | None, at: datetime) -> bool:
 def read(text: str, host: str, at: datetime) -> dict:
     """Что в ленте. bad: статьи со ссылкой на другой домен, без текста или картинки: за них Дзен может отказать."""
     empty = {"state": BROKEN, **NOTHING}
-    if "<!DOCTYPE" in text or "<!ENTITY" in text:  # в ленте им делать нечего, а раскрытие сущностей займет память
+    if "<!DOCTYPE" in text:  # в ленте им делать нечего, а раскрытие сущностей займет память
         return empty
     try:
         root = ElementTree.fromstring(text.lstrip("\ufeff \r\n\t"))

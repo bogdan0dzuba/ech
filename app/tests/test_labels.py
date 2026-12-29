@@ -2,6 +2,7 @@
 import re
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -217,6 +218,27 @@ def test_person_in_the_address_of_a_page(path, there):
     assert labels.in_url("https://a.ru" + path, KEEP) == there
 
 
+@pytest.mark.parametrize("tail,there", [
+    ("?врач=Анна Петрова", True), ("?врач=Петров+И.П.", True), ("?имя=Мария&x=1", True), ("#анна-петрова", True),
+    ("#" + quote("иванов_иван"), True), ("?d=" + quote("Петров Иван".encode("cp1251")), True),
+    ("?d=" + quote(quote("Иван Петров")), True), ("?email=a.b%40mail.ru", True),
+    ("?tel=+79031234567", True), ("?tel=%2B79031234567", True), ("?p=89031234567", True),
+    ("?q=8+(903)+123-45-67", True),
+    ("?phone=9031234567", True), ("?t=+375291234567", True),
+    ("#королев_лев", True), ("?лев&королев", False),
+    ("?имя=" + quote("Петров") + "%D0", True), ("?a=" + quote("Анна Петрова") + "&b=%FF%E0", True),
+    ("?Лев,врач", True), ("?phone[0]=9031234567", True), ("?phone1=9031234567", True), ("?p=8.903.123.45.67", True),
+    ("?p=+7%C2%A0903%C2%A01234567", True), ("?contact=9031234567", True),
+    ("?ELEMENT_ID=79031234567", False), ("?mobile_v=1735430400", False), ("?автомобиль=1234567890", False),
+    ("?page=2", False), ("?id=1234567890", False), ("?yclid=1234567890123456789", False), ("?hotel=1234567890", False),
+    ("?mobile=1&id=1234567890", False), ("?date=2026-12-29", False), ("?город=Владимир&цвет=белый", False),
+    ("?q=ремонт+квартир", False), ("#услуги-и-цены", False), ("?tab=салон-анна", False)])
+def test_person_after_the_path_of_a_page(tail, there):
+    """Строка запроса и якорь: такой же адрес, как путь."""
+    for page in ("https://a.ru/vrach", "/vrach", "https://a.ru"):
+        assert labels.in_url(page + tail, KEEP) == there
+
+
 @pytest.mark.parametrize("name", ["ИП Иванов Иван", "Чуйков Владимир", "Мария Орлова"])
 def test_a_person_is_not_a_company_name(name):
     assert labels.public_words(name) == labels.public_words("")
@@ -408,6 +430,52 @@ def test_surname_after_a_job_is_hidden_even_if_the_brief_has_the_word(company, t
 def test_brand_after_a_name_stays():
     keep = labels.public_words("Салон Береза")
     assert Labels().hide("Мастер Ольга\nБереза работает", keep=keep) == "Мастер ИМЯ1\nБереза работает"
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Кириллова Анна Петровна", "ЛИЧНОЕ1"), ("Врачи:\n1. Щелкова Дарья\n(Пак Елена Юрьевна)",
+     "Врачи:\n1. ЛИЧНОЕ1\n(ЛИЧНОЕ2)"),
+    ("Кириллова А. П.", "ЛИЧНОЕ1"), ("Тополь А. И., хирург", "ЛИЧНОЕ1, хирург"), ("Родина Вера", "ЛИЧНОЕ1"),
+    ("Кириллова-Белых Анна", "ЛИЧНОЕ1"), ("Зима-Береза Анна", "ЛИЧНОЕ1"),
+    ("замена полов ольга", "замена полов ИМЯ1"), ("кириллова анна петровна", "ЛИЧНОЕ1"), ("анна кириллова", "ЛИЧНОЕ1"),
+    ("Фирма А. С. Петров", "Фирма ЛИЧНОЕ1"), ("Директор А. С.", "Директор ЛИЧНОЕ1"),
+    ("Кухни Анна Петровна", "Кухни ЛИЧНОЕ1"),
+    ("окна в саратове ольга", "окна в саратове ИМЯ1"), ("замеры ольга делает", "замеры ИМЯ1 делает")])
+@pytest.mark.parametrize("keep", [None, KEEP])
+def test_last_name_first_in_a_list(text, hidden, keep):
+    """Фамилия, которую словарь знает только городом или словом, стоит в списке перед именем."""
+    one = Labels()
+    assert one.hide(text, keep=keep) == hidden and one.restore(hidden) == text
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Договор А. И.\nДоговор подписан", "ЛИЧНОЕ1\nДоговор подписан"),
+    ("Кириллова А. И. ведет прием\nКириллова ждет", "ЛИЧНОЕ1 ведет прием\nИМЯ1 ждет"),
+    ("Мастер Анна Кириллова-Белых", "Мастер ЛИЧНОЕ1"), ("ильина анна", "ЛИЧНОЕ1")])
+@pytest.mark.parametrize("keep", [None, KEEP])
+def test_word_beside_a_name(text, hidden, keep):
+    """Приемка PR 1978: слово перед инициалами в остальном файле остается, фамилия через дефис прячется целиком."""
+    assert Labels().hide(text, keep=keep) == hidden
+
+
+def test_long_list_with_initials_is_quick():
+    """Проход «сломай сам»: поиск городов по всему тексту на каждом имени занимал 30 с."""
+    start = time.process_time()
+    Labels().hide("Договор А. И.\n" * 7000, keep=KEEP)
+    assert time.process_time() - start < 15
+
+
+@pytest.mark.parametrize("text", ["ильина а. п.", "кириллова а. п."])
+def test_lower_case_last_name_with_initials(text):
+    assert Labels().hide(text, keep=KEEP) == "ЛИЧНОЕ1"
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Матвеев Курган Анна Ивановна", "Матвеев Курган ЛИЧНОЕ1"), ("Сергиев Посад Вера", "Сергиев Посад ИМЯ1"),
+    ("Мастер Анна сергиев посад", "Мастер ИМЯ1 сергиев посад")])
+def test_town_beside_a_name_stays(text, hidden):
+    """Города решения 1970 правило «фамилия рядом с именем» не забирает."""
+    assert Labels().hide(text, keep=KEEP, towns=True) == hidden
 
 
 def test_sole_trader_is_not_a_brand():

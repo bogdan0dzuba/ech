@@ -21,7 +21,7 @@
 import re
 import unicodedata
 from functools import lru_cache
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from echo_api import pii
 from echo_api.query_mask import _morph
@@ -134,6 +134,10 @@ _JOB = re.compile(
 _WORKER = re.compile(rf"(?i){_CUE_WORDS}|{_JOB_WORDS}|\b(?:хирург|стоматолог|терапевт|ортодонт|стаж)")
 _URL_PHONE = re.compile(
     r"(?<!\d)(?:\+7[ \-()]*(?:\d[ \-()]*){9}\d|[78][ \-(]+\d{3}[ \-)]+\d{3}[ \-]?\d\d[ \-]?\d\d)(?!\d)")
+# после «?» и «#» и без «+7»: мобильный или то, что названо телефоном
+_TAIL_PHONE = re.compile(r"(?<!\d)(?<!(?i:id)=)[78][ .\-(+]*9(?:[ .\-()+]*\d){9}(?!\d)|\+(?:[ .\-()]*\d){10,14}(?!\d)"
+                         r"|(?i:(?<!ho)(?<!hos)tel(?!egram)|phone|(?<!auto)mob(?!ile_v)|whatsapp|viber|contact"
+                         r"|(?<!авто)моб|тел|контакт)[^&;=#\d]{0,20}(?:\d{1,2}\]?=|=)?(?:[ .\-()+]*\d){10,14}(?!\d)")
 # «- Катя, стаж 5 лет»: пункт списка людей
 _AFTER = re.compile(r"[ \t*_»\"]*(?:$|[\n,:;(]|[-–—][ \t]|[ \t]и[ \t]+[А-ЯЁ])")
 _INITIALS = re.compile(r"(?i)\b([а-яё]{3,})[ \t]+[а-яё]\.[ \t]?[а-яё]\b\.?")  # «петров и.р.»
@@ -351,15 +355,22 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
         or does and _ends_surname(word) and _tag(low, "inan") < 0.5)
 
 
+def _low_pair(text: str, a: re.Match, b: re.Match) -> bool:
+    """«анна кириллова» строчными: фамилию словарь знает только городом."""
+    return (_clear_name(a[0]) and _last_name(b[0]) or _clear_name(b[0]) and _last_name(a[0])) \
+        and not _IN_TOWN.search(text[max(0, a.start() - 20):a.start()])
+
+
 def _people(text: str, keep: frozenset[str], listed: bool = False) -> list[tuple[int, int, str]]:
     towns = {m.start() for a, b in _towns(text, listed) for m in _WORD.finditer(text, a, b)}
     words = [m for m in _WORD.finditer(text) if m.start() not in towns]
     out = [(m.start(), m.end(), NAME) for m in words if _is_person(text, m, keep)]
     for a, b in zip(words, words[1:]):  # «Анна Мельник» и «иванов иван» прячем, даже если «Анна» это название компании
-        if _NEAR.fullmatch(text, a.end(), b.start()) and _pair(a[0], b[0]) and (
+        if _NEAR.fullmatch(text, a.end(), b.start()) and (_pair(a[0], b[0]) or _low_pair(text, a, b)) and (
                 _lemmas(a[0].lower()).isdisjoint(_BRANDS) or _lemmas(b[0].lower()).isdisjoint(_BRANDS)):
             out.append((a.start(), b.end(), NAME))
-    return out + [(m.start(), m.end(), NAME) for m in _INITIALS.finditer(text) if _person(m[1].lower())[1] >= 0.5]
+    return out + [(m.start(), m.end(), NAME) for m in _INITIALS.finditer(text)
+                  if _person(m[1].lower())[1] >= 0.5 or _last_name(m[1])]
 
 
 def _brand(found: str, keep: frozenset[str]) -> bool:
@@ -388,13 +399,33 @@ def found(text: str, keep: frozenset[str], *, full: bool = False) -> bool:
         return True
 
 
+def _letters(coded: re.Match) -> str:
+    raw = bytes.fromhex(coded[0].replace("%", ""))
+    plain = raw.decode(errors="ignore")  # лишний или обрезанный байт имя не портит
+    return plain if not plain.isascii() or raw.isascii() else raw.decode("cp1251", errors="ignore")
+
+
+def _decoded(part: str) -> str:
+    """Часть адреса буквами: бывает закодирована дважды и в старой кодировке сайта (cp1251)."""
+    for _ in range(3):
+        plain = re.sub(r"(?:%[0-9A-Fa-f]{2})+", _letters, part)
+        if plain == part:
+            break
+        part = plain
+    return part
+
+
 def in_url(url: str, keep: frozenset[str]) -> bool:
-    """Человек или контакт в самом адресе страницы. Номера товаров («/product/1234567890») это не телефоны.
-    Имя латиницей («/doctors/anna-smirnova») не узнаем."""
-    path = unquote(urlsplit(url).path) if "://" in url else unquote(url)
-    words = re.sub(r"[/_.\-]+", " ", path)
-    return bool(EMAIL.search(path) or _URL_PHONE.search(path) or any(k[2] != OTHER or _full_name(words[k[0]:k[1]])
-                for k in _people(words, keep)))
+    """Человек или контакт в самом адресе страницы: в пути, строке запроса и якоре. Номера товаров
+    («/product/1234567890») это не телефоны. Имя латиницей («/doctors/anna-smirnova») не узнаем."""
+    head = re.split(r"[?#]", url, maxsplit=1)[0]
+    path, tail = _decoded(urlsplit(head).path if "://" in head else head), _decoded(url[len(head):])
+    tail = re.sub(r"\s", " ", tail)
+    if any(EMAIL.search(x) or _URL_PHONE.search(x) for x in (path, tail)) or _TAIL_PHONE.search(tail):
+        return True
+    # параметры строками, чтобы слова разных не сложились в имя с фамилией
+    said = re.sub(r"[^\w\n,:]+|_+", " ", re.sub(r"[&;?#]", "\n", tail))
+    return bool(_people(re.sub(r"[/_.\-]+", " ", path), keep) or _people(said, keep))
 
 
 def _trim(text: str, found: re.Match) -> tuple[int, int]:
@@ -434,6 +465,45 @@ def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
     return start - len(initials[0]) if initials else start, end
 
 
+_LAST = r"[А-ЯЁа-яё]{3,}(?:-[А-ЯЁа-яё]{3,})?"
+_LAST_BEFORE, _LAST_AFTER = re.compile(rf"(?<![\w-])({_LAST})(?:[ \t]+|-)\Z"), re.compile(rf"[ \t]+({_LAST})(?![\w-])")
+_IN_TOWN = re.compile(r"(?i)\b(?:в|во|из|под|до|по|г\.?|гор\.|город\w*)[ \t]*\Z")  # «в Саратове Анна принимает»
+
+
+def _last_name(word: str) -> bool:
+    """Слово рядом с именем это фамилия, даже если словарь знает его только городом или словом."""
+    if word[0].isupper():
+        return any(_beside_name(x) or x.lower() in _WORD_SURNAMES for x in word.split("-") if x[0].isupper())
+    return bool(_SURNAME_END.search(word)) and (
+        _tag(word, "Geox") > 0 or _person(word)[1] >= 0.1)
+
+
+def _long_town(text: str, start: int, end: int) -> bool:
+    """Здесь город из нескольких слов («Сергиев Посад Анна Петровна»), а не фамилия."""
+    left = max(0, start - 20)
+    return any(left + m.start() < end and start < left + m.end() for m in _TOWN_LONG.finditer(text[left:end + 20]))
+
+
+def _with_last_name(text: str, start: int, end: int) -> tuple[int, int]:
+    """Имя, имя с отчеством или инициалы вместе с фамилией: в списках она стоит первой, а просьбы пишут строчными."""
+    words = _LETTERS.findall(text[start:end])
+    if not any(len(w) == 1 or _clear_name(w) or w[0].isupper() and _likely(w.lower())[0] >= 0.04
+               or _tag(w.lower(), "Patr") > 0 for w in words):
+        return start, end
+    before = _LAST_BEFORE.search(text[max(0, start - 60):start])
+    # «Тополь А. И.»: перед одними инициалами любое слово, кроме должности
+    alone = len(words) == 2 and max(map(len, words)) == 1 and not re.match(r"[ \t]*[А-ЯЁ]", text[end:end + 9])
+    if before and (_last_name(before[1]) or alone and before[1][0].isupper() and not _CUE.search(before[0])):
+        at = start - len(before[0])
+        if not _IN_TOWN.search(text[max(0, start - 80):at]) and not _long_town(text, at, start):
+            return at, end
+    after = _LAST_AFTER.match(text, end)
+    if after and (after[1].islower() or "-" in after[1]) and _last_name(after[1]) \
+            and not _long_town(text, end, after.end()):
+        return start, after.end()
+    return start, end
+
+
 def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
            keep: frozenset[str] | None = None, towns: bool = False) -> list[tuple[int, int, str]]:
     """seen: слова уже спрятанных имен, с заглавной прячем их везде («Директор Мельник. Мельник просит»)."""
@@ -454,6 +524,8 @@ def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
         found += [(*_beside(text, m.start(), m.end(), ask), NAME)
                   for m in _WORD.finditer(text) if _is_name(text, m, ask)
                   and (keep is None or m[0][0].islower() and not _kept(m[0], keep))]
+    sure = {i for a, b, kind in found if kind == NAME for i in range(a, b)}
+    found = [(*_with_last_name(text, a, b), kind) if kind == NAME else (a, b, kind) for a, b, kind in found]
     if names:  # фамилия, похожая на обычное слово, на новой строке после спрятанного имени (#800)
         ends = {end for _, end, kind in found if kind == NAME}
         found += [(*m.span(2), NAME) for m in _BREAK.finditer(text)
@@ -461,7 +533,8 @@ def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
                   and (keep is None or not _kept(m[2], keep))]
         if seen is not None:
             seen |= {w[0].lower() for a, b, kind in found if kind == NAME for w in _WORD.finditer(text, a, b)
-                     if len(w[0]) > 3 and w[0][0].isupper() and (keep is None or not _kept(w[0], keep))}
+                     if len(w[0]) > 3 and w[0][0].isupper() and (keep is None or not _kept(w[0], keep))
+                     and (w.start() in sure or _last_name(w[0]))}  # «Договор А. И.»: слово «договор» дальше остается
             found += [(*m.span(), NAME) for m in _WORD.finditer(text) if m[0][0].isupper() and m[0].lower() in seen]
         for rx in (_LATIN, _LATIN_NAME) if keep is None else (_LATIN_NAME,):  # «Villeroy Boch» в анкете это марка
             for m in rx.finditer(text):

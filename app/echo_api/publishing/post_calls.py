@@ -29,9 +29,10 @@ MAX_CALL = 200  # знаков UTF-16: это строка, а не второй
 HOSTS = frozenset({"t.me", "telegram.me", "vk.com", "m.vk.com", "vk.ru", "vk.me", "max.ru", "ok.ru", "m.ok.ru",
                    "dzen.ru"})
 
-_ADDRESS = re.compile(r"(?:(\w+)://)?((?:[\w-]+\.)+(?:[a-z][a-z0-9-]+|рф|рус|онлайн|сайт|дети|бел|укр))(?![\w-])(?::\d+)?(?:[/?#]\S*)?", re.I)
-# похоже на адрес, но зону мы не знаем: «evil.москва», «http://1.2.3.4». Сеть сделает из этого ссылку
-_STRANGE = re.compile(r"://|[^\W\d_]{2,}\.[^\W\d_]{2,}|(?:\d{1,3}\.){3}\d")
+# зона любая: у сайта клиента бывает и «.москва», а чужой адрес в любой зоне станет ссылкой
+_ADDRESS = re.compile(r"(?:(\w+)://)?((?:[\w-]+\.)+(?:[a-z][a-z0-9-]+|[^\W\d_]{2,}))(?![\w-])(?::\d+)?(?:[/?#]\S*)?", re.I)
+_STRANGE = re.compile(r"://|(?:\d{1,3}\.){3}\d")  # адрес без имени: «http://1.2.3.4»
+_GLUED = re.compile(r"((?<=[а-яё])|(?<![\w.-])\d+)\.(?=[А-ЯЁ])|(?<![\w.-])(\d+)\.(?=[а-яё])")  # «Здравствуйте.Пишите», «1.пишите»
 _MENTION = re.compile(r"(?<![\w.@/])@[A-Za-z]\w{3,31}(?![\w@.]*@)")
 _MARKUP = re.compile(r"[\[\]{}<>*`|\\]|://\s")
 _BIDI = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
@@ -64,10 +65,16 @@ class CallError(ValueError):
         self.code = code
 
 
+def unglue(text: str) -> str:
+    """Забытый пробел после точки, а не адрес: «Здравствуйте.Пишите»."""
+    return _GLUED.sub(lambda m: (m[1] or m[2] or "") + ". ", text)
+
+
 def clean(text: str, channel: str, site_url: str) -> str:
     """Призыв одной строкой или CallError."""
     text = " ".join(_BIDI.sub("", unicodedata.normalize("NFC", text)).split())
     text = re.sub(r"^(?:[-•–—]\s+)+", "", text)  # «- » в начале строки Telegram показал бы пунктом списка
+    text = unglue(text)
     if not any(ch.isalpha() for ch in text):
         raise CallError("call_empty")
     if len(text) > MAX_CALL:

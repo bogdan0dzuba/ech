@@ -54,6 +54,7 @@ class Retryable(ProviderError):
     """Отказ стороны поставщика с известной стоимостью (перегрузка, временная ошибка): вопрос можно повторить."""
 
     code = "retryable"
+    status: int | None = None  # код ответа HTTP, если он был
 
 
 class AccessRefused(ProviderError):

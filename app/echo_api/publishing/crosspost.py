@@ -25,6 +25,7 @@ from echo_api.models import (
     AuditLog,
     ChannelAutopost,
     Client,
+    DraftVersion,
     Publication,
     PublisherGuard,
     Site,
@@ -39,6 +40,7 @@ from .content import (
     HANDED,
     MANUAL_CHANNELS,
     _shown,
+    approve_variant,
     audit,
     decline_channel,
     is_file_gone,
@@ -49,6 +51,7 @@ from .content import (
 from .marker import TOKEN_LEN, VariantError, article_link, channel_key, host_belongs, sha256_text
 
 CHANNELS = ("tg", "vk", "threads")  # каналы, где анонс уходит сам
+REWRITE_BUSY = timedelta(minutes=5)  # переделка черновика дольше не идет: сервер перезапустили на полпути
 WINDOW = timedelta(days=7)  # старше: новость устарела, анонс не готовим
 BATCH = 200
 
@@ -113,6 +116,13 @@ def revoke(db: Session, client_id, channel: str, *, user_id, now: datetime, role
 def _drop_waiting(db: Session, client_id, channel: str, now: datetime) -> None:
     """Собранные сервером анонсы, которые не начали отправлять: строка и вариант удаляются. Готовые анонсы каналов, где
     возможна ручная публикация (content.MANUAL_CHANNELS), возвращаются человеку."""
+    # «Утвердить» клиента относилось к этому каналу: включат другой или этот снова, согласие нужно новое
+    db.execute(update(ArticleVariant).where(
+        ArticleVariant.client_id == client_id, ArticleVariant.channel == channel, ArticleVariant.edited_at.is_not(None),
+        select(Publication.id).where(Publication.variant_id == ArticleVariant.id, Publication.status == "pending",
+                                     Publication.maybe_posted.is_(False)).exists())
+        .values(approved_sha256=None, approved_at=None, approved_by=None, updated_at=now)
+        .execution_options(synchronize_session=False))
     if channel in MANUAL_CHANNELS:
         _to_person(db, select(ArticleVariant.id).where(
             ArticleVariant.client_id == client_id, ArticleVariant.channel == channel,
@@ -150,7 +160,8 @@ def expire(db: Session, now: datetime) -> int:
     old = (select(ArticleVariant).join(Publication, Publication.variant_id == ArticleVariant.id)
            .join(site_pub, and_(site_pub.article_id == ArticleVariant.article_id, site_pub.channel == "site"))
            .where(or_(ArticleVariant.origin == "auto", ArticleVariant.channel.in_(MANUAL_CHANNELS)),
-                  ArticleVariant.approved_by.is_(None), Publication.mode == "auto", Publication.status == "pending",
+                  ArticleVariant.approved_by.is_(None), ArticleVariant.edited_at.is_(None),
+                  Publication.mode == "auto", Publication.status == "pending",
                   Publication.maybe_posted.is_(False), Publication.restore_check.is_(False),
                   site_pub.published_at < now - WINDOW).limit(BATCH))
     clients = {v.client_id for v in db.scalars(old)}
@@ -160,6 +171,13 @@ def expire(db: Session, now: datetime) -> int:
         _to_person(db, [v.id for v in late if v.origin == "import"], now)
         drop_auto(db, client_id, [v for v in late if v.origin == "auto"], now)
     return len(clients)
+
+
+def rewriting(article_id, channel, now: datetime):
+    """Пост сейчас переделывают по просьбе клиента (rewrite.py): прежний текст не отправляем."""
+    return select(DraftVersion.id).where(
+        DraftVersion.article_id == article_id, DraftVersion.channel == channel, DraftVersion.status == "working",
+        DraftVersion.created_at > now - REWRITE_BUSY).exists()
 
 
 def may_send(now: datetime):
@@ -172,7 +190,8 @@ def may_send(now: datetime):
     return select(auto.client_id).where(
         auto.client_id == Publication.client_id, auto.channel == Publication.channel, auto.enabled.is_(True),
         select(Site.id).where(Site.client_id == auto.client_id, Site.url == auto.site_url).correlate(auto).exists(),
-        or_(ArticleVariant.approved_by.is_not(None), late)).correlate(Publication, ArticleVariant).exists()
+        or_(ArticleVariant.approved_by.is_not(None), late),
+        ~rewriting(Publication.article_id, Publication.channel, now)).correlate(Publication, ArticleVariant).exists()
 
 
 def sendable(db: Session, publication_id, now: datetime) -> bool:
@@ -219,14 +238,21 @@ def _candidates(now: datetime):
                                         ArticleVariant.channel == ChannelAutopost.channel))
         .where(ChannelAutopost.enabled.is_(True), ChannelAutopost.channel.in_(CHANNELS),
                site_pub.status == "published", site_pub.url.is_not(None), site_pub.url != "",
-               site_pub.published_at >= ChannelAutopost.since, site_pub.published_at >= now - WINDOW,
+               # утвержденному клиентом тексту срок не важен: клиент мог думать дольше
+               or_(and_(site_pub.published_at >= ChannelAutopost.since, site_pub.published_at >= now - WINDOW),
+                   and_(ArticleVariant.edited_at.is_not(None),
+                        ArticleVariant.approved_sha256 == ArticleVariant.content_sha256)),
                Article.source == "import", Article.withdrawn_at.is_(None), Article.status == "approved",
                Article.approved_sha256 == Article.content_sha256,
                Client.publishing_paused_at.is_(None), service_hold.not_held(Client.id, service_hold.LIGHT, now),
                or_(and_(own.id.is_(None), ArticleVariant.id.is_(None)),
                    and_(own.status == "pending", own.maybe_posted.is_(False),
-                        or_(and_(own.mode == "auto", ArticleVariant.approved_sha256.is_(None)),
-                            and_(own.mode == "manual", ~shown)))),
+                        # текст, который менял клиент, ждет его «Утвердить» (rewrite.py)
+                        or_(and_(own.mode == "auto", ArticleVariant.approved_sha256.is_(None),
+                                 ArticleVariant.edited_at.is_(None)),
+                            and_(own.mode == "manual", ~shown,
+                                 or_(ArticleVariant.edited_at.is_(None),
+                                     ArticleVariant.approved_sha256 == ArticleVariant.content_sha256))))),
                ~closed, func.coalesce(published_file_gone(), False).is_(False))
     )
 
@@ -253,8 +279,9 @@ def prepare(db: Session, client_id, article_id, channel: str, now: datetime) -> 
                                                  ArticleVariant.channel == channel)
                     .execution_options(populate_existing=True))
     if var is not None:
-        db.execute(update(ArticleVariant).where(ArticleVariant.id == var.id).values(
-            approved_sha256=ArticleVariant.content_sha256, approved_at=now, approved_by=None, updated_at=now))
+        if var.edited_at is None:  # иначе согласие клиента уже стоит
+            db.execute(update(ArticleVariant).where(ArticleVariant.id == var.id).values(
+                approved_sha256=ArticleVariant.content_sha256, approved_at=now, approved_by=None, updated_at=now))
         if channel in MANUAL_CHANNELS:
             site = _site_row(db, article_id)
             db.execute(update(Publication).where(Publication.variant_id == var.id, Publication.mode == "manual").values(
@@ -353,7 +380,8 @@ def _will_go(db: Session, art: Article, pub: Publication | None, var: ArticleVar
         return True
     if not host_belongs(site.url or "", _site(db, art.client_id)):
         return False  # статья вышла не на сайте клиента: ссылку на чужой адрес публикатор не отправит
-    if pub is not None and pub.mode == "auto" and var.approved_by is not None:
+    if pub is not None and var is not None and (
+            var.edited_at is not None or pub.mode == "auto" and var.approved_by is not None):
         return True
     row = get(db, art.client_id, channel)
     return site.published_at is not None and site.published_at >= max(row.since, now - WINDOW)
@@ -372,6 +400,41 @@ def _draft(db: Session, art: Article, channel: str) -> str | None:
                        post_calls.text_for(db, art.client_id, art.id, channel))
     except (announce.NoText, VariantError, telegram_publisher.PostError, ValueError):
         return None
+
+
+def draft_body(db: Session, art: Article, channel: str) -> str | None:
+    """Текст поста без призыва: готовый или тот, который сервер соберет."""
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == art.id, ArticleVariant.channel == channel)
+                    .execution_options(populate_existing=True))
+    return var.body if var is not None else _draft(db, art, channel)
+
+
+def sample_link(db: Session, art: Article, channel: str) -> str:
+    """Ссылка статьи с метками или похожая на нее: нужна для длины поста."""
+    site = _site_row(db, art.id)
+    return article_link((site.url if site is not None else None) or _page(art, _site(db, art.client_id)), channel,
+                        "0" * TOKEN_LEN)
+
+
+def maybe_lost(db: Session, art: Article) -> bool:
+    site = _site_row(db, art.id)
+    return site is not None and _maybe_lost(db, art, site)
+
+
+def approve_edited(db: Session, art: Article, channel: str, sha: str, on: bool, *, user_id, now: datetime) -> bool:
+    """Согласие клиента с текстом, который он менял. False: текст уже другой или клиент его не менял."""
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == art.id, ArticleVariant.channel == channel)
+                    .execution_options(populate_existing=True))
+    if var is None or var.edited_at is None or var.content_sha256 != sha:
+        return False
+    if (var.approved_sha256 == sha) == on:
+        return True
+    if not on:
+        var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
+        audit(db, art.client_id, "variant_unapproved", role="client", user_id=user_id, object_id=art.id, now=now,
+              channel=channel)
+        return True
+    return approve_variant(db, art.client_id, art.id, channel, sha, user_id=user_id, role="client", now=now)
 
 
 def _broken(db: Session, client_id, channel: str) -> bool:
@@ -422,9 +485,8 @@ def _with_call(db: Session, art: Article, body: str, channel: str, sent: Publica
     нем тот, что был при отправке. fits: False, если площадка с ним пост не примет, тогда
     пост уйдет без него. common: призыв для всех постов сети. last: что подставить, когда клиент пишет новый."""
     text = sent.call_text or "" if sent is not None else post_calls.text_for(db, art.client_id, art.id, channel)
-    site, site_url = _site_row(db, art.id), _site(db, art.client_id)
     try:
-        link = article_link((site.url if site is not None else None) or _page(art, site_url), channel, "0" * TOKEN_LEN)
+        link = sample_link(db, art, channel)
         body, fits = post_calls.attach(body, text, channel, link)
     except VariantError:  # с таким адресом статьи анонс не уйдет и без призыва
         fits = not text

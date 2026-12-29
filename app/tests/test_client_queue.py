@@ -316,6 +316,8 @@ def test_cabinet_names_one_reason_and_publisher_agrees(db, monkeypatch):
     assert told() == "index"
     assert articles_routes.get_auto_accept(SimpleNamespace(client=client), db)["stopped"] == "index"
     assert taken(db) == 0
+    db.get(PageWatch, cid).enabled = False  # проверка страниц выключена, а запрет держит (docs/PAGE-WATCH.md, раздел 3)
+    assert told() == "index" and taken(db) == 0
     client = db.get(Client, cid)
     client.publishing_paused_at = T0
     assert told() == "paused"

@@ -121,6 +121,7 @@ import {
   type Project,
   type NotifyBot,
   type VkKeyState,
+  type DraftRewriteState,
   type BankIncome,
   type TeamAlertChat,
   type TeamAlertCode,
@@ -1593,15 +1594,29 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const threadsNow = () => ({ ...(threadsStates.get(telegramKey()) ?? threadsEmpty()) });
   const telegramKey = () => activeProject() ?? "default";
   const declinedAnnouncements = new Set<string>();
+  type DemoDraft = { list: { id: string; ask: string; extra: string }[]; at: number; approved: boolean };
+  const demoDrafts = new Map<string, DemoDraft>(); // версии черновика поста по статье
   const postCalls = new Map<string, string>(); // призывы: по статье и общий (ключ "")
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
     if (declinedAnnouncements.has(a.id)) return { ...a, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
     const on = (telegramStates.get(telegramKey())?.autopost || params.get("mock_posts") === "1") && ["in_review", "approved", "scheduled"].includes(a.status);
-    const body = `**${a.title}**\n\nРазбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета\n\n[Читать статью]({{article_url}})`;
+    const dr = demoDrafts.get(a.id);
+    const body = `**${a.title}**\n\n${dr?.list[dr.at].extra ?? ""}Разбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета\n\n[Читать статью]({{article_url}})`;
     const common = postCalls.get("") ?? "";
     const text = postCalls.get(a.id) ?? common;
     const withCall = text ? body.replace("[Читать статью]", `${text}\n\n[Читать статью]`) : body;
-    return { ...a, announcements: on ? [{ channel: "tg", state: "planned", body: withCall, url: null, waits_channel: false, to_dzen: false, call: { text, fits: true, common, last: [...postCalls.values()].filter(Boolean).pop() ?? "" } }] : [] };
+    return { ...a, announcements: on ? [{ channel: "tg", state: "planned", body: withCall, url: null, waits_channel: false, to_dzen: false, call: { text, fits: true, common, last: [...postCalls.values()].filter(Boolean).pop() ?? "" },
+      draft: { sha: dr ? `demo${dr.at}` : null, edited: !!dr, approved: !!dr?.approved, can_rewrite: true, left: 30 - [...demoDrafts.values()].reduce((n, x) => n + x.list.length - 1, 0), busy: false,
+        versions: (dr?.list ?? []).map((v, n) => ({ id: v.id, ask: v.ask, current: n === dr?.at, note: null })) } }] : [] };
+  };
+  const demoDraftArticle = async (id: string, channel: string) => {
+    need();
+    await delay();
+    if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+    const a = state.articles.find((x) => x.id === id);
+    if (!a || channel !== "tg") throw new ApiRequestError("not_found", 404);
+    if (withAnnouncements(a).announcements?.[0]?.state !== "planned") throw new ApiRequestError("not_decidable", 409);
+    return a;
   };
   const handedOver = new Set<string>();
   const accessLinks = new Map<string, import("./types").AccessLink>();
@@ -1700,6 +1715,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   ];
   let demoThreadsApp: import("./types").ThreadsAppState = { configured: false, app_id: null, updated_at: null, redirect_uri: "https://api.echo-ai.tech/auth/threads/callback" };
   let demoVkKey: VkKeyState = { configured: false, key_hint: "", updated_at: null };
+  const demoRewrite: DraftRewriteState = { enabled: true, has_key: true, month_kop: 41260, asks: 118, clients: 9, client_cap_kop: 30000, client_asks: 30 };
   let demoSiteBot = { linked: false, code_pending: false, bot: "echo_demo_bot" };
   const leadCounts = () => ({
     new: demoLeads.filter((l) => l.status === "new").length,
@@ -4159,6 +4175,29 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       else postCalls.delete("");
       return withAnnouncements(a);
     },
+    async rewriteDraft(id, channel, ask) { // демо не пишет текст, а показывает путь: новая версия с пометкой о просьбе
+      const a = await demoDraftArticle(id, channel);
+      if (/скидк/i.test(ask)) throw new ApiRequestError("rewrite_ad", 409);
+      const dr = demoDrafts.get(id) ?? { list: [{ id: "v0", ask: "", extra: "" }], at: 0, approved: false };
+      dr.list.push({ id: `v${dr.list.length}`, ask, extra: "Здесь будет текст, переписанный по вашей просьбе.\n\n" });
+      demoDrafts.set(id, { ...dr, at: dr.list.length - 1, approved: false });
+      return withAnnouncements(a);
+    },
+    async setDraftVersion(id, channel, version) {
+      const a = await demoDraftArticle(id, channel);
+      const dr = demoDrafts.get(id);
+      const at = dr?.list.findIndex((v) => v.id === version) ?? -1;
+      if (!dr || at < 0) throw new ApiRequestError("not_found", 404);
+      demoDrafts.set(id, { ...dr, at, approved: false });
+      return withAnnouncements(a);
+    },
+    async approveDraft(id, channel, { sha, on }) {
+      const a = await demoDraftArticle(id, channel);
+      const dr = demoDrafts.get(id);
+      if (!dr || sha !== `demo${dr.at}`) throw new ApiRequestError("stale_version", 409);
+      demoDrafts.set(id, { ...dr, approved: on });
+      return withAnnouncements(a);
+    },
     async declineAnnouncement(id, channel) {
       need();
       await delay();
@@ -5527,6 +5566,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           failing: [{ title: "Операции банка в «Финансах»", errors: 4, overdue: true, last_ok_at: new Date(Date.now() - 8 * 3600_000).toISOString() }],
         },
       };
+    },
+    async getDraftRewrite() {
+      needAdmin();
+      await delay(150);
+      return { ...demoRewrite };
+    },
+    async setDraftRewrite(enabled) {
+      needAdmin();
+      await delay(300);
+      demoRewrite.enabled = enabled;
+      return { ...demoRewrite };
     },
     async getVkKey() {
       needAdmin();

@@ -795,6 +795,31 @@ export interface Announcement {
   call?: AnnouncementCall | null;
   /** Дзен повторит этот пост Telegram. */
   to_dzen?: boolean;
+  /** Черновик, который клиент может переделать. null: пост уже ушел или не выйдет. Нет поля: прежний сервер. */
+  draft?: PostDraft | null;
+}
+/** Платная переделка черновиков: выключатель и расход месяца (суперадмин). */
+export interface DraftRewriteState {
+  enabled: boolean;
+  has_key: boolean;
+  month_kop: number;
+  asks: number;
+  clients: number;
+  client_cap_kop: number;
+  client_asks: number;
+}
+/** Черновик поста (publishing/rewrite.py). edited: клиент менял текст, без approved пост не выйдет. */
+export interface PostDraft {
+  sha: string | null;
+  edited: boolean;
+  approved: boolean;
+  /** Переделка доступна: есть ключ и обслуживание. */
+  can_rewrite: boolean;
+  /** Осталось просьб в этом месяце. */
+  left: number;
+  busy: boolean;
+  /** По порядку. ask пуст у исходного текста. note: почему приглашение из просьбы не добавлено (коды призыва). */
+  versions: { id: string; ask: string; current: boolean; note: string | null }[];
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
@@ -5129,6 +5154,12 @@ export interface Api {
   declineAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** PUT /api/articles/{id}/announcements/{channel}/call (только владелец): призыв в конце поста, этого или всех в сети. Пустой text убирает. */
   setAnnouncementCall(id: string, channel: string, body: { text: string; every: boolean }): Promise<ArticleDetail>;
+  /** POST /api/articles/{id}/announcements/{channel}/rewrite (только владелец): переделать черновик по просьбе. Ответ до нескольких минут. */
+  rewriteDraft(id: string, channel: string, ask: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{channel}/version (только владелец): вернуть версию черновика. */
+  setDraftVersion(id: string, channel: string, version: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{channel}/approve (только владелец): утвердить измененный черновик или снять согласие. */
+  approveDraft(id: string, channel: string, body: { sha: string; on: boolean }): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/repost (только владелец): удалить вышедший пост и опубликовать анонс заново. */
   repostAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
@@ -5178,6 +5209,9 @@ export interface Api {
   removeNotifyBot(): Promise<void>;
   /** GET /api/admin/engine: состояние платформы одними счетчиками, только super_admin. */
   getEngineState(): Promise<EngineState>;
+  /** /api/admin/draft-rewrite: переделка черновиков клиентами, только super_admin. */
+  getDraftRewrite(): Promise<DraftRewriteState>;
+  setDraftRewrite(enabled: boolean): Promise<DraftRewriteState>;
   /** /api/admin/vk-key: смотреть может раздел «Ключи ИИ», менять только super_admin. */
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;

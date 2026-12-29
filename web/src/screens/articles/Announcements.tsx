@@ -7,6 +7,7 @@ import { errorText } from "../../errors";
 import { isOwner } from "../../roles";
 import { Badge, Banner, toast, type Tone } from "../../ui/kit";
 import { CHANNEL } from "../PublishingCard";
+import { CALL_ERROR, PostCall } from "./PostCall";
 
 const nameOf = (channel: string) => CHANNEL[channel] ?? channel;
 
@@ -63,7 +64,7 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
   const badge = announcementBadge(a, article.status === "published");
   const head = <><span>Анонс: {name}</span><Badge tone={badge.tone}>{badge.label}</Badge></>;
 
-  async function act(run: () => Promise<ArticleDetail>, done: string) {
+  async function act(run: () => Promise<ArticleDetail>, done: string): Promise<boolean> {
     setBusy(true);
     setError(null);
     try {
@@ -71,10 +72,12 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
       toast(done);
       setConfirm(false);
       onDone(next);
+      return true;
     } catch (e) {
       const code = e instanceof ApiRequestError ? e.code : null;
       if (code === "not_decidable" || code === "not_repostable") onStale();
-      else setError((code && REPOST_ERROR[code]) || errorText(e));
+      else setError((code && (REPOST_ERROR[code] ?? CALL_ERROR[code])) || errorText(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -96,7 +99,9 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
         {a.cover && <p className="small muted">Слова на картинке поста: «{a.cover}»</p>}
         {a.waits_channel && <p>Канал не принимает посты. <Link to={`/connect#${a.channel === "tg" ? "telegram" : a.channel}`}>Проверить подключение</Link></p>}
         {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
+        {a.to_dzen && a.state === "planned" && <p className="small muted">Дзен повторяет пост из Telegram вместе с призывом. Отдельного текста для Дзена нет.</p>}
         {error && <Banner kind="crit">{error}</Banner>}
+        {isOwner(me) && !me.support && !confirm && <PostCall article={article} a={a} busy={busy} act={act} />}
         {a.state === "planned" && isOwner(me) && !me.support && (confirm ? (
           <>
             <p>Не публиковать анонс этой статьи? Вернуть его нельзя. Сама статья выйдет.</p>

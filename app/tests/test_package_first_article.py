@@ -448,14 +448,19 @@ def test_migration_marks_only_paid_tariffs_without_articles():
                     {"n": name, "k": kind, "e": ends, "c": closed})
         with Session(eng) as s:
             client = s.scalar(select(Client.id).where(Client.slug == "article"))
-            # статья SQL, а не моделью: у модели есть столбцы более поздних миграций
+            # статья и публикация SQL, а не моделью: у модели есть столбцы более поздних миграций
             art = s.scalar(text(
                 "INSERT INTO article (id, client_id, slug, title, html, html_sha256, content_sha256, brief_sha, "
                 "status, merge_sha, source, created_at, updated_at) VALUES (gen_random_uuid(), :c, 'one', 'one', "
                 "'<p>x</p>', :h, :h, '', 'approved', :m, 'import', now(), now()) RETURNING id"),
                 {"c": client, "h": "0" * 64, "m": "0" * 40})
-            s.add(Publication(client_id=client, article_id=art, channel="site", status="published",
-                              idempotency_key=uuid.uuid4().hex, published_at=msk(ASSIGNED)))
+            s.execute(text(
+                "INSERT INTO publication (id, client_id, article_id, channel, mode, status, idempotency_key, "
+                "last_reason, published_at, attempts, auto_retries_from_unknown, page_checks, reconcile_first, "
+                "maybe_posted, needs_human, alert_pending, reconcile_errors, created_at, updated_at) VALUES "
+                "(gen_random_uuid(), :c, :a, 'site', 'auto', 'published', :k, '', :p, 0, 0, 0, false, false, false, "
+                "false, 0, now(), now())"),
+                {"c": client, "a": art, "k": uuid.uuid4().hex, "p": msk(ASSIGNED)})
             s.commit()
         r = _alembic(url, "upgrade", "0116")
         assert r.returncode == 0, r.stderr[-800:]

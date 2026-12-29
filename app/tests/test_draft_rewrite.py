@@ -437,6 +437,21 @@ def test_latin_full_name_of_the_ask_gets_neither_into_the_post_nor_into_the_call
     assert a["draft"]["versions"][-1]["note"] == "call_personal" and "John" not in a["body"]
 
 
+@pytest.mark.parametrize("said,sent", [
+    ("шкаф 120-60-75 см", "шкаф 120×60×75 см"), ("Размеры 123-62-78, глубже", "Размеры 123×62×78, глубже"),
+    ("шкаф 120-60-75", "шкаф ЛИЧНОЕ1"), ("для связи 220-35-40", "для связи ЛИЧНОЕ1"),
+    ("звоните 45-67-89 м. Динамо", "звоните ЛИЧНОЕ1 м. Динамо"), ("родилась 10-05-85", "ЛИЧНОЕ1"),
+    ("+7 (912) 345-67-89 см. сайт", "ЛИЧНОЕ1 см. сайт"), ("сайт site.ru/shkaf-120-60-75 см", "сайт КОНТАКТ1 см")])
+def test_sizes_are_not_phones(said, sent):
+    assert rewrite.clean_ask(said)[0] == sent
+
+
+def test_letter_yo_in_a_name_of_the_draft_is_not_a_new_name(sample, db, monkeypatch):
+    web, _, aid = sample
+    monkeypatch.setattr(crosspost, "draft_body", lambda *a: GOOD + " Советует Фёдор Королёв.")
+    assert ask(web, aid, Chat(answer(GOOD + " Коротко советует ЛИЧНОЕ1."))).status_code == 200
+
+
 def test_two_labels_do_not_make_a_full_name_in_the_post(sample, db):
     web, _, aid = sample
     chat = Chat(answer(GOOD + " Советует ИМЯ1 ИМЯ2."))

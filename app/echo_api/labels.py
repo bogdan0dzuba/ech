@@ -33,7 +33,7 @@ EMAIL = re.compile(r"([\w.+-]{1,64}(?:[ \t]{0,2}@[ \t]{0,2}"
                    r"|[ \t]{1,2}(?i:собака)[ \t]{1,2})[\w-]{1,63}(?:\.[\w-]{1,63}){1,6})")
 _WORD = re.compile(r"[А-ЯЁа-яё]{2,}")
 _CAPS = re.compile(r"\b[А-ЯЁ]{3,}\b")
-_TAIL, _HEAD = re.compile(r"\w*$"), re.compile(r"\w*")  # метка не должна слипнуться с соседней буквой или цифрой
+_TAIL, _HEAD = re.compile(r"\w*\Z"), re.compile(r"\w*")  # метка не должна слипнуться с соседней буквой или цифрой
 _LETTERS = re.compile(r"[А-ЯЁа-яё]+")
 # «John Smith», «J. Smith»; марка из двух слов тоже прячется и вернется на место, известные сервисы не прячем
 _LATIN = re.compile(r"\b(?:[A-Z]\.[ \t]?)*[A-Z][a-z]+(?:[ \t]+(?:[A-Z]\.|[A-Z][A-Za-z'’\-]*[a-z]))+"
@@ -189,7 +189,7 @@ def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
         capital = word[0].isupper() and (word[1:].islower() or text[start:end].isupper())
         if capital and _may_be_surname(low) or ask and (low in _WORD_SURNAMES or not _person(low)[2]):
             end = after.end()
-    before = re.search(r"(?<!\w)([А-ЯЁа-яё]{3,})[ \t]+$", text[max(0, start - 40):start])
+    before = re.search(r"(?<!\w)([А-ЯЁа-яё]{3,})[ \t]+\Z", text[max(0, start - 40):start])
     if before:
         word, low = before[1], before[1].lower()
         at = start - len(before[0])
@@ -198,7 +198,7 @@ def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
                 word[0].isupper() and not first and _may_be_surname(low) and not _CUE.search(before[0])) or (
                 ask and not _person(low)[2]):
             start = at
-    initials = re.search(r"(?<!\w)(?:[А-ЯЁ]\.[ \t]?){1,2}$", text[max(0, start - 8):start])
+    initials = re.search(r"(?<!\w)(?:[А-ЯЁ]\.[ \t]?){1,2}\Z", text[max(0, start - 8):start])
     return start - len(initials[0]) if initials else start, end
 
 

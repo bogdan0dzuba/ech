@@ -84,6 +84,10 @@ WORDS = {
     "format": "Ответ должен быть одним объектом JSON с полями post и invite, без пояснений и хештегов.",
 }
 _YO = str.maketrans("ёЁ", "еЕ")  # в текстах сервиса буквы «ё» нет
+# «120-60-75 см», «размер 120-60-75». Без «см» и слова «размер» число от телефона не отличить: прячем
+_SIZE = re.compile(r"(?:(?<![\w+)/@.=-])(?<!\d[ \t])(?<!\)[ \t])(\d{2,3})-(\d{2,3})-(\d{2,3})(?=[ \t]*(?:см|мм)\b)"
+                   r"|(?i:(?<=размер )|(?<=размеры )|(?<=размером )|(?<=размер: )|(?<=габариты ))"
+                   r"(\d{2,3})-(\d{2,3})-(\d{2,3})(?![\w-]))")
 _HASHTAG = re.compile(r"(?<![\w/&])#\w+")
 NETS = {"tg": "Telegram", "vk": "ВКонтакте", "threads": "Threads"}
 
@@ -148,6 +152,8 @@ def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[
         raise RewriteError("ask_personal", 400)
     for rule in (post_calls._ADDRESS, post_calls._MENTION):
         parts[::2] = [rule.sub(keep, part) for part in parts[::2]]
+    # размер пишем через знак умножения: похожий на телефон спрячется, и в пост его не поставить
+    parts[::2] = [_SIZE.sub(lambda m: "×".join(n for n in m.groups() if n), part) for part in parts[::2]]
     try:
         return (names or labels.Labels()).hide("".join(parts), ask=True), contacts
     except labels.Leak:
@@ -330,7 +336,7 @@ def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
         return None, "", ["labels"]
     body, invite = body.translate(_YO), said.translate(_YO)
     # полное имя, телефон или адрес, которых не было в черновике: придуманные или сложенные из двух меток, «ИМЯ1 ИМЯ2»
-    if labels.Labels.found(body.replace(ARTICLE_URL_MARK, " "), job.old):
+    if labels.Labels.found(body.replace(ARTICLE_URL_MARK, " "), job.old.translate(_YO)):
         return None, "", ["personal"]
     return body, invite, problems(body, invite, job)
 

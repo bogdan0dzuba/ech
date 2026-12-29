@@ -269,7 +269,7 @@ describe("что сделали статьи и что ответили нейр
   });
   it("статей и замеров не было: причина словами", async () => {
     page(demo("2026-12"));
-    expect((await screen.findByRole("region", { name: "Что сделали наши статьи" })).textContent).toContain("еще не было");
+    expect((await screen.findByRole("region", { name: "Что сделали наши статьи" })).textContent).toContain("не нашлось наших статей");
     expect(screen.getByRole("region", { name: "Что отвечают нейросети" }).textContent).toContain("не замеряли ответы нейросетей");
   });
   it("нет данных это причина, а не ноль", () => {
@@ -283,6 +283,12 @@ describe("что сделали статьи и что ответили нейр
   it("заявки: цели не выбраны, плитки нет; посчитаны не за все дни, сказано", () => {
     expect(view(block({ leads_reason: "not_chosen" })).tiles.map((t) => t.metric)).toEqual(["visits"]);
     expect(view(block({ leads_reason: "no_data", values: { visits: 12, leads: null } })).tiles[1]).toMatchObject({ value: "нет данных", warn: "за часть дней не посчитаны" });
+  });
+  it("о заявках сноска говорит, только если Метрика скрыла и заявки", () => {
+    const note = (unnamed: Record<string, number>, over: Partial<ContributionBlock> = {}) => view(block({ unnamed, ...over })).notes[0];
+    expect(note({ visits: 9, leads: 0 })).toMatch(/поэтому визитов у статей/);
+    expect(note({ visits: 9, leads: 1 })).toMatch(/поэтому визитов и заявок у статей/);
+    expect(note({ visits: 9, leads: 1 }, { leads_reason: "not_chosen" })).toMatch(/поэтому визитов у статей/);
   });
   it("Google: о закрытом доступе говорит его часть, о чужом сайте и недостающих днях эта", () => {
     const google = (reason: string) => view(block(), none(reason)).notes.filter((n) => n.startsWith("Google"));
@@ -306,6 +312,7 @@ describe("что сделали статьи и что ответили нейр
     expect(r.articles?.top).toEqual([{ url: "https://g.example/", title: "Т", published_on: null, visits: 1, leads: null, clicks: null }]);
     expect(r.ai_answers).toEqual([{ system: "chatgpt", kind: "search", measured_on: "2027-01-05", named: null, answered: 5, total: 5, note: null }]);
     const hidden = normalizeMonthlyReport({ month: "2027-01", parts: { ...parts, articles_google: { status: "no_data", reason: "support_hidden", body: null } } });
+    expect(normalizeMonthlyReport({ month: "2027-01", parts: { ai_answers: { status: "no_data", reason: "support_hidden", body: null } } }).ai_answers).toBeNull();
     expect([hidden.articles?.google, hidden.articles?.top[0].url]).toEqual([null, "https://m.example/"]);
   });
 });

@@ -547,7 +547,7 @@ def test_support_reads_report_without_google_numbers(web, db, gw, monkeypatch):
     assert own["parts"]["summary_google"]["body"]["sources"][0]["current"]["values"]["clicks"] == 77 * 31
     assert admin.post("/api/support/start", json=support_go(client), headers=H).status_code == 200
     seen = admin.get("/api/reports/monthly/2027-01").json()["parts"]
-    for name in ("summary_google", "notes_google"):
+    for name in ("summary_google", "notes_google", "articles_google", "ai_answers"):
         assert seen[name] == {"status": "no_data", "reason": "support_hidden", "body": None}
     assert str(77 * 31) not in json.dumps(seen) and seen["summary_yandex"]["body"] is not None
     assert admin.get("/api/reports/monthly").json()["months"][0]["month"] == "2027-01"
@@ -834,6 +834,17 @@ def test_google_numbers_and_order_do_not_get_into_the_general_part(db, google):
     assert "articles_google" not in parts(db, google) and parts(db, google)["articles"].status == "ok"
 
 
+def test_order_of_equal_articles_in_the_general_part_does_not_tell_google_clicks(db, google):
+    urls = {article(db, google, s, date(2026, 12, 20)): BLOG % s for s in ("a", "b")}
+    first, second = sorted(urls, key=str)
+    article_days(db, google, "metrika", JAN, D1, {first: (1, 0), second: (1, 0)})
+    article_days(db, google, "google_search", date(2026, 12, 25), D1, {second: (10, 3)})
+    assert mr.build_month(session_factory(), google, JAN, READY) == "built"
+    rows = parts(db, google)
+    assert [x["url"] for x in rows["articles"].body["top"]] == [urls[first], urls[second]]
+    assert [x["url"] for x in rows["articles_google"].body["top"]] == [urls[second], urls[first]]
+
+
 def test_article_only_in_google_is_named_with_google_clicks(db, google, january):
     b = article(db, google, "b", date(2026, 12, 20))
     article_days(db, google, "google_search", date(2026, 12, 25), D1, {b: (10, 3)})
@@ -890,6 +901,34 @@ def test_late_google_days_of_articles_hold_the_report_too(db, google):
     assert mr._lagging(db, google, JAN, READY)["articles"] is False
     article_days(db, google, "google_search", D1, D1, {a: (2, 0)})
     assert "articles" not in mr._lagging(db, google, JAN, READY)
+
+
+def test_days_read_with_previous_lead_goals_are_awaited(db, full, january):
+    a = article(db, full, "a", date(2026, 12, 20))
+    goals_set = choose_leads(db, full)
+    article_days(db, full, "metrika", JAN, date(2027, 1, 30), {a: (2, 1)}, leads_set=goals_set + 1)
+    article_days(db, full, "metrika", D1, D1, {a: (2, 1)}, leads_set=goals_set)
+    assert run() == Counter(wait=1)
+    db.execute(text("UPDATE article_day SET leads_set = :s"), {"s": goals_set})
+    db.commit()
+    assert run() == Counter(built=1)
+    assert parts(db, full)["articles"].body["values"] == {"visits": 62, "leads": 31}
+
+
+def test_leads_not_chosen_do_not_hold_the_report(db, full, january):
+    a = article(db, full, "a", date(2026, 12, 20))
+    article_days(db, full, "metrika", JAN, D1, {a: (2, 0)})
+    assert run() == Counter(built=1)
+    assert parts(db, full)["articles"].body["leads_reason"] == "not_chosen"
+
+
+def test_best_articles_name_an_address_once_and_skip_shows_without_visits(db, google):
+    ids = [published(db, google, s, date(2026, 12, 20), url=BLOG % u) for s, u in (("a", "a"), ("b", "a"), ("c", "c"))]
+    article_days(db, google, "metrika", JAN, D1, {ids[0]: (1, 0), ids[1]: (3, 0)})
+    article_days(db, google, "google_search", date(2026, 12, 25), D1, {ids[2]: (10, 0)})
+    assert mr.build_month(session_factory(), google, JAN, READY) == "built"
+    best = [(x["url"], x["visits"]) for x in parts(db, google)["articles_google"].body["top"]]
+    assert best == [(BLOG % "a", 93)]
 
 
 def test_expired_yandex_keeps_collected_numbers_of_articles(db, full, january):
@@ -960,6 +999,13 @@ def test_newer_measurement_with_conclusion_replaces_the_older_one(web, db, gw, m
     for day, n in ((date(2027, 1, 5), 9), (date(2027, 1, 20), 2)):
         finished(db, measured(db, cid, planned=day, mentioned=n), day)
     assert [(s["named"], s["measured_on"]) for s in ai_results.of_period(db, cid, JAN, D1)] == [(2, "2027-01-20")]
+
+
+def test_of_two_measurements_without_conclusion_the_last_is_named(web, db, gw, monkeypatch):
+    cid, _ = approve(web, db, gw, monkeypatch)
+    for day, ok in ((date(2027, 1, 5), 3), (date(2027, 1, 20), 7)):
+        finished(db, measured(db, cid, planned=day, ok=ok), day)
+    assert [(s["named"], s["answered"]) for s in ai_results.of_period(db, cid, JAN, D1)] == [(None, 7)]
 
 
 def test_articles_and_answers_of_another_client_are_not_mixed(web, db, gw, monkeypatch, full):

@@ -145,9 +145,12 @@ def _lagging(db: Session, client_id, month: date, today: date) -> dict:
 
 
 def _articles_late(view: dict) -> bool:
-    """Не все дни вклада статей собраны, и сборщик их еще дочитает. Статей, подключения или сайта нет: ждать нечего.
-    Последний день месяца к READY_AFTER уже окончательный (article_contribution.LAG_DAYS)."""
-    return any(view[s] is not None and view[s]["reason"] in ARTICLES_LATE for s in ("google_search", "metrika"))
+    """Не все дни вклада статей собраны или часть прочитана с прежними целями-заявками. Почти всегда сборщик их
+    дочитает; пустые дни Google до первого показа сайта и удаленную в Метрике цель нет, тогда ждем зря, но не дольше
+    SILENT_UNTIL. Статей, подключения или сайта нет: ждать нечего. Последний день месяца к READY_AFTER уже
+    окончательный (article_contribution.LAG_DAYS)."""
+    blocks = [view[s] for s in ("google_search", "metrika") if view[s] is not None]
+    return any(b["reason"] in ARTICLES_LATE or b.get("leads_reason") == "no_data" for b in blocks)
 
 
 def _ready(db: Session, client_id, month: date, today: date) -> bool:
@@ -286,8 +289,11 @@ def part_articles(ctx: wr.Ctx, google: bool) -> dict:
         body |= {k: block[k] for k in ("from", "to", "values", "site", "share")}
         body |= {k: block[k] for k in ("leads_reason", "unnamed") if k in block}
         keys = ("leads", "visits") + (("clicks",) if google else ())
-        body["top"] = [{k: a[k] for k in ("title", "url", "published_on", *keys)}
-                       for a in got["top"] if any(a[k] for k in keys)][:TOP_ARTICLES]
+        best: dict = {}  # адрес, который среди месяца перешел к другой статье, в списке один раз
+        for a in got["top"]:
+            if any(a[k] for k in keys):
+                best.setdefault(a["url"], {k: a[k] for k in ("title", "url", "published_on", *keys)})
+        body["top"] = list(best.values())[:TOP_ARTICLES]
     return {"status": "ok" if ok else "no_data", "body": body}
 
 
@@ -497,14 +503,15 @@ def list_months(db: Session, client_id, today: date | None = None) -> dict:
             "next": upcoming(db, client_id, today or wr._today())}
 
 
-def month_view(db: Session, client_id, month: date, hide_google: bool = False) -> dict | None:
-    """Отчет месяца или None. hide_google: режим «поддержка», части Google без чисел и текста (решение 110)."""
+def month_view(db: Session, client_id, month: date, hide_google: bool = False, hide_ai: bool = False) -> dict | None:
+    """Отчет месяца или None. hide_google: режим «поддержка» и сотрудник в чужом кабинете, части Google без чисел и
+    текста (решение 110). hide_ai: режим «поддержка», замеры нейросетей тоже закрыты, как их раздел."""
     rows = {r.part: r for r in db.scalars(select(MonthlyReportPart).where(
         MonthlyReportPart.client_id == client_id, MonthlyReportPart.month_start == month))}
     head = rows.get("header")
     if head is None:
         return None
-    parts = {name: {"status": "no_data", "reason": "support_hidden", "body": None} if r.google and hide_google
+    parts = {name: {"status": "no_data", "reason": "support_hidden", "body": None} if (r.google and hide_google) or (name == "ai_answers" and hide_ai)
              else {"status": r.status, "body": r.body} for name, r in sorted(rows.items())}
     return {"month": month.isoformat()[:7], "built_at": head.built_at.isoformat(), "late": head.late,
             "data_as_of": head.data_as_of and head.data_as_of.isoformat(), "rules_version": head.rules_version,

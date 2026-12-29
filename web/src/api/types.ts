@@ -3242,7 +3242,7 @@ export interface MonthlyReport {
    * стерта отключением Google или скрыта от поддержки. top: до трех статей, порядок с Google, если его числа есть.
    */
   articles: { metrika: ContributionBlock; google: ContributionBlock | null; top: MonthTopArticle[] } | null;
-  /** Ответы нейросетей; null: отчет собран до появления этой части, пустой список: замера в этом месяце не было. */
+  /** Ответы нейросетей; null: отчет собран до появления этой части или она закрыта режиму поддержки, пустой список: замера в этом месяце не было. */
   ai_answers: MonthAiSystem[] | null;
   notes: string[];
   updates: MonthSearchUpdate[];

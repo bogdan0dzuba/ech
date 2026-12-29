@@ -2812,7 +2812,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
       google: googleArticles,
       top: monthTop(partBody(parts, googleArticles?.status === "ok" ? "articles_google" : "articles").top),
     },
-    ai_answers: isRec(parts.ai_answers) ? monthAi(partBody(parts, "ai_answers").systems) : null,
+    ai_answers: isRec(parts.ai_answers) && isRec(parts.ai_answers.body) ? monthAi(partBody(parts, "ai_answers").systems) : null,
     notes: [...recs(notes.notes), ...recs(partBody(parts, "notes_google").notes)].map((n) => str(n.text)).filter(Boolean),
     updates: recs(isRec(notes.updates) ? notes.updates.events : null).filter((e) => typeof e.id === "string").map((e) => ({
       id: str(e.id), platform: str(e.platform), title: str(e.title), event_date: str(e.event_date), end_date: strOrNull(e.end_date),

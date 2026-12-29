@@ -222,7 +222,7 @@ const GOOGLE_SAID = new Set(["not_connected", "action_required", "no_permission"
 
 /** «Что сделали наши статьи»: числа по страницам статей и какая это часть сайта. Нет данных словами, а не нулем. */
 export function articlesView({ metrika: m, google: g }: NonNullable<MonthlyReport["articles"]>, period: DateRange | null): ArticlesView {
-  if (m.reason === "no_articles") return { tiles: [], notes: ["Наших статей на сайте к концу месяца еще не было."], from: null };
+  if (m.reason === "no_articles") return { tiles: [], notes: ["К концу месяца на сайте не нашлось наших статей с известными адресом и датой выхода, поэтому чисел по ним нет."], from: null };
   const tiles: ArticleTile[] = [];
   const notes: string[] = [];
   const say = (origin: string, b: ContributionBlock, src: "metrika" | "google_search") => notes.push(`${origin}: ${monthReasonOf(b.reason) ?? contribReason(b.reason, src)}`);
@@ -239,7 +239,7 @@ export function articlesView({ metrika: m, google: g }: NonNullable<MonthlyRepor
     // цели не выбраны: об этом говорит часть с визитами и заявками всего сайта
     if (m.leads_reason !== "not_chosen") tile("leads", "Заявки в этих визитах", "заявок из поиска");
     if (hasUnnamed(m.unnamed, "visits")) {
-      notes.push((m.values.visits ?? null) === null ? `${UNNAMED_WHY}, и ни одной нашей статьи в этом месяце не назвала. Это не ноль.` : `${UNNAMED_WHY}, поэтому визитов и заявок у статей может быть больше.`);
+      notes.push((m.values.visits ?? null) === null ? `${UNNAMED_WHY}, и ни одной нашей статьи в этом месяце не назвала. Это не ноль.` : `${UNNAMED_WHY}, поэтому ${hasUnnamed(m.unnamed, "leads") && !m.leads_reason ? "визитов и заявок" : "визитов"} у статей может быть больше.`);
     }
   } else say("Яндекс Метрика", m, "metrika");
   if (g?.status === "ok") {

@@ -10,6 +10,7 @@ import {
   normalizeOverview,
 } from "./ledger";
 import { here, noteError, refusalIn } from "../lastError";
+import { normalizeAiPlaces } from "./aiInsights";
 import { normalizeAiPanel, normalizeAiProbe } from "./aiProbe";
 import { normalizeWebmasterDetails } from "./webmasterDetails";
 import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
@@ -473,7 +474,8 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
         ? { title: str(plan.title), kind: plan.kind === "trial" || plan.kind === "free" ? plan.kind : "paid", started_on: str(plan.started_on), ends_on: str(plan.ends_on), days_left: days, renew: plan.renew === true, ...(plan.awaits_first_article === true ? { awaits_first_article: true } : {}) }
         : null,
       visits: seen !== null && str(visits.week_start) ? { week_start: str(visits.week_start), count: seen, before: num(visits.before), pct: num(visits.pct) } : null,
-      services: { yandex: state("yandex"), google: state("google"), site: state("site"), telegram: state("telegram"), vk: state("vk") },
+      services: { yandex: state("yandex"), google: state("google"), site: state("site"), telegram: state("telegram"), vk: state("vk"),
+        threads: services.threads === undefined ? "off" : state("threads") },
       report: report && { auto: report.auto === true, sent_at: strOrNull(report.sent_at), problem: report.problem === "failed" || report.problem === "unknown" ? report.problem : null },
       articles: { published: count(articles.published), in_review: count(articles.in_review) },
       ...(Array.isArray(r.gaps) ? { gaps: r.gaps.map(asObj).filter((g) => str(g.code)).map((g) => ({ code: str(g.code), who: str(g.who), count: count(g.count) || null })) } : {}),
@@ -2972,7 +2974,7 @@ export function normalizePageImprove(raw: unknown): PageImprove {
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
   const counts = isRec(r.counts) ? r.counts : {}, n = (key: string) => nonNegOrNull(counts[key]) ?? 0;
   return {
-    enabled: r.enabled, numbers: r.numbers === true, preparing: nonNegOrNull(r.preparing) ?? 0, personal: nonNegOrNull(r.personal) ?? 0,
+    enabled: r.enabled, running: r.running !== false, numbers: r.numbers === true, preparing: nonNegOrNull(r.preparing) ?? 0, personal: nonNegOrNull(r.personal) ?? 0,
     counts: { total: n("total"), better: n("better"), returned: n("returned"), waiting: n("waiting") },
     items: recs(r.items).filter((i) => typeof i.id === "string" && httpUrl(i.url) && IMPROVE_STATUSES.includes(i.status as ImproveStatus)).map((i) => ({
       id: str(i.id), wordpress: i.wordpress === true, url: str(i.url), status: i.status as ImproveStatus, before_title: str(i.before_title), after_title: str(i.after_title),
@@ -5108,6 +5110,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
+    getAiPlaces: async (id) => {
+      const [sources, gaps] = await Promise.all([must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/sources`), must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/gaps`)]);
+      return normalizeAiPlaces(sources, gaps);
+    },
     getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
     clientAsksPdf: async (id, codes, version) => {
       const q = new URLSearchParams({ version });

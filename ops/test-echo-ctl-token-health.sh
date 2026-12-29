@@ -150,6 +150,19 @@ for bad in 'итог отклика постов: https://t.me/primer/11=1' 'и�
   grep -q 'primer\|кухню\|post_11' "$T/log" && fail "данные клиента попали в журнал: $bad"
   grep -qF 'итог отклика постов» в журнале службы' "$T/log" || fail "нет пометки о непрошедшей строке отклика постов: $bad"
 done
+# строка профилей Threads (Issue #1133, решение 1762): по ней видно недельное продление доступа; имя профиля и токен не проходят
+JOURNAL=$'итог: ok=1\nитог Threads: ok=2, refreshed=1'; run >/dev/null
+grep -qxF 'token-health-run: итог Threads: ok=2, refreshed=1' "$T/log" || fail "нет строки профилей Threads: $(cat "$T/log")"
+JOURNAL=$'итог Threads: профилей нет'; run >/dev/null
+grep -qxF 'token-health-run: итог Threads: профилей нет' "$T/log" || fail "нет «профилей нет» у Threads"
+JOURNAL=$'итог: ok=1'; run >/dev/null
+grep -qF 'строки «итог Threads» в журнале службы нет' "$T/log" || fail "нет пометки об отсутствии строки Threads"
+for bad in 'итог Threads: @primer=1' 'итог Threads: ok=1; THQprimer' 'итог Threads: primer: ok=1' 'ERROR итог Threads: ok=1'; do
+  JOURNAL=$bad; run >/dev/null
+  grep -qF 'token-health-run: итог Threads: ' "$T/log" && fail "мусорная строка Threads прошла в журнал: $bad"
+  grep -q 'primer' "$T/log" && fail "данные профиля попали в журнал: $bad"
+  grep -qF 'итог Threads» в журнале службы' "$T/log" || fail "нет пометки о непрошедшей строке Threads: $bad"
+done
 # строка вклада статей (Issue #875): по ней подтверждаются числа Google по статьям; коды и числа, клиент и адрес не проходят
 JOURNAL=$'итог: ok=1\nитог вклада статей: day_ok=4, google_fresh=3, google_ok=3, metrika_ok=3, ok=6'; run >/dev/null
 grep -qxF 'token-health-run: итог вклада статей: day_ok=4, google_fresh=3, google_ok=3, metrika_ok=3, ok=6' "$T/log" || fail "нет строки вклада статей: $(cat "$T/log")"

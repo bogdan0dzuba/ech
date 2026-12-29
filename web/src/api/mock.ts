@@ -30,6 +30,7 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi, demoOldTexts } from "./mockOldPosts";
+import { demoAiPlaces } from "./mockAiInsights";
 import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
@@ -1539,7 +1540,7 @@ function demoSite(group: SiteGroup, code: string, yandex: SiteServiceState, goog
     group,
     next: { code, who: group === "wait" ? "client" : code === "ok" ? "none" : "me", reason: null, count, date: null },
     package: null, visits: null, report: { auto: false, sent_at: null, problem: null },
-    services: { yandex, google, site, telegram: group === "run" ? "on" : "off", vk: "off" },
+    services: { yandex, google, site, telegram: group === "run" ? "on" : "off", vk: "off", threads: "off" },
     articles: { published: code === "ok" ? 4 : 0, in_review: count ?? 0 },
   };
 }
@@ -3397,7 +3398,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       const on = state.google?.status === "connected" && state.pageWatch?.enabled !== false && repoAccess.status === "active";
-      return on ? demoPageImprove() : { enabled: false, numbers: false, preparing: 0, personal: 0, counts: { total: 0, better: 0, returned: 0, waiting: 0 }, items: [] };
+      return on ? demoPageImprove() : { enabled: false, running: true, numbers: false, preparing: 0, personal: 0, counts: { total: 0, better: 0, returned: 0, waiting: 0 }, items: [] };
     },
     async savePageWatch(input) {
       need();
@@ -5453,6 +5454,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const old = moveTarget;
       moveTarget = null;
       return old;
+    },
+    async getAiPlaces(clientId: string) {
+      await delay(120);
+      needAdmin();
+      return demoAiPlaces(clientId);
     },
     async getClientAsks(clientId: string): Promise<ClientAsks> {
       await delay(120);

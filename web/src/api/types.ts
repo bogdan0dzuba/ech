@@ -2,6 +2,7 @@ import type { ReceiptAssign, ReceiptAssigned, ReceiptLinked, ReceiptOverlap, Rec
 import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
 import type { ClientAdded, ClientForm, NewClient, StaffName } from "../admin/clientAddTypes";
 import type { NewLead, SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
+import type { AiPlaces } from "./aiInsights";
 import type { WebmasterDetails } from "./webmasterDetails";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
@@ -220,7 +221,7 @@ export interface ProjectList {
 }
 /** Состояние сервиса сайта в сводке: работает, ждем, нужно действие, не подключено, прочитать не удалось. */
 export type SiteServiceState = "on" | "wait" | "act" | "off" | "unknown";
-export type SiteService = "yandex" | "google" | "site" | "telegram" | "vk";
+export type SiteService = "yandex" | "google" | "site" | "telegram" | "vk" | "threads";
 export type SiteGroup = "act" | "wait" | "run" | "stopped";
 /** GET /api/projects/overview: что подключено на сайте, что мешает и что делать дальше (Issue #1316). Чисел Google нет (решение 110). */
 export interface SiteSummary {
@@ -3419,6 +3420,8 @@ export interface ImprovedPage {
 export interface PageImprove {
   /** Владелец разрешил улучшать без согласия на каждую правку. */
   enabled: boolean;
+  /** Улучшение не остановлено у всех сразу. */
+  running: boolean;
   /** Проверка страниц включена: без ее чисел слабых страниц не найти. */
   numbers: boolean;
   /** Страниц, для которых текст готовится или ждет очереди. */
@@ -5500,6 +5503,8 @@ export interface Api {
   activateDomainMove(id: string, input: Omit<DomainMoveAction, "cancel_reason">): Promise<DomainMoveTarget>;
   cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** Где появиться, чтобы нейросети назвали клиента: только чтение последнего замера. */
+  getAiPlaces(clientId: string): Promise<AiPlaces>;
   /** Что отправить клиенту: текст целиком и группы, куда может писать бот. */
   getClientAsks(clientId: string): Promise<ClientAsks>;
   clientAsksPdf(clientId: string, codes: string[], version: string): Promise<Blob>;

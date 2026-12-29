@@ -192,7 +192,54 @@ function TextField({ field, edit, readOnly, fresh }: { field: CompanyField; edit
   );
 }
 
-/** Услуги, регионы и другие списки: строки с «выше», «ниже», «убрать», отметка «в первую очередь», «добавить свою». */
+/** Строка списка: сам текст и одна кнопка. Порядок, «убрать», пометка и «Откуда» раскрываются по нажатию, поэтому длинный
+ * список на телефоне читается; противоречие раскрыто сразу. */
+function ListRow({ field, item, n, first, edit, readOnly, fresh, ordered }: { field: CompanyField; item: CompanyItem; n: number; first: boolean; edit: Edit; readOnly: boolean; fresh: boolean; ordered: boolean }) {
+  const [open, setOpen] = useState(false);
+  const ask = item.status === "needs_input";
+  const id = useId();
+  return (
+    <li className={`cp-item${fresh ? " fresh" : ""}`}>
+      <div className="cp-row cp-compact">
+        <span className="cp-text">{item.text}</span>
+        {ordered && first && <span className="cp-tag" data-kind="priority">в первую очередь</span>}
+        {fresh && <span className="cp-tag" data-kind="new">Новое</span>}
+        {/* догадку системы видно и в свернутой строке: клиент подтверждает ее вместе с остальными */}
+        {markOf(item).kind === "suggested" && <span className="cp-tag" data-kind="suggested">предложено</span>}
+        {!ask && (
+          <button type="button" className="btn ghost sm cp-more" aria-expanded={open} aria-controls={id} onClick={() => setOpen((x) => !x)} aria-label={`${readOnly ? "Подробнее" : "Изменить"}: ${item.text}`}>
+            {open ? "Свернуть" : readOnly ? "Подробнее" : "Изменить"}
+          </button>
+        )}
+      </div>
+      {(open || ask) && (
+        <div className="cp-details" id={id}>
+          {!readOnly && (
+            <span className="cp-actions">
+              {ordered && (
+                <>
+                  <button type="button" className="btn ghost sm" disabled={n === 0} onClick={() => edit({ op: "move", field: field.id, item_id: item.id, value: String(n - 1) })} aria-label={`Выше: ${item.text}`}>
+                    выше
+                  </button>
+                  <button type="button" className="btn ghost sm" disabled={n === field.items.length - 1} onClick={() => edit({ op: "move", field: field.id, item_id: item.id, value: String(n + 1) })} aria-label={`Ниже: ${item.text}`}>
+                    ниже
+                  </button>
+                </>
+              )}
+              <button type="button" className="btn ghost sm" onClick={() => edit({ op: "remove", field: field.id, item_id: item.id })} aria-label={`Убрать: ${item.text}`}>
+                убрать
+              </button>
+            </span>
+          )}
+          <MarkLine item={item} fresh={false} />
+          {ask && item.conflict && <ConflictChoice field={field.id} item={item} edit={edit} readOnly={readOnly} />}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** Услуги, регионы и другие списки: короткие строки, «добавить свою». */
 function ListField({ field, edit, readOnly, fresh, ordered }: { field: CompanyField; edit: Edit; readOnly: boolean; fresh: ReadonlySet<string>; ordered: boolean }) {
   const anyPriority = field.items.some((i) => typeof i.priority === "boolean");
   const label = fieldLabel(field.id);
@@ -200,36 +247,9 @@ function ListField({ field, edit, readOnly, fresh, ordered }: { field: CompanyFi
     <div className="stack">
       {field.items.length > 0 && (
         <ol className={`cp-list${ordered ? "" : " plain"}`} aria-label={label}>
-          {field.items.map((it, n) => {
-            const first = anyPriority ? it.priority === true : ordered && n < PRIORITY_TOP;
-            return (
-              <li key={it.id} className={`cp-item${fresh.has(it.id) ? " fresh" : ""}`}>
-                <div className="cp-row">
-                  <span className="cp-text">{it.text}</span>
-                  {ordered && first && <span className="cp-tag" data-kind="priority">в первую очередь</span>}
-                  {!readOnly && (
-                    <span className="cp-actions">
-                      {ordered && (
-                        <>
-                          <button type="button" className="btn ghost sm" disabled={n === 0} onClick={() => edit({ op: "move", field: field.id, item_id: it.id, value: String(n - 1) })} aria-label={`Выше: ${it.text}`}>
-                            выше
-                          </button>
-                          <button type="button" className="btn ghost sm" disabled={n === field.items.length - 1} onClick={() => edit({ op: "move", field: field.id, item_id: it.id, value: String(n + 1) })} aria-label={`Ниже: ${it.text}`}>
-                            ниже
-                          </button>
-                        </>
-                      )}
-                      <button type="button" className="btn ghost sm" onClick={() => edit({ op: "remove", field: field.id, item_id: it.id })} aria-label={`Убрать: ${it.text}`}>
-                        убрать
-                      </button>
-                    </span>
-                  )}
-                </div>
-                <MarkLine item={it} fresh={fresh.has(it.id)} />
-                {it.status === "needs_input" && it.conflict && <ConflictChoice field={field.id} item={it} edit={edit} readOnly={readOnly} />}
-              </li>
-            );
-          })}
+          {field.items.map((it, n) => (
+            <ListRow key={it.id} field={field} item={it} n={n} first={anyPriority ? it.priority === true : ordered && n < PRIORITY_TOP} edit={edit} readOnly={readOnly} fresh={fresh.has(it.id)} ordered={ordered} />
+          ))}
         </ol>
       )}
       <AddValue field={field} readOnly={readOnly} empty={field.items.length === 0} label={`${label}: своя строка`} />
@@ -261,17 +281,27 @@ export function nextChoice(q: CompanyQuestion, optionId: string): string[] | nul
   return [...now, optionId];
 }
 
+/** Сколько вариантов услуг и регионов показываем без «Еще»; готовые ответы о регионах видны всегда. */
+export const QUESTION_SHOWN = 6;
+const FOLDABLE = ["q_services", "q_regions"];
+const FIXED_IDS = ["all_russia", "online"];
+
 function Question({ q, edit, readOnly }: { q: CompanyQuestion; edit: Edit; readOnly: boolean }) {
   const { typed, type, takeTyped } = useContext(Typing);
   const key = `own|${q.id}`, own = typed[key]?.value ?? null;
   const setOwn = (value: string | null) => type(key, value === null ? null : { op: "set_text", field: q.id, value });
   const id = useId();
   const full = q.id === "q_services" && q.options.filter((o) => o.preselected).length >= PRIORITY_TOP;
+  // Услуги и регионы вопроса уже перечислены списком выше: длинный набор вариантов сворачиваем, выбранные видны всегда.
+  const [all, setAll] = useState(false);
+  // отмеченное при открытии не прячем и после снятия отметки: иначе вариант пропадает из-под пальца
+  const [kept] = useState(() => new Set(q.options.filter((o) => o.preselected).map((o) => o.id)));
+  const shown = all || !FOLDABLE.includes(q.id) ? q.options : q.options.filter((o, n) => n < QUESTION_SHOWN || o.preselected || kept.has(o.id) || FIXED_IDS.includes(o.id));
   return (
     <fieldset className="cp-q">
       <legend>{q.text}</legend>
       <div className="chips" role="group" aria-label={q.text}>
-        {q.options.map((o) => (
+        {shown.map((o) => (
           <button
             key={o.id}
             type="button"
@@ -287,6 +317,11 @@ function Question({ q, edit, readOnly }: { q: CompanyQuestion; edit: Edit; readO
             {o.suggested && <span className="cp-chip-note">предложено</span>}
           </button>
         ))}
+        {shown.length < q.options.length && (
+          <button type="button" className="chip cp-own" onClick={() => setAll(true)}>
+            Еще {q.options.length - shown.length}
+          </button>
+        )}
         {q.own ? (
           <button type="button" className="chip" aria-pressed={true} disabled={readOnly} aria-label={`Убрать свой вариант: ${q.own}`} onClick={() => edit({ op: "set_text", field: q.id, value: "" })}>
             {q.own}

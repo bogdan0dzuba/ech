@@ -6,8 +6,10 @@ import { ALL_FIELDS } from "./brief-fields";
 import type { CompanyDraftOp, CompanyField, CompanyItem, CompanyProfileState, CompanyQuestion } from "./api/types";
 import { plural, sentence } from "./ui/kit";
 
-/** Блок «Главное» (раздел 6.1): чем занимается, услуги и товары, регионы. */
-export const MAIN_FIELDS = ["company", "services", "regions"] as const;
+/** Блок «Главное» (раздел 6.1): пять полей сверху, остальное свернуто в «Дополнительно» (решение о коротком экране). */
+export const MAIN_FIELDS = ["company", "services", "regions", "audience", "goal"] as const;
+/** Сервер не считает это поле свернутым, а экран сворачивает: факты с сайта сюда не попадают, только ввод клиента. */
+const FOLDED_HERE: readonly string[] = ["banned_words"];
 /** Поля, у которых пусто показывается в блоке «Цены, цифры и обещания» (не в «Главном»): цены и опыт с числами. */
 export const SENSITIVE_FIELDS = ["price_note", "experience"] as const;
 /** Поля списком (строки с порядком), а не одним текстом. */
@@ -86,7 +88,8 @@ export function layout(fields: CompanyField[]): Layout {
     if (sensField && plain.length === 0) continue;
     if (sens.length && plain.length === 0) continue;
     const rest = { ...f, items: plain };
-    if (f.collapsed) extra.push(rest);
+    // противоречие прятать нельзя: оно ждет ответа клиента
+    if (f.collapsed || (FOLDED_HERE.includes(f.id) && !plain.some((i) => i.status === "needs_input"))) extra.push(rest);
     else main.push(rest);
   }
   const rank = (id: string) => {
@@ -104,13 +107,19 @@ export function layout(fields: CompanyField[]): Layout {
 export function seenFields(state: CompanyProfileState, extraOpened: boolean): string[] {
   const out: string[] = [];
   const allShown = (f: CompanyField) => f.items.length > 0 && f.items.every((i) => i.sensitive);
-  for (const f of state.fields) if (!f.collapsed || extraOpened || allShown(f)) out.push(f.id);
+  // Свернутое только экраном (banned_words) подтверждается и без раскрытия, пока в нем лишь свое и взятое из анкеты: ответ
+  // на вопрос о нем виден на экране и без этого не дошел бы до анкеты. Найденное на сайте ждет раскрытия.
+  const waits = (f: CompanyField) => f.collapsed || (FOLDED_HERE.includes(f.id) && !ownOnly(f));
+  for (const f of state.fields) if (!waits(f) || extraOpened || allShown(f)) out.push(f.id);
   for (const q of state.questions) out.push(q.id);
   return [...new Set(out)];
 }
 
+const ownOnly = (f: CompanyField) => f.items.every((i) => i.origin === "client" || i.origin === "brief");
+
 /** Есть ли в «Дополнительно» что подтверждать (тогда без раскрытия в итоге «Не просмотрено: Дополнительно»). */
-export const extraHasItems = (state: CompanyProfileState) => layout(state.fields).extra.some((f) => f.items.length > 0);
+export const extraHasItems = (state: CompanyProfileState) =>
+  layout(state.fields).extra.some((f) => f.items.length > 0 && !(FOLDED_HERE.includes(f.id) && ownOnly(f)));
 
 let seq = 0;
 /** Id нового элемента: создается кабинетом, поэтому повтор той же операции после 409 не дает второго элемента. */

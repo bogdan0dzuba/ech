@@ -1845,6 +1845,15 @@ describe("Клиенты: отборы одного списка", () => {
     expect(box.getByText("Отчет: последняя отправка не прошла")).toBeTruthy();
   });
 
+  it("сломанный профиль Threads виден в строке, неподключенный не упоминается", async () => {
+    const services = (threads: string) => ({ yandex: "on", google: "on", site: "on", telegram: "on", vk: "on", threads });
+    open("/admin/clients", { listClients: vi.fn().mockResolvedValue(list([
+      item("1", { site_url: "https://one.example", summary: summary("1", { group: "act", next: { code: "ask_access" }, services: services("act") }) }),
+      item("2", { site_url: "https://two.example", summary: summary("2", { group: "act", next: { code: "ask_access" }, services: services("off") }) })])) });
+    expect((await line("one.example")).getByText("Threads: нужно действие")).toBeTruthy();
+    expect((await line("two.example")).queryByText(/Threads/)).toBeNull();
+  });
+
   it("сбой Яндекса или публикации назван, если шаг говорит о другом, и не повторяет сам шаг", async () => {
     const services = { yandex: "act", google: "unknown", site: "act", telegram: "off", vk: "off" };
     open("/admin/clients", { listClients: vi.fn().mockResolvedValue(list([

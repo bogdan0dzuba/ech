@@ -8,8 +8,8 @@
   сайт клиента не найдены в полном ответе). Оборванные и пустые ответы отсутствием не считаются. Это наблюдение
   («в этом ответе названы они, а не вы»), а не доказанная причина и не «доля голоса»;
 - `sources`: какие сайты цитируют ответы (поле источников), класс `own` / `competitor` / `other` по регистрируемому
-  домену, число разных ответов и вопросов, разрез по системам, до 20 примеров адреса без `#`, `utm_*`, `gclid`,
-  `fbclid`, `msclkid`;
+  домену (у порталов карты, услуги и маркет отдельно: `PLACES`), число разных ответов и вопросов, разрез по системам,
+  до 20 примеров адреса без `#`, `utm_*`, `gclid`, `fbclid`, `msclkid`;
 - `compare_periods`: сравнение двух окон по ячейкам (вопрос, версия панели) одной системы; изменение выдается только
   при статусе `comparable`, иначе статус и причина (`incomplete`, `scope_changed`, `no_previous`, `no_data`);
 - `order_observation`: в ответах, где названы и клиент, и конкуренты, кто назван раньше в тексте. Это порядок в одном
@@ -45,6 +45,14 @@ MAX_DAYS = 365
 EXAMPLES = 20  # адресов-примеров на источник
 MAX_DOMAINS = 50  # источников в выдаче (всего считается и отдается `total_domains`)
 OWN, COMPETITOR, OTHER, UNKNOWN = "own", "competitor", "other", "unknown"
+# разделы портала это разные места, а зеркала одно: иначе счет всего yandex.ru выглядит как счет Яндекс Карт
+PLACES = {
+    "yandex.ru/maps": "yandex.ru/maps", "yandex.ru/profile": "yandex.ru/maps", "maps.yandex.ru": "yandex.ru/maps",
+    "yandex.com/maps": "yandex.ru/maps", "yandex.com": "yandex.ru", "market.yandex.ru": "market.yandex.ru",
+    "yandex.ru/uslugi": "uslugi.yandex.ru", "uslugi.yandex.ru": "uslugi.yandex.ru",
+    "google.com/maps": "google.com/maps", "google.ru/maps": "google.com/maps", "maps.google.com": "google.com/maps",
+    "google.ru": "google.com", "2gis.com": "2gis.ru", "vk.ru": "vk.com", "youtu.be": "youtube.com",
+}
 _RANK = {OWN: 0, COMPETITOR: 1, OTHER: 2, UNKNOWN: 3}
 _TRACKING = ("gclid", "fbclid", "msclkid")
 OBSERVATION = ("Наблюдение по ответам нейросетей на контрольные вопросы: это не доказанная причина, не позиция и не "
@@ -131,13 +139,15 @@ def is_gap(a: AiProbeAnswer) -> bool:
 def gaps(db: Session, client_id, *, mode: str = "live", days: int | None = None, today: date | None = None) -> dict:
     """Разрыв по вопросам панели. Строка `items`: вопрос, система и вид, сколько полных ответов и в скольких из них
     разрыв (`gap_runs` из `ok_runs`), дата последнего разрыва, назван ли разрыв в последнем замере, конкуренты со
-    счетом замеров. Вопросы без разрыва в выдачу не входят. `not_counted`: ответы без данных, в разрыв не вошли."""
+    счетом замеров. Вопросы без разрыва в выдачу не входят. `not_counted`: ответы без данных, в разрыв не вошли.
+    `competitors_listed`: сколько конкурентов в списке панели; при нуле пустой `items` значит «сравнить не с кем»."""
     _check(mode, days)
     panel, runs = _scope(db, client_id, mode, days, today or st.moscow_day())
     out = _head(mode, panel, days, runs)
-    out.update({"items": [], "ok_answers": 0, "gap_answers": 0, "not_counted": 0})
+    out.update({"items": [], "ok_answers": 0, "gap_answers": 0, "not_counted": 0, "competitors_listed": 0})
     if panel is None:
         return out
+    out["competitors_listed"] = len(svc.aliases_of(db, panel.id)["competitors"])
     questions = _general_keys(db, panel)
     by_run = {r.id: r for r in runs}
     cells: dict = {}
@@ -201,6 +211,13 @@ def clean_source_url(url) -> str | None:
     return urlunsplit((parts.scheme.lower(), netloc, parts.path or "/", urlencode(query), ""))
 
 
+def _place(host: str, url: str) -> str:
+    """Источник для счета: раздел портала из `PLACES`, иначе регистрируемый домен."""
+    domain = dn.registrable_domain(host)
+    section = "%s/%s" % (host, urlsplit(url).path.split("/")[1])
+    return PLACES.get(section) or PLACES.get(host) or PLACES.get(domain, domain)
+
+
 def _classes(a: AiProbeAnswer) -> dict:
     """Хост -> (класс, метка конкурента) по ссылкам, разобранным при записи ответа по тогдашним вариантам панели."""
     out = {}
@@ -213,9 +230,9 @@ def _classes(a: AiProbeAnswer) -> dict:
 
 def sources(db: Session, client_id, *, mode: str = "live", days: int | None = None, today: date | None = None,
             limit: int = MAX_DOMAINS) -> dict:
-    """Сводка источников из полных ответов (`ok`) на вопросы `general`. Источник это регистрируемый домен; в ответе он
-    считается один раз, сколько бы страниц ни процитировали. `by_class`: сколько разных источников и ответов у класса;
-    `unknown`: класс не определен (адрес не попал в разобранные ссылки ответа)."""
+    """Сводка источников из полных ответов (`ok`) на вопросы `general`. Источник это регистрируемый домен или раздел
+    портала (`_place`); в ответе он считается один раз, сколько бы страниц ни процитировали. `by_class`: сколько разных
+    источников и ответов у класса; `unknown`: класс не определен (адрес не попал в разобранные ссылки ответа)."""
     _check(mode, days)
     panel, runs = _scope(db, client_id, mode, days, today or st.moscow_day())
     out = _head(mode, panel, days, runs)
@@ -238,7 +255,7 @@ def sources(db: Session, client_id, *, mode: str = "live", days: int | None = No
             if url is None or host is None:
                 out["ignored_urls"] += 1
                 continue
-            domain = dn.registrable_domain(host)
+            domain = _place(host, url)
             g = groups.setdefault(domain, {"domain": domain, "class": UNKNOWN, "competitor": None, "answers": set(),
                                            "questions": set(), "systems": defaultdict(set), "urls": Counter()})
             cls, label = known.get(host, (UNKNOWN, None))

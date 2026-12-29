@@ -515,6 +515,13 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           {isTeam(me) && <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />}
         </div>}
         {v10 && <SiteLinks />}
+        {/* «Работа по сайту» у команды лежит в меню аккаунта: аудит и план открываются и отсюда (Issue #137) */}
+        {isTeam(me) && me.site && (
+          <nav className="row" aria-label="Работа по сайту">
+            <Link className="btn sm" to="/audit">Аудит сайта</Link>
+            <Link className="btn sm" to="/plan">План оптимизации</Link>
+          </nav>
+        )}
         {v10 && noNumbers && freshShown && freshNow}
         <More wrap={v10}>
         {v10 && <p className="small muted" data-testid="home-launch-summary">{head}</p>}

@@ -51,7 +51,7 @@ def refuse_masked(repo: Path, order: str) -> None:
         except ValueError:
             pass
         if MASKED.search(text):
-            raise wk.Refuse("результат этого заказа уже скрыт метками, повторный сбор закрыт (решение __PR__)")
+            raise wk.Refuse("результат этого заказа уже скрыт метками, повторный сбор закрыт (решение 1950)")
 
 
 def request(repo: Path, order: str) -> dict:

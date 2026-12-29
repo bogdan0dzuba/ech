@@ -331,5 +331,13 @@ def test_towns_and_plain_words_stay(text):
     assert Labels().hide(text, keep=KEEP) == text
 
 
+def test_town_of_the_client_after_a_job_stays():
+    """«Стоматолог Саратов цены» это заголовок страницы. Город, который бывает фамилией, прячется и тут."""
+    keep = labels.public_words("Клиника Улыбка", "Саратов, Королев")
+    assert Labels().hide("Стоматолог Саратов цены", keep=keep) == "Стоматолог Саратов цены"
+    assert Labels().hide("Стоматолог Королев цены", keep=keep) == "Стоматолог ИМЯ1 цены"
+    assert Labels().hide("Стоматолог Саратов цены", keep=KEEP) == "Стоматолог ИМЯ1 цены"
+
+
 def test_sole_trader_is_not_a_brand():
     assert labels.public_words("ИП Петров") == frozenset()

@@ -305,11 +305,13 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
     if word[0].islower():
         return known and names >= 0.8 and not _kept(word, keep)
     if _CUE.search(before) or _JOB.search(before):  # «мастер Анна» в «Салоне Анна» это человек
-        # «врач Кириллова», «менеджеру Осташкову», но «мастера Саратова» и «сотрудники Тамбова» это город
+        # «врач Кириллова», «менеджеру Осташкову», но «мастера Саратова» и «сотрудники Тамбова» это город;
+        # город клиента остается: «стоматолог Саратов цены»
         role = _WORD.findall(before)[-1].lower()
         many = sum(p.score for p in _morph().parse(role) if {"NOUN", "plur"} in p.tag and "Fixd" not in p.tag) >= 0.3
         return low in _SHORT_SURNAMES or len(word) > 2 and (
-            names >= 0.02 or _maybe_surname(word) or not many and _ends_surname(word)
+            names >= 0.02 or _maybe_surname(word) or (
+                not many and _ends_surname(word) and _lemmas(low).isdisjoint(keep))
             or _surname(word) and (known or not _kept(word, keep)))
     if len(word) < 3 or low in ("марка", "марки", "марку") or _NAMED_AFTER.search(before):  # «Марка Villeroy Boch»
         return False

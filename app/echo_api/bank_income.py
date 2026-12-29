@@ -317,12 +317,15 @@ def _foreign(row: BankFeed, accounts: list[Account]) -> bool:
 def _chosen(was: Optional[list], known: set[str], picked: list[str], every: bool) -> Optional[list]:
     """Новый список одной галочки. None: все. Операции получаем со всех счетов (every) и эта галочка стоит у всех: она
     действует и на новые счета, в каком бы порядке ее ни ставили. Иначе, если галочку не меняли, список остается прежним
-    вместе со счетами, которых банк больше не называет: на экране их нет, и снять с них галочку человек не мог."""
-    if every and known == set(picked):
+    вместе со счетами, которых банк больше не называет: на экране их нет, и снять с них галочку человек не мог.
+    Банк называет один счет, а выбирали поименно: выбор остается именным, иначе этот счет перестал бы быть единственным
+    выбранным (view_routes.chosen_account) и вернуть его с экрана было бы нельзя."""
+    whole = known == set(picked) and not (was and len(known) == 1)
+    if every and whole:
         return None
     if {k for k in known if is_picked(was, k)} == set(picked):
         return was
-    return None if known == set(picked) else sorted(set(picked))
+    return None if whole else sorted(set(picked))
 
 
 def set_accounts(db: Session, actor, keys: list[str], show: Optional[list[str]] = None,

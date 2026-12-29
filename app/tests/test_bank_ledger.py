@@ -1021,6 +1021,55 @@ def test_refusal_of_a_hidden_account_is_seen_where_it_is_ticked(db, bank, told, 
     assert seen() == {"1111": None, "2222": None}
 
 
+@pytest.mark.parametrize("keys", [["2222"], ["1111", "2222"]])
+def test_the_only_account_left_in_the_bank_stays_chosen(db, bank, keys):
+    """Показывали один счет из двух, новый токен дает только его. «Писать» снимают и возвращают: сотрудник по-прежнему
+    видит этот счет, иначе вернуть его с экрана, где счет один, было бы нельзя."""
+    bank.ops[RS], bank.ops[BOX] = [came("rs", "100")], [came("box", "50")]
+    go(db, bank)
+    choose(db, *keys, show=["2222"], notify=["2222"])
+    boss = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == BOX]
+    bank_income.set_token(db, boss, BANK_TOKEN, bank)
+    for told in ([], ["2222"]):
+        choose(db, "2222", notify=told)
+        go(db, bank)
+        assert view_routes.chosen_account(db).bank_last4 == "2222"
+        assert [a["notify"] for a in bank_income.view(db)["accounts"]] == [bool(told)]
+
+
+def test_the_only_account_ticked_later_becomes_the_chosen_one(db, bank):
+    choose(db, "1111", "2222", show=["1111"])
+    go(db, bank)
+    boss = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == BOX]
+    bank_income.set_token(db, boss, BANK_TOKEN, bank)
+    choose(db, "2222")
+    assert view_routes.chosen_account(db).bank_last4 == "2222"
+
+
+def test_one_account_never_chosen_by_name_still_means_every_account(db, bank):
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == BOX]
+    boss = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
+    bank_income.remove(db, boss)
+    bank_income.set_token(db, boss, BANK_TOKEN, bank)
+    choose(db, "2222", notify=[])
+    choose(db, "2222")
+    row = feed(db)
+    assert (row.only, row.shown, row.notify) == (None, None, None)
+
+
+def test_refusal_of_a_closed_account_is_not_an_error_on_the_screen(db, bank):
+    choose(db, "1111", "2222", notify=["2222"])
+    go(db, bank)
+    db.execute(update(FinAccount).where(FinAccount.bank_last4 == "1111").values(closed_on=date(2026, 11, 30)))
+    db.commit()
+    bank.status[RS] = 403
+    go(db, bank)
+    assert account(db, RS).bank_error == "refused"
+    assert [a["error"] for a in bank_income.view(db)["accounts"]] == [None, None]
+
+
 def test_what_is_shown_changes_in_the_middle_of_the_pass(db, bank):
     bank.ops[RS], bank.ops[BOX] = [came("rs")], [came("box")]
 

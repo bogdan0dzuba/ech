@@ -178,8 +178,9 @@ def on_screen(db: Session) -> set[str]:
 
 
 def refusals(db: Session) -> dict[str, str]:
-    """Счета банка, которые не удалось прочитать в «Финансы»: ключ и причина."""
-    return {key: code for key, code in db.execute(select(FinAccount.bank_key, FinAccount.bank_error)) if key and code}
+    """Счета банка, которые не удалось прочитать в «Финансы»: ключ и причина. Отказ по закрытому счету не ошибка."""
+    query = select(FinAccount.bank_key, FinAccount.bank_error).where(FinAccount.closed_on.is_(None))
+    return {key: code for key, code in db.execute(query) if key and code}
 
 
 def _bank_accounts(db: Session) -> list[FinAccount]:

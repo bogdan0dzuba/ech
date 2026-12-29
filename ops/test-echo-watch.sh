@@ -52,6 +52,7 @@ printf '#!/bin/bash\n[[ ! -e %s/down/hold ]] || echo caddy; echo cloud-init\n' "
 cat > "$T/stubs/df" <<EOF
 #!/bin/bash
 [[ ! -e $T/down/df ]] || exit 1
+[[ ! -e $T/down/df-place || \$1 == -Pi ]] || exit 1
 if [[ \$1 == -Pi ]]; then echo "Filesystem Inodes IUsed IFree IUse% Mounted on"; v=\$(cat $T/inodes)
 else echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; v=\$(cat $T/disk); fi
 echo "/dev/vda1 100 1 1 \$v /"
@@ -161,6 +162,13 @@ chk '[[ $(count) == 1 ]] && last | grep -q "место на диске конч�
 reset; echo 100% > "$T/disk"; : > "$T/down/df"; run
 chk '[[ $(count) == 0 ]] && grep -q "место на диске не прочитано" "$T/out"' "df не ответил: пишем в журнал, не выдумываем"
 
+reset; echo 96% > "$T/disk"; run; run
+chk '[[ $(count) == 1 && ! -e $T/mem/disk_low ]]' "сразу 96%: одно письмо, без второго о 80%"
+: > "$T/down/df-place"; run; age disk_full 2000; run
+chk '[[ $(count) == 1 ]] && grep -q "место на диске не прочитано" "$T/out"' "место не прочитано, inode прочитаны: ложного «прошло» нет"
+rm "$T/down/df-place"; echo 85% > "$T/disk"; run; age disk_low 600; run
+chk '[[ $(count) == 2 ]] && last | grep -q "место на диске кончается"' "с 96% до 85%: дальше напоминает о 80%"
+
 echo "== диск полон: отметки в памяти, без сообщения каждый проход"
 reset; mkdir -p "$T/state/disk_full.tmp"; echo 100% > "$T/disk"; run; run; run
 chk '[[ $(count) == 1 && ! -e $T/state/disk_full ]] && grep -q "отметка disk_full не записана на диск" "$T/out"' "на диск не записать: сообщение одно"
@@ -187,6 +195,8 @@ reset; cert app.echo-ai.tech 15; run; chk '[[ $(count) == 0 && ! -e $T/mem/cert 
 cert app.echo-ai.tech 13; run; chk '[[ $(count) == 0 ]]' "13 дней одним проходом: еще не сообщаем"
 rm "$T/certs/api.echo-ai.tech"; age cert 600; run
 chk '[[ $(count) == 1 ]] && last | grep -q "сертификат HTTPS не продлен.*(app.echo-ai.tech, api.echo-ai.tech)"' "13 дней и сертификата нет: одно сообщение с обоими адресами"
+cert app.echo-ai.tech 60; cert api.echo-ai.tech 60; run; age cert 2000; run
+chk '[[ $(count) == 2 ]] && last | grep -q "прошло: сертификат HTTPS не продлен\""' "продлены: прошло"
 reset; : > "$T/down/stopped-caddy.service"; run
 chk '[[ ! -e $T/mem/cert ]]' "Caddy стоит: о сертификатах не гадаем"
 cert app.echo-ai.tech 60; cert api.echo-ai.tech 60

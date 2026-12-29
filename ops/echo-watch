@@ -122,12 +122,13 @@ upkeep_ok() {  # до первого запуска срок считается 
 no_holds() { local h; h=$(apt-mark showhold 2>/dev/null) || return 2; [[ -z $(grep -vx cloud-init <<< "$h") ]]; }
 
 disk_below() {  # disk_below ПРОЦЕНТ: занято меньше, по месту и по числу файлов (inode)
-  local n
-  n=$({ timeout 10 df -P /; timeout 10 df -Pi /; } 2>/dev/null |
+  local n="" out
+  out=$({ timeout 10 df -P / && timeout 10 df -Pi /; } 2>/dev/null) && n=$(printf '%s\n' "$out" |
       awk '$5 ~ /^[0-9]+%$/ { n = $5 + 0; if (n > max) max = n; seen = 1 } END { if (seen) print max + 0 }')
   [[ $n =~ ^[0-9]+$ ]] || { log "место на диске не прочитано"; return 2; }
   (( n < $1 ))
 }
+disk_low_ok() { disk_below "$DISK_FULL" || return 2; disk_below "$DISK_LOW"; }   # почти полон: о нем скажет disk_full, второе письмо лишнее
 mem_ok() {
   local n
   n=$(awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2; seen = 1 } END { if (seen && t > 0) print int(a * 100 / t) }' "$MEMINFO" 2>/dev/null)
@@ -152,12 +153,13 @@ run() {
   [[ ! -f $BACKUP_CONF ]] || check backup 0 "нет успешной резервной копии за последние 36 часов" backup_ok
   [[ ! -f $UPKEEP_TIMER || -e $UPKEEP_OFF ]] || check upkeep 0 "система не обновлялась больше 9 дней (docs/SERVER-UPKEEP.md)" upkeep_ok
   check hold 0 "есть замороженные пакеты, они не обновляются (apt-mark showhold, docs/SERVER-UPKEEP.md)" no_holds
-  check disk_low "$CONFIRM" "место на диске кончается: занято $DISK_LOW% или больше (docs/TELEGRAM.md, «Сторож служб»)" disk_below "$DISK_LOW"
+  check disk_low "$CONFIRM" "место на диске кончается: занято $DISK_LOW% или больше (docs/TELEGRAM.md, «Сторож служб»)" disk_low_ok
   check disk_full 0 "диск почти полон: занято $DISK_FULL% или больше, скоро остановятся база и копии (docs/TELEGRAM.md, «Сторож служб»)" disk_below "$DISK_FULL"
   check memory "$CONFIRM" "мало свободной памяти: доступно меньше $MEM_MIN% (docs/TELEGRAM.md, «Сторож служб»)" mem_ok
   if caddy_ok; then   # Caddy стоит: о нем сообщено выше, о сертификатах ничего не известно
     certs=$(bad_certs)
-    check cert "$CONFIRM" "сертификат HTTPS не продлен: до конца меньше $CERT_MIN_DAYS дней или его нет (${certs:-все наши адреса})" test -z "$certs"
+    if [[ -z $certs ]]; then fine cert "сертификат HTTPS не продлен"
+    else problem cert "$CONFIRM" "сертификат HTTPS не продлен: до конца меньше $CERT_MIN_DAYS дней или его нет ($certs)"; fi
   fi
   for u in $UNITS; do check "unit_$u" 0 "служба $u завершилась со сбоем (journalctl -u $u)" unit_ok "$u.service"; done
   for u in $TIMERS; do check "timer_$u" "$CONFIRM" "таймер $u включен, но остановлен" timer_ok "$u.timer"; done

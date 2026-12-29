@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
-import type { DzenAccess as Access } from "../api/types";
+import type { DzenAccess as Access, DzenCheck } from "../api/types";
 import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
 import { Banner } from "../ui/kit";
@@ -10,6 +10,10 @@ import { type ChannelState, useChannelState } from "./channelState";
 import { useHashAnchor } from "../ui/useHashAnchor";
 
 const ERRORS: Record<string, string> = {
+  bad_tag: "Это не похоже на метатег Дзена. Скопируйте в Студии строку целиком: она начинается с <meta name=\"zen-verification\".",
+  no_channel: "Сначала сохраните адрес канала.",
+  no_site: "Сначала укажите сайт проекта.",
+  no_tag: "Сначала вставьте строку метатега.",
   bad_url: "Нужен адрес канала, например https://dzen.ru/id/5e962f… или https://dzen.ru/name. Ссылка на статью не подойдет.",
   service_hold: "Проект остановлен, изменить канал нельзя.",
   owner_only: "Каналом управляет владелец проекта.",
@@ -34,6 +38,8 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
   const [notice, setNotice] = useState<string | null>(null);
   const [url, setUrl] = useState("");
   const [ready, setReady] = useState(false); // лента с сайта готова к заявке: перенос из Telegram уходит на второй план
+  const [check, setCheck] = useState<DzenCheck | null>(null); // что показала последняя проверка метатега
+  const tagRef = useRef<string | null | undefined>(null);
   const alive = useRef(false);
   const root = useRef<HTMLElement>(null);
   useHashAnchor("#dzen", root, !loading);
@@ -48,7 +54,9 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
     const first = accepted.current === 0, old = mine < accepted.current;
     if (old && kind !== "save") return;
     accepted.current = Math.max(mine, accepted.current);
-    setData((d) => ({ url: kind === "refresh" && d ? d.url : r.url, telegram: old && d ? d.telegram : r.telegram }));
+    if (r.check || r.setup?.tag !== tagRef.current) setCheck(r.check ?? null);
+    tagRef.current = r.setup?.tag;
+    setData((d) => ({ setup: r.setup, url: kind === "refresh" && d ? d.url : r.url, telegram: old && d ? d.telegram : r.telegram }));
     if (kind !== "refresh" || first) setUrl(r.url ?? "");
     if (first) setError(null); // первая загрузка могла не удасться, а этот ответ пришел
   }, []);
@@ -79,17 +87,23 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
     receive(() => api.getDzenAccess(), "refresh").catch(() => undefined);
   }, [api, channel, receive]);
 
-  async function act(run: () => Promise<Access>, done: string) {
-    if (!owner || busy) return;
-    if (activeProject() !== me.client.id) return setError("Проект изменился. Обновите страницу.");
+  /** true: сервер принял. */
+  async function act(run: () => Promise<Access>, done: string | null): Promise<boolean> {
+    if (!owner || busy) return false;
+    if (activeProject() !== me.client.id) {
+      setError("Проект изменился. Обновите страницу.");
+      return false;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       await receive(run, "save");
       if (alive.current) setNotice(done);
+      return true;
     } catch (e) {
       if (alive.current) setError(dzenError(e));
+      return false;
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -100,7 +114,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
     void act(() => api.saveDzenAccess(url.trim()), "Адрес сохранен.");
   };
 
-  useChannelState(onState, data ? (data.url ? "active" : "none") : null, loading, false, data?.url ? data.url.replace("https://", "") : null, { url: data?.url });
+  useChannelState(onState, data ? (data.url ? "active" : "none") : null, loading, false, data?.url ? data.url.replace("https://", "") : null, { url: data?.url, feed: data?.setup?.status === "accepted" });
   return (
     <section className="card stack tg-card" id="dzen" ref={root} aria-labelledby="dzen-h">
       <div className="panel-title"><h2 id="dzen-h">Дзен</h2></div>
@@ -109,6 +123,8 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
       {!loading && !data && <div className="row"><button className="btn" onClick={() => void load()}>Повторить</button></div>}
       {data && <>
         {owner ? <form className="stack" onSubmit={save}>
+          <h3>Шаг 1. Канал</h3>
+          {!data.url && <p className="small muted">Канала еще нет? Создайте его в <a href="https://dzen.ru/" {...out}>Дзене</a>: он останется вашим. Потом вставьте сюда его адрес.</p>}
           <label htmlFor="dzen-url">Адрес канала в Дзене</label>
           <input id="dzen-url" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={500} placeholder="https://dzen.ru/…" value={url} disabled={busy} onChange={(e) => setUrl(e.target.value)} />
           <div className="row">
@@ -116,9 +132,9 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
             {data.url && <button className="btn ghost" type="button" disabled={busy} onClick={() => void act(() => api.removeDzenAccess(), "Адрес убран. Перенос постов отключают в самом Дзене.")}>Убрать адрес</button>}
           </div>
         </form> : <p className="small muted">Каналом управляет владелец проекта.</p>}
-        {data.url ? <DzenFeed key={data.url} onReady={setReady} /> : <p className="small muted">Укажите адрес канала, и мы проверим, готов ли сайт отдавать в Дзен полные статьи.</p>}
+        {data.url ? <DzenFeed key={data.url} setup={data.setup} check={check} owner={owner} busy={busy} act={act} telegram={data.telegram !== null} onReady={setReady} /> : <p className="small muted">Укажите адрес канала, и мы покажем следующие шаги.</p>}
         <details open={!ready} data-dzen-telegram>
-          <summary>{ready ? "Пока лента не принята: посты из Telegram" : "Посты из Telegram"}</summary>
+          <summary>{data.setup?.status === "accepted" ? "Посты из Telegram" : ready ? "Пока лента не принята: посты из Telegram" : "Посты из Telegram"}</summary>
           <div className="stack">
             <p className="small muted">Пока Дзен не принял ленту с сайта, он может забирать посты из вашего Telegram-канала через своего бота. Echo AI этой связи не видит: проверьте в Дзене, что пост появился. Отдельной паузы здесь нет: выключите анонсы в строке Telegram, и в Дзен они тоже не попадут. Ваши собственные посты канала Дзен продолжит забирать. Остановить перенос целиком можно у его бота: команда <code>/changemode</code>, ручной режим.</p>
             {!data.telegram && <Banner kind="warn">Сначала подключите открытый Telegram-канал: Дзен берет посты оттуда.</Banner>}

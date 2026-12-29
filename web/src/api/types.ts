@@ -4281,7 +4281,27 @@ export interface DzenAccess {
   url: string | null;
   /** Публичное имя подключенного Telegram-канала без @: из него Дзен берет посты. null: переносить нечего. */
   telegram: string | null;
+  setup: DzenSetup;
+  /** Что показала проверка метатега: только в ответе на сохранение и проверку. */
+  check?: DzenCheck;
 }
+/** Шаги подключения. Подтверждение сайта, подписчиков и ответ Дзена называет клиент, Echo AI их не видит. */
+export interface DzenSetup {
+  site: string | null;
+  /** Кто ставит метатег: blog и plugin сами, manual тот, кто ведет сайт. */
+  via: "blog" | "plugin" | "manual" | null;
+  tag: string | null;
+  tag_seen_at: string | null;
+  site_confirmed: boolean;
+  subscribers: number | null;
+  status: "sent" | "accepted" | "rejected" | null;
+  status_at: string | null;
+}
+export interface DzenCheck {
+  found: "seen" | "absent" | "no_data";
+  problem: "no_plugin" | "no_access" | "paused" | "forbidden" | "failed" | "busy" | null;
+}
+export interface DzenSteps { site_confirmed?: boolean; subscribers?: number; status?: "none" | "sent" | "accepted" | "rejected" }
 /** Лента полных статей для Дзена (GET /api/connections/dzen/feed): то, что сейчас лежит на сайте клиента. */
 export interface DzenFeed {
   feed: string | null;
@@ -4865,6 +4885,9 @@ export interface Api {
   saveDzenAccess(url: string): Promise<DzenAccess>;
   removeDzenAccess(): Promise<DzenAccess>;
   getDzenFeed(): Promise<DzenFeed>;
+  saveDzenTag(tag: string): Promise<DzenAccess>;
+  checkDzenTag(): Promise<DzenAccess>;
+  saveDzenSteps(steps: DzenSteps): Promise<DzenAccess>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
   checkVkAccess(): Promise<VkAccess>;

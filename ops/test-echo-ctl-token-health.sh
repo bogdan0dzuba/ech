@@ -112,6 +112,14 @@ for label in 'итог проверки страниц' 'итог своей п�
   grep -qF 'lida.example' "$T/log" && fail "адрес сайта прошел в журнал через строку «$label»"
   grep -qF "строка «$label» в журнале службы не по белому списку" "$T/log" || fail "нет пометки о непрошедшей строке «$label»"
 done
+# числа дня, оперативные числа, чтение статей и исчерпанные аккаунты Метрики (Issue #1777): счетчики и свое «ничего нет»
+for spec in 'итог чисел дня|клиентов нет' 'итог оперативных чисел|клиентов нет' 'итог чтения статей|клиентов нет' 'итог аккаунтов Метрики|исчерпанных нет'; do
+  label=${spec%%|*}; none=${spec##*|}
+  JOURNAL=$'итог: ok=1\n'"$label: account_limit=2, clients=3"; run >/dev/null
+  grep -qxF "token-health-run: $label: account_limit=2, clients=3" "$T/log" || fail "нет строки «$label»: $(cat "$T/log")"
+  JOURNAL="$label: $none"; run >/dev/null
+  grep -qxF "token-health-run: $label: $none" "$T/log" || fail "нет «$none» у строки «$label»"
+done
 # строка скорости PageSpeed (Issue #38, решение 1016): счетчики сборщика скорости и «клиентов нет»; адрес страницы и slug не проходят
 JOURNAL=$'итог: ok=1\nитог PageSpeed (скорость): clients=1, measured=4, recent=0, speed_ok=1'; run >/dev/null
 grep -qxF 'token-health-run: итог PageSpeed (скорость): clients=1, measured=4, recent=0, speed_ok=1' "$T/log" || fail "нет строки скорости: $(cat "$T/log")"

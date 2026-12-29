@@ -118,6 +118,7 @@ def test_second_layer_knows_every_client(outside, db):
     """Чужие названия: из домена, из объекта Вебмастера, из имени и slug; обычное слово и имя службы не название."""
     shapes = (("Магазин", "c-1a2b3c4d", "https://blog.uyutdom.example/x", None),
               ("ИП Мир дверей", "magazin", None, "https:www.teplyi-pol.example:443"),
+              ("Вкус сыра", "c-3c4d5e6f", None, None),
               ("Компания", "c-2b3c4d5e", "https://%s.xn--p1ai" % "теплица".encode("idna").decode(), None))
     for name, slug, url, host in shapes:
         other = Client(name=name, slug=slug)
@@ -128,10 +129,12 @@ def test_second_layer_knows_every_client(outside, db):
     db.commit()
     known = pe.phrases_gate.names(db)
     for bad in ("уют дома", "уют дом цена", "мир дверей", "теплый пол цена", "магазин кедр", "установка окон ру",
-                "теплицы цена", "замер точка", "замер собака",
+                "теплицы цена", "замер точка", "замер собака", "дверей мир цена", "восемь девятьсот двенадцать",
+                "вкус сыра", " ".join(["высококвалифицированный"] * 5),
                 "замер окон в доме под ключ срочно", "http цена", "Замер", "замер  окон"):
         assert not pe.phrases_gate.clean(bad, known), bad
-    for good in ("магазин дверей", "замер окон", "пол теплый", "блог магазина", "seo для магазина", "цена дверей"):
+    for good in ("магазин дверей", "замер окон", "пол теплый", "блог магазина", "seo для магазина", "цена дверей",
+                 "компания магазин цена", "две двери", "замер за один день"):
         assert pe.phrases_gate.clean(good, known), good
 
 

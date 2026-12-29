@@ -527,7 +527,7 @@ def test_brief_and_package_steps(web, db, monkeypatch):
     db.add(row)
     db.commit()
     assert step() == "approve_brief"
-    row.data = {**row.data, so.brief_mod.REQUIRED[-1]: "Звоните Ивану Петрову: +7 916 123-45-67"}
+    row.data = {**row.data, so.brief_mod.REQUIRED[-1]: "перевод на карту 4276 1234 5678 9014"}
     db.commit()
     assert step() == "fix_company"
     row.data = {k: "Окна и двери" for k in so.brief_mod.REQUIRED}

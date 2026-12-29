@@ -11,6 +11,7 @@ docs/GITHUB-APP.md, раздел 3а).
 Вид статей на сайте (формат) подтверждает потом сотрудник или команда Echo AI: до этого в репозиторий ничего не уходит.
 """
 import logging
+import re
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
@@ -28,7 +29,7 @@ from echo_api import repo_access as ra
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
 from echo_api.access_site import _error, _open
-from echo_api.auth_routes import _peek_ref, put_cookie
+from echo_api.auth_routes import _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.publishing.live import place_conflict
@@ -39,6 +40,8 @@ REF_PREFIX = "ghlink|"
 COOKIE = "echo_github_link"  # nonce и копия state: GitHub возвращает не всегда с ним (заявка владельцу, «Configure»)
 CHOICE_COOKIE = "echo_github_link_choice"
 CHOICE_PATH = "/access-link/github"
+# у каждой ссылки свои cookie (`nonce_cookie`): имя этой, а не CHOICE_COOKIE
+_KEPT_NAME = re.compile(re.escape(COOKIE) + r"_[0-9a-f]{32}\Z")
 
 # Согласие клиента на странице по ссылке, версия `repo_access.LINK_CONSENT_VERSION`: правка текста требует новой версии
 # (хеш в test_access_github). Пункты кабинета (web/src/repoAccess.ts, APP_CONSENT_RISKS) повторены дословно, кроме
@@ -259,7 +262,8 @@ def start(body: Start, db: Session = Depends(get_db), settings: Settings = Depen
     invites.note_repo(db, link["id"], "waiting", attempt=attempt, start=True)
     db.commit()
     response = JSONResponse({"url": url})
-    put_cookie(response, COOKIE, nonce + "~" + state, settings, flow.OAUTH_PATH, y.STATE_TTL)
+    name = nonce_cookie(COOKIE, str(link["id"]))
+    put_cookie(response, name, nonce + "~" + state, settings, flow.OAUTH_PATH, y.STATE_TTL)
     return response
 
 
@@ -276,8 +280,8 @@ def skip(body: Secret, db: Session = Depends(get_db)):
 
 
 def _choice(request: Request, link: dict) -> flow.Choice | None:
-    got = flow._read_choice(request.cookies.get(CHOICE_COOKIE), link["client_id"], str(link["id"]),  # noqa: SLF001
-                            version=ra.LINK_CONSENT_VERSION)
+    got = flow._read_choice(request.cookies.get(nonce_cookie(CHOICE_COOKIE, str(link["id"]))),  # noqa: SLF001
+                            link["client_id"], str(link["id"]), version=ra.LINK_CONSENT_VERSION)
     return got if got is not None and got.items else None
 
 
@@ -322,7 +326,7 @@ def choose(body: Choose, request: Request, db: Session = Depends(get_db),
     answer = {"github": page_state(db, cid, {**link, "repo": None})}
     db.rollback()  # изучение после ответа идет до минуты: соединение с базой его не ждет
     response = JSONResponse(answer, background=BackgroundTask(repo_suggest.study, cid, link["created_by"], detector))
-    response.delete_cookie(CHOICE_COOKIE, path=CHOICE_PATH)
+    response.delete_cookie(nonce_cookie(CHOICE_COOKIE, str(link["id"])), path=CHOICE_PATH)
     return response
 
 
@@ -338,10 +342,27 @@ def _connect(db: Session, checker: ra.Checker, link: dict, picked: app_gh.Candid
 
 # ---- возврат с GitHub ------------------------------------------------------------------------------------------------
 
-def _kept(request: Request) -> tuple[str, str]:
-    """(nonce, state) из cookie этой попытки."""
-    nonce, _, state = request.cookies.get(COOKIE, "").partition("~")
-    return nonce, state
+def _started(state: str) -> float:
+    """Когда начата попытка из cookie: только чтобы выбрать последнюю, подпись проверит check_state."""
+    try:
+        return y.started_at(state).timestamp()
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return 0
+
+
+def _kept(request: Request) -> tuple[str, str, str]:
+    """(имя cookie, nonce, state) этой попытки. GitHub вернул без state: чья это попытка, сказать некому, берем начатую
+    последней из тех, что есть в браузере."""
+    returned = request.query_params.get("state", "")
+    if returned:
+        names = [nonce_cookie(COOKIE, (_parse(_peek_ref(returned)) or ("",))[0])]
+    else:
+        names = [name for name in request.cookies if _KEPT_NAME.match(name)]
+    found = []
+    for name in names:
+        nonce, _, state = request.cookies.get(name, "").partition("~")
+        found.append((name, nonce, state))
+    return max(found, key=lambda got: _started(got[2]), default=("", "", ""))
 
 
 class _NotSpent:
@@ -359,7 +380,7 @@ def owns(request: Request) -> bool:
     state = request.query_params.get("state")
     if state:
         return _parse(_peek_ref(state)) is not None
-    return bool(_kept(request)[1]) and flow.NONCE_COOKIE not in request.cookies
+    return bool(_kept(request)[2]) and not flow.cabinet_started(request.cookies)
 
 
 def callback(request: Request, db: Session, settings: Settings, gateway: app_gh.Gateway, checker: ra.Checker,
@@ -380,15 +401,16 @@ def callback(request: Request, db: Session, settings: Settings, gateway: app_gh.
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
         background=study)
     if extra.get("used"):
-        response.delete_cookie(COOKIE, path=flow.OAUTH_PATH)
+        response.delete_cookie(extra["used"], path=flow.OAUTH_PATH)
     if extra.get("choice"):
-        put_cookie(response, CHOICE_COOKIE, extra["choice"], settings, CHOICE_PATH, flow.CHOICE_TTL)
+        name, value = extra["choice"]
+        put_cookie(response, name, value, settings, CHOICE_PATH, flow.CHOICE_TTL)
     return response
 
 
 def _finish(request: Request, db: Session, gateway: app_gh.Gateway, checker: ra.Checker) -> tuple[str, dict]:
     query = dict(request.query_params)
-    nonce, kept = _kept(request)
+    name, nonce, kept = _kept(request)
     returned = query.get("state", "")
     ref = _peek_ref(returned or kept)
     wanted = _parse(ref)
@@ -402,7 +424,7 @@ def _finish(request: Request, db: Session, gateway: app_gh.Gateway, checker: ra.
         same = False
     if not same:
         return "state_invalid", {}
-    extra: dict = {"used": bool(returned)}
+    extra: dict = {"used": name if returned else None}
     link = invites.lookup_id(db, invite_id)
     if link is None or link["created_by"] is None:
         return "invalid_link", extra
@@ -443,6 +465,7 @@ def _finish(request: Request, db: Session, gateway: app_gh.Gateway, checker: ra.
             db.rollback()
             return e.code, extra
         return ended("failed", e.code)
-    extra["choice"] = flow._fit_choice(link["client_id"], str(link["id"]), found, whole, attempt, host,  # noqa: SLF001
-                                       version=ra.LINK_CONSENT_VERSION, hidden=hidden)
+    extra["choice"] = (nonce_cookie(CHOICE_COOKIE, str(link["id"])),
+                       flow._fit_choice(link["client_id"], str(link["id"]), found, whole, attempt,  # noqa: SLF001
+                                        host, version=ra.LINK_CONSENT_VERSION, hidden=hidden))
     return ended("choosing", "choose")

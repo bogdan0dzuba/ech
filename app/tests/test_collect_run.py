@@ -236,10 +236,10 @@ def test_rejected_token_is_refreshed_only_if_nobody_changed_it(monkeypatch):
 
 
 def test_collectors_do_not_copy_the_loop():
-    """Цикл с общим сроком пишется один раз. Остались сборщики со своими счетчиками исходов и проверка токенов."""
+    """Цикл с общим сроком пишется один раз. Осталась проверка токенов со своими исходами."""
     copy = re.compile(r'for n, .+ in enumerate\((?:ids|todo)\):\n +if time\.monotonic\(\) >=? ')
     found = {p.name for p in Path(echo_api.__file__).parent.rglob("*.py") if copy.search(p.read_text(encoding="utf-8"))}
-    assert found == {"collect_run.py", "metrika_collect.py", "token_health.py", "webmaster_collect.py"}, \
+    assert found == {"token_health.py"}, \
         "новый сборщик берет each_client, список только убывает"
 
 
@@ -247,4 +247,4 @@ def test_collectors_do_not_copy_the_loop():
 def test_collectors_reading_yandex_forget_client_tokens(module):
     """Без последнего аргумента токены клиента остались бы в памяти до конца прохода."""
     code = (Path(echo_api.__file__).parent / f"{module}.py").read_text(encoding="utf-8")
-    assert re.search(r"each_client\(ids, [^\n]+\n[^\n]+, yandex\)\n", code)
+    assert re.search(r"each_client\(ids, [^\n]+\n[^\n]+, yandex,\s+factory=factory", code)

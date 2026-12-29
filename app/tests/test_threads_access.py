@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, project_cookie, sign_in
 from notify_support import web_user
 from sqlalchemy import select, update
 from test_announce import BODY, DESC
@@ -189,14 +189,15 @@ def test_link_works_once_and_only_in_the_same_session(web, db, gw, meta):
     state = state_of(start(web))
     assert back(web, state[:-2] + "xx") == "oauth_failed"
     state = state_of(start(web))
-    nonce = web.cookies.get("echo_threads_nonce")
+    name = project_cookie(web.cookies, "echo_threads_nonce")
+    nonce = web.cookies.get(name)
     other = web_user(gw, "4004", "kirill")
-    other.cookies.set("echo_threads_nonce", nonce)
+    other.cookies.set(name, nonce)
     assert back(other, state) == "oauth_failed"
     assert meta.calls == [] and row(db) is None
-    assert back(web, state) == OK and web.cookies.get("echo_threads_nonce") is None
+    assert back(web, state) == OK and web.cookies.get(name) is None
     seen = len(meta.calls)
-    web.cookies.set("echo_threads_nonce", nonce)
+    web.cookies.set(name, nonce)
     assert back(web, state) == "oauth_failed" and len(meta.calls) == seen
 
 
@@ -633,3 +634,20 @@ def test_answers_of_the_platform(answer, code):
     with pytest.raises(ThreadsError) as e:
         ThreadsApi(lambda *_a: answer).refresh(TOKEN)
     assert e.value.code == code and TOKEN not in str(e.value) and e.value.__cause__ is None
+
+
+def test_two_projects_in_two_tabs_both_connect(web, db, meta):
+    """Issue #478: вторая вкладка перезаписывала cookie первой, и первое подключение падало с `oauth_failed`."""
+    enter(web, db)
+    first = web.get("/api/me").json()["client"]["id"]
+    second = web.post("/api/projects", json={"name": "Лида", "site_url": "lida.example"}, headers=H).json()["id"]
+    sites(db)
+    states = {}
+    for pid in (first, second):
+        states[pid] = state_of(web.post(URL + "/start", headers={**H, "X-Echo-Project": pid}, json={
+            "consent": True, "consent_version": threads_access.CONSENT_VERSION}))
+    for number, pid in enumerate((first, second)):
+        meta.uid, meta.name = str(int(UID) + number), "echo.%d" % number
+        assert back(web, states[pid]) == OK, pid
+    assert {str(r.client_id) for r in db.scalars(select(ThreadsChannelAccess))} == {first, second}
+    assert not [c.name for c in web.cookies.jar if "nonce" in c.name]

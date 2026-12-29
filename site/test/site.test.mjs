@@ -43,6 +43,11 @@ test('title страниц сайта 50-60 символов, description до 1
   }
 });
 
+test('метатег Дзена стоит один раз и только на главной', () => {
+  assert.equal(read(out, 'index.html').match(/<meta name="zen-verification" content="[A-Za-z0-9]{64}">/g).length, 1);
+  assert.doesNotMatch(read(out, 'kontakty/index.html'), /zen-verification/);
+});
+
 test('нет буквы «ё», JSON-LD разбирается, обязательные типы на месте', () => {
   for (const f of publicHtml) {
     const h = readFileSync(f, 'utf8');

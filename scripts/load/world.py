@@ -9,6 +9,7 @@ import io
 import json
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import UTC, date, datetime, timedelta
@@ -18,6 +19,7 @@ CLIENTS_MAX = 500
 SECTIONS = ("/", "/kontakty/", "/uslugi/remont/", "/ceny/remont/")  # четыре шаблона адресов вместе с /blog/
 COUNTER = 10_000_000
 PROPERTY = 500_000_000
+REPORTS_WINDOW, REPORTS_MAX, REQUESTS_DAY = 300, 200, 5000  # пределы Метрики на аккаунт (секунд, отчетов, запросов)
 SCOPES_YANDEX = "login:info metrika:read webmaster:hostinfo webmaster:verify"
 
 
@@ -38,10 +40,15 @@ class VirtualClock:
     """time.monotonic и time.sleep со сдвигом: сетевое ожидание прибавляется, а не проживается.
 
     У каждого потока свой сдвиг: новый поток получает его от родителя, а кто дождался потока (join), переходит на
-    более позднее время из двух. Так параллельное ожидание не складывается."""
+    более позднее время из двух. Так параллельное ожидание не складывается. Потоки идут рядом: ушедший вперед больше
+    чем на STEP ждет остальных, иначе общий предел (отчеты Метрики за 5 минут) одна полоса тратила бы в будущем
+    другой."""
+
+    STEP = 5
 
     def __init__(self):
         self.real, self.local = time.monotonic, threading.local()
+        self.moved, self.at = threading.Condition(), {}  # работающий поток -> его время
 
     @property
     def offset(self):
@@ -52,6 +59,23 @@ class VirtualClock:
 
     def sleep(self, seconds):
         self.local.offset = self.offset + max(0.0, seconds)
+        me = threading.get_ident()
+        with self.moved:
+            if me not in self.at:
+                return
+            self.at[me] = self.monotonic()
+            self.moved.notify_all()
+            # предел ожидания: отставший может ждать базу, которую держит этот поток
+            self.moved.wait_for(lambda: self.at[me] - min(self.at.values()) <= self.STEP, timeout=2)
+
+    def _leave(self):
+        with self.moved:
+            self.at.pop(threading.get_ident(), None)
+            self.moved.notify_all()
+
+    def _enter(self):
+        with self.moved:
+            self.at[threading.get_ident()] = self.monotonic()
 
     def install(self):
         clock, start, join = self, threading.Thread.start, threading.Thread.join
@@ -61,17 +85,23 @@ class VirtualClock:
 
             def shifted():
                 clock.local.offset = born
+                clock._enter()
                 try:
                     run()
                 finally:
+                    clock._leave()
                     thread.load_offset = clock.offset
 
             thread.run = shifted
             start(thread)
 
         def joined(thread, timeout=None):
+            working = threading.get_ident() in clock.at
+            clock._leave()
             join(thread, timeout)
             clock.local.offset = max(clock.offset, getattr(thread, "load_offset", 0.0))
+            if working:
+                clock._enter()
 
         threading.Thread.start, threading.Thread.join = started, joined
         time.monotonic, time.sleep = self.monotonic, self.sleep
@@ -88,11 +118,27 @@ class Net:
     def __init__(self, sleep, latency):
         self.sleep, self.latency = sleep, latency
         self.calls, self.waited, self.unknown = collections.Counter(), collections.Counter(), collections.Counter()
+        self.lock, self.reports = threading.Lock(), {}  # аккаунт Метрики -> моменты принятых отчетов
+        self.accepted, self.refused = collections.Counter(), collections.Counter()
 
     def spend(self, service):
         self.calls[service] += 1
         self.waited[service] += self.latency[service]
         self.sleep(self.latency[service])
+
+    def account_turn(self, req, path):
+        """Пределы Метрики на аккаунт: сверх них ответ 429 без срока."""
+        account, at = req.get_header("Authorization"), time.monotonic()
+        with self.lock:
+            recent = self.reports.setdefault(account, [])
+            fresh = sum(abs(at - t) < REPORTS_WINDOW for t in recent)
+            report = path == "/stat/v1/data"
+            if self.accepted[account] >= REQUESTS_DAY or (report and fresh >= REPORTS_MAX):
+                self.refused[account] += 1
+                raise urllib.error.HTTPError(req.full_url, 429, "", {}, io.BytesIO(b"{}"))
+            self.accepted[account] += 1
+            if report:
+                recent.append(at)
 
     def install(self):
         from echo_api import google_api, pagespeed_collect, site_probe, yandex_api
@@ -113,6 +159,7 @@ class Net:
             data = {"access_token": "load-access", "refresh_token": "load-refresh", "expires_in": 31_536_000}
         elif name == "api-metrika.yandex.net":
             self.spend("metrika")
+            self.account_turn(req, parts.path)
             data = self.metrika(parts.path, query)
         elif name == "api.webmaster.yandex.net":
             self.spend("webmaster")
@@ -259,9 +306,9 @@ class Net:
         return {"lighthouseResult": {"categories": {"performance": {"score": .8}}, "audits": audits}}
 
 
-def seed(db, count):
-    """count клиентов: сайт, счетчик, Вебмастер, Search Console, GA4, живые токены и ARTICLES вышедших статей.
-    Возвращает (пользователь, клиент, метка)."""
+def seed(db, count, per_account=1):
+    """count клиентов, по per_account на одном аккаунте Яндекса: сайт, счетчик, Вебмастер, Search Console, GA4, живые
+    токены и ARTICLES вышедших статей. Возвращает (пользователь, клиент, метка)."""
     from echo_api import connections as conns
     from echo_api import google_oauth as go
     from echo_api.models import (
@@ -296,7 +343,8 @@ def seed(db, count):
         db.add(SiteIndex(client_id=client.id, site_id=site.id, site_url=site.url, targets=targets,
                          sitemap_count=len(targets), sitemap_state="complete"))
         db.flush()
-        conns.save_tokens(db, client.id, user.id, marker, Tokens("load-access", "load-refresh", year, SCOPES_YANDEX),
+        account = f"load-account-{i // per_account:03d}"
+        conns.save_tokens(db, client.id, user.id, account, Tokens(account, "load-refresh", year, SCOPES_YANDEX),
                           commit=False)
         conns.save_tokens(db, client.id, user.id, "", Tokens("load-access", "load-refresh", year, " ".join(go.SCOPES)),
                           provider=conns.GOOGLE, commit=False)

@@ -4,4 +4,5 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
 }
 delete_option('echo_ai_connect');
 delete_option('echo_ai_connect_user');
+delete_option('echo_ai_connect_dzen_tag');
 delete_post_meta_by_key('_echo_ai_connect_was');

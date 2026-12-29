@@ -53,8 +53,8 @@ function NotMeasured({ data, card, letter }: Buttons) {
     <p>{data.asked.length > 0 ? "В последнем замере нет полных ответов по теме клиента" : data.approved ? "Нейросети про этого клиента еще не спрашивали" : "Вопросы нейросетям для этого клиента еще не утверждены"}, поэтому сайтов по его теме пока не знаем. Начните с того, что помогает всем:</p>
     <ol className="cl-places-start">
       <li><b>Карточка на Яндекс Картах и в 2ГИС.</b> Услуги с ценами, фото, ссылка на сайт. {card}</li>
-      <li><b>Страница каждой главной услуги.</b> С ценой «от» и городом: статья без цены компанию почти не рекомендует.</li>
-      <li><b>Чужие подборки по теме клиента.</b> Найдите их в Яндексе и попросите авторов добавить компанию. {letter}</li>
+      <li><b>Страница каждой главной услуги.</b> С ценой «от» и городом. Со страницы услуги Алиса называет саму компанию намного чаще, чем со статьи.</li>
+      <li><b>Чужие подборки по теме клиента.</b> Найдите их в Яндексе и с согласия клиента попросите авторов добавить компанию. {letter}</li>
     </ol>
   </>;
 }
@@ -68,7 +68,7 @@ function Measured({ data, card, letter }: Buttons) {
     <section className="cl-places-group">
       <h4>Назвали конкурентов, а клиента нет</h4>
       {gaps.length > 0
-        ? <Rows rows={gaps} keyOf={(r) => r.question}>{(r) => <>«{r.question}» <small className="muted">{r.competitors.join(", ")}. {r.systems.join(", ")}.</small></>}</Rows>
+        ? <Rows rows={gaps} keyOf={(r) => r.question}>{(r) => <>{r.question} <small className="muted">{r.competitors.join(", ")}. {r.systems.join(", ")}.</small></>}</Rows>
         : <p className="small muted">{data.rivals > 0 ? "Таких ответов нет." : "Конкурентов в списке клиента нет, поэтому сравнить не с кем."}</p>}
     </section>
     {closed.length > 0 && <p className="small muted">Сюда компанию не добавить: {closed.join(", ")}.</p>}

@@ -438,6 +438,18 @@ export const siteScenarios = {
     await asks.getByText("Отправлено в группу «Клиент и Echo AI».").waitFor();
     await hint.waitFor({ state: "detached" });
     await asks.getByRole("button", { name: "Закрыть" }).click();
+    // где появиться: у клиента с замером сайты по делам, без замера причина и с чего начать
+    for (const [site, words, name] of [["ventprom.example", "Завести или дополнить карточку", "10-places"], ["dental.example", "Карточка на Яндекс Картах и в 2ГИС.", "11-places-empty"]]) {
+      const row = card(page, site);
+      if (await row.getByRole("button", { name: `Еще ${site}`, expanded: false }).count()) await row.getByRole("button", { name: `Еще ${site}` }).click();
+      await row.getByRole("button", { name: `Где появиться ${site}` }).click();
+      const places = row.getByRole("region", { name: `Где появиться ${site}` });
+      await places.getByText(words).waitFor();
+      await noOverflow(`где появиться ${site}`);
+      await noYo(`где появиться ${site}`);
+      await shot(name);
+      await places.getByRole("button", { name: "Закрыть" }).click();
+    }
     const probe = card(page, "test.example");
     await probe.getByRole("button", { name: "Еще test.example" }).click();
     await probe.getByRole("button", { name: "Метка и архив test.example" }).click();

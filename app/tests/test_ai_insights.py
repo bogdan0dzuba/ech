@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 import pytest
 from helpers import ORIGIN
 from sqlalchemy import select, update
+from test_ai_panel import BRIEF
 from test_ai_panel_api import admin_url, setup
 from test_ai_probe_store import approved_panel, general_keys
 from test_strategy_api import sign_boss
@@ -67,6 +68,7 @@ def test_gap_is_a_complete_answer_with_a_competitor_and_without_the_client(db):
     assert first["last_gap_on"] == "2026-12-18" and first["gap_in_latest_run"] is True
     assert {c["label"] for c in first["competitors"]} == {"Лотос", "Гвоздика"}
     assert out["gap_answers"] == 2 and out["ok_answers"] == 13 and out["not_counted"] == 2  # обрыв и «нет ответа»
+    assert out["competitors_listed"] == 3  # весь список панели, а не только названные в ответах
     assert out["panel_version"] == 1 and out["demo"] is False and "не доказанная причина" in out["note"]
     assert out["items"][0]["question"] and out["runs"] == [
         {"system": "alice", "kind": "search", "measured_on": "2026-12-18", "status": "done"}]
@@ -136,10 +138,17 @@ def test_no_panel_and_bad_arguments(db):
 
     cid = make_client(db, "bare", "https://bare.ru")
     out = ins.gaps(db, cid, today=TODAY)
-    assert out["items"] == [] and out["panel_version"] is None and out["runs"] == []
+    assert out["items"] == [] and out["panel_version"] is None and out["runs"] == [] and out["competitors_listed"] == 0
     for bad in ({"mode": "paid"}, {"days": 0}, {"days": 366}, {"days": True}):
         with pytest.raises(ins.InsightError):
             ins.gaps(db, cid, **bad)
+
+
+def test_without_competitors_the_empty_gap_says_there_is_nobody_to_compare_with(db):
+    cid, _ = approved_panel(db, brief={**BRIEF, "competitors": ""})
+    make_run(db, cid, full(GAP), finished=TODAY)
+    out = ins.gaps(db, cid, today=TODAY)
+    assert out["items"] == [] and out["ok_answers"] == 15 and out["competitors_listed"] == 0
 
 
 def test_another_panel_version_does_not_mix_in(db):

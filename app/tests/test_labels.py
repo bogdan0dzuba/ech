@@ -466,25 +466,42 @@ def test_long_list_with_initials_is_quick():
 
 
 @pytest.mark.parametrize("text", ["Анна" + " " * 40_000 + "Кириллова", "Советская" + "\t" * 40_000 + "12",
-                                  "Екатеринбург," + "\n" * 40_000 + "Казань", "ул. Ленина" + " " * 40_000 + "x"])
-def test_long_row_of_spaces_is_quick(text):
+                                  "Екатеринбург," + "\n" * 40_000 + "Казань", "ул. Ленина" + " " * 40_000 + "x",
+                                  "телеграм" + " " * 40_000 + "!", "квартира" + " " * 40_000 + "x",
+                                  "паспорт 1234" + " " * 40_000 + "x", "серия 1234" + " " * 40_000 + "x",
+                                  "owner" + " " * 40_000 + "x"])
+@pytest.mark.parametrize("how", [{"keep": KEEP, "towns": True}, {}, {"ask": True}])
+def test_long_row_of_spaces_is_quick(text, how):
     """Приемка PR 1978: время росло как квадрат числа пробелов, 20 тысяч разбирались 4,5 с."""
     labels._person("марина")
     start = time.process_time()
-    Labels().hide(text, keep=KEEP, towns=True)
+    Labels().hide(text, **how)
     assert time.process_time() - start < 5  # обычно меньше 0,2 с
 
 
-@pytest.mark.parametrize("last", ["Сова", "Беркут", "Гуцул", "Пономарь", "Азов", "Совы", "Липа-Беркут"])
+@pytest.mark.parametrize("last", ["Сова", "Беркут", "Гуцул", "Пономарь", "Азов", "Совы", "Липа-Беркут", "Чеботарь"])
 @pytest.mark.parametrize("keep", [None, KEEP])
 def test_noun_as_a_last_name_before_the_name(last, keep):
     assert Labels().hide(f"{last} Анна", keep=keep) == "ЛИЧНОЕ1"
 
 
-@pytest.mark.parametrize("word", ["Косметолог", "Пекарь", "Салон", "Кухни", "Пятница", "Мама", "Чайник"])
+@pytest.mark.parametrize("word", ["Косметолог", "Пекарь", "Салон", "Кухни", "Пятница", "Мама", "Чайник",
+                                  "Пасечник", "Груша", "Уже", "Ели", "Шила"])
 @pytest.mark.parametrize("keep", [None, KEEP])
 def test_word_before_a_name_that_is_not_a_last_name(word, keep):
     assert Labels().hide(f"{word} Ольга", keep=keep) == f"{word} ИМЯ1"
+
+
+@pytest.mark.parametrize("text", ["Сова анна кириллова просит", "Береза анна кириллова просит"])
+@pytest.mark.parametrize("ask", [False, True])
+def test_both_sides_of_a_name(text, ask):
+    """Самопроверка: слово слева от имени не закрывает фамилию справа."""
+    assert "кириллова" not in Labels().hide(text, ask=ask)
+
+
+def test_other_form_of_a_noun_is_not_a_last_name():
+    text = "Зимой Анна принимает дома. Зимой окна потеют"  # «Зима» фамилия, «Зимой» нет
+    assert Labels().hide(text) == "Зимой ИМЯ1 принимает дома. Зимой окна потеют"
 
 
 def test_rare_last_name_with_initials_is_hidden_again():

@@ -504,6 +504,39 @@ def test_other_form_of_a_noun_is_not_a_last_name():
     assert Labels().hide(text) == "Зимой ИМЯ1 принимает дома. Зимой окна потеют"
 
 
+@pytest.mark.parametrize("text", [
+    "На фото Анна\nКириллова у окна", "На фото Анна\nкириллова у окна", "фото Ольги\nПак", "анна\n\nсова просит",
+    "Отзыв от Романа\nМельник принимает", "Хирург\nКириллова ведет", "Кириллова\nАнна у окна", "Анна\r\nДзюба у окна",
+    "Иванов И.\nП. у окна", "фото А. П.\nКириллова", "фото А.\nП. Кириллова", "Анна Петровна\nКириллова",
+    "анна\nдзюба у окна", "анна сова", "сова анна", "фото Кириллова\nА. П. у окна", "фото Дзюба\nА.П.",
+    "фото А.\nП.\nКириллова", "хирург\nсова"])
+def test_line_break_inside_a_person_in_a_request(text):
+    """Просьбу пишут наспех: перенос внутри имени не открывает его, а сам перенос остается на месте."""
+    one = Labels()
+    hidden = one.hide(text, ask=True)
+    assert not re.search(r"(?i)кирил|пак|сова|мельник|дзюба|анна|[А-Я]\.", hidden), hidden
+    assert hidden.count("\n") == text.count("\n") and one.restore(hidden) == text
+
+
+@pytest.mark.parametrize("text", [
+    "светлый фон\nБарбершоп вечером", "Менеджер\nпродаж", "стоматолог\nвиниры и импланты",
+    "Нужен клининг\nсвета побольше", "кешбэк\nА. Цена", "согласовать\nА. П. у окна", "от директора\nСделай пост",
+    "окна в Саратове\nСветлый фон", "пункт А.\nКухни на заказ"])
+@pytest.mark.parametrize("ask", [False, True])
+def test_line_break_without_a_person_stays(text, ask):
+    assert Labels().hide(text, ask=ask) == text
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Анна\nКириллова ждет", "ИМЯ1\nИМЯ2 ждет"), ("Мастер Анна\nКухни на заказ", "Мастер ИМЯ1\nКухни на заказ"),
+    ("окна в Саратове\nОльга ждет", "окна в Саратове\nИМЯ1 ждет"), ("Анна\nДзюба ждет", "ИМЯ1\nИМЯ2 ждет"),
+    ("Город Саратов\nСоколов ведет прием", "Город Саратов\nИМЯ1 ведет прием"),
+    ("Адрес: Саратов\nСоколов ведет прием", "Адрес: Саратов\nИМЯ1 ведет прием")])
+@pytest.mark.parametrize("ask", [False, True])
+def test_next_line_after_a_name_in_a_draft(text, hidden, ask):
+    assert Labels().hide(text, ask=ask) == hidden
+
+
 def test_rare_last_name_with_initials_is_hidden_again():
     assert Labels().hide("Дзюба А. П. ведет прием.\nДзюба ждет") == "ЛИЧНОЕ1 ведет прием.\nИМЯ1 ждет"
 

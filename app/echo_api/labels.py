@@ -466,14 +466,14 @@ def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
     if after:
         word, low = after[1], after[1].lower()
         capital = word[0].isupper() and (word[1:].islower() or text[start:end].isupper())
-        if capital and _may_be_surname(low) or ask and (low in _WORD_SURNAMES or not _person(low)[2]):
+        if capital and _may_be_surname(low) or ask and (low in _NOUN_SURNAMES or not _person(low)[2]):
             end = after.end()
     before = re.search(r"(?<!\w)([А-ЯЁа-яё]{3,})[ \t]+\Z", text[max(0, start - 40):start])
     if before:
         word, low = before[1], before[1].lower()
         at = start - len(before[0])
         first = _START.search(text[max(0, at - 12):at]) or at == 0
-        if low in _WORD_SURNAMES and (word[0].isupper() or ask) or (
+        if low in _WORD_SURNAMES and word[0].isupper() or ask and low in _NOUN_SURNAMES or (
                 word[0].isupper() and not first and _may_be_surname(low) and not _CUE.search(before[0])) or (
                 ask and not _person(low)[2]):
             start = at
@@ -483,6 +483,12 @@ def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
 
 _LAST = r"[А-ЯЁа-яё]{3,}(?:-[А-ЯЁа-яё]{3,})?"
 _LAST_BEFORE, _LAST_AFTER = re.compile(rf"(?<![\w-])({_LAST})(?:[ \t]+|-)\Z"), re.compile(rf"[ \t]+({_LAST})(?![\w-])")
+_NEXT_LINE = re.compile(rf"(?=(?<![\w-])({_LAST})[ \t]*+(?:\r?\n[ \t]*+){{1,2}}({_LAST})(?![\w-]))")
+_NEXT_INITIAL = re.compile(
+    r"(?=(?<![\w.])((?:[А-ЯЁ]\.[ \t]?)?[А-ЯЁ]\.)[ \t]*+(?:\r?\n[ \t]*+){1,2}"
+    rf"((?:[А-ЯЁ]\.[ \t]*+)?({_LAST})(?![\w-])|[А-ЯЁ]\.))")
+_INITIALS_BELOW = re.compile(
+    rf"(?=(?<![\w-])({_LAST})[ \t]*+(?:\r?\n[ \t]*+){{1,2}}([А-ЯЁ]\.[ \t]?[А-ЯЁ]\.)(?!\w))")
 _IN_TOWN = re.compile(r"(?i)\b(?:в|во|из|под|до|по|г\.?|гор\.|город\w*)[ \t]*\Z")  # «в Саратове Анна принимает»
 
 
@@ -523,6 +529,36 @@ def _with_last_name(text: str, start: int, end: int) -> tuple[int, int]:
     return start, end
 
 
+def _first_name(word: str) -> bool:
+    return _clear_name(word) or _tag(word.lower(), "Patr") > 0
+
+
+def _other_line(text: str, found: list[tuple[int, int, str]], ask: bool) -> list[tuple[int, int, str]]:
+    """Фамилия на соседней строке с именем, должностью или инициалами: в просьбе перенос ставят где попало."""
+    starts, ends = {a for a, _, kind in found if kind == NAME}, {b for _, b, kind in found if kind == NAME}
+
+    def last(word: str) -> bool:
+        low = word.lower()
+        return _last_name(word) or _surname(word) or ask and (low in _NOUN_SURNAMES or not _person(low)[2])
+
+    out = []
+    for m in _NEXT_LINE.finditer(text):
+        before = text[max(0, m.start(1) - 60):m.end(1)] + " "
+        # после должности незнакомое слово чаще услуга («стоматолог\nвиниры»), после имени чаще фамилия
+        if m.end(1) in ends and last(m[2]) or ask and (_last_name(m[2]) or m[2].lower() in _NOUN_SURNAMES) and (
+                _CUE.search(before) or _JOB.search(before)):
+            out.append((*m.span(2), NAME))
+        elif m.start(2) in starts and _first_name(m[2]) and last(m[1]) and not _IN_TOWN.search(before[:-len(m[1]) - 1]):
+            out.append((*m.span(1), NAME))
+    if ask:  # «Иванов И.\nП.», «А. П.\nКириллова» и «Кириллова\nА. П.»; с конца, чтобы дойти до «А.\nП.\nКириллова»
+        for m in reversed(list(_NEXT_INITIAL.finditer(text))):
+            if m.end(1) in ends or m.start(2) in starts or m[3] and last(m[3]):
+                out += [(*m.span(1), NAME), (*m.span(2), NAME)]
+                starts.add(m.start(1))
+        out += [(*m.span(g), NAME) for m in _INITIALS_BELOW.finditer(text) if last(m[1]) for g in (1, 2)]
+    return out
+
+
 def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
            keep: frozenset[str] | None = None, towns: bool = False) -> list[tuple[int, int, str]]:
     """seen: слова уже спрятанных имен, с заглавной прячем их везде («Директор Мельник. Мельник просит»)."""
@@ -545,6 +581,8 @@ def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
                   and (keep is None or m[0][0].islower() and not _kept(m[0], keep))]
     sure = {i for a, b, kind in found if kind == NAME for i in range(a, b)}
     found = [(*_with_last_name(text, a, b), kind) if kind == NAME else (a, b, kind) for a, b, kind in found]
+    if names and (keep is None or ask):  # метка возвращается, лишняя не страшна; в файлах авторам строки это список
+        found += _other_line(text, found, ask)
     if names:  # фамилия, похожая на обычное слово, на новой строке после спрятанного имени (#800)
         ends = {end for _, end, kind in found if kind == NAME}
         found += [(*m.span(2), NAME) for m in _BREAK.finditer(text)

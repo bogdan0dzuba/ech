@@ -1678,8 +1678,9 @@ GOOGLE_SITE_STATUSES = ("active", "done", "expired")
 
 class GoogleSite(Base):
     """Добавление сайта клиента в Search Console за него (Issue #357, echo_api.google_site): одна строка на сайт, пока
-    подключен тот же Google. conn_version: какое подключение (shown_version), с другим прежние код и подтверждение
-    аккаунта не действуют. tag: значение метатега google-site-verification, на сайте оно публичное."""
+    подключен Google. conn_version: какое подключение (shown_version), с другим подтверждение аккаунта не действует, а
+    код проход спрашивает заново. tag: значение метатега google-site-verification, на сайте оно публичное; блог клиента
+    несет его и после смены подключения (решение 1961)."""
 
     __tablename__ = "google_site"
     __table_args__ = (

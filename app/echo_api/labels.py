@@ -108,7 +108,7 @@ _NAMED_AFTER = re.compile(
     r"|театр\w*|болезн\w+|синдром\w*|симптом\w*|диет\w+|метод\w*|закон\w*|шкал\w+|тест\w*|проб\w+|икон\w+"
     r"|храм\w*)\b\.?[ \t]+$")
 _SOLE = re.compile(r"(?<!\w)ИП(?!\w)|(?i:\bпредпринимател)")  # «ИП Петров»: Петров это человек, а не марка
-_OV = re.compile(r"..(?:[оеё]в|[иы]н)(?:а|ой|у|ым)?$")
+_OV = re.compile(r"..(?:[оеё]в|[иы]н)(?:а|ой|у|ым|е|ы|ых|ыми)?$")
 _SHORT_SURNAMES = frozenset("ли пак ким цой хан тен юн".split())
 _SURNAME_END = re.compile(r"...(?:[оеё]в|[иы]н|[сц]к(?:ий|ой)|(?:[оеё]в|[иы]н|[сц]к)(?:а|ая|ой|у|ую|ым|ого|ому|им))$")
 _JOB = re.compile(
@@ -282,8 +282,8 @@ def _pair(a: str, b: str) -> bool:
     (name_a, last_a, _), (name_b, last_b, _) = _likely(a.lower()), _likely(b.lower())
     if _clear_name(a) and _beside_name(b) or _clear_name(b) and _beside_name(a):
         return True
-    if a[0].isupper() and b[0].isupper() and (  # «Лев Королев», «Вера Кузина»
-            name_a >= 0.1 and _beside_name(b) or name_b >= 0.1 and _beside_name(a)):
+    if a[0].isupper() and b[0].isupper() and (  # «Лев Королев», «Романа Борисова»
+            name_a >= 0.04 and _beside_name(b) or name_b >= 0.04 and _beside_name(a)):
         return True
     return (name_a >= 0.1 and (_surname(b) or last_b >= 0.5 or name_b >= 0.5)
             or name_b >= 0.1 and (_surname(a) or last_a >= 0.5))
@@ -303,10 +303,8 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
     if word[0].islower():
         return known and names >= 0.8 and not _kept(word, keep)
     if _CUE.search(before) or _JOB.search(before):  # «мастер Анна» в «Салоне Анна» это человек
-        role = before.split()[-1].lower()
-        one = _tag(role, "nomn") > 0 and _tag(role, "sing") >= 0.5  # «врач Кириллова», но «мастера Саратова»
-        return len(word) > 2 and (names >= 0.02 or _maybe_surname(word) or one and _ends_surname(word)
-                                  or _surname(word) and (known or not _kept(word, keep)))
+        return low in _SHORT_SURNAMES or len(word) > 2 and (
+            names >= 0.02 or _maybe_surname(word) or _surname(word) and (known or not _kept(word, keep)))
     if len(word) < 3 or low in ("марка", "марки", "марку") or _NAMED_AFTER.search(before):  # «Марка Villeroy Boch»
         return False
     after = _NEXT.match(text, at.end())

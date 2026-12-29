@@ -66,7 +66,7 @@ def test_small_sample_gives_no_conclusion_and_one_answer_is_never_a_verdict():
 
 
 def test_module_is_not_wired_into_report_yet():
-    assert audit_checks.PENDING[0]["id"] == "ai_mentions" and audit_checks.PENDING[0]["status"] == "preparing"
+    assert audit_checks.full({"checks": []})["pending"] == []  # и не обещан
     import pathlib
     for name in ("audit_service.py", "audit_routes.py", "audit_checks.py"):
         assert "audit_ai" not in (pathlib.Path(audit_ai.__file__).parent / name).read_text(encoding="utf-8")

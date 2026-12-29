@@ -14,7 +14,8 @@ RUSSIA = {"business.tbank.ru", "postbox.cloud.yandex.net", "api-metrika.yandex.n
 # адрес стоит в ссылке, подсказке или коде страницы, или оттуда только читаем список роботов: данных туда не шлем
 LINKS = {"beget.com", "claude.com", "developers.cloudflare.com", "developers.google.com", "docs.selectel.ru",
          "duckduckgo.com", "dzen.ru", "github.com", "help.reg.ru", "index.commoncrawl.org", "mc.yandex.ru",
-         "mistral.ai", "openai.com", "schema.org", "search.developer.apple.com", "t.me", "threads.com",
+         "mistral.ai", "openai.com", "schema.org", "search.developer.apple.com",
+         "search.google.com", "t.me", "threads.com",
          "timeweb.com", "vk.com", "vk.ru", "www.bing.com", "www.perplexity.com", "www.threads.com", "www.yandex.ru",
          "accounts.google.com", "api.w.org", "letsencrypt.org", "threads.net", "www.threads.net"}
 ABROAD = {
@@ -32,6 +33,9 @@ ABROAD = {
     ("www.googleapis.com", "google_api.py"): "читаем числа поиска, шлем адрес сайта",
     ("www.googleapis.com", "google_oauth.py"): "вход клиента в его аккаунт Google",
     ("oauth2.googleapis.com", "google_oauth.py"): "вход клиента в его аккаунт Google",
+    # прототип, ни к чему не подключен (Issue #2073); где стоят серверы Тильды, не проверено, поэтому считаем заграницей
+    ("tilda.cc", "publishing/tilda_mcp.py"): "статья, которую видят все на сайте клиента, и ключ этого сайта",
+    ("tilda.kz", "publishing/tilda_mcp.py"): "статья, которую видят все на сайте клиента, и ключ этого сайта",
     ("routerai.ru", "ai_gateway.py"): "текст с метками (publishing/rewrite.py, publishing/pictures.py)",
     ("routerai.ru", "ai_probe_live.py"): "вопрос с именем человека зарубежной модели не отдаем (ai_probe_runner)",
 }

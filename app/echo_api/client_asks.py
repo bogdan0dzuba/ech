@@ -4,9 +4,10 @@
 Просим только то, чего не можем сами: клиенты не технические, и каждая лишняя просьба хуже ее отсутствия. Повторы
 страниц, слабые тексты, отправку карты сайта в Вебмастер и все, что делает движок, сюда не добавлять.
 
-Данные только сохраненные: причины Яндекса (search_problem), чтение карты сайта (wm_sync), запись домена блога, анкета и
-«О компании». Сайты и Яндекс здесь не опрашиваются. Причин и чисел Google нет ни на экране, ни в тексте: Telegram
-посторонний, а сотруднику без доступа к кабинету клиента их не показываем (решение 110).
+Данные только сохраненные: причины Яндекса (search_problem), его советы о регионе и справочнике (wm_snapshot), чтение
+карты сайта (wm_sync), запись домена блога, анкета и «О компании». Сайты и Яндекс здесь не опрашиваются. Причин и чисел
+Google нет ни на экране, ни в тексте: Telegram посторонний, а сотруднику без доступа к кабинету клиента их не показываем
+(решение 110).
 """
 import hashlib
 from collections import defaultdict
@@ -32,6 +33,7 @@ from echo_api.access_invites import readable
 from echo_api.models import (
     AuditLog,
     ClientBlog,
+    NotifyChat,
     SearchProblem,
     Site,
     SitePlan,
@@ -46,7 +48,9 @@ FRESH = timedelta(days=7)  # старше: могли уже исправить,
 OPENED = timedelta(days=3)  # столько верим своей проверке «сайт открывается»
 AGAIN = timedelta(days=7)  # отправили и не исправлено: через столько снова подсвечиваем
 UNSURE = timedelta(days=1)  # Telegram отправку не подтвердил: сообщение могло и не дойти, напоминаем раньше
+ONCE = ("card", "region", "reviews")  # не поломка, а просьба: повторяем не раньше REMEMBER
 FACTS = "facts"  # не поломка, а вопросы: снова только после ответа клиента или нового набора тем (_answered)
+GROUPS = ("group", "supergroup")
 SEND, RESULT = "notify.ask_send", "notify.ask_result"
 REMEMBER = timedelta(days=90)
 
@@ -56,8 +60,10 @@ YANDEX = {
     "URL_ALERT_5XX": "pages", "SSL_CERTIFICATE_ERROR": "ssl", "THREATS": "threats",
     "DISALLOWED_IN_ROBOTS": "robots", "ERRORS_IN_SITEMAPS": "sitemap_errors", "SLOW_AVG_RESPONSE_TIME": "slow",
 }
+# советы Яндекса, а не помехи поиску: в search_problem и сообщения о непопадании в поиск не идут, читаем из снимка
+CARD, REGION = "NOT_IN_SPRAV", "NO_REGIONS"
 ORDER = ("address", "domain", "unavailable", "ssl", "threats", "robots", "sitemap", "sitemap_errors", "pages",
-         "dns", "slow", "facts")
+         "dns", "slow", "card", "region", "facts", "reviews")
 DOWN = ("domain", "unavailable")  # сайт не открывается: сначала это, остальное потом
 
 
@@ -108,6 +114,33 @@ def _build(code: str, engine: str, site: str) -> Ask | None:
                     "Пришлите нам этот адрес или впишите его сами в кабинете, в разделе «Подключения».", *paid))
     if code in ("domain", "ssl") and domain_names.on_platform(site):
         return None  # адрес конструктора (client.tilda.ws): своего домена и сертификата у клиента нет
+    if code == "card":
+        return Ask(code, "Компании нет в справочнике Яндекса", "Об этом сообщает сам Яндекс. В справочнике у компании "
+                   "есть карточка с адресом, телефоном и услугами: по ней вас находят на картах и по запросам «рядом», "
+                   "а Алиса может взять из нее ответ. Это бесплатно и займет минут двадцать.",
+                   ("Откройте yandex.ru/sprav и войдите своим Яндекс ID. Найдите свою компанию или нажмите «Добавить "
+                    "организацию».",
+                    "Впишите услуги и цены, хотя бы «от», часы работы, телефон и сайт %s." % site,
+                    "Добавьте несколько своих фотографий и сохраните. Платные услуги покупать не нужно.",
+                    "Яндекс проверит сведения и может попросить подтвердить, что компания ваша.",
+                    "Работаете только через интернет, без адреса и выезда? Тогда карточка по желанию."))
+    if code == "region":
+        return Ask(code, "Яндекс не знает, где вы работаете", "У сайта не указан регион. По нему Яндекс понимает, "
+                   "людям из каких городов вас показывать. Это бесплатно и займет минут пять.",
+                   ("Откройте webmaster.yandex.ru и войдите тем Яндекс ID, к которому подключен сайт.",
+                    "Выберите %s и откройте раздел «Региональность»." % site,
+                    "Укажите свой город или область. Работаете по всей стране: укажите «Россия».",
+                    "Если попросят страницу для подтверждения, дайте ту, где написаны ваш адрес или город: обычно это "
+                    "«Контакты»."))
+    if code == "reviews":
+        return Ask(code, "Попросите заказчиков об отзыве", "Карточка в Яндексе у вас есть. Отзывы в ней читают, когда "
+                   "выбирают, к кому обратиться.",
+                   ("Откройте свою карточку на Яндекс Картах или в 2ГИС, нажмите «Поделиться» и скопируйте ссылку.",
+                    "Вставьте ссылку в текст ниже и отправляйте его каждому заказчику после работы, а не только "
+                    "довольным.",
+                    "Деньги, скидку или подарок за отзыв не предлагайте и сами отзывы не пишите: это запрещено."),
+                   "Спасибо, что выбрали нас! Напишите, пожалуйста, честный отзыв: что понравилось и что стоит "
+                   "исправить. Это пара минут: (вставьте ссылку)")
     if code == "sitemap":
         title = "На сайте нет карты сайта"
         why = "Это список страниц для поисковиков. Без него новые страницы дольше попадают в поиск."
@@ -223,7 +256,7 @@ def _recent(code: str, sent: Sent | None, at: datetime, have: int | None = None,
         return sent.at >= at - UNSURE
     if code == FACTS:
         return not _answered(sent, have or 0, last_set)
-    return sent.at >= at - AGAIN
+    return sent.at >= at - (REMEMBER if code in ONCE else AGAIN)
 
 
 def waits_answer(db: Session, client_id, asks: list[Ask], at: datetime) -> bool:
@@ -264,6 +297,14 @@ def _facts_asks(db: Session, sites: dict, quiet) -> dict:
     return out
 
 
+def _advice(items: dict | None) -> set:
+    """Советы Яндекса из снимка Вебмастера. UNDEFINED (сам не знает) не значит ни «нет», ни «есть»; об отзыве просим,
+    только когда Яндекс прямо говорит, что организация в справочнике."""
+    state = {r["code"]: r.get("state") for r in (items or {}).get("problems") or []}
+    out = {ask for code, ask in ((CARD, "card"), (REGION, "region")) if state.get(code) == "PRESENT"}
+    return out | {"reviews"} if state.get(CARD) == "ABSENT" else out
+
+
 def found(db: Session, ids: list, at: datetime | None = None, quiet=lambda *_: False) -> dict:
     """{клиент: [просьбы по важности]}. Число запросов от числа клиентов не зависит, кроме блогов без записи домена и
     клиентов, которым не хватает фактов (_facts_asks, quiet)."""
@@ -285,9 +326,13 @@ def found(db: Session, ids: list, at: datetime | None = None, quiet=lambda *_: F
             codes[r.client_id].add(code)
             first[r.client_id, code] = max(r.first_seen, first.get((r.client_id, code), r.first_seen))
     # Яндекс молчит о карте, хотя снимок свежий: карта у него есть, пусть мы ее по обычным адресам и не нашли
-    checked = {(c, h) for c, h in db.execute(select(WmSnapshot.client_id, WmSnapshot.host_id).where(
+    checked = {(c, h): items for c, h, items in db.execute(select(
+        WmSnapshot.client_id, WmSnapshot.host_id, WmSnapshot.items).where(
         WmSnapshot.client_id.in_(list(sites)), WmSnapshot.kind == "diagnostics", WmSnapshot.items.is_not(None),
         WmSnapshot.fetched_at >= at - search_problems.FRESH))}
+    for (cid, host), items in checked.items():
+        if host == sites[cid].webmaster_host_id:
+            codes[cid] |= _advice(items)
     for cid, host, status in db.execute(select(WmSync.client_id, WmSync.host_id, WmSync.read_status).where(
             WmSync.client_id.in_(list(sites)), WmSync.updated_at >= at - FRESH)):
         # карту прочитали (ok): клиента не просим, в Вебмастер отправляем сами (webmaster_collect)
@@ -300,6 +345,7 @@ def found(db: Session, ids: list, at: datetime | None = None, quiet=lambda *_: F
             SitePlan.result["reason"].as_string().startswith(site_probe.DNS_MISSING))):
         if "domain" not in codes[row.client_id] and site_plan_service.address_missing(db, row, sites[row.client_id]):
             codes[row.client_id].add("address")
+            codes[row.client_id] -= {"card", "region"}  # в них просим вписать адрес сайта: сначала верный
     # сайт недавно открылся у нас, уже после жалобы Яндекса: скорее всего починили, ждем нового обхода
     for cid, host, result, seen in db.execute(select(
             SiteProbe.client_id, SiteProbe.host, SiteProbe.result, SiteProbe.result_at).where(
@@ -326,12 +372,17 @@ def found(db: Session, ids: list, at: datetime | None = None, quiet=lambda *_: F
 
 
 def briefly(db: Session, ids: list, at: datetime | None = None) -> dict:
-    """Для строк списка: что пора отправить, {клиент: [{code, title}]}. Отправленное меньше AGAIN назад не повторяем."""
+    """Для строк списка: что пора отправить, {клиент: [{code, title}]}. Отправленное меньше AGAIN назад не повторяем.
+    Просьба об отзыве, в отличие от остальных, исправленной не бывает: без группы, куда ее отправить, она висела бы
+    всегда."""
     at = at or now()
     sent, sets = _sent(db, ids, at), facts_need.last_sets(db, ids)
     asks = found(db, ids, at, lambda cid, have: _recent(FACTS, sent.get(cid, {}).get(FACTS), at, have, sets.get(cid)))
+    grouped = set(db.scalars(select(NotifyChat.client_id).where(
+        NotifyChat.client_id.in_(ids), NotifyChat.status != "unlinked", NotifyChat.chat_type.in_(GROUPS))))
     return {cid: [{"code": a.code, "title": a.title} for a in some
-                  if not _recent(a.code, sent.get(cid, {}).get(a.code), at, a.facts, sets.get(cid))]
+                  if not _recent(a.code, sent.get(cid, {}).get(a.code), at, a.facts, sets.get(cid))
+                  and (a.code != "reviews" or cid in grouped)]
             for cid, some in asks.items()}
 
 

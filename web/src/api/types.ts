@@ -1914,6 +1914,11 @@ export interface ClientAsks {
   bot: boolean;
   groups: ClientAsksGroup[];
 }
+/** Проверка санкций Google человеком (GET /api/admin/clients/{id}/google-check). links null: сайт в Search Console не выбран. */
+export interface GoogleCheck {
+  links: { actions: string; security: string } | null;
+  last: { at: string; result: "clean" | "found"; note: string } | null;
+}
 /**
  * absent: в кабинете нет людей; no_email: владелец есть, почту не указал; pending: адрес введен, код из письма не введен;
  * yandex_only: подтвержденной кодом почты нет, есть адрес из Яндекс ID; verified: почта подтверждена кодом.
@@ -1969,6 +1974,8 @@ export interface AdminClientStall {
 export type TestTag = "training" | "not_client";
 /** Отборы списка «Клиенты»: все, с остановками, ждем клиента, проекты самого сотрудника, с меткой команды, архив. */
 export type ClientsView = "all" | "stalls" | "wait" | "mine" | "tests" | "archive";
+/** Причины «Требует человека», по которым сервер отбирает клиентов (admin_engine_routes.REASONS). */
+export type EngineReason = "yandex" | "google" | "channels" | "site_error" | "site_pending" | "goals" | "indexing" | "google_search" | "google_traffic" | "speed";
 export interface AdminClientsQuery {
   offset?: number;
   view?: ClientsView;
@@ -1978,6 +1985,8 @@ export interface AdminClientsQuery {
   noEmail?: boolean;
   /** Только возможные дубли: тот же сайт у другого клиента. */
   dup?: boolean;
+  /** Причина из «Состояния движка» (только суперадмин). */
+  reason?: EngineReason;
   /** waiting: по самой давней остановке; plan: по числу статей в месяц; lead: по сотруднику, который ведет. */
   sort?: "created" | "activity" | "name" | "domain" | "stage" | "email" | "waiting" | "visits" | "plan" | "lead";
   dir?: "asc" | "desc";
@@ -3188,6 +3197,25 @@ export interface MonthSearchUpdate {
   end_date: string | null;
   link: string;
 }
+/** Одна из лучших статей месяца; clicks (Google) только в списке, собранном вместе с Google. */
+export interface MonthTopArticle {
+  title: string | null;
+  url: string;
+  published_on: string | null;
+  visits: number | null;
+  leads: number | null;
+  clicks: number | null;
+}
+/** Замер ответов одной нейросети, законченный в этом месяце. named null: вывода нет, причина в note. */
+export interface MonthAiSystem {
+  system: string;
+  kind: AiSystemRow["kind"];
+  measured_on: string;
+  named: number | null;
+  answered: number;
+  total: number;
+  note: AiRunNote | null;
+}
 /** Сохраненный отчет одного месяца (Issue #1315, docs/MONTHLY-REPORT.md). */
 export interface MonthlyReport {
   /** ГГГГ-ММ. */
@@ -3222,6 +3250,13 @@ export interface MonthlyReport {
     leads: "ok" | "not_chosen" | "no_data" | null;
     previous_reason: string | null;
   };
+  /**
+   * Что пришло через страницы наших статей (Issue #2081). null: отчет собран до появления этой части. google null: часть
+   * стерта отключением Google или скрыта от поддержки. top: до трех статей, порядок с Google, если его числа есть.
+   */
+  articles: { metrika: ContributionBlock; google: ContributionBlock | null; top: MonthTopArticle[] } | null;
+  /** Ответы нейросетей; null: отчет собран до появления этой части или она закрыта режиму поддержки, пустой список: замера в этом месяце не было. */
+  ai_answers: MonthAiSystem[] | null;
   notes: string[];
   updates: MonthSearchUpdate[];
 }
@@ -5509,6 +5544,9 @@ export interface Api {
   getClientAsks(clientId: string): Promise<ClientAsks>;
   clientAsksPdf(clientId: string, codes: string[], version: string): Promise<Blob>;
   sendClientAsks(clientId: string, chatId: string, codes: string[], version: string): Promise<{ result: "sent" | "unknown" }>;
+  getGoogleCheck(clientId: string): Promise<GoogleCheck>;
+  /** Отметка сотрудника. note: что написал Google, только у found. paused_now: запись поставила паузу публикаций. */
+  markGoogleCheck(clientId: string, result: "clean" | "found", note?: string): Promise<GoogleCheck & { paused_now: boolean }>;
   /** Пригласить клиента в его готовый кабинет; у кого аккаунт уже есть, получает сайт сразу. */
   openClientLogin(clientId: string, email: string): Promise<ClientLogin>;
   closeClientLogin(clientId: string, userId: string): Promise<ClientLogin>;

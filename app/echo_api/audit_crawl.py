@@ -27,11 +27,14 @@ import hashlib
 import html.parser
 import json
 import re
+import secrets
 import ssl
 import time
 import urllib.parse
 
 from echo_api import audit_activity, page_capture, site_probe
+from echo_api.robots_txt import MAX_RULE, PROBE_PATHS, Rules, canon
+from echo_api.robots_txt import match as _match
 from echo_api.site_probe import ProbeError
 
 MAX_PAGES = 100
@@ -39,11 +42,7 @@ PAGE_LIMIT = 512 * 1024
 PAGE_TIMEOUT = 10.0
 PAUSE = 0.4
 MAX_DELAY = 10.0  # Crawl-delay сайта больше: страницы не обходим (только главная), пауза не короче просимой
-MAX_RULE = 600  # длина правила robots.txt и пути (вместе с запросом) при сопоставлении, знаков, после %-кодирования
-MAX_PATH = 1024
 MAX_ATTEMPTS_FACTOR = 2  # запросов страниц не больше чем max_pages * 2 (файлы без расширения тоже считаются)
-ROBOT_AGENTS = ("echoai", "echoai-siteprobe")  # имя в User-Agent EchoAI-SiteProbe/1.0 (RFC 9309, 2.2.1)
-MAX_RULES = 500  # правил robots.txt, дальше игнорируются
 BUDGET = 90.0  # весь обход, секунд; поверх срока пробы главной
 MAX_SITEMAP_URLS = 1000
 MAX_LINKS_PER_PAGE = 300
@@ -59,6 +58,16 @@ MAX_ANCHOR = 200  # знаков анкора ссылки (входящие с�
 MAX_EXCLUDE = 20  # исключаемых путей на сайт и знаков в шаблоне (Issue #970, раздел 4.8 исследования OpenSEO)
 MAX_EXCLUDE_LEN = 200
 MAX_HEADINGS = 300
+# адреса картинок-счетчиков: посетитель их не видит, описание (alt) им не нужно
+_COUNTER = re.compile(r"(?:https?:)?//(?:mc\.yandex\.(?:ru|com)/|(?:www\.)?facebook\.com/tr|(?:www\.)?vk\.(?:com|ru)/rtrg|counter\.yadro\.ru/"
+                      r"|top-fwz1\.mail\.ru/|(?:www\.)?google-analytics\.com/|counter\.rambler\.ru/)", re.I)
+# телефон в тексте: +7 или 8 и еще десять цифр, у других стран + и от десяти цифр; между цифрами пробелы, скобки, дефисы
+_GAP = r"[\s()\u2010-\u2015-]{0,3}"  # между цифрами: пробел, скобки, дефис или тире
+_PHONE = re.compile(r"(?<![\d+])(?:8GAP[3-9](?:GAP\d){9}|\+7DOT[3-9](?:DOT\d){9}|\+[1-689](?:DOT\d){9,13}"
+                    r"|7?\s?\((?:[3-9]\d\d\)(?:GAP\d){7}|[3-9]\d{3}\)(?:GAP\d){6}|[3-9]\d{4}\)(?:GAP\d){5}))(?!\d)"
+                    .replace("DOT", _GAP.replace("[", "[.")).replace("GAP", _GAP))
+_EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}\.[a-zа-я]", re.I)
+MAX_CONTACT_TAIL = 60  # знаков предыдущего куска текста: номер бывает разбит тегами
 JS_SHELL_WORDS = 20  # меньше слов видимого текста при корне приложения и скрипте: страница, скорее всего, пустая оболочка
 APP_ROOT_IDS = frozenset({"root", "app", "__next", "__nuxt"})
 HEAD_TAGS = frozenset(("html", "head", "title", "meta", "link", "script", "style", "base", "noscript", "template"))
@@ -74,118 +83,13 @@ SKIP_EXT = frozenset(
     "mp3 mp4 avi mov webm wav woff woff2 ttf eot css js map exe dmg apk".split())
 TRACKING = re.compile(r"^(utm_|yclid$|gclid$|fbclid$|_openstat$|ysclid$|roistat)", re.I)
 
-# ИИ-роботы, которых владельцы сайтов закрывают в robots.txt: только факт закрытия, без оценки намерений владельца.
-AI_BOTS = ("gptbot", "oai-searchbot", "chatgpt-user", "claudebot", "claude-searchbot", "claude-web", "perplexitybot",
-           "google-extended", "yandexadditional", "yandexadditionalbot", "ccbot")
-
-
-# ---------------------------------------------------------------- robots.txt: правила для обхода и факты об ИИ-ботах
-
-def canon(value):
-    """Правило и путь к одному виду (RFC 9309, 2.2.2): знаки вне ASCII в %-кодировании UTF-8, шестнадцатеричные цифры
-    заглавными. Иначе `Disallow: /каталог` не совпадет с адресом `/%D0%BA...`."""
-    value = urllib.parse.quote(value, safe="/*$?=&%:@!,;~+-._()'[]")
-    return re.sub(r"%[0-9a-fA-F]{2}", lambda m: m.group(0).upper(), value)
-
-
-class Rules:
-    """Группы robots.txt. allowed(path) для нашего робота (своя группа, иначе `*`), blocked_agents для ИИ-ботов."""
-
-    def __init__(self, text):
-        self.groups = []  # [агенты, [(Allow/Disallow, шаблон)], crawl_delay]
-        current = None
-        previous_agent = False
-        rules = 0
-        for raw in (text or "").lstrip("\ufeff").splitlines()[:5000]:
-            line = raw.split("#", 1)[0].strip()
-            if ":" not in line:
-                continue
-            key, value = (p.strip() for p in line.split(":", 1))
-            key = key.lower()
-            if key == "user-agent":
-                if not previous_agent:
-                    current = [[], [], None]
-                    self.groups.append(current)
-                current[0].append(value.lower())
-                previous_agent = True
-                continue
-            previous_agent = False
-            if current is None:
-                continue
-            if key in ("allow", "disallow"):
-                rules += 1
-                if rules <= MAX_RULES:
-                    current[1].append((key, canon(value)[:MAX_RULE]))
-            elif key == "crawl-delay":
-                try:
-                    delay = float(value)
-                except ValueError:
-                    continue
-                current[2] = delay if 0 <= delay < 86400 else None  # nan, inf и отрицательные значения игнорируются
-
-    def _group(self, agent):
-        names = ROBOT_AGENTS if agent == "echoai" else (agent,)
-        specific = [g for g in self.groups if any(a in names for a in g[0])]
-        return specific or [g for g in self.groups if "*" in g[0]]
-
-    def allowed(self, path, agent="echoai"):
-        """Longest match как у Google: побеждает самое длинное правило, при равенстве Allow."""
-        path = canon(path)
-        best_len, verdict = -1, True
-        for g in self._group(agent):
-            for kind, pattern in g[1]:
-                if not pattern:
-                    continue  # пустой Disallow разрешает все
-                if _match(pattern, path) and (len(pattern) > best_len or (len(pattern) == best_len and kind == "allow")):
-                    best_len, verdict = len(pattern), kind == "allow"
-        return verdict
-
-    def delay(self, agent="echoai"):
-        delays = [g[2] for g in self._group(agent) if g[2] is not None]
-        return max(delays) if delays else 0.0
-
-    def ai_report(self):
-        """{blocked: [имена ИИ-роботов, закрытых целиком по имени], star_blocks_all: bool}. Закрытие всех роботов (`*`)
-        отдельная проверка сайта, здесь только ИИ-роботы, названные в файле."""
-        blocked = []
-        for bot in AI_BOTS:
-            groups = [g for g in self.groups if bot in g[0]]
-            if not groups:
-                continue
-            shut = any(r == ("disallow", "/") or r == ("disallow", "/*") for g in groups for r in g[1])
-            reopened = any(r in (("allow", "/"), ("allow", "/*")) for g in groups for r in g[1])
-            if shut and not reopened:
-                blocked.append(bot)
-        return {"blocked": blocked}
-
-
-def _match(pattern, path):
-    """Правило robots.txt (`*` любые знаки, `$` конец адреса) без регулярных выражений: куски между звездочками ищутся
-    слева направо через str.find. Время ограничено длиной правила и пути (MAX_RULE, MAX_PATH), перебора нет: правило
-    сайта пишет его владелец, то есть любой посетитель бесплатного аудита."""
-    pattern, path = pattern[:MAX_RULE], path[:MAX_PATH]
-    anchored = pattern.endswith("$")
-    if anchored:
-        pattern = pattern[:-1]
-    parts = pattern.split("*")
-    if not path.startswith(parts[0]):
-        return False
-    if len(parts) == 1:
-        return path == parts[0] if anchored else True
-    pos = len(parts[0])
-    for mid in parts[1:-1]:
-        if mid:
-            at = path.find(mid, pos)
-            if at < 0:
-                return False
-            pos = at + len(mid)
-    last = parts[-1]
-    if anchored:
-        return path.endswith(last) and len(path) - len(last) >= pos
-    return not last or path.find(last, pos) >= 0
-
-
 # ---------------------------------------------------------------- разбор страницы
+
+def _invisible(attrs):
+    """Картинка счетчика или точка 1x1: посетитель ее не видит, описание ей не нужно."""
+    sizes = [attrs.get(k, "").strip().lower().removesuffix("px") for k in ("width", "height")]
+    return bool(_COUNTER.match(attrs.get("src", "").strip())) or all(x in ("0", "1") for x in sizes)
+
 
 class PageParser(html.parser.HTMLParser):
     """Один проход по HTML: заголовок, описание, h1/h2, canonical, robots, картинки, разметка, текст, ссылки."""
@@ -197,6 +101,7 @@ class PageParser(html.parser.HTMLParser):
         self.title = None
         self._in_title = False
         self.meta = {}
+        self.metas = []  # [(name, content)] для site_probe.find_noindex: запрет бывает у каждого поисковика свой
         self.published = None  # article:published_time, как написано
         self.item_dates = []  # itemprop=datePublished: у статьи одна, несколько это лента или отзывы
         self.item_types = set()  # последние слова itemtype
@@ -214,6 +119,7 @@ class PageParser(html.parser.HTMLParser):
         self._seen_links = set()
         self.base = None  # <base href>: от него браузер и поисковик разрешают относительные ссылки
         self.tel = self.mail = False
+        self._tail = ""  # конец прочитанного текста, пока контакт не найден; сам контакт не хранится
         self.words = 0
         self.lang = None
         self._skip = 0
@@ -262,14 +168,14 @@ class PageParser(html.parser.HTMLParser):
             self._in_title, self.title = True, ""
         elif tag == "meta" and a.get("name"):
             self.meta.setdefault(a["name"].lower(), a.get("content", ""))
+            self.metas.append((a["name"].lower(), a.get("content", "")))
         elif tag == "link" and "canonical" in a.get("rel", "").lower().split() and self.canonical is None:
             self.canonical = a.get("href", "")
         elif tag in ("h1", "h2"):
             self._h = [tag, ""]
-        elif tag == "img":
+        elif tag == "img" and not self._skip and not _invisible(a):  # в noscript это счетчик или копия картинки
             self.imgs += 1
-            if not self._skip:
-                self._shown = True  # картинка счетчика в noscript оболочку не отменяет
+            self._shown = True
             if "alt" not in a:  # alt="" у декоративной картинки допустим (HTML, WCAG): пропуск это только отсутствие атрибута
                 self.imgs_no_alt += 1
         elif tag == "base" and a.get("href") and self.base is None:
@@ -279,7 +185,7 @@ class PageParser(html.parser.HTMLParser):
             low = href.lower()
             if not self._skip and href and not href.startswith("#") and not low.startswith("javascript:"):
                 self._shown = True
-            if low.startswith("tel:"):
+            if low.startswith("tel:") or "//wa.me/" in low:
                 self.tel = True
             elif low.startswith("mailto:"):
                 self.mail = True
@@ -330,9 +236,18 @@ class PageParser(html.parser.HTMLParser):
         if not self._skip:
             words = data.split()
             self.words += len(words)
+            if words and not self.tel and not self.mail and not self._in_title:
+                self._look_for_contact(" ".join(words))
             if words and not self._in_title:
                 self.text_words += len(words)
                 self._text.update((" ".join(words) + " ").encode("utf-8", "replace"))
+
+    def _look_for_contact(self, text):
+        """Телефон или почта обычным текстом, без ссылки tel: и mailto:. Хранится только факт."""
+        text = self._tail + " " + text.replace("\u2011", "-").replace("\u2013", "-")
+        self._tail = text[-MAX_CONTACT_TAIL:]
+        self.mail = "@" in text and bool(_EMAIL.search(text))
+        self.tel = bool(_PHONE.search(text))
 
     @property
     def js_shell(self):
@@ -473,8 +388,6 @@ def parse_page(url, response):
         parser.close()
     except (ValueError, AssertionError):
         pass
-    robots_meta = parser.meta.get("robots", "").lower()
-    x_robots = " ".join(response.header("x-robots-tag")).lower()
     types, ld_contacts = _ld_types(parser.ld_raw)
     links_whole = not (parser.links_cut or response.truncated or parser.js_shell)
     return {
@@ -485,7 +398,7 @@ def parse_page(url, response):
         "h1": len(parser.h1), "h1_text": parser.h1[0][:120] if parser.h1 else None, "h2": parser.h2,
         "heading_skip": any(b > a + 1 for a, b in zip(parser.levels, parser.levels[1:])),
         "canonical": parser.canonical, "canonical_header": header_canonical(response),
-        "noindex": "noindex" in robots_meta or "noindex" in x_robots,
+        "noindex": bool(site_probe.find_noindex(response.headers, parser)),
         # непрочитанные ссылки: сколько их сверх предела и одна за обрезанный хвост страницы (сколько их там, не известно)
         "links_unread": parser.links_cut + (1 if response.truncated else 0),
         "viewport": "viewport" in parser.meta, "imgs": parser.imgs, "imgs_no_alt": parser.imgs_no_alt,
@@ -693,9 +606,6 @@ def _no_data(reason, stop=None):
     return {"status": "no_data", "reason": reason, "pages": [], "found": 0, "stop": stop, "robots": {"status": "no_data"}}
 
 
-_PROBE_PATHS = ("/x", "/a/b", "/p/q/r.html")  # шаблон, под который попадают все три, исключает весь сайт
-
-
 def clean_exclude(patterns):
     """Исключаемые пути обхода (исследование OpenSEO, раздел 4.8; Issue #970): до MAX_EXCLUDE шаблонов, каждый начинается с
     `/` или `*`, не длиннее MAX_EXCLUDE_LEN. `*` любая последовательность, `$` конец адреса, как в robots.txt. Лишнее и
@@ -709,7 +619,7 @@ def clean_exclude(patterns):
         if not raw or len(raw) > MAX_EXCLUDE_LEN or raw[0] not in "/*" or raw in ("/", "*", "/*") or raw in shown:
             continue
         rule = canon(raw)[:MAX_RULE]
-        if all(_match(rule, probe) for probe in _PROBE_PATHS):
+        if all(_match(rule, probe) for probe in PROBE_PATHS):
             continue  # шаблон (например `**`) совпал бы с любым адресом: исключил бы весь сайт
         shown.append(raw)
         if len(shown) >= MAX_EXCLUDE:
@@ -718,7 +628,7 @@ def clean_exclude(patterns):
 
 
 def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, progress=None, budget=BUDGET,
-          max_pages=MAX_PAGES, detail=False, order=None, capture=None, exclude_paths=None, dates=False):
+          max_pages=MAX_PAGES, detail=False, order=None, capture=None, exclude_paths=None, dates=False, missing=False):
     """Обойти до max_pages страниц. Не бросает исключений. Результат:
     {status: ok|no_data, reason, pages[], found (сколько страниц известно), stop (почему остановились или None), robots}.
     progress(checked, total) вызывается по ходу (запись прогресса для опроса).
@@ -728,16 +638,17 @@ def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, prog
     dates=True (отчет продаж): order получает probe_result с ключом lastmod (адрес -> день правки по карте сайта), в
     результате unread: [(непрочитанный адрес, день правки, None: в карте без даты, False: в карте его нет)], sitemap_complete и
     sitemap_lost.
+    missing=True (вместе с detail): одним запросом проверить, чем сайт отвечает на адрес, которого нет (result["missing"]).
     order, capture="profile": см. docstring модуля («О компании»); с capture в результате всегда есть captures."""
     result = _crawl_guarded(probe_result, fetch, clock, sleep, progress, budget, max_pages, detail, order, capture, exclude_paths,
-                            dates)
+                            dates, missing)
     if capture == "profile":
         result.setdefault("captures", [])
     return result
 
 
 def _crawl_guarded(probe_result, fetch, clock, sleep, progress, budget, max_pages, detail, order, capture, exclude_paths=None,
-                   dates=False):
+                   dates=False, missing=False):
     if not isinstance(probe_result, dict) or probe_result.get("status") != "ok":
         return _no_data("главная сайта не открылась, страницы не проверялись")
     response = probe_result.get("response") or {}
@@ -755,7 +666,7 @@ def _crawl_guarded(probe_result, fetch, clock, sleep, progress, budget, max_page
     home = "%s://%s/" % (scheme, home_host)
     try:
         return _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages,
-                      detail, order, capture == "profile", clean_exclude(exclude_paths), dates)
+                      detail, order, capture == "profile", clean_exclude(exclude_paths), dates, missing)
     except ProbeError as error:
         return _no_data(error.message, "error")
     except Exception:  # noqa: BLE001 - последняя страховка: обход не роняет отчет
@@ -782,7 +693,7 @@ def read_robots(fetch, scheme, home_host):
             rules = Rules(r.text)
             robots = {"status": "ok", "exists": True, "ai": rules.ai_report()}
         elif r.status < 500:  # 404, 410, прочие 4xx и страница-заглушка вместо файла: ограничений нет (RFC 9309, 2.3.1.3)
-            robots = {"status": "ok", "exists": False, "ai": {"blocked": []}}
+            robots = {"status": "ok", "exists": False, "ai": Rules("").ai_report()}
         break
     return rules, robots, unavailable
 
@@ -806,7 +717,7 @@ def _reorder(order, urls, probe_result):
 
 
 def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, budget, started, max_pages, detail=False,
-           order=None, profile=False, exclude=((), ()), dates=False):
+           order=None, profile=False, exclude=((), ()), dates=False, missing=False):
     rules, robots, unavailable = read_robots(fetch, home.split("://")[0], home_host)
     if unavailable:
         # RFC 9309, 2.3.1.4: robots.txt недоступен (5xx, сбой соединения): сайт считается закрытым для обхода
@@ -817,12 +728,16 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
 
     sitemap = probe_result.get("sitemap") if isinstance(probe_result.get("sitemap"), dict) else {}
     known = [home]
+    # сертификат плохой, главная прочитана по http: свои ссылки и карта с https дали бы только сбои
+    plain = home.startswith("http://") and bool(probe_result.get("tls"))
     sitemap_list, sitemap_info = [], {}
     if sitemap.get("status") == "ok" and sitemap.get("exists") and sitemap.get("url"):
         lastmod = {} if dates else None
         others = (probe_result.get("robots") or {}).get("sitemaps") or () if dates else ()
         sitemap_list = _sitemap_urls(fetch, sitemap["url"], hosts, home_host, sitemap_info, lastmod, others,
                                      lambda: dates and clock() - started >= budget / 2)
+        if plain:
+            sitemap_list = [_to_http(u) for u in sitemap_list]
         known = list(dict.fromkeys([home, *sitemap_list]))
         if dates:
             probe_result = {**probe_result, "lastmod": lastmod}
@@ -845,7 +760,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         if attempts >= max_pages * MAX_ATTEMPTS_FACTOR:
             stop = "cap"
             break
-        if slow_site and pages:
+        if slow_site and attempts:
             stop = "delay"
             break
         if clock() - started >= budget:
@@ -920,6 +835,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             seen_targets = set()
             for href in links:
                 n = normalize(link_base, href, hosts, home_host, cut=cut)
+                n = _to_http(n) if n and plain else n
                 if n and n not in seen_targets:
                     seen_targets.add(n)
                     targets.append(n)
@@ -961,9 +877,15 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     if stop is None and i < len(known) and len(pages) >= max_pages:
         stop = "cap"
     found = max(len(known) - skipped_robots - excluded, entries, len(pages))
-    variants = None
-    if detail and pages and stop in (None, "cap") and clock() - started < budget:
-        variants = _variants(fetch, pages, hosts, home_host, rules, pause, sleep)
+    variants, missing_page = None, None
+    if detail and pages and stop in (None, "cap") and not slow_site:
+        def late():  # каждый запрос сверх обхода вместе с паузой перед ним только в пределах срока
+            return clock() - started + pause >= budget
+
+        if missing:
+            missing_page = _missing_page(fetch, home, rules, pause, sleep, late)
+        if not late():
+            variants = _variants(fetch, pages, hosts, home_host, rules, pause, sleep, late)
     if progress is not None:
         progress(len(pages), min(found, max_pages) if stop in (None, "cap") else len(pages))
     result = {"status": "ok" if pages else "no_data", "reason": None if pages else ("robots.txt сайта закрывает страницы от робота, они не проверялись" if skipped_robots
@@ -986,6 +908,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         result["sitemap_state"] = ("none" if no_map else "complete" if sitemap_info.get("complete") else "partial")
         result["files"], result["links_dropped"] = files, dropped
         result["variants"] = variants
+        result["missing"] = missing_page
     return result
 
 
@@ -1027,19 +950,36 @@ def _same_page(a, b):
     return _page_key(a) == _page_key(b)
 
 
-def _variants(fetch, pages, hosts, home_host, rules, pause, sleep):
+def _to_http(url):
+    return "http://" + url[len("https://"):] if url.startswith("https://") else url
+
+
+def _missing_page(fetch, home, rules, pause, sleep, late):
+    """Адрес, которого у сайта точно нет, а открылся он как обычная страница. None: сайт ответил верно или мы не узнали."""
+    url = "%secho-ai-proverka-%s/" % (home, secrets.token_hex(8))
+    if late() or not rules.allowed(_target(url)):
+        return None
+    sleep(pause)
+    try:
+        r = fetch(url, PAGE_LIMIT)
+    except ProbeError:
+        return None
+    if r.status != 200 or response_class(r, r.text) != "ok" or not rules.allowed(_target(r.url)):
+        return None
+    return url
+
+
+def _variants(fetch, pages, hosts, home_host, rules, pause, sleep, late=lambda: False):
     """Дубли одной страницы под разными адресами (план оптимизации, Issue 364): главная с другим www и до трех внутренних
     страниц со слешем в конце и без. Не больше MAX_VARIANT_REQUESTS запросов через тот же fetch (тот же сайт, та же пауза,
     robots.txt соблюдается). Сбой запроса это «нет данных» по этой проверке, а не «дубля нет»."""
     out = {"host": {"status": "no_data", "reason": "вариант адреса не проверялся"},
            "slash": {"status": "no_data", "reason": "страниц для проверки нет", "checked": 0, "duplicates": []}}
-    sent = 0
     home = pages[0]
     scheme = (home.get("url") or "https://").split("://")[0]
     alt_hosts = sorted(h for h in hosts if h != home_host)
     if alt_hosts and isinstance(home.get("status"), int) and home["status"] < 400:
         alt_url = "%s://%s/" % (scheme, alt_hosts[0])
-        sent += 1
         sleep(pause)  # пауза и Crawl-delay действуют и перед первым запросом варианта (приемка «сломай»)
         try:
             r = fetch(alt_url, PAGE_LIMIT)
@@ -1071,10 +1011,9 @@ def _variants(fetch, pages, hosts, home_host, rules, pause, sleep):
             candidates.append((p["url"], alt))
     checked, duplicates = 0, []
     for url, alt in candidates:
-        if sent >= MAX_VARIANT_REQUESTS:
+        if late():
             break
         sleep(pause)
-        sent += 1
         try:
             r = fetch(alt, PAGE_LIMIT)
         except ProbeError:

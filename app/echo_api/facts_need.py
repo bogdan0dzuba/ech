@@ -111,7 +111,7 @@ _NOT_NAME = re.compile(r"\s*(?:(?:(?:наши|основные|все|други
                        r"|скидк\w*|гаранти[яиюй]|прочее"
                        r"|также|есть|работа(?:ем|ю)|дела(?:ем|ю)|занима(?:емся|юсь)|оказыва(?:ем|ю)|предлага(?:ем|ю)"
                        r"|выполня(?:ем|ю)|произвожу|производим|прода(?:ем|ю)|помога(?:ем|ю)|изготавлива(?:ем|ю))\b"
-                       r"|.*(?:https?:|www\.|@))", re.IGNORECASE)
+                       r"|.*(?:https?:|www\.|@|\bне\s+\w+(?:ем|им|ю)(?:ся)?\b))", re.IGNORECASE)
 _MONEY = re.compile(r"\d(?:[\d.,]*)(?: (?:тыс|млн)\w*)? (?:р|руб\w*)\b")
 _TERM = re.compile(r"\b(?:дн(?:я|ей|и|ю|ем)|день|сут(?:ок|ки)|час(?:а|ов|ы)?|недел\w+|месяц\w*)\b")
 # «что сделали» узнается по окончанию, и под него подходят обычные слова: здесь из-за них пропал бы вопрос о случае
@@ -140,6 +140,18 @@ KINDS = {
 }
 
 
+def _is_name(name: str) -> bool:
+    """Название начинается словом в именительном падеже, и в нем нет отказа. Кусок фразы, порванной по запятой
+    («Подбор мебели по размеру, цвету, стилю»), и «Доставки мы не делаем» вопросом об услуге не станут."""
+    if re.search(r"\bнет?\b", name, re.IGNORECASE):
+        return False
+    first = name.split()[0].lower().replace("ё", "е")
+    word = re.search(r"[а-я]+", first)
+    if word is None or re.search(r"[0-9a-z]", first):  # «3D-печать», «1С», «SEO-продвижение»
+        return True
+    return labels._tag(word.group(), "nomn") > 0 and labels._tag(word.group(), "PREP") < 0.5
+
+
 def _service_names(text: str) -> list[str]:
     """Названия услуг: по строкам, а у текста одной строкой по знакам. Главные услуги (их строку пишет «О компании»)
     первыми. Строки, которые сами не услуга, и метки вместо имени не берем: вопрос тогда задается без услуги."""
@@ -155,7 +167,8 @@ def _service_names(text: str) -> list[str]:
         if _NOT_NAME.match(part):
             continue
         name = _NAME_END.split(_PRICE_TAIL.sub("", part), maxsplit=1)[0].strip(" «»\"'.,-—–[]")
-        if 3 <= len(name) <= SERVICE_MAX and re.search(r"[^\W\d_]{3}", name) and not labels.LABEL.search(name):
+        if (3 <= len(name) <= SERVICE_MAX and re.search(r"[^\W\d_]{3}", name) and not labels.LABEL.search(name)
+                and _is_name(name)):
             out.setdefault(name.casefold(), name[0].upper() + name[1:])
     return list(out.values())
 

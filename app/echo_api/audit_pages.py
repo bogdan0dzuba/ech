@@ -5,7 +5,10 @@
 каждой оценки пишется словами в `explain`. Нет данных не снижает оценку и не повышает ее: проверка без данных в расчет
 не входит, а при слишком малом числе проверок с данными оценка не выдается («нет данных»).
 """
+import urllib.parse
 from collections import Counter
+
+from echo_api import audit_activity
 
 ERROR, WARNING, INFO = "error", "warning", "info"
 SEV_RANK = {ERROR: 0, WARNING: 1, INFO: 2}
@@ -31,7 +34,33 @@ def severity_of_weight(weight):
 
 # (id, важность, заголовок вида проблемы, совет, функция(страница) -> True проблема, False порядок, None нет данных)
 def _ok_page(p):
+    """Страница, которую мы прочитали и которой место в поиске. Заголовок, описание и текст проверяем только у таких: корзине
+    и входу, закрытым от поиска, они для выдачи не нужны."""
     return _has_html(p) and not p.get("noindex")
+
+
+def _key(url):
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    return host.removeprefix("www."), parts.path.rstrip("/"), parts.query
+
+
+def own_pages(pages):
+    """Страницы, которые поиск показал бы сами по себе: их и сравниваем на повторы. Без копий, у которых основным указан
+    другой адрес (сортировка, фильтр), без листания списка и без второй записи того же адреса."""
+    out, seen = [], set()
+    for p in pages:
+        if not _ok_page(p) or audit_activity.is_listing(p["url"]):
+            continue
+        try:
+            own, main = _key(p["url"]), p.get("canonical") or p.get("canonical_header")
+            if own in seen or main and _key(urllib.parse.urljoin(p["url"], main)) != own:
+                continue
+        except ValueError:  # канонический адрес не разобрать: считаем, что его нет
+            pass
+        seen.add(own)
+        out.append(p)
+    return out
 
 
 def _has_html(p):
@@ -52,25 +81,25 @@ def _c_noindex(p):
 
 
 def _c_title_missing(p):
-    return None if not _has_html(p) else not p.get("title")
+    return None if not _ok_page(p) else not p.get("title")
 
 
 def _c_title_len(p):
     t = p.get("title")
-    return None if not _has_html(p) or not t else not (TITLE_MIN <= len(t) <= TITLE_MAX)
+    return None if not _ok_page(p) or not t else not (TITLE_MIN <= len(t) <= TITLE_MAX)
 
 
 def _c_desc_missing(p):
-    return None if not _has_html(p) else not p.get("description")
+    return None if not _ok_page(p) else not p.get("description")
 
 
 def _c_desc_len(p):
     d = p.get("description")
-    return None if not _has_html(p) or not d else not (DESC_MIN <= len(d) <= DESC_MAX)
+    return None if not _ok_page(p) or not d else not (DESC_MIN <= len(d) <= DESC_MAX)
 
 
 def _c_h1_missing(p):
-    if not _has_html(p) or p.get("js_shell"):  # оболочка с JS: h1 в коде нет, но он может быть на странице
+    if not _ok_page(p) or p.get("js_shell"):  # оболочка с JS: h1 в коде нет, но он может быть на странице
         return None
     if p.get("truncated") and not p.get("h1"):  # страница прочитана не вся: h1 может быть после обреза
         return None
@@ -78,15 +107,15 @@ def _c_h1_missing(p):
 
 
 def _c_h1_multi(p):
-    return None if not _has_html(p) else p.get("h1", 0) > 1
+    return None if not _ok_page(p) else p.get("h1", 0) > 1
 
 
 def _c_canonical(p):
-    return None if not _has_html(p) else not (p.get("canonical") or p.get("canonical_header"))  # адрес из заголовка Link тоже canonical
+    return None if not _ok_page(p) else not (p.get("canonical") or p.get("canonical_header"))  # адрес из заголовка Link тоже canonical
 
 
 def _c_alt(p):
-    return None if not _has_html(p) else p.get("imgs_no_alt", 0) > 0
+    return None if not _ok_page(p) else p.get("imgs_no_alt", 0) > 0
 
 
 def _c_viewport(p):
@@ -120,7 +149,7 @@ PAGE_CHECKS = (
      "Уложить описание в %d-%d знаков." % (DESC_MIN, DESC_MAX), _c_desc_len),
     ("h1_missing", ERROR, "У страниц нет заголовка первого уровня (h1)",
      "Добавить один h1 на страницу: он говорит и людям, и роботам, о чем страница.", _c_h1_missing),
-    ("h1_multiple", WARNING, "На страницах несколько заголовков h1",
+    ("h1_multiple", INFO, "На страницах несколько заголовков h1",
      "Оставить один h1, остальные сделать заголовками второго уровня (h2).", _c_h1_multi),
     ("canonical_missing", INFO, "Не указан канонический адрес (canonical)",
      "Добавить на страницы link rel=canonical с основным адресом: дубли с параметрами не будут разбавлять страницу.", _c_canonical),
@@ -161,12 +190,13 @@ def analyze(pages, cap=MAX_URLS_PER_ISSUE, notice=None):
     cap: сколько адресов хранить в виде проблемы (None: все; нужно плану оптимизации для сравнения прогонов).
     notice: справка ли noindex, если это уже решено по всему сайту (None: решить по этим страницам)."""
     issues = []
-    dup_titles = Counter(p["title"].lower() for p in pages if _ok_page(p) and p.get("title"))
+    own = [p for p in own_pages(pages) if p.get("title")]
+    dup_titles, own_ids = Counter(p["title"].lower() for p in own), {id(p) for p in own}
     for cid, sev, title, fix, fn in PAGE_CHECKS:
         bad, seen, unlisted = [], 0, True
         for p in pages:
             if cid == "title_duplicate":
-                verdict = None if not _ok_page(p) or not p.get("title") else dup_titles[p["title"].lower()] > 1
+                verdict = dup_titles[p["title"].lower()] > 1 if id(p) in own_ids else None
             else:
                 verdict = fn(p)
             if verdict is None:

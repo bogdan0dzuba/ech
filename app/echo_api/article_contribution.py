@@ -551,11 +551,12 @@ def _share(part, whole):
     return round(part * 100 / whole, 1)
 
 
-def _metrika_gate(site: Site | None, conn) -> str | None:
+def _metrika_gate(site: Site | None, conn, stored: bool = False) -> str | None:
+    """Почему чисел Метрики нет (код) или None. stored: истекший вход уже собранные числа не закрывает."""
     closed = sh.gate("goals", site, conn)
     if closed is not None:
         return closed.get("reason") or closed["status"]
-    if conn.status != "active":
+    if conn.status != "active" and not stored:
         return "action_required"
     return None
 

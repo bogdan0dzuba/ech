@@ -6,7 +6,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from test_client_asks import codes, group, kuhni, send  # noqa: F401 - фикстура
 from test_client_stage import make
 
@@ -128,6 +128,15 @@ def test_names_and_long_text_do_not_reach_the_questions():
     ("Мы занимаемся ремонтом квартир, работаем с 2011 года, делаем проекты", []),
     ("Кухни на заказ. Шкафы-купе. столы", ["Кухни на заказ", "Шкафы-купе", "Столы"]),
     ("кухни, шкафы; столы", ["Кухни", "Шкафы", "Столы"]),
+    # куски одной фразы, порванной по запятым, и отказы
+    ("Подбор мебели по размеру, цвету, стилю и цене дома. Поиск мастеров, принимающих заказы. Подготовка смет.", [
+        "Подбор мебели по размеру", "Поиск мастеров", "Подготовка смет"]),
+    ("- Доставки и сборки мы не делаем.\nСборки пока нет", []), ("Доставка: пока не делаем\nКухни", ["Кухни"]),
+    ("Кухни на заказ, с доставкой и установкой", ["Кухни на заказ"]),
+    ("Занимаемся ремонтом, отделкой, дизайном", []), ("Ремонт квартир, домов, офисов", ["Ремонт квартир"]),
+    ("Чиним телефоны, планшеты", ["Планшеты"]),
+    ("SEO-продвижение\niPhone: ремонт\n1С внедрение\nВыезд мастера\nЁлки живые\nНатяжные потолки", [
+        "SEO-продвижение", "IPhone", "1С внедрение", "Выезд мастера", "Ёлки живые", "Натяжные потолки"]),
     ("3D-печать\nЮридические услуги\nГарантийный ремонт\nБезналичный расчет\n12 34\n - \n", [
         "3D-печать", "Юридические услуги", "Гарантийный ремонт", "Безналичный расчет"]),
 ])
@@ -354,3 +363,33 @@ def test_no_line_when_there_is_nobody_to_ask(web, db, paid):
     db.execute(update(Client).where(Client.id == paid).values(site_off_at=None, internal=True))
     db.commit()
     assert web.get(address).json()["facts"] is None
+
+
+def test_small_tariff_without_facts_is_not_asked(db, paid):
+    """Пять общих тем закрывают тариф: просьбу для клиентов без тарифа такой клиент не получает."""
+    write(db, paid, experience="", facts="")
+    site = db.scalar(select(Site.id).where(Site.client_id == paid))
+    db.add(CompanyProfileRun(client_id=paid, site_id=site, host="kuhni.example", trigger="refresh", status="done",
+                             extractor_version=facts_need.RULES))
+    db.execute(update(ServicePackage).values(articles_per_month=5))
+    db.commit()
+    assert "facts" not in codes(db, paid)
+    db.execute(delete(ServicePackage))
+    db.commit()
+    assert "facts" in codes(db, paid)
+
+
+def test_need_of_one_client_does_not_break_the_list(db, paid):
+    other = make(db, "Окна", url="https://okna.example")
+    db.commit()
+    found = client_asks.briefly(db, [other, paid])
+    assert "facts" in [a["code"] for a in found[paid]] and "facts" not in [a["code"] for a in found[other]]
+
+
+def test_topics_for_the_former_address_are_not_counted(db, paid, monkeypatch):
+    monkeypatch.setattr(strategy_next, "writable", lambda *_: frozenset("abcde"))
+    new_set(db, paid, now(), sha=strategy_next.svc.cloud_brief_sha(db, paid))
+    assert line(db, paid)["need"] == 25
+    db.execute(update(StrategyTopicSet).values(site_url="https://old.example"))
+    db.commit()
+    assert line(db, paid)["need"] == 30

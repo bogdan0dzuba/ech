@@ -651,12 +651,11 @@ def test_timestamps_are_utc_whatever_session_zone(pub, db):
     assert pub.get("/public/audit/" + key).json()["created_at"].endswith("Z")
 
 
-def test_full_report_has_pending_ai_mentions_placeholder(pub, db, leads_on):
+def test_full_report_promises_no_late_checks(pub, db, leads_on):
     key = start(pub).json()["key"]
     assert "pending" not in json.dumps(pub.get("/public/audit/" + key).json()["preview"])
     full = lead(pub, key).json()["full"]
-    assert full["pending"] == [{"id": "ai_mentions", "group": "geo", "title": "Упоминают ли ваш сайт нейросети", "status": "preparing"}]
-    assert full["totals"]["checks"] == 8  # «готовится» в итоги не входит
+    assert full["pending"] == [] and full["totals"]["checks"] == 8  # «допишем позже» не обещаем: дописывать некому
 
 
 def test_cyrillic_domain_is_shown_decoded(pub, prober):

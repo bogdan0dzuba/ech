@@ -38,13 +38,14 @@ export default function ClientCard({ id }: { id: string }) {
   const [planVersion, setPlanVersion] = useState(0);
   const payments = useClientPayments(hasSection(me, "finance"), planVersion);
   const q = useAsync(() => api.getClientOverview(id), [api, id]);
-  const rows = useSiteRows(); // раскрытое действие остается открытым, когда карточка перечитывается
+  const loc = useLocation();
+  // Раскрытое действие остается открытым, когда карточка перечитывается. Ссылка из просьбы команде ведет сразу к санкциям Google
+  const rows = useSiteRows(/\/google\/?$/.test(loc.pathname) ? { id, what: "google" } : null);
   const acted = useRef(false); // карточка перечитывается после действия: клавиатура возвращается в «Действия», а не в начало страницы
   // Вход клиента открыли или закрыли: пока карточка читается заново, стоит прежняя, начатое в ней не стирается
   const [kept, setKept] = useState<AdminClientCard | null>(null);
   const old = kept?.id === id ? kept : null;
   // «Проверить» ведет к одному делу: сведения о компании без остальной карточки
-  const loc = useLocation();
   const [closed, setClosed] = useState<string | null>(null);
   // карточка читается заново: в сведениях могли одобрить текст
   const toCard = () => { setClosed(loc.key); q.retry(); };

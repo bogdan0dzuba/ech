@@ -1,4 +1,5 @@
 // Сборка статического сайта: node build.mjs → site/dist. Зависимости: marked, resvg (картинки статей).
+import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync, cpSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +8,8 @@ import { html } from './lib/html.mjs';
 import { layout, abs } from './lib/layout.mjs';
 import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
 import { loadTextPages } from './lib/text-pages.mjs';
-import { industriesPage, industryExtra } from './lib/industries.mjs';
+import { industriesPage } from './lib/industries.mjs';
+import { landing } from './lib/industry/landing.mjs';
 import { serviceExtra, servicesOfPost } from './lib/services.mjs';
 import { loadPosts, blogIndexPage, postPage, readAlso } from './lib/blog.mjs';
 import { connectGuidePages } from './lib/connect-guide.mjs';
@@ -32,7 +34,7 @@ const updPages = updatesPages(updates);
 
 const textPages = loadTextPages(pagesDir);
 const industries = textPages.filter((p) => p.industry);
-for (const p of industries) p.body = html`${p.body}${industryExtra(p, industries)}`;
+for (const p of industries) Object.assign(p, landing(p, industries));
 const services = textPages.filter((p) => p.service);
 for (const p of services) p.body = html`${p.body}${serviceExtra(p, services, posts)}`;
 const industriesIndex = industriesPage(industries);
@@ -47,6 +49,10 @@ for (const t of textPages) {
   }
 }
 const footer = textPages.filter((p) => p.footer);
+
+// Отпечаток стилей в адресе: после выката новая страница не встретится в браузере со старым файлом
+const version = (file) => createHash('sha256').update(readFileSync(join(root, 'assets', file))).digest('hex').slice(0, 8);
+for (const p of pages) p.styles = p.styles?.map((file) => `/${file}?v=${version(file)}`);
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });

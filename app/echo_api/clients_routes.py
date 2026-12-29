@@ -11,13 +11,14 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, StrictBool, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    admin_engine_routes,
     client_asks,
     client_contacts,
     client_overview,
@@ -25,6 +26,7 @@ from echo_api import (
     client_slug,
     client_stall,
     domain_moves,
+    google_check,
     index_gate,
     projects,
     sites_overview,
@@ -209,6 +211,7 @@ def clients_list(
     no_email: bool = False,  # только без подтвержденной почты владельца
     dup: bool = False,  # только возможные дубли: тот же сайт у другого клиента (решение 949)
     view: str = Query("all", pattern="^(all|mine|stalls|wait|tests|archive)$"),  # client_overview.build_rows
+    reason: str | None = Query(None, pattern="^(%s)$" % "|".join(admin_engine_routes.REASONS)),  # из «Состояния движка»
     sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email|waiting|visits|plan|lead)$"),
     dir: str = Query("desc", pattern="^(asc|desc)$"),  # noqa: A002 - имя параметра запроса
     admin: Admin = Depends(require_clients),
@@ -219,6 +222,10 @@ def clients_list(
     сайта, входов) в конце сортировки и в ответе null."""
     if re.search(r"[\x00-\x1f\x7f]", q):
         raise HTTPException(422, "bad_q")  # управляющие символы (NUL роняет базу) в поиске не нужны
+    # «Состояние движка» видит только владелец платформы, отбор по его причинам тоже
+    if reason and admin.user.platform_role != "super_admin":
+        raise HTTPException(403, "super_admin_only")
+    only = admin_engine_routes.clients_with(db, reason) if reason else None
     stalls = _stalls(db)
     # пустой проект сотрудника, по которому очередь все же напоминает (заполнен бриф), в списке остается
     empty = client_overview.empty_staff_ids(db) - set(stalls)
@@ -228,7 +235,7 @@ def clients_list(
     total = db.scalar(select(func.count()).select_from(Client).where(shown))
     rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc", dup, empty,
                                               view, set(roles), stalls,
-                                              lambda ids: _visit_counts(db, admin.user, ids, roles))
+                                              lambda ids: _visit_counts(db, admin.user, ids, roles), only)
     page = rows[offset:offset + limit]
     items = _items(db, page)
     summaries = _summaries(db, admin.user, [r["id"] for r in page], roles)
@@ -413,15 +420,12 @@ def _view(client: Client) -> dict:
                                   "by": client.publishing_paused_role}}
 
 
-@router.post("/clients/{client_id}/publishing/pause")
-def pause_publishing(client_id: str, body: PauseIn, admin: Admin = Depends(require_clients),
-                     db: Session = Depends(get_db)):
-    """Пауза публикаций клиента от имени админа с причиной. Клиент такую паузу не снимает.
-    Журнал: клиента (с причиной) и платформы (только факт)."""
-    reason = " ".join(body.reason.split())
+def _reason(text: str, limit: int) -> str:
+    """Причина паузы, ее увидит клиент: одной строкой, не пустая."""
+    reason = " ".join(text.split())
     if not reason:
         raise HTTPException(400, "reason_required")
-    if len(reason) > 500:
+    if len(reason) > limit:
         raise HTTPException(400, "reason_too_long")
     try:
         reason.encode("utf-8")
@@ -429,6 +433,15 @@ def pause_publishing(client_id: str, body: PauseIn, admin: Admin = Depends(requi
         raise HTTPException(400, "invalid_reason") from None
     if _CONTROL.search(reason):
         raise HTTPException(400, "invalid_reason")
+    return reason
+
+
+@router.post("/clients/{client_id}/publishing/pause")
+def pause_publishing(client_id: str, body: PauseIn, admin: Admin = Depends(require_clients),
+                     db: Session = Depends(get_db)):
+    """Пауза публикаций клиента от имени админа с причиной. Клиент такую паузу не снимает.
+    Журнал: клиента (с причиной) и платформы (только факт)."""
+    reason = _reason(body.reason, 500)
     client = _client(db, client_id)
     if not content.set_pause(db, client.id, user_id=admin.user.id, role="admin", reason=reason, now=now()):
         db.rollback()
@@ -447,6 +460,35 @@ def resume_publishing(client_id: str, admin: Admin = Depends(require_clients), d
     access.audit(db, admin.user, "client.resume", client.id)
     db.commit()
     return _view(_client(db, client_id))
+
+
+class GoogleCheckIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    result: Literal["clean", "found"]
+    note: StrictStr = ""  # что написал Google; только у found
+
+
+@router.get("/clients/{client_id}/google-check")
+def google_check_get(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Ссылки на два отчета Search Console о санкциях и последняя отметка сотрудника (Issue #2037)."""
+    return google_check.view(db, _client(db, client_id).id)
+
+
+@router.post("/clients/{client_id}/google-check")
+def google_check_mark(client_id: str, body: GoogleCheckIn, admin: Admin = Depends(require_clients),
+                      db: Session = Depends(get_db)):
+    """Сотрудник посмотрел отчеты: пусто или есть запись. Запись ставит паузу публикаций, ее текст становится причиной.
+    Текст только в журнале клиента, в платформенном факт."""
+    if body.result == google_check.CLEAN and body.note:
+        raise HTTPException(400, "note_not_expected")
+    note = _reason(body.note, google_check.MAX_NOTE) if body.result == google_check.FOUND else ""
+    client = _client(db, client_id)
+    paused = google_check.mark(db, client.id, admin.user.id, body.result, note, now())
+    access.audit(db, admin.user, "client.google_check", client.id, result=body.result)
+    if paused:
+        access.audit(db, admin.user, "client.pause", client.id)
+    db.commit()
+    return {**google_check.view(db, client.id), "paused_now": paused}
 
 
 class BriefShaIn(BaseModel):

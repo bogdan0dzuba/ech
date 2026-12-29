@@ -4,6 +4,7 @@ import re
 import uuid
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from helpers import sign_in
@@ -474,6 +475,44 @@ def test_company_name_makes_an_ad_where_selling_is_not_allowed():
     assert rewrite._answer(answer(text), job)[2] == ["ad"] and rewrite.ad_words(answer(text), job) == ["ventprom"]
     vk = VK_GOOD.replace("Проверьте", "Так делают в Ventprom. Проверьте", 1)
     assert rewrite._answer(answer(vk), replace(job, channel="vk", old="Черновик " + VK_GOOD))[2] == []
+
+
+def test_retry_names_the_words_that_promise():
+    bad = GOOD.replace("Проверьте это", "Google не гарантирует топ. Проверьте это", 1)
+    chat = Chat(answer(bad), answer(GOOD))
+    assert rewrite.run(KEY, JOB, chat).error is None
+    assert "Уберите даже вместе с «не»: «гарантирует», «топ»." in chat.asked[1][-1]["content"]
+
+
+def test_long_answer_is_told_how_much_to_cut():
+    """Нейросеть не считает знаки: на «3832, а нужно до 2800» она вернула 3759. Называем долю и число предложений."""
+    long = GOOD.replace(FACT, FACT * 9)
+    now, goal = rewrite.post_len(long), JOB.longest * 3 // 4
+    chat = Chat(answer(long), answer(GOOD))
+    assert now > JOB.longest and rewrite.run(KEY, JOB, chat).error is None
+    said = chat.asked[1][-1]["content"]
+    assert "Пост слишком длинный: %d знаков, лишнего %d%%." % (now, 100 - 100 * goal // now) in said
+    assert "не больше %d знаков, это примерно %d коротких предложений" % (goal, goal // rewrite.SENTENCE) in said
+
+
+def test_endless_and_short_answers_get_their_own_words():
+    chat = Chat(answer("слово " * JOB.longest), answer("[Читать](%s)" % MARK))
+    assert rewrite.run(KEY, JOB, chat).error == "length"
+    assert "Пост слишком длинный. Напишите его заново" in chat.asked[1][-1]["content"]
+    assert rewrite._length_words(120, 900) == "Пост слишком короткий: 120 знаков, а нужно не меньше 250."
+
+
+@pytest.mark.parametrize("size, usual", [(700, 700), (100, 400), (2880, 2450)])
+def test_request_names_the_size_in_sentences(size, usual):
+    """Обычный размер: черновик, но не под самый предел площадки. Просят подробнее: 7/8 предела."""
+    old = "я" * size + MARK
+    art = SimpleNamespace(title="Т", body_md="Статья")
+    messages, longest, _ = rewrite._request(art, "tg", "короче", old, {"to_dzen": True, "room": 0}, "", labels.Labels())
+    assert longest == 2800
+    assert messages[1]["content"].endswith(
+        "Размер: в черновике %d знаков. Новый пост не больше %d знаков, это примерно %d коротких предложений, а если "
+        "клиент просит подробнее, не больше 2450 знаков, это примерно 27 коротких предложений. Статью "
+        "целиком не пересказывай." % (size, usual, usual // 90))
 
 
 def test_words_of_the_draft_are_not_named():

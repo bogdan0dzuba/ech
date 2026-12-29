@@ -161,6 +161,25 @@ describe("Обзор: первый экран без раскрытия", () => 
     expect(getSiteHealth).not.toHaveBeenCalled();
   });
 
+  it("аудит и план оптимизации у команды открываются прямо с «Обзора», у клиента ссылок нет", async () => {
+    await show();
+    expect(screen.queryByRole("navigation", { name: "Работа по сайту" })).toBeNull();
+    cleanup();
+    await show({ me: team });
+    const links = within(screen.getByRole("navigation", { name: "Работа по сайту" }));
+    expect(links.getByRole("link", { name: "Аудит сайта" }).getAttribute("href")).toBe("/audit");
+    expect(links.getByRole("link", { name: "План оптимизации" }).getAttribute("href")).toBe("/plan");
+    cleanup();
+    // на паузе продвижения у команды ссылки тоже есть
+    cleanup();
+    await show({ me: vi.fn().mockResolvedValue({ ...me, platform_role: "admin", projects: [{ id: "c1", name: "ВентПром", slug: "v", current: true, role: "owner", site_url: site.url, promotion: "paused" }] }) });
+    expect(within(screen.getByRole("navigation", { name: "Работа по сайту" })).getByRole("link", { name: "Аудит сайта" })).toBeTruthy();
+    cleanup();
+    // адреса сайта нет: аудиту и плану нечего открывать
+    await show({ me: vi.fn().mockResolvedValue({ ...me, platform_role: "admin", site: null }) });
+    expect(screen.queryByRole("navigation", { name: "Работа по сайту" })).toBeNull();
+  });
+
   it("пункт «Проверить» в «Что изменилось» видит команда, клиент нет", async () => {
     const insights = { getInsights: vi.fn().mockResolvedValue({ period: "28", caption: "", status: "ok", changes: [], not_compared: [], context: null, google_hidden: false, nothing_to_do: false, actions: [{ code: "drop_check", kind: "check", system: "yandex", text: "Переходы упали: проверьте вкладку.", link: "/analytics?tab=indexing", link_text: "Открыть «Индексацию»" }] }) };
     await show({ ...insights, me: team });

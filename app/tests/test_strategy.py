@@ -226,7 +226,7 @@ def test_duplicates_word_forms_city_price_keep_bigger_demand():
 
 def test_asset_test_refuses_topic_without_asset():
     c = card(build(topic("установка бойлера", asset="")), "установка бойлера")
-    assert c["decision"] == "refuse" and "актив" in c["decision_reason"]
+    assert c["decision"] == "refuse" and "нет таблицы, расчета или образца" in c["decision_reason"]
 
 
 def test_priority_reasons_and_plan_cap():

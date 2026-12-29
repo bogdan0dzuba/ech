@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { retryText, REASON_TEXT, stageLink, stageText } from "../analysis";
+import { retryText, REASON_TEXT, stageLink, stageView, stageText } from "../analysis";
 import { normalizeAnalysis } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ANALYSIS_KEYS, type AnalysisStage, type Api, type Me, type Site, type SiteSetup } from "../api/types";
@@ -219,5 +219,43 @@ describe("этапы во время «Настройки сайта» (№1206,
     const api = show(meOf({}), Promise.resolve(setupOf()), [stage({ key: "company", state: "action", reason: "brief_empty" })]);
     await waitFor(() => expect(href("company")).toBe("/brief"));
     expect(api.getSiteSetup).not.toHaveBeenCalled();
+  });
+});
+
+describe("stageView: кто может нажать кнопку (Issue #2009, #2010)", () => {
+  const owner = { seat: false, owner: true, team: false };
+  const seat = { seat: true, owner: false, team: false };
+  const built = (auto: boolean, state: "action" | "partial" = "action", reason = "strategy_not_built") => stage({ key: "directions", state, reason, detail: { topics: 3, auto } });
+
+  it("владелец при автосогласовании не получает просьбу: соберем сами", () => {
+    const v = stageView(built(true), owner);
+    expect([v.state, v.badge.label, v.link]).toEqual(["waiting", "Ждет", false]);
+    expect(v.note).toMatch(/соберем сами/);
+    expect(stageView(built(true, "partial", "strategy_stale"), owner).note).toMatch(/обновим ее сами/);
+  });
+  it("кто кнопку видит, тому прежние слова и ссылка: владелец без автосогласования и сотрудник-владелец", () => {
+    for (const who of [owner, { ...owner, team: true }]) {
+      const v = stageView(built(who.team), who);
+      expect([v.state, v.badge.label, v.note, v.link]).toEqual(["action", "Нужно ваше действие", null, true]);
+    }
+  });
+  it("участник без кнопки: соберем сами", () => {
+    expect(stageView(built(false), { seat: false, owner: false, team: false }).state).toBe("waiting");
+  });
+  it("приглашенному клиенту ни одного «Нужно ваше действие» и ни одной ссылки на чужой шаг", () => {
+    for (const reason of ["no_site", "brief_empty", "company_draft_ready", "wm_not_connected", "sources_none", "competitors_none", "strategy_not_built"]) {
+      const v = stageView(stage({ state: "action", reason, detail: { auto: false } }), seat);
+      expect([v.state, v.link], reason).toEqual(["waiting", false]);
+      expect(v.note, reason).toMatch(/менеджер Echo AI/);
+    }
+    expect(stageView(stage({ state: "failed", reason: "plan_failed" }), seat).state).toBe("waiting");
+    expect(stageView(stage({ state: "partial", reason: "sources_partial" }), seat).note).toMatch(/менеджер Echo AI/);
+    expect(stageView(stage({ state: "done", reason: null }), seat).note).toBeNull();
+  });
+  it("конкуренты по желанию, а не действие", () => {
+    for (const reason of ["competitors_none", "ai_probe_off"]) {
+      const v = stageView(stage({ key: "competitors", state: "action", reason }), owner);
+      expect([v.badge.label, v.link]).toEqual(["По желанию", true]);
+    }
   });
 });

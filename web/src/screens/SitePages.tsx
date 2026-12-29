@@ -105,8 +105,8 @@ export function SitePagesBody({ p, asked }: { p: SitePages; asked?: DateRange })
       {rows.length === 0 ? (
         <p className="small">В этой группе за период нет страниц с визитами.</p>
       ) : (
-        <div className="table-wrap">
-          <table className="t an-table">
+        <div className="table-wrap cards-sm">
+          <table className="t an-table t-cards dense">
             <thead>
               <tr>
                 <th>Страница</th>
@@ -119,11 +119,11 @@ export function SitePagesBody({ p, asked }: { p: SitePages; asked?: DateRange })
             <tbody>
               {shown.map((r) => (
                 <tr key={r.key} data-row={r.path} data-group={r.group}>
-                  <td><PageCell r={r} /></td>
-                  <td className="r">{fmtValue(r.search)}</td>
-                  <td className="r">{fmtValue(r.visits)}</td>
-                  {leads && <td className="r">{fmtValue(r.leads)}</td>}
-                  <td><ChangeCell r={r} /></td>
+                  <td className="card-title"><PageCell r={r} /></td>
+                  <td className="r" data-label="Визиты из поиска">{fmtValue(r.search)}</td>
+                  <td className="r" data-label="Все визиты">{fmtValue(r.visits)}</td>
+                  {leads && <td className="r" data-label="Заявки">{fmtValue(r.leads)}</td>}
+                  <td className="wide" data-label="Из поиска к прошлому периоду"><ChangeCell r={r} /></td>
                 </tr>
               ))}
             </tbody>

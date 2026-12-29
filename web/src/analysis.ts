@@ -117,3 +117,33 @@ export function stageLink(s: AnalysisStage): { to: string; label: string } | nul
   if (s.reason === "strategy_not_built") return { to: "/strategy", label: "Стратегия" };
   return null;
 }
+
+/** Что показать вместо просьбы. null в полях: как обычно. */
+export interface StageView {
+  state: AnalysisStageState;
+  badge: { label: string; tone: Tone | undefined };
+  /** Свои слова вместо stageText. */
+  note: string | null;
+  link: boolean;
+}
+
+export const SEAT_STAGE = "Этим занимается ваш менеджер Echo AI, от вас ничего не нужно.";
+/** Частичные этапы, чья обычная строка тоже просит что-то сделать. */
+const PARTIAL_ASKS = ["sources_partial", "competitors_candidates"];
+
+/** «Нужно ваше действие» только у того, кто может это сделать (Issue #2009, #2010). seat: приглашенный клиент, кабинет ведет
+ * менеджер. owner: владелец проекта, только он собирает стратегию; team: сотрудник, ему кнопка есть и при автосогласовании. */
+export function stageView(s: AnalysisStage, who: { seat: boolean; owner: boolean; team: boolean }, state: AnalysisStageState = s.state): StageView {
+  const plain: StageView = { state, badge: { label: STATE_LABEL[state], tone: STATE_TONE[state] }, note: null, link: true };
+  const waits = (note: string, next: AnalysisStageState = state): StageView => ({ state: next, badge: { label: STATE_LABEL[next], tone: STATE_TONE[next] }, note, link: false });
+  const calm = state === "action" || state === "failed" ? "waiting" : state;
+  if (s.reason === "strategy_not_built" && !(who.owner && (who.team || s.detail.auto !== true)))
+    return waits(who.seat ? SEAT_STAGE : "Темы готовы: стратегию соберем сами, от вас ничего не нужно.", calm);
+  if (s.reason === "strategy_stale" && !(who.owner && (who.team || s.detail.auto !== true)))
+    return waits("После сборки стратегии изменились данные: обновим ее сами.");
+  if (who.seat && (state === "action" || state === "failed" || PARTIAL_ASKS.includes(s.reason ?? ""))) return waits(SEAT_STAGE, calm);
+  // конкуренты не обязательны: без них работа идет
+  if (state === "action" && (s.reason === "competitors_none" || s.reason === "ai_probe_off"))
+    return { ...plain, badge: { label: "По желанию", tone: undefined } };
+  return plain;
+}

@@ -15,6 +15,9 @@ export const clientDecides = (me: Me) => isOwner(me) && !me.support && !decides(
 /** Клиент в кабинете, который ведет сотрудник: согласует, но подключениями и настройкой не занимается. */
 export const isSeat = (me: Me) => !isOwner(me) && decides(me);
 
+/** Приглашенный клиент без своих проектов: в кабинете только сайт, который ведет менеджер. Заводить и считать сайты ему нечего. */
+export const onlySeat = (me: Me, projects: { role: string }[]) => me.platform_role === "client" && isSeat(me) && !projects.some((p) => p.role === "owner");
+
 /** Раздел админки открыт пользователю: суперадмин видит все, админ только открытые ему, клиент ничего. Это удобство интерфейса, решает сервер. */
 export const hasSection = (me: Me, section: string) => me.platform_role === "super_admin" || (me.platform_role === "admin" && me.admin_sections.includes(section));
 

@@ -1078,7 +1078,7 @@ function demoTopics(): StrategyTopic[] {
     base({ key: "обслуживан приточн установк", query: "обслуживание приточной установки", asset: "чек-лист сезонного обслуживания" }),
     base({ key: "монтаж приточн вентиляц", query: "монтаж приточной вентиляции", intent: "покупка", intent_text: "Купить или заказать", asset: "таблица сроков монтажа", decision: "update",
       decision_reason: "есть своя страница под этот запрос: обновить ее, а не делать новую", nearest: { url: "https://ventprom.example/montazh", slug: null, title: "Монтаж вентиляции", kind: "page" } }),
-    base({ key: "вентиляц цех", query: "вентиляция цеха", decision: "refuse", decision_reason: "нет своего актива (таблица, расчет, шаблон): тест допуска", priority: "low" }),
+    base({ key: "вентиляц цех", query: "вентиляция цеха", decision: "refuse", decision_reason: "не будем писать: пока нечем сделать статью полезнее других (нет таблицы, расчета или образца)", priority: "low" }),
   ];
 }
 

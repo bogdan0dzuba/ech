@@ -16,7 +16,8 @@
 state (STATES): done (готово), partial (готово частично), running (идет сейчас), queued (в очереди: сервер запустит
 сам), waiting (ждет другой этап или вход), action (нужно действие клиента), failed (сбой, причина в reason; повтор сам
 или по кнопке), off (у нас выключено или недоступно; причина в reason). reason: код из REASONS (None у done).
-detail: счетчики без значений клиента (сколько страниц, тем, запросов), их можно показывать команде.
+detail: счетчики без значений клиента (сколько страниц, тем, запросов), их можно показывать команде. auto у этапа
+directions: планы согласует система (strategy_service.auto_approves), стратегию собирать не нужно (Issue #2010).
 
 «Нет данных» не ноль (AGENTS.md, «Честность»): этап без данных никогда не done. Числа Google поддержке не раскрываются
 (решение 110): этап sources говорит только о состоянии источников, без чисел.
@@ -241,12 +242,12 @@ def _directions_stage(db: Session, cid, site: Site | None) -> dict:
     if row is None:
         if ts is None:
             return _s("waiting", "topic_set_missing")
-        return _s("action", "strategy_not_built", topics=len(ts.topics or []))
+        return _s("action", "strategy_not_built", topics=len(ts.topics or []), auto=strat.auto_approves(db, cid))
     topics = [t for t in (row.result or {}).get("topics") or [] if isinstance(t, dict)]
     levels = Counter(t.get("level") for t in topics)
     detail = {"topics": len(topics), "high": levels.get("high", 0)}
     if strat._stale(db, row, site, ts, strat._vetoes(db, cid, site)):
-        return _s("partial", "strategy_stale", row.built_at, **detail)
+        return _s("partial", "strategy_stale", row.built_at, **detail, auto=strat.auto_approves(db, cid))
     return _s("done", None, row.built_at, **detail)
 
 

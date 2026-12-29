@@ -609,6 +609,21 @@ class UpdateDepsTests(unittest.TestCase):
         self.assertGreater(ud.key("1.0"), ud.key("1.0rc1"))
         self.assertGreater(ud.key("1.0.post1"), ud.key("1.0"))
 
+    def test_images_get_the_mirror_digest(self):
+        old, new = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+        with tempfile.TemporaryDirectory() as d:
+            wf = Path(d) / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            text = f"image=mirror.gcr.io/library/caddy:2@{old}\nother: mirror.gcr.io/library/caddy:2\n"
+            for name in ("a.yml", "b.yml"):
+                (wf / name).write_text(text, encoding="utf-8")
+            asked = []
+            with contextlib.redirect_stdout(io.StringIO()):
+                changed = ud.update_images(Path(d), lambda n, tag: asked.append((n, tag)) or new)
+                again = ud.update_images(Path(d), lambda n, tag: new)
+            self.assertEqual((changed, again, asked), (["a.yml", "b.yml"], [], [("library/caddy", "2")]))
+            self.assertEqual((wf / "b.yml").read_text(encoding="utf-8"), text.replace(old, new))
+
     def test_problems(self):
         times = self.times(v1_0_0=90, v1_1_0=14, v1_2_0=13)
         def bad(before, after, now=()):

@@ -56,7 +56,7 @@ export type Mark = { kind: "found" | "suggested" | "confirmed" | "needs_input" |
 
 export function markOf(item: CompanyItem): Mark {
   if (item.status === "needs_input") return { kind: "needs_input", text: "Нужно уточнить", reason: item.reason ?? (item.conflict ? "на сайте разные значения" : null) };
-  if (item.status === "confirmed") return { kind: "confirmed", text: "Подтверждено вами", reason: null };
+  if (item.status === "confirmed") return { kind: "confirmed", text: "Подтверждено", reason: null };
   if (item.origin === "client") return { kind: "client", text: item.sources.length ? "Изменено вами" : "Добавлено вами", reason: null };
   if (item.status === "suggested") return { kind: "suggested", text: "Предложено системой", reason: item.reason ?? null };
   return { kind: "found", text: "Найдено на сайте", reason: null };
@@ -132,6 +132,39 @@ const isSensitiveField = (id: string) => (SENSITIVE_FIELDS as readonly string[])
  * той же операции безопасен (add с уже существующим id ничего не добавляет). Незнакомое поле или элемент: без изменений.
  */
 export function applyOp(state: CompanyProfileState, op: CompanyDraftOp): CompanyProfileState {
+  const next = applyRaw(state, op);
+  return next === state ? state : afterOp(state, next);
+}
+
+/** Слова сервера (company_draft.ANSWERED): значений у поля нет, а ответ на вопрос о нем дан и попадет в бриф. */
+export const ANSWERED = "Ответ дан ниже, в блоке «Несколько вопросов»";
+// как `render` на сервере: свой ответ о регионах и услугах в бриф не попадает, об остальном попадает
+const ANSWER_OF: Record<string, { q: string; own: boolean }> = {
+  regions: { q: "q_regions", own: false }, audience: { q: "q_audience", own: true },
+  goal: { q: "q_goal", own: true }, banned_words: { q: "q_avoid", own: true },
+};
+
+/** Ответ на вопрос о поле, у которого нет своих значений: он уходит в бриф. Пусто: ответа нет. */
+export function answerOf(state: CompanyProfileState, field: string): string {
+  const from = ANSWER_OF[field], q = from && state.questions.find((x) => x.id === from.q);
+  return q ? [...q.options.filter((o) => o.preselected).map((o) => o.label), ...(from.own && q.own?.trim() ? [q.own.trim()] : [])].join(", ") : "";
+}
+
+/** Правка на экране меняет и слова пустых полей, и список обязательного: сервер пришлет их только при перечитывании. */
+function afterOp(before: CompanyProfileState, state: CompanyProfileState): CompanyProfileState {
+  const fields = state.fields.map((f) => {
+    if (f.items.length > 0) return f;
+    if (answerOf(state, f.id)) return f.empty_text === ANSWERED ? f : { ...f, empty_text: ANSWERED };
+    return f.empty_text === ANSWERED ? { ...f, empty_text: null } : f;
+  });
+  const has = (f: CompanyField) => (f.items.length ? f.items.some((i) => i.status !== "needs_input" && i.text.trim()) : f.empty_text === ANSWERED);
+  // напоминание уходит, когда поле заполнили, и возвращается, когда эта же правка его опустошила
+  const had = new Set(before.fields.filter(has).map((f) => f.id));
+  const missing = fields.filter((f) => !has(f) && (state.required_missing.includes(f.id) || (f.required && had.has(f.id)))).map((f) => f.id);
+  return { ...state, fields, required_missing: missing };
+}
+
+function applyRaw(state: CompanyProfileState, op: CompanyDraftOp): CompanyProfileState {
   const q = state.questions.find((x) => x.id === op.field);
   if (q) {
     // Ответ на вопрос (решение 967): choose несет весь выбор id через запятую, set_text свой ответ текстом.
@@ -165,7 +198,7 @@ export function applyOp(state: CompanyProfileState, op: CompanyDraftOp): Company
       const text = op.value ?? "";
       if (at === -1) {
         if (!op.item_id || !text.trim()) return state;
-        return applyOp(state, { op: "add", field: op.field, item_id: op.item_id, value: text });
+        return applyRaw(state, { op: "add", field: op.field, item_id: op.item_id, value: text });
       }
       return mapField(state, f.id, (x) => ({ ...x, items: x.items.map((i, n) => (n === at ? { ...i, text, origin: "client", status: i.status === "needs_input" ? i.status : "suggested", conflict: i.conflict } : i)) }));
     }
@@ -174,9 +207,12 @@ export function applyOp(state: CompanyProfileState, op: CompanyDraftOp): Company
       const item: CompanyItem = { id: op.item_id, text: op.value.trim(), status: "suggested", origin: "client", sensitive: isSensitiveField(f.id), sources: [], conflict: null };
       return mapField(state, f.id, (x) => ({ ...x, items: [...x.items, item] }));
     }
-    case "remove":
+    case "remove": {
       if (at === -1) return state;
-      return mapField(state, f.id, (x) => ({ ...x, items: x.items.filter((_, n) => n !== at) }));
+      const id = f.items[at].id; // убранное значение больше не выбранный вариант вопроса
+      const next = { ...state, questions: state.questions.map((x) => (x.options.some((o) => o.id === id && o.preselected) ? { ...x, options: x.options.map((o) => (o.id === id ? { ...o, preselected: false } : o)) } : x)) };
+      return mapField(next, f.id, (x) => ({ ...x, items: x.items.filter((_, n) => n !== at) }));
+    }
     case "move": {
       const to = Number(op.value);
       if (at === -1 || !Number.isInteger(to)) return state;

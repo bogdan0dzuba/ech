@@ -66,7 +66,8 @@ SEVERITY_WEIGHT = (("fatal", 100), ("critical", 10), ("possible", 1))  # вес 
 QUERY_SLACK = (-3, 7)  # конец периода снимка запросов относительно воскресенья недели: окно сборщика сдвинуто не больше
 EMPTY_KEYS = ("search", "goals", "google_search", "google_genai", "google_traffic")
 # объем источника за день (решение 805, приемка С3): день без чисел или с нулем объема это пустой день; ноль кликов при
-# показах (выходные малого сайта) или ноль людей при визитах роботов это настоящие числа, не пустой день
+# показах (выходные малого сайта) или ноль людей при визитах роботов это настоящие числа, не пустой день; нулевой объем
+# при ненулевом числе правила (клики без показов) тоже не пустой день (#818)
 EMPTY_VOLUME = {"search": "impressions", "google_search": "impressions", "google_genai": "impressions",
                 "goals": "visits", "google_traffic": "sessions"}
 DROP_KEYS = ("search", "goals", "google_search", "google_traffic")
@@ -378,7 +379,7 @@ def rule_empty_days(ctx, out: dict) -> None:
     визитов обычны, без этого условия сигнал был бы ложным. Нулевой день считается: по решению 805 тихий день внутри
     истории записан нулем сервиса, и провал посреди недели (снят счетчик, сайт выпал из поиска) выглядит как подряд
     нулевые дни, а не пустые. Ноль одного числа правила при ненулевом объеме (показы без кликов) пустым не считается
-    (приемка PR 805, С3). Поле находки days_empty: дни без чисел или с нулем объема."""
+    (приемка PR 805, С3), как и несогласованный день с нулем объема при ненулевом числе правила (клики без показов). Поле находки days_empty: дни без чисел или с нулем объема."""
     wr = _wr()
     for key in (k for k in EMPTY_KEYS if _in_scope(ctx, _system_of(k))):
         res = out[("empty_days", _system_of(key))]
@@ -405,7 +406,7 @@ def rule_empty_days(ctx, out: dict) -> None:
         empty = []
         for day in sorted(rows):
             vals = md._values(rows[day], key, ctx.site)
-            if vals is not None and (all(v is None for v in vals.values()) or vals.get(EMPTY_VOLUME[key]) == 0):
+            if vals is not None and (all(v is None for v in vals.values()) or vals.get(EMPTY_VOLUME[key]) == 0 and not vals.get(metric)):
                 empty.append(day)
         run = _longest_run(empty)
         if run >= EMPTY_RUN:

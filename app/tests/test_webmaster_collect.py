@@ -6,6 +6,7 @@ import hashlib
 import logging
 import re
 import threading
+from collections import Counter
 from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 
@@ -1966,3 +1967,21 @@ def test_probe_user_call_with_rejected_token_is_401(web, db, gw):
     api.fail["user"] = ApiError("token_rejected")
     counts = collect(gw, api)
     assert counts["p_user_http"] == 401 and counts["stopped_token_rejected"] == 1
+
+
+def test_probe_keys_of_several_clients_are_capped_together():
+    """#818: предел действует и на объединение клиентов, статус каждого метода остается."""
+    run = wc.ClientRun.__new__(wc.ClientRun)
+    run.counts = Counter()
+    for client in "abc":
+        fields = tuple("field_%s_%s" % (client, n) for n in "abcd")[:wp.MAX_FIELDS]
+        run._probed([(label, "403", "CODE_" + client.upper(), fields) for label, *_ in wp.METHODS])
+    keys = [k for k in run.counts if k.startswith("p_")]
+    assert len(keys) <= wp.MAX_KEYS + len(wp.METHODS)
+    assert all(run.counts["p_%s_http" % label] == 403 for label, *_ in wp.METHODS)
+    assert run.counts["probe_clients"] == 3
+    kept = next(k for k in keys if "_f_" in k)
+    run.counts[kept] = 0  # ключ, уже попавший в итог, значение получает и за пределом
+    label, field = kept[2:].split("_f_")
+    run._probed([(label, "403", None, (field,))])
+    assert run.counts[kept] == 1

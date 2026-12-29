@@ -9,6 +9,7 @@ import {
   normalizeLedgerPage,
   normalizeOverview,
 } from "./ledger";
+import { here, noteError, refusalIn } from "../lastError";
 import { normalizeAiPanel, normalizeAiProbe } from "./aiProbe";
 import { normalizeWebmasterDetails } from "./webmasterDetails";
 import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
@@ -4117,6 +4118,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     let res: Response;
     refuseLeft(method, path);
     const project = opts.project ?? activeProject();
+    const place = here();
     const refused = blockedWrite(method, path, project);
     if (refused) refuse(refused);
     try {
@@ -4134,6 +4136,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       });
     } catch {
       leftUnsaved(method, path);
+      if (!opts.signal?.aborted && path !== "/api/help") noteError("network", place);
       throw new ApiRequestError("network", 0);
     }
     if (res.status === 401 && opts.allow401) return null;
@@ -4181,10 +4184,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         emitProjectLost();
       }
       if (CHANGED_CODES.has(code)) emitProjectChanged();
+      if (path !== "/api/help") noteError(data.reason ?? data.detail ?? code, place); // отказ самого обращения шагу не причина
       throw new ApiRequestError(code, res.status, data);
     }
     if (res.status === 204) return null;
-    return (await res.json()) as T;
+    const answer = (await res.json()) as T;
+    if (path.startsWith("/api/connections/")) noteError(refusalIn(answer), place);
+    return answer;
   }
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
@@ -4365,6 +4371,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await must("POST", "/auth/logout-browser");
     },
     getDeletionRequest: async () => normalizeDeletionState(await must<unknown>("GET", "/api/me/deletion-request")),
+    sendHelp: async (input) => {
+      const number = asObj(await must<unknown>("POST", "/api/help", input)).number;
+      if (typeof number !== "number") throw new ApiRequestError("bad_response", 0);
+      return { number };
+    },
     requestDeletion: async (confirm: string) => normalizeDeletionState(await must<unknown>("POST", "/api/me/deletion-request", { confirm })),
     withdrawDeletion: async () => normalizeDeletionState(await must<unknown>("DELETE", "/api/me/deletion-request")),
     listAttention: async () => normalizeAdminAttention(await must<unknown>("GET", "/api/admin/publications/attention")),

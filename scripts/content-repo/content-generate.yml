@@ -58,7 +58,7 @@ jobs:
           n=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/heads/gen/${CLIENT}" \
             --jq '[.[].ref | select(startswith("refs/heads/gen/" + $ENV.CLIENT + "/"))] | length')
           [ "$n" = 0 ] || { echo "::error::есть ветка прошлой генерации gen/${CLIENT}/...: влейте или закройте ее PR и удалите ветку"; exit 1; }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -69,7 +69,7 @@ jobs:
           sha=$(tr -d '[:space:]' < ech.sha)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::в ech.sha нужен полный SHA коммита main репозитория ech (40 знаков hex)"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: bogdan0dzuba/ech
           ref: ${{ steps.pin.outputs.sha }}
@@ -78,7 +78,7 @@ jobs:
           persist-credentials: false
       - name: Правила только из main ech (коммит из форка или чужой ветки не принимается)
         run: git -C ech merge-base --is-ancestor HEAD origin/main || { echo "::error::SHA из ech.sha не входит в main репозитория ech"; exit 1; }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Установить зависимость
@@ -104,7 +104,7 @@ jobs:
           done < gen-out/files.txt
           echo "count=$(grep -c . gen-out/files.txt || true)" >> "$GITHUB_OUTPUT"
           exit $rc
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}  # журнал попыток (A-COST-01) нужен и после отмены и срока; генератор сам укладывается в 20 минут
         with:
           name: gen-out
@@ -122,8 +122,8 @@ jobs:
       pull-requests: write
       actions: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gen-out
           path: gen-out

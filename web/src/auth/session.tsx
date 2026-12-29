@@ -11,6 +11,7 @@ import { isTeam } from "../roles";
 import { chosenStart, staffStartPath } from "../startPage";
 import { errorText, projectErrorText } from "../errors";
 import { clearDiscoverCache } from "../discoverCache";
+import { forgetErrors } from "../lastError";
 import { clearBriefDrafts, pruneBriefDrafts } from "../briefDrafts";
 import { clearReturn, rememberReturn, takeReturn } from "./returnTo";
 
@@ -162,6 +163,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await api.logout();
     forgetReads();
     clearReturn();
+    forgetErrors();
     clearDiscoverCache();
     clearBriefDrafts();
     setActiveProject(null);
@@ -171,6 +173,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const logoutBrowser = useCallback(async () => {
     await api.logoutBrowser();
+    forgetErrors();
     forgetReads();
     leaveAccount();
     setState({ status: "anon", reason: "logout" });
@@ -269,6 +272,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       onUnauthorized(() => {
         setActiveProject(null);
         wanted.current = null;
+        forgetErrors();
         clearDiscoverCache();
         // Был вход, и сервер перестал его признавать: сеанс закончился. На экране входа скажем об этом (Issue #575).
         setState((s) => (s.status === "ready" ? { status: "anon", reason: "expired" } : s.status === "anon" ? s : { status: "anon" }));

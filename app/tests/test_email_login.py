@@ -1016,6 +1016,13 @@ def test_card_opened_by_staff_does_not_block_merge(web, box, db):
     assert r.status_code == 200 and count(db, AppUser) == 1
 
 
+def test_help_request_does_not_block_merge(web, box, db):
+    """Не смог подключиться, написал нам (Issue #560) и вошел другим способом: текст в почте, данных клиента тут нет."""
+    r = _merge_with_other_client(web, box, db, lambda cid: db.add(
+        AuditLog(client_id=cid, actor_role="client", action="help.sent", detail={"step": "yandex", "code": None})))
+    assert r.status_code == 200 and count(db, AppUser) == 1
+
+
 @pytest.mark.parametrize("answer", [True, False])
 @pytest.mark.parametrize("current_is_empty", [True, False])
 def test_answer_about_letters_does_not_block_merge(web, box, db, gw, monkeypatch, answer, current_is_empty):

@@ -218,7 +218,7 @@ export default function Settings() {
           </section>
           <GoogleCard />
         </Row>
-        <Row id="lead-goals" title="Заявки с сайта" value={goals ? `Целей: ${goals}` : "Цели не выбраны"}><LeadGoalsCard /></Row>
+        <Row id="lead-goals" title="Заявки с сайта" value={goals ? `Целей: ${goals}${me.site?.lead_goals_state === "auto" ? ", выбраны автоматически" : ""}` : "Цели не выбраны"}><LeadGoalsCard /></Row>
       </Group>
 
       {/* в чужом кабинете сервер это не отдает и не выполнит */}

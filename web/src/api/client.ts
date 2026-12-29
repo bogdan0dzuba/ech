@@ -4209,7 +4209,7 @@ function elsewhereCode(res: Response, method: string): "project_changed" | "proj
 }
 
 /**
- * Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде.
+ * Боевой клиент: запросы с cookie сеанса (credentials: include), без токенов в коде.
  * screen: кабинет, для которого открыт экран (forScreen, Issue #1269).
  */
 export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a), screen: TabView | null = null): Api {

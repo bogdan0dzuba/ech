@@ -5,13 +5,16 @@
 Стало: число команд не зависит от числа таких клиентов, адаптер не открывается. Круг обхода с курсором: клиенты с
 работой, которую нельзя потратить (предел суток), не держат остальных. Площадка поддельная (test_publisher).
 """
+import base64
 import uuid
 from datetime import timedelta
 
+import pytest
 from sqlalchemy import event, select, update
 from sqlalchemy.orm import sessionmaker
 from test_publisher import (
     SECRET,
+    T0,
     Alerts,
     FakeChannel,
     FakeClock,
@@ -26,10 +29,12 @@ from test_publisher import (
     variant,
 )
 
+from echo_api import deletion_alerts, indexnow_service
 from echo_api.database import get_engine
 from echo_api.models import Article, ArticleVariant, Client, Publication, PublisherGuard
+from echo_api.publishing import __main__ as service
 from echo_api.publishing import content as c
-from echo_api.publishing.publisher import MAX_CLIENTS_PER_RUN, Publisher
+from echo_api.publishing.publisher import MAX_CLIENTS_PER_RUN, Publisher, RunReport
 
 
 class CountingSource:
@@ -296,3 +301,175 @@ def test_approved_variant_after_site_publication_is_work(db):
     publisher(src, clock, page_ok=lambda url: True).run_once()
     assert pub(db, aid).status == "published" and pub(db, aid, "tg").status == "published"
     assert {ch for _, ch in src.opened} == {"site", "tg"}  # сайт и анонс в одном запуске, как и раньше
+
+
+# ---------- срок запуска (A7-03, Issue #634) ----------
+
+class Stopwatch:
+    """Монотонные часы стенда: идут, только когда кто-то ждет."""
+
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+class SlowChannel(FakeChannel):
+    """Сайт клиента думает над каждым обращением `takes` секунд."""
+
+    def __init__(self, plat, watch, takes, seen, name, **kw):
+        super().__init__(plat, **kw)
+        self.watch, self.takes, self.seen, self.name = watch, takes, seen, name
+
+    def publish(self, item):
+        self.seen.append(self.name)
+        self.watch.t += self.takes
+        return super().publish(item)
+
+    def reconcile(self, item, **kw):
+        self.seen.append(self.name)
+        self.watch.t += self.takes
+        return super().reconcile(item, **kw)
+
+
+class SlowSource:
+    def __init__(self, plat, watch, takes):
+        self.plat, self.watch, self.takes, self.seen = plat, watch, takes, []
+
+    def get(self, db, client_id, channel):
+        return SlowChannel(self.plat, self.watch, self.takes, self.seen, client_id, channel=channel)
+
+
+def test_slow_sites_do_not_hold_the_run_longer_than_its_budget(db):
+    """По 100 секунд на сайт: за запуск три клиента (третий начат на 200-й секунде), остальные в следующих, по кругу."""
+    plat, clock, watch = Platform(), FakeClock(), Stopwatch()
+    ids = sorted(make_clients(db, 5, approved=True))
+    source = SlowSource(plat, watch, 100)
+    alerts = Alerts()
+    first = publisher(source, clock, alerts, monotonic=watch).run_once()
+    assert source.seen == ids[:3] and watch.t == 1300.0
+    assert first.counts["run_deadline"] == 1 and first.counts["clients_left"] == 3  # третий мог не доделать: он первый
+    assert cursor(db) == ids[1]
+    second = publisher(source, clock, alerts, monotonic=watch).run_once()
+    assert source.seen == ids and plat.count() == 5
+    assert "run_deadline" not in second.counts and "clients_left" not in second.counts and cursor(db) is None
+
+
+def test_run_budget_counts_from_the_start_of_the_service(db):
+    plat, clock, watch = Platform(), FakeClock(), Stopwatch()
+    make_clients(db, 3, approved=True)
+    source = SlowSource(plat, watch, 50)
+    rep = publisher(source, clock, monotonic=watch, started=watch.t - 170).run_once()  # осталось 70 секунд
+    assert len(source.seen) == 2 and rep.counts["run_deadline"] == 1
+    # срок съела работа до площадок: минута на них остается, иначе статьи не вышли бы никогда
+    rep = publisher(source, clock, monotonic=watch, started=watch.t - 900).run_once()
+    assert plat.count() == 3 and rep.counts["run_deadline"] == 0
+
+
+def with_post(db, cid):
+    """Согласованная статья и согласованный пост к ней: два обращения к площадкам за запуск."""
+    aid = new_article(db, cid, variants=(variant("tg"),))
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    assert c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=consent(db, cid), role="client", now=T0)
+    db.commit()
+    return aid
+
+
+def test_client_cut_in_the_middle_is_first_in_the_next_run(db):
+    """Второй клиент успел статью, а пост к ней нет: следующий запуск начинает с него, а не со следующего по кругу."""
+    plat, clock, watch = Platform(), FakeClock(), Stopwatch()
+    ids = sorted(make_client(db, "s%d" % i) for i in range(3))
+    for cid in ids:
+        with_post(db, cid)
+    source = SlowSource(plat, watch, 90)
+    publisher(source, clock, page_ok=lambda url: True, monotonic=watch).run_once()
+    assert source.seen == [ids[0], ids[0], ids[1]]
+    publisher(source, clock, page_ok=lambda url: True, monotonic=watch).run_once()
+    assert source.seen[3:] == [ids[1], ids[2], ids[2]] and plat.count() == 6
+
+
+def test_one_client_over_the_budget_continues_in_the_next_run(db):
+    plat, clock, watch = Platform(), FakeClock(), Stopwatch()
+    aid = with_post(db, make_client(db))
+    source = SlowSource(plat, watch, 300)
+    for channel in ("site", "tg"):
+        assert pub(db, aid, channel).status == "pending"
+        publisher(source, clock, page_ok=lambda url: True, monotonic=watch).run_once()
+        assert pub(db, aid, channel).status == "published"
+
+
+def test_first_client_over_the_budget_does_not_hold_the_others(db):
+    """Первому не хватает и целого запуска: он свое получил, следующий начинает со второго."""
+    plat, clock, watch = Platform(), FakeClock(), Stopwatch()
+    ids = sorted(make_client(db, "s%d" % i) for i in range(2))
+    for cid in ids:
+        with_post(db, cid)
+    source = SlowSource(plat, watch, 300)
+    publisher(source, clock, page_ok=lambda url: True, monotonic=watch).run_once()
+    publisher(source, clock, page_ok=lambda url: True, monotonic=watch).run_once()
+    assert source.seen == ids
+
+
+@pytest.mark.parametrize("state", [
+    {"status": "unknown", "maybe_posted": True}, {"status": "pending", "restore_check": True},
+    {"status": "awaiting", "reconcile_after": None}])
+def test_deadline_stops_between_rows_of_one_client(db, state):
+    """Сверка неясных исходов, сверка после восстановления, ожидание страницы: после срока следующая строка ждет."""
+    plat, clock, watch = Platform(), FakeClock(), Stopwatch()
+    cid = make_client(db)
+    aids = [new_article(db, cid, slug=slug) for slug in ("pervaya", "vtoraya")]
+    for aid in aids:
+        db.execute(update(Publication).where(Publication.article_id == aid).values(
+            attempt_id=uuid.uuid4(), attempt_started_at=clock(), attempts=1, url="https://kuhni.ru/x/", **state))
+        plat.add(pub(db, aid).idempotency_key)
+    db.commit()
+    clock.advance(minutes=11)
+    source = SlowSource(plat, watch, 300)
+
+    def page(url, title, fragment):
+        watch.t += 300
+        return "ok"
+
+    for left in (1, 0):
+        rep = publisher(source, clock, monotonic=watch, live_check=page).run_once()
+        assert [pub(db, aid).status for aid in aids].count("published") == 2 - left
+        assert rep.counts["run_deadline"] == 1  # срок замечен и дальше в том же проходе, в отчете он один раз
+
+
+def test_cursor_is_saved_before_the_client_so_a_killed_run_moves_on(db):
+    """Процесс убит посреди клиента (SystemExit мимо обработчика): следующий запуск начинает со следующего."""
+    plat, clock = Platform(["crash_after_accept"]), FakeClock()
+    ids = sorted(make_clients(db, 3, approved=True))
+    try:
+        publisher(CountingSource(plat), clock).run_once()
+    except SystemExit:
+        pass
+    assert cursor(db) == ids[0]
+    src = CountingSource(plat)
+    publisher(src, clock).run_once()
+    assert [cid for cid, _ in src.opened][:2] == ids[1:]
+
+
+def test_service_run_shares_one_clock_with_indexnow(db, monkeypatch):
+    """Служба обрывается через 10 минут: IndexNow получает остаток после прохода, но не больше своего."""
+    given, starts, watch = [], [], Stopwatch()
+    took = [0.0]
+    monkeypatch.setenv("ECHO_MARKER_SECRET", base64.urlsafe_b64encode(SECRET).decode())
+    monkeypatch.setattr(deletion_alerts, "run", lambda sessions: setattr(watch, "t", watch.t + 30) or {})
+    monkeypatch.setattr(indexnow_service, "run_once", lambda sessions, budget, monotonic: given.append(budget) or {})
+
+    class Pass:
+        def __init__(self, *args, started, monotonic, **kw):
+            starts.append(started)
+
+        def run_once(self):
+            watch.t += took[0]
+            return RunReport()
+
+    monkeypatch.setattr(service, "Publisher", Pass)
+    for seconds in (60, 450, 700):
+        took[0], begun = seconds, watch.t
+        assert service.run(monotonic=watch) == 0
+        assert starts[-1] == begun  # вместе с заявками на удаление, которые идут раньше прохода
+    assert given == [120.0, 60.0, 0.0]

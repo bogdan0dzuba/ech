@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
@@ -30,6 +31,7 @@ from echo_api.auth_service import load_sessions
 from echo_api.body_limit import BodyLimit
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
+from echo_api.database import TIMED_OUT
 from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
 from echo_api.routers import routers
 from echo_api.source_limit import RateLimit
@@ -127,6 +129,10 @@ async def storage_unavailable(request: Request, exc: KeyUnavailable):
     return JSONResponse({"error": "storage_unavailable"}, status_code=503)
 
 
+def _route(request: Request) -> str:
+    return getattr(request.scope.get("route"), "path", None) or "(маршрут не определен)"
+
+
 _errors = api_errors.ErrorMeter()
 # одни и те же правила CORS у слоя SplitCORS и у ответа 500
 _CABINET_ORIGIN = get_settings().app_origin
@@ -139,12 +145,25 @@ async def client_gone(request: Request, exc: ClientDisconnect):
     return Response(status_code=400)
 
 
+@app.exception_handler(DBAPIError)
+async def database_error(request: Request, exc: DBAPIError):
+    """База оборвала команду по сроку (statement_timeout): помогает повтор, поэтому 503, а не 500.
+    Команда узнает так же, как о 500: обрыв значит медленный запрос. Прочие ошибки базы идут в unhandled."""
+    if getattr(exc.orig, "sqlstate", None) != TIMED_OUT:
+        raise exc
+    kind, route = type(exc.orig).__name__, _route(request)
+    logging.getLogger("echo_api").warning("%s на %s %s: %s", kind, request.method, route, exc.statement)
+    _errors.note(request.method, route, kind)
+    return JSONResponse({"error": "database_timeout"}, status_code=503)
+
+
 @app.exception_handler(Exception)
 async def unhandled(request: Request, exc: Exception):
     """Все, что не поймали выше: ответ 500 и оповещение команде (Issue #628). Starlette после ответа пробрасывает
     исключение дальше, поэтому подробности остаются в журнале службы, как раньше."""
-    route = getattr(request.scope.get("route"), "path", None) or "(маршрут не определен)"
-    _errors.note(request.method, route, type(exc).__name__)
+    # ошибку базы после начала ответа Starlette заменяет своим RuntimeError: команде нужна настоящая
+    cause = exc.__cause__ if isinstance(exc.__cause__, DBAPIError) else exc
+    _errors.note(request.method, _route(request), type(cause).__name__)
     # Этот ответ шлет внешний слой Starlette, снаружи SplitCORS: без своей обертки он уйдет без заголовков CORS, браузер
     # скроет его, и кабинет скажет «Нет связи с сервером» (Issue #1385).
     answer = JSONResponse({"error": "internal_error"}, status_code=500)

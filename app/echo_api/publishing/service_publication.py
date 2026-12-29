@@ -63,6 +63,9 @@ def acceptable():
     # согласие человека: дальше решает он. Принятое системой повторно не принимаем, только новый текст
     decided = select(AuditLog.id).where(log, or_(
         AuditLog.action.in_(DECIDED),
+        # клиент переделывал текст статьи сам (publishing/rewrite_site.py): и следующий файл выпускает он
+        and_(AuditLog.action.in_(("draft_rewritten", "draft_version_chosen")),
+             AuditLog.detail["channel"].as_string() == "site"),
         and_(AuditLog.action == "article_approved", AuditLog.actor_role != "system"),
         and_(AuditLog.action == ACTION, AuditLog.detail["sha"].as_string() == Article.content_sha256,
              ~only_price)))
@@ -71,7 +74,7 @@ def acceptable():
     waits = select(AuditLog.id).where(AuditLog.client_id == twin.client_id, AuditLog.object_id == cast(twin.id, String),
                                       AuditLog.action == restore_guard.CLIENT_DECIDES)
     declined = select(twin.id).where(
-        twin.client_id == Article.client_id, twin.id != Article.id, twin.content_sha256 == Article.content_sha256,
+        twin.client_id == Article.client_id, twin.id != Article.id, content.file_sha(twin) == Article.content_sha256,
         twin.status.in_(("rejected", "revision_requested"))
         | and_(twin.approved_sha256.is_(None), waits.correlate(twin).exists()))
     return and_(
@@ -91,7 +94,7 @@ def topic(db, art) -> str | None:
         AuditLog.action.in_(content.VERSION_EVENTS))
         .order_by(AuditLog.id.desc())).all()
     rows = [(d.get("new_sha" if a == "article_content_changed" else "sha"), d.get("ymyl")) for a, d in known if d]
-    exact = next((y for sha, y in rows if sha == art.content_sha256 and y), None)
+    exact = next((y for sha, y in rows if sha == (art.source_sha256 or art.content_sha256) and y), None)
     if exact:
         return exact
     last = next((y for _, y in rows if y), None)

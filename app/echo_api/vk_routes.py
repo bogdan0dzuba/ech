@@ -2,13 +2,14 @@
 
 Клиент берется из сессии, менять доступ может только владелец клиента. PUT принимает ключ сообщества, проверяет его и
 подключает вместе с разрешением на анонсы; PUT /autopost выключает и включает их. Ключа в ответах нет.
+POST /page по адресу сообщества отдает ссылку на его страницу ключей (vk_page) и ничего не сохраняет.
 """
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import service_hold, shown_version
+from echo_api import service_hold, shown_version, vk_page
 from echo_api import vk_access as vk
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
@@ -36,6 +37,11 @@ class ConnectBody(BaseModel):
     consent_version: StrictStr = Field(max_length=32)
 
 
+class PageBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    address: StrictStr = Field(max_length=200)
+
+
 class AutopostBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
@@ -59,6 +65,13 @@ def connect(body: ConnectBody, cur: Current = Depends(owner), db: Session = Depe
     except vk.ConnectError as e:
         return _error(e.code, e.status)
     return reply(vk.view(db, row, cur.user, cur.client))
+
+
+@router.post("/page")
+def key_page(body: PageBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    who = str(cur.client.id)
+    db.rollback()  # ответа ВКонтакте ждем без открытой транзакции
+    return reply(vk_page.find(body.address, who))
 
 
 @router.put("/autopost")

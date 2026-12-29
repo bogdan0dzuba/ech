@@ -221,7 +221,8 @@ export type SiteGroup = "act" | "wait" | "run" | "stopped";
 export interface SiteSummary {
   id: string;
   group: SiteGroup;
-  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null };
+  /** index: только при reason index_share_hold, почему выпуск на паузе и когда следующая проверка (как в «Статьях»). */
+  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null; index?: IndexStop };
   /** Тариф без цены. renew: пора договариваться о продлении, считает сервер. null: тариф не назначен. */
   package: { title: string; kind: PackageKind; started_on: string; ends_on: string; days_left: number; renew: boolean; awaits_first_article?: boolean } | null;
   /** Визиты без роботов за последнюю собранную неделю. null: нет данных, а не ноль. */
@@ -4325,6 +4326,11 @@ export interface DzenFeed {
   ready: boolean;
   need: { items: number; recent: number; subscribers: number };
 }
+/** Страница ключей сообщества по его адресу. url нет: номер не узнали, сообщество не нашлось или это не его адрес. */
+export interface VkKeyPage {
+  url: string | null;
+  problem: "bad_address" | "not_group" | "unknown" | null;
+}
 export interface VkConnect {
   key: string;
   consent: boolean;
@@ -4900,6 +4906,8 @@ export interface Api {
   getDzenAvatar(): Promise<DzenAvatar>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
+  /** POST /api/connections/vk/page (только владелец): номер сообщества по адресу. Ничего не меняет. */
+  findVkPage(address: string): Promise<VkKeyPage>;
   checkVkAccess(): Promise<VkAccess>;
   setVkAutopost(enabled: boolean): Promise<VkAccess>;
   disconnectVk(expected?: string | null): Promise<{ disconnected: boolean }>;

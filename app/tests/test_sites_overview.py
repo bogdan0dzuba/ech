@@ -776,6 +776,13 @@ def test_approved_article_that_will_not_go_out_is_not_ok(web, db, monkeypatch):
         monkeypatch.setattr(so.client_progress, "queue_state", lambda *_, s=state: (s, None))
         group, step = row()
         assert (group, step["code"]) == want
+    monkeypatch.setattr(so.client_progress, "queue_state", lambda *_: ("index_share_hold", None))
+    why = {"why": "share", "next_check": "2026-12-30"}
+    monkeypatch.setattr(so.release_stop, "index_detail", lambda *_: why)
+    monkeypatch.setattr(so.release_stop, "reason", lambda *_: "index")
+    assert row()[1] == {"code": "queue_stopped", "who": "team", "reason": "index_share_hold", "index": why}
+    monkeypatch.setattr(so.release_stop, "reason", lambda *_: "merge")  # запрет уже сняли: причину не выдумываем
+    assert "index" not in row()[1]
     publisher("hold")
     assert row() == stopped("run", "restore_hold")
     publisher("on")

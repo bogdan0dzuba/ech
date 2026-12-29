@@ -169,12 +169,19 @@ describe("Стратегия продвижения", () => {
     expect(await screen.findByTestId("site-actions")).toBeTruthy();
   });
 
-  it("заметка плана со строчной (сервер) идет отдельным предложением с заглавной (Issue #696)", async () => {
+  it("короткий план объясняет разницу между числом подходящих тем и тарифом", async () => {
     const st = state();
     st.strategy!.result.month_plan = { status: "ok", reason: "допущенных тем меньше потолка статей в месяц: план короче, объем не цель", month_articles: 4, topics: ["калькулятор котл"] };
     show({ getStrategy: vi.fn().mockResolvedValue(st) });
     const plan = await screen.findByTestId("month-plan");
-    expect(plan.textContent).toContain("Тем в плане: 1, по тарифу до 4 в месяц. Допущенных тем меньше потолка статей в месяц: план короче, объем не цель.");
+    expect(plan.textContent).toContain("Тем в плане: 1, по тарифу до 4 в месяц. Для этого месяца нашлось меньше подходящих тем, чем позволяет тариф.");
+  });
+
+  it("остальные пояснения плана сохраняются отдельным предложением (Issue #696)", async () => {
+    const st = state();
+    st.strategy!.result.month_plan.reason = "для остальных тем нужны уточнения";
+    show({ getStrategy: vi.fn().mockResolvedValue(st) });
+    expect((await screen.findByTestId("month-plan")).textContent).toContain(". Для остальных тем нужны уточнения.");
   });
 
   it("короткий план: страница не по https названа текстом, без ссылки", async () => {
@@ -289,7 +296,7 @@ describe("Стратегия продвижения", () => {
     show({ getStrategy: vi.fn().mockResolvedValue({ ...base, strategy: { ...base.strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", generation: { state: "waiting", handed_at: null } } }) });
     const note = await screen.findByText(/ждет передачи в подготовку/);
     expect(note.textContent).toMatch(/Статьи пока не пишутся/);
-    expect(note.textContent).not.toMatch(/готовятся статьи/);
+    expect(note.textContent).not.toMatch(/готовятся статьи|не заполнены|Она не пройдет/);
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
   });
 

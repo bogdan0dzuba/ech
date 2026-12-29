@@ -93,6 +93,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "brief.export": "Выгружен бриф",
   "client.invite_used": "Клиент вошел по приглашению",
   "content_input.export": "Выгружены материалы для статей",
+  "content_input.folder_taken": "Материалы для статей не выгружены: папка с именем клиента занята, переименуйте клиента или освободите папку",
   "cost.link": "Расход привязан к операции",
   "cost.create": "Добавлен расход",
   "cost.void": "Расход отменен",

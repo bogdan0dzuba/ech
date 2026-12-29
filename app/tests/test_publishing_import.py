@@ -976,7 +976,7 @@ def test_report_path_includes_month(db, cid, tmp_path):
 
 # ---------- потолок статей месяца (З4) ----------
 
-def set_cap(db, cid, override=None, package=None, legacy=False):
+def set_cap(db, cid, override=None, package=None, legacy=False, started_on=None):
     """Потолок клиента: исключение с причиной (strategy_month_override, решение 827) и открытый тариф; единственный
     источник потолка: service_package.month_cap."""
     from datetime import date
@@ -988,7 +988,7 @@ def set_cap(db, cid, override=None, package=None, legacy=False):
         strategy_month_override_at=None if override is None else now(), strategy_month_override_legacy=legacy))
     if package is not None:
         db.add(ServicePackage(client_id=cid, plan_title="Старт", articles_per_month=package, term_months=12,
-                              started_on=date(2020, 1, 1), opening_balance=0))
+                              started_on=started_on or date(2020, 1, 1), opening_balance=0))
     db.commit()
 
 
@@ -1013,9 +1013,53 @@ def test_month_cap_comes_from_package_and_override_beats_it(db, cid, tmp_path):
     got = [(r.status, r.reason) for r in run_import(tmp_path)]
     assert got == [("created", ""), ("capped", "month_cap_exceeded 2026-12 1/1 package")]
     set_cap(db, cid, override=2, legacy=False)  # исключение с причиной сильнее тарифа
+    set_cap(db, make_client(db, slug="sosed"), override=9, legacy=True)  # чужой признак не переносится в отчет
     assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("unchanged", ""), ("created", "")]
     write_n(tmp_path, 3)
     assert run_import(tmp_path)[2].reason == "month_cap_exceeded 2026-12 2/2 override"
+
+
+def test_month_cap_of_future_package_limits_articles_dated_from_its_start(db, cid, tmp_path):
+    from datetime import date
+
+    from echo_api.publishing import importer
+
+    set_cap(db, cid, package=1, started_on=date(2027, 1, 10))
+    write_n(tmp_path, 2, month="2026-12", day="2026-12-20")  # до начала тарифа: потолка нет
+    write_n(tmp_path, 2, month="2027-01", day="2027-01-10")  # с первого дня тарифа
+    got = [(r.status, r.reason) for r in run_import(tmp_path)]
+    assert got == [("created", ""), ("created", ""), ("created", ""), ("capped", "month_cap_exceeded 2027-01 1/1 package")]
+    left = [importer.month_left(db, cid, y, m, now=NOW) for y, m in ((2026, 12), (2027, 1), (2027, 2))]
+    assert left == [None, 0, 1]
+
+
+def test_month_cap_of_started_package_limits_earlier_dates_too(db, cid, tmp_path):
+    from datetime import date
+
+    set_cap(db, cid, package=1, started_on=date(2026, 12, 5))  # уже начался
+    write_n(tmp_path, 2, month="2026-12", day="2026-12-01")
+    assert [r.reason for r in run_import(tmp_path)] == ["", "month_cap_exceeded 2026-12 1/1 package"]
+
+
+def test_month_left_in_start_month_takes_the_smaller_cap(db, cid):
+    from datetime import date
+
+    from echo_api.publishing import importer
+
+    set_cap(db, cid, override=1, package=3, legacy=True, started_on=date(2027, 1, 20))
+    left = [importer.month_left(db, cid, 2027, m, now=NOW) for m in (1, 2)]
+    assert left == [1, 3]  # январь: на даты до начала действует прежнее число
+
+
+def test_month_cap_report_names_migrated_number_as_legacy(db, cid, tmp_path):
+    from datetime import date
+
+    set_cap(db, make_client(db, slug="drugoy"), override=1)  # чужой признак не переносится на этого клиента
+    set_cap(db, cid, override=1, package=3, legacy=True, started_on=date(2027, 1, 1))
+    write_n(tmp_path, 2, month="2026-12")
+    write_n(tmp_path, 4, month="2027-01", day="2027-01-05")  # тариф уже действует на эти даты: число уступает ему
+    got = [r.reason for r in run_import(tmp_path) if r.status == "capped"]
+    assert got == ["month_cap_exceeded 2026-12 1/1 legacy", "month_cap_exceeded 2027-01 3/3 package"]
 
 
 def test_month_cap_waits_and_is_taken_when_cap_grows(db, cid, tmp_path):

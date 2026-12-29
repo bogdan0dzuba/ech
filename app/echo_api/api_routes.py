@@ -694,7 +694,7 @@ def put_site(
         if host_of(site.url) != host_of(url):
             site.ga4_property_id = None
             # доля страниц прежнего сайта не открывает и не держит выпуск (решение 1344)
-            page_watch_gate.forget(db, cur.client.id, auto_state=None)
+            page_watch_gate.forget(db, cur.client.id, auto_state=None, recent_state=None)
     if site.url != url or site.webmaster_host_id != new_host:
         wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
     if host_of(site.url or "") != host_of(url):

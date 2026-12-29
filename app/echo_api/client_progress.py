@@ -260,7 +260,7 @@ def article_counts(db: Session, client_ids) -> dict:
     out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0, "index_wait": 0}
            for cid in ids}
     page = and_(Publication.status == "awaiting", or_(*(Publication.target.startswith(p) for p in PAGE_WAIT_PREFIXES)))
-    # PR держим мы сами: запрет новых статей по доле страниц в индексе (решение 1344)
+    # PR держим мы сами: запрет новых статей (page_watch_gate)
     held = and_(Publication.status == "awaiting", func.coalesce(Publication.last_reason, "") == "index_share_hold")
     held = held.label("held")
     page = func.coalesce(page, False).label("page")  # ждет страницу (Тильда, блог на поддомене), а не слияния у клиента
@@ -299,7 +299,7 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     ("", None): брать нечего (нет согласованной или допустимой к автосогласованию статьи). ("go", None): возьмет.
     ("date", когда): дата по календарю впереди. ("starts", день): оплаченный пакет еще не начался. Остальное без
     человека не выйдет: "manual" (взята на ручную публикацию), "restore_hold", "work_access", "limit_zero",
-    "auto_blocked", "index_share_hold" (решение 1344: снимется само по доле страниц), "baseline_missing",
+    "auto_blocked", "index_share_hold" (docs/PAGE-WATCH.md, раздел 3: снимется само), "baseline_missing",
     "baseline_unsealed". "restore_check": все наступившие строки помечены после восстановления базы, публикатор сначала
     сверяет, не вышли ли они, и до этого не отправляет (решение 86).
     ("baseline_wait", None): первая статья ждет чисел для среза (site_baseline.auto_plan). Паузу клиента и
@@ -427,9 +427,9 @@ QUEUE_STOP = {
     "limit_zero": ("limit_zero", "Дневной предел публикаций на сайт равен нулю: статьи не выходят."),
     "auto_blocked": ("auto_publish_blocked", "Статью приняла система, но выпуск сейчас не разрешен: проверьте, "
                                              "включена ли автопубликация, пакет, допуск к работе и адрес сайта."),
-    "index_share_hold": ("index_share_hold", "Новые статьи стоят: доля страниц сайта в индексе Google ниже порога или "
-                                             "пока неизвестна. Запрет поставила проверка страниц или владелец "
-                                             "проекта, причина в "
+    "index_share_hold": ("index_share_hold", "Новые статьи стоят: Google берет мало страниц сайта или последних "
+                                             "статей, или свежей проверки нет. Запрет поставила проверка страниц или "
+                                             "владелец проекта, причина в "
                                              "«Аналитика», «Страницы и статьи»."),
     "baseline_missing": ("baseline_missing", "Исходный срез сайта система снять не смогла: снимите его кнопкой "
                                              "«Срез», без него первая статья не выйдет."),
@@ -506,7 +506,7 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
         return _step("published", False, "restore_check", "system",
                      "После восстановления базы сервер сверяет, не вышла ли статья раньше: до этого он ее не "
                      "отправляет.")
-    if state == "index_share_hold":  # запрет снимется сам по доле: не застой
+    if state == "index_share_hold":  # запрет снимется сам: не застой
         return _step("published", False, state, None, QUEUE_STOP[state][1])
     if state:
         code, text = QUEUE_STOP[state]

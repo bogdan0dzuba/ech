@@ -731,7 +731,7 @@ export interface AutoAccept {
   can_enable?: boolean;
 }
 export type ArticleSiteState =
-  // held: PR держит запрет новых статей по доле страниц в индексе (решение 1344), сольем сами
+  // held: PR держит запрет новых статей (docs/PAGE-WATCH.md, раздел 3), сольем сами
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null; held?: boolean }
   // страница не открылась; place: блог на Тильде (по умолчанию) или на поддомене; mismatch: открылась, но текст не тот; stuck: решает команда (Тильда 6 часов, поддомен 48 часов)
   | { kind: "awaiting_page"; place?: "tilda" | "blog"; mismatch: boolean; stuck: boolean }
@@ -3468,7 +3468,7 @@ export interface PageWatch {
   yandex_in_search: number | null;
   buckets: Record<string, number | null>;
   /** auto: held (запрет поставила сама проверка), released (владелец его снял), null. */
-  gate: { hold_new: boolean; auto: "held" | "released" | null; min_share: number; blocked: boolean; reason: string | null };
+  gate: { hold_new: boolean; auto: "held" | "released" | null; by: ("share" | "recent" | "owner")[]; stuck: number | null; min_share: number; blocked: boolean; reason: string | null };
   numbers: { from: string; to: string } | null;
   visits: { search: number | null; previous: number | null; from: string | null; to: string | null };
   groups: { kind: PageTaskKind; count: number; rows: PageWatchRow[] }[];

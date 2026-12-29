@@ -866,11 +866,11 @@ GA4 дополнительный: доступ к нему просится вм
   Google пишет `page_watch`, Яндекс и сообщение команде `search_problems` (шаг `token_health`).
   Строки Google стираются вместе с состояниями страниц (`page_watch_gate.forget`).
   При слиянии аккаунтов DROP, при удалении данных клиента удаляются
-- **page_watch, page_watch_page, page_watch_day, page_task (решения 1344 и 1546, B5.19, миграции 0112, 0123; docs/PAGE-WATCH.md)**
-  Проверка страниц сайта в поиске. page_watch: строка на клиента (enabled, hold_new, auto_state запрет самой проверки: held или released, min_share, итог прохода run_*, total, checked, indexed, итог запрета gate_*, дата последнего снятия released_at, период чисел). page_watch_page: адрес карты сайта с состоянием у Google и Яндекса, показами и кликами за 28 дней и прежние 28. page_watch_day: доля по дням без адресов. page_task: решение человека по странице и визиты из поиска на его дату.
+- **page_watch, page_watch_page, page_watch_day, page_task (решения 1344, 1546 и 1833, B5.19, миграции 0112, 0123, 0168; docs/PAGE-WATCH.md)**
+  Проверка страниц сайта в поиске. page_watch: строка на клиента (enabled, hold_new, auto_state и recent_state запреты самой проверки по доле страниц и по последним статьям: held или released, recent_alerted_at когда о втором сказали команде, min_share, итог прохода run_*, total, checked, indexed, итог запрета gate_*, дата последнего снятия released_at, период чисел). page_watch_page: адрес карты сайта с состоянием у Google и Яндекса, показами и кликами за 28 дней и прежние 28. page_watch_day: доля по дням без адресов. page_task: решение человека по странице и визиты из поиска на его дату.
   Пишет `echo_api.page_watch` (шаг `token_health`), состояние Яндекса `webmaster_collect`, решения и настройки кабинет.
   Отключение Google, выключение проверки, смена адреса сайта и сайта Search Console стирают page_watch_page и page_watch_day и итог запрета (`page_watch_gate.forget`), запрет hold_new остается;
-  запрет auto_state снимает только смена адреса сайта.
+  запреты auto_state и recent_state снимает только смена адреса сайта.
   При слиянии аккаунтов BLOCK, при удалении данных клиента удаляются
 - **page_edit_setting, page_edit (Issue #1359, миграции 0113, 0114; docs/PAGE-EDIT.md)**
   Правка вышедших страниц через репозиторий сайта. page_edit_setting: строка на сайт (enabled, version текста разрешения: действуют три, docs/PAGE-EDIT.md, раздел 4;
@@ -2136,7 +2136,7 @@ GA4: текущий день;
   `not_ready` заполнен и при включенной проверке, если доступ Google пропал;
   `run.error` может быть `property_partial` или `property_mismatch` (сайт Search Console покрывает не все адреса карты или ни одного);
   `indexed` null, пока ни один адрес не проверен.
-  `gate`: `hold_new` true при запрете владельца или самой проверки, `auto` (`held`, `released`, null), `blocked`, `reason`, `min_share`, `at` (решение 1546).
+  `gate`: `hold_new` true при запрете владельца или самой проверки, `auto` (`held`, `released`, null), `by` (кто держит выпуск: `share` доля страниц, `recent` последние статьи, `owner` запрет владельца), `stuck` (скольких из 10 последних статей нет у Google, только при `recent`), `blocked`, `reason`, `min_share`, `at` (решения 1546 и 1833).
   Все отвечают одним видом: `enabled`, `not_ready`, `run`, `total`, `checked`, `indexed`, `yandex_in_search`, `buckets`, `gate`, `numbers`, `visits`, `groups[]`, `decided[]`, `history[]`.
   Нет данных = null.
   Google и Яндекс не вызываются

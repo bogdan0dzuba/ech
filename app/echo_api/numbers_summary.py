@@ -41,7 +41,7 @@
 - строка `cycle auto` (Issue #625): выходят ли статьи внутреннего проекта без согласования (решения 1277 и 1364).
   `mode=on` или `off`, в `hold` причины через запятую: пауза, тариф, адрес и выключенный режим называются вместе,
   лимиты пакета только без них. `ready` статей система вправе принять, когда режим включен и `hold` пуст, `client`
-  ждут человека. `new`: держит ли новые статьи доля страниц в индексе Google (docs/PAGE-WATCH.md, раздел 3): `auto`
+  ждут человека. `new`: держит ли новые статьи запрет проверки страниц Google (docs/PAGE-WATCH.md, раздел 3): `auto`
   остановила система, `owner` владелец проекта, `go` не держит, `-` проверка страниц выключена. Остальные запреты
   публикатора (срез, восстановление базы, допуск, темп и дата выхода) здесь не видны.
   У клиента без отметки «Внутренний проект компании» всегда `external`: журнал запуска публичный, а режим выдал бы
@@ -549,7 +549,7 @@ def _auto(db: Session, client: Client) -> dict:
         watch = db.get(PageWatch, client.id)
         blocked = page_watch_gate.holds(watch, moment)
         new = ("-" if watch is None or not (watch.enabled or blocked) else "go" if not blocked
-               else "auto" if watch.auto_state == "held" else "owner")
+               else "auto" if page_watch_gate.held_by(watch) else "owner")
     except Exception as exc:  # noqa: BLE001 - текст ошибки наружу не идет, только имя класса
         db.rollback()
         return {"error": _code(type(exc).__name__.lower())}

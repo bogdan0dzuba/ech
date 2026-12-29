@@ -77,22 +77,27 @@ describe("Здоровье сайта", () => {
     ["search", "not_found", "нет в аккаунте Яндекса"],
     ["search", "forbidden", "Нет доступа"],
     ["search", "token_rejected", "Яндекс не принял"],
+    ["search", "wm_not_indexed", "сайта пока нет в поиске"],
+    ["search", "subject_changed", "Прежние числа не показываем"],
     ["probe", "other_site", "другому адресу"],
     ["sitemap", "sitemap_not_found", "Карта сайта не найдена"],
   ])("у клиента на сопровождении причина и один ответственный: %s %s", async (key, reason, text) => {
-    const status = reason === "other_site" ? "no_data" : ["sitemap_not_found", "google_unknown"].includes(reason) ? "action_required" : "error";
+    const status = ["other_site", "subject_changed", "wm_not_indexed"].includes(reason) ? "no_data" : ["sitemap_not_found", "google_unknown"].includes(reason) ? "action_required" : "error";
     showSession(<SourceCard s={src({ key, reason, status })} />, "member");
     expect(await screen.findByText(/ваш менеджер Echo AI/)).toBeTruthy();
     expect(document.body.textContent).toContain(text);
-    expect(document.body.textContent).not.toMatch(/У вашего|Добавьте|Запустите|Подключите/);
+    expect(document.body.textContent).not.toMatch(/У вашего|Добавьте|Запустите|Подключите|Вы сменили|проверьте/);
     expect(screen.queryByRole("link")).toBeNull();
   });
 
-  it("приоритет причины над заданием менеджера, отключенный сайт без заданий", async () => {
-    const s = src({ status: "no_data", reason: "host_not_selected" });
+  it.each([
+    ["host_not_selected", "Не выбран сайт в Вебмастере."],
+    ["counter_not_selected", "Не выбран счетчик Метрики."],
+  ])("приоритет причины над заданием менеджера, отключенный сайт без заданий: %s", async (reason, text) => {
+    const s = src({ status: "no_data", reason });
     const lead = { note: "Подтвердите, что доступ дал клиент", label: "Настроить", to: "/connect" };
     showSession(<SourceCard s={s} lead={lead} />, "member");
-    expect(await screen.findByText("Не выбран сайт в Вебмастере.")).toBeTruthy();
+    expect(await screen.findByText(text)).toBeTruthy();
     expect(document.body.textContent).not.toContain(lead.note);
     cleanup();
     showSession(<SourceCard s={s} lead={lead} quiet />, "member");

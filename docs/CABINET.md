@@ -2537,7 +2537,8 @@ GA4: текущий день;
   Пауза, остановка обслуживания и нет площадки важнее, тогда `false`.
   Подпись «Выйдет, когда соберем числа сайта» (при ручном приеме запроса «Готова, ждет чисел сайта»), на карточке пояснение со сроком «обычно не дольше суток».
   `stopped`: почему готовая статья не выйдет сама в назначенный день (`release_stop.reason`): `held` (обслуживание остановлено, docs/DATA-DELETION.md, раздел 4), `place`, `setup`, `paused`, `index` (запрет новых статей, docs/PAGE-WATCH.md, раздел 3), `publisher`, `merge` (запрос статьи принимает владелец сайта) или `null` (в том числе когда статьи ставит на сайт сам клиент).
-  При `index` в карточке и в GET auto-accept есть еще `stopped_index` (`release_stop.index_detail`): `why` (`share`, `recent`, `both`; запрет одного владельца проекта: `low`, `unchecked`, `stale`, `no_data`), `checking` (проверка идет, ограничение может сняться само), `needs_google` (проверка не идет: нет доступа к Google или не выбран сайт Search Console), `starts_itself` (Google готов, а проверку выключил не человек: ближайший проход включит ее сам), `next_check` (день ближайшего суточного прохода по Москве или `null`, если проход пропущен или проверка не идет) и `then_merge` (потом запрос статьи принимает человек).
+  При `index` в карточке и в GET auto-accept есть еще `stopped_index` (`release_stop.index_detail`): `why` (`share`, `recent`, `both`;
+  запрет одного владельца проекта: `low`, `unchecked`, `stale`, `no_data`), `checking` (проверка идет, ограничение может сняться само), `needs_google` (проверка не идет: нет доступа к Google или не выбран сайт Search Console), `starts_itself` (Google готов, а проверку выключил не человек: ближайший проход включит ее сам), `next_check` (день ближайшего суточного прохода по Москве или `null`, если проход пропущен или проверка не идет) и `then_merge` (потом запрос статьи принимает человек).
   Из них экран собирает фразу: причина, день проверки, что дальше; срока выхода не обещает.
   При причине кабинет не пишет «Выйдет» с датой: «Готова, ждет выпуска», при `index` «Готова, выпуск приостановлен», а у `merge` «Придет запросом в GitHub» с датой.
   То же поле у строк очереди «Обзора» (docs/HOME-RESULTS.md).
@@ -3020,7 +3021,7 @@ GA4: текущий день;
   Ответ `{image, source}`: `image` это PNG строкой `data:`, `source`: `site` или `letters`.
   Страницу читает только с сайта проекта, значок с любого публичного адреса по https (внутренние адреса закрыты, `site_probe.py`), форматы PNG, JPEG, WEBP, GIF со стороной до 2048 точек.
   Ничего не сохраняет, в Дзен не обращается, ответ `no-store`; `busy` (503, `Retry-After: 10`)
-  PR: __PR__
+  PR: 1955
 - **GET, DELETE /api/connections/threads, POST /api/connections/threads/start, POST /api/connections/threads/check, PUT /api/connections/threads/autopost, GET /auth/threads/callback**
   Что делает: Профиль Threads клиента (решение 1762, docs/THREADS.md).
   GET: `{status: none|active|needs_action, reason, version, profile, profile_url, checked_at, autopost, consent_version, available, ready}`, токена нет;

@@ -96,3 +96,10 @@ def stable_text(body) -> str:
     for pattern in (_UUID, _STAMP, _HASH):
         text = pattern.sub("~", text)
     return text
+
+
+def project_cookie(jar, base):
+    """Имя единственной cookie подключения в браузере теста: у каждого проекта и ссылки своя (Issue #478)."""
+    names = {c.name for c in jar.jar if re.fullmatch(re.escape(base) + "_[0-9a-f]{32}", c.name)}
+    assert len(names) == 1, names
+    return names.pop()

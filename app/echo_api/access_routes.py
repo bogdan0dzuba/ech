@@ -28,6 +28,7 @@ from echo_api import (
 from echo_api import access_invites as invites
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, _site, owner, still_owner
+from echo_api.auth_routes import nonce_cookie
 from echo_api.config import get_settings
 from echo_api.database import get_db
 from echo_api.models import AppUser, AuditLog, Membership, Site
@@ -345,8 +346,9 @@ def skip(body: Step, db=Depends(get_db)):
     return _view(db, body.token)
 
 
-def _cookie(provider):
-    return "__Host-echo-access-" + provider
+def _cookie(provider, invite_id):
+    """Своя у каждой ссылки: клиент с двумя сайтами входит в двух вкладках, и второй вход не сбивает первый."""
+    return nonce_cookie("__Host-echo-access-" + provider, None if invite_id is None else str(invite_id))
 
 
 @router.post("/access-link/start")
@@ -373,7 +375,7 @@ def start(body: Start, db=Depends(get_db)):
         raise HTTPException(503, "not_configured") from None
     db.commit()
     response = JSONResponse({"url": url})
-    response.set_cookie(_cookie(body.provider), browser, max_age=invites.STATE_TTL,
+    response.set_cookie(_cookie(body.provider, data["id"]), browser, max_age=invites.STATE_TTL,
                         path="/", secure=True, httponly=True, samesite="lax")
     return response
 
@@ -411,12 +413,13 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None, 
     resume(client_id): продолжить настройку сайта после Яндекса. prober: проверка сайта перед выбором ресурса GA4."""
     response = RedirectResponse("/access-link", status_code=303, headers={"Referrer-Policy": "no-referrer"})
     query = request.query_params
-    data = invites.claim(db, query.get("state", ""), provider, request.cookies.get(_cookie(provider), ""))
+    name = _cookie(provider, invites.of_state(db, query.get("state", ""), provider))
+    data = invites.claim(db, query.get("state", ""), provider, request.cookies.get(name, ""))
     db.commit()  # state погашен насовсем; дальше вызовы сервиса, строки базы не держим
     if not data:  # вход устарел или начат в другом браузере: страница объяснит, что ссылка действует и вход повторяют
         response.headers["location"] = "/access-link?login=" + provider
         return response
-    response.delete_cookie(_cookie(provider), secure=True, httponly=True, samesite="lax")
+    response.delete_cookie(name, secure=True, httponly=True, samesite="lax")
     result, reason, code = "failed", None, query.get("code")
     try:
         if "error" in query or not code:

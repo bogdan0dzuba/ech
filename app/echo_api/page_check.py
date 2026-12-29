@@ -389,7 +389,7 @@ def run(factory, fetch=None, deadline: float | None = None, hard_stop: float | N
             db.rollback()
         each_client(ids, deadline, counts, lambda cid: counts.update(
             collect_one(factory, cid, Budget(CHECK_LIMIT, hard_stop), fetch, sleep)), log,
-            "Своя проверка страниц: клиент упал (%(error)s)")
+            "Своя проверка страниц: клиент упал (%(error)s)", factory=factory)
     return counts
 
 

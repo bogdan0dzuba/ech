@@ -8,6 +8,7 @@ import re
 import threading
 from collections import Counter
 from datetime import timedelta
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -25,13 +26,14 @@ from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, Connection, DeletionRequest, Site, SiteMetric, WmSync, now
+from echo_api.models import AuditLog, Client, Connection, DeletionRequest, Site, SiteMetric, WmSnapshot, WmSync, now
 from echo_api.yandex_api import ApiError
 
 H = {"Origin": ORIGIN}
 HOST = "https:example.ru:443"
 SITE = "https://example.ru"
 SM_URL = SITE + "/sitemap.xml"
+LISTS = ["listed_user-added-sitemaps", "listed_sitemaps"]  # знает ли Вебмастер карту: читается и без права на запись
 VERIFY = "login:info metrika:read webmaster:hostinfo webmaster:verify"
 
 
@@ -56,6 +58,7 @@ class FakeWm:
         self.hist_points = None  # строки истории «в поиске» как есть (Issue #940)
         # проба методов (решение 805, (6)): метка метода -> (статус, тело) или ApiError; по умолчанию (200, {})
         self.probe_answer = {}
+        self.listed = {}  # список карт Вебмастера -> адреса, которые в нем есть
         self.probe_calls = []  # (метод HTTP, адрес) каждого вызова пробы
 
     def _auth(self, token):
@@ -129,6 +132,10 @@ class FakeWm:
     def webmaster_submit_sitemap(self, token, host_id, sitemap_url):
         self._hit("submit", token, host_id, (sitemap_url,))
         return {"sitemap_id": "abc", "already_added": False}
+
+    def webmaster_sitemap_listed(self, token, host_id, tail, sitemap_url):
+        self._hit("listed_" + tail, token, host_id, (sitemap_url,))
+        return sitemap_url in self.listed.get(tail, ())
 
 
 def resp(url, status=200, body=b"", headers=(), truncated=False):
@@ -220,7 +227,8 @@ def test_collects_all_sources_with_period_attempt_and_subject(web, db, gw):
     assert diag.data == {"problems_fatal": 0, "problems_critical": 1, "problems_possible": 2,
                          "problems_recommendation": 3}
     # без статей выборку страниц не просим; две истории (Issue #607) читаются после сводки
-    assert api.names() == ["summary", "history_in_search", "history_indexing", "history", "diagnostics"]
+    assert api.names() == ["summary", "history_in_search", "history_indexing", "history", "diagnostics",
+                           *LISTS]
     assert all(c[1] == token and c[2] == HOST for c in api.calls)
 
 
@@ -583,7 +591,7 @@ def test_unrecorded_rights_are_read_from_yandex_and_collected(web, db, gw, old):
     counts = collect(gw, api)
     assert counts["rights_verified"] == 1 and counts["error"] == 0 and counts["search_ok"] == 1
     assert api.names() == ["host_verified", "summary", "history_in_search", "history_indexing", "history",
-                           "diagnostics"]  # одно чтение прав, потом числа
+                           "diagnostics", *LISTS]  # одно чтение прав, потом числа
     assert all(c[1] == token and c[2] == HOST for c in api.calls)
     site = site_row(db, cid)
     assert site.wm_state == "VERIFIED" and site.wm_checked_at is not None and site.wm_checked_at >= before
@@ -1187,6 +1195,15 @@ def test_failed_submit_is_retried_but_not_more_than_once_a_day(web, db, gw):
      {"sitemap_submit_error": 1, "sitemap_submit_http_not_found": 1, "sitemap_submit_code_resource_not_found": 1}),
     (301, None, "sitemap_send_failed", {"sitemap_submit_error": 1, "sitemap_submit_http_redirect": 1}),
     (503, None, "yandex_unavailable",
+     {"sitemap_submit_yandex_unavailable": 1, "sitemap_submit_http_busy": 1}),
+    (500, "SOME_FAILURE", "yandex_unavailable",
+     {"sitemap_submit_yandex_unavailable": 1, "sitemap_submit_http_internal": 1,
+      "sitemap_submit_code_some_failure": 1}),
+    (502, None, "yandex_unavailable",
+     {"sitemap_submit_yandex_unavailable": 1, "sitemap_submit_http_bad_gateway": 1}),
+    (504, None, "yandex_unavailable",
+     {"sitemap_submit_yandex_unavailable": 1, "sitemap_submit_http_gateway_timeout": 1}),
+    (507, None, "yandex_unavailable",
      {"sitemap_submit_yandex_unavailable": 1, "sitemap_submit_http_server": 1}),
     (None, None, "yandex_unavailable",
      {"sitemap_submit_yandex_unavailable": 1, "sitemap_submit_no_answer": 1}),
@@ -1204,6 +1221,149 @@ def test_refused_submit_names_the_reply(web, db, gw, status, code, reason, count
     assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in got)  # иначе итог token-health-run строку не пропустит
     src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
     assert (src["status"], src["reason"]) == ("error", reason)
+
+
+@pytest.mark.parametrize("tail, counter", [("user-added-sitemaps", "sitemap_known_added"),
+                                           ("sitemaps", "sitemap_known_found")])
+@pytest.mark.parametrize("scope, by_client", [(VERIFY, None), (VERIFY, False),
+                                              ("login:info metrika:read webmaster:hostinfo", None)])
+def test_sitemap_yandex_already_knows_is_not_sent(web, db, gw, tail, counter, scope, by_client):
+    """Карта уже есть в списках Вебмастера: записи в аккаунт нет даже при праве на нее, состояние «знает», не сбой."""
+    cid, _ = setup_client(web, db, gw, scope=scope)
+    if by_client is not None:
+        by_link(db, cid, agreed=by_client)
+    api, t0 = FakeWm(), now() - timedelta(days=5)
+    api.listed = {tail: (SM_URL,)}
+    counts = collect(gw, api, clock=lambda: t0)
+    assert counts[counter] == 1 and "submit" not in api.names()
+    row = state(db, cid)
+    assert row.submit_status == "known" and row.submit_hash == row.sitemap_hash and row.submitted_at is None
+    assert not journal(db, cid, "webmaster.sitemap_submit")  # в аккаунт клиента ничего не записали
+    asked = len(api.names())
+    again = collect(gw, api, clock=lambda: t0 + timedelta(days=2))
+    assert again["sitemap_unchanged"] == 1
+    assert not [n for n in api.names()[asked:] if n.startswith("listed_")]  # карта та же: не переспрашиваем
+
+
+def test_known_sitemap_is_shown_as_known_not_as_sent(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    api.listed = {"sitemaps": (SM_URL,)}
+    collect(gw, api)
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert (src["status"], src["reason"]) == ("ok", None) and "уже знает" in src["note"]
+    assert "submitted_at" not in {i["key"] for i in src["items"]}
+
+
+def test_known_sitemap_that_changed_and_vanished_from_the_lists_is_sent(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api, site, t0 = FakeWm(), FakeSite(), now() - timedelta(days=5)
+    api.listed = {"sitemaps": (SM_URL,)}
+    collect(gw, api, fetch=site, clock=lambda: t0)
+    api.listed = {}
+    site.pages[SM_URL] = resp(SM_URL, body=urlset("/", "/new"))
+    counts = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(days=1))
+    assert counts["sitemap_changed"] == 1 and counts["sitemap_submit_ok"] == 1
+    assert state(db, cid).submit_status == "ok" and state(db, cid).submitted_at is not None
+
+
+def test_changed_sitemap_we_sent_before_is_known_and_keeps_its_date(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api, site, t0 = FakeWm(), FakeSite(), now() - timedelta(days=5)
+    collect(gw, api, fetch=site, clock=lambda: t0)
+    sent_at = state(db, cid).submitted_at
+    api.listed = {"user-added-sitemaps": (SM_URL,)}  # Яндекс принял карту и держит ее в списке
+    site.pages[SM_URL] = resp(SM_URL, body=urlset("/", "/new"))
+    collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(days=1))
+    row = state(db, cid)
+    assert api.names().count("submit") == 1 and row.submit_status == "known"
+    assert row.submit_hash == row.sitemap_hash and row.submitted_at == sent_at
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert "submitted_at" in {i["key"] for i in src["items"]} and "уже знает" in src["note"]
+
+
+@pytest.mark.parametrize("change, counter", [
+    ("revoked", "sitemap_connection_changed"), ("read_only", "sitemap_permission_missing"),
+    ("held", "sitemap_hold"), ("restored", "sitemap_restore_hold")])
+def test_access_lost_while_reading_the_lists_stops_the_submit(web, db, gw, monkeypatch, change, counter):
+    """Между проверкой прав и записью идут два чтения: доступ проверяется еще раз прямо перед отправкой."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    by_link(db, cid, agreed=True)
+
+    class Losing(FakeWm):
+        def webmaster_sitemap_listed(self, token, host_id, tail, sitemap_url):
+            if change == "held":
+                monkeypatch.setattr(wc.service_hold, "is_held", lambda *a, **k: True)
+            elif change == "restored":
+                monkeypatch.setattr(wc.restore_guard, "outbound_block", lambda *a, **k: "restored")
+            else:
+                values = {"status": "revoked"} if change == "revoked" else {"write_consent_at": None}
+                with session_factory()() as s:
+                    s.execute(update(Connection).where(Connection.client_id == cid).values(**values))
+                    s.commit()
+            return super().webmaster_sitemap_listed(token, host_id, tail, sitemap_url)
+
+    api = Losing()
+    counts = collect(gw, api)
+    assert counts[counter] == 1 and "listed_sitemaps" in api.names() and "submit" not in api.names()
+    assert state(db, cid).attempted_at is None and not journal(db, cid, "webmaster.sitemap_submit")
+
+
+def test_time_ran_out_before_the_lists_sends_nothing_and_keeps_the_day(web, db, gw, monkeypatch):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    seen = []
+
+    def late(self, db):
+        seen.append(1)
+        self.budget = SimpleNamespace(check=lambda: (_ for _ in ()).throw(wc.ClientTimeout()))
+
+    monkeypatch.setattr(wc.ClientRun, "_blocked", late)
+    api = FakeWm()
+    counts = collect(gw, api)
+    assert seen, counts
+    assert counts["client_timeout"] == 1 and not [n for n in api.names() if n in (*LISTS, "submit")]
+    assert state(db, cid).attempted_at is None and state(db, cid).submit_status is None
+
+
+def test_refused_list_is_named_as_an_answer(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    refusal = ApiError("unavailable", status=404)
+    refusal.error_code = "RESOURCE_NOT_FOUND"
+    api.fail["listed_sitemaps"] = refusal
+    counts = collect(gw, api)
+    assert counts["sitemap_list_error"] == 1 and counts["sitemap_list_http_not_found"] == 1
+    assert counts["sitemap_list_code_resource_not_found"] == 1 and counts["sitemap_list_no_answer"] == 0
+
+
+def test_unreadable_sitemap_lists_do_not_stop_the_submit(web, db, gw):
+    """Списки не прочитались: это не ответ «карты нет» и не повод молчать, карта отправляется, сбой виден счетчиком."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    refusal = ApiError("unavailable", status=500)
+    api.fail["listed_user-added-sitemaps"], api.fail["listed_sitemaps"] = refusal, ApiError("bad_response")
+    counts = collect(gw, api)
+    assert counts["sitemap_submit_ok"] == 1 and state(db, cid).submit_status == "ok"
+    assert counts["sitemap_list_yandex_unavailable"] == 1 and counts["sitemap_list_http_internal"] == 1
+    assert counts["sitemap_list_bad_response"] == 1
+    assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in counts if k.startswith("sitemap_"))
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+@pytest.mark.parametrize("code, stopped", [("rate_limited", "stopped_rate_limited"),
+                                           ("token_rejected", "stopped_token_rejected")])
+def test_429_or_dead_token_on_the_lists_stops_before_the_submit(web, db, gw, read_only, code, stopped):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    if read_only:
+        by_link(db, cid, agreed=False)
+    api, t0 = FakeWm(), now() - timedelta(days=2)
+    api.fail["listed_user-added-sitemaps"] = ApiError(code, 900 if code == "rate_limited" else None)
+    counts = collect(gw, api, clock=lambda: t0)
+    assert counts[stopped] == 1 and "submit" not in api.names() and "listed_sitemaps" not in api.names()
+    row = state(db, cid)
+    assert row.submit_status is None and row.attempted_at is None  # не отправляли: попытка дня не потрачена
+    assert row.retry_after_at == (t0 + timedelta(seconds=900) if code == "rate_limited" else None)
+    assert not journal(db, cid, "webmaster.sitemap_submit")
 
 
 def test_submit_429_waits_and_does_not_retry_same_run(web, db, gw):
@@ -1312,6 +1472,33 @@ def test_diagnostics_with_unchecked_problems_do_not_claim_zero(web, db, gw):
                 "unchecked": every}
     counts = collect(gw, api)
     assert counts["diagnostics_empty"] == 1 and metric(db, cid, "diagnostics") is None
+
+
+@pytest.mark.parametrize("states, reason", [
+    (["UNDEFINED", "UNDEFINED"], "diagnostics_not_checked"),
+    ([], "diagnostics_not_checked"),
+    (["ABSENT", "UNDEFINED"], "diagnostics_partial"),
+])
+def test_silent_diagnostics_say_that_yandex_did_not_check(web, db, gw, states, reason):
+    """Сбор прошел, чисел нет: экран не говорит «еще не собрано». Снимок другого сайта Вебмастера ответом не служит."""
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.diag = {"FATAL": 0, "CRITICAL": 0, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0,
+                "checked": states.count("ABSENT"), "undefined": states.count("UNDEFINED"),
+                "unchecked": frozenset({"FATAL", "CRITICAL", "POSSIBLE_PROBLEM", "RECOMMENDATION"}), "bad_codes": 0,
+                "problems": [{"code": "P_%d" % i, "severity": "FATAL", "state": s, "last_state_update": None}
+                             for i, s in enumerate(states)]}
+
+    def shown():
+        return {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["diagnostics"]
+
+    assert shown()["reason"] == "not_collected_yet"  # сбора еще не было
+    assert collect(gw, api)["diagnostics_empty"] == 1
+    assert (shown()["status"], shown()["reason"], shown()["items"]) == ("no_data", reason, [])
+    with session_factory()() as s:
+        s.execute(update(WmSnapshot).where(WmSnapshot.client_id == cid).values(host_id="https:other.ru:443"))
+        s.commit()
+    assert shown()["reason"] == "not_collected_yet"
     api.diag = {"FATAL": 0, "CRITICAL": 2, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 3, "undefined": 17,
                 "unchecked": frozenset({"FATAL", "CRITICAL", "POSSIBLE_PROBLEM"})}
     collect(gw, api, force=True)  # найденные проблемы это факт, непроверенная важность без находок это «нет данных»
@@ -1733,7 +1920,6 @@ def test_baseline_capture_skips_a_frozen_webmaster_source(web, db, gw):
 
 
 def test_history_stalled_applies_only_to_webmaster_sources_without_period(web, db, gw):
-    from types import SimpleNamespace
 
     from echo_api import site_health as sh
 

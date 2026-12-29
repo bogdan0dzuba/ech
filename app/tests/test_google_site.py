@@ -1133,12 +1133,19 @@ def test_stopped_setup_releases_lease_after_login_without_write_access(db, world
 def test_old_address_without_code_still_requests_it_when_site_is_down(db, world):
     client, user = make(db, world, engine="tilda")
     world.engine = "tilda"
-    world.probe = lambda url: {"status": "unavailable"}
+    probes = []
+
+    def unavailable(url):
+        probes.append(url)
+        return {"status": "unavailable"}
+
+    world.probe = unavailable
     assert google_site.arm(db, client, user)
     db.execute(update(GoogleSite).where(GoogleSite.client_id == client).values(
         property_url="https://client.example/", url_seen=False, tag=None))
     db.commit()
     assert google_site.run(client, world) == "install_code"
+    assert probes and world.asked == "https://client.example/"
     assert world.writes == ["token", "verify"]
     saved = row(db, client)
     assert not saved.url_seen and saved.tag == TAG

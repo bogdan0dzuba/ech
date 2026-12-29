@@ -1,6 +1,6 @@
 # Дзен: лента полных статей с сайта
 
-Задача #1131, решение __PR__. Лента Echo AI: `https://echo-ai.tech/dzen.xml`, собирает `site/lib/dzen.mjs` вместе с сайтом.
+Задача #1131, решение 1927. Лента Echo AI: `https://echo-ai.tech/dzen.xml`, собирает `site/lib/dzen.mjs` вместе с сайтом.
 
 ## Что просит Дзен
 

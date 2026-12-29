@@ -73,6 +73,7 @@ def fake():
 @pytest.fixture
 def st(db, fake, monkeypatch):
     monkeypatch.setattr(pi, "READS", 5)
+    monkeypatch.setattr(pi, "sweep_enabled", lambda: True)  # поток в тестах не запускаем, а кабинет должен видеть его
     w = World(db, fake)
     w.post["content"]["raw"] = TEXT
     db.add(PageWatch(client_id=w.cid, enabled=True))
@@ -627,6 +628,18 @@ def test_title_put_back_by_the_client_is_never_changed_again(st):
         assert [(r.status, r.reason) for r in rows(st)] == [("done", "replaced"), ("stopped", "rolled_back")]
 
 
+def test_title_put_back_by_the_owner_is_never_changed_again(st):
+    """Вернули кнопкой уже после нашего итога: страницу больше не просим."""
+    judged(st, 1000, 60)
+    assert rows(st)[0].result in ("better", "same")
+    iw._start(st.db, se.start_rollback, st.cid, edits(st)[0].id, st.wp)
+    assert edits(st)[0].status == "rolled_back"
+    ago(st, 185)
+    numbers(st, URL, 1000, 5, since=31)
+    step(st)
+    assert len(rows(st)) == 1
+
+
 def test_site_that_is_down_is_asked_again_before_the_result(st):
     """Сайт не ответил перед сравнением: чужой заголовок не принимаем за свой, спрашиваем раз в час, не дольше срока."""
     seen = []
@@ -784,6 +797,34 @@ def test_article_of_two_projects_is_left_alone(st):
     numbers(st, post["link"], 1000, 5, since=31)
     step(st)
     assert rows(st, post["link"])[0].reason == "other_project"
+
+
+def test_mark_taken_off_on_the_site_stops_our_article_too(st):
+    """Свою статью WordPress дал бы изменить и без отметки, а у нас она числится, пока доступ не проверят."""
+    post, _ = published(st)
+    numbers(st, URL, 400, 40, since=31)
+    numbers(st, post["link"], 1000, 5, since=31)
+    step(st)
+    answer(st, post["link"])
+    st.fake.right = False
+    step(st)
+    edit = edits(st)[0]
+    assert (edit.status, edit.error) == ("failed", "no_right") and st.fake.writes == [] and post["title"]["raw"] == "Кухни"
+    step(st)
+    assert (rows(st, post["link"])[0].status, rows(st, post["link"])[0].reason) == ("stopped", "no_right")
+
+
+def test_title_of_our_article_goes_back_without_the_mark(st):
+    post, _ = published(st)
+    numbers(st, URL, 400, 40, since=31)
+    numbers(st, post["link"], 1000, 5, since=31)
+    step(st)
+    answer(st, post["link"])
+    step(st)
+    assert post["title"]["raw"] == NEW
+    st.fake.right = False
+    iw._start(st.db, se.start_rollback, st.cid, edits(st)[0].id, st.wp)
+    assert post["title"]["raw"] == "Кухни"
 
 
 def test_plugin_removed_before_the_write_of_our_article(st):

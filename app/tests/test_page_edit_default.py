@@ -105,6 +105,24 @@ def test_merge_agreement_is_not_a_choice_about_edits(st):
     assert allowed(st) == (True, True, True)
 
 
+@pytest.mark.parametrize("fn,version", [(pm.set_permission, pm.PERMISSION_VERSION),
+                                        (pe.set_permission, pe.PERMISSION_VERSION)])
+def test_first_yes_does_not_stop_what_was_agreed_before(st, fn, version):
+    """Правка согласована, строки разрешения еще нет: первое нажатие любой кнопки ее не обрывает."""
+    edit = approve(st, propose(st))
+    assert st.db.get(PageEditSetting, edit.site_id) is None
+    fn(st.db, client_id=st.cid, user_id=st.uid, on=True, version=version, **SEEN)
+    assert pe._still_allowed(st.db, fresh(st, edit)) and allowed(st) == (True, True, True)
+
+
+def test_first_no_stops_what_was_agreed_before(st):
+    edit = approve(st, propose(st))
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=False, version=None)
+    assert not pe._still_allowed(st.db, fresh(st, edit)) and allowed(st) == (False, False, False)
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
+    assert not pe._still_allowed(st.db, fresh(st, edit)) and allowed(st) == (True, True, True)
+
+
 def test_button_of_a_previous_owner_does_not_matter(st):
     pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     st.db.execute(update(Membership).values(role="member"))

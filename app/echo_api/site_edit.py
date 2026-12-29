@@ -1187,7 +1187,13 @@ def _would_cut(edit: SiteEdit, adapter) -> str | None:
         if edit.field == TEXT:
             code = _text_unable(adapter.link_state(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE)))
             return None if code == "builder" and edit.phase != "apply" else code
-        return None if adapter.keeps_text(deadline=adapter.deadline_in(CALL_DEADLINE)) else "plugin_needed"
+        if not adapter.keeps_text(deadline=adapter.deadline_in(CALL_DEADLINE)):
+            return "plugin_needed"
+        # чужую запись без отметки «старые записи» не пустит сам WordPress, а свою пустит: отметку могли снять на сайте
+        if edit.publication_id is not None and edit.phase == "apply":
+            may = adapter.check_access(deadline=adapter.deadline_in(CALL_DEADLINE))
+            return "read_" + may.problem if may.problem else None if may.can_reconcile else "no_right"
+        return None
     except EditError as e:
         return "read_" + e.code
 

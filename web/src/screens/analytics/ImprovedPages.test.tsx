@@ -14,7 +14,7 @@ function show(data: PageImprove | Error) {
   const api = { ...createMockApi(), getPageImprove: vi.fn(async () => { if (data instanceof Error) throw data; return data; }) };
   return render(<MemoryRouter><ApiProvider api={api}><ImprovedPages /></ApiProvider></MemoryRouter>);
 }
-const box = async () => (await screen.findByText(/Слабые страницы|новых заголовков|улучшили сами/)).closest('[data-role="improved"]')!;
+const box = async () => (await screen.findByText(/Слабые страницы|новых заголовков|приостановлено: сами|улучшили сами/)).closest('[data-role="improved"]')!;
 
 describe("Улучшили сами", () => {
   it("каждая страница в одном числе, было и стало, числа до и после", async () => {
@@ -28,17 +28,30 @@ describe("Улучшили сами", () => {
   });
 
   it.each([
-    [{ enabled: true, numbers: false, preparing: 0, personal: 0, counts: NONE, items: [] }, /Проверка страниц выключена/],
-    [{ enabled: true, numbers: true, preparing: 2, personal: 0, counts: NONE, items: [] }, /Собираем тексты для новых заголовков/],
-    [{ enabled: true, numbers: true, preparing: 0, personal: 0, counts: NONE, items: [] }, /Пока ни одной не меняли/],
+    [{ enabled: true, running: true, numbers: false, preparing: 0, personal: 0, counts: NONE, items: [] }, /Проверка страниц выключена/],
+    [{ enabled: true, running: true, numbers: true, preparing: 2, personal: 0, counts: NONE, items: [] }, /Собираем тексты для новых заголовков/],
+    [{ enabled: true, running: true, numbers: true, preparing: 0, personal: 0, counts: NONE, items: [] }, /Пока ни одной не меняли/],
+    [{ enabled: true, running: false, numbers: true, preparing: 2, personal: 0, counts: NONE, items: [] }, /сейчас приостановлено: сами ничего не меняем/],
   ])("пока ничего не меняли: говорим почему", async (data, said) => {
     show(data);
     expect((await box()).textContent).toMatch(said);
   });
 
   it("без разрешения блока нет", async () => {
-    const { container } = show({ enabled: false, numbers: true, preparing: 0, personal: 0, counts: NONE, items: [] });
+    const { container } = show({ enabled: false, running: true, numbers: true, preparing: 0, personal: 0, counts: NONE, items: [] });
     await vi.waitFor(() => expect(container.textContent).toBe(""));
+  });
+
+  it("улучшение остановили у всех: сравнение не обещаем", async () => {
+    show({ ...demoPageImprove(), running: false });
+    const text = (await box()).textContent!;
+    expect(text).toContain("Сравнение чисел сейчас приостановлено.");
+    expect(text).not.toContain("посчитаем");
+  });
+
+  it("прежний ответ сервера без этого поля: улучшение идет", () => {
+    expect(normalizePageImprove({ enabled: true, items: [] }).running).toBe(true);
+    expect(normalizePageImprove({ enabled: true, running: false, items: [] }).running).toBe(false);
   });
 
   it("сбой загрузки виден", async () => {

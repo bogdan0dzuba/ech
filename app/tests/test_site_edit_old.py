@@ -66,6 +66,9 @@ class OldSite(EditSite):
             assert q["_fields"] == "id,link" and q["status"] == "publish"
             return httpx.Response(200, json=[{"id": p["id"], "link": p["link"]} for p in self.posts
                                              if p["slug"] == q["slug"] and p["status"] == "publish"])
+        if path.endswith("/wp/v2/users/me"):
+            self.requests.append(request)
+            return httpx.Response(200, json={"capabilities": {"publish_posts": True, "edit_others_posts": self.right}})
         one = path.rsplit("/", 1)[-1]
         if not self.right and one.isdigit() and any(p["id"] == int(one) and p["author"] != 2 for p in self.posts):
             self.requests.append(request)

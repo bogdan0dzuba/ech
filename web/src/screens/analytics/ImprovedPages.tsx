@@ -22,6 +22,7 @@ const STOPPED: Record<string, string> = {
   edited: "Правку внесли, но файл страницы поменяли и после нас. Итог по ней не считаем.",
   unknown: "Сайт два дня не дал проверить правку. Посмотрите заголовок записи на сайте.",
   site_changed: "Сайт проекта сменили, правка осталась на прежнем.",
+  no_right: "Правка не вышла: на сайте сняли отметку, которая разрешает Echo AI менять записи.",
   rolled_back: "Прежний заголовок вернули вручную.",
 };
 
@@ -36,10 +37,11 @@ function postText(p: ImprovedPage): string | null {
 }
 
 /** Что стало со страницей: словами и без вывода, которого числа не доказывают. */
-export function improveText(p: ImprovedPage): string {
+export function improveText(p: ImprovedPage, running = true): string {
   const post = p.wordpress ? postText(p) : null;
   if (post) return post;
   if (p.status === "applying") return "Правку отправили в репозиторий, ждем, когда новый заголовок появится на сайте.";
+  if (p.status === "watching" && !running) return `На сайте с ${fmtDate(p.applied_at)}. Сравнение чисел сейчас приостановлено.`;
   if (p.status === "watching") return `На сайте с ${fmtDate(p.applied_at)}. ${p.due_at ? `Что это дало, посчитаем после ${fmtDate(p.due_at)}.` : "Без разрешения на правку страниц показы и клики не сравниваем."}`;
   if (p.status === "returning") return "Стало хуже, возвращаем прежние заголовок и описание.";
   if (p.status === "stopped") return STOPPED[p.reason ?? ""] ?? "Правка не дошла до сайта.";
@@ -71,7 +73,7 @@ function Improved({ data }: { data: PageImprove }) {
   const left = data.personal > 0 && <p className="small muted">Оставили без изменений: {plural(data.personal, "страница", "страницы", "страниц")}, где в заголовке или описании имя, телефон или почта. Нейросети их не передаем. Название с именем считается тоже.</p>;
   if (!items.length) {
     if (!data.enabled) return null;
-    return <div data-role="improved"><p className="small">{!data.numbers ? "Слабые страницы находим по числам Google. Проверка страниц выключена, поэтому сами ничего не меняем." : data.preparing ? "Собираем тексты для новых заголовков. Пока ни одной страницы не меняли." : "Слабые страницы улучшаем сами. Пока ни одной не меняли: подходящих сейчас нет."}</p>{left}</div>;
+    return <div data-role="improved"><p className="small">{!data.running ? "Улучшение страниц сейчас приостановлено: сами ничего не меняем." : !data.numbers ? "Слабые страницы находим по числам Google. Проверка страниц выключена, поэтому сами ничего не меняем." : data.preparing ? "Собираем тексты для новых заголовков. Пока ни одной страницы не меняли." : "Слабые страницы улучшаем сами. Пока ни одной не меняли: подходящих сейчас нет."}</p>{left}</div>;
   }
   return (
     <div className="stack" data-role="improved">
@@ -84,7 +86,7 @@ function Improved({ data }: { data: PageImprove }) {
               <a href={p.url} target="_blank" rel="noopener noreferrer">{path(p.url)}</a>
               {p.before_title !== p.after_title && <div>Было: {p.before_title}. Стало: <b>{p.after_title}</b></div>}
               {p.before_description !== p.after_description && <div className="muted">Описание было: {p.before_description ?? "не задано"}. Стало: {p.after_description ?? "не задано"}</div>}
-              <div>{improveText(p)}</div>
+              <div>{improveText(p, data.running)}</div>
               {p.before && p.after && <div className="muted">Google за 28 дней: до правки {numbers(p.before)}, после {numbers(p.after)}.</div>}
             </li>
           ))}

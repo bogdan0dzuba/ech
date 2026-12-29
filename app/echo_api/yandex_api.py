@@ -283,6 +283,13 @@ def _positive_id(value):
     return value
 
 
+def _goal_targets(goal: dict) -> list[str]:
+    """Условия цели Метрики строками «тип:значение» по порядку; непонятное условие пропускается."""
+    found = goal.get("conditions")
+    return sorted("%s:%s" % (c.get("type") or "", c.get("url") or "")
+                  for c in (found if isinstance(found, list) else []) if isinstance(c, dict))
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Токен в заголовке не должен уйти на другой адрес: перенаправления не выполняем."""
 
@@ -611,8 +618,9 @@ class YandexApi:
             raise ApiError("bad_response") from None
 
     def metrika_goals(self, token, counter_id):
-        """GET /management/v1/counter/{id}/goals: список {"id", "name", "type"}. Пустой список (целей нет) это
-        {"goals": []}; ответ без ключа goals считается непонятным (bad_response), а не «целей нет»."""
+        """GET /management/v1/counter/{id}/goals: список {"id", "name", "type", "source", "status", "targets"}. Пустой
+        список (целей нет) это {"goals": []}; ответ без ключа goals считается непонятным (bad_response), а не «целей
+        нет». source: auto (цель завела сама Метрика) или user; targets: условия цели строками «тип:значение»."""
         try:
             cid = _positive_id(counter_id)
         except ValueError:
@@ -623,7 +631,8 @@ class YandexApi:
             if not isinstance(goals, list):
                 raise TypeError("goals")
             return [{"id": _positive_id(g["id"]), "name": str(g.get("name") or "")[:200],
-                     "type": str(g.get("type") or "")[:40]} for g in goals]
+                     "type": str(g.get("type") or "")[:40], "source": str(g.get("goal_source") or "")[:20],
+                     "status": str(g.get("status") or "")[:20], "targets": _goal_targets(g)} for g in goals]
         except (KeyError, TypeError, ValueError, AttributeError):
             raise ApiError("bad_response") from None
 

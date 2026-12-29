@@ -25,13 +25,13 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import attempts, repo_suggest, service_hold
+from echo_api import attempts, repo_suggest, service_hold, session_cookie
 from echo_api import auth_service as svc
 from echo_api import github_app as app_gh
 from echo_api import repo_access as ra
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, owner
-from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, nonce_cookie, put_cookie
+from echo_api.auth_routes import _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import Site
@@ -192,7 +192,7 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
     if query.get("setup_action") == "update" and not query.get("state"):
         # клиент поменял установку в настройках GitHub («Configure»): нашего state нет, подключать нечего
         return _back(settings, "install_updated")
-    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    found = svc.user_for_session(db, session_cookie.token(request.scope, settings), settings)
     if found is None:
         return _back(settings, "session_expired")
     user, sess, _ = found

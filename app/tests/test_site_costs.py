@@ -600,3 +600,20 @@ def test_shared_nearby_warning_ignores_voided_cost(boss, db, bank_first, doc_day
     assert boss.post(f"{COST}/{saved['id']}/void", headers=H).status_code == 200
     assert boss.post(COST, json=second, headers=H).status_code == 200
     assert boss.get(REPORT).json()["subscription_minor"] == 125
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_closure_next_month_without_confirmed_open_pause(boss, db, monkeypatch, resumed):  # noqa: F811
+    """После возобновления старая пауза не подтверждает остановку до закрытия (#1126)."""
+    from echo_api.finance import payment_routes
+
+    client, _ = contract(db, price=3100, months=2, started=date(2026, 11, 1), at=ON)
+    changes = [(11, 10, "suspended"), (11, 15, "active")] if resumed else []
+    for month, day, state in [*changes, (12, 2, "closed")]:
+        at = datetime(2026, month, day, tzinfo=payments.MSK)
+        monkeypatch.setattr(payment_routes, "now", lambda at=at: at)
+        response = boss.post(f"{ROOT}/clients/{client.id}/status", json={"status": state}, headers=H)
+        assert response.status_code == 200, response.text
+    past = site(boss.get(REPORT + "?month=2026-11").json(), client.id)
+    assert past["accrual_state"] == "paused"
+    assert past["accrued_minor"] is None and past["covered_minor"] is None

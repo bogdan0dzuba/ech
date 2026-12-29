@@ -8,7 +8,7 @@ import time
 
 import httpx
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import BackgroundTasks, Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.exc import InternalError
@@ -218,7 +218,12 @@ def real_routes(own_pool, monkeypatch):
 
     real_app.add_api_route("/api/zz-slow/{item}", slow, methods=["GET"])
     real_app.add_api_route("/public/zz-slow/{item}", slow, methods=["GET"])
+    async def late(tasks: BackgroundTasks, db=Depends(get_db)):
+        tasks.add_task(wrong, db)
+        return "ok"
+
     real_app.add_api_route("/api/zz-wrong", wrong, methods=["GET"])
+    real_app.add_api_route("/api/zz-late", late, methods=["GET"])
     yield TestClient(real_app, raise_server_exceptions=False), sent
     real_app.router.routes[:] = before
 
@@ -242,6 +247,13 @@ def test_other_database_errors_stay_500(real_routes):
     reply = client.get("/api/zz-wrong")
     assert (reply.status_code, reply.json()) == (500, {"error": "internal_error"})
     assert main._errors.total == len(sent) == 1  # одна ошибка: одно оповещение
+
+
+def test_database_error_after_the_answer_keeps_its_name(real_routes):
+    """Работа после ответа упала в базе: Starlette заменяет ошибку своей, команде нужна настоящая."""
+    client, sent = real_routes
+    assert client.get("/api/zz-late").status_code == 200
+    assert len(sent) == 1 and "ProgrammingError на GET /api/zz-late" in sent[0]
 
 
 def test_pool_is_larger_than_the_queue():

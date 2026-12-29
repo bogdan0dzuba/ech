@@ -161,7 +161,9 @@ async def database_error(request: Request, exc: DBAPIError):
 async def unhandled(request: Request, exc: Exception):
     """Все, что не поймали выше: ответ 500 и оповещение команде (Issue #628). Starlette после ответа пробрасывает
     исключение дальше, поэтому подробности остаются в журнале службы, как раньше."""
-    _errors.note(request.method, _route(request), type(exc).__name__)
+    # ошибку базы после начала ответа Starlette заменяет своим RuntimeError: команде нужна настоящая
+    cause = exc.__cause__ if isinstance(exc.__cause__, DBAPIError) else exc
+    _errors.note(request.method, _route(request), type(cause).__name__)
     # Этот ответ шлет внешний слой Starlette, снаружи SplitCORS: без своей обертки он уйдет без заголовков CORS, браузер
     # скроет его, и кабинет скажет «Нет связи с сервером» (Issue #1385).
     answer = JSONResponse({"error": "internal_error"}, status_code=500)

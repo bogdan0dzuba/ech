@@ -144,6 +144,7 @@ MAX_CLIENTS_PER_RUN = 100  # клиентов с работой за один з
 # С задержкой таймера до 30 секунд это меньше его шага в 5 минут: следующий запуск не пропадает. До предела службы
 # (TimeoutStartSec 10 минут, дальше systemd обрывает вызов посреди работы) остается время на последний вызов и оповещения
 RUN_BUDGET = 240.0
+ALERTS_UNTIL = 500.0  # секунд от старта: дальше новых оповещений нет, флаг строки ждет следующего запуска
 RUN_LEAST = 60.0  # но не меньше стольких секунд на площадки, даже если срок съела работа до них
 MAX_ALERTS_PER_RUN = 20  # отправок оповещений за один запуск (остальные в следующем запуске)
 MAX_ALERT_FAILS_IN_ROW = 3  # неудач подряд: дальше за этот запуск не пробуем (Telegram недоступен)
@@ -368,7 +369,8 @@ class Publisher:
         self._run_budget = run_budget
         self._started = started
         self._monotonic = monotonic
-        self._deadline: float | None = None  # ставится в run_once
+        self._deadline: float | None = None  # ставится в run_once, вместе с _alerts_until
+        self._alerts_until: float | None = None
         self._late = False
         self._lock_lost = False
         self._lock_held = None  # проверка «блокировка запуска еще за нами», ставится в run_once
@@ -380,8 +382,9 @@ class Publisher:
         self._lock_lost = self._late = False
         if self._run_budget is not None:
             now = self._monotonic()
-            self._deadline = max((now if self._started is None else self._started) + self._run_budget,
-                                 now + min(RUN_LEAST, self._run_budget))
+            started = now if self._started is None else self._started
+            self._deadline = max(started + self._run_budget, now + min(RUN_LEAST, self._run_budget))
+            self._alerts_until = started + ALERTS_UNTIL
         if not self._single_run:
             return self._run(report)
         with self._sessions() as lock_db:
@@ -1925,6 +1928,8 @@ class Publisher:
         fails_in_row = 0
         for (pub_id, client_id, status, reason, channel, client_slug, article_slug, auto_retries, attempt_id, since,
              tries, site_url) in rows:
+            if self._alerts_until is not None and self._monotonic() >= self._alerts_until:
+                break  # медленный Telegram не доводит службу до обрыва
             code, _, page = (reason or "").partition(": ")  # у dead_link после кода стоит адрес страницы
             where = ("Страница", page.split(" ")[-1]) if code in (DEAD_LINK, DEAD_LINK_STOP) else ("Причина", reason or "нет данных")
             if status == "awaiting" or code in AWAITING_ALERTS:

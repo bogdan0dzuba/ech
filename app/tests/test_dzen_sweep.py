@@ -307,7 +307,13 @@ def test_pending_tag_keeps_short_interval_after_exception(world, net):  # noqa: 
 
 
 def test_one_broken_client_does_not_stop_the_rest(world, net):  # noqa: F811
-    setup(world, checked_at=now() - timedelta(days=1))
+    t = now()
+    old = t - timedelta(days=1)
+    setup(world, checked_at=old, updated_at=old)
+    skipped = Client(name="Без канала", slug="without-dzen")
+    world.db.add(skipped)
+    world.db.flush()
+    world.db.add(DzenSetup(client_id=skipped.id, host="skip.example", checked_at=old, updated_at=old))
     other = Client(name="Второй", slug="vtoroi-dzen", dzen_url="https://dzen.ru/vtoroi")
     world.db.add(other)
     world.db.flush()
@@ -323,7 +329,9 @@ def test_one_broken_client_does_not_stop_the_rest(world, net):  # noqa: F811
         return FULL
 
     net.read = read
-    assert net.run(now()) == 1 and len(asked) == 2
+    assert net.run(t) == 1 and len(asked) == 2
+    assert row(world).checked_at == t
+    assert world.db.scalar(select(DzenSetup.checked_at).where(DzenSetup.client_id == skipped.id)) == old
     assert "vtoroi.ru" in asked[0]  # еще не проверенный сайт идет первым
     net.sent = None
     world.db.execute(update(DzenSetup).values(checked_at=None))

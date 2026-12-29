@@ -238,6 +238,7 @@ cp -p "$T/own.backup" "$E/backup.env"; cp -p "$T/own.token" "$E/token.env"; cp -
 # --- 3а. сумма комплекта не сошлась с журналом GitHub (Issue #410): другой комплект не подменяется молча, напечатанная уборка позволяет его взять ---
 printf '%b' "$S3$agekey\n$oldtok\n\n\n" | setup --restore --set "${sets[1]}" || fail "--restore --set"
 deferred "успешное восстановление"
+[[ -z "$(find /dev/shm -maxdepth 1 -name 'echo-age-key.*' -print -quit)" ]] || fail "после восстановления ключ age остался в памяти"
 grep -q "комплект ${sets[1]}: manifest_sha256=$(sha256sum "$T/remote/backups/echo/sets/set-${sets[1]}.manifest" | cut -d' ' -f1);" "$T/out" || fail "--restore не показал сумму манифеста для сверки"
 n410=$(pgq "SELECT count(*) FROM client" echo_restored)
 refuse "уже восстановлен другой комплект: ${sets[1]}" "" --restore --set "${sets[0]}"
@@ -248,6 +249,14 @@ bash -c "$undo" >/dev/null 2>&1 || fail "напечатанная уборка �
 bash "$T/ops/echo-backup" run 2>"$T/out" && fail "после уборки сделана копия пустой базы"
 grep -q 'идет восстановление' "$T/out" || fail "после уборки: нет причины отказа копии"
 [[ "$(nsets)" == 2 ]] || fail "после уборки в хранилище появился новый комплект"
+
+# отмена после уборки: backup.env прежнего хранилища остался (и после повторного --restore, прерванного на вопросе);
+# обычный запуск на пустой базе не кладет в это хранилище копию и не включает таймер
+refuse 'без прежнего приватного ключа age' "$S3\n" --restore --set "${sets[0]}"
+mv "$E/restore-pending" "$T/pending.saved"
+refuse 'последнюю копию' "" ; grep -q "отложите $E/backup.env" "$T/out" || fail "не сказано, что отложить"
+[[ "$(nsets)" == 2 && ! -e "$T/timer" ]] || fail "отмена восстановления положила копию пустой базы в прежнее хранилище или включила таймер"
+mv "$T/pending.saved" "$E/restore-pending"
 
 # --- 4. восстановление прежними ключами; таймер выключен, копий нет, боевая база пуста ---
 touch "$T/timer"   # таймер, включенный кем-то раньше, выключается
@@ -372,5 +381,8 @@ grep -q 'первая копия не прошла' "$T/out" || fail "нет о�
 [[ ! -e "$T/timer" ]] || fail "таймер копий включен раньше первой копии"
 rm "$T/copy-fail"
 start ""; key_shown 'TOKEN_ENC_KEY'; printf '%s\n\n' "$shown" >&7; finish || fail "первая настройка"
-[[ -e "$T/timer" && "$(tok_of TOKEN_ENC_KEY)" == "$shown" && "$(nsets)" == 1 ]] || fail "первая настройка: таймер, ключ или копия"
+# повтор на пустой базе со своей же копией в бакете проходит, и без отметки проверки хранилища тоже
+rm -f "$T/srv/bk/echo/remote-ok"; /usr/bin/sleep 1.2
+printf '\n' | setup || fail "повтор настройки на пустой базе отвергнут"
+[[ -e "$T/timer" && "$(tok_of TOKEN_ENC_KEY)" == "$shown" && "$(nsets)" == 2 ]] || fail "первая настройка: таймер, ключ или копия"
 echo "launch-setup: все проверки прошли"

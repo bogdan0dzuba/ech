@@ -896,7 +896,7 @@ describe("Аналитика", () => {
       const who = { user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true }, client: { id: "c", name: "ВентПром", slug: "v" }, platform_role: "client", membership_role: "member", decides: true, admin_sections: [], connections: [] } as unknown as Me;
       const state = st();
       const api = {
-        me: vi.fn().mockResolvedValue(who), getMetricPeriods, getFreshNumbers: vi.fn(async () => demoFresh(state)),
+        me: vi.fn().mockResolvedValue(who), getMetricPeriods, getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn(async () => demoFresh(state)),
         getTrafficSources: vi.fn(async (d, o) => demoTrafficSources(state, d, o)), getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
         getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)), getArticlesContribution: vi.fn(async () => null),
       };

@@ -877,3 +877,12 @@ def test_unexpected_errors_never_put_token_values_in_log_or_output(web, db, gw, 
     for place in (caplog.text, out.out, out.err, " ".join(notes.sent)):
         assert TOKEN not in place and "REFRESH-TOKEN" not in place and "NEW-ACCESS-TOKEN" not in place
     assert conn_row(db).status == "active"
+
+
+def test_quiet_mark_alone_sends_no_message(web, db, gw, api, monkeypatch):
+    """Клиент отключил доступ во время прогона: отметка снимается молча, пустое сообщение не уходит."""
+    sign_in(web)
+    monkeypatch.setattr(token_health, "decide", lambda *a: ("", None, None, None))
+    notes = Notes()
+    run(gw, api, notes)
+    assert notes.sent == []

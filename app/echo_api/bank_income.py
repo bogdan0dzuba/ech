@@ -487,7 +487,8 @@ def message(account: Account, income: Income, show_payer: bool, fixed: bool = Fa
         if payer := payer_shown(clean(income.payer, 200)):
             lines.append("От: " + payer)
             rows.append(["От кого", payer])
-        if purpose := purpose_shown(clean(income.purpose, 400)):
+        # 400 знаков считаем после меток: в половине номера или почты личные данные уже не узнать
+        if purpose := purpose_shown(clean(income.purpose, 4000))[:400]:
             lines.append("Назначение: " + purpose)
             rows.append(["Назначение", purpose])
     # сумма в заголовке: ее видно и в уведомлении на телефоне

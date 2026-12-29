@@ -414,6 +414,8 @@ ISOLATION = {
     "channel_autopost": ROUTE + " (переключатель анонсов канала); чтение: " + WORKER,
     "post_call": ROUTE + " (призыв в посте соцсети); чтение: " + WORKER,
     "draft_version": ROUTE + " (версии черновика поста)",
+    "draft_picture": ROUTE + " (картинки поста по описанию клиента)",
+    "picture_template": ROUTE + " (описания картинок)",
     "vk_channel": ROUTE + " (подключение ВКонтакте); чтение ключа: " + WORKER,
     "threads_channel": ROUTE + " (подключение Threads); чтение токена: " + WORKER,
     "tg_channel": ROUTE + " (подключение Telegram); чтение токена: " + WORKER,

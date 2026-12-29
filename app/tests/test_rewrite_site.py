@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import func, select, update
 from test_article_announcements_api import URL, packet
 from test_crosspost import World, approve, article
-from test_draft_rewrite import HEADERS, PRICE, Chat, sample  # noqa: F401
+from test_draft_rewrite import BRIEF, HEADERS, PRICE, Chat, reviewed, sample  # noqa: F401
 from test_publisher import T0
 
 from echo_api import labels
@@ -547,6 +547,8 @@ def test_new_personal_data_in_the_article_is_refused(private, db, extra, code):
     web, _, aid = private
     chat = Chat(reply({"2": P * 4 + extra}))
     assert ask(web, aid, chat).json() == {"error": "rewrite_" + code} and len(chat.asked) == 2
+    chat = Chat(reply({"2": P * 4}, "Кухня. " + extra))  # в заголовке то же
+    assert ask(web, aid, chat).json() == {"error": "rewrite_" + code}
     assert art_of(db, aid).source_sha256 is None
 
 

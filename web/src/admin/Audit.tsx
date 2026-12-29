@@ -112,6 +112,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "payment.void": "Оплата отменена",
   "publication.decision": "Принято решение по публикации",
   "publication.retry": "Повторена публикация",
+  "publication.undo_published": "Отменена отметка «вышло»",
   "publication.revisions_export": "Выгружены правки статей",
   "receipt.assign": "Поступление привязано к клиенту",
   "receipt.undo": "Отменена привязка поступления",

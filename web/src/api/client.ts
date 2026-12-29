@@ -195,6 +195,7 @@ import {
   type AdminAttentionPublication,
   type AttentionAction,
   type AttentionChannel,
+  type ManualMark,
   type AttentionOutcome,
   type AttentionPublicationStatus,
   type AdminDeletion,
@@ -1976,6 +1977,15 @@ const ATTENTION_STATUSES: readonly AttentionPublicationStatus[] = ["unknown", "f
 const ATTENTION_ACTIONS: readonly AttentionAction[] = ["published", "not_published", "failed", "retry", "retry_confirmed"];
 
 /** Строка «Ждет решения»: неизвестный канал или статус отбрасывает всю строку, неизвестные действия по одному. */
+export function normalizeManualMarks(raw: unknown): ManualMark[] {
+  const rows = asObj(raw).items;
+  return (Array.isArray(rows) ? rows : []).flatMap((x) => {
+    const r = x && typeof x === "object" ? asObj(x) : {};
+    const channel = ATTENTION_CHANNELS.find((ch) => ch === r.channel);
+    return channel && str(r.id) ? [{ id: str(r.id), title: str(r.title), channel, url: strOrNull(r.url), published_at: strOrNull(r.published_at) }] : [];
+  });
+}
+
 function normalizeAttentionPublication(raw: unknown): AdminAttentionPublication | null {
   if (!raw || typeof raw !== "object") return null;
   const r = asObj(raw);
@@ -4380,6 +4390,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/retry`, confirmed ? { confirmed: true } : {}),
       );
       return { status: str(r.status) };
+    },
+    listManualMarks: async (clientId) => normalizeManualMarks(await must<unknown>("GET", `/api/admin/publications/${encodeURIComponent(clientId)}/manual`)),
+    undoManualMark: async (clientId, publicationId, reason) => {
+      const r = asObj(await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/undo-published`, { reason }));
+      return { sent_channels: ATTENTION_CHANNELS.filter((ch) => strings(r.sent_channels).includes(ch)) };
     },
     downloadRevisions: async (clientId: string) => (await raw("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/revisions.md`)).blob(),
     listDeletionRequests: async (status?: DeletionStatus) =>

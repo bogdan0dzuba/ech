@@ -1588,6 +1588,8 @@ class SearchRulesInTasks(unittest.TestCase):
                   re.finditer(r"^- \*\*([a-z_]+)\.\*\*.*?(?=^- \*\*|^\*\*|^## )", doc, re.M | re.S)}
         for action in ("topics", "articles", "review", "improve", "merge_improve"):
             self.assertRegex(blocks[action], r"/tmp/search-(rules\.txt|updates)", action)
+        # у автора то же старшинство (writer_messages): иначе факт с опорой отклоняли бы по правилу «только из брифа»
+        self.assertIn("«Сверка фактов» важнее этих правил", blocks["review"])
 
 
 if __name__ == "__main__":

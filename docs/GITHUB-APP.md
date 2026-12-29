@@ -88,7 +88,7 @@ JWT (RS256, `iss` = App ID, `iat` минус 60 секунд, срок 9 мин�
 5. Владелец удаляет обе копии из секретов репозитория (Settings, Secrets and variables, Actions, Repository secrets: `ECHO_GH_APP_PRIVATE_KEY`, `ECHO_GH_APP_CLIENT_SECRET`, Remove). Повторная доставка только секретом окружения `production`.
 6. Первая живая установка: Лида (владелец ставит приложение на репозиторий сайта из кабинета проекта Лиды), закрывает пункты раздела 7.
 
-Где лежит ключ на сервере: только `/etc/echo/github-app.env` (root:root, 0600, решение [__PR__](decisions/__PR__.md)).
+Где лежит ключ на сервере: только `/etc/echo/github-app.env` (root:root, 0600, решение [1906](decisions/1906.md)).
 Файл подключают три службы, которым ключ нужен: `echo-api`, `echo-publisher` и `echo-token-health` (суточная сверка установок, решение 1021).
 Его читает systemd до смены пользователя, поэтому сами процессы `echo` файл не открывают.
 `echo-notify` и `echo-ai-probe` читают `api.env`, где ключа больше нет.

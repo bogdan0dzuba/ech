@@ -722,3 +722,13 @@ def test_database_rejects_wrong_day_and_google_flag(db, full):
                        {"c": full, "m": month, "p": part, "g": google})
         db.rollback()
 
+
+
+def test_report_lost_on_the_way_to_the_queue_is_counted(db, full, monkeypatch):
+    """Issue #1811: отчет собран, в очередь Telegram не встал, повтора нет: прогон обязан это назвать."""
+    def broken(*_a, **_kw):
+        raise ValueError("x")
+
+    monkeypatch.setattr(mr.wr.notify_report, "enqueue", broken)
+    found = run()
+    assert found["built"] >= 1 and found["queue_error"] >= 1

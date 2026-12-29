@@ -33,7 +33,7 @@ from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.access_providers import choose_google, exclusive_ga4, restrict_discovery
 from echo_api.api_routes import Current, SiteExpected, _site, _site_view, current, owner
-from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
+from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.db_locks import client_first
@@ -75,7 +75,7 @@ def start(body: GoogleStartBody | None = None, cur: Current = Depends(owner), db
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)
     response = JSONResponse({"url": url})
-    put_cookie(response, NONCE_COOKIE, nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
+    put_cookie(response, nonce_cookie(NONCE_COOKIE, str(cur.client.id)), nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
     return response
 
 
@@ -105,10 +105,11 @@ def callback(
         return access_routes.callback(
             request, db, "google", gateway, api, collector, collect_deps, prober=prober,
             added=lambda cid, uid: google_site.after_connect(db, cid, uid, add_runner, add_deps))
-    result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway,
+    name = nonce_cookie(NONCE_COOKIE, _peek_project(request.query_params.get("state", "")))
+    result = _finish(request, dict(request.query_params), request.cookies.get(name, ""), db, settings, gateway,
                      api, prober, lambda cid: first_collect.safely(cid, first_collect.GOOGLE, collector, collect_deps),
                      lambda cid, uid: google_site.after_connect(db, cid, uid, add_runner, add_deps))
-    result.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
+    result.delete_cookie(name, path=OAUTH_PATH)
     return result
 
 

@@ -623,6 +623,20 @@ def test_ready_announcement_too_late_for_server_returns_to_person(web, db, fake,
     assert c.manual_material(db, cid, p.id, secret=SECRET).body.startswith("Готовый анонс про кухню.")
 
 
+def test_undone_manual_mark_is_not_followed_by_server_post(web, db, fake, ready):
+    """Человек отметил пост «вышло» своим текстом, отметку отменили: пост мог выйти, сервер второй не делает."""
+    cid, article, run = ready
+    aid = article(variants=(READY_VARIANT,))
+    p = pub(db, aid, "vk")
+    p.status, p.url, p.published_at = "published", "https://vk.com/wall-1_1", now()
+    db.commit()
+    c.undo_manual_published(db, cid, p.id, reason="не тот адрес", user_id=None, now=now())
+    db.commit()
+    run(times=2)
+    p = pub(db, aid, "vk")
+    assert (p.mode, p.status, fake.posts()) == ("manual", "pending", [])
+
+
 def test_text_given_to_person_is_never_followed_by_server_post(web, db, fake, ready):
     """Человек получил текст, потом вариант убрали из репозитория и вернули: сервер второй записи не делает."""
     cid, article, run = ready

@@ -3,7 +3,6 @@
 чистку разметки проверяет test_wp_stand_setup_live.py."""
 import json
 import random
-import re
 import shutil
 import subprocess
 from html.parser import HTMLParser
@@ -51,7 +50,7 @@ def test_text_is_replaced_and_everything_else_is_an_insert():
     "<video src=a.mp4></video>", "[su_box]Текст[/su_box]", "<noscript>x</noscript>", "<canvas></canvas>", "<!-- особое -->",
     '<!-- wp:gallery-pro/x {"a":1} /-->', "<!-- wp:html --><b>x</b><!-- /wp:html -->", "<p onclick='x()'>Цена</p>",
     '<p data-popup="order">Звонок</p>', '<p><span class="popup-open">Заявка</span></p>', '<p>Есть <span data-call="1">вопрос</span></p>',
-    '<blockquote class="twitter-tweet"><p>Пост</p></blockquote>', '<blockquote class="x" data-embed-height="3">Пост</blockquote>',
+    '<blockquote class="twitter-tweet"><p>Пост</p></blockquote>', '<blockquote data-id="3">Пост</blockquote>',
     '<div id="widget"></div>', '<div data-token="1">Отзывы</div>', '<div class="calc"></div>', '<a data-popup="1">Заказать</a>',
     "<p>https://youtu.be/abc</p>", "https://youtu.be/abc", "<p>Ролик:\nhttps://youtu.be/abc\nСмотрите.</p>",  # WordPress делает из строки плеер
     '[3d-flip-book id="1"]', "[_form id=1]", '<a href="javascript:order()">Заказать</a>', '<p id="calc"></p>', '<ul id="tabs"></ul>',
@@ -194,7 +193,7 @@ def test_outline_is_a_draft_that_keeps_levels_lists_and_links():
         "### Цена\n\n1. раз\n    - а\n1. два\n\n[Кухни](https://client.example/blog/kuhni/uslugi/kuhni) "
         "[x](https://client.example/blog/kuhni/?p=12) [y](tg://a) [z](http://[)")
     # пункт без слов не делает следующий за ним примером кода, вставки на местах, граница анонса не попадает
-    assert wt.draft("<ul><li><ul><li>а</li></ul></li></ul>\n<!--more-->\n%s\n<h1>Б<br>в</h1>" % VIDEO, "") == "- а\n\n{{вставка 1}}\n\n## Б в"
+    assert wt.draft("<p>я</p><ul><li><ul><li>а</li></ul></li></ul>\n<!--more-->\n%s\n<h1>Б<br>в</h1>" % VIDEO, "") == "я\n\n- а\n\n{{вставка 1}}\n\n## Б в"
 
 
 SIGNS = """2026. Год был хорошим|5 * 3 * 2 = 30|Размер 60*40*20 и 30*40*20|цена_за_метр и _подчерк_|# решетка|#хештег|- минус|1) пункт
@@ -336,7 +335,7 @@ def test_plugin_counts_each_insert_by_itself():
              {"text": "<p>https://youtu.be/1</p>", "parts": [{"text": "<p>Без ролика.</p>"}]},
              # форма по частям и шорткод, который складывается на стыке кусков
              {"text": '<form action="/a"><input name="x"></form>', "parts": [{"at": 0, "len": 18}, {"text": "<p>x</p>"}, {"at": 18, "len": 23}]},
-             {"text": "[raw_js]", "parts": [{"text": "["}, {"text": "raw_js]"}]},
+             {"text": "[raw_js]", "parts": [{"at": 0, "len": 8}, {"text": "["}, {"text": "raw_js]"}]}, {"text": "[raw_js]", "parts": [{"text": "["}, {"text": "raw_js]"}]},
              {"text": '[3d-flip-book id="1"]', "parts": [{"text": "<p>Без книги.</p>"}]}]
     good = {"text": a + b, "parts": [{"at": len(a), "len": len(b)}, {"at": 0, "len": len(a)}]}  # другой порядок можно
     assert plugin([*cases, good]) == [None] * len(cases) + [b + a]
@@ -345,7 +344,7 @@ def test_plugin_counts_each_insert_by_itself():
 @needs_php
 def test_borders_are_open_by_the_same_rule():
     rnd, cases, want = random.Random(4), [], []
-    pool = [*BITS, VIDEO, FORM, SCRIPT, "<pre>x", "<a href='x>y'>", "</a>", "<!-- x", "[box a='", "]", "<"]
+    pool = [*BITS, VIDEO, FORM, SCRIPT, "<pre>x", "<a href='x>y'>", "</a>", "<!-- x", "[box a='", "]", "<", "<form>", "</form>"]
     for _ in range(2000):
         raw = "".join(rnd.choice(pool) for _ in range(rnd.randint(1, 6)))
         at = rnd.randint(0, len(raw))

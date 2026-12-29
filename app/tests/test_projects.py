@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from echo_api import auth_service as svc
 from echo_api import projects
 from echo_api import yandex_oauth as y
+from echo_api.auth_routes import NONCE_COOKIE, nonce_cookie
 from echo_api.main import app
 from echo_api.models import AppUser, AuditLog, Client, Connection, Membership, Site
 
@@ -418,6 +419,28 @@ def test_yandex_connect_saves_into_the_project_of_the_state_not_the_first_one(we
     assert got == {first: ("7007", "active"), second: ("9009", "active")}
 
 
+def test_connecting_two_sites_in_two_tabs_finishes_both(web, db, gw):
+    """Issue #478: вторая вкладка перезаписывала cookie первой, и первое подключение падало с `oauth_failed`."""
+    sign_in(web)
+    db.query(Connection).delete()
+    db.commit()
+    first, second = me(web)["client"]["id"], new(web)["id"]
+    states = {pid: state_of(connect_start(web, at(pid))) for pid in (first, second)}
+    for pid, state in states.items():
+        assert callback(web, state) == {"connected": ["1"]}, pid
+        assert callback(web, state) == {"connect_error": ["oauth_failed"]}  # повтор той же ссылки не действует
+    assert {str(c.client_id) for c in db.scalars(select(Connection))} == {first, second}
+    assert not [c.name for c in web.cookies.jar if "nonce" in c.name]  # за собой убрали
+
+
+def test_connecting_a_site_does_not_break_a_login_started_in_another_tab(web, db, gw):
+    sign_in(web)
+    r = web.post("/auth/yandex/start", json={"consent": True, "offer": True}, headers=H)
+    login = state_of(r.json()["url"])
+    assert callback(web, state_of(connect_start(web, at(me(web)["client"]["id"])))) == {"connected": ["1"]}
+    assert callback(web, login) == {}  # вход закончен, ошибки в адресе нет
+
+
 def test_yandex_connect_state_of_a_project_the_person_is_not_in_is_refused(web, db, gw):
     sign_in(web)
     mine = me(web)["client"]["id"]
@@ -425,7 +448,8 @@ def test_yandex_connect_state_of_a_project_the_person_is_not_in_is_refused(web, 
     theirs = me(petr)["client"]["id"]
     # state под чужой проект петра, выданный самому петру, подсовывается владельцу: чужой браузер, чужая сессия
     state = state_of(connect_start(petr, at(theirs)))
-    web.cookies.set("echo_oauth_nonce", petr.cookies.get("echo_oauth_nonce", path="/auth/yandex"), path="/auth/yandex")
+    name = nonce_cookie(NONCE_COOKIE, theirs)
+    web.cookies.set(name, petr.cookies.get(name, path="/auth/yandex"), path="/auth/yandex")
     gw.info = y.YandexUser("6006", "attacker", "Атакующий")
     assert callback(web, state) == {"connect_error": ["oauth_failed"]}
     assert gw.exchanged[-1:] != ["c2"]
@@ -509,6 +533,23 @@ def test_same_site_cannot_be_set_through_the_site_screen_either(web, db, gw):
     # чужой аккаунт на правило не влияет
     petr = web_user(gw, "2002", "petr")
     assert petr.put("/api/site", json={"url": "https://lida-ai.ru"}, headers=H).status_code == 200
+
+
+def test_duplicate_made_before_the_rule_can_still_be_edited(web, db, gw):
+    """Issue #478: дубль завели до правила, и его владелец не мог сохранить даже движок. Адрес не меняется: можно."""
+    sign_in(web)
+    first = me(web)["client"]["id"]
+    second = new(web, "Лида", "lida-ai.ru")["id"]
+    db.add(Site(client_id=uuid.UUID(first), url="https://www.lida-ai.ru"))
+    db.commit()
+    for pid, url in ((first, "https://www.lida-ai.ru"), (second, "https://lida-ai.ru")):
+        r = web.put("/api/site", json={"url": url, "engine": "wordpress"}, headers=at(pid))
+        assert r.status_code == 200, r.text
+    assert db.scalars(select(Site.engine)).all() == ["wordpress"] * 2
+    # уйти с дубля можно, вернуться на занятый адрес уже нельзя
+    assert web.put("/api/site", json={"url": "https://other.ru"}, headers=at(first)).status_code == 200
+    r = web.put("/api/site", json={"url": "https://lida-ai.ru"}, headers=at(first))
+    assert (r.status_code, r.json()) == (409, {"error": "project_exists"})
 
 
 def test_site_screen_duplicate_check_survives_a_race(web, db, gw):

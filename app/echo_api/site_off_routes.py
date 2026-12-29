@@ -22,7 +22,7 @@ def turn_off(cur: Current = Depends(owner), db: Session = Depends(get_db)):
     try:
         client = site_off.turn_off(db, cur.client.id, cur.user.id)
     except site_off.SiteOffError as e:
-        return JSONResponse({"error": e.code}, status_code=409)
+        return JSONResponse({"error": e.code}, status_code=e.status)
     return _reply(client)
 
 
@@ -31,5 +31,5 @@ def turn_on(cur: Current = Depends(owner), db: Session = Depends(get_db)):
     try:
         client = site_off.turn_on(db, cur.client.id, cur.user.id)
     except site_off.SiteOffError as e:
-        return JSONResponse({"error": e.code}, status_code=409)
+        return JSONResponse({"error": e.code}, status_code=e.status)
     return _reply(client)

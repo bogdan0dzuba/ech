@@ -98,8 +98,9 @@ describe("Где появиться: экран", () => {
       sources([
         site("2gis.ru", 5, ["https://2gis.ru/moscow/firm/1"]),
         site("vc.ru", 4, ["https://vc.ru/1-luchshie", "https://vc.ru/2-obzor", "https://vc.ru/3-top"]),
+        site("wikipedia.org", 1, ["https://ru.wikipedia.org/wiki/1"]),
       ], { by_class: { own: { domains: 1, answers: 2 } } }),
-      gaps([gap("Кому заказать?", "alice", "Лотос"), gap("Кому заказать?", "perplexity", "Лотос", "Гвоздика")]),
+      gaps([gap("Кому заказать?", "alice", "Лотос"), gap("Кому заказать?", "perplexity", "Гвоздика")]),
     ));
     expect(await panel.findByText("Алиса AI и Perplexity, 30.12.2026: 20 полных ответов на вопросы по теме клиента. На его сайт сослались в 2.")).toBeTruthy();
     const link = panel.getByRole("link", { name: "2ГИС" }) as HTMLAnchorElement;
@@ -112,6 +113,7 @@ describe("Где появиться: экран", () => {
     fireEvent.click(panel.getByRole("button", { name: "Показать все: 3" }));
     expect(panel.getByRole("link", { name: "3-top" })).toBeTruthy();
     expect(panel.getByText("Лотос, Гвоздика. Алиса AI, Perplexity.")).toBeTruthy();
+    expect(panel.getByText("Сюда компанию не добавить: wikipedia.org.")).toBeTruthy();
     expect(panel.getByText(/не место в рейтинге/)).toBeTruthy();
   });
 

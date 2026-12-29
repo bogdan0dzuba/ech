@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Исправления безопасности Ubuntu, PostgreSQL, Python | unattended-upgrades (`ops/bootstrap.sh`), без перезагрузки | каждый день |
 | Все обновления Ubuntu, Caddy, перезагрузка для ядра и системных библиотек | `echo-upkeep` | раз в неделю |
-| Пакеты npm и Python, действия GitHub | docs/DEPS-UPDATE-RUN.md | раз в неделю |
+| Пакеты npm и Python, действия GitHub, дайджесты образов CI | docs/DEPS-UPDATE-RUN.md | раз в неделю |
 | Облачные среды агентов | `scripts/cloud_setup.sh` (docs/CLOUD-ENV.md) | при каждой настройке среды |
 | Крупные версии (Node.js 26, PostgreSQL 19, Caddy 3, следующая Ubuntu) | отдельный PR с проверкой | по решению координатора |
 

@@ -7,21 +7,25 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "echo_api"
-OURS = {"api.echo-ai.tech", "app.echo-ai.tech", "echo-ai.tech", "www.echo-ai.tech"}
-RUSSIA = {"api-metrika.yandex.net", "api.webmaster.yandex.net", "api.vk.com", "login.yandex.ru", "oauth.yandex.ru",
+OURS = {"api.echo-ai.tech", "app.echo-ai.tech", "b.echo-ai.tech", "echo-ai.tech", "www.echo-ai.tech"}
+RUSSIA = {"business.tbank.ru", "postbox.cloud.yandex.net", "api-metrika.yandex.net", "api.webmaster.yandex.net",
+          "api.vk.com", "login.yandex.ru", "oauth.yandex.ru",
           "foundation-models.api.cloud.ru", "searchapi.api.cloud.yandex.net", "yandex.com"}
-# адрес стоит в ссылке, подсказке или коде страницы: сервер туда данных не шлет
+# адрес стоит в ссылке, подсказке или коде страницы, или оттуда только читаем список роботов: данных туда не шлем
 LINKS = {"beget.com", "claude.com", "developers.cloudflare.com", "developers.google.com", "docs.selectel.ru",
          "duckduckgo.com", "dzen.ru", "github.com", "help.reg.ru", "index.commoncrawl.org", "mc.yandex.ru",
          "mistral.ai", "openai.com", "schema.org", "search.developer.apple.com", "t.me", "threads.com",
          "timeweb.com", "vk.com", "www.bing.com", "www.perplexity.com", "www.threads.com", "www.yandex.ru",
-         "accounts.google.com"}
+         "accounts.google.com", "api.w.org", "letsencrypt.org", "threads.net", "www.threads.net"}
 ABROAD = {
     ("api.telegram.org", "notify/bot.py"): "адрес сайта вместо имени клиента, имена в приходах скрыты (bank_income)",
+    ("api.telegram.org", "telegram_publisher.py"): "пост, который видят все; служебные сообщения собирает notify",
     ("api.github.com", "github_app.py"): "доступ к репозиторию сайта, текстов анкеты нет",
     ("api.github.com", "publishing/github_repo.py"): "страницы сайта клиента, они и так открыты всем",
     ("token.actions.githubusercontent.com", "github_oidc.py"): "только читаем ключи подписи",
     ("graph.threads.net", "publishing/threads_channel.py"): "пост, который видят все",
+    ("graph.threads.net", "threads_api.py"): "вход клиента в его аккаунт Threads",
+    ("pagespeedonline.googleapis.com", "pagespeed_collect.py"): "шлем адрес страницы",
     ("analyticsadmin.googleapis.com", "google_api.py"): "читаем числа счетчика клиента",
     ("analyticsdata.googleapis.com", "google_api.py"): "читаем числа счетчика клиента",
     ("searchconsole.googleapis.com", "google_api.py"): "читаем числа поиска, шлем адрес страницы",
@@ -32,10 +36,15 @@ ABROAD = {
     ("routerai.ru", "ai_probe_live.py"): "вопрос с именем человека зарубежной модели не отдаем (ai_probe_runner)",
 }
 # кто собирает тексты клиента для зарубежной нейросети или GitHub: модуль обязан прятать людей метками
-WITH_LABELS = ("brief.py", "generation_input.py", "page_improve.py", "queries_export.py", "bank_income.py",
+WITH_LABELS = ("brief.py", "generation_input.py", "page_improve.py", "ai_probe_runner.py", "bank_income.py",
                "publishing/attention.py", "publishing/rewrite.py")
 # кто зовет платную нейросеть; articles_routes передает ее в rewrite, сам текста не шлет
 GATEWAY = {"publishing/rewrite.py", "articles_routes.py"}
+
+
+_ADDRESS = re.compile(r"https://([a-z0-9.-]+\.[a-z]{2,})")
+_HOST = re.compile(r"(?:[a-z0-9-]+\.)+(?:com|net|org|ai|io|tech|ru|me|dev|app)")
+_NETWORK = {"http", "http.client", "httpx", "requests", "smtplib", "socket", "ssl", "urllib.request"}
 
 
 def _trees():
@@ -44,13 +53,16 @@ def _trees():
 
 
 def _hosts(tree) -> set[str]:
-    """Адреса в строках кода, без пояснений модулей и функций."""
+    """Адреса в строках кода, без пояснений модулей и функций. Имя узла без https:// считаем там, где модуль сам
+    открывает соединение."""
+    network = any(a.name in _NETWORK for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names) or any(
+        n.module in _NETWORK for n in ast.walk(tree) if isinstance(n, ast.ImportFrom))
     docs = {id(n.body[0].value) for n in ast.walk(tree)
             if isinstance(n, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
             and n.body and isinstance(n.body[0], ast.Expr)}
     return {host for n in ast.walk(tree)
             if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs
-            for host in re.findall(r"https://([a-z0-9.-]+\.[a-z]{2,})", n.value)}
+            for host in _ADDRESS.findall(n.value) + [n.value] * bool(network and _HOST.fullmatch(n.value))}
 
 
 def test_every_foreign_address_says_how_people_are_hidden():

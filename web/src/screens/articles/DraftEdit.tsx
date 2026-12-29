@@ -88,7 +88,7 @@ export function DraftEdit({ article, a, busy, act }: {
           <div className="field">
             <label htmlFor={id}>Что изменить в тексте</label>
             <textarea id={id} className="input" rows={3} maxLength={600} value={ask} disabled={wait} placeholder="Например: сделайте проще и добавьте пример" aria-describedby={`${id}-hint`} onChange={(e) => setAsk(e.target.value)} />
-            <span id={`${id}-hint`} className="small muted">Текст перепишет зарубежная нейросеть. Имена, телефоны и почту мы заменим метками, она их не увидит. Осталось просьб в этом месяце: {d.left}</span>
+            <span id={`${id}-hint`} className="small muted">Текст перепишет зарубежная нейросеть. Имена, телефоны и почту мы прячем за метками, но лучше их не писать. Осталось просьб в этом месяце: {d.left}</span>
           </div>
           <div className="row">
             {QUICK.map((q) => <button key={q.name} type="button" className="btn sm" disabled={wait} onClick={() => setAsk(q.ask)}>{q.name}</button>)}

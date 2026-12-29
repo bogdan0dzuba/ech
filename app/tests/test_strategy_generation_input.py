@@ -520,6 +520,9 @@ def test_plan_slug_clash_inside_plan_gets_suffix():
         def execute(self, *_):
             return []
 
+        def get(self, *_):  # и анкеты нет
+            return None
+
     cards = [{"key": "k%d" % i, "query": q, "intent": "покупка", "asset": "таблица размеров", "decision": "new",
               "nearest": None, "demand": None} for i, q in enumerate(("шкаф купе", "Шкаф-купе!"))]
     rows, skipped = gen.rows_of(Db(), "cid", cards)
@@ -560,6 +563,9 @@ class FakeDb:
 
     def execute(self, *_):
         return [(s,) for s in self.taken]
+
+    def get(self, *_):  # анкеты нет
+        return None
 
 
 def card(i, q, decision="new", nearest=None, asset="таблица размеров", demand=None):

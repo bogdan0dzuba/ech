@@ -1,3 +1,4 @@
+import { atLeast, hasUnnamed, UNNAMED_WHY } from "../unnamed";
 import { useEffect, useId, useState } from "react";
 import { useApi } from "../api/context";
 import { Link } from "react-router-dom";
@@ -116,6 +117,7 @@ export function PublishedList() {
     const n = matches.length === 1 ? matches[0].visits : null;
     return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
   };
+  const unnamed = { visits: visits?.unnamed ?? 0 };
   const channels = channelsOf(items.map((item) => item.channel));
   const channel = channels.includes(picked) ? picked : "all";
   const datesInvalid = Boolean(from && to && from > to);
@@ -224,7 +226,7 @@ export function PublishedList() {
                   <label>Минимум визитов <input className="input" type="number" min="0" step="1" value={minVisits} onChange={(e) => setMinVisits(e.target.value)} /></label>
                   {(visitError || (visits?.period === visitPeriod && visits.status === "no_data")) && <button type="button" className="btn sm" onClick={() => setVisitAttempt((n) => n + 1)}>Повторить загрузку визитов</button>}
                 </div>
-                <span role="status" className="small muted">{visitError ? "Не удалось загрузить визиты." : !visits || visits.period !== visitPeriod ? "Загружаем визиты." : visits.status !== "ok" ? "За этот период нет полных данных о визитах." : `Визиты с ${fmtDate(visits.from)} по ${fmtDate(visits.to)}.`}</span>
+                <span role="status" className="small muted">{visitError ? "Не удалось загрузить визиты." : !visits || visits.period !== visitPeriod ? "Загружаем визиты." : visits.status !== "ok" ? "За этот период нет полных данных о визитах." : `Визиты с ${fmtDate(visits.from)} по ${fmtDate(visits.to)}.${hasUnnamed(unnamed, "visits") ? ` ${UNNAMED_WHY}, поэтому визитов может быть больше.` : ""}`}</span>
               </>
             )}
           </div>
@@ -274,7 +276,7 @@ export function PublishedList() {
                           <span>{fmtDate(it.published_at)}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}</span>
                           {it.withdrawn && <Badge tone="warn">Снята у нас</Badge>}
                         </div>
-                        {visitsEnabled && <div className="small muted">Визиты из поиска: {visitCount(it) === null ? "нет данных" : fmtInt(visitCount(it)!)}</div>}
+                        {visitsEnabled && <div className="small muted">Визиты из поиска: {visitCount(it) === null ? "нет данных" : atLeast(fmtInt(visitCount(it)!), unnamed, "visits")}</div>}
                       </div>
                       {/* показы и позиции есть только у страниц сайта: у каналов и снятых записей ячеек нет */}
                       {collected && <>

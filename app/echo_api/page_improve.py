@@ -172,7 +172,8 @@ def tasks(db: Session, client_id) -> list[dict]:
     # запрошенные до этого правила лежат с полным текстом: отбор и здесь
     return [{"id": str(r.id), "url": r.url, "title": r.before_title, "description": r.before_description,
              "with_description": r.with_description, "text": text} for r in rows
-            if (text := no_personal(r.before_title, r.before_description, r.page_text, keep))]
+            if not labels.in_url(r.url, keep)
+            and (text := no_personal(r.before_title, r.before_description, r.page_text, keep))]
 
 
 def accept(db: Session, client_id, items: list[dict]) -> Counter:
@@ -737,7 +738,7 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps, wp: improve_
             row.page_text = (text or "")[:TEXT_MAX]
             if (page_id(url), row.before_title) in was:
                 _stop(row, "rolled_back")
-            elif text is None:
+            elif text is None or labels.in_url(url, keep):
                 _stop(row, "personal")
             elif len(row.page_text) < TEXT_MIN or _no_capitals(row.page_text):  # иначе _expire удалял бы ее по кругу
                 _stop(row, "short_text")

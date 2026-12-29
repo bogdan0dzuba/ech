@@ -13,7 +13,7 @@ import Articles from "./Articles";
 import Published from "./Published";
 import { ArticlesSection } from "./Sections";
 
-vi.mock("./BlogConnect", () => ({ BlogStatusLine: () => <p>Подключить блог</p> }));
+vi.mock("./BlogConnect", () => ({ BlogStatusLine: ({ covered }: { covered?: boolean }) => (covered ? null : <p>Подключить блог</p>) }));
 
 const a = (id: string, status: ArticleSummary["status"], title: string): ArticleSummary => ({ id, slug: id, title, status, publish_at: "2026-11-20T09:00:00Z", updated_at: "2026-11-20T09:00:00Z" });
 
@@ -143,6 +143,29 @@ describe("список статей", () => {
     expect(screen.queryByText("Ждет вашего решения")).toBeNull();
     expect(setAutoAccept).toHaveBeenLastCalledWith(true);
     expect(await screen.findByRole("button", { name: "Согласовывать статьи самому" })).toBeTruthy();
+  });
+  it.each([
+    ["held", /Работа по сайту остановлена/, "Готова, ждет выпуска"],
+    ["index", /Новые статьи пока не выходят: Google взял/, "Готова, ждет выпуска"],
+    ["publisher", /остановлен на нашей стороне/, "Готова, ждет выпуска"],
+    ["merge", /каждая приходит запросом в GitHub/, "Придет запросом в GitHub: 20.11.2026"],
+    ["place", /Подключить блог/, "Готова, ждет выпуска"],
+  ] as const)("выпуск держит %s: одно сообщение и ни одной обещанной даты", async (stopped, text, row) => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, membership_role: "owner",
+    };
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept: vi.fn().mockResolvedValue({ enabled: true, stopped }), listArticles: vi.fn().mockResolvedValue([{ ...a("a", "in_review", "Статья"), auto_accept: true, stopped }]) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.getByText(row)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/выходят на сайт сами|Выйдет/);
+    if (stopped !== "place") expect(screen.queryByText("Подключить блог")).toBeNull();
+    // запрет бывает и при выключенной проверке: сам он тогда не снимется, поэтому ведем туда, где причина и кнопка
+    expect(document.body.textContent).not.toMatch(stopped === "index" ? /ничего не нужно|ждем/i : /^$/);
+    const more = screen.queryByRole("link", { name: "Подробнее" })?.getAttribute("href") ?? null;
+    expect(more).toBe(({ index: "/analytics?tab=pages", merge: "/connect?step=access" } as Record<string, string>)[stopped] ?? null);
   });
   it("«Согласовать все»: после вопроса, по версии каждой статьи, чувствительные и сбои не прячем", async () => {
     const me: Me = {

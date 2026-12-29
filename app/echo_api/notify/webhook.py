@@ -358,7 +358,8 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
 
 def _shown(name: str, site: Optional[str]) -> str:
     """Чем назвать проект в Telegram: адрес сайта, как в отчетах. Название ИП это имя человека, за границу не уходит."""
-    return notify_report.site_host(site) or ("без названия" if labels.found(name, frozenset()) else digest.clean(name, 100))
+    hidden = labels.found(name, frozenset())
+    return notify_report.site_host(site) or ("без названия" if hidden else digest.clean(name, 100))
 
 
 def _stop(db: Session, chat_id: int, since: Optional[datetime] = None, thread: Optional[int] = None) -> Optional[str]:

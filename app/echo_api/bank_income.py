@@ -39,7 +39,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, labels, pii, tg_format
+from echo_api import crypto, labels, tg_format
 from echo_api.bank_api import TOKEN_RE, Account, BankApi, BankError, Income
 from echo_api.models import AppUser, BankFeed, BankIncomeSeen, PlatformAuditLog, now
 from echo_api.publishing import restore_guard
@@ -456,13 +456,14 @@ def payer_shown(name: str) -> str:
     29.12.2026: личные данные за границу не уходят). Сомнение решается в пользу «без имени»."""
     if not name:
         return ""
-    return name if _COMPANY.search(name) and not _PERSON.search(name) and not pii.kinds(name, names=False) else HIDDEN
+    person = _PERSON.search(name) or labels.found(name, frozenset())
+    return name if _COMPANY.search(name) and not person else HIDDEN
 
 
 def purpose_shown(text: str) -> str:
     """Назначение платежа с метками вместо имен и контактов. Спрятать не вышло: не показываем вовсе."""
     try:
-        return labels.Labels().hide(text) if text else ""
+        return labels.Labels().hide(text, ask=True, keep=frozenset()) if text else ""
     except labels.Leak:
         return "есть личные данные, текст в админке: «Финансы», «Операции»"
 

@@ -24,7 +24,6 @@
 import io
 import re
 import zipfile
-from urllib.parse import unquote
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -127,6 +126,7 @@ def _plain(value) -> str | None:
 
 def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
     """(строки плана, пропущенные темы). Строка: словарь колонок plan.tsv без ymyl и ключ темы `key`."""
+    keep = brief_mod.client_words(db, client_id)
     taken = {a for (a,) in db.execute(select(Article.slug).where(Article.client_id == client_id))}
     used: set = set()
     rows, skipped = [], []
@@ -156,6 +156,8 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
             continue
         found = sorted(set(pii.kinds(query, names=False) + pii.kinds(asset, names=False)
                            + pii.kinds(field(card.get("segment")), names=False)))
+        if not found and any(labels.found(x, keep, full=True) for x in (query, asset, field(card.get("segment")))):
+            found = ["имя человека"]
         if found:  # plan.tsv уходит за пределы России, как облачный бриф (решение 87): без ПДн в теме
             skip(card, "в запросе или активе похоже на ПДн (%s): исправьте набор тем" % ", ".join(found), "topic_set")
             continue
@@ -274,7 +276,7 @@ def hide_personal(pages: list, keep: frozenset[str]) -> list:
         except labels.Leak:
             return ""
 
-    return [(url, hide(title), hide(h1)) for url, title, h1 in pages if not pii.kinds(unquote(url), names=False)]
+    return [(url, hide(title), hide(h1)) for url, title, h1 in pages if not labels.in_url(url, keep)]
 
 
 def site_pages_tsv(pages: list, keep: frozenset[str], hold: bool = False, long_posts: bool = False,

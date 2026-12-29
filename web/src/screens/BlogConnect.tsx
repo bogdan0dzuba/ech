@@ -481,7 +481,8 @@ function TildaPanel() {
  * выйдут, и ведем на экран «Подключение блога». Подключено или настраиваем мы: строки нет. Ошибка загрузки: строки нет
  * (статус не выдумываем).
  */
-export function BlogStatusLine() {
+/** covered: почему статьи не выходят, экран уже сказал сам. */
+export function BlogStatusLine({ covered = false }: { covered?: boolean }) {
   const api = useApi();
   const me = useMe();
   const [pc, setPc] = useState<PublishConnection | null>(null);
@@ -495,7 +496,7 @@ export function BlogStatusLine() {
       alive = false;
     };
   }, [api, me.site]);
-  if (!me.site || !pc || autoAvailable(pc) || (pc.state === "team_pending" && !formatNeedsYou(pc))) return null;
+  if (covered || !me.site || !pc || autoAvailable(pc) || (pc.state === "team_pending" && !formatNeedsYou(pc))) return null;
   const view = statusView(pc, Date.now(), me.site.engine, platformOf(me.site.url));
   return (
     <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }} data-blog-status-line={pc.state}>

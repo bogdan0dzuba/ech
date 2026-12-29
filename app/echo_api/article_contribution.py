@@ -4,7 +4,8 @@
 статей (article_results.site_pages: опубликованы на сайте клиента, не сняты, не больше MAX_PAGES):
 - google_search: показы и клики Google по страницам статей (Search Console, разрез по странице, без поисковых фраз);
 - metrika: визиты людей из поиска (последний переход organic, без роботов), вошедших на сайт через страницу статьи
-  (страница входа ym:s:startURL), и заявки в этих визитах (достижения целей, отмеченных клиентом, lead_goals.chosen).
+  (страница входа: имя сайта и путь, полный адрес только при адресах с параметром), и заявки в этих визитах
+  (достижения целей, отмеченных клиентом, lead_goals.chosen).
 Визиты на другие страницы, реклама, прямые заходы и ссылки нашими не считаются. Показов и кликов Яндекса по адресу
 статьи здесь нет: их дает #608 (мониторинг запросов Вебмастера, флаг выключен), до него «нет данных».
 
@@ -14,9 +15,12 @@
 Периоды: 28 и 90 дней, заканчивающиеся днем «сегодня минус LAG_DAYS» (как числа одного дня, решение 148), и «с
 начала работы» с даты начала (metric_days.start_date, пакет услуги #601) по тот же день. Каждый период это снимок:
 сборщик раз в сутки (token_health, после чисел одного дня) читает период целиком и заменяет прежний снимок; при сбое
-прежний снимок остается со своими датами. Отчет Метрики принимается только полным (без выборки, сумма строк равна
-итогу, не больше MAX_REPORT_PAGES страниц). Изменение к нулевой точке до начала работы (весь сайт, без контрольного
-сравнения) дает metric_days.periods (решение 148), здесь его нет: у статей до начала работы чисел быть не может.
+прежний снимок остается со своими датами. Отчет Метрики принимается только без выборки и не длиннее MAX_REPORT_PAGES
+страниц. Адреса страниц, куда вошло мало людей, Метрика не называет, а в итоге эти визиты есть (Issue #1926). Разность
+итога и строк с адресом хранится отдельно (site_visits_rest, site_leads_rest) и отдается полем unnamed: при ней числа
+статей это «не меньше», а статья без строки это «нет данных», а не ноль (known). Изменение к нулевой
+точке до начала работы (весь сайт, без контрольного сравнения) дает metric_days.periods (решение 148), здесь его нет: у
+статей до начала работы чисел быть не может.
 
 Правила: нет данных = «нет данных», не ноль; у каждого числа источник, период и дата получения; клиенты изолированы
 по client_id; числа Google пишутся под блокировкой подключения (google_metrics.guard) и стираются при отключении
@@ -64,12 +68,12 @@ CODES = frozenset({"rate_limited", "quota_exceeded", "forbidden", "scope_missing
 OUR_ERRORS = frozenset({"bad_id", "bad_counter", "bad_metric", "bad_period", "bad_filter", "bad_page"})
 # причина отказа отчета для строки итога (Issue #875): «bad_response» один на отказ запроса и на расхождение чисел.
 # Только эти коды и без значений; в базу и на экран идет по-прежнему основной код
-WHY = frozenset({"http_bad_request", "http_other", "shape", "no_totals", "totals_less", "totals_more", "fraction",
+WHY = frozenset({"http_bad_request", "http_other", "shape", "no_totals", "totals_more", "rows_short", "fraction",
                  "negative", "above_site", "goals"})  # goals: непонятен ответ о целях, до отчета
 
 
 class ReportError(RuntimeError):
-    """Отчет нельзя принять целиком (выборка, слишком много строк, сумма строк не равна итогу)."""
+    """Отчет нельзя принять целиком (выборка, слишком много строк, строк больше итога)."""
 
     def __init__(self, code: str, detail: str | None = None):
         super().__init__(code)
@@ -193,10 +197,16 @@ def _int(value) -> int:
     return value
 
 
+def known(value, unnamed):
+    """Число статьи или суммы статей при unnamed визитах (заявках) без названной страницы: ноль тогда неизвестен."""
+    return None if unnamed and not value else value
+
+
 def fetch_metrika(api, token: str, counter: int, pages: list, first: date, last: date, lead_ids,
                   budget: Budget) -> dict:
     """Визиты людей из поиска по странице входа за first..last и заявки в них. {"site": {"visits", "leads"},
-    "pages": {публикация: (визиты, заявки или None)}, "leads": считались ли заявки}. Заявки считаются, только если все
+    "rest": то же без названной страницы, "pages": {публикация: (визиты, заявки или None)}, "leads": считались ли
+    заявки, "notes": коды для строки итога, почему есть остаток}. Заявки считаются, только если все
     отмеченные цели есть в счетчике (как metric_days)."""
     ids = lead_goals.normalize(list(lead_ids)) or []
     count_goals = False
@@ -211,21 +221,30 @@ def fetch_metrika(api, token: str, counter: int, pages: list, first: date, last:
         count_goals = all(i in present for i in ids)
     metrics = ["ym:s:visits"] + (["ym:s:goal%dreaches" % i for i in ids] if count_goals else [])
     keys = by_key(pages)
-    out, totals, seen, offset, page = {}, None, 0, 1, 0
+    # адрес статьи отличается только параметром (?p=123 у WordPress без ЧПУ): без параметров ее страницу не узнать
+    full_url = any("?" in key for key in keys)
+    out, totals, seen, offset, page = {}, None, [0] * len(metrics), 1, 0
+    rows_seen, blank, withheld = 0, False, False
     while True:
         page += 1
         if page > MAX_REPORT_PAGES:
             raise ReportError("too_many_rows")
         budget.check()
-        got = api.metrika_landing(token, counter, metrics, first, last, offset=offset)
+        got = api.metrika_landing(token, counter, metrics, first, last, offset=offset, full_url=full_url)
         if got["sampled"]:
             raise ReportError("sampled")  # выборку за точные числа не выдаем
         if totals is None:
             totals = got["totals"]
+        withheld = withheld or got["withheld"]
         for url, raw in got["rows"]:
             values = [_int(v) for v in raw]
-            seen += values[0]
-            pid = keys.get(url_key(url))
+            rows_seen += 1
+            key = url_key(url)
+            if key is None:
+                blank = True  # визиты без адреса: могли быть и на статье, остаются в остатке
+                continue
+            seen = [a + b for a, b in zip(seen, values, strict=True)]
+            pid = keys.get(key)
             if pid is None:
                 continue
             v, leads = out.get(pid, (0, 0))
@@ -233,15 +252,23 @@ def fetch_metrika(api, token: str, counter: int, pages: list, first: date, last:
         offset += len(got["rows"])
         if not got["rows"] or offset > got["total_rows"]:
             break
-    if totals is None:
+    if totals is None or (totals[0] is None and (rows_seen or withheld)):
         raise ReportError("bad_response", "no_totals")
+    if rows_seen < got["total_rows"] and not withheld:
+        raise ReportError("bad_response", "rows_short")  # отчет оборван, а не скрыт: прежний снимок не заменяем
     site_visits = _int(totals[0])
     site_leads = sum(_int(v) for v in totals[1:]) if count_goals else None
-    if seen != site_visits:
-        # строки не сходятся с итогом: отчет неполный
-        raise ReportError("bad_response", "totals_less" if seen < site_visits else "totals_more")
+    rest = [_int(t) - s for t, s in zip(totals, seen, strict=True)]
+    if any(r < 0 for r in rest):
+        raise ReportError("bad_response", "totals_more")  # строк больше итога: отчет себе противоречит
+    notes = []
+    if rest[0]:  # почему остаток: только признаки, без чисел (Issue #1926)
+        notes = ["unnamed"] + [n for n, on in (("unnamed_withheld", withheld), ("unnamed_blank_row", blank),
+                                               ("unnamed_no_rows", not rows_seen)) if on]
     pages_out = {pid: (v, leads if count_goals else None) for pid, (v, leads) in out.items()}
-    return {"site": {"visits": site_visits, "leads": site_leads}, "pages": pages_out, "leads": count_goals,
+    return {"site": {"visits": site_visits, "leads": site_leads},
+            "rest": {"visits": rest[0], "leads": sum(rest[1:]) if count_goals else None}, "notes": notes,
+            "pages": pages_out, "leads": count_goals,
             "leads_set": lead_goals.fingerprint(ids) if count_goals else None}
 
 
@@ -278,6 +305,8 @@ def save(db: Session, client_id, source: str, period: str, subject: str, pages: 
     row.day_from, row.day_to, row.pages_fp, row.articles = first, last, fingerprint(pages, source), len(pages)
     row.site_impressions, row.site_clicks = site.get("impressions"), site.get("clicks")
     row.site_visits, row.site_leads = site.get("visits"), site.get("leads")
+    rest = got.get("rest") or {}
+    row.site_visits_rest, row.site_leads_rest = rest.get("visits"), rest.get("leads")
     row.leads_set = got.get("leads_set") if row.site_leads is not None else None
     db.flush()
     db.execute(delete(ArticleWindowPage).where(ArticleWindowPage.client_id == client_id,
@@ -289,7 +318,7 @@ def save(db: Session, client_id, source: str, period: str, subject: str, pages: 
         else:
             item = {"visits": values[0], "leads": values[1]}
         if not any(item.values()):
-            continue  # нулевая строка не нужна: статья снимка без строки это ноль
+            continue  # нулевая строка не нужна: статья снимка без строки это ноль, при остатке нет данных (known)
         db.add(ArticleWindowPage(client_id=client_id, source=source, period=period, publication_id=pid, **item))
 
 
@@ -306,7 +335,7 @@ def record_failure(db: Session, client_id, source: str, period: str, subject: st
                                                    ArticleWindowPage.source == source,
                                                    ArticleWindowPage.period == period))
         for col in ("fetched_at", "day_from", "day_to", "pages_fp", "articles", "site_impressions", "site_clicks",
-                    "site_visits", "site_leads", "leads_set"):
+                    "site_visits", "site_leads", "site_visits_rest", "site_leads_rest", "leads_set"):
             setattr(row, col, None)
     row.subject, row.status, row.error, row.attempted_at = subject[:300], "error", code, started
 
@@ -440,6 +469,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 db.commit()
                 counts["ok"] += 1
                 counts[mine + "ok"] += 1
+                counts.update(mine + note for note in got.get("notes") or [])
     return counts
 
 
@@ -521,6 +551,11 @@ def _metrika_gate(site: Site | None, conn) -> str | None:
     return None
 
 
+def unnamed(rest: dict, site: dict) -> dict:
+    """{"visits", "leads"}: сколько из итога сайта Метрика посчитала, не назвав страницу. Ноль: числа статей точные."""
+    return {k: (rest[k] or 0) if site[k] is not None else 0 for k in ("visits", "leads")}
+
+
 def _block(source: str, row: ArticleWindow | None, subject: str | None, reason: str | None, pages: list, today: date,
            page_rows: list, leads_set) -> dict:
     keys = ("impressions", "clicks") if source == "google_search" else ("visits", "leads")
@@ -551,6 +586,9 @@ def _block(source: str, row: ArticleWindow | None, subject: str | None, reason: 
         if site["leads"] is None or row.leads_set != leads_set:
             site["leads"] = values["leads"] = None
             body["leads_reason"] = "not_chosen" if leads_set is None else "no_data"
+        hidden = unnamed({"visits": row.site_visits_rest, "leads": row.site_leads_rest}, site)
+        values = {k: known(values[k], hidden[k]) for k in keys}
+        body["unnamed"] = hidden  # type: ignore[assignment]
     body.update(status="ok", reason=None, **{"from": row.day_from.isoformat(), "to": row.day_to.isoformat()},
                 fetched_at=row.fetched_at.isoformat(), articles=row.articles, values=values, site=site,
                 share={k: _share(values[k], site[k]) for k in keys},
@@ -608,7 +646,7 @@ def view(db: Session, client_id, period: str, hide_google: bool = False, today: 
     body.update(google_search=google, metrika=metrika)
     body["top"] = _top(db, client_id, win, g_rows if google["status"] == "ok" else [],
                        m_rows if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None,
-                       site.gsc_site_url if site else None, span[1])
+                       site.gsc_site_url if site else None, span[1], metrika.get("unnamed"))
     if google["status"] == "ok" or metrika["status"] == "ok":
         body["status"] = "ok"
     else:
@@ -617,8 +655,9 @@ def view(db: Session, client_id, period: str, hide_google: bool = False, today: 
 
 
 def _top(db: Session, client_id, pages: list, g_rows: list, m_rows: list, leads_ok: bool, subject: str | None,
-         last: date) -> list:
-    """Самые результативные статьи периода: заявки, затем визиты, затем клики. Только статьи с данными. Чисел, которых у
+         last: date, rest: dict | None = None) -> list:
+    """Самые результативные статьи периода: заявки, затем визиты, затем клики. Только статьи с данными. rest: визиты и
+    заявки без названной страницы (unnamed), при них ноль статьи неизвестен (known). Чисел, которых у
     статьи быть не может, нет, а не ноль: Google у статьи вне выбранного в Search Console сайта subject (other_site),
     обе системы у статьи, чей адрес к дню last перешел к другой (shared_address)."""
     stats = {}
@@ -628,8 +667,9 @@ def _top(db: Session, client_id, pages: list, g_rows: list, m_rows: list, leads_
     for p in m_rows:
         stats.setdefault(p.publication_id, {})["visits"] = p.visits
         stats[p.publication_id]["leads"] = p.leads if leads_ok else None
-    known = {pid: (url, day) for pid, url, day in pages}
-    stats = {pid: s for pid, s in stats.items() if pid in known}
+    ours = {pid: (url, day) for pid, url, day in pages}
+    stats = {pid: s for pid, s in stats.items() if pid in ours}
+    rest = rest or {}
     if not stats:
         return []
     titles = dict(db.execute(select(Publication.id, Article.title).join(Article, Article.id == Publication.article_id)
@@ -639,14 +679,14 @@ def _top(db: Session, client_id, pages: list, g_rows: list, m_rows: list, leads_
     out, shared = [], shared_addresses(pages, last)
     for pid in order[:TOP]:
         s = stats[pid]
-        google = bool(g_rows) and (pid not in shared or "clicks" in s) and in_property(subject, known[pid][0])
+        google = bool(g_rows) and (pid not in shared or "clicks" in s) and in_property(subject, ours[pid][0])
         metrika = bool(m_rows) and (pid not in shared or "visits" in s)
-        out.append({"publication_id": str(pid), "title": titles.get(pid), "url": known[pid][0],
-                    "published_on": known[pid][1].isoformat(),
+        out.append({"publication_id": str(pid), "title": titles.get(pid), "url": ours[pid][0],
+                    "published_on": ours[pid][1].isoformat(),
                     "impressions": s.get("impressions", 0) if google else None,
                     "clicks": s.get("clicks", 0) if google else None,
-                    "visits": s.get("visits", 0) if metrika else None,
-                    "leads": (s.get("leads") or 0) if metrika and leads_ok else None})
+                    "visits": known(s.get("visits", 0), rest.get("visits")) if metrika else None,
+                    "leads": known(s.get("leads") or 0, rest.get("leads")) if metrika and leads_ok else None})
     return out
 
 

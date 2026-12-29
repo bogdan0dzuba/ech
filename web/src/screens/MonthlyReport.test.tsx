@@ -5,11 +5,11 @@ import { normalizeMonthlyReport, normalizeMonthlyReports } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { demoMonthlyReport, demoMonthlyReports } from "../api/mockMonthly";
 import type { MockAnalyticsState } from "../api/mockAnalytics";
-import { ApiRequestError, type Api, type Connection, type Me, type MonthChange, type MonthlyReport, type MonthlyReports, type MonthSource, type MonthTrafficLine, type Site } from "../api/types";
+import { ApiRequestError, type Api, type Connection, type ContributionBlock, type Me, type MonthChange, type MonthlyReport, type MonthlyReports, type MonthSource, type MonthTrafficLine, type Site } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import Analytics from "./Analytics";
 import MonthlyReportPage from "./MonthlyReport";
-import { lineDelta, materialRows, monthBlock, monthDelta, monthLabel, monthScale, nextText } from "./monthlyReportModel";
+import { aiLine, articlesView, lineDelta, materialRows, monthBlock, monthDelta, monthLabel, monthScale, nextText, topNumbers } from "./monthlyReportModel";
 
 afterEach(cleanup);
 
@@ -234,5 +234,78 @@ describe("страница отчета", () => {
     cleanup();
     show("/analytics/months/2027-01", { getMonthlyReport: vi.fn().mockRejectedValue(new Error("сеть")) });
     await waitFor(() => expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy());
+  });
+});
+
+describe("что сделали статьи и что ответили нейросети (Issue #2081)", () => {
+  const block = (over: Partial<ContributionBlock> = {}): ContributionBlock => ({ source: "", status: "ok", reason: null, from: "2027-01-01", to: "2027-01-31", fetched_at: null, stale: null, articles: null, values: { visits: 12, leads: 1 }, site: { visits: 240, leads: 4 }, share: { visits: 5, leads: 25 }, ...over });
+  const none = (reason: string) => block({ status: "no_data", reason, from: null, to: null, values: {}, site: {}, share: {} });
+  const jan = { from: "2027-01-01", to: "2027-01-31" };
+  const view = (metrika: ContributionBlock, google: ContributionBlock | null = null) => articlesView({ metrika, google, top: [] }, jan);
+
+  it("обе части на странице: числа, доля сайта, лучшие статьи ссылкой, ответы по системам", async () => {
+    page(demo());
+    const s = await screen.findByRole("region", { name: "Что сделали наши статьи" });
+    expect(tile("articles", "visits")?.textContent).toMatch(/не меньше 46.*не меньше 11,4% от 402 визитов из поиска/);
+    expect(tile("articles", "leads")?.textContent).toContain("33,3% от 9 заявок из поиска");
+    expect(tile("articles", "google_clicks")?.textContent).toContain("19");
+    expect(s.textContent).toContain("когда вышла первая статья");
+    const [first] = within(s).getAllByRole("listitem");
+    expect(within(first).getByRole("link").getAttribute("href")).toBe("https://ventprom.example/blog/obsluzhivanie/");
+    expect(first.textContent).toContain("заявки: 2, визиты из поиска: не меньше 17, переходы из Google: 6");
+    const ai = screen.getByRole("region", { name: "Что отвечают нейросети" });
+    expect(ai.querySelector('[data-system="alice"]')?.textContent).toContain("назвали в 4 из 15 ответов");
+    expect(ai.querySelector('[data-system="chatgpt"]')?.textContent).toContain("Ни в одном из 14 ответов");
+    expect(ai.querySelector('[data-system="perplexity"]')?.textContent).toContain("Мало ответов для вывода: 7 из 15.");
+    expect(ai.textContent).not.toContain("%");
+  });
+  it("отчет, собранный раньше: новых частей нет, остальное на месте", async () => {
+    const old = normalizeMonthlyReport({ month: "2027-01", built_at: "2027-02-03T00:00:00Z", parts: { header: { body: {} }, materials: { body: { items: [] } } } });
+    expect([old.articles, old.ai_answers]).toEqual([null, null]);
+    page({ ...demo(), articles: null, ai_answers: null });
+    await screen.findByRole("region", { name: "Откуда пришли люди" });
+    expect(screen.queryByRole("region", { name: "Что сделали наши статьи" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Что отвечают нейросети" })).toBeNull();
+  });
+  it("статей и замеров не было: причина словами", async () => {
+    page(demo("2026-12"));
+    expect((await screen.findByRole("region", { name: "Что сделали наши статьи" })).textContent).toContain("еще не было");
+    expect(screen.getByRole("region", { name: "Что отвечают нейросети" }).textContent).toContain("не замеряли ответы нейросетей");
+  });
+  it("нет данных это причина, а не ноль", () => {
+    expect(view(none("days_missing"))).toEqual({ tiles: [], from: null, notes: ["Яндекс Метрика: За часть дней месяца чисел нет, поэтому итог не показан: неполная сумма была бы занижена. Это не ноль."] });
+    expect(view(none("not_connected")).notes).toEqual(["Яндекс Метрика: Яндекс не подключен."]);
+    const hidden = view(block({ values: { visits: null, leads: null }, share: {}, unnamed: { visits: 9, leads: 1 } }));
+    expect(hidden.tiles.map((t) => t.value)).toEqual(["нет данных", "нет данных"]);
+    expect(hidden.notes[0]).toMatch(/ни одной нашей статьи в этом месяце не назвала\. Это не ноль\./);
+    expect(view(block()).notes).toEqual(["Показов и переходов Яндекса по отдельным статьям в отчете пока нет."]);
+  });
+  it("заявки: цели не выбраны, плитки нет; посчитаны не за все дни, сказано", () => {
+    expect(view(block({ leads_reason: "not_chosen" })).tiles.map((t) => t.metric)).toEqual(["visits"]);
+    expect(view(block({ leads_reason: "no_data", values: { visits: 12, leads: null } })).tiles[1]).toMatchObject({ value: "нет данных", warn: "за часть дней не посчитаны" });
+  });
+  it("Google: о закрытом доступе говорит его часть, о чужом сайте и недостающих днях эта", () => {
+    const google = (reason: string) => view(block(), none(reason)).notes.filter((n) => n.startsWith("Google"));
+    expect(google("not_connected")).toEqual([]);
+    expect(google("other_site")[0]).toMatch(/не входят в сайт/);
+    expect(google("days_missing")[0]).toMatch(/неполная сумма/);
+  });
+  it("начало чисел только если первая статья вышла среди месяца", () => {
+    expect(view(block()).from).toBeNull();
+    expect(view(block({ from: "2027-01-12" })).from).toBe("2027-01-12");
+  });
+  it("строка лучшей статьи без пустых чисел; замер оборван: без доли", () => {
+    const a = { title: "Т", url: "https://a.example/", published_on: null, visits: 3, leads: 0, clicks: null };
+    expect(topNumbers(a, undefined)).toBe("визиты из поиска: 3");
+    expect(aiLine({ system: "alice", kind: "search", measured_on: "2027-01-02", named: null, answered: 3, total: 15, note: "limit" })).toEqual({ title: "Алиса AI", text: "Замер прерван, данных для вывода нет." });
+  });
+  it("разбор: порядок лучших из части Google, если она есть; опасная ссылка и битый замер отброшены", () => {
+    const top = (u: string) => [{ url: u, title: "Т", visits: 1, leads: -1 }, { url: "javascript:alert(1)", title: "x" }];
+    const parts = { articles: { status: "ok", body: { values: { visits: 1 }, top: top("https://m.example/") } }, articles_google: { status: "ok", body: { values: { clicks: 1 }, top: top("https://g.example/") } }, ai_answers: { status: "ok", body: { systems: [{ system: "alice", kind: "search", measured_on: "вчера" }, { system: "chatgpt", kind: "x", measured_on: "2027-01-05", named: "3", answered: 5, total: 5, note: "?" }] } } };
+    const r = normalizeMonthlyReport({ month: "2027-01", parts });
+    expect(r.articles?.top).toEqual([{ url: "https://g.example/", title: "Т", published_on: null, visits: 1, leads: null, clicks: null }]);
+    expect(r.ai_answers).toEqual([{ system: "chatgpt", kind: "search", measured_on: "2027-01-05", named: null, answered: 5, total: 5, note: null }]);
+    const hidden = normalizeMonthlyReport({ month: "2027-01", parts: { ...parts, articles_google: { status: "no_data", reason: "support_hidden", body: null } } });
+    expect([hidden.articles?.google, hidden.articles?.top[0].url]).toEqual([null, "https://m.example/"]);
   });
 });

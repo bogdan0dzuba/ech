@@ -2375,6 +2375,10 @@ export const scenarios = {
     await page.getByRole("region", { name: "Откуда пришли люди" }).waitFor();
     check(await page.getByRole("region", { name: "Что вышло" }).getByRole("link", { name: /^Сайт: Как выбрать/ }).isVisible(), "у материала ссылка на площадку");
     check(await page.locator('[data-source="goals"][data-metric="leads"]').isVisible(), "заявки месяца видны");
+    const articles = page.getByRole("region", { name: "Что сделали наши статьи" });
+    check(await articles.locator('[data-metric="visits"]').getByText(/не меньше 46/).isVisible(), "визиты через статьи видны");
+    check(await articles.getByRole("link", { name: "Сколько стоит обслуживание приточной установки" }).isVisible(), "лучшая статья месяца ссылкой");
+    check(await page.getByRole("region", { name: "Что отвечают нейросети" }).getByText("назвали в 4 из 15 ответов").isVisible(), "ответы нейросетей видны");
     const orig = page.viewportSize();
     for (const w of [320, 390, 768, 1280, 1440]) {
       await page.setViewportSize({ width: w, height: orig?.height ?? 800 });

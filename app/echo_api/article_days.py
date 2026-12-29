@@ -313,9 +313,12 @@ def _block(source: str, subject: str | None, reason: str | None, pages: list, fi
     return body
 
 
-def view(db: Session, client_id, first: date, last: date, hide_google: bool = False) -> dict:
+def view(db: Session, client_id, first: date, last: date, hide_google: bool = False, today: date | None = None,
+         stored: bool = False) -> dict:
     """Ответ GET /api/site/articles-contribution?period=custom&from&to: вклад статей за first..last суммой дней.
-    Даты уже проверены (analytics_scope.parse_range). Только чтение."""
+    Даты уже проверены (analytics_scope.parse_range). Только чтение. Месячный отчет задает свой день сборки today и
+    stored: собранные дни Метрики показать и при истекшем входе в Яндекс, как остальные числа отчета."""
+    today = today or now().date()
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     pages = article_results.site_pages(db, client_id)
     body = {"period": "custom", "status": "no_data", "reason": None, "google_search": None, "metrika": None,
@@ -328,7 +331,7 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
     body["data_from"] = start.isoformat() if start > first else None
     # последние LAG_DAYS дней не окончательные и не собираются (как у снимков периода): диапазон до «сегодня» считается
     # по последний окончательный день, экран это называет (data_to); весь диапазон в них: чисел пока нет
-    final = now().date() - timedelta(days=ac.LAG_DAYS)
+    final = today - timedelta(days=ac.LAG_DAYS)
     end = min(last, final)
     body["data_to"] = end.isoformat() if end < last else None
     if end < start:
@@ -347,14 +350,14 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
         google = dict(ac.hidden_google(), days_missing=None)
     else:
         g_reason = ac.google_closed(site, conns.get(db, client_id, provider=conns.GOOGLE), win)
-        if g_reason is None and (now().date() - start).days + 1 > ac.GSC_MAX_DAYS:
+        if g_reason is None and (today - start).days + 1 > ac.GSC_MAX_DAYS:
             g_reason = "start_before_history"
         google = _block("google_search", site.gsc_site_url if site else None, g_reason, pages, start, last,
                         by["google_search"], g_rows, None,
                         _google_earliest(db, client_id, site.gsc_site_url if site else None)
                         if g_reason is None else None)
     metrika = _block("metrika", str(site.metrika_counter_id or "") if site else None,
-                     ac._metrika_gate(site, conns.get(db, client_id)), pages, start, last, by["metrika"], m_rows,
+                     ac._metrika_gate(site, conns.get(db, client_id), stored), pages, start, last, by["metrika"], m_rows,
                      leads_set)
     body.update(google_search=google, metrika=metrika)
     body["top"] = ac._top(db, client_id, win, g_rows if google["status"] == "ok" else [],

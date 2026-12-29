@@ -307,9 +307,11 @@ import {
   type TotpVerifyResult,
   type MetricChange,
   type MonthChange,
+  type MonthAiSystem,
   type MonthlyReport,
   type MonthlyReports,
   type MonthSource,
+  type MonthTopArticle,
   type MonthTrafficLine,
   type MetricDaySource,
   type MetricPeriod,
@@ -2748,6 +2750,21 @@ export function normalizeMonthlyReports(raw: unknown): MonthlyReports {
 }
 const isMonth = (v: unknown): v is string => typeof v === "string" && /^20\d\d-(0[1-9]|1[0-2])$/.test(v);
 
+/** Блок вклада статей из части отчета; части нет или она скрыта от поддержки: null. */
+function monthArticles(parts: Record<string, unknown>, name: string): ContributionBlock | null {
+  const p = parts[name];
+  return isRec(p) && isRec(p.body) ? contributionBlock({ ...p.body, status: p.status }) : null;
+}
+const monthTop = (v: unknown): MonthTopArticle[] =>
+  recs(v).filter((a) => typeof a.url === "string" && /^https?:\/\//i.test(a.url)).map((a) => {
+    const n = nonNegMap({ visits: a.visits, leads: a.leads, clicks: a.clicks });
+    return { title: strOrNull(a.title), url: str(a.url), published_on: isoDay(a.published_on), visits: n.visits ?? null, leads: n.leads ?? null, clicks: n.clicks ?? null };
+  });
+const monthAi = (v: unknown): MonthAiSystem[] =>
+  recs(v).filter((s) => typeof s.system === "string" && isoDay(s.measured_on) !== null).map((s) => ({
+    system: str(s.system), kind: aiKind(s.kind), measured_on: str(s.measured_on), named: nonNegOrNull(s.named), answered: intOr0(s.answered), total: intOr0(s.total), note: AI_NOTES.find((n) => n === s.note) ?? null,
+  }));
+
 /** Отчет месяца (Issue #1315). Нет числа = null, не ноль; адреса материалов только http(s). */
 export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
   const r = asObj(raw);
@@ -2760,6 +2777,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
   const pkg = mat.package, research = mat.research;
   const google = parts.summary_google;
   const leads = tr.leads;
+  const metrikaArticles = monthArticles(parts, "articles"), googleArticles = monthArticles(parts, "articles_google");
   return {
     month: r.month,
     built_at: str(r.built_at),
@@ -2789,6 +2807,12 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
       leads: leads === "ok" || leads === "not_chosen" || leads === "no_data" ? leads : null,
       previous_reason: strOrNull(tr.previous_reason),
     },
+    articles: metrikaArticles && {
+      metrika: metrikaArticles,
+      google: googleArticles,
+      top: monthTop(partBody(parts, googleArticles?.status === "ok" ? "articles_google" : "articles").top),
+    },
+    ai_answers: isRec(parts.ai_answers) ? monthAi(partBody(parts, "ai_answers").systems) : null,
     notes: [...recs(notes.notes), ...recs(partBody(parts, "notes_google").notes)].map((n) => str(n.text)).filter(Boolean),
     updates: recs(isRec(notes.updates) ? notes.updates.events : null).filter((e) => typeof e.id === "string").map((e) => ({
       id: str(e.id), platform: str(e.platform), title: str(e.title), event_date: str(e.event_date), end_date: strOrNull(e.end_date),

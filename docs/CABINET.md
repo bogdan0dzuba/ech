@@ -2781,6 +2781,7 @@ GA4: текущий день;
   422 `bad_month`, 404 `report_not_found`.
   Проект из заголовка вкладки (решение 107);
   поддержке открыт, части Google ей приходят как `support_hidden` без чисел (решение 110).
+  Части `articles`, `articles_google` и `ai_answers` (решение __PR__) есть у отчетов с `rules_version` 2: вклад статей за месяц, три лучшие статьи, замеры нейросетей; состав в docs/MONTHLY-REPORT.md.
   Экран: «Аналитика» → «Отчеты по месяцам» и `/analytics/months/ГГГГ-ММ`
 - **GET /api/notify/mail, PUT /api/notify/mail**
   Что делает: письма о том, что нужно действие, и о готовом отчете (Issue #626, docs/EMAIL.md).

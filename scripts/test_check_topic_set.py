@@ -227,10 +227,10 @@ class Check(unittest.TestCase):
 class Returns(unittest.TestCase):
     """Выводы о прежних статьях и страницах доходят до нового набора (Issue #2067)."""
 
-    def returns(self, *topics, pages=PAGES, previous=()):
+    def returns(self, *topics, pages=PAGES, previous=(), **found):
         raw = body(*topics)
         clean = cts.check(raw, BRIEF, list(pages))[2]
-        errors, notes = cts.returns(raw, clean, list(pages), list(previous))
+        errors, notes = cts.returns(raw, clean, list(pages), list(previous), **found)
         return [f for _, f, _ in errors], [text for _, _, text in notes]
 
     def test_author_answers_about_own_pages(self):
@@ -241,6 +241,23 @@ class Returns(unittest.TestCase):
             self.assertEqual(self.returns(t, topic("шкаф купе на заказ", pages=value)), ([], []), value)
         for pages in ((), [("https://shop.ru/", "Мебель", "")]):  # привязывать нечего
             self.assertEqual(self.returns(t, pages=pages), ([], []))
+
+    def test_page_people_already_find_needs_a_topic(self):
+        first, second = PAGES[0][0], "https://shop.ru/krovati"
+        for named, left in (([first], [second]), ([second, "http://www.shop.ru/divany/"], []), ([], [first, second])):
+            errors, notes = self.returns(topic("кухонный уголок", pages=named), found=[first, second])
+            self.assertEqual((errors, len(notes)), ([], len(left) > 0), named)
+            self.assertEqual([url for url in (first, second) if url in "".join(notes)], left)
+
+    def test_mark_of_found_pages_is_the_servers(self):
+        src = (HERE.parent / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
+        self.assertIn(f'\nFOUND_MARK = "{cts.FOUND_MARK}"\n', src)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "site-pages.tsv"
+            self.assertEqual(cts.read_found(p), [])
+            p.write_text("# new_articles=index_share_hold\n" + cts.FOUND_MARK + "https://a.ru/x\n# url\ttitle\th1\nhttps://a.ru/x\tA\tB\n",
+                         encoding="utf-8")
+            self.assertEqual((cts.read_found(p), cts.read_pages(p)), (["https://a.ru/x"], [("https://a.ru/x", "A", "B")]))
 
     def test_groups_of_the_former_set_keep_their_names(self):
         new = [{**topic(q, pages=[]), "cluster": c} for q, c in (
@@ -293,6 +310,11 @@ class Cli(unittest.TestCase):
             (inp / "site-pages.tsv").write_text("# url\ttitle\th1\nhttps://shop.ru/divany\tДиваны\t\n", encoding="utf-8")
             no = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
             self.assertEqual((no.returncode, "поля pages нет ни у одной темы" in no.stdout), (1, True), no.stdout)
+            (inp / "site-pages.tsv").write_text(cts.FOUND_MARK + "https://shop.ru/divany\nhttps://shop.ru/divany\tДиваны\t\n",
+                                                encoding="utf-8")
+            good.write_bytes(body(topic("кухонный уголок", pages=[])))
+            ok = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
+            self.assertEqual((ok.returncode, "ни одна тема не называет: https://shop.ru/divany." in ok.stdout), (0, True), ok.stdout)
             good.write_bytes(body(topic("кухонный уголок"), source="manual"))  # набор сотрудника решает человек
             ok = subprocess.run([*cmd, str(good), "--manual"], capture_output=True, text=True)
             self.assertEqual((ok.returncode, "прежнего набора" in ok.stdout), (0, False), ok.stdout)

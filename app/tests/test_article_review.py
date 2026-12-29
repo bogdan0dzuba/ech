@@ -47,6 +47,7 @@ from echo_api.models import (
     ArticleSearchDay,
     Publication,
     Site,
+    SitePageDay,
     SitePageWindow,
     StrategyTopicSet,
     YandexQaDay,
@@ -1027,3 +1028,61 @@ def test_strategy_prefers_own_articles_over_old_pages(db, full, old, pages_clock
     assert other["article_feedback"]["groups"]["silent"] == 0  # такой группы в нынешнем наборе нет
     both = both["topics"][0]["reasons"]
     assert "по статьям" in both and "по страницам" not in both
+
+
+# ---- страницы, которые люди находят в поиске: отметка автору набора тем --------------------------------------------
+
+MONDAY = date(2026, 12, 28)
+FOUND_LAST = date(2026, 12, 20)  # воскресенье за неделю до понедельника: эти дни сборщик уже не перечитывает
+FOUND_FIRST = FOUND_LAST - 89 * DAY
+
+
+def put_page_days(db, cid, *rows, first=FOUND_FIRST, last=FOUND_LAST):  # noqa: F811
+    """Собранные дни окна. rows: (ключ страницы, визиты, из них из поиска[, день]); без дня визиты стоят в середине."""
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    per_day = {}
+    for key, visits, search, *day in rows:
+        per_day.setdefault(day[0] if day else first + 40 * DAY, []).append([key, visits, search, None])
+    for i in range((last - first).days + 1):
+        got = per_day.get(first + i * DAY, [])
+        db.add(SitePageDay(client_id=cid, site_id=site.id, subject=str(site.metrika_counter_id), day=first + i * DAY,
+                           basis="b", leads_set=None, fetched_at=NOW,
+                           data={"rows": got, "other": [0, 0, None], "no_page": [0, 0, None], "cut": None,
+                                 "total": [sum(r[1] for r in got), sum(r[2] for r in got), None]}))
+    db.commit()
+
+
+def test_found_pages_are_former_pages_with_visits_from_search(db, full):  # noqa: F811
+    published(db, full, "nasha", FIRST90 - DAY)
+    ours = site_pages.page_key(article_results.site_pages(db, full)[0][1])
+    put_page_days(db, full, (NAME + "/malo", 90, rv.FOUND_VISITS - 1), (NAME + "/hvataet", 3, rv.FOUND_VISITS),
+                  (NAME + "/mnogo", 40, 40), (NAME, 99, 99), (NAME + "/z/*", 99, 99), (ours, 99, 99))
+    assert rv.found_pages(db, full, MONDAY) == [NAME + "/mnogo", NAME + "/hvataet"]
+    db.execute(Article.__table__.update().values(withdrawn_at=NOW))  # снятая статья «страницей до нас» не была
+    db.commit()
+    assert ours not in rv.found_pages(db, full, MONDAY)
+
+
+def test_found_pages_change_once_a_week(db, full):  # noqa: F811
+    outside = [(NAME + "/rano", 9, 9, FOUND_FIRST - DAY), (NAME + "/pozdno", 9, 9, FOUND_LAST + DAY)]
+    put_page_days(db, full, (NAME + "/kray", 2, 2, FOUND_FIRST), (NAME + "/kray", 1, 1, FOUND_LAST), *outside,
+                  first=FOUND_FIRST - 7 * DAY, last=FOUND_LAST + 7 * DAY)
+    assert rv.found_pages(db, full, MONDAY) == [NAME + "/kray"]
+    assert rv.found_pages(db, full, MONDAY + 7 * DAY) == [NAME + "/pozdno"]
+    db.execute(SitePageDay.__table__.delete().where(SitePageDay.day == FOUND_LAST - DAY))
+    db.commit()
+    assert rv.found_pages(db, full, MONDAY) == []  # дня нет: неполную сумму за вывод не выдаем
+
+
+def test_found_pages_belong_to_the_connected_counter_of_the_client(db, full):  # noqa: F811
+    other = make_client(db, n=2, counter=COUNTER)
+    put_page_days(db, full, (NAME + "/a", 9, 9))
+    assert (rv.found_pages(db, full, MONDAY), rv.found_pages(db, other, MONDAY)) == ([NAME + "/a"], [])
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    site.metrika_counter_id = COUNTER + 1
+    db.commit()
+    assert rv.found_pages(db, full, MONDAY) == []
+    site.metrika_counter_id = COUNTER
+    conns.get(db, full).status = "revoked"
+    db.commit()
+    assert rv.found_pages(db, full, MONDAY) == []

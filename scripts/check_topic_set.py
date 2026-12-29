@@ -17,7 +17,8 @@ model`, и в запросе, активе и отрасли не должно �
 Источник ценности (topic_value.py): asset начинается с источника, его слова в кавычках стоят в брифе. Сервер asset хранит как есть.
 Выводы о прежних статьях и страницах (Issue #2067, `returns`): у набора треда поле pages заполнено хотя бы у одной темы
 или стоит пустым списком (страниц о тех же услугах нет), иначе ошибка; группа прежнего набора без прежнего имени в новом
-это замечание: сервер продолжит ее под похожим именем или выводы о ней пропадут.
+это замечание: сервер продолжит ее под похожим именем или выводы о ней пропадут. Страница, которую люди уже находят в
+поиске (отметка сервера FOUND_MARK), а ни одна тема не называет, тоже замечание.
 Подборка компаний своей отрасли («лучшие агентства», «топ-10 студий») темой не бывает (ranking, docs/CONTENT-QUALITY.md, раздел 8);
 сервер этого не проверяет.
 
@@ -45,6 +46,7 @@ SEGMENT_SHOWS = 10  # показов в месяц у запроса стран�
 ASSET_MIN = 10  # как generation_input.ASSET_MIN: короче выгрузка для генерации тему пропустит (тест сверяет)
 MONTH_RE = re.compile(r"\d{4}-\d{2}")
 SET_RE = re.compile(r"\d{4}-\d{2}-\d{2}")  # имя файла набора без расширения
+FOUND_MARK = "# from_search="  # как app/echo_api/generation_input.FOUND_MARK (тест сверяет)
 # Подборка компаний: клиент в ней сам участник, и первое место у него это реклама под видом обзора. Слова перечислены нарочно:
 # «рейтинг компании», «вывести сайт в топ», «лучшая база компаний», «лучшие школьные рюкзаки» остаются темами, как и вопросы:
 # «как выбрать лучшее агентство», «можно ли верить рейтингам».
@@ -126,6 +128,12 @@ def read_pages(path: Path) -> list:
         cols = (line.split("\t") + ["", ""])[:3]
         out.append(tuple(cols))
     return out
+
+
+def read_found(path: Path) -> list:
+    """Страницы, которые люди уже находят в поиске: отметки сервера в site-pages.tsv. Нет файла или отметок: пусто."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    return [line.removeprefix(FOUND_MARK).strip() for line in lines if line.startswith(FOUND_MARK)]
 
 
 def read_articles(cdir: Path) -> list:
@@ -265,13 +273,19 @@ def previous_groups(cdir: Path, body_bytes: bytes, today: str | None = None) -> 
     return []
 
 
-def returns(body_bytes: bytes, clean: dict, pages: list, previous: list) -> tuple[list, list]:
+def returns(body_bytes: bytes, clean: dict, pages: list, previous: list, found: list = ()) -> tuple[list, list]:
     """(ошибки, замечания): дойдут ли до нового набора выводы о прежних страницах и статьях. previous: имена групп
-    прежнего набора; пару им ищет то же правило, что на сервере (topic_groups)."""
+    прежнего набора; пару им ищет то же правило, что на сервере (topic_groups). found: страницы из read_found."""
     errors, notes = [], []
     if any(not st.is_home(url) for url, _, _ in pages) and not any(
             isinstance(t.get("pages"), list) for t in json.loads(body_bytes)["topics"]):
         errors.append((None, "pages", CODES["no_page_answer"]))
+    linked = {_page(url) for t in clean["topics"] for url in t.get("pages", ())}
+    loose = [url for url in found if _page(url) not in linked]
+    if loose:
+        notes.append((None, "pages", "люди уже находят в поиске, а ни одна тема не называет: %s. Страницу об услуге брифа "
+                                     "назовите у тем этой услуги, об остальных (контакты, вакансии) напишите в описании "
+                                     "PR, почему не подошли" % ", ".join(loose)))
     names = {st.topic_key(t["cluster"]) for t in clean["topics"]}
     groups = topic_groups.Groups((t["cluster"] for t in clean["topics"]), [previous])
     for name in previous:
@@ -303,7 +317,7 @@ def main(argv=None) -> int:
     raw, pages = args.set.read_bytes(), read_pages(args.input / "site-pages.tsv")
     errors, notes, clean = check(raw, brief, pages, args.manual, read_articles(args.input), wk.client_rows(args.input)[1])
     if clean is not None and not args.manual:
-        more = returns(raw, clean, pages, previous_groups(args.input, raw))
+        more = returns(raw, clean, pages, previous_groups(args.input, raw), read_found(args.input / "site-pages.tsv"))
         errors, notes = errors + more[0], notes + more[1]
     if clean is not None:
         keys = wk.client_rows(args.input)[1]

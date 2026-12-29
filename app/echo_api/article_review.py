@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 from echo_api import article_contribution as ac
 from echo_api import article_days as ad
 from echo_api import article_opportunities as ao
-from echo_api import article_reading, article_results, search_updates, site_pages, topic_groups
+from echo_api import article_reading, article_results, search_updates, site_page_days, site_pages, topic_groups
 from echo_api import connections as conns
 from echo_api import site_health as sh
 from echo_api import strategy as st
@@ -66,6 +66,9 @@ FEEDBACK_OLD_DAYS = 90  # статья старше этого была в по�
 FEEDBACK_MIN_ARTICLES = 3  # столько старых статей без визитов, чтобы судить о группе, а не об одной статье
 FEEDBACK_SITE_VISITS = 50  # визитов из поиска на весь сайт за окно: меньше, и дело не в группе тем, а в сайте
 LEADS_POINTS, VISITS_POINTS, SILENT_POINTS = 1.0, 0.5, -1.0
+# отметка автору набора тем (found_pages): ниже, чем у вывода о группе, потому что это подсказка, какие страницы к
+# темам привязать, а прибавку к баллу дает сумма по группе
+FOUND_VISITS = 3
 
 _ORDER = {"technical": 0, "recommendation": 1, "observe": 2, "keep": 3, "no_data": 4, "out_of_scope": 5}
 
@@ -512,6 +515,35 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     return out
 
 
+def _one_page(key: str) -> bool:
+    """Ключ одной страницы: не главная (она не про одну услугу) и не скрытый адрес, под которым их несколько."""
+    return not site_pages._hidden(key) and site_pages.split_key(key)[1] != "/"
+
+
+def _ours(db: Session, client_id) -> set:
+    """Ключи наших вышедших статей, и снятых тоже: их визиты остаются в числах, а страницей «до нас» они не были."""
+    return {site_pages.page_key(url) for url in db.scalars(select(Publication.url).where(
+        Publication.client_id == client_id, Publication.channel == "site", Publication.url.is_not(None)))}
+
+
+def found_pages(db: Session, client_id, monday: date) -> list[str]:
+    """Ключи страниц, которые были на сайте до нас и которые люди находят в поиске (Метрика, FEEDBACK_DAYS дней): первой
+    та, куда приходит больше людей. Числа дальше этой функции не идут. Окно кончается за неделю до понедельника monday:
+    такие дни Метрика уже не пересчитывает, поэтому список меняется раз в неделю. Нет хотя бы одного дня окна: пусто."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    subject = sh.subject_of("goals", site) if site is not None else None
+    if subject is None or sh.gate("goals", site, conns.get(db, client_id)) is not None:
+        return []
+    last = monday - timedelta(days=8)
+    window = site_page_days.snapshot(db, client_id, subject, last - timedelta(days=FEEDBACK_DAYS - 1), last, None)
+    if window is None:
+        return []
+    ours = _ours(db, client_id)
+    found = [(-search, key) for key, _visits, search, _leads in window.data["cur"]["rows"]
+             if search >= FOUND_VISITS and key not in ours and _one_page(key)]
+    return [key for _search, key in sorted(found)]
+
+
 def page_feedback(db: Session, client_id, topics) -> dict:
     """Что прежние страницы сайта (не наши статьи) говорят о группах тем: ответ того же вида, что topic_feedback.
     Страницы к группе привязывает набор тем (поле pages), числа за 90 дней берутся из снимка страниц входа Метрики
@@ -525,7 +557,7 @@ def page_feedback(db: Session, client_id, topics) -> dict:
         cluster = st.topic_key(t.get("cluster") or "")
         for url in t.get("pages") or []:
             key = site_pages.page_key(url)
-            if cluster and key and not site_pages._hidden(key) and site_pages.split_key(key)[1] != "/":
+            if cluster and key and _one_page(key):
                 groups.setdefault(key, set()).add(cluster)
     if not groups:
         out["reason"] = "no_page_links"
@@ -535,9 +567,7 @@ def page_feedback(db: Session, client_id, topics) -> dict:
         out["reason"] = report["reason"] or report["status"]
         return out
     out.update(status="ok", **report["range"])
-    # и снятые статьи: их визиты остаются в снимке 90 дней, а страницей «до нас» они не были
-    ours = {site_pages.page_key(url) for url in db.scalars(select(Publication.url).where(
-        Publication.client_id == client_id, Publication.channel == "site", Publication.url.is_not(None)))}
+    ours = _ours(db, client_id)
     sums: dict[str, list[int]] = {}
     for row in report["rows"]:
         mine = groups.get(row["key"], ())

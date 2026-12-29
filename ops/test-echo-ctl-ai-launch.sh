@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Решение __PR__: echo-ctl ai-launch: ключи доходят до python только стандартным вводом, наружу (публичный журнал Actions) идут
+# Решение 1988: echo-ctl ai-launch: ключи доходят до python только стандартным вводом, наружу (публичный журнал Actions) идут
 # только строки «итог:» из закрытых слов. Root не нужен: python и релиз заменены заглушками.
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

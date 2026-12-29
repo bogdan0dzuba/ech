@@ -42,8 +42,8 @@ GUIDANCE = {
     "calc_error": "Ошибка в расчете. Пересчитайте все числа и итоги.",
     "step_unworkable": "Совет не сработает или его результат ничего не доказывает. Пройдите шаги по порядку и проверьте, что "
                        "вывод следует из них.",
-    "search_rule": "Нарушено правило из изменений Google и Яндекса (названо ниже). Приведите в соответствие с ним названные "
-                   "места и весь остальной текст.",
+    "search_rule": "Нарушено правило из изменений Google и Яндекса. Приведите в соответствие с ним названные места и весь "
+                   "остальной текст.",
     "keyword_insert": "Фраза вставлена ради запроса и к теме не относится. Уберите ее.",
     "no_own_link": "Нет ссылки на подходящую страницу этого сайта или шага к заявке в конце. Возьмите адреса из списка страниц "
                    "в task.md: 1-3 ссылки по смыслу и один следующий шаг в последнем абзаце.",
@@ -84,7 +84,8 @@ LINE = re.compile(r"^[ \t*`-]*(?:(?P<month>20\d\d-\d\d)/)?(?P<n>\d{1,3})(?:-[a-z
 PASSED = re.compile(r"[*`]*пройдено[*`]*\s*\.?[*`]*", re.IGNORECASE)  # любое слово после «пройдено» может быть оговоркой: это отказ
 NUMBERS = r"((?:\d{1,4}(?:\s*[-–,и]\s*)?)+)"
 MAX_LINES = 40
-RULE_ID = re.compile(r"\b(?:google|yandex)-[a-z0-9]+(?:[-_][a-z0-9]+)*")  # id записи справочника при коде search_rule
+RULE_ID = re.compile(r"\b(?:google|yandex)-[a-z0-9]+(?:[-_][a-z0-9]+)*", re.IGNORECASE)  # id записи при коде search_rule
+NO_RULE = "правило не названо: сверьте текст со всеми правилами из изменений Google и Яндекса в task.md"
 RECORDS = Path(__file__).resolve().parents[1] / "content" / "echo-ai" / "updates" / "records"
 
 
@@ -122,7 +123,7 @@ def parse_comment(body: str) -> dict:
         key = (m.group("month"), int(m.group("n")))
         codes, points = [c for c in GUIDANCE if c in words], _numbers(r"пункт\w*", rest, max(POINTS))
         if "search_rule" in codes:  # какое правило: id записи идет вместе с кодами, текст правила берется из справочника
-            codes += dict.fromkeys(RULE_ID.findall(rest))
+            codes += dict.fromkeys(x.lower() for x in RULE_ID.findall(rest))
         new = (bool(PASSED.fullmatch(rest.strip())) and not codes and not points, codes, points,
                _numbers(r"строк\w*", rest, 9999)[:MAX_LINES])
         if key not in out or out[key][0]:
@@ -137,6 +138,8 @@ def marks_text(marks: dict) -> list:
     out = []
     for (month, n), (passed, codes, points, lines) in marks.items():
         why = [*codes, *(f"пункт {p}" for p in points)] or ["причина не названа кодом"]
+        if "search_rule" in codes and not rule_lines(c for c in codes if RULE_ID.fullmatch(c)):
+            why.append("ВНИМАНИЕ: id правила не найден в справочнике, допишите его")
         out.append(f"{month + '/' if month else ''}{n:02d}: " + ("пройдено" if passed else ", ".join(why)
                    + (f"; строки {', '.join(map(str, lines))}" if lines else "")))
     return out
@@ -248,7 +251,8 @@ def topic_text(slug: str, tries: list, same_brief: bool) -> list:
     codes = [c for c in GUIDANCE if any(c in t.codes for t in failed)]
     points = sorted({p for t in failed for p in t.points} - {CODE_POINT.get(c) for c in codes})
     lines += [f"- {c}: {GUIDANCE[c]}" for c in codes] + [f"- {POINTS[p]}" for p in points]
-    lines += rule_lines(dict.fromkeys(x for t in failed for x in t.codes if RULE_ID.fullmatch(x)))
+    if "search_rule" in codes:
+        lines += rule_lines(dict.fromkeys(x for t in failed for x in t.codes if RULE_ID.fullmatch(x))) or [f"- {NO_RULE}"]
     if not codes and not points:
         lines.append(f"- {UNKNOWN}")
     return [*lines, ""]

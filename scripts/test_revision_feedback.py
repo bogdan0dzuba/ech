@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import revision_feedback as rf
 
@@ -67,6 +68,21 @@ class Parse(unittest.TestCase):
         self.assertIn("- search_rule: ", text)
         self.assertIn("- правило google-2026-12-spam: Одна статья закрывает вопрос целиком", text)
         self.assertNotIn("google-net-takogo", text)
+
+    def test_search_rule_without_a_known_id_is_not_silent(self):
+        self.assertEqual(self.one("07: search_rule Google-2026-12-spam")[1], ["search_rule", "google-2026-12-spam"])
+        for line, extra in (("07: search_rule", []), ("07: search_rule google-2026-12", ["google-2026-12"])):
+            self.assertIn("ВНИМАНИЕ", rf.marks_text(rf.parse_comment(line))[0], line)
+            text = "\n".join(rf.topic_text("razmery", [rf.Attempt("b", "s", A, False, ["search_rule", *extra])], True))
+            self.assertIn(rf.NO_RULE, text)
+        self.assertNotIn("ВНИМАНИЕ", rf.marks_text(rf.parse_comment("07: search_rule google-2026-12-spam"))[0])
+
+    def test_record_without_advice_gives_no_rule_text(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rf, "RECORDS", Path(d)):
+            (Path(d) / "google").mkdir()
+            for i, advice in enumerate(("null", '""', '"  "', "5")):
+                (Path(d) / "google" / f"google-{i}.json").write_text(f'{{"article_advice": {advice}}}', encoding="utf-8")
+            self.assertEqual(rf.rule_lines([f"google-{i}" for i in range(5)]), [])
 
     def test_word_ymyl_is_not_a_code(self):
         self.assertEqual(self.one("07: fact_wrong; ymyl: нет")[1], ["fact_wrong"])

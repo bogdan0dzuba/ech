@@ -31,7 +31,7 @@
 | Граница | Правило | Где в коде | Что покраснеет при поломке |
 | --- | --- | --- | --- |
 | Интернет и API | изменяющий запрос только с Origin кабинета, пределы частоты и размера тела | `main.py` (`guard`), `source_limit.py`, `body_limit.py` | `test_admin_ai_keys.py`, `test_admin_totp.py` (Origin), `test_rate_limit.py`, `test_body_limit.py`, `test_body_budget.py` |
-| Cookie сеанса (решение __PR__) | ставит только сам api. (`__Host-`), две с одним именем это отказ; до 15.02.2027 годится и прежнее имя, только у сеансов, выданных до перехода | `session_cookie.py` | `test_session_cookie.py` |
+| Cookie сеанса (решение 2029) | ставит только сам api. (`__Host-`), две с одним именем это отказ; до 15.02.2027 годится и прежнее имя, только у сеансов, выданных до перехода | `session_cookie.py` | `test_session_cookie.py` |
 | Любой ввод | странное и огромное значение дает отказ, а не сбой | модели маршрутов | `test_odd_input.py`: все маршруты |
 | Проект и проект | каждая строка с `client_id` отбирается по проекту запроса | `api_routes.py` (`current`), `projects.py` | `test_projects_isolation.py`: новая таблица без записи в `ISOLATION` роняет тест |
 | Клиент и админка | роль, раздел, для подключивших приложение второй фактор | `admin_routes.py`, `access.py`, `mfa.py` | `test_admin_ai_keys.py` (матрица маршрутов), `test_admin_totp.py` |

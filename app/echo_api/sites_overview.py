@@ -492,9 +492,9 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
                 "yandex": _source([sources["metrika"]["state"], sources["webmaster"]["state"]]),
                 "google": google,
                 "site": "off" if cid not in sites else site_connections.PUBLISH.get(publish, "unknown"),
-                "telegram": site_connections.CHANNEL.get(channels[TgChannel].get(cid), "off"),
-                "vk": site_connections.CHANNEL.get(channels[VkChannelAccess].get(cid), "off"),
-                "threads": site_connections.CHANNEL.get(channels[ThreadsChannelAccess].get(cid), "off"),
+                "telegram": site_connections.CHANNEL.get(channels[TgChannel].get(cid, ""), "off"),
+                "vk": site_connections.CHANNEL.get(channels[VkChannelAccess].get(cid, ""), "off"),
+                "threads": site_connections.CHANNEL.get(channels[ThreadsChannelAccess].get(cid, ""), "off"),
             },
             "articles": {"published": count["pubs"]["published"], "in_review": count["articles"]["in_review"]},
             "package": {k: plan[k] for k in ("title", "kind", "started_on", "ends_on", "days_left")} | {

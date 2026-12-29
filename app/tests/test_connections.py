@@ -162,17 +162,18 @@ def test_connect_flow_errors(web, db, gw):
 def test_connect_state_cannot_be_used_without_or_with_other_session(web, db, gw):
     sign_in(web)
     state = state_of(connect_start(web))
-    nonce = web.cookies.get("echo_oauth_nonce", path="/auth/yandex")
+    [name] = [c.name for c in web.cookies.jar if c.name.startswith("echo_oauth_nonce_")]  # своя у проекта
+    nonce = web.cookies.get(name, path="/auth/yandex")
     # без сессии
     anon = TestClient(app, follow_redirects=False)
-    anon.cookies.set("echo_oauth_nonce", nonce, path="/auth/yandex")
+    anon.cookies.set(name, nonce, path="/auth/yandex")
     r = anon.get("/auth/yandex/callback", params={"code": "c", "state": state})
     assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["session_expired"]}
     # чужая сессия (другой клиент) с тем же state и nonce
     gw.info = y.YandexUser("2002", "petr", "Петр")
     other = TestClient(app, follow_redirects=False)
     sign_in(other)
-    other.cookies.set("echo_oauth_nonce", nonce, path="/auth/yandex")
+    other.cookies.set(name, nonce, path="/auth/yandex")
     gw.exchanged.clear()
     r = other.get("/auth/yandex/callback", params={"code": "c", "state": state})
     assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["oauth_failed"]}
@@ -248,15 +249,16 @@ def test_engine_choice_keeps_the_counter_written_meanwhile(web, db, gw):
 def test_omitted_counter_is_read_under_the_lock(web, db, gw, monkeypatch, meanwhile, answer):
     sign_in(web)
     web.put("/api/site", json={"url": "https://example.ru", "engine": "unknown"}, headers=H)
-    taken = api_routes.projects.site_taken
+    check, late = api_routes._check_site_domain, [meanwhile]
 
-    def slow(*args):  # между чтением сайта и блокировкой его успели изменить
-        with session_factory()() as other:
-            other.execute(update(Site).values(**meanwhile))
-            other.commit()
-        return taken(*args)
+    def slow(*args):  # между чтением сайта и блокировкой его успели изменить (вторая проверка идет уже под ней)
+        if late:
+            with session_factory()() as other:
+                other.execute(update(Site).values(**late.pop()))
+                other.commit()
+        return check(*args)
 
-    monkeypatch.setattr(api_routes.projects, "site_taken", slow)
+    monkeypatch.setattr(api_routes, "_check_site_domain", slow)
     r = web.put("/api/site", json={"url": "https://example.ru", "engine": "other"}, headers=H)
     db.expire_all()
     assert (r.status_code, *db.execute(select(Site.url, Site.metrika_counter_id)).one()) == answer
@@ -670,8 +672,9 @@ def test_connect_callback_refuses_member(web, db, gw, api):
     member = TestClient(app, follow_redirects=False)
     sign_in(member)
     owner_state = state_of(connect_start(web))
-    nonce = web.cookies.get("echo_oauth_nonce", path="/auth/yandex")
-    member.cookies.set("echo_oauth_nonce", nonce, path="/auth/yandex")
+    [name] = [c.name for c in web.cookies.jar if c.name.startswith("echo_oauth_nonce_")]  # своя у проекта
+    nonce = web.cookies.get(name, path="/auth/yandex")
+    member.cookies.set(name, nonce, path="/auth/yandex")
     r = member.get("/auth/yandex/callback", params={"code": "c", "state": owner_state})
     assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["oauth_failed"]}
 

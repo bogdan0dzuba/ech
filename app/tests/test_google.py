@@ -1215,6 +1215,29 @@ def test_google_state_of_a_foreign_or_forged_site_is_refused(genv, web, db, gw, 
     assert count(db, Client) == 3 and count(db, AppUser) == 2  # ничего не создано
 
 
+def test_connecting_google_to_two_sites_in_two_tabs_finishes_both(genv, web, db, gw, ggw):
+    """Issue #478: у каждого сайта своя cookie, вторая вкладка не сбивает первую."""
+    sign_in(web)
+    first, second = web.get("/api/me").json()["client"]["id"], _new_project(web)
+    states = [state_of(_start_at(web, pid)) for pid in (first, second)]
+    for state in states:
+        r = web.get("/auth/google/callback", params={"code": "c", "state": state})
+        assert query_of(r) == {"connected": ["google"]}
+    assert set(_google_conns(db)) == {first, second}
+    assert not [c.name for c in web.cookies.jar if "nonce" in c.name]
+
+
+def test_owner_who_became_a_member_before_google_answered_connects_nothing(genv, web, db, gw, ggw):
+    """Issue #478: «Подключить» нажал владелец, а вернулся из Google уже участник."""
+    sign_in(web)
+    state = state_of(start(web))
+    db.execute(update(Membership).values(role="member"))
+    db.commit()
+    r = web.get("/auth/google/callback", params={"code": "c", "state": state})
+    assert query_of(r) == {"connect_error": ["oauth_failed"], "provider": ["google"]}
+    assert not _google_conns(db)
+
+
 def test_google_start_for_a_site_where_the_person_is_only_a_member_is_refused(genv, web, db, gw, ggw):
     sign_in(web)
     own = web.get("/api/me").json()["client"]["id"]

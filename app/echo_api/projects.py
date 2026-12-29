@@ -254,13 +254,15 @@ def site_taken(db: Session, user: AppUser, site_url: str, own_id: uuid.UUID | No
     """Тот же сайт (имя без www) уже есть в другом проекте человека. own_id: проект, который проверяем (его не считаем).
 
     Вызывать после блокировки строки человека (create, put_site): иначе две правки в разных проектах обходят правило.
+    С own_id и после блокировки строки сайта: по ней решается, меняется ли адрес.
     """
-    # Адрес своего проекта не меняется: ни старый резерв перехода, ни общий сайт команды не мешают его настройке.
+    # Адрес своего проекта не меняется: настройке не мешают ни дубль, заведенный до этого правила (Issue #478),
+    # ни старый резерв перехода, ни общий сайт команды. Второго такого сайта запрос не заводит.
     stored = db.scalar(select(Site.url).where(Site.client_id == own_id)) if own_id else None
-    if not stored or _host(stored) != _host(site_url):
-        if reserved(db, user, site_url) or team_site(db, user, site_url):
-            return True
-    return existing_site(db, user, site_url, own_id)
+    if stored and _host(stored) == _host(site_url):
+        return False
+    return (reserved(db, user, site_url) or team_site(db, user, site_url)
+            or existing_site(db, user, site_url, own_id))
 
 
 def reserved(db, user, site_url, *, exclude=None) -> bool:

@@ -185,20 +185,20 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
           <ClientActions row={c.row} canRename={c.can_rename_slug} canSupport={!f.opens} canManageService={canSetPlan(me)} onChanged={onChanged} start={/\/format\/?$/.test(pathname) ? id + key : null}>
             <Part title="Ход работы">
               <Steps p={c.progress} />
-              <p className="small muted"><StageBadge stage={c.stage} ready={c.ready} /> {STAGE[c.stage].hint}.</p>
+              <p className="small muted"><StageBadge stage={c.stage} ready={c.ready} /> {c.row.site_off ? "Работа стоит: сайт отключен клиентом" : STAGE[c.stage].hint}.</p>
             </Part>
             {/* Две готовности раздельно (решение 926): аналитика не ждет блога, неподключенный блог не прячет проблем аналитики. */}
             {f.site && <Part title="Аналитика и публикация">{states}</Part>}
             <Part title="Что подключено" aside={<UpdatedAt sources={c.sources} />}>
               <ul className="cl-sources">
-                {c.sources.map((s) => <SourceRow key={s.key} s={s} />)}
+                {c.sources.map((s) => <SourceRow key={s.key} s={s} siteOff={Boolean(c.row.site_off)} />)}
                 <li className="cl-source">
                   <div className="cl-source-head">
                     <b>Публикация статей</b>
-                    <PublishBadge state={c.publish?.state ?? null} />
+                    {c.row.site_off ? <Badge plain>Остановлена</Badge> : <PublishBadge state={c.publish?.state ?? null} />}
                   </div>
                   <p className="small muted">
-                    {c.publish === null
+                    {c.row.site_off ? "Стоит вместе с сайтом." : c.publish === null
                       ? "Состояние публикации не прочиталось."
                       : publishFixText(c.publish.fix ?? c.publish.reason) ?? publishLabel(c.publish.state).label}
                   </p>
@@ -405,7 +405,7 @@ function UpdatedAt({ sources }: { sources: AdminClientSource[] }) {
   return <span className="small muted">Данные Яндекса обновлены: {last ? fmtDate(last) : "нет данных"}</span>;
 }
 
-function SourceRow({ s }: { s: AdminClientSource }) {
+function SourceRow({ s, siteOff }: { s: AdminClientSource; siteOff: boolean }) {
   const st = sourceLook(s.key, s.state, s);
   const l = sourceLines(s.key, s.state, s);
   const google = s.key === "gsc" || s.key === "ga4";
@@ -417,7 +417,7 @@ function SourceRow({ s }: { s: AdminClientSource }) {
       </div>
       {l.reason && <p className="small muted">{l.reason}</p>}
       <p className="xs muted">{l.checked}</p>
-      {s.state !== "ok" && <p className="small"><span className="muted">Что делать: </span>{l.advice}</p>}
+      {s.state !== "ok" && !(siteOff && s.state === "off") && <p className="small"><span className="muted">Что делать: </span>{l.advice}</p>}
       {s.parts.length > 0 && (
         <ul className="cl-parts">
           {s.parts.map((p) => (

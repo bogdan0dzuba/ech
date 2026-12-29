@@ -305,6 +305,14 @@ def test_dzen_repeats_the_telegram_post(sample, db):
     db.commit()
     assert shown(web, aid)[0]["to_dzen"] is False  # Дзен берет статью лентой
     assert web.get(f"/api/articles/{aid}").json()["to_dzen"] is True
+    site = update(Publication).where(Publication.article_id == aid, Publication.channel == "site")
+    for flag in ({"maybe_posted": True}, {"restore_check": True}, {"status": "published"}):
+        db.execute(site.values(**flag))
+        db.commit()
+        assert web.get(f"/api/articles/{aid}").json()["to_dzen"] is False
+        db.execute(site.values(maybe_posted=False, restore_check=False, status="pending"))
+        db.commit()
+        assert web.get(f"/api/articles/{aid}").json()["to_dzen"] is True
     for values in ({"segment": "Стройка"}, {"segment": "", "status": "rejected"}):
         db.execute(update(Article).where(Article.id == aid).values(**values))
         db.commit()

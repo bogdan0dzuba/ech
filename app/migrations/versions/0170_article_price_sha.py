@@ -21,10 +21,10 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    for table in ('article', 'article_variant'):
-        op.add_column(table, sa.Column('price_sha', sa.String(64), nullable=True))
+    op.add_column('article', sa.Column('price_sha', sa.String(64), nullable=True))
+    op.add_column('article_variant', sa.Column('price_sha', sa.String(64), nullable=True))
 
 
 def downgrade() -> None:
-    for table in ('article_variant', 'article'):
-        op.drop_column(table, 'price_sha')
+    op.drop_column('article_variant', 'price_sha')
+    op.drop_column('article', 'price_sha')

@@ -272,7 +272,7 @@ describe("Аудит сайта: контракт v2", () => {
   it("после контакта у вида проблемы страницы и совет", async () => {
     const pages = { ...v2.pages, scope: "all", checked: 30, issues: [{ id: "no_title", title: "Нет title", severity: "error", count: 3, of: 30, pages: ["/catalog/", "/about/"], fix: "Добавьте title" }] };
     await show("/audit/r1", owner, { getAuditReport: vi.fn().mockResolvedValue({ ...detail, ...v2, pages }) });
-    expect(await screen.findByText("/catalog/, /about/")).toBeTruthy();
+    expect(await screen.findByText("/catalog/; /about/")).toBeTruthy();
     expect(screen.getByText(/Добавьте title/)).toBeTruthy();
   });
 

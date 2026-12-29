@@ -4,15 +4,16 @@
 (статус no_data), не «проблема» и не «в порядке»; позиции, трафик и попадание в ответы нейросетей не обещаются.
 Проверки лежат в реестре REGISTRY (id, группа geo или site, вес заметности 1-10, функция с текстом находки и советом);
 добавить проверку = написать функцию с декоратором @check. Открытая часть («треть», округление вверх) это самые
-заметные находки: проблемы по убыванию веса, затем остальное; состав фиксируется при сборке отчета. Остальное (с пояснением
+заметные находки: проблемы (ошибки раньше предупреждений), затем остальное; состав фиксируется при сборке отчета. Остальное (с пояснением
 и что исправить) открывается после заявки. Итоги (число проблем) считаются по всем проверкам.
 """
 from echo_api import audit_pages  # noqa: E402
+from echo_api.robots_txt import ANSWER_BOTS, TRAINING_BOTS  # noqa: E402
 
 SLOW_MS = 3000  # главная отвечает дольше: замечание (один запрос с нашего сервера, не замер для людей)
 MAX_REDIRECTS_OK = 2
 GROUPS = ("geo", "site")  # geo: готовность к нейросетям (без обещаний попадания в ответы); site: сайт целиком для поиска.
-# Страницы (группа seo_pages: 14 проверок на страницу из обхода sitemap) считаются отдельно, не реестром сайта.
+# Страницы (группа seo_pages: 14 проверок на страницу из обхода) считаются отдельно, не реестром сайта.
 SHARE_DIV = 3  # открытая часть: треть проверок (округление вверх), самые заметные
 
 OK, PROBLEM, NO_DATA = "ok", "problem", "no_data"
@@ -68,21 +69,42 @@ def check_robots(r):
         return _check("robots", title, PROBLEM, "Файла robots.txt нет",
                       "По адресу /robots.txt файла нет. Роботы ходят по сайту без подсказок, а адрес карты сайта им "
                       "сообщить негде.",
-                      "Создать файл robots.txt в корне сайта: правила для служебных разделов и строка Sitemap с адресом карты сайта.")
-    if block.get("blocks_all") or block.get("blocks_yandex"):
-        who = "всех роботов" if block.get("blocks_all") else "робота Яндекса"
+                      "Создать файл robots.txt в корне сайта: правила для служебных разделов и строка Sitemap с адресом карты сайта.",
+                      severity="warning")
+    who = ("Яндекса и Google" if block.get("blocks_all") else "Яндекса" if block.get("blocks_yandex") else
+           "Google" if block.get("blocks_google") else None)
+    if who:
         return _check("robots", title, PROBLEM, "robots.txt закрывает сайт от %s" % who,
-                      "В robots.txt для %s стоит запрет на весь сайт (Disallow: /). Страницы не будут "
-                      "обходиться и попадать в поиск." % who,
+                      "В robots.txt роботам %s запрещен весь сайт (Disallow: /). Страницы, которые не открыты отдельной "
+                      "строкой Allow, поиск не читает." % who,
                       "Убрать строку Disallow: / для рабочего сайта. Если сайт еще в разработке, вернуть запрет только на время работ.")
-    return _check("robots", title, OK, "robots.txt есть, сайт для роботов не закрыт",
-                  "robots.txt найден, запрета на весь сайт нет.")
+    return _check("robots", title, OK, "robots.txt есть, поиску сайт не закрыт",
+                  "robots.txt найден, запрета на весь сайт для роботов Яндекса и Google нет.")
+
+
+# чем плох сертификат (site_probe.CERT_PROBLEMS): важность, находка, что видит человек, что исправить
+CERTS = {
+    "expired": ("error", "Сертификат сайта просрочен", "Срок сертификата вышел или еще не наступил: браузеры показывают "
+                "предупреждение вместо сайта.", "Продлить сертификат у хостинга и включить автоматическое продление."),
+    "self_signed": ("error", "Сертификат сайта самодельный", "Сертификат выпустил сам сервер, а не удостоверяющий центр: "
+                    "браузеры показывают предупреждение вместо сайта.",
+                    "Поставить сертификат удостоверяющего центра, у хостинга он обычно бесплатный."),
+    "name": ("error", "Сертификат выпущен на другой адрес", "В сертификате указан не этот адрес сайта: браузеры показывают "
+             "предупреждение вместо сайта.", "Выпустить сертификат на этот адрес, с www и без."),
+    "untrusted": ("warning", "Сертификату доверяют не все браузеры", "Проверить сертификат до конца не удалось. Так бывает, "
+                  "когда сервер не отдает промежуточный сертификат или сертификат выпущен российским удостоверяющим центром: "
+                  "часть браузеров сайт откроет, часть покажет предупреждение.",
+                  "Попросить хостинг установить полную цепочку сертификатов или сертификат, который принимают все браузеры."),
+}
 
 
 @check("https", "site", 7)
 def check_https(r):
     title = "Защищенное соединение (HTTPS)"
     block = r.get("https")
+    if r.get("tls") in CERTS:  # известно и тогда, когда сам сайт из-за этого не открылся
+        severity, found, why, fix = CERTS[r["tls"]]
+        return _check("https", title, PROBLEM, found, why, fix, severity=severity)
     if not _is_ok(block):
         return _no_data("https", title, (block or {}).get("reason") if isinstance(block, dict) else None)
     if not block.get("final_https"):
@@ -225,22 +247,26 @@ def _geo_no_data(cid, title, r):
 
 @check("geo_ai_bots", "geo", 9, needs_crawl=True)
 def check_geo_ai_bots(r):
-    title = "ИИ-роботы не закрыты в robots.txt"
+    title = "Сайт открыт для нейросетей (robots.txt)"
     c = r.get("crawl") if isinstance(r.get("crawl"), dict) else {}
     robots = c.get("robots") if isinstance(c.get("robots"), dict) else {}
     if robots.get("status") != "ok":
         return _no_data("geo_ai_bots", title, "robots.txt не удалось прочитать")
-    blocked = (robots.get("ai") or {}).get("blocked") or []
-    if blocked:
-        names = ", ".join(blocked[:6])
-        return _check("geo_ai_bots", title, PROBLEM, "robots.txt закрывает ИИ-роботов: %s" % names,
-                      "В robots.txt для роботов %s стоит запрет на весь сайт. Нейросети с поиском не смогут читать "
-                      "страницы, чтобы опираться на них в ответах. Если запрет сделан намеренно, это ваше решение." % names,
-                      "Если сайт должен упоминаться в ответах нейросетей, открыть этих роботов (убрать Disallow: /). "
-                      "Закрывать или нет, решает владелец сайта.", severity="warning")
-    return _check("geo_ai_bots", title, OK, "ИИ-роботы в robots.txt не закрыты",
-                  "Среди известных ИИ-роботов (GPTBot, ClaudeBot, PerplexityBot, Google-Extended, Яндекса и других) "
-                  "закрытых целиком в robots.txt нет.")
+    ai = robots.get("ai") or {}
+    closed = [ANSWER_BOTS[b] for b in ai.get("blocked") or []]
+    if closed:
+        names = ", ".join(closed)
+        return _check("geo_ai_bots", title, PROBLEM, "robots.txt закрывает сайт от нейросетей: %s" % names,
+                      "В robots.txt роботам этих нейросетей запрещен весь сайт (%s). Они не прочитают страницы и не сошлются на них "
+                      "в ответах. Если запрет сделан намеренно, это ваше решение." % names,
+                      "Если сайт должен появляться в ответах нейросетей, открыть их роботов: %s." %
+                      ", ".join(ai["blocked"]), severity="warning")
+    training = [TRAINING_BOTS[b] for b in ai.get("training") or []]
+    note = (" Закрыты только роботы, которые собирают тексты для обучения моделей (%s): на ответы со ссылками это не влияет."
+            % ", ".join(training) if training else "")
+    return _check("geo_ai_bots", title, OK, "Нейросетям сайт в robots.txt не закрыт",
+                  "Роботам, которые ищут ответы для людей (%s), запрета на весь сайт нет.%s" %
+                  (", ".join(ANSWER_BOTS.values()), note))
 
 
 @check("geo_text_in_html", "geo", 8, needs_crawl=True)
@@ -248,9 +274,11 @@ def check_geo_text(r):
     title = "Текст главной есть в коде страницы"
     c = _crawl_ok(r)
     home = _home(c) if c else None
-    if home is None or home.get("truncated"):
+    if home is None:
         return _geo_no_data("geo_text_in_html", title, r)
     words = home.get("words", 0)
+    if words < 60 and home.get("truncated"):
+        return _no_data("geo_text_in_html", title, "главная слишком большая, прочитано только ее начало")
     if words < 60:
         return _check("geo_text_in_html", title, PROBLEM, "В коде главной мало текста (%d слов)" % words,
                       "В исходном коде главной около %d слов видимого текста. Если остальное подгружается скриптами, "
@@ -284,34 +312,40 @@ def check_geo_markup(r):
 def check_geo_structure(r):
     title = "Структура заголовков страниц"
     c = _crawl_ok(r)
-    pages = [p for p in (c or {}).get("pages", []) if isinstance(p.get("status"), int) and p["status"] < 400]
+    pages = [p for p in (c or {}).get("pages", []) if audit_pages._ok_page(p) and not p.get("js_shell")]
     if not pages:
         return _geo_no_data("geo_structure", title, r)
-    good = sum(1 for p in pages if p.get("h1") == 1 and p.get("h2", 0) >= 1)
+    good = sum(1 for p in pages if p.get("h1") and p.get("h2"))
     share = good / len(pages)
     if len(pages) >= 2 and share < 0.5:
         return _check("geo_structure", title, PROBLEM, "У %d из %d страниц нет четкой структуры заголовков" % (len(pages) - good, len(pages)),
-                      "Страницы с одним h1 и подзаголовками h2 понятнее и роботам, и нейросетям: из них проще взять ответ на вопрос. "
+                      "Страницы с заголовком h1 и подзаголовками h2 понятнее и роботам, и нейросетям: из них проще взять ответ на вопрос. "
                       "Такая структура есть у %d из %d проверенных страниц." % (good, len(pages)),
-                      "Выделять тему страницы одним h1, разделы подзаголовками h2, вопросы клиентов отдельными заголовками.",
+                      "Выделять тему страницы заголовком h1, разделы подзаголовками h2, вопросы клиентов отдельными заголовками.",
                       severity="info")
     return _check("geo_structure", title, OK, "Структура заголовков есть у %d из %d страниц" % (good, len(pages)),
-                  "Страниц с одним h1 и подзаголовками h2: %d из %d проверенных." % (good, len(pages)))
+                  "Страниц с заголовком h1 и подзаголовками h2: %d из %d проверенных." % (good, len(pages)))
 
 
 @check("geo_contacts", "geo", 4, needs_crawl=True)
 def check_geo_contacts(r):
-    title = "Контакты компании в коде главной"
+    title = "Контакты компании на сайте"
     c = _crawl_ok(r)
     home = _home(c) if c else None
     if home is None:
         return _geo_no_data("geo_contacts", title, r)
     if home.get("contacts"):
-        return _check("geo_contacts", title, OK, "Телефон или почта найдены в коде главной",
-                      "На главной есть ссылка на телефон или почту либо контакты в разметке.")
-    return _check("geo_contacts", title, PROBLEM, "Контактов в коде главной не найдено",
-                  "В коде главной нет ссылок tel: и mailto: и контактов в разметке. Нейросети и поиск реже берут сведения о компании, "
-                  "которые нельзя проверить.",
+        return _check("geo_contacts", title, OK, "Телефон или почта есть на главной",
+                      "На главной есть телефон или почта: ссылкой, текстом или в разметке.")
+    other = next((p for p in c["pages"] if audit_pages._has_html(p) and p.get("contacts")), None)
+    if other:
+        return _check("geo_contacts", title, OK, "Телефон или почта есть на странице %s" % audit_pages._short_path(other["url"]),
+                      "На главной контактов в коде нет, но они есть на другой странице сайта.")
+    if home.get("js_shell"):
+        return _no_data("geo_contacts", title, "содержимое главной создает скрипт, робот его не видит")
+    return _check("geo_contacts", title, PROBLEM, "Контактов на проверенных страницах не найдено",
+                  "На проверенных страницах нет телефона и почты ни ссылкой, ни текстом, ни в разметке. Нейросети и поиск реже "
+                  "берут сведения о компании, которые нельзя проверить.",
                   "Добавить на главную телефон и почту ссылками (tel:, mailto:) и контакты в разметке Organization.",
                   severity="info")
 
@@ -345,9 +379,11 @@ def build(probe_result, crawl=None, final=True):
 
 
 def preview_ids(checks):
-    """Самые заметные находки: сначала проблемы по убыванию веса, затем в порядке (ok, нет данных) тоже по весу."""
+    """Самые заметные находки: сначала проблемы (ошибки раньше предупреждений, при равенстве по весу), затем в порядке и
+    нет данных по весу."""
     rank = {PROBLEM: 0, OK: 1, NO_DATA: 2}
-    order = sorted(range(len(checks)), key=lambda i: (rank[checks[i]["status"]], -checks[i]["weight"], i))
+    order = sorted(range(len(checks)), key=lambda i: (rank[checks[i]["status"]], audit_pages.SEV_RANK.get(checks[i].get("severity"), 0),
+                                                      -checks[i]["weight"], i))
     count = -(-len(checks) // SHARE_DIV)
     return [checks[i]["id"] for i in order[:count]]
 
@@ -373,13 +409,9 @@ def preview(stored):
     return {"checks": checks, "totals": totals(stored["checks"], shown)}
 
 
-# Проверки, которые дописываются в полный отчет позже (асинхронно); пока в ответе со статусом «готовится». В итоги не входят.
-PENDING = ({"id": "ai_mentions", "group": "geo", "title": "Упоминают ли ваш сайт нейросети", "status": "preparing"},)
-
-
 def full(stored):
     checks = [{k: v for k, v in c.items() if k != "weight"} for c in stored["checks"]]
-    return {"checks": checks, "pending": [dict(p) for p in PENDING],
+    return {"checks": checks, "pending": [],  # поле договора: сайт и кабинет его читают, отложенных проверок нет
             "totals": totals(stored["checks"], stored["checks"])}
 
 

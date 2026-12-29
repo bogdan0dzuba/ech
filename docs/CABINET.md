@@ -2972,7 +2972,9 @@ GA4: текущий день;
   PR: Issue #604
 - **GET /api/site/articles-ai**
   Что делает: какие вышедшие статьи Google показал в ответах ИИ за 28 дней (Issue #2036, docs/AI-VISIBILITY.md, раздел 2): только чтение, сервисы не вызываются.
-  Ответ: `status` (ok, no_data, error), `reason` (`no_articles`, `not_collected_yet`, `other_site`, `support_hidden` и причины закрытого доступа к Google), `from`, `to`, `fetched_at`, `stale` (старше 3 дней или набор статей уже другой; без показов тогда `not_collected_yet`), `articles` (о скольких статьях Google мог сказать), `shown` (сколько показал; 0 это ответ, а не сбой), `last_error` (прежние числа, последняя попытка не удалась);
+  Ответ: `status` (ok, no_data, error), `reason` (`no_articles`, `not_collected_yet`, `other_site`, `support_hidden` и причины закрытого доступа к Google), `from`, `to`, `fetched_at`, `stale` (старше 3 дней или набор статей уже другой;
+  без показов тогда `not_collected_yet`), `articles` (о скольких статьях Google мог сказать), `shown` (сколько показал;
+  0 это ответ, а не сбой), `last_error` (прежние числа, последняя попытка не удалась);
   `items[]` по убыванию показов: `publication_id`, `title`, `url`, `published_on`, `impressions`, `clicks`.
   Режиму поддержки маршрут закрыт (403), сотруднику на просмотре числа скрыты (`support_hidden`).
   PR: Issue #2036

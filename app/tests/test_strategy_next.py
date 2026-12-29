@@ -1,7 +1,9 @@
 """Планы статей без кнопок (strategy_next): следующий план, согласование системой, условия, изоляция, гонки, сводка."""
 import json
 import os
+import uuid
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from notify_support import make_article, make_published
@@ -33,6 +35,7 @@ from echo_api.models import (
     Strategy,
     StrategyTopicPin,
     StrategyTopicReview,
+    StrategyTopicSet,
     StrategyTopicVeto,
 )
 from echo_api.notify import digest
@@ -477,6 +480,68 @@ def test_topic_nobody_writes_does_not_hold_the_next_plan(auto, db, monkeypatch):
     age(15, 15)
     assert tick(db) == 1 and current(db, cid) == ("ok", 2)
     assert set(QUERIES) - set(old) <= set(planned(versions(db, cid)[-1]))
+
+
+DEMAND = {"count": 90, "month": "2026-12", "region": "Россия", "checked_at": "2026-12-10", "source": "wordstat"}
+
+
+def new_set(db, cid, queries, demand=DEMAND, **over):
+    """Набор тем позже действующего, как его кладет доставка: числа спроса уже в карточках."""
+    old = svc.topic_set_of(db, cid, svc.site_of(db, cid))
+    fields = {"brief_sha": old.brief_sha, "site_url": old.site_url, **over}
+    db.add(StrategyTopicSet(id=uuid.uuid4(), client_id=cid, site_id=old.site_id, source="model", generator="тред",
+                            sha256="f" * 64, imported_at=datetime.now(UTC), **fields,
+                            topics=[{**old.topics[0], "query": q, "demand": demand} for q in queries]))
+    db.commit()
+
+
+def test_plan_made_before_demand_was_measured_is_replaced_once(auto, db):
+    """Лида 29.12 (#1879): 26 тем плана без спроса ждали автора, хотя набор с числами давно загружен."""
+    cid, row = auto
+    write(db, cid, planned(row)[:1], published=False)
+    new_set(db, cid, ("ремонт кухонной мойки", "замена дверных петель"))
+    assert strategy_next.writing(db, cid)  # до замены по плану пишут
+    assert tick(db) == 1 and current(db, cid) == ("ok", 2)
+    assert set(planned(versions(db, cid)[-1])) == {"ремонт кухонной мойки", "замена дверных петель"}
+    new_set(db, cid, ("побелка потолка в кухне",))
+    assert tick(db) == 0 and len(versions(db, cid)) == 2  # у тем нового плана числа есть: ждет, пока его напишут
+
+
+@pytest.mark.parametrize("case", ("no_numbers", "same_topics", "old_brief", "old_site", "client_approves", "rejected", "stock"))
+def test_plan_without_demand_stays(auto, db, case):
+    cid, row = auto
+    query = "ремонт кухонной мойки"
+    over = {"old_brief": {"brief_sha": "0" * 64}, "old_site": {"site_url": "https://old.example"}}.get(case, {})
+    new_set(db, cid, planned(row) if case == "same_topics" else (query,), None if case == "no_numbers" else DEMAND, **over)
+    if case == "client_approves":
+        svc.set_approval_mode(db, cid, None, False)
+    if case == "rejected":
+        site = svc.site_of(db, cid)
+        db.add(StrategyTopicVeto(client_id=cid, site_id=site.id, topic_key=strategy_next.st.topic_key(query), query=query,
+                                 rejected_at=PAST))
+    if case == "stock":  # готовых статей и так хватает
+        write(db, cid, planned(row)[:2], published=False)
+    db.commit()
+    assert strategy_next.stock(db, cid).outdated is (case == "stock")
+    assert tick(db) == 0 and len(versions(db, cid)) == 1
+
+
+def test_plan_from_the_current_set_is_not_rebuilt(auto, db):
+    """Число есть у темы резерва, а в план она не попала: этот же набор дал бы тот же план, и сборка шла бы каждый час."""
+    cid, row = auto
+    ts = svc.topic_set_of(db, cid, svc.site_of(db, cid))
+    ts.topics = [t if t["query"] in planned(row) else {**t, "demand": DEMAND} for t in ts.topics]
+    db.commit()
+    assert strategy_next.stock(db, cid).outdated is False and tick(db) == 0
+
+
+def test_replaced_topics_do_not_take_the_paid_volume(auto, db, monkeypatch):
+    cid, row = auto
+    seen = []
+    monkeypatch.setattr(service_package, "open_package", lambda *a: SimpleNamespace(started_on=date(2099, 1, 1)))
+    monkeypatch.setattr(service_package, "remaining_of", lambda *a, extra_queued, **k: seen.append(extra_queued) or 1)
+    new_set(db, cid, ("ремонт кухонной мойки",))
+    assert is_due(db, cid) and seen == [0]
 
 
 def test_update_of_an_old_article_does_not_make_the_plan_a_leftover(auto, db):

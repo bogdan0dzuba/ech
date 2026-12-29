@@ -74,6 +74,7 @@ class Stock(NamedTuple):
     known: frozenset  # ключи тем действующего плана
     unwritten: int  # темы плана, статьи по которым еще ждем
     enough: bool  # работы хватает: следующий план пока не нужен
+    outdated: bool = False  # план собран до замера спроса: ненаписанные темы заменит план по новому набору
 
 
 def _quiet(db: Session, client_id, plan: dict) -> bool:
@@ -100,17 +101,38 @@ def _leftover(db: Session, client_id, plan: dict, skipped: list) -> bool:
     return _quiet(db, client_id, plan)
 
 
+def _before_demand(db: Session, client_id, plan: dict) -> bool:
+    """План собран до первого замера спроса: числа нет ни у одной темы, а в новом наборе по тому же брифу есть темы с
+    числом, которых в плане нет. Дописывать такой план значит неделями писать статьи, которых никто не ищет (#1879).
+    Новый план собран уже по этому набору, поэтому замена бывает один раз. Клиенту, который согласует планы сам, его
+    план не меняем."""
+    if st.has_demand(plan["topics"]) or not svc.auto_approves(db, client_id):
+        return False
+    site = svc.site_of(db, client_id)
+    ts = svc.topic_set_of(db, client_id, site) if site is not None else None
+    if site is None or ts is None:
+        return False
+    row = db.scalar(select(Strategy).where(Strategy.site_id == site.id, Strategy.version == plan["version"]))
+    if row is None or row.topic_set_id == ts.id or ts.site_url != site.url or _brief_gap(db, client_id, ts) is not None:
+        return False
+    fresh = writable(db, client_id, ts) - {t["key"] for t in plan["topics"]}
+    fresh -= set(svc._vetoes(db, client_id, site))
+    return any(t.get("demand") and st.topic_key(t["query"]) in fresh for t in ts.topics)
+
+
 def stock(db: Session, client_id) -> Stock:
     cap = service_package.month_cap(db, client_id)[0] or 0
     plan = svc.approved_plan(db, client_id)
-    known, unwritten = frozenset(), 0  # плана не было или он по прежнему брифу или адресу: его никто уже не пишет
+    known, unwritten, outdated = frozenset(), 0, False  # плана не было или он по прежнему брифу или адресу: его никто уже не пишет
     if plan["status"] == "ok":
         known = frozenset(t["key"] for t in plan["topics"])
         rows, skipped = gen.rows_of(db, client_id, [t for t in plan["topics"] if t["decision"] == "new"])
         unwritten = 0 if rows and _leftover(db, client_id, plan, skipped) else len(rows)
-    ahead = unwritten + _waiting_articles(db, client_id)
+        outdated = unwritten > 0 and _before_demand(db, client_id, plan)
+    held = 0 if outdated else unwritten
+    ahead = held + _waiting_articles(db, client_id)
     # без потолка следующий план не нужен, пока осталась хоть какая-то работа
-    return Stock(known, unwritten, unwritten * MONTH_DAYS > cap * UNWRITTEN_DAYS or ahead * MONTH_DAYS > cap * AHEAD_DAYS)
+    return Stock(known, unwritten, held * MONTH_DAYS > cap * UNWRITTEN_DAYS or ahead * MONTH_DAYS > cap * AHEAD_DAYS, outdated)
 
 
 def _waits_approval(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> bool:
@@ -132,7 +154,7 @@ def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> tupl
     тему сверх них. (None, None): план есть. (None, код WHY): план нужен, но собрать его не из чего."""
     if _waits_approval(db, client_id, site, ts):
         return None, None
-    known, unwritten, enough = stock(db, client_id)
+    known, unwritten, enough, outdated = stock(db, client_id)
     if enough:
         return None, None
     if service_hold.service_hold(db, client_id) is not None or not service_package.month_cap(db, client_id)[0]:
@@ -143,7 +165,8 @@ def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> tupl
     if gap is not None:
         return None, gap
     pkg = service_package.open_package(db, client_id)
-    if pkg is not None and service_package.remaining_of(db, pkg, reserve_queue=True, extra_queued=unwritten) <= 0:
+    if pkg is not None and service_package.remaining_of(db, pkg, reserve_queue=True,
+                                                            extra_queued=0 if outdated else unwritten) <= 0:
         return None, "limit"  # оплаченный объем уже занят написанным и согласованным
     closed = known | set(svc._vetoes(db, client_id, site))
     closed |= {k for k, r in svc._reviews(db, client_id, site).items() if r["decision"] == "refuse"}

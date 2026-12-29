@@ -2,12 +2,12 @@
 независимость от публикации. База настоящая; сеть, поисковик и страницы блога поддельные, настоящих адресов нет."""
 import base64
 import threading
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 import pytest
 from sqlalchemy import func, select, text, update
 from test_publisher import FakeClock, make_client, new_article, pub, publisher
-from test_publishing_blog import HOST, SITE, blog_client, confirm, live
+from test_publishing_blog import HOST, SITE, Page, blog_client, confirm, live
 
 from echo_api import blog as b
 from echo_api import indexnow_service as ix
@@ -312,17 +312,25 @@ def test_key_pending_retries_then_succeeds(db):
     assert r.status == "received" and r.attempts == 2
 
 
+def publish_next_day(first_at, day):
+    # За 16 минут до подтверждения первой статьи могут смениться московские сутки (#2026).
+    # Пропускаем одни сутки, затем каждый раз публикуем в полдень по Москве.
+    start = first_at.astimezone(UTC).replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=day + 1)
+    publisher(live(), FakeClock(start)).run_once()
+    publisher(live(), FakeClock(start + timedelta(minutes=16)), live_check=Page()).run_once()
+
+
 def test_closed_pages_do_not_starve_open_ones(db, monkeypatch):
     monkeypatch.setattr(ix, "MAX_LIVE", 2)  # прежний предел «проверять только первые N» оставил бы открытую страницу без очереди
-    cid, _ = published(db)
+    cid, first = published(db)
+    first_at = pub(db, first).published_at
     pages = {}
     for i in range(3):  # слаги раньше «kak-vybrat» по алфавиту, страницы закрыты noindex
         slug = "a%02d" % i
         new_article(db, cid, slug=slug)
         pages["https://%s/%s/" % (HOST, slug)] = Resp(200, "<html></html>", {"x-robots-tag": "noindex"})
     for day in range(1, 4):  # не больше двух статей в сутки на клиента
-        publisher(live(), FakeClock(now() + timedelta(days=day))).run_once()
-        confirm(db, minutes=day * 24 * 60 + 16)
+        publish_next_day(first_at, day)
     pages[URL] = Resp()
     counts, _, sender = run(Site_(pages=pages))
     assert [p["urlList"] for p in sender.sent] == [[URL]] and counts["page_not_live"] == 3
@@ -472,12 +480,12 @@ class Tick:
 
 
 def test_total_budget_stops_probing_and_leaves_rest_for_next_pass(db):
-    cid, _ = published(db)
+    cid, first = published(db)
+    first_at = pub(db, first).published_at
     db.execute(Client.__table__.update().values(site_daily_limit=2))
     for i, day in enumerate(range(1, 3)):
         new_article(db, cid, slug="b%02d" % i)
-        publisher(live(), FakeClock(now() + timedelta(days=day))).run_once()
-        confirm(db, minutes=day * 24 * 60 + 16)
+        publish_next_day(first_at, day)
     site = Site_(pages={URL: Resp(), "https://%s/b00/" % HOST: Resp(), "https://%s/b01/" % HOST: Resp()})
     tick = Tick(step=40.0)  # ключ 40 с, первая страница 80 с, вторая 120 с: срок 100 с истек
     counts = ix.run_once(session_factory(), fetcher=tick.wrap(site), send=(sender := Sender()), budget=100.0, monotonic=tick)

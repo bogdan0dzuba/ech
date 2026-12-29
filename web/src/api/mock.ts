@@ -30,6 +30,7 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi, demoOldTexts } from "./mockOldPosts";
+import { demoAiPlaces } from "./mockAiInsights";
 import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
@@ -5451,6 +5452,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const old = moveTarget;
       moveTarget = null;
       return old;
+    },
+    async getAiPlaces(clientId: string) {
+      await delay(120);
+      needAdmin();
+      return demoAiPlaces(clientId);
     },
     async getClientAsks(clientId: string): Promise<ClientAsks> {
       await delay(120);

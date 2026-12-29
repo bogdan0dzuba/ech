@@ -29,6 +29,7 @@ import { PromotionHome, promotionHold } from "./home/PromotionHome";
 import { PackageNow } from "./home/PackageNow";
 import { SiteLinks } from "./home/SiteLinks";
 import { SiteNow } from "./home/SiteNow";
+import { WorkLinks } from "./home/WorkLinks";
 import { FreshNow } from "./FreshNow";
 import { TopOfPeriod, WorkAndResults } from "./home/Summary";
 import { Done, History, Next } from "./home/WorkLog";
@@ -173,6 +174,7 @@ export default function Home() {
     <>
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <PromotionHome key={me.client.id} state={hold} name={decodeHost(siteHost(me.site?.url) ?? "") || me.client.name} />
+      <WorkLinks />
     </>
   );
   return <ActiveHome notice={notice} />;
@@ -515,13 +517,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           {isTeam(me) && <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />}
         </div>}
         {v10 && <SiteLinks />}
-        {/* «Работа по сайту» у команды лежит в меню аккаунта: аудит и план открываются и отсюда (Issue #137) */}
-        {isTeam(me) && me.site && (
-          <nav className="row" aria-label="Работа по сайту">
-            <Link className="btn sm" to="/audit">Аудит сайта</Link>
-            <Link className="btn sm" to="/plan">План оптимизации</Link>
-          </nav>
-        )}
+        <WorkLinks />
         {v10 && noNumbers && freshShown && freshNow}
         <More wrap={v10}>
         {v10 && <p className="small muted" data-testid="home-launch-summary">{head}</p>}

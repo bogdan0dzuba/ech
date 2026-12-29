@@ -169,6 +169,15 @@ describe("Обзор: первый экран без раскрытия", () => 
     const links = within(screen.getByRole("navigation", { name: "Работа по сайту" }));
     expect(links.getByRole("link", { name: "Аудит сайта" }).getAttribute("href")).toBe("/audit");
     expect(links.getByRole("link", { name: "План оптимизации" }).getAttribute("href")).toBe("/plan");
+    cleanup();
+    // на паузе продвижения у команды ссылки тоже есть
+    cleanup();
+    await show({ me: vi.fn().mockResolvedValue({ ...me, platform_role: "admin", projects: [{ id: "c1", name: "ВентПром", slug: "v", current: true, role: "owner", site_url: site.url, promotion: "paused" }] }) });
+    expect(within(screen.getByRole("navigation", { name: "Работа по сайту" })).getByRole("link", { name: "Аудит сайта" })).toBeTruthy();
+    cleanup();
+    // адреса сайта нет: аудиту и плану нечего открывать
+    await show({ me: vi.fn().mockResolvedValue({ ...me, platform_role: "admin", site: null }) });
+    expect(screen.queryByRole("navigation", { name: "Работа по сайту" })).toBeNull();
   });
 
   it("пункт «Проверить» в «Что изменилось» видит команда, клиент нет", async () => {

@@ -2214,6 +2214,8 @@ class Publication(Base):
     reconcile_first: Mapped[bool] = mapped_column(Boolean, default=False)  # перед повтором сверить (решение человека)
     # строка была в unknown и пост мог выйти: такая строка считается начатой (импорт, удаление, предел), пока сверка
     # не скажет «не найдено» или не выйдет пост
+    # призыв клиента, с которым текст последний раз ушел на площадку или выдан человеку (post_calls.py, миграция 0178)
+    call_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)
     reconcile_errors: Mapped[int] = mapped_column(SmallInteger, default=0)  # подряд сбоев сверки перед повтором
     # строка могла выйти в окне от копии базы до аварии (восстановление, решение 86): до сверки с площадкой по ключу

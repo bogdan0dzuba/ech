@@ -408,7 +408,7 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
             state = "planned" if body else "no_text"
         call = None
         if body is not None:
-            body, call = _with_call(db, art, body, channel, sent=state != "planned")
+            body, call = _with_call(db, art, body, channel, pub if state in ("publishing", "published", "unknown") else None)
         out.append({"channel": channel, "state": state, "body": body, "url": url, "call": call,
                     "to_dzen": channel == "tg" and copied and body is not None,
                     "cover": covers.shown(var.cover) if var is not None and body else None,
@@ -417,10 +417,11 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
     return out
 
 
-def _with_call(db: Session, art: Article, body: str, channel: str, *, sent: bool) -> tuple[str, dict]:
-    """Текст поста с призывом клиента и сам призыв для карточки. fits: False, если площадка с ним пост не примет, тогда
+def _with_call(db: Session, art: Article, body: str, channel: str, sent: Publication | None) -> tuple[str, dict]:
+    """Текст поста с призывом клиента и сам призыв для карточки. sent: строка поста, который ушел или мог уйти: призыв в
+    нем тот, что был при отправке. fits: False, если площадка с ним пост не примет, тогда
     пост уйдет без него. common: призыв для всех постов сети. last: что подставить, когда клиент пишет новый."""
-    text = post_calls.text_for(db, art.client_id, art.id, channel, sent=sent)
+    text = sent.call_text or "" if sent is not None else post_calls.text_for(db, art.client_id, art.id, channel)
     site, site_url = _site_row(db, art.id), _site(db, art.client_id)
     try:
         link = article_link((site.url if site is not None else None) or _page(art, site_url), channel, "0" * TOKEN_LEN)

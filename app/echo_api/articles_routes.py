@@ -584,8 +584,6 @@ class CallBody(BaseModel):
 def put_call(article_id: str, channel: str, body: CallBody, cur: Current = Depends(owner),
              db: Session = Depends(get_db)):
     """Призыв клиента в конце поста: этого или всех в этой сети (every). Пустой text убирает его."""
-    if len(body.text) > MAX_COMMENT:
-        return _error("call_long", 400)
     person_first(db, cur.user.id)
     content.lock_client(db, cur.client.id)  # раньше чтения статьи: импорт и публикатор ждут решения
     still_owner(db, cur)

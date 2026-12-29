@@ -3,6 +3,7 @@
 Клиент пишет строку сам, для одного поста или сразу для всех в этой сети. Нейросеть ее не видит и не меняет: сервер ставит
 строку перед ссылкой на статью, одинаково в карточке, при отправке и в тексте для ручной публикации. Хранится отдельно от
 текста поста (post_call): новый текст статьи или поста призыв не стирает, а в репозиторий статей контакты клиента не уходят.
+С чем пост ушел или выдан человеку, записано в publication.call_text.
 Реклама не проходит: скидки, цены и «купите» запрещены во всех сетях (без пометки erid это нарушение), в Telegram и Threads
 еще и рассказ об услугах. Не помещается в предел площадки: пост уходит без призыва, карточка говорит об этом заранее.
 """
@@ -18,29 +19,32 @@ from echo_api import telegram_publisher
 from echo_api.models import PostCall
 
 from . import promo
-from .announce import _MONEY, _PHONE, LIMITS, text_size, utf16
+from .announce import _BIG, _MONEY, _PHONE, LIMITS, text_size, utf16
 from .marker import ARTICLE_URL_MARK, host_belongs
 from .threads_channel import split_link
 from .vk_channel import plain_text
 
 MAX_CALL = 200  # знаков UTF-16: это строка, а не второй пост
 # куда можно позвать: мессенджеры и соцсети, которые не под запретом, и свой сайт
-HOSTS = frozenset({"t.me", "telegram.me", "vk.com", "vk.ru", "vk.me", "max.ru", "ok.ru", "dzen.ru"})
+HOSTS = frozenset({"t.me", "telegram.me", "vk.com", "m.vk.com", "vk.ru", "vk.me", "max.ru", "ok.ru", "m.ok.ru",
+                   "dzen.ru"})
 
 _ADDRESS = re.compile(r"(?:(\w+)://)?((?:[\w-]+\.)+(?:[a-z][a-z0-9-]+|рф|рус|онлайн|сайт|дети|бел|укр))(?![\w-])(?::\d+)?(?:[/?#]\S*)?", re.I)
 _MENTION = re.compile(r"(?<![\w.@/])@[A-Za-z]\w{3,31}(?![\w@.]*@)")
-_MARKUP = re.compile(r"[\[\]{}<>*`|\\]|://\s|__")
+_MARKUP = re.compile(r"[\[\]{}<>*`|\\]|://\s")
 _BIDI = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 # продажа: такой пост нужно помечать как рекламу, поэтому ее нет ни в одной сети
 _SALE = re.compile(
-    r"\b(?:скид(?:к|ок|оч)|промокод|распродаж|акци(?:я|и|ю|ей|ям|ях)\b|акционн|рассрочк|к[эе]шб[эе]к|подар(?:ок|к)|бонус"
-    r"|бесплатн|даром\b|дешев|недорог|выгодн|купи|покупай|покупк|приобре|закаж|заказать|заказыва"
-    r"|(?:сдела|оформ)\w*\s+(?:\w+\s+)?заказ|успе(?:й|вай)|только\s+(?:сегодня|сейчас|до)\b|спецпредложени|специальн\w+\s+предложени"
-    r"|(?:остав|отправ)\w*\s+(?:\w+\s+)?заявк|цен(?:а|ы|у|е|ой|ам|ами|ах)?\b|стоимост|прайс|тариф)", re.I)
+    r"\b(?:\w*скид(?:к|ок|оч)|промокод|купон|распродаж|(?:промо)?акци(?:я|и|ю|ей|ям|ях)\b|акционн|рассрочк|к[эе]шб[эе]к"
+    r"|(?:по)?дар(?:им|ок|к[аиоу])|бонус|бесплат(?:н|ен)|даром\b|дешев|недорог|выгодн|купи|покупай|покупк|приобре"
+    r"|закаж|заказать|заказыва|(?:сдела|оформ)\w*\s+(?:\w+\s+)?заказ|успе(?:й|вай)|только\s+(?:сегодня|сейчас|до)\b"
+    r"|спецпредложени|специальн\w+\s+предложени|(?:остав|отправ)\w*\s+(?:\w+\s+)?заявк|цен(?:а|ы|у|е|ой|ам|ами|ах)?\b|расценк"
+    r"|стоимост|прайс|тариф|лучш(?:ий|ая|ее|ие|их|его|ую|им|ими)\b)|\d\s*%", re.I)
 # рассказ о своих услугах: во ВКонтакте можно, в Telegram и Threads нет (promo.SELLS)
 _PITCH = re.compile(
-    r"\b(?:наш\w{0,3}\s+(?:\w+\s+)?(?:сервис|компани|услуг|продукт|товар|магазин)|мы\s+(?:\w+\s+)?(?:поможем|помогаем|предлагаем|сделаем"
-    r"|делаем|выполн|оказываем|гарант|подберем|настроим|подключим|продаем|производим)|запиш|записаться|записывайтесь)", re.I)
+    r"\b(?:наш\w{0,3}\s+(?:\w+\s+)?(?:сервис|компани|услуг|продукт|товар|магазин|салон|офис|шоурум|склад|студи|мастерск)"
+    r"|(?:с?делаем|оказываем|поможем|помогаем|предлагаем|выполн(?:яем|им)|изготов(?:им|ляем)|производим|подберем"
+    r"|настроим|подключим|гарантируем|продаем)\b|продаж|мы\s+производител|запиш|запис(?:ь|аться|ывайтесь)\b|при(?:ходите|езжайте)|ждем\s+вас)", re.I)
 
 
 class CallError(ValueError):
@@ -57,10 +61,13 @@ def clean(text: str, channel: str, site_url: str) -> str:
     text = re.sub(r"^(?:[-•–—]\s+)+", "", text)  # «- » в начале строки Telegram показал бы пунктом списка
     if not any(ch.isalpha() for ch in text):
         raise CallError("call_empty")
-    if utf16(text) > MAX_CALL:
+    if len(text) > MAX_CALL:
         raise CallError("call_long")
+    # до подсчета длины UTF-16: одиночный суррогат она не переживет
     if _MARKUP.search(text) or any(unicodedata.category(ch) in ("Cc", "Cs", "Co", "Cn") for ch in text):
         raise CallError("call_symbols")
+    if utf16(text) > MAX_CALL:
+        raise CallError("call_long")
     addresses, mentions = list(_ADDRESS.finditer(text)), _MENTION.findall(text)
     rest = _MENTION.sub(" ", _ADDRESS.sub(" ", text))
     if "@" in rest or any(text[:m.start()].endswith("@") for m in addresses) or _PHONE.search(rest):
@@ -72,10 +79,11 @@ def clean(text: str, channel: str, site_url: str) -> str:
     for m in addresses:
         if (m[1] or "https").lower() not in ("http", "https") or not _own(m[2], site_url):
             raise CallError("call_link")
-    # слова проверяем без невидимых знаков и «ё»: иначе «дешёвле» и «ски\u200bдка» прошли бы
-    said = "".join(ch for ch in unicodedata.normalize("NFKC", rest) if unicodedata.category(ch) != "Cf")
+    # слова проверяем без невидимых знаков, ударений и «ё»: иначе «дешёвле» и «ски\u200bдка» прошли бы
+    said = "".join(ch for ch in unicodedata.normalize("NFKC", rest) if unicodedata.category(ch) not in ("Cf", "Mn"))
     said = said.replace("ё", "е").replace("Ё", "Е")
-    if _SALE.search(said) or _MONEY.search(said) or promo.BOAST.search(said):
+    # «№» NFKC превращает в «No», поэтому «№1» ищем и в исходном тексте
+    if _SALE.search(said) or _MONEY.search(said) or _BIG.search(said) or promo.BOAST.search(said) or promo.BOAST.search(rest):
         raise CallError("call_sale")
     if channel not in promo.SELLS and _PITCH.search(said):
         raise CallError("call_pitch")
@@ -110,13 +118,10 @@ def common(db: Session, client_id, channel: str) -> str:
     return row.text if row is not None else ""
 
 
-def text_for(db: Session, client_id, article_id, channel: str, *, sent: bool = False) -> str:
-    """Призыв поста: свой, а без него общий. У отправленного (sent) только записанный при отправке: общий клиент мог
-    завести или сменить позже."""
+def text_for(db: Session, client_id, article_id, channel: str) -> str:
+    """Призыв, с которым пост уйдет: свой, а без него общий."""
     row = _row(db, client_id, channel, article_id)
-    if row is not None:
-        return row.text
-    return "" if sent else common(db, client_id, channel)
+    return row.text if row is not None else common(db, client_id, channel)
 
 
 def last(db: Session, client_id, channel: str) -> str:
@@ -142,13 +147,6 @@ def drop(db: Session, client_id, article_id, channel: str) -> None:
         PostCall.article_id.is_(None) if article_id is None else PostCall.article_id == article_id))
 
 
-def freeze(db: Session, client_id, article_id, channel: str, now: datetime) -> None:
-    """Пост отправляется или текст выдан человеку: общий призыв записывается за постом, чтобы карточка показывала то, что
-    вышло, а не нынешний."""
-    if _row(db, client_id, channel, article_id) is None and (text := common(db, client_id, channel)):
-        put(db, client_id, article_id, channel, text, user_id=None, now=now)
-
-
 # ---------- текст поста ----------
 
 
@@ -159,10 +157,13 @@ def attach(body: str, call: str, channel: str, link: str) -> tuple[str, bool]:
         return body, True
     parts = re.split(r"\n[ \t]*\n", body.strip())
     at = len(parts) - 1 if ARTICLE_URL_MARK in parts[-1] else len(parts)  # ссылка внутри текста: призыв последним
-    head, _, tail = parts[at].rpartition("\n") if at < len(parts) else ("", "", "")
-    if head and ARTICLE_URL_MARK in tail:  # ссылка последней строкой абзаца: призыв между абзацем и ссылкой
-        parts[at:] = [head, tail]
-        at += 1
+    if at < len(parts):
+        head, _, tail = parts[at].rpartition("\n")
+        if head and ARTICLE_URL_MARK in tail and not head.rstrip().endswith(":"):
+            parts[at:] = [head, tail]  # ссылка последней строкой абзаца: призыв между абзацем и ссылкой
+            at += 1
+        elif at and parts[at - 1].rstrip().endswith(":"):
+            at -= 1  # «Вся таблица здесь:» и ссылку не разрываем
     out = "\n\n".join([*parts[:at], call, *parts[at:]])
     return (out, True) if _fits(out.replace(ARTICLE_URL_MARK, link), channel, link) else (body, False)
 

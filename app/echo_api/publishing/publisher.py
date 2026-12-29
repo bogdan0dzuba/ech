@@ -1355,13 +1355,12 @@ class Publisher:
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
                             attempt_sha256=sha, target=target, reconcile_after=None, needs_human=False,
+                            call_text=post_calls.text_for(db, client_id, art.id, pub.channel) or None,
                             merge_tries=case((Publication.merge_tries >= MERGE_STOPPED, Publication.merge_tries),
                                              else_=0), updated_at=now)
                 ).rowcount
                 if done != 1:
                     continue
-                if pub.channel in crosspost.CHANNELS:
-                    post_calls.freeze(db, client_id, art.id, pub.channel, now)
                 report.add("claimed")
                 return Claimed(pub.id, client_id, attempt_id, now, pub.attempts, pub.page_checks, pub.channel, item,
                                sha, recheck, prev[0], prev[1], prev[2], pub.reconcile_errors,

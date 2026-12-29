@@ -1,4 +1,5 @@
 """Призыв клиента в конце поста (publishing/post_calls.py): что принимаем, куда ставим, что уходит. Без сети."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
@@ -8,6 +9,7 @@ from sqlalchemy import func, select, update
 from test_announce import BODY, DESC
 from test_article_announcements_api import MERGE, URL, actions, packet, sha, shown
 from test_crosspost import CHAT, World, article
+from test_person_locks import until_waits
 from test_publisher import SECRET, T0, consent, variant
 
 from echo_api.models import ArticleVariant, Client, Membership, PostCall, Publication, Site, now
@@ -28,7 +30,8 @@ MARK = "{{article_url}}"
     CALL, "Напишите нам в бот: https://t.me/kuhni_bot?start=post", "Поддержка: t.me/kuhni_help.",
     "Подробности на kuhni.ru/kontakty/",
     "Обсудить можно на blog.kuhni.ru", "Спросите в нашей группе vk.com/kuhni",
-    "Напишите нашему специалисту @kuhni_help"])
+    "Напишите нашему специалисту @kuhni_help",
+    "Адрес с телефона: m.vk.com/kuhni", "Пишите: t.me/kuhni_bot?start=a__b", "Отвечаем с 2024 года каждый день"])
 def test_accepted_in_telegram(text):
     assert post_calls.clean(text, "tg", SITE) == text
 
@@ -40,7 +43,9 @@ def test_accepted_in_telegram(text):
     "Бесплатный замер в боте", "Кухни от 90 000 руб.", "Узнайте цену в боте", "Дешёвле, чем у других",
     "Ски\u200bдка в боте",
     "Мы лучшие, пишите в бот", "Оставьте заявку в боте", "Успейте написать в бот", "Подарок за сообщение",
-    "СКИДКИ в боте"])
+    "СКИДКИ в боте",
+    "Кухни №1, пишите", "Ски\u0301дка в боте", "-20% на все кухни", "Кухни от 90000 в боте", "Замер бесплатен",
+    "Купон в боте", "Дарим мойку", "Лучшее качество", "Суперскидка в боте", "Расценки в боте"])
 def test_sale_is_refused_everywhere(text, channel):
     with pytest.raises(post_calls.CallError) as e:
         post_calls.clean(text, channel, SITE)
@@ -48,7 +53,8 @@ def test_sale_is_refused_everywhere(text, channel):
 
 
 @pytest.mark.parametrize("text", [
-    "Мы поможем с проектом, пишите", "Наша компания на связи", "Запишитесь на замер в боте"])
+    "Мы поможем с проектом, пишите", "Наша компания на связи", "Запишитесь на замер в боте",
+    "Оказываем услуги", "Приходите в наш салон", "Продаем кухни", "Запись на замер в боте", "Поможем с проектом"])
 def test_own_services_only_where_selling_is_allowed(text):
     assert post_calls.clean(text, "vk", SITE) == text
     for channel in ("tg", "threads"):
@@ -60,6 +66,7 @@ def test_own_services_only_where_selling_is_allowed(text):
 @pytest.mark.parametrize("text,code", [
     ("   ", "call_empty"), ("...", "call_empty"), ("а" * 201, "call_long"), ("[бот](t.me/kuhni)", "call_symbols"),
     ("Пишите {{article_url}}", "call_symbols"), ("Пишите **сюда**", "call_symbols"), ("Пишите\x00сюда", "call_symbols"),
+    ("Пишите \ud800", "call_symbols"), ("🙂" * 101 + "а", "call_long"),
     ("Пишите на info@kuhni.ru", "call_contact"), ("Звоните +7 (900) 123-45-67", "call_contact"),
     ("Пишите в https://t.me@evil.ru/x", "call_contact"), ("Пишите в t.me/a и t.me/b", "call_links"),
     ("Пишите @kuhni_bot или t.me/kuhni", "call_links"), ("Пишите на evil.ru", "call_link"),
@@ -96,6 +103,8 @@ FACT = "Высоту верхних шкафов считают от столе�
 @pytest.mark.parametrize("body,want", [
     (FACT + "\n\n[Читать статью](" + MARK + ")", FACT.strip() + "\n\n" + CALL + "\n\n[Читать статью](" + MARK + ")"),
     (FACT + "\nЧитать статью: " + MARK, FACT + "\n\n" + CALL + "\n\nЧитать статью: " + MARK),
+    (FACT + "\n\nВся таблица здесь:\n" + MARK, FACT.strip() + "\n\n" + CALL + "\n\nВся таблица здесь:\n" + MARK),
+    (FACT + "\n\nВся таблица здесь:\n\n" + MARK, FACT.strip() + "\n\n" + CALL + "\n\nВся таблица здесь:\n\n" + MARK),
     ("Разбор: " + MARK + "\n\n" + FACT, "Разбор: " + MARK + "\n\n" + FACT.strip() + "\n\n" + CALL)])
 def test_call_stands_before_the_article_link(body, want):
     out, fits = post_calls.attach(body, CALL, "tg", LINK)
@@ -319,3 +328,75 @@ def test_calls_of_another_client_are_not_used(db):
     article(db, w.cid)
     w.run(3)
     assert len(w.tg.items) == 1 and CALL not in w.tg.items[0].body
+
+
+def test_call_removed_while_the_post_waits_for_a_retry(db):
+    """Площадка не приняла пост, клиент убрал общий призыв: повтор уходит без него."""
+    w = World(db, script=["notsent"])
+    w.allow()
+    post_calls.put(db, w.cid, None, "tg", CALL, user_id=None, now=T0)
+    db.commit()
+    aid = article(db, w.cid)
+    while not w.tg.items:
+        w.run()
+    assert [CALL in i.body for i in w.tg.items] == [True] and w.tg_row(aid).status == "pending"
+    post_calls.drop(db, w.cid, None, "tg")
+    db.commit()
+    w.run(3)
+    assert [CALL in i.body for i in w.tg.items] == [True, False] and w.tg_row(aid).status == "published"
+
+
+def test_common_call_added_after_the_text_was_handed_out(db):
+    """Текст скопировали без призыва: вторая копия и запись о выходе те же."""
+    w = World(db)
+    aid = article(db, w.cid, variants=[variant("vk", "Анонс статьи\n\n{{article_url}}")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    assert content.approve_variant(db, w.cid, aid, "vk", var.content_sha256, user_id=None, role="client", now=T0)
+    db.commit()
+    w.run(2)
+    pid = db.scalar(select(Publication.id).where(Publication.article_id == aid, Publication.channel == "vk"))
+    first = content.show_manual_text(db, w.cid, pid, user_id=None, role="client", now=T0, secret=SECRET)
+    post_calls.put(db, w.cid, None, "vk", "Пишите: vk.com/kuhni", user_id=None, now=T0)
+    assert content.show_manual_text(db, w.cid, pid, user_id=None, role="client", now=T0, secret=SECRET) == first
+    assert content.mark_manual_published(db, w.cid, pid, url="https://vk.com/wall-1_2", user_id=None, role="client",
+                                         now=T0, secret=SECRET)
+    assert db.get(Publication, pid, populate_existing=True).published_sha256 == first.sha256
+
+
+def test_failed_post_shows_the_call_of_the_next_try(db):
+    w = World(db, script=["reject"])
+    w.allow()
+    aid = article(db, w.cid)
+    w.run(3)
+    post_calls.put(db, w.cid, None, "tg", CALL, user_id=None, now=T0)
+    db.commit()
+    [a] = crosspost.for_article(db, db.get(content.Article, aid), w.clock())
+    assert a["state"] == "failed" and CALL in a["body"]
+
+
+def test_call_belongs_to_one_network_and_one_client(db):
+    w, x = World(db), World(db, slug="okna")
+    post_calls.put(db, w.cid, None, "tg", CALL, user_id=None, now=T0)
+    for cid, channel in ((w.cid, "vk"), (x.cid, "tg")):
+        assert post_calls.common(db, cid, channel) == post_calls.last(db, cid, channel) == ""
+    aid = article(db, w.cid)
+    post_calls.put(db, w.cid, aid, "tg", "", user_id=None, now=T0 + timedelta(days=1))
+    assert post_calls.last(db, w.cid, "tg") == CALL  # пустой «без призыва» подставлять нечего
+    post_calls.put(db, w.cid, None, "vk", "Другой", user_id=None, now=T0)
+    post_calls.drop(db, w.cid, None, "tg")
+    assert (post_calls.common(db, w.cid, "vk"), db.scalar(select(func.count()).select_from(PostCall))) == ("Другой", 2)
+
+
+def test_project_handed_over_while_the_request_waits(sample, db):
+    """Пока запрос ждал публикатора, проект передали другому: прежний владелец призыв уже не пишет."""
+    web, client, aid = sample
+    cid = client.id
+    with ThreadPoolExecutor(1) as pool:
+        content.lock_client(db, cid)
+        asked = pool.submit(put, web, aid)
+        until_waits(db, asked)
+        assert not asked.done()  # запрос ждет замка клиента, а не читает состояние мимо него
+        db.execute(update(Membership).where(Membership.client_id == cid).values(role="member"))
+        db.commit()
+        assert asked.result(timeout=20).status_code == 403
+    assert db.scalar(select(func.count()).select_from(PostCall)) == 0

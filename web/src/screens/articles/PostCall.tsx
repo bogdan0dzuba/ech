@@ -21,7 +21,7 @@ export const CALL_ERROR: Record<string, string> = {
   call_link: "Эта ссылка не подходит. Можно ссылку на Telegram, ВКонтакте, MAX, Одноклассники, Дзен или ваш сайт.",
   call_sale: "Скидки, цены, «купите» и «закажите» делают пост рекламой, а ее нужно маркировать. Напишите мягче: «Вопросы можно задать в боте».",
   call_pitch: "В этой сети пишем без рекламы услуг. Напишите мягче: «Вопросы можно задать в боте».",
-  call_no_room: "В этот пост призыв не помещается. Сократите его.",
+  call_no_room: "В этот пост призыв не помещается. Сократите его или поставьте во все следующие посты.",
 };
 
 /** Призыв клиента в конце поста, который еще не вышел: добавить, изменить, убрать, у одного поста или у всех в этой сети. */
@@ -46,7 +46,7 @@ export function PostCall({ article, a, busy, act }: {
           <textarea id={id} className="input" rows={2} maxLength={200} value={text} placeholder={SAMPLE[a.channel]} aria-describedby={`${id}-hint`} onChange={(e) => setText(e.target.value)} />
           <span id={`${id}-hint`} className="small muted">Одна ссылка: бот, группа или ваш сайт. Без скидок, цен и телефонов.</span>
         </div>
-        <label><input type="checkbox" checked={every} disabled={busy} onChange={(e) => setEvery(e.target.checked)} /> Ставить во все посты {name}</label>
+        <label><input type="checkbox" checked={every} disabled={busy} onChange={(e) => setEvery(e.target.checked)} /> Ставить во все посты {name}, кроме тех, где вы написали свой</label>
         <div className="row">
           <button className="btn primary" disabled={busy || !text.trim()}>Сохранить призыв</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={() => setText(null)}>Отмена</button>

@@ -1,7 +1,7 @@
 """Призыв клиента в конце поста соцсети (Issue #1131, publishing/post_calls.py).
 
-Только добавляющая: новая пустая таблица, прежний код о ней не знает. Строка без article_id это призыв для всех постов
-сети. Откат удаляет таблицу: посты снова выходят без призывов.
+Только добавляющая: новая пустая таблица и пустой столбец publication.call_text (с каким призывом пост ушел); прежний
+код о них не знает. Строка без article_id это призыв для всех постов сети. Откат удаляет их: посты снова без призывов.
 
 Revision ID: 0178
 Revises: 0170
@@ -40,8 +40,10 @@ def upgrade() -> None:
     )
     op.create_index('uq_post_call_common', 'post_call', ['client_id', 'channel'], unique=True,
                     postgresql_where=sa.text('article_id IS NULL'))
+    op.add_column('publication', sa.Column('call_text', sa.Text(), nullable=True))
 
 
 def downgrade() -> None:
+    op.drop_column('publication', 'call_text')
     op.drop_index('uq_post_call_common', table_name='post_call')
     op.drop_table('post_call')

@@ -121,7 +121,7 @@ export function articleDateCaption(status: ArticleStatus, publishAt: string | nu
   if (publishBlocked(status, target)) return "Не выйдет, пока не подключен блог";
   const ready = status === "approved" || status === "scheduled";
   if (ready && stopped && stopped !== "merge") return "Готова, ждет выпуска";
-  if (waitsNumbers) return "Выйдет, когда соберем числа сайта";
+  if (waitsNumbers) return stopped === "merge" ? "Готова, ждет чисел сайта" : "Выйдет, когда соберем числа сайта";
   if (!publishAt || status === "rejected") return null;
   if (status === "published") return `Опубликована: ${fmt(publishAt)}`;
   if (ready && stopped === "merge") return `Придет запросом в GitHub: ${fmt(publishAt)}`;

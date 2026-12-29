@@ -165,7 +165,7 @@ export function nextFact(planned: HomeResults["planned"] | null, today: string, 
   const waits = planned.queue.find((q) => q.waits_numbers);
   if (waits) return { id: "next", label, value: "Ждем числа сайта", note: join(`${waits.title}.`, NUMBERS_WAIT_NOTE, caveat) };
   if (first && first.after) {
-    return { id: "next", label, value: first.after <= today ? "В ближайшее время" : ddmm(first.after), note: caveat ? `${first.title}. ${caveat}` : first.title };
+    return { id: "next", label, value: first.after <= today ? "В ближайшее время" : ddmm(first.after), note: held ? join(`${first.title}.`, RELEASE_STOP_NOTE[held], caveat) : caveat ? `${first.title}. ${caveat}` : first.title };
   }
   return { id: "next", label, value: "Дата пока не назначена", muted: true, note: join(`В очереди ${arts(planned.queue_total)}: готовим к выходу или ждем слияния на сайте.`, caveat) };
 }

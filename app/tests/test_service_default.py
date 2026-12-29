@@ -530,7 +530,7 @@ def test_site_filled_by_client_keeps_decision(owner, db, monkeypatch):
     item = web.get("/api/articles").json()[0]
     assert (item["auto_accept"], item["publish_target"]) == (False, None)
     assert web.get("/api/articles/auto-accept").json() == {
-        "enabled": False, "turned_off": False, "can_enable": False, **PLACE}
+        "enabled": False, "turned_off": False, "can_enable": False, "stopped": None}
 
 
 @pytest.mark.parametrize(("found", "shown", "problem"), [("published", "published", 0), ("unknown", "failed", 1)])

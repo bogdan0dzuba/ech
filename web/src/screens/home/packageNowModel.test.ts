@@ -101,6 +101,8 @@ describe("Главная: пакет и ход работы", () => {
   it("ожидание чисел доходит из ответа сервера, а не теряется в клиенте API", () => {
     const stopped = planned({ queue: [{ title: "Первая", state: "scheduled", after: "2026-12-30", stopped: "index" }], queue_total: 1 });
     expect(nextFact(stopped, "2026-12-29", null)).toMatchObject({ value: "Сейчас не выходит", note: expect.stringContaining("Google") });
+    const asked = planned({ queue: [{ title: "Первая", state: "scheduled", after: "2026-12-30", stopped: "merge" }], queue_total: 1 });
+    expect(nextFact(asked, "2026-12-29", null)).toMatchObject({ value: "30.12", note: expect.stringContaining("запросом в GitHub") });
     const queue = [{ title: "Первая", state: "scheduled", after: "2026-12-18", waits_numbers: true }, { title: "Вторая", state: "scheduled", after: "2026-12-30", waits_numbers: false }];
     const p = normalizeHomeResults({ ...emptyHomeResults("28"), planned: { queue, queue_total: 2 } }, "28").planned;
     expect(nextFact(p, "2026-12-18", null).value).toBe("Ждем числа сайта");

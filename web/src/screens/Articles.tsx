@@ -46,7 +46,7 @@ const AUTO_NOTE = "Выйдет сама после автоматической
 const AUTO_STOPPED_NOTE = "Решение не нужно. До выхода статью можно вернуть на правки.";
 
 /** Автоматический выход статей: владелец проекта включает и выключает его сам. */
-function AutoAccept({ on, onChange }: { on: boolean; onChange: () => void }) {
+function AutoAccept({ on, stopped, onChange }: { on: boolean; stopped: boolean; onChange: () => void }) {
   const api = useApi();
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState(false);
@@ -69,7 +69,7 @@ function AutoAccept({ on, onChange }: { on: boolean; onChange: () => void }) {
     <div className="article-ask">
       <p className="small">{on
         ? "Статьи, выход которых еще не начат, будут ждать вашего решения. Включить автоматический выход снова можно здесь же."
-        : "Статьи будут выходить на сайт сами после проверки, до выхода их можно вернуть на правки. Сами начнут выходить и готовые статьи, по которым вы еще не принимали решения. Статьи о медицине, праве, финансах и безопасности и старые статьи без отметки о теме по-прежнему ждут вас. Вернуть согласование можно здесь же."}</p>
+        : `Статьи будут выходить на сайт сами после проверки${stopped ? ", когда уйдет причина, названная выше" : ""}, до выхода их можно вернуть на правки. Сами начнут выходить и готовые статьи, по которым вы еще не принимали решения. Статьи о медицине, праве, финансах и безопасности и старые статьи без отметки о теме по-прежнему ждут вас. Вернуть согласование можно здесь же.`}</p>
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="row">
         <button className="btn primary sm" disabled={busy} onClick={() => void change()}>{on ? "Да, согласовывать самому" : "Да, включить"}</button>
@@ -144,7 +144,7 @@ export default function Articles() {
         {!hold && stopped === "merge" && canDecide && <Link className="btn sm" to="/connect?step=access">Подробнее</Link>}
         {canDecide && !hold && <>
           <ApproveAll items={mine} hidden={mine.some((a) => !shown.includes(a))} onDone={(text) => { setProblem(text); q.retry(); }} />
-          {(autoOn || canEnable) && <AutoAccept on={autoOn} onChange={() => { auto.retry(); q.retry(); }} />}
+          {(autoOn || canEnable) && <AutoAccept on={autoOn} stopped={stopped !== null} onChange={() => { auto.retry(); q.retry(); }} />}
         </>}
         {problem && <Banner kind="crit">{problem}</Banner>}
       </section>}

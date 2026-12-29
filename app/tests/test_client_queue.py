@@ -335,5 +335,13 @@ def test_cabinet_names_one_reason_and_publisher_agrees(db, monkeypatch):
 def test_release_stop_from_connection(db, monkeypatch, state, wait, merge, expected):
     cid = make_client(db)
     monkeypatch.setattr(publish_connection, "status", lambda *a: {
-        "state": state, "format_wait": wait, "publisher": "on", "merge": merge})
+        "state": state, "reason": None, "format_wait": wait, "publisher": "on", "merge": merge})
     assert release_stop.reason(db, db.get(Client, cid), T0) == expected
+
+
+def test_manual_section_has_no_stop(db, monkeypatch):
+    """Статьи в раздел сайта ставит сам клиент: «ждет выпуска» было бы ложью."""
+    cid = make_client(db)
+    monkeypatch.setattr(publish_connection, "status", lambda *a: {
+        "state": "manual", "reason": "manual_section", "format_wait": None, "publisher": "off", "merge": None})
+    assert release_stop.reason(db, db.get(Client, cid), T0) is None

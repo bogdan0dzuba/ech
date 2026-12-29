@@ -229,7 +229,7 @@ export default function ArticleView() {
           <p data-server-pending>{publishBlockText({ ready: false, kind: "tilda", reason: "server_pending" })}</p>
         </Banner>
       )}
-      {!saved && a.stopped && a.stopped !== "place" && a.stopped !== "setup" && ( // о подключении говорят плашки выше
+      {!saved && a.stopped && a.publish_target?.ready !== false && ( // о подключении говорят плашки выше
         <Banner kind="info">
           <p data-release-stop={a.stopped}>{RELEASE_STOP_NOTE[a.stopped]}</p>
         </Banner>
@@ -269,7 +269,7 @@ export default function ArticleView() {
         <Body a={a} />
       </section>
       {!saved && <Announcements key={`ann-${a.id}`} article={a} onDone={setOverride} onStale={() => { setNoticeFor({ id, text: "Анонс уже отправляется или вышел. Мы обновили данные." }); setOverride(null); q.retry(); }} />}
-      {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
+      {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} stopped={Boolean(a.stopped)} onPublished={q.retry} />}
       {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} onHold={() => {
         setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });
         void refreshQuiet();

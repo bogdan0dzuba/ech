@@ -51,7 +51,7 @@ from sqlalchemy import func, select
 from echo_api.database import session_factory
 from echo_api.models import IndexnowSubmission, Publication
 
-from . import attention, live_page, restore_guard
+from . import attention, live_page, old_prices, restore_guard
 from .live import LiveSource
 from .marker import MarkerSecretMissing, marker_secret_from_env
 from .publisher import Publisher, telegram_notifier, utcnow
@@ -88,6 +88,7 @@ def status() -> int:
         print("indexnow_reserved_over_1h %d" % stuck)
         for name, n in attention.counts(db).items():
             print("attention_%s %d" % (name, n))
+        print("attention_old_prices %d" % len(old_prices.outdated(db)))
     return 0
 
 

@@ -2071,7 +2071,7 @@ export const scenarios = {
     await field.fill("demo-audit-full-000000000000000000000000000");
     await page.getByRole("button", { name: "Привязать отчет" }).click();
     await page.getByText("Что исправить").waitFor();
-    check(await page.getByText("/catalog/, /about/, /contacts/").isVisible(), "после контакта у вида проблемы страницы видны адреса");
+    check(await page.getByText("/catalog/; /about/; /contacts/").isVisible(), "после контакта у вида проблемы страницы видны адреса");
     check(await page.getByText(/Что сделать:/).first().isVisible(), "после контакта у проблемы есть совет");
     check(await page.getByText("Нет данных", { exact: true }).first().isVisible(), "нет данных не выдано за «в порядке»");
     await page.getByRole("button", { name: "Скачать полный PDF", exact: true }).waitFor();

@@ -34,11 +34,11 @@
   у счетчика с прежними числами такое окно это измеренный ноль (снятый счетчик) и пишется нулем (решение 876);
 - число заявок несет отпечаток набора целей (leads_set): после смены выбора кабинет не показывает число прежнего набора;
 - сбой клиента (Яндекс недоступен, 429, токен отвергнут, наша ошибка) не останавливает остальных клиентов; 429 и
-  Retry-After: ждать внутри прогона не пытаемся, клиент пропускается до следующего прогона (раз в сутки), причина
-  rate_limited; отказ API Метрики (401, 403) статус подключения не меняет (это делает token_health), а обновление
-  просроченного токена через connections.access меняет его, как везде: invalid_grant или нет refresh-токена это
-  needs_action, урезанные права это needs_action с причиной scopes_missing; после этого прогон такого клиента
-  пропускается (needs_action) или идет со свежим токеном;
+  Retry-After: внутри клиента не ждем, причина rate_limited; в суточном запуске на паузе стоит весь его аккаунт
+  Яндекса, а клиент берется еще раз после нее (account_limit, Issue #1777); отказ API Метрики (401, 403) статус
+  подключения не меняет (это делает token_health), а обновление просроченного токена через connections.access меняет
+  его, как везде: invalid_grant или нет refresh-токена это needs_action, урезанные права это needs_action с причиной
+  scopes_missing; после этого прогон такого клиента пропускается (needs_action) или идет со свежим токеном;
 - токены, тела ответов Яндекса и адреса сайтов в журнал не пишутся: только id клиента и код исхода.
 
 Раз в сутки запускается из `token_health.main` (тот же таймер echo-token-health, решение 118, unit-файлы не менялись);
@@ -63,6 +63,7 @@ from echo_api import site_pages as sp
 from echo_api import traffic_sources as ts
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
+from echo_api.collect_run import each_client
 from echo_api.models import Connection, Site, SiteMetric, SiteMetricHistory, now
 from echo_api.yandex_api import METRIKA_NO_ROBOTS, ApiError
 
@@ -353,28 +354,21 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
     ids = due_clients(factory)
     started = time.monotonic()
     stop_at = deadline if deadline is not None else started + RUN_DEADLINE
-    for n, client_id in enumerate(ids):
-        if time.monotonic() > stop_at:
-            counts["not_collected"] = len(ids) - n
-            break
-        try:
-            outcome = collect_client(factory, gateway, api, client_id, Budget(CLIENT_LIMIT, hard_stop), counts)
-        except crypto.KeyUnavailable:
-            counts["key_unavailable"] += 1
-            log.error("ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен")
-            return counts
-        except Exception as e:  # noqa: BLE001 - сбой блокировки, базы: клиент пропускается, остальные собираются
-            log.error("метрика клиента %s: ошибка %s", client_id, type(e).__name__)
-            outcome = "error"
-        counts[outcome] += 1
+
+    def collect(client_id) -> None:
+        counts[collect_client(factory, gateway, api, client_id, Budget(CLIENT_LIMIT, hard_stop), counts)] += 1
+
+    each_client(ids, stop_at, counts, collect, log, "метрика клиента %(client)s: ошибка %(error)s",
+                "ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен", (gateway, api),
+                factory=factory, only_metrika=True)
     return counts
 
 
 # исходы, которые поднимают код выхода 1: сбой у нас или прогон не дошел до всех клиентов. Предохранитель по доле
 # (массовый bad_response после смены формата Метрики, как MASS_MIN в token_health) оставлен отдельной задаче;
 # оповещение о сбое прогона шлет token_health (решение 118).
-FAIL_OUTCOMES = ("key_unavailable", "error", "unreadable", "not_collected", "bad_counter", "bad_metric", "bad_period",
-                 "bad_filter", "client_timeout", "sources_error", "pages_error")
+FAIL_OUTCOMES = ("key_unavailable", "error", "client_failed", "unreadable", "not_collected", "bad_counter",
+                 "bad_metric", "bad_period", "bad_filter", "client_timeout", "sources_error", "pages_error")
 
 
 def failed(counts: Counter) -> bool:

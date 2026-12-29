@@ -730,8 +730,8 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 break
             except (ya.ApiError, ga.ApiError) as e:
                 counts["error_" + (e.code if isinstance(e.code, str) and len(e.code) < 30 else "error")] += 1
-                if not is_google and e.code in ("rate_limited", "token_rejected"):
-                    yandex_stopped = True  # общий для клиента отказ Яндекса: остальные вызовы клиента не делаем
+                if not is_google and e.code == "token_rejected":
+                    yandex_stopped = True  # токен общий; пределы у Метрики и Вебмастера свои (Issue #1777)
                 if source == "search" and e.code == "rate_limited":
                     _webmaster_hold(factory, client_id, subject, getattr(e, "retry_after", None))
                 continue
@@ -839,7 +839,7 @@ def run(factory, yandex=None, google=None, deadline: float | None = None, hard_s
         counts.update(collect_client(factory, client_id, yandex, google, Budget(CLIENT_LIMIT, hard_stop)))
 
     each_client(ids, stop_at, counts, collect, log, "числа дня: клиент %(client)s (%(error)s)",
-                "ключ шифрования токенов недоступен: числа дня не читались", yandex)
+                "ключ шифрования токенов недоступен: числа дня не читались", yandex, factory=factory)
     return counts
 
 

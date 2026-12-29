@@ -774,6 +774,9 @@ def _page_edits_lost(db: Session, client_id, user_id, reason: str) -> None:
 
 
 def _erase(db: Session, row: RepoAccess, reason: str) -> None:
+    from echo_api import dzen_repo  # по месту: он сам читает этот модуль
+
+    dzen_repo.forbid(db, row.client_id, None, lost=True)
     _page_edits_lost(db, row.client_id, None, "site_changed" if reason == "site_changed" else "disconnected")
     db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(
         status="revoked", reason=reason, repo=None, token_enc=None, token_last4=None, token_expires_at=None,

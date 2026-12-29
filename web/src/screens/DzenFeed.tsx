@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
-import type { DzenCheck, DzenFeed as Feed, DzenSetup } from "../api/types";
+import type { DzenCheck, DzenFeed as Feed, DzenRepo as Repo, DzenSetup } from "../api/types";
 import { Banner, plural } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
+import { DzenRepo } from "./DzenRepo";
 import { DzenApply, DzenReadiness, DzenTag, missing, type Act } from "./DzenSteps";
 
 const task = (feed: string, need: Feed["need"]) => `Сделайте на сайте ленту статей для Дзена (RSS 2.0) по адресу ${feed}. Адрес открыт без входа и не закрыт в robots.txt.
@@ -21,8 +22,8 @@ const task = (feed: string, need: Feed["need"]) => `Сделайте на сай
 Проверка: лента открывается в браузере без ошибок, у каждой статьи есть полный текст и картинка.`;
 
 /** Шаги 2-4: подтверждение сайта, готовность ленты и заявка. Подтвердил ли сайт и принял ли ленту Дзен, говорит клиент. */
-export function DzenFeed({ setup, check, owner, busy, act, telegram, onReady }: {
-  setup: DzenSetup; check: DzenCheck | null; owner: boolean; busy: boolean; act: Act; telegram: boolean; onReady: (ready: boolean) => void;
+export function DzenFeed({ setup, repo, refresh, check, owner, busy, act, telegram, onReady }: {
+  setup: DzenSetup; repo: Repo | null; refresh: () => void; check: DzenCheck | null; owner: boolean; busy: boolean; act: Act; telegram: boolean; onReady: (ready: boolean) => void;
 }) {
   const api = useApi();
   const [feed, setFeed] = useState<Feed | null>(null);
@@ -57,6 +58,8 @@ export function DzenFeed({ setup, check, owner, busy, act, telegram, onReady }: 
     return () => tell.current(false);
   }, [ready]);
 
+  // своя лента сайта сломана: поверх нее нашу не предлагаем, чинит тот, кто ведет сайт
+  const ours = blocked || !setup.site || repo?.state === "offer" && shown?.state === "broken" ? null : repo;
   const steps = { setup, owner, busy, act };
   return (
     <div className="stack" data-dzen-feed>
@@ -65,17 +68,18 @@ export function DzenFeed({ setup, check, owner, busy, act, telegram, onReady }: 
       <h3>{blocked ? "Полные статьи с сайта" : setup.status === "accepted" ? "Лента на сайте" : "Шаг 3. Готовность к заявке"}</h3>
       {state === "loading" && <p className="small muted" role="status">Смотрим ленту на сайте…</p>}
       {state === "failed" && <Banner kind="warn">Не удалось проверить ленту. Повторите позже.</Banner>}
-      {shown && <Problem feed={shown} sent={setup.status !== null} pluginUrl={api.sitePluginUrl()} />}
-      {shown && !blocked && setup.status !== "accepted" && <DzenReadiness key={setup.subscribers} {...steps} feed={shown} telegram={telegram} />}
+      {shown && <Problem feed={shown} sent={setup.status !== null} pluginUrl={api.sitePluginUrl()} repo={ours} />}
+      {shown && ours && <DzenRepo repo={ours} site={setup.site!} live={shown.state === "ok"} owner={owner} busy={busy} act={act}><Task feed={shown} /></DzenRepo>}
+      {shown && !blocked && setup.status !== "accepted" && <DzenReadiness key={setup.subscribers} {...steps} keeps={shown.managed || shown.plugin || !!ours && !["offer", "stopped"].includes(ours.state)} feed={shown} telegram={telegram} />}
       {shown?.state === "ok" && setup.status === "accepted" && <p className="small">В ленте {plural(shown.items, "статья", "статьи", "статей")}, {shown.bad > 0 ? `с ошибкой ${shown.bad}` : "ошибок нет"}. <a href={shown.feed!} target="_blank" rel="noopener noreferrer">Открыть ленту</a></p>}
-      {state !== "loading" && !blocked && <div className="row"><button className="btn" type="button" onClick={() => void load()}>Проверить ленту еще раз</button></div>}
+      {state !== "loading" && !blocked && <div className="row"><button className="btn" type="button" onClick={() => { void load(); refresh(); }}>Проверить ленту еще раз</button></div>}
       {apply && <><h3>Шаг 4. Заявка в Дзен</h3><DzenApply {...steps} feed={shown} telegram={telegram} /></>}
     </div>
   );
 }
 
 /** Почему ленты нет и кто ее поставит. Лента читается: ничего. */
-function Problem({ feed, sent, pluginUrl }: { feed: Feed; sent: boolean; pluginUrl: string }) {
+function Problem({ feed, sent, pluginUrl, repo }: { feed: Feed; sent: boolean; pluginUrl: string; repo: Repo | null }) {
   if (feed.state === "no_site" || !feed.feed) return <Banner kind="info">Сначала укажите сайт: Дзен берет ленту только с него.</Banner>;
   if (feed.state === "cyrillic") return <Banner kind="info">Дзен не берет ленту с сайта на кириллическом адресе. Остается перенос из Telegram.</Banner>;
   if (feed.state === "blog_wait") return <Banner kind="info">Лента появится в вашем блоге сама. Сначала закончите подключение блога.</Banner>;
@@ -85,7 +89,12 @@ function Problem({ feed, sent, pluginUrl }: { feed: Feed; sent: boolean; pluginU
   if (feed.plugin) return (
     <Banner kind="info">{text} Ее отдает плагин Echo AI Connect версии 1.7.0 или новее, подключенный кнопкой «Разрешить»: обновите его, и лента появится с первой статьей. Плагин уже такой, а ленты нет: проверьте в WordPress «Настройки», «Чтение», не закрыт ли сайт от поисковых систем. <a href={pluginUrl}>Скачать плагин</a></Banner>
   );
+  if (repo) return repo.state === "offer" ? <Banner kind="info">{text}</Banner> : null; // что с файлом, говорит DzenRepo
   return feed.managed
     ? <Banner kind="info">{text} Echo AI кладет ее в блог сам в течение часа, когда вышла первая статья и блог открыт для поиска.</Banner>
-    : <><Banner kind="info">{text}</Banner><CopyForAi text={task(feed.feed, feed.need)}>Ленту один раз настраивает тот, кто ведет сайт. Скопируйте задание и отправьте ему.</CopyForAi></>;
+    : <><Banner kind="info">{text}</Banner><Task feed={feed} /></>;
+}
+
+function Task({ feed }: { feed: Feed }) {
+  return <CopyForAi text={task(feed.feed ?? "", feed.need)}>Ленту один раз настраивает тот, кто ведет сайт. Скопируйте задание и отправьте ему.</CopyForAi>;
 }

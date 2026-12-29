@@ -148,6 +148,7 @@ import {
   type TelegramConfirm,
   type TelegramPending,
   type DzenCheck,
+  type DzenRepo,
   type DzenSetup,
   type DzenSteps,
   type DzenAccess,
@@ -2248,7 +2249,7 @@ export function normalizeTeamAlertCode(raw: unknown): TeamAlertCode {
 /** Канал в Дзене: адрес уходит в href, поэтому только https://dzen.ru/. */
 export function normalizeDzen(raw: unknown): DzenAccess {
   const r = asObj(raw);
-  return { url: typeof r.url === "string" && r.url.startsWith("https://dzen.ru/") ? r.url : null, telegram: strOrNull(r.telegram), setup: normalizeDzenSetup(r.setup ?? {}), ...(r.check ? { check: normalizeDzenCheck(r.check) } : {}) };
+  return { url: typeof r.url === "string" && r.url.startsWith("https://dzen.ru/") ? r.url : null, telegram: strOrNull(r.telegram), setup: normalizeDzenSetup(r.setup ?? {}), repo: r.repo ? normalizeDzenRepo(r.repo) : null, ...(r.check ? { check: normalizeDzenCheck(r.check) } : {}) };
 }
 
 function normalizeDzenSetup(raw: unknown): DzenSetup {
@@ -2260,6 +2261,14 @@ function normalizeDzenSetup(raw: unknown): DzenSetup {
     status: r.status === "sent" || r.status === "accepted" || r.status === "rejected" ? r.status : null, status_at: strOrNull(r.status_at),
     ask: DZEN_ASKS.find((a) => a === r.ask) ?? null,
   };
+}
+
+const REPO_STATES: DzenRepo["state"][] = ["offer", "work", "wait", "placed", "stopped"];
+/** Незнакомое состояние: ничего не предлагаем. Адрес запроса уходит в href. */
+function normalizeDzenRepo(raw: unknown): DzenRepo | null {
+  const r = asObj(raw), state = REPO_STATES.find((s) => s === r.state);
+  if (!state || typeof r.path !== "string") return null;
+  return { state, reason: strOrNull(r.reason), path: r.path, pull: typeof r.pull === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(r.pull) ? r.pull : null };
 }
 
 function normalizeDzenCheck(raw: unknown): DzenCheck {
@@ -4751,6 +4760,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     saveDzenTag: async (tag, site) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen/tag", { tag, site })),
     checkDzenTag: async () => normalizeDzen(await must<unknown>("POST", "/api/connections/dzen/tag/check")),
     saveDzenSteps: async (steps: DzenSteps) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen/steps", steps)),
+    allowDzenRepo: async (version, site) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen/repo", { version, site })),
+    forbidDzenRepo: async () => normalizeDzen(await must<unknown>("DELETE", "/api/connections/dzen/repo")),
     getDzenAccess: async () => normalizeDzen(await must<unknown>("GET", "/api/connections/dzen")),
     saveDzenAccess: async (url: string) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen", { url })),
     removeDzenAccess: async () => normalizeDzen(await must<unknown>("DELETE", "/api/connections/dzen")),

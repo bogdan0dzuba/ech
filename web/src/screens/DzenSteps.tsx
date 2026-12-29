@@ -128,7 +128,7 @@ export function missing(setup: DzenSetup, feed: DzenFeed): string[] {
 const of = (have: number, need: number) => (have > need ? `${have}, нужно от ${need}` : `${have} из ${need}`);
 
 /** Шаг 3: условия Дзена одной таблицей. */
-export function DzenReadiness({ setup, feed, owner, busy, act, telegram }: Props & { feed: DzenFeed; telegram: boolean }) {
+export function DzenReadiness({ setup, feed, owner, busy, act, telegram, keeps }: Props & { feed: DzenFeed; telegram: boolean; keeps: boolean }) {
   const api = useApi();
   const { need } = feed, ok = feed.state === "ok";
   const [people, setPeople] = useState(setup.subscribers === null ? "" : String(setup.subscribers));
@@ -152,7 +152,7 @@ export function DzenReadiness({ setup, feed, owner, busy, act, telegram }: Props
         </form>}
       </li>
     </ul>
-    {setup.status === null && left.length > 0 && <Banner kind="warn">{telegram && "Пока Дзен не принял ленту, в канал идут посты из Telegram, если вы включили перенос ниже. "}До полных статей осталось: {left.join(", ")}. Ленту мы обновляем сами. Заявку пока не подавайте: {AFTER}.</Banner>}
+    {setup.status === null && left.length > 0 && <Banner kind="warn">{telegram && "Пока Дзен не принял ленту, в канал идут посты из Telegram, если вы включили перенос ниже. "}До полных статей осталось: {left.join(", ")}. {keeps && "Ленту мы обновляем сами. "}Заявку пока не подавайте: {AFTER}.</Banner>}
   </>;
 }
 

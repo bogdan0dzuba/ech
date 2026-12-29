@@ -23,6 +23,7 @@ import type { ReceiptAssigned, ReceiptItem } from "../admin/receiptTypes";
 import { expectedSite } from "../expectedSite";
 import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
 import { THREADS_CONSENT_VERSION } from "../threadsChannel";
+import { DZEN_REPO_VERSION } from "../dzenRepo";
 import { VK_CONSENT_VERSION, vkName, vkPage } from "../vkChannel";
 import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
@@ -42,6 +43,7 @@ import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource,
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   type AnalysisStage,
+  type DzenRepo,
   type DzenSetup,
   type AnalysisState,
   ApiRequestError,
@@ -1591,7 +1593,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const dzenUrls = new Map<string, string>();
   const dzenSetups = new Map<string, DzenSetup>();
   const dzenSetup = (): DzenSetup => dzenSetups.get(telegramKey()) ?? { site: "blog.example.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: false, subscribers: null, status: null, status_at: null };
-  const dzenView = () => ({ url: dzenUrls.get(telegramKey()) ?? null, telegram: telegramStates.get(telegramKey())?.channel ?? null, setup: dzenSetup() });
+  // ?mock_dzen_repo=offer|work|wait|placed|stopped (или no_folder): сайт из репозитория GitHub
+  const dzenRepoMode = new URLSearchParams(search).get("mock_dzen_repo");
+  let dzenRepo: DzenRepo | null = dzenRepoMode ? {
+    state: dzenRepoMode === "no_folder" ? "stopped" : dzenRepoMode as DzenRepo["state"], path: "public/dzen.xml",
+    reason: dzenRepoMode === "no_folder" ? "no_folder" : dzenRepoMode === "stopped" ? "changed" : null, pull: dzenRepoMode === "wait" ? "https://github.com/example/site/pull/7" : null,
+  } : null;
+  const dzenView = () => ({ repo: dzenRepo, url: dzenUrls.get(telegramKey()) ?? null, telegram: telegramStates.get(telegramKey())?.channel ?? null, setup: dzenSetup() });
   const vkStates = new Map<string, import("./types").VkAccess>();
   const vkEmpty = (): import("./types").VkAccess => ({
     status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null,
@@ -4083,6 +4091,19 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       dzenSetups.set(telegramKey(), { ...dzenSetup(), ...rest, ...said });
       return dzenView();
     },
+    async allowDzenRepo(version) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (version !== DZEN_REPO_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      dzenRepo = { state: "work", reason: null, path: "public/dzen.xml", pull: null };
+      return dzenView();
+    },
+    async forbidDzenRepo() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      dzenRepo = { state: "offer", reason: null, path: "public/dzen.xml", pull: null };
+      return dzenView();
+    },
     async getDzenAvatar() {
       need();
       // серый квадрат 1x1: в демо сайта клиента нет
@@ -4091,6 +4112,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getDzenFeed() {
       need();
       if (state.scenario === "failing") throw new ApiRequestError("busy", 503);
+      if (dzenRepo && dzenRepo.state !== "placed") return { feed: "https://example.ru/dzen.xml", managed: false, plugin: false, state: "not_found", items: 0, recent: 0, bad: 0, ready: false, need: { items: 10, recent: 3, subscribers: 10 } };
       return { feed: "https://blog.example.ru/dzen.xml", managed: true, plugin: false, state: "ok", items: 10, recent: 4, bad: 0, ready: true, need: { items: 10, recent: 3, subscribers: 10 } };
     },
     async connectVk(input) {

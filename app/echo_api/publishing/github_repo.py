@@ -353,13 +353,13 @@ class RepoChannel:
 
     def _same_base(self, path: str, base_branch: str, blob: str) -> bool:
         there = self._contents(path, base_branch)
-        return there is not None and there.get("sha") == blob
+        return blob == "" if there is None else there.get("sha") == blob
 
     def merge_own(self, number: int, branch: str, path: str, mark: str, expected_blob: str, title: str, allowed=None,
                   base_blob: str | None = None) -> MergeResult:
         """Проверки и слияние своего PR с одним файлом: статья (merge) и правка вышедшей страницы (page_repo, Issue
-        #1359). base_blob: файл в ветке по умолчанию обязан быть этой версии (правка страницы согласована для нее),
-        иначе base_changed."""
+        #1359). base_blob: файл в ветке по умолчанию обязан быть этой версии (правка страницы согласована для нее; пусто:
+        файла там быть не должно), иначе base_changed."""
         def ours(head_sha: str) -> bool:
             if self._pr_files(number) != [path]:
                 return False

@@ -360,6 +360,7 @@ MERGE_RULES = {
     "post_call": BLOCK,  # призыв клиента в постах соцсетей (Issue #1131): как разрешение анонсов
     "call_template": BLOCK,  # сохраненные подписи клиента (Issue #1954)
     "dzen_setup": BLOCK,  # подключение Дзена со слов клиента (Issue #1928)
+    "dzen_repo_feed": BLOCK,  # разрешение на ленту Дзена в репозитории сайта (Issue #1938): как repo_access
     "draft_version": BLOCK,  # версии черновиков по просьбам клиента (Issue #1131)
     "draft_picture": BLOCK,  # картинки постов по описаниям клиента (Issue #1131)
     "picture_template": BLOCK,  # сохраненные описания картинок (Issue #1131)

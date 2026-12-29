@@ -1,0 +1,524 @@
+"""Лента Дзена файлом в репозитории сайта (dzen_repo.py, Issue #1938): разрешение, ровно один файл, слияние, остановки.
+
+Настоящий PostgreSQL, поддельный GitHub, статьи выпускает настоящий публикатор. Имен клиентов здесь нет (решение 83).
+"""
+import hashlib
+from datetime import timedelta
+from pathlib import Path
+from xml.etree import ElementTree
+
+import pytest
+from fake_github import REPO, FakeGitHub
+from helpers import ORIGIN, sign_in
+from sqlalchemy import delete, select, text, update
+from test_publisher import T0, new_article
+from test_site_repo_publisher import FORMAT, SITE, setup_client
+from test_site_repo_publisher import Env as Articles
+
+from echo_api import dzen_feed, dzen_repo, page_edit, repo_access, service_hold
+from echo_api.models import (
+    AppUser,
+    Article,
+    AuditLog,
+    Client,
+    DzenRepoFeed,
+    DzenSetup,
+    Membership,
+    Publication,
+    now,
+)
+from echo_api.publishing import page_call
+from echo_api.publishing.github_repo import blob_sha
+from echo_api.publishing.repo_format import RepoFormat
+
+FILE = "public/dzen.xml"
+FEED = SITE + "/dzen.xml"
+URL = "/api/connections/dzen"
+H = {"Origin": ORIGIN}
+BODY = {"version": dzen_repo.VERSION, "site": "acme.example"}
+NEXT = timedelta(hours=7)
+
+
+class Deps(dzen_repo.Deps):
+    """Сайт показывает файл основной ветки, как только он слит (built), и молчит, если так сказано (state)."""
+
+    def __init__(self, gh):
+        self.gh, self.transport, self.built, self.state, self.told, self.asked = gh, gh.transport(), True, None, [], []
+
+    def reader(self, url):
+        self.asked.append(url)
+        if self.state:
+            return {"state": self.state, **dzen_feed.NOTHING}
+        data = self.gh.branches["main"]["files"].get(FILE) if self.built else None
+        if data is None:
+            return {"state": dzen_feed.NOT_FOUND, **dzen_feed.NOTHING}
+        return dzen_feed.read(data.decode(), "acme.example", now())
+
+    def notify(self, alert):
+        self.told.append(alert)
+        return True
+
+
+class Env:
+    def __init__(self, db, fmt=FORMAT, folder=True):
+        self.db, self.gh = db, FakeGitHub()
+        if folder:
+            self.gh.foreign_file("public/favicon.svg", b"<svg/>")
+        self.cid, _ = setup_client(db, self.gh, fmt=fmt)
+        user = AppUser(yandex_uid="77", yandex_login="owner", display_name="Владелец")
+        db.add(user)
+        db.flush()
+        self.uid = user.id
+        db.add(Membership(user_id=user.id, client_id=self.cid, role="owner"))
+        db.execute(update(Client).where(Client.id == self.cid).values(dzen_url="https://dzen.ru/acme"))
+        db.commit()
+        self.articles, self.deps, self.at = Articles(db, self.gh), Deps(self.gh), T0
+        self.gh.calls.clear()
+
+    def article(self, slug="kak-vybrat", **kw):
+        """Статья выходит полным путем: запрос публикатора, слияние владельцем, живая страница."""
+        aid = new_article(self.db, self.cid, slug, **kw)
+        self.articles.run(days=1)
+        self.gh.merge(max(self.gh.prs))
+        self.articles.go_live(slug, self.db.get(Article, aid).title)
+        self.articles.run(hours=1)
+        self.db.expire_all()
+        assert self.db.scalar(select(Publication.status).where(Publication.article_id == aid)) == "published"
+        self.gh.calls.clear()
+        return aid
+
+    def allow(self):
+        dzen_repo.allow(self.db, self.cid, self.uid, dzen_repo.place(self.db, self.cid))
+        self.db.commit()
+
+    def sweep(self, **step):
+        """Проход, до которого подошел срок."""
+        self.at += timedelta(**step)
+        self.db.execute(update(DzenRepoFeed).values(next_at=self.at))
+        self.db.commit()
+        dzen_repo.sweep_once(at=self.at, deps=self.deps)
+        self.db.expire_all()
+        return self.row()
+
+    def row(self):
+        return self.db.get(DzenRepoFeed, self.cid, populate_existing=True)
+
+    def view(self):
+        return dzen_repo.view(self.db, self.cid)
+
+    def file(self):
+        return self.gh.branches["main"]["files"].get(FILE)
+
+    def links(self):
+        return [i.findtext("link") for i in ElementTree.fromstring(self.file()).findall("./channel/item")]
+
+
+@pytest.fixture
+def e(db):
+    return Env(db)
+
+
+# ---------- основной путь ----------
+
+def test_the_file_appears_after_the_article_and_reads_as_a_feed(e):
+    e.article(body="Польза.</p>\n<p>Позвоните нам.</p>\n<table><thead><tr><th>Шкаф</th><th>Размер</th></tr></thead>"
+              "<tbody><tr><td>Низ</td><td>60</td></tr></tbody></table><p>Конец.")
+    before = dict(e.gh.branches["main"]["files"])
+    assert e.view() == {"state": "offer", "reason": None, "path": FILE, "pull": None, "version": dzen_repo.VERSION}
+    e.allow()
+    row = e.sweep()
+    assert (row.status, row.reason, row.mark, row.base_blob) == ("on", None, None, blob_sha(e.file()))
+    after = dict(e.gh.branches["main"]["files"])
+    assert set(after) - set(before) == {FILE} and {k: after[k] for k in before} == before
+    assert len(e.gh.merges) == 1 and e.gh.prs[max(e.gh.prs)]["head"].startswith("echo/edit-")
+    found = dzen_feed.read(e.file().decode(), "acme.example", now())
+    assert (found["state"], found["items"], found["bad"]) == ("ok", 1, 0)
+    xml = e.file().decode()
+    assert e.links() == [SITE + "/blog/kak-vybrat/"]
+    assert "Польза." in xml and "<b>Низ</b>: 60" in xml and "Позвоните" not in xml
+    assert 'url="https://echo-ai.tech/dzen/1.png"' in xml and "noindex" in xml
+    assert e.view()["state"] == "placed" and dzen_repo.feeds(e.db, e.cid)
+    assert e.db.scalar(select(AuditLog.detail).where(AuditLog.action == "dzen_repo.merged")) == {"number": 2}
+    assert e.sweep().live_at is not None and e.deps.told == []
+
+
+def test_the_same_articles_write_nothing_and_a_new_one_waits_six_hours(e):
+    e.article()
+    e.allow()
+    e.sweep()
+    e.gh.calls.clear()
+    for _ in range(3):
+        e.sweep(hours=1)
+    assert e.gh.calls == [], "без новой статьи к GitHub не обращаемся"
+    e.article("vtoraya")
+    e.sweep(minutes=30)
+    assert len(e.links()) == 1 and e.gh.calls == []
+    e.sweep(**{"hours": 6})
+    assert e.links() == [SITE + "/blog/vtoraya/", SITE + "/blog/kak-vybrat/"]
+    assert len(e.gh.merges) == 2
+
+
+def test_without_permission_nothing_is_written(e):
+    e.article()
+    assert dzen_repo.sweep_once(at=T0 + timedelta(days=30), deps=e.deps) == 0
+    assert e.gh.calls == [] and e.deps.asked == [] and e.row() is None
+
+
+@pytest.mark.parametrize("change", [
+    {"consent_version": "2026-01-01.1"}, {"consent_by": None}])
+def test_another_text_or_owner_means_no_permission(e, change):
+    e.article()
+    e.allow()
+    e.db.execute(update(DzenRepoFeed).values(**change))
+    e.db.commit()
+    assert e.view()["state"] == "offer" and not dzen_repo.feeds(e.db, e.cid)
+    assert e.sweep().status == "off" and e.gh.calls == [] and e.file() is None
+
+
+def test_the_project_was_handed_to_another_person(e):
+    e.article()
+    e.allow()
+    e.db.execute(text("DELETE FROM membership"))
+    e.db.commit()
+    assert e.sweep().status == "off" and e.gh.calls == []
+
+
+# ---------- чужой файл ----------
+
+@pytest.mark.parametrize("data", [b"<rss/>", b""])
+def test_a_file_that_is_already_there_is_not_touched(e, data):
+    e.article()
+    e.gh.foreign_file(FILE, data)
+    e.allow()
+    row = e.sweep()
+    assert (row.status, row.reason) == ("stopped", "taken")
+    assert e.file() == data and e.gh.writes() == []
+    assert e.view()["state"] == "stopped"
+    e.gh.calls.clear()
+    e.sweep(days=30)
+    assert e.gh.calls == [], "дальше только по новому разрешению"
+
+
+@pytest.mark.parametrize(("state", "status", "reason"), [
+    ("ok", "stopped", "taken"), ("broken", "stopped", "taken"), ("no_data", "on", "site_silent")])
+def test_the_site_already_serves_a_feed_or_is_silent(e, state, status, reason):
+    e.article()
+    e.deps.state = state
+    e.allow()
+    row = e.sweep()
+    assert (row.status, row.reason) == (status, reason) and e.gh.writes() == []
+    e.deps.state = None
+    e.sweep(days=1)
+    assert (e.file() is None) == (status == "stopped")
+
+
+def test_no_public_folder(db):
+    e = Env(db, folder=False)
+    e.article()
+    e.allow()
+    assert e.sweep().reason == "no_folder" and e.gh.writes() == []
+
+
+def test_the_file_appeared_while_the_request_was_open(e):
+    e.article()
+    e.gh.mergeable = None
+    e.allow()
+    assert e.sweep().status == "open"
+    e.gh.foreign_file(FILE, b"<rss/>")
+    e.gh.mergeable = True
+    row = e.sweep(minutes=5)
+    assert (row.status, row.reason, row.mark) == ("stopped", "taken", None)
+    assert e.file() == b"<rss/>" and e.gh.prs[2]["state"] == "closed" and e.gh.merges == []
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_the_owner_changed_or_removed_our_file(e, gone):
+    e.article()
+    e.allow()
+    e.sweep()
+    if gone:
+        del e.gh.branches["main"]["files"][FILE]
+    else:
+        e.gh.foreign_file(FILE, b"<rss>moe</rss>")
+    e.article("vtoraya")
+    row = e.sweep(days=1)
+    assert (row.status, row.reason) == ("stopped", "removed" if gone else "changed")
+    assert e.file() == (None if gone else b"<rss>moe</rss>") and e.gh.writes() == []
+    e.allow()  # разрешил снова: удаленный ставим заново, измененный по-прежнему его
+    e.sweep(days=1)
+    assert len(e.links()) == 2 if gone else e.file() == b"<rss>moe</rss>"
+
+
+# ---------- запрос на слияние ----------
+
+@pytest.mark.parametrize("guard", ["protected", "blocked", "edited"])
+def test_the_owner_merges_when_we_may_not(e, guard):
+    e.article()
+    e.gh.protected = guard == "protected"
+    e.gh.mergeable_state = "blocked" if guard == "blocked" else "clean"
+    if guard == "edited":
+        e.gh.mergeable = None
+    e.allow()
+    e.sweep()
+    if guard == "edited":
+        e.gh.owner_edit(2, FILE, b"<rss>moe</rss>")
+        e.gh.mergeable = True
+        e.sweep(minutes=5)
+    assert e.gh.merges == [] and e.file() is None
+    assert e.view()["state"] == "wait" and e.view()["pull"] == "https://github.com/%s/pull/2" % REPO
+    e.gh.merge(2)
+    assert e.sweep(hours=1).status == "on" and e.view()["state"] == "placed"
+    if guard == "edited":
+        e.article("vtoraya")
+        assert e.sweep(days=1).reason == "changed" and e.file() == b"<rss>moe</rss>"
+
+
+def test_the_owner_closed_the_request(e):
+    e.article()
+    e.gh.protected = True
+    e.allow()
+    e.sweep()
+    e.gh.close(2)
+    row = e.sweep(hours=1)
+    assert (row.status, row.reason) == ("stopped", "pr_closed")
+    e.sweep(days=5)
+    assert len(e.gh.prs) == 2
+    e.gh.protected = False
+    e.allow()
+    e.sweep(days=1)
+    assert len(e.gh.prs) == 3 and e.file()
+
+
+@pytest.mark.parametrize(("method", "rx"), [("POST", r"/pulls$"), ("PUT", r"/contents/"), ("POST", r"/git/refs$"),
+                                            ("PUT", r"/merge$")])
+def test_a_lost_answer_does_not_open_a_second_request(e, method, rx):
+    e.article()
+    e.allow()
+    e.gh.fail_after = [(method, rx, 502)]
+    e.sweep()
+    e.gh.fail_after = []
+    e.sweep(minutes=30)
+    e.sweep(minutes=30)
+    assert len(e.gh.prs) == 2 and e.file() and e.row().status == "on"
+
+
+def test_a_new_article_after_a_broken_start_goes_into_the_file(e):
+    e.article()
+    e.allow()
+    e.gh.fail = [("PUT", r"/contents/", 502)]
+    first = e.sweep().mark
+    e.gh.fail = []
+    e.article("vtoraya")
+    e.sweep(minutes=30)
+    assert len(e.links()) == 2 and first and len(e.gh.merges) == 1
+
+
+# ---------- выключение и остановки ----------
+
+def test_switching_off_closes_our_request_and_keeps_the_file(e):
+    e.article()
+    e.gh.protected = True
+    e.allow()
+    e.sweep()
+    dzen_repo.forbid(e.db, e.cid, e.uid)
+    e.db.commit()
+    row = e.sweep(minutes=5)
+    assert (row.status, row.mark, row.consent_at) == ("off", None, None) and e.gh.prs[2]["state"] == "closed"
+    e.gh.protected = False
+    e.allow()
+    e.sweep(days=1)
+    data = e.file()
+    dzen_repo.forbid(e.db, e.cid, e.uid)
+    e.db.commit()
+    e.article("vtoraya")
+    e.sweep(days=1)
+    assert e.file() == data and e.gh.calls == []
+    e.allow()
+    e.sweep(days=1)
+    assert len(e.links()) == 2, "наш файл после нового разрешения обновляем дальше"
+
+
+def test_switched_off_between_the_checks_and_the_merge(e):
+    e.article()
+    e.allow()
+
+    def off(method, path):
+        if method == "GET" and path.endswith("/pulls/2/files"):
+            with dzen_repo.session_factory()() as other:
+                dzen_repo.forbid(other, e.cid, None)
+                other.commit()
+    e.gh.on_request = off
+    e.sweep()
+    e.gh.on_request = None
+    assert e.gh.merges == [] and e.file() is None and e.row().status == "off"
+    e.sweep(minutes=5)
+    assert e.gh.prs[2]["state"] == "closed"
+
+
+@pytest.mark.parametrize("what", ["hold", "restore", "channel", "access"])
+def test_nothing_is_written_while_the_project_is_stopped(e, monkeypatch, what):
+    e.article()
+    e.allow()
+    if what == "hold":
+        monkeypatch.setattr(service_hold, "service_hold", lambda *a, **kw: "suspended")
+    elif what == "restore":
+        monkeypatch.setattr(page_edit.restore_guard, "held_readonly", lambda db: True)
+    elif what == "channel":
+        e.db.execute(update(Client).values(dzen_url=None))
+    else:
+        repo_access.mark_problem(e.db, e.cid, REPO, "token_invalid")
+    e.db.commit()
+    row = e.sweep()
+    assert row.status == "on" and e.gh.calls == [] and e.file() is None
+    assert what != "access" or e.view()["reason"] == "no_access"
+
+
+def test_disconnecting_the_repository_ends_the_permission(e):
+    e.article()
+    e.allow()
+    e.sweep()
+    repo_access.revoke(e.db, e.cid, None)
+    row = e.row()
+    assert row.status == "off" and row.base_blob and e.view() is None
+
+
+def test_one_broken_project_does_not_stop_the_sweep(e, monkeypatch):
+    e.article()
+    e.allow()
+    monkeypatch.setattr(dzen_repo, "build", lambda *a: 1 / 0)
+    with pytest.raises(dzen_repo.job_health.AllFailed, match="ZeroDivisionError"):
+        e.sweep()
+    assert e.row().next_at == e.at + timedelta(hours=1)
+
+
+# ---------- живой сайт ----------
+
+def test_the_site_does_not_serve_the_file_for_two_days(e):
+    e.article()
+    e.deps.built = False
+    e.allow()
+    e.sweep()
+    assert e.sweep(hours=47).reason is None and e.deps.told == []
+    e.sweep(hours=2)
+    e.sweep(hours=6)
+    assert e.view()["reason"] == "not_live" and len(e.deps.told) == 1
+    e.deps.built = True
+    row = e.sweep(hours=6)
+    assert row.reason is None and row.live_at == e.at
+
+
+# ---------- состав ----------
+
+def test_what_goes_into_the_feed(e):
+    ids = [e.article("s-%d" % i) for i in range(5)]
+    assert e.view()["state"] == "offer"
+    e.db.execute(update(Article).where(Article.id == ids[0]).values(withdrawn_at=now()))
+    e.db.execute(update(Article).where(Article.id == ids[1]).values(segment="Клиники"))
+    e.db.execute(update(Publication).where(Publication.article_id == ids[2]).values(last_reason="owner_edited"))
+    e.db.execute(update(Article).where(Article.id == ids[3]).values(html="<p>подменили</p>"))
+    e.db.execute(update(Publication).where(Publication.article_id == ids[4]).values(
+        feed_call_text="Больше на acme.example"))
+    e.db.commit()
+    e.allow()
+    e.sweep()
+    assert e.links() == [SITE + "/blog/s-4/"]
+    xml = e.file().decode()
+    assert "/dzen/5.png" in xml, "номер картинки не зависит от снятых статей"
+    assert '<p>Больше на <a href="https://acme.example">acme.example</a></p><p>Источник' in xml
+
+
+def test_no_articles_no_file(e):
+    e.allow()
+    row = e.sweep()
+    assert row.reason == "no_articles" and e.gh.calls == []
+
+
+def test_the_dzen_signature_is_ours_when_dzen_took_the_feed(e):
+    e.article()
+    e.allow()
+    e.sweep()
+    e.db.add(DzenSetup(client_id=e.cid, host="acme.example", feed_status="accepted", feed_status_at=now()))
+    e.db.commit()
+    assert page_call.feed(e.db, e.cid) == "repo" and not page_call.shared(e.db, e.cid)
+    dzen_repo.forbid(e.db, e.cid, e.uid)
+    e.db.commit()
+    assert page_call.feed(e.db, e.cid) == "" and page_call.shared(e.db, e.cid)
+
+
+@pytest.mark.parametrize(("change", "path"), [
+    ({}, FILE), ({"dir": "apps/web/src/content/blog"}, "apps/web/public/dzen.xml"), ({"dir": "content/blog"}, None),
+    ({"generator": "custom", "body": "markdown"}, None)])
+def test_where_the_file_goes(change, path):
+    assert dzen_repo.file_path(RepoFormat.parse({**FORMAT, **change}, SITE)) == path
+
+
+# ---------- кабинет ----------
+
+@pytest.fixture
+def cabinet(web, db, e):
+    """Вошедший человек становится владельцем проекта e."""
+    sign_in(web)
+    uid = db.scalar(select(Membership.user_id).where(Membership.user_id != e.uid))
+    db.execute(delete(Membership))
+    db.add(Membership(user_id=uid, client_id=e.cid, role="owner"))
+    db.commit()
+    e.uid = uid
+    return web
+
+
+def test_cabinet_switches_the_feed_on_and_off(cabinet, e):
+    e.article()
+    assert cabinet.get(URL).json()["repo"]["state"] == "offer"
+    r = cabinet.put(URL + "/repo", json=BODY, headers=H)
+    assert r.status_code == 200 and r.json()["repo"]["state"] == "work"
+    assert cabinet.put(URL + "/repo", json=BODY, headers=H).status_code == 200
+    e.sweep()
+    assert cabinet.get(URL).json()["repo"]["state"] == "placed"
+    assert cabinet.delete(URL + "/repo", headers=H).json()["repo"]["state"] == "offer"
+    e.db.expire_all()
+    assert list(e.db.scalars(select(AuditLog.action).where(
+        AuditLog.action.like("dzen_repo.%"), AuditLog.actor_role == "client").order_by(AuditLog.created_at))) \
+        == ["dzen_repo.on", "dzen_repo.off"]
+
+
+@pytest.mark.parametrize(("body", "code"), [
+    ({**BODY, "version": "old"}, "consent_outdated"), ({**BODY, "site": "other.example"}, "site_changed")])
+def test_cabinet_refuses_another_text_or_site(cabinet, e, body, code):
+    r = cabinet.put(URL + "/repo", json=body, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, code) and e.row() is None
+
+
+def test_cabinet_refuses_where_we_cannot_place_the_file(cabinet, e):
+    e.db.execute(text("UPDATE repo_access SET format = jsonb_set(format, '{dir}', '\"content/blog\"')"))
+    e.db.commit()
+    assert cabinet.get(URL).json()["repo"] is None
+    assert cabinet.put(URL + "/repo", json=BODY, headers=H).json()["error"] == "no_access"
+    e.db.execute(update(Client).values(dzen_url=None))
+    e.db.commit()
+    assert cabinet.put(URL + "/repo", json=BODY, headers=H).json()["error"] == "no_channel"
+
+
+def test_only_the_owner_allows(cabinet, e):
+    e.db.execute(update(Membership).values(role="member"))
+    e.db.commit()
+    assert cabinet.get(URL).json()["repo"]["state"] == "offer"
+    assert cabinet.put(URL + "/repo", json=BODY, headers=H).status_code == 403
+    assert cabinet.delete(URL + "/repo", headers=H).status_code == 403
+    assert e.row() is None
+
+
+def test_consent_text_is_pinned():
+    """Текст разрешения меняется только вместе с версией: прежние разрешения с новым текстом не действуют."""
+    src = (Path(__file__).resolve().parents[2] / "web/src/dzenRepo.ts").read_text(encoding="utf-8")
+    block = src.split("// dzen-repo-text:begin\n")[1].split("// dzen-repo-text:end")[0]
+    assert dzen_repo.VERSION in block
+    assert (dzen_repo.VERSION, hashlib.sha256(block.encode()).hexdigest()) == ("2026-12-29.1",
+        "b2454f8bc3aa007c53f040f4f0812440c45a05a698a5c85aca052c98c7e9b733")
+
+
+def test_the_site_serves_the_pictures_of_the_plugin():
+    """Сборка сайта в CI видит только каталог site, поэтому там копия (как обложки, test_covers)."""
+    root = Path(__file__).resolve().parents[2]
+    for n in range(1, dzen_repo.PICTURES + 1):
+        ours = root / "app/echo_api/assets/wp-plugin/echo-ai-connect" / ("dzen-%d.png" % n)
+        assert (root / "site/static/dzen" / ("%d.png" % n)).read_bytes() == ours.read_bytes()

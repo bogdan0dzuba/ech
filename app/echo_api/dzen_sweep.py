@@ -1,10 +1,11 @@
 """Обход подключений Дзена (Issue #1928): появился ли метатег на сайте, готова ли лента к заявке, открывается ли она.
 
-Поток в процессе API (служба одна). Только читает сайты, на них ничего не пишет. Сохраненный метатег, которого еще не
-видно, проверяем раз в полчаса первые трое суток: в блог на поддомене его кладет доставка, и клиент ждет вести. Так же
-часто смотрим поданную ленту, которая перестала открываться. Остальное дважды в сутки. Что сказать клиенту, решает
+Поток в процессе API (служба одна). Сайты этот обход только читает. Сохраненный метатег, которого еще не видно,
+проверяем раз в полчаса первые трое суток: в блог на поддомене его кладет доставка, и клиент ждет вести. Так же часто
+смотрим поданную ленту, которая перестала открываться. Остальное дважды в сутки. Что сказать клиенту, решает
 `dzen_setup.news`. Лента нашего блога не открывается больше суток: сообщение команде, одно на сбой. Проекты
-на полной остановке не обходим (DATA-DELETION 4.1).
+на полной остановке не обходим (DATA-DELETION 4.1). Следом в том же потоке идет `dzen_repo`: файл ленты в репозитории
+сайта, только с разрешением владельца.
 """
 import logging
 import sys
@@ -15,7 +16,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, dzen_feed, dzen_setup, job_health, service_hold, tg_format
+from echo_api import alerts, dzen_feed, dzen_repo, dzen_setup, job_health, service_hold, tg_format
 from echo_api.database import session_factory
 from echo_api.models import Client, DzenSetup, now
 
@@ -118,6 +119,10 @@ def _loop(interval: int, first: int) -> None:
             job_health.sweep("dzen", sweep_once)
         except Exception:  # noqa: BLE001 - база недоступна: следующий обход
             log.warning("Дзен: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
+        try:
+            job_health.sweep("dzen_repo", dzen_repo.sweep_once)
+        except Exception:  # noqa: BLE001
+            log.warning("Лента Дзена в репозитории: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
         time.sleep(interval)
 
 
@@ -128,6 +133,7 @@ _thread: threading.Thread | None = None
 def start_sweeper(interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
     global _thread
     job_health.watch("dzen", True)
+    job_health.watch("dzen_repo", True)
     with _lock:
         if _thread is not None and _thread.is_alive():
             return False

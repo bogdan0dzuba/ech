@@ -132,6 +132,12 @@ test('лента клиента: адреса на его поддомене, и
   assert.doesNotMatch(xml, /echo-ai|Echo AI/i);
 });
 
+test('общие примеры с лентой в репозитории сайта: оба отбора дают один текст', () => {
+  const { site, cases } = JSON.parse(readFileSync(join(root, 'test', 'dzen-cases.json'), 'utf8'));
+  const me = clientDzen({ ...site, description: '' });
+  for (const { md, dzen } of cases) assert.equal(dzenHtml(md, me), dzen, md);
+});
+
 test('лента клиента: призыв к клиенту уходит, рассказ о нем, совет и чужое имя остаются', () => {
   for (const call of ['Закажите замер в «Кухнях Ромашке».', 'Обратитесь в Кухни Ромашка сегодня.', 'Оставьте заявку [на сайте](https://kuhni-test.ru/zamer/).',
     'Оставьте заявку [тут](https://www.kuhni-test.ru).', 'Позвоните нам.', 'Напишите [сюда](https://msk.kuhni-test.ru/kontakty).',

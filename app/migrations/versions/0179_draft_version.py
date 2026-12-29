@@ -5,7 +5,7 @@
 проверить, есть ли такие (docs/decisions, решение этого PR).
 
 Revision ID: 0179
-Revises: 0178
+Revises: 0169
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0179'
-down_revision: Union[str, Sequence[str], None] = '0178'
+down_revision: Union[str, Sequence[str], None] = '0169'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

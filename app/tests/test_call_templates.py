@@ -4,14 +4,14 @@ from datetime import timedelta
 
 import pytest
 from notify_support import HEADERS
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from test_announce import BODY
 from test_article_announcements_api import URL, actions, packet, sample, shown  # noqa: F401
 from test_crosspost import CHAT, World, article
 from test_publisher import T0, consent, pub, variant
 
 from echo_api import telegram_publisher
-from echo_api.models import CallTemplate, ChannelAutopost, Client, Membership, PostCall, Publication, now
+from echo_api.models import Article, CallTemplate, ChannelAutopost, Client, Membership, PostCall, Publication, now
 from echo_api.publishing import announce, content, crosspost, post_calls
 
 SIGN = "/api/signatures"
@@ -73,6 +73,20 @@ def sent(db, aid, status="published", number=None, **kw):
     db.execute(update(Publication).where(Publication.article_id == aid, Publication.channel == "tg").values(
         status=status, post_number=number, **done, **kw))
     db.commit()
+
+
+@pytest.mark.parametrize("zone", ["UTC", "Europe/Moscow", "Pacific/Kiritimati"])
+def test_number_without_publication_date(sample, db, zone):  # noqa: F811
+    """Без срока посты стоят после назначенного, даже когда в базе уже наступил следующий день (#2022)."""
+    _, client, aid = sample
+    cid = client.id
+    first, second, scheduled = posts(db, cid, 3)
+    db.execute(update(Article).where(Article.id == aid).values(status="rejected"))
+    db.execute(update(Article).where(Article.id == first).values(created_at=T0))
+    db.execute(update(Article).where(Article.id == second).values(created_at=T0 + timedelta(minutes=1)))
+    db.execute(update(Article).where(Article.id == scheduled).values(publish_after=now() + timedelta(days=1)))
+    db.execute(text("SELECT set_config('TimeZone', :zone, true)"), {"zone": zone})
+    assert [post_calls.number(db, cid, i, "tg") for i in (scheduled, first, second)] == [1, 2, 3]
 
 
 def test_number_stays_with_the_post_when_the_next_one_is_out(sample, db):  # noqa: F811

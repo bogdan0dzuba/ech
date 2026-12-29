@@ -42,6 +42,7 @@ def _options() -> str:
 # другим (внешние сервисы отвечают быстрее). Ночные службы, публикатор и миграции без пределов: у них свои сроки, а
 # соединения с блокировкой запуска молчат часами.
 REQUEST_LIMITS = {"statement_timeout": "60s", "idle_in_transaction_session_timeout": "5min"}
+TIMED_OUT = "57014"  # query_canceled: код ошибки по первому сроку (main.database_error)
 _LIMITS_SQL = "; ".join("SET LOCAL %s = '%s'" % kv for kv in REQUEST_LIMITS.items())
 _LIMITED = "request_limits"  # отметка в Session.info: сессия запроса API
 

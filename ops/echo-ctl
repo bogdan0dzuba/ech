@@ -18,7 +18,7 @@
 #   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
 #   publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО   решение по строке очереди без админки (Issue #621, решение 150): ИСХОД failed (не выйдет) | retry (повтор failed без возможного поста); КТО логин:номер_запуска для журнала сервера; «вышла» и «не вышла» только в админке
 #   weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО   собрать заново уже собранную неделю недельного отчета (Issue #747): НОМЕР клиента из numbers, НЕДЕЛЯ ее понедельник, ПРИЧИНА source_corrected | late_data | bug_fixed, КТО логин:номер_запуска; в Telegram повторно ничего не уходит; коды 0 (built), 1 (не собрана), 2 (отказ)
-#   ai-launch ШАГ САЙТ КТО   ключи ИИ из GitHub Secrets в «Ключи ИИ» и включение платных функций (решение 1988). ШАГ: keys (ключи из stdin, действующие не заменяются), probe (замер одному клиенту, САЙТ это первые 4 знака sha256 адреса), rewrite (переделка постов и картинки), status (ничего не меняет); САЙТ для остальных «-»; наружу только закрытые слова и числа; коды 0, 1 (не все сделано), 2 (отказ)
+#   ai-launch ШАГ САЙТ КТО   ключи ИИ из GitHub Secrets в «Ключи ИИ» и включение платных функций (решение 1988). ШАГ: keys (ключи из stdin, действующие не заменяются), probe (замер одному клиенту, САЙТ это первые 4 знака sha256 адреса), rewrite (переделка постов и картинки), stop-probe, stop-rewrite, stop-pictures (выключить замер, переделку вместе с картинками, одни картинки; решение 2059), status (ничего не меняет); САЙТ для остальных «-»; наружу только закрытые слова и числа; коды 0, 1 (не все сделано), 2 (отказ)
 #   client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО   удаление данных клиента по одобренной заявке (Issue #627, docs/DATA-DELETION.md, 5.2). Необратимо, только по слову владельца для этой заявки. ШАГ: list (одобренные заявки, КЛИЕНТ и ЗАЯВКА «-») | revoke (отзыв доступов) | dry-run (только счет) | apply | apply-overdue (после 25-го дня) | verify; ЗАЯВКА ее номер из dry-run для apply, иначе «-»; перед apply свежая проверенная копия; КТО логин:номер_запуска
 #   publisher-run            один проход службы публикатора вручную (Result, ExecMainStatus и счетчики прохода «имя число»); таймер не включает; коды 0, 1, 3, «еще идет» выход 0
 #   publisher-enable         включить echo-publisher.timer (решения 74, 98): нужен успешный publisher-run, restore_hold no, нет просроченных оповещений и публикаций «неясно, вышла ли»; коды 0, 1, 3
@@ -1428,18 +1428,19 @@ weekly_rebuild() {  # weekly_rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТ
 ai_launch() {  # ai_launch ШАГ САЙТ КТО: ключи ИИ из GitHub и включение платных функций кодом текущего релиза (решение 1988)
   # Ключи идут только через стандартный ввод прямо в python: ни в аргументах, ни в переменных, ни в журнале их нет.
   # Журнал Actions публичный: наружу только строки «итог:» из закрытых слов и чисел, прочий вывод python не печатается.
-  local step=$1 site=$2 who=$3 cur api vid rc=0 out lines l mode
+  local step=$1 site=$2 who=$3 cur api vid rc=0 out lines l mode newer=refuse
   local -a args
   [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || die "ai-launch: КТО: логин:номер_запуска"
   case "$step" in
     probe) [[ "$site" =~ ^[0-9a-f]{4}$ ]] || die "ai-launch: САЙТ: первые 4 знака sha256 адреса сайта"; args=(probe --who "$who" --site "$site") ;;
-    keys|rewrite|status) [[ "$site" == - ]] || die "ai-launch: САЙТ нужен только для probe, иначе «-»"; args=("$step" --who "$who") ;;
-    *) die "ai-launch: ШАГ: keys, probe, rewrite или status" ;;
+    keys|rewrite|stop-probe|stop-rewrite|stop-pictures|status) [[ "$site" == - ]] || die "ai-launch: САЙТ нужен только для probe, иначе «-»"; args=("$step" --who "$who") ;;
+    *) die "ai-launch: ШАГ: keys, probe, rewrite, stop-probe, stop-rewrite, stop-pictures или status" ;;
   esac
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  schema_gate "$vid" "$api" "$cur" refuse
+  [[ "$step" != stop-* ]] || newer=allow   # после отката через миграцию расход тоже должен останавливаться
+  schema_gate "$vid" "$api" "$cur" "$newer"
   [[ -f $api/echo_api/ai_launch.py ]] || die "ai-launch: текущий релиз не знает этой команды"
   load_token_env "$ETC/token.env"
   mode=$(sed -n 's/^ECHO_AI_PROBE_MODE=//p' "$ETC/api-public.env" 2>/dev/null | tail -n 1) || mode=""

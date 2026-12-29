@@ -293,9 +293,9 @@ def test_refusals(world):
 
 
 def test_stopped_project_and_viewer_change_nothing(world, monkeypatch):
-    monkeypatch.setattr(service_hold, "is_held", lambda *a, **k: True)
-    assert put(world).status_code == 409
-    monkeypatch.undo()
+    with monkeypatch.context() as held:
+        held.setattr(service_hold, "is_held", lambda *a, **k: True)
+        assert put(world).status_code == 409
     world.db.execute(update(Membership).where(Membership.client_id == world.id).values(role="member"))
     world.db.commit()
     for r in (put(world), world.web.post(URL + "/tag/check"), world.web.put(URL + "/steps", json={"subscribers": 5})):

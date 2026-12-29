@@ -161,6 +161,20 @@ describe("сводка Главной (решение 880)", () => {
     expect(tile(res, "leads").why).toMatchObject({ text: "Цели-заявки не выбраны", link: "/settings#lead-goals" });
   });
 
+  it("Метрика назвала не все страницы: «не меньше», а без чисел причина, не ноль", () => {
+    const r = base();
+    const block = { source: "Яндекс Метрика", status: "ok" as const, reason: null, from: "2026-11-15", to: "2026-12-12", fetched_at: null, stale: false, articles: 3, values: { visits: 12, leads: null }, site: { visits: 40, leads: 2 }, share: { visits: 30, leads: null }, unnamed: { visits: 8, leads: 2 } };
+    r.results.articles = { ...r.results.articles, status: "ok", reason: null, metrika: block };
+    const res = resultTiles(r, false);
+    expect(tile(res, "visits").value).toBe("не меньше 12");
+    expect(tile(res, "visits").foot).toContain("не меньше 30% всех визитов из поиска");
+    expect(tile(res, "leads").value).toBeNull();
+    expect(tile(res, "leads").why?.text).toMatch(/не называет страницы/);
+    r.results.articles.metrika = { ...block, values: { visits: 12, leads: 0 }, unnamed: { visits: 0, leads: 0 } };
+    expect(tile(resultTiles(r, false), "visits").value).toBe("12");
+    expect(tile(resultTiles(r, false), "leads").value).toBe("0");
+  });
+
   it("Яндекс по адресам статей: только при ok или partial, с охватом дней", () => {
     const r = base();
     expect(resultTiles(r, false).map((t) => t.id)).not.toContain("yclicks");

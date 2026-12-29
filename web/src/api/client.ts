@@ -2996,6 +2996,7 @@ function contributionBlock(v: unknown): ContributionBlock | null {
     site: ok ? nonNegMap(v.site) : {},
     share: ok ? shareMap(v.share) : {},
     ...(v.leads_reason === "not_chosen" || v.leads_reason === "no_data" ? { leads_reason: v.leads_reason } : {}),
+    ...(ok && isRec(v.unnamed) ? { unnamed: Object.fromEntries(Object.entries(nonNegMap(v.unnamed)).filter((e): e is [string, number] => e[1] !== null)) } : {}),
     ...(v.days_missing !== undefined ? { days_missing: nonNegOrNull(v.days_missing) } : {}),
     ...(typeof v.zero_days === "number" && Number.isInteger(v.zero_days) && v.zero_days >= 0 ? { zero_days: v.zero_days } : {}),
   };

@@ -158,4 +158,10 @@ describe("Главная: пакет и ход работы", () => {
     expect(resultFact(none, "28 дней").value).toBe("Чисел пока нет");
     expect(resultFact(undefined, "28 дней").value).toBe("Чисел пока нет");
   });
+
+  it.each([[12, "не меньше 12 визитов из поиска"], [21, "не меньше 21 визита из поиска"], [2, "не меньше 2 визитов из поиска"]])(
+    "Метрика назвала не все страницы: %i это нижняя граница", (visits, text) => {
+      const res = { results: { articles: { metrika: { status: "ok", values: { visits }, unnamed: { visits: 8, leads: 0 } } } } } as unknown as HomeResults;
+      expect(resultFact(res, "28 дней").value).toBe(text);
+    });
 });

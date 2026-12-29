@@ -58,6 +58,7 @@ REASONS = {
     "no_page_split": "Этот показатель по страницам сайта не собирается, поэтому для выбранной группы его нет.",
     "not_computed": "Среднюю позицию по группе материалов сервис пока не считает.",
     "other_basis": "Для остальных страниц это число не считается: у сайта и у статей оно считается по-разному.",
+    "pages_unnamed": "Метрика не называет страницы, на которые зашло мало людей, поэтому числа по группе неизвестны.",
     "custom_range": "Для своего диапазона дат числа по группам материалов не собираются: доступны 28 дней, 90 дней "
                     "и период с начала работы.",
     "monitoring_not_enabled": "Показы и клики Яндекса по адресам статей пока не собираются.",
@@ -189,7 +190,9 @@ def _block_values(block: dict, scope: str, keys: tuple):
     чисел нет значения или статьи не больше сайта)."""
     if scope == "echo":
         return {k: block["values"].get(k) for k in keys}
-    return {k: _diff(block["site"].get(k), block["values"].get(k)) for k in keys}
+    rest = block.get("unnamed") or {}
+    # часть визитов без названной страницы: они могли быть и на статьях, разность неизвестна
+    return {k: None if rest.get(k) else _diff(block["site"].get(k), block["values"].get(k)) for k in keys}
 
 
 def _from_snapshot(db: Session, client_id, out: dict, source: str, scope: str, period: str,
@@ -223,7 +226,10 @@ def _from_snapshot(db: Session, client_id, out: dict, source: str, scope: str, p
         values = {"visits_organic": raw["visits"], "leads": raw["leads"]}
         out["metrics"] = [{"key": "visits_organic", "label": "Визиты людей из поиска (без роботов)", "unit": "шт."},
                           {"key": "leads", "label": "Заявки в этих визитах", "unit": "шт."}]
-        missing = []
+        rest = block.get("unnamed") or {}
+        missing = [(name, "pages_unnamed") for name, k in (("visits_organic", "visits"), ("leads", "leads"))
+                   if rest.get(k) and raw[k] is None]
+        out["scope"]["unnamed"] = {"visits_organic": rest.get("visits", 0), "leads": rest.get("leads", 0)}
         basis = "metrika_search_visits"
         if block.get("leads_reason"):
             out["scope"]["leads_reason"] = block["leads_reason"]  # цели не выбраны или набор сменился: не ноль

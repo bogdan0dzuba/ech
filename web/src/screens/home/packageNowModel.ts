@@ -1,6 +1,7 @@
 import type { HomeResults, PackageView, PublishConnection, PublishingState } from "../../api/types";
 import { fmtDate, plural } from "../../ui/kit";
 import { NUMBERS_WAIT_NOTE, RELEASE_STOP_NOTE } from "../../ui/status";
+import { atLeast, hasUnnamed } from "../../unnamed";
 import { awaitsText, PACKAGE_REASON_TEXT } from "../packageText";
 
 /**
@@ -176,8 +177,9 @@ export function resultFact(res: HomeResults | undefined, periodLabel: string, si
   const m = res?.results.articles.metrika;
   const visits = m && m.status === "ok" ? m.values.visits : null;
   if (visits !== null && visits !== undefined) {
-    const w = plural(visits, "визит", "визита", "визитов").replace(/^\d+/, "").trim();
-    return { id: "result", label, value: `${visits.toLocaleString("ru-RU")} ${w} из поиска`, note: `Через статьи Echo AI, период: ${periodLabel.toLowerCase()}. Остальные числа ниже.` };
+    const forms: [string, string, string] = hasUnnamed(m!.unnamed, "visits") ? ["визита", "визитов", "визитов"] : ["визит", "визита", "визитов"];
+    const w = plural(visits, ...forms).replace(/^\d+/, "").trim();
+    return { id: "result", label, value: `${atLeast(visits.toLocaleString("ru-RU"), m!.unnamed, "visits")} ${w} из поиска`, note: `Через статьи Echo AI, период: ${periodLabel.toLowerCase()}. Остальные числа ниже.` };
   }
   return { id: "result", label, value: "Чисел пока нет", muted: true, note: siteOff ? "Сбор чисел на паузе." : "Причина, почему их нет, написана в блоке «Работа и результаты» ниже." };
 }

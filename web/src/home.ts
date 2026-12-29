@@ -4,6 +4,7 @@
 import type { AiResults, HomeDone, HomeResults, Me, MetricPeriod, MetricPeriods, SiteSetup, StrategyState } from "./api/types";
 import { metrikaLead } from "./setupLead";
 import type { SetupStep } from "./setup";
+import { atLeast, hasUnnamed, UNNAMED_WHY } from "./unnamed";
 import type { ChartPoint } from "./ui/LineChart";
 import { NUMBERS_WAIT_SHORT } from "./ui/status";
 import { reasonText } from "./screens/siteHealthModel";
@@ -303,20 +304,21 @@ export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
   const mOk = m?.status === "ok" && !noArticles;
   const mWhy = noArticles ? reasonWhy(a.reason) : reasonWhy(m?.reason ?? (m?.status === "error" ? "error" : null), "metrika");
   const range = mOk ? spanText(m!.from, m!.to) : "";
-  const share = (v: number | null | undefined, what: string) => (v === null || v === undefined ? "" : `; ${n0(v)}% ${what}`);
+  const share = (v: number | null | undefined, what: string, min = false) => (v === null || v === undefined ? "" : `; ${min ? "не меньше " : ""}${n0(v)}% ${what}`);
+  const hidden = (key: string) => mOk && hasUnnamed(m!.unnamed, key);
   out.push({
     id: "visits",
     label: "Визиты из поиска через статьи",
-    value: mOk && m!.values.visits !== null ? n0(m!.values.visits) : null,
-    foot: mOk ? `Метрика, ${range}${share(m!.share.visits, "всех визитов из поиска")}` : "Метрика",
-    why: mOk && m!.values.visits !== null ? undefined : mWhy,
-    hint: "Визиты людей из Яндекса, Google и других поисковиков, которые пришли на сайт через страницу нашей статьи. Роботы не считаются.",
+    value: mOk && m!.values.visits !== null ? atLeast(n0(m!.values.visits), m!.unnamed, "visits") : null,
+    foot: mOk ? `Метрика, ${range}${share(m!.share.visits, "всех визитов из поиска", hidden("visits"))}` : "Метрика",
+    why: mOk && m!.values.visits !== null ? undefined : hidden("visits") ? { text: UNNAMED_WHY } : mWhy,
+    hint: `Визиты людей из Яндекса, Google и других поисковиков, которые пришли на сайт через страницу нашей статьи. Роботы не считаются.${hidden("visits") ? ` ${UNNAMED_WHY}, поэтому визитов через статьи может быть больше.` : ""}`,
   });
-  const leadsWhy = m?.leads_reason === "not_chosen" ? { text: "Цели-заявки не выбраны", link: "/settings#lead-goals", linkText: "Выбрать" } : mWhy;
+  const leadsWhy = m?.leads_reason === "not_chosen" ? { text: "Цели-заявки не выбраны", link: "/settings#lead-goals", linkText: "Выбрать" } : hidden("leads") ? { text: UNNAMED_WHY } : mWhy;
   out.push({
     id: "leads",
     label: "Заявки через статьи",
-    value: mOk && m!.values.leads !== null ? n0(m!.values.leads) : null,
+    value: mOk && m!.values.leads !== null ? atLeast(n0(m!.values.leads), m!.unnamed, "leads") : null,
     foot: mOk ? `Метрика, цели-заявки, ${range}` : "Метрика, цели-заявки",
     why: mOk && m!.values.leads !== null ? undefined : leadsWhy,
     hint: "Достижения целей, которые вы отметили заявками, в визитах, начавшихся со страницы нашей статьи. Это достижения целей, а не оплаченные заказы.",

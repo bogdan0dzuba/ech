@@ -39,7 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, ai_probe_live, alerts, service_hold, work_access
+from echo_api import access, ai_probe_live, alerts, service_hold, tg_format, work_access
 from echo_api import ai_panel_service as svc
 from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_store as st
@@ -88,8 +88,11 @@ def _send(notify, message: str) -> bool:
 def _alert_limit(notify, run: AiProbeRun, exc: lim.LimitExceeded) -> None:
     """Каждый отказ по лимиту сообщаем нам: система, имя лимита, суммы; без текстов вопросов и ответов."""
     mark = " (тестовый режим)" if run.mode == "fake" else ""
-    _send(notify, "Echo AI: замер нейросети %s не выполнен%s, лимит расходов «%s»: осталось %s руб., нужно %s руб."
-          % (run.system, mark, lim.LIMIT_WORDS.get(exc.which, exc.which), rub(exc.left), rub(exc.need)))
+    limit, left, need = lim.LIMIT_WORDS.get(exc.which, exc.which), rub(exc.left), rub(exc.need)
+    plain = ("Echo AI: замер нейросети %s не выполнен%s, лимит расходов «%s»: осталось %s руб., нужно %s руб."
+             % (run.system, mark, limit, left, need))
+    _send(notify, tg_format.card(plain, "Замер не выполнен: лимит расходов%s" % mark, [
+        ["Нейросеть", run.system], ["Лимит", limit], ["Осталось, руб.", left], ["Нужно, руб.", need]]))
 
 
 def _alert_share(db: Session, notify, run_mode: str) -> None:

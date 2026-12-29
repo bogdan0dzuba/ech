@@ -27,6 +27,9 @@ from echo_api.notify import __main__ as notify_cli
 from echo_api.notify import sender
 from echo_api.notify.sender import Runner
 
+pytestmark = pytest.mark.usefixtures("plain_only")
+
+
 TITLE = "Как выбрать кухню"
 
 

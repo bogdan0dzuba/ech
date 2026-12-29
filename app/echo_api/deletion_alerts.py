@@ -26,7 +26,7 @@ from typing import NamedTuple
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import alerts
+from echo_api import alerts, tg_format
 from echo_api.models import DeletionRequest, PlatformAuditLog
 from echo_api.service_hold import (
     DEADLINE_DAYS,
@@ -81,22 +81,38 @@ def current_kind(row: DeletionRequest, today: date) -> str | None:
     return "submitted"
 
 
-def text_for(kind: str, row: DeletionRequest) -> str:
+BUTTON = ("Открыть заявки", "/admin/clients#deletion")
+
+
+def text_for(kind: str, row: DeletionRequest) -> tg_format.Alert:
+    """Простой текст и та же суть таблицей: номер заявки, сроки и что сделать."""
     d = dates(row)
     n = number(row)
+    answer, decision = d["answer"].isoformat(), d["decision"].isoformat()
     if kind == "submitted":
-        return ("Echo AI: подана заявка на удаление данных клиента, номер %s. Срок ответа до %s (%d рабочих дней). "
-                "Публикация, правки сайта, IndexNow, генерация и импорт статей клиента остановлены; решает суперадмин."
-                % (n, d["answer"].isoformat(), RESPONSE_WORKING_DAYS))
-    if kind == "no_decision":
-        return ("Echo AI: заявка на удаление данных %s без решения 14 дней. Решение нужно не позже %s (18-й день от "
-                "подачи); срок ответа клиенту до %s." % (n, d["decision"].isoformat(), d["answer"].isoformat()))
-    if kind == "overdue":
-        return ("Echo AI: заявка на удаление данных %s просрочена: срок ответа %s прошел. У клиента остановлены также "
-                "сборщики чисел, проверка токенов и сводки. Решение нужно не позже %s."
-                % (n, d["answer"].isoformat(), d["decision"].isoformat()))
-    return ("Echo AI: по заявке на удаление данных %s остается 5 рабочих дней до 30 дней от подачи (срок %s). "
-            "Исполнение разрешает владелец." % (n, d["deadline"].isoformat()))
+        plain = ("Echo AI: подана заявка на удаление данных клиента, номер %s. Срок ответа до %s (%d рабочих дней). "
+                 "Публикация, правки сайта, IndexNow, генерация и импорт статей клиента остановлены; решает суперадмин."
+                 % (n, answer, RESPONSE_WORKING_DAYS))
+        head, rows = "Заявка на удаление данных", [
+            ["Заявка", n], ["Ответить до", answer], ["Остановлено", "Публикация, правки сайта, IndexNow, статьи"],
+            ["Что сделать", "Решает суперадмин"]]
+    elif kind == "no_decision":
+        plain = ("Echo AI: заявка на удаление данных %s без решения 14 дней. Решение нужно не позже %s (18-й день от "
+                 "подачи); срок ответа клиенту до %s." % (n, decision, answer))
+        head, rows = "Удаление данных: нет решения", [["Заявка", n], ["Решить до", decision], ["Ответить до", answer]]
+    elif kind == "overdue":
+        plain = ("Echo AI: заявка на удаление данных %s просрочена: срок ответа %s прошел. У клиента остановлены также "
+                 "сборщики чисел, проверка токенов и сводки. Решение нужно не позже %s." % (n, answer, decision))
+        head = "Удаление данных просрочено"
+        rows = [["Заявка", n], ["Ответить было до", answer], ["Решить до", decision],
+                ["Остановлено", "Также сбор чисел, проверка токенов и сводки"]]
+    else:
+        deadline = d["deadline"].isoformat()
+        plain = ("Echo AI: по заявке на удаление данных %s остается 5 рабочих дней до 30 дней от подачи (срок %s). "
+                 "Исполнение разрешает владелец." % (n, deadline))
+        head, rows = "Удаление данных: 5 рабочих дней", [["Заявка", n], ["Срок", deadline],
+                                                        ["Что сделать", "Разрешить исполнение (владелец)"]]
+    return tg_format.card(plain, head, rows, BUTTON)
 
 
 def _last(db: Session, row: DeletionRequest, kind: str):

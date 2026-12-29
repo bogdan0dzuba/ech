@@ -102,6 +102,9 @@ test('страница отрасли: пункт меню, раздел «От�
   // обычная текстовая страница прежняя
   const plain = read('dostavka/index.html');
   assert.ok(!plain.slice(plain.indexOf('<main'), plain.indexOf('</main>')).includes('/otrasli/'));
+  assert.ok(!plain.includes('dostavka/#service'));
+  // отрасль пока одна: блока соседних нет
+  assert.ok(!build({ 'klinika.md': md(clinic) })('klinika/index.html').includes('Другие отрасли'));
 });
 
 test('страниц отраслей нет: раздела нет, пункты меню остаются словами', () => {

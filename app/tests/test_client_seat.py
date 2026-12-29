@@ -880,3 +880,19 @@ def test_member_of_a_clients_own_cabinet_only_reads(boss, box, db):  # noqa: F81
     reader, _ = email_login(box, "guest@mail.ru")
     r = reader.put(SWITCHES[0], json={"enabled": False}, headers=H)
     assert (r.status_code, r.json()["error"]) == (403, "owner_only")
+
+
+def test_client_chooses_letters_for_himself_only(pair, db, monkeypatch):
+    """Вопрос о письмах видит и клиент, чей сайт ведет сотрудник: выбор его, у сотрудника своя отметка."""
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "on")
+    olga, shop = pair
+    url = "/api/notify/mail"
+    before = shop.get(url)
+    assert before.status_code == 200 and (before.json()["address"], before.json()["asked"]) == (MAIL, False)
+    r = shop.put(url, json={"on": True, "reports_on": True}, headers=H)
+    assert r.status_code == 200 and (r.json()["on"], r.json()["reports_on"]) == (True, True)
+    assert olga.get(url).json()["asked"] is False
+    assert shop.get("/api/notify/telegram").status_code == 403  # чатами управляет сотрудник
+    db.expire_all()
+    [row] = db.scalars(select(AuditLog).where(AuditLog.action == "notify.mail")).all()
+    assert row.actor_user_id == person(db).id

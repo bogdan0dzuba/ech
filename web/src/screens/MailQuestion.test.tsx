@@ -53,6 +53,11 @@ describe("MailQuestion", () => {
     expect(set.mock.calls).toEqual([[{ on: yes, reports_on: yes }]]);
   });
 
+  it("клиент, чей сайт ведет сотрудник, вопрос тоже видит", async () => {
+    await show({ ...base, membership_role: "member", decides: true }, fresh);
+    expect(await screen.findByRole("button", { name: "Присылать" })).toBeTruthy();
+  });
+
   it("ответ не сохранился: вопрос остается, об этом сказано", async () => {
     await show(base, fresh, vi.fn().mockRejectedValue(new Error("x")));
     fireEvent.click(await screen.findByRole("button", { name: "Присылать" }));

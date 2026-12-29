@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import type { MailNotify } from "../api/types";
 import { useMe } from "../auth/session";
-import { isOwner, readOnly } from "../roles";
+import { isOwner, isSeat, readOnly } from "../roles";
 import { toast } from "../ui/kit";
 
 /**
@@ -17,7 +17,7 @@ export function MailQuestion() {
   const [mail, setMail] = useState<MailNotify | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const mine = me.platform_role === "client" && isOwner(me) && !readOnly(me) && Boolean(me.user.email);
+  const mine = me.platform_role === "client" && (isOwner(me) || isSeat(me)) && !readOnly(me) && Boolean(me.user.email);
   useEffect(() => {
     if (!mine) return;
     let alive = true;

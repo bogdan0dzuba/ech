@@ -383,6 +383,41 @@ class OwnLinks(Base):
         self.assertNotEqual(brief, BRIEF)
         self.assertEqual(self.said("[у](https://acme.example/uslugi/)", brief=brief), [])
 
+    def test_cyrillic_domain_and_punycode_are_one_site(self):
+        """Issue #1891: кабинет пишет в бриф punycode, человек в статье и в брифе может писать кириллицу."""
+        puny, cyr = "xn--80atjc.xn--p1ai", "окна.рф"
+        for written in (puny, cyr, f"https://www.{cyr}/", "Окна.РФ", "XN--80ATJC.XN--P1AI", cyr + "."):
+            with self.subTest(written=written):
+                self.assertEqual(ca.brief_domain(f"domain: {written}\n").removeprefix("www."), puny)
+        self.assertEqual(ca.brief_domain("domain: йод.рф".replace("й", "и\u0306")), ca.ascii_host("йод.рф"))
+        long = "".join(chr(0x4E00 + i) for i in range(20000))  # не имя: возвращается как есть и сразу
+        self.assertEqual(ca.ascii_host(long), long)
+        many = "а." * 200 + "рф"  # метки короткие, но все имя длиннее 253 знаков
+        self.assertEqual(ca.ascii_host(many), many)
+        self.assertEqual(ca.ascii_host("Окна.РФ."), puny)  # точка конца предложения после адреса
+        self.assertEqual(ca.ascii_host("acme.ru»"), "acme.ru»")  # знак не часть имени и в punycode не уходит
+        self.assertEqual(ca.page_key("https://окна.рф:443/ceny"), puny + ":443/ceny")
+        # латинский домен читается как раньше: кириллица после точки это не зона
+        for line, domain in (("Сайт: acme.ru.Работаем с 2010", "acme.ru"), ("Сайт: acme.ru.Сайтов два", "acme.ru"),
+                             ("Сайт: эл.версия каталога\ndomain: acme.ru", "acme.ru"), ("Сайт: в.разработке", None),
+                             ("Сайт: пример.онлайн.", ca.ascii_host("пример.онлайн"))):
+            with self.subTest(line=line):
+                self.assertEqual(ca.brief_domain(line), domain)
+        for domain in (puny, cyr):
+            for listed in (puny, cyr):
+                brief = BRIEF.replace("acme.example", domain)
+                self.assertNotEqual(brief, BRIEF)
+                pages = f"https://{listed}/uslugi/\tУслуги\tУслуги\n"
+                for host in (puny, "www." + cyr, "Окна.РФ", "blog." + cyr):
+                    with self.subTest(domain=domain, listed=listed, host=host):
+                        said = self.said(f"[у](https://{host}/uslugi/)", pages, brief)
+                        self.assertEqual(said, ["own-link-unknown"] if host.startswith("blog.") else [])
+                        self.assertNotIn("external-link", codes(self.r.run(), "review"))
+                self.assertEqual(self.said("[ч](https://дома.рф/uslugi/)", pages, brief), ["own-link-none"])
+                self.assertIn("external-link", codes(self.r.run(), "review"))
+                self.assertEqual(self.said(f"[у](https://{cyr}/uslugi/)", ca.LINKS_HOME_MARK + "\n" + pages, brief),
+                                 ["own-link-trial"])
+
     def test_known_page_in_any_spelling_is_fine(self):
         for url in ("https://acme.example/uslugi/", "http://WWW.acme.example/uslugi?a=1#forma", "https://acme.example/а/"):
             with self.subTest(url=url):

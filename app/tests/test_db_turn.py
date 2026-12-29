@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi import Depends, FastAPI
 from sqlalchemy import text
+from sqlalchemy.exc import InternalError
 from sqlalchemy.orm import Session
 
 from echo_api import author_admission, database
@@ -172,6 +173,15 @@ def test_new_connection_does_not_wait_forever(db):
     with database.get_engine().connect() as conn:
         assert conn.connection.driver_connection.info.get_parameters()["connect_timeout"] == "10"
         assert conn.scalar(text("SHOW jit")) == "off"  # короткие запросы не компилируем
+
+
+def test_read_only_from_environment_is_kept(db, monkeypatch):
+    """echo-ctl запускает проверки с PGOPTIONS «только чтение»: выключенный JIT его не отменяет."""
+    monkeypatch.setenv("PGOPTIONS", "-c default_transaction_read_only=on")
+    with database.get_engine().connect() as conn:
+        assert conn.scalar(text("SHOW jit")) == "off"
+        with pytest.raises(InternalError, match="read-only"):
+            conn.execute(text("CREATE TABLE must_not_exist (id int)"))
 
 
 def test_stuck_statement_fails_and_frees_the_connection(own_pool, monkeypatch):

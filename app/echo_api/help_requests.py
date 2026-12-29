@@ -20,14 +20,13 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, mail, owner_guard, tg_format
+from echo_api import alert_sites, alerts, mail, owner_guard, tg_format
 from echo_api.api_routes import Current, current
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.db_locks import client_first, person_first
 from echo_api.email_routes import get_mailer
 from echo_api.models import AuditLog, Site, now
-from echo_api.search_problems import site_name
 
 log = logging.getLogger("echo_api.help_requests")
 router = APIRouter()
@@ -84,7 +83,7 @@ def letter(number: int, cur: Current, site: Site | None, step: str, code: str | 
     """(тема, текст, кому ответить). Слова клиента последними: что бы он ни написал, данные сверху наши."""
     user, email = cur.user, cur.user.email or cur.user.yandex_email
     reply = email if mail.valid_address(email) else None
-    where = site_name(site.url if site else None, cur.client.slug)
+    where = alert_sites.site_name(site.url if site else None, cur.client.slug)
     facts = [
         ("Сайт", "%s, %s" % (site.url, ENGINES.get(site.engine, "система не определена")) if site else "еще не указан"),
         ("Шаг", STEPS[step]), ("Последняя ошибка", code or "кабинет не передал"),
@@ -98,13 +97,15 @@ def letter(number: int, cur: Current, site: Site | None, step: str, code: str | 
     return "Обращение № %d: %s, %s" % (number, where[:100], STEPS[step]), body, reply
 
 
-def notice(number: int, where: str, step: str) -> tg_format.Alert:
+def notice(number: int, where: str, step: str, client_id) -> tg_format.Alert:
     title, foot = "Клиент просит помощи", "Прочитайте и ответьте в почте %s." % mail.SUPPORT
     rows = [("Сайт", where), ("Шаг", STEPS[step]), ("Обращение", "№ %d" % number)]
-    return tg_format.Alert(
-        "Echo AI: %s. %s. %s" % (title.lower(), "; ".join("%s: %s" % r for r in rows), foot),
-        "<h3>%s</h3>%s<footer>%s</footer>" % (tg_format.esc(title), tg_format.table(["Что", "Значение"], rows),
-                                              tg_format.esc(foot)))
+    plain = "Echo AI: %s. %s. %s" % (title.lower(), "; ".join("%s: %s" % r for r in rows), foot)
+    rich = "<h3>%s</h3>%s" % (tg_format.esc(title), tg_format.table(["Что", "Значение"], rows))
+    if link := alert_sites.client_link(client_id):
+        plain += "\nОткрыть: " + link
+        rich += "<p>%s</p>" % alert_sites.anchor(link, alert_sites.OPEN % where)
+    return tg_format.Alert(plain, rich + "<footer>%s</footer>" % tg_format.esc(foot))
 
 
 @router.post("/api/help", status_code=201)
@@ -124,7 +125,7 @@ def send_help(body: HelpInput, cur: Current = Depends(current), db: Session = De
     number = db.scalar(text("SELECT nextval(pg_get_serial_sequence('audit_log', 'id')::regclass)"))
     client_id, user_id = cur.client.id, cur.user.id
     site = db.scalar(select(Site).where(Site.client_id == client_id))
-    where = site_name(site.url if site else None, cur.client.slug)
+    where = alert_sites.site_name(site.url if site else None, cur.client.slug)
     subject, body_text, reply = letter(number, cur, site, body.step, code, note, settings.app_origin)
     try:
         sender(mail.SUPPORT, subject, body_text, reply_to=reply)
@@ -140,5 +141,5 @@ def send_help(body: HelpInput, cur: Current = Depends(current), db: Session = De
     except SQLAlchemyError as e:  # письмо уже у команды: человеку говорим правду, теряется только строка журнала
         db.rollback()
         log.error("Обращение %d ушло письмом, но в журнал не записано: %s", number, type(e).__name__)
-    alerts.send_async(notice(number, where, body.step))
+    alerts.send_async(notice(number, where, body.step, client_id))
     return {"number": number}

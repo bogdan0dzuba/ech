@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Optional
 
-from echo_api import alerts
+from echo_api import alerts, tg_format
 
 WINDOW = 15 * 60
 
@@ -28,5 +28,8 @@ class ErrorMeter:
             if self._sent_at is not None and moment - self._sent_at < WINDOW:
                 return
             count, total, self._unsent, self._sent_at = self._unsent, self.total, 0, moment
-        alerts.send_async("Echo AI: внутренняя ошибка API %s на %s %s. Ошибок с прошлого сообщения: %d, с запуска: %d. "
-                          "Подробности в журнале echo-api." % (kind, method, route, count, total))
+        plain = ("Echo AI: внутренняя ошибка API %s на %s %s. Ошибок с прошлого сообщения: %d, с запуска: %d. "
+                 "Подробности в журнале echo-api." % (kind, method, route, count, total))
+        rows = [["Ошибка", kind], ["Где", "%s %s" % (method, route)], ["С прошлого сообщения", count],
+                ["С запуска", total]]
+        alerts.send_async(tg_format.card(plain, "Ошибка API", rows))

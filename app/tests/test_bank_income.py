@@ -47,6 +47,9 @@ from echo_api.models import AppUser, BankFeed, BankIncomeSeen, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import sender
 
+pytestmark = pytest.mark.usefixtures("plain_only")
+
+
 URL = "/api/admin/bank-income"
 BANK_TOKEN = "t.not-a-real-token_0123456789"
 RS, BOX, SAFE = "4080281000000000" + "1111", "4080281000000000" + "2222", "4210281000000000" + "3333"

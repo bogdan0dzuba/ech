@@ -4,16 +4,17 @@
 неизвестной или пустой) до времени слота, не длиннее 8 дней; у новой подписки от момента согласия. Строки берутся
 только из данных своего client_id. Текст простой, без разметки, не длиннее 4096 знаков (в единицах UTF-16, как считает
 Telegram); длинный список обрезается строкой «и еще N». Персональных данных нет: названия статей, адреса, статусы.
+Уходит таблицами (`Alert.rich`, sendRichMessage), а если Telegram их не принял, этим простым текстом: строки те же.
 """
 import unicodedata
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import NamedTuple, Optional, cast
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from echo_api import strategy_service
+from echo_api import strategy_service, tg_format
 from echo_api.models import Article, ClientBlog, Connection, NotifyMessage, Publication
 from echo_api.publishing import content, service_publication
 from echo_api.telegram_publisher import _BIDI as BIDI  # символы смены направления текста (U+202E и др.)
@@ -103,9 +104,23 @@ def awaiting_articles(db: Session, client_id, moment: datetime) -> list:
         .order_by(Article.created_at, Article.id)).all())
 
 
-def collect(db: Session, client_id, kinds, window_from: datetime, window_to: datetime) -> list[str]:
+# Таблицы оформленной сводки по порядку: ключ части, заголовок, столбцы
+PARTS = (("published", "Вышли статьи", ("№", "Когда", "Статья")),
+         ("todo", "Нужно от вас", ("Что", "Что сделать")),
+         ("news", "Что нового", ("Что", "Подробности")))
+
+
+class Item(NamedTuple):
+    """Строка простого текста и та же строка таблицей: часть (пусто: в таблице ее нет), ячейки, ссылка на статью."""
+    line: str
+    part: str = ""
+    cells: tuple = ()
+    url: str = ""
+
+
+def items(db: Session, client_id, kinds, window_from: datetime, window_to: datetime) -> list[Item]:
     """Строки сводки клиента. Каждый запрос ограничен client_id: чужих данных здесь быть не может."""
-    lines: list[str] = []
+    out: list[Item] = []
     if "published" in kinds:
         rows = db.execute(
             select(Publication.channel, Publication.url, Article.title, Publication.published_at)
@@ -115,19 +130,27 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
                    Publication.published_at <= window_to - PUBLISHED_LAG)
             .order_by(Publication.published_at, Publication.id)).all()
         for channel, url, title, at in rows:
-            line = "Опубликована%s %s: %s" % (CHANNEL_LABELS.get(channel, ""), _local(at), clean(title))
-            lines.append(line + (" — " + clean(url, 1000) if url else ""))
+            place = CHANNEL_LABELS.get(channel, "")
+            when = _local(cast(datetime, at))  # у вышедшей публикации время есть: условие выше это требует
+            line = "Опубликована%s %s: %s" % (place, when, clean(title))
+            link = clean(url, 1000) if url else ""
+            out.append(Item(line + (" — " + link if link else ""), "published",
+                            (when + (", " + place.strip(" ()") if place else ""), clean(title)), link))
     if "awaiting" in kinds:
         if strategy_service.awaits_approval(db, client_id):
-            lines.append("Ждет согласования план статей на месяц: кабинет Echo AI, «Статьи», «План месяца»")
+            out.append(Item("Ждет согласования план статей на месяц: кабинет Echo AI, «Статьи», «План месяца»", "todo",
+                            ("План статей на месяц", "согласуйте в кабинете: «Статьи», «План месяца»")))
         elif topics := strategy_service.system_plan(db, client_id, window_from - PUBLISHED_LAG,
                                                     window_to - PUBLISHED_LAG):
-            lines.append("Готов план на месяц, новых статей: %d. Лишние темы можно убрать: кабинет Echo AI, "
-                         "«Статьи», «План месяца»" % topics)
+            out.append(Item("Готов план на месяц, новых статей: %d. Лишние темы можно убрать: кабинет Echo AI, "
+                            "«Статьи», «План месяца»" % topics, "news",
+                            ("План на месяц готов", "новых статей: %d, лишние темы можно убрать в «Плане месяца»"
+                             % topics)))
         titles = [row.title for row in awaiting_articles(db, client_id, window_to)]
         if titles:
-            lines.append("Ждут согласования: %d %s" % (len(titles), _plural(len(titles), "статья", "статьи", "статей")))
-            lines.extend("- " + clean(t) for t in titles)
+            out.append(Item("Ждут согласования: %d %s"
+                            % (len(titles), _plural(len(titles), "статья", "статьи", "статей"))))
+            out.extend(Item("- " + clean(t), "todo", (clean(t), "согласуйте статью")) for t in titles)
     if "connections" in kinds:
         # запись домена блога проверяется и без кнопки (Issue #499): о готовности узнают из сводки
         # обещаем выход только тогда, когда запись ведет к нам и площадка клиента у публикатора именно блог
@@ -139,37 +162,71 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
 
             target = site_target(db, client_id)
             if target["ready"] and target["kind"] == "blog":
-                lines.append("Адрес блога подтвержден: %s. Статьи будут выходить там" % clean(host))
+                out.append(Item("Адрес блога подтвержден: %s. Статьи будут выходить там" % clean(host), "news",
+                                ("Адрес блога подтвержден", "статьи будут выходить на %s" % clean(host))))
         providers = list(db.scalars(select(Connection.provider)
                                     .where(Connection.client_id == client_id, Connection.status == "needs_action")
                                     .order_by(Connection.provider)))
         for provider in providers:
             label = PROVIDER_LABELS.get(provider)
-            lines.append("Подключение %s требует действия: %s"
-                         % (label if label else "«%s»" % clean(provider, 32),
-                            PROVIDER_ACTIONS.get(provider, "войдите заново в кабинете")))
-    return lines
+            name = "Подключение %s" % (label if label else "«%s»" % clean(provider, 32))
+            action = PROVIDER_ACTIONS.get(provider, "войдите заново в кабинете")
+            out.append(Item("%s требует действия: %s" % (name, action), "todo", (name, action)))
+    return out
 
 
-def render(lines: list[str], window_from: datetime, window_to: datetime) -> Optional[str]:
-    """Текст сводки или None, если сказать нечего (пустая сводка не отправляется)."""
-    if not lines:
+def collect(db: Session, client_id, kinds, window_from: datetime, window_to: datetime) -> list[str]:
+    """Только строки простого текста."""
+    return [item.line for item in items(db, client_id, kinds, window_from, window_to)]
+
+
+def _links(shown: list[Item]) -> str:
+    """Ссылки на вышедшие статьи абзацем под таблицей, по номерам ее строк."""
+    links = ['<a href="%s">%s</a>' % (tg_format.esc(x.url), n if len(shown) > 1 else "статью")
+             for n, x in enumerate(shown, 1) if x.url.startswith(("https://", "http://"))]
+    return "<p>Открыть: %s</p>" % ", ".join(links) if links else ""
+
+
+def _rich(head: str, shown: list[Item], more: int) -> str:
+    out = ["<h3>%s</h3>" % tg_format.esc(head)]
+    for key, title, columns in PARTS:
+        part = [x for x in shown if x.part == key]
+        if not part:
+            continue
+        rows = [list(x.cells) for x in part]
+        if key == "published":
+            rows = [[n, *cells] for n, cells in enumerate(rows, 1)]
+        out.append("<h4>%s</h4>%s" % (title, tg_format.table(list(columns), rows)))
+        if key == "published":
+            out.append(_links(part))
+    if more:
+        out.append("<p>и еще %d</p>" % more)
+    out.append("<footer>%s</footer>" % tg_format.esc(FOOTER))
+    return "".join(out)
+
+
+def render(found: list[Item], window_from: datetime, window_to: datetime) -> Optional[tg_format.Alert]:
+    """Сводка (простой текст и таблицами) или None, если сказать нечего (пустая сводка не отправляется)."""
+    if not found:
         return None
     head = "Echo AI: сводка на %s (МСК)" % _local(window_to)
     out = [head]
     used = tg_len(head) + 1 + tg_len(FOOTER)  # строка отписки есть в каждой сводке
-    for index, line in enumerate(lines):
-        rest = len(lines) - index
+    shown, more = [], 0
+    for index, item in enumerate(found):
+        rest = len(found) - index
         # запас под строку «и еще N» (до 5 цифр)
-        if used + 1 + tg_len(line) + (0 if rest == 1 else 1 + len("и еще 99999")) > TEXT_LIMIT:
+        if used + 1 + tg_len(item.line) + (0 if rest == 1 else 1 + len("и еще 99999")) > TEXT_LIMIT:
             out.append("и еще %d" % rest)
+            more = rest
             break
-        out.append(line)
-        used += 1 + tg_len(line)
+        out.append(item.line)
+        shown.append(item)
+        used += 1 + tg_len(item.line)
     out.append(FOOTER)
-    return "\n".join(out)
+    return tg_format.Alert("\n".join(out), _rich(head, shown, more))
 
 
-def build(db: Session, client_id, kinds, window_from: datetime, window_to: datetime) -> Optional[str]:
-    return render(collect(db, client_id, [k for k in kinds if k in KINDS], window_from, window_to),
+def build(db: Session, client_id, kinds, window_from: datetime, window_to: datetime) -> Optional[tg_format.Alert]:
+    return render(items(db, client_id, [k for k in kinds if k in KINDS], window_from, window_to),
                   window_from, window_to)

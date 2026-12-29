@@ -1502,11 +1502,11 @@ blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ к
   # одного клиента (Issue #620, python -m echo_api.blog articles). Читает базу от пользователя echo, ничего не меняет.
   # Журнал Actions публичный (решение 83): в канал SSH уходит только JSON выгрузки (его раннер пишет в файл и не печатает) и фиксированные
   # сообщения без имен; ошибки python с redaction адреса базы только в журнал сервера $LOG.
-  local cur api vid line rc=0 slug=${1:-} name=blog-export max=8388608
+  local cur api vid line rc=0 slug=${1:-} name=blog-export max=67108864   # 64 МБ: на 1000 клиентов по 60 статей выгрузка карт около 6 МБ, тексты одного клиента до 64 МБ
   local -a py=(-m echo_api.blog export-all)
   if [[ $# -gt 0 ]]; then
     [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "blog-articles: неверное имя клиента"
-    name=blog-articles; max=67108864; py=(-m echo_api.blog articles "$slug")
+    name=blog-articles; py=(-m echo_api.blog articles "$slug")
   fi
   # Только текущий релиз: выгрузку читает код, который сейчас работает с базой.
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
@@ -1527,7 +1527,7 @@ blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ к
   fi
   # код 3 только у текстов статей (блог не готов: JSON с причиной); у выгрузки всех клиентов любой код кроме 0 это отказ
   if [[ $rc -ne 0 && ( $rc -ne 3 || -z "$slug" ) ]]; then rm -rf -- "$blog_work"; die "$name: python завершился с кодом $rc (подробности в журнале сервера)"; fi
-  # stdout: ровно одна строка JSON-объекта не больше 8 МБ (тексты одного клиента: 64 МБ); больше ничего наружу не идет
+  # stdout: ровно одна строка JSON-объекта не больше 64 МБ; больше ничего наружу не идет
   if [[ "$(wc -l < "$blog_work/out")" != 1 || "$(stat -c %s "$blog_work/out")" -gt $max ]]; then rm -rf -- "$blog_work"; die "$name: вывод не одна строка"; fi
   line=$(<"$blog_work/out"); rm -rf -- "$blog_work"
   [[ "$line" == '{'*'}' ]] || die "$name: вывод не JSON-объект"

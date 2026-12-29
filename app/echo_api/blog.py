@@ -473,7 +473,7 @@ def blog_title(client: Client) -> str:
 def export(db: Session, slug: str) -> tuple[dict, int]:
     """(выгрузка, код выхода). 0: ready или disabled; 3: выгружать нечего (причина в reason). Секретов и ПДн нет."""
     from echo_api import dzen_setup
-    from echo_api.publishing.publisher import blog_export_map
+    from echo_api.publishing.publisher import blog_export_state
 
     if not _SLUG.match(slug or ""):
         return {"state": "not_ready", "reason": "bad_slug"}, 3
@@ -489,6 +489,7 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
         return {**base, "state": "not_ready", "reason": "not_verified"}, 3
     if issues(blog, site):
         return {**base, "state": "not_ready", "reason": "site_mismatch"}, 3
+    approved, data = blog_export_state(db, client.id, blog.host)
     return {
         **base,
         "state": "ready",
@@ -501,7 +502,8 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
         "indexable": blog.indexable,
         # файл ключа IndexNow кладется в корень только индексируемого блога и только с выданным ключом (Issue #39)
         "indexnow_key": (blog.indexnow_key or "") if blog.indexable else "",
-        "approved": blog_export_map(db, client.id, blog.host),
+        "approved": approved,
+        "data": data,  # подпись статей: доставка не собирает заново блог, где ничего не сменилось (Issue #634)
         "ip": server_ip(),
     }, 0
 

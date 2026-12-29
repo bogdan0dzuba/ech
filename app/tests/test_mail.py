@@ -236,6 +236,7 @@ def test_key_or_sender_refusal_blocks_every_letter(error):
 def test_both_versions_say_the_same(name):
     """Текстовая и оформленная версии несут одни слова: код, адреса кнопок и пункты есть в обеих."""
     _, text, html = letter(name)
+    assert not re.search(r"\{\w+\}", text + html), "значение не подставлено"
     words = unescape(re.sub(r"<[^>]+>", " ", html.split("</h1>", 1)[1]))
     for line in filter(None, text.split("\n")):
         shown = line.split(": https://")[0]  # у кнопки и отписки адрес в href

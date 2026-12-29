@@ -237,6 +237,7 @@ def render(name: str, app_origin: str, /, *, unsubscribe: str | None = None, **v
         shown = [_html_block(b[0], b[1:], safe) for b in blocks]
         # значок с названием стоит над заголовком, а сам код крупно под ним
         heading = subject.removeprefix("Echo AI: ").split(":")[0]
+        heading = escape(heading[:1].upper() + heading[1:]).format(**safe)
     except (KeyError, IndexError, ValueError) as e:
         raise UnknownTemplate("письмо %s: %s" % (name, type(e).__name__)) from None
     text = "\n\n".join([*parts, "\n".join([*why, *(["Отписаться: %s" % unsubscribe] if unsubscribe else []), AUTO])])
@@ -247,5 +248,4 @@ def render(name: str, app_origin: str, /, *, unsubscribe: str | None = None, **v
         _SMALL, " ".join([*why, AUTO]), _SMALL, links)
     items = next((" ".join(safe[b[1]]) for b in blocks if b[0] == ITEMS), "")
     preview = items or _text_block(blocks[0][0], blocks[0][1:], safe)
-    heading = escape(heading[:1].upper() + heading[1:])
     return Letter(title, text, _page(heading, preview, "".join(shown), footer, escape(app_origin.rstrip("/"))))

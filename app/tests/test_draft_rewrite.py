@@ -379,7 +379,13 @@ def test_lost_link_in_a_network_without_markup():
 
 SCRAPS = ["[Читать статью](url)", "[Читать статью](ссылка)", "[Читать статью]()", "[Читать статью]",
           "[Читать статью]({{ссылка на статью}})", "Читать статью: {{url}}", "Читать статью: [ссылка]",
-          "Читать статью: url", "Читать статью:", "Читать статью", "{{ARTICLE_LINK}}", "[Подробнее](url)"]
+          "Читать статью: url", "Читать статью: url.", "Читать статью:", "Читать статью", "{{ARTICLE_LINK}}",
+          "[Подробнее](url)", "Полный разбор: url", "Полная статья: url", "Источник: url", "Полный разбор: <ссылка>",
+          "Полный разбор: article-url", "Источник: ссылка", "Полный разбор:", "Читать статью: url\n\nСохраните пост.",
+          "Читать статью:\nurl", "Читать статью: [article_url]", "Читать статью: (article_url)", "Разбор: $article_url",
+          "Читать статью: %article_url%", "Читать статью: <article_url>", "Полный разбор: ${article_url}"]
+UNCLEAR = SCRAPS[SCRAPS.index("{{ARTICLE_LINK}}"):]
+UNCLEAR.remove("[Подробнее](url)")
 
 
 @pytest.mark.parametrize("channel,good", [("tg", GOOD), ("vk", VK_GOOD)])
@@ -388,18 +394,32 @@ def test_piece_of_a_spoiled_link_does_not_stay_in_the_post(channel, good, scrap)
     line = good.splitlines()[-1]
     job = replace(JOB, channel=channel, old=good.replace("Где ошибаются", "Черновик"))
     body, _, found = rewrite._answer(answer(good.replace(line, scrap)), job)
-    assert found == ["link"] if scrap == "{{ARTICLE_LINK}}" else (found, body) == ([], good)
+    # свои слова ссылки сервер знает по черновику, «Подробнее» и «Читать статью» знает всегда
+    assert found == ["link"] if scrap in UNCLEAR else (found, body) == ([], good)
     # посреди текста сервер ничего не вырезает: исправит нейросеть
     middle = good.replace(line, "").replace("\n\n", "\n\n%s\n\n" % scrap, 1).strip()
-    assert ("link" in rewrite._answer(answer(middle), job)[2]) == any(c in scrap for c in "[{")
+    if scrap != "Полный разбор:":  # двоеточие посреди текста обычное дело: «Что проверить:»
+        assert "link" in rewrite._answer(answer(middle), job)[2]
 
 
-@pytest.mark.parametrize("last,ok", [("С уважением, [Имя]", False), ("Статья поможет выбрать шкаф.", True),
-                                     ("Тема письма: замер", True), ("Стать увереннее", True),
-                                     ("[Читать](https://evil.ru)", False)])
-def test_only_the_line_about_the_article_is_dropped(last, ok):
+KEPT = ["- план кухни\n- подробный чертеж с розетками", "Подробности замера: высота от столешницы",
+        "Статья расходов, о которой забывают: доставка", "Читайте паспорт техники до замера: там указана высота",
+        "Статья поможет выбрать шкаф.", "Стать увереннее", "Подробнее о размерах спросите замерщика"]
+
+
+@pytest.mark.parametrize("channel,good", [("tg", GOOD), ("vk", VK_GOOD)])
+@pytest.mark.parametrize("last", KEPT)
+def test_words_of_the_post_are_never_dropped(channel, good, last):
+    line = good.splitlines()[-1]
+    job = replace(JOB, channel=channel, old=good + "\n\nЕще.")
+    body, _, found = rewrite._answer(answer(good.replace(line, last)), job)
+    assert found == [] and body == good.replace(line, last + "\n\n" + line)
+
+
+@pytest.mark.parametrize("last,code", [("С уважением, [Имя]", "link"), ("[Читать](https://evil.ru)", "address")])
+def test_unclear_place_of_the_link_goes_back(last, code):
     body, _, found = rewrite._answer(answer(GOOD.replace("[Читать статью](%s)" % MARK, last)), JOB)
-    assert last in body and ((found == [] and body.endswith("\n\n[Читать](%s)" % MARK)) if ok else found)
+    assert last in body and code in found
 
 
 def test_only_the_link_is_taken_from_a_line_of_the_draft():
@@ -408,7 +428,7 @@ def test_only_the_link_is_taken_from_a_line_of_the_draft():
     assert found == [] and body.endswith("\n\n[таблица](%s)" % MARK)
 
 
-@pytest.mark.parametrize("scrap", ["[Читать статью](url)", "{{ссылка}}"])
+@pytest.mark.parametrize("scrap", ["[Читать статью](url)", "{{ссылка}}", "article_url"])
 def test_piece_of_a_link_next_to_the_right_one_is_refused(scrap):
     assert rewrite._answer(answer(GOOD.replace("Проверьте это", scrap + " Проверьте это", 1)), JOB)[2] == ["link"]
 

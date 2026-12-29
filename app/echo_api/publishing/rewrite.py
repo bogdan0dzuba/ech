@@ -93,13 +93,17 @@ _ASK_NOT = re.compile(
 _ASK_NOT_LESS = re.compile(r"\bне\s+(?:менее|меньше|только)\b", re.I)  # «не менее продающий»: это просьба о рекламе
 _HIDDEN = re.compile(r"\[([^\]\[\n*]+)\]\(" + re.escape(ARTICLE_URL_MARK) + r"\)")
 _MARK_NAME = ARTICLE_URL_MARK.strip("{}")
-_BENT_MARK = re.compile(r"(?:\{+\s*)?\b" + _MARK_NAME + r"\b(?:\s*\}+)?", re.I)  # {article_url}, {{ article_url }}: метка с лишним или потерянным знаком
+# {article_url}, {{ ARTICLE_URL }}, [слова](article_url): метка с лишним или потерянным знаком
+_BENT_MARK = re.compile(r"(?<!\$)\{+\s*" + _MARK_NAME + r"\s*\}+|(?<=\]\()" + _MARK_NAME + r"(?=\))", re.I)
 _BENT_LINK = re.compile(r"\[\**([^\]\[\n*]+)\**\]\s?\(\s?" + re.escape(ARTICLE_URL_MARK) + r"\s?\)")  # [**слова**] (метка)
-_BARE_LINK = re.compile(r"(?m)^([^\]\[\n*]{0,80}?)[ \t]*[:—–-]?[ \t]*" + re.escape(ARTICLE_URL_MARK) + r"[ \t]*$")  # «Читать статью: метка»
-# остатки метки, которую нейросеть написала другими словами: «[Читать](url)», «{{ссылка}}». В посте им не место
-_SCRAP = re.compile(r"\]\s?\(|\{\{|\}\}")
-_BRACKETS = re.compile(r"\[[^\]\n]*\](?:\s?\([^)\n]*\))?|\{+[^}\n]*\}+")
-_LINK_LINE = re.compile(r"(?:чита(?:ть|йте)|подробн|стать[яюие]|ссылк|url\b|link\b)", re.I)
+_BARE_LINK = re.compile(r"(?m)^((?:[\w«\"][\w «»\",-]{0,80}?)?)[ \t]*[:—–-]?[ \t]*" + re.escape(ARTICLE_URL_MARK)
+                        + r"[ \t]*$")  # «Читать статью: метка»
+_SCRAP = re.compile(r"\]\s?\(|\{\{|\}\}|" + _MARK_NAME, re.I)  # остаток ссылки, написанной другими словами: «[Читать](url)», «{{ссылка}}»
+# метки нет, а место для ссылки в тексте, возможно, осталось: тогда сервер ничего не дописывает
+_LOST = re.compile(r"[\[\]{}<>]|(?:\b|_)(?:url|link)(?:\b|_)|\bссылк[аиу]\b|\bчита(?:ть|йте)\s+(?:\w+\s+)?стать|:[*\s]*\Z", re.I)
+# строка целиком: зов прочитать статью и, возможно, обломок ссылки
+_CALL_LINE = r"[\[*]*(?:%s)[\]*]*(?:\s?:)?\s*(?:[(\[{<]*(?:url|link|ссылка(?: на статью)?)?[)\]}>]*)[.]?\s*"
+_CALL = r"(?:читать|читайте)(?: всю| полную)? статью|подробнее"
 # robots.txt и sitemap.xml это имена файлов: соцсети не делают из них ссылку
 _FILE = re.compile(r"[\w.-]+\.(?:txt|xml|html?|json|css|csv|pdf|docx?|xlsx?)", re.I)
 _BRIEF = (("company", "Компания"), ("services", "Услуги и товары"), ("facts", "Факты и ограничения"),
@@ -486,17 +490,20 @@ def _parse(text: str) -> tuple[str | None, str]:
 
 
 def relink(body: str, job: Job) -> str:
-    """Ссылку на статью ставит сервер: из-за метки, которую нейросеть потеряла, исказила или повторила, готовый текст не
-    бросаем. Остальное, что с ней не так, увидит problems."""
+    """Ссылку на статью ставит сервер, когда ясно, куда: нейросеть ее потеряла, исказила или повторила. Не ясно: текст
+    остается как есть, problems вернет его нейросети с замечанием. Своих слов из текста сервер не убирает."""
     body = _BENT_MARK.sub(lambda m: ARTICLE_URL_MARK, body)
     line = next((s for s in job.old.splitlines() if ARTICLE_URL_MARK in s), "")
     hidden = _HIDDEN.search(line)
     own = hidden[0] if hidden else line
     if ARTICLE_URL_MARK not in body:
-        text, last = _tail(body, _HIDDEN.sub(lambda m: m[1], line).replace(ARTICLE_URL_MARK, ""))
-        if addresses(last, job.old) or _said(_BRACKETS, text) - _said(_BRACKETS, job.old):
-            return body  # где была ссылка, не понять: пусть нейросеть исправит сама
-        return (text + "\n\n" + own).strip()
+        words = hidden[1] if hidden else line.replace(ARTICLE_URL_MARK, "")
+        call = _CALL_LINE % "|".join(filter(None, (_CALL, re.escape(words.strip(" :*")))))
+        text, _, last = body.rstrip().rpartition("\n")
+        if not re.fullmatch(call, last, re.I):
+            text = body
+        lost = _said(_LOST, text.rstrip()) - _said(_LOST, job.old.replace(line, " "))
+        return body if lost else (text.rstrip() + "\n\n" + own).strip()
     if job.channel != "tg":
         return body
     body = _BENT_LINK.sub(lambda m: "[%s](%s)" % (m[1], ARTICLE_URL_MARK), body)
@@ -506,17 +513,6 @@ def relink(body: str, job: Job) -> str:
     if not links:
         body = _BARE_LINK.sub(lambda m: "[%s](%s)" % (m[1], ARTICLE_URL_MARK) if m[1].strip() else own, body, count=1)
     return body
-
-
-def _tail(body: str, words: str) -> tuple[str, str]:
-    """(текст без последней строки, последняя строка), если строка только звала читать статью. Иначе (весь текст, "")."""
-    text, _, last = body.rstrip().rpartition("\n")
-    plain = re.sub(r"[^\w\s]+", " ", last).strip()
-    words = re.sub(r"[^\w\s]+", " ", words).strip()
-    calls = _LINK_LINE.match(plain) or words and plain.lower().startswith(words.lower())
-    if text.strip() and calls and len(last) <= 100 and not re.search(r"[.!?…]\s*$", last):
-        return text.rstrip(), last
-    return body, ""
 
 
 def addresses(rest: str, old: str) -> set[str]:

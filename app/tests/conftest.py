@@ -320,6 +320,18 @@ def web(db, gw):
 
 
 @pytest.fixture
+def plain_only(monkeypatch):
+    """Очередь сводок и приходы без таблиц: прежние тесты смотрят на простой текст (это и запасной путь, когда
+    Telegram таблицу не принял). Сами таблицы, их отказы и неясные исходы проверяет test_notify_tables.py."""
+    from echo_api import bank_income
+    from echo_api.notify import digest
+
+    original = bank_income.message
+    monkeypatch.setattr(digest, "_rich", lambda *a: "")
+    monkeypatch.setattr(bank_income, "message", lambda *a, **k: str(original(*a, **k)))
+
+
+@pytest.fixture
 def tg():
     """Поддельный Telegram для тестов бота уведомлений: настоящих запросов нет."""
     from notify_support import FakeTelegram

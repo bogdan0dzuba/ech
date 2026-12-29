@@ -21,6 +21,8 @@ from test_notify_sender import run
 
 from echo_api.models import NotifyChat
 
+pytestmark = pytest.mark.usefixtures("plain_only")
+
 
 def topic_msg(uid, text, thread=42, is_topic=True, chat_id=-1001111, kind="supergroup"):
     data = group_msg(uid, text, chat_id=chat_id, kind=kind)

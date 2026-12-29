@@ -2786,6 +2786,7 @@ class NotifyMessage(Base):
     window_from: Mapped[datetime] = _ts()
     window_to: Mapped[datetime] = _ts()
     text: Mapped[str] = mapped_column(Text)
+    rich: Mapped[str | None] = mapped_column(Text, nullable=True)  # та же сводка таблицами (HTML сообщений Bot API)
     text_sha256: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")

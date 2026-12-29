@@ -295,7 +295,7 @@ def _choice(db: Session, site_id) -> PageEditSetting | None:
 
 def setting(db: Session, site: Site) -> PageEditSetting:
     """Строка разрешений сайта. Новая говорит то же, что и ее отсутствие: о правке человек не решал. Поэтому дата в ней
-    не нынешняя: по ней решается, какие согласия действуют, и согласованная раньше правка остановилась бы. Без commit."""
+    не нынешняя: по ней решается, какие согласия действуют, и согласованное раньше остановилось бы. Без commit."""
     row = db.get(PageEditSetting, site.id, populate_existing=True)
     if row is None:
         row = PageEditSetting(site_id=site.id, client_id=site.client_id, enabled=False, version=NO_CHOICE,

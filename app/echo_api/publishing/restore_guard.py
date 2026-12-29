@@ -250,10 +250,10 @@ def _ask_manual(db: Session, now: datetime, since: datetime, *where) -> int:
 
 
 def _flag_manual(db: Session, *where) -> int:
-    return db.execute(update(Publication).where(
+    return len(db.execute(update(Publication).where(
         Publication.mode == "manual", Publication.status == "pending", Publication.channel != "site",
         Publication.restore_check.is_(False), *where)
-        .values(restore_check=True).execution_options(synchronize_session=False)).rowcount
+        .values(restore_check=True).returning(Publication.id).execution_options(synchronize_session=False)).all())
 
 
 def settle_manual(db: Session, now: datetime, client_id=None) -> int:
@@ -266,7 +266,9 @@ def settle_manual(db: Session, now: datetime, client_id=None) -> int:
 
     db.flush()
     g = _row(db, lock=False)
-    edge = None if g is None else (now if g.hold_since is not None else g.released_at)
+    if g is None:
+        return 0
+    edge = now if g.hold_since is not None else g.released_at
     if edge is None:  # запрета не было: помеченных строк нет
         return 0
     site = aliased(Publication)

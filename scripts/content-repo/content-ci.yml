@@ -24,6 +24,14 @@ permissions:
 jobs:
   articles:
     name: Карточки и допуск статей
+    # Минуты закрытого репозитория платные сверх 2000 в месяц, и каждый запуск считается минутой. Пуш в main от машинной
+    # записи входных данных (content_input_apply.py проверяет коммит теми же скриптами до пуша; wordstat_keys.py и
+    # sales_data.py пишут свой файл данных) не проверяется второй раз: доставка ech проверяет этот диапазон бесплатно.
+    # Смотрим отправителя верхнего коммита: чужая правка поверх такого коммита проверяется.
+    if: >-
+      ${{ github.event_name != 'push' ||
+          (github.event.head_commit.committer.email != 'content-input@users.noreply.github.com' &&
+           github.event.head_commit.committer.email != 'wordstat-keys@users.noreply.github.com') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -72,9 +80,10 @@ jobs:
         run: |
           [ -f ech/scripts/check_gen_branch.py ] || { echo "::error::ech.sha указывает на версию ech без проверки границы клиента (Issue 587): обновите ech.sha"; exit 1; }
           python3 -I ech/scripts/check_gen_branch.py --repo . --base "origin/${BASE_REF}" --branch "$HEAD_BRANCH"
-      - name: "Диапазон main (push): граница клиента от коммита до пуша"
-        # те же правила, что перед доставкой на сервер (scripts/check_content_range.py): режимы файлов, имена, один клиент на коммит
-        if: ${{ github.event_name == 'push' }}
+      - name: "Диапазон main: граница клиента (PR: что даст слияние, push: от коммита до пуша)"
+        # те же правила, что перед доставкой на сервер (scripts/check_content_range.py): режимы файлов, имена, один клиент на коммит.
+        # В PR они тоже нужны: слияние свежей ветки идет с [skip ci] (docs/CONTENT-REPO.md, раздел 2), и второго прогона в main нет.
+        if: ${{ github.event_name != 'workflow_dispatch' }}
         env:
           BASE: ${{ steps.base.outputs.ref }}
         run: |

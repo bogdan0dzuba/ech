@@ -16,19 +16,27 @@ object_id = id клиента), новых таблиц нет, как у `clien
 import hashlib
 import json
 import logging
-import uuid
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
+from typing import ClassVar
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, client_overview, domain_moves, hidden_projects, repo_access, service_hold, tg_format
+from echo_api import (
+    alert_sites,
+    alerts,
+    client_overview,
+    domain_moves,
+    hidden_projects,
+    repo_access,
+    service_hold,
+    tg_format,
+)
+from echo_api.alert_sites import site_name
 from echo_api.collect_run import run_lock
-from echo_api.config import get_settings
 from echo_api.models import Client, PlatformAuditLog, RepoAccess, Site, now
-from echo_api.search_problems import site_name
 
 log = logging.getLogger("echo_api.format_requests")
 
@@ -142,16 +150,9 @@ FOOT = "Пока формат не подтвержден, статьи на э�
 
 
 @dataclass(frozen=True)
-class Note:
-    client_id: uuid.UUID
-    site: str
-    rows: list[tuple[str, str]]
-    key: str
-
-    @property
-    def link(self) -> str | None:
-        origin = get_settings().app_origin.rstrip("/")
-        return "%s/admin/clients/%s/format" % (origin, self.client_id) if origin.startswith("https://") else None
+class Note(alert_sites.Card):
+    page: ClassVar[str] = "/format"
+    key: str = ""
 
 
 def words(reasons: list[str]) -> list[tuple[str, str]]:
@@ -163,24 +164,12 @@ def words(reasons: list[str]) -> list[tuple[str, str]]:
 
 
 def message(items: list[Note]) -> tg_format.Alert:
-    esc = tg_format.esc
-    plain, rich = [HEAD], ["<h3>%s</h3>" % esc(HEAD)]
-    for x in items:
-        plain += ["", x.site, *("- %s. %s." % r for r in x.rows)]
-        rich += ["<h4>%s</h4>" % esc(x.site), tg_format.table(["Что не сошлось", "Что сделать"], x.rows)]
-        if x.link is not None:
-            plain.append("Открыть: " + x.link)
-            rich.append('<p><a href="%s">Проверить формат %s</a></p>' % (esc(x.link), esc(x.site)))
-    return tg_format.Alert("\n".join([*plain, "", FOOT]), "".join(rich) + "<footer>%s</footer>" % esc(FOOT))
+    return alert_sites.compose(HEAD, ("Что не сошлось", "Что сделать"), items, foot=FOOT,
+                               opens="Проверить формат %s", line=lambda row: "- %s. %s." % row)
 
 
 def _batches(items: list[Note]) -> list[list[Note]]:
-    out: list[list[Note]] = []
-    for item in items:
-        if not out or len(message([*out[-1], item])) > alerts.MAX_TEXT:
-            out.append([])
-        out[-1].append(item)
-    return out
+    return alert_sites.batches(items, message, alerts.MAX_TEXT)
 
 
 def _told(db: Session) -> dict[str, tuple[str, datetime]]:

@@ -52,12 +52,12 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 import echo_api
-from echo_api import alerts, crypto, service_hold
+from echo_api import alert_sites, alerts, crypto, service_hold
 from echo_api import connections as conns
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT
-from echo_api.models import Client, Connection, now
+from echo_api.models import Connection, now
 
 REFRESH_AHEAD = 30 * 86400  # секунд до конца срока: плановое обновление и оповещение нам, если не продлилось
 REFRESH_EVERY = 90 * 86400  # обновлять, если Яндекс не выдавал токены столько времени
@@ -286,14 +286,13 @@ def record(db: Session, conn_id, result: Result):
 def decide(db: Session, conn_id, result: Result):
     """Что сообщить нам: (строка или None, прежний alert_kind, новый alert_kind, checked_at как поколение строки)."""
     row = db.execute(
-        select(Connection.status, Connection.reason, Connection.check_failures, Connection.alert_kind, Client.slug,
+        select(Connection.status, Connection.reason, Connection.check_failures, Connection.alert_kind,
                Connection.checked_at, Connection.provider)
-        .join(Client, Client.id == Connection.client_id)
         .where(Connection.id == conn_id)
     ).one_or_none()
     if row is None:
         return None, None, None, None
-    status, reason, failures, old, slug, gen, provider = row
+    status, reason, failures, old, gen, provider = row
     svc = GOOGLE if provider == conns.GOOGLE else YANDEX
     if status == "revoked":
         new = None
@@ -324,7 +323,7 @@ def decide(db: Session, conn_id, result: Result):
         "unavailable": "проверка не проходит %d раз подряд (%s недоступен или непонятный ответ), статус не меняли"
         % (failures, svc.nominative),
     }[new]
-    return "- %s: %s" % (slug, line), old, new, gen
+    return line, old, new, gen
 
 
 def _settle(db: Session, conn_id, result: Result) -> Result:
@@ -352,7 +351,11 @@ def _note(db: Session, conn_id, result: Result, items: list):
     record(db, conn_id, result)
     line, old, new, gen = decide(db, conn_id, result)
     if line is not None:
-        items.append((line, (conn_id, old, new, gen)))
+        card = None
+        if line:
+            client_id = db.execute(select(Connection.client_id).where(Connection.id == conn_id)).scalar_one()
+            card = alert_sites.Card(client_id, alert_sites.site_names(db, [client_id])[client_id], [(line,)])
+        items.append((card, (conn_id, old, new, gen)))
 
 
 def run(factory, gateway, api, notify=alerts.send, google=None) -> Counter:
@@ -415,7 +418,7 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
         if stopped:
             counts["service_hold"] = stopped
         ids = db.scalars(query.where(service_hold.not_held(Connection.client_id, service_hold.FULL))).all()
-    items = []  # (строка или "" для тихой отметки, (id, прежний, новый))
+    items = []  # (карточка клиента или None для тихой отметки, (id, прежний, новый))
     pending = []  # отказы API: статус ставится после прогона, если отказ не массовый
     for n, conn_id in enumerate(ids):
         if time.monotonic() > deadline:
@@ -470,21 +473,26 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
         head.append("- Google отказывает нашему проекту у %d подключений (API выключен: SERVICE_DISABLED или "
                     "accessNotConfigured): включите Search Console API и Google Analytics Admin API в проекте "
                     "Google Cloud. Статусы клиентов не меняли." % counts["app_unavailable"])
-    body, marks, left = list(head), [], 0  # строки сбоев у нас повторяются каждый прогон, пока сбой есть (решение 45)
-    for line, mark in items:
-        if not line:
+    intro = tuple(line.removeprefix("- ") for line in head[1:])  # сбои у нас повторяются, пока есть (решение 45)
+
+    def build(cards: list, foot: str = ""):
+        return alert_sites.compose(head[0], ("Что случилось",), cards, intro=intro, foot=foot,
+                                   line=lambda row: "- " + row[0])
+
+    cards: list[alert_sites.Card] = []
+    marks, left = [], 0
+    for card, mark in items:
+        if card is None:
             marks.append(mark)  # отметка без сообщения (клиент сам отключил)
-        elif left == 0 and len(body) - len(head) < MAX_LINES and len("\n".join(body + [line])) <= alerts.MAX_TEXT - 40:
-            body.append(line)
+        elif left == 0 and len(cards) < MAX_LINES and len(build(cards + [card])) <= alerts.MAX_TEXT - 60:
+            cards.append(card)
             marks.append(mark)
         else:
             left += 1  # не вошло в сообщение: не отмечаем, попадет в следующий прогон
-    if left:
-        body.append("- и еще %d, придут в следующий прогон" % left)
     sent = True
-    if len(body) > 1:
-        sent = notify("\n".join(body))
-        counts["alerts"] = len(body) - 1
+    if intro or cards or left:
+        sent = notify(build(cards, "И еще %d, придут в следующий прогон" % left if left else ""))
+        counts["alerts"] = len(intro) + len(cards) + bool(left)
     if sent:  # не принято Telegram: отметки не ставим, сбои попадут в следующий прогон
         with factory() as db:
             for mark in marks:

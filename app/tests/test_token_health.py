@@ -663,11 +663,11 @@ def test_long_alert_fits_and_unsent_lines_wait_for_next_run(web, db, gw, api):
     run(gw, api, notes)
     first = notes.sent[0]
     assert len(first) <= alerts.MAX_TEXT and "придут в следующий прогон" in first
-    named = first.count("\n- c-many")
+    named = first.count("\nc-many")
     marked = db.scalar(text("SELECT count(*) FROM connection WHERE alert_kind = 'needs_action'"))
     assert marked == named  # отмечены только названные в сообщении
     run(gw, api, notes)
-    assert sum(m.count("\n- c-many") for m in notes.sent) >= named + 1
+    assert sum(m.count("\nc-many") for m in notes.sent) >= named + 1
 
 
 def test_discover_retries_with_refreshed_token_before_marking(web, db, gw):

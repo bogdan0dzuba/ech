@@ -28,7 +28,7 @@ from datetime import date, timedelta
 
 from sqlalchemy import func, select, true
 
-from echo_api import alerts, crypto, gh_guard, repo_access, repo_reach, service_hold
+from echo_api import alert_sites, alerts, crypto, gh_guard, repo_access, repo_reach, service_hold
 from echo_api import github_app as app_gh
 from echo_api.models import Client, RepoAccess
 
@@ -64,7 +64,7 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
                           .where(RepoAccess.status == "active",
                                  service_hold.not_held(RepoAccess.client_id, service_hold.FULL))
                           .order_by(RepoAccess.checked_at.asc().nulls_first())).all()
-    broken: list[str] = []
+    broken: list[tuple] = []  # (клиент, код причины)
     tried: list = []  # клиенты, которых этот прогон пробовал проверить (в том числе с отказом без отметки времени)
     for n, (client_id, slug) in enumerate(rows):
         if time.monotonic() > deadline:
@@ -78,7 +78,7 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
                 code = {"rate_limited": "recent", "not_connected": "gone", "busy": "busy"}.get(e.code, e.code)
                 counts[code] += 1
                 if code == "reconnect_needed":
-                    broken.append("%s: %s" % (slug, code))
+                    broken.append((client_id, code))
                 continue
             except crypto.KeyUnavailable:
                 counts["key_unavailable"] += 1
@@ -92,12 +92,10 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
                 counts["transient"] += 1
             elif row.status == "needs_action":
                 counts["needs_action"] += 1
-                broken.append("%s: %s" % (slug, row.reason))
+                broken.append((client_id, row.reason))
             else:
                 counts["ok"] += 1
-    if broken and not notify("Echo AI, суточная проверка доступов к репозиторию сайта: доступ не годится у %d "
-                             "клиентов (%s). Клиент видит причину на экране «Подключение блога»; статьи в "
-                             "репозиторий не уходят." % (len(broken), "; ".join(broken[:20]))):
+    if broken and not _tell_broken(factory, notify, broken):
         counts["alert_failed"] += 1
     if counts["not_checked"]:
         with factory() as db:
@@ -115,6 +113,18 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
                           "echo_api/repo_health.py." % (stale, STALE_DAYS, counts["not_checked"])):
                 counts["alert_failed"] += 1
     return counts
+
+
+def _tell_broken(factory, notify, broken: list[tuple]) -> bool:
+    with factory() as db:
+        sites = alert_sites.site_names(db, [client_id for client_id, _ in broken])
+    cards = [alert_sites.Card(client_id, sites[client_id], [("Доступ не годится", code)])
+             for client_id, code in broken]
+    intro = ("Доступ не годится у %d клиентов. Клиент видит причину на экране «Подключение блога»; статьи в "
+             "репозиторий не уходят." % len(broken),)
+    return all([notify(message) for message in alert_sites.listing(
+        "Echo AI, суточная проверка доступов к репозиторию сайта", ("Что случилось", "Причина"), cards,
+        intro=intro, line=lambda row: "- %s: %s." % row)])
 
 
 def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.send,

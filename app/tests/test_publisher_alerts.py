@@ -227,7 +227,8 @@ def test_status_shows_pending_alerts(db, capsys):
 def test_alert_text_has_no_html_or_personal_data(db):
     alerts = Alerts()
     cid, aid, clock = failed_row(db, alerts)
-    assert len(alerts) == 1 and "<p>" not in alerts[0] and "kuhni/kak-vybrat" in alerts[0]
+    assert len(alerts) == 1 and "<p>" not in alerts[0] and "\nkuhni.ru\n- Статья: kak-vybrat.\n" in alerts[0]
+    assert "/admin/clients/%s" % cid in alerts[0] and "Открыть kuhni.ru в кабинете</a>" in alerts[0].rich
 
 
 # ---------- замечания приемки «сломай» (PR 420, С1, С3, С4) ----------

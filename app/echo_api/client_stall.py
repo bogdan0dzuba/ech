@@ -26,11 +26,11 @@
 Состояние хранится в журнале платформы (`platform_audit_log`, object_id = id клиента, detail: шаг, код, исполнитель),
 как у оповещений по заявкам на удаление (`deletion_alerts`): новых таблиц и миграции нет. Отметка последнего расчета
 (`client.stall_scan`) это одна строка, время в ней обновляется: журнал админки не получает 24 записи в сутки.
-В тексте сообщения только slug клиента (служебное имя папки, по решению 825 может повторять имя сайта), название
-шага и слова сервера о причине: без имен, почт, телефонов и полных адресов сайтов (Telegram зарубежный сервис,
-152-ФЗ; правило `alerts`). Одно сообщение на проход, не больше `MAX_LINES` строк: остальное уходит следующим
-проходом. Сбой публикации (`publish_problem`) публикатор сообщает сразу (решения 93 и 95); здесь он приходит через
-сутки напоминанием.
+В тексте сообщения только адрес сайта клиента (домен, без пути), название шага, слова сервера о причине и ссылка в
+карточку клиента (решение __PR__): без названий клиентов, имен, почт, телефонов и полных адресов сайтов (Telegram
+зарубежный сервис, 152-ФЗ; правило `alerts`). Одно сообщение на проход, не больше `MAX_LINES` строк: остальное уходит
+следующим проходом. Сбой публикации (`publish_problem`) публикатор сообщает сразу (решения 93 и 95); здесь он
+приходит через сутки напоминанием.
 
 Запускается проходом `echo-notify` (каждые 5 минут), но считает не чаще раза в час (`client.stall_scan`), и вручную:
 `python -m echo_api.client_stall` (по тому же правилу «не чаще раза в час») или с `--force`: расчет сразу, даже если
@@ -47,7 +47,16 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, client_overview, domain_moves, hidden_projects, service_hold, stall_words, tg_format
+from echo_api import (
+    alert_sites,
+    alerts,
+    client_overview,
+    domain_moves,
+    hidden_projects,
+    service_hold,
+    stall_words,
+    tg_format,
+)
 from echo_api import client_progress as progress
 from echo_api.models import Client, PlatformAuditLog, Site
 
@@ -141,6 +150,7 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
     unissued = domain_moves.unissued_ids(db)  # карточка переноса домена без владельца: работы по ней еще нет
     skip = client_overview.not_client_ids(db) | hidden_projects.ids(db)  # очередь уходит в общий чат команды
     clients = db.execute(select(Client.id, Client.slug).order_by(Client.created_at, Client.id)).all()
+    sites = alert_sites.site_names(db, [cid for cid, _ in clients])
     for cid, slug in clients:
         mine = {step: v for (obj, step), v in known.items() if obj == str(cid)}
         why = "domain_move" if cid in unissued else "not_client" if cid in skip else None
@@ -165,8 +175,9 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
                 db.commit()
                 counts["seen"] += 1
             elif _due(state, moment):
-                due.append({"client_id": cid, "slug": slug, "step": PROGRESS_FAILED, "code": PROGRESS_FAILED,
-                            "who": "team", "title": stall_words.UNKNOWN, "text": PROGRESS_FAILED_TEXT,
+                due.append({"client_id": cid, "slug": slug, "site": sites[cid], "step": PROGRESS_FAILED,
+                            "code": PROGRESS_FAILED, "who": "team", "title": stall_words.UNKNOWN,
+                            "text": PROGRESS_FAILED_TEXT,
                             "age": moment - state["since"]})
             continue
         blocked = {s["key"]: s for s in built["steps"] if s["state"] == "blocked"}
@@ -185,23 +196,22 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
                     or (state["text"] != s["text"] and state["code"] == s["code"])):
                 _log(db, NOTE, cid, moment, step=step, code=s["code"], text=s["text"])
             if _due(state, moment):
-                due.append({"client_id": cid, "slug": slug, "step": step, "code": s["code"], "who": s["who"],
-                            "title": stall_words.todo(step, s["who"], s["code"]), "text": s["text"],
+                due.append({"client_id": cid, "slug": slug, "site": sites[cid], "step": step, "code": s["code"],
+                            "who": s["who"], "title": stall_words.todo(step, s["who"], s["code"]), "text": s["text"],
                             "age": moment - state["since"]})
         db.commit()
         counts["clients"] += 1
     return counts, due
 
 
-HEAD = ("Застой в работе с клиентами (одно сообщение на причину). Подробности: админка, «Клиенты», карточка клиента, "
-        "раздел «Что мешает».")
+HEAD = "Застой в работе с клиентами"
+FOOT = "Подробности: карточка клиента, раздел «Что мешает». Одно сообщение на причину."
 MORE = "И еще застоев: %d (придут следующим сообщением)."
 
 
-def _line(x: dict) -> str:
-    age = _days(x["age"])  # «3 дн.» уже с точкой
-    return "- %s: «%s», %s, %s%s %s" % (x["slug"], x["title"], WHO_TEXT.get(x["who"], x["who"]), age,
-                                       "" if age.endswith(".") else ".", x["text"])
+def _row(x: dict) -> tuple:
+    return ("«%s»" % x["title"], "%s, %s" % (WHO_TEXT.get(x["who"], x["who"]), _days(x["age"]).rstrip(".")),
+            x["text"])
 
 
 def _by_client(items: list[dict]) -> dict[str, list[dict]]:
@@ -213,17 +223,11 @@ def _by_client(items: list[dict]) -> dict[str, list[dict]]:
 
 
 def message(items: list[dict], more: int) -> str:
-    plain = "\n".join([HEAD, *(_line(x) for x in items)] + ([MORE % more] if more else []))
-    rich = ["<h3>Застой в работе с клиентами</h3>"]
-    for slug, lines in _by_client(items).items():
-        rich.append("<h4>%s</h4><ul>%s</ul>" % (tg_format.esc(slug), "".join(
-            "<li><b>%s</b>: %s, %s. %s</li>" % (
-                tg_format.esc(x["title"]), tg_format.esc(WHO_TEXT.get(x["who"], x["who"])),
-                tg_format.esc(_days(x["age"]).rstrip(".")), tg_format.esc(x["text"])) for x in lines)))
-    if more:
-        rich.append("<p>%s</p>" % tg_format.esc(MORE % more))
-    rich.append("<footer>Подробности: карточка клиента, раздел «Что мешает». Одно сообщение на причину.</footer>")
-    return tg_format.Alert(plain, "".join(rich), ("Открыть клиентов", "/admin/clients"))
+    cards = [alert_sites.Card(lines[0]["client_id"], lines[0]["site"], [_row(x) for x in lines])
+             for lines in _by_client(items).values()]
+    return alert_sites.compose(HEAD, ("Что мешает", "Кто и сколько", "Подробности"), cards,
+                               foot=(MORE % more + " " if more else "") + FOOT,
+                               line=lambda row: "- %s, %s. %s" % row, button=("Открыть клиентов", "/admin/clients"))
 
 
 def pack(due: list[dict], limit: int | None = None) -> tuple[list[dict], int]:
@@ -350,8 +354,8 @@ def _tasks(group: list[dict]) -> str:
 
 
 def digest_message(items: list[dict], no_site: frozenset = frozenset()) -> str:
-    """Строка на клиента в каждой части, срок по самому давнему делу. `no_site`: client_id без сайта, у них вместо
-    имени из адреса сайта случайный slug, об этом и пишем. Не влезает в сообщение: строк в частях меньше."""
+    """Строка на клиента в каждой части и ссылка в его карточку, срок по самому давнему делу. `no_site`: client_id без
+    сайта, у них вместо адреса метка проекта, об этом и пишем. Не влезает в сообщение: строк в частях меньше."""
     for limit in range(DIGEST_CLIENTS, 0, -1):
         message = _digest(items, no_site, limit)
         if len(message) <= alerts.MAX_TEXT:
@@ -362,18 +366,26 @@ def digest_message(items: list[dict], no_site: frozenset = frozenset()) -> str:
 def _digest(items: list[dict], no_site: frozenset, limit: int) -> tg_format.Alert:
     lines, rich = [DIGEST_HEAD], ["<h3>%s</h3>" % DIGEST_HEAD]
     for who, title, column, age in DIGEST_PARTS:
-        groups = sorted(_by_client([x for x in items if x["who"] == who]).items(),
-                        key=lambda g: -max(x["hours"] for x in g[1]))
+        groups = sorted(_by_client([x for x in items if x["who"] == who]).values(),
+                        key=lambda g: -max(x["hours"] for x in g))
         if not groups:
             continue
         lines += ["", "%s: %d" % (title, len(groups))]
-        rows = []
-        for slug, group in groups[:limit]:
-            label = slug + (", сайт не добавлен" if group[0].get("client_id") in no_site else "")
+        rows, links = [], []
+        for group in groups[:limit]:
+            client_id = group[0]["client_id"]
+            site = alert_sites.site_name(group[0].get("site_url"), group[0]["slug"])
+            label = site + (", сайт не добавлен" if client_id in no_site else "")
             tasks, wait = _tasks(group), _whole_days(max(x["hours"] for x in group))
             lines.append("- %s: %s. %s: %s." % (label, tasks[0].lower() + tasks[1:], age, wait))
             rows.append([label, tasks, wait])
+            link = alert_sites.client_link(client_id)
+            if link is not None:
+                lines.append("Открыть: " + link)
+                links.append(alert_sites.anchor(link, site))
         rich.append("<h4>%s: %d</h4>%s" % (title, len(groups), tg_format.table(["Клиент", column, age], rows)))
+        if links:
+            rich.append("<p>Открыть: %s</p>" % ", ".join(links))
         if len(groups) > limit:
             rest = "И еще клиентов: %d." % (len(groups) - limit)
             lines.append(rest)

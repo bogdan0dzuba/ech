@@ -41,8 +41,8 @@ from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from echo_api import alert_sites, client_overview, domain_moves, hidden_projects, tg_format
 from echo_api import article_results as ar
-from echo_api import client_overview, domain_moves, hidden_projects, search_problems, tg_format
 from echo_api import connections as conns
 from echo_api import service_hold as sh
 from echo_api.models import ArticleResult, Client, Connection, IndexGate, Site, now
@@ -156,13 +156,8 @@ def alert_text(gate: IndexGate, site: str, paused: bool) -> tg_format.Alert:
         todo = "Снять паузу, если она была из-за поиска" if paused else "Ничего, выпуск идет"
     rows = [("В поиске", "%d из %d последних статей старше %d дней (%d%%)" % (found, sample, MIN_AGE_DAYS, pct)),
             ("Порог", bar), ("Расчет", when), ("Что делать", todo)]
-    esc, link = tg_format.esc, search_problems.search_link(gate.client_id)
-    plain = [head, "", site, *("- %s: %s." % row for row in rows)]
-    rich = "<h3>%s</h3><h4>%s</h4>%s" % (esc(head), esc(site), tg_format.table(["Что", "Сейчас"], rows))
-    if link is not None:
-        plain.append("Открыть: " + link)
-        rich += '<p><a href="%s">Открыть %s в кабинете</a></p>' % (esc(link), esc(site))
-    return tg_format.Alert("\n".join(plain), rich)
+    return alert_sites.compose(head, ("Что", "Сейчас"), [alert_sites.SearchCard(gate.client_id, site, rows)],
+                               line=lambda row: "- %s: %s." % row)
 
 
 def silent_ids(db: Session) -> set:
@@ -189,7 +184,7 @@ def send_alerts(factory, send: Callable[[str], bool], counts: Counter, silent: s
             if gate is None or not gate.alert_pending or not gate.enabled:
                 continue
             kind, tries, message = gate.alert_kind, gate.alert_tries, alert_text(
-                gate, search_problems.site_name(url, slug), paused)
+                gate, alert_sites.site_name(url, slug), paused)
             db.rollback()  # между запросом к Telegram строка не держится
             ok = False
             try:

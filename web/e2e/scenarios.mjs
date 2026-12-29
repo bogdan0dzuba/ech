@@ -1019,7 +1019,8 @@ export const scenarios = {
     await clientNav(page).getByRole("link", { name: "Статьи" }).click();
     await page.getByRole("link", { name: /Расчет воздухообмена/ }).first().click();
     const news = page.locator('[data-announcement="tg"]');
-    await news.getByText("Выйдет после статьи").click();
+    await page.getByRole("tab", { name: /^Telegram/ }).click();
+    await news.getByText("Выйдет после статьи").waitFor();
     await news.getByText(/Разбираем расчет по шагам/).waitFor();
     await noOverflow("анонс статьи");
     await noYo("анонс статьи");
@@ -1027,6 +1028,7 @@ export const scenarios = {
     await news.getByRole("button", { name: "Не публиковать анонс" }).click();
     await news.getByRole("button", { name: "Да, не публиковать" }).click();
     await news.getByText("Не публикуем").waitFor();
+    await page.getByRole("tab", { name: "Сайт" }).click();
     check(await page.locator(".decision").getByRole("button", { name: "Утвердить" }).isVisible(), "статья по-прежнему ждет решения");
     await clientNav(page).getByRole("link", { name: "Настройки" }).click();
     await row.getByRole("link").click();

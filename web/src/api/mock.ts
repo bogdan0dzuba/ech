@@ -1596,28 +1596,45 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const telegramKey = () => activeProject() ?? "default";
   const declinedAnnouncements = new Set<string>();
   type DemoDraft = { list: { id: string; ask: string; extra: string }[]; at: number; approved: boolean };
-  const demoDrafts = new Map<string, DemoDraft>(); // версии черновика поста по статье
+  const demoDrafts = new Map<string, DemoDraft>(); // версии черновика: ключ «статья/канал»
+  const demoLeft = () => 30 - [...demoDrafts.values()].reduce((n, x) => n + x.list.length - 1, 0);
+  const demoDraft = (id: string, channel: string): import("./types").PostDraft => {
+    const dr = demoDrafts.get(`${id}/${channel}`);
+    return { sha: dr ? `demo-${id}-${channel}-${dr.at}` : null, edited: !!dr, approved: !!dr?.approved, can_rewrite: true, left: demoLeft(), busy: false,
+      versions: (dr?.list ?? []).map((v, n) => ({ id: v.id, ask: v.ask, current: n === dr?.at, note: null })) };
+  };
   const postCalls = new Map<string, string>(); // призывы: по статье и общий (ключ "")
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
-    if (declinedAnnouncements.has(a.id)) return { ...a, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
-    const on = (telegramStates.get(telegramKey())?.autopost || params.get("mock_posts") === "1") && ["in_review", "approved", "scheduled"].includes(a.status);
-    const dr = demoDrafts.get(a.id);
-    const body = `**${a.title}**\n\n${dr?.list[dr.at].extra ?? ""}Разбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета\n\n[Читать статью]({{article_url}})`;
+    const open = ["in_review", "approved", "scheduled"].includes(a.status);
+    const extra = demoDrafts.get(`${a.id}/site`);
+    const card = { ...a, blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra && a.status !== "in_review" } : null };
+    if (declinedAnnouncements.has(a.id)) return { ...card, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
+    const all = params.get("mock_posts") === "all"; // все сети сразу: вкладки каналов в карточке статьи
+    if (!open || !(telegramStates.get(telegramKey())?.autopost || params.get("mock_posts") === "1" || all)) return { ...card, announcements: [] };
     const common = postCalls.get("") ?? "";
-    const text = postCalls.get(a.id) ?? common;
-    const withCall = text ? body.replace("[Читать статью]", `${text}\n\n[Читать статью]`) : body;
-    return { ...a, announcements: on ? [{ channel: "tg", state: "planned", body: withCall, url: null, waits_channel: false, to_dzen: false, call: { text, fits: true, common, last: [...postCalls.values()].filter(Boolean).pop() ?? "" },
-      draft: { sha: dr ? `demo${dr.at}` : null, edited: !!dr, approved: !!dr?.approved, can_rewrite: true, left: 30 - [...demoDrafts.values()].reduce((n, x) => n + x.list.length - 1, 0), busy: false,
-        versions: (dr?.list ?? []).map((v, n) => ({ id: v.id, ask: v.ask, current: n === dr?.at, note: null })) } }] : [] };
+    const call = { text: postCalls.get(a.id) ?? common, fits: true, common, last: [...postCalls.values()].filter(Boolean).pop() ?? "" };
+    return { ...card, announcements: (all ? ["tg", "vk", "threads"] : ["tg"]).map((channel) => {
+      const tg = channel === "tg", dr = demoDrafts.get(`${a.id}/${channel}`), link = tg ? "[Читать статью]({{article_url}})" : "Читать статью: {{article_url}}";
+      const lead = tg ? `**${a.title}**` : channel === "vk" ? "Мы начинаем с одного вопроса: сколько воздуха нужно на самом деле" : "На складе душно? Проверьте расчет, а не мощность";
+      const text = `${lead}\n\n${dr?.list[dr.at].extra ?? ""}Разбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.${tg ? "\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета" : ""}`;
+      return { channel, state: "planned" as const, body: [text, tg ? call.text : "", link].filter(Boolean).join("\n\n"), url: null, waits_channel: false, to_dzen: all && tg, call: tg ? call : { text: "", fits: true, common: "", last: "" }, draft: demoDraft(a.id, channel) };
+    }) };
   };
   const demoDraftArticle = async (id: string, channel: string) => {
     need();
     await delay();
     if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
     const a = state.articles.find((x) => x.id === id);
-    if (!a || channel !== "tg") throw new ApiRequestError("not_found", 404);
-    if (withAnnouncements(a).announcements?.[0]?.state !== "planned") throw new ApiRequestError("not_decidable", 409);
+    if (!a || !["site", "tg", "vk", "threads"].includes(channel)) throw new ApiRequestError("not_found", 404);
+    const shown = withAnnouncements(a);
+    if (channel === "site" ? !shown.site_draft : shown.announcements?.find((p) => p.channel === channel)?.state !== "planned") throw new ApiRequestError("not_decidable", 409);
     return a;
+  };
+  /** Другая версия черновика. Текст статьи другой: прежнее «Утвердить» к нему не относится. */
+  const demoShow = (a: import("./types").ArticleDetail, channel: string, dr: DemoDraft, at: number) => {
+    demoDrafts.set(`${a.id}/${channel}`, { ...dr, at, approved: false });
+    if (channel === "site") { a.content_sha256 = `demo-${a.id}-site-${at}`; a.status = "in_review"; save(); }
+    return withAnnouncements(a);
   };
   const handedOver = new Set<string>();
   const accessLinks = new Map<string, import("./types").AccessLink>();
@@ -4184,24 +4201,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async rewriteDraft(id, channel, ask) { // демо не пишет текст, а показывает путь: новая версия с пометкой о просьбе
       const a = await demoDraftArticle(id, channel);
       if (/скидк/i.test(ask)) throw new ApiRequestError("rewrite_ad", 409);
-      const dr = demoDrafts.get(id) ?? { list: [{ id: "v0", ask: "", extra: "" }], at: 0, approved: false };
+      const dr = demoDrafts.get(`${id}/${channel}`) ?? { list: [{ id: "v0", ask: "", extra: "" }], at: 0, approved: false };
       dr.list.push({ id: `v${dr.list.length}`, ask, extra: "Здесь будет текст, переписанный по вашей просьбе.\n\n" });
-      demoDrafts.set(id, { ...dr, at: dr.list.length - 1, approved: false });
-      return withAnnouncements(a);
+      return demoShow(a, channel, dr, dr.list.length - 1);
     },
     async setDraftVersion(id, channel, version) {
       const a = await demoDraftArticle(id, channel);
-      const dr = demoDrafts.get(id);
+      const dr = demoDrafts.get(`${id}/${channel}`);
       const at = dr?.list.findIndex((v) => v.id === version) ?? -1;
       if (!dr || at < 0) throw new ApiRequestError("not_found", 404);
-      demoDrafts.set(id, { ...dr, at, approved: false });
-      return withAnnouncements(a);
+      return demoShow(a, channel, dr, at);
     },
     async approveDraft(id, channel, { sha, on }) {
       const a = await demoDraftArticle(id, channel);
-      const dr = demoDrafts.get(id);
-      if (!dr || sha !== `demo${dr.at}`) throw new ApiRequestError("stale_version", 409);
-      demoDrafts.set(id, { ...dr, approved: on });
+      const key = `${id}/${channel}`, dr = demoDrafts.get(key);
+      if (channel === "site") throw new ApiRequestError("not_found", 404); // статью утверждает decideArticle
+      if (!dr || sha !== `demo-${id}-${channel}-${dr.at}`) throw new ApiRequestError("stale_version", 409);
+      demoDrafts.set(key, { ...dr, approved: on });
       return withAnnouncements(a);
     },
     async declineAnnouncement(id, channel) {
@@ -4232,7 +4248,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (d.content_sha256 !== a.content_sha256) throw new ApiRequestError("stale_version", 409);
       if (a.status === "withdrawn") throw new ApiRequestError("withdrawn", 409);
       if (a.status !== "in_review") throw new ApiRequestError("not_decidable", 409);
-      if (d.decision === "approve") a.status = "approved";
+      if (d.decision === "approve") {
+        a.status = "approved";
+        a.publish_target ??= { ready: true, kind: "wordpress", reason: null };
+      }
       else if (d.decision === "request_revision") {
         a.status = "revision_requested";
         a.client_comment = d.comment;

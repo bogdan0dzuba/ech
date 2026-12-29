@@ -14,6 +14,7 @@ import json
 import re
 import unicodedata
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -22,7 +23,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import ai_gateway, ai_probe_limits, brief, labels, pii, service_hold, work_access
-from echo_api.ai_probe_live import _dict
 from echo_api.ai_probe_store import moscow_day
 from echo_api.models import (
     Article,
@@ -52,17 +52,17 @@ SHOWN = 20  # версий в карточке
 ON_KEY = "draft_rewrite.on"  # нет записи: выключено у всех, пока не включит суперадмин
 CONTACT = "КОНТАКТ"
 _CONTACT = re.compile(r"\b" + CONTACT + r"\d*\b")  # метка заглавными: «контакты розетки» и «ВКонтакте» это слова
-LEAST = 600  # копеек: примерно столько резервирует одна попытка
+LEAST = 600  # копеек: примерно столько резервирует одна попытка у поста, у статьи больше (rewrite_site.LEAST)
 MIN_LEN, LONG_LEN = 200, 2800
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _PROMISE = re.compile(r"\bгарант\w+|\b100\s*%|\bперв\w+\s+(?:мест|позици|строчк)\w*|\b(?:в\s+)?топ(?:-?\s?\d+|е)?\b", re.I)
 # призыв купить и условия сделки: слово «заказ» само по себе («проверьте до заказа») это польза
 _SELL = re.compile(r"\b(?:купи(?:те)?|покупай(?:те)?|приобр(?:етите|етайте)|заказывайте|закажите|(?:по)?звоните|запи(?:шитесь|сывайтесь)|успей(?:те)?"
-                   r"|скид(?:к|оч)\w*|дарим|подар(?:им|ок|к[аиоу])|оформ(?:ите|ляйте|и)\s+(?:\w+\s+)?заказ|промокод\w*|распродаж\w*|рассрочк\w*|кэшбэк\w*|акци\w+\s+(?:действ\w+|до|на)\b|бесплатн\w+"
+                   r"|скид(?:к|оч)\w*|оформ(?:ите|ляйте|и)\s+(?:\w+\s+)?заказ|промокод\w*|распродаж\w*|рассрочк\w*|кэшбэк\w*|акци\w+\s+(?:действ\w+|до|на)\b|бесплатн\w+"
                    r"|остав\w+\s+(?:\w+\s+)?заявк\w*)", re.I)
 # рассказ о своих услугах: во ВКонтакте можно, в Telegram и Threads нет
-_OFFER = re.compile(r"\bпод\s+ключ\b|\bприходите\b|\bприезжайте\b|\bждем\s+вас\b"
+_OFFER = re.compile(r"\bпод\s+ключ\b|\bдарим\b|\bподар(?:им|ок|к[аиоу])|\bприходите\b|\bприезжайте\b|\bждем\s+вас\b"
                     r"|\b(?:продаем|изготовим|изготавливаем|установим|подберем|предлагаем)\b|\bделаем\s+\w+\s+на\s+заказ\b", re.I)
 _STRANGE = re.compile(r"\w+://|(?:\d{1,3}\.){3}\d")  # tg://..., http://1.2.3.4: post_calls._ADDRESS видит только имена
 _HIDDEN = re.compile(r"\[[^\]\[\n*]+\]\(" + re.escape(ARTICLE_URL_MARK) + r"\)")
@@ -80,8 +80,9 @@ WORDS = {
     "length": "Длина не подходит.",
     "link": "Метка %s должна стоять ровно один раз и так же, как в черновике. Других адресов, @имен и слова %s в поле post "
             "быть не должно." % (ARTICLE_URL_MARK, CONTACT),
+    "article_link": "Ссылки и картинки должны остаться дословно, новых адресов, @имен и слова %s быть не должно." % CONTACT,
     "same": "Текст не изменился. Выполните просьбу.",
-    "format": "Ответ должен быть одним объектом JSON с полями post и invite, без пояснений и хештегов.",
+    "format": "Ответ должен быть одним объектом JSON в заданном виде, без пояснений и хештегов.",
 }
 _YO = str.maketrans("ёЁ", "еЕ")  # в текстах сервиса буквы «ё» нет
 _HASHTAG = re.compile(r"(?<![\w/&])#\w+")
@@ -109,8 +110,22 @@ class Job:
     banned: tuple
     brand: re.Pattern | None
     longest: int
+    max_tokens: int = 0
     names: labels.Labels = field(default_factory=labels.Labels)  # личные данные запроса: метка -> значение
     allowed: frozenset = frozenset()  # метки контактов и полных имен, которые уже стояли в черновике
+
+
+@dataclass(frozen=True)
+class Kind:
+    """Чем отличается черновик поста от статьи на сайте (rewrite_site.py)."""
+    planned: Callable  # (db, art, channel, now) -> данные черновика или RewriteError
+    current: Callable  # (db, art, channel) -> нынешний текст
+    # (art, channel, просьба, текст, данные, бриф, метки) -> (сообщения, наибольшая длина, черновик с метками) или Leak
+    request: Callable
+    check: Callable  # (ответ нейросети, job) -> (текст, приглашение, коды нарушений)
+    fits: Callable  # (db, art, channel, текст) -> bool
+    put: Callable  # (db, art, channel, текст, now)
+    max_tokens: int
 
 
 @dataclass(frozen=True)
@@ -255,23 +270,18 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
     lock_client(db, art.client_id)
     if not available(db, art.client_id, now):
         raise RewriteError("rewrite_off")
-    item = _planned(db, art, channel, now)
+    kind = kind_of(channel)
+    item = kind.planned(db, art, channel, now)
     names = labels.Labels()
     wish, _ = clean_ask(ask, names)
-    body = crosspost.draft_body(db, art, channel)
+    body = kind.current(db, art, channel)
     if body is None:
         raise RewriteError("not_decidable")
-    longest = LONG_LEN if channel == "tg" and (item["to_dzen"] or utf16(body) > LIMITS["tg"]) else LIMITS[channel] - 100
     company, banned = _brief(db, art.client_id, names)
     try:
-        draft = names.hide(body)
+        messages, longest, draft = kind.request(art, channel, wish, body, item, company, names)
     except labels.Leak:
         raise RewriteError("rewrite_private") from None
-    source = names.hide_lines("Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip()[:14_000]))
-    parts = [source, "Бриф компании:\n" + company if company else "",
-             "Черновик поста:\n" + draft, "Просьба клиента:\n" + wish]
-    messages = [{"role": "system", "content": _system(channel, longest)},
-                {"role": "user", "content": "\n\n".join(p for p in parts if p)}]
     # предел «сразу от всех» считаем по одному, иначе разные клиенты вместе его проскочат; дальше сразу commit
     db.execute(select(func.pg_advisory_xact_lock(func.hashtext("draft_rewrite"))))
     running = db.scalars(select(DraftVersion.client_id).where(DraftVersion.status == "working",
@@ -281,7 +291,7 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
     if len(running) >= AT_ONCE:
         raise RewriteError("rewrite_queue", 503)
     # второй запрос длиннее первого на прежний ответ и список замечаний
-    quote = price.quote(sum(len(m["content"]) for m in messages) + 2 * MAX_TOKENS + 2000, MAX_TOKENS)
+    quote = price.quote(sum(len(m["content"]) for m in messages) + 2 * kind.max_tokens + 2000, kind.max_tokens)
     spent, asks = _month(db, art.client_id, now)
     tries = min(TRIES, (CLIENT_MONTH_KOP - spent) // quote)
     if asks >= ASKS_PER_MONTH or tries < 1:
@@ -294,7 +304,7 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
     site = db.scalar(select(Site.url).where(Site.client_id == art.client_id)) or ""
     return Job(row.id, channel, price, messages, tries, body,
                "\n".join([art.title, art.meta_description or "", art.body_md or "", body, labels.LABEL.sub("", wish)]),
-               banned, promo.brand_of(site), longest, names, frozenset(labels.Labels.private(draft)))
+               banned, promo.brand_of(site), longest, kind.max_tokens, names, frozenset(labels.Labels.private(draft)))
 
 
 def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
@@ -302,18 +312,29 @@ def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
     messages, cost, error = list(job.messages), 0, "format"
     for _ in range(job.tries):
         try:
-            reply = chat(key, job.price, messages, MAX_TOKENS)
+            reply = chat(key, job.price, messages, job.max_tokens)
         except ai_gateway.Failed as e:
             return Outcome(None, "", e.code, cost + e.cost)
         cost += reply.cost
-        body, invite, found = _answer(reply.text, job)
+        body, invite, found = kind_of(job.channel).check(reply.text, job)
         if not found:
             return Outcome(body, invite, None, cost)
         error = found[0]
-        messages = [*job.messages, {"role": "assistant", "content": reply.text[:2 * MAX_TOKENS]},
+        messages = [*job.messages, {"role": "assistant", "content": reply.text[:2 * job.max_tokens]},
                     {"role": "user", "content": "Исправьте и верните ответ целиком в том же виде:\n" + "\n".join(
                         "- " + WORDS[code] for code in found)}]
     return Outcome(None, "", error, cost)
+
+
+def _request(art: Article, channel: str, wish: str, body: str, item: dict, company: str,
+             names: labels.Labels) -> tuple[list, int, str]:
+    longest = LONG_LEN if channel == "tg" and (item["to_dzen"] or utf16(body) > LIMITS["tg"]) else LIMITS[channel] - 100
+    draft = names.hide(body)
+    source = names.hide_lines("Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip()[:14_000]))
+    parts = [source, "Бриф компании:\n" + company if company else "", "Черновик поста:\n" + draft,
+             "Просьба клиента:\n" + wish]
+    return [{"role": "system", "content": _system(channel, longest)},
+            {"role": "user", "content": "\n\n".join(p for p in parts if p)}], longest, draft
 
 
 def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
@@ -321,6 +342,8 @@ def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
     body, invite = _parse(text)
     if body is None:
         return None, "", ["format"]
+    if too_long(body, job):
+        return None, "", ["length"]
     if labels.Labels.private(body) - job.allowed:
         return None, "", ["personal"]
     body = job.names.restore(body)
@@ -335,15 +358,20 @@ def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
     return body, invite, problems(body, invite, job)
 
 
-def _parse(text: str) -> tuple[str | None, str]:
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+def read_json(text: str) -> dict | None:
+    """Объект из ответа нейросети. None: не объект или в нем половина символа, которую не посчитать и не записать."""
     try:
-        data = json.loads(text, strict=False)
+        data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip()), strict=False)
     except (ValueError, RecursionError):
-        return None, ""
-    if any(unicodedata.category(ch) == "Cs" for value in _dict(data).values() if isinstance(value, str) for ch in value):
-        return None, ""  # половина символа: такой текст не посчитать и не записать
-    if not isinstance(data, dict) or not isinstance(data.get("post"), str) or not isinstance(data.get("invite", ""), str):
+        return None
+    if not isinstance(data, dict) or any(unicodedata.category(ch) == "Cs" for ch in json.dumps(data, ensure_ascii=False)):
+        return None
+    return data
+
+
+def _parse(text: str) -> tuple[str | None, str]:
+    data = read_json(text)
+    if data is None or not isinstance(data.get("post"), str) or not isinstance(data.get("invite", ""), str):
         return None, ""
     body, invite = (unicodedata.normalize("NFC", s).translate(_YO) for s in (data["post"], data.get("invite", "")))
     body = re.sub(r"[ \t]+\n", "\n", body.replace("\r\n", "\n"))
@@ -360,13 +388,67 @@ def _has(word: str, text: str) -> bool:
     return word in text if len(word) > 3 else re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", text) is not None
 
 
+def hidden_symbols(text: str) -> bool:
+    return any(unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn") and ch not in "\n\u200d" for ch in text)
+
+
+def new_words(text: str, old: str) -> str:
+    """Слова, которых в прежнем тексте не было."""
+    return " ".join(set(text.split()) - set(old.split()))
+
+
+def joined(text: str) -> str:
+    """«72 000» и «72.000» одним числом: по группам цифр чужая сумма похожа на свою."""
+    return re.sub(r"(?<=\d)[ \u00a0\u202f\u2009.,](?=\d{3}(?!\d))", "", text)
+
+
+def sums(money: re.Pattern, text: str) -> set[str]:
+    """Суммы целиком: правило money видит только цифру рядом с валютой."""
+    text, out = joined(text).lower(), set()
+    for m in money.finditer(text):
+        start, end = m.span()
+        while start and text[start].isdigit() and (text[start - 1].isdigit() or text[start - 1] in ".,"
+                                                   and start > 1 and text[start - 2].isdigit()):
+            start -= 1 if text[start - 1].isdigit() else 2
+        while text[end - 1].isdigit() and end < len(text) and text[end].isdigit():
+            end += 1
+        said = re.sub(r"[\s\u00a0\u202f]+", "", text[start:end])
+        out.add(re.sub(r"(?<=\d)(?:₽|руб|р\.?)$", "руб", said))
+    return out
+
+
+def shared_problems(text: str, job: Job, ads: list, money: re.Pattern) -> list[str]:
+    """Правила, общие для поста и статьи: реклама, цена, обещание, число, запрет клиента, личные данные."""
+    out = []
+    plain, old = text.replace("**", ""), job.old.replace("**", "")
+    if any(_said(rule, plain) - _said(rule, old) for rule in ads):
+        out.append("ad")
+    if sums(money, plain) - sums(money, old):
+        out.append("price")
+    if _said(_PROMISE, plain) - _said(_PROMISE, old):
+        out.append("promise")
+    unlisted = re.sub(r"(?m)^\s*\d{1,2}[.)]\s", "", plain)
+    if set(_NUMBER.findall(joined(unlisted).replace(",", "."))) - set(_NUMBER.findall(joined(job.known).replace(",", "."))):
+        out.append("number")
+    if any(_has(word, plain) and not _has(word, old) for word in job.banned):
+        out.append("banned")
+    if set(pii.kinds(plain)) - set(pii.kinds(old)):
+        out.append("personal")
+    return out
+
+
+def too_long(text: str, job: Job) -> bool:
+    """Нейросеть зациклилась. Дальше такой текст не разбираем: правила на тысячах одинаковых знаков думают секунды."""
+    return len(text) > 2 * job.longest + 1000 or max(map(len, text.split()), default=0) > max(
+        500, max(map(len, job.old.split()), default=0))
+
+
 def problems(body: str, invite: str, job: Job) -> list[str]:
     """Что в новом тексте не так (коды WORDS). Слова, которые уже были в черновике, не нарушение: их приняли раньше."""
     out = []
-    plain, old = body.replace("**", ""), job.old.replace("**", "")
+    plain = body.replace("**", "")
     rest = body.replace(ARTICLE_URL_MARK, " ")
-    if any(unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn") and ch not in "\n\u200d" for ch in body) \
-            or _said(_HASHTAG, rest) - _said(_HASHTAG, job.old):
+    if hidden_symbols(body) or _said(_HASHTAG, rest) - _said(_HASHTAG, job.old):
         out.append("format")
     hidden = bool(_HIDDEN.search(body))
     foreign = any(_said(rule, rest) - _said(rule, job.old) for rule in (post_calls._ADDRESS, _STRANGE))
@@ -380,19 +462,7 @@ def problems(body: str, invite: str, job: Job) -> list[str]:
         rules.append(_OFFER)
     if job.brand is not None and job.channel not in promo.SELLS:
         rules.append(job.brand)
-    if any(_said(rule, plain) - _said(rule, old) for rule in rules):
-        out.append("ad")
-    if _said(_MONEY, plain) - _said(_MONEY, old):
-        out.append("price")
-    if _said(_PROMISE, plain) - _said(_PROMISE, old):
-        out.append("promise")
-    unlisted = re.sub(r"(?m)^\s*\d{1,2}[.)]\s", "", plain)
-    if set(_NUMBER.findall(unlisted.replace(",", "."))) - set(_NUMBER.findall(job.known.replace(",", "."))):
-        out.append("number")
-    if any(_has(word, plain) and not _has(word, old) for word in job.banned):
-        out.append("banned")
-    if set(pii.kinds(plain)) - set(pii.kinds(old)):
-        out.append("personal")
+    out += shared_problems(body, job, rules, _MONEY)
     if not invite and " ".join(body.split()) == " ".join(job.old.split()):
         out.append("same")
     return out
@@ -407,17 +477,17 @@ def finish(db: Session, art: Article, job: Job, got: Outcome, *, user_id, now: d
     row = db.get(DraftVersion, job.version_id, populate_existing=True)
     if row is None or row.status != "working":  # клиента удалили, пока шел запрос
         return "not_decidable"
-    row.cost_kop = got.cost
+    row.cost_kop, kind = got.cost, kind_of(job.channel)
     error = got.error
     if error is None:
         try:
-            _planned(db, art, job.channel, now)
+            kind.planned(db, art, job.channel, now)
         except RewriteError:
             error = "not_decidable"
-    if error is None and crosspost.draft_body(db, art, job.channel) != job.old:
+    if error is None and kind.current(db, art, job.channel) != job.old:
         error = "changed"  # пока шел запрос, черновик заменили: новую версию писали с прежнего
     body = got.body or ""
-    if error is None and not _fits(db, art, job.channel, body):
+    if error is None and not kind.fits(db, art, job.channel, body):
         error = "length"
     if error is not None:
         row.status, row.error = "failed", error[:32]
@@ -425,13 +495,14 @@ def finish(db: Session, art: Article, job: Job, got: Outcome, *, user_id, now: d
               channel=job.channel, reason=error)
         return error
     if db.scalar(select(DraftVersion.id).where(DraftVersion.article_id == art.id, DraftVersion.channel == job.channel,
-                                               DraftVersion.status == "original").limit(1)) is None:
+                                               DraftVersion.body == job.old).limit(1)) is None:
+        # текст, с которого начали, всегда среди версий: после «правок у нас» это текст команды
         db.add(DraftVersion(id=uuid.uuid4(), client_id=art.client_id, article_id=art.id, channel=job.channel,
                             status="original", ask="", body=job.old, cost_kop=0, day=row.day, created_by=None,
                             created_at=row.created_at - timedelta(microseconds=1)))
     row.status, row.body = "done", body
     row.error = _invite(db, art, job.channel, got.invite, row.ask, user_id=user_id, now=now) if got.invite else None
-    _put(db, art, job.channel, body, now)
+    kind.put(db, art, job.channel, body, now)
     audit(db, art.client_id, "draft_rewritten", role="client", user_id=user_id, object_id=art.id, now=now,
           channel=job.channel)
     return None
@@ -489,7 +560,8 @@ def _put(db: Session, art: Article, channel: str, body: str, now: datetime) -> N
 def choose(db: Session, art: Article, channel: str, version_id: str, *, user_id, now: datetime) -> None:
     """Вернуть одну из прежних версий. Она снова ждет «Утвердить»."""
     lock_client(db, art.client_id)
-    _planned(db, art, channel, now)
+    kind = kind_of(channel)
+    kind.planned(db, art, channel, now)
     try:
         wanted = uuid.UUID(version_id)
     except ValueError:
@@ -499,11 +571,23 @@ def choose(db: Session, art: Article, channel: str, version_id: str, *, user_id,
         DraftVersion.channel == channel, DraftVersion.body.is_not(None)))
     if row is None:
         raise RewriteError("not_found", 404)
-    if row.body == crosspost.draft_body(db, art, channel):
+    if row.body == kind.current(db, art, channel):
         return
-    _put(db, art, channel, row.body or "", now)
+    kind.put(db, art, channel, row.body or "", now)
     audit(db, art.client_id, "draft_version_chosen", role="client", user_id=user_id, object_id=art.id, now=now,
           channel=channel)
+
+
+def _current(db: Session, art: Article, channel: str) -> str | None:
+    return crosspost.draft_body(db, art, channel)
+
+
+POST = Kind(_planned, _current, _request, _answer, _fits, _put, MAX_TOKENS)
+KINDS: dict[str, Kind] = {}  # канал -> Kind, если это не пост (rewrite_site.py)
+
+
+def kind_of(channel: str) -> Kind:
+    return KINDS.get(channel, POST)
 
 
 def approve(db: Session, art: Article, channel: str, sha: str, on: bool, *, user_id, now: datetime) -> None:
@@ -525,21 +609,30 @@ def attach(db: Session, art: Article, items: list[dict], now: datetime) -> list[
         if item["state"] != "planned":
             continue
         if ready is None:
-            ready = available(db, art.client_id, now)
-            spent, asks = _month(db, art.client_id, now)
-            left = max(0, ASKS_PER_MONTH - asks) if spent + LEAST <= CLIENT_MONTH_KOP else 0
+            ready, left = state(db, art, now)
         var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == art.id,
                                                      ArticleVariant.channel == item["channel"]))
-        rows = db.scalars(select(DraftVersion).where(
-            DraftVersion.article_id == art.id, DraftVersion.channel == item["channel"])
-            .order_by(DraftVersion.created_at.desc()).limit(SHOWN)).all()
-        done = [r for r in rows if r.body is not None][::-1]
-        current = next((r.id for r in reversed(done) if var is not None and r.body == var.body), None)
+        edited = var is not None and var.edited_at is not None
+        agreed = var is not None and var.edited_at is not None and var.approved_sha256 == var.content_sha256
         item["draft"] = {
-            "sha": var.content_sha256 if var is not None else None,
-            "edited": var is not None and var.edited_at is not None,
-            "approved": var is not None and var.edited_at is not None and var.approved_sha256 == var.content_sha256,
-            "can_rewrite": bool(ready), "left": left,
-            "busy": any(r.status == "working" and r.created_at > now - BUSY for r in rows),
-            "versions": [{"id": str(r.id), "ask": r.ask, "current": r.id == current, "note": r.error} for r in done]}
+            "sha": var.content_sha256 if var is not None else None, "edited": edited,
+            "approved": agreed, "can_rewrite": ready, "left": left,
+            **history(db, art, item["channel"], var.body if var is not None else None, now)}
     return items
+
+
+def state(db: Session, art: Article, now: datetime, least: int = LEAST) -> tuple[bool, int]:
+    """(можно ли просить, сколько просьб осталось)."""
+    spent, asks = _month(db, art.client_id, now)
+    return bool(available(db, art.client_id, now)), (
+        max(0, ASKS_PER_MONTH - asks) if spent + least <= CLIENT_MONTH_KOP else 0)
+
+
+def history(db: Session, art: Article, channel: str, body: str | None, now: datetime) -> dict:
+    """Версии черновика по порядку. body: нынешний текст."""
+    rows = db.scalars(select(DraftVersion).where(DraftVersion.article_id == art.id, DraftVersion.channel == channel)
+                      .order_by(DraftVersion.created_at.desc()).limit(SHOWN)).all()
+    done = [r for r in rows if r.body is not None][::-1]
+    current = next((r.id for r in reversed(done) if r.body == body), None)
+    return {"busy": any(r.status == "working" and r.created_at > now - BUSY for r in rows),
+            "versions": [{"id": str(r.id), "ask": r.ask, "current": r.id == current, "note": r.error} for r in done]}

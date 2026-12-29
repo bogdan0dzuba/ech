@@ -62,14 +62,19 @@ ORIGIN = {"google_search": "Google Search Console", "metrika": "Яндекс М�
 CODES = frozenset({"rate_limited", "quota_exceeded", "forbidden", "scope_missing", "app_unavailable", "unavailable",
                    "token_rejected", "not_found", "bad_response", "too_many_rows", "sampled", "timeout", "error"})
 OUR_ERRORS = frozenset({"bad_id", "bad_counter", "bad_metric", "bad_period", "bad_filter", "bad_page"})
+# причина отказа отчета для строки итога (Issue #875): «bad_response» один на отказ запроса и на расхождение чисел.
+# Только эти коды и без значений; в базу и на экран идет по-прежнему основной код
+WHY = frozenset({"http_bad_request", "http_other", "shape", "no_totals", "totals_less", "totals_more", "fraction",
+                 "negative", "above_site"})
 
 
 class ReportError(RuntimeError):
     """Отчет нельзя принять целиком (выборка, слишком много строк, сумма строк не равна итогу)."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, detail: str | None = None):
         super().__init__(code)
         self.code = code
+        self.detail = detail
 
 
 class PeriodError(ValueError):
@@ -172,7 +177,7 @@ def fetch_google(api, token: str, subject: str, pages: list, first: date, last: 
             got = out.get(pid, (0, 0))
             out[pid] = (got[0] + shows, got[1] + clicks)  # www, метки, косая черта на конце: одна статья
     if site is not None and any(c > site["clicks"] for _, c in out.values()):
-        raise ReportError("bad_response")  # статья не может дать кликов больше всего сайта
+        raise ReportError("bad_response", "above_site")  # статья не может дать кликов больше всего сайта
     return {"site": site, "pages": out}
 
 
@@ -181,10 +186,10 @@ def _int(value) -> int:
         return 0
     if isinstance(value, float):
         if value != int(value):
-            raise ReportError("bad_response")
+            raise ReportError("bad_response", "fraction")
         value = int(value)
     if value < 0:
-        raise ReportError("bad_response")
+        raise ReportError("bad_response", "negative")
     return value
 
 
@@ -224,11 +229,12 @@ def fetch_metrika(api, token: str, counter: int, pages: list, first: date, last:
         if not got["rows"] or offset > got["total_rows"]:
             break
     if totals is None:
-        raise ReportError("bad_response")
+        raise ReportError("bad_response", "no_totals")
     site_visits = _int(totals[0])
     site_leads = sum(_int(v) for v in totals[1:]) if count_goals else None
     if seen != site_visits:
-        raise ReportError("bad_response")  # строки не сходятся с итогом: отчет неполный
+        # строки не сходятся с итогом: отчет неполный
+        raise ReportError("bad_response", "totals_less" if seen < site_visits else "totals_more")
     pages_out = {pid: (v, leads if count_goals else None) for pid, (v, leads) in out.items()}
     return {"site": {"visits": site_visits, "leads": site_leads}, "pages": pages_out, "leads": count_goals,
             "leads_set": lead_goals.fingerprint(ids) if count_goals else None}
@@ -403,6 +409,8 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 code = _code(e)
                 counts["error" if code == "error" else "failed_" + code] += 1
                 counts[mine + "failed_" + code] += 1
+                if (why := getattr(e, "detail", None)) in WHY:
+                    counts[mine + "why_" + why] += 1
                 _failure(factory, client_id, source, period, subject, code, started)
                 if code in ("rate_limited", "quota_exceeded", "token_rejected", "forbidden", "scope_missing"):
                     break  # общий для клиента отказ: остальные периоды этого источника не читаем

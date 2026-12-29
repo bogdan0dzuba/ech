@@ -303,10 +303,11 @@ def test_metrika_landing_reads_only_start_url_with_organic_filter():
     assert q["dimensions"] == ["ym:s:startURL"] and q["filters"] == [ya.METRIKA_ORGANIC]
     assert q["accuracy"] == ["full"] and "searchPhrase" not in url
     assert q["sort"] == ["ym:s:startURL"]  # страницы отчета не меняют порядок строк (Issue #773)
+    assert q["include_undefined"] == ["true"]  # визит без страницы входа остается в строках (Issue #875)
     answer["data"][0]["metrics"] = [-1.0]  # отрицательное число: непонятный ответ
     with pytest.raises(ya.ApiError) as e:
         api.metrika_landing("t", 1, ["ym:s:visits"], date(2026, 11, 1), date(2026, 11, 2))
-    assert e.value.code == "bad_response"
+    assert e.value.code == "bad_response" and e.value.detail == "shape"
     with pytest.raises(ya.ApiError) as e:
         api.metrika_landing("t", 1, ["ym:s:visits"], date(2026, 11, 2), date(2026, 11, 1))
     assert e.value.code == "bad_period"
@@ -496,7 +497,7 @@ def test_incomplete_metrika_report_is_failure_and_keeps_previous_snapshot(web, d
     before = view(db, cid)["metrika"]
     fm.totals = [99.0]  # итог не сходится со строками
     c = collect(cid, gw, fg, fm, today=TODAY + timedelta(days=1), ggw=ggw)
-    assert c["failed_bad_response"] == 2
+    assert c["failed_bad_response"] == 2 and c["metrika_why_totals_less"] == 2, c
     after = view(db, cid)["metrika"]
     assert after["status"] == "ok" and after["values"] == before["values"] and after["last_error"] == "bad_response"
     assert after["to"] == before["to"]  # прежний снимок со своими датами
@@ -505,6 +506,30 @@ def test_incomplete_metrika_report_is_failure_and_keeps_previous_snapshot(web, d
     age_failures(db, cid)
     c = collect(cid, gw, fg, fm, today=TODAY + timedelta(days=2), ggw=ggw)
     assert c["failed_sampled"] == 2
+
+
+@pytest.mark.parametrize("totals,rows,why", [
+    ([1.0], [("https://example.ru/blog/a/", 10, {})], "totals_more"),
+    ([10.5], [("https://example.ru/blog/a/", 10, {})], "fraction"),
+    ([10.0], [("https://example.ru/blog/a/", -10, {})], "negative"),
+])
+def test_refused_metrika_report_says_why(web, db, gw, genv, ggw, fg, fm, started_on, totals, rows,  # noqa: F811
+                                         why):
+    cid, a, b = setup(web, db, ggw)
+    fm.totals, fm.rows = totals, rows
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["metrika_why_" + why] == 2 and c["metrika_failed_bad_response"] == 2, c
+    assert view(db, cid)["metrika"]["last_error"] == "bad_response"  # в базу и на экран без подробности
+
+
+def test_refused_request_says_why_and_unknown_detail_stays_out(web, db, gw, genv, ggw, fg, fm,  # noqa: F811
+                                                                started_on):
+    cid, a, b = setup(web, db, ggw)
+    fm.errors = [ya.ApiError("bad_response", detail="http_bad_request"),
+                 ya.ApiError("bad_response", detail="https://example.ru/blog/a/")]
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["metrika_why_http_bad_request"] == 1 and c["metrika_failed_bad_response"] == 2, c
+    assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in c), c
 
 
 def test_too_many_report_pages_is_failure(web, db, gw, genv, ggw, fg, fm, started_on, monkeypatch):  # noqa: F811

@@ -21,28 +21,17 @@ const ECHO_AI_CONNECT_SALE = '~(?<![а-яё])(?:мы|у\s+нас|наш(?:[ае�
 
 const ECHO_AI_CONNECT_DZEN_TAG = 'echo_ai_connect_dzen_tag'; // метатег из Студии Дзена
 
-/**
- * Имя и код из строки метатега или null. Имя метатега у Дзена справкой не подтверждено, поэтому берем его из строки, но
- * только похожее на подтверждение прав: robots, referrer и другие метатеги, меняющие сайт, так не поставить.
- */
-function echo_ai_connect_dzen_tag($raw) {
-    $one = '\s+(name|content)=(?:"([a-z0-9_=+/.:-]{3,200})"|\'([a-z0-9_=+/.:-]{3,200})\')';
-    if (!is_string($raw) || !preg_match('~\A<meta(?:' . $one . '){2}\s*/?>\z~i', trim($raw))) {
-        return null;
-    }
-    preg_match_all('~' . $one . '~i', $raw, $found, PREG_SET_ORDER);
-    $tag = array();
-    foreach ($found as $item) {
-        $tag[strtolower($item[1])] = end($item);
-    }
-    return count($tag) === 2 && preg_match('~\A(?=.*(?:zen|verif))[a-z0-9_.:-]{3,64}\z~i', $tag['name']) && strlen($tag['content']) >= 6
-        ? array($tag['name'], $tag['content']) : null;
+/** Код из строки метатега zen-verification или null. Остальные метатеги меняют сайт, поэтому сюда не годятся. */
+function echo_ai_connect_dzen_code($raw) {
+    $name = 'name=["\']zen-verification["\']';
+    $code = 'content=(?|"([a-z0-9_=+/.:-]{6,200})"|\'([a-z0-9_=+/.:-]{6,200})\')';
+    return is_string($raw) && preg_match("~\\A<meta\\s+(?|$name\\s+$code|$code\\s+$name)\\s*/?>\\z~i", trim($raw), $found) ? $found[1] : null;
 }
 
 /** Строка метатега для сайта и формы. Проверяется и при выводе: испорченное значение в базе на страницу не попадет. */
 function echo_ai_connect_dzen_line() {
-    $tag = echo_ai_connect_dzen_tag(get_option(ECHO_AI_CONNECT_DZEN_TAG));
-    return $tag === null ? '' : '<meta name="' . $tag[0] . '" content="' . $tag[1] . '">';
+    $code = echo_ai_connect_dzen_code(get_option(ECHO_AI_CONNECT_DZEN_TAG));
+    return $code === null ? '' : '<meta name="zen-verification" content="' . $code . '">';
 }
 
 add_action('wp_head', function () {
@@ -59,7 +48,7 @@ function echo_ai_connect_dzen_set($raw) {
         delete_option(ECHO_AI_CONNECT_DZEN_TAG);
         return true;
     }
-    if (echo_ai_connect_dzen_tag($raw) === null) {
+    if (echo_ai_connect_dzen_code($raw) === null) {
         return false;
     }
     update_option(ECHO_AI_CONNECT_DZEN_TAG, $raw);
@@ -88,7 +77,7 @@ function echo_ai_connect_dzen_form() {
         check_admin_referer('echo_ai_connect_dzen', 'echo_ai_connect_dzen_nonce');
         $raw = isset($_POST['echo_dzen_tag']) ? wp_unslash($_POST['echo_dzen_tag']) : '';
         if (!echo_ai_connect_dzen_set($raw)) {
-            $note = '<div class="notice notice-error"><p>Не сохранено: нужна строка из Студии Дзена целиком, от &lt;meta до знака &gt;. Она такая и есть: пришлите ее в Echo AI.</p></div>';
+            $note = '<div class="notice notice-error"><p>Не сохранено: нужна строка из Студии Дзена целиком, от &lt;meta до знака &gt;. Скопируйте ее там еще раз.</p></div>';
         } elseif (echo_ai_connect_dzen_line() === '') {
             $note = '<div class="notice notice-success"><p>Метатег Дзена убран с сайта.</p></div>';
         } else {

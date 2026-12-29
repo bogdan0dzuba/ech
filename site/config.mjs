@@ -38,6 +38,8 @@ function normMetrika(v) {
 }
 
 export const SITE = {
+  // подтверждение сайта в Студии Дзена, значение публичное (docs/research/dzen-rss.md); только на главной
+  dzenTag: 'LACeVKJXj8HBRM0dzf5uiIjVMQMj3ftH4Fvcl6DOh651b6LyNdNODReggwLLIA7k',
   name: 'Echo AI',
   url: 'https://echo-ai.tech',
   appUrl: 'https://app.echo-ai.tech',

@@ -155,18 +155,19 @@ def test_name_of_the_site(name, html, kept):
     assert (text(html, name) != "") is kept
 
 
+TAG = '<meta name="zen-verification" content="%s">'
+
+
 @pytest.mark.parametrize(("raw", "line"), [
-    ('<meta name="zen-verification" content="AbC=" />', ""), ("abcdef123", ""), (["x"], ""), (False, ""),
-    ('<meta name="zen-verification" content="AbC123=" />', '<meta name="zen-verification" content="AbC123=">'),
-    ("<META NAME='dzen' CONTENT='abcdef'>\n", '<meta name="dzen" content="abcdef">'),
-    ('<meta name="site-verify" content="abcdef">', '<meta name="site-verify" content="abcdef">'),
-    ("<meta content='a:bcdef' name='dzen-check'>", '<meta name="dzen-check" content="a:bcdef">'),
-    ('<meta name="zen" name="zenabc">', ""), ('<meta name="zen/x" content="abcdef">', ""),
-    ('<meta name="robots" content="noindex">', ""), ('<meta name="referrer" content="no-referrer">', ""),
-    ('<meta http-equiv="refresh" content="0;url=//evil.example">', ""),
-    ('<meta name="zen" content="abcdef"><script>alert(1)</script>', ""),
-    ('<meta name="zen" content="abcdef" onload="x()">', ""), ('<meta name="zen" content="a&quot;><b>bcd">', ""),
-    ("<meta name=\"zen' content='abcdef\">", ""),
+    ('<meta name="zen-verification" content="AbC123=" />', TAG % "AbC123="), (TAG % "abcdef" + "\n", TAG % "abcdef"),
+    ("<META CONTENT='a:bcdef' NAME='zen-verification'>", TAG % "a:bcdef"),
+    (TAG % "short", ""), ("abcdef123", ""), (["x"], ""), (False, ""),
+    (TAG % "abcdef" + "<script>alert(1)</script>", ""),
+    ('<meta name="robots" content="noindex">', ""), ('<meta name="yandex-verification" content="abcdef">', ""),
+    ('<meta http-equiv="refresh" content="0;url=//evil.example">', ""), (TAG % "a&quot;><b>bcd", ""),
+    ('<meta name="zen-verification" content="abcdef" onload="x()">', ""),
+    ("<meta name='zen-verification' content='abcdef\">", ""),
+    ('<meta name="zen-verification" name="zen-verification">', ""),
 ])
-def test_only_a_confirmation_tag_is_shown(raw, line):
+def test_only_the_dzen_confirmation_tag_is_shown(raw, line):
     assert run("echo echo_ai_connect_dzen_line();", echo_ai_connect_dzen_tag=raw).stdout == line

@@ -10,7 +10,7 @@ fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 R=$(printf 'a%.0s' {1..40}); X=$(printf 'c%.0s' {1..40}); CT=1798000000
 ROOT=$T/opt; ETC=$T/etc; E=$T/echo-ctl
 mkdir -p "$ROOT/bin" "$ROOT/releases/$R/api/"{echo_api,migrations,wheelhouse} "$ROOT/releases/$R/content/kuhni/2026-12" "$ROOT/content-ext/$X/content" "$ETC" "$T/bin" "$T/log" "$T/run" "$T/tmp" "$T/bk" "$T/units"
-: > "$ROOT/releases/$R/api/alembic.ini"; echo 'x==1' > "$ROOT/releases/$R/api/requirements.lock"
+: > "$ROOT/releases/$R/api/alembic.ini"; : > "$ROOT/releases/$R/api/echo_api/ai_launch.py"; echo 'x==1' > "$ROOT/releases/$R/api/requirements.lock"
 ln -s "$ROOT/releases/$R" "$ROOT/current"
 sed -e "s#^export LC_ALL=C PATH=#export LC_ALL=C PATH=$T/bin:#" -e "s#^ROOT=/opt/echo\$#ROOT=$ROOT#" -e "s#^ETC=/etc/echo\$#ETC=$ETC#" \
     -e "s#^LOGDIR=/var/log/echo\$#LOGDIR=$T/log#" -e "s#^STATE=/var/lib/echo-ctl #STATE=$T/state #" -e "s#^FLAG=.*#FLAG=$T/api-enabled#" \
@@ -72,6 +72,7 @@ client-delete revoke $CID $REQ $W|refuse
 client-delete apply $CID $REQ $W|refuse
 client-delete apply-overdue $CID $REQ $W|refuse
 weekly-rebuild 1 2026-12-21 late_data $W|refuse
+ai-launch status - $W|refuse
 content-input|refuse
 content-import $R|refuse
 content-import-ext $X $CT|refuse"
@@ -98,7 +99,7 @@ done <<< "$MATRIX"
 run newer api-start "$R"; [[ $rc == 0 && -e $T/api-enabled ]] || fail "api-start на базе новее кода: rc=$rc"
 run behind api-start "$R"; [[ ! -e $T/api-enabled ]] || fail "api-start выдал разрешение на базе старше кода"
 # новая команда с проверкой ревизии идет только через schema_gate и должна попасть в таблицу выше
-[[ $(grep -c '^ *\(PGOPTIONS=$ro \)\?schema_gate "' "$here/echo-ctl") == 13 ]] || fail "число вызовов schema_gate изменилось: дополнить таблицу"
+[[ $(grep -c '^ *\(PGOPTIONS=$ro \)\?schema_gate "' "$here/echo-ctl") == 14 ]] || fail "число вызовов schema_gate изменилось: дополнить таблицу"
 [[ $(grep -c 'сначала migrate' "$here/echo-ctl") == 1 ]] || fail "проверка ревизии мимо schema_gate"
 
 # migrate: на базе новее кода отказ до копии; на отставшей и пустой копия и upgrade идут как раньше

@@ -32,6 +32,18 @@ class FakeApi:
         self.metrika_error = None
         self.webmaster_error = None
         self.tokens_seen = []
+        self.visits = {}  # номер счетчика: {адрес: визиты} или код ошибки ApiError
+        self.visits_asked = []
+
+    def metrika_table(self, token, counter_id, dimensions, metrics, date_from, date_to, filters=None, **page):
+        assert (dimensions, metrics) == (["ym:s:startURLDomain"], ["ym:s:visits"])
+        assert token
+        self.visits_asked.append(counter_id)
+        hosts = self.visits.get(counter_id, {})
+        if isinstance(hosts, str):
+            raise ApiError(hosts)
+        rows = [{"dims": [{"id": h, "name": h}], "values": [n]} for h, n in hosts.items()]
+        return {"rows": rows, "total_rows": len(rows), "totals": [sum(hosts.values())], "sampled": False}
 
     def metrika_counters(self, token):
         self.tokens_seen.append(token)

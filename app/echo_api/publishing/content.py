@@ -41,6 +41,7 @@ def _started(pub) -> bool:
 
 # после этих событий текст мог выложить человек: автоматике строку не возвращаем, иначе выйдет второй экземпляр
 HANDED = ("manual_text_shown", "manual_published_undone")
+DECIDED_PUBLISHED = "human:published"  # «Вышла» в «Ждет решения»: last_reason строки, которую решил человек
 
 
 def _shown(db: Session, client_id, pub) -> bool:
@@ -188,8 +189,9 @@ def _post_sha(db: Session, client_id, post, art) -> str | None:
 
 def note_prices(db: Session, client_id, art, item) -> None:
     """Статья и посты в очереди приняты до миграции 0170: берем цены этого дня, согласование не трогаем. Начатое не
-    меняем."""
-    if art.price_sha is None and not site_started(db, art.id):
+    меняем. Вышедшей статье отпечаток тоже нужен: по нему ее находит следующая смена цен (old_prices.py)."""
+    site = _pub(db, art.id, "site")
+    if art.price_sha is None and (not _started(site) or site.status == "published"):
         art.price_sha = _price_sha(db, client_id, item)
     posts = {v.channel: v for v in item.variants}
     for var in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id,
@@ -376,6 +378,14 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason
     variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))
                 if v.approved_sha256 is not None and not _started(_pub(db, art.id, v.channel))]
     if art.withdrawn_at is not None and art.approved_sha256 is None and art.status != "approved" and not variants:
+        # снята из-за цен, а теперь и по другой причине: без этой записи система приняла бы ее снова, как только цены
+        # вернут (service_publication.acceptable)
+        if reason != "price_changed" and db.scalar(
+                select(AuditLog.detail["reason"].as_string()).where(
+                    AuditLog.client_id == client_id, AuditLog.object_id == str(art.id),
+                    AuditLog.action == "article_withdrawn").order_by(AuditLog.id.desc()).limit(1)) == "price_changed":
+            audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now,
+                  reason=WITHDRAW_REASONS[reason], was_approved=False)
         return ImportResult("skipped", art.id, kind)
     was_approved = art.approved_sha256 is not None or art.status == "approved"
     art.withdrawn_at = art.withdrawn_at or now
@@ -437,6 +447,7 @@ def _file_removed_published(db: Session, client_id, art, now: datetime) -> Impor
 
 def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check) -> tuple[str, ...]:
     refused = []
+    manual_check = need_check and restore_guard.asks_manual(db)
     current = {v.channel: v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))}
     wanted = {v.channel: v for v in item.variants}
     for channel, var in current.items():
@@ -495,9 +506,12 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,
                            mode="manual" if channel in MANUAL_CHANNELS else "auto", idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
                            auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
-                           restore_check=channel not in MANUAL_CHANNELS and need_check,
+                           restore_check=manual_check if channel in MANUAL_CHANNELS else need_check,
                            created_at=now, updated_at=now))
         audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
+    if manual_check and any(c in MANUAL_CHANNELS and c not in current for c in wanted):
+        # сразу, а не проходом публикатора: иначе до него кабинет выдал бы текст поста, который мог выйти до аварии
+        restore_guard.settle_manual(db, now, client_id)
     return tuple(sorted(refused))
 
 
@@ -986,9 +1000,11 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
 
 
 def undo_manual_published(db: Session, client_id, publication_id, *, reason: str, user_id, now: datetime) -> list[str]:
-    """Отменить ошибочную отметку «вышло» (Issue #426, п. 2): строка снова ждет человека, как до отметки. Только отметка
-    ручной публикации и только сотрудником с причиной; прежний адрес остается в журнале клиента. Публикатору строка не
-    возвращается: она в ручном режиме. Ответ: каналы, куда уже ушли посты этой статьи со ссылкой на отмененный адрес."""
+    """Отменить ошибочную отметку «вышло» (Issue #426, п. 2): строка снова ждет человека. Только отметка человека и
+    только сотрудником с причиной; прежний адрес остается в журнале клиента. Публикатору строка не возвращается:
+    отметка ручной публикации снова ждет ее, а «Вышла» из «Ждет решения» снова там же, исход неизвестен (`unknown`, и
+    если строка ждала слияния: где вышла статья, мы теперь не знаем). Ответ: каналы, куда уже ушли посты этой статьи
+    со ссылкой на отмененный адрес."""
     # байт NUL и половину суррогатной пары база не примет
     reason = " ".join(re.sub(r"[\x00-\x1f\x7f\ud800-\udfff]", " ", str(reason or "")).split())
     if not reason:
@@ -998,13 +1014,18 @@ def undo_manual_published(db: Session, client_id, publication_id, *, reason: str
                     .execution_options(populate_existing=True))
     if pub is None:
         raise ManualError("not_found", "нет публикации")
-    if pub.mode != "manual" or pub.status != "published":
+    decided = pub.mode != "manual" and pub.last_reason == DECIDED_PUBLISHED
+    if pub.status != "published" or not (pub.mode == "manual" or decided):
         raise ManualError("not_marked", "отметки «вышло» у этой публикации нет")
-    audit(db, client_id, "manual_published_undone", role="admin", user_id=user_id, object_id=pub.id, now=now,
-          channel=pub.channel, reason=reason[:500], url=pub.url or "",
+    audit(db, client_id, "decision_published_undone" if decided else "manual_published_undone", role="admin",
+          user_id=user_id, object_id=pub.id, now=now, channel=pub.channel, reason=reason[:500], url=pub.url or "",
           published_at=pub.published_at.isoformat() if pub.published_at else None)
-    pub.status, pub.url, pub.published_at, pub.published_sha256 = "pending", None, None, None
-    pub.attempt_started_at, pub.last_reason, pub.updated_at = None, "human:manual_undone", now
+    pub.url, pub.published_at, pub.published_sha256, pub.updated_at = None, None, None, now
+    if decided:
+        pub.status, pub.last_reason = "unknown", "human:published_undone"
+        pub.needs_human, pub.maybe_posted, pub.reconcile_after = True, True, None
+    else:
+        pub.status, pub.attempt_started_at, pub.last_reason = "pending", None, "human:manual_undone"
     db.flush()
     if pub.channel != "site":
         return []

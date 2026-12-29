@@ -948,10 +948,10 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None, 
             if cid in PAGE_SKIP:
                 continue
             i = issues.get(cid)
-            if i:
-                items.append(_item(cid, "metadata" if cid != "page_noindex" else "indexing", i["severity"], title,
-                                   "%s: %d из %d страниц" % (title, i["count"], i["of"]), list(i.get("pages") or []), i["count"], i["of"],
-                                   src, engine, keys=full.get(cid)))
+            if i:  # заголовок и совет из находки: у справки о noindex они свои
+                items.append(_item(cid, "metadata" if cid != "page_noindex" else "indexing", i["severity"], i["title"],
+                                   "%s: %d из %d страниц" % (i["title"], i["count"], i["of"]), list(i.get("pages") or []), i["count"],
+                                   i["of"], src, engine, fix=i["fix"] if audit_pages.is_notice(i) else None, keys=full.get(cid)))
             cover_status = "problem" if i else ("ok" if seen.get(cid) else "no_data")
             coverage.append(_cover(cid, title, "metadata" if cid != "page_noindex" else "indexing", cover_status,
                                    None if cover_status != "no_data" else "для проверки не хватило страниц с данными", src))
@@ -992,7 +992,9 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None, 
     partial = crawl.get("stop") is not None
     complete_run = status == "ok" and crawl_ok and not partial
     baseline = (site_plan_changes.snapshot(items, coverage, checked_at, site_url, known=[_short(p["url"]) for p in site.pages],
-                                           read=[_short(p["url"]) for p in site.got if _has_html(p)]) if complete_run else None)
+                                           read=[_short(p["url"]) for p in site.got
+                                                 if _has_html(p) and not (p.get("truncated") and not p.get("h1"))])
+                if complete_run else None)
     for it in items:
         it["prompt"] = agent_prompt(it, site_url)
         it.pop("_keys", None)

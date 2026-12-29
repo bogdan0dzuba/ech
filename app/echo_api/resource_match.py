@@ -7,19 +7,32 @@ docs/CONNECT-AUTO.md раздел 4.2). Одно правило для discover 
 2. Ресурс найден на самом сайте клиента (site_check.last, проба главной): номер счетчика Метрики; у ресурса GA4
    идентификатор потока G-... из кода главной совпадает с measurementId любого веб-потока ресурса (адрес потока
    при этом не нужен).
+3. Счетчик Метрики по данным (visits_here): не меньше половины визитов людей за DATA_DAYS дней начались на этом сайте
+   (код стоит через менеджер тегов, а в настройках счетчика другой адрес). Только подсказка: в discover это by_data при
+   fits=False, сами такой счетчик не выбираем, человек подтверждает его выбором, сохранение сверяет заново.
 Нет данных пробы, сайт не открылся или проба относится к другому адресу: это не доказательство ни «за», ни «против»,
 решает только домен. У GA4 потоки могли не прочитаться (streams None): ответ None («нет данных»), не False.
 
 Проекты других аккаунтов не читаются вовсе: список проектов берется только из членств этого человека
 (projects.memberships), так что ответ клиента A не может содержать проект клиента B.
 """
+import time
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import projects, site_check
 from echo_api.google_api import gsc_matches
-from echo_api.models import AppUser, AuditLog, Site
-from echo_api.yandex_api import host_of
+from echo_api.models import AppUser, AuditLog, Site, now
+from echo_api.yandex_api import METRIKA_NO_ROBOTS, ApiError, host_of
+
+MSK = ZoneInfo("Europe/Moscow")
+DATA_DAYS = 28  # за сколько дней смотрим визиты счетчика
+DATA_HOSTS = 10  # адресов в отчете: свой с половиной визитов стоит среди первых
+DATA_LOOKUPS = 20  # счетчиков, чьи визиты читаем за один поиск
+DATA_BUDGET = 10.0  # секунд на эти чтения; начатый запрос не обрываем
 
 # записи журнала о выборе GA4 человеком (#1046): по последней из них видно, отказывался ли он сам
 GA4_DECLINED, GA4_CHOSEN = "google.ga4_declined", "google.ga4_chosen"
@@ -85,6 +98,41 @@ def counter_fits(counter: dict, site_url: str | None, probe_ids=frozenset()) -> 
     return str(counter.get("id")) in probe_ids
 
 
+def visits_here(api, token, counter_id: int, site_url: str | None) -> bool:
+    """Не меньше половины визитов людей счетчика за DATA_DAYS дней начались на этом сайте. Половина, а не «хоть один»:
+    визиты с чужим адресом бывают подделаны, а числа общего счетчика нескольких сайтов были бы не про этот сайт.
+    Метрика не ответила: ApiError, это не «нет»."""
+    wanted = host_of(site_url)
+    if not wanted:
+        return False
+    today = now().astimezone(MSK).date()
+    got = api.metrika_table(token, counter_id, ["ym:s:startURLDomain"], ["ym:s:visits"],
+                            today - timedelta(days=DATA_DAYS - 1), today, METRIKA_NO_ROBOTS, limit=DATA_HOSTS,
+                            sort="visits")
+    rows = [(host_of(r["dims"][0]["name"] or r["dims"][0]["id"]), r["values"][0] or 0) for r in got["rows"]]
+    total = max((got["totals"] or [0])[0] or 0, sum(n for _, n in rows))
+    ours = sum(n for host, n in rows if host == wanted)
+    return ours > 0 and ours * 2 >= total
+
+
+def by_visits(api, token, ids: list[str], site_url: str | None) -> dict[str, bool | None]:
+    """visits_here для нескольких счетчиков. None: Метрика не ответила или до счетчика не дошли (DATA_LOOKUPS,
+    DATA_BUDGET), token None (доступ за это время отказал): про такой ничего не утверждаем."""
+    out: dict[str, bool | None] = dict.fromkeys(ids)
+    if token is None:
+        return out
+    until = time.monotonic() + DATA_BUDGET
+    for one in ids[:DATA_LOOKUPS]:
+        if time.monotonic() > until:
+            break
+        try:
+            out[one] = visits_here(api, token, int(one), site_url)
+        except ApiError as e:
+            if e.code in ("unavailable", "rate_limited"):  # 403 на один счетчик про остальные не говорит
+                break
+    return out
+
+
 def webmaster_fits(host: dict, site_url: str | None) -> bool:
     wanted = host_of(site_url)
     return bool(wanted) and host_of(host.get("url")) == wanted
@@ -139,9 +187,10 @@ def counter_holder(db: Session, others: dict, counter: dict) -> dict | None:
     None. counter: элемент YandexApi.metrika_counters {id, site, mirrors?}. Занимает только проект, к сайту которого
     счетчик подходит (counter_fits: домен, зеркало или номер в коде его главной). Выбор, сохраненный в проекте другого
     сайта (до правила #494 счетчик не сверялся, Лида и Echo AI 17.12.2026), остается там устаревшим и проект, к сайту
-    которого счетчик относится, не блокирует (решение 814)."""
+    которого счетчик относится, не блокирует (решение 814). Счетчик, подошедший только по визитам (by_data), занимает
+    любой проект, где он выбран: доказательство слабое, чужой выбор оно не отменяет."""
     for cid, name, url in others["metrika"].get(str(counter.get("id")), ()):
-        if counter_fits(counter, url, probe_counter_ids(db, cid, url)):
+        if counter.get("by_data") or counter_fits(counter, url, probe_counter_ids(db, cid, url)):
             return {"name": name}
     return None
 

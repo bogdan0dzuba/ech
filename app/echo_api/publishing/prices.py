@@ -39,6 +39,15 @@ def _plain(text) -> str:
     return re.sub(r"(?<=\d)[ .,](?=\d{3}(?!\d))", "", text)
 
 
+def shown_lines(data: dict | None) -> list[str]:
+    """Те же строки цен, какими их написал клиент: сотруднику для сверки со страницей."""
+    data = data or {}
+    lines = str(data.get(PRICE_FIELD) or "").splitlines()
+    for key in OTHER_FIELDS:
+        lines += [line for line in str(data.get(key) or "").splitlines() if _MONEY.search(_plain(line))]
+    return list(dict.fromkeys(line.strip() for line in lines if line.strip()))
+
+
 def price_lines(data: dict | None) -> list[str]:
     """Строки цен брифа без повторов, по алфавиту: порядок строк и оформление списка ценой не считаются."""
     data = data or {}
@@ -63,11 +72,15 @@ def mentions(text, lines: list[str]) -> bool:
     if any(_WORD.search(block) and _AMOUNT.search(block) for block in re.split(r"\n\s*\n", text)):
         return True
     own = "\n".join(lines)
-    numbers = {n for n in _NUMBER.findall(own) if float(n.replace(",", ".")) >= 100
-               and not re.fullmatch(r"(?:19|20)\d\d", n)}
-    if numbers & set(_NUMBER.findall(text)):
+    if numbers(own) & numbers(text):
         return True
     return bool(_FREE.search(own) and _FREE.search(text))
+
+
+def numbers(text) -> set[str]:
+    """Числа, похожие на сумму: от 100, кроме годов."""
+    return {n for n in _NUMBER.findall(_plain(text)) if float(n.replace(",", ".")) >= 100
+            and not re.fullmatch(r"(?:19|20)\d\d", n)}
 
 
 def _brief(db: Session, client_id) -> dict | None:

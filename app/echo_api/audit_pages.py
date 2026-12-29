@@ -70,7 +70,11 @@ def _c_desc_len(p):
 
 
 def _c_h1_missing(p):
-    return None if not _has_html(p) or p.get("js_shell") else p.get("h1", 0) == 0  # оболочка с JS: h1 в коде нет, но он может быть на странице
+    if not _has_html(p) or p.get("js_shell"):  # оболочка с JS: h1 в коде нет, но он может быть на странице
+        return None
+    if p.get("truncated") and not p.get("h1"):  # страница прочитана не вся: h1 может быть после обреза
+        return None
+    return p.get("h1", 0) == 0
 
 
 def _c_h1_multi(p):
@@ -132,6 +136,18 @@ PAGE_CHECKS = (
 PAGE_CHECK_IDS = tuple(c[0] for c in PAGE_CHECKS)
 assert len(PAGE_CHECKS) == 14
 
+# noindex у страниц, которых нет в карте сайта: вход, корзина, согласия. Сайт сам не зовет их в поиск, это не поломка,
+# а справка без снижения оценки. Хоть одна такая страница в карте (или карта не прочитана целиком), или закрыта больше
+# чем NOINDEX_NOTICE_SHARE проверенных страниц (плагины сами убирают noindex из карты): предупреждение.
+NOINDEX_NOTICE_SHARE = 0.25
+NOINDEX_UNLISTED_TITLE = "Закрыты от индексации и не входят в карту сайта"
+NOINDEX_UNLISTED_FIX = ("Обычно так и задумано (вход в кабинет, корзина, служебные страницы). Если какая-то из них "
+                        "должна быть в поиске, убрать noindex и добавить ее в карту сайта.")
+
+
+def is_notice(issue):
+    return issue["id"] == "page_noindex" and issue["severity"] == INFO
+
 
 def _short_path(url):
     rest = url.split("://", 1)[-1]
@@ -139,14 +155,15 @@ def _short_path(url):
     return path[:120]
 
 
-def analyze(pages, cap=MAX_URLS_PER_ISSUE):
+def analyze(pages, cap=MAX_URLS_PER_ISSUE, notice=None):
     """Список страниц обхода -> список видов проблем [{id, title, severity, count, of, pages[], fix}] и число страниц с данными.
     count это число страниц с проблемой, of число страниц, где проверка дала данные (нет данных в долю не входит).
-    cap: сколько адресов хранить в виде проблемы (None: все; нужно плану оптимизации для сравнения прогонов)."""
+    cap: сколько адресов хранить в виде проблемы (None: все; нужно плану оптимизации для сравнения прогонов).
+    notice: справка ли noindex, если это уже решено по всему сайту (None: решить по этим страницам)."""
     issues = []
     dup_titles = Counter(p["title"].lower() for p in pages if _ok_page(p) and p.get("title"))
     for cid, sev, title, fix, fn in PAGE_CHECKS:
-        bad, seen = [], 0
+        bad, seen, unlisted = [], 0, True
         for p in pages:
             if cid == "title_duplicate":
                 verdict = None if not _ok_page(p) or not p.get("title") else dup_titles[p["title"].lower()] > 1
@@ -157,7 +174,10 @@ def analyze(pages, cap=MAX_URLS_PER_ISSUE):
             seen += 1
             if verdict:
                 bad.append(_short_path(p["url"]))
+                unlisted = unlisted and p.get("in_sitemap") is False
         if bad:
+            if cid == "page_noindex" and (unlisted and len(bad) <= seen * NOINDEX_NOTICE_SHARE if notice is None else notice):
+                sev, title, fix = INFO, NOINDEX_UNLISTED_TITLE, NOINDEX_UNLISTED_FIX
             issues.append({"id": cid, "title": title, "severity": sev, "count": len(bad), "of": seen,
                            "pages": bad[:cap], "fix": fix})
     issues.sort(key=lambda i: (SEV_RANK[i["severity"]], -i["count"], PAGE_CHECK_IDS.index(i["id"])))
@@ -174,13 +194,16 @@ def build_pages(crawl):
         return None
     pages = [p for p in (crawl.get("pages") or []) if isinstance(p, dict) and isinstance(p.get("url"), str)]
     got = with_data(pages)
+    # справка или предупреждение о noindex решается один раз по всему обходу: открытая часть (первые 10) говорит то же,
+    # что и полный отчет; обход, остановленный раньше конца, всего сайта не видел, и справки по нему нет
+    notice = crawl.get("stop") is None and any(is_notice(i) for i in analyze(got))
     out = {"status": crawl.get("status") if crawl.get("status") in ("ok", "no_data") else "no_data",
            "reason": (crawl.get("reason") or None) and str(crawl["reason"])[:200],
            "checked": len(got), "attempted": len(pages), "found": max(int(crawl.get("found") or 0), len(pages)),
            "stop": crawl.get("stop") if isinstance(crawl.get("stop"), str) else None,
-           "issues": analyze(got), "first": None}
+           "issues": analyze(got, notice=notice), "first": None}
     first = got[:PREVIEW_PAGES]
-    out["first"] = {"checked": len(first), "issues": analyze(first)}
+    out["first"] = {"checked": len(first), "issues": analyze(first, notice=notice)}
     return out
 
 
@@ -221,6 +244,8 @@ def seo_score(checks, pages):
     page_pen, kinds = 0.0, 0
     if got:
         for i in pages.get("issues", []):
+            if is_notice(i):
+                continue
             share = i["count"] / max(1, i.get("of") or got)
             page_pen += PAGE_PENALTY[i["severity"]] * min(1.0, 0.4 + 0.6 * share)
             kinds += 1
@@ -266,6 +291,6 @@ def top_problems(shown_checks, page_issues):
     """До 3 самых заметных проблем из тех, что показываются посетителю (в открытой части скрытое не раскрывается)."""
     items = [{"id": c["id"], "title": c["title"], "severity": c.get("severity") or severity_of_weight(c["weight"]),
               "w": c["weight"]} for c in shown_checks if c["status"] == "problem"]
-    items += [{"id": i["id"], "title": i["title"], "severity": i["severity"], "w": 3} for i in page_issues]
+    items += [{"id": i["id"], "title": i["title"], "severity": i["severity"], "w": 3} for i in page_issues if not is_notice(i)]
     items.sort(key=lambda x: (SEV_RANK[x["severity"]], -x["w"]))
     return [{"id": x["id"], "title": x["title"], "severity": x["severity"]} for x in items[:3]]

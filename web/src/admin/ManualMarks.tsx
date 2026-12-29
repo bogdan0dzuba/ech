@@ -13,7 +13,7 @@ function errorText(e: unknown): string {
   return attentionErrorText(e);
 }
 
-/** Отметки «вышло», поставленные вручную (Issue #426): ошибочную сотрудник отменяет с причиной. Нет отметок: раздела нет. */
+/** Отметки «вышло», поставленные человеком в ручной публикации и в «Ждет решения» (Issue #426): ошибочную сотрудник отменяет с причиной. Нет отметок: раздела нет. */
 export default function ManualMarksPanel({ clientId }: { clientId: string }) {
   const api = useApi();
   const q = useAsync(() => api.listManualMarks(clientId), [api, clientId]);
@@ -34,11 +34,11 @@ export default function ManualMarksPanel({ clientId }: { clientId: string }) {
     setError(null);
     setDone(null);
     try {
-      const { sent_channels } = await api.undoManualMark(clientId, m.id, reason.trim());
+      const { status, sent_channels } = await api.undoManualMark(clientId, m.id, reason.trim());
       setGone((ids) => [...ids, m.id]);
       setAsking(null);
       setReason("");
-      setDone(`Отметка отменена: «${m.title}» снова ждет ручной публикации.${sent_channels.length ? ` Посты со ссылкой на прежний адрес уже вышли (${sent_channels.map((c) => CHANNEL_LABEL[c]).join(", ")}): проверьте их.` : ""}`);
+      setDone(`Отметка отменена: «${m.title}» ${status === "unknown" ? "снова в «Ждет решения»" : "снова ждет ручной публикации"}.${sent_channels.length ? ` Посты со ссылкой на прежний адрес уже вышли (${sent_channels.map((c) => CHANNEL_LABEL[c]).join(", ")}): проверьте их.` : ""}`);
     } catch (e) {
       setError(errorText(e));
     } finally {

@@ -119,10 +119,19 @@ class Refused(Exception):
 
 def _require_serving(db: Session, client_id) -> None:
     """Правки сайта стоят при остановке по заявке на удаление и статусу клиента (service_hold, #627, ступень «легкая»):
-    до обращения к сайту клиента. Не пауза публикаций: ее снимает кнопка админа, остановку нет."""
+    до обращения к сайту клиента. Не пауза публикаций: ее снимает кнопка админа, остановку нет.
+    Стоят они и после восстановления базы из копии (#1811): снятое потом разрешение, смену доступа и сделанные правки
+    копия не помнит."""
     if service_hold.service_hold(db, client_id) is not None:
         db.rollback()
         raise Refused("service_hold")
+    if _restored(db):
+        db.rollback()
+        raise Refused("restore_hold")
+
+
+def _restored(db: Session) -> bool:
+    return restore_guard.outbound_block(db) is not None
 
 
 def _require_paid_edit(db: Session, client_id) -> None:
@@ -1096,6 +1105,8 @@ def _apply(db: Session, edit_id, editor) -> None:
         _lock(db, edit.client_id, edit.site_id)  # разрешение снимают под тем же замком: снятое до отметки о записи ее не пустит
         if not (enabled(db, edit.site_id) if edit.publication_id is not None and not edit.auto else _old_still_on(db, edit)):
             return _finish(db, edit_id, "applying", "failed", "permission_off", "refused", "read_before")
+        if _restored(db):  # запрет включили, пока согласованная правка ждала замок сайта
+            return _finish(db, edit_id, "applying", "failed", "restore_hold", "refused", "read_before")
         snap = _snapshot(st)
         if not _set(db, edit.client_id, edit.site_id, edit_id, "applying", snapshot=snap):
             return db.rollback()
@@ -1273,6 +1284,8 @@ def _rollback(db: Session, edit_id, editor, staff: bool, auto: bool) -> None:
         _lock(db, edit.client_id, edit.site_id)
         if staff and not old_allowed(db, edit.site_id) or auto and not _auto_on(db, edit.site_id):  # выключили, пока возврат ждал очереди
             return _back(db, edit_id, "verified", "permission_off", "rollback")
+        if _restored(db):  # запрет включили, пока возврат ждал очереди
+            return _back(db, edit_id, "verified", "restore_hold", "rollback")
         _event(db, edit.client_id, edit.site_id, edit.id, "rollback_write", "sent", field=edit.field)
         db.commit()
         try:
@@ -1320,6 +1333,8 @@ def _check(db: Session, edit_id, editor, phase) -> None:
             if _just_sent(db, edit_id, "rollback_write", "auto_rollback"):  # возврат еще может лечь на сайт
                 return _finish(db, edit_id, "rolling_back", "unknown", "rollback_early", "ok", "check")
             if phase == "apply" and edit.link is not None and not wp_links.has(st.rendered, edit.link["url"], st.link):
+                if _restored(db):  # запрет включили, пока сверка читала запись: убирать ссылку это уже запись на сайт
+                    return _finish(db, edit_id, "rolling_back", "unknown", "restore_hold", "refused", "check")
                 return _undo(db, edit, adapter, st, state="rolling_back")  # на странице ее не видно: убираем, как сразу после записи
             return _finish(db, edit_id, "rolling_back", "verified", None, "ok", "check", verified_at=now())
         if _is(st, edit, "before"):

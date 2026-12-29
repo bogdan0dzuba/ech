@@ -871,7 +871,7 @@ def test_runs_beside_the_collectors_after_the_speed_and_before_the_message(monke
     assert got["thread"] != threading.main_thread().ident and order[-1] == "_search_problems"
 
 
-# ---------- ссылки на отсутствующие страницы (решение __PR__) ----------
+# ---------- ссылки на отсутствующие страницы (решение 1976) ----------
 
 def linked(*hrefs):
     return reply(HTML.replace("</body>", "".join('<a href="%s">x</a>' % h for h in hrefs) + "</body>") % "")

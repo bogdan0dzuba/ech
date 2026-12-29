@@ -548,7 +548,7 @@ def test_preview_warns_about_old_redirects(db, rules, want):
 
 
 def test_preview_says_how_many_pages_link_to_the_removed_one(db):
-    """Убранная без переадресации страница оставляет мертвые ссылки на остальных (решение __PR__)."""
+    """Убранная без переадресации страница оставляет мертвые ссылки на остальных (решение 1976)."""
     e = Env(db)
     alien = Client(name="Чужой", slug="chuzhoj")
     db.add(alien)

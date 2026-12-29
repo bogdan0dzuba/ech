@@ -24,6 +24,7 @@ from echo_api import (
     search_problems,
     service_hold,
     site_plan_service,
+    site_probe,
     tg_format,
 )
 from echo_api.access_invites import readable
@@ -99,9 +100,9 @@ def _build(code: str, engine: str, site: str) -> Ask | None:
         paid = () if domain_names.on_platform(site) else (
             "Если адрес тот же, а сайт не открывается, проверьте, что домен оплачен.",)
         return Ask(code, "Сайт по этому адресу не находится", "Мы не находим сайт %s. Пока адрес не открывается, мы не "
-                   "можем изучить сайт и начать работу." % site,
-                   ("Откройте свой сайт в браузере и скопируйте адрес из адресной строки.", "Пришлите нам этот адрес.",
-                    *paid))
+                   "можем проверить сайт." % site,
+                   ("Откройте свой сайт в браузере и скопируйте адрес из адресной строки.",
+                    "Пришлите нам этот адрес или впишите его сами в кабинете, в разделе «Подключения».", *paid))
     if code in ("domain", "ssl") and domain_names.on_platform(site):
         return None  # адрес конструктора (client.tilda.ws): своего домена и сертификата у клиента нет
     if code == "facts":
@@ -257,17 +258,18 @@ def found(db: Session, ids: list, at: datetime | None = None) -> dict:
                 and (cid in missing_map or (cid, host) not in checked)):
             codes[cid].add("sitemap")
     # наша проверка не нашла сайт по сохраненному адресу; о домене от Яндекса уже просим отдельно
-    for row in db.scalars(select(SitePlan).where(SitePlan.client_id.in_(list(sites)))):
-        if "domain" not in codes[row.client_id] and site_plan_service.address_missing(row, sites[row.client_id]):
+    for row in db.scalars(select(SitePlan).where(  # планы с текстом страниц тяжелые: берем только ненайденные
+            SitePlan.client_id.in_(list(sites)),
+            SitePlan.result["reason"].as_string().startswith(site_probe.DNS_MISSING))):
+        if "domain" not in codes[row.client_id] and site_plan_service.address_missing(db, row, sites[row.client_id]):
             codes[row.client_id].add("address")
-            first[row.client_id, "address"] = row.finished_at or row.started_at
     # сайт недавно открылся у нас, уже после жалобы Яндекса: скорее всего починили, ждем нового обхода
     for cid, host, result, seen in db.execute(select(
             SiteProbe.client_id, SiteProbe.host, SiteProbe.result, SiteProbe.result_at).where(
-            SiteProbe.client_id.in_([c for c, x in codes.items() if x & {"address", *DOWN}]),
+            SiteProbe.client_id.in_([c for c, x in codes.items() if x & set(DOWN)]),
             SiteProbe.result_at >= at - OPENED)):
         if (result or {}).get("status") == "ok" and host_of(host) == host_of(sites[cid].url):
-            codes[cid] -= {c for c in ("address", *DOWN) if (cid, c) in first and seen > first[cid, c]}
+            codes[cid] -= {c for c in DOWN if (cid, c) in first and seen > first[cid, c]}
     for cid in _no_facts(db, sites):
         codes[cid].add("facts")
     out: dict = {cid: [] for cid in ids}

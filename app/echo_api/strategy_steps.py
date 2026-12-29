@@ -63,10 +63,10 @@ _REQUIRED_TEXT = {"company": "чем занимается компания", "se
 
 
 def _address_missing(db: Session, cid) -> bool:
-    return plan_svc.address_missing(db.get(SitePlan, cid), svc.site_of(db, cid))
+    return plan_svc.address_missing(db, db.get(SitePlan, cid), svc.site_of(db, cid))
 
 
-ASK_ADDRESS = "Попросите клиента проверить адрес и исправить его в «Подключениях»."
+ASK_ADDRESS = "Попросите клиента проверить адрес: исправляет его в «Подключениях» владелец проекта."
 
 
 def _draft(db: Session, cid) -> dict | None:
@@ -133,9 +133,10 @@ def _site_failed(db: Session, cid) -> dict | None:
         "ближайшая попытка " + again.astimezone(MSK).strftime("%d.%m в %H:%M МСК") if again > datetime.now(UTC)
         else "в ближайшие минуты") if again
         else "Сейчас идет новая проверка." if plan_svc.in_progress(row) else "Сам сервер ее больше не повторит.")
-    if plan_svc.address_missing(row, site):
+    if plan_svc.address_missing(db, row, site):
         # за командой шаг не держим: верный адрес знает только клиент
-        return _step("site", False, "client", "Сайт по сохраненному адресу не находится. %s %s" % (ASK_ADDRESS, then),
+        return _step("site", False, "client", "Сайт по сохраненному адресу не находится. %s Если адрес верный и сайт "
+                     "открывается, запустите проверку заново в «Плане оптимизации». %s" % (ASK_ADDRESS, then),
                      code="plan_failed_address")
     return _step("site", False, "admin", "Проверить сайт не удалось: %s. %s Проверьте, что сайт открывается: тогда "
                  "владелец проекта может запустить проверку заново в «Плане оптимизации»." % (why[:1].lower() + why[1:] if why[1:2].islower() else why, then),

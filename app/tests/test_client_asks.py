@@ -175,10 +175,14 @@ def test_address_that_is_not_found_is_asked_from_client(db, kuhni):
     trouble(db, kuhni, "DNS_ERROR")  # о домене уже просим по словам Яндекса: одной просьбы хватит
     assert codes(db, kuhni) == ["domain"]
     db.execute(delete(SearchProblem))
-    probe = SiteProbe(client_id=kuhni, host="kuhni.example", result={"status": "ok"}, result_at=now())
+    probe = SiteProbe(client_id=kuhni, host="kuhni.example", result={"status": "ok"},
+                      result_at=month_ago - timedelta(days=1))
     db.add(probe)
     db.commit()
-    assert codes(db, kuhni) == []  # с тех пор открылся
+    assert codes(db, kuhni) == ["address"]  # открывался до той проверки
+    probe.result_at = month_ago + timedelta(days=1)
+    db.commit()
+    assert codes(db, kuhni) == []  # с тех пор открылся, пусть и давно
     db.delete(probe)
     db.commit()
     for change in ({"reason": "Сайт не ответил вовремя"}, {"status": "ok"}):

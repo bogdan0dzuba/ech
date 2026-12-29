@@ -947,8 +947,10 @@ class DeadlineTests(ProbeCase):
         self.assertEqual(result['status'], 'unavailable')
 
     def test_temporary_resolver_failure_is_not_a_missing_site(self):
-        for errno, code in ((socket.EAI_AGAIN, "timeout"), (socket.EAI_NONAME, "dns")):
-            with mock.patch.object(socket, "getaddrinfo", side_effect=socket.gaierror(errno, "x")):
+        for failure, code in ((socket.gaierror(socket.EAI_AGAIN, "x"), "timeout"), (OSError(24, "x"), "timeout"),
+                              (socket.gaierror(socket.EAI_FAIL, "x"), "timeout"),
+                              (socket.gaierror(socket.EAI_NONAME, "x"), "dns")):
+            with mock.patch.object(socket, "getaddrinfo", side_effect=failure):
                 with self.assertRaises(sp.ProbeError) as caught:
                     sp.resolve("example.test", 443)
             self.assertEqual(caught.exception.code, code)
@@ -1100,6 +1102,16 @@ class SsrfTests(ProbeCase):
         self.assertEqual(result['reason_code'], 'blocked_address')
         self.assertIn('Редирект', result['reason'])
         self.assertEqual([r[0] for r in self.site.requests], ['site.test'])
+
+    def test_redirect_to_a_dead_name_is_not_a_missing_site(self):
+        # введенный адрес живой: по DNS_MISSING клиента просят проверить адрес, здесь так нельзя
+        def resolver(host, port):
+            if host == 'second.test':
+                raise OSError('no such name')
+            return [PUBLIC]
+        self.site.routes[('site.test', '/')] = (302, {'Location': 'http://second.test/'}, '')
+        result = self.run_probe(resolver=resolver)
+        self.assertEqual((result['reason_code'], result['reason']), ('dns', 'Редирект на ненайденный адрес'))
 
     def test_redirect_to_bad_targets_is_blocked(self):
         for location in ('file:///etc/passwd', 'http://127.0.0.1/admin', 'http://site.test:6379/',

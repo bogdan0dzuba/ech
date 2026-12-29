@@ -205,6 +205,9 @@ def parse_url(url):
     return scheme, host, ALLOWED_PORTS[scheme], path
 
 
+NAME_UNKNOWN = (socket.EAI_NONAME, getattr(socket, 'EAI_NODATA', socket.EAI_NONAME))  # только это «такого имени нет»
+
+
 def resolve(host, port, timeout=None):
     """Разрешить имя в список адресов с ограничением времени."""
     box = {}
@@ -224,9 +227,10 @@ def resolve(host, port, timeout=None):
     if 'ips' not in box:
         if thread.is_alive():
             raise ProbeError('timeout', 'Имя сайта не разрешилось вовремя')
-        if getattr(box.get('error'), 'errno', None) == socket.EAI_AGAIN:
-            # временный отказ службы имен не значит, что сайта нет: по DNS_MISSING просят клиента проверить адрес
-            raise ProbeError('timeout', 'Имя сайта не разрешилось: служба имен временно не отвечает')
+        error = box.get('error')
+        if error is not None and getattr(error, 'errno', None) not in NAME_UNKNOWN:
+            # сбой службы имен или нашего сервера не значит, что сайта нет: по DNS_MISSING просят клиента проверить адрес
+            raise ProbeError('timeout', 'Имя сайта не разрешилось: служба имен не ответила')
         raise ProbeError('dns', DNS_MISSING)
     return box['ips']
 
@@ -408,6 +412,8 @@ class Fetcher:
             except ProbeError as error:
                 if hop and error.code == 'blocked_address':
                     raise ProbeError('blocked_address', 'Редирект на внутренний или служебный адрес') from None
+                if hop and error.code == 'dns':  # введенный адрес живой: мертвое имя стоит в переадресации
+                    raise ProbeError('dns', 'Редирект на ненайденный адрес') from None
                 raise
             try:
                 response = self._once(scheme, host, port, path, ips, limit, request_headers)

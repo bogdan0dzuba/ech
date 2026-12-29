@@ -245,7 +245,7 @@ def message(items: list[dict], more: int) -> str:
     """Пара слов на клиента и ссылка (слова Кати и Дарины 29.12.2026): что сделать, без объяснений причины. Части по
     тому, кто действует; причина и срок остаются в карточке клиента."""
     lines, rich = [HEAD], ["<h3>%s</h3>" % HEAD]
-    for who, title, column in DIGEST_PARTS:
+    for who, title, column in STALL_PARTS:
         groups = _by_client([x for x in items if x["who"] == who]).values()
         entries = []
         for group in groups:
@@ -370,7 +370,7 @@ def queue(db: Session, moment: datetime) -> list[dict]:
 
 
 # Части оповещения о застое по порядку: кто действует, заголовок, подпись столбца с делом
-DIGEST_PARTS = (("client", "Напомнить клиенту", "Что ему сделать"),
+STALL_PARTS = (("client", "Напомнить клиенту", "Что ему сделать"),
                 ("team", "Сделать нам", "Что сделать"),
                 ("system", "Доделывает сервер", "Чего ждем"))
 DIGEST_HEAD = "Ждет вас"

@@ -4244,6 +4244,8 @@ export interface DzenFeed {
   feed: string | null;
   /** Ленту кладет Echo AI (блог на поддомене). Нет: ее ставит тот, кто ведет сайт. */
   managed: boolean;
+  /** Ленту отдает плагин Echo AI Connect на сайте клиента. */
+  plugin: boolean;
   /** no_data: прочитать не вышло. cyrillic: Дзен не берет ленту с кириллического домена. blog_wait: блог еще не подключен. */
   state: "ok" | "blog_wait" | "not_found" | "broken" | "no_data" | "no_site" | "cyrillic";
   items: number;

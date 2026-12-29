@@ -13,16 +13,26 @@ from xml.etree import ElementTree
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import blog, publish_connection, site_probe
+from echo_api import blog, publish_connection, site_probe, wp_credentials
 from echo_api.models import Site, now
 
 FILE = "/dzen.xml"
+SPARE = "/?echo_dzen=1"  # второй адрес плагина: веб-сервер сайта может не отдать /dzen.xml в WordPress
 NEED_ITEMS, NEED_RECENT, NEED_SUBSCRIBERS = 10, 3, 10  # условия Дзена: docs/research/dzen-rss.md
 MONTH = timedelta(days=30)
 LIMIT = 8 * 1024 * 1024
 OK, NOT_FOUND, BROKEN, NO_DATA, NO_SITE = "ok", "not_found", "broken", "no_data", "no_site"
 CYRILLIC, BLOG_WAIT = "cyrillic", "blog_wait"
 NOTHING = {"items": 0, "recent": 0, "bad": 0}
+
+
+def by_plugin(db: Session, client_id, url: str | None) -> str | None:
+    """Адрес WordPress, если статьи выходят прямо в него: ленту там отдает плагин Echo AI Connect. url: лента сайта."""
+    if url is None or publish_connection.status(db, client_id)["kind"] != "wordpress":
+        return None
+    root, row = url.removesuffix(FILE), wp_credentials.get(db, client_id)
+    # WordPress может стоять в подкаталоге: /blog/dzen.xml
+    return row.site_url.rstrip("/") if row and row.site_url and wp_credentials.same_site(row.site_url, root) else root
 
 
 def place(db: Session, client_id) -> tuple[str | None, bool, bool]:

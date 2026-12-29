@@ -54,14 +54,14 @@ export function DzenFeed({ onReady }: { onReady: (ready: boolean) => void }) {
       {state === "failed" && <><Banner kind="warn">Не удалось проверить ленту. Повторите позже.</Banner>{again}</>}
       {state === "done" && feed && <>
         <p className="small muted">Дзен может сам забирать статьи целиком: с картинкой и ссылкой на сайт. Для этого на сайте нужна лента, а Дзен должен ее принять.</p>
-        <Found feed={feed} />
+        <Found feed={feed} pluginUrl={api.sitePluginUrl()} />
         {feed.state !== "no_site" && feed.state !== "blog_wait" && feed.state !== "cyrillic" && !feed.ready && again}
       </>}
     </div>
   );
 }
 
-function Found({ feed }: { feed: Feed }) {
+function Found({ feed, pluginUrl }: { feed: Feed; pluginUrl: string }) {
   const { need } = feed;
   if (feed.state === "no_site" || !feed.feed) return <Banner kind="info">Сначала укажите сайт: Дзен берет ленту только с него.</Banner>;
   if (feed.state === "cyrillic") return <Banner kind="info">Дзен не берет ленту с сайта на кириллическом адресе. Остается перенос из Telegram.</Banner>;
@@ -69,10 +69,14 @@ function Found({ feed }: { feed: Feed }) {
   if (feed.state === "no_data") return <Banner kind="warn">Прочитать ленту на сайте не вышло, поэтому готова ли лента, неизвестно. Заявку пока не подавайте.</Banner>;
   if (feed.state !== "ok") {
     const text = feed.state === "broken" ? "Лента на сайте есть, но прочитать ее не удалось." : "Ленты на сайте пока нет.";
+    if (feed.plugin) return (
+      <Banner kind="info">{text} Ее отдает плагин Echo AI Connect версии 1.7.0, подключенный кнопкой «Разрешить»: обновите его, и лента появится с первой статьей. <a href={pluginUrl}>Скачать плагин</a></Banner>
+    );
     return feed.managed
       ? <Banner kind="info">{text} Echo AI кладет ее в блог сам в течение часа, когда вышла первая статья и блог открыт для поиска.</Banner>
       : <><Banner kind="info">{text}</Banner><CopyForAi text={task(feed.feed, need)}>Ленту один раз настраивает тот, кто ведет сайт. Скопируйте задание и отправьте ему.</CopyForAi></>;
   }
+  const atRoot = ["/", "/dzen.xml"].includes(new URL(feed.feed).pathname); // WordPress в подкаталоге: главная домена не его
   const mark = (ok: boolean) => (ok ? "✓" : "○");
   return <>
     <ul className="tg-steps" style={{ listStyle: "none", paddingLeft: 0 }}>
@@ -87,7 +91,9 @@ function Found({ feed }: { feed: Feed }) {
       <ol className="tg-steps">
         <li>Откройте <a href={feed.feed} target="_blank" rel="noopener noreferrer">ленту</a> и прочитайте статьи: нет ли в них призывов купить, скидок и акций. Мы убираем их сами, но могли пропустить. Нашли: сначала напишите нам, заявку не подавайте.</li>
         <li>В Студии Дзена откройте «Свой сайт», добавьте {new URL(feed.feed).hostname} и выберите подтверждение метатегом.</li>
-        <li>{feed.managed ? "Пришлите строку метатега нам и дождитесь ответа: поля для нее в кабинете пока нет." : "Отправьте строку метатега тому, кто ведет сайт: ее ставят на главную страницу."}</li>
+        <li>{feed.managed ? "Пришлите строку метатега нам и дождитесь ответа: поля для нее в кабинете пока нет."
+          : feed.plugin && atRoot ? <>Вставьте строку метатега в админке сайта: «Настройки», «Echo AI Connect», «Канал в Дзене». Поля нет: <a href={pluginUrl}>обновите плагин</a>.</>
+          : "Отправьте строку метатега тому, кто ведет сайт: ее ставят на главную страницу."}</li>
         <li>Подтвердите сайт, нажмите «Настроить трансляцию материалов сайта в Дзен» и вставьте адрес ленты.</li>
         <li>Когда Дзен примет ленту, отключите перенос из Telegram: у бота Дзена команда <code>/changemode</code>, ручной режим. Иначе выйдут и статья, и пост о ней. Потом уберите здесь адрес канала: развернутые посты для Дзена больше не нужны. Строка «Дзен» станет пустой, это нормально: лента работает без нее.</li>
       </ol>

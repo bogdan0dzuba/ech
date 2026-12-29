@@ -3,12 +3,12 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import select, update
-from test_article_announcements_api import URL, decline
+from test_article_announcements_api import URL, decline, packet
 from test_draft_rewrite import HEADERS, Chat, approve, ask, sample, var_of  # noqa: F401
 from test_publisher import T0
 from test_rewrite_site import SHORT, site  # noqa: F401
 
-from echo_api.models import Article, ArticleVariant, AuditLog, ChannelAutopost, Client, Publication, now
+from echo_api.models import Article, ArticleVariant, AuditLog, ChannelAutopost, Client, Publication, Site, now
 from echo_api.publishing import channel_marks, content, crosspost, rewrite
 
 
@@ -125,6 +125,8 @@ def test_post_that_will_not_go_has_no_mark(sample, db):  # noqa: F811
     db.execute(update(Publication).where(Publication.channel == "tg").values(mode="manual"))
     assert log("announce_skipped") == ("waits", "waits")  # свой пост уже есть
     pub = db.scalar(select(Publication.id).where(Publication.channel == "tg"))
+    assert log("manual_text_shown", client.id) == ("waits", "waits")  # выдан другой пост
+    assert log("publication_queued", pub) == ("waits", "waits")
     assert log("manual_text_shown", pub) == (None, None)  # текст выдан человеку, он мог его выложить
 
 
@@ -149,3 +151,17 @@ def test_foreign_article_is_not_read(sample, db):  # noqa: F811
     db.add(other)
     db.commit()
     assert channel_marks.of(db, other.id, [aid], set(), now()) == {}
+
+
+def test_other_client_and_other_article_stay_apart(site, db):  # noqa: F811
+    web, client, aid = site
+    other = Client(name="Чужой", slug="other")
+    db.add(other)
+    db.flush()
+    db.add(Site(client_id=other.id, url="https://chuzhoi.ru"))
+    foreign = content.import_article(db, other.id, packet(), now=T0).article_id
+    db.execute(update(Site).where(Site.client_id == client.id).values(url="https://kuhni.ru"))  # стал вторым
+    db.commit()
+    assert marks(db, client, aid) == {"site": "waits", "tg": "auto"}
+    assert channel_marks.of(db, client.id, [foreign], set(), now()) == {}
+    assert list(channel_marks.of(db, other.id, [foreign, aid], set(), now())) == [foreign]

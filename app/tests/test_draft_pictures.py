@@ -623,3 +623,88 @@ def test_next_file_waits_for_the_client_who_drew_the_picture(page, db):
     assert renew("\n\nДругой абзац.") == aid and "draft_picture_drawn" not in kinds()
     assert ask(web, aid, Draw(), "Светлая кухня", "site").status_code == 200
     assert renew("\n\nТретий абзац.") is None and kinds().count("draft_picture_drawn") == 1
+
+
+# ---------- соседи: другой клиент и другая статья ----------
+
+
+def beside(db, art, mine, day):
+    """Та же картинка у чужой статьи: стоит обложкой, есть версии, просьбы и прежняя обложка. Все новее наших."""
+    later = now() + timedelta(minutes=1)
+    for n, (channel, status, data) in enumerate((
+            ("site", "done", mine), ("tg", "done", mine), ("site", "original", b"their"), ("site", "working", None),
+            ("tg", "working", None))):
+        db.add(DraftPicture(client_id=art.client_id, article_id=art.id, channel=channel, status=status, ask="Соседи",
+                            data=data, sha256=hashlib.sha256(data).hexdigest() if data else None, day=day,
+                            cost_kop=0 if status == "original" else 6000, created_at=later + timedelta(seconds=n)))
+    db.add(ArticleMedia(article_id=art.id, client_id=art.client_id, name="their.jpg", role="cover", mime="image/jpeg",
+                        width=1280, height=720, size=5, sha256=hashlib.sha256(mine).hexdigest(), alt="Соседи",
+                        data=mine))
+    db.add(DraftVersion(client_id=art.client_id, article_id=art.id, channel="tg", status="done", ask="Соседи", body="т",
+                        cost_kop=6000, day=day, created_at=later))
+    db.flush()
+
+
+def test_neighbours_do_not_mix(page, db):
+    """Статьи, картинки, шаблоны и деньги другого клиента и другой статьи не видны и не меняются."""
+    web, client, aid = page
+    ask(web, aid, Draw(), channel="site")
+    ask(web, aid, Draw(drawing(color="green")))
+    ask(web, aid, Draw(b"no"))
+    mine = next(r for r in rows(db, "done") if r.channel == "site")
+    before, (kop, asks) = card(web, aid), rewrite._month(db, client.id, now())
+    assert (before["site_picture"]["left"], asks) == (28, 2)
+
+    other = Client(name="Чужой", slug="other")
+    db.add(other)
+    db.flush()
+    today = rewrite.moscow_day(now())
+    first = today.replace(day=1)
+    theirs = db.get(Article, content.import_article(db, other.id, packet(), now=T0).article_id)
+    second = db.get(Article, content.import_article(db, client.id, dataclasses.replace(file(), slug="second"),
+                                                    now=T0).article_id)
+    beside(db, theirs, mine.data, today)
+    beside(db, second, mine.data, first - timedelta(days=1))  # та же компания, прошлый месяц
+    for art in (theirs, second):
+        db.add(ArticleVariant(client_id=art.client_id, article_id=art.id, channel="tg", body="Соседи",
+                              body_sha256="0" * 64, content_sha256="0" * 64))
+    for day in (first - timedelta(days=1), (first + timedelta(days=32)).replace(day=1)):
+        db.add(DraftPicture(client_id=client.id, article_id=aid, channel="vk", status="failed", cost_kop=29_000,
+                            day=day))
+    # свои неудачи не вытесняют версии, та же картинка у поста не становится картинкой статьи
+    for n in range(pictures.SHOWN + 1):
+        db.add(DraftPicture(client_id=client.id, article_id=aid, channel="site", status="failed", day=today,
+                            created_at=now() + timedelta(minutes=2 + n)))
+    db.add_all(PictureTemplate(client_id=other.id, name=f"Кухня {n}", text="чужое")
+               for n in range(pictures.MAX_TEMPLATES))
+    db.commit()
+
+    assert card(web, aid) == before and rewrite._month(db, client.id, now()) == (kop, asks)
+    everyone = rewrite.summary(db, now())
+    assert (everyone["month_kop"], everyone["clients"]) == (kop + 5 * 6000, 2)
+
+    # чужую картинку и картинку соседней статьи не поставить, свои сделанные раньше на месте
+    for art in (theirs, second):
+        for r in rows(db, "done"):
+            if r.article_id == art.id:
+                assert put_site(web, aid, str(r.id)).status_code == 404 == choose(web, aid, str(r.id)).status_code
+                assert web.get(f"{URL}/{aid}/pictures/{r.id}").status_code == 404
+    for name in ("Кухня 1", "Кухня 2"):
+        assert web.post(f"{URL}/{aid}/picture-templates", json={"name": name, "text": "наше"},
+                        headers=HEADERS).status_code == 200
+    [one, two] = card(web, aid)["picture_templates"]
+    web.delete(f"{URL}/{aid}/picture-templates/{one['id']}", headers=HEADERS)
+    assert card(web, aid)["picture_templates"] == [two]
+    assert db.scalar(select(func.count()).where(PictureTemplate.text == "чужое")) == pictures.MAX_TEMPLATES
+
+    # свою убрали и нарисовали новую: у соседей прежние обложки и строки
+    assert put_site(web, aid, None).json()["cover"] is None
+    assert ask(web, aid, Draw(), channel="site").json() == {"error": "rewrite_busy"}  # у клиента просьба одна сразу
+    db.execute(update(DraftPicture).where(DraftPicture.article_id == second.id, DraftPicture.status == "working")
+               .values(status="failed"))
+    db.commit()
+    assert ask(web, aid, Draw(drawing(color="blue")), channel="site").status_code == 200
+    for art in (theirs, second):
+        [cover] = covers_of(db, art.id)
+        assert cover.name == "their.jpg" and len([r for r in rows(db, "original") if r.article_id == art.id]) == 1
+        assert var_of(db, art.id).body == "Соседи"

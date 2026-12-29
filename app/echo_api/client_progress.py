@@ -410,8 +410,11 @@ def hand_queue(db: Session, client: Client, now: datetime) -> str:
         return ""
     if restore_guard.held_readonly(db):
         return "restore_hold"
-    # Срез система снимает при взятии статьи. Если его нет уже после (сменили адрес сайта), текст сервер не выдаст.
-    return site_baseline.publish_gate(db, client.id) or "manual"
+    # Срез система снимает при взятии статьи. Если его нет уже после (сменили адрес сайта), его снимет выдача текста.
+    plan = site_baseline.manual_state(db, client.id, now)
+    if plan == "manual":
+        return site_baseline.publish_gate(db, client.id) or "manual"
+    return "baseline_wait" if plan == "wait" else "manual"
 
 
 def queue_state(db: Session, client: Client, now: datetime) -> tuple[str, date | datetime | None]:

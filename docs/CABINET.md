@@ -2486,6 +2486,7 @@ GA4: текущий день;
 - **GET, POST /api/admin/clients/{id}/baseline; PUT .../baseline/control; POST .../baseline/items, .../baseline/capture, .../baseline/seal**
   Что делает: Исходный срез показателей сайта (решение 85, Issue #377), только админ с открытым разделом «clients» (super_admin всегда), клиент не видит.
   GET: `state` (none, draft, sealed), `gate` (null или `baseline_missing`, `baseline_unsealed`: публикация на сайт без печати не идет), `changed`, `first_change_at`, `late` (печать позже первой публикации: срез не «до»), `missing` (источники без наблюдения), `all_unavailable`, `other_site_baselines` (срезы прежних адресов: история, текущий не открывают), действующие `items[]`.
+  `changed`, `first_change_at` и `late` считаются по статьям, которые ушли на нынешний домен: у строки публикации записан адрес сайта (`publication.site_url`, триггер миграции 0190, решение 2007), после переезда они начинаются заново.
   POST items: поля как в таблице `site_baseline_item`, числа проверяет каталог `site_health.SOURCES`;
   ошибки `400 {error}` (`bad_numbers:<код>`, `period_required`, `region_required`, `target_version_required`, `bad_origin` и др.;
   поставщики Google в списке не состоят, Issue #502: `bad_origin`), `404 not_found` (нет клиента или среза), `409` (`sealed`, `exists`, `incomplete`, `control_missing`, `already_changed`, `site_missing`, `subject_mismatch`).
@@ -2695,6 +2696,7 @@ GA4: текущий день;
   Состояние: `{paused, rows: [{channel, mode, status, url, published_at, ready, can_take, can_release, reason}]}` для строки `site` и каналов `max`, `vk`, `ok`, `dzen` (`vk` при включенных анонсах уходит сам, взять его вручную нельзя, решение 1286;
   пока он ждет выхода и подключение исправно, строки `vk` в ответе нет, решение 1596), читают все участники (поддержка только это чтение).
   Действия только владелец (403 `owner_only`): `take` переводит строку сайта на ручную публикацию, пока пост не мог выйти (409 `not_takeable`), перед первой статьей снимает исходный срез (решение 1313), а если ждет его чисел, отвечает 409 `baseline_wait`, и до их прихода `can_take` ложно с той же причиной;
+  так же ведут себя `text` и `published` у строки сайта, взятой до переезда на другой домен (решение 2007): срез нового адреса снимается при нажатии, до прихода чисел `ready` ложно с причиной `baseline_wait`;
   `release` возвращает автоматике, пока текст не выдавался (409 `text_shown`);
   `text` выдает текст с записью в журнал;
   `published` принимает https-адрес (400 `invalid_url`;

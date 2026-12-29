@@ -349,6 +349,9 @@ def test_services_only_where_selling_is_allowed():
     assert rewrite.problems(text, "", replace(JOB, channel="vk")) == []
     assert rewrite.problems(text + " Напишите нам.", "", replace(JOB, channel="vk")) == ["ad"]
     assert "ad" in rewrite.problems(text, "", replace(JOB, channel="threads"))
+    gifts = text + " Дарим подарок."  # магазину подарков во ВКонтакте это обычные слова
+    assert rewrite.problems(gifts, "", replace(JOB, channel="vk")) == []
+    assert all("ad" in rewrite.problems(gifts, "", replace(JOB, channel=c)) for c in ("tg", "threads"))
 
 
 def test_bad_answer_is_corrected_once_then_refused(sample, db):

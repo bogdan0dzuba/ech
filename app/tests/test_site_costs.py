@@ -12,6 +12,7 @@ from test_domain_move import DAY, decide, prepare
 from test_domain_move import contract as move_contract
 from test_domain_move import source as source
 from test_finance_commerce import setup as contract
+from test_person_locks import meet
 
 from echo_api import ai_probe_store as store
 from echo_api import service_package as sp
@@ -91,6 +92,30 @@ def test_duplicate_document_bank_mismatch_and_void(boss, db):  # noqa: F811
     assert boss.post(COST, json=item(a.id), headers=H).status_code == 409
     logs = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.in_(("cost.create", "cost.void")))).all()
     assert len(logs) == 2 and all(set(row.detail or {}) <= {"linked"} for row in logs)
+
+
+@pytest.mark.parametrize(("offset", "bank_first"), [
+    (0, None), (0, True), (0, False), (-3, True), (-3, False), (3, True), (3, False),
+])
+def test_shared_subscription_concurrent_entries(boss, db, offset, bank_first):  # noqa: F811
+    """До записи первого расхода второй запрос уже в работе. У общей подписки нет строки проекта (#1126)."""
+    day = date(2026, 12, 2)
+    document = item(None, kind="claude", occurred_on=(day + timedelta(days=offset)).isoformat())
+    other = item(None, kind="claude", operation_key="subscription-002")
+    if bank_first is not None:
+        other["fin_transaction_id"] = tx(db, None, amount=125, direction="out")
+    first, second = (other, document) if bank_first else (document, other)
+    saved, refused = meet(db, lambda: boss.post(COST, json=first, headers=H), r"^INSERT INTO finance[.]site_cost ",
+                          lambda: boss.post(COST, json=second, headers=H))
+    assert saved.status_code == 200, saved.text
+    error = "cost_link_required" if bank_first is False and offset == 0 else "similar_cost"
+    assert (refused.status_code, refused.json()) == (409, {"error": error})
+    (row,) = db.scalars(select(SiteCost)).all()
+    assert str(row.id) == saved.json()["id"] and row.amount_minor == 125 and row.client_id is None
+    assert row.occurred_on.isoformat() == first["occurred_on"]
+    assert row.fin_transaction_id == (uuid.UUID(first["fin_transaction_id"]) if bank_first else None)
+    entries = select(PlatformAuditLog.id).where(PlatformAuditLog.action == "cost.create")
+    assert len(db.scalars(entries).all()) == 1
 
 
 def test_similar_document_requires_confirmation_but_duplicate_key_is_final(boss, db):  # noqa: F811

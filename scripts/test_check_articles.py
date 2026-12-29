@@ -396,6 +396,9 @@ class OwnLinks(Base):
         pages = ca.LINKS_HOME_MARK + "\n" + self.PAGES + "https://acme.example/\tГлавная\tГлавная\n"
         self.assertEqual(self.said("[г](https://acme.example/#forma)", pages), [])
         self.assertEqual(self.said("[у](https://acme.example/uslugi/)", pages), ["own-link-trial"])
+        src = "[г](https://acme.example/)\n\n## Источники\n\n- [%s](%s), проверено 13.12.2026"
+        self.assertEqual(self.said(src % ("К", "https://acme.example/uslugi/"), pages), ["own-link-trial"])
+        self.assertEqual(self.said(src % ("Г", "https://acme.example/"), pages), [])
         src = (Path(ca.__file__).parents[1] / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
         self.assertIn(f'LINKS_HOME_MARK = "{ca.LINKS_HOME_MARK}"', src)
 

@@ -1284,10 +1284,14 @@ def check_own_links(doc: "Doc", c: "Client", own: str | None, review):
         if host != own and not host.endswith("." + own):
             continue
         found = True
-        if c.links_home and "/" in page_key(target):
-            review("own-link-trial", f"ссылка на {target[:120]}: на сайте идет проверка ссылок (docs/PAGE-TRIALS.md), пока ссылаемся только на главную")
-        elif page_key(target) not in known:
+        if page_key(target) not in known and not (c.links_home and "/" in page_key(target)):
             review("own-link-unknown", f"страницы {target[:120]} нет в списке страниц сайта: ссылка может вести в никуда")
+    if c.links_home:  # «Источники» тоже ссылка: страница из проверки получила бы ее мимо запрета
+        for target in dict.fromkeys(t.strip() for t in link_targets(doc.body)):
+            m = re.match(r"https?://([^/:?#\s]+)", target, re.I)
+            host = m.group(1).lower() if m else ""
+            if (host == own or host.endswith("." + own)) and "/" in page_key(target):
+                review("own-link-trial", f"ссылка на {target[:120]}: на сайте идет проверка ссылок (docs/PAGE-TRIALS.md), пока ссылаемся только на главную, в «Источниках» тоже")
     if not found:
         review("own-link-none", "нет ни одной ссылки на страницы этого сайта: читателю некуда идти за услугой")
 

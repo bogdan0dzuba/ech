@@ -793,12 +793,29 @@ class Thread(Base):
         self.assertIn("https://k.example/#zamer", ga.links_task(home, "https://k.example/#zamer"))
         self.assertIn("страницу https://k.example/uslugi/", ga.links_task(home + [("https://k.example/a", "А")], "https://k.example/uslugi/"))
 
+    def test_next_step_address_without_punctuation(self):
+        for text in ("через форму «https://k.example/z»", "https://k.example/z!", "https://k.example/z: пишите", "**https://k.example/z**",
+                     "https://k.example/z…", "„https://k.example/z“", "https://k.example/z?"):
+            self.assertEqual(ga.goal_page(f"domain: k.example\n\n## Цель\n\n{text}\n"), "https://k.example/z", text)
+
+    def test_link_trial_without_main_page_in_list(self):
+        self.pages("https://k.example/kuhni/\tК\tК", head=ca.LINKS_HOME_MARK + "\n")
+        topic = ga.load_plan(self.cdir)[0][0]
+        found = ga.link_pages(self.cdir, topic, BRIEF, self.cfg())
+        self.assertEqual(found, [("https://k.example/", "Главная")])
+        self.assertIn("только на главную, в разделе «Источники» тоже", ga.links_task(found, None))
+        self.assertNotIn("«Источники» тоже", ga.links_task(found + [("https://k.example/a", "А")], None))
+
     def test_service_pages_are_whole_words(self):
         for p in ("politika", "politika-konfidencialnosti/", "privacy-policy", "public-oferta", "polzovatelskoe-soglashenie/", "vhod.html",
-                  "lichnyj-kabinet/", "account/x", "cart", "tag/a", "blog/page/2", "wp-json", "soglasie-na-obrabotku"):
+                  "lichnyj-kabinet/", "account/x", "cart", "tag/a", "blog/page/2", "wp-json", "soglasie-na-obrabotku", "privacy_policy", "personal-data", "auth",
+                  "obrabotka-personalnyh-dannyh", "kabinet", "registratsiya", "soglashenie", "политика-конфиденциальности", "корзина",
+                  "ru/lichnyj-kabinet"):
             self.assertTrue(ga.SERVICE_PAGE.search("/" + p + "/"), p)
         for p in ("vhodnye-dveri", "soglasovanie-pereplanirovki", "poiskovoe-prodvizhenie", "search-engine-optimization", "accounting-services",
-                  "cartridges", "policlinika", "politicheskie-tehnologii", "kabinet-stomatologa", "author-tours", "registraciya-ooo"):
+                  "cartridges", "policlinika", "politicheskie-tehnologii", "kabinet-stomatologa", "author-tours", "registraciya-ooo", "brachnoe-soglashenie",
+                  "soglashenie-ob-uplate-alimentov", "mirovoe-soglashenie", "uslugi/registratsiya", "mebel/kabinet", "soglasie-na-vyezd-rebenka",
+                  "защита-персонала"):
             self.assertFalse(ga.SERVICE_PAGE.search("/" + p + "/"), p)
 
     def test_page_name_is_heading_then_title(self):

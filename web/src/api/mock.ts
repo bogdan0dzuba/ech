@@ -1593,7 +1593,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const dzenUrls = new Map<string, string>();
   const dzenSetups = new Map<string, DzenSetup>();
   const dzenSetup = (): DzenSetup => dzenSetups.get(telegramKey()) ?? { site: "blog.example.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: false, subscribers: null, status: null, status_at: null };
-  // ?mock_dzen_repo=offer|work|wait|placed|stopped (или no_folder): сайт из репозитория GitHub
+  // ?mock_dzen_repo=offer|off|work|wait|placed|stopped (или no_folder): сайт из репозитория GitHub
   const dzenRepoMode = new URLSearchParams(search).get("mock_dzen_repo");
   let dzenRepo: DzenRepo | null = dzenRepoMode ? {
     state: dzenRepoMode === "no_folder" ? "stopped" : dzenRepoMode as DzenRepo["state"], path: "public/dzen.xml",
@@ -4101,7 +4101,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async forbidDzenRepo() {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
-      dzenRepo = { state: "offer", reason: null, path: "public/dzen.xml", pull: null };
+      dzenRepo = { state: dzenRepo?.state === "placed" ? "off" : "offer", reason: null, path: "public/dzen.xml", pull: null };
       return dzenView();
     },
     async getDzenAvatar() {

@@ -2263,7 +2263,7 @@ function normalizeDzenSetup(raw: unknown): DzenSetup {
   };
 }
 
-const REPO_STATES: DzenRepo["state"][] = ["offer", "work", "wait", "placed", "stopped"];
+const REPO_STATES: DzenRepo["state"][] = ["offer", "off", "work", "wait", "placed", "stopped"];
 /** Незнакомое состояние: ничего не предлагаем. Адрес запроса уходит в href. */
 function normalizeDzenRepo(raw: unknown): DzenRepo | null {
   const r = asObj(raw), state = REPO_STATES.find((s) => s === r.state);

@@ -2385,6 +2385,7 @@ class DzenRepoFeed(Base):
     next_blob: Mapped[str | None] = mapped_column(String(40), nullable=True)
     base_blob: Mapped[str | None] = mapped_column(String(40), nullable=True)  # наш файл в основной ветке; пусто: нет
     merged_at: Mapped[datetime | None] = _ts(nullable=True)
+    seen_at: Mapped[datetime | None] = _ts(nullable=True)  # когда последний раз видели наш файл в основной ветке
     live_at: Mapped[datetime | None] = _ts(nullable=True)  # когда впервые прочитали ленту на сайте
     told_at: Mapped[datetime | None] = _ts(nullable=True)  # когда сказали команде, что сайт ее не отдает
     next_at: Mapped[datetime] = _ts(default=now)

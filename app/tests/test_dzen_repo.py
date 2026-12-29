@@ -8,7 +8,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
-from fake_github import REPO, FakeGitHub
+from fake_github import REPO, TOKEN, FakeGitHub
 from helpers import ORIGIN, sign_in
 from sqlalchemy import delete, select, text, update
 from test_publisher import T0, new_article
@@ -89,6 +89,7 @@ class Env:
 
     def allow(self):
         dzen_repo.allow(self.db, self.cid, self.uid, dzen_repo.place(self.db, self.cid))
+        self.row().consent_at = self.at
         self.db.commit()
 
     def sweep(self, **step):
@@ -150,10 +151,16 @@ def test_the_same_articles_write_nothing_and_a_new_one_waits_six_hours(e):
     for _ in range(3):
         e.sweep(hours=1)
     assert e.gh.calls == [], "без новой статьи к GitHub не обращаемся"
+    e.sweep(days=1)
+    assert e.gh.calls and e.gh.writes() == [], "раз в сутки смотрим, на месте ли файл"
+    e.gh.calls.clear()
+    e.sweep(hours=1)
+    assert e.gh.calls == []
+    e.db.execute(update(DzenRepoFeed).values(merged_at=e.at))
     e.article("vtoraya")
     e.sweep(minutes=30)
     assert len(e.links()) == 1 and e.gh.calls == []
-    e.sweep(**{"hours": 6})
+    e.sweep(hours=6)
     assert e.links() == [SITE + "/blog/vtoraya/", SITE + "/blog/kak-vybrat/"]
     assert len(e.gh.merges) == 2
 
@@ -205,7 +212,7 @@ def test_the_site_already_serves_a_feed_or_is_silent(e, state, status, reason):
     e.article()
     e.deps.state = state
     e.allow()
-    row = e.sweep()
+    row = e.sweep(days=2)
     assert (row.status, row.reason) == (status, reason) and e.gh.writes() == []
     e.deps.state = None
     e.sweep(days=1)
@@ -217,6 +224,9 @@ def test_no_public_folder(db):
     e.article()
     e.allow()
     assert e.sweep().reason == "no_folder" and e.gh.writes() == []
+    e.gh.foreign_file("public/favicon.svg", b"<svg/>")
+    e.allow()
+    assert e.sweep(days=1).status == "on" and e.file()
 
 
 def test_the_file_appeared_while_the_request_was_open(e):
@@ -244,9 +254,110 @@ def test_the_owner_changed_or_removed_our_file(e, gone):
     row = e.sweep(days=1)
     assert (row.status, row.reason) == ("stopped", "removed" if gone else "changed")
     assert e.file() == (None if gone else b"<rss>moe</rss>") and e.gh.writes() == []
-    e.allow()  # разрешил снова: удаленный ставим заново, измененный по-прежнему его
+    e.allow()  # разрешил снова: удаленный ставим заново, измененный теперь как чужой
+    row = e.sweep(days=1)
+    if gone:
+        assert len(e.links()) == 2
+        return
+    assert (row.status, row.reason) == ("stopped", "taken") and e.file() == b"<rss>moe</rss>"
+    del e.gh.branches["main"]["files"][FILE]  # сделал, как просит экран: удалил и разрешил
+    e.allow()
     e.sweep(days=1)
-    assert len(e.links()) == 2 if gone else e.file() == b"<rss>moe</rss>"
+    assert len(e.links()) == 2
+
+
+def test_the_old_feed_is_still_on_the_site_after_the_file_is_gone(e):
+    """Файл владелец убрал, а сайт еще не собрался: первые сутки ждем, а не считаем ленту чужой."""
+    e.article()
+    e.deps.state = "ok"
+    e.allow()
+    row = e.sweep(hours=1)
+    assert (row.status, row.reason) == ("on", "taken") and e.gh.writes() == []
+    e.deps.state = None
+    assert e.sweep(hours=1).status == "on" and e.file()
+
+
+@pytest.mark.parametrize("there", [None, b"<rss>moe</rss>"])
+def test_a_removed_or_changed_file_is_noticed_without_a_new_article(e, there):
+    e.article()
+    e.allow()
+    e.sweep()
+    del e.gh.branches["main"]["files"][FILE]
+    if there:
+        e.gh.foreign_file(FILE, there)
+    assert e.sweep(hours=1).status == "on"
+    row = e.sweep(days=1)
+    assert (row.status, row.reason) == ("stopped", "changed" if there else "removed") and e.file() == there
+
+
+# ---------- снятые статьи ----------
+
+def withdraw(e, article_id):
+    e.db.execute(update(Article).where(Article.id == article_id).values(withdrawn_at=now()))
+    e.db.commit()
+
+
+def test_a_withdrawn_article_leaves_the_file_even_when_it_was_the_last(e):
+    aid = e.article()
+    e.allow()
+    e.sweep()
+    withdraw(e, aid)
+    e.sweep(days=1)
+    assert e.links() == [] and b"kak-vybrat" not in e.file()
+    row = e.sweep(days=1)
+    assert row.status == "on" and len(e.gh.merges) == 2, "пустую ленту второй раз не пишем"
+
+
+def test_a_withdrawn_article_does_not_come_out_of_a_waiting_request(e):
+    first = e.article()
+    e.article("vtoraya")
+    e.gh.protected = True
+    e.allow()
+    e.sweep()
+    withdraw(e, first)
+    row = e.sweep(hours=1)
+    number = max(e.gh.prs)
+    assert (row.status, row.reason, row.pr_number) == ("open", "owner_merges", number)
+    e.gh.merge(number)
+    e.sweep(hours=1)
+    assert e.links() == [SITE + "/blog/vtoraya/"] and e.row().base_blob == blob_sha(e.file())
+
+
+def test_all_articles_are_withdrawn_before_the_first_file(e):
+    aid = e.article()
+    e.gh.protected = True
+    e.allow()
+    e.sweep()
+    withdraw(e, aid)
+    row = e.sweep(hours=1)
+    assert (row.status, row.reason, row.mark) == ("on", "no_articles", None)
+    assert e.gh.prs[2]["state"] == "closed" and e.file() is None
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_the_owner_merges_while_we_refresh_the_request(e, after):
+    """Владелец слил запрос до или после нашей дозаписи: файл все равно наш и дальше обновляется."""
+    first = e.article()
+    e.article("vtoraya")
+    e.gh.protected = True
+    e.allow()
+    e.sweep()
+    number, seen = max(e.gh.prs), []
+    withdraw(e, first)
+
+    def merge(method, path):
+        if not seen and (method == "PUT" and "/contents/" in path if not after
+                         else method == "GET" and path.endswith("/pulls/%d/files" % number)):
+            seen.append(path)
+            e.gh.merge(number)
+    e.gh.on_request = merge
+    e.sweep(hours=1)
+    e.gh.on_request, e.gh.protected = None, False
+    assert seen
+    e.sweep(minutes=30)
+    e.sweep(days=1)
+    row = e.sweep(days=1)
+    assert row.status == "on" and row.base_blob == blob_sha(e.file()) and e.links() == [SITE + "/blog/vtoraya/"]
 
 
 # ---------- запрос на слияние ----------
@@ -260,6 +371,9 @@ def test_the_owner_merges_when_we_may_not(e, guard):
         e.gh.mergeable = None
     e.allow()
     e.sweep()
+    if guard == "blocked":  # первый отказ: проверки репозитория могут еще идти
+        assert (e.view()["state"], e.view()["reason"]) == ("work", "checks")
+        e.sweep(minutes=30)
     if guard == "edited":
         e.gh.owner_edit(2, FILE, b"<rss>moe</rss>")
         e.gh.mergeable = True
@@ -271,6 +385,16 @@ def test_the_owner_merges_when_we_may_not(e, guard):
     if guard == "edited":
         e.article("vtoraya")
         assert e.sweep(days=1).reason == "changed" and e.file() == b"<rss>moe</rss>"
+
+
+def test_any_branch_rule_leaves_the_merge_to_the_owner(e):
+    """Правила, которые статьям через приложение не мешают, для ленты тоже защита: так сказано в разрешении."""
+    fmt = RepoFormat.parse(FORMAT, SITE)
+    articles = page_edit.Deps().repo(TOKEN, REPO, fmt, app_rules=True)
+    ours = e.deps.repo(TOKEN, REPO, fmt, app_rules=True)
+    assert (articles._app_rules, ours._app_rules) == (True, False)
+    articles.close()
+    ours.close()
 
 
 def test_the_owner_closed_the_request(e):
@@ -338,6 +462,69 @@ def test_switching_off_closes_our_request_and_keeps_the_file(e):
     assert len(e.links()) == 2, "наш файл после нового разрешения обновляем дальше"
 
 
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_our_file_stays_ours_when_it_was_merged_around_the_switch_off(e, when):
+    e.article()
+    e.gh.protected = True
+    e.allow()
+    e.sweep()
+    if when == "before":
+        e.gh.merge(2)
+    dzen_repo.forbid(e.db, e.cid, e.uid)
+    e.db.commit()
+    if when == "during":  # слияние уже ушло, а строку выключили раньше его ответа
+        e.gh.merge(2)
+    row = e.sweep(minutes=5)
+    assert (row.status, row.mark, row.base_blob) == ("off", None, blob_sha(e.file()))
+    assert e.view()["state"] == "off", "файл стоит, но не обновляется: это видно"
+    e.gh.protected = False
+    e.article("vtoraya")
+    e.allow()
+    e.sweep(days=1)
+    assert e.row().status == "on" and len(e.links()) == 2
+
+
+def test_the_same_file_is_already_in_the_branch(e):
+    """Слияние прошло мимо нас (владелец или второй процесс): файл наш, а не чужой."""
+    e.article()
+    e.gh.mergeable = None
+    e.allow()
+    e.sweep()
+    e.gh.foreign_file(FILE, next(b["files"][FILE] for n, b in e.gh.branches.items() if n.startswith("echo/edit-")))
+    row = e.sweep(minutes=5)
+    assert (row.status, row.base_blob, row.mark) == ("on", blob_sha(e.file()), None)
+    assert e.gh.prs[2]["state"] == "closed"
+
+
+def test_another_repository_is_not_asked_about_the_old_request(e):
+    e.article()
+    e.gh.protected = True
+    e.allow()
+    e.sweep()
+    e.db.execute(text("UPDATE repo_access SET repo = 'acme/new-site'"))
+    e.db.commit()
+    e.gh.calls.clear()
+    assert e.sweep(hours=1).status == "off"
+    row = e.sweep(minutes=5)
+    assert row.mark is None and e.gh.calls == [] and e.view()["state"] == "offer"
+    assert e.db.scalar(text("SELECT status FROM repo_access")) == "active"
+
+
+def test_the_request_is_closed_when_the_access_comes_back(e):
+    e.article()
+    e.gh.protected = True
+    e.allow()
+    e.sweep()
+    dzen_repo.forbid(e.db, e.cid, e.uid)
+    before = e.db.scalar(text("SELECT status FROM repo_access"))
+    repo_access.mark_problem(e.db, e.cid, REPO, "token_invalid")
+    e.db.commit()
+    assert e.sweep(minutes=5).mark is not None
+    e.db.execute(text("UPDATE repo_access SET status = :s, reason = NULL"), {"s": before})
+    e.db.commit()
+    assert e.sweep(hours=1).mark is None and e.gh.prs[2]["state"] == "closed"
+
+
 def test_switched_off_between_the_checks_and_the_merge(e):
     e.article()
     e.allow()
@@ -370,7 +557,7 @@ def test_nothing_is_written_while_the_project_is_stopped(e, monkeypatch, what):
     e.db.commit()
     row = e.sweep()
     assert row.status == "on" and e.gh.calls == [] and e.file() is None
-    assert what != "access" or e.view()["reason"] == "no_access"
+    assert e.view() is None or e.view()["reason"] == {"access": "no_access", "channel": None}.get(what, "paused")
 
 
 def test_disconnecting_the_repository_ends_the_permission(e):
@@ -385,7 +572,7 @@ def test_disconnecting_the_repository_ends_the_permission(e):
 def test_one_broken_project_does_not_stop_the_sweep(e, monkeypatch):
     e.article()
     e.allow()
-    monkeypatch.setattr(dzen_repo, "build", lambda *a: 1 / 0)
+    monkeypatch.setattr(dzen_repo, "build", lambda *a, **kw: 1 / 0)
     with pytest.raises(dzen_repo.job_health.AllFailed, match="ZeroDivisionError"):
         e.sweep()
     assert e.row().next_at == e.at + timedelta(hours=1)
@@ -474,7 +661,7 @@ def test_cabinet_switches_the_feed_on_and_off(cabinet, e):
     assert cabinet.put(URL + "/repo", json=BODY, headers=H).status_code == 200
     e.sweep()
     assert cabinet.get(URL).json()["repo"]["state"] == "placed"
-    assert cabinet.delete(URL + "/repo", headers=H).json()["repo"]["state"] == "offer"
+    assert cabinet.delete(URL + "/repo", headers=H).json()["repo"]["state"] == "off"
     e.db.expire_all()
     assert list(e.db.scalars(select(AuditLog.action).where(
         AuditLog.action.like("dzen_repo.%"), AuditLog.actor_role == "client").order_by(AuditLog.created_at))) \

@@ -70,7 +70,7 @@ export function DzenFeed({ setup, repo, refresh, check, owner, busy, act, telegr
       {state === "failed" && <Banner kind="warn">Не удалось проверить ленту. Повторите позже.</Banner>}
       {shown && <Problem feed={shown} sent={setup.status !== null} pluginUrl={api.sitePluginUrl()} repo={ours} />}
       {shown && ours && <DzenRepo repo={ours} site={setup.site!} live={shown.state === "ok"} owner={owner} busy={busy} act={act}><Task feed={shown} /></DzenRepo>}
-      {shown && !blocked && setup.status !== "accepted" && <DzenReadiness key={setup.subscribers} {...steps} keeps={shown.managed || shown.plugin || !!ours && !["offer", "stopped"].includes(ours.state)} feed={shown} telegram={telegram} />}
+      {shown && !blocked && setup.status !== "accepted" && <DzenReadiness key={setup.subscribers} {...steps} keeps={shown.managed || shown.plugin || !!ours && !["offer", "off", "stopped"].includes(ours.state)} feed={shown} telegram={telegram} />}
       {shown?.state === "ok" && setup.status === "accepted" && <p className="small">В ленте {plural(shown.items, "статья", "статьи", "статей")}, {shown.bad > 0 ? `с ошибкой ${shown.bad}` : "ошибок нет"}. <a href={shown.feed!} target="_blank" rel="noopener noreferrer">Открыть ленту</a></p>}
       {state !== "loading" && !blocked && <div className="row"><button className="btn" type="button" onClick={() => { void load(); refresh(); }}>Проверить ленту еще раз</button></div>}
       {apply && <><h3>Шаг 4. Заявка в Дзен</h3><DzenApply {...steps} feed={shown} telegram={telegram} /></>}

@@ -126,6 +126,17 @@ class PageRepo(RepoChannel):
         return self._create_pr(title, "%s\n\n%s\n" % (body, mark_line(mark)), branch, base, path, mark), "open"
 
     @_guarded
+    def refresh(self, *, mark: str, path: str, before_blob: str, data: bytes, title: str) -> bool:
+        """Новое содержимое в ветку своего открытого PR. False: в ней уже не наш файл, PR ведет владелец."""
+        try:
+            self._put_file(title, branch_of(mark), path, data, mark, before=before_blob)
+        except AccessProblem:
+            raise
+        except Rejected:
+            return False
+        return True
+
+    @_guarded
     def pull(self, number: int, mark: str, path: str) -> PullState:
         """Состояние PR правки, для слитого еще и файл в ветке по умолчанию."""
         r = self._gh.call("GET", self._gh.repo_path("/pulls/%d" % number))

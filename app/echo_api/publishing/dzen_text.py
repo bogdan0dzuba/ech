@@ -324,8 +324,9 @@ def _entry(i: Item, me: Voice) -> str:
         _esc(i.image), _clean(full).replace("]]>", "]]]]><![CDATA[>"))
 
 
-def feed(items: Iterable[Item], me: Voice) -> bytes:
-    """Файл ленты, новые статьи сверху. Пусто: показывать нечего. Один и тот же набор статей дает те же байты."""
+def feed(items: Iterable[Item], me: Voice, *, empty: bool = False) -> bytes:
+    """Файл ленты, новые статьи сверху. Пусто: показывать нечего (empty: тогда лента без статей). Один и тот же набор
+    статей дает те же байты."""
     top = ('<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" '
            'xmlns:content="http://purl.org/rss/1.0/modules/content/">\n<channel>\n<title>%s</title>\n<link>%s/</link>\n'
            "<description>%s</description>\n<language>ru</language>\n") % (
@@ -340,4 +341,4 @@ def feed(items: Iterable[Item], me: Voice) -> bytes:
             break
         if entry:
             entries.append(entry)
-    return (top + "".join(entries) + end).encode() if entries else b""
+    return (top + "".join(entries) + end).encode() if entries or empty else b""

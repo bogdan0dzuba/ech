@@ -35,6 +35,7 @@ def upgrade() -> None:
         sa.Column('next_blob', sa.String(40), nullable=True),
         sa.Column('base_blob', sa.String(40), nullable=True),
         sa.Column('merged_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('seen_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('live_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('told_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('next_at', sa.DateTime(timezone=True), nullable=False),

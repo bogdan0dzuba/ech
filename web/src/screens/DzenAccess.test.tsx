@@ -362,6 +362,10 @@ it.each<[string, Partial<DzenRepo>, Partial<DzenFeed>, RegExp, boolean]>([
   ["лента на сайте", { state: "placed" }, { state: "ok" }, /Ленту обновляет Echo AI: файл public/, false],
   ["сайт не показывает файл", { state: "placed", reason: "not_live" }, { state: "not_found" }, /больше двух суток/, false],
   ["доступ сломан, лента жива", { state: "placed", reason: "no_access" }, { state: "ok" }, /Доступ к репозиторию не работает/, false],
+  ["проект на паузе", { state: "work", reason: "paused" }, { state: "not_found" }, /Обслуживание проекта приостановлено/, false],
+  ["ждем проверок GitHub", { state: "work", reason: "checks" }, { state: "not_found" }, /пройдут проверки вашего репозитория/, false],
+  ["выключили, файл стоит", { state: "off" }, { state: "ok" }, /больше не обновляется/, true],
+  ["нет папки", { state: "stopped", reason: "no_folder" }, { state: "not_found" }, /нет папки public/, true],
   ["статей еще нет", { state: "work", reason: "no_articles" }, { state: "not_found" }, /когда выйдет первая статья/, false],
   ["файл изменили", { state: "stopped", reason: "changed" }, { state: "ok" }, /изменили без нас/, true],
   ["незнакомая причина", { state: "stopped", reason: "new" }, { state: "ok" }, /Лента остановлена/, true],
@@ -374,13 +378,14 @@ it.each<[string, Partial<DzenRepo>, Partial<DzenFeed>, RegExp, boolean]>([
   if (repo.pull) expect(screen.getByRole("link", { name: "открыть запрос" }).getAttribute("href")).toBe(repo.pull);
 });
 
-it.each<[string, DzenRepo, Partial<DzenFeed>]>([
-  ["нет папки для файлов", { ...OFFER, state: "stopped", reason: "no_folder" }, { state: "not_found" }],
-  ["своя лента сломана", OFFER, { state: "broken" }],
-])("сами не поставим (%s): задание тому, кто ведет сайт", async (_, repo, over) => {
+it.each<[string, DzenRepo, Partial<DzenFeed>, boolean]>([
+  ["нет папки для файлов", { ...OFFER, state: "stopped", reason: "no_folder" }, { state: "not_found" }, true],
+  ["своя лента сломана", OFFER, { state: "broken" }, false],
+])("сами пока не поставим (%s): задание тому, кто ведет сайт", async (_, repo, over, again) => {
   render(withRepo(repo, over));
   expect(await screen.findByRole("button", { name: "Скопировать задание" })).toBeTruthy();
-  expect(screen.queryByRole("button", ALLOW)).toBeNull();
+  expect(screen.queryByText("Поставить ленту без нас")).toBeNull();
+  expect(!!screen.queryByRole("button", ALLOW)).toBe(again);
 });
 
 it("своя лента уже работает: ничего не предлагаем", async () => {

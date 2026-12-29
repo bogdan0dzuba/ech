@@ -4336,10 +4336,10 @@ export interface DzenSetup {
   /** Что нужно от клиента: нажать «Проверить», подать заявку, починить ленту. */
   ask?: "dzen_tag" | "dzen_ready" | "dzen_down" | null;
 }
-/** offer: владелец может разрешить. work: готовим файл. wait: запрос принимает владелец сайта. placed: файл в репозитории.
+/** offer: владелец может разрешить. off: наш файл стоит, а разрешения больше нет. work: готовим файл. wait: запрос принимает владелец сайта. placed: файл в репозитории.
  * stopped: дальше только по новому разрешению. */
 export interface DzenRepo {
-  state: "offer" | "work" | "wait" | "placed" | "stopped";
+  state: "offer" | "off" | "work" | "wait" | "placed" | "stopped";
   reason: string | null;
   path: string;
   /** Запрос на слияние, который ждет владельца. */

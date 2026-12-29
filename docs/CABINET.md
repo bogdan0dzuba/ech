@@ -3101,7 +3101,7 @@ GA4: текущий день;
   `status`: null, `sent`, `accepted`, `rejected`.
   Сменили адрес канала или сайт: шаги начинаются заново.
   `repo` (решение __PR__): лента файлом в репозитории сайта `{state, reason, path, pull, version}` или null, если сами ее не поставим;
-  `state` `offer` (владелец может разрешить), `work`, `wait` (запрос `pull` принимает владелец сайта), `placed`, `stopped`;
+  `state` `offer` (владелец может разрешить), `off` (файл стоит, обновление выключено), `work`, `wait` (запрос `pull` принимает владелец сайта), `placed`, `stopped`;
   `reason` `no_articles`, `site_silent`, `github`, `no_access`, `not_live`, `owner_merges`, `taken`, `changed`, `removed`, `pr_closed`, `no_folder` или null.
   PUT `{url}` принимает только адрес канала (`/id/<24 знака>` или короткое имя), иначе `bad_url` (422); `service_hold` (409, только PUT).
   Пишет только владелец (`owner_only`, 403), в Дзен сервер не обращается

@@ -17,17 +17,16 @@ export function DzenRepo({ repo, site, live, owner, busy, act, children }: {
     {off}
   </>;
   if (repo.state === "work" || repo.state === "placed") return <>
-    {live && repo.reason === null ? <p className="small">Ленту обновляет Echo AI: файл {repo.path} в вашем репозитории.</p> : <Banner kind={repo.reason === "no_access" || repo.reason === "not_live" ? "warn" : "info"}>{dzenRepoSays(repo)}</Banner>}
+    {live && repo.reason === null ? <p className="small">Ленту обновляет Echo AI: файл {repo.path} в вашем репозитории.</p> : <Banner kind={repo.reason === "no_access" || repo.reason === "not_live" || repo.reason === "paused" ? "warn" : "info"}>{dzenRepoSays(repo)}</Banner>}
     {off}
   </>;
-  const folder = repo.reason === "no_folder";
   return <>
-    {repo.state === "stopped" && <Banner kind="warn">{dzenRepoSays(repo)}</Banner>}
-    {!folder && <div className="stack" data-dzen-repo>
+    {repo.state !== "offer" && <Banner kind="warn">{dzenRepoSays(repo)}</Banner>}
+    <div className="stack" data-dzen-repo>
       <p><b>{DZEN_REPO_TITLE}</b></p>
       <ol className="tg-steps">{dzenRepoTerms(repo.path).map((t) => <li key={t}>{t}</li>)}</ol>
       {owner && <div className="row"><button className="btn primary" type="button" disabled={busy} onClick={() => void act(() => api.allowDzenRepo(DZEN_REPO_VERSION, site), "Готово. Лента появится на сайте в течение часа после выхода статьи.")}>{DZEN_REPO_BUTTON}</button></div>}
-    </div>}
-    {folder ? children : !live && <details><summary>Поставить ленту без нас</summary>{children}</details>}
+    </div>
+    {!live && (repo.reason === "no_folder" ? children : <details><summary>Поставить ленту без нас</summary>{children}</details>)}
   </>;
 }

@@ -1601,7 +1601,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     state: dzenRepoMode === "no_folder" ? "stopped" : dzenRepoMode as DzenRepo["state"], path: "public/dzen.xml",
     reason: dzenRepoMode === "no_folder" ? "no_folder" : dzenRepoMode === "stopped" ? "changed" : null, pull: dzenRepoMode === "wait" ? "https://github.com/example/site/pull/7" : null,
   } : null;
-  const dzenView = () => ({ repo: dzenRepo, url: dzenUrls.get(telegramKey()) ?? null, telegram: telegramStates.get(telegramKey())?.channel ?? null, setup: dzenSetup() });
+  const dzenView = () => ({ repo: dzenRepo, url: dzenUrls.get(telegramKey()) ?? (seated && dzenRepo ? "https://dzen.ru/example" : null), telegram: telegramStates.get(telegramKey())?.channel ?? null, setup: dzenSetup() });
   const vkStates = new Map<string, import("./types").VkAccess>();
   const vkEmpty = (): import("./types").VkAccess => ({
     status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null,

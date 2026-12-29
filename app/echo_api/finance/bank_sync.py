@@ -99,7 +99,8 @@ def _run(db: Session, transport) -> Counter:
         accounts = api.accounts()
         picked = [a for a in accounts if bank_income.is_picked(only.read, bank_income.account_key(a))]
         named = {bank_income.account_key(a) for a in accounts}
-        if not _open(db, sealed, only, picked, named, moment):
+        listed = [a for a in accounts if a in picked or bank_income.is_picked(only.show, bank_income.account_key(a))]
+        if not _open(db, sealed, only, listed, named, moment):
             return counts
         known = db.execute(select(FinAccount.bank_key, FinAccount.bank_read_at, FinAccount.hidden_at)
                            .where(FinAccount.bank_key.is_not(None))).all()
@@ -176,6 +177,11 @@ def on_screen(db: Session) -> set[str]:
                                                             FinAccount.hidden_at.is_(None))))
 
 
+def refusals(db: Session) -> dict[str, str]:
+    """Счета банка, которые не удалось прочитать в «Финансы»: ключ и причина."""
+    return {key: code for key, code in db.execute(select(FinAccount.bank_key, FinAccount.bank_error)) if key and code}
+
+
 def _bank_accounts(db: Session) -> list[FinAccount]:
     return list(db.scalars(select(FinAccount).where(FinAccount.bank_key.is_not(None)).order_by(FinAccount.id)
                            .with_for_update().execution_options(populate_existing=True)))
@@ -247,8 +253,9 @@ def _currency(account: Account) -> str:
 
 def _open(db: Session, sealed: bytes, only: Choice, accounts: list[Account], named: set[str],
           moment: datetime) -> bool:
-    """Завести новые счета до чтения выписок: счет, который банк не дал прочитать, виден в отчетах без выписок, и они
-    неполные. Валюту не поняли: пока рубли, поправит первое чтение. False: токен или выбор счетов уже сменили."""
+    """Завести новые счета до чтения выписок: счет, который банк не дал прочитать или который показывают, но не
+    получают, виден в отчетах без выписок, и они неполные. Валюту не поняли: пока рубли, поправит первое чтение.
+    False: токен или выбор счетов уже сменили."""
     if not _same(db, sealed, only, lock=True):
         db.rollback()
         return False

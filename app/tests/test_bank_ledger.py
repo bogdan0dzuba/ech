@@ -1112,6 +1112,43 @@ def test_reading_less_keeps_every_shown_account(db, bank):
     assert {t.bank_ref for t in live(db)} == {"rs", "box"}
 
 
+def test_shown_account_that_is_not_read_makes_reports_incomplete(db, bank):
+    """Счет ни разу не читали, ему поставили только «Показывать»: он в отчетах без выписок, а не пропал из них."""
+    bank.ops[RS], bank.ops[BOX] = [came("rs", "100")], [came("box", "50")]
+    go(db, bank)
+    choose(db, "2222")
+    bank.accounts.append({"accountNumber": OTHER, "name": "Новый", "currency": "643"})
+    bank.ops[OTHER] = [came("new", "777")]
+    boss = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
+    bank_income.set_token(db, boss, BANK_TOKEN, bank)
+    go(db, bank)
+    period = reports.parse_period(day(1)[:7])
+    assert account(db, OTHER) is None and len(reports.dds(db, period)["accounts"]) == 1
+    before = len(bank.since(OTHER))
+    choose(db, "2222", show=["2222", "5555"])
+    go(db, bank)
+    fin, seen = account(db, OTHER), reports.dds(db, period)
+    assert fin.hidden_at is None and fin.bank_read_at is None and len(bank.since(OTHER)) == before
+    assert len(seen["accounts"]) == 2 and not seen["currencies"][0]["complete"]
+    assert not business.receipts(db, reports.today())["statement_complete"]
+    assert [t.bank_ref for t in live(db)] == ["box"]
+    choose(db, "2222")
+    assert len(reports.dds(db, period)["accounts"]) == 1
+
+
+def test_reading_another_set_keeps_messages_about_an_account_the_bank_forgot(db, bank):
+    bank.accounts.append({"accountNumber": OTHER, "name": "Третий", "currency": "643"})
+    bank.ops[OTHER] = []
+    boss = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
+    bank_income.set_token(db, boss, BANK_TOKEN, bank)
+    choose(db, "2222", show=["2222"], notify=["1111", "2222", "5555"])
+    before = list(feed(db).notify)
+    bank.accounts = bank.accounts[1:]  # счета 1111 в банке нет
+    bank_income.set_token(db, boss, BANK_TOKEN, bank)
+    choose(db, "5555", show=["2222"], notify=["2222", "5555"])  # меняют только «Получать»
+    assert feed(db).notify == before and len(before) == 3
+
+
 def test_trouble_with_a_hidden_account_is_not_blamed_on_the_shown_one(db, bank):
     choose(db, "1111", "2222", show=["2222"])
     bank.status[RS] = 403

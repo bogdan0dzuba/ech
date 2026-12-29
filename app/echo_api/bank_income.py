@@ -156,7 +156,7 @@ def _boss():
 
 def view(db: Session) -> dict:
     from echo_api import blog
-    from echo_api.finance.models import FinAccount
+    from echo_api.finance import bank_sync
 
     row, server_ip = db.get(BankFeed, NAME), blog.server_ip()  # server_ip: его просит банк при выпуске токена
     if row is None:
@@ -165,9 +165,7 @@ def view(db: Session) -> dict:
                 "missed_since": None, "accounts": []}
     to, missed = make_target(row.tg_chat_id, row.tg_thread_id), missed_since(row)
     # счет получают, но о нем не пишут: проход приходов его не читает, а о скрытом молчит и «Обзор»
-    refused = {key: code for key, code in db.execute(select(FinAccount.bank_key, FinAccount.bank_error).where(
-        FinAccount.bank_key.is_not(None), FinAccount.bank_error.is_not(None)))
-               if is_picked(row.only, key) and not is_picked(notified(row), key)}
+    refused = {key: code for key, code in bank_sync.refusals(db).items() if not is_picked(notified(row), key)}
     return {"server_ip": server_ip, "configured": True, "key_hint": "…" + row.token_hint,
             "linked": to is not None, "group": row.tg_chat_id is not None and row.tg_chat_id < 0,
             "topic": to.thread if to is not None else None,

@@ -10,7 +10,8 @@
   выбора сайта, подключения, свежести и подмены объекта измерения не дублируется), поверх них добавлены даты и итог
   последней попытки из `site_metric` и `wm_sync`;
 - журналы GitHub Actions публичные (Issue #180): наружу идут только счетчики, даты, булевы признаки и короткие коды из
-  закрытых списков. Значений метрик, адресов сайтов, логинов, имен, токенов и текстов ошибок нет; клиент это порядковый
+  закрытых списков. Значений метрик, адресов сайтов, логинов, имен, токенов и текстов ошибок нет (единственное
+  исключение: пути страниц echo-ai.tech в строках `yandex page`, Issue #2006); клиент это порядковый
   номер по дате создания и признак «внутренний» (решение 99: Лида и Echo AI), распознаваемый по сайту в самом коде;
 - вывод только ASCII (ops/echo-ctl сверяет это перед печатью в канал SSH);
 - нет данных = «нет данных» (`status=no_data`, `значений=0/N`), в ноль это не превращается;
@@ -67,6 +68,10 @@
   время и исход последнего прохода с кодом причины; `check` и `check_why` то же у своей проверки страниц (page_check,
   Issue #1768). Открытые причины, по которым страниц нет в поиске (`search_problem`), только у своих проектов:
   `google` (yes или no), `yandex` и `site` (коды);
+- строки `yandex pages` и `yandex page`: последнее событие каждой страницы в поиске Яндекса: `at` день события, `seen`
+  последний заход робота, `counted` входит ли в причины `page watch`, `path` адрес без домена. Только у echo-ai.tech
+  (`OPEN_SITE`): это наш публичный сайт, а в событиях только адреса, уже известные поиску. У остальных, и у Лиды тоже,
+  адресов и дат нет;
 - последняя строка `jobs` (Issue #1635): фоновые работы. `known` сколько работ отметились из скольких, `succeeded`
   сколько хоть раз получились, `failing` какие падают сейчас (`работа/ошибок подряд/класс ошибки`), `silent` какие
   обходы перестали отмечаться.
@@ -77,6 +82,7 @@ import sys
 from collections import Counter
 from contextlib import nullcontext
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 from sqlalchemy import cast, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONPATH
@@ -143,6 +149,7 @@ from echo_api.models import (
     VkChannelAccess,
     WeeklyReportPart,
     WeeklySignal,
+    WmSnapshot,
     WmSync,
     now,
 )
@@ -152,6 +159,8 @@ from echo_api.publishing.live import site_target
 SCHEMA = 1
 # внутренние клиенты по имени сайта (решение 99); имена сайта наружу не идут, только метка из этого списка
 INTERNAL_SITES = {"lida-ai.ru": "lida", "echo-ai.tech": "echo-ai"}
+OPEN_SITE = "echo-ai"  # наш публичный сайт: адреса его страниц, известные Яндексу, можно печатать в открытый журнал
+YANDEX_PAGES = 60  # строк `yandex page`: сначала исключенные
 # движки сайта, ответы «где выходят статьи» и доступы к репозиторию (закрытые списки: в вывод идут только они)
 PUBLISH_ENGINES = frozenset({"wordpress", "tilda", "bitrix", "other", "unknown", "static"})
 PUBLISH_PLACES = frozenset({"path", "subdomain", "none"})
@@ -445,6 +454,8 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["baseline"] = _baseline(db, client.id)
     out["google_data"] = _google_data(db, client.id, google)
     out["page_watch"] = _page_watch(db, client, site)
+    if client.internal and out["internal"] == OPEN_SITE:
+        out["yandex_pages"] = _yandex_pages(db, client.id, site)
     return out
 
 
@@ -699,6 +710,39 @@ def _page_watch(db: Session, client: Client, site) -> dict:
             "site": (",".join(codes["site"]) or "no") if client.internal else "-",
             "check": _moment(own.run_at if own else None),
             "check_why": _code(own.run_error) if own and own.run_error else "-"}
+
+
+_PATH = re.compile(r"/[a-z0-9_./-]{0,150}")  # вид адресов наших страниц, остальное «other»
+
+
+def _yandex_pages(db: Session, client_id, site: Site | None) -> dict:
+    """Последние события страниц в поиске Яндекса (снимок Вебмастера): по датам видно, старое это или нынешнее."""
+    try:
+        snap = db.scalar(select(WmSnapshot).where(
+            WmSnapshot.client_id == client_id, WmSnapshot.kind == "events", WmSnapshot.items.is_not(None),
+            WmSnapshot.host_id == site.webmaster_host_id)) if site is not None else None
+        if site is None or snap is None:
+            return {"read": "-", "truncated": "-", "rows": [], "total": 0, "removed": 0}
+        found = search_problems.last_events(db, site.id, snap, now())
+        rows = []
+        for row, why in sorted(found, key=lambda pair: pair[1] is None):  # порядок по дате внутри групп сохраняется
+            path = urlsplit(row["url"]).path or "/"
+            rows.append({"event": _code((row.get("event") or "").lower()), "counted": _yes(why),
+                         "why": _code((row.get("excluded_url_status") or "").lower()),
+                         "at": _wm_moment(row.get("event_date")), "seen": _wm_moment(row.get("last_access")),
+                         "http": row.get("bad_http_status") or "-", "path": path if _PATH.fullmatch(path) else "other"})
+        return {"read": _moment(snap.fetched_at), "truncated": _yes(snap.truncated), "rows": rows[:YANDEX_PAGES],
+                "total": len(rows), "removed": sum(1 for _, why in found if why)}
+    except Exception as exc:  # noqa: BLE001 - строки необязательны; текст ошибки наружу не идет, только имя класса
+        db.rollback()
+        return {"error": _code(type(exc).__name__.lower())}
+
+
+def _wm_moment(value: str | None) -> str:
+    try:
+        return _moment(datetime.fromisoformat(value)) if value else "-"
+    except (ValueError, OverflowError):  # одна странная дата не прячет остальные страницы
+        return "other"
 
 
 def _members(db: Session, client_id) -> dict:
@@ -1010,6 +1054,14 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append("  page watch: state=%s run=%s status=%s why=%s google=%s yandex=%s site=%s check=%s "
                          "check_why=%s" % (pw["state"], pw["run"], pw["status"], pw["why"], pw["google"], pw["yandex"],
                                            pw["site"], pw["check"], pw["check_why"]))
+        yp = v.get("yandex_pages")
+        if yp is not None and "error" in yp:
+            lines.append("  yandex pages: failed (%s)" % yp["error"])
+        elif yp is not None:
+            lines.append("  yandex pages: read=%s truncated=%s total=%d removed=%d" % (
+                yp["read"], yp["truncated"], yp["total"], yp["removed"]))
+            lines += ["  yandex page: event=%s why=%s counted=%s at=%s seen=%s http=%s path=%s" % (
+                r["event"], r["why"], r["counted"], r["at"], r["seen"], r["http"], r["path"]) for r in yp["rows"]]
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic, speed):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

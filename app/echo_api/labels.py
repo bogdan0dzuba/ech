@@ -93,10 +93,15 @@ _CUE = re.compile(
     r"(?:(?:от|у|к|имени|как|нашего|наш|наша)[ \t]+)?$")
 _NOT_NOUN = ("VERB", "INFN", "GRND", "ADVB", "PREP", "CONJ", "PRCL", "NPRO", "PRED", "NUMR", "COMP", "PRTS", "ADJS")
 
-# города, которые словарь знает фамилией, именем или словом: в списке городов компании они остаются
-_TOWNS = frozenset((
-    "березовский", "кропоткин", "йошкар-ола", "нарьян-мар", "тарко-сале", "сергиев посад", "павловский посад",
-    "великие луки", "матвеев курган", "нижний ломов"))
+# города, которые словарь знает фамилией или именем. Составное название это город в любом тексте, а отдельные его слова
+# («Матвеев», «Ола») и одиночное название («Березовский») нет: одиночное остается только в самом списке городов компании
+_TOWN_LONG = re.compile(
+    r"(?i)(?<![\w-])(?:йошкар-ола|нарьян-мар|тарко-сале|сергиев\s+посад|павловский\s+посад|великие\s+луки"
+    r"|матвеев\s+курган|нижний\s+ломов)(?![\w-])")
+_TOWN_ONE = re.compile(
+    r"(?i)(?:(?<=[,;(/])|^|(?<=\s[-–—и]\s))\s*(?:[-–—•*]\s*|\d+[.)]\s*)?(?:г\.\s*|г\s+|город\s+)?"
+    r"(бер[её]зовский|кропоткин)(?=[\s.]*(?:$|[,;)(/]|\s[-–—и]\s))")
+_TOWN_LIST = "\n"  # с этого знака в keep начинаются строки списка городов: со словом текста они не совпадут
 # режим keep. Марки и блюда, которые словарь принимает за имена и фамилии: в анкете они остаются
 _BRANDS = frozenset(
     "лада веста октавия рено логан мазда порше камри хендай хундай скания никон сони занусси индезит кнауф петрович "
@@ -119,7 +124,8 @@ _JOB = re.compile(
     r"(?i)\b(?:косметолог|парикмахер|массажист|логопед|нян|репетитор|адвокат|юрист|нотариус|риелтор|повар|фотограф"
     r"|визажист|стилист|барбер|тренер|преподавател|педагог|учител|психолог|бухгалтер|сотрудни|администратор"
     r"|основател|ип|предпринимател)\w*[ \t]+$"
-    r"|(?i:\b(?:врач|доктор|директор|менеджер)(?:а|у|ом|ем|е))[ \t]+$")
+    r"|(?i:\b(?:врач|доктор|директор|менеджер|хирург|стоматолог|терапевт|ортодонт)(?:а|у|ом|ем|е))[ \t]+$"
+    r"|(?i:\b(?:хирург|стоматолог|терапевт|ортодонт))[ \t]+$")  # не «стоматологии Подольска»
 _URL_PHONE = re.compile(
     r"(?<!\d)(?:\+7[ \-()]*(?:\d[ \-()]*){9}\d|[78][ \-(]+\d{3}[ \-)]+\d{3}[ \-]?\d\d[ \-]?\d\d)(?!\d)")
 # «- Катя, стаж 5 лет»: пункт списка людей
@@ -243,6 +249,19 @@ def _surname(word: str) -> bool:
     return low in _WORD_SURNAMES or not _WORD_SURNAMES.isdisjoint(_lemmas(low)) or surnames >= 0.3 or not known
 
 
+def _line(line: str) -> str:
+    return " ".join(line.lower().split())
+
+
+def _towns(text: str, keep: frozenset[str]) -> list[tuple[int, int]]:
+    """Где в тексте город, который словарь принял бы за человека."""
+    out = [m.span() for m in _TOWN_LONG.finditer(text)]
+    for line in re.finditer(r"[^\n]+", text):
+        if _TOWN_LIST + _line(line[0]) in keep:
+            out += [(line.start() + m.start(1), line.start() + m.end(1)) for m in _TOWN_ONE.finditer(line[0])]
+    return out
+
+
 def public_words(brands: str, towns: str = "") -> frozenset[str]:
     """Слова, которые в файле для авторов остаются: названия (brands) и города (towns). Имя с фамилией названием не
     считается: «ИП Иванов Иван» и «Чуйков Владимир» это человек."""
@@ -255,10 +274,7 @@ def public_words(brands: str, towns: str = "") -> frozenset[str]:
     for found in _WORD.finditer(towns):
         if _tag(found[0].lower(), "Geox"):
             out.update(_lemmas(found[0].lower()))
-    for town in re.split(r"[\n,;()/\0]|\s[-–—]\s|\sи\s", towns.lower()):
-        town = re.sub(r"^(?:[-–—•*]|\d+[.)])? ?(?:г\.|г |город )?", "", " ".join(town.split())).strip(" .")
-        if town.replace("ё", "е") in _TOWNS:  # сами слова без других форм: из-за «Великие Луки» имя «Лука» не остается
-            out.update(_WORD.findall(town))
+    out.update(_TOWN_LIST + _line(line) for line in towns.splitlines() if _TOWN_ONE.search(line))
     return frozenset(out)
 
 
@@ -335,11 +351,11 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
 
 
 def _people(text: str, keep: frozenset[str]) -> list[tuple[int, int, str]]:
-    words = list(_WORD.finditer(text))
+    towns = {m.start() for a, b in _towns(text, keep) for m in _WORD.finditer(text, a, b)}
+    words = [m for m in _WORD.finditer(text) if m.start() not in towns]
     out = [(m.start(), m.end(), NAME) for m in words if _is_person(text, m, keep)]
     for a, b in zip(words, words[1:]):  # «Анна Мельник» и «иванов иван» прячем, даже если «Анна» это название компании
         if _NEAR.fullmatch(text, a.end(), b.start()) and _pair(a[0], b[0]) and (
-                text[a.start():b.end()].lower() not in _TOWNS) and (
                 _lemmas(a[0].lower()).isdisjoint(_BRANDS) or _lemmas(b[0].lower()).isdisjoint(_BRANDS)):
             out.append((a.start(), b.end(), NAME))
     return out + [(m.start(), m.end(), NAME) for m in _INITIALS.finditer(text) if _person(m[1].lower())[1] >= 0.5]

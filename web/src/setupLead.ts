@@ -73,14 +73,18 @@ export function metrikaLead(me: Me, s: SiteSetup | null): SetupLead | null {
 
 /**
  * Настройка еще не запущена, а создать счетчик и добавить сайт она может сама: шаг зовет к ней, а не к ручной инструкции.
+ * Права писать в аккаунт может еще не быть, его спросит сама настройка: поэтому «дайте разрешение», а не «создадим».
+ * Доступ по ссылке дает клиент, а не тот, кто на экране: там прежние слова.
  * later: человек идет по мастеру, запуск ждет на последнем шаге, сейчас от него ничего не нужно.
  */
 export function startLead(me: Me, s: SiteSetup | null, action: "counter_create" | "webmaster_add", later = false): SetupLead | null {
-  if (!s || s.site !== me.site?.url || s.status !== "off" || s.held || !s.yandex || yandex(me)?.status !== "connected" || !isOwner(me)) return null;
-  if (!s.offer.actions.some((a) => a.code === action)) return null;
-  const what = action === "counter_create" ? "Счетчика для этого сайта нет. Создадим его сами" : "Сайта в Вебмастере нет. Добавим и подтвердим его сами";
-  const note = `${what}, когда вы нажмете «Настроить сайт»${later ? " на последнем шаге" : ""}`;
-  return { note, ask: note, to: SITE_SETUP_PATH, label: "Настроить сайт", self: later, manual: false };
+  if (!s || s.site !== me.site?.url || s.status !== "off" || s.held || !s.yandex || !isOwner(me)) return null;
+  const ya = yandex(me);
+  if (ya?.status !== "connected" || ya.delegated || !s.offer.actions.some((a) => a.code === action)) return null;
+  const counter = action === "counter_create";
+  const what = counter ? "Счетчика для этого сайта не нашли. Создавать его самому не нужно" : "Этого сайта в Вебмастере нет. Добавлять его самому не нужно";
+  const note = `${what}: ${later ? "на последнем шаге " : ""}нажмите «Настроить сайт» и дайте разрешение, остальное сделаем мы`;
+  return { note, ask: note, to: SITE_SETUP_PATH, label: "Настроить сайт", self: later, manual: counter };
 }
 
 /** Сайт в Вебмастере не выбран или не подтвержден. Подтвержденные раньше и потерянные права настройка не проверяет. */

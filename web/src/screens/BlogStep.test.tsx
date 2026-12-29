@@ -810,16 +810,14 @@ describe("проход глазами клиента 29.12", () => {
     expect(screen.queryByRole("button", { name: "Не знаю" })).toBeNull();
   });
 
-  it("клиенту, чей сайт ведет сотрудник, не пишем «требуется ваше действие»", async () => {
+  it.each([pc(), pc({ kind: "repo", state: "team_pending", reason: "format_pending", fix: null, format_wait: "article" }), pc({ fix: "blog_dns", reason: "blog_dns" })])("клиенту, чей сайт ведет сотрудник, не пишем «требуется ваше действие» (%#)", async (now) => {
     function Blog() {
-      return useSession().state.status === "ready" ? <><BlogStatusLine /><BlogConnect /></> : null;
+      return useSession().state.status === "ready" ? <BlogConnect /> : null;
     }
     const seat: Me = { ...meWith("wordpress"), membership_role: "member", decides: true };
-    const api = { me: vi.fn(async () => seat), getProbe: vi.fn().mockResolvedValue(null), getPublishConnection: vi.fn().mockResolvedValue(pc()), getSiteEdit: vi.fn().mockResolvedValue({ old: { open: false } }), getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }), getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }), getBlog: vi.fn().mockResolvedValue(blogView()) };
+    const api = { me: vi.fn(async () => seat), getProbe: vi.fn().mockResolvedValue(null), getPublishConnection: vi.fn().mockResolvedValue(now), getSiteEdit: vi.fn().mockResolvedValue({ old: { open: false } }), getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }), getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }), getBlog: vi.fn().mockResolvedValue(blogView()) };
     render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Blog /></MemoryRouter></SessionProvider></ApiProvider>);
-    expect(await screen.findByText("Блог подключает ваш менеджер Echo AI, от вас ничего не нужно.")).toBeTruthy();
-    expect(screen.getByText(/когда ваш менеджер Echo AI подключит блог/)).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/Требуется ваше действие|Нажмите кнопку|владелец кабинета/);
-    expect(screen.queryByRole("link", { name: "Подключить блог" })).toBeNull();
+    expect(await screen.findByText("Блог подключает и настраивает ваш менеджер Echo AI, от вас ничего не нужно.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Требуется ваше действие|Нажмите кнопку|Опубликуйте одну|владелец кабинета/);
   });
 });

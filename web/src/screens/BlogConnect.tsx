@@ -61,7 +61,7 @@ function SentButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
 const BADGE: Record<Tone, BadgeTone | undefined> = { ok: "ok", info: "accent", warn: "warn", crit: "crit", neutral: undefined };
 
 /** Блог подключает сотрудник: клиента, чей сайт он ведет, действовать не просим. */
-const SEAT_VIEW: StatusView = { tone: "neutral", title: "Не подключен", text: "Блог подключает ваш менеджер Echo AI, от вас ничего не нужно." };
+const SEAT_VIEW: StatusView = { tone: "neutral", title: "Настраивает менеджер", text: "Блог подключает и настраивает ваш менеджер Echo AI, от вас ничего не нужно." };
 
 /** Состояние одной строкой: его показывает и свернутая строка «Настроек». */
 export interface BlogStatus {
@@ -156,7 +156,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const toWordpress = viaWordpress(pc);
   const best = bestMethod(site ?? null, probe, tildaReady, toWordpress);
   // «Не знаю, на чем сайт»: блог на поддомене от движка не зависит. Движок не выдумываем и не сохраняем.
-  const canSubdomain = Boolean(site) && platformOf(site!.url) === null && engineUnknown(effectiveEngine(site ?? null, probe)) && !hasAutoConnect(best);
+  const canSubdomain = Boolean(site) && site!.blog_place !== "path" && platformOf(site!.url) === null && engineUnknown(effectiveEngine(site ?? null, probe)) && !hasAutoConnect(best);
   const method = canSubdomain && unsure === site!.url ? "subdomain" : best;
   // возврат с GitHub или WordPress: блок способа сразу открыт, иначе выбор репозитория или итог спрятаны
   useEffect(() => {
@@ -180,7 +180,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   }, [dnsWaits]);
 
   const wpWaits = wordpressWaits(site ?? null, pc);
-  const ready = pc?.state === "connected" || pc?.state === "team_pending";
+  const ready = pc?.state === "connected" || (pc?.state === "team_pending" && !formatNeedsYou(pc));
   const shown = isSeat(me) && pc && !ready ? SEAT_VIEW : site && pc ? wpWaits && pc.state === "connected" ? wordpressWaitsView(pc) : statusView(pc, Date.now(), effectiveEngine(site, probe), platformOf(site.url)) : null;
   const shownTitle = shown?.title ?? (loadError ? "Нет данных" : null);
   const shownTone = shown ? BADGE[shown.tone] : undefined;
@@ -510,7 +510,6 @@ export function BlogStatusLine({ covered = false }: { covered?: boolean }) {
     };
   }, [api, me.site]);
   if (covered || !me.site || !pc || autoAvailable(pc) || (pc.state === "team_pending" && !formatNeedsYou(pc))) return null;
-  if (isSeat(me)) return pc.state === "connected" ? null : <p className="small" style={{ margin: 0 }} data-blog-status-line={pc.state}>Статьи начнут выходить на сайте, когда ваш менеджер Echo AI подключит блог. От вас ничего не нужно.</p>;
   const view = statusView(pc, Date.now(), me.site.engine, platformOf(me.site.url));
   return (
     <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }} data-blog-status-line={pc.state}>

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { ConnectLink } from "./ConnectLink";
 import { useApi } from "../api/context";
 import { ApiRequestError, type PageTaskDone, type PageTaskKind, type PageTaskStatus, type PageTrial, type PageWatch, type PageWatchRow, type SearchProblem } from "../api/types";
 import { useSessionOptional } from "../auth/session";
@@ -187,7 +187,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
         <p className="small">Раз в сутки спрашиваем у Google про каждый адрес карты сайта, есть ли он в поиске, и собираем список страниц, которые стоит переделать, слить или исправить.</p>
         {w.gate.hold_new && <p className="small" data-role="hold">Новые статьи не выходят: {recent ? `${RECENT_RULE}. ${w.starts_itself ? "Сейчас проверка страниц выключена: когда включится, решим заново." : "Проверка страниц выключена, поэтому сам выпуск не возобновится."}` : "проверка страниц выключена, доля в индексе неизвестна."} {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(undefined, false)}>Снять запрет</button>}</p>}
         {w.not_ready ? (
-          <p className="small">{NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>
+          <p className="small">{NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <ConnectLink /></p>
         ) : w.starts_itself ? (
           <p className="small" data-role="starts-itself">Включится сама в ближайшие сутки. Будем хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем. {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(false, w.gate.hold_new)}>Не включать</button>}</p>
         ) : owner ? (
@@ -214,7 +214,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
   const trialBlock = (t: PageTrial) => <PageTrialBlock trial={t} busy={busy} onLink={onEdit ? (url) => onEdit(url, "link") : null} onLinks={onLinks} onSet={owner ? (on) => run(() => api.setPageTrial(on)) : null} />;
   return (
     <>
-      {w.not_ready && <p className="small" role="status" data-role="not-ready">Проверка стоит, числа ниже прежние. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>}
+      {w.not_ready && <p className="small" role="status" data-role="not-ready">Проверка стоит, числа ниже прежние. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <ConnectLink /></p>}
       <div className="an-tiles">
         <div className="an-tile"><div className="small muted">В индексе Google</div><div className="an-val">{share === null ? "нет данных" : `${share}%`}</div><div className="small muted">{w.total === null ? "первая проверка впереди" : checked === 0 ? `адресов в карте ${fmtValue(w.total)}, проверенных пока нет` : `${fmtValue(w.indexed)} из ${fmtValue(w.total)} адресов карты${all ? "" : `, проверено ${fmtValue(checked)}`}`}</div></div>
         <div className="an-tile"><div className="small muted">В поиске Яндекса</div><div className="an-val">{fmtValue(w.yandex_in_search)}</div><div className="small muted">адресов карты</div></div>

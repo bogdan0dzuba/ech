@@ -39,9 +39,10 @@ export function Found({ probe, leads }: { probe: SiteProbe; leads?: SetupLeads }
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : undefined;
   const all = foundRows(probe);
-  // Клиенту сначала итог: строки «не удалось проверить» от него ничего не требуют, поэтому они под нажатием. Команда видит все.
+  // Клиенту сначала итог: строки «не удалось проверить» от него ничего не требуют, поэтому они под нажатием. Счетчик виден
+  // всегда: от него зависит шаг «Метрика». Команда видит все.
   const team = useTeam();
-  const unread = (r: FoundRow) => !team && !r.warning && (r.label === LABEL.unknown || r.label === LABEL.not_checked);
+  const unread = (r: FoundRow) => !team && !r.warning && r.id !== "metrika" && (r.label === LABEL.unknown || r.label === LABEL.not_checked);
   const rows = all.filter((r) => !unread(r));
   const rest = all.filter(unread);
   const access = providerAccess(probe);
@@ -63,7 +64,7 @@ export function Found({ probe, leads }: { probe: SiteProbe; leads?: SetupLeads }
       </ul>
       {rest.length > 0 && (
         <details>
-          <summary className="small">Что проверить не удалось: на подключение это не влияет</summary>
+          <summary className="small">Что проверить не удалось</summary>
           <ul className="found-list" style={{ marginTop: 8 }}>
             {rest.map((r) => <Row key={r.id} r={r} />)}
           </ul>

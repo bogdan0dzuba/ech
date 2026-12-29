@@ -635,8 +635,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   // На сайте чужой счетчик или, возможно, стоит невидимый нам: новый без отдельного согласия не создаем, поэтому не обещаем, а говорим только, что нужно.
   const foreign = mv.kind === "foreign" || (mv.kind === "no_data" && Boolean(mv.installed || mv.maybe));
   const setupNow = setup?.status === "ready" ? setup.data : null;
-  // Чужой или невидимый нам счетчик и непрочитанные визиты: сначала разобраться с ним, новый не предлагаем.
-  const mk = leads.metrika !== "loading" ? leads.metrika ?? (foreign || visitsUnread || savedCounter ? null : startLead(me, setupNow, "counter_create", guided)) : null;
+  // Новый счетчик предлагаем, только когда знаем, что его нет: сайт прочитан, список полный (Яндекс отдает до 100), подходящий не занят другим проектом.
+  const noCounter = mv.kind === "not_found" && !mv.busy && !mv.choose && !savedCounter && (metrikaRes?.items.length ?? 0) < 100;
+  const mk = leads.metrika !== "loading" ? leads.metrika ?? (!noCounter ? null : startLead(me, setupNow, "counter_create", guided)) : null;
   const counterLead = metrikaNoFit && mk && !(foreign && mk.self) ? (foreign ? { ...mk, note: mk.ask } : mk) : null;
   const wmLead = leads.webmaster !== "loading" && !rightsStale ? leads.webmaster : null;
   const hostLead = webmasterNoFit ? wmLead ?? (savedHost === null ? startLead(me, setupNow, "webmaster_add", guided) : null) : null;
@@ -644,7 +645,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const counterWait = metrikaNoFit && leads.metrika === "loading";
   const hostWait = webmasterNoFit && leads.webmaster === "loading";
   // Последний шаг: счетчик или сайт в Вебмастере еще не выбраны, а настройка сделает это сама после одного нажатия.
-  const toStart = me.site && ((!savedCounter && startLead(me, setupNow, "counter_create")) || (!savedHost && startLead(me, setupNow, "webmaster_add"))) || null;
+  const startCounter = !savedCounter && siteProbe?.status === "ok" && siteProbe.counters.status === "not_in_html" ? startLead(me, setupNow, "counter_create") : null;
+  const startHost = savedHost ? null : startLead(me, setupNow, "webmaster_add");
+  const toStart = startCounter ?? startHost;
   const verifyShown = showVerify && !(hostLead && savedHost === null && !hostLead.manual);
   const counterAuto = counter === null && counterValue !== null && counterValue === counterSplit?.sole?.id;
   const hostAuto = host === null && hostValue !== null && hostValue === hostSplit?.sole?.id;
@@ -737,7 +740,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                     </label>
                   ))}
                 </fieldset>
-                {engineValue === "unknown" && <Banner kind="info">Это не помешает: нажмите «{guided ? "Дальше" : "Сохранить"}», место для статей подберем на шаге «Блог». Узнать точно можно у того, кто делал сайт: ответ меняется здесь же.</Banner>}
+                {engineValue === "unknown" && <Banner kind="info">Это не помешает: нажмите «{guided ? "Дальше" : "Сохранить"}». Узнать точно можно у того, кто делал сайт: ответ меняется здесь же.</Banner>}
               </>
             )}
             {!choosing && !probeBusy && <p className="hint">Движок и счетчик Метрики определим сами. Вход на сайт и пароли для этого не нужны.</p>}
@@ -1044,7 +1047,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <li>{publishing}</li>
               <li>Соцсети для анонсов: <Link to="/connect#telegram">подключить Telegram, ВКонтакте или Дзен</Link></li>
             </ul>
-            {toStart && <p className="small" style={{ margin: 0 }}>Счетчик и сайт в Вебмастере, которых еще нет, подключим сами: нажмите «Настроить сайт» и подтвердите.</p>}
+            {toStart && <p className="small" style={{ margin: 0 }}>{[startCounter && "Метрику", startHost && "Вебмастер"].filter(Boolean).join(" и ")} подключать руками не нужно: нажмите «Настроить сайт» и дайте разрешение.</p>}
             <div className="row">
               {toStart && <Link className="btn primary" to={toStart.to}>{toStart.label}</Link>}
               {!company.confirmed && (

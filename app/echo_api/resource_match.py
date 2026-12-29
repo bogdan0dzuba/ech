@@ -18,8 +18,20 @@ from sqlalchemy.orm import Session
 
 from echo_api import projects, site_check
 from echo_api.google_api import gsc_matches
-from echo_api.models import AppUser, Site
+from echo_api.models import AppUser, AuditLog, Site
 from echo_api.yandex_api import host_of
+
+# записи журнала о выборе GA4 человеком (#1046): по последней из них видно, отказывался ли он сам
+GA4_DECLINED, GA4_CHOSEN = "google.ga4_declined", "google.ga4_chosen"
+
+
+def ga4_declined(db: Session, client_id) -> bool:
+    """Человек снял выбор GA4 или сохранил «Не выбирать» и с тех пор не выбирал: сами ресурс не подставляем и не
+    сохраняем. Стирание выбора системой (отключение Google, смена домена) отказом не считается."""
+    last = db.scalar(select(AuditLog.action).where(
+        AuditLog.client_id == client_id, AuditLog.action.in_((GA4_DECLINED, GA4_CHOSEN))
+    ).order_by(AuditLog.id.desc()).limit(1))
+    return last == GA4_DECLINED
 
 
 def _probe_ids(db: Session, client_id, site_url: str | None, block: str, value_ok, running=False) -> frozenset[str]:

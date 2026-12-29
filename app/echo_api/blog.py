@@ -189,6 +189,12 @@ def _hold(db: Session, client_id, user_id) -> None:
     repo_access.hold_place(db, client_id, user_id)
 
 
+def _setup():
+    from echo_api import site_setup  # не на уровне модуля: site_setup сам читает блог
+
+    return site_setup
+
+
 def _log(db: Session, client_id, user_id, action: str, host: str):
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client" if user_id else "system",
                     action=action, detail={"host": host}))
@@ -205,10 +211,11 @@ def version(blog: ClientBlog | None) -> str:
 
 
 def save(db: Session, client: Client, site: Site | None, user_id, *, host, description, metrika_id,
-         indexable, expected: str | None = None) -> ClientBlog:
+         indexable, expected: str | None = None, allow_counter: bool = False) -> ClientBlog:
     """Создает или меняет настройки. Смена имени сбрасывает подтверждение владения и выдает новый токен.
     expected: версия с экрана; настройки с тех пор изменили: blog_changed, ничего не записано.
-    Имя работающего блога с вышедшими статьями не меняется: blog_has_pages (guard_pages)."""
+    Имя работающего блога с вышедшими статьями не меняется: blog_has_pages (guard_pages).
+    allow_counter: у кнопки сказано, что на блог поставим счетчик сайта (`site_setup.allow_blog`)."""
     if site is None:
         raise BlogError("no_site")
     host = normalize_host(host, site.url)
@@ -247,6 +254,8 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
     blog.description, blog.metrika_id, blog.indexable = description, counter, indexable
     blog.updated_at = stamp
     db.flush()
+    if allow_counter:
+        _setup().allow_blog(db, client.id, user_id)
     return blog
 
 
@@ -327,6 +336,8 @@ def run_check(db: Session, blog: ClientBlog, resolver, user_id, started: datetim
         blog.verified_at = now()
         blog.verify_method = res.method
         _log(db, blog.client_id, user_id, "blog_verified", blog.host)
+        db.flush()
+        _setup().on_blog_opened(db, blog.client_id)
     blog.updated_at = now()
     db.flush()
     return res

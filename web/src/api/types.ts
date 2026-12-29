@@ -48,6 +48,8 @@ export interface Site {
   /** Выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4 (Issue #332). null = не выбран. */
   gsc_site_url?: string | null;
   ga4_property_id?: string | null;
+  /** Человек сам отказался от GA4 (#1046): ресурс заранее не подставляем. */
+  ga4_declined?: boolean;
   /** Цели Метрики, которые клиент считает заявками (Issue #603), только для выбранного счетчика. Пусто или нет поля = не выбраны. */
   lead_goal_ids?: string[];
   /**
@@ -1688,6 +1690,8 @@ export interface BlogInput {
   version?: string;
   /** Кнопка «Подключить блог»: ответ «на поддомене» сохраняется вместе с блогом. */
   place?: "subdomain";
+  /** У кнопки сказано, что на блог поставим счетчик Метрики сайта: это согласие настройки сайта. */
+  allow_counter?: true;
   host: string;
   description: string;
   metrika_id: string | null;
@@ -3996,7 +4000,8 @@ export interface AdminCompanyProfile {
   profile: CompanyProfileState;
   runs: AdminCompanyRun[];
   /** Отброшено при извлечении числом по причинам, если сервер отдает (необязательно). */
-  dropped: Record<string, number>;
+  /** null: запуск отброшенное не считал. */
+  dropped: Record<string, number> | null;
   confirms: AdminCompanyConfirm[];
   /** Предложения повторного обхода, ждущие решения клиента. */
   changes: CompanyChange[];
@@ -4577,6 +4582,23 @@ export interface AccessLink {
   url?: string;
 }
 
+/** «Состояние движка» (Issue #1100). Везде счетчики: ни имен, ни адресов, ни id клиентов. */
+export interface EngineState {
+  generated_at: string;
+  clients: { total: number; deleted: number; failed: number };
+  connections: Record<"yandex" | "google", { active: number; needs_action: number; revoked: number; none: number }>;
+  /** Состояние подключения сайта (publish_connection) и no_site. */
+  site: Record<string, number>;
+  channels: Record<string, number>;
+  channels_broken: number;
+  sources: Record<"goals" | "indexing" | "google_search" | "google_traffic" | "speed", Record<string, number>>;
+  publications: { statuses: Record<string, number>; publisher: "on" | "off" | "hold"; restore_check: number; alerts_overdue: number };
+  attention: Record<"unknown" | "unknown_needs_human" | "failed" | "awaiting_needs_human" | "revision_requested" | "rejected", number>;
+  jobs: { total: number; known: number; last_run_at: string | null; failing: (EngineJob & { overdue: boolean })[]; silent: EngineJob[] };
+}
+
+export interface EngineJob { title: string; errors: number; last_ok_at: string | null }
+
 export interface Api {
   /** Клиент API для экрана одного кабинета: когда вкладка покажет другой, новых запросов он не шлет (Issue #1269). */
   forScreen?(view: { client: string; support: boolean }): Api;
@@ -4800,6 +4822,8 @@ export interface Api {
   logoutBrowser(): Promise<void>;
   /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
   getDeletionRequest(): Promise<DeletionState>;
+  /** «Написать нам»: номер обращения. code: последний отказ кабинета на этом шаге. */
+  sendHelp(input: { step: string; code: string | null; note: string }): Promise<{ number: number }>;
   /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут; у админа с TOTP свежий код). Данные не удаляются. */
   requestDeletion(confirm: string): Promise<DeletionState>;
   /** DELETE /api/me/deletion-request: отозвать заявку до рассмотрения. */
@@ -5088,6 +5112,8 @@ export interface Api {
   setNotifyBotToken(token: string): Promise<NotifyBot>;
   /** DELETE /api/admin/telegram-bot: только super_admin. */
   removeNotifyBot(): Promise<void>;
+  /** GET /api/admin/engine: состояние платформы одними счетчиками, только super_admin. */
+  getEngineState(): Promise<EngineState>;
   /** /api/admin/vk-key: смотреть может раздел «Ключи ИИ», менять только super_admin. */
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;

@@ -306,6 +306,21 @@ def test_answers_go_to_a_real_mailbox():
     assert all(mail.SUPPORT in letter(name).text for name in mail_templates.TEMPLATES)
 
 
+def test_answer_to_client_request_goes_to_the_client():
+    """Обращение «Написать нам» (Issue #560): отвечаем клиенту прямо из почты."""
+    mail.send(mail.SUPPORT, "t", "x", CFG, FakeSmtp, reply_to="client@example.ru")
+    msg = next(x[1] for x in FakeSmtp.log if x[0] == "send")
+    assert (msg["To"], msg["Reply-To"]) == (mail.SUPPORT, "client@example.ru")
+
+
+@pytest.mark.parametrize("address", ["", "a@example.ru, b@example.ru", "a@example.ru\nBcc: b@example.ru", "нет"])
+def test_bad_answer_address_is_refused_before_network(address):
+    FakeSmtp.log = []
+    with pytest.raises(mail.MailError):
+        mail.send(mail.SUPPORT, "t", "x", CFG, FakeSmtp, reply_to=address)
+    assert FakeSmtp.log == []
+
+
 def test_code_and_notice_go_out_in_both_versions():
     sent = []
     email_auth.send_code(lambda *a, **k: sent.append((a, k)), "login_code", "a@example.ru", "482915", "https://x.ru")

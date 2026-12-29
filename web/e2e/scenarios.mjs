@@ -2471,19 +2471,36 @@ export const scenarios = {
     const ext = page.getByRole("link", { name: /Открыть Яндекс Метрику/ });
     check((await ext.getAttribute("target")) === "_blank" && /noopener/.test((await ext.getAttribute("rel")) ?? ""), "внешняя ссылка в новой вкладке без opener");
     await page.getByLabel("Что не получается").fill("Не вижу свой счетчик");
-    const msg = await page.getByLabel("Сообщение, которое вы отправите").inputValue();
-    check(msg.includes("Не вижу свой счетчик") && msg.includes("/connect?step=metrika"), "сообщение называет проблему и страницу");
-    check(!/token|secret|пароль:/i.test(msg), "в сообщении нет секретов");
     await noOverflow("помощь по Метрике");
     await noYo("помощь по Метрике");
     await shot("h2-help-metrika");
-    await page.getByRole("button", { name: "Скопировать сообщение" }).click();
-    await page.getByText(/Сообщение скопировано|Не удалось скопировать/).waitFor();
-    check(true, "копирование отвечает клиенту в любом случае");
+    await page.getByRole("button", { name: "Отправить", exact: true }).click();
+    await page.getByText(/Обращение № \d+ получено/).waitFor();
+    check(true, "обращение ушло, номер на экране");
     // «Вернуться» ведет на тот же шаг
     await page.getByRole("link", { name: "Вернуться" }).click();
     await page.getByRole("heading", { name: "Яндекс Метрика" }).first().waitFor();
     check(page.url().includes("step=metrika"), "«Вернуться» ведет на тот же шаг");
+    // «Написать нам» прямо под шагом
+    await page.getByRole("button", { name: "Написать нам" }).click();
+    await page.getByLabel("Что не получается").fill("Не вижу свой счетчик");
+    await noOverflow("«Написать нам» под шагом");
+    await shot("h2-help-under-step");
+    await page.getByRole("button", { name: "Отправить", exact: true }).click();
+    await page.getByText(/Обращение № \d+ получено/).waitFor();
+    // почта письмо не приняла: текст на месте, готовое сообщение можно скопировать
+    await go("/help?from=%2Fconnect%3Fstep%3Dmetrika&mock=failing&mock_login=1");
+    await page.getByLabel("Что не получается").fill("Не вижу свой счетчик");
+    await page.getByRole("button", { name: "Отправить", exact: true }).click();
+    const msg = await page.getByLabel("Готовое сообщение для письма").inputValue();
+    check(msg.includes("Не вижу свой счетчик") && msg.includes("/connect?step=metrika"), "сообщение называет проблему и страницу");
+    check(!/token|secret|пароль:/i.test(msg), "в сообщении нет секретов");
+    await noOverflow("обращение не ушло");
+    await shot("h2-help-refused");
+    await page.getByRole("button", { name: "Скопировать сообщение" }).click();
+    await page.getByText(/Сообщение скопировано|Не удалось скопировать/).waitFor();
+    check(true, "копирование отвечает клиенту в любом случае");
+    await go("/connect?mock=fresh&mock_login=1");
     // обзор и анкета тоже имеют свою подсказку
     await go("/brief");
     await page.getByRole("link", { name: "Нужна помощь" }).click();

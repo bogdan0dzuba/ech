@@ -82,15 +82,15 @@ def _retry_after(value) -> float:
     return min(max(seconds, 0.0), RETRY_AFTER_MAX) if not math.isnan(seconds) else 0.0
 
 
-def _read(resp, sock, deadline: float, clock) -> bytes:
-    """Тело ответа не длиннее MAX_BODY + 1 и не позже срока. Вышло время: TimeoutError, запрос уже отправлен."""
+def _read(resp, sock, deadline: float, clock, most: int) -> bytes:
+    """Тело ответа не длиннее most + 1 и не позже срока. Вышло время: TimeoutError, запрос уже отправлен."""
     parts, size = [], 0
-    while size <= MAX_BODY and not resp.isclosed():  # тело прочитано целиком: сокет уже закрыт, срок ему не ставим
+    while size <= most and not resp.isclosed():  # тело прочитано целиком: сокет уже закрыт, срок ему не ставим
         left = deadline - clock()
         if left <= 0:
             raise TimeoutError
         sock.settimeout(min(READ_TIMEOUT, left))
-        part = resp.read1(min(65_536, MAX_BODY + 1 - size))
+        part = resp.read1(min(65_536, most + 1 - size))
         if not part:
             break
         parts.append(part)
@@ -99,7 +99,7 @@ def _read(resp, sock, deadline: float, clock) -> bytes:
 
 
 def post_json(host: str, path: str, headers: dict, body: dict, *, connection=http.client.HTTPSConnection,
-              sleep=time.sleep, clock=time.monotonic):
+              sleep=time.sleep, clock=time.monotonic, max_body: int = MAX_BODY):
     """POST на постоянный адрес, без перенаправлений. Возвращает разобранный JSON или список объектов из потока."""
     payload = json.dumps(body, ensure_ascii=False).encode()
     conn = connection(host, 443, timeout=CONNECT_TIMEOUT, context=ssl.create_default_context())
@@ -115,7 +115,7 @@ def post_json(host: str, path: str, headers: dict, body: dict, *, connection=htt
             conn.request("POST", path, body=payload, headers={**headers, "Content-Type": "application/json",
                                                               "Accept": "application/json"})
             resp = conn.getresponse()
-            status, raw, wait = resp.status, _read(resp, sock, deadline, clock), resp.getheader("Retry-After")
+            status, raw, wait = resp.status, _read(resp, sock, deadline, clock, max_body), resp.getheader("Retry-After")
         except (OSError, http.client.HTTPException):
             raise SentNoAnswer() from None
     finally:
@@ -127,7 +127,7 @@ def post_json(host: str, path: str, headers: dict, body: dict, *, connection=htt
         refused = Retryable()
         refused.status = status
         raise refused
-    if status != 200 or len(raw) > MAX_BODY:
+    if status != 200 or len(raw) > max_body:
         raise _bad("http_%d" % status if status != 200 else "too_long")
     try:
         text = raw.decode("utf-8")

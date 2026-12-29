@@ -163,7 +163,7 @@ import {
   type ServicePlan,
   type GenerationInputPreview,
   type TopicsInputPreview,
-  type StrategyPlanView,
+  type StrategyPlanItem, StrategyPlanView,
   type StrategyState,
   type StrategyTopic,
   type SiteInput,
@@ -209,6 +209,7 @@ import {
   type TotpState,
   type TotpVerifyResult,
   type PublishConnection,
+  type IndexStop,
   type ReleaseStop,
   type PublishConnectionCheck,
   type PublishHandoff,
@@ -1079,19 +1080,22 @@ function demoTopics(): StrategyTopic[] {
   ];
 }
 
+/** Статьи демо по темам плана (?mock_plan=1): план уже собран и согласован. Без параметра статей по нему еще нет. */
+const DEMO_PLAN_ARTICLES: Record<string, string> = { "вентиляц расчет склад": "a1", "обслуживан приточн установк": "a6" };
+
 /** Демо плана месяца: даты не раньше чем через 7 дней, по одной в 7 дней (4 статьи в месяц); резерва нет. */
-function demoPlanView(keys: string[], approved: boolean): StrategyPlanView {
+function demoPlanView(keys: string[], approved: boolean, card: (key: string) => Partial<StrategyPlanItem>): StrategyPlanView {
   const first = new Date(Date.now() + 7 * 86400000);
   const day = (i: number) => new Date(first.getTime() + i * 7 * 86400000).toISOString().slice(0, 10);
   return {
     schedule: { status: "ok", reason: null, basis: approved ? "approved" : "preview", from: day(0), per_month: 4, window_days: 31, lead_days: 7 },
-    items: keys.map((key, i) => ({ key, stage: approved ? "queued" : "topic", date: day(i), date_kind: "plan", late: false, article_id: null, url: null })),
+    items: keys.map((key, i) => ({ key, stage: approved ? "queued" : "topic", date: day(i), date_kind: "plan", late: false, article_id: null, url: null, ...(approved ? card(key) : {}) })),
     reserve: [],
     swap: false,
   };
 }
 
-function demoStrategy(site: string | null): StrategyState {
+function demoStrategy(site: string | null, card: (key: string) => Partial<StrategyPlanItem>): StrategyState {
   const d = strategyDemo;
   const vetoes = Object.entries(d.vetoes).map(([key, reason]) => ({ key, query: demoTopics().find((t) => t.key === key)?.query ?? key, reason: reason || null, rejected_at: NOW }));
   if (!site || d.version === 0) {
@@ -1111,7 +1115,7 @@ function demoStrategy(site: string | null): StrategyState {
       approved: d.approvedVersion === d.version,
       approved_at: d.approvedVersion === d.version ? NOW : null,
       generation: d.approvedVersion === d.version ? { state: "waiting", handed_at: null } : null,
-      plan: demoPlanView(admitted.map((t) => t.key), d.approvedVersion === d.version),
+      plan: demoPlanView(admitted.map((t) => t.key), d.approvedVersion === d.version, card),
       result: {
         built_at: NOW,
         site_url: site,
@@ -1597,7 +1601,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const declinedAnnouncements = new Set<string>();
   type DemoDraft = { list: { id: string; ask: string; extra: string }[]; at: number; approved: boolean };
   const demoDrafts = new Map<string, DemoDraft>(); // версии черновика: ключ «статья/канал»
-  const demoLeft = () => 30 - [...demoDrafts.values()].reduce((n, x) => n + x.list.length - 1, 0);
+  const demoPictures = new Map<string, { list: { id: string; ask: string }[]; current: string | null }>(); // картинки: ключ «статья/канал»
+  const demoTemplates: import("./types").PictureTemplate[] = [{ id: "t1", name: "Светлый фон, один предмет", text: "Один предмет крупно на светлом фоне, без людей" }];
+  const demoLeft = () => 30 - [...demoDrafts.values()].reduce((n, x) => n + x.list.length - 1, 0) - [...demoPictures.values()].reduce((n, x) => n + x.list.length, 0);
+  const demoPicture = (key: string, original: string | null): import("./types").PostPictures => ({ can_draw: true, left: demoLeft(), current: demoPictures.get(key)?.current ?? null, original, busy: false, versions: demoPictures.get(key)?.list ?? [] });
+  /** Картинка сменилась: пост или статья снова ждет «Утвердить». */
+  const demoRepaint = (a: import("./types").ArticleDetail, channel: string, current: string | null) => {
+    const key = `${a.id}/${channel}`, p = demoPictures.get(key);
+    if (p) p.current = current;
+    const dr = demoDrafts.get(key) ?? { list: [{ id: "v0", ask: "", extra: "" }], at: 0, approved: false };
+    return demoShow(a, channel, dr, dr.at);
+  };
   const demoDraft = (id: string, channel: string): import("./types").PostDraft => {
     const dr = demoDrafts.get(`${id}/${channel}`);
     return { sha: dr ? `demo-${id}-${channel}-${dr.at}` : null, edited: !!dr, approved: !!dr?.approved, can_rewrite: true, left: demoLeft(), busy: false,
@@ -1607,7 +1621,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
     const open = ["in_review", "approved", "scheduled"].includes(a.status);
     const extra = demoDrafts.get(`${a.id}/site`);
-    const card = { ...a, blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra && a.status !== "in_review" } : null };
+    const card = { ...a, picture_templates: [...demoTemplates], blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra && a.status !== "in_review" } : null, site_picture: open ? demoPicture(`${a.id}/site`, a.cover?.alt ?? null) : null };
     if (declinedAnnouncements.has(a.id)) return { ...card, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
     const all = params.get("mock_posts") === "all"; // все сети сразу: вкладки каналов в карточке статьи
     if (!open || !(telegramStates.get(telegramKey())?.autopost || params.get("mock_posts") === "1" || all)) return { ...card, announcements: [] };
@@ -1617,7 +1631,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const tg = channel === "tg", dr = demoDrafts.get(`${a.id}/${channel}`), link = tg ? "[Читать статью]({{article_url}})" : "Читать статью: {{article_url}}";
       const lead = tg ? `**${a.title}**` : channel === "vk" ? "Мы начинаем с одного вопроса: сколько воздуха нужно на самом деле" : "На складе душно? Проверьте расчет, а не мощность";
       const text = `${lead}\n\n${dr?.list[dr.at].extra ?? ""}Разбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.${tg ? "\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета" : ""}`;
-      return { channel, state: "planned" as const, body: [text, tg ? call.text : "", link].filter(Boolean).join("\n\n"), url: null, waits_channel: false, to_dzen: all && tg, call: tg ? call : { text: "", fits: true, common: "", last: "" }, draft: demoDraft(a.id, channel) };
+      return { channel, state: "planned" as const, body: [text, tg ? call.text : "", link].filter(Boolean).join("\n\n"), url: null, waits_channel: false, to_dzen: all && tg, call: tg ? call : { text: "", fits: true, common: "", last: "" }, draft: demoDraft(a.id, channel), picture: tg ? demoPicture(`${a.id}/tg`, "Расчет воздухообмена") : null, cover: tg && !demoPictures.get(`${a.id}/tg`)?.current ? "Расчет воздухообмена" : null };
     }) };
   };
   const demoDraftArticle = async (id: string, channel: string) => {
@@ -1636,9 +1650,19 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     if (channel === "site") { a.content_sha256 = `demo-${a.id}-site-${at}`; a.status = "in_review"; save(); }
     return withAnnouncements(a);
   };
+  /** Статья темы и метки каналов: то же, что во вкладках карточки. */
+  const demoPlanCard = (key: string): Partial<StrategyPlanItem> => {
+    const a = params.get("mock_plan") === "1" ? state.articles.find((x) => x.id === DEMO_PLAN_ARTICLES[key]) : undefined;
+    if (!a) return {};
+    const posts = (withAnnouncements(a).announcements ?? []).filter((p) => p.state === "planned");
+    const site = a.status === "in_review" ? "waits" as const : "approved" as const;
+    return { stage: a.status === "in_review" ? "review" : "approved", article_id: a.id, title: a.title, needs_client: a.status === "in_review", channels: [{ channel: "site", state: site, to_dzen: false },
+      ...posts.map((p) => ({ channel: p.channel, state: !p.draft?.edited ? "auto" as const : p.draft.approved ? "approved" as const : "waits" as const, to_dzen: !!p.to_dzen }))] };
+  };
   const handedOver = new Set<string>();
   const accessLinks = new Map<string, import("./types").AccessLink>();
   const params = new URLSearchParams(search);
+  if (params.get("mock_plan") === "1") strategyDemo = { auto: true, version: 1, approvedVersion: 1, vetoes: {}, builtVetoes: "{}", notes: {} };
   const asked = params.get("mock") as MockScenario | null;
   let state: State;
   // Как на сервере (allow_discover): один поиск Google в 15 секунд.
@@ -1733,7 +1757,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   ];
   let demoThreadsApp: import("./types").ThreadsAppState = { configured: false, app_id: null, updated_at: null, redirect_uri: "https://api.echo-ai.tech/auth/threads/callback" };
   let demoVkKey: VkKeyState = { configured: false, key_hint: "", updated_at: null };
-  const demoRewrite: DraftRewriteState = { enabled: true, has_key: true, month_kop: 41260, asks: 118, clients: 9, client_cap_kop: 30000, client_asks: 30 };
+  const demoRewrite: DraftRewriteState = { enabled: true, has_key: true, month_kop: 41260, asks: 118, clients: 9, client_cap_kop: 30000, client_asks: 30, pictures: { enabled: true, kop: 672 } };
   let demoSiteBot = { linked: false, code_pending: false, bot: "echo_demo_bot" };
   const leadCounts = () => ({
     new: demoLeads.filter((l) => l.status === "new").length,
@@ -2177,6 +2201,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     if (pc.state !== "connected") return "place";
     return pc.merge === "manual" ? "merge" : null;
   };
+  const indexStop = (stopped: ReleaseStop | null): { stopped_index?: IndexStop } =>
+    stopped === "index" ? { stopped_index: { why: "share", checking: true, needs_google: false, starts_itself: false, next_check: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), then_merge: publishConnection().merge === "manual" } } : {};
   const publishConnectionCore = (): PublishConnection => {
     const site = state.site;
     const base = { handoff: handoff?.mode ?? null, handoff_at: handoff?.at ?? null, blog_place: site?.blog_place ?? null, blog_url: site?.blog_url ?? null };
@@ -3589,7 +3615,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getStrategy(): Promise<StrategyState> {
       need();
       await delay(120);
-      return demoStrategy(state.site?.url ?? null);
+      return demoStrategy(state.site?.url ?? null, demoPlanCard);
     },
     async buildStrategy(): Promise<StrategyState> {
       need();
@@ -3597,14 +3623,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!state.site) throw new ApiRequestError("no_site", 409);
       await delay(300);
       strategyDemo = { ...strategyDemo, version: strategyDemo.version + 1, builtVetoes: JSON.stringify(strategyDemo.vetoes) };
-      return demoStrategy(state.site.url);
+      return demoStrategy(state.site.url, demoPlanCard);
     },
     async rejectStrategyTopic(key: string, reason: string): Promise<StrategyState> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay(120);
       strategyDemo = { ...strategyDemo, vetoes: { ...strategyDemo.vetoes, [key]: reason } };
-      return demoStrategy(state.site?.url ?? null);
+      return demoStrategy(state.site?.url ?? null, demoPlanCard);
     },
     async restoreStrategyTopic(key: string): Promise<StrategyState> {
       need();
@@ -3613,7 +3639,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const vetoes = { ...strategyDemo.vetoes };
       delete vetoes[key];
       strategyDemo = { ...strategyDemo, vetoes };
-      return demoStrategy(state.site?.url ?? null);
+      return demoStrategy(state.site?.url ?? null, demoPlanCard);
     },
     async noteStrategyTopic(key: string, text: string): Promise<StrategyState> {
       need();
@@ -3624,7 +3650,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (text.trim()) notes[key] = text.trim();
       else delete notes[key];
       strategyDemo = { ...strategyDemo, notes };
-      return demoStrategy(state.site?.url ?? null);
+      return demoStrategy(state.site?.url ?? null, demoPlanCard);
     },
     async swapStrategyTopic(): Promise<StrategyState> {
       need();
@@ -3638,14 +3664,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (version !== strategyDemo.version || JSON.stringify(strategyDemo.vetoes) !== strategyDemo.builtVetoes) throw new ApiRequestError("stale", 409);
       await delay(150);
       strategyDemo = { ...strategyDemo, approvedVersion: version };
-      return demoStrategy(state.site?.url ?? null);
+      return demoStrategy(state.site?.url ?? null, demoPlanCard);
     },
     async setStrategyApprovalMode(auto: boolean): Promise<StrategyState> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay(120);
       strategyDemo = { ...strategyDemo, auto };
-      return demoStrategy(state.site?.url ?? null);
+      return demoStrategy(state.site?.url ?? null, demoPlanCard);
     },
     sitePluginUrl: () => "#",
     async getSiteSetup(): Promise<SiteSetup | null> {
@@ -4014,7 +4040,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getDzenFeed() {
       need();
       if (state.scenario === "failing") throw new ApiRequestError("busy", 503);
-      return { feed: "https://blog.example.ru/dzen.xml", managed: true, state: "ok", items: 4, recent: 4, bad: 0, ready: false, need: { items: 10, recent: 3, subscribers: 10 } };
+      return { feed: "https://blog.example.ru/dzen.xml", managed: true, plugin: false, state: "ok", items: 4, recent: 4, bad: 0, ready: false, need: { items: 10, recent: 3, subscribers: 10 } };
     },
     async connectVk(input) {
       need();
@@ -4171,7 +4197,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getAutoAccept() {
       need();
-      return { enabled: demoAutoAccept, turned_off: !demoAutoAccept, can_enable: !demoAutoAccept, stopped: releaseStop() }; // в демо режим выключен владельцем: видны все действия
+      return { enabled: demoAutoAccept, turned_off: !demoAutoAccept, can_enable: !demoAutoAccept, stopped: releaseStop(), ...indexStop(releaseStop()) }; // в демо режим выключен владельцем: видны все действия
     },
     async setAutoAccept(on) {
       need();
@@ -4183,7 +4209,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       const a = state.articles.find((x) => x.id === id);
       if (!a) throw new ApiRequestError("not_found", 404);
-      return withAnnouncements(a);
+      const stopped = a.status === "approved" || (demoAutoAccept && a.status === "in_review") ? releaseStop() : null;
+      return { ...withAnnouncements(a), ...(demoAutoAccept && a.status === "in_review" ? { auto_accept: true } : {}), ...(stopped === "index" ? { stopped, ...indexStop(stopped) } : {}) };
     },
     async repostAnnouncement(id) { // в демо вышедших анонсов нет
       need();
@@ -4224,6 +4251,41 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (channel === "site") throw new ApiRequestError("not_found", 404); // статью утверждает decideArticle
       if (!dr || sha !== `demo-${id}-${channel}-${dr.at}`) throw new ApiRequestError("stale_version", 409);
       demoDrafts.set(key, { ...dr, approved: on });
+      return withAnnouncements(a);
+    },
+    async drawPicture(id, channel, ask) { // демо не рисует: цвет картинки зависит от описания
+      const a = await demoDraftArticle(id, channel);
+      if (/\d{6}|@/.test(ask)) throw new ApiRequestError("ask_personal", 400);
+      const key = `${id}/${channel}`, p = demoPictures.get(key) ?? { list: [], current: null };
+      const made = `${channel}${p.list.length + 1}`;
+      p.list = [...p.list, { id: made, ask }];
+      demoPictures.set(key, p);
+      return demoRepaint(a, channel, made);
+    },
+    async setPicture(id, channel, picture) {
+      const a = await demoDraftArticle(id, channel);
+      if (picture !== null && !demoPictures.get(`${id}/${channel}`)?.list.some((x) => x.id === picture)) throw new ApiRequestError("not_found", 404);
+      return demoRepaint(a, channel, picture);
+    },
+    async getPostPicture(id, picture) {
+      need();
+      await delay(100);
+      const n = picture === "original" ? 0 : ["tg", "site"].map((c) => demoPictures.get(`${id}/${c}`)?.list.findIndex((x) => x.id === picture) ?? -1).find((x) => x >= 0) ?? -1;
+      if (n < 0) throw new ApiRequestError("not_found", 404);
+      const fill = picture === "original" ? "#12355b" : ["#ffd9c7", "#cfe6d8", "#dcd6f3"][n % 3];
+      return new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="${fill}"/><circle cx="640" cy="360" r="220" fill="#2451dc"/></svg>`], { type: "image/svg+xml" });
+    },
+    async savePictureTemplate(id, { name, text }) {
+      const a = await demoDraftArticle(id, "site");
+      if (!name.trim()) throw new ApiRequestError("template_name", 400);
+      const old = demoTemplates.find((t) => t.name === name.trim());
+      if (old) old.text = text; else demoTemplates.push({ id: `t${demoTemplates.length + 1}-${Date.now()}`, name: name.trim(), text });
+      return withAnnouncements(a);
+    },
+    async deletePictureTemplate(id, template) {
+      const a = await demoDraftArticle(id, "site");
+      const at = demoTemplates.findIndex((t) => t.id === template);
+      if (at >= 0) demoTemplates.splice(at, 1);
       return withAnnouncements(a);
     },
     async declineAnnouncement(id, channel) {
@@ -5607,6 +5669,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       await delay(300);
       demoRewrite.enabled = enabled;
+      return { ...demoRewrite };
+    },
+    async setDraftPictures(enabled) {
+      needAdmin();
+      await delay(300);
+      demoRewrite.pictures = { enabled, kop: enabled ? 672 : null };
       return { ...demoRewrite };
     },
     async getVkKey() {

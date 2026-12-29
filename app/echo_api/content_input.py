@@ -238,8 +238,8 @@ def _pages_text(db: Session, client: Client, pages: list) -> str:
     long_posts = client.dzen_url is not None and crosspost.enabled(db, client.id, "tg")
     at = now()
     hold = page_watch_gate.blocked(db, client.id, at)
-    return gen.site_pages_tsv(pages, hold, long_posts, post_results.standings(db, client.id, at),
-                             page_trials.running(db, client.id) is not None)
+    return gen.site_pages_tsv(pages, brief_mod.client_words(db, client.id), hold, long_posts,
+                             post_results.standings(db, client.id, at), page_trials.running(db, client.id) is not None)
 
 
 def _foreign(db: Session, client: Client, manifest: dict) -> bool:

@@ -1589,8 +1589,12 @@ Slug клиента это имя его папки статей `content/<slug>
 - **/admin/ai-keys, блок «Клиенты переделывают посты»**
   Виден и доступен только super_admin (решение 1929): расход и число просьб за месяц по Москве, предел на клиента, выключатель для всех.
   По умолчанию выключено: включать после «да» Кати на передачу текстов за границу и вместе со строкой в политике конфиденциальности.
-  `GET /api/admin/draft-rewrite`: `{enabled, has_key, month_kop, asks, clients, client_cap_kop, client_asks}`;
+  `GET /api/admin/draft-rewrite`: `{enabled, has_key, month_kop, asks, clients, client_cap_kop, client_asks, pictures: {enabled, kop}}`;
   `PUT {enabled}` требует недавнего подтверждения входа. `has_key: false`: нет рабочего ключа RouterAI, у клиентов поля просьбы нет.
+  `PUT .../pictures {enabled}`: картинки постов и статей по описанию (решение 1942), выключены отдельно;
+  рисует Google Gemini через RouterAI (`PICTURE_MODELS`): не включать, пока Катя не согласовала модель и в политике нет фразы о картинках (описание и заголовок уходят в Google);
+  409 `picture_price_unknown`, если каталог шлюза не назвал цену.
+  `kop`: наибольшая цена одной в день включения.
   Выключение не трогает готовые версии и «Утвердить», начатый запрос доходит до конца
 - **/admin/threads-app**
   Что делает: приложение Echo AI в Meta для Threads (решение 1762, docs/THREADS.md).

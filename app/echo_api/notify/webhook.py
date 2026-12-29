@@ -22,9 +22,9 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from echo_api import bank_income, crypto, tg_channel
+from echo_api import bank_income, crypto, labels, tg_channel
 from echo_api.database import get_db
-from echo_api.models import Client, NotifyChat, NotifyTgUpdate, TeamAlertChat, now
+from echo_api.models import Client, NotifyChat, NotifyTgUpdate, Site, TeamAlertChat, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import digest, link, profile, site_bot, team
 from echo_api.notify import report as notify_report
@@ -348,13 +348,18 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
     if result.status == "group_busy":
         return TEXT_GROUP_BUSY
     if result.status == "ok" and result.report:
-        name = notify_report.site_host(result.site) or digest.clean(result.client_name, 100)
-        return TEXT_REPORT % name + (TEXT_REPORT_PAUSED if result.paused else "")
+        return TEXT_REPORT % _shown(result.client_name, result.site) + (TEXT_REPORT_PAUSED if result.paused else "")
     if result.status == "ok":
-        return (TEXT_LINKED % digest.clean(result.client_name, 100)) + (TEXT_TOPIC if thread is not None else "")
+        return (TEXT_LINKED % _shown(result.client_name, result.site)) + (TEXT_TOPIC if thread is not None else "")
     if result.status == "chat_limit":
         return TEXT_LIMIT + (TEXT_LIMIT_REPORT if result.report else "")
     return TEXT_BAD_LINK if result.report else TEXT_BAD_CODE
+
+
+def _shown(name: str, site: Optional[str]) -> str:
+    """Чем назвать проект в Telegram: адрес сайта, как в отчетах. Название ИП это имя человека, за границу не уходит."""
+    hidden = labels.found(name, frozenset())
+    return notify_report.site_host(site) or ("без названия" if hidden else digest.clean(name, 100))
 
 
 def _stop(db: Session, chat_id: int, since: Optional[datetime] = None, thread: Optional[int] = None) -> Optional[str]:
@@ -379,7 +384,8 @@ def _stop(db: Session, chat_id: int, since: Optional[datetime] = None, thread: O
 
 
 def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
-    rows = db.execute(select(NotifyChat, Client.name).join(Client, Client.id == NotifyChat.client_id)
+    rows = db.execute(select(NotifyChat, Client.name, Site.url).join(Client, Client.id == NotifyChat.client_id)
+                      .outerjoin(Site, Site.client_id == NotifyChat.client_id)
                       .where(NotifyChat.tg_chat_id == chat_id, NotifyChat.status != "unlinked",
                              sql_text(link.person_allowed()))  # вход отключен: названий клиентов не называем
                       .order_by(NotifyChat.linked_at)).all()
@@ -393,11 +399,11 @@ def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
         return TEXT_NOTHING if chat_type == "private" else None
     if chat_type != "private":
         # в группе команду видит и вызывает любой участник: названий кабинетов и настроек не показываем
-        active = sum(1 for chat, _ in rows if chat.status == "active")
+        active = sum(1 for chat, _, _ in rows if chat.status == "active")
         return "К этому чату привязано кабинетов Echo AI: %d, активных: %d. Подробности в кабинете: Уведомления" % (
             len(rows), active)
     lines = ["Кабинеты, привязанные к этому чату:"]
-    for chat, name in rows:
+    for chat, name, site in rows:
         state = STATUS_LABELS.get(chat.status, chat.status)
         if chat.status == "active":
             if chat.paused_at is not None:
@@ -405,5 +411,5 @@ def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
             if not chat.kinds:
                 state += ", что присылать, не выбрано"
         frequency = FREQUENCY_LABELS.get(chat.frequency, chat.frequency)
-        lines.append("«%s»: %s, %s" % (digest.clean(name, 100), frequency, state))
+        lines.append("«%s»: %s, %s" % (_shown(name, site), frequency, state))
     return "\n".join(lines)

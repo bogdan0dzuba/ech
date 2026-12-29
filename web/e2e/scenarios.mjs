@@ -1600,6 +1600,73 @@ export const scenarios = {
     await noYo("доступ запрещен");
   },
 
+  // Просьба Кати 29.12: статью видно и меняют отдельно под каждый канал, картинка по своему описанию с шаблоном, все это прямо в плане месяца
+  async clientDrafts({ page, start, check, noOverflow, noYo, shot }) {
+    const phone = page.viewportSize().width <= 1000;
+    await start("connected", "/strategy?mock_plan=1&mock_posts=all");
+    const list = page.getByRole("list", { name: "План месяца" });
+    const row = list.getByRole("listitem").filter({ hasText: "Расчет воздухообмена склада" });
+    const pane = page.getByTestId("plan-topic");
+    await row.waitFor();
+    check(await row.getByText("Ждет «Утвердить»: Сайт", { exact: true }).isVisible(), "план: видно, что ждет клиента");
+    check(await row.getByText(/Утверждать не нужно: Telegram и Дзен, ВКонтакте, Threads/).isVisible(), "план: остальные каналы выйдут без клиента, Дзен вместе с Telegram");
+    check(await pane.isVisible() === !phone, phone ? "телефон: сначала только список тем" : "компьютер: статья, которая ждет клиента, уже открыта рядом");
+    await noOverflow("план месяца");
+    await shot("1131-plan");
+    await row.getByRole("button").click();
+    const tab = (name) => pane.getByRole("tab", { name });
+    const panel = pane.getByRole("tabpanel");
+    await tab(/^Telegram и Дзен/).waitFor();
+    if (phone) check(!(await list.isVisible()), "телефон: тема открылась вместо списка");
+
+    // текст: переделать только Telegram, полистать версии, утвердить
+    await tab(/^Telegram/).click();
+    await panel.getByLabel("Что изменить в тексте").fill("Короче");
+    await panel.getByRole("button", { name: "Переделать текст" }).click();
+    await panel.getByText("Версия 2 из 2").waitFor();
+    check(await visible(tab(/^Telegram.*ждет «Утвердить»/)), "после правки пост ждет «Утвердить»");
+    await panel.getByRole("button", { name: "Прежняя версия" }).click();
+    await panel.getByText("Версия 1 из 2").waitFor();
+    await panel.getByRole("button", { name: "Следующая версия" }).click();
+    await panel.getByText("Версия 2 из 2").waitFor();
+    await tab(/^ВКонтакте/).click();
+    check(await panel.getByText(/Версия \d/).count() === 0 && !/переписанный по вашей просьбе/.test(await panel.innerText()), "ВКонтакте остался прежним");
+    await tab(/^Telegram/).click();
+    await noOverflow("пост Telegram в плане");
+    await shot("1131-plan-telegram", true);
+
+    // картинка поста: описание, шаблон
+    await panel.getByLabel("Что нарисовать").fill("Склад с вентиляцией, вид сверху");
+    await panel.getByRole("button", { name: "Сохранить описание как шаблон" }).click();
+    await panel.getByLabel("Название шаблона").fill("Склад сверху");
+    await panel.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await panel.getByRole("group", { name: "Мои шаблоны картинок" }).getByRole("button", { name: "Склад сверху", exact: true }).waitFor();
+    await panel.getByRole("button", { name: /^Нарисовать/ }).click();
+    await panel.getByText("Картинка 2 из 2").waitFor();
+    check(await panel.getByText("Описание: «Склад с вентиляцией, вид сверху»").isVisible(), "картинка поста нарисована по описанию клиента");
+    await panel.getByRole("button", { name: "Утвердить", exact: true }).click();
+    check(await visible(tab(/^Telegram и Дзен$/)), "после «Утвердить» пометка с вкладки ушла");
+
+    // картинка статьи: тот же шаблон, своя картинка
+    await tab(/^Сайт/).click();
+    await panel.getByRole("group", { name: "Мои шаблоны картинок" }).getByRole("button", { name: "Склад сверху", exact: true }).click();
+    check(await panel.getByLabel("Что нарисовать").inputValue() === "Склад с вентиляцией, вид сверху", "шаблон из Telegram подставился у статьи");
+    await panel.getByRole("button", { name: /^Нарисовать/ }).click();
+    await panel.getByText("Описание: «Склад с вентиляцией, вид сверху»").waitFor();
+    await shot("1131-plan-site", true);
+    await noYo("план месяца со статьей");
+    await panel.getByRole("button", { name: "Утвердить", exact: true }).click();
+    if (phone) await page.getByRole("button", { name: "← К плану" }).click();
+    check(await visible(row.getByText("Утверждено: Сайт, Telegram и Дзен", { exact: true })), "метки в плане обновились сами");
+    const orig = page.viewportSize();
+    for (const width of [320, 768, 1024, 1280]) {
+      await page.setViewportSize({ width, height: orig.height });
+      await afterResize(page);
+      await noOverflow(`план месяца ${width} px`);
+    }
+    await page.setViewportSize(orig);
+  },
+
   async promotionHold({ page, start, check, noOverflow, shot }) {
     for (const [state, label] of [["paused", "Продвижение приостановлено"], ["scheduled", "Начало работ запланировано"]]) {
       await start("connected", `/articles?mock_promotion=${state}`);

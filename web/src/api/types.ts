@@ -732,15 +732,27 @@ export interface ArticleSummary {
   waits_numbers?: boolean;
   /** Почему готовая статья не выйдет сама в назначенный день. Нет поля: ничего не мешает. */
   stopped?: ReleaseStop | null;
+  /** Только в карточке статьи и только при stopped: index. */
+  stopped_index?: IndexStop | null;
 }
 /** Что держит выход статей на сайт (app/echo_api/release_stop.py). */
 export type ReleaseStop = "held" | "paused" | "place" | "setup" | "index" | "publisher" | "merge";
+/** Подробность причины index (release_stop.index_detail): почему, идет ли проверка (needs_google: стоит из-за доступа к Google, starts_itself: включится сама ближайшим проходом), день следующей (ГГГГ-ММ-ДД), принимает ли потом запрос человек. */
+export interface IndexStop {
+  why: "share" | "recent" | "both" | "low" | "unchecked" | "stale" | "no_data";
+  checking: boolean;
+  needs_google: boolean;
+  starts_itself: boolean;
+  next_check: string | null;
+  then_merge: boolean;
+}
 /** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. can_enable: включить может владелец проекта. */
 export interface AutoAccept {
   enabled: boolean;
   turned_off: boolean;
   can_enable?: boolean;
   stopped?: ReleaseStop | null;
+  stopped_index?: IndexStop | null;
 }
 export type ArticleSiteState =
   // held: PR держит запрет новых статей (docs/PAGE-WATCH.md, раздел 3), сольем сами
@@ -778,6 +790,20 @@ export interface ArticleDetail extends ArticleSummary {
   announcements?: Announcement[];
   /** Черновик статьи на сайте, который клиент может переделать. null: статья уже ушла. Нет поля: прежний сервер. */
   site_draft?: PostDraft | null;
+  /** Картинка статьи по описанию клиента: ее видно на странице и в карточке ссылки у ВКонтакте и Threads. null: статья уже ушла. Нет поля: прежний сервер. */
+  site_picture?: PostPictures | null;
+  /** Описания картинок, которые клиент сохранил: одни на весь проект. */
+  picture_templates?: PictureTemplate[];
+}
+export interface PictureTemplate { id: string; name: string; text: string }
+/** Картинка поста Telegram или статьи (publishing/pictures.py). current: какая стоит, null: та, что была до просьб. original: ее слова или подпись, null: ее не было. */
+export interface PostPictures {
+  can_draw: boolean;
+  left: number;
+  current: string | null;
+  original: string | null;
+  busy: boolean;
+  versions: { id: string; ask: string }[];
 }
 /** text: призыв этого поста; fits false: в пост не поместился, выйдет без него; common: призыв для всех постов сети; last: прошлый призыв, подставить в новый. */
 export interface AnnouncementCall { text: string; fits: boolean; common: string; last: string }
@@ -799,6 +825,8 @@ export interface Announcement {
   to_dzen?: boolean;
   /** Черновик, который клиент может переделать. null: пост уже ушел или не выйдет. Нет поля: прежний сервер. */
   draft?: PostDraft | null;
+  /** Картинка по описанию клиента, только у Telegram. null: у этой сети или уже поздно. Нет поля: прежний сервер. */
+  picture?: PostPictures | null;
 }
 /** Платная переделка черновиков: выключатель и расход месяца (суперадмин). */
 export interface DraftRewriteState {
@@ -809,6 +837,8 @@ export interface DraftRewriteState {
   clients: number;
   client_cap_kop: number;
   client_asks: number;
+  /** Картинки по описанию. kop: наибольшая цена одной в день включения. Нет поля: прежний сервер. */
+  pictures?: { enabled: boolean; kop: number | null };
 }
 /** Черновик поста (publishing/rewrite.py). edited: клиент менял текст, без approved пост не выйдет. */
 export interface PostDraft {
@@ -2187,7 +2217,7 @@ export interface AdminAttentionArticle {
   title: string;
   status: "revision_requested" | "rejected";
   comment: string;
-  /** Виды найденных в комментарии персональных данных (пусто: не найдены). */
+  /** Личные данные в комментарии, которые сервер не смог заменить метками (пусто: все заменены). */
   comment_pii: string[];
   content_sha256: string;
   updated_at: string;
@@ -3812,6 +3842,17 @@ export interface StrategyPlanItem {
   url: string | null;
   /** Готовая статья ждет решения клиента: сама не выйдет. */
   needs_client?: boolean;
+  /** Заголовок статьи этой темы. */
+  title?: string | null;
+  /** Где стоит текст каждого канала. Канала, куда статья не пойдет, здесь нет. */
+  channels?: PlanChannel[];
+}
+/** out вышло, approved текст утвержден (пост клиентом, статья еще и системой), waits ждет «Утвердить», auto утверждать не нужно, sent отправлено и ждем итога, failed не вышло. */
+export type PlanChannelState = "out" | "approved" | "waits" | "auto" | "sent" | "failed";
+export interface PlanChannel {
+  channel: string;
+  state: PlanChannelState;
+  to_dzen: boolean;
 }
 export interface StrategyPlanView {
   /** График: нет данных, пока нет плана или потолка статей в месяц; `basis` approved от даты согласования, preview «если согласовать сегодня». */
@@ -4246,6 +4287,8 @@ export interface DzenFeed {
   feed: string | null;
   /** Ленту кладет Echo AI (блог на поддомене). Нет: ее ставит тот, кто ведет сайт. */
   managed: boolean;
+  /** Ленту отдает плагин Echo AI Connect на сайте клиента. */
+  plugin: boolean;
   /** no_data: прочитать не вышло. cyrillic: Дзен не берет ленту с кириллического домена. blog_wait: блог еще не подключен. */
   state: "ok" | "blog_wait" | "not_found" | "broken" | "no_data" | "no_site" | "cyrillic";
   items: number;
@@ -5193,6 +5236,15 @@ export interface Api {
   setDraftVersion(id: string, channel: string, version: string): Promise<ArticleDetail>;
   /** PUT /api/articles/{id}/announcements/{channel}/approve (только владелец): утвердить измененный черновик или снять согласие. */
   approveDraft(id: string, channel: string, body: { sha: string; on: boolean }): Promise<ArticleDetail>;
+  /** POST /api/articles/{id}/announcements/{tg или site}/picture: нарисовать картинку по описанию. Ответ до нескольких минут. */
+  drawPicture(id: string, channel: string, ask: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{tg или site}/picture: поставить прежнюю картинку. null: ту, что была до просьб. */
+  setPicture(id: string, channel: string, picture: string | null): Promise<ArticleDetail>;
+  /** GET /api/articles/{id}/pictures/{номер или original}: original это обложка поста, которую рисует сервер. */
+  getPostPicture(id: string, picture: string): Promise<Blob>;
+  /** POST /api/articles/{id}/picture-templates: сохранить описание, то же имя заменяет прежнее. */
+  savePictureTemplate(id: string, body: { name: string; text: string }): Promise<ArticleDetail>;
+  deletePictureTemplate(id: string, template: string): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/repost (только владелец): удалить вышедший пост и опубликовать анонс заново. */
   repostAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
@@ -5245,6 +5297,8 @@ export interface Api {
   /** /api/admin/draft-rewrite: переделка черновиков клиентами, только super_admin. */
   getDraftRewrite(): Promise<DraftRewriteState>;
   setDraftRewrite(enabled: boolean): Promise<DraftRewriteState>;
+  /** PUT /api/admin/draft-rewrite/pictures: 409 picture_price_unknown, если каталог шлюза не назвал цену. */
+  setDraftPictures(enabled: boolean): Promise<DraftRewriteState>;
   /** /api/admin/vk-key: смотреть может раздел «Ключи ИИ», менять только super_admin. */
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;

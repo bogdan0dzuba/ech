@@ -98,3 +98,8 @@ def render_variant(body: str, *, article_url: str, site_url: str, key: str, chan
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def post_sha(body_sha256: str, picture_sha256: str | None) -> str:
+    """Версия поста, который менял клиент: текст и своя картинка вместе, согласие дается обоим сразу."""
+    return body_sha256 if picture_sha256 is None else sha256_text(body_sha256 + "\n" + picture_sha256)

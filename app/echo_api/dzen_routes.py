@@ -74,8 +74,10 @@ def get_reader():
 def get_feed(cur: Current = Depends(current), db: Session = Depends(get_db), reader=Depends(get_reader)):
     """Лента полных статей: где лежит и выполнены ли условия Дзена. Читает сайт клиента, поэтому отдельно от адреса."""
     url, managed, wait = dzen_feed.place(db, cur.client.id)
-    out = {"feed": url, "managed": managed, "need": {"items": dzen_feed.NEED_ITEMS, "recent": dzen_feed.NEED_RECENT,
-                                                     "subscribers": dzen_feed.NEED_SUBSCRIBERS}}
+    plugin = None if managed else dzen_feed.by_plugin(db, cur.client.id, url)
+    url = url if plugin is None else plugin + dzen_feed.FILE
+    need = {"items": dzen_feed.NEED_ITEMS, "recent": dzen_feed.NEED_RECENT, "subscribers": dzen_feed.NEED_SUBSCRIBERS}
+    out = {"feed": url, "managed": managed, "plugin": plugin is not None, "need": need}
     if wait:
         return reply({**out, "state": dzen_feed.BLOG_WAIT, **dzen_feed.NOTHING, "ready": False})
     if not _slots.acquire(blocking=False):
@@ -83,6 +85,11 @@ def get_feed(cur: Current = Depends(current), db: Session = Depends(get_db), rea
     try:
         db.rollback()  # соединение с базой не держим, пока отвечает чужой сайт
         found = reader(url)
+        if plugin is not None and found["state"] in (dzen_feed.NOT_FOUND, dzen_feed.BROKEN):
+            spare = plugin + dzen_feed.SPARE
+            other = reader(spare)
+            if other["state"] == dzen_feed.OK:
+                out["feed"], found = spare, other
     finally:
         _slots.release()
     return reply({**out, **found, "ready": dzen_feed.ready(found)})

@@ -9,12 +9,13 @@ from helpers import ORIGIN, sign_in
 from sqlalchemy import select
 
 from echo_api import brief as brief_svc
-from echo_api import pii
+from echo_api import labels, pii
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import Brief, PlatformAuditLog
 
 H = {"Origin": ORIGIN}
+CARD = "перевод на карту 4276 1234 5678 9014"  # номер вымышлен; меткой не заменяется, поле останавливает анкету
 FULL = {"company": "ВентПром", "services": "Монтаж вентиляции", "regions": "Челябинск"}
 
 
@@ -231,11 +232,31 @@ def test_client_sees_public_view(web, db, gw):
 
 def test_findings_per_field_without_fragments(web, db, gw):
     sign_in(web)
-    put(web, {**FULL, "experience": "Основатель Иван Петрович Сидоров, тел +7 912 345-67-89"})
+    put(web, {**FULL, "experience": f"Основатель Иван Петрович Сидоров, {CARD}, почта ivan sobaka mail tochka ru"})
     v = pub(web)
     assert v["ready"] is False
-    assert {(f["field"], f["kind"]) for f in v["findings"]} == {("experience", "ФИО"), ("experience", "телефон")}
+    assert {(f["field"], f["kind"]) for f in v["findings"]} == {("experience", "банковская карта"),
+                                                                ("experience", "email")}
     assert all(set(f) == {"field", "kind"} for f in v["findings"])
+
+
+def test_people_and_contacts_leave_as_labels(web, db, gw):
+    """Катя 29.12.2026: личные данные клиентов за границу не уходят, вместо них метки. Анкету это не останавливает."""
+    sign_in(web)
+    clean = brief_svc.public_text(FULL)
+    assert brief_svc.LABELS_NOTE not in clean and "ИМЯ" not in clean  # нечего прятать: текст прежний байт в байт
+    put(web, {**FULL, "company": "Салон Анна\nОснователь Иван Петрович Сидоров", "tone": "Как у Анны Беловой",
+              "experience": "Мастер Ольга ведет прием, тел +7 912 345-67-89, olga@firma.ru",
+              "facts": "Ольга училась в Москве, ставит котлы Бакси"})
+    v = pub(web)
+    assert v["ready"] and v["findings"] == [] and brief_svc.LABELS_NOTE in v["text"]
+    assert pii.kinds(labels.LABEL.sub("•", v["text"]), names=False) == []
+    for secret in ("Иван", "Сидоров", "Ольга", "Белов", "912", "olga"):
+        assert secret not in v["text"], secret
+    assert "Салон Анна\nОснователь ЛИЧНОЕ1" in v["text"]  # название компании остается
+    assert "Мастер ИМЯ1 ведет прием, тел ЛИЧНОЕ2, ЛИЧНОЕ3" in v["text"]
+    assert "ИМЯ1 училась в Москве, ставит котлы Бакси" in v["text"]  # та же метка, город и марка на месте
+    assert v["text"] == pub(web)["text"]  # номера меток устойчивы: sha одобрения не меняется сам
 
 
 def test_public_view_needs_login(web, db, gw):
@@ -318,7 +339,7 @@ def test_pii_and_incomplete_block_approve_and_export(web, db, gw, monkeypatch):
     put(petr, {"company": "ВентПром"})
     sha = admin.get(url(cid)).json()["full_sha"]
     assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).json() == {"error": "incomplete"}
-    put(petr, {**FULL, "experience": "Директор Иван Иванович Сидоров"})
+    put(petr, {**FULL, "experience": CARD})
     sha = admin.get(url(cid)).json()["full_sha"]
     assert admin.post(url(cid, "/approve"), json={"sha": sha}, headers=H).json() == {"error": "pii_found"}
     # даже если владелец когда-то просмотрел чистую версию, новая находка выгрузку не откроет
@@ -326,7 +347,7 @@ def test_pii_and_incomplete_block_approve_and_export(web, db, gw, monkeypatch):
     good = admin.get(url(cid)).json()["full_sha"]
     admin.post(url(cid, "/approve"), json={"sha": good}, headers=H)
     row = db.get(Brief, cid)
-    row.data = {**row.data, "experience": "Звоните +7 912 345-67-89"}  # правка мимо API, хеш уже другой
+    row.data = {**row.data, "experience": CARD}  # правка мимо API, хеш уже другой
     db.commit()
     assert admin.post(url(cid, "/export"), json=exp(good), headers=H).json() == {"error": "stale"}
     new = admin.get(url(cid)).json()
@@ -469,10 +490,11 @@ def test_business_names_with_given_names_are_not_pii_in_name_fields(web, db, gw)
     put(web, {"company": "Салон Анна", "services": "Стрижки", "regions": "Город Владимир, Город Ярославль",
               "competitors": "Студия Виктория, Кафе Максим"})
     assert pub(web)["findings"] == [] and pub(web)["ready"]
-    put(web, {"services": "Работает мастер Иван Петров"})  # в остальных полях имя ловится
-    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("services", "ФИО")}
+    assert "ИМЯ" not in pub(web)["text"] and "ЛИЧНОЕ" not in pub(web)["text"]
+    put(web, {"services": "Работает мастер Иван Петров"})  # в остальных полях имя прячется
+    assert "Работает мастер ЛИЧНОЕ1" in pub(web)["text"]
     put(web, {"services": "Стрижки", "company": "ИП Иванов Иван"})  # предприниматель это ПДн даже в названии
-    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    assert "Иванов" not in pub(web)["text"] and "ЛИЧНОЕ1" in pub(web)["text"]
 
 
 def test_long_company_description_is_checked_for_names(web, db, gw):
@@ -480,9 +502,9 @@ def test_long_company_description_is_checked_for_names(web, db, gw):
     sign_in(web)
     put(web, {"company": "Монтаж вентиляции.\n\nДиректор компании Анна Смирнова лично выезжает на объекты.",
               "services": "Монтаж", "regions": "Казань"})
-    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    assert "Директор компании ЛИЧНОЕ1 лично" in pub(web)["text"]
     put(web, {"company": "Директор Анна Смирнова лично выезжает на объекты " + "и " * 60})  # длинная одна строка
-    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    assert "Директор ЛИЧНОЕ1 лично" in pub(web)["text"]
 
 
 def test_company_name_line_stays_name_free_with_description_below(web, db, gw):
@@ -490,13 +512,13 @@ def test_company_name_line_stays_name_free_with_description_below(web, db, gw):
     sign_in(web)
     put(web, {"company": "Салон Анна\nСтрижки и окрашивание.\nРаботаем с 2010 года", "services": "Стрижки",
               "regions": "Казань"})
-    assert pub(web)["findings"] == []
-    put(web, {"company": "Салон Анна " + "я" * 89})  # первая строка ровно 100 знаков: название, имя из словаря не ловим
-    assert pub(web)["findings"] == []
-    put(web, {"company": "Директор Анна Смирнова " + "я" * 78})  # 101 знак одной строкой: описание, имя ловится
-    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    assert "Салон Анна\n" in pub(web)["text"]
+    put(web, {"company": "Салон Анна " + "я" * 89})  # первая строка ровно 100 знаков: название
+    assert "Салон Анна " in pub(web)["text"]
+    put(web, {"company": "Салон Анна " + "я" * 90})  # 101 знак одной строкой: описание, имя прячется
+    assert "Анна" not in pub(web)["text"]
     put(web, {"company": "Салон Анна\nДиректор Анна Смирнова выезжает"})  # имя человека ниже первой строки
-    assert {(f["field"], f["kind"]) for f in pub(web)["findings"]} == {("company", "ФИО")}
+    assert "Салон Анна\nДиректор ЛИЧНОЕ1 выезжает" in pub(web)["text"]
 
 
 # ---------- повторная приемка PR 311 ----------

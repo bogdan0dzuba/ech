@@ -520,6 +520,9 @@ def test_plan_slug_clash_inside_plan_gets_suffix():
         def execute(self, *_):
             return []
 
+        def get(self, *_):  # и анкеты нет
+            return None
+
     cards = [{"key": "k%d" % i, "query": q, "intent": "покупка", "asset": "таблица размеров", "decision": "new",
               "nearest": None, "demand": None} for i, q in enumerate(("шкаф купе", "Шкаф-купе!"))]
     rows, skipped = gen.rows_of(Db(), "cid", cards)
@@ -561,6 +564,9 @@ class FakeDb:
     def execute(self, *_):
         return [(s,) for s in self.taken]
 
+    def get(self, *_):  # анкеты нет
+        return None
+
 
 def card(i, q, decision="new", nearest=None, asset="таблица размеров", demand=None):
     return {"key": "k%d" % i, "query": q, "intent": "покупка", "asset": asset, "decision": decision,
@@ -585,6 +591,9 @@ def test_pii_in_topic_query_or_asset_is_not_exported(web, db, gw, monkeypatch):
     rows, skipped = gen.rows_of(FakeDb(), "cid", [card(0, "iPhone 15 чехол"), card(1, "ГОСТ 12345-67 сталь"),
                                                   card(2, "Петр Первый биография")])
     assert len(rows) == 3 and skipped == []
+    # имя с фамилией строчными, как в запросе поиска
+    rows, skipped = gen.rows_of(FakeDb(), "cid", [card(0, "стоматолог анна смирнова отзывы")])
+    assert rows == [] and "имя человека" in skipped[0]["reason"]
 
 
 def test_suffix_slug_does_not_hit_existing_article():

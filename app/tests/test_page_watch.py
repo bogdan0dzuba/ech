@@ -9,7 +9,7 @@ from datetime import timedelta
 import pytest
 from helpers import ORIGIN
 from sqlalchemy import func, select, text, update
-from test_google_metrics import FakeGoogle, genv, ggw  # noqa: F401  (фикстуры)
+from test_google_metrics import FakeGoogle, connect, genv, ggw  # noqa: F401  (фикстуры)
 from test_google_metrics import world as gworld
 from test_publisher import FakeChannel, FakeClock, Platform, Source, make_client, new_article, pub, publisher
 from test_repo_auto_merge import opened
@@ -21,6 +21,7 @@ from echo_api import connections as conns
 from echo_api import google_api as ga
 from echo_api import page_watch as pw
 from echo_api import page_watch_gate as gate
+from echo_api import publish_connection
 from echo_api import webmaster_sitemap as sm
 from echo_api.collect_budget import Budget
 from echo_api.database import session_factory
@@ -1391,3 +1392,27 @@ def test_own_hold_lifted_before_first_check_promises_nothing(cid, ggw, web, db):
     assert save(web, False)["auto"] is None and not gate.blocked(db, cid, now())
     go(cid, ggw, *stuck(gate.AUTO_MIN_STUCK))
     assert row(db, cid).auto_state == "held"
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+def test_stopped_articles_tell_who_turned_the_check_off(cid, web, db, ggw, monkeypatch, by_hand):  # noqa: F811
+    """Затор держит статьи. Проверку выключил человек: сама не включится. Отключали Google: ближайший проход вернет."""
+    monkeypatch.setattr(publish_connection, "status", lambda *a: {
+        "state": "connected", "reason": None, "format_wait": None, "publisher": "on", "merge": None})
+
+    def told():
+        return web.get("/api/articles/auto-accept").json().get("stopped_index")
+
+    go(cid, ggw, Api(default=NOT_TAKEN), site_of(*paths(60)))
+    assert (told()["checking"], told()["starts_itself"]) == (True, False)
+    if by_hand:
+        web.put("/api/site/page-watch/settings", headers=H, json={"enabled": False, "hold_new": True})
+    else:
+        web.delete("/api/connections/google", headers=H)
+        assert (told()["needs_google"], told()["starts_itself"]) == (True, False)
+        connect(web, None, ggw)
+        db.execute(update(Site).where(Site.client_id == cid).values(gsc_site_url="sc-domain:example.ru"))
+        db.commit()
+    assert (told()["checking"], told()["needs_google"], told()["starts_itself"]) == (False, False, not by_hand)
+    pw.run(session_factory(), ggw, Api(), site_of(*paths(60)))
+    assert (told() is None) is not by_hand

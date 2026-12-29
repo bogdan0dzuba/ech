@@ -161,7 +161,7 @@ def test_masked_list_is_empty_without_permission(outside, db, monkeypatch, how):
     elif how == "changed":
         brief.data = {**brief.data, "topic": "окна"}
     elif how == "found_personal":
-        brief.data = {**brief.data, "topic": "звоните 8 917 123-45-67"}
+        brief.data = {**brief.data, "topic": "перевод на карту 4276 1234 5678 9014"}
         brief.approved_sha = brief_mod.public_state(db, outside, brief)["full_sha"]
     elif how == "deletion":
         db.add(DeletionRequest(client_id=outside, client_ref=str(outside), status="new"))

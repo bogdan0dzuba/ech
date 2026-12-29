@@ -541,6 +541,9 @@ def test_company_named_with_a_noun_keeps_its_name():
     text = "Клиника Белка Анна Ивановна"
     assert Labels().hide(text, keep=labels.public_words("Клиника Белка")) == "Клиника Белка ЛИЧНОЕ1"
     assert Labels().hide(text, keep=KEEP) == "Клиника ЛИЧНОЕ1"
+    # «Береза» частая фамилия: такая прячется и в клинике с этим названием
+    birch = "Клиника Береза А. И."
+    assert Labels().hide(birch, keep=labels.public_words("Клиника Береза")) == "Клиника ЛИЧНОЕ1"
 
 
 @pytest.mark.parametrize("text,seen", [

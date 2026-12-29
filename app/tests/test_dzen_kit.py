@@ -142,6 +142,15 @@ def test_find_skips_bad_icons():
     assert k.find(site, Fetcher(huge)) is None
 
 
+def test_find_skips_an_icon_moved_to_http():
+    class Moved(Fetcher):
+        def get(self, url, limit):
+            page = url == "https://kuhni.ru/"
+            return Answer(url, body=b"<p>") if page else Answer("http://kuhni.ru/a.png", body=png())
+
+    assert k.find("https://kuhni.ru/", Moved({})) is None
+
+
 def test_find_skips_an_error_page_with_a_picture():
     class Missing(Fetcher):
         def get(self, url, limit):

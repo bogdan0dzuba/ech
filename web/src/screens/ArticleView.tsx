@@ -11,6 +11,7 @@ import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, releaseStatus, releaseStopLink, releaseStopText, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { channelTab, editsDrafts, PostPanel } from "./articles/Announcements";
+import { channelLabel } from "./articles/channelLabel";
 import { ArticleImage } from "./articles/ArticleImage";
 import { DraftEdit, SITE_ERROR, useDraftAct } from "./articles/DraftEdit";
 import { drawsPicture, PostPicture } from "./articles/PostPicture";
@@ -212,7 +213,7 @@ export function ArticleCard({ id, embedded = false, channel, stamp = 0, onChange
   const release = releaseStatus(a);
   const posts = saved ? [] : a.announcements ?? [];
   const siteWaits = !!a.site_draft?.edited && !a.site_draft.approved;
-  const tabs = [{ id: "site", label: "Сайт", mark: siteWaits ? "ждет «Утвердить»" : undefined }, ...posts.map(channelTab)];
+  const tabs = [{ id: "site", label: channelLabel({ channel: "site", to_dzen: a.to_dzen }), mark: siteWaits ? "ждет «Утвердить»" : undefined }, ...posts.map(channelTab)];
   const tab = channel ?? tabs.find((t) => t.id === params.get("channel"))?.id ?? "site";
   const noText = tabs.every((t) => t.id !== tab);
   const pick = (channel: string) => setParams((p) => { p.set("channel", channel); return p; }, { replace: true });
@@ -300,6 +301,7 @@ export function ArticleCard({ id, embedded = false, channel, stamp = 0, onChange
         <div className="draft-cols" data-two={!!draft || asks}>
           <div className="stack">
             {a.client_comment && <Banner kind="info"><b>{decides(me) ? "Ваш комментарий" : "Комментарий клиента"}:</b> {a.client_comment}</Banner>}
+            {a.to_dzen && !saved && <p className="small muted">Дзен возьмет эту статью с сайта, отдельно менять ее не нужно. Вышла ли она в канале, видно в Студии Дзена.</p>}
             <section className="card stack">
               {(channel || offer) && <div className="row"><h2>Статья на сайте</h2>{offer && <Badge tone="warn">Новый вариант</Badge>}</div>}
               {isTeam(me) && <p className="small muted">Описание для поиска: {a.meta_description || "нет данных"}</p>}

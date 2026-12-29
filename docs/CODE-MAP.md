@@ -110,10 +110,10 @@
 
 Панель контрольных вопросов, замеры ответов нейросетей, расходы и лимиты, выводы для команды.
 
-- Сервер: `ai_answer` `ai_insights` `ai_keys` `ai_panel*` `ai_probe_*` `ai_providers` `ai_results` `admin_ai_*`
+- Сервер: `ai_answer` `ai_insights` `ai_keys` `ai_launch` `ai_panel*` `ai_probe_*` `ai_providers` `ai_results` `admin_ai_*`
 - Кабинет: `screens/AiVisibility*` `screens/aiVisibility*` `admin/AiKeys*` `admin/aiKeys*` `admin/AiProbe*` `admin/aiProbe*` `admin/AiPanelEditor*` `api/aiProbe*`
 - Документы: `CABINET.md` `AI-VISIBILITY.md` `AI-PROBE-PROVIDERS.md` `AI-PROBE-STORAGE.md` `AI-INSIGHTS.md`
-- Тесты сервера: `cd app && pytest -q tests/test_ai_answer.py tests/test_ai_insights.py tests/test_ai_panel*.py tests/test_ai_probe_*.py tests/test_ai_results.py tests/test_admin_ai_*.py`
+- Тесты сервера: `cd app && pytest -q tests/test_ai_answer.py tests/test_ai_insights.py tests/test_ai_launch.py tests/test_ai_panel*.py tests/test_ai_probe_*.py tests/test_ai_results.py tests/test_admin_ai_*.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/AiVisibility src/screens/aiVisibility src/admin/AiKeys src/admin/aiKeys src/admin/AiProbe src/admin/aiProbe src/admin/AiPanelEditor src/api/aiProbe`
 
 ## [Бесплатный аудит](code-map/audit.md)

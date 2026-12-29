@@ -141,7 +141,8 @@ def find(site: str, fetcher=None) -> bytes | None:
             got = fetcher.get(url, ICON_LIMIT)
         except site_probe.ProbeError:
             continue
-        if got.status == 200 and not got.truncated:
+        # переадресация бывает на http: такой значок не берем
+        if got.status == 200 and not got.truncated and urlsplit(got.url).scheme == "https":
             done = square(got.body)
             if done:
                 return done

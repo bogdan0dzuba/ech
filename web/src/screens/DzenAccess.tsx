@@ -6,7 +6,8 @@ import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
 import { Banner } from "../ui/kit";
 import { DzenFeed } from "./DzenFeed";
-import { type ChannelState, useChannelState } from "./channelState";
+import { DzenKit } from "./DzenKit";
+import { type ChannelState, DZEN_ASKS, useChannelState } from "./channelState";
 import { useHashAnchor } from "../ui/useHashAnchor";
 
 const ERRORS: Record<string, string> = {
@@ -115,7 +116,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
     void act(() => api.saveDzenAccess(url.trim()), "Адрес сохранен.");
   };
 
-  useChannelState(onState, data ? (data.url ? "active" : "none") : null, loading, false, data?.url ? data.url.replace("https://", "") : null, { url: data?.url, feed: data?.setup?.status === "accepted" });
+  useChannelState(onState, data ? (data.url ? "active" : "none") : null, loading, false, data?.url ? data.url.replace("https://", "") : null, { url: data?.url, feed: data?.setup?.status === "accepted", asks: data?.setup?.ask && DZEN_ASKS[data.setup.ask] });
   return (
     <section className="card stack tg-card" id="dzen" ref={root} aria-labelledby="dzen-h">
       <div className="panel-title"><h2 id="dzen-h">Дзен</h2></div>
@@ -133,6 +134,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
             {data.url && <button className="btn ghost" type="button" disabled={busy} onClick={() => void act(() => api.removeDzenAccess(), "Адрес убран. Перенос постов отключают в самом Дзене.")}>Убрать адрес</button>}
           </div>
         </form> : <p className="small muted">Каналом управляет владелец проекта.</p>}
+        {owner && <DzenKit key={me.client.id} channel={data.url} enough={(data.setup?.subscribers ?? 0) >= 10 || !!data.setup?.status} />}
         {data.url ? <DzenFeed key={data.url} setup={data.setup} check={check} owner={owner} busy={busy} act={act} telegram={data.telegram !== null} onReady={setReady} /> : <p className="small muted">Укажите адрес канала, и мы покажем следующие шаги.</p>}
         <details open={!ready} data-dzen-telegram>
           <summary>{data.setup?.status === "accepted" ? "Посты из Telegram" : ready ? "Пока лента не принята: посты из Telegram" : "Посты из Telegram"}</summary>

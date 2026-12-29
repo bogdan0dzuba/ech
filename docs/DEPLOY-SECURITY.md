@@ -37,6 +37,7 @@ Issue #617 (находки A3-01, A4-01, A4-02 аудита 16.12.2026), реш�
 - `beget`: `beget-api.yml`, `dns.yml` (секреты Beget, docs/BEGET-API.md, раздел «Окружение GitHub `beget`»).
 - `generation`: `content-generate.yml`, `pilot-articles.yml`, ключ модели `router_ai_ru` (запасной путь генерации, решение 49).
   Тем же ключом `draft-trial.yml` делает пробный запрос переделки и картинки (решение 1942): права на запись нет, выдуманные тексты, до 30 рублей за запуск.
+  `ai-launch.yml` (окружение `production`) один раз переносит его и ключ Yandex Search API в «Ключи ИИ» кабинета (решение 1988): секреты получает только шаг `keys`, по SSH они идут стандартным вводом.
 - Каждое окружение: Deployment branches = Selected branches, правило `main`; «Allow administrators to bypass configured protection rules» выключено.
 - `SSH_HOST`, `SSH_USER`, `SSH_KNOWN_HOSTS` не секретны и могут остаться на уровне репозитория; `SSH_PRIVATE_KEY` только в окружениях.
 - Значение секрета из GitHub прочитать нельзя: перенести ключ SSH можно, только если исходный ключ сохранен у владельца; иначе ключ меняется (раздел А, шаг 3, этап 2).

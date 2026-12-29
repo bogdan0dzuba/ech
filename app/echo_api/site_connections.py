@@ -10,7 +10,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
-from echo_api import client_stage, publish_connection, service_hold
+from echo_api import client_stage, dzen_setup, publish_connection, service_hold
 from echo_api import webmaster as wm
 from echo_api.models import (
     Client,
@@ -21,6 +21,7 @@ from echo_api.models import (
     TgChannel,
     ThreadsChannelAccess,
     VkChannelAccess,
+    now,
 )
 from echo_api.notify import link
 from echo_api.notify import report as notify_report
@@ -144,7 +145,13 @@ def view(db: Session, client_id, owner: bool = False) -> list[dict]:
             at=threads.checked_at.isoformat() if threads.checked_at else None,
             url="https://www.threads.com/@%s" % threads.username, autopost=crosspost.enabled(db, client_id, "threads"))
     dzen = db.scalar(select(Client.dzen_url).where(Client.id == client_id))  # адрес со слов владельца, перенос не видим
-    add("dzen", "on" if dzen else "off", dzen and dzen.removeprefix("https://"), url=dzen, optional=not dzen)
+    try:
+        said = dzen_setup.news(db, client_id, now())
+    except Exception:  # noqa: BLE001 - как у сайта выше: сбой чтения не роняет весь список
+        db.rollback()
+        said = None
+    add("dzen", "act" if said else "on" if dzen else "off", dzen and dzen.removeprefix("https://"), url=dzen,
+        optional=not dzen, note=said and said[0])
     if owner:
         state, name, note = _notify(db, client_id)
         add("notify", state, name, note=note, optional=state == "off")

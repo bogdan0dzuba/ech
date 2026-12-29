@@ -41,7 +41,7 @@ const GOOGLE_REASON: Record<string, string> = {
 };
 
 const REASON: Record<string, string> = {
-  site_missing: "Адрес сайта не указан. Добавьте его на странице «Подключения».",
+  site_missing: "Адрес сайта не указан.",
   not_checked_yet: "Эту проверку еще не запускали.",
   not_collected_yet: "Эти данные еще не собирались: сбор еще не подключен или первый сбор не прошел. Пока чисел нет.",
   first_collect: "Собираем первые числа прямо сейчас, обычно это несколько минут. Обновите страницу чуть позже.",
@@ -73,8 +73,8 @@ const REASON: Record<string, string> = {
   unknown: "Причина неизвестна.",
   other_site: "Проверка относится к другому адресу. Запустите ее заново для текущего сайта.",
   site_unreachable: "Сайт не удалось проверить.",
-  host_not_selected: "Не выбран сайт в Вебмастере. Выберите его на странице «Подключения».",
-  counter_not_selected: "Не выбран счетчик Метрики. Выберите его на странице «Подключения».",
+  host_not_selected: "Не выбран сайт в Вебмастере.",
+  counter_not_selected: "Не выбран счетчик Метрики.",
   host_mismatch: "Выбранный сайт в Вебмастере не совпадает с адресом сайта.",
   verification_needed: "Права на сайт в Вебмастере не подтверждены. Подтвердите их на странице «Подключения».",
   verification_failed: "Яндекс не смог подтвердить права на сайт. Подробности на странице «Подключения».",
@@ -87,7 +87,7 @@ const REASON: Record<string, string> = {
   api_rejected: "Метрика или Вебмастер не принимают доступ. Подключите Яндекс заново.",
   google_not_connected: "Google не подключен. Это по желанию: Search Console подключается в «Подключениях», GA4 необязателен.",
   google_scope_not_granted: "При подключении Google вы не выдали доступ к этому сервису. Как добавить этот доступ, написано на странице «Подключения»: там видно, что выдано сейчас и что изменится после повторного подключения.",
-  gsc_not_selected: "Не выбран сайт в Google Search Console. Выберите его на странице «Подключения».",
+  gsc_not_selected: "Не выбран сайт в Google Search Console.",
   ga4_not_selected: "Google Analytics 4 не подключен. Он необязателен: если счетчик уже стоит на сайте, выберите ресурс в шаге Google.",
   google_scopes_missing: "При подключении Google выданы не все права. Подключите Google заново.",
   google_refresh_rejected: "Доступ к Google отозван или истек. Подключите Google заново.",
@@ -124,7 +124,7 @@ export function reasonByCode(reason: string | null | undefined, key?: string): s
 
 /** Объяснение для источника простыми словами. Незнакомый код не выдумываем: общий текст без кода. */
 export function reasonText(s: Pick<HealthSource, "status" | "reason"> & { key?: string }): string | null {
-  if (s.status === "not_connected") return "Подключите Яндекс на странице «Подключения»: без этого данные Метрики и Вебмастера недоступны.";
+  if (s.status === "not_connected") return "Яндекс не подключен: без него нет данных Метрики и Вебмастера.";
   if (s.status === "ok") return null;
   if (s.status === "stale" && !s.reason) return "Данные давно не обновлялись. Это не значит, что с сайтом что-то не так: новых чисел просто нет.";
   if (!s.reason && s.status !== "error") return null;

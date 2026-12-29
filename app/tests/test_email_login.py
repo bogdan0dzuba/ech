@@ -932,6 +932,165 @@ def test_service_wide_cap_ignores_unmailed_codes_and_trusted_browser(web, box, d
 
 def test_guess_budget_of_service_is_documented(web, box, db):
     assert ea.SERVICE_FAILS_PER_DAY + ea.SERVICE_DAY_LIMIT[1] == 400  # число из описания модуля и docs/CABINET.md
+    assert ea.LINK_SERVICE_FAILS_PER_DAY + ea.LINK_SERVICE_DAY_LIMIT[1] == 100
+
+
+def people(db, count):
+    rows = [AppUser(yandex_uid="p%d" % i, yandex_login="p%d" % i, display_name="p") for i in range(count)]
+    db.add_all(rows)
+    db.commit()
+    return [row.id for row in rows]
+
+
+def test_link_codes_have_hour_and_day_limit_per_account(web, box, db):
+    """Предел привязки считается по аккаунту, с какого бы адреса сети ни шли запросы."""
+    sign_in(web)
+    token = web.cookies["echo_session"]
+
+    def ask(i):
+        c = TestClient(app, client=("10.20.0.%d" % i, 1))
+        c.cookies.set("echo_session", token)
+        return link_email(c, "n%d@mail.ru" % i)
+
+    assert [ask(i).status_code for i in range(5)] == [200] * 5
+    r = ask(5)
+    assert r.status_code == 429 and r.json()["error"] == "rate_limited" and 3500 < r.json()["retry_after"] <= 3601
+    age(db, 3601)
+    assert [ask(i).status_code for i in range(6, 11)] == [200] * 5
+    age(db, 3601)
+    r = ask(11)
+    assert r.status_code == 429 and r.json()["retry_after"] > 3600  # десять за сутки
+    assert len(box.sent) == 10
+    neighbour = people(db, 1)[0]
+    ea.start(db, "link", "other@mail.ru", "10.20.1.1", user_id=neighbour)  # чужой аккаунт предел не делит
+    assert start(TestClient(app, client=("10.20.1.2", 1)), "boris@mail.ru").status_code == 200
+
+
+def test_link_code_keeps_limits_of_address_and_network(web, box, db):
+    """Предел аккаунта добавлен к прежним, а не вместо них."""
+    uid = people(db, 1)[0]
+    for _ in range(3):
+        ea.start(db, "link", "anna@mail.ru", "10.24.0.1", user_id=uid)
+        age(db, 61)
+    with pytest.raises(ea.RateLimited) as e:
+        ea.start(db, "link", "anna@mail.ru", "10.24.0.1", user_id=uid)
+    assert e.value.retry_after <= 900
+
+
+@pytest.mark.parametrize("stays", ["other", "current"])
+def test_account_merge_keeps_link_code_counts(web, box, db, stays):
+    """Человек один и тот же: после слияния его счет кодов прежний, а выданные раньше коды погашены."""
+    main = TestClient(app, follow_redirects=False, client=("10.25.0.9", 1))
+    email_login(main, box, "main@mail.ru")
+    age(db, 61)
+    if stays == "other":
+        db.add(Site(client_id=db.scalar(select(Membership.client_id)), url="https://m.ru", engine="other"))
+        db.commit()
+    sign_in(web)
+    mine = db.scalar(select(AppUser.id).where(AppUser.yandex_uid == "1001"))
+    gone = mine if stays == "other" else db.scalar(select(AppUser.id).where(AppUser.id != mine))
+    old = ea.start(db, "link", "old@mail.ru", "10.25.0.1", user_id=gone)
+    for i in range(3):
+        assert link_email(web if stays == "other" else main, "n%d@mail.ru" % i).status_code == 200
+    assert link_email(web, "main@mail.ru").status_code == 200
+    assert link_verify(web, box.code("main@mail.ru")).json() == {"ok": True, "merged": True}
+    db.expire_all()
+    left = db.scalar(select(AppUser.id))
+    assert count(db, AppUser) == 1 and (left == mine) == (stays == "current")
+    r = link_email(web, "more@mail.ru")
+    assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "link", old.flow, old.code, user_id=left)
+
+
+def test_code_request_waits_for_account_merge(web, box, db):
+    """Запрос кода и слияние того же человека идут по очереди, без взаимной блокировки."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_service_default import waiting_for_lock
+
+    uid, keep = people(db, 2)
+    ea.start(db, "link", "old@mail.ru", "10.26.0.1", user_id=uid)
+    age(db, 2 * 86400)
+
+    def ask():
+        with session_factory()() as own:
+            return ea.start(own, "link", "new@mail.ru", "10.26.0.2", user_id=uid)
+
+    with session_factory()() as holder, ThreadPoolExecutor(1) as pool:
+        users = {u.id: u for u in holder.scalars(select(AppUser).where(AppUser.id.in_([uid, keep])).with_for_update())}
+        got = pool.submit(ask)
+        waited = waiting_for_lock(db)
+        svc._move_code_counts(holder, users[uid], users[keep])
+        holder.commit()
+        assert waited and got.result(20).code
+
+
+def test_parallel_link_requests_do_not_pass_account_limit(web, box, db):
+    uid = people(db, 1)[0]
+    results = []
+    gate = threading.Barrier(12)
+
+    def go(i):
+        with session_factory()() as own:
+            gate.wait()
+            try:
+                ea.start(own, "link", "r%d@mail.ru" % i, "10.21.0.%d" % i, user_id=uid)
+                results.append("ok")
+            except ea.RateLimited:
+                results.append("limited")
+
+    threads = [threading.Thread(target=go, args=(i,)) for i in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(results) == ["limited"] * 7 + ["ok"] * 5
+
+
+def test_link_and_login_letters_have_separate_service_limits(web, box, db, monkeypatch):
+    monkeypatch.setattr(ea, "LINK_SERVICE_DAY_LIMIT", (timedelta(days=1), 3))
+    monkeypatch.setattr(ea, "SERVICE_DAY_LIMIT", (timedelta(days=1), 2))
+    ids = people(db, 5)
+    for i in range(3):
+        ea.start(db, "link", "s%d@mail.ru" % i, "10.22.0.%d" % i, user_id=ids[i])
+    with pytest.raises(ea.RateLimited):
+        ea.start(db, "link", "s3@mail.ru", "10.22.0.3", user_id=ids[3])
+    for i in range(2):  # предел привязки выбран, а вход идет своим счетом
+        assert start(TestClient(app, client=("10.22.1.%d" % i, 1)), "v%d@mail.ru" % i).status_code == 200
+    assert start(TestClient(app, client=("10.22.1.9", 1)), "v9@mail.ru").status_code == 429
+    age(db, 86401)
+    for i in range(2):
+        ea.start(db, "login", "w%d@mail.ru" % i, "10.22.2.%d" % i)
+    ea.start(db, "link", "s4@mail.ru", "10.22.0.4", user_id=ids[4])  # и наоборот
+
+
+def test_link_and_login_wrong_codes_have_separate_service_limits(web, box, db, monkeypatch):
+    monkeypatch.setattr(ea, "LINK_SERVICE_FAILS_PER_DAY", 2)
+    monkeypatch.setattr(ea, "SERVICE_FAILS_PER_DAY", 3)
+    ids, cv = people(db, 3), settings().consent_version
+
+    def fail(purpose, s, **kw):
+        with pytest.raises(ea.CodeError) as e:
+            ea.verify(db, purpose, s.flow, wrong(s), **kw)
+        return e.value.code
+
+    first = ea.start(db, "link", "a@mail.ru", "10.23.0.1", user_id=ids[0])
+    assert fail("link", first, user_id=ids[0]) == "bad_code"
+    assert fail("link", first, user_id=ids[0]) == "code_expired"  # предел привязки выбран: дальше одна попытка
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "link", first.flow, first.code, user_id=ids[0])
+    login = ea.start(db, "login", "b@mail.ru", "10.23.0.2", consent_version=cv)
+    assert fail("login", login) == "bad_code"  # неверные коды привязки вход не ограничивают
+    assert ea.verify(db, "login", login.flow, login.code).email == "b@mail.ru"
+    fresh = ea.start(db, "link", "c@mail.ru", "10.23.0.3", user_id=ids[1])
+    assert ea.verify(db, "link", fresh.flow, fresh.code, user_id=ids[1]).email == "c@mail.ru"
+    age(db, 86401)
+    login = ea.start(db, "login", "d@mail.ru", "10.23.0.4", consent_version=cv)
+    assert [fail("login", login) for _ in range(3)] == ["bad_code", "bad_code", "code_expired"]
+    link = ea.start(db, "link", "e@mail.ru", "10.23.0.5", user_id=ids[2])
+    assert fail("link", link, user_id=ids[2]) == "bad_code"  # и наоборот
+    assert ea.verify(db, "link", link.flow, link.code, user_id=ids[2]).email == "e@mail.ru"
 
 
 def test_ip_bucket_handles_scope_id_and_junk(web, box, db):

@@ -176,7 +176,11 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
             n += 1
             slug = "%s-%d" % (base, n)
         used.add(slug)
-        closest = (_plain(near.get("url")) or _plain(near.get("slug")) or "нет") if near else "нет"
+        near = near or {}
+        page = _plain(near.get("url"))
+        if page and labels.in_url(page, keep):  # человек или номер в адресе: как в списке страниц (hide_personal)
+            page = None
+        closest = page or _plain(near.get("slug")) or "нет"
         segment = field(card.get("segment"))
         rows.append({"key": card["key"], "slug": slug, "primary_query": query, "intent": card["intent"], "asset": asset,
                      "decision": "новая", "closest": closest, "demand": demand_text(card.get("demand")),

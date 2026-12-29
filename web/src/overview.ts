@@ -72,9 +72,9 @@ export function needFromNext(next: NextStep): Need | null | "loading" | undefine
   return next.mine ? { kind: "next", code: next.code, title: text, note: "", link: action?.to ?? "", linkText: action?.label ?? "" } : null;
 }
 
-/** Что происходит, пока от сотрудника ничего не нужно: те же слова, что в «Моих сайтах». null: сервер шаг не назвал. */
+/** Что происходит, пока от сотрудника ничего не нужно: те же слова, что в «Моих сайтах», или подробность шага (пауза выпуска). null: сервер шаг не назвал. */
 export function calmText(next: NextStep): string | null {
-  return next.status === "ready" && !next.mine ? `${stepTitle(next)}. ${next.step.text}.` : null;
+  return next.status === "ready" && !next.mine ? `${stepTitle(next)}. ${next.step.note ?? `${next.step.text}.`}` : null;
 }
 
 /** Почему статьи не выходят, коротко: подробно и с кнопкой на странице статьи. */

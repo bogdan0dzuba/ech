@@ -220,6 +220,11 @@ class Revision(unittest.TestCase):
                 ae.revision_messages(BRIEF, TOPIC, self.CFG, ANSWER, review, findings)
         self.assertEqual(ae.unfixable([ERROR, plan]), ["query-conflict"])
 
+    def test_copied_headings_go_back_to_author(self):
+        """Чужой план подзаголовков автор исправляет текстом: доработку заказываем (#1569)."""
+        finding = {"level": "error", "code": "other-client-headings", "message": "Похоже на чужую статью"}
+        self.assertEqual(ae.unfixable([finding]), [])
+
     def test_rule_codes_exist(self):
         """Имена исправимых правил сверены с check_articles: переименованное правило не станет молча неисправимым."""
         src = "".join((Path(ca.__file__).with_name(n)).read_text(encoding="utf-8")

@@ -64,6 +64,7 @@ import {
   type TrafficLeads,
   type LeadGoalsList,
   type SiteHealth,
+  type IndexStop,
   type SiteGroup,
   type SiteOff,
   type SiteService,
@@ -150,7 +151,7 @@ import {
   type DzenSetup,
   type DzenSteps,
   type DzenAccess,
-  type DzenFeed,
+  type DzenAvatar, DzenFeed,
   type ThreadsAccess,
   type ThreadsAppState,
   type AiProbeLaunch,
@@ -267,6 +268,7 @@ import {
   type NotifyBotWebhook,
   type BankCode,
   type BankIncome,
+  type BankPick,
   type TeamAlertChat,
   type TeamAlertCode,
   type NotifyChat,
@@ -440,6 +442,14 @@ export function normalizeProjectList(raw: unknown): ProjectList {
 const SITE_GROUPS: SiteGroup[] = ["act", "wait", "run", "stopped"];
 const SERVICE_STATES: SiteServiceState[] = ["on", "wait", "act", "off", "unknown"];
 
+const INDEX_WHY: IndexStop["why"][] = ["share", "recent", "both", "low", "unchecked", "stale", "no_data"];
+
+/** Почему держит Google (next.index). Незнакомая причина: поля нет, экран говорит общими словами. */
+function indexStop(raw: unknown): IndexStop | null {
+  const o = asObj(raw ?? {}), why = INDEX_WHY.find((w) => w === o.why);
+  return why ? { why, checking: o.checking === true, needs_google: o.needs_google === true, starts_itself: o.starts_itself === true, next_check: str(o.next_check) || null, then_merge: o.then_merge === true } : null;
+}
+
 /** Сводка по сайтам. Незнакомое состояние сервиса это «нет данных», строка без известной группы не показывается. */
 export function normalizeSites(raw: unknown): SiteSummary[] {
   const rows = asObj(raw).sites;
@@ -450,12 +460,12 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
     const r = asObj(row), next = asObj(r.next), services = asObj(r.services), articles = asObj(r.articles);
     const report = r.report ? asObj(r.report) : null;
     const plan = asObj(r.package ?? {}), visits = asObj(r.visits ?? {}), days = num(plan.days_left), seen = num(visits.count);
-    const group = SITE_GROUPS.find((g) => g === r.group);
+    const group = SITE_GROUPS.find((g) => g === r.group), index = indexStop(next.index);
     if (!group || !str(r.id)) return [];
     const state = (key: SiteService) => SERVICE_STATES.find((s) => s === services[key]) ?? "unknown";
     return [{
       id: str(r.id), group,
-      next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null, date: str(next.date) || null },
+      next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null, date: str(next.date) || null, ...(index ? { index } : {}) },
       package: str(plan.title) && str(plan.ends_on) && days !== null
         ? { title: str(plan.title), kind: plan.kind === "trial" || plan.kind === "free" ? plan.kind : "paid", started_on: str(plan.started_on), ends_on: str(plan.ends_on), days_left: days, renew: plan.renew === true, ...(plan.awaits_first_article === true ? { awaits_first_article: true } : {}) }
         : null,
@@ -2193,7 +2203,7 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
     missed_since: strOrNull(r.missed_since),
     accounts: (Array.isArray(r.accounts) ? r.accounts : []).map((x) => {
       const a = asObj(x);
-      return { key: strOrNull(a.key) ?? "", name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error), picked: a.picked !== false };
+      return { key: strOrNull(a.key) ?? "", name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error), picked: a.picked !== false, shown: (a.shown ?? a.picked) !== false, notify: (a.notify ?? a.picked) !== false };
     }),
     ...(checked ? { checked: { incomes: Number(checked.incomes) || 0, unclear: Number(checked.unclear) || 0, shape: strOrNull(checked.shape) ?? "" } } : {}),
     ...(r.chat_dropped === true ? { chat_dropped: true } : {}),
@@ -2268,6 +2278,13 @@ export function normalizeDzenFeed(raw: unknown): DzenFeed {
     ready: r.ready === true && state === "ok" && feed !== null,
     need: { items: n(need.items, 10), recent: n(need.recent, 3), subscribers: n(need.subscribers, 10) },
   };
+}
+
+/** Чужой адрес вместо картинки на экран не пускаем. */
+export function normalizeDzenAvatar(raw: unknown): DzenAvatar {
+  const r = asObj(raw);
+  if (typeof r.image !== "string" || !r.image.startsWith("data:image/png;base64,")) throw new ApiRequestError("bad_response", 200);
+  return { image: r.image, source: r.source === "site" ? "site" : "letters" };
 }
 
 export function normalizeThreadsApp(raw: unknown): ThreadsAppState {
@@ -4733,12 +4750,18 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     saveDzenAccess: async (url: string) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen", { url })),
     removeDzenAccess: async () => normalizeDzen(await must<unknown>("DELETE", "/api/connections/dzen")),
     getDzenFeed: async () => normalizeDzenFeed(await must<unknown>("GET", "/api/connections/dzen/feed")),
+    getDzenAvatar: async () => normalizeDzenAvatar(await must<unknown>("GET", "/api/connections/dzen/avatar")),
     getThreadsAccess: async () => normalizeThreads(await must<unknown>("GET", "/api/connections/threads")),
     startThreads: async (consent_version: string) => threadsUrl(await must<unknown>("POST", "/api/connections/threads/start", { consent: true, consent_version })),
     checkThreadsAccess: async () => normalizeThreads(await must<unknown>("POST", "/api/connections/threads/check")),
     setThreadsAutopost: async (enabled: boolean) => normalizeThreads(await must<unknown>("PUT", "/api/connections/threads/autopost", { enabled })),
     disconnectThreads: async (expected) => ({ disconnected: asObj(await must<unknown>("DELETE", ifShown("/api/connections/threads", expected))).disconnected === true }),
     connectVk: async (input: VkConnect) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk", input)),
+    findVkPage: async (address: string) => {
+      const r = asObj(await must<unknown>("POST", "/api/connections/vk/page", { address }));
+      const url = typeof r.url === "string" && /^https:\/\/vk\.ru\/club[0-9]+\?act=tokens$/.test(r.url) ? r.url : null;
+      return { url, problem: url ? null : r.problem === "not_group" || r.problem === "bad_address" ? r.problem : "unknown" };
+    },
     checkVkAccess: async () => normalizeVk(await must<unknown>("POST", "/api/connections/vk/check")),
     setVkAutopost: async (enabled: boolean) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk/autopost", { enabled })),
     disconnectVk: async (expected) => ({ disconnected: asObj(await must<unknown>("DELETE", ifShown("/api/connections/vk", expected))).disconnected === true }),
@@ -4863,7 +4886,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBankIncome: async () => normalizeBankIncome(await must<unknown>("GET", "/api/admin/bank-income")),
     setBankToken: async (token: string) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/token", { token })),
     setBankShowPayer: async (on: boolean) => normalizeBankIncome(await must<unknown>("PATCH", "/api/admin/bank-income", { show_payer: on })),
-    setBankAccounts: async (keys: string[]) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/accounts", { keys })),
+    setBankAccounts: async ({ keys, show, notify }: BankPick) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/accounts", { keys, show, notify })),
     issueBankCode: async () => normalizeBankCode(await must<unknown>("POST", "/api/admin/bank-income/code")),
     setBankTopic: async (link: string) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/topic", { link })),
     testBankChat: async () => ({ sent: asObj(await must<unknown>("POST", "/api/admin/bank-income/test")).sent === true }),

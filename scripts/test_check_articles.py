@@ -2045,6 +2045,16 @@ class ImportFields(ContentBase):
         self.assertIn(f"len(title) > {ca.MAX_TITLE_IMPORT}", imp)
 
 
+class HeavyBody(ContentBase):
+    """Тяжелую статью сервер не импортирует (importer.parse_article, Issue #1706): CI говорит об этом до слияния."""
+
+    def test_heavy_body_blocks(self):
+        self.assertIn("body-heavy", self.check("[а](/b) " * 3000))
+
+    def test_ordinary_body_passes(self):
+        self.assertNotIn("body-heavy", self.check("Обычный абзац со [ссылкой](/b)."))
+
+
 class PricesFile(ContentBase):
     def test_new_or_changed_prices_file_blocks(self):
         p = self.r.write("prices.md", "Аудит: 20 000 руб")
@@ -2486,7 +2496,7 @@ class Hostile(ContentBase):
         text = doc.read_text(encoding="utf-8")
         for code in ("promise", "forbidden-phrase", "invented-claim", "ymyl-plan", "ymyl-topic", "date", "status", "slug",
                      "date-past", "prices-file", "file-size", "promise-word", "forbidden-unparsed", "service-source",
-                     "media-name", "media-format", "media-size", "media-dimensions", "media-gps", "media-animated",
+                     "media-name", "media-format", "media-size", "media-dimensions", "media-gps", "media-tail", "body-heavy", "media-animated",
                      "media-count", "media-total", "media-dir", "media-ref", "media-missing", "media-alt",
                      "media-cover", "media-unused", "media-orphan", "media-tool"):
             self.assertIn(f"`{code}`", text, code)

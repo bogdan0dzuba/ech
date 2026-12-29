@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { SITE_URL } from "../brand";
 import { useSiteOff, useTeam } from "../auth/session";
@@ -9,6 +8,7 @@ import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync } fro
 import { fmtChange, fmtValue, periodRange } from "./analyticsModel";
 import { useStopWhy } from "./setupWhy";
 import { needsConnectLink } from "./siteHealthModel";
+import { ConnectLink } from "./ConnectLink";
 import { collectedWeek, pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePagesModel";
 
 const FIRST_ROWS = 50;
@@ -63,7 +63,7 @@ export function SitePagesBody({ p, asked }: { p: SitePages; asked?: DateRange })
   if (blocked && off) return <EmptyState title="Нет данных о страницах сайта" />;
   if (blocked) {
     return (
-      <EmptyState title="Нет данных о страницах сайта" action={lead ? <Link className="btn sm" to={lead.to}>{lead.label}</Link> : needsConnectLink({ status: p.status, reason: p.reason }) ? <Link className="btn sm" to="/connect">Открыть «Подключения»</Link> : undefined}>
+      <EmptyState title="Нет данных о страницах сайта" action={lead || needsConnectLink({ status: p.status, reason: p.reason }) ? <ConnectLink lead={lead} className="btn sm" /> : undefined}>
         {lead ? sentence(lead.note) : blocked}
       </EmptyState>
     );

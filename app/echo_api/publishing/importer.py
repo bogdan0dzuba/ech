@@ -5,6 +5,9 @@
 живут там и не дублируются). Качество текста (карточка, цены, дубли) проверяет CI статей, здесь только структура,
 нужная для импорта. Сеть и модели не используются.
 
+- Тяжелое тело (Issue #1706, пределы в md_weight.py) отклоняется `error body_too_heavy` до разбора markdown; прежняя версия
+  статьи в базе не меняется.
+
 - Хеш статьи и варианта: sha256 файла целиком (решение 64: правка описания или даты тоже новая версия для согласования).
 - Дата публикации (`date` из front matter, уже обязательна в CI) становится `article.publish_after`: начало этого дня
   по Москве. Публикатор берет согласованную статью, когда дата наступила (`publish_after <= now`) и предел позволяет.
@@ -98,6 +101,7 @@ from .content import (
     withdraw_article,
 )
 from .marker import ARTICLE_URL_MARK
+from .md_weight import too_heavy
 from .mdrender import render_markdown
 
 MAX_FILE = 1_000_000
@@ -244,6 +248,8 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
         raise ImportFileError("в тексте не должно быть заголовка первого уровня")
     if not body.strip():
         raise ImportFileError("пустой текст")
+    if too_heavy(body):  # до любого разбора markdown: и ссылок на картинки, и HTML (Issue #1706)
+        raise ImportFileError("body_too_heavy: в тексте слишком много разметки, ссылок или строк, разбор занял бы сервер надолго")
     channels = tuple(c.strip().lower() for c in meta.get("channels", "site").split(",") if c.strip()) or ("site",)
     if channels[0] != "site" or len(set(channels)) != len(channels) or any(not CHANNEL_RE.match(c) for c in channels):
         raise ImportFileError("channels: коды без повторов, site первым")

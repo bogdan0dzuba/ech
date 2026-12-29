@@ -221,7 +221,8 @@ export type SiteGroup = "act" | "wait" | "run" | "stopped";
 export interface SiteSummary {
   id: string;
   group: SiteGroup;
-  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null };
+  /** index: только при reason index_share_hold, почему выпуск на паузе и когда следующая проверка (как в «Статьях»). */
+  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null; index?: IndexStop };
   /** Тариф без цены. renew: пора договариваться о продлении, считает сервер. null: тариф не назначен. */
   package: { title: string; kind: PackageKind; started_on: string; ends_on: string; days_left: number; renew: boolean; awaits_first_article?: boolean } | null;
   /** Визиты без роботов за последнюю собранную неделю. null: нет данных, а не ноль. */
@@ -1313,13 +1314,16 @@ export interface BankIncome {
   ok_at: string | null;
   /** Чат отключен: с какого времени приходы никуда не ушли. null: чат подключен или его еще не было. */
   missed_since: string | null;
-  /** picked: счет ведем (сообщения и «Финансы»). */
-  accounts: { key: string; name: string; last4: string; error: string | null; picked: boolean }[];
+  /** Три независимых выбора. picked: получаем операции, shown: счет виден в «Финансах», notify: бот пишет о приходах. */
+  accounts: { key: string; name: string; last4: string; error: string | null; picked: boolean; shown: boolean; notify: boolean }[];
   /** Только в ответе на сохранение токена: что бот прочитал за неделю. shape: вид непонятого, без значений. */
   checked?: { incomes: number; unclear: number; shape: string };
   /** Только в ответе на сохранение токена: счета другой компании, чат сброшен. */
   chat_dropped?: boolean;
 }
+
+/** Ключи счетов банка: операции каких получать, какие показывать в «Финансах», о каких писать в Telegram. */
+export type BankPick = { keys: string[]; show: string[]; notify: string[] };
 
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
 export type NotifyFrequency = "daily1" | "daily2" | "daily3" | "weekly";
@@ -4302,6 +4306,11 @@ export interface DzenCheck {
   found: "seen" | "absent" | "no_data";
   problem: "no_plugin" | "no_access" | "paused" | "forbidden" | "failed" | "busy" | null;
 }
+/** Картинка канала Дзена (GET /api/connections/dzen/avatar): PNG 600x600 строкой data:. site: значок сайта клиента. */
+export interface DzenAvatar {
+  image: string;
+  source: "site" | "letters";
+}
 /** Лента полных статей для Дзена (GET /api/connections/dzen/feed): то, что сейчас лежит на сайте клиента. */
 export interface DzenFeed {
   feed: string | null;
@@ -4316,6 +4325,11 @@ export interface DzenFeed {
   bad: number;
   ready: boolean;
   need: { items: number; recent: number; subscribers: number };
+}
+/** Страница ключей сообщества по его адресу. url нет: номер не узнали, сообщество не нашлось или это не его адрес. */
+export interface VkKeyPage {
+  url: string | null;
+  problem: "bad_address" | "not_group" | "unknown" | null;
 }
 export interface VkConnect {
   key: string;
@@ -4889,8 +4903,11 @@ export interface Api {
   saveDzenAccess(url: string): Promise<DzenAccess>;
   removeDzenAccess(): Promise<DzenAccess>;
   getDzenFeed(): Promise<DzenFeed>;
+  getDzenAvatar(): Promise<DzenAvatar>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
+  /** POST /api/connections/vk/page (только владелец): номер сообщества по адресу. Ничего не меняет. */
+  findVkPage(address: string): Promise<VkKeyPage>;
   checkVkAccess(): Promise<VkAccess>;
   setVkAutopost(enabled: boolean): Promise<VkAccess>;
   disconnectVk(expected?: string | null): Promise<{ disconnected: boolean }>;
@@ -5352,8 +5369,8 @@ export interface Api {
   getBankIncome(): Promise<BankIncome>;
   setBankToken(token: string): Promise<BankIncome>;
   setBankShowPayer(on: boolean): Promise<BankIncome>;
-  /** Какие счета вести: сообщения о приходах и «Финансы». keys: ключи из accounts. */
-  setBankAccounts(keys: string[]): Promise<BankIncome>;
+  /** Три галочки счетов: ключи из accounts. Операции выбор не меняет. */
+  setBankAccounts(pick: BankPick): Promise<BankIncome>;
   issueBankCode(): Promise<BankCode>;
   /** Тема подключенной группы по ссылке из Telegram; пустая строка: общий чат. */
   setBankTopic(link: string): Promise<BankIncome>;

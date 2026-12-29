@@ -216,6 +216,34 @@ describe("готовая статья, которая не выходит", () =
   it("запрет по доле страниц в индексе: причина и место видны и клиенту", () => {
     for (const role of ["client", "admin"] as const) expect(siteStep(stopped("index_share_hold"), project, me(role))).toEqual({ text: "Новые статьи ждут: Google берет мало страниц или последних статей, или свежей проверки нет", action: { label: "Страницы в поиске", to: `/analytics?tab=pages${role === "admin" ? "#team-tools" : ""}` } });
   });
+  describe("пауза из-за Google с причиной (как в «Статьях»)", () => {
+    const index = { why: "share" as const, checking: true, needs_google: false, starts_itself: false, next_check: "2026-12-30", then_merge: false };
+    const held = (over: object = {}) => row("queue_stopped", { who: "team", reason: "index_share_hold", index: { ...index, ...over } });
+    const owner = () => me("admin", ["clients"]);
+    it("причина, кто проверяет и день проверки; дату выхода не обещаем", () => {
+      const step = siteStep(held(), project, owner());
+      expect(step.title).toBe("Статьи готовы, выпуск на паузе. От вас ничего не нужно");
+      expect(step.text).toBe("Выпуск на паузе: в поиске Google мало страниц сайта");
+      expect(step.note).toContain("следующая проверка 30.12.2026");
+      expect(step.note).not.toContain("статья выйдет");
+    });
+    it("нет свежих данных и нет доступа к Google: шаг за человеком и ведет в подключения", () => {
+      const step = siteStep(held({ why: "stale", checking: false, needs_google: true, next_check: null }), project, owner());
+      expect([step.title, step.text]).toEqual(["Статьи готовы, выпуск на паузе", "Выпуск на паузе: нет свежей проверки страниц в Google"]);
+      expect(step.action).toEqual({ label: "Подключить Google", to: "/connect?step=google" });
+    });
+    it("участник без права менять подключения видит причину, но не кнопку", () => {
+      const step = siteStep(held(), { ...project, role: "member" }, me("client"));
+      expect([step.title !== undefined, step.note !== undefined, step.action]).toEqual([true, true, undefined]);
+    });
+  });
+  it("причина паузы из ответа сервера доходит до шага; незнакомая причина это общая фраза", () => {
+    const answer = (why: string) => normalizeSites({ sites: [{ id: "p1", group: "run", services: {}, articles: {}, next: { code: "queue_stopped", who: "team", reason: "index_share_hold", index: { why, checking: false, needs_google: true, starts_itself: false, next_check: null, then_merge: false } } }] })[0];
+    const step = siteStep(answer("stale"), project, me("admin", ["clients"]));
+    expect([step.title, step.action?.label]).toEqual(["Статьи готовы, выпуск на паузе", "Подключить Google"]);
+    expect(step.note).toContain("нет свежей проверки");
+    expect(siteStep(answer("новая"), project, me("admin")).text).toContain("Новые статьи ждут");
+  });
   it("дата выхода и начало пакета названы днем", () => {
     expect(siteStep(row("scheduled", { date: "2026-12-29" }), project, me("admin")).text).toBe("Следующая статья выйдет 29.12.2026");
     expect(siteStep(row("starts", { date: "2027-01-05" }), project, me("admin")).text).toBe("Статьи начнут выходить 05.01.2027, с начала пакета");

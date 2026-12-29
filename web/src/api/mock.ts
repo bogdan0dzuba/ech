@@ -23,7 +23,7 @@ import type { ReceiptAssigned, ReceiptItem } from "../admin/receiptTypes";
 import { expectedSite } from "../expectedSite";
 import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
 import { THREADS_CONSENT_VERSION } from "../threadsChannel";
-import { VK_CONSENT_VERSION } from "../vkChannel";
+import { VK_CONSENT_VERSION, vkName, vkPage } from "../vkChannel";
 import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
@@ -124,6 +124,7 @@ import {
   type VkKeyState,
   type DraftRewriteState,
   type BankIncome,
+  type BankPick,
   type TeamAlertChat,
   type TeamAlertCode,
   type NotifyChat,
@@ -4061,6 +4062,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       dzenSetups.set(telegramKey(), { ...dzenSetup(), ...rest, ...said });
       return dzenView();
     },
+    async getDzenAvatar() {
+      need();
+      // серый квадрат 1x1: в демо сайта клиента нет
+      return { image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkaPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", source: "letters" };
+    },
     async getDzenFeed() {
       need();
       if (state.scenario === "failing") throw new ApiRequestError("busy", 503);
@@ -4076,6 +4082,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       };
       vkStates.set(telegramKey(), next);
       return { ...next };
+    },
+    async findVkPage(address) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const name = vkName(address);
+      return name ? { url: vkPage("club1"), problem: null } : { url: null, problem: "bad_address" };
     },
     async checkVkAccess() {
       need();
@@ -5825,8 +5837,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         key_hint: `…${token.slice(-4)}`,
         error: null,
         accounts: [
-          { key: "a1", name: "Расчетный счет", last4: "1111", error: null, picked: true },
-          { key: "a2", name: "Копилка проекта", last4: "2222", error: null, picked: true },
+          { key: "a1", name: "Расчетный счет", last4: "1111", error: null, picked: true, shown: true, notify: true },
+          { key: "a2", name: "Копилка проекта", last4: "2222", error: null, picked: true, shown: true, notify: true },
         ],
       };
       save();
@@ -5840,13 +5852,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
       return { ...state.bankIncome };
     },
-    async setBankAccounts(keys: string[]) {
+    async setBankAccounts({ keys, show, notify }: BankPick) {
       needFresh();
       await delay(150);
       const b = state.bankIncome;
       if (!b?.configured) throw new ApiRequestError("bank_not_configured", 409);
-      if (!keys.length) throw new ApiRequestError("bad_accounts", 409);
-      state.bankIncome = { ...b, accounts: b.accounts.map((a) => ({ ...a, picked: keys.includes(a.key) })) };
+      if (!keys.length || !show.length) throw new ApiRequestError("bad_accounts", 409);
+      state.bankIncome = { ...b, accounts: b.accounts.map((a) => ({ ...a, picked: keys.includes(a.key), shown: show.includes(a.key), notify: notify.includes(a.key) })) };
       save();
       return { ...state.bankIncome };
     },

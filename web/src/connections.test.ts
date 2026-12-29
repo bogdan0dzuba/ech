@@ -86,8 +86,8 @@ describe("состояния сервисов на экране «Подключ
     const note = (over: object) => blogState(me({ site: site({ url: "https://kuhni-proba.tilda.ws", ...over }) }), undefined).note;
     expect(note({ engine: "unknown" })).toMatch(/нужен свой домен.*tilda\.ws/);
     expect(note({ engine: "tilda" })).toMatch(/нужен свой домен/);
-    expect(note({ engine: "tilda", url: "https://kuhni-proba.ru" })).toMatch(/кабинет сам найдет/);
-    expect(note({ engine: "static", url: "https://kuhni.github.io" })).toMatch(/кабинет сам найдет/); // раздел на GitHub Pages бывает
+    expect(note({ engine: "tilda", url: "https://kuhni-proba.ru" })).toMatch(/нажмите «Подключить»/);
+    expect(note({ engine: "static", url: "https://kuhni.github.io" })).toMatch(/нажмите «Подключить»/); // раздел на GitHub Pages бывает
   });
 
   it("права подтвердит идущая настройка: ждем код, отдельного действия не просим (№1206)", () => {
@@ -177,7 +177,7 @@ describe("состояния сервисов на экране «Подключ
     const m = me({ site: site({ engine: "tilda", blog_place: null }) });
     const v = by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog;
     expect(v.state).toBe("not_connected");
-    expect(v.note).toBe("Блог не подключен: кабинет сам найдет его на сайте");
+    expect(v.note).toBe("Блог не подключен: нажмите «Подключить»");
   });
 
   it("честные метки: адрес сайта «Адрес указан», раздел, где ставит клиент, «Настроено» без галочки, а не «Подключено» (решения 804, 809)", () => {

@@ -1,8 +1,10 @@
 import os
+import threading
 from functools import lru_cache
 
 from fastapi import Depends
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
@@ -68,6 +70,26 @@ def _hide_values(context) -> None:
         wrapped.args = tuple(a.replace(full, short) if isinstance(a, str) else a for a in wrapped.args)
 
 
+_lost = threading.local()
+
+
+def _note_loss(context) -> None:
+    """Соединение оборвалось посреди работы или не открылось. Проверка соединения перед выдачей из пула не в счет: она
+    сама берет новое."""
+    if context.is_pre_ping:
+        return
+    if context.is_disconnect or (context.connection is None
+                                 and isinstance(context.sqlalchemy_exception, OperationalError)):
+        _lost.seen = True
+
+
+def lost_connection() -> bool:
+    """Теряла ли работа этого потока соединение с базой после прошлого вызова."""
+    seen = getattr(_lost, "seen", False)
+    _lost.seen = False
+    return seen
+
+
 def get_engine():
     engine = create_engine(
         database_url(), pool_pre_ping=True, pool_size=POOL_SIZE, max_overflow=POOL_OVERFLOW,
@@ -75,6 +97,7 @@ def get_engine():
         hide_parameters=True,  # значения запросов не пишутся в текст исключений и журнал
     )
     event.listen(engine, "handle_error", _hide_values)
+    event.listen(engine, "handle_error", _note_loss)
     return engine
 
 

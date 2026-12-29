@@ -548,7 +548,8 @@ def run(factory, gateway, api, fetch=None, deadline: float | None = None, hard_s
         def collect(client_id) -> None:
             counts.update(collect_one(factory, client_id, gateway, api, fetch, budget=Budget(CLIENT_LIMIT, hard_stop)))
 
-        each_client(ids, deadline, counts, collect, log, "Проверка страниц: клиент упал (%(error)s)")
+        each_client(ids, deadline, counts, collect, log, "Проверка страниц: клиент упал (%(error)s)",
+                    factory=factory)
     return counts
 
 

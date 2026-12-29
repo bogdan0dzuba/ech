@@ -1948,6 +1948,16 @@ def test_new_tokens_after_failure_lift_the_pause(web, db, gw):
     assert metric(db, cid, "indexing").status == "ok"
 
 
+def test_our_own_failure_does_not_hold_the_pause(web, db, gw):
+    """База пропала на одном источнике: повтор в том же запуске дочитывает его, а не ждет 6 часов (Issue #1777)."""
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail["summary"] = RuntimeError("обрыв")
+    assert collect(gw, api)["error"] == 1 and metric(db, cid, "indexing").error == "error"
+    counts = collect(gw, FakeWm())
+    assert counts["indexing_ok"] == 1 and counts["recent"] == 2 and not counts["renewed"]
+
+
 def test_probe_keys_are_capped_and_status_kept():
     """Приемка PR 805, Ж9: строка итога пропускает до 200 счетчиков; ключей пробы не больше MAX_KEYS, поля тела ошибки
     отбрасываются первыми, статус каждого метода остается."""

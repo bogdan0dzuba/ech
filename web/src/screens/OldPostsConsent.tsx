@@ -34,24 +34,24 @@ export function OldPostsConsent({ may = true, first = null }: { may?: boolean; f
     try { setState(await api.setOldPosts(on, on ? { version: OLD_POSTS_VERSION, site } : undefined)); setAgreed(null); } catch (e) { setProblem(editErrorText(e)); }
     setBusy(false);
   };
-  const { allowed, auto } = state.old;
+  const { allowed, auto, text } = state.old;
   return (
     <div className="stack" data-role="old-posts">
       {allowed && (
         <>
-          <p className="small">Правка старых записей разрешена: заголовок, краткое описание и внутренние ссылки меняет сотрудник Echo AI{auto && ", а заголовки слабых записей мы улучшаем сами"}. <Link to="/edit">Что изменено</Link></p>
+          <p className="small">Правка старых записей разрешена: заголовок, краткое описание и внутренние ссылки меняет сотрудник Echo AI{text && ", он же переписывает слабые статьи"}{auto && ", а заголовки слабых записей мы улучшаем сами"}. <Link to="/edit">Что изменено</Link></p>
           <div><button type="button" className="btn sm" disabled={busy} onClick={() => void change(false)}>Выключить правку старых записей</button></div>
         </>
       )}
-      {!auto && !may && <p className="small">Разрешить {allowed ? "улучшать заголовки слабых записей без согласования" : "правку старых записей"} может только клиент: он вошел в кабинет и увидит просьбу в «Подключениях».</p>}
-      {!auto && may && (
+      {!text && !may && <p className="small">Разрешить {allowed ? "переписывать слабые старые статьи" : "правку старых записей"} может только клиент: он вошел в кабинет и увидит просьбу в «Подключениях».</p>}
+      {!text && may && (
         <details>
-          <summary className="small"><b>{allowed ? "Разрешите нам улучшать заголовки слабых записей самим." : "Разрешите нам улучшать старые записи сайта."}</b> Прочитать и разрешить</summary>
+          <summary className="small"><b>{allowed ? "Разрешите нам переписывать слабые старые статьи, чтобы их чаще находили." : "Разрешите нам улучшать старые записи сайта."}</b> Прочитать и разрешить</summary>
           <div className="stack" style={{ marginTop: 8 }}>
             <ul className="small stack" style={{ margin: 0, paddingLeft: 18 }}>{OLD_POSTS_TERMS.map((t) => <li key={t}>{t}</li>)}</ul>
             {site && <p className="small" style={{ overflowWrap: "anywhere" }}>Разрешение для сайта <b>{readableSite(site) ?? site}</b>.</p>}
             <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgreed(e.target.checked ? site : null)} />{OLD_POSTS_LABEL}</label>
-            <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => void change(true)}>{allowed ? "Разрешить менять заголовки самим" : "Разрешить правку старых записей"}</button></div>
+            <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => void change(true)}>{allowed ? "Разрешить переписывать статьи" : "Разрешить правку старых записей"}</button></div>
           </div>
         </details>
       )}

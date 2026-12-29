@@ -3737,13 +3737,16 @@ class ArticleWindow(Base):
     site_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_visits: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # NULL: цели-заявки не выбраны
+    # из итога: визиты и заявки, страницу которых Метрика не назвала (Issue #1926). NULL: не считалось (Google)
+    site_visits_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_leads_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # lead_goals.fingerprint снимка
 
 
 class ArticleWindowPage(Base):
     """Числа одной статьи в снимке article_window (Issue #604): строка только у статьи с данными; статьи снимка без
-    строки в полном отчете имеют ноль визитов (Метрика) или не показывались (Search Console). Без адресов посетителей
-    и поисковых фраз."""
+    строки имеют ноль визитов (Метрика; при site_visits_rest больше нуля нет данных) или не показывались
+    (Search Console). Без адресов посетителей и поисковых фраз."""
 
     __tablename__ = "article_window_page"
     __table_args__ = (
@@ -3900,11 +3903,15 @@ class ArticleDay(Base):
     site_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_visits: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # из итога: визиты и заявки, страницу которых Метрика не назвала (Issue #1926). NULL: не считалось (Google)
+    site_visits_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_leads_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class ArticleDayPage(Base):
-    """Числа одной статьи за день article_day: строка только у статьи с данными (без строки в полном отчете: ноль)."""
+    """Числа одной статьи за день article_day: строка только у статьи с данными (без строки ноль, а при
+    site_visits_rest больше нуля нет данных)."""
 
     __tablename__ = "article_day_page"
     __table_args__ = (

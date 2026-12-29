@@ -99,6 +99,10 @@ describe("Главная: пакет и ход работы", () => {
   });
 
   it("ожидание чисел доходит из ответа сервера, а не теряется в клиенте API", () => {
+    const stopped = planned({ queue: [{ title: "Первая", state: "scheduled", after: "2026-12-30", stopped: "index" }], queue_total: 1 });
+    expect(nextFact(stopped, "2026-12-29", null)).toMatchObject({ value: "Сейчас не выходит", note: expect.stringContaining("Google") });
+    const asked = planned({ queue: [{ title: "Первая", state: "scheduled", after: "2026-12-30", stopped: "merge" }], queue_total: 1 });
+    expect(nextFact(asked, "2026-12-29", null)).toMatchObject({ value: "30.12", note: expect.stringContaining("запросом в GitHub") });
     const queue = [{ title: "Первая", state: "scheduled", after: "2026-12-18", waits_numbers: true }, { title: "Вторая", state: "scheduled", after: "2026-12-30", waits_numbers: false }];
     const p = normalizeHomeResults({ ...emptyHomeResults("28"), planned: { queue, queue_total: 2 } }, "28").planned;
     expect(nextFact(p, "2026-12-18", null).value).toBe("Ждем числа сайта");
@@ -154,4 +158,10 @@ describe("Главная: пакет и ход работы", () => {
     expect(resultFact(none, "28 дней").value).toBe("Чисел пока нет");
     expect(resultFact(undefined, "28 дней").value).toBe("Чисел пока нет");
   });
+
+  it.each([[12, "не меньше 12 визитов из поиска"], [21, "не меньше 21 визита из поиска"], [2, "не меньше 2 визитов из поиска"]])(
+    "Метрика назвала не все страницы: %i это нижняя граница", (visits, text) => {
+      const res = { results: { articles: { metrika: { status: "ok", values: { visits }, unnamed: { visits: 8, leads: 0 } } } } } as unknown as HomeResults;
+      expect(resultFact(res, "28 дней").value).toBe(text);
+    });
 });

@@ -1,3 +1,4 @@
+import { atLeast, hasUnnamed } from "../../unnamed";
 import { Link } from "react-router-dom";
 import type { HomeResults } from "../../api/types";
 import { useSiteOff, useTeam } from "../../auth/session";
@@ -72,7 +73,8 @@ export function WorkAndResults({ q, google }: { q: Block<HomeResults> & { retry:
   const work = workTiles(data, google, team);
   const results = resultTiles(data, google);
   const m = data.results.articles.metrika;
-  const split = m?.status === "ok" ? compareSplit(m.values.visits, m.site.visits) : null;
+  // часть визитов без названной страницы: сколько из них у остальных страниц, неизвестно, полосы нет
+  const split = m?.status === "ok" && !hasUnnamed(m.unnamed, "visits") ? compareSplit(m.values.visits, m.site.visits) : null;
   return (
     <div className={`stack hm-sum${stale ? " hm-stale" : ""}`} aria-busy={stale || undefined}>
       <div>
@@ -123,7 +125,8 @@ export function TopOfPeriod({ data }: { data: HomeResults | undefined }) {
   if (!top.length) return null;
   // заявки только по отмеченным целям: без выбранных целей числа заявок у статей не показываем вовсе (и не ноль)
   const leadsKnown = data?.results.articles.metrika?.leads_reason !== "not_chosen";
-  const n = (v: number | null) => (v === null ? "нет данных" : v.toLocaleString("ru-RU"));
+  const unnamed = data?.results.articles.metrika?.unnamed;
+  const n = (v: number | null, key = "") => (v === null ? "нет данных" : atLeast(v.toLocaleString("ru-RU"), unnamed, key));
   return (
     <Section title="Лучшие статьи периода" aside={<Link className="small" to="/analytics">Все страницы</Link>}>
       <ol className="hm-list" data-testid="home-top">
@@ -133,8 +136,8 @@ export function TopOfPeriod({ data }: { data: HomeResults | undefined }) {
               {t.title ?? t.url}
             </a>
             <span className="hm-list-meta">
-              визиты из поиска {n(t.visits)}
-              {leadsKnown && t.leads !== null ? `, заявки ${n(t.leads)}` : ""}
+              визиты из поиска {n(t.visits, "visits")}
+              {leadsKnown && t.leads !== null ? `, заявки ${n(t.leads, "leads")}` : ""}
               {t.clicks !== null ? `, переходы из Google ${n(t.clicks)}` : ""}
             </span>
           </li>

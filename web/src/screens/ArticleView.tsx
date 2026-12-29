@@ -8,7 +8,7 @@ import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 import { articleSiteNote, safePrUrl } from "../repoAccess";
-import { articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, releaseStatus, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
+import { articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, RELEASE_STOP_NOTE, releaseStatus, releaseStopLink, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { channelTab, editsDrafts, PostPanel } from "./articles/Announcements";
 import { DraftEdit, SITE_ERROR, useDraftAct } from "./articles/DraftEdit";
@@ -225,7 +225,7 @@ export default function ArticleView() {
   const reload = (text: string) => { setNoticeFor({ id, text }); setOverride(null); q.retry(); };
   return (
     <>
-      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}>{st !== AUTO_ACCEPT_BADGE && <Badge tone={st.tone}>{st.label}</Badge>}<span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target, a.waits_numbers) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
+      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}>{st !== AUTO_ACCEPT_BADGE && <Badge tone={st.tone}>{st.label}</Badge>}<span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target, a.waits_numbers, a.stopped) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
         <Link className="btn sm" to={listPath}>К списку</Link>
       </PageHead>
       {notice && <Banner kind="warn">{notice}</Banner>}
@@ -252,7 +252,13 @@ export default function ArticleView() {
           <p data-server-pending>{publishBlockText({ ready: false, kind: "tilda", reason: "server_pending" })}</p>
         </Banner>
       )}
-      {!saved && a.waits_numbers && (
+      {!saved && a.stopped && a.publish_target?.ready !== false && ( // о подключении говорят плашки выше
+        <Banner kind="info">
+          <p data-release-stop={a.stopped}>{RELEASE_STOP_NOTE[a.stopped]}</p>
+          {decides(me) && releaseStopLink(a.stopped, isTeam(me)) && <Link className="btn sm" to={releaseStopLink(a.stopped, isTeam(me))!}>Подробнее</Link>}
+        </Banner>
+      )}
+      {!saved && a.waits_numbers && (!a.stopped || a.stopped === "merge") && (
         <Banner kind="info">
           <p data-numbers-wait>{NUMBERS_WAIT_NOTE}</p>
         </Banner>
@@ -294,7 +300,7 @@ export default function ArticleView() {
           <Body a={a} />
         </section>
         {!saved && editsDrafts(me) && <SiteDraft key={`site-${a.id}`} a={a} onDone={setOverride} onStale={() => reload("Статья уже выходит или вышла. Мы обновили данные.")} />}
-        {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
+        {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} stopped={Boolean(a.stopped)} onPublished={q.retry} />}
         {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={reload} onHold={() => {
           setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });
           void refreshQuiet();

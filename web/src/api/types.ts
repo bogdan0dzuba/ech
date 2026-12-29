@@ -730,12 +730,17 @@ export interface ArticleSummary {
   auto_accept?: boolean;
   /** Дата наступила, но перед первой статьей ждем числа сайта для исходного среза (решение 1313). Нет поля: не ждем. */
   waits_numbers?: boolean;
+  /** Почему готовая статья не выйдет сама в назначенный день. Нет поля: ничего не мешает. */
+  stopped?: ReleaseStop | null;
 }
+/** Что держит выход статей на сайт (app/echo_api/release_stop.py). */
+export type ReleaseStop = "held" | "paused" | "place" | "setup" | "index" | "publisher" | "merge";
 /** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. can_enable: включить может владелец проекта. */
 export interface AutoAccept {
   enabled: boolean;
   turned_off: boolean;
   can_enable?: boolean;
+  stopped?: ReleaseStop | null;
 }
 export type ArticleSiteState =
   // held: PR держит запрет новых статей (docs/PAGE-WATCH.md, раздел 3), сольем сами
@@ -886,6 +891,8 @@ export interface ArticleVisits {
   to: string;
   status: "ok" | "no_data";
   reason: string | null;
+  /** Визиты, страницу которых Метрика не назвала: больше нуля, и числа статей это «не меньше». */
+  unnamed?: number | null;
   items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
 }
 
@@ -950,6 +957,8 @@ export interface ArticleCardBlock {
   last_error: string | null;
   /** Метрика: цели-заявки не выбраны (not_chosen) или сменились после снимка (no_data). */
   leads_reason?: "not_chosen" | "no_data";
+  /** Метрика: визиты и заявки, страницу которых она не назвала (см. ContributionBlock). */
+  unnamed?: Record<string, number>;
 }
 export interface ArticleCardPeriod {
   period: "28" | "90" | "start";
@@ -1061,6 +1070,7 @@ export interface ReadingGoalsPeriod {
   visits: number | null;
   leads: number | null;
   leads_reason: "not_chosen" | "no_data" | null;
+  unnamed?: Record<string, number> | null;
 }
 /** GET /api/articles/{id}/reading: как читают статью по закрытым неделям. Цели отдельно: это входы из поиска, не чтение. */
 export interface ArticleReading {
@@ -2872,7 +2882,7 @@ export interface HomeResults {
   planned: {
     month: { from: string; to: string; due: number | null; published: number | null; remaining: number | null } | null;
     package: boolean;
-    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null; waits_numbers?: boolean }[];
+    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null; waits_numbers?: boolean; stopped?: ReleaseStop }[];
     queue_total: number;
     revising: number;
     edits_waiting: number;
@@ -2941,6 +2951,11 @@ export interface ContributionBlock {
   site: Record<string, number | null>;
   share: Record<string, number | null>;
   leads_reason?: "not_chosen" | "no_data";
+  /**
+   * Метрика: сколько визитов и заявок сайта она посчитала, не назвав страницу (страницы, куда вошло мало людей, она
+   * прячет). Больше нуля: число статей это «не меньше», а null значит, что ни одна статья не названа.
+   */
+  unnamed?: Record<string, number>;
   /** Свои даты: сколько дней диапазона еще не собрано (тогда числа нет, неполная сумма не показывается). */
   days_missing?: number | null;
   /** Свои даты, Google: дней без строк у сайта, посчитанных нулем (позже есть окончательные данные). */

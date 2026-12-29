@@ -135,6 +135,8 @@ def _period(db: Session, client_id, pid, url: str | None, published_on: date | N
                      site={k: None for k in b["site"]}, share={k: None for k in b["share"]})
         blocks[source] = {k: b[k] for k in ("source", "status", "reason", "from", "to", "fetched_at", "stale",
                                            "values", "site", "share", "last_error")}
+        if "unnamed" in b:
+            blocks[source]["unnamed"] = b["unnamed"]
         if "leads_reason" in b:
             blocks[source]["leads_reason"] = b["leads_reason"]
     first = next((b["from"] for b in blocks.values() if b["from"]), None)

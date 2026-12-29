@@ -209,6 +209,7 @@ import {
   type TotpState,
   type TotpVerifyResult,
   type PublishConnection,
+  type ReleaseStop,
   type PublishConnectionCheck,
   type PublishHandoff,
   type AdminCompanyProfile,
@@ -2165,6 +2166,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     // что мешает статьям выходить самим и есть ли что проверять (как publish_connection.status на сервере)
     const checkable = Boolean(site) && pc.kind !== "tilda" && ((wpAccess.status !== "not_connected" && wpAccess.status !== "revoked") || repoAccess.status !== "none" || Boolean(blog?.enabled && site?.blog_place !== "path"));
     return { ...pc, publisher: "on", merge: pc.kind === "repo" && repoAccess.status !== "none" ? (repoAccess.auto_merge ? "auto" : "manual") : null, checkable, tilda_ready: false, blog_host: blog?.enabled && blog.verified ? blog.host : null };
+  };
+  // как release_stop.reason на сервере
+  const mockStop = params.get("mock_stop");
+  const releaseStop = (): ReleaseStop | null => {
+    if (mockStop === "index") return "index"; // ?mock_stop=index: запрет новых статей
+    const pc = publishConnection();
+    if (pc.state === "team_pending" && pc.format_wait !== "article" && pc.format_wait !== "confirm") return "setup";
+    if (pc.state !== "connected") return "place";
+    return pc.merge === "manual" ? "merge" : null;
   };
   const publishConnectionCore = (): PublishConnection => {
     const site = state.site;
@@ -4145,11 +4155,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listArticles() {
       need();
       await delay(200);
-      return state.articles.map(({ blocks: _b, meta_description: _m, client_comment: _c, ...s }) => ({ ...s, ...(demoAutoAccept && s.status === "in_review" ? { auto_accept: true } : {}) }));
+      return state.articles.map(({ blocks: _b, meta_description: _m, client_comment: _c, ...s }) => ({ ...s, ...(demoAutoAccept && s.status === "in_review" ? { auto_accept: true, stopped: releaseStop() } : s.status === "approved" ? { stopped: releaseStop() } : {}) }));
     },
     async getAutoAccept() {
       need();
-      return { enabled: demoAutoAccept, turned_off: !demoAutoAccept, can_enable: !demoAutoAccept }; // в демо режим выключен владельцем: видны все действия
+      return { enabled: demoAutoAccept, turned_off: !demoAutoAccept, can_enable: !demoAutoAccept, stopped: releaseStop() }; // в демо режим выключен владельцем: видны все действия
     },
     async setAutoAccept(on) {
       need();

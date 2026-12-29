@@ -4,7 +4,7 @@
 Прежний код о нем не знает: после отката следующий импорт вернет такой статье текст из репозитория и снимет согласие.
 
 Revision ID: 0181
-Revises: 0179
+Revises: 0180
 """
 from typing import Sequence, Union
 
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0181'
-down_revision: Union[str, Sequence[str], None] = '0179'
+down_revision: Union[str, Sequence[str], None] = '0180'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

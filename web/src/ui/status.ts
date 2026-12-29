@@ -1,4 +1,4 @@
-import type { ArticleStatus, ArticleSummary, ConnectionStatus, PublishTarget } from "../api/types";
+import type { ArticleStatus, ArticleSummary, ConnectionStatus, PublishTarget, ReleaseStop } from "../api/types";
 import { platformOf } from "../found";
 import type { Tone } from "./kit";
 
@@ -95,6 +95,19 @@ export function publishBlockText(target: PublishTarget, siteUrl?: string | null)
 }
 
 /** Перед первой статьей система ждет числа сайта для исходного среза, до 26 часов (решение 1313). Срок не обещаем точно. */
+/** Почему готовые статьи не выходят: одна фраза для списка и карточки. */
+export const RELEASE_STOP_NOTE: Record<ReleaseStop, string> = {
+  held: "Работа по сайту остановлена, поэтому статьи не выходят.",
+  paused: "Выпуск статей на паузе. Готовые статьи выйдут, когда ее снимут.",
+  place: "Статьи начнут выходить, когда сайт будет подключен.",
+  setup: "Статьи начнут выходить, когда мы закончим подключение сайта. От вас ничего не нужно.",
+  index: "Новые статьи пока не выходят: Google взял в поиск мало страниц или последних статей сайта, или свежих данных об этом нет.",
+  publisher: "Выпуск статей сейчас остановлен на нашей стороне. Готовые статьи подождут, от вас ничего не нужно.",
+  merge: "Статьи на сайт сами не выходят: каждая приходит запросом в GitHub, и принять его должен владелец сайта.",
+};
+/** Где точная причина и что с ней сделать. null: идти некуда, все сказано фразой. */
+export const releaseStopLink = (stopped: ReleaseStop, team: boolean): string | null =>
+  stopped === "merge" ? "/connect?step=access" : stopped === "index" ? (team ? "/analytics?tab=pages#team-tools" : "/analytics?tab=pages") : null;
 export const NUMBERS_WAIT_SHORT = "ждем числа сайта";
 export const NUMBERS_WAIT_NOTE = "Перед первой статьей собираем числа сайта, чтобы потом сравнить «до и после». Обычно это не дольше суток, потом статьи пойдут по очереди. Сейчас от вас ничего не нужно.";
 
@@ -106,13 +119,16 @@ export const publishBlockLink = (target: PublishTarget): string => (target.reaso
  * и запланированной статьи при рабочей площадке (Issue #574); для остальных дата плановая, у отклоненной даты нет.
  * Возвращает null, если подписывать нечем (тогда показывают «Обновлена»).
  */
-export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string, target?: PublishTarget | null, waitsNumbers = false): string | null {
+export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string, target?: PublishTarget | null, waitsNumbers = false, stopped?: ReleaseStop | null): string | null {
   if (serverPending(status, target)) return "Выйдет после того, как команда Echo AI настроит подключение к блогу на Тильде";
   if (formatPending(status, target)) return "Выйдет после подтверждения формата статьи";
   if (publishBlocked(status, target)) return "Не выйдет, пока не подключен блог";
-  if (waitsNumbers) return "Выйдет, когда соберем числа сайта";
+  const ready = status === "approved" || status === "scheduled";
+  if (ready && stopped && stopped !== "merge") return "Готова, ждет выпуска";
+  if (waitsNumbers) return stopped === "merge" ? "Готова, ждет чисел сайта" : "Выйдет, когда соберем числа сайта";
   if (!publishAt || status === "rejected") return null;
   if (status === "published") return `Опубликована: ${fmt(publishAt)}`;
-  if (status === "approved" || status === "scheduled") return `Выйдет: ${fmt(publishAt)}`;
+  if (ready && stopped === "merge") return `Придет запросом в GitHub: ${fmt(publishAt)}`;
+  if (ready) return `Выйдет: ${fmt(publishAt)}`;
   return `План: ${fmt(publishAt)}`;
 }

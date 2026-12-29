@@ -561,6 +561,7 @@ def test_preview_says_how_many_pages_link_to_the_removed_one(db):
         db.add(SiteIndexPage(client_id=client, site_id=site, url=url(slug), kind=kind, links=links))
 
     known("a", [url("a"), url("b")])
+    known("b", [url("a")])  # уходит вместе с ней, хотя в списке стоит ниже
     known("c", [url("a").replace("https://", "http://www."), url("a") + "#x"])
     known("d", [url("a").rstrip("/")])
     known("e", [url("a")], kind="unreadable")

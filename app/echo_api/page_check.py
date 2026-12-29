@@ -274,6 +274,8 @@ def _dead_links(reader, net: _Net, listed: dict, bad: list[dict], pages: dict, l
             net.last = None
             reader.read(ours[k])
             status = getattr(net.last, "status", None)
+            if getattr(net.last, "code", None) in site_probe.MOVED:
+                alive.add(k)  # ведет на другой сайт: страница не пропала
             refused = refused + 1 if status == 403 else 0
             if refused and refused < ac.MAX_ERRORS_IN_ROW:
                 reader.stop = None  # закрыта эта страница (вход, админка), а не весь сайт

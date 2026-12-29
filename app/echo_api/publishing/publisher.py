@@ -347,7 +347,7 @@ class Publisher:
         self._page_ok = page_ok
         self._live = live_check or live_page.check  # (url, title, fragment) -> ok | not_found | not_ready | mismatch
         self._live_injected = live_check is not None  # тесты: подмена проверки и для блога
-        self._dead_link = dead_link or own_links.first_dead  # ([адреса], fetcher_factory, прежний) -> адрес, которого нет, или ""
+        self._dead_link = dead_link or own_links.first_dead  # ([адреса], fetcher_factory, [прежние]) -> адрес, которого нет, или ""
         self._max_claims = max_claims_per_client
         self._single_run = single_run
         self._heartbeat_every = heartbeat_every
@@ -953,7 +953,9 @@ class Publisher:
         urls = own_links.of(c.item.body, c.item.slug, site_url, blog)
         if not urls:
             return ""
-        return self._dead_link(urls, self._own_blog_fetcher(blog) if blog else None, reason[waits.end():] if waits else "")
+        before = reason[waits.end():] if waits else ""
+        waiting = [u for u in urls if u == before or (len(reason) == 300 and before and u.startswith(before))]  # обрезан
+        return self._dead_link(urls, self._own_blog_fetcher(blog) if blog else None, waiting)
 
     def _wait_for_link(self, c: Claimed, dead: str, report: RunReport) -> str:
         """Запрос на площадку не уходил: строка такая, как до захвата, иначе она занимала бы место в суточном пределе.

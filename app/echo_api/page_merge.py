@@ -284,6 +284,7 @@ def propose(db: Session, *, client_id, user_id, rows: list[dict], deps, staff: b
                     out.append({"url": row["url"], "error": None})
                 except _Bad as e:
                     out.append({"url": row["url"], "error": e.code})
+            desk.count_links(ready)
         except PageRepoError as e:
             raise Refused(e.code, 502 if e.transient else 409) from None
         finally:
@@ -437,14 +438,21 @@ class _Desk:
             raise _Bad("section_needs_target")
         else:
             info["old_redirects"] = self._old_redirects(address)
-            linked = facts.linked
-            info["linked_from"] = None if linked is None else len(linked.get(me, set()) - facts.weak - {me})
         item = PageMergeItem(id=uuid.uuid4(), url=address, slug=slug, path=path, blob=self.tree.files[path],
                              title=title.value[:500], target_url=target, target_title=name, section=text_, info=info)
         facts.weak.add(me)
         if there is not None:
             facts.targets.add(there)
         return item
+
+    def count_links(self, items) -> None:
+        """Сколько остающихся страниц ссылается на каждую убираемую. После разбора всего списка: страницы, которые
+        уходят вместе с ней, не в счет, в каком бы порядке их ни дали."""
+        for item in items:
+            if item.target_url is None:
+                linked = self.facts.linked
+                item.info["linked_from"] = None if linked is None else len(
+                    linked.get(page_id(item.url), set()) - self.facts.weak)
 
     def _check_target(self, address: str, target: str, section: str | None, info: dict) -> str:
         if self.rules is None:

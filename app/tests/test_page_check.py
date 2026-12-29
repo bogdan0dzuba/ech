@@ -908,6 +908,14 @@ def test_dead_link_is_closed_when_it_is_taken_off_the_page(quiet, db):
     assert ours(db, quiet) == {}
 
 
+def test_dead_link_is_closed_by_a_redirect_to_another_site(quiet, db):
+    site = Site_("/", "/a/", answers={"/a/": linked("/net/"), "/net/": reply(status=404)})
+    go(site)
+    site.answers["/net/"] = fail("foreign_host")
+    go(site)
+    assert ours(db, quiet) == {}
+
+
 @pytest.mark.parametrize("answer", [fail("timeout"), reply(status=403), reply(status=500), reply(status=429),
                                     reply(WALL)])
 def test_silence_neither_opens_nor_closes_a_dead_link(quiet, db, answer):

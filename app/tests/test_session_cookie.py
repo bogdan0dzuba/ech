@@ -59,6 +59,7 @@ def test_names_and_transition_rules(monkeypatch):
     assert sc.token(scope("echo_session=" + OLD), SECURE) == OLD
     assert sc.token(scope("a=1", "echo_session=" + OLD), SECURE) == OLD  # несколько заголовков Cookie
     assert sc.token(scope("echo_session=" + NEW), SECURE) is None  # сеанс выдан после перехода
+    assert sc.token(scope("echo_session=" + OLD[:-1]), SECURE) is None  # таких ключей мы не выдавали
     assert sc.token(scope("echo_session=%s; __Host-echo_session=%s" % (OLD, NEW)), SECURE) == NEW
     assert sc.token(scope("echo_session=%s; __Host-echo_session=" % OLD), SECURE) == ""  # новое важнее
     assert sc.token(scope(), SECURE) is None and sc.token({}, SECURE) is None
@@ -96,14 +97,15 @@ def test_plain_http_keeps_old_name():
     assert sc.values({"headers": [(b"x-note", b"echo_session=n"), (b"cookie", b"echo_session")]}, "echo_session") == []
 
 
-def test_login_sets_host_cookie_and_logout_drops_it(https, gw, db):
+@pytest.mark.parametrize("path", ["/auth/logout", "/auth/logout-browser"])
+def test_login_sets_host_cookie_and_logout_drops_it(https, gw, db, path):
     yandex_login(https, gw, "1001", "ivan", "Иван")
     raw = https.cookies.get(sc.HOST_NAME)
     assert len(raw) == 48 and https.cookies.get(sc.LEGACY_NAME) is None
     r = me(https)
     assert r.status_code == 200 and "set-cookie" not in r.headers  # новое имя не перевыдается каждым ответом
-    r = https.post("/auth/logout", headers=H)
-    assert r.status_code == 204 and count(db, UserSession) == 0
+    r = https.post(path, headers=H)
+    assert r.is_success and count(db, UserSession) == 0
     gone = set_cookies(r)
     for name in (sc.HOST_NAME, sc.LEGACY_NAME):
         parts = {p.strip().lower() for p in gone[name].split(";")}

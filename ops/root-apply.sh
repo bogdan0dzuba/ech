@@ -53,7 +53,7 @@ units=(echo-notify.service echo-notify.timer echo-token-health.service echo-toke
 # unit-файлы, которые в архиве лежат рядом со скриптом (их первым ставил launch-setup.sh)
 root_units=(echo-api.service echo-backup.service)
 for f in deploy-switch echo-ctl echo-backup echo-watch echo-upkeep echo-api.service echo-backup.service Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
-for f in "${units[@]}"; do [[ -f "$src/systemd/$f" && ! -L "$src/systemd/$f" ]] || fail "рядом нет systemd/$f"; done
+for f in "${units[@]}" caddy-echo.conf; do [[ -f "$src/systemd/$f" && ! -L "$src/systemd/$f" ]] || fail "рядом нет systemd/$f"; done
 bash -n "$src/deploy-switch"
 [[ "$(head -n 1 "$src/deploy-switch")" == '#!/bin/bash' ]] || fail "deploy-switch из архива: первая строка не #!/bin/bash"
 bash -n "$src/echo-ctl"
@@ -77,17 +77,23 @@ caddyfile=/etc/caddy/Caddyfile
 [[ -f "$caddyfile" && ! -L "$caddyfile" ]] || fail "нет $caddyfile или это симлинк"
 grep -q 'echo-managed\|Управляется ops/bootstrap.sh' "$caddyfile" || fail "в $caddyfile чужая конфигурация: требуется проверка владельцем"
 
+# Своя добавка к unit-файлу пакета Caddy: подъем после падения (Issue #2047)
+caddy_dropin=/etc/systemd/system/caddy.service.d/echo.conf
+
 # Все остановки по состоянию сервера и архива до первого изменения (на полпути скрипт не останавливается по этим причинам).
 if [[ -e /opt/echo/lib || -L /opt/echo/lib ]]; then
   [[ -d /opt/echo/lib && ! -L /opt/echo/lib && $(stat -c '%u' /opt/echo/lib) == 0 && $(stat -c '%a' /opt/echo/lib) =~ ^[0-7][0-5][0-5]$ ]] || fail "/opt/echo/lib должен быть каталогом root, закрытым для записи другим"
 fi
-for f in /opt/echo/bin/deploy-switch /opt/echo/bin/echo-ctl /opt/echo/bin/echo-backup /opt/echo/bin/echo-watch /opt/echo/bin/echo-upkeep /opt/echo/bin/echo-sysupdate /opt/echo/lib/sysupdate_verify.py "$policy" "${units[@]/#/\/etc\/systemd\/system\/}" "${root_units[@]/#/\/etc\/systemd\/system\/}"; do
+for f in /opt/echo/bin/deploy-switch /opt/echo/bin/echo-ctl /opt/echo/bin/echo-backup /opt/echo/bin/echo-watch /opt/echo/bin/echo-upkeep /opt/echo/bin/echo-sysupdate /opt/echo/lib/sysupdate_verify.py "$policy" "$caddy_dropin" "${units[@]/#/\/etc\/systemd\/system\/}" "${root_units[@]/#/\/etc\/systemd\/system\/}"; do
   [[ ! -L "$f" ]] || fail "симлинк на заменяемом файле: $f"
 done
 [[ -d "$src/systemd" && ! -L "$src/systemd" && $(stat -c '%u' "$src/systemd") == 0 && $(stat -c '%a' "$src/systemd") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src/systemd должен принадлежать root и быть закрыт для записи другим"
-for f in "$src/deploy-switch" "$src/echo-ctl" "$src/echo-backup" "$src/echo-watch" "$src/echo-upkeep" "${root_units[@]/#/$src\/}" "$src/Caddyfile" "$src/echo-sysupdate" "$src/sysupdate_verify.py" "$src/sysupdate-policy" "${units[@]/#/$src\/systemd\/}"; do
+for f in "$src/deploy-switch" "$src/echo-ctl" "$src/echo-backup" "$src/echo-watch" "$src/echo-upkeep" "${root_units[@]/#/$src\/}" "$src/Caddyfile" "$src/echo-sysupdate" "$src/sysupdate_verify.py" "$src/sysupdate-policy" "$src/systemd/caddy-echo.conf" "${units[@]/#/$src\/systemd\/}"; do
   [[ $(stat -c '%u' "$f") == 0 && $(stat -c '%a' "$f") =~ ^[0-7][0-5][0-5]$ ]] || fail "файл $f должен принадлежать root и быть закрыт для записи другим"
 done
+if [[ -e ${caddy_dropin%/*} || -L ${caddy_dropin%/*} ]]; then
+  [[ -d ${caddy_dropin%/*} && ! -L ${caddy_dropin%/*} && $(stat -c '%u' "${caddy_dropin%/*}") == 0 && $(stat -c '%a' "${caddy_dropin%/*}") =~ ^[0-7][0-5][0-5]$ ]] || fail "${caddy_dropin%/*} должен быть каталогом root, закрытым для записи другим"
+fi
 if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
   [[ -d /var/lib/echo-blogs && ! -L /var/lib/echo-blogs ]] || fail "/var/lib/echo-blogs не каталог или симлинк"
   blogs_state=$(stat -c '%U:%G %a' /var/lib/echo-blogs)
@@ -183,6 +189,7 @@ if (( dry )); then
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - /opt/echo/bin/echo-watch и unit-файлы echo-watch (сторож служб и оповещения о сбоях, Issue #628): таймер echo-watch.timer включается.
 - /opt/echo/bin/echo-upkeep и unit-файлы echo-upkeep (еженедельное обновление системы, docs/SERVER-UPKEEP.md): echo-upkeep.timer включается, само обновление сейчас не запускается.
+- /etc/systemd/system/caddy.service.d/echo.conf: упавший Caddy поднимается сам (Issue #2047). Caddy не перезапускается.
 - unit-файлы echo-api и echo-backup в /etc/systemd/system (Issue #314): echo-api НЕ перезапускается, настройки запуска и песочницы действуют со следующего выката.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - Включение echo-audit-retention.timer (раз в сутки очистка заявок аудита старше 365 дней; пока нет заявок, ничего не удаляет).
@@ -205,6 +212,7 @@ PLAN
   if cmp -s "$src/echo-watch" /opt/echo/bin/echo-watch 2>/dev/null; then log "без изменений: echo-watch"; else log "изменится: echo-watch"; fi
   if cmp -s "$src/echo-upkeep" /opt/echo/bin/echo-upkeep 2>/dev/null; then log "без изменений: echo-upkeep"; else log "изменится: echo-upkeep"; fi
   for f in "${root_units[@]}"; do cmp -s "$src/$f" "/etc/systemd/system/$f" 2>/dev/null && log "без изменений: $f" || log "изменится: $f"; done
+  if cmp -s "$src/systemd/caddy-echo.conf" "$caddy_dropin" 2>/dev/null; then log "без изменений: caddy.service.d/echo.conf"; else log "изменится: caddy.service.d/echo.conf"; fi
   if (( watch_keep_off )); then log "echo-watch.timer выключен владельцем: автоматика его не включает"; fi
   if (( upkeep_keep_off )); then log "echo-upkeep.timer выключен владельцем: автоматика его не включает"; fi
   if (( notify_keep_off )); then log "echo-notify.timer выключен владельцем: автоматика его не включает"; fi
@@ -382,6 +390,8 @@ sys.exit(1)' "$1"; }
 log "2/4. Unit-файлы"
 for f in "${units[@]}"; do put "$src/systemd/$f" "/etc/systemd/system/$f" 0644; done
 for f in "${root_units[@]}"; do put "$src/$f" "/etc/systemd/system/$f" 0644; done   # без перезапуска служб (Issue #314)
+install -d -m 0755 -o root -g root "${caddy_dropin%/*}"
+put "$src/systemd/caddy-echo.conf" "$caddy_dropin" 0644   # действует сразу после daemon-reload, Caddy не перезапускается
 systemctl daemon-reload
 
 # Адрес журнала роботов занимается до замены Caddyfile: Caddy с журналом роботов без держателя адреса пишет записи в journald.

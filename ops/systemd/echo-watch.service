@@ -1,6 +1,7 @@
 # Сторож служб (Issue #628): раз в 10 минут проверяет базу, Caddy, API, файл ключа, свежесть резервной копии, упавшие службы,
 # остановленные таймеры, место на диске, память и срок сертификатов и пишет команде в Telegram. Root: читает состояние systemd
-# и отметку копии. Только читает и оповещает: ничего не перезапускает и не чинит. Ставит root-шаг ops/root-apply.sh,
+# и отметку копии. Чинит одно: замолчавший echo-api перезапускает сам, не чаще раза в час; остальное читает и оповещает.
+# Итог прохода видит внешняя проверка (backup-watch.yml). Ставит root-шаг ops/root-apply.sh,
 # выключить: systemctl disable --now echo-watch.timer.
 [Unit]
 Description=Echo AI: сторож служб (один проход)
@@ -10,7 +11,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 ExecStart=/opt/echo/bin/echo-watch run
-TimeoutStartSec=8min
+# Проход с перезапуском echo-api и молчащим Telegram занимает до 10 минут
+TimeoutStartSec=15min
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

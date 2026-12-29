@@ -15,6 +15,7 @@
 - печать ставится, когда по каждому источнику есть наблюдение (число или недоступность) и задана контрольная страница
   или причина; после печати срез неизменен, а печать после первого изменения сайта нашей стороной невозможна;
 - первая публикация на сайт без запечатанного среза не идет (gate, его вызывает публикатор под блокировкой клиента);
+  клиент переехал на другой домен: там все заново, статьи считаются по адресу, на который ушли (Issue #401);
 - перед первой публикацией срез снимает и печатает система (auto_seal, решение 1313), если человек его не начал: числа
   копируются из проекции, остальное записывается как «нет данных» с причиной; чисел подключенных источников ждем WAIT;
 - в срез не пишутся токены, ответы поставщиков и персональные данные: только числа и закрытые списки.
@@ -111,12 +112,13 @@ def _text(value, limit: int, code: str, required: bool = True) -> str | None:
     return value
 
 
-def _same_host(url: str, site_url: str) -> bool:
-    def host(u: str) -> str:
-        parts = urlsplit(u if "//" in u else "//" + u)
-        return (parts.hostname or "").lower().removeprefix("www.")
+def _host(url: str) -> str:
+    parts = urlsplit(url if "//" in url else "//" + url)
+    return (parts.hostname or "").lower().removeprefix("www.")
 
-    return bool(host(url)) and host(url) == host(site_url)
+
+def _same_host(url: str, site_url: str) -> bool:
+    return bool(_host(url)) and _host(url) == _host(site_url)
 
 
 def _url(value, site_url: str) -> str:
@@ -147,10 +149,18 @@ def _site(db: Session, client_id) -> Site:
     return site
 
 
+def _went_here(sent_to: str | None, site_url: str | None) -> bool:
+    """Публикация ушла на этот сайт, а не на прежний домен клиента (Issue #401). Имя с www и без него один сайт.
+    Адрес неизвестен (сайта не было): считаем, что сюда, иначе остановили бы сайт, который уже менялся."""
+    return sent_to is None or site_url is None or _same_host(sent_to, site_url)
+
+
 def site_changed(db: Session, client_id) -> bool:
-    """Наша сторона уже могла изменить сайт: есть публикация на сайт, которая идет, дошла или неизвестна."""
-    return db.scalar(select(func.count()).select_from(Publication).where(
-        Publication.client_id == client_id, _changed_filter())) > 0
+    """Наша сторона уже могла изменить нынешний сайт: на него есть публикация, которая идет, дошла или неизвестна."""
+    rows = db.execute(select(Publication.site_url, Site.url).distinct()
+                      .outerjoin(Site, Site.client_id == Publication.client_id)
+                      .where(Publication.client_id == client_id, _changed_filter())).all()
+    return any(_went_here(sent_to, url) for sent_to, url in rows)
 
 
 def create(db: Session, client_id, user, control_url=None, control_reason=None) -> SiteBaseline:
@@ -401,7 +411,9 @@ def seal(db: Session, client_id, user) -> SiteBaseline:
 def publish_gate(db: Session, client_id) -> str | None:
     """None: публикацию на сайт можно начинать. Иначе код причины остановки. Вызывает публикатор под блокировкой
     клиента перед захватом публикации канала site. Если сайт уже менялся нашей стороной, срез «до» поздно
-    требовать: остановка оставила бы повтор неопределенной публикации навсегда без пользы."""
+    требовать: остановка оставила бы повтор неопределенной публикации навсегда без пользы. После переезда повтор
+    уходит уже на новый сайт и ждет его среза, но не навсегда: пока стоп стоит, срез можно снять (create и seal
+    отказывают по тому же признаку site_changed)."""
     if site_changed(db, client_id):
         return None
     row = baseline_of(db, client_id)
@@ -587,8 +599,9 @@ def list_states(db: Session, client_ids: list) -> dict:
     rows = db.execute(select(SiteBaseline.client_id, SiteBaseline.site_url, SiteBaseline.sealed_at)
                       .where(SiteBaseline.client_id.in_(client_ids))).all()
     current = {cid: sealed for cid, url, sealed in rows if cid in sites and url == norm_url(sites[cid])}
-    changed = set(db.scalars(select(Publication.client_id).where(Publication.client_id.in_(client_ids),
-                                                                  _changed_filter()).distinct()).all())
+    sent = db.execute(select(Publication.client_id, Publication.site_url).distinct()
+                      .where(Publication.client_id.in_(client_ids), _changed_filter())).all()
+    changed = {cid for cid, sent_to in sent if _went_here(sent_to, sites.get(cid))}
     waiting = dict(db.execute(_waiting_query().where(Publication.client_id.in_(client_ids))).all())
     out = {}
     for cid in client_ids:
@@ -638,8 +651,11 @@ def view(db: Session, client_id) -> dict:
     common = {"site_url_now": norm_url(site.url) if site else None, "hints": hints(site),
               "waiting": (waiting[1] if waiting else 0) if gate else 0,
               "reasons": REASONS, "control_reasons": CONTROL_REASONS}
-    first_change = db.scalar(select(func.min(Publication.published_at)).where(
-        Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published"))
+    firsts = db.execute(select(Publication.site_url, func.min(Publication.published_at)).where(
+        Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published")
+        .group_by(Publication.site_url)).all()
+    first_change = min((at for sent_to, at in firsts if at is not None and _went_here(sent_to, site and site.url)),
+                       default=None)  # выход первой статьи на нынешнем сайте
     total = db.scalar(select(func.count()).select_from(SiteBaseline).where(SiteBaseline.client_id == client_id))
     others = total - (1 if row else 0)  # срезы прежних адресов сайта: история, текущий адрес не открывают
     if row is None:

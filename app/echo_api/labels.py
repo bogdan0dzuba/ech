@@ -1,0 +1,331 @@
+"""Метки вместо личных данных в тексте, который уходит зарубежной нейросети.
+
+Катя 29.12.2026: «организуйте шифрование метками, персональные данные, чтобы за границу ничего не уходило».
+До отправки имена людей заменяются на ИМЯ1, ИМЯ2, а телефоны, почта, адреса, имя с фамилией и прочие находки pii.py на
+ЛИЧНОЕ1 и так далее. Соответствие меток и значений живет только в памяти нашего сервера на время запроса: в базу, журнал
+и к нейросети не попадает. В ответе restore ставит значения на место.
+
+- Имена ищет словарь pymorphy3, который стоит на нашем сервере. Сомнение решается в пользу метки: лишняя метка вернется
+  на место, а пропущенное имя уже не вернуть. Поэтому прячутся и «Вера», и «Роман» в начале фразы, и незнакомое слово с
+  заглавной буквы внутри нее (это может быть фамилия, может быть марка).
+- После замены текст еще раз проверяет pii.kinds. Осталась находка: hide поднимает Leak, запрос не уходит.
+- Телефоны и адреса ищут еще и свои правила: в pii.py они узкие, чтобы проверка не закрывала анкету зря, а здесь
+  лишняя метка дешевле пропуска.
+Предел: имя или фамилия, которые словарь считает обычным словом («Мельник просит», «вера ждет»), без имени, должности
+или слова «подпишите» рядом, редкое имя латиницей без фамилии и прозвище не узнаются; в «на Ленина 5» номер дома
+остается.
+"""
+import re
+from functools import lru_cache
+
+from echo_api import pii
+from echo_api.query_mask import _morph
+
+NAME, OTHER = "ИМЯ", "ЛИЧНОЕ"
+LABEL = re.compile(rf"\b({NAME}|{OTHER})(\d{{1,3}})\b")
+# «имя 1», «Имя1», «ИМЯ»: метка, которую испортили
+_LIKE = re.compile(rf"(?i:(?<![а-яё])(?:{NAME}|{OTHER})[ \t_\-№#]*\d)"
+                   rf"|(?<![А-ЯЁа-яё])(?:{NAME}|{OTHER})(?![А-ЯЁа-яё])")
+# и так, как ее пишут от спама: «ivan @ mail.ru», «ivan [at] mail.ru», «ivan собака mail.ru»
+# группа одна: split оставляет почту в списке
+EMAIL = re.compile(r"([\w.+-]{1,64}(?:[ \t]{0,2}@[ \t]{0,2}"
+                   r"|[ \t]{0,2}[(\[{<][ \t]?(?i:at|собака)[ \t]?[)\]}>][ \t]{0,2}"
+                   r"|[ \t]{1,2}(?i:собака)[ \t]{1,2})[\w-]{1,63}(?:\.[\w-]{1,63}){1,6})")
+_WORD = re.compile(r"[А-ЯЁа-яё]{2,}")
+_CAPS = re.compile(r"\b[А-ЯЁ]{3,}\b")
+_TAIL, _HEAD = re.compile(r"\w*$"), re.compile(r"\w*")  # метка не должна слипнуться с соседней буквой или цифрой
+_LETTERS = re.compile(r"[А-ЯЁа-яё]+")
+# «John Smith», «J. Smith»; марка из двух слов тоже прячется и вернется на место, известные сервисы не прячем
+_LATIN = re.compile(r"\b(?:[A-Z]\.[ \t]?)*[A-Z][a-z]+(?:[ \t]+(?:[A-Z]\.|[A-Z][A-Za-z'’\-]*[a-z]))+"
+                    r"|\b(?:[A-Z]\.[ \t]?)+[A-Z][a-z]+")
+_SERVICES = frozenset(
+    "google yandex telegram threads instagram facebook whatsapp youtube microsoft windows apple android wordpress "
+    "tilda bitrix search core page business open chat claude gemini perplexity deep featured rich schema tag looker "
+    "data power adobe photoshop mail".split())
+# частые имена латиницей: с ними слово рядом это фамилия, а не марка («Maria Petrova», «MARIA PETROVA», «maria petrova»)
+_LATIN_FIRST = (
+    "alexander|aleksandr|alexandr|alexey|aleksey|alexei|aleksei|andrey|andrei|andrew|anton|artem|artyom|boris|vadim|valentin"
+    "|valentina|valery|valeria|vasily|vasiliy|victor|viktor|victoria|viktoria|viktoriya|vitaly|vitaliy|vladimir|vladislav"
+    "|gennady|georgy|gleb|grigory|daniil|daniel|denis|dmitry|dmitriy|dmitri|dima|evgeny|evgeniy|evgenia|evgeniya|egor|ivan"
+    "|igor|ilya|kirill|konstantin|leonid|maxim|maksim|matvey|michael|mikhail|nikita|nikolay|nikolai|oleg|pavel|petr|pyotr"
+    "|roman|ruslan|sergey|sergei|stanislav|stepan|timofey|timur|fedor|yuri|yury|yaroslav|anastasia|anastasiya|anna|alina"
+    "|alena|alyona|galina|darya|daria|ekaterina|katerina|elena|helen|elizaveta|elizabeth|irina|ksenia|kseniya|larisa|lidia"
+    "|lubov|lyudmila|ludmila|margarita|maria|mariya|marina|natalia|nataliya|natalya|nadezhda|nina|oksana|olga|polina|svetlana"
+    "|sofia|sofya|tatiana|tatyana|yulia|julia|yana|ildar|rustam|gulnara|zulfiya|aigul|john|james|robert|william|david|thomas"
+    "|peter|paul|george|mary|sarah|emma|kate|jane|alice|steve|kevin")
+_LATIN_NAME = re.compile(
+    rf"(?<![\w./@\-])(?:[A-Z][A-Za-z'’\-]+[ \t]+)?(?i:{_LATIN_FIRST})(?![\w/@\-]|\.\w)"
+    r"(?:(?:[ \t]+[A-Z]\.)?(?:[ \t]+[A-Z][A-Za-z'’\-]+){1,2}"
+    r"|[ \t]+[a-z]{2,}(?:ov|ova|ev|eva|in|ina|sky|skiy|skaya|ko|uk|yuk|yan|ich|son|th|es)\b)?")
+_NICK = re.compile(  # «телеграм marina_shop», «вк id12345»; «Telegram Ads» с заглавной не ник
+    r"(?i:\b(?:телеграм\w*|телег[аеу]|telegram|тг|tg|инстаграм\w*|инст[аеу]|instagram|вк|вконтакте|vk|ватсап\w*"
+    r"|вотсап\w*|whatsapp|viber|вайбер\w*|скайп\w*|skype|ник|аккаунт\w*|профиль))[ \t]*[:\-–—]?[ \t]*"
+    r"((?:[a-z]|(?=[A-Za-z.]*[\d_])[A-Z])[A-Za-z0-9_.]{2,}[A-Za-z0-9_])(?![\w/])|(?<![\w.@/])(@[A-Za-z]\w{3,31})")
+_START = re.compile(r"(?:^|[.!?…:;\n|>#*•«\"(\[]|[-–—][ \t])[ \t*_«\"(\[]*$")  # перед словом начало фразы или пункта
+_NEAR = re.compile(r"[ \t]+(?:[А-ЯЁ]\.[ \t]*){0,2}|-")  # между словами одного имени
+# словарь знает имена Пол, Пола, Тема, Август, а в статьях это обычные слова
+_NOT_NAME = frozenset(
+    "пол пола полу полом поле полы полов полам полами полах поля полю полем полей полями полям "
+    "тем тема темы теме тему темой темам темами темах том тому тома томе март август мини ник "
+    "лид лиды лидов лидам лидами дан даны вели велит ось осей".split())
+_SHORT = frozenset(("ян", "ия", "ию", "ли"))  # имена из двух букв; остальные слова такой длины не имена
+# имена и фамилии, которые словарь знает только словами: город, камень, лыко
+_NAMES = frozenset("софия софии софию софией алмаз алмаза алмазу алмазом лыков лыкова зимин зимина".split())
+# фамилии, которые словарь считает обычными словами: прячем рядом с именем
+_WORD_SURNAMES = frozenset(
+    "мельник коваль ковач бондарь кравец ткач ткачук гончар мороз зима лис лиса жук сокол орел кот козел баран голуб "
+    "голубь соловей воробей гусь чайка сорока муха медведь кузнец швец рыбак пастух король князь скляр бочар стрелец "
+    "калина малина береза дуб верба заяц волк бык белых черных седых русских долгих крутых сухих гладких лебедь "
+    "журавель карась щука ерш сом шевчук писарь дьяк гайдук чумак казак козак лось бобер барсук соболь хорек сыч "
+    "грач галка синица снегирь".split())
+# после этих слов идет человек: «мастер Мельник», «подпишите: Ян», «от имени света»
+_CUE = re.compile(
+    rf"(?i)\b(?:{pii._ROLES}|автор\w*|мастер\w*|директор\w*|менеджер\w*|дизайнер\w*|замерщик\w*|эксперт\w*"
+    r"|специалист\w*|клиент(?:ка|ки|ке|ку|а|у|ом)?|хозя\w+|коллег\w+|подпи[сш]\w+|зовут|имени|спрос\w+"
+    r"|спрашивайте|позвон\w+|звоните|обращайтесь|передайте)[ \t]*[:,\-–—]?[ \t]*[«\"*]*"
+    r"(?:(?:от|у|к|имени|как|нашего|наш|наша)[ \t]+)?$")
+_NOT_NOUN = ("VERB", "INFN", "GRND", "ADVB", "PREP", "CONJ", "PRCL", "NPRO", "PRED", "NUMR", "COMP", "PRTS", "ADJS")
+
+_GAP = r"[ \t\xa0\u2000-\u200b\u202f\-\u2010-\u2015\u2212./_()]{0,3}"  # между цифрами номера
+_PHONE = re.compile(rf"(?<!\d)\+?[78](?:{_GAP}\d){{10}}(?!\d)|(?<!\d)\(?9\d\d(?:{_GAP}\d){{7}}(?!\d)"
+                    rf"|\(\d{{3,5}}\)(?:{_GAP}\d){{5,7}}(?!\d)")  # городской с кодом: «(4822) 45-67-89»
+# в просьбе и без слова о телефоне: «45-67-89», СНИЛС, паспорт, счет
+_DIGITS_ASK = re.compile(r"(?<![\d-])\d{2,3}-\d{2}-\d{2}(?![\d-])"
+                         r"|(?<!\d)(?:\d{9,}|\d{2} ?\d{2} \d{6})(?!\d)")
+# короткий номер только после слова о телефоне; цена («звоните, от 15 000 руб.») не номер
+_PHONE_SHORT = re.compile(
+    r"(?i)\b(?:тел|моб|телефон\w*|мобильн\w+|номер\w*|\w*звон\w+|наб[ие]р\w+|whats\w+|вотсап\w*|ватсап\w*)\b"
+    rf"[^\d\n]{{0,20}}(\d(?:{_GAP}\d){{4,8}})(?!{_GAP}\d)(?!\s*(?:руб|₽|р\.|тыс|%|м\b|м²|кв))")
+_HOUSE = (
+    r"[ \t]*,?[ \t]*(?:(?:д|дом|зд|вл)\b\.?[ \t]*)?№?[ \t]*\d{1,4}(?!\d)(?:[а-яА-Я]\b|[ \t][абгАБВГД]\b)?"
+    r"(?:[ \t]?[/\-][ \t]?\d{1,4})?"
+    r"(?![ \t]*(?:м²|м2|м\b|кв\.?[ \t]?м|руб|%|лет\b|год|мин|градус|домов|дома\b))"
+    r"(?:[ \t]*,?[ \t]*(?:к|корп|корпус|стр|строение|оф|офис|кв|квартира|под|подъезд|эт|этаж|пом|помещение)\b\.?"
+    r"[ \t]*№?[ \t]*\d{1,4})*")
+_STREET = (
+    r"(?:ул|пр|пр-т|пр-кт|просп|пер|наб|пл|ш|б-р|бул|пр-д|мкр|туп|улиц[аеуы]|проспект[аеу]?|переул(?:ок|ка|ке)"
+    r"|набережн\w+|площад[ьи]|шоссе|бульвар[аеу]?|проезд[аеу]?|тупик[аеу]?|алле[яеи]|микрорайон[аеу]?)\b\.?")
+_TITLE = (r"(?:\d{1,3}(?:-?[а-я]{1,2})?[ \t]+(?:лет[ \t]+)?)?[А-ЯЁ][\w\-]{0,30}\.?"
+          r"(?:[ \t]+[А-ЯЁ][\w\-]{0,30}\.?){0,2}")
+_ADDRESS = re.compile(rf"\b(?i:{_STREET})[ \t]*{_TITLE}{_HOUSE}|\b{_TITLE}[ \t]+(?i:{_STREET}){_HOUSE}"
+                      # без слова «улица»: «Советская, д. 12», «Советская дом 12», «Советская 12, кв 5»
+                      rf"|\b(?:{_TITLE},|[А-ЯЁ][а-яё]{{2,30}}(?:ая|ой|ова|ева|ина|ого|их))"
+                      rf"(?=[ \t]*(?:д\b|дом\b)){_HOUSE}"
+                      rf"|\b{_TITLE}(?=[ \t]*,?[ \t]*\d{{1,4}}[а-яА-Я]?[ \t]*,?[ \t]*(?:кв|оф|офис|корп)\b){_HOUSE}")
+_ADDRESS_ASK = re.compile(  # в просьбе и строчными: «ул ленина 5»
+    r"(?i)\b(?:ул|улиц[аеуы]|пр-т|проспект[аеу]?|пер|переул(?:ок|ка|ке)|наб|мкр|б-р|бульвар[аеу]?)\b\.?[ \t]*"
+    rf"[а-яё\-]{{3,}}(?:[ \t]+[а-яё\-]{{3,}})?{_HOUSE}")
+
+
+class Leak(ValueError):
+    """Спрятать удалось не все: такой текст за границу не отправляем."""
+
+
+@lru_cache(maxsize=20000)
+def _person(word: str) -> tuple[float, float, bool]:
+    """(вес разборов «имя или отчество», вес «фамилия», знает ли слово словарь)."""
+    if word in _NOT_NAME:
+        return 0.0, 0.0, True
+    names = surnames = 0.0
+    for p in _morph().parse(word):
+        if "Name" in p.tag or "Patr" in p.tag:
+            names += p.score
+        elif "Surn" in p.tag:
+            surnames += p.score
+    return names, surnames, bool(_morph().word_is_known(word))
+
+
+@lru_cache(maxsize=20000)
+def _may_be_surname(word: str) -> bool:
+    """Слово рядом с именем, должностью или «подпишите:» может быть фамилией или именем, это не глагол и не предлог."""
+    names, surnames, known = _person(word)
+    if len(word) < 3 or word in _NOT_NAME:
+        return word in _SHORT
+    return names + surnames > 0 or not known or not any(tag in _morph().parse(word)[0].tag for tag in _NOT_NOUN)
+
+
+def _is_name(text: str, at: re.Match, ask: bool) -> bool:
+    word = at[0]
+    before = text[max(0, at.start() - 60):at.start()]
+    if (word[0].isupper() or ask) and _CUE.search(before):
+        found = _person(word.lower())
+        if word[0].isupper() and _may_be_surname(word.lower()) or found[0] > 0 or word.lower() in _WORD_SURNAMES:
+            return True
+    if len(word) == 2:
+        return word.istitle() and word.lower() in _SHORT
+    names, surnames, known = _person(word.lower())
+    if word[0].isupper() and word.lower() in _NAMES:
+        return True
+    if word[0].islower():
+        return known and (names >= (0.3 if ask else 0.8) or ask and surnames >= 0.5)
+    if word.isupper():  # «АННА» это имя, «ИИ» и «ГГГГ» нет
+        return known and len(word) > 2 and (names > 0 or surnames >= 0.5)
+    if _START.search(before[-12:] if at.start() > 12 else before):
+        return names + surnames > 0
+    return names + surnames > 0 or not known
+
+
+def _trim(text: str, found: re.Match) -> tuple[int, int]:
+    """Имя в находке pii без слов вокруг: «Позвоните», «мастер» перед ним и «Советует» после, иначе фразу не понять."""
+    at = found.start()
+    for word in _WORD.finditer(text, at, found.end()):
+        low = word[0].lower()
+        if word.end() == found.end() or low in _WORD_SURNAMES or _person(low) != (0.0, 0.0, True):
+            break
+        at = word.end()
+    end, words = found.end(), list(_WORD.finditer(text, at, found.end()))
+    if len(words) > 1 and words[-1].end() == end and not _may_be_surname(words[-1][0].lower()):
+        end = words[-2].end()
+    while text[at].isspace():
+        at += 1
+    return at, end
+
+
+def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
+    """Имя вместе с фамилией рядом, которую словарь считает обычным словом: «Заяц Ольга», «Ольга Коваль»."""
+    after = re.compile(r"[ \t]+([А-ЯЁа-яё]{3,})(?!\w)").match(text, end)
+    if after:
+        word, low = after[1], after[1].lower()
+        capital = word[0].isupper() and (word[1:].islower() or text[start:end].isupper())
+        if capital and _may_be_surname(low) or ask and (low in _WORD_SURNAMES or not _person(low)[2]):
+            end = after.end()
+    before = re.search(r"(?<!\w)([А-ЯЁа-яё]{3,})[ \t]+$", text[max(0, start - 40):start])
+    if before:
+        word, low = before[1], before[1].lower()
+        at = start - len(before[0])
+        first = _START.search(text[max(0, at - 12):at]) or at == 0
+        if low in _WORD_SURNAMES and (word[0].isupper() or ask) or (
+                word[0].isupper() and not first and _may_be_surname(low) and not _CUE.search(before[0])) or (
+                ask and not _person(low)[2]):
+            start = at
+    initials = re.search(r"(?<!\w)(?:[А-ЯЁ]\.[ \t]?){1,2}$", text[max(0, start - 8):start])
+    return start - len(initials[0]) if initials else start, end
+
+
+def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None) -> list[tuple[int, int, str]]:
+    """seen: слова уже спрятанных имен, с заглавной прячем их везде («Директор Мельник. Мельник просит»)."""
+    found = [(m.start(), m.end(), OTHER) for m in EMAIL.finditer(text)]
+    found += [(m.start(), m.end(), OTHER) for m in LABEL.finditer(text)]  # в тексте клиента уже стоит «ИМЯ1»
+    for _, rx in pii.RULES:
+        if rx is not None and rx is not pii.EMAIL_RE and (names or rx not in (pii.NAME_RE, pii.ROLE_NAME_RE)):
+            person = rx in pii._NAME_RULES
+            found += [(*(_trim(text, m) if person else m.span()), NAME if person else OTHER)
+                      for m in rx.finditer(text)]
+    own = (_PHONE, _ADDRESS, _ADDRESS_ASK, _DIGITS_ASK) if ask else (_PHONE, _ADDRESS)
+    found += [(m.start(), m.end(), OTHER) for rx in own for m in rx.finditer(text)]
+    found += [(m.start(1), m.end(1), OTHER) for m in _PHONE_SHORT.finditer(text)]
+    if names:
+        found += [(*_beside(text, m.start(), m.end(), ask), NAME)
+                  for m in _WORD.finditer(text) if _is_name(text, m, ask)]
+        if seen is not None:
+            seen |= {w[0].lower() for a, b, kind in found if kind == NAME for w in _WORD.finditer(text, a, b)
+                     if len(w[0]) > 3 and w[0][0].isupper()}
+            found += [(*m.span(), NAME) for m in _WORD.finditer(text) if m[0][0].isupper() and m[0].lower() in seen]
+        for rx in (_LATIN, _LATIN_NAME):
+            for m in rx.finditer(text):
+                words = list(re.finditer(r"\S+", m[0]))
+                while words and words[0][0].lower() in _SERVICES:  # «Telegram Maria Petrova»: сервис остается, имя нет
+                    words.pop(0)
+                if len(words) > 1 or words and rx is _LATIN_NAME:
+                    kind = OTHER if rx is _LATIN_NAME and len(words) > 1 else NAME
+                    found.append((m.start() + words[0].start(), m.end(), kind))
+        found += [(*m.span(m.lastindex or 0), OTHER) for m in _NICK.finditer(text)]
+    out: list[tuple[int, int, str]] = []
+    for start, end, kind in sorted(found):
+        if start == end:
+            continue
+        start -= max(map(len, _TAIL.findall(text[max(0, start - 60):start])))
+        end += len(_HEAD.findall(text[end:end + 60])[0])
+        last = out[-1] if out else (0, 0, "")
+        if start < last[1] or kind == last[2] == NAME and _NEAR.fullmatch(text, last[1], start):
+            out[-1] = (last[0], max(end, last[1]), NAME if kind == last[2] == NAME else OTHER)
+        else:
+            out.append((start, end, kind))
+    return [(a, b, OTHER if _full_name(text[a:b]) else kind) for a, b, kind in out]
+
+
+def _full_name(value: str) -> bool:
+    """Имя с фамилией или инициалами уже личные данные: в новый пост их не ставим. Марка из двух слов («Керама Марацци»)
+    тоже прячется, но вернуться в пост может."""
+    words = [w.lower() for w in _LETTERS.findall(value)]
+    return len(words) > 1 and any(
+        len(w) == 1 or w in _SHORT or w in _WORD_SURNAMES or _person(w)[2] and sum(_person(w)[:2]) > 0 for w in words)
+
+
+def _calm(text: str) -> str:
+    """Обычные слова капсом строчными: «НОВАЯ ВЕРСИЯ» pii.kinds принимает за имя с фамилией на «Вер»."""
+    return _CAPS.sub(lambda m: m[0].lower() if _person(m[0].lower()) == (0.0, 0.0, True) else m[0], text)
+
+
+class Labels:
+    """Метки одного запроса: одно и то же значение во всех его частях получает одну метку."""
+
+    def __init__(self) -> None:
+        self._label: dict[str, str] = {}
+        self._value: dict[str, str] = {}
+        self._seen: set[str] = set()
+        self._like: set[str] = set()  # «имя 1» обычными словами в исходном тексте: это не испорченная метка
+
+    @property
+    def values(self) -> dict[str, str]:
+        """Метка -> значение. Личные данные: не писать ни в журнал, ни в базу, ни наружу."""
+        return dict(self._value)
+
+    def __repr__(self) -> str:
+        return "Labels(%d)" % len(self._value)  # случайный вывод в журнал значений не покажет
+
+    def _put(self, value: str, kind: str) -> str:
+        if value not in self._label:
+            label = kind + str(sum(x.startswith(kind) for x in self._value) + 1)
+            self._label[value], self._value[label] = label, value
+        return self._label[value]
+
+    def hide(self, text: str, *, ask: bool = False, names: bool = True) -> str:
+        """Текст с метками или Leak. ask: просьба клиента, ее пишут наспех, поэтому имена ищем и среди строчных.
+        names=False: поле с названиями («Салон Анна»), имена из словаря не прячем, как у pii.kinds."""
+        parts, at = [], 0
+        for start, end, kind in _spans(text, ask, names, self._seen):
+            parts += [text[at:start], self._put(text[start:end], kind)]
+            at = end
+        hidden = "".join(parts) + text[at:]
+        plain = LABEL.sub("•", hidden)
+        self._like |= set(_LIKE.findall(plain))
+        # «ivan собака mail точка ru»: после замены имени почту уже не узнать, поэтому смотрим исходный текст
+        if any(pii.has_email(part) for part in EMAIL.split(text)[::2]):
+            raise Leak
+        if pii.kinds(_calm(plain), names=names) or self.restore(hidden) != text:
+            raise Leak
+        return hidden
+
+    def hide_lines(self, text: str) -> str:
+        """То же для справочного текста: строка, где спрятать все не вышло, не уходит вовсе."""
+        try:
+            return self.hide(text)
+        except Leak:
+            pass
+        out = []
+        for line in text.split("\n"):
+            try:
+                out.append(self.hide(line))
+            except Leak:
+                continue
+        return "\n".join(out)
+
+    def restore(self, text: str) -> str | None:
+        """Значения на местах меток. None: метка испорчена или такой не было."""
+        broken = set(_LIKE.findall(LABEL.sub("•", text))) - self._like
+        if broken or any(m[0] not in self._value for m in LABEL.finditer(text)):
+            return None
+        return LABEL.sub(lambda m: self._value[m[0]], text)
+
+    @staticmethod
+    def found(text: str, known: str = "") -> bool:
+        """Есть ли в ответе полное имя, телефон, почта или адрес, которых нет в known. Метки не считаются."""
+        plain = LABEL.sub("•", text)
+        return any(kind == OTHER and plain[a:b] not in known for a, b, kind in _spans(plain, False, True)) \
+            or bool(set(pii.kinds(_calm(plain))) - set(pii.kinds(_calm(known))))
+
+    @staticmethod
+    def private(text: str) -> set[str]:
+        """Метки контактов, адресов и полных имен в тексте: новых в ответе быть не должно."""
+        return {m[0] for m in LABEL.finditer(text) if m[1] == OTHER}

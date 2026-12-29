@@ -16,7 +16,8 @@ export const DRAFT_ERROR: Record<string, string> = {
   ask_empty: "Напишите словами, что изменить.",
   ask_long: "Просьба длиннее 600 знаков. Сократите ее.",
   ask_symbols: "В просьбе есть служебные знаки. Напишите ее обычным текстом.",
-  ask_personal: "Уберите из просьбы имена, телефоны и почту: в пост их не ставим.",
+  ask_personal: "Не получилось спрятать личные данные из просьбы. Уберите имена, телефоны и почту.",
+  rewrite_private: "В черновике есть личные данные, которые не получилось спрятать. Текст никуда не отправили. Напишите нам.",
   rewrite_busy: "Предыдущая просьба еще выполняется. Подождите минуту.",
   rewrite_queue: "Сейчас много просьб сразу. Повторите через минуту.",
   rewrite_limit: "Просьбы на этот месяц закончились. Новые появятся первого числа.",
@@ -87,7 +88,7 @@ export function DraftEdit({ article, a, busy, act }: {
           <div className="field">
             <label htmlFor={id}>Что изменить в тексте</label>
             <textarea id={id} className="input" rows={3} maxLength={600} value={ask} disabled={wait} placeholder="Например: сделайте проще и добавьте пример" aria-describedby={`${id}-hint`} onChange={(e) => setAsk(e.target.value)} />
-            <span id={`${id}-hint`} className="small muted">Текст перепишет зарубежная нейросеть. Не пишите в просьбе имена, телефоны и почту. Осталось просьб в этом месяце: {d.left}</span>
+            <span id={`${id}-hint`} className="small muted">Текст перепишет зарубежная нейросеть. Имена, телефоны и почту мы прячем за метками, но лучше их не писать. Осталось просьб в этом месяце: {d.left}</span>
           </div>
           <div className="row">
             {QUICK.map((q) => <button key={q.name} type="button" className="btn sm" disabled={wait} onClick={() => setAsk(q.ask)}>{q.name}</button>)}

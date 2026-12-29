@@ -6,7 +6,7 @@
 зависят от цен, снятые остаются снятыми.
 
 Revision ID: 0170
-Revises: 0175
+Revises: 0176
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0170'
-down_revision: Union[str, Sequence[str], None] = '0175'
+down_revision: Union[str, Sequence[str], None] = '0176'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

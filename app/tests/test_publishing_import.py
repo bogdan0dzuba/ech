@@ -1033,6 +1033,24 @@ def test_month_cap_of_future_package_limits_articles_dated_from_its_start(db, ci
     assert left == [None, 0, 1]
 
 
+def test_month_cap_of_started_package_limits_earlier_dates_too(db, cid, tmp_path):
+    from datetime import date
+
+    set_cap(db, cid, package=1, started_on=date(2026, 12, 5))  # уже начался
+    write_n(tmp_path, 2, month="2026-12", day="2026-12-01")
+    assert [r.reason for r in run_import(tmp_path)] == ["", "month_cap_exceeded 2026-12 1/1 package"]
+
+
+def test_month_left_in_start_month_takes_the_smaller_cap(db, cid):
+    from datetime import date
+
+    from echo_api.publishing import importer
+
+    set_cap(db, cid, override=1, package=3, legacy=True, started_on=date(2027, 1, 20))
+    left = [importer.month_left(db, cid, 2027, m, now=NOW) for m in (1, 2)]
+    assert left == [1, 3]  # январь: на даты до начала действует прежнее число
+
+
 def test_month_cap_report_names_migrated_number_as_legacy(db, cid, tmp_path):
     from datetime import date
 

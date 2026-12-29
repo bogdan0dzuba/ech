@@ -525,14 +525,12 @@ def _in_month(client_id, year: int, month: int) -> tuple:
             Article.publish_after >= start, Article.publish_after < end)
 
 
-def _cap_for(db, client_id, last_date: date, now: datetime) -> tuple[int | None, str]:
-    """Потолок для статей с датой `last_date` (`service_package.month_cap`): тариф, который начнется к этой дате,
-    ограничивает ее, даже если доставка идет раньше начала (Issue #834). Начавшийся сегодня тариф, как и
-    прежде, ограничивает и прошлые даты. Источник `legacy`: в силе перенесенное миграцией 0077 прежнее ручное число, а не
+def _cap_for(db, client_id, article_date: date) -> tuple[int | None, str]:
+    """Потолок для статьи с этой датой (`service_package.month_cap`): тариф, который начнется к дате статьи,
+    ограничивает ее, даже если доставка идет раньше начала (Issue #834). Уже начавшийся сегодня тариф, как и прежде,
+    ограничивает статьи с любой датой. Источник `legacy`: в силе перенесенное миграцией 0077 прежнее ручное число, а не
     исключение с причиной админа."""
-    from echo_api.service_package import month_cap
-
-    cap, source = month_cap(db, client_id, on=max(now.astimezone(MOSCOW).date(), last_date))
+    cap, source = service_package.month_cap(db, client_id, on=max(service_package.today(), article_date))
     if source == "override" and db.scalar(select(Client.strategy_month_override_legacy)
                                           .where(Client.id == client_id)):
         source = "legacy"
@@ -542,10 +540,11 @@ def _cap_for(db, client_id, last_date: date, now: datetime) -> tuple[int | None,
 def month_left(db, client_id, year: int, month: int, *, now: datetime) -> int | None:
     """Сколько новых статей с датой в этом месяце сейчас принял бы импорт: те же потолок месяца, прошедший месяц и
     остаток после срока тарифа, что у `month_cap_reason` и `delivery_limit`. None: ограничения нет. Только чтение:
-    место не занимает, поэтому импорт все равно решает сам. Даты статьи здесь еще нет: потолок берется на последний
-    день месяца, поэтому тариф, который начнется в нем, виден заранее."""
+    место не занимает, поэтому импорт все равно решает сам. Даты статьи здесь еще нет: берется меньший из потолков на
+    первый и последний день месяца, поэтому в месяце начала тарифа число не больше того, что примет импорт."""
     left = None
-    cap, _ = _cap_for(db, client_id, date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1), now)
+    days = (date(year, month, 1), date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1))
+    cap = min((c for c, _ in (_cap_for(db, client_id, d) for d in days) if c is not None), default=None)
     if cap is not None:
         taken = db.scalar(select(func.count()).select_from(Article).where(*_in_month(client_id, year, month)))
         left = 0 if (year, month) < _month_of(now) else max(0, cap - taken)
@@ -563,7 +562,7 @@ def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0, *
     в обход потолка текущего месяца). Считаются статьи клиента того же месяца (`publish_after` по Москве), кроме снятых и
     этой самой; `extra_new` это поправка пробы (в базе принятых в этом запуске нет, откат). Вызывать после `lock_client`
     в той же транзакции, что и импорт: две параллельные загрузки не пройдут обе на последнее место."""
-    cap, source = _cap_for(db, client_id, parsed.date, now)
+    cap, source = _cap_for(db, client_id, parsed.date)
     if cap is None:
         return ""
     in_month = _in_month(client_id, parsed.date.year, parsed.date.month)

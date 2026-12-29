@@ -2432,7 +2432,8 @@ GA4: текущий день;
   Смена сайта через `PUT /api/site` (другой хост или не WordPress) выключает разрешение и отклоняет открытые предложения (`site_changed`).
   Блок `old {open, enabled, allowed, auto, text, retire, current, version}` в GET: старые записи (решение 1598).
   open: доступ к WordPress их открывает (отметка в плагине), enabled: разрешение дано, allowed: дал его нынешний владелец, приняв нынешний или прежний (`2026-12-24.2`, `2026-12-24.3`, `2026-12-29.1`) текст, auto: принят любой из них, кроме `2026-12-24.2`, заголовки слабых записей Echo AI меняет сам (решение 1631), text: новый текст статьи владелец разрешил (принят нынешний текст или `2026-12-29.1`, или действует одна отметка в плагине).
-  retire: почему нельзя объединить или убрать статью (`no_access`, `permission_off`, `retire_permission`, `retire_tick`; null: можно), current: принят нынешний текст `2026-12-30.1` или действует одна отметка.
+  retire: почему нельзя объединить или убрать статью (`no_access`, `permission_off`, `retire_permission`, `retire_tick`;
+  null: можно), current: принят нынешний текст `2026-12-30.1` или действует одна отметка.
   В `edits` у таких правок `auto: true`: видны после записи на сайт, согласовать и отклонить их нельзя, вернуть можно.
   Поддержке (решение 110) `auto` всегда `false`, а в `journal` нет строк о предложении, согласии, начале возврата и смене разрешения.
   В `edits` последние 200 правок.
@@ -2462,8 +2463,10 @@ GA4: текущий день;
   Оба текста до согласия: GET `/api/admin/clients/{id}/site-edit/{edit}/text`, договор как у владельца.
   Отказы текста: 422 `draft_short`, `draft_long`, `draft_images`, `draft_link`, `insert_place`, `insert_unknown`;
   409 `text_permission` (владелец не принял новый текст разрешения), `text_off` (отметку в плагине не сохраняли после обновления), `text_plugin_old` (плагин старше 1.6.0), `text_in_blocks`, `no_text`, `builder`, `text_not_used`, `text_unclear`, `unclear_body`, `too_big`.
-  `field: "merge"`: value это адрес сильной статьи или страницы этого же сайта; `field: "trash"`: value пусто (решение __PR__, docs/PAGE-EDIT.md, раздел 3а).
-  В `edits` у них поле `retire {url, title, words, headings, linked, visits}`: куда поведет адрес (у корзины пусто) и что теряем; `linked` и `visits` null, если данных нет, `visits` видит только сотрудник; у остальных правок `retire: null`.
+  `field: "merge"`: value это адрес сильной статьи или страницы этого же сайта; `field: "trash"`: value пусто (решение 2057, docs/PAGE-EDIT.md, раздел 3а).
+  В `edits` у них поле `retire {url, title, words, headings, linked, visits}`: куда поведет адрес (у корзины пусто) и что теряем;
+  `linked` и `visits` null, если данных нет, `visits` видит только сотрудник;
+  у остальных правок `retire: null`.
   Согласие на корзину: approve с `confirm: true`, иначе 422 `confirm_needed`.
   Отказы: 409 `retire_permission` (владелец не принял текст `2026-12-30.1`), `retire_tick` (отметку в плагине не сохраняли в версии 1.9.0), `retire_plugin_old`, `retired` (адрес уже ведет на другую), `is_target` (на нее ведут другие), `no_trash`, `target_retired`, `target_not_ready`, `target_closed`, `target_noindex`, `trial_running`, `page_not_ready` (сайт не открывает нам саму статью), `page_not_shown` (по ее адресу посетитель видит не ее) и отказы цели, как у ссылки.
   409 `trial_control`: старая запись или цель ссылки в контрольной группе идущей проверки ссылок (docs/PAGE-TRIALS.md), действует и для заголовка с описанием.

@@ -336,7 +336,7 @@ def test_spoiled_cookie_does_not_break_return_without_state(web, owner, phone, f
     go(phone, issue(web, owner, SITE))
     name = project_cookie(phone.cookies, ag.COOKIE)
     nonce = phone.cookies.get(name).partition("~")[0]
-    spoiled = base64.urlsafe_b64encode(json.dumps({"t": 2**55}).encode()).decode().rstrip("=")
+    spoiled = base64.urlsafe_b64encode(json.dumps({"t": 10**18}).encode()).decode().rstrip("=")
     phone.cookies.set(name, f"{nonce}~{spoiled}.x", domain="api.echo-ai.tech", path="/auth/github")
     resp = phone.get("/auth/github/callback", params={"setup_action": "request"})
     assert resp.status_code == 303 and resp.headers["location"].startswith("/access-link?github=")

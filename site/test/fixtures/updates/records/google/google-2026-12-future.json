@@ -18,6 +18,7 @@
   "id": "google-2026-12-future",
   "platform": "google",
   "event_date": "2026-12-02",
+  "engine_change": "Не нужна: проверочная запись тестов сборки.",
   "title": "Запись с будущей датой публикации на сайте",
   "source_url": "https://status.search.google.com/incidents/test4"
 }

@@ -8,14 +8,20 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/bin"
 cat > "$W/bin/gh" <<'GH'
 #!/usr/bin/env bash
-name="" expr="."
+name="" expr="." runs="" sha="" event=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    -f) case "$2" in check_name=*) name=${2#check_name=} ;; esac; shift 2 ;;
+    -f) case "$2" in check_name=*) name=${2#check_name=} ;; head_sha=*) sha=${2#head_sha=} ;; event=*) event=${2#event=} ;; esac; shift 2 ;;
     --jq) expr=$2; shift 2 ;;
+    repos/o/r/actions/workflows/ci.yml/runs) runs=1; shift ;;
     *) shift ;;
   esac
 done
+if [ -n "$runs" ]; then  # запуски CI коммита: файл "run-<sha>-<событие>", нет файла: запусков нет
+  body=$(cat "$STATE/run-$sha-$event" 2>/dev/null || echo '[]')
+  [ "$body" = FAIL ] && { echo "HTTP 502" >&2; exit 1; }
+  printf '{"workflow_runs":%s}' "$body" | jq -r "$expr"; exit
+fi
 f="$STATE/$(printf '%s' "$name" | md5sum | cut -c1-12)"
 if [ ! -f "$f" ]; then body='[]'; else
   v=$(cat "$f")
@@ -71,6 +77,22 @@ run "$A" || fail "не принята новая зеленая при стар�
 # ни одной проверки (коммит без CI): отказ после NONE_GRACE_SECONDS, а не по общему сроку
 rm -rf "$STATE"; mkdir -p "$STATE"; s=$(date +%s); WS=600 NONE_GRACE_SECONDS=1 run "$A" && fail "коммит без проверок принят"
 [ $(( $(date +%s) - s )) -lt 8 ] || fail "коммит без проверок ждет весь срок"
+# CI отменен до первой проверки: отказ сразу и с понятной причиной, не через NONE_GRACE_SECONDS
+runs() { printf '%s' "$1" > "$STATE/run-$A-push"; }
+C='{"id":7,"status":"completed","conclusion":"cancelled"}'
+set_all "[]"; runs "[$C]"; s=$(date +%s)
+out=$(WAIT_SECONDS=600 timeout 20 "$here/wait-checks.sh" "$A" 2>&1) && fail "коммит с отмененным CI принят"
+[ $(( $(date +%s) - s )) -lt 8 ] || fail "отмененный CI ждет срок вместо отказа"
+grep -q "CI коммита $A отменен" <<<"$out" || fail "причина отказа не названа: $out"
+# отказ только по последнему запуску: перезапуск или новый запуск ждем (в ответе API порядок любой)
+later() { for n in "${NAMES[@]}"; do set_one "$n" "seq:[];;[];;$OK"; done; }
+for r in "[$C,{\"id\":9,\"status\":\"queued\",\"conclusion\":null}]" "[{\"id\":9,\"status\":\"in_progress\",\"conclusion\":null},$C]" \
+  '[{"id":7,"status":"completed","conclusion":"success"}]' '[]' FAIL; do
+  set_all "[]"; later; runs "$r"; run "$A" || fail "проверки еще начнутся, а выкат отклонен: запуски $r"
+done
+# хотя бы одна проверка есть: решают проверки, а не состояние запуска
+set_all "$OK"; runs "[$C]"; set_one backend "seq:[$(cr in_progress null)];;$OK"
+run "$A" || fail "идущая проверка отклонена из-за отмененного запуска"
 # часть проверок уже идет: короткий срок «ни одной» не срабатывает
 set_all "[]"; set_one backend "seq:[$(cr in_progress null)];;[$(cr in_progress null)];;$OK"
 for n in frontend "Кабинет в браузере (демо-API)" "Нет содержимого внешних клиентов"; do set_one "$n" "seq:[];;[];;$OK"; done

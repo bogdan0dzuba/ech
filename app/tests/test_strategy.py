@@ -230,7 +230,7 @@ def test_asset_test_refuses_topic_without_asset():
 
 
 def test_priority_reasons_and_plan_cap():
-    r = build(topic("установка бойлера", intent="покупка", asset="калькулятор", demand=demand(5000)),
+    r = build(topic("установка бойлера", intent="покупка", asset="калькулятор", demand=demand(250)),
               topic("замена теплообменника котла", intent="обучение", asset="таблица"),
               topic("промывка системы отопления", intent="навигация", asset="схема"), month=2)
     hi = card(r, "установка бойлера")
@@ -241,6 +241,68 @@ def test_priority_reasons_and_plan_cap():
     assert r["month_plan"]["status"] == "ok" and len(r["month_plan"]["topics"]) == 2
     assert r["month_plan"]["topics"][0] == hi["key"]
     assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("нет тарифа")
+
+
+def visits(yandex=None, google=None):
+    """«Здоровье сайта»: переходы из поиска за 28 дней."""
+    return {"sources": [{"key": key, "status": "ok", "items": [{"key": "impressions", "value": 10**6},
+                                                               {"key": "clicks", "value": clicks}]}
+                        for key, clicks in (("search", yandex), ("google_search", google))]}
+
+
+WIDE, PRECISE = "промывка системы отопления", "замена насоса"
+
+
+@pytest.mark.parametrize(("wide", "health", "first"), [
+    (50_000, None, PRECISE),
+    (st.REACH + 1, None, WIDE),  # чуть шире порога: вклад убывает плавно, а не обрывом
+    (50_000, visits(yandex=60_000), WIDE),  # такие запросы сайту уже по силам
+    (50_000, visits(yandex=st.REACH, google=60_000), PRECISE),  # числа Google порядок тем не меняют (решение 1507)
+])
+def test_wide_query_waits_for_precise_ones(wide, health, first):
+    """#2052: по широкому запросу сайт без посетителей быстро на первую страницу не выйдет."""
+    r = build(topic(WIDE, demand=demand(wide)), topic(PRECISE, demand=demand(40)), month=1, health=health)
+    assert r["month_plan"]["topics"] == [card(r, first)["key"]]
+    big = health is not None and first == WIDE
+    assert (st.WIDE_REASON in card(r, WIDE)["reasons"]) is not big
+    assert st.WIDE_REASON not in card(r, PRECISE)["reasons"]
+
+
+def test_demand_counts_up_to_what_the_site_can_reach():
+    def points(count, reach=st.REACH, yandex=None):
+        return st._demand_points({"demand": {"count": count}}, reach, yandex)
+
+    assert points(0) == (1.0, False) and points(st.REACH) == (pytest.approx(3.4786, abs=1e-4), False)
+    assert points(st.REACH * 10) == (pytest.approx(2.4786, abs=1e-4), True)  # как у запроса с 29 показами
+    assert points(10**8) == (1.0, True)  # выше темы без данных о спросе
+    assert points(3000, reach=3000) == (pytest.approx(4.4773, abs=1e-4), False)
+    # Яндекс уже показывает сайт на первой странице: запрос по силам, и причина этому не противоречит
+    shown = {"shows": 100, "position": st.FIRST_PAGE}
+    assert points(3000, yandex=shown)[1] is False and points(3000, yandex={**shown, "position": 10.1})[1] is True
+
+
+def test_wide_query_is_fine_for_a_site_already_on_the_first_page():
+    def reasons(position):
+        row = {"shows": 40, "clicks": 3, "queries": 1, "position": position}
+        meta = {"period_from": "2026-11-16", "period_to": "2026-12-13", "status": "ok", "count": 1}
+        r = build(topic(WIDE, demand=demand(50_000)), yandex={"keys": {st.topic_key(WIDE): row}, "meta": meta})
+        return " ".join(card(r, WIDE)["reasons"])
+
+    assert "сайт уже на первой странице Яндекса" in reasons(3.0) and st.WIDE_REASON not in reasons(3.0)
+    assert st.WIDE_REASON in reasons(15.0)
+
+
+def test_reach_without_numbers_is_the_minimum():
+    for health in (None, {}, "сбой", {"sources": None}, {"sources": [None, {"key": "search", "items": None}]},
+                   {"sources": [{"key": "search", "items": [None, {"key": "clicks", "value": None}]}]},
+                   visits(yandex=0), visits(google=10**6)):
+        assert st.site_reach(health) == st.REACH, health
+    assert st.site_reach(visits(yandex=st.REACH + 1)) == st.REACH + 1
+
+
+def test_wide_reason_is_shown_to_outside_client_without_numbers():
+    hidden = st.hide_demand(card(build(topic(WIDE, demand=demand(50_000))), WIDE))
+    assert st.WIDE_REASON in hidden["reasons"] and not any(c.isdigit() for c in " ".join(hidden["reasons"]))
 
 
 def test_equal_topics_take_turns_between_clusters():
@@ -276,8 +338,8 @@ def test_month_two_prefers_new_article_to_updates_unless_pinned():
     fresh = "промывка системы отопления"
     page = "ремонт котла"
     topics = st.validate_topic_set(body(
-        topic(popular, intent="покупка", demand=demand(5000)),
-        topic(page, intent="покупка", demand=demand(3000)),
+        topic(popular, intent="покупка", demand=demand(250)),
+        topic(page, intent="покупка", demand=demand(150)),
         topic(fresh, asset="схема промывки"),
     ), today=TODAY)
     topics["imported_at"] = "2026-12-15T09:00:00Z"

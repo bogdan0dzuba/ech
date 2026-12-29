@@ -95,7 +95,7 @@ def connect_repo(web, db, confirm=True):
                                           "consent_version": repo_access.CONSENT_VERSION}, headers=H)
     assert r.status_code == 200, r.text
     if confirm:
-        repo_access.set_format(db, cid(db), FORMAT, None)
+        repo_access.set_format(db, cid(db), FORMAT, None, html_checked=True)
         db.commit()
 
 
@@ -274,7 +274,7 @@ def test_repo_states(web, db, remote):
     connect_repo(web, db, confirm=False)
     j = state(web)
     assert (j["state"], j["kind"], j["reason"], j["fix"]) == ("team_pending", "repo", "format_pending", None)
-    repo_access.set_format(db, cid(db), FORMAT, None)
+    repo_access.set_format(db, cid(db), FORMAT, None, html_checked=True)
     db.commit()
     assert pair(web) == ("connected", None)
     db.execute(text("UPDATE repo_access SET status='needs_action', reason='token_invalid'"))

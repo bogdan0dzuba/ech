@@ -60,7 +60,7 @@ def setup_client(db, gh=None, *, limit=2, confirm=True, fmt=FORMAT, internal=Fal
                         limit=False, consent_version=repo_access.CONSENT_VERSION)
     repo_access.set_auto_merge(db, cid, None, False)  # здесь сливает владелец; автослияние в test_repo_auto_merge
     if confirm:
-        repo_access.set_format(db, cid, fmt, None)
+        repo_access.set_format(db, cid, fmt, None, html_checked=True)
     return cid, gh
 
 
@@ -180,7 +180,7 @@ def test_markdown_swapped_to_javascript_link_with_same_html_never_reaches_repo(d
     db.commit()
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
                         limit=False, consent_version=repo_access.CONSENT_VERSION)
-    repo_access.set_format(db, cid, {**FORMAT, "body": "markdown"}, None)
+    repo_access.set_format(db, cid, {**FORMAT, "body": "markdown"}, None, html_checked=True)
     md = "Первый абзац статьи про кухни, скидка и размеры, длиннее сорока знаков."
     r = c.import_article(db, cid, c.ImportedArticle(
         slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html=mdrender.render_markdown(md), body_md=md,
@@ -387,7 +387,7 @@ def test_repo_changed_does_not_use_old_pr_number(db):
     other = FakeGitHub(repo="acme-web/other")
     repo_access.connect(db, repo_access.Checker(transport=other.transport()), cid, None, "acme-web/other", TOKEN,
                         consent=True, limit=False)
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     env.source = LiveSource(SECRET, github_transport=other.transport(), live_check=Address())
     env.go_live()
     env.run(minutes=31)
@@ -417,7 +417,7 @@ def test_site_target_and_source_need_confirmed_format(db):
     assert repo_access.state(db, cid) == "no_format"
     assert LiveSource(SECRET, github_transport=gh.transport()).get(db, cid, "site") is None
     assert site_target(db, cid)["reason"] == "format_pending"
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     assert site_target(db, cid) == {"ready": True, "kind": "repo", "reason": None}
     adapter = LiveSource(SECRET, github_transport=gh.transport()).get(db, cid, "site")
     assert adapter is not None and adapter.target() == TARGET
@@ -500,7 +500,7 @@ def test_format_must_be_on_site_host_and_site_change_erases(db):
     with pytest.raises(FormatError):
         repo_access.set_format(db, cid, {**FORMAT, "url": "https://other.example/blog/{slug}/"}, None)
     db.rollback()
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     assert repo_access.load(db, cid).repo == REPO
     assert not repo_access.on_site_changed(db, cid, SITE + "/", None)
     assert repo_access.on_site_changed(db, cid, "https://new.example", None)
@@ -540,7 +540,8 @@ def test_admin_sets_format_and_sees_no_token(admin, db, monkeypatch):  # noqa: F
     bad = admin.put("/api/admin/clients/%s/repo-access/format" % cid, headers=h,
                     json={"format": {**FORMAT, "dir": "../x"}})
     assert bad.status_code == 422 and bad.json() == {"error": "format", "code": "format_dir"} and asked == []
-    ok = admin.put("/api/admin/clients/%s/repo-access/format" % cid, headers=h, json={"format": FORMAT})
+    ok = admin.put("/api/admin/clients/%s/repo-access/format" % cid, headers=h,
+                   json={"format": FORMAT, "html_checked": True})
     assert asked == [cid] and ok.status_code == 200 and ok.json()["status"] == "active" and TOKEN not in ok.text
     assert admin.get("/api/admin/clients/not-a-uuid/repo-access").status_code == 404
 
@@ -745,7 +746,7 @@ def test_site_change_through_api_erases_repo_access(web, db, gw):
     gh = FakeGitHub()
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
                         limit=False)
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     assert web.put("/api/site", json={"url": "acme.example", "engine": "unknown"}, headers=h).status_code == 200
     assert access_row(db, cid).status == "active"
     assert web.put("/api/site", json={"url": "other.example", "engine": "unknown"}, headers=h).status_code == 200

@@ -293,6 +293,17 @@ def _choice(db: Session, site_id) -> PageEditSetting | None:
     return None if row is None or row.version == NO_CHOICE else row
 
 
+def setting(db: Session, site: Site) -> PageEditSetting:
+    """Строка разрешений сайта. Новая говорит то же, что и ее отсутствие: о правке человек не решал. Поэтому дата в ней
+    не нынешняя: по ней решается, какие согласия действуют, и согласованное раньше остановилось бы. Без commit."""
+    row = db.get(PageEditSetting, site.id, populate_existing=True)
+    if row is None:
+        row = PageEditSetting(site_id=site.id, client_id=site.client_id, enabled=False, version=NO_CHOICE,
+                              changed_at=site.created_at)
+        db.add(row)
+    return row
+
+
 def _by_connection(db: Session, site_id) -> bool:
     """Правка включена вместе с подключением репозитория (решение 1638), с каким бы текстом его ни подключили: прежним
     клиентам ее включил владелец Echo AI (решение 1639)."""
@@ -451,18 +462,16 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
         if not client_seat.may_consent(db, client_id, user_id):
             raise Refused("owner_only", 403)
         check_place(db, client_id, repo, site_url, _access(db, client_id)[0].repo)
-    row = db.get(PageEditSetting, site.id, populate_existing=True)
-    if on and row is not None and row.enabled and row.version in OWNER_VERSIONS:
-        # уже включено: дату не двигаем, по ней решается, какие согласия действуют. Новый текст только добавляет права
-        # (согласие сотрудника, правки без согласия на каждую), поэтому согласованное раньше идет дальше
+    was = enabled(db, site.id)
+    row = setting(db, site)
+    if on and was:
+        # уже включено, кнопкой или подключением: дату не двигаем, по ней решается, какие согласия действуют. Новый
+        # текст только добавляет права (согласие сотрудника, правки без согласия на каждую): согласованное идет дальше
         if row.version != PERMISSION_VERSION or row.changed_by != user_id:
-            row.version, row.changed_by = PERMISSION_VERSION, user_id
+            row.enabled, row.version, row.changed_by = True, PERMISSION_VERSION, user_id
             _audit(db, client_id, user_id, "permission", enabled=True, version=row.version)
         db.commit()
         return
-    if row is None:
-        row = PageEditSetting(site_id=site.id, client_id=client_id)
-        db.add(row)
     row.enabled, row.version = on, PERMISSION_VERSION if on else None
     row.changed_by, row.changed_at = user_id, now()
     _audit(db, client_id, user_id, "permission", enabled=on, version=row.version)

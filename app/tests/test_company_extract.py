@@ -1109,3 +1109,4 @@ def test_line_break_divides_words():
     assert [h["text"] for h in page["headings"]] == ["Кухни на заказ"]
     assert [b["text"] for b in page["blocks"]] == ["Есть рассрочка. Но не всем, а своим."]
     assert [n["text"] for n in page["nav"]] == ["Кухни угловые", "Шкафы купе"]
+    assert [b["text"] for b in _page("/", "<pre>Монтаж<br>Замер</pre>")["blocks"]] == ["Монтаж", "Замер"]

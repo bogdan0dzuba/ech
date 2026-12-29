@@ -10,7 +10,8 @@ import httpx
 import pytest
 from helpers import ORIGIN, project_cookie, sign_in
 from notify_support import web_user
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
+from sqlalchemy.orm import Session
 from test_announce import BODY, DESC
 from test_publisher import MERGE, FakeChannel, FakeClock, Platform, approve, pub, publisher, seal_baseline, sha
 
@@ -318,21 +319,39 @@ def test_dead_access_of_another_client_does_not_hold_the_profile(web, db, gw, me
     assert web.get(URL).json()["status"] == ("none" if dead else "active")
 
 
-def test_outage_does_not_take_the_profile_from_its_client(web, db, gw, meta, monkeypatch):
+def test_connection_of_another_profile_does_not_ask_about_strangers(web, db, gw, meta):
+    """Подключение своего профиля чужие доступы не проверяет и не трогает."""
     enter(web, db)
     connect(web)
     other = web_user(gw, "4004", "kirill")
     sites(db)
-    real, asked = ThreadsApi.profile, []
+    meta.uid, meta.name = "17841400000000002", "other.name"
+    assert connect(other) == OK
+    assert (web.get(URL).json()["status"], other.get(URL).json()["profile"]) == ("active", "other.name")
+
+
+@pytest.mark.parametrize("answer", ["network", "denied"])
+def test_outage_does_not_take_the_profile_from_its_client(web, db, gw, meta, monkeypatch, answer):
+    enter(web, db)
+    connect(web)
+    other = web_user(gw, "4004", "kirill")
+    sites(db)
+    real, asked, waiting = ThreadsApi.profile, [], []
 
     def profile(self, token):
         asked.append(token)
         if len(asked) == 2:  # первый вопрос о своем новом токене, второй о токене держателя
-            raise ThreadsError("network")
+            with Session(bind=db.get_bind()) as own:
+                waiting.append(own.scalar(text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND state = 'idle in transaction' AND pid <> pg_backend_pid()")))
+            raise ThreadsError(answer)
         return real(self, token)
 
     monkeypatch.setattr(ThreadsApi, "profile", profile)
+    db.rollback()  # своя сессия теста в счет не идет
     assert connect(other) == "profile_taken" and len(asked) == 2
+    assert waiting == [0]  # пока Threads отвечает, базу никто не держит
     assert web.get(URL).json()["status"] == "active"
 
 

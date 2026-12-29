@@ -9,7 +9,7 @@ from test_articles_api import add_article, decide
 from test_cabinet_integration import TODAY, calendar, register  # noqa: F401
 from test_client_invites import boss, box  # noqa: F401
 from test_person_locks import H, meet
-from test_project_handoff import give, owners, project, uid
+from test_project_handoff import URL, give, owners, project, uid
 
 from echo_api import crypto, projects, work_access
 from echo_api.models import (
@@ -25,7 +25,7 @@ from echo_api.models import (
 CHANNELS = {"vk": (VkChannelAccess, "/api/connections/vk"),
             "threads": (ThreadsChannelAccess, "/api/connections/threads"),
             "telegram": (TgChannel, "/api/connections/telegram")}
-ACTS = ["off", "on", *CHANNELS]
+ACTS = ["off", "on", "save", *CHANNELS]
 HANDOFF_WRITES = r"^DELETE FROM membership"  # люди и клиент уже заблокированы, владелец еще прежний
 
 
@@ -51,6 +51,9 @@ def button(db, world, act):
     if act in CHANNELS:
         model, url = CHANNELS[act]
         return lambda: olga.delete(url, headers=own), select(model.status).where(model.client_id == cid)
+    if act == "save":
+        body = {"url": URL, "engine": "tilda"}
+        return lambda: olga.put("/api/site", json=body, headers=own), select(Site.engine).where(Site.client_id == cid)
     if act == "on":
         db.execute(update(Client).where(Client.id == cid).values(site_off_at=now()))
         db.commit()
@@ -76,7 +79,8 @@ def test_previous_owner_changes_nothing_after_the_handoff(boss, db, world, act):
 def test_owner_who_was_first_finishes_and_the_handoff_follows(boss, db, world, act):  # noqa: F811
     press, mark = button(db, world, act)
     before = db.scalar(mark)
-    done, given = meet(db, press, r"^INSERT INTO audit_log", lambda: give(boss, db, world[0]))
+    done, given = meet(db, press, r"^(INSERT INTO audit_log|UPDATE site SET)",
+                       lambda: give(boss, db, world[0]))
     assert (done.status_code, given.status_code) == (200, 200), (done.text, given.text)
     assert owners(db, world[0]) == ["anna"] and db.scalar(mark) != before
 

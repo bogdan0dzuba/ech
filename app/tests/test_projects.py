@@ -433,6 +433,14 @@ def test_connecting_two_sites_in_two_tabs_finishes_both(web, db, gw):
     assert not [c.name for c in web.cookies.jar if "nonce" in c.name]  # за собой убрали
 
 
+def test_connecting_a_site_does_not_break_a_login_started_in_another_tab(web, db, gw):
+    sign_in(web)
+    r = web.post("/auth/yandex/start", json={"consent": True, "offer": True}, headers=H)
+    login = state_of(r.json()["url"])
+    assert callback(web, state_of(connect_start(web, at(me(web)["client"]["id"])))) == {"connected": ["1"]}
+    assert callback(web, login) == {}  # вход закончен, ошибки в адресе нет
+
+
 def test_yandex_connect_state_of_a_project_the_person_is_not_in_is_refused(web, db, gw):
     sign_in(web)
     mine = me(web)["client"]["id"]

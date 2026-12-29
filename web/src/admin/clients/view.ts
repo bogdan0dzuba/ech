@@ -99,7 +99,7 @@ export function sourceAdvice(source: ClientSourceKey, state: ClientSourceState, 
       if (optional) return d.reason === "google_scope_not_granted" ? "Ничего: это право Google клиент не выдал, работа идет без него." : "Ничего: подключается по желанию клиента.";
       return "Клиенту подключить Яндекс в «Подключениях».";
     case "paused":
-      return "Ничего: сбор продолжится, когда клиент включит сайт в «Настройках».";
+      return "Ничего: сайт отключен, включить его клиент может в «Настройках».";
   }
 }
 
@@ -257,7 +257,7 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
     case "fix_google":
       return { title: "Подключение Google требует действия клиента", hint: (why ?? "Клиент должен подключить Google заново в «Подключениях».") + " Google необязателен для работы." };
     case "site_off":
-      return { title: "Сайт отключен клиентом", hint: "Работа стоит, чинить ничего не нужно. Продолжится, когда клиент включит сайт в «Настройках»." };
+      return { title: "Сайт отключен клиентом", hint: "Чинить ничего не нужно. Включить сайт клиент может в «Настройках»." };
     case "none":
       return { title: "Все в порядке", hint: "Ничего делать не нужно." };
     default:

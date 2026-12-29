@@ -616,6 +616,9 @@ def put_site(
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
     # Смена сайта и утверждение брифа используют общую блокировку клиента, в том числе при первом подключении.
     db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update())
+    if not svc.lock_owner(db, cur.user.id, cur.client.id):  # проект передали, пока запрос ждал
+        db.rollback()
+        raise HTTPException(403, "owner_only")
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)

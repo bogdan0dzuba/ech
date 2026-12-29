@@ -198,7 +198,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
                     {c.row.site_off ? <Badge plain>Остановлена</Badge> : <PublishBadge state={c.publish?.state ?? null} />}
                   </div>
                   <p className="small muted">
-                    {c.row.site_off ? "Продолжится после включения сайта." : c.publish === null
+                    {c.row.site_off ? "Стоит вместе с сайтом." : c.publish === null
                       ? "Состояние публикации не прочиталось."
                       : publishFixText(c.publish.fix ?? c.publish.reason) ?? publishLabel(c.publish.state).label}
                   </p>

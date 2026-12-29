@@ -815,17 +815,17 @@ describe("Клиенты: карточка", () => {
     const paused = (key: string) => ({ key, state: "paused", reason: "site_off", checked_at: "2026-12-10T10:00:00Z", checked: "access", parts: [] });
     const act = { yandex: "act", google: "act", site: "act", telegram: "act", vk: "unknown" };
     const row = item("6", { stage: "connecting", publish: "error", site_url: "https://six.example", site_off: { at: "2026-12-10T10:00:00Z" }, asks: [],
-      summary: summary("6", { group: "stopped", next: { code: "site_off", who: "me" }, services: act }) });
+      summary: summary("6", { group: "stopped", next: { code: "site_off", who: "me" }, services: act, report: { sent_at: "2026-12-08T09:00:00Z", problem: "failed", auto: true, connected: true } }) });
     openCard(row, {}, {
       stage: "connecting", sources: [paused("metrika"), { key: "webmaster", state: "off", reason: "not_connected", parts: [] }, paused("gsc"), paused("ga4")],
       publish: { state: "error", kind: "repo", reason: null, fix: "repo_needs_action", handoff: null, blog_place: "path" }, problems: [],
       next_action: { code: "site_off", who: "client" }, next_publish: { code: "site_off", who: "client" },
     });
     expect(await screen.findAllByText("Сбор остановлен")).toHaveLength(3);
-    expect(screen.getAllByText("Работа стоит, чинить ничего не нужно. Продолжится, когда клиент включит сайт в «Настройках».")).toHaveLength(2);
-    expect(screen.getAllByText("Ничего: сбор продолжится, когда клиент включит сайт в «Настройках».")).toHaveLength(3);
+    expect(screen.getAllByText("Чинить ничего не нужно. Включить сайт клиент может в «Настройках».")).toHaveLength(2);
+    expect(screen.getAllByText("Ничего: сайт отключен, включить его клиент может в «Настройках».")).toHaveLength(3);
     expect(screen.getByText("Остановлена")).toBeTruthy();
-    for (const no of [/нужно действие/i, /заново/, /перестал работать/, /Сбой доступа/, /не ответил/, /Клиенту подключить/]) expect(document.body.textContent).not.toMatch(no);
+    for (const no of [/нужно действие/i, /заново/, /перестал работать/, /Сбой доступа/, /не ответил/, /Клиенту подключить/, /отправка не прошла/]) expect(document.body.textContent).not.toMatch(no);
   });
   it("кто, как связаться, что подключено, что дальше", async () => {
     const row = item("7", { name: "Ромашка", stage: "connecting", sources: { metrika: "problem", webmaster: "todo", gsc: "off", ga4: "off" }, last_activity_at: "2026-12-10T10:00:00Z" });

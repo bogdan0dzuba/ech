@@ -288,7 +288,7 @@ SITE_OFF = "site_off"
 def _stopped(sources: dict) -> dict:
     """Источники сайта, который отключил клиент (решение 917): сбор стоит нарочно, чинить нечего. Прежнее состояние
     (давние числа, отклоненный доступ) вернется после включения; не подключенный источник так и остается `off`."""
-    return {k: v if v["state"] == "off" else {**v, "state": "paused", "reason": SITE_OFF, "grace": False}
+    return {k: v if v["state"] == "off" else {**v, "state": "paused", "reason": SITE_OFF}
             for k, v in sources.items()}
 
 

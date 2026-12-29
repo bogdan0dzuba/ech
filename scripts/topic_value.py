@@ -86,8 +86,10 @@ def problems(assets: list, brief: str) -> list:
     for i, asset in enumerate(assets):
         kind, quote, rest = split(asset)
         words, key = norm(quote), norm(quote.rsplit("?", 1)[-1])
-        # целые слова: «1 500 руб» не подтверждается строкой «11 500 руб»; сверяем и вопрос, он тоже уходит автору
-        lines = {n for n, (x, fact) in enumerate(known) if f" {words} " in f" {x} " and f" {key} " in f" {fact} "}
+        # целые слова: «1 500 руб» не подтверждается строкой «11 500 руб»; сверяем и вопрос, он тоже уходит автору. От ответа
+        # нужны три слова подряд или он весь: «Да, бесплатно»
+        lines = {n for n, (x, fact) in enumerate(known) if f" {words} " in f" {x} " and f" {key} " in f" {fact} "
+                 and (key == fact or len(key.split()) >= MIN_WORDS)}
         if kind is None:
             why = "источник ценности не назван: " + FORM
         elif len(rest) < REST_MIN:

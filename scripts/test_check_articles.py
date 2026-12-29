@@ -616,6 +616,7 @@ class Variants(Base):
         self.r.art(meta=card(channels="site, tg"))
         self.assertIn("cover-words", codes(self.cover("lens", "Гарантия навсегда?")))
         self.assertIn("cover-words", codes(self.cover("lens", "Аудит за 500 рублей")))
+        self.assertNotIn("cover-words", codes(self.cover("lens", "Кому верить?")))
         self.assertIn("cover-maybe", codes(self.cover("lens", "Бесплатно или дешевле?"), "review"))
         self.assertIn("cover-maybe", codes(self.cover("lens", "Acme или сами?"), "review"))
         self.assertNotIn("cover-maybe", codes(self.cover("lens", "Кому верить?"), "review"))
@@ -2371,14 +2372,14 @@ class Calibration(ContentBase):
                 text = "Сравните цены и сроки трех подрядчиков. Мы не обещаем сроки. Подрядчик обещает сроки: проверьте. Обещаем ли мы сроки?"
                 self.assertNotIn("forbidden-phrase", self.check(text, brief=self.BAN + label + "\n"))
                 self.assertTrue(any(f.code == "forbidden-unparsed" and label in f.message for f in self.r.run()))
-        for text in ("Мы гарантируем сроки.", "Обещаем точный срок работ.", "Работаем в гарантированные сроки."):
+        for text in ("Мы гарантируем сроки.", "Обещаем точный срок работ.", "Работаем в гарантированные сроки.", "Даем гарантию на сроки."):
             with self.subTest(text):
                 self.assertIn("forbidden-phrase", self.check(text, brief=self.BAN + "Не обещать сроки\n"))
 
     def test_orders_to_the_author_are_not_phrases(self):
         orders = ["Писать на вы", "Указывать только проверенное", "Просьба не хвалить", "Только факты", "Цены, сроки", "Цена"]
         self.assertEqual(ca.ban_rules(self.BAN + "\n".join(orders)), ([], [], orders))
-        phrases = ["Вылечить навсегда", "Просто и быстро", "Мы лучшие"]
+        phrases = ["Вылечить навсегда", "Просто дешево", "Мы лучшие"]
         self.assertEqual(ca.ban_rules(self.BAN + "\n".join(phrases)), (phrases, [], []))
         long = "Мы самая честная компания в этом городе"
         self.assertEqual(ca.ban_rules(self.BAN + long), ([], [], [long]))
@@ -2401,11 +2402,47 @@ class Calibration(ContentBase):
         self.assertIn("не сравнивать нас", found[0])
         self.assertNotIn("«дешево»", found[0])
 
-    def test_post_follows_the_same_rule(self):
-        out = []
-        c = ca.Client(name="acme", dir=Path("."), forbidden_topics=["сроки"])
-        ca.check_forbidden("Гарантируем сроки.", c, lambda code, msg: out.append(code))
-        self.assertEqual(out, ["forbidden-phrase"])
+    def test_post_and_cover_follow_the_same_rule(self):
+        self.r.client("acme", self.BAN + "Не обещать сроки\n")
+        self.r.art(meta=card(channels="site, tg"))
+        self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\ncover: lens\n"
+                     "cover_text: Гарантируем сроки\n---\nГарантируем сроки работ. {{article_url}}\n")
+        found = [f for f in self.r.run() if f.file.endswith(".tg.md")]
+        self.assertTrue({"forbidden-phrase", "cover-words"} <= set(codes(found)), found)
+        self.assertIn("forbidden-unparsed", codes(found, "review"))
+
+    def test_description_of_a_ban_goes_to_a_person_too(self):
+        for line in ("Обещания по срокам", "Сравнения с конкурентами", "Цены не называть", "дешевый и бесплатный", "Обещать излечение"):
+            self.assertEqual(ca.ban_rules(self.BAN + line), ([line], [], [line]))
+        self.assertEqual(ca.ban_rules(self.BAN + "Слово цена"), (["цена"], [], []))
+        self.assertEqual(ca.ban_rules(self.BAN + "Не писать: гарантия, качество"), (["гарантия", "качество"], [], []))
+        self.assertEqual(ca.ban_rules(self.BAN + "Не писать цены"), ([], ["цены"], ["Не писать цены"]))
+
+    def test_ban_edges(self):
+        rules = lambda text: ca.ban_rules(self.BAN + text)
+        self.assertEqual(rules("Не употреблять слово цены"), (["цены"], [], []))
+        self.assertEqual(rules("Не упоминать срок"), ([], ["срок"], ["Не упоминать срок"]))
+        self.assertEqual(rules("Не писать я, фразы"), ([], [], ["Не писать я, фразы"]))
+        self.assertEqual(rules("«сроки»\nНе обещать сроки"), (["сроки"], [], ["Не обещать сроки"]))
+        self.assertEqual(rules("Самый «лучший» выбор"), (["лучший"], [], []))
+        self.assertEqual(rules("Не использовать обещания роста и сроков"), (["обещания роста и сроков"], [], []))
+        many = [f"Не хвалить нас способом {i}" for i in range(12)]
+        for n, tail in ((12, " и еще 2"), (10, "»")):
+            shown = [f.message for f in self.review("Текст.", brief=self.BAN + "\n".join(many[:n])) if f.code == "forbidden-unparsed"]
+            self.assertTrue(shown[0].endswith(tail), shown)
+
+    def test_rows_edges(self):
+        self.assertEqual(ca.without_rows("Шаг 12 и строка 3."), "Шаг 12 и строка 3.")  # таблицы нет
+        table = "| 1 | а |\n| б | в |\n| 2 | г |\nТекст\n| 1 | д |\n| 40 | ж |"  # вторая таблица считается с начала
+        self.assertEqual(ca.without_rows(table), "|  | а |\n| б | в |\n|  | г |\nТекст\n|  | д |\n| 40 | ж |")
+        title = "Сколько стоит продвижение сайта: из чего цена и как считать"
+        self.check("Текст.", meta=card(title=title))
+        self.assertNotIn("number", codes(self.r.run(), "review"))  # чисел нет, строки тоже
+        self.assertEqual(sorted(["дата:2026-12-01", "160", "9.5"], key=ca._num_key), ["9.5", "160", "дата:2026-12-01"])
+
+    def test_answer_no_bans_nothing(self):
+        for line in ("Нет", "Нет.", "ничего", "Пока нет", "Не знаю"):
+            self.assertEqual(ca.ban_rules(self.BAN + line), ([], [], []), line)
 
     def test_report_name_is_not_a_reference(self):
         for text in ("Откройте отчет «Статистика запросов».", "По умолчанию статистика учитывает роботов.",
@@ -2413,19 +2450,24 @@ class Calibration(ContentBase):
             with self.subTest(text):
                 self.assertNotIn("no-source-phrase", [f.code for f in self.review(text)])
         for text in ("По статистике спрос растет.", "По данным мировой статистики спрос растет.", "Статистика показывает рост.",
-                     "Согласно официальной статистике спрос растет."):
+                     "Согласно официальной статистике спрос растет.", "По нашей внутренней статистике спрос растет.",
+                     "Как показывает статистика, спрос растет."):
             with self.subTest(text):
                 self.assertIn("no-source-phrase", [f.code for f in self.review(text)])
 
     def test_numbers_are_one_line_with_places(self):
         rows = "| № | Шаг |\n|---|---|\n" + "".join(f"| {i} | шаг |\n" for i in range(1, 13))
         said = " ".join(f.message for f in self.review(rows + "\nСравните строки 11 и 12.") if f.code == "number")
-        self.assertNotRegex(said, r"1[12] \(строка")
+        self.assertNotRegex(said, r"\b1[12]\b")
         found = [f.message for f in self.review("| Писем | Ответов |\n|---|---|\n| 160 | много |\n") if f.code == "number"]
-        self.assertEqual(ca.row_numbers("| 160 | много |\n| 45 | мало |"), set())
+        shown = " ".join(f.message for f in self.review(rows + "\nГарантия 12 лет, опыт 11 лет.") if f.code == "number")
+        self.assertIn("11 (строка", shown)  # числа рядом с таблицей остаются числами
+        self.assertIn("12 (строка", shown)
+        self.assertEqual(ca.without_rows("| 160 | много |\n| 45 | мало |"), "| 160 | много |\n| 45 | мало |")
         self.assertIn("160 (строка", found[0])  # первый столбец не по порядку: это сведения, а не номер строки
         found = [f.message for f in self.review("Из 160 писем ответили 45.\n\nЕще 12 писем вернулись.") if f.code == "number"]
         self.assertEqual(len(found), 1)
+        self.assertNotIn("и еще", found[0])
         line = 1 + next(i for i, x in enumerate((self.r.content / "acme/2026-12/01-seo-price.md").read_text().splitlines()) if "160" in x)
         for want in (f"12 (строка {line + 2})", f"45 (строка {line})", f"160 (строка {line})"):
             self.assertIn(want, found[0])
@@ -2440,7 +2482,8 @@ class Calibration(ContentBase):
         for text in ("Место в выдаче гарантировать нельзя.", "Гарантировать, что сервис назовет компанию, невозможно."):
             with self.subTest(text):
                 self.assertNotIn("promise-word", [f.code for f in self.review(text)])
-        for text in ("Гарантировать место можно.", "Гарантировать легко, но отказаться нельзя."):
+        for text in ("Гарантировать место можно.", "Гарантировать легко, но отказаться нельзя.", "Первое место в выдаче нельзя купить.",
+                     "Готовы гарантировать рост продаж, отказать нельзя."):
             with self.subTest(text):
                 self.assertIn("promise-word", [f.code for f in self.review(text)])
 

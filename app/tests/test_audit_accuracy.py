@@ -68,6 +68,25 @@ def test_robots_tells_who_is_closed(text, closed):
     assert {k for k in (ALL, YANDEX, GOOGLE) if got[k]} == closed
 
 
+@pytest.mark.parametrize("rules,path,allowed", [
+    ("Disallow: /a*b*c", "/a1b2c3", False), ("Disallow: /a*b*c", "/a1c2b3", True), ("Disallow: /a*x*c", "/a1b2c3", True),
+    ("Disallow: /ab*b$", "/ab", True), ("Disallow: /ab*b$", "/abb", False), ("Disallow: /a*", "/abc", False), ("Disallow: /a*b", "/ac", True),
+    ("Disallow: /shop/sale\nAllow: /shop", "/shop/sale", False), ("Allow: /shop\nDisallow: /shop", "/shop", True),
+    ("Disallow: /shop\nAllow: /shop", "/shop", True), ("Allow: /a\nDisallow: /b", "/a", True), ("Disallow: /shop\nDisallow: /shop", "/shop", False),
+    ("Allow: /shop/sale\nDisallow: /shop", "/shop/sale", True), ("Disallow: /p\n" * 3 + "Disallow: /q", "/q", True),
+])
+def test_robots_rules_by_the_standard(rules, path, allowed):
+    assert robots_txt.Rules("Disallow: /\nUser-agent: *\n" + rules, max_rules=3).allowed(path) is allowed
+
+
+def test_robots_other_lines():
+    got = robots_txt.Rules("User-agent: *\nSitemap: https://shop.example/s.xml\nSitemap:\nHost: 5\nCrawl-delay: 2\nCrawl-delay: x\n")
+    assert got.sitemaps == ["https://shop.example/s.xml"] and got.delay() == 2
+    for bad in ("nan", "inf", "-1", "86400"):
+        assert robots_txt.Rules("User-agent: *\nCrawl-delay: %s" % bad).delay() == 0
+    assert robots_txt.Rules(None).allowed("/") and robots_txt.Rules("User-agent: Робот\nDisallow: /").allowed("/")
+
+
 def test_robots_check_names_the_engine_and_missing_file_is_a_warning():
     def robots(**kw):
         return site(dict(GOOD, robots={"status": "ok", "exists": True, "sitemaps": [], **kw}))["robots"]
@@ -389,6 +408,8 @@ def test_right_links_are_not_blamed_for_an_old_address_in_the_sitemap():
 
 def test_one_page_site_is_not_told_to_link_somewhere():
     assert "no_outgoing_links" not in report({"/": html("Главная", ["#order", "tel:+74951234567", "/price.pdf"])})[0]
+    more = crawl_of([pg(0, links=[], links_hidden=False)], found=5)  # страниц на сайте больше, чем прочитано
+    assert "no_outgoing_links" in {i["id"] for i in audit_links.extend(audit_checks.build(PROBE, crawl=more), more)["pages"]["issues"]}
     two = report({"/": html("Главная", ["/a"]), "/a": html("Чай")})[0]
     assert two["no_outgoing_links"]["pages"] == ["/a"]
 
@@ -427,14 +448,14 @@ def test_bad_certificate_does_not_stop_the_crawl_over_http():
         calls.append(url)
         if not url.startswith("http://"):
             raise sp.ProbeError("tls", "x")
-        kind, body = "text/html", html("Главная", [HOST + "/a"])
+        kind, body = "text/html", html("Главная", [HOST + "/a", plain + "/c"])
         if url.endswith("/sitemap.xml"):
             kind, body = "text/xml", "<urlset><url><loc>%s/b</loc></url></urlset>" % HOST
         return sp.Response(url, 404 if url.endswith(".txt") else 200, [("content-type", kind)], body.encode(), False, [], 1)
 
     probe = dict(PROBE, final_url=plain + "/", url=plain, sitemap={"status": "ok", "exists": True, "url": plain + "/sitemap.xml"})
     got = audit_crawl.crawl(dict(probe, tls="expired"), fetch=fetch, sleep=lambda _s: None)
-    assert [p["url"] for p in got["pages"]] == [plain + "/", plain + "/b", plain + "/a"]
+    assert [p["url"] for p in got["pages"]] == [plain + "/", plain + "/b", plain + "/a", plain + "/c"]
     calls.clear()
     audit_crawl.crawl(probe, fetch=fetch, sleep=lambda _s: None)  # сертификат в порядке: адреса сайта не меняем
     assert HOST + "/a" in calls
@@ -481,7 +502,17 @@ def test_extra_requests_stop_at_the_deadline_and_obey_robots():
             now[0] = at
 
         late = report(pages, crawl={"clock": clock, "progress": progress, "max_pages": 2})[1]
-        assert not [c for c in late if "proverka" in c or c.endswith("/a/")]
+        assert not [c for c in late if "proverka" in c or c.endswith("/a/") or "//www." in c]
+    now[0] = 0.0
+    asked, rules = [], robots_txt.Rules("")
+
+    def slow(url, _limit):  # первый же вариант ответил так долго, что срок вышел
+        asked.append(url)
+        now[0] = 90.0
+        raise sp.ProbeError("timeout", "x")
+
+    audit_crawl._variants(slow, [pg(0), pg(1), pg(2)], ["shop.ru"], "shop.ru", rules, 0, lambda _s: None, lambda: now[0] >= 90)
+    assert len(asked) == 1
     closed = dict(pages, **{"/robots.txt": (200, "x")})
     assert [c for c in report(closed)[1] if "proverka" in c]
     rules = robots_txt.Rules("User-agent: *\nDisallow: /echo-ai-\n")

@@ -347,7 +347,7 @@ def test_failed_page_marks_do_not_stop_the_input(full, db, monkeypatch):
 
 
 def test_page_mark_names_one_address_of_the_list():
-    long = "https://shop.ru/" + "d" * 300  # такой адрес поле темы не примет
+    long = "https://shop.ru/" + "kuhni/" * 50 + "a"  # такой адрес поле темы не примет
     pages = [(u, "", "") for u in ("https://www.shop.ru/b/", "http://shop.ru/a", "https://shop.ru/a?page=2", long,
                                    "https://shop.ru/i.php?x=1", "https://shop.ru/i.php?x=2", "https://shop.ru/one?x=1",
                                    "https://shop.ru/%d0%b0", "https://shop.ru/%D0%B0")]

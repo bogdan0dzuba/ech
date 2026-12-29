@@ -32,6 +32,10 @@ FIRST_PAGE_REASON = ("сайт уже на первой странице Янд�
 # им заменяется FIRST_PAGE_REASON в сохраненных версиях, когда данные Вебмастера стерты (webmaster_queries.erase)
 FIRST_PAGE_ERASED = "внешние данные о показах сайта стерты при отключении: решает человек, писать ли отдельную статью"
 INTENT_POINTS = {"сравнение": 1.0, "покупка": 1.0, "обучение": 0.5, "навигация": 0.0}
+# Спрос, который сайту по силам, показов в месяц (Issue #2052): по более широкому запросу сайт, который в поиске почти не
+# находят, на первую страницу быстро не выйдет. Порог предварительный: сверить по вышедшим статьям 20.01.2027
+REACH = 300
+WIDE_REASON = "широкий запрос: быстро выйти по нему на первую страницу трудно, поэтому сначала более точные темы"
 # намерения, при которых совпадение со страницей сайта (не статьей) значит «обновить ее»; у остальных страница могла
 # быть страницей услуги под другое намерение: «нужна проверка» (приемка схемы, З2)
 PAGE_UPDATE_INTENTS = frozenset(("покупка", "навигация"))
@@ -504,16 +508,38 @@ def _shown_text(y: dict, meta: dict) -> str:
         head, "{:,}".format(y["shows"]).replace(",", " "), clicks, position, period, y["queries"])
 
 
+def site_reach(health: dict | None) -> int:
+    """Запрос с каким спросом сайту по силам: от REACH, а если Яндекс уже дает сайту больше переходов за 28 дней, то
+    столько, сколько дает. Числа Google здесь не участвуют: политика говорит, что другого применения у них нет
+    (site/lib/google-policy.mjs, решение 1507)."""
+    sources = health.get("sources") if isinstance(health, dict) else None
+    clicks = [i.get("value") for s in sources or [] if isinstance(s, dict) and s.get("key") == "search"
+              for i in s.get("items") or [] if isinstance(i, dict) and i.get("key") == "clicks"]
+    return max([REACH, *(c for c in clicks if isinstance(c, int))])
+
+
+def _demand_points(topic: dict, reach: int, yandex: dict | None) -> tuple[float, bool]:
+    """Вклад спроса темы в балл и широкий ли запрос. До порога больше спрос, выше тема; за порогом вклад убывает так же,
+    как рос, но не ниже 1: тема выходит позже, а не пропадает. Сайт уже на первой странице Яндекса: запрос ему по силам."""
+    count = topic["demand"]["count"]
+    if count <= reach or _first_page(yandex):
+        return 1 + math.log10(count + 1), False
+    return max(1.0, 1 + math.log10(reach + 1) - math.log10(count / reach)), True
+
+
 def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: dict | None = None,
-            learned: dict | None = None) -> tuple[float, list]:
+            learned: dict | None = None, reach: int = REACH) -> tuple[float, list]:
     reasons, score = [], 0.0
     d = topic.get("demand")
     if d is not None:
-        score += 1 + math.log10(d["count"] + 1)
+        points, wide = _demand_points(topic, reach, yandex)
+        score += points
         reasons.append("%s %s в месяц%s (%s, %s%s, снято %s)" % (
             DEMAND_REASON, "{:,}".format(d["count"]).replace(",", " "),
             " по запросу «%s»" % d["phrase"] if d.get("phrase") else "", DEMAND_SOURCES[d["source"]], d["month"],
             ", " + d["region"] if d.get("region") else "", d["checked_at"]))
+        if wide:
+            reasons.append(WIDE_REASON)
     else:
         reasons.append("%s: нет данных" % DEMAND_REASON)
     score += INTENT_POINTS[topic["intent"]]
@@ -628,6 +654,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     by_articles = (feedback or {}).get("clusters") or {}
     by_pages = (page_feedback or {}).get("clusters") or {}
     learned = {**by_pages, **by_articles}
+    reach = site_reach(health)
     topics_out, clusters = [], {}
     seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
     raw = list(topic_set.get("topics") or []) if topic_set else []
@@ -656,7 +683,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
         card["yandex"] = None if shown is None else {k: shown.get(k) for k in ("shows", "clicks", "queries", "position")}
         if t.get("segment"):
             card["segment"] = t["segment"]  # только у страниц отраслей: карточки и хеш прежних планов не меняются
-        score, reasons = _points(t, services, shown, y_meta, learned.get(topic_key(t["cluster"])))
+        score, reasons = _points(t, services, shown, y_meta, learned.get(topic_key(t["cluster"])), reach)
         if t.get("segment"):
             reasons.append("отдельная страница для отрасли: %s" % t["segment"])
         card["priority"], card["reasons"], card["_score"] = _level(score), reasons, score

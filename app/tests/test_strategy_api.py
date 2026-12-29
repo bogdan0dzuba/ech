@@ -5,8 +5,9 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
+from test_site_health import rec as record
 from test_site_plan import good_site, plan_of
 
 from echo_api import query_norm
@@ -17,6 +18,7 @@ from echo_api.models import (
     AppUser,
     AuditLog,
     Client,
+    Connection,
     Membership,
     PlatformAuditLog,
     Site,
@@ -93,7 +95,7 @@ def test_full_flow(web, db, gw, monkeypatch):
     url = "/api/admin/clients/%s" % cid
     # клиент набор не загружает и потолок не меняет
     assert web.post(url + "/strategy-topics", json={}, headers=H).status_code in (401, 403)
-    body = topics_body(db, cid, t("кухонный уголок", demand=3000), t("шкаф купе на заказ", asset="калькулятор"),
+    body = topics_body(db, cid, t("кухонный уголок", demand=250), t("шкаф купе на заказ", asset="калькулятор"),
                        t("диваны с доставкой"), t("стул", asset=""))
     r = admin_import(b, cid, {**body, "brief_sha": "f" * 64})
     assert r.status_code == 409 and r.json()["error"] == "brief_mismatch"
@@ -306,8 +308,6 @@ def test_foreign_client_articles_do_not_count(web, db, gw):
 
 def test_build_holds_site_lock_when_health_source_fails(web, db, gw, monkeypatch):
     """B1: site_health.build делает rollback при сбое источника; блокировка сайта берется после него и держится до конца."""
-    from sqlalchemy import text
-
     from echo_api import site_health
     from echo_api.database import session_factory
     sign_in(web)
@@ -465,7 +465,8 @@ def test_wordstat_number_is_not_sent_to_external_client(web, db, gw, monkeypatch
         return body["strategy"]
 
     s = clean(web.post("/api/strategy", headers=H))
-    assert next(c for c in s["result"]["topics"] if c["query"] == "кухонный уголок")["priority"] == "high"  # спрос учтен
+    levels = {c["query"]: c["priority"] for c in s["result"]["topics"]}
+    assert levels == {"кухонный уголок": "medium", "шкаф купе на заказ": "low"}  # спрос учтен
     key = s["result"]["topics"][0]["key"]
     clean(web.post("/api/strategy/topics/note", json={"key": key, "text": "важно"}, headers=H))
     clean(web.post("/api/strategy/topics/reject", json={"key": key}, headers=H))
@@ -501,6 +502,41 @@ def test_health_of_previous_address_is_dropped(web, db, gw, monkeypatch):
                                                                     "site": site_url, "sources": []})
     row = svc.build(db, cid, uid)
     assert {x["name"]: x["status"] for x in row.inputs}["health"] == "ok"
+
+
+def test_manual_build_goes_on_without_health(web, db, gw, monkeypatch):
+    """«Здоровье сайта» целиком упало с ошибкой базы: ручная сборка идет без чисел, порванной транзакции не остается."""
+    sign_in(web)
+    cid = setup_site(web, db)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+    monkeypatch.setattr(svc.site_health, "build", lambda s, client_id: s.execute(text("SELECT 1 / 0")))
+    row = svc.build(db, cid, uid)
+    assert row.version == 1 and {x["name"]: x["status"] for x in row.inputs}["health"] == "no_data"
+
+
+def test_wide_query_limit_grows_with_collected_yandex_clicks(web, db, gw, monkeypatch):
+    """#2052: порог берется из чисел, которые записал сборщик Вебмастера; доступ к Яндексу отозван: порог наименьший."""
+    sign_in(web)
+    cid = setup_site(web, db)
+    db.scalar(select(Site).where(Site.client_id == cid)).webmaster_host_id = "https:shop.ru:443"
+    db.commit()
+    wide, precise = "кухонный уголок", "шкаф купе в узкую прихожую"
+    b = sign_boss(gw, monkeypatch)
+    assert admin_import(b, cid, topics_body(db, cid, t(wide, demand=3000), t(precise, demand=100))).status_code == 201
+    b.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 1, "reason": "по договору"}, headers=H)
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+
+    def first():
+        [key] = svc.build(db, cid, uid).result["month_plan"]["topics"]
+        db.commit()
+        return key
+
+    assert first() == svc.st.topic_key(precise)
+    record(db, cid, "search", {"impressions": 90_000, "clicks": 3000, "avg_position": 9.0})
+    assert first() == svc.st.topic_key(wide)
+    db.execute(update(Connection).values(status="revoked", revoked_at=now()))
+    db.commit()
+    assert first() == svc.st.topic_key(precise)
 
 
 def test_site_reread_after_health(web, db, gw, monkeypatch):

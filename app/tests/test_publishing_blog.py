@@ -617,6 +617,10 @@ def test_export_has_both_signatures_apart_from_the_agreed_text(db):
     assert item["call"] == '<p>Закажите замер на <a href="https://kuhni.ru">kuhni.ru</a></p>'
     assert item["feed_call"].startswith("<p>Больше советов") and "Закажите" not in item["html"]
     assert item["sha256"] == db.get(Article, aid).content_sha256
+    # прежний код записывал подпись, но на страницу не ставил: номера у такой строки нет, и блог ее не показывает
+    db.execute(update(Publication).where(Publication.article_id == aid).values(post_number=None))
+    db.commit()
+    assert b.articles(db, "kuhni")[0]["items"][0]["call"] == ""
 
 
 def test_articles_export_gives_db_html_of_rows_in_the_blog(db):

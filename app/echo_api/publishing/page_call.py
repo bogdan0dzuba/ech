@@ -162,11 +162,16 @@ def as_html(call: str | None) -> str:
         else html.escape(text, quote=False) for text, url in _parts(call))
 
 
+def _in_brackets(url: str) -> str:
+    """Скобка в адресе закрыла бы ссылку раньше времени."""
+    return url.replace("(", "%28").replace(")", "%29")
+
+
 def as_markdown(call: str | None) -> str:
     """Подпись в конец файла статьи: черта и абзац."""
     if not call:
         return ""
-    line = "".join("[%s](%s)" % (_MD.sub(r"\\\1", text), url) if url else _MD.sub(r"\\\1", text) for text, url in _parts(call))
+    line = "".join("[%s](%s)" % (_MD.sub(r"\\\1", text), _in_brackets(url)) if url else _MD.sub(r"\\\1", text) for text, url in _parts(call))
     return "\n\n***\n\n" + re.sub(r"^(\d+)([.)])", r"\1\\\2", line) + "\n"  # «1. Закажите» не список
 
 

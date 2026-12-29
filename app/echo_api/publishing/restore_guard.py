@@ -54,7 +54,8 @@
 8. Решения клиентов (решение 1277). Отказ, просьба о правках и согласование после копии пропали вместе с базой, а
    автоматическое принятие выпустило бы отклоненную статью. Поэтому снятие запрета записывает у каждой статьи на
    рассмотрении событие CLIENT_DECIDES: сама она уже не принимается, решает клиент. То же получает статья, которую импорт
-   во время запрета не принял и принял позже. Запрет только из-за разрыва по времени (run_gap) остальным событий не дает: чаще
+   во время запрета не принял и принял позже, и принятая системой, но не вышедшая (решение __PR__): сама она выходит как
+   принята, а версию, которую импорт обновит до выхода, решает клиент, потому что его просьба о правках могла пропасть. Запрет только из-за разрыва по времени (run_gap) остальным событий не дает: чаще
    всего это простой, а после настоящего восстановления BACKUP.md требует ручного запрета.
 9. Ручные строки (Issue #426): отметка «Вышло» после копии пропала, и кабинет предложил бы человеку тот же текст второй
    раз. Взятая на ручную публикацию строка сайта сразу уходит в `unknown` («Ждет решения»). Пост ручного канала человек
@@ -424,11 +425,18 @@ def outbound_block(db: Session) -> str | None:
 
 
 def _client_decides(db: Session, now: datetime) -> None:
-    """Статьи на рассмотрении после восстановления базы ждут клиента (п. 8)."""
-    for client_id, article_id in db.execute(select(Article.client_id, Article.id).where(
-            Article.source == "import", Article.status == "in_review").order_by(Article.client_id, Article.id)).all():
+    """После восстановления базы статьи на рассмотрении ждут клиента, а у принятых системой его ждет следующая версия
+    (п. 8). Начатая отправка не исключение: владелец сайта закроет PR, и импорт снова примет новый текст."""
+    out = select(Publication.id).where(Publication.article_id == Article.id, Publication.channel == "site",
+                                       Publication.status == "published").correlate(Article).exists()
+    accepted = and_(Article.status == "approved", Article.approved_by.is_(None), ~out)
+    for client_id, article_id, status in db.execute(
+            select(Article.client_id, Article.id, Article.status)
+            .where(Article.source == "import", or_(Article.status == "in_review", accepted))
+            .order_by(Article.client_id, Article.id)).all():
         db.add(AuditLog(client_id=client_id, actor_user_id=None, actor_role="system", action=CLIENT_DECIDES,
-                        object_id=str(article_id), detail={}, created_at=now))
+                        object_id=str(article_id), detail={"accepted": True} if status == "approved" else {},
+                        created_at=now))
 
 
 def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, without_ext: bool = False) -> bool:

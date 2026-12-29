@@ -11,7 +11,7 @@ from sqlalchemy import select, text, update
 from test_admin_ai_keys import staff_user
 from test_articles_api import MERGE, add_article
 from test_crosspost import BODY, DESC, World, release
-from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, make_client, pub, publisher
+from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, make_client, make_user, pub, publisher
 from test_service_package import make_pkg, plan_of, publish
 from test_work_access import pay
 
@@ -575,7 +575,7 @@ def _by_hand_then_gap(db, now):
 def test_after_restore_articles_wait_for_client(owner, db, hold, waits):
     """Отказ клиента после копии пропал вместе с базой: статья на рассмотрении сама не выходит (1277-Д25, С3).
     Простой публикатора базу не меняет, после него режим работает как прежде."""
-    _, client = owner
+    web, client = owner
     old = add_article(db, client)
     hold(db, T0)
     during = add_article(db, client, slug="vo-vremya", html="<p>во время запрета</p>")  # пропала и импортирована снова
@@ -583,6 +583,8 @@ def test_after_restore_articles_wait_for_client(owner, db, hold, waits):
     release(db, T0, user_id=None)
     db.commit()
     assert service_publication.automatic_ids(db, client.id, T0) == (set() if waits else {old, during})
+    texts = [h["text"] for h in web.get("/api/articles/%s/card" % old).json()["history"]]
+    assert ("После восстановления данных статья ждет вашего решения" in texts) is waits
     late = add_article(db, client, slug="ne-prinyata", html="<p>принята позже</p>")
     fresh = add_article(db, client, slug="novaya", html="<p>новая</p>")
     ids = service_publication.automatic_ids(db, client.id, T0)
@@ -597,6 +599,67 @@ def test_after_restore_articles_wait_for_client(owner, db, hold, waits):
     if waits:  # решение клиента по-прежнему действует
         art = db.get(Article, old)
         assert content.approve_article(db, client.id, old, art.content_sha256, user_id=None, role="client", now=T0)
+
+
+def _system_accepted(db, client, slug, **row):
+    """Статья, которую приняла система; row: состояние строки сайта в копии."""
+    aid = add_article(db, client, slug=slug, html="<p>%s</p>" % slug)
+    assert service_publication.approve(db, db.get(Article, aid), T0)
+    if row:
+        db.execute(update(Publication).where(Publication.id == pub(db, aid).id).values(**row))
+    db.commit()
+    return aid
+
+
+def _waits(db, aid):
+    return db.scalars(select(AuditLog.detail).where(AuditLog.object_id == str(aid),
+                                                    AuditLog.action == "article_restore_waits")).all()
+
+
+@pytest.mark.parametrize(("hold", "waits"), [(_by_hand, True), (_by_hand_then_gap, True), (_gap, False)])
+@pytest.mark.parametrize("closed_pr", [False, True])
+def test_update_of_accepted_article_waits_for_client_after_restore(owner, db, hold, waits, closed_pr):
+    """1364-Р1: принятая системой статья в копии `approved`. Просьба клиента о правках после копии пропала, и новую
+    версию система не принимает сама, даже если PR со статьей закрыли уже после снятия запрета."""
+    web, client = owner
+    in_pr = {"status": "awaiting", "maybe_posted": True} if closed_pr else {}
+    aid = _system_accepted(db, client, "prinyata", **in_pr)
+    hold(db, T0)
+    release(db, T0, user_id=None)
+    db.commit()
+    assert _waits(db, aid) == ([{"accepted": True}] if waits else [])
+    assert db.get(Article, aid, populate_existing=True).status == "approved"
+    texts = [h["text"] for h in web.get("/api/articles/%s/card" % aid).json()["history"]]
+    assert ("После восстановления данных новую версию статьи утверждаете вы" in texts) is waits
+    assert "После восстановления данных статья ждет вашего решения" not in texts
+    if closed_pr:
+        db.execute(update(Publication).where(Publication.article_id == aid).values(status="failed", maybe_posted=False))
+        db.commit()
+    add_article(db, client, slug="prinyata", html="<p>обновлена</p>")
+    assert db.get(Article, aid, populate_existing=True).status == "in_review"
+    assert service_publication.automatic_ids(db, client.id, T0) == (set() if waits else {aid})
+
+
+def test_accepted_article_without_update_goes_out_after_restore(db):
+    """Без нового текста принятая статья выходит без клиента. Вышедшая и решенные человеком без отметки."""
+    client, _, _ = project(db)
+    aid = _system_accepted(db, client, "prinyata")
+    done = _system_accepted(db, client, "vyshla", status="published", published_at=T0 - timedelta(days=3))
+    mine = add_article(db, client, slug="soglasovana", html="<p>согласована</p>")
+    assert content.approve_article(db, client.id, mine, db.get(Article, mine).content_sha256,
+                                   user_id=make_user(db), role="client", now=T0)
+    no = add_article(db, client, slug="otklonena", html="<p>отклонена</p>")
+    assert content.reject_article(db, client.id, no, "Не то", user_id=None, role="client", now=T0)
+    _by_hand(db, T0)
+    release(db, T0, user_id=None)
+    db.commit()
+    assert [len(_waits(db, a)) for a in (aid, done, mine, no)] == [1, 0, 0, 0]
+    art = db.get(Article, aid, populate_existing=True)
+    assert art.status == "approved" and service_publication.authorized(db, art, T0)
+    platform = Platform()
+    for step in range(1, 4):  # первый проход сверяет строку с сайтом после восстановления, отправляет следующий
+        run(platform, at=T0 + timedelta(minutes=20 * step))
+    assert pub(db, aid).status == "published" and platform.count(pub(db, aid).idempotency_key) == 1
 
 
 @pytest.mark.parametrize("event", service_publication.DECIDED)

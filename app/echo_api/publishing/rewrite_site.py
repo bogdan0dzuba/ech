@@ -115,7 +115,8 @@ def _merge(answer: str, old: str) -> str | None:
         if not re.fullmatch(r"\d{1,4}", number) or not 1 <= int(number) <= len(rows) or not isinstance(value, str):
             return None
         # абзац внутри пункта списка держится на отступе, а нейросеть его теряет
-        indent = re.match(r"[ \t]*", rows[int(number) - 1])[0]
+        old_row = rows[int(number) - 1]
+        indent = old_row[:len(old_row) - len(old_row.lstrip(" \t"))]
         value = value.strip().translate(rewrite._YO)
         rows[int(number) - 1] = value and indent + re.sub(r"\n[ \t]*\n(?=\S)", "\n\n" + indent, value)
     return "# " + (" ".join(data.get("title", "").translate(rewrite._YO).split()) or title) + "\n\n" + "\n\n".join(r for r in rows if r)

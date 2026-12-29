@@ -44,7 +44,7 @@ function open(who: Who, path: string, over: Partial<Api> = {}) {
   return api;
 }
 const page = () => document.body.textContent ?? "";
-const off = { open: true, enabled: false, allowed: false, auto: false };
+const off = { open: true, enabled: false, allowed: false, auto: false, text: false };
 afterEach(cleanup);
 
 describe("статьи", () => {

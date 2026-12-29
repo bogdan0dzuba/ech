@@ -52,6 +52,15 @@ def get_edit(cur: Current = Depends(current), db: Session = Depends(get_db)):
     return out if not cur.outsider else se.hide_auto(out)
 
 
+@router.get("/{edit_id}/text")
+def get_text(edit_id: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Прежний и новый текст старой записи, которую переписал сотрудник (Issue #1590)."""
+    try:
+        return se.text_view(db, cur.client.id, se.site_of(db, cur.client.id), edit_id)
+    except se.Refused as e:
+        return _error(e)
+
+
 @router.put("/permission")
 def put_permission(body: PermissionBody, cur: Current = Depends(current), db: Session = Depends(get_db)):
     permits(body.enabled, cur, db)

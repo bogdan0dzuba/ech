@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "../api/context";
-import { ApiRequestError, type SiteEditField, type SiteEditState } from "../api/types";
+import { ApiRequestError, type OldText, type SiteEditField, type SiteEditState } from "../api/types";
 import { EditCard, type EditAct } from "../screens/SiteEditCard";
 import { editErrorText, FIELD, isBusy } from "../screens/siteEditModel";
+import { OldPostDraft } from "./OldPostDraft";
+import type { ProposalGuard } from "./Proposal";
+import { useLeaveGuard } from "./useLeaveGuard";
 import { Banner, ErrorState, useAsync } from "../ui/kit";
 
 const POLL_MS = 4000;
 const POLL_MAX = 30;
 
 /** Старые записи сайта клиента на WordPress (Issue #1590): сотрудник вставляет адрес, видит «было / станет», согласует. */
-export default function OldPostsPanel({ clientId }: { clientId: string }) {
+export default function OldPostsPanel({ clientId, guard }: { clientId: string; guard?: ProposalGuard }) {
+  const inner = useRef<(() => boolean) | null>(null);
   const api = useApi();
   const own = useMemo(() => api.clientOldPosts(clientId), [api, clientId]);
   const q = useAsync(() => own.getOldPosts(), [own]);
@@ -18,7 +22,7 @@ export default function OldPostsPanel({ clientId }: { clientId: string }) {
   return (
     <section className="stack" aria-label="Старые записи WordPress" data-role="old-posts-edit">
       <h3>Старые записи WordPress</h3>
-      {q.status === "error" ? <ErrorState title="Не удалось загрузить правки записей" hint={editErrorText(q.error)} onRetry={q.retry} /> : <Body first={q.data} own={own} />}
+      {q.status === "error" ? <ErrorState title="Не удалось загрузить правки записей" hint={editErrorText(q.error)} onRetry={q.retry} /> : <Body first={q.data} own={own} guard={guard ?? inner} />}
     </section>
   );
 }
@@ -31,13 +35,27 @@ function missing(s: SiteEditState): string | null {
   return null;
 }
 
-function Body({ first, own }: { first: SiteEditState; own: ReturnType<ReturnType<typeof useApi>["clientOldPosts"]> }) {
+function Body({ first, own, guard }: { guard: ProposalGuard; first: SiteEditState; own: ReturnType<ReturnType<typeof useApi>["clientOldPosts"]> }) {
   const [s, setS] = useState(first);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [url, setUrl] = useState("");
   const [field, setField] = useState<SiteEditField>("title");
   const [value, setValue] = useState("");
+  const [draft, setDraft] = useState("");
+  const [old, setOld] = useState<OldText | null>(null);
+  // текст статьи пишут долго: пока его не показали предпросмотром, без вопроса он не пропадет
+  const [shown, setShown] = useState("");
+  const unsaved = draft.trim() !== "" && draft !== shown;
+  guard.current = () => !unsaved || window.confirm("Новый текст статьи не сохранен. Уйти без него?");
+  useLeaveGuard(guard);
+  useEffect(() => () => { guard.current = null; }, [guard]);
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
   const polls = useRef(0);
   const working = s.edits.some((e) => isBusy(e.status));
   useEffect(() => {
@@ -54,7 +72,13 @@ function Body({ first, own }: { first: SiteEditState; own: ReturnType<ReturnType
       return false;
     } finally { setBusy(false); }
   };
+  const read = async () => {
+    setBusy(true); setProblem(null);
+    try { setOld(await own.readOldPost(url)); } catch (e) { setProblem(editErrorText(e)); }
+    setBusy(false);
+  };
   const lack = missing(s);
+  const writing = field === "text";
   const linking = field === "link";
   const max = field === "title" ? s.limits.title_max : s.limits.excerpt_max;
   return (
@@ -62,11 +86,12 @@ function Body({ first, own }: { first: SiteEditState; own: ReturnType<ReturnType
       {lack ? <p className="small" role="status">{lack}</p> : (
         <form className="card stack" onSubmit={(e) => {
           e.preventDefault();
-          void run(() => own.proposeOldPost({ url, field, value })).then((ok) => { if (ok && !linking) setValue(""); });
+          if (writing && !old) { void read(); return; }
+          void run(() => own.proposeOldPost({ url, field, value: writing ? draft : value })).then((ok) => { if (ok && writing) setShown(draft); else if (ok && !linking) setValue(""); });
         }}>
           <label className="stack small">
             Адрес записи
-            <input className="input" value={url} maxLength={1000} inputMode="url" autoComplete="off" onChange={(e) => setUrl(e.target.value)} />
+            <input className="input" value={url} disabled={busy} maxLength={1000} inputMode="url" autoComplete="off" onChange={(e) => { setUrl(e.target.value); setOld(null); }} />
           </label>
           <label className="stack small">
             Что менять
@@ -74,9 +99,14 @@ function Body({ first, own }: { first: SiteEditState; own: ReturnType<ReturnType
               <option value="title">{FIELD.title}</option>
               <option value="excerpt">{FIELD.excerpt}</option>
               <option value="link">{FIELD.link}</option>
+              <option value="text">{FIELD.text}</option>
             </select>
           </label>
-          {linking ? (
+          {writing ? (
+            !s.old.text ? <p className="small" role="status">{editErrorText(new ApiRequestError("text_permission", 409))}</p>
+              : old ? <OldPostDraft old={old} value={draft} onChange={setDraft} />
+                : <p className="small muted">Сначала прочитаем статью. Адрес, дата выхода и ссылки на нее останутся, видео, формы и скрипты тоже.</p>
+          ) : linking ? (
             <label className="stack small">
               Куда ведет ссылка: адрес страницы этого же сайта
               <input className="input" value={value} maxLength={1000} inputMode="url" autoComplete="off" onChange={(e) => setValue(e.target.value)} />
@@ -89,7 +119,7 @@ function Body({ first, own }: { first: SiteEditState; own: ReturnType<ReturnType
           )}
           {linking && <p className="small muted">Место в тексте подберем сами. Не подошло: отклоните и нажмите «Показать предпросмотр» еще раз, предложим другое.</p>}
           <div className="row">
-            <button className="btn primary" type="submit" disabled={busy || !url.trim() || !value.trim()}>{busy ? "Читаем сайт…" : "Показать предпросмотр"}</button>
+            <button className="btn primary" type="submit" disabled={busy || !url.trim() || (writing ? !s.old.text || (old !== null && !draft.trim()) : !value.trim())}>{busy ? "Читаем сайт…" : writing && !old ? "Прочитать статью" : "Показать предпросмотр"}</button>
             <span className="small muted">Сайт только прочитаем. За сутки правок: {s.limits.used_today} из {s.limits.per_day}.</span>
           </div>
         </form>
@@ -97,7 +127,7 @@ function Body({ first, own }: { first: SiteEditState; own: ReturnType<ReturnType
       {problem && <Banner kind="crit">{problem}</Banner>}
       {working && <Banner kind="info">Идет работа на сайте. Страница обновится сама.</Banner>}
       <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>
-        {s.edits.map((e) => <EditCard key={e.id} item={e} owner enabled={s.old.allowed} busy={busy} onAct={(kind: EditAct, item) => void run(() => own.actOldPost(item, kind))} />)}
+        {s.edits.map((e) => <EditCard key={e.id} item={e} owner enabled={s.old.allowed} busy={busy} readText={own.oldPostText} onAct={(kind: EditAct, item) => void run(() => own.actOldPost(item, kind))} />)}
       </ul>
       {s.edits.some((e) => e.status === "verified") && <p className="small muted">Посетители увидят новое не сразу, если на сайте включен кеш страниц. Краткое описание показывает не каждая тема сайта.</p>}
     </>

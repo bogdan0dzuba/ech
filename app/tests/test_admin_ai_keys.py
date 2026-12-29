@@ -168,6 +168,8 @@ CLIENTS = {("/api/admin/clients", "GET"),
                "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
            # правка старых записей WordPress сотрудником (Issue #1590): раздел «clients»
            ("/api/admin/clients/{client_id}/site-edit", "GET"),
+           ("/api/admin/clients/{client_id}/site-edit/text", "POST"),
+           ("/api/admin/clients/{client_id}/site-edit/{edit_id}/text", "GET"),
            *(("/api/admin/clients/{client_id}/site-edit" + p, "POST") for p in (
                "/proposals", "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
            # подключение Тильды у клиента (Issue #807): раздел «clients»

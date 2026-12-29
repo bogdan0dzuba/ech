@@ -180,9 +180,15 @@ def titles(cdir: Path) -> list[str]:
     return [p["title"] for path in snapshots(cdir) for p in posts(cdir, path.stem)]
 
 
+def _served(cdir: Path) -> bool:
+    """У клиента есть бриф, и мы его обслуживаем."""
+    return wk._measurable(cdir) and not wk.service_off(cdir)
+
+
 def order_mode(cdir: Path, today: dt.date) -> str:
-    """Что делать помощнику до разбора: order (заказать замер), fresh (углы по готовому снимку), no (клиент без брифа)."""
-    return "no" if not wk._measurable(cdir) else "fresh" if latest(cdir, today) else "order"
+    """Что делать помощнику до разбора: order (заказать замер), fresh (углы по готовому снимку), no (клиент без брифа или
+    остановлен)."""
+    return "no" if not _served(cdir) else "fresh" if latest(cdir, today) else "order"
 
 
 def _done(cdir: Path, sha: str) -> bool:
@@ -200,7 +206,7 @@ def build_request(repo: Path) -> tuple[dict, dict]:
     """Запрос серверу и счетчики. Клиент с ошибкой в списке каналов пропускается, остальных не останавливает. Первыми идут
     те, кого не мерили ни разу, затем те, кого мерили давно."""
     content = repo / "content"
-    clients = [d for d in content.iterdir() if wk._measurable(d)] if content.is_dir() and not content.is_symlink() else []
+    clients = [d for d in content.iterdir() if _served(d)] if content.is_dir() and not content.is_symlink() else []
     items, counts, left = [], {"done": 0, "no_sources": 0, "bad_sources": 0, "waiting": 0}, RUN_SOURCES
     for cdir in sorted(clients, key=lambda d: ([_order(p.name) for p in snapshots(d)[-1:]], d.name)):
         data = _sources_file(cdir)
@@ -229,7 +235,7 @@ def apply(repo: Path, data, today: dt.date) -> dict:
     counts = {"written": 0, "changed": 0, "failed": 0}
     for item in check_answer(data)["items"]:
         cdir = repo / "content" / item["slug"]
-        raw = _sources_file(cdir) if wk._measurable(cdir) else None
+        raw = _sources_file(cdir) if _served(cdir) else None
         if raw is None or parse_sources(raw.decode("utf-8", "replace"))[0] != [(s["platform"], s["name"]) for s in item["sources"]]:
             counts["changed"] += 1
             continue

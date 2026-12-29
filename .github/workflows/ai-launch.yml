@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       step:
-        description: 'status: состояние, ничего не меняет; keys: перенести ключи (действующие не заменяются); probe: замер одному клиенту; rewrite: переделка постов и картинки'
+        description: 'status: состояние, ничего не меняет; keys: перенести ключи (действующие не заменяются); probe: замер одному клиенту; rewrite: переделка постов и картинки; stop-probe, stop-rewrite (вместе с картинками), stop-pictures: выключить'
         type: choice
-        options: [status, keys, probe, rewrite]
+        options: [status, keys, probe, rewrite, stop-probe, stop-rewrite, stop-pictures]
         default: status
         required: true
       site:

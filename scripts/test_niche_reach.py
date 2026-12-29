@@ -114,6 +114,8 @@ class RequestTests(Base):
         (self.repo / "content/ne-tekst/reach/sources.txt").write_bytes(b"\xff")
         self.client("gotov")
         self.snapshot("2026-10-01", "gotov")
+        self.client("ostanovlen")
+        self.write("content/ostanovlen/improve-tasks.json", '{"schema": 1, "tasks": [], "service_off": true}')
         body, counts = self.request()
         self.assertEqual(body, {"schema": 1, "items": [{"slug": "firma", "sources": [["telegram", "kotly_msk"], ["vk", "kotly.rf"]]}]})
         self.assertEqual(counts, {"done": 1, "no_sources": 1, "bad_sources": 3, "waiting": 0})
@@ -185,8 +187,10 @@ class DeliverTests(Base):
     def test_changed_order_is_skipped_and_the_neighbour_is_written(self):
         self.client("sosed", "vk drugoi\n")
         self.client("bez-spiska", None)
-        both = {**ANSWER, "items": [{**ITEM, "slug": s} for s in ("sosed", "bez-spiska", "uhodil", "firma")]}
-        self.assertEqual(self.apply(both), {"written": 1, "changed": 3, "failed": 0})
+        self.client("ostanovlen")
+        self.write("content/ostanovlen/improve-tasks.json", '{"service_off": true}')
+        both = {**ANSWER, "items": [{**ITEM, "slug": s} for s in ("sosed", "bez-spiska", "uhodil", "ostanovlen", "firma")]}
+        self.assertEqual(self.apply(both), {"written": 1, "changed": 4, "failed": 0})
         self.assertEqual(self.names(), ["2027-01-12.json"])
 
     def test_silent_network_leaves_the_order_open(self):
@@ -232,6 +236,9 @@ class ReadTests(Base):
         self.snapshot("2026-12-16")
         self.assertEqual(nr.order_mode(self.dir, TODAY), "fresh")
         self.assertEqual(nr.order_mode(self.dir, dt.date(2026, 12, 1)), "order")  # снимок из будущего не снимок
+        self.write("content/firma/improve-tasks.json", '{"service_off": true}')
+        self.assertEqual(nr.order_mode(self.dir, TODAY), "no")
+        self.write("content/firma/improve-tasks.json", "{}")
         self.client("firma", brief="")
         self.assertEqual(nr.order_mode(self.dir, TODAY), "no")
         self.assertIn(self.run_main("mode", "--dir", self.dir), [(0, "no\n")])

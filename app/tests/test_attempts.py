@@ -9,6 +9,7 @@ from time import sleep
 
 import pytest
 from fake_github import REPO, TOKEN
+from helpers import project_cookie
 from sqlalchemy import select, text
 from test_access_link import cid, issue, phone, staff  # noqa: F401
 from test_access_site import WP_HOST, allow, owner, press, queue, state_of  # noqa: F401
@@ -437,13 +438,14 @@ def test_two_choices_from_one_list(web, db, fake, monkeypatch):  # noqa: F811
     owner_with_site(web)
     fake.installs[INSTALL]["repos"].append((7002, "acme-web/other", True))
     assert back(callback(web, app_start(web)))["choose"] == "1"
-    cookie = web.cookies.get("echo_github_choice")
+    name = project_cookie(web.cookies, "echo_github_choice")
+    cookie = web.cookies.get(name)
     ok = repo_access.gh.AccessReport(None, base_branch="main")
     hook = During(lambda: choose(web, 7002), ok, ok)
     monkeypatch.setattr(repo_access.Checker, "check", lambda checker, *a: hook(checker, *a))
     r = choose(web, REPO_ID)
     assert (r.status_code, r.json()) == (409, {"error": "superseded"}) and connected(web, db) == "acme-web/other"
-    web.cookies.set("echo_github_choice", cookie, path="/api/repo-access/github-app")
+    web.cookies.set(name, cookie, path="/api/repo-access/github-app")
     assert choose(web, REPO_ID).json() == {"error": "superseded"}  # список уже использован
 
 

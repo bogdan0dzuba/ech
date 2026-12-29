@@ -63,6 +63,7 @@ from sqlalchemy.orm import Session
 from echo_api import service_hold
 from echo_api import site_health as sh
 from echo_api.collect_budget import Budget, ClientTimeout
+from echo_api.collect_run import wait_db
 from echo_api.models import Client, Site, SiteIndex, SiteIndexPage, SiteMetric, SiteSpeedRun, now
 
 log = logging.getLogger("echo_api.pagespeed_collect")
@@ -665,6 +666,7 @@ def run(factory, api=None, only_slug=None, force=False, deadline: float | None =
     def work() -> None:
         while (client_id := take()) is not None:
             try:
+                wait_db(factory, stop_at)
                 note(collect_one(factory, client_id, api, Budget(
                     SPEED_CLIENT_LIMIT, None if hard_stop is None else hard_stop - CALL_OVERRUN), force))
             except Stop as stop:

@@ -308,9 +308,9 @@ def test_brief_refusals_leave_no_journal(web, db, gw, monkeypatch, kind):
     v = boss.get(url(cid)).json()
     if kind == "deletion_pending":
         db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
-    else:  # облачное поле с телефоном в обход API
+    else:  # облачное поле с номером карты в обход API
         row = db.get(Brief, cid)
-        row.data = {**row.data, "experience": "Звоните +7 912 345-67-89"}
+        row.data = {**row.data, "experience": "перевод на карту 4276 1234 5678 9014"}
     db.commit()
     r = export(boss, cid, v)
     assert r.status_code == 409, r.text

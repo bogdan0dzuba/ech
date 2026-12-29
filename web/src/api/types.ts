@@ -732,15 +732,27 @@ export interface ArticleSummary {
   waits_numbers?: boolean;
   /** Почему готовая статья не выйдет сама в назначенный день. Нет поля: ничего не мешает. */
   stopped?: ReleaseStop | null;
+  /** Только в карточке статьи и только при stopped: index. */
+  stopped_index?: IndexStop | null;
 }
 /** Что держит выход статей на сайт (app/echo_api/release_stop.py). */
 export type ReleaseStop = "held" | "paused" | "place" | "setup" | "index" | "publisher" | "merge";
+/** Подробность причины index (release_stop.index_detail): почему, идет ли проверка (needs_google: стоит из-за доступа к Google, starts_itself: включится сама ближайшим проходом), день следующей (ГГГГ-ММ-ДД), принимает ли потом запрос человек. */
+export interface IndexStop {
+  why: "share" | "recent" | "both" | "low" | "unchecked" | "stale" | "no_data";
+  checking: boolean;
+  needs_google: boolean;
+  starts_itself: boolean;
+  next_check: string | null;
+  then_merge: boolean;
+}
 /** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. can_enable: включить может владелец проекта. */
 export interface AutoAccept {
   enabled: boolean;
   turned_off: boolean;
   can_enable?: boolean;
   stopped?: ReleaseStop | null;
+  stopped_index?: IndexStop | null;
 }
 export type ArticleSiteState =
   // held: PR держит запрет новых статей (docs/PAGE-WATCH.md, раздел 3), сольем сами
@@ -2187,7 +2199,7 @@ export interface AdminAttentionArticle {
   title: string;
   status: "revision_requested" | "rejected";
   comment: string;
-  /** Виды найденных в комментарии персональных данных (пусто: не найдены). */
+  /** Личные данные в комментарии, которые сервер не смог заменить метками (пусто: все заменены). */
   comment_pii: string[];
   content_sha256: string;
   updated_at: string;
@@ -4246,6 +4258,8 @@ export interface DzenFeed {
   feed: string | null;
   /** Ленту кладет Echo AI (блог на поддомене). Нет: ее ставит тот, кто ведет сайт. */
   managed: boolean;
+  /** Ленту отдает плагин Echo AI Connect на сайте клиента. */
+  plugin: boolean;
   /** no_data: прочитать не вышло. cyrillic: Дзен не берет ленту с кириллического домена. blog_wait: блог еще не подключен. */
   state: "ok" | "blog_wait" | "not_found" | "broken" | "no_data" | "no_site" | "cyrillic";
   items: number;

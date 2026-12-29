@@ -826,6 +826,24 @@ def test_posts_that_are_left_alone(st, change, reason):
     assert len(pi.tasks(st.db, st.cid)) == len(OTHERS)
 
 
+def test_page_with_a_person_in_the_address_is_left_alone(st, monkeypatch):
+    """Адрес страницы уходит вместе с заданием: «/врачи/иванов-иван/» за границу не отдаем."""
+    step(st)
+    row = rows(st)[0]
+    row.url = SITE + "/врачи/иванов-иван/"
+    st.db.commit()
+    assert len(pi.tasks(st.db, st.cid)) == len(OTHERS)
+    row.url = URL
+    st.db.commit()
+    assert len(pi.tasks(st.db, st.cid)) == len(OTHERS) + 1
+
+
+def test_person_in_the_address_stops_the_page(st, monkeypatch):
+    monkeypatch.setattr(pi.labels, "in_url", lambda url, keep: url == URL)
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "personal")
+
+
 def test_address_that_is_not_a_post_is_read_twice_a_year(st):
     numbers(st, SITE + "/o-nas/", 10, 0, since=31)
     numbers(st, SITE + "/?p=5", 10, 0, since=31)

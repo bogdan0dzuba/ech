@@ -514,6 +514,12 @@ def off_by_hand(db: Session, client_id) -> bool:
     return False
 
 
+def starts_itself(db: Session, row: PageWatch) -> bool:
+    """Выключена не человеком: ближайший суточный проход включит ее сам, если Google готов."""
+    return (not row.enabled and not off_by_hand(db, row.client_id)
+            and not service_hold.is_held(db, row.client_id, service_hold.LIGHT))
+
+
 def _turn_on(factory, client_id) -> bool:
     with factory() as db:
         _key_share(db, client_id)
@@ -548,7 +554,8 @@ def run(factory, gateway, api, fetch=None, deadline: float | None = None, hard_s
         def collect(client_id) -> None:
             counts.update(collect_one(factory, client_id, gateway, api, fetch, budget=Budget(CLIENT_LIMIT, hard_stop)))
 
-        each_client(ids, deadline, counts, collect, log, "Проверка страниц: клиент упал (%(error)s)")
+        each_client(ids, deadline, counts, collect, log, "Проверка страниц: клиент упал (%(error)s)",
+                    factory=factory)
     return counts
 
 
@@ -771,9 +778,7 @@ def view(db: Session, client_id) -> dict:
         "numbers": {"from": _iso(row.numbers_from), "to": _iso(row.numbers_to)},
         "visits": {"search": visits["search"], "previous": visits["previous"], "from": _iso(visits["from"]),
                    "to": _iso(visits["to"])},
-        # выключена не человеком: ближайший суточный проход включит ее сам, если Google готов
-        "starts_itself": (not row.enabled and not off_by_hand(db, client_id)
-                          and not service_hold.is_held(db, client_id, service_hold.LIGHT)),
+        "starts_itself": starts_itself(db, row),
         "problems": search_problems.view(db, client_id, site),
         "groups": groups, "decided": decided, "trial": trial,
         "cycle": learning_cycle.view(db, row, trial, now()) if row.enabled else None,

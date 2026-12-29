@@ -65,9 +65,9 @@ on:
         options: [ECHO_SIGNUP, ECHO_COMPANY_PROFILE, ECHO_GH_PROTECTED_REPO_IDS, ECHO_SALES_WORKSPACE, ECHO_ADMIN_INVITE_MAIL, ECHO_AI_PROBE_MODE, ECHO_BLOG_CNAME, ECHO_CLIENT_DELETE_APPLY, ECHO_EMAIL_LOGIN, ECHO_FIRST_COLLECT, ECHO_FRESH_NUMBERS, ECHO_GOOGLE_SCOPES, ECHO_GOOGLE_SITE_ADD, ECHO_INDEXNOW, ECHO_MAX_OWNED, ECHO_METRIKA_WRITE, ECHO_PAGE_EDIT_SWEEP, ECHO_PAGE_IMPROVE, ECHO_REPORT_MAIL, ECHO_SITE_AUTO_PLAN, ECHO_SITE_PLAN_SWEEP, ECHO_SITE_SETUP_SWEEP, ECHO_WM_DETAILS, ECHO_WM_QUERIES, ECHO_WM_QUERIES_EXPORT, ECHO_YANDEX_ARTICLE_SEARCH]
         required: false
       public_value:
-        description: 'set-public: ECHO_SIGNUP allowlist или closed (open запрещен); ECHO_GOOGLE_SCOPES gsc или gsc,ga4; ECHO_INDEXNOW и ECHO_WM_QUERIES 1 или 0; ECHO_AI_PROBE_MODE только off; ECHO_CLIENT_DELETE_APPLY только 0; ECHO_MAX_OWNED число из списка; ECHO_COMPANY_PROFILE off, all или clients (id клиентов во входе company_clients); ECHO_GH_PROTECTED_REPO_IDS repo_ids; прочие выключатели on или off. Список выбора, чтобы логин нельзя было ввести в публичный вход'
+        description: 'set-public: ECHO_SIGNUP allowlist или closed (open запрещен); ECHO_GOOGLE_SCOPES gsc или gsc,ga4; ECHO_INDEXNOW и ECHO_WM_QUERIES 1 или 0; ECHO_AI_PROBE_MODE live или off; ECHO_CLIENT_DELETE_APPLY только 0; ECHO_MAX_OWNED число из списка; ECHO_COMPANY_PROFILE off, all или clients (id клиентов во входе company_clients); ECHO_GH_PROTECTED_REPO_IDS repo_ids; прочие выключатели on или off. Список выбора, чтобы логин нельзя было ввести в публичный вход'
         type: choice
-        options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off', '1', '0', all, clients, repo_ids, '10', '50', '100', '500', '1000']
+        options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off', live, '1', '0', all, clients, repo_ids, '10', '50', '100', '500', '1000']
         required: false
       repo_ids:
         description: 'set-public ECHO_GH_PROTECTED_REPO_IDS=repo_ids: номера репозиториев продукта Echo AI под запретом (решение 895 (1), например ech-content) через запятую, от 1 до 10. Это номера наших репозиториев, не клиентов: они видны в публичном журнале запуска. Номера репозиториев клиентов сюда не вводить (решение 83)'

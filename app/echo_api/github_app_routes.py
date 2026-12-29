@@ -31,7 +31,7 @@ from echo_api import github_app as app_gh
 from echo_api import repo_access as ra
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, owner
-from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
+from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import Site
@@ -108,7 +108,8 @@ def start(body: StartBody, cur: Current = Depends(owner), db: Session = Depends(
     except (y.OAuthError, app_gh.AppError):
         return _error("oauth_failed", 503)
     response = reply({"url": url})
-    put_cookie(response, NONCE_COOKIE, nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
+    name = nonce_cookie(NONCE_COOKIE, str(cur.client.id))
+    put_cookie(response, name, nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
     return response
 
 
@@ -138,6 +139,11 @@ def _hint(raw) -> int | None:
     return int(raw) if isinstance(raw, str) and raw.isdigit() and 0 < len(raw) <= 12 else None
 
 
+def cabinet_started(cookies) -> bool:
+    """В этом браузере есть начатое в кабинете подключение репозитория (любого проекта)."""
+    return any(name.startswith(NONCE_COOKIE + "_") for name in cookies)
+
+
 @router.get("/auth/github/callback")
 def callback(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
              gateway: app_gh.Gateway = Depends(get_app_gateway), checker: ra.Checker = Depends(ra.get_checker),
@@ -146,9 +152,10 @@ def callback(request: Request, db: Session = Depends(get_db), settings: Settings
 
     if access_github.owns(request):
         return access_github.callback(request, db, settings, gateway, checker, detector)
-    result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway,
-                     checker)
-    result.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
+    wanted = _peek(request.query_params.get("state", ""))
+    name = nonce_cookie(NONCE_COOKIE, wanted[0] if wanted else None)
+    result = _finish(request, dict(request.query_params), request.cookies.get(name, ""), db, settings, gateway, checker)
+    result.delete_cookie(name, path=OAUTH_PATH)
     return result
 
 
@@ -224,8 +231,9 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
             return _back(settings, e.code)
         return _back(settings)
     response = _back(settings, choose=True)
-    put_cookie(response, CHOICE_COOKIE, _fit_choice(client.id, str(sess.id), found_repos, whole, attempt,
-                                                    site_host, hidden=hidden), settings, CHOICE_PATH, CHOICE_TTL)
+    put_cookie(response, nonce_cookie(CHOICE_COOKIE, str(client.id)),
+               _fit_choice(client.id, str(sess.id), found_repos, whole, attempt, site_host, hidden=hidden),
+               settings, CHOICE_PATH, CHOICE_TTL)
     return response
 
 
@@ -298,7 +306,8 @@ def _read_choice(raw: str | None, client_id, session_id: str, now: float | None 
 
 @router.get("/api/repo-access/github-app/choices")
 def choices(request: Request, cur: Current = Depends(owner)):
-    got = _read_choice(request.cookies.get(CHOICE_COOKIE), cur.client.id, str(cur.session.id))
+    got = _read_choice(request.cookies.get(nonce_cookie(CHOICE_COOKIE, str(cur.client.id))), cur.client.id,
+                       str(cur.session.id))
     if got is None or not got.items:
         return _error("no_choice", 404)
     # more: показаны не все (сначала похожие на адрес сайта); whole_account: приложению отдан весь аккаунт, кабинет
@@ -317,7 +326,8 @@ class ChooseBody(BaseModel):
 def choose(body: ChooseBody, request: Request, cur: Current = Depends(owner), db: Session = Depends(get_db),
            checker: ra.Checker = Depends(ra.get_checker)):
     """Подключить репозиторий из списка, который GitHub показал этому человеку при возврате (подпись в cookie)."""
-    got = _read_choice(request.cookies.get(CHOICE_COOKIE), cur.client.id, str(cur.session.id))
+    got = _read_choice(request.cookies.get(nonce_cookie(CHOICE_COOKIE, str(cur.client.id))), cur.client.id,
+                       str(cur.session.id))
     if got is None or not got.items:
         return _error("no_choice", 404)
     picked = next((c for c in got.items if c.installation_id == body.installation_id
@@ -340,5 +350,5 @@ def choose(body: ChooseBody, request: Request, cur: Current = Depends(owner), db
         return _error(e.code, e.status)
     response = reply(ra.view(ra.get(db, cur.client.id), ra.state(db, cur.client.id),
                              ra.consent_version(db, cur.client.id)))
-    response.delete_cookie(CHOICE_COOKIE, path=CHOICE_PATH)
+    response.delete_cookie(nonce_cookie(CHOICE_COOKIE, str(cur.client.id)), path=CHOICE_PATH)
     return response

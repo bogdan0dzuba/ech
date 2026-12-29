@@ -219,13 +219,13 @@ grep -qxF 'ECHO_MAX_OWNED: не задан' <<< "$out" || fail "status без с
 UNSET=$(sed -n '/^  unset-public)$/,/^    log "unset-public: \$name убран/p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
 [[ -n "$UNSET" ]] || fail "нет unset-public"
 unsetpub() { ( set -- unset-public "$1"; eval "$UNSET" ) 2>&1; }
-declare -A ok=( [ECHO_ADMIN_INVITE_MAIL]='on off' [ECHO_AI_PROBE_MODE]='off' [ECHO_BLOG_CNAME]='on off'
+declare -A ok=( [ECHO_ADMIN_INVITE_MAIL]='on off' [ECHO_AI_PROBE_MODE]='live off' [ECHO_BLOG_CNAME]='on off'
   [ECHO_CLIENT_DELETE_APPLY]='0' [ECHO_EMAIL_LOGIN]='on off' [ECHO_FIRST_COLLECT]='on off' [ECHO_FRESH_NUMBERS]='on off'
   [ECHO_GOOGLE_SCOPES]='gsc gsc,ga4' [ECHO_GOOGLE_SITE_ADD]='on off' [ECHO_INDEXNOW]='1 0' [ECHO_MAX_OWNED]='1 500 99999' [ECHO_METRIKA_WRITE]='on off' [ECHO_REPORT_MAIL]='on off'
   [ECHO_PAGE_EDIT_SWEEP]='on off' [ECHO_PAGE_IMPROVE]='on off'
   [ECHO_SITE_AUTO_PLAN]='on off' [ECHO_SITE_PLAN_SWEEP]='on off' [ECHO_SITE_SETUP_SWEEP]='on off' [ECHO_WM_DETAILS]='on off'
   [ECHO_WM_QUERIES]='1 0' [ECHO_WM_QUERIES_EXPORT]='on off' [ECHO_YANDEX_ARTICLE_SEARCH]='on off' )
-declare -A no=( [ECHO_ADMIN_INVITE_MAIL]='1' [ECHO_AI_PROBE_MODE]='live fake on' [ECHO_BLOG_CNAME]='1'
+declare -A no=( [ECHO_ADMIN_INVITE_MAIL]='1' [ECHO_AI_PROBE_MODE]='fake on LIVE 1 live|off' [ECHO_BLOG_CNAME]='1'
   [ECHO_CLIENT_DELETE_APPLY]='1 on off' [ECHO_EMAIL_LOGIN]='OFF' [ECHO_FIRST_COLLECT]='0' [ECHO_FRESH_NUMBERS]='0'
   [ECHO_GOOGLE_SCOPES]='ga4' [ECHO_GOOGLE_SITE_ADD]='1 true' [ECHO_INDEXNOW]='on' [ECHO_MAX_OWNED]='0 100000' [ECHO_METRIKA_WRITE]='1' [ECHO_REPORT_MAIL]='1'
   [ECHO_PAGE_EDIT_SWEEP]='0' [ECHO_PAGE_IMPROVE]='0'
@@ -261,7 +261,7 @@ for n in $names; do
   printf '%s\n%s=%s\n' "$base" "$n" "${ok[$n]%% *}" > "$F"; : > "$T/log"; before=$(cat "$F")
   case $n in
     ECHO_AI_PROBE_MODE|ECHO_CLIENT_DELETE_APPLY)
-      unsetpub "$n" >/dev/null && fail "unset-public снял выключающее значение $n"
+      unsetpub "$n" >/dev/null && fail "unset-public снял $n"
       [[ "$(cat "$F")" == "$before" ]] || fail "отказ unset-public $n изменил файл" ;;
     *)
       unsetpub "$n" >/dev/null || fail "unset-public $n отвергнут"

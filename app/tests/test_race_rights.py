@@ -4,7 +4,7 @@
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 from test_admin_ai_keys import staff_user
 from test_articles_api import add_article, decide
@@ -13,8 +13,20 @@ from test_client_invites import boss, box  # noqa: F401
 from test_person_locks import H, meet
 from test_project_handoff import URL, give, owners, project, uid
 
-from echo_api import connections, crypto, owner_guard, projects, repo_access, site_setup, work_access
+from echo_api import (
+    access_invites,
+    connections,
+    crypto,
+    help_requests,
+    owner_guard,
+    projects,
+    repo_access,
+    site_setup,
+    work_access,
+)
 from echo_api import yandex_oauth as y
+from echo_api.email_routes import get_mailer
+from echo_api.main import app
 from echo_api.models import (
     Article,
     AuditLog,
@@ -25,6 +37,7 @@ from echo_api.models import (
     NotifyChat,
     RepoAccess,
     Site,
+    SiteProbe,
     SiteSetup,
     SiteSetupOp,
     TgChannel,
@@ -59,6 +72,8 @@ SETTINGS = {  # настройка работающего доступа или 
     "blog_off": ("DELETE", "/api/blog", None, ClientBlog.enabled),
     "pause": ("POST", "/api/publishing/pause", {"reason": "Отпуск"}, Client.publishing_paused_at),
     "search_console": ("PUT", "/api/site/google", {"gsc_site_url": ""}, Site.gsc_site_url),
+    "link_blog": ("POST", "/api/access-link/blog", {"domain": "client.example", "blog": "blog.client.example"},
+                  ClientBlog.host),
 }
 ACTS = ["off", "on", "save", *CHANNELS, *LOGINS, *LINK, *SETTINGS]
 OTHERS = {  # {cid}, {chat}, {article}, {sha}: подставляет тест
@@ -123,6 +138,13 @@ def button(db, world, act):
                 AuditLog.client_id == cid, AuditLog.action == "access.revoke")}[act]
     if act in SETTINGS:
         method, url, body, column = SETTINGS[act]
+        if act == "link_blog":  # ссылка уже выдана, сайту на Тильде предложен блог
+            db.execute(update(Site).where(Site.client_id == cid).values(engine="tilda"))
+            db.execute(delete(RepoAccess).where(RepoAccess.client_id == cid))  # с репозиторием блог не предлагают
+            db.add(SiteProbe(client_id=cid, host="client.example", result={
+                "status": "ok", "url": URL + "/", "engine": "tilda", "blog": {"status": "none"}}))
+            access_invites.issue(db, cid, "client.example", uid(db, "olga"))
+            db.commit()
         if act.startswith("blog"):
             db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t"))
             db.commit()
@@ -229,6 +251,68 @@ def test_new_service_key_is_kept_and_the_decision_is_refused(boss, db, world):  
     kept = db.scalar(select(Connection.refresh_token_enc).where(*google))
     assert crypto.decrypt(kept, cid, "google", "refresh") == "next"
     assert db.scalar(select(Site.gsc_site_url).where(Site.client_id == cid)) == "sc-domain:client.example"
+
+
+def test_dead_key_mark_is_kept_and_the_decision_is_refused(boss, db, world):  # noqa: F811
+    """Сервис отверг ключ в запросе прежнего владельца: отметка «нужно действие» нужна проекту, решение человека нет."""
+    cid, _ = world
+    google = (Connection.client_id == cid, Connection.provider == "google")
+    with Session(bind=db.get_bind(), expire_on_commit=False) as s:
+        conn = s.scalar(select(Connection).where(*google))
+        owner_guard.watch(s, uid(db, "olga"), cid)
+        assert give(boss, db, cid).status_code == 200
+        with pytest.raises(HTTPException) as refusal:
+            assert connections.mark_needs_action(s, conn, used=conn.access_token_enc)
+            s.execute(update(Site).where(Site.client_id == cid).values(gsc_site_url=None))
+            s.commit()
+    assert (refusal.value.status_code, refusal.value.detail) == (403, "owner_only")
+    db.rollback()
+    assert db.scalar(select(Connection.status).where(*google)) == "needs_action"
+    assert db.scalar(select(Site.gsc_site_url).where(Site.client_id == cid)) == "sc-domain:client.example"
+
+
+def test_letter_sent_then_handoff_keeps_the_journal(boss, db, world, monkeypatch):  # noqa: F811
+    """Проект передали, пока письмо в поддержку уходило: письмо уже у команды, строка журнала нужна."""
+    cid, olga = world
+
+    def send(*args, **kwargs):
+        assert give(boss, db, cid).status_code == 200
+
+    monkeypatch.setattr(help_requests.alerts, "send_async", lambda *_: None)
+    monkeypatch.setitem(app.dependency_overrides, get_mailer, lambda: send)
+    r = olga.post("/api/help", json={"step": "site", "note": "вопрос"}, headers={**H, projects.HEADER: str(cid)})
+    assert r.status_code == 201, r.text
+    assert owners(db, cid) == ["anna"] and journal(db, cid, "help.sent") == ["help.sent"]
+
+
+def rename_site(s, cid):
+    s.execute(update(Site).where(Site.client_id == cid).values(gsc_site_url=None))
+
+
+def test_savepoint_keeps_the_owner_check_for_the_real_commit(boss, db, world):  # noqa: F811
+    cid, _ = world
+    with Session(bind=db.get_bind()) as s:
+        owner_guard.watch(s, uid(db, "olga"), cid)
+        with s.begin_nested():
+            s.execute(select(Site.id).where(Site.client_id == cid))
+        assert give(boss, db, cid).status_code == 200
+        rename_site(s, cid)
+        with pytest.raises(HTTPException) as refusal:
+            s.commit()
+    assert (refusal.value.status_code, refusal.value.detail) == (403, "owner_only")
+
+
+def test_member_without_the_owner_role_commits_nothing(db, world):
+    cid, _ = world
+    anna = uid(db, "anna")
+    db.add(Membership(user_id=anna, client_id=cid, role="member"))
+    db.commit()
+    with Session(bind=db.get_bind()) as s:
+        owner_guard.watch(s, anna, cid)
+        rename_site(s, cid)
+        with pytest.raises(HTTPException) as refusal:
+            s.commit()
+    assert (refusal.value.status_code, refusal.value.detail) == (403, "owner_only")
 
 
 def test_undo_of_the_site_setup_checks_the_owner_after_the_lease(boss, db, world, monkeypatch):  # noqa: F811

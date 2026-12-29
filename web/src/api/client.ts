@@ -1165,7 +1165,7 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
 
 const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
-const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off"];
+const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off", "paused"];
 /** Подробности значка: неизвестное или пустое = «нет данных» (null), а не выдумка. */
 function sourceDetail(raw: unknown, metrika: boolean): ClientSourceDetail {
   const o = raw && typeof raw === "object" ? asObj(raw) : {};

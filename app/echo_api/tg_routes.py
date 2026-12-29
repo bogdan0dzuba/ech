@@ -111,6 +111,10 @@ def delete_channel(cur: Current = Depends(owner), db: Session = Depends(get_db),
                    expected: shown_version.Expected = None):
     """Отключить: стереть канал у нас. Бота из канала убирает клиент. expected: версия подключения с экрана, оно уже
     другое: 409 connection_changed."""
-    if not tg.revoke(db, cur.client.id, cur.user.id, expected=expected):
+    try:
+        had = tg.revoke(db, cur.client.id, cur.user.id, expected=expected)
+    except tg.ConnectError as e:  # owner_only: проект передали, пока запрос ждал
+        return _error(e.code, e.status)
+    if not had:
         return _error("not_connected", 409)
     return reply({"disconnected": True})

@@ -46,7 +46,7 @@ from echo_api import brief as brief_svc
 from echo_api import support as support_mod
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
-from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
+from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.db_locks import client_first, person_first
@@ -337,7 +337,7 @@ def connect_start(cur: Current = Depends(owner), body: YandexConnectBody | None 
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)
     response = JSONResponse({"url": url})
-    put_cookie(response, NONCE_COOKIE, nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
+    put_cookie(response, nonce_cookie(NONCE_COOKIE, str(cur.client.id)), nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
     return response
 
 
@@ -614,9 +614,6 @@ def put_site(
     # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило.
     # key_share: чужая запись в журнал со ссылкой на человека не ждет, пока мы ждем клиента (db_locks)
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
-    if projects.site_taken(db, cur.user, url, cur.client.id):
-        db.rollback()
-        raise HTTPException(409, "project_exists")
     # Смена сайта и утверждение брифа используют общую блокировку клиента, в том числе при первом подключении.
     db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update())
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
@@ -626,6 +623,9 @@ def put_site(
     if body.expected is not None and body.expected.outdated(site):  # изменили, пока ждали Яндекс или блокировку
         db.rollback()
         raise HTTPException(409, "site_changed")
+    if projects.site_taken(db, cur.user, url, cur.client.id):
+        db.rollback()
+        raise HTTPException(409, "project_exists")
     # Повторная проверка под блокировкой закрывает гонку двух первых подключений.
     _check_site_domain(db, cur.client, site, url)
     moved = site is not None and host_of(site.url) != host_of(url)

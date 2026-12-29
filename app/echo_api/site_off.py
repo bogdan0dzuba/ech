@@ -5,22 +5,25 @@
 Метрики, Вебмастера и Google, результаты статей, проверка токенов, сводки, замеры нейросетей). Решение владельца
 (карточка 18.12): доступы к сервисам не отзываются, данные, статьи и история чисел сохраняются; включение одной
 кнопкой. Удаление данных это отдельная заявка (решение 79, docs/DATA-DELETION.md), отключение ее не подает и не
-заменяет. Отключает и включает только владелец проекта (`api_routes.owner`); редактор, наблюдатель и режим
-«поддержка» не могут. Каждое изменение пишется в журнал клиента (`audit_log`: site.off, site.on).
+заменяет. Отключает и включает только владелец проекта (`api_routes.owner`, под блокировкой проверяется еще раз:
+проект могли передать); редактор, наблюдатель и режим «поддержка» не могут. Каждое изменение пишется в журнал клиента
+(`audit_log`: site.off, site.on).
 """
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api.db_locks import person_first
+from echo_api import auth_service
 from echo_api.models import AuditLog, Client, Site, now
+from echo_api.publishing import crosspost
 
 
 class SiteOffError(RuntimeError):
-    """Код идет в ответ {"error": код}: no_site (сайта в проекте нет), already_off, not_off."""
+    """Код идет в ответ {"error": код}: no_site (сайта в проекте нет), already_off, not_off, owner_only (проект
+    передали другому человеку)."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, status: int = 409):
         super().__init__(code)
-        self.code = code
+        self.code, self.status = code, status
 
 
 def view(client: Client) -> dict | None:
@@ -31,10 +34,16 @@ def view(client: Client) -> dict | None:
 
 
 def _locked(db: Session, client_id, user_id) -> Client:
-    person_first(db, user_id)
+    # человек, замок публикации, клиент (db_locks). Под этим замком публикатор и импорт берут работу: начатый захват
+    # закончится раньше ответа, а после ответа «отключен» нового уже не будет
+    crosspost.lock_change(db, [client_id], user_id)
     # строка клиента под FOR UPDATE: два нажатия подряд не дают двух записей журнала
-    return db.scalar(select(Client).where(Client.id == client_id).with_for_update().execution_options(
+    client = db.scalar(select(Client).where(Client.id == client_id).with_for_update().execution_options(
         populate_existing=True))
+    if not auth_service.lock_owner(db, user_id, client_id):  # проект передали, пока запрос ждал блокировку
+        db.rollback()
+        raise SiteOffError("owner_only", 403)
+    return client
 
 
 def turn_off(db: Session, client_id, user_id) -> Client:

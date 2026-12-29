@@ -9,7 +9,7 @@ from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import delete, select, text, update
 from test_client_stage import CHOSEN, make, rec
 
-from echo_api import client_overview, client_stall, clients_routes, sites_overview
+from echo_api import client_overview, client_stall, clients_routes, publish_connection, site_health, sites_overview
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import AppUser, Brief, Client, Membership, ServicePackage, Site, now
@@ -245,6 +245,46 @@ def test_card_who_what_where_next(web, db, gw, monkeypatch):
     # следующий шаг карточки тот же, что в строке списка: один расчет, а не второй
     listed = next(c for c in b.get("/api/admin/clients").json()["items"] if c["id"] == str(cid))
     assert row["summary"] and row["summary"]["next"] == listed["summary"]["next"]
+
+
+def test_site_turned_off_by_the_client_has_nothing_to_fix(web, db, gw, monkeypatch):
+    """Issue #918: клиент сам отключил сайт. Сбои сбора и блога не дело команды, пока он не вернется."""
+    b = boss(web, monkeypatch)
+    cid = make(db, "Отключен", yandex="active", **CHOSEN)
+    row = db.scalar(select(Site).where(Site.client_id == cid))
+    site_health.record_error(db, cid, "goals", site_health.subject_of("goals", row), "forbidden")
+    rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
+
+    def see():
+        card = b.get("/api/admin/clients/%s/overview" % cid).json()
+        listed = next(c for c in b.get("/api/admin/clients").json()["items"] if c["id"] == str(cid))
+        problem = b.get("/api/admin/clients", params={"problem": True}).json()
+        return card, listed, [c["id"] for c in problem["items"]], problem["counts"]["problem"]
+
+    monkeypatch.setattr(publish_connection, "states", lambda session, ids, *a: dict.fromkeys(ids, "error"))
+    monkeypatch.setattr(publish_connection, "status",
+                        lambda *a: {"state": "error", "fix": "repo_needs_action", "reason": None})
+    before, row, ids, count = see()
+    assert (ids, count) == ([str(cid)], 1)
+    assert row["sources"] == {"metrika": "reauth", "webmaster": "ok", "gsc": "off", "ga4": "off"}
+    assert {p["where"] for p in before["problems"]} == {"metrika", "publish"}
+    db.execute(update(Client).where(Client.id == cid).values(site_off_at=now(), publishing_paused_at=now(),
+                                                             publishing_paused_role="client"))
+    db.commit()
+    card, listed, ids, count = see()
+    assert (ids, count, listed["problem"]) == ([], 0, False)
+    assert listed["sources"] == {"metrika": "paused", "webmaster": "paused", "gsc": "off", "ga4": "off"}
+    assert {s["key"]: s["state"] for s in card["sources"]} == listed["sources"]
+    assert {s["reason"] for s in card["sources"] if s["state"] == "paused"} == {"site_off"}
+    assert not any(d["grace"] for d in listed["source_details"].values())
+    assert [p["key"] for s in card["sources"] for p in s["parts"]] == ["search"]  # полученное остается, сбой нет
+    assert card["next_action"] == card["next_publish"] == {"code": "site_off", "who": "client"}
+    assert card["problems"] == [{"where": "paused", "reason": "client"}]  # пауза остается: ее ставили отдельно
+    assert card["stage"] == before["stage"] == listed["stage"]  # этап прежний: доступы сохранены
+    assert card["sources"][0]["checked_at"] == before["sources"][0]["checked_at"]
+    db.execute(update(Client).where(Client.id == cid).values(site_off_at=None, publishing_paused_at=None))
+    db.commit()
+    assert see()[0]["problems"] == before["problems"]
 
 
 def test_card_without_email_is_honest(web, db, gw, monkeypatch):

@@ -39,7 +39,8 @@ export function useClientFacts(c: AdminClient) {
   const step = stepOf(site, project), gaps = gapsOf(site, project);
   // Сервис сломан или молчит, а шаг говорит о другом: иначе сбой остался бы под «Еще»
   const asks = c.asks ?? [];
-  const services = site ? SERVICES.filter((s) => shownService(s.key, site) && !named(s.key, s.name, site.next.code, step?.text ?? "")) : [];
+  // Сайт отключил сам клиент: чинить сервисы до включения незачем
+  const services = site && !c.site_off ? SERVICES.filter((s) => shownService(s.key, site) && !named(s.key, s.name, site.next.code, step?.text ?? "")) : [];
   return {
     me, mine, name, company, ours, lead, project, view, site, step, gaps, asks, staffOwner,
     /** Кабинет сайта открыт этому сотруднику. */

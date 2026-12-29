@@ -1804,7 +1804,7 @@ GA4: текущий день;
   `decides`: этот человек согласует статьи и разрешает менять сайт; false у сотрудника, когда клиент вошел в его кабинет (docs/ADMIN.md, раздел 4б-2).
   PR: 1, 2
 - **POST /api/site/off, POST /api/site/on**
-  Что делает: отключить и включить сайт проекта (решение 917): только владелец (403 `owner_only`), 409 `no_site` (сайта нет), `already_off`, `not_off`;
+  Что делает: отключить и включить сайт проекта (решение 917): только владелец (403 `owner_only`, в том числе если проект передали, пока запрос ждал), 409 `no_site` (сайта нет), `already_off`, `not_off`;
   ответ `{site_off: {at} или null}`;
   журнал клиента `site.off`, `site.on`
   PR: решение 917
@@ -2883,6 +2883,7 @@ GA4: текущий день;
   PUT /autopost `{enabled, expected}` включает и выключает автоматические анонсы (решение 1272), у подключенного канала в ответе есть `autopost`, `site` и `autopost_version`: последнюю экран возвращает в `expected`, другая версия дает `autopost_changed` (409);
   без `expected` можно только выключить, на включение ответ `consent_outdated` (решение 1431);
   выключить можно и при `service_hold`.
+  DELETE после передачи проекта другому: 403 `owner_only`.
   DELETE отвечает `{disconnected: true}`, версия уже другая: 409 `connection_changed`.
   Ошибки `{error}`: `bot_unavailable` (409), `code_expired` (409), причины выше и `unexpected` (422), `network`, `channel_taken` (409), `consent_required`, `consent_outdated` (409), `rate_limited` (429) и `busy` (503, оба с `Retry-After: 10`), `not_connected` (409), `reconnect_needed` (409: нужен новый код), `service_hold` (409, у /code, /confirm, /check).
   Пишет только владелец (403 в режиме «поддержка»;
@@ -2904,7 +2905,7 @@ GA4: текущий день;
   /start `{consent, consent_version}` отвечает `{url}`: адрес входа в Threads. Возврат оттуда ведет на `/connect?threads=ok#threads` или `?threads=<код отказа>`.
   /autopost `{enabled}`; /check отвечает тем же видом и полем `problem`, если Threads не ответил и статус не менялся.
   DELETE отвечает `{disconnected: true}`, версия уже другая: 409 `connection_changed`.
-  Менять может владелец (403 `owner_only`).
+  Менять может владелец (403 `owner_only`, в том числе если проект передали, пока запрос ждал).
   Ошибки `{error}`: `not_open` 403, `not_configured` 503, `consent_required`, `consent_outdated` 409, `service_hold` 409, `rate_limited` 429, `not_connected` 409, `no_site` 409;
   коды возврата: `denied`, `refused`, `network`, `profile_taken`, `no_site`, `owner_only`, `oauth_failed`, `session_expired`, `storage`, `not_open`, `not_configured`, `service_hold`
   PR: 1762
@@ -3093,7 +3094,7 @@ GA4: текущий день;
 Это обратимая пауза: доступы к сервисам и данные сохраняются, вся работа по сайту стоит (причина `site_off` полной ступени, docs/DATA-DELETION.md, раздел 4);
 токены на паузе не обновляются, поэтому после долгой паузы Яндекс или Google могут попросить подключиться заново (карточка предупреждает).
 Без сайта карточки нет.
-Админка «Клиенты» показывает отметку «Сайт отключен клиентом» с датой (этап и следующее действие при отключении: Issue #918).
+Админка «Клиенты» показывает отметку «Сайт отключен клиентом» с датой и не просит чинить сбор и публикацию (решение [__PR__](decisions/__PR__.md)).
 
 Рядом в «Настройках» переименование проекта (не часть отключения сайта): группа «Сайт», строка «Проект», у владельца проекта кнопка «Переименовать» (`web/src/screens/ProjectName.tsx`, `PATCH /api/projects/{id}`, решение 107;
 у участников и в режиме поддержки кнопки нет).

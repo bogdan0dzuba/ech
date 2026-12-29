@@ -490,7 +490,8 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(decider), db:
     if body.decision == "approve" and work_access.enforcing():
         # После ожидания импорта или публикации заново читаем версию статьи и остаток пакета.
         content.lock_client(db, cur.client.id)
-        # Пауза, удаление и смена пакета блокируют строку клиента. SHARE удерживает допуск до commit.
+        # Пауза, отключение сайта, удаление, смена и снятие тарифа блокируют строку клиента, отмена оплаты ждет строку
+        # платежа (work_access). SHARE удерживает допуск до commit. Без платного режима допуск не проверяется вовсе.
         if db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update(read=True)) is None:
             return _error("not_found", 404)
     art = _article(db, cur.client.id, article_id)

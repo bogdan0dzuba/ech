@@ -171,6 +171,7 @@ def test_new_connection_does_not_wait_forever(db):
     assert database.CONNECT_TIMEOUT == 10
     with database.get_engine().connect() as conn:
         assert conn.connection.driver_connection.info.get_parameters()["connect_timeout"] == "10"
+        assert conn.scalar(text("SHOW jit")) == "off"  # короткие запросы не компилируем
 
 
 def test_stuck_statement_fails_and_frees_the_connection(own_pool, monkeypatch):

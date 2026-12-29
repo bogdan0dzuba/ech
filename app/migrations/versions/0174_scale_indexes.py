@@ -8,7 +8,7 @@
 секунды. Откат: downgrade удаляет индексы, данных он не касается.
 
 Revision ID: 0174
-Revises: 0170
+Revises: 0173
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0174'
-down_revision: Union[str, Sequence[str], None] = '0170'
+down_revision: Union[str, Sequence[str], None] = '0173'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -26,6 +26,8 @@ DB_REQUESTS = 40
 POOL_SIZE = 10
 POOL_OVERFLOW = 60
 CONNECT_TIMEOUT = 10  # секунд на новое соединение: база не отвечает, значит ошибка, а не вечное ожидание
+# Без JIT: наши запросы короткие, а база полсекунды компилировала запрос списка статей ради пяти строк
+NO_JIT = "-c jit=off"
 # Пределы на стороне базы, только для запросов API: зависший запрос не держит место в очереди и чужие строки вечно.
 # Первое: сколько идет одна команда вместе с ожиданием блокировок. Второе: сколько транзакция молчит, пока маршрут занят
 # другим (внешние сервисы отвечают быстрее). Ночные службы, публикатор и миграции без пределов: у них свои сроки, а
@@ -62,7 +64,7 @@ def _hide_values(context) -> None:
 def get_engine():
     engine = create_engine(
         database_url(), pool_pre_ping=True, pool_size=POOL_SIZE, max_overflow=POOL_OVERFLOW,
-        connect_args={"connect_timeout": CONNECT_TIMEOUT},
+        connect_args={"connect_timeout": CONNECT_TIMEOUT, "options": NO_JIT},
         hide_parameters=True,  # значения запросов не пишутся в текст исключений и журнал
     )
     event.listen(engine, "handle_error", _hide_values)

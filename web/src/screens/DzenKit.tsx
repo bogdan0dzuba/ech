@@ -105,7 +105,7 @@ function Fields() {
         <img src={avatar.image} width={96} height={96} alt="Картинка канала" style={{ borderRadius: "50%", border: "1px solid var(--line-strong)" }} />
         <div className="stack" style={{ gap: 4 }}>
           <a className="btn sm" href={avatar.image} download="dzen-avatar.png">Скачать картинку</a>
-          <span className="small muted">{avatar.source === "site" ? "Значок вашего сайта." : "Крупного значка на сайте не нашли, поставили первые буквы."} Есть логотип получше: загрузите в Дзене его.</span>
+          <span className="small muted">{avatar.source === "site" ? "Значок вашего сайта." : "Значок с сайта взять не вышло, поставили первые буквы."} Есть логотип получше: загрузите в Дзене его.</span>
         </div>
       </div>}
     </div>
@@ -122,7 +122,7 @@ function Invite({ url }: { url: string }) {
   return (
     <div className="stack" data-dzen-invite>
       <h3>Первые {NEED} подписчиков</h3>
-      <p className="small">Пригласите первых {NEED} подписчиков: поделитесь ссылкой на канал с сотрудниками, коллегами или партнерами. Пока вы набираете аудиторию, Echo AI продолжает готовить статьи. Сколько уже подписалось, видно в Студии Дзена.</p>
+      <p className="small">Пригласите первых {NEED} подписчиков: поделитесь ссылкой на канал с сотрудниками, коллегами или партнерами. Пока вы набираете аудиторию, Echo AI продолжит готовить материалы. Сколько уже подписалось, видно в Студии Дзена.</p>
       <div className="row">
         <CopyButton text={url} what="Ссылка на канал" label="Скопировать ссылку" />
         {canShare && <button type="button" className="btn sm" onClick={() => void navigator.share({ text: shown }).catch(() => undefined)}>Поделиться</button>}

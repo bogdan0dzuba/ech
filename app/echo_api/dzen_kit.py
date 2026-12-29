@@ -32,6 +32,7 @@ PAGE_LIMIT, ICON_LIMIT = 1024 * 1024, 2 * 1024 * 1024  # значки объяв
 TRIES = 3  # сколько значков пробуем скачать
 FORMATS = ("PNG", "JPEG", "WEBP", "GIF")  # без ICO и SVG: размер внутри ICO заранее не проверить
 DARK = (31, 42, 68)
+ZONES = ("com", "co", "net", "org")  # вторая часть составной зоны: kuhni.com.ru
 
 
 class _Icons(HTMLParser):
@@ -103,8 +104,9 @@ def square(data: bytes) -> bytes | None:
 
 
 def initials(name: str) -> str:
-    if "." in name and " " not in name.strip():  # название это адрес сайта: буквы из имени домена, не из зоны
-        name = name.strip().rstrip(".").split(".")[-2]
+    parts = [p for p in name.strip().split(".") if p]
+    if len(parts) > 1 and " " not in name.strip():  # название это адрес сайта: буквы из имени домена, не из зоны
+        name = parts[-3] if len(parts) > 2 and parts[-2].lower() in ZONES else parts[-2]
     return "".join(w[0] for w in re.findall(r"[^\W_]+", name)[:2]).upper()
 
 
@@ -115,19 +117,20 @@ def letters(name: str) -> bytes:
     return _png(canvas)
 
 
-def find(site: str, page_fetcher=None, icon_fetcher=None) -> bytes | None:
+def find(site: str, fetcher=None) -> bytes | None:
     """Значок сайта квадратом или None. Страницу читаем только с самого сайта; значок может лежать на сервисе
     картинок конструктора, поэтому для него любой публичный адрес (внутренние закрыты в site_probe)."""
     host = urlsplit(site or "").hostname
     if not host:
         return None
+    fetcher = fetcher or site_probe.Fetcher(allowed_hosts=site_probe.site_hosts(host))
     try:
-        page = (page_fetcher or site_probe.Fetcher(allowed_hosts=site_probe.site_hosts(host))).get(site, PAGE_LIMIT)
-        if page.status != 200:
-            return None
-        fetcher = icon_fetcher or site_probe.Fetcher()
+        page = fetcher.get(site, PAGE_LIMIT)
     except site_probe.ProbeError:
         return None
+    if page.status != 200:
+        return None
+    fetcher.allowed_hosts = None  # тот же объект: общий срок на страницу и значки
     for url in candidates(page.text, page.url):
         try:
             got = fetcher.get(url, ICON_LIMIT)

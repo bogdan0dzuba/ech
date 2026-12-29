@@ -74,12 +74,19 @@ it("описание не длиннее предела и без ссылок, 
   expect(channelDescription("Кухни. Пишите на a@b.ru, звоните +7 (900) 123-45-67, смотрите https://x.ru/ и www.y.ru", "", ""))
     .toBe("Кухни. Пишите на, звоните, смотрите и.");
   expect(channelDescription("", "1. Замер; 2) Монтаж", "")).toBe("Услуги: Замер, Монтаж.");
+  expect(channelDescription("Кухни с 2010-2026. t.me/kuhni, kuhni.ru, +375 29 123-45-67, 8 35163 2-00-00", "", "")).toBe("Кухни с 2010-2026.,,,.");
+  const started = Date.now();
+  channelDescription("a@".repeat(2500), "a.".repeat(2500), "");
+  channelDescription("1 ".repeat(2500), "a".repeat(5000), "");
+  expect(Date.now() - started).toBeLessThan(3000);
 });
 
 it("названия и короткие адреса", () => {
   expect(channelNames("Кухни Дома", "Мебель на заказ, монтаж. Работаем с 2010 года", "Кухни"))
     .toEqual(["Кухни Дома", "Кухни Дома | Мебель на заказ, монтаж", "Кухни Дома | Кухни"]);
   expect(channelNames("www.kuhni.ru", "", "")).toEqual(["Kuhni"]);
+  expect(channelNames("kuhni.com.ru", "", "")).toEqual(["Kuhni"]);
+  expect(channelNames("К".repeat(80), "Мебель", "")).toEqual(["К".repeat(80)]);
   expect(channelNames("ВентПром", "ВентПром, вентиляция для складов", "")).toEqual(["ВентПром", "ВентПром | Вентиляция для складов"]);
   expect(channelHandles("Кухни Дома", "https://kd.ru/")).toEqual(["kuhni_doma", "kuhnidoma", "kd_blog"]);
   expect(channelHandles("Проект", "https://xn--e1afmkfd.xn--p1ai/")).toEqual(["proekt", "proekt_blog"]);

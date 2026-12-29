@@ -6,6 +6,7 @@ import pytest
 from helpers import sign_in
 from PIL import Image
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from echo_api import dzen_kit as k
 from echo_api import site_probe
@@ -103,30 +104,31 @@ def test_initials():
     assert k.initials("blog.kuhni.ru") == "K"
     assert k.initials("Мебель на заказ") == "МН"
     assert k.initials("Дом. Мебель и кухни") == "ДМ"  # точка в названии из слов это не адрес
+    assert [k.initials(x) for x in ("Ромашка.", "ООО.", "www.", "a..b", "kuhni.com.ru")] == ["Р", "О", "W", "A", "K"]
     opened(k.letters("Лида"))
     opened(k.letters("—"))
 
 
 def test_find_skips_bad_icons():
     site = "https://kuhni.ru/"
-    icons = Fetcher({"https://cdn.example.net/touch.png": site_probe.ProbeError("timeout", "долго"),
-                     "https://kuhni.ru/big.png": b"<html>",
-                     "https://kuhni.ru/apple-touch-icon.png": png()})
-    assert opened(k.find(site, Fetcher({site: PAGE}), icons))
-    assert len(icons.asked) == 3
-    assert k.find(site, Fetcher({}), icons) is None
-    assert k.find(site, Fetcher({site: site_probe.ProbeError("dns", "нет")}), icons) is None
-    assert k.find("", None, None) is None
-    huge = Fetcher({"https://kuhni.ru/apple-touch-icon.png": png() + b"\0" * k.ICON_LIMIT})
-    assert k.find(site, Fetcher({site: b"<p>"}), huge) is None
+    icons = {"https://cdn.example.net/touch.png": site_probe.ProbeError("timeout", "долго"),
+             "https://kuhni.ru/big.png": b"<html>", "https://kuhni.ru/apple-touch-icon.png": png()}
+    fetcher = Fetcher({site: PAGE, **icons})
+    assert opened(k.find(site, fetcher))
+    assert len(fetcher.asked) == 4
+    assert k.find(site, Fetcher(icons)) is None  # страницы нет
+    assert k.find(site, Fetcher({site: site_probe.ProbeError("dns", "нет")})) is None
+    assert k.find("", None) is None
+    huge = {site: b"<p>", "https://kuhni.ru/apple-touch-icon.png": png() + b"\0" * k.ICON_LIMIT}
+    assert k.find(site, Fetcher(huge)) is None
 
 
 def test_find_skips_an_error_page_with_a_picture():
     class Missing(Fetcher):
         def get(self, url, limit):
-            return Answer(url, 404, png())
+            return Answer(url, body=b"<p>") if url == "https://kuhni.ru/" else Answer(url, 404, png())
 
-    assert k.find("https://kuhni.ru/", Fetcher({"https://kuhni.ru/": b"<p>"}), Missing({})) is None
+    assert k.find("https://kuhni.ru/", Missing({})) is None
 
 
 def test_route_reads_only_own_site(web, db):
@@ -163,14 +165,43 @@ def test_route_reads_only_own_site(web, db):
 
 
 def test_find_reads_the_page_only_from_the_site(monkeypatch):
-    """Страницу не берем с чужого домена после перехода; значку разрешен любой публичный адрес."""
+    """Страницу не берем с чужого домена после перехода; значку разрешен любой публичный адрес, срок общий."""
     made = []
 
     class Probe(Fetcher):
         def __init__(self, allowed_hosts=None):
             super().__init__({"https://www.kuhni.ru/x": b"<p>"})
-            made.append(allowed_hosts)
+            self.allowed_hosts, self.hosts = allowed_hosts, []
+            made.append(self)
+
+        def get(self, url, limit):
+            self.hosts.append(self.allowed_hosts)
+            return super().get(url, limit)
 
     monkeypatch.setattr(site_probe, "Fetcher", Probe)
     assert k.find("https://www.kuhni.ru/x") is None
-    assert made == [frozenset(("kuhni.ru", "www.kuhni.ru")), None]
+    assert [f.hosts for f in made] == [[frozenset(("kuhni.ru", "www.kuhni.ru")), None]]
+
+
+def test_route_frees_the_database_and_the_slot(web, db, monkeypatch):
+    """Соединение с базой отпускаем до чужого сайта; после сбоя место освобождается."""
+    seen = []
+    rollback = Session.rollback
+    monkeypatch.setattr(Session, "rollback", lambda self: seen.append("rollback") or rollback(self))
+    sign_in(web)
+    db.add(Site(client_id=db.scalar(select(Membership.client_id)), url="https://kuhni.ru/"))
+    db.commit()
+
+    def broken(site):
+        seen.append("find")
+        raise RuntimeError("сбой")
+
+    app.dependency_overrides[k.get_finder] = lambda: broken
+    try:
+        for _ in range(5):
+            seen.clear()
+            with pytest.raises(RuntimeError):
+                web.get(URL)
+            assert seen[:2] == ["rollback", "find"]
+    finally:
+        app.dependency_overrides.pop(k.get_finder, None)

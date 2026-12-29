@@ -9,9 +9,13 @@ const RU: Record<string, string> = {
 };
 const latin = (s: string) => s.toLowerCase().replace(/ё/g, "е").replace(/[а-я]/g, (c) => RU[c] ?? "");
 
-/** Ссылки, почту и телефоны в открытое описание канала не переносим. */
+/** Ссылки, почту и телефоны (от 10 цифр) в открытое описание канала не переносим. Отбор по образцу, клиент читает сам.
+ *  Почта без «@» внутри частей: иначе на строке «a@a@a@…» вкладка зависает. */
 const clean = (s: string) =>
-  s.replace(/(?:https?:\/\/|www\.)\S+/gi, "").replace(/[^\s,;:]+@[^\s,;:]+\.[^\s,;:.]+/g, "").replace(/(?:\+7|\b8)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}/g, "")
+  s.replace(/[^\s@,;:]+@[^\s@,;:]+\.[^\s@,;:.]+/g, "")
+    .replace(/(?:https?:\/\/|www\.)\S+/gi, "")
+    .replace(/(?:[a-zа-я0-9-]{1,63}\.)+(?:ru|su|рф|com|net|org|me|io|tech|by|kz)(?![a-zа-я0-9])(?:\/[^\s,;]*)?/gi, "")
+    .replace(/\+?\d(?:[\s()-]{0,3}\d){9,14}/g, "")
     .replace(/\s+/g, " ").replace(/ ([.,;:])/g, "$1").trim();
 const items = (s: string) => s.split(/[\n;]+/).map((x) => clean(x.replace(/^\s*(?:[-•*–—]|\d+[.)])\s*/, "")).replace(/[.,:]+$/, "")).filter(Boolean);
 const upper = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -21,7 +25,9 @@ const sentence = (s: string) => (/[.!?]$/.test(s) ? upper(s) : `${upper(s)}.`);
 function domainLabel(value: string): string | null {
   const host = value.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0].replace(/^www\./, "").replace(/\.$/, "");
   const parts = host.split(".");
-  return parts.length > 1 && !/\s/.test(host) && parts.every(Boolean) ? parts[parts.length - 2] : null;
+  if (parts.length < 2 || /\s/.test(host) || !parts.every(Boolean)) return null;
+  const compound = parts.length > 2 && ["com", "co", "net", "org"].includes(parts[parts.length - 2]); // kuhni.com.ru
+  return parts[parts.length - (compound ? 3 : 2)];
 }
 
 /** Название проекта по-человечески: адрес «lida-ai.ru» становится «Lida AI». */
@@ -36,8 +42,8 @@ export function channelNames(name: string, company: string, services: string): s
   // «ВентПром, вентиляция для складов»: название второй раз не повторяем
   let what = clean(company.split(/[\n.!?;:(]| — | – /)[0] ?? "").replace(/,+$/, "");
   if (what.toLowerCase().startsWith(base.toLowerCase())) what = what.slice(base.length).replace(/^[\s,-]+/, "");
-  const names = [base, ...[what, items(services)[0] ?? ""].filter(Boolean).map((x) => `${base} | ${upper(x)}`)];
-  return [...new Set(names)].filter((x) => x && x.length <= NAME_MAX);
+  const more = [what, items(services)[0] ?? ""].filter(Boolean).map((x) => `${base} | ${upper(x)}`).filter((x) => x.length <= NAME_MAX);
+  return [...new Set([base.slice(0, 140), ...more])].filter(Boolean); // само название есть всегда, даже длинное
 }
 
 /** Не длиннее 300 знаков: целыми предложениями и пунктами, режем по слову только слишком длинное первое. */

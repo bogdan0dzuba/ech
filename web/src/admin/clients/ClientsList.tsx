@@ -31,7 +31,7 @@ const SORTS: Sort[] = [
   { id: "email:asc", label: "По почте", sort: "email", dir: "asc" },
   { id: "stage:asc", label: "По этапу аналитики", sort: "stage", dir: "asc" },
 ];
-import { REASON_TITLE } from "../engineReasons";
+import { isReason, REASON_TITLE } from "../engineReasons";
 
 /** Обратный порядок: повторное нажатие на столбец и старые ссылки. В списке такая строка видна, только пока выбрана. */
 const BACK: Sort[] = [
@@ -81,7 +81,7 @@ export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; ver
   const dup = params.get("dup") === "1";
   // отбор из «Состояния движка»: сервер отдает его только владельцу платформы
   const asked = params.get("reason") ?? "";
-  const reason = me.platform_role === "super_admin" && Object.hasOwn(REASON_TITLE, asked) ? asked : null;
+  const reason = me.platform_role === "super_admin" && isReason(asked) ? asked : null;
   const waits = view === "stalls" || view === "wait";
   const reversed = BACK.filter((s) => s.id === params.get("sort"));
   const sorts = [...(waits ? [WAITING, ...SORTS.filter((s) => s !== WAITING)] : SORTS), ...reversed];

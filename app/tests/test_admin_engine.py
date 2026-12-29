@@ -8,7 +8,7 @@ from helpers import sign_in
 from sqlalchemy import select, update
 
 from echo_api import google_oauth as go
-from echo_api import job_health, numbers_summary, site_health
+from echo_api import job_health, numbers_summary, publish_connection, site_health
 from echo_api.admin_engine_routes import _site_state, overview
 from echo_api.models import (
     AdminAccess,
@@ -240,6 +240,25 @@ def test_silent_sweep_is_listed_once(db):
 def test_client_list_filters_by_the_reason_of_a_row(web, db, monkeypatch):
     """Строка «Требует человека» открывает «Клиентов» с теми же проектами, из которых сложено ее число."""
     a, b = _seed(db)
+    # у первого: сломанный канал и сбой сбора Google; удаленный проект с теми же поломками в отбор не входит
+    gone = Client(name="Удален", slug="gone", status="deleted")
+    db.add(gone)
+    db.flush()
+    for client, chat in ((a, "-1001"), (gone, "-1002")):
+        db.add(TgChannel(client_id=client.id, status="needs_action", chat_id=chat, chat_title="Канал",
+                         created_at=now(), updated_at=now()))
+    db.add(Connection(client_id=gone.id, provider="yandex", provider_uid="gone", status="needs_action"))
+    site = db.scalar(select(Site).where(Site.client_id == a.id))
+    site.gsc_site_url = "sc-domain:secret-site.test"
+    db.add(Connection(client_id=a.id, provider="google", provider_uid="g", status="active", scopes=go.GSC_SCOPE))
+    db.add(SiteMetric(client_id=a.id, source="google_search", subject=site_health.subject_of("google_search", site),
+                      status="error", error="forbidden", data={}, period_from=now(), period_to=now(),
+                      fetched_at=now(), attempted_at=now()))
+    db.commit()
+    real = publish_connection.status
+    sites = {a.id: {"state": "error", "reason": "x"}, b.id: {"state": "team_pending", "reason": "x"}}
+    monkeypatch.setattr(publish_connection, "status",
+                        lambda session, cid, *args: sites.get(cid) or real(session, cid, *args))
     sign_in(web)
     user = db.scalar(select(AppUser).where(AppUser.yandex_login == "ivan"))
     user.platform_role = "super_admin"
@@ -251,8 +270,11 @@ def test_client_list_filters_by_the_reason_of_a_row(web, db, monkeypatch):
         return [row["name"] for row in data["items"]]
 
     assert names("google") == ["Второй"]
-    assert names("yandex") == []
-    assert names("channels") == []
+    assert names("yandex") == []  # единственное «переподключить Яндекс» у удаленного
+    assert names("channels") == ["Первый"]
+    assert names("google_search") == ["Первый"]
+    assert names("site_error") == ["Первый"]
+    assert names("site_pending") == ["Второй"]
     result = overview(db)
     for key in ("goals", "indexing", "google_search", "google_traffic", "speed"):
         assert len(names(key)) == result["sources"][key].get("error", 0) + result["sources"][key].get("stale", 0), key

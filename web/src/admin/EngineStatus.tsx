@@ -1,7 +1,7 @@
 import { type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type EngineState } from "../api/types";
+import { ApiRequestError, type EngineReason, type EngineState } from "../api/types";
 import { ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { SuperAdminOnlyNotice } from "./AdminOnly";
 import { fmtDateTime } from "./aiKeysModel";
@@ -55,7 +55,7 @@ function quiet(s: EngineState): boolean {
 /** Все, что само не разрешится: по строке на причину, с переходом туда, где это решают. */
 function todos(s: EngineState): Todo[] {
   // «Клиенты» открываются уже с отбором по причине строки
-  const clients = (reason: string) => ({ text: REASON_TITLE[reason], to: `/admin/clients?reason=${reason}` });
+  const clients = (reason: EngineReason) => ({ text: REASON_TITLE[reason], to: `/admin/clients?reason=${reason}` });
   const decisions = "/admin/clients#decisions";
   const p = s.publications;
   const a = s.attention;
@@ -71,8 +71,8 @@ function todos(s: EngineState): Todo[] {
     a.rejected > 0 && { text: "Клиент отклонил статью", n: a.rejected, to: decisions },
     p.restore_check > 0 && { text: "Публикации ждут сверки после восстановления базы", n: p.restore_check },
     p.alerts_overdue > 0 && { text: "Оповещения о публикациях не доставлены больше часа", n: p.alerts_overdue },
-    ...Object.keys(PROVIDERS).map((code) => {
-      const n = s.connections[code as keyof typeof PROVIDERS].needs_action;
+    ...(Object.keys(PROVIDERS) as (keyof typeof PROVIDERS)[]).map((code) => {
+      const n = s.connections[code].needs_action;
       return n > 0 && { ...clients(code), n };
     }),
     s.channels_broken > 0 && { ...clients("channels"), n: s.channels_broken },

@@ -4,7 +4,7 @@
 Значение: отпечаток взятого набора целей или причина, почему брать нечего (echo_api.lead_goals.state).
 
 Revision ID: 0191
-Revises: 0188
+Revises: 0190
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0191'
-down_revision: Union[str, Sequence[str], None] = '0188'
+down_revision: Union[str, Sequence[str], None] = '0190'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

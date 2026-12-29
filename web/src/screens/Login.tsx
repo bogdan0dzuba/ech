@@ -264,11 +264,11 @@ export default function Login() {
             />
             {/* Меняете слова: меняйте и OFFER_CONSENT_VERSION (app/echo_api/config.py) */}
             <span>
-              Вхожу впервые и принимаю условия{" "}
+              Вхожу впервые, принимаю условия{" "}
               <a href={LEGAL.offerUrl} target="_blank" rel="noopener noreferrer">
                 оферты
-              </a>
-              . Если вы уже входили, отметка не нужна.
+              </a>{" "}
+              и согласен, что статьи и посты выходят автоматически. До выхода их можно посмотреть и остановить в кабинете. Если вы уже входили, отметка не нужна.
             </span>
           </label>
           <button className="btn yandex lg" onClick={() => void go()} disabled={busy}>

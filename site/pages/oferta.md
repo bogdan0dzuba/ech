@@ -1,9 +1,9 @@
 ---
 title: "Публичная оферта на услуги Echo AI: условия договора"
-description: "Условия услуг Echo AI: статьи и площадки, срок подключения, оплата без автопродления, личный кабинет, недельные отчеты и права на материалы."
+description: "Условия услуг Echo AI: автоматическая публикация и контроль клиента, срок подключения, оплата без автопродления, отчеты, ответственность за материалы."
 heading: "Публичная оферта на услуги Echo AI"
 short: "Публичная оферта"
-updated: 2026-12-28
+updated: 2026-12-29
 updated_label: "Редакция от"
 footer: yes
 ---
@@ -15,7 +15,7 @@ footer: yes
 
 1.3. Стороны могут письменно согласовать индивидуальные условия. Если они расходятся с офертой, применяются индивидуальные условия.
 
-1.4. При первом входе в личный кабинет новый Заказчик или его представитель отмечает, что ознакомился с офертой и согласен с ее условиями. Договор на платные услуги заключается оплатой счета (пункт 1.2).
+1.4. При первом входе в личный кабинет новый Заказчик или его представитель отмечает, что принимает условия оферты и согласен на автоматическую публикацию (пункт 2.3). Договор на платные услуги заключается оплатой счета (пункт 1.2).
 
 1.5. К договору применяется редакция оферты, опубликованная на день оплаты. Более поздние изменения на оплаченный срок не распространяются.
 
@@ -25,7 +25,7 @@ footer: yes
 
 2.2. Число статей указано в счете. На сайте выходит не больше одной статьи в день.
 
-2.3. Черновики статей готовит нейросеть по сведениям Заказчика, затем они проходят проверки Исполнителя, в том числе автоматические. После проверок статья выходит сама. Пока она не вышла, Заказчик может вернуть ее на правки или отклонить в личном кабинете. Статьи на темы медицины, права, финансов и безопасности выходят только после согласования Заказчиком.
+2.3. Черновики статей готовит нейросеть по сведениям Заказчика, затем они проходят проверки Исполнителя, в том числе автоматические. Автоматическая публикация включена по умолчанию: после проверок статья и посты о ней выходят сами, без отдельного согласования. Принимая оферту, Заказчик на это соглашается. Статьи на темы медицины, права, финансов и безопасности выходят только после согласования Заказчиком.
 
 2.4. Месяц услуг считается от даты их начала. Если за месяц вышло меньше статей, чем указано в счете, в том числе из-за отклонения или ожидания согласования, остаток переносится на следующий месяц. Остаток на конец срока услуг Исполнитель публикует после этого срока без доплаты.
 
@@ -33,9 +33,18 @@ footer: yes
 
 2.6. Каналы и сообщества в соцсетях принадлежат Заказчику. Он создает их сам, Исполнитель помогает инструкцией. Если по просьбе Заказчика канал или сообщество создал Исполнитель, он передает Заказчику права владельца до завершения подключения.
 
-2.7. Анонсы сообщают о новых статьях. Платную рекламу в соцсетях Исполнитель не размещает и не заказывает.
+2.7. Посты в каналах Заказчика это его собственные новости и полезные материалы: советы и сообщения о новых статьях, а там, где это допускают закон и правила площадки, и рассказ о его услугах. Цены, скидки и призывы купить Исполнитель от себя в посты не ставит. Платную рекламу в соцсетях он не размещает и не заказывает.
 
 2.8. В услуги не входят публикации в Threads и подключение Google Analytics. Threads принадлежит компании Meta, которая признана экстремистской организацией и запрещена в России.
+
+2.9. Заказчик управляет публикацией в личном кабинете отдельно для сайта и для каждого подключенного в кабинете канала. До выхода материала он может:
+
+- посмотреть статью, вернуть ее на правки или отклонить;
+- посмотреть текст поста в канале и снять этот пост;
+- выключить посты в одном канале или поставить на паузу все публикации;
+- включить согласование каждой статьи: тогда она выходит только после того, как Заказчик ее утвердит.
+
+Если в кабинете доступны другие способы изменить или утвердить материал, Заказчик может пользоваться и ими. Канал в Дзене, который повторяет посты Telegram-канала, управляется вместе с ним. Материал, который Заказчик не остановил до выхода, считается согласованным.
 
 ## 3. Подключение
 
@@ -53,6 +62,8 @@ footer: yes
 3.4. Если доступа не хватает, он не работает или отозван, Исполнитель сообщает об этом Заказчику. Пока доступа нет, срок подключения не идет, и задержка не считается нарушением со стороны Исполнителя. Если Заказчик письменно отказался подключать какой-либо сервис статистики, подключение завершается без него, а данных этого сервиса в кабинете и отчетах не будет.
 
 3.5. Подключение одного сайта, площадок из счета и статистики входит в стоимость услуг. В нее не входят тарифы сторонних сервисов (домен, хостинг, конструктор сайта) и доработка сайта по отдельному заданию Заказчика. Такую доработку Исполнитель начинает только после письменного согласования цены.
+
+3.6. Исполнитель улучшает и уже вышедшие страницы сайта Заказчика, в том числе опубликованные не Исполнителем. Заголовки и описания слабых страниц меняются автоматически. Старые статьи на WordPress сотрудник Исполнителя может переписать по тому же адресу. Объем правок указан в разрешении, которое Заказчик дает при подключении сайта. Правку страниц можно выключить в личном кабинете в любой момент. Исполнитель сохраняет прежний вариант и по просьбе Заказчика возвращает его, если страницу после этого не меняли. Объединение и удаление страниц требуют отдельного разрешения.
 
 ## 4. Срок услуг и оплата
 
@@ -105,9 +116,15 @@ footer: yes
 
 7.3. Заказчик отвечает за достоверность переданных сведений и за свое право их использовать. Сведения для статей обрабатывают сервисы нейросетей, поэтому Заказчик не включает в них персональные данные и коммерческую тайну.
 
-7.4. Заказчик отвечает за то, что сам публикует на своем сайте и в своих соцсетях.
+7.4. Сайт и каналы принадлежат Заказчику, поэтому за содержание вышедших там материалов отвечает он. Это касается и материалов, которые подготовила нейросеть и которые вышли автоматически, и текста, который Заказчик изменил или добавил сам.
 
-7.5. Если Исполнитель заплатил штраф или возместил ущерб из-за того, что Заказчик передал недостоверные сведения или не имел права их использовать, Заказчик возмещает эти суммы по подтверждающим документам. За собственные нарушения Исполнитель отвечает сам.
+7.5. Если Исполнитель заплатил штраф или возместил ущерб из-за содержания материалов Заказчика, в том числе из-за недостоверных сведений или отсутствия права их использовать, Заказчик возмещает эти суммы по подтверждающим документам. За собственные нарушения Исполнитель отвечает сам: например, если опубликовал материал, который Заказчик отклонил, или статью из пункта 2.3 без обязательного согласования.
+
+7.6. Нейросеть может ошибаться. Исполнитель проверяет материалы до выхода, но не гарантирует, что ошибок нет. Если Заказчик сообщил об ошибке, Исполнитель без доплаты исправляет или снимает материал там, где у него есть для этого доступ. Убытки из-за ошибки в материале, который Заказчик мог остановить до выхода, Исполнитель не возмещает.
+
+7.7. Материалы из пункта 2.7 стороны не считают рекламой. Если Заказчик добавляет в материал цену, скидку или призыв купить либо сам платит за продвижение поста, рекламодателем является он. Тогда Заказчик сам решает, нужна ли маркировка, регистрирует рекламу у оператора рекламных данных и до выхода передает Исполнителю идентификатор (erid) для этого материала.
+
+7.8. Общая ответственность Исполнителя по договору ограничена суммой, которую Заказчик оплатил по счету. Ограничения из пунктов 7.6 и 7.8 не действуют при умышленном нарушении и в случаях, когда закон не допускает ограничения ответственности.
 
 ## 8. Прочие условия и реквизиты
 
@@ -123,15 +140,15 @@ footer: yes
 
 ## Terms of Service: summary in English
 
-This summary was added on 23 December 2026 for reference and does not change the terms. The Russian text above is the binding version.
+This summary was updated on 29 December 2026 for reference and does not change the terms. The Russian text above is the binding version.
 
 - **Who we are.** Echo AI is a search promotion service for businesses. It is operated by individual entrepreneur Bogdan Dziuba (Дзюба Богдан Александрович), Russia, INN 780457701365, OGRNIP 325784700177463.
 - **Agreement.** The website, number of articles, term and price are stated in the invoice. Paying the invoice means accepting these terms. The service term starts on the day the first article is published on the customer's website, unless the invoice states another date. There is no automatic renewal.
-- **Service.** We plan topics, prepare articles with the help of AI, check them, publish them on the customer's website and show results in the dashboard. The customer can return or reject an article before it is published. Articles on medicine, law, finance and safety are published only after the customer approves them.
-- **Social media.** Channels and communities belong to the customer. We do not place or order paid advertising there. Publishing in Threads (owned by Meta, designated as extremist and banned in Russia) and connecting Google Analytics are not part of the service.
+- **Service.** We plan topics, prepare articles with the help of AI, check them, publish them on the customer's website and show results in the dashboard. Automatic publishing is on by default: by accepting these terms the customer agrees that articles and posts are published without separate approval. Before publication the customer can return or reject an article, cancel a post, switch off a channel, pause everything or require approval of every article. Material not stopped before publication is considered approved. We also improve pages already published on the customer's website, within the permission given when the website is connected; the customer can switch this off. Articles on medicine, law, finance and safety are published only after the customer approves them.
+- **Social media.** Channels and communities belong to the customer. Posts are the customer's own news and useful materials. We do not place or order paid advertising there. If the customer adds prices, discounts or calls to buy, or pays to promote a post, the customer is the advertiser and is responsible for ad labelling. Publishing in Threads (owned by Meta, designated as extremist and banned in Russia) and connecting Google Analytics are not part of the service.
 - **Connected accounts.** The customer connects accounts such as Google Search Console and can revoke access at any time. We use the access only to provide the service. How we handle Google data is described in the [Privacy Policy](/politika-konfidencialnosti/#google-user-data).
 - **Employee access.** Echo AI employees may open the customer's dashboard to set it up and help.
-- **Customer's responsibility.** Information for articles is processed by AI services. The customer is responsible for the accuracy of the information provided and for the right to use it, and does not include personal data or trade secrets in the information for articles. If we pay a fine or damages because that information was inaccurate or the customer had no right to use it, the customer reimburses the documented amount. We are responsible for our own violations.
+- **Customer's responsibility.** The website and channels belong to the customer, who is responsible for the content published there, including AI-prepared materials published automatically. Information for articles is processed by AI services. The customer is responsible for the accuracy of the information provided and for the right to use it, and does not include personal data or trade secrets in the information for articles. If we pay a fine or damages because of the content of the customer's materials, the customer reimburses the documented amount. We are responsible for our own violations. AI can make mistakes: we correct or remove a reported error free of charge, but do not compensate losses from material the customer could have stopped before publication. Our total liability is limited to the amount paid under the invoice. These limits do not apply to intentional violations or where the law does not allow them.
 - **No guarantee of results.** Reports show actual data. We do not guarantee search positions, traffic, number of leads or mentions in AI answers.
 - **Cancellation.** The customer can cancel at any time. We refund the payment less the cost of published articles and other expenses actually incurred, within 10 business days after written notice.
 - **Acceptance.** We send an acceptance certificate within 5 business days after the service term ends. If the customer sends no written objections within 5 business days, the services are considered accepted.

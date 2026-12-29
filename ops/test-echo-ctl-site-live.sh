@@ -357,7 +357,7 @@ rc=0; "$E" site-live-gc лишний > "$T/o" 2>"$T/e" || rc=$?; [[ $rc == 1 ]] 
 # 15. site_py передает кругу решения чат оповещений и ключ токена бота (решение 1006 (4), Д1 приемки PR 1006), сверке нет;
 # значения только в окружении процесса, не в аргументах
 (
-  eval "$(sed -n '/^site_py() {/,/^}/p' "$here/echo-ctl")"
+  eval "$(sed -n '/^schema_state() {/,/^}/p; /^schema_gate() {/,/^}/p; /^site_py() {/,/^}/p' "$here/echo-ctl")"
   eval "$(sed -n '/^load_token_env() {/,/^}/p' "$here/echo-ctl")"
   eval "$(grep -m1 '^die() {' "$here/echo-ctl")"   # как на сервере: «ОШИБКА» в журнал
   ETC=$T/etc; VENVS=$T/venvs; mkdir -p "$ETC" "$VENVS/v1/bin"; printf '#!/bin/sh\n' > "$VENVS/v1/bin/python"; chmod +x "$VENVS/v1/bin/python"

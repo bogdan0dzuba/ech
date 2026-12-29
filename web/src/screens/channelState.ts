@@ -15,10 +15,12 @@ export interface ChannelState {
   asks?: boolean;
   /** Внутри есть что прочесть: причина сбоя, ошибка загрузки или вопрос. Клиенту такая строка открывается сама. */
   alert?: boolean;
+  /** Дзен берет статьи лентой с сайта: пауза Telegram его не касается. */
+  feed?: boolean;
 }
 
 export function useChannelState(tell: ((s: ChannelState) => void) | undefined, status: string | null, loading: boolean, hidden: boolean, name: string | null,
-  more: { reason?: string | null; muted?: boolean; asks?: boolean; url?: string | null; busy?: boolean; set?: (enabled: boolean) => void } = {}): void {
+  more: { reason?: string | null; muted?: boolean; asks?: boolean; url?: string | null; busy?: boolean; feed?: boolean; set?: (enabled: boolean) => void } = {}): void {
   const fn = useRef(tell);
   fn.current = tell;
   const st: ChannelState["status"] = status === "active" || status === "needs_action" ? status : status !== null ? "none" : loading ? "loading" : "failed";
@@ -27,7 +29,7 @@ export function useChannelState(tell: ((s: ChannelState) => void) | undefined, s
   const alert = st === "needs_action" || st === "failed" || asks || Boolean(more.reason && more.reason !== "client");
   const set = useRef(more.set);
   set.current = more.set;
-  const can = st === "active" && Boolean(more.set), busy = Boolean(more.busy);
-  useEffect(() => fn.current?.({ status: st, hidden, name, url, muted, asks, alert, ...(can ? { pause: { busy, set: (on: boolean) => set.current?.(on) } } : {}) }),
-    [st, hidden, name, url, muted, asks, alert, can, busy]);
+  const can = st === "active" && Boolean(more.set), busy = Boolean(more.busy), feed = st === "active" && Boolean(more.feed);
+  useEffect(() => fn.current?.({ status: st, hidden, name, url, muted, asks, alert, feed, ...(can ? { pause: { busy, set: (on: boolean) => set.current?.(on) } } : {}) }),
+    [st, hidden, name, url, muted, asks, alert, feed, can, busy]);
 }

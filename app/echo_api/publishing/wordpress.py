@@ -958,6 +958,23 @@ class WordPressAdapter:
             raise EditError("conflict")
         return _connect_view(_edit_json(status, raw, write=True), write=True)
 
+    def dzen_tag_write(self, line, deadline=None):
+        """Метатег Дзена на главной через плагин Echo AI (1.7.0). Повтор безопасен: значение одно. Возвращает строку,
+        которую плагин записал. EditError not_found: плагина нет или он старше."""
+        err = None
+        try:
+            deadline = self._clock() + 30 if deadline is None else deadline  # ответа ждет человек у экрана
+            status, _, raw = self._request("POST", "/dzen", api=CONNECT_API, deadline=deadline, max_body=SMALL_BODY,
+                                           payload={"tag": line})
+        except Exception as e:  # без цепочки: в исключении запрос с паролем
+            err = _edit_net_error(e, write=True)
+        if err is not None:
+            raise err
+        data = _edit_json(status, raw, write=True)
+        if not isinstance(data, dict) or not isinstance(data.get("tag"), str):
+            raise EditError("unexpected", sent=True)
+        return data["tag"]
+
     # --- пароль приложения: подтверждение и отзыв (решение 76) ---------------------------------------------------
 
     def introspect(self, deadline=None):

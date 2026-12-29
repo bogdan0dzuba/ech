@@ -472,6 +472,7 @@ def blog_title(client: Client) -> str:
 
 def export(db: Session, slug: str) -> tuple[dict, int]:
     """(выгрузка, код выхода). 0: ready или disabled; 3: выгружать нечего (причина в reason). Секретов и ПДн нет."""
+    from echo_api import dzen_setup
     from echo_api.publishing.publisher import blog_export_map
 
     if not _SLUG.match(slug or ""):
@@ -496,6 +497,7 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
         "description": blog.description,
         "metrika_id": "" if blog.metrika_id is None else str(blog.metrika_id),
         **verification_codes(db, client.id, site),
+        "zen_verification": dzen_setup.tag_code(db, client.id, blog.host),
         "indexable": blog.indexable,
         # файл ключа IndexNow кладется в корень только индексируемого блога и только с выданным ключом (Issue #39)
         "indexnow_key": (blog.indexnow_key or "") if blog.indexable else "",

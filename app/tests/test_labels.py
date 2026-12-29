@@ -134,7 +134,8 @@ def test_new_private_labels_are_seen():
     assert Labels.private("ИМЯ1 ЛИЧНОЕ1 ЛИЧНОЕ12") == {"ЛИЧНОЕ1", "ЛИЧНОЕ12"}
 
 
-@pytest.mark.parametrize("text", ["а" * 40_000, "Иван " * 8000, "a." * 20_000, "1 " * 20_000, "- Марина\n" * 4000])
+@pytest.mark.parametrize("text", ["а" * 40_000, "Иван " * 8000, "a." * 20_000, "1 " * 20_000, "- Марина\n" * 4000,
+                                  "Анна\nМельник\n" * 3000])
 def test_long_text_is_fast(text):
     labels._person("марина")  # словарь грузится один раз
     start = time.process_time()
@@ -152,7 +153,8 @@ KEEP = labels.public_words("Салон Анна\nКафе Максим, Рома
     ("Спросите Петрова", "Спросите ИМЯ1"), ("Салон Анна, мастер Анна Петрова", "Салон Анна, мастер ЛИЧНОЕ1"),
     ("Почта a.b@mail.ru", "Почта ЛИЧНОЕ1"), ("Звонить МАРИНЕ", "Звонить ИМЯ1"),
     ("Наш мастер Мариночка", "Наш мастер ИМЯ1"), ("Мари\u0301на ждет", "ИМЯ1 ждет"),
-    ("Ждет Андреи\u0306", "Ждет ИМЯ1"), ("<b>Марина</b>", "<b>ИМЯ1</b>"), ("Иван\nПетров", "ИМЯ1\nИМЯ2")])
+    ("Ждет Андреи\u0306", "Ждет ИМЯ1"), ("<b>Марина</b>", "<b>ИМЯ1</b>"), ("Иван\nПетров", "ИМЯ1\nИМЯ2"),
+    ("Мастер Ольга \n Мельник приедет", "Мастер ИМЯ1 \n ИМЯ2 приедет")])
 def test_file_for_authors_has_no_people(text, hidden):
     """keep: метка обратно не вернется, прячем людей, а не марки и города."""
     assert Labels().hide(text, keep=KEEP) == hidden and labels.found(text, KEEP)
@@ -318,6 +320,7 @@ def test_surname_that_looks_like_a_town_is_hidden_beside_a_name(phrase):
     ("Отзыв Кузиной Веры", "Отзыв ЛИЧНОЕ1"), ("Прием у стоматолога Кириллова", "Прием у стоматолога ИМЯ1"),
     ("Врач Пак", "Врач ИМЯ1"), ("ИП Ли", "ИП ИМЯ1"),
     ("Работает Елена Пак", "Работает ЛИЧНОЕ1"), ("Кухни\nИван Комаров", "Кухни\nЛИЧНОЕ1"),
+    ("Мастер Анна\nМельник выезжает", "Мастер ИМЯ1\nИМЯ2 выезжает"),  # #800: фамилия на новой строке
 ])
 def test_surname_after_a_job_or_before_a_verb_is_hidden(text, hidden):
     assert Labels().hide(text, keep=KEEP) == hidden
@@ -386,12 +389,25 @@ def test_person_inside_the_list_of_towns_is_hidden():
     assert Labels().hide(towns, keep=labels.public_words("Окна", towns), towns=True) == "ИМЯ1, ЛИЧНОЕ1"
 
 
+@pytest.mark.parametrize("text,hidden", [
+    ("Салон Анна\nЗима близко", "Салон Анна\nЗима близко"),
+    ("Мастер Анна\nМебель на заказ", "Мастер ИМЯ1\nМебель на заказ"),
+    ("Спросите Петрова\nЗима близко", "Спросите ИМЯ1\nЗима близко")])
+def test_next_line_after_a_name_stays(text, hidden):
+    assert Labels().hide(text, keep=KEEP) == hidden
+
+
 @pytest.mark.parametrize("company,town,who", [
     ("Клиника Кириллова", "", "Кириллова"), ("Клиника Улыбка", "Осташков", "Осташков"),
     ("Стоматология Щелкова", "", "Щелкова")])
 def test_surname_after_a_job_is_hidden_even_if_the_brief_has_the_word(company, town, who):
     keep = labels.public_words(company, town)
     assert Labels().hide(f"Прием ведет врач {who}", keep=keep) == "Прием ведет врач ИМЯ1"
+
+
+def test_brand_after_a_name_stays():
+    keep = labels.public_words("Салон Береза")
+    assert Labels().hide("Мастер Ольга\nБереза работает", keep=keep) == "Мастер ИМЯ1\nБереза работает"
 
 
 def test_sole_trader_is_not_a_brand():

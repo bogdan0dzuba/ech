@@ -356,6 +356,7 @@ MERGE_RULES = {
     "repo_blob_approval": BLOCK,  # решения по файлам репозитория статей (решение 895, часть 5а): как repo_access
     "channel_autopost": BLOCK,  # разрешение анонсов в канале (Issue #1131): живет вместе с каналом
     "post_call": BLOCK,  # призыв клиента в постах соцсетей (Issue #1131): как разрешение анонсов
+    "dzen_setup": BLOCK,  # подключение Дзена со слов клиента (Issue #1928)
     "draft_version": BLOCK,  # версии черновиков по просьбам клиента (Issue #1131)
     "draft_picture": BLOCK,  # картинки постов по описаниям клиента (Issue #1131)
     "picture_template": BLOCK,  # сохраненные описания картинок (Issue #1131)

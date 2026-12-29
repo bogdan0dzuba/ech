@@ -131,14 +131,15 @@ test('политика страниц: разрешен только код сч
 });
 
 test('коды подтверждения Вебмастера и Search Console только на главной; мусор отклоняется', () => {
-  const codes = { yandex_verification: 'abc123def456', google_verification: 'G0ogle_verification-code=123456' };
+  const codes = { yandex_verification: 'abc123def456', google_verification: 'G0ogle_verification-code=123456', zen_verification: 'aB3=/+._-:x' };
   const { site } = run({ ...cfgA, ...codes });
   const index = read(site, 'index.html');
   assert.match(index, /<meta name="yandex-verification" content="abc123def456">/);
   assert.match(index, /<meta name="google-site-verification" content="G0ogle_verification-code=123456">/);
+  assert.match(index, /<meta name="zen-verification" content="aB3=\/\+\._-:x">/);
   assert.doesNotMatch(read(site, 'materialy-fasadov', 'index.html'), /-verification/);
   assert.doesNotMatch(read(run({ ...cfgA, yandex_verification: '', google_verification: '' }).site, 'index.html'), /-verification/);
-  for (const bad of [{ yandex_verification: '"><script>' }, { google_verification: 'коротко' }, { yandex_verification: 5 }]) {
+  for (const bad of [{ yandex_verification: '"><script>' }, { google_verification: 'коротко' }, { zen_verification: 'abc"><b>' }, { yandex_verification: 5 }]) {
     assert.throws(() => parseClientConfig({ ...cfgA, approved: {}, ...bad }), /verification/);
   }
 });

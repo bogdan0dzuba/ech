@@ -9,7 +9,7 @@ fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 die() { echo "die: $*" >&2; exit 1; }
 LOG=$T/ctl.log
 log() { echo "log: $*" >> "$T/log"; }
-eval "$(sed -n '/^numbers_summary() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^schema_state() {/,/^}/p; /^schema_gate() {/,/^}/p; /^numbers_summary() {/,/^}/p' "$here/echo-ctl")"
 [[ "$(type -t numbers_summary)" == function ]] || fail "функция numbers_summary не найдена в echo-ctl"
 
 SHA=$(printf 'b%.0s' {1..40})

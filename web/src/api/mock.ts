@@ -1594,6 +1594,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const dzenUrls = new Map<string, string>();
   const dzenSetups = new Map<string, DzenSetup>();
   const dzenSetup = (): DzenSetup => dzenSetups.get(telegramKey()) ?? { site: "blog.example.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: false, subscribers: null, status: null, status_at: null };
+  const seated = new URLSearchParams(search).get("mock_seat") === "1"; // клиент вошел в кабинет сотрудника
   // ?mock_dzen_repo=offer|off|work|wait|placed|stopped (или no_folder): сайт из репозитория GitHub
   const dzenRepoMode = new URLSearchParams(search).get("mock_dzen_repo");
   let dzenRepo: DzenRepo | null = dzenRepoMode ? {
@@ -4095,14 +4096,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async allowDzenRepo(version) {
       need();
-      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (state.scenario === "member" && !seated) throw new ApiRequestError("owner_only", 403);
+      if (state.scenario !== "member" && seated) throw new ApiRequestError("client_decides", 403);
       if (version !== DZEN_REPO_VERSION) throw new ApiRequestError("consent_outdated", 409);
       dzenRepo = { state: "work", reason: null, path: "public/dzen.xml", pull: null };
       return dzenView();
     },
     async forbidDzenRepo() {
       need();
-      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (state.scenario === "member" && !seated) throw new ApiRequestError("owner_only", 403);
       dzenRepo = { state: dzenRepo?.state === "placed" ? "off" : "offer", reason: null, path: "public/dzen.xml", pull: null };
       return dzenView();
     },

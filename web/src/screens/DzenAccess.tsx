@@ -21,9 +21,10 @@ const ERRORS: Record<string, string> = {
   bad_url: "Нужен адрес канала, например https://dzen.ru/id/5e962f… или https://dzen.ru/name. Ссылка на статью не подойдет.",
   service_hold: "Проект остановлен, изменить канал нельзя.",
   owner_only: "Каналом управляет владелец проекта.",
+  client_decides: "Клиент вошел в кабинет: теперь решает он. Обновите страницу.",
   support_forbidden: "В режиме поддержки изменения недоступны.",
 };
-const dzenError = (e: unknown) => {
+export const dzenError = (e: unknown) => {
   const code = e && typeof e === "object" && "code" in e && typeof e.code === "string" ? e.code : "";
   return Object.hasOwn(ERRORS, code) ? ERRORS[code] : "Не получилось. Повторите позже.";
 };

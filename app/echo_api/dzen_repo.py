@@ -5,8 +5,9 @@
 такие файлы, мы не знаем, там остается задание разработчику.
 
 Правила:
-- Только с отдельным разрешением владельца проекта (VERSION, блок dzen-repo-text в web/src/dzenRepo.ts). Без него в
-  репозиторий по этой части не уходит ни одного запроса. Прежнее согласие на статьи его не заменяет.
+- Только с отдельным разрешением (VERSION, блок dzen-repo-text в web/src/dzenRepo.ts). Дает его тот, кто решает
+  (client_seat): владелец проекта, а в кабинете, который ведет сотрудник, вошедший клиент. Без него в репозиторий по
+  этой части не уходит ни одного запроса. Прежнее согласие на статьи его не заменяет.
 - Пишем ровно один файл с постоянным именем, своим PR, отдельным от статьи. Файл с этим именем уже есть, сайт уже
   отдает свою ленту или владелец поправил или удалил наш файл: останавливаемся и ничего не меняем (STOPS).
 - Сливаем сами и сразу, с теми же проверками, что у правки страниц (PageRepo.merge_edit). Ветка защищена или в запросе
@@ -182,6 +183,14 @@ def forbid(db: Session, client_id, user_id, *, lost: bool = False) -> None:
     row.next_at = row.updated_at = now()
 
 
+def on_login_closed(db: Session, client_id, person_id, user_id) -> None:
+    """Клиенту закрыли вход в кабинет, который ведет сотрудник (client_seat): его разрешение снимается, и новый вход
+    его не вернет. Без commit."""
+    row = db.get(DzenRepoFeed, client_id, populate_existing=True)
+    if row is not None and row.consent_by == person_id:
+        forbid(db, client_id, user_id)
+
+
 # ---------- состав ленты ----------
 
 def build(db: Session, client_id, where: Place, *, empty: bool) -> bytes:
@@ -279,7 +288,11 @@ class _Step:
     def _pause(self, db: Session) -> str | None:
         """Почему сейчас не пишем. Спрашиваем в начале и последним чтением перед слиянием."""
         row = db.get(DzenRepoFeed, self.client_id, populate_existing=True)
-        if row is None or not _allows(db, row) or row.consent_at != self.row.consent_at:
+        if row is None or row.consent_at != self.row.consent_at:
+            return "off"
+        if client_seat.suspended(db, self.client_id, row.consent_by):
+            return "person_disabled"  # аккаунт клиента отключен: разрешение ждет его, а не стирается
+        if not _allows(db, row):
             return "off"
         if db.scalar(select(Client.dzen_url).where(Client.id == self.client_id)) is None:
             return "no_channel"
@@ -477,9 +490,8 @@ class _Step:
             self.save(HOUR)
             return
         except PageRepoError as e:
-            if e.transient:
-                self.save(IDLE)
-                return
+            self.save(IDLE if e.transient else DAY)  # метку не теряем: иначе запрос остался бы открытым без разрешения
+            return
         self.save(DAY, **done)
 
 

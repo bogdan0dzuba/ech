@@ -15,7 +15,7 @@ from test_publisher import T0, new_article
 from test_site_repo_publisher import FORMAT, SITE, setup_client
 from test_site_repo_publisher import Env as Articles
 
-from echo_api import dzen_feed, dzen_repo, page_edit, repo_access, service_hold
+from echo_api import client_seat, dzen_feed, dzen_repo, dzen_routes, page_edit, repo_access, service_hold
 from echo_api.models import (
     AppUser,
     Article,
@@ -619,7 +619,7 @@ def test_the_file_appears_between_our_look_and_our_write(e):
     assert e.sweep(minutes=30).reason == "taken" and e.file() == b"<rss/>"
 
 
-@pytest.mark.parametrize("why", ["hold", "network"])
+@pytest.mark.parametrize("why", ["hold", "network", "refused"])
 def test_the_request_is_closed_later_when_it_cannot_be_now(e, monkeypatch, why):
     e.article()
     e.gh.protected = True
@@ -632,7 +632,7 @@ def test_the_request_is_closed_later_when_it_cannot_be_now(e, monkeypatch, why):
         if why == "hold":
             m.setattr(service_hold, "service_hold", lambda *a, **kw: "suspended")
         else:
-            e.gh.fail = [("GET", r"/pulls/2$", 502)]
+            e.gh.fail = [("GET", r"/pulls/2$", 502 if why == "network" else 422)]
         assert e.sweep(minutes=5).mark is not None and e.gh.writes() == []
     e.gh.fail = []
     assert e.sweep(hours=1).mark is None and e.gh.prs[2]["state"] == "closed"
@@ -693,7 +693,8 @@ def test_the_site_does_not_serve_the_file_for_two_days(e):
 # ---------- состав ----------
 
 def test_what_goes_into_the_feed(e):
-    ids = [e.article("s-%d" % i) for i in range(6)]
+    ids = [e.article("s-%d" % i) for i in range(7)]
+    e.db.execute(update(Article).where(Article.id == ids[6]).values(approved_sha256="0" * 64))
     assert e.view()["state"] == "offer"
     e.db.execute(update(Article).where(Article.id == ids[0]).values(withdrawn_at=now()))
     e.db.execute(update(Article).where(Article.id == ids[1]).values(segment="Клиники"))
@@ -725,6 +726,12 @@ def test_the_dzen_signature_is_ours_when_dzen_took_the_feed(e):
     e.db.add(DzenSetup(client_id=e.cid, host="acme.example", feed_status="accepted", feed_status_at=now()))
     e.db.commit()
     assert page_call.feed(e.db, e.cid) == "repo" and not page_call.shared(e.db, e.cid)
+    art, pub = e.db.execute(select(Article, Publication).join(
+        Publication, Publication.article_id == Article.id)).first()
+    assert page_call._in_feed(art, pub, "repo") and not page_call._in_feed(art, pub, "")
+    art.segment = "Клиники"
+    assert not page_call._in_feed(art, pub, "repo")
+    e.db.rollback()
     dzen_repo.forbid(e.db, e.cid, e.uid)
     e.db.commit()
     assert page_call.feed(e.db, e.cid) == "" and page_call.shared(e.db, e.cid)
@@ -790,6 +797,109 @@ def test_only_the_owner_allows(cabinet, e):
     assert cabinet.put(URL + "/repo", json=BODY, headers=H).status_code == 403
     assert cabinet.delete(URL + "/repo", headers=H).status_code == 403
     assert e.row() is None
+
+
+def seat(e, staff: bool):
+    """Кабинет ведет сотрудник, клиент в него вошел. staff: за экраном сотрудник, иначе клиент."""
+    member = AppUser(yandex_uid="78", yandex_login="second", display_name="Второй",
+                     platform_role="client" if staff else "admin")
+    e.db.add(member)
+    e.db.flush()
+    e.db.execute(update(AppUser).where(AppUser.id == e.uid).values(platform_role="admin" if staff else "client"))
+    e.db.execute(update(Membership).where(Membership.user_id == e.uid).values(role="owner" if staff else "member"))
+    e.db.add(Membership(user_id=member.id, client_id=e.cid, role="member" if staff else "owner"))
+    e.db.commit()
+    return member.id
+
+
+def test_the_client_in_the_seat_decides_and_not_the_staff(cabinet, e):
+    e.article()
+    client = seat(e, staff=True)
+    cabinet.headers["X-Echo-Project"] = str(e.cid)
+    r = cabinet.put(URL + "/repo", json=BODY, headers=H)
+    assert (r.status_code, r.json()["error"]) == (403, "client_decides") and e.row() is None
+    e.uid = client
+    e.allow()
+    assert e.sweep().status == "on" and e.file()
+    assert cabinet.delete(URL + "/repo", headers=H).json()["repo"]["state"] == "off", "выключить может и сотрудник"
+
+
+def test_the_client_in_the_seat_allows_and_switches_off(cabinet, e):
+    e.article()
+    seat(e, staff=False)
+    assert cabinet.put(URL + "/repo", json=BODY, headers=H).json()["repo"]["state"] == "work"
+    assert e.sweep().consent_by == e.uid and e.file()
+    assert cabinet.put(URL, json={"url": "https://dzen.ru/acme2"}, headers=H).status_code == 403, "канал не его"
+    assert cabinet.delete(URL + "/repo", headers=H).json()["repo"]["state"] == "off"
+
+
+@pytest.mark.parametrize("staff", [True, False])
+def test_the_seat_changes_while_the_request_waits(cabinet, e, monkeypatch, staff):
+    """Клиент вошел или потерял вход, пока запрос ждал блокировку: решает нынешнее состояние."""
+    if not staff:
+        seat(e, staff=False)
+    real = dzen_routes.permits
+
+    def late(on, cur, db):
+        real(on, cur, db)
+        if staff:
+            seat(e, staff=True)
+        else:
+            e.db.execute(delete(Membership).where(Membership.user_id == e.uid))
+            e.db.commit()
+    monkeypatch.setattr(dzen_routes, "permits", late)
+    r = cabinet.put(URL + "/repo", json=BODY, headers=H)
+    assert (r.status_code, r.json()["error"]) == (403, "client_decides" if staff else "owner_only") and e.row() is None
+
+
+def test_a_disabled_client_pauses_the_permission_and_a_closed_login_ends_it(e):
+    e.article()
+    staff = seat(e, staff=False)
+    e.allow()
+    e.db.execute(update(AppUser).where(AppUser.id == e.uid).values(disabled_at=now()))
+    e.db.commit()
+    assert e.sweep().consent_by == e.uid and e.gh.calls == [] and not dzen_repo.feeds(e.db, e.cid)
+    e.db.execute(update(AppUser).where(AppUser.id == e.uid).values(disabled_at=None))
+    e.db.commit()
+    assert e.sweep(hours=1).status == "on" and e.file()
+    assert client_seat.close(e.db, e.db.get(AppUser, staff), e.cid, e.uid)
+    e.db.commit()
+    assert (e.row().status, e.row().consent_by) == ("off", None), "новый вход прежнее разрешение не вернет"
+
+
+def test_closing_the_login_keeps_the_permission_of_the_staff(e):
+    e.article()
+    client = seat(e, staff=True)
+    e.allow()
+    assert client_seat.close(e.db, e.db.get(AppUser, e.uid), e.cid, client)
+    e.db.commit()
+    assert e.row().status == "on"
+
+
+def test_cabinet_refuses_a_stopped_project(cabinet, e, monkeypatch):
+    monkeypatch.setattr(service_hold, "is_held", lambda db, cid, level=None: level is None)
+    r = cabinet.put(URL + "/repo", json=BODY, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "service_hold") and e.row() is None
+
+
+def test_a_cyrillic_domain_gets_no_feed(e, monkeypatch):
+    for host in ("https://пример.рф/dzen.xml", "https://xn--e1afmkfd.xn--p1ai/dzen.xml"):
+        monkeypatch.setattr(dzen_feed, "place", lambda db, cid, host=host: (host, False, None))
+        assert dzen_repo.place(e.db, e.cid) is None
+
+
+def test_the_file_is_gone_before_our_update_is_merged(e):
+    """Ждали свою прежнюю версию, а файла уже нет: удалил владелец, поверх этого не сливаем."""
+    e.article()
+    e.allow()
+    e.sweep()
+    e.article("vtoraya")
+    e.gh.mergeable = None
+    assert e.sweep(days=1).status == "open"
+    del e.gh.branches["main"]["files"][FILE]
+    e.gh.mergeable = True
+    row = e.sweep(minutes=5)
+    assert (row.status, row.reason) == ("stopped", "removed") and e.file() is None
 
 
 def test_consent_text_is_pinned():

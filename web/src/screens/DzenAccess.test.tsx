@@ -401,6 +401,19 @@ it("участник условия видит, но разрешить не м�
   expect(screen.queryByRole("button", ALLOW)).toBeNull();
 });
 
+it("клиент вошел в кабинет сотрудника: разрешает он, сотрудник может только выключить", async () => {
+  const staff = () => { api = { me: vi.fn().mockResolvedValue({ ...user, decides: false }) } as unknown as Api; };
+  staff();
+  render(withRepo(OFFER));
+  expect(await screen.findByText(/Разрешить может только клиент/)).toBeTruthy();
+  expect(screen.queryByRole("button", ALLOW)).toBeNull();
+  cleanup();
+  staff();
+  render(withRepo({ ...OFFER, state: "placed" }, { state: "ok" }));
+  await userEvent.click(await screen.findByRole("button", OFF));
+  expect(await screen.findByText(/Файл остался на сайте/)).toBeTruthy();
+});
+
 it("«Проверить ленту» обновляет и состояние файла", async () => {
   render(withRepo({ ...OFFER, state: "work" }));
   await screen.findByText(/Готовим файл ленты/);

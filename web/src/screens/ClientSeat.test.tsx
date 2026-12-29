@@ -6,7 +6,7 @@ import { createMockApi } from "../api/mock";
 import { demoOldPosts } from "../api/mockOldPosts";
 import { demoPageEdit } from "../api/mockPageEdit";
 import { demoPageMerge } from "../api/mockPageMerge";
-import type { Api } from "../api/types";
+import type { Api, DzenAccess, DzenFeed, DzenRepo } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import Analytics from "./Analytics";
 import Articles from "./Articles";
@@ -128,6 +128,34 @@ describe("разрешения менять сайт", () => {
     fireEvent.click(button);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Выключить объединение страниц" })).toBeNull());
     expect(setPageMergePermission).toHaveBeenCalledWith(false);
+  });
+
+  const dzen = (repo: Partial<DzenRepo>): DzenAccess => ({ url: "https://dzen.ru/kuhni", telegram: null, setup: { site: "kuhni.ru", via: "manual", tag: null, tag_seen_at: null, site_confirmed: false, subscribers: null, status: null, status_at: null }, repo: { state: "offer", reason: null, path: "public/dzen.xml", pull: null, ...repo } });
+  const feed = (state: DzenFeed["state"]) => async (): Promise<DzenFeed> => ({ feed: "https://kuhni.ru/dzen.xml", managed: false, plugin: false, state, items: 0, recent: 0, bad: 0, ready: false, need: { items: 10, recent: 3, subscribers: 10 } });
+
+  it("ленту Дзена в репозиторий разрешает и выключает клиент", async () => {
+    const allowDzenRepo = vi.fn().mockRejectedValueOnce(new Error("сбой")).mockResolvedValue(dzen({ state: "work" })), forbidDzenRepo = vi.fn().mockResolvedValue(dzen({}));
+    open("member", "/connect", { getDzenAccess: async () => dzen({}), getDzenFeed: feed("not_found"), allowDzenRepo, forbidDzenRepo });
+    const button = await screen.findByRole("button", { name: "Разрешить и поставить ленту" });
+    expect(screen.getByText(/Добавим в репозиторий один файл, public\/dzen\.xml/)).toBeTruthy();
+    expect(screen.queryByText("Поставить ленту без нас")).toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole("button", { name: "Выключить обновление ленты" }));
+    expect(await screen.findByText("Выключено. Открытый запрос на GitHub закроем сами.")).toBeTruthy();
+    expect(allowDzenRepo).toHaveBeenCalledWith("2026-12-29.1", "kuhni.ru");
+  });
+
+  it("своя лента сайта или канала нет: разрешение на ленту не просим; выключить можно и без ответа сайта", async () => {
+    for (const over of [{ getDzenAccess: async () => dzen({}), getDzenFeed: feed("ok") }, { getDzenAccess: async () => ({ ...dzen({}), url: null }), getDzenFeed: feed("not_found") }]) {
+      open("member", "/connect", over);
+      await screen.findByText("Разрешить правку страниц", { selector: "button" }).catch(() => null);
+      expect(screen.queryByRole("button", { name: "Разрешить и поставить ленту" })).toBeNull();
+      cleanup();
+    }
+    open("member", "/connect", { getDzenAccess: async () => dzen({ state: "placed" }), getDzenFeed: async () => { throw new Error("сбой"); } });
+    expect(await screen.findByRole("button", { name: "Выключить обновление ленты" })).toBeTruthy();
   });
 
   it("участнику без права согласовать блока нет", async () => {

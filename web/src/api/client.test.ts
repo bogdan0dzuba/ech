@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWebmaster, normalizeWordPress } from "./client";
+import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleCheck, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWebmaster, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
 import { repoStateNote } from "../repoAccess";
 import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
@@ -13,6 +13,25 @@ describe("боевой клиент API", () => {
     const row = { key: "telegram", state: "on", name: "Новости", kind: null, checked_at: null, checked: null, note: null, optional: false };
     const got = normalizeSiteConnections({ items: [{ ...row, url: "https://t.me/news", autopost: false }, { ...row, url: "javascript:alert(1)", autopost: "да" }, row] });
     expect(got.map((c) => [c.url, c.autopost])).toEqual([["https://t.me/news", false], [null, null], [null, null]]);
+  });
+
+  it("санкции Google: адреса только Search Console и только оба, отметка с датой, чужое не пропускаем", async () => {
+    const base = "https://search.google.com/search-console/", links = { actions: `${base}manual-actions?resource_id=x`, security: `${base}security-issues?resource_id=x` };
+    const last = { at: "2026-12-30T08:00:00Z", result: "found", note: "Спам" };
+    expect(normalizeGoogleCheck({ links, last })).toEqual({ links, last });
+    expect(normalizeGoogleCheck({ links: null, last: null })).toEqual({ links: null, last: null });
+    for (const bad of ["javascript:alert(1)", "https://search.google.com.evil.example/search-console/", null]) {
+      expect(normalizeGoogleCheck({ links: { ...links, actions: bad }, last: null }).links).toBeNull();
+      expect(normalizeGoogleCheck({ links: { ...links, security: bad }, last: null }).links).toBeNull();
+    }
+    for (const bad of [{ ...last, result: "новое" }, { ...last, at: null }]) expect(normalizeGoogleCheck({ links, last: bad }).last).toBeNull();
+    const f = vi.fn().mockImplementation(async () => json({ links, last, paused_now: true }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.markGoogleCheck("a/b", "found", "Спам")).toEqual({ links, last, paused_now: true });
+    expect(f.mock.calls[0][0]).toBe("https://api.test/api/admin/clients/a%2Fb/google-check");
+    expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ result: "found", note: "Спам" });
+    await api.markGoogleCheck("1", "clean");
+    expect(JSON.parse(f.mock.calls[1][1].body)).toEqual({ result: "clean", note: "" });
   });
 
   it("дополнительное право Вебмастера запрашиваем только по отдельной кнопке", async () => {

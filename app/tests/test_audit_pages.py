@@ -17,7 +17,7 @@ PROBE = {
 def pg(n, **kw):
     base = {"url": "https://shop.ru/p%d" % n, "status": 200, "elapsed_ms": 300, "truncated": False,
             "title": "Заголовок страницы номер %d" % n, "description": "Описание страницы " + "с текстом " * 8 + str(n),
-            "h1": 1, "h1_text": "h", "h2": 2, "canonical": "/x", "noindex": False, "viewport": True, "imgs": 2,
+            "h1": 1, "h1_text": "h", "h2": 2, "canonical": "/p%d" % n, "noindex": False, "viewport": True, "imgs": 2,
             "imgs_no_alt": 0, "words": 300, "ld_types": ["Organization"], "microdata": False, "contacts": True}
     base.update(kw)
     return base
@@ -79,17 +79,18 @@ def test_geo_checks_are_facts_with_honest_no_data():
     geo = {c["id"]: c for c in s["checks"] if c["group"] == "geo"}
     assert set(geo) == {"geo_ai_bots", "geo_text_in_html", "geo_structured_data", "geo_structure", "geo_contacts"}
     assert all(c["status"] == "ok" for c in geo.values())
-    bad = crawl_of([pg(0, words=10, ld_types=[], contacts=False, h1=0, h2=0), pg(1, h1=0, h2=0)],
-                   robots={"status": "ok", "exists": True, "ai": {"blocked": ["gptbot", "claudebot"]}})
+    bad = crawl_of([pg(0, words=10, ld_types=[], contacts=False, h1=0, h2=0), pg(1, h1=0, h2=0, contacts=False)],
+                   robots={"status": "ok", "exists": True, "ai": {"blocked": ["oai-searchbot", "yandexadditional"], "training": ["gptbot"]}})
     g2 = {c["id"]: c for c in ac.build(PROBE, crawl=bad)["checks"] if c["group"] == "geo"}
     assert all(c["status"] == "problem" for c in g2.values())
-    assert "gptbot" in g2["geo_ai_bots"]["summary"] and g2["geo_ai_bots"]["severity"] == "warning"
+    assert g2["geo_ai_bots"]["summary"].endswith("ChatGPT, Алиса") and "oai-searchbot" in g2["geo_ai_bots"]["fix"] and g2["geo_ai_bots"]["severity"] == "warning"
     assert "llms" not in json.dumps(g2).lower()  # llms.txt не инструмент продвижения, не проверяем
     none = ac.build(PROBE, crawl={"status": "no_data", "reason": "сайт закрыт от бота", "pages": []})
     assert all(c["status"] == "no_data" for c in none["checks"] if c["group"] == "geo")
     assert ac.build(PROBE)["pages"] is None and not [c for c in ac.build(PROBE)["checks"] if c["group"] == "geo"]
-    cut = crawl_of([pg(0, truncated=True)])
-    assert next(c for c in ac.build(PROBE, crawl=cut)["checks"] if c["id"] == "geo_text_in_html")["status"] == "no_data"
+    for words, status in ((300, "ok"), (10, "no_data")):  # в прочитанном начале большой главной текста уже хватает или нет
+        cut = crawl_of([pg(0, truncated=True, words=words)])
+        assert next(c for c in ac.build(PROBE, crawl=cut)["checks"] if c["id"] == "geo_text_in_html")["status"] == status
 
 
 def test_scores_explain_composition_and_refuse_without_data():

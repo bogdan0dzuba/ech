@@ -33,6 +33,8 @@ GOOGLE_OFF = ("google_not_connected", "google_scope_not_granted")
 GOOGLE_STALE = timedelta(days=2)  # сбор идет раз в сутки
 PROVIDERS = (conns.PROVIDER, conns.GOOGLE)
 ALERTS_LATE = timedelta(hours=1)  # тот же порог, что `alerts_overdue` в `echo-ctl publisher-status`
+# причины из «Требует человека», по которым список «Клиенты» умеет отбирать (`?reason=`): правила те же, что у счетчиков
+REASONS = (*PROVIDERS, "channels", "site_error", "site_pending", *SOURCES)
 
 
 def _site_state(state: dict) -> str:
@@ -63,6 +65,42 @@ def _source_state(db: Session, client_id, key: str, built: dict | None) -> str:
     return _google_state(numbers._source(key, built, row, None), row.attempted_at if row else None)
 
 
+def _client_state(db: Session, client_id) -> tuple[dict[str, str], str, list[str]]:
+    built = {s["key"]: s for s in site_health.build(db, client_id, nested=True)["sources"]}
+    states = {key: _source_state(db, client_id, key, built.get(key)) for key in SOURCES}
+    state = publish_connection.status(db, client_id)
+    return states, _site_state(state), numbers._channels(db, client_id).split()
+
+
+def _broken(on: list[str]) -> int:
+    return sum(item.split("=", 1)[1].startswith("needs_action/") for item in on)
+
+
+def clients_with(db: Session, reason: str) -> set:
+    """Id клиентов, из которых сложен счетчик строки `reason`. Клиент, которого не удалось посчитать, не входит."""
+    live = Client.status.is_distinct_from("deleted")
+    if reason in PROVIDERS:
+        return set(db.scalars(select(Connection.client_id).join(Client, Client.id == Connection.client_id)
+                              .where(live, Connection.provider == reason, Connection.status == "needs_action")))
+    found = set()
+    for client_id in db.scalars(select(Client.id).where(live)):
+        try:
+            with db.begin_nested():
+                states, site, on = _client_state(db, client_id)
+        except Exception as e:  # noqa: BLE001 - текст ошибки наружу не идет
+            log.warning("отбор по причине: клиент не посчитан (%s)", type(e).__name__)
+            continue
+        if reason == "channels":
+            hit = _broken(on) > 0
+        elif reason in ("site_error", "site_pending"):
+            hit = site == {"site_error": "error", "site_pending": "team_pending"}[reason]
+        else:
+            hit = states[reason] in ("error", "stale")
+        if hit:
+            found.add(client_id)
+    return found
+
+
 def _clients(db: Session, ids: list) -> dict:
     """По клиентам: сбор чисел, подключение сайта и анонсы. Сбой на одном клиенте не роняет экран: он в `failed`."""
     sources: dict[str, Counter[str]] = {key: Counter() for key in SOURCES}
@@ -72,22 +110,19 @@ def _clients(db: Session, ids: list) -> dict:
     for client_id in ids:
         try:
             with db.begin_nested():
-                built = {s["key"]: s for s in site_health.build(db, client_id, nested=True)["sources"]}
-                states = {key: _source_state(db, client_id, key, built.get(key)) for key in SOURCES}
-                state = publish_connection.status(db, client_id)
-                on = numbers._channels(db, client_id).split()
+                states, site, on = _client_state(db, client_id)
         except Exception as e:  # noqa: BLE001 - текст ошибки наружу не идет
             log.warning("состояние движка: клиент не посчитан (%s)", type(e).__name__)
             failed += 1
             continue
         for key in SOURCES:
             sources[key][states[key]] += 1
-        publish[_site_state(state)] += 1
+        publish[site] += 1
         for item in on:
             name, value = item.split("=", 1)
             if value == "active/on":
                 channels[name] += 1
-            broken += value.startswith("needs_action/")
+        broken += _broken(on)
     return {"sources": sources, "publish": publish, "channels": channels, "broken": broken, "failed": failed}
 
 

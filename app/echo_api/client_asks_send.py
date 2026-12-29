@@ -16,7 +16,6 @@ from echo_api.report_topic import _refused
 from echo_api.site_report import SendError, _chat_to_write, group_url
 from echo_api.telegram_publisher import OK, REJECTED, RETRY, TelegramApi, TelegramConfig
 
-GROUPS = ("group", "supergroup")
 REPEAT = timedelta(hours=24)  # ту же просьбу в ту же группу раньше не повторяем
 
 
@@ -25,7 +24,8 @@ def groups(db: Session, client_id) -> list[dict]:
     return [{"id": str(c.id), "title": c.title, "url": group_url(c),
              "state": "paused" if c.status == "active" and c.paused_at is not None else c.status}
             for c in db.scalars(select(NotifyChat).where(
-                NotifyChat.client_id == client_id, NotifyChat.status != "unlinked", NotifyChat.chat_type.in_(GROUPS))
+                NotifyChat.client_id == client_id, NotifyChat.status != "unlinked",
+                NotifyChat.chat_type.in_(client_asks.GROUPS))
                 .order_by(NotifyChat.linked_at, NotifyChat.id))]
 
 
@@ -46,7 +46,7 @@ def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, codes: list[
     if not auth_service.lock_owner(db, user_id, client_id):
         raise SendError("not_found")
     chat = _chat_to_write(db, client_id, chat_id, moment)
-    if chat.chat_type not in GROUPS:
+    if chat.chat_type not in client_asks.GROUPS:
         raise SendError("not_group")
     if link.group_busy(db, client_id, chat.tg_chat_id, chat.chat_type, report=True):
         raise SendError("group_busy")

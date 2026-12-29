@@ -130,7 +130,8 @@ def alone():
 
 def drop_old(order):
     now = time.time()
-    for path in ic.state_dir('sales').iterdir():
+    # gen-compare.*: ход разового сравнения (решение 1653, код убран), в нем тексты ответов
+    for path in [*ic.state_dir('sales').iterdir(), *ic.state_dir().glob('gen-compare.*')]:
         if path.stem != order and now - path.stat().st_mtime > KEEP.total_seconds():
             path.unlink()
 

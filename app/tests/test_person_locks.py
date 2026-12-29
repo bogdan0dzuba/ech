@@ -96,6 +96,7 @@ def staff_site(web, db, monkeypatch):
 BUTTONS = {
     "contacts": ("put", "/api/admin/clients/%s/contacts", {"name": "Анна"}),
     "pause": ("post", "/api/admin/clients/%s/publishing/pause", {"reason": "просьба клиента"}),
+    "google": ("post", "/api/admin/clients/%s/google-check", {"result": "found", "note": "Скрытый текст"}),
     "payment": ("post", "/api/admin/finance/clients/%s/payments", payment()),
     "slug": ("post", "/api/admin/clients/%s/slug", {"slug": "novoe-imya"}),
     "tilda": ("put", "/api/admin/clients/%s/tilda", {"project_id": "5001", "feed_url": "https://tilda.cc/p?projectid=5001"}),

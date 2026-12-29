@@ -1,0 +1,18 @@
+/* Опт: стенка картонного короба с печатью, скотчем и этикеткой партии */
+.ind-opt{--i-top:#d3a874;--accent:#23180b;--accent-2:#000;--i-tint:#f6eee3;--i-deep:#2a1c0c;--i-line:#dcc8ab;--i-focus:rgba(35,24,11,.3);--i-r:4px;--i-font:"Ind Oswald","Oswald","Arial Narrow",var(--display);--i-w:600;--i-ls:-.005em;
+--i-mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M10 0l9 4.6v10.8L10 20l-9-4.6V4.6zM10 2.6L4.4 5.5 10 8.3l5.6-2.8zM3.2 7.3v6.8l5.7 2.9v-6.8z' fill-rule='evenodd'/%3E%3C/svg%3E")}
+.ind-opt .ih{background-image:repeating-linear-gradient(90deg,rgba(90,55,15,.055) 0 2px,transparent 2px 9px);color:#1f1408}
+.ind-opt .ih::before{content:"";position:absolute;z-index:-1;top:0;bottom:0;left:52%;width:104px;background:rgba(255,244,214,.34);border:solid rgba(255,255,255,.3);border-width:0 1px}
+.ind-opt .ih .lead,.ind-opt .ih .crumbs,.ind-opt .ih .crumbs a,.ind-opt .ih .audit-note{color:#3d2912}
+.ind-opt h1{font-size:clamp(40px,6vw,76px)}
+.ind-opt .ih .audit-row{border:3px solid #23180b;border-radius:6px;box-shadow:none}.ind-opt .btn{border-radius:3px}
+.op-print{display:block;width:250px;height:auto;margin-top:40px;fill:#1f1408;opacity:.86}
+.op-label{background:#fff;border-radius:3px;padding:26px 30px 24px;box-shadow:0 2px 0 rgba(0,0,0,.12),0 18px 34px rgba(80,48,10,.28);transform:rotate(1.2deg)}
+.op-ask{margin:0 0 14px;padding-bottom:14px;border-bottom:4px solid #1f1408;font:600 25px/1.2 var(--i-font)}
+.op-label dl{margin:0}.op-label dl div{display:grid;grid-template-columns:118px minmax(0,1fr);padding:9px 0;border-bottom:1px solid #1f1408}.op-label dt{color:var(--muted);font-size:14.5px}.op-label dd{margin:0;font-weight:650}
+.op-steps{list-style:none;margin:20px 0 18px;padding:0;display:grid;gap:8px;font-size:14.5px}.op-steps li{display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:14px;align-items:center}.op-steps i{height:16px;width:var(--w);background:#d3a874;border:1.5px solid #1f1408}
+.op-code{display:block;width:100%;height:58px;fill:#1f1408}.ind-opt .op-label figcaption{margin-top:10px;color:var(--muted)}
+.ind-opt .i-strip,.ind-opt .i-final{background-color:#2a1c0c}.ind-opt .i-strip .btn,.ind-opt .i-final .btn-accent{background:#d3a874;border-color:#d3a874;color:#23180b}.ind-opt .i-strip .btn:hover,.ind-opt .i-final .btn-accent:hover{background:#e3bd8c}
+.ind-opt .i-sheet{border:3px solid #23180b}.ind-opt .i-sheet th{border-bottom:3px solid #23180b;color:var(--fg)}.ind-opt .i-sheet td{border-color:#23180b}
+.ind-opt .i-steps li::before{border-radius:4px;background:#d3a874;color:#23180b}.ind-opt .i-pages li{border:2px solid #23180b}
+@media(max-width:700px){.ind-opt .ih::before{left:auto;right:26px;width:70px}.op-label{padding:20px 18px;transform:none}.op-label dl div{grid-template-columns:96px minmax(0,1fr)}.op-print{width:200px;margin-top:28px}.ind-opt .i-sheet{border:0}.ind-opt .i-sheet tr{border:2px solid #23180b}}

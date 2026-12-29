@@ -66,6 +66,9 @@ export const ACTION_LABEL: Record<string, string> = {
   "client.stall_alert_failed": "Оповещение о застое не отправлено",
   "client.stall_scan": "Последняя проверка застоев",
   "client.stall_note": "Сменилась причина застоя",
+  "client.google_check": "Отмечена проверка санкций Google",
+  "client.google_check_asked": "Команду попросили проверить санкции Google",
+  "client.google_check_failed": "Просьба проверить санкции Google не отправлена",
   "client.queue_digest": "Команде отправлена сводка очереди",
   "client.queue_digest_failed": "Сводка очереди не отправлена",
   "team_alert.code": "Выдан код для чата оповещений",
@@ -234,7 +237,7 @@ const showValue = (v: AuditValue): string => (v === null ? "нет данных"
 /** Подписи и значения в «Подробностях». Незнакомое показываем как есть. */
 const DETAIL_LABEL: Record<string, string> = {
   before: "было", after: "стало", old: "было", new: "стало", sections: "разделы", added: "открыто", removed: "закрыто", fields: "поля",
-  reason: "причина", source: "откуда", status: "состояние", error: "ошибка", method: "способ", failures: "неверных попыток", minutes: "минут",
+  result: "итог", reason: "причина", source: "откуда", status: "состояние", error: "ошибка", method: "способ", failures: "неверных попыток", minutes: "минут",
   sessions_ended: "закрыто сессий", merged: "аккаунты объединены", login_restored: "вход включен снова", totp_removed: "приложение снято", replaced: "замена прежнего", recovery_left: "осталось кодов",
   mail_status: "письмо", mail_attempted: "отправляли письмо", accounts: "счетов", picked: "выбрано", shown: "в отчетах", notify: "пишем в Telegram", on: "включено", test: "тестовый", internal: "наш сайт",
   entered_before: "была внесена вручную", other_project_confirmed: "похожая оплата другого сайта подтверждена", transaction_id: "номер операции",
@@ -253,6 +256,7 @@ const DETAIL_VALUE: Record<string, Record<string, string>> = {
   "admin.grant": SECTION_VALUE, "admin.sections": SECTION_VALUE, "admin.invite_used": SECTION_VALUE,
   "client.status": { trial: "пробный", suspended: "приостановлен", closed: "закрыт", deleted: "удален", active: "работает" },
   "signup.mode": { closed: "закрыта", allowlist: "по списку", open: "открыта всем", interface: "выбран в кабинете", server: "настройки сервера" },
+  "client.google_check": { clean: "пусто", found: "есть запись" },
   "audit_lead.status": LEAD_VALUE,
   "admin.invite_cancel": { role_changed: "сменилась роль пригласившего" },
 };

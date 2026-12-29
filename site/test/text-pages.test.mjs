@@ -84,12 +84,18 @@ test('страница отрасли: пункт меню, раздел «От�
   const h = read('klinika/index.html');
   assert.match(h, /<a href="\/">Главная<\/a> \/ <a href="\/otrasli\/">Отрасли<\/a> \/ Клиники/);
   const own = h.slice(h.indexOf('<main'), h.indexOf('</main>'));
-  assert.match(own, /href="\/#audit"/);
-  assert.match(own, /<a href="\/magazin\/">Интернет-магазины<\/a>/);
+  // проверка сайта на самой странице: форма сверху и внизу, призыв и кнопка в шапке ведут к верхней, на главную не уводят
+  assert.deepEqual([...own.matchAll(/<form class="audit" id="([^"]+)"/g)].map((m) => m[1]), ['audit', 'audit-2']);
+  assert.match(own, /<a class="btn btn-accent btn-lg" href="#audit">/);
+  assert.ok(!h.includes('href="/#audit"'));
+  assert.match(own, /href="\/magazin\/"[^>]*>.*?<b>Интернет-магазины<\/b>/s);
   assert.ok(!own.includes('href="/klinika/"'), 'страница не ссылается сама на себя');
   assert.match(h, /"audienceType":"Медицина и клиники"/);
   assert.match(h, /"name":"Отрасли","item":"https:\/\/echo-ai\.tech\/otrasli\/"/);
+  // стили отрасли с отпечатком в адресе; на страницах без своей формы кнопка шапки ведет на форму главной
+  assert.match(h, /<link rel="stylesheet" href="\/industry\/base\.css\?v=[0-9a-f]{8}">\s*<link rel="stylesheet" href="\/industry\/med\.css\?v=[0-9a-f]{8}">/);
   const menu = read('index.html');
+  for (const p of [menu, read('dostavka/index.html')]) assert.match(p, /btn-small" href="\/#audit">Бесплатный аудит/);
   assert.match(menu, /<li><a href="\/klinika\/">Медицина и клиники<\/a><\/li>/);
   assert.match(menu, /<li>Логистика<\/li>/);
   assert.match(menu, /<a href="\/otrasli\/">Все отрасли<\/a>/);
@@ -115,7 +121,7 @@ test('страниц отраслей нет: раздела нет, пункт�
 });
 
 test('отрасль только из меню и одна страница на отрасль', () => {
-  bad(/industry: одно из/, { industry: 'Стоматологии' });
+  bad(/industry: одно из/, { industry: 'Астрологи' });
   bad(/industry: одно из/, { industry: '' });
   bad(/footer: страница отрасли/, { ...clinic, footer: 'yes' });
   const dir = mkdtempSync(join(tmpdir(), 'echo-pages-'));

@@ -2,6 +2,7 @@
 // Правила: чужих логотипов, отзывов и цифр нет; все картинки экранов подписаны как примеры;
 // то, чего еще нет в продукте, помечено «в разработке».
 import { SITE } from '../config.mjs';
+import { auditForm, leadDialog } from './audit-form.mjs';
 import { html, raw } from './html.mjs';
 import { abs } from './layout.mjs';
 import { howBlock } from './how.mjs';
@@ -9,40 +10,6 @@ import { servicesBlock } from './services.mjs';
 
 function blogTeaser(posts) {
   return html`<ul class="cards">${posts.slice(0, 3).map((p) => html`<li class="card"><a class="card-t" href="/blog/${p.slug}/">${p.title}</a><p class="muted small">${p.description}</p><p class="small faint"><time datetime="${p.date}">${p.dateRu}</time></p></li>`)}</ul>`;
-}
-
-// Форма бесплатного аудита по адресу сайта. Поле без name: без скрипта браузер ничего не отправит, кнопка ведет в «Контакты».
-// Проверка выключена (AUDIT_API=off): скрипт открывает письмо с адресом сайта, подписи говорят об этом.
-// Скрипт /site.js запускает проверку на SITE.auditApi, показывает треть отчета и PDF; остальное после контакта
-// (окно #lead), и только если на сайте есть согласие (SITE.auditConsentVersion) и сервер принимает заявки.
-function auditForm(id) {
-  return html`<form class="audit" id="${id}" action="/kontakty/" method="get" data-api="${SITE.auditApi}" data-app="${SITE.auditApi ? SITE.appUrl : ''}" data-consent="${SITE.auditConsentVersion}" data-mail="${SITE.contact.email}">
-<div class="audit-row">
-<label class="sr" for="${id}-url">Адрес вашего сайта</label>
-<input id="${id}-url" data-f="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" required placeholder="Адрес вашего сайта, например vash-sait.ru">
-<button class="btn btn-accent btn-lg" type="submit">${SITE.auditApi ? 'Проверить сайт бесплатно' : 'Заказать бесплатный аудит'}</button>
-</div>
-<p class="audit-note small">${SITE.auditApi ? 'Диагностика SEO и GEO: сводка за 5-10 секунд, страницы сайта до полутора минут. Регистрация не нужна.' : 'Откроется письмо с адресом сайта. Отправьте его: проверим сайт и ответим письмом. Регистрация не нужна.'}</p>
-<p class="audit-msg" role="status" aria-live="polite"></p>
-<div class="audit-out" hidden></div>
-</form>`;
-}
-
-// Окно «Полный отчет»: одно на страницу, открывает site.js. Без согласия на сайте не выводится вовсе.
-function leadDialog() {
-  if (!SITE.auditConsentVersion) return '';
-  return html`<dialog class="lead-dlg" id="lead" aria-labelledby="lead-h">
-<form class="lead-form" method="dialog">
-<button class="lead-x" type="button" data-act="close" aria-label="Закрыть">×</button>
-<h3 id="lead-h">Полный отчет</h3>
-<p class="muted">После заявки скачаете полный отчет в PDF. Менеджер позвонит или напишет в Telegram, чтобы ответить на вопросы.</p>
-<label for="lead-contact">Телефон или имя в Telegram</label>
-<input class="fld ym-hide-content ym-disable-keys" id="lead-contact" data-f="contact" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" required placeholder="+7 999 123-45-67 или @imya">
-<label class="audit-consent"><input type="checkbox" data-f="consent"> <span>Даю <a href="/soglasie/" target="_blank" rel="noopener">согласие на обработку персональных данных</a> · <a href="/politika-konfidencialnosti/" target="_blank" rel="noopener">Политика</a></span></label>
-<p class="audit-msg" role="status" aria-live="polite"></p>
-<button class="btn btn-accent btn-lg" type="submit" data-act="send">Отправить заявку</button>
-</form>
-</dialog>`;
 }
 
 // Значки: простые линии, currentColor.
@@ -156,7 +123,7 @@ const CONTENT = [
     id: 'stati', icon: 'write', title: 'Статьи по спросу',
     text: 'Темы из реальных запросов вашей аудитории. Факты только из вашего брифа, цены только те, что вы внесли в анкету.',
     screen: html`<div class="mock mock-doc"><span class="ready">Готово к проверке</span>
-<div class="doc"><p class="doc-k">Статья · вентиляция для склада</p><h4>Как рассчитать воздухообмен на складе: таблица и пример</h4>
+<div class="doc"><p class="doc-k">Статья · вентиляция для склада</p><h3>Как рассчитать воздухообмен на складе: таблица и пример</h3>
 <p>Расчет начинается с объема помещения и кратности воздухообмена. Ниже таблица для складов разной высоты и пример для помещения 1 200 м³.</p>
 <div class="doc-t"><span></span><span></span><span></span><span></span><span></span><span></span></div>
 <div class="doc-act"><b class="a-ok">Принять</b><b>Правки</b><b>Отклонить</b></div></div>

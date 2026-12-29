@@ -1381,20 +1381,18 @@ def find_verification(meta, truncated=False):
     return found
 
 
-_ROBOTS_VALUES = ('max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after')
+_ROBOTS_VALUES = re.compile(r'(?:max-snippet|max-image-preview|max-video-preview|unavailable_after)\s*:\s*[^\s,]+')
+_ROBOT_NAME = re.compile(r'\s*(\*|[a-z][\w-]*)\s*:(.*)', re.S)
 _INDEX_BOTS = ('*', 'robots', 'googlebot', 'yandex', 'yandexbot', 'bingbot')
 
 
 def _is_noindex(value):
     """Запрет индексации для поисковиков: «GPTBot: noindex» и «max-image-preview: none» к ним не относятся."""
     ours = True
-    for part in value.lower().split(','):
-        name, colon, rest = part.partition(':')
-        name = name.strip()
-        if name in _ROBOTS_VALUES:
-            continue
-        if colon and name not in ('noindex', 'none'):  # запись «робот: правила» действует до следующего имени
-            ours, part = name in _INDEX_BOTS, rest
+    for part in _ROBOTS_VALUES.sub(' ', value.lower()).split(','):
+        named = _ROBOT_NAME.fullmatch(part)
+        if named and named[1] not in ('noindex', 'none'):  # запись «робот: правила» действует до следующего имени
+            ours, part = named[1] in _INDEX_BOTS, named[2]
         if ours and re.search(r'(?<![\w-])(?:noindex|none)(?![\w-])', part):
             return True
     return False

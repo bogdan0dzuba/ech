@@ -678,6 +678,28 @@ def test_api_says_whether_reports_are_mailed(db, gw, monkeypatch, value, expecte
     assert web_user(gw, "u1", "ivan").get("/api/notify/mail").json()["reports"] is expected
 
 
+@pytest.mark.parametrize("yes", [True, False])
+def test_answer_to_the_question_is_remembered_either_way(db, gw, report_mail, yes):
+    """Вопрос при регистрации: один ответ на оба вида писем, отказ помнится так же, как согласие, и виден в журнале."""
+    web = web_user(gw, "u1", "ivan")
+    user = db.scalar(select(AppUser))
+    user.email = "ivan@example.ru"
+    db.commit()
+    assert web.get("/api/notify/mail").json()["asked"] is False
+    r = web.put("/api/notify/mail", json={"on": yes, "reports_on": yes}, headers=HEADERS)
+    assert r.status_code == 200, r.text
+    assert (r.json()["on"], r.json()["reports_on"], r.json()["asked"]) == (yes, yes, True)
+    assert web.get("/api/notify/mail").json()["asked"] is True
+    db.expire_all()
+    member = db.scalar(select(Membership))
+    assert (member.mail_notify, member.mail_reports) == (yes, yes)
+    assert (member.mail_notify_at is not None, member.mail_reports_at is not None) == (yes, yes)
+    [row] = db.scalars(select(AuditLog).where(AuditLog.action == "notify.mail")).all()
+    assert row.detail["on"] is yes and row.detail["reports_on"] is yes
+    assert web.put("/api/notify/mail", json={"on": yes, "reports_on": yes}, headers=HEADERS).status_code == 200
+    assert len(db.scalars(select(AuditLog).where(AuditLog.action == "notify.mail")).all()) == 1  # повтор без новой записи
+
+
 @pytest.mark.parametrize("reason", ["db_identity_changed", "run_gap"])
 def test_letters_wait_after_restore(db, reason):
     """Issue #1635: письмо могло уйти после копии базы. До решения человека стоим, пункт в отправленные не пишем."""

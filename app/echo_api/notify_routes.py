@@ -182,7 +182,9 @@ def _member(db: Session, cur: Current, lock: bool = False) -> Membership:
 
 def _mail_view(cur: Current, member: Membership) -> dict:
     return {"available": client_mail.available(), "address": cur.user.email, "on": member.mail_notify is True,
-            "reports": get_settings().report_mail, "reports_on": member.mail_reports is True}
+            "reports": get_settings().report_mail, "reports_on": member.mail_reports is True,
+            # человек уже выбирал, получать ли письма (в том числе отказался): вопрос на «Обзоре» больше не задается
+            "asked": member.mail_notify is not None or member.mail_reports is not None}
 
 
 @mail_router.get("")
@@ -203,11 +205,11 @@ def mail_change(body: MailIn, cur: Current = Depends(owner), db: Session = Depen
     client_first(db, cur.client.id)
     member = _member(db, cur, lock=True)
     moment, changed = now(), {}
-    if body.on is not None and body.on != (member.mail_notify is True):
+    if body.on is not None and body.on is not member.mail_notify:  # отказ на вопрос тоже запоминается
         member.mail_notify = changed["on"] = body.on
         if body.on:  # согласие: с этого момента; первое письмо расскажет обо всем, что ждет сейчас
             member.mail_notify_at, member.mail_sent_keys = moment, client_mail.without_actions(member.mail_sent_keys)
-    if body.reports_on is not None and body.reports_on != (member.mail_reports is True):
+    if body.reports_on is not None and body.reports_on is not member.mail_reports:
         member.mail_reports = changed["reports_on"] = body.reports_on
         if body.reports_on:  # согласие: об отчетах, собранных после этого момента
             member.mail_reports_at = moment

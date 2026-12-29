@@ -2562,9 +2562,10 @@ GA4: текущий день;
   Экран: «Аналитика» → «Отчеты по месяцам» и `/analytics/months/ГГГГ-ММ`
 - **GET /api/notify/mail, PUT /api/notify/mail**
   Что делает: письма о том, что нужно действие, и о готовом отчете (Issue #626, docs/EMAIL.md).
-  GET: `{available, address, on, reports, reports_on}`;
+  GET: `{available, address, on, reports, reports_on, asked}`;
   `on` согласие на письма о действии, `reports_on` отдельное согласие на письма об отчете (Issue #1461);
   `reports` true, когда включен `ECHO_REPORT_MAIL`;
+  `asked` true, когда человек уже выбирал, получать ли письма (отказ тоже выбор): пока false, «Обзор» задает вопрос о письмах (решение __PR__);
   `available` false, если отправка писем на сервере не настроена;
   `address` подтвержденная почта входа или null.
   PUT `{on, reports_on}` (одно или оба) меняет названное и пишет `notify.mail` в журнал клиента;

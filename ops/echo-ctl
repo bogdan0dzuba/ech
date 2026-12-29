@@ -763,9 +763,9 @@ schema_state() {  # schema_state VENV_ID APIDIR: head | behind (нужен migra
     echo unknown
   fi
 }
-# Что делать на базе новее кода (решение __PR__): allow у команд, которые только читают, выполняют решение человека по одной публикации или
-# запускают службу (API, публикатор и таймеры после отката работают на той же базе); refuse там, где прежний код испортил бы то, чего не
-# знает: импорт вернул бы текст, переделанный клиентом, удаление пропустило бы новые таблицы.
+# Что делать на базе новее кода (решение __PR__): allow у команд, которые показывают состояние, выполняют решение человека по одной публикации
+# или возвращают API; refuse там, где прежний код испортил бы то, чего не знает: импорт вернул бы текст, переделанный клиентом, удаление
+# пропустило бы новые таблицы, в пересобранном блоге пропали бы страницы, публикатор отправил бы неутвержденный пост.
 schema_gate() {  # schema_gate VENV_ID APIDIR РЕЛИЗ allow|refuse: вернуться, если команду можно выполнять, иначе die
   local state rev
   state=$(schema_state "$1" "$2") || state=unknown
@@ -1142,7 +1142,8 @@ publisher_enable() {  # publisher_enable: включить таймер публ
   now=$(date +%s); age=$(( now - ts ))
   (( age >= -300 && age <= PB_OK_MAXAGE )) || { log "publisher-enable: успешный проход был больше 40 минут назад или время отметки неверно (повторите publisher-run; если прошло больше часа, он включит запрет run_gap: docs/BACKUP.md): таймер не включен"; return 3; }
   [[ "$rel" != unknown && "$rel" == "$(publisher_release)" ]] || { log "publisher-enable: успешный проход был на другом релизе (повторите publisher-run после выката): таймер не включен"; return 3; }
-  q=$(publisher_queue 2>/dev/null) || { log "publisher-enable: сводка publisher-status не собрана: таймер не включен"; return 3; }
+  # refuse: после отката через миграцию прежний код может отправить пост, который клиент изменил и не утвердил (решение 1929, п. 6)
+  q=$(publisher_queue refuse 2>/dev/null) || { log "publisher-enable: сводка publisher-status не собрана или база новее кода (причина строкой выше в журнале сервера): таймер не включен"; return 3; }
   grep -qxF 'restore_hold no' <<< "$q" || { log "publisher-enable: публикатор под запретом после восстановления базы или состояние неизвестно: таймер не включен"; return 3; }
   grep -qxF 'alerts_overdue no' <<< "$q" || { log "publisher-enable: есть недоставленные оповещения старше часа или данных нет: таймер не включен"; return 3; }
   n=$(sed -n 's/^attention_unknown_needs_human \([0-9][0-9]*\)$/\1/p' <<< "$q" | head -1)
@@ -1337,7 +1338,7 @@ metrika_probe() {  # metrika_probe МЕТКА: проба контентной �
   return "$rc"
 }
 
-publisher_queue() {  # publisher_queue: python -m echo_api.publishing status и attention (Issue #621). Только чтение базы от пользователя echo.
+publisher_queue() {  # publisher_queue [refuse]: python -m echo_api.publishing status и attention (Issue #621). Только чтение базы от пользователя echo.
   # Журнал Actions публичный (Issue #180): наружу только вывод из белого списка знаков (ASCII без «://» и «@»), ошибки python с redaction адреса
   # базы только в журнал сервера $LOG. Адресов, названий клиентов и статей, текстов в выводе нет по построению (__main__.status, attention_cmd).
   # status обязателен (без него нет alerts_pending, проверка A7-02 не идет: отказ); attention необязателен (релиз до PR 688): строка
@@ -1347,7 +1348,7 @@ publisher_queue() {  # publisher_queue: python -m echo_api.publishing status и 
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: функция стоит в контексте `|| rc=$?`
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  schema_gate "$vid" "$api" "$cur" allow
+  schema_gate "$vid" "$api" "$cur" "${1:-allow}"
   pq_work=$(mktemp -d /var/tmp/echo-pq.XXXXXX) || die "publisher-status: не удалось создать временный каталог"
   [[ -n "$pq_work" && -d "$pq_work" && ! -L "$pq_work" ]] || die "publisher-status: временный каталог не создан"
   for part in status attention; do
@@ -1482,7 +1483,7 @@ blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ к
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен, отказ внутри $(...) иначе не остановил бы функцию
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  schema_gate "$vid" "$api" "$cur" allow
+  schema_gate "$vid" "$api" "$cur" refuse   # по выгрузке пересобираются публичные блоги клиентов: без новых полей пропали бы страницы
   # blog_work не local: ловушка EXIT ветки case убирает каталог с текстами клиента и при сигнале (Issue #1244)
   # функция вызывается и там, где errexit подавлен (|| rc=$?): без явного отказа пустой $blog_work увел бы запись в корень файловой системы
   blog_work=$(mktemp -d /var/tmp/echo-blog.XXXXXX) || die "$name: не удалось создать временный каталог"
@@ -1658,7 +1659,7 @@ case "$cmd" in
     [[ "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" == "$sha" ]] || die "запускать можно только текущий релиз (deploy-switch status)"
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
     "$BACKUP" gate || die "условия копий не выполнены: запуск запрещен (решение 21)"
-    schema_gate "$vid" "$api" "$sha" allow   # тот же код deploy-switch запустил бы при откате сам
+    schema_gate "$vid" "$api" "$sha" allow   # иначе после api-stop вернуть кабинет до исправления нечем
     install -m 0644 -o root -g root /dev/null "$FLAG"
     systemctl restart echo-api.service
     log "api-start $sha: разрешение выдано, служба перезапущена" ;;

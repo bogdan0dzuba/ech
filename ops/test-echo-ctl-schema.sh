@@ -62,8 +62,8 @@ metrika-probe lida|allow
 publisher-status|allow
 publication-decide $CID $REQ failed $W|allow
 work-access|allow
-blog-export|allow
-blog-articles kuhni|allow
+blog-export|refuse
+blog-articles kuhni|refuse
 site-blog-decide|allow
 client-delete list - - $W|allow
 client-delete dry-run $CID - $W|refuse

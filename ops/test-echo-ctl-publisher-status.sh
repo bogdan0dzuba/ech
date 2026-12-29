@@ -83,6 +83,12 @@ for m in url cyrillic mail noalerts; do
 done
 # 4. миграции не на head, нет релиза: отказ без python
 MODE=ok; HEADS=0024; rc=0; ( publisher_queue ) >"$T/o" 2>"$T/e" || rc=$?; [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "не head: принято"; unset HEADS
+# 4а. база новее кода (откат через миграцию): сама сводка идет, а для publisher-enable (refuse) ее нет, python не запускается (Issue 630)
+eval "$(declare -f run_py_as_echo | sed '1s/^run_py_as_echo/run_py_ok/')"
+run_py_as_echo() { [[ "$*" != *"-m alembic current" ]] || { echo "FAILED: Can't locate revision identified by '0999'"; return 255; }; : > "$T/python-called"; run_py_ok "$@"; }
+rm -f "$T/python-called"; rc=0; ( publisher_queue ) >"$T/o" 2>"$T/e" || rc=$?; [[ $rc -eq 0 && -e $T/python-called ]] && grep -q '^alerts_overdue ' "$T/o" || fail "база новее кода: сводки нет (rc=$rc)"
+rm -f "$T/python-called"; rc=0; ( publisher_queue refuse ) >"$T/o" 2>"$T/e" || rc=$?; [[ $rc -ne 0 && ! -s $T/o && ! -e $T/python-called ]] || fail "база новее кода: сводка для publisher-enable выдана"
+eval "$(declare -f run_py_ok | sed '1s/^run_py_ok/run_py_as_echo/')"
 [[ "$(find /var/tmp -maxdepth 1 -name 'echo-pq.*' 2>/dev/null | wc -l)" == "$tmp_before" ]] || fail "остался временный каталог"
 
 # 5. решение: аргументы проверяются до python; «не вышла» и подтверждение недоступны

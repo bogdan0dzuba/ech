@@ -34,8 +34,8 @@
 
 При таком расхождении `echo-ctl` пишет «база новее кода» и ревизию, которой релиз не знает (решение __PR__). `echo-ctl status` показывает то же в разделе миграций.
 
-- Работают, с предупреждением в stderr: `api-start`, `numbers`, `metrika-probe`, `publisher-status` (и `publisher-enable`, который ее вызывает), `publication-decide`, `work-access`, `blog-export`, `blog-articles`, `site-blog-decide`, `site-live-set`, `client-delete list`.
-- Ждут выката исправленного коммита: `content-import`, `content-import-ext`, `content-input`, `weekly-rebuild`, остальные шаги `client-delete`. Прежний код не знает новых столбцов и таблиц: импорт вернул бы текст, который клиент переделал, а удаление пропустило бы строки новых таблиц.
+- Работают, с предупреждением в stderr: `api-start`, `numbers`, `metrika-probe`, `publisher-status`, `publication-decide`, `work-access`, `site-blog-decide`, `site-live-set`, `client-delete list`.
+- Ждут выката исправленного коммита: `content-import`, `content-import-ext`, `content-input`, `blog-export`, `blog-articles`, `publisher-enable`, `weekly-rebuild`, остальные шаги `client-delete`. Прежний код не знает новых столбцов и таблиц: импорт вернул бы текст, который клиент переделал, удаление пропустило бы строки новых таблиц, в пересобранных блогах пропали бы страницы, а включенный обратно публикатор мог бы отправить неутвержденный пост (решение 1929). Блоги до исправления остаются как были.
 - `migrate` прежним кодом невозможен и отказывает до копии базы. Совет «сначала migrate» теперь означает только одно: база старше кода.
 
 Команда `site-live-follow` проверяет сборку для текущего кода и может оставить сайт без статей, если сборки нет. Фоновые службы, включая публикатор, проверять отдельно, их работа не подтверждается успешным откатом.

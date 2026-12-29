@@ -1772,10 +1772,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   // Заявки бесплатного аудита (Issue #202): демо-данные только в памяти страницы, настоящих контактов здесь нет.
   const demoLeads: (AuditLead & { value: string })[] = [
-    { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-10T09:15:00Z", claimed: false, value: "@demo_contact" },
-    { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-08T13:50:00Z", claimed: false, value: "+79990000000" },
-    { id: "l3", domain: "parket.example", lead_at: "2026-12-07T10:00:00Z", expires_at: "2027-12-07T10:00:00Z", status: "in_work", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "unavailable", can_recheck: true, checked_at: "2026-12-07T10:02:00Z", claimed: false, value: "@demo_parket" },
-    { id: "l4", domain: "klen.example", lead_at: "2026-12-04T11:00:00Z", expires_at: "2027-12-04T11:00:00Z", status: "done", contact_kind: "phone", contact_masked: "+7********03", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-04T11:05:00Z", claimed: false, value: "+79990000003" },
+    { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-10T09:15:00Z", claimed: false, page: "Продвижение B2B", test: false, value: "@demo_contact" },
+    { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-08T13:50:00Z", claimed: false, page: "Главная страница", test: false, value: "+79990000000" },
+    { id: "l3", domain: "parket.example", lead_at: "2026-12-07T10:00:00Z", expires_at: "2027-12-07T10:00:00Z", status: "in_work", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "unavailable", can_recheck: true, checked_at: "2026-12-07T10:02:00Z", claimed: false, page: null, test: false, value: "@demo_parket" },
+    { id: "l4", domain: "klen.example", lead_at: "2026-12-04T11:00:00Z", expires_at: "2027-12-04T11:00:00Z", status: "done", contact_kind: "phone", contact_masked: "+7********03", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-04T11:05:00Z", claimed: false, page: null, test: false, value: "+79990000003" },
   ];
   // Аудит для продаж: проверка в демо «идет» до второго обновления списка, файла в демо нет.
   const demoSiteAudits: SiteAudit[] = [
@@ -5008,7 +5008,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         page: { items: items.map(publicLead), next_before: null, counts: { new: count("new"), in_work: count("in_work"), done: count("done"), total: items.length },
           retention_days: 365, revoke_working_days: 10 },
         site: { days: 28, runs: 14, checked: 9, shown: 8, leads: 3, without: [
-          { domain: "primer-okna.ru", at: `${DEMO_TODAY}T09:20:00+03:00`, shown: true },
+          { domain: "primer-okna.ru", at: `${DEMO_TODAY}T09:20:00+03:00`, shown: true, page: "Продвижение B2B" },
           { domain: "primer-mebel.ru", at: `${DEMO_TODAY}T08:05:00+03:00`, shown: false }] } });
     },
     async getSale(id) { return demoSaleView(id); },
@@ -5036,7 +5036,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const at = new Date().toISOString(), id = `l${++demoSaleSeq}`;
       const lead = { id, domain, lead_at: at, expires_at: "2027-12-11T09:00:00Z", status: "in_work" as const, contact_kind: input.contact_kind,
         contact_masked: input.contact_kind === "phone" ? "+7********00" : "@de***", contact_readable: true, consent_version: "manual",
-        report_status: "queued", site_status: null, can_recheck: false, checked_at: null, claimed: false, value: input.contact };
+        report_status: "queued", site_status: null, can_recheck: false, checked_at: null, claimed: false, page: null, test: false, value: input.contact };
       demoLeads.unshift(lead);
       pushSale(id, "start", { source: input.source, owner_id: "demo" });
       window.setTimeout(() => Object.assign(lead, { report_status: "done", site_status: "ok", checked_at: new Date().toISOString() }), 3000);

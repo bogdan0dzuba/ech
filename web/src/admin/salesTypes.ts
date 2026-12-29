@@ -33,7 +33,7 @@ export interface SiteFunnel {
   shown: number;
   leads: number;
   /** Последние, кто контакт не оставил. */
-  without: { domain: string; at: string; shown: boolean }[];
+  without: { domain: string; at: string; shown: boolean; page?: string | null }[];
 }
 export interface ActiveSales {
   site?: SiteFunnel;

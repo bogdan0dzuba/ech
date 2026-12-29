@@ -21,6 +21,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -3096,6 +3097,9 @@ class AuditReport(Base):
     # проверку сайта потенциального клиента запустил сотрудник из админки (sales_audit): заявки и ключа у нее нет
     staff_at: Mapped[datetime | None] = _ts(nullable=True)
     staff_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    page: Mapped[str | None] = mapped_column(String(80), nullable=True)  # страница echo-ai.tech с формой (audit_source)
+    # пробная заявка команды: в воронку и в счет оплат по заявкам не входит (миграция 0198)
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class AuditHit(Base):

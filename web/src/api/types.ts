@@ -1675,6 +1675,10 @@ export interface AuditLead {
   checked_at: string | null;
   /** Отчет привязан к клиенту: при удалении убирается только заявка, отчет остается. */
   claimed: boolean;
+  /** С какой страницы echo-ai.tech пришли к форме, словами; null: неизвестна. */
+  page: string | null;
+  /** Пробная заявка команды: в воронку не входит. */
+  test: boolean;
 }
 export interface AuditLeadCounts {
   new: number;

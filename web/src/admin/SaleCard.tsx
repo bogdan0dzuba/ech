@@ -247,13 +247,16 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
         <div className="panel-title">
           <h1 id="sale-h" className="sale-title" ref={heading} tabIndex={-1}>{lead.domain}</h1>
           {lead.status && <Badge tone={STAGE_TONE[lead.status]}>{STATUS_LABEL[lead.status]}</Badge>}
+          {lead.test && <Badge>Тест</Badge>}
         </div>
         <LeadContact key={lead.lead_at ?? ""} lead={lead} full onRejected={onRejected} />
         <span className="small faint">
           {isManual(lead) ? "Внесена вручную" : "С сайта"} {fmtDateTime(lead.lead_at)}
+          {lead.page && ` · ${lead.page}`}
           {lead.claimed && " · отчет в кабинете клиента"}
           {expired ? " · срок хранения вышел, заявка скоро удалится сама" : lead.expires_at && ` · хранится до ${fmtDateTime(lead.expires_at).slice(0, 10)}`}
         </span>
+        {lead.test && <span className="small faint">Пробная заявка команды: номер ненастоящий, в воронку не входит.</span>}
         {!expired && !isWorkable(lead) && <span className="small faint">Заявка по прежней форме: отчет и заметки для нее недоступны.</span>}
         {error !== null && <Banner kind="crit">{salesErrorText(error)}</Banner>}
         {!expired && step && (lead.status !== "in_work" || !isWorkable(lead)) && (

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeSites } from "../api/client";
 import type { Me, Project, SiteServiceState, SiteSummary } from "../api/types";
-import { sectionFor, servicesLine, siteGaps, siteStep, siteTariff, visitsChange } from "./siteNext";
+import { brokenService, sectionFor, servicesLine, siteGaps, siteStep, siteTariff, visitsChange } from "./siteNext";
 import { siteMatches } from "./siteSearch";
 
 const project = { id: "p1", name: "Сайт", slug: "s", role: "owner", site_url: "https://example.ru", current: true } as Project;
@@ -87,6 +87,7 @@ describe("следующее действие по сайту", () => {
     expect(siteStep({ ...row("queued"), group: "run", services }, member, me("client")).text).toMatch(/нужно действие/);
     const threads = { yandex: "on", google: "off", site: "on", telegram: "off", vk: "off", threads: "act" } as SiteSummary["services"];
     expect(siteStep({ ...row("queued"), group: "run", services: threads }, member, me("client")).text).toMatch(/^Threads: нужно действие/);
+    expect(brokenService({ ...row("ok"), group: "run", services: threads })?.to).toBe("/connect#threads");
     expect(siteStep({ ...row("managed", { who: "team" }), group: "run", services }, member, me("client"))).toEqual({ text: "Подключения и настройку ведет ваш менеджер" });
     // читатель чужого кабинета кнопки не получает
     expect(siteStep(review("client"), member, me("client"))).toEqual({ text: "2 статьи на согласовании" });

@@ -93,7 +93,7 @@ def confirm_format(db):
     from echo_api.models import Client
 
     cid = db.scalar(select(Client.id))
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     db.commit()
 
 
@@ -1183,6 +1183,29 @@ def test_stale_proposal_and_disconnect(web, db, remote, det):
     assert web.delete(URL, headers=H).status_code == 200
     db.expire_all()
     assert row(db).format_proposal is None and row(db).format_proposed_at is None
+
+
+def test_old_html_proposal_is_studied_again(web, db, remote, det):
+    """Issue 896: старое предложение с телом html клиент уже не подтвердит: кабинет изучит сайт снова."""
+    owner_with_site(web)
+    det["files"]()
+    connect(web)
+    detect(web, db)
+    r = row(db)
+    r.format_proposal = dict(r.format_proposal, format={**r.format_proposal["format"], "body": "html"})
+    db.commit()
+    p = web.get(URL).json()["proposal"]
+    assert p["stale"] is True and web.get("/api/publish-connection").json()["format_wait"] == "study"
+    bad = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
+    assert bad.status_code == 409 and bad.json() == {"error": "proposal_changed"}
+    assert row(db).format_confirmed_at is None
+    r = row(db)  # предложение для команды от этого не устаревает: его тело проверит сотрудник
+    r.format_proposal = dict(r.format_proposal, confidence="team", reasons=["contract_html_unverified"])
+    db.commit()
+    assert web.get(URL).json()["proposal"]["stale"] is False
+    fresh = detect(web, db).json()["proposal"]
+    assert fresh["body"] == "markdown" and fresh["stale"] is False
+    assert web.post(URL + "/format/confirm", json={"proposal": fresh["hash"]}, headers=H).status_code == 200
 
 
 def test_admin_format_marks_source_admin(web, db, remote):

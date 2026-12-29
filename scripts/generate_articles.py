@@ -356,15 +356,19 @@ def next_path(cdir: Path, day: dt.date, slug: str, taken=()) -> Path:
     return month / f"{(max(nums) + 1 if nums else 1):02d}-{slug}.md"
 
 
+RULE_ID = re.compile(r"(?:google|yandex)-[a-z0-9]+(?:[-_][a-z0-9]+)*")
+
+
 @dataclass(frozen=True)
 class SearchRules:
     """Правила из справочника обновлений поиска и дата последней проверки каждой площадки (пусто: справочника нет)."""
-    rules: list  # (площадка, дата события, правило, это анонс)
+    rules: list  # (площадка, дата события, правило, это анонс, id записи)
     checked: dict  # площадка -> дата: свежая запись одной площадки не скрывает, что другую не смотрели
 
-    def lines(self) -> list:
-        return [f"- {name}, {'анонс ' if announced else ''}{day:%d.%m.%Y}: {rule}"
-                for name, day, rule, announced in self.rules]
+    def lines(self, ids: bool = False) -> list:
+        """ids=True: с id записи в квадратных скобках, чтобы отказ мог назвать правило (команда updates)."""
+        return [f"- {f'[{rid}] ' if ids and rid else ''}{name}, {'анонс ' if announced else ''}{day:%d.%m.%Y}: {rule}"
+                for name, day, rule, announced, rid in self.rules]
 
     def stale(self, today: dt.date) -> str | None:
         if not self.checked:
@@ -396,7 +400,8 @@ def search_rules(today: dt.date, base: Path | None = None) -> SearchRules:
         checked[name] = max(checked.get(name, seen), seen)
         if isinstance(advice, str) and advice.strip() and (today - day).days <= UPDATES_DAYS:
             found.append((rec.get("importance") != "major", -day.toordinal(), str(rec.get("id")),
-                          (name, day, clean_line(advice)[:250], rec.get("status") == "announced")))
+                          (name, day, clean_line(advice)[:250], rec.get("status") == "announced",
+                           rid if RULE_ID.fullmatch(rid := str(rec.get("id"))) else "")))
     found = [x[3] for x in sorted(found, key=lambda x: x[:3])]
     own = {i for platform in UPDATES_PLATFORMS.values()
            for i in [i for i, x in enumerate(found) if x[0] == platform][:UPDATES_PER_PLATFORM]}
@@ -1125,7 +1130,7 @@ def main_updates(argv) -> int:
     args = ap.parse_args(argv)
     today = today_moscow()
     found = search_rules(today, Path(args.updates) if args.updates else None)
-    print("\n".join(found.lines()) or "Правил нет")
+    print("\n".join(found.lines(ids=True)) or "Правил нет")
     if stale := found.stale(today):
         print(f"Внимание: {stale}")
     return 0

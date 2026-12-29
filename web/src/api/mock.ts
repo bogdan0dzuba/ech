@@ -227,7 +227,7 @@ let siteOff: SiteOff = null; // отключение сайта владельц
 // Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
 const DEMO_REPO_FORMAT: AdminRepoFormat = {
   generator: "astro", dir: "src/content/blog", file: "{slug}.md", url: "https://example.com/blog/{slug}/",
-  fields: { title: "title", description: "description", date: "pubDate" }, date_format: "date", static: { draft: false }, body: "html",
+  fields: { title: "title", description: "description", date: "pubDate" }, date_format: "date", static: { draft: false }, body: "markdown",
 };
 let demoRepoAccess: AdminRepoAccess = { status: "no_format", reason: null, repo: "example/site", checked_at: null, format: null, proposal: null };
 const demoRepoSuggestion = (): AdminRepoFormatSuggestion => ({

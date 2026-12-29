@@ -61,10 +61,21 @@ const ERROR_TEXT: Record<string, string> = {
 
 export function repoFormatErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
+    if (e.code === "format" && e.data.detail === "html_unchecked") return "Тело html принимаем только после проверки пробным файлом: отметьте ее или поставьте «body»: «markdown».";
     if (e.code === "format") return `Сервер отклонил формат: ${e.data.detail ?? "неверная настройка"}.`;
     if (ERROR_TEXT[e.code]) return ERROR_TEXT[e.code];
   }
   return aiKeyErrorText(e);
+}
+
+/** Тело статьи в черновике формата html (на сервере это значение по умолчанию): нужна отметка о проверке. */
+export function isHtmlBody(draft: string): boolean {
+  try {
+    const f = JSON.parse(draft) as { body?: unknown } | null;
+    return typeof f === "object" && f !== null && (f.body === undefined || f.body === "html");
+  } catch {
+    return false;
+  }
 }
 
 /** Признаки кода продукта рядом с сайтом (`evidence.product_signs`), чтобы админ видел, что сработало (приемка PR 953, Н1). */

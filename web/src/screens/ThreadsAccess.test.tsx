@@ -59,7 +59,9 @@ describe("Профиль Threads", () => {
     }
     await show(get({ ...connected, status: "needs_action", reason: "token_invalid", ready: false }));
     expect(row).toMatchObject({ hidden: false, status: "needs_action", name: "@echo.ai", alert: true });
+    // кнопки нет, поэтому сказано, к кому идти
     expect(screen.getByText(/доступ: его отозвали или он истек/)).toBeTruthy();
+    expect(screen.getByText("напишите нам")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Подключить заново" })).toBeNull();
     expect(button("Отключить")).toBeTruthy();
   });

@@ -1251,6 +1251,12 @@ describe("Клиенты: действия в карточке", () => {
       page.unmount();
     }
     expect(selectProject).toHaveBeenCalledTimes(1);
+    // без /search карточка остается карточкой и у того, кто ведет сайт
+    mount({ getClientOverview: vi.fn().mockResolvedValue(card(row())), selectProject, me }, "/admin/clients/7");
+    expect(await screen.findByRole("region", { name: "Что мешает" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Открыть кабинет" })).toBeTruthy();
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients/7");
+    expect(selectProject).toHaveBeenCalledTimes(1);
   });
 
   it("ссылка о формате статей открывает его сразу, без поиска по карточке (Issue #1020)", async () => {

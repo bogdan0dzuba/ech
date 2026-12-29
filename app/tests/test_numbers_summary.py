@@ -22,6 +22,7 @@ from echo_api.models import (
     GoogleSite,
     Membership,
     PageTrial,
+    PageCheck,
     PageWatch,
     PageWatchDay,
     PageWatchPage,
@@ -719,7 +720,7 @@ def test_page_watch_line_shows_state_and_reasons_of_own_projects_only(db):
     def line():
         return lines_of(summary(db), "page watch:")[0].strip()
 
-    assert line() == "page watch: state=off run=- status=- why=- google=no yandex=no"
+    assert line() == "page watch: state=off run=- status=- why=- google=no yandex=no site=no check=- check_why=-"
     db.add(PageWatch(client_id=client.id, enabled=True, run_at=now(), run_status="partial", run_error="timeout"))
     for engine, code, subject in (("google", "noindex", "sc-domain:lida-ai.ru"),
                                   ("yandex", "removed:LOW_QUALITY", "https:lida-ai.ru:443")):
@@ -727,13 +728,21 @@ def test_page_watch_line_shows_state_and_reasons_of_own_projects_only(db):
                              last_seen=now()))
     db.commit()
     assert line().startswith("page watch: state=on run=2")
-    assert line().endswith("status=partial why=timeout google=yes yandex=removed_low_quality")
+    assert line().endswith("status=partial why=timeout google=yes yandex=removed_low_quality site=no check=- "
+                           "check_why=-")
+    db.add(PageCheck(client_id=client.id, subject="lida-ai.ru", run_at=now(), run_error="sitemap_not_found", checked=1,
+                     bad=[]))
+    db.add(SearchProblem(client_id=client.id, engine="site", code="sitemap", subject="lida-ai.ru", first_seen=now(),
+                         last_seen=now()))
+    db.commit()
+    assert " yandex=removed_low_quality site=sitemap check=2" in line()
+    assert line().endswith(" check_why=sitemap_not_found")
     db.execute(update(Client).where(Client.id == client.id).values(internal=False))
     db.execute(update(PageWatch).values(enabled=False))
     db.add(AuditLog(client_id=client.id, actor_role="client", action="page_watch.settings",
                     detail={"enabled": False, "hold_new": False, "off": True}))
     db.commit()
-    assert "state=by_owner" in line() and line().endswith("google=- yandex=-")
+    assert "state=by_owner" in line() and " google=- yandex=- site=- check=2" in line()
 
 
 def test_google_data_line_reads_every_table_that_disconnect_erases(db):

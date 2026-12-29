@@ -659,6 +659,30 @@ def test_partly_answered_map_is_not_a_base_for_growth(own, db):
     assert known(db, own)["google", "not_found"].alerted_pages == 19
 
 
+def test_twentieth_part_of_the_map_may_stay_silent_and_only_of_this_client(own, db):
+    """Сосед с непроверенной картой чужую базу для роста не отменяет, а своя карта с двумя молчащими из 40 годится."""
+    other = clone(db, "sosed-2")
+    for i in range(40):
+        db.add(PageWatchPage(client_id=other, url=SITE + "/p%d/" % i))
+        db.add(PageWatchPage(client_id=own, url=SITE + "/p%d/" % i, **({"bucket": "indexed", "inspected_at": now()} if i > 1 else {})))
+    db.commit()
+    assert sp._whole_map(db, own) is True and sp._whole_map(db, other) is False
+    db.execute(update(PageWatchPage).where(PageWatchPage.client_id == own, PageWatchPage.url == SITE + "/p2/").values(
+        bucket=None, inspected_at=None))
+    db.commit()
+    assert sp._whole_map(db, own) is False
+
+
+def test_every_site_of_one_message_is_marked(own, db, monkeypatch):
+    ids = three(db, own, monkeypatch)
+    monkeypatch.undo()
+    box = Box()
+    scan(box)
+    assert len(box.sent) == 1 and told(db) == len(ids)
+    scan(box)
+    assert len(box.sent) == 1
+
+
 def test_daily_service_passes_its_deadline(monkeypatch):
     got = {}
     monkeypatch.setattr(sp, "run", lambda *a, **k: got.update(k) or Counter())

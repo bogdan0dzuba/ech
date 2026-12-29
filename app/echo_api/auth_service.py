@@ -381,6 +381,7 @@ MERGE_RULES = {
     "page_watch_page": BLOCK,
     "page_watch_day": BLOCK,
     "search_problem": DROP,  # соберется заново по снимку Вебмастера и проверке страниц
+    "page_check": DROP,  # память своей проверки страниц: соберется за следующий проход
     "page_trial": BLOCK,
     "page_task": BLOCK,
     # правка страниц (Issue #1359): согласие и правки того сайта, чей репозиторий подключен

@@ -2802,7 +2802,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
   return {
     enabled: r.enabled,
     starts_itself: r.starts_itself === true,
-    problems: recs(r.problems).filter((p) => (p.engine === "google" || p.engine === "yandex") && str(p.title)).map((p) => ({
+    problems: recs(r.problems).filter((p) => ["google", "yandex", "site"].includes(str(p.engine)) && str(p.title)).map((p) => ({
       engine: p.engine as SearchProblem["engine"], code: str(p.code), title: str(p.title), text: str(p.text), pages: finiteOrNull(p.pages),
       since: strOrNull(p.since), seen: strOrNull(p.seen),
     })),

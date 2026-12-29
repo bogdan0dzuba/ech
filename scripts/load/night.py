@@ -20,7 +20,7 @@ from cabinet import ROOT, clear_libpq_environment, guard_network, validate_url
 KEY = base64.urlsafe_b64encode(b"load-test-key-not-a-secret-32byt").decode().rstrip("=")
 STEPS = {"_collect_google_site_numbers": "google", "_collect_article_results": "article_results",
          "_collect_speed": "pagespeed", "_collect_days": "days", "_collect_contribution": "contribution",
-         "_collect_fresh": "fresh", "_collect_reading": "reading", "_collect_pages": "page_watch",
+         "_collect_fresh": "fresh", "_collect_reading": "reading", "_collect_pages": "page_watch", "_check_pages": "page_check",
          "_collect_posts": "posts", "_search_problems": "search_problems", "run": "tokens", "_repo_health": "repo"}
 
 

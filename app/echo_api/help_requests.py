@@ -20,7 +20,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import alert_sites, alerts, mail, tg_format
+from echo_api import alert_sites, alerts, mail, owner_guard, tg_format
 from echo_api.api_routes import Current, current
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -137,7 +137,7 @@ def send_help(body: HelpInput, cur: Current = Depends(current), db: Session = De
         client_first(db, client_id)
         db.add(AuditLog(id=number, client_id=client_id, actor_user_id=user_id, actor_role="client", action=ACTION,
                         object_id="", detail={"step": body.step, "code": code}, created_at=now()))
-        db.commit()
+        owner_guard.commit_anyway(db)
     except SQLAlchemyError as e:  # письмо уже у команды: человеку говорим правду, теряется только строка журнала
         db.rollback()
         log.error("Обращение %d ушло письмом, но в журнал не записано: %s", number, type(e).__name__)

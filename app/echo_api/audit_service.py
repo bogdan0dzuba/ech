@@ -32,6 +32,7 @@ from echo_api import (
     audit_leads,
     audit_links,
     crypto,
+    site_plan,
     site_probe,
 )
 from echo_api.config import Settings
@@ -395,6 +396,7 @@ def _run_job(report_id, url: str, explicit_scheme: bool, prober: Prober) -> None
                     host = db.scalar(select(AuditReport.host).where(AuditReport.id == report_id)) or ""
                     crawl = _crawl_pages(report_id, host, result, crawler)
                     stored = audit_links.extend(audit_checks.build(result, crawl=crawl), crawl)
+                    stored = site_plan._clean(stored)  # адрес из canonical может нести NUL: JSONB его не примет
                     values = dict(status="done", site_status=stored["site_status"], result=stored,
                                   checked_at=checked, finished_at=func.now(), progress=None)
             except Exception:  # noqa: BLE001 - проба не бросает, но страховка нужна: отчет получает честный сбой

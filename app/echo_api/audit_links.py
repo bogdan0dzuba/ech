@@ -10,7 +10,7 @@ CHECKS = (site_plan._c_canonical, site_plan._c_redirects, site_plan._c_sitemap, 
           site_plan._c_markup, site_plan._c_variants)
 # structured_org уже есть в проверках нейросетей (geo_structured_data); pages_blocked это отказ нашему роботу, а не ошибка сайта
 SKIP = frozenset(("structured_org", "pages_blocked"))
-# находка и те, что говорят о тех же страницах точнее: названа дважды, она дважды снизила бы оценку
+# общая находка и те, что говорят о тех же страницах точнее: названа дважды, она дважды снизила бы оценку
 COVERED = (("page_status", ("broken_links", "sitemap_errors")), ("page_noindex", ("sitemap_noindex",)),
            ("title_duplicate", ("dup_content",)), ("dup_description", ("dup_content",)))
 MISSING_TITLE = "Несуществующие адреса открываются как обычные страницы"
@@ -35,11 +35,12 @@ def extend(stored, crawl):
     items = [i for i in items if i["id"] not in SKIP]
     found = [{"id": i["id"], "title": i["title"], "severity": i["severity"], "count": i["count"], "of": i["of"],
               "pages": i["where"], "fix": i["fix"]} for i in items]
-    missing = crawl.get("missing")
-    if isinstance(missing, dict) and missing.get("soft"):
+    if crawl.get("missing"):
         found.append({"id": "soft_404", "title": MISSING_TITLE, "severity": audit_pages.WARNING, "count": 1, "of": 1,
-                      "pages": [audit_pages._short_path(missing["url"])], "fix": MISSING_FIX})
-    addrs = {i["id"]: set(i["_keys"]) for i in items}
+                      "pages": [audit_pages._short_path(crawl["missing"])], "fix": MISSING_FIX})
+    # в карте сайта и ссылках стоит адрес до переадресации, а в находке о самой странице конечный: сводим к конечному
+    final = {site_plan._short(p["requested"]): site_plan._short(p["url"]) for p in site.got if p.get("requested")}
+    addrs = {i["id"]: {final.get(a, a) for a in i["_keys"]} for i in items}
     for i in audit_pages.analyze(site.got, cap=None):
         addrs[i["id"]] = set(i["pages"])
     gone = {cid for cid, better in COVERED

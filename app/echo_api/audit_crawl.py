@@ -62,7 +62,10 @@ MAX_HEADINGS = 300
 _COUNTER = re.compile(r"(?:https?:)?//(?:mc\.yandex\.(?:ru|com)/|(?:www\.)?facebook\.com/tr|(?:www\.)?vk\.(?:com|ru)/rtrg|counter\.yadro\.ru/"
                       r"|top-fwz1\.mail\.ru/|(?:www\.)?google-analytics\.com/|counter\.rambler\.ru/)", re.I)
 # телефон в тексте: +7 или 8 и еще десять цифр, у других стран + и от десяти цифр; между цифрами пробелы, скобки, дефисы
-_PHONE = re.compile(r"(?<![\d+])(?:(?:\+7|8)[\s()-]{0,3}[3-9](?:[\s()-]{0,3}\d){9}|\+[1-689](?:[\s()-]{0,3}\d){9,13})(?!\d)")
+_GAP = r"[\s()\u2010-\u2015-]{0,3}"  # между цифрами: пробел, скобки, дефис или тире
+_PHONE = re.compile(r"(?<![\d+])(?:8GAP[3-9](?:GAP\d){9}|\+7DOT[3-9](?:DOT\d){9}|\+[1-689](?:DOT\d){9,13}"
+                    r"|7?\s?\((?:[3-9]\d\d\)(?:GAP\d){7}|[3-9]\d{3}\)(?:GAP\d){6}|[3-9]\d{4}\)(?:GAP\d){5}))(?!\d)"
+                    .replace("DOT", _GAP.replace("[", "[.")).replace("GAP", _GAP))
 _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}\.[a-zа-я]", re.I)
 MAX_CONTACT_TAIL = 60  # знаков предыдущего куска текста: номер бывает разбит тегами
 JS_SHELL_WORDS = 20  # меньше слов видимого текста при корне приложения и скрипте: страница, скорее всего, пустая оболочка
@@ -182,7 +185,7 @@ class PageParser(html.parser.HTMLParser):
             low = href.lower()
             if not self._skip and href and not href.startswith("#") and not low.startswith("javascript:"):
                 self._shown = True
-            if low.startswith("tel:"):
+            if low.startswith("tel:") or "//wa.me/" in low:
                 self.tel = True
             elif low.startswith("mailto:"):
                 self.mail = True
@@ -725,12 +728,16 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
 
     sitemap = probe_result.get("sitemap") if isinstance(probe_result.get("sitemap"), dict) else {}
     known = [home]
+    # сертификат плохой, главная прочитана по http: свои ссылки и карта с https дали бы только сбои
+    plain = home.startswith("http://") and bool(probe_result.get("tls"))
     sitemap_list, sitemap_info = [], {}
     if sitemap.get("status") == "ok" and sitemap.get("exists") and sitemap.get("url"):
         lastmod = {} if dates else None
         others = (probe_result.get("robots") or {}).get("sitemaps") or () if dates else ()
         sitemap_list = _sitemap_urls(fetch, sitemap["url"], hosts, home_host, sitemap_info, lastmod, others,
                                      lambda: dates and clock() - started >= budget / 2)
+        if plain:
+            sitemap_list = [_to_http(u) for u in sitemap_list]
         known = list(dict.fromkeys([home, *sitemap_list]))
         if dates:
             probe_result = {**probe_result, "lastmod": lastmod}
@@ -753,7 +760,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         if attempts >= max_pages * MAX_ATTEMPTS_FACTOR:
             stop = "cap"
             break
-        if slow_site and pages:
+        if slow_site and attempts:
             stop = "delay"
             break
         if clock() - started >= budget:
@@ -828,6 +835,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             seen_targets = set()
             for href in links:
                 n = normalize(link_base, href, hosts, home_host, cut=cut)
+                n = _to_http(n) if n and plain else n
                 if n and n not in seen_targets:
                     seen_targets.add(n)
                     targets.append(n)
@@ -870,9 +878,9 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         stop = "cap"
     found = max(len(known) - skipped_robots - excluded, entries, len(pages))
     variants, missing_page = None, None
-    if detail and pages and stop in (None, "cap"):
-        def late():  # каждый запрос сверх обхода только в пределах срока: иначе медленный сайт задержал бы очередь
-            return clock() - started >= budget
+    if detail and pages and stop in (None, "cap") and not slow_site:
+        def late():  # каждый запрос сверх обхода вместе с паузой перед ним только в пределах срока
+            return clock() - started + pause >= budget
 
         if missing:
             missing_page = _missing_page(fetch, home, rules, pause, sleep, late)
@@ -942,8 +950,12 @@ def _same_page(a, b):
     return _page_key(a) == _page_key(b)
 
 
+def _to_http(url):
+    return "http://" + url[len("https://"):] if url.startswith("https://") else url
+
+
 def _missing_page(fetch, home, rules, pause, sleep, late):
-    """Чем сайт отвечает на адрес, которого у него точно нет: {soft: открыл как обычную страницу, url}. None: не узнали."""
+    """Адрес, которого у сайта точно нет, а открылся он как обычная страница. None: сайт ответил верно или мы не узнали."""
     url = "%secho-ai-proverka-%s/" % (home, secrets.token_hex(8))
     if late() or not rules.allowed(_target(url)):
         return None
@@ -952,11 +964,9 @@ def _missing_page(fetch, home, rules, pause, sleep, late):
         r = fetch(url, PAGE_LIMIT)
     except ProbeError:
         return None
-    if r.status in (404, 410):
-        return {"soft": False, "url": url}
-    if r.status != 200 or response_class(r, r.text) != "ok":
+    if r.status != 200 or response_class(r, r.text) != "ok" or not rules.allowed(_target(r.url)):
         return None
-    return {"soft": True, "url": url}
+    return url
 
 
 def _variants(fetch, pages, hosts, home_host, rules, pause, sleep, late=lambda: False):
@@ -965,13 +975,11 @@ def _variants(fetch, pages, hosts, home_host, rules, pause, sleep, late=lambda: 
     robots.txt соблюдается). Сбой запроса это «нет данных» по этой проверке, а не «дубля нет»."""
     out = {"host": {"status": "no_data", "reason": "вариант адреса не проверялся"},
            "slash": {"status": "no_data", "reason": "страниц для проверки нет", "checked": 0, "duplicates": []}}
-    sent = 0
     home = pages[0]
     scheme = (home.get("url") or "https://").split("://")[0]
     alt_hosts = sorted(h for h in hosts if h != home_host)
     if alt_hosts and isinstance(home.get("status"), int) and home["status"] < 400:
         alt_url = "%s://%s/" % (scheme, alt_hosts[0])
-        sent += 1
         sleep(pause)  # пауза и Crawl-delay действуют и перед первым запросом варианта (приемка «сломай»)
         try:
             r = fetch(alt_url, PAGE_LIMIT)
@@ -1003,10 +1011,9 @@ def _variants(fetch, pages, hosts, home_host, rules, pause, sleep, late=lambda: 
             candidates.append((p["url"], alt))
     checked, duplicates = 0, []
     for url, alt in candidates:
-        if sent >= MAX_VARIANT_REQUESTS or late():
+        if late():
             break
         sleep(pause)
-        sent += 1
         try:
             r = fetch(alt, PAGE_LIMIT)
         except ProbeError:

@@ -63,6 +63,9 @@ def match(pattern, path):
     return not last or path.find(last, pos) >= 0
 
 
+_FILE = re.compile(r"\.(?!html?\b)[a-z0-9]+[*$]*$", re.I)  # `Allow: /*.css$`, `/robots.txt`: открыт файл, а не раздел
+
+
 def _agent(value):
     """Имя робота из строки User-agent: версия и хвост не учитываются (`Googlebot/2.1` это googlebot)."""
     value = value.lower()
@@ -132,8 +135,8 @@ class Rules:
         кроме главной и названных разделов (`Disallow: /`, `Allow: /$`, `Allow: /catalog/`), закрытым не считается."""
         if any(self.allowed(path, agent) for path in PROBE_PATHS):
             return False
-        rules = [rule for group in self._group(agent) for rule in group[1]]
-        opened = any(kind == "allow" and pattern not in ("", "/$") for kind, pattern in rules)
+        allow = [pattern for group in self._group(agent) for kind, pattern in group[1] if kind == "allow"]
+        opened = any(p not in ("", "/$") and not _FILE.search(p) for p in allow)
         return not (opened and self.allowed("/", agent))
 
     def delay(self, agent="echoai"):

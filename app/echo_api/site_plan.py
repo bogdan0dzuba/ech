@@ -314,6 +314,9 @@ def _canon_of(p):
     return p.get("canonical") or p.get("canonical_header")
 
 
+_PAGE_ID = re.compile(r"[?&](?:p|id|cat|item|(?:page|post|product)_?id)=", re.I)  # запрос называет саму страницу, а не вид списка
+
+
 def _c_canonical(site, src, engine, out, cover):
     pages = [p for p in site.got if _indexable(p) and _canon_of(p)]
     seen = [p for p in site.got if _has_html(p)]
@@ -342,7 +345,7 @@ def _c_canonical(site, src, engine, out, cover):
         row = "%s → %s" % (_short(p["url"]), target[:120] if foreign else _short(target))
         if t is not None and (not _has_html(t) or t.get("noindex")):
             broken.append(row)
-        elif _key(target) != _key(p["url"]).partition("?")[0]:  # сортировка и фильтр указывают на сам раздел: так и надо
+        elif _key(target) != _key(p["url"]).partition("?")[0] or _PAGE_ID.search(p["url"]):  # сортировка и фильтр: так и надо
             other.append(row)
     for cid, rows, sev, group in (("canonical_broken", broken, "error", "indexing"), ("canonical_other", other, "info", "indexing")):
         if rows:
@@ -371,8 +374,9 @@ def _c_redirects(site, src, engine, out, cover):
     chain = ["%s: %d переадресации" % (_short(p.get("requested") or p["url"]), p["redirects"]) for p in have if p["redirects"] >= 2]
     internal = []
     for p in have:
-        if p.get("requested") and site.inbound.get(_key(p["requested"])):
-            n = len(site.inbound[_key(p["requested"])])
+        # ссылка именно на этот адрес: _key не различает http, www и слеш в конце, а переадресация часто только в них
+        n = sum(1 for s in site.inbound.get(_key(p["requested"]), ()) if p["requested"] in s["links"]) if p.get("requested") else 0
+        if n:
             internal.append("%s → %s (ссылок: %d)" % (_short(p["requested"]), _short(p["url"]), n))
     for cid, rows, sev in (("redirect_chain", chain, "warning"), ("internal_redirects", internal, "info")):
         if rows:
@@ -395,7 +399,7 @@ def _c_sitemap(site, src, engine, out, cover):
     errors = [_short(u) for u, p in found if not _has_html(p) and p["status"] >= 400 and not _blocked(p) and p["status"] not in (401, 403, 429)]
     noindex = [_short(u) for u, p in found if _has_html(p) and p.get("noindex")]
     # адрес из карты переадресует (в том числе с http на https или на другой путь): в карте должны стоять конечные адреса
-    redirects = ["%s → %s" % (_short(u), _short(p["url"])) for u, p in found if _has_html(p) and p.get("requested") == u]
+    redirects = ["%s → %s" % (_short(u), _short(p["url"])) for u, p in found if _indexable(p) and p.get("requested") == u]
     if not found:
         for cid in ids[:3]:
             cover.append(_cover(cid, TITLES[cid], "indexing", "no_data", "адреса из карты в обход не попали"))
@@ -493,6 +497,8 @@ def _no_links(site, src, engine, out, cover):
     """Страница без единой внутренней ссылки. Только страницы, прочитанные целиком (ссылки не обрезаны), открытые для
     индексации и не оболочки со скриптом: у оболочки ссылки появляются после запуска скриптов."""
     pool = [p for p in site.got if _indexable(p) and "links" in p and not p.get("js_shell")]
+    if len(site.pages) == 1 and site.crawl.get("found") == 1:
+        pool = []  # сайт из одной страницы: ссылаться не на что
     rows = [_short(p["url"]) for p in pool if not p.get("links_hidden")
             and not [t for t in p["links"] if _key(t) != _key(p["url"])]]
     cid = "no_outgoing_links"
@@ -500,7 +506,7 @@ def _no_links(site, src, engine, out, cover):
         out.append(_item(cid, "links", "warning", TITLES[cid], "%s: %d из %d страниц" % (TITLES[cid], len(rows), len(pool)), rows,
                          len(rows), len(pool), src, engine))
     cover.append(_cover(cid, TITLES[cid], "links", "problem" if rows else ("ok" if pool else "no_data"),
-                        None if pool else "нет страниц, у которых прочитаны все ссылки", src))
+                        None if pool else "на сайте одна страница или ссылки прочитаны не все", src))
 
 
 def _norm_desc(p):

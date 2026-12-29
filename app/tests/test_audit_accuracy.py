@@ -56,6 +56,8 @@ ALL, YANDEX, GOOGLE = "blocks_all", "blocks_yandex", "blocks_google"
     ("User-agent: Yandex\nDisallow:\n\nUser-agent: YandexBot\nDisallow: /\n", {YANDEX}),
     ("User-agent: *\nDisallow: /\nAllow: /$\n", {ALL, YANDEX, GOOGLE}),  # открыта одна главная
     ("User-agent: *\nDisallow: /\nAllow: /$\nAllow: /catalog/\n", set()),  # открыто нужное, остальное закрыто нарочно
+    ("User-agent: *\nDisallow: /\nAllow: /$\nAllow: /*.css$\nAllow: /sitemap.xml\n", {ALL, YANDEX, GOOGLE}),  # файлы это не страницы
+    ("User-agent: *\nDisallow: /\nAllow: /$\nAllow: /about.html$\n", set()),
     ("User-agent: *\nDisallow: /\nAllow: /catalog/\n", {ALL, YANDEX, GOOGLE}),  # главная закрыта
     ("User-agent: *\nDisallow: /*\n", {ALL, YANDEX, GOOGLE}),
     ("User-agent: *\nDisallow: /*?\nDisallow: /cart\n", set()),
@@ -144,6 +146,8 @@ def test_utf8_cut_in_the_middle_of_a_letter_stays_utf8():
 
 @pytest.mark.parametrize("body,contacts", [
     ("Звоните: 8 (800) 555-35-35", True), ("+7 (495) <b>123-45-67</b>", True), ("<p>+74951234567</p>", True), ("8‑916‑123‑45‑67", True),
+    ("(495) 123-45-67", True), ("7 (495) 123-45-67", True), ("(4852) 12-34-56", True), ("+7.495.123.45.67", True), ("8 495 123–45–67", True),
+    ("<a href='https://wa.me/74951234567'>Написать</a>", True), ("Обмен 08.03.2024 08.03.2025 (2024) 1234567", False),
     ("+375 29 123-45-67", True), ("Пишите на <span>info@shop.example</span>", True), ("<a href='tel:112'>112</a>", True),
     ("Продали 8 000 000 штук", False), ("ИНН 780412345678, ОГРН 1027800000000", False), ("Цена 8 990 руб., было 9 990", False),
     ("Работаем с 2010 по 2026 год, 8 лет", False), ("Цена @ опт", False), ("<script>var a='info@shop.example'</script>", False),
@@ -367,6 +371,92 @@ def test_copies_redirects_and_sitemap_conflicts():
     assert "page_noindex" not in issues and issues["dup_slash"]["pages"] == ["/slash"]
 
 
+def test_one_breakage_is_one_finding_even_after_a_redirect():
+    pages = {"/": html("Главная", ["/a"]), "/a": html("Чай", ["/"]), "/o": ("to", "/dead"), "/n": ("to", "/closed"),
+             "/closed": html("Вход", ["/"], "<meta name=robots content=noindex>")}
+    issues = report(pages, sitemap=["/", "/a", "/o", "/n"])[0]
+    assert issues["sitemap_errors"]["pages"] == ["/o"] and issues["sitemap_noindex"]["pages"] == ["/n"]
+    assert not {"page_status", "page_noindex", "sitemap_redirects"} & set(issues)
+
+
+def test_right_links_are_not_blamed_for_an_old_address_in_the_sitemap():
+    pages = {"/": html("Главная", ["/a/"]), "/a": ("to", "/a/"), "/a/": html("Чай", ["/"])}
+    issues = report(pages, sitemap=["/", "/a"])[0]
+    assert issues["sitemap_redirects"]["pages"] == ["/a → /a/"] and "internal_redirects" not in issues
+    linked = report(dict(pages, **{"/": html("Главная", ["/a"])}))[0]
+    assert linked["internal_redirects"]["pages"] == ["/a → /a/ (ссылок: 1)"]
+
+
+def test_one_page_site_is_not_told_to_link_somewhere():
+    assert "no_outgoing_links" not in report({"/": html("Главная", ["#order", "tel:+74951234567", "/price.pdf"])})[0]
+    two = report({"/": html("Главная", ["/a"]), "/a": html("Чай")})[0]
+    assert two["no_outgoing_links"]["pages"] == ["/a"]
+
+
+def test_page_with_an_id_in_the_query_may_not_point_to_the_home_page():
+    to_home = "<link rel=canonical href='/'>"
+    pages = {"/": html("Главная", ["/?page_id=2", "/?sort=1"]), "/?page_id=2": html("Чай", ["/"], to_home),
+             "/?sort=1": html("Главная", ["/"], to_home)}
+    assert report(pages)[0]["canonical_other"]["pages"] == ["/?page_id=2 → /"]
+
+
+@pytest.mark.parametrize("home", [html("Главная"), html("Главная", ["/a"]), (200, "%PDF", "application/pdf")])
+def test_huge_crawl_delay_never_puts_the_queue_to_sleep(home):
+    naps, calls = [], []
+
+    def fetch(url, _limit):
+        calls.append(url)
+        if url.endswith("/robots.txt"):
+            return sp.Response(url, 200, [], b"User-agent: *\nCrawl-delay: 80000\n", False, [], 1)
+        body, kind = (home[1], home[2]) if isinstance(home, tuple) else (home, "text/html")
+        if url.endswith("/sitemap.xml"):
+            body, kind = "<urlset><url><loc>%s/b</loc></url></urlset>" % HOST, "text/xml"
+        return sp.Response(url, 200, [("content-type", kind)], body.encode(), False, [], 1)
+
+    probe = dict(PROBE, final_url=HOST + "/", url=HOST,
+                 sitemap={"status": "ok", "exists": isinstance(home, tuple), "url": HOST + "/sitemap.xml"})
+    crawl = audit_crawl.crawl(probe, fetch=fetch, sleep=naps.append, detail=True, missing=True)
+    assert naps == [] and [c for c in calls if not c.endswith((".txt", ".xml"))] == [HOST + "/"]
+    assert crawl["missing"] is None and crawl["variants"] is None
+
+
+def test_bad_certificate_does_not_stop_the_crawl_over_http():
+    plain, calls = HOST.replace("https://", "http://"), []
+
+    def fetch(url, _limit):
+        calls.append(url)
+        if not url.startswith("http://"):
+            raise sp.ProbeError("tls", "x")
+        kind, body = "text/html", html("Главная", [HOST + "/a"])
+        if url.endswith("/sitemap.xml"):
+            kind, body = "text/xml", "<urlset><url><loc>%s/b</loc></url></urlset>" % HOST
+        return sp.Response(url, 404 if url.endswith(".txt") else 200, [("content-type", kind)], body.encode(), False, [], 1)
+
+    probe = dict(PROBE, final_url=plain + "/", url=plain, sitemap={"status": "ok", "exists": True, "url": plain + "/sitemap.xml"})
+    got = audit_crawl.crawl(dict(probe, tls="expired"), fetch=fetch, sleep=lambda _s: None)
+    assert [p["url"] for p in got["pages"]] == [plain + "/", plain + "/b", plain + "/a"]
+    calls.clear()
+    audit_crawl.crawl(probe, fetch=fetch, sleep=lambda _s: None)  # сертификат в порядке: адреса сайта не меняем
+    assert HOST + "/a" in calls
+
+
+def test_canonical_with_nul_does_not_hang_the_report(db):
+    def fetch(url, _limit):
+        text = "нет" if url.endswith(".txt") else html("Главная", head="<link rel=canonical href='/z\x00q'>")
+        return sp.Response(url, 404 if url.endswith(".txt") else 200, [("content-type", "text/html")], text.encode(), False, [], 1)
+
+    def prober(_url):
+        return dict(PROBE, final_url=HOST + "/", url=HOST)
+
+    prober.crawl = lambda probe, progress=None: audit_crawl.crawl(probe, fetch=fetch, sleep=lambda _s: None, detail=True)
+    row = audit_service.AuditReport(key_sha256=audit_service.key_hash("nul"), host="shop.ru", url=HOST, status="queued")
+    db.add(row)
+    db.commit()
+    audit_service._run_job(row.id, HOST, True, prober)
+    db.refresh(row)
+    assert row.status == "done" and "/ → /zq" in str(row.result["pages"])
+
+
 def test_soft_404_and_answers_that_prove_nothing():
     home = {"/": html("Главная")}
     assert report(home, other=html("Не найдено"))[0]["soft_404"]["severity"] == "warning"
@@ -384,14 +474,28 @@ def test_extra_requests_stop_at_the_deadline_and_obey_robots():
     def clock():
         return now[0]
 
-    def progress(*_a):  # последнее чтение страницы закончилось ровно к сроку
-        now[0] = 90.0
+    for at in (90.0, 89.7):  # до срока меньше паузы: ждать ее уже незачем
+        now[0] = 0.0
 
-    assert not [c for c in report(pages, crawl={"clock": clock, "progress": progress, "max_pages": 1})[1] if "proverka" in c]
+        def progress(*_a, at=at):  # последнее чтение страницы закончилось ровно к сроку
+            now[0] = at
+
+        late = report(pages, crawl={"clock": clock, "progress": progress, "max_pages": 2})[1]
+        assert not [c for c in late if "proverka" in c or c.endswith("/a/")]
     closed = dict(pages, **{"/robots.txt": (200, "x")})
     assert [c for c in report(closed)[1] if "proverka" in c]
     rules = robots_txt.Rules("User-agent: *\nDisallow: /echo-ai-\n")
     assert audit_crawl._missing_page(pytest.fail, HOST + "/", rules, 0, pytest.fail, lambda: False) is None
+
+    def to_cart(_url, _limit):
+        return sp.Response(HOST + "/cart", 200, [("content-type", "text/html")], html("Корзина").encode(), False, [], 1)
+
+    closed_cart = robots_txt.Rules("User-agent: *\nDisallow: /cart\n")
+    assert audit_crawl._missing_page(to_cart, HOST + "/", closed_cart, 0, lambda _s: None, lambda: False) is None
+    plain = audit_crawl.crawl(dict(PROBE, final_url=HOST + "/", url=HOST), fetch=lambda url, _l: (
+        pytest.fail(url) if "proverka" in url else sp.Response(url, 200, [("content-type", "text/html")], html("Чай").encode(), False, [], 1)),
+        sleep=lambda _s: None, detail=True)
+    assert plain["missing"] is None  # план оптимизации о несуществующем адресе не спрашивает
 
 
 def test_report_without_pages_is_left_alone(monkeypatch):

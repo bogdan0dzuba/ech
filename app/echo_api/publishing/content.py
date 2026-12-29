@@ -167,6 +167,18 @@ def site_started(db, article_id) -> bool:
     return _started(_pub(db, article_id, "site"))
 
 
+# ссылка статьи на страницу своего сайта, которой нет (решение __PR__): статья ждет, затем ее отдают человеку
+DEAD_LINK, DEAD_LINK_STOP = "dead_link", "dead_link_stop"
+
+
+def forget_dead_link(pub: Publication | None) -> None:
+    """Текст статьи сменился: прежняя мертвая ссылка его не держит, повтор человеком не нужен. Начатую не трогаем."""
+    if pub is None or _started(pub) or (pub.last_reason or "").split(": ", 1)[0] not in (DEAD_LINK, DEAD_LINK_STOP):
+        return
+    pub.status, pub.last_reason, pub.not_before = "pending", "", None
+    pub.page_checks, pub.needs_human, pub.alert_pending = 0, False, False
+
+
 def file_sha(article=Article):
     """Хеш файла в репозитории. У статьи, которую переделал клиент, свой content_sha256 (rewrite_site.py)."""
     return func.coalesce(article.source_sha256, article.content_sha256)
@@ -270,6 +282,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
         art.publish_after, art.price_sha = item.publish_after, _price_sha(db, client_id, item)
         art.status, art.updated_at = "in_review", now
+        forget_dead_link(site)
     elif art.source_sha256 is None:
         if art.body_md != item.body_md:
             art.body_md = item.body_md  # статья импортирована до миграции 0073: тот же файл, тот же хеш, текст для каналов дописан

@@ -43,7 +43,7 @@ import uuid
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import and_, case, distinct, func, not_, or_, select, text, update
@@ -91,6 +91,8 @@ from .base import (
 )
 from .channels import blog_target
 from .content import (
+    DEAD_LINK,
+    DEAD_LINK_STOP,
     MERGE_STOPPED,
     MERGE_TRIES,
     audit,
@@ -105,15 +107,15 @@ from .mdrender import render_markdown
 from .repo_format import too_heavy
 
 STALE_AFTER = timedelta(minutes=10)
+_WAITS_SINCE = re.compile(DEAD_LINK + r": с (\d{4}-\d\d-\d\d) ")
 _MEDIA_STEM = re.compile(r"([A-Za-z0-9._-]+)\.media/")  # каталог картинок статьи в ссылках markdown (importer)
 RECONCILE_DELAY = timedelta(seconds=RECONCILE_MIN_DELAY)
 RECONCILE_BACKOFF = timedelta(minutes=30)
 PAGE_RETRY = timedelta(hours=1)
 MAX_PAGE_CHECKS = 24  # проверок страницы статьи раз в час днем (publish_pace.send_time) до failed с оповещением
 # ссылка статьи на страницу своего сайта, которой нет (решение __PR__): статья ждет, пока страница откроется
-DEAD_LINK, DEAD_LINK_STOP = "dead_link", "dead_link_stop"
 LINK_RETRY = timedelta(hours=3)
-MAX_LINK_CHECKS = 28  # днем (publish_pace.send_time) выходит четыре в сутки: около семи суток до failed
+LINK_MAX = timedelta(days=7)  # ждет дольше: failed, решает человек
 MAX_ATTEMPTS = 3          # попыток всего на строку до failed (первая и два повтора после NotSent)
 MAX_AUTO_FROM_UNKNOWN = 1  # автоповторов после сверки not_found на строку; дальше решает человек
 # в пределе считаются попытки за сутки, после которых пост вышел или мог выйти: failed тоже, если строка была в unknown
@@ -188,7 +190,8 @@ AWAITING_ALERTS = {
                          "совпали с нашей статьей: проверьте страницу",
     DEAD_LINK: "статья ссылается на страницу сайта, которой нет: сама выйдет, когда страница откроется, или исправьте "
                "ссылку в тексте",
-    DEAD_LINK_STOP: "страница, на которую ссылается статья, не открылась за 7 суток: исправьте ссылку и повторите",
+    DEAD_LINK_STOP: "статья 7 суток ждала страницу сайта, на которую ссылается: исправьте ссылку в тексте или верните "
+                    "страницу и повторите",
     "blog_target_gone": "статья ждала страницы в блоге, но блог выключен, не подтвержден или сменил имя: решите судьбу статьи",
 }  # строки awaiting с открытым PR (предел одновременно открытых)
 BLOG_LATE = ("blog_not_live_48h", "blog_mismatch_48h")  # страница блога не подтверждена за 48 часов
@@ -921,6 +924,15 @@ class Publisher:
 
     def _dead_own_link(self, c) -> str:
         """Страница своего сайта, на которую ведет статья и которой нет (решение __PR__), или пусто."""
+        dead = self._ask_own_links(c)
+        if not dead:  # ждать больше нечего: недоставленное оповещение о ссылке стало бы рассказом о сбое, которого не было
+            with self._sessions() as db, db.begin():
+                db.execute(update(Publication).where(
+                    Publication.id == c.publication_id, Publication.attempt_id == c.attempt_id,
+                    Publication.last_reason.startswith(DEAD_LINK + ": ")).values(last_reason="", alert_pending=False))
+        return dead
+
+    def _ask_own_links(self, c) -> str:
         with self._sessions() as db:
             site_url = db.scalar(select(Site.url).where(Site.client_id == c.client_id)) or ""
             target = db.scalar(select(Publication.target).where(Publication.id == c.publication_id))
@@ -931,18 +943,23 @@ class Publisher:
         return self._dead_link(urls, self._own_blog_fetcher(blog) if blog else None)
 
     def _wait_for_link(self, c: Claimed, dead: str, report: RunReport) -> str:
-        """Запрос на площадку не уходил, попытка не потрачена. Разовый 404 бывает во время выкладки сайта, поэтому
-        команде пишем со второй проверки подряд. Другая страница это новый счет: текст поправили или открылась прежняя."""
-        waiting = ("%s: %s" % (DEAD_LINK, dead))[:300]
+        """Запрос на площадку не уходил: строка такая, как до захвата, иначе она занимала бы место в суточном пределе.
+        Разовый 404 бывает во время выкладки сайта, поэтому команде пишем со второй проверки. Срок идет с первой (ее день
+        стоит в причине) и общий на все ссылки статьи: мертвые страницы могут отвечать через раз. Сбрасывает его новый
+        текст (content.forget_dead_link)."""
         with self._sessions() as db:
-            same = db.scalar(select(Publication.last_reason).where(Publication.id == c.publication_id)) == waiting
-        checks, now = (c.page_checks if same else 0) + 1, self._clock()
+            reason = db.scalar(select(Publication.last_reason).where(Publication.id == c.publication_id)) or ""
+        now = self._clock()
+        before = _WAITS_SINCE.match(reason)
+        since, checks = (before[1], c.page_checks + 1) if before else (_day(now), 1)
+        same = dict(target=c.prev_target, reconcile_after=c.prev_reconcile_after, page_checks=checks,
+                    attempt_started_at=c.prev_attempt_started_at, attempt_sha256=c.prev_attempt_sha256)
         report.add("dead_link")
-        if checks >= MAX_LINK_CHECKS:
+        if date.fromisoformat(_day(now)) - date.fromisoformat(since) >= LINK_MAX:
             return self._outcome(c, "failed", report, last_reason=("%s: %s" % (DEAD_LINK_STOP, dead))[:300],
-                                 page_checks=checks, needs_human=True)
-        return self._outcome(c, "pending", report, last_reason=waiting, page_checks=checks, attempt_id=None,
-                             not_before=now + LINK_RETRY,
+                                 needs_human=True, **same)
+        return self._outcome(c, "pending", report, last_reason=("%s: с %s %s" % (DEAD_LINK, since, dead))[:300],
+                             attempt_id=None, not_before=now + LINK_RETRY, **same,
                              **(raise_alert(c.attempt_id, now=now) if checks == 2 else {}))
 
     def _follow_blog(self, pub, art, now, report) -> None:

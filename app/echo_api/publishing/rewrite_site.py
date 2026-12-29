@@ -22,7 +22,7 @@ from echo_api.models import Article, ArticleMedia
 
 from . import crosspost, media, post_calls, prices, promo, rewrite
 from .announce import _MONEY
-from .content import out_of_reach
+from .content import _pub, forget_dead_link, out_of_reach
 from .marker import sha256_text
 from .mdrender import render_markdown
 from .repo_format import too_heavy
@@ -240,6 +240,7 @@ def _put(db: Session, art: Article, channel: str, text: str, now: datetime) -> N
     art.price_sha = art.price_sha if fresh is not None and art.price_sha is not None else fresh
     art.approved_sha256, art.approved_at, art.approved_by = None, None, None
     art.status, art.client_comment, art.updated_at = "in_review", None, now
+    forget_dead_link(_pub(db, art.id, "site"))
     db.flush()
 
 

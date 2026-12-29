@@ -27,7 +27,7 @@ describe("метка строки «Ждет решения» (решение 81
     // незнакомый код строкой не показываем (он в подсказке), свободный текст ошибки остается (Issue #905)
     expect(publicationStatusView({ status: "awaiting", reason: "pr_open" }).reason).toBe("причина не расшифрована");
     expect(publicationStatusView({ status: "failed", reason: "telegram: пост не принят к отправке" }).reason).toBe("Telegram: пост не принят к отправке");
-    expect(publicationStatusView({ status: "failed", reason: "dead_link_stop: https://site.ru/a" }).reason).toMatch(/^страница, на которую ссылается статья.*: https:\/\/site\.ru\/a$/);
+    expect(publicationStatusView({ status: "failed", reason: "dead_link_stop: https://site.ru/a" }).reason).toMatch(/^статья 7 дней ждала страницу сайта.*: https:\/\/site\.ru\/a$/);
     // имя класса ошибки и коды-приставки человеку не показываем (Issue #1778)
     const reason = (r: string) => publicationStatusView({ status: "failed", reason: r }).reason;
     expect(reason("Rejected: telegram: пост не принят к отправке")).toBe("Telegram: пост не принят к отправке");

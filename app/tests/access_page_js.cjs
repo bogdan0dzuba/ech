@@ -16,7 +16,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     select() { this.selected = true; }
   }
   const elements = Object.fromEntries(
-    ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done', 'wpoff', 'intro', 'retry'].map(id => [id, new Element()])
+    ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done', 'wpoff', 'intro', 'retry', 'asker'].map(id => [id, new Element()])
   );
   const document = {
     getElementById: id => elements[id],
@@ -63,7 +63,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const step = (status, reason = null) => ({status, reason});
-const status = {domain:'example.org', yandex:step('pending'), google:step('pending'), google_available:true};
+const status = {domain:'example.org', yandex:step('pending'), google:step('pending'), google_available:true, asker:{staff:true}};
 // права Яндекса названы до ухода на его страницу
 const rights = page => {
   const box = page.card(0).children.find(c => c.tag === 'details');
@@ -125,6 +125,34 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.doesNotMatch(adds.text(1), /только читаем/);
   assert.match(adds.text(1), /сами добавим его и подтвердим.*поставьте все галочки/);
   assert.match(adds.text(1), /увидит сотрудник Echo AI.*вы соглашаетесь/);
+  // ссылку выпустил клиент, а не сотрудник: кто просит, видно до карточек, о сотруднике ни слова
+  const askedBy = page => page.elements.asker.children.map(c => c.textContent).join(' | ');
+  assert.equal(adds.elements.asker.hidden, true);
+  const mate = {staff:false, project:'Ромашка', hint:'i•••@m•••.ru'};
+  for (const google_add of [false, true]) {
+    const alien = setup('#secret', {replies: [{...status, google_add, asker:mate}, {...status, held:true, asker:mate}, status]});
+    await settle();
+    assert.equal(alien.elements.asker.hidden, false);
+    // название пишет он сам: наши слова раньше него и отдельной строкой
+    assert.match(askedBy(alien), /^Доступ просит клиент Echo AI, а не наша команда\. \| .*i•••@m•••\.ru \| .*пишет сам клиент: Ромашка \| .*только если знаете/);
+    assert.match(alien.text(1), /видны тому, кто просит доступ, и участникам его проекта.*вы соглашаетесь/);
+    assert.doesNotMatch(askedBy(alien) + alien.text(0) + alien.text(1), /сотрудник/);
+    await alien.back(); await settle(); // работу остановили: кто просит, по-прежнему видно, и строки не двоятся
+    assert.equal(alien.elements.asker.children.length, 4);
+    await alien.back(); await settle(); // роль на сервере стала другой: прежних слов не остается
+    assert.equal(alien.elements.asker.hidden, true);
+    assert.match(alien.text(1), /увидит сотрудник Echo AI/);
+  }
+  for (const asker of [undefined, {staff:'true'}, {staff:false, project:null, hint:null}]) { // неизвестно кто: не сотрудник
+    const vague = setup('#secret', {replies: [{...status, asker}]});
+    await settle();
+    assert.doesNotMatch(askedBy(vague) + vague.text(1), /сотрудник|null|undefined/);
+    assert.equal(vague.elements.asker.hidden, !asker);
+    if (asker) assert.match(askedBy(vague), /^Мы не можем подтвердить, кто просит доступ/);
+  }
+  const gapped = setup('#secret', {replies: [{...status, asker:mate, google:{...step('connected'), gap:['gsc'], gap_skipped:false}}]});
+  await settle();
+  assert.match(gapped.text(1), /видны тому, кто просит доступ/);
   // галочек в окне Google сначала нет: клиенту, который их не поставил, нельзя советовать «оставьте»
   const unticked = setup('#secret', {replies: [{...status, google:{...status.google, status:'failed', reason:'scopes'}}]});
   await settle();

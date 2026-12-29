@@ -730,12 +730,17 @@ export interface ArticleSummary {
   auto_accept?: boolean;
   /** Дата наступила, но перед первой статьей ждем числа сайта для исходного среза (решение 1313). Нет поля: не ждем. */
   waits_numbers?: boolean;
+  /** Почему готовая статья не выйдет сама в назначенный день. Нет поля: ничего не мешает. */
+  stopped?: ReleaseStop | null;
 }
+/** Что держит выход статей на сайт (app/echo_api/release_stop.py). */
+export type ReleaseStop = "paused" | "place" | "setup" | "index" | "publisher" | "merge";
 /** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. can_enable: включить может владелец проекта. */
 export interface AutoAccept {
   enabled: boolean;
   turned_off: boolean;
   can_enable?: boolean;
+  stopped?: ReleaseStop | null;
 }
 export type ArticleSiteState =
   // held: PR держит запрет новых статей (docs/PAGE-WATCH.md, раздел 3), сольем сами
@@ -2845,7 +2850,7 @@ export interface HomeResults {
   planned: {
     month: { from: string; to: string; due: number | null; published: number | null; remaining: number | null } | null;
     package: boolean;
-    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null; waits_numbers?: boolean }[];
+    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null; waits_numbers?: boolean; stopped?: ReleaseStop }[];
     queue_total: number;
     revising: number;
     edits_waiting: number;

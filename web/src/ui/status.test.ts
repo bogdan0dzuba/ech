@@ -28,6 +28,12 @@ describe("articleDateCaption (A-UI-01)", () => {
     expect(articleDateCaption("scheduled", D, fmt, null, true)).toBe("Выйдет, когда соберем числа сайта");
     expect(articleDateCaption("scheduled", D, fmt, { ready: false, kind: "blog", reason: "no_access" }, true)).toBe("Не выйдет, пока не подключен блог");
   });
+  it("выпуск стоит: дату не обещаем", () => {
+    expect(articleDateCaption("approved", D, fmt, null, false, "index")).toBe("Готова, ждет выпуска");
+    expect(articleDateCaption("approved", D, fmt, null, true, "publisher")).toBe("Готова, ждет выпуска");
+    expect(articleDateCaption("approved", D, fmt, null, false, "merge")).toBe(`Придет запросом в GitHub: d(${D})`);
+    expect(articleDateCaption("published", D, fmt, null, false, "index")).toBe(`Опубликована: d(${D})`);
+  });
   it("без даты подписи нет", () => {
     expect(articleDateCaption("scheduled", null, fmt)).toBeNull();
   });

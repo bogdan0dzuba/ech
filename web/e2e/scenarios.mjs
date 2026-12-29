@@ -577,8 +577,9 @@ export const scenarios = {
     await go("/articles?mock_repo=app");
     await page.getByLabel("Статус статьи").waitFor();
     // без автослияния статьи сами не выходят: строка на «Статьях» говорит это (решение 911, пункт 8)
-    await page.locator('[data-blog-status-line="connected"]').waitFor();
-    check(await page.getByText("Подключение работает, но статьи сами пока не выходят.").isVisible(), "на «Статьях» не обещаем выход без автослияния");
+    await page.locator('[data-release-stop="merge"]').waitFor();
+    check((await page.getByText(/выходят на сайт сами|Выйдет:/).count()) === 0, "на «Статьях» не обещаем выход без автослияния");
+    check((await page.locator("[data-blog-status-line]").count()) === 0, "о выходе статей одно сообщение");
   },
 
   // Решение 768, остаток блога на поддомене (случай Лиды): был начат поддомен, потом клиент ответил «в разделе сайта».

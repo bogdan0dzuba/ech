@@ -23,7 +23,7 @@ from echo_api import (
     service_package,
     work_access,
 )
-from echo_api.api_routes import Current, current, decider, owner, still_owner
+from echo_api.api_routes import Current, current, decider, owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
 from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
@@ -586,7 +586,6 @@ def put_call(article_id: str, channel: str, body: CallBody, cur: Current = Depen
     """Призыв клиента в конце поста: этого или всех в этой сети (every). Пустой text убирает его."""
     person_first(db, cur.user.id)
     content.lock_client(db, cur.client.id)  # раньше чтения статьи: импорт и публикатор ждут решения
-    still_owner(db, cur)
     art = _article(db, cur.client.id, article_id)
     if art is None or channel not in crosspost.CHANNELS:
         return _error("not_found", 404)

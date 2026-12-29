@@ -15,7 +15,7 @@ import unicodedata
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import String, and_, cast, delete, func, literal, or_, select, tuple_
+from sqlalchemy import String, and_, cast, delete, func, literal, or_, select, tuple_, update
 from sqlalchemy.orm import Session, aliased
 
 from echo_api import telegram_publisher
@@ -175,8 +175,8 @@ def longest_for(db: Session, client_id, article_id, channel: str) -> str:
 
 
 def _issued(pub):
-    """Текст поста выдан человеку: номер за ним, отметки «Вышло» может еще не быть."""
-    return and_(pub.mode == "manual", pub.post_number.is_not(None))
+    """Пост ждет, а номер у него уже есть: текст выдан человеку или площадка разово отказала и он уйдет снова. Номер за ним."""
+    return and_(pub.status == "pending", pub.post_number.is_not(None))
 
 
 def number(db: Session, client_id, article_id, channel: str, *, sending: bool = False) -> int:
@@ -227,13 +227,23 @@ def last(db: Session, client_id, channel: str) -> str:
 
 def put(db: Session, client_id, article_id, channel: str, text: str, *, user_id, now: datetime, every: int = 1,
         template_id=None) -> None:
-    """Записать призыв поста или правило сети (article_id None). Пустой текст у поста значит «без призыва, даже если есть общий»."""
+    """Записать призыв поста или правило сети (article_id None; template_id: какая подпись его ставит). Пустой текст у поста значит «без призыва, даже если есть общий»."""
     row = _row(db, client_id, channel, article_id)
     if row is None:
         row = PostCall(id=uuid.uuid4(), client_id=client_id, article_id=article_id, channel=channel)
         db.add(row)
-    row.text, row.every, row.template_id, row.updated_by, row.updated_at = text, every, template_id, user_id, now
+    row.text, row.every, row.updated_by, row.updated_at = text, every, user_id, now
     db.flush()
+    if article_id is None:
+        _named(db, client_id, channel, template_id)
+
+
+def _named(db: Session, client_id, channel: str, template_id) -> None:
+    """Отметить подпись, которую ставит правило сети. None: такой нет, правило выключено или написано прямо в посте."""
+    mine = and_(CallTemplate.client_id == client_id, CallTemplate.channel == channel)
+    db.execute(update(CallTemplate).where(mine, CallTemplate.in_rule).values(in_rule=False))
+    if template_id is not None:
+        db.execute(update(CallTemplate).where(mine, CallTemplate.id == template_id).values(in_rule=True))
 
 
 def templates(db: Session, client_id, channel: str) -> list[CallTemplate]:
@@ -271,10 +281,10 @@ def save_template(db: Session, client_id, channel: str, template_id: str | None,
         db.add(row)
     row.name, row.text = name, text
     db.flush()
-    now_rule = rule(db, client_id, channel)
+    now_rule, named = rule(db, client_id, channel), any(t.in_rule for t in have)
     if every:
         put(db, client_id, None, channel, text, user_id=user_id, now=now, every=every, template_id=row.id)
-    elif now_rule is not None and (now_rule.template_id == row.id or now_rule.template_id is None and now_rule.text == text):
+    elif now_rule is not None and (row.in_rule or not named and now_rule.text == text):
         drop(db, client_id, None, channel)
     return row
 
@@ -282,8 +292,7 @@ def save_template(db: Session, client_id, channel: str, template_id: str | None,
 def delete_template(db: Session, client_id, channel: str, template_id: str) -> bool:
     """Удалить подпись. Стояла сама: правило выключается. Подписи, уже поставленные в отдельные посты, остаются."""
     wanted = _uuid(template_id)
-    row = rule(db, client_id, channel)
-    if wanted is not None and row is not None and row.template_id == wanted:
+    if any(t.id == wanted and t.in_rule for t in templates(db, client_id, channel)):
         drop(db, client_id, None, channel)
     return wanted is not None and db.scalar(delete(CallTemplate).where(
         CallTemplate.id == wanted, CallTemplate.client_id == client_id, CallTemplate.channel == channel)
@@ -294,6 +303,8 @@ def drop(db: Session, client_id, article_id, channel: str) -> None:
     db.execute(delete(PostCall).where(
         PostCall.client_id == client_id, PostCall.channel == channel,
         PostCall.article_id.is_(None) if article_id is None else PostCall.article_id == article_id))
+    if article_id is None:
+        _named(db, client_id, channel, None)
 
 
 # ---------- текст поста ----------

@@ -2268,11 +2268,14 @@ class CallTemplate(Base):
         UniqueConstraint("client_id", "channel", "name", name="uq_call_template_name"),
         CheckConstraint("channel IN ('site', 'dzen', 'tg', 'vk', 'threads')", name="ck_call_template_channel"),
         CheckConstraint("text <> '' AND char_length(text) <= 200", name="ck_call_template_text"),
+        Index("uq_call_template_rule", "client_id", "channel", unique=True, postgresql_where=text("in_rule")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     channel: Mapped[str] = mapped_column(String(8))
     name: Mapped[str] = mapped_column(String(45))
+    # эту подпись ставит правило сети; само правило (текст и как часто) это строка post_call без статьи
+    in_rule: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _ts(default=now)
 
@@ -2286,7 +2289,6 @@ class PostCall(Base):
         ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
                              name="fk_post_call_article"),
         UniqueConstraint("client_id", "channel", "article_id", name="uq_post_call_post"),
-        Index("ix_post_call_template", "template_id", postgresql_where=text("template_id IS NOT NULL")),
         Index("uq_post_call_common", "client_id", "channel", unique=True, postgresql_where=text("article_id IS NULL")),
         CheckConstraint("channel IN ('tg', 'vk', 'threads')", name="ck_post_call_channel"),
         CheckConstraint("char_length(text) <= 200 AND (article_id IS NOT NULL OR text <> '')",
@@ -2299,9 +2301,6 @@ class PostCall(Base):
     channel: Mapped[str] = mapped_column(String(8))
     text: Mapped[str] = mapped_column(Text)
     every: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
-    # из какого сохраненного шаблона взят текст правила; пусто: написан прямо в посте
-    template_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("call_template.id", ondelete="SET NULL"), nullable=True)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
 

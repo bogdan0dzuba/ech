@@ -29,7 +29,7 @@ def _view(db: Session, client_id) -> dict:
                 "templates": [{"id": str(t.id), "name": t.name, "text": t.text} for t in have],
                 # template null: призыв написали прямо в посте, под именем он не сохранен
                 "rule": {"text": rule.text, "every": rule.every,
-                         "template": str(rule.template_id) if rule.template_id is not None else None}
+                         "template": next((str(t.id) for t in have if t.in_rule), None)}
                 if rule is not None else None})
     return {"channels": out}
 

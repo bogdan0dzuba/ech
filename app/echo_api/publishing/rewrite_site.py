@@ -18,9 +18,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import client_seat, labels, work_access
-from echo_api.models import Article, ArticleMedia, AuditLog
+from echo_api.models import Article, ArticleMedia
 
-from . import crosspost, media, post_calls, prices, promo, restore_guard, rewrite
+from . import crosspost, media, post_calls, prices, promo, rewrite
 from .announce import _MONEY
 from .content import approve_article, out_of_reach
 from .marker import sha256_text
@@ -279,7 +279,7 @@ def _back(db: Session, art: Article, channel: str, text: str, state: dict, user_
         setattr(art, key, state[key])
     db.flush()
     if prices.changed(db, art) or not work_access.allows(db, art.client_id, "approve") \
-            or not _decides(db, art.client_id, user_id) or _restored(db, art):
+            or not _decides(db, art.client_id, user_id) or rewrite.restored(db, art):
         return
     if state["approved"]:
         who = rewrite.person(db, state)
@@ -298,13 +298,6 @@ def _back(db: Session, art: Article, channel: str, text: str, state: dict, user_
 def _decides(db: Session, client_id, user_id) -> bool:
     seat = client_seat.joined(db, client_id)
     return client_seat.may_consent(db, client_id, user_id) and (seat is None or seat[1].id == user_id)
-
-
-def _restored(db: Session, art: Article) -> bool:
-    """После восстановления базы эту статью решает клиент (restore_guard)."""
-    return db.scalar(select(AuditLog.id).where(
-        AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id),
-        AuditLog.action == restore_guard.CLIENT_DECIDES).limit(1)) is not None
 
 
 rewrite.KINDS[CHANNEL] = rewrite.Kind(_state, _back, _planned, lambda db, art, channel: text_of(art), _request, _check, _fits, _put,

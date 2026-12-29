@@ -413,7 +413,7 @@ def test_cut_text_keeps_no_piece_of_personal_data(sample, db, value):
 
 def _article_text(db, sample, text, names):
     art = Article(title="Окна", body_md=text)
-    item = {"to_dzen": False}
+    item = {"to_dzen": False, "room": 0}
     [_, asked], *_ = rewrite._request(art, "vk", "короче", "Черновик", item, "", names)
     return asked["content"].split("\n\nЧерновик поста:")[0]
 

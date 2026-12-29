@@ -99,6 +99,17 @@ def test_refused_post_gives_its_number_to_the_next(sample, db):  # noqa: F811
     assert post_calls.number(db, client.id, c, "tg", sending=True) == 4  # третий уже есть
 
 
+def test_post_waiting_for_a_retry_keeps_its_number(sample, db):  # noqa: F811
+    """Площадка отказала разово: пост уйдет снова, его номер другой готовый пост не занимает."""
+    _, client, _ = sample
+    a, b, c = posts(db, client.id, 3)
+    sent(db, a, number=1)
+    sent(db, b, "pending", 2, attempts=1)
+    assert post_calls.number(db, client.id, c, "tg", sending=True) == 3
+    sent(db, c, number=3)
+    assert post_calls.number(db, client.id, b, "tg", sending=True) == 2
+
+
 def test_text_given_to_a_person_takes_a_number(sample, db):  # noqa: F811
     _, client, _ = sample
     a, b = posts(db, client.id, 2)

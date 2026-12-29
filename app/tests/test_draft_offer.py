@@ -25,8 +25,16 @@ from test_draft_rewrite import (  # noqa: F401
 from test_publisher import T0, consent, variant
 from test_rewrite_site import MD, SHORT, art_of, card, file, reply, site  # noqa: F401
 
-from echo_api.models import Article, AppUser, AuditLog, DraftVersion, now
-from echo_api.publishing import content, post_calls, restore_guard, rewrite, rewrite_site, service_publication
+from echo_api.models import AppUser, Article, AuditLog, DraftVersion, now
+from echo_api.publishing import (
+    content,
+    crosspost,
+    post_calls,
+    restore_guard,
+    rewrite,
+    rewrite_site,
+    service_publication,
+)
 
 BETTER = GOOD.replace("Где ошибаются", "Как не ошибиться")
 BOT = "Вопросы можно задать в боте @kuhni_bot"
@@ -369,6 +377,28 @@ def test_posts_stay_when_the_article_is_rewritten_and_kept(site, db):  # noqa: F
     assert keep(web, aid, got["site_draft"]["sha"], "site").json()["announcements"][0]["body"] == before
 
 
+@pytest.mark.parametrize("change", ["channel", "off_and_on", "restored", "prices", None])
+def test_approved_post_returns_approved_only_when_nothing_changed(sample, db, monkeypatch, change):  # noqa: F811
+    """Согласие на свой пост дано этому каналу, этим ценам и этой базе: сменилось что-то, прежний текст ждет."""
+    web, client, aid = sample
+    ask(web, aid, Chat())
+    approve(web, aid, draft(web, aid)["sha"])
+    ask(web, aid, Chat(answer(BETTER)))
+    if change == "channel":
+        consent(db, client.id, "-100777", now=now())
+    if change == "off_and_on":
+        crosspost.revoke(db, client.id, "tg", user_id=None, now=now())
+        consent(db, client.id, "-100123", now=now())
+    if change == "restored":
+        content.audit(db, client.id, restore_guard.CLIENT_DECIDES, role="system", object_id=aid, now=now())
+    if change == "prices":
+        monkeypatch.setattr(rewrite.prices, "changed", lambda *a: True)
+    db.commit()
+    assert keep(web, aid, draft(web, aid)["sha"]).status_code == 200
+    var = var_of(db, aid)
+    assert var.body == GOOD and (var.approved_sha256 == var.content_sha256) is (change is None)
+
+
 # ---------- реклама в просьбе ----------
 
 
@@ -382,8 +412,13 @@ def test_posts_stay_when_the_article_is_rewritten_and_kept(site, db):  # noqa: F
     ("tg", "Текст звучит как реклама, исправь", False), ("tg", "Смягчи продающий тон", False),
     ("tg", "Сократи и убери слово «акция»", False), ("threads", "Похоже на рекламу, нужна польза", False),
     ("tg", "Сделай не менее продающим", True), ("tg", "Не только польза, но и скидка", True),
-    ("tg", "Убери воду и добавь скидку", True), ("tg", "Без воды, но со скидкой", True), ("tg", "Не забудь про скидку", True),
+    ("tg", "Убери воду и добавь скидку", True), ("tg", "Без воды, но со скидкой", True),
+    ("tg", "Не забудь про скидку", True),
     ("tg", "Слишком скучно, сделай продающим", True), ("tg", "Меньше воды, больше рекламы", True),
+    ("tg", "Cкидка на все", True), ("tg", "Не стесняйся, напиши про скидки", True),
+    ("tg", "Предложи купить кухню", True),
+    ("tg", "Позови в магазин", True), ("tg", "Напиши, что дарим мойку", True),
+    ("tg", "Пригласи в бота @kuhni_bot", False),
     ("vk", "Расскажи про наши услуги", False), ("vk", "Добавь скидку 20%", False), ("site", "Добавь скидку", False)])
 def test_ad_in_the_ask(channel, text, refused):
     assert rewrite.ask_ads(channel, text)[1] is refused

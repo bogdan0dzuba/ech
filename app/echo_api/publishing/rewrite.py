@@ -41,7 +41,7 @@ from echo_api.models import (
     Publication,
     Site,
 )
-from echo_api.telegram_publisher import HIDDEN_LINK, MAX_TEXT
+from echo_api.telegram_publisher import HIDDEN_LINK, MAX_TEXT, PostError, article_post
 
 from . import crosspost, post_calls, prices, promo, restore_guard
 from .announce import _MONEY, LIMITS, utf16
@@ -94,8 +94,8 @@ _ASK_NOT_LESS = re.compile(r"\bне\s+(?:менее|меньше|только)\b
 # те же правила, что при отправке (telegram_publisher.article_post, vk_channel.publish): иначе пост утвердят, а он не уйдет
 _HIDDEN = re.compile(HIDDEN_LINK % re.escape(ARTICLE_URL_MARK))
 _SEEN = re.compile(LINK_START + re.escape(ARTICLE_URL_MARK) + LINK_END)
-_BOLD_LINK = re.compile(r"\*\*(\[[^\]\[\n*]+\]\(" + re.escape(ARTICLE_URL_MARK) + r"\))\*\*")  # Telegram не примет
 _MARK_NAME = ARTICLE_URL_MARK.strip("{}")
+_SAMPLE = "https://example.com/a"  # вместо адреса статьи в проверке problems: в пост не попадает
 # {article_url}, {{ ARTICLE_URL }}, [слова](article_url): метка с лишним или потерянным знаком
 _BENT_MARK = re.compile(r"(?<!\$)\{+\s*" + _MARK_NAME + r"\s*\}+|(?<=\]\()" + _MARK_NAME + r"(?=\))", re.I)
 _BENT_LINK = re.compile(r"\[\**([^\]\[\n*]+)\**\]\s?\(\s?" + re.escape(ARTICLE_URL_MARK) + r"\s?\)")  # [**слова**] (метка)
@@ -189,6 +189,7 @@ class Outcome:
     invite: str
     error: str | None
     cost: int
+    tried: tuple = ()  # коды нарушений каждой попытки, без текста: по ним в журнале видна причина отказа
 
 
 # ---------- просьба ----------
@@ -337,8 +338,9 @@ def _system(channel: str, longest: int) -> str:
         "- Пиши по-русски, просто и живо, одному читателю. Без буквы «ё», без хештегов.",
         ("- Об услуге компании можно рассказать в 2-3 предложениях по брифу. Призывов купить, заказать, написать, скидок и "
          "акций нет." if sells else
-         "- Пост только полезный: без рассказа о компании и ее услугах, без «мы» и «наш», без призывов и рекламы."),
-        "- Нет цен и сумм, обещаний результата, слов «лучший», «гарантируем», телефонов, почты и новых имен людей.",
+         "- Пост только полезный: без рассказа о компании и ее услугах, без «мы» и «наш», без призывов и рекламы. "
+         "Просят позвать читателя обратиться, позвонить или написать человеку: в post этого не пиши, остальную просьбу выполни."),
+        "- Нет цен и сумм, обещаний результата, слов «лучший», «гарантируем», «бесплатно», «дешевле», телефонов, почты и новых имен людей.",
         "- Слова %s и %s с номером это скрытые имена и контакты. Где они стоят в черновике, оставь их точно такими же, не "
         "склоняй и номер не меняй. %s из статьи, брифа и просьбы в пост не вставляй. %s из просьбы ставь в той же "
         "форме фразы, что в просьбе: падеж скрытого имени не изменится." % (labels.NAME, labels.OTHER, labels.OTHER, labels.NAME),
@@ -419,24 +421,27 @@ def known_text(art: Article, body: str) -> str:
 
 def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
     """Запрос к нейросети и проверка ответа. Без базы. Неподходящий ответ исправляется, пока есть попытки."""
-    messages, cost, error = list(job.messages), 0, "format"
+    messages, cost, error, tried = list(job.messages), 0, "format", []
     for _ in range(job.tries):
         try:
             reply = chat(key, job.price, messages, job.max_tokens)
         except ai_gateway.Failed as e:
-            return Outcome(None, "", e.code, cost + e.cost)
+            return Outcome(None, "", e.code, cost + e.cost, (*tried, e.code))
         cost += reply.cost
         body, invite, found = kind_of(job.channel).check(reply.text, job)
         if not found:
-            return Outcome(body, invite, None, cost)
+            return Outcome(body, invite, None, cost, tuple(tried))
         error = found[0]
+        tried.append("+".join(found) + (" %d" % post_len(body) if "length" in found and body is not None else ""))
         words = dict(WORDS)
+        if "ad" in found and (named := ad_words(reply.text, job)):
+            words["ad"] += " Уберите или замените: %s." % ", ".join("«%s»" % w for w in named)
         if job.channel in LIMITS and body is not None:
             words["length"] = "Длина текста %d знаков, а нужно от %d до %d." % (post_len(body), MIN_LEN, job.longest)
         messages = [*job.messages, {"role": "assistant", "content": reply.text[:2 * job.max_tokens]},
                     {"role": "user", "content": "Исправьте и верните ответ целиком в том же виде:\n" + "\n".join(
                         "- " + words[code] for code in found)}]
-    return Outcome(None, "", error, cost)
+    return Outcome(None, "", error, cost, tuple(tried))
 
 
 def _request(art: Article, channel: str, wish: str, body: str, item: dict, company: str,
@@ -460,7 +465,7 @@ def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
         return None, "", ["length"]
     if labels.Labels.private(body) - job.allowed:
         return None, "", ["personal"]
-    body = job.names.restore(relink(body, job))
+    body = job.names.restore(relink(rebold(body, job.channel), job))
     # полное имя, телефон или адрес в приглашении: метку не раскрываем, _invite ее не примет, а сам пост останется
     said = invite if labels.Labels.private(invite) else job.names.restore(invite)
     if body is None or said is None:
@@ -492,6 +497,22 @@ def _parse(text: str) -> tuple[str | None, str]:
     return re.sub(r"\n{3,}", "\n\n", body).strip(), " ".join(invite.split())
 
 
+def rebold(body: str, channel: str) -> str:
+    """Выделение, которое Telegram не примет (непарное, пустое, на несколько строк, вокруг строки со ссылкой), снимаем:
+    слова те же, а вторая попытка из-за звездочек стоит клиенту времени и денег. В других сетях разметки нет совсем."""
+    body = re.sub("[\u2028\u2029]", "\n", body)
+    if channel != "tg":
+        return body.replace("**", "")
+    out = []
+    for line in body.split("\n"):
+        parts = line.split("**")
+        around = "](" in line and parts[0::2] and not any("](" in p for p in parts[0::2])  # вся ссылка внутри выделения
+        if len(parts) % 2 == 0 or any(not p.strip() for p in parts[1::2]) or around:
+            line = "".join(parts)
+        out.append(line)
+    return "\n".join(out)
+
+
 def relink(body: str, job: Job) -> str:
     """Ссылку на статью ставит сервер, когда ясно, куда: нейросеть ее потеряла или исказила. Не ясно: текст
     остается как есть, problems вернет его нейросети с замечанием. Своих слов из текста сервер не убирает."""
@@ -510,7 +531,6 @@ def relink(body: str, job: Job) -> str:
     if job.channel != "tg":
         return body
     body = _BENT_LINK.sub(lambda m: "[%s](%s)" % (m[1], ARTICLE_URL_MARK), body)
-    body = _BOLD_LINK.sub(r"\1", body)
     bare = _BARE_LINK.search(body)
     if bare is None:
         return body
@@ -596,6 +616,22 @@ def post_len(body: str) -> int:
     return utf16(body.replace("**", "").replace(ARTICLE_URL_MARK, ""))
 
 
+def ad_rules(job: Job) -> list[re.Pattern]:
+    if job.channel in promo.SELLS:
+        return [_SELL, promo.BOAST, promo.CALL]
+    return [_SELL, promo.BOAST, promo.AD, _OFFER, *([job.brand] if job.brand is not None else [])]
+
+
+def ad_words(reply: str, job: Job) -> list[str]:
+    """Какие слова ответа сделали пост рекламой. Берем из самого ответа, до возврата имен на место меток: нейросети
+    возвращается только то, что она написала. Общее «это реклама» она не понимает и повторяет «бесплатный»."""
+    body = _parse(reply)[0] if job.channel in LIMITS else None
+    if body is None:
+        return []
+    old = job.old.replace("**", "")
+    return sorted({w for rule in ad_rules(job) for w in _said(rule, body.replace("**", "")) - _said(rule, old)})[:8]
+
+
 def problems(body: str, invite: str, job: Job) -> list[str]:
     """Что в новом тексте не так (коды WORDS). Слова, которые уже были в черновике, не нарушение: их приняли раньше."""
     out = []
@@ -614,14 +650,14 @@ def problems(body: str, invite: str, job: Job) -> list[str]:
     # нижний предел без скобок ссылки: так же считает telegram_publisher перед отправкой
     if post_len(_HIDDEN.sub(r"\1", body)) < MIN_LEN or post_len(body) > job.longest:
         out.append("length")
-    rules = [_SELL, promo.BOAST, promo.CALL if job.channel in promo.SELLS else promo.AD]
-    if job.channel not in promo.SELLS:
-        rules.append(_OFFER)
-    if job.brand is not None and job.channel not in promo.SELLS:
-        rules.append(job.brand)
-    out += shared_problems(body, job, rules, _MONEY)
+    out += shared_problems(body, job, ad_rules(job), _MONEY)
     if not invite and " ".join(body.split()) == " ".join(job.old.split()):
         out.append("same")
+    if not out and job.channel == "tg":  # последнее слово за проверкой перед отправкой: принятый пост обязан выйти
+        try:
+            article_post(body.replace(ARTICLE_URL_MARK, _SAMPLE), _SAMPLE)
+        except PostError:
+            out.append("format")
     return out
 
 
@@ -649,7 +685,7 @@ def finish(db: Session, art: Article, job: Job, got: Outcome, *, user_id, now: d
     if error is not None:
         row.status, row.error = "failed", error[:32]
         audit(db, art.client_id, "draft_rewrite_failed", role="client", user_id=user_id, object_id=art.id, now=now,
-              channel=job.channel, reason=error)
+              channel=job.channel, reason=error, tried=list(got.tried))
         return error
     base = db.scalar(select(DraftVersion.id).where(
         DraftVersion.article_id == art.id, DraftVersion.channel == job.channel, DraftVersion.body == job.old)
@@ -673,7 +709,7 @@ def finish(db: Session, art: Article, job: Job, got: Outcome, *, user_id, now: d
         state["invited"] = post_calls.own(db, art.client_id, art.id, job.channel)
     row.base_state = state
     audit(db, art.client_id, "draft_rewritten", role="client", user_id=user_id, object_id=art.id, now=now,
-          channel=job.channel)
+          channel=job.channel, tried=list(got.tried))
     return None
 
 

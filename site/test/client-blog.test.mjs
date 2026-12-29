@@ -50,6 +50,7 @@ test('страницы: список, статьи по slug, canonical на п�
     assert.equal((h.match(/<h1[ >]/g) || []).length, 1);
     assert.match(h, /"@type":"BlogPosting"/);
     assert.match(h, /name="robots" content="index, follow/);
+    assert.match(h, /<h1>[^<]*<\/h1>\n<p class="small muted"><time [^>]*>[^<]*<\/time>[^\n]* · Кухни Тест<\/p>\n<div id=/, 'автор виден читателю: компания');
   }
   assert.ok(!existsSync(join(site, 'chernovik')) && !existsSync(join(site, 'budushchee')));
   assert.match(read(site, 'kak-vybrat-kuhnyu', 'index.html'), /<div class="tablewrap"><table>/);

@@ -220,7 +220,7 @@ def team(web, db, gw, monkeypatch):
     cid = uuid.UUID(petr.get("/api/me").json()["client"]["id"])
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
                         limit=False, consent_version=repo_access.CONSENT_VERSION)
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     slot(db)
     yield web, petr, "/api/admin/clients/%s/page-edit" % cid, gh, cid
     app.dependency_overrides.pop(pe.get_deps, None)

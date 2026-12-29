@@ -67,7 +67,7 @@ def test_astro_blog_format_confirmed_by_live_page():
     assert s.format == {"generator": "astro", "dir": "src/content/blog", "file": "{slug}.md",
                         "url": SITE + "/blog/{slug}/",
                         "fields": {"title": "title", "description": "description", "date": "pubDate"},
-                        "date_format": "date", "static": {"draft": False}, "body": "html"}
+                        "date_format": "date", "static": {"draft": False}, "body": "markdown"}
     assert s.warnings == []
     assert s.evidence["url_confirmed"] is True and s.evidence["deploy_workflows"] == ["deploy.yml"]
     assert s.evidence["dir"] == "src/content/blog" and s.evidence["files"] == {"md": 3}
@@ -743,9 +743,11 @@ def test_contract_html_body_without_astro_goes_to_team():
              "blog/alpha.md": post}
     s = run(contract_site(ASTRO_HTML, files=files), Live({SITE + "/blog/alpha/"}))
     assert s.format is not None and "contract_html_unverified" in s.warnings
-    files["package.json"] = PKG  # сайт на Astro: html его сборщик принимает как есть
+    assert s.format["body"] == "html"
+    files["package.json"] = PKG  # сайт на Astro: предлагаем markdown, остальное как в договоре
     s = run(contract_site(ASTRO_HTML, files=files), Live({SITE + "/blog/alpha/"}))
-    assert "contract_html_unverified" not in s.warnings and s.warnings == []
+    assert s.warnings == []
+    assert s.format == {**RepoFormat.parse(ASTRO_HTML, SITE).to_json(), "body": "markdown"}
 
 
 def test_contract_industry_field_missing_in_ordinary_articles_is_fine():
@@ -788,3 +790,37 @@ def test_bad_contract_gives_no_format_and_no_fallback(contract, code):
 
 def test_detect_source_marked():
     assert run(site()).evidence["source"] == "detect"
+
+
+def _put(who, cid, **body):
+    from helpers import ORIGIN
+    return who.put("/api/admin/clients/%s/repo-access/format" % cid, headers={"Origin": ORIGIN}, json=body)
+
+
+def test_new_html_body_needs_a_trial_file(admin, db, detector):  # noqa: F811
+    """Issue 896: тело html сайт может показать текстом с тегами; без пробного файла формат с ним не сохраняется."""
+    from sqlalchemy import select
+
+    from echo_api import repo_access
+    from echo_api.models import AuditLog
+    gh = site()
+    detector.update(gh=gh)
+    cid = _client(db, gh)
+    good = run(site()).format
+    html = {**good, "body": "html"}
+    silent = {k: v for k, v in good.items() if k != "body"}  # без поля тело тоже html
+    for fmt in (html, silent):
+        r = _put(admin, cid, format=fmt)
+        assert r.status_code == 422 and r.json() == {"error": "format", "code": "html_unchecked"}
+    assert _put(admin, cid, format=html, html_checked="yes").status_code == 422  # отметка только true или false
+    db.expire_all()
+    assert repo_access.state(db, cid) == "no_format" and repo_access.get(db, cid).format is None
+    ok = _put(admin, cid, format=html, html_checked=True)
+    assert ok.status_code == 200 and ok.json()["status"] == "active" and ok.json()["format"]["body"] == "html"
+    # уже подтвержденное тело html правится без новой отметки, а после перехода на markdown назад снова с отметкой
+    assert _put(admin, cid, format={**html, "static": {"draft": True}}).status_code == 200
+    assert _put(admin, cid, format=good, html_checked=True).status_code == 200
+    assert _put(admin, cid, format=html).json()["code"] == "html_unchecked"
+    log = select(AuditLog).where(AuditLog.client_id == cid, AuditLog.action == "repo.format")
+    marks = [a.detail["html_checked"] for a in db.scalars(log.order_by(AuditLog.created_at))]
+    assert marks == [True, False, False]

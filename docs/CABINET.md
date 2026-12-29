@@ -2536,8 +2536,10 @@ GA4: текущий день;
   Экран: админка, «Клиенты», кнопка «Срез».
   Ответы `no-store`, изменения только с Origin кабинета, журнал платформы `baseline.*` без чисел и адресов
   PR: Issue #377, #625
-- **GET /api/admin/clients/{id}/repo-access; PUT .../repo-access/format `{format, repo?}`**
+- **GET /api/admin/clients/{id}/repo-access; PUT .../repo-access/format `{format, repo?, html_checked?}`**
   Что делает: Канал «репозиторий сайта» (решение 131), раздел «clients»: состояние доступа (`none`, `active`, `needs_action`, `no_format`), репозиторий и формат без токена и маски, `format_source` и последнее предложение `proposal` (как у GET /api/repo-access, решение 1018);
+  Новый формат с телом `html` принимается только с `html_checked: true` (админ проверил пробным файлом), иначе 422 `format`, код `html_unchecked`;
+  уже подтвержденный с `html` правится без отметки ([решение 2109](decisions/2109.md))
   PUT проверяет и подтверждает формат статьи (Astro `.md` или свой сборщик `custom` с телом `markdown`, docs/SITE-REPO.md раздел 3;
   адрес на хосте сайта клиента): `422 {error: format, code}`, `409 no_access`, `404 not_found`;
   необязательное `repo` (репозиторий, по которому сделано предложение): если доступ за это время переключили на другой репозиторий, `409 repo_changed` и формат не сохраняется.
@@ -3091,6 +3093,8 @@ GA4: текущий день;
 - **POST /api/repo-access/consent; PUT /api/repo-access/auto-merge**
   Что делает: только владелец (403 в режиме «поддержка»), ответ как у GET, `no-store` (docs/SITE-REPO.md, разделы 4а и 9а): POST `/consent` `{consent: true, consent_version}` подтверждает обновленный текст согласия без нового токена (журнал `repo.consent`), 422 `consent_required`, 409 `consent_outdated`, 409 `not_connected`;
   PUT `/auto-merge` `{enabled, consent_version?}`: включение только с версией текста согласия на автослияние из сборки кабинета (`AUTO_MERGE_VERSION`), иначе 409 `consent_outdated`, при полной остановке обслуживания 409 `service_hold`;
+  Повторного входа нет;
+  о включении и о каждом новом доступе (ключ, приложение GitHub, ссылка клиента) владельцы проекта получают письмо, команда сообщение в чат оповещений, не больше 5 событий одного вида за сутки на проект ([решение 2109](decisions/2109.md), `repo_notice.py`)
   выключение `{enabled: false}` всегда;
   409 `not_connected`;
   журнал `repo.auto_merge`

@@ -77,7 +77,7 @@ def test_switched_off_by_a_person_stays_off(st):
     slot(st.db)
     reconnect(st)
     assert allowed(st) == (False, False, False)
-    repo_access.set_format(st.db, st.cid, FORMAT, None)
+    repo_access.set_format(st.db, st.cid, FORMAT, None, html_checked=True)
     pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     assert allowed(st) == (True, True, True)
 

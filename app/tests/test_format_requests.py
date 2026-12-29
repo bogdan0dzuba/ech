@@ -282,7 +282,7 @@ def test_failed_send_and_no_chat_are_retried(web, db, remote, det):  # noqa: F81
 def test_confirmed_format_that_does_not_fit_the_site_waits_for_team(web, db, remote, det, boss):  # noqa: F811
     cid = asked(web, db, det)
     fmt = row(db).format_proposal["format"]
-    repo_access.set_format(db, cid, fmt, None)
+    repo_access.set_format(db, cid, fmt, None, html_checked=True)
     row(db).format = {**fmt, "url": "https://other.example/blog/{slug}/"}
     db.commit()
     assert repo_access.state(db, cid) == "no_format"

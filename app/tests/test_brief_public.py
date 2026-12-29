@@ -1,6 +1,7 @@
 """Облачный бриф (Issue #96): поля опыта, источников и тематики, текст и хеш, автопроверка ПДн, просмотр и выгрузка."""
 import ast
 import hashlib
+import time
 from pathlib import Path
 
 import pytest
@@ -151,12 +152,39 @@ def test_pii_company_name_fields_skip_role_names():
 
 
 def test_pii_hostile_input_is_fast():
-    import time
     for text in ["пароль " + "а " * 80000, "7 " * 100000, "+7" + "-" * 100000, "@" + "a" * 100000,
                  "1 " * 100000 + "руб", "восемь " * 60000, "abcd " * 60000, "a" * 200000, "логин " * 40000]:
-        t0 = time.time()
+        t0 = time.process_time()
         pii.kinds(text)
-        assert time.time() - t0 < 5, text[:20]
+        assert time.process_time() - t0 < 5, text[:20]
+
+
+@pytest.mark.parametrize("unit", ["+", "пароль", "pwd:", "ключ", "логин", "admin:", "ey-", "a-"])
+def test_long_text_without_spaces_is_quick(unit):
+    """Время растет как длина текста: 150 тысяч знаков обычно меньше 1 с, при квадратичном поиске от 12 с."""
+    start = time.process_time()
+    pii.kinds((unit * 150_000)[:150_000])
+    assert time.process_time() - start < 5
+
+
+def test_long_row_of_spaces_in_a_field_is_quick():
+    start = time.process_time()
+    assert "и окна" in brief_svc.public_text({"services": "Двери\n" + " " * 25_000 + "и окна"})
+    assert time.process_time() - start < 5  # обычно меньше 0,1 с, при квадратичном поиске от 15 с
+
+
+@pytest.mark.parametrize("text", [
+    "ключ=ab+%s", "/ab+cd+%s", "+%s", "до+%s+после", "%s+/x", "я+%s", "Салон %s.",
+    "пароль: " + "a" * 150 + "1", "admin:" + "a" * 150 + "1", "парольный доступ: Qwerty12",
+    "x-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.dozjgNryP4J3jVmN", "база my-app+postgresql://user:pw@host",
+])
+def test_secret_glued_to_other_text_found(text):
+    assert "секрет" in pii.kinds(text.replace("%s", "Zx81" * 8))
+
+
+@pytest.mark.parametrize("text", ["?key=%s", "/%s", "/ab+%s/x", "я%s", "%s-", "ab-%s", "a" * 40, "1" * 40, "+" * 40])
+def test_part_of_an_address_is_not_a_secret(text):
+    assert "секрет" not in pii.kinds(text.replace("%s", "Zx81" * 8))
 
 
 def test_pii_rules_match_article_checker():
@@ -559,8 +587,6 @@ def test_hidden_marks_do_not_split_names():
 
 def test_pii_search_is_linear_on_long_words():
     """Б2: бриф в 40 000 знаков не должен занимать процесс API (поиск почты был квадратичным)."""
-    import time
-
     nasty = ["a" * 5000, "a" * 4999 + "@", "@" * 5000, ("a" * 40 + " at ") * 125, "Иван" * 1250, "ул. " * 1250,
              "1 " * 2500, "(at)" * 1250, ("x" * 60 + ".") * 80]
     start = time.perf_counter()

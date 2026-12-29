@@ -235,7 +235,7 @@ def test_answer_belongs_to_one_repository_format_and_site(st, change):
     verdict(st.db, st.cid, updates="no", removals="no")
     assert repo_reach.edits_stopped(st.db, st.cid) and repo_reach.merges_stopped(st.db, st.cid)
     if change == "format":
-        repo_access.set_format(st.db, st.cid, {**FORMAT, "url": SITE + "/stati/{slug}/"}, None)
+        repo_access.set_format(st.db, st.cid, {**FORMAT, "url": SITE + "/stati/{slug}/"}, None, html_checked=True)
     elif change == "site":
         st.db.execute(update(Site).values(url=SITE + "/ru"))
     else:
@@ -355,7 +355,7 @@ def test_our_edit_shown_by_the_site_beats_the_check(st):
 
 def test_edit_of_another_section_proves_nothing(st):
     approve(st, propose(st))
-    repo_access.set_format(st.db, st.cid, {**FORMAT, "url": SITE + "/stati/{slug}/"}, None)
+    repo_access.set_format(st.db, st.cid, {**FORMAT, "url": SITE + "/stati/{slug}/"}, None, html_checked=True)
     st.db.expire_all()
     verdict(st.db, st.cid, updates="no")
     assert repo_reach.edits_stopped(st.db, st.cid)
@@ -448,7 +448,7 @@ def test_actions_that_start_the_check(web, db, monkeypatch):
     gh = FakeGitHub()
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
                         limit=False, consent_version=repo_access.CONSENT_VERSION)
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     for path, version in (("page-edit", pe.PERMISSION_VERSION), ("page-merge", pm.PERMISSION_VERSION)):
         address = "/api/site/%s/permission" % path
         assert web.put(address, json={"enabled": True, "version": "2020-01-01.1", **SEEN}, headers=H).status_code == 409

@@ -215,7 +215,7 @@ describe("шаги для человека и выбор способа", () => 
       const s = selfSteps({ ...LIDA, method: m });
       expect(s.length).toBeGreaterThan(0);
       expect(s.length).toBeLessThanOrEqual(5);
-      expect(s.at(-1)).toMatch(/Проверить подключение|разработчика»|назовет в отчете|сменится сам/);
+      expect(s.at(-1)).toMatch(/Проверить подключение|Проверить запись|разработчика»|назовет в отчете|сменится сам/);
     }
     expect(selfSteps({ ...UNKNOWN, method: null }).join(" ")).not.toMatch(/Astro|YAML|CNAME|репозитори/);
   });

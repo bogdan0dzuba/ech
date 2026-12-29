@@ -883,12 +883,52 @@ describe("Аналитика", () => {
     await waitFor(() => expect(within(region).getByRole("link", { name: "Открыть «Подключения»" }).getAttribute("href")).toBe("/connect"));
   });
 
-  it("клиент без сайта: Обзор без чисел, с причиной", async () => {
+  it("клиент без сайта: Обзор без чисел, причина одной строкой сверху", async () => {
     show({ state: st({ site: null }) });
-    await waitFor(() => expect(notes()).toMatch(/Адрес сайта не указан/));
-    const values = [...document.querySelectorAll(".kpi-val")].map((e) => e.textContent);
-    expect(values.length).toBeGreaterThan(0);
-    expect(values.every((v) => v === "нет данных")).toBe(true);
+    expect(await screen.findByText("Чисел пока нет")).toBeTruthy();
+    expect(screen.getAllByText(/Адрес сайта не указан/)).toHaveLength(1);
+    expect(document.querySelectorAll(".kpi-val")).toHaveLength(0);
+  });
+
+  describe("сотрудник ведет сайт, клиент смотрит: чисел нет", () => {
+    const closedAs = (reason: (s: string) => string, days = false) => vi.fn(async (s: Parameters<Api["getMetricPeriods"]>[0], p: MetricPeriod) => {
+      const base = demoPeriods(st(), s, p);
+      return { ...base, status: "no_data", reason: reason(s), current: null, previous: null, changes: null, days: days ? base.days : [], previous_days: [] } as MetricPeriods;
+    });
+    function seat(getMetricPeriods: unknown) {
+      const who = { user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true }, client: { id: "c", name: "ВентПром", slug: "v" }, platform_role: "client", membership_role: "member", decides: true, admin_sections: [], connections: [] } as unknown as Me;
+      const state = st();
+      const api = {
+        me: vi.fn().mockResolvedValue(who), getMetricPeriods, getFreshNumbers: vi.fn(async () => demoFresh(state)),
+        getTrafficSources: vi.fn(async (d, o) => demoTrafficSources(state, d, o)), getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
+        getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)), getArticlesContribution: vi.fn(async () => null),
+      };
+      render(
+        <MemoryRouter initialEntries={["/analytics"]}>
+          <ApiProvider api={api as unknown as Api}>
+            <SessionProvider>
+              <WhenReady />
+            </SessionProvider>
+          </ApiProvider>
+        </MemoryRouter>,
+      );
+    }
+
+    it("причина одна: сказана один раз вместо блоков", async () => {
+      seat(closedAs(() => "not_collected_yet"));
+      expect(await screen.findByText("Чисел пока нет")).toBeTruthy();
+      expect(document.querySelectorAll(".kpi-val")).toHaveLength(0);
+    });
+
+    it.each([
+      ["причины разные", closedAs((s) => (s === "goals" ? "not_collected_yet" : "host_not_selected"))],
+      ["период неполный, но дни с числами есть", closedAs(() => "history_short", true)],
+    ])("%s: плитки и блоки остаются", async (_name, get) => {
+      seat(get);
+      await waitFor(() => expect(document.querySelector('[data-source="search"]')).toBeTruthy());
+      await new Promise((r) => setTimeout(r, 30));
+      expect(screen.queryByText("Чисел пока нет")).toBeNull();
+    });
   });
 
   it("индексация: карточка и график", async () => {

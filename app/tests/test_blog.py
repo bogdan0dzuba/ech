@@ -445,7 +445,7 @@ def test_export_ready_has_only_public_fields(db):
     new_article(db, cid, slug="drugaya", body="x", publish_after=now() + timedelta(days=5))  # не вышла
     publisher(Source(site=BlogChannel("blog.kuhni.ru")), FakeClock(now())).run_once()
     data, code = b.export(db, "kuhni")
-    assert code == 0
+    assert code == 0 and len(data.pop("data")) == 64  # подпись статей: test_publishing_blog.py
     from echo_api.models import Article
     assert data == {
         "schema": 1, "state": "ready", "client_id": "kuhni", "host": "blog.kuhni.ru", "name": "Кухни «Север»",

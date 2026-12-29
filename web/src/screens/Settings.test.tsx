@@ -19,6 +19,7 @@ const emailUser: Me = {
   site: null,
 };
 const yandexUser: Me = { ...emailUser, user: { ...emailUser.user, yandex_login: "ivan", email: null, yandex_linked: true } };
+const NO_THREADS = { status: "none", reason: null, profile: null, profile_url: null, checked_at: null, autopost: false, available: false, ready: false, consent_version: "", problem: null };
 const assign = vi.fn();
 
 function Ready() {
@@ -50,6 +51,7 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
     verifyAccountEmail: vi.fn().mockResolvedValue({ merged: false }),
     getDeletionRequest: vi.fn().mockResolvedValue({ request: null, response_working_days: 10, backup_retention_days: 56 }),
     getVkAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: "", problem: null }),
+    getThreadsAccess: vi.fn().mockResolvedValue(NO_THREADS),
     getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getPublishing: vi.fn().mockResolvedValue({ site: null, paused: null, limits: { site_per_day: 2, channel_per_day: 1 }, channels: [] }),
     ...over,
@@ -217,6 +219,26 @@ describe("настройки: способы входа", () => {
     const row = document.querySelector('[data-setting="telegram"]')!;
     await waitFor(() => expect(row.textContent).toBe("Telegram-каналНет данных"));
     expect(row.querySelector("a")).toBeNull();
+  });
+
+  it.each([
+    ["подключен", { status: "active", profile: "echo.ai" }, "@echo.ai"],
+    ["сломан", { status: "needs_action", reason: "token_invalid", profile: "echo.ai" }, "Нужно действие"],
+    ["можно подключить", { available: true, ready: true }, "Не подключено"],
+  ])("профиль Threads %s: состояние в строке, владельца ведет в «Подключения»", async (_n, state, text) => {
+    await show(yandexUser, "/settings", { getThreadsAccess: vi.fn().mockResolvedValue({ ...NO_THREADS, ...state }) });
+    await waitFor(() => expect(document.querySelector('[data-setting="threads"]')?.textContent).toBe(`Профиль Threads${text}`));
+    expect(document.querySelector('[data-setting="threads"] a')!.getAttribute("href")).toBe("/connect#threads");
+  });
+
+  it("Threads закрыт и не подключен: строки нет; участнику без ссылки", async () => {
+    await show(yandexUser);
+    await waitFor(() => expect(document.querySelector('[data-setting="vk"]')).toBeTruthy());
+    expect(document.querySelector('[data-setting="threads"]')).toBeNull();
+    cleanup();
+    await show({ ...yandexUser, membership_role: "member" }, "/settings", { getThreadsAccess: vi.fn().mockResolvedValue({ ...NO_THREADS, status: "active", profile: "echo.ai" }) });
+    await waitFor(() => expect(document.querySelector('[data-setting="threads"]')).toBeTruthy());
+    expect(document.querySelector('[data-setting="threads"] a')).toBeNull();
   });
 
   it("свернутые строки показывают паузу, тариф и состояние блога", async () => {

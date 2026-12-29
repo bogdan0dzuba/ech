@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urlsplit
 
-from sqlalchemy import and_, case, distinct, func, not_, or_, select, text, update
+from sqlalchemy import and_, case, distinct, func, literal_column, not_, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from echo_api import (
@@ -2040,10 +2040,14 @@ def blog_export_rows(db: Session, client_id, host: str, *, published_only: bool 
     человеком вручную (режим `manual`, назначения нет), записанные в блог под другим именем (смена имени) и чужие клиенты
     не попадают: дублей страниц на поддомене нет. Снятая статья (решение 84) уходит: страница блога снимется. Нет данных
     о хосте: пусто. Порядок по slug. `published_only`: только строки с подтвержденной живой страницей (IndexNow)."""
+    return [tuple(r) for r in _blog_rows(db, client_id, host, published_only, Article, Publication)]
+
+
+def _blog_rows(db: Session, client_id, host: str, published_only: bool, *columns) -> list:
     if not host or not host.strip():
         return []
-    return [tuple(r) for r in db.execute(
-        select(Article, Publication)
+    return list(db.execute(
+        select(*columns).select_from(Article)
         .join(Publication, Publication.article_id == Article.id)
         .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
                Publication.mode == "auto", Publication.target == fit_target(blog_target(host)),
@@ -2051,11 +2055,20 @@ def blog_export_rows(db: Session, client_id, host: str, *, published_only: bool 
                Article.approved_sha256 == Article.content_sha256,
                Article.withdrawn_at.is_(None))
         .order_by(Article.slug)
-    ).all()]
+    ).all())
 
 
 def blog_export_map(db: Session, client_id, host: str, *, published_only: bool = False) -> dict[str, str]:
     """Карта slug -> sha256 файла статьи блога на поддомене (строки `blog_export_rows`). Генератор берет из выгрузки текстов
     (`echo_api.blog articles`) только статьи, чей хеш совпал с картой: выгрузки читаются двумя запросами, и статья,
     сменившаяся между ними, в блог не попадает."""
-    return {art.slug: art.content_sha256 for art, _ in blog_export_rows(db, client_id, host, published_only=published_only)}
+    return dict(tuple(r) for r in _blog_rows(db, client_id, host, published_only, Article.slug, Article.content_sha256))
+
+
+def blog_export_state(db: Session, client_id, host: str) -> tuple[dict[str, str], str]:
+    """(карта `blog_export_map`, подпись данных статей блога). Подпись меняется с любой колонкой статьи или строки
+    публикатора, поэтому новое поле выгрузки `articles` в нее попадает само; лишняя смена стоит одной пересборки блога.
+    Сумму считает база: тексты в память не читаются (Issue #634, A10-10)."""
+    row = func.md5(literal_column("article::text").concat(literal_column("publication::text")))
+    rows = _blog_rows(db, client_id, host, False, Article.slug, Article.content_sha256, row)
+    return {slug: sha for slug, sha, _ in rows}, sha256_text("\n".join(r[2] for r in rows))

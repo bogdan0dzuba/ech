@@ -4,13 +4,14 @@ import "../../styles/analytics.css";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, ContributionTop, DateRange, MetricPeriods, TrafficSources } from "../../api/types";
-import { useSiteOff } from "../../auth/session";
+import { useSessionOptional, useSiteOff } from "../../auth/session";
+import { isSeat } from "../../roles";
 import { deltaView } from "../../change";
 import { errorText } from "../../errors";
 import { DayChart } from "../../ui/DayChart";
 import { Hint, Section } from "../../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../../ui/KpiTile";
-import { ErrorState, fmtDate, LoadingBlock, sentence, useAsync, type Async } from "../../ui/kit";
+import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync, type Async } from "../../ui/kit";
 import { SortTable, type SortColumn } from "../../ui/SortTable";
 import { fmtValue, NO_DATA, WHY_BELOW, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analyticsModel";
 import { useSetupWhy, useStopWhy } from "../setupWhy";
@@ -56,6 +57,22 @@ export function Overview({ period, range, system, scope, google, support, noGoog
   const sources = <SourcesMini period={period} range={r ?? null} system={system} scope={scope} openTab={openTab} />;
   const markers = marks.status === "ready" ? marks.data : null;
   const off = useSiteOff();
+  const session = useSessionOptional();
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const seat = me !== null && isSeat(me);
+  const own = useSeatText();
+  // Ни один источник не отдает ни чисел, ни дней ряда, а причина у всех одна: говорим ее один раз сверху, а не в каждом
+  // блоке. Так у кабинета, который ведет сотрудник, и пока не указан сам сайт. Разные причины показываем по отдельности.
+  const asked = [search, goals, ...(google.gsc ? [gsearch] : []), ...(google.ga4 ? [gtraffic] : [])];
+  const closed = asked.flatMap((st) => (st.status === "ready" && st.data && st.data.status !== "ok" && !st.data.days?.some((d) => d.state === "ok") && !["history_short", "incomplete_period"].includes(st.data.reason ?? "") ? [st.data] : []));
+  const said = [...new Set(closed.map((p) => periodNotes(p).blocked))];
+  if (scope === "site" && !off && closed.length === asked.length && said.length === 1 && said[0] && (seat || closed.every((p) => p.reason === "site_missing"))) {
+    return (
+      <EmptyState title="Чисел пока нет" action={<ConnectLink className="btn sm" />}>
+        {sentence(own(said[0]))}
+      </EmptyState>
+    );
+  }
   return (
     <div className="stack-lg">
       {scope === "site" ? (

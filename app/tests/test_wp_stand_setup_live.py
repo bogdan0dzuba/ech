@@ -1116,7 +1116,7 @@ def test_similar_old_post_leads_to_the_strong_one_and_trash_gives_it_back(db, pl
     assert php("echo count(get_post_meta(%d,'_echo_ai_connect_trashed')),(int)is_sticky(%d);" % (weak, weak)) == "01"
 
     # запрос оборвался сразу после корзины: даты удаления все равно нет
-    php("file_put_contents(WPMU_PLUGIN_DIR.'/echo-break.php',"
+    php("wp_mkdir_p(WPMU_PLUGIN_DIR);file_put_contents(WPMU_PLUGIN_DIR.'/echo-break.php',"
         "'<?php add_action(\"trashed_post\",function(){exit(1);});');")
     try:
         assert raw("trash").text == ""

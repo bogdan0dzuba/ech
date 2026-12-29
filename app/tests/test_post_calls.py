@@ -32,7 +32,8 @@ MARK = "{{article_url}}"
     "Обсудить можно на blog.kuhni.ru", "Спросите в нашей группе vk.com/kuhni",
     "Напишите нашему специалисту @kuhni_help", "Наши специалисты ответят в боте @kuhni_bot",
     "Адрес с телефона: m.vk.com/kuhni", "Пишите: t.me/kuhni_bot?start=a__b", "Отвечаем с 2024 года каждый день",
-    "Вопросы по заказу в боте @kuhni_bot", "Статус заказа подскажет @kuhni_bot", "Т.е. пишите в бот @kuhni_bot",
+    "Вопросы по заказу в боте @kuhni_bot", "Статус заказа подскажет @kuhni_bot",
+    "Спросите про заказ в боте @kuhni_bot", "Т.е. пишите в бот @kuhni_bot",
     "Отвечаем с 9.00 до 18.30", "Мы в Telegram и на сайте", "Прошлый призыв был другим"])
 def test_accepted_in_telegram(text):
     assert post_calls.clean(text, "tg", SITE) == text

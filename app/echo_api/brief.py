@@ -5,6 +5,7 @@
 """
 import hashlib
 import re
+from functools import lru_cache
 from itertools import combinations
 from urllib.parse import urlsplit
 
@@ -12,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import pii, service_hold
+from echo_api import labels, pii, service_hold
 from echo_api.models import Brief, BriefExport, Client, DeletionRequest, Site, now
 
 FIELDS = (
@@ -229,14 +230,12 @@ PUBLIC_SECTIONS = (
 # значение собирает сервер из проверенного перечня (CHANNELS), а не берет текстом клиента.
 PUBLIC_SETTINGS = ("channels",)
 REQUIRED = ("company", "services", "regions")
-# Поля с названиями компаний и городов: имя из словаря рядом с заглавным словом («Салон Анна», «Город Владимир») там не
-# ловим, иначе бриф с названием по имени нельзя выгрузить (находку нечем снять). Остальные правила ФИО действуют.
+# Поля с названиями компаний и городов: в черновике профиля (company_draft) имя из словаря рядом с заглавным словом
+# («Салон Анна», «Город Владимир») там не ловим. Остальные правила ФИО действуют.
 NAME_FREE_FIELDS = frozenset({"company", "regions", "competitors"})
-# Исключение действует для названия, а не для описания: «Чем занимается компания» может быть текстом в несколько
-# абзацев (предел 5000), и имя человека в нем («Директор Анна Смирнова») должно находиться. У company без словаря имен
-# проверяется только первая строка не длиннее NAME_MAX знаков (название: «Салон Анна»), остальной текст и длинная
-# первая строка проверяются со словарем. Остаток: короткая первая строка с именем человека находки не дает (как и до
-# PR 796).
+# Слова названия метками не заменяются (public_words), а «Чем занимается компания» может быть текстом в несколько
+# абзацев. Названием считается только первая строка не длиннее NAME_MAX знаков («Салон Анна»): имя человека в остальном
+# тексте и в длинной строке («Директор Анна Смирнова») прячется.
 NAME_MAX = 100
 SHA_LEN = 12
 
@@ -315,18 +314,60 @@ def channels_line(data: dict) -> str | None:
     return f"channels: site, {codes}" if codes else None
 
 
+def public_words(data: dict) -> frozenset[str]:
+    """Слова названия компании, конкурентов и городов: в файлах для авторов их метками не заменяем."""
+    first = (data.get("company") or "").strip().partition("\n")[0]
+    return labels.public_words("%s\n%s" % (first if len(first) <= NAME_MAX else "", data.get("competitors") or ""),
+                               data.get("regions") or "")
+
+
+def client_words(db: Session, client_id) -> frozenset[str]:
+    """То же для остальных текстов клиента, которые уходят за границу."""
+    row = db.get(Brief, client_id)
+    return public_words(row.data if row else {})
+
+
+@lru_cache(maxsize=64)
+def _hidden(values: tuple[str, ...], keep: frozenset[str]) -> tuple[str | tuple[str, ...], ...]:
+    """Поля анкеты с метками вместо личных данных, номера меток общие. Спрятать не вышло: виды находок."""
+    found = labels.Labels()
+    out: list[str | tuple[str, ...]] = []
+    for value in values:
+        try:
+            out.append(found.hide(value, keep=keep))
+        except labels.Leak as e:
+            out.append(tuple(e.kinds))
+    return tuple(out)
+
+
+def hidden_fields(data: dict) -> dict[str, str | tuple[str, ...]]:
+    keys = [key for key, _ in PUBLIC_SECTIONS]
+    values = tuple(pii.strip_invisible((data.get(key) or "").strip()) for key in keys)
+    return dict(zip(keys, _hidden(values, public_words(data)), strict=True))
+
+
+LABELS_NOTE = ("Метки %s1 и %s1 стоят вместо имен людей и контактов. В статью их не переносите: пишите без имени "
+               "(«наш мастер»)." % (labels.NAME, labels.OTHER))
+
+
 def public_text(data: dict, domain: str | None = None) -> str:
-    """Текст облачного брифа: только поля белого списка, детерминированно (одни данные дают одни байты)."""
+    """Текст облачного брифа: только поля белого списка, детерминированно (одни данные дают одни байты). Имена людей и
+    контакты заменены метками (Катя 29.12.2026). Поле, где спрятать не вышло, стоит как есть, и бриф с ним не уходит
+    (cloud_findings): человек видит, что исправить."""
     lines = ["# Облачный бриф", ""]
     if domain:
         lines += [f"domain: {domain}", ""]
     chan = channels_line(data)
     if chan:
         lines += [chan, ""]
+    hidden = hidden_fields(data)
+    if any(isinstance(value, str) and labels.LABEL.search(value) for value in hidden.values()):
+        lines += [LABELS_NOTE, ""]
     for key, title in PUBLIC_SECTIONS:
         value = (data.get(key) or "").strip()
         if value:
-            value = pii.strip_invisible(value)  # текст клиента не переписываем (NFKC только в копии для поиска ПДн)
+            shown = hidden[key]
+            value = shown if isinstance(shown, str) else pii.strip_invisible(value)  # остальное не переписываем
             lines += [f"## {title}", "", _SETTING_LINE.sub(r"\\\1", value), ""]
     return "\n".join(lines)
 
@@ -354,22 +395,9 @@ def public_sha(text: str) -> str:
 
 
 def cloud_findings(data: dict) -> list[dict]:
-    """Находки автопроверки ПДн по полям облачного брифа: [{field, kind}], без самих фрагментов."""
-    out = []
-    for key, _ in PUBLIC_SECTIONS:
-        value = data.get(key) or ""
-        if key not in NAME_FREE_FIELDS:
-            kinds = pii.kinds(value, names=True)
-        elif key == "company":
-            first, _, rest = value.partition("\n")
-            kinds = pii.kinds(value, names=False)
-            more = pii.kinds(rest, names=True) if len(first) <= NAME_MAX else pii.kinds(value, names=True)
-            kinds += [k for k in more if k not in kinds]
-        else:
-            kinds = pii.kinds(value, names=False)
-        for kind in kinds:
-            out.append({"field": key, "kind": kind})
-    return out
+    """Что в облачном брифе не удалось заменить метками: [{field, kind}], без самих фрагментов."""
+    return [{"field": key, "kind": kind} for key, value in hidden_fields(data).items() if isinstance(value, tuple)
+            for kind in value]
 
 
 def deletion_pending(db: Session, client_id) -> bool:

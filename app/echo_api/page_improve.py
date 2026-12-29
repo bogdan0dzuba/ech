@@ -37,7 +37,7 @@ from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
-from echo_api import improve_text, improve_wp, job_health, page_merge, page_trials, page_watch, pii
+from echo_api import brief, improve_text, improve_wp, job_health, labels, page_merge, page_trials, page_watch
 from echo_api import page_edit as pe
 from echo_api import site_edit as se
 from echo_api.article_opportunities import wilson
@@ -144,18 +144,18 @@ def check_text(row: PageImprove, title, description) -> tuple[str, str | None]:
         raise pe.Refused(e.code, 422) from None
 
 
-def no_personal(title: str, description: str | None, text: str | None) -> str | None:
-    """Текст страницы без абзацев с персональными данными (pii): страница вышла, но телефоны, почта и имена людей
+def no_personal(title: str, description: str | None, text: str | None, keep: frozenset[str]) -> str | None:
+    """Текст страницы без абзацев с персональными данными: страница вышла, но телефоны, почта и имена людей
     нейросети не нужны. None: они в самом заголовке или описании, такую страницу оставляем человеку."""
-    if pii.kinds(title) or pii.kinds(description or ""):
+    if labels.found(title, keep) or labels.found(description or "", keep):
         return None
     if _no_capitals(text):
         return ""
-    return pe.PARAGRAPH.join(p for p in (text or "").split(pe.PARAGRAPH) if not pii.kinds(p))
+    return pe.PARAGRAPH.join(p for p in (text or "").split(pe.PARAGRAPH) if not labels.found(p, keep))
 
 
 def _no_capitals(text: str | None) -> bool:
-    """Весь текст строчными: имена людей pii узнает по заглавной букве, проверить такой текст нельзя."""
+    """Весь текст строчными: имена людей проверка узнает по заглавной букве, проверить такой текст нельзя."""
     return text is not None and text != "" and text == text.lower()
 
 
@@ -168,10 +168,12 @@ def tasks(db: Session, client_id) -> list[dict]:
     rows = db.scalars(select(PageImprove).where(PageImprove.client_id == client_id, PageImprove.status == "asked",
                                                 PageImprove.wp == wp)
                       .order_by(PageImprove.asked_at, PageImprove.url))
+    keep = brief.client_words(db, client_id)
     # запрошенные до этого правила лежат с полным текстом: отбор и здесь
     return [{"id": str(r.id), "url": r.url, "title": r.before_title, "description": r.before_description,
              "with_description": r.with_description, "text": text} for r in rows
-            if (text := no_personal(r.before_title, r.before_description, r.page_text))]
+            if not labels.in_url(r.url, keep)
+            and (text := no_personal(r.before_title, r.before_description, r.page_text, keep))]
 
 
 def accept(db: Session, client_id, items: list[dict]) -> Counter:
@@ -722,7 +724,7 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps, wp: improve_
         return 0
     if not {page_id(u) for u in weak} & {page_id(u) for u in waiting}:
         return 0
-    asked = 0
+    asked, keep = 0, brief.client_words(db, client_id)
     for url in waiting[:room]:
         db.rollback()
         row = PageImprove(id=uuid.uuid4(), client_id=client_id, site_id=site_id, url=url, status="asked", file_sha="",
@@ -732,11 +734,11 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps, wp: improve_
                 pe.read_page(db, client_id=client_id, url=url, deps=deps, auto=True)
             row.file_sha, row.before_title, row.before_description = got["file_sha"], got["title"], got["description"]
             row.with_description = got["description_editable"]
-            text = no_personal(got["title"], got["description"], got["text"].replace("\0", ""))  # NUL база не хранит
+            text = no_personal(got["title"], got["description"], got["text"].replace("\0", ""), keep)  # NUL базе нельзя
             row.page_text = (text or "")[:TEXT_MAX]
             if (page_id(url), row.before_title) in was:
                 _stop(row, "rolled_back")
-            elif text is None:
+            elif text is None or labels.in_url(url, keep):
                 _stop(row, "personal")
             elif len(row.page_text) < TEXT_MIN or _no_capitals(row.page_text):  # иначе _expire удалял бы ее по кругу
                 _stop(row, "short_text")

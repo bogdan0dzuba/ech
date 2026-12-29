@@ -1,9 +1,13 @@
 """Метки вместо личных данных (labels.py): что прячется, что возвращается, что не отправляется."""
+import re
 import time
+from pathlib import Path
 
 import pytest
 
-from echo_api import labels
+from echo_api import generation_input as gen
+from echo_api import labels, page_improve
+from echo_api import page_edit as pe
 from echo_api.labels import Labels, Leak
 
 
@@ -131,6 +135,198 @@ def test_new_private_labels_are_seen():
 @pytest.mark.parametrize("text", ["а" * 40_000, "Иван " * 8000, "a." * 20_000, "1 " * 20_000, "- Марина\n" * 4000])
 def test_long_text_is_fast(text):
     labels._person("марина")  # словарь грузится один раз
-    start = time.monotonic()
+    start = time.process_time()
     Labels().hide_lines(text)
-    assert time.monotonic() - start < 5
+    assert time.process_time() - start < 15  # обычно 2 с, под нагрузкой до 6; квадратичный поиск идет минуты
+
+
+KEEP = labels.public_words("Салон Анна\nКафе Максим, Ромашка", "Москва, Владимир")
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Мастер Марина делает маникюр", "Мастер ИМЯ1 делает маникюр"),
+    ("Ольга отвечает на звонки", "ИМЯ1 отвечает на звонки"),
+    ("Наш врач Хабибуллин Ильдар", "Наш врач ЛИЧНОЕ1"), ("иванов иван ведет прием", "ЛИЧНОЕ1 ведет прием"),
+    ("Спросите Петрова", "Спросите ИМЯ1"), ("Салон Анна, мастер Анна Петрова", "Салон Анна, мастер ЛИЧНОЕ1"),
+    ("Почта a.b@mail.ru", "Почта ЛИЧНОЕ1"), ("Звонить МАРИНЕ", "Звонить ИМЯ1"),
+    ("Наш мастер Мариночка", "Наш мастер ИМЯ1"), ("Мари\u0301на ждет", "ИМЯ1 ждет"),
+    ("Ждет Андреи\u0306", "Ждет ИМЯ1"), ("<b>Марина</b>", "<b>ИМЯ1</b>"), ("Иван\nПетров", "ИМЯ1\nИМЯ2")])
+def test_file_for_authors_has_no_people(text, hidden):
+    """keep: метка обратно не вернется, прячем людей, а не марки и города."""
+    assert Labels().hide(text, keep=KEEP) == hidden and labels.found(text, KEEP)
+
+
+@pytest.mark.parametrize("text", [
+    "Салон Анна в городе Владимир", "Котлы Бакси, Вайлант и Рехау в Химках", "Окна для Лада Веста, Шкода Октавия",
+    "Роза чайная. Вера в результат", "Яндекс Директ и Битрикс24", "ОКВЭД и ИНН компании", "Кафе Максим и Ромашка",
+    "Клиники в Санкт-Петербурге, Сочи, Набережных Челнах", "Ответы Алисы", "анти-скользящие покрытия"])
+def test_file_for_authors_keeps_brands_and_towns(text):
+    assert Labels().hide(text, keep=KEEP) == text and not labels.found(text, KEEP)
+
+
+@pytest.mark.parametrize("text", [
+    "Прием ведет София Мельник", "Принимает София Коваль", "Анна Мельник, стаж 10 лет", "Владимир Коваль", "Ольга Гук",
+    "Сорока Марина", "Мастер София, стаж 5 лет", "мастер Анна", "Косметолог Сережа", "косметолог Алиса",
+    "принимает Лейсан", "Вас ждет Слава", "врачу Ильдару Хабибуллину", "ильдар хабибуллин врач", "Директор: Ли Ян",
+    "добавьте про марину", "Аннa ждет", "+7 (999) 123\u201145\u201167"])
+def test_rare_surname_and_name_like_the_company_are_people(text):
+    """Самопроверка: «Салон Анна» остается, а «Анна Мельник» и «мастер Анна» это уже человек."""
+    assert labels.found(text, KEEP)
+
+
+def test_list_of_masters_has_no_people():
+    text = "Мастера:\n- Катя, стаж 5 лет\n- Роман, мастер\n- Вера\n- Лена и Юля"
+    assert Labels().hide(text, keep=KEEP) == "Мастера:\n- ИМЯ1, стаж 5 лет\n- ИМЯ2, мастер\n- ИМЯ3\n- ИМЯ4 и ИМЯ5"
+
+
+@pytest.mark.parametrize("text", [
+    "Ремонт техники Никон, Мазда, Порше и Скания", "Поставщики: Леруа Мерлен, Петрович", "Котлы Кнауф, Виссманн",
+    "болезнь Бехтерева, синдром Туретта, диета Певзнера", "улица Гагарина, площадь Кирова", "АСТ, АЛТ, МФЦ",
+    "Менеджер Яндекс Директа настроит рекламу", "Мастер Класс по выпечке", "Клиенты Газпром, Роснефть, Лукойл",
+    "Менеджер Проектов Компании отвечает", "Специалисты Росреестра", "торты Наполеон, салат Оливье"])
+def test_brands_streets_and_diseases_stay(text):
+    assert Labels().hide(text, keep=KEEP) == text
+
+
+def test_text_without_people_is_the_same_byte_for_byte():
+    """sha одобренной анкеты не меняется: ударения и составные буквы сами по себе текст не правят."""
+    for text in ("За\u0301мки на заказ", "И\u0306ога", "Окна"):
+        assert Labels().hide(text, keep=KEEP) == text
+
+
+def test_label_does_not_stick_to_a_word():
+    hidden = Labels().hide("ИНН 7701234567 КПП 770101001", keep=KEEP)
+    assert labels.LABEL.search(hidden) and "7701234567" not in hidden
+
+
+def test_topic_with_a_full_name_is_not_a_topic():
+    assert labels.found("стоматолог анна смирнова отзывы", KEEP, full=True)
+    assert not labels.found("Петр Первый биография", KEEP, full=True) and labels.found("Петр Первый биография", KEEP)
+
+
+@pytest.mark.parametrize("path,there", [
+    ("/врачи/иванов-иван-петрович", True), ("/врачи/королев-лев", True),
+    ("/kontakty/+79001234567", True), ("/8-900-123-45-67", True),
+    ("/a@mail.ru", True), ("/product/1234567890/", False), ("/catalog/81234567890", False), ("/p/100-20-30", False),
+    ("/tovar/9001234567-stul", False), ("/uslugi/api-key-2024", False), ("/кухни-на-заказ", False)])
+def test_person_in_the_address_of_a_page(path, there):
+    assert labels.in_url("https://a.ru" + path, KEEP) == there
+
+
+@pytest.mark.parametrize("name", ["ИП Иванов Иван", "Чуйков Владимир", "Мария Орлова"])
+def test_a_person_is_not_a_company_name(name):
+    assert labels.public_words(name) == labels.public_words("")
+
+
+def test_leak_names_only_the_kinds():
+    with pytest.raises(Leak) as e:
+        Labels().hide("перевод на карту 4276 1234 5678 9014", keep=KEEP)
+    assert e.value.kinds == ["банковская карта"] and "4276" not in str(e.value)
+    assert labels.found("перевод на карту 4276 1234 5678 9014", KEEP)
+
+
+def test_article_checker_knows_the_same_labels():
+    """Метка в готовой статье это брак: проверка статей узнает ее по тому же правилу."""
+    path = Path(__file__).resolve().parents[2] / "scripts/check_articles.py"
+    if not path.exists():
+        pytest.skip("нет каталога scripts (сборка только приложения)")
+    theirs = re.search(r'PERSON_LABEL = re\.compile\(r"(.+?)"\)', path.read_text(encoding="utf-8"))
+    for text in ("ИМЯ1", "ждет ЛИЧНОЕ12.", "ИМЯ", "ИМЯ1234", "имя1", "Салон ИМЯ 1"):
+        assert bool(re.search(theirs[1], text)) == bool(labels.LABEL.search(text)), text
+
+
+def test_page_list_for_authors_has_no_people():
+    pages = [("https://a.ru/master", "Мастер Марина", "Ольга отвечает"), ("https://a.ru/k", "Кухни", "Кухни на заказ"),
+             ("https://a.ru/%2B79001234567", "Телефон", ""), ("https://a.ru/c", "карта 4276 1234 5678 9014", "Оплата")]
+    assert gen.hide_personal(pages, KEEP) == [
+        ("https://a.ru/master", "Мастер ИМЯ1", "ИМЯ2 отвечает"), ("https://a.ru/k", "Кухни", "Кухни на заказ"),
+        ("https://a.ru/c", "", "Оплата")]
+    assert "Марина" not in gen.site_pages_tsv(pages, KEEP)
+
+
+def test_page_with_a_person_gets_no_new_title():
+    text = "Кухни на заказ" + pe.PARAGRAPH + "Мастер Марина делает замер" + pe.PARAGRAPH + "Доставка по Москве"
+    assert page_improve.no_personal("Кухни", None, text, KEEP) == "Кухни на заказ" + pe.PARAGRAPH + "Доставка по Москве"
+    assert page_improve.no_personal("Мастер Марина", None, text, KEEP) is None
+    assert page_improve.no_personal("Кухни", "Звоните +79001234567", text, KEEP) is None
+
+
+def test_company_name_stays_after_a_master_with_the_same_name():
+    text = "Мастер Анна принимает. Салон Анна, телеграм salon_anna. Директор Мельник. Мельник просит"
+    assert Labels().hide(text, keep=KEEP) == (
+        "Мастер ИМЯ1 принимает. Салон Анна, телеграм salon_anna. Директор ИМЯ2. ИМЯ2 просит")
+    with pytest.raises(Leak) as e:
+        Labels().hide("Пишите ivan собака mail точка ru", keep=KEEP)
+    assert e.value.kinds == ["email"]
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u202f", "\u2009", "\u3000"])
+@pytest.mark.parametrize("text", [
+    "Адрес: ул. Ленина, 5", "Адрес: улица Ленина, д. 5", "ул. имени Калинина, 112",
+    "Советская, д. 12", "Мастер Анна Петрова",
+    "Пишите: ivan @ mail.ru", "тел. 45-67-89", "Наш директор Мельник", "Советует А. С. Петров", "Мастер John Smith"])
+@pytest.mark.parametrize("keep", [None, KEEP])
+def test_no_break_space_hides_nobody(text, space, keep):
+    """Приемка ech-content 105: «ул.» и номер дома через неразрывный пробел уходили без метки."""
+    odd, names = text.replace(" ", space), Labels()
+    hidden = names.hide(odd, ask=True, keep=keep)
+    assert labels_of(hidden) == labels_of(Labels().hide(text, ask=True, keep=keep)) != []
+    assert names.restore(hidden) == odd
+
+
+def labels_of(text):
+    return [m[0] for m in labels.LABEL.finditer(text)]
+
+
+def test_invisible_sign_inside_a_name():
+    assert Labels().hide("Мастер Ма\u200bрина", keep=KEEP) == "Мастер ИМЯ1"
+
+
+def test_street_named_after_a_person_is_hidden_with_the_house():
+    assert Labels().hide("Адрес: ул. имени Калинина, 112") == "Адрес: ЛИЧНОЕ1"
+
+
+_FIRST = {"m": ("Иван", "Сергей", "Лев", "Роман"), "f": ("Елена", "Алиса", "Роза", "Вера")}
+_LAST = ("Королев", "Комаров", "Поляков", "Борисов", "Кириллов", "Ефремов", "Кузин", "Кулаков", "Мещеряков", "Родин")
+
+
+@pytest.mark.parametrize("phrase", ["Работает {}, стаж 10 лет", "Врач {}", "{} ведет приемы", "Вас встретит {}"])
+def test_surname_that_looks_like_a_town_is_hidden_beside_a_name(phrase):
+    """Находка приемки 1937: имя становилось меткой, а «Королев» и «Кириллова» оставались: словарь знает их городами."""
+    for last in _LAST:
+        for sex, end in (("m", ""), ("f", "а")):
+            for first in _FIRST[sex]:
+                for who in (f"{first} {last}{end}", f"{last}{end} {first}"):
+                    assert Labels().hide(phrase.format(who), keep=KEEP) == phrase.format("ЛИЧНОЕ1")
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Мастер Королев", "Мастер ИМЯ1"), ("Директор Комаров", "Директор ИМЯ1"), ("Врач Кириллова", "Врач ИМЯ1"),
+    ("Врач Кулаков", "Врач ИМЯ1"), ("ИП Петров", "ИП ИМЯ1"), ("Уберите Борисов из текста", "Уберите ИМЯ1 из текста"),
+    ("Кузнецов ведет прием", "ИМЯ1 ведет прием"), ("Соколов, стаж 5 лет", "ИМЯ1, стаж 5 лет"),
+    ("Кириллова ведет прием", "ИМЯ1 ведет прием"), ("Вчера Комаров прислал фото", "Вчера ИМЯ1 прислал фото"),
+    ("Отзыв Романа Борисова", "Отзыв ЛИЧНОЕ1"), ("Отзыв Веры Кузиной", "Отзыв ЛИЧНОЕ1"),
+    ("Рассказ об Иване Кириллове", "Рассказ об ЛИЧНОЕ1"),
+    ("Отзыв о Михаиле Кириллове", "Отзыв о ЛИЧНОЕ1"), ("Отзыв Кириллове Сергее", "Отзыв ЛИЧНОЕ1"),
+    ("Прием ведет врач Кириллова", "Прием ведет врач ИМЯ1"), ("Звоните, менеджер Осташков", "Звоните, менеджер ИМЯ1"),
+    ("Наш главный врач Щелкова", "Наш главный врач ИМЯ1"), ("Пишите менеджеру Осташкову", "Пишите менеджеру ИМЯ1"),
+    ("Отзыв о враче Кириллове", "Отзыв о враче ИМЯ1"), ("Прием у врача Осташкова", "Прием у врача ИМЯ1"),
+    ("Отзыв Борисова Романа", "Отзыв ЛИЧНОЕ1"),
+    ("ИП Кириллова", "ИП ИМЯ1"), ("Врач Пак", "Врач ИМЯ1"), ("ИП Ли", "ИП ИМЯ1"),
+    ("Работает Елена Пак", "Работает ЛИЧНОЕ1"), ("Кухни\nИван Комаров", "Кухни\nЛИЧНОЕ1"),
+])
+def test_surname_after_a_job_or_before_a_verb_is_hidden(text, hidden):
+    assert Labels().hide(text, keep=KEEP) == hidden
+
+
+@pytest.mark.parametrize("text", [
+    "Город Королев", "Королев, Мытищи, Химки", "Мастер в Королеве", "Доставка в Ростов, Саратов, Псков",
+    "Наши мастера Казани и Саратова", "сотрудники Тамбова", "Менеджер Проектов", "Основатель Школы Котлов рассказывает",
+    "Яндекс Алиса", "Лада Веста", "Комаров летом много", "Марка Villeroy Boch",
+])
+def test_towns_and_plain_words_stay(text):
+    assert Labels().hide(text, keep=KEEP) == text
+
+
+def test_sole_trader_is_not_a_brand():
+    assert labels.public_words("ИП Петров") == frozenset()

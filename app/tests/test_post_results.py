@@ -494,10 +494,10 @@ def test_verdict_changes_on_monday_and_stays_with_its_client(db, gw):
     assert pr.standings(db, cid, monday) == {"tg": {"chek": "more"}}
     assert pr.standings(db, cid, monday + 6 * DAY) == {"tg": {"chek": "more"}}
     assert pr.standings(db, other, monday) == {} and pr.view(db, other, monday)["channels"] == []
-    text = gen.site_pages_tsv([("https://a.ru/", "А", "А")], True, True, pr.standings(db, cid, monday))
+    text = gen.site_pages_tsv([("https://a.ru/", "А", "А")], frozenset(), True, True, pr.standings(db, cid, monday))
     assert text.split("\n") == [gen.HOLD_MARK, gen.LONG_MARK, "# post_formats=tg:chek:more",
                                 "# url\ttitle\th1", "https://a.ru/\tА\tА", ""]
-    assert "post_formats" not in gen.site_pages_tsv([("https://a.ru/", "А", "А")], True, True, {})
+    assert "post_formats" not in gen.site_pages_tsv([("https://a.ru/", "А", "А")], frozenset(), True, True, {})
 
 
 def test_verdict_does_not_change_within_the_week(db, gw):

@@ -797,7 +797,7 @@ def test_article_is_sent_as_data_and_brief_without_contacts(sample, db):
 
 @pytest.mark.parametrize("before,after", [
     (None, BRIEF), (BRIEF, {"facts": "Работаем с 2009 года, отвечает Марина"}),
-    ({**BRIEF, "facts": "Директор Иван Петров"}, {}), ({**BRIEF, "services": ""}, {})])
+    ({**BRIEF, "facts": "перевод на карту 4276 1234 5678 9014"}, {}), ({**BRIEF, "services": ""}, {})])
 def test_brief_nobody_reviewed_stays_with_us(sample, db, before, after):
     """Не просмотрена, изменена после просмотра, с личными данными или неполная: в запрос не идет ни одной строки."""
     web, client, aid = sample
@@ -809,5 +809,5 @@ def test_brief_nobody_reviewed_stays_with_us(sample, db, before, after):
     chat = Chat(answer(GOOD + " Это топ."), answer())
     assert ask(web, aid, chat).status_code == 200
     said = json.dumps(chat.asked, ensure_ascii=False)
-    assert "Бриф компании" not in said and "Делаем кухни" not in said and "2009" not in said and "Петров" not in said
+    assert "Бриф компании" not in said and "Делаем кухни" not in said and "2009" not in said and "4276" not in said
     assert len(chat.asked) == 2 and "запрещенных клиентом" in chat.asked[1][-1]["content"]  # запрет слов действует

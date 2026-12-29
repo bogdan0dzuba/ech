@@ -1545,6 +1545,15 @@ def check_template(doc: Doc, review):
                "опишите образец словами")
 
 
+PERSON_LABEL = re.compile(r"\b(?:ИМЯ|ЛИЧНОЕ)\d{1,3}\b")  # как LABEL в app/echo_api/labels.py, тест сверяет
+
+
+def check_labels(doc: Doc, err):
+    """Метка вместо имени человека из брифа или правок клиента: читатель увидел бы «ИМЯ1»."""
+    if found := PERSON_LABEL.search(doc.text):
+        err("person-label", f"в тексте метка «{found[0]}» вместо личных данных: напишите без имени («наш мастер»)")
+
+
 def check_cliches(doc: Doc, review):
     text = "\n".join([doc.meta.get("title", ""), doc.meta.get("description", ""), body_without_sources(doc.body)])
     found = sorted({re.sub(r"\s+", " ", m.group(0)).strip().lower() for m in CLICHES.finditer(text)})
@@ -1781,6 +1790,7 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, near: Near, ou
     check_spam(doc, cfg, review)
     check_cliches(doc, review)
     check_template(doc, review)
+    check_labels(doc, err)
 
     # 5. источники
     check_sources(doc, src, cfg, today, c, out, err)
@@ -1950,6 +1960,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, near: Near, out: list):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
 
+    check_labels(doc, err)
     v = cfg["variants"]
     meta, body = doc.meta, doc.body
     m = re.fullmatch(r"(?P<stem>.+)\.(?P<code>[a-z]+)", doc.path.stem)

@@ -7,13 +7,14 @@ from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
 from test_page_watch import NOINDEX, NOT_TAKEN, NOVEL, SITE, UNKNOWN, Api, H, cid, go, row, save, site_of  # noqa: F401
 from test_publisher import new_article, pub
 from test_search_problems import Box, clone, known, removed_by_us, scan
+from test_webmaster_collect import FakeSite
 
 from echo_api import connections as conns
 from echo_api import page_watch_gate as gate
 from echo_api import page_watch_recent as recent
 from echo_api import search_problems as sp
 from echo_api.config import get_settings
-from echo_api.models import Article, AuditLog, Client, PageWatch, PageWatchPage, now
+from echo_api.models import Article, AuditLog, Client, ClientBlog, PageWatch, PageWatchDay, PageWatchPage, Site, now
 
 TEN = ["/st-%d/" % n for n in range(10)]
 
@@ -287,3 +288,152 @@ def test_stop_is_reported_without_a_number_when_states_are_erased(young, db, ggw
     box = Box()
     assert scan(box)["sent"] == 1 and "из 10 последних. Улучшить" in str(box.sent[0])
     assert row(db, young).recent_state == "held"
+
+
+# ---------- блог на поддомене ----------
+
+BLOG = "https://blog.example.ru"
+
+
+class BlogApi(Api):
+    """Ответы Google о блоге. Сам сайт в индексе целиком."""
+
+    def gsc_inspect(self, token, site_url, url):
+        path = url.removeprefix(BLOG)
+        if path == url:
+            return super().gsc_inspect(token, site_url, url)
+        self.asked.append(url)
+        return {"google_canonical": None, "last_crawl": None, **self.answers.get(BLOG + path, self.default)}
+
+
+@pytest.fixture
+def blogger(cid, db):  # noqa: F811
+    """Десять отстоявшихся статей в блоге на поддомене, сайт Search Console это весь домен."""
+    db.execute(update(PageWatch).where(PageWatch.client_id == cid).values(hold_new=False))
+    db.execute(update(Site).where(Site.client_id == cid).values(gsc_site_url="sc-domain:example.ru",
+                                                                blog_place="subdomain"))
+    db.add(ClientBlog(client_id=cid, host="blog.example.ru", verify_token="a" * 32, verified_at=now()))
+    db.commit()
+    for n, path in enumerate(TEN):
+        article(db, cid, path, 14 + n, BLOG)
+    return cid
+
+
+def blog_pass(db, client_id, ggw, bad, answer=UNKNOWN, site=None, **kw):  # noqa: F811
+    db.execute(text("UPDATE page_watch_page SET inspected_at = inspected_at - interval '1 day'"))
+    db.commit()
+    api = BlogApi({BLOG + path: answer for path in TEN[:bad]})
+    api.counts = go(client_id, ggw, api, site or site_of("/", *("/p%d/" % n for n in range(30))), **kw)
+    return row(db, client_id), api
+
+
+def test_blog_on_subdomain_stops_and_resumes(blogger, db, ggw, web):  # noqa: F811
+    r, api = blog_pass(db, blogger, ggw, 5)
+    assert r.recent_state is None and sum(u.startswith(BLOG) for u in api.asked) == 10
+    r, _ = blog_pass(db, blogger, ggw, 6)
+    assert r.recent_state == "held" and gate.blocked(db, blogger, now())
+    # доля, очередь работы и причины это страницы самого сайта: статьи блога их не меняют
+    assert (r.total, r.checked, r.indexed, r.gate_state, r.run_status) == (31, 31, 31, "open", "ok")
+    view = web.get("/api/site/page-watch").json()
+    assert (view["gate"]["by"], view["gate"]["stuck"]) == (["recent"], 6)
+    assert [g["count"] for g in view["groups"]] == [0] * len(view["groups"]) and known(db, blogger) == {}
+    assert sp._whole_map(db, blogger)
+    assert blog_pass(db, blogger, ggw, 5)[0].recent_state == "held"
+    r, _ = blog_pass(db, blogger, ggw, 4)
+    assert r.recent_state is None and r.released_at and not gate.blocked(db, blogger, now())
+
+
+def test_blog_is_judged_without_the_site_map(blogger, db, ggw):  # noqa: F811
+    """Карту основного сайта не прочитали ни разу: доли нет, статьи блога в счет идут."""
+    r, api = blog_pass(db, blogger, ggw, 6, NOT_TAKEN, FakeSite({}))
+    assert (r.recent_state, r.total, r.gate_state, r.run_error) == ("held", None, None, "sitemap_not_found")
+    assert len(api.asked) == 10 and db.scalar(select(PageWatchDay.day)) is None
+    blog_pass(db, blogger, ggw, 6)
+    r, _ = blog_pass(db, blogger, ggw, 4, site=FakeSite({}))  # известный список сайта на месте
+    assert (r.recent_state, r.total, r.checked, r.run_status) == (None, 31, 31, "partial")
+
+
+@pytest.mark.parametrize("has_blog", [True, False])
+def test_slow_site_leaves_time_for_the_blog(blogger, db, ggw, monkeypatch, has_blog):  # noqa: F811
+    from echo_api import page_watch as pw
+    if not has_blog:
+        db.execute(update(ClientBlog).values(enabled=False))
+        db.commit()
+    blog_pass(db, blogger, ggw, 0)
+    monkeypatch.setattr(pw, "SITEMAP_LIMIT", 0)
+    r, api = blog_pass(db, blogger, ggw, 6)
+    assert (r.recent_state, len(api.asked)) == (("held", 41) if has_blog else (None, 0))
+    assert r.run_error == "timeout" and api.counts["stopped_timeout"] == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"gsc_site_url": SITE + "/"}, {"gsc_site_url": "sc-domain:www.example.ru"}, {"indexable": False}])
+def test_blog_out_of_reach_is_unknown(blogger, db, ggw, change):  # noqa: F811
+    """Ресурс Google не покрывает поддомен или клиент закрыл блог от поиска: выпуск не встает и сам не открывается."""
+    model = ClientBlog if "indexable" in change else Site
+    for state in (None, "held"):
+        db.execute(update(model).values(**change))
+        db.execute(update(PageWatch).values(recent_state=state))
+        db.commit()
+        r, api = blog_pass(db, blogger, ggw, 10)
+        assert r.recent_state == state and not any(u.startswith(BLOG) for u in api.asked)
+        assert recent.look(db, blogger, now()) == (10, 0, 0)
+        assert (r.total, r.checked) == (31, 31)
+
+
+@pytest.mark.parametrize("change", [{"indexable": False}, {"enabled": False}])
+def test_blog_closed_later_is_not_asked_even_without_the_site_map(blogger, db, ggw, change):  # noqa: F811
+    blog_pass(db, blogger, ggw, 0)
+    db.execute(update(ClientBlog).values(**change))
+    db.commit()
+    r, api = blog_pass(db, blogger, ggw, 10, site=FakeSite({}))
+    assert (r.recent_state, r.total, r.checked, len(api.asked)) == (None, 31, 31, 31)
+    assert recent.look(db, blogger, now()).stuck == 0
+
+
+@pytest.mark.parametrize("off", ["enabled", "verified_at", "blog_place", "host"])
+def test_only_the_working_blog_counts(blogger, db, ggw, off):  # noqa: F811
+    """Блог выключен, имя не подтверждено или чужое, статьи выходят в разделе сайта: как раньше, поддомен не в счет."""
+    if off == "blog_place":
+        db.execute(update(Site).values(blog_place="path", blog_url=SITE + "/blog/"))
+    else:
+        db.execute(update(ClientBlog).values(**{off: {"enabled": False, "verified_at": None,
+                                                      "host": "blog.drugoy.ru"}[off]}))
+    db.commit()
+    r, api = blog_pass(db, blogger, ggw, 10)
+    assert r.recent_state is None and len(api.asked) == 31 and recent.look(db, blogger, now()) == (0, 0, 0)
+
+
+def test_window_joins_site_and_blog_and_keeps_states(blogger, db, ggw):  # noqa: F811
+    blog_pass(db, blogger, ggw, 6)
+    article(db, blogger, "/p0/", 14)  # на сайте, в индексе: вытеснила из окна самую старую, взятую
+    assert recent.look(db, blogger, now()) == (10, 6, 4)
+    from echo_api.google_api import ApiError
+    api = BlogApi(default=ApiError("unavailable"))
+    api.gsc_inspect = lambda *a: (_ for _ in ()).throw(ApiError("unavailable"))
+    db.execute(text("UPDATE page_watch_page SET inspected_at = inspected_at - interval '1 day'"))
+    db.commit()
+    go(blogger, ggw, api, site_of("/", *("/p%d/" % n for n in range(30))))
+    assert recent.look(db, blogger, now()) == (10, 6, 4)  # Google промолчал: вчерашние состояния на месте
+    assert db.scalar(select(PageWatchPage.url).where(PageWatchPage.url == BLOG + "/st-9/")) is None
+
+
+def test_blog_numbers_stay_out_of_page_improvement(blogger, db, ggw):  # noqa: F811
+    from echo_api import page_improve
+    blog_pass(db, blogger, ggw, 0)
+    db.execute(update(PageWatchPage).values(impressions=100, clicks=0, position=5.0))
+    db.execute(update(PageWatch).values(numbers_from=now().date(), numbers_to=now().date()))
+    db.commit()
+    pages = page_improve._numbers(db, blogger)[1]
+    assert len(pages) == 41 and page_improve._measure(pages, "example.ru/p0")["site_shows"] == 3000
+    site = db.scalar(select(Site).where(Site.client_id == blogger))
+    assert not [u for u in page_improve.weak_pages(db, blogger, site) if u.startswith(BLOG)]
+
+
+def test_neighbour_blog_does_not_count(blogger, db, ggw):  # noqa: F811
+    other = clone(db, "sosed")
+    db.add(PageWatch(client_id=other, enabled=True))
+    db.commit()
+    blog_pass(db, blogger, ggw, 6)
+    assert recent.look(db, other, now()) == (0, 0, 0) and recent.blog_urls(
+        db, other, "sc-domain:example.ru", now()) == set()

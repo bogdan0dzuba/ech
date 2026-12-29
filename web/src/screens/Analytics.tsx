@@ -23,8 +23,8 @@ import {
   blockedText, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, indexingNotes, pastDaysNote, lineChangeText, trafficBlocked, trafficNotes,
   type System,
 } from "./analyticsModel";
-import { ConnectLink } from "./ConnectLink";
-import { GOOGLE_HIDDEN, GOOGLE_HIDDEN_SUPPORT, readOnly } from "../roles";
+import { ConnectLink, SEAT_CONNECT, useSeatText } from "./ConnectLink";
+import { GOOGLE_HIDDEN, GOOGLE_HIDDEN_SUPPORT, isSeat, readOnly } from "../roles";
 
 type Tab = "overview" | "sources" | "pages" | "indexing" | "months";
 const TABS: { id: Tab; label: string }[] = [
@@ -80,11 +80,12 @@ function SourcesBody({ t, system }: { t: import("../api/types").TrafficSources; 
   const blocked = trafficBlocked(t);
   const lead = useStopWhy("goals", blocked ? t.reason : null);
   const off = useSiteOff();
+  const own = useSeatText();
   if (off && !t.total) return <EmptyState title="Нет данных об источниках визитов" />;
   if (blocked && !off) {
     return (
       <EmptyState title="Нет данных об источниках визитов" action={lead || needsConnectLink({ status: t.status, reason: t.reason }) ? <ConnectLink lead={lead} className="btn sm" /> : undefined}>
-        {lead ? sentence(lead.note) : blocked}
+        {own(lead ? sentence(lead.note) : blocked)}
       </EmptyState>
     );
   }
@@ -192,7 +193,7 @@ export default function Analytics() {
   // без Google «Все системы» это только Яндекс; Google в переключателе выключен с причиной
   const system: System = anyGoogle ? picked : picked === "google" ? "all" : picked;
   const go = (id: Tab) => setParams(id === "overview" ? {} : { tab: id }, { replace: true });
-  const googleWhy = noGoogle ? GOOGLE_HIDDEN : off ? "Google не подключен." : "Google не подключен: подключите его в «Подключениях».";
+  const googleWhy = noGoogle ? GOOGLE_HIDDEN : off ? "Google не подключен." : me && isSeat(me) ? `Google не подключен. ${SEAT_CONNECT}` : "Google не подключен: подключите его в «Подключениях».";
   const systemOptions: SegOption<System>[] = (["all", "yandex", "google"] as System[]).map((id) => ({
     id, label: id === "all" ? "Все системы" : SYSTEM_LABEL[id], short: id === "all" ? "Все" : undefined, unsupported: id === "google" && !anyGoogle ? googleWhy : undefined,
   }));

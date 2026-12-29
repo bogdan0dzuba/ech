@@ -1194,6 +1194,13 @@ describe("Аналитика отключенного сайта (№1206, за�
     return out;
   };
   const tabs = [["overview"], ["overview", "Материалы Echo AI"], ["sources"], ["pages"], ["indexing"]];
+  it.each(["overview", "sources"])("клиенту, чей сайт ведет сотрудник, %s: причина без указаний, что нажать", async (tab) => {
+    const who = { ...me(false, "connected", "1"), membership_role: "member", role: "member", decides: true } as Me;
+    const seat = await open(tab, who, "no_data", "google_scope_not_granted");
+    expect(seat.text).toContain("Этим занимается ваш менеджер Echo AI");
+    expect(seat.text).not.toContain("Как добавить этот доступ");
+    expect(seat.text).not.toContain("Открыть «Подключения»");
+  });
   it.each(states.flatMap((s) => tabs.map(([tab, scope]) => ({ ...s, tab, scope }))))("$name, $tab $scope: ничего не просит и сроков не обещает", async ({ status, reason, connection, counter, tab, scope }) => {
     const works = await open(tab, me(false, connection, counter), status, reason, tab === "overview" && reason === "counter_not_selected" ? undefined : scope);
     expect(works.text).toMatch(ask); // у работающего сайта просьбы на месте

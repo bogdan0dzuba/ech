@@ -41,7 +41,7 @@ import logging
 import sys
 import uuid
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, update
@@ -74,11 +74,12 @@ MAX_LINES = 15
 DIGEST = "client.queue_digest"  # суточная сводка очереди ушла
 DIGEST_FAILED = "client.queue_digest_failed"  # отдельно от FAILED: сбой сводки не должен глушить оповещения о застое
 DIGEST_HOURS = range(10, 20)  # по Москве
-DIGEST_CLIENTS = 10  # строк в каждой части сводки
+DIGEST_WHO = ("team", "client")  # что доделывает сервер, команду не ждет: в утренней таблице этого нет
+# нерабочие праздничные дни (статья 112 ТК РФ); переносы выходных по годам не учитываются
+HOLIDAYS = frozenset([(1, d) for d in range(1, 9)] + [(2, 23), (3, 8), (5, 1), (5, 9), (6, 12), (11, 4)])
 MSK = ZoneInfo("Europe/Moscow")
 
 LOCK_KEY = 1257_001  # pg_try_advisory_lock: ручной запуск и таймер не шлют одно сообщение дважды (Н2)
-WHO_TEXT = {"client": "ждем клиента", "team": "за Echo AI", "system": "ждем сервер"}  # кто действует
 OLD_PRICES = "Поправить цены в вышедших статьях: %d"
 OLD_PRICES_TEXT = "В брифе сменились цены, а в вышедших статьях прежние. Список: «Ждет решения»."
 PROGRESS_FAILED = "progress_failed"  # ход работы не посчитался: не шаг из `progress.STEPS`
@@ -234,7 +235,8 @@ def _part(lines: list, rich: list, title: str, columns: list, entries: list[tupl
         if link is not None:
             lines.append("Открыть: " + link)
             links.append(alert_sites.anchor(link, site))
-    rich.append("<h4>%s</h4>%s" % (title, tg_format.table(columns, rows)))
+    head = "<h4>%s</h4>" % title if title else ""
+    rich.append(head + tg_format.table(columns, rows))
     if links:
         rich.append("<p>Открыть: %s</p>" % ", ".join(links))
 
@@ -243,7 +245,7 @@ def message(items: list[dict], more: int) -> str:
     """Пара слов на клиента и ссылка (слова Кати и Дарины 29.12.2026): что сделать, без объяснений причины. Части по
     тому, кто действует; причина и срок остаются в карточке клиента."""
     lines, rich = [HEAD], ["<h3>%s</h3>" % HEAD]
-    for who, title, column, _age in DIGEST_PARTS:
+    for who, title, column in STALL_PARTS:
         groups = _by_client([x for x in items if x["who"] == who]).values()
         entries = []
         for group in groups:
@@ -367,19 +369,11 @@ def queue(db: Session, moment: datetime) -> list[dict]:
     return out
 
 
-# Части сводки по порядку: кто действует, заголовок, подписи столбцов с делом и сроком
-DIGEST_PARTS = (("client", "Напомнить клиенту", "Что ему сделать", "Ждем"),
-                ("team", "Сделать нам", "Что сделать", "Стоит"),
-                ("system", "Доделывает сервер", "Чего ждем", "Ждем"))
-DIGEST_HEAD = "Клиенты: кому напомнить и что сделать нам"
-
-
-def _whole_days(hours: int) -> str:
-    n = hours // 24
-    if n == 0:
-        return "меньше дня"
-    word = "дней" if n % 100 in range(11, 15) else {1: "день", 2: "дня", 3: "дня", 4: "дня"}.get(n % 10, "дней")
-    return "%d %s" % (n, word)
+# Части оповещения о застое по порядку: кто действует, заголовок, подпись столбца с делом
+STALL_PARTS = (("client", "Напомнить клиенту", "Что ему сделать"),
+                ("team", "Сделать нам", "Что сделать"),
+                ("system", "Доделывает сервер", "Чего ждем"))
+DIGEST_HEAD = "Ждет вас"
 
 
 def _tasks(group: list[dict]) -> str:
@@ -388,47 +382,59 @@ def _tasks(group: list[dict]) -> str:
     return ", ".join([titles[0], *(t[0].lower() + t[1:] for t in titles[1:])])
 
 
+def _waiting(group: list[dict]) -> str:
+    """Что ждет команду по клиенту: сначала наши дела, потом о чем напомнить ему."""
+    ours = [x for x in group if x["who"] != "client"]
+    theirs = [x for x in group if x["who"] == "client"]
+    parts = [_tasks(ours)] if ours else []
+    if theirs:
+        said = _tasks(theirs)
+        parts.append("Напомнить: " + said[0].lower() + said[1:])
+    return ". ".join(parts)
+
+
 def digest_message(items: list[dict], no_site: frozenset = frozenset()) -> str:
-    """Строка на клиента в каждой части и ссылка в его карточку, срок по самому давнему делу. `no_site`: client_id без
-    сайта, у них вместо адреса метка проекта, об этом и пишем. Не влезает в сообщение: строк в частях меньше."""
-    for limit in range(DIGEST_CLIENTS, 0, -1):
-        message = _digest(items, no_site, limit)
+    """Одна таблица «Ждет вас»: строка на клиента, пара слов и ссылка в его карточку, без объяснений и сроков
+    (слова Кати 29.12.2026). Самое давнее сверху. `no_site`: client_id без сайта, у них вместо адреса метка проекта,
+    об этом и пишем. Не влезает в сообщение: строк меньше, остальные названы числом."""
+    groups = sorted(_by_client(items).values(), key=lambda g: -max(x["hours"] for x in g))
+    for limit in range(MAX_LINES, 0, -1):
+        message = _digest(groups, no_site, limit)
         if len(message) <= alerts.MAX_TEXT:
             break
     return message
 
 
-def _digest(items: list[dict], no_site: frozenset, limit: int) -> tg_format.Alert:
+def _digest(groups: list, no_site: frozenset, limit: int) -> tg_format.Alert:
     lines, rich = [DIGEST_HEAD], ["<h3>%s</h3>" % DIGEST_HEAD]
-    for who, title, column, age in DIGEST_PARTS:
-        groups = sorted(_by_client([x for x in items if x["who"] == who]).values(),
-                        key=lambda g: -max(x["hours"] for x in g))
-        if not groups:
-            continue
-        lines += ["", "%s: %d" % (title, len(groups))]
-        entries = []
-        for group in groups[:limit]:
-            client_id = group[0]["client_id"]
-            site = alert_sites.site_name(group[0].get("site_url"), group[0]["slug"])
-            label = site + (", сайт не добавлен" if client_id in no_site else "")
-            tasks, wait = _tasks(group), _whole_days(max(x["hours"] for x in group))
-            entries.append((label, site, client_id, (tasks, wait),
-                            "- %s: %s. %s: %s." % (label, tasks[0].lower() + tasks[1:], age, wait)))
-        _part(lines, rich, "%s: %d" % (title, len(groups)), ["Клиент", column, age], entries)
-        if len(groups) > limit:
-            rest = "И еще клиентов: %d." % (len(groups) - limit)
-            lines.append(rest)
-            rich.append("<p>%s</p>" % rest)
-    lines += ["", "Весь список: админка, «Клиенты», «Что стоит»."]
+    entries = []
+    for group in groups[:limit]:
+        client_id = group[0]["client_id"]
+        site = alert_sites.site_name(group[0].get("site_url"), group[0]["slug"])
+        label = site + (", сайт не добавлен" if client_id in no_site else "")
+        words = _waiting(group)
+        entries.append((label, site, client_id, (words,), "- %s: %s." % (label, words[0].lower() + words[1:])))
+    _part(lines, rich, "", ["Клиент", "Что сделать"], entries)
+    if len(groups) > limit:
+        rest = "И еще клиентов: %d." % (len(groups) - limit)
+        lines.append(rest)
+        rich.append("<p>%s</p>" % rest)
     return tg_format.Alert("\n".join(lines), "".join(rich), ("Открыть список клиентов", "/admin/clients?tab=stalls"))
 
 
+def workday(day: date) -> bool:
+    return day.weekday() < 5 and (day.month, day.day) not in HOLIDAYS
+
+
 def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_set) -> Counter:
-    """Суточная сводка очереди команде: раз в день по Москве, с 10:00 до 20:00, пустая очередь не шлется."""
+    """Утренняя таблица «Ждет вас»: раз в рабочий день с 10:00 по Москве (позже 20:00 не шлется), пустая не шлется.
+    Повторяется каждый рабочий день, пока шаг не сдвинется."""
     moment = now or datetime.now(UTC)
     local = moment.astimezone(MSK)
     if local.hour not in DIGEST_HOURS:
         return Counter()
+    if not workday(local.date()):
+        return Counter({"skipped_rest": 1})
     day_start = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
     with factory() as lock_db:
         if not lock_db.scalar(select(func.pg_try_advisory_lock(LOCK_KEY))):
@@ -441,7 +447,7 @@ def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_s
                 # без исполнителя (запрет по доле страниц) это не застой: снимется сам, делать нечего
                 # скрытый проект в общий чат не называем (решение 1687): в списке его видит только суперадмин
                 hidden = {str(cid) for cid in hidden_projects.ids(db)}
-                items = [x for x in queue(db, moment) if x["who"] in WHO_TEXT and x["client_id"] not in hidden]
+                items = [x for x in queue(db, moment) if x["who"] in DIGEST_WHO and x["client_id"] not in hidden]
                 if not items or not ready() or _send_blocked(db, moment, DIGEST_FAILED):
                     return Counter()
                 with_site = {str(c) for c in db.scalars(select(Site.client_id))}

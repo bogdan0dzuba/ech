@@ -16,7 +16,17 @@ from datetime import datetime, timedelta
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import access_site, audit_pdf, brief, domain_names, search_problems, service_hold, tg_format
+from echo_api import (
+    access_site,
+    audit_pdf,
+    brief,
+    domain_names,
+    search_problems,
+    service_hold,
+    site_plan_service,
+    site_probe,
+    tg_format,
+)
 from echo_api.access_invites import readable
 from echo_api.models import (
     AuditLog,
@@ -27,6 +37,7 @@ from echo_api.models import (
     CompanyProfileRun,
     SearchProblem,
     Site,
+    SitePlan,
     SiteProbe,
     WmSnapshot,
     WmSync,
@@ -49,8 +60,8 @@ YANDEX = {
     "URL_ALERT_5XX": "pages", "SSL_CERTIFICATE_ERROR": "ssl", "THREATS": "threats",
     "DISALLOWED_IN_ROBOTS": "robots", "ERRORS_IN_SITEMAPS": "sitemap_errors", "SLOW_AVG_RESPONSE_TIME": "slow",
 }
-ORDER = ("domain", "unavailable", "ssl", "threats", "robots", "sitemap", "sitemap_errors", "pages", "dns", "slow",
-         "facts")
+ORDER = ("address", "domain", "unavailable", "ssl", "threats", "robots", "sitemap", "sitemap_errors", "pages",
+         "dns", "slow", "facts")
 DOWN = ("domain", "unavailable")  # сайт не открывается: сначала это, остальное потом
 
 
@@ -85,6 +96,13 @@ def _forward(to: str) -> tuple[str, ...]:
 
 def _build(code: str, engine: str, site: str) -> Ask | None:
     """Просьба простыми шагами под движок сайта; None: клиент здесь ничего не решает."""
+    if code == "address":
+        paid = () if domain_names.on_platform(site) else (
+            "Если адрес тот же, а сайт не открывается, проверьте, что домен оплачен.",)
+        return Ask(code, "Сайт по этому адресу не находится", "Мы не находим сайт %s. Пока адрес не открывается, мы не "
+                   "можем проверить сайт." % site,
+                   ("Откройте свой сайт в браузере и скопируйте адрес из адресной строки.",
+                    "Пришлите нам этот адрес или впишите его сами в кабинете, в разделе «Подключения».", *paid))
     if code in ("domain", "ssl") and domain_names.on_platform(site):
         return None  # адрес конструктора (client.tilda.ws): своего домена и сертификата у клиента нет
     if code == "facts":
@@ -239,6 +257,12 @@ def found(db: Session, ids: list, at: datetime | None = None) -> dict:
         if (status in ("not_found", "empty") and host == sites[cid].webmaster_host_id
                 and (cid in missing_map or (cid, host) not in checked)):
             codes[cid].add("sitemap")
+    # наша проверка не нашла сайт по сохраненному адресу; о домене от Яндекса уже просим отдельно
+    for row in db.scalars(select(SitePlan).where(  # планы с текстом страниц тяжелые: берем только ненайденные
+            SitePlan.client_id.in_(list(sites)),
+            SitePlan.result["reason"].as_string().startswith(site_probe.DNS_MISSING))):
+        if "domain" not in codes[row.client_id] and site_plan_service.address_missing(db, row, sites[row.client_id]):
+            codes[row.client_id].add("address")
     # сайт недавно открылся у нас, уже после жалобы Яндекса: скорее всего починили, ждем нового обхода
     for cid, host, result, seen in db.execute(select(
             SiteProbe.client_id, SiteProbe.host, SiteProbe.result, SiteProbe.result_at).where(

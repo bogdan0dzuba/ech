@@ -3478,9 +3478,9 @@ export interface PageTaskDone {
   base_to: string | null;
   visits: number | null;
 }
-/** Причина, по которой страницы сайта не попадают в поиск. pages null: сервис числа страниц не дает. */
+/** Причина, по которой страницы сайта не попадают в поиск. site: нашла наша проверка. pages null: числа страниц нет. */
 export interface SearchProblem {
-  engine: "google" | "yandex";
+  engine: "google" | "yandex" | "site";
   code: string;
   title: string;
   text: string;

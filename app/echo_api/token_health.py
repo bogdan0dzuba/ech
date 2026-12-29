@@ -705,8 +705,10 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     google = yandex and not counts["google_key_unavailable"]
     end = started + METRICS_DEADLINE
     lanes = [
-        # скорость сайта (PageSpeed, решение 1016): замер ждет чужой сервис по 10-40 секунд (Issue #1099)
-        [lambda until: _collect_speed(session_factory, started, until)],
+        # скорость сайта (PageSpeed, решение 1016): замер ждет чужой сервис по 10-40 секунд (Issue #1099). Своя
+        # проверка страниц (Issue #1768) в той же полосе: обе открывают сайт клиента, вместе они бы его нагрузили
+        [lambda until: _collect_speed(session_factory, started, until),
+         lambda until: _check_pages(session_factory, started, until)],
         [*([lambda until: _collect_google_site_numbers(session_factory, started, until),
             lambda until: _collect_article_results(session_factory, started, until)] if google else []),
          lambda until: _collect_pages(session_factory, started, counts, until)],
@@ -791,6 +793,27 @@ def _collect_pages(session_factory, started: float, counts: Counter, deadline: f
     _line("итог проверки страниц: " + (", ".join("%s=%d" % kv for kv in sorted(pcounts.items())) or "нет проектов"))
     if page_watch.failed(pcounts):
         alerts.send("Echo AI, проверка страниц в поиске: %s, смотрите журнал echo-token-health."
+                    % _numbers_problem(pcounts))
+        return True
+    return False
+
+
+def _check_pages(session_factory, started: float, deadline: float | None = None) -> bool:
+    """Своя проверка страниц карты сайта (page_check, Issue #1768). True = сбой у нас. Молчащий сайт, отказ и нехватка
+    времени не сбой: причина в server-verify, остальные сайты первыми в следующий запуск."""
+    from echo_api import page_check
+
+    try:
+        pcounts = page_check.run(session_factory(), deadline=_until(started, deadline), hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
+        log.error("Своя проверка страниц упала: %s", type(e).__name__)
+        alerts.send("Echo AI, своя проверка страниц сайтов упала (%s): смотрите журнал echo-token-health."
+                    % type(e).__name__)
+        return True
+    _line("итог своей проверки страниц: " + (", ".join("%s=%d" % kv for kv in sorted(pcounts.items()))
+                                             or "нет проектов"))
+    if page_check.failed(pcounts):
+        alerts.send("Echo AI, своя проверка страниц сайтов: %s, смотрите журнал echo-token-health."
                     % _numbers_problem(pcounts))
         return True
     return False

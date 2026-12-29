@@ -102,6 +102,16 @@ JOURNAL=$'итог калитки индексации: нет клиентов'
 grep -qxF 'token-health-run: итог калитки индексации: нет клиентов' "$T/log" || fail "нет «нет клиентов» у калитки"
 JOURNAL=$'итог калитки индексации: lida: closed=1'; run >/dev/null
 grep -qF 'итог калитки индексации: lida' "$T/log" && fail "slug клиента прошел в журнал через строку калитки"
+# строки проверки страниц, своей проверки и причин поиска (Issue #1768): счетчики и «нет проектов»; адрес и slug не проходят
+for label in 'итог проверки страниц' 'итог своей проверки страниц' 'итог причин поиска'; do
+  JOURNAL=$'итог: ok=1\n'"$label: ok=2, stopped_sitemap_not_found=1"; run >/dev/null
+  grep -qxF "token-health-run: $label: ok=2, stopped_sitemap_not_found=1" "$T/log" || fail "нет строки «$label»: $(cat "$T/log")"
+  JOURNAL="$label: нет проектов"; run >/dev/null
+  grep -qxF "token-health-run: $label: нет проектов" "$T/log" || fail "нет «нет проектов» у строки «$label»"
+  JOURNAL="$label: https://lida.example/a=1"; run >/dev/null
+  grep -qF 'lida.example' "$T/log" && fail "адрес сайта прошел в журнал через строку «$label»"
+  grep -qF "строка «$label» в журнале службы не по белому списку" "$T/log" || fail "нет пометки о непрошедшей строке «$label»"
+done
 # строка скорости PageSpeed (Issue #38, решение 1016): счетчики сборщика скорости и «клиентов нет»; адрес страницы и slug не проходят
 JOURNAL=$'итог: ok=1\nитог PageSpeed (скорость): clients=1, measured=4, recent=0, speed_ok=1'; run >/dev/null
 grep -qxF 'token-health-run: итог PageSpeed (скорость): clients=1, measured=4, recent=0, speed_ok=1' "$T/log" || fail "нет строки скорости: $(cat "$T/log")"

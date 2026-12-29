@@ -64,6 +64,17 @@ describe("Страницы в поиске", () => {
     expect(box()).not.toContain("Google:");
   });
 
+  it("причина нашей проверки подписана своим именем и видна без Google", async () => {
+    show(normalizePageWatch({ ...demoPageWatch(false, undefined), problems: [
+      { engine: "site", code: "noindex", title: "Страница закрыта", text: "Снимите запрет.", pages: 2, since: null, seen: null },
+      { engine: "site", code: "sitemap", title: "Карта сайта не открывается", text: "", pages: null, since: null, seen: null },
+    ] }));
+    await screen.findByText("Что мешает страницам попасть в поиск");
+    const said = document.querySelector('[data-role="search-problems"]')?.textContent ?? "";
+    expect(said).toContain("Наша проверка: Страница закрыта, страниц: 2");
+    expect(said).toContain("Наша проверка: Карта сайта не открывается");
+  });
+
   it("причин нет: заголовка тоже нет; ответ старого сервера без причин читается", async () => {
     const old: Record<string, unknown> = { ...demoPageWatch(true, on) };
     delete old.problems;

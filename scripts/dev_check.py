@@ -33,7 +33,7 @@ import migration_gate
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "echo-dev"
-LOCKS = ("app/requirements.lock", "app/requirements-types.lock", "scripts/requirements-articles.txt")
+LOCKS = ("app/requirements.lock", "app/requirements-test.lock", "app/requirements-types.lock", "scripts/requirements-articles.txt")
 WEB_CONFIG = re.compile(r"^web/([^/]+\.(json|ts|mjs|html)|src/test-setup\.ts|scripts/.+)$")
 # тесты python, а в scripts/ еще bash и node
 TEST = re.compile(r"^(app/tests/test_[^/]+\.py|scripts/(.+/)?(test_[^/]+\.py|test-[^/]+\.sh|[^/]+\.test\.mjs))$")
@@ -192,7 +192,7 @@ def plan(changed, files, graph=None):
     if under("api/"):  # набор мал: весь; от root три его теста падают и без правки, поэтому без прав root
         user = ["runuser", "-u", "nobody", "--"] if os.geteuid() == 0 else []
         jobs.append(("api", "api", [*user, sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "tests"], 1))
-    if any(p.endswith(".py") for p in under("app/")):
+    if any(p.endswith((".py", "requirements-test.lock")) for p in under("app/")):  # новый ruff находит новое в старом коде
         jobs.append(("ruff", "app", ["ruff", "check", "."], 1))
     # задание CI «backend: типы»: без него PR возвращали за красную проверку
     if any(re.match(r"app/(echo_api/.+\.py|pyproject\.toml|requirements[^/]*\.lock)$|scripts/mypy_baseline\.py$", p) for p in changed):

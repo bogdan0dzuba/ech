@@ -143,6 +143,6 @@
 
 ## 7. Как проверять
 1. Веб: `cd web && npm ci && npx tsc --noEmit && npx vitest run && npm run build && npm run check:bundle`.
-2. Сервер: PostgreSQL 16, `DATABASE_URL`, `ECHO_TESTS_ALLOW_TRUNCATE=1`, `cd app && pip install -r requirements.lock && alembic upgrade head && pytest -q`.
+2. Сервер: PostgreSQL 16, `DATABASE_URL`, `ECHO_TESTS_ALLOW_TRUNCATE=1`, `cd app && pip install -r requirements.lock -r requirements-test.lock && alembic upgrade head && pytest -q`.
 3. Демо руками: `cd web && npm run dev:mock`.
 4. Выкат и поведение на сервере проверяются по AGENTS.md («Проверка доставки»): до выката любой пункт «работает» означает только «есть код и тесты».

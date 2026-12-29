@@ -62,6 +62,7 @@ HISTORY_ACTIONS = {
     "draft_rewritten": "Текст статьи переделан по просьбе в кабинете",
     "draft_version_chosen": "В кабинете выбрали другую версию текста статьи",
     "draft_kept": "Новый вариант текста отклонен, прежний оставлен",
+    "picture_prompt_saved": "Промпт картинки сохранен в кабинете",
     "draft_picture_drawn": "Картинка статьи нарисована по описанию в кабинете",
     "draft_picture_chosen": "В кабинете выбрали другую картинку статьи",
 }
@@ -78,8 +79,8 @@ def _history(db: Session, client_id, article: Article, pubs: list[Publication]) 
         select(AuditLog)
         .where(AuditLog.client_id == client_id, AuditLog.object_id == str(article.id),
                AuditLog.action.in_(tuple(HISTORY_ACTIONS)),
-               # переделка поста это не событие статьи
-               or_(AuditLog.action.not_in(BY_CLIENT),
+               # переделка поста и промпт его картинки это не события статьи
+               or_(AuditLog.action.not_in((*BY_CLIENT, "picture_prompt_saved")),
                    AuditLog.detail["channel"].as_string() == "site"))
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(HISTORY_LIMIT)).all()
     items = []

@@ -2635,12 +2635,16 @@ GA4: текущий день;
   409, новый текст нарушил правило дважды: `rewrite_ad`, `rewrite_price`, `rewrite_number`, `rewrite_promise`, `rewrite_banned`, `rewrite_personal`, `rewrite_labels` (нейросеть испортила метку личных данных), `rewrite_length`, `rewrite_link`, `rewrite_same`, `rewrite_format`;
   503: `rewrite_off` (нет цены модели в каталоге шлюза), `rewrite_queue` (много запросов сразу).
   PUT .../version `{id}` возвращает прежнюю версию (404 `not_found`). PUT .../approve `{sha, on}` утверждает версию `draft.sha` или снимает согласие (409 `stale_version`: текст уже другой)
-  `picture` у поста Telegram, который еще не ушел, и `site_picture` у статьи, которую еще можно менять: `{can_draw, left, current, original, busy, versions: [{id, ask}]}` (решение 1942, SOCIAL-POSTS.md, раздел 1в), у других сетей `null`.
-  POST .../announcements/{tg|site}/picture `{ask}` рисует по описанию (отказы как у /rewrite, неудача 409 `picture_failed`), PUT того же адреса `{id}` ставит прежнюю картинку, `id: null` прежнюю обложку.
+  `picture` у поста Telegram, который еще не ушел, и `site_picture` у статьи, которую еще можно менять: `{can_draw, left, current, original, busy, prompt, default, versions: [{id, ask}]}` (решение 1942, SOCIAL-POSTS.md, раздел 1в), у других сетей `null`.
+  `prompt` `{style, scene}`: промпт этой публикации, `null`, если его не сохраняли; `default`: шаблон площадки, им рисуется публикация без своего промпта (решение 1990).
+  PUT .../announcements/{tg|site}/picture-prompt `{style, scene, template, default}` сохраняет промпт бесплатно, согласие и картинку не трогает: стиль обязателен, стиль и сюжет до 800 знаков каждый.
+  `default: true` делает `template` стилем площадки, `false` снимает его, если он им был, `null` стиль площадки не меняет.
+  400: `ask_empty`, `ask_long`, `ask_symbols`, `ask_personal`; 409: `not_decidable`, `template_gone` (`default: true`, а шаблона нет).
+  POST .../announcements/{tg|site}/picture `{style, scene}` рисует по промпту, который видит человек: на сервере другой, 409 `prompt_changed` (пусто: 400 `ask_empty`), `{ask}` по описанию из запроса (отказы как у /rewrite, неудача 409 `picture_failed`), PUT того же адреса `{id}` ставит прежнюю картинку, `id: null` прежнюю обложку.
   Другой канал: 404.
   Статья выходит не на WordPress: `can_draw` ложь, 409 `not_decidable`.
   Файл: GET /api/articles/{id}/pictures/{номер}, `original` это обложка сервера.
-  `picture_templates` `[{id, name, text}]`: описания картинок проекта.
+  `picture_templates` `[{id, name, text}]`: стили картинок проекта, до 800 знаков.
   POST /api/articles/{id}/picture-templates `{name, text}` (400 `template_name`, 409 `template_limit`), DELETE .../picture-templates/{номер}.
   Все отвечают карточкой статьи.
   `site_draft`: черновик текста статьи на сайте (решение 1933, SOCIAL-POSTS.md, раздел 1в), вид как у `draft`, `null`, когда статья ушла, снята или отклонена.

@@ -157,6 +157,7 @@ a.place-tag:hover { text-decoration: underline; }
 .sign { display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--r-sm); background: var(--surface-2); min-width: 0; }
 .sign p { margin: 0; }
 .sign-text { overflow-wrap: anywhere; }
+.prompt-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .sign-dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 20px 22px; border: 0; border-radius: var(--r-lg); background: var(--surface); color: var(--fg); overflow-y: auto; box-shadow: 0 20px 70px rgb(25 38 62 / 25%); }
 /* длинное название в списке не должно растягивать окно шире экрана телефона */

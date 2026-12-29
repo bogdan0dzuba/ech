@@ -1635,26 +1635,36 @@ export const scenarios = {
     await noOverflow("пост Telegram в плане");
     await shot("1131-plan-telegram", true);
 
-    // картинка поста: описание, шаблон
-    await panel.getByText("Нарисовать другую картинку").click();
-    await panel.getByLabel("Что нарисовать").fill("Склад с вентиляцией, вид сверху");
-    await panel.getByRole("button", { name: "Сохранить описание как шаблон" }).click();
-    await panel.getByLabel("Название шаблона").fill("Склад сверху");
-    await panel.getByRole("button", { name: "Сохранить", exact: true }).click();
-    await panel.getByRole("group", { name: "Мои шаблоны картинок" }).getByRole("button", { name: "Склад сверху", exact: true }).waitFor();
+    // картинка поста: стиль в библиотеку и площадке по умолчанию, сюжет, весь промпт до рисования (#1954)
+    const art = page.getByRole("dialog", { name: "Картинка публикации" });
+    await panel.getByRole("button", { name: "Картинка и шаблон промпта" }).click();
+    await art.getByRole("button", { name: "+ Создать" }).click();
+    await art.getByLabel("Название шаблона").fill("Склад сверху");
+    await art.getByLabel("Стиль и композиция").fill("Склад с вентиляцией, вид сверху");
+    await art.getByLabel("По умолчанию для этой площадки").check();
+    await art.getByLabel("Сюжет только для этой публикации").fill("Две линии воздуховодов");
+    check(/Склад с вентиляцией, вид сверху\nДве линии воздуховодов/.test(await art.getByRole("group", { name: "Итоговый промпт" }).innerText()), "весь промпт виден до рисования");
+    check(await art.evaluate((d) => d.scrollWidth <= d.clientWidth), "окно картинки не шире экрана");
+    await noYo("окно картинки");
+    await shot("1954-picture-prompt", true);
+    await art.getByRole("button", { name: "Сохранить промпт" }).click();
+    await panel.getByText(/сохранен для этой публикации/).waitFor();
+    check(await panel.getByText("Картинка 2 из 2").count() === 0, "сохранение промпта ничего не рисует");
     await panel.getByRole("button", { name: /^Нарисовать/ }).click();
     await panel.getByText("Картинка 2 из 2").waitFor();
-    check(await panel.getByText("Описание: «Склад с вентиляцией, вид сверху»").isVisible(), "картинка поста нарисована по описанию клиента");
+    check(await panel.getByText(/^Нарисована по описанию: «Склад с вентиляцией, вид сверху/).isVisible(), "картинка поста нарисована по описанию клиента");
     await panel.getByRole("button", { name: "Утвердить", exact: true }).click();
     check(await visible(tab(/^Telegram и Дзен$/)), "после «Утвердить» пометка с вкладки ушла");
 
     // картинка статьи: тот же шаблон, своя картинка
     await tab(/^Сайт/).click();
-    await panel.getByText(/^Нарисовать (другую )?картинку$/).click();
-    await panel.getByRole("group", { name: "Мои шаблоны картинок" }).getByRole("button", { name: "Склад сверху", exact: true }).click();
-    check(await panel.getByLabel("Что нарисовать").inputValue() === "Склад с вентиляцией, вид сверху", "шаблон из Telegram подставился у статьи");
+    await panel.getByRole("button", { name: "Картинка и шаблон промпта" }).click();
+    check(!await art.getByLabel("По умолчанию для этой площадки").isChecked(), "стиль Telegram сайту не достался");
+    await art.getByLabel("Шаблон промпта").selectOption({ label: "Склад сверху" });
+    check(await art.getByLabel("Стиль и композиция").inputValue() === "Склад с вентиляцией, вид сверху", "шаблон из Telegram подставился у статьи");
+    await art.getByRole("button", { name: "Сохранить промпт" }).click();
     await panel.getByRole("button", { name: /^Нарисовать/ }).click();
-    await panel.getByText("Описание: «Склад с вентиляцией, вид сверху»").waitFor();
+    await panel.getByText("Нарисована по описанию: «Склад с вентиляцией, вид сверху»").waitFor();
     await shot("1131-plan-site", true);
     await noYo("план месяца со статьей");
     await panel.getByRole("button", { name: "Утвердить", exact: true }).click();

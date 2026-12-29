@@ -363,6 +363,7 @@ MERGE_RULES = {
     "draft_version": BLOCK,  # версии черновиков по просьбам клиента (Issue #1131)
     "draft_picture": BLOCK,  # картинки постов по описаниям клиента (Issue #1131)
     "picture_template": BLOCK,  # сохраненные описания картинок (Issue #1131)
+    "picture_prompt": BLOCK,  # промпты картинок публикаций (Issue #1954)
     "vk_channel": BLOCK,  # зашифрованный ключ сообщества ВКонтакте (Issue #1131)
     "threads_channel": BLOCK,  # зашифрованный токен профиля Threads (Issue #1133)
     "tg_channel": BLOCK,  # канал Telegram клиента для анонсов (Issue #109): владение доказано кодом

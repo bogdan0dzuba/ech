@@ -3,13 +3,16 @@ import base64
 import dataclasses
 import hashlib
 import io
+import itertools
 import json
+import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image as Picture
 from PIL import ImageDraw
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from test_article_announcements_api import URL, packet, shown
 from test_client_invites import boss, box  # noqa: F401
@@ -19,6 +22,7 @@ from test_publisher import T0
 from test_rewrite_site import MD, SHORT, file
 
 from echo_api import admin_routes, ai_gateway, articles_routes
+from echo_api.article_card import _history
 from echo_api.main import app
 from echo_api.models import (
     AppUser,
@@ -28,6 +32,7 @@ from echo_api.models import (
     Client,
     DraftPicture,
     DraftVersion,
+    PicturePrompt,
     PictureTemplate,
     PlatformSetting,
     Publication,
@@ -99,7 +104,7 @@ def test_picture_is_a_new_version_and_waits_for_the_client(post, db):
     web, client, aid = post
     before = shown(web, aid)[0]
     assert before["picture"] == {"can_draw": True, "left": 30, "current": None, "original": None, "busy": False,
-                                 "versions": []}
+                                 "prompt": None, "default": None, "versions": []}
     draw = Draw()
     got = ask(web, aid, draw, "Светлая кухня, сайт kuhni.ru")
     assert got.status_code == 200, got.text
@@ -179,7 +184,7 @@ def test_other_networks_and_strangers_have_no_picture(post, db):
 
 
 @pytest.mark.parametrize("text,code", [("", "ask_empty"), ("Подпись: ivan собака kuhni точка ru", "ask_personal"),
-                                       ("Кухня. " * 100, "ask_long"), ("Кухня\x00", "ask_symbols")])
+                                       ("Кухня. " * 130, "ask_long"), ("Кухня\x00", "ask_symbols")])
 def test_ask_is_checked_before_paying(post, db, text, code):
     web, _, aid = post
     draw = Draw()
@@ -202,7 +207,7 @@ def test_personal_data_goes_to_the_painter_as_labels(post, db):
 def test_off_and_limits(post, db):
     web, client, aid = post
     draw = Draw()
-    asked = pictures.prompt_of(db.get(articles_routes.Article, aid), "Кухня")
+    asked = pictures.prompt_of(db.get(articles_routes.Article, aid), pictures.Wish("Кухня"))
     quote = PRICE.quote(len(asked), ai_gateway.PICTURE_TOKENS)
 
     def spend(cost, status="done"):
@@ -375,6 +380,245 @@ def test_templates_are_saved_replaced_and_deleted(post, db, monkeypatch):
     assert web.delete(f"{URL}/{aid}/picture-templates/нет", headers=HEADERS).status_code == 200
 
 
+# ---------- промпт публикации (Issue #1954) ----------
+
+
+def template(web, aid, name="Плоская", text="Плоская иллюстрация, светлый фон"):
+    web.post(f"{URL}/{aid}/picture-templates", json={"name": name, "text": text}, headers=HEADERS)
+    return next(t["id"] for t in card(web, aid)["picture_templates"] if t["name"] == name)
+
+
+def prompt(web, aid, style="Плоская иллюстрация", scene="", tpl=None, default=None, channel="tg"):
+    return web.put(f"{URL}/{aid}/announcements/{channel}/picture-prompt", headers=HEADERS,
+                   json={"style": style, "scene": scene, "template": tpl, "default": default})
+
+
+def drawn(web, aid, draw, seen=None, channel="tg"):
+    """Кнопка «Нарисовать»: уходит промпт, который виден на экране (seen), по умолчанию нынешний."""
+    app.dependency_overrides[articles_routes.ai_picture] = lambda: draw
+    if seen is None:
+        got = card(web, aid)
+        p = next(a["picture"] for a in got["announcements"] if a["channel"] == channel)
+        usual = [t["text"] for t in got["picture_templates"] if t["id"] == p["default"]]
+        seen = p["prompt"] or ({"style": usual[0]} if usual else {})
+    return web.post(f"{URL}/{aid}/announcements/{channel}/picture", headers=HEADERS,
+                    json={k: seen[k] for k in ("style", "scene") if k in seen})
+
+
+def panel(got, channel="tg"):
+    card = got.json()
+    return card["site_picture"] if channel == "site" else card["announcements"][0]["picture"]
+
+
+def test_saving_a_prompt_is_free_and_keeps_the_consent(post, db):
+    web, _, aid = post
+    ask(web, aid, Draw())
+    approve(web, aid, var_of(db, aid).content_sha256)
+    before = shown(web, aid)[0]
+    got = prompt(web, aid, " Плоская иллюстрация ", "Склад в Туле")
+    assert got.status_code == 200 and len(rows(db)) == 1
+    after = got.json()["announcements"][0]
+    assert after["picture"]["prompt"] == {"style": "Плоская иллюстрация", "scene": "Склад в Туле"}
+    assert after["draft"] == before["draft"] and after["draft"]["approved"] and after["body"] == before["body"]
+    assert (after["picture"]["left"], after["picture"]["current"]) == (29, before["picture"]["current"])
+
+
+def test_picture_is_drawn_by_the_saved_prompt(post, db):
+    web, _, aid = post
+    assert drawn(web, aid, Draw()).json() == {"error": "ask_empty"}  # ни промпта, ни стиля площадки
+    prompt(web, aid, "Плоская иллюстрация", "Склад Ивана Петрова, сайт kuhni.ru")
+    draw = Draw()
+    got = drawn(web, aid, draw)
+    assert got.status_code == 200, got.text
+    [sent] = draw.asked
+    assert sent.startswith(pictures.RULES)
+    parts = [sent.index(x) for x in ("Тема: ", "Пожелание клиента: Плоская иллюстрация", "Склад")]
+    assert parts == sorted(parts)
+    assert "Петров" not in sent and "kuhni" not in sent
+    assert panel(got)["versions"][0]["ask"] == "Плоская иллюстрация\nСклад Ивана Петрова, сайт kuhni.ru"
+
+
+def asked(*wish):
+    return pictures.prompt_of(SimpleNamespace(title="Кухня"), pictures.Wish(*wish)).split("Пожелание клиента: ")[1]
+
+
+@pytest.mark.parametrize(("first", "then"), [
+    *itertools.product(("Фото: доктор", "наш мастер", "На фото Анна", "Портрет: Иван", "отзыв от Романа"),
+                       ("Кириллова у окна", "Гук у окна", "Мельник", "петрова у стола")),
+    ("Хирург", "Кириллова у окна"), ("Кириллова", "Анна у окна"), ("рисуй Мельник", "Иван"), ("Иванов И.", "П. у окна"),
+    ("Кириллова", "И. П. у окна"), ("адрес: улица", "Ленина 5, кв 7"),
+    ("проспект", "Мира 5, кв 7"), ("телефон 8 912", "345-67-89 на стене"), ("почта ivan@", "mail.ru на стене")])
+def test_two_fields_are_hidden_like_one_text(first, then):
+    whole = asked(f"{first} {then}")
+    assert asked(first, then) == asked(f"{first}\n{then}") == whole != f"{first} {then}"
+
+
+def test_ordinary_scene_is_not_taken_for_a_person():
+    for scene in ("Барбершоп вечером", "Имплант крупно", "Хоумофис у окна", "Склад с коробками"):
+        assert asked("Плоская иллюстрация, светлый фон", scene) == f"Плоская иллюстрация, светлый фон {scene}"
+
+
+def test_fields_keep_their_own_limits():
+    for wish, code in ((("Фон" + "\n" * 900 + "а", ""), "ask_long"), (("Фон", "а\x0cб"), "ask_symbols"),
+                       (("", "Кухня"), "ask_empty"), (("Фон", "kuhni.ru"), "ask_empty")):
+        with pytest.raises(rewrite.RewriteError) as e:
+            asked(*wish)
+        assert e.value.code == code
+    assert "Кириллова" not in asked("а\n" * 30 + "На фото Анна\nКириллова")  # строк много: все одной фразой
+
+
+def test_style_of_the_network_is_used_until_the_post_has_its_own(post, db):
+    web, _, aid = post
+    flat, photo = template(web, aid), template(web, aid, "Фото", "Фотография, дневной свет")
+    assert panel(prompt(web, aid, "Плоская", tpl=flat, default=True))["default"] == flat
+    db.execute(delete(PicturePrompt))
+    db.commit()
+    draw = Draw()
+    drawn(web, aid, draw)
+    assert "Пожелание клиента: Плоская иллюстрация, светлый фон" in draw.asked[0]
+    # стиль площадки сменили: публикация со своим промптом рисуется прежним
+    prompt(web, aid, "Свой стиль", tpl=flat, default=True)
+    template(web, aid, text="Совсем другой стиль")
+    db.execute(update(PictureTemplate).values(for_tg=PictureTemplate.id == uuid.UUID(photo)))
+    db.commit()
+    draw = Draw()
+    drawn(web, aid, draw)
+    assert "Пожелание клиента: Свой стиль" in draw.asked[0] and "другой" not in draw.asked[0]
+    # шаблон удалили: промпт на месте; удалили стиль площадки: умолчания нет
+    web.delete(f"{URL}/{aid}/picture-templates/{flat}", headers=HEADERS)
+    got = panel(web.delete(f"{URL}/{aid}/picture-templates/{photo}", headers=HEADERS))
+    assert got["prompt"] == {"style": "Свой стиль", "scene": ""} and got["default"] is None
+
+
+def test_unchecking_removes_only_this_style_of_the_network(post):
+    web, _, aid = post
+    flat, photo = template(web, aid), template(web, aid, "Фото")
+    prompt(web, aid, tpl=flat, default=True)
+    assert panel(prompt(web, aid, tpl=photo))["default"] == flat  # другой стиль этой публикации, умолчание прежнее
+    assert panel(prompt(web, aid, tpl=photo, default=True))["default"] == photo
+    assert panel(prompt(web, aid))["default"] == photo
+    assert panel(prompt(web, aid, tpl=photo))["default"] == photo  # галочку не трогали: старое окно стиль не снимает
+    assert panel(prompt(web, aid, tpl=flat, default=False))["default"] == photo
+    assert panel(prompt(web, aid, tpl=photo, default=False))["default"] is None
+
+
+@pytest.mark.parametrize("style,scene,code", [
+    ("", "Склад", "ask_empty"), ("...", "", "ask_empty"), ("ш" * 801, "", "ask_long"), ("Стиль", "ш" * 801, "ask_long"),
+    ("kuhni.ru", "", "ask_empty"), ("Стиль", "https://kuhni.ru/a", "ask_empty"), ("Стиль", "а\x00", "ask_symbols"),
+    ("Стиль", "Почта ivanpetrov at mail.ru", "ask_personal")])
+def test_bad_prompt_is_refused_before_saving(post, db, style, scene, code):
+    web, _, aid = post
+    assert prompt(web, aid, style, scene).json() == {"error": code}
+    assert db.scalar(select(PicturePrompt)) is None
+
+
+def test_longest_prompt_is_saved_and_drawn(post):
+    web, _, aid = post
+    assert prompt(web, aid, "ш" * 800, "щ" * 800).status_code == 200
+    draw = Draw()
+    assert drawn(web, aid, draw).status_code == 200 and "ш" * 800 in draw.asked[0] and "щ" * 800 in draw.asked[0]
+
+
+def test_default_needs_a_saved_style(post, db):
+    web, client, aid = post
+    assert prompt(web, aid, default=True).json() == {"error": "template_gone"}
+    other = Client(name="Чужой", slug="other")
+    db.add(other)
+    db.flush()
+    theirs = PictureTemplate(client_id=other.id, name="Чужой стиль", text="Чужой")
+    db.add(theirs)
+    db.commit()
+    for tpl in (str(theirs.id), str(uuid.uuid4()), "нет"):
+        assert prompt(web, aid, tpl=tpl, default=True).json() == {"error": "template_gone"}
+    assert db.scalar(select(PicturePrompt)) is None
+    # шаблон удалили в другом окне: сам промпт сохраняется, стиль в нем текстом
+    assert panel(prompt(web, aid, "Стиль", tpl=str(theirs.id)))["prompt"] == {"style": "Стиль", "scene": ""}
+    assert not db.scalars(select(PictureTemplate).where(PictureTemplate.for_tg | PictureTemplate.for_site)).all()
+
+
+def test_only_the_prompt_on_the_screen_is_drawn(post, db):
+    """Промпт или стиль площадки сменили в другом окне: не рисуем, денег не тратим."""
+    web, _, aid = post
+    prompt(web, aid, "Стиль А", "Сюжет")
+    seen = {"style": "Стиль А", "scene": "Сюжет"}
+    prompt(web, aid, "Стиль Б", "Сюжет")
+    draw = Draw()
+    assert drawn(web, aid, draw, seen).json() == {"error": "prompt_changed"}
+    assert drawn(web, aid, draw, {"style": "Стиль Б"}).json() == {"error": "prompt_changed"}
+    assert not draw.asked and not rows(db)
+    assert drawn(web, aid, draw).status_code == 200
+
+
+def test_letters_of_two_codes_are_counted_once(post):
+    web, _, aid = post
+    assert panel(prompt(web, aid, "и\u0306" * 500))["prompt"]["style"] == "й" * 500
+    assert drawn(web, aid, Draw()).status_code == 200
+
+
+@pytest.mark.parametrize("old", [True, False])
+def test_style_of_the_platform_with_letters_of_two_codes_is_drawn(post, db, old):
+    web, client, aid = post
+    flat = template(web, aid, text="Чертеж, линии\u0306")
+    if old:  # шаблон сохранен до этой правки
+        db.execute(update(PictureTemplate).values(text="Чертеж, лини\u0306"))
+        db.commit()
+    prompt(web, aid, "Другой", tpl=flat, default=True)
+    db.execute(delete(PicturePrompt))
+    db.commit()
+    assert drawn(web, aid, Draw()).status_code == 200
+
+
+def test_template_of_one_address_is_refused(post, db):
+    web, _, aid = post
+    r = web.post(f"{URL}/{aid}/picture-templates", json={"name": "Адрес", "text": "https://kuhni.ru"}, headers=HEADERS)
+    assert (r.status_code, r.json()) == (400, {"error": "ask_empty"})
+    assert db.scalar(select(PictureTemplate.id)) is None
+
+
+def test_prompt_of_a_post_is_not_in_the_history_of_the_article(page, db):
+    web, client, aid = page
+
+    def kinds():
+        return [h["kind"] for h in _history(db, client.id, db.get(Article, aid), [])]
+
+    prompt(web, aid, "Стиль поста")
+    assert "picture_prompt_saved" not in kinds()
+    prompt(web, aid, "Стиль сайта", channel="site")
+    assert kinds().count("picture_prompt_saved") == 1
+
+
+def test_prompts_and_styles_of_neighbours_do_not_mix(page, db):
+    web, client, aid = page
+    flat = template(web, aid)
+    prompt(web, aid, "Стиль поста", tpl=flat, default=True)
+    prompt(web, aid, "Стиль сайта", channel="site")
+    other = Client(name="Чужой", slug="other")
+    db.add(other)
+    db.flush()
+    theirs = PictureTemplate(client_id=other.id, name="Чужой стиль", text="Чужой", for_site=True, for_tg=True)
+    db.add(theirs)
+    db.flush()
+    second = content.import_article(db, client.id, dataclasses.replace(file(), slug="second"), now=T0).article_id
+    db.commit()
+    assert prompt(web, aid, "Стиль поста", tpl=flat, default=True).status_code == 200  # чужой стиль площадки не сняли
+    db.refresh(theirs)
+    assert theirs.for_site and theirs.for_tg
+    mine = card(web, aid)
+    assert mine["site_picture"]["prompt"]["style"] == "Стиль сайта" and mine["site_picture"]["default"] is None
+    assert mine["announcements"][0]["picture"]["prompt"]["style"] == "Стиль поста"
+    beside_ = card(web, second)
+    assert beside_["announcements"][0]["picture"]["prompt"] is None
+    assert beside_["announcements"][0]["picture"]["default"] == flat and beside_["site_picture"]["default"] is None
+
+
+def test_prompt_only_while_the_picture_can_change(page, db):
+    web, _, aid = page
+    assert prompt(web, aid, channel="vk").status_code == 404
+    db.execute(update(Publication).where(Publication.channel == "site").values(status="published"))
+    db.commit()
+    assert prompt(web, aid, channel="site").json() == {"error": "not_decidable"}
+
+
 # ---------- цена, запрос, выключатель ----------
 
 
@@ -431,6 +675,9 @@ def test_price_of_a_picture_fits_the_promise():
     """Самая дорогая разрешенная картинка не дороже 15 рублей: в 300 рублей входит от 20."""
     top = ai_gateway.Price("x", ai_gateway.MAX_IN / 1e6, ai_gateway.MAX_PICTURE / 1e6)
     assert pictures.most(top) <= 1500
+    part = ("кухня " * 200)[:pictures.MAX_PART]
+    longest = pictures.prompt_of(SimpleNamespace(title="Т" * 200), pictures.Wish(part, part))
+    assert pictures.most(top) >= top.quote(len(longest), ai_gateway.PICTURE_TOKENS)  # цена в «Ключах ИИ» не занижена
 
 
 def test_switch_needs_a_price(boss, db):  # noqa: F811
@@ -499,7 +746,7 @@ def test_article_picture_becomes_the_cover_and_waits_for_the_client(page, db):
     web, client, aid = page
     before = card(web, aid)
     assert before["site_picture"] == {"can_draw": True, "left": 30, "current": None, "original": None, "busy": False,
-                                      "versions": []} and before["cover"] is None
+                                      "prompt": None, "default": None, "versions": []} and before["cover"] is None
     db.execute(update(Article).values(status="approved", approved_sha256=Article.content_sha256))
     db.commit()
     got = ask(web, aid, Draw(), "Светлая кухня", "site")

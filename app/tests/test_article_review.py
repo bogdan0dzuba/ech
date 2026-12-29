@@ -867,10 +867,11 @@ def test_pair_of_names_without_a_guess():
         return topic_groups.Groups(newest, former).now(name)
 
     assert now("Продвижения", ["Продвижение на картах", "Продвижение"]) == "Продвижение"  # то же имя важнее вложенных
-    assert now("Цены", ["Цена", None, 5]) == "Цены"  # значимых слов нет: пары не бывает
+    for newest in (["Цена", None, 5], ["Ремонт"]):
+        assert now("Цены", newest) == "Цены"  # значимых слов нет: пары не бывает
     assert now(None, ["Продвижение"]) is None
     # обе группы уже стояли рядом хотя бы в одном прежнем наборе: это разные группы
-    assert now("Ремонт", ["Ремонт котлов"], ["Ремонт", "Насосы"]) == "Ремонт котлов"
+    assert now("Ремонт", ["Ремонт котлов"], ["Ремонт котла"], ["Ремонт", "Насосы"]) == "Ремонт котлов"
     assert now("Ремонт", ["Ремонт котлов"], ["Ремонт"], ["Ремонты", "Ремонт котла", None]) == "Ремонт"
 
 
@@ -881,11 +882,12 @@ def test_group_that_kept_its_name_does_not_take_articles_of_a_neighbour(db, full
     db.commit()
     topic_set(db, full, topic("kotel b", cluster="Ремонт котлов"), topic("nasos b", cluster="Насосы"))
     long_ago = END - 40 * DAY
-    boiler, _pump, *_repairs = (published(db, full, s, long_ago) for s in (
-        "kotel-a", "nasos-a", "remont-a", "remont-b", "remont-c"))
-    put_days(db, full, "metrika", FIRST90, END, (10, None), {boiler: (1, None)})
+    for slug in ("kotel-a", "nasos-a", "remont-b", "remont-c"):
+        published(db, full, slug, long_ago)
+    repair = published(db, full, "remont-a", long_ago)
+    put_days(db, full, "metrika", FIRST90, END, (10, None), {repair: (1, None)})
     got = rv.topic_feedback(db, full, TODAY)["clusters"]
-    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Ремонт котлов"): "visits"}
+    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Ремонт"): "visits"}
 
 
 def test_topic_of_two_sets_belongs_to_its_newest_group(db, full):  # noqa: F811

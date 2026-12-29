@@ -663,11 +663,11 @@ def test_long_alert_fits_and_unsent_lines_wait_for_next_run(web, db, gw, api):
     run(gw, api, notes)
     first = notes.sent[0]
     assert len(first) <= alerts.MAX_TEXT and "придут в следующий прогон" in first
-    named = first.count("\n- c-many")
+    named = first.count("\nc-many")
     marked = db.scalar(text("SELECT count(*) FROM connection WHERE alert_kind = 'needs_action'"))
     assert marked == named  # отмечены только названные в сообщении
     run(gw, api, notes)
-    assert sum(m.count("\n- c-many") for m in notes.sent) >= named + 1
+    assert sum(m.count("\nc-many") for m in notes.sent) >= named + 1
 
 
 def test_discover_retries_with_refreshed_token_before_marking(web, db, gw):
@@ -877,3 +877,12 @@ def test_unexpected_errors_never_put_token_values_in_log_or_output(web, db, gw, 
     for place in (caplog.text, out.out, out.err, " ".join(notes.sent)):
         assert TOKEN not in place and "REFRESH-TOKEN" not in place and "NEW-ACCESS-TOKEN" not in place
     assert conn_row(db).status == "active"
+
+
+def test_quiet_mark_alone_sends_no_message(web, db, gw, api, monkeypatch):
+    """Клиент отключил доступ во время прогона: отметка снимается молча, пустое сообщение не уходит."""
+    sign_in(web)
+    monkeypatch.setattr(token_health, "decide", lambda *a: ("", None, None, None))
+    notes = Notes()
+    run(gw, api, notes)
+    assert notes.sent == []

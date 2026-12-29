@@ -19,6 +19,8 @@ WorkingDirectory=/opt/echo/current/api
 EnvironmentFile=/etc/echo/database.env
 # TOKEN_ENC_KEY (и TOKEN_ENC_KEY_PREV при смене ключа): расшифровка токенов Яндекса клиентов и токена бота Telegram
 EnvironmentFile=/etc/echo/token.env
+# ключ GitHub App (ECHO_GH_APP_PRIVATE_KEY_B64, Issue #824): отдельный файл root 0600 только у служб, которым он нужен
+EnvironmentFile=-/etc/echo/github-app.env
 # YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET и TELEGRAM_ALERT_CHAT_ID (чат владельца): их собирает `echo-ctl sync-env`
 EnvironmentFile=-/etc/echo/api.env
 EnvironmentFile=-/etc/echo/api-public.env

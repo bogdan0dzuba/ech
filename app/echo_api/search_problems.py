@@ -24,17 +24,16 @@ run раз в сутки последним шагом token_health шлет к�
 """
 import logging
 import time
-import urllib.parse
-import uuid
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from echo_api import (
+    alert_sites,
     alerts,
     client_overview,
     domain_moves,
@@ -45,9 +44,8 @@ from echo_api import (
     tg_format,
     wm_texts,
 )
+from echo_api.alert_sites import site_name
 from echo_api.collect_run import run_lock
-from echo_api.config import get_settings
-from echo_api.domain_names import display_domain
 from echo_api.models import Client, PageMergeItem, PageWatch, PageWatchPage, SearchProblem, Site, WmSnapshot, now
 from echo_api.publishing.page_links import page_id
 from echo_api.wm_details import when
@@ -276,59 +274,28 @@ def _rows(internal: bool, rows: list) -> list[tuple[str, str, str]]:
     return said
 
 
-def site_name(url: str | None, slug: str) -> str:
-    """Адрес сайта, как его пишут люди. Названия клиента в Telegram не отдаем (alerts), адреса нет: метка проекта."""
-    try:
-        return display_domain((urllib.parse.urlsplit(url or "").hostname or "").removeprefix("www."))
-    except ValueError:
-        return slug
-
-
-def search_link(client_id) -> str | None:
-    """Адрес раздела «Поиск» в кабинете этого клиента для оповещения команде."""
-    origin = get_settings().app_origin.rstrip("/")
-    return "%s/admin/clients/%s/search" % (origin, client_id) if origin.startswith("https://") else None
-
-
 @dataclass(frozen=True)
-class Found:
-    client_id: uuid.UUID
-    site: str
-    rows: list[tuple[str, str, str]]
-    keys: list[tuple]  # (поиск, код, страниц): что отметить после отправки
+class Found(alert_sites.SearchCard):
+    keys: list[tuple] = field(default_factory=list)  # (поиск, код, страниц): что отметить после отправки
     stopped: bool = False  # в таблице есть строка об остановке выпуска
-
-    @property
-    def link(self) -> str | None:
-        return search_link(self.client_id)
 
 
 HEAD = "Почему страницы сайтов не попадают в поиск"
 FOOT = "Здесь только новые причины и те, что заметно выросли."
 
 
+def _line(row: tuple) -> str:
+    what, count, todo = row
+    return "- %s%s. %s." % (what, "" if count == NO_COUNT else ", страниц %s" % count, todo)
+
+
 def message(items: list[Found]) -> tg_format.Alert:
     """Таблица на каждый сайт и под ней ссылка в его кабинет."""
-    esc = tg_format.esc
-    plain, rich = [HEAD], ["<h3>%s</h3>" % esc(HEAD)]
-    for x in items:
-        plain += ["", x.site, *("- %s%s. %s." % (what, "" if count == NO_COUNT else ", страниц %s" % count, todo)
-                                for what, count, todo in x.rows)]
-        rich += ["<h4>%s</h4>" % esc(x.site), tg_format.table(["Что случилось", "Страниц", "Что делать"], x.rows)]
-        if x.link is not None:
-            plain.append("Открыть: " + x.link)
-            rich.append('<p><a href="%s">Открыть %s в кабинете</a></p>' % (esc(x.link), esc(x.site)))
-    return tg_format.Alert("\n".join([*plain, "", FOOT]), "".join(rich) + "<footer>%s</footer>" % esc(FOOT))
+    return alert_sites.compose(HEAD, ("Что случилось", "Страниц", "Что делать"), items, foot=FOOT, line=_line)
 
 
 def _batches(items: list[Found]) -> list[list[Found]]:
-    """Сколько проектов войдет в одно сообщение по пределу длины: обрезанная строка считалась бы доставленной."""
-    out: list[list[Found]] = []
-    for item in items:
-        if not out or len(message([*out[-1], item])) > alerts.MAX_TEXT:
-            out.append([])
-        out[-1].append(item)
-    return out
+    return alert_sites.batches(items, message, alerts.MAX_TEXT)
 
 
 def _lock(db: Session, client_id) -> None:

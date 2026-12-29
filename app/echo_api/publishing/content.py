@@ -437,6 +437,7 @@ def _file_removed_published(db: Session, client_id, art, now: datetime) -> Impor
 
 def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check) -> tuple[str, ...]:
     refused = []
+    manual_check = need_check and restore_guard.asks_manual(db)
     current = {v.channel: v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))}
     wanted = {v.channel: v for v in item.variants}
     for channel, var in current.items():
@@ -495,9 +496,12 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,
                            mode="manual" if channel in MANUAL_CHANNELS else "auto", idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
                            auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
-                           restore_check=channel not in MANUAL_CHANNELS and need_check,
+                           restore_check=manual_check if channel in MANUAL_CHANNELS else need_check,
                            created_at=now, updated_at=now))
         audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
+    if manual_check and any(c in MANUAL_CHANNELS and c not in current for c in wanted):
+        # сразу, а не проходом публикатора: иначе до него кабинет выдал бы текст поста, который мог выйти до аварии
+        restore_guard.settle_manual(db, now, client_id)
     return tuple(sorted(refused))
 
 

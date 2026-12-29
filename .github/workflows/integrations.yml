@@ -88,11 +88,11 @@ jobs:
             echo "$name: записано"
             done_count=$((done_count+1))
           done
-          # закрытый ключ GitHub App не идет в secrets.env (его читает ключ CI): root-команда пишет его прямо в /etc/echo/api.env (решение 819)
+          # закрытый ключ GitHub App не идет в secrets.env (его читает ключ CI): root-команда пишет его прямо в /etc/echo/github-app.env (Issue 824, решение 819)
           if [ -n "${ECHO_GH_APP_PRIVATE_KEY_B64:-}" ]; then
             printf '%s\n' "$ECHO_GH_APP_PRIVATE_KEY_B64" | ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl gh-app-key"
             unset ECHO_GH_APP_PRIVATE_KEY_B64
-            echo "ECHO_GH_APP_PRIVATE_KEY: записан в api.env (перезапустите echo-api: Запуск API -> start-api)"
+            echo "ECHO_GH_APP_PRIVATE_KEY: записан, файл назван строкой выше (перезапустите echo-api: Запуск API -> start-api)"
             done_count=$((done_count+1))
           fi
           [ "$done_count" -gt 0 ] || { echo "::error::Нечего записывать"; exit 1; }

@@ -20,6 +20,11 @@ mk() {  # mk NAME: каталог content с нормальной статьей
   local d=$T/$1/content/kuhni/2026-12; mkdir -p "$d/channels"
   printf -- '---\ntitle: x\n---\nтекст\n' > "$d/01-kak-vybrat.md"; printf -- '---\narticle: 01-kak-vybrat\n---\nx\n' > "$d/channels/01-kak-vybrat.tg.md"
 }
+# install из uutils 0.8.0 (выпуск Ubuntu 26.04; в 0.10.0 исправлено) не принимает номер без учетной записи (Issue 1459): на такой вызов здесь тоже отказ
+install() {
+  if [[ " $* " =~ \ -[og]\ [0-9]+\  ]]; then echo "install: invalid user" >&2; return 1; fi
+  command install "$@"
+}
 ok()  { (snapshot_content "$T/$1/content" "$T/out-$1") >/dev/null 2>"$T/err" || { cat "$T/err" >&2; fail "$2"; }; }
 bad() { (snapshot_content "$T/$1/content" "$T/out-$1") >/dev/null 2>&1 && fail "$2" || true; }
 mk good;   ok good "нормальный каталог отвергнут"
@@ -109,7 +114,7 @@ for db in passwd group; do
   ! id_taken "$CONTENT_ID" || fail "свободный номер ($db) принят за занятый при поиске по ключу"
 done
 unset -f getent
-# имя «58420» с другим uid в источнике без перечисления: getent с числовым ключом его не находит, а setpriv и install ищут имя раньше номера (приемка «сломай», Р2).
+# имя «58420» с другим uid в источнике без перечисления: getent с числовым ключом его не находит, а setpriv и chown ищут имя раньше номера (приемка «сломай», Р2).
 # Спрашиваем самого потребителя.
 content_resolves || fail "content_resolves отвергает свободный идентификатор"
 ( as_content() { echo 1500; }; content_resolves ) && fail "content_resolves принял разрешение в чужой uid"
@@ -204,9 +209,9 @@ inj() {  # inj КОМАНДА: подставить отказ вместо ко
   [[ $c == rm || ! -e $T/$n ]] || fail "при отказе команды $c появился каталог снимка"
   rm -rf "${T:?}/$n" "${T:?}/$n.hold"
 }
-for c in install chown chmod mkdir mv rm; do inj "$c"; done
-# install создает рабочий каталог не тому владельцу (имя «58420» в NSS): снимок отвергнут
-( install() { command mkdir -m 0777 "${@: -1}"; }; snapshot_content "$T/good/content" "$T/out-inj-owner" ) >/dev/null 2>&1 && fail "снимок принят при рабочем каталоге не того владельца"
+for c in chown chmod mkdir mv rm; do inj "$c"; done
+# chown отдает рабочий каталог не тому владельцу (имя «58420» в NSS): снимок отвергнут
+( chown() { command chown nobody "${@: -1}"; command chmod 0777 "${@: -1}"; }; snapshot_content "$T/good/content" "$T/out-inj-owner" ) >/dev/null 2>&1 && fail "снимок принят при рабочем каталоге не того владельца"
 rm -rf "$T/out-inj-owner.hold"
 # отметка: каждый шаг с отказом, временного файла не остается
 for c in install mktemp printf chmod mv; do
@@ -284,10 +289,10 @@ printf 'subid: files\n' > "$T/nss-ok"
 for v in SUBUID_FILE SUBGID_FILE; do
   printf 'user:%s:10\n' "$((c-3))" > "$T/sub-$v"
   ( declare -n f=$v; f=$T/sub-$v; content_id >/dev/null 2>&1 ) && fail "content_id принял идентификатор из диапазона ($v)"
-  # вызов в составе && подавляет errexit: отказ content_id все равно не должен пустить копирование дальше (в CI на Ubuntu 26.04 install с пустым владельцем создал каталог)
-  rm -f "$T/install-called"
-  ( declare -n f=$v; f=$T/sub-$v; install() { echo called >> "$T/install-called"; command install "$@"; }; snapshot_content "$T/good/content" "$T/out-sub-$v" ) >/dev/null 2>&1 && fail "снимок создан при идентификаторе из диапазона ($v)"
-  [[ ! -e $T/install-called ]] || fail "после отказа по диапазону ($v) копирование пошло дальше (install вызван)"
+  # вызов в составе && подавляет errexit: отказ content_id все равно не должен пустить копирование дальше (в CI на Ubuntu 26.04 каталог создавался и с пустым владельцем)
+  rm -f "$T/mkdir-called"
+  ( declare -n f=$v; f=$T/sub-$v; mkdir() { echo called >> "$T/mkdir-called"; command mkdir "$@"; }; snapshot_content "$T/good/content" "$T/out-sub-$v" ) >/dev/null 2>&1 && fail "снимок создан при идентификаторе из диапазона ($v)"
+  [[ ! -e $T/mkdir-called ]] || fail "после отказа по диапазону ($v) копирование пошло дальше (mkdir вызван)"
   [[ ! -e $T/out-sub-$v && ! -e $T/out-sub-$v.hold ]] || fail "при отказе по диапазону ($v) остался каталог"
 done
 printf 'user:100000:65536\n' > "$T/sub-ok"

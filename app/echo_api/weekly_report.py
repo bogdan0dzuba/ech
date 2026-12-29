@@ -13,7 +13,7 @@
   ее стирает connections.erase_google_data, поддержка ее не видит;
 - после сборки неделя не меняется; прошлая неделя для сравнения пересчитывается при каждой сборке; пересборка только
   командой `rebuild` с причиной в журнале платформы;
-- в журнал и оповещения идут только коды, счетчики и slug клиента, значений нет.
+- в журнал и оповещения идут только коды и счетчики (в журнал slug, в оповещения адрес сайта и ссылка на клиента), значений нет.
 
 Когда собирается неделя W (конец end = воскресенье): не раньше среды (end + 3 дня, окно сборщиков «сегодня минус 3
 дня»); в среду-пятницу, когда ни один подключенный источник с числами по дням не отстал (sources_complete); в пятницу
@@ -43,6 +43,7 @@ from echo_api import (
     ai_panel_service,
     ai_probe_store,
     ai_results,
+    alert_sites,
     alerts,
     article_review,
     crypto,
@@ -1013,18 +1014,18 @@ def run_client(factory, client_id, today: date, budget: dict) -> Counter:
     return counts
 
 
-def _slug(factory, client_id) -> str:
+def _card(factory, client_id, rows: list[tuple]) -> alert_sites.Card:
     with factory() as db:
-        slug = db.scalar(select(Client.slug).where(Client.id == client_id)) or "?"
+        site = alert_sites.site_names(db, [client_id]).get(client_id, "?")
         db.rollback()
-        return slug
+        return alert_sites.Card(client_id, site, rows)
 
 
 def run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float | None = None,
         today: date | None = None, limit: int = RUN_BUILDS) -> Counter:
     """Один идемпотентный запуск сборки по всем клиентам. Сбой клиента не останавливает остальных (`error`). Оповещение
     команде: «пропущено» (заглушки созданы) всегда, одно на запуск; сбой сборки только при alert_errors (суточный
-    вызов из token_health), иначе запуск раз в 5 минут слал бы одно и то же. В оповещении slug и числа, значений нет."""
+    вызов из token_health), иначе запуск раз в 5 минут слал бы одно и то же. В оповещении адрес сайта и числа, значений нет."""
     counts = Counter()
     today = today or _today()
     stop_at = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
@@ -1040,22 +1041,27 @@ def run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float
         except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных; значения не пишем
             log.error("недельный отчет: клиент %s (%s)", client_id, type(e).__name__)
             counts["error"] += 1
-            failed.append(_slug(factory, client_id))
+            failed.append(_card(factory, client_id, [("Отчет не собран", "код error")]))
             continue
         counts.update(one)
         if one["stubs"]:
-            skipped.append((_slug(factory, client_id), one["stubs"]))
+            skipped.append(_card(factory, client_id, [("Пропущено недель", one["stubs"])]))
     if skipped:
         try:
-            notify("Echo AI, недельный отчет: пропущено недель %d у клиентов %s (запуски отчета не сработали или обслуживание клиента было "
-                   "остановлено, смотрите журнал). Клиентам отчет за эти недели не придет."
-                   % (sum(n for _, n in skipped), ", ".join(s for s, _ in skipped[:20])))
+            intro = ("Пропущено недель %d (запуски отчета не сработали или обслуживание клиента было остановлено, "
+                     "смотрите журнал). Клиентам отчет за эти недели не придет."
+                     % sum(card.rows[0][1] for card in skipped),)
+            for message in alert_sites.listing("Echo AI, недельный отчет: пропущены недели", ("Что", "Сколько"),
+                                               skipped, intro=intro, line=lambda row: "- %s: %s." % row):
+                notify(message)
         except Exception as e:  # noqa: BLE001 - оповещение не должно ронять запуск
             log.warning("недельный отчет: оповещение не ушло (%s)", type(e).__name__)
     if failed and alert_errors:
         try:
-            notify("Echo AI, недельный отчет: сбор не удался у клиентов %s (код error, смотрите журнал "
-                   "echo-token-health)." % ", ".join(failed[:20]))
+            for message in alert_sites.listing("Echo AI, недельный отчет: сбор не удался", ("Что", "Причина"), failed,
+                                               intro=("Смотрите журнал echo-token-health.",),
+                                               line=lambda row: "- %s: %s." % row):
+                notify(message)
         except Exception as e:  # noqa: BLE001
             log.warning("недельный отчет: оповещение не ушло (%s)", type(e).__name__)
     return counts

@@ -44,7 +44,7 @@ awk -v switches="$PUBLIC_SWITCHES" '
   BEGIN { k = split(switches, L, "\n"); for (i = 1; i <= k; i++) { split(L[i], p, " "); rule[p[1]] = "^(" p[2] ")$" } }
   /^== / { sec = ($0 ~ /^== несекретные настройки/) ? 1 : 0; env = ($0 ~ /^== окружение/) ? 1 : 0 }
   env && !/^== / && /[^[:space:]]/ {
-    if ($0 ~ /^нет (api|api-public|token|database|publisher|backup)\.env$/) { print; next }
+    if ($0 ~ /^нет (api|api-public|token|database|publisher|github-app|backup)\.env$/) { print; next }
     if ($0 !~ /^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+ [0-7]+ [A-Za-z0-9._-]+: /) { print "(строка скрыта)"; next }
     i = index($0, ": "); out = substr($0, 1, i + 1); k = split(substr($0, i + 2), w, /[[:space:]]+/)
     for (j = 1; j <= k; j++) {

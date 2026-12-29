@@ -15,7 +15,7 @@
 .it-code li::after{position:absolute;left:58px;top:7px}
 .it-del{color:#ff9c9c;background:rgba(255,92,92,.09)}.it-del::after{content:"-"}
 .it-add{color:#9df0c4;background:rgba(54,214,138,.13);margin-bottom:8px}.it-add::after{content:"+"}
-.it-cur i{display:inline-block;width:10px;height:19px;background:#8d78ff;vertical-align:middle;animation:it-blink 1.1s steps(1) infinite}
+.it-cur i{display:inline-block;width:10px;height:19px;background:#8d78ff;vertical-align:middle;animation:it-blink 1.1s steps(1) 4}
 @keyframes it-blink{50%{opacity:0}}
 .ind-it .ih figcaption{margin:0;padding:12px 20px 14px;border-top:1px solid #3a3266;color:#9d95c8}
 .ind-it .i-rows h3{font:700 17px/1.35 var(--i-font);letter-spacing:-.03em}

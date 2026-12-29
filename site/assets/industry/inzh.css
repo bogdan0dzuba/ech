@@ -5,7 +5,7 @@
 .ind-inzh .ih .audit-row,.ind-inzh .btn{border-radius:12px}
 .iz-plan{display:block;width:100%;height:auto;overflow:visible}
 .iz-hot,.iz-cold{fill:none;stroke-width:16;stroke-linejoin:round}.iz-hot{stroke:var(--iz-hot)}.iz-cold{stroke:var(--iz-cold)}
-.iz-flow{fill:none;stroke:#fff;stroke-width:4;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2 30;opacity:.85;animation:iz-run 1.6s linear infinite}@keyframes iz-run{to{stroke-dashoffset:-32}}
+.iz-flow{fill:none;stroke:#fff;stroke-width:4;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2 30;opacity:.85;animation:iz-run 1.6s linear 3}@keyframes iz-run{to{stroke-dashoffset:-32}}
 .iz-sec{fill:#fff;stroke:#1d2a33;stroke-width:2.5}.iz-rib{stroke:#1d2a33;stroke-width:2.5;opacity:.35}
 .iz-boiler rect{fill:#fff;stroke:#1d2a33;stroke-width:3}.iz-boiler circle{fill:#1d2a33}.iz-boiler path{fill:#ffb038}.iz-boiler .iz-ctl{fill:none;stroke:#b9c3ca;stroke-width:6;stroke-linecap:round}
 .iz-dial{fill:#fff;stroke:#1d2a33;stroke-width:4}.iz-tick{stroke:#1d2a33;stroke-width:2.5}.iz-ok{fill:none;stroke:#2a9d5c;stroke-width:6}

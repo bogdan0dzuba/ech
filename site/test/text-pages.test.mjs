@@ -92,7 +92,10 @@ test('страница отрасли: пункт меню, раздел «От�
   assert.ok(!own.includes('href="/klinika/"'), 'страница не ссылается сама на себя');
   assert.match(h, /"audienceType":"Медицина и клиники"/);
   assert.match(h, /"name":"Отрасли","item":"https:\/\/echo-ai\.tech\/otrasli\/"/);
+  // стили отрасли с отпечатком в адресе; на страницах без своей формы кнопка шапки ведет на форму главной
+  assert.match(h, /<link rel="stylesheet" href="\/industry\/base\.css\?v=[0-9a-f]{8}">\s*<link rel="stylesheet" href="\/industry\/med\.css\?v=[0-9a-f]{8}">/);
   const menu = read('index.html');
+  for (const p of [menu, read('dostavka/index.html')]) assert.match(p, /btn-small" href="\/#audit">Бесплатный аудит/);
   assert.match(menu, /<li><a href="\/klinika\/">Медицина и клиники<\/a><\/li>/);
   assert.match(menu, /<li>Логистика<\/li>/);
   assert.match(menu, /<a href="\/otrasli\/">Все отрасли<\/a>/);

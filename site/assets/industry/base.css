@@ -9,14 +9,18 @@
 @font-face{font-family:"Ind Hand";font-weight:700;font-display:swap;src:url(/fonts/caveat-700.woff2) format("woff2")}
 @font-face{font-family:"Ind Code";font-weight:700;font-display:swap;src:url(/fonts/jetbrains-mono-700.woff2) format("woff2")}
 
+/* Рамка фокуса двухцветная: под ней бывает и светлый, и темный фон. Узкая колонка: кнопка формы под полем */
 /* Переменные отрасли: --accent и --accent-2 (кнопка и она же под курсором), --i-tint (фон через раздел), --i-deep (темный низ) */
 .ind{--accent-2:#1a39bd;--i-tint:var(--alt);--i-deep:#0b0d12;--i-line:var(--line-2);--i-r:16px;--i-font:var(--display);--i-w:700;--i-ls:-.03em;--i-focus:rgba(33,70,224,.2);background:var(--surface);overflow-x:clip}
 .ind h1,.ind h2{font-family:var(--i-font);font-weight:var(--i-w);letter-spacing:var(--i-ls)}
+.ind h1,.ind h2,.ind h3{overflow-wrap:break-word}
 .ind h1{font-size:clamp(34px,5vw,62px);line-height:1.04}
 .ind h2{font-size:clamp(27px,3.4vw,42px);line-height:1.1;margin:0}
 .ind .btn-accent{color:var(--accent-ink)}.ind .btn-accent:hover{background:var(--accent-2)}
 .ind .btn{white-space:normal;text-align:center}
-.ind .audit-row:focus-within{box-shadow:0 0 0 4px var(--i-focus)}
+.ind .audit .audit-row:focus-within,.ind :is(a,button,summary,select):focus-visible{outline:3px solid #0b0d12;outline-offset:2px;box-shadow:0 0 0 2px #fff,0 0 0 7px #fff}
+.ind .audit{container-type:inline-size}.ind .audit input::placeholder{text-overflow:ellipsis}
+@container (max-width:520px){.ind .audit .audit-row.audit-row{flex-direction:column;align-items:stretch;border-radius:18px;padding:8px}.ind .audit .audit-row.audit-row::before{display:none}.ind .audit .audit-row .btn{width:100%}}
 .ind .audit{scroll-margin-top:120px}.ind .audit:target .audit-row{animation:i-here 1.2s ease-out 1}
 @keyframes i-here{0%{box-shadow:0 0 0 0 var(--accent)}40%{box-shadow:0 0 0 10px var(--i-focus)}100%{box-shadow:var(--shadow)}}
 
@@ -120,3 +124,5 @@
 .i-sheet tr{background:var(--surface);border:1px solid var(--i-line);border-radius:var(--i-r);padding:8px 0;margin-bottom:12px}
 .i-sheet td,.i-sheet td:first-child{width:auto;padding:8px 18px;border:0}.i-sheet td::before{content:attr(data-h);display:block;font-size:13px;font-weight:400;color:var(--muted);margin-bottom:1px}}
 @media(prefers-reduced-motion:reduce){.ind *,.ind *::before,.ind *::after{animation:none!important;transition:none!important}}
+/* Длинный адрес в отчете переносится, а не уходит за край */
+.ind .arep{overflow-wrap:anywhere}

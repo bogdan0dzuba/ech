@@ -10,8 +10,13 @@ import { abs } from '../layout.mjs';
 import { INDUSTRIES_PATH, neighbours, tile } from '../industries.mjs';
 import { LOOKS } from './looks.mjs';
 
-const named = (inline = []) => inline[0]?.type === 'strong';
-const itemInline = (item) => item.tokens.find((t) => t.type === 'text' || t.type === 'paragraph')?.tokens;
+const solid = (tokens) => tokens.filter((t) => t.type !== 'space');
+// Название в начале строки кончается точкой, двоеточием или вопросом; «**Если у вас продукт,** ищут…» это просто выделение
+const named = (inline = []) => inline[0]?.type === 'strong' && /[.:?!]$/.test(inline[0].text.trim());
+// Пункт из одной строки. С вложенным списком, вторым абзацем или кодом пункт в блок не ложится: раздел остается обычным текстом
+const itemInline = (item) => { const [t, more] = solid(item.tokens); return !more && ['text', 'paragraph'].includes(t?.type) ? t.tokens : undefined; };
+
+const asText = (body) => ({ kind: 'text', before: [], main: body, after: [] });
 
 // Главный блок раздела и то, что стоит до него и после
 function arrange(body) {
@@ -20,16 +25,17 @@ function arrange(body) {
   const table = at((t) => t.type === 'table');
   if (table >= 0) return { kind: body[table].header.at(-1).text === 'Состояние' ? 'plan' : 'table', ...cut(table) };
   const quote = at((t) => t.type === 'blockquote');
-  if (quote >= 0) return { kind: 'chat', before: body.toSpliced(quote, 1), main: [body[quote]], after: [] };
-  const ask = at((t) => t.type === 'heading');
+  if (quote >= 0) return solid(body[quote].tokens).every((t) => t.type === 'paragraph') ? { kind: 'chat', ...cut(quote) } : asText(body);
+  const ask = at((t) => t.type === 'heading' && t.depth === 3);
   if (ask >= 0) return { kind: 'faq', before: body.slice(0, ask), main: body.slice(ask), after: [] };
   const list = at((t) => t.type === 'list');
+  if (list >= 0 && !body[list].items.every(itemInline)) return asText(body);
   if (list >= 0) return { kind: body[list].ordered ? 'steps' : body[list].items.every((x) => named(itemInline(x))) ? 'rows' : 'check', ...cut(list) };
   const first = at((t) => t.type === 'paragraph' && named(t.tokens));
   let n = 0;
   while (first >= 0 && body[first + n]?.type === 'paragraph' && named(body[first + n].tokens)) n += 1;
   if (n > 1) return { kind: 'rows', ...cut(first, n) };
-  return { kind: 'text', before: [], main: body, after: [] };
+  return asText(body);
 }
 
 export function parseSections(md) {
@@ -39,8 +45,9 @@ export function parseSections(md) {
   const bare = (h) => String(h).replace(/<\/(p|li|td|th|tr|pre)>/g, ' ').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
   const plain = (tokens) => bare(inline(tokens));
   // «**Направление.** Одна страница…»: название без точки и текст
-  const row = (tokens) => ({ title: raw(String(inline(tokens[0].tokens)).replace(/[.,:]$/, '')), text: inline(tokens.slice(1)) });
-  const lead = [], parts = [], used = new Set();
+  const row = (tokens) => ({ title: raw(String(inline(tokens[0].tokens)).replace(/[.:]$/, '')), text: inline(tokens.slice(1)) });
+  const lead = [], parts = [];
+  const used = new Set(['main', 'audit', 'audit-url', 'audit-2', 'audit-2-url', 'lead', 'lead-h', 'lead-contact', 'lead-mail', 'voprosy']); // заняты формой и окном заявки
   for (const t of kit.lexer(md)) {
     if (t.type === 'space') continue;
     if (t.type === 'heading' && t.depth === 2) parts.push({ head: t.tokens, body: [] });
@@ -53,12 +60,12 @@ export function parseSections(md) {
     used.add(id);
     const s = { id, kind, title: inline(head), before: block(before), after: block(after) };
     if (kind === 'table' || kind === 'plan') s.table = { head: main[0].header.map((c) => inline(c.tokens)), names: main[0].header.map((c) => plain(c.tokens)), rows: main[0].rows.map((r) => r.map((c) => inline(c.tokens))) };
-    else if (kind === 'chat') s.ask = inline(main[0].tokens.flatMap((t) => t.tokens ?? []));
+    else if (kind === 'chat') s.ask = raw(solid(main[0].tokens).map((t) => inline(t.tokens)).join(' '));
     else if (kind === 'rows') s.rows = main[0].type === 'list' ? main[0].items.map((x) => row(itemInline(x))) : main.map((p) => row(p.tokens));
     else if (kind === 'steps' || kind === 'check') s.items = main[0].items.map((x) => inline(itemInline(x) ?? []));
     else if (kind === 'faq') {
       s.asks = [];
-      for (const t of main) if (t.type === 'heading') s.asks.push({ q: inline(t.tokens), plainQ: plain(t.tokens), tokens: [] }); else s.asks.at(-1).tokens.push(t);
+      for (const t of main) if (t.type === 'heading' && t.depth === 3) s.asks.push({ q: inline(t.tokens), plainQ: plain(t.tokens), tokens: [] }); else s.asks.at(-1).tokens.push(t);
       s.asks = s.asks.map((x) => ({ ...x, a: block(x.tokens), plainA: bare(block(x.tokens)) }));
     } else s.text = block(main);
     return s;
@@ -74,7 +81,7 @@ const state = (text) => html`<span class="i-state${STATE.filter(([re]) => re.tes
 const BLOCK = {
   table: (s) => html`${head(s)}<div class="i-sheet"><table><thead><tr>${s.table.head.map((h) => html`<th scope="col">${h}</th>`)}</tr></thead><tbody>${s.table.rows.map((r) => html`<tr>${r.map((c, i) => html`<td data-h="${s.table.names[i]}">${c}</td>`)}</tr>`)}</tbody></table></div>${after(s)}`,
   plan: (s) => html`${head(s)}<div class="is-main"><div class="i-plan"><p class="i-plan-h"><b>${s.table.names[0]}</b><span>${s.table.names.at(-1)}</span></p><ul>${s.table.rows.map((r) => html`<li><b>${r[0]}</b>${r.slice(1, -1).map((c) => html`<small>${c}</small>`)}${state(r.at(-1))}</li>`)}</ul></div><p class="i-cap">Пример, данные условные</p>${after(s)}</div>`,
-  chat: (s, look) => html`${head(s)}<figure class="is-main i-chat"><p class="i-chat-q">${s.ask}</p><div class="i-chat-a"><i></i><i></i><i></i><p>Источники: <b>${look.site}</b><span>справочник</span><span>карты</span></p></div><figcaption class="i-cap">Иллюстрация. Цель работы: чтобы ваш сайт был среди источников ответа</figcaption></figure>`,
+  chat: (s, look) => html`${head(s)}<figure class="is-main i-chat"><p class="i-chat-q">${s.ask}</p><div class="i-chat-a"><i></i><i></i><i></i><p>Источники: <b>${look.site}</b><span>справочник</span><span>карты</span></p></div><figcaption class="i-cap">Иллюстрация. Цель работы: чтобы ваш сайт был среди источников ответа</figcaption></figure>${after(s)}`,
   rows: (s, look) => {
     const pages = /страниц/i.test(String(s.title)); // карточки страниц сайта, у каждой свой адрес
     return html`${head(s)}<div class="is-main"><ul class="${pages ? 'i-pages' : 'i-rows'}">${s.rows.map((r) => html`<li>${pages ? html`<span class="i-url">${look.site}/${slugify(String(r.title).replace(/<[^>]+>/g, ''))}</span>` : ''}<h3>${r.title}</h3><p>${r.text}</p></li>`)}</ul>${after(s)}</div>`;

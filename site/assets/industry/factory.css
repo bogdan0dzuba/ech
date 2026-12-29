@@ -12,9 +12,9 @@
 .fa-line{position:relative;height:132px;overflow:hidden;background:linear-gradient(#0000 70px,#22282d 70px 86px,#3a4249 86px)}
 .fa-line::after{content:"";position:absolute;left:0;right:0;bottom:0;height:16px;background:repeating-linear-gradient(135deg,var(--fa-y) 0 18px,#22282d 18px 36px)}
 .fa-line::before{content:"";position:absolute;left:0;right:0;top:88px;height:22px;background:radial-gradient(circle at 50% 50%,#8f9aa1 0 7px,#22282d 8px 10px,transparent 11px) 0 0/46px 22px}
-.fa-line ul{list-style:none;margin:0;padding:0;display:flex;gap:26px;width:max-content;animation:fa-run 46s linear infinite}
+.fa-line ul{list-style:none;margin:0;padding:0;display:flex;gap:26px;width:max-content;animation:fa-run 4.8s cubic-bezier(.2,.7,.3,1) both}
 .fa-line li{height:70px;display:grid;place-items:center;padding:0 26px;background:#fff;border:2.5px solid #22282d;border-bottom:0;font:700 23px/1 var(--i-font);white-space:nowrap}.fa-line li:nth-child(3n+2){background:var(--fa-y)}.fa-line li:nth-child(3n){background:#22282d;color:#fff}
-@keyframes fa-run{to{transform:translateX(calc(-50% - 13px))}}
+@keyframes fa-run{to{transform:translateX(-340px)}}
 .fa-cap{font-size:13px;color:var(--muted);margin:14px auto 0;padding-bottom:14px}
 .ind-factory .i-strip{background:var(--fa-y);color:#22282d}.ind-factory .i-strip::after{content:"";position:absolute;left:0;right:0;bottom:0;height:10px;background:repeating-linear-gradient(135deg,var(--fa-y) 0 14px,#22282d 14px 28px)}
 .ind-factory .i-final .btn-accent{background:var(--fa-y);border-color:var(--fa-y);color:#22282d}.ind-factory .i-final .btn-accent:hover{background:#ffe063}

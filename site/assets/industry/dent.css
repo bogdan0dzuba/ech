@@ -15,3 +15,4 @@
 .ind-dent .i-pages li{border-radius:30px 30px 46px 46px;padding-bottom:28px}
 @media(max-width:980px){.de-q1{left:-4%}.de-q3{right:0}}
 @media(max-width:700px){.de-q,.de-q2{position:static;transform:none;max-width:none;font-size:15px;margin:8px 0 0;padding:9px 15px 10px}.de-mid{font-size:13.5px;top:120px}.de-mid b{font-size:16px}}
+@media(min-width:981px) and (max-width:1200px){.de-q3{right:-2%}.de-q1{left:-6%}}

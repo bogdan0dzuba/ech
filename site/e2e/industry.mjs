@@ -95,7 +95,25 @@ async function check(browser, name, phone) {
   await api(page, sent);
   await page.goto(base + path);
 
-  await step('ширина', async () => { const w = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth]); must(w[0] <= w[1], `страница шире экрана: ${w}`); });
+  // Лишнее за краем прячет overflow, поэтому меряем сам текст. Рисунки и бегущая лента (aria-hidden) не в счет
+  await step('ширина', async () => {
+    for (const width of phone ? [320, 390] : [1000, 1280, 1366]) {
+      await page.setViewportSize({ width, height: 844 });
+      const cut = await page.evaluate(() => {
+        const out = [], walk = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT), range = document.createRange();
+        while (walk.nextNode()) {
+          const box = walk.currentNode.parentElement;
+          if (!walk.currentNode.data.trim() || box.closest('svg,[aria-hidden=true],.sr,[hidden],dialog')) continue;
+          range.selectNodeContents(walk.currentNode);
+          if ([...range.getClientRects()].some((r) => r.width && (r.left < -1 || r.right > document.documentElement.clientWidth + 1))) out.push(walk.currentNode.data.trim().slice(0, 40));
+        }
+        const field = document.querySelector('#audit-url').clientWidth;
+        if (field < 150) out.push(`поле адреса ${field} px`);
+        return out;
+      });
+      must(!cut.length, `при ${width} px за краем: ${cut.slice(0, 3).join(' | ')}`);
+    }
+  });
   await step('шрифт и стили', async () => must(await page.evaluate(async () => { await document.fonts.ready; return [...document.styleSheets].length >= 3 && [...document.fonts].every((f) => f.status !== 'error'); }), 'не загрузились'));
   await step('ссылки', async () => {
     const links = await page.evaluate(() => [...document.querySelectorAll('a[href]')].map((a) => [a.getAttribute('href'), a.textContent.trim()]));
@@ -117,6 +135,11 @@ async function check(browser, name, phone) {
     await page.waitForSelector(`#${id} [data-act=get-full]`);
     must(sent[0]?.[0] === '/public/audit' && sent[0][1].url === url, `на сервер ушло ${JSON.stringify(sent[0])}`);
   };
+  await step('фокус', async () => {
+    const plain = await page.evaluate(() => getComputedStyle(document.querySelector('#audit .audit-row')).outlineStyle);
+    await page.focus('#audit-url');
+    must(plain === 'none' && await page.evaluate(() => getComputedStyle(document.querySelector('#audit .audit-row')).outlineStyle) === 'solid', 'у поля адреса нет рамки фокуса');
+  });
   await step('форма сверху', () => run('audit', 'primer-odin.ru'));
   await step('заявка сверху', async () => {
     await page.click('#audit [data-act=get-full]');

@@ -3,7 +3,7 @@
 --i-mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M2 1h16v18H2zM4 3v14h5V3zm7 0v14h5V3z' fill-rule='evenodd'/%3E%3C/svg%3E")}
 .ind-okna .ih{background-image:linear-gradient(var(--i-top),#eef4f8 70%)}
 .ok-view{display:block;width:100%;height:auto;filter:drop-shadow(0 26px 34px rgba(15,58,87,.2))}
-.ok-cloud{animation:ok-wind 26s ease-in-out infinite alternate}@keyframes ok-wind{to{transform:translateX(74px)}}
+.ok-cloud{animation:ok-wind 4.8s ease-out both}@keyframes ok-wind{to{transform:translateX(74px)}}
 .ok-q{position:absolute;margin:0;background:#0f3a57;color:#fff;border-radius:99px;padding:9px 18px 10px 38px;font:600 16px/1.25 var(--display)}
 .ok-q::before{content:"";position:absolute;left:14px;top:50%;width:12px;height:12px;margin-top:-6px;border-radius:50%;background:#ffd866;box-shadow:0 0 0 4px rgba(255,216,102,.35)}
 .ok-q1{left:5%;top:25%}.ok-q2{left:32%;top:47%}.ok-q3{left:12%;top:68%}

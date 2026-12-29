@@ -64,6 +64,8 @@ const TEXT = `Первый абзац.
 ### Нужен ли новый сайт?
 
 Нет, работаем с \`вашим\`.
+
+Второй абзац ответа.
 `;
 
 test('у каждой отрасли из меню свой вид, свои стили и свои слова', () => {
@@ -96,8 +98,10 @@ test('страница: один h1, две формы, свои слова от
     assert.ok(!/undefined|\[object|NaN|ё/i.test(h), `${look.key}: в разметке мусор`);
     const ids = [...h.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
     assert.equal(new Set(ids).size, ids.length, `${look.key}: повтор id`);
+    assert.equal(h.match(/<dialog class="lead-dlg" id="lead"/g).length, 1, look.key);
+    assert.deepEqual(built.fonts, look.font ? [look.font] : []);
     assert.deepEqual(built.styles, ['industry/base.css', `industry/${look.key}.css`]);
-    assert.deepEqual(built.ld.at(-1).mainEntity.map((x) => [x.name, x.acceptedAnswer.text]), [['Нужен ли новый сайт?', 'Нет, работаем с вашим.']]);
+    assert.deepEqual(built.ld.at(-1).mainEntity.map((x) => [x.name, x.acceptedAnswer.text]), [['Нужен ли новый сайт?', 'Нет, работаем с вашим. Второй абзац ответа.']]);
   }
 });
 
@@ -116,6 +120,18 @@ test('вид блока выбирает содержание, текст вок
   // обычный абзац с выделением остается текстом, одинаковые заголовки получают разные адреса
   const plain = parseSections('## Раз\n\n**Важно.** Один абзац.\n\n## Раз\n\nДва.\n').sections;
   assert.deepEqual(plain.map((s) => [s.id, s.kind]), [['raz', 'text'], ['raz-2', 'text']]);
+});
+
+test('текст, который не ложится в блок, остается на странице целиком', () => {
+  const body = {
+    'вложенный список': '- Прайс.\n  - МЕТКА\n- Фото.', 'второй абзац пункта': '1. Раз.\n\n   МЕТКА\n\n2. Два.', 'код в пункте': '- Раз.\n\n  ```\n  МЕТКА\n  ```\n- Два.',
+    'список в цитате': '> - МЕТКА', 'два абзаца цитаты': '> Раз\n>\n> МЕТКА', 'после цитаты': '> Раз\n\nМЕТКА', 'после шагов': '1. Раз.\n2. Два.\n\nМЕТКА', 'после перечня': '- Раз.\n- Два.\n\nМЕТКА',
+    'после строк': '- **Раз.** два\n\nМЕТКА', 'две таблицы': '| а | б |\n|---|---|\n| 1 | 2 |\n\n| в | г |\n|---|---|\n| 3 | МЕТКА |', 'два списка': '- Раз.\n\nИ.\n\n1. МЕТКА',
+    'вопрос под таблицей': '| а | б |\n|---|---|\n| 1 | 2 |\n\n### МЕТКА\n\nОтвет.', 'четвертый уровень': '### Вопрос\n\n#### МЕТКА\n\nОтвет.', 'название без точки': '- **Раз** два\n- **МЕТКА** три',
+  };
+  for (const [what, md] of Object.entries(body)) assert.ok(String(landing(page('Логистика', `## Раздел\n\n${md}\n`), []).body).includes('МЕТКА'), what);
+  assert.equal(parseSections('## Р\n\n- **Если у вас продукт,** ищут задачу.\n- **Если студия,** ищут подрядчика.\n').sections[0].kind, 'check');
+  assert.deepEqual(parseSections('## Audit\n\nа\n\n## Lead\n\nб\n\n## Main\n\nв\n').sections.map((s) => s.id), ['audit-2-2', 'lead-2', 'main-2']);
 });
 
 test('опасного из текста в блоках нет', () => {

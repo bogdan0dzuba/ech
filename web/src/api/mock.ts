@@ -4061,6 +4061,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       dzenSetups.set(telegramKey(), { ...dzenSetup(), ...rest, ...said });
       return dzenView();
     },
+    async getDzenAvatar() {
+      need();
+      // серый квадрат 1x1: в демо сайта клиента нет
+      return { image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkaPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", source: "letters" };
+    },
     async getDzenFeed() {
       need();
       if (state.scenario === "failing") throw new ApiRequestError("busy", 503);

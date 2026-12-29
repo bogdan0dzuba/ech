@@ -19,11 +19,22 @@ import sys
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from echo_api import access, ai_answer, ai_gateway, ai_keys, ai_panel, service_hold
+from echo_api import access, ai_answer, ai_gateway, ai_keys, ai_panel, company_draft, service_hold
 from echo_api import ai_panel_service as panels
 from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_live as live
-from echo_api.models import AiProbeAnswer, AiProbeRun, AppUser, Client, PlatformAuditLog, PlatformSecret, Site, now
+from echo_api import company_profile_service as profiles
+from echo_api.models import (
+    AiProbeAnswer,
+    AiProbeRun,
+    AppUser,
+    Client,
+    CompanyProfileDraft,
+    PlatformAuditLog,
+    PlatformSecret,
+    Site,
+    now,
+)
 from echo_api.publishing import pictures, rewrite
 
 NAMES = ("routerai", "yandex", "yandex_folder")
@@ -130,18 +141,38 @@ def client_of(db: Session, wanted: str) -> Client:
     return found[0]
 
 
+def site_fields(db: Session, client: Client) -> tuple[dict | None, str]:
+    """(поля, код для вывода). Услуги и регионы с сайта клиента: на них строятся вопросы, пока анкету никто не заполнил.
+    Анкету не меняет: ее, а с ней и статьи, по-прежнему подтверждает человек (решение 1794). «Предложенные»
+    системой услуги это страницы меню, догадка: берем их, только когда ни одной найденной нет, код это называет."""
+    row, site = db.get(CompanyProfileDraft, client.id), profiles.site_of(db, client.id)
+    if row is None or site is None or row.host != profiles.host_key(site.url):
+        return None, "none"
+
+    def sure(item):
+        guess = item.get("status") == company_draft.SUGGESTED and item.get("origin") != company_draft.CLIENT
+        return company_draft.default_include(item) and not guess
+
+    found = company_draft.render(row.data, row.answers, include=sure, fields=("services", "regions"))
+    if found["services"]:
+        return found, "approved_from_site"
+    return company_draft.render(row.data, row.answers, fields=("services", "regions")), "approved_from_menu"
+
+
 def approve_panel(db: Session, client: Client, user: AppUser) -> str:
     """Утвержденные вопросы остаются. Иначе готовим по анкете и утверждаем, если проверки пройдены без замечаний."""
     if panels.approved(db, client.id) is not None:
         return "kept"
     if panels.draft(db, client.id) is not None:
         raise Refused("draft_exists")  # его начал человек: утверждать недоделанное нельзя
-    panel = panels.start_draft(db, client.id, user.id)
-    access.audit(db, user, "ai_panel.draft", object_id=client.id, version=panel.version)
-    have = panels.aliases_of(db, panel.id)
+    spare, done = (None, "approved") if panels.has_services(db, client.id) else site_fields(db, client)
     # в анкете нет короткого названия: берем имя проекта, а если это адрес сайта, то его первое слово
     name = client.name.split(".")[0] if ai_answer.host_of(client.name) else client.name
-    if not have["brands"] and ai_panel.usable_brand(name) and not ai_panel.brand_doubtful(name):
+    named = ai_panel.usable_brand(name) and not ai_panel.brand_doubtful(name)
+    panel = panels.start_draft(db, client.id, user.id, spare=spare, brands=(name,) if named else ())
+    access.audit(db, user, "ai_panel.draft", object_id=client.id, version=panel.version)
+    have = panels.aliases_of(db, panel.id)
+    if not have["brands"] and named:
         panels.set_aliases(db, client.id, [name], have["domains"], [
             {"label": c.label, "names": list(c.names), "domains": list(c.domains)} for c in have["competitors"]])
     if problems := panels.problems_of(db, panel):
@@ -150,7 +181,7 @@ def approve_panel(db: Session, client: Client, user: AppUser) -> str:
         raise Refused("panel_brand_doubtful")
     panels.approve(db, client.id, user.id)
     access.audit(db, user, "ai_panel.approve", object_id=client.id, version=panel.version)
-    return "approved"
+    return done
 
 
 def probe(factory, wanted: str, who: str) -> bool:

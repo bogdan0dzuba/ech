@@ -7,6 +7,7 @@
 утвержденную панель и может предложить замену формулировки; предложение ничего не меняет, пока админ не внесет его в
 новую версию. Ни модель, ни служба замеров панель сами не меняют.
 """
+from dataclasses import replace
 from datetime import timedelta
 
 from sqlalchemy import delete, func, select
@@ -103,6 +104,10 @@ def _brief_inputs(db: Session, client_id, site: Site) -> tuple[ap.PanelInputs, l
     return inputs, ap.parse_competitors(data.get("competitors"))
 
 
+def has_services(db: Session, client_id) -> bool:
+    return bool(_brief_inputs(db, client_id, _site(db, client_id))[0].services)
+
+
 def _add_aliases(db: Session, panel: AiPanel, brands, domains, competitors) -> None:
     for b in brands:
         db.add(AiBrandAlias(panel_id=panel.id, client_id=panel.client_id, kind=BRAND, value=b))
@@ -115,8 +120,10 @@ def _add_aliases(db: Session, panel: AiPanel, brands, domains, competitors) -> N
             db.add(AiBrandAlias(panel_id=panel.id, client_id=panel.client_id, kind=COMP_DOMAIN, value=d, label=c.label))
 
 
-def start_draft(db: Session, client_id, user_id) -> AiPanel:
-    """Новый черновик: копия утвержденной панели (те же ключи вопросов) или шаблоны из брифа. Один на клиента."""
+def start_draft(db: Session, client_id, user_id, spare: dict | None = None, brands=()) -> AiPanel:
+    """Новый черновик: копия утвержденной панели (те же ключи вопросов) или шаблоны из брифа. Один на клиента. spare:
+    тексты полей services и regions, если услуг в анкете нет (черновик «О компании», решение 1992). brands: название,
+    если его нет в анкете: услуги с ним в вопросы не идут."""
     _lock(db, client_id)
     if draft(db, client_id) is not None:
         raise PanelError("draft_exists", 409)
@@ -128,8 +135,11 @@ def start_draft(db: Session, client_id, user_id) -> AiPanel:
                     locale=prev.locale if prev else "ru", region=prev.region if prev else None,
                     transfer_ack=prev.transfer_ack if prev else False)
     inputs, competitors = _brief_inputs(db, client_id, site)
+    if spare and not inputs.services:
+        inputs = replace(inputs, services=ap.parse_list(spare.get("services"), 20),
+                         regions=inputs.regions or ap.parse_list(spare.get("regions"), 10))
     if prev is None:
-        drafts, _notes = ap.generate(inputs)
+        drafts, _notes = ap.generate(inputs, () if ap.usable_brand(inputs.company) else brands)
         panel.region = inputs.regions[0][:100] if inputs.regions else None
     db.add(panel)
     db.flush()

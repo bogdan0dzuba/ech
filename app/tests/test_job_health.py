@@ -209,7 +209,7 @@ def test_message_waits_for_the_limit_and_is_not_repeated(db, team):
     at = fail_until("stall", 0, at + HOUR)  # ровно три часа
     assert report(at) == 1 and len(team) == 1
     assert "Поиск застрявших клиентов: не удается с 28.12 12:00, последний удачный проход: не было" in team[0]
-    assert "ошибок подряд: 4 (KeyError)" in team[0]
+    assert "ошибок подряд: 4 (KeyError)" in team[0] and "продолжает пробовать сам" in team[0]
     for n in range(1, 30):
         job_health.failed("stall", "KeyError", at + n * HOUR)
         assert report(at + n * HOUR) == 1

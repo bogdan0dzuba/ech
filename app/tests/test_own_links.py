@@ -183,6 +183,7 @@ def test_other_articles_of_the_client_do_not_wait(db):
     db.get(Client, s.cid).site_daily_limit = 1
     row = pub(db, s.aid)
     row.maybe_posted, row.attempt_started_at, row.attempt_sha256 = True, FakeClock()() - timedelta(days=5), "0" * 64
+    db.get(Article, s.aid).publish_after = FakeClock()() - timedelta(days=1)  # всегда первая в очереди
     db.commit()
     fine = [new_article(db, s.cid, slug="bez-ssylok-%d" % n, body="Без ссылок %d" % n) for n in range(3)]
     days = []

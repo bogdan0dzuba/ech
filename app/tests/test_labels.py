@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 import pytest
 
-from echo_api import brief, labels, page_improve
+from echo_api import brief, labels, page_improve, pii
 from echo_api import generation_input as gen
 from echo_api import page_edit as pe
 from echo_api.labels import Labels, Leak
@@ -469,7 +469,7 @@ def test_long_list_with_initials_is_quick():
                                   "Екатеринбург," + "\n" * 40_000 + "Казань", "ул. Ленина" + " " * 40_000 + "x",
                                   "телеграм" + " " * 40_000 + "!", "квартира" + " " * 40_000 + "x",
                                   "паспорт 1234" + " " * 40_000 + "x", "серия 1234" + " " * 40_000 + "x",
-                                  "owner" + " " * 40_000 + "x"])
+                                  "owner" + " " * 40_000 + "x", "логин" + ":" * 40_000])
 @pytest.mark.parametrize("how", [{"keep": KEEP, "towns": True}, {}, {"ask": True}])
 def test_long_row_of_spaces_is_quick(text, how):
     """Приемка PR 1978: время росло как квадрат числа пробелов, 20 тысяч разбирались 4,5 с."""
@@ -502,6 +502,80 @@ def test_both_sides_of_a_name(text, ask):
 def test_other_form_of_a_noun_is_not_a_last_name():
     text = "Зимой Анна принимает дома. Зимой окна потеют"  # «Зима» фамилия, «Зимой» нет
     assert Labels().hide(text) == "Зимой ИМЯ1 принимает дома. Зимой окна потеют"
+
+
+@pytest.mark.parametrize("text", [
+    "На фото Анна\nКириллова у окна", "На фото Анна\nкириллова у окна", "фото Ольги\nПак", "анна\n\nсова просит",
+    "Отзыв от Романа\nМельник принимает", "Хирург\nКириллова ведет", "Кириллова\nАнна у окна", "Анна\r\nДзюба у окна",
+    "Иванов И.\nП. у окна", "фото А. П.\nКириллова", "фото А.\nП. Кириллова", "Анна Петровна\nКириллова",
+    "анна\nдзюба у окна", "анна сова", "сова анна", "фото Кириллова\nА. П. у окна", "фото Дзюба\nА.П.",
+    "фото А.\nП.\nКириллова", "хирург\nсова"])
+def test_line_break_inside_a_person_in_a_request(text):
+    """Просьбу пишут наспех: перенос внутри имени не открывает его, а сам перенос остается на месте."""
+    one = Labels()
+    hidden = one.hide(text, ask=True)
+    assert not re.search(r"(?i)кирил|пак|сова|мельник|дзюба|анна|[А-Я]\.", hidden), hidden
+    assert hidden.count("\n") == text.count("\n") and one.restore(hidden) == text
+
+
+@pytest.mark.parametrize("text", [
+    "светлый фон\nБарбершоп вечером", "Менеджер\nпродаж", "стоматолог\nвиниры и импланты",
+    "Нужен клининг\nсвета побольше", "кешбэк\nА. Цена", "согласовать\nА. П. у окна", "от директора\nСделай пост",
+    "окна в Саратове\nСветлый фон", "пункт А.\nКухни на заказ"])
+@pytest.mark.parametrize("ask", [False, True])
+def test_line_break_without_a_person_stays(text, ask):
+    assert Labels().hide(text, ask=ask) == text
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Анна\nКириллова ждет", "ИМЯ1\nИМЯ2 ждет"), ("Мастер Анна\nКухни на заказ", "Мастер ИМЯ1\nКухни на заказ"),
+    ("окна в Саратове\nОльга ждет", "окна в Саратове\nИМЯ1 ждет"), ("Анна\nДзюба ждет", "ИМЯ1\nИМЯ2 ждет"),
+    ("Город Саратов\nСоколов ведет прием", "Город Саратов\nИМЯ1 ведет прием"),
+    ("Адрес: Саратов\nСоколов ведет прием", "Адрес: Саратов\nИМЯ1 ведет прием")])
+@pytest.mark.parametrize("ask", [False, True])
+def test_next_line_after_a_name_in_a_draft(text, hidden, ask):
+    assert Labels().hide(text, ask=ask) == hidden
+
+
+@pytest.mark.parametrize("who", ["Анны К.", "Ольги П.", "Петровой Е. А.", "Иванова И. П."])
+@pytest.mark.parametrize("ask", ["Уберите цены", "Сделайте короче", "Пишите проще"])
+def test_request_on_the_line_after_initials_stays(who, ask):
+    assert Labels().hide(f"Добавьте отзыв {who}\n{ask}", ask=True) == f"Добавьте отзыв ЛИЧНОЕ1\n{ask}"
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Напишите про виниры\nОльга", "Напишите про виниры\nИМЯ1"), ("Уберите клининг\nА. П.", "Уберите клининг\nА. П."),
+    ("Отзыв Анны К.\nвиниры дешевле", "Отзыв ЛИЧНОЕ1\nвиниры дешевле"),
+    ("мельник\nанна", "ИМЯ1\nИМЯ2"), ("Дзюба\nАнна", "ИМЯ1\nИМЯ2")])
+def test_service_beside_a_signature_stays(text, hidden):
+    assert Labels().hide(text, ask=True) == hidden
+
+
+def test_name_on_two_lines_in_a_note_to_an_edit():
+    assert Labels().hide("Дзюба\nОльга", ask=True, keep=KEEP) == "ИМЯ1\nИМЯ2"
+
+
+@pytest.mark.parametrize("text", ["Яр Анна Ивановна", "Анна Яр", "Еж Анна"])
+def test_last_name_of_two_letters_beside_a_name(text):
+    assert Labels().hide(text, keep=KEEP) == "ЛИЧНОЕ1"
+
+
+def test_company_named_with_a_noun_keeps_its_name():
+    text = "Клиника Белка Анна Ивановна"
+    assert Labels().hide(text, keep=labels.public_words("Клиника Белка")) == "Клиника Белка ЛИЧНОЕ1"
+    assert Labels().hide(text, keep=KEEP) == "Клиника ЛИЧНОЕ1"
+    # «Береза» частая фамилия: такая прячется и в клинике с этим названием
+    birch = "Клиника Береза А. И."
+    assert Labels().hide(birch, keep=labels.public_words("Клиника Береза")) == "Клиника ЛИЧНОЕ1"
+    # фамилия, которая не обычное слово, прячется и в компании с этим названием
+    assert Labels().hide("мастер кириллова анна", keep=labels.public_words("Салон Кириллова")) == "мастер ЛИЧНОЕ1"
+
+
+@pytest.mark.parametrize("text,seen", [
+    ("пароль:=a12", True), ("логин ---1a", True), ("логин: ab1", False), ("пароль: abc1", True),
+    ("логин -----,5", True), ("логин ::a1", True), ("логин :a1", False), ("token: ваш код x123", True)])
+def test_secret_counts_signs_before_the_value(text, seen):
+    assert bool(pii.SECRET_VALUE_RE.search(text)) == seen
 
 
 def test_rare_last_name_with_initials_is_hidden_again():

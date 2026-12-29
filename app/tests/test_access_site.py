@@ -260,7 +260,7 @@ def test_password_of_another_site_is_not_sent_to_ours(web, owner, phone, wp, db)
 def test_lost_access_is_offered_again(web, owner, phone, wp, db):  # noqa: F811
     token = issue(web, owner, WP_HOST)
     assert allow(phone, state_of(press(phone, token))) == "ok"
-    assert not phone.cookies.get(wa.LINK_COOKIE, path=wa.COOKIE_PATH)
+    assert not [c.name for c in phone.cookies.jar if c.name.startswith(wa.LINK_COOKIE)]
     change(db, text("UPDATE wp_credential SET status = 'needs_action'"))
     assert status(web, owner)["wordpress"] == "lost"
     shown = seen(phone, token)["site"]["wordpress"]
@@ -1175,3 +1175,18 @@ def test_engine_from_the_probe_is_enough(web, tilda, db):  # noqa: F811
     assert status(web, tilda)["blog"]["status"] == "offer"
     probe(db, tilda, engine="other")
     assert status(web, tilda)["blog"] is None
+
+
+def test_two_links_in_two_tabs_both_connect(web, owner, staff, phone, wp, db):  # noqa: F811
+    """Issue #478: у каждой ссылки своя cookie, клиент с двумя сайтами подключает оба."""
+    second = create(web, "second.example")
+    engine(db, second, "wordpress")
+    one, two = issue(web, owner, WP_HOST), issue(web, second, "second.example")
+    first = state_of(press(phone, one))
+    wp.endpoint = "https://second.example/wp-admin/authorize-application.php"
+    resp = press(phone, two)
+    assert resp.status_code == 200, resp.text
+    other = parse_qs(urlsplit(resp.json()["url"]).query)["echo_state"][0]
+    assert allow(phone, first) == "ok"
+    assert allow(phone, other, site_url="https://second.example") == "ok"
+    assert not [c.name for c in phone.cookies.jar if c.name.startswith(wa.LINK_COOKIE)]

@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, project_cookie, sign_in
 from sqlalchemy import select, text
 from test_publishing_wordpress import resolve_public
 from test_wp_credentials import AUTHOR_CAPS, PASSWORD, PLAIN, UUID, FakeSite, connect, owner_with_site, row, unlimit
@@ -19,6 +19,7 @@ from echo_api import crypto
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
+from echo_api.auth_routes import nonce_cookie
 from echo_api.main import app
 from echo_api.models import AppUser, AuditLog, Membership, UserSession, WpCredential
 from echo_api.publishing.wordpress import WordPressAdapter
@@ -155,7 +156,7 @@ def forge(web, db, *, client_id=None, url="https://client.example", session_id=N
     state, nonce = y.make_state(y.state_key(), ref or wa.ref(client_id, url, 0), str(session_id),
                                 y.MemoryNonceStore(), now)
     if cookie:
-        web.cookies.set(wa.NONCE_COOKIE, nonce, path="/")
+        web.cookies.set(nonce_cookie(wa.NONCE_COOKIE, str(client_id)), nonce, path="/")
     return state
 
 
@@ -753,10 +754,11 @@ def test_failed_reauthorize_keeps_and_does_not_revoke_previous_password(web, db,
 def test_replayed_state_is_refused_and_changes_nothing(web, db, gw, wp):
     owner_with_site(web)
     state = begin(web)
+    name = project_cookie(web.cookies, wa.NONCE_COOKIE)
     assert result_of(grant(web, state)) == "ok"
     before = row(db).app_password_enc
     wp.expect_auth = ("echo-ai", "n" * 24)
-    web.cookies.set(wa.NONCE_COOKIE, "x", path="/")
+    web.cookies.set(name, "x", path="/")
     assert result_of(grant(web, state, password="n" * 24)) == "state_invalid"
     assert row(db).app_password_enc == before
 
@@ -766,10 +768,11 @@ def test_replayed_state_with_valid_cookie_is_refused(web, db, gw, wp):
     owner_with_site(web)
     r = start(web)
     state = parts(r.json()["authorize_url"])[1]
-    nonce = web.cookies.get(wa.NONCE_COOKIE)
+    name = project_cookie(web.cookies, wa.NONCE_COOKIE)
+    nonce = web.cookies.get(name)
     assert result_of(grant(web, state)) == "ok"
     wp.expect_auth = ("echo-ai", "n" * 24)
-    web.cookies.set(wa.NONCE_COOKIE, nonce, path="/")
+    web.cookies.set(name, nonce, path="/")
     assert result_of(grant(web, state, password="n" * 24)) == "state_invalid"
     assert wpc.load(db, row(db).client_id)[0].app_password == PLAIN
 
@@ -781,11 +784,12 @@ def test_forged_and_garbage_state_refused(web, db, gw, wp):
     flipped = body + "." + ("A" if sig[0] != "A" else "B") + sig[1:]
     for bad in (flipped, "", "x", "a.b", body, body + "." + sig + "x", ".", "..", state.replace(".", "..")):
         assert result_of(grant(web, bad)) == "state_invalid", bad
-    nonce = web.cookies.get(wa.NONCE_COOKIE)
+    name = project_cookie(web.cookies, wa.NONCE_COOKIE)
+    nonce = web.cookies.get(name)
     other = forge(web, db, ref=wa.ref(db.scalar(select(WpCredential.client_id)), "https://evil.example", 0))
     assert result_of(grant(web, other.replace(".", "x."))) == "state_invalid"
     assert row(db).app_password_enc is None
-    web.cookies.set(wa.NONCE_COOKIE, nonce, path="/")
+    web.cookies.set(name, nonce, path="/")
     assert result_of(grant(web, state)) == "ok"  # неудачные попытки state не израсходовали
 
 
@@ -795,7 +799,7 @@ def test_state_signed_with_other_key_is_refused(web, db, gw, wp):
     cid = row(db).client_id
     sid = db.scalars(select(UserSession.id)).first()
     state, nonce = y.make_state(b"Z" * 40, wa.ref(cid, "https://client.example", 0), str(sid), y.MemoryNonceStore())
-    web.cookies.set(wa.NONCE_COOKIE, nonce, path="/")
+    web.cookies.set(nonce_cookie(wa.NONCE_COOKIE, str(cid)), nonce, path="/")
     assert result_of(grant(web, state)) == "state_invalid"
 
 
@@ -828,10 +832,11 @@ def test_state_bound_to_session(web, db, gw, wp):
     owner_with_site(web)
     r = start(web)
     state = parts(r.json()["authorize_url"])[1]
-    nonce = web.cookies.get(wa.NONCE_COOKIE)
+    name = project_cookie(web.cookies, wa.NONCE_COOKIE)
+    nonce = web.cookies.get(name)
     second = TestClient(app, follow_redirects=False)  # тот же человек, другая сессия, nonce тот же
     sign_in(second, "code-9")
-    second.cookies.set(wa.NONCE_COOKIE, nonce, path="/")
+    second.cookies.set(name, nonce, path="/")
     assert result_of(grant(second, state)) == "state_invalid"
     assert row(db).app_password_enc is None
     assert result_of(grant(web, state)) == "ok"  # исходная сессия по-прежнему может завершить
@@ -843,8 +848,8 @@ def test_state_of_other_client_is_refused_and_isolated(web, db, gw, wp):
     cid_a = row(db).client_id
     b = logged_in(db, gw, "2002", "petr", "Петр")
     # клиент B подставляет state клиента A (с его cookie nonce): членства в A нет
-    nonce_a = web.cookies.get(wa.NONCE_COOKIE)
-    b.cookies.set(wa.NONCE_COOKIE, nonce_a, path="/")
+    name = project_cookie(web.cookies, wa.NONCE_COOKIE)
+    b.cookies.set(name, web.cookies.get(name), path="/")
     assert result_of(grant(b, state_a)) == "state_invalid"
     assert b.get("/api/connections/wordpress").json()["status"] == "not_connected"
     # свой state B, но ref чужого клиента
@@ -880,7 +885,8 @@ def test_callback_without_session(web, db, gw, wp):
     owner_with_site(web)
     state = begin(web)
     anon = TestClient(app, follow_redirects=False)
-    anon.cookies.set(wa.NONCE_COOKIE, web.cookies.get(wa.NONCE_COOKIE), path="/")
+    name = project_cookie(web.cookies, wa.NONCE_COOKIE)
+    anon.cookies.set(name, web.cookies.get(name), path="/")
     r = grant(anon, state)
     assert result_of(r) == "session_expired" and PLAIN not in r.headers["location"]
     assert row(db).app_password_enc is None
@@ -950,3 +956,24 @@ def test_password_in_query_never_logged_by_server_config():
     blog = caddy[caddy.index("\nhttps:// {"):]
     assert blog.count("log {") == 1 and "output net udp/127.0.0.1:9124" in blog and "log_skip @not_ai_bot" in blog
     assert caddy.index("log_skip @not_ai_bot") > caddy.index("\nhttps:// {")
+
+
+def test_two_projects_in_two_tabs_both_connect(web, db, gw, wp):
+    """Issue #478: вторая вкладка перезаписывала cookie первой, и первое подключение кончалось `state_invalid`."""
+    owner_with_site(web)
+    first = web.get("/api/me").json()["client"]["id"]
+    second = web.post("/api/projects", json={"name": "Лида", "site_url": "other.example"}, headers=H).json()["id"]
+    heads = {pid: {**H, "X-Echo-Project": pid} for pid in (first, second)}
+    assert web.put("/api/site", json={"url": "other.example", "engine": "wordpress"},
+                   headers=heads[second]).status_code == 200
+    states = {}
+    for pid, host in ((first, "client.example"), (second, "other.example")):
+        wp.endpoint = "https://%s/wp-admin/authorize-application.php" % host
+        r = web.post(START, json={}, headers=heads[pid])
+        assert r.status_code == 200, r.text
+        states[pid] = parts(r.json()["authorize_url"])[1]
+    for pid, host in ((first, "client.example"), (second, "other.example")):
+        assert result_of(grant(web, states[pid], site_url="https://" + host)) == "ok", pid
+    saved = {str(r.client_id): r.status for r in db.scalars(select(WpCredential))}
+    assert saved == {first: "active", second: "active"}
+    assert not [c.name for c in web.cookies.jar if "nonce" in c.name]

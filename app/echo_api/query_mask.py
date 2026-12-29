@@ -209,6 +209,12 @@ def _lemmas(text: str) -> frozenset:
     return frozenset(x for w in _words(text) for x in look(w).lemmas)
 
 
+@lru_cache(maxsize=20000)
+def numeral(word: str) -> bool:
+    """«Восемь», «пятый»: число словами."""
+    return any(p.tag.POS == "NUMR" or "Anum" in p.tag for p in _morph().parse(word))
+
+
 @lru_cache(maxsize=1)
 def ordinary_sounds() -> frozenset:
     """Обычные слова грубой записью звуков: домен `magazin` никого не называет."""

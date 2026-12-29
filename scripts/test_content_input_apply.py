@@ -271,6 +271,8 @@ class Apply(unittest.TestCase):
             self.assertFalse(cia.phrases_clean(head + ok + bad + "\n"), bad)
         for bad in (ok, head, head + ok.rstrip("\n"), "", head + ok * 40):
             self.assertFalse(cia.phrases_clean(bad), bad)
+        self.assertTrue(cia.phrases_clean(head + "а" * 100 + "\n"))
+        self.assertFalse(cia.phrases_clean(head + "а" * 101 + "\n"))
         name = cia.PHRASES
         rc, out = self.apply_json(resp(("a-ru", {name: head + ok})))
         self.assertEqual((rc, (self.repo / "content/a-ru" / name).read_text(encoding="utf-8")), (0, head + ok))

@@ -150,7 +150,7 @@ def test_staff_learns_the_next_step(web, owner, phone, fake, study, db):  # noqa
                                             "next": "study"}
     fmt = {"generator": "astro", "dir": "src/content/blog", "file": "{slug}.md",
            "url": "https://%s/blog/{slug}/" % SITE,
-           "fields": {"title": "title", "description": "description", "date": "pubDate"}}
+           "fields": {"title": "title", "description": "description", "date": "pubDate"}, "body": "markdown"}
     good = {"source": "detect", "url_confirmed": True, "deploy_workflows": ["deploy.yml"]}
     for warnings, want in (([], "confirm"), (["no_deploy_workflow"], "team")):
         repo_access.store_proposal(db, cid(owner), None, {"repo": REPO, "format": fmt, "warnings": warnings,

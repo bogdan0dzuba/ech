@@ -19,13 +19,13 @@ import time
 from typing import NamedTuple
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import attempts, repo_suggest, service_hold, session_cookie
+from echo_api import attempts, repo_notice, repo_suggest, service_hold, session_cookie
 from echo_api import auth_service as svc
 from echo_api import github_app as app_gh
 from echo_api import repo_access as ra
@@ -145,16 +145,18 @@ def cabinet_started(cookies) -> bool:
 
 
 @router.get("/auth/github/callback")
-def callback(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
+def callback(request: Request, tasks: BackgroundTasks, db: Session = Depends(get_db),
+             settings: Settings = Depends(get_settings), post: repo_notice.Post = Depends(repo_notice.get_post),
              gateway: app_gh.Gateway = Depends(get_app_gateway), checker: ra.Checker = Depends(ra.get_checker),
              detector: repo_suggest.Detector = Depends(repo_suggest.get_detector)):
     from echo_api import access_github  # подключение по ссылке клиента; импорт на месте, без цикла
 
     if access_github.owns(request):
-        return access_github.callback(request, db, settings, gateway, checker, detector)
+        return access_github.callback(request, tasks, db, settings, gateway, checker, detector, post)
     wanted = _peek(request.query_params.get("state", ""))
     name = nonce_cookie(NONCE_COOKIE, wanted[0] if wanted else None)
-    result = _finish(request, dict(request.query_params), request.cookies.get(name, ""), db, settings, gateway, checker)
+    result = _finish(request, dict(request.query_params), request.cookies.get(name, ""), db, settings, gateway, checker,
+                     tasks, post)
     result.delete_cookie(name, path=OAUTH_PATH)
     return result
 
@@ -184,7 +186,7 @@ def find_repos(gateway: app_gh.Gateway, query: dict, site_host: str) -> tuple[li
     return allowed, whole, len(allowed) < len(found)
 
 
-def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
+def _finish(request, query, nonce, db, settings, gateway, checker, tasks, post) -> Response:
     if query.get("setup_action") == "request":
         return _back(settings, "install_requested")  # участник организации попросил ее владельца установить приложение
     if query.get("error") == "access_denied":
@@ -229,6 +231,7 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
                            consent_version=ra.APP_CONSENT_VERSION, attempt=attempt, host=site_host)
         except ra.ConnectError as e:
             return _back(settings, e.code)
+        repo_notice.tell(db, post, tasks, client.id, repo_notice.CONNECTED)
         return _back(settings)
     response = _back(settings, choose=True)
     put_cookie(response, nonce_cookie(CHOICE_COOKIE, str(client.id)),
@@ -323,8 +326,9 @@ class ChooseBody(BaseModel):
 
 
 @router.post("/api/repo-access/github-app/choose")
-def choose(body: ChooseBody, request: Request, cur: Current = Depends(owner), db: Session = Depends(get_db),
-           checker: ra.Checker = Depends(ra.get_checker)):
+def choose(body: ChooseBody, request: Request, tasks: BackgroundTasks, cur: Current = Depends(owner),
+           db: Session = Depends(get_db), checker: ra.Checker = Depends(ra.get_checker),
+           post: repo_notice.Post = Depends(repo_notice.get_post)):
     """Подключить репозиторий из списка, который GitHub показал этому человеку при возврате (подпись в cookie)."""
     got = _read_choice(request.cookies.get(nonce_cookie(CHOICE_COOKIE, str(cur.client.id))), cur.client.id,
                        str(cur.session.id))
@@ -348,6 +352,7 @@ def choose(body: ChooseBody, request: Request, cur: Current = Depends(owner), db
                        consent_version=ra.APP_CONSENT_VERSION, attempt=attempt, host=got.host)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
+    repo_notice.tell(db, post, tasks, cur.client.id, repo_notice.CONNECTED)
     response = reply(ra.view(ra.get(db, cur.client.id), ra.state(db, cur.client.id),
                              ra.consent_version(db, cur.client.id)))
     response.delete_cookie(nonce_cookie(CHOICE_COOKIE, str(cur.client.id)), path=CHOICE_PATH)

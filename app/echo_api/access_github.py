@@ -14,14 +14,13 @@ import logging
 import re
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from sqlalchemy.orm import Session
-from starlette.background import BackgroundTask
 
 from echo_api import access_invites as invites
-from echo_api import attempts, blog, repo_suggest, service_hold, site_check, site_setup
+from echo_api import attempts, blog, repo_notice, repo_suggest, service_hold, site_check, site_setup
 from echo_api import auth_service as svc
 from echo_api import github_app as app_gh
 from echo_api import github_app_routes as flow
@@ -299,8 +298,8 @@ def choices(body: Secret, request: Request, db: Session = Depends(get_db)):
 
 
 @subrouter.post("/choose")
-def choose(body: Choose, request: Request, db: Session = Depends(get_db),
-           checker: ra.Checker = Depends(ra.get_checker),
+def choose(body: Choose, request: Request, tasks: BackgroundTasks, db: Session = Depends(get_db),
+           checker: ra.Checker = Depends(ra.get_checker), post: repo_notice.Post = Depends(repo_notice.get_post),
            detector: repo_suggest.Detector = Depends(repo_suggest.get_detector)):
     link, refusal = _open(db, body.token)
     if link is None or refusal is not None:
@@ -323,9 +322,11 @@ def choose(body: Choose, request: Request, db: Session = Depends(get_db),
         invites.note_repo(db, link["id"], "choosing", e.code, attempt=got.attempt)
         db.commit()
         return _error(e.code, e.status)
+    repo_notice.tell(db, post, tasks, cid, repo_notice.CONNECTED)
     answer = {"github": page_state(db, cid, {**link, "repo": None})}
     db.rollback()  # изучение после ответа идет до минуты: соединение с базой его не ждет
-    response = JSONResponse(answer, background=BackgroundTask(repo_suggest.study, cid, link["created_by"], detector))
+    tasks.add_task(repo_suggest.study, cid, link["created_by"], detector)
+    response = JSONResponse(answer)
     response.delete_cookie(nonce_cookie(CHOICE_COOKIE, str(link["id"])), path=CHOICE_PATH)
     return response
 
@@ -383,8 +384,8 @@ def owns(request: Request) -> bool:
     return bool(_kept(request)[2]) and not flow.cabinet_started(request.cookies)
 
 
-def callback(request: Request, db: Session, settings: Settings, gateway: app_gh.Gateway, checker: ra.Checker,
-             detector: repo_suggest.Detector) -> RedirectResponse:
+def callback(request: Request, tasks: BackgroundTasks, db: Session, settings: Settings, gateway: app_gh.Gateway,
+             checker: ra.Checker, detector: repo_suggest.Detector, post: repo_notice.Post) -> RedirectResponse:
     """Возврат на страницу клиента: /access-link?github=<код>. Сеанс кабинета этого браузера не читается."""
     result = "failed"
     extra: dict = {}
@@ -393,13 +394,14 @@ def callback(request: Request, db: Session, settings: Settings, gateway: app_gh.
     except Exception as e:  # noqa: BLE001 - в сообщении может быть код или адрес, в журнал только вид сбоя
         db.rollback()
         log.error("GitHub по ссылке: сбой %s", type(e).__name__)
-    # изучаем репозиторий уже после ответа клиенту
-    client_id, user_id = extra.get("study") or (None, None)
-    study = BackgroundTask(repo_suggest.study, client_id, user_id, detector) if client_id else None
+    # письма и изучение репозитория идут уже после ответа клиенту
+    if extra.get("study"):
+        client_id, user_id = extra["study"]
+        repo_notice.tell(db, post, tasks, client_id, repo_notice.CONNECTED)
+        tasks.add_task(repo_suggest.study, client_id, user_id, detector)
     response = RedirectResponse(
         "/access-link?github=" + result, status_code=303,
-        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
-        background=study)
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     if extra.get("used"):
         response.delete_cookie(extra["used"], path=flow.OAUTH_PATH)
     if extra.get("choice"):

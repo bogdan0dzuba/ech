@@ -1499,7 +1499,7 @@ def cabinet(web, gw, db):
     e.deps, e.runner = Deps(e.gh), pe.InlineRunner()
     repo_access.connect(db, repo_access.Checker(transport=e.gh.transport()), e.cid, None, REPO, TOKEN, consent=True,
                         limit=False, consent_version=repo_access.CONSENT_VERSION)
-    repo_access.set_format(db, e.cid, FORMAT, None)
+    repo_access.set_format(db, e.cid, FORMAT, None, html_checked=True)
     e.sweep = lambda: Env.sweep(e)
     app.dependency_overrides[pm.get_deps] = lambda: e.deps
     app.dependency_overrides[pm.get_runner] = lambda: e.runner

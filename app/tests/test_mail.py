@@ -10,7 +10,7 @@ from echo_api import email_auth, mail, mail_check, mail_templates
 
 CFG = mail.MailConfig("key-id", "key-secret", "noreply@echo-ai.tech")
 OFF = "https://api.echo-ai.tech/mail/unsubscribe?t=abc"
-VALUES = dict(project="П", items=["Т"], code="123456", about="ваш сайт", site="a.ru", until="01.01.2027")
+VALUES = dict(project="П", items=["Т"], code="123456", about="ваш сайт", site="a.ru", repo="o/r", until="01.01.2027")
 
 
 def letter(name, **values):

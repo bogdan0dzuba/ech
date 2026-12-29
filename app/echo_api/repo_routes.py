@@ -8,14 +8,14 @@
 `.echo-ai.json` или распознавание генератора), владелец клиента подтверждает предложение высокой уверенности
 (`POST /format/confirm`), остальное подтверждает админ Echo AI (решение 895 (4), docs/SITE-REPO-ISOLATION.md, раздел 6).
 """
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import repo_access as ra
-from echo_api import repo_reach, repo_suggest, service_hold, shown_version
+from echo_api import repo_notice, repo_reach, repo_suggest, service_hold, shown_version
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Site
@@ -50,9 +50,10 @@ def get_access(cur: Current = Depends(current), db: Session = Depends(get_db)):
 
 
 @router.put("")
-def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = Depends(get_db),
-               checker: ra.Checker = Depends(ra.get_checker)):
-    """Проверить доступ чтением и сохранить. Непроверенный доступ не сохраняется, прежний остается как был."""
+def put_access(body: AccessBody, tasks: BackgroundTasks, cur: Current = Depends(owner), db: Session = Depends(get_db),
+               checker: ra.Checker = Depends(ra.get_checker), post: repo_notice.Post = Depends(repo_notice.get_post)):
+    """Проверить доступ чтением и сохранить. Непроверенный доступ не сохраняется, прежний остается как был. О новом
+    доступе узнают владельцы проекта и команда (решение __PR__)."""
     # одобренная или просроченная заявка на удаление, закрытый клиент (#627)
     if service_hold.is_held(db, cur.client.id, service_hold.FULL):
         db.rollback()
@@ -66,6 +67,7 @@ def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = De
                    consent_version=body.consent_version)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
+    repo_notice.tell(db, post, tasks, cur.client.id, repo_notice.CONNECTED)
     return reply(_view(db, cur.client.id))
 
 
@@ -111,16 +113,21 @@ class AutoMergeBody(BaseModel):
 
 
 @router.put("/auto-merge")
-def put_auto_merge(body: AutoMergeBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+def put_auto_merge(body: AutoMergeBody, tasks: BackgroundTasks, cur: Current = Depends(owner),
+                   db: Session = Depends(get_db), post: repo_notice.Post = Depends(repo_notice.get_post)):
     """Согласие «сливать статьи автоматически» (Issue #755): включение с версией текста из кабинета, выключение
-    одним запросом. Под остановкой обслуживания включить нельзя, выключить можно всегда."""
+    одним запросом. Под остановкой обслуживания включить нельзя, выключить можно всегда. О включении узнают владельцы
+    проекта и команда (решение __PR__)."""
     if body.enabled and service_hold.is_held(db, cur.client.id, service_hold.FULL):
         db.rollback()
         return _error("service_hold", 409)
+    was = ra.auto_merge_on(ra.get(db, cur.client.id))
     try:
         ra.set_auto_merge(db, cur.client.id, cur.user.id, body.enabled, body.consent_version)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
+    if body.enabled and not was:
+        repo_notice.tell(db, post, tasks, cur.client.id, repo_notice.AUTO_MERGE)
     return reply(_view(db, cur.client.id))
 
 

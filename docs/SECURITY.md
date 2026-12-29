@@ -48,10 +48,10 @@
 | Сервер и чужие адреса | наружу только на публичные адреса, ответ ограничен по размеру и времени | `site_probe.py`, `publishing/wordpress.py` | `test_site_probe.py`, `test_publishing_wordpress.py` |
 | Публикация | хеш согласованного равен хешу выходящего, один захват, неизвестный исход не повторяется | `publishing/` | `test_publisher.py`, `test_publisher_restore.py`, `test_repo_auto_merge.py` (слияние PR статьи) |
 | Репозиторий сайта | репозитории продукта не привязываются | `gh_guard.py`, `github_app.py` | `test_gh_guard.py`, `test_github_app.py` |
-| Персональные данные и модель | имена людей и контакты клиентов за границу не уходят, вместо них метки `ИМЯ1` и `ЛИЧНОЕ1` (решение __PR__); из анкеты уходит только облачный бриф после одобрения владельца; что уходит еще, ниже | `labels.py`, `pii.py`, `brief.py`, `content_input.py`, `generation_input.py`, `publishing/attention.py`, `queries_export.py` | `test_abroad.py`, `test_labels.py`, `test_brief_public.py`, `test_brief_export.py`, `test_content_input.py`, `test_strategy_generation_input.py`, `test_publication_attention.py`, `test_queries_export.py` |
+| Персональные данные и модель | имена людей и контакты клиентов за границу не уходят, вместо них метки `ИМЯ1` и `ЛИЧНОЕ1` (решение 1937); из анкеты уходит только облачный бриф после одобрения владельца; что уходит еще, ниже | `labels.py`, `pii.py`, `brief.py`, `content_input.py`, `generation_input.py`, `publishing/attention.py`, `queries_export.py` | `test_abroad.py`, `test_labels.py`, `test_brief_public.py`, `test_brief_export.py`, `test_content_input.py`, `test_strategy_generation_input.py`, `test_publication_attention.py`, `test_queries_export.py` |
 | Код и сервер | сервер меняют только workflow из main после обязательных проверок и приемок | `.github/workflows/`, `ops/` | «Приемка», `bootstrap`, `test_check_workflow_secrets.py` |
 
-Что уходит авторам статей (модели и закрытый GitHub за границей) помимо брифа (решение __PR__):
+Что уходит авторам статей (модели и закрытый GitHub за границей) помимо брифа (решение 1937):
 - правки клиента: имена людей и контакты заменены метками. Спрятать не вышло (номер карты, почта словами): комментарий не выгружается;
 - план тем: тема с именем и фамилией или контактом в план не идет;
 - страницы сайта клиента: в заголовках метки, страница с контактом или именем кириллицей в адресе не уходит;

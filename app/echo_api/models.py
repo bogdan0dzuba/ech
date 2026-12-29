@@ -2285,6 +2285,7 @@ class PostCall(Base):
         ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
                              name="fk_post_call_article"),
         UniqueConstraint("client_id", "channel", "article_id", name="uq_post_call_post"),
+        Index("ix_post_call_template", "template_id", postgresql_where=text("template_id IS NOT NULL")),
         Index("uq_post_call_common", "client_id", "channel", unique=True, postgresql_where=text("article_id IS NULL")),
         CheckConstraint("channel IN ('tg', 'vk', 'threads')", name="ck_post_call_channel"),
         CheckConstraint("char_length(text) <= 200 AND (article_id IS NOT NULL OR text <> '')",

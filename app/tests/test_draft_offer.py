@@ -25,7 +25,7 @@ from test_draft_rewrite import (  # noqa: F401
 from test_publisher import T0, consent, variant
 from test_rewrite_site import MD, SHORT, art_of, card, file, reply, site  # noqa: F401
 
-from echo_api.models import Article, AuditLog, DraftVersion, now
+from echo_api.models import Article, AppUser, AuditLog, DraftVersion, now
 from echo_api.publishing import content, post_calls, restore_guard, rewrite, rewrite_site, service_publication
 
 BETTER = GOOD.replace("Где ошибаются", "Как не ошибиться")
@@ -299,6 +299,31 @@ def test_keep_is_not_a_consent_when_things_changed(site, db, monkeypatch, change
     assert (art.status, art.approved_sha256, art.body_md) == ("in_review", None, MD.strip())
 
 
+@pytest.mark.parametrize("change", ["restored", "client_joined", "prices", None])
+@pytest.mark.parametrize("by_person", [True, False])
+def test_approved_article_returns_approved_only_when_nothing_changed(site, db, monkeypatch, by_person, change):  # noqa: F811
+    """Прежнее согласие человека или системы: решать стал другой, базу восстановили, цены сменились, значит ждет."""
+    web, client, aid = site
+    who = db.scalar(select(AppUser.id).limit(1)) if by_person else None
+    db.execute(update(Article).values(status="approved", approved_sha256=Article.content_sha256, approved_at=T0,
+                                      approved_by=who))
+    db.commit()
+    monkeypatch.setattr(service_publication, "enabled", lambda *a: True)
+    monkeypatch.setattr(service_publication, "authorized", lambda *a: True)
+    got = ask(web, aid, Chat(SHORT), channel="site").json()
+    if change == "restored":
+        content.audit(db, client.id, restore_guard.CLIENT_DECIDES, role="system", object_id=aid, now=T0)
+        db.commit()
+    if change == "client_joined":
+        monkeypatch.setattr(rewrite_site.client_seat, "joined", lambda *a: (None, SimpleNamespace(id=uuid.uuid4())))
+    if change == "prices":
+        monkeypatch.setattr(rewrite_site.prices, "changed", lambda *a: True)
+    assert keep(web, aid, got["site_draft"]["sha"], "site").status_code == 200
+    art = art_of(db, aid)
+    assert (art.status, art.approved_by) == (("approved", who) if change is None else ("in_review", None))
+    assert art.body_md == MD.strip()
+
+
 @pytest.mark.parametrize("on", [True, False])
 def test_acceptance_of_the_system_returns_only_while_the_mode_is_on(site, db, monkeypatch, on):  # noqa: F811
     web, client, aid = site
@@ -353,6 +378,12 @@ def test_posts_stay_when_the_article_is_rewritten_and_kept(site, db):  # noqa: F
     ("threads", "Расскажи про наши услуги", True), ("threads", "Прорекламируй нас: купите сейчас", True),
     ("tg", "Сделай рекламу", True), ("tg", "Сделай короче и живее", False), ("tg", "Убери рекламу", False),
     ("tg", "Без скидок и акций, только польза", False), ("tg", "Не надо продажного тона", False),
+    ("tg", "Сделай менее рекламным", False), ("tg", "Слишком рекламно, перепиши спокойнее", False),
+    ("tg", "Текст звучит как реклама, исправь", False), ("tg", "Смягчи продающий тон", False),
+    ("tg", "Сократи и убери слово «акция»", False), ("threads", "Похоже на рекламу, нужна польза", False),
+    ("tg", "Сделай не менее продающим", True), ("tg", "Не только польза, но и скидка", True),
+    ("tg", "Убери воду и добавь скидку", True), ("tg", "Без воды, но со скидкой", True), ("tg", "Не забудь про скидку", True),
+    ("tg", "Слишком скучно, сделай продающим", True), ("tg", "Меньше воды, больше рекламы", True),
     ("vk", "Расскажи про наши услуги", False), ("vk", "Добавь скидку 20%", False), ("site", "Добавь скидку", False)])
 def test_ad_in_the_ask(channel, text, refused):
     assert rewrite.ask_ads(channel, text)[1] is refused

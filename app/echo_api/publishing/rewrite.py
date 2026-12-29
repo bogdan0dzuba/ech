@@ -81,8 +81,12 @@ _ASK_AD = re.compile(
 _ASK_DEAL = re.compile(
     r"\b(?:\w*скид(?:к|ок|оч)\w*|промокод\w*|распродаж\w*|(?:промо)?акци(?:я|и|ю|ей|ям|ях)\b|рассрочк\w*|к[эе]шб[эе]к\w*|бесплатн\w*"
     r"|спецпредложени\w*|специальн\w+\s+предложени\w*|(?:по)?купи(?:те)?\b|покупай(?:те)?\b|закаж(?:и|ите)\b|заказывай(?:те)?\b|остав\w+\s+(?:\w+\s+)?заявк\w*)", re.I)
-# «без скидок», «убери рекламу»: это как раз то, что нужно
-_ASK_NOT = re.compile(r"\b(?:без|не|нет|ни|убери(?:те)?|убрать|удали(?:те)?|исключи(?:те)?|сними(?:те)?|вместо|меньше|избегай(?:те)?|никак\w+)\s+(?:[\w«»-]+[\s,]+){0,3}$", re.I)
+# «без скидок», «убери рекламу», «слишком рекламно»: это как раз то, что нужно. Дальше «добавь» или «но»: просьба уже другая
+_ASK_NOT = re.compile(
+    r"\b(?:без|не|нет|ни|убери(?:те)?|убрать|удали(?:те)?|исключи(?:те)?|сними(?:те)?|вместо|меньше|менее|избегай(?:те)?|никак\w+|слишком"
+    r"|чересчур|излишне|смягчи(?:те)?|приглуши(?:те)?|сбавь(?:те)?|уменьши(?:те)?|(?:звучит|выглядит)\s+как|похож\w*\s+на)\s+"
+    r"(?:(?!добав|напиш|сдела|постав|предлож|встав|расска|укаж|упомян|забу|забыв|но\b|а\b|больше|побольше)[\w«»-]+[\s,]+){0,3}[«\"„]?$", re.I)
+_ASK_NOT_LESS = re.compile(r"\bне\s+(?:менее|меньше|только)\b", re.I)  # «не менее продающий»: это просьба о рекламе
 _HIDDEN = re.compile(r"\[[^\]\[\n*]+\]\(" + re.escape(ARTICLE_URL_MARK) + r"\)")
 _BRIEF = (("company", "Компания"), ("services", "Услуги и товары"), ("facts", "Факты и ограничения"),
           ("tone", "Тон"), ("banned_words", "Запрещенные слова и темы"))
@@ -219,7 +223,8 @@ def ask_ads(channel: str, ask: str, known: str = "") -> tuple[list[str], bool]:
     known, ask, found = known.lower().translate(_YO), ask.translate(_YO), []
     for m in (_ASK_DEAL if sells else _ASK_AD).finditer(ask):
         word = " ".join(m.group(0).split())
-        if word.lower() not in found and word.lower()[:7] not in known and not _ASK_NOT.search(ask[:m.start()][-80:]):
+        before = _ASK_NOT_LESS.sub(" ", ask[:m.start()])[-80:]
+        if word.lower() not in found and word.lower()[:7] not in known and not _ASK_NOT.search(before):
             found.append(word.lower())
     return found, bool(found) and not sells
 

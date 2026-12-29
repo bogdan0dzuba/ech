@@ -266,9 +266,9 @@ def _state(db: Session, art: Article, channel: str, now: datetime) -> dict:
 
 
 def _back(db: Session, art: Article, channel: str, text: str, state: dict, user_id, now: datetime) -> None:
-    """Прежняя статья возвращается точно: тот же файл, то же согласие. Согласие системы возвращаем, только если режим и
-    сейчас его допускает, а статью, которая вышла бы сама, согласует нажатием тот, кто решает о статьях. Файл, страница или
-    цены с тех пор сменились, базу восстановили из копии: текст прежний, но ждет «Утвердить»."""
+    """Прежняя статья возвращается точно: тот же файл, то же согласие. Любое согласие возвращает только тот, кто сейчас
+    решает о статьях, согласие системы еще и только при включенном режиме. Файл, страница или цены с тех пор сменились,
+    решает уже другой человек, базу восстановили из копии: текст прежний, но ждет «Утвердить»."""
     from . import service_publication  # здесь, а не наверху: модуль тянет пакеты и тарифы
 
     file = art.source_sha256 or art.content_sha256
@@ -278,7 +278,8 @@ def _back(db: Session, art: Article, channel: str, text: str, state: dict, user_
     for key in _SEAL:
         setattr(art, key, state[key])
     db.flush()
-    if prices.changed(db, art) or not work_access.allows(db, art.client_id, "approve"):
+    if prices.changed(db, art) or not work_access.allows(db, art.client_id, "approve") \
+            or not _decides(db, art.client_id, user_id) or _restored(db, art):
         return
     if state["approved"]:
         who = rewrite.person(db, state)
@@ -289,8 +290,7 @@ def _back(db: Session, art: Article, channel: str, text: str, state: dict, user_
         art.status, art.approved_sha256, art.approved_by = "approved", art.content_sha256, who
         art.approved_at = datetime.fromisoformat(state["approved_at"]) if state["approved_at"] else now
         db.flush()
-    elif state["auto"] and service_publication.releases(db, art.client_id, now) and _decides(db, art.client_id, user_id) \
-            and not _restored(db, art):
+    elif state["auto"] and service_publication.releases(db, art.client_id, now):
         approve_article(db, art.client_id, art.id, art.content_sha256, user_id=user_id, role="client", now=now)
         db.refresh(art)
 

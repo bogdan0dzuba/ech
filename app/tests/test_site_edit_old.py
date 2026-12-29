@@ -10,7 +10,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import func, select, update
+from notify_support import restore_hold
+from sqlalchemy import func, select, text, update
 from test_person_locks import meet
 from test_publisher import SECRET, make_client, new_article, pub
 from test_publishing_wordpress import resolve_public
@@ -160,8 +161,8 @@ def test_consent_text_is_pinned():
     src = (Path(__file__).resolve().parents[2] / "web/src/oldPosts.ts").read_text(encoding="utf-8")
     block = src.split("// old-posts-text:begin\n")[1].split("// old-posts-text:end")[0]
     assert '"%s"' % se.OLD_VERSION in block
-    assert (se.OLD_VERSION, hashlib.sha256(block.encode()).hexdigest()) == ("2026-12-24.3",
-        "ed4faa548c7805f4ed4f3e210be381c5461b2ad8a18ebf7233fa5bc75302f094")
+    assert (se.OLD_VERSION, hashlib.sha256(block.encode()).hexdigest()) == ("2026-12-29.1",
+        "2623cc8e7e9657af8d5334ad4101fc42c1678d723e6b62bd5f12c2645441719f")
 
 
 def test_without_the_new_permission_nothing_is_offered_and_the_site_is_not_asked(db, fake):
@@ -169,7 +170,7 @@ def test_without_the_new_permission_nothing_is_offered_and_the_site_is_not_asked
     enable(db, w.cid)  # прежнее разрешение чужих записей не открывает
     fake.requests.clear()
     assert refused(w.propose) == "permission_off" and fake.requests == []
-    assert w.view()["old"] == {"open": True, "enabled": False, "allowed": False, "auto": False, "version": se.OLD_VERSION}
+    assert w.view()["old"] == {"open": True, "enabled": False, "allowed": False, "auto": False, "text": False, "version": se.OLD_VERSION}
 
 
 def test_new_permission_does_not_open_our_posts_for_the_client(db, fake, w):
@@ -476,6 +477,70 @@ def test_stopped_client_is_not_edited(db, w):
     assert w.fake.writes == []
 
 
+@pytest.mark.parametrize("reason", ["db_identity_changed", "run_gap", "other_base", "no_row"])
+def test_restored_database_stops_edits_by_button(db, w, reason):
+    """База из копии (Issue #1811): снятое потом разрешение и сделанные правки она не помнит. Опознание чужое, а
+    публикатор еще не запускался, или строки запрета нет: то же самое."""
+    edit, undo, lost = w.propose(), w.done(field="excerpt", value="Описание"), unsure(w)
+    w.fake.requests.clear()
+    if reason == "other_base":
+        db.execute(text("UPDATE publisher_guard SET db_identity = 'x'"))
+        db.commit()
+    elif reason == "no_row":
+        db.execute(text("DELETE FROM publisher_guard"))
+        db.commit()
+    else:
+        restore_hold(db, reason)
+    calls = (lambda: w.propose(field="excerpt", value="Другое"), lambda: w.act(se.approve, edit),
+             lambda: w.act(se.start_rollback, undo), lambda: w.act(se.start_check, lost),
+             lambda: w.act(se.start_rollback, undo, user=w.owner, staff=False))
+    for call in calls:
+        assert refused(call) == "restore_hold"
+    assert w.fake.requests == [] and w.fresh(edit).status == "proposed" and w.fresh(undo).status == "verified"
+    assert w.view()["edits"] and w.act(se.reject, edit).status == "rejected"  # экран и отказ сайта не касаются
+    if reason in ("db_identity_changed", "run_gap"):
+        restore_hold(db, None)
+        assert w.act(se.start_rollback, undo).status == "rolled_back"
+
+
+def unsure(w):
+    """Правка с неизвестным исходом на другой записи."""
+    offer, w.fake.fail_update = w.propose(url=w.fake.add_old("drugaya")["link"]), "timeout_before"
+    edit = w.act(se.approve, offer)
+    w.fake.fail_update = None
+    assert edit.status == "unknown"
+    return edit
+
+
+@pytest.mark.parametrize("when", ["queue", "read", "lock"])
+def test_hold_turned_on_while_the_action_waits_or_reads(db, w, when, monkeypatch):
+    """Запрет включили после нажатия: до записи на сайт действие не доходит, вернуть и согласовать можно потом."""
+    undo = w.done(field="excerpt", value="Описание")
+    edit = w.propose()
+    w.fake.writes.clear()
+    lock = se._lock
+
+    def hold_then_lock(db_, *args):
+        monkeypatch.setattr(se, "_lock", lock)
+        restore_hold(db)
+        lock(db_, *args)
+
+    class Later:
+        def submit(self, fn):
+            if when == "queue":
+                restore_hold(db)
+            elif when == "lock":  # запись прочитана, действие ждет замок сайта перед самой записью
+                monkeypatch.setattr(se, "_lock", hold_then_lock)
+            else:
+                w.fake.after_read = lambda: restore_hold(db)
+            fn()
+
+    for fn, one, status in ((se.approve, edit, "failed"), (se.start_rollback, undo, "verified")):
+        got = w.act(fn, one, runner=Later())
+        assert (got.status, got.error) == (status, "restore_hold") and w.fake.writes == []
+        restore_hold(db, None)
+
+
 def test_deletion_request_stops_edits(db, w):
     edit = w.propose()
     db.add(DeletionRequest(client_id=w.cid, client_ref=str(w.cid)))
@@ -548,7 +613,7 @@ def _routes(web, db, gw, fake):
     assert (r.status_code, r.json()) == (409, {"error": "permission_off"})
     ok = web.put("/api/site/edit/old-posts", json=ON, headers=H)
     assert ok.status_code == 200 and ok.json()["old"] == {
-        "open": True, "enabled": True, "allowed": True, "auto": True, "version": se.OLD_VERSION}
+        "open": True, "enabled": True, "allowed": True, "auto": True, "text": True, "version": se.OLD_VERSION}
     assert staff.post(base + "/proposals", json=offer).status_code == 403  # без Origin
     seen = staff.post(base + "/proposals", json=offer, headers=H).json()
     edit = seen["edits"][0]

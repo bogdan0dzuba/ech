@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     mfa,
+    owner_guard,
     projects,
     report_topic,
     site_connections,
@@ -196,6 +197,7 @@ def _owned(db: Session, acc: Account, project_id: UUID):
     client, role = _member(db, acc, project_id)
     if role != "owner":
         raise HTTPException(403, "owner_only")
+    owner_guard.watch(db, acc.user.id, client.id)
     return client
 
 
@@ -358,6 +360,7 @@ def rename_project(
     client, role = found
     if role != "owner":
         raise HTTPException(403, "owner_only")
+    owner_guard.watch(db, acc.user.id, client.id)
     try:
         name = projects.clean_name(body.name)
     except projects.ProjectError as e:

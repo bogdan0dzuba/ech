@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { AdminAttention, AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AttentionOutcome, BlogFileOutcome } from "../api/types";
+import type { AdminAttention, AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AdminOldPrices, AttentionOutcome, BlogFileOutcome } from "../api/types";
 import { useMe } from "../auth/session";
 import { Badge, Banner, fmtDate, useAsync } from "../ui/kit";
 import {
@@ -18,8 +18,11 @@ import {
   NO_HISTORY_NOTE,
   CHANNEL_LABEL,
   CONFIRM_NOT_PUBLISHED,
+  CONFIRM_OLD_PRICES,
   CONFIRM_RETRY,
   formatRequestText,
+  OLD_PRICES_NOTE,
+  oldPricesErrorText,
   PII_NOTE,
   publicationStatusView,
   safeHttpsUrl,
@@ -28,7 +31,7 @@ import { useHashFold } from "./hashFold";
 import { saveBlob } from "./ledgerModel";
 import { ActionError } from "./Totp";
 
-type Asking = { id: string; kind: "published" | "not_published" | "retry_confirmed" | "blog_approve" | "blog_reject" };
+type Asking = { id: string; kind: "published" | "not_published" | "retry_confirmed" | "blog_approve" | "blog_reject" | "old_prices" };
 
 function ExtLink({ href, children }: { href: string | null; children: string }) {
   const safe = safeHttpsUrl(href);
@@ -89,6 +92,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
   const retry = (p: AdminAttentionPublication, confirmed = false) => run(() => api.retryPublication(p.client_id, p.id, confirmed || undefined));
   const decideFile = (f: AdminBlogFile, outcome: BlogFileOutcome) =>
     run(() => api.decideBlogFile(f.id, outcome, outcome === "approve" || undefined), blogFileErrorText);
+  const checkPrices = (p: AdminOldPrices) => run(() => api.confirmPrices(p.client_id, p.id, p.prices), oldPricesErrorText);
   const download = (a: AdminAttentionArticle) => run(async () => saveBlob(await api.downloadRevisions(a.client_id), `revisions-${a.client_slug || a.client_id}.md`));
 
   const ask = (id: string, kind: Asking["kind"], prefill = "") => {
@@ -102,7 +106,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
   // пока список перечитывается после решения, прежний остается на экране: раздел не сворачивается под рукой
   const data = q.status === "ready" ? q.data : last;
   if (!data) return null;
-  const { publications, articles, files, formats, exhausted = [] } = data;
+  const { publications, articles, files, formats, exhausted = [], old_prices = [] } = data;
   const { count, cut } = attentionCount(data);
   // сервер прислал строки, которых эта версия кабинета не понимает: молчать нельзя, это не «решений нет»
   const partial = data.counts_incomplete && <Banner kind="warn">«Ждет решения» прочитано не полностью: могут быть строки, которых здесь не видно. <button className="btn sm" disabled={q.status !== "ready"} onClick={() => q.status === "ready" && q.retry()}>Повторить</button></Banner>;
@@ -336,6 +340,64 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
                     </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {old_prices.length > 0 && (
+        <section className="card stack" aria-labelledby="att-prices-h">
+          <div className="panel-title">
+            <h2 id="att-prices-h">Прежние цены на сайте</h2>
+            <Badge tone="warn">{old_prices.length}</Badge>
+          </div>
+          <p className="small muted">{OLD_PRICES_NOTE}</p>
+          <div className="table-wrap cards">
+            <table className="t t-cards">
+              <thead>
+                <tr>
+                  <th>Клиент</th>
+                  <th>Статья</th>
+                  <th>Где названа цена</th>
+                  <th>Цены в брифе сейчас</th>
+                  <th>Решение</th>
+                </tr>
+              </thead>
+              <tbody>
+                {old_prices.map((p) => (
+                  <tr key={p.id}>
+                    <td data-label="Клиент" className="card-title">{p.client_name}</td>
+                    <td data-label="Статья" className="wide">
+                      {p.title}
+                      <div className="xs"><ExtLink href={p.url}>Открыть страницу</ExtLink></div>
+                    </td>
+                    <td data-label="Где названа цена" className="wide">
+                      {p.places.length ? <ul className="small">{p.places.map((t) => <li key={t}>{t}</li>)}</ul> : <span className="small muted">Место не нашли: проверьте страницу целиком.</span>}
+                    </td>
+                    <td data-label="Цены в брифе сейчас" className="wide">
+                      {p.brief_prices.length ? <ul className="small">{p.brief_prices.map((t) => <li key={t}>{t}</li>)}</ul> : <span className="small muted">Цен в брифе больше нет.</span>}
+                      {p.since && <div className="xs muted">Бриф изменен {fmtDate(p.since)}</div>}
+                    </td>
+                    <td data-label="Решение" className="wide">
+                      {asking?.id === p.id && asking.kind === "old_prices" ? (
+                        <span className="stack">
+                          <label className="xs">
+                            <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />{" "}
+                            {CONFIRM_OLD_PRICES}
+                          </label>
+                          <span className="row">
+                            <button className="btn primary sm" disabled={busy || !checked} onClick={() => void checkPrices(p)}>
+                              {busy ? "Сохраняем…" : "Подтвердить"}
+                            </button>
+                            <button className="btn ghost sm" disabled={busy} onClick={() => setAsking(null)}>Отмена</button>
+                          </span>
+                        </span>
+                      ) : (
+                        <button className="btn sm" disabled={busy} onClick={() => ask(p.id, "old_prices")}>Цены верны</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

@@ -43,7 +43,7 @@ const state = (over: Partial<SiteEditState> = {}): SiteEditState => ({
   posts: [{ publication_id: "p1", post_id: 10, url: "https://shop.ru/kak-vybrat/", article_title: "Как выбрать кухню" }],
   edits: [],
   journal: [],
-  old: { open: false, enabled: false, allowed: false, auto: false },
+  old: { open: false, enabled: false, allowed: false, auto: false, text: false },
   ...over,
 });
 const me = (role: "owner" | "member"): Me => ({
@@ -74,7 +74,7 @@ describe("Безопасная правка", () => {
   it("старую запись правит сотрудник: владелец видит ее отдельно и может вернуть прежнее", async () => {
     const rollbackSiteEdit = vi.fn().mockResolvedValue({});
     const old = edit({ old: true, publication_id: "", status: "verified", can_approve: false, can_reject: false, can_rollback: true });
-    show({ getSiteEdit: vi.fn().mockResolvedValue(state({ enabled: false, edits: [old], old: { open: true, enabled: true, allowed: true, auto: true } })), rollbackSiteEdit });
+    show({ getSiteEdit: vi.fn().mockResolvedValue(state({ enabled: false, edits: [old], old: { open: true, enabled: true, allowed: true, auto: true, text: true } })), rollbackSiteEdit });
     expect(await screen.findByText("Заголовок записи, старая запись сайта")).toBeTruthy();
     expect(screen.getByText(/Старые записи сайта правит сотрудник Echo AI/)).toBeTruthy();
     // правки без согласия на каждую разрешены отдельно: обещать обратное нельзя
@@ -222,6 +222,7 @@ describe("Разбор ответа и тексты", () => {
 
   it("коды ошибок: известные словами, чтение сайта с причиной, неизвестные общим текстом", () => {
     expect(editErrorText(new ApiRequestError("daily_limit", 429))).toContain("предел правок за сутки");
+    expect(editErrorText(new ApiRequestError("restore_hold", 409))).toContain("восстанавливаем базу");
     expect(editErrorText(new ApiRequestError("site_error", 502, { reason: "auth" }))).toBe("Не удалось прочитать запись на сайте: сайт не принял пароль приложения. Ничего не изменено.");
     expect(editErrorText(new ApiRequestError("site_error", 502))).toBe("Не удалось прочитать запись на сайте. Ничего не изменено.");
     expect(editErrorText(new ApiRequestError("странный_код", 500))).not.toContain("странный_код");
@@ -230,6 +231,7 @@ describe("Разбор ответа и тексты", () => {
   it("причины состояния: известные словами, чтения и записи общим текстом, чужой код усечен", () => {
     expect(editReason({ status: "verified", error: null })).toBeNull();
     expect(editReason({ status: "failed", error: "mismatch" })).toContain("вернули прежнее значение");
+    expect(editReason({ status: "failed", error: "restore_hold" })).toContain("восстанавливаем базу");
     expect(editReason({ status: "unknown", error: "reply_error" })).toContain("Сайт ответил ошибкой");
     expect(editReason({ status: "unknown", error: "too_early" })).toContain("через 3 минуты");
     expect(editReason({ status: "unknown", error: "rollback_early" })).toContain("возврат может дойти");

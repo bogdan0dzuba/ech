@@ -80,6 +80,9 @@ import {
   type AiBots,
   type AiBotsState,
   type AiResults,
+  type OldText,
+  type OldTextBlock,
+  type OldTextPair,
   type SiteEditField,
   type SiteEditItem,
   type SiteEditProposal,
@@ -188,6 +191,7 @@ import {
   type AdminClientList,
   type AdminAttention,
   type AdminAttentionFormat,
+  type AdminOldPrices,
   type AdminAttentionArticle,
   type AdminBlogFile,
   type BlogFileKind,
@@ -2070,6 +2074,26 @@ function normalizeAttentionFormat(raw: unknown): AdminAttentionFormat | null {
   };
 }
 
+function normalizeOldPrices(raw: unknown): AdminOldPrices | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  // отпечаток цен уходит обратно с решением: без него строку не решить
+  if (!str(r.id) || !str(r.client_id) || typeof r.prices !== "string") return null;
+  const texts = (x: unknown) => (Array.isArray(x) ? x.filter((t): t is string => typeof t === "string") : []);
+  return {
+    id: str(r.id),
+    client_id: str(r.client_id),
+    client_name: str(r.client_name),
+    site_url: strOrNull(r.site_url),
+    title: str(r.title),
+    url: strOrNull(r.url),
+    since: strOrNull(r.since),
+    places: texts(r.places),
+    brief_prices: texts(r.brief_prices),
+    prices: r.prices,
+  };
+}
+
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
   return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true, reports_on: r.reports_on === true, asked: r.asked !== false };
@@ -2090,7 +2114,8 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const articles = nonNullRows(r.articles, normalizeAttentionArticle);
   const files = nonNullRows(r.files, normalizeBlogFile);
   const formats = nonNullRows(r.formats, normalizeAttentionFormat);
-  const dropped = [[r.publications, publications], [r.articles, articles], [r.files, files], [r.formats, formats]]
+  const old_prices = nonNullRows(r.old_prices, normalizeOldPrices);
+  const dropped = [[r.publications, publications], [r.articles, articles], [r.files, files], [r.formats, formats], [r.old_prices, old_prices]]
     .some(([from, to]) => from !== undefined && (!Array.isArray(from) || from.length !== (to as unknown[]).length));
   return {
     ...(dropped || !completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files", "formats"])
@@ -2098,6 +2123,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
     publications,
     articles,
     exhausted,
+    old_prices,
     files,
     formats,
     counts: {
@@ -3191,7 +3217,7 @@ export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
     old: o.old === true,
     auto: o.auto === true,
     post_url: str(o.post_url),
-    field: o.field === "excerpt" || o.field === "link" ? (o.field as SiteEditField) : "title",
+    field: o.field === "excerpt" || o.field === "link" || o.field === "text" ? (o.field as SiteEditField) : "title",
     link: link && { url: str(link.url), title: str(link.title), words: str(link.words), before: str(link.before), after: str(link.after), line: link.line === true },
     before: str(o.before),
     after: str(o.after),
@@ -3210,6 +3236,26 @@ export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
   };
 }
 
+const TEXT_KINDS: OldTextBlock["kind"][] = ["h", "p", "li", "quote", "insert", "more"];
+const objects = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.map(asObj) : []);
+const textBlocks = (v: unknown): OldTextBlock[] =>
+  objects(v).map((o) => ({ kind: TEXT_KINDS.includes(o.kind as OldTextBlock["kind"]) ? (o.kind as OldTextBlock["kind"]) : "p", text: str(o.text), n: count(o.n) }));
+const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/** Прежний текст старой записи WordPress (Issue #1590). */
+export function normalizeOldText(raw: unknown): OldText {
+  const o = asObj(raw);
+  return {
+    url: str(o.url), title: str(o.title), words: count(o.words), blocks: textBlocks(o.blocks), draft: str(o.draft), min: count(o.min), max: count(o.max),
+    inserts: objects(o.inserts).map((x) => ({ n: count(x.n), what: str(x.what), must: x.must !== false })),
+  };
+}
+
+export function normalizeOldTextPair(raw: unknown): OldTextPair {
+  const o = asObj(raw);
+  return { before: textBlocks(o.before), after: textBlocks(o.after), dropped: texts(o.dropped), moved: texts(o.moved) };
+}
+
 export function normalizeSiteEdit(raw: unknown): SiteEditState {
   const r = asObj(raw);
   const lim = r.limits && typeof r.limits === "object" && !Array.isArray(r.limits) ? (r.limits as Record<string, unknown>) : {};
@@ -3219,7 +3265,7 @@ export function normalizeSiteEdit(raw: unknown): SiteEditState {
     available: r.available === true,
     reason: strOrNull(r.reason),
     enabled: r.enabled === true,
-    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true },
+    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true, text: old.text === true },
     site_url: strOrNull(r.site_url),
     note: str(r.note),
     limits: { per_day: count(lim.per_day), used_today: count(lim.used_today), title_max: count(lim.title_max), excerpt_max: count(lim.excerpt_max) },
@@ -4391,10 +4437,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       );
       return { status: str(r.status) };
     },
+    confirmPrices: async (clientId, publicationId, prices) => {
+      await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/prices-checked`, { prices });
+    },
     listManualMarks: async (clientId) => normalizeManualMarks(await must<unknown>("GET", `/api/admin/publications/${encodeURIComponent(clientId)}/manual`)),
     undoManualMark: async (clientId, publicationId, reason) => {
       const r = asObj(await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/undo-published`, { reason }));
-      return { sent_channels: ATTENTION_CHANNELS.filter((ch) => strings(r.sent_channels).includes(ch)) };
+      return { status: str(r.status), sent_channels: ATTENTION_CHANNELS.filter((ch) => strings(r.sent_channels).includes(ch)) };
     },
     downloadRevisions: async (clientId: string) => (await raw("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/revisions.md`)).blob(),
     listDeletionRequests: async (status?: DeletionStatus) =>
@@ -4570,6 +4619,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         proposeOldPost: async (input) => normalizeSiteEdit(await must<unknown>("POST", `${base}/proposals`, input)),
         actOldPost: async (item, kind) =>
           normalizeSiteEdit(await must<unknown>("POST", `${base}/${encodeURIComponent(item.id)}/${kind}`, kind === "approve" ? { before_sha: item.before_sha } : undefined)),
+        readOldPost: async (url) => normalizeOldText(await must<unknown>("POST", `${base}/text`, { url })),
+        oldPostText: async (id) => normalizeOldTextPair(await must<unknown>("GET", `${base}/${encodeURIComponent(id)}/text`)),
       };
     },
     approveSiteEdit: async (id: string, beforeSha: string) =>
@@ -4577,6 +4628,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     rejectSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/reject`)),
     rollbackSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/rollback`)),
     checkSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/check`)),
+    getSiteEditText: async (id: string) => normalizeOldTextPair(await must<unknown>("GET", `/api/site/edit/${encodeURIComponent(id)}/text`)),
     getPublishConnection: () => must<PublishConnection>("GET", "/api/publish-connection"),
     checkPublishConnection: () => must<PublishConnectionCheck>("POST", "/api/publish-connection/check"),
     setPublishHandoff: (mode: PublishHandoff | null) => must<PublishConnection>("PUT", "/api/publish-connection/handoff", { mode }),

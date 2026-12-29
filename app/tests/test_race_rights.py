@@ -3,7 +3,9 @@
 опоздавший получает отказ и ничего не меняет, успевший доводит дело до конца."""
 
 import pytest
-from sqlalchemy import func, select, update
+from fastapi import HTTPException
+from sqlalchemy import func, select, text, update
+from sqlalchemy.orm import Session
 from test_admin_ai_keys import staff_user
 from test_articles_api import add_article, decide
 from test_cabinet_integration import TODAY, calendar, register  # noqa: F401
@@ -11,13 +13,20 @@ from test_client_invites import boss, box  # noqa: F401
 from test_person_locks import H, meet
 from test_project_handoff import URL, give, owners, project, uid
 
-from echo_api import crypto, projects, work_access
+from echo_api import connections, crypto, owner_guard, projects, repo_access, site_setup, work_access
+from echo_api import yandex_oauth as y
 from echo_api.models import (
+    Article,
     AuditLog,
     Client,
+    ClientBlog,
     Connection,
+    Membership,
+    NotifyChat,
     RepoAccess,
     Site,
+    SiteSetup,
+    SiteSetupOp,
     TgChannel,
     ThreadsChannelAccess,
     VkChannelAccess,
@@ -32,7 +41,39 @@ CHANNELS = {"vk": (VkChannelAccess, "/api/connections/vk"),
             "repo": (RepoAccess, "/api/repo-access")}
 LOGINS = ["yandex", "google"]  # доступ клиента по ссылке: при передаче остается у проекта
 LINK = {"forget": "/api/access-link", "unlink": "/api/access-link/revoke"}  # новая ссылка вместо потерянного Яндекса
-ACTS = ["off", "on", "save", *CHANNELS, *LOGINS, *LINK]
+FORMAT = {"generator": "astro", "dir": "src/blog", "file": "{slug}.md", "url": URL + "/blog/{slug}/",
+          "fields": {"title": "title", "description": "description", "date": "pubDate"}, "date_format": "date",
+          "static": {}, "body": "markdown"}
+PROPOSAL = {"repo": "shop/site", "format": FORMAT, "warnings": [], "confidence": "high",
+            "evidence": {"source": "contract", "url_confirmed": True, "deploy_workflows": ["deploy.yml"]}}
+SETTINGS = {  # настройка работающего доступа или места статей: (метод, адрес, тело, что меняет)
+    "merge": ("PUT", "/api/repo-access/auto-merge",
+              {"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, RepoAccess.auto_merge_at),
+    "consent": ("POST", "/api/repo-access/consent",
+                {"consent": True, "consent_version": repo_access.CONSENT_VERSION}, RepoAccess.consented_at),
+    "format": ("POST", "/api/repo-access/format/confirm", {"proposal": repo_access.proposal_hash(PROPOSAL)},
+               RepoAccess.format_confirmed_at),
+    "place": ("PUT", "/api/site/blog-place", {"place": "path", "url": "/blog"}, Site.blog_place),
+    "helper": ("PUT", "/api/publish-connection/handoff", {"mode": "later"}, Site.publish_handoff),
+    "blog": ("PUT", "/api/blog", {"host": "blog.client.example", "description": "Новое"}, ClientBlog.description),
+    "blog_off": ("DELETE", "/api/blog", None, ClientBlog.enabled),
+    "pause": ("POST", "/api/publishing/pause", {"reason": "Отпуск"}, Client.publishing_paused_at),
+    "search_console": ("PUT", "/api/site/google", {"gsc_site_url": ""}, Site.gsc_site_url),
+}
+ACTS = ["off", "on", "save", *CHANNELS, *LOGINS, *LINK, *SETTINGS]
+OTHERS = {  # {cid}, {chat}, {article}, {sha}: подставляет тест
+    "section": ("PUT", "/api/connections/wordpress/section", {"section_id": 3}),
+    "delete_data": ("POST", "/api/me/deletion-request", {"confirm": "удалить"}),
+    "approve": ("POST", "/api/articles/{article}/decision", {"decision": "approve", "content_sha256": "{sha}"}),
+    "mail": ("PUT", "/api/notify/mail", {"on": False}),
+    "goals": ("PUT", "/api/site/lead-goals", {"counter_id": "345", "goal_ids": ["7"]}),
+    "chat": ("PATCH", "/api/notify/telegram/chats/{chat}", {"paused": True}),
+    "chat_off": ("DELETE", "/api/notify/telegram/chats/{chat}", None),
+    "report": ("PUT", "/api/projects/{cid}/weekly-report/chats/{chat}/kinds", {"weekly": True, "monthly": False}),
+    "report_off": ("DELETE", "/api/projects/{cid}/weekly-report/chats/{chat}", None),
+    "rename": ("PATCH", "/api/projects/{cid}", {"name": "Чужое"}),
+    "link": ("POST", "/api/access-link", {"domain": "client.example"}),
+}
 HANDOFF_WRITES = r"^DELETE FROM membership"  # люди и клиент уже заблокированы, владелец еще прежний
 
 
@@ -47,12 +88,16 @@ def world(boss, gw, db, monkeypatch):  # noqa: F811
     db.add(ThreadsChannelAccess(client_id=cid, token_enc=token, user_id="8", username="shop", status="active",
                                 expires_at=now(), refreshed_at=now()))
     db.add(TgChannel(client_id=cid, chat_id="-1009", chat_title="Канал", status="active"))
-    db.add(WpCredential(client_id=cid, site_url=URL, username="editor", app_password_enc=token, status="active"))
+    db.add(WpCredential(client_id=cid, site_url=URL, username="editor", app_password_enc=token, status="active",
+                        sections=[{"id": 3, "name": "Новости"}]))
     db.add(RepoAccess(client_id=cid, repo="shop/site", token_enc=token, token_last4="0000",
-                      consented_at=now(), status="active"))
+                      consented_at=now(), status="active", format_proposal=PROPOSAL, format_proposed_at=now()))
     for login in LOGINS:
         db.add(Connection(client_id=cid, provider=login, provider_uid="", status="active", access_token_enc=token,
                           delegated_domain="client.example"))
+    db.execute(update(Site).where(Site.client_id == cid).values(gsc_site_url="sc-domain:client.example"))
+    # недавняя активность: запрос ждет в своем маршруте, а не на отметке активности до него (api_routes.mark_active)
+    db.execute(update(Membership).where(Membership.client_id == cid).values(last_active_at=now()))
     db.commit()
     return cid, olga
 
@@ -76,6 +121,13 @@ def button(db, world, act):
             "forget": select(Connection.status).where(Connection.client_id == cid, Connection.provider == "yandex"),
             "unlink": select(func.count()).select_from(AuditLog).where(
                 AuditLog.client_id == cid, AuditLog.action == "access.revoke")}[act]
+    if act in SETTINGS:
+        method, url, body, column = SETTINGS[act]
+        if act.startswith("blog"):
+            db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t"))
+            db.commit()
+        return (lambda: olga.request(method, url, json=body, headers=own),
+                select(column).where((Client.id if column.class_ is Client else column.class_.client_id) == cid))
     if act == "save":
         body = {"url": URL, "engine": "tilda"}
         return lambda: olga.put("/api/site", json=body, headers=own), select(Site.engine).where(Site.client_id == cid)
@@ -105,10 +157,102 @@ def test_previous_owner_changes_nothing_after_the_handoff(boss, db, world, act):
 def test_owner_who_was_first_finishes_and_the_handoff_follows(boss, db, world, act):  # noqa: F811
     press, mark = button(db, world, act)
     before = db.scalar(mark)
-    done, given = meet(db, press, r"^(INSERT INTO audit_log|UPDATE site SET|UPDATE connection SET)",
+    done, given = meet(db, press, r"^(INSERT INTO audit_log|UPDATE (site|connection|client_blog) SET)",
                        lambda: give(boss, db, world[0]))
     assert (done.status_code, given.status_code) == (204 if act == "yandex" else 200, 200), (done.text, given.text)
     assert owners(db, world[0]) == ["anna"] and db.scalar(mark) != before
+
+
+def everything(db):
+    """Отпечаток всех таблиц, кроме входа и отметки активности: они меняются при любом запросе."""
+    db.rollback()
+    names = db.scalars(text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")).all()
+    return {n: db.scalar(text(f"SELECT md5(string_agg(t::text, '|' ORDER BY t::text)) FROM \"{n}\" t"))
+            for n in names if n not in ("session", "membership")}
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+@pytest.mark.parametrize("act", [*ACTS, *OTHERS])
+def test_role_read_before_the_handoff_writes_nothing(boss, db, world, act, moment, monkeypatch):  # noqa: F811
+    """Роль прочитали до передачи, а писать начали после. Без передачи та же кнопка пишет: проверка не пустая."""
+    cid, olga = world
+    if act in OTHERS:
+        method, url, body = OTHERS[act]
+        chat = NotifyChat(client_id=cid, tg_chat_id=-100, chat_type="group", kinds=[])
+        db.add(chat)
+        article = db.get(Article, add_article(db, db.get(Client, cid)))
+        db.commit()
+        put = {"{cid}": str(cid), "{chat}": str(chat.id), "{article}": str(article.id), "{sha}": article.content_sha256}
+        for key, value in put.items():
+            url, body = url.replace(key, value), body and {k: value if v == key else v for k, v in body.items()}
+
+        def press():
+            return olga.request(method, url, json=body, headers={**H, projects.HEADER: str(cid)})
+    else:
+        press, _ = button(db, world, act)
+    if moment == "after":
+        assert give(boss, db, cid).status_code == 200
+        monkeypatch.setattr(projects, "memberships", lambda s, user: [(s.get(Client, cid), "owner")])
+    before, r = everything(db), press()
+    if moment == "after":
+        assert (r.status_code, r.json()) == (403, {"error": "owner_only"})
+    else:
+        assert r.status_code < 300, r.text
+    changed = {n for n, was in everything(db).items() if was != before[n]}
+    assert bool(changed) == (moment == "before"), changed
+
+
+def test_new_service_key_is_kept_and_the_decision_is_refused(boss, db, world):  # noqa: F811
+    """Google сменил ключ в запросе прежнего владельца. Старый мог погаснуть: новый сохраняем, решение нет."""
+    cid, _ = world
+    google = (Connection.client_id == cid, Connection.provider == "google")
+
+    class Google:
+        def refresh(self, old):
+            assert old == "old"
+            return y.Tokens("new", "next", 9999999999, None)
+
+    with Session(bind=db.get_bind(), expire_on_commit=False) as s:
+        conn = s.scalar(select(Connection).where(*google))
+        for field, kind in (("access_token_enc", "access"), ("refresh_token_enc", "refresh")):
+            setattr(conn, field, crypto.encrypt("old", cid, "google", kind))
+        conn.expires_at = now()
+        s.commit()
+        owner_guard.watch(s, uid(db, "olga"), cid)
+        assert give(boss, db, cid).status_code == 200
+        with pytest.raises(HTTPException) as refusal:
+            assert connections.access(s, conn, Google())[0] == "new"
+            s.execute(update(Site).where(Site.client_id == cid).values(gsc_site_url=None))
+            s.commit()
+    assert (refusal.value.status_code, refusal.value.detail) == (403, "owner_only")
+    db.rollback()
+    kept = db.scalar(select(Connection.refresh_token_enc).where(*google))
+    assert crypto.decrypt(kept, cid, "google", "refresh") == "next"
+    assert db.scalar(select(Site.gsc_site_url).where(Site.client_id == cid)) == "sc-domain:client.example"
+
+
+def test_undo_of_the_site_setup_checks_the_owner_after_the_lease(boss, db, world, monkeypatch):  # noqa: F811
+    """Отмена правки сайта сначала фиксирует аренду, поэтому владельца сверяет сама и аренду возвращает."""
+    cid, olga = world
+    site_id = db.scalar(select(Site.id).where(Site.client_id == cid))
+    db.add(SiteSetup(site_id=site_id, client_id=cid, host="client.example"))
+    op = SiteSetupOp(client_id=cid, site_id=site_id, host="client.example", action="install_repo", status="done",
+                     actor_role="client")
+    db.add(op)
+    db.commit()
+    lease = site_setup._take_lease
+
+    def leased(s, site):
+        token = lease(s, site)
+        assert token and give(boss, db, cid).status_code == 200
+        return token
+
+    monkeypatch.setattr(site_setup, "_take_lease", leased)
+    r = olga.post(f"/api/site/setup/ops/{op.id}/undo", headers={**H, projects.HEADER: str(cid)})
+    assert (r.status_code, r.json()) == (403, {"error": "owner_only"})
+    db.expire_all()
+    assert db.get(SiteSetupOp, op.id).status == "done"
+    assert db.scalar(select(SiteSetup.lease_token).where(SiteSetup.site_id == site_id)) is None
 
 
 @pytest.mark.parametrize("act", ["off", "on"])

@@ -150,6 +150,8 @@ def read_item(api, number: int, now: dt.datetime) -> Item:
             item.waits = "проверки: " + ", ".join(left)
         elif not item.need and (res := calc.evaluate()).state != "success":
             item.waits = "роли есть, ворота не зеленые: " + res.title
+        elif not item.need and not pr.get("auto_merge"):  # GitHub сам его снимает, и готовый PR стоит молча
+            item.waits = "принят и готов, но автослияние выключено: включить автору, а PR с миграцией координатору"
     return item
 
 

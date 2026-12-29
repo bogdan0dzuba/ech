@@ -144,7 +144,8 @@ def callback(
         result.delete_cookie(name, path=OAUTH_PATH)  # вход и подключения других проектов идут своим чередом
         return result
     else:
-        result = _finish_login(query, session_cookie.single(request.scope, session_cookie.host_name(FLOW_COOKIE, settings)) or "", nonce, db, settings, gateway,
+        flow_id = session_cookie.single(request.scope, session_cookie.host_name(FLOW_COOKIE, settings)) or ""
+        result = _finish_login(query, flow_id, nonce, db, settings, gateway,
                                svc.device_label(request.headers.get("user-agent")), request,
                                request.cookies.get(OFFER_COOKIE) == "1")
     _clear_flow(result, settings)

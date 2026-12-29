@@ -13,7 +13,18 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, account_switch, ai_gateway, ai_keys, crypto, hidden_projects, mfa, session_cookie, threads_app, vk_reader
+from echo_api import (
+    access,
+    account_switch,
+    ai_gateway,
+    ai_keys,
+    crypto,
+    hidden_projects,
+    mfa,
+    session_cookie,
+    threads_app,
+    vk_reader,
+)
 from echo_api import auth_service as svc
 from echo_api import support as support_mod
 from echo_api.config import Settings, get_settings

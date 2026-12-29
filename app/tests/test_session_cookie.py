@@ -60,7 +60,7 @@ def test_names_and_transition_rules(monkeypatch):
     assert sc.token(scope("a=1", "echo_session=" + OLD), SECURE) == OLD  # несколько заголовков Cookie
     assert sc.token(scope("echo_session=" + NEW), SECURE) is None  # сеанс выдан после перехода
     assert sc.token(scope("echo_session=%s; __Host-echo_session=%s" % (OLD, NEW)), SECURE) == NEW
-    assert sc.token(scope("echo_session=%s; __Host-echo_session=" % OLD), SECURE) == ""  # новое имя есть: прежнее не читаем
+    assert sc.token(scope("echo_session=%s; __Host-echo_session=" % OLD), SECURE) == ""  # новое важнее
     assert sc.token(scope(), SECURE) is None and sc.token({}, SECURE) is None
     assert sc.token(scope("xecho_session=n; echo_session_x=n; echo_session; __host-echo_session=n"), SECURE) is None
     monkeypatch.setattr(sc, "_now", lambda: datetime(2027, 2, 15, tzinfo=UTC))

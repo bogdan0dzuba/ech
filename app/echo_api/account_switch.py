@@ -250,7 +250,8 @@ def logout_browser(request: Request, response: Response, db: Session, settings: 
     """Выйти из всех аккаунтов этого браузера (общий компьютер): закрыть на сервере текущую сессию и все сессии из
     echo_accounts, закрыть режим поддержки, стереть cookie. Сеансы этих людей на других устройствах не трогаются
     (для этого «Выйти на всех устройствах»). Возвращает число закрытых сессий."""
-    tokens = [t for t in [session_cookie.token(request.scope, settings)] if t] + parse(request.cookies.get(WALLET_COOKIE))
+    active_raw = session_cookie.token(request.scope, settings)
+    tokens = [t for t in [active_raw] if t] + parse(request.cookies.get(WALLET_COOKIE))
     ended = 0
     for tok in dict.fromkeys(tokens):
         found = peek(db, tok)

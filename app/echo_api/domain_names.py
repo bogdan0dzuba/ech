@@ -163,6 +163,24 @@ def is_social(host: str) -> bool:
     return any(low == s or low.endswith("." + s) for s in _SOCIAL)
 
 
+# Карты, справочники, отзовики, маркетплейсы и порталы: внутри живут страницы чужих компаний
+_LISTINGS = frozenset((
+    "yandex.ru yandex.com ya.ru google.com google.ru goo.gl 2gis.ru 2gis.com zoon.ru yell.ru flamp.ru orgpage.ru "
+    "spravker.ru rusprofile.ru list-org.com otzovik.com irecommend.ru tripadvisor.ru tripadvisor.com prodoctorov.ru "
+    "docdoc.ru profi.ru youdo.com avito.ru ozon.ru wildberries.ru aliexpress.ru aliexpress.com apple.com hh.ru "
+    "vc.ru habr.com taplink.cc").split())
+
+
+def is_page_on_platform(host: str, path: str = "") -> bool:
+    """Адрес это страница компании на чужой площадке, а не ее сайт: соцсеть всегда, карты, справочник и маркетплейс
+    только с путем или поддоменом. Голый домен (`avito.ru`) это сама площадка: она тоже бывает конкурентом."""
+    low = host.lower().rstrip(".").removeprefix("www.")
+    if is_social(low):
+        return True
+    domain = registrable_domain(low)
+    return domain in _LISTINGS and (low != domain or bool(path.strip("/")))
+
+
 def registrable_domain(host: str) -> str:
     """Домен, который считается одним сайтом: s0.victim.ru и s1.victim.ru это victim.ru. Хост в ASCII (punycode)."""
     labels = [x for x in host.lower().rstrip(".").split(".") if x]

@@ -3,7 +3,7 @@
 
   python3 -I scripts/update_deps.py report                что устарело, что уязвимо, какие крупные версии вышли
   python3 -I scripts/update_deps.py web                   web/ и site/: свежие версии в пределах текущих крупных
-  python3 -I scripts/update_deps.py python                requirements.lock и requirements-types.lock в app/, scripts/requirements-articles.txt
+  python3 -I scripts/update_deps.py python                requirements.lock, -test.lock и -types.lock в app/, scripts/requirements-articles.txt
   python3 -I scripts/update_deps.py python cryptography   только названные пакеты, остальное не менять (web тоже так умеет)
   python3 -I scripts/update_deps.py major web vite @vitejs/plugin-react    крупная версия npm, по одной теме за PR
   python3 -I scripts/update_deps.py check                 проверить правку файлов версий против origin/main
@@ -27,9 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DAYS = 14
 NPM_DIRS = ("web", "site")
 LOCK = "app/requirements.lock"
+TEST = "app/requirements-test.lock"
 TYPES = "app/requirements-types.lock"
 ARTICLES = "scripts/requirements-articles.txt"
-PY_LOCKS = (LOCK, TYPES, "app/requirements-tilda.lock", ARTICLES)
+PY_LOCKS = (LOCK, TEST, TYPES, "app/requirements-tilda.lock", ARTICLES)
 PIN = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?==([^\s;\\]+)", re.M)
 STABLE = re.compile(r"^\d+(\.\d+)*(\.post(\d+))?$")
 # строки requirements*.lock: все остальное (адрес, --index-url, git) увело бы установку мимо PyPI; дефис в условии после «;»
@@ -40,6 +41,7 @@ HOST = "https://registry.npmjs.org/"
 # образы CI, закрепленные по дайджесту (#749, scripts/check_workflow_secrets.py, п. 7)
 IMAGE = re.compile(r"(mirror\.gcr\.io/(library/[\w.-]+):([\w.-]+))@sha256:[0-9a-f]{64}")
 INDEX = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
+PYTHON = re.compile(r"python-version: '(\d+\.\d+)'")
 
 
 @lru_cache(maxsize=None)
@@ -76,6 +78,25 @@ def update_images(root=ROOT, digest=image_digest):
     print("образы:", ", ".join(sorted(seen)))
     print("изменены:", ", ".join(changed) or "нет")
     return changed
+
+
+def newest_branch(name, have, tags):
+    """Новейшая ветка образа той же точности, что наша: для 18 это 19, для 3.14 это 3.15. У Ubuntu только долгосрочные."""
+    size, found = have.count(".") + 1, {}
+    for tag in tags:
+        parts = tag.split(".")[:size]
+        if re.fullmatch(r"\d+(\.\d+)*", tag) and len(parts) == size:
+            if name != "library/ubuntu" or (int(parts[0]) % 2 == 0 and parts[1] == "04"):
+                found[tuple(map(int, parts))] = ".".join(parts)
+    return found[max(found)]
+
+
+def foundation(root=ROOT):
+    """[(что, стоит, новейшая ветка)]: база, веб-сервер, система и Python по нашим workflow. Меняются отдельно, решает координатор."""
+    flows = "".join(p.read_text(encoding="utf-8") for p in sorted((root / ".github" / "workflows").glob("*.yml")))
+    ours = sorted({(name, tag) for _, name, tag in IMAGE.findall(flows)} | {("library/python", v) for v in PYTHON.findall(flows)})
+    return [(name.removeprefix("library/"), have, newest_branch(name, have, fetch(f"https://mirror.gcr.io/v2/{name}/tags/list")["tags"]))
+            for name, have in ours]
 
 
 def key(version):
@@ -183,7 +204,10 @@ def problems(eco, before, after, times, cutoff, now=()):
 
 
 def base(path):
-    return subprocess.run(["git", "show", f"origin/main:{path}"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    """Файл в main. Нового lock-файла там еще нет: пусто, и все его версии и хеши проверяются как впервые взятые."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    return git("show", f"origin/main:{path}") if git("ls-tree", "--name-only", "origin/main", "--", path) else ""
 
 
 def warm(eco, names):
@@ -230,7 +254,8 @@ def update_major(where, packages, cutoff, now):
 
 
 def update_python(cutoff, now, only=()):
-    for source, target, extra in (("requirements.in", LOCK, ()), ("requirements-types.in", TYPES, ("-c", "requirements.lock"))):
+    same = ("-c", "requirements.lock")  # общие пакеты той же версии, что на сервере
+    for source, target, extra in (("requirements.in", LOCK, ()), ("requirements-test.in", TEST, same), ("requirements-types.in", TYPES, same)):
         locked = pins((ROOT / target).read_text(encoding="utf-8"))
         warm("pypi", locked)
         limits = []
@@ -289,7 +314,7 @@ def report(cutoff):
         pkg = json.loads((ROOT / d / "package.json").read_text(encoding="utf-8"))
         lock = npm_lock((ROOT / d / "package-lock.json").read_text(encoding="utf-8"))
         rows += [(d, "npm", n, lock["node_modules/" + n][1]) for n in {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}]
-    for path in PY_LOCKS[:3]:
+    for path in PY_LOCKS[:4]:
         rows += [(path, "pypi", n, v) for n, v in pins((ROOT / path).read_text(encoding="utf-8")).items()]
     print("Где | пакет | стоит | можно сейчас (старше 14 дней) | последняя | вид")
     for where, eco, name, have in rows:
@@ -299,12 +324,14 @@ def report(cutoff):
             ready = ready if ready and key(ready) > key(have) else "ждет срока"
             kind = "КРУПНАЯ" if last.split(".")[0] != have.split(".")[0] else "обычная"
             print(f"{where} | {name} | {have} | {ready} | {last} | {kind}")
-    node = [x for x in fetch("https://nodejs.org/dist/index.json") if x["lts"]]
-    have = (ROOT / ".nvmrc").read_text().strip()
-    print(f"\nNode.js: стоит ветка {have} (исправления внутри нее приходят с образом runner), новейшая долгосрочная {node[0]['version']}")
     print("\nИзвестные уязвимости:")
     print("\n".join(" | ".join(v) for v in vulnerable()) or "нет")
     print("\nPlaywright закреплен еще и в .github/workflows/ci.yml: менять вместе с app/requirements-tilda.in.")
+    # в конце: сбой зеркала образов не прячет строки выше
+    print("\nОснова, крупные ветки (docs/DEPS-UPDATE-RUN.md, раздел 3):")
+    node = next(x["version"] for x in fetch("https://nodejs.org/dist/index.json") if x["lts"])
+    print(f"node | {(ROOT / '.nvmrc').read_text().strip()} | новейшая долгосрочная {node}")
+    print("\n".join(f"{name} | {have} | новейшая {last}" for name, have, last in foundation()))
 
 
 def check(cutoff, now):

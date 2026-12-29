@@ -87,14 +87,18 @@ _SPLIT = re.compile(r"[\n;•·]+|,\s+|\s+[—–]\s+|\s{2,}")
 _BULLET = re.compile(r"^[\s\-*•·0-9.)]+")
 
 
+_FIRST = re.compile(r"(?i)^\s*в первую очередь:\s*")
+
+
 def parse_list(text, limit: int, maxlen: int = 80) -> list[str]:
     """Элементы списка из свободного текста брифа: по строкам, точкам с запятой и запятым; маркеры снимаются, повторы и
-    слишком длинные элементы (это абзац, а не название) отбрасываются, остается не больше limit."""
+    слишком длинные элементы (это абзац, а не название) отбрасываются, остается не больше limit. Начало строки «В первую
+    очередь: » (`company_draft.render`) не часть названия услуги."""
     if not isinstance(text, str):
         return []
     out, seen = [], set()
     for part in _SPLIT.split(_CONTROL.sub(" ", text)):
-        item = _BULLET.sub("", part).strip(" \t.:«»\"'")
+        item = _FIRST.sub("", _BULLET.sub("", part)).strip(" \t.:«»\"'")
         key = aa.fold(item)
         if len(item) < 3 or len(item) > maxlen or key in seen:
             continue

@@ -15,7 +15,7 @@ from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_live as live
 from echo_api import ai_probe_store as store
 from echo_api.database import session_factory
-from echo_api.models import Brief, Client, PlatformAuditLog, PlatformSecret, Site
+from echo_api.models import Brief, Client, CompanyProfileDraft, PlatformAuditLog, PlatformSecret, Site
 from echo_api.publishing import pictures, rewrite
 
 WHO = "octocat:123"
@@ -200,6 +200,51 @@ def test_probe_leaves_the_systems_chosen_by_a_person(ready, db, capsys):
     assert "other_choice" in run(capsys, "probe", "--site", SHOP)[1]
     db.expire_all()
     assert lim.chosen(db) == (["perplexity"], 1) and not lim.live_flag(db)
+
+
+def site_draft(db, cid, host="shop.ru"):
+    def item(text, status="found", **more):
+        return {"id": text, "text": text, "status": status, "origin": "site", **more}
+    db.get(Brief, cid).data = {}
+    db.add(CompanyProfileDraft(client_id=cid, host=host, answers={}, data={"host": host, "origin": "https://" + host,
+        "fields": {"services": [item("Пошив штор"), item("Монтаж карнизов", "suggested", priority=True),
+                                item("Записаться +7 900 123-45-67"), item("Чистка", "needs_input"),
+                                item("Аренда", hidden=True)],
+                   "regions": [item("Тверь")]}}))
+    db.commit()
+
+
+def test_an_empty_brief_takes_services_found_on_the_site(ready, db, capsys):
+    site_draft(db, ready)
+    assert put_keys()
+    capsys.readouterr()
+    code, out = run(capsys, "probe", "--site", SHOP)
+    assert code == 0 and "questions=approved_from_site probe=on" in out and "штор" not in out
+    db.expire_all()
+    asked = [q.text for q in panels.questions_of(db, panels.approved(db, ready).id) if q.kind == "general"]
+    assert len(asked) == 15 and all("Тверь" in t for t in asked)
+    assert {("Пошив штор" in t, "Монтаж карнизов" in t) for t in asked} == {(True, False), (False, True)}
+    assert not any(w in t for t in asked for w in ("очередь:", "900", "Чистка", "Аренда"))
+    assert db.get(Brief, ready).data == {}  # анкету по-прежнему подтверждает человек
+    assert db.get(CompanyProfileDraft, ready).confirmed_at is None
+
+
+def test_services_of_another_address_are_not_taken(ready, db, capsys):
+    site_draft(db, ready, host="old.ru")
+    assert put_keys()
+    assert "brief_incomplete" in run(capsys, "probe", "--site", SHOP)[1]
+    assert panels.draft(db, ready) is None and not lim.live_flag(db)
+
+
+def test_a_filled_brief_wins_over_the_site(ready, db, capsys):
+    kept = dict(db.get(Brief, ready).data)
+    site_draft(db, ready)
+    db.get(Brief, ready).data = kept
+    db.commit()
+    assert put_keys()
+    assert "questions=approved probe=on" in run(capsys, "probe", "--site", SHOP)[1]
+    db.expire_all()
+    assert not any("Пошив штор" in q.text for q in panels.questions_of(db, panels.approved(db, ready).id))
 
 
 def test_two_clients_with_one_hash_are_refused(ready, db, capsys, monkeypatch):

@@ -3,12 +3,12 @@ import { useEffect, useId, useState } from "react";
 import { useApi } from "../api/context";
 import { Link } from "react-router-dom";
 import { useSiteOff } from "../auth/session";
-import type { ArticleVisits, PublishedItem, PublishedResultItem } from "../api/types";
+import type { ArticleVisits, ArticleWorks, PublishedItem, PublishedResultItem } from "../api/types";
 import { errorText } from "../errors";
 import { Hint } from "../ui/Hint";
 import { KpiRow, KpiTile } from "../ui/KpiTile";
 import { Segmented } from "../ui/Segmented";
-import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
 import "../styles/articles.css";
 import ArticleCard from "./articles/ArticleCard";
 import { byDate, byTitle, channelName, channelsOf, FindAndSort, ListTools, PickRow, PlaceTag, titleHas, useKeptQuery } from "./articles/ListTools";
@@ -43,6 +43,26 @@ function NumCell({ c, label, pos, wide }: { c: Cell; label: string; pos?: boolea
     <div className={`arow-cell num${wide ? " arow-three" : ""}`} data-label={label} title={c.title}>
       {c.value !== null ? (pos ? fmtPos(c.value) : fmtInt(c.value)) : <span className="muted">{c.note || "нет данных"}</span>}
     </div>
+  );
+}
+
+/** Какие статьи у клиента работают лучше (Issue #2070). То же слово получают авторы тем и статей, поэтому обещаем сдвиг в плане. */
+function Works({ w }: { w: ArticleWorks }) {
+  if (w.status === "no_data") return null;
+  if (w.more.length + w.less.length > 0) {
+    return (
+      <p data-role="article-works">
+        {w.more.length > 0 && <><b>У вас лучше работают {w.more.join(", ")}:</b> таких тем в плане станет больше. </>}
+        {w.less.length > 0 && <>Слабее работают {w.less.join(", ")}: таких станет меньше.</>}
+      </p>
+    );
+  }
+  return (
+    <p className="small muted" data-role="article-works">
+      {w.status === "early"
+        ? `Какие статьи работают у вас лучше, увидим, когда ${plural(w.need, "статья пробудет", "статьи пробудут", "статей пробудут")} в поиске по три месяца. Пока пишем разные.`
+        : "Заметной разницы между видами ваших статей пока нет: пишем разные."}
+    </p>
   );
 }
 
@@ -187,6 +207,7 @@ export function PublishedList({ tab = "published" }: { tab?: "published" | "anal
           data={{ metric: "clicks" }}
         />
       </KpiRow>
+      {tab === "analytics" && results?.works && <Works w={results.works} />}
 
       <section className="alist" aria-label="Вышедшие материалы">
         <ListTools>

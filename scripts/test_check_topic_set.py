@@ -282,7 +282,7 @@ class Returns(unittest.TestCase):
 
     def test_former_set_is_the_last_one_before_today(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(cts.previous_groups(Path(d), b""), [])
+            self.assertEqual(cts.previous_topics(Path(d), b""), [])
             sets = Path(d) / "topics"
             sets.mkdir()
             new = body({**topic("кухонный уголок"), "cluster": "Новая"})
@@ -291,8 +291,29 @@ class Returns(unittest.TestCase):
                               ("2026-12-03", b'{"topics": [1]}'), ("2026-12-27", new), ("2026-12-28", new + b" "),
                               ("notes", new + b"  ")):
                 (sets / (name + ".json")).write_bytes(raw)
-            self.assertEqual(cts.previous_groups(Path(d), new, "2026-12-28"), ["Мебель"])
-            self.assertEqual(cts.previous_groups(Path(d), new, "2026-12-29"), ["Новая"])
+            last = cts.previous_topics(Path(d), new, "2026-12-28")
+            self.assertEqual([(t["query"], t["cluster"]) for t in last], [("стул", "Мебель"), ("диван", "Мебель")])
+            self.assertEqual([t["cluster"] for t in cts.previous_topics(Path(d), new, "2026-12-29")], ["Новая"])
+
+    def test_what_works_must_grow_and_what_does_not_must_shrink(self):
+        """Автору сказано, какие статьи у клиента находят чаще: набор, где их не стало больше, без ответа не пройдет незаметно."""
+        def said(works, new, old):
+            return [text for _n, _f, text in cts.leaning(works, [topic(q, intent=i) for q, i in new],
+                                                          [topic(q, intent=i) for q, i in old])]
+        price, plain, compare = ("цена шкафа", "обучение"), ("шкаф купе", "обучение"), ("шкаф или стеллаж", "сравнение")
+        more, less = {"more": ["price", "compare"], "less": []}, {"more": [], "less": ["price"]}
+        self.assertEqual(said(more, [price, compare], [price, compare, plain]), [])
+        notes = said(more, [price, plain, plain], [price, plain, compare])
+        self.assertEqual(len(notes), 2)
+        self.assertIn("люди из поиска чаще находят статьи, где есть цена в заголовке, а таких тем в наборе 33%, в прежнем 33%: "
+                      "возьмите их больше или напишите в описании PR", notes[0])
+        self.assertIn("намерение сравнение, а таких тем в наборе 0%, в прежнем 33%", notes[1])
+        self.assertEqual(said(more, [price, compare], []), [])  # прежнего набора нет: хватит и одной
+        self.assertEqual([n.split(" а ")[1] for n in said(more, [price], [])], ["таких тем в наборе 0%: возьмите их больше или "
+                                                                                 "напишите в описании PR, почему нельзя"])
+        self.assertEqual(said(less, [price, plain, plain], [price, plain]) + said(less, [price], []), [])
+        self.assertIn("реже находят статьи, где есть цена в заголовке", said(less, [price], [price])[0])
+        self.assertEqual(said(less, [plain], [plain]), [])
 
 
 class Cli(unittest.TestCase):
@@ -319,11 +340,12 @@ class Cli(unittest.TestCase):
             (inp / "site-pages.tsv").write_text("# url\ttitle\th1\nhttps://shop.ru/divany\tДиваны\t\n", encoding="utf-8")
             no = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
             self.assertEqual((no.returncode, "поля pages нет ни у одной темы" in no.stdout), (1, True), no.stdout)
-            (inp / "site-pages.tsv").write_text(cts.FOUND_MARK + "https://shop.ru/divany\nhttps://shop.ru/divany\tДиваны\t\n",
-                                                encoding="utf-8")
+            (inp / "site-pages.tsv").write_text(cts.at.mark({"more": ["price"], "less": []}) + cts.FOUND_MARK +
+                                                "https://shop.ru/divany\nhttps://shop.ru/divany\tДиваны\t\n", encoding="utf-8")
             good.write_bytes(body(topic("кухонный уголок", pages=[])))
             ok = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
             self.assertEqual((ok.returncode, "ни одна тема не называет: https://shop.ru/divany." in ok.stdout), (0, True), ok.stdout)
+            self.assertIn("цена в заголовке, а таких тем в наборе 0%, в прежнем 0%", ok.stdout)
             good.write_bytes(body(topic("кухонный уголок"), source="manual"))  # набор сотрудника решает человек
             ok = subprocess.run([*cmd, str(good), "--manual"], capture_output=True, text=True)
             self.assertEqual((ok.returncode, "прежнего набора" in ok.stdout), (0, False), ok.stdout)

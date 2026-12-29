@@ -14,7 +14,7 @@ import pathlib
 import subprocess
 import sys
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from helpers import ORIGIN, stable_text
@@ -338,12 +338,32 @@ def test_pages_people_find_are_named_without_numbers(full, db, monkeypatch):
     assert item_of(run(db))["files"]["site-pages.tsv"] == plain
 
 
-def test_failed_page_marks_do_not_stop_the_input(full, db, monkeypatch):
+def test_kinds_of_articles_people_find_reach_the_author(full, db, monkeypatch):
+    """Автору уходит слово о видах статей; числа вывода остаются на сервере, запрет писать стоит первой строкой."""
+    plain = item_of(run(db))["files"]["site-pages.tsv"]
+    asked = []
+
+    def works(_db, client_id, monday):
+        asked.append((client_id, monday))
+        return {"status": "ok", "articles": 64, "need": 20, "more": ["price"], "less": ["learn", "general"]}
+
+    monkeypatch.setattr(ci.article_review, "works", works)
+    monkeypatch.setattr(ci, "now", lambda: datetime(2026, 12, 30, 9, tzinfo=UTC))
+    line = "# article_traits=чаще: цена в заголовке; реже: намерение обучение, источник Общая тема\n"
+    assert item_of(run(db))["files"]["site-pages.tsv"] == line + plain
+    assert asked == [(full[1], date(2026, 12, 28))]
+    db.add(PageWatch(client_id=full[1], auto_state="held"))
+    db.commit()
+    assert item_of(run(db))["files"]["site-pages.tsv"] == gen.HOLD_MARK + "\n" + line + plain
+
+
+@pytest.mark.parametrize("read, code", [("found_pages", "found_error"), ("works", "works_error")])
+def test_failed_conclusions_do_not_stop_the_input(full, db, monkeypatch, read, code):
     first = item_of(run(db))
 
-    monkeypatch.setattr(ci.article_review, "found_pages", lambda db_, *_a: db_.execute(text("SELECT 1/0")))
+    monkeypatch.setattr(ci.article_review, read, lambda db_, *_a: db_.execute(text("SELECT 1/0")))
     out = run(db)
-    assert (item_of(out)["files"], out["counts"]["found_error"]) == (first["files"], 1)
+    assert (item_of(out)["files"], out["counts"][code]) == (first["files"], 1)
 
 
 def test_page_mark_names_one_address_of_the_list():

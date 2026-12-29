@@ -11,8 +11,9 @@
                    следом LONG_MARK, если назван канал в Дзене, ленту сайта он еще не принял и включены анонсы в
                    Telegram: пост туда развернутый
                    следом FORMATS_MARK, какие форматы постов для соцсетей брать чаще и реже (post_results), без чисел
-                   последними FOUND_MARK, страницы, которые люди уже находят в поиске (article_review.found_pages):
-                   только адреса из этого же списка, без чисел, меняются раз в неделю
+                   затем article_traits.MARK, какие статьи у клиента работают лучше и хуже (article_review.works),
+                   и FOUND_MARK, страницы, которые люди уже находят в поиске (article_review.found_pages): адреса из
+                   этого же списка; без чисел, первая меняется раз в месяц, вторые раз в неделю
   topic-phrases.txt  общие фразы об услугах (phrases_export, #1773): без чисел, дат, ссылок и названий, два слоя защиты
   queries-yandex.tsv  запросы с числами больше не передаются (решение 1853): лежащий файл заменяется пустым
   improve-tasks.json  вышедшие страницы, которым нужен новый заголовок (page_improve.tasks, docs/PAGE-IMPROVE.md):
@@ -254,15 +255,16 @@ def _improve(db: Session, client_id, have: str | None, counts: Counter, served: 
     return None if have == sha256(text) or (have is None and not tasks and not off) else text
 
 
-def _found(db: Session, client_id, at, counts: Counter) -> list[str]:
-    """Сбой остальному входу не мешает: список страниц уйдет без этих отметок, в журнале только тип ошибки."""
+def _learned(db: Session, client_id, read, code: str, counts: Counter):
+    """Вывод из article_review на начало недели. Сбой остальному входу не мешает: список страниц уйдет без этих отметок,
+    в журнале только тип ошибки."""
     try:
         with db.begin_nested():
-            return article_review.found_pages(db, client_id, post_results.monday(at).date())
+            return read(db, client_id, post_results.monday(now()).date())
     except Exception as exc:  # noqa: BLE001 - см. выше
-        log.warning("страницы из поиска не подготовлены (%s)", type(exc).__name__)
-        counts["found_error"] += 1
-        return []
+        log.warning("%s: вывод не подготовлен (%s)", code, type(exc).__name__)
+        counts[code] += 1
+        return None
 
 
 def _pages_text(db: Session, client: Client, pages: list, counts: Counter) -> str:
@@ -273,7 +275,8 @@ def _pages_text(db: Session, client: Client, pages: list, counts: Counter) -> st
     hold = page_watch_gate.blocked(db, client.id, at)
     return gen.site_pages_tsv(pages, brief_mod.client_words(db, client.id), hold, long_posts,
                              post_results.standings(db, client.id, at), page_trials.running(db, client.id) is not None,
-                             _found(db, client.id, at, counts))
+                             _learned(db, client.id, article_review.found_pages, "found_error", counts),
+                             _learned(db, client.id, article_review.works, "works_error", counts))
 
 
 def _foreign(db: Session, client: Client, manifest: dict) -> bool:

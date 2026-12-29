@@ -13,6 +13,7 @@ from test_google_metrics import connect, genv, ggw  # noqa: F401  (фиксту�
 from test_publisher import imp, new_article, pub
 
 from echo_api import article_results as ar
+from echo_api import article_review
 from echo_api import connections as conns
 from echo_api import google_api as ga
 from echo_api import google_oauth as g
@@ -355,6 +356,21 @@ def test_requires_login(web, db, genv, ggw):  # noqa: F811
 
     from echo_api.main import app
     assert TestClient(app).get("/api/published/results").status_code == 401
+
+
+def test_view_names_the_kinds_of_articles_that_work(web, db, genv, ggw, monkeypatch):  # noqa: F811
+    cid = world(web, db, ggw)
+    assert view(web)["works"] == {"status": "no_data", "articles": 0, "need": 20, "more": [], "less": []}
+    asked = []
+
+    def works(_db, client_id, monday):
+        asked.append((client_id, monday.weekday()))
+        return {"status": "ok", "articles": 64, "need": 20, "more": ["price"], "less": ["general"]}
+
+    monkeypatch.setattr(article_review, "works", works)
+    assert view(web)["works"] == {"status": "ok", "articles": 64, "need": 20, "more": ["статьи с ценами"],
+                                  "less": ["статьи на общие темы"]}
+    assert asked == [(cid, 0)]  # свой проект, начало недели
 
 
 def test_view_too_early_pending_ok_and_dates(web, db, genv, ggw, papi, monkeypatch):  # noqa: F811

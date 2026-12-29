@@ -35,6 +35,7 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1] / "app"
 sys.path.insert(0, str(APP))
+from echo_api import article_traits as at  # noqa: E402
 from echo_api import pii, query_norm, topic_groups  # noqa: E402
 from echo_api import strategy as st  # noqa: E402
 
@@ -259,9 +260,9 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
     return errors, notes, clean
 
 
-def previous_groups(cdir: Path, body_bytes: bytes, today: str | None = None) -> list:
-    """Имена групп прежнего набора: последний файл topics/<ГГГГ-ММ-ДД>.json входа до сегодняшнего дня (сегодняшний это
-    сам проверяемый набор или его черновик), кроме самого проверяемого."""
+def previous_topics(cdir: Path, body_bytes: bytes, today: str | None = None) -> list:
+    """Темы прежнего набора: последний файл topics/<ГГГГ-ММ-ДД>.json входа до сегодняшнего дня (сегодняшний это сам
+    проверяемый набор или его черновик), кроме самого проверяемого."""
     today = today or dt.datetime.now(dt.UTC).date().isoformat()
     for f in sorted((cdir / "topics").glob("*.json"), reverse=True):
         if not SET_RE.fullmatch(f.stem) or f.stem >= today:
@@ -270,10 +271,30 @@ def previous_groups(cdir: Path, body_bytes: bytes, today: str | None = None) -> 
         if raw == body_bytes:
             continue
         try:
-            return list(dict.fromkeys(str(t["cluster"]) for t in json.loads(raw)["topics"]))
+            return [{**t, "cluster": str(t["cluster"]), "query": str(t["query"])} for t in json.loads(raw)["topics"]]
         except (ValueError, KeyError, TypeError):
             continue
     return []
+
+
+def leaning(works: dict, topics: list, previous: list) -> list:
+    """Замечания: каких тем по вышедшим статьям клиента (article_traits) должно стать больше или меньше, а не стало. Признаки
+    заголовка смотрим по запросу темы: с него заголовок начинается."""
+    def share(rows: list, key: str) -> float:
+        return sum(bool(at.of(t["query"], t.get("intent"), t.get("asset"), t.get("segment"))[key]) for t in rows) / len(rows)
+
+    notes = []
+    for word, keys in works.items():
+        for key in keys:
+            new, old = share(topics, key), share(previous, key) if previous else None
+            if new > (old or 0) if word == at.MORE else new == 0 or old is None or new < old:
+                continue
+            notes.append((None, "topics", "у этого клиента люди из поиска %s находят статьи, где есть %s, а таких тем в наборе "
+                                          "%d%%%s: возьмите их %s или напишите в описании PR, почему нельзя" % (
+                                              at.WORDS[word], at.TRAITS[key].author, round(100 * new),
+                                              "" if old is None else ", в прежнем %d%%" % round(100 * old),
+                                              "больше" if word == at.MORE else "меньше")))
+    return notes
 
 
 def returns(body_bytes: bytes, clean: dict, pages: list, previous: list, found: list = ()) -> tuple[list, list]:
@@ -320,8 +341,11 @@ def main(argv=None) -> int:
     raw, pages = args.set.read_bytes(), read_pages(args.input / "site-pages.tsv")
     errors, notes, clean = check(raw, brief, pages, args.manual, read_articles(args.input), wk.client_rows(args.input)[1])
     if clean is not None and not args.manual:
-        more = returns(raw, clean, pages, previous_groups(args.input, raw), read_found(args.input / "site-pages.tsv"))
-        errors, notes = errors + more[0], notes + more[1]
+        previous, listed = previous_topics(args.input, raw), args.input / "site-pages.tsv"
+        names = list(dict.fromkeys(t["cluster"] for t in previous))
+        more = returns(raw, clean, pages, names, read_found(listed))
+        works = at.read(listed.read_text(encoding="utf-8") if listed.is_file() else "")
+        errors, notes = errors + more[0], notes + more[1] + leaning(works, clean["topics"], previous)
     if clean is not None:
         keys = wk.client_rows(args.input)[1]
         more = cr.check_topics(args.input, clean["topics"], asked=lambda q: wk.asked(q, keys) is not None)

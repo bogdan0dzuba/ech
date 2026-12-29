@@ -36,7 +36,15 @@ from sqlalchemy.orm import Session
 from echo_api import article_contribution as ac
 from echo_api import article_days as ad
 from echo_api import article_opportunities as ao
-from echo_api import article_reading, article_results, search_updates, site_page_days, site_pages, topic_groups
+from echo_api import (
+    article_reading,
+    article_results,
+    article_traits,
+    search_updates,
+    site_page_days,
+    site_pages,
+    topic_groups,
+)
 from echo_api import connections as conns
 from echo_api import site_health as sh
 from echo_api import strategy as st
@@ -415,7 +423,7 @@ def part(ctx, change, google: bool = False) -> dict:
 # ---------- обратная связь в выбор тем ----------
 
 def topics_by_slug(db: Session, client_id, site: Site) -> dict:
-    """{slug: {"cluster", "intent"}}: темы всех недавних наборов этого сайта, новые наборы первыми. Выгрузка дает автору
+    """{slug: {"cluster", "intent", "asset"}}: темы всех недавних наборов этого сайта, новые наборы первыми. Выгрузка дает автору
     slug из запроса темы (generation_input.translit), поэтому по нему статья узнает свою тему и после смены набора.
     Группа названа именем из новейшего набора (topic_groups): по нему балл темы находит вывод о прежних статьях."""
     from echo_api.generation_input import translit  # модули ссылаются друг на друга
@@ -430,12 +438,12 @@ def topics_by_slug(db: Session, client_id, site: Site) -> dict:
     for t in (t for rows in sets for t in rows):
         slug = translit(t["query"]) if isinstance(t.get("query"), str) else ""
         if slug and slug not in by_slug:
-            by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent")}
+            by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent"), "asset": t.get("asset")}
     return by_slug
 
 
 def topics_by_publication(db: Session, client_id, site: Site | None) -> dict:
-    """{id публикации: {"cluster", "intent"}} вышедших статей (topics_by_slug). Статья без темы не попадает."""
+    """{id публикации: {"cluster", "intent", "asset"}} вышедших статей (topics_by_slug). Статья без темы не попадает."""
     if site is None:
         return {}
     by_slug = topics_by_slug(db, client_id, site)
@@ -515,6 +523,41 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     return out
 
 
+def _closed_window(day: date) -> tuple[date, date]:
+    """FEEDBACK_DAYS дней, которые с утра day уже не изменятся: сборщик их больше не перечитывает, поэтому вывод для авторов
+    не меняется до следующего day."""
+    last = day - timedelta(days=ac.LAG_DAYS + site_page_days.REFRESH_DAYS)
+    return last - timedelta(days=FEEDBACK_DAYS - 1), last
+
+
+def works(db: Session, client_id, monday: date) -> dict:
+    """Какие статьи этого клиента люди чаще находят в поиске (article_traits, Метрика, FEEDBACK_DAYS дней): {"status",
+    "articles", "need", "more", "less"}. Сравниваются статьи, которые были в поиске все окно; "early": их меньше need.
+    Нет дня окна или Метрики: "no_data". Меняется раз в месяц, в первый понедельник. Заголовок тот, с которым статья вышла.
+    Часть визитов Метрика не относит ни к одной странице (Issue #1926): статьи с признаком и без него теряют их поровну."""
+    first, last = _closed_window(monday.replace(day=1))
+    out = {"status": "no_data", "articles": 0, "need": 2 * article_traits.MIN_ARTICLES, "more": [], "less": []}
+    if _whole(ad.view(db, client_id, first, last, hide_google=True), "metrika")["status"] != "ok":
+        return out
+    topics = topics_by_publication(db, client_id, db.scalar(select(Site).where(Site.client_id == client_id)))
+    visits = {r.publication_id: r.visits for r in ad._page_sums(db, client_id, first, last) if r.source == "metrika"}
+    named = {pid: (title, segment) for pid, title, segment in db.execute(
+        select(Publication.id, Article.title, Article.segment).join(Article, Article.id == Publication.article_id)
+        .where(Publication.client_id == client_id, Publication.channel == "site"))}
+    pages = article_results.site_pages(db, client_id)
+    shared = ac.shared_addresses(pages, last)
+    seen_hosts = {ya.host_of(url) for pid, url, _day in pages if visits.get(pid)}
+    articles = []
+    for pid, url, published in pages:
+        if (last - published).days < FEEDBACK_OLD_DAYS or pid in shared or ya.host_of(url) not in seen_hosts:
+            continue
+        topic, (title, segment) = topics.get(pid) or {}, named[pid]
+        articles.append(((published.year, published.month), visits.get(pid, 0),
+                         article_traits.of(title, topic.get("intent"), topic.get("asset"), segment)))
+    out.update(status="ok" if len(articles) >= out["need"] else "early", articles=len(articles))
+    return out | article_traits.compare(articles)
+
+
 def _one_page(key: str) -> bool:
     """Ключ одной страницы: не главная (она не про одну услугу) и не скрытый адрес, под которым их несколько. С номером
     записи WordPress («/?p=5») это уже не главная."""
@@ -529,15 +572,13 @@ def _ours(db: Session, client_id) -> set:
 
 def found_pages(db: Session, client_id, monday: date) -> list[str]:
     """Ключи страниц, которые были на сайте до нас и которые люди находят в поиске (Метрика, FEEDBACK_DAYS дней): первой
-    та, куда приходит больше людей. Числа дальше этой функции не идут. Окно кончается раньше дней, которые сборщик на
-    неделе с понедельника monday еще перечитывает, поэтому список меняется раз в неделю. Нет дня окна: пусто."""
+    та, куда приходит больше людей. Числа дальше этой функции не идут. Нет дня окна (_closed_window): пусто."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     if sh.gate("goals", site, conns.get(db, client_id)) is not None:
         return []
     subject = sh.subject_of("goals", site) if site is not None else None
     assert subject is not None  # без сайта и счетчика ответ дал gate
-    last = monday - timedelta(days=ac.LAG_DAYS + site_page_days.REFRESH_DAYS)
-    window = site_page_days.snapshot(db, client_id, subject, last - timedelta(days=FEEDBACK_DAYS - 1), last, None)
+    window = site_page_days.snapshot(db, client_id, subject, *_closed_window(monday), None)
     if window is None:
         return []
     ours = _ours(db, client_id)

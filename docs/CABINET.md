@@ -3009,8 +3009,9 @@ GA4: текущий день;
   Что делает: результаты по вышедшим на сайт статьям (Issue #453, решение 126): `{google, min_age_days, items: [{publication_id, article_id, url, published_on, age_days, too_early, indexing: {source, state, checked_at}, windows: {before7, after7, before28, after28}}]}`;
   окно: `status` (`ok`, `no_rows`, `pending`, `error`, `unavailable`, `too_early`, `support_hidden`), `from`, `to`, `impressions`, `clicks`, `ctr` (проценты), `position`, `fetched_at`, `source`;
   `google`: `ok`, `not_connected`, `action_required`, `no_permission`, `no_site`;
+  `works`: какие статьи люди чаще находят в поиске (решение __PR__): `{status, articles, need, more, less}`, `status`: `ok`, `early` (статей старше трех месяцев меньше `need`), `no_data`, в `more` и `less` слова для клиента;
   только чтение, все участники клиента
-  PR: 2
+  PR: 2, __PR__
 - **GET /api/site/post-results**
   Что делает: отклик на посты в соцсетях и какой формат берем чаще (Issue #1131, решение 1759, docs/SOCIAL-POSTS.md, раздел 8): `{channels: [{channel, basis, formats: [{format, state, posts, views, visits}], posts: [{title, url, day, format, views, reactions, comments, reposts, visits, waiting, visits_waiting}]}], age_days, min_posts, next}`;
   `basis`: `visits`, `views` или null (сравнивать рано), `state`: `more`, `test`, `less`;

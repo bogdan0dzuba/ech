@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, PublishedList, PublishedResults, ResultWindow } from "../api/types";
 import { card } from "./articles/cardFixture";
-import Published from "./Published";
+import Published, { PublishedList as PublishedItems } from "./Published";
 
 const NONE: PublishedResults = { google: "ok", min_age_days: 14, items: [] };
 
@@ -18,6 +18,39 @@ function show(list: PublishedList | Error, results: PublishedResults | Error = N
     </ApiProvider>,
   );
 }
+
+describe("какие статьи работают лучше (Issue #2070)", () => {
+  const LIST: PublishedList = { site_host: "v.example", items: [
+    { article_id: "a1", title: "Цены на вентиляцию", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/ceny/", host: "v.example", withdrawn: false },
+  ] };
+  const works = { status: "ok" as const, articles: 64, need: 20, more: [] as string[], less: [] as string[] };
+  const said = async (over: Partial<typeof works> | { status: "early" | "no_data" }, tab: "analytics" | "published" = "analytics") => {
+    const api = {
+      listPublished: vi.fn().mockResolvedValue(LIST), getArticleCard: vi.fn(), getArticleVisits: vi.fn(),
+      listPublishedResults: vi.fn().mockResolvedValue({ ...NONE, works: { ...works, ...over } }),
+    } as unknown as Api;
+    const { container, unmount } = render(<ApiProvider api={api}><MemoryRouter><PublishedItems tab={tab} /></MemoryRouter></ApiProvider>);
+    await screen.findByText("Цены на вентиляцию");
+    await waitFor(() => expect(container.querySelector('[aria-busy="true"]')).toBeNull());
+    const text = container.querySelector('[data-role="article-works"]')?.textContent?.trim() ?? null;
+    unmount();
+    return text;
+  };
+
+  it("вывод одной строкой, без чисел", async () => {
+    expect(await said({ more: ["статьи с ценами"] })).toBe("У вас лучше работают статьи с ценами: таких тем в плане станет больше.");
+    expect(await said({ more: ["статьи с ценами", "статьи с расчетом"], less: ["статьи на общие темы"] })).toBe(
+      "У вас лучше работают статьи с ценами, статьи с расчетом: таких тем в плане станет больше. Слабее работают статьи на общие темы: таких станет меньше.");
+    expect(await said({ less: ["статьи на общие темы"] })).toBe("Слабее работают статьи на общие темы: таких станет меньше.");
+  });
+
+  it("вывода нет: рано или разницы нет, а без Метрики строки нет вовсе", async () => {
+    expect(await said({ status: "early" })).toMatch(/^Какие статьи работают у вас лучше, увидим, когда 20 статей пробудут в поиске по три месяца\./);
+    expect(await said({})).toMatch(/^Заметной разницы между видами ваших статей пока нет/);
+    expect(await said({ status: "no_data" })).toBeNull();
+    expect(await said({ more: ["статьи с ценами"] }, "published")).toBeNull();
+  });
+});
 
 describe("вышедшие материалы", () => {
   it("пусто: честное сообщение, без нулей показателей", async () => {

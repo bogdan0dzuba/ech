@@ -2383,7 +2383,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         yandex_windows: yandexWindows(day, today, early),
       });
     }
-    return { google: "ok", yandex: "ok", min_age_days: 14, items };
+    const works = { status: "ok" as const, articles: 64, need: 20, more: ["статьи с ценами"], less: ["статьи на общие темы"] };
+    return { google: "ok", yandex: "ok", min_age_days: 14, works, items };
   };
 
   const clientPages = demoPageEditApi(() => true, true);

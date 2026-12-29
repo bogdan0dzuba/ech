@@ -720,7 +720,8 @@ def test_silent_needs_a_counter_that_sees_articles_there(db, full, seen_host, ti
 def test_topics_of_the_former_site_are_not_used(db, full, old):  # noqa: F811
     topic_set(db, full, topic("remont kotla", cluster="Ремонт"))
     site = db.scalar(select(Site).where(Site.client_id == full))
-    assert rv.topics_by_publication(db, full, site) == {old: {"cluster": "Ремонт", "intent": "обучение"}}
+    assert rv.topics_by_publication(db, full, site) == {
+        old: {"cluster": "Ремонт", "intent": "обучение", "asset": "чек-лист проверки котла"}}
     assert rv.topics_by_publication(db, full, Site(id=uuid.uuid4(), client_id=full)) == {}
 
 
@@ -897,9 +898,10 @@ def test_topic_of_two_sets_belongs_to_its_newest_group(db, full):  # noqa: F811
     topic_set(db, full, topic("remont a", cluster="Насосы", intent="покупка"))
     db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
     db.commit()
-    topic_set(db, full, topic("remont a", cluster="Котлы"), topic("remont b", cluster="Насосы"))
+    topic_set(db, full, topic("remont a", cluster="Котлы", asset="Свой расчет"), topic("remont b", cluster="Насосы"))
     site = db.scalar(select(Site).where(Site.client_id == full))
-    assert rv.topics_by_slug(db, full, site)["remont-a"] == {"cluster": "Котлы", "intent": "обучение"}
+    assert rv.topics_by_slug(db, full, site)["remont-a"] == {
+        "cluster": "Котлы", "intent": "обучение", "asset": "Свой расчет"}
 
 
 def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
@@ -908,7 +910,7 @@ def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
     topic_set(db, other, topic("statya b", cluster="Подготовка экспертных статей"))
     site = db.scalar(select(Site).where(Site.client_id == full))
     assert rv.topics_by_slug(db, full, site) == {
-        "statya-a": {"cluster": "Экспертные статьи", "intent": "обучение"}}
+        "statya-a": {"cluster": "Экспертные статьи", "intent": "обучение", "asset": "чек-лист проверки котла"}}
 
 
 def test_renamed_group_raises_its_new_topics(db, full, monkeypatch):  # noqa: F811
@@ -1099,3 +1101,92 @@ def test_found_pages_belong_to_the_connected_counter_of_the_client(db, full):  #
     conns.get(db, full).status = "revoked"
     db.commit()
     assert rv.found_pages(db, full, MONDAY) == []
+
+
+# ---- какие статьи работают у этого клиента (Issue #2070) ------------------------------------------------------------
+
+WORKS_LAST = date(2026, 11, 21)  # за десять дней до 1 декабря
+WORKS_FIRST = WORKS_LAST - 89 * DAY
+
+
+def put_articles(db, cid, titles, visits, day=WORKS_FIRST - DAY, host="site1.example.ru", tag="s"):  # noqa: F811
+    """Статьи с заголовками titles и их визиты из поиска за один день окна."""
+    pids = [published(db, cid, "%s-%d" % (tag, i), day, url="https://%s/%s-%d/" % (host, tag, i))
+            for i in range(len(titles))]
+    for pid, title in zip(pids, titles, strict=True):
+        db.execute(Article.__table__.update().values(title=title).where(
+            Article.id == db.get(Publication, pid).article_id))
+    db.commit()
+    return dict(zip(pids, visits, strict=True))
+
+
+def put_window(db, cid, visits, skip=()):  # noqa: F811
+    put_days(db, cid, "metrika", WORKS_FIRST, WORKS_LAST, (500, None), skip=skip)
+    db.add_all(ArticleDayPage(client_id=cid, source="metrika", day=WORKS_LAST, publication_id=pid, visits=n)
+               for pid, n in visits.items() if n)
+    db.commit()
+
+
+PRICED = ["Цены на окна %d-й год" % i for i in range(10)] + ["Окна"] * 10
+
+
+def test_works_names_the_kind_of_articles_people_find(db, full):  # noqa: F811
+    got = put_articles(db, full, PRICED, [3] * 10 + [0] * 10)
+    put_window(db, full, got)
+    said = {"status": "ok", "articles": 20, "need": 20, "more": ["price", "number"], "less": []}
+    assert rv.works(db, full, MONDAY) == said
+    assert rv.works(db, full, date(2026, 12, 7)) == said  # весь месяц вывод один
+    assert rv.works(db, full, date(2027, 1, 4))["status"] == "no_data"  # в январе окно другое, его дней еще нет
+
+
+def test_works_of_two_clients_do_not_mix(db, full):  # noqa: F811
+    """Тот же счетчик и сайт у соседа, а работает у него обратное."""
+    other = make_client(db, n=2, counter=COUNTER)
+    put_window(db, full, put_articles(db, full, PRICED, [3] * 10 + [0] * 10))
+    put_window(db, other, put_articles(db, other, PRICED, [0] * 10 + [3] * 10))
+    assert (rv.works(db, full, MONDAY)["more"], rv.works(db, full, MONDAY)["less"]) == (["price", "number"], [])
+    assert (rv.works(db, other, MONDAY)["more"], rv.works(db, other, MONDAY)["less"]) == ([], ["price", "number"])
+
+
+def test_works_reads_topic_and_industry_of_the_article(db, full):  # noqa: F811
+    got = put_articles(db, full, ["Окна"] * 20, [3] * 10 + [0] * 10)
+    topic_set(db, full, *[dict(topic("s %d" % i, intent="сравнение" if i < 10 else "обучение"),
+                               asset="Свой расчет: x" if i < 10 else "Общая тема: x") for i in range(20)])
+    winners = [db.get(Publication, pid).article_id for pid, n in got.items() if n]
+    db.execute(Article.__table__.update().values(segment="Клиники").where(Article.id.in_(winners)))
+    db.commit()
+    put_window(db, full, got)
+    assert rv.works(db, full, MONDAY) == {"status": "ok", "articles": 20, "need": 20,
+                                          "more": ["compare", "calc", "industry"], "less": ["learn", "general"]}
+
+
+@pytest.mark.parametrize("spoil", ["young", "withdrawn", "unseen_host", "same_address"])
+def test_works_judges_only_articles_that_could_be_found(db, full, spoil):  # noqa: F811
+    """Последнюю из двадцати статей судить нельзя: сравнения нет, а не «ее не находят»."""
+    got = put_articles(db, full, PRICED[:-1], [3] * 10 + [0] * 9)
+    if spoil == "young":
+        put_articles(db, full, ["Окна"], [0], day=WORKS_FIRST, tag="new")
+    elif spoil == "withdrawn":
+        (pid,) = put_articles(db, full, ["Окна"], [0], tag="gone")
+        db.get(Article, db.get(Publication, pid).article_id).withdrawn_at = NOW
+    elif spoil == "unseen_host":
+        put_articles(db, full, ["Окна"], [0], host="blog.site1.example.ru", tag="far")
+    else:
+        pid = next(iter(put_articles(db, full, ["Окна"], [0], day=WORKS_FIRST - 9 * DAY, tag="old")))
+        db.get(Publication, pid).url = "https://site1.example.ru/s-15/"  # адрес заняла более поздняя статья
+    db.commit()
+    put_window(db, full, got)
+    assert rv.works(db, full, MONDAY) == {"status": "early", "articles": 19, "need": 20, "more": [], "less": []}
+
+
+def test_works_waits_for_every_day_and_for_the_counter(db, full):  # noqa: F811
+    got = put_articles(db, full, PRICED, [3] * 10 + [0] * 10)
+    put_window(db, full, got, skip=(WORKS_FIRST + 5 * DAY,))
+    empty = {"status": "no_data", "articles": 0, "need": 20, "more": [], "less": []}
+    assert rv.works(db, full, MONDAY) == empty
+    db.execute(ArticleDay.__table__.delete())
+    put_window(db, full, got)
+    assert rv.works(db, full, MONDAY)["status"] == "ok"
+    conns.get(db, full).status = "revoked"
+    db.commit()
+    assert rv.works(db, full, MONDAY) == empty

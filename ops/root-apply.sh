@@ -51,8 +51,8 @@ src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(stat -c '%u' "$src") == 0 && $(stat -c '%a' "$src") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src должен принадлежать root и быть закрыт для записи другим (используйте короткую команду из «Передать ops на сервер»)"
 units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer echo-audit-retention.service echo-audit-retention.timer echo-ai-probe.service echo-ai-probe.timer echo-publisher.service echo-publisher.timer echo-ai-bots.service echo-ai-bots.socket echo-watch.service echo-watch.timer echo-upkeep.service echo-upkeep.timer)
 # unit-файлы, которые в архиве лежат рядом со скриптом (их первым ставил launch-setup.sh)
-root_units=(echo-api.service echo-backup.service)
-for f in deploy-switch echo-ctl echo-backup echo-watch echo-upkeep echo-api.service echo-backup.service Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
+root_units=(echo-api.service echo-backup.service echo-backup.timer)
+for f in deploy-switch echo-ctl echo-backup echo-watch echo-upkeep echo-api.service echo-backup.service echo-backup.timer Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
 for f in "${units[@]}" caddy-echo.conf; do [[ -f "$src/systemd/$f" && ! -L "$src/systemd/$f" ]] || fail "рядом нет systemd/$f"; done
 bash -n "$src/deploy-switch"
 [[ "$(head -n 1 "$src/deploy-switch")" == '#!/bin/bash' ]] || fail "deploy-switch из архива: первая строка не #!/bin/bash"
@@ -185,12 +185,12 @@ if (( dry )); then
 План (изменения не выполняются):
 - Копия прежних файлов в /var/backups/echo-root-apply/<время>.
 - /opt/echo/bin/deploy-switch (переключение релизов, Issue #392): замена атомарная (rename), перед ней ожидание окончания идущего выката (блокировка /run/echo/deploy-switch.lock), после нее проверка от echo-deploy (status отвечает, неизвестная команда отвергается), при отказе возвращается прежний файл.
-- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; таймер копий ставит launch-setup.sh), unit-файлы echo-notify, echo-token-health, echo-audit-retention и echo-ai-probe в /etc/systemd/system (только если отличаются).
+- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий), unit-файлы echo-notify, echo-token-health, echo-audit-retention и echo-ai-probe в /etc/systemd/system (только если отличаются).
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - /opt/echo/bin/echo-watch и unit-файлы echo-watch (сторож служб и оповещения о сбоях, Issue #628): таймер echo-watch.timer включается.
 - /opt/echo/bin/echo-upkeep и unit-файлы echo-upkeep (еженедельное обновление системы, docs/SERVER-UPKEEP.md): echo-upkeep.timer включается, само обновление сейчас не запускается.
 - /etc/systemd/system/caddy.service.d/echo.conf: упавший Caddy поднимается сам (Issue #2047). Caddy не перезапускается.
-- unit-файлы echo-api и echo-backup в /etc/systemd/system (Issue #314): echo-api НЕ перезапускается, настройки запуска и песочницы действуют со следующего выката.
+- unit-файлы echo-api и echo-backup (служба и таймер) в /etc/systemd/system (Issue #314): echo-api НЕ перезапускается, настройки запуска и песочницы действуют со следующего выката; таймер копий берет новое расписание сразу, но не включается, если был выключен.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - Включение echo-audit-retention.timer (раз в сутки очистка заявок аудита старше 365 дней; пока нет заявок, ничего не удаляет).
 - Включение echo-ai-probe.timer (раз в час днем контрольные вопросы нейросетям; пока ECHO_AI_PROBE_MODE не live и замер не включен в админке, служба сразу выходит, платных запросов нет).

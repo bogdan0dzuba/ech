@@ -72,7 +72,7 @@ OPS_UNITS = ("echo-notify.service", "echo-notify.timer", "echo-token-health.serv
              "echo-ai-bots.service", "echo-ai-bots.socket", "echo-watch.service", "echo-watch.timer",
              "echo-upkeep.service", "echo-upkeep.timer")
 OPS_APPLIED = {"ops/" + f for f in ("root-apply.sh", "deploy-switch", "echo-ctl", "echo-backup", "echo-watch", "echo-upkeep",
-                                    "echo-backup.service", "Caddyfile", "echo-sysupdate", "sysupdate_verify.py")
+                                    "echo-backup.service", "echo-backup.timer", "Caddyfile", "echo-sysupdate", "sysupdate_verify.py")
                } | {"ops/systemd/" + f for f in (*OPS_UNITS, "caddy-echo.conf")}
 # На сервер не попадают вовсе (их нет в архиве ops/pack-ops.sh): тесты, описание и то, что исполняет сам sysupdate.yml в Actions
 OPS_GITHUB_RE = re.compile(r"^ops/(test-[\w-]+\.sh|test_\w+\.py|README\.md|pack-ops\.sh|redact-status\.sh)$")

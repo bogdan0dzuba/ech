@@ -10,7 +10,7 @@ import re
 import sys
 import time
 
-MAX_AGE_H = 36  # тот же предел, что в echo-backup verify-remote и server-verify
+MAX_AGE_H = 8  # копия каждые 3 часа; тот же предел в echo-backup, echo-watch и server-verify
 DRILL_MAX_DAYS = 9  # проверка восстановления боевой копии идет раз в неделю (backup-drill.yml): неделя и два дня запаса
 WATCH_MAX_MIN = 45  # сторож ходит раз в 10 минут, один проход не дольше 15 (echo-watch.service)
 CHANNEL_MAX_H = 3  # Telegram спрашивается каждый проход: один сбой связи не тревога

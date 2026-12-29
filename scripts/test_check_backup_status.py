@@ -98,15 +98,15 @@ class Check(unittest.TestCase):
         self.assertEqual(C.evaluate("== служба\necho-api: active=active\n", NOW)[0], 2)
 
     def test_stale_last_ok(self):
-        code, msgs = C.evaluate(status(last=NOW - 37 * 3600), NOW)
+        code, msgs = C.evaluate(status(last=NOW - 9 * 3600), NOW)
         self.assertEqual(code, 1)
-        self.assertTrue(any("старше 36" in m for m in msgs))
+        self.assertTrue(any("старше 8" in m for m in msgs))
 
     def test_stale_remote_ok(self):
-        self.assertEqual(C.evaluate(status(remote=NOW - 40 * 3600), NOW)[0], 1)
+        self.assertEqual(C.evaluate(status(remote=NOW - 9 * 3600), NOW)[0], 1)
 
-    def test_boundary_36h_still_ok(self):
-        self.assertEqual(C.evaluate(status(last=NOW - 36 * 3600, remote=NOW - 36 * 3600), NOW)[0], 0)
+    def test_boundary_8h_still_ok(self):
+        self.assertEqual(C.evaluate(status(last=NOW - 8 * 3600, remote=NOW - 8 * 3600), NOW)[0], 0)
 
     def test_missing_marks(self):
         for kw in ({"last": None}, {"remote": None}, {"restore": None}, {"key": None}):

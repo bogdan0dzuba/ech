@@ -34,7 +34,7 @@ UPKEEP_LOCK=/run/echo/upkeep.lock
 UPKEEP_TIMER=/etc/systemd/system/echo-upkeep.timer
 UPKEEP_OFF=/etc/echo/upkeep.off
 UPKEEP_MAX_AGE=777600   # 9 суток: недельный запуск и запас
-BACKUP_MAX_AGE=129600   # 36 часов, как в scripts/check_backup_status.py
+BACKUP_MAX_AGE=28800   # 8 часов (копия каждые 3 часа), как в echo-backup и scripts/check_backup_status.py
 CONFIRM=540    # база, Caddy, API, таймер: сообщать, если беда держится до следующего планового прохода
 CALM=1800      # «прошло» после получаса порядка: мигающая беда не пишет «прошло» и снова о себе по кругу
 REPEAT=86400
@@ -245,7 +245,7 @@ run() {
     check api_db "$CONFIRM" "кабинет работает, но не видит базу, хотя база отвечает" api_db_ok
   fi
   check key 0 "нет файла ключа шифрования token.env" key_ok
-  [[ ! -f $BACKUP_CONF ]] || check backup 0 "нет успешной резервной копии за последние 36 часов" backup_ok
+  [[ ! -f $BACKUP_CONF ]] || check backup 0 "нет успешной резервной копии за последние 8 часов" backup_ok
   [[ ! -f $UPKEEP_TIMER || -e $UPKEEP_OFF ]] || check upkeep 0 "система не обновлялась больше 9 дней (docs/SERVER-UPKEEP.md)" upkeep_ok
   check hold 0 "есть замороженные пакеты, они не обновляются (apt-mark showhold, docs/SERVER-UPKEEP.md)" no_holds
   check disk_low "$CONFIRM" "место на диске кончается: занято $DISK_LOW% или больше (docs/TELEGRAM.md, «Сторож служб»)" disk_low_ok

@@ -179,8 +179,11 @@ def _price_sha(db: Session, client_id, item) -> str | None:
     return prices.sha_for(db, client_id, item.title, description, item.body_md or item.html)
 
 
-def _post_sha(db: Session, client_id, post) -> str | None:
-    return prices.sha_for(db, client_id, post.body, post.cover)
+def _post_sha(db: Session, client_id, post, art) -> str | None:
+    """Пост берут из слов статьи, и приходит он в том числе после смены брифа (решение 1753): верны для него те же цены,
+    что для статьи. Статья о ценах не говорит: цены этого дня."""
+    sha = prices.sha_for(db, client_id, post.body, post.cover)
+    return art.price_sha if sha and art.price_sha else sha
 
 
 def note_prices(db: Session, client_id, art, item) -> None:
@@ -193,7 +196,7 @@ def note_prices(db: Session, client_id, art, item) -> None:
                                                        ArticleVariant.price_sha.is_(None))).all():
         new = posts.get(var.channel)
         if new is not None and new.content_sha256 == var.content_sha256 and not _started(_pub(db, art.id, var.channel)):
-            var.price_sha = _post_sha(db, client_id, new)
+            var.price_sha = _post_sha(db, client_id, new, art)
 
 
 def import_article(db: Session, client_id, item: ImportedArticle, *, now: datetime) -> ImportResult:
@@ -234,7 +237,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
               merge_sha=item.merge_sha, ymyl=item.ymyl)
         if restore_guard.was_unaccepted(db, client_id, item.slug):  # решение клиента могло пропасть вместе с базой
             audit(db, client_id, restore_guard.CLIENT_DECIDES, role="system", object_id=art.id, now=now)
-        refused = _sync_variants(db, client_id, art, item, now, article_changed=False, need_check=need_check, accepted=True)
+        refused = _sync_variants(db, client_id, art, item, now, article_changed=False, need_check=need_check)
         return ImportResult("created", art.id, refused_channels=refused)
 
     site = _pub(db, art.id, "site")
@@ -277,8 +280,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.withdrawn_at, art.updated_at = None, now
         audit(db, client_id, "article_readmitted", role="system", object_id=art.id, now=now, sha=item.content_sha256,
               merge_sha=item.merge_sha)
-    refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed, need_check=need_check,
-                             accepted=article_changed or readmitted)
+    refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed, need_check=need_check)
     if article_changed:
         return ImportResult("updated", art.id, refused_channels=refused)
     if refused:  # вариант в начатом канале не принят: нужен человек, код выхода 3, как и без снятия
@@ -433,8 +435,7 @@ def _file_removed_published(db: Session, client_id, art, now: datetime) -> Impor
     return ImportResult("refused", art.id, "file_removed_article_published")
 
 
-def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check, accepted) -> tuple[str, ...]:
-    """accepted: файл статьи принят заново, поэтому и цены прежних постов сверены с нынешним брифом."""
+def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check) -> tuple[str, ...]:
     refused = []
     current = {v.channel: v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))}
     wanted = {v.channel: v for v in item.variants}
@@ -447,7 +448,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
             if channel in wanted and not started:
                 new = wanted[channel]
                 var.origin, var.body, var.body_sha256 = "import", new.body, sha256_text(new.body)
-                var.format, var.cover, var.price_sha = new.format, new.cover, _post_sha(db, client_id, new)
+                var.format, var.cover, var.price_sha = new.format, new.cover, _post_sha(db, client_id, new, art)
                 var.content_sha256, var.updated_at = new.content_sha256, now
                 var.approved_sha256, var.approved_at, var.approved_by = None, None, None
                 audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
@@ -471,14 +472,15 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
                 refused.append(channel)
                 continue
             var.body, var.body_sha256, var.content_sha256 = new.body, sha256_text(new.body), new.content_sha256
-            var.format, var.cover, var.price_sha = new.format, new.cover, _post_sha(db, client_id, new)
+            var.format, var.cover, var.price_sha = new.format, new.cover, _post_sha(db, client_id, new, art)
             var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
             audit(db, client_id, "variant_content_changed", role="system", object_id=var.id, now=now, channel=channel)
         elif article_changed and var.approved_sha256 is not None and not started:
             # факты варианта взяты из статьи: новый текст статьи снимает согласование вариантов (14.6)
             var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
-        elif accepted and not started:
-            var.price_sha = _post_sha(db, client_id, new)
+        if not started and new.content_sha256 == var.content_sha256 and var.price_sha is None:
+            # пост принят до миграции 0170. Готовый отпечаток у прежнего файла не меняем и с новой статьей: цены в нем прежние
+            var.price_sha = _post_sha(db, client_id, new, art)
         if not started and (var.format, var.cover) != (new.format, new.cover):
             # файл прежний, а прежний релиз сервера этих полей или предмета не знал: согласовали этот же файл
             var.format, var.cover, var.updated_at = new.format, new.cover, now
@@ -487,7 +489,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
             continue
         var = ArticleVariant(id=uuid.uuid4(), client_id=client_id, article_id=art.id, channel=channel, body=new.body,
                              body_sha256=sha256_text(new.body), content_sha256=new.content_sha256, format=new.format, cover=new.cover,
-                             price_sha=_post_sha(db, client_id, new), created_at=now, updated_at=now)
+                             price_sha=_post_sha(db, client_id, new, art), created_at=now, updated_at=now)
         db.add(var)
         db.flush()
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,

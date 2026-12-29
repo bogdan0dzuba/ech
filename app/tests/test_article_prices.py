@@ -96,6 +96,8 @@ def test_price_sha_ignores_layout_and_sees_price():
     ("Обойдется в полтора миллиона", True), ("Платить в 2 этапа", True), ("Соотношение 2 к 1", False),
     ("Платформа на 2 этажа", False), ("Тысячи клиентов", False),
     ("Кухня за 150000 с монтажом", True), ("Кухня за 150 000 с монтажом", True), ("Кухня за 160000 с монтажом", False),
+    ("Кухня за 150.000 с монтажом", True), ("Кухня за 150&nbsp;000 с монтажом", True), ("за 5000 тенге", True),
+    ("за \u00a3500", True), ("это 1500 AED", True), ("Высота 2,5 м", False),
 ])
 def test_mentions(words, found):
     assert prices.mentions(words, prices.price_lines({"price_note": OLD + "\nс 2015 года\nзамер бесплатно"})) is found
@@ -437,27 +439,48 @@ def test_author_post_replaces_server_one_with_its_prices(db):
     assert db.scalar(select(ArticleVariant.price_sha)) == prices.price_sha({"price_note": OLD})
 
 
-def test_readmitted_article_brings_posts_to_new_prices(db):
+@pytest.mark.parametrize("again", ["rewritten", "readmitted"])
+def test_old_post_file_keeps_its_prices_when_article_is_accepted_anew(db, again):
+    """Статью приняли по новым ценам, а файл поста прежний: в нем старая цена, и сам он не уходит."""
     cid = make_client(db)
     save(db, cid, OLD)
-    ready(db, cid, variants=[post("От 150 000 рублей")])
+    user = consent(db, cid)
+    aid = ready(db, cid, variants=[post("От 150 000 рублей")])
     save(db, cid, NEW)
     c.withdraw_article(db, cid, "kak-vybrat", now=T0)
     db.commit()
-    assert imp(db, cid, variants=[post("От 150 000 рублей")]).status == "readmitted"
-    assert db.scalar(select(ArticleVariant.price_sha)) == prices.price_sha({"price_note": NEW})
+    body = "Кухня от 170 000 рублей." if again == "rewritten" else TEXT
+    assert imp(db, cid, body=body, variants=[post("От 150 000 рублей")]).status == (
+        "updated" if again == "rewritten" else "readmitted")
+    assert art(db).price_sha == prices.price_sha({"price_note": NEW})
+    assert db.scalar(select(ArticleVariant.price_sha)) == prices.price_sha({"price_note": OLD})
+    approve(db, cid, aid)
+    accept_post(db, cid, aid, user)
+    assert go()[0].calls == 1
+    assert send(db, aid) == STALE
 
 
-def test_unchanged_post_takes_new_prices_with_new_article(db):
+@pytest.mark.parametrize("first", [(), (post("Как выбрать"),)])
+def test_post_that_came_after_price_change_has_prices_of_its_article(db, first):
+    """Статья вышла, цена сменилась, и лишь потом добавили или поправили пост: он написан по словам статьи."""
+    cid, aid, user = with_post(db, *first, body=TEXT)
+    save(db, cid, NEW)
+    imp(db, cid, variants=[post("От 150 000 рублей")])
+    accept_post(db, cid, aid, user)
+    assert send(db, aid) == STALE
+    c.retry_failed(db, cid, pub(db, aid, "tg").id, user_id=user, role="admin", now=T0)  # цену проверил человек
+    db.commit()
+    assert send(db, aid)[:2] == (1, "published")
+
+
+def test_post_before_migration_gets_prices_with_new_article(db):
     cid = make_client(db)
     save(db, cid, OLD)
     ready(db, cid, variants=[post("От 150 000 рублей")])
-    save(db, cid, NEW)
-    imp(db, cid, variants=[post("От 150 000 рублей")])
-    old = db.scalar(select(ArticleVariant.price_sha))
-    assert old == prices.price_sha({"price_note": OLD})  # тот же файл: прежние цены
-    assert imp(db, cid, body="Кухня от 170 000 рублей.", variants=[post("От 150 000 рублей")]).status == "updated"
-    assert db.scalar(select(ArticleVariant.price_sha)) == prices.price_sha({"price_note": NEW})
+    db.execute(update(ArticleVariant).values(price_sha=None))
+    db.commit()
+    imp(db, cid, body="Кухня от 170 000 рублей.", variants=[post("От 150 000 рублей")])
+    assert db.scalar(select(ArticleVariant.price_sha)) == art(db).price_sha is not None
 
 
 # ---------- запрос на изменение в репозитории сайта ----------
@@ -546,6 +569,15 @@ def test_import_after_other_brief_edit_changes_nothing(db, tmp_path):
     save(db, cid, OLD, tone="Просто")
     assert outcome(tmp_path) == [("skipped", "brief_stale_unchanged")]
     assert state(db, art(db).id) == WAITING
+
+
+def test_rejected_article_does_not_call_human(db, tmp_path):
+    """Клиент отказался от статьи: останавливать нечего, импорт из-за цен не краснеет."""
+    cid = imported(db, tmp_path)
+    db.execute(update(Article).values(status="rejected", approved_sha256=None))
+    db.commit()
+    save(db, cid, NEW)
+    assert outcome(tmp_path) == [("skipped", "brief_stale_unchanged")]
 
 
 def test_price_returned_brings_article_back(db, tmp_path):

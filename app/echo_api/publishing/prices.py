@@ -8,6 +8,7 @@
 Цены это поле брифа «Цены» целиком и строки с суммами в разделах «Компания», «Услуги и товары», «Факты и ограничения».
 """
 import hashlib
+import html
 import re
 import unicodedata
 
@@ -20,8 +21,8 @@ PRICE_FIELD = "price_note"
 OTHER_FIELDS = ("company", "services", "facts")  # строки с суммами: многие пишут цену рядом с услугой
 
 # сумма: число и валюта рядом, знак валюты или слово «рублей»
-_MONEY = re.compile(r"[\u20bd\u20ac$]|\d\s*(?:тыс\.?|млн\.?|т\.)?\s*(?:р\b\.?|руб|коп\b|евро|доллар|юан|usd|eur|rub)"
-                    r"|\bрубл")
+_MONEY = re.compile(r"[\u20bd\u20ac$\u00a3\u00a5\u20b8\u20b4]|\d\s*(?:тыс\.?|млн\.?|т\.)?\s*(?:р\b\.?|руб|коп\b|евро|доллар|юан|"
+                    r"тенге|фунт|дирхам|лир\b|usd|eur|rub|gbp|cny|kzt|byn|aed|try\b)|\bрубл")
 # «от 200 тыс.», «150 тысяч», «150к»; в брифе это чаще число клиентов, а не цена
 _THOUSANDS = re.compile(r"\d(?:к|\s*(?:тыс(?:яч\w*)?|млн|миллион\w*|т\.?\s?р))\b")
 _WORD = re.compile(r"\b(?:цен[аыеуо]|ценой|ценам|ценах|прайс|стоимост|стоит\b|стоят\b|стоить\b|стоил|обойд|обходит|"
@@ -32,10 +33,10 @@ _FREE = re.compile(r"\bбесплатн")
 
 
 def _plain(text) -> str:
-    """Одинаковые по смыслу записи к одному виду: регистр, пробелы внутри чисел, буква U+0451, неразрывные пробелы."""
-    text = unicodedata.normalize("NFKC", str(text or "")).casefold().replace("\u0451", "\u0435")
+    """Одинаковые по смыслу записи к одному виду: регистр, разделители тысяч, буква U+0451, неразрывные пробелы."""
+    text = unicodedata.normalize("NFKC", html.unescape(str(text or ""))).casefold().replace("\u0451", "\u0435")
     text = "\n".join(re.sub(r"[^\S\n]+", " ", line).strip() for line in text.splitlines())
-    return re.sub(r"(?<=\d) (?=\d{3}(?!\d))", "", text)
+    return re.sub(r"(?<=\d)[ .,](?=\d{3}(?!\d))", "", text)
 
 
 def price_lines(data: dict | None) -> list[str]:

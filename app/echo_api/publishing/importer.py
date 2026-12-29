@@ -480,7 +480,7 @@ def _stale_brief(db, client_id, parsed: ParsedArticle, *, now: datetime) -> Impo
     if previous.content_sha256 != parsed.content_sha256:
         withdraw_article(db, client_id, parsed.slug, now=now, reason="brief_stale")
         return ImportResult("refused", previous.id, "brief_stale")
-    if prices.changed(db, previous) and not out_of_reach(db, client_id, previous.id):
+    if previous.status != "rejected" and prices.changed(db, previous) and not out_of_reach(db, client_id, previous.id):
         # файл прежний, но в нем цены, которых в брифе больше нет (Issue #388): ждет новой версии
         withdraw_article(db, client_id, parsed.slug, now=now, reason="price_changed")
         return ImportResult("refused", previous.id, "price_changed")

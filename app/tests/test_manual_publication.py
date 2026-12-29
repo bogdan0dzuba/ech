@@ -313,6 +313,18 @@ def test_requires_login_and_owner_only_for_changes(owner, db):
     assert pub(db, aid).mode == "auto"
 
 
+def test_undone_mark_is_not_offered_back_to_automation(owner, db):
+    """Отметили «вышло», не открывая текста, и отметку отменили: вернуть строку автоматике кабинет не предлагает."""
+    web, cl = owner
+    aid = api_article(db, cl)
+    assert post(web, aid, "take").json() == {"taken": True}
+    assert post(web, aid, "published", url=ART_URL).json() == {"published": True}
+    c.undo_manual_published(db, cl.id, pub(db, aid).id, reason="не тот адрес", user_id=None, now=T0)
+    db.commit()
+    assert web.get(f"{URL}/{aid}/manual").json()["rows"][0]["can_release"] is False
+    assert post(web, aid, "release").json() == {"error": "text_shown"}
+
+
 def test_manual_cabinet_flow_and_published_list(owner, db):
     web, cl = owner
     aid = api_article(db, cl)

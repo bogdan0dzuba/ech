@@ -421,7 +421,8 @@ def known_text(art: Article, body: str) -> str:
 
 def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
     """Запрос к нейросети и проверка ответа. Без базы. Неподходящий ответ исправляется, пока есть попытки."""
-    messages, cost, error, tried = list(job.messages), 0, "format", []
+    messages, cost, error = list(job.messages), 0, "format"
+    tried: list[str] = []
     for _ in range(job.tries):
         try:
             reply = chat(key, job.price, messages, job.max_tokens)

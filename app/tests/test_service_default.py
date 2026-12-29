@@ -15,7 +15,7 @@ from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, ma
 from test_service_package import make_pkg, plan_of, publish
 from test_work_access import pay
 
-from echo_api import client_overview, client_progress
+from echo_api import article_card, client_overview, client_progress
 from echo_api import service_activation as sa
 from echo_api import service_package as sp
 from echo_api.database import session_factory
@@ -660,6 +660,9 @@ def test_accepted_article_without_update_goes_out_after_restore(db):
     for step in range(1, 4):  # первый проход сверяет строку с сайтом после восстановления, отправляет следующий
         run(platform, at=T0 + timedelta(minutes=20 * step))
     assert pub(db, aid).status == "published" and platform.count(pub(db, aid).idempotency_key) == 1
+    art = db.get(Article, aid, populate_existing=True)
+    history = article_card._history(db, client.id, art, [pub(db, aid)])
+    assert "article_restore_waits" not in [h["kind"] for h in history]  # вышла: новой версии не будет
 
 
 @pytest.mark.parametrize("event", service_publication.DECIDED)

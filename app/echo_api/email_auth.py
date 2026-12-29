@@ -8,7 +8,8 @@
   20 в час и 60 в сутки; на всю службу 300 отправленных писем с кодом входа в сутки (квота Postbox; запросы на
   адреса без допуска, которым письмо не уходит, в него не идут, но ответ при достижении один для всех);
 - у привязки почты свои пределы: 5 кодов в час и 10 в сутки на аккаунт, 50 писем в сутки на службу. Письма и неверные
-  попытки привязки не расходуют пределы службы для входа, и наоборот; пределы адреса и IP у них общие;
+  попытки привязки не расходуют пределы службы для входа, и наоборот; пределы адреса и IP у них общие. При слиянии
+  аккаунтов счет переходит к оставшемуся (auth_service._move_code_counts);
 - потолок подбора: после 20 неверных попыток на адрес за сутки по всем кодам входа и привязки ввод отвечает
   rate_limited до выхода старых попыток из окна; первая попытка каждого кода идет без потолка (свежий код человека
   работает), так что бюджет подбора не больше 20 + 30 = 50 в сутки (шанс 5 из 100 000). Новый код не гасит
@@ -35,6 +36,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import mail
 from echo_api import yandex_oauth as y
+from echo_api.db_locks import person_first
 from echo_api.models import EmailChallenge, now
 
 CODE_TTL = timedelta(minutes=15)
@@ -209,6 +211,8 @@ def start(db: Session, purpose: str, email: str, ip: str | None, consent_version
     current = now()
     iph = ip_hash(ip)
     _lock(db, email, iph, user_id)
+    if user_id is not None:
+        person_first(db, user_id)  # раньше строк кодов: слияние аккаунтов держит человека и ждет их
     db.execute(delete(EmailChallenge).where(EmailChallenge.created_at < current - KEEP_ROWS))
     pair = (EmailChallenge.email == email, EmailChallenge.ip_hash == iph)
     last = db.scalar(select(func.max(EmailChallenge.created_at)).where(*pair))

@@ -2,6 +2,7 @@
 
 Сотрудник (web) выпускает ссылку, клиент (phone) ставит приложение на поддельном GitHub и возвращается на страницу.
 Настоящих репозиториев и запросов наружу нет."""
+import base64
 import hashlib
 import json
 import re
@@ -924,6 +925,14 @@ def test_two_links_in_two_tabs_keep_their_returns_and_lists(web, owner, phone, f
     assert listed(phone, one).status_code == 200 and listed(phone, two).status_code == 200
     assert choose(phone, one).status_code == 200
     assert listed(phone, two).status_code == 200  # свой список первая убрала, чужой на месте
+
+
+@pytest.mark.parametrize("moment", ["1e17", "1e400", '"x"', "[]"])
+def test_unreadable_attempt_cookie_is_an_ordinary_refusal(phone, moment):
+    kept = base64.urlsafe_b64encode(b'{"t":%s}' % moment.encode()).decode().rstrip("=") + ".x"
+    phone.cookies.set(ag.COOKIE + "_" + "a" * 32, "n~" + kept)
+    r = phone.get("/auth/github/callback", params={"code": "c"})
+    assert r.status_code == 303 and r.headers["location"] == "/access-link?github=state_invalid"
 
 
 def test_return_without_state_belongs_to_the_last_started_link(web, owner, phone, fake, db):  # noqa: F811

@@ -977,6 +977,55 @@ def test_link_code_keeps_limits_of_address_and_network(web, box, db):
     assert e.value.retry_after <= 900
 
 
+@pytest.mark.parametrize("stays", ["other", "current"])
+def test_account_merge_keeps_link_code_counts(web, box, db, stays):
+    """Человек один и тот же: после слияния его счет кодов прежний, а выданные раньше коды погашены."""
+    main = TestClient(app, follow_redirects=False, client=("10.25.0.9", 1))
+    email_login(main, box, "main@mail.ru")
+    age(db, 61)
+    if stays == "other":
+        db.add(Site(client_id=db.scalar(select(Membership.client_id)), url="https://m.ru", engine="other"))
+        db.commit()
+    sign_in(web)
+    mine = db.scalar(select(AppUser.id).where(AppUser.yandex_uid == "1001"))
+    gone = mine if stays == "other" else db.scalar(select(AppUser.id).where(AppUser.id != mine))
+    old = ea.start(db, "link", "old@mail.ru", "10.25.0.1", user_id=gone)
+    for i in range(3):
+        assert link_email(web if stays == "other" else main, "n%d@mail.ru" % i).status_code == 200
+    assert link_email(web, "main@mail.ru").status_code == 200
+    assert link_verify(web, box.code("main@mail.ru")).json() == {"ok": True, "merged": True}
+    db.expire_all()
+    left = db.scalar(select(AppUser.id))
+    assert count(db, AppUser) == 1 and (left == mine) == (stays == "current")
+    r = link_email(web, "more@mail.ru")
+    assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "link", old.flow, old.code, user_id=left)
+
+
+def test_code_request_waits_for_account_merge(web, box, db):
+    """Запрос кода и слияние того же человека идут по очереди, без взаимной блокировки."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_service_default import waiting_for_lock
+
+    uid, keep = people(db, 2)
+    ea.start(db, "link", "old@mail.ru", "10.26.0.1", user_id=uid)
+    age(db, 2 * 86400)
+
+    def ask():
+        with session_factory()() as own:
+            return ea.start(own, "link", "new@mail.ru", "10.26.0.2", user_id=uid)
+
+    with session_factory()() as holder, ThreadPoolExecutor(1) as pool:
+        users = {u.id: u for u in holder.scalars(select(AppUser).where(AppUser.id.in_([uid, keep])).with_for_update())}
+        got = pool.submit(ask)
+        waited = waiting_for_lock(db)
+        svc._move_code_counts(holder, users[uid], users[keep])
+        holder.commit()
+        assert waited and got.result(20).code
+
+
 def test_parallel_link_requests_do_not_pass_account_limit(web, box, db):
     uid = people(db, 1)[0]
     results = []

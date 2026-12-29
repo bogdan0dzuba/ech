@@ -336,7 +336,8 @@ def test_towns_and_plain_words_stay(text):
 @pytest.mark.parametrize("town", [
     "Березовский", "Йошкар-Ола", "Сергиев Посад", "Великие Луки", "Нарьян-Мар", "г. Берёзовский", "город Кропоткин",
     "г.Нижний Ломов", "ВЕЛИКИЕ ЛУКИ", "Березовский (Свердловская область)", "Казань и Березовский",
-    "Березовский — Екатеринбург", "\n- Березовский\n2. Сергиев Посад"])
+    "Березовский — Екатеринбург", "\n- Березовский\n2. Сергиев Посад",
+    "Свердловская область: Березовский", "Краснодарский край: Кропоткин, Тихорецк"])
 def test_client_town_that_looks_like_a_surname_stays(town):
     """Проход глазами клиента 29.12: в «Регионах» брифа вместо города автор видел «ИМЯ1»."""
     towns = f"Екатеринбург, {town}; Москва"
@@ -367,6 +368,17 @@ def test_town_stays_only_in_the_field_of_towns(facts, hidden):
     assert (fields["regions"], fields["facts"]) == ("Березовский", hidden)
     assert Labels().hide(facts, keep=brief.public_words(data)) == hidden
     assert Labels().hide(facts, keep=brief.public_words(data), ask=True) == hidden
+
+
+@pytest.mark.parametrize("towns", [
+    "Екатеринбург, директор — Березовский", "Екатеринбург, мастер, Березовский", "Екатеринбург, звоните - Кропоткин",
+    "Менеджер по Уралу - Березовский", "Менеджер по Уралу: Березовский", "Мастер\nБерезовский", "Кропоткин, директор",
+    "Екатеринбург, Березовский, стаж 5 лет", "Юрист, Свердловская область: Березовский",
+    "Екатеринбург, хирург, Березовский"])
+def test_worker_among_the_towns_is_hidden(towns):
+    """Вторая приемка PR 1970: рядом с работником «Березовский» может быть фамилией, даже в поле «Регионы»."""
+    hidden = Labels().hide(towns, keep=labels.public_words("Окна", towns), towns=True)
+    assert "Березовский" not in hidden and "Кропоткин" not in hidden, hidden
 
 
 def test_person_inside_the_list_of_towns_is_hidden():

@@ -425,6 +425,8 @@ describe("счетчик и сайт ведет «Настройка сайта�
     ["список счетчиков неполный", {}, many, own],
     ["доступ по ссылке клиента", {}, empty, linked],
     ["создание счетчика не предложено", { getSiteSetup: vi.fn().mockResolvedValue(off({ offer: { version: "1", actions: [] } })) }, empty, own],
+    ["ответ настройки о другом сайте", { getSiteSetup: vi.fn().mockResolvedValue(off({ site: "https://other.example" })) }, empty, own],
+    ["настройка закончена", { getSiteSetup: vi.fn().mockResolvedValue(off({ status: "done" })) }, empty, own],
     ["обслуживание остановлено", { getSiteSetup: vi.fn().mockResolvedValue(off({ held: true })) }, empty, own],
   ])("%s: новый счетчик не предлагаем, действуют прежние слова", async (_name, over, d, m) => {
     await start("/connect?step=metrika", over, d, m);
@@ -438,6 +440,13 @@ describe("счетчик и сайт ведет «Настройка сайта�
     await start("/connect?step=done&guided=1", {}, d);
     expect(await screen.findByText(/^Метрика и Вебмастер: нажмите «Настроить сайт».*если понадобится ваш шаг, напишем какой\.$/)).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/руками не нужно|остальное сделаем мы/);
+  });
+
+  it("последний шаг: счетчик и сайт уже выбраны, «Настроить сайт» не предлагаем", async () => {
+    await start("/connect?step=done&guided=1", {}, empty, { ...own, site: { ...own.site!, metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" } });
+    await screen.findByRole("heading", { name: "Подключение сохранено" });
+    await waitFor(() => expect(document.body.textContent).not.toContain("Проверяем ход"));
+    expect(screen.queryByRole("link", { name: "Настроить сайт" })).toBeNull();
   });
 
   it("последний шаг: чужой счетчик на сайте, обещаем только Вебмастер", async () => {

@@ -7,7 +7,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
-import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult, WebmasterStatus } from "../api/types";
+import type { DiscoverResponse, Engine, Me, MetrikaCounter, SiteProbe, SourceResult, WebmasterHost, WebmasterStatus } from "../api/types";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { checkSiteUrl } from "../domain/url";
 import { beginConnect } from "../auth/login";
@@ -648,6 +648,25 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const startCounter = !savedCounter && siteProbe?.status === "ok" && siteProbe.counters.status === "not_in_html" ? startLead(me, setupNow, "counter_create") : null;
   const startHost = savedHost ? null : startLead(me, setupNow, "webmaster_add");
   const toStart = startCounter ?? startHost;
+  const counterRow = (c: MetrikaCounter) => (
+    <>
+      <b>{c.name}</b> <span className="mono xs muted">№ {c.id}</span>
+      <div className="sub">{c.site}</div>
+      {resourceKind(c) !== "foreign" && (c.fits === true || c.suggested || (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
+    </>
+  );
+  const hostRow = (h: WebmasterHost) => (
+    <>
+      <b>{h.url.replace(/^https?:\/\//, "")}</b>{" "}
+      {h.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Вебмастере</Badge>}
+      {resourceKind(h) !== "foreign" && (h.fits === true || h.suggested || (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
+      {!h.verified && resourceKind(h) !== "foreign" && (
+        <div className="sub">
+          Выбрать нельзя, пока сайт не подтвержден в Вебмастере. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>
+        </div>
+      )}
+    </>
+  );
   const verifyShown = showVerify && !(hostLead && savedHost === null && !hostLead.manual);
   const counterAuto = counter === null && counterValue !== null && counterValue === counterSplit?.sole?.id;
   const hostAuto = host === null && hostValue !== null && hostValue === hostSplit?.sole?.id;
@@ -785,11 +804,14 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                   </div>
                 )}
                 {counterLead ? (
-                  counterLead.manual && (
-                    <p className="small muted">
-                      Не получается: <Link to={guideUrl(GUIDE.metrikaCreate)}>как создать и поставить счетчик самому</Link>.
-                    </p>
-                  )
+                  <>
+                    {counterLead.manual && (
+                      <p className="small muted">
+                        Не получается: <Link to={guideUrl(GUIDE.metrikaCreate)}>как создать и поставить счетчик самому</Link>.
+                      </p>
+                    )}
+                    {!leads.metrika && <OthersToggle items={counterSplit?.hidden ?? []} idOf={(x) => x.id} render={counterRow} />}
+                  </>
                 ) : (
                   <ResourceBlock
                     result={disc.data.metrika}
@@ -844,13 +866,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                     staleWhat={(c) => <>Выбранный счетчик «{c.name}» № {c.id}</>}
                     staleNone={<>Подходящего счетчика на аккаунте нет: добавьте счетчик этого сайта на аккаунт Яндекса или подключите Метрику позже.</>}
                     replaceLabel={(c) => <>«{c.name}» № {c.id}</>}
-                    render={(c) => (
-                      <>
-                        <b>{c.name}</b> <span className="mono xs muted">№ {c.id}</span>
-                        <div className="sub">{c.site}</div>
-                        {resourceKind(c) !== "foreign" && (c.fits === true || c.suggested || (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
-                      </>
-                    )}
+                    render={counterRow}
                   />
                 )}
                 {metrikaNoFit && <OtherAccount service="yandex" busy={busy} onSwitch={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))} />}
@@ -916,6 +932,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                 {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
                 {hostLead && savedHost === null && <LeadBanner lead={hostLead} />}
                 {!hostLead && (!rightsProblem || rightsSaid) && !(wmLead && savedHost !== null) && <WebmasterVerdictBanner verdict={wv} listed={disc.data.webmaster.status === "ok"} />}
+                {hostLead && !wmLead && <OthersToggle items={hostSplit?.hidden ?? []} idOf={(x) => x.id} render={hostRow} />}
                 {!hostLead && (
                   <ResourceBlock
                     result={disc.data.webmaster}
@@ -942,18 +959,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                     staleWhat={(h) => <>Выбранный сайт {h.url.replace(/^https?:\/\//, "")}</>}
                     staleNone={<>Подходящего сайта в Вебмастере нет: добавьте сайт клиента в Вебмастер и подтвердите его, или подключите Вебмастер позже.</>}
                     replaceLabel={(h) => <>{h.url.replace(/^https?:\/\//, "")}</>}
-                    render={(h) => (
-                      <>
-                        <b>{h.url.replace(/^https?:\/\//, "")}</b>{" "}
-                        {h.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Вебмастере</Badge>}
-                        {resourceKind(h) !== "foreign" && (h.fits === true || h.suggested || (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
-                        {!h.verified && resourceKind(h) !== "foreign" && (
-                          <div className="sub">
-                            Выбрать нельзя, пока сайт не подтвержден в Вебмастере. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>
-                          </div>
-                        )}
-                      </>
-                    )}
+                    render={hostRow}
                   />
                 )}
                 {webmasterNoFit && <OtherAccount service="yandex" busy={busy} onSwitch={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))} />}

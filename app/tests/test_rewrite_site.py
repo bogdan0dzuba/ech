@@ -111,7 +111,8 @@ def test_new_file_from_the_repository(site, db, status, withdrawn, kept):
 
 @pytest.mark.parametrize("blocks,title,code", [
     ({"2": P * 4 + " Подробнее: https://evil.example/x"}, "", "article_link"),
-    ({"2": P * 4 + " Бот @kuhni"}, "", "article_link"),
+    ({"2": P * 4 + " Бот @kuhni"}, "", "article_link"), ({"2": P * 4 + " Подробнее на evil.ru"}, "", "article_link"),
+    ({"2": P * 4 + " tg://resolve"}, "", "article_link"), ({}, "Высота на evil.ru", "article_link"),
     ({"2": P * 4 + " <script>x</script>"}, "", "format"), ({"2": "# Заголовок\n\n" + P * 4}, "", "format"),
     ({"99": "нет такого"}, "", "format"), ({"2": P * 4 + " Всего 5 000 руб."}, "", "price"),
     ({"2": P * 4 + " Гарантируем результат."}, "", "promise"), ({"2": P * 4 + " Высота 91 см."}, "", "number"),
@@ -125,6 +126,13 @@ def test_answer_is_checked(site, db, blocks, title, code):
     assert ask(web, aid, chat).json() == {"error": "rewrite_" + code} and len(chat.asked) == 2
     art = art_of(db, aid)
     assert art.body_md == MD and art.source_sha256 is None
+
+
+def test_letter_yo_is_replaced_only_in_new_text(site, db):
+    web, _, aid = site
+    ask(web, aid, Chat(reply({"2": "Её меряют от столешницы. " + P * 3}, "Счёт высоты")))
+    art = art_of(db, aid)
+    assert art.title == "Счет высоты" and "Ее меряют" in art.body_md
 
 
 def test_published_article_is_not_touched(site, db):
@@ -155,5 +163,3 @@ def test_full_answer_fits_the_limit():
     """Самая длинная обычная статья: две попытки дешевле 30 рублей, в 300 рублей входит от 10 просьб."""
     chars = 20_000 + len(rewrite_site.SYSTEM) + 2 * rewrite_site.MAX_TOKENS + 2000
     assert PRICE.quote(chars, rewrite_site.MAX_TOKENS) * rewrite.TRIES < 3000
-
-

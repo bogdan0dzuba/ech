@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from echo_api.models import Article, ArticleMedia, DraftVersion, Publication
 
-from . import media, prices, promo, rewrite
+from . import media, post_calls, prices, promo, rewrite
 from .announce import _MONEY
 from .content import _started
 from .marker import sha256_text
@@ -116,8 +116,8 @@ def _merge(answer: str, old: str) -> str | None:
     for number, value in data["blocks"].items():
         if not re.fullmatch(r"\d{1,4}", number) or not 1 <= int(number) <= len(rows) or not isinstance(value, str):
             return None
-        rows[int(number) - 1] = value.strip()
-    return "# " + (" ".join(data.get("title", "").split()) or title) + "\n\n" + "\n\n".join(r for r in rows if r)
+        rows[int(number) - 1] = value.strip().translate(rewrite._YO)
+    return "# " + (" ".join(data.get("title", "").translate(rewrite._YO).split()) or title) + "\n\n" + "\n\n".join(r for r in rows if r)
 
 
 def _check(answer: str, job: rewrite.Job) -> tuple[str | None, str, list[str]]:
@@ -136,7 +136,9 @@ def problems(text: str, job: rewrite.Job) -> list[str]:
     if rewrite.hidden_symbols(text) or _H1.search(body) or re.search(r"[<>]", title) \
             or len(_HTML.findall(body)) > len(_HTML.findall(old_body)):
         out.append("format")
-    if _links(body) - _links(old_body) or sorted(_IMAGE.findall(body)) != sorted(_IMAGE.findall(old_body)) \
+    foreign = _links(text) - _links(job.old) or any(
+        rewrite._said(rule, text) - rewrite._said(rule, job.old) for rule in (post_calls._ADDRESS, rewrite._STRANGE))
+    if foreign or sorted(_IMAGE.findall(body)) != sorted(_IMAGE.findall(old_body)) \
             or "@" in rewrite.new_words(text, job.old) or rewrite._CONTACT.search(text):
         out.append("article_link")
     if not min(1000, len(old_body)) <= len(body) <= job.longest or len(body) < len(old_body) * 0.4 \
@@ -193,4 +195,3 @@ def card(db: Session, art: Article, now: datetime) -> dict | None:
     return {"sha": art.content_sha256, "edited": art.source_sha256 is not None,
             "approved": art.source_sha256 is not None and art.approved_sha256 == art.content_sha256,
             "can_rewrite": ready, "left": left, **rewrite.history(db, art, CHANNEL, text_of(art), now)}
-

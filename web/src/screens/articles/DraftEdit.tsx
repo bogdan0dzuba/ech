@@ -124,14 +124,14 @@ export function DraftEdit({ articleId, channel, d, auto = true, busy, act }: {
           <div className="field">
             <label htmlFor={id}>Что изменить в тексте</label>
             <textarea id={id} className="input" rows={3} maxLength={600} value={ask} disabled={wait} placeholder="Например: сделайте проще и добавьте пример" aria-describedby={`${id}-hint`} onChange={(e) => setAsk(e.target.value)} />
-            <span id={`${id}-hint`} className="small muted">Осталось просьб в этом месяце: {d.left}</span>
+            <span id={`${id}-hint`} className="small muted">Текст перепишет зарубежная нейросеть. Не пишите в просьбе имена, телефоны и почту. Осталось просьб в этом месяце: {d.left}</span>
           </div>
           <div className="row">
             {(site ? SITE_QUICK : QUICK).map((q) => <button key={q.name} type="button" className="btn sm" disabled={wait} onClick={() => setAsk(q.ask)}>{q.name}</button>)}
           </div>
           <div className="row">
             <button className="btn primary" disabled={busy || wait || !ask.trim()}>{wait ? "Переписываем…" : "Переделать текст"}</button>
-            {wait && <span className="small muted" role="status">Обычно это до минуты.{d.busy && !writing ? " Обновите страницу чуть позже." : ""}</span>}
+            {wait && <span className="small muted" role="status">Обычно это до минуты, иногда несколько минут.{d.busy && !writing ? " Обновите страницу чуть позже." : ""}</span>}
           </div>
         </form>
       ))}

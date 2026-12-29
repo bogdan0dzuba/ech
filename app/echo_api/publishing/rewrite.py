@@ -22,7 +22,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api import ai_gateway, ai_probe_limits, pii, service_hold, work_access
+from echo_api import ai_gateway, ai_probe_limits, brief, pii, service_hold, work_access
 from echo_api.ai_probe_store import moscow_day
 from echo_api.models import (
     Article,
@@ -49,7 +49,7 @@ TRIES = 2
 BUSY = crosspost.REWRITE_BUSY
 AT_ONCE = 10  # запросов сразу от всех клиентов: каждый держит поток сервера до нескольких минут
 SHOWN = 20  # версий в карточке
-OFF_KEY = "draft_rewrite.off"
+ON_KEY = "draft_rewrite.on"  # нет записи: выключено у всех, пока не включит суперадмин
 CONTACT = "КОНТАКТ"
 _CONTACT = re.compile(r"\b" + CONTACT + r"\d*\b")  # метка заглавными: «контакты розетки» и «ВКонтакте» это слова
 LEAST = 600  # копеек: примерно столько резервирует одна попытка
@@ -58,9 +58,13 @@ MIN_LEN, LONG_LEN = 200, 2800
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _PROMISE = re.compile(r"\bгарант\w+|\b100\s*%|\bперв\w+\s+(?:мест|позици|строчк)\w*|\b(?:в\s+)?топ(?:-?\s?\d+|е)?\b", re.I)
 # призыв купить и условия сделки: слово «заказ» само по себе («проверьте до заказа») это польза
-_SELL = re.compile(r"\b(?:купите|покупайте|приобр(?:етите|етайте)|заказывайте|закажите|(?:по)?звоните|запи(?:шитесь|сывайтесь)|успейте"
-                   r"|скидк\w*|промокод\w*|распродаж\w*|рассрочк\w*|кэшбэк\w*|акци\w+\s+(?:действ\w+|до|на)\b|бесплатн\w+"
+_SELL = re.compile(r"\b(?:купи(?:те)?|покупай(?:те)?|приобр(?:етите|етайте)|заказывайте|закажите|(?:по)?звоните|запи(?:шитесь|сывайтесь)|успей(?:те)?"
+                   r"|скид(?:к|оч)\w*|дарим|подар(?:им|ок|к[аиоу])|оформ(?:ите|ляйте|и)\s+(?:\w+\s+)?заказ|промокод\w*|распродаж\w*|рассрочк\w*|кэшбэк\w*|акци\w+\s+(?:действ\w+|до|на)\b|бесплатн\w+"
                    r"|остав\w+\s+(?:\w+\s+)?заявк\w*)", re.I)
+# рассказ о своих услугах: во ВКонтакте можно, в Telegram и Threads нет
+_OFFER = re.compile(r"\bпод\s+ключ\b|\bприходите\b|\bприезжайте\b|\bждем\s+вас\b"
+                    r"|\b(?:продаем|изготовим|изготавливаем|установим|подберем|предлагаем)\b|\bделаем\s+\w+\s+на\s+заказ\b", re.I)
+_STRANGE = re.compile(r"\w+://|(?:\d{1,3}\.){3}\d")  # tg://..., http://1.2.3.4: post_calls._ADDRESS видит только имена
 _HIDDEN = re.compile(r"\[[^\]\[\n*]+\]\(" + re.escape(ARTICLE_URL_MARK) + r"\)")
 _BRIEF = (("company", "Компания"), ("services", "Услуги и товары"), ("facts", "Факты и ограничения"),
           ("tone", "Тон"), ("banned_words", "Запрещенные слова и темы"))
@@ -77,8 +81,10 @@ WORDS = {
             "быть не должно." % (ARTICLE_URL_MARK, CONTACT),
     "article_link": "Ссылки и картинки должны остаться дословно, новых адресов, @имен и слова %s быть не должно." % CONTACT,
     "same": "Текст не изменился. Выполните просьбу.",
-    "format": "Ответ должен быть одним объектом JSON в заданном виде, без пояснений.",
+    "format": "Ответ должен быть одним объектом JSON в заданном виде, без пояснений и хештегов.",
 }
+_YO = str.maketrans("ёЁ", "еЕ")  # в текстах сервиса буквы «ё» нет
+_HASHTAG = re.compile(r"(?<![\w/&])#\w+")
 NETS = {"tg": "Telegram", "vk": "ВКонтакте", "threads": "Threads"}
 
 
@@ -166,17 +172,17 @@ def _month(db: Session, client_id, now: datetime) -> tuple[int, int]:
     return int(row[0]), int(row[1])
 
 
-def switched_off(db: Session) -> bool:
-    return db.scalar(select(PlatformSetting.key).where(PlatformSetting.key == OFF_KEY)) is not None
+def switched_on(db: Session) -> bool:
+    return db.scalar(select(PlatformSetting.key).where(PlatformSetting.key == ON_KEY)) is not None
 
 
 def switch(db: Session, actor, on: bool, now: datetime) -> None:
     """Общий выключатель платной переделки (суперадмин). Начатый запрос доходит до конца."""
     if on:
-        db.execute(delete(PlatformSetting).where(PlatformSetting.key == OFF_KEY))
-    else:
-        db.execute(insert(PlatformSetting).values(key=OFF_KEY, value="off", updated_by=actor.id, updated_at=now)
+        db.execute(insert(PlatformSetting).values(key=ON_KEY, value="on", updated_by=actor.id, updated_at=now)
                    .on_conflict_do_nothing(index_elements=["key"]))
+    else:
+        db.execute(delete(PlatformSetting).where(PlatformSetting.key == ON_KEY))
     db.add(PlatformAuditLog(actor_user_id=actor.id, actor_role=actor.platform_role, action="draft_rewrite.switch",
                             object_id="draft_rewrite", detail={"enabled": on}))
     db.flush()
@@ -188,12 +194,12 @@ def summary(db: Session, now: datetime) -> dict:
     spent, asks, clients = db.execute(select(
         func.coalesce(func.sum(DraftVersion.cost_kop), 0), func.count(), func.count(DraftVersion.client_id.distinct()))
         .where(DraftVersion.day >= first, DraftVersion.day <= last, DraftVersion.status != "original")).one()
-    return {"enabled": not switched_off(db), "has_key": ai_gateway.has_key(db), "month_kop": int(spent), "asks": asks,
+    return {"enabled": switched_on(db), "has_key": ai_gateway.has_key(db), "month_kop": int(spent), "asks": asks,
             "clients": clients, "client_cap_kop": CLIENT_MONTH_KOP, "client_asks": ASKS_PER_MONTH}
 
 
 def available(db: Session, client_id, now: datetime) -> bool:
-    return (not switched_off(db) and ai_gateway.has_key(db)
+    return (switched_on(db) and ai_gateway.has_key(db)
             and db.scalar(select(service_hold.not_held(Client.id, service_hold.LIGHT, now)).where(Client.id == client_id)) is True
             and work_access.allows(db, client_id, "generate"))
 
@@ -230,15 +236,19 @@ def _system(channel: str, longest: int) -> str:
 
 
 def _brief(db: Session, client_id) -> tuple[str, tuple]:
-    """(открытые поля брифа, запрещенные слова). Строка с похожим на персональные данные не уходит."""
-    data = db.scalar(select(Brief.data).where(Brief.client_id == client_id)) or {}
+    """(открытые поля анкеты, запрещенные слова). Наружу уходит только версия, которую просмотрели и в которой проверка
+    не нашла личных данных: то же условие, что у выгрузки для статей (brief.export_public, решения 20 и 87).
+    Запрещенные слова проверяет наш сервер, поэтому они действуют и до просмотра."""
+    row = db.get(Brief, client_id, populate_existing=True)
+    data = row.data if row else {}
+    state = brief.public_state(db, client_id, row) if row else {"approved": False, "ready": False}
     parts = []
-    for key, title in _BRIEF:
+    for key, title in _BRIEF if state["approved"] and state["ready"] else ():
         lines = [line.strip() for line in str(data.get(key) or "").splitlines() if line.strip()]
         kept = "\n".join(line for line in lines if not pii.kinds(line))[:1200]
         if kept:
             parts.append(title + ": " + kept)
-    banned = tuple(w for w in (w.strip().casefold() for w in re.split(r"[,;\n]", str(data.get("banned_words") or ""))) if len(w) > 3)
+    banned = tuple(w for w in (w.strip().casefold() for w in re.split(r"[,;\n]", str(data.get("banned_words") or ""))) if w)
     return "\n".join(parts), banned
 
 
@@ -250,6 +260,8 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
     kind = kind_of(channel)
     item = kind.planned(db, art, channel, now)
     wish, _ = clean_ask(ask)
+    # предел «сразу от всех» считаем по одному, иначе разные клиенты вместе его проскочат; дальше сразу commit
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext("draft_rewrite"))))
     running = db.scalars(select(DraftVersion.client_id).where(DraftVersion.status == "working",
                                                               DraftVersion.created_at > now - BUSY)).all()
     if art.client_id in running:
@@ -259,8 +271,8 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
     body = kind.current(db, art, channel)
     if body is None:
         raise RewriteError("not_decidable")
-    brief, banned = _brief(db, art.client_id)
-    messages, longest = kind.request(db, art, channel, wish, body, item, brief)
+    company, banned = _brief(db, art.client_id)
+    messages, longest = kind.request(db, art, channel, wish, body, item, company)
     # второй запрос длиннее первого на прежний ответ и список замечаний
     quote = price.quote(sum(len(m["content"]) for m in messages) + 2 * kind.max_tokens + 2000, kind.max_tokens)
     spent, asks = _month(db, art.client_id, now)
@@ -297,10 +309,10 @@ def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
     return Outcome(None, "", error, cost)
 
 
-def _request(db: Session, art: Article, channel: str, wish: str, body: str, item: dict, brief: str) -> tuple[list, int]:
+def _request(db: Session, art: Article, channel: str, wish: str, body: str, item: dict, company: str) -> tuple[list, int]:
     longest = LONG_LEN if channel == "tg" and (item["to_dzen"] or utf16(body) > LIMITS["tg"]) else LIMITS[channel] - 100
     parts = ["Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip()[:14_000]),
-             "Бриф компании:\n" + brief if brief else "", "Черновик поста:\n" + body, "Просьба клиента:\n" + wish]
+             "Бриф компании:\n" + company if company else "", "Черновик поста:\n" + body, "Просьба клиента:\n" + wish]
     return [{"role": "system", "content": _system(channel, longest)},
             {"role": "user", "content": "\n\n".join(p for p in parts if p)}], longest
 
@@ -325,12 +337,19 @@ def _parse(text: str) -> tuple[str | None, str]:
     data = read_json(text)
     if data is None or not isinstance(data.get("post"), str) or not isinstance(data.get("invite", ""), str):
         return None, ""
-    body = re.sub(r"[ \t]+\n", "\n", unicodedata.normalize("NFC", data["post"]).replace("\r\n", "\n"))
-    return re.sub(r"\n{3,}", "\n\n", body).strip(), " ".join(data.get("invite", "").split())
+    body, invite = (unicodedata.normalize("NFC", s).translate(_YO) for s in (data["post"], data.get("invite", "")))
+    body = re.sub(r"[ \t]+\n", "\n", body.replace("\r\n", "\n"))
+    return re.sub(r"\n{3,}", "\n\n", body).strip(), " ".join(invite.split())
 
 
 def _said(rule: re.Pattern, text: str) -> set[str]:
     return {" ".join(m.group(0).lower().split()) for m in rule.finditer(text)}
+
+
+def _has(word: str, text: str) -> bool:
+    """Слово до трех букв ищем целиком («топ» есть в «стоп»), длинное и внутри других: «дешев» ловит «дешевый»."""
+    word, text = word.translate(_YO), text.casefold().translate(_YO)
+    return word in text if len(word) > 3 else re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", text) is not None
 
 
 def hidden_symbols(text: str) -> bool:
@@ -355,7 +374,7 @@ def shared_problems(text: str, job: Job, ads: list, money: re.Pattern) -> list[s
     unlisted = re.sub(r"(?m)^\s*\d{1,2}[.)]\s", "", plain)
     if set(_NUMBER.findall(unlisted.replace(",", "."))) - set(_NUMBER.findall(job.known.replace(",", "."))):
         out.append("number")
-    if any(word in plain.casefold() and word not in old.casefold() for word in job.banned):
+    if any(_has(word, plain) and not _has(word, old) for word in job.banned):
         out.append("banned")
     if set(pii.kinds(plain)) - set(pii.kinds(old)):
         out.append("personal")
@@ -367,16 +386,18 @@ def problems(body: str, invite: str, job: Job) -> list[str]:
     out = []
     plain = body.replace("**", "")
     rest = body.replace(ARTICLE_URL_MARK, " ")
-    if hidden_symbols(body):
+    if hidden_symbols(body) or _said(_HASHTAG, rest) - _said(_HASHTAG, job.old):
         out.append("format")
     hidden = bool(_HIDDEN.search(body))
-    if body.count(ARTICLE_URL_MARK) != 1 or _said(post_calls._ADDRESS, rest) - _said(post_calls._ADDRESS, job.old) \
-            or "@" in rest or _CONTACT.search(body) \
+    foreign = any(_said(rule, rest) - _said(rule, job.old) for rule in (post_calls._ADDRESS, _STRANGE))
+    if body.count(ARTICLE_URL_MARK) != 1 or foreign or "@" in rest or _CONTACT.search(body) \
             or (job.channel == "tg") != hidden or (job.channel != "tg" and ("**" in body or "](" in body)):
         out.append("link")
     if not MIN_LEN <= utf16(plain.replace(ARTICLE_URL_MARK, "")) <= job.longest:
         out.append("length")
     rules = [_SELL, promo.BOAST, promo.CALL if job.channel in promo.SELLS else promo.AD]
+    if job.channel not in promo.SELLS:
+        rules.append(_OFFER)
     if job.brand is not None and job.channel not in promo.SELLS:
         rules.append(job.brand)
     out += shared_problems(body, job, rules, _MONEY)
@@ -523,9 +544,10 @@ def attach(db: Session, art: Article, items: list[dict], now: datetime) -> list[
         var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == art.id,
                                                      ArticleVariant.channel == item["channel"]))
         edited = var is not None and var.edited_at is not None
+        agreed = var is not None and var.edited_at is not None and var.approved_sha256 == var.content_sha256
         item["draft"] = {
             "sha": var.content_sha256 if var is not None else None, "edited": edited,
-            "approved": edited and var.approved_sha256 == var.content_sha256, "can_rewrite": ready, "left": left,
+            "approved": agreed, "can_rewrite": ready, "left": left,
             **history(db, art, item["channel"], var.body if var is not None else None, now)}
     return items
 

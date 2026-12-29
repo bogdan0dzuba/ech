@@ -122,7 +122,7 @@ def _add_aliases(db: Session, panel: AiPanel, brands, domains, competitors) -> N
 
 def start_draft(db: Session, client_id, user_id, spare: dict | None = None) -> AiPanel:
     """Новый черновик: копия утвержденной панели (те же ключи вопросов) или шаблоны из брифа. Один на клиента. spare:
-    тексты полей services и regions, если услуг в анкете нет (черновик «О компании», решение 1988)."""
+    тексты полей services и regions, если услуг в анкете нет (черновик «О компании», решение 1992)."""
     _lock(db, client_id)
     if draft(db, client_id) is not None:
         raise PanelError("draft_exists", 409)

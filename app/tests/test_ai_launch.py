@@ -207,7 +207,8 @@ def site_draft(db, cid, host="shop.ru"):
         return {"id": text, "text": text, "status": status, "origin": "site", **more}
     db.get(Brief, cid).data = {}
     db.add(CompanyProfileDraft(client_id=cid, host=host, answers={}, data={"host": host, "origin": "https://" + host,
-        "fields": {"services": [item("Пошив штор"), item("Монтаж карнизов", "suggested", priority=True),
+        "fields": {"services": [item("Пошив штор"), item("Монтаж карнизов", priority=True),
+                                item("Доставка", "suggested"),
                                 item("Записаться +7 900 123-45-67"), item("Чистка", "needs_input"),
                                 item("Аренда", hidden=True)],
                    "regions": [item("Тверь")]}}))
@@ -224,9 +225,20 @@ def test_an_empty_brief_takes_services_found_on_the_site(ready, db, capsys):
     asked = [q.text for q in panels.questions_of(db, panels.approved(db, ready).id) if q.kind == "general"]
     assert len(asked) == 15 and all("Тверь" in t for t in asked)
     assert {("Пошив штор" in t, "Монтаж карнизов" in t) for t in asked} == {(True, False), (False, True)}
-    assert not any(w in t for t in asked for w in ("очередь:", "900", "Чистка", "Аренда"))
+    assert not any(w in t for t in asked for w in ("очередь:", "900", "Чистка", "Аренда", "Доставка"))
     assert db.get(Brief, ready).data == {}  # анкету по-прежнему подтверждает человек
     assert db.get(CompanyProfileDraft, ready).confirmed_at is None
+
+
+def test_menu_pages_are_taken_only_without_found_services(ready, db, capsys):
+    site_draft(db, ready)
+    row = db.get(CompanyProfileDraft, ready)
+    data = json.loads(json.dumps(row.data))
+    data["fields"]["services"] = [s for s in data["fields"]["services"] if s["status"] == "suggested"]
+    row.data = data
+    db.commit()
+    assert put_keys()
+    assert "questions=approved_from_menu probe=on" in run(capsys, "probe", "--site", SHOP)[1]
 
 
 def test_services_of_another_address_are_not_taken(ready, db, capsys):

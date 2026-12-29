@@ -141,13 +141,21 @@ def client_of(db: Session, wanted: str) -> Client:
     return found[0]
 
 
-def site_fields(db: Session, client: Client) -> dict | None:
-    """Услуги и регионы, найденные на сайте клиента: на них строятся вопросы, пока анкету никто не заполнил. Анкету не
-    меняет: ее, а с ней и статьи, по-прежнему подтверждает человек (решение 1794)."""
+def site_fields(db: Session, client: Client) -> tuple[dict | None, str]:
+    """(поля, код для вывода). Услуги и регионы с сайта клиента: на них строятся вопросы, пока анкету никто не заполнил.
+    Анкету не меняет: ее, а с ней и статьи, по-прежнему подтверждает человек (решение 1794). «Предложенные» услуги это
+    страницы меню, догадка: берем их, только когда ни одной найденной нет, и говорим об этом кодом."""
     row, site = db.get(CompanyProfileDraft, client.id), profiles.site_of(db, client.id)
     if row is None or site is None or row.host != profiles.host_key(site.url):
-        return None
-    return company_draft.render(row.data, row.answers, fields=("services", "regions"))
+        return None, "none"
+
+    def sure(item):
+        return company_draft.default_include(item) and item.get("status") != company_draft.SUGGESTED
+
+    found = company_draft.render(row.data, row.answers, include=sure, fields=("services", "regions"))
+    if found["services"]:
+        return found, "approved_from_site"
+    return company_draft.render(row.data, row.answers, fields=("services", "regions")), "approved_from_menu"
 
 
 def approve_panel(db: Session, client: Client, user: AppUser) -> str:
@@ -156,8 +164,8 @@ def approve_panel(db: Session, client: Client, user: AppUser) -> str:
         return "kept"
     if panels.draft(db, client.id) is not None:
         raise Refused("draft_exists")  # его начал человек: утверждать недоделанное нельзя
-    known = panels.has_services(db, client.id)
-    panel = panels.start_draft(db, client.id, user.id, spare=None if known else site_fields(db, client))
+    spare, done = (None, "approved") if panels.has_services(db, client.id) else site_fields(db, client)
+    panel = panels.start_draft(db, client.id, user.id, spare=spare)
     access.audit(db, user, "ai_panel.draft", object_id=client.id, version=panel.version)
     have = panels.aliases_of(db, panel.id)
     # в анкете нет короткого названия: берем имя проекта, а если это адрес сайта, то его первое слово
@@ -171,7 +179,7 @@ def approve_panel(db: Session, client: Client, user: AppUser) -> str:
         raise Refused("panel_brand_doubtful")
     panels.approve(db, client.id, user.id)
     access.audit(db, user, "ai_panel.approve", object_id=client.id, version=panel.version)
-    return "approved" if known else "approved_from_site"
+    return done
 
 
 def probe(factory, wanted: str, who: str) -> bool:

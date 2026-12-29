@@ -5,7 +5,7 @@
 удаляет строки источника site и таблицу: проверка соберет их заново за день-два.
 
 Revision ID: 0169
-Revises: 0178
+Revises: 0177
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -15,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0169'
-down_revision: Union[str, Sequence[str], None] = '0178'
+down_revision: Union[str, Sequence[str], None] = '0177'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

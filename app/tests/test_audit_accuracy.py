@@ -19,6 +19,7 @@ from echo_api import (
     audit_service,
     robots_txt,
     site_diagnostics,
+    site_plan,
     site_plan_changes,
 )
 from echo_api import site_probe as sp
@@ -60,6 +61,7 @@ ALL, YANDEX, GOOGLE = "blocks_all", "blocks_yandex", "blocks_google"
     ("User-agent: *\nDisallow: /\nAllow: /$\nAllow: /about.html$\n", set()),
     ("User-agent: *\nDisallow: /\nAllow: /catalog/\n", {ALL, YANDEX, GOOGLE}),  # главная закрыта
     ("User-agent: *\nDisallow: /*\n", {ALL, YANDEX, GOOGLE}),
+    ("User-agent: *\nAllow: /\nDisallow: /*\nAllow: /$\n", {ALL, YANDEX, GOOGLE}),  # `Allow: /` короче запрета и не действует
     ("User-agent: *\nDisallow: /*?\nDisallow: /cart\n", set()),
     ("User-agent: *\n" + "Disallow: /p\n" * 6000 + "User-agent: Yandex\nDisallow: /\n", {YANDEX}),  # запрет в конце большого файла
 ])
@@ -413,6 +415,20 @@ def test_right_links_are_not_blamed_for_an_old_address_in_the_sitemap():
     assert issues["sitemap_redirects"]["pages"] == ["/a → /a/"] and "internal_redirects" not in issues
     linked = report(dict(pages, **{"/": html("Главная", ["/a"])}))[0]
     assert linked["internal_redirects"]["pages"] == ["/a → /a/ (ссылок: 1)"]
+
+
+def test_redirect_that_changes_only_http_or_www_shows_whole_addresses():
+    crawl = crawl_of([pg(0, links=["http://example.ru/p1"]),
+                      dict(pg(1), url="https://example.ru/p1", requested="http://example.ru/p1", redirects=1)])
+    issues = {i["id"]: i for i in audit_links.extend(audit_checks.build(PROBE, crawl=crawl), crawl)["pages"]["issues"]}
+    assert issues["internal_redirects"]["pages"] == ["http://example.ru/p1 → https://example.ru/p1 (ссылок: 1)"]
+    assert site_plan._row_addr(issues["internal_redirects"]["pages"][0]) == site_plan._row_addr("/p1 → /p2") == "/p1"
+
+
+def test_page_refused_to_our_robot_is_not_an_error_of_the_site():
+    crawl = crawl_of([pg(0, links=[]), dict(pg(1, status=403), response_class="blocked")])
+    ids = {i["id"] for i in audit_links.extend(audit_checks.build(PROBE, crawl=crawl), crawl)["pages"]["issues"]}
+    assert "pages_blocked" not in ids
 
 
 def test_one_page_site_is_not_told_to_link_somewhere():

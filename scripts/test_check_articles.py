@@ -649,7 +649,8 @@ class Variants(Base):
         for net, blocked in (("vk", False), ("dzen", False), ("tg", True), ("max", True), ("ok", True)):
             post = self.variant(VARIANT_TG + "\nНаш сервис сделает это за вас. Acme готовит план работ.\n", channel=net)
             found = self.r.run()
-            self.assertEqual("variant-ad" in codes(found), blocked, net)
+            ads = {c for c in codes(found) if c in ("variant-ad", "variant-call", "variant-buy")}
+            self.assertEqual(ads, {"variant-ad"} if blocked else set(), net)  # ни под каким кодом
             self.assertEqual("variant-brand" in codes(found, "review"), blocked, net)
             self.assertNotIn("variant-offer", codes(found, "review"), net)
             post.unlink()
@@ -661,6 +662,11 @@ class Variants(Base):
             self.variant(VARIANT_TG + "\n" + line + "\n", channel="vk")
             self.assertIn(code, codes(self.r.run(), level), line)
 
+    def test_letter_sample_in_vk_may_ask_to_write(self):
+        for kind, blocked in (("chek", True), ("primer", False)):
+            self.variant(VARIANT_TG + "\nНапишите нам о сроках.\n", channel="vk", kind=kind)
+            self.assertEqual("variant-call" in codes(self.r.run()), blocked, kind)
+
     def test_vk_number_still_comes_from_the_article_not_from_the_brief(self):
         self.variant(VARIANT_TG + "\nНаш сервис: рост показов 46.\n", channel="vk")  # 46 есть только в брифе
         self.assertIn("variant-number", codes(self.r.run()))
@@ -668,8 +674,12 @@ class Variants(Base):
     def test_vk_soft_calls_and_comparisons_go_to_the_reader(self):
         for line, code in (("Начните с аудита в Acme.", "call-maybe"), ("Приходите к нам в салон.", "call-maybe"),
                            ("Напишите нашему менеджеру.", "call-maybe"), ("Напишите в Acme.", "call-maybe"),
-                           ("Сделаем замер в подарок.", "call-maybe"), ("Мы дешевле.", "boast"), ("Мы № 1 в городе.", "boast"),
-                           ("Мы лучше всех.", "boast"), ("Проверьте договор. Acme готовит план.", None), ("Ошибки на сайте Acme находит на аудите.", None)):
+                           ("Сделаем замер в подарок.", "call-maybe"), ("Познакомьтесь с нашим сервисом.", "call-maybe"),
+                           ("Отправьте план Acme.", "call-maybe"), ("Напиши нам.", "call-maybe"), ("Приходи к нам.", "call-maybe"),
+                           ("Записаться на аудит можно у нас.", "call-maybe"), ("Мы единственные, кто это делает.", "boast"),
+                           ("Мы лучше остальных.", "boast"), ("Мы дешевле.", "boast"), ("Мы № 1 в городе.", "boast"),
+                           ("Мы лучше всех.", "boast"), ("Проверьте договор. Acme готовит план.", None), ("Ошибки на сайте Acme находит на аудите.", None),
+                           ("Напиши намного короче: единственный H1 на странице читают лучше других. Acme готовит план.", None)):
             self.variant(VARIANT_TG + "\n" + line + "\n", channel="vk")
             found = {c[8:] for c in codes(self.r.run(), "review")} & {"call-maybe", "boast"}
             self.assertEqual(found, {code} if code else set(), line)

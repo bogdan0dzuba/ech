@@ -280,7 +280,7 @@ export function Connections() {
       <ChannelRow id="threads" title="Профиль Threads" state={threads} unfold={!staff}>
         <ThreadsAccess key={`threads:${telegramKey}`} onState={setThreads} />
       </ChannelRow>
-      <ChannelRow id="dzen" title="Дзен" note="Берет посты из Telegram-канала, по желанию" state={{ ...dzen, muted: dzen.status === "active" && Boolean(tg.muted) }} unfold={!staff}>
+      <ChannelRow id="dzen" title="Дзен" note="Статьи с сайта или посты из Telegram, по желанию" state={{ ...dzen, muted: dzen.status === "active" && Boolean(tg.muted) }} unfold={!staff}>
         <DzenAccess key={`dzen:${telegramKey}`} channel={tg.status === "loading" ? null : `${tg.status}:${tg.name ?? ""}`} onState={setDzen} />
       </ChannelRow>
     </>

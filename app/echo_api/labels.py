@@ -282,7 +282,8 @@ def _pair(a: str, b: str) -> bool:
     (name_a, last_a, _), (name_b, last_b, _) = _likely(a.lower()), _likely(b.lower())
     if _clear_name(a) and _beside_name(b) or _clear_name(b) and _beside_name(a):
         return True
-    if name_a >= 0.1 and _ends_surname(b) or name_b >= 0.1 and _ends_surname(a):  # «Лев Королев»
+    if a[0].isupper() and b[0].isupper() and (  # «Лев Королев», «Вера Кузина»
+            name_a >= 0.1 and _beside_name(b) or name_b >= 0.1 and _beside_name(a)):
         return True
     return (name_a >= 0.1 and (_surname(b) or last_b >= 0.5 or name_b >= 0.5)
             or name_b >= 0.1 and (_surname(a) or last_a >= 0.5))
@@ -306,7 +307,7 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
         one = _tag(role, "nomn") > 0 and _tag(role, "sing") >= 0.5  # «врач Кириллова», но «мастера Саратова»
         return len(word) > 2 and (names >= 0.02 or _maybe_surname(word) or one and _ends_surname(word)
                                   or _surname(word) and (known or not _kept(word, keep)))
-    if len(word) < 3 or _NAMED_AFTER.search(before):
+    if len(word) < 3 or low in ("марка", "марки", "марку") or _NAMED_AFTER.search(before):  # «Марка Villeroy Boch»
         return False
     after = _NEXT.match(text, at.end())
     does = after is not None and _tag(after[1], "VERB") >= 0.3

@@ -135,9 +135,9 @@ def test_new_private_labels_are_seen():
 @pytest.mark.parametrize("text", ["а" * 40_000, "Иван " * 8000, "a." * 20_000, "1 " * 20_000, "- Марина\n" * 4000])
 def test_long_text_is_fast(text):
     labels._person("марина")  # словарь грузится один раз
-    start = time.monotonic()
+    start = time.process_time()
     Labels().hide_lines(text)
-    assert time.monotonic() - start < 5
+    assert time.process_time() - start < 5
 
 
 KEEP = labels.public_words("Салон Анна\nКафе Максим, Ромашка", "Москва, Владимир")
@@ -150,7 +150,7 @@ KEEP = labels.public_words("Салон Анна\nКафе Максим, Рома
     ("Спросите Петрова", "Спросите ИМЯ1"), ("Салон Анна, мастер Анна Петрова", "Салон Анна, мастер ЛИЧНОЕ1"),
     ("Почта a.b@mail.ru", "Почта ЛИЧНОЕ1"), ("Звонить МАРИНЕ", "Звонить ИМЯ1"),
     ("Наш мастер Мариночка", "Наш мастер ИМЯ1"), ("Мари\u0301на ждет", "ИМЯ1 ждет"),
-    ("Ждет Андреи\u0306", "Ждет ИМЯ1"), ("<b>Марина</b>", "<b>ИМЯ1</b>"), ("Иван\nПетров", "ЛИЧНОЕ1")])
+    ("Ждет Андреи\u0306", "Ждет ИМЯ1"), ("<b>Марина</b>", "<b>ИМЯ1</b>"), ("Иван\nПетров", "ИМЯ1\nИМЯ2")])
 def test_file_for_authors_has_no_people(text, hidden):
     """keep: метка обратно не вернется, прячем людей, а не марки и города."""
     assert Labels().hide(text, keep=KEEP) == hidden and labels.found(text, KEEP)
@@ -314,7 +314,7 @@ def test_surname_after_a_job_or_before_a_verb_is_hidden(text, hidden):
 @pytest.mark.parametrize("text", [
     "Город Королев", "Королев, Мытищи, Химки", "Мастер в Королеве", "Доставка в Ростов, Саратов, Псков",
     "Наши мастера Казани и Саратова", "Менеджер Проектов", "Основатель Школы Котлов рассказывает", "Яндекс Алиса",
-    "Лада Веста", "Комаров летом много",
+    "Лада Веста", "Комаров летом много", "Марка Villeroy Boch",
 ])
 def test_towns_and_plain_words_stay(text):
     assert Labels().hide(text, keep=KEEP) == text

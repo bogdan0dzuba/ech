@@ -129,8 +129,8 @@ def test_new_text_is_seen_next_to_the_old_one_written_and_taken_back(w):
     edit = offer(w)
     assert (edit.before_value, edit.after_value) == ("Прежний текст, слов: 9", "Новый текст, слов: 105") and raw(w) == OLD
     seen = pair(w, edit)
-    assert seen["before"][0] == {"kind": "p", "text": "Наша компания давно делает кухни."}
-    assert seen["after"][0] == {"kind": "h", "text": "Три шага"} and [b["kind"] for b in seen["after"]] == ["h", "p", "insert", "p", "insert"]
+    assert seen["before"][0] == {"kind": "p", "text": "Наша компания давно делает кухни.", "mark": ""}
+    assert seen["after"][0] == {"kind": "h", "text": "Три шага", "mark": "## "} and [b["kind"] for b in seen["after"]] == ["h", "p", "insert", "p", "insert"]
     assert (seen["dropped"], seen["moved"]) == (["картинка (client.example)"], ["форма"])
     edit = w.act(se.approve, edit)
     assert (edit.status, edit.error) == ("verified", None)

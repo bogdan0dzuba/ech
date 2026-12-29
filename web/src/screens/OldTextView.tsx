@@ -41,13 +41,12 @@ export function OldTextPairView({ pair, before, after }: { pair: OldTextPair; be
   );
 }
 
-const MARK = { h: "## ", li: "- ", quote: "> " } as const;
-
-/** Прежний текст заготовкой для нового: разметка Markdown, вставки на своих местах. */
+/** Прежний текст заготовкой для нового: разметка Markdown, вставки на своих местах, пункты списка подряд. */
 export function draftOf(blocks: OldTextBlock[]): string {
-  const lines = blocks.filter((b) => b.kind !== "more").map((b) => {
-    if (b.kind === "insert") return `{{вставка ${b.n}}}`;
-    return (b.kind === "p" ? "" : MARK[b.kind as keyof typeof MARK]) + b.text.replace(/\n/g, "  \n");
-  });
-  return lines.join("\n\n");
+  let list = false;
+  return blocks.filter((b) => b.kind !== "more").map((b) => {
+    const gap = list && b.kind === "li" ? "\n" : "\n\n";
+    list = b.kind === "li";
+    return gap + (b.kind === "insert" ? `{{вставка ${b.n}}}` : b.mark + b.text.replace(/\n/g, "  \n"));
+  }).join("").trim();
 }

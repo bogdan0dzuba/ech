@@ -421,14 +421,15 @@ function echo_ai_connect_link_save($request) {
 
 /**
  * Новый текст записи по тому же адресу. Сервер присылает куски по порядку: новый текст, который WordPress и так разрешил бы
- * «Автору», и места видео, форм и скриптов в прежнем тексте. Их плагин берет из записи сам, поэтому добавить свой скрипт
- * или потерять чужой нельзя. Прежний текст сервер возвращает целиком, и плагин примет только тот, который сам заменил.
+ * «Автору», и места видео, форм и скриптов в прежнем тексте. Их плагин берет из записи сам, каждое один раз: в присланном
+ * тексте ничего такого быть не может, поэтому добавить свой скрипт, подменить или потерять чужой нельзя. Прежний текст сервер возвращает целиком, и плагин примет только тот, который сам заменил.
  */
 
-/** Что в тексте нельзя потерять: видео, формы, скрипты, шорткоды. Список по порядку букв или null, если разобрать не вышло. */
+/** Что в тексте нельзя потерять: видео (и адрес отдельной строкой, из него WordPress делает плеер), формы, скрипты, шорткоды. Список по порядку букв или null, если разобрать не вышло. */
 function echo_ai_connect_rich($text) {
     $found = preg_match_all('~<(?:script|style|iframe|object|embed|video|audio|form|input|select|textarea|button|canvas|svg|noscript|template)(?=[\s/>])'
-        . '|\[/?(?!(?:caption|wp_caption|gallery)\b)[a-z][\w-]*~i', $text, $marks);
+        . '|\[/?(?!(?:caption|wp_caption|gallery)\b)(?:_|\d+-?)?[a-z][\w-]*'
+        . '|(?:^[ \t]*|<p(?:\s[^<>]*)?>\s*)https?://[^\s<>"]+(?=\s*</p>|[ \t\r]*$)~im', $text, $marks);
     if (!is_int($found)) {
         return null;
     }
@@ -443,9 +444,12 @@ function echo_ai_connect_text_build($parts, $text) {
         return null;
     }
     $new = '';
+    $taken = array();
     foreach ($parts as $part) {
         if (isset($part['text'])) {
-            if (!is_string($part['text']) || wp_kses_post($part['text']) !== $part['text']) {
+            // <title> kses пропускает, а все, что за ним, браузер покажет буквами
+            if (!is_string($part['text']) || wp_kses_post($part['text']) !== $part['text'] || echo_ai_connect_rich($part['text']) !== array()
+                || stripos($part['text'], '<title') !== false) {
                 return null;
             }
             $new .= $part['text'];
@@ -456,6 +460,12 @@ function echo_ai_connect_text_build($parts, $text) {
             || !echo_ai_connect_link_place($text, $part['at']) || !echo_ai_connect_link_place($text, $part['at'] + $part['len'])) {
             return null;
         }
+        foreach ($taken as $other) { // дважды одно и то же не берем: вместо второго пропало бы другое
+            if ($part['at'] < $other[1] && $other[0] < $part['at'] + $part['len']) {
+                return null;
+            }
+        }
+        $taken[] = array($part['at'], $part['at'] + $part['len']);
         $new .= substr($text, $part['at'], $part['len']);
     }
     $rich = echo_ai_connect_rich($text);
@@ -480,9 +490,10 @@ function echo_ai_connect_text_save($request) {
         return new WP_Error('echo_ai_connect_changed', 'Changed', array('status' => 409));
     }
     $was = null;
-    if (isset($ask['was'])) { // вернуть прежний текст
+    if (isset($ask['was'])) { // вернуть прежний текст: он наш и на сайте стоит именно то, чем мы его заменили
         foreach (get_post_meta($id, ECHO_AI_CONNECT_WAS) as $item) {
-            $was = is_array($item) && isset($item['sha']) && $item['sha'] === $hashes[1] ? $item : $was;
+            $was = is_array($item) && isset($item['sha']) && $item['sha'] === $hashes[1]
+                && isset($item['after']) && $item['after'] === $hashes[0] ? $item : $was;
         }
         $new = $was && is_string($ask['was']) ? $ask['was'] : null;
     } else {
@@ -493,7 +504,7 @@ function echo_ai_connect_text_save($request) {
     }
     if (!$was) {
         wp_save_post_revision($id); // прежний текст остается и в версиях записи, если они на сайте включены
-        add_post_meta($id, ECHO_AI_CONNECT_WAS, array('sha' => $hashes[0]) + echo_ai_connect_same_date($post));
+        add_post_meta($id, ECHO_AI_CONNECT_WAS, array('sha' => $hashes[0], 'after' => $hashes[1]) + echo_ai_connect_same_date($post));
     }
     $failed = echo_ai_connect_write($id, $new, $was);
     if ($failed) {

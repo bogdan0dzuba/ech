@@ -4064,7 +4064,7 @@ export interface SiteEditState {
   old: { open: boolean; enabled: boolean; allowed: boolean; auto: boolean; text: boolean };
 }
 /** Кусок текста записи для показа. insert: видео, форма, скрипт, картинка или таблица с сайта, n: ее номер; more: граница анонса. */
-export interface OldTextBlock { kind: "h" | "p" | "li" | "quote" | "insert" | "more"; text: string; n: number }
+export interface OldTextBlock { kind: "h" | "p" | "li" | "quote" | "insert" | "more"; text: string; mark: string; n: number }
 /** Прежний текст записи, с которого сотрудник начинает новый. must: вставка останется обязательно. min и max: знаков в новом тексте. */
 export interface OldText { url: string; title: string; words: number; blocks: OldTextBlock[]; inserts: { n: number; what: string; must: boolean }[]; min: number; max: number }
 /** Прежний и новый текст рядом. dropped: картинки и таблицы, которых в новом нет; moved: вставки, которым места не назвали, они в конце. */

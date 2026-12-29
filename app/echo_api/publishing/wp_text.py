@@ -13,11 +13,11 @@ import html
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from . import page_links
 from . import wp_links as wl
-from .mdrender import render_markdown
+from .mdrender import render_markdown, safe_url
 from .page_file import PageFileError
 
 PLAIN, SOFT, MUST, MORE = "plain", "soft", "must", "more"
@@ -31,19 +31,28 @@ _BLOCKS = frozenset("paragraph heading list list-item quote separator spacer pre
 _SOFT_BLOCKS = frozenset("image gallery table".split())
 _SOFT_CODES = frozenset("caption wp_caption gallery".split())
 _SHOWN_RAW = frozenset("pre code".split())
-# то же считает плагин (echo_ai_connect_rich): этого в тексте должно остаться ровно столько же
+# то же считает плагин (echo_ai_connect_rich): этого в тексте должно остаться ровно столько же. Адрес отдельной строкой
+# WordPress сам превращает в плеер (WP_Embed::autoembed), имя шорткода бывает и таким: [3d-flip-book], [_form]
 _RICH = re.compile(r"<(?:script|style|iframe|object|embed|video|audio|form|input|select|textarea|button|canvas|svg|noscript|template)"
-                   r"(?=[\s/>])|\[/?(?!(?:caption|wp_caption|gallery)\b)[a-z][\w-]*", re.I | re.A)
+                   r"(?=[\s/>])|\[/?(?!(?:caption|wp_caption|gallery)\b)(?:_|\d+-?)?[a-z][\w-]*"
+                   r"|(?:^[ \t]*|<p(?:\s[^<>]*)?>\s*)https?://[^\s<>\"]+(?=\s*</p>|[ \t\r]*$)", re.I | re.A | re.M)
+_ODD_PAIR = re.compile(r"\[/(?:_|\d+-?)[a-z]", re.I | re.A)  # wp_links такое имя не знает: где кончается шорткод, неясно
 # за такой разметкой стоит скрипт темы или плагина: пропадет она, пропадет и то, что он показывает
-_LIVE = re.compile(r"[\s\"']on[a-z]+\s*=", re.I)
+_LIVE = re.compile(r"[\s\"']on[a-z]+\s*=|=\s*[\"']?\s*javascript:", re.I)
+_LOADED = re.compile(r"\son(?:error|load)(?=\s*=)", re.I)  # картинка не загрузилась: это не кнопка
+_ID = re.compile(r"[\s\"']id\s*=(?!\s*[\"']?docs-internal-guid)", re.I)  # такой id ставит вставка из Google Docs
+_POPUP = re.compile(r"(?=.*\sclass\s*=)(?:.*\shref\s*=\s*(?:[\"']?\s*#|\"\s*\"|'\s*')|(?!.*\shref\s*=))", re.I | re.S)  # ссылка в никуда: по классу открывают окно
 _HOOK = re.compile(r"[\s\"'](?:id|data-(?!mce|start|end)[\w-]+)\s*=", re.I)
 _MORE = re.compile(r"\s*(?:<!-- wp:more\b.*?-->\s*)?<!--more.*?-->\s*(?:<!-- /wp:more -->\s*)?", re.S)
+_INNER_MORE = re.compile(r"<!--more.*?-->", re.S)
+_NEXT = re.compile(r"(?:<!-- wp:nextpage\b.*?-->\s*)?<!--nextpage-->(?:\s*<!-- /wp:nextpage -->)?", re.S)
 _NOINDEX = re.compile(r"<!--\s*/?noindex\s*-->", re.I)
 _MARK = re.compile(r"^[ \t]*\{\{[ \t]*вставка[ \t]+(\d{1,3})[ \t]*\}\}[ \t]*$", re.M | re.I)
 _PLACED = re.compile("<p>\ue000(\\d+)\ue001</p>\n?")
 _PARAGRAPH = re.compile(r"<p>(.*?)</p>", re.S)
 _VIDEO = re.compile(r"<(?:video|iframe)\b[^>]*(?:youtu|rutube|vimeo|vk\.com/video|vkvideo|dzen\.ru|ok\.ru/video)|<video\b"
-                    r"|\[(?:video|embed|youtube)\b|wp:(?:video|embed|core-embed)", re.I)
+                    r"|\[(?:video|embed|youtube)\b|wp:(?:video|embed|core-embed)"
+                    r"|(?:^|>)\s*https?://[^\s<>\"]+\s*(?:<|$)", re.I | re.M)
 _MAP = re.compile(r"<(?:iframe|script)\b[^>]*(?:/map|maps\.|map-widget|constructor)", re.I)
 _FORM = re.compile(r"<(?:form|input|select|textarea)\b|\[[\w-]*form|wp:[\w/-]*form", re.I)
 _SRC = re.compile(r"<(?:iframe|script|img)\b[^>]*?\ssrc\s*=\s*[\"']?([^\"'\s>]+)", re.I)
@@ -119,9 +128,11 @@ def _seen(piece: str) -> str:
 def _kind(piece: str) -> str:
     if _MORE.fullmatch(piece):
         return MORE
+    if _NEXT.fullmatch(piece):
+        return SOFT
     if _RICH.search(piece):
         return MUST
-    soft, hooked = False, False
+    soft, hooked, empty, heading = False, False, not _seen(piece), re.match(r"(?:<!-- wp:heading\b.*?-->\s*)?<h[1-6]\b", piece, re.I | re.S)
     for kind, name, a, b in wl._tokens(piece):
         if kind in ("text", "junk"):
             continue
@@ -134,13 +145,17 @@ def _kind(piece: str) -> str:
             soft |= name in _SOFT_BLOCKS
         elif kind in ("code_open", "code_close"):
             soft = True  # остальные шорткоды уже узнал _RICH
+        elif _LIVE.search(_LOADED.sub(" ", piece[a:b]) if name == "img" else piece[a:b]):
+            return MUST
         elif name in _SOFT_TAGS:
             soft = True
-        elif name not in _TAGS or _LIVE.search(piece, a, b) or name in ("div", "a") and _HOOK.search(piece, a, b):
+        elif name not in _TAGS or name in ("div", "a") and _HOOK.search(piece, a, b) or not heading and _ID.search(piece, a, b):
+            return MUST  # у заголовков id ставят оглавления
+        elif name == "a" and kind == "open" and _POPUP.match(piece[a:b]):
             return MUST
         elif name in ("div", "span"):
             hooked |= kind == "open" and "=" in piece[a:b]
-    if hooked and not soft and not _seen(piece):
+    if hooked and not soft and empty:
         return MUST  # пустой блок с классом: его заполняет скрипт
     return SOFT if soft else PLAIN
 
@@ -151,7 +166,7 @@ def parts(raw: str) -> list[Part]:
         size = len(raw.encode())
     except UnicodeEncodeError:
         raise PageFileError("unclear_body") from None
-    if "\x00" in raw:  # наша база такой знак не хранит
+    if "\x00" in raw or _ODD_PAIR.search(raw):  # знак NUL наша база не хранит
         raise PageFileError("unclear_body")
     if size > page_links.MAX_BYTES:
         raise PageFileError("too_big")
@@ -167,6 +182,8 @@ def parts(raw: str) -> list[Part]:
         gap = bool(out) and not raw[out[-1].end:start].strip()
         if kind == MUST and gap and out[-1].kind == MUST:  # место под виджет и его скрипт не разлучаем
             out[-1] = Part(out[-1].start, end, MUST)
+        elif kind == MUST and (m := _INNER_MORE.search(raw, start, end)) and _kind(raw[start:m.start()] + raw[m.end():end]) == PLAIN:
+            out += [Part(start, m.start(), PLAIN), Part(m.start(), m.end(), MORE), Part(m.end(), end, PLAIN)]  # анонс кончается внутри абзаца
         else:
             out.append(Part(start, end, kind))
     return out
@@ -174,11 +191,13 @@ def parts(raw: str) -> list[Part]:
 
 def _what(piece: str) -> str:
     """Что это за вставка, словами для сотрудника."""
+    if _NEXT.fullmatch(piece):
+        return "разрыв: дальше вторая страница статьи"
     names = [name for rx, name in ((_VIDEO, "видео"), (_FORM, "форма"), (_MAP, "карта")) if rx.search(piece)]
     if not names:
         if (m := re.search(r"<!-- wp:([\w/-]+)", piece)) and m.group(1) not in _BLOCKS | _SOFT_BLOCKS | {"html", "shortcode"}:
             names = ["блок " + m.group(1)]
-        elif m := re.search(r"\[([a-z][\w-]*)", piece, re.I):
+        elif m := re.search(r"\[((?:_|\d+-?)?[a-z][\w-]*)", piece, re.I):
             names = ["картинка" if m.group(1).lower() in _SOFT_CODES else "шорткод [%s]" % m.group(1)[:40]]
         else:
             names = [next((name for tag, name in (("<table", "таблица"), ("<img", "картинка"), ("<script", "скрипт"), ("<iframe", "окно другого сайта"),
@@ -199,10 +218,13 @@ def inserts(raw: str) -> list[dict]:
 
 
 class _Blocks(HTMLParser):
-    """Простой текст строками для показа: заголовок, абзац, пункт списка, цитата. Ссылка видна вместе с адресом."""
+    """Простой текст строками для показа: заголовок, абзац, пункт списка, цитата. Ссылка видна вместе с адресом. mark: чем
+    такая строка начинается в Markdown (уровень заголовка, вид и вложенность списка)."""
 
-    def __init__(self):
+    def __init__(self, base: str):
         super().__init__(convert_charrefs=True)
+        self.base, self.mark = base, ""
+        self.lists: list[str] = []
         self.out: list[dict] = []
         self.kind, self.text, self.quote = "p", "", 0
         self.links: list[tuple[int, str]] = []
@@ -210,19 +232,30 @@ class _Blocks(HTMLParser):
     def flush(self):
         text = "\n".join(filter(None, (" ".join(line.split()) for line in self.text.split("\x00"))))
         if text:
-            self.out.append({"kind": "quote" if self.quote and self.kind == "p" else self.kind, "text": text})
-        self.kind, self.text, self.links = "p", "", []
+            kind = "quote" if self.quote and self.kind == "p" else self.kind
+            self.out.append({"kind": kind, "text": text, "mark": "> " if kind == "quote" else self.mark})
+        self.kind, self.text, self.links, self.mark = "p", "", [], ""
 
     def handle_starttag(self, tag, attrs):
         if tag == "br":
             self.text += "\x00"
         elif tag == "a":
-            self.links.append((len(self.text), dict(attrs).get("href") or ""))
+            href = dict(attrs).get("href") or ""
+            try:  # «uslugi/kuhni» и «?p=12» без адреса записи ничего не значат
+                href = urljoin(self.base, href) if href and href[0] not in "/#" else href
+            except ValueError:
+                pass
+            self.links.append((len(self.text), href))
         elif tag in wl._BLOCKS or tag == "pre":
             if tag != "p" or self.kind != "li" or self.text.strip():  # <li><p>: это все еще пункт
                 self.flush()
             self.quote += tag == "blockquote"
-            self.kind = "h" if re.fullmatch("h[1-6]", tag) else "li" if tag == "li" else self.kind
+            if tag in ("ul", "ol"):
+                self.lists.append("1. " if tag == "ol" else "- ")
+            elif tag == "li":
+                self.kind, self.mark = "li", "    " * (len(self.lists) - 1) + (self.lists or ["- "])[-1]
+            elif re.fullmatch("h[1-6]", tag):
+                self.kind, self.mark = "h", "#" * max(2, int(tag[1])) + " "
 
     def handle_endtag(self, tag):
         if tag == "a" and self.links:
@@ -232,19 +265,21 @@ class _Blocks(HTMLParser):
         elif tag in wl._BLOCKS or tag == "pre":
             self.flush()
             self.quote = max(0, self.quote - (tag == "blockquote"))
+            if tag in ("ul", "ol") and self.lists:
+                self.lists.pop()
 
     def handle_data(self, data):
         self.text += data
 
 
-def outline(raw: str) -> list[dict]:
-    """Текст для показа рядом: [{"kind": h, p, li, quote, insert или more, "text", "n" у вставки}]."""
+def outline(raw: str, base: str = "") -> list[dict]:
+    """Текст для показа рядом: [{"kind": h, p, li, quote, insert или more, "text", "mark" у слов, "n" у вставки}]."""
     out: list[dict] = []
     n = 0
     for part in parts(raw):
         piece = raw[part.start:part.end]
         if part.kind == PLAIN:
-            reader = _Blocks()
+            reader = _Blocks(base)
             reader.feed(piece)
             reader.close()
             reader.flush()
@@ -297,9 +332,15 @@ def open_place(text: str, at: int) -> bool:
 
 def _html(draft: str) -> str:
     """Markdown сотрудника в HTML, который WordPress оставит «Автору» как есть."""
+    targets = re.findall(r"\]\(\s*<?([^)\s>]*)", re.sub(r"(`+).*?\1", "", draft, flags=re.S))
+    if any(u and (not safe_url(u) or u[0] in "/#" and ":" in u) for u in targets):
+        raise PageFileError("draft_link")  # tg:, viber: и подобное WordPress «Автору» не сохранит
     out = render_markdown(draft)
     out = re.sub(r"(<h[1-6]) id=\"[^\"]*\"", r"\1", out)  # такой же id бывает у формы или виджета прежнего текста
     out = re.sub(r"(</?)h1>", r"\1h2>", out)  # h1 на странице уже есть: это заголовок записи
+    out = re.sub(r"(<a href=\")([a-z]+:)", lambda m: m.group(1) + m.group(2).lower(), out, flags=re.I)  # HTTPS:// WordPress исправит сам
+    # голый адрес строкой (в примере кода) WordPress превратил бы в плеер
+    out = re.sub(r"(?im)(^[ \t]*|<p>\s*)(h)(?=ttps?://)", lambda m: "%s&#%d;" % (m.group(1), ord(m.group(2))), out)
     if "<img" in out:
         raise PageFileError("draft_images")
     out = re.sub("[\U00010000-\U0010ffff]", lambda m: "&#x%x;" % ord(m.group()), out)  # старая база сайта такой знак не примет
@@ -308,9 +349,24 @@ def _html(draft: str) -> str:
         m.group(), m.group().replace("[", "%5B").replace("]", "%5D")), out)
 
 
+def _tops(text: str) -> list[str]:
+    """Новый текст по элементам верхнего уровня."""
+    return [text[a:b].strip() for a, b in _pieces(text) if text[a:b].strip()]
+
+
+def _block(top: str) -> str:
+    """Элемент блоком нового редактора. Остальное (цитата, таблица, код) редактор и без пометки покажет «Классическим» блоком."""
+    m = re.match(r"<(p|h[2-6]|ul|ol)>", top)
+    if m is None:
+        return top
+    name, tag = {"p": "paragraph", "u": "list", "o": "list"}.get(m.group(1)[0], "heading"), m.group(1)
+    about = ' {"ordered":true}' if tag == "ol" else ' {"level":%s}' % tag[1] if name == "heading" and tag != "h2" else ""
+    return "<!-- wp:%s%s -->\n%s\n<!-- /wp:%s -->" % (name, about, top, name)
+
+
 def rewrite(raw: str, draft: str) -> Rewrite:
-    """Собрать новый текст записи. PageFileError: draft_short, draft_long, draft_images, insert_place (место вставки не
-    отдельной строкой), insert_unknown (нет такой или названа дважды) и отказы parts и check."""
+    """Собрать новый текст записи. PageFileError: draft_short, draft_long, draft_images, draft_link, insert_place (место
+    вставки не отдельной строкой), insert_unknown (нет такой или названа дважды) и отказы parts и check."""
     found = parts(raw)
     check(raw, found)
     if len(draft) > TEXT_MAX:
@@ -332,9 +388,12 @@ def rewrite(raw: str, draft: str) -> Rewrite:
     line += [kept[n] for n in rest]
     more = next((p for p in found if p.kind == MORE), None)
     if more is not None:  # анонс на странице блога кончается после первого абзаца
-        i = next(i for i, item in enumerate(line) if isinstance(item, str) and "</p>" in item)
-        head, tail = str(line[i]).split("</p>", 1)
-        line[i:i + 1] = [head + "</p>", more, tail.strip()]
+        tops = [(i, n, top) for i, item in enumerate(line) if isinstance(item, str) for n, top in enumerate(_tops(item))]
+        i, n, _ = next((t for t in tops if t[2].startswith("<p>")), None) or next((t for t in tops if not t[2].startswith("<h")), tops[0])
+        head = _tops(str(line[i]))
+        line[i:i + 1] = ["\n".join(head[:n + 1]), more, "\n".join(head[n + 1:])]
+    if "<!-- wp:" in raw:  # без блоков WordPress расставит абзацы сам и разорвет ими скрипт, который остался
+        line = ["\n\n".join(map(_block, _tops(item))) if isinstance(item, str) else item for item in line]
     line = [item for item in line if item]
     out: list[dict] = []
     after = ""

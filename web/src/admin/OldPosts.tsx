@@ -91,7 +91,7 @@ function Body({ first, own, guard }: { guard: ProposalGuard; first: SiteEditStat
         }}>
           <label className="stack small">
             Адрес записи
-            <input className="input" value={url} maxLength={1000} inputMode="url" autoComplete="off" onChange={(e) => { setUrl(e.target.value); setOld(null); }} />
+            <input className="input" value={url} disabled={busy} maxLength={1000} inputMode="url" autoComplete="off" onChange={(e) => { setUrl(e.target.value); setOld(null); }} />
           </label>
           <label className="stack small">
             Что менять

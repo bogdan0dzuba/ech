@@ -713,6 +713,10 @@ def test_plugin_rewrites_the_text_and_returns_every_byte(plugin, pw):  # noqa: F
             put(post, new)
             with pytest.raises(EditError, match="refused"):
                 a.put_text(post, **{**back, "was": WEAK + evil})
+            put(post, WEAK + " ")  # на сайте стоит не наш текст: прежний им не подменяем, даже если хеш назван верно
+            with pytest.raises(EditError, match="refused"):
+                a.put_text(post, **{**back, "before": wl.sha(WEAK + " ")})
+            put(post, new)
             assert a.put_text(post, **back) == wl.sha(WEAK)
             assert (text_of(post), php(dates), php(row), php(marks)) == (WEAK, "|".join([old_day] * 3), other, "[]")
             # обычным сохранением тот же текст «Автор» не пронесет: право прежнее
@@ -759,15 +763,34 @@ def test_wordpress_does_not_change_the_text_we_write(plugin):
     lines = ["%s", "## %s", "### %s", "- %s\n- %s\n  - %s", "1. %s\n2. %s", "> %s", "| а | б |\n|---|:--|\n| %s | %s |",
              "%s  \n%s", "```\n%s\n```", "---", "%s\n%s"]
     rnd, texts = random.Random(4), []
-    for _ in range(400):
+    for link in ("HTTPS://CLIENT.EXAMPLE/A", "/a/?b=1", "#cena", "/a%3Ab", "https://client.example/a::b:c", "MAILTO:a@b.example"):
+        texts.append(wt._html("[a](%s)" % link))
+    for _ in range(250):
         line = rnd.choice(lines)
         block = line % tuple(rnd.choice(bits) + rnd.choice(["", " ", ". "]) + rnd.choice(bits)
                              for _ in range(line.count("%s")))
-        texts.append(wt._html(block))
+        texts += [wt._html(block), "\n\n".join(map(wt._block, wt._tops(wt._html(block))))]
     sent = base64.b64encode(json.dumps(texts).encode()).decode()
     code = ("$t=json_decode(base64_decode('%s'));"
             "echo wp_json_encode(array_values(array_filter($t,fn($x)=>wp_kses_post($x)!==$x)));")
     assert json.loads(php(code % sent)) == []
+
+
+def test_what_stays_works_on_the_page_as_before():
+    """Вставка цела не только в базе: скрипт записи из блоков WordPress не рвет абзацами, адрес ролика остается плеером."""
+    from echo_api.publishing import wp_text as wt
+    script = '<div id="calc"></div>\n<script>\nvar a = 1;\n\nvar b = 2;\n</script>'
+    video = "<p>https://client.example/film.mp4</p>"
+    old = "<!-- wp:paragraph -->\n<p>Мы давно делаем кухни на заказ и шкафы.</p>\n<!-- /wp:paragraph -->\n\n" + script + "\n\n" + video
+    new = wt.rewrite(old, LONG + "\n\n## Цена\n\n- раз\n- два\n\n{{вставка 1}}\n\nКонец.").after
+
+    def shown(text):
+        sent = base64.b64encode(text.encode()).decode()
+        return php("echo apply_filters('the_content',base64_decode('%s'));" % sent)
+    for text in (old, new):
+        page = shown(text)
+        assert script in page and "<video" in page
+    assert script not in shown(new.replace("<!-- wp:", "<!-- x:"))  # без блоков скрипт был бы испорчен
 
 
 def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin, monkeypatch):

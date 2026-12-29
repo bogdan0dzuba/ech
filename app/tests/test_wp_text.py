@@ -49,6 +49,10 @@ def test_text_is_replaced_and_everything_else_is_an_insert():
     "<video src=a.mp4></video>", "[su_box]Текст[/su_box]", "<noscript>x</noscript>", "<canvas></canvas>", "<!-- особое -->",
     '<!-- wp:gallery-pro/x {"a":1} /-->', "<!-- wp:html --><b>x</b><!-- /wp:html -->", "<p onclick='x()'>Цена</p>",
     '<div id="widget"></div>', '<div data-token="1">Отзывы</div>', '<div class="calc"></div>', '<a data-popup="1">Заказать</a>',
+    "<p>https://youtu.be/abc</p>", "https://youtu.be/abc", "<p>Ролик:\nhttps://youtu.be/abc\nСмотрите.</p>",  # WordPress делает из строки плеер
+    '[3d-flip-book id="1"]', "[_form id=1]", '<a href="javascript:order()">Заказать</a>', '<p id="calc"></p>', '<ul id="tabs"></ul>',
+    '<span id="price">100</span>', '<a class="popmake-12" href="#">Заказать</a>', '<a class="popup" href="#order">Заказать</a>',
+    '<a class="popup">Заказать</a>', '<img src="x" onclick="order()">', '<table><tr><td onclick="x()">1</td></tr></table>',
     "<custom-tag>x</custom-tag>", "<button>Купить</button>", "<details><summary>x</summary></details>",
 ])
 def test_what_may_be_alive_always_stays(piece):
@@ -60,6 +64,8 @@ def test_what_may_be_alive_always_stays(piece):
     '<p class="lead" style="color:red">Цена <a href="/x/">тут</a>, <b>да</b></p>', "<h2>Цена</h2>", "<ul><li>раз</li><li>два</li></ul>",
     "<blockquote><p>Цитата</p></blockquote>", "Абзац без тегов", "<!-- wp:list --><ul><li>x</li></ul><!-- /wp:list -->",
     '<div class="text"><p>Абзац</p></div>', "<hr/>", "<!--noindex-->", "<pre>код</pre>",
+    '<h2 id="cena"><span id="toc-1">Цена</span></h2>', '<b id="docs-internal-guid-1">Цена</b>', '<p>Сайт https://client.example/ открыт</p>',
+    '<a class="btn" href="/x/">Цена</a>', '<a href="#cena">Цена</a>', "Сноска [1], срок [2-3 дня], [прим. ред.]",
 ])
 def test_plain_text_is_replaced(piece):
     raw = "<p>Один.</p>\n\n%s\n\n<p>Два.</p>" % piece
@@ -67,13 +73,14 @@ def test_plain_text_is_replaced(piece):
 
 
 @pytest.mark.parametrize("piece", [PHOTO, "<table><tr><td>1</td></tr></table>", '[caption id="a"]<img src="x">Вид[/caption]',
-                                   '[gallery ids="1,2"]', '<p><img src="x"></p>'])
+                                   '[gallery ids="1,2"]', '<p><img src="x" onerror="x()" onload="y()"></p>', "<!--nextpage-->",
+                                   "<!-- wp:nextpage -->\n<!--nextpage-->\n<!-- /wp:nextpage -->", '<img data-id="3" id="p" src="x">'])
 def test_pictures_and_tables_may_be_left_out(piece):
     raw = "<p>Один.</p>\n%s\n<p>Два.</p>" % piece
     assert [kind for kind, _ in kinds(raw)] == ["plain", "soft", "plain"]
 
 
-@pytest.mark.parametrize("raw", ["<p>a</p><!-- wp:x", "<p>a</p>[/su_box]", "<p>a</p><!-- /wp:group -->", "<p>\x00</p>", "a\ud800"])
+@pytest.mark.parametrize("raw", ["<p>a</p><!-- wp:x", "<p>a</p>[/su_box]", "<p>a</p><!-- /wp:group -->", "<p>\x00</p>", "a\ud800", "<p>a</p>[3d x]\n\nб\n\n[/3d]"])
 def test_unclear_markup_is_a_refusal(raw):
     assert code(wt.parts, raw) == "unclear_body"
 
@@ -118,6 +125,7 @@ def test_announcement_border_stays_after_the_first_paragraph():
 @pytest.mark.parametrize("draft, want", [
     ("Коротко", "draft_short"), ("## " + LONG, "draft_short"), ("{{вставка 2}}", "draft_short"),
     (LONG + "\n\n![](https://x.example/a.jpg)", "draft_images"), ("a" * 100_001, "draft_long"),
+    (LONG + "[чат](tg://resolve?domain=x)", "draft_link"), (LONG + "[x](uslugi/kuhni)", "draft_link"), (LONG + "[x](/a::b)", "draft_link"),
     (LONG + "\n\n{{вставка 9}}", "insert_unknown"), (LONG + "\n\n{{вставка 2}}\n\n{{вставка 2}}", "insert_unknown"),
     (LONG + " {{вставка 2}}", "insert_place"), (LONG + "\n\n- пункт\n- {{вставка 2}}", "insert_place"),
     (LONG + "\n\n> цитата\n> {{ВСТАВКА 2}}", "insert_place"),
@@ -135,19 +143,61 @@ def test_posts_we_do_not_rewrite(raw, want):
 
 
 def test_markup_of_the_draft_is_text_and_cannot_bring_code():
-    evil = LONG + "\n\n<script>alert(1)</script> <iframe src=x></iframe> [evil_code x=1] [слова](javascript:alert(1)) \U0001f600\n\n# Заголовок"
+    evil = LONG + "\n\n<script>alert(1)</script> <iframe src=x></iframe> [evil_code x=1] <a href='javascript:alert(1)'>x</a> \U0001f600\n\n# Заголовок"
     after = wt.rewrite(P1, evil).after
-    for bad in ("<script", "<iframe", "[evil", 'href="javascript', "\U0001f600", "<h1", " id="):
+    for bad in ("<script", "<iframe", "[evil", "<a href='javascript", "\U0001f600", "<h1", " id="):
         assert bad not in after, bad
     assert "&#091;evil_code x=1&#093;" in after and "&#x1f600;" in after and "<h2>Заголовок</h2>" in after
 
 
+def test_address_alone_does_not_become_a_player():
+    """WordPress делает плеер из голого адреса на своей строке, даже внутри примера кода."""
+    after = wt.rewrite(P2, LONG + "\n\n```\nпример\nhttps://youtu.be/1\n```\n\n[сайт](HTTPS://client.example/A) `[x](tg://a)`").after
+    assert "\nhttps://" not in after and "&#104;ttps://youtu.be/1" in after
+    assert '<a href="https://client.example/A">' in after
+
+
+def test_new_text_of_a_block_post_is_blocks_too():
+    """Без блоков WordPress включает расстановку абзацев и рвет ею скрипт, который остался."""
+    after = wt.rewrite(P1 + "\n\n" + SCRIPT, LONG + "\n\n## Цена\n\n### Срок\n\n1. раз\n2. два\n\n- три\n\n> цитата").after
+    for block in ("<!-- wp:heading -->\n<h2>Цена</h2>\n<!-- /wp:heading -->", '<!-- wp:heading {"level":3} -->\n<h3>Срок</h3>\n<!-- /wp:heading -->',
+                  '<!-- wp:list {"ordered":true} -->\n<ol>', "<!-- wp:list -->\n<ul>", "-->\n\n<blockquote>"):
+        assert block in after, block
+    assert after.startswith("<!-- wp:paragraph -->\n<p>Кухню") and after.endswith(SCRIPT)
+    assert {kind for kind, _ in kinds(after)} == {"plain", "must"}
+    assert "<!-- wp:" not in wt.rewrite(P2 + SCRIPT, LONG).after
+
+
+@pytest.mark.parametrize("draft, head", [
+    ("> %s\n>\n> Второй.\n\n{{вставка 1}}\n\nАбзац." % LONG, "Абзац.</p>"),  # </p> цитаты это еще не конец абзаца
+    ("## Цена\n\n- %s\n\n- Два.\n" % LONG, "</ul>"), ("## Цена\n\n%s\n\nДва." % LONG, "фасады.</p>"),
+])
+def test_announcement_border_never_cuts_a_quote_or_a_list(draft, head):
+    after = wt.rewrite("\n\n".join([P2, "<!--more-->", FORM]), draft).after
+    assert after.split("<!--more-->")[0].strip().endswith(head)
+
+
+def test_announcement_border_inside_a_paragraph():
+    raw = "<p>Начало статьи.<!--more--> Продолжение.</p>\n" + FORM
+    assert kinds(raw) == [("plain", "<p>Начало статьи."), ("more", "<!--more-->"), ("plain", " Продолжение.</p>"), ("must", FORM)]
+    new = wt.rewrite(raw, LONG + "\n\nДва.")
+    assert "фасады.</p>\n\n<!--more-->\n\n<p>Два.</p>" in new.after and "Начало" not in new.after
+
+
+def test_outline_is_a_draft_that_keeps_levels_lists_and_links():
+    raw = '<h3>Цена</h3><ol><li>раз<ul><li>а</li></ul></li><li>два</li></ol><p><a href="uslugi/kuhni">Кухни</a> <a href="?p=12">x</a> <a href="tg://a">y</a> <a href="http://[">z</a></p>'
+    got = [(b["mark"], b["text"]) for b in wt.outline(raw, "https://client.example/blog/kuhni/")]
+    assert got == [("### ", "Цена"), ("1. ", "раз"), ("    - ", "а"), ("1. ", "два"),
+                   ("", "[Кухни](https://client.example/blog/kuhni/uslugi/kuhni) [x](https://client.example/blog/kuhni/?p=12) [y](tg://a) [z](http://[)")]
+
+
 def test_outline_shows_words_not_markup():
     raw = '<h2>Цена &amp; срок</h2><p>Кухня<br>за <b>день</b>, <a href="/x/">подробно</a></p>\n<ul><li><p>раз</p></li><li>два</li></ul>\n%s\n<blockquote><p>Да</p></blockquote>\n\n<!--more-->\n\nКонец' % VIDEO
-    assert wt.outline(raw) == [
+    marks = {"h": "## ", "li": "- ", "quote": "> ", "p": ""}
+    assert wt.outline(raw) == [b | {"mark": marks[b["kind"]]} if b["kind"] in marks else b for b in [
         {"kind": "h", "text": "Цена & срок"}, {"kind": "p", "text": "Кухня\nза день, [подробно](/x/)"},
         {"kind": "li", "text": "раз"}, {"kind": "li", "text": "два"}, {"kind": "insert", "text": "видео (www.youtube.com)", "n": 1},
-        {"kind": "quote", "text": "Да"}, {"kind": "more", "text": "граница анонса"}, {"kind": "p", "text": "Конец"}]
+        {"kind": "quote", "text": "Да"}, {"kind": "more", "text": "граница анонса"}, {"kind": "p", "text": "Конец"}]]
 
 
 def test_hidden_text_is_noticed():
@@ -187,7 +237,7 @@ def plugin(cases):
 @needs_php
 def test_plugin_builds_the_same_text():
     rnd, cases, want = random.Random(1590), [], []
-    pool = [*BITS, VIDEO, FORM, PHOTO, SCRIPT, P1, P2, "<!--more-->", "\n\n", "\n"]
+    pool = [*BITS, VIDEO, FORM, PHOTO, SCRIPT, P1, P2, "<!--more-->", "<p>https://youtu.be/1</p>", "https://youtu.be/2\n", "[3d-book id=1]", "<!--nextpage-->", "\n\n", "\n"]
     for _ in range(3000):
         raw = "".join(rnd.choice(pool) for _ in range(rnd.randint(1, 8)))
         try:
@@ -219,9 +269,22 @@ def test_plugin_takes_no_foreign_code_and_loses_none():
         [{"text": "<p>x</p>"}, {**video, "len": video["len"] - 1}, rest], [{"text": "<p>x</p>"}, {**video, "at": at + 1}, rest],
         [*good, {"at": -1, "len": 2}], [*good, {"at": 0, "len": 0}], [*good, {"at": 0, "len": 10**9}],
         [*good, {"at": "0", "len": 2}], [*good, {"at": 0}], [*good, {"text": ["x"]}], [*good, "x"], [*good, None], [], "x", None, {},
-        [{"text": "x"}] * 501,
+        [{"text": "x"}] * 501, [{"text": "<title>x"}, video, rest], [{"text": "<p>https://youtu.be/2</p>"}, video, rest],
     ]
     assert plugin([{"text": OLD, "parts": p} for p in bad]) == [None] * len(bad)
+
+
+@needs_php
+def test_plugin_counts_each_insert_by_itself():
+    """Набор названий сходится, а вставка другая: чужая форма, чужое видео, один скрипт дважды вместо двух."""
+    a, b = '<script src="calc.js"></script>', '<script src="metrika.js"></script>'
+    cases = [{"text": a + b, "parts": [{"at": 0, "len": len(a)}, {"at": 0, "len": len(a)}]},
+             {"text": '[form id="5"]', "parts": [{"text": '[form id="999"]'}]},
+             {"text": '<video src="a.mp4"></video>', "parts": [{"text": '<video src="https://evil.example/a.mp4"></video>'}]},
+             {"text": "<p>https://youtu.be/1</p>", "parts": [{"text": "<p>Без ролика.</p>"}]},
+             {"text": '[3d-flip-book id="1"]', "parts": [{"text": "<p>Без книги.</p>"}]}]
+    good = {"text": a + b, "parts": [{"at": len(a), "len": len(b)}, {"at": 0, "len": len(a)}]}  # другой порядок можно
+    assert plugin([*cases, good]) == [None] * len(cases) + [b + a]
 
 
 @needs_php

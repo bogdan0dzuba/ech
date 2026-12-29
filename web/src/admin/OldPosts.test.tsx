@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { demoOldEdit, demoOldPosts, demoOldText, demoOldTexts } from "../api/mockOldPosts";
 import { ApiRequestError, type Api, type SiteEditState } from "../api/types";
+import { draftOf } from "../screens/OldTextView";
 import OldPostsPanel from "./OldPosts";
 
 const offer = demoOldEdit({ id: "p1", status: "proposed", can_approve: true, can_reject: true, can_rollback: false });
@@ -97,6 +98,12 @@ describe("Старые записи WordPress в карточке клиента
     fill(/Адрес записи/, demoOldText.url);
     fill(/Что менять/, "text");
   };
+
+  it("прежний текст за основу: уровни заголовков, пункты списка подряд, граница анонса не попадает", () => {
+    const b = (kind: "h" | "p" | "li" | "insert" | "more", text: string, mark = "", n = 0) => ({ kind, text, mark, n });
+    expect(draftOf([b("h", "Цена", "### "), b("more", "граница анонса"), b("li", "раз", "1. "), b("li", "а", "    - "), b("p", "Абзац\nстрока"), b("insert", "видео", "", 1), b("li", "два", "- ")]))
+      .toBe("### Цена\n\n1. раз\n    - а\n\nАбзац  \nстрока\n\n{{вставка 1}}\n\n- два");
+  });
 
   it("новый текст: сначала прежний, потом свой, до согласия оба рядом", async () => {
     let ready: (v: typeof demoOldTexts) => void = () => undefined;

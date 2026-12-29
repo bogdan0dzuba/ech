@@ -15,7 +15,7 @@ export const demoOldPosts = (over: Partial<SiteEditState> = {}): SiteEditState =
   posts: [], edits: [demoOldEdit()], journal: [], old: { open: true, enabled: true, allowed: true, auto: true, text: true }, ...over,
 });
 
-const block = (kind: OldTextBlock["kind"], text: string, n = 0): OldTextBlock => ({ kind, text, n });
+const block = (kind: OldTextBlock["kind"], text: string, n = 0): OldTextBlock => ({ kind, text, n, mark: { h: "## ", li: "- ", quote: "> " }[kind as string] ?? "" });
 const VIDEO = "видео (www.youtube.com)";
 const FORM = "форма";
 const PHOTO = "картинка (example.ru)";

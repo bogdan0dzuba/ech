@@ -15,7 +15,7 @@ from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_live as live
 from echo_api import ai_probe_store as store
 from echo_api.database import session_factory
-from echo_api.models import Brief, Client, PlatformAuditLog, PlatformSecret
+from echo_api.models import Brief, Client, PlatformAuditLog, PlatformSecret, Site
 from echo_api.publishing import pictures, rewrite
 
 WHO = "octocat:123"
@@ -188,6 +188,35 @@ def test_probe_leaves_the_choice_of_a_person(ready, db, gw, capsys):
     assert "other_choice" in run(capsys, "probe", "--site", SHOP)[1]
     db.expire_all()
     assert lim.chosen(db)[1] == 2
+
+
+def test_probe_leaves_the_systems_chosen_by_a_person(ready, db, capsys):
+    assert put_keys()
+    boss = ai_launch.owner(db)
+    lim._put(db, boss, lim.SYSTEMS_KEY, "perplexity")
+    lim._put(db, boss, lim.PER_MONTH_KEY, "1")
+    lim.set_live(db, boss, False)
+    db.commit()
+    assert "other_choice" in run(capsys, "probe", "--site", SHOP)[1]
+    db.expire_all()
+    assert lim.chosen(db) == (["perplexity"], 1) and not lim.live_flag(db)
+
+
+def test_two_clients_with_one_hash_are_refused(ready, db, capsys, monkeypatch):
+    assert put_keys()
+    other = Client(name="Второй", slug="second")
+    db.add(other)
+    db.flush()
+    db.add(Site(client_id=other.id, url="https://second.ru/"))
+    db.commit()
+    capsys.readouterr()
+    monkeypatch.setattr(ai_launch, "site_hash", lambda _url: SHOP)
+    assert "client_not_single" in run(capsys, "probe", "--site", SHOP)[1]
+    assert panels.approved(db, ready) is None and not lim.live_flag(db)
+
+
+def test_the_agreed_sum_is_208_rubles():
+    assert ai_launch.PROBE_MAX_KOP == 20_800
 
 
 def test_a_draft_started_by_a_person_is_not_approved(ready, db, capsys):

@@ -95,7 +95,8 @@ CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", 
             "not_loaded": "wm_not_loaded", "not_indexed": "wm_not_indexed"}
 # статус отказа отправки Sitemap -> слово для счетчика итога (белый список итога не пропускает цифры)
 HTTP_WORDS = {400: "bad_request", 403: "forbidden", 404: "not_found", 405: "bad_method", 409: "conflict",
-              415: "media_type", 422: "unprocessable"}
+              415: "media_type", 422: "unprocessable", 500: "internal", 502: "bad_gateway", 503: "busy",
+              504: "gateway_timeout"}
 
 
 class Stop(Exception):
@@ -825,33 +826,60 @@ class ClientRun:
                         or wq.generation(db, self.client_id) != self._issued):
                     self.counts["sitemap_connection_changed"] += 1
                     return
-                if not sm.may_send(conn):
+                allowed = sm.may_send(conn)
+                if not allowed:
                     sm.mark_permission_missing(db, row)
                     self.counts["sitemap_permission_missing"] += 1
-                    return
-                if not sm.claim(db, self.client_id, at):
+                    if "webmaster:hostinfo" not in conn.scopes.split():
+                        return
+                elif not sm.claim(db, self.client_id, at):
                     self.counts["sitemap_daily_limit"] += 1
                     return
-            self._submit(found, why, at)
+            self._submit(found, why, allowed)
 
-    def _submit(self, found: sm.Sitemap, why: str, at: datetime) -> None:
-        status, wait = "ok", None
+    def _known(self, url: str) -> bool:
+        """Знает ли Вебмастер эту карту (чтение списков, в аккаунте клиента ничего не меняется). Сбой чтения списка не
+        ответ «нет»: он виден счетчиком, карта отправляется как раньше. 429 и отвергнутый токен уходят вызывающему."""
+        for tail, name in (("user-added-sitemaps", "added"), ("sitemaps", "found")):
+            try:
+                if self.api.webmaster_sitemap_listed(self.token(), self.host_id, tail, url):
+                    self.counts["sitemap_known_" + name] += 1
+                    return True
+            except ApiError as e:
+                self.counts["sitemap_list_" + CODE_MAP.get(e.code, "error")] += 1
+                self._reply("sitemap_list", e)
+                if e.code in ("rate_limited", "token_rejected"):
+                    raise
+        return False
+
+    def _submit(self, found: sm.Sitemap, why: str, allowed: bool) -> None:
+        """Карту, которую Вебмастер уже знает, не отправляем. allowed=False: права на запись нет, только сверка."""
+        status, wait, sent = "ok", None, False
         try:
-            self.api.webmaster_submit_sitemap(self.token(), self.host_id, found.url)
+            if self._known(found.url):
+                status = "known"
+            elif not allowed:
+                return
+            else:
+                sent = True
+                self.api.webmaster_submit_sitemap(self.token(), self.host_id, found.url)
         except ApiError as e:
             status = CODE_MAP.get(e.code, "error")
             wait = e.retry_after if e.code == "rate_limited" else None
             # Яндекс ответил отказом: это не «не отвечает», и ждать его восстановления незачем
             if e.code == "unavailable" and e.status is not None and e.status < 500:
                 status = "error"
-            self._detail("sitemap_submit_" + status, e)
-            self._reply("sitemap_submit", e)
-        with self.factory() as db:
-            sm.finish(db, self.client_id, status, found.digest, self.clock())
-            db.commit()
-        self._journal("webmaster.sitemap_submit", {"result": status, "reason": why, "urls": found.count},
-                      found.digest[:12])
-        self.counts["sitemap_submit_" + status] += 1
+            if sent:
+                self._detail("sitemap_submit_" + status, e)
+                self._reply("sitemap_submit", e)
+        if allowed or status == "known":  # без права на запись сбой сверки прежнего состояния не меняет
+            with self.factory() as db:
+                sm.finish(db, self.client_id, status, found.digest, self.clock())
+                db.commit()
+        if sent:  # журнал клиента только о настоящей записи в его аккаунт
+            self._journal("webmaster.sitemap_submit", {"result": status, "reason": why, "urls": found.count},
+                          found.digest[:12])
+            self.counts["sitemap_submit_" + status] += 1
         if status == "rate_limited":
             self._hold(wait)
             self._stop = "rate_limited"

@@ -93,6 +93,7 @@ METRIKA_METRIC_RE = re.compile(r"ym:s:(?:visits|goal[0-9]{1,18}reaches)")
 _ERROR_CODE_RE = re.compile(r"[A-Z_]{1,60}")
 _REASON_RE = re.compile(r"[A-Z_ ]{1,60}")
 
+SITEMAP_LISTS = ("user-added-sitemaps", "sitemaps")
 SITEMAP_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:$|[T ,])")
 SEARCH_INDICATORS = ("TOTAL_SHOWS", "TOTAL_CLICKS", "AVG_SHOW_POSITION")
@@ -231,7 +232,7 @@ class ApiError(RuntimeError):
     пропускают, читает только проба методов Вебмастера (webmaster_probe).
     Еще один вид: у bad_response вклада статей причина из списка WHY (article_contribution): числа отчета не сошлись,
     goals значит непонятный ответ о целях.
-    status и error_code: HTTP-статус ответа (у 5xx и у отправки Sitemap) и код ошибки Яндекса из белого списка (только у
+    status и error_code: HTTP-статус ответа и код ошибки Яндекса из белого списка (у 5xx любого вызова с записью и у
     отправки Sitemap); сборщик выводит их в итог, иначе отказ Яндекса не отличить от «Яндекс не отвечает»."""
 
     def __init__(self, code, retry_after=None, detail=None, status=None):
@@ -351,12 +352,14 @@ def _http_call(method, url, headers, body=None):
         raise ApiError("unavailable") from None
     if status == 429:
         raise ApiError("rate_limited", _retry_after(raw, retry_header))
-    if status >= 500:  # статус в подробности только для пробы методов Вебмастера (webmaster_probe), без тела
-        raise ApiError("unavailable", detail="http_%d" % status if status < 600 else None, status=status)
     try:
         parsed = json.loads(raw) if raw else {}
     except ValueError:
         parsed = {}
+    if status >= 500:  # статус в подробности только для пробы методов Вебмастера (webmaster_probe), без тела
+        failure = ApiError("unavailable", detail="http_%d" % status if status < 600 else None, status=status)
+        failure.error_code = _error_code(parsed)  # код из белого списка: по нему видно, что не так с запросом
+        raise failure
     return status, parsed if isinstance(parsed, dict) else {}
 
 
@@ -1023,6 +1026,18 @@ class YandexApi:
         except ApiError as e:
             e.status, e.error_code = status, code
             raise
+
+    def webmaster_sitemap_listed(self, token, host_id, tail, sitemap_url):
+        """Есть ли карта в списке Вебмастера: GET .../user-added-sitemaps (добавленные людьми и приложениями) или
+        .../sitemaps (которые Яндекс нашел сам, например по robots.txt). Только чтение, право webmaster:hostinfo.
+        Сравнивается адрес целиком, берется первая сотня строк: нет карты в ней значит False. Формат (sitemaps[],
+        sitemap_url) по открытым клиентам API, живьем не проверен; непонятный ответ это bad_response, а не «нет»."""
+        if tail not in SITEMAP_LISTS:
+            raise ValueError("tail")
+        rows = self._wm_get(token, host_id, tail, {"limit": 100}).get("sitemaps")
+        if not isinstance(rows, list):
+            raise ApiError("bad_response")
+        return any(isinstance(r, dict) and r.get("sitemap_url") == sitemap_url for r in rows)
 
     def webmaster_host_verified(self, token, host_id):
         """Подтверждены ли права на сайт: GET .../user/{id}/hosts (список сайтов, право webmaster:hostinfo), поле

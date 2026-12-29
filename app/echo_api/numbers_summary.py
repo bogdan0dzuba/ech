@@ -173,7 +173,7 @@ WM_STATES = frozenset({"NONE", "IN_PROGRESS", "VERIFIED", "VERIFICATION_FAILED",
 CHECK_RESULTS = frozenset({"ok", "expiring", "needs_action", "api_rejected", "refresh_lost", "unavailable",
                            "app_rejected", "app_unavailable", "unreadable", "error", "revoked", "skipped"})
 SITEMAP_READ = frozenset({"ok", *wms.READ_FAILS})
-SITEMAP_SENT = frozenset({"ok", "unknown", "permission_missing", *sh.ERROR_CODES})
+SITEMAP_SENT = frozenset({"ok", "known", "unknown", "permission_missing", *sh.ERROR_CODES})
 CONN_REASONS = frozenset({"scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected"})
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,40}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")

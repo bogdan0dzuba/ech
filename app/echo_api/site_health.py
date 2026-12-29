@@ -28,7 +28,7 @@ from echo_api import google_oauth as go
 from echo_api import lead_goals, site_check
 from echo_api import webmaster as wm
 from echo_api import webmaster_sitemap as sm
-from echo_api.models import Site, SiteMetric, SiteMetricHistory, WmSync, now
+from echo_api.models import Site, SiteMetric, SiteMetricHistory, WmSnapshot, WmSync, now
 
 log = logging.getLogger("echo_api.site_health")
 
@@ -695,7 +695,12 @@ def _sitemap_source(db: Session, client_id, site: Site | None, conn) -> dict:
         return _source("sitemap", title, origin, status, reason=reason, observed_at=observed, items=items)
     sent = row.submit_status
     if sent == "permission_missing" and row.submit_hash and row.submit_hash == row.sitemap_hash:
-        sent = "ok"  # эту карту Яндекс уже принял, право на запись потом отозвали: новой карты пока нет
+        # эту карту Яндекс уже принял или знал, право на запись потом отозвали: новой карты пока нет
+        sent = "ok" if row.submitted_at is not None else "known"
+    if sent == "known":  # карта есть в списках Вебмастера, отправлять ее не нужно
+        stale = row.read_at is None or _old(row.read_at, SITEMAP_FRESH_DAYS)
+        return _source("sitemap", title, origin, "stale" if stale else "ok", observed_at=observed, items=items,
+                       note="Яндекс уже знает эту карту сайта, отправлять ее не нужно.")
     if sent == "ok" and row.submitted_at is not None:
         items.append({"key": "submitted_at", "label": "Отправлена в Вебмастер (UTC)", "value": None,
                       "text": _aware(row.submitted_at).strftime("%d.%m.%Y"), "unit": ""})
@@ -887,6 +892,20 @@ def _first_collect_keys(client_id) -> frozenset:
     return first_collect.collecting_keys(client_id)
 
 
+def _diagnostics_silence(db: Session, client_id, site: Site) -> str | None:
+    """Диагностика собрана, а чисел нет: сборщик не пишет строку, когда нуля мы не знаем. По снимку того же сайта:
+    diagnostics_not_checked (Яндекс не проверил ни одного пункта) или diagnostics_partial (часть проверил, проблем
+    среди них нет, остальное неизвестно). None: снимка нет, диагностика и правда не собиралась."""
+    snap = db.scalar(select(WmSnapshot).where(WmSnapshot.client_id == client_id, WmSnapshot.kind == "diagnostics"))
+    if snap is None or snap.host_id != site.webmaster_host_id or not isinstance(snap.items, dict):
+        return None
+    rows = snap.items.get("problems")
+    if not isinstance(rows, list):
+        return None
+    checked = any(isinstance(r, dict) and r.get("state") in ("PRESENT", "ABSENT") for r in rows)
+    return "diagnostics_partial" if checked else "diagnostics_not_checked"
+
+
 def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gconn=None) -> dict:
     spec = SOURCES[key]
     title, origin = spec["title"], spec["origin"]
@@ -899,10 +918,10 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
     if (row is None or row.subject != subject_of(key, site)) and key in _first_collect_keys(client_id):
         # первый сбор этого источника идет сейчас (first_collect): «собираем», а не «чисел нет до завтра»
         return _source(key, title, origin, "pending", reason="first_collect")
-    if row is None:
-        return _source(key, title, origin, "no_data", reason="not_collected_yet")
-    if row.subject != subject_of(key, site):
-        return _source(key, title, origin, "no_data", reason="subject_changed")  # числа прежнего сайта или счетчика
+    if row is None or row.subject != subject_of(key, site):  # во втором случае числа прежнего сайта или счетчика
+        silence = _diagnostics_silence(db, client_id, site) if key == "diagnostics" else None
+        return _source(key, title, origin, "no_data",
+                       reason=silence or ("not_collected_yet" if row is None else "subject_changed"))
     try:
         if row.data is not None and not isinstance(row.data, dict):
             raise MetricError("unknown_key")  # не словарь (ручная правка, старый код): «нет данных», не сбой страницы

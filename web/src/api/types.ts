@@ -1813,9 +1813,10 @@ export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
 /**
  * Состояние источника (решение 946). ok: данные поступают; stale: давние; waiting: подключено, данные ожидаются; no_visits: подключено,
  * проверка была, визитов за период анализа нет (не сбой); todo: клиент не выбрал счетчик, сайт или ресурс; reauth: нужно заново
- * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено.
+ * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено;
+ * paused: сайт отключил сам клиент, сбор стоит нарочно.
  */
-export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off";
+export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off" | "paused";
 /** Подробности значка источника в списке: причина, дата последней проверки (data: сбор чисел, access: доступ; у Google только доступ, решение 110), у Метрики визиты последних дней. */
 export interface ClientSourceDetail {
   reason: string | null;
@@ -4078,6 +4079,14 @@ export interface OldPostsApi {
   proposeOldPost(input: { url: string; field: SiteEditField; value: string }): Promise<SiteEditState>;
   actOldPost(item: Pick<SiteEditItem, "id" | "before_sha">, kind: "approve" | "reject" | "rollback" | "check"): Promise<SiteEditState>;
 }
+/** Отметка «вышло», которую поставил человек в ручной публикации. Раздел «Клиенты». */
+export interface ManualMark {
+  id: string;
+  title: string;
+  channel: AttentionChannel;
+  url: string | null;
+  published_at: string | null;
+}
 export interface SiteEditProposal {
   publication_id: string;
   field: SiteEditField;
@@ -4846,6 +4855,13 @@ export interface Api {
   decideBlogFile(fileId: string, outcome: BlogFileOutcome, confirmed?: boolean): Promise<{ status: string }>;
   /** POST /api/admin/publications/{clientId}/{publicationId}/retry: повторить попытку. confirmed=true, если прошлая попытка могла выйти (confirm_required). Ошибки как у decision. */
   retryPublication(clientId: string, publicationId: string, confirmed?: boolean): Promise<{ status: string }>;
+  /** GET /api/admin/publications/{clientId}/manual (раздел clients): последние отметки «вышло», поставленные вручную. */
+  listManualMarks(clientId: string): Promise<ManualMark[]>;
+  /**
+   * POST /api/admin/publications/{clientId}/{publicationId}/undo-published: отменить ошибочную отметку, причина обязательна (до 500 знаков).
+   * Ответ: каналы, куда уже ушли посты со ссылкой на этот адрес. Ошибки: reason_required 400, not_marked 409, not_found 404, reauth_required 403.
+   */
+  undoManualMark(clientId: string, publicationId: string, reason: string): Promise<{ sent_channels: AttentionChannel[] }>;
   /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин: super_admin_only, reauth_required; 409 service_hold). */
   downloadRevisions(clientId: string): Promise<Blob>;
   /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин; отказ с причиной). Ничего не удаляет. */

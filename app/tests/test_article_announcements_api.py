@@ -339,6 +339,15 @@ def test_repost_deletes_the_old_post_and_queues_the_new_look(out, db):
     assert "announce_reposted" in actions(db, client)
 
 
+def test_post_with_old_price_is_not_erased(out, db):
+    """Пост автора с прежней ценой публикатор не отправит: старый не удаляем, иначе канал остался бы без поста."""
+    web, client, aid, eraser = out
+    db.execute(update(ArticleVariant).values(origin="import", price_sha="0" * 64))
+    db.commit()
+    assert shown(web, aid)[0]["can_repost"] is False
+    assert (repost(web, aid).status_code, eraser.calls) == (409, [])
+
+
 def test_reposted_goes_out_once_despite_the_daily_limit(out, db):
     web, client, aid, _ = out
     other = content.import_article(db, client.id, content.ImportedArticle(

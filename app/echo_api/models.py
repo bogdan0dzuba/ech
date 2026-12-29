@@ -2047,6 +2047,8 @@ class Article(Base):
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="in_review")
     brief_sha: Mapped[str] = mapped_column(String(64), default="")
+    # отпечаток цен брифа при приеме статьи (publishing/prices.py, Issue #388); пусто: от цен статья не зависит
+    price_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # коммит main: ech для публичных клиентов, ech-content для внешних (решение 83)
     merge_sha: Mapped[str] = mapped_column(String(40))
@@ -2117,6 +2119,8 @@ class ArticleVariant(Base):
     format: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # обложка поста «предмет: слова», картинку рисует сервер (publishing/covers.py, миграция 0162)
     cover: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # отпечаток цен брифа при приеме поста, как у статьи (миграция 0170); у собранного сервером пусто: цен в нем нет
+    price_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)

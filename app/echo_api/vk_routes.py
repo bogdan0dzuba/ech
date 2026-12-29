@@ -88,6 +88,10 @@ def check(cur: Current = Depends(owner), db: Session = Depends(get_db), checker:
 def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db),
                expected: shown_version.Expected = None):
     """expected: версия подключения с экрана; оно уже другое: 409 connection_changed."""
-    if not vk.revoke(db, cur.client.id, cur.user.id, expected=expected):
+    try:
+        had = vk.revoke(db, cur.client.id, cur.user.id, expected=expected)
+    except vk.ConnectError as e:  # owner_only: проект передали, пока запрос ждал
+        return _error(e.code, e.status)
+    if not had:
         return _error("not_connected", 409)
     return reply({"disconnected": True})

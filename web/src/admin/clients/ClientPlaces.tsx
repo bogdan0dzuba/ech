@@ -1,0 +1,108 @@
+import { useEffect, useState } from "react";
+import type { AiPlaces } from "../../api/aiInsights";
+import { useApi } from "../../api/context";
+import { errorText } from "../../errors";
+import { plural } from "../../ui/kit";
+import { askedText, CARD_TEXT, gapRows, letterText, pageName, placeGroups, type PlaceGroup, type PlaceRow } from "./placesModel";
+import "./ClientPlaces.css";
+
+/** Сразу видно столько строк, остальные по кнопке. */
+const SHOWN = 5;
+/** Автора и страницу конкурента надо открыть, поэтому у них видны сами страницы, а не только сайт. */
+const BY_PAGE = ["ask", "rival"];
+
+/** Откуда нейросети берут ответы по теме клиента и что с этим сделать. Замеров не запускает, клиенту не показывается. */
+export function ClientPlaces({ id, name, company, onClose }: { id: string; /** Сайт клиента для показа. */ name: string; /** Название, если оно не повторяет сайт. */ company: string | null; onClose: () => void }) {
+  const api = useApi();
+  const [data, setData] = useState<AiPlaces | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [said, setSaid] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    api.getAiPlaces(id).then((d) => { if (active) setData(d); }).catch((e: unknown) => { if (active) setError(errorText(e)); });
+    return () => { active = false; };
+  }, [api, id, attempt]);
+
+  const copy = async (text: string) => {
+    try { await navigator.clipboard.writeText(text); setSaid("Текст скопирован."); } catch { setSaid("Скопировать не вышло: браузер не дал доступ к буферу."); }
+  };
+  const cardButton = <button type="button" className="btn sm" onClick={() => void copy(CARD_TEXT)}>Скопировать инструкцию клиенту</button>;
+  const letterButton = <button type="button" className="btn sm" onClick={() => void copy(letterText(company, name))}>Скопировать письмо автору</button>;
+
+  return (
+    <section className="site-plan cl-places" aria-label={`Где появиться ${name}`}>
+      {!data && !error && <p role="status">Смотрим ответы нейросетей…</p>}
+      {data && (data.answers > 0 ? <Measured data={data} card={cardButton} letter={letterButton} /> : <NotMeasured data={data} card={cardButton} letter={letterButton} />)}
+      {said && <p className="small" role="status">{said}</p>}
+      {error && <div className="err" role="alert">{error}</div>}
+      <div className="row">
+        {error && <button type="button" className="btn sm" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Повторить</button>}
+        <button type="button" className="btn ghost sm" onClick={onClose}>Закрыть</button>
+      </div>
+    </section>
+  );
+}
+
+const inAnswers = (n: number) => plural(n, "ответе", "ответах", "ответах");
+type Buttons = { data: AiPlaces; card: React.ReactNode; letter: React.ReactNode };
+
+/** Ответов нет: сайтов по теме клиента не знаем, но три дела нужны всем. Замер мог быть, но по прежним вопросам. */
+function NotMeasured({ data, card, letter }: Buttons) {
+  return <>
+    <p>{data.approved ? "Полных ответов нейросетей на нынешние вопросы по теме клиента пока нет" : "Вопросы нейросетям для этого клиента еще не утверждены"}, поэтому сайтов по его теме не знаем. Начните с того, что помогает всем:</p>
+    <ol className="cl-places-start">
+      <li><b>Карточка на Яндекс Картах и в 2ГИС.</b> Услуги с ценами, фото, ссылка на сайт. {card}</li>
+      <li><b>Страница каждой главной услуги.</b> С ценой «от» и городом. Со страницы услуги Алиса называет саму компанию намного чаще, чем со статьи.</li>
+      <li><b>Чужие подборки по теме клиента.</b> Найдите их в Яндексе и с согласия клиента попросите авторов добавить компанию. {letter}</li>
+    </ol>
+  </>;
+}
+
+function Measured({ data, card, letter }: Buttons) {
+  const { groups, closed } = placeGroups(data.sites), gaps = gapRows(data.gaps);
+  return <>
+    <p>{askedText(data.asked)}: {plural(data.answers, "полный ответ", "полных ответа", "полных ответов")} на вопросы по теме клиента. {data.own > 0 ? `Его сайт среди источников в ${inAnswers(data.own)}.` : "Его сайта среди источников нет."}</p>
+    {groups.length + closed.length === 0 && <p className="small">Других сайтов среди источников нет.</p>}
+    {data.total > data.sites.length && <p className="small muted">Показаны самые частые: {data.sites.length} из {data.total}.</p>}
+    {groups.map((g) => <Group key={g.kind} group={g}>{g.kind === "card" ? card : g.kind === "ask" ? letter : null}</Group>)}
+    <section className="cl-places-group">
+      <h3>Назвали конкурентов, а клиента нет</h3>
+      {gaps.length > 0
+        ? <Rows rows={gaps} keyOf={(r) => r.question}>{(r) => <>{r.question} <small className="muted">{r.competitors.join(", ")}. {r.systems.join(", ")}.</small></>}</Rows>
+        : <p className="small muted">{data.rivals > 0 ? "Таких ответов нет." : "Конкурентов в списке клиента нет, поэтому сравнить не с кем."}</p>}
+    </section>
+    {closed.length > 0 && <p className="small muted">Сюда компанию не добавить: {closed.join(", ")}.</p>}
+    <p className="xs muted">Это ответы на наши контрольные вопросы, а не место в рейтинге: в другой раз нейросеть может ответить иначе.</p>
+  </>;
+}
+
+function Group({ group, children }: { group: PlaceGroup; children: React.ReactNode }) {
+  return (
+    <section className="cl-places-group">
+      <h3>{group.title}</h3>
+      <p className="small muted">{group.what}</p>
+      <Rows rows={group.rows} keyOf={(r) => r.key}>{(r) => <Place row={r} byPage={BY_PAGE.includes(group.kind)} />}</Rows>
+      {children && <div className="row">{children}</div>}
+    </section>
+  );
+}
+
+function Place({ row, byPage }: { row: PlaceRow; byPage: boolean }) {
+  const [top] = row.pages;
+  return <>
+    {top && !byPage ? <Out url={top}>{row.name}</Out> : <b>{row.name}</b>} <small className="muted">в {inAnswers(row.answers)}</small>
+    {byPage && row.pages.length > 0 && <Rows rows={row.pages} shown={2} keyOf={(url) => url}>{(url) => <Out url={url}>{pageName(url, row.key)}</Out>}</Rows>}
+  </>;
+}
+
+const Out = ({ url, children }: { url: string; children: string }) => <a href={url} target="_blank" rel="noopener noreferrer">{children}</a>;
+
+function Rows<T>({ rows, keyOf, shown = SHOWN, children }: { rows: T[]; keyOf: (row: T) => string; shown?: number; children: (row: T) => React.ReactNode }) {
+  const [all, setAll] = useState(false);
+  return <>
+    <ul>{(all ? rows : rows.slice(0, shown)).map((r) => <li key={keyOf(r)}>{children(r)}</li>)}</ul>
+    {!all && rows.length > shown && <button type="button" className="btn ghost sm" onClick={() => setAll(true)}>Показать все: {rows.length}</button>}
+  </>;
+}

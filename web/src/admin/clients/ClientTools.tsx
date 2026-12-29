@@ -10,6 +10,7 @@ import { ClientAsks } from "./ClientAsks";
 import { ClientGoogleCheck } from "./ClientGoogleCheck";
 import { ClientMarks } from "./ClientMarks";
 import { ClientPause } from "./ClientPause";
+import { ClientPlaces } from "./ClientPlaces";
 import ProjectHandoff from "./ProjectHandoff";
 import { domainOf, OWNER_STATE, ownerStateOf } from "./view";
 
@@ -94,12 +95,13 @@ function Todo({ text, busy, go }: { text: string; busy: boolean; go?: () => void
 export function ClientTools({ c, f, rows, owner = true, children }: { c: AdminClient; f: ClientFacts; rows: SiteRows; owner?: boolean; children?: ReactNode }) {
   const { working } = useSiteFacts();
   const { name, project, site, note, step } = f;
-  const panel = (what: "asks" | "google" | "report" | "links" | "marks" | "pause" | "handoff", label: string) =>
+  const panel = (what: "asks" | "places" | "google" | "report" | "links" | "marks" | "pause" | "handoff", label: string) =>
     <button type="button" className="cl-act" aria-label={`${label} ${name}`} aria-expanded={rows.opened(c.id, what)} onClick={() => rows.toggle(c.id, what)}>{label}</button>;
   return (
     <div className="cl-details" role="group" aria-label={`Действия ${name}`}>
       {children}
       {c.site_url && panel("asks", "Что отправить клиенту")}
+      {c.site_url && panel("places", "Где появиться")}
       {f.canReport && panel("report", f.offersGroup ? "Группа Telegram для отчета" : "Недельный отчет")}
       {site && !f.view && panel("links", "Подключения")}
       {c.site_url && panel("google", "Санкции Google")}
@@ -128,6 +130,7 @@ export function ClientPanels({ c, f, rows, box, onChanged, onArchived, onInvite 
   };
   return <>
     {rows.opened(c.id, "asks") && <ClientAsks id={c.id} name={name} onSent={onChanged} onGroup={() => rows.toggle(c.id, "report")} onClose={rows.close} />}
+    {rows.opened(c.id, "places") && <ClientPlaces id={c.id} name={name} company={f.company} onClose={rows.close} />}
     {rows.opened(c.id, "google") && c.site_url && <Panel label={`Санкции Google ${name}`}><ClientGoogleCheck id={c.id} onFound={onChanged} onClose={rows.close} /></Panel>}
     {rows.opened(c.id, "marks") && <ClientMarks c={c} name={name} canHide={f.canHide} onChanged={(archived) => (archived === undefined || !onArchived ? onChanged() : onArchived(archived ? { id: c.id, name } : null))} />}
     {rows.opened(c.id, "pause") && <Panel label={`Пауза ${name}`}><ClientPause c={c} start onChanged={pauseDone} /></Panel>}

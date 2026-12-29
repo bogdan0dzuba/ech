@@ -10,6 +10,7 @@ import {
   normalizeOverview,
 } from "./ledger";
 import { here, noteError, refusalIn } from "../lastError";
+import { normalizeAiPlaces } from "./aiInsights";
 import { normalizeAiPanel, normalizeAiProbe } from "./aiProbe";
 import { normalizeWebmasterDetails } from "./webmasterDetails";
 import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
@@ -5120,6 +5121,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
+    getAiPlaces: async (id) => {
+      const [sources, gaps] = await Promise.all([must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/sources`), must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/gaps`)]);
+      return normalizeAiPlaces(sources, gaps);
+    },
     getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
     getGoogleCheck: async (id) => normalizeGoogleCheck(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/google-check`)),
     markGoogleCheck: async (id, result, note = "") => {

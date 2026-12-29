@@ -190,3 +190,16 @@ describe("две готовности (решение 926)", () => {
     expect(readiness([st("site", "done"), { ...st("access", "done"), manual: true }, st("brief", "done")]).articles).toMatchObject({ state: "manual", text: expect.stringMatching(/Ставите сами/) });
   });
 });
+
+describe("«Нужно от вас»: Google по желанию не просим", () => {
+  it("остался только Search Console или GA4 по желанию: ничего не нужно", () => {
+    const steps = [st("site", "done"), st("metrika", "done", true), st("search_console", "todo", true), st("ga4", "todo", true)];
+    expect(needFromYou(steps, ready(), false)).toBeNull();
+    expect(needFromYou([...steps, st("webmaster", "todo", true)], ready(), false)).toMatchObject({ stepId: "webmaster" });
+  });
+
+  it("Яндекс пропущен и из аналитики остался один Google: тоже ничего не нужно", () => {
+    const steps = [st("site", "done"), st("metrika", "skipped", true), st("webmaster", "skipped", true), st("search_console", "todo", true), st("ga4", "todo", true)];
+    expect(needFromYou(steps, ready(), false)).toBeNull();
+  });
+});

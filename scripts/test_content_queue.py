@@ -1258,6 +1258,66 @@ class Improve(Base):
         self.assertEqual([(i["slug"], i["action"]) for i in self.run_queue()["tasks"]], [("a", "articles"), ("b", "improve")])
 
 
+class ServiceOff(Base):
+    """Клиента не обслуживаем: сервер пишет `service_off` в improve-tasks.json (#1856)."""
+
+    def off(self, value=True):
+        self.put("content/kuhni/improve-tasks.json", json.dumps({"schema": 1, "tasks": [], "service_off": value} if value else
+                                                               {"schema": 1, "tasks": []}))
+        self.commit()
+
+    def test_stopped_client_gets_nothing_until_resumed(self):
+        sha = self.client()
+        self.plan("kuhni", [ROW, ROW2])  # статьи по плану
+        self.client("novyi")  # и соседу, которому нужен набор тем
+        self.commit()
+        self.assertEqual({t["slug"] for t in self.run_queue()["tasks"]}, {"kuhni", "novyi"})
+        self.off()
+        res = self.run_queue()
+        self.assertEqual([t["slug"] for t in res["tasks"]], ["novyi"])
+        self.assertEqual((self.one(res)["action"], self.one(res)["reason"]), (None, "service_off"))
+        self.off(False)
+        self.assertEqual({t["slug"] for t in self.run_queue()["tasks"]}, {"kuhni", "novyi"})
+        self.assertTrue(sha)
+
+    def test_no_human_marks_and_only_merged_branch_is_removed(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.off()
+        self.work_branch("gen/kuhni/a", {"content/kuhni/2026-12/a.md": "x\n"}, age_h=30)
+        res = self.run_queue(prs=["gen/kuhni/a"])  # старый PR: не проверяем и человека не зовем
+        self.assertEqual((res["tasks"], res["stuck"], res["no_services"], self.one(res)["reason"]),
+                         ([], [], [], "service_off"))
+        self.branch("topics/kuhni/done", age_h=30)  # пустой захват без PR не слит: ждет возвращения клиента
+        self.assertEqual(self.run_queue()["tasks"], [])
+        self.work_branch("improve/kuhni/done", {"content/kuhni/2026-12/b.md": "y\n"})
+        self.put("content/kuhni/2026-12/b.md", "y\n")
+        self.commit()
+        self.assertEqual([(t["action"], t["code"], t["branch"]) for t in self.run_queue()["tasks"]],
+                         [("cleanup", "merged", "improve/kuhni/done")])
+        self.assertEqual(self.run_queue(skip=("improve/kuhni/done",))["tasks"], [])
+
+    def test_stopped_client_is_in_no_list_for_people(self):
+        self.client()
+        self.put("content/kuhni/plan.tsv", "# без карточек\n")  # ошибка плана: обычно зовет человека
+        self.commit()
+        self.branch("rejected/topics/kuhni/20231114T000000Z-no_services-a", age_h=30)
+        self.work_branch("gen/kuhni/a", {"content/kuhni/2026-12/a.md": "x\n"})
+        res = self.run_queue(prs=["gen/kuhni/a"])
+        self.assertEqual((res["plan_error"], res["no_services"]), (["kuhni"], ["kuhni"]))
+        self.off()
+        res = self.run_queue(prs=["gen/kuhni/a"])
+        self.assertEqual((res["plan_error"], res["no_services"]), ([], []))
+
+    def test_broken_flag_file_keeps_serving(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        for text in ("", "[]", "{", json.dumps({"service_off": "yes"})):
+            self.put("content/kuhni/improve-tasks.json", text)
+            self.commit()
+            self.assertEqual([t["action"] for t in self.run_queue()["tasks"]], ["articles"], text)
+
+
 class Posts(Base):
     """Посты для соцсетей к принятым статьям (docs/SOCIAL-POSTS.md)."""
 

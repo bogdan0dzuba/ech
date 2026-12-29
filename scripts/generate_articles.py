@@ -315,12 +315,15 @@ def read_brief(cdir: Path) -> tuple[str, str]:
 
 
 def existing_articles(cdir: Path) -> tuple[set, dict]:
-    """slug всех статей клиента и число статей по датам (для предела в день)."""
+    """slug всех статей клиента и число статей по датам (для предела в день). Снятая статья (`status: draft`) не выйдет:
+    ее slug занят, а день свободен, иначе на ее месте в графике остается пустой день (Issue #1879)."""
     findings: list = []
     c = ca.load_client(cdir, findings)
     slugs = {ca.article_slug(a) for a in c.articles} | {a.path.stem for a in c.articles}
     per_day: dict = {}
     for a in c.articles:
+        if a.meta.get("status") == "draft":
+            continue
         try:
             d = dt.date.fromisoformat(a.meta.get("date", ""))
         except ValueError:

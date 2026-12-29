@@ -15,6 +15,7 @@ const SAMPLE: Record<string, string> = {
   threads: "Ответим в Telegram: t.me/имя_бота",
 };
 const NEW = "new";
+type Form = { pick: string; name: string; text: string; every: number; loose: boolean };
 const TEN = Array.from({ length: 10 }, (_, i) => i + 1);
 
 /** «Подписи и призывы»: подписи под именем у каждой площадки и правило, какой и как часто ставить. Одно правило на площадку.
@@ -32,6 +33,9 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
   const [text, setText] = useState("");
   const [every, setEvery] = useState(0);
   const [loose, setLoose] = useState(false); // на экране правило, у которого нет имени
+  // набранное и не сохраненное живет до закрытия окна: у каждой площадки свое, начатая новая подпись тоже
+  const left = useRef<Record<string, Form>>({});
+  const started = useRef<Record<string, Form>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -50,6 +54,23 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
     setText(t?.text ?? nameless?.text ?? "");
     setEvery(t ? (c?.rule?.template === t.id ? c.rule.every : 0) : nameless?.every ?? 0);
     setError(null);
+  }
+  const put = (f: Form) => { setPick(f.pick); setName(f.name); setText(f.text); setEvery(f.every); setLoose(f.loose); };
+  /** Уходим с набранного: запоминаем его, чтобы вернуть. */
+  function leave() {
+    left.current[net] = { pick, name, text, every, loose };
+    if (pick === NEW && !loose) started.current[net] = left.current[net];
+  }
+  function toNet(to: string) {
+    leave();
+    show(list!, to);
+    const f = left.current[to];
+    if (f && (f.pick === NEW || list!.find((c) => c.channel === to)?.templates.some((t) => t.id === f.pick))) put(f);
+  }
+  function toPick(to: string) {
+    leave();
+    show(list!, net, to);
+    if (to === NEW && started.current[net]) put(started.current[net]);
   }
   useEffect(() => {
     const el = box.current;
@@ -107,7 +128,7 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
         <form className="stack" onSubmit={save}>
           <div className="field">
             <label htmlFor={`${id}-net`}>Площадка</label>
-            <select id={`${id}-net`} className="input" value={net} disabled={busy} onChange={(e) => show(list!, e.target.value)}>
+            <select id={`${id}-net`} className="input" value={net} disabled={busy} onChange={(e) => toNet(e.target.value)}>
               {list!.map((c) => <option key={c.channel} value={c.channel}>{channelLabel(c)}{c.on ? "" : isPage(c.channel) ? " (сейчас не ставится)" : " (посты сейчас не выходят)"}</option>)}
             </select>
           </div>
@@ -120,11 +141,11 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
           <div className="field">
             <label htmlFor={`${id}-pick`}>Сохраненные подписи</label>
             <div className="sign-pick">
-              <select id={`${id}-pick`} className="input" value={pick} disabled={busy} onChange={(e) => show(list!, net, e.target.value)}>
+              <select id={`${id}-pick`} className="input" value={pick} disabled={busy} onChange={(e) => toPick(e.target.value)}>
                 {at.templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 {pick === NEW && <option value={NEW}>Новая подпись</option>}
               </select>
-              {pick !== NEW && <button type="button" className="btn" disabled={busy} onClick={() => show(list!, net, NEW)}>+ Создать</button>}
+              {pick !== NEW && <button type="button" className="btn" disabled={busy} onClick={() => toPick(NEW)}>+ Создать</button>}
               {pick !== NEW && <button type="button" className="btn ghost" disabled={busy} onClick={() => void run(() => api.deleteSignature(net, pick), "Подпись удалена", false)}>Удалить</button>}
             </div>
           </div>

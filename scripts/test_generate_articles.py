@@ -155,6 +155,17 @@ class Generate(Base):
         self.assertEqual(a["date"], "2026-12-23")  # 22-го уже две статьи
         self.assertTrue(a["file"].endswith("/06-kuhnya-na-zakaz-razmery.md"))
 
+    def test_withdrawn_article_frees_its_day_but_keeps_its_slug(self):
+        month = self.cdir / "2026-12"
+        month.mkdir()
+        for i, status in ((4, "published"), (5, "draft"), (6, "draft")):
+            (month / f"0{i}-old-{i}.md").write_text(f"---\ndate: 2026-12-22\nstatus: {status}\n---\nтекст\n", encoding="utf-8")
+        have, per_day = ga.existing_articles(self.cdir)
+        self.assertEqual(per_day, {dt.date(2026, 12, 22): 1})
+        self.assertLessEqual({"04-old-4", "05-old-5", "06-old-6"}, have)
+        res, _, _ = self.run_gen([ok()])
+        self.assertEqual(res["articles"][0]["date"], "2026-12-22")
+
     def test_bad_plan_stops_before_model(self):
         self.plan(["Bad Slug\tзапрос\tпокупка\tнет\tновая\tнет\tмного\tнет"])
         with self.assertRaises(ga.GenError) as e:

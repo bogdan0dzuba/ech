@@ -1716,6 +1716,18 @@ def test_a_person_who_paid_is_not_named_in_telegram(name, shown):
     assert bank_income.payer_shown(name) == (name if shown else bank_income.HIDDEN)
 
 
+@pytest.mark.parametrize("tail", ["ИП Кедр", "Петрова Марина Сергеевна"])
+def test_a_person_past_the_limit_still_hides_the_payer(tail):
+    """Предел 200 знаков считаем после проверки: человек в конце длинного названия не дает показать его начало."""
+    account = bank_api.Account(RS, "Основной", "643")
+    for back in range(len(tail) + 2):
+        name = "ООО " + ("Ромашка " * 40)[:200 - 4 - back - 1] + " " + tail
+        income = bank_api.Income("a", Decimal(1), None, False, name, "")
+        assert bank_income.message(account, income, True).split("От: ")[1] == bank_income.HIDDEN
+    income = bank_api.Income("a", Decimal(1), None, False, "ООО " + "Ромашка " * 40, "")
+    assert len(bank_income.message(account, income, True).split("От: ")[1]) == 200
+
+
 def test_purpose_in_telegram_has_no_people():
     assert bank_income.payer_shown("") == bank_income.purpose_shown("") == ""
     assert bank_income.purpose_shown("Оплата по счету 12 от Петровой Марины, +79001234567") == (

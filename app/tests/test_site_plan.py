@@ -5,8 +5,11 @@
 """
 import json
 
+import pytest
+
 from echo_api import audit_crawl as ac
 from echo_api import site_plan as sp
+from echo_api import site_plan_changes
 from echo_api.site_probe import ProbeError, Response
 
 HOME = "https://shop.ru/"
@@ -162,6 +165,34 @@ def test_clean_site_has_no_problems_and_honest_no_data():
     assert c["speed_pagespeed"]["status"] == "no_data" and c["indexing_lag"]["status"] == "no_data"  # источники не подключены
     assert plan["totals"]["items"] == 0 and plan["totals"]["checks"] == len(plan["coverage"]) and plan["crawl"]["partial"] is False
     assert "не обещает" in plan["note"]
+
+
+# ---- закрыт ли сайт роботам, которые ищут ответы для людей (Issue #2064) ----------------------------
+
+def with_robots(text, status=200):
+    return plan_of(good_site(**{"https://shop.ru/robots.txt": (status, text, "text/plain")}))[0]
+
+
+def test_site_closed_to_an_answer_bot_is_in_the_plan():
+    plan = with_robots("User-agent: *\nDisallow: /cart\n\nUser-agent: OAI-SearchBot\nDisallow: /\n")
+    found = item(plan, "geo_ai_bots")
+    assert ids(plan) == {"geo_ai_bots"}
+    assert (found["priority"], found["group"], found["fix_by"]) == ("medium", "indexing", ["client", "developer"])
+    assert "ChatGPT" in found["what"] and "Алиса" not in found["what"] and "oai-searchbot" in found["fix"]
+    assert "это ваше решение" in found["why"] and cover(plan)["geo_ai_bots"]["status"] == "problem"
+
+
+@pytest.mark.parametrize("bot", ["GPTBot", "ClaudeBot", "CCBot", "SemrushBot"])
+def test_a_site_closed_only_to_other_bots_is_not_a_problem(bot):
+    plan = with_robots("User-agent: %s\nDisallow: /\n" % bot)
+    assert plan["items"] == [] and cover(plan)["geo_ai_bots"]["status"] == "ok"
+
+
+def test_unread_robots_is_no_data_for_ai_bots():
+    plan = with_robots("", 500)
+    assert "geo_ai_bots" not in ids(plan)
+    c = cover(plan)["geo_ai_bots"]
+    assert c["status"] == "no_data" and c["reason"]
 
 
 # ---- каждая проверка: есть, нет, нет данных --------------------------------------------------------
@@ -460,3 +491,13 @@ def test_note_about_closed_pages_keeps_its_own_title_and_advice():
     assert got["severity"] == "info" and got["title"] == sp.audit_pages.NOINDEX_UNLISTED_TITLE
     assert got["fix"] == sp.audit_pages.NOINDEX_UNLISTED_FIX and got["what"].startswith(got["title"])
 
+
+
+def test_new_kind_of_check_is_neither_new_nor_fixed_in_the_first_comparison():
+    """Прежний срез проверки «закрыт от нейросетей» не знал: в первом сравнении ее нет ни в «новом», ни в «исправленном»."""
+    closed = {"https://shop.ru/robots.txt": (200, "User-agent: OAI-SearchBot\nDisallow: /\n", "text/plain")}
+    new = plan_of(good_site(**closed))[0]["baseline"]
+    old = {**new, "items": {}, "checked": [c for c in new["checked"] if c != "geo_ai_bots"]}
+    assert "geo_ai_bots" in new["checked"]
+    out = site_plan_changes.compare(old, new)
+    assert (out["status"], out["fixed"], out["new"]) == ("ok", [], [])

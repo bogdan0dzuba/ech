@@ -26,7 +26,8 @@ from echo_api import audit_checks, audit_crawl, audit_pages, site_plan_changes
 VERSION = 1
 MAX_WHERE = 20  # адресов в одном пункте (остальные считаются числом)
 DEEP_CLICKS = 3  # глубже этого числа переходов от главной страница считается далекой
-SITE_CHECKS = ("robots", "https", "sitemap", "noindex", "response", "speed")  # из реестра бесплатного аудита, группа site
+# из реестра бесплатного аудита: группа site и закрыт ли сайт роботам, которые ищут ответы для людей (Issue #2064)
+SITE_CHECKS = ("robots", "https", "sitemap", "noindex", "response", "speed", "geo_ai_bots")
 NOTE = ("План составлен по тому, что робот Echo AI увидел на сайте за один обход с нашего сервера. Сайт только читается, "
         "ничего на нем не меняется. План не обещает ни позиций, ни трафика, ни попадания в ответы нейросетей.")
 ADAPTER_NOTE = ("Безопасная правка через адаптер движка (Issue #365) еще не включена: включить ее можно в разделе «Безопасная правка». "
@@ -40,7 +41,7 @@ GROUPS = {"indexing": "Индексация", "metadata": "Заголовки и
 
 # кто может исправить: клиент вручную в админке сайта, разработчик клиента (шаблон, сервер), хостинг (сертификат, сервер)
 FIX_BY = {
-    "robots": ("client", "developer"), "https": ("developer", "hosting"), "sitemap": ("client", "developer"),
+    "robots": ("client", "developer"), "geo_ai_bots": ("client", "developer"), "https": ("developer", "hosting"), "sitemap": ("client", "developer"),
     "noindex": ("client", "developer"), "response": ("developer", "hosting"), "speed": ("developer", "hosting"),
     "page_noindex": ("client", "developer"), "title_missing": ("client",), "title_length": ("client",),
     "title_duplicate": ("client",), "description_missing": ("client",), "description_length": ("client",),

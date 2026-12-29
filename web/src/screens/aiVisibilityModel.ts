@@ -172,6 +172,8 @@ export function trafficReasonText(t: Pick<TrafficAi, "status" | "reason">): stri
   return reasonText({ status: t.status, reason: t.reason, key: "goals" });
 }
 
+const NEEDS_ACCESS = new Set(["forbidden", "scope_missing", "token_rejected"]);
+
 /**
  * Статьи в ответах ИИ Google (Issue #2036): одна фраза над таблицей. null: сказать нечего (статей еще нет) или причину уже
  * назвала карточка источника (Google не подключен, сайт не выбран, нет доступа).
@@ -182,6 +184,8 @@ export function articlesAiText(d: ArticlesAi): string | null {
     if (d.shown > 0) return `За 28 дней${days} Google показал в ответах ИИ ${d.shown} из ${plural(d.articles, "статьи", "статей", "статей")}.`;
     return `За 28 дней${days} Google пока не показывал ваши статьи в ответах ИИ. Мы проверили ${plural(d.articles, "статью", "статьи", "статей")}, числа обновляем сами.`;
   }
+  // без доступа сам сбор не наладится, что сделать, написано в карточке источника выше
+  if (d.status === "error" && NEEDS_ACCESS.has(d.last_error ?? "")) return null;
   if (d.status === "error") return "Google не отдал числа по статьям. Попробуем снова сами, делать ничего не нужно.";
   if (d.reason === "not_collected_yet") return "Числа по статьям появятся после следующего сбора, он идет раз в сутки.";
   if (d.reason === "other_site") return "Статьи выходят не на том сайте, который выбран в Search Console, поэтому Google не скажет, показывал ли он их.";

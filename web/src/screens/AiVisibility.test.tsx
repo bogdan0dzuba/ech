@@ -212,6 +212,7 @@ describe("Нейросети: экран", () => {
       expect(articlesAiText(ok(1))).toContain("1 из 1 статьи.");
       expect(articlesAiText({ ...ok(0), articles: 1, from: null })).toContain("За 28 дней Google пока не показывал ваши статьи в ответах ИИ. Мы проверили 1 статью,");
       expect(articlesAiText(none({ status: "error", reason: "error", last_error: "unavailable" }))).toMatch(/не отдал числа/);
+      for (const last_error of ["forbidden", "scope_missing", "token_rejected"]) expect(articlesAiText(none({ status: "error", reason: "error", last_error }))).toBeNull();
       expect(articlesAiText(none({ reason: "not_collected_yet" }))).toMatch(/после следующего сбора/);
       expect(articlesAiText(none({ reason: "other_site" }))).toMatch(/не на том сайте/);
       for (const reason of ["no_articles", "not_connected", "forbidden", null]) expect(articlesAiText(none({ reason }))).toBeNull();

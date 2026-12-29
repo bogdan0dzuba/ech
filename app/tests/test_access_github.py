@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fake_github import REPO
+from helpers import project_cookie
 from sqlalchemy import select, text, update
 from test_access_link import H, browser, change, cid, create, issue, phone, seen, staff, status  # noqa: F401
 from test_github_app import APP_ID, INSTALL, REPO_ID, appenv, fake  # noqa: F401
@@ -318,11 +319,15 @@ def test_link_of_another_project_does_not_help(web, owner, phone, fake, db):  # 
     engine(db, other, "static")
     second = issue(web, other, "other-acme.example")
     state = go(phone, token)
-    nonce = phone.cookies.get(ag.COOKIE)
-    go(phone, second)
-    assert back(phone, state) == "state_invalid"  # cookie уже от второй ссылки
-    phone.cookies.set(ag.COOKIE, nonce, domain="api.echo-ai.tech", path="/auth/github")
-    assert row(db, other).status == "revoked"
+    name = project_cookie(phone.cookies, ag.COOKIE)
+    mine = phone.cookies.get(name)
+    stranger = browser()
+    go(stranger, second)
+    theirs = stranger.cookies.get(project_cookie(stranger.cookies, ag.COOKIE))
+    phone.cookies.set(name, theirs, domain="api.echo-ai.tech", path="/auth/github")
+    assert back(phone, state) == "state_invalid"  # cookie от второй ссылки
+    phone.cookies.set(name, mine, domain="api.echo-ai.tech", path="/auth/github")
+    assert back(phone, state) == "ok" and row(db, other).status == "revoked"
 
 
 @pytest.mark.parametrize("end", ["revoke", "expire", "reissue", "owner"])
@@ -494,9 +499,10 @@ def test_new_text_during_the_trip_asks_again(web, owner, phone, fake, db, monkey
 def test_return_works_once_even_with_the_cookie(web, owner, phone, fake, db):  # noqa: F811
     token = issue(web, owner, SITE)
     state = go(phone, token)
-    kept = phone.cookies.get(ag.COOKIE)
+    name = project_cookie(phone.cookies, ag.COOKIE)
+    kept = phone.cookies.get(name)
     assert back(phone, state, code=None, error="access_denied") == "denied"
-    phone.cookies.set(ag.COOKIE, kept, domain="api.echo-ai.tech", path="/auth/github")
+    phone.cookies.set(name, kept, domain="api.echo-ai.tech", path="/auth/github")
     assert back(phone, state) == "state_invalid" and row(db, owner).status == "revoked"
 
 
@@ -677,7 +683,7 @@ def test_two_presses_on_the_list_leave_no_mark(web, owner, phone, fake, db, monk
         codes.append(choose(phone, token).status_code)
         return connect(*args, **kw)
     monkeypatch.setattr(repo_access, "connect_app", both)
-    kept = phone.cookies.get(ag.CHOICE_COOKIE)
+    kept = phone.cookies.get(project_cookie(phone.cookies, ag.CHOICE_COOKIE))
     assert kept and choose(phone, token).status_code == 409 and codes == [200]
     drop(db)
     assert step(phone, token)["status"] == status(web, owner)["github"]["status"] == "lost"
@@ -901,3 +907,29 @@ def test_note_is_not_written_for_a_stranger(web, owner, phone, db):  # noqa: F81
     db.commit()
     assert step(phone, token)["status"] == "waiting"
     assert site_setup.site_of(db, cid(owner)) is not None and timedelta(0) < timedelta(seconds=invites.STATE_TTL)
+
+
+def two_links(web, owner, db):  # noqa: F811
+    other = create(web, "other-acme.example")
+    engine(db, other, "static")
+    return issue(web, owner, SITE), issue(web, other, "other-acme.example")
+
+
+def test_two_links_in_two_tabs_keep_their_returns_and_lists(web, owner, phone, fake, db):  # noqa: F811
+    """Issue #478: вторая ссылка в том же браузере не отбирает у первой ни возврат, ни список на выбор."""
+    several(fake, "acme-web/two")
+    one, two = two_links(web, owner, db)
+    first, second = go(phone, one), go(phone, two)
+    assert back(phone, first) == "choose" and back(phone, second) == "choose"
+    assert listed(phone, one).status_code == 200 and listed(phone, two).status_code == 200
+    assert choose(phone, one).status_code == 200
+    assert listed(phone, two).status_code == 200  # свой список первая убрала, чужой на месте
+
+
+def test_return_without_state_belongs_to_the_last_started_link(web, owner, phone, fake, db):  # noqa: F811
+    one, two = two_links(web, owner, db)
+    first = go(phone, one)
+    go(phone, two)
+    assert back(phone, None, code=None, installation_id=None, setup_action="request") == "requested"
+    assert step(phone, two)["status"] == "requested" and step(phone, one)["status"] == "waiting"
+    assert back(phone, first) == "ok"

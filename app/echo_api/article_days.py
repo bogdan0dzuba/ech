@@ -51,7 +51,8 @@ CALLS_PER_RUN = 120  # вызовов на источник за прогон: �
 # день Google без строк перечитывается, пока он моложе REFRESH_DAYS на момент чтения: данные дня могут прийти позже
 # (как metric_days.REFRESH_DAYS); нулем он может стать только после чтения не раньше REFRESH_DAYS после самого дня
 REFRESH_DAYS = 7
-_DUE_FIELDS = ("status", "subject", "attempted_at", "fetched_at", "pages_fp", "leads_set", "site_impressions")
+_DUE_FIELDS = ("status", "error", "subject", "attempted_at", "fetched_at", "pages_fp", "leads_set",
+               "site_impressions")
 
 
 def calls_per_day(source: str, pages: list) -> int:
@@ -74,9 +75,8 @@ def span(pages: list, today: date) -> tuple[date, date] | None:
 
 def due(row, subject: str, pages: list, leads_set, at: datetime, source: str) -> bool:
     """Пора ли читать день: не собран, другой объект, другой набор статей к этому дню или целей-заявок. После недавнего
-    сбоя (article_contribution.MIN_GAP) не читаем."""
-    if (row is not None and row.status == "error" and row.subject == subject[:300]
-            and at - row.attempted_at < ac.MIN_GAP):
+    сбоя (article_contribution.cooling) не читаем."""
+    if ac.cooling(row, subject, at, source):
         return False
     if row is None or row.fetched_at is None or row.subject != subject[:300]:
         return True

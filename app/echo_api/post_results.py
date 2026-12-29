@@ -336,7 +336,7 @@ def run(factory, yandex=None, deadline: float | None = None, hard_stop: float | 
         counts.update(collect_client(factory, client_id, yandex, Budget(CLIENT_LIMIT, hard_stop)))
 
     each_client(due_clients(factory), stop_at, counts, collect, log, "отклик постов: клиент упал (%(error)s)",
-                "ключ шифрования токенов недоступен: переходы с постов не читались", yandex)
+                "ключ шифрования токенов недоступен: переходы с постов не читались", yandex, factory=factory)
     return counts
 
 

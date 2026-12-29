@@ -358,14 +358,23 @@ def _plan(db: Session, client_id) -> dict:
     return todo
 
 
-_DUE_FIELDS = ("status", "subject", "attempted_at", "fetched_at", "day_from", "day_to", "pages_fp", "leads_set")
+_DUE_FIELDS = ("status", "error", "subject", "attempted_at", "fetched_at", "day_from", "day_to", "pages_fp",
+               "leads_set")
+
+
+def cooling(row, subject: str, at: datetime, source: str) -> bool:
+    """Недавний сбой того же объекта (MIN_GAP): не перечитываем. Не в счет наша ошибка (база перезапускалась: сервис ни
+    при чем) и отказ Метрики по пределу: его паузу ведет очередь сборщика (account_limit)."""
+    return (row is not None and row.status == "error" and row.subject == subject[:300]
+            and at - row.attempted_at < MIN_GAP and row.error != "error"
+            and not (source == "metrika" and row.error == "rate_limited"))
 
 
 def due(row, subject: str, pages: list, first: date, last: date, leads_set, at: datetime,
         source: str) -> bool:
     """Пора ли перечитать период: снимка нет, сменились объект, даты, набор статей или набор целей-заявок. После
-    недавнего сбоя (MIN_GAP) не перечитываем."""
-    if row is not None and row.status == "error" and row.subject == subject[:300] and at - row.attempted_at < MIN_GAP:
+    недавнего сбоя (cooling) не перечитываем."""
+    if cooling(row, subject, at, source):
         return False
     if row is None or row.fetched_at is None or row.subject != subject[:300]:
         return True
@@ -525,7 +534,7 @@ def run(factory, yandex=None, google=None, deadline: float | None = None, hard_s
         counts.update(article_days.collect_client(factory, client_id, yandex, google, budget))
 
     each_client(ids, stop_at, counts, collect, log, "вклад статей: клиент упал (%(error)s)",
-                "ключ шифрования токенов недоступен: вклад статей не читался", yandex)
+                "ключ шифрования токенов недоступен: вклад статей не читался", yandex, factory=factory)
     return counts
 
 

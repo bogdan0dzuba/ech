@@ -27,7 +27,7 @@ from echo_api.api_routes import Current, current, decider, owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
 from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
-from echo_api.publishing import content, crosspost, service_publication
+from echo_api.publishing import content, crosspost, post_calls, service_publication
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
@@ -571,6 +571,33 @@ def repost_announcement(article_id: str, channel: str, cur: Current = Depends(ow
         return _error("not_repostable", 409)  # второе нажатие: первое уже поставило анонс в очередь
     db.commit()
     db.refresh(art)
+    return _card(db, cur, art)
+
+
+class CallBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: StrictStr
+    every: StrictBool = False
+
+
+@router.put("/{article_id}/announcements/{channel}/call")
+def put_call(article_id: str, channel: str, body: CallBody, cur: Current = Depends(owner),
+             db: Session = Depends(get_db)):
+    """Призыв клиента в конце поста: этого или всех в этой сети (every). Пустой text убирает его."""
+    person_first(db, cur.user.id)
+    content.lock_client(db, cur.client.id)  # раньше чтения статьи: импорт и публикатор ждут решения
+    art = _article(db, cur.client.id, article_id)
+    if art is None or channel not in crosspost.CHANNELS:
+        return _error("not_found", 404)
+    try:
+        done = crosspost.set_call(db, art, channel, body.text, body.every, user_id=cur.user.id, now=now())
+    except post_calls.CallError as e:
+        db.rollback()
+        return _error(e.code, 400)
+    if not done:
+        db.rollback()
+        return _error("not_decidable", 409)
+    db.commit()
     return _card(db, cur, art)
 
 

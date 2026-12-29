@@ -2167,6 +2167,29 @@ class ChannelAutopost(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class PostCall(Base):
+    """Призыв клиента в конце поста соцсети (publishing/post_calls.py). article_id пуст: призыв для всех постов сети;
+    у строки поста пустой text значит «без призыва»."""
+
+    __tablename__ = "post_call"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_post_call_article"),
+        UniqueConstraint("client_id", "channel", "article_id", name="uq_post_call_post"),
+        Index("uq_post_call_common", "client_id", "channel", unique=True, postgresql_where=text("article_id IS NULL")),
+        CheckConstraint("channel IN ('tg', 'vk', 'threads')", name="ck_post_call_channel"),
+        CheckConstraint("char_length(text) <= 200 AND (article_id IS NOT NULL OR text <> '')",
+                        name="ck_post_call_text"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    article_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    channel: Mapped[str] = mapped_column(String(8))
+    text: Mapped[str] = mapped_column(Text)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 class Publication(Base):
     """Одна строка на статью и канал. Машина состояний: docs/ARCHITECTURE.md, «Публикация без дублей»."""
 
@@ -2210,6 +2233,8 @@ class Publication(Base):
     auto_retries_from_unknown: Mapped[int] = mapped_column(SmallInteger, default=0)
     page_checks: Mapped[int] = mapped_column(SmallInteger, default=0)  # неудачных проверок страницы статьи
     reconcile_first: Mapped[bool] = mapped_column(Boolean, default=False)  # перед повтором сверить (решение человека)
+    # призыв клиента, с которым текст последний раз ушел на площадку или выдан человеку (post_calls.py, миграция 0178)
+    call_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # строка была в unknown и пост мог выйти: такая строка считается начатой (импорт, удаление, предел), пока сверка
     # не скажет «не найдено» или не выйдет пост
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)

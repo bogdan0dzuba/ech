@@ -234,7 +234,7 @@ def test_page_calls_the_asker_staff_only_while_he_is(web, staff, phone, db, role
     person(db, platform_role=role)
     assert seen(phone, token)["asker"] == {"staff": True}  # ни проекта, ни аккаунта сотрудника клиенту не отдаем
     person(db, disabled_at=now())
-    assert seen(phone, token)["asker"]["staff"] is False
+    assert seen(phone, token)["asker"] == {"staff": False, "project": HOST, "hint": None}
     person(db, disabled_at=None, platform_role="client")
     assert seen(phone, token)["asker"]["staff"] is False
 
@@ -248,8 +248,9 @@ def test_page_names_the_project_and_masks_the_account(web, staff, phone, db):
     hint = "i•••@r•••.ru"
     assert named("Ромашка") == {"staff": False, "project": "Ромашка", "hint": hint}
     assert named("Я" * 200)["project"] == "Я" * 80
-    # первый проект называется по адресу или логину: такое название раскрыло бы то, что скрывает маска
-    for same in ("Ivan.Petrov", login.upper(), "почта " + owner):
+    # первый проект назван именем, адресом или логином: такое название раскрыло бы то, что скрывает маска
+    person(db, display_name="Иван Петров", yandex_email="petrov-i@ya.ru")
+    for same in ("Ivan_Petrov", login.upper(), "почта ivan@old.ru", "иван петров", "Petrov.I"):
         assert named(same) == {"staff": False, "project": None, "hint": hint}, same
 
 

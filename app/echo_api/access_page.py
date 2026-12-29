@@ -711,9 +711,10 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
  function showAsker(asker) {
    const box = by('asker'); box.replaceChildren(); box.hidden = staff || !asker;
    if (box.hidden) return;
-   add(box, 'p', 'Доступ просит клиент Echo AI, а не наша команда.', 'status');
+   add(box, 'p', asker.hint ? 'Доступ просит клиент Echo AI, а не наша команда.'
+     : 'Мы не можем подтвердить, кто просит доступ.', 'status');
    if (asker.hint) add(box, 'p', 'Его аккаунт: ' + asker.hint);
-   if (asker.project) add(box, 'p', 'Название его проекта, он пишет его сам: ' + asker.project);
+   if (asker.project) add(box, 'p', 'Название проекта, его пишет сам клиент: ' + asker.project);
    add(box, 'p', 'Продолжайте, только если знаете этого человека и он отвечает за этот сайт: доступ получит ' +
      'его проект. Сомневаетесь: ничего не подключайте и закройте страницу.');
  }

@@ -128,13 +128,13 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   // ссылку выпустил клиент, а не сотрудник: кто просит, видно до карточек, о сотруднике ни слова
   const askedBy = page => page.elements.asker.children.map(c => c.textContent).join(' | ');
   assert.equal(adds.elements.asker.hidden, true);
-  const mate = {staff:false, project:'Команда Echo AI', hint:'i•••@m•••.ru'};
+  const mate = {staff:false, project:'Ромашка', hint:'i•••@m•••.ru'};
   for (const google_add of [false, true]) {
     const alien = setup('#secret', {replies: [{...status, google_add, asker:mate}, {...status, held:true, asker:mate}, status]});
     await settle();
     assert.equal(alien.elements.asker.hidden, false);
     // название пишет он сам: наши слова раньше него и отдельной строкой
-    assert.match(askedBy(alien), /^Доступ просит клиент Echo AI, а не наша команда\. \| .*i•••@m•••\.ru \| .*пишет его сам: Команда Echo AI \| .*только если знаете/);
+    assert.match(askedBy(alien), /^Доступ просит клиент Echo AI, а не наша команда\. \| .*i•••@m•••\.ru \| .*пишет сам клиент: Ромашка \| .*только если знаете/);
     assert.match(alien.text(1), /видны тому, кто просит доступ, и участникам его проекта.*вы соглашаетесь/);
     assert.doesNotMatch(askedBy(alien) + alien.text(0) + alien.text(1), /сотрудник/);
     await alien.back(); await settle(); // работу остановили: кто просит, по-прежнему видно, и строки не двоятся
@@ -148,6 +148,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     await settle();
     assert.doesNotMatch(askedBy(vague) + vague.text(1), /сотрудник|null|undefined/);
     assert.equal(vague.elements.asker.hidden, !asker);
+    if (asker) assert.match(askedBy(vague), /^Мы не можем подтвердить, кто просит доступ/);
   }
   const gapped = setup('#secret', {replies: [{...status, asker:mate, google:{...step('connected'), gap:['gsc'], gap_skipped:false}}]});
   await settle();

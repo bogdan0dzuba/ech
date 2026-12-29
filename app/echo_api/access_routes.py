@@ -296,18 +296,25 @@ def _opened(db, token):
     return data
 
 
+def _plain(value):
+    """Яндекс считает точку, дефис и подчеркивание в логине одним знаком."""
+    return value.strip().lower().replace(".", "-").replace("_", "-")
+
+
 def _asker(db, data):
     """Кто выпустил ссылку, для страницы клиента. Ссылку выпускает владелец любого проекта, поэтому от имени сотрудника
     страница говорит, только если он сотрудник и сейчас (`staff`). Иначе название проекта, которое человек пишет сам, и
-    его почта или логин с маской; чего не знаем или что повторяет адрес, того нет."""
+    его почта или логин с маской. Аккаунта нет или он отключен: `hint` пуст, кто просит, подтвердить нельзя."""
     user = db.get(AppUser, data["created_by"]) if data["created_by"] else None
-    if user is not None and user.disabled_at is None and user.platform_role in ADMIN_ROLES:
+    if user is not None and user.disabled_at is not None:
+        user = None
+    if user is not None and user.platform_role in ADMIN_ROLES:
         return {"staff": True}
     project = db.scalar(select(Client.name).where(Client.id == data["client_id"]))
-    if user is not None:  # имя первого проекта берется из адреса или логина: рядом с маской оно бы ее раскрыло
-        name, email, login = project.lower(), user.email or "", (user.yandex_login or "").lower()
-        if name in (email.partition("@")[0], login) or (email and email in name):
-            project = None
+    # первый проект назван именем, адресом или логином человека: рядом с маской такое название бы ее раскрыло
+    own = (user.display_name, user.yandex_login, user.email, user.yandex_email) if user is not None else ()
+    if "@" in project or _plain(project) in {_plain(value.partition("@")[0]) for value in own if value}:
+        project = None
     return {"staff": False, "project": project and project[:ASKER_NAME],
             "hint": account_switch.account_hint(user) if user is not None else None}
 

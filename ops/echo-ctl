@@ -4,7 +4,7 @@
 # Команды:
 #   status                   состояние: служба, копии, миграции, имена переменных (значения секретов не печатаются)
 #   api-install SHA          виртуальное окружение из wheelhouse релиза, только wheel с проверкой хэшей, без сети
-#   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo
+#   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo; на базе новее кода (откат через миграцию) отказ до копии
 #   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
@@ -558,7 +558,7 @@ ext_space_check() {  # ext_space_check DIR: место под две копии 
   (( free >= 3 * size + EXT_DISK_RESERVE )) || die "мало места на диске для снимка и базы: свободно $free, нужно $((3 * size + EXT_DISK_RESERVE)) байт"
 }
 content_import_ext() {  # content_import_ext SHA CT
-  local sha=$1 ct=$2 m last cur api vid heads src rc missing summary
+  local sha=$1 ct=$2 m last cur api vid src rc missing summary
   check_sha "$sha"
   [[ "$ct" =~ ^[1-9][0-9]{8,10}$ ]] || die "неверное время коммита (секунды с 1970 года)"
   (( ct <= $(date +%s) + 3600 )) || die "время коммита больше чем на час в будущем"
@@ -573,8 +573,7 @@ content_import_ext() {  # content_import_ext SHA CT
   api=$(release_api "$cur") || exit 1
   vid=$(lock_id "$api") || die "окружение python текущего релиза не определено"
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" refuse
   stale_work_clean   # под общей блокировкой echo-ctl другого импорта сейчас нет: любой echo-content.* остался от прерванного запуска
   ext_space_check "$src"
   work=$(mktemp -d /var/tmp/echo-content.XXXXXX) || die "не удалось создать рабочий каталог"
@@ -750,14 +749,43 @@ run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от по�
   DATABASE_URL=$url PYTHONPATH=$apidir PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo \
     runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$apidir" "$VENVS/$vid/bin/python" "$@"
 }
+# Откат выката не возвращает базу (решение 21), поэтому прежний код может увидеть ревизию, которой не знает: «база новее кода».
+# migrate в этом случае невозможен, помогает только выкат исправленного коммита (Issue #630, A12-05).
+schema_state() {  # schema_state VENV_ID APIDIR: head | behind (нужен migrate) | newer РЕВИЗИЯ | unknown (подробности в журнале сервера)
+  local out rc=0 lost="Can't locate revision identified by '([0-9A-Za-z_]{1,64})'"
+  out=$(run_py_as_echo "$1" "$2" -m alembic current </dev/null 2>&1) || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    if grep -qE '^[0-9A-Za-z_]+ \(head\)' <<< "$out"; then echo head; else echo behind; fi
+  elif [[ "$out" =~ $lost ]]; then echo "newer ${BASH_REMATCH[1]}"
+  else
+    # не через log(): он пишет и в канал SSH (публичный журнал Actions), а в ошибке драйвера бывает адрес базы
+    sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#; s/^/alembic current: /' <<< "$out" | tail -n 20 | head -c 4096 >> "$LOG" || true
+    echo unknown
+  fi
+}
+# Что делать на базе новее кода (решение __PR__): allow у команд, которые только читают, выполняют решение человека по одной публикации или
+# запускают службу (API, публикатор и таймеры после отката работают на той же базе); refuse там, где прежний код испортил бы то, чего не
+# знает: импорт вернул бы текст, переделанный клиентом, удаление пропустило бы новые таблицы.
+schema_gate() {  # schema_gate VENV_ID APIDIR РЕЛИЗ allow|refuse: вернуться, если команду можно выполнять, иначе die
+  local state rev
+  state=$(schema_state "$1" "$2") || state=unknown
+  case "$state" in
+    head) return 0 ;;
+    behind) die "миграции не на head: сначала migrate $3" ;;
+    newer\ *)
+      rev=${state#newer }
+      if [[ "$4" == allow ]]; then log "ВНИМАНИЕ: база новее кода (ревизия $rev неизвестна релизу $3, был откат через миграцию): команда выполняется, нужен выкат исправленного коммита"; return 0; fi
+      die "база новее кода (ревизия $rev неизвестна релизу $3, был откат через миграцию): команда ждет выката исправленного коммита, migrate и возврат базы не нужны" ;;
+    *) die "ревизия базы не определена (база недоступна или сбой alembic, подробности в журнале сервера)" ;;
+  esac
+}
 
 site_py() {  # site_py КОМАНДА: python -m echo_api.site_blog КОМАНДА кодом текущего релиза; stdin из $sl_work/in, stdout в $sl_work/out; печатает код
-  local cur api vid heads rc=0
+  local cur api vid rc=0
   cur=$(current_release)
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" allow
   # круг решения (decide) шлет команде оповещение о новых удержанных файлах (только числа, решение 1006 (4)): ему нужны
   # чат (TELEGRAM_ALERT_CHAT_ID из api.env) и ключ расшифровки токена бота (token.env), как службам API и публикатора
   # (тот же пользователь echo). Значения только в окружении подоболочки, не в аргументах. Нет файлов: без оповещения.
@@ -1190,7 +1218,7 @@ details_terminal() {
 }
 
 work_access_preview() {
-  local cur api vid heads mode flag=false out key pair pattern details=false limit=50 offset=0
+  local cur api vid mode flag=false out key pair pattern details=false limit=50 offset=0
   local seen_limit=false seen_offset=false line n=0 projects=0 invites=0 uuid reason row_pattern invite_pattern meta
   if [[ $# -gt 0 ]]; then
     [[ $1 == --details ]] || die "work-access: допустим только --details"
@@ -1216,8 +1244,7 @@ work_access_preview() {
   mode=$(paid_access_mode) || die "не удалось определить ECHO_PAID_ACCESS"
   if [[ "$mode" == enforce ]]; then flag=true; fi
   local ro='-c default_transaction_read_only=on'
-  heads=$(PGOPTIONS=$ro run_py_as_echo "$vid" "$api" -m alembic current </dev/null 2>/dev/null) || die "work-access: не удалось проверить миграции"
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  PGOPTIONS=$ro schema_gate "$vid" "$api" "$cur" allow
   # Сначала проверяем весь вывод. Ошибки Python и ID не пишем через log().
   key='allowed|service_hold|missing_project|paid_package_required|not_started|payment_required|ended|unissued'
   pair="\"($key)\": [0-9]{1,10}"
@@ -1261,13 +1288,12 @@ work_access_preview() {
 numbers_summary() {  # numbers_summary: сводка чисел клиентов (Issue #553). Читает базу от пользователя echo в режиме READ ONLY, ничего не меняет.
   # Журнал Actions публичный (Issue #180): в канал SSH уходит только вывод, прошедший белый список знаков (ASCII без «://» и «@»), а ошибки python
   # с redaction адреса базы только в журнал сервера $LOG. Значений метрик, имен, адресов сайтов и логинов в выводе нет по построению (echo_api.numbers_summary).
-  local cur api vid heads rc=0 bad profile
+  local cur api vid rc=0 bad profile
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   # явный выход: функция вызывается в контексте `|| rc=$?`, где errexit подавлен, и отказ release_api внутри $(...) иначе не остановил бы ее
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" allow
   numbers_work=$(mktemp -d /var/tmp/echo-numbers.XXXXXX) || die "numbers: не удалось создать временный каталог"
   [[ -n "$numbers_work" && -d "$numbers_work" && ! -L "$numbers_work" ]] || die "numbers: временный каталог не создан"
   # «О компании» включена выключателем службы API: без него сводка считала бы раздел выключенным у всех (решение 1794, п. 5)
@@ -1287,14 +1313,13 @@ metrika_probe() {  # metrika_probe МЕТКА: проба контентной �
   # Журнал Actions публичный (Issue #180): в канал SSH уходит только вывод, прошедший белый список знаков (ASCII без «://» и «@»); ошибки python
   # с redaction адреса базы только в журнал сервера $LOG. Адресов страниц, значений показателей, номеров счетчика и целей, токена в выводе нет по построению (echo_api.metrika_probe).
   # Отказ запуска (код 3: сайт не из списка, нет счетчика, токен у границы срока и т. п.) печатает одну строку с причиной.
-  local label=$1 cur api vid heads rc=0 bad l
+  local label=$1 cur api vid rc=0 bad l
   [[ "$label" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "metrika-probe: метка сайта: строчные латинские буквы, цифры и «-» (до 32 знаков)"
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   # явный выход: функция вызывается в контексте `|| rc=$?`, где errexit подавлен, и отказ release_api внутри $(...) иначе не остановил бы ее
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" allow
   load_token_env "$ETC/token.env"   # без подоболочки: ошибка разбора останавливает echo-ctl, а не оставляет часть ключей
   mprobe_work=$(mktemp -d /var/tmp/echo-mprobe.XXXXXX) || die "metrika-probe: не удалось создать временный каталог"
   [[ -n "$mprobe_work" && -d "$mprobe_work" && ! -L "$mprobe_work" ]] || die "metrika-probe: временный каталог не создан"
@@ -1317,13 +1342,12 @@ publisher_queue() {  # publisher_queue: python -m echo_api.publishing status и 
   # базы только в журнал сервера $LOG. Адресов, названий клиентов и статей, текстов в выводе нет по построению (__main__.status, attention_cmd).
   # status обязателен (без него нет alerts_pending, проверка A7-02 не идет: отказ); attention необязателен (релиз до PR 688): строка
   # attention_unavailable. Итог оповещений считается здесь: alerts_overdue yes, если недоставленные есть и самое старое старше часа.
-  local cur api vid heads rc=0 bad part al_n al_age
+  local cur api vid rc=0 bad part al_n al_age
   local ro='-c default_transaction_read_only=on'   # только чтение закреплено на уровне базы, как READ ONLY у numbers
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: функция стоит в контексте `|| rc=$?`
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" allow
   pq_work=$(mktemp -d /var/tmp/echo-pq.XXXXXX) || die "publisher-status: не удалось создать временный каталог"
   [[ -n "$pq_work" && -d "$pq_work" && ! -L "$pq_work" ]] || die "publisher-status: временный каталог не создан"
   for part in status attention; do
@@ -1353,7 +1377,7 @@ publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ �
   # возможного поста (иначе python откажет confirm_required). «Вышла» с адресом и «не вышла» с подтверждением только в админке со свежим входом.
   # КТО: логин GitHub и номер запуска (из launch-api) или имя в консоли, для журнала сервера. Вывод python наружу только из белого списка;
   # полный текст только в файл журнала сервера, не через log(): log() пишет и в stderr, а stderr идет в канал SSH (публичный журнал).
-  local cid=$1 pid=$2 outcome=$3 who=$4 cur api vid heads rc=0 out
+  local cid=$1 pid=$2 outcome=$3 who=$4 cur api vid rc=0 out
   local uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   [[ "$cid" =~ $uuid_re && "$pid" =~ $uuid_re ]] || die "publication-decide: КЛИЕНТ и ПУБЛИКАЦИЯ: UUID строчными"
   [[ "$outcome" == failed || "$outcome" == retry ]] || die "publication-decide: ИСХОД failed или retry («вышла» и «не вышла» только в админке)"
@@ -1361,8 +1385,7 @@ publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ �
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" allow
   local args=(-m echo_api.publishing)
   if [[ "$outcome" == retry ]]; then args+=(retry "$cid" "$pid"); else args+=(decide "$cid" "$pid" "$outcome"); fi
   out=$(run_py_as_echo "$vid" "$api" "${args[@]}" </dev/null 2>&1) || rc=$?
@@ -1376,7 +1399,7 @@ publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ �
 weekly_rebuild() {  # weekly_rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО: собрать заново неделю недельного отчета (Issue #747) кодом текущего релиза
   # Журнал Actions публичный (Issue #180): клиент это его номер из `numbers`, а не slug; причина это код из списка, а не свободный текст.
   # Вывод python только в журнал сервера, наружу одна строка «итог: код» или «отказ: код».
-  local num=$1 week=$2 why=$3 who=$4 text cur api vid heads rc=0 out line l
+  local num=$1 week=$2 why=$3 who=$4 text cur api vid rc=0 out line l
   [[ "$num" =~ ^[1-9][0-9]{0,4}$ ]] || die "weekly-rebuild: НОМЕР: номер клиента из numbers"
   [[ "$week" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || die "weekly-rebuild: НЕДЕЛЯ: понедельник, ГГГГ-ММ-ДД"
   case "$why" in
@@ -1389,8 +1412,7 @@ weekly_rebuild() {  # weekly_rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТ
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" refuse
   # Ключ нужен находкам по запросам: без него пересборка стерла бы прежние. Только в окружении подоболочки, не в аргументах
   load_token_env "$ETC/token.env"
   out=$(for l in "${TENV[@]}"; do export "${l?}"; done; run_py_as_echo "$vid" "$api" -m echo_api.weekly_report rebuild --client-number "$num" --week "$week" --reason "$text ($who)" </dev/null 2>&1) || rc=$?
@@ -1404,7 +1426,7 @@ client_delete() {  # client_delete ШАГ КЛИЕНТ ЗАЯВКА КТО: уд
   # Необратимо: revoke и apply только по слову владельца для этой заявки. Флаг исполнения живет в окружении одного процесса и только
   # на этих двух шагах, в файлы настроек он не пишется (set-public принимает для него только 0).
   # Журнал Actions публичный: наружу одна строка «итог:» или код отказа, полный ответ python в журнал сервера.
-  local step=$1 cid=$2 req=$3 who=$4 cur api vid heads rc=0 out line l at rcpt uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+  local step=$1 cid=$2 req=$3 who=$4 cur api vid newer rc=0 out line l at rcpt uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
   local -a args vars=()
   [[ "$cid" =~ ^$uuid$ || "$step $cid" == "list -" ]] || die "client-delete: КЛИЕНТ: id клиента, UUID строчными (для list «-»)"
   [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || die "client-delete: КТО: логин:номер_запуска"
@@ -1417,8 +1439,9 @@ client_delete() {  # client_delete ШАГ КЛИЕНТ ЗАЯВКА КТО: уд
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  # прежний код не знает новых таблиц: удаление и проверка пропустили бы их строки, а акт говорил бы о полном удалении
+  if [[ "$step" == list ]]; then newer=allow; else newer=refuse; fi
+  schema_gate "$vid" "$api" "$cur" "$newer"
   case "$step" in
     revoke) args=(revoke "$cid" --request "$req"); load_token_env "$ETC/token.env"; vars=("${TENV[@]}" ECHO_CLIENT_DELETE_APPLY=1) ;;
     apply|apply-overdue)
@@ -1449,7 +1472,7 @@ blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ к
   # одного клиента (Issue #620, python -m echo_api.blog articles). Читает базу от пользователя echo, ничего не меняет.
   # Журнал Actions публичный (решение 83): в канал SSH уходит только JSON выгрузки (его раннер пишет в файл и не печатает) и фиксированные
   # сообщения без имен; ошибки python с redaction адреса базы только в журнал сервера $LOG.
-  local cur api vid heads line rc=0 slug=${1:-} name=blog-export max=8388608
+  local cur api vid line rc=0 slug=${1:-} name=blog-export max=8388608
   local -a py=(-m echo_api.blog export-all)
   if [[ $# -gt 0 ]]; then
     [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "blog-articles: неверное имя клиента"
@@ -1459,8 +1482,7 @@ blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ к
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен, отказ внутри $(...) иначе не остановил бы функцию
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" allow
   # blog_work не local: ловушка EXIT ветки case убирает каталог с текстами клиента и при сигнале (Issue #1244)
   # функция вызывается и там, где errexit подавлен (|| rc=$?): без явного отказа пустой $blog_work увел бы запись в корень файловой системы
   blog_work=$(mktemp -d /var/tmp/echo-blog.XXXXXX) || die "$name: не удалось создать временный каталог"
@@ -1487,13 +1509,12 @@ content_input() {  # content_input: вход для тредов в ech-content 
   # Журнал Actions публичный (решение 83): в канал SSH идет только JSON (его раннер пишет в файл и не печатает) и фиксированные сообщения без
   # имен; ошибки python с redaction адреса базы только в журнал сервера $LOG. В отличие от blog_export пишет в базу (журнал выгрузки брифа
   # brief_export и журнал платформы, от пользователя echo): запись идет ДО выдачи файла, повтор той же версии новую строку не пишет.
-  local cur api vid heads line rc=0 tab=$'\t'
+  local cur api vid line rc=0 tab=$'\t'
   local line_re="^[a-z0-9][a-z0-9-]{0,63}${tab}((brief-public\\.md|site-pages\\.tsv|queries-yandex\\.tsv|improve-tasks\\.json|topic-phrases\\.txt)${tab}[0-9a-f]{64}|plan\\.tsv${tab}([0-9a-f]{64}|manual))\$"
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null </dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" refuse
   ci_work=$(mktemp -d /var/tmp/echo-cinput.XXXXXX) || die "content-input: не удалось создать временный каталог"
   [[ -n "$ci_work" && -d "$ci_work" && ! -L "$ci_work" ]] || die "content-input: временный каталог не создан"
   # манифест: не больше 512 КиБ и 5000 строк, каждая строка строгого вида; плохая строка отвергает весь манифест (иначе файл показался бы
@@ -1602,7 +1623,10 @@ case "$cmd" in
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
       echo "== миграции (alembic current)"
-      run_py_as_echo "$vid" "$ROOT/releases/$sha/api" -m alembic current 2>&1 | grep -E '^[0-9a-f]+' || echo "нет данных"
+      run_py_as_echo "$vid" "$ROOT/releases/$sha/api" -m alembic current 2>&1 | grep -E '^[0-9a-f]+' || {
+        state=$(schema_state "$vid" "$ROOT/releases/$sha/api") || state=unknown
+        if [[ "$state" == newer\ * ]]; then echo "база новее кода: ревизия ${state#newer } неизвестна релизу (откат через миграцию), нужен выкат исправленного коммита"; else echo "нет данных"; fi
+      }
     fi ;;
   api-install)
     [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
@@ -1634,7 +1658,7 @@ case "$cmd" in
     [[ "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" == "$sha" ]] || die "запускать можно только текущий релиз (deploy-switch status)"
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
     "$BACKUP" gate || die "условия копий не выполнены: запуск запрещен (решение 21)"
-    run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null | grep -q '(head)' || die "миграции не на head: сначала migrate $sha"
+    schema_gate "$vid" "$api" "$sha" allow   # тот же код deploy-switch запустил бы при откате сам
     install -m 0644 -o root -g root /dev/null "$FLAG"
     systemctl restart echo-api.service
     log "api-start $sha: разрешение выдано, служба перезапущена" ;;
@@ -1649,6 +1673,8 @@ case "$cmd" in
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
     [[ -x $BACKUP && -f $ETC/backup.env ]] || die "резервное копирование не настроено: миграции запрещены (решение 21)"
     "$BACKUP" gate || die "нет отметки проверенного восстановления для текущего ключа age: миграции запрещены (решение 21)"
+    state=$(schema_state "$vid" "$api") || state=unknown
+    [[ "$state" != newer\ * ]] || die "migrate $sha: база новее кода (ревизия ${state#newer } этому релизу неизвестна): миграция прежним кодом невозможна, база не менялась, нужен выкат исправленного коммита"
     log "migrate $sha: свежая копия перед миграцией"
     "$BACKUP" run
     "$BACKUP" verify-remote
@@ -1667,8 +1693,7 @@ case "$cmd" in
     # Только текущий релиз: импорт старого релиза вернул бы в базу прежний текст статей и снял согласование новой версии.
     [[ "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" == "$sha" ]] || die "импорт возможен только из текущего релиза (deploy-switch status)"
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
-    heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
-    [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $sha"
+    schema_gate "$vid" "$api" "$sha" refuse
     work=$(mktemp -d /var/tmp/echo-content.XXXXXX); trap 'rm -rf -- "$work"' EXIT
     chmod 711 "$work"   # идентификатор копирования проходит к своему каталогу снимка, но не видит список
     snapshot_content "$ROOT/releases/$sha/content" "$work/content"

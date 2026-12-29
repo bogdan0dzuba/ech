@@ -10,7 +10,7 @@ LOG=$T/ctl.log
 eval "$(grep -E '^log\(\) \{' "$here/echo-ctl")"   # настоящие log() и die(): log пишет и в stderr, то есть в канал SSH
 eval "$(grep -E '^die\(\) \{' "$here/echo-ctl")"
 [[ "$(type -t log)" == function && "$(type -t die)" == function ]] || fail "log и die не найдены в echo-ctl"
-eval "$(sed -n '/^publisher_queue() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^schema_state() {/,/^}/p; /^schema_gate() {/,/^}/p; /^publisher_queue() {/,/^}/p' "$here/echo-ctl")"
 eval "$(sed -n '/^publication_decide() {/,/^}/p' "$here/echo-ctl")"
 [[ "$(type -t publisher_queue)" == function && "$(type -t publication_decide)" == function ]] || fail "функции не найдены в echo-ctl"
 

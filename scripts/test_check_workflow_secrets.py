@@ -1,4 +1,6 @@
 """Тесты scripts/check_workflow_secrets.py (Issue #617): секреты только в защищенных окружениях и только на main."""
+import contextlib
+import io
 import tempfile
 import textwrap
 import unittest
@@ -218,6 +220,64 @@ class T(unittest.TestCase):
         self.assertEqual(errs(GOOD + "  r:\n    uses: ./.github/workflows/x.yml\n"), [])
         e = errs(GOOD + "  r:\n    uses: a/b/.github/workflows/x.yml@main\n")
         self.assertTrue(any("нужен полный SHA" in x for x in e), e)
+
+
+class PinsTest(unittest.TestCase):
+    """П. 7 (#749) и п. 6 у шаблонов (#617)."""
+    PIN = "mirror.gcr.io/library/caddy:2@sha256:" + "a" * 64
+
+    def check(self, fn, *texts):
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            for i, text in enumerate(texts):
+                paths.append(Path(d) / f"w{i}.yml")
+                paths[-1].write_text(textwrap.dedent(text), encoding="utf-8")
+            return fn(paths)
+
+    def wf(self, image):
+        return f"jobs:\n  a:\n    steps:\n      - run: docker run --rm {image} true\n"
+
+    def test_images_need_tag_and_digest(self):
+        self.assertEqual(self.check(c.check_images, self.wf(self.PIN), self.wf(f'"{self.PIN}"')), [])
+        for bad in ("mirror.gcr.io/library/caddy:2", "mirror.gcr.io/library/caddy", self.PIN[:-1], self.PIN + "a",
+                    "mirror.gcr.io/library/caddy@sha256:" + "a" * 64):
+            self.assertEqual(len(self.check(c.check_images, self.wf(bad))), 1, bad)
+        for box in ("services:\n      db:\n        image: postgres:18", "container: ubuntu:26.04",
+                    "container:\n      image: ubuntu:26.04"):
+            self.assertEqual(len(self.check(c.check_images, f"jobs:\n  a:\n    {box}\n")), 1, box)
+
+    def test_one_digest_per_tag(self):
+        other = self.PIN.replace("a" * 64, "b" * 64)
+        errors = self.check(c.check_images, self.wf(self.PIN), self.wf(other))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("разные дайджесты", errors[0])
+
+    def test_templates_need_sha(self):
+        def one(ref):
+            return self.check(lambda p: c.check_template(p[0]), f"jobs:\n  a:\n    steps:\n      - uses: {ref}\n")
+        self.assertEqual(one("actions/checkout@" + "1" * 40), [])
+        self.assertTrue(one("actions/checkout@v4"))
+        self.assertTrue(one("evil/checkout@" + "1" * 40))
+
+    def test_main_checks_images_and_templates(self):
+        def run(image, ref):
+            with tempfile.TemporaryDirectory() as d, contextlib.chdir(d), contextlib.redirect_stdout(io.StringIO()):
+                files = {".github/workflows/w.yml": self.wf(image), **{
+                    p.replace("*", "t"): f"jobs:\n  a:\n    steps:\n      - uses: {ref}\n" for p in c.TEMPLATES}}
+                for name, text in files.items():
+                    Path(name).parent.mkdir(parents=True, exist_ok=True)
+                    Path(name).write_text(text, encoding="utf-8")
+                return c.main(["x"])
+        sha = "actions/checkout@" + "1" * 40
+        self.assertEqual(run(self.PIN, sha), 0)
+        self.assertEqual(run("mirror.gcr.io/library/caddy:2", sha), 1)
+        self.assertEqual(run(self.PIN, "actions/checkout@v4"), 1)
+
+    def test_real_templates_are_pinned(self):
+        root = Path(__file__).resolve().parent.parent
+        found = [f for pattern in c.TEMPLATES for f in root.glob(pattern)]
+        self.assertGreaterEqual(len(found), 5)
+        self.assertEqual([e for f in found for e in c.check_template(f)], [])
 
 
 if __name__ == "__main__":

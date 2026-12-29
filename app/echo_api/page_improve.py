@@ -858,11 +858,15 @@ _sweeper_lock = threading.Lock()
 _sweeper: threading.Thread | None = None
 
 
+def sweep_enabled() -> bool:
+    return os.getenv("ECHO_PAGE_IMPROVE", "on").strip().lower() != "off" and pe.sweep_enabled()
+
+
 def start_sweeper(interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
     """Поток обхода в процессе API. Выключатели: ECHO_PAGE_IMPROVE=off только здесь, ECHO_PAGE_EDIT_SWEEP=off вместе с
     «Правкой страниц»: без нее правка не дойдет до сайта."""
     global _sweeper
-    on = os.getenv("ECHO_PAGE_IMPROVE", "on").strip().lower() != "off" and pe.sweep_enabled()
+    on = sweep_enabled()
     job_health.watch("page_improve", on)
     if not on:
         return False
@@ -883,7 +887,8 @@ def _shown_numbers(raw: dict | None) -> dict | None:
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-improve: что Echo AI изменил сам и что это дало."""
     site = pe.site_of(db, client_id)
-    out: dict[str, Any] = {"enabled": False, "numbers": False, "preparing": 0, "personal": 0, "wordpress": False,
+    out: dict[str, Any] = {"enabled": False, "running": sweep_enabled(),
+                           "numbers": False, "preparing": 0, "personal": 0, "wordpress": False,
                            "counts": dict.fromkeys(("total", "better", "returned", "waiting"), 0), "items": []}
     if site is None:
         return out
@@ -912,7 +917,7 @@ def view(db: Session, client_id) -> dict:
         PageImprove.url).limit(LIST_LIMIT)).all()
     for row, edit, post in rows:
         due = row.applied_at + timedelta(days=SETTLE_DAYS + page_watch.PERIOD_DAYS + page_watch.LAG_DAYS) \
-            if out["enabled"] and row.applied_at and row.status == "watching" else None
+            if out["enabled"] and out["running"] and row.applied_at and row.status == "watching" else None
         changed = {"edit_id": str(edit.id), "url": edit.url, "returned": edit.status == "rolled_back",
                    "before_title": edit.before_title, "after_title": edit.after_title,
                    "before_description": edit.before_description, "after_description": edit.after_description} \

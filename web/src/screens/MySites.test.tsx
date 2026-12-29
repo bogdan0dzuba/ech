@@ -328,7 +328,7 @@ describe("Мои сайты", () => {
 
   const site = (id: string, group: SiteSummary["group"], code: string, more: Partial<SiteSummary["next"]> = {}): SiteSummary => ({
     id, group, next: { code, who: "me", reason: null, count: null, date: null, ...more }, package: null, visits: null, report: null,
-    services: { yandex: "act", google: "off", site: "on", telegram: "off", vk: "off" },
+    services: { yandex: "act", google: "off", site: "on", telegram: "off", vk: "off", threads: "off" },
     articles: { published: 0, in_review: 0 },
   });
 
@@ -485,7 +485,7 @@ describe("Мои сайты", () => {
     const base = site("p2", "act", "renew_package");
     api.listProjects.mockResolvedValueOnce({ projects: [own, { ...shared, role: "owner" }], current: own.id, limit: 10 });
     api.sitesOverview.mockResolvedValueOnce([site("p1", "run", "ok"), {
-      ...base, services: { yandex: "on", google: "act", site: "on", telegram: "off", vk: "off" },
+      ...base, services: { yandex: "on", google: "act", site: "on", telegram: "off", vk: "off", threads: "off" },
       package: { title: "Старт", kind: "paid", started_on: "2026-10-01", ends_on: "2026-12-27", days_left: 6, renew: true },
       visits: { week_start: "2026-12-14", count: 312, before: 300, pct: 4 },
     }]);

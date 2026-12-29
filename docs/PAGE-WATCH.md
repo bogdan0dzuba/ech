@@ -1,6 +1,6 @@
 # Проверка страниц сайта в поиске
 
-Обновлено: 29.12.2026. Решения 1344, 1546, 1767, 1833 и __PR__, Issues #355 и #1768, карта B5.19. Код: `app/echo_api/page_watch.py` (сбор, очередь, кабинет), `page_watch_gate.py` (запрет новых статей), `page_watch_recent.py` (берет ли Google последние статьи), `page_check.py` (своя проверка страниц), `search_problems.py` (причины и сообщение команде), `page_watch_routes.py`, `google_api.py` (`gsc_inspect`, `gsc_all_pages`), `web/src/screens/PageWatch.tsx`. Миграции 0112, 0123, 0154, 0168, 0169. Тесты: `app/tests/test_page_watch.py`, `app/tests/test_page_watch_recent.py`, `app/tests/test_search_problems.py`, `app/tests/test_page_check.py`, `web/src/screens/PageWatch.test.tsx`.
+Обновлено: 29.12.2026. Решения 1344, 1546, 1767, 1833 и 1925, Issues #355 и #1768, карта B5.19. Код: `app/echo_api/page_watch.py` (сбор, очередь, кабинет), `page_watch_gate.py` (запрет новых статей), `page_watch_recent.py` (берет ли Google последние статьи), `page_check.py` (своя проверка страниц), `search_problems.py` (причины и сообщение команде), `page_watch_routes.py`, `google_api.py` (`gsc_inspect`, `gsc_all_pages`), `web/src/screens/PageWatch.tsx`. Миграции 0112, 0123, 0154, 0168, 0169. Тесты: `app/tests/test_page_watch.py`, `app/tests/test_page_watch_recent.py`, `app/tests/test_search_problems.py`, `app/tests/test_page_check.py`, `web/src/screens/PageWatch.test.tsx`.
 
 ## 1. Зачем
 

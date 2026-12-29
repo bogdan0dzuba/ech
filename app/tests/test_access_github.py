@@ -331,6 +331,17 @@ def test_link_of_another_project_does_not_help(web, owner, phone, fake, db):  # 
     assert back(phone, state) == "ok" and row(db, other).status == "revoked"
 
 
+def test_spoiled_cookie_does_not_break_return_without_state(web, owner, phone, fake, db):  # noqa: F811
+    """Время в своей cookie, с которым не справляется система (OSError): страница, а не 500 (#1923)."""
+    go(phone, issue(web, owner, SITE))
+    name = project_cookie(phone.cookies, ag.COOKIE)
+    nonce = phone.cookies.get(name).partition("~")[0]
+    spoiled = base64.urlsafe_b64encode(json.dumps({"t": 10**18}).encode()).decode().rstrip("=")
+    phone.cookies.set(name, f"{nonce}~{spoiled}.x", domain="api.echo-ai.tech", path="/auth/github")
+    resp = phone.get("/auth/github/callback", params={"setup_action": "request"})
+    assert resp.status_code == 303 and resp.headers["location"].startswith("/access-link?github=")
+
+
 @pytest.mark.parametrize("end", ["revoke", "expire", "reissue", "owner"])
 def test_ended_link_connects_nothing(web, owner, phone, fake, db, end):  # noqa: F811
     token = issue(web, owner, SITE)

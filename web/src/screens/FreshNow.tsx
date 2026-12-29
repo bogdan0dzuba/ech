@@ -5,7 +5,7 @@ import { errorText } from "../errors";
 import { dayText, dayValue, FRESH_ROWS, freshFoot, freshHint, freshNeedsConnect, freshReason, shownSources, weekValue } from "../fresh";
 import { Hint } from "../ui/Hint";
 import { ErrorState, LoadingBlock, sentence } from "../ui/kit";
-import { ConnectLink } from "./ConnectLink";
+import { ConnectLink, useSeatText } from "./ConnectLink";
 import { type SetupWhy, useSetupWhy } from "./setupWhy";
 
 /** Сколько раз переспрашивать, пока сервер обновляет числа в фоне, и с каким шагом. */
@@ -78,7 +78,9 @@ function FreshSourceBlock({ s, today, lead }: { s: FreshSource; today: string; l
   // роботов не было: «все» и «без роботов» совпали, вторая одинаковая строка ничего не добавляет
   const cells = (key: string) => [dayValue(s.today, key).text, dayValue(s.yesterday, key).text, weekValue(s, key).text].join();
   const rows = all.filter((r) => r.key !== "visits" || !all.some((x) => x.key === "visits_no_robots") || cells("visits") !== cells("visits_no_robots"));
-  const why = lead ? sentence(lead.note) : freshReason(s);
+  const own = useSeatText();
+  const reason = lead ? sentence(lead.note) : freshReason(s);
+  const why = reason && own(reason);
   const hasNumbers = s.status === "ok";
   return (
     <div className={`stack fresh-src${hasNumbers ? "" : " fresh-line"}`} data-fresh-source={s.source} data-status={s.status} style={{ gap: 6 }}>

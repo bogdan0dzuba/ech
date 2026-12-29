@@ -159,6 +159,8 @@ a.place-tag:hover { text-decoration: underline; }
 .sign-text { overflow-wrap: anywhere; }
 
 .sign-dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 20px 22px; border: 0; border-radius: var(--r-lg); background: var(--surface); color: var(--fg); overflow-y: auto; box-shadow: 0 20px 70px rgb(25 38 62 / 25%); }
+/* длинное название в списке не должно растягивать окно шире экрана телефона */
+.sign-dialog form, .sign-dialog .field { grid-template-columns: minmax(0, 1fr); }
 .sign-dialog::backdrop { background: rgb(16 34 66 / 35%); }
 .sign-dialog-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .sign-dialog-h h2 { margin: 0; }

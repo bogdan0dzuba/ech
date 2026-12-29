@@ -1731,7 +1731,7 @@ export const scenarios = {
     // подпись: правило сети видно в посте, в одном посте ее можно пропустить
     await page.getByRole("button", { name: "Подписи и призывы" }).click();
     const box = page.getByRole("dialog", { name: "Подписи и призывы" });
-    await box.getByLabel("Название").fill("Вопросы в бот");
+    await box.getByLabel("Название").fill("Вопросы о кухнях на заказ и о сроках в боте");
     await box.getByLabel("Текст подписи").fill("Скидка в боте @kuhni_bot");
     await box.getByLabel("Добавлять автоматически").selectOption({ label: "В каждый пост" });
     await box.getByRole("button", { name: "Сохранить" }).click();
@@ -1742,6 +1742,10 @@ export const scenarios = {
     await shot("1954-signatures");
     await box.getByRole("button", { name: "Сохранить" }).click();
     await tg.getByText(/Ставится в каждый пост/).waitFor();
+    await page.getByRole("button", { name: "Подписи и призывы" }).click();
+    await box.getByLabel("Сохраненные подписи").waitFor();
+    check(await box.evaluate((d) => d.scrollWidth <= d.clientWidth), "окно подписей не шире экрана при длинном названии");
+    await box.getByRole("button", { name: "Закрыть" }).click();
     check((await tg.locator(".post-text").first().innerText()).includes("@kuhni_bot"), "подпись стоит в посте");
     check(!(await vk.locator(".post-text").first().textContent()).includes("@kuhni_bot"), "ВКонтакте подпись Telegram не получил");
     await tg.getByRole("button", { name: "Пропустить здесь" }).click();

@@ -32,6 +32,8 @@ export const isTeam = (me: Me) => (me.platform_role !== "client" && !me.view_onl
 
 /** Почему в чужом кабинете нет чисел Google: так обещает политика конфиденциальности. */
 export const GOOGLE_HIDDEN = "Числа Google видит только тот, кто ведет сайт.";
+/** Строка «Обзора» и «Аналитики» в поддержке (решение 110, Issue #761): иначе кажется, что Google не подключен. */
+export const GOOGLE_HIDDEN_SUPPORT = "Числа Google в режиме поддержки скрыты.";
 
 /** Кабинет клиента открыт на чтение: режим поддержки или просмотр сотрудником (решение 1666). Кнопок изменения нет, запись отклонит и сервер. */
 export const readOnly = (me: Me) => Boolean(me.support) || me.view_only === true;

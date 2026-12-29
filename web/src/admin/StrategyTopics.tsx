@@ -344,8 +344,8 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
         ) : v.review.topics.length === 0 ? (
           <p className="small">В версии {v.review.version} нет тем на проверку.</p>
         ) : (
-          <div className="stable-wrap">
-          <table className="table small">
+          <div className="table-wrap cards-sm">
+          <table className="t t-cards small">
             <thead>
               <tr>
                 <th>Тема</th>
@@ -356,15 +356,15 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
             <tbody>
               {v.review.topics.map((x) => (
                 <tr key={x.key} data-review-topic={x.key}>
-                  <td>
+                  <td className="card-title" data-label="Тема">
                     {x.query}
                     <div className="muted">{x.cluster}</div>
                   </td>
-                  <td>
+                  <td className="wide" data-label="Почему система не решила">
                     {x.rule_decision === "check" ? x.decision_reason : "система решила сама, команда Echo AI поставила отказ"}
                     {x.nearest?.url && <div className="muted">похожая страница: {x.nearest.title ?? x.nearest.url}</div>}
                   </td>
-                  <td>
+                  <td className="wide" data-label="Решение">
                     {x.review ? (
                       <div className="stack">
                         <span>

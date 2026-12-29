@@ -7,7 +7,7 @@ import { isOwner } from "../roles";
 import { Banner } from "../ui/kit";
 import { DzenFeed } from "./DzenFeed";
 import { DzenKit } from "./DzenKit";
-import { type ChannelState, useChannelState } from "./channelState";
+import { type ChannelState, DZEN_ASKS, useChannelState } from "./channelState";
 import { useHashAnchor } from "../ui/useHashAnchor";
 
 const ERRORS: Record<string, string> = {
@@ -116,7 +116,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
     void act(() => api.saveDzenAccess(url.trim()), "Адрес сохранен.");
   };
 
-  useChannelState(onState, data ? (data.url ? "active" : "none") : null, loading, false, data?.url ? data.url.replace("https://", "") : null, { url: data?.url, feed: data?.setup?.status === "accepted", asks: !!data?.setup?.ask });
+  useChannelState(onState, data ? (data.url ? "active" : "none") : null, loading, false, data?.url ? data.url.replace("https://", "") : null, { url: data?.url, feed: data?.setup?.status === "accepted", asks: data?.setup?.ask && DZEN_ASKS[data.setup.ask] });
   return (
     <section className="card stack tg-card" id="dzen" ref={root} aria-labelledby="dzen-h">
       <div className="panel-title"><h2 id="dzen-h">Дзен</h2></div>

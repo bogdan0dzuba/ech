@@ -80,7 +80,7 @@ def one(factory, client_id, at: datetime, reader=dzen_feed.check, look=dzen_setu
         tell = (via == "blog" and row.feed_status in ("sent", "accepted") and row.down_told_at is None
                 and row.feed_down_at is not None and row.feed_down_at + dzen_setup.DOWN <= at)
         db.commit()
-    if tell and notify(_down(host)):
+    if tell and host and notify(_down(host)):
         with factory() as db:
             row = db.scalar(select(DzenSetup).where(DzenSetup.client_id == client_id).with_for_update())
             if row is not None and row.feed_down_at is not None:

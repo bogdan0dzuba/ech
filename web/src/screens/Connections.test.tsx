@@ -847,12 +847,17 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(card("telegram").querySelector(".cx-switch")!.textContent).toBe("На паузе");
     });
 
-    it("Дзену нужен шаг клиента: строка говорит «Нужно действие»", async () => {
+    it.each([
+      ["dzen_tag", "Метатег стоит на сайте, нажмите «Проверить» в Студии Дзена"],
+      ["dzen_ready", "Лента готова, можно подать заявку"],
+      ["dzen_down", "Лента на сайте не открывается больше суток"],
+    ])("Дзену нужен шаг клиента (%s): строка говорит, какой", async (ask, text) => {
       await show(mine, "/connect", {
         ...days, siteSummary: vi.fn(async () => row("ok", "run")), getDzenFeed: vi.fn().mockRejectedValue(new ApiRequestError("busy", 503)),
-        getDzenAccess: vi.fn().mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: null, setup: { site: "kuhni.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: true, subscribers: 10, status: null, status_at: null, ask: "dzen_ready" } }),
+        getDzenAccess: vi.fn().mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: null, setup: { site: "kuhni.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: true, subscribers: 10, status: null, status_at: null, ask } }),
       });
       await waitFor(() => expect(card("dzen").querySelector(".badge")!.textContent).toBe("Нужно действие"));
+      expect(card("dzen").querySelector(".cx-note")!.textContent).toBe(text);
     });
 
     it("отказ сервера: выключатель остается как был, причину видно и при свернутой строке; в поддержке выключателя нет", async () => {

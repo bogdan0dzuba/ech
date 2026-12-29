@@ -72,6 +72,13 @@ def accepted(db: Session, client: Client) -> bool:
     return row is not None and row.feed_status == "accepted" and row.host == host_of(db, client.id)
 
 
+def takes(db: Session, client: Client) -> tuple[bool, bool]:
+    """Что Дзен берет с сайта: (статьи, страницы под отрасли). Наш блог отраслевые в ленту не кладет, плагин отдает все
+    записи нашего пользователя. Ленту на своем сайте собирает человек клиента, поэтому отраслевые там не обещаем."""
+    fed = accepted(db, client)
+    return fed, fed and dzen_feed.address(db, client.id)["plugin"] is not None
+
+
 def tag_code(db: Session, client_id, host: str) -> str:
     """Код для главной блога. Пусто: метатега нет или он другого сайта."""
     row = current(db, client_id, host)

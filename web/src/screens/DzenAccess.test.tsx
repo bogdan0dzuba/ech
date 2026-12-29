@@ -201,7 +201,7 @@ it("заявка: отправлена, принята, перенос из Tele
   await userEvent.click(await screen.findByRole("button", { name: "Лента отправлена на проверку" }));
   expect(await screen.findByText(/До ответа перенос из Telegram не трогайте/)).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Дзен принял ленту" }));
-  expect(await screen.findByText(/Новые статьи выходят в канале сами/)).toBeTruthy();
+  expect(await screen.findByText(/Новые статьи он берет с сайта сам/)).toBeTruthy();
   expect(screen.getByText(/В ленте 10 статей, ошибок нет/)).toBeTruthy();
   expect(screen.getByText(/Иначе выйдут и статья, и анонс о ней/)).toBeTruthy();
   expect(api!.saveDzenSteps).toHaveBeenLastCalledWith({ status: "accepted", site: "blog.kuhni.ru" });

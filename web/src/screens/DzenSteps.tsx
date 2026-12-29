@@ -166,7 +166,7 @@ export function DzenApply({ setup, feed, owner, busy, act, telegram }: Props & {
   const to = (status: NonNullable<DzenSteps["status"]>) => () => void act(() => api.saveDzenSteps({ status, site: setup.site }), null);
   const button = (text: string, status: NonNullable<DzenSteps["status"]>, kind = "") => owner && <button className={`btn ${kind}`} type="button" disabled={busy} onClick={to(status)}>{text}</button>;
   if (setup.status === "accepted") return <>
-    <Banner kind="info">✓ Дзен принял ленту. Новые статьи выходят в канале сами.</Banner>
+    <Banner kind="info">✓ Дзен принял ленту. Новые статьи он берет с сайта сам.</Banner>
     {telegram && <p className="small"><StopSync /> Дзен мог загрузить и статьи, о которых уже были анонсы: лишние анонсы удалите в Студии, если они мешают.</p>}
     <div className="row">{button("Лента больше не работает", "none", "ghost")}</div>
   </>;

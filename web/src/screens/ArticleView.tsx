@@ -282,7 +282,7 @@ export function ArticleCard({ id, embedded = false, onChange }: { id: string; em
       )}
       <div className="stack" {...panel("site")}>
         {a.client_comment && <Banner kind="info"><b>{decides(me) ? "Ваш комментарий" : "Комментарий клиента"}:</b> {a.client_comment}</Banner>}
-        {a.to_dzen && !saved && <p className="small muted">Дзен возьмет эту статью с сайта, отдельно менять ее не нужно: призывы уберем, таблицы заменим списками. Вышла ли она в канале, видно в Студии Дзена.</p>}
+        {a.to_dzen && !saved && <p className="small muted">Дзен возьмет эту статью с сайта, отдельно менять ее не нужно. Вышла ли она в канале, видно в Студии Дзена.</p>}
         {picture && <div className="card"><PostPicture key={`pic-${a.id}`} article={a} channel="site" p={picture} locked={false} onDone={setOverride} onStale={siteGone} /></div>}
         <section className="card">
           {isTeam(me) && <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>}

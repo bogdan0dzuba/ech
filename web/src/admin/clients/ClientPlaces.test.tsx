@@ -222,7 +222,7 @@ describe("Страницы услуг: чего не хватает на сай�
       ["Стулья", "цены на странице не увидели, есть похожая строка («Доставка: 500 руб.»)"],
       ["Кресла", "своей страницы не нашли; цена есть в другом месте сайта («Кресло: от 9 000 руб.»), ее можно взять для новой страницы"],
     ]);
-    expect(ready).toEqual(["Диваны"]);
+    expect(ready.map((r) => [r.name, r.title])).toEqual([["Диваны", "Страница"]]);
   });
 
   it("длинную строку с ценой не показываем обрезанной", () => {
@@ -239,7 +239,8 @@ describe("Страницы услуг: чего не хватает на сай�
     expect(text).toContain("Кровати: от ... руб.\nМатрасы: от ... руб.\nСтулья: от ... руб.\n");
     expect(text).not.toMatch(/Диваны|Пуфы|Кресла/);
     expect(panel.getByRole("link", { name: "Кровати" }).getAttribute("href")).toBe("https://shop.ru/krovati");
-    expect(panel.getByText("Страница с ценой есть: Диваны.")).toBeTruthy();
+    expect(panel.getByRole("link", { name: "Диваны" }).getAttribute("href")).toBe("https://shop.ru/divany");
+    expect(panel.getAllByText("«Страница»").length).toBeGreaterThan(1);
     expect(panel.getByText(/Цены на сайте читали 28\.12\.2026/)).toBeTruthy();
   });
 

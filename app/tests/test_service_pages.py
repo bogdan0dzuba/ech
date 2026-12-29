@@ -76,11 +76,32 @@ def test_every_service_gets_its_page_and_price(db):
 
 
 @pytest.mark.parametrize("path", ["/blog/implantaciya-zubov", "/poleznoe/2026/zuby/implantaciya", "/kejsy/implantaciya",
-                                  "/nashi-otzyvy/implantaciya", "/implantaciya-otzyvy", "/faq/implantaciya"])
+                                  "/nashi-otzyvy/implantaciya", "/implantaciya-otzyvy", "/faq/implantaciya",
+                                  "/tpost/1abc2-implantaciya", "/sovety/implantaciya", "/media/implantaciya",
+                                  "/posts/implantaciya", "/statji/implantaciya", "/статьи/имплантация",
+                                  "/2026/05/implantaciya"])
 def test_an_article_a_case_or_a_review_is_not_a_service_page(db, path):
     cid = client(db, "Имплантация зубов")
     pages(db, cid, [(path, "Имплантация зубов")])
     assert seen(db, cid)["Имплантация зубов"][0] is None
+
+
+@pytest.mark.parametrize(("title", "service"), [
+    ("Имплантация зубов: 5 ошибок пациента", False), ("Как выбрать имплантацию зубов", False),
+    ("Нужна ли имплантация зубов?", False), ("Имплантация зубов: плюсы и минусы", False),
+    ("Имплантация зубов: 7 простых советов", False), ("Почему имплантация зубов дорогая", False),
+    ("Имплантация зубов в Казани под ключ, 5 клиник", True), ("Имплантация зубов: цены 2026 года", True)])
+def test_an_article_in_the_site_root_is_known_by_its_title(db, title, service):
+    cid = client(db, "Имплантация зубов")
+    pages(db, cid, [("/implantaciya", title)])
+    assert (seen(db, cid)["Имплантация зубов"][0] is not None) is service
+
+
+def test_a_wider_line_is_shown_as_similar_and_the_day_is_moscow(db):
+    cid = client(db, "Имплантация зубов")
+    prices(db, cid, [("/ceny", "Имплантация: от 45 000 руб.")], at=datetime(2026, 12, 28, 22, 30, tzinfo=UTC))
+    assert seen(db, cid)["Имплантация зубов"] == (None, "Имплантация: от 45 000 руб.", "like")
+    assert service_pages.view(db, cid)["prices_on"] == "2026-12-29"
 
 
 def test_a_price_counts_only_when_the_line_names_the_service(db):
@@ -93,6 +114,13 @@ def test_a_price_counts_only_when_the_line_names_the_service(db):
         "Имплантация зубов": ("/implantaciya", "Консультация: 900 руб.", "like"),
         "Брекеты": (None, "Чистка брекетов: 500 руб.", "like"),
         "Лечение кариеса": ("/karies", "Стоимость лечения кариеса от 4 000 руб.", "own")}
+
+
+def test_a_number_inside_the_name_is_not_a_sum(db):
+    lines = ["1С сопровождение", "3D-печать", "Печать А4"]
+    cid = client(db, "\n".join([*lines, "Чистка"]))
+    prices(db, cid, [("/ceny", x + ": от 5 000 руб.") for x in lines] + [("/ceny", "Чистка от 4000р")])
+    assert {k: v[2] for k, v in seen(db, cid).items()} == dict.fromkeys([*lines, "Чистка"], "site")
 
 
 def test_a_shorter_line_is_the_same_service_and_another_page_is_not(db):
@@ -120,7 +148,7 @@ def test_other_prices_of_the_home_page_or_a_page_with_parameters_are_not_offered
     ("Имплантация, брекеты (металл, керамика), имплантация.", ["Имплантация", "брекеты (металл, керамика)"]),
     ("- В первую очередь: Шторы; Карнизы", ["Шторы", "Карнизы"]),
     ("Чистка\n" + "Очень длинная услуга, " * 5, ["Чистка", "Очень длинная услуга"]),
-    ("я" * 200, []), ("", []), (None, []), (5, [])])
+    ("IT\nя\n1С", ["IT", "1С"]), ("я" * 200, []), ("", []), (None, []), (5, [])])
 def test_service_names_stay_as_the_client_wrote_them(text, found):
     assert service_pages.names(text) == found
 

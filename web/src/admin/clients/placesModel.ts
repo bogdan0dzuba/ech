@@ -81,17 +81,17 @@ export function gapRows(gaps: AiGap[]): GapRow[] {
 
 /** Длинную строку не обрезаем: в обрывке потеряется сумма. */
 const quote = (value: string) => (value.length > 120 ? "" : ` («${value}»)`);
-export interface ServiceRow { name: string; url: string | null; what: string }
+export interface ServiceRow { name: string; url: string | null; /** Заголовок найденной страницы: по нему видно, что это на самом деле статья. */ title: string | null; what: string }
 /** Услуги, с которыми есть что сделать, и названия тех, где страница и цена на месте. */
-export function serviceRows({ services, prices_on }: ServicePages): { todo: ServiceRow[]; ready: string[] } {
+export function serviceRows({ services, prices_on }: ServicePages): { todo: ServiceRow[]; ready: ServiceRow[] } {
   const what = ({ page, price }: ServicePage) => [
     !page && "своей страницы не нашли",
     page?.noindex && "страница закрыта от поиска",
     price?.sure ? !price.own && `цена есть в другом месте сайта${quote(price.value)}, ${page ? "добавьте ее на эту страницу" : "ее можно взять для новой страницы"}`
       : prices_on && `цены ${page ? "на странице" : "на сайте"} не увидели${price ? `, есть похожая строка${quote(price.value)}` : ""}`,
   ].filter(Boolean).join("; ");
-  const rows = services.map((s) => ({ name: s.name, url: s.page?.url ?? null, what: what(s) }));
-  return { todo: rows.filter((r) => r.what), ready: prices_on ? rows.filter((r) => !r.what).map((r) => r.name) : [] };
+  const rows = services.map((s) => ({ name: s.name, url: s.page?.url ?? null, title: s.page?.title ?? null, what: what(s) }));
+  return { todo: rows.filter((r) => r.what), ready: prices_on ? rows.filter((r) => !r.what) : [] };
 }
 
 /** Просим столько услуг за раз: длинный список клиент откладывает. */

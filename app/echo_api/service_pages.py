@@ -10,21 +10,30 @@ import urllib.parse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import ai_launch, query_norm
+from echo_api import ai_launch, audit_activity, query_norm
 from echo_api import company_profile_service as profiles
 from echo_api import strategy as st
 from echo_api import strategy_service as plans
+from echo_api.ai_probe_store import moscow_day
 from echo_api.company_extract import _kind_of_segment
 from echo_api.models import Brief, Client, CompanyProfileFact, CompanyProfileRun
 
 MAX_SERVICES, MAX_NAME = 20, 80
 # статья, работа, вопрос или отзыв об услуге это не страница услуги; сам раздел «Проекты домов» ею быть может
 _NOT_SERVICE = frozenset(("blog", "cases", "faq", "reviews", "legal"))
+# статья в корне сайта (обычная запись WordPress) узнается по дате в адресе или по заголовку
+_DATED = re.compile(r"/20\d\d/\d\d?(?:/|$)")
+_ARTICLE = re.compile(
+    r"(?i)\?|\b(?:как|почему|зачем|чем|когда|како[йе]|какую|какая|что\s+(?:такое|лучше|нужно|важно)|стоит\s+ли"
+    r"|нужн[аоы]?\s+ли|ошибки|советы|мифы|инструкция|рекомендации|обзор|рейтинг|плюсы\s+и\s+минусы)\b"
+    r"|\b\d+\s+(?:главн\w+\s+|част\w+\s+|прост\w+\s+)?"
+    r"(?:ошиб|совет|причин|способ|признак|вопрос|фактов|шагов|мифов|правил|вещей)")
 UNREAD = ("script_site", "blocked")  # причины, при которых сайт прочитан едва-едва
 _SPLIT = re.compile(r"[\r\n;]+")
 _COMMA = re.compile(r",(?![^()]*\))")  # запятая не внутри скобок
 _BULLET = re.compile(r"^\s*(?:[-–—•*·]+|\d{1,2}[.)])\s+|^\s*В первую очередь:\s*", re.I)
-_MONEY = re.compile(r"(?i)\d[\d\s.,]*|\b(?:от|до|руб\w*|р|тыс|цен[аыу]|стоимост\w*|стоит)\b|₽")
+_MONEY = re.compile(r"(?i)(?<!\w)\d[\d\s.,]*(?:(?:р|руб\w*|тыс\w*)\b|(?!\w))"  # цифра в «1С» это название
+                    r"|\b(?:от|до|руб\w*|р|тыс|цен[аыу]|стоимост\w*|стоит)\b|₽")
 
 
 def names(text) -> list[str]:
@@ -35,7 +44,7 @@ def names(text) -> list[str]:
     found = [p for x in lines for p in (_COMMA.split(x) if len(lines) == 1 or len(x) > MAX_NAME else [x])]
     unique: dict[str, str] = {}
     for x in (p.strip(" .") for p in found):
-        if 3 <= len(x) <= MAX_NAME:
+        if 2 <= len(x) <= MAX_NAME:
             unique.setdefault(x.casefold(), x)
     return list(unique.values())[:MAX_SERVICES]
 
@@ -50,8 +59,12 @@ def _path(url: str) -> str:
 
 
 def _is_service_page(page: dict) -> bool:
-    *above, last = [_kind_of_segment(x) for x in _path(page["url"]).split("/")]
-    return page["kind"] == "page" and not _NOT_SERVICE & set(above) and last not in _NOT_SERVICE - {"cases"}
+    path = _path(page["url"])
+    if (page["kind"] != "page" or audit_activity.BLOG.search(path) or _DATED.search(path)
+            or _ARTICLE.search(page["title"])):
+        return False
+    *above, last = [_kind_of_segment(x) for x in path.split("/")]
+    return not _NOT_SERVICE & set(above) and last not in _NOT_SERVICE - {"cases"}
 
 
 def _services(db: Session, client_id) -> tuple[list[str], str]:
@@ -79,7 +92,7 @@ def _prices(db: Session, client_id, site) -> tuple[list[tuple[str, frozenset, st
         CompanyProfileFact.client_id == client_id, CompanyProfileFact.run_id == run.id,
         CompanyProfileFact.kind == "price").order_by(CompanyProfileFact.id)).all()
     return ([(_path(path), st.stemset(_MONEY.sub(" ", value.split(":")[0])), value) for path, value in rows],
-            (run.finished_at or run.started_at).date().isoformat())
+            moscow_day(run.finished_at or run.started_at).isoformat())
 
 
 def _price(prices: list, stems: frozenset, page: dict | None) -> dict | None:
@@ -93,7 +106,8 @@ def _price(prices: list, stems: frozenset, page: dict | None) -> dict | None:
         near = query_norm.jaccard(stems, p[1])
         return near >= query_norm.SIMILARITY, p[0] == path, near
 
-    found = [(rank(p), p[2]) for p in prices if rank(p)[0] or stems <= p[1] or alone and p[0] == path]
+    found = [(rank(p), p[2]) for p in prices
+             if stems <= p[1] or p[1] and p[1] <= stems or rank(p)[0] or alone and p[0] == path]
     if not found:
         return None
     (sure, own, _), value = max(found, key=lambda x: x[0])

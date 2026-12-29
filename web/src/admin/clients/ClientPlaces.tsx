@@ -3,7 +3,7 @@ import type { AiPlaces, ServicePages } from "../../api/aiInsights";
 import { useApi } from "../../api/context";
 import { errorText } from "../../errors";
 import { fmtDate, plural } from "../../ui/kit";
-import { askedText, CARD_TEXT, gapRows, letterText, pageName, placeGroups, priceText, serviceRows, type PlaceGroup, type PlaceRow } from "./placesModel";
+import { askedText, CARD_TEXT, gapRows, letterText, pageName, placeGroups, priceText, serviceRows, type PlaceGroup, type PlaceRow, type ServiceRow } from "./placesModel";
 import "./ClientPlaces.css";
 
 /** Сразу видно столько строк, остальные по кнопке. */
@@ -61,6 +61,8 @@ function NotMeasured({ data, card, letter }: Buttons) {
   </>;
 }
 
+const ServiceName = ({ row }: { row: ServiceRow }) => (row.url ? <><Out url={row.url}>{row.name}</Out> <small className="muted">«{row.title}»</small></> : <b>{row.name}</b>);
+
 /** Есть ли у услуг клиента своя страница с ценой. От замера не зависит: видно и до первого. */
 function Services({ data, site, copy }: { data: ServicePages | null; site: string; copy: (text: string) => void }) {
   const { todo, ready } = data ? serviceRows(data) : { todo: [], ready: [] }, ask = data && priceText(data, site);
@@ -72,8 +74,8 @@ function Services({ data, site, copy }: { data: ServicePages | null; site: strin
         : data.pages === "none" ? <p className="small muted">Страницы сайта еще не прочитаны, проверить не по чему.</p>
         : <>
           <p className="small muted">У главной услуги нужна своя страница: что входит, цена «от», город.{data.source === "site" && " В анкете списка услуг нет, поэтому они взяты с сайта."}{data.why && ` Список страниц неполный: ${data.why}.`}</p>
-          {todo.length > 0 && <Rows rows={todo} keyOf={(r) => r.name}>{(r) => <>{r.url ? <Out url={r.url}>{r.name}</Out> : <b>{r.name}</b>}: <small className="muted">{r.what}.</small></>}</Rows>}
-          {ready.length > 0 && <p className="small">Страница с ценой есть: {ready.join(", ")}.</p>}
+          {todo.length > 0 && <Rows rows={todo} keyOf={(r) => r.name}>{(r) => <><ServiceName row={r} />: <small className="muted">{r.what}.</small></>}</Rows>}
+          {ready.length > 0 && <><p className="small">Страница с ценой есть. Если по заголовку это статья, нужна отдельная страница услуги:</p><Rows rows={ready} keyOf={(r) => r.name}>{(r) => <ServiceName row={r} />}</Rows></>}
           <p className="small muted">{data.prices_on ? `Цены на сайте читали ${fmtDate(data.prices_on)}, не на всех страницах. Перед письмом клиенту откройте страницу и проверьте.` : "Цены на сайте прочитать не удалось или их еще не читали."}</p>
           {ask && <div className="row"><button type="button" className="btn sm" onClick={() => copy(ask)}>Скопировать просьбу о ценах</button></div>}
         </>}

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, cpSync, rmSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, cpSync, rmSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,7 +81,7 @@ test('страницы: раздел, методика, страница пло�
   const sm = read(out, 'sitemap.xml');
   assert.match(sm, /<loc>https:\/\/echo-ai\.tech\/obnovleniya\/google\/<\/loc><lastmod>2026-12-05<\/lastmod>/);
   assert.match(sm, /\/obnovleniya\/metodika\//);
-  assert.match(read(out, 'llms.txt'), /\/obnovleniya\/yandex\//);
+  assert.match(read(out, 'llms.txt'), /\/obnovleniya\/google\//);
   assert.ok(existsSync(join(out, 'updates.js')));
   // Ссылка в шапке
   assert.match(read(out, 'index.html'), /<a href="\/obnovleniya\/">Обновления<\/a>/);
@@ -105,6 +105,22 @@ test('новая площадка добавляется только данны
   const hub = read(out, 'obnovleniya/index.html');
   assert.match(hub, /<h2>Соцсети и мессенджеры<\/h2>/);
   assert.doesNotMatch(hub, /Нейросети и ИИ-ассистенты/, 'пустая группа не показывается');
+});
+
+test('площадка с одним или двумя событиями закрыта от поиска, с третьим открывается сама', () => {
+  const dir = copyFixtures();
+  const all = readdirSync(join(dir, 'records', 'google')).map((f) => JSON.parse(readFileSync(join(dir, 'records', 'google', f), 'utf8')));
+  const live = all.filter((r) => r.editorial_status === 'published' && r.published_at <= TODAY);
+  assert.equal(live.length, 3);
+  const seen = (out) => [/name="robots" content="index/.test(read(out, 'obnovleniya/google/index.html')),
+    read(out, 'sitemap.xml').includes('/obnovleniya/google/<'), read(out, 'llms.txt').includes('/obnovleniya/google/')];
+  assert.deepEqual(seen(build(dir)), [true, true, true]);
+  put(dir, { ...live[2], editorial_status: 'draft' }); // черновики и будущие записи в счет не идут
+  const out = build(dir);
+  assert.deepEqual(seen(out), [false, false, false]);
+  const hub = read(out, 'obnovleniya/index.html');
+  assert.match(hub, /href="\/obnovleniya\/google\/"/, 'людям страница по-прежнему доступна');
+  assert.ok(hub.includes(live[0].summary), 'события целиком есть на главной раздела');
 });
 
 test('дата проверки на странице площадки берется из checked_at, а не из дня публикации', () => {

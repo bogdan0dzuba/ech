@@ -2556,8 +2556,8 @@ GA4: текущий день;
   код приходит и у `take`, и у `text`, и как `reason` строки сайта) в самом коде.
   Цены в брифе сменились после приема статьи: `take` и `text` отвечают 409 `price_changed`, `published` тоже, пока текст не выдавали (решение 1895).
   Ошибочную отметку «вышло» отменяет сотрудник в админке с причиной (docs/ADMIN.md, «Отметки «вышло» вручную»): строка снова `pending` в ручном режиме.
-  Ручным каналам нужен `ECHO_MARKER_SECRET` в окружении API (лежит в `/etc/echo/publisher.env`;
-  `echo-api.service` его пока не читает, до этого 409 `secret_missing`, Issue #426).
+  Ручным каналам нужен `ECHO_MARKER_SECRET` в окружении API: `echo-api.service` берет его из `/etc/echo/publisher.env`, того же файла, что публикатор (Issue #426).
+  Файла нет (`publisher-init` не запускали): 409 `secret_missing`.
   `GET /api/published`: `{site_host, items: [{article_id, title, channel, manual, published_at, url, host, withdrawn}]}` без позиций и трафика
   PR: 419
 - **GET /api/package, GET /api/package/history?limit&offset**

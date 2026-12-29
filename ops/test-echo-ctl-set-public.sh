@@ -379,9 +379,9 @@ for service in "$here/echo-api.service" "$here/systemd/echo-publisher.service"; 
   [[ "$(grep '^EnvironmentFile=' "$service" | tail -2)" == $'EnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
     fail "порядок настроек $service отличается от echo-ctl"
 done
-[[ "$(grep '^EnvironmentFile=' "$here/echo-api.service")" == $'EnvironmentFile=/etc/echo/database.env\nEnvironmentFile=/etc/echo/token.env\nEnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
+[[ "$(grep '^EnvironmentFile=' "$here/echo-api.service")" == $'EnvironmentFile=/etc/echo/database.env\nEnvironmentFile=/etc/echo/token.env\nEnvironmentFile=-/etc/echo/publisher.env\nEnvironmentFile=-/etc/echo/github-app.env\nEnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
   fail "порядок файлов echo-api изменился"
-[[ "$(grep '^EnvironmentFile=' "$here/systemd/echo-publisher.service")" == $'EnvironmentFile=/etc/echo/database.env\nEnvironmentFile=/etc/echo/token.env\nEnvironmentFile=/etc/echo/publisher.env\nEnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
+[[ "$(grep '^EnvironmentFile=' "$here/systemd/echo-publisher.service")" == $'EnvironmentFile=/etc/echo/database.env\nEnvironmentFile=/etc/echo/token.env\nEnvironmentFile=/etc/echo/publisher.env\nEnvironmentFile=-/etc/echo/github-app.env\nEnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
   fail "порядок файлов публикатора изменился"
 
 # Прогоняем настоящий запускатель с заменой процессов. Нет доступа к базе, sudo и службам.
@@ -509,9 +509,9 @@ printf 'DATABASE_URL=private-key\nECHO_PAID_ACCESS=enforce\nECHO_SALES_WORKSPACE
 [[ "$(paid_access_mode)" == enforce && "$(sales_workspace_mode)" == on ]] || fail "не прочитан нижний файл службы"
 printf 'TOKEN_ENC_KEY=private-key\nECHO_PAID_ACCESS=observe\nECHO_SALES_WORKSPACE=off\n' > "$ETC/token.env"
 [[ "$(paid_access_mode)" == observe && "$(sales_workspace_mode)" == off ]] || fail "token.env не имеет приоритета"
-printf 'ECHO_MARKER_SECRET=private-key\nECHO_PAID_ACCESS=enforce\n' > "$ETC/publisher.env"
-if out=$(paid_access_mode); then fail "разные режимы API и публикатора приняты"; fi
-[[ -z "$out" ]] || fail "режим или секрет попал в вывод при расхождении"
+printf 'ECHO_MARKER_SECRET=private-key\nECHO_PAID_ACCESS=enforce\nECHO_SALES_WORKSPACE=on\n' > "$ETC/publisher.env"
+[[ "$(paid_access_mode)" == enforce && "$(sales_workspace_mode)" == on ]] || fail "publisher.env не имеет приоритета над token.env (кабинет и публикатор читают его одинаково)"
+printf 'ECHO_MARKER_SECRET=private-key\nECHO_PAID_ACCESS=enforce\nECHO_SALES_WORKSPACE=off\n' > "$ETC/publisher.env"
 printf 'ECHO_PAID_ACCESS=observe\nECHO_SALES_WORKSPACE=on\n' > "$ETC/api.env"
 [[ "$(paid_access_mode)" == observe && "$(sales_workspace_mode)" == on ]] || fail "api.env не имеет приоритета"
 printf 'ECHO_PAID_ACCESS=enforce\nECHO_SALES_WORKSPACE=off\n' > "$F"

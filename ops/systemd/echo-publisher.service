@@ -23,6 +23,8 @@ EnvironmentFile=/etc/echo/database.env
 EnvironmentFile=/etc/echo/token.env
 # ECHO_MARKER_SECRET: ключ повтора (решения 39, 47); потеря или смена оставляет опубликованные посты в unknown
 EnvironmentFile=/etc/echo/publisher.env
+# ключ GitHub App (ECHO_GH_APP_PRIVATE_KEY_B64, Issue #824): отдельный файл root 0600 только у служб, которым он нужен
+EnvironmentFile=-/etc/echo/github-app.env
 EnvironmentFile=-/etc/echo/api.env
 EnvironmentFile=-/etc/echo/api-public.env
 Environment=PYTHONPATH=/opt/echo/current/api PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1

@@ -1776,11 +1776,12 @@ def on_blog_opened(db: Session, client_id) -> None:
     """Домен блога подтвержден: счетчик ставим ближайшим обходом, до первой статьи, а не через сутки. Законченная
     настройка для этого идет еще раз. Согласия на блог нет или номер в нем уже
     верный либо вписан человеком: ничего не меняем. Без commit."""
-    row, setup = _open_blog(db, client_id), setup_of(db, client_id, lock=True)  # замок: проход мог как раз закончиться
-    if (row is None or setup is None or setup.status not in ("active", "done")
+    row, site = _open_blog(db, client_id), site_of(db, client_id)
+    setup = setup_of(db, client_id, lock=True)  # замок: проход мог как раз закончиться
+    if (row is None or site is None or setup is None or setup.status not in ("active", "done")
             or "install_blog" not in setup.consent_actions):
         return
-    if row.metrika_id is not None and _blog_lag(db, client_id, site_of(db, client_id)) is None:
+    if row.metrika_id is not None and _blog_lag(db, client_id, site) is None:
         return
     moment = now()
     if setup.status == "done":

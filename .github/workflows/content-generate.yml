@@ -140,6 +140,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts
+            app/echo_api/publishing
       - name: Только публичный клиент (отказ до секрета и до модели)
         env:
           CLIENT: ${{ inputs.client }}

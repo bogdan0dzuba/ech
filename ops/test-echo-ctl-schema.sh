@@ -40,7 +40,7 @@ if [[ "\$*" == "-m alembic current" ]]; then
     behind) echo 0180 ;;
     empty) ;;
     newer) echo "FAILED: Can't locate revision identified by '0999'"; exit 255 ;;
-    down) echo "sqlalchemy.exc.OperationalError: postgresql+psycopg://echo_app:TOPSECRET@127.0.0.1/echo (head)" >&2; exit 1 ;;
+    down) echo "sqlalchemy.exc.OperationalError: postgresql+psycopg://echo_app:x@127.0.0.1/echo postgresql+psycopg://echo_app:TOPSECRET@127.0.0.1/echo (head)" >&2; exit 1 ;;
   esac
   exit 0
 fi
@@ -86,6 +86,7 @@ while IFS='|' read -r cmd newer; do
   : > "$T/log/ctl.log"
   run down "${a[@]}"; [[ $rc != 0 ]] && ! acted && grep -q 'ревизия базы не определена' "$T/e" && ! grep -q migrate "$T/e" || fail "$cmd, база недоступна: rc=$rc $(cat "$T/e" "$T/calls")"
   grep -q '^alembic current: .*OperationalError' "$T/log/ctl.log" || fail "$cmd: причины нет в журнале сервера"
+  ! grep -q OperationalError "$T/e" "$T/o" || fail "$cmd: подробности сбоя alembic ушли в канал SSH (публичный журнал Actions)"
   run newer "${a[@]}"
   ! grep -q 'сначала migrate' "$T/e" "$T/o" || fail "$cmd: на базе новее кода советует migrate"
   grep -q "база новее кода (ревизия 0999 неизвестна релизу $R" "$T/e" && ! grep -q 'новее кода' "$T/o" || fail "$cmd: нет объяснения или оно в stdout: $(cat "$T/e")"

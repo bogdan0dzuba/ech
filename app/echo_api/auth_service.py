@@ -4,7 +4,7 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, delete, func, not_, or_, select
+from sqlalchemy import and_, delete, func, not_, or_, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,7 @@ from echo_api.models import (
     Client,
     Connection,
     Consent,
+    EmailChallenge,
     Membership,
     OAuthNonce,
     PlatformAuditLog,
@@ -535,6 +536,13 @@ def _move_consents(db: Session, src: AppUser, dst: AppUser):
             db.add(Consent(user_id=dst.id, kind=c.kind, version=c.version, accepted_at=c.accepted_at))
 
 
+def _move_code_counts(db: Session, src: AppUser, dst: AppUser):
+    """Пределы кодов привязки (email_auth) считаются по строкам, а строки ушли бы вместе с аккаунтом: человек тот же,
+    счет остается за ним. Сами коды больше не действуют."""
+    db.execute(update(EmailChallenge).where(EmailChallenge.user_id == src.id)
+               .values(user_id=dst.id, expires_at=func.least(EmailChallenge.expires_at, now())))
+
+
 def _set_identity(user: AppUser, email=None, yandex=None):
     # имя, которое вход по почте взял из адреса (часть до @), следует за адресом: иначе после смены почты или привязки
     # Яндекс ID именем владельца в админке осталась бы часть прежнего адреса (решение 949, client_contacts.name_known)
@@ -593,11 +601,13 @@ def link_identity(db: Session, current: AppUser, *, email: str | None = None, ya
                 raise LinkError("merge_needs_support")
             if _droppable(db, other) and not (yandex is not None and me.yandex_uid is not None):
                 _move_consents(db, other, me)
+                _move_code_counts(db, other, me)
                 _drop_account(db, other)
                 _set_identity(me, email=email, yandex=yandex)
                 keep, dropped = me, other.id
             elif _droppable(db, me):
                 _move_consents(db, me, other)
+                _move_code_counts(db, me, other)
                 _drop_account(db, me)
                 keep, dropped = other, me.id
             else:

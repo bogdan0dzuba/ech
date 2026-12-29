@@ -2,6 +2,7 @@
 
 Сотрудник (web) выпускает ссылку, клиент (phone) ставит приложение на поддельном GitHub и возвращается на страницу.
 Настоящих репозиториев и запросов наружу нет."""
+import base64
 import hashlib
 import json
 import re
@@ -328,6 +329,17 @@ def test_link_of_another_project_does_not_help(web, owner, phone, fake, db):  # 
     assert back(phone, state) == "state_invalid"  # cookie от второй ссылки
     phone.cookies.set(name, mine, domain="api.echo-ai.tech", path="/auth/github")
     assert back(phone, state) == "ok" and row(db, other).status == "revoked"
+
+
+def test_spoiled_cookie_does_not_break_return_without_state(web, owner, phone, fake, db):  # noqa: F811
+    """Время в своей cookie, с которым не справляется система (OSError): страница, а не 500 (#1923)."""
+    go(phone, issue(web, owner, SITE))
+    name = project_cookie(phone.cookies, ag.COOKIE)
+    nonce = phone.cookies.get(name).partition("~")[0]
+    spoiled = base64.urlsafe_b64encode(json.dumps({"t": 10**18}).encode()).decode().rstrip("=")
+    phone.cookies.set(name, f"{nonce}~{spoiled}.x", domain="api.echo-ai.tech", path="/auth/github")
+    resp = phone.get("/auth/github/callback", params={"setup_action": "request"})
+    assert resp.status_code == 303 and resp.headers["location"].startswith("/access-link?github=")
 
 
 @pytest.mark.parametrize("end", ["revoke", "expire", "reissue", "owner"])
@@ -924,6 +936,14 @@ def test_two_links_in_two_tabs_keep_their_returns_and_lists(web, owner, phone, f
     assert listed(phone, one).status_code == 200 and listed(phone, two).status_code == 200
     assert choose(phone, one).status_code == 200
     assert listed(phone, two).status_code == 200  # свой список первая убрала, чужой на месте
+
+
+@pytest.mark.parametrize("moment", ["1e17", "1e400", '"x"', "[]"])
+def test_unreadable_attempt_cookie_is_an_ordinary_refusal(phone, moment):  # noqa: F811
+    kept = base64.urlsafe_b64encode(b'{"t":%s}' % moment.encode()).decode().rstrip("=") + ".x"
+    phone.cookies.set(ag.COOKIE + "_" + "a" * 32, "n~" + kept)
+    r = phone.get("/auth/github/callback", params={"code": "c"})
+    assert r.status_code == 303 and r.headers["location"] == "/access-link?github=state_invalid"
 
 
 def test_return_without_state_belongs_to_the_last_started_link(web, owner, phone, fake, db):  # noqa: F811

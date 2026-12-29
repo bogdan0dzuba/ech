@@ -64,6 +64,13 @@ done
 install -d -m 0700 -o root -g root /run/echo
 exec 9>/run/echo/echo-launch-setup.lock
 flock -n 9 || fail "уже выполняется"
+# Приватный ключ age от запуска, убитого без ловушки (SIGKILL, нехватка памяти, Issue #1349): затирается здесь, под блокировкой, живых запусков нет.
+# /dev/shm доступен на запись всем: берутся только обычные файлы root, чужие файлы и ссылки не трогаются.
+for f in /dev/shm/echo-age-key.*; do
+  [[ -f "$f" && ! -L "$f" && -O "$f" ]] || continue
+  shred -u -- "$f" 2>/dev/null || rm -f -- "$f"
+  log "Убран приватный ключ age, оставшийся от прерванного запуска: $f"
+done
 
 # --- Восстановление после потери сервера и смена ключа (Issue #631) ---
 mark=/etc/echo/restore-pending                  # пока этот файл есть без switched=1, echo-backup run отказывает: пустая база не вытеснит копии
@@ -218,15 +225,17 @@ write_storage() {  # настройки копий во временный фа�
   unset keyid secret
 }
 
-ask_token_key() {  # прежний TOKEN_ENC_KEY скрытым вводом; без него восстановление не идет: новый ключ сделал бы все подключения клиентов нечитаемыми
+key_prev=""; key_kind=""
+ask_token_key() {  # прежний TOKEN_ENC_KEY скрытым вводом, только в память (пишет put_token_key); без него восстановление не идет: новый ключ сделал бы все подключения клиентов нечитаемыми
   local typed
+  key_prev=""
   if (( key_lost )); then
     log "ВНИМАНИЕ: --token-key-lost. Создается НОВЫЙ ключ: клиенты подключат Яндекс, Google, WordPress и другие доступы заново, люди с паролем войдут по коду из письма, админы со вторым фактором войдут по коду восстановления или после сброса (docs/ADMIN.md)."
     read -r -p "Прежнего TOKEN_ENC_KEY точно нет? Напишите: ключа нет: " typed
     [[ "$typed" == "ключа нет" ]] || fail "не подтверждено, ничего не создано"
     key=$(new_token_key); [[ ${#key} -eq 43 ]] || fail "ключ создан неверно"
     show_and_confirm "НОВЫЙ TOKEN_ENC_KEY (показывается один раз)" "TOKEN_ENC_KEY" "$key" check_tok || fail "ключ не подтвержден: файл не создан, запустите снова"
-    mark_set key lost
+    key_kind=lost
   else
     read -r -s -p "Прежний TOKEN_ENC_KEY из менеджера паролей (ввод скрыт): " key; echo
     [[ -n "$key" ]] || fail "без прежнего TOKEN_ENC_KEY восстановление не идет: найдите ключ. Если он потерян навсегда, запустите с --token-key-lost"
@@ -234,11 +243,13 @@ ask_token_key() {  # прежний TOKEN_ENC_KEY скрытым вводом; �
     # Копия, снятая при незаконченной смене ключа, содержит поля под обоими ключами
     read -r -s -p "Второй TOKEN_ENC_KEY, если смена ключа не была закончена: первым введен новый, здесь старый (ввод скрыт; Enter, если нет): " typed; echo
     [[ -z "$typed" ]] || token_ok "$typed" || fail "второй ключ не похож на TOKEN_ENC_KEY (43 знака)"
-    [[ "$typed" != "$key" ]] || typed=""
-    mark_set key given
+    [[ "$typed" == "$key" ]] || key_prev=$typed
+    unset typed
+    key_kind=given
   fi
-  if (( key_lost )); then typed=""; fi
-  token_write "$key" "$typed"; unset key typed
+}
+put_token_key() {  # token.env из ответов ask_token_key; отметка key значит «этот token.env записан восстановлением»
+  mark_set key "$key_kind"; token_write "$key" "$key_prev"; unset key; key_prev=""
 }
 
 restore_server() {  # --restore: прежние ключи и копия из хранилища в отдельную базу и каталог; боевой она станет в --restore-finish
@@ -252,18 +263,14 @@ restore_server() {  # --restore: прежние ключи и копия из х
       fail "уже восстановлен другой комплект: $(mark_get set). Чтобы отказаться от него (копия в хранилище цела), уберите его и запустите снова: runuser -u postgres -- dropdb --if-exists $restored_db; rm -rf -- $restored_files; sed -i -e '/^restored=/d' -e '/^set=/d' $mark"
     fi
     log "Комплект $(mark_get set) уже восстановлен в базу $restored_db. Можно ввести TOKEN_ENC_KEY заново, если он был не тот."
-    ask_token_key
+    ask_token_key; put_token_key
     return 0
   fi
   if db_exists "$restored_db" || [[ -e "$restored_files" ]]; then
     fail "остались база $restored_db или каталог $restored_files от прерванного восстановления (копия в хранилище цела). Уберите их и запустите снова: runuser -u postgres -- dropdb --if-exists $restored_db; rm -rf -- $restored_files"
   fi
-  [[ -z "$(mark_get key)" ]] || rm -f -- "$tok"   # введен в прерванном --restore: спрашивается заново
-  # Настройка с новыми ключами, сделанная на этом сервере по ошибке, не удаляется, а откладывается: базы у нее нет (проверено выше)
-  for typed in "$conf" "$tok"; do
-    [[ ! -e "$typed" ]] || { mv -T -- "$typed" "$typed.before-restore-$ts"; log "Прежний $typed этого сервера отложен: $typed.before-restore-$ts"; }
-  done
-  rm -f -- "$pending" "$tok.pending" /var/backups/echo/key-confirmed /var/backups/echo/restore-verified
+  # Настройки и ключи этого сервера не трогаются, пока не получены все ответы и копия не восстановлена: запуск по ошибке их не ломает (#1349)
+  rm -f -- "$pending" "$tok.pending"
   log "Нужны данные ПРЕЖНЕГО хранилища копий и два прежних ключа из менеджера паролей: приватный ключ age и TOKEN_ENC_KEY."
   ask_storage
   keyfile=$(mktemp /dev/shm/echo-age-key.XXXXXX)
@@ -288,6 +295,12 @@ restore_server() {  # --restore: прежние ключи и копия из х
   "$ebk" --conf "$pending" restore-set "$set_id" "$keyfile" "$restored_db" "$restored_files" > "$tmp/digest" || fail "комплект $set_id не восстановлен (причина выше)"
   n=$(db_tables "$restored_db"); (( n > 0 )) || fail "в восстановленной базе нет таблиц"
   log "Восстановлено таблиц: $n, строк: $(awk '{s+=$2} END{print s+0}' "$tmp/digest")."
+  # Прежние ключи подошли. Настройка с новыми ключами, сделанная на этом сервере по ошибке, не удаляется, а откладывается: базы у нее нет (проверено выше)
+  [[ -z "$(mark_get key)" ]] || rm -f -- "$tok"   # записан прерванным --restore: заменяется введенным сейчас
+  for typed in "$conf" "$tok"; do
+    [[ ! -e "$typed" ]] || { mv -T -- "$typed" "$typed.before-restore-$ts"; log "Прежний $typed этого сервера отложен: $typed.before-restore-$ts"; }
+  done
+  rm -f -- "$confirmed"   # вместе с настройкой и до selftest: тот пишет отметку восстановления уже для прежнего ключа age
   # Секрет меток публикатора: без него уже вышедшие посты не опознать (решение 74)
   if [[ -f "$restored_files/publisher.env" ]]; then
     [[ "$(wc -l < "$restored_files/publisher.env")" == 1 ]] && grep -qE '^ECHO_MARKER_SECRET=[A-Za-z0-9_-]{43}$' "$restored_files/publisher.env" || fail "publisher.env в копии неожиданного вида"
@@ -302,6 +315,7 @@ restore_server() {  # --restore: прежние ключи и копия из х
   "$ebk" --conf "$pending" selftest "$keyfile" || fail "проверка копий на новом сервере не прошла (см. выше)"
   mv -T -- "$pending" "$conf"
   "$ebk" confirm-key
+  put_token_key
   mark_set set "$set_id"; mark_set restored 1
   shred -u "$keyfile" 2>/dev/null || rm -f "$keyfile"
   trap 'rm -rf -- "$tmp"' EXIT; trap - INT TERM HUP
@@ -446,6 +460,14 @@ if [[ -f "$conf" && ! -f "$confirmed" ]]; then
 fi
 if [[ -f "$conf" ]]; then
   log "$conf уже есть и ключ подтвержден: настройку хранилища пропускаю"
+  # Пустая база, а последняя копия в хранилище снята не этим сервером: backup.env остался от отмененного восстановления (Issue #1349)
+  n=$(db_tables echo) || fail "база echo не читается"
+  if [[ "$n" == 0 ]]; then
+    label=$("$ebk" sets) || fail "список копий в хранилище не получен: проверьте доступ к хранилищу и запустите снова"
+    label=$(head -n 1 <<< "$label")
+    [[ -z "$label" || "$label" == "$(sed -n 's/.* set=\([0-9TZ]*\) .*/\1/p' /var/backups/echo/last-ok 2>/dev/null)" ]] \
+      || fail "база этого сервера пуста, а в хранилище из $conf последнюю копию ($label) снял не он: копии пустой базы вытеснили бы прежние. Прежний сервер потерян: запустите с --restore. Восстановление отменяется: отложите $conf под другое имя и запустите снова (понадобится другой, пустой бакет)"
+  fi
   if [[ ! -f /var/backups/echo/remote-ok ]]; then
     log "Первой проверенной копии в хранилище еще нет: делаю ее сейчас"
     "$ebk" run && "$ebk" verify-remote || fail "копия не прошла: исправьте причину (доступ к S3) и запустите снова"

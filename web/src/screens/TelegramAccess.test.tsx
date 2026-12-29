@@ -94,6 +94,8 @@ describe("Telegram-канал", () => {
     expect(screen.queryByText(/токен/i)).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS + 50); });
     expect(screen.getByText(CODE)).toBeTruthy(); // поста еще нет: код на месте
+    expect(screen.getByText(/Подписчики увидят этот одноразовый код/)).toBeTruthy();
+    expect(screen.getByText("удалите пост").closest(".banner")?.textContent).toMatch(/подтвердите найденный канал.*«Канал подключен».*удалите пост/);
     await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS + 50); });
     expect(screen.getByText("Кухни (@example)")).toBeTruthy();
     expect(screen.queryByText(CODE)).toBeNull();
@@ -104,6 +106,7 @@ describe("Telegram-канал", () => {
     expect(getTelegramAccess).toHaveBeenCalledTimes(polls); // нашли: опрос закончен
     await user.click(button("Да, разрешить и подключить"));
     await screen.findByText("Подключен");
+    expect(screen.getByText("Пост с кодом можно удалить.").closest(".banner")?.textContent).toMatch(/Нажимать «Проверить» не нужно/);
     expect(confirmTelegram).toHaveBeenCalledWith({ found_at: "2026-12-21T10:00:00+00:00", consent: true, consent_version: TELEGRAM_CONSENT_VERSION });
     expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain(CODE);
   });

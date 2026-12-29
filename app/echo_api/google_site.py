@@ -142,14 +142,17 @@ def _doubted(db: Session, conn) -> bool:
 
 
 def current_tag(db: Session, client_id, site_url: str) -> str:
-    """Значение метатега google-site-verification для нынешних сайта и подключения Google (его же берет блог клиента,
-    Issue #499). Пусто: кода нет, подключение другое или доступ не разрешает подтверждать сайт."""
+    """Значение метатега google-site-verification для нынешнего сайта (его же берет блог клиента, Issue #499).
+
+    Уходит только с отключением Google (решение 1793) и сменой адреса сайта: подтверждение в Google держится, пока
+    метатег на месте, поэтому ни истекший вход, ни новое добавление его не убирают. Полученный заново код заменяет
+    прежний. Пусто: кода нет, Google отключен, сайт другой."""
     host = host_of(site_url)
     conn = connections.get(db, client_id, provider=connections.GOOGLE)
-    if not host or not _allowed(conn, host):
+    row = _row(db, client_id) if shown_version.of(conn) else None  # None: Google отключен
+    if row is None or row.host != host:
         return ""
-    row = _current(db, client_id, conn, host)
-    return row.tag if row is not None and row.tag and TAG_RE.fullmatch(row.tag) else ""
+    return row.tag if row.tag and TAG_RE.fullmatch(row.tag) else ""
 
 
 # ---------- запуск ----------
@@ -171,9 +174,10 @@ def arm(db: Session, client_id, user_id) -> bool:
     host = (host_of(site.url) or "") if site is not None else ""
     row = _row(db, client_id, lock=True)
     if not (go.add_enabled() and site is not None and site.gsc_site_url is None and _allowed(conn, host)):
-        # проход мог идти с прежним доступом: незаконченное к новому не относится
+        # проход мог идти с прежним доступом: незаконченное к новому не относится. Строку не удаляем: в ней код,
+        # который несет блог клиента (current_tag)
         if row is not None and row.status == "active" and row.conn_version != shown_version.of(conn):
-            db.delete(row)
+            row.status, row.next_at, row.lease_token, row.lease_until = "expired", None, None, None
         db.commit()
         return False
     version, moment = shown_version.of(conn) or "", now()
@@ -181,8 +185,11 @@ def arm(db: Session, client_id, user_id) -> bool:
         row = GoogleSite(site_id=site.id, client_id=client_id, host=host, conn_version=version)
         db.add(row)
     if row.host != host or row.conn_version != version:
+        # без property_url проход спросит свой код; до тех пор блог несет прежний (решение 1793)
+        if row.host != host:
+            row.tag = None
         row.host, row.conn_version, row.account_checked = host, version, False
-        row.property_url, row.url_seen, row.tag = None, False, None
+        row.property_url, row.url_seen = None, False
         row.lease_token = row.lease_until = None  # идущий проход начат с другим доступом: его код сюда не относится
     row.status, row.need, row.checks = "active", None, 0
     row.started_by, row.next_at, row.deadline_at, row.updated_at = user_id, moment, moment + DEADLINE, moment
@@ -475,11 +482,11 @@ class Pass:
             raise Need("check_account")  # права только на раздел сайта: владельцем всего сайта такой аккаунт не делаем
         if len(sites) >= MAX_ITEMS:  # список обрезан: сайт мог остаться за пределом
             raise Need("too_many")
-        self._address()
-        if self.tag is None:
+        if self._address():
             self._guard()
             tag = self._google(self.api.gsc_verify_token, self.url)
-            self._keep(tag=tag)
+            # адрес и код пишем вместе: строка с property_url значит «код получен с этим подключением»
+            self._keep(property_url=self.url, url_seen=self.seen, tag=tag)
             self.tag = tag
         self._guard()
         if not self._google(self.api.gsc_verify_site, self.url):
@@ -497,11 +504,11 @@ class Pass:
     def _own(self, site_url: str) -> bool:
         return gsc_exact(site_url, "https://" + self.host) and not gsc_part(site_url)
 
-    def _address(self) -> None:
+    def _address(self) -> bool:
         """Адрес, на котором сайт открывается на самом деле: с www или без, http или https. Добавленный с другим именем
-        сайт показывал бы в Search Console нули."""
+        сайт показывал бы в Search Console нули. True: кода для этого адреса еще нет, его надо спросить."""
         if self.url is not None and self.seen:
-            return
+            return self.tag is None
         with self.factory() as db:
             url = db.scalar(select(Site.url).where(Site.id == self.site_id))
         final = None
@@ -513,15 +520,16 @@ class Pass:
             if view.get("status") == "ok" and host_of(view.get("final_url")) == self.host:
                 final = view["final_url"]
         if final is None and self.url is not None:
-            return  # адрес взят из проекта, и сайт по-прежнему не отвечает
+            return self.tag is None  # адрес взят из проекта, и сайт по-прежнему не отвечает
         if final is None and self.checks < BLIND:
             raise Later()
         parts = urlsplit(final or url)
         found = "%s://%s/" % (parts.scheme, parts.netloc.lower())
-        if found != self.url:
-            self.tag = None  # код выдан для другого адреса
-        self._keep(property_url=found, url_seen=final is not None, tag=self.tag)
-        self.url = found
+        stale = found != self.url or self.tag is None  # код выдан для другого адреса или не выдан
+        self.url, self.seen = found, final is not None
+        if not stale:
+            self._keep(url_seen=self.seen)
+        return stale
 
     def _place(self) -> bool:
         """Поставить код через плагин WordPress. True: код в плагине есть. Need: что мешает или код ставит человек."""

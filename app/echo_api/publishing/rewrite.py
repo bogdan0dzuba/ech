@@ -328,6 +328,15 @@ def _system(channel: str, longest: int) -> str:
         'Ответ: только объект JSON {"post": "...", "invite": "..."}.'])
 
 
+def shorten(hidden: str, longest: int) -> str:
+    """Укоротить текст можно только после замены метками: у обрезанного номера или почты уже не узнать личные данные.
+    Метка на границе уходит целиком: половина «ЛИЧНОЕ12» это чужая ЛИЧНОЕ1."""
+    if len(hidden) > longest:
+        cut = next((m.start() for m in labels.LABEL.finditer(hidden) if m.start() < longest < m.end()), longest)
+        hidden = hidden[:cut].rstrip()
+    return hidden
+
+
 def _brief(db: Session, client_id, names: labels.Labels) -> tuple[str, tuple]:
     """(открытые поля анкеты, запрещенные слова). Наружу уходит только версия, которую просмотрели и в которой проверка
     не нашла личных данных: то же условие, что у выгрузки для статей (brief.export_public, решения 20 и 87).
@@ -338,7 +347,7 @@ def _brief(db: Session, client_id, names: labels.Labels) -> tuple[str, tuple]:
     parts = []
     for key, title in _BRIEF if state["approved"] and state["ready"] else ():
         lines = [line.strip() for line in str(data.get(key) or "").splitlines() if line.strip()]
-        kept = names.hide_lines("\n".join(lines)[:1200])
+        kept = shorten(names.hide_lines("\n".join(lines)), 1200)
         if kept:
             parts.append(title + ": " + kept)
     banned = tuple(w for w in (w.strip().casefold() for w in re.split(r"[,;\n]", str(data.get("banned_words") or ""))) if w)
@@ -412,7 +421,7 @@ def _request(art: Article, channel: str, wish: str, body: str, item: dict, compa
     top = MAX_TEXT if crosspost.long_post(body, channel, item["to_dzen"]) else LIMITS[channel]
     longest = max(MIN_LEN + 60, min(top - 100, top - item["room"] - 10))
     draft = names.hide(body)
-    source = names.hide_lines("Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip()[:14_000]))
+    source = shorten(names.hide_lines("Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip())), 14_000)
     parts = [source, "Бриф компании:\n" + company if company else "", "Черновик поста:\n" + draft,
              "Просьба клиента:\n" + wish]
     return [{"role": "system", "content": _system(channel, longest)},

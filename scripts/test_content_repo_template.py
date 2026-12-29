@@ -418,6 +418,23 @@ class EchGenerate(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertNotIn("PWNED", r.stdout + r.stderr)
 
+    def test_partial_checkout_has_every_file_the_checker_loads(self):
+        """Проверка статей грузит правила сервера по пути файла: копии работы generate этих файлов хватает (PR 1974).
+        Копия собирается из списка sparse-checkout самой работы: scripts, его каталоги и клиент, как `sparse-checkout add`."""
+        paths = re.search(r"sparse-checkout: \|\n((?:            \S+\n)+)", self.gen).group(1).split()
+        with tempfile.TemporaryDirectory() as d:
+            copy = Path(d)
+            for rel in paths + ["content/echo-ai"]:
+                shutil.copytree(REPO / rel, copy / rel, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copy(REPO / "content/quality.toml", copy / "content/quality.toml")
+            article = copy / "content/echo-ai/2027-01/01-proba.md"  # хотя бы одна статья: без нее правила статьи не идут
+            article.parent.mkdir(exist_ok=True)
+            article.write_text('---\ntitle: "Проба"\ndate: 2027-01-05\nstatus: published\n---\nОбычный абзац.\n', encoding="utf-8")
+            r = subprocess.run([sys.executable, "-E", "-s", "scripts/check_articles.py", "--repo", ".", "--config",
+                                "content/quality.toml", "--no-date-past"], cwd=copy, capture_output=True, text=True)
+            self.assertNotIn("Traceback", r.stderr, r.stderr[-2000:])
+            self.assertIn("01-proba.md", r.stdout)  # статья проверена до конца
+
     # --- ветка со статьями ---
     def test_push_job_only_touches_client_dir(self):
         self.assertIn("^content/${CLIENT}/[0-9]{4}-(0[1-9]|1[0-2])/", self.push)

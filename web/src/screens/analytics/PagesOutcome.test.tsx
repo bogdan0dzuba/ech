@@ -184,7 +184,7 @@ describe("Страницы и статьи: клиент и команда", () 
     const w = on(true);
     show({ ...w, not_ready: "no_site", total: null, checked: null, indexed: null, yandex_in_search: null, history: [], gate: { ...w.gate, reason: "no_data" } });
     let box = await outcome();
-    expect(box.textContent).toContain("Проверка страниц стоит. Выберите сайт Search Console.");
+    expect(box.textContent).toContain("Проверка страниц стоит. Сайт Search Console не выбран.");
     expect(within(box).getByRole("link", { name: "Открыть «Подключения»" }).getAttribute("href")).toBe("/connect");
     expect(box.textContent).not.toContain("после первой проверки");
     expect(box.textContent).toContain("Новые статьи на паузе");

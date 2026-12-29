@@ -466,7 +466,7 @@ export const scenarios = {
     check((await page.getByRole("link", { name: /Как создать и поставить счетчик/ }).count()) === 0, "при сбое Метрики инструкция «создать счетчик» не навязывается");
     check(await page.getByRole("button", { name: "Повторить поиск" }).isVisible(), "есть повтор поиска");
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByText(/Вашего сайта в Вебмастере на этом аккаунте нет/).waitFor();
+    await page.getByText(/Этого сайта в Вебмастере нет\. Добавлять его самому не нужно/).waitFor();
     check(true, "сбой Метрики не прячет Вебмастер");
     check((await page.getByRole("radio").count()) === 0, "сайты другого адреса не предлагаются к выбору");
     await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }).click();
@@ -708,11 +708,9 @@ export const scenarios = {
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Определили по коду сайта/).waitFor();
     await page.getByRole("button", { name: "Дальше" }).click();
-    await page.getByText(/Счетчиков на этом Яндекс-аккаунте нет/).waitFor();
-    await page.getByText(/В коде главной страницы счетчик не найден/).waitFor();
-    check(await page.getByText(/так мы его не увидим/).isVisible(), "не найден: честная оговорка про тег-менеджер");
-    check((await page.getByRole("link", { name: "Как создать и поставить счетчик" }).count()) === 1, "нужная инструкция показана один раз");
-    await page.getByRole("link", { name: "Как создать и поставить счетчик" }).click();
+    await page.getByText(/Создавать его самому не нужно: на последнем шаге нажмите «Настроить сайт»/).waitFor();
+    check((await page.getByRole("link", { name: /как создать и поставить счетчик/i }).count()) === 1, "ручная инструкция остается запасной и показана один раз");
+    await page.getByRole("link", { name: "как создать и поставить счетчик самому" }).click();
     await page.getByRole("heading").first().waitFor();
     check(page.url().endsWith("/guides/metrika-create-counter"), "ссылка ведет на инструкцию по созданию счетчика");
     await page.getByText(/подставлено: nocounter\.example/).waitFor();
@@ -742,8 +740,8 @@ export const scenarios = {
     await shot("17-guide-foreign");
     await page.goBack();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByText(/Вашего сайта в Вебмастере на этом аккаунте нет/).waitFor();
-    check(await page.getByRole("link", { name: "Как добавить сайт и подтвердить его" }).isVisible(), "Вебмастер: нужная инструкция");
+    await page.getByText(/Этого сайта в Вебмастере нет\. Добавлять его самому не нужно/).waitFor();
+    check((await page.getByRole("link", { name: "Как добавить сайт и подтвердить его" }).count()) === 0, "Вебмастер: добавлять сайт руками не просим");
   },
 
   async connectNoData({ page, check, go, noOverflow, shot, start }) {

@@ -95,10 +95,8 @@ def start(body: StartBody, request: Request, settings: Settings = Depends(get_se
 
 def _peek_ref(state: str):
     """client_ref из state до проверки подписи: только чтобы выбрать ветку. Проверку делает check_state."""
-    import json
-
     try:
-        return str(json.loads(y._unb64(state.split(".", 1)[0]))["c"])
+        return str(y.read_state(state)["c"])
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
 

@@ -16,6 +16,7 @@ export const isStaff = (me: Me): boolean => me.platform_role !== "client" && !re
 /** Заголовок шага: один на «Подключениях» и в «Дальше» на «Обзоре». ok с кнопкой: все работает, но есть что улучшить. */
 export function stepTitle({ group, mine, code, step }: Extract<NextStep, { status: "ready" }>): string {
   if (group === "stopped") return "Работы остановлены";
+  if (step.title) return step.title;
   if (mine) return step.action ? "Что сделать сейчас" : "Что мешает сейчас";
   return code === "ok" && step.action ? "Срочных дел нет" : "Сейчас от вас ничего не нужно";
 }

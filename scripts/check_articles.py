@@ -1435,6 +1435,15 @@ def value_module():
     return mod
 
 
+@functools.cache
+def weight_module():
+    """Пределы тела markdown сервера (app/echo_api/publishing/md_weight.py): тяжелую статью он не импортирует (Issue #1706)."""
+    spec = importlib.util.spec_from_file_location("echo_md_weight", ROOT / "app" / "echo_api" / "publishing" / "md_weight.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def media_module():
     """Модуль картинок статьи сервера (app/echo_api/publishing/media.py), загруженный по пути файла: одни и те же правила в CI
     и при импорте (Issue #806). Нужны Pillow и markdown-it-py (scripts/requirements-articles.txt)."""
@@ -1843,6 +1852,8 @@ def check_import_fields(doc: Doc, slug: str, today: dt.date, added: bool, err):
         err("slug", f"slug «{slug[:40]}»: латиница в нижнем регистре, цифры и дефисы, не длиннее {MAX_SLUG} (иначе сервер файл не импортирует)")
     if not doc.body.strip():
         err("body", "пустой текст статьи")
+    elif weight_module().too_heavy(doc.body):
+        err("body-heavy", "в тексте слишком много разметки, ссылок или строк: сервер такой файл не импортирует")
     if len(meta.get("title", "")) > MAX_TITLE_IMPORT or len(meta.get("description", "")) > MAX_TITLE_IMPORT:
         err("title", f"title или description длиннее {MAX_TITLE_IMPORT} знаков (сервер файл не импортирует)")
     channels = [x.strip().lower() for x in meta.get("channels", "site").split(",") if x.strip()]

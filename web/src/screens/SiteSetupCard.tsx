@@ -6,7 +6,7 @@ import { beginConnect } from "../auth/login";
 import { useMe, useSession, useTeam } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { errorText } from "../errors";
-import type { Loadable } from "../connections";
+import { setSkipped, type Loadable } from "../connections";
 import { expectedButHost, isSiteChanged } from "../expectedSite";
 import { isOwner } from "../roles";
 import { badge, blogLag, codeSteps, common, consentStale, developerTask, INSTALL_BLOG, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, pluginValues, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
@@ -205,9 +205,15 @@ export function SiteSetupCard({ onState, quiet = false }: { onState?: (state: Lo
     passing.current = false;
     setError(setupErrorText(e));
   });
-  const start = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add)), "Начали: работаем дальше сами").then((ok) => ok && setupChanged("setup"));
+  // Запуск поручает настройке и счетчик, и Вебмастер: прежнее «Пропустить» в мастере больше не действует.
+  const started = () => {
+    setSkipped(me.client.id, "metrika", false);
+    setSkipped(me.client.id, "webmaster", false);
+    setupChanged("setup");
+  };
+  const start = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add)), "Начали: работаем дальше сами").then((ok) => ok && started());
   // Согласие и доступ одним нажатием: настройка запущена и продолжится сама, когда Яндекс вернет доступ.
-  const connectAndStart = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add))).then((ok) => ok && (setupChanged("setup"), yandex()));
+  const connectAndStart = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add))).then((ok) => ok && (started(), yandex()));
   const check = (closed?: number) => void act(() => api.checkSiteSetup(closed));
   // Сбой чтения после записи не ошибка записи: undefined значит «свежего ответа нет», карточка остается прежней.
   const reread = () => api.getSiteSetup().catch(() => undefined);

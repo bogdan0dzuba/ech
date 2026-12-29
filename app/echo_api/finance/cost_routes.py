@@ -13,7 +13,7 @@ from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.finance import costs, payments, reports
 from echo_api.finance.cost_models import COST_KINDS, MODEL_KINDS, SiteCost
-from echo_api.finance.models import FinCategory, FinTransaction
+from echo_api.finance.models import FinCategory, FinTransaction, on_shown_account
 from echo_api.finance.payment_routes import MAX_AMOUNT_MINOR, _client, _date, _uuid, require_finance_fresh
 from echo_api.models import now
 
@@ -113,7 +113,7 @@ def record(body: CostIn | CostMatch, admin: Admin = Depends(require_finance_fres
         cost = _new_cost(db, body)
     if body.fin_transaction_id is not None:
         tid = _uuid(body.fin_transaction_id, "transaction_not_found")
-        tx = db.scalar(select(FinTransaction).where(FinTransaction.id == tid).with_for_update())
+        tx = db.scalar(select(FinTransaction).where(FinTransaction.id == tid, on_shown_account()).with_for_update())
         category = db.get(FinCategory, tx.category_id) if tx and tx.category_id else None
         if tid in costs.hidden_operations(db) or not costs.matches(cost, tx, category):
             raise HTTPException(409, "cost_mismatch")

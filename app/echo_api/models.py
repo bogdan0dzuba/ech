@@ -1678,8 +1678,9 @@ GOOGLE_SITE_STATUSES = ("active", "done", "expired")
 
 class GoogleSite(Base):
     """Добавление сайта клиента в Search Console за него (Issue #357, echo_api.google_site): одна строка на сайт, пока
-    подключен тот же Google. conn_version: какое подключение (shown_version), с другим прежние код и подтверждение
-    аккаунта не действуют. tag: значение метатега google-site-verification, на сайте оно публичное."""
+    подключен Google. conn_version: какое подключение (shown_version), с другим подтверждение аккаунта не действует, а
+    код проход спрашивает заново. tag: значение метатега google-site-verification, на сайте оно публичное; блог клиента
+    несет его и после смены подключения (решение 1961)."""
 
     __tablename__ = "google_site"
     __table_args__ = (
@@ -2695,8 +2696,13 @@ class BankFeed(Base):
     told: Mapped[str | None] = mapped_column(String(16), nullable=True)  # о какой причине уже сказали в чат
     accounts: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
                                            server_default=sa.text("'[]'"))
-    # какие счета вести: ключи account_key, миграция 0136. NULL: все, и новые тоже
+    # операции каких счетов получать: ключи account_key, миграция 0136. NULL: всех, и новых тоже
     only: Mapped[list | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    # какие счета показывать в «Финансах» и о каких писать в Telegram, миграция 0184. NULL: те же, что в only
+    shown: Mapped[list | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    notify: Mapped[list | None] = mapped_column(
         JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     # «Финансы» (finance.bank_sync, миграция 0132): когда последний раз читали выписку и чем кончилось
     ledger_at: Mapped[datetime | None] = _ts(nullable=True)

@@ -1,5 +1,6 @@
 """Клиент переделывает черновик поста (publishing/rewrite.py, ai_gateway.py): пределы, проверка ответа, удержание."""
 import json
+import re
 import uuid
 from dataclasses import replace
 from datetime import timedelta
@@ -7,7 +8,7 @@ from datetime import timedelta
 import pytest
 from helpers import sign_in
 from notify_support import HEADERS, client_of
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from test_announce import BODY
@@ -17,7 +18,7 @@ from test_client_seat import hire, listed, olga, pair  # noqa: F401
 from test_crosspost import CHAT, World, article
 from test_publisher import T0, consent, variant
 
-from echo_api import ai_gateway, ai_keys, articles_routes, brief
+from echo_api import ai_gateway, ai_keys, articles_routes, brief, labels
 from echo_api.ai_probe_live import _bad
 from echo_api.ai_providers import AccessRefused, NotSent, Retryable, SentNoAnswer
 from echo_api.main import app
@@ -394,6 +395,34 @@ def test_names_of_the_article_the_draft_and_the_brief_are_hidden(sample, db, mon
     sent = json.dumps(chat.asked, ensure_ascii=False)
     assert "Советует ИМЯ" in sent and "Замеры ведет ИМЯ" in sent
     assert not any(x in sent for x in ("Зульфи", "Марин", "Ильдар", "Хабибуллин", "Гульнар"))
+
+
+@pytest.mark.parametrize("value", ["+7 903 123-45-67", "zulfiya.k@example.org", "Кириллова Анна Петровна"])
+def test_cut_text_keeps_no_piece_of_personal_data(sample, db, value):
+    """Предел длины приходится на каждый знак номера, почты и имени: в запросе нет и куска."""
+    names = labels.Labels()
+    for longest, make in ((14_000, _article_text), (1200, _brief_text)):
+        for back in range(len(value) + 2):
+            start = longest - back - (len("Статья «Окна»:\n") if make is _article_text else 0)
+            sent = make(db, sample, ("слово " * 3000)[:start - 1] + " " + value + " дальше" * 20, names)
+            assert longest - 10 < len(sent) <= longest or back >= len("ЛИЧНОЕ1")
+            assert not re.search(r"\+7|903|zulf|example|Кирил|Анн|Петр", sent), sent[-60:]
+            tail = sent.split()[-1]  # половины метки тоже нет
+            assert labels.LABEL.fullmatch(tail) or "слово".startswith(tail) or "дальше".startswith(tail), tail
+
+
+def _article_text(db, sample, text, names):
+    art = Article(title="Окна", body_md=text)
+    item = {"to_dzen": False}
+    [_, asked], *_ = rewrite._request(art, "vk", "короче", "Черновик", item, "", names)
+    return asked["content"].split("\n\nЧерновик поста:")[0]
+
+
+def _brief_text(db, sample, text, names):
+    db.execute(delete(Brief))
+    reviewed(db, sample[1].id, {**BRIEF, "services": text})
+    company, _ = rewrite._brief(db, sample[1].id, names)
+    return next(x for x in company.split("\n") if "слово" in x).partition(": ")[2]
 
 
 def test_full_name_of_the_draft_stays_and_a_new_one_is_refused(sample, db, monkeypatch):

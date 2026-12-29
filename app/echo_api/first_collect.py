@@ -27,14 +27,15 @@
 - у каждого сборщика свой предел CLIENT_LIMIT (решение 124), у задания общий JOB_LIMIT;
 - ставит задание только изменение (новый объект, подтвержденные права, новое подключение), а не повтор того же:
   каждое такое изменение само уже прошло через Яндекс или Google (сверка счетчика, проверка прав, согласие OAuth);
-  «Проверить права» не ставит сбор, если Вебмастер того же сайта уже пробовали меньше RECENT_OK назад (`tried`);
+  «Проверить права» не ставит сбор, если сводку того же сайта меньше RECENT_OK назад уже пробовали и с тех пор ничего
+  не изменилось (`tried`);
 - источник, у которого тот же объект собран удачно меньше RECENT_OK назад, не собирается повторно;
 - блокировки и паузы сборщиков действуют как в суточном прогоне (блокировка источника Метрики, пауза после 429
   Вебмастера, блокировка клиента у чисел по дням), полная остановка клиента (service_hold) тоже. Прогон
-  Вебмастера идет с force: снимает MIN_GAP 6 часов (решение 117) только у индексации, поиска и диагностики; паузы
-  популярных запросов, подробностей и поиска по адресам статей (решение 154) действуют, пауза после 429 остается.
-  Задание ставит изменение, которое могло прежний отказ устранить (права подтверждены, Яндекс переподключен), а частоту
-  держат правило «только изменение» и RECENT_OK.
+  Вебмастера идет с force: снимает MIN_GAP 6 часов (решение 117) у индексации, поиска и диагностики, а паузы
+  популярных запросов и подробностей только после их сбоя; после удачного чтения эти паузы и пауза поиска по адресам
+  статей (решение 154) действуют, пауза после 429 остается. Задание ставит изменение, которое могло прежний отказ
+  устранить (права подтверждены, Яндекс переподключен), а частоту держат правило «только изменение» и RECENT_OK.
 Задание, потерянное при перезапуске службы, не восстанавливается: числа соберет суточный прогон, как раньше.
 
 Выключатель: ECHO_FIRST_COLLECT=off (по умолчанию включено), тогда числа только из суточного прогона.
@@ -55,7 +56,7 @@ from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster_collect as wc
 from echo_api.collect_budget import CLIENT_LIMIT, Budget
-from echo_api.models import Client, Site, SiteMetric
+from echo_api.models import Client, Site, SiteMetric, WmQuery, WmSnapshot
 
 log = logging.getLogger("echo_api.first_collect")
 
@@ -174,8 +175,7 @@ def _recent(factory, client_id, keys) -> bool:
     return fresh
 
 
-def _fresh(db, client_id, keys, calm=frozenset()) -> bool:
-    """calm: коды сбоя, которые считаются удачным сбором."""
+def _fresh(db, client_id, keys) -> bool:
     moment = datetime.now(UTC)
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     if site is None:
@@ -186,30 +186,26 @@ def _fresh(db, client_id, keys, calm=frozenset()) -> bool:
         subject, row = sh.subject_of(key, site), rows.get(key)
         if subject is None:
             continue
-        if row is None or row.subject != subject or not (row.status == "ok" or row.error in calm) \
+        if row is None or row.subject != subject or row.status != "ok" \
                 or row.attempted_at is None or moment - row.attempted_at >= RECENT_OK:
             return False
     return True
 
 
-def tried(db, client_id) -> bool:
-    """Для кнопки «Проверить права» при удачном чтении: сбор Вебмастера уже ждет или идет, либо того же сайта меньше
-    RECENT_OK назад уже пробовали с любым исходом. Иначе показатель, который падает стабильно, заставлял бы каждое
-    нажатие читать все заново (#844). Не считается попыткой сводка с прямым отказом в правах или «данных еще нет»:
-    кнопка только что прочитала сводку, значит это изменилось."""
+def tried(db, client_id, read: str) -> bool:
+    """Для кнопки «Проверить права» (read: ok или pending, что она сейчас прочитала): нужен ли еще один сбор Вебмастера.
+    Нет, если он уже ждет или идет, либо сводку того же сайта меньше RECENT_OK назад пробовали и с тех пор ничего не
+    изменилось: она записана удачно, не записалась из-за нашего сбоя или срока, а при pending и «данных еще нет».
+    Иначе показатель, который падает стабильно, заставлял бы каждое нажатие читать все заново (#844). Любой другой сбой
+    сводки (права, связь, токен, лимит) не в счет: кнопка только что прочитала ее, значит это прошло."""
     if collecting_keys(client_id).issuperset(KEYS["webmaster"]):
         return True
+    calm = {"timeout", "error"} | (sh.WM_NOT_READY if read == "pending" else set())
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     row = db.get(SiteMetric, (client_id, "indexing"))
     return (site is not None and row is not None and row.subject == sh.subject_of("indexing", site)
-            and row.error not in sh.RIGHTS_ANSWERS | sh.WM_NOT_READY
+            and (row.status == "ok" or row.error in calm)
             and row.attempted_at is not None and datetime.now(UTC) - row.attempted_at < RECENT_OK)
-
-
-def waiting(db, client_id) -> bool:
-    """Вебмастер только что собирали, и данных о сайте у Яндекса еще не было: тот же ответ кнопки «Проверить права»
-    нового сбора не требует."""
-    return _fresh(db, client_id, KEYS["webmaster"], sh.WM_NOT_READY)
 
 
 def _work(client_id, deps) -> None:
@@ -285,27 +281,34 @@ def run_client(client_id, names, deps, clock=time.monotonic) -> Counter:
 class FirstWebmasterRun(wc.ClientRun):
     """Прогон Вебмастера первого сбора: тот же ClientRun, но без шага карты сайта. Карту с сайта клиента читает только
     суточный сбор (отправка в Вебмастер запрещена решением 838): для первых чисел чтение чужого сайта не нужно.
-    force снимает только MIN_GAP у индексации, поиска и диагностики: дорогие чтения (популярные запросы, подробности,
-    поиск по адресам статей) идут со своими паузами, иначе каждое повторное задание тратило бы квоту клиента (#844)."""
+    Дорогие чтения (популярные запросы, подробности, поиск по адресам статей) после удачного чтения держат свои паузы и
+    здесь, иначе каждое повторное задание тратило бы квоту клиента (#844). После сбоя запросов и подробностей force их
+    паузу по-прежнему снимает: изменение, поставившее задание, могло причину устранить."""
 
     def sitemap(self) -> None:
         self.counts["sitemap_later"] += 1
 
-    def _paced(self, step, *args) -> None:
-        force, self.force = self.force, False
+    def _paced(self, failed: bool, step, *args) -> None:
+        force, self.force = self.force, self.force and failed
         try:
             step(*args)
         finally:
             self.force = force
 
     def queries(self) -> None:
-        self._paced(super().queries)
+        with self.factory() as db:
+            row = db.get(WmQuery, self.client_id)
+            failed = row is not None and row.status == "error"
+        self._paced(failed, super().queries)
 
     def article_search(self) -> None:
-        self._paced(super().article_search)
+        self._paced(False, super().article_search)  # пауза считается только от удачного чтения
 
     def _detail_kind(self, kind: str, read) -> None:
-        self._paced(super()._detail_kind, kind, read)
+        with self.factory() as db:
+            status = db.scalar(select(WmSnapshot.status).where(WmSnapshot.client_id == self.client_id,
+                                                               WmSnapshot.kind == kind))
+        self._paced(status == "error", super()._detail_kind, kind, read)
 
 
 def _webmaster(factory, yandex, client_id, budget: Budget) -> Counter:

@@ -1923,6 +1923,7 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
   const r = asObj(raw);
   return {
     id: reqId(r.id),
+    number: str(r.number),
     client_id: strOrNull(r.client_id),
     client_name: strOrNull(r.client_name),
     status: delStatus(r.status),

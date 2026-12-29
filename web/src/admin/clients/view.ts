@@ -193,6 +193,8 @@ const PUBLISH_FIX: Record<string, string> = {
   blog_address: "Домен блога подтвержден, а его адрес не готов с нашей стороны (наша запись или разрешение на сертификат)",
   repo_needs_action: "Доступ к репозиторию сайта перестал работать",
   wp_needs_attention: "Доступ к WordPress перестал работать",
+  format_confirm: "Формат статей ждет подтверждения владельца кабинета",
+  format_article: "На сайте нет ни одной статьи: адрес статей не проверить",
 };
 export const publishFixText = (code: string | null | undefined): string | null => (code ? (PUBLISH_FIX[code] ?? `Причина: ${code}`) : null);
 
@@ -234,6 +236,10 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
     case "pick_host":
       return { title: "Клиент не выбрал сайт в Вебмастере", hint: "В «Подключениях» нужно выбрать сайт или добавить его в Вебмастер." };
     case "publish_action_required":
+      if (reason === "format_confirm") return who === "team"
+        ? { title: "Подтвердите формат статей", hint: "Предложение готово. Подтвердите его за клиента: «Подключения», «Подключение блога»." }
+        : { title: "Клиенту нужно подтвердить формат статей", hint: "Предложение готово: владелец кабинета подтверждает его на экране «Подключение блога»." };
+      if (reason === "format_article") return { title: "На сайте нужна одна статья", hint: (who === "team" ? "Попросите клиента" : "Клиенту нужно") + " опубликовать на сайте хотя бы одну статью: без нее адрес статей не проверить." };
       if (who === "team") return { title: "Публикация статей не подключена", hint: "Выберите за клиента, как статьи будут выходить на сайт: «Подключения», «Подключение блога»." };
       return { title: "Публикация статей не подключена", hint: why ?? "Клиенту нужно выбрать, как статьи будут выходить на его сайт." };
     case "publish_developer_pending":

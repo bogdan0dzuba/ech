@@ -813,6 +813,19 @@ class Loaded:
     installation_id: int | None = None  # доступ через приложение: при отказе GitHub ключи установки стираются из памяти
 
 
+def offered_proposal(row: RepoAccess | None, status: str) -> dict | None:
+    """Предложение, которое сотрудник может взять в форму формата (Issue #1020, #1802). Дается, пока формата нет.
+
+    Подтвержден, но не подходит к сайту (`no_format`): годится лишь изучение позже подтверждения, иначе это
+    то самое предложение, по которому уже подтверждали. status: `state_of`."""
+    if row is None or status != "no_format":
+        return None
+    prop, at = row.format_proposal, row.format_proposed_at
+    if not isinstance(prop, dict) or at is None:
+        return None
+    return prop if row.format_confirmed_at is None or at > row.format_confirmed_at else None
+
+
 def state(db: Session, client_id) -> str:
     """none (нет доступа), active, needs_action, no_format (доступ есть, формат не подтвержден или не к этому сайту)."""
     return state_of(get(db, client_id), site_of(db, client_id))

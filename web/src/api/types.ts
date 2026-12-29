@@ -2071,6 +2071,8 @@ export interface AdminDeletion {
   overdue: boolean;
   decided_at: string | null;
   note: string | null;
+  /** Короткий номер заявки: тот же, что в оповещении команде в Telegram. */
+  number: string;
   /** id клиента текстом: остается после удаления клиента, по нему открывается журнал копий брифа. */
   client_ref: string | null;
   /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 87). */

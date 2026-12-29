@@ -6,14 +6,14 @@ const site = (domain: string, cls: string, answers: number, urls: string[], comp
   ({ domain, class: cls, answers, questions: answers, systems: [], examples: urls.map((url) => ({ url, answers: 1 })), ...(competitor ? { competitor } : {}) });
 
 const NONE = {
-  sources: { panel_version: null, runs: [], ok_answers: 0, by_class: { own: { domains: 0, answers: 0 } }, domains: [] },
+  sources: { panel_version: null, runs: [], ok_answers: 0, by_class: { own: { domains: 0, answers: 0 } }, total_domains: 0, domains: [] },
   gaps: { items: [], competitors_listed: 0 },
 };
 const VENT = {
   sources: {
-    panel_version: 1, runs: [run("alice"), run("perplexity")], ok_answers: 28, by_class: { own: { domains: 1, answers: 3 } },
+    panel_version: 1, runs: [run("alice"), run("perplexity")], ok_answers: 28, by_class: { own: { domains: 1, answers: 3 } }, total_domains: 9,
     domains: [
-      site("yandex.ru", "other", 9, ["https://yandex.ru/maps/org/klimat_mont/100/", "https://yandex.ru/maps/org/vozduh_plyus/200/"]),
+      site("yandex.ru/maps", "other", 9, ["https://yandex.ru/maps/org/klimat_mont/100/", "https://yandex.ru/maps/org/vozduh_plyus/200/"]),
       site("2gis.ru", "other", 7, ["https://2gis.ru/moscow/firm/100"]),
       site("vc.example", "other", 6, ["https://vc.example/services/100-luchshie-kompanii-po-ventilyacii", "https://vc.example/marketing/200-kak-vybrat-podryadchika", "https://vc.example/life/300-remont-sklada"]),
       site("klimat-mont.example", "competitor", 5, ["https://klimat-mont.example/ventilyaciya-sklada/", "https://klimat-mont.example/ceny/"], "Климат Монтаж"),

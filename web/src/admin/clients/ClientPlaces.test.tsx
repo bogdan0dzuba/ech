@@ -44,21 +44,26 @@ describe("Где появиться: что делать с сайтом из о
     expect(closed).toEqual(["wikipedia.org"]);
   });
 
-  it("Яндекс: карты это карточка, даже если чаще цитируют другую его страницу; похожий адрес картой не считается", () => {
-    const [maps] = placeGroups(sitesOf(site("yandex.ru", 3, ["https://yandex.ru/q/article/1", "https://yandex.ru/maps/org/1/"]))).groups;
-    expect([maps.kind, maps.rows[0].name, maps.rows[0].pages]).toEqual(["card", "Яндекс Карты", ["https://yandex.ru/maps/org/1/"]]);
-    const kinds = (...urls: string[]) => urls.map((u) => placeGroups(sitesOf(site(new URL(u).hostname, 1, [u]))).groups[0].kind);
-    expect(kinds("https://yandex.ru/mapsnews/1", "https://not2gis.ru/1", "https://2gis.ru.evil.ru/1", "https://m.vk.com/wall-1")).toEqual(["ask", "ask", "ask", "publish"]);
+  it("карты и остальной Яндекс это разные места, похожий адрес площадкой не считается", () => {
+    const { groups, closed } = placeGroups(sitesOf(
+      site("yandex.ru", 9, ["https://yandex.ru/q/article/1"]), site("yandex.ru/maps", 3, ["https://yandex.ru/maps/org/1/"]),
+      site("my2gis.ru", 1, ["https://my2gis.ru/1"]), site("nalog.gov.ru", 1, ["https://nalog.gov.ru/1"]),
+    ));
+    expect(groups.map((g) => [g.kind, g.rows.map((r) => [r.name, r.answers])])).toEqual([["card", [["Яндекс Карты", 3]]], ["ask", [["my2gis.ru", 1]]]]);
+    expect(closed).toEqual(["прочие страницы Яндекса", "nalog.gov.ru"]);
   });
 
-  it("сайт без страниц узнается по домену, ссылку не выдумываем", () => {
-    const [group] = placeGroups(sitesOf(site("2gis.ru", 1, []))).groups;
-    expect([group.kind, group.rows[0].pages]).toEqual(["card", []]);
+  it("конкурент записан ссылкой на соцсеть или карты: площадка остается площадкой", () => {
+    const { groups } = placeGroups(sitesOf(
+      site("yandex.ru/maps", 3, [], { class: "competitor", competitor: "Гвоздика" }), site("vk.com", 2, [], { class: "competitor", competitor: "Лотос" }),
+    ));
+    expect(groups.map((g) => [g.kind, g.rows[0].name])).toEqual([["card", "Яндекс Карты"], ["publish", "ВКонтакте"]]);
   });
 
-  it("кириллица и домен, и путь буквами; битая кодировка не роняет экран", () => {
+  it("домен и страница буквами, чужой поддомен назван, битая кодировка не роняет экран", () => {
     expect(placeGroups(sitesOf(site("xn--e1afmkfd.xn--p1ai", 1, []))).groups[0].rows[0].name).toBe("пример.рф");
-    expect(["%D0%BE%D0%B1%D0%B7%D0%BE%D1%80/", "", "%E0%A4%A/x", "p.php?id=5", "?id=5"].map((path) => pageName(`https://a.ru/${path}`))).toEqual(["обзор", "главная страница", "%E0%A4%A/x", "p.php?id=5", "?id=5"]);
+    expect(["a.ru/%D0%BE%D0%B1%D0%B7%D0%BE%D1%80/", "a.ru/", "a.ru/%E0%A4%A/x", "a.ru/p.php?id=5", "a.ru/?id=5", "blog.a.ru/1", "a.ru:8443/"].map((url) => pageName(`https://${url}`, "a.ru")))
+      .toEqual(["обзор", "главная страница", "%E0%A4%A/x", "p.php?id=5", "?id=5", "blog.a.ru: 1", "a.ru:8443: главная страница"]);
   });
 
   it("дни замера: общий один раз, разные у каждой нейросети", () => {
@@ -85,6 +90,7 @@ describe("Где появиться: разбор ответа", () => {
     ["сайты не списком", { domains: null }, {}],
     ["нет счета сайта клиента", { by_class: {} }, {}],
     ["отрицательное число", { ok_answers: -1 }, {}],
+    ["нет числа сайтов", { total_domains: undefined }, {}],
     ["вопросы не списком", {}, { items: undefined }],
     ["нет числа конкурентов", {}, { competitors_listed: undefined }],
   ])("чужой формат это сбой, а не «ничего нет»: %s", (_, s, g) => {
@@ -102,7 +108,7 @@ describe("Где появиться: экран", () => {
       ], { by_class: { own: { domains: 1, answers: 2 } } }),
       gaps([gap("Кому заказать?", "alice", "Лотос"), gap("Кому заказать?", "perplexity", "Гвоздика")]),
     ));
-    expect(await panel.findByText("Алиса AI и Perplexity, 30.12.2026: 20 полных ответов на вопросы по теме клиента. На его сайт сослались в 2.")).toBeTruthy();
+    expect(await panel.findByText("Алиса AI и Perplexity, 30.12.2026: 20 полных ответов на вопросы по теме клиента. Его сайт среди источников в 2 ответах.")).toBeTruthy();
     const link = panel.getByRole("link", { name: "2ГИС" }) as HTMLAnchorElement;
     expect([link.href, link.target, link.rel]).toEqual(["https://2gis.ru/moscow/firm/1", "_blank", "noopener noreferrer"]);
     expect(panel.getByText("в 5 ответах")).toBeTruthy();
@@ -114,13 +120,14 @@ describe("Где появиться: экран", () => {
     expect(panel.getByRole("link", { name: "3-top" })).toBeTruthy();
     expect(panel.getByText("Лотос, Гвоздика. Алиса AI, Perplexity.")).toBeTruthy();
     expect(panel.getByText("Сюда компанию не добавить: wikipedia.org.")).toBeTruthy();
+    expect(panel.queryByText(/Показаны самые частые/)).toBeNull();
     expect(panel.getByText(/не место в рейтинге/)).toBeTruthy();
   });
 
-  it("не сослались и конкурентов нет: говорит прямо, без нулей", async () => {
+  it("сайта клиента среди источников нет и конкурентов нет: говорит прямо, без нулей", async () => {
     const { panel } = show(normalizeAiPlaces(sources([]), gaps([], 0)));
-    expect(await panel.findByText(/На его сайт не сослались ни разу/)).toBeTruthy();
-    expect(panel.getByText("Других сайтов в ответах нет.")).toBeTruthy();
+    expect(await panel.findByText(/Его сайта среди источников нет\./)).toBeTruthy();
+    expect(panel.getByText("Других сайтов среди источников нет.")).toBeTruthy();
     expect(panel.getByText(/Конкурентов в списке клиента нет, поэтому сравнить не с кем/)).toBeTruthy();
   });
 
@@ -129,15 +136,23 @@ describe("Где появиться: экран", () => {
     expect(await panel.findByText("Таких ответов нет.")).toBeTruthy();
   });
 
+  it("только закрытые места: сайты есть, и список показан не весь", async () => {
+    const { panel } = show(normalizeAiPlaces(sources([site("wikipedia.org", 1, [])], { total_domains: 60 }), gaps()));
+    expect(await panel.findByText("Сюда компанию не добавить: wikipedia.org.")).toBeTruthy();
+    expect(panel.queryByText(/Других сайтов/)).toBeNull();
+    expect(panel.getByText("Показаны самые частые: 1 из 60.")).toBeTruthy();
+  });
+
+  // Пустой список замеров не значит, что замера не было: после смены вопросов прежние замеры сервер не отдает
   it.each([
     ["вопросы не утверждены", { panel_version: null, runs: [], ok_answers: 0 }, /еще не утверждены/],
-    ["замера еще не было", { runs: [], ok_answers: 0 }, /еще не спрашивали/],
-    ["по теме клиента ничего не ответили", { ok_answers: 0 }, /нет полных ответов по теме клиента/],
+    ["замеров по нынешним вопросам нет", { runs: [], ok_answers: 0 }, /на нынешние вопросы по теме клиента пока нет/],
+    ["по теме клиента полных ответов нет", { ok_answers: 0 }, /на нынешние вопросы по теме клиента пока нет/],
   ])("%s: не ноль, а почему пусто и с чего начать", async (_, over, words) => {
     const { panel } = show(normalizeAiPlaces(sources([], over), gaps()));
     expect(await panel.findByText(words)).toBeTruthy();
     expect(panel.getByText("Карточка на Яндекс Картах и в 2ГИС.")).toBeTruthy();
-    expect(panel.queryByText(/на вопросы по теме клиента/)).toBeNull();
+    expect(panel.queryByText(/среди источников/)).toBeNull();
     expect(panel.queryByRole("heading", { name: "Назвали конкурентов, а клиента нет" })).toBeNull();
   });
 

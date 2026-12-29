@@ -6,6 +6,7 @@ import { ApiRequestError } from "./types";
 
 export interface AiAsked { system: string; kind: "search" | "model"; measured_on: string }
 export interface AiSite {
+  /** Домен; у портала еще раздел или поддомен: `yandex.ru/maps`, `market.yandex.ru`. */
   domain: string;
   /** own: сайт клиента; competitor: из списка конкурентов; other: любой другой, в том числе неразобранный. */
   owner: "own" | "competitor" | "other";
@@ -20,14 +21,15 @@ export interface AiGap { question: string; system: string; kind: "search" | "mod
 export interface AiPlaces {
   /** Вопросы клиента утверждены; нет: спрашивать нейросети было не о чем. */
   approved: boolean;
-  /** Последний замер каждой нейросети. Пусто: замера еще не было. */
+  /** Последний замер каждой нейросети по нынешним вопросам. Пусто: полных ответов на них нет, прежние замеры могли быть. */
   asked: AiAsked[];
   /** Полных ответов на вопросы о теме клиента. */
   answers: number;
   /** Из них со ссылкой на сайт клиента. */
   own: number;
-  /** Самые частые, не больше 50. */
+  /** Самые частые, не больше 50; сколько всего: `total`. */
   sites: AiSite[];
+  total: number;
   /** Сколько конкурентов в списке клиента. Ноль: сравнить не с кем. */
   rivals: number;
   gaps: AiGap[];
@@ -72,6 +74,7 @@ export function normalizeAiPlaces(sources: unknown, gaps: unknown): AiPlaces {
       answers: count(d.answers),
       pages: objs(d.examples).map((e) => e.url).filter(page),
     })),
+    total: count(s.total_domains),
     rivals: count(g.competitors_listed),
     gaps: objs(g.items).map((i) => ({ question: text(i.question), system: text(i.system), kind: kind(i.kind), competitors: objs(i.competitors).map((c) => text(c.label)) })),
   };

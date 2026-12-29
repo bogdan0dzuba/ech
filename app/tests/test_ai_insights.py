@@ -210,6 +210,25 @@ def test_sources_cap_examples_and_domains_and_skip_unusable_answers(db):
     assert ins.sources(db, cid, today=TODAY, limit=0)["domains"] == []
 
 
+def test_portal_sections_are_separate_places_and_mirrors_are_one(db):
+    """«Яндекс Карты в N ответах» это счет карт, а не всего yandex.ru; vk.ru и vk.com это одно место."""
+    cid, _ = approved_panel(db)
+    cites = {
+        0: ["https://yandex.ru/maps/org/a/1", "https://yandex.ru/maps/org/b/2", "https://www.yandex.ru/q/article/1"],
+        1: ["https://yandex.ru/profile/3", "https://maps.yandex.ru/?ll=1"],
+        2: ["https://yandex.ru/q/article/2", "https://yandex.ru/mapsnews/1", "https://news.yandex.ru/1"],
+        3: ["https://yandex.ru/uslugi/y", "https://uslugi.yandex.ru/x", "https://m.vk.ru/wall-1"],
+        4: ["https://vk.com/wall-2", "https://yandex.ru"],
+    }
+    make_run(db, cid, full(NONE), cites=cites, finished=TODAY)
+    out = ins.sources(db, cid, today=TODAY)
+    assert {d["domain"]: d["answers"] for d in out["domains"]} == {
+        "yandex.ru/maps": 2, "yandex.ru": 3, "uslugi.yandex.ru": 1, "vk.com": 2}
+    assert out["total_domains"] == 4 and {d["class"] for d in out["domains"]} == {"other"}
+    maps = next(d for d in out["domains"] if d["domain"] == "yandex.ru/maps")
+    assert len(maps["examples"]) == 4 and not any("/q/" in e["url"] for e in maps["examples"])
+
+
 def test_a_host_missing_from_the_parsed_links_is_unknown_not_other(db):
     cid, panel = approved_panel(db)
     run = make_run(db, cid, full(GAP), cites={0: ["https://lotos.ru/a"]}, finished=TODAY)

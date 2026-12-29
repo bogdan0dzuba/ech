@@ -45,12 +45,13 @@ export function ClientPlaces({ id, name, company, onClose }: { id: string; /** �
   );
 }
 
+const inAnswers = (n: number) => plural(n, "ответе", "ответах", "ответах");
 type Buttons = { data: AiPlaces; card: React.ReactNode; letter: React.ReactNode };
 
-/** Замера нет: сайтов по теме клиента не знаем, но три дела нужны всем. */
+/** Ответов нет: сайтов по теме клиента не знаем, но три дела нужны всем. Замер мог быть, но по прежним вопросам. */
 function NotMeasured({ data, card, letter }: Buttons) {
   return <>
-    <p>{data.asked.length > 0 ? "В последнем замере нет полных ответов по теме клиента" : data.approved ? "Нейросети про этого клиента еще не спрашивали" : "Вопросы нейросетям для этого клиента еще не утверждены"}, поэтому сайтов по его теме пока не знаем. Начните с того, что помогает всем:</p>
+    <p>{data.approved ? "Полных ответов нейросетей на нынешние вопросы по теме клиента пока нет" : "Вопросы нейросетям для этого клиента еще не утверждены"}, поэтому сайтов по его теме не знаем. Начните с того, что помогает всем:</p>
     <ol className="cl-places-start">
       <li><b>Карточка на Яндекс Картах и в 2ГИС.</b> Услуги с ценами, фото, ссылка на сайт. {card}</li>
       <li><b>Страница каждой главной услуги.</b> С ценой «от» и городом. Со страницы услуги Алиса называет саму компанию намного чаще, чем со статьи.</li>
@@ -62,11 +63,12 @@ function NotMeasured({ data, card, letter }: Buttons) {
 function Measured({ data, card, letter }: Buttons) {
   const { groups, closed } = placeGroups(data.sites), gaps = gapRows(data.gaps);
   return <>
-    <p>{askedText(data.asked)}: {plural(data.answers, "полный ответ", "полных ответа", "полных ответов")} на вопросы по теме клиента. {data.own > 0 ? `На его сайт сослались в ${data.own}.` : "На его сайт не сослались ни разу."}</p>
-    {groups.length === 0 && <p className="small">Других сайтов в ответах нет.</p>}
+    <p>{askedText(data.asked)}: {plural(data.answers, "полный ответ", "полных ответа", "полных ответов")} на вопросы по теме клиента. {data.own > 0 ? `Его сайт среди источников в ${inAnswers(data.own)}.` : "Его сайта среди источников нет."}</p>
+    {groups.length + closed.length === 0 && <p className="small">Других сайтов среди источников нет.</p>}
+    {data.total > data.sites.length && <p className="small muted">Показаны самые частые: {data.sites.length} из {data.total}.</p>}
     {groups.map((g) => <Group key={g.kind} group={g}>{g.kind === "card" ? card : g.kind === "ask" ? letter : null}</Group>)}
     <section className="cl-places-group">
-      <h4>Назвали конкурентов, а клиента нет</h4>
+      <h3>Назвали конкурентов, а клиента нет</h3>
       {gaps.length > 0
         ? <Rows rows={gaps} keyOf={(r) => r.question}>{(r) => <>{r.question} <small className="muted">{r.competitors.join(", ")}. {r.systems.join(", ")}.</small></>}</Rows>
         : <p className="small muted">{data.rivals > 0 ? "Таких ответов нет." : "Конкурентов в списке клиента нет, поэтому сравнить не с кем."}</p>}
@@ -79,7 +81,7 @@ function Measured({ data, card, letter }: Buttons) {
 function Group({ group, children }: { group: PlaceGroup; children: React.ReactNode }) {
   return (
     <section className="cl-places-group">
-      <h4>{group.title}</h4>
+      <h3>{group.title}</h3>
       <p className="small muted">{group.what}</p>
       <Rows rows={group.rows} keyOf={(r) => r.key}>{(r) => <Place row={r} byPage={BY_PAGE.includes(group.kind)} />}</Rows>
       {children && <div className="row">{children}</div>}
@@ -90,8 +92,8 @@ function Group({ group, children }: { group: PlaceGroup; children: React.ReactNo
 function Place({ row, byPage }: { row: PlaceRow; byPage: boolean }) {
   const [top] = row.pages;
   return <>
-    {top && !byPage ? <Out url={top}>{row.name}</Out> : <b>{row.name}</b>} <small className="muted">в {plural(row.answers, "ответе", "ответах", "ответах")}</small>
-    {byPage && row.pages.length > 0 && <Rows rows={row.pages} shown={2} keyOf={(url) => url}>{(url) => <Out url={url}>{pageName(url)}</Out>}</Rows>}
+    {top && !byPage ? <Out url={top}>{row.name}</Out> : <b>{row.name}</b>} <small className="muted">в {inAnswers(row.answers)}</small>
+    {byPage && row.pages.length > 0 && <Rows rows={row.pages} shown={2} keyOf={(url) => url}>{(url) => <Out url={url}>{pageName(url, row.key)}</Out>}</Rows>}
   </>;
 }
 

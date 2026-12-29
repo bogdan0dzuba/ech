@@ -253,6 +253,21 @@ def signs(post: Post) -> set[str]:
     return {k for k, yes in seen.items() if yes}
 
 
+def _form(form: dict, fair: list[Post], good: set[int]) -> None:
+    """Добавляет канал к форме площадки. Ожидаемое число и разброс считаем внутри канала (тест Мантеля и Хензеля):
+    иначе привычка одного удачливого канала всегда ставить фото сошла бы за причину просмотров."""
+    n, h = len(fair), len(good)
+    shapes = [(signs(p), p.id in good) for p in fair]
+    form["posts"] += n
+    form["hits"] += h
+    for sign, row in form["signs"].items():
+        have = sum(sign in seen for seen, _ in shapes)
+        row[0] += have
+        row[1] += sum(sign in seen and hit for seen, hit in shapes)
+        row[2] += have * h / n
+        row[3] += have * h * (n - have) * (n - h) / (n * n * (n - 1))
+
+
 def compared(posts: list[Post], today: date) -> tuple[float, list[Post], list[Post]]:
     """(обычные просмотры, записи без рекламы и розыгрышей, из них залетевшие по убыванию). Записей мало: обычные 0."""
     first, last = today - timedelta(days=WINDOW), today - timedelta(days=READY)
@@ -299,14 +314,9 @@ def client(sources: list[tuple[str, str]], today: date, read: Callable[[str, str
                      "posts": len(fair), "median": int(usual), "hits": len(hits)})
         if not usual:
             continue
-        form = forms.setdefault(platform, {"posts": 0, "hits": 0, "signs": {k: [0, 0] for k in SIGNS}})
-        good = {p.id for p in hits}
-        for p in fair:
-            form["posts"] += 1
-            form["hits"] += p.id in good
-            for sign in signs(p):
-                form["signs"][sign][0] += p.id in good
-                form["signs"][sign][1] += 1
+        form = forms.setdefault(platform, {"posts": 0, "hits": 0, "signs": {k: [0, 0, 0.0, 0.0] for k in SIGNS}})
+        if len(fair) > 1:
+            _form(form, fair, {p.id for p in hits})
         shown = 0
         for p in hits:
             if shown == TOP_SOURCE:
@@ -319,6 +329,8 @@ def client(sources: list[tuple[str, str]], today: date, read: Callable[[str, str
             rows.append({"url": source.link + str(p.id), "platform": platform, "name": name, "date": p.day.isoformat(),
                          "views": p.views, "times": int((p.views or 0) / usual), "reactions": p.reactions,
                          "comments": p.comments, "reposts": p.reposts, "title": words[0], "text": words[1]})
+    for form in forms.values():
+        form["signs"] = {k: [a, b, round(c, 2), round(d, 2)] for k, (a, b, c, d) in form["signs"].items()}
     rows.sort(key=lambda r: (-r["times"], -r["views"], r["url"]))
     counts["posts"] += len(rows[:TOP])
     return {"date": today.isoformat(), "sources": seen, "posts": rows[:TOP], "forms": forms}

@@ -288,9 +288,9 @@ def apply(repo: Path, data, today: dt.date) -> dict:
     return counts
 
 
-def deliver(repo: Path, data, today: dt.date) -> dict:
+def deliver(repo: Path, data, today: dt.date, apply=apply) -> dict:
     """Снимки в main. Каждая попытка строится заново от вершины main: пока шел замер, клиента могли удалить с переписанной
-    историей, и перенос прежних коммитов (rebase) вернул бы удаленное."""
+    историей, и перенос прежних коммитов (rebase) вернул бы удаленное. apply: чем разложить ответ (его же берет niche_reach.py)."""
     for _ in range(3):
         git(repo, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
         git(repo, "checkout", "-q", "-f", "-B", "main", "refs/remotes/origin/main")

@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 
 import httpx
 import pytest
+from test_strategy_generation_input import load_script
 
 from echo_api import crypto, vk_reader
 from echo_api import niche_reach as nr
@@ -158,8 +159,8 @@ def record(number, views=100, days=10, text="Как выбрать котел", 
             "comments": {"count": 2}, "reposts": {"count": 1}, **kw}
 
 
-def vk(group, *walls):
-    """Чтение сообщества: ответ groups.getById и страницы стены (список записей или номер отказа)."""
+def api(group, *walls):
+    """ВКонтакте: ответ groups.getById и страницы стены (список записей или номер отказа)."""
     calls, left = [], list(walls)
 
     def handle(request):
@@ -171,7 +172,12 @@ def vk(group, *walls):
         said = said if method == "groups.getById" else {"count": 999, "items": said}
         return httpx.Response(200, json={"response": said})
 
-    return nr.read_vk("kotly", SINCE, KEY, FAR, httpx.MockTransport(handle)), calls
+    return httpx.MockTransport(handle), calls
+
+
+def vk(group, *walls):
+    transport, calls = api(group, *walls)
+    return nr.read_vk("kotly", SINCE, KEY, FAR, transport), calls
 
 
 OPEN = {"groups": [{"id": 7, "members_count": 1250, "is_closed": 0}]}
@@ -295,10 +301,23 @@ def test_client_snapshot():
     assert got["posts"][0] == {
         "url": "https://vk.com/wall-7_60", "platform": "vk", "name": "club", "date": ago(10), "views": 2550,
         "times": 25, "reactions": None, "comments": None, "reposts": 4, "title": "Окна потеют", "text": ""}
+    seen = [8, 8, 2.29, 1.21]  # ждали 8 * 8 / 28
     assert got["forms"]["telegram"] == {"posts": 28, "hits": 8, "signs": {
-        **{k: [0, 0] for k in nr.SIGNS}, "question": [8, 8], "number": [8, 8], "short": [8, 28]}}
+        **{k: [0, 0, 0, 0] for k in nr.SIGNS}, "question": seen, "number": seen, "short": [28, 8, 8, 0]}}
     assert got["forms"]["vk"]["posts"] == 22 and got["forms"]["vk"]["hits"] == 2
     assert counts == {"read_ok": 2, "read_few": 1, "read_closed": 1, "without_text": 1, "posts": 7}
+
+
+def test_habit_of_one_channel_is_not_a_reason_for_views():
+    """Канал, где фото в каждой записи, набирает чаще другого: по общей куче фото казалось бы причиной."""
+    def channel(photo, loud):
+        media = frozenset({"photo"} if photo else ())
+        return nr.Source("ok", 1, [nr.Post(n, DAY - timedelta(days=9), 5000 if n < loud else 1000, "Слово", media)
+                                   for n in range(20)], "https://t.me/x/")
+    channels = {"lucky": channel(True, 8), "plain": channel(False, 1)}
+    got = nr.client([("telegram", "lucky"), ("telegram", "plain")], DAY, lambda _p, name, _s: channels[name], Counter())
+    form = got["forms"]["telegram"]
+    assert (form["posts"], form["hits"], form["signs"]["photo"]) == (40, 9, [20, 8, 8.0, 0.0])
 
 
 def test_one_client_does_not_get_more_than_the_limit():
@@ -330,6 +349,29 @@ def test_build_stops_at_the_run_budget(monkeypatch):
     items = [("a", [("telegram", "lead"), ("vk", "kotly")])]
     got = nr.build(items, fetch, lambda: KEY, httpx.MockTransport(lambda _r: 1 / 0), DAY)
     assert got["counts"]["read_no_data"] == 2 and asked == []
+
+
+def test_repository_script_and_server_understand_each_other(tmp_path):
+    """Запрос scripts/niche_reach.py принимает сервер, ответ сервера принимает скрипт; имена и пределы у них общие."""
+    script = load_script("niche_reach")
+    assert {k: v.pattern for k, v in script.NAMES.items()} == {k: v.pattern for k, v in nr.NAMES.items()}
+    assert set(script.SIGNS) == set(nr.SIGNS)
+    assert (script.TOP, script.RUN_SOURCES, script.TITLE, script.REST) == (
+        nr.TOP, nr.RUN_SOURCES, nr.TITLE + 1, nr.REST + 1)
+    folder = tmp_path / "content/klient/reach"
+    folder.mkdir(parents=True)
+    (folder.parent / "brief-public.md").write_text("Услуги", encoding="utf-8")
+    (folder / "sources.txt").write_text("telegram lead\ntelegram gone\nvk kotly\n", encoding="utf-8")
+    items = nr.parse(json.dumps(script.build_request(tmp_path)[0]))
+    assert items == [("klient", [("telegram", "lead"), ("telegram", "gone"), ("vk", "kotly")])]
+    page = "".join(message(n, "100" if n < 20 else "5K", text="Совет %d " % n + "слово " * 200) for n in range(1, 22))
+    wall = [record(n, 9000 if n == 30 else 90, text="Окна\nтекут", likes={"count": 3}) for n in range(10, 31)]
+
+    def fetch(url):
+        return page if "/lead" in url else "<html></html>"
+    got = nr.build(items, fetch, lambda: KEY, api(OPEN, wall)[0], DAY)
+    assert got["counts"] == {"clients": 1, "sources": 3, "read_ok": 2, "read_closed": 1, "posts": 3}
+    assert script.check_answer(json.loads(json.dumps(got))) == got
 
 
 def test_command_line(tmp_path, capsys, monkeypatch):

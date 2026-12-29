@@ -50,15 +50,18 @@ chmod +x "$T/bin/"* "$ROOT/bin/echo-backup" "$ROOT/venvs/$vid/bin/python"
 run() {  # run БАЗА КОМАНДА...: rc, $T/o (stdout), $T/e (stderr), $T/calls
   echo "$1" > "$T/base"; shift
   rm -f "$T/calls" "$T/api-enabled"; : > "$T/calls"; rc=0
-  "$E" "$@" >"$T/o" 2>"$T/e" </dev/null || rc=$?
+  local in=/dev/null; [[ $1 != niche-reach ]] || in=$T/ask   # пустой запрос она отвергает сама
+  "$E" "$@" >"$T/o" 2>"$T/e" <"$in" || rc=$?
   ! grep -q TOPSECRET "$T/o" "$T/e" "$T/log/ctl.log" || fail "$1: пароль базы в выводе или журнале"
 }
 acted() { grep -qE '^(python|systemctl restart)' "$T/calls"; }   # дошла до дела: python кроме alembic current или запуск службы
+printf '{"items":[{"slug":"kuhni","sources":[["vk","kuhni"]]}],"schema":1}\n' > "$T/ask"
 CID=0a1b2c3d-1111-4222-8333-444455556666; REQ=9f8e7d6c-1111-4222-8333-444455556666; W=octocat:1
 # команда | что на базе новее кода
 MATRIX="api-start $R|allow
 numbers|allow
 metrika-probe lida|allow
+niche-reach|allow
 publisher-status|allow
 publication-decide $CID $REQ failed $W|allow
 work-access|allow
@@ -99,7 +102,7 @@ done <<< "$MATRIX"
 run newer api-start "$R"; [[ $rc == 0 && -e $T/api-enabled ]] || fail "api-start на базе новее кода: rc=$rc"
 run behind api-start "$R"; [[ ! -e $T/api-enabled ]] || fail "api-start выдал разрешение на базе старше кода"
 # новая команда с проверкой ревизии идет только через schema_gate и должна попасть в таблицу выше
-[[ $(grep -c '^ *\(PGOPTIONS=$ro \)\?schema_gate "' "$here/echo-ctl") == 14 ]] || fail "число вызовов schema_gate изменилось: дополнить таблицу"
+[[ $(grep -c '^ *\(PGOPTIONS=$ro \)\?schema_gate "' "$here/echo-ctl") == 15 ]] || fail "число вызовов schema_gate изменилось: дополнить таблицу"
 [[ $(grep -c 'сначала migrate' "$here/echo-ctl") == 1 ]] || fail "проверка ревизии мимо schema_gate"
 
 # migrate: на базе новее кода отказ до копии; на отставшей и пустой копия и upgrade идут как раньше

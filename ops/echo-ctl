@@ -11,6 +11,7 @@
 #   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код; при запрете публикатора или чужом опознании базы python дает код 4, Issue #622)
 #   blog-articles SLUG       тексты статей блога одного клиента (html из базы, Issue #620): одна строка JSON не больше 64 МБ; только чтение базы; код 0, 3 (блог не готов: тоже JSON) или отказ
 #   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv, queries-yandex.tsv, topic-phrases.txt клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
+#   niche-reach              какие записи открытых каналов ниши набрали больше обычного (Issue #2060, docs/NICHE-REACH.md): stdin запрос одной строкой JSON, stdout одна строка JSON; базу только читает, идет до 15 минут без общей блокировки
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   metrika-probe МЕТКА      проба контентной аналитики Метрики на счетчике разрешенного сайта (Issue #857, решение 866; МЕТКА из закрытого списка кода, сейчас lida): только чтение (GET к Метрике, база READ ONLY, токен читается и НЕ обновляется), пробы по одной с ростом состава полей; в канал только строки кодов (статус, закрытый код ошибки, число строк, признаки), без адресов страниц, значений, номеров счетчика и целей; коды 0 (пробы выполнены, исходы в строках), 3 (запуск невозможен, причина в первой строке)
 #   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content (из базы, иначе с диска)
@@ -1567,6 +1568,38 @@ content_input() {  # content_input: вход для тредов в ech-content 
   printf '%s\n' "$line"
 }
 
+niche_reach() {  # niche_reach: записи открытых каналов, которые набрали больше обычного (Issue #2060). stdin: запрос, stdout: одна строка JSON.
+  # Журнал Actions публичный: в канал SSH идет только JSON (раннер пишет его в файл и не печатает) и фиксированные сообщения без имен;
+  # ошибки python с redaction адреса базы только в журнал сервера $LOG. База только читается (сервисный ключ ВКонтакте, его шифр снимает ключ token.env).
+  local cur api vid line rc=0 l
+  local ask_re='^\{"items":\[[]["{}:,a-z0-9_.-]*\],"schema":1\}$'
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  schema_gate "$vid" "$api" "$cur" allow
+  load_token_env "$ETC/token.env"   # без подоболочки: ошибка разбора останавливает echo-ctl, а не оставляет часть ключей
+  reach_work=$(mktemp -d /var/tmp/echo-reach.XXXXXX) || die "niche-reach: не удалось создать временный каталог"
+  [[ -n "$reach_work" && -d "$reach_work" && ! -L "$reach_work" ]] || die "niche-reach: временный каталог не создан"
+  head -c 65537 > "$reach_work/ask" || die "niche-reach: запрос не прочитан"
+  [[ "$(stat -c %s "$reach_work/ask")" -le 65536 && "$(wc -l < "$reach_work/ask")" == 1 ]] || die "niche-reach: запрос не одна строка до 64 КиБ"
+  line=$(<"$reach_work/ask")
+  [[ "$line" =~ $ask_re ]] || die "niche-reach: запрос неожиданного вида"
+  chgrp echo "$reach_work" "$reach_work/ask" && chmod 0750 "$reach_work" && chmod 0640 "$reach_work/ask" || die "niche-reach: права временного каталога"
+  # Чтение каналов идет до 15 минут. Своя блокировка (fd 7) не дает двум замерам идти разом, а общую (fd 8) отпускаем: выкат и миграция ждут ее не дольше 900 с.
+  exec 7>/run/echo/niche-reach.lock
+  flock -n 7 || die "niche-reach: другой замер еще идет"
+  flock -u 8
+  ( for l in "${TENV[@]}"; do export "${l?}"; done
+    PGOPTIONS='-c default_transaction_read_only=on' run_py_as_echo "$vid" "$api" -m echo_api.niche_reach run "$reach_work/ask" ) >"$reach_work/out" 2>"$reach_work/err" </dev/null || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$reach_work/err" | head -c 4096 | sed 's/^/niche-reach: /' >> "$LOG" || true
+  if [[ $rc -ne 0 ]]; then rm -rf -- "$reach_work"; die "niche-reach: python завершился с кодом $rc (подробности в журнале сервера)"; fi
+  # stdout: ровно одна строка JSON-объекта не больше 2 МиБ; больше ничего наружу не идет
+  if [[ "$(wc -l < "$reach_work/out")" != 1 || "$(stat -c %s "$reach_work/out")" -gt 2097152 ]]; then rm -rf -- "$reach_work"; die "niche-reach: вывод не одна строка"; fi
+  line=$(<"$reach_work/out"); rm -rf -- "$reach_work"
+  [[ "$line" == '{"counts":{'*'"schema":1}' ]] || die "niche-reach: вывод не того вида (ожидался JSON со счетчиками и схемой 1)"
+  printf '%s\n' "$line"
+}
+
 cmd=${1:-}
 case "$cmd" in
   work-access)
@@ -1769,6 +1802,13 @@ case "$cmd" in
     ci_work=""; trap 'rm -rf -- "${ci_work:-}"' EXIT; trap 'exit 1' HUP INT TERM   # временный каталог не остается при сигнале и выходе
     rc=0; content_input || rc=$?
     log "content-input: код выхода $rc"
+    exit "$rc" ;;
+  niche-reach)
+    [[ $# -eq 1 ]] || die "niche-reach без аргументов: запрос читается из stdin"
+    trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
+    reach_work=""; trap 'rm -rf -- "${reach_work:-}"' EXIT; trap 'exit 1' HUP INT TERM   # временный каталог не остается при сигнале и выходе
+    rc=0; niche_reach || rc=$?
+    log "niche-reach: код выхода $rc"
     exit "$rc" ;;
   numbers)
     [[ $# -eq 1 ]] || die "numbers без аргументов: сводка по всем клиентам"
@@ -2070,5 +2110,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | upkeep-status | upkeep-check | upkeep-run | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО | client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО | ai-launch ШАГ САЙТ КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | upkeep-status | upkeep-check | upkeep-run | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | niche-reach | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО | client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО | ai-launch ШАГ САЙТ КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

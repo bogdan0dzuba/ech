@@ -11,7 +11,11 @@ import re
 
 import snowballstemmer  # type: ignore[import-untyped]
 
-MARK = re.compile(r"Разбор (20\d\d-(?:0[1-9]|1[0-2])) \((\d{1,2}) материал(?:а|ов)?, угол (\d)\): ")
+# «Разбор 2027-01 (12 материалов, угол 3): », а если на вопрос указали записи замера ниши (docs/NICHE-REACH.md), еще и
+# сколько каналов и во сколько раз: «Разбор 2027-01 (12 материалов, угол 3, каналов 2, до 7 раз больше обычного): ».
+# Пишет отметку scripts/check_research.py (made)
+MARK = re.compile(r"Разбор (20\d\d-(?:0[1-9]|1[0-2])) \((\d{1,2}) материал(?:а|ов)?, угол (\d{1,2})"
+                  r"(?:, каналов (\d{1,2}), до (\d{1,6}) раза? больше обычного)?\): ")
 MIN_WORDS = 5  # короче это обычный поисковый запрос («как выбрать окна»): совпадение ничего не значит
 MIN_REST = 3  # столько чужих слов сверх нашего запроса: сам запрос в заголовке стоит по правилам и чужим не бывает
 SKIP = frozenset("как для что это эта этот или при чем где когда зачем почему сколько стоит его они если про без"
@@ -26,6 +30,12 @@ def mark(reason) -> tuple[str, int, int] | None:
     """(месяц разбора, сколько материалов посмотрели, номер угла) из поля reason темы; отметки нет: None."""
     m = MARK.match(reason) if isinstance(reason, str) else None
     return (m.group(1), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def reach(reason) -> tuple[int, int] | None:
+    """(в скольких каналах, до скольких раз больше обычного набрали записи о том же); замер на тему не указал: None."""
+    m = MARK.match(reason) if isinstance(reason, str) else None
+    return (int(m.group(4)), int(m.group(5))) if m and m.group(4) else None
 
 
 def _words(text: str) -> frozenset:

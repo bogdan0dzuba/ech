@@ -674,6 +674,30 @@ def git(cwd, *args, check=True):
                            "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=check)
 
 
+class MinutesTemplate(unittest.TestCase):
+    """Минуты закрытого репозитория: что проверяется в PR и какой пуш в main не проверяется второй раз."""
+
+    def setUp(self):
+        import yaml
+        self.job = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))["jobs"]["articles"]
+
+    def test_range_check_runs_on_pull_request_too(self):
+        """Слияние свежей ветки идет без прогона в main, значит PR проверяет все, что проверял push."""
+        step = next(s for s in self.job["steps"] if "check_content_range.py" in s.get("run", ""))
+        self.assertEqual(step["if"], "${{ github.event_name != 'workflow_dispatch' }}")
+        for s in self.job["steps"]:
+            self.assertNotIn("event_name == 'push'", s.get("if", ""), s.get("name"))
+
+    def test_only_machine_writers_skip_push(self):
+        import content_input_apply
+        import wordstat_keys
+        cond = self.job["if"]
+        self.assertIn("github.event_name != 'push' ||", cond)
+        self.assertEqual(set(re.findall(r"committer\.email != '([^']+)'", cond)),
+                         {content_input_apply.AUTHOR[1], wordstat_keys.AUTHOR[1]})
+        self.assertNotIn("==", cond)
+
+
 class GenBranchTemplate(unittest.TestCase):
     """Шаг границы клиента в content-ci.yml (Issue #587): имя ветки только через env, скрипт из ech по SHA."""
 
@@ -710,7 +734,7 @@ class GenBranchTemplate(unittest.TestCase):
         self.assertNotIn("${{", base.split("run: |")[1])               # значения событий только через env
         self.assertIn("0000000000000000000000000000000000000000", base)  # новая ветка: все дерево, а не ошибка
         rng = self.code.split('      - name: "Диапазон main')[1].split("\n      - name:")[0]
-        self.assertIn("github.event_name == 'push'", rng)
+        self.assertIn("github.event_name != 'workflow_dispatch'", rng)  # push и PR
         self.assertIn('python3 -I ech/scripts/check_content_range.py --repo . --base "$BASE"', rng)
         self.assertIn("[ -f ech/scripts/check_content_range.py ] ||", rng)
         self.assertNotIn("--counts-only", rng)                          # журнал закрытый: здесь нужны подробности
@@ -913,9 +937,10 @@ class AuthorTemplate(unittest.TestCase):
         self.job = self.doc["jobs"]["author"]
         self.steps = self.job["steps"]
 
-    def test_only_schedule_and_manual_trigger(self):
-        self.assertEqual(set(self.on), {"schedule", "workflow_dispatch"})
-        self.assertEqual(self.on["schedule"], [{"cron": "35 * * * *"}])
+    def test_no_idle_schedule_while_off(self):
+        """Холостой запуск по расписанию стоит минуту закрытого репозитория: расписание возвращают вместе с mode = "on"."""
+        self.assertEqual(set(self.on), {"workflow_dispatch"})
+        self.assertIn("#    - cron: '35 * * * *'", AUTHOR.read_text(encoding="utf-8"))
         command = self.on["workflow_dispatch"]["inputs"]["command"]
         self.assertEqual((command["default"], set(command["options"])), ("status", {"run", "status", "release", "init"}))
 

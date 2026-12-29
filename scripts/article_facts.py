@@ -34,7 +34,8 @@ SERVICES = re.compile(
     r"telegram|телеграм|вконтакте|дзен|одноклассник|вордстат|schema\.org|2гис|авито|\bфнс\b|егрюл|егрип|госуслуг|роскомнадзор",
     re.IGNORECASE)
 DATE = re.compile(r"(\d{2})\.(\d{2})\.(20\d{2})")
-SOURCES = re.compile(r"^##\s+Источники\b", re.IGNORECASE)
+# только сам раздел источников, как в check_articles: «## Источники, которые можно проверить» это обычный раздел статьи
+SOURCES = re.compile(r"^##\s+Источники\s*$")
 
 
 PLAIN = {"совет", "название"}
@@ -95,7 +96,7 @@ def clean_url(url: str) -> str:
 
 
 def source_urls(article: str) -> set:
-    tail = re.split(r"^##\s+Источники\b.*$", article, maxsplit=1, flags=re.MULTILINE | re.IGNORECASE)
+    tail = re.split(r"^##\s+Источники[ \t]*$", article, maxsplit=1, flags=re.MULTILINE)
     return {clean_url(u) for u in re.findall(r"https://[^\s<>\]]+", tail[1])} if len(tail) == 2 else set()
 
 

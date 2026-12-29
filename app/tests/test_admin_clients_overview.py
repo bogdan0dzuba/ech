@@ -392,7 +392,7 @@ def test_mine_filter_counts_and_summary(web, db, gw, monkeypatch):
     assert out["counts"]["views"] == {"all": 2, "mine": 1, "stalls": 0, "wait": 0, "tests": 0, "archive": 0}
     rows = {i["name"]: i["summary"] for i in out["items"]}
     assert rows["Свой"]["id"] == str(own) and rows["Свой"]["next"]["code"] and rows["Чужой"]["id"] == str(other)
-    assert set(rows["Чужой"]["services"]) == {"yandex", "google", "site", "telegram", "vk"}
+    assert set(rows["Чужой"]["services"]) == {"yandex", "google", "site", "telegram", "vk", "threads"}
     mine = views(b, view="mine")
     assert [i["name"] for i in mine["items"]] == ["Свой"] and mine["matched"] == 1
     assert mine["counts"]["views"]["all"] == 2 and mine["counts"]["site_added"] == 1  # этапы внутри отбора

@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 import pytest
 
-from echo_api import brief, labels, page_improve
+from echo_api import brief, labels, page_improve, pii
 from echo_api import generation_input as gen
 from echo_api import page_edit as pe
 from echo_api.labels import Labels, Leak
@@ -469,7 +469,7 @@ def test_long_list_with_initials_is_quick():
                                   "Екатеринбург," + "\n" * 40_000 + "Казань", "ул. Ленина" + " " * 40_000 + "x",
                                   "телеграм" + " " * 40_000 + "!", "квартира" + " " * 40_000 + "x",
                                   "паспорт 1234" + " " * 40_000 + "x", "серия 1234" + " " * 40_000 + "x",
-                                  "owner" + " " * 40_000 + "x"])
+                                  "owner" + " " * 40_000 + "x", "логин" + ":" * 40_000])
 @pytest.mark.parametrize("how", [{"keep": KEEP, "towns": True}, {}, {"ask": True}])
 def test_long_row_of_spaces_is_quick(text, how):
     """Приемка PR 1978: время росло как квадрат числа пробелов, 20 тысяч разбирались 4,5 с."""
@@ -535,6 +535,19 @@ def test_line_break_without_a_person_stays(text, ask):
 @pytest.mark.parametrize("ask", [False, True])
 def test_next_line_after_a_name_in_a_draft(text, hidden, ask):
     assert Labels().hide(text, ask=ask) == hidden
+
+
+def test_company_named_with_a_noun_keeps_its_name():
+    text = "Клиника Белка Анна Ивановна"
+    assert Labels().hide(text, keep=labels.public_words("Клиника Белка")) == "Клиника Белка ЛИЧНОЕ1"
+    assert Labels().hide(text, keep=KEEP) == "Клиника ЛИЧНОЕ1"
+
+
+@pytest.mark.parametrize("text,seen", [
+    ("пароль:=a12", True), ("логин ---1a", True), ("логин: ab1", False), ("пароль: abc1", True),
+    ("логин -----,5", True), ("логин ::a1", True), ("логин :a1", False), ("token: ваш код x123", True)])
+def test_secret_counts_signs_before_the_value(text, seen):
+    assert bool(pii.SECRET_VALUE_RE.search(text)) == seen
 
 
 def test_rare_last_name_with_initials_is_hidden_again():

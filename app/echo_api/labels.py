@@ -91,14 +91,14 @@ _WORD_SURNAMES = frozenset(
 _NOUN_SURNAMES = _WORD_SURNAMES | frozenset(
     "сова беркут ястреб коршун филин дятел зяблик скворец стриж перепел перепелица цапля аист глухарь фазан кречет "
     "сапсан удод чиж щегол кукушка ворон ласточка голубка сойка дрозд чибис волчок шакал тигр лев рысь лисица олень "
-    "кабан вепрь хомяк суслик выдра куница еж горностай белка мышь крыса крот бурундук бычок козлик ягненок осел "
+    "кабан вепрь хомяк суслик выдра куница горностай белка мышь крыса крот бурундук бычок козлик ягненок осел "
     "жеребец кобыла конь хорт гончак окунь судак лещ пескарь налим линь карп сазан плотва осетр белуга рак краб оса "
     "пчела шмель комар муравей кузнечик стрекоза мотылек блоха клоп таракан паук скорпион гадюка полоз ящерица "
     "пономарь дьячок попович шаповал кожемяка колесник чеботарь кухарь шинкарь корчмарь кобзарь дударь цимбал цыган "
     "гуцул волох мазур поляк лях турчин литвин русак москаль серб венгр швед немец черкес подолян полищук волынец "
     "полтавец донец кубанец хохол казах башкир калмык барвинок гарбуз цибуля колос сноп терн шиповник ясень вяз "
     "клен граб сосна ольха липа верес чабрец полынь кавун галушка калач бублик сухарь буря вьюга метель пурга туман "
-    "гром хмара иней яр бугор серп чепрак кнут батог макитра чобот лапоть чуприна кулак горб крикун говорун вереда "
+    "гром хмара иней бугор серп чепрак кнут батог макитра чобот лапоть чуприна кулак горб крикун говорун вереда "
     "куцый середа".split())
 # после этих слов идет человек: «мастер Мельник», «подпишите: Ян», «от имени света»
 _CUE_WORDS = (
@@ -371,9 +371,15 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
         or does and _ends_surname(word) and _tag(low, "inan") < 0.5)
 
 
-def _low_pair(text: str, a: re.Match, b: re.Match) -> bool:
+def _company_noun(word: str, keep: frozenset[str]) -> bool:
+    """«Клиника Белка Анна Ивановна»: «Белка» это название компании, а не фамилия."""
+    return word.lower() in _NOUN_SURNAMES - _WORD_SURNAMES and word.lower() in keep
+
+
+def _low_pair(text: str, a: re.Match, b: re.Match, keep: frozenset[str]) -> bool:
     """«анна кириллова» строчными: фамилию словарь знает только городом."""
-    return (_clear_name(a[0]) and _last_name(b[0]) or _clear_name(b[0]) and _last_name(a[0])) \
+    before = _last_name(a[0]) and not _company_noun(a[0], keep)
+    return (_clear_name(a[0]) and _last_name(b[0]) or _clear_name(b[0]) and before) \
         and not _IN_TOWN.search(text[max(0, a.start() - 20):a.start()])
 
 
@@ -382,7 +388,7 @@ def _people(text: str, keep: frozenset[str], listed: bool = False) -> list[tuple
     words = [m for m in _WORD.finditer(text) if m.start() not in towns]
     out = [(m.start(), m.end(), NAME) for m in words if _is_person(text, m, keep)]
     for a, b in zip(words, words[1:]):  # «Анна Мельник» и «иванов иван» прячем, даже если «Анна» это название компании
-        if _NEAR.fullmatch(text, a.end(), b.start()) and (_pair(a[0], b[0]) or _low_pair(text, a, b)) and (
+        if _NEAR.fullmatch(text, a.end(), b.start()) and (_pair(a[0], b[0]) or _low_pair(text, a, b, keep)) and (
                 _lemmas(a[0].lower()).isdisjoint(_BRANDS) or _lemmas(b[0].lower()).isdisjoint(_BRANDS)):
             out.append((a.start(), b.end(), NAME))
     return out + [(m.start(), m.end(), NAME) for m in _INITIALS.finditer(text)
@@ -509,13 +515,15 @@ def _long_town(text: str, start: int, end: int) -> bool:
     return any(left + m.start() < end and start < left + m.end() for m in _TOWN_LONG.finditer(text[left:end + 20]))
 
 
-def _with_last_name(text: str, start: int, end: int) -> tuple[int, int]:
+def _with_last_name(text: str, start: int, end: int, keep: frozenset[str] = frozenset()) -> tuple[int, int]:
     """Имя, имя с отчеством или инициалы вместе с фамилией: в списках она стоит первой, а просьбы пишут строчными."""
     words = _LETTERS.findall(text[start:end])
     if not any(len(w) == 1 or _clear_name(w) or w[0].isupper() and _likely(w.lower())[0] >= 0.04
                or _tag(w.lower(), "Patr") > 0 for w in words):
         return start, end
     before = _LAST_BEFORE.search(text[max(0, start - 60):start])
+    if before and _company_noun(before[1], keep):
+        before = None
     # «Тополь А. И.»: перед одними инициалами любое слово, кроме должности
     alone = len(words) == 2 and max(map(len, words)) == 1 and not re.match(r"[ \t]*[А-ЯЁ]", text[end:end + 9])
     if before and (_last_name(before[1]) or alone and before[1][0].isupper() and not _CUE.search(before[0])):
@@ -580,7 +588,8 @@ def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
                   for m in _WORD.finditer(text) if _is_name(text, m, ask)
                   and (keep is None or m[0][0].islower() and not _kept(m[0], keep))]
     sure = {i for a, b, kind in found if kind == NAME for i in range(a, b)}
-    found = [(*_with_last_name(text, a, b), kind) if kind == NAME else (a, b, kind) for a, b, kind in found]
+    found = [(*_with_last_name(text, a, b, keep or frozenset()), kind) if kind == NAME else (a, b, kind)
+             for a, b, kind in found]
     if names and (keep is None or ask):  # метка возвращается, лишняя не страшна; в файлах авторам строки это список
         found += _other_line(text, found, ask)
     if names:  # фамилия, похожая на обычное слово, на новой строке после спрятанного имени (#800)

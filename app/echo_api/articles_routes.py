@@ -3,8 +3,10 @@ ArticleSummary, ArticleDetail и ArticleDecision в web/src/api/types.ts.
 
 Клиент берется из сессии, не из запроса: чужая статья отвечает так же, как несуществующая (404). Читают все участники
 клиента, решение принимает только владелец. Данных, которых нет в базе, не выдумываем: пустая дата публикации = null."""
+import logging
 import re
 import uuid
+from dataclasses import replace
 from html.parser import HTMLParser
 from typing import Literal
 
@@ -15,7 +17,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
 from echo_api import (
+    ai_gateway,
     alerts,
+    auth_service,
     client_progress,
     page_watch_gate,
     repo_access,
@@ -23,11 +27,11 @@ from echo_api import (
     service_package,
     work_access,
 )
-from echo_api.api_routes import Current, current, decider, owner
+from echo_api.api_routes import Current, current, decider, owner, still_owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
 from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
-from echo_api.publishing import content, crosspost, post_calls, service_publication
+from echo_api.publishing import content, crosspost, post_calls, rewrite, service_publication
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
@@ -35,6 +39,7 @@ from echo_api.publishing.media import SCHEME as MEDIA_SCHEME
 from echo_api.telegram_publisher import OK, REJECTED, UNKNOWN_REPLY
 
 router = APIRouter(prefix="/api/articles")
+log = logging.getLogger("echo_api.articles")
 
 MAX_COMMENT = 2000
 _SPACES = re.compile(r"[\x00-\x20\x7f]")
@@ -364,7 +369,7 @@ def _card(db: Session, cur: Current, art: Article) -> dict:
     waits = bool(_wait_numbers_ids(db, cur.client, [(art, site)], {art.id} if automatic else set()))
     return {**_detail(art, site, site_target(db, cid), _repo_name(db, cid), _cover(db, art),
                       automatic, service_publication.topic(db, art), waits),
-            "announcements": crosspost.for_article(db, art, now())}
+            "announcements": rewrite.attach(db, art, crosspost.for_article(db, art, now()), now())}
 
 
 def _article(db: Session, client_id, raw_id: str) -> Article | None:
@@ -597,6 +602,120 @@ def put_call(article_id: str, channel: str, body: CallBody, cur: Current = Depen
     if not done:
         db.rollback()
         return _error("not_decidable", 409)
+    db.commit()
+    return _card(db, cur, art)
+
+
+class RewriteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ask: StrictStr
+
+
+def ai_chat():
+    """Запрос к нейросети. Тесты подменяют: настоящий платный."""
+    return ai_gateway.chat
+
+
+def ai_price():
+    """Цена модели по каталогу шлюза. Тесты подменяют."""
+    return ai_gateway.price
+
+
+def _draft_error(db: Session, e: rewrite.RewriteError) -> JSONResponse:
+    db.rollback()
+    return _error(e.code, e.status)
+
+
+@router.post("/{article_id}/announcements/{channel}/rewrite")
+def rewrite_draft(article_id: str, channel: str, body: RewriteBody, cur: Current = Depends(owner),
+                  db: Session = Depends(get_db), chat=Depends(ai_chat), price=Depends(ai_price)):
+    """Переделать черновик поста по просьбе клиента (publishing/rewrite.py). Запрос платный: деньги заняты и записаны до
+    него, сам запрос идет без открытой транзакции. Новая версия ждет «Утвердить»."""
+    client_id, user_id = cur.client.id, cur.user.id
+    if channel not in crosspost.CHANNELS or _article(db, client_id, article_id) is None:
+        return _error("not_found", 404)
+    try:
+        rewrite.clean_ask(body.ask)  # до обращения к шлюзу
+        if not rewrite.available(db, client_id, now()):
+            raise rewrite.RewriteError("rewrite_off")
+        key = ai_gateway.open_key(db)
+        db.commit()
+        at = price(key)
+        _hold_owner(db, cur)
+        art = _article(db, client_id, article_id)
+        if art is None:
+            db.rollback()
+            return _error("not_found", 404)
+        job = rewrite.start(db, art, channel, body.ask, at, user_id=user_id, now=now())
+        db.commit()
+    except rewrite.RewriteError as e:
+        return _draft_error(db, e)
+    except ai_gateway.Unavailable as e:
+        db.rollback()
+        log.warning("переделка черновика недоступна: %s", e)
+        return _error("rewrite_off", 503)
+    got = rewrite.run(key, job, chat)
+    if got.error == "access":
+        ai_gateway.reject_key(db, key)
+        db.commit()
+    person_first(db, user_id)
+    content.lock_client(db, client_id)
+    art = _article(db, client_id, article_id)
+    if art is None:
+        db.rollback()
+        return _error("not_found", 404)
+    if not auth_service.lock_owner(db, user_id, client_id):  # проект передали: расход пишем, текст не ставим
+        got = replace(got, body=None, error="not_decidable")
+    failed = rewrite.finish(db, art, job, got, user_id=user_id, now=now())
+    db.commit()
+    if failed is not None:
+        return _error(failed if failed == "not_decidable" else "rewrite_" + failed, 409)
+    return _card(db, cur, art)
+
+
+class VersionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: StrictStr
+
+
+@router.put("/{article_id}/announcements/{channel}/version")
+def put_version(article_id: str, channel: str, body: VersionBody, cur: Current = Depends(owner),
+                db: Session = Depends(get_db)):
+    """Вернуть прежнюю версию черновика."""
+    return _change_draft(db, cur, article_id, channel, lambda art: rewrite.choose(
+        db, art, channel, body.id, user_id=cur.user.id, now=now()))
+
+
+class ApproveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sha: StrictStr
+    on: StrictBool = True
+
+
+@router.put("/{article_id}/announcements/{channel}/approve")
+def approve_draft(article_id: str, channel: str, body: ApproveBody, cur: Current = Depends(owner),
+                  db: Session = Depends(get_db)):
+    """Утвердить черновик, который менял клиент: без этого он не выйдет. on: false снимает согласие."""
+    return _change_draft(db, cur, article_id, channel, lambda art: rewrite.approve(
+        db, art, channel, body.sha, body.on, user_id=cur.user.id, now=now()))
+
+
+def _hold_owner(db: Session, cur: Current) -> None:
+    """Человек, замок клиента (раньше чтения статьи: импорт и публикатор ждут решения), затем строка клиента."""
+    person_first(db, cur.user.id)
+    content.lock_client(db, cur.client.id)
+    still_owner(db, cur)
+
+
+def _change_draft(db: Session, cur: Current, article_id: str, channel: str, change):
+    _hold_owner(db, cur)
+    art = _article(db, cur.client.id, article_id)
+    if art is None or channel not in crosspost.CHANNELS:
+        return _error("not_found", 404)
+    try:
+        change(art)
+    except rewrite.RewriteError as e:
+        return _draft_error(db, e)
     db.commit()
     return _card(db, cur, art)
 

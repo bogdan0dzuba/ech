@@ -80,7 +80,8 @@ def test_own_services_only_where_selling_is_allowed(text):
     ("Пишите в t.me.evil.ru/x", "call_link"), ("Пишите в ftp://kuhni.ru/x", "call_link"),
     ("Пишите в notkuhni.ru", "call_link"), ("Пишите на http://1.2.3.4/x", "call_link"), ("1.2.3.4 пишите", "call_link"),
     ("Пишите tg://resolve?domain=evil", "call_link"), ("Пишите на evil.москва", "call_link"),
-    ("evil.ком/x пишите", "call_link")])
+    ("evil.ком/x пишите", "call_link"), ("Пишите на evil1.москва", "call_link"),
+    ("Пишите на https://окна.орг", "call_link")])
 def test_refused_with_a_reason(text, code):
     with pytest.raises(post_calls.CallError) as e:
         post_calls.clean(text, "tg", SITE)
@@ -97,6 +98,19 @@ def test_name_with_at_sign_only_in_telegram():
 
 def test_text_becomes_one_plain_line():
     assert post_calls.clean("- Пишите\n\n  в бот\u202e @kuhni_bot ", "tg", SITE) == "Пишите в бот @kuhni_bot"
+
+
+def test_forgotten_space_after_a_full_stop():
+    assert post_calls.clean("Здравствуйте.Пишите в бот", "vk", SITE) == "Здравствуйте. Пишите в бот"
+    assert post_calls.clean("1.пишите 2.Спросите", "vk", SITE) == "1. пишите 2. Спросите"
+
+
+@pytest.mark.parametrize("site,text", [("https://xn--80atjc.xn--80adxhks", "Пишите на окна.москва/kontakty"),
+                                       ("https://xn--24-6kc3bpe.xn--c1avg", "Пишите на https://окна24.орг")])
+def test_own_site_in_any_zone(site, text):
+    assert post_calls.clean(text, "tg", site) == text
+    with pytest.raises(post_calls.CallError):
+        post_calls.clean(text + " и t.me/kuhni", "tg", site)
 
 
 def test_own_site_in_cyrillic():

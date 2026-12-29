@@ -2144,6 +2144,8 @@ class ArticleVariant(Base):
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    # клиент менял текст (publishing/rewrite.py): без его «Утвердить» пост не выходит, импорт текст не трогает
+    edited_at: Mapped[datetime | None] = _ts(nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -2165,6 +2167,37 @@ class ChannelAutopost(Base):
     since: Mapped[datetime] = _ts()
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class DraftVersion(Base):
+    """Версия черновика поста по просьбе клиента (publishing/rewrite.py). original: текст до первой просьбы.
+    Строка working заводится до запроса к нейросети и держит наибольшую стоимость, потом в ней настоящая. По cost_kop и
+    day считаются пределы месяца, поэтому неудачные просьбы тоже остаются."""
+
+    __tablename__ = "draft_version"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_draft_version_article"),
+        Index("ix_draft_version_post", "article_id", "channel", "created_at"),
+        Index("ix_draft_version_month", "client_id", "day"),
+        Index("ix_draft_version_working", "created_at", postgresql_where=text("status = 'working'")),
+        CheckConstraint("status IN ('original', 'working', 'done', 'failed')", name="ck_draft_version_status"),
+        CheckConstraint("(body IS NOT NULL) = (status IN ('original', 'done'))", name="ck_draft_version_body"),
+        CheckConstraint("cost_kop >= 0", name="ck_draft_version_cost"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    article_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    channel: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(8))
+    ask: Mapped[str] = mapped_column(Text, default="")
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    cost_kop: Mapped[int] = mapped_column(Integer, default=0)
+    day: Mapped[date] = mapped_column(Date)  # по Москве
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
 
 
 class PostCall(Base):

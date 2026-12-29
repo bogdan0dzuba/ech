@@ -1,0 +1,462 @@
+"""Клиент переделывает черновик поста (publishing/rewrite.py, ai_gateway.py): пределы, проверка ответа, удержание."""
+import json
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+from helpers import sign_in
+from notify_support import HEADERS, client_of
+from sqlalchemy import func, select, update
+from test_announce import BODY
+from test_article_announcements_api import URL, packet, shown
+from test_crosspost import CHAT, World, article
+from test_publisher import T0, consent, variant
+
+from echo_api import ai_gateway, ai_keys, articles_routes
+from echo_api.ai_providers import AccessRefused, NotSent, SentNoAnswer
+from echo_api.main import app
+from echo_api.models import (
+    AppUser,
+    Article,
+    ArticleVariant,
+    Brief,
+    Client,
+    DraftVersion,
+    Membership,
+    PostCall,
+    Publication,
+    Site,
+    now,
+)
+from echo_api.publishing import content, crosspost, rewrite
+
+MARK = "{{article_url}}"
+KEY = "sk-" + "test" * 8  # не настоящий ключ
+PRICE = ai_gateway.Price("anthropic/claude-sonnet-5.5", 0.0002, 0.001)
+FACT = "Высоту верхних шкафов считают от столешницы, а не от пола. Проверьте это до заказа техники. "
+GOOD = "**Где ошибаются с высотой шкафов**\n\n" + (FACT * 3).strip() + "\n\n[Читать статью](" + MARK + ")"
+VK_GOOD = "Где ошибаются с высотой шкафов\n\n" + (FACT * 3).strip() + "\n\nЧитать статью: " + MARK
+
+
+def answer(post=GOOD, invite=""):
+    return json.dumps({"post": post, "invite": invite}, ensure_ascii=False)
+
+
+class Chat:
+    """Поддельная нейросеть: ответы по порядку, последний повторяется. Исключение поднимается."""
+
+    def __init__(self, *script, cost=300):
+        self.script, self.cost, self.asked = list(script) or [answer()], cost, []
+
+    def __call__(self, key, price, messages, max_tokens):
+        self.asked.append(messages)
+        got = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if isinstance(got, Exception):
+            raise got
+        return ai_gateway.Reply(got, self.cost)
+
+
+@pytest.fixture
+def sample(web, gw, db):
+    sign_in(web)
+    client = client_of(db, "ivan")
+    boss = db.scalar(select(AppUser).limit(1))
+    ai_keys.create(db, boss, "RouterAI", ai_gateway.BASE_URL, "", KEY, False)
+    db.add(Site(client_id=client.id, url="https://kuhni.ru"))
+    aid = content.import_article(db, client.id, packet(), now=T0).article_id
+    consent(db, client.id, CHAT, now=now() - timedelta(days=1))
+    db.commit()
+    app.dependency_overrides[articles_routes.ai_price] = lambda: lambda key: PRICE
+    yield web, client, aid
+    app.dependency_overrides.pop(articles_routes.ai_price, None)
+    app.dependency_overrides.pop(articles_routes.ai_chat, None)
+
+
+def ask(web, aid, chat, text="Сделайте короче", channel="tg"):
+    app.dependency_overrides[articles_routes.ai_chat] = lambda: chat
+    return web.post(f"{URL}/{aid}/announcements/{channel}/rewrite", json={"ask": text}, headers=HEADERS)
+
+
+def approve(web, aid, sha, on=True, channel="tg"):
+    return web.put(f"{URL}/{aid}/announcements/{channel}/approve", json={"sha": sha, "on": on}, headers=HEADERS)
+
+
+def var_of(db, aid, channel="tg"):
+    db.expire_all()
+    return db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid, ArticleVariant.channel == channel))
+
+
+def rows(db, status=None):
+    db.expire_all()
+    return db.scalars(select(DraftVersion).where(DraftVersion.status == status if status else True)
+                      .order_by(DraftVersion.created_at)).all()
+
+
+def test_ask_hides_addresses_but_not_a_forgotten_space():
+    assert rewrite.clean_ask("Сделайте короче.Добавьте сайт окна.рф, бота @kuhni_bot и t.me/x.") == (
+        "Сделайте короче. Добавьте сайт КОНТАКТ1, бота КОНТАКТ3 и КОНТАКТ2.", ["окна.рф", "t.me/x", "@kuhni_bot"])
+
+
+# ---------- путь клиента ----------
+
+
+def test_new_version_waits_for_approval_and_old_one_can_be_returned(sample, db):
+    web, client, aid = sample
+    before = shown(web, aid)[0]
+    assert before["draft"] == {"sha": None, "edited": False, "approved": False, "can_rewrite": True, "left": 30,
+                               "busy": False, "versions": []}
+    got = ask(web, aid, Chat())
+    assert got.status_code == 200, got.text
+    [a] = got.json()["announcements"]
+    assert a["body"] == GOOD and a["state"] == "planned"
+    d = a["draft"]
+    assert (d["edited"], d["approved"], d["left"]) == (True, False, 29)
+    assert [(v["ask"], v["current"]) for v in d["versions"]] == [("", False), ("Сделайте короче", True)]
+    assert approve(web, aid, "0" * 64).json() == {"error": "stale_version"}
+    [a] = approve(web, aid, d["sha"]).json()["announcements"]
+    assert a["draft"]["approved"] is True
+    back = web.put(f"{URL}/{aid}/announcements/tg/version", json={"id": d["versions"][0]["id"]}, headers=HEADERS)
+    [a] = back.json()["announcements"]
+    assert a["body"] == before["body"] and a["draft"]["approved"] is False  # другой текст: прежнее согласие не для него
+    assert [v["current"] for v in a["draft"]["versions"]] == [True, False]
+    [a] = approve(web, aid, a["draft"]["sha"]).json()["announcements"]
+    [a] = approve(web, aid, a["draft"]["sha"], on=False).json()["announcements"]
+    assert a["draft"]["approved"] is False
+
+
+def world(db):
+    w = World(db)
+    w.allow()
+    aid = article(db, w.cid)
+    return w, aid
+
+
+def edited(db, w, aid, body=GOOD, channel="tg"):
+    rewrite._put(db, db.get(Article, aid), channel, body, w.clock())
+    db.commit()
+
+
+@pytest.mark.parametrize("days", [0, 9])
+def test_edited_post_goes_only_after_approval_even_late(db, days):
+    """Главное: без «Утвердить» пост не уходит, а срок анонса, пока клиент думал, не мешает."""
+    w, aid = world(db)
+    edited(db, w, aid)
+    w.run(times=3)
+    if days:
+        w.clock.advance(days=days)
+        w.run(times=3)
+    assert w.tg_row(aid).status == "pending" and w.tg_platform.posts == []
+    art = db.get(Article, aid)
+    [item] = [a for a in crosspost.for_article(db, art, w.clock()) if a["channel"] == "tg"]
+    assert item["state"] == "planned"
+    rewrite.approve(db, art, "tg", var_of(db, aid).content_sha256, True, user_id=w.allow(), now=w.clock())
+    db.commit()
+    w.run(times=3)
+    assert w.tg_row(aid).status == "published"
+
+
+def test_untouched_post_still_goes_by_itself(db):
+    w, aid = world(db)
+    w.run(times=3)
+    assert w.tg_row(aid).status == "published"
+
+
+def test_new_import_keeps_the_text_of_the_client(sample, db):
+    web, client, aid = sample
+    sha = ask(web, aid, Chat()).json()["announcements"][0]["draft"]["sha"]
+    approve(web, aid, sha)
+    content.import_article(db, client.id, packet(variants=[variant("tg")]), now=T0)  # пришел готовый пост автора
+    db.commit()
+    v = var_of(db, aid)
+    assert v.body == GOOD and v.approved_sha256 == sha
+    content.import_article(db, client.id, packet(html="<p>Новая</p>", variants=[variant("tg")]), now=T0)
+    db.commit()
+    v = var_of(db, aid)
+    assert v.body == GOOD and v.approved_sha256 is None  # статья сменилась: пусть клиент посмотрит снова
+
+
+def test_vk_post_is_returned_to_the_publisher_only_after_approval(sample, db):
+    web, client, aid = sample
+    consent(db, client.id, "vk:1", channel="vk", now=now() - timedelta(days=1))
+    content.import_article(db, client.id, packet(variants=[variant("vk")]), now=T0)
+    db.commit()
+    got = ask(web, aid, Chat(answer(VK_GOOD)), channel="vk")
+    assert got.status_code == 200, got.text
+    a = next(a for a in got.json()["announcements"] if a["channel"] == "vk")
+    db.execute(update(Publication).where(Publication.article_id == aid, Publication.channel == "site").values(
+        status="published", url="https://kuhni.ru/kitchen/", published_at=now()))
+    db.commit()
+    assert approve(web, aid, a["draft"]["sha"], channel="vk").status_code == 200
+    db.expire_all()
+    assert db.scalar(select(Publication.mode).where(Publication.channel == "vk")) == "auto"
+
+
+# ---------- приглашение в бота ----------
+
+
+def test_invite_becomes_the_call_and_the_contact_never_leaves(sample, db):
+    web, client, aid = sample
+    chat = Chat(answer(invite="Вопросы можно задать в боте КОНТАКТ1"))
+    got = ask(web, aid, chat, "В конце пригласите написать нам в бота @ventprom_help.")
+    [a] = got.json()["announcements"]
+    assert a["call"]["text"] == "Вопросы можно задать в боте @ventprom_help"
+    assert a["draft"]["versions"][-1]["note"] is None
+    assert "ventprom" not in json.dumps(chat.asked, ensure_ascii=False) and "ventprom" not in var_of(db, aid).body
+
+
+@pytest.mark.parametrize("invite,note", [("Скидка в боте КОНТАКТ1", "call_sale"), ("Пишите в КОНТАКТ7", "call_link")])
+def test_bad_invite_is_named_and_the_text_stays(sample, db, invite, note):
+    web, _, aid = sample
+    [a] = ask(web, aid, Chat(answer(invite=invite)), "Пригласите в t.me/kuhni_bot").json()["announcements"]
+    assert a["body"] == GOOD and a["draft"]["versions"][-1]["note"] == note
+    assert db.scalar(select(func.count()).select_from(PostCall)) == 0
+
+
+# ---------- просьба и ответ ----------
+
+
+@pytest.mark.parametrize("text,code", [
+    ("  ", "ask_empty"), ("...", "ask_empty"), ("а" * 601, "ask_long"), ("Короче\x00", "ask_symbols"),
+    ("Короче \ud800", "ask_symbols"), ("Добавьте телефон +7 900 123-45-67", "ask_personal"),
+    ("Пишите на ivan@kuhni.ru", "ask_personal"), ("Упомяните, что мастер Иван Петров", "ask_personal")])
+def test_bad_ask_costs_nothing(sample, db, text, code):
+    web, _, aid = sample
+    chat = Chat()
+    app.dependency_overrides[articles_routes.ai_chat] = lambda: chat
+    got = web.post(f"{URL}/{aid}/announcements/tg/rewrite", content=json.dumps({"ask": text}),
+                   headers={**HEADERS, "Content-Type": "application/json"})
+    assert (got.status_code, got.json()) == (400, {"error": code})
+    assert chat.asked == [] and rows(db) == []
+
+
+JOB = rewrite.Job(None, "tg", PRICE, [], 2, "**Черновик**\n\nТекст.\n\n[Читать](%s)" % MARK, "Высота 60 см",
+                  ("дешевый пластик",), None, 900)
+
+
+@pytest.mark.parametrize("change,code", [
+    (lambda t: t, None), (lambda t: t + "\n\nСтавим за 60 дней", None),
+    (lambda t: t.replace(MARK, "https://evil.ru"), "link"), (lambda t: t + " " + MARK, "link"),
+    (lambda t: t + " Подробнее на чужие.москва/x", "link"),
+    (lambda t: t + " Пишите @kuhni", "link"), (lambda t: t + " Пишите КОНТАКТ1", "link"),
+    (lambda t: t + " Смотрите evil.ru", "link"), (lambda t: "[Читать](%s)" % MARK, "length"),
+    (lambda t: t.replace(FACT, FACT * 9), "length"), (lambda t: t + " Наша компания поможет.", "ad"),
+    (lambda t: t + " Скидка до пятницы.", "ad"), (lambda t: t + " Закажите кухню.", "ad"),
+    (lambda t: t + " Цена 60 руб.", "price"), (lambda t: t + " Прослужит 25 лет.", "number"),
+    (lambda t: t + " Гарантируем результат.", "promise"), (lambda t: t + " Не берите дешевый пластик.", "banned"),
+    (lambda t: t + " Спросите мастера Ивана Петрова.", "personal"), (lambda t: JOB.old, "same")])
+def test_answer_is_checked(change, code):
+    got = rewrite.problems(change(GOOD), "", JOB)
+    assert (code in got) if code else got == []
+
+
+def test_services_only_where_selling_is_allowed():
+    text = VK_GOOD.replace("\n\nЧитать", "\n\nНаша компания делает замер и проект.\n\nЧитать")
+    assert rewrite.problems(text, "", replace(JOB, channel="vk")) == []
+    assert rewrite.problems(text + " Напишите нам.", "", replace(JOB, channel="vk")) == ["ad"]
+    assert "ad" in rewrite.problems(text, "", replace(JOB, channel="threads"))
+
+
+def test_bad_answer_is_corrected_once_then_refused(sample, db):
+    web, _, aid = sample
+    chat = Chat("не json", answer())
+    assert ask(web, aid, chat).status_code == 200
+    assert len(chat.asked) == 2 and rewrite.WORDS["format"] in chat.asked[1][-1]["content"]
+    assert rows(db, "done")[0].cost_kop == 600
+    body = var_of(db, aid).body
+    chat = Chat(answer(GOOD + " Скидка!"))
+    got = ask(web, aid, chat, "Добавьте скидку")
+    assert (got.status_code, got.json()) == (409, {"error": "rewrite_ad"}) and len(chat.asked) == 2
+    assert var_of(db, aid).body == body and rows(db, "failed")[0].cost_kop == 600
+    assert shown(web, aid)[0]["draft"]["left"] == 29  # неудача просьбу не тратит, а деньги считает
+
+
+def test_requests_of_all_clients_at_once_are_limited(sample, db, monkeypatch):
+    web, client, aid = sample
+    other = World(db)
+    db.add(DraftVersion(client_id=other.cid, article_id=article(db, other.cid), channel="tg", status="working",
+                        cost_kop=1, day=now().date()))
+    db.commit()
+    monkeypatch.setattr(rewrite, "AT_ONCE", 1)
+    got = ask(web, aid, Chat())
+    assert (got.status_code, got.json()) == (503, {"error": "rewrite_queue"})
+    db.execute(update(DraftVersion).values(created_at=now() - rewrite.BUSY - timedelta(seconds=1)))
+    db.commit()
+    assert ask(web, aid, Chat()).status_code == 200  # сервер перезапускали: старая строка место не занимает
+
+
+# ---------- деньги ----------
+
+
+def test_money_is_reserved_before_the_request(sample, db):
+    web, client, aid = sample
+    seen = []
+
+    def chat(key, price, messages, max_tokens):
+        [row] = rows(db)
+        seen.append((row.status, row.cost_kop))
+        assert ask(web, aid, chat).json() == {"error": "rewrite_busy"} if len(seen) == 1 else True
+        return ai_gateway.Reply(answer(), 250)
+
+    assert ask(web, aid, chat).status_code == 200
+    [(status, held)] = seen
+    assert status == "working" and held >= 600 and rows(db, "done")[0].cost_kop == 250
+
+
+def spend(db, client, aid, kop, count=1, status="done", day=None):
+    for _ in range(count):
+        db.add(DraftVersion(client_id=client.id, article_id=aid, channel="vk", status=status, ask="а",
+                            body="б" if status == "done" else None, cost_kop=kop,
+                            day=day or rewrite.moscow_day(now()), created_at=now() - timedelta(hours=1)))
+    db.commit()
+
+
+@pytest.mark.parametrize("kop,count,status,allowed", [
+    (29_900, 1, "done", False), (29_900, 1, "failed", False), (30_500, 1, "working", False), (0, 30, "done", False),
+    (0, 29, "done", True), (0, 60, "failed", True)])
+def test_month_limits_of_the_client(sample, db, kop, count, status, allowed):
+    web, client, aid = sample
+    spend(db, client, aid, kop, count, status)
+    chat = Chat()
+    got = ask(web, aid, chat)
+    assert (got.status_code == 200) is allowed
+    if not allowed:
+        assert got.json() == {"error": "rewrite_limit"} and chat.asked == []
+
+
+def test_last_month_and_other_projects_do_not_count(sample, db):
+    web, client, aid = sample
+    spend(db, client, aid, 30_000, day=rewrite.moscow_day(now()).replace(day=1) - timedelta(days=1))
+    assert ask(web, aid, Chat()).status_code == 200
+
+
+def test_near_the_limit_only_one_try_is_paid(sample, db):
+    web, client, aid = sample
+    art = db.get(Article, aid)
+    job = rewrite.start(db, art, "tg", "Короче", PRICE, user_id=None, now=now())
+    quote = rows(db)[0].cost_kop // 2
+    db.rollback()
+    assert job.tries == 2
+    spend(db, client, aid, rewrite.CLIENT_MONTH_KOP - quote)
+    chat = Chat("не json")
+    assert ask(web, aid, chat).json() == {"error": "rewrite_format"} and len(chat.asked) == 1
+
+
+@pytest.mark.parametrize("error,cost,code", [(NotSent(), 0, "not_sent"), (SentNoAnswer(), None, "no_answer"),
+                                             (AccessRefused(), 0, "access")])
+def test_lost_answer_is_counted_as_paid(error, cost, code):
+    def post(*a, **kw):
+        raise error
+    with pytest.raises(ai_gateway.Failed) as e:
+        ai_gateway.chat(KEY, PRICE, [{"role": "user", "content": "а" * 1500}], 1000, post)
+    assert (e.value.code, e.value.cost) == (code, PRICE.quote(1500, 1000) if cost is None else cost)
+
+
+@pytest.mark.parametrize("usage,cost", [
+    ({"prompt_tokens": 1000, "completion_tokens": 500}, 70),
+    ({"prompt_tokens": 1000, "completion_tokens": 500, "cost": 2.5}, 250),
+    ({"prompt_tokens": 1000, "completion_tokens": 500, "cost": 0.0001}, 70), ({}, 120)])
+def test_cost_is_never_understated(usage, cost):
+    data = {"choices": [{"message": {"content": "да"}, "finish_reason": "stop"}], "usage": usage}
+    got = ai_gateway.chat(KEY, PRICE, [{"role": "user", "content": "а" * 1500}], 1000, lambda *a, **kw: data)
+    assert got == ai_gateway.Reply("да", cost)
+
+
+def test_rejected_key_stops_everybody(sample, db):
+    web, _, aid = sample
+    assert ask(web, aid, Chat(ai_gateway.Failed("access", 0))).json() == {"error": "rewrite_access"}
+    assert shown(web, aid)[0]["draft"]["can_rewrite"] is False
+    assert ask(web, aid, Chat()).json() == {"error": "rewrite_off"}
+
+
+class Models:
+    def __init__(self, *rows, status=200):
+        self.body, self.status, self.truncated = json.dumps({"data": list(rows)}).encode(), status, False
+
+    def get(self, url, limit, **kw):
+        assert url == "https://routerai.ru/api/v1/models" and kw["follow"] is False
+        return self
+
+
+def model(name, cost_in, cost_out):
+    return {"id": name, "pricing": {"prompt": cost_in, "completion": cost_out}}
+
+
+def test_price_comes_from_the_catalog():
+    ai_gateway.forget_price()
+    sonnet = model(ai_gateway.MODELS[1], 0.0002178787, "0.0010893935")
+    got = ai_gateway.price(KEY, fetcher=Models(sonnet))
+    assert got == ai_gateway.Price(ai_gateway.MODELS[1], 0.0002178787, 0.0010893935)
+    assert ai_gateway.price(KEY, fetcher=None) == got  # час берем из памяти
+    ai_gateway.forget_price()
+    for bad in (Models(), Models(status=500), Models(model("other", 1, 1)),
+                Models(model(ai_gateway.MODELS[0], 217, 1089)),
+                Models(model(ai_gateway.MODELS[0], 0, 0)), Models(model(ai_gateway.MODELS[0], None, "nan"))):
+        with pytest.raises(ai_gateway.Unavailable):
+            ai_gateway.price(KEY, fetcher=bad)
+
+
+# ---------- кому и когда нельзя ----------
+
+
+def test_no_key_means_no_button(sample, db):
+    web, _, aid = sample
+    db.execute(ai_keys.PlatformSecret.__table__.delete())
+    db.commit()
+    assert shown(web, aid)[0]["draft"]["can_rewrite"] is False
+    assert ask(web, aid, Chat()).json() == {"error": "rewrite_off"}
+
+
+def test_switch_of_the_super_admin(sample, db):
+    web, _, aid = sample
+    boss = db.scalar(select(AppUser).limit(1))
+    rewrite.switch(db, boss, False, now())
+    db.commit()
+    assert ask(web, aid, Chat()).json() == {"error": "rewrite_off"} and rewrite.summary(db, now())["enabled"] is False
+    rewrite.switch(db, boss, True, now())
+    db.commit()
+    assert ask(web, aid, Chat()).status_code == 200
+    assert rewrite.summary(db, now()) == {"enabled": True, "has_key": True, "month_kop": 300, "asks": 1, "clients": 1,
+                                          "client_cap_kop": 30_000, "client_asks": 30}
+
+
+def test_only_the_owner_and_only_this_project(sample, db):
+    web, client, aid = sample
+    db.execute(update(Membership).where(Membership.client_id == client.id).values(role="member"))
+    db.commit()
+    assert ask(web, aid, Chat()).status_code == 403
+    db.execute(update(Membership).where(Membership.client_id == client.id).values(role="owner"))
+    other = Client(name="Чужой", slug="other")
+    db.add(other)
+    db.flush()
+    foreign = content.import_article(db, other.id, packet(), now=T0).article_id
+    db.commit()
+    assert ask(web, foreign, Chat()).status_code == 404
+    assert approve(web, foreign, "0" * 64).status_code == 404
+
+
+def test_post_that_left_meanwhile_is_not_changed(sample, db):
+    web, client, aid = sample
+    content.import_article(db, client.id, packet(variants=[variant("tg")]), now=T0)
+    db.commit()
+    body = var_of(db, aid).body
+
+    def chat(*a):
+        db.execute(update(Publication).where(Publication.channel == "tg").values(maybe_posted=True))
+        db.commit()
+        return ai_gateway.Reply(answer(), 300)
+
+    assert ask(web, aid, chat).json() == {"error": "not_decidable"}
+    assert var_of(db, aid).body == body and rows(db, "failed")[0].cost_kop == 300
+
+
+def test_article_is_sent_as_data_and_brief_without_contacts(sample, db):
+    web, client, aid = sample
+    db.add(Brief(client_id=client.id, data={"company": "Делаем кухни\nДиректор Иван Петров",
+                                            "contact_phone": "+79001234567",
+                                            "price_note": "от 90 000 руб."}))
+    db.commit()
+    chat = Chat()
+    ask(web, aid, chat)
+    said = json.dumps(chat.asked, ensure_ascii=False)
+    assert "Делаем кухни" in said and BODY[:40] in chat.asked[0][1]["content"]
+    assert "Петров" not in said and "9001234567" not in said and "90 000" not in said

@@ -41,7 +41,7 @@ const state = (over: Partial<TotpState> = {}): TotpState => ({
 
 function openAdmin(api: Record<string, unknown>, path = "/admin/ai-keys") {
   render(
-    <ApiProvider api={api as unknown as Api}>
+    <ApiProvider api={{ getDraftRewrite: () => new Promise(() => {}), ...api } as unknown as Api}>
       <SessionProvider>
         <MemoryRouter initialEntries={[path]}>
           <Routes>

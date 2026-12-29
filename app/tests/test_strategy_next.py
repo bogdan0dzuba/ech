@@ -1219,7 +1219,26 @@ def test_numbers_work_when_the_plan_is_about_to_be_built(auto, db, caplog):
     lines = [x for x in numbers_summary.run(create_engine(os.environ["DATABASE_URL"])) if x.startswith("  cycle")]
     assert not any("failed" in x for x in lines) and any(" index=full " in x for x in lines), lines
     assert not any("strategy/" in x for x in lines)  # сбой расчета сделал бы шаг неготовым
-    assert not [r for r in caplog.records if r.name == "echo_api.strategy_steps"]
+    # и «Здоровье сайта» для порядка тем (#2052) собралось в этом сеансе: его сбой виден только в журнале
+    assert not [r for r in caplog.records if r.name in ("echo_api.strategy_steps", svc.log.name, svc.site_health.log.name)]
+
+
+def test_steps_and_build_count_with_the_same_numbers(auto, db, monkeypatch):
+    """#2052: порядок тем зависит от переходов из Яндекса. Проверка для шагов берет те же числа, что сборка, и так же
+    обходится без них."""
+    cid, row = auto
+    write(db, cid, planned(row))
+    site = svc.site_of(db, cid)
+    health = {"site": site.url, "sources": [{"key": "search", "items": [{"key": "clicks", "value": 5000}]}]}
+    seen, real = [], svc.st.build
+    monkeypatch.setattr(svc.st, "build", lambda **k: seen.append(k["health"]) or real(**k))
+    monkeypatch.setattr(svc.site_health, "build", lambda *a, **k: health)
+    assert strategy_next.missing(db, cid, site, svc.topic_set_of(db, cid, site)) is None
+    monkeypatch.setattr(svc.site_health, "build", lambda s, *a, **k: s.execute(text("SELECT 1 / 0")))
+    assert strategy_next.missing(db, cid, site, svc.topic_set_of(db, cid, site)) is None
+    monkeypatch.setattr(svc.site_health, "build", lambda *a, **k: health)
+    assert strategy_next.run(db, cid).built is not None
+    assert seen == [health, None, health]
 
 
 def test_broken_calculation_does_not_hide_the_steps(auto, db, monkeypatch, caplog):

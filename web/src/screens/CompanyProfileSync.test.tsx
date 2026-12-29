@@ -597,6 +597,7 @@ describe("отказ 422 не стопорит очередь (повторна�
     const s0 = srv.state;
     Object.assign(s0, { ...applyOps(s0, [{ op: "remove", field: "services", item_id: "i4" }]), version: s0.version + 1 });
     const list = screen.getByRole("list", { name: "Услуги и товары" });
+    await userEvent.click(within(list).getByRole("button", { name: "Изменить: Расчет воздухообмена" }));
     await userEvent.click(within(list).getByRole("button", { name: "Выше: Расчет воздухообмена" }));
     await userEvent.click(screen.getByRole("button", { name: "Узнаваемость компании" }));
     await waitFor(() => expect(goal(srv.state)).toContain("brand"), SLOW);

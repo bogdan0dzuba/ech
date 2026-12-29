@@ -789,6 +789,21 @@ describe("начатый блог на поддомене: запись доме
     await waitFor(() => expect(screen.getByText("x.b.echo-ai.tech.").closest("[data-blog-more]")).toBeNull());
     expect(screen.queryByRole("button", { name: "Подключить блог на поддомене" })).toBeNull();
   });
+
+  it("ждем запись домена: кнопка проверки одна, «Проверить запись»", async () => {
+    const waits = pc({ fix: "dns_pending", reason: "no_access", blog_place: "subdomain", checkable: true });
+    const records = { cname: { type: "CNAME", name: "blog.ventprom.example", value: "x.b.echo-ai.tech." }, a: { type: "A", name: "blog.ventprom.example", value: "192.0.2.1" }, txt: { type: "TXT", name: "_echo.blog.ventprom.example", value: "y" } };
+    await show(meWith("tilda"), "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(waits), getBlog: vi.fn().mockResolvedValue(blogView({ configured: true, enabled: true, state: "unverified", host: "blog.ventprom.example", records })) });
+    expect(await screen.findByRole("button", { name: "Проверить запись" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Проверить подключение" })).toBeNull());
+  });
+
+  it("запись домена ждет, а задача передана помощнику: кнопка, которую называет статус, на месте", async () => {
+    const waits = pc({ state: "developer_pending", handoff: "developer", fix: "dns_pending", reason: "no_access", blog_place: "subdomain", checkable: true });
+    await show(meWith("tilda"), "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(waits) });
+    expect(await screen.findByText(/Когда он закончит, нажмите «Проверить подключение»/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Проверить подключение" })).toBeTruthy();
+  });
 });
 
 describe("проход глазами клиента 29.12", () => {

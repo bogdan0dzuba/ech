@@ -485,8 +485,8 @@ def test_window_ends_on_the_last_final_day(db, full, monkeypatch):
     assert row.numbers["age_days"] == 81  # на 21 декабря, а не на воскресенье
 
 
-@pytest.mark.parametrize("shift, reason", [(7, None), (8, "days_not_final")])
-def test_window_older_than_a_week_is_not_this_weeks_news(db, full, monkeypatch, shift, reason):
+@pytest.mark.parametrize("shift, reason", [(11, None), (12, "days_not_final")])
+def test_window_that_ends_too_early_is_not_this_weeks_news(db, full, monkeypatch, shift, reason):
     last = date(2026, 12, 27) - timedelta(days=shift)
     final_window(db, full, monkeypatch, first=last - timedelta(days=30), last=last)
     add_published(db, full, "old", date(2026, 9, 1))

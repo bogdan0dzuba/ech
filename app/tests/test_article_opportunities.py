@@ -299,6 +299,12 @@ def test_enough_goal_visits_win_over_rarely_opened():
     assert card["situation"] == "low_read_leads_ok"
 
 
+def test_drop_without_update_keeps_its_answer():
+    """Клики упали вместе с местом в выдаче: совет о заголовке не ставится вместо прежнего «сначала спрос и техника»."""
+    fell = pair(before=(1000, 60, 3.0), after=(1000, 8, 8.0), site_shows_after=9000, updates=())
+    assert key(decide(search=(fell,))) == ("observe", None, "drop_no_update", None)
+
+
 def test_ctr_drop_is_named_before_rarely_opened_and_google_without_site_shows_is_not_judged():
     assert decide(search=(pair(after=(1000, 5, 3.0), site_shows_after=5000),))["situation"] == "ctr_drop"
     assert decide(search=(pair("google", before=(0, 0, None), after=(0, 0, None)),))["status"] == "no_data"

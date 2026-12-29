@@ -68,8 +68,8 @@ SITUATIONS = {
     "quick_answer": "Короткая статья сразу отвечает",
     "reads_no_leads": "Читают, но целевых визитов нет",
     "drop_after_update": "Падение после обновления поиска",
-    "not_shown": "Поиск не показывает статью",
-    "shown_not_opened": "Поиск показывает статью, но ее почти не открывают",
+    "not_shown": "Яндекс не показывает статью",
+    "shown_not_opened": "Яндекс показывает статью, но ее почти не открывают",
     "little_data": "Мало данных",
 }
 ACTIONS = {
@@ -540,8 +540,8 @@ def _card(inp: ArticleInput, status: str, *, situation=None, reason=None, action
 def decide(inp: ArticleInput) -> dict:
     """Карточка редактора одной статьи. Порядок: охват -> измерение -> возраст -> падение после обновления (5) ->
     доля кликов (1) -> читают без целевых визитов (4) -> редкое дочтение при целевых визитах (2) -> быстрый ответ (3)
-    -> не показывают (7) -> показывают, но не открывают (8) -> мало данных (6) -> нет данных -> оснований нет. Первое
-    сработавшее правило решает: одна карточка, одно решение."""
+    -> падение без обновления -> не показывают (7) -> показывают, но не открывают (8) -> мало данных (6) -> нет данных
+    -> оснований нет. Первое сработавшее правило решает: одна карточка, одно решение."""
     cov = inp.coverage
     if cov.withdrawn:
         return _card(inp, "out_of_scope", reason="withdrawn")
@@ -644,6 +644,9 @@ def decide(inp: ArticleInput) -> dict:
         return card("keep", situation="quick_answer", reason="quick_answer_ok", competing="quick_answer",
                     basis=[read_basis])
 
+    if unexplained:
+        return card("observe", reason="drop_no_update", basis=[unexplained[0]["numbers"]], limitations=limitations)
+
     # 7 и 8. одно последнее окно: поиск статью не показывает или показывает, а люди не открывают
     latest = [x for s in search if not s["error"] for x in [_latest(by_system[s["system"]])] if x is not None]
     for situation, status, action in (("not_shown", "technical", "check_technical"),
@@ -652,9 +655,6 @@ def decide(inp: ArticleInput) -> dict:
         if found:
             return card(status, situation=situation, action=action, basis=found, competing=situation,
                         limitations=limitations)
-
-    if unexplained:
-        return card("observe", reason="drop_no_update", basis=[unexplained[0]["numbers"]], limitations=limitations)
 
     # 6. мало данных: есть надежный источник, но объема не хватает ни для одного правила
     small = [res for _s, res in ctr_misses if res["reason"] == "small_sample"]

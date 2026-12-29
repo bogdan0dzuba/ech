@@ -91,8 +91,8 @@ FINAL_DAYS_ASSUMED = 8  # предположение, пока измерени�
 FINAL_DAYS_MIN = 3  # меньше не ставим, даже если пересмотров не видели: столько же ждут числа сайта
 FINAL_DAYS: int | None = None  # порог вручную вместо измерения (14 и больше выключает выводы по Яндексу)
 # недельный отчет ждет воскресенья 3-5 дней, а день Яндекса окончателен позже: окна Яндекса в разборе статей и сигналах
-# могут кончаться раньше остальных, но не больше чем на столько дней
-QA_SHIFT_MAX = 7
+# могут кончаться раньше остальных, но не больше чем на столько дней (хватает порогу 13 с запасом в один день)
+QA_SHIFT_MAX = 11
 QA_FLAG = "ECHO_YANDEX_ARTICLE_SEARCH"  # выключатель чтения мониторинга запросов; по умолчанию выключено
 # сбой, общий для клиента: остальные страницы клиента в этот прогон не читаем
 CLIENT_WIDE = frozenset({"rate_limited", "quota_exceeded", "forbidden", "scope_missing", "app_unavailable",
@@ -287,6 +287,10 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
         counts["qa_out_of_window"] += 1
     existing = {r.day: r for r in db.scalars(select(YandexQaDay).where(
         YandexQaDay.client_id == client_id, YandexQaDay.day.in_(window)).with_for_update())}
+    # чтение с чужой неверной строкой сумм дня не обновляет, а возраст чтения обновляет: суммы в базе не новее
+    # последнего чтения без таких строк, а оно всегда оставляет YandexQaRun
+    summed = db.scalar(select(func.max(YandexQaRun.read_day)).where(YandexQaRun.client_id == client_id,
+                                                                    YandexQaRun.read_day <= read_day))
     write = []
     checked = revised = 0  # дней с показами, сравненных со вчерашним чтением; из всех сравненных изменились
     revised_age = None
@@ -303,12 +307,15 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
         age = (read_day - day).days
         shows, clicks = totals[day]
         if not bad and same and row.impressions is not None:
-            checked += age - row.read_age == 1 and bool(row.impressions or shows)
+            # возраст, в котором прочитаны суммы дня в базе
+            known = None if summed is None else min(row.read_age, (summed - day).days)
+            checked += known is not None and age - known == 1 and bool(row.impressions or shows)
             if (row.impressions, row.clicks) != (shows, clicks):
                 counts["qa_revised_days"] += 1
                 counts["qa_revised_max_age"] = max(counts["qa_revised_max_age"], age)
                 # после пропуска чтений день мог измениться в любой из пропущенных дней: доказан только первый
-                revised, revised_age = revised + 1, max(revised_age or 0, min(age, row.read_age + 1))
+                if known is not None:
+                    revised, revised_age = revised + 1, max(revised_age or 0, min(age, known + 1))
         if row is None:
             row = YandexQaDay(client_id=client_id, day=day)
             db.add(row)

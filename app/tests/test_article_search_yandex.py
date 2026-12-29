@@ -453,6 +453,20 @@ def test_bad_row_and_incomplete_reads_leave_no_measurement(web, db, gw):
     assert [r.read_day for r in db.scalars(select(YandexQaRun))] == [READ.date()]
 
 
+def test_reads_with_a_bad_foreign_row_do_not_age_the_next_revision(web, db, gw):
+    """Самопроверка: такие чтения сумм не обновляют. День изменился в возрасте 1, увидели через десять чтений: доказан
+    возраст 1, а не 11 (порог 12 выключил бы выводы всем клиентам), и замером это чтение не считается."""
+    cid, _ = setup_client(web, db, gw)
+    read_daily(db, cid, [0])
+    for n in range(1, 11):
+        record(db, cid, listing({SITE + "/x": days(date(2026, 12, 8), date(2026, 12, 21))}, bad=[SITE + "/y"]),
+               READ + timedelta(days=n))
+    read_daily(db, cid, [11], revise={11: 11})
+    assert measured(db) == (8, "assumed", 0, 1)
+    run = db.get(YandexQaRun, (cid, READ.date() + timedelta(days=11)))
+    assert (run.checked_days, run.revised_days, run.revised_age) == (0, 1, 1)
+
+
 def test_revision_seen_by_another_client_moves_only_the_common_threshold(web, db, gw):
     """Порог общий: он о том, как Яндекс досчитывает дни. Дни и статьи второго клиента при этом не читаются."""
     cid, _ = setup_client(web, db, gw)

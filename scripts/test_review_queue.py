@@ -39,7 +39,7 @@ class World:
     def add(self, number, comments=(), pushed="2026-12-29T11:40:00Z", files=("scripts/x.py",), conclusion="success", **pr):
         self.prs[number] = dict(
             pr={"number": number, "title": "PR %d" % number, "head": {"sha": HEAD, "ref": "claude/x"}, "base": {"ref": "main"},
-                "draft": False, "mergeable": True, "created_at": "2026-12-29T11:00:00Z", "changed_files": len(files),
+                "draft": False, "mergeable": True, "auto_merge": {"merge_method": "squash"}, "created_at": "2026-12-29T11:00:00Z", "changed_files": len(files),
                 "body": "Уровень приемки: легкий\nhttps://claude.ai/code/" + AUTHOR, **pr},
             files=[{"filename": f, "status": "modified"} for f in files],
             commits=[{"sha": HEAD, "parents": [{}], "commit": {"message": "x", "committer": {"date": pushed}}}],
@@ -269,6 +269,19 @@ class Queue(unittest.TestCase):
                     mock.patch.object(Q, "take", side_effect=steps), mock.patch.object(Q.time, "sleep"), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(Q.main(["--take", "сломай", "--session", ONE, "--wait", wait]), code)
+
+    def test_accepted_pr_without_auto_merge_is_shown(self):
+        done = [verdict(1, "сломай", ONE), verdict(2, "документы", TWO)]
+        self.assertIn("автослияние выключено", World().add(1, done, auto_merge=None).items()[1].waits)
+        self.assertEqual(World().add(1, done).items()[1].waits, "")
+        self.assertEqual(World().add(1, auto_merge=None).items()[1].waits, "")  # приемщик ему еще нужен
+
+    def test_empty_answer_names_unread_pr(self):
+        w, out = World().add(1), io.StringIO()
+        del w.prs[1]["files"]
+        with mock.patch.object(Q.snapshot, "ReadOnlyApi", return_value=snap.ReadOnlyApi(REPO, w)), contextlib.redirect_stdout(out):
+            self.assertEqual(Q.main(["--take", "сломай", "--session", ONE, "--not-full"]), 0)
+        self.assertIn("#1 не прочитан", out.getvalue())
 
     def test_late_comment_list_does_not_scatter_claims(self):
         w = World().add(1).add(2)

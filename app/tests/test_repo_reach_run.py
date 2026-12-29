@@ -119,7 +119,8 @@ def test_lida_is_stopped_before_the_first_edit(st):
     v = repo_reach.view(st.db, st.cid)
     assert (v["edits"], v["merges"], v["pages"], v["missing"]) == ("stopped", "stopped", 4, 3) and v["checked_at"]
     assert [v[p] for p in repo_reach.PARTS] == ["no"] * 4
-    assert len(notes) == 1 and "клиента acme: " in notes[0] and all(w in notes[0] for w in repo_reach.WORDS.values())
+    assert len(notes) == 1 and "\nacme.example\n" in notes[0] and all(w in notes[0] for w in repo_reach.WORDS.values())
+    assert "/admin/clients/%s" % st.cid in notes[0] and "<h4>acme.example</h4><table" in notes[0].rich
     assert "acme-web" not in notes[0] and "novaya" not in notes[0]
     saved = str(row_of(st.db).reach)
     assert "novaya" not in saved and "заголовок" not in saved.lower()  # ни адресов, ни текстов

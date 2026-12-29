@@ -816,7 +816,8 @@ def test_alert_failure_keeps_state_and_is_resent_once(db):
     publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
     publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
     assert len(alerts) == 1 and not pub(db, aid).alert_pending
-    assert "kuhni/kak-vybrat" in alerts[0] and "<p>" not in alerts[0]
+    assert "\nkuhni.ru\n- Статья: kak-vybrat.\n" in alerts[0] and "<p>" not in alerts[0]
+    assert alerts[0].endswith("/admin/clients/%s" % cid) and "<h4>kuhni.ru</h4><table" in alerts[0].rich
 
 
 # ---------- каналы (решение 42) ----------

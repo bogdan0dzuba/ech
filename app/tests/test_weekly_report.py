@@ -7,12 +7,11 @@ from helpers import ORIGIN
 from sqlalchemy import func, select, text
 from test_metrika_collect import make_client
 
-from echo_api import article_days
+from echo_api import alert_sites, article_days
 from echo_api import site_health as sh
 from echo_api import weekly_report as wr
 from echo_api.database import session_factory
 from echo_api.models import (
-    Client,
     SiteMetricHistory,
     SiteTrafficDay,
     SiteTrafficState,
@@ -338,9 +337,10 @@ def test_missed_weeks_are_built_late_and_older_ones_become_stubs_with_one_alert(
     assert counts["stubs"] == 8  # недели с 5 октября по 23 ноября
     stubs = db.scalars(select(WeeklyReportPart).where(WeeklyReportPart.status == "skipped")).all()
     assert len(stubs) == counts["stubs"] and all(s.part == "header" and s.body["reason"] == "missed" for s in stubs)
-    assert len(alerts) == 1  # одно оповещение на запуск, со slug и числом, без названий и значений
-    slug = db.scalar(select(Client.slug))
-    assert slug in alerts[0] and "Клиент 1" not in alerts[0]
+    assert len(alerts) == 1  # одно оповещение на запуск, с сайтом и числом, без названий и значений
+    site = alert_sites.site_names(db, [full])[full]
+    assert "\n%s\n- Пропущено недель: 8.\n" % site in alerts[0] and "/admin/clients/%s" % full in alerts[0]
+    assert "Клиент 1" not in alerts[0]
     late = parts_of(db, full, W_1)
     assert all(r.late for r in late.values()) and not any(r.late for r in parts_of(db, full).values())
     again = wr.run(session_factory(), notify=lambda t: pytest.fail("повторного оповещения нет"),

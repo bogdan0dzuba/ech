@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from echo_api import alerts, client_progress, client_stall, stall_words, tg_format
+from echo_api import alert_sites, alerts, client_progress, client_stall, stall_words, tg_format
 from echo_api.config import get_settings
 from echo_api.notify import profile
 from echo_api.telegram_publisher import TelegramApi, TelegramConfig
@@ -29,6 +29,7 @@ def set_origin(monkeypatch, origin):
     changed = dataclasses.replace(get_settings(), app_origin=origin)
     monkeypatch.setattr(tg_format, "get_settings", lambda: changed)
     monkeypatch.setattr(profile, "get_settings", lambda: changed)
+    monkeypatch.setattr(alert_sites, "get_settings", lambda: changed)
 
 
 def send(text, *answers):
@@ -59,7 +60,11 @@ def item(slug, title, who="client", hours=16, client_id="1"):
     return {"client_id": client_id, "slug": slug, "title": title, "who": who, "hours": hours}
 
 
-def test_digest_first_whom_to_remind_then_our_work():
+LINK = "https://app.example.test/admin/clients/%s"
+
+
+def test_digest_first_whom_to_remind_then_our_work(monkeypatch):
+    set_origin(monkeypatch, "https://app.example.test")
     message = client_stall.digest_message([
         item("kuhnimsc", "Назначить тариф", "team", 130), item("kuhnimsc", "Подключить Яндекс", hours=120),
         item("kuhnimsc", "Дать доступ к сайту", hours=50), item("trendum", "Собрать план", "system", 24),
@@ -68,15 +73,20 @@ def test_digest_first_whom_to_remind_then_our_work():
 
 Напомнить клиенту: 2
 - chuikoff: подключить Яндекс. Ждем: 12 дней.
+Открыть: https://app.example.test/admin/clients/1
 - kuhnimsc: подключить Яндекс, дать доступ к сайту. Ждем: 5 дней.
+Открыть: https://app.example.test/admin/clients/1
 
 Сделать нам: 1
 - kuhnimsc: назначить тариф. Стоит: 5 дней.
+Открыть: https://app.example.test/admin/clients/1
 
 Доделывает сервер: 1
 - trendum: собрать план. Ждем: 1 день.
+Открыть: https://app.example.test/admin/clients/1
 
 Весь список: админка, «Клиенты», «Что стоит»."""
+    assert '<p>Открыть: <a href="%s">chuikoff</a>, <a href="%s">kuhnimsc</a></p>' % (LINK % 1, LINK % 1) in message.rich
     assert "<td>kuhnimsc</td><td>Подключить Яндекс, дать доступ к сайту</td><td>5 дней</td>" in message.rich
     assert message.button == ("Открыть список клиентов", "/admin/clients?tab=stalls")
 
@@ -140,8 +150,8 @@ def test_every_step_has_action_words():
 
 
 def test_stall_message_escapes_server_words():
-    message = client_stall.message([{"slug": "a", "title": "Шаг", "who": "team", "age": timedelta(hours=30),
-                                     "text": "<b>x&y</b>"}], 2)
+    message = client_stall.message([{"client_id": "1", "slug": "a", "site": "a.ru", "title": "Шаг", "who": "team",
+                                     "age": timedelta(hours=30), "text": "<b>x&y</b>"}], 2)
     assert "&lt;b&gt;x&amp;y&lt;/b&gt;" in message.rich and "<b>x&y</b>" in message
 
 

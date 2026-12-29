@@ -32,6 +32,7 @@ from echo_api.models import (
     ServicePackage,
     Site,
     TgChannel,
+    ThreadsChannelAccess,
     VkChannelAccess,
     WeeklyReportPart,
     access_invite,
@@ -222,7 +223,8 @@ def test_overview_lists_only_memberships_with_state(web, db):
     assert set(got) == {own, str(ready), str(asked)} and str(foreign) not in got
     assert got[own]["next"] == {"code": "add_site", "who": "me"} and got[own]["services"]["site"] == "off"
     row = got[str(ready)]
-    assert row["services"] == {"yandex": "act", "google": "act", "site": "off", "telegram": "on", "vk": "off"}
+    assert row["services"] == {"yandex": "act", "google": "act", "site": "off", "telegram": "on", "vk": "off",
+                               "threads": "off"}
     assert row["next"]["code"] == "pick_host" and row["articles"] == {"published": 0, "in_review": 0}
     assert got[str(asked)]["group"] == "wait" and got[str(asked)]["next"] == {
         "code": "wait_access", "who": "client", "reason": "waiting"}
@@ -651,7 +653,11 @@ def test_article_facts_come_from_database(web, db, monkeypatch):
     assert row()["group"] == "run" and row()["next"]["code"] == "publish_problem"
     db.add(VkChannelAccess(client_id=cid, status="needs_action", group_id=77, token_enc=b"x"))
     db.commit()
-    assert row()["services"]["vk"] == "act"
+    assert (row()["services"]["vk"], row()["services"]["threads"]) == ("act", "off")
+    db.add(ThreadsChannelAccess(client_id=cid, status="needs_action", reason="token_invalid", user_id="7",
+                                username="one", token_enc=b"x", refreshed_at=now(), expires_at=now()))
+    db.commit()
+    assert (row()["services"]["vk"], row()["services"]["threads"]) == ("act", "act")
 
 
 def test_code_on_site_does_not_hide_the_stopped_article(web, db, monkeypatch):

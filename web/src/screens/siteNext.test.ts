@@ -85,6 +85,8 @@ describe("следующее действие по сайту", () => {
     const services = { yandex: "on", google: "act", site: "on", telegram: "off", vk: "off" } as SiteSummary["services"];
     expect(siteStep(review("me", { services }), member, me("client"))).toEqual(mine);
     expect(siteStep({ ...row("queued"), group: "run", services }, member, me("client")).text).toMatch(/нужно действие/);
+    const threads = { yandex: "on", google: "off", site: "on", telegram: "off", vk: "off", threads: "act" } as SiteSummary["services"];
+    expect(siteStep({ ...row("queued"), group: "run", services: threads }, member, me("client")).text).toMatch(/^Threads: нужно действие/);
     expect(siteStep({ ...row("managed", { who: "team" }), group: "run", services }, member, me("client"))).toEqual({ text: "Подключения и настройку ведет ваш менеджер" });
     // читатель чужого кабинета кнопки не получает
     expect(siteStep(review("client"), member, me("client"))).toEqual({ text: "2 статьи на согласовании" });
@@ -274,7 +276,9 @@ describe("разбор сводки", () => {
     const raw = { id: "p1", group: "act", next: { code: "ok", who: "none" }, services: { yandex: "on", google: "strange" }, articles: { published: 2 } };
     const [site, ...rest] = normalizeSites({ sites: [raw, { ...raw, group: "other" }] });
     expect(rest).toEqual([]);
-    expect(site.services).toEqual({ yandex: "on", google: "unknown", site: "unknown", telegram: "unknown", vk: "unknown" });
+    expect(site.services).toEqual({ yandex: "on", google: "unknown", site: "unknown", telegram: "unknown", vk: "unknown", threads: "off" });
+    // прежний сервер поля не знает: Threads не подключен, а не «нет данных»
+    expect(normalizeSites({ sites: [{ ...raw, services: { threads: "act" } }] })[0].services.threads).toBe("act");
     expect(site.articles).toEqual({ published: 2, in_review: 0 });
     expect(() => normalizeSites({})).toThrow();
   });

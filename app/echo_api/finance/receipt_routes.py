@@ -187,8 +187,9 @@ def queue(admin: Admin = Depends(require_receipts), db: Session = Depends(get_db
 
 
 def _read_failed(db: Session, account: FinAccount) -> bool:
+    """Отказ по одному из счетов (account) сюда не относится, если это не наш: у нашего есть своя пометка."""
     feed = db.get(BankFeed, "bank")
-    return bool(account.bank_error or feed and feed.ledger_error)
+    return bool(account.bank_error or feed and feed.ledger_error not in (None, "account"))
 
 
 @router.get("/waiting", dependencies=[Depends(require_receipts)])

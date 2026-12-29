@@ -13,7 +13,7 @@ from echo_api import domain_moves, hidden_projects
 from echo_api import service_package as sp
 from echo_api.finance import business, commerce, payments
 from echo_api.finance.cost_models import MODEL_KINDS, SiteCost
-from echo_api.finance.models import ClientPayment, FinCategory, FinTransaction
+from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinTransaction
 from echo_api.finance.org_models import Organization, OrganizationLink
 from echo_api.models import AiProbeRun, AiProbeSpend, Article, Client, ServicePackage, ServicePackageEvent, now
 
@@ -54,13 +54,15 @@ def _journal(db, start, end, ids):
     tx = FinTransaction
     bank = {t.id: (t, cat) for t, cat in db.execute(
         select(tx, FinCategory).outerjoin(FinCategory, FinCategory.id == tx.category_id)
-        .options(load_only(tx.id, tx.client_id, tx.amount_minor, tx.occurred_on, tx.currency, tx.deleted_at,
-                           tx.is_manual, tx.direction), load_only(FinCategory.direction))
+        .options(load_only(tx.id, tx.account_id, tx.client_id, tx.amount_minor, tx.occurred_on, tx.currency,
+                           tx.deleted_at, tx.is_manual, tx.direction), load_only(FinCategory.direction))
         .where(tx.occurred_on.between(start, end), tx.currency == "RUB", tx.direction == "out",
                tx.deleted_at.is_(None), tx.is_manual.is_(False), FinCategory.direction.is_distinct_from("transfer"))
         .order_by(tx.occurred_on.desc(), tx.id))}
     # операция скрытого проекта занята его расходом: среди свободных она показала бы, что такой расход есть
     entries, linked = [], set(hidden_operations(db))
+    # счет скрыли из отчетов: расход остается подтвержден его операцией, но новых к ней не предлагаем
+    off = set(db.scalars(select(FinAccount.id).where(FinAccount.hidden_at.is_not(None))))
     for c in db.scalars(select(SiteCost).where(SiteCost.occurred_on.between(start, end))
                         .order_by(SiteCost.occurred_on.desc(), SiteCost.id)):
         if c.client_id is not None and c.client_id not in ids:
@@ -79,7 +81,8 @@ def _journal(db, start, end, ids):
         })
     available = [{"id": str(t.id), "client_id": str(t.client_id) if t.client_id else None,
                   "occurred_on": t.occurred_on.isoformat(), "amount_minor": t.amount_minor}
-                 for t, _ in bank.values() if t.id not in linked and (t.client_id is None or t.client_id in ids)]
+                 for t, _ in bank.values()
+                 if t.id not in linked and t.account_id not in off and (t.client_id is None or t.client_id in ids)]
     return entries, available
 
 

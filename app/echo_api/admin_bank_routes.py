@@ -36,9 +36,14 @@ class SettingsIn(BaseModel):
     show_payer: StrictBool
 
 
+Keys = Annotated[list[Annotated[str, Field(max_length=16)]], Field(max_length=200)]
+
+
 class AccountsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    keys: list[Annotated[str, Field(max_length=16)]] = Field(max_length=200)
+    keys: Keys  # операции каких счетов получать
+    show: Keys | None = None  # какие видны в «Финансах»; нет: те же
+    notify: Keys | None = None  # о каких писать в Telegram; нет: те же
 
 
 def get_bank_transport():
@@ -76,7 +81,7 @@ def bank_settings(body: SettingsIn, response: Response, admin: Admin = Depends(r
 def bank_accounts(body: AccountsIn, response: Response, admin: Admin = Depends(require_super_fresh),
                   db: Session = Depends(get_db)):
     try:
-        return bank_income.set_accounts(db, admin.user, body.keys)
+        return bank_income.set_accounts(db, admin.user, body.keys, body.show, body.notify)
     except bank_income.FeedError as e:
         db.rollback()
         return _error(response, e.code, 409)

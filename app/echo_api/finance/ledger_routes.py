@@ -27,6 +27,8 @@ from echo_api.finance.models import (
     FinCategory,
     FinImport,
     FinTransaction,
+    on_shown_account,
+    visible,
 )
 from echo_api.finance.payment_routes import (
     _CONTROL,
@@ -57,7 +59,7 @@ def _category_view(c: FinCategory, used: int = 0) -> dict:
 
 def _usage(db: Session) -> dict:
     return dict(db.execute(select(FinTransaction.category_id, func.count())
-                           .where(FinTransaction.category_id.is_not(None), FinTransaction.deleted_at.is_(None))
+                           .where(FinTransaction.category_id.is_not(None), visible())
                            .group_by(FinTransaction.category_id)).all())
 
 
@@ -294,7 +296,7 @@ class Filters:
         import_id: str | None = None,
         q: str | None = Query(None, max_length=100),
     ):
-        self.conds: list[ColumnElement[bool]] = [FinTransaction.deleted_at.is_(None)]
+        self.conds: list[ColumnElement[bool]] = [visible()]
         if account_id:
             self.conds.append(FinTransaction.account_id == _filter_id(account_id))
         if date_from:
@@ -391,7 +393,7 @@ def transactions(
     gone = costs.hidden_operations(db)
     linked = _linked(db, [t.id for t in rows])
     unlabeled = db.scalar(select(func.count()).select_from(FinTransaction).where(
-        FinTransaction.deleted_at.is_(None), _to_label()))
+        visible(), _to_label()))
     return {
         "total": total, "unlabeled": unlabeled,
         "sums": [{"currency": c, "direction": d, "amount_minor": int(s), "count": n} for c, d, s, n in sums],
@@ -483,8 +485,8 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
         note = (body.note or "").strip()
         if _CONTROL.search(note) or _unsafe(note, "\n\t"):
             raise HTTPException(400, "invalid_note")
-    rows = list(db.scalars(select(FinTransaction).where(FinTransaction.id.in_(ids)).order_by(FinTransaction.id)
-                           .with_for_update().execution_options(populate_existing=True)))
+    rows = list(db.scalars(select(FinTransaction).where(FinTransaction.id.in_(ids), on_shown_account())
+                           .order_by(FinTransaction.id).with_for_update().execution_options(populate_existing=True)))
     if len(rows) != len(ids):
         db.rollback()
         raise HTTPException(404, "transaction_not_found")
@@ -554,7 +556,7 @@ def overview_extra(db: Session) -> dict:
     on = reports.today()
     month = reports.dds(db, reports.current_period("month", on), on)
     to_label = db.scalar(select(func.count()).select_from(FinTransaction).where(
-        FinTransaction.deleted_at.is_(None), _to_label()))
+        visible(), _to_label()))
     parsed = db.scalar(select(func.count()).select_from(FinImport).where(FinImport.status == "parsed"))
     stmts = reports.statements(db)
     accounts = {a.id: a for a in db.scalars(select(FinAccount))}

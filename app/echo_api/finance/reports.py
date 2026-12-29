@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import hidden_projects
 from echo_api.finance import payments
-from echo_api.finance.models import FinAccount, FinCategory, FinImport, FinTransaction
+from echo_api.finance.models import FinAccount, FinCategory, FinImport, FinTransaction, visible
 from echo_api.finance.payments import MSK, merged
 from echo_api.models import Client
 
@@ -277,8 +277,7 @@ def _grouped(db: Session, start: date, end: date):
     return db.execute(
         select(FinTransaction.account_id, FinTransaction.currency, FinTransaction.direction,
                FinTransaction.category_id, func.sum(FinTransaction.amount_minor), func.count())
-        .where(FinTransaction.deleted_at.is_(None), FinTransaction.occurred_on >= start,
-               FinTransaction.occurred_on <= end)
+        .where(visible(), FinTransaction.occurred_on >= start, FinTransaction.occurred_on <= end)
         .group_by(FinTransaction.account_id, FinTransaction.currency, FinTransaction.direction,
                   FinTransaction.category_id)).all()
 
@@ -427,16 +426,16 @@ def dds_compare(db: Session, period: Period, on: date | None = None) -> dict:
 # --- приходы по клиентам -------------------------------------------------------------------------------------
 
 def income_by_client(db: Session, year: int, on: date | None = None) -> dict:
-    """Клиент x месяц за год: приходы (direction in, не удаленные, кроме переводов между своими счетами), число
-    платежей, дата последнего. Строка «Без клиента» показывает неразмеченное; доля неразмеченного считается от всех
-    приходов валюты. Валюты не смешиваются."""
+    """Клиент x месяц за год: приходы видимых счетов (direction in, не удаленные, кроме переводов между своими
+    счетами), число платежей, дата последнего. Строка «Без клиента» показывает неразмеченное; доля неразмеченного
+    считается от всех приходов валюты. Валюты не смешиваются."""
     on = on or today()
     start, end = date(year, 1, 1), date(year, 12, 31)
     transfer_ids = [c.id for c in db.scalars(select(FinCategory).where(FinCategory.direction == "transfer"))]
     month = func.extract("month", FinTransaction.occurred_on)
     q = (select(FinTransaction.currency, FinTransaction.client_id, month, func.sum(FinTransaction.amount_minor),
                 func.count(), func.max(FinTransaction.occurred_on))
-         .where(FinTransaction.deleted_at.is_(None), FinTransaction.direction == "in",
+         .where(visible(), FinTransaction.direction == "in",
                 FinTransaction.occurred_on >= start, FinTransaction.occurred_on <= end)
          .group_by(FinTransaction.currency, FinTransaction.client_id, month))
     if transfer_ids:

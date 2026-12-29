@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from echo_api.finance.models import ClientPayment, FinTransaction
+from echo_api.finance.models import ClientPayment, FinTransaction, visible
 from echo_api.models import AppUser, Client, Membership, ServicePackage, Site
 
 MSK = ZoneInfo("Europe/Moscow")
@@ -210,6 +210,6 @@ def candidate_transactions(db: Session, client_id: uuid.UUID, limit: int = 50) -
     return list(db.scalars(
         select(FinTransaction)
         .where(FinTransaction.client_id == client_id, FinTransaction.direction == "in",
-               FinTransaction.deleted_at.is_(None), FinTransaction.id.not_in(linked_transaction_ids(db)))
+               visible(), FinTransaction.id.not_in(linked_transaction_ids(db)))
         .order_by(FinTransaction.occurred_on.desc(), FinTransaction.id)
         .limit(limit)))

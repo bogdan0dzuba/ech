@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { BankCode, BankIncome as Feed } from "../api/types";
+import type { BankCode, BankIncome as Feed, BankPick } from "../api/types";
 import { ConfirmOff } from "../ui/ConfirmOff";
 import { Badge, Banner, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
@@ -39,6 +39,18 @@ function accountProblem(a: Feed["accounts"][number]): string {
   return "банк не дает выписку по этому счету";
 }
 
+/** Три независимые галочки счета: название колонки, подпись для читалок экрана. */
+const COLUMNS: { id: keyof BankPick; title: string; label: string }[] = [
+  { id: "keys", title: "Получать", label: "получать операции из банка" },
+  { id: "show", title: "Показывать", label: "показывать в «Финансах»" },
+  { id: "notify", title: "Писать", label: "писать о приходах в Telegram" },
+];
+
+function savedPick(accounts: Feed["accounts"]): BankPick {
+  const keys = (on: (a: Feed["accounts"][number]) => boolean) => accounts.filter(on).map((a) => a.key);
+  return { keys: keys((a) => a.picked), show: keys((a) => a.shown), notify: keys((a) => a.notify) };
+}
+
 /** Приходы на счет компании в Telegram: личный чат, группа или ее тема (Issue #1595). Токен живет только в поле формы, обратно сервер его не отдает. */
 export default function BankIncome({ onReauth, botReady }: { onReauth: () => void; botReady: boolean }) {
   const api = useApi();
@@ -54,7 +66,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   const [code, setCode] = useState<BankCode | null>(null);
   const [topic, setTopic] = useState(false); // открыто поле ссылки на тему
   const [confirmOff, setConfirmOff] = useState(false);
-  const [pick, setPick] = useState<string[] | null>(null); // несохраненные галочки счетов
+  const [pick, setPick] = useState<BankPick | null>(null); // несохраненные галочки счетов
   const [checked, setChecked] = useState<Feed["checked"] | null>(null);
   const [dropped, setDropped] = useState(false);
 
@@ -132,18 +144,21 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   });
 
   const problem = feed ? bankProblem(feed) : null;
-  const saved = (feed?.accounts ?? []).filter((a) => a.picked).map((a) => a.key);
+  const saved = savedPick(feed?.accounts ?? []);
   const picked = pick ?? saved;
-  const pickChanged = picked.length !== saved.length || picked.some((k) => !saved.includes(k));
+  const pickChanged = COLUMNS.some(({ id }) => picked[id].length !== saved[id].length || picked[id].some((k) => !saved[id].includes(k)));
+  const empty = !picked.keys.length || !picked.show.length;
+  const stale = picked.show.some((k) => !picked.keys.includes(k)); // в отчетах есть счет, чьих новых операций не будет
+  const silent = feed?.linked === true && feed.accounts.length > 0 && !saved.notify.length;
   const on = feed?.configured === true && feed.linked;
   const showForm = feed !== null && (!feed.configured || editing);
   return (
     <section ref={root} className="card stack page-anchor" aria-labelledby="bi-h">
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id="bi-h">Приходы на счет</h2>
-        {feed && <Badge tone={problem ? "crit" : on ? "ok" : undefined}>{problem ? "Есть ошибка" : on ? "Включены" : "Не подключены"}</Badge>}
+        {feed && <Badge tone={problem ? "crit" : on && !silent ? "ok" : undefined}>{problem ? "Есть ошибка" : silent ? "Без сообщений" : on ? "Включены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Бот пишет в Telegram, когда на счет в Т-Банке приходят деньги, кроме переводов между своими счетами. Операции сами попадают в <Link to="/admin/finance/transactions">«Финансы»</Link>, их видят все, кому открыт этот раздел.</p>
+      <p className="small muted">Бот пишет в Telegram, когда на счет в Т-Банке приходят деньги, кроме переводов между своими счетами. Операции счетов с галочками «Получать» и «Показывать» сами попадают в <Link to="/admin/finance/transactions">«Финансы»</Link>, их видят все, кому открыт этот раздел.</p>
       {loadError && (
         <Banner kind="warn">
           {loadError} <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button>
@@ -156,23 +171,34 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
       {feed?.configured && (
         <>
           <fieldset className="stack plain-set">
-            <legend className="small muted">Какие счета вести</legend>
-            {feed.accounts.map((a) => (
-              <label className="check-row" key={a.key}>
-                <input type="checkbox" checked={picked.includes(a.key)} disabled={busy}
-                  onChange={(e) => setPick(e.target.checked ? [...picked, a.key] : picked.filter((k) => k !== a.key))} />
-                <span>
-                  {a.name}{a.last4 && `, …${a.last4}`}
-                  {a.picked && a.error && ` (${accountProblem(a)})`}
-                </span>
-              </label>
-            ))}
+            <legend className="small muted">Что делать с каждым счетом: получать операции из банка, показывать в «Финансах», писать о приходах в Telegram</legend>
+            <table className="pick-table">
+              <thead><tr><th scope="col">Счет</th>{COLUMNS.map((c) => <th scope="col" key={c.id}>{c.title}</th>)}</tr></thead>
+              <tbody>
+                {feed.accounts.map((a) => {
+                  const name = `${a.name}${a.last4 && `, …${a.last4}`}`;
+                  return (
+                    <tr key={a.key}>
+                      <th scope="row">{name}{(a.picked || a.notify) && a.error && ` (${accountProblem(a)})`}</th>
+                      {COLUMNS.map(({ id, label }) => (
+                        <td key={id}>
+                          <label><input type="checkbox" aria-label={`${name}: ${label}`} checked={picked[id].includes(a.key)} disabled={busy}
+                            onChange={(e) => setPick({ ...picked, [id]: e.target.checked ? [...picked[id], a.key] : picked[id].filter((k) => k !== a.key) })} /></label>
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </fieldset>
           {pickChanged && (
             <div className="stack">
-              <p className="small muted">Операции счетов без галочки уйдут из «Финансов», бот о них не пишет. Вернете галочку, вернутся и операции с разметкой. Если останется один счет, его движение увидят те, кому открыт раздел «Прибыль и счет Echo AI».</p>
+              <p className="small muted">Полученные операции, разметка и связи с оплатами сохраняются при любом выборе. Если показывать один счет, его движение увидят те, кому открыт раздел «Прибыль и счет Echo AI».</p>
+              {empty && <p className="small">Отметьте хотя бы один счет в «Получать» и в «Показывать».</p>}
+              {!empty && stale && <p className="small">Счет без «Получать» останется в отчетах без новых операций, и отчеты будут неполными.</p>}
               <div className="row">
-                <button type="button" className="btn admin sm" disabled={busy || picked.length === 0} onClick={() => void act(async () => {
+                <button type="button" className="btn admin sm" disabled={busy || empty} onClick={() => void act(async () => {
                   const f = await api.setBankAccounts(picked);
                   if (!alive.current) return;
                   setFeed(f);
@@ -194,7 +220,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
             </Banner>
           )}
           {!feed.linked && feed.missed_since && (
-            <Banner kind="warn">Чат отключен. Приходы с {fmtDateTime(feed.missed_since)} в Telegram не придут, даже когда вы подключите чат снова. Они есть в <Link to="/admin/finance/transactions">«Финансах»</Link>.</Banner>
+            <Banner kind="warn">Чат отключен. Приходы с {fmtDateTime(feed.missed_since)} в Telegram не придут, даже когда вы подключите чат снова. Смотрите их в Т-Бизнесе или в <Link to="/admin/finance/transactions">«Финансах»</Link>.</Banner>
           )}
           {feed.linked && (
             <p className="small">{!feed.group ? "Бот пишет в личный чат." : feed.topic === null ? "Бот пишет в общий чат группы." : `Бот пишет в тему № ${feed.topic} группы.`}</p>

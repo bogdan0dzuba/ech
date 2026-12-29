@@ -561,8 +561,8 @@ def test_cover_of_the_previous_file_is_not_shown(page, db):
     """Клиент нарисовал свою поверх обложки, потом приняли новый файл без обложки: прежней у статьи уже нет."""
     web, client, aid = page
     first = drawing("PNG", (800, 600), "green")
-    was = content.ImportedMedia(name="plan.png", role="cover", alt="План кухни", mime="image/png", width=800, height=600,
-                                size=len(first), sha256=hashlib.sha256(first).hexdigest(), data=first)
+    was = content.ImportedMedia(name="plan.png", role="cover", alt="План кухни", mime="image/png", width=800,
+                                height=600, size=len(first), sha256=hashlib.sha256(first).hexdigest(), data=first)
     content.import_article(db, client.id, dataclasses.replace(file(MD + "\n\nНовое."), media=(was,)), now=T0)
     db.commit()
     ask(web, aid, Draw(), channel="site")

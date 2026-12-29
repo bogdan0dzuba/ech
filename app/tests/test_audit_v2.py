@@ -76,7 +76,7 @@ def test_full_report_after_lead_has_page_urls_and_all_checks(pub, db, cprober, m
     full = unlock(pub, db, d["key"], monkeypatch)
     assert full["locked"] is False and full["full"]["totals"]["checks"] == 13 and full["pages"]["scope"] == "all"
     assert full["pages"]["checked"] == 30 and full["pages"]["total"] == 120 or full["pages"]["total"] >= 30
-    assert full["full"]["pending"][0]["id"] == "ai_mentions"  # платная AI-видимость не выполняется
+    assert full["full"]["pending"] == []  # платная AI-видимость не выполняется
 
 
 def test_two_phases_site_checks_visible_while_pages_run(pub, db, cprober):

@@ -5,6 +5,7 @@
 """
 import io
 import pathlib
+from datetime import datetime
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -14,6 +15,8 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer
+
+from echo_api import audit_activity
 
 FONTS = pathlib.Path(__file__).parent / "assets" / "fonts"
 LABELS = {"ok": "В порядке", "problem": "Проблема", "no_data": "Нет данных"}
@@ -38,6 +41,13 @@ def _t(value) -> str:
     return escape(str(value if value is not None else ""))
 
 
+def _when(checked_at: str | None) -> str:
+    """2026-12-29T21:17:00Z -> 30.12.2026, 00:17 по Москве."""
+    if not checked_at:
+        return "нет данных"
+    return datetime.fromisoformat(checked_at).astimezone(audit_activity.MSK).strftime("%d.%m.%Y, %H:%M по Москве")
+
+
 SEV = {"error": "ошибка", "warning": "предупреждение", "info": "справка"}
 
 
@@ -56,8 +66,7 @@ def render(host: str, checked_at: str | None, site_status: str | None, data: dic
                             bottomMargin=18 * mm, title="Аудит сайта %s" % host, author="Echo AI")
     t = data["totals"]
     story = [Paragraph("Аудит сайта %s" % _t(host), h1),
-             Paragraph("Дата проверки: %s (UTC). Проверка одной страницы и служебных файлов сайта, один запрос с сервера "
-                       "Echo AI." % _t(checked_at or "нет данных"), meta), Spacer(1, 6 * mm)]
+             Paragraph("Дата проверки: %s." % _t(_when(checked_at)), meta), Spacer(1, 6 * mm)]
     totals_line = "Проверок: %d. В порядке: %d. Проблем: %d. Нет данных: %d." % (t["checks"], t["ok"], t["problems"], t["no_data"])
     story.append(Paragraph(_t(totals_line), body))
     if SITE.get(site_status):
@@ -96,7 +105,7 @@ def render(host: str, checked_at: str | None, site_status: str | None, data: dic
         for i in pages.get("issues") or []:
             story.append(Paragraph("%s (%s): %d стр." % (_t(i["title"]), SEV.get(i["severity"], ""), i["count"]), body))
             if full and i.get("pages"):
-                story.append(Paragraph(_t(", ".join(i["pages"][:10]) + (" и еще %d" % (i["count"] - 10) if i["count"] > 10 else "")), small))
+                story.append(Paragraph(_t("; ".join(i["pages"][:10]) + (" и еще %d" % (i["count"] - 10) if i["count"] > 10 else "")), small))
             if full and i.get("fix"):
                 story.append(Paragraph("<b>Что исправить:</b> %s" % _t(i["fix"]), small))
     if not full and t["hidden"]:

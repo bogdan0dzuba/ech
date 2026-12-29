@@ -64,6 +64,11 @@ def in_blog(url: str) -> bool:
     return bool(found and found.string[found.end():].strip("/"))
 
 
+def is_listing(url: str) -> bool:
+    """Вторая и следующие страницы списка: /page/2, ?PAGEN_1=2."""
+    return bool(_LISTING.search(url))
+
+
 def _nothing_fresh_left(crawl: dict, today: date) -> bool:
     """Обход остановился на пределе, но карта сайта прочитана вся и свежих статей среди непрочитанного нет. Адрес вне
     карты может быть статьей, даже если не похож на блог. Карте верим, пока прочитанные статьи ей не противоречат."""

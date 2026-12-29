@@ -657,7 +657,7 @@ function mockAuditReport(unlocked: boolean): AuditReportDetail {
     },
     progress: null,
     preview: unlocked ? null : { checks: teaser, totals: { ...totals, shown: 3, hidden: 1 } },
-    full: unlocked ? { checks: AUDIT_CHECKS, pending: [{ id: "ai_mentions", title: "Упоминают ли ваш сайт нейросети" }], totals } : null,
+    full: unlocked ? { checks: AUDIT_CHECKS, pending: [], totals } : null,
   };
 }
 /** Карточка статьи для демо (GET /api/articles/{id}/card). Числа демонстрационные: в боевой сборке mock не подключается. */

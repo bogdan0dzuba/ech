@@ -46,7 +46,9 @@ describe("Улучшили сами", () => {
     show({ ...demoPageImprove(), running: false });
     const text = (await box()).textContent!;
     expect(text).toContain("Сравнение чисел сейчас приостановлено.");
-    expect(text).not.toContain("посчитаем");
+    expect(text).toContain("сравнение приостановлено: 1.");
+    expect(text).not.toMatch(/посчитаем|ждем чисел/);
+    for (const wordpress of [true, false]) expect(improveText(page({ status: "returning", result: "worse", wordpress }), false)).toContain("пока не вернули");
   });
 
   it("прежний ответ сервера без этого поля: улучшение идет", () => {

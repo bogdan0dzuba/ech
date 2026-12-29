@@ -685,6 +685,15 @@ def _link_target(site: Site, raw) -> tuple[str, str]:
         raise Refused(code, e.status) from None
 
 
+def _mark_off(adapter, until) -> str | None:
+    """Отметку «старые записи» могли снять на сайте. Чужую запись без нее не пустит сам WordPress, а нашу пустит, поэтому
+    перед правкой нашей без человека спрашиваем права. Код отказа или None; EditError: сайт не ответил понятно."""
+    may = adapter.check_access(deadline=until)
+    if may.problem:
+        raise EditError(may.problem)
+    return None if may.can_reconcile else "no_right"
+
+
 def _find_old(db: Session, client_id, site: Site, adapter, url: str, slug: str, text: bool = False,
               ours: bool = False) -> PostState:
     """Старая запись по адресу. Адрес сверяем целиком: slug совпадает и у перевода, и у записи из другой рубрики.
@@ -721,6 +730,8 @@ def _find_old(db: Session, client_id, site: Site, adapter, url: str, slug: str, 
         raise Refused(code)
     if st.has_marker and not mine:  # выпустил Echo AI, а публикации уже нет (перенос, другой проект): это не старая запись клиента
         raise Refused("our_post")
+    if mine and (code := _mark_off(adapter, until)):
+        raise Refused(code)
     if (ours or not text) and not adapter.keeps_text(deadline=until):  # о ссылке плагин спросит _find_link
         raise Refused("plugin_needed")
     return st
@@ -1189,11 +1200,8 @@ def _would_cut(edit: SiteEdit, adapter) -> str | None:
             return None if code == "builder" and edit.phase != "apply" else code
         if not adapter.keeps_text(deadline=adapter.deadline_in(CALL_DEADLINE)):
             return "plugin_needed"
-        # чужую запись без отметки «старые записи» не пустит сам WordPress, а свою пустит: отметку могли снять на сайте
-        if edit.publication_id is not None and edit.phase == "apply":
-            may = adapter.check_access(deadline=adapter.deadline_in(CALL_DEADLINE))
-            return "read_" + may.problem if may.problem else None if may.can_reconcile else "no_right"
-        return None
+        ours = edit.publication_id is not None and edit.phase == "apply"
+        return _mark_off(adapter, adapter.deadline_in(CALL_DEADLINE)) if ours else None
     except EditError as e:
         return "read_" + e.code
 

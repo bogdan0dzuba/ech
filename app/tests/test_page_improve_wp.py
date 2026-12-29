@@ -799,40 +799,45 @@ def test_article_of_two_projects_is_left_alone(st):
     assert rows(st, post["link"])[0].reason == "other_project"
 
 
-def test_mark_taken_off_on_the_site_stops_our_article_too(st):
-    """Свою статью WordPress дал бы изменить и без отметки, а у нас она числится, пока доступ не проверят."""
+def ours_ready(st):
+    """Для слабой статьи Echo AI текст готов."""
     post, _ = published(st)
     numbers(st, URL, 400, 40, since=31)
     numbers(st, post["link"], 1000, 5, since=31)
     step(st)
     answer(st, post["link"])
-    st.fake.right = False
-    step(st)
-    edit = edits(st)[0]
-    assert (edit.status, edit.error) == ("failed", "no_right")
-    assert st.fake.writes == [] and post["title"]["raw"] == "Кухни"
-    step(st)
-    row = rows(st, post["link"])[0]
-    assert (row.status, row.reason) == ("stopped", "no_right")
+    return post
 
 
-def test_site_that_does_not_tell_the_rights_is_not_written_to(st):
-    post, _ = published(st)
-    numbers(st, URL, 400, 40, since=31)
-    numbers(st, post["link"], 1000, 5, since=31)
+@pytest.mark.parametrize("right", [False, None])
+def test_mark_taken_off_on_the_site_stops_our_article_too(st, right):
+    """Свою статью WordPress дал бы изменить и без отметки, а у нас она числится, пока доступ не проверят. None: сайт не
+    ответил о правах. Отметку вернули: правка идет дальше, паузы на неделю нет."""
+    post = ours_ready(st)
+    st.fake.right = right
     step(st)
-    answer(st, post["link"])
-    st.fake.right = None
+    assert edits(st) == [] and st.fake.writes == [] and rows(st, post["link"])[0].status == "ready"
+    st.fake.right = True
     step(st)
-    assert edits(st)[0].error == "read_unexpected" and st.fake.writes == []
+    assert post["title"]["raw"] == NEW
+
+
+@pytest.mark.parametrize("right,error", [(False, "no_right"), (None, "read_unexpected")])
+def test_mark_taken_off_just_before_the_write(st, right, error):
+    post = ours_ready(st)
+
+    class Later:
+        def submit(self, fn):
+            st.fake.right = right
+            fn()
+    st.wp = iw.Deps(st.wp.editor, Later(), st.fake.head)
+    step(st)
+    assert (edits(st)[0].status, edits(st)[0].error) == ("failed", error) and st.fake.writes == []
+    assert post["title"]["raw"] == "Кухни"
 
 
 def test_title_of_our_article_goes_back_without_the_mark(st):
-    post, _ = published(st)
-    numbers(st, URL, 400, 40, since=31)
-    numbers(st, post["link"], 1000, 5, since=31)
-    step(st)
-    answer(st, post["link"])
+    post = ours_ready(st)
     step(st)
     assert post["title"]["raw"] == NEW
     st.fake.right = False

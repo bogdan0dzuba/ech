@@ -38,6 +38,7 @@ function postText(p: ImprovedPage): string | null {
 
 /** Что стало со страницей: словами и без вывода, которого числа не доказывают. */
 export function improveText(p: ImprovedPage, running = true): string {
+  if (!running && p.status === "returning") return "Прежний заголовок пока не вернули: улучшение страниц приостановлено.";
   const post = p.wordpress ? postText(p) : null;
   if (post) return post;
   if (p.status === "applying") return "Правку отправили в репозиторий, ждем, когда новый заголовок появится на сайте.";
@@ -54,8 +55,8 @@ export function improveText(p: ImprovedPage, running = true): string {
 }
 
 /** Сколько страниц с каким исходом: одна страница в одном числе. */
-function summary(c: PageImprove["counts"]): string {
-  const parts = [c.better && `нажимают чаще: ${c.better}`, c.returned && `вернули прежний: ${c.returned}`, c.waiting && `ждем чисел: ${c.waiting}`].filter(Boolean);
+function summary({ counts: c, running }: PageImprove): string {
+  const parts = [c.better && `нажимают чаще: ${c.better}`, c.returned && `вернули прежний: ${c.returned}`, c.waiting && `${running ? "ждем чисел" : "сравнение приостановлено"}: ${c.waiting}`].filter(Boolean);
   return `${plural(c.total, "страница", "страницы", "страниц")}${parts.length ? `, ${parts.join(", ")}` : ""}.`;
 }
 
@@ -77,7 +78,7 @@ function Improved({ data }: { data: PageImprove }) {
   }
   return (
     <div className="stack" data-role="improved">
-      <p><b>Заголовки улучшили сами:</b> {summary(data.counts)}</p>
+      <p><b>Заголовки улучшили сами:</b> {summary(data)}</p>
       <details>
         <summary>Что было и что стало</summary>
         <ul className="stack small" style={{ margin: "8px 0 0", paddingLeft: 18 }}>

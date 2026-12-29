@@ -243,7 +243,10 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         return ImportResult("created", art.id, refused_channels=refused)
 
     site = _pub(db, art.id, "site")
-    article_changed = art.content_sha256 != item.content_sha256
+    if not _started(site) and _kept_by_client(db, art, item, now):  # статью переделал клиент (rewrite_site.py)
+        return ImportResult("unchanged", art.id, refused_channels=_sync_variants(
+            db, client_id, art, item, now, article_changed=False, need_check=need_check))
+    article_changed = (art.source_sha256 or art.content_sha256) != item.content_sha256
     if article_changed:
         if _started(site):
             _stop_auto_merge(db, client_id, site, now, "article_changed")
@@ -251,7 +254,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         audit(db, client_id, "article_content_changed", role="system", object_id=art.id, now=now,
               old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None,
               merge_sha=item.merge_sha, ymyl=item.ymyl)
-        art.title, art.html, art.content_sha256 = item.title, item.html, item.content_sha256
+        art.title, art.html, art.content_sha256, art.source_sha256 = item.title, item.html, item.content_sha256, None
         art.body_md = item.body_md
         _put_media(db, client_id, art.id, item.media, now)
         art.meta_description, art.segment = item.meta_description, item.segment
@@ -260,7 +263,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
         art.publish_after, art.price_sha = item.publish_after, _price_sha(db, client_id, item)
         art.status, art.updated_at = "in_review", now
-    else:
+    elif art.source_sha256 is None:
         if art.body_md != item.body_md:
             art.body_md = item.body_md  # статья импортирована до миграции 0073: тот же файл, тот же хеш, текст для каналов дописан
         if _media_differs(db, client_id, art.id, item.media):
@@ -290,6 +293,18 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     if readmitted:
         return ImportResult("readmitted", art.id, "withdrawn")
     return ImportResult("unchanged", art.id)
+
+
+def _kept_by_client(db: Session, art: Article, item, now: datetime) -> bool:
+    """Файл из репозитория не заменяет текст, который переделал клиент. Статью сняли или клиент попросил правки у нас:
+    новую версию берем, прежняя правка клиента устарела."""
+    if art.source_sha256 is None or art.withdrawn_at is not None or art.status not in ("in_review", "approved"):
+        return False
+    if art.source_sha256 != item.content_sha256:
+        art.source_sha256 = item.content_sha256
+        audit(db, art.client_id, "article_kept_by_client", role="system", object_id=art.id, now=now,
+              new_sha=item.content_sha256, merge_sha=item.merge_sha)
+    return True
 
 
 # событие журнала: категория и коммит версии, принятой раньше, чем журнал стал их хранить (решение 1364)

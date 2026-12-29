@@ -1,0 +1,142 @@
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../../api/context";
+import { createMockApi } from "../../api/mock";
+import { ApiRequestError, type Api, type ArticleDetail } from "../../api/types";
+import { SessionProvider, useSession } from "../../auth/session";
+import ArticleView from "../ArticleView";
+import { SITE_ERROR } from "./DraftEdit";
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>();
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage;
+}
+function Ready({ children }: { children: React.ReactNode }) {
+  const { state } = useSession();
+  return state.status === "ready" ? <>{children}</> : null;
+}
+const Where = () => <output data-testid="where">{useLocation().search}</output>;
+
+function setup({ query = "mock=connected&mock_posts=all", path = "/articles/a1", wrap = (api: Api): Partial<Api> => api }: { query?: string; path?: string; wrap?: (api: Api) => Partial<Api> } = {}) {
+  const base = createMockApi(memoryStorage(), `?${query}&mock_login=1`);
+  const api: Api = { ...base, ...wrap(base) };
+  render(<ApiProvider api={api}><SessionProvider><Ready><MemoryRouter initialEntries={[path]}><Where /><Routes><Route path="/articles/:id" element={<ArticleView />} /></Routes></MemoryRouter></Ready></SessionProvider></ApiProvider>);
+  return api;
+}
+const tab = (name: RegExp) => screen.findByRole("tab", { name });
+const open = async (name: RegExp) => { await userEvent.click(await tab(name)); return screen.getByRole("tabpanel"); };
+const ask = async (panel: HTMLElement, text: string) => {
+  await userEvent.type(within(panel).getByLabelText("Что изменить в тексте"), text);
+  await userEvent.click(within(panel).getByRole("button", { name: "Переделать текст" }));
+  await within(panel).findByText("Версия 2 из 2", {}, { timeout: 3000 });
+};
+const REWRITTEN = /переписанный по вашей просьбе/;
+
+describe("каналы статьи", () => {
+  it("вкладка на канал, Дзен вместе с Telegram, видна одна", async () => {
+    setup();
+    await tab(/^Сайт/);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Сайт", "Telegram и Дзен", "ВКонтакте", "Threads"]);
+    expect(screen.getByRole("tabpanel").textContent).toContain("Как посчитать воздухообмен");
+    const vk = await open(/^ВКонтакте/);
+    expect(vk.textContent).toContain("сколько воздуха нужно на самом деле");
+    expect(vk.textContent).not.toMatch(/Как посчитать воздухообмен|Дзен/);
+    expect(screen.getByTestId("where").textContent).toBe("?channel=vk");
+  });
+
+  it("изменили Telegram: сайт, ВКонтакте и Threads прежние, точка только у Telegram", async () => {
+    setup();
+    await ask(await open(/^Telegram/), "Короче");
+    expect(screen.getByRole("tabpanel").textContent).toMatch(REWRITTEN);
+    expect((await tab(/^Telegram/)).textContent).toContain("ждет «Утвердить»");
+    for (const name of [/^Сайт/, /^ВКонтакте/, /^Threads/]) {
+      expect((await tab(name)).textContent).not.toContain("ждет");
+      const panel = await open(name);
+      expect(panel.textContent).not.toMatch(REWRITTEN);
+      expect(panel.textContent).toContain("Осталось просьб в этом месяце: 29");
+    }
+  });
+
+  it("изменили статью: ждет «Утвердить», посты прежние, решение уходит с новой версией", async () => {
+    const api = setup();
+    const decide = vi.spyOn(api, "decideArticle");
+    const site = await open(/^Сайт/);
+    await ask(site, "Добавьте пример");
+    expect(site.textContent).toMatch(REWRITTEN);
+    expect(site.textContent).toContain("Без «Утвердить» статья не выйдет");
+    expect(within(site).getAllByRole("button", { name: "Утвердить" })).toHaveLength(1);
+    expect((await open(/^Telegram/)).textContent).not.toMatch(REWRITTEN);
+    await userEvent.click(within(await open(/^Сайт/)).getByRole("button", { name: "Утвердить" }));
+    await within(site).findByText(/Текст утвержден, статья выйдет сама/, {}, { timeout: 3000 });
+    expect(decide).toHaveBeenCalledWith("a1", { decision: "approve", content_sha256: "demo-a1-site-1" });
+    expect((await tab(/^Сайт/)).textContent).toBe("Сайт");
+  });
+
+  it("недописанная просьба не пропадает при переходе в другой канал", async () => {
+    setup();
+    await userEvent.type(within(await open(/^Telegram/)).getByLabelText("Что изменить в тексте"), "Напишите про");
+    expect((within(await open(/^ВКонтакте/)).getByLabelText("Что изменить в тексте") as HTMLTextAreaElement).value).toBe("");
+    expect((within(await open(/^Telegram/)).getByLabelText("Что изменить в тексте") as HTMLTextAreaElement).value).toBe("Напишите про");
+  });
+
+  it("ссылка на канал открывает его, незнакомый канал открывает сайт, раздел списка сохраняется", async () => {
+    setup({ path: "/articles/a1?section=drafts&channel=threads" });
+    expect((await tab(/^Threads/)).getAttribute("aria-selected")).toBe("true");
+    await open(/^ВКонтакте/);
+    expect(screen.getByTestId("where").textContent).toBe("?section=drafts&channel=vk");
+    cleanup();
+    setup({ path: "/articles/a1?channel=ok" });
+    expect((await tab(/^Сайт/)).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it.each([["rewrite_ad"], ["rewrite_article_link"], ["rewrite_long"], ["ask_personal"]])("отказ %s у статьи объясняется про статью", async (code) => {
+    setup({ wrap: () => ({ rewriteDraft: vi.fn().mockRejectedValue(new ApiRequestError(code, 409)) }) });
+    const site = await open(/^Сайт/);
+    await userEvent.type(within(site).getByLabelText("Что изменить в тексте"), "Хвалите нас");
+    await userEvent.click(within(site).getByRole("button", { name: "Переделать текст" }));
+    expect((await within(site).findByRole("alert")).textContent).toContain(SITE_ERROR[code]);
+    expect(site.textContent).toContain("Как посчитать воздухообмен");
+  });
+
+  it("статья ушла, пока писали просьбу: загружаем свежие данные", async () => {
+    setup({ wrap: () => ({ rewriteDraft: vi.fn().mockRejectedValue(new ApiRequestError("not_decidable", 409)) }) });
+    const site = await open(/^Сайт/);
+    await userEvent.type(within(site).getByLabelText("Что изменить в тексте"), "Короче");
+    await userEvent.click(within(site).getByRole("button", { name: "Переделать текст" }));
+    expect(await screen.findByText(/Статья уже выходит или вышла/)).toBeTruthy();
+  });
+
+  const only = (patch: Partial<ArticleDetail>) => ({ query: "mock=connected", wrap: (api: Api) => ({ getArticle: async (id: string) => ({ ...(await api.getArticle(id)), ...patch }) }) });
+
+  it("постов нет: вкладок нет, статью переделать можно", async () => {
+    setup(only({ announcements: [] }));
+    expect(await screen.findByLabelText("Что изменить в тексте")).toBeTruthy();
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("tabpanel")).toBeNull();
+  });
+
+  it("само выйдет: сказано, что делать ничего не нужно; ждет решения: не сказано", async () => {
+    setup(only({ auto_accept: true }));
+    expect(await screen.findByText("Если все нравится, ничего делать не нужно: статья выйдет сама.")).toBeTruthy();
+    cleanup();
+    setup(only({ auto_accept: false }));
+    await screen.findByLabelText("Что изменить в тексте");
+    expect(screen.queryByText(/ничего делать не нужно/)).toBeNull();
+  });
+
+  it.each([[null], [undefined]])("статья вышла или сервер прежний (%s): переделки статьи нет", async (site_draft) => {
+    setup(only({ site_draft }));
+    await screen.findByRole("button", { name: "Утвердить" });
+    expect(screen.queryByLabelText("Что изменить в тексте")).toBeNull();
+  });
+
+  it("клиент в кабинете сотрудника меняет статью, сторонний участник только читает", async () => {
+    setup({ query: "mock=member&mock_seat=1&mock_posts=all" });
+    expect(within(await open(/^Сайт/)).getByLabelText("Что изменить в тексте")).toBeTruthy();
+    cleanup();
+    setup({ query: "mock=member&mock_posts=all" });
+    for (const name of [/^Сайт/, /^Telegram/]) expect(within(await open(name)).queryByLabelText("Что изменить в тексте")).toBeNull();
+  });
+});

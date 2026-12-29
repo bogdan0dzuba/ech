@@ -10,10 +10,12 @@ import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useA
 import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, releaseStatus, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
-import { Announcements } from "./articles/Announcements";
+import { channelTab, editsDrafts, PostPanel } from "./articles/Announcements";
+import { DraftEdit, SITE_ERROR, useDraftAct } from "./articles/DraftEdit";
 import { heldArticle } from "./articles/heldArticle";
 import { promotionHold } from "./home/PromotionHome";
 import { withContact } from "../ui/contact";
+import { ScrollTabs } from "../ui/ScrollTabs";
 
 /** Картинка статьи из нашей базы. Запрос идет с выбранным проектом вкладки, поэтому файл берется как Blob, а не адресом img. */
 function ArticleImage({ id, name, alt, width, height }: { id: string; name: string; alt: string; width: number; height: number }) {
@@ -170,9 +172,22 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
   );
 }
 
+/** Переделка текста статьи на сайте. Посты соцсетей меняются в своих вкладках. */
+function SiteDraft({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
+  const { busy, error, act } = useDraftAct(SITE_ERROR, onDone, onStale);
+  const d = a.site_draft;
+  if (!d || (!d.can_rewrite && !d.versions.length)) return null;
+  return (
+    <section className="card stack" aria-label="Текст на сайте">
+      {error && <Banner kind="crit">{error}</Banner>}
+      <DraftEdit articleId={a.id} channel="site" d={d} auto={!!a.auto_accept || a.status !== "in_review"} busy={busy} act={act} />
+    </section>
+  );
+}
+
 export default function ArticleView() {
   const { id = "" } = useParams();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const listPath = params.get("section") === "published" ? "/articles?section=published"
     : params.get("section") === "drafts" ? "/articles?section=drafts" : "/articles";
   const api = useApi();
@@ -200,6 +215,14 @@ export default function ArticleView() {
   const saved = (promotionHold(me) || (noticeFor?.id === id && noticeFor.held)) && a.status !== "published" ? heldArticle(a) : null;
   const st = saved?.badge ?? (!decides(me) && needsDecision(a) ? heldArticle(a).badge : workBadge(a));
   const release = releaseStatus(a);
+  const posts = saved ? [] : a.announcements ?? [];
+  const siteWaits = !!a.site_draft?.edited && !a.site_draft.approved;
+  const tabs = [{ id: "site", label: "Сайт", mark: siteWaits ? "ждет «Утвердить»" : undefined }, ...posts.map(channelTab)];
+  const tab = tabs.find((t) => t.id === params.get("channel"))?.id ?? "site";
+  const pick = (channel: string) => setParams((p) => { p.set("channel", channel); return p; }, { replace: true });
+  // Все вкладки остаются на странице: недописанная просьба не пропадает при переходе в другой канал.
+  const panel = (channel: string) => posts.length ? { role: "tabpanel", id: `ch-panel-${channel}`, "aria-labelledby": `ch-${channel}`, hidden: tab !== channel } : {};
+  const reload = (text: string) => { setNoticeFor({ id, text }); setOverride(null); q.retry(); };
   return (
     <>
       <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}>{st !== AUTO_ACCEPT_BADGE && <Badge tone={st.tone}>{st.label}</Badge>}<span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target, a.waits_numbers) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
@@ -258,17 +281,30 @@ export default function ArticleView() {
           )}
         </Banner>
       )}
-      {a.client_comment && <Banner kind="info"><b>{decides(me) ? "Ваш комментарий" : "Комментарий клиента"}:</b> {a.client_comment}</Banner>}
-      <section className="card">
-        {isTeam(me) && <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>}
-        <Body a={a} />
-      </section>
-      {!saved && <Announcements key={`ann-${a.id}`} article={a} onDone={setOverride} onStale={() => { setNoticeFor({ id, text: "Анонс уже отправляется или вышел. Мы обновили данные." }); setOverride(null); q.retry(); }} />}
-      {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
-      {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} onHold={() => {
-        setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });
-        void refreshQuiet();
-      }} />}
+      {posts.length > 0 && (
+        <>
+          <ScrollTabs items={tabs} value={tab} onChange={pick} label="Каналы" idPrefix="ch" />
+          {editsDrafts(me) && <p className="small muted">В каждом канале свой текст. Меняете один, остальные остаются прежними.</p>}
+        </>
+      )}
+      <div className="stack" {...panel("site")}>
+        {a.client_comment && <Banner kind="info"><b>{decides(me) ? "Ваш комментарий" : "Комментарий клиента"}:</b> {a.client_comment}</Banner>}
+        <section className="card">
+          {isTeam(me) && <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>}
+          <Body a={a} />
+        </section>
+        {!saved && editsDrafts(me) && <SiteDraft key={`site-${a.id}`} a={a} onDone={setOverride} onStale={() => reload("Статья уже выходит или вышла. Мы обновили данные.")} />}
+        {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
+        {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={reload} onHold={() => {
+          setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });
+          void refreshQuiet();
+        }} />}
+      </div>
+      {posts.map((p) => (
+        <div key={`${a.id}-${p.channel}`} {...panel(p.channel)}>
+          <PostPanel article={a} a={p} onDone={setOverride} onStale={() => reload("Анонс уже отправляется или вышел. Мы обновили данные.")} />
+        </div>
+      ))}
     </>
   );
 }

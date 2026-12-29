@@ -771,6 +771,8 @@ export interface ArticleDetail extends ArticleSummary {
   content_sha256: string;
   /** Анонсы статьи в каналах клиента (Issue #1131): что уйдет само, вышло или снято. Нет поля: прежний сервер. */
   announcements?: Announcement[];
+  /** Черновик статьи на сайте, который клиент может переделать. null: статья уже ушла. Нет поля: прежний сервер. */
+  site_draft?: PostDraft | null;
 }
 /** text: призыв этого поста; fits false: в пост не поместился, выйдет без него; common: призыв для всех постов сети; last: прошлый призыв, подставить в новый. */
 export interface AnnouncementCall { text: string; fits: boolean; common: string; last: string }

@@ -91,7 +91,7 @@ def topic(db, art) -> str | None:
         AuditLog.action.in_(content.VERSION_EVENTS))
         .order_by(AuditLog.id.desc())).all()
     rows = [(d.get("new_sha" if a == "article_content_changed" else "sha"), d.get("ymyl")) for a, d in known if d]
-    exact = next((y for sha, y in rows if sha == art.content_sha256 and y), None)
+    exact = next((y for sha, y in rows if sha == (art.source_sha256 or art.content_sha256) and y), None)
     if exact:
         return exact
     last = next((y for _, y in rows if y), None)

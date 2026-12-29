@@ -31,7 +31,7 @@
 .ih .audit{max-width:600px;margin-top:28px}.ih .audit-note{color:var(--muted)}
 .ih-grid{display:grid;grid-template-columns:minmax(0,1.04fr) minmax(0,.96fr);gap:56px;align-items:center}
 .ih-grid>*{min-width:0}
-.ih figure{margin:0;position:relative}.ih figcaption{font-size:13px;margin-top:14px;color:var(--faint)}
+.ih figure{margin:0;position:relative}.ih figcaption{font-size:13px;margin-top:14px;color:var(--muted)}
 .ih .arep-scores{grid-template-columns:1fr 1fr}
 .ih-dark{color:#fff}.ih-dark .crumbs,.ih-dark .crumbs a,.ih-dark .lead,.ih-dark .audit-note,.ih-dark figcaption,.ih-dark .audit-prog p{color:var(--i-soft)}
 .ih-dark .link-btn{color:#fff}.ih-dark .audit-msg.err{color:#ffb4ab}
@@ -59,7 +59,7 @@
 .ind{--i-mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M3 10.5l4.5 4.5L17 5.5' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
 .i-text{font-size:18px}.i-text p{margin:0 0 16px}.i-text p:last-child{margin:0}
 .ind .faq summary{font-size:19px}
-.i-cap{font-size:13px;color:var(--faint);margin:12px 0 0}
+.i-cap{font-size:13px;color:var(--muted);margin:12px 0 0}
 
 /* Карточки страниц: у каждой адрес на сайте клиента */
 .i-pages{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
@@ -118,5 +118,5 @@
 .i-tiles{grid-template-columns:minmax(0,1fr)}.i-tile{padding:16px 18px}
 .i-sheet{border:0;border-radius:0;background:none;overflow:visible}.i-sheet table,.i-sheet tbody,.i-sheet tr,.i-sheet td{display:block;width:auto}.i-sheet thead{display:none}
 .i-sheet tr{background:var(--surface);border:1px solid var(--i-line);border-radius:var(--i-r);padding:8px 0;margin-bottom:12px}
-.i-sheet td,.i-sheet td:first-child{width:auto;padding:8px 18px;border:0}.i-sheet td::before{content:attr(data-h);display:block;font-size:13px;font-weight:400;color:var(--faint);margin-bottom:1px}}
+.i-sheet td,.i-sheet td:first-child{width:auto;padding:8px 18px;border:0}.i-sheet td::before{content:attr(data-h);display:block;font-size:13px;font-weight:400;color:var(--muted);margin-bottom:1px}}
 @media(prefers-reduced-motion:reduce){.ind *,.ind *::before,.ind *::after{animation:none!important;transition:none!important}}

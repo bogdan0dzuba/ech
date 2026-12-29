@@ -36,7 +36,8 @@ export function parseSections(md) {
   const kit = safeMarked();
   const block = (tokens) => raw(kit.parser(tokens));
   const inline = (tokens) => raw(kit.Parser.parseInline(tokens, kit.defaults));
-  const plain = (tokens) => String(inline(tokens)).replace(/<[^>]+>/g, '');
+  const bare = (h) => String(h).replace(/<\/(p|li|td|th|tr|pre)>/g, ' ').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  const plain = (tokens) => bare(inline(tokens));
   // «**Направление.** Одна страница…»: название без точки и текст
   const row = (tokens) => ({ title: raw(String(inline(tokens[0].tokens)).replace(/[.,:]$/, '')), text: inline(tokens.slice(1)) });
   const lead = [], parts = [], used = new Set();
@@ -58,7 +59,7 @@ export function parseSections(md) {
     else if (kind === 'faq') {
       s.asks = [];
       for (const t of main) if (t.type === 'heading') s.asks.push({ q: inline(t.tokens), plainQ: plain(t.tokens), tokens: [] }); else s.asks.at(-1).tokens.push(t);
-      s.asks = s.asks.map((x) => ({ ...x, a: block(x.tokens), plainA: String(block(x.tokens)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() }));
+      s.asks = s.asks.map((x) => ({ ...x, a: block(x.tokens), plainA: bare(block(x.tokens)) }));
     } else s.text = block(main);
     return s;
   });
@@ -93,8 +94,8 @@ export function landing(page, pages) {
   const form = (id) => auditForm(id, { button: look.button, hint: look.hint });
   const crumbs = html`<nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Главная</a> / <a href="${INDUSTRIES_PATH}">Отрасли</a> / ${page.short}</nav>`;
   const strip = html`<section class="i-strip"><div class="wrap"><div><h2>${look.strip[0]}</h2><p>${look.strip[1]}</p></div><a class="btn btn-accent btn-lg" href="#audit">${look.button}</a></div></section>`;
-  const mid = sections.length > 3 ? 2 : 1; // призыв после второго раздела: к этому месту понятно, зачем проверка
-  const blocks = sections.map((s, i) => html`${i === mid ? strip : ''}<section class="is is-${s.kind}${i % 2 ? ' is-tint' : ''}"><div class="wrap">${BLOCK[s.kind](s, look)}</div></section>`);
+  const blocks = sections.map((s, i) => html`<section class="is is-${s.kind}${i % 2 ? ' is-tint' : ''}"><div class="wrap">${BLOCK[s.kind](s, look)}</div></section>`);
+  blocks.splice(sections.length > 3 ? 2 : 1, 0, strip); // призыв после второго раздела: к этому месту понятно, зачем проверка
   const near = neighbours(page, pages);
   const asks = sections.flatMap((s) => s.asks ?? []);
   return {

@@ -614,7 +614,7 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:5174/ >/dev/null && up=1 && break; sleep 1; done
           if [ "$up" != 1 ]; then echo "Демо-кабинет не запустился за 30 секунд:"; cat /tmp/vite.log; exit 1; fi
           BASE=http://127.0.0.1:5174 node e2e/run.mjs --shots
-      - name: Сайт и блог клиента с действующей политикой страниц (docs/PAGE-POLICY.md)
+      - name: Сайт и блог клиента с действующей политикой страниц (docs/PAGE-POLICY.md), кнопки и заявка на страницах отраслей
         # один раз на все части: страницы сайта от устройства не зависят
         if: matrix.device == 'desktop' && matrix.part == 1
         working-directory: site
@@ -624,6 +624,7 @@ jobs:
           npm ci
           npm install --no-save playwright@1.66.0
           node e2e/policy.mjs
+          node e2e/industry.mjs
       - name: Скриншоты
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

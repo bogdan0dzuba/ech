@@ -14,7 +14,10 @@
 - после ошибки в проекте повтор часто не сразу, и проходы между повторами пустые. Пустой проход такую ошибку не
   снимает (`empty`), но через `GAP` без новых ошибок счет начинается заново;
 - обход внутри API отмечается на каждом проходе. Отметок нет дольше срока: поток завис или не запущен, это тоже сбой.
-  Замолчали все обходы сразу: не работает само API, об этом сообщает сторож сервера, здесь молчим;
+  Ни один обход не отмечался `DOWN`: не работает само API, об этом сообщает сторож сервера, здесь молчим. Отметки
+  перед простоем стоят не одновременно, поэтому ждать, пока срок выйдет у всех, нельзя (Issue #1811);
+- потеря (`LOST`: отчет собран, но в очередь Telegram не встал) сама не повторяется и не чинится следующим проходом:
+  сообщаем сразу, а удачный проход отметку не стирает, пока команда не узнала (не дольше `GAP`);
 - сообщение одно на сбой, все работы одной таблицей; снова, только когда работа успела получиться. В нем же работы,
   которые падают не первый раз, но срока еще не прошли: причина обычно общая. Не доставлено: повтор раз в `RETRY`;
 - запись итога никогда не роняет саму работу. База недоступна: итог не записан, об этом сообщает `ops/echo-watch`.
@@ -29,7 +32,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Callable, Optional, TypeVar
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, delete, or_, select, update
+from sqlalchemy import and_, case, delete, false, func, not_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from echo_api import alerts, tg_format
@@ -44,6 +47,8 @@ GAP = timedelta(hours=26)  # ошибки реже этого не один сб
 ENOUGH = 3  # столько ошибок подряд нужно для сообщения: две могли разделить ночь
 _T = TypeVar("_T")
 ALL = "all:"  # проход прошел, но удачного результата в нем нет ни одного
+LOST = "lost:"  # результат потерян насовсем: повтора не будет
+DOWN = timedelta(minutes=15)  # обходы отмечаются раз в 1-10 минут: все молчат дольше, значит стоит API
 
 
 @dataclass(frozen=True)
@@ -97,18 +102,20 @@ def _quietly(write) -> None:
         log.warning("итог фоновой работы не записан (%s)", type(e).__name__)
 
 
-def _upsert(job: str, values: dict, changes: dict) -> None:
+def _upsert(job: str, values: dict, changes: dict, where=None) -> None:
     if job not in JOBS:
         raise KeyError(job)
     _quietly(lambda db: db.execute(insert(JobHealth).values(job=job, **values).on_conflict_do_update(
-        index_elements=[JobHealth.job], set_=changes)))
+        index_elements=[JobHealth.job], set_=changes, where=where)))
 
 
 def ok(job: str, now: Optional[datetime] = None) -> None:
     moment = now or datetime.now(UTC)
     values = {"last_run_at": moment, "last_ok_at": moment, "errors": 0, "failing_since": None, "last_error_at": None,
               "error": None, "alerted_at": None, "alert_tried_at": None}
-    _upsert(job, values, values)
+    untold = and_(JobHealth.error.is_not(None), JobHealth.error.startswith(LOST), JobHealth.alerted_at.is_(None),
+                  JobHealth.last_error_at >= moment - GAP)
+    _upsert(job, values, values, not_(func.coalesce(untold, false())))
 
 
 def failed(job: str, error: str, now: Optional[datetime] = None) -> None:
@@ -194,6 +201,8 @@ def _state(row: JobHealth, moment: datetime) -> Optional[str]:
     job = JOBS[row.job]
     if job.sweep and moment - row.last_run_at >= job.limit:
         return "silent"
+    if (row.error or "").startswith(LOST) and moment - row.last_error_at <= GAP:
+        return "late"
     if row.failing_since is None or row.last_error_at is None or moment - row.last_error_at > RECENT:
         return None
     if moment - row.failing_since >= job.limit and row.errors >= ENOUGH:
@@ -209,6 +218,8 @@ def _reason(row: JobHealth, state: str) -> str:
     if state == "silent":
         return "нет отметок, работа зависла или не запущена"
     error, why = row.error or "", ""
+    if error.startswith(LOST):
+        return "отчет клиента собран, но в очередь Telegram не поставлен и сам туда не попадет"
     if error.startswith(ALL):
         error, why = error[len(ALL):], "проход идет, но удачных результатов нет, "
     return "%sошибок подряд: %d%s" % (why, row.errors, " (%s)" % error if error else "")
@@ -252,7 +263,7 @@ def report(factory, notify=None, now: Optional[datetime] = None, ready=None) -> 
         db.expunge_all()
     states = [(row, _state(row, moment)) for row in rows]
     seen = [moment - row.last_run_at for row in rows if JOBS[row.job].sweep]
-    api_down = len(seen) > 1 and min(seen) >= min(job.limit for job in JOBS.values() if job.sweep)
+    api_down = len(seen) > 1 and min(seen) >= DOWN
     found = [(row, state) for row, state in states if state and not (state == "silent" and api_down)]
     bad = sum(state != "failing" for _, state in found)
     fresh = [(row, state) for row, state in found if row.alerted_at is None]

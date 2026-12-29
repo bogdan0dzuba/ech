@@ -297,8 +297,10 @@ def run(client_id, deps=None) -> str:
     except Need as e:
         need = e.code
         passes.fine()  # проход дошел до шага человека
-    except Later:
+    except Later as e:
         need = current.need  # прежняя причина еще в силе: сбой ее не отменяет
+        if e.args:  # отказал сам Google, а не сайт клиента или плагин
+            passes.failed(e)
     except Stopped:
         current.release()
         return "stopped"
@@ -414,7 +416,7 @@ class Pass:
             try:
                 self.token, self.used = connections.access(db, conn, self.gateway)
             except connections.TemporaryError:
-                raise Later() from None
+                raise Later("google") from None
             except crypto.KeyUnavailable:
                 raise
             except (y.OAuthError, crypto.CryptoError):
@@ -434,7 +436,7 @@ class Pass:
                 self.token, self.used = connections.refresh(db, conn, self.gateway,
                                                             lambda c: c.access_token_enc == used)
             except connections.TemporaryError:
-                raise Later() from None
+                raise Later("google") from None
             except crypto.KeyUnavailable:
                 raise
             except (y.OAuthError, crypto.CryptoError):
@@ -448,7 +450,7 @@ class Pass:
     def _why(e: ApiError) -> Exception:
         """app_unavailable: в проекте Google Cloud не включен нужный интерфейс, клиент тут ни при чем."""
         if e.rate or e.code in ("rate_limited", "unavailable"):
-            return Later()
+            return Later("google")
         return Need({"scope_missing": "grant", "app_unavailable": "app"}.get(e.code, "refused"))
 
     # --- шаги ---

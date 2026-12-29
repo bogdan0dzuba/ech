@@ -303,7 +303,7 @@ def build_parts(ctx: wr.Ctx) -> dict:
 
 # ---------- сборка ----------
 
-def build_month(factory, client_id, month: date, today: date, late: bool = False) -> str:
+def build_month(factory, client_id, month: date, today: date, late: bool = False, info: Counter | None = None) -> str:
     """Собрать и сохранить месяц одной транзакцией REPEATABLE READ под той же блокировкой клиента, что недельный отчет и
     стирание Google. Возвращает built, exists, busy или held. Ошибка любой части отменяет сборку целиком."""
     with factory() as db:
@@ -319,6 +319,7 @@ def build_month(factory, client_id, month: date, today: date, late: bool = False
         ctx = wr.Ctx(db, client_id, month, today, wr._moment(), late, end=last_day(month),
                      prev_start=pkgs.add_months(month, -1))
         parts = build_parts(ctx)
+        queued: Counter = Counter()
         as_of = {g: wr.data_as_of(ctx, g) for g in (False, True)}
         try:
             db.execute(insert(MonthlyReportPart).values([
@@ -326,7 +327,7 @@ def build_month(factory, client_id, month: date, today: date, late: bool = False
                  "status": p["status"], "body": p["body"], "rules_version": RULES_VERSION, "built_at": ctx.built_at,
                  "data_as_of": as_of[name.endswith("_google")], "late": late} for name, p in parts.items()]))
             if not late:
-                wr._enqueue_report(db, client_id, month, parts, ctx.built_at, Counter(), as_of[False], period="month")
+                wr._enqueue_report(db, client_id, month, parts, ctx.built_at, queued, as_of[False], period="month")
         except DBAPIError as e:
             if getattr(e.orig, "sqlstate", None) in ("40001", "23505"):  # собрал другой запуск или чат изменился
                 return "exists"
@@ -335,6 +336,8 @@ def build_month(factory, client_id, month: date, today: date, late: bool = False
             MonthlyReportPart.client_id == client_id,
             MonthlyReportPart.month_start < today - timedelta(days=sh.HISTORY_DAYS)))
         db.commit()
+        if info is not None and queued["queue_error"]:  # остальные счетчики очереди месяца в итог не идут
+            info["queue_error"] += queued["queue_error"]
         return "built"
 
 
@@ -381,7 +384,7 @@ def run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float
                 counts["wait"] += 1
                 continue
             try:
-                counts[build_month(factory, client_id, act["month"], today, act["late"])] += 1
+                counts[build_month(factory, client_id, act["month"], today, act["late"], counts)] += 1
             except Exception as e:  # noqa: BLE001 - то же
                 fail(client_id, e)
     if failed and alert_errors:

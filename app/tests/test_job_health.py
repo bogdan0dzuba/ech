@@ -550,7 +550,7 @@ def test_failures_in_the_pool_reach_the_table(db, monkeypatch, module, job):
     assert loop().errors == 1
 
     class Pass:
-        need = None
+        need, refused = None, False
 
         def __init__(self, error=None):
             self.error, self.api = error, None
@@ -670,3 +670,59 @@ def test_hold_after_restore_is_not_a_failure(db, team):
     held = row(db, "client_mail")
     assert (held.last_ok_at, held.errors) == (None, 0) and team == []
     assert db.scalars(select(JobHealth.job).where(JobHealth.errors > 0)).all() == []
+
+
+# ---- после простоя и хвосты #1811 ----
+
+def test_outage_with_marks_apart_is_not_a_frozen_sweep(db, team):
+    """API стоит три часа, а обходы отмечались перед простоем не одновременно: у одних срок уже вышел, у других нет."""
+    job_health.ok("page_improve", START - timedelta(minutes=12))
+    job_health.ok("site_plan", START - timedelta(minutes=5))
+    job_health.ok("blog", START)
+    for minutes in range(160, 400, 5):
+        assert report(START + minutes * timedelta(minutes=1)) == 0, minutes
+    assert team == []
+
+
+def test_one_frozen_sweep_next_to_a_live_one_is_still_told(db, team):
+    job_health.ok("site_setup", START)
+    job_health.ok("blog", START + 3 * HOUR - timedelta(minutes=14))
+    assert report(START + 3 * HOUR) == 1 and len(team) == 1
+
+
+@pytest.mark.parametrize("job", ["weekly_report", "monthly_report"])
+def test_lost_report_is_told_at_once_and_not_wiped_before_that(db, team, monkeypatch, job):
+    work = next(w for w in sender.WORKS if w.job == job)
+    home = __import__("echo_api." + job, fromlist=["safe_run"])
+    monkeypatch.setattr(home, "safe_run", lambda factory: sender.Counter({"built": 2, "queue_error": 1}))
+    team.answer = False
+    sender.perform(work, sender.Counter())
+    now = datetime.now(UTC)
+    assert report(now) == 1 and "в очередь Telegram не поставлен" in team[0]
+    job_health.ok(job)
+    job_health.empty(job)
+    assert row(db, job).error == "lost:queue_error"  # команда еще не узнала
+    team.answer = True
+    assert report(now + HOUR + timedelta(minutes=1)) == 1 and len(team) == 2
+    job_health.ok(job)
+    assert (row(db, job).errors, row(db, job).error) == (0, None)
+
+
+def test_old_lost_mark_does_not_stick(db, team):
+    job_health.failed("weekly_report", job_health.LOST + "queue_error", datetime.now(UTC) - 27 * HOUR)
+    assert report(datetime.now(UTC)) == 0
+    job_health.ok("weekly_report")
+    assert row(db, "weekly_report").errors == 0
+
+
+@pytest.mark.parametrize("result, expected", [
+    ({"send_failed": 1}, ("failed", "all:send_failed")), ({"client_failed": 1}, ("failed", "all:client_failed")),
+    ({"send_failed": 1, "sent": 1}, ("ok", None)), ({"no_chat": 1}, ("idle", None))])
+def test_format_requests_outcomes(db, monkeypatch, result, expected):
+    from echo_api import format_requests
+
+    monkeypatch.setattr(format_requests, "run", lambda factory: sender.Counter(result))
+    work = next(w for w in sender.WORKS if w.job == "format_requests")
+    sender.perform(work, sender.Counter())
+    found = row(db, "format_requests")
+    assert ("failed" if found.errors else "ok" if found.last_ok_at else "idle", found.error) == expected

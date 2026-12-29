@@ -530,7 +530,8 @@ class Work:
     """Одна работа прогона. call: «модуль:функция», получает фабрику сессий и отдает счетчики или код итога. broken:
     счетчики неудач; если они есть, а ни одного из fine нет, работа не получилась. idle: счетчики «делать было нечего»;
     hours: имя перечня часов в модуле, вне их пустой итог ничего не доказывает (`job_health`); later: после неудачи
-    повтор не сразу, поэтому пустой проход ее не снимает. Имя счетчика покрывает и свои виды: failed_x, failed:x."""
+    повтор не сразу, поэтому пустой проход ее не снимает; lost: потеря без повтора, сбой даже рядом с удачами.
+    Имя счетчика покрывает и свои виды: failed_x, failed:x."""
     job: str
     prefix: str
     label: str
@@ -540,6 +541,7 @@ class Work:
     idle: tuple = ()
     hours: str = ""
     later: bool = False
+    lost: tuple = ()
 
 
 HERE = "echo_api.notify.sender:"
@@ -552,8 +554,10 @@ WORKS = (
     Work("tariff", "tariff_", "начало срока тарифов", HERE + "_tariffs", ("error",), ("started",)),
     # Недельный отчет (Issue #719, docs/WEEKLY-REPORT.md, раздел 8): сборка первым шагом, до проверки бота и вне замка
     # сводок. Ненастроенный бот останавливает только отправку, сбой сборки (safe_run) сводки не останавливает.
-    Work("weekly_report", "report_", "недельный отчет", "echo_api.weekly_report:safe_run", ("error",), ("built",)),
-    Work("monthly_report", "month_", "месячный отчет", "echo_api.monthly_report:safe_run", ("error",), ("built",)),
+    Work("weekly_report", "report_", "недельный отчет", "echo_api.weekly_report:safe_run", ("error",), ("built",),
+         lost=("queue_error",)),
+    Work("monthly_report", "month_", "месячный отчет", "echo_api.monthly_report:safe_run", ("error",), ("built",),
+         lost=("queue_error",)),
     DIGEST,
     # застой в ходе работы клиентов (поручение 18.12, направление 6, решение 1257): раз в час, оповещение команде;
     # считается и при сбое сводок (их сбой не должен глушить застой, приемка PR 964, Н3), свой сбой не меняет код выхода
@@ -618,7 +622,9 @@ def perform(work: Work, counts: Counter) -> bool:
     def seen(names) -> list[str]:
         return sorted(k for k in +found if any(k == n or k.startswith((n + "_", n + ":")) for n in names))
 
-    if (bad := seen(work.broken)) and not seen(work.fine):
+    if gone := seen(work.lost):
+        job_health.failed(work.job, job_health.LOST + gone[0])
+    elif (bad := seen(work.broken)) and not seen(work.fine):
         job_health.failed(work.job, job_health.ALL + bad[0])
     elif resting or seen(work.idle + ALWAYS_IDLE):
         job_health.idle(work.job)

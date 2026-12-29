@@ -126,6 +126,7 @@ class PlanTests(unittest.TestCase):
     def test_by_area(self):
         self.assertEqual(self.names("docs/STATUS.md"), ["документы"])
         self.assertEqual(self.names("app/migrations/versions/1.py"), ["ruff", "миграции вверх и вниз"])
+        self.assertEqual(self.names("app/requirements-test.lock"), ["ruff", "типы"])
         self.assertEqual(self.names("web/src/main.tsx"), ["кабинет: типы", "кабинет: связанные тесты"])
         self.assertEqual(self.names("web/package.json", "web/src/main.tsx"), ["кабинет: типы", "кабинет: все тесты"])
         self.assertEqual(self.names("site/lib/x.mjs"), ["сайт"])

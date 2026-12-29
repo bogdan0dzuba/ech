@@ -12,7 +12,7 @@
 
 ## Запуск
 
-Нужны зависимости `app/requirements.lock` и PostgreSQL 16. На каждый запуск новая база с именем `echo_load_*`: непустую скрипты не берут. Для нескольких ночей нужна команда `faketime` (пакет `faketime`).
+Нужны зависимости `app/requirements.lock`, `app/requirements-test.lock` и PostgreSQL 16. На каждый запуск новая база с именем `echo_load_*`: непустую скрипты не берут. Для нескольких ночей нужна команда `faketime` (пакет `faketime`).
 
 ```bash
 export DATABASE_URL=postgresql+psycopg://имя:пароль@127.0.0.1:5432/echo_load_1

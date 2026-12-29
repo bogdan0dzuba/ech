@@ -24,6 +24,7 @@ from echo_api import (
     deletion_revoke,
     first_collect,
     projects,
+    resource_match,
     service_hold,
     site_check,
     site_setup,
@@ -1513,6 +1514,21 @@ def test_ga4_by_link_is_the_one_on_the_site(web, staff, phone, goo, db, props, c
     row = site(db, staff)
     assert (row.gsc_site_url, row.ga4_property_id) == (DOMAIN, want)
     assert status(web, staff)["google_notes"] == {"gsc": None, "ga4": [] if want else sorted(codes)}
+
+
+def test_ga4_by_link_stays_off_after_it_was_removed(web, staff, phone, goo, db):
+    """#1046: GA4 сняли в кабинете, клиент дает доступ по ссылке: Search Console берется, GA4 сам не возвращается."""
+    goo.props = [stream("111", LIVE)]
+    probe(db, staff, ga4=[LIVE])
+    other = db.scalar(select(Client.id).where(Client.id != cid(staff)))
+    for owner_of, action in ((cid(staff), resource_match.GA4_DECLINED), (other, resource_match.GA4_CHOSEN),
+                             (cid(staff), "site.moved")):  # чужой выбор и прочие записи отказ не снимают
+        db.add(AuditLog(client_id=owner_of, actor_role="client", action=action, detail={}))
+        db.flush()
+    db.commit()
+    assert give(phone, issue(web, staff), "google") == OK
+    row = site(db, staff)
+    assert (row.gsc_site_url, row.ga4_property_id) == (DOMAIN, None)
 
 
 def test_sleeping_ga4_code_decides_nothing(web, staff, phone, goo, db):

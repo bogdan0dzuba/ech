@@ -634,7 +634,9 @@ export function GoogleStep({
   const data = state.status === "ready" ? state.data : null;
   const gscItems = data?.search_console.status === "ok" ? data.search_console.items : [];
   const gaItems = data?.analytics.status === "ok" ? data.analytics.items : [];
-  // Подходящее к сайту выбираем заранее, пока у клиента нет ни одного сохраненного выбора Google: иначе снятый им ресурс вернулся бы при следующем заходе.
+  // Search Console выбираем заранее, пока у клиента нет ни одного сохраненного выбора Google: иначе снятый им сайт вернулся бы при следующем заходе.
+  // GA4 (#1046) и у клиента с уже выбранным Search Console, пока он сам не отказался: отказ помнит сервер.
+  const gaDeclined = me.site?.ga4_declined === true;
   const fresh = savedGsc === null && savedGa === null;
   const gscSplit = splitResources(gscItems, (x) => x.site_url === savedGsc, (x) => x.verified);
   const gaSplit = splitResources(gaItems, (x) => x.property_id === savedGa, () => true, { checkUncheckedOnSave: true });
@@ -643,7 +645,7 @@ export function GoogleStep({
   const gaMatch = gaSplit.pickable.filter((x) => x.on_site !== false);
   const gscValue = gscPick !== undefined ? gscPick : initialPick(gscWhole, savedGsc, (x) => x.site_url, () => true, () => fresh);
   // GA4 (решение владельца 19.12): доступ просится при подключении, подходящий уже установленный ресурс выбирается заранее, как Search Console.
-  const gaValue = gaPick !== undefined ? gaPick : initialPick(gaMatch, savedGa, (x) => x.property_id, () => true, () => fresh);
+  const gaValue = gaPick !== undefined ? gaPick : initialPick(gaMatch, savedGa, (x) => x.property_id, () => true, () => !gaDeclined);
   const offers = googleOffers(me);
   const reach = googleAvailable(me);
   const ga4Open = true;
@@ -660,7 +662,9 @@ export function GoogleStep({
   // Только то, что изменилось и что мы сами видели в списке: сервис без ответа или без права выбор не трогает.
   const body: GoogleSiteInput = {};
   if (data?.search_console.status === "ok" && gscValue !== savedGsc) body.gsc_site_url = gscValue;
-  if (ga4Open && data?.analytics.status === "ok" && gaValue !== savedGa) {
+  // «Не выбирать» при пустом выборе тоже отправляем: иначе отказ негде запомнить и ресурс подставится снова.
+  const gaRefused = gaPick === null && savedGa === null && !gaDeclined && gaMatch.length > 0;
+  if (ga4Open && data?.analytics.status === "ok" && (gaValue !== savedGa || gaRefused)) {
     body.ga4_property_id = gaValue;
     if (gaValue !== null) body.ga4_consent = true; // сервер согласия больше не требует, поле для совместимости со старым сервером
   }
@@ -668,7 +672,7 @@ export function GoogleStep({
   // Заранее выбран единственный подходящий и клиент ничего не менял: одно действие «Все верно». Сохраняется только по нажатию.
   // Подходит несколько ресурсов, а выбора нет ни сейчас, ни раньше: молча остаться без него нельзя, говорим об этом до сохранения.
   const gscOpen = gscPick === undefined && savedGsc === null && data?.search_console.status === "ok" && gscValue === null && gscWhole.length > 1;
-  const gaOpen = gaPick === undefined && savedGa === null && data?.analytics.status === "ok" && gaValue === null && gaMatch.length > 1;
+  const gaOpen = gaPick === undefined && !gaDeclined && savedGa === null && data?.analytics.status === "ok" && gaValue === null && gaMatch.length > 1;
   const gaOtherCode = gaValue === null && gaMatch.length === 0 && gaSplit.pickable.length > 0 && gaItems.every((x) => x.on_site === false); // непрочитанный ресурс может быть нужным
   const gscAuto = gscPick === undefined && gscValue !== null && gscValue !== savedGsc && data?.search_console.status === "ok";
   const confirmAll = changed && !gaOpen && gscPick === undefined && gaPick === undefined && gscAuto;
@@ -696,6 +700,7 @@ export function GoogleStep({
     setError(null);
     try {
       await api.saveGoogleSite({ [field]: null, expected: expectedGoogle(me.site, [field]) });
+      if (which === "ga4") setGaPick(null); // снятое не должно остаться отмеченным в этой вкладке
       await refresh();
     } catch (e) {
       setError(googleErrorText(e));

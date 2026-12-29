@@ -220,6 +220,39 @@ def test_old_ga4_client_keeps_working_after_switch_to_gsc(genv, web, db, gw, ggw
     assert me["google_capabilities"]["ga4_read"] is True and me["google_capabilities"]["gsc_read"] is True
 
 
+def test_removed_ga4_is_remembered_and_not_chosen_again(genv, web, db, gw, ggw, gapi):
+    """#1046: отказ человека помнится, стирание системой им не считается, новый выбор отказ снимает."""
+    sign_in(web)
+    put_site(web)
+    gapi.props = gapi.props[:1]  # все потоки прочитаны и подходит один: сервер берет его сам
+    connect(web)
+
+    def site():
+        return web.get("/api/me").json()["site"]
+
+    def declined():
+        return site().get("ga4_declined", False)
+
+    def choose(value):
+        assert web.put("/api/site/google", json={"ga4_property_id": value}, headers=H).status_code == 200
+
+    assert site()["ga4_property_id"] == "111" and declined() is False  # взято само (решение 1322)
+    assert web.delete("/api/connections/google", headers=H).status_code == 200  # стерла система, не человек
+    connect(web)
+    assert site()["ga4_property_id"] == "111" and declined() is False
+
+    choose(None)
+    assert site()["ga4_property_id"] is None and declined() is True
+    connect(web)  # после нового согласия снятое не возвращается, Search Console берется как раньше
+    assert site()["ga4_property_id"] is None and site()["gsc_site_url"] is not None
+
+    choose("111")
+    assert declined() is False
+    assert web.delete("/api/connections/google", headers=H).status_code == 200
+    connect(web)
+    assert site()["ga4_property_id"] == "111"
+
+
 # ---- флаги возможностей ---------------------------------------------------------------------------
 
 def test_capabilities_from_granted_scopes():

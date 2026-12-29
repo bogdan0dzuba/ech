@@ -38,7 +38,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.google_api import GoogleApi, get_google_api
 from echo_api.google_oauth import GoogleGateway, get_google_gateway
-from echo_api.models import AppUser, Site, now
+from echo_api.models import AppUser, AuditLog, Site, now
 from echo_api.yandex_api import host_of
 
 log = logging.getLogger("echo_api.google")
@@ -511,6 +511,10 @@ def put_site_google(
             page_watch_gate.forget(db, cur.client.id)  # состояния страниц относились к прежнему сайту Search Console
         site.gsc_site_url = gsc_value
     if "ga4_property_id" in fields:
+        if ga4_value is None or ga4_changed:  # отказ и выбор человека: снятое им сами не возвращаем (#1046)
+            db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
+                            action=resource_match.GA4_DECLINED if ga4_value is None else resource_match.GA4_CHOSEN,
+                            object_id=str(site.id), detail={}))
         site.ga4_property_id = ga4_value
     site.updated_at = now()
     db.commit()

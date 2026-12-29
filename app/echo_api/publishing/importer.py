@@ -50,7 +50,8 @@
 - Потолок статей месяца (З4 docs/CLIENT-PIPELINE.md): новая статья (не черновик), которой нет в базе или которая снята,
   принимается, только если в ее месяце (`date`, по Москве) у клиента еще меньше статей, чем `service_package.month_cap`
   (единственный источник потолка: исключение с причиной, иначе тариф, решения 827 и 134). Сверх потолка файл не импортируется, отчет
-  `capped month_cap_exceeded <ГГГГ-ММ> <число>/<потолок> <источник>` (свой статус: в итоге `capped 1` не путается с
+  `capped month_cap_exceeded <ГГГГ-ММ> <число>/<потолок> <источник>` (`override`, `package` или `legacy`: перенесенное
+  миграцией 0077 число; тариф берется действующий на дату статьи или уже начавшийся; свой статус: в итоге `capped 1` не путается с
   `refused 1`, статьей уже в публикации), код выхода 3; файл остается в main и принимается
   при следующем импорте, когда потолок вырос или место освободилось. Уже принятая статья своего месяца потолком не
   отклоняется (правка текста, согласование); перенос ее даты в заполненный месяц это новая статья месяца, а прежняя версия при этом снимается
@@ -524,14 +525,27 @@ def _in_month(client_id, year: int, month: int) -> tuple:
             Article.publish_after >= start, Article.publish_after < end)
 
 
+def _cap_for(db, client_id, last_date: date, now: datetime) -> tuple[int | None, str]:
+    """Потолок для статей с датой `last_date` (`service_package.month_cap`): тариф, который начнется к этой дате,
+    ограничивает ее, даже если доставка идет раньше начала (Issue #834). Начавшийся сегодня тариф, как и
+    прежде, ограничивает и прошлые даты. Источник `legacy`: в силе перенесенное миграцией 0077 прежнее ручное число, а не
+    исключение с причиной админа."""
+    from echo_api.service_package import month_cap
+
+    cap, source = month_cap(db, client_id, on=max(now.astimezone(MOSCOW).date(), last_date))
+    if source == "override" and db.scalar(select(Client.strategy_month_override_legacy)
+                                          .where(Client.id == client_id)):
+        source = "legacy"
+    return cap, source
+
+
 def month_left(db, client_id, year: int, month: int, *, now: datetime) -> int | None:
     """Сколько новых статей с датой в этом месяце сейчас принял бы импорт: те же потолок месяца, прошедший месяц и
     остаток после срока тарифа, что у `month_cap_reason` и `delivery_limit`. None: ограничения нет. Только чтение:
-    место не занимает, поэтому импорт все равно решает сам."""
-    from echo_api.service_package import month_cap
-
+    место не занимает, поэтому импорт все равно решает сам. Даты статьи здесь еще нет: потолок берется на последний
+    день месяца, поэтому тариф, который начнется в нем, виден заранее."""
     left = None
-    cap, _ = month_cap(db, client_id)
+    cap, _ = _cap_for(db, client_id, date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1), now)
     if cap is not None:
         taken = db.scalar(select(func.count()).select_from(Article).where(*_in_month(client_id, year, month)))
         left = 0 if (year, month) < _month_of(now) else max(0, cap - taken)
@@ -549,9 +563,7 @@ def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0, *
     в обход потолка текущего месяца). Считаются статьи клиента того же месяца (`publish_after` по Москве), кроме снятых и
     этой самой; `extra_new` это поправка пробы (в базе принятых в этом запуске нет, откат). Вызывать после `lock_client`
     в той же транзакции, что и импорт: две параллельные загрузки не пройдут обе на последнее место."""
-    from echo_api.service_package import month_cap
-
-    cap, source = month_cap(db, client_id)
+    cap, source = _cap_for(db, client_id, parsed.date, now)
     if cap is None:
         return ""
     in_month = _in_month(client_id, parsed.date.year, parsed.date.month)

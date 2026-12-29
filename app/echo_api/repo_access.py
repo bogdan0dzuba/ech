@@ -275,8 +275,9 @@ def _directory(row: RepoAccess | None, repo: str) -> str | None:
 
 
 def _still_owner(db: Session, client_id, user_id) -> None:
-    """Проект передали другому сотруднику, пока GitHub отвечал: доступ прежнего не сохраняется. Клиент взят раньше
-    сайта и без человека: иначе журнал ждал бы его, держа сайт, навстречу сохранению сайта (Issue #1514)."""
+    """Проект передали другому сотруднику, пока запрос ждал GitHub или блокировку: прежний владелец не сохраняет и
+    не отключает доступ. Клиент взят раньше сайта и без человека: иначе журнал ждал бы его, держа сайт, навстречу
+    сохранению сайта (Issue #1514)."""
     if user_id is not None and not svc.lock_owner(db, user_id, client_id):
         db.rollback()
         raise ConnectError("owner_only", 403)
@@ -703,8 +704,10 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | Non
 
 def _revoke(db: Session, client_id, user_id, reason: str,
             expected: str | None = None) -> tuple[bool, str | None, str | None]:
-    """(был ли доступ, токен, способ). «Был ли» решается под блокировкой строки: два отключения подряд дают одно."""
-    hold_place(db, client_id, user_id)
+    """(был ли доступ, токен, способ). «Был ли» решается под блокировкой строки: два отключения подряд дают одно.
+    Проект передали другому, пока запрос ждал: ConnectError owner_only. user_id None: удаление данных, человека нет."""
+    _still_owner(db, client_id, user_id)
+    _hold_site(db, client_id)
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)
     if row is None or row.status == "revoked":

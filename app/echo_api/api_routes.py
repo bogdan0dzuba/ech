@@ -225,6 +225,14 @@ def owner(cur: Current = Depends(current)) -> Current:
     return cur
 
 
+def still_owner(db: Session, cur: Current) -> None:
+    """Проект передали другому сотруднику, пока запрос ждал: прежний владелец ничего не меняет. Человек и клиент под
+    блокировкой до конца транзакции. Вызывать до блокировки остальных строк (порядок в db_locks)."""
+    if not svc.lock_owner(db, cur.user.id, cur.client.id):
+        db.rollback()
+        raise HTTPException(403, "owner_only")
+
+
 def decider(cur: Current = Depends(current), db: Session = Depends(get_db)) -> Current:
     """Согласие клиента: статьи и разрешение менять его сайт. Пока клиент не вошел в кабинет, который завел сотрудник,
     решает сотрудник, после входа только клиент (client_seat)."""
@@ -464,7 +472,9 @@ def _verify_counter(db, cur, gateway, api, counter, url):
 @router.delete("/connections/yandex", status_code=204)
 def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db),
                expected: shown_version.Expected = None):
-    """expected: версия подключения с экрана; оно уже другое: 409 connection_changed, ничего не стерто."""
+    """expected: версия подключения с экрана; оно уже другое: 409 connection_changed, ничего не стерто.
+    Проект передали другому, пока запрос ждал: 403 owner_only."""
+    still_owner(db, cur)
     connections.revoke(db, cur.client.id, expected=expected)
     return Response(status_code=204)
 
@@ -619,9 +629,7 @@ def put_site(
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
     # Смена сайта и утверждение брифа используют общую блокировку клиента, в том числе при первом подключении.
     db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update())
-    if not svc.lock_owner(db, cur.user.id, cur.client.id):  # проект передали, пока запрос ждал
-        db.rollback()
-        raise HTTPException(403, "owner_only")
+    still_owner(db, cur)
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)

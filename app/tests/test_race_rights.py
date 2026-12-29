@@ -3,7 +3,7 @@
 опоздавший получает отказ и ничего не меняет, успевший доводит дело до конца."""
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from test_admin_ai_keys import staff_user
 from test_articles_api import add_article, decide
 from test_cabinet_integration import TODAY, calendar, register  # noqa: F401
@@ -15,23 +15,30 @@ from echo_api import crypto, projects, work_access
 from echo_api.models import (
     AuditLog,
     Client,
+    Connection,
+    RepoAccess,
     Site,
     TgChannel,
     ThreadsChannelAccess,
     VkChannelAccess,
+    WpCredential,
     now,
 )
 
 CHANNELS = {"vk": (VkChannelAccess, "/api/connections/vk"),
             "threads": (ThreadsChannelAccess, "/api/connections/threads"),
-            "telegram": (TgChannel, "/api/connections/telegram")}
-ACTS = ["off", "on", "save", *CHANNELS]
+            "telegram": (TgChannel, "/api/connections/telegram"),
+            "wordpress": (WpCredential, "/api/connections/wordpress"),
+            "repo": (RepoAccess, "/api/repo-access")}
+LOGINS = ["yandex", "google"]  # доступ клиента по ссылке: при передаче остается у проекта
+LINK = {"forget": "/api/access-link", "unlink": "/api/access-link/revoke"}  # новая ссылка вместо потерянного Яндекса
+ACTS = ["off", "on", "save", *CHANNELS, *LOGINS, *LINK]
 HANDOFF_WRITES = r"^DELETE FROM membership"  # люди и клиент уже заблокированы, владелец еще прежний
 
 
 @pytest.fixture
 def world(boss, gw, db, monkeypatch):  # noqa: F811
-    """Сотрудник olga ведет проект с соцсетями, anna его получит. Запросы olga идут из ее открытой вкладки."""
+    """Сотрудник olga ведет проект с соцсетями и доступами, anna его получит. Запросы olga идут из ее открытой вкладки."""
     monkeypatch.setenv("ECHO_SIGNUP", "open")
     olga, _ = staff_user(gw, db), staff_user(gw, db, "4005", "anna")
     cid = project(db, uid(db, "olga"))
@@ -40,6 +47,12 @@ def world(boss, gw, db, monkeypatch):  # noqa: F811
     db.add(ThreadsChannelAccess(client_id=cid, token_enc=token, user_id="8", username="shop", status="active",
                                 expires_at=now(), refreshed_at=now()))
     db.add(TgChannel(client_id=cid, chat_id="-1009", chat_title="Канал", status="active"))
+    db.add(WpCredential(client_id=cid, site_url=URL, username="editor", app_password_enc=token, status="active"))
+    db.add(RepoAccess(client_id=cid, repo="shop/site", token_enc=token, token_last4="0000",
+                      consented_at=now(), status="active"))
+    for login in LOGINS:
+        db.add(Connection(client_id=cid, provider=login, provider_uid="", status="active", access_token_enc=token,
+                          delegated_domain="client.example"))
     db.commit()
     return cid, olga
 
@@ -51,6 +64,18 @@ def button(db, world, act):
     if act in CHANNELS:
         model, url = CHANNELS[act]
         return lambda: olga.delete(url, headers=own), select(model.status).where(model.client_id == cid)
+    if act in LOGINS:
+        return (lambda: olga.delete("/api/connections/" + act, headers=own),
+                select(Connection.status).where(Connection.client_id == cid, Connection.provider == act))
+    if act in LINK:
+        db.execute(update(Connection).where(Connection.client_id == cid, Connection.provider == "yandex")
+                   .values(status="needs_action"))
+        db.commit()
+        body = {"domain": URL.removeprefix("https://"), **({"forget": True} if act == "forget" else {})}
+        return lambda: olga.post(LINK[act], json=body, headers=own), {
+            "forget": select(Connection.status).where(Connection.client_id == cid, Connection.provider == "yandex"),
+            "unlink": select(func.count()).select_from(AuditLog).where(
+                AuditLog.client_id == cid, AuditLog.action == "access.revoke")}[act]
     if act == "save":
         body = {"url": URL, "engine": "tilda"}
         return lambda: olga.put("/api/site", json=body, headers=own), select(Site.engine).where(Site.client_id == cid)
@@ -72,16 +97,17 @@ def test_previous_owner_changes_nothing_after_the_handoff(boss, db, world, act):
     assert given.status_code == 200, given.text
     assert (late.status_code, late.json()) == (403, {"error": "owner_only"})
     assert owners(db, world[0]) == ["anna"] and db.scalar(mark) == before
-    assert not journal(db, world[0], "site.off", "site.on", "vk.disconnect", "threads.disconnect", "tg.disconnect")
+    assert not journal(db, world[0], "site.off", "site.on", "vk.disconnect", "threads.disconnect", "tg.disconnect",
+                       "wordpress.disconnect", "repo.disconnect", "access.issue", "access.revoke")
 
 
 @pytest.mark.parametrize("act", ACTS)
 def test_owner_who_was_first_finishes_and_the_handoff_follows(boss, db, world, act):  # noqa: F811
     press, mark = button(db, world, act)
     before = db.scalar(mark)
-    done, given = meet(db, press, r"^(INSERT INTO audit_log|UPDATE site SET)",
+    done, given = meet(db, press, r"^(INSERT INTO audit_log|UPDATE site SET|UPDATE connection SET)",
                        lambda: give(boss, db, world[0]))
-    assert (done.status_code, given.status_code) == (200, 200), (done.text, given.text)
+    assert (done.status_code, given.status_code) == (204 if act == "yandex" else 200, 200), (done.text, given.text)
     assert owners(db, world[0]) == ["anna"] and db.scalar(mark) != before
 
 

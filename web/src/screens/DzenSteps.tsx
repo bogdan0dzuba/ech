@@ -102,8 +102,8 @@ function TagState({ setup, check }: { setup: DzenSetup; check: DzenCheck | null 
   if (check?.problem === "no_access") return <Banner kind="warn">Метатег сохранен, но доступа к WordPress у нас сейчас нет. Подключите сайт заново в строке «Подключение блога» и нажмите «Проверить сайт». Или вставьте строку сами: в админке сайта «Настройки», «Echo AI Connect», «Канал в Дзене».</Banner>;
   if (check?.problem === "busy" || check?.problem === "paused") return <Banner kind="warn">Метатег сохранен, но поставить его сейчас не вышло: {check.problem === "busy" ? "идет другая проверка" : "запись на сайты временно остановлена"}. Нажмите «Проверить сайт» позже.</Banner>;
   if (check?.problem) return <Banner kind="warn">Метатег сохранен, но сайт не ответил. Нажмите «Проверить сайт» через несколько минут.</Banner>;
-  if (check?.found === "no_data") return <Banner kind="warn">Метатег сохранен. Прочитать главную страницу сайта не вышло, проверьте позже.</Banner>;
   if (setup.via === "blog") return <Banner kind="info">Метатег сохранен. На сайте он появится в течение часа, а если в блоге еще нет статей, то вместе с первой. Вернитесь и нажмите «Проверить сайт». В Дзене пока ничего не нажимайте.</Banner>;
+  if (check?.found === "no_data") return <Banner kind="warn">Метатег сохранен. Прочитать главную страницу сайта не вышло, проверьте позже.</Banner>;
   if (setup.via === "plugin" && check) return <Banner kind="warn">Метатег записан на сайт, но на главной его пока не видно. Очистите кеш сайта и нажмите «Проверить сайт».</Banner>;
   if (!check) return <Banner kind="info">Метатег сохранен. Нажмите «Проверить сайт».</Banner>;
   return <Banner kind="info">Метатег сохранен. На сайте его пока нет.</Banner>;
@@ -166,7 +166,7 @@ export function DzenApply({ setup, feed, owner, busy, act, telegram }: Props & {
   const to = (status: NonNullable<DzenSteps["status"]>) => () => void act(() => api.saveDzenSteps({ status, site: setup.site }), null);
   const button = (text: string, status: NonNullable<DzenSteps["status"]>, kind = "") => owner && <button className={`btn ${kind}`} type="button" disabled={busy} onClick={to(status)}>{text}</button>;
   if (setup.status === "accepted") return <>
-    <Banner kind="info">✓ Дзен принял ленту. Новые статьи выходят в канале сами.</Banner>
+    <Banner kind="info">✓ Дзен принял ленту. Новые статьи он берет с сайта сам.</Banner>
     {telegram && <p className="small"><StopSync /> Дзен мог загрузить и статьи, о которых уже были анонсы: лишние анонсы удалите в Студии, если они мешают.</p>}
     <div className="row">{button("Лента больше не работает", "none", "ghost")}</div>
   </>;

@@ -40,8 +40,8 @@ WITH_LABELS = ("brief.py", "generation_input.py", "page_improve.py", "ai_probe_r
                "publishing/attention.py", "publishing/rewrite.py", "publishing/pictures.py")
 PHRASES = "phrases_export.py"  # общие фразы из поиска: фраза с человеком не уходит совсем (query_mask, решение 1853)
 # кто зовет платную нейросеть; articles_routes передает ее в rewrite и pictures, сам текста не шлет, admin_routes
-# спрашивает у каталога цену картинки
-GATEWAY = {"publishing/rewrite.py", "publishing/pictures.py", "articles_routes.py", "admin_routes.py"}
+# и ai_launch спрашивают у каталога цену картинки
+GATEWAY = {"ai_launch.py", "publishing/rewrite.py", "publishing/pictures.py", "articles_routes.py", "admin_routes.py"}
 
 
 _ADDRESS = re.compile(r"https://([a-z0-9.-]+\.[a-z]{2,})")

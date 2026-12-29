@@ -15,7 +15,7 @@ const clean = (s: string) =>
   s.replace(/[^\s@,;:]+@[^\s@,;:]+\.[^\s@,;:.]+/g, "")
     .replace(/(?:https?:\/\/|www\.)\S+/gi, "")
     .replace(/(?:[a-zа-я0-9-]{1,63}\.)+(?:ru|su|рф|com|net|org|me|io|tech|by|kz)(?![a-zа-я0-9])(?:\/[^\s,;]*)?/gi, "")
-    .replace(/\+?\d(?:[\s()-]{0,3}\d){9,14}/g, "")
+    .replace(/\+?\d(?:[\s().-]{0,3}\d){9,14}/g, "")
     .replace(/\s+/g, " ").replace(/ ([.,;:])/g, "$1").trim();
 const items = (s: string) => s.split(/[\n;]+/).map((x) => clean(x.replace(/^\s*(?:[-•*–—]|\d+[.)])\s*/, "")).replace(/[.,:]+$/, "")).filter(Boolean);
 const upper = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

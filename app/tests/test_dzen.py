@@ -12,7 +12,7 @@ from echo_api.models import AuditLog, Client, Membership, TgChannel
 H = {"Origin": ORIGIN}
 URL = "/api/connections/dzen"
 EMPTY = {"site": None, "via": None, "tag": None, "tag_seen_at": None, "site_confirmed": False, "subscribers": None,
-         "status": None, "status_at": None}
+         "status": None, "status_at": None, "ask": None}
 BY_ID = "https://dzen.ru/id/5e962f5996412e33aac40b42"
 
 

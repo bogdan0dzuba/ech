@@ -49,6 +49,17 @@ describe("куда выходят статьи на обзоре сайта", ()
     expect(row.querySelector("a")!.getAttribute("href")).toBe("https://dzen.ru/okna");
   });
 
+  it.each([
+    ["dzen_tag", "метатег стоит на сайте, нажмите «Проверить» в Студии Дзена"],
+    ["dzen_ready", "лента готова, можно подать заявку"],
+    ["dzen_down", "лента на сайте не открывается больше суток"],
+  ] as const)("Дзен: видно, что нужно от клиента (%s)", async (note, text) => {
+    show(vi.fn().mockResolvedValue([...ready, link("dzen", "act", { name: "dzen.ru/okna", url: "https://dzen.ru/okna", note })]));
+    const row = (await screen.findByText("Дзен")).closest("li")!;
+    expect(row.querySelector(".badge")!.textContent).toBe("Нужно действие");
+    expect(row.textContent).toContain(text);
+  });
+
   it("клиент без сообщества видит, что его можно подключить", async () => {
     show(vi.fn().mockResolvedValue(ready.map((c) => (c.key === "vk" ? link("vk", "off") : c))));
     const row = (await screen.findByText("Сообщество ВКонтакте")).closest("li")!;

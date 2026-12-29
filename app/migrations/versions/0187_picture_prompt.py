@@ -4,7 +4,7 @@
 картинку по просьбе из поля, как раньше.
 
 Revision ID: 0187
-Revises: 0186
+Revises: 0189
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0187'
-down_revision: Union[str, Sequence[str], None] = '0186'
+down_revision: Union[str, Sequence[str], None] = '0189'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

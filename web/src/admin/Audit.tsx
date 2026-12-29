@@ -155,6 +155,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "publisher_release": "Публикация снова разрешена",
   "ai_probe.limit": "Изменен лимит расходов на вопросы нейросетям",
   "ai_probe.live": "Переключены платные вопросы нейросетям",
+  "ai_launch.run": "Команда запуска платных функций из GitHub Actions",
   "client.contacts": "Изменены контакты клиента",
   "client.pause": "Клиент поставлен на паузу",
   "client.resume": "Пауза клиента снята",

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from echo_api import strategy_service, tg_format
+from echo_api import dzen_setup, strategy_service, tg_format
 from echo_api.models import Article, ClientBlog, Connection, NotifyMessage, Publication
 from echo_api.publishing import content, service_publication
 from echo_api.telegram_publisher import _BIDI as BIDI  # символы смены направления текста (U+202E и др.)
@@ -165,6 +165,11 @@ def items(db: Session, client_id, kinds, window_from: datetime, window_to: datet
             if target["ready"] and target["kind"] == "blog":
                 out.append(Item("Адрес блога подтвержден: %s. Статьи будут выходить там" % clean(host), "news",
                                 ("Адрес блога подтвержден", "статьи будут выходить на %s" % clean(host))))
+        dzen = dzen_setup.news(db, client_id, window_to - PUBLISHED_LAG)
+        # один раз, в сводке после события
+        if dzen and window_from - PUBLISHED_LAG < dzen[1] <= window_to - PUBLISHED_LAG:
+            what, action = dzen_setup.SAY[dzen[0]]
+            out.append(Item("%s: %s" % (what, action), "todo", (what, action)))
         providers = list(db.scalars(select(Connection.provider)
                                     .where(Connection.client_id == client_id, Connection.status == "needs_action")
                                     .order_by(Connection.provider)))

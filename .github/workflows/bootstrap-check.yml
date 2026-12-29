@@ -9,6 +9,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# Новый push в тот же PR отменяет устаревший запуск, как в ci.yml: полная проверка занимает четыре машины до 8 минут
+# (docs/CI-SPEED.md, 29.12.2026). Новый head получает свою проверку bootstrap, ручные запуски друг друга не трогают.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('bootstrap-{0}', github.ref) || format('bootstrap-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changes:
     name: Что изменено
@@ -272,7 +277,8 @@ jobs:
           ops/test-echo-ctl-numbers.sh
           ops/test-echo-ctl-metrika-probe.sh
           ops/test-echo-ctl-publisher-status.sh
-          shellcheck -S warning ops/test-echo-ctl-weekly-rebuild.sh
+          shellcheck -S warning ops/test-echo-ctl-weekly-rebuild.sh ops/test-echo-ctl-ai-launch.sh
+          ops/test-echo-ctl-ai-launch.sh
           ops/test-echo-ctl-weekly-rebuild.sh
           shellcheck -S warning ops/test-echo-ctl-client-delete.sh
           ops/test-echo-ctl-client-delete.sh

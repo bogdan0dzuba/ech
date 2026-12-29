@@ -2346,6 +2346,13 @@ class DzenSetup(Base):
     subscribers: Mapped[int | None] = mapped_column(Integer, nullable=True)
     feed_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     feed_status_at: Mapped[datetime | None] = _ts(nullable=True)
+    # обход dzen_sweep.py (миграция 0189): когда проверяли, когда все условия заявки сошлись, когда лента читалась,
+    # с какого времени не читается и когда о ее сбое сказали команде
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    ready_at: Mapped[datetime | None] = _ts(nullable=True)
+    feed_ok_at: Mapped[datetime | None] = _ts(nullable=True)
+    feed_down_at: Mapped[datetime | None] = _ts(nullable=True)
+    down_told_at: Mapped[datetime | None] = _ts(nullable=True)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
 

@@ -155,6 +155,8 @@ def test_price_told_in_the_prices_needs_a_number():
     first = [facts_need.questions(facts_of(services="Кухни", price_note=x), 30)[0] for x in (
         "Кухни от 90 тысяч за комплект", "Кухни считаем по проекту заказчика")]
     assert "от какой суммы" not in first[0] and "от какой суммы" in first[1]
+    asked = facts_need.questions(facts_of(services="Кухни\nСтолы", price_note="Кухни от 90 тысяч. Столы по проекту"), 30)
+    assert "Столы: от какой суммы начинается цена и от чего она зависит?" in asked
 
 
 # ---------- клиент ----------
@@ -345,6 +347,9 @@ def test_no_line_when_there_is_nobody_to_ask(web, db, paid):
     db.execute(update(Client).where(Client.id == paid).values(status="suspended"))
     db.commit()
     assert web.get(address).json()["facts"] is None
-    db.execute(update(Client).where(Client.id == paid).values(status="active", internal=True))
+    db.execute(update(Client).where(Client.id == paid).values(status="active", site_off_at=now()))
+    db.commit()
+    assert web.get(address).json()["facts"] is None
+    db.execute(update(Client).where(Client.id == paid).values(site_off_at=None, internal=True))
     db.commit()
     assert web.get(address).json()["facts"] is None

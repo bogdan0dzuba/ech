@@ -1335,13 +1335,13 @@ def test_uncovered_counts_only_what_a_new_set_must_give(auto, db):
     write(db, cid, fresh(row)[:1])
     write(db, cid, fresh(row)[1:2], published=False)
     assert strategy_next.uncovered(db, cid) == 2  # написанная статья больше не тема плана: дважды не вычитается
-    db.add(StrategyTopicVeto(client_id=cid, site_id=row.site_id, topic_key=svc.st.topic_key(free), query=free, reason=""))
-    db.commit()
-    assert strategy_next.uncovered(db, cid) == 3
     have = strategy_next.stock(db, cid)
     with pytest.MonkeyPatch.context() as m:  # план до замера спроса заменят: его темы снова свободны и вычитаются раз
         m.setattr(strategy_next, "stock", lambda *_: have._replace(outdated=True))
-        assert strategy_next.uncovered(db, cid) == 3
+        assert strategy_next.uncovered(db, cid) == 2
+    db.add(StrategyTopicVeto(client_id=cid, site_id=row.site_id, topic_key=svc.st.topic_key(free), query=free, reason=""))
+    db.commit()
+    assert strategy_next.uncovered(db, cid) == 3
     pkg.articles_per_month = 30  # потолок месяца три: больше набор давать не обязан
     db.commit()
     assert strategy_next.uncovered(db, cid) == 3

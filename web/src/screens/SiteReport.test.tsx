@@ -35,6 +35,38 @@ describe("отчет сайта в списке", () => {
     expect(screen.getByText(/выключаются галочками выше/)).toBeTruthy();
   });
 
+  it("только группы: без группы одна кнопка подключения, с группой другая, «Все уведомления» только когда чату нужна помощь", async () => {
+    const show = (chats: SiteReportChat[]) => render(<ApiProvider api={{ siteReport: async () => report({ chats }) } as unknown as Api}><SiteReport projectId="p2" host="example.ru" owner groupsOnly onSetup={vi.fn()} /></ApiProvider>);
+    const names = () => screen.queryAllByRole("button", { name: /группу|уведомления/ }).map((b) => b.textContent);
+    show([]);
+    expect(await screen.findByText(/нужна своя группа/)).toBeTruthy();
+    expect(names()).toEqual(["Подключить группу"]);
+    cleanup();
+    show([chat({ weekly: true })]);
+    await screen.findByText("Группа «Кухни»");
+    expect(names()).toEqual(["Подключить другую группу"]);
+    expect(screen.queryByText(/нужна своя группа/)).toBeNull();
+    cleanup();
+    show([chat({ weekly: true, state: "paused" })]);
+    await screen.findByText("На паузе");
+    expect(names()).toEqual(["Подключить другую группу", "Все уведомления"]);
+    cleanup();
+    show([chat({ weekly: true, state: "blocked" })]); // бота удалили: ту же группу подключают заново
+    await screen.findByText("Бот не может писать");
+    expect(names()).toEqual(["Подключить группу", "Все уведомления"]);
+  });
+
+  it("другую группу подключают, не снимая прежнюю, и экран говорит об этом до нажатия на ссылку", async () => {
+    const connectReportGroup = vi.fn(async () => ({ id: "l1", link: "https://t.me/b?startgroup=c", expires_at: "2099-01-01T00:00:00Z" }));
+    for (const [weekly, warned] of [[true, true], [false, false]]) {
+      mount({ siteReport: vi.fn(async () => report({ chats: [chat({ weekly })] })), connectReportGroup, reportGroupState: vi.fn(async () => ({ state: "waiting" as const, chat: null })) });
+      await userEvent.click(await screen.findByRole("button", { name: "Подключить другую группу" }));
+      await screen.findByRole("link", { name: "Добавить бота в группу" });
+      expect(screen.queryByText(/Прежняя группа будет получать отчеты/) !== null).toBe(warned);
+      cleanup();
+    }
+  });
+
   it("отчет не загрузился: можно повторить", async () => {
     mount({ siteReport: vi.fn().mockRejectedValueOnce(new Error("сбой")).mockResolvedValue(report()) });
     await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
@@ -141,7 +173,7 @@ describe("отчет сайта в списке", () => {
       expect(screen.queryByRole("alert")).toBeNull();
       expect(onChats).not.toHaveBeenCalled();
       await wait(4100);
-      expect(screen.getByText(/Подключено: Группа «Клиент»/)).toBeTruthy();
+      expect(screen.getByText("Подключено: Группа «Клиент».")).toBeTruthy();
       expect(await screen.findByText("На паузе")).toBeTruthy();
       expect(screen.queryByRole("link", { name: "Добавить бота в группу" })).toBeNull();
       expect(onChats).toHaveBeenCalledTimes(1);

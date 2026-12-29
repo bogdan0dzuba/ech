@@ -89,12 +89,12 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
         if (!active || r.state === "waiting") return;
         setInvite(null);
         if (r.state === "connected") {
-          setDone(`Подключено: ${reportChatTitle(r.chat ?? { type: "group", title: null })}. Отчеты за неделю и за месяц будут приходить сами, лишний снимите галочкой.`);
+          setDone(`Подключено: ${reportChatTitle(r.chat ?? { type: "group", title: null })}.`);
           setAttempt((n) => n + 1);
           onChatsRef.current?.();
         } else {
           setError(r.state === "refused" ? "Не подключено: группа занята другим сайтом или к сайту уже привязано 5 чатов. Причину бот написал в группе."
-            : "Ссылка устарела. Нажмите «Подключить группу» еще раз.");
+            : "Ссылка устарела. Запросите новую.");
         }
       }).catch((e: unknown) => {
         // сбой одного чтения не прерывает ожидание; ссылки больше нет: ждать нечего
@@ -123,6 +123,8 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
   const expected = report?.waiting === "waiting" ? report.expected : null;
   const chats = report?.chats.filter((c) => !groupsOnly || c.type === "group" || c.type === "supergroup") ?? [];
   const group = chats.find(live) ?? chats.find(receives) ?? (groupsOnly ? chats[0] : undefined);
+  // Есть группа, куда бот может писать: кнопка ниже добавит еще одну, прежнюю не снимает
+  const connected = chats.some((c) => (c.type === "group" || c.type === "supergroup") && c.state !== "blocked");
   useChannelState(onState, report && (!group || !receives(group) ? "none" : group.state === "active" || group.state === "paused" ? "active" : "needs_action"), !error, !owner, group ? `${group.title ?? "Группа без названия"}${!receives(group) ? ", отчеты выключены" : group.state === "paused" ? ", на паузе" : ""}` : null, { url: group?.url });
   // Адрес сайта могли сменить после этой недели: числа в отчете тогда о прежнем адресе
   const line = report?.lines.find((l) => l.startsWith("Сайт: "));
@@ -183,26 +185,28 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
         <details className="site-report-week"><summary>{period}</summary>{numbers}</details>
         {moved}
       </>}
+      {groupsOnly && report && !invite && chats.length === 0 && <p className="small muted">Бот пришлет в группу отчеты за неделю и месяц. Для каждого сайта нужна своя группа.</p>}
       {chats.map((c) => (
         <div className="site-report-chat" key={c.id}>
-          <span>{reportChatTitle(c)}<small>{c.sent === "cancelled" ? "Прошлая отправка отменена. " : c.sent && FAILED.includes(c.sent) ? "Прошлая отправка не удалась. " : ""}отчеты увидят все участники чата{week && !c.weekly ? "; «Отправить» включит и недельный" : ""}</small></span>
-          {owner && <span className="site-report-kinds">
-            <label><input type="checkbox" checked={c.weekly} disabled={busy} onChange={(e) => void choose(c, { weekly: e.target.checked, monthly: c.monthly })} /> Недельный</label>
-            <label><input type="checkbox" checked={c.monthly} disabled={busy} onChange={(e) => void choose(c, { weekly: c.weekly, monthly: e.target.checked })} /> Месячный</label>
-          </span>}
+          <b>{reportChatTitle(c)}</b>
           {owner && c.state === "active" && (c.type === "group" || c.type === "supergroup") && (topic?.chat === c.id
             ? <form className="site-report-topic" onSubmit={(e) => { e.preventDefault(); void toTopic(c, topic.link.trim()); }}>
               <label>Ссылка на тему
                 <input className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} autoFocus maxLength={300} placeholder="https://t.me/c/1234567890/77" value={topic.link} disabled={busy} onChange={(e) => setTopic({ chat: c.id, link: e.target.value })} /></label>
-              <small>Откройте тему в Telegram, нажмите на любое сообщение в ней и скопируйте ссылку на него.</small>
+              <small>Где взять: в Telegram нажмите на любое сообщение в нужной теме и скопируйте ссылку на него.</small>
               <span className="row">
                 <button type="submit" className="btn sm" disabled={busy || !topic.link.trim()}>Сохранить тему</button>
                 {c.thread_id != null && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void toTopic(c, "")}>Писать в общий чат</button>}
                 <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setTopic(null)}>Отмена</button>
               </span>
             </form>
-            : <span className="site-report-topic row"><span className="small">{c.thread_id == null ? "Бот пишет в общий чат группы" : `Бот пишет в тему № ${c.thread_id}`}</span>
-              <button type="button" className="btn ghost sm" disabled={busy || !report?.bot} onClick={() => setTopic({ chat: c.id, link: "" })}>{c.thread_id == null ? "Указать тему" : "Сменить тему"}</button></span>)}
+            : <span className="site-report-topic row"><span>{c.thread_id == null ? "Бот пишет в общий чат группы" : `Бот пишет в тему № ${c.thread_id}`}</span>
+              <button type="button" className="btn sm" disabled={busy || !report?.bot} onClick={() => setTopic({ chat: c.id, link: "" })}>{c.thread_id == null ? "Указать тему" : "Сменить тему"}</button></span>)}
+          {owner && <span className="site-report-kinds">
+            <label><input type="checkbox" checked={c.weekly} disabled={busy} onChange={(e) => void choose(c, { weekly: e.target.checked, monthly: c.monthly })} /> Недельный</label>
+            <label><input type="checkbox" checked={c.monthly} disabled={busy} onChange={(e) => void choose(c, { weekly: c.weekly, monthly: e.target.checked })} /> Месячный</label>
+          </span>}
+          <small>{c.sent === "cancelled" ? "Прошлая отправка отменена. " : c.sent && FAILED.includes(c.sent) ? "Прошлая отправка не удалась. " : ""}Отчеты увидят все участники чата{week && !c.weekly ? "; «Отправить» включит и недельный" : ""}</small>
           <span className="row">
             {c.state !== "active" ? <span className="small muted">{c.state === "paused" ? "На паузе" : "Бот не может писать"}</span>
               : !week ? null
@@ -222,13 +226,14 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
           <li>Откройте или создайте в Telegram группу, где ведете {readable(host)}.</li>
           <li><a className="btn primary sm" href={invite.link} target="_blank" rel="noreferrer">Добавить бота в группу</a></li>
         </ol>
+        {chats.some(live) && <p className="small">Прежняя группа будет получать отчеты, пока вы ее не отвяжете.</p>}
         <p className="small muted" role="status">Ждем бота в группе. Ссылка на один раз, действует 30 минут. Включатся отчеты за неделю и за месяц, их увидят все участники группы.</p>
       </div>}
       {report && !report.bot && owner && <p className="small muted">{ERRORS.bot_not_configured}</p>}
       <div className="row">
         {week && !groupsOnly && <button type="button" className="btn sm" disabled={busy} onClick={() => void act(async () => saveBlob(await api.siteReportPdf(projectId, week), `${site} ${week}.pdf`))}>Скачать PDF</button>}
-        {report && owner && !invite && <button type="button" className={`btn sm${groupsOnly ? "" : chats.some(live) ? " ghost" : " primary"}`} disabled={busy || !report.bot} onClick={() => void connect()}>Подключить группу</button>}
-        {report && owner && onSetup && <button type="button" className="btn ghost sm" onClick={onSetup}>Все уведомления</button>}
+        {report && owner && !invite && <button type="button" className={`btn sm${groupsOnly ? "" : connected ? " ghost" : " primary"}`} disabled={busy || !report.bot} onClick={() => void connect()}>{connected ? "Подключить другую группу" : "Подключить группу"}</button>}
+        {report && owner && onSetup && (!groupsOnly || chats.some((c) => c.state !== "active")) && <button type="button" className="btn ghost sm" onClick={onSetup}>Все уведомления</button>}
         {onClose && <button type="button" className="btn ghost sm" onClick={onClose}>Закрыть</button>}
       </div>
       {done && <p className="small" role="status">{done}</p>}

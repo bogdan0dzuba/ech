@@ -678,12 +678,12 @@ describe("группа для отчета в «Подключениях»: пр
       const g = gate<object>(); let n = 0;
       const connectReportGroup = vi.fn(() => ++n === 1 ? Promise.resolve({ id: "k", link: "https://t.me/x?startgroup=old1", expires_at: "2026-12-24T13:00:00Z" }) : g.wait);
       await show(<Connections />, me, "/connect#report-group", { siteReport: vi.fn(async (id: string) => id === "c" ? rep(ch("Первая")) : rep()), connectReportGroup, reportGroupState: vi.fn(async () => ({ state: "waiting", chat: null })) });
-      await userEvent.click(await within(box()).findByRole("button", { name: "Подключить группу" }));
+      await userEvent.click(await within(box()).findByRole("button", { name: /^Подключить( другую)? группу$/ }));
       await within(box()).findByRole("link", { name: "Добавить бота в группу" });
       server = other; await act(async () => { await session.refresh(); });
       await waitFor(() => expect(document.body.innerHTML).not.toContain("old1"));
       await waitFor(() => expect(document.body.textContent).not.toContain("Первая"));
-      await userEvent.click(await within(box()).findByRole("button", { name: "Подключить группу" }));
+      await userEvent.click(await within(box()).findByRole("button", { name: /^Подключить( другую)? группу$/ }));
       server = me; await act(async () => { await session.refresh(); });
       await act(async () => { g.open({ id: "z", link: "https://t.me/x?startgroup=late", expires_at: "2026-12-24T13:00:00Z" }); await g.wait; });
       expect(document.body.innerHTML).not.toContain("startgroup=late");
@@ -695,8 +695,8 @@ describe("группа для отчета в «Подключениях»: пр
       server = { ...me, site: { ...site, url: "https://new.example" } } as Me; await act(async () => { await session.refresh(); });
       await waitFor(() => expect(box().textContent).not.toContain("ventprom.example"));
       expect(within(box()).queryByRole("link", { name: "Добавить бота в группу" })).toBeNull();
-      await userEvent.click(await within(box()).findByRole("button", { name: "Все уведомления" }));
-      expect(where()).toBe("/notifications");
+      // Пока с группой все в порядке, лишней ссылки «Все уведомления» под кнопкой нет
+      expect(within(box()).queryByRole("button", { name: "Все уведомления" })).toBeNull();
     });
   }
 });

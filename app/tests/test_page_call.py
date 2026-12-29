@@ -110,6 +110,8 @@ def test_dzen_counts_from_the_day_the_feed_was_accepted(db):
     w.run(3, hours=9)
     row = pub(db, later, "site")
     assert (row.post_number, row.feed_number, row.feed_call_text) == (3, 1, ZEN)
+    # канал в Дзене есть: площадка обязана узнать, спрячет ли плагин подпись сайта из ленты
+    assert [i.feed for i in w.site_items] == [False, False, True]
 
 
 def test_page_for_an_industry_is_not_in_the_feed_and_takes_no_number(db):
@@ -369,6 +371,7 @@ def test_link_ends_where_the_address_ends(text, url):
 
 def test_numbered_line_is_not_a_list_and_dashes_do_not_close_the_comment():
     assert page_call.as_markdown("1. Закажите замер").endswith("\n\n1\\. Закажите замер\n")
+    assert page_call.as_markdown("kuhni.ru/a)b(c").endswith("](https://kuhni.ru/a%29b%28c)\n")
     note = page_call.for_wordpress(None, "Советы -- на kuhni.ru/a--b")
     assert note == "\n<!-- echo-dzen: Советы — на kuhni.ru/a-%2Db -->"
 
@@ -402,6 +405,18 @@ def test_known_refusal_takes_the_new_signature_with_the_same_number(db):
         stamp = page_call.stamp(db, db.get(Article, aid), row)
         assert (stamp["call_text"], stamp["post_number"]) == (text, 1)
         assert page_call.view(db, db.get(Article, aid), row)[0]["open"] is not maybe
+
+
+def test_signature_is_closed_while_the_article_is_checked_after_a_restore(db):
+    """После восстановления базы не знаем, вышла ли статья: подпись не меняем, пока ее не сверили."""
+    w = World(db)
+    rule(db, w.cid, "site", OURS)
+    aid = article(db, w.cid, now=T0)
+    art = db.get(Article, aid)
+    assert page_call.view(db, art, pub(db, aid, "site"))[0]["open"]
+    db.execute(update(Publication).where(Publication.article_id == aid).values(restore_check=True))
+    db.commit()
+    assert page_call.view(db, art, pub(db, aid, "site")) == []
 
 
 def test_text_written_by_the_previous_release_was_not_on_the_page(db):

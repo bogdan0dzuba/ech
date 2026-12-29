@@ -261,7 +261,8 @@ def test_company_name_stays_after_a_master_with_the_same_name():
 
 @pytest.mark.parametrize("space", ["\u00a0", "\u202f", "\u2009", "\u3000"])
 @pytest.mark.parametrize("text", [
-    "Адрес: ул. Ленина, 5", "Адрес: улица Ленина, д. 5", "ул. имени Калинина, 112", "Советская, д. 12", "Мастер Анна Петрова",
+    "Адрес: ул. Ленина, 5", "Адрес: улица Ленина, д. 5", "ул. имени Калинина, 112",
+    "Советская, д. 12", "Мастер Анна Петрова",
     "Пишите: ivan @ mail.ru", "тел. 45-67-89", "Наш директор Мельник", "Советует А. С. Петров", "Мастер John Smith"])
 @pytest.mark.parametrize("keep", [None, KEEP])
 def test_no_break_space_hides_nobody(text, space, keep):

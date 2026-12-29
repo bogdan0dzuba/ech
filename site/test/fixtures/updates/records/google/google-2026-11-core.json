@@ -18,6 +18,7 @@
   "id": "google-2026-11-core",
   "platform": "google",
   "event_date": "2026-11-10",
+  "engine_change": "Не нужна: проверочная запись тестов сборки.",
   "title": "Тестовое основное обновление Google",
   "source_url": "https://status.search.google.com/incidents/test1",
   "source_locator": "November core update",

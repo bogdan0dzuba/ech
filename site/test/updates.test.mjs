@@ -189,6 +189,15 @@ test('проверка формата: ошибки записи роняют с
   const yandex = rec(ctxDir, 'yandex', 'yandex-2026-10-webmaster');
   delete yandex.article_advice;
   assert.match(recordErrors(yandex, { ...data, today: TODAY }).join('; '), /нет поля «article_advice»/);
+  const recent = { ...base, event_date: '2026-11-10', engine_change: 2036 };
+  assert.deepEqual(recordErrors(recent, { ...data, today: TODAY }), []);
+  assert.deepEqual(recordErrors({ ...recent, engine_change: 'Не нужна: меняется только вид выдачи.' }, { ...data, today: TODAY }), []);
+  for (const [value, re] of [[undefined, /нет поля «engine_change»/], [null, /engine_change: номер задачи/], [0, /engine_change: номер задачи/],
+    [20.5, /engine_change: номер задачи/], ['#2036', /engine_change: длина 5, нужно 20-250/]]) {
+    const r = { ...recent, engine_change: value };
+    if (value === undefined) delete r.engine_change;
+    assert.match(recordErrors(r, { ...data, today: TODAY }).join('; '), re);
+  }
   for (const [mut, re] of cases) {
     const errs = recordErrors(mut(base), { ...data, today: TODAY }).join('; ');
     assert.match(errs, re, `ожидалась ошибка ${re}, получено: ${errs}`);

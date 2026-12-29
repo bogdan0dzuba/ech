@@ -55,6 +55,7 @@ class Topics(unittest.TestCase):
             "нет кластера": topic("ручки для фасадов", cluster=" "),
             "поле длиннее допустимого": topic("ручки для фасадов", reason="а" * 301),
             "обещание результата": topic("ручки для фасадов", reason="выведем сайт в топ"),
+            "подборка компаний": topic("лучшие производители кухонь"),
         }
         for reason, bad in cases.items():
             with self.subTest(reason=reason):
@@ -62,6 +63,8 @@ class Topics(unittest.TestCase):
                 self.assertEqual([t["query"] for t in kept], [GOOD[0]["query"], GOOD[1]["query"]])
                 self.assertEqual([r for _, r in dropped], [reason])
         self.assertEqual(at.filter_topics([GOOD[0]], have_queries=["высота нижних модулей"])[0], [])
+        self.assertEqual(at.filter_topics([topic("ручки для фасадов", asset="рейтинг магазинов фурнитуры")])[1],
+                         [("ручки для фасадов", "подборка компаний")])
 
     def test_home_listing_services_does_not_drop_their_topics(self):
         """Главная перечисляет услуги: как и на сервере, это еще не страница каждой из них."""

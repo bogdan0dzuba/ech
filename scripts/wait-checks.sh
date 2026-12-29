@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ждет обязательные проверки CI коммита main перед выкатом (Issue 617, решение 143, docs/DEPLOY-SECURITY.md).
-# Запуск: scripts/wait-checks.sh <полный sha>. Нужны gh и GH_TOKEN с правом checks: read, GITHUB_REPOSITORY.
+# Запуск: scripts/wait-checks.sh <полный sha>. Нужны gh и GH_TOKEN с правами checks: read и actions: read, GITHUB_REPOSITORY.
 # Код 0: все проверки из REQUIRED завершились успехом; 1: проверка упала, отменена, не дождались или сбой API.
 # Учитываются только проверки GitHub Actions (app github-actions): чужое приложение не может подставить «зеленую» проверку.
 # Список = обязательные проверки набора правил main, которые запускаются и на push в main (bootstrap и check идут только в PR).
@@ -43,6 +43,16 @@ while :; do
   if [ "${#pending[@]}" -eq 0 ]; then
     echo "обязательные проверки $sha прошли: ${REQUIRED[*]}"
     exit 0
+  fi
+  # запуск CI отменен до первой проверки (его вытеснило следующее слияние): проверок уже не будет, отказ сразу, а не через
+  # grace_s. Ответ только ускоряет отказ: при сбое запроса или любом другом состоянии ждем как раньше
+  if [ "$round_fail" = 0 ] && [ "$absent" -eq "${#REQUIRED[@]}" ]; then
+    ci=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" -f head_sha="$sha" -f event=push -f per_page=100 \
+      --jq '.workflow_runs | sort_by(.id) | last | if . == null then "none" else "\(.status) \(.conclusion)" end') || ci=""
+    if [ "$ci" = "completed cancelled" ]; then
+      echo "::error::CI коммита $sha отменен до начала проверок (обычно его вытесняет следующее слияние): выкат отклонен. Возьмите более новый коммит main с зелеными проверками, а если это вершина main, перезапустите ее CI" >&2
+      exit 1
+    fi
   fi
   if [ "$round_fail" = 0 ] && [ "$absent" -eq "${#REQUIRED[@]}" ] && [ "$(date +%s)" -ge $(( start + grace_s )) ]; then
     echo "::error::за ${grace_s} с у коммита $sha не началась ни одна обязательная проверка (CI не запускался?): выкат отклонен" >&2

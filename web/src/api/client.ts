@@ -10,6 +10,7 @@ import {
   normalizeOverview,
 } from "./ledger";
 import { here, noteError, refusalIn } from "../lastError";
+import { normalizeAiPlaces } from "./aiInsights";
 import { normalizeAiPanel, normalizeAiProbe } from "./aiProbe";
 import { normalizeWebmasterDetails } from "./webmasterDetails";
 import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
@@ -5050,9 +5051,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminRepoAccess(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access`)),
     suggestClientRepoFormat: async (clientId: string) =>
       normalizeRepoFormatSuggestion(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format/suggest`)),
-    setClientRepoFormat: async (clientId: string, format: AdminRepoFormat, repo?: string | null) =>
+    setClientRepoFormat: async (clientId: string, format: AdminRepoFormat, repo?: string | null, htmlChecked = false) =>
       normalizeAdminRepoAccess(
-        await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format`, repo ? { format, repo } : { format }),
+        await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format`, { format, ...(repo ? { repo } : {}), ...(htmlChecked ? { html_checked: true } : {}) }),
       ),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),
@@ -5108,6 +5109,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
+    getAiPlaces: async (id) => {
+      const [sources, gaps] = await Promise.all([must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/sources`), must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/gaps`)]);
+      return normalizeAiPlaces(sources, gaps);
+    },
     getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
     clientAsksPdf: async (id, codes, version) => {
       const q = new URLSearchParams({ version });

@@ -736,7 +736,7 @@ def test_permission_is_not_given_to_a_repository_connected_meanwhile(st, monkeyp
         monkeypatch.setattr(pe, "_lock", real)
         with st.deps.factory()() as other:
             connect_second(st, second, other)
-            repo_access.set_format(other, st.cid, FORMAT, None)
+            repo_access.set_format(other, st.cid, FORMAT, None, html_checked=True)
             other.commit()
         real(db, site_id)
     monkeypatch.setattr(pe, "_lock", swap)
@@ -751,7 +751,7 @@ def test_permission_from_an_old_tab_is_not_for_the_new_repository(st):
     old = pe.view(st.db, st.cid)
     assert {k: old[k] for k in SEEN} == SEEN
     connect_second(st, second_repo(), st.db)
-    repo_access.set_format(st.db, st.cid, FORMAT, None)
+    repo_access.set_format(st.db, st.cid, FORMAT, None, html_checked=True)
     ask = dict(client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
     refused("place_changed", pe.set_permission, st.db, **ask, **SEEN)
     st.db.rollback()
@@ -1018,7 +1018,7 @@ def test_repository_replaced_while_reading_for_the_preview(st):
 
     def swap(db):
         connect_second(st, second, db)
-        repo_access.set_format(db, st.cid, FORMAT, None)
+        repo_access.set_format(db, st.cid, FORMAT, None, html_checked=True)
         pe.set_permission(db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION,
                           **{**SEEN, "repo": "acme-web/second"})
     during(st, r"GET .*/contents/", swap)
@@ -1341,7 +1341,7 @@ def cabinet(web, db, gw):
     cid = uuid.UUID(web.get("/api/me").json()["client"]["id"])
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
                         limit=False, consent_version=repo_access.CONSENT_VERSION)
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     slot(db)
     yield web, gh, cid
     app.dependency_overrides.pop(pe.get_deps, None)

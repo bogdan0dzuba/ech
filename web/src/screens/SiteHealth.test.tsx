@@ -482,6 +482,8 @@ describe("Подписи здоровья сайта", () => {
       expect(text).toBeTruthy();
       expect(text).not.toContain(reason);
     }
+    expect(reasonText({ status: "no_data", reason: "diagnostics_not_checked" })).toMatch(/^Яндекс еще не проверил сайт/);
+    expect(reasonText({ status: "no_data", reason: "diagnostics_partial" })).toMatch(/не полностью/);
     expect(reasonText({ status: "no_data", reason: "sitemap_permission_missing" })).toMatch(/в Вебмастер не отправляем/);
     expect(needsConnectLink({ status: "action_required", reason: "sitemap_not_found" })).toBe(false);
     expect(needsConnectLink({ status: "action_required", reason: "sitemap_empty" })).toBe(false);

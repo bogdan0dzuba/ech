@@ -119,6 +119,8 @@ def test_broken_signs_do_not_close_the_feed():
     ('<p>Оставьте заявку <a href="https://www.kuhni.ru/">тут</a>.</p>', ""),
     ('<p>Начните с <a href="/statya/">замера</a>.</p>', '<p>Начните с <a href="https://kuhni.ru/statya/">замера</a>.</p>'),
     ("<p>Закажите замер у двух компаний.</p>", "<p>Закажите замер у двух компаний.</p>"),
+    ("<p>Польза. Запросите замер в «Кухнях Ромашке».</p>", "<p>Польза.</p>"),
+    ("<p>Запросите смету у двух компаний.</p>", "<p>Запросите смету у двух компаний.</p>"),
     ("<p>Кухни Ромашка делает фасады.</p>", "<p>Кухни Ромашка делает фасады.</p>"),
     ("<h2>Заявка</h2><p>Напишите нам.</p><h2>Шаги</h2><ul><li>Раз</li></ul>", "<h2>Шаги</h2><ul><li>Раз</li></ul>"),
     ("<h5>Мелкий</h5><p><em>а</em> <del>б</del><br>в</p>", "<h4>Мелкий</h4><p><i>а</i> <s>б</s> в</p>"),
@@ -147,6 +149,13 @@ def test_broken_signs_do_not_close_the_feed():
 ])
 def test_text_for_dzen(html, expected):
     assert text(html) == expected
+
+
+def test_plugin_and_site_know_the_same_calls():
+    """Слова призыва лежат в двух файлах: на echo-ai.tech новое слово дописали бы, а у клиентов на WordPress забыли."""
+    site = (Path(__file__).parents[2] / "site/lib/dzen.mjs").read_text(encoding="utf-8")
+    here = re.search(r"const CALL = /(.+)/i;", site)[1]
+    assert re.search(r"const ECHO_AI_CONNECT_CALL = '~(.+)~iu';", PLUGIN.read_text(encoding="utf-8"))[1] == here
 
 
 @pytest.mark.parametrize(("name", "html", "kept"), [

@@ -17,7 +17,7 @@ import { fmtValue, NO_DATA, WHY_BELOW, periodLabel, periodNotes, periodRange, tr
 import { useSetupWhy, useStopWhy } from "../setupWhy";
 import { needsConnectLink } from "../siteHealthModel";
 import { FreshNow } from "../FreshNow";
-import { ConnectLink } from "../ConnectLink";
+import { ConnectLink, useSeatText } from "../ConnectLink";
 import { WhatChanged } from "../WhatChanged";
 import {
   BASELINE_REASON, baselineRows, chartMarkers, compareLine, contribReason, ENGINE_ROW, saidByTiles, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs, yandexScopeNotes,
@@ -96,9 +96,11 @@ export function Overview({ period, range, system, scope, google, support, noGoog
 }
 
 function Notes({ notes: raw }: { notes: SourceNote[] }) {
+  const own = useSeatText();
   // одинаковая причина у нескольких источников одной строкой: «Поиск Яндекса, Яндекс Метрика: адрес сайта не указан»
   const notes: SourceNote[] = [];
-  for (const n of raw) {
+  for (const note of raw) {
+    const n = { ...note, text: own(note.text) };
     const same = notes.find((x) => x.text === n.text);
     if (same) {
       same.source = `${same.source}, ${n.source}`;
@@ -428,9 +430,10 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   const blocked = trafficBlocked(t);
   const lead = useStopWhy("goals", blocked ? t.reason : null);
   const off = useSiteOff();
+  const own = useSeatText();
   if (off && !t.total) return <p className="small">Нет данных.</p>;
-  if (lead) return <p className="small">{sentence(lead.note)} <ConnectLink lead={lead} /></p>;
-  if (blocked && !off) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <ConnectLink /></>}</p>;
+  if (lead) return <p className="small">{sentence(own(lead.note))} <ConnectLink lead={lead} /></p>;
+  if (blocked && !off) return <p className="small">{own(blocked)}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <ConnectLink /></>}</p>;
   // при «Яндекс» и «Google» только строка поиска этой системы (визиты по последнему переходу Метрики, решение 879)
   const engine = system === "all" ? null : ENGINE_ROW[system];
   const total = t.total?.visits ?? null;
@@ -466,12 +469,13 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
 
 function TopArticles({ system, scope, google, support, contrib }: { system: System; scope: Scope; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
   const off = useSiteOff();
+  const own = useSeatText();
   const body = (() => {
     if (contrib.status === "loading") return <LoadingBlock rows={4} label="Загружаем статьи" />;
     if (contrib.status === "error") return <ErrorState title="Не удалось загрузить статьи" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
     const c = contrib.data;
     if (!c) return null;
-    if (c.status !== "ok") return <p className="small">{off ? "Нет данных." : contribReason(c.reason)}</p>;
+    if (c.status !== "ok") return <p className="small">{off ? "Нет данных." : own(contribReason(c.reason))}</p>;
     const g = !support && google.gsc && system !== "yandex" && c.google_search?.status === "ok";
     // визиты и заявки Метрики через статьи по системам не делятся (все поисковые системы вместе): только при «Все системы»
     const m = system === "all" && c.metrika?.status === "ok";
@@ -486,7 +490,7 @@ function TopArticles({ system, scope, google, support, contrib }: { system: Syst
       }
       const src = system === "google" ? "google_search" : "metrika";
       const b = c[src];
-      const why = off || !b || b.status === "ok" ? "" : ` ${contribReason(b.reason, src)}`;
+      const why = off || !b || b.status === "ok" ? "" : ` ${own(contribReason(b.reason, src))}`;
       return <p className="small" data-role="unsupported">{system === "google" ? "Чисел Google по статьям нет." : "Чисел Метрики по статьям нет."}{why}</p>;
     }
     const part = (v: number | null, key: string) => (v === null ? NO_DATA : atLeast(fmtValue(v), c.metrika?.unnamed, key));

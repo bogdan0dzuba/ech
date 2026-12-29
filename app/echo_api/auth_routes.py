@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import account_switch, connections, crypto, first_collect, site_setup
+from echo_api import account_switch, connections, crypto, first_collect, session_cookie, site_setup
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
 from echo_api import support as support_mod
@@ -23,8 +23,7 @@ from echo_api.source_limit import sessions as known_sessions
 from echo_api.yandex_api import get_api
 
 router = APIRouter()
-SESSION_COOKIE = "echo_session"
-FLOW_COOKIE = "echo_oauth_flow"
+FLOW_COOKIE = "echo_oauth_flow"  # на сервере с __Host-: вход начал и завершил один браузер (session_cookie)
 NONCE_COOKIE = "echo_oauth_nonce"
 OFFER_COOKIE = "echo_offer"  # отметка об оферте на время перехода в Яндекс
 OAUTH_PATH = "/auth/yandex"
@@ -44,8 +43,8 @@ def _back(settings: Settings, error: str | None = None) -> RedirectResponse:
     return response
 
 
-def _clear_flow(response: Response):
-    response.delete_cookie(FLOW_COOKIE, path=OAUTH_PATH)
+def _clear_flow(response: Response, settings: Settings):
+    session_cookie.drop(response, session_cookie.host_name(FLOW_COOKIE, settings), settings)
     response.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
     response.delete_cookie(OFFER_COOKIE, path=OAUTH_PATH)
 
@@ -85,7 +84,7 @@ def start(body: StartBody, request: Request, settings: Settings = Depends(get_se
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)  # ключи приложения не заданы
     response = JSONResponse({"url": url})
-    put_cookie(response, FLOW_COOKIE, flow_id, settings, OAUTH_PATH, y.STATE_TTL)
+    put_cookie(response, session_cookie.host_name(FLOW_COOKIE, settings), flow_id, settings, "/", y.STATE_TTL)
     put_cookie(response, NONCE_COOKIE, nonce, settings, OAUTH_PATH, y.STATE_TTL)
     if body.offer:
         put_cookie(response, OFFER_COOKIE, "1", settings, OAUTH_PATH, y.STATE_TTL)
@@ -145,10 +144,11 @@ def callback(
         result.delete_cookie(name, path=OAUTH_PATH)  # вход и подключения других проектов идут своим чередом
         return result
     else:
-        result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway,
+        flow_id = session_cookie.single(request.scope, session_cookie.host_name(FLOW_COOKIE, settings)) or ""
+        result = _finish_login(query, flow_id, nonce, db, settings, gateway,
                                svc.device_label(request.headers.get("user-agent")), request,
                                request.cookies.get(OFFER_COOKIE) == "1")
-    _clear_flow(result)
+    _clear_flow(result, settings)
     return result
 
 
@@ -172,7 +172,7 @@ def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None, req
     raw = svc.create_session(db, user, settings, method="yandex", device=device)
     stored = _store_login_tokens(db, user, info, tokens, y.started_at(query["state"]))
     response = _back(settings) if stored else _back_connect(settings, "storage")
-    put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
+    session_cookie.put_session(response, raw, settings, settings.session_days * 86400)
     if request is not None:  # прежний аккаунт этого браузера остается доступен сменой аккаунта (account_switch)
         account_switch.after_login(request, response, db, user, raw, settings)
     return response
@@ -219,7 +219,7 @@ def _finish_connect(request, query, nonce, db, settings, gateway, connected=None
     после сохранения токенов, первый сбор того, что уже выбрано (first_collect)."""
     if query.get("error") == "access_denied":
         return _back_connect(settings, "denied")
-    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    found = svc.user_for_session(db, session_cookie.token(request.scope, settings), settings)
     if found is None:
         return _back_connect(settings, "session_expired")
     user, sess, _ = found
@@ -280,7 +280,7 @@ def _finish_link(request, query, nonce, db, settings, gateway, tasks, sender) ->
     поэтому чужой код Яндекса к чужому аккаунту не прикрепить. Токены с правом только login:info не хранятся."""
     if query.get("error") == "access_denied":
         return _back_link(settings, "denied")
-    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    found = svc.user_for_session(db, session_cookie.token(request.scope, settings), settings)
     if found is None:
         return _back_link(settings, "session_expired")
     user, sess, _ = found
@@ -303,13 +303,13 @@ def _finish_link(request, query, nonce, db, settings, gateway, tasks, sender) ->
     if keep.id != user.id:  # текущий пустой аккаунт удален при слиянии: сессия ведет в оставшийся
         raw = svc.create_session(db, keep, settings, method="merge",
                                  device=svc.device_label(request.headers.get("user-agent")))
-        put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
+        session_cookie.put_session(response, raw, settings, settings.session_days * 86400)
     return response
 
 
 @router.post("/auth/logout", status_code=204)
-def logout(request: Request, db: Session = Depends(get_db)):
-    raw = request.cookies.get(SESSION_COOKIE)
+def logout(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    raw = session_cookie.token(request.scope, settings)
     owner_id = None
     if raw:
         owner_id = db.scalar(select(UserSession.user_id).where(UserSession.token_hash == svc.hash_token(raw)))
@@ -320,7 +320,7 @@ def logout(request: Request, db: Session = Depends(get_db)):
         support_mod.end_open(db, owner_id)  # режим поддержки закрывается на сервере, не только в браузере
     svc.end_session(db, raw)  # commit тут же
     response = Response(status_code=204)
-    response.delete_cookie(SESSION_COOKIE, path="/")
+    session_cookie.drop_session(response, settings)
     response.delete_cookie("echo_support", path="/")  # режим поддержки не переживает выход
     return response
 
@@ -328,7 +328,7 @@ def logout(request: Request, db: Session = Depends(get_db)):
 @router.post("/auth/logout-all")
 def logout_all(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     """Выход со всех устройств: закрывает все сессии человека, включая эту (Issue #195). Без входа 401."""
-    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    found = svc.user_for_session(db, session_cookie.token(request.scope, settings), settings)
     if found is None:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     if account_switch.header_mismatch(request, found[0].id):
@@ -338,6 +338,6 @@ def logout_all(request: Request, db: Session = Depends(get_db), settings: Settin
     db.commit()
     known_sessions.forget_user(found[0].id)  # приоритет в ограничителях снимается сразу (Issue #715)
     response = JSONResponse({"ended": ended})
-    response.delete_cookie(SESSION_COOKIE, path="/")
+    session_cookie.drop_session(response, settings)
     response.delete_cookie("echo_support", path="/")  # режим поддержки не переживает выход
     return response

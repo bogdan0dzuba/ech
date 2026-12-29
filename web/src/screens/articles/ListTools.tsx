@@ -1,4 +1,7 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import type { Api } from "../../api/types";
+import { useApi } from "../../api/context";
+import { useSessionOptional } from "../../auth/session";
 import { safeHttps } from "../ManualPublishing";
 import { CHANNEL } from "../PublishingCard";
 
@@ -56,6 +59,20 @@ export function FindAndSort<T extends string>({ query, onQuery, sort, sorts, onS
       </select>
     </div>
   );
+}
+
+/** Поиск по вкладке «Статей»: ушли на соседнюю и вернулись, набранное на месте. Память своя у сеанса и проекта. */
+const typed = new WeakMap<Api, Map<string, string>>();
+export function useKeptQuery(tab: "work" | "published" | "analytics"): [string, (v: string) => void] {
+  const api = useApi();
+  const session = useSessionOptional()?.state;
+  const key = `${session?.status === "ready" ? session.me.client.id : ""}:${tab}`;
+  const [own, setOwn] = useState<{ key: string; v: string } | null>(null);
+  const set = (v: string) => {
+    typed.set(api, (typed.get(api) ?? new Map()).set(key, v));
+    setOwn({ key, v });
+  };
+  return [own?.key === key ? own.v : typed.get(api)?.get(key) ?? "", set];
 }
 
 export function ListTools({ children }: { children: ReactNode }) {

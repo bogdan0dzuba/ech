@@ -41,7 +41,7 @@ export function Pages({ period, range, week, support }: { period: AnalyticsPerio
       <SitePagesPanel period={period} range={range} week={week} />
       <section className="stack" aria-label="Статьи Echo AI после выхода">
         <h2 className="an-h">Статьи Echo AI: что стало после выхода</h2>
-        {support ? <EmptyState title="В режиме поддержки не показываются">Эти данные видит только клиент.</EmptyState> : <PublishedList />}
+        {support ? <EmptyState title="В режиме поддержки не показываются">Эти данные видит только клиент.</EmptyState> : <PublishedList tab="analytics" />}
       </section>
       {!support && <PostResults />}
       {/* в режиме поддержки очереди нет: остается одна «Правка страниц», если сайт ее допускает */}

@@ -1,4 +1,7 @@
 import { Link } from "react-router-dom";
+import { useSessionOptional } from "../auth/session";
+import { isSeat } from "../roles";
+import { useSeatText } from "./ConnectLink";
 import { useApi } from "../api/context";
 import { useSiteOff, useTeam } from "../auth/session";
 import type { AnalyticsPeriod, DateRange, InsightChange, Insights } from "../api/types";
@@ -65,12 +68,17 @@ function Rest({ items: rest }: { items: InsightChange[] }) {
 export const forClient = (data: Insights): Insights => ({ ...data, actions: data.actions.filter((a) => a.kind === "client") });
 
 export function WhatChangedBody({ data: all, team = true }: { data: Insights; team?: boolean }) {
-  const data = team ? all : forClient(all);
+  const state = useSessionOptional()?.state;
+  const seat = state?.status === "ready" && isSeat(state.me);
+  const own = useSeatText();
+  const mine = team ? all : forClient(all);
+  // клиенту, чей сайт ведет сотрудник, дела с «Подключениями» не показываем: их делает менеджер
+  const data = seat ? { ...mine, actions: mine.actions.filter((a) => !a.link?.startsWith("/connect")) } : mine;
   const off = useSiteOff(); // сайт отключен: только наблюдения, без причин и дел
   const lines = data.changes.filter(notable).slice(0, MAX_LINES);
   const rest = data.changes.filter((c) => !lines.includes(c));
   const broken = data.not_compared.some((m) => m.status === "error");
-  const skipped = data.not_compared.map((m) => `${m.title} (${m.text})`).join("; ");
+  const skipped = data.not_compared.map((m) => `${m.title} (${own(m.text).replace(/\.$/, "")})`).join("; ");
   // клиенту колонка нужна, только когда от него что-то требуется
   const asks = !off && (team || data.actions.length > 0);
   // менять нечего и делать нечего: одна строка вместо двух колонок

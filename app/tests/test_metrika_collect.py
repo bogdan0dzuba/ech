@@ -106,7 +106,8 @@ class World:
         if kind == "counter":
             return 200, {"counter": {"id": cid, "name": "Счетчик", "site2": {"site": "example.ru"}}}
         if kind == "goals":
-            return 200, {"goals": [{"id": g, "name": "g%d" % g, "type": "action"} for g in c["goals"]]}
+            return 200, {"goals": [g if isinstance(g, dict) else {"id": g, "name": "g%d" % g, "type": "action"}
+                                   for g in c["goals"]]}
         if kind == "table":
             return 200, self.table(c, params)
         if kind == "pages":
@@ -313,7 +314,8 @@ def test_counter_and_goals_are_read_with_get_and_metrika_read_only():
     assert seen[0][0] == "GET" and seen[0][1].endswith("/management/v1/counter/7")
     assert seen[0][2] == {"Authorization": "OAuth T"} and seen[0][3] is None
     api, seen = api_with((200, {"goals": [{"id": 5, "name": "A", "type": "action", "conditions": [], "x": 1}]}))
-    assert api.metrika_goals("T", 7) == [{"id": 5, "name": "A", "type": "action"}]
+    assert api.metrika_goals("T", 7) == [
+        {"id": 5, "name": "A", "type": "action", "source": "", "status": "", "targets": []}]
     assert seen[0][1].endswith("/management/v1/counter/7/goals")
     assert YandexApi(request=lambda *a: (200, {"goals": []})).metrika_goals("T", 7) == []
 
@@ -496,7 +498,8 @@ def test_no_chosen_goals_means_leads_not_chosen_not_sum_and_not_zero(db, gw, wor
     assert items(src) == shown(50, None)  # не сумма всех целей (17) и не ноль
     lead = next(i for i in src["items"] if i["key"] == "leads")
     assert lead["value"] is None and lead["text"] == sh.LEADS_NOT_CHOSEN
-    assert not [c for c in world.calls if c[1].endswith("/goals")]  # список целей не читаем, пока ничего не выбрано
+    # список целей прочитан один раз: событие сайта (action) однозначной заявкой не считается (Issue #2005)
+    assert len([c for c in world.calls if c[1].endswith("/goals")]) == 1
     assert not any("reaches" in c[2].get("metrics", "") for c in world.calls)  # и достижения целей не запрашиваем
 
 

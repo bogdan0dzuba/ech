@@ -230,13 +230,13 @@ cp "$new" "$T/new.saved"; cp "$new.sha256" "$T/new.sha.saved"
 printf 'x' >> "$new"
 rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "поврежденная копия принята"
 cp "$T/new.saved" "$new"
-# комплект старше 36 ч: единственный манифест с давней меткой
+# комплект старше 8 ч: единственный манифест с давней меткой
 mkdir "$T/sets.keep"; mv "$T/remote/sets"/* "$T/sets.keep/"
 m=$(ls -1 "$T/sets.keep"/set-*.manifest | tail -n1)
 sed -e 's/20[0-9]\{6\}T[0-9]\{6\}Z/20200101T000000Z/g' "$m" > "$T/remote/sets/set-20200101T000000Z.manifest"
 cp "$new" "$T/remote/db/db-20200101T000000Z.dump.age"; cp "$(ls -1 "$T/remote/files"/*.tar.age | tail -n1)" "$T/remote/files/files-20200101T000000Z.tar.age"
 printf '%s  %s\n' "$(sha256sum "$T/remote/sets/set-20200101T000000Z.manifest" | cut -d' ' -f1)" set-20200101T000000Z.manifest > "$T/remote/sets/set-20200101T000000Z.manifest.sha256"
-rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "комплект старше 36 ч принят"
+rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "комплект старше 8 ч принят"
 grep -q 'старше' "$T/err" || fail "нет сообщения про возраст"
 rm -rf "$T/remote/sets"/* "$T/remote/db/db-20200101T000000Z.dump.age" "$T/remote/files/files-20200101T000000Z.tar.age"; mv "$T/sets.keep"/* "$T/remote/sets/"; rmdir "$T/sets.keep"
 # копия до введения манифеста: комплектом не считается

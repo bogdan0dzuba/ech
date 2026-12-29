@@ -168,11 +168,7 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
         if enabled(db, site.id):  # уже разрешено: дату не двигаем, по ней действуют согласия
             db.commit()
             return
-    row = db.get(PageEditSetting, site.id, populate_existing=True)
-    if row is None:
-        row = PageEditSetting(site_id=site.id, client_id=client_id, enabled=False, changed_by=user_id,
-                              version=pe.NO_CHOICE)
-        db.add(row)
+    row = pe.setting(db, site)
     row.merge_version, row.merge_by, row.merge_at = PERMISSION_VERSION if on else None, user_id, now()
     _audit(db, client_id, user_id, "permission", enabled=on, version=row.merge_version)
     # и при включении: согласованное при прежнем разрешении оно не возвращает

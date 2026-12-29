@@ -63,55 +63,37 @@ def item(slug, title, who="client", hours=16, client_id="1"):
 LINK = "https://app.example.test/admin/clients/%s"
 
 
-def test_digest_first_whom_to_remind_then_our_work(monkeypatch):
+def test_digest_is_one_table_oldest_first_without_server_work(monkeypatch):
     set_origin(monkeypatch, "https://app.example.test")
     message = client_stall.digest_message([
         item("kuhnimsc", "Назначить тариф", "team", 130), item("kuhnimsc", "Подключить Яндекс", hours=120),
-        item("kuhnimsc", "Дать доступ к сайту", hours=50), item("trendum", "Собрать план", "system", 24),
-        item("chuikoff", "Подключить Яндекс", hours=300)])
-    assert message == """Клиенты: кому напомнить и что сделать нам
-
-Напомнить клиенту: 2
-- chuikoff: подключить Яндекс. Ждем: 12 дней.
+        item("kuhnimsc", "Дать доступ к сайту", hours=50), item("chuikoff", "Подключить Яндекс", hours=300)])
+    assert message == """Ждет вас
+- chuikoff: напомнить: подключить Яндекс.
 Открыть: https://app.example.test/admin/clients/1
-- kuhnimsc: подключить Яндекс, дать доступ к сайту. Ждем: 5 дней.
-Открыть: https://app.example.test/admin/clients/1
-
-Сделать нам: 1
-- kuhnimsc: назначить тариф. Стоит: 5 дней.
-Открыть: https://app.example.test/admin/clients/1
-
-Доделывает сервер: 1
-- trendum: собрать план. Ждем: 1 день.
-Открыть: https://app.example.test/admin/clients/1
-
-Весь список: админка, «Клиенты», «Что стоит»."""
+- kuhnimsc: назначить тариф. Напомнить: подключить Яндекс, дать доступ к сайту.
+Открыть: https://app.example.test/admin/clients/1"""
+    assert message.rich.count("<table") == 1 and "<h4>" not in message.rich
     assert '<p>Открыть: <a href="%s">chuikoff</a>, <a href="%s">kuhnimsc</a></p>' % (LINK % 1, LINK % 1) in message.rich
-    assert "<td>kuhnimsc</td><td>Подключить Яндекс, дать доступ к сайту</td><td>5 дней</td>" in message.rich
+    assert ("<td>kuhnimsc</td><td>Назначить тариф. Напомнить: подключить Яндекс, дать доступ к сайту</td>"
+            in message.rich)
     assert message.button == ("Открыть список клиентов", "/admin/clients?tab=stalls")
 
 
-def test_digest_skips_empty_part_escapes_and_marks_missing_site():
+def test_digest_escapes_and_marks_missing_site():
     message = client_stall.digest_message(
         [item("c-75d143c2", "<Сайт>"), item("kuhnimsc", "Яндекс", client_id="2")], frozenset({"1"}))
     assert message.count("c-75d143c2, сайт не добавлен") == 1 and "kuhnimsc, сайт" not in message
-    assert "Сделать нам" not in message + message.rich
     assert "&lt;Сайт&gt;" in message.rich and "<Сайт>" not in message.rich
 
 
 def test_digest_says_how_many_are_not_shown_and_fits_one_message():
-    message = client_stall.digest_message([item("a%d" % i, "Шаг") for i in range(12)])
-    assert "Напомнить клиенту: 12" in message and message.count("\n- ") == 10
+    message = client_stall.digest_message([item("a%d" % i, "Шаг") for i in range(client_stall.MAX_LINES + 2)])
+    assert message.count("\n- ") == client_stall.MAX_LINES
     assert "И еще клиентов: 2." in message and "И еще клиентов: 2." in message.rich
     long = [item("a%d" % i, "д" * 400, who) for i in range(10) for who in ("client", "team")]
     message = client_stall.digest_message(long)
-    assert len(message) <= alerts.MAX_TEXT and "Сделать нам: 10" in message and message.endswith("«Что стоит».")
-
-
-@pytest.mark.parametrize("hours, words", [(0, "меньше дня"), (24, "1 день"), (71, "2 дня"), (120, "5 дней"),
-                                          (11 * 24, "11 дней"), (21 * 24, "21 день"), (112 * 24, "112 дней")])
-def test_digest_age_words(hours, words):
-    assert client_stall._whole_days(hours) == words
+    assert len(message) <= alerts.MAX_TEXT and "И еще клиентов: " in message
 
 
 @pytest.mark.parametrize("step, who, code, words", [

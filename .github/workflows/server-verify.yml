@@ -156,7 +156,7 @@ jobs:
             grep -q 'root:root 600 backup.env' <<< "$st" || bad "нет /etc/echo/backup.env с правами root:root 600"
             grep -q '^restore-verified: [0-9]' <<< "$st" || bad "нет отметки проверенного восстановления"
             ro=$(sed -n 's/^remote-ok: //p' <<< "$st" | head -1)
-            if [[ "$ro" =~ ^[0-9]{9,}$ ]] && (( $(date +%s) - ro < 129600 )); then echo "копия в хранилище проверена менее 36 ч назад"; else bad "проверка копии в хранилище старше 36 ч или не выполнялась (remote-ok=${ro:-нет})"; fi
+            if [[ "$ro" =~ ^[0-9]{9,}$ ]] && (( $(date +%s) - ro < 28800 )); then echo "копия в хранилище проверена менее 8 ч назад"; else bad "проверка копии в хранилище старше 8 ч или не выполнялась (remote-ok=${ro:-нет})"; fi
             grep -q '^key-confirmed: [0-9]' <<< "$st" || bad "владелец не подтвердил сохранение ключа age (key-confirmed)"
             grep -q '^timer: active' <<< "$st" || bad "таймер копий не активен"
             ! grep -qE 'WORDSTAT|YANDEX_SEARCH' <<< "$(sed -nE '/ api(-public)?\.env:/p' <<< "$st")" || bad "в api.env или api-public.env попали платные ключи Вордстата или выдачи Яндекса (решения 30, 1017, 1049)"

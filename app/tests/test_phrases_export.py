@@ -222,12 +222,18 @@ def test_lost_permission_empties_the_file_once(outside, db, monkeypatch, how):
     assert given(db, holding(have)) == TEXT  # доступ вернулся: ждать неделю не нужно
 
 
+def other_files(out):
+    """Файлы клиента без пометки остановки (#1856): она не про фразы."""
+    item = item_of(out)
+    return {k: v for k, v in item["files"].items() if k != content_input.IMPROVE} if item else {}
+
+
 @pytest.mark.parametrize("how", ["switch", "forbidden", "not_found", "token_rejected", "erased", "deletion"])
 @pytest.mark.parametrize("why", ["brief", "hold", "pages"])
 def test_withdrawal_reaches_a_client_the_channel_skips(outside, db, monkeypatch, why, how):
     have = manifest_of(item_of(run(db)))
     block(db, outside, why)
-    assert item_of(run(db, have)) is None  # разрешение в силе: файл остается, нового не уходит
+    assert other_files(run(db, have)) == {}  # разрешение в силе: файл остается, нового не уходит
     if how == "switch":
         monkeypatch.setenv("ECHO_WM_QUERIES_EXPORT", "off")
     elif how == "erased":
@@ -238,7 +244,7 @@ def test_withdrawal_reaches_a_client_the_channel_skips(outside, db, monkeypatch,
     else:
         assert record_error(db, outside, SHOP, how, now(), issued=generation(db, outside))
         db.commit()
-    assert item_of(run(db, have))["files"] == {pe.NAME: pe.WITHDRAWN}
+    assert other_files(run(db, have)) == {pe.NAME: pe.WITHDRAWN}
 
 
 @pytest.mark.parametrize("how", ["revoked", "erased"])
@@ -339,7 +345,7 @@ def test_deletion_request_empties_the_file(outside, db):
     have = manifest_of(item_of(run(db)))
     db.add(DeletionRequest(client_id=outside, client_ref=str(outside), status="new"))
     db.commit()
-    assert item_of(run(db, have))["files"] == {pe.NAME: pe.WITHDRAWN}
+    assert other_files(run(db, have)) == {pe.NAME: pe.WITHDRAWN}
 
 
 def test_temporary_gap_keeps_the_file_but_not_forever(outside, db):
@@ -407,7 +413,7 @@ def test_failure_of_one_client_does_not_stop_the_other(outside, db, monkeypatch)
     monkeypatch.setenv("ECHO_WM_QUERIES_EXPORT", "off")
     out = run(db, "chuzhoi\t%s\t%s\n" % (pe.NAME, "a" * 64) + have)
     assert out["counts"]["phrases_error"] == 1 and "секретная" not in str(out)
-    assert item_of(out)["files"] == {pe.NAME: pe.WITHDRAWN}
+    assert other_files(out) == {pe.NAME: pe.WITHDRAWN}
 
 
 def test_team_sees_how_many_phrases_left(outside, full, db):  # noqa: F811

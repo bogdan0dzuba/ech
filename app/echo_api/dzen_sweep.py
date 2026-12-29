@@ -12,7 +12,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from echo_api import alerts, dzen_feed, dzen_setup, job_health, service_hold, tg_format
@@ -33,8 +33,9 @@ def due(db: Session, at: datetime, limit: int = BATCH) -> list:
                DzenSetup.site_confirmed_at.is_(None), DzenSetup.updated_at > at - WAIT)
     down = and_(DzenSetup.feed_status.in_(("sent", "accepted")), DzenSetup.feed_down_at > at - WAIT)
     waits = and_(or_(tag, down), DzenSetup.checked_at <= at - SHORT)
-    return list(db.scalars(
-        select(DzenSetup.client_id).join(Client, Client.id == DzenSetup.client_id)
+    return list(db.execute(
+        select(DzenSetup.client_id, DzenSetup.updated_at, DzenSetup.checked_at)
+        .join(Client, Client.id == DzenSetup.client_id)
         .where(Client.dzen_url.is_not(None), service_hold.not_held(DzenSetup.client_id, service_hold.FULL),
                or_(DzenSetup.checked_at.is_(None), DzenSetup.checked_at <= at - PAUSE, waits))
         .order_by(DzenSetup.checked_at.asc().nulls_first()).limit(limit)))
@@ -100,12 +101,21 @@ def sweep_once(factory=None, at: datetime | None = None, **deps) -> int:
     with factory() as db:
         clients = due(db, at)
     failed, last = 0, ""
-    for client_id in clients:
+    for client_id, updated, checked in clients:
         try:
             one(factory, client_id, at, **deps)
         except Exception:  # noqa: BLE001 - сбой одного клиента не останавливает остальных
             failed, last = failed + 1, type(sys.exc_info()[1]).__name__
             log.warning("Дзен: проверка не выполнена (%s)", last)
+            # Учитываем попытку, но не меняем итог и не задерживаем проверку новой настройки.
+            try:
+                with factory() as db:
+                    db.execute(update(DzenSetup).where(
+                        DzenSetup.client_id == client_id, DzenSetup.updated_at == updated,
+                        DzenSetup.checked_at.is_not_distinct_from(checked)).values(checked_at=at))
+                    db.commit()
+            except Exception as exc:  # noqa: BLE001 - остальных клиентов проверяем и при недоступности записи
+                log.warning("Дзен: время попытки не сохранено (%s)", type(exc).__name__)
     if failed and failed == len(clients):
         raise job_health.AllFailed(last)
     return len(clients) - failed

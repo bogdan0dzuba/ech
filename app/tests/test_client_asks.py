@@ -10,7 +10,7 @@ from sqlalchemy import delete, select, update
 from test_client_stage import make
 from test_search_problems import problem, snap
 
-from echo_api import client_asks, clients_routes, search_problems, tg_channel
+from echo_api import client_asks, clients_routes, search_problems, site_probe, tg_channel
 from echo_api import yandex_oauth as y
 from echo_api.admin_routes import get_notify_transport
 from echo_api.main import app
@@ -27,6 +27,7 @@ from echo_api.models import (
     NotifyChat,
     SearchProblem,
     Site,
+    SitePlan,
     SiteProbe,
     WmSnapshot,
     WmSync,
@@ -154,6 +155,58 @@ def test_site_that_opens_again_is_not_reported_as_down(db, kuhni):
     probe.result, probe.result_at = {"status": "no_data"}, now()
     db.commit()
     assert codes(db, kuhni) == ["unavailable"]
+
+
+def test_address_that_is_not_found_is_asked_from_client(db, kuhni):
+    db.execute(delete(WmSync))
+    month_ago = now() - timedelta(days=30)
+    plan = SitePlan(client_id=kuhni, host="kuhni.example", site_url="https://kuhni.example", started_at=month_ago,
+                    finished_at=month_ago, running=False,
+                    result={"status": "no_data", "reason": site_probe.DNS_MISSING})
+    other = make(db, "Соседи", url="https://sosedi.example")  # чужие проверки и пробы в просьбы этого клиента не идут
+    db.add_all([plan, SitePlan(client_id=other, host="sosedi.example", site_url="https://sosedi.example",
+                               started_at=month_ago, running=False,
+                               result={"status": "no_data", "reason": site_probe.DNS_MISSING}),
+                SiteProbe(client_id=other, host="sosedi.example", result={"status": "ok"}, result_at=now())])
+    db.commit()
+    assert codes(db, kuhni) == ["address"]
+    ask, = client_asks.found(db, [kuhni])[kuhni]
+    assert "kuhni.example" in ask.why and any("оплачен" in x for x in ask.steps)
+    trouble(db, kuhni, "DNS_ERROR")  # о домене уже просим по словам Яндекса: одной просьбы хватит
+    assert codes(db, kuhni) == ["domain"]
+    db.execute(delete(SearchProblem))
+    probe = SiteProbe(client_id=kuhni, host="kuhni.example", result={"status": "ok"},
+                      result_at=month_ago - timedelta(days=1))
+    db.add(probe)
+    db.commit()
+    assert codes(db, kuhni) == ["address"]  # открывался до той проверки
+    probe.result_at = month_ago + timedelta(days=1)
+    for host, result in (("drugoy.example", {"status": "ok"}), ("kuhni.example", {"status": "no_data"}),
+                         ("kuhni.example", None)):
+        probe.host, probe.result = host, result
+        db.commit()
+        assert codes(db, kuhni) == ["address"]  # открылся не этот сайт или не открылся
+    db.execute(update(SiteProbe).where(SiteProbe.client_id == other).values(host="kuhni.example"))
+    db.commit()
+    assert codes(db, kuhni) == ["address"]  # удачная проба соседа того же адреса не наша
+    probe.host, probe.result = "kuhni.example", {"status": "ok"}
+    db.commit()
+    assert codes(db, kuhni) == []  # с тех пор открылся, пусть и давно
+    db.delete(probe)
+    db.commit()
+    for change in ({"reason": "Сайт не ответил вовремя"}, {"status": "ok"}):
+        plan.result = {"status": "no_data", "reason": site_probe.DNS_MISSING, **change}
+        db.commit()
+        assert codes(db, kuhni) == []
+    plan.result = {"status": "no_data", "reason": site_probe.DNS_MISSING}
+    plan.site_url = "https://old.kuhni.example"  # адрес уже сменили: ждем проверку нового
+    db.commit()
+    assert codes(db, kuhni) == []
+
+
+def test_address_ask_for_constructor_does_not_mention_domain_payment():
+    ask = client_asks._build("address", "tilda", "kuhni.tilda.ws")
+    assert not any("оплачен" in x for x in ask.steps)
 
 
 def test_blog_record_is_asked_with_its_value(db, kuhni):

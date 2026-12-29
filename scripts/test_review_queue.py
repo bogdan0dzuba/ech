@@ -137,6 +137,11 @@ class Queue(unittest.TestCase):
         self.assertEqual(w.take("сломай", ONE).number, 2)
         self.assertEqual(w.posts, [1, 2])
 
+    def test_verdict_that_came_first_beats_the_claim(self):
+        w = World().add(1, pushed="2026-12-29T11:20:00Z").add(2)
+        w.before_post = lambda n: w.prs[n]["comments"].append(verdict(500, "сломай", TWO))
+        self.assertEqual(w.take("сломай", ONE).number, 2)
+
     def test_unreadable_pr_is_named_not_hidden(self):
         w = World().add(1).add(2)
         del w.prs[2]["files"]

@@ -86,6 +86,39 @@ def test_answer_dearer_than_the_quote_forbids_the_switch(prices, tmp_path, answe
     assert [line for line in lines if "дороже расчета" in line] == [what + ": дороже расчета, включать нельзя"]
 
 
+HARD_GOOD = """**Как открыть подрядчику кабинет Вебмастера и не отдать пароль**
+
+Добавьте сайт из аккаунта компании и подтвердите права сами. Подрядчика пригласите отдельным пользователем с меньшим
+доступом: пароль ему не нужен. Запишите, кому что открыто, и уберите лишних, когда договор закончится.
+
+[Читать статью]({{article_url}})"""
+
+
+def test_only_text_asks_twice_and_keeps_every_reply(prices, tmp_path):
+    bad = HARD_GOOD.replace("Добавьте", "Это бесплатный сервис. Добавьте")
+    lines, left = [], [post_answer(bad), post_answer(HARD_GOOD), post_answer(HARD_GOOD)]
+    assert trial.trial(KEY, tmp_path, lines.append, lambda *a, **kw: left.pop(0), only_text=True) and left == []
+    assert "Пост: отклоненные ответы: ad" in lines and not any("Картинка" in line for line in lines)
+    assert "бесплатный" in (tmp_path / "answer-1.txt").read_text(encoding="utf-8")
+    assert (tmp_path / "answer-3.txt").exists() and (tmp_path / "post-2.txt").exists()
+    assert not any("бесплатный" in line for line in lines)
+
+
+def test_only_text_one_bad_post_of_two_is_a_failure(prices, tmp_path):
+    bad, lines = post_answer(HARD_GOOD.replace("Добавьте", "Это бесплатный сервис. Добавьте")), []
+    left = [bad, bad, post_answer(HARD_GOOD)]
+    assert not trial.trial(KEY, tmp_path, lines.append, lambda *a, **kw: left.pop(0), only_text=True) and left == []
+
+
+def test_only_text_limit_counts_both_posts(prices, tmp_path, monkeypatch):
+    lines = []
+    trial.trial(KEY, tmp_path, lines.append, lambda *a, **kw: post_answer(HARD_GOOD), only_text=True)
+    one = round(float(lines[0].split("расчет до ")[1].split()[0]) * 100)
+    monkeypatch.setattr(trial, "MAX_KOP", 2 * one - 1)
+    assert not trial.trial(KEY, tmp_path, lines.append, lambda *a, **kw: pytest.fail("запрос ушел"), only_text=True)
+    assert "Запросов не было" in lines[-1]
+
+
 def test_what_the_gateway_said(prices, tmp_path):
     good, lines, _ = go(tmp_path, post_answer(invite="Пишите нам"), {**picture_answer(), "usage": None})
     assert good and any("стоимость не назвал" in line for line in lines)
@@ -121,13 +154,15 @@ def test_no_catalog_no_request(monkeypatch, tmp_path):
     assert not good and "no_model" in lines[0] and sent == []
 
 
-@pytest.mark.parametrize("key,good,code", [("", True, 1), (KEY, True, 0), (KEY, False, 1)])
-def test_exit_code(monkeypatch, tmp_path, capsys, key, good, code):
+@pytest.mark.parametrize("key,good,code,only", [("", True, 1, []), (KEY, True, 0, []), (KEY, False, 1, []),
+                                                (KEY, True, 0, ["--only", "text"])])
+def test_exit_code(monkeypatch, tmp_path, capsys, key, good, code, only):
     monkeypatch.setenv("AI_KEY", key)
-    monkeypatch.setattr("sys.argv", ["draft_trial.py", "--out", str(tmp_path / "out")])
+    monkeypatch.setattr("sys.argv", ["draft_trial.py", "--out", str(tmp_path / "out"), *only])
     asked = []
 
-    def fake(used, out, say):
+    def fake(used, out, say, only_text):
+        assert only_text == bool(only)
         asked.append(used)
         say("строка")
         return good

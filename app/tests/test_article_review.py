@@ -883,9 +883,10 @@ def test_yandex_silent_needs_old_articles_and_a_shown_site(db, full, monkeypatch
     db.execute(YandexQaDay.__table__.update().values(impressions=5))
     db.commit()
     assert group_verdicts(db, full)[0] == {}  # сайт целиком почти не показывают
-    db.execute(YandexQaDay.__table__.update().values(impressions=None, clicks=None))
+    db.execute(YandexQaDay.__table__.update().values(impressions=9000))
+    db.execute(YandexQaDay.__table__.update().where(YandexQaDay.day == AFTER[0]).values(impressions=None, clicks=None))
     db.commit()
-    assert group_verdicts(db, full)[0] == {}  # показы сайта неизвестны: не ноль и не «показывают»
+    assert group_verdicts(db, full)[0] == {}  # показы сайта за один день неизвестны: не ноль и не «показывают»
     db.execute(YandexQaDay.__table__.update().values(impressions=9000, clicks=5))
     db.commit()
     assert group_verdicts(db, full)[0] == silent

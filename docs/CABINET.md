@@ -729,7 +729,7 @@ GA4 дополнительный: доступ к нему просится вм
 - **membership**
   user_id, client_id, role (owner, member);
   ключ (user_id, client_id).
-  С 0111 (Issue #626): `mail_notify` и `mail_notify_at` (согласие владельца на письма о нужном действии), `mail_sent_at` и `mail_sent_keys` (о каких пунктах уже писали, без адресов и текстов).
+  С 0111 (Issue #626): `mail_notify` и `mail_notify_at` (согласие самого человека на письма о нужном действии), `mail_sent_at` и `mail_sent_keys` (о каких пунктах уже писали, без адресов и текстов).
   С 0124 (Issue #1461): `mail_reports` и `mail_reports_at` (отдельное согласие на письма о готовом отчете, действует при `ECHO_REPORT_MAIL`)
 - **session**
   id, user_id, token_hash (уникален), created_at, last_seen_at, expires_at, method (yandex, email, password, merge; 0085), device (браузер и система по User-Agent, до 64 знаков; 0085)

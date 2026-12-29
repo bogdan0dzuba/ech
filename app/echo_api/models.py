@@ -2060,6 +2060,8 @@ class Article(Base):
     # импортированных до миграции 0073: заполняется следующим импортом (хеш версии при этом не меняется)
     body_md: Mapped[str] = mapped_column(Text, default="", server_default="")
     content_sha256: Mapped[str] = mapped_column(String(64))
+    # хеш файла, из которого клиент переделал текст (publishing/rewrite_site.py); пусто: клиент статью не менял
+    source_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)

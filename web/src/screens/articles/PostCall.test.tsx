@@ -36,7 +36,10 @@ function setup(first: Announcement, next: Announcement | Error = first, scenario
   render(<ApiProvider api={api}><SessionProvider><Ready><MemoryRouter initialEntries={["/articles/a1"]}><Routes><Route path="/articles/:id" element={<ArticleView />} /></Routes></MemoryRouter></Ready></SessionProvider></ApiProvider>);
   return { setAnnouncementCall, getArticle };
 }
-const block = () => screen.findByRole("region", { name: "Анонсы статьи" });
+const block = async (tab: RegExp = /^(Telegram|ВКонтакте)/) => {
+  await userEvent.click(await screen.findByRole("tab", { name: tab }));
+  return screen.findByRole("region", { name: /^Пост: / });
+};
 const button = (b: HTMLElement, name: string) => within(b).getByRole("button", { name });
 
 describe("призыв в посте", () => {
@@ -90,7 +93,7 @@ describe("призыв в посте", () => {
     setup(post({ text: TEXT, fits: false }, { to_dzen: true }));
     const b = await block();
     expect(b.textContent).toMatch(/не поместился, пост выйдет без него/);
-    expect(b.textContent).toMatch(/Отдельного текста для Дзена нет/);
+    expect(b.textContent).toMatch(/изменится и текст в Дзене/);
   });
 
   it("у вышедшего поста можно только перестать ставить общий", async () => {

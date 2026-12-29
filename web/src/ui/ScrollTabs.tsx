@@ -7,6 +7,8 @@ import { useEffect, useRef, useState } from "react";
 export interface TabItem<T extends string> {
   id: T;
   label: string;
+  /** Точка у вкладки и ее смысл словами для чтения с экрана. */
+  mark?: string;
 }
 
 export function ScrollTabs<T extends string>({ items, value, onChange, label, idPrefix, controls }: { items: TabItem<T>[]; value: T; onChange: (v: T) => void; label: string; idPrefix: string; controls?: string }) {
@@ -44,7 +46,7 @@ export function ScrollTabs<T extends string>({ items, value, onChange, label, id
       <div ref={ref} className="tabs stabs-list" role="tablist" aria-label={label}>
         {items.map((t) => (
           <button key={t.id} type="button" role="tab" id={`${idPrefix}-${t.id}`} aria-selected={value === t.id} aria-controls={controls} onClick={() => onChange(t.id)}>
-            {t.label}
+            {t.label}{t.mark && <span className="tab-mark" title={t.mark}><span className="sr-only">, {t.mark}</span></span>}
           </button>
         ))}
       </div>

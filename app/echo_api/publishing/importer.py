@@ -89,6 +89,7 @@ from .content import (
     ImportedMedia,
     ImportedVariant,
     ImportResult,
+    file_sha,
     files_returned,
     import_article,
     lock_client,
@@ -478,7 +479,7 @@ def _stale_brief(db, client_id, parsed: ParsedArticle, *, now: datetime) -> Impo
         Article.withdrawn_at.is_(None)))
     if previous is None:
         return ImportResult("refused", None, "brief_stale")
-    if previous.content_sha256 != parsed.content_sha256:
+    if (previous.source_sha256 or previous.content_sha256) != parsed.content_sha256:
         withdraw_article(db, client_id, parsed.slug, now=now, reason="brief_stale")
         return ImportResult("refused", previous.id, "brief_stale")
     if previous.status != "rejected" and prices.changed(db, previous) and not out_of_reach(db, client_id, previous.id):
@@ -507,7 +508,8 @@ def _month_of(moment: datetime | None) -> tuple[int, int] | None:
 def _active_state(db, client_id, slug: str) -> tuple[tuple[int, int] | None, bool, str | None]:
     """Месяц статьи, занятое место и хеш отклоненного текста. Вышедшую статью импорт не меняет.
     Отклоненная статья учитывается в потолке месяца, но вернется в очередь только при смене текста."""
-    row = db.execute(select(Article.publish_after, Article.status, Article.withdrawn_at, Article.content_sha256)
+    row = db.execute(select(Article.publish_after, Article.status, Article.withdrawn_at,
+                            file_sha().label("content_sha256"))
                      .where(Article.client_id == client_id, Article.slug == slug)).first()
     if row is None:
         return None, False, None

@@ -37,7 +37,10 @@ function setup(items: Announcement[], { extra = {}, scenario = "connected", prom
   );
   return { getArticle, declineAnnouncement };
 }
-const block = () => screen.findByRole("region", { name: "Анонсы статьи" });
+const block = async (tab: RegExp = /^(Telegram|ВКонтакте)/) => {
+  await userEvent.click(await screen.findByRole("tab", { name: tab }));
+  return screen.findByRole("region", { name: /^Пост: / });
+};
 
 describe("анонс статьи", () => {
   it("показывает текст до выхода и снимается после подтверждения", async () => {
@@ -55,6 +58,7 @@ describe("анонс статьи", () => {
     expect(declineAnnouncement).toHaveBeenCalledWith("a1", "tg");
     await screen.findByText("Не публикуем");
     expect(screen.queryByRole("button", { name: "Не публиковать анонс" })).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "Сайт" }));
     expect(screen.getByRole("button", { name: "Утвердить" })).toBeTruthy(); // решение по статье отдельно
   });
 
@@ -129,7 +133,7 @@ describe("анонс статьи", () => {
   it("без анонсов, на остановленном проекте и со старым сервером блока нет", async () => {
     setup([]);
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
-    expect(screen.queryByRole("region", { name: "Анонсы статьи" })).toBeNull();
+    expect(screen.queryByRole("tab")).toBeNull();
   });
 
   it("на паузе ничего не обещает", async () => {
@@ -147,7 +151,7 @@ describe("анонс статьи", () => {
   it("вышедший анонс публикуется заново после подтверждения", async () => {
     const repostAnnouncement = vi.fn(async () => { throw new ApiRequestError("night", 409); });
     setup([out], { extra: { repostAnnouncement } });
-    await userEvent.click(await screen.findByText(/Анонс: Telegram/));
+    await block();
     await userEvent.click(screen.getByRole("button", { name: "Опубликовать заново" }));
     expect(repostAnnouncement).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Удалить и опубликовать" }));
@@ -157,7 +161,7 @@ describe("анонс статьи", () => {
 
   it("заново нельзя: сервер не разрешил", async () => {
     setup([{ ...out, can_repost: false }]);
-    await userEvent.click(await screen.findByText(/Анонс: Telegram/));
+    await block();
     expect(screen.queryByRole("button", { name: "Опубликовать заново" })).toBeNull();
   });
 });

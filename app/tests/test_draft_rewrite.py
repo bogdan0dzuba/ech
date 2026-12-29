@@ -479,6 +479,9 @@ def test_services_only_where_selling_is_allowed():
     assert rewrite.problems(text, "", replace(JOB, channel="vk")) == []
     assert rewrite.problems(text + " Напишите нам.", "", replace(JOB, channel="vk")) == ["ad"]
     assert "ad" in rewrite.problems(text, "", replace(JOB, channel="threads"))
+    gifts = text + " Дарим подарок."  # магазину подарков во ВКонтакте это обычные слова
+    assert rewrite.problems(gifts, "", replace(JOB, channel="vk")) == []
+    assert all("ad" in rewrite.problems(gifts, "", replace(JOB, channel=c)) for c in ("tg", "threads"))
 
 
 def test_bad_answer_is_corrected_once_then_refused(sample, db):
@@ -497,7 +500,7 @@ def test_bad_answer_is_corrected_once_then_refused(sample, db):
 
 def test_text_that_does_not_fit_with_the_real_link_is_not_saved(sample, db, monkeypatch):
     web, _, aid = sample
-    monkeypatch.setattr(rewrite, "_fits", lambda *a: False)
+    monkeypatch.setattr(rewrite, "POST", replace(rewrite.POST, fits=lambda *a: False))
     assert ask(web, aid, Chat()).json() == {"error": "rewrite_length"} and rows(db, "done") == []
 
 
@@ -524,8 +527,8 @@ def test_two_requests_at_once_are_counted_one_by_one(sample, db, monkeypatch, sa
     db.commit()
     monkeypatch.setattr(rewrite, "AT_ONCE", 1)
     monkeypatch.setattr(rewrite, "available", lambda *a: True)
-    monkeypatch.setattr(rewrite, "_planned", lambda *a: {"to_dzen": False})
-    monkeypatch.setattr(crosspost, "draft_body", lambda *a: GOOD)
+    monkeypatch.setattr(rewrite, "POST", replace(rewrite.POST, planned=lambda *a: {"to_dzen": False},
+                                                 current=lambda *a: GOOD))
     rewrite.start(db, db.get(Article, aid), "tg", "Короче", PRICE, user_id=None, now=now())
     with Session(db.get_bind()) as late:
         late.execute(text("SET LOCAL lock_timeout = '200ms'"))

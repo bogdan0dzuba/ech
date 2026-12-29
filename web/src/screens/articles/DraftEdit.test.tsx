@@ -37,7 +37,10 @@ function setup(first: Announcement, next: Announcement | Error = first, query = 
   render(<ApiProvider api={api}><SessionProvider><Ready><MemoryRouter initialEntries={["/articles/a1"]}><Routes><Route path="/articles/:id" element={<ArticleView />} /></Routes></MemoryRouter></Ready></SessionProvider></ApiProvider>);
   return calls;
 }
-const block = () => screen.findByRole("region", { name: "Анонсы статьи" });
+const block = async (tab: RegExp = /^(Telegram|ВКонтакте)/) => {
+  await userEvent.click(await screen.findByRole("tab", { name: tab }));
+  return screen.findByRole("region", { name: /^Пост: / });
+};
 const field = (b: HTMLElement) => within(b).getByLabelText("Что изменить в тексте") as HTMLTextAreaElement;
 const button = (b: HTMLElement, name: string) => within(b).getByRole("button", { name }) as HTMLButtonElement;
 

@@ -844,7 +844,7 @@ NEW_GROUPS = ("Поисковое продвижение (SEO)", "Подгото
     ("Поисковые продвижения SEO", NEW_GROUPS[0]),  # то же имя в другой форме
     ("Статьи", NEW_GROUPS[1]),  # прежнее внутри нового
     ("Подготовка экспертных статей для сайтов производителей мебели", NEW_GROUPS[1]),  # новое внутри прежнего
-    ("Анализ поискового спроса конкурентов отрасли", NEW_GROUPS[2]),  # не вложены, но общих слов большинство
+    ("Анализ рекламного спроса и конкурентов", None),  # общих слов большинство, но одно другое: услуга может быть иной
     ("Продвижение на картах и в соцсетях", None),  # внутри него две новые группы
     ("Продвижение", None),  # похожи сразу три
     ("Публикация материалов", None),
@@ -862,14 +862,30 @@ def test_former_group_continues_under_its_new_name(db, full, old_name, now_name)
     assert set(rv.topic_feedback(db, full, TODAY)["clusters"]) == {st.topic_key(now_name or old_name)}
 
 
-def test_similar_words_without_nesting_are_a_pair_too():
-    assert topic_groups.Groups(["Ремонт газовых котлов в квартире"]).now("Ремонт котлов в частной квартире") == (
-        "Ремонт газовых котлов в квартире")
-    assert topic_groups.Groups(["Ремонт газовых котлов"]).now("Ремонт старых насосов") == "Ремонт старых насосов"
-    assert topic_groups.Groups(["Цена", None, 5]).now("Цены") == "Цены"  # значимых слов нет: пары не бывает
-    # то же имя важнее похожих
-    assert topic_groups.Groups(["Продвижение на картах", "Продвижение"]).now("Продвижения") == "Продвижение"
-    assert topic_groups.Groups(["Продвижение"]).now(None) is None
+def test_pair_of_names_without_a_guess():
+    def now(name, newest, *former):
+        return topic_groups.Groups(newest, former).now(name)
+
+    assert now("Продвижения", ["Продвижение на картах", "Продвижение"]) == "Продвижение"  # то же имя важнее вложенных
+    assert now("Цены", ["Цена", None, 5]) == "Цены"  # значимых слов нет: пары не бывает
+    assert now(None, ["Продвижение"]) is None
+    # обе группы уже стояли рядом хотя бы в одном прежнем наборе: это разные группы
+    assert now("Ремонт", ["Ремонт котлов"], ["Ремонт", "Насосы"]) == "Ремонт котлов"
+    assert now("Ремонт", ["Ремонт котлов"], ["Ремонт"], ["Ремонты", "Ремонт котла", None]) == "Ремонт"
+
+
+def test_group_that_kept_its_name_does_not_take_articles_of_a_neighbour(db, full):  # noqa: F811
+    topic_set(db, full, *[topic("remont %s" % x, cluster="Ремонт") for x in "abc"],
+              topic("kotel a", cluster="Ремонт котлов"), topic("nasos a", cluster="Насосы"))
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
+    db.commit()
+    topic_set(db, full, topic("kotel b", cluster="Ремонт котлов"), topic("nasos b", cluster="Насосы"))
+    long_ago = END - 40 * DAY
+    boiler, _pump, *_repairs = (published(db, full, s, long_ago) for s in (
+        "kotel-a", "nasos-a", "remont-a", "remont-b", "remont-c"))
+    put_days(db, full, "metrika", FIRST90, END, (10, None), {boiler: (1, None)})
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Ремонт котлов"): "visits"}
 
 
 def test_topic_of_two_sets_belongs_to_its_newest_group(db, full):  # noqa: F811

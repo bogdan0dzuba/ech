@@ -417,18 +417,16 @@ def topics_by_slug(db: Session, client_id, site: Site) -> dict:
     Группа названа именем из новейшего набора (topic_groups): по нему балл новой темы находит вывод о прежних статьях."""
     from echo_api.generation_input import translit  # модули ссылаются друг на друга
 
+    sets = [[t for t in topics or [] if isinstance(t, dict)] for topics in db.scalars(select(StrategyTopicSet.topics).where(
+        StrategyTopicSet.client_id == client_id, StrategyTopicSet.site_id == site.id)
+        .order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()).limit(MAX_TOPIC_SETS))]
+    names = [[t.get("cluster") for t in rows] for rows in sets]
+    groups = topic_groups.Groups(names[0] if names else (), names[1:])
     by_slug: dict[str, dict] = {}
-    groups = None
-    for topics in db.scalars(select(StrategyTopicSet.topics).where(
-            StrategyTopicSet.client_id == client_id, StrategyTopicSet.site_id == site.id)
-            .order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()).limit(MAX_TOPIC_SETS)):
-        rows = [t for t in topics or [] if isinstance(t, dict)]
-        if groups is None:
-            groups = topic_groups.Groups(t.get("cluster") for t in rows)
-        for t in rows:
-            slug = translit(t["query"]) if isinstance(t.get("query"), str) else ""
-            if slug and slug not in by_slug:
-                by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent")}
+    for t in (t for rows in sets for t in rows):
+        slug = translit(t["query"]) if isinstance(t.get("query"), str) else ""
+        if slug and slug not in by_slug:
+            by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent")}
     return by_slug
 
 

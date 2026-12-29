@@ -16,11 +16,13 @@ model`, и в запросе, активе и отрасли не должно �
 «Разбор ...» в reason сверяется с последним файлом. Сервер этого не проверяет: файл на него не доставляется.
 Источник ценности (topic_value.py): asset начинается с источника, его слова в кавычках стоят в брифе. Сервер asset хранит как есть.
 Выводы о прежних статьях и страницах (Issue #2067, `returns`): у набора треда поле pages заполнено хотя бы у одной темы
-или стоит пустым списком (страниц о тех же услугах нет), иначе ошибка; группы прежнего набора нашли пару в новом.
+или стоит пустым списком (страниц о тех же услугах нет), иначе ошибка; группа прежнего набора без прежнего имени в новом
+это замечание: сервер продолжит ее под похожим именем или выводы о ней пропадут.
 
 Сеть, база и модели не вызываются. Зависимость: snowballstemmer (scripts/requirements-articles.txt).
 """
 import argparse
+import datetime as dt
 import hashlib
 import json
 import re
@@ -200,11 +202,15 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
     return errors, notes, clean
 
 
-def previous_groups(cdir: Path, body_bytes: bytes) -> list:
-    """Имена групп прежнего набора: последний файл topics/<ГГГГ-ММ-ДД>.json входа, кроме самого проверяемого."""
+def previous_groups(cdir: Path, body_bytes: bytes, today: str | None = None) -> list:
+    """Имена групп прежнего набора: последний файл topics/<ГГГГ-ММ-ДД>.json входа до сегодняшнего дня (сегодняшний это
+    сам проверяемый набор или его черновик), кроме самого проверяемого."""
+    today = today or dt.datetime.now(dt.UTC).date().isoformat()
     for f in sorted((cdir / "topics").glob("*.json"), reverse=True):
+        if not SET_RE.fullmatch(f.stem) or f.stem >= today:
+            continue
         raw = f.read_bytes()
-        if not SET_RE.fullmatch(f.stem) or raw == body_bytes:
+        if raw == body_bytes:
             continue
         try:
             return list(dict.fromkeys(str(t["cluster"]) for t in json.loads(raw)["topics"]))
@@ -217,15 +223,20 @@ def returns(body_bytes: bytes, clean: dict, pages: list, previous: list) -> tupl
     """(ошибки, замечания): дойдут ли до нового набора выводы о прежних страницах и статьях. previous: имена групп
     прежнего набора; пару им ищет то же правило, что на сервере (topic_groups)."""
     errors, notes = [], []
-    if any(not st.is_home(url) for url, _, _ in pages) and not any("pages" in t for t in json.loads(body_bytes)["topics"]):
+    if any(not st.is_home(url) for url, _, _ in pages) and not any(
+            isinstance(t.get("pages"), list) for t in json.loads(body_bytes)["topics"]):
         errors.append((None, "pages", CODES["no_page_answer"]))
-    groups = topic_groups.Groups(t["cluster"] for t in clean["topics"])
+    names = {st.topic_key(t["cluster"]) for t in clean["topics"]}
+    groups = topic_groups.Groups((t["cluster"] for t in clean["topics"]), [previous])
     for name in previous:
+        if st.topic_key(name) in names or not st.topic_key(name):  # без значимых слов выводов о группе не бывает
+            continue
         found = groups.matches(name)
-        if len(found) != 1:
-            why = "похожа сразу на несколько: %s" % ", ".join("«%s»" % n for n in found) if found else "пары в новом наборе не нашла"
-            notes.append((None, "cluster", "группа прежнего набора «%s» %s. Выводы о ее статьях в новый набор не перейдут: "
-                                           "если группа о той же услуге в нем есть, верните ей прежнее имя" % (name, why)))
+        what = ("сервер сочтет ее продолжением «%s»" % found[0] if len(found) == 1 else
+                "подходит сразу к нескольким (%s), выводы о ее статьях пропадут" % ", ".join("«%s»" % n for n in found)
+                if found else "в новом наборе не нашлась, выводы о ее статьях пропадут")
+        notes.append((None, "cluster", "группа прежнего набора «%s»: %s. Группу о той же услуге назовите прежним именем, "
+                                       "о другой услуге так, чтобы имена не вкладывались" % (name, what)))
     return errors, notes
 
 

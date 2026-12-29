@@ -200,22 +200,25 @@ class Returns(unittest.TestCase):
     def test_author_answers_about_own_pages(self):
         t = topic("кухонный уголок")
         self.assertEqual(self.returns(t), (["pages"], []))
+        self.assertEqual(self.returns(t, topic("шкаф купе на заказ", pages=None)), (["pages"], []))
         for value in ([], [PAGES[0][0]]):  # «таких страниц нет» это тоже ответ, хватает одной темы
             self.assertEqual(self.returns(t, topic("шкаф купе на заказ", pages=value)), ([], []), value)
         for pages in ((), [("https://shop.ru/", "Мебель", "")]):  # привязывать нечего
             self.assertEqual(self.returns(t, pages=pages), ([], []))
 
-    def test_groups_of_the_former_set_need_a_pair(self):
+    def test_groups_of_the_former_set_keep_their_names(self):
         new = [{**topic(q, pages=[]), "cluster": c} for q, c in (
             ("кухонный уголок", "Подготовка экспертных статей"), ("шкаф купе на заказ", "Продвижение на картах"),
             ("стол письменный", "Продвижение в соцсетях"))]
-        self.assertEqual(self.returns(*new, previous=["Экспертные статьи", "продвижения на карте"]), ([], []))
-        errors, notes = self.returns(*new, previous=["Продвижение", "Разработка сайтов"])
-        self.assertEqual((errors, len(notes)), ([], 2))
-        self.assertIn("«Продвижение на картах», «Продвижение в соцсетях»", notes[0])
-        self.assertIn("«Разработка сайтов» пары в новом наборе не нашла", notes[1])
+        self.assertEqual(self.returns(*new, previous=["продвижения на карте", "Цены"]), ([], []))
+        errors, notes = self.returns(*new, previous=["Экспертные статьи", "Продвижение", "Разработка сайтов", "Карты", "Продвижение на карте"])
+        self.assertEqual((errors, len(notes)), ([], 4))
+        self.assertIn("«Экспертные статьи»: сервер сочтет ее продолжением «Подготовка экспертных статей»", notes[0])
+        self.assertIn("«Продвижение»: подходит сразу к нескольким («Продвижение на картах», «Продвижение в соцсетях»)", notes[1])
+        self.assertIn("«Разработка сайтов»: в новом наборе не нашлась", notes[2])
+        self.assertIn("«Карты»: в новом наборе не нашлась", notes[3])  # рядом стояла «Продвижение на карте»: это другая группа
 
-    def test_former_set_is_the_last_other_file(self):
+    def test_former_set_is_the_last_one_before_today(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(cts.previous_groups(Path(d), b""), [])
             sets = Path(d) / "topics"
@@ -223,9 +226,11 @@ class Returns(unittest.TestCase):
             new = body({**topic("кухонный уголок"), "cluster": "Новая"})
             for name, raw in (("2026-11-01", body({**topic("стол"), "cluster": "Давняя"})),
                               ("2026-12-01", body(topic("стул"), topic("диван"))), ("2026-12-02", b"{"),
-                              ("2026-12-03", b'{"topics": [1]}'), ("2026-12-28", new), ("notes", new + b" ")):
+                              ("2026-12-03", b'{"topics": [1]}'), ("2026-12-27", new), ("2026-12-28", new + b" "),
+                              ("notes", new + b"  ")):
                 (sets / (name + ".json")).write_bytes(raw)
-            self.assertEqual(cts.previous_groups(Path(d), new), ["Мебель"])
+            self.assertEqual(cts.previous_groups(Path(d), new, "2026-12-28"), ["Мебель"])
+            self.assertEqual(cts.previous_groups(Path(d), new, "2026-12-29"), ["Новая"])
 
 
 class Cli(unittest.TestCase):

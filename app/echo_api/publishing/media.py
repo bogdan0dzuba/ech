@@ -123,7 +123,8 @@ def _jpeg_parts(data: bytes) -> tuple[int | None, list[bytes], list[bytes]]:
         size = int.from_bytes(data[pos:pos + 2], "big")
         if size < 2:
             break
-        if marker == 0xE1 and data[pos + 2:pos + 8] == _TIFF[0]:
+        # только начало блока: продолжение EXIF длиннее 64 КБ заголовка TIFF не имеет, склеенное целиком читает Pillow
+        if marker == 0xE1 and data[pos + 2:pos + 8] == _TIFF[0] and data[pos + 8:pos + 12] in _TIFF[1:]:
             exif.append(data[pos + 2:pos + size])
         pos += size
     return None, exif, []
@@ -140,6 +141,8 @@ def _png_parts(name: str, data: bytes) -> tuple[int | None, list[bytes], list[by
         if pos > len(data):
             break
         if kind == b"IEND":
+            if size:  # у IEND нет данных: в них спрятали бы вторую картинку до «конца»
+                break
             return pos, exif, texts
         if kind == b"eXIf":
             exif.append(body)

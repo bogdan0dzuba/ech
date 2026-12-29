@@ -817,6 +817,28 @@ def test_png_text_bomb_and_missing_end_are_refused():
     assert media.inspect("a.png", png_with(bomb))  # обычный крупный текст проходит
 
 
+def app1(payload: bytes) -> bytes:
+    return b"\xff\xe1" + (len(payload) + 2).to_bytes(2, "big") + payload
+
+
+def test_data_inside_the_end_chunk_of_png_is_refused():
+    with pytest.raises(media.MediaError) as e:
+        media.inspect("a.png", image_bytes("PNG")[:-12] + png_chunk(b"IEND", gps_jpeg()))
+    assert e.value.code == "media_format"
+
+
+def test_long_exif_split_into_two_segments_is_accepted():
+    """EXIF длиннее 64 КБ редакторы режут на два APP1: у продолжения нет заголовка TIFF."""
+    base = image_bytes("JPEG")
+    exif = camera_exif()
+    exif[0x010E] = "a" * 70_000
+    blob = exif.tobytes()
+    blob = blob if blob.startswith(b"Exif") else b"Exif\x00\x00" + blob
+    for tail in (blob[60_000:], b"junk"):
+        data = base[:2] + app1(blob[:60_000]) + app1(b"Exif\x00\x00" + tail) + base[2:]
+        assert media.inspect("a.jpg", data).size == len(data)
+
+
 def test_ordinary_pictures_with_metadata_are_accepted():
     exif = Image.new("RGB", (8, 8)).getexif()
     exif[0x0110] = "camera"

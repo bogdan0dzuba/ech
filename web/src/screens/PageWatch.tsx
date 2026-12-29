@@ -125,6 +125,8 @@ function Decided({ items, decide }: { items: PageTaskDone[]; decide: ((t: PageTa
   );
 }
 
+const ENGINES: Record<SearchProblem["engine"], string> = { google: "Google", yandex: "Яндекс", site: "Наша проверка" };
+
 /** Причины, по которым страниц нет в поиске: то, о чем Google и Яндекс пишут письма, но найденное раньше письма. */
 export function Problems({ items }: { items: SearchProblem[] }) {
   if (!items.length) return null;
@@ -134,7 +136,7 @@ export function Problems({ items }: { items: SearchProblem[] }) {
       <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
         {items.map((p) => (
           <li key={p.engine + p.code} data-problem={p.code}>
-            <b>{p.engine === "google" ? "Google" : "Яндекс"}: {p.title}</b>{p.pages !== null && `, страниц: ${fmtValue(p.pages)}`}
+            <b>{ENGINES[p.engine]}: {p.title}</b>{p.pages !== null && `, страниц: ${fmtValue(p.pages)}`}
             <div>{p.text}</div>
             {p.since && <div className="muted">Нашли {fmtDate(p.since)}{p.seen && fmtDate(p.seen) !== fmtDate(p.since) && `, данные на ${fmtDate(p.seen)}`}</div>}
           </li>

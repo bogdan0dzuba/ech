@@ -93,7 +93,8 @@ DELETION_RULES: dict[str, Rule] = {
     # проверка страниц в поиске (решение 1344)
     "page_watch": Rule(DELETE, "Б", "проверка страниц: согласие, запрет новых статей, итог последнего прохода"),
     "page_watch_page": Rule(DELETE, "Д", "состояние и показы страниц сайта в Google и Яндексе"),
-    "search_problem": Rule(DELETE, "Д", "причины, по которым страниц нет в поиске Google и Яндекса"),
+    "search_problem": Rule(DELETE, "Д", "причины, по которым страниц нет в поиске, и находки нашей проверки"),
+    "page_check": Rule(DELETE, "Д", "своя проверка страниц карты сайта: какие страницы не открылись поиску"),
     "page_watch_day": Rule(DELETE, "Д", "история долей страниц в индексе по дням"),
     "page_trial": Rule(DELETE, "Д", "проверки ссылок с контрольной группой: страницы и что прочитал Google"),
     "page_task": Rule(DELETE, "Б", "решения по слабым страницам"),
@@ -204,7 +205,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "brief", "client_blog", "company_profile_fact", "company_profile_run", "company_profile_draft",
     "company_profile_change", "company_profile_confirm",
     "connection", "index_gate", "page_watch", "page_watch_page", "page_watch_day", "page_trial", "page_task",
-    "search_problem",
+    "search_problem", "page_check",
     "page_merge_item", "page_merge_batch", "page_improve", "page_edit", "page_edit_setting",
     "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "repo_blob_approval",

@@ -49,7 +49,7 @@ const cases = [
 
 describe("Уведомление о продвижении в шапке", () => {
   for (const [state, message] of cases) {
-    it.each(["/", "/overview", "/overview/", "/Overview"])("не повторяет блок обзора %s при " + state, async (path) => {
+    it.each(["/", "/overview", "/overview/", "/Overview", "/%6fverview"])("не повторяет блок обзора %s при " + state, async (path) => {
       show(path, state);
       await screen.findAllByText("Сайт a");
       expect(screen.queryByText(message)).toBeNull();

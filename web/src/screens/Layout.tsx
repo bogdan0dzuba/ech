@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
-import { Link, NavLink, Outlet, matchPath, useLocation } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useMatch } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
 import { beginConnect, beginGoogleConnect } from "../auth/login";
@@ -397,7 +397,8 @@ export default function Layout() {
   const adminHome = adminStartPath(me) ?? "/admin/settings";
   // логотип ведет на стартовую страницу: выбранную человеком открывает корневой адрес
   const logoHome = chosenStart(me) ? "/" : adminHome;
-  const onOverview = loc.pathname === "/" || matchPath("/overview", loc.pathname) !== null;
+  const overviewMatch = useMatch("/overview");
+  const onOverview = loc.pathname === "/" || overviewMatch !== null;
   const hasProject = Boolean(me.client?.id);
   const selected = viewedSite(me);
   // Меню управления только в управлении; в кабинете сайта сотрудник видит тот же экран, что клиент (решение 1666)

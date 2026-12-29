@@ -124,7 +124,9 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
   const chats = report?.chats.filter((c) => !groupsOnly || c.type === "group" || c.type === "supergroup") ?? [];
   const group = chats.find(live) ?? chats.find(receives) ?? (groupsOnly ? chats[0] : undefined);
   // Есть группа, куда бот может писать: кнопка ниже добавит еще одну, прежнюю не снимает
-  const connected = chats.some((c) => (c.type === "group" || c.type === "supergroup") && c.state !== "blocked");
+  // Остановленной и заблокированной группе нужно подключение заново: это не «другая»
+  const working = chats.filter((c) => (c.type === "group" || c.type === "supergroup") && (c.state === "active" || c.state === "paused"));
+  const connected = working.length > 0;
   useChannelState(onState, report && (!group || !receives(group) ? "none" : group.state === "active" || group.state === "paused" ? "active" : "needs_action"), !error, !owner, group ? `${group.title ?? "Группа без названия"}${!receives(group) ? ", отчеты выключены" : group.state === "paused" ? ", на паузе" : ""}` : null, { url: group?.url });
   // Адрес сайта могли сменить после этой недели: числа в отчете тогда о прежнем адресе
   const line = report?.lines.find((l) => l.startsWith("Сайт: "));
@@ -226,14 +228,14 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
           <li>Откройте или создайте в Telegram группу, где ведете {readable(host)}.</li>
           <li><a className="btn primary sm" href={invite.link} target="_blank" rel="noreferrer">Добавить бота в группу</a></li>
         </ol>
-        {chats.some(live) && <p className="small">Прежняя группа будет получать отчеты, пока вы ее не отвяжете.</p>}
+        {working.some(receives) && <p className="small">Прежняя группа будет получать отчеты, пока вы ее не отвяжете.</p>}
         <p className="small muted" role="status">Ждем бота в группе. Ссылка на один раз, действует 30 минут. Включатся отчеты за неделю и за месяц, их увидят все участники группы.</p>
       </div>}
       {report && !report.bot && owner && <p className="small muted">{ERRORS.bot_not_configured}</p>}
       <div className="row">
         {week && !groupsOnly && <button type="button" className="btn sm" disabled={busy} onClick={() => void act(async () => saveBlob(await api.siteReportPdf(projectId, week), `${site} ${week}.pdf`))}>Скачать PDF</button>}
         {report && owner && !invite && <button type="button" className={`btn sm${groupsOnly ? "" : connected ? " ghost" : " primary"}`} disabled={busy || !report.bot} onClick={() => void connect()}>{connected ? "Подключить другую группу" : "Подключить группу"}</button>}
-        {report && owner && onSetup && (!groupsOnly || chats.some((c) => c.state !== "active")) && <button type="button" className="btn ghost sm" onClick={onSetup}>Все уведомления</button>}
+        {report && owner && onSetup && (!groupsOnly || error || chats.some((c) => c.state !== "active")) && <button type="button" className="btn ghost sm" onClick={onSetup}>Все уведомления</button>}
         {onClose && <button type="button" className="btn ghost sm" onClick={onClose}>Закрыть</button>}
       </div>
       {done && <p className="small" role="status">{done}</p>}

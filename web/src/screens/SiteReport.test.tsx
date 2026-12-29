@@ -54,13 +54,31 @@ describe("отчет сайта в списке", () => {
     show([chat({ weekly: true, state: "blocked" })]); // бота удалили: ту же группу подключают заново
     await screen.findByText("Бот не может писать");
     expect(names()).toEqual(["Подключить группу", "Все уведомления"]);
+    cleanup();
+    show([chat({ weekly: true, state: "stopped" })]); // в группе написали /stop: ее же подключают заново
+    await screen.findByText("Бот не может писать");
+    expect(names()).toEqual(["Подключить группу", "Все уведомления"]);
+  });
+
+  it("только группы: отказ «чатов уже 5» ведет в «Уведомления», где их отвязывают", async () => {
+    const api = { siteReport: async () => report({ chats: [] }), connectReportGroup: async () => { throw new ApiRequestError("chat_limit", 409); } };
+    render(<ApiProvider api={api as unknown as Api}><SiteReport projectId="p2" host="example.ru" owner groupsOnly onSetup={vi.fn()} /></ApiProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить группу" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("5 чатов");
+    expect(screen.getByRole("button", { name: "Все уведомления" })).toBeTruthy();
   });
 
   it("другую группу подключают, не снимая прежнюю, и экран говорит об этом до нажатия на ссылку", async () => {
     const connectReportGroup = vi.fn(async () => ({ id: "l1", link: "https://t.me/b?startgroup=c", expires_at: "2099-01-01T00:00:00Z" }));
-    for (const [weekly, warned] of [[true, true], [false, false]]) {
-      mount({ siteReport: vi.fn(async () => report({ chats: [chat({ weekly })] })), connectReportGroup, reportGroupState: vi.fn(async () => ({ state: "waiting" as const, chat: null })) });
-      await userEvent.click(await screen.findByRole("button", { name: "Подключить другую группу" }));
+    const cases: [Partial<SiteReportChat>, string, boolean][] = [
+      [{ weekly: true }, "Подключить другую группу", true],
+      [{ weekly: true, state: "paused" }, "Подключить другую группу", true], // снимут паузу, и отчеты пойдут снова
+      [{ weekly: false }, "Подключить другую группу", false],
+      [{ weekly: true, type: "private" }, "Подключить группу", false], // личный чат не группа
+    ];
+    for (const [over, label, warned] of cases) {
+      mount({ siteReport: vi.fn(async () => report({ chats: [chat(over)] })), connectReportGroup, reportGroupState: vi.fn(async () => ({ state: "waiting" as const, chat: null })) });
+      await userEvent.click(await screen.findByRole("button", { name: label }));
       await screen.findByRole("link", { name: "Добавить бота в группу" });
       expect(screen.queryByText(/Прежняя группа будет получать отчеты/) !== null).toBe(warned);
       cleanup();

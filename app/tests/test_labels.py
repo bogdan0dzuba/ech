@@ -1,4 +1,5 @@
 """Метки вместо личных данных (labels.py): что прячется, что возвращается, что не отправляется."""
+import contextlib
 import re
 import time
 from pathlib import Path
@@ -439,7 +440,7 @@ def test_brand_after_a_name_stays():
     ("Кириллова-Белых Анна", "ЛИЧНОЕ1"), ("Зима-Береза Анна", "ЛИЧНОЕ1"),
     ("замена полов ольга", "замена полов ИМЯ1"), ("кириллова анна петровна", "ЛИЧНОЕ1"), ("анна кириллова", "ЛИЧНОЕ1"),
     ("Фирма А. С. Петров", "Фирма ЛИЧНОЕ1"), ("Директор А. С.", "Директор ЛИЧНОЕ1"),
-    ("Кухни Анна Петровна", "Кухни ЛИЧНОЕ1"),
+    ("Кухни Анна Петровна", "Кухни ЛИЧНОЕ1"), ("Камин Анна Петровна", "Камин ЛИЧНОЕ1"),
     ("окна в саратове ольга", "окна в саратове ИМЯ1"), ("замеры ольга делает", "замеры ИМЯ1 делает")])
 @pytest.mark.parametrize("keep", [None, KEEP])
 def test_last_name_first_in_a_list(text, hidden, keep):
@@ -477,6 +478,41 @@ def test_long_row_of_spaces_is_quick(text, how):
     start = time.process_time()
     Labels().hide(text, **how)
     assert time.process_time() - start < 5  # обычно меньше 0,2 с
+
+
+@pytest.mark.parametrize("start,unit,end", [
+    ("", "A.", ""), ("", "A'", ""), ("", "звон", ""), ("", "tg.", ""), ("", "tgA.", ""), ("", "пер-", ""),
+    ("", "не", ""), ("", "недо" * 16 + " ", ""), ("телеграм", "a", "/"), ("аккаунт", "a_", "я"), ("ватсап", "1a", "/")])
+def test_long_text_without_spaces_is_quick(start, unit, end):
+    labels._person("марина")
+    text = start + (unit * 100_000)[:100_000] + end
+    begin = time.process_time()
+    with contextlib.suppress(Leak):
+        Labels().hide(text, ask=True)
+    assert time.process_time() - begin < 5  # обычно меньше 1,5 с, при квадратичном поиске от 14 с
+
+
+def test_many_values_are_numbered_quickly():
+    found, begin = Labels(), time.process_time()
+    assert [found._put(str(i), labels.OTHER) for i in range(30_000)][-1] == "ЛИЧНОЕ30000"
+    assert time.process_time() - begin < 5  # обычно меньше 0,1 с
+
+
+@pytest.mark.parametrize("word", [
+    "Горячая_линия_звоните", "бесплатныйвидеозвонок:", "звонокпобесплатномуномерукруглосуточно"])
+def test_short_phone_after_a_long_word_is_hidden(word):
+    assert Labels().hide(f"{word} 45-67-89") == f"{word} ЛИЧНОЕ1"
+
+
+@pytest.mark.parametrize("word", [
+    "телеграмканал" + "нашейкомпании" * 4 + " ", "аккаунт_" + "нашей_компании" * 4 + ": "])
+def test_nick_after_a_long_word_is_hidden(word):
+    assert Labels().hide(f"{word}marina_shop") == f"{word}ЛИЧНОЕ1"
+
+
+@pytest.mark.parametrize("text", ["телеграмshop_777", "скайпkuhni_tut", "аккаунтid12345", "вайберmebel_plus"])
+def test_nick_glued_to_the_word_is_hidden(text):
+    assert Labels().hide(f"Пишите: {text}!") == "Пишите: ЛИЧНОЕ1!"
 
 
 @pytest.mark.parametrize("last", ["Сова", "Беркут", "Гуцул", "Пономарь", "Азов", "Совы", "Липа-Беркут", "Чеботарь"])

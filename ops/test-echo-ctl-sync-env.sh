@@ -10,7 +10,11 @@ fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 BLOCK=$(sed -n '/^  sync-env)$/,/^    log "sync-env/p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
 [[ -n "$BLOCK" ]] || fail "ветка sync-env не найдена в echo-ctl"
 [[ $(id -u) -eq 0 ]] || fail "нужен root (tmpfs для проверки полного диска)"
-eval "$(sed -n '/^api_env_new() {/,/^}/p; /^api_env_put() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^api_env_new() {/,/^}/p; /^api_env_put() {/,/^}/p; /^gh_key_split() {/,/^}/p; /^gh_key_put() {/,/^}/p; /^gh_key_file() {/,/^}/p' "$here/echo-ctl")"
+[[ "$(type -t gh_key_split)$(type -t gh_key_put)$(type -t gh_key_file)" == functionfunctionfunction ]] || fail "gh_key_split, gh_key_put и gh_key_file не найдены в echo-ctl"
+# Разделы 1-8 идут с прежними unit-файлами (ключ GitHub App живет в api.env), раздел 9 с новыми (Issue 824)
+# shellcheck disable=SC2034  # UNIT_DIR читает gh_key_split
+UNIT_DIR=$T/no-units
 [[ "$(type -t api_env_new)$(type -t api_env_put)" == functionfunction ]] || fail "api_env_new и api_env_put не найдены в echo-ctl"
 # shellcheck disable=SC2034  # ETC и SECRETS_SRC читает выполняемая через eval ветка sync-env
 ETC=$T/etc; mkdir "$ETC"; SECRETS_SRC=$T/secrets.env
@@ -252,4 +256,92 @@ for want in 'ECHO_GH_GUARDED_REPO_IDS в api.env: задан, номеров: 2,
   grep -qxF "$want" <<< "$red" || fail "redact-status скрыл строку status «$want»: $red"
 done
 grep -q '12345\|67890\|24680\|13579' <<< "$red" && fail "redact-status пропустил номер: $red"
+# 9. Issue 824: ключ GitHub App лежит в github-app.env, только когда его читают все три службы; ни на одном шаге ключ не теряется
+printf '%s' "$BASE$GHS" > "$SECRETS_SRC"; ETC=$T/etc9; mkdir "$ETC"; logf=$T/log9; : > "$logf"
+KEYOLD=$(printf -- '-----BEGIN RSA PRIVATE KEY-----\n%s\n-----END RSA PRIVATE KEY-----\n' "$(head -c 1200 /dev/zero | tr '\0' 'x' | base64 -w0)" | base64 -w0)
+GF=$ETC/github-app.env; GL="ECHO_GH_APP_PRIVATE_KEY_B64=$KEYB64"
+in_api() { grep -q '^ECHO_GH_APP_PRIVATE_KEY_B64=' "$ETC/api.env"; }
+new_units() {  # свежий каталог с unit-файлами из репозитория
+  UNIT_DIR=$(mktemp -d "$T/units.XXXXXX")
+  cp "$here/echo-api.service" "$here/systemd/echo-publisher.service" "$here/systemd/echo-token-health.service" "$UNIT_DIR/"
+}
+for off in echo-api echo-publisher echo-token-health; do   # хоть одна служба с прежним файлом, без файла или со ссылкой: ключ остается в api.env
+  for how in old none link comment; do
+    new_units
+    case $how in
+      old) sed -i '/github-app\.env/d' "$UNIT_DIR/$off.service" ;;
+      none) mv "$UNIT_DIR/$off.service" "$UNIT_DIR/$off.absent" ;;
+      link) mv "$UNIT_DIR/$off.service" "$UNIT_DIR/$off.real"; ln -s "$UNIT_DIR/$off.real" "$UNIT_DIR/$off.service" ;;
+      comment) sed -i 's/^EnvironmentFile=-\/etc\/echo\/github-app\.env$/#&/' "$UNIT_DIR/$off.service" ;;
+    esac
+    printf '%s\n' "$GL" > "$ETC/api.env"
+    sync_env >/dev/null || fail "sync-env при $off ($how) завершился ошибкой"
+    grep -qxF "$GL" "$ETC/api.env" && [[ ! -e $GF ]] || fail "$off ($how) не читает github-app.env, а ключ ушел из api.env"
+    printf '%s\n' "$KEYB64" | ghkey >/dev/null && grep -qxF "$GL" "$ETC/api.env" && [[ ! -e $GF ]] || fail "gh-app-key при $off ($how) пишет не туда"
+  done
+done
+# все службы новые: перенос, прочие строки на месте, повтор ничего не меняет, значение не печатается
+new_units; : > "$T/chown"; : > "$logf"
+printf '%s%s\nOTHER_ROOT_X=val1\n' "$GUARD" "$GL" > "$ETC/api.env"
+out=$(sync_env) || fail "перенос ключа: $out"
+[[ "$(cat "$GF")" == "$GL" && "$(command stat -c %a "$GF")" == 600 ]] && grep -q '^root:root -- .*github-app' "$T/chown" || fail "github-app.env: содержимое, права или владелец"
+[[ "$(cat "$ETC/api.env")" == "$BASE$GHS${GUARD}OTHER_ROOT_X=val1" ]] || fail "api.env после переноса: $(cut -c1-60 "$ETC/api.env")"
+grep -q 'перенесен из api.env в github-app.env' "$logf" || fail "перенос не назван в журнале"
+! grep -qF "${KEYB64:0:40}" "$logf" && [[ "$out" != *"${KEYB64:0:40}"* ]] || fail "ключ напечатан при переносе"
+before=$(cat "$ETC/api.env"); sync_env >/dev/null || fail "повторный sync-env после переноса"
+[[ "$(cat "$ETC/api.env")" == "$before" && "$(cat "$GF")" == "$GL" ]] || fail "повторный sync-env изменил файлы"
+# строка в api.env (ее писала прежняя версия) свежее github-app.env
+printf 'ECHO_GH_APP_PRIVATE_KEY_B64=%s\n' "$KEYOLD" > "$GF"; printf '%s\n' "$GL" > "$ETC/api.env"
+sync_env >/dev/null || fail "перенос поверх старого ключа"; [[ "$(cat "$GF")" == "$GL" ]] && ! in_api || fail "старый github-app.env не заменен ключом из api.env"
+# испорченный или повторенный ключ: отказ, оба файла прежние
+for badline in "${GL:0:500}" "$GL"$'\n'"$GL"; do
+  printf '%s\n' "$badline" > "$ETC/api.env"; printf 'ECHO_GH_APP_PRIVATE_KEY_B64=%s\n' "$KEYOLD" > "$GF"
+  if sync_env >/dev/null; then fail "испорченная строка ключа принята при переносе"; fi
+  [[ "$(cat "$ETC/api.env")" == "$badline" && "$(cat "$GF")" == *"$KEYOLD" ]] || fail "отказ изменил файлы"
+done
+# gh-app-key: новый ключ в github-app.env, прежняя строка из api.env убрана (она перекрыла бы новый), прочие строки на месте
+printf 'A=1\nECHO_GH_APP_PRIVATE_KEY_B64=%s\nB=2\n' "$KEYOLD" > "$ETC/api.env"; : > "$logf"
+printf '%s\n' "$KEYB64" | ghkey >/dev/null || fail "gh-app-key с новыми unit-файлами"
+[[ "$(cat "$GF")" == "$GL" && "$(cat "$ETC/api.env")" == $'A=1\nB=2' ]] || fail "gh-app-key: файлы после записи"
+inode=$(command stat -c %i "$ETC/api.env"); printf '%s\n' "$KEYOLD" | ghkey >/dev/null || fail "gh-app-key: замена ключа"
+[[ "$(cat "$GF")" == *"$KEYOLD" && "$(command stat -c %i "$ETC/api.env")" == "$inode" ]] || fail "замена ключа не записана или зря переписан api.env"
+# сбой любого шага записи github-app.env: api.env с ключом цел, временных файлов нет
+for run in sync_env key_env; do
+  for step in chown chmod sync mv; do
+    printf 'A=1\n%s\n' "$GL" > "$ETC/api.env"; printf 'ECHO_GH_APP_PRIVATE_KEY_B64=%s\n' "$KEYOLD" > "$GF"
+    if ( eval "$step() { return 1; }"; $run >/dev/null ); then fail "$run: сбой $step при записи github-app.env не замечен"; fi
+    [[ "$(cat "$ETC/api.env")" == $'A=1\n'"$GL" && "$(cat "$GF")" == *"$KEYOLD" ]] || fail "$run: сбой $step изменил файлы"
+    [[ -z "$(find "$ETC" -name '.*env.*')" ]] || fail "$run: сбой $step оставил временный файл"
+  done
+done
+# откат: unit-файлы снова прежние, ключ возвращается в api.env (в GitHub его копии уже нет)
+sync_env >/dev/null && ! in_api || fail "подготовка отката"
+sed -i '/github-app\.env/d' "$UNIT_DIR/echo-api.service"; : > "$logf"
+sync_env >/dev/null || fail "sync-env после отката unit-файлов"
+[[ "$(grep -c "^ECHO_GH_APP_PRIVATE_KEY_B64=" "$ETC/api.env")" == 1 ]] && grep -qxF "$GL" "$ETC/api.env" || fail "ключ не вернулся в api.env"
+grep -q 'возвращен из github-app.env в api.env' "$logf" || fail "возврат не назван в журнале"
+before=$(cat "$ETC/api.env"); sync_env >/dev/null && [[ "$(cat "$ETC/api.env")" == "$before" ]] || fail "повтор после возврата изменил api.env"
+for bad in "" "${GL:0:400}" "$GL"$'\n'"X=1" "OTHER=$KEYB64"; do   # вернуть нечего: отказ виден, а не тихая потеря ключа
+  printf 'A=1\n' > "$ETC/api.env"; printf '%s\n' "$bad" > "$GF"
+  if sync_env >/dev/null; then fail "испорченный github-app.env принят: ${bad:0:20}"; fi
+  [[ "$(cat "$ETC/api.env")" == A=1 ]] || fail "отказ изменил api.env"
+done
+# github-app.env ссылка или каталог: отказ, ключ в api.env цел; api.env нет: ключ все равно записан
+for how in link dir none; do
+  new_units; ETC=$T/etc9-$how; GF=$ETC/github-app.env; mkdir "$ETC"
+  case $how in link) ln -s "$T/elsewhere" "$GF" ;; dir) mkdir "$GF" ;; esac
+  if [[ $how == none ]]; then
+    printf '%s\n' "$KEYB64" | ghkey >/dev/null && [[ "$(cat "$GF")" == "$GL" && ! -e $ETC/api.env ]] || fail "gh-app-key без api.env"
+    continue
+  fi
+  printf '%s\n' "$GL" > "$ETC/api.env"
+  if sync_env >/dev/null; then fail "принят github-app.env вида $how"; fi
+  in_api && [[ ! -e $T/elsewhere ]] || fail "отказ на $how изменил файлы"
+done
+# ключ получают ровно три службы; прочие, которые читают api.env, github-app.env не подключают
+[[ "$(grep -l '^EnvironmentFile=.*github-app\.env' "$here"/*.service "$here"/systemd/*.service | xargs -n1 basename | sort | tr '\n' ' ')" == "echo-api.service echo-publisher.service echo-token-health.service " ]] || fail "github-app.env подключен не у тех служб"
+for u in "$here/echo-api.service" "$here/systemd/echo-publisher.service" "$here/systemd/echo-token-health.service"; do
+  [[ "$(grep '^EnvironmentFile=' "$u" | grep -A1 'github-app\.env$' | tail -n 1)" == 'EnvironmentFile=-/etc/echo/api.env' ]] || fail "$u: github-app.env не прямо перед api.env"
+done
+
 echo "echo-ctl sync-env: все проверки прошли"

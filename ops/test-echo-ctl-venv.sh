@@ -17,6 +17,11 @@ for fn in id_taken subid_taken subid_files_only content_resolves content_id as_c
   eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"
   declare -F "$fn" >/dev/null || fail "в echo-ctl нет функции $fn"
 done
+# install из uutils (Ubuntu 26.04 на сервере) не принимает номер без учетной записи (Issue 1459): на такой вызов здесь тоже отказ
+install() {
+  if [[ " $* " =~ \ -[og]\ [0-9]+\  ]]; then echo "install: invalid user" >&2; return 1; fi
+  command install "$@"
+}
 grep -q 'build_venv "$work" "$VENVS/$vid"' "$here/echo-ctl" || fail "api-install не зовет build_venv"
 ! grep -q 'runuser -u nobody' "$here/echo-ctl" || fail "в echo-ctl осталась сборка под nobody"
 

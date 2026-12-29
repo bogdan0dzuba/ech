@@ -23,7 +23,7 @@ Issue #757 (подключение без выдачи нам ключа), эт�
 | Значение | Секрет GitHub | На сервере |
 |---|---|---|
 | Client secret | `ECHO_GH_APP_CLIENT_SECRET` | `set_secret.py --stdin` -> `secrets.env` -> `sync-env` -> `/etc/echo/api.env` (как ключи Google) |
-| Закрытый ключ (`.pem`, PKCS#1, без срока) | `ECHO_GH_APP_PRIVATE_KEY` (весь текст файла) | `install-secrets` проверяет PEM, переводит в base64 одной строкой и передает root-команде `echo-ctl gh-app-key`: она пишет `ECHO_GH_APP_PRIVATE_KEY_B64` прямо в `/etc/echo/api.env` (root:echo, 0640). В `secrets.env` (его читает ключ CI echo-deploy) ключ не попадает, как и `TOKEN_ENC_KEY`; `sync-env` строку сохраняет |
+| Закрытый ключ (`.pem`, PKCS#1, без срока) | `ECHO_GH_APP_PRIVATE_KEY` (весь текст файла) | `install-secrets` проверяет PEM, переводит в base64 одной строкой и передает root-команде `echo-ctl gh-app-key`: она пишет `ECHO_GH_APP_PRIVATE_KEY_B64` прямо в `/etc/echo/github-app.env` (root:root, 0600). В `secrets.env` (его читает ключ CI echo-deploy) ключ не попадает, как и `TOKEN_ENC_KEY` |
 
 Где держать в GitHub (решение 143, docs/DEPLOY-SECURITY.md, раздел 1): секреты сервера только в окружении `production` с правилом «только main»; задание `install-secrets` в `integrations.yml` идет в этом окружении и только на main. Владелец 17.12.2026 сохранил оба значения секретами репозитория: секрет репозитория читает задание из любой ветки, а закрытый ключ дает запись во все репозитории, где клиенты поставили приложение. Поэтому обе копии в GitHub удаляются сразу после того, как сервер подтвердит ключ (раздел 8, шаг 5); при повторной доставке (новый ключ) значение кладется секретом окружения `production`, а не репозитория. Агенты настройки секретов и окружений не видят (прокси облачных сессий отвечает 403), удаляет владелец.
 
@@ -82,10 +82,16 @@ JWT (RS256, `iss` = App ID, `iat` минус 60 секунд, срок 9 мин�
 
 ## 8. Включение на сервере после слияния PR 819 (координатор и тред выкатов)
 1. Выкат релиза с миграцией 0076 по штатной процедуре (deploy.yml по полному SHA), затем sysupdate: он доставляет новый `echo-ctl` (`gh-app-key`, `sync-env` с `ECHO_GH_APP_CLIENT_SECRET`). До доставки команды `gh-app-key` нет.
-2. «Интеграции» -> `install-secrets`: Client secret уходит в `secrets.env`, закрытый ключ через `sudo echo-ctl gh-app-key` прямо в `api.env`. Значения в журнал не попадают.
-3. «Запуск API» -> `sync-env`, затем перезапуск `echo-api` (`start-api`); публикатор и проверка доступов читают `api.env` при следующем запуске по таймеру.
+2. «Интеграции» -> `install-secrets`: Client secret уходит в `secrets.env`, закрытый ключ через `sudo echo-ctl gh-app-key` прямо в `github-app.env`. Значения в журнал не попадают.
+3. «Запуск API» -> `sync-env`, затем перезапуск `echo-api` (`start-api`); публикатор и проверка доступов читают `api.env` и `github-app.env` при следующем запуске по таймеру.
 4. Проверка: `GET /api/repo-access` у клиента со статическим сайтом отдает `app_available: true`; кнопка «Установить приложение Echo AI в GitHub» ведет на `github.com/apps/echo-ai-clients/installations/new`.
 5. Владелец удаляет обе копии из секретов репозитория (Settings, Secrets and variables, Actions, Repository secrets: `ECHO_GH_APP_PRIVATE_KEY`, `ECHO_GH_APP_CLIENT_SECRET`, Remove). Повторная доставка только секретом окружения `production`.
 6. Первая живая установка: Лида (владелец ставит приложение на репозиторий сайта из кабинета проекта Лиды), закрывает пункты раздела 7.
 
-Где лежит ключ на сервере: только `/etc/echo/api.env` (root:echo, 0640). Его читают службы с `EnvironmentFile=-/etc/echo/api.env`: `echo-api`, `echo-publisher`, `echo-token-health`, `echo-notify` (бот Telegram и отчеты) и `echo-ai-probe` (замер нейросетей, решение 1826). Ключ нужен первым трем (`echo-token-health` для суточной сверки установок, решение 1021); вынести его в отдельный файл только для них можно отдельной задачей (правка unit-файлов через sysupdate), Issue #824, п. 2.
+Где лежит ключ на сервере: только `/etc/echo/github-app.env` (root:root, 0600, решение [__PR__](decisions/__PR__.md)).
+Файл подключают три службы, которым ключ нужен: `echo-api`, `echo-publisher` и `echo-token-health` (суточная сверка установок, решение 1021).
+Его читает systemd до смены пользователя, поэтому сами процессы `echo` файл не открывают.
+`echo-notify` и `echo-ai-probe` читают `api.env`, где ключа больше нет.
+Пока на сервере хоть один из трех unit-файлов прежний, `gh-app-key` и `sync-env` держат ключ в `api.env`; после обновления unit-файлов его переносит `sync-env`.
+Откат: сначала вернуть unit-файлы, оставив новый `echo-ctl`, и запустить `sync-env`: он вернет ключ из `github-app.env` в `api.env` (копий в GitHub уже нет, шаг 5).
+Только потом возвращать прежний `echo-ctl`.

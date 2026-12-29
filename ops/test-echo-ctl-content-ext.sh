@@ -33,6 +33,11 @@ for fn in check_sha release_api lock_id check_content_tree id_taken subid_taken 
   [[ -n $def ]] || fail "в echo-ctl нет функции $fn"
   eval "$def"
 done
+# install из uutils (Ubuntu 26.04 на сервере) не принимает номер без учетной записи (Issue 1459): на такой вызов здесь тоже отказ
+install() {
+  if [[ " $* " =~ \ -[og]\ [0-9]+\  ]]; then echo "install: invalid user" >&2; return 1; fi
+  command install "$@"
+}
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40}); C=$(printf 'c%.0s' {1..40}); R=$(printf 'e%.0s' {1..40})
 now=$(date +%s)
 
@@ -305,9 +310,9 @@ rm -rf "${EXT:?}/$A" "${EXT:?}/$B"
 run "$C" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "каталог, собранный из прошлого, не импортирован"; }
 [[ "$(tr ' ' '\n' < "$T/py-calls" | grep -c '\.png$')" == 270 ]] || fail "картинки прошлой доставки потеряны"
 noleak "доставка сверх 250 МБ"
-# места нет под две копии снимка и запас: отказ до снимка, в канале только числа; ровно хватает: идет
+# места нет под две копии снимка, рост базы и запас: отказ до снимка, в канале только числа; ровно хватает: идет
 size=$(find "$EXT/$C" -type f -printf '%s\n' | awk '{ s += $1 } END { printf "%.0f", s }')
-FREE=$((2 * size + EXT_DISK_RESERVE - 1)); run "$C" "$now"
+FREE=$((3 * size + EXT_DISK_RESERVE - 1)); run "$C" "$now"
 [[ $rc != 0 && ! -s $T/py-calls ]] || fail "импорт начат без места на диске"
 grep -q 'мало места на диске' "$T/err" || fail "нет причины отказа по месту"; noleak "нет места"
 FREE=$((FREE + 1)); run "$C" "$now"; [[ $rc == 0 ]] || fail "импорт отвергнут, когда места ровно хватает"

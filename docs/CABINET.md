@@ -2550,8 +2550,8 @@ GA4: текущий день;
   у Дзена на площадке, но не на саму публикацию (канал, главная, Студия) 400 `not_material`: принимаются `/a/`, `/b/`, `/shorts/`, `/video/watch/` на `dzen.ru`, `www.dzen.ru`, `m.dzen.ru`, `zen.yandex.ru`, решение 1266).
   Пауза клиента, несогласованная версия, снятая статья, измененный текст, нет запечатанного исходного среза (строка сайта), запрет после восстановления базы, картинки у статьи (решение 812) дают 409 `paused`, `not_approved`, `withdrawn`, `text_changed`, `baseline_missing`, `baseline_unsealed`, `restore_hold`, `media_manual_unsupported` (у статьи есть картинки: вручную они на сайт не попадут;
   код приходит и у `take`, и у `text`, и как `reason` строки сайта) в самом коде.
-  Ручным каналам нужен `ECHO_MARKER_SECRET` в окружении API (лежит в `/etc/echo/publisher.env`;
-  `echo-api.service` его пока не читает, до этого 409 `secret_missing`, Issue #426).
+  Ручным каналам нужен `ECHO_MARKER_SECRET` в окружении API: `echo-api.service` берет его из `/etc/echo/publisher.env`, того же файла, что публикатор (Issue #426).
+  Файла нет (`publisher-init` не запускали): 409 `secret_missing`.
   `GET /api/published`: `{site_host, items: [{article_id, title, channel, manual, published_at, url, host, withdrawn}]}` без позиций и трафика
   PR: 419
 - **GET /api/package, GET /api/package/history?limit&offset**

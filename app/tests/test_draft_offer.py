@@ -510,6 +510,6 @@ def test_new_text_leaves_room_for_the_signature(sample, db):  # noqa: F811
     assert got.status_code == 200 and len(chat.asked) == 2
     limit = shown(web, aid)[0]["size"]["max"]
     assert rewrite.post_len(long) < limit < rewrite.post_len(long) + len(sign)
-    assert "Длина текста %d знаков" % rewrite.post_len(long) in chat.asked[1][-1]["content"]
+    assert "Пост слишком длинный: %d знаков" % rewrite.post_len(long) in chat.asked[1][-1]["content"]
     [a] = got.json()["announcements"]
     assert a["size"]["now"] <= a["size"]["max"]

@@ -366,11 +366,12 @@ def email_enabled(settings: Settings) -> bool:
     return True
 
 
-def send_notice(sender, template: str, email: str, app_origin: str):
-    """Уведомление без кода (способы входа, пароль). Адрес в журнал не пишется."""
+def send_notice(sender, template: str, email: str, app_origin: str, **values):
+    """Уведомление без кода (способы входа, пароль, доступ к репозиторию); values: слова для шаблона. Адрес в журнал
+    не пишется."""
     from echo_api import mail_templates
 
-    letter = mail_templates.render(template, app_origin)
+    letter = mail_templates.render(template, app_origin, **values)
     try:
         sender(email, letter.subject, letter.text, html=letter.html)
     except mail.MailError as e:

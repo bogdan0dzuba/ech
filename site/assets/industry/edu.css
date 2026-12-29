@@ -1,0 +1,18 @@
+/* Обучение: тетрадь в клетку с полями, задача решена чернилами, пятерка красной ручкой */
+.ind-edu{--i-top:#f7f9ff;--accent:#2440a0;--accent-2:#1a3080;--i-tint:#f1f5ff;--i-deep:#1b2a6b;--i-line:#cfdaf6;--i-focus:rgba(36,64,160,.24);--i-r:10px;--i-w:800;--i-ls:-.045em;--ed-red:#c32338;--ed-cell:linear-gradient(#d9e4fb 1px,transparent 1px) 0 0/26px 26px,linear-gradient(90deg,#d9e4fb 1px,transparent 1px) 0 0/26px 26px;
+--i-mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M1 11c3 1 4 4 5 7C8 11 12 5 19 1' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E")}
+.ind-edu .ih{background-image:linear-gradient(#d9e4fb 1px,transparent 1px),linear-gradient(90deg,#d9e4fb 1px,transparent 1px);background-size:26px 26px}
+.ind-edu .ih::after{content:"";position:absolute;z-index:-1;top:-200px;bottom:0;right:3.5%;border-left:2px solid #f08a98}
+.ind-edu .ih .lead,.ind-edu .ih .audit-note{background:var(--i-top);box-shadow:0 0 0 6px var(--i-top)}
+.ed-page{font:700 29px/39px "Ind Hand",cursive;color:#2036a0;background:linear-gradient(#cddcfa 1px,transparent 1px) 0 0/19.5px 19.5px,linear-gradient(90deg,#cddcfa 1px,transparent 1px) 0 0/19.5px 19.5px,#fff;padding:39px 64px 20px 34px;transform:rotate(1.6deg);box-shadow:0 22px 50px rgba(27,42,107,.18);border-radius:3px 10px 10px 3px}
+.ed-page::after{content:"";position:absolute;right:46px;top:0;bottom:0;border-left:2px solid #f08a98}
+.ed-page p{margin:0}.ed-page u{text-decoration-thickness:2px;text-underline-offset:5px}
+.ed-page ol{margin:0;padding:0 0 0 32px}.ed-page li b{display:block;color:#0f1f6e}.ed-page li b::before{content:"= "}
+.ed-page li b{background:linear-gradient(transparent 58%,#fff09a 58% 92%,transparent 92%);width:max-content;max-width:100%}
+.ed-five{position:absolute;right:58px;top:72px;width:104px;fill:none;stroke:var(--ed-red);stroke-width:6;stroke-linecap:round;stroke-linejoin:round;transform:rotate(-8deg);z-index:1}
+.ed-five path{stroke-dasharray:460;animation:ed-pen 1s .8s ease-out both}.ed-five path+path{animation-delay:1.6s}@keyframes ed-pen{from{stroke-dashoffset:460}to{stroke-dashoffset:0}}
+.ind-edu .ih figcaption{font:400 13px/1.4 var(--font);background:#fff;width:max-content}
+.ind-edu .i-steps li::before{background:none;border:3px solid var(--ed-red);color:var(--ed-red);font:700 28px/1 "Ind Hand",cursive;border-radius:52% 48% 55% 45%}
+.ind-edu .i-strip{background:#24513f}.ind-edu .i-strip::before{content:"";position:absolute;inset:0;z-index:-1;border:10px solid #b98a52;border-width:10px 0}.ind-edu .i-strip .btn{background:#fff;border-color:#fff;color:#1c3f31}.ind-edu .i-strip .btn:hover{background:#e3f3ea}
+.ind-edu .i-final .btn-accent{background:#ffe04d;border-color:#ffe04d;color:#1b2a6b}.ind-edu .i-final .btn-accent:hover{background:#ffea85}
+@media(max-width:700px){.ed-page{font-size:24px;line-height:32px;padding:26px 40px 16px 20px;transform:none}.ed-page::after{right:28px}.ed-five{width:74px;top:56px;right:34px}.ind-edu .ih::after{display:none}.ed-page ol{padding-left:26px}}

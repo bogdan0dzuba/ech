@@ -315,6 +315,7 @@ def test_clean_exclude_rules():
     rules, shown = ac.clean_exclude(["/admin/*", "*.pdf$", "  /cart  ", "cart", "", "/", "*", "/admin/*", 5, None, "/" + "x" * 200])
     assert shown == ["/admin/*", "*.pdf$", "/cart"] and len(rules) == 3
     assert len(ac.clean_exclude(["/p%d" % i for i in range(50)])[1]) == ac.MAX_EXCLUDE == 20
+    assert ac.clean_exclude(["**", "/p"]) == (["/p"], ["/p"])  # шаблон, под который попал бы весь сайт
     assert ac.clean_exclude("/x") == ([], []) and ac.clean_exclude(None) == ([], [])
 
 

@@ -172,6 +172,10 @@ def test_address_that_is_not_found_is_asked_from_client(db, kuhni):
     assert codes(db, kuhni) == ["address"]
     ask, = client_asks.found(db, [kuhni])[kuhni]
     assert "kuhni.example" in ask.why and any("оплачен" in x for x in ask.steps)
+    advice(db, kuhni, "PRESENT", "PRESENT")
+    assert codes(db, kuhni) == ["address"]  # в карточку и Вебмастер впишут этот же адрес: сначала верный
+    db.execute(delete(WmSnapshot))
+    db.commit()
     trouble(db, kuhni, "DNS_ERROR")  # о домене уже просим по словам Яндекса: одной просьбы хватит
     assert codes(db, kuhni) == ["domain"]
     db.execute(delete(SearchProblem))
@@ -642,6 +646,58 @@ def test_group_without_digest_choice_gets_the_ask_but_not_after_stop(web, db, tg
     db.execute(delete(AuditLog))
     db.commit()
     assert send(web, kuhni, chat).json() == {"error": "chat_stopped"} and len(tg.sent()) == 1
+
+
+def advice(db, cid, card=None, region=None, **kw):
+    rows = [problem(c, "RECOMMENDATION", s) for c, s in (("NOT_IN_SPRAV", card), ("NO_REGIONS", region)) if s]
+    snap(db, cid, "diagnostics", {"problems": rows}, host=kw.pop("host", HOST), **kw)
+
+
+@pytest.mark.parametrize(("card", "region", "want"), [
+    ("PRESENT", "PRESENT", ["card", "region"]), ("PRESENT", "ABSENT", ["card"]),
+    ("ABSENT", "PRESENT", ["region", "reviews"]),
+    ("ABSENT", "ABSENT", ["reviews"]), ("UNDEFINED", "UNDEFINED", []), (None, None, [])])
+def test_yandex_advice_becomes_an_ask_and_goes_away_itself(db, kuhni, card, region, want):
+    advice(db, kuhni, card, region)
+    assert codes(db, kuhni) == want
+    assert not db.scalar(select(SearchProblem.code))  # это не причина непопадания в поиск
+    advice(db, kuhni, "UNDEFINED", "ABSENT")
+    assert codes(db, kuhni) == []
+
+
+def test_old_and_foreign_advice_is_not_used(db, kuhni):
+    db.execute(delete(WmSync))
+    advice(db, kuhni, "PRESENT", "PRESENT", at=now() - timedelta(days=4))
+    assert codes(db, kuhni) == []
+    advice(db, kuhni, "ABSENT", "PRESENT", host="https:prezhniy.example:443")
+    assert codes(db, kuhni) == []
+
+
+@pytest.mark.parametrize(("card", "want", "words"), [
+    ("PRESENT", ["card", "region"], ("yandex.ru/sprav", "«Россия»")),
+    ("ABSENT", ["region", "reviews"], ("честный отзыв", "каждому заказчику"))])
+def test_advice_is_sent_to_the_group_and_rests_for_ninety_days(web, db, tg, kuhni, card, want, words):
+    db.execute(delete(WmSync))
+    advice(db, kuhni, card, "PRESENT")
+    assert send(web, kuhni, group(db, kuhni), want).json() == {"result": "sent"}
+    assert all(w in str(tg.calls[-1]) for w in words)
+    for days, again in ((1, False), (60, False), (91, True)):
+        at = now() + timedelta(days=days)
+        advice(db, kuhni, card, "PRESENT", at=at)
+        assert [a["code"] for a in client_asks.briefly(db, [kuhni], at)[kuhni]] == (want if again else []), days
+
+
+def test_reviews_are_highlighted_only_with_a_group_to_send_to(db, kuhni):
+    db.execute(delete(WmSync))
+    advice(db, kuhni, "ABSENT", "ABSENT")
+    assert codes(db, kuhni) == ["reviews"] and client_asks.briefly(db, [kuhni])[kuhni] == []
+    chat = group(db, kuhni)
+    assert [a["code"] for a in client_asks.briefly(db, [kuhni])[kuhni]] == ["reviews"]
+    chat.status = "unlinked"
+    db.commit()
+    assert client_asks.briefly(db, [kuhni])[kuhni] == []
+    make_chat(db, db.get(Client, kuhni), 555, chat_type="private")
+    assert client_asks.briefly(db, [kuhni])[kuhni] == []
 
 
 def test_facts_are_asked_once_and_only_when_nobody_else_has_them(web, db, tg, kuhni):

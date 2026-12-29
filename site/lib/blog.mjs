@@ -59,14 +59,15 @@ export function validDate(iso) {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
 }
 
-function slugify(s) {
+export function slugify(s) {
   const map = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' };
   return s.toLowerCase().split('').map((c) => map[c] ?? c).join('').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
-export function renderMarkdown(src) {
+// Разбор Markdown с нашими запретами: им же пользуются страницы отраслей, когда раскладывают текст по блокам.
+export function safeMarked() {
   const used = new Set();
-  const marked = new Marked({
+  return new Marked({
     gfm: true,
     renderer: {
       // Сырой HTML из статей не пропускаем: один текст для людей и роботов, без скрытого.
@@ -97,7 +98,10 @@ export function renderMarkdown(src) {
       },
     },
   });
-  return marked.parse(src);
+}
+
+export function renderMarkdown(src) {
+  return safeMarked().parse(src);
 }
 
 // Дата публикации считается по Москве (UTC+3).
@@ -227,6 +231,9 @@ ${kase ? html`<p>Как мы измеряем результат на собст
 ${services.length ? html`<p>${services.length > 1 ? 'Услуги' : 'Услуга'} Echo AI по этой теме: ${services.map((x, i) => html`${i ? ', ' : ''}<a href="${x.page.path}">${x.name}</a>`)}.</p>` : ''}</aside>`;
 }
 
+// Статьи блога с этой даты проходят перед выходом две проверки: по более ранним (21.12) это не подтверждено.
+const CHECKED_SINCE = '2026-12-22';
+
 export function postPage(p, also = [], services = []) {
   const url = abs(`/blog/${p.slug}/`);
   const bodyUrl = `${url}#${ARTICLE_BODY_ID}`;
@@ -239,6 +246,7 @@ ${nextStep(p.content, services)}
 ${also.length ? html`<nav aria-labelledby="echo_read_also"><h2 id="echo_read_also">Читайте также</h2>
 <ul>${also.map((x) => html`<li><a href="/blog/${x.slug}/">${x.title}</a></li>`)}</ul></nav>` : ''}
 <hr>
+<p class="small muted">Статью подготовил сервис Echo AI: черновик пишет нейросеть${p.date >= CHECKED_SINCE ? ', перед выходом его проверяют программа и еще раз, независимо, нейросеть' : ''}. Так мы готовим и <a href="/#kak-rabotaet">статьи для клиентов</a>.</p>
 <p class="small muted">Echo AI не обещает позиции, трафик и упоминания в нейросетях. Нашли ошибку: <a href="/kontakty/">напишите нам</a>.</p>
 </article>`;
   return {

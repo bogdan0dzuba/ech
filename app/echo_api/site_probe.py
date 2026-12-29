@@ -19,6 +19,7 @@ status «no_data» и причина. Счетчик через тег-мене�
 домене), а новый запрос к сайту один: /wp-json/wp/v2/posts у WordPress, через ту же защиту от SSRF.
 """
 import base64
+import codecs
 import collections
 import datetime as dt
 import html.parser
@@ -33,7 +34,7 @@ import time
 import unicodedata
 import urllib.parse
 
-from echo_api import domain_info
+from echo_api import domain_info, robots_txt
 
 USER_AGENT = 'EchoAI-SiteProbe/1.0 (+https://echo-ai.tech/)'
 ALLOWED_PORTS = {'http': 80, 'https': 443}
@@ -68,6 +69,11 @@ NO_HTTPS = 'На сайте не работает защищенное соед�
 MOVED = frozenset({"foreign_host", "blocked_redirect", "bad_redirect", "too_many_redirects"})
 
 
+# коды проверки сертификата OpenSSL (X509_V_ERR_*). Остальные отказы (нет промежуточного сертификата, корень не из
+# общего списка, в том числе российский): untrusted, часть браузеров такой сайт открывает
+CERT_PROBLEMS = {9: 'expired', 10: 'expired', 18: 'self_signed', 62: 'name'}
+
+
 class ProbeError(Exception):
     """Запрос не выполнен. code: короткий код причины, message: текст для человека."""
 
@@ -76,6 +82,7 @@ class ProbeError(Exception):
         self.code = code
         self.message = message
         self.tls_failed = False  # https не заработал: до ответа сайта дело не дошло
+        self.tls = None  # чем плох сертификат: ключ CERT_PROBLEMS (только код tls)
 
 
 # ---------------------------------------------------------------- проверка адреса
@@ -305,6 +312,19 @@ class _Pinned(http.client.HTTPConnection):
         self.close()
 
 
+CHARSETS = {'windows-1251': 'cp1251', 'cp1251': 'cp1251', 'win-1251': 'cp1251', 'koi8-r': 'koi8-r', 'koi8-u': 'koi8-u',
+            'iso-8859-5': 'iso-8859-5', 'windows-1252': 'cp1252', 'iso-8859-1': 'cp1252'}
+_CHARSET = re.compile(r'charset\s{0,5}=\s{0,5}["\']?\s{0,5}([a-z0-9_-]{1,20})', re.I)
+_META_CHARSET = re.compile(r'<meta\s[^>]{0,300}?' + _CHARSET.pattern, re.I)
+
+
+def _declared_charset(response):
+    """Кодировка, которую объявил сайт: заголовок ответа важнее метатега (стандарт HTML). None: не объявлена или не из списка."""
+    declared = _CHARSET.search((response.header('content-type') or [''])[0][:500])
+    declared = declared or _META_CHARSET.search(response.body[:4096].decode('ascii', 'replace'))
+    return CHARSETS.get(declared[1].lower()) if declared else None
+
+
 class Response:
     def __init__(self, url, status, headers, body, truncated, chain, elapsed_ms):
         self.url = url
@@ -321,7 +341,12 @@ class Response:
 
     @property
     def text(self):
-        return self.body.decode('utf-8', 'replace')
+        """Тело страницы текстом. Верный UTF-8 читаем как UTF-8, что бы ни объявлял сайт; иначе в кодировке из заголовка
+        ответа или метатега (старые сайты в windows-1251), но только из списка CHARSETS; иначе с заменой битых знаков."""
+        try:  # у обрезанного по пределу тела последний знак может быть неполным
+            return codecs.getincrementaldecoder('utf-8')().decode(self.body, final=not self.truncated)
+        except UnicodeDecodeError:
+            return self.body.decode(_declared_charset(self) or 'utf-8', 'replace')
 
 
 class Fetcher:
@@ -471,7 +496,10 @@ class Fetcher:
             headers = [(k.lower(), v) for k, v in response.getheaders()]
             return response.status, headers, bytes(body), truncated
         except ssl.SSLError as error:
-            raise ProbeError('tls', 'Ошибка сертификата или TLS: ' + type(error).__name__) from None
+            failure = ProbeError('tls', 'Ошибка сертификата или TLS: ' + type(error).__name__)
+            if isinstance(error, ssl.SSLCertVerificationError):
+                failure.tls = CERT_PROBLEMS.get(getattr(error, 'verify_code', None), 'untrusted')
+            raise failure from None
         except TimeoutError:
             raise ProbeError('timeout', 'Сайт не ответил вовремя') from None
         except (ValueError, http.client.InvalidURL):
@@ -1434,40 +1462,12 @@ def find_noindex(headers, meta):
 
 
 def parse_robots(text):
-    """Минимальный разбор: запрет всего сайта для всех роботов и для Яндекса, строки Sitemap."""
-    text = text.lstrip('\ufeff')
-    sitemaps = []
-    groups = []  # [агенты, правила Disallow, правила Allow]
-    current = None
-    previous_agent = False
-    for raw in text.splitlines():
-        line = raw.split('#', 1)[0].strip()
-        if ':' not in line:
-            continue
-        key, value = (part.strip() for part in line.split(':', 1))
-        key = key.lower()
-        if key == 'user-agent':
-            if not previous_agent:
-                current = [[], [], []]
-                groups.append(current)
-            current[0].append(value.lower())
-            previous_agent = True
-            continue
-        previous_agent = False
-        if key == 'sitemap' and value:
-            sitemaps.append(value)
-        elif key == 'disallow' and current is not None:
-            current[1].append(value)
-        elif key == 'allow' and current is not None:
-            current[2].append(value)
-
-    def blocked(agent):
-        specific = [g for g in groups if any(a == agent or (agent == 'yandex' and a == 'yandexbot') for a in g[0])]
-        chosen = specific or [g for g in groups if '*' in g[0]]
-        shut = any(rule in ('/', '/*') for g in chosen for rule in g[1])
-        return shut and not any(rule in ('/', '/*') for g in chosen for rule in g[2])
-
-    return {'blocks_all': blocked('*'), 'blocks_yandex': blocked('yandex'), 'sitemaps': sitemaps[:10]}
+    """Закрыт ли сайт целиком роботу Яндекса и роботу Google и строки Sitemap. blocks_all: закрыт обоим. Запрет только
+    для остальных роботов (`*`) поиску не мешает."""
+    rules = robots_txt.Rules(text, robots_txt.WHOLE_FILE, robots_txt.WHOLE_FILE)
+    yandex, google = rules.closed('yandexbot'), rules.closed('googlebot')
+    return {'blocks_all': yandex and google, 'blocks_yandex': yandex, 'blocks_google': google,
+            'sitemaps': rules.sitemaps[:10]}
 
 
 # ---------------------------------------------------------------- сборка результата
@@ -1501,6 +1501,7 @@ def probe(url, resolver=resolve, connector=connect, context=None, clock=time.mon
         # домен не зависит от сайта: держатель NS виден и тогда, когда сайт недоступен
         discovery = _discovery(first_host, dns_resolver, clock)
         result['domain'] = discovery.domain if discovery else None
+    tls = None
     try:
         if same_site_only:
             fetcher = Fetcher(resolver, connector, context, clock,
@@ -1509,12 +1510,14 @@ def probe(url, resolver=resolve, connector=connect, context=None, clock=time.mon
             fetcher = Fetcher(resolver, connector, context, clock)
         return _probe(url, result, fetcher, discovery)
     except ProbeError as error:
-        code, message = error.code, error.message
+        code, message, tls = error.code, error.message, error.tls
         if discover and error.tls_failed and _http_only(first_host, fetcher):
             code, message = 'no_https', NO_HTTPS
     except Exception:  # noqa: BLE001 - последняя страховка: проба не бросает исключений
         code, message = 'internal', 'Внутренняя ошибка пробы'
     reason = _no_data(message)
+    if tls:
+        result['tls'] = tls
     return dict(result, status='unavailable', reason_code=code, reason=message,
                 engine=dict(reason, value=None), metrika=reason, https=reason,
                 robots=reason, sitemap=reason, noindex=reason)

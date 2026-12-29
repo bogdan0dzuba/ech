@@ -134,7 +134,7 @@ function PagesCard({ p, locked }: { p: AuditPages; locked: boolean }) {
                   Страниц: {i.count}
                   {i.of ? ` из ${i.of}` : ""}
                 </div>
-                {i.pages && i.pages.length > 0 && <div className="small muted mono">{i.pages.join(", ")}</div>}
+                {i.pages && i.pages.length > 0 && <div className="small muted mono">{i.pages.join("; ")}</div>}
                 {i.fix && (
                   <div className="small">
                     <b>Что сделать:</b> {i.fix}

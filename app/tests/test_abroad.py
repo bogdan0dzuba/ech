@@ -14,7 +14,8 @@ RUSSIA = {"business.tbank.ru", "postbox.cloud.yandex.net", "api-metrika.yandex.n
 # адрес стоит в ссылке, подсказке или коде страницы, или оттуда только читаем список роботов: данных туда не шлем
 LINKS = {"beget.com", "claude.com", "developers.cloudflare.com", "developers.google.com", "docs.selectel.ru",
          "duckduckgo.com", "dzen.ru", "github.com", "help.reg.ru", "index.commoncrawl.org", "mc.yandex.ru",
-         "mistral.ai", "openai.com", "schema.org", "search.developer.apple.com", "t.me", "threads.com",
+         "mistral.ai", "openai.com", "schema.org", "search.developer.apple.com",
+         "search.google.com", "t.me", "threads.com",
          "timeweb.com", "vk.com", "vk.ru", "www.bing.com", "www.perplexity.com", "www.threads.com", "www.yandex.ru",
          "accounts.google.com", "api.w.org", "letsencrypt.org", "threads.net", "www.threads.net"}
 ABROAD = {

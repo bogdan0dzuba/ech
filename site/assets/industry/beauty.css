@@ -1,0 +1,15 @@
+/* Салон красоты: палитра прядей веером и карточка записи к мастеру */
+.ind-beauty{--i-top:#f3e2dc;--accent:#8a2b47;--accent-2:#6d1f37;--i-tint:#fbf4f1;--i-deep:#431626;--i-line:#ead3cb;--i-focus:rgba(138,43,71,.22);--i-r:24px;--i-font:"Ind Salon",Georgia,serif;--i-w:600;--i-ls:-.025em;
+--i-mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M10 0c1.2 6 4 8.8 10 10-6 1.2-8.8 4-10 10-1.2-6-4-8.8-10-10 6-1.2 8.8-4 10-10z'/%3E%3C/svg%3E")}
+.ind-beauty h1{font-size:clamp(44px,6.6vw,84px);line-height:.95}.ind-beauty h2{font-size:clamp(34px,4.3vw,56px);line-height:1}
+.ind-beauty .ih{padding-top:36px}
+.be-fan{display:block;width:100%;height:auto;overflow:visible}
+.be-lock{transform-origin:0 0;animation:be-open 1.1s cubic-bezier(.2,.9,.3,1) both}@keyframes be-open{from{transform:rotate(var(--from,0deg));opacity:0}}
+.be-hair{fill:none;stroke:#000;stroke-width:1.2;opacity:.16}.be-cap{fill:#fffaf7;stroke:#c9a99f;stroke-width:1.5}.be-hole{fill:#f3e2dc;stroke:#c9a99f;stroke-width:1.5}.be-ring{fill:none;stroke:#b98f55;stroke-width:6}
+.be-card{position:relative;background:#fff;border-radius:26px;padding:24px 30px 24px;margin:-54px 24px 0;box-shadow:0 24px 54px rgba(67,22,38,.16)}
+.be-ask{margin:0;font:600 28px/1.08 var(--i-font);letter-spacing:-.015em;color:#431626}.be-who{margin:9px 0 14px;font-size:15px;color:var(--muted)}
+.be-slots{margin:0;display:flex;gap:8px}.be-slots i{font-style:normal;font-weight:650;border:1.5px solid var(--accent);color:var(--accent);border-radius:99px;padding:6px 16px;font-variant-numeric:tabular-nums}.be-slots i:nth-child(2){background:var(--accent);color:#fff}
+.ind-beauty .ih figcaption{text-align:center}
+.ind-beauty .i-rows h3,.ind-beauty .i-pages h3{font:600 27px/1.1 var(--i-font)}.ind-beauty .i-steps li::before{font:600 23px/1 var(--i-font)}
+.ind-beauty .i-strip .btn,.ind-beauty .i-final .btn-accent{background:#f3cfc4;border-color:#f3cfc4;color:#431626}.ind-beauty .i-strip .btn:hover,.ind-beauty .i-final .btn-accent:hover{background:#fbe3dc}
+@media(max-width:700px){.be-card{margin:-26px 0 0;padding:20px 22px}.be-ask{font-size:25px}}

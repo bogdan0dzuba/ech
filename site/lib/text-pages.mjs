@@ -57,6 +57,8 @@ ${meta.updated_label ? html`<p class="muted small">${meta.updated_label} ${meta.
 ${raw(content.replaceAll('<ul>', '<ul class="check">'))}</article>`;
   return {
     path, lastmod: meta.updated, title: meta.title, description: meta.description, body: page, nav: '',
+    // текст страницы отрасли раскладывает по блокам lib/industry/landing.mjs
+    ...(meta.industry ? { md: body, heading: meta.heading } : {}),
     short: meta.short, footer: meta.footer === 'yes', industry: meta.industry || '', service: meta.service || '', posts,
     breadcrumbs: [{ name: 'Главная', path: '/' }, ...(meta.industry ? [{ name: 'Отрасли', path: INDUSTRIES_PATH }] : []), { name: meta.short, path }],
     ...(meta.industry || meta.service ? { ld: [{ '@type': 'Service', '@id': abs(`${path}#service`), name: meta.heading, description: meta.description, serviceType: meta.service || 'SEO и GEO',

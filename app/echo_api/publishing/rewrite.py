@@ -41,12 +41,12 @@ from echo_api.models import (
     Publication,
     Site,
 )
-from echo_api.telegram_publisher import MAX_TEXT
+from echo_api.telegram_publisher import HIDDEN_LINK, MAX_TEXT
 
 from . import crosspost, post_calls, prices, promo, restore_guard
 from .announce import _MONEY, LIMITS, utf16
 from .content import MANUAL_CHANNELS, audit, lock_client, settle_offer
-from .marker import ARTICLE_URL_MARK, channel_key, post_sha, sha256_text
+from .marker import ARTICLE_URL_MARK, LINK_END, LINK_START, channel_key, post_sha, sha256_text
 
 CLIENT_MONTH_KOP = 30_000  # 300 рублей в месяц на клиента: выбор Кати 29.12.2026, поднять можно только решением
 ASKS_PER_MONTH = 30
@@ -91,7 +91,10 @@ _ASK_NOT = re.compile(
     r"|чересчур|излишне|смягчи(?:те)?|приглуши(?:те)?|сбавь(?:те)?|уменьши(?:те)?|(?:звучит|выглядит)\s+как|похож\w*\s+на)\s+"
     r"(?:(?!добав|напиш|сдела|постав|предлож|встав|расска|укаж|упомян|забу|забыв|но\b|а\b|больше|побольше)[\w«»-]+[\s,]+){0,3}[«\"„]?$", re.I)
 _ASK_NOT_LESS = re.compile(r"\bне\s+(?:менее|меньше|только)\b", re.I)  # «не менее продающий»: это просьба о рекламе
-_HIDDEN = re.compile(r"\[([^\]\[\n*]+)\]\(" + re.escape(ARTICLE_URL_MARK) + r"\)")
+# те же правила, что при отправке (telegram_publisher.article_post, vk_channel.publish): иначе пост утвердят, а он не уйдет
+_HIDDEN = re.compile(HIDDEN_LINK % re.escape(ARTICLE_URL_MARK))
+_SEEN = re.compile(LINK_START + re.escape(ARTICLE_URL_MARK) + LINK_END)
+_BOLD_LINK = re.compile(r"\*\*(\[[^\]\[\n*]+\]\(" + re.escape(ARTICLE_URL_MARK) + r"\))\*\*")  # Telegram не примет
 _MARK_NAME = ARTICLE_URL_MARK.strip("{}")
 # {article_url}, {{ ARTICLE_URL }}, [слова](article_url): метка с лишним или потерянным знаком
 _BENT_MARK = re.compile(r"(?<!\$)\{+\s*" + _MARK_NAME + r"\s*\}+|(?<=\]\()" + _MARK_NAME + r"(?=\))", re.I)
@@ -100,7 +103,7 @@ _BARE_LINK = re.compile(r"(?m)^((?:[\w«\"][\w «»\",-]{0,80}?)?)[ \t]*[:—–
                         + r"[ \t]*$")  # «Читать статью: метка»
 _SCRAP = re.compile(r"\]\s?\(|\{\{|\}\}|" + _MARK_NAME, re.I)  # остаток ссылки, написанной другими словами: «[Читать](url)», «{{ссылка}}»
 # метки нет, а место для ссылки в тексте, возможно, осталось: тогда сервер ничего не дописывает
-_LOST = re.compile(r"[\[\]{}<>]|(?:\b|_)(?:url|link)(?:\b|_)|\bссылк[аиу]\b|\bчита(?:ть|йте)\s+(?:\w+\s+)?стать|:[*\s]*\Z", re.I)
+_LOST = re.compile(r"[\[\]{}<>]|(?:\b|_)(?:url|link)(?:\b|_)|\bссылк[аиу]\b|\bчита(?:ть|йте)\s+(?:\w+\s+)?стать|:\s*(?:адрес стать\w+|[a-z/….][\w/….-]*)?[*\s]*\Z", re.I)
 # строка целиком: зов прочитать статью и, возможно, обломок ссылки
 _CALL_LINE = r"[\[*]*(?:%s)[\]*]*(?:\s?:)?\s*(?:[(\[{<]*(?:url|link|ссылка(?: на статью)?)?[)\]}>]*)[.]?\s*"
 _CALL = r"(?:читать|читайте)(?: всю| полную)? статью|подробнее"
@@ -490,7 +493,7 @@ def _parse(text: str) -> tuple[str | None, str]:
 
 
 def relink(body: str, job: Job) -> str:
-    """Ссылку на статью ставит сервер, когда ясно, куда: нейросеть ее потеряла, исказила или повторила. Не ясно: текст
+    """Ссылку на статью ставит сервер, когда ясно, куда: нейросеть ее потеряла или исказила. Не ясно: текст
     остается как есть, problems вернет его нейросети с замечанием. Своих слов из текста сервер не убирает."""
     body = _BENT_MARK.sub(lambda m: ARTICLE_URL_MARK, body)
     line = next((s for s in job.old.splitlines() if ARTICLE_URL_MARK in s), "")
@@ -507,12 +510,15 @@ def relink(body: str, job: Job) -> str:
     if job.channel != "tg":
         return body
     body = _BENT_LINK.sub(lambda m: "[%s](%s)" % (m[1], ARTICLE_URL_MARK), body)
-    links = len(_HIDDEN.findall(body))
-    if links > 1:  # лишние ссылки становятся словами, остается последняя
-        body = _HIDDEN.sub(lambda m: m[1], body, count=links - 1)
-    if not links:
-        body = _BARE_LINK.sub(lambda m: "[%s](%s)" % (m[1], ARTICLE_URL_MARK) if m[1].strip() else own, body, count=1)
-    return body
+    body = _BOLD_LINK.sub(r"\1", body)
+    bare = _BARE_LINK.search(body)
+    if bare is None:
+        return body
+    if re.search(r"[^\W_]", bare[1]):
+        return _BARE_LINK.sub(lambda m: "[%s](%s)" % (m[1], ARTICLE_URL_MARK), body, count=1)
+    if _said(_LOST, body[:bare.start()].rstrip()) - _said(_LOST, job.old.replace(line, " ")):
+        return body  # «Читать статью:» строкой выше: слова ссылки повторились бы
+    return body[:bare.start()] + own + body[bare.end():]
 
 
 def addresses(rest: str, old: str) -> set[str]:
@@ -599,12 +605,14 @@ def problems(body: str, invite: str, job: Job) -> list[str]:
     hidden = bool(_HIDDEN.search(body))
     if addresses(rest, job.old) or "@" in rest:
         out.append("address")
-    scrap = _SCRAP.search(_HIDDEN.sub(" ", body).replace(ARTICLE_URL_MARK, " ")) and not _SCRAP.search(
-        _HIDDEN.sub(" ", job.old).replace(ARTICLE_URL_MARK, " "))
+    scrap = _SCRAP.search(_HIDDEN.sub(r" \1 ", body).replace(ARTICLE_URL_MARK, " ")) and not _SCRAP.search(
+        _HIDDEN.sub(r" \1 ", job.old).replace(ARTICLE_URL_MARK, " "))
     if body.count(ARTICLE_URL_MARK) != 1 or scrap or _CONTACT.search(body) \
-            or (job.channel == "tg") != hidden or (job.channel != "tg" and ("**" in body or "](" in body)):
+            or (job.channel == "tg") != hidden or (hidden and _HIDDEN.split(body)[0].count("**") % 2) \
+            or (job.channel != "tg" and ("**" in body or "](" in body or not _SEEN.search(body))):
         out.append("link")
-    if not MIN_LEN <= post_len(body) <= job.longest:
+    # нижний предел без скобок ссылки: так же считает telegram_publisher перед отправкой
+    if post_len(_HIDDEN.sub(r"\1", body)) < MIN_LEN or post_len(body) > job.longest:
         out.append("length")
     rules = [_SELL, promo.BOAST, promo.CALL if job.channel in promo.SELLS else promo.AD]
     if job.channel not in promo.SELLS:

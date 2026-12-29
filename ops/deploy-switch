@@ -145,8 +145,8 @@ case "${1:-}" in
       # previous это тот же релиз или откаченный: возвращаться на него нельзя
       [[ "$back" != "$id" && "$back" != "$old_mark" ]] || back=""
     else
-      set_rolled_back ""
       if [[ -n "$cur" ]]; then set_previous "$cur"; fi
+      set_rolled_back ""   # после previous: обрыв между ними не оставит откаченный релиз в previous без отметки
       point "$id"
       log "switch: $cur -> $id"
       back=$cur; prev_file=$old_prev; mark=$old_mark

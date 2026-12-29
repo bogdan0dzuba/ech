@@ -63,7 +63,7 @@ class FakeApi:
     def __init__(self):
         self.freeze = []
         self.runs = [(10, deployed())]  # (id, jobs) от новых к старым
-        self.times = {}  # номер запуска -> created_at, run_started_at
+        self.times = {}  # номер запуска -> updated_at
         self.old = set()  # запуски, которых нет в общем списке (вытеснены), а есть только среди ручных
         self.own_created = ""
         self.cmp = {}
@@ -168,20 +168,54 @@ class GateTests(unittest.TestCase):
         self.api.runs = [(13, deployed()), (12, rolled_back()), (10, deployed())]
         self.assertGo(self.decide())
 
+    def put_runs(self, *runs):
+        """(номер, задания, время задания на сервере, время последнего изменения запуска) в любом порядке."""
+        self.api.runs = [(rid, [dict(j, started_at=at) for j in jobs]) for rid, jobs, at, _ in runs]
+        self.api.times = {rid: {"updated_at": upd} for rid, _, _, upd in runs}
+
     def test_rerun_of_old_rollback_is_the_last_action(self):
-        """#745 С-Ж1: у повтора старого отката created_at прежний, он стоит в списке ниже более нового выката."""
-        self.api.runs = [(13, deployed()), (12, rolled_back())]
-        self.api.times = {13: {"created_at": "2026-12-20T10:00:00Z", "run_started_at": "2026-12-20T10:00:00Z"},
-                          12: {"created_at": "2026-12-19T10:00:00Z", "run_started_at": "2026-12-21T10:00:00Z"}}
+        """#745 С-Ж1: повтор старого отката стоит в списке GitHub ниже более нового выката (created_at прежнее)."""
+        self.put_runs((13, deployed(), "2026-12-20T10:00", "2026-12-20T10:05"),
+                      (12, rolled_back(), "2026-12-21T10:00", "2026-12-21T10:01"))
         self.assertManual(self.decide(), "откат (запуск 12)")
-        self.api.times[12]["run_started_at"] = "2026-12-19T10:00:00Z"  # без повтора: последним был выкат
+        self.put_runs((13, deployed(), "2026-12-20T10:00", "2026-12-20T10:05"),
+                      (12, rolled_back(), "2026-12-19T10:00", "2026-12-19T10:01"))  # без повтора: последним был выкат
         self.assertGo(self.decide())
+
+    def test_rerun_of_other_jobs_does_not_move_the_action(self):
+        """Повтор упавших живых проверок старого выката: GitHub переносит прошедший выкат с прежним временем."""
+        self.put_runs((10, deployed(), "2026-12-20T10:00", "2026-12-20T13:00"),
+                      (12, rolled_back(), "2026-12-20T11:00", "2026-12-20T11:01"))
+        self.assertManual(self.decide(), "откат (запуск 12)")
+        self.put_runs((12, rolled_back(), "2026-12-20T10:00", "2026-12-20T13:00"),  # наоборот: повтор хвоста старого отката
+                      (13, deployed(), "2026-12-20T11:00", "2026-12-20T11:05"))
+        self.assertGo(self.decide())
+
+    def test_latest_action_wins_in_any_list_order(self):
+        old = (11, deployed(), "2026-12-19T10:00", "2026-12-19T10:05")
+        self.put_runs((13, deployed(), "2026-12-20T10:00", "2026-12-20T10:05"), old,
+                      (12, rolled_back(), "2026-12-21T10:00", "2026-12-21T10:01"))
+        self.assertManual(self.decide(), "откат (запуск 12)")
+        # у обоих запусков потом повторяли хвост: решает время действия, а не порядок изменения
+        self.put_runs((12, rolled_back(), "2026-12-20T11:00", "2026-12-20T14:00"),
+                      (13, deployed(), "2026-12-20T10:00", "2026-12-20T13:00"))
+        self.assertManual(self.decide(), "откат (запуск 12)")
+        # откат ждет очереди: его started_at раньше идущего выката, но выполнится он после
+        self.put_runs((13, deployed(), "2026-12-20T11:00", "2026-12-20T11:05"),
+                      (12, rolled_back(None), "2026-12-20T10:00", "2026-12-20T12:00"))
+        self.assertManual(self.decide(), "откат (запуск 12)")
+
+    def test_search_stops_at_runs_older_than_found_action(self):
+        self.put_runs((13, deployed(), "2026-12-20T11:00", "2026-12-20T11:05"),
+                      (12, rolled_back(), "2026-12-20T10:00", "2026-12-20T10:01"))
+        self.assertGo(self.decide())
+        self.assertFalse([c for c in self.api.calls if "/runs/12/jobs" in c])
 
     def test_rerun_of_rollback_beyond_common_list_is_seen(self):
         """Повтор отката, которого среди 300 последних запусков уже нет: он виден в списке ручных запусков."""
-        self.api.runs = [(13, deployed()), (12, rolled_back())]
+        self.put_runs((13, deployed(), "2026-12-20T10:00", "2026-12-20T10:05"),
+                      (12, rolled_back(), "2026-12-21T10:00", "2026-12-21T10:01"))
         self.api.old = {12}
-        self.api.times = {13: {"run_started_at": "2026-12-20T10:00:00Z"}, 12: {"run_started_at": "2026-12-21T10:00:00Z"}}
         self.assertManual(self.decide(), "откат (запуск 12)")
 
     def manual(self, sha=B, prev=A):
@@ -192,27 +226,25 @@ class GateTests(unittest.TestCase):
 
     def test_manual_deploy_requested_before_rollback_stops(self):
         """Повтор старого ручного выката (или ждавший очереди) после отката вернул бы откаченный код (#630)."""
-        self.api.runs = [(12, rolled_back()), (10, deployed())]
-        self.api.times = {12: {"created_at": "2026-12-20T10:00:00Z", "run_started_at": "2026-12-20T10:00:00Z"}}
         self.api.own_created = "2026-12-20T09:59:59Z"
-        self.assertManual(self.manual(), "до ручного отката (запуск 12)")
-        for c in ("failure", "cancelled"):  # откат мог произойти
-            self.api.runs[0] = (12, rolled_back(c))
-            self.assertManual(self.manual(), "запуск 12")
+        for c in ("success", "failure", "cancelled", None):  # откат мог произойти; None: ждет очереди или идет
+            self.put_runs((12, rolled_back(c), "2026-12-20T10:00:00Z", "2026-12-20T10:01:00Z"),
+                          (10, deployed(), "2026-12-20T08:00:00Z", "2026-12-20T08:05:00Z"))
+            self.assertManual(self.manual(), "до начала ручного отката (запуск 12)")
+        self.api.runs[0] = (12, [dict(j, started_at="2026-12-20T10:00:00Z") for j in rolled_back()])
+        self.assertManual(self.manual())
         self.api.own_created = "2026-12-20T10:00:01Z"  # человек запустил выкат уже после отката
         self.assertGo(self.manual())
         self.api.own_created = ""
         self.assertManual(self.manual())
-        self.api.own_created, self.api.times = "2026-12-20T10:00:01Z", {}  # время отката не прочитано
+        self.api.own_created = "2026-12-20T10:00:01Z"
+        self.api.runs[0] = (12, rolled_back())  # время отката не прочитано
         self.assertManual(self.manual())
 
     def test_manual_deploy_other_cases(self):
         self.api.own_created = "2026-12-20T09:00:00Z"
-        self.api.times = {12: {"run_started_at": "2026-12-20T10:00:00Z"}}
         self.assertGo(self.manual())  # последним был выкат
-        self.api.runs = [(12, rolled_back(None)), (10, deployed())]
-        self.assertGo(self.manual())  # откат ждет в очереди за нами и отменит именно этот выкат
-        self.api.runs = [(12, rolled_back()), (10, deployed())]
+        self.put_runs((12, rolled_back(), "2026-12-20T10:00:00Z", "2026-12-20T10:01:00Z"))
         self.assertGo(self.manual(sha=A))  # тот же релиз: перезапуск
         self.api.fail.add("deploy.yml/runs")
         self.assertManual(self.manual(), "не удалось узнать")
@@ -823,8 +855,7 @@ class LookbackTests(unittest.TestCase):
             if path.endswith("/actions/runs/500/jobs?per_page=50"):
                 return {"jobs": deployed()}
             raise AssertionError(path)
-        kind, run = g.last_server_action(api, REPO, "1")
-        self.assertEqual((kind, run["id"]), ("deploy", 500))
+        self.assertEqual(g.last_server_action(api, REPO, "1"), ("deploy", 500))
         self.assertFalse([c for c in calls if "/runs/5/jobs" in c])  # пропущенные запуски не читаются
 
 
@@ -939,9 +970,9 @@ class CliTests(unittest.TestCase):
             self.assertIn("ref = полный SHA коммита main с прошедшим CI main", out)
 
     def test_manual_stage_cli(self):
-        self.put("runs_10_jobs", {"jobs": rolled_back()})
+        self.put("runs_10_jobs", {"jobs": [dict(j, started_at="2026-12-20T10:00:00Z") for j in rolled_back()]})
         # поддельный gh ищет подстроку по порядку имен: «runs_10_jobs» раньше «runs_999»
-        self.put("deploy.yml_runs", {"workflow_runs": [{"id": 10, "run_started_at": "2026-12-20T10:00:00Z"}]})
+        self.put("deploy.yml_runs", {"workflow_runs": [{"id": 10}]})
         for created, code in (("2026-12-20T09:00:00Z", 1), ("2026-12-20T11:00:00Z", 0)):
             self.put("runs_999", {"id": 999, "created_at": created})
             rc, go, out = self.run_gate("--stage", "manual", "--prev", A, B)

@@ -400,3 +400,32 @@ def test_article_approved_first_stays_approved(boss, db, paid, how):  # noqa: F8
     assert customer.get(f"/api/articles/{aid}").json()["status"] == "approved"
     assert journal(db, cid, "article_approved") == ["article_approved"]
     assert not work_access.allows(db, cid, "approve")
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("approve", "approve"),
+    ("approve", "request_revision"),
+    ("request_revision", "approve"),
+])
+def test_concurrent_article_decisions(db, paid, first, second):
+    """Две вкладки с одной версией. Второй запрос приходит до записи первого решения (Issue #1126)."""
+    customer, cid, _, aid, sha = paid
+
+    def send(action):
+        comment = "Уточните размеры" if action == "request_revision" else None
+        return decide(customer, aid, action, comment, sha=sha)
+
+    one, two = meet(db, lambda: send(first), r"^UPDATE article SET", lambda: send(second))
+    states = {"approve": "approved", "request_revision": "revision_requested"}
+    assert (one.status_code, two.status_code) == (200, 200), (one.text, two.text)
+    assert (one.json()["status"], two.json()["status"]) == (states[first], states[second])
+    art = db.get(Article, aid, populate_existing=True)
+    assert (art.status, art.content_sha256) == (states[second], sha)
+    if second == "approve":
+        assert art.approved_sha256 == sha and art.approved_at is not None and art.approved_by is not None
+    else:
+        assert art.client_comment == "Уточните размеры"
+        assert art.approved_sha256 is None and art.approved_at is None and art.approved_by is None
+    entries = journal(db, cid, "article_approved", "article_revision_requested")
+    assert entries.count("article_approved") == 1
+    assert entries.count("article_revision_requested") == int("request_revision" in (first, second))

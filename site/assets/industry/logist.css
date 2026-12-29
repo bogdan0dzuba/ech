@@ -16,11 +16,10 @@
 .lg-wheel{animation:lg-roll 2.6s cubic-bezier(.16,.7,.24,1) 1 both}
 @keyframes lg-in{from{transform:translateX(-120vw)}to{transform:none}}@keyframes lg-roll{from{transform:rotate(-2200deg)}to{transform:none}}
 .lg-cap{position:relative;font-size:13px;color:#fff;margin:-30px auto 0;padding-bottom:8px;text-align:right}
-.ind-logist .is-h{position:relative}
 .ind-logist .i-steps li::before{border-radius:4px}
 .ind-logist .i-steps li:not(:last-child)::after{border-left:4px dashed #b9c4cb;left:17px}
 .ind-logist .i-strip{border-bottom:0;background:#2c3237}.ind-logist .i-strip::after{content:"";position:absolute;left:0;right:0;bottom:0;height:6px;background:repeating-linear-gradient(90deg,#fff 0 64px,transparent 64px 112px)}
 .ind-logist .i-strip .btn,.ind-logist .i-final .btn-accent{background:#12874e;border-color:#12874e}
 .ind-logist .i-sheet{border-width:2px}.ind-logist .i-sheet th{background:#e9eff2;color:var(--fg)}
 @media(max-width:980px){.ind-logist .ih .ih-grid>div{padding-bottom:0}.lg-posts{height:150px}.lg-truck{left:18px}}
-@media(max-width:700px){.lg-sign{padding:8px 20px}.lg-sign li{grid-template-columns:32px minmax(0,1fr);column-gap:14px;padding:15px 4px}.lg-sign svg{width:32px;height:32px}.lg-posts{height:120px}.lg-truck{width:86vw;bottom:52px}.lg-cap{margin-top:-34px}}
+@media(max-width:700px){.lg-sign{padding:8px 20px}.lg-sign li{grid-template-columns:32px minmax(0,1fr);column-gap:14px;padding:15px 4px}.lg-sign svg{width:32px;height:32px}.lg-posts{height:120px}.lg-road{height:172px}.lg-road::before{bottom:56px}.lg-truck{width:86vw;bottom:74px}.lg-cap{margin-top:-50px;line-height:1.5}}

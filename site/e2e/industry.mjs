@@ -29,6 +29,14 @@ industry: "${name}"
 - **Услуга.** Условия и порядок.
 - **Вопрос.** Ответ по делу.
 
+## Кто ищет
+
+Вводная строка раздела.
+
+| Кто | Что ищет |
+|---|---|
+| Закупщик | Условия |
+
 ## Порядок
 
 1. Проверяем сайт.
@@ -113,6 +121,16 @@ async function check(browser, name, phone) {
       });
       must(!cut.length, `при ${width} px за краем: ${cut.slice(0, 3).join(' | ')}`);
     }
+  });
+  await step('блоки не налезают', async () => {
+    const over = await page.evaluate(() => {
+      const box = (e) => e.getBoundingClientRect(), hit = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+      const out = [...document.querySelectorAll('.is > .wrap')].filter((w) => [...w.children].some((a, i, all) => all.slice(i + 1).some((b) => hit(box(a), box(b))))).map((w) => w.querySelector('h2').textContent);
+      const hero = document.querySelector('.ih'), range = document.createRange(), walk = document.createTreeWalker(hero, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) if (walk.currentNode.data.trim() && !walk.currentNode.parentElement.closest('svg,.sr,[hidden]')) { range.selectNodeContents(walk.currentNode); if (box(range).bottom > box(hero).bottom + 1) out.push(walk.currentNode.data.trim().slice(0, 40)); }
+      return out;
+    });
+    must(!over.length, over.join(' | '));
   });
   await step('шрифт и стили', async () => must(await page.evaluate(async () => { await document.fonts.ready; return [...document.styleSheets].length >= 3 && [...document.fonts].every((f) => f.status !== 'error'); }), 'не загрузились'));
   await step('ссылки', async () => {

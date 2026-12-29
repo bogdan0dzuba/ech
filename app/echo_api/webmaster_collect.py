@@ -32,7 +32,7 @@
 - сбой одного источника не прячет другие: каждый под своим try, результат записан как error с кодом из закрытого списка;
   общий для клиента сбой (429, отвергнутый токен) останавливает остальные вызовы клиента, прежние числа остаются;
 - нет данных = нет записи: пустой ответ Яндекса ничего не пишет, ноль вместо «нет данных» не ставится;
-- пауза MIN_GAP после сбоя источника не действует, если Яндекс выдал новые токены позже попытки (переподключение или
+- пауза MIN_GAP не действует после нашей ошибки, а после отказа Яндекса, если он выдал новые токены (переподключение или
   плановое обновление токена по сроку);
 - ответ 429: срок из Retry-After или тела хранится в wm_sync.retry_after_at, до него клиента не трогаем;
 - у клиента свой предел времени (collect_budget, Issue #523, решение 124): новое чтение карты, страница выборки
@@ -65,6 +65,7 @@ from echo_api import webmaster_sitemap as sm
 from echo_api import wm_details as wd
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
+from echo_api.collect_run import each_client
 from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync, YandexQaDay
 from echo_api.publishing import restore_guard
 from echo_api.yandex_api import ApiError, host_of
@@ -295,6 +296,8 @@ class ClientRun:
             with self.factory() as db:
                 last = db.get(SiteMetric, (self.client_id, source))
                 recent = last is not None and last.subject == self.subject and started - last.attempted_at < MIN_GAP
+                if recent and last.status == "error" and last.error == "error":
+                    recent = False  # наша ошибка (база перезапускалась), Яндекс ни при чем: паузы нет (Issue #1777)
                 if recent and last.status == "error" and self._renewed_after(db, last.attempted_at):
                     recent = False  # после сбоя клиент заново подключил Яндекс: читаем сразу (решение 805, (6))
                     self.counts["renewed"] += 1
@@ -1070,26 +1073,18 @@ def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=Fal
         counts.update(skipped(db, only_slug))
     started = time.monotonic()
     stop_at = deadline if deadline is not None else started + RUN_DEADLINE
-    for n, (client_id, host_id, url) in enumerate(todo):
-        if time.monotonic() > stop_at:
-            counts["not_checked"] = len(todo) - n
-            break
+    where = {client_id: (host_id, url) for client_id, host_id, url in todo}
+
+    def collect(client_id) -> None:
         if service_hold.held_in(factory, client_id, service_hold.FULL):  # полная ступень остановки (#627): сбора нет
             counts["service_hold"] += 1
-            continue
-        try:
-            budget = Budget(CLIENT_LIMIT, hard_stop)
-            ClientRun(factory, gateway, api, fetch, client_id, host_id, url, clock, counts, force, budget).run()
-        except crypto.KeyUnavailable:
-            counts["key_unavailable"] += 1
-            log.error("Ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен")
-            break
-        except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
-            counts["error"] += 1
-            log.error("Вебмастер, клиент %s: ошибка %s", client_id, type(e).__name__)
-        finally:
-            getattr(api, "forget_tokens", lambda: None)()
+            return
+        budget = Budget(CLIENT_LIMIT, hard_stop)
+        ClientRun(factory, gateway, api, fetch, client_id, *where[client_id], clock, counts, force, budget).run()
         counts["clients"] += 1
+
+    each_client(list(where), stop_at, counts, collect, log, "Вебмастер, клиент %(client)s: ошибка %(error)s",
+                "Ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен", (gateway, api), factory=factory)
     return counts
 
 
@@ -1116,7 +1111,8 @@ def failed(counts: Counter) -> bool:
     """Сбой у нас или прогон не дошел до всех клиентов (429, отказ Яндекса и «нужно действие» сбоем не считаются).
     Клиент, не уложившийся в свой предел времени, тоже сбой прогона: у него есть недособранное (Issue #523). Сбой
     записи снимка wm_snapshot (details_store_error) тоже: иначе снимок молча переставал бы обновляться."""
-    return bool(counts["key_unavailable"] or counts["error"] or counts["not_checked"] or counts["client_timeout"]
+    return bool(counts["key_unavailable"] or counts["error"] or counts["client_failed"]
+                or counts["not_collected"] or counts["client_timeout"]
                 or counts["details_store_error"])  # снимок Вебмастера не записался: это наш сбой (приемка PR 1043)
 
 

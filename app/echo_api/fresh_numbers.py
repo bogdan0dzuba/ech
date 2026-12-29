@@ -360,7 +360,7 @@ def run(factory, yandex=None, google=None, deadline: float | None = None, hard_s
         counts.update(collect_client(factory, client_id, yandex, google, Budget(JOB_LIMIT, hard_stop)))
 
     each_client(ids, stop_at, counts, collect, log, "оперативные числа: клиент %(client)s (%(error)s)",
-                "ключ шифрования токенов недоступен: оперативные числа не читались", yandex)
+                "ключ шифрования токенов недоступен: оперативные числа не читались", yandex, factory=factory)
     return counts
 
 

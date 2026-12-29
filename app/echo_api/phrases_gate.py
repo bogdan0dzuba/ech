@@ -4,20 +4,22 @@
 Первый слой (query_mask) пропускает только слова из анкеты и списка обычных слов. Этот не верит ему на слово и смотрит
 на готовую фразу целиком:
 - только русские слова и короткий список сокращений: ссылке, почте, домену, цифре и нику в ней нечем стоять;
-- нет слов, которыми адрес диктуют («точка ру», «собака»);
+- нет слов, которыми адрес диктуют («точка ру», «собака»), и двух чисел словами подряд («восемь девятьсот»);
 - нет названия, домена и slug НИ ОДНОГО клиента сервиса, а не только того, чьи это запросы: слитно, раздельно, в любой
-  форме слова и латиницей;
+  форме слова, латиницей и в другом порядке слов;
 - нет персональных данных при повторном поиске и нет слова, которое словарь считает именем, местом или маркой
   либо не знает.
 Сомнение решается отказом: фраза отбрасывается целиком. Третий слой стоит на раннере перед записью в репозиторий
 (scripts/content_input_apply.py, phrases_clean) и от кода сервера не зависит.
 
-Пределы: название или домен из одного обычного слова («Магазин», `magazin`) не ищется, оно никого не называет; марку,
-которую словарь знает как обычное слово, отличить нельзя.
+Пределы: название или домен из одного обычного слова («Магазин», `magazin`) не ищется, оно никого не называет; одно
+слово из названия в несколько слов чужого клиента проходит («добрый» при «Добрый доктор»), своего ловит первый слой;
+марку, которую словарь знает как обычное слово, отличить нельзя.
 """
 import re
 from collections.abc import Iterable
 from functools import lru_cache
+from itertools import pairwise, permutations
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -27,6 +29,8 @@ from echo_api.models import Client, Site
 from echo_api.webmaster_queries import looks_personal
 
 MAX_WORDS = 6
+MAX_CHARS = 100  # как phrases_clean на раннере: там длинная фраза оставила бы пустым весь файл
+TURNED = 4  # названия до стольких слов ищутся в любом порядке
 LATIN = frozenset("api cms crm erp it seo smm".split())
 SPELLED = frozenset("ру рф ком орг инфо точка тчк собака слеш слэш дефис хттп ввв".split())
 SHAPE = re.compile(r"(?:[а-я]+|%s)(?:[ -](?:[а-я]+|%s))*" % (("|".join(sorted(LATIN)),) * 2))
@@ -56,11 +60,10 @@ def names(db: Session) -> frozenset[str]:
     called = select(Client.name, Client.slug, Site.url, Site.webmaster_host_id)
     for name, slug, url, host in db.execute(called.outerjoin(Site, Site.client_id == Client.id)):
         words = [w for w in re.findall(r"[^\W\d_]+", query_norm.norm_text(name or "")) if w not in LEGAL]
-        if len(words) == 1 and query_mask.ordinary(words[0]):
-            words = []
         if client_slug.RANDOM_RE.fullmatch(slug):  # случайное имя папки никого не называет
             slug = ""
-        for text in ("".join(words), slug, *_labels(url), *_labels(host)):
+        orders = permutations(words) if len(words) <= TURNED else [words]
+        for text in (*map("".join, orders), slug, *_labels(url), *_labels(host)):
             letters = re.sub(r"[^а-яa-z]", "", query_norm.norm_text(text or ""))
             if len(letters) >= MIN_NAME and not query_mask.ordinary(letters):
                 out |= {query_mask.skeleton(x) for x in query_mask.readings(letters)}
@@ -91,7 +94,9 @@ def _plain(word: str) -> bool:
 
 def clean(phrase: str, known: frozenset[str]) -> bool:
     words = re.split(r"[ -]", phrase)
-    return bool(SHAPE.fullmatch(phrase)) and len(words) <= MAX_WORDS and not SPELLED & set(words) \
+    return bool(SHAPE.fullmatch(phrase)) and len(words) <= MAX_WORDS and len(phrase) <= MAX_CHARS \
+        and not SPELLED & set(words) \
+        and not any(query_mask.numeral(a) and query_mask.numeral(b) for a, b in pairwise(words)) \
         and all(map(_plain, words)) and not looks_personal(phrase) and not _called(words, known)
 
 

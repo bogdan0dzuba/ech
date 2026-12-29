@@ -25,6 +25,14 @@ DB_REQUESTS = 40
 # двух соединений сразу: на третьем запас кончается, и взаимная блокировка вернется.
 POOL_SIZE = 10
 POOL_OVERFLOW = 60
+CONNECT_TIMEOUT = 10  # секунд на новое соединение: база не отвечает, значит ошибка, а не вечное ожидание
+# Пределы на стороне базы, только для запросов API: зависший запрос не держит место в очереди и чужие строки вечно.
+# Первое: сколько идет одна команда вместе с ожиданием блокировок. Второе: сколько транзакция молчит, пока маршрут занят
+# другим (внешние сервисы отвечают быстрее). Ночные службы, публикатор и миграции без пределов: у них свои сроки, а
+# соединения с блокировкой запуска молчат часами.
+REQUEST_LIMITS = {"statement_timeout": "60s", "idle_in_transaction_session_timeout": "5min"}
+_LIMITS_SQL = "; ".join("SET LOCAL %s = '%s'" % kv for kv in REQUEST_LIMITS.items())
+_LIMITED = "request_limits"  # отметка в Session.info: сессия запроса API
 
 
 # Классы ошибок PostgreSQL, в текст которых сервер кладет значения: 22 «неверные данные» и 23 «нарушено ограничение»
@@ -54,6 +62,7 @@ def _hide_values(context) -> None:
 def get_engine():
     engine = create_engine(
         database_url(), pool_pre_ping=True, pool_size=POOL_SIZE, max_overflow=POOL_OVERFLOW,
+        connect_args={"connect_timeout": CONNECT_TIMEOUT},
         hide_parameters=True,  # значения запросов не пишутся в текст исключений и журнал
     )
     event.listen(engine, "handle_error", _hide_values)
@@ -63,6 +72,14 @@ def get_engine():
 @lru_cache(maxsize=1)
 def session_factory() -> sessionmaker:
     return sessionmaker(bind=get_engine(), expire_on_commit=False)
+
+
+@event.listens_for(Session, "after_begin")
+def _limit_request(session, transaction, connection) -> None:
+    """SET LOCAL кончается вместе с транзакцией: соединение вернется в общий пул без пределов."""
+    if session.info.get(_LIMITED) and not transaction.nested:
+        with connection.connection.cursor() as cursor:
+            cursor.execute(_LIMITS_SQL)
 
 
 async def _db_turn():
@@ -77,6 +94,7 @@ _DB_TURN = Depends(_db_turn, max_concurrency=DB_REQUESTS)
 def get_db(_turn=_DB_TURN):
     """Зависимость FastAPI: одна сессия на запрос; изменения фиксирует код маршрута."""
     with session_factory()() as db:
+        db.info[_LIMITED] = True
         yield db
 
 

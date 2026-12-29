@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi import Depends, FastAPI
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from echo_api import author_admission, database
 from echo_api.author_admission import PATH
@@ -135,6 +136,58 @@ def test_all_routes_share_one_turn():
             turns |= mine
     assert with_db > 100
     assert len(turns) == 1
+
+
+def _limits(db):
+    return [db.scalar(text("SHOW " + name)) for name in database.REQUEST_LIMITS]
+
+
+def test_request_limits_live_only_in_request_transactions(own_pool):
+    """Issue #634, A6-03. Пределы у запроса API в каждой его транзакции и после точки сохранения; ночным службам и
+    фоновым работам, которые берут то же соединение из пула, они не достаются."""
+    open_db = database.get_db(None)
+    db = next(open_db)
+    assert _limits(db) == ["1min", "5min"]
+    db.rollback()
+    with db.begin_nested():
+        assert _limits(db) == ["1min", "5min"]
+        db.execute(text("SET LOCAL statement_timeout = '2s'"))  # свой срок короче общего действует
+    with db.begin_nested():
+        assert _limits(db) == ["2s", "5min"]
+    open_db.close()
+    with session_factory()() as service:
+        assert _limits(service) == ["0", "0"]
+    # то же без возврата в пул: в тестах conftest сбрасывает настройки соединения при возврате, на сервере нет
+    with database.get_engine().connect() as conn:
+        with Session(conn) as request:
+            request.info[database._LIMITED] = True
+            assert _limits(request) == ["1min", "5min"]
+            request.commit()
+        assert conn.scalar(text("SHOW statement_timeout")) == "0"
+        assert conn.scalar(text("SHOW idle_in_transaction_session_timeout")) == "0"
+
+
+def test_new_connection_does_not_wait_forever(db):
+    assert database.CONNECT_TIMEOUT == 10
+    with database.get_engine().connect() as conn:
+        assert conn.connection.driver_connection.info.get_parameters()["connect_timeout"] == "10"
+
+
+def test_stuck_statement_fails_and_frees_the_connection(own_pool, monkeypatch):
+    """Запрос ждет чужую блокировку: база обрывает его сама, маршрут отвечает ошибкой, место в очереди свободно."""
+    monkeypatch.setattr(database, "_LIMITS_SQL", "SET LOCAL statement_timeout = '200ms'")
+    app = _app()
+
+    @app.get("/stuck")
+    def stuck(db=Depends(get_db)):
+        db.execute(text("SELECT pg_advisory_xact_lock(634)"))
+
+    with session_factory()() as other:
+        other.execute(text("SELECT pg_advisory_xact_lock(634)"))
+        started = time.monotonic()
+        assert _burst(app, "/stuck", 5) == [500] * 5
+        assert time.monotonic() - started < 10
+    assert _burst(app, "/two", 5) == [200] * 5
 
 
 def test_pool_is_larger_than_the_queue():

@@ -1,15 +1,20 @@
 """Читаемый slug клиента из адреса сайта без ручного переименования (решение 825, docs/CLIENT-PIPELINE.md, З1)."""
+import threading
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from notify_support import make_article
 from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 
 from echo_api import brief as brief_mod
 from echo_api import client_slug
 from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AuditLog, BriefExport, Client, ClientBlog, PlatformAuditLog
+from echo_api.models import AuditLog, BriefExport, Client, ClientBlog, PlatformAuditLog, Site
 
 H = {"Origin": ORIGIN}
 
@@ -52,6 +57,18 @@ def auto_log(db, cid):
     ("https://xn--80aswg.xn--p1ai", "sayt"),  # сайт.рф
     ("https://мебель-плюс.рф", "mebel-plyus"),
     ("https://ya.ru", "ya-site"),
+    ("https://müller.de", "muller"),  # Issue #832: раньше m-ller
+    ("https://xn--mller-kva.de", "muller"),
+    ("https://straße-café.de", "strasse-cafe"),
+    ("https://київ.укр", "kiyiv"),
+    ("https://ґанок-є-мрія.укр", "ganok-ye-mriya"),
+    ("https://łódź.pl", "lodz"),
+    ("https://ќуќа.мк", "kuka"),
+    ("https://мiнск-воўк.бел", "minsk-vouk"),
+    ("https://smørrebrød-æøå.dk", "smorrebrod-aeoa"),
+    ("https://œuvre-đorđe-ðþ.fr", "oeuvre-dorde-dth"),
+    ("https://ırmak.com.tr", "irmak"),
+    ("https://чайёж.рф", "chayezh"),  # й и ё по таблице, а не «и» и «е» без знака
     ("https://" + "a" * 60 + ".ru", "a" * 28),
     ("https://a--b.ru", "a-b"),
     ("https://127.0.0.1", None),
@@ -210,3 +227,57 @@ def test_readable_slug_site_save_takes_no_client_row_lock(web, db, gw, monkeypat
     real = client_slug.rename
     monkeypatch.setattr(client_slug, "rename", lambda *a, **k: seen.append(a) or real(*a, **k))
     assert client_slug.auto_assign(db, cid, "https://other.ru") is None and seen == []
+
+
+def _client_with_site(db, slug, url):
+    c = Client(name="Клиент", slug=slug)
+    db.add(c)
+    db.flush()
+    db.add(Site(client_id=c.id, url=url))
+    db.commit()
+    return c.id
+
+
+def test_readable_slug_does_not_wait_for_open_insert_on_client(db):
+    """Issue #832, п. 1: пока чужая транзакция вставляет строку со ссылкой на клиента (статья, журнал), сохранение
+    сайта клиента с читаемым slug ее не ждет. При случайном slug ждет: имя меняется под блокировкой строки."""
+    readable = _client_with_site(db, "shop", "https://shop.ru")
+    random = _client_with_site(db, "c-0a1b2c3d", "https://other.ru")
+    with session_factory()() as other:
+        other.add_all([AuditLog(client_id=cid, actor_role="system", action="site.saved")
+                       for cid in (readable, random)])
+        other.flush()  # блокировка внешнего ключа держится до конца транзакции
+        db.execute(text("SET LOCAL lock_timeout = '300ms'"))
+        assert client_slug.auto_assign(db, readable, "https://new.ru") is None
+        with pytest.raises(OperationalError):
+            client_slug.auto_assign(db, random)
+        db.rollback()
+
+
+def test_two_clients_race_for_one_name(db):
+    """Issue #832, п. 3: имя свободно для обоих, второй ждет уникальный индекс и берет следующее, а не остается со
+    случайным slug."""
+    first = _client_with_site(db, "c-00000001", "https://race.ru")
+    second = _client_with_site(db, "c-00000002", "https://race.ru")
+    got = []
+
+    def assign():
+        with session_factory()() as other:
+            got.append(client_slug.auto_assign(other, second))
+            other.commit()
+
+    assert client_slug.auto_assign(db, first) == "race"
+    db.flush()
+    rival = threading.Thread(target=assign)
+    rival.start()
+    with session_factory()() as watch:
+        for _ in range(100):
+            if watch.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'transactionid'")):
+                break
+            watch.rollback()
+            time.sleep(0.05)
+        else:
+            pytest.fail("второй клиент не дошел до ожидания имени")
+    db.commit()
+    rival.join(20)
+    assert got == ["race-2"] and slug_of(db, second) == "race-2" and slug_of(db, first) == "race"

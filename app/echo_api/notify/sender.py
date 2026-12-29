@@ -255,10 +255,17 @@ class Runner:
                 NotifyChat.kinds.overlap(list(digest.KINDS)),  # нет видов сводок (только отчет или пусто): не слать
                 service_hold.not_held(NotifyChat.client_id, service_hold.FULL, moment))  # полная остановка (#627)
                 .order_by(NotifyChat.linked_at, NotifyChat.id)))
+            due = {f: digest.due_slots(f, moment) for f in {chat.frequency for chat in chats}}
+            # служба ходит раз в 5 минут, а слот живет 3 часа: почти всегда он уже создан, чат тогда не трогаем
+            made = {(chat_id, slot) for chat_id, slot in db.execute(
+                select(NotifyMessage.chat_id, NotifyMessage.slot_at).where(
+                NotifyMessage.slot_at.in_({slot for slots in due.values() for slot in slots}),
+                NotifyMessage.chat_id.in_([chat.id for chat in chats])))}
         for chat in chats:
             try:
-                for slot in digest.due_slots(chat.frequency, moment):
-                    self._create_slot(chat.id, slot)
+                for slot in due[chat.frequency]:
+                    if (chat.id, slot) not in made:
+                        self._create_slot(chat.id, slot)
             except crypto.KeyUnavailable:
                 raise
             except Exception as e:  # сбой одного чата не останавливает остальных

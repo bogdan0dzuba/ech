@@ -378,7 +378,7 @@ def _article(db: Session, client_id, raw_id: str) -> Article | None:
 @router.get("")
 def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)):
     rows = db.execute(
-        select(Article, Publication)
+        select(Article, Publication).options(defer(Article.html), defer(Article.body_md))  # списку тексты не нужны
         .outerjoin(Publication, (Publication.article_id == Article.id) & (Publication.channel == "site"))
         .where(Article.client_id == cur.client.id)
         .order_by(Article.updated_at.desc(), Article.id)

@@ -438,6 +438,21 @@ function echo_ai_connect_rich($text) {
     return $marks;
 }
 
+/** Кусок кончается не внутри парного шорткода ($codes: все шорткоды текста по порядку): иначе между его частями встал бы другой текст. */
+function echo_ai_connect_text_whole($codes, $at) {
+    $before = array();
+    $first = array();
+    foreach ($codes as $code) {
+        $name = strtolower($code[2][0]);
+        if ($code[0][1] < $at) {
+            $before[$name] = true;
+        } elseif (!isset($first[$name])) {
+            $first[$name] = $code[1][0] === '/';
+        }
+    }
+    return !array_filter(array_intersect_key($first, $before));
+}
+
 /** Текст из кусков или null: просьба не подходит к этому тексту. */
 function echo_ai_connect_text_build($parts, $text) {
     if (!is_array($parts) || !$parts || count($parts) > 500) {
@@ -446,6 +461,9 @@ function echo_ai_connect_text_build($parts, $text) {
     $new = '';
     $taken = array();
     $marks = array();
+    if (!is_int(preg_match_all('~\[(/?)((?:_|\d+-?)?[a-z][\w-]*)~i', $text, $codes, PREG_SET_ORDER | PREG_OFFSET_CAPTURE))) {
+        return null;
+    }
     foreach ($parts as $part) {
         if (isset($part['text'])) {
             // <title> kses пропускает, а все, что за ним, браузер покажет буквами
@@ -458,7 +476,8 @@ function echo_ai_connect_text_build($parts, $text) {
         }
         if (!isset($part['at'], $part['len']) || !is_int($part['at']) || !is_int($part['len']) || $part['at'] < 0
             || $part['len'] < 1 || $part['len'] > strlen($text) - $part['at']
-            || !echo_ai_connect_link_place($text, $part['at']) || !echo_ai_connect_link_place($text, $part['at'] + $part['len'])) {
+            || !echo_ai_connect_link_place($text, $part['at']) || !echo_ai_connect_link_place($text, $part['at'] + $part['len'])
+            || !echo_ai_connect_text_whole($codes, $part['at'] + $part['len'])) {
             return null;
         }
         foreach ($taken as $other) { // дважды одно и то же не берем: вместо второго пропало бы другое

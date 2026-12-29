@@ -3,6 +3,7 @@
 чистку разметки проверяет test_wp_stand_setup_live.py."""
 import json
 import random
+import re
 import shutil
 import subprocess
 from html.parser import HTMLParser
@@ -200,7 +201,22 @@ SIGNS = """2026. Год был хорошим|5 * 3 * 2 = 30|Размер 60*40*
 Скидка ~~10%~~|a &lt;b&gt; c|[скобки] и (скобки)|[x](y) и [x][y]|[x]: https://client.example/|C:\\папка\\файл \\* \\|`код` и `|&gt; больше|---|- - -|+7 900 000-00-00
 + плюс|= равно|===|&#124; труба &#124; еще &#124;|:--|www.site.ru и info@site.ru|! [x](y)|***|**жирно** *курсив*|&amp;copy; и &amp;#169;
 https://client.example/a_b_c смотрите|&lt;https://client.example/&gt;|слово<br># решетка<br>===|слово<br>2. два|а<b>*</b>б*|Язык C #|~~~|https://client.example/_a_*|https://client.example/a<b>*</b>*|60*40 ` 5*6*7 `
-<a href="/a(1)/">ссылка</a>|<a href="https://w.example/?a=1&amp;copy;=2">[x]</a>|<a href="/x">а]</a>(б)|<a href="/x">жирно **a</a>|*<a href="/x">x</a>*""".replace("\n", "|").split("|")
+<a href="/a(1)/">ссылка</a>|<a href="https://w.example/?a=1&amp;copy;=2">[x]</a>|<a href="/x">а]</a>(б)|<a href="/x">жирно **a</a>|*<a href="/x">x</a>*
+<strong><a href="https://site.ru/page">https://site.ru/page</a></strong> Звоните.|<em>Смотрите на <a href="https://site.ru/a_60*40*20_">https://site.ru/a_60*40*20_</a></em><b>!</b>
+https://site.ru/a_60*40*20.jpg 5*6*7|<a href="/a)1/">x</a>5*6*7|Больше!<a href="/x">Подробнее</a>|https://site.ru/<a href="/x">x</a>""".replace("\n", "|").split("|")
+
+
+def links(text):
+    return re.findall(r'<a href="([^"]*)"', text)
+
+
+def test_links_of_the_draft_lead_to_the_same_place():
+    bare = "https://site.ru/a_60*40*20.jpg"
+    raw = "<p>%s</p><p><strong><a href='x'>https://site.ru/p</a></strong> %s <i><a href='/y'>%s</a></i>, <a href='/a)1/'>z</a></p>" % (LONG, bare, bare)
+    want = ["https://client.example/x", bare, "/y", "/a)1/"]
+    assert links(wt.rewrite(raw, wt.draft(raw, "https://client.example/")).after) == want
+    typed = wt.rewrite(raw, LONG + "\n\n%s [%s](/y)" % (bare, bare)).after  # и набранные руками
+    assert links(typed) == [bare, "/y"] and words(typed)[1].endswith(bare * 2)
 
 
 def words(text):
@@ -337,6 +353,12 @@ def test_plugin_counts_each_insert_by_itself():
              {"text": '<form action="/a"><input name="x"></form>', "parts": [{"at": 0, "len": 18}, {"text": "<p>x</p>"}, {"at": 18, "len": 23}]},
              {"text": "[raw_js]", "parts": [{"at": 0, "len": 8}, {"text": "["}, {"text": "raw_js]"}]}, {"text": "[raw_js]", "parts": [{"text": "["}, {"text": "raw_js]"}]},
              {"text": '[3d-flip-book id="1"]', "parts": [{"text": "<p>Без книги.</p>"}]}]
+    pair = "[raw_js]" + "x" + "[/raw_js]"
+    cases += [{"text": pair, "parts": [{"at": 0, "len": 8}, {"text": "evil"}, {"at": 9, "len": 9}]},  # свое между частями чужого
+              {"text": pair, "parts": [{"at": 0, "len": 9}, {"at": 9, "len": 9}]}]
+    assert plugin([{"text": pair + "[raw_js]", "parts": [{"at": 18, "len": 8}, {"at": 0, "len": 18}]}]) == ["[raw_js]" + pair]
+    code, tail = "[form id=1]", '<script>s = "[/b]";</script>'  # похоже на конец шорткода, а начала нет: это не пара
+    assert plugin([{"text": code + tail, "parts": [{"at": 0, "len": 11}, {"at": 11, "len": len(tail)}]}]) == [code + tail]
     good = {"text": a + b, "parts": [{"at": len(a), "len": len(b)}, {"at": 0, "len": len(a)}]}  # другой порядок можно
     assert plugin([*cases, good]) == [None] * len(cases) + [b + a]
 

@@ -13,6 +13,7 @@ import html
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from itertools import groupby
 from urllib.parse import urljoin, urlsplit
 
 from . import page_links
@@ -228,14 +229,30 @@ _SIGNS = re.compile(r"[`<]|(?<!\d)\*|\*(?!\d)|(?<!\w)_|_(?!\w)|~(?=~)|(?<=~)~|\]
 _STARTS = re.compile(r"[#>=|]|[:-](?=[\s:|-]|$)|\+(?=\s|$)|\d{1,9}(?=[.)](?:\s|$))")
 
 
-def _escaped(words: str) -> str:
+_LABEL = re.compile(r"[\[\]*]|" + _SIGNS.pattern)  # в словах ссылки адрес ссылкой не станет, скобки и звездочки закрываем все
+
+
+def _escaped(words: str, link_next: bool) -> str:
     """Внутри голого адреса косая черта стала бы его частью: адрес, где есть что закрывать, ставим в <>."""
     out = ""
-    for piece in re.split(r"(https?://[^\s<>]+<?)", words, flags=re.I):
+    pieces = re.split(r"(https?://[^\s<>\x00]+<?)", words, flags=re.I)
+    for n, piece in enumerate(pieces):
         safe = _SIGNS.sub(r"\\\g<0>", piece)
-        if safe != piece and re.match("https?://", piece, re.I):
+        if n % 2 and (safe != piece or link_next and not any(pieces[n + 1:])):
             safe = "<%s>%s" % (piece.rstrip("<"), "\\<" * piece.endswith("<"))
         out += safe
+    return out[:-1] + "\\!" if link_next and out.endswith("!") else out  # «!» и ссылка вместе это картинка
+
+
+def _markdown(line: list) -> str:
+    """Слова абзаца подряд, какие бы теги между ними ни стояли, и ссылки (слова, адрес)."""
+    out = ""
+    for is_text, group in groupby(line, lambda item: isinstance(item, str)):
+        items = list(group)
+        if is_text:
+            out += _escaped("".join(items), items[-1] is not line[-1])
+        else:
+            out += "".join("[%s](%s)" % (_LABEL.sub(r"\\\g<0>", words), _target(href)) for words, href in items)
     return out
 
 
@@ -263,34 +280,29 @@ class _Blocks(HTMLParser):
         self.base, self.mark = base, ""
         self.lists: list[str] = []
         self.out: list[dict] = []
-        self.kind, self.text, self.md, self.quote = "p", "", "", 0
+        self.kind, self.text, self.quote = "p", "", 0
+        self.line: list[str | tuple[str, str]] = []  # тот же абзац для заготовки: слова и ссылки
         self.links: list[tuple[int, int, str]] = []
 
     def flush(self):
-        text, md = ("\n".join(filter(None, (" ".join(line.split()) for line in s.split("\x00")))) for s in (self.text, self.md))
+        text, md = ("\n".join(filter(None, (" ".join(line.split()) for line in s.split("\x00")))) for s in (self.text, _markdown(self.line)))
         if text:
             kind = "quote" if self.quote and self.kind == "p" else self.kind
             self.out.append({"kind": kind, "text": text, "md": _line_starts(md), "mark": "> " if kind == "quote" else self.mark,
                              "depth": max(0, len(self.lists) - 1)})
-        self.kind, self.text, self.md, self.links, self.mark = "p", "", "", [], ""
-
-    def edge(self, tag):
-        """Адрес кончился на теге внутри строки: дальше может стоять знак, который иначе прочтется частью адреса."""
-        if not self.links and tag != "br" and tag not in wl._BLOCKS:
-            self.md = re.sub(r"(?<![^\\]\]\()(https?://[^\s<>\x00]+)\Z", r"<\1>", self.md, flags=re.I)
+        self.kind, self.text, self.line, self.links, self.mark = "p", "", [], [], ""
 
     def handle_starttag(self, tag, attrs):
-        self.edge(tag)
         if tag == "br":
             self.text += "\x00"
-            self.md += "\x00"
+            self.line.append("\x00")
         elif tag == "a":
             href = dict(attrs).get("href") or ""
             try:  # «uslugi/kuhni» и «?p=12» без адреса записи ничего не значат
                 href = urljoin(self.base, href) if href and href[0] not in "/#" else href
             except ValueError:
                 pass
-            self.links.append((len(self.text), len(self.md), href))
+            self.links.append((len(self.text), len(self.line), href))
         elif tag in wl._BLOCKS or tag == "pre":
             if tag != "p" or self.kind != "li" or self.text.strip():  # <li><p>: это все еще пункт
                 self.flush()
@@ -303,13 +315,13 @@ class _Blocks(HTMLParser):
                 self.kind, self.mark = "h", "#" * max(2, int(tag[1])) + " "
 
     def handle_endtag(self, tag):
-        self.edge(tag)
         if tag == "a" and self.links:
-            at, md, href = self.links.pop()
+            at, first, href = self.links.pop()
             if href and self.text[at:].strip():
                 self.text = "%s[%s](%s)" % (self.text[:at], self.text[at:], href)
-                words = re.sub(r"(?<!\\)[\[\]]", r"\\\g<0>", self.md[md:])
-                self.md = "%s[%s](%s)" % (self.md[:md], words, _target(href))
+                words = self.line[first:]
+                if all(isinstance(item, str) for item in words):  # ссылка в ссылке: остается внутренняя, как в браузере
+                    self.line[first:] = [("".join(map(str, words)), href)]
         elif tag in wl._BLOCKS or tag == "pre":
             self.flush()
             self.quote = max(0, self.quote - (tag == "blockquote"))
@@ -318,7 +330,7 @@ class _Blocks(HTMLParser):
 
     def handle_data(self, data):
         self.text += data
-        self.md += _escaped(data)
+        self.line.append(data)
 
 
 def outline(raw: str) -> list[dict]:
@@ -402,13 +414,23 @@ def open_place(text: str, at: int) -> bool:
     return not any(opened.values())
 
 
+# 60*40*20 это размер, а не курсив. Код, готовую косую черту и адрес, который станет ссылкой, не трогаем
+_SIZE = re.compile(r"\\.|(`+).*?\1|\]\([^)\s]*\)|<https?://[^\s<>]*>|https?://(?:(?!\]\()[^\s<>])*(?:\]\()?|(?<=\d)\*(?=\d)", re.S | re.I)
+
+
+def _size(m: re.Match) -> str:
+    text = m.group()
+    if text == "*" or text.endswith("]("):  # адрес словами ссылки сам ссылкой не станет
+        return re.sub(r"(?<!\\)\*", r"\\*", text)
+    return text
+
+
 def _html(draft: str) -> str:
     """Markdown сотрудника в HTML, который WordPress оставит «Автору» как есть."""
     targets = re.findall(r"(?<!\\)\]\(\s*<?([^)\s>]*)", re.sub(r"\\`|<https?://[^\s<>]*>|(`+).*?\1", " ", draft, flags=re.S))
     if any(u and (not safe_url(u) or u[0] in "/#" and ":" in u) for u in targets):
         raise PageFileError("draft_link")  # tg:, viber: и подобное WordPress «Автору» не сохранит
-    draft = re.sub(r"\\.|<https?://[^\s<>]*>|(`+).*?\1|(?<=\d)\*(?=\d)", lambda m: "\\*" if m.group() == "*" else m.group(), draft, flags=re.S)  # 60*40*20 это размер
-    out = render_markdown(draft)
+    out = render_markdown(_SIZE.sub(_size, draft))
     out = re.sub(r"(<h[1-6]) id=\"[^\"]*\"", r"\1", out)  # такой же id бывает у формы или виджета прежнего текста
     out = re.sub(r"(</?)h1>", r"\1h2>", out)  # h1 на странице уже есть: это заголовок записи
     out = re.sub(r"(<a href=\")([a-z]+:)", lambda m: m.group(1) + m.group(2).lower(), out, flags=re.I)  # HTTPS:// WordPress исправит сам

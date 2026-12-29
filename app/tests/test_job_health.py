@@ -247,7 +247,7 @@ def test_one_old_error_is_silent(db, team):
     for _ in range(2):
         job_health.failed("client_mail", "KeyError", START + 5 * HOUR)
     assert report(START + 5 * HOUR) == 1
-    assert "Письма клиентам" in team[0] and "кому напомнить" not in team[0]  # одна ошибка в соседней работе не сбой
+    assert "Письма клиентам" in team[0] and "Ждет вас" not in team[0]  # одна ошибка в соседней работе не сбой
 
 
 def test_failure_told_before_is_not_told_again_with_a_new_one(db, team):
@@ -255,7 +255,7 @@ def test_failure_told_before_is_not_told_again_with_a_new_one(db, team):
     at = fail_until("stall", 0, START + 4 * HOUR)
     fail_until("queue", 4)
     assert report(at) == 2 and len(team) == 2
-    assert "кому напомнить" in team[1] and "застрявших" not in team[1]
+    assert "Ждет вас" in team[1] and "застрявших" not in team[1]
 
 
 def test_failure_that_went_quiet_is_not_told(db, team):

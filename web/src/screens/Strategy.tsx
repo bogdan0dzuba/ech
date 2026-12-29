@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { StrategyState, StrategyTopic } from "../api/types";
@@ -143,8 +143,8 @@ function TopicTable({ topics, owner, act, label, compact = false, pages, demand 
   );
 }
 
-function Body({ data, owner, team, act, busy, held }: {
-  data: StrategyState; owner: boolean; team: boolean; act: Act; busy: boolean; held: boolean;
+function Body({ data, owner, team, act, busy, held, onChange }: {
+  data: StrategyState; owner: boolean; team: boolean; act: Act; busy: boolean; held: boolean; onChange: () => void;
 }) {
   const api = useApi();
   const s = data.strategy;
@@ -232,7 +232,7 @@ function Body({ data, owner, team, act, busy, held }: {
               {/* заметка сервера начинается со строчной: здесь она отдельное предложение (Issue #696) */}
               {r.month_plan.reason ? ` ${r.month_plan.reason.charAt(0).toUpperCase()}${r.month_plan.reason.slice(1)}.` : ""}
             </p>
-            <PlanMonth key={owner ? "edit" : "read"} data={data} owner={owner} held={held} act={act} busy={busy} />
+            <PlanMonth key={owner ? "edit" : "read"} data={data} owner={owner} held={held} act={act} busy={busy} onChange={onChange} />
           </>
         )}
         {s.approved ? (
@@ -309,7 +309,15 @@ export default function Strategy() {
     };
   }, [api]);
 
+  /** Метки каналов после правки в открытой статье: тихо, без заставки. Ответ, который обогнало действие с планом, не показываем. */
+  const seq = useRef(0);
+  const refresh = () => {
+    const n = ++seq.current;
+    void api.getStrategy().then((data) => n === seq.current && setView({ status: "ready", data }), () => undefined);
+  };
+
   const act: Act = (fn) => {
+    seq.current += 1;
     setBusy(true);
     setError(null);
     fn().then(
@@ -364,7 +372,7 @@ export default function Strategy() {
               }[hold]
               : owner && (data.auto_approve ? `Соберем ее сами, когда будут готовы темы.${team ? " Можно не ждать и нажать «Собрать стратегию»." : ""}` : "Нажмите «Собрать стратегию».")}</EmptyState>
           )}
-          <Body data={data} owner={owner && !hold} held={!!hold} team={team} act={act} busy={busy} />
+          <Body data={data} owner={owner && !hold} held={!!hold} team={team} act={act} busy={busy} onChange={refresh} />
           {data.site !== null && owner && !hold && data.auto_approve !== undefined && (
             <label className="card check-row">
               <input type="checkbox" checked={data.auto_approve} disabled={busy} onChange={(e) => {

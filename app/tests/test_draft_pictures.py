@@ -492,7 +492,8 @@ def test_article_picture_becomes_the_cover_and_waits_for_the_client(page, db):
 def test_first_cover_of_the_article_can_be_returned(page, db):
     web, client, aid = page
     first = drawing("PNG", (800, 600), "green")
-    was = content.ImportedMedia(name="plan.png", role="cover", alt="План кухни", mime="image/png", width=800, height=600,
+    was = content.ImportedMedia(name="plan.png", role="cover", alt="План кухни", mime="image/png",
+                                width=800, height=600,
                                 size=len(first), sha256=hashlib.sha256(first).hexdigest(), data=first)
     item = dataclasses.replace(file(MD + "\n\nНовое."), media=(was,))
     content.import_article(db, client.id, item, now=T0)
@@ -504,9 +505,6 @@ def test_first_cover_of_the_article_can_be_returned(page, db):
     one, two = rows(db, "done")
     c = card(web, aid)["site_picture"]
     assert (c["original"], c["current"], len(c["versions"]), c["left"]) == ("План кухни", str(two.id), 2, 28)
-    path = f"{URL}/{aid}/pictures/original"
-    got = web.get(path + "?channel=site")
-    assert (got.content, got.headers["content-type"]) == (first, "image/png") and web.get(path).status_code == 404
     seen = set()
     for picture_id, data in ((str(one.id), one.data), (None, first), (str(two.id), two.data), (None, first)):
         r = put_site(web, aid, picture_id)
@@ -515,7 +513,7 @@ def test_first_cover_of_the_article_can_be_returned(page, db):
         assert cover.data == data
         seen.add(r.json()["content_sha256"])
     assert (cover.name, cover.alt, cover.mime) == ("plan.png", "План кухни", "image/png")
-    assert len(seen) == 3 and sha not in seen and web.get(path + "?channel=site").content == first
+    assert len(seen) == 3 and sha not in seen
     assert len(rows(db, "original")) == 1
 
 
@@ -523,7 +521,7 @@ def test_article_without_a_cover_goes_back_to_none(page, db):
     web, _, aid = page
     ask(web, aid, Draw(), channel="site")
     assert put_site(web, aid, None).json()["cover"] is None
-    assert covers_of(db, aid) == [] and web.get(f"{URL}/{aid}/pictures/original?channel=site").status_code == 404
+    assert covers_of(db, aid) == []
 
 
 def test_only_a_site_that_takes_pictures(page, db):

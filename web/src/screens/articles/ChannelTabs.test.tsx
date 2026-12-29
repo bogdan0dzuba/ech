@@ -67,7 +67,7 @@ describe("каналы статьи", () => {
     const site = await open(/^Сайт/);
     await ask(site, "Добавьте пример");
     expect(site.textContent).toMatch(REWRITTEN);
-    expect(site.textContent).toContain("Без «Утвердить» статья не выйдет");
+    expect(site.textContent).toContain("Без «Утвердить» она не выйдет");
     expect(within(site).getAllByRole("button", { name: "Утвердить" })).toHaveLength(1);
     expect((await open(/^Telegram/)).textContent).not.toMatch(REWRITTEN);
     await userEvent.click(within(await open(/^Сайт/)).getByRole("button", { name: "Утвердить" }));

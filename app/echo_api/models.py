@@ -2206,7 +2206,8 @@ class DraftVersion(Base):
 
 
 class DraftPicture(Base):
-    """Картинка поста или статьи по описанию клиента; original: прежняя обложка статьи (publishing/pictures.py). Деньги и дни как у draft_version: предел общий."""
+    """Картинка поста или статьи по описанию клиента; original: прежняя обложка статьи (publishing/pictures.py).
+    Деньги и дни как у draft_version: предел общий."""
 
     __tablename__ = "draft_picture"
     __table_args__ = (
@@ -2216,7 +2217,8 @@ class DraftPicture(Base):
         Index("ix_draft_picture_month", "client_id", "day"),
         Index("ix_draft_picture_working", "created_at", postgresql_where=text("status = 'working'")),
         CheckConstraint("status IN ('working', 'done', 'failed', 'original')", name="ck_draft_picture_status"),
-        CheckConstraint("(data IS NOT NULL) = (status IN ('done', 'original')) AND (sha256 IS NOT NULL) = (status IN ('done', 'original'))",
+        CheckConstraint("(data IS NOT NULL) = (status IN ('done', 'original')) AND "
+                        "(sha256 IS NOT NULL) = (status IN ('done', 'original'))",
                         name="ck_draft_picture_data"),
         CheckConstraint("cost_kop >= 0", name="ck_draft_picture_cost"),
     )

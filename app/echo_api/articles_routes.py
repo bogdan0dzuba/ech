@@ -774,13 +774,12 @@ def put_picture(article_id: str, channel: str, body: PictureChoice, cur: Current
 
 
 @router.get("/{article_id}/pictures/{picture_id}")
-def get_picture(article_id: str, picture_id: str, channel: str = pictures.POST, cur: Current = Depends(current),
-                db: Session = Depends(get_db)):
-    """Нарисованная картинка. `original`: та, что стояла до просьб клиента у поста или статьи (channel)."""
+def get_picture(article_id: str, picture_id: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Нарисованная картинка поста или статьи. `original`: обложка поста, которую рисует сервер."""
     art = _article(db, cur.client.id, article_id)
     row = pictures.find(db, art, picture_id) if art is not None else None
-    if art is not None and picture_id == "original" and channel in pictures.CHANNELS:
-        return _image(*(pictures.original(db, art, channel) or (None, "")))
+    if art is not None and picture_id == "original":
+        return _image(pictures.original(db, art), "image/png")
     return _image(row.data if row is not None else None, "image/jpeg")
 
 

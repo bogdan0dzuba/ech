@@ -280,19 +280,10 @@ def find(db: Session, art: Article, picture_id: str, channel: str | None = None)
         DraftPicture.channel == channel if channel else True, DraftPicture.status == "done"))
 
 
-def original(db: Session, art: Article, channel: str) -> tuple[bytes, str] | None:
-    """(файл, тип) картинки, которая стояла до просьб клиента."""
-    if channel == POST:  # PNG по полю cover поста
-        var = rewrite.variant(db, art, channel)
-        data = covers.render(var.cover, art.slug) if var is not None and var.cover else None
-        return (data, "image/png") if data is not None else None
-    if _current(db, art, SITE) is None:
-        cover = _cover(db, art)
-        return (bytes(cover.data), cover.mime) if cover is not None else None
-    row = _original_cover(db, art)
-    if row is None or row.data is None:
-        return None
-    return bytes(row.data), media.FORMAT_MIME[media.EXT_FORMAT[(row.name or "").rpartition(".")[2]]]
+def original(db: Session, art: Article) -> bytes | None:
+    """Обложка поста, которая стояла до картинок клиента: PNG по полю cover."""
+    var = rewrite.variant(db, art, POST)
+    return covers.render(var.cover, art.slug) if var is not None and var.cover else None
 
 
 def image(row: DraftPicture) -> Image:

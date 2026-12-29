@@ -1,11 +1,13 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeStrategy } from "../api/client";
 import { ApiProvider } from "../api/context";
+import { createMockApi } from "../api/mock";
 import type { Api, Me, StrategyPlanItem, StrategyPlanView, StrategyState, StrategyTopic } from "../api/types";
-import { SessionProvider } from "../auth/session";
+import { SessionProvider, useSession } from "../auth/session";
 import { scheduleText, STAGE } from "./planMonthModel";
 import Strategy from "./Strategy";
 
@@ -96,6 +98,7 @@ function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "ow
   const api = {
     me: vi.fn().mockResolvedValue(me(role)),
     getStrategy: vi.fn().mockResolvedValue(state()),
+    getArticle: vi.fn(() => new Promise(() => undefined)),
     buildStrategy: vi.fn().mockResolvedValue(state()),
     rejectStrategyTopic: vi.fn().mockResolvedValue(state()),
     restoreStrategyTopic: vi.fn().mockResolvedValue(state()),
@@ -116,14 +119,19 @@ function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "ow
   return api;
 }
 
-const row = (key: string) => document.querySelector(`[data-topic="${key}"]`) as HTMLElement;
+const row = (key: string) => document.querySelector(`.plan-list [data-topic="${key}"]`) as HTMLElement;
+/** Открывает тему в списке и отдает правую часть. */
+const open = (key: string) => {
+  fireEvent.click(within(row(key)).getByRole("button"));
+  return screen.getByTestId("plan-topic");
+};
 
 describe("План месяца клиента", () => {
   it("тема, польза статьи и плановая дата в строке, основания темы под нажатием", async () => {
     show();
-    await screen.findByRole("table", { name: "План месяца" });
-    const a = row("a");
-    expect(within(a).getByText("кухонный уголок")).toBeTruthy();
+    await screen.findByRole("list", { name: "План месяца" });
+    const a = open("a");
+    expect(within(a).getByRole("heading", { name: "кухонный уголок" })).toBeTruthy();
     expect(within(a).getByText("таблица размеров").closest("details")).toBeNull();
     const why = within(a).getByText("Почему эта тема").closest("details") as HTMLDetailsElement;
     expect(why.open).toBe(false);
@@ -133,24 +141,11 @@ describe("План месяца клиента", () => {
     expect(row("b").textContent).toContain("11.01.2027");
   });
 
-  it("на телефоне таблица становится карточками: у каждой ячейки подпись, панель на всю ширину", async () => {
-    const user = userEvent.setup();
-    show();
-    const table = await screen.findByRole("table", { name: "План месяца" });
-    expect(table.className).toContain("t-cards");
-    expect(table.parentElement?.className).toContain("cards-sm");
-    const labels = Array.from(row("a").querySelectorAll("td")).map((td) => td.getAttribute("data-label"));
-    expect(labels).toEqual(["Когда", "Тема", "Что с ней сейчас", "Действия"]);
-    await user.click(within(row("a")).getByRole("button", { name: "Комментарий" }));
-    const cell = (await screen.findByTestId("note-panel")).closest("td") as HTMLElement;
-    expect(cell.className).toContain("wide");
-  });
-
   it("замена называет последствие: выбранная тема войдет в план после согласования нового плана", async () => {
     const user = userEvent.setup();
     show();
-    await screen.findByRole("table", { name: "План месяца" });
-    await user.click(within(row("b")).getByRole("button", { name: "Заменить" }));
+    await screen.findByRole("list", { name: "План месяца" });
+    await user.click(within(open("b")).getByRole("button", { name: "Заменить" }));
     expect((await screen.findByTestId("swap-panel")).textContent).toContain("войдет в него только после того, как вы согласуете новый план");
   });
 
@@ -163,7 +158,7 @@ describe("План месяца клиента", () => {
   it("согласованный план: пояснения о датах нет, заменить тему нельзя", async () => {
     const plan = planView({ schedule: { status: "ok", reason: null, basis: "approved", from: "2027-01-10", per_month: 12, window_days: 31, lead_days: 7 }, swap: false });
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, plan, true)) });
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     expect(screen.queryByTestId("plan-schedule")).toBeNull();
     expect(row("a").textContent).toContain("по графику");
     expect(screen.queryByRole("button", { name: "Заменить" })).toBeNull();
@@ -171,7 +166,7 @@ describe("План месяца клиента", () => {
 
   it("нет блока дат от сервера: «нет данных» вместо придуманных дат", async () => {
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, null)) });
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     expect(row("a").textContent).toContain("нет данных");
     expect(screen.queryByTestId("plan-schedule")).toBeNull();
     expect(screen.queryByRole("button", { name: "Заменить" })).toBeNull();
@@ -180,7 +175,7 @@ describe("План месяца клиента", () => {
   it("готовая статья ждет решения клиента: план говорит об этом прямо", async () => {
     const items = [item("a", { stage: "review", article_id: "art-1", needs_client: true }), item("b")];
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, planView({ items, swap: false }), true)) });
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     expect(row("a").textContent).toContain("Статья готова и ждет согласования");
   });
 
@@ -190,14 +185,15 @@ describe("План месяца клиента", () => {
       item("b", { stage: "review", date: "2027-01-20", date_kind: "article", article_id: "art-2" }),
     ];
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, planView({ items, swap: false }), true)) });
-    await screen.findByRole("table", { name: "План месяца" });
-    const a = row("a");
+    await screen.findByRole("list", { name: "План месяца" });
+    expect(row("a").textContent).toContain("вышла");
+    const a = open("a");
     expect(a.textContent).toContain("вышла");
     expect(a.textContent).not.toContain("Страница опубликована"); // «вышла» уже сказано у даты
-    expect(within(a).queryByRole("button")).toBeNull(); // тему вышедшей статьи не отклонить
+    expect(within(a).queryByRole("button", { name: /Отклонить|Комментарий/ })).toBeNull(); // тему вышедшей статьи не отклонить
     expect(within(a).getByRole("link", { name: "Страница на сайте" }).getAttribute("href")).toBe("https://shop.ru/kuhonnyj-ugolok");
     expect(within(a).getByRole("link", { name: "Статья" }).getAttribute("href")).toBe("/articles/art-1");
-    const b = row("b");
+    const b = open("b");
     expect(b.textContent).toContain("Статья готова");
     expect(within(b).getByRole("link", { name: "Открыть статью" }).getAttribute("href")).toBe("/articles/art-2");
   });
@@ -205,8 +201,8 @@ describe("План месяца клиента", () => {
   it("страница не по https не становится ссылкой", async () => {
     const items = [item("a", { stage: "published", article_id: "art-1", url: "javascript:alert(1)" }), item("b")];
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, planView({ items }), true)) });
-    await screen.findByRole("table", { name: "План месяца" });
-    expect(within(row("a")).queryByRole("link", { name: "Страница на сайте" })).toBeNull();
+    await screen.findByRole("list", { name: "План месяца" });
+    expect(within(open("a")).queryByRole("link", { name: "Страница на сайте" })).toBeNull();
   });
 
   it("комментарий: сохраняется без отклонения, текст виден в строке", async () => {
@@ -214,8 +210,8 @@ describe("План месяца клиента", () => {
     const saved = state();
     saved.strategy!.result.topics[0].note = { text: "Упомяните доставку", at: "2026-12-15T11:00:00Z" };
     const api = show({ noteStrategyTopic: vi.fn().mockResolvedValue(saved) });
-    await screen.findByRole("table", { name: "План месяца" });
-    await user.click(within(row("a")).getByRole("button", { name: "Комментарий" }));
+    await screen.findByRole("list", { name: "План месяца" });
+    await user.click(within(open("a")).getByRole("button", { name: "Комментарий" }));
     const panel = await screen.findByTestId("note-panel");
     expect(panel.textContent).toContain("Комментарий не отклоняет тему и не меняет план");
     await user.type(within(panel).getByRole("textbox"), "Упомяните доставку");
@@ -223,14 +219,14 @@ describe("План месяца клиента", () => {
     await waitFor(() => expect(api.noteStrategyTopic).toHaveBeenCalledWith("a", "Упомяните доставку"));
     expect(api.rejectStrategyTopic).not.toHaveBeenCalled();
     expect((await screen.findByTestId("note")).textContent).toContain("Ваш комментарий: Упомяните доставку");
-    expect(within(row("a")).getByRole("button", { name: "Изменить комментарий" })).toBeTruthy();
+    expect(within(open("a")).getByRole("button", { name: "Изменить комментарий" })).toBeTruthy();
   });
 
   it("комментарий длиннее предела сохранить нельзя", async () => {
     const user = userEvent.setup();
     const api = show();
-    await screen.findByRole("table", { name: "План месяца" });
-    await user.click(within(row("a")).getByRole("button", { name: "Комментарий" }));
+    await screen.findByRole("list", { name: "План месяца" });
+    await user.click(within(open("a")).getByRole("button", { name: "Комментарий" }));
     const panel = await screen.findByTestId("note-panel");
     const box = within(panel).getByRole("textbox") as HTMLTextAreaElement;
     await user.click(box);
@@ -244,8 +240,8 @@ describe("План месяца клиента", () => {
     const user = userEvent.setup();
     const rebuilt = state();
     const api = show({ buildStrategy: vi.fn().mockResolvedValue(rebuilt) });
-    await screen.findByRole("table", { name: "План месяца" });
-    await user.click(within(row("b")).getByRole("button", { name: "Заменить" }));
+    await screen.findByRole("list", { name: "План месяца" });
+    await user.click(within(open("b")).getByRole("button", { name: "Заменить" }));
     const panel = await screen.findByTestId("swap-panel");
     const replace = within(panel).getByRole("button", { name: "Заменить тему" }) as HTMLButtonElement;
     expect(replace.disabled).toBe(true); // тема из резерва не выбрана
@@ -260,8 +256,8 @@ describe("План месяца клиента", () => {
     const user = userEvent.setup();
     const stale = state({ stale: ["vetoes_changed"] });
     const api = show({ buildStrategy: vi.fn().mockRejectedValue(new Error("rate")), getStrategy: vi.fn().mockResolvedValueOnce(state()).mockResolvedValue(stale) });
-    await screen.findByRole("table", { name: "План месяца" });
-    await user.click(within(row("a")).getByRole("button", { name: "Заменить" }));
+    await screen.findByRole("list", { name: "План месяца" });
+    await user.click(within(open("a")).getByRole("button", { name: "Заменить" }));
     await user.click(await screen.findByRole("radio", { name: /диван угловой/ }));
     await user.click(screen.getByRole("button", { name: "Заменить тему" }));
     expect(await screen.findByText(/вы отклонили, вернули или заменили тему/)).toBeTruthy();
@@ -272,32 +268,32 @@ describe("План месяца клиента", () => {
     const st = state();
     st.strategy!.result.topics[1].pinned = { replaces: "шкаф купе на заказ" };
     show({ getStrategy: vi.fn().mockResolvedValue(st) });
-    await screen.findByRole("table", { name: "План месяца" });
-    expect(within(row("b")).getByTestId("pinned").textContent).toContain("вместо «шкаф купе на заказ»");
+    await screen.findByRole("list", { name: "План месяца" });
+    expect(within(open("b")).getByTestId("pinned").textContent).toContain("вместо «шкаф купе на заказ»");
   });
 
   it("не владелец проекта: ни замены, ни комментария, ни отклонения; комментарий виден", async () => {
     const st = state();
     st.strategy!.result.topics[0].note = { text: "Про доставку", at: null };
     show({ getStrategy: vi.fn().mockResolvedValue(st) }, "member");
-    await screen.findByRole("table", { name: "План месяца" });
-    const a = row("a");
-    expect(within(a).queryByRole("button")).toBeNull();
+    await screen.findByRole("list", { name: "План месяца" });
+    const a = open("a");
+    expect(within(a).queryByRole("button", { name: /Отклонить|Комментарий|Заменить/ })).toBeNull();
     expect(within(a).getByTestId("note").textContent).toContain("Про доставку");
   });
 
   it("планы согласует система: замена не просит согласовать план", async () => {
     const user = userEvent.setup();
     show({ getStrategy: vi.fn().mockResolvedValue(state({ auto_approve: true }, planView(), true)) });
-    await screen.findByRole("table", { name: "План месяца" });
-    await user.click(within(row("b")).getByRole("button", { name: "Заменить" }));
+    await screen.findByRole("list", { name: "План месяца" });
+    await user.click(within(open("b")).getByRole("button", { name: "Заменить" }));
     expect((await screen.findByTestId("swap-panel")).textContent).toContain("новый план будет согласован: это мы сделаем сами");
     cleanup();
     // по теме уже есть статья: замена дала бы статью сверх нее
     show({ getStrategy: vi.fn().mockResolvedValue(state({ auto_approve: true }, planView({ items: [item("a"), item("b", { stage: "review", article_id: "x" })] }), true)) });
-    await screen.findByRole("table", { name: "План месяца" });
-    expect(within(row("b")).queryByRole("button", { name: "Заменить" })).toBeNull();
-    expect(within(row("a")).getByRole("button", { name: "Заменить" })).toBeTruthy();
+    await screen.findByRole("list", { name: "План месяца" });
+    expect(within(open("b")).queryByRole("button", { name: "Заменить" })).toBeNull();
+    expect(within(open("a")).getByRole("button", { name: "Заменить" })).toBeTruthy();
   });
 
   it("отклоненная тема: «Вернуть» работает, как прежде", async () => {
@@ -305,10 +301,80 @@ describe("План месяца клиента", () => {
     const st = state();
     st.strategy!.result.topics[0].vetoed_now = { reason: "не продаем", at: null };
     const api = show({ getStrategy: vi.fn().mockResolvedValue(st) });
-    await screen.findByRole("table", { name: "План месяца" });
-    expect(row("a").textContent).toContain("не продаем");
-    await user.click(within(row("a")).getByRole("button", { name: "Вернуть" }));
+    await screen.findByRole("list", { name: "План месяца" });
+    expect(row("a").textContent).toContain("Отклонена");
+    expect(open("a").textContent).toContain("не продаем");
+    await user.click(within(open("a")).getByRole("button", { name: "Вернуть" }));
     expect(api.restoreStrategyTopic).toHaveBeenCalledWith("a");
+  });
+});
+
+describe("план месяца со статьями", () => {
+  const Ready = ({ children }: { children: ReactNode }) => (useSession().state.status === "ready" ? <>{children}</> : null);
+  const Where = () => <output data-testid="where">{useLocation().search}</output>;
+  async function demo(over: (api: Api) => Partial<Api> = () => ({})) {
+    URL.createObjectURL = vi.fn(() => "blob:x");
+    URL.revokeObjectURL = vi.fn();
+    const m = new Map<string, string>();
+    const storage = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) } as unknown as Storage;
+    const base = createMockApi(storage, "?mock=connected&mock_posts=all&mock_plan=1&mock_login=1");
+    const api: Api = { ...base, ...over(base) };
+    render(<ApiProvider api={api}><SessionProvider><Ready><MemoryRouter initialEntries={["/strategy"]}><Where /><Strategy /></MemoryRouter></Ready></SessionProvider></ApiProvider>);
+    await screen.findByRole("list", { name: "План месяца" });
+    return api;
+  }
+  const first = "вентиляц расчет склад";
+
+  it("в списке заголовок статьи и метки каналов словами, справа открыта статья, которая ждет клиента", async () => {
+    await demo();
+    expect(row(first).textContent).toContain("Расчет воздухообмена склада: таблица и пример");
+    expect(row(first).textContent).toContain("Ждет «Утвердить»: Сайт");
+    expect(row(first).textContent).toContain("Утверждать не нужно: Telegram и Дзен, ВКонтакте, Threads");
+    const pane = screen.getByTestId("plan-topic");
+    expect(await within(pane).findByRole("tab", { name: /^Telegram и Дзен/ })).toBeTruthy();
+    expect(pane.textContent).toContain("Как посчитать воздухообмен");
+    expect(within(pane).queryByRole("link", { name: "К списку" })).toBeNull(); // заголовок один, у плана
+  });
+
+  it("переделали и утвердили пост прямо в плане: метка канала в списке меняется сама", async () => {
+    await demo();
+    const pane = screen.getByTestId("plan-topic");
+    await userEvent.click(await within(pane).findByRole("tab", { name: /^Telegram/ }));
+    const panel = within(pane).getByRole("tabpanel");
+    await userEvent.type(within(panel).getByLabelText("Что изменить в тексте"), "Короче");
+    await userEvent.click(within(panel).getByRole("button", { name: "Переделать текст" }));
+    await waitFor(() => expect(row(first).textContent).toContain("Ждет «Утвердить»: Сайт, Telegram и Дзен"), { timeout: 3000 });
+    expect(within(pane).getByRole("tab", { name: /^Telegram/ }).getAttribute("aria-selected")).toBe("true"); // место не потеряно
+    await userEvent.click(within(panel).getByRole("button", { name: "Утвердить" }));
+    await waitFor(() => expect(row(first).textContent).toContain("Утверждено: Telegram и Дзен"), { timeout: 3000 });
+    expect(row(first).textContent).toContain("Ждет «Утвердить»: Сайт");
+  });
+
+  it("другая тема: своя статья, канал сброшен, адрес запоминает выбор; на телефоне «К плану» возвращает список", async () => {
+    await demo();
+    await userEvent.click(await screen.findByRole("tab", { name: /^ВКонтакте/ }));
+    const pane = open("обслуживан приточн установк");
+    expect(new URLSearchParams(screen.getByTestId("where").textContent!).get("topic")).toBe("обслуживан приточн установк");
+    expect(screen.getByTestId("where").textContent).not.toContain("channel");
+    expect(within(pane).getByRole("heading", { name: /Как проверить вентиляцию склада/ })).toBeTruthy();
+    expect((await within(pane).findByRole("tab", { name: /^Сайт/ })).getAttribute("aria-selected")).toBe("true");
+    const split = document.querySelector(".plan-split") as HTMLElement;
+    expect(split.dataset.open).toBe("1");
+    await userEvent.click(within(pane).getByRole("button", { name: "← К плану" }));
+    expect(split.dataset.open).toBe("0");
+  });
+
+  it("тихое обновление меток не вытесняет ответ действия и не показывает ошибку", async () => {
+    let slow: ((s: StrategyState) => void) | null = null, calls = 0;
+    const api = await demo((base) => ({ getStrategy: () => (++calls === 1 ? base.getStrategy() : new Promise((r) => { slow = r; })) }));
+    const old = await api.rejectStrategyTopic("нет", "").then(() => api.restoreStrategyTopic("нет"));
+    const pane = screen.getByTestId("plan-topic");
+    await userEvent.click(await within(pane).findByRole("button", { name: "Утвердить" }));
+    await waitFor(() => expect(slow).not.toBeNull(), { timeout: 3000 });
+    await userEvent.click(within(pane).getByRole("button", { name: "Отклонить тему" }));
+    await waitFor(() => expect(row(first).dataset.vetoed).toBe("1"), { timeout: 3000 });
+    await act(async () => slow!(old));
+    expect(row(first).dataset.vetoed).toBe("1");
   });
 });
 
@@ -326,7 +392,7 @@ describe("normalizeStrategy: план месяца", () => {
       raw({
         schedule: { status: "ok", basis: "approved", from: "2027-01-10", per_month: 30, window_days: 31, lead_days: 7 },
         items: [
-          { key: "a", stage: "review", date: "2027-01-10", date_kind: "article", late: true, article_id: "x", url: null },
+          { key: "a", stage: "review", date: "2027-01-10", date_kind: "article", late: true, article_id: "x", url: null, needs_client: true, title: "Уголок", channels: [{ channel: "tg", state: "waits", to_dzen: true }, { channel: "vk", state: "wat" }, 7] },
           { key: "b", stage: "teleported", date: "2027-01-11", date_kind: "plan" },
           { key: "c", stage: "queued", date: "2027-01-12", date_kind: "wat" },
           "мусор",
@@ -337,7 +403,8 @@ describe("normalizeStrategy: план месяца", () => {
     );
     const plan = n.strategy!.plan!;
     expect(plan.items.map((i) => i.key)).toEqual(["a", "c"]);
-    expect(plan.items[0]).toMatchObject({ stage: "review", date: "2027-01-10", date_kind: "article", late: true, article_id: "x" });
+    expect(plan.items[0]).toMatchObject({ stage: "review", date: "2027-01-10", date_kind: "article", late: true, article_id: "x", needs_client: true, title: "Уголок", channels: [{ channel: "tg", state: "waits", to_dzen: true }] });
+    expect(plan.items[1]).toMatchObject({ needs_client: false, title: null, channels: [] });
     expect(plan.items[1].date).toBeNull(); // вид даты неизвестен: дату не показываем
     expect(plan.reserve).toEqual(["d"]);
     expect(plan.swap).toBe(true);

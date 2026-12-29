@@ -37,7 +37,8 @@ def upgrade() -> None:
         sa.Column('created_by', sa.Uuid(), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
         sa.CheckConstraint("status IN ('working', 'done', 'failed', 'original')", name='ck_draft_picture_status'),
-        sa.CheckConstraint("(data IS NOT NULL) = (status IN ('done', 'original')) AND (sha256 IS NOT NULL) = (status IN ('done', 'original'))",
+        sa.CheckConstraint("(data IS NOT NULL) = (status IN ('done', 'original')) AND "
+                           "(sha256 IS NOT NULL) = (status IN ('done', 'original'))",
                            name='ck_draft_picture_data'),
         sa.CheckConstraint('cost_kop >= 0', name='ck_draft_picture_cost'),
         sa.ForeignKeyConstraint(['client_id'], ['client.id'], ondelete='CASCADE'),

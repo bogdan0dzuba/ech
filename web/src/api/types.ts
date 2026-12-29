@@ -3830,6 +3830,17 @@ export interface StrategyPlanItem {
   url: string | null;
   /** Готовая статья ждет решения клиента: сама не выйдет. */
   needs_client?: boolean;
+  /** Заголовок статьи этой темы. */
+  title?: string | null;
+  /** Где стоит текст каждого канала. Канала, куда статья не пойдет, здесь нет. */
+  channels?: PlanChannel[];
+}
+/** out вышло, approved клиент утвердил, waits ждет «Утвердить», auto утверждать не нужно, sent отправлено и ждем итога, failed не вышло. */
+export type PlanChannelState = "out" | "approved" | "waits" | "auto" | "sent" | "failed";
+export interface PlanChannel {
+  channel: string;
+  state: PlanChannelState;
+  to_dzen: boolean;
 }
 export interface StrategyPlanView {
   /** График: нет данных, пока нет плана или потолка статей в месяц; `basis` approved от даты согласования, preview «если согласовать сегодня». */
@@ -5194,8 +5205,8 @@ export interface Api {
   drawPicture(id: string, channel: string, ask: string): Promise<ArticleDetail>;
   /** PUT /api/articles/{id}/announcements/{tg или site}/picture: поставить прежнюю картинку. null: ту, что была до просьб. */
   setPicture(id: string, channel: string, picture: string | null): Promise<ArticleDetail>;
-  /** GET /api/articles/{id}/pictures/{номер или original}?channel=. */
-  getPostPicture(id: string, channel: string, picture: string): Promise<Blob>;
+  /** GET /api/articles/{id}/pictures/{номер или original}: original это обложка поста, которую рисует сервер. */
+  getPostPicture(id: string, picture: string): Promise<Blob>;
   /** POST /api/articles/{id}/picture-templates: сохранить описание, то же имя заменяет прежнее. */
   savePictureTemplate(id: string, body: { name: string; text: string }): Promise<ArticleDetail>;
   deletePictureTemplate(id: string, template: string): Promise<ArticleDetail>;

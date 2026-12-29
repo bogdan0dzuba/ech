@@ -110,6 +110,8 @@ import {
   type PackageEvent,
   type PackageView,
   type ServicePlan,
+  type PlanChannel,
+  type PlanChannelState,
   type PlanStage,
   type StrategyPageIndex,
   type StrategyPlanItem,
@@ -3404,6 +3406,14 @@ function pageIndex(raw: unknown): StrategyPageIndex | null {
     lost: count(o.lost), cut: o.cut === true };
 }
 
+const PLAN_CHANNEL: PlanChannelState[] = ["out", "approved", "waits", "auto", "sent", "failed"];
+
+/** Метки каналов: незнакомое состояние пропускаем, а не выдаем за «выйдет само». */
+function planChannels(raw: unknown): PlanChannel[] {
+  return (Array.isArray(raw) ? raw : []).filter((c): c is Record<string, unknown> => !!c && typeof c === "object").filter((c) => str(c.channel) && PLAN_CHANNEL.includes(c.state as PlanChannelState))
+    .map((c) => ({ channel: str(c.channel), state: c.state as PlanChannelState, to_dzen: c.to_dzen === true }));
+}
+
 const PLAN_STAGES: PlanStage[] = ["topic", "queued", "preparing", "review", "revision", "approved", "awaiting", "problem", "published", "rejected", "withdrawn", "page_update"];
 
 /** Плановые даты и этапы тем (приоритет 3 владельца 18.12.2026). Нет блока или он битый: null, экран показывает план без дат («нет данных»).
@@ -3419,7 +3429,7 @@ function planView(raw: unknown): StrategyPlanView | null {
     const i = x as Record<string, unknown>;
     if (!PLAN_STAGES.includes(i.stage as PlanStage) || !str(i.key)) continue;
     const kind = i.date_kind === "plan" || i.date_kind === "article" || i.date_kind === "published" ? i.date_kind : null;
-    items.push({ key: str(i.key), stage: i.stage as PlanStage, date: kind ? strOrNull(i.date) : null, date_kind: kind, late: i.late === true, article_id: strOrNull(i.article_id), url: strOrNull(i.url) });
+    items.push({ key: str(i.key), stage: i.stage as PlanStage, date: kind ? strOrNull(i.date) : null, date_kind: kind, late: i.late === true, article_id: strOrNull(i.article_id), url: strOrNull(i.url), needs_client: i.needs_client === true, title: strOrNull(i.title), channels: planChannels(i.channels) });
   }
   return {
     schedule: {
@@ -4728,8 +4738,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     approveDraft: (id: string, channel: string, body: { sha: string; on: boolean }) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/approve`, body),
     drawPicture: (id: string, channel: string, ask: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/picture`, { ask }),
     setPicture: (id: string, channel: string, picture: string | null) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/picture`, { id: picture }),
-    getPostPicture: async (id: string, channel: string, picture: string) => {
-      const res = await raw("GET", `/api/articles/${encodeURIComponent(id)}/pictures/${encodeURIComponent(picture)}?channel=${encodeURIComponent(channel)}`);
+    getPostPicture: async (id: string, picture: string) => {
+      const res = await raw("GET", `/api/articles/${encodeURIComponent(id)}/pictures/${encodeURIComponent(picture)}`);
       return res.blob();
     },
     savePictureTemplate: (id: string, body: { name: string; text: string }) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/picture-templates`, body),

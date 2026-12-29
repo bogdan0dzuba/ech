@@ -161,6 +161,12 @@ function SiteDraft({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Artic
 
 export default function ArticleView() {
   const { id = "" } = useParams();
+  return <ArticleCard id={id} />;
+}
+
+/** Статья по каналам: отдельной страницей или внутри плана месяца (embedded: заголовок и дату показывает сам план).
+ * onChange: клиент что-то изменил, план перечитывает метки каналов. */
+export function ArticleCard({ id, embedded = false, onChange }: { id: string; embedded?: boolean; onChange?: () => void }) {
   const [params, setParams] = useSearchParams();
   const listPath = params.get("section") === "published" ? "/articles?section=published"
     : params.get("section") === "drafts" ? "/articles?section=drafts" : "/articles";
@@ -168,20 +174,21 @@ export default function ArticleView() {
   const me = useMe();
   const { refreshQuiet } = useSession();
   const q = useAsync(() => api.getArticle(id), [api, id]);
-  const [override, setOverride] = useState<ArticleDetail | null>(null);
+  const [override, setShown] = useState<ArticleDetail | null>(null);
+  const setOverride = (next: ArticleDetail | null) => { setShown(next); onChange?.(); };
   const [noticeFor, setNoticeFor] = useState<{ id: string; text: string; held?: boolean } | null>(null);
   const notice = noticeFor && noticeFor.id === id ? noticeFor.text : null; // предупреждение относится к одной статье
   // Решение относится к одной статье: при смене адреса показываем свежие данные новой статьи.
   const shown = override && override.id === id ? override : null;
 
-  if (q.status === "loading") return (<><PageHead title="Статья" /><LoadingBlock rows={6} label="Загружаем статью" /></>);
+  if (q.status === "loading") return (<>{!embedded && <PageHead title="Статья" />}<LoadingBlock rows={6} label="Загружаем статью" /></>);
   if (q.status === "error") {
     const notFound = q.error instanceof ApiRequestError && q.error.status === 404;
     return (
       <>
-        <PageHead title="Статья" />
+        {!embedded && <PageHead title="Статья" />}
         <ErrorState title={notFound ? "Такой статьи нет" : "Не удалось загрузить статью"} hint={notFound ? "Возможно, ссылка устарела." : errorText(q.error)} onRetry={notFound ? undefined : q.retry} />
-        <Link to={listPath}>К списку статей</Link>
+        {!embedded && <Link to={listPath}>К списку статей</Link>}
       </>
     );
   }
@@ -202,9 +209,9 @@ export default function ArticleView() {
   const picture = !saved && editsDrafts(me) && drawsPicture(a.site_picture) ? a.site_picture : null;
   return (
     <>
-      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}>{st !== AUTO_ACCEPT_BADGE && <Badge tone={st.tone}>{st.label}</Badge>}<span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target, a.waits_numbers, a.stopped) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
+      {!embedded && <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}>{st !== AUTO_ACCEPT_BADGE && <Badge tone={st.tone}>{st.label}</Badge>}<span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target, a.waits_numbers, a.stopped) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
         <Link className="btn sm" to={listPath}>К списку</Link>
-      </PageHead>
+      </PageHead>}
       {notice && <Banner kind="warn">{notice}</Banner>}
       {!saved && a.publish_target && publishBlocked(release, a.publish_target) && (
         <Banner kind="warn">
@@ -275,10 +282,10 @@ export default function ArticleView() {
         {picture && <div className="card"><PostPicture key={`pic-${a.id}`} article={a} channel="site" p={picture} locked={false} onDone={setOverride} onStale={siteGone} /></div>}
         <section className="card">
           {isTeam(me) && <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>}
-          <Body a={a} cover={!picture} />
+          {embedded ? <div className="plan-text" tabIndex={0} role="group" aria-label="Текст статьи"><Body a={a} cover={!picture} /></div> : <Body a={a} cover={!picture} />}
         </section>
         {!saved && editsDrafts(me) && <SiteDraft key={`site-${a.id}`} a={a} onDone={setOverride} onStale={siteGone} />}
-        {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} stopped={Boolean(a.stopped)} onPublished={q.retry} />}
+        {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} stopped={Boolean(a.stopped)} onPublished={() => { q.retry(); onChange?.(); }} />}
         {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={reload} onHold={() => {
           setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });
           void refreshQuiet();

@@ -113,6 +113,6 @@ describe("картинка поста по описанию", () => {
     await screen.findByRole("tab", { name: /Сайт/ });
     expect(screen.queryByRole("region", { name: "Картинка" })).toBeNull();
     await userEvent.click(screen.getByRole("tab", { name: "ВКонтакте" }));
-    expect(screen.getByText("Картинку сеть возьмет со страницы статьи.")).toBeTruthy();
+    expect(within(screen.getByRole("tabpanel")).getByText("Картинку сеть возьмет со страницы статьи.")).toBeTruthy();
   });
 });

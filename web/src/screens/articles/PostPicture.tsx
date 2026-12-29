@@ -51,8 +51,9 @@ export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
     <section className="stack" aria-labelledby={`${id}-h`} data-picture={channel}>
       <h3 id={`${id}-h`}>Картинка</h3>
       <div style={{ maxWidth: 520 }}>
-        {shown ? <ArticleImage key={shown.id} post={channel} id={article.id} name={shown.id} alt={`Картинка по описанию: ${shown.ask}`} width={1280} height={720} />
-          : p.original ? <ArticleImage key="original" post={channel} id={article.id} name="original" alt={site ? p.original : `Обложка со словами: ${p.original}`} width={1280} height={720} />
+        {shown ? <ArticleImage key={shown.id} post id={article.id} name={shown.id} alt={`Картинка по описанию: ${shown.ask}`} width={1280} height={720} />
+          : site && article.cover ? <ArticleImage id={article.id} name={article.cover.name} alt={article.cover.alt} width={article.cover.width} height={article.cover.height} />
+          : p.original ? <ArticleImage key="original" post id={article.id} name="original" alt={`Обложка со словами: ${p.original}`} width={1280} height={720} />
             : <p className="small muted">{site ? "Картинки у статьи пока нет." : "Своей картинки у поста нет."}</p>}
       </div>
       {list.length > 1 && (

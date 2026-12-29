@@ -7,7 +7,7 @@ import { isSeat } from "../roles";
 import { useMe, useSessionOptional } from "../auth/session";
 import { NUMBERS_WAIT, numbersWait, yandexState } from "../home";
 import { useLoadable } from "./Connections";
-import { HEALTH_STATUS, hiddenNumbers, isGoogleSource, itemValue, needsConnectLink, needsLook, periodText, reasonText, setupReason, setupText, statusLabel, waitsFirst } from "./siteHealthModel";
+import { HEALTH_STATUS, hiddenNumbers, isGoogleSource, itemValue, managedReasonText, needsConnectLink, needsLook, periodText, reasonText, setupReason, setupText, statusLabel, waitsFirst } from "./siteHealthModel";
 import type { SetupLead } from "../setupLead";
 import { withContact } from "../ui/contact";
 import { ConnectLink } from "./ConnectLink";
@@ -16,18 +16,11 @@ import "./Settings.css";
 
 type Lead = Pick<SetupLead, "note" | "to" | "label"> | null;
 
-// За подключение отвечает менеджер. Сохраняем причину без задания клиенту.
-const managedReasons = new Map([
-  ["verification_needed", "Права на сайт в Вебмастере не подтверждены."],
-  ["google_not_connected", "Google не подключен. Подключение по желанию."],
-  ["google_scope_not_granted", "Нет доступа к данным этого сервиса Google."],
-]);
-
 /** Что известно об источнике: откуда и за какие даты, причина, числа, ссылка на подключение. */
 function SourceBody({ s, lead, quiet }: { s: HealthSource; lead: Lead; quiet: boolean }) {
   const state = useSessionOptional()?.state;
   const managed = state?.status === "ready" && isSeat(state.me);
-  const managedReason = managed && s.status !== "ok" && s.reason ? managedReasons.get(s.reason) : null;
+  const managedReason = managed ? managedReasonText(s) : null;
   const why = quiet ? null : managedReason ?? (lead ? sentence(lead.note) : reasonText(s));
   const period = periodText(s.period);
   return (

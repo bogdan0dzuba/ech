@@ -3343,7 +3343,8 @@ WordPress потерял доступ (это узнает и сама наст�
   список сменился, 409 `consent_outdated`, ссылки нет;
   `forget`: снять выбор потерянного аккаунта Яндекса, 409 `still_connected`, если он работает)
   выпустить ссылку, прежняя отзывается; ответ как у GET и `url` (единственный раз); 409 `site_changed` (домен не тот или сайта нет), `service_hold` (работа остановлена)
-- **POST /api/access-link/blog, тело `{domain, blog, blog_counter?}`** (`blog_counter`: рядом сказано про счетчик на блоге, согласие, docs/SITE-SETUP.md, раздел 2; то же поле у `POST /api/access-link`)
+- **POST /api/access-link/blog, тело `{domain, blog, blog_counter?}`** (`blog_counter`: рядом сказано про счетчик на блоге, согласие, docs/SITE-SETUP.md, раздел 2;
+  то же поле у `POST /api/access-link`)
   завести предложенный блог, когда ссылка уже выдана (решение 1482); ответ как у GET; предложение уже другое или ссылка больше не действует: 409 `blog_offer_changed`, ничего не записано
 - **POST /api/access-link/revoke, тело `{domain, link?}`**
   отозвать ссылку; `link` и 409 `link_changed` как у выпуска

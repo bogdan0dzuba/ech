@@ -551,6 +551,16 @@ def test_service_beside_a_signature_stays(text, hidden):
     assert Labels().hide(text, ask=True) == hidden
 
 
+@pytest.mark.parametrize("ask,text,hidden", [
+    (True, "Анна литвин-воронова", "ЛИЧНОЕ1"), (True, "Анна литвин-дуб", "ЛИЧНОЕ1"),
+    (False, "Анна Литвин-воронова", "ЛИЧНОЕ1"), (True, "анна литвин-дзюба", "ЛИЧНОЕ1"),
+    (True, "анна мельник-кириллова", "ЛИЧНОЕ1"),
+    (True, "Анна коваль-уберите цены", "ЛИЧНОЕ1-уберите цены"),
+    (False, "Анна Санкт-Петербург. Доставка в Петербург", "ЛИЧНОЕ1-Петербург. Доставка в Петербург")])
+def test_second_half_of_a_last_name(ask, text, hidden):
+    assert Labels().hide(text, ask=ask) == hidden
+
+
 def test_name_on_two_lines_in_a_note_to_an_edit():
     assert Labels().hide("Дзюба\nОльга", ask=True, keep=KEEP) == "ИМЯ1\nИМЯ2"
 
@@ -573,7 +583,8 @@ def test_company_named_with_a_noun_keeps_its_name():
 
 @pytest.mark.parametrize("text,seen", [
     ("пароль:=a12", True), ("логин ---1a", True), ("логин: ab1", False), ("пароль: abc1", True),
-    ("логин -----,5", True), ("логин ::a1", True), ("логин :a1", False), ("token: ваш код x123", True)])
+    ("логин -----,5", True), ("логин ::a1", True), ("логин :a1", False), ("логин :::1", True),
+    ("token: ваш код x123", True)])
 def test_secret_counts_signs_before_the_value(text, seen):
     assert bool(pii.SECRET_VALUE_RE.search(text)) == seen
 

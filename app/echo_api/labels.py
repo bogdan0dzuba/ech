@@ -466,6 +466,12 @@ def _trim(text: str, found: re.Match) -> tuple[int, int]:
     return at, end
 
 
+def _half(low: str) -> bool:
+    """Вторая половина двойной фамилии, а не обычное слово после дефиса."""
+    name, surname, known = _person(low)
+    return low in _NOUN_SURNAMES or name + surname > 0 or not known or _last_name(low)
+
+
 def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
     """Имя вместе с фамилией рядом, которую словарь считает обычным словом: «Заяц Ольга», «Ольга Коваль»."""
     after = re.compile(r"[ \t]+([А-ЯЁа-яё]{3,})(?!\w)").match(text, end)
@@ -473,7 +479,9 @@ def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
         word, low = after[1], after[1].lower()
         capital = word[0].isupper() and (word[1:].islower() or text[start:end].isupper())
         if capital and _may_be_surname(low) or ask and (low in _NOUN_SURNAMES or not _person(low)[2]):
-            end = after.end()
+            # «Анна литвин-воронова» уходит целиком, а у «Анна коваль-уберите цены» слово просьбы остается
+            tail = re.compile(r"-([А-ЯЁа-яё]{3,})(?!\w)").match(text, after.end())
+            end = tail.end() if tail and _half(tail[1].lower()) else after.end()
     before = re.search(r"(?<!\w)([А-ЯЁа-яё]{3,})[ \t]+\Z", text[max(0, start - 40):start])
     if before:
         word, low = before[1], before[1].lower()

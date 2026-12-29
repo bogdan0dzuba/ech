@@ -1977,6 +1977,8 @@ export interface AdminClientsQuery {
   noEmail?: boolean;
   /** Только возможные дубли: тот же сайт у другого клиента. */
   dup?: boolean;
+  /** Причина из «Состояния движка» (только суперадмин). */
+  reason?: string;
   /** waiting: по самой давней остановке; plan: по числу статей в месяц; lead: по сотруднику, который ведет. */
   sort?: "created" | "activity" | "name" | "domain" | "stage" | "email" | "waiting" | "visits" | "plan" | "lead";
   dir?: "asc" | "desc";

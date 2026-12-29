@@ -5094,6 +5094,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (query.problem) p.set("problem", "true");
       if (query.noEmail) p.set("no_email", "true");
       if (query.dup) p.set("dup", "true");
+      if (query.reason) p.set("reason", query.reason);
       if (query.sort) p.set("sort", query.sort);
       if (query.dir) p.set("dir", query.dir);
       const qs = p.toString();

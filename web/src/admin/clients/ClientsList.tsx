@@ -31,6 +31,8 @@ const SORTS: Sort[] = [
   { id: "email:asc", label: "По почте", sort: "email", dir: "asc" },
   { id: "stage:asc", label: "По этапу аналитики", sort: "stage", dir: "asc" },
 ];
+import { REASON_TITLE } from "../engineReasons";
+
 /** Обратный порядок: повторное нажатие на столбец и старые ссылки. В списке такая строка видна, только пока выбрана. */
 const BACK: Sort[] = [
   { id: "domain:desc", label: "По адресу сайта, с конца", sort: "domain", dir: "desc" },
@@ -41,7 +43,7 @@ const BACK: Sort[] = [
   { id: "stage:desc", label: "По этапу аналитики, с конца", sort: "stage", dir: "desc" },
 ];
 /** Поиск и отборы в адресе страницы: их сбрасывает одна кнопка. */
-const FILTERS = ["q", "stage", "problem", "no_email", "dup", "sort", "page"];
+const FILTERS = ["q", "stage", "problem", "no_email", "dup", "reason", "sort", "page"];
 /** Вкладки прежнего экрана: их адреса стоят в сообщениях Telegram и закладках. */
 const TAB_OF: Record<ClientsView, string> = { all: "all", stalls: "stalls", wait: "wait", mine: "sites", tests: "tests", archive: "archive" };
 
@@ -77,6 +79,9 @@ export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; ver
   const problem = params.get("problem") === "1";
   const noEmail = params.get("no_email") === "1";
   const dup = params.get("dup") === "1";
+  // отбор из «Состояния движка»: сервер отдает его только владельцу платформы
+  const asked = params.get("reason") ?? "";
+  const reason = me.platform_role === "super_admin" && Object.hasOwn(REASON_TITLE, asked) ? asked : null;
   const waits = view === "stalls" || view === "wait";
   const reversed = BACK.filter((s) => s.id === params.get("sort"));
   const sorts = [...(waits ? [WAITING, ...SORTS.filter((s) => s !== WAITING)] : SORTS), ...reversed];
@@ -104,7 +109,7 @@ export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; ver
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [typed, urlQ, params]);
 
-  const query: AdminClientsQuery = { offset: page * PAGE, view, q: urlQ, stage, problem, noEmail, dup, sort: sort.sort, dir: sort.dir };
+  const query: AdminClientsQuery = { offset: page * PAGE, view, q: urlQ, stage, problem, noEmail, dup, ...(reason ? { reason } : {}), sort: sort.sort, dir: sort.dir };
   const key = JSON.stringify(query);
   // Ответ помнит свой вопрос: по нему видно, можно ли показывать прежние строки после сбоя
   const q = useAsync(() => api.listClients(query).then((data) => ({ key, data })), [api, key, version]);
@@ -139,7 +144,7 @@ export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; ver
   const waiting = !data || past || (!got && last?.key !== key && data.items.length === 0);
   const counts = (data ?? last?.data)?.counts;
   const extra = [stage !== null, problem, noEmail, dup].filter(Boolean).length;
-  const filtered = urlQ !== "" || stage !== null || problem || noEmail || dup;
+  const filtered = urlQ !== "" || stage !== null || problem || noEmail || dup || reason !== null;
   const reset = () => {
     setTyped("");
     patch(Object.fromEntries(FILTERS.map((k) => [k, null])));
@@ -186,6 +191,7 @@ export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; ver
       </form>
       {waits && me.platform_role === "super_admin" && <p className="small muted">Утром в рабочий день бот присылает в Telegram, кто ждет команду, если чат подключен. <Link to="/admin/telegram-bot">Куда присылать</Link></p>}
       {filtered && <div className="row" role="status">
+        {reason && <span className="small">{REASON_TITLE[reason]}.</span>}
         {data && <span className="small muted">Найдено: {data.matched} из {data.total}</span>}
         <button type="button" className="btn ghost sm" onClick={reset}>Сбросить</button>
       </div>}

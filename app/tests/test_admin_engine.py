@@ -11,6 +11,7 @@ from echo_api import google_oauth as go
 from echo_api import job_health, numbers_summary, site_health
 from echo_api.admin_engine_routes import _site_state, overview
 from echo_api.models import (
+    AdminAccess,
     AppUser,
     Article,
     Client,
@@ -234,3 +235,33 @@ def test_silent_sweep_is_listed_once(db):
     db.commit()
     jobs = overview(db)["jobs"]
     assert [j["title"] for j in jobs["silent"]] == ["Правка страниц"] and jobs["failing"] == []
+
+
+def test_client_list_filters_by_the_reason_of_a_row(web, db, monkeypatch):
+    """Строка «Требует человека» открывает «Клиентов» с теми же проектами, из которых сложено ее число."""
+    a, b = _seed(db)
+    sign_in(web)
+    user = db.scalar(select(AppUser).where(AppUser.yandex_login == "ivan"))
+    user.platform_role = "super_admin"
+    db.commit()
+
+    def names(reason):
+        data = web.get("/api/admin/clients", params={"reason": reason}).json()
+        assert data["matched"] == data["counts"]["views"]["all"] == len(data["items"])
+        return [row["name"] for row in data["items"]]
+
+    assert names("google") == ["Второй"]
+    assert names("yandex") == []
+    assert names("channels") == []
+    result = overview(db)
+    for key in ("goals", "indexing", "google_search", "google_traffic", "speed"):
+        assert len(names(key)) == result["sources"][key].get("error", 0) + result["sources"][key].get("stale", 0), key
+    assert len(names("site_error")) == result["site"].get("error", 0)
+    assert len(names("site_pending")) == result["site"].get("team_pending", 0)
+    assert web.get("/api/admin/clients", params={"reason": "other"}).status_code == 422
+    user.platform_role = "admin"
+    db.add(AdminAccess(user_id=user.id, section="clients"))
+    db.commit()
+    assert web.get("/api/admin/clients").status_code == 200
+    response = web.get("/api/admin/clients", params={"reason": "google"})
+    assert response.status_code == 403 and response.json()["error"] == "super_admin_only"

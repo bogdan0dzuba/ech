@@ -110,6 +110,23 @@ class SalesDataTests(unittest.TestCase):
         with self.assertRaises(wk.Refuse):
             sd.deliver(self.repo, DATA, N)
 
+    def test_masked_result_is_not_collected_again(self):
+        """Люди в результате скрыты метками вручную: повтор вернул бы имена и телефоны в ech-content."""
+        for name in ("data.json", "compare.json"):
+            path = self.order.with_name(name)
+            path.write_text('{"gen": [{"text": "Звоните: ЛИЧНОЕ1"}]}', encoding="utf-8")
+            self.commit()
+            code, out = self.run_main("request", "--out", self.root / "request.json")
+            self.assertEqual((code, "скрыт метками" in out), (1, True))
+            self.assertFalse((self.root / "request.json").exists())
+            with self.assertRaises(wk.Refuse):
+                sd.deliver(self.repo, DATA, N)
+            self.assertIn("ЛИЧНОЕ1", path.read_text(encoding="utf-8"))
+            path.write_bytes('{"gen": [{"text": "Личное дело №1"}]}'.encode() + b"\xff")  # испорченный файл не мешает
+            self.commit()
+            self.assertEqual(self.run_main("request", "--out", self.root / "request.json")[0], 0)
+            (self.root / "request.json").unlink()
+
     def test_bad_answers(self):
         for data in ([], {}, dict(DATA, extra=1), dict(DATA, order="2026-12-24-2"), dict(DATA, stop=[1]), dict(DATA, gen=[{"key": "x"}]),
                      dict(DATA, serp=[{"key": "x", "state": "?"}]), dict(DATA, serp=None)):

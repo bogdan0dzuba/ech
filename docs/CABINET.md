@@ -2571,8 +2571,8 @@ GA4: текущий день;
   `versions`: `[{id, ask, current, note}]`, первая с пустым `ask` это текст до просьб, `note` почему приглашение не стало призывом (коды `call_*`).
   POST .../rewrite `{ask}` (до 600 знаков) отвечает новой карточкой, запрос идет до нескольких минут. Пишут владелец и клиент, вошедший в кабинет сотрудника; так же /call и /decline.
   Просьба не подошла, 400: `ask_empty`, `ask_long`, `ask_symbols`, `ask_personal`;
-  409: `not_decidable`, `rewrite_busy` (прошлая еще идет), `rewrite_limit` (предел месяца), `rewrite_off`, `rewrite_access` (шлюз не принял ключ), `rewrite_refused` (шлюз отклонил запрос, расхода нет), `rewrite_no_answer`, `rewrite_not_sent`, `rewrite_bad_answer`, `rewrite_changed` (черновик за это время сменился);
-  409, новый текст нарушил правило дважды: `rewrite_ad`, `rewrite_price`, `rewrite_number`, `rewrite_promise`, `rewrite_banned`, `rewrite_personal`, `rewrite_length`, `rewrite_link`, `rewrite_same`, `rewrite_format`;
+  409: `not_decidable`, `rewrite_busy` (прошлая еще идет), `rewrite_limit` (предел месяца), `rewrite_off`, `rewrite_access` (шлюз не принял ключ), `rewrite_refused` (шлюз отклонил запрос, расхода нет), `rewrite_no_answer`, `rewrite_not_sent`, `rewrite_bad_answer`, `rewrite_private` (личные данные черновика не удалось заменить метками, запрос не ушел), `rewrite_changed` (черновик за это время сменился);
+  409, новый текст нарушил правило дважды: `rewrite_ad`, `rewrite_price`, `rewrite_number`, `rewrite_promise`, `rewrite_banned`, `rewrite_personal`, `rewrite_labels` (нейросеть испортила метку личных данных), `rewrite_length`, `rewrite_link`, `rewrite_same`, `rewrite_format`;
   503: `rewrite_off` (нет цены модели в каталоге шлюза), `rewrite_queue` (много запросов сразу).
   PUT .../version `{id}` возвращает прежнюю версию (404 `not_found`). PUT .../approve `{sha, on}` утверждает версию `draft.sha` или снимает согласие (409 `stale_version`: текст уже другой)
   /repost удаляет старый пост и ставит анонс в очередь, пишет только владелец;

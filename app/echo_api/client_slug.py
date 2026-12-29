@@ -137,6 +137,9 @@ _SECOND_LEVEL = frozenset({"co", "com", "net", "org", "gov", "edu", "ac", "biz",
 _TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
                      ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s",
                       "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"]))
+# украинские и белорусские буквы и латинские без разложения на букву и знак; ü, é, ç и им подобные теряют знак в _label
+_TRANSLIT |= {"і": "i", "ї": "yi", "є": "ye", "ґ": "g", "ў": "u", "ß": "ss", "ø": "o", "æ": "ae", "œ": "oe", "ł": "l",
+              "đ": "d", "ð": "d", "þ": "th", "ı": "i"}
 BASE_MAX = 28  # место под суффикс -NN в пределе 32 знаков
 SUFFIX_MAX = 20  # base, base-2 ... base-20
 
@@ -148,7 +151,13 @@ def _label(label: str) -> str:
         except UnicodeError:
             return ""
     label = unicodedata.normalize("NFKC", label).lower()
-    return "".join(_TRANSLIT.get(ch, ch) for ch in label)
+    return "".join(_TRANSLIT[ch] if ch in _TRANSLIT else _bare(ch) for ch in label)
+
+
+def _bare(ch: str) -> str:
+    """Буква без надстрочных и подстрочных знаков: ü -> u, ќ -> к -> k. Только для букв вне таблицы: й и ё в ней сами
+    по себе, а не и и е."""
+    return "".join(_TRANSLIT.get(c, c) for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c))
 
 
 def base_from_url(url: str | None) -> str | None:

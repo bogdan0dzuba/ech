@@ -761,7 +761,7 @@ def article(db, cid, slug, day):
     return published(db, cid, slug, day, url=BLOG % slug)
 
 
-def article_days(db, cid, source, first, last, made, skip=(), rest=0, fetched=None, leads_set=None):
+def article_days(db, cid, source, first, last, made, skip=(), rest=0, leads_set=None):
     """Дни вклада статей, как их оставляет сборщик (article_days.save). made: {публикация: числа дня}; сайт за день:
     1000 показов и 50 кликов Google, 40 визитов и 2 заявки из поиска в Метрике."""
     pages = article_results.site_pages(db, cid)
@@ -771,9 +771,10 @@ def article_days(db, cid, source, first, last, made, skip=(), rest=0, fetched=No
         if day in skip:
             continue
         site = {"site_impressions": 1000, "site_clicks": 50} if google else \
-            {"site_visits": 40, "site_leads": 2 if leads_set else None, "site_visits_rest": rest, "leads_set": leads_set}
-        db.add(ArticleDay(client_id=cid, source=source, day=day, subject=GSC if google else str(COUNTER), status="ok",
-                          attempted_at=FIRST_SEEN, fetched_at=fetched or datetime(2027, 2, 9, tzinfo=UTC),
+            {"site_visits": 40, "site_leads": 2 if leads_set else None, "site_visits_rest": rest,
+             "leads_set": leads_set}
+        db.add(ArticleDay(client_id=cid, source=source, day=day, subject=GSC if google else str(COUNTER),
+                          status="ok", attempted_at=FIRST_SEEN, fetched_at=datetime(2027, 2, 9, tzinfo=UTC),
                           pages_fp=ac.fingerprint(ac.pages_in(pages, day), source), articles=len(pages), **site))
         db.flush()
         for pid, (a, b) in made.items():

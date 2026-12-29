@@ -357,8 +357,8 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
                         _google_earliest(db, client_id, site.gsc_site_url if site else None)
                         if g_reason is None else None)
     metrika = _block("metrika", str(site.metrika_counter_id or "") if site else None,
-                     ac._metrika_gate(site, conns.get(db, client_id), stored), pages, start, last, by["metrika"], m_rows,
-                     leads_set)
+                     ac._metrika_gate(site, conns.get(db, client_id), stored), pages, start, last, by["metrika"],
+                     m_rows, leads_set)
     body.update(google_search=google, metrika=metrika)
     body["top"] = ac._top(db, client_id, win, g_rows if google["status"] == "ok" else [],
                           m_rows if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None,

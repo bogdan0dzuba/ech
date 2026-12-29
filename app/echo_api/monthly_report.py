@@ -284,7 +284,7 @@ def part_articles(ctx: wr.Ctx, google: bool) -> dict:
     ok = block is not None and block["status"] == "ok"
     if block is not None:
         reason = "days_missing" if block["reason"] in ARTICLES_LATE else block["reason"]
-    body = {"reason": reason, "from": None, "to": None, "values": None, "site": None, "share": None, "top": []}
+    body: dict = {"reason": reason, "from": None, "to": None, "values": None, "site": None, "share": None, "top": []}
     if ok:
         body |= {k: block[k] for k in ("from", "to", "values", "site", "share")}
         body |= {k: block[k] for k in ("leads_reason", "unnamed") if k in block}
@@ -511,7 +511,8 @@ def month_view(db: Session, client_id, month: date, hide_google: bool = False, h
     head = rows.get("header")
     if head is None:
         return None
-    parts = {name: {"status": "no_data", "reason": "support_hidden", "body": None} if (r.google and hide_google) or (name == "ai_answers" and hide_ai)
+    hidden = {"status": "no_data", "reason": "support_hidden", "body": None}
+    parts = {name: hidden if (r.google and hide_google) or (name == "ai_answers" and hide_ai)
              else {"status": r.status, "body": r.body} for name, r in sorted(rows.items())}
     return {"month": month.isoformat()[:7], "built_at": head.built_at.isoformat(), "late": head.late,
             "data_as_of": head.data_as_of and head.data_as_of.isoformat(), "rules_version": head.rules_version,

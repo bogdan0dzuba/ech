@@ -1,10 +1,10 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Echo AI · Макет статей</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#19263e;font:14px/1.5 -apple-system,BlinkMacSystemFont,Arial,sans-serif}main,header div{width:min(1060px,94%);margin:auto}header{background:white;border-bottom:1px solid #dee5f2}header div,.bar,.row,.channels{display:flex;align-items:center;gap:10px}header div{height:65px;gap:26px}strong{font-size:21px;letter-spacing:-.7px}i{display:inline-block;background:#2451ed;color:white;border-radius:10px;padding:2px 9px;margin-right:8px}small,.hint{color:#607391;font-size:13px}header small,.bar small{margin-left:auto}h1{font-size:28px;letter-spacing:-1px;margin:20px 0 12px}nav{display:flex;gap:24px;border-bottom:1px solid #dfe6f2;margin-bottom:16px}nav span{padding:0 3px 11px}nav span:first-child{color:#2451ed;border-bottom:2px solid}button,input,textarea{font:inherit;color:inherit;background:white;border:1px solid #ced9ed;border-radius:9px;padding:9px 14px}button{cursor:pointer;font-weight:500}button:hover,input:focus,textarea:focus{border-color:#2451ed;outline:2px solid #dfe8ff}.selected,.primary{background:#2451ed;color:white;border-color:#2451ed}.bar{margin-bottom:14px}input{width:53%}article{background:white;border:1px solid #dce4f1;border-radius:14px;margin-bottom:10px;overflow:hidden}article.open{border-color:#97b4ff;box-shadow:0 4px 14px #253c8110}.row{padding:16px 19px;justify-content:space-between}.name{font-size:16px;font-weight:600;letter-spacing:-.25px}.channels{gap:7px}.channels button{white-space:nowrap;font-size:13px}.channels b{margin-right:6px;color:#2163de}.selected b{color:white}section{display:grid;grid-template-columns:1.16fr 1fr;border-top:1px solid #e1e8f4}section>div{padding:20px 22px}aside{background:#f6f9ff;padding:20px;border-left:1px solid #e1e8f4}p{margin:12px 0 0;line-height:1.6}textarea{width:100%;resize:vertical;min-height:84px;margin:10px 0 6px}aside button{margin:10px 5px 0 0}em{font-style:normal;color:#2451ed;background:#edf3ff;border-radius:6px;padding:4px 8px;font-size:12px;margin-left:10px}summary{cursor:pointer}details{margin-top:12px}
+*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#19263e;font:14px/1.5 -apple-system,BlinkMacSystemFont,Arial,sans-serif}main,header div{width:min(1060px,94%);margin:auto}header{background:white;border-bottom:1px solid #dee5f2}header div,.bar,.row,.channels{display:flex;align-items:center;gap:10px}header div{height:65px;gap:26px}strong{font-size:21px;letter-spacing:-.7px}i{display:inline-block;background:#2451ed;color:white;border-radius:10px;padding:2px 9px;margin-right:8px}small,.hint{color:#607391;font-size:13px}header small,.bar small{margin-left:auto}h1{font-size:28px;letter-spacing:-1px;margin:20px 0 12px}nav{display:flex;gap:24px;border-bottom:1px solid #dfe6f2;margin-bottom:16px}button,input,textarea{font:inherit;color:inherit;background:white;border:1px solid #ced9ed;border-radius:9px;padding:9px 14px}button{cursor:pointer;font-weight:500}button:hover,input:focus,textarea:focus{border-color:#2451ed;outline:2px solid #dfe8ff}.selected,.primary{background:#2451ed;color:white;border-color:#2451ed}.bar{margin-bottom:14px}input{width:53%}article{background:white;border:1px solid #dce4f1;border-radius:14px;margin-bottom:10px;overflow:hidden}article.open{border-color:#97b4ff;box-shadow:0 4px 14px #253c8110}.row{padding:16px 19px;justify-content:space-between}.name{font-size:16px;font-weight:600;letter-spacing:-.25px}.channels{gap:7px}.channels button{white-space:nowrap;font-size:13px}.channels b{margin-right:6px;color:#2163de}.selected b{color:white}section{display:grid;grid-template-columns:1.16fr 1fr;border-top:1px solid #e1e8f4}section>div{padding:20px 22px}aside{background:#f6f9ff;padding:20px;border-left:1px solid #e1e8f4}p{margin:12px 0 0;line-height:1.6}textarea{width:100%;resize:vertical;min-height:84px;margin:10px 0 6px}aside button{margin:10px 5px 0 0}em{font-style:normal;color:#2451ed;background:#edf3ff;border-radius:6px;padding:4px 8px;font-size:12px;margin-left:10px}summary{cursor:pointer}details{margin-top:12px}
 @media(max-width:850px){.row{align-items:flex-start;flex-direction:column}section{display:block}aside{border:0;border-top:1px solid #e1e8f4}header span,.bar small{display:none}header div{height:52px}h1{margin:10px 0;font-size:24px}.row,aside,section>div{padding:14px}.channels{width:100%;flex-wrap:wrap;gap:5px}.channels button{padding:10px 7px;flex:auto}.channels b{display:none}nav{gap:13px;font-size:13px}input{width:100%}textarea{min-height:72px}body{font-size:14px}}
 </style>
 <header><div><strong><i>///</i>Echo AI</strong><span>Обзор</span><span>Аналитика</span><span style="color:#2451ed">Статьи</span><span>Подключения</span><small>Демо · Дзен подключен</small></div></header>
-<main><h1>Статьи</h1><nav><span>В работе · 4</span><span>Черновики</span><span>Опубликованы</span></nav>
+<main><h1>Статьи</h1><nav><button class="current" id="pending">До публикации · 4</button><button id="published">Опубликованы</button></nav>
 <div class="bar"><input id="q" placeholder="Поиск по названию" aria-label="Поиск"><button style="margin-left:auto" onclick="settings()">Подписи и призывы</button></div><div id="list"></div></main>
 <script>
 const data=[
@@ -65,4 +65,69 @@ const baseDraw=draw
 draw=function(){baseDraw();let box=document.querySelector('section>div'),[i,j]=active.split('-'),r=rules[target()];if(!box||!r)return;if(j==='0'){let tabs=document.createElement('div');tabs.className='bar';[0,3].forEach(d=>{let b=document.createElement('button');b.textContent=d?'Дзен':'Сайт';b.className=d===destination?'selected':'';b.onclick=()=>{destination=d;draw()};tabs.append(b)});box.prepend(tabs)}let pos=+i+3,override=slot() in rules.manual,txt=override?rules.manual[slot()]:r.n&&pos%r.n===0?r.items[r.idx][1]:'',div=document.createElement('div');div.className='foot';div.innerHTML='<small></small><div></div><button onclick="settings()">Настроить подпись</button>';div.firstChild.textContent=network.querySelector('option[value="'+target()+'"]').textContent+' · №'+pos+' · '+(override?'Вручную':r.n?(r.n===1?'В каждой публикации':'Каждая '+r.n+'-я публикация'):'Автоподпись выключена');div.children[1].textContent=txt||'Без подписи';if(txt||override){let btn=document.createElement('button');btn.textContent=override?'Вернуть правило':'Пропустить здесь';btn.onclick=()=>{if(override)delete rules.manual[slot()];else rules.manual[slot()]='';persist();draw()};div.append(btn)}box.append(div)}
 q.oninput=draw;draw()
 </script>
-</html>
+<style>
+nav button{background:transparent;border:none;border-radius:0;padding:0 2px 10px;color:#607391}
+nav .current{color:#2451ed;border-bottom:2px solid}
+.picture{width:100%;margin-top:12px;color:#234abd}
+#result{white-space:pre-wrap;overflow-wrap:anywhere}
+#art .bar{flex-wrap:wrap}
+#art select{flex:1;min-width:140px}
+</style>
+<dialog id="art"><form id="artForm">
+<div class="bar"><h2>Картинка публикации</h2><button type="button" style="margin-left:auto" onclick="art.close()" aria-label="Закрыть">×</button></div>
+<small id="where"></small>
+<label for="styleList">Шаблон промпта</label>
+<div class="bar"><select id="styleList"></select><button type="button" id="newStyle">+ Создать</button></div>
+<input hidden id="styleName" maxlength="50" placeholder="Название шаблона" aria-label="Название шаблона">
+<label for="styleInput">Стиль и композиция</label>
+<textarea id="styleInput" required maxlength="800"></textarea>
+<button type="button" id="saveStyle">Сохранить шаблон</button>
+<label style="font-weight:400"><input type="checkbox" style="width:auto" id="typical"> По умолчанию для этой площадки</label>
+<label for="scene">Сюжет только для этой публикации</label>
+<textarea id="scene" placeholder="Например, покажи на карте два маршрута доставки" maxlength="800"></textarea>
+<div class="schedule"><b>Итоговый промпт</b><div id="result"></div></div>
+<div class="bar"><button class="primary">Сохранить промпт</button><button type="button" onclick="art.close()">Отмена</button></div>
+<small id="msg" role="status">Макет сохраняет настройки в браузере. Генерация не запускается.</small>
+</form></dialog>
+<script>
+let pics={styles:[['Редакционная иллюстрация','Плоская иллюстрация в синих тонах. Один главный объект, светлый фон, без надписей.'],['Фотография','Естественный свет, крупный план, без логотипов и текста.']],prefs:{},custom:{}}
+const picKey='echo-art-demo-v1'
+try{pics=JSON.parse(localStorage.getItem(picKey))||pics}catch{}
+function keepPics(){try{localStorage.setItem(picKey,JSON.stringify(pics));return true}catch{msg.textContent='Не удалось сохранить в браузере.';return false}}
+function combine(){result.textContent=[data[+active.split('-')[0]][0],styleInput.value.trim(),scene.value.trim()].filter(Boolean).join('\n')}
+function fillStyle(){let s=pics.styles[styleList.value];styleName.hidden=!!s;styleName.value=s?.[0]||'';styleInput.value=s?.[1]||'';typical.checked=pics.prefs[target()]===+styleList.value;combine()}
+function picture(){
+let p=pics.custom[slot()]
+where.textContent=network.querySelector('option[value="'+target()+'"]').textContent+' · '+data[+active.split('-')[0]][0]
+styleList.replaceChildren(...pics.styles.map(([s],i)=>new Option(s,i)))
+styleList.value=p?.index??pics.prefs[target()]??0
+scene.value=p?.scene||'';fillStyle()
+if(p){styleInput.value=p.style;combine()}
+msg.textContent='Демо без генерации. Изменение шаблона не меняет сохраненные промпты.'
+art.showModal()
+}
+styleInput.oninput=scene.oninput=combine;styleList.onchange=fillStyle
+newStyle.onclick=()=>{if(!styleList.querySelector('[value="-1"]'))styleList.add(new Option('Новый шаблон',-1));styleList.value=-1;fillStyle();styleName.focus()}
+saveStyle.onclick=()=>{
+if(!styleName.value.trim()||!styleInput.value.trim()){msg.textContent='Укажите название и стиль.';return}
+let i=+styleList.value<0?pics.styles.length:+styleList.value
+pics.styles[i]=[styleName.value.trim(),styleInput.value.trim()]
+styleList.replaceChildren(...pics.styles.map(([s],j)=>new Option(s,j)));styleList.value=i;styleName.hidden=true
+if(keepPics()){msg.textContent='Шаблон сохранен.';saveStyle.textContent='Шаблон сохранен'}
+}
+artForm.onsubmit=e=>{e.preventDefault();if(+styleList.value<0||!styleInput.value.trim()){msg.textContent='Сначала сохраните новый шаблон и заполните стиль.';return}
+let index=+styleList.value
+if(typical.checked)pics.prefs[target()]=index
+else if(pics.prefs[target()]===index)delete pics.prefs[target()]
+pics.custom[slot()]={index,scene:scene.value,style:styleInput.value}
+if(keepPics()){art.close();draw()}}
+const drawContent=draw
+draw=function(){
+if(published.classList.contains('current')){list.textContent='В демопроекте пока нет опубликованных статей.';return}
+drawContent()
+let box=document.querySelector('section>div')
+if(box){let b=document.createElement('button');b.className='picture';b.textContent=pics.custom[slot()]?'Изменить промпт картинки':'Картинка и шаблон промпта';b.onclick=()=>{saveStyle.textContent='Сохранить шаблон';picture()};box.append(b)}
+}
+for(let tab of [pending,published])tab.onclick=()=>{for(let node of [pending,published])node.classList.toggle('current',node===tab);draw()}
+q.oninput=draw;draw()
+</script></html>

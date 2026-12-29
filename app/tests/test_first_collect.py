@@ -352,7 +352,7 @@ def test_webmaster_add_check_verify_schedule_only_when_verified(web, db, gw, spy
 
     assert again(["wm_not_loaded", "wm_not_indexed", "wm_not_loaded"]) == set()
     assert again(["wm_not_loaded"] * 3, fc.RECENT_OK + timedelta(minutes=1)) == {"webmaster"}
-    assert again(["wm_not_loaded", "forbidden", "wm_not_loaded"]) == {"webmaster"}
+    assert again(["forbidden"] * 3) == {"webmaster"}
     again(["wm_not_loaded"] * 3)
     reset_limit(db)
     wmfake.error["summary"] = ApiError("unavailable")
@@ -370,3 +370,62 @@ def test_webmaster_add_check_verify_schedule_only_when_verified(web, db, gw, spy
     reset_limit(db)
     assert web.post("/api/site/webmaster/add", headers=H).status_code == 200  # уже подтвержден в аккаунте клиента
     assert queued(cid) == {"webmaster"}
+
+
+def test_check_repeated_with_failing_diagnostics_gives_one_webmaster_run(web, db, gw, spy, wmfake, monkeypatch):
+    """#844: стабильно падающий показатель не должен превращать каждое «Проверить права» в полный прогон."""
+    from test_webmaster import ready, reset_limit
+
+    from echo_api.yandex_api import ApiError
+
+    monkeypatch.setenv("ECHO_WM_QUERIES", "1")
+    ready(web)
+    cid = client_of(web)
+    assert web.post("/api/site/webmaster/add", headers=H).status_code == 200
+    wmfake.state = {"state": "VERIFIED", "uin": None, "method": "META_TAG", "fail_reason": None, "checked_at": None}
+    api = FakeWm()
+    api.fail["diagnostics"] = ApiError("forbidden")
+
+    def popular(token, host_id, *dates):
+        api._hit("popular", token, host_id)
+        return {"rows": [], "listed": 0, "from": None, "to": None}
+
+    api.webmaster_popular_queries = popular
+    api.webmaster_query_history = popular
+    app.dependency_overrides[fc.get_deps] = lambda: Deps(gw, api)
+
+    def press():
+        reset_limit(db)
+        assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "ok"
+
+    press()
+    assert queued(cid) == {"webmaster"}
+    press()  # задание еще ждет
+    spy.run()
+    seen = Counter(c[0] for c in api.calls)
+    assert seen["diagnostics"] >= 1 and seen["popular"] >= 1
+    press()
+    press()
+    assert spy.jobs == []
+    assert Counter(c[0] for c in api.calls) == seen
+    # прошло больше RECENT_OK: сбор снова ставится, но популярные запросы держат свою паузу
+    db.execute(SiteMetric.__table__.update().where(SiteMetric.client_id == cid)
+               .values(attempted_at=now() - fc.RECENT_OK - timedelta(minutes=1)))
+    db.commit()
+    press()
+    spy.run()
+    again = Counter(c[0] for c in api.calls)
+    assert again["diagnostics"] > seen["diagnostics"] and again["popular"] == seen["popular"]
+    # свежая попытка по другому сайту Вебмастера не в счет
+    db.execute(SiteMetric.__table__.update().where(SiteMetric.client_id == cid).values(subject="other"))
+    db.commit()
+    press()
+    assert queued(cid) == {"webmaster"}
+    # задание уже идет, а строки сводки еще нет: повторное нажатие второго не ставит
+    fc._pending.clear()
+    spy.jobs.clear()
+    db.execute(SiteMetric.__table__.delete().where(SiteMetric.client_id == cid))
+    db.commit()
+    fc._running[uuid.UUID(str(cid))] = {"webmaster"}
+    press()
+    assert queued(cid) == set() and spy.jobs == []

@@ -1,5 +1,6 @@
 """Прототип канала Тильды через MCP (Issue #2073): поддельный сервер, настоящий публикатор и база."""
 import io
+import json
 from dataclasses import replace
 from datetime import timedelta
 
@@ -20,6 +21,7 @@ from echo_api.publishing.base import (
     ReconcileTooEarly,
     Rejected,
     Unknown,
+    UnknownNeedsHuman,
 )
 from echo_api.publishing.marker import sha256_text
 
@@ -58,6 +60,82 @@ def test_draft_then_publish_gives_awaiting_url(sse):
                                   "descr": "Кратко", "date": "2026-12-30"}
     assert {str(r.url) for r in server.requests} == {"https://tilda.cc/api/mcp/"}
     assert KEY not in "".join(r.content.decode() for r in server.requests)
+
+
+def test_one_session_and_structured_answer():
+    """initialize один раз, дальше тот же сеанс; структурный ответ и список инструментов по страницам понимаются."""
+    server = FakeTildaMcp()
+    server.structured, server.tool_page = True, 1
+    server.add("old", "Старое")
+    assert channel(server).publish(item()).external_id == "p2"
+    methods = [json.loads(r.content)["method"] for r in server.requests]
+    assert methods.count("initialize") == 1 and methods.count("tools/list") == 3
+    assert "mcp-session-id" not in server.requests[0].headers
+    assert "params" not in json.loads(server.requests[1].content)
+
+
+def test_server_request_with_same_id_is_not_taken_for_the_answer():
+    server = FakeTildaMcp(sse=True)
+    server.ping = True
+    assert channel(server).publish(item()).remote_status == "awaiting"
+
+
+@pytest.mark.parametrize("code,step,error,text", [
+    (-32602, "fake_create", Rejected, "request_rejected"), (-32000, "fake_create", Unknown, "create_server_error"),
+    (-32601, "tools/list", Rejected, "request_rejected"),
+])
+def test_protocol_errors(code, step, error, text):
+    server = FakeTildaMcp()
+    server.fail[step] = ("rpc", code)
+    with pytest.raises(error, match=text):
+        channel(server).publish(item())
+
+
+@pytest.mark.parametrize("how,text", [("compressed", "compressed_reply"), ("garbage", "bad_reply"),
+                                      ("no_result", "bad_reply")])
+def test_unreadable_reply_is_refused_before_any_write(how, text):
+    server = FakeTildaMcp()
+    server.fail["fake_list"] = how
+    with pytest.raises(Rejected, match=text):
+        channel(server).publish(item())
+    assert server.created() == 0
+
+
+@pytest.mark.parametrize("field", ["alias", "title", "id", "next_cursor"])
+def test_list_without_expected_field_means_no_write(field):
+    server = FakeTildaMcp(page=1)
+    server.add("old", "Старое")
+    server.add(SLUG, "Как выбрать кухню")
+    server.hide = field
+    with pytest.raises(Rejected, match="fields_mismatch"):
+        channel(server).publish(item())
+    assert server.created() == 0
+
+
+@pytest.mark.parametrize("required", [5, [["a"]], ["feed_id", "cursor"]])
+def test_strange_schema_is_a_refusal(required):
+    server = FakeTildaMcp()
+    server.tools[0]["inputSchema"]["required"] = required
+    server.tools.append("не словарь")
+    with pytest.raises(Rejected, match="schema_mismatch"):
+        channel(server).publish(item())
+    assert server.calls == []
+
+
+def test_deadline_is_checked_between_requests_and_chunks():
+    clock = iter([0.0])
+
+    def late():
+        return next(clock, 1000.0)
+
+    server = FakeTildaMcp()
+    with pytest.raises(NotSent, match="deadline"):
+        channel(server, clock=late).publish(item())
+    assert server.requests == []
+    ticks = iter([0.0, 0.0])
+    with pytest.raises(NotSent, match="deadline"):
+        channel(server, clock=lambda: next(ticks, 1000.0)).publish(item())
+    assert len(server.requests) == 1
 
 
 def test_call_is_appended_after_hash_check():
@@ -140,6 +218,7 @@ def test_unexpected_schema_stops_before_any_write(spoil):
     ("fake_create", 403, Rejected, "key_rejected"),
     ("fake_create", "timeout", Unknown, "create_no_reply"),
     ("fake_create", 500, Unknown, "create_server"),
+    ("fake_create", 408, Unknown, "create_server"),
     ("fake_create", "tool_error", Unknown, "create_tool_error"),
     ("fake_publish", 403, Unknown, "draft_left_key_rejected"),
     ("fake_publish", "connect", Unknown, "draft_left_network"),
@@ -167,13 +246,85 @@ def test_repeat_after_failed_publish_does_not_create_second_record():
 @pytest.mark.parametrize("url", [
     "https://evil.example/blog/tpost/p1-" + SLUG, "http://%s/blog/tpost/p1-%s" % (HOST, SLUG),
     "https://%s/blog/tpost/p1-chuzhoy" % HOST, "https://%s:8443/tpost/p1-%s" % (HOST, SLUG),
-    "https://user@%s/tpost/p1-%s" % (HOST, SLUG),
+    "https://user@%s/tpost/p1-%s" % (HOST, SLUG), "https://%s/blog/kuhni-%s" % (HOST, SLUG),
+    "https://%s/tpost/p1-kuhni-%s" % (HOST, SLUG), "https://%s/blog/\x00/p1-%s" % (HOST, SLUG),
+    "https://%s/blog\n/tpost/p1-%s" % (HOST, SLUG), "https://%s/бл/tpost/p1-%s" % (HOST, SLUG),
+    "https://%s/tpost/p1-%s?x=1" % (HOST, SLUG), "https://%s/tpost/p1-%s#x" % (HOST, SLUG),
 ])
 def test_foreign_address_is_not_taken(url):
     server = FakeTildaMcp()
     server.url = lambda _post: url
     with pytest.raises(Unknown, match="unexpected_url"):
         channel(server).publish(item())
+
+
+def test_address_without_draft_keeps_record_number():
+    server = FakeTildaMcp()
+    server.url = lambda _post: "https://evil.example/x"
+    with pytest.raises(UnknownNeedsHuman) as caught:
+        channel(server).publish(item())
+    assert caught.value.external_id == "p1"
+
+
+@pytest.mark.parametrize("base,url,expected", [
+    ("https://кухни.рф/blog/", "https://xn--h1adjxk.xn--p1ai/blog/tpost/p1-", "https://xn--h1adjxk.xn--p1ai/blog/tpost/p1-"),
+    ("https://www.client.example/blog/", "https://client.example/tpost/p1-", "https://client.example/tpost/p1-"),
+    ("https://client.example/blog/", "https://www.client.example/tpost/p1-", "https://www.client.example/tpost/p1-"),
+    ("https://кухни.рф/blog/", "/blog/tpost/p1-", "https://xn--h1adjxk.xn--p1ai/blog/tpost/p1-"),
+])
+def test_same_site_in_another_spelling(base, url, expected):
+    server = FakeTildaMcp()
+    server.url = lambda _post: url + SLUG
+    ch = tilda_mcp.TildaMcpChannel(KEY, zone="tilda.cc", project_id="5001", feed_id="77", public_base=base,
+                                   profile=PROFILE, transport=server.transport)
+    assert ch.publish(item()).url == expected + SLUG
+
+
+def test_address_that_ends_with_the_slug_itself_is_ours():
+    server = FakeTildaMcp()
+    server.url = lambda _post: BLOG + SLUG
+    assert channel(server).publish(item()).url == BLOG + SLUG
+
+
+def test_record_known_only_by_its_address_blocks():
+    server = FakeTildaMcp()
+    server.add("drugoi-alias", "Другое")["url"] = BLOG + "tpost/p1-" + SLUG
+    with pytest.raises(Unknown, match="post_already_exists"):
+        channel(server).publish(item())
+
+
+def test_strange_record_number_is_not_used():
+    server = FakeTildaMcp()
+    server.new_id = "p/1"
+    with pytest.raises(Unknown, match="create_without_id"):
+        channel(server).publish(item())
+    assert [name for name, _ in server.calls] == ["fake_list", "fake_create"]
+
+
+@pytest.mark.parametrize("cursor", [{"page": 2}, ["2"], 1.5])
+def test_strange_cursor_is_an_incomplete_list(cursor):
+    server = FakeTildaMcp()
+    server.cursor = cursor
+    with pytest.raises(Rejected, match="feed_incomplete"):
+        channel(server).publish(item())
+    assert server.created() == 0
+
+
+def test_too_many_records_is_an_incomplete_list(monkeypatch):
+    monkeypatch.setattr(tilda_mcp, "MAX_POSTS", 2)
+    server = FakeTildaMcp(page=2)
+    for i in range(4):
+        server.add("old-%d" % i, "Старое %d" % i)
+    with pytest.raises(Rejected, match="feed_incomplete"):
+        channel(server).publish(item())
+
+
+def test_strange_session_number_is_not_sent_back():
+    server = FakeTildaMcp()
+    server.session = "s" * 300
+    with pytest.raises(Rejected, match="http_404"):
+        channel(server).publish(item())
+    assert all("mcp-session-id" not in r.headers for r in server.requests)
 
 
 def test_oversized_reply_is_cut(monkeypatch):
@@ -252,7 +403,9 @@ def test_reconcile(monkeypatch):
     assert ch.reconcile(item(), attempt_started_at=start, now=later).outcome == NOT_FOUND
     post = server.add(SLUG, item().title, published=False)
     assert ch.reconcile(item(), attempt_started_at=start, now=later).outcome == AMBIGUOUS
-    post["published"], post["url"] = True, server.url(post)
+    post["url"] = server.url(post)
+    assert ch.reconcile(item(), attempt_started_at=start, now=later).outcome == AMBIGUOUS  # адрес есть, не вышла
+    post["published"] = True
     found = ch.reconcile(item(), attempt_started_at=start, now=later)
     assert found.outcome == FOUND and found.post.remote_status == "awaiting"
     server.add(SLUG + "-2", "Копия")
@@ -295,6 +448,25 @@ def test_publisher_shows_revoked_key_as_reason(db):
     assert row.status == "failed" and "tilda_mcp:key_rejected" in row.last_reason
 
 
+def test_revoked_key_does_not_burn_the_whole_queue(db):
+    server = FakeTildaMcp()
+    server.key = "another-key-0123456789"
+    cid = make_client(db, site="https://" + HOST)
+    first, second = new_article(db, cid, slug=SLUG), new_article(db, cid, slug="vtoraya")
+    ch = channel(server)
+    publisher(Source(site=lambda _cid: ch), FakeClock(), Alerts()).run_once()
+    assert sorted(pub(db, a).status for a in (first, second)) == ["failed", "pending"]
+
+
+def test_publisher_keeps_record_number_of_left_draft(db):
+    server = FakeTildaMcp()
+    server.fail["fake_publish"] = 500
+    p, _clock, aid = _run(db, server)
+    p.run_once()
+    row = pub(db, aid)
+    assert (row.status, row.external_id, row.needs_human) == ("unknown", "p1", True)
+
+
 def test_publisher_keeps_rows_waiting_while_switched_off(db, monkeypatch):
     monkeypatch.setenv("ECHO_TILDA_MCP", "off")
     server = FakeTildaMcp()
@@ -307,9 +479,12 @@ def test_probe_prints_tools_and_not_the_key(monkeypatch, capsys):
     server = FakeTildaMcp()
     real = tilda_mcp.McpClient
     monkeypatch.setattr(tilda_mcp, "McpClient", lambda zone, key: real(zone, key, transport=server.transport))
-    monkeypatch.setattr("sys.stdin", io.StringIO(KEY + "\n"))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO((KEY + "\n").encode())))
     assert tilda_mcp.main(["probe"]) == 0
     out = capsys.readouterr().out
     assert "fake_create" in out and KEY not in out and server.calls == []
-    monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
-    assert tilda_mcp.main(["probe"]) == 2
+    server.requests.clear()
+    for odd in (b"\n", b"\xff\xfe" * 20 + b"\n", b"k" * 100_000, b"key\x00" * 8, "ключ 🔑".encode()):
+        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(odd)))
+        assert tilda_mcp.main(["probe"]) == 2
+    assert server.requests == []

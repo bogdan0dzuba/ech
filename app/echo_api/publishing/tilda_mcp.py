@@ -9,7 +9,8 @@
 
 Порядок одной отправки: список инструментов, полный список записей потока (запись с нашим адресом или заголовком уже
 есть: не создаем), черновик, публикация, адрес вышедшей записи. Итог `awaiting`: «вышла» ставит публикатор после живой
-проверки страницы. Сбой после создания черновика это `unknown`, повтор вторую запись не создает.
+проверки страницы. Сбой после создания черновика это `unknown` с номером записи. Повтор не создает вторую запись, если
+сервер показывает черновик в списке; пределы этой защиты в docs/TILDA-PUBLISHER.md.
 
   python -m echo_api.publishing.tilda_mcp probe --zone tilda.cc   (ключ из stdin; только читает список инструментов)
 """
@@ -42,6 +43,7 @@ from .base import (
     ReconcileTooEarly,
     Rejected,
     Unknown,
+    UnknownNeedsHuman,
 )
 from .github_repo import AWAITING
 from .marker import sha256_text
@@ -52,7 +54,7 @@ ENDPOINTS = {"tilda.cc": "https://tilda.cc/api/mcp/", "tilda.kz": "https://tilda
 PROVIDER = "tilda_mcp"
 PROTOCOL = "2025-06-18"
 USER_AGENT = "EchoAI-Publisher/1.0"
-TOTAL_DEADLINE = 110.0  # секунд на один вызов канала (ARCHITECTURE.md: меньше 2 минут)
+TOTAL_DEADLINE = 110.0  # секунд на вызов; проверяется между запросами и кусками ответа (не на заголовках)
 WRITE_RESERVE = 40.0  # остаток, без которого черновик не создаем: на публикацию и адрес нужно время
 STEP_TIMEOUT = 30.0
 MAX_BODY = 4 * 1024 * 1024
@@ -60,6 +62,7 @@ MAX_PAGES = 50  # страниц списка; больше: список не �
 MAX_POSTS = 5000
 _KEY = re.compile(r"[\x21-\x7e]{16,512}")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_PRINTABLE = re.compile(r"[\x21-\x7e]+")
 
 
 def enabled() -> bool:
@@ -90,24 +93,25 @@ def open_key(blob: bytes, client_id, project_id: str) -> str:
 class Profile:
     """Как у сервера называются три действия с Потоком и их поля. `*_args`: наше имя -> имя аргумента инструмента.
 
-    list_args: feed, cursor (cursor можно не задавать); create_args: feed, title, alias, html, по желанию description и
-    date; publish_args: post. `*_key`: имена полей в ответах."""
+    list_args: feed, cursor; create_args: feed, title, alias, html, по желанию description и date; publish_args: post.
+    `*_key`: имена полей в ответах, все задаются явно: у каждой записи списка обязаны быть id, alias и title, в ответе
+    списка ключ следующей страницы (на последней пустой). Иначе список считаем непонятым и ничего не создаем."""
     list_tool: str
     create_tool: str
     publish_tool: str
     list_args: Mapping[str, str]
     create_args: Mapping[str, str]
     publish_args: Mapping[str, str]
-    posts_key: str = "posts"
-    next_key: str = "next_cursor"
-    id_key: str = "id"
-    alias_key: str = "alias"
-    title_key: str = "title"
-    url_key: str = "url"
-    published_key: str = "published"
+    posts_key: str
+    next_key: str
+    id_key: str
+    alias_key: str
+    title_key: str
+    url_key: str
+    published_key: str
 
     def __post_init__(self):
-        known = ((self.list_args, {"feed"}, {"cursor"}),
+        known = ((self.list_args, {"feed", "cursor"}, set()),
                  (self.create_args, {"feed", "title", "alias", "html"}, {"description", "date"}),
                  (self.publish_args, {"post"}, set()))
         if any(not need <= set(args) <= need | optional for args, need, optional in known):
@@ -123,8 +127,10 @@ def schema_problem(tools: Mapping[str, dict], profile: Profile) -> str:
             return name
         properties, required = schema.get("properties") or {}, schema.get("required") or []
         sent = set(args.values())
-        always = sent - ({args["cursor"]} if "cursor" in args else set())  # курсор в первом запросе не шлем
-        if not isinstance(properties, dict) or not sent <= set(properties) or not set(required) <= always:
+        always = sent - {args.get("cursor")}  # курсор в первом запросе не шлем
+        if not isinstance(properties, dict) or not isinstance(required, list) or not sent <= set(properties):
+            return name
+        if not all(isinstance(r, str) and r in always for r in required):
             return name
     return ""
 
@@ -190,7 +196,9 @@ class McpClient:
                     raise McpFailure("http_%d" % status, sent=False)
                 if response.headers.get("content-encoding", "identity") != "identity":
                     raise McpFailure("compressed_reply", sent=True)
-                self._session = response.headers.get("mcp-session-id", self._session)[:200]
+                session = response.headers.get("mcp-session-id", "")
+                if _PRINTABLE.fullmatch(session) and len(session) <= 200:
+                    self._session = session
                 if notify:
                     return None
                 return self._reply(response, self._id)
@@ -220,23 +228,20 @@ class McpClient:
                 elif not line and data:
                     message = _parse(b"\n".join(data))
                     data = []
-                    if isinstance(message, dict) and message.get("id") == request_id:
+                    if _answers(message, request_id):
                         return _result(message)
         if not stream:
             message = _parse(buffer)
-            if isinstance(message, dict) and message.get("id") == request_id:
+            if _answers(message, request_id):
                 return _result(message)
         raise McpFailure("bad_reply", sent=True)
 
     def _start(self) -> None:
         if self._ready:
             return
-        try:
-            self._send("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                                      "clientInfo": {"name": "echo-ai-publisher", "version": "1"}})
-            self._send("notifications/initialized", None, notify=True)
-        except McpFailure as e:
-            raise McpFailure(e.code, sent=False) from None  # до инструментов дело не дошло: записи нет
+        self._send("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                  "clientInfo": {"name": "echo-ai-publisher", "version": "1"}})
+        self._send("notifications/initialized", None, notify=True)
         self._ready = True
 
     def tools(self) -> dict[str, dict]:
@@ -267,7 +272,7 @@ class McpClient:
             blocks = result.get("content")
             text = next((b.get("text") for b in blocks if isinstance(b, dict) and b.get("type") == "text"),
                         None) if isinstance(blocks, list) else None
-            data = _parse(text.encode("utf-8")) if isinstance(text, str) else None
+            data = _parse(text.encode("utf-8", "replace")) if isinstance(text, str) else None
         if not isinstance(data, dict):
             raise McpFailure("bad_reply", sent=True)
         return data
@@ -278,6 +283,11 @@ def _parse(raw: bytes):
         return json.loads(raw)
     except (ValueError, RecursionError):
         return None
+
+
+def _answers(message, request_id: int) -> bool:
+    """Ответ на наш запрос. Встречный запрос сервера тоже несет id, но у него есть `method`."""
+    return isinstance(message, dict) and message.get("id") == request_id and "method" not in message
 
 
 def _result(message: dict) -> dict:
@@ -302,11 +312,19 @@ def _code(value: str) -> str:
     return "tilda_mcp:" + value
 
 
-def _address_of(url: str, slug: str) -> bool:
-    """Последняя часть адреса это наш slug или `<id>-<slug>` (как у записей Тильды `/tpost/<id>-<slug>`); номер после
-    slug не считается: так выглядит вторая запись с тем же адресом."""
-    tail = url.split("?")[0].split("#")[0].rstrip("/").rsplit("/", 1)[-1]
-    return tail == slug or bool(re.fullmatch("[A-Za-z0-9]+-" + re.escape(slug), tail))
+def _address_of(path: str, slug: str) -> bool:
+    """Путь ведет на наш slug: последняя часть равна ему, либо это запись Тильды `/tpost/<id>-<slug>`. Более длинный
+    чужой slug (`/tpost/<id>-kuhni-<slug>`) не подходит: id не содержит дефиса."""
+    path = path.rstrip("/")
+    return path.rsplit("/", 1)[-1] == slug or bool(re.search("/tpost/[A-Za-z0-9]+-" + re.escape(slug) + "$", path))
+
+
+def _host(name: str | None) -> str:
+    """Имя сайта для сравнения: кириллическое в виде xn--, `www.` тот же сайт. Не разобралось: пусто."""
+    try:
+        return (name or "").lower().encode("idna").decode("ascii").removeprefix("www.")
+    except UnicodeError:
+        return ""
 
 
 def _before_write(e: McpFailure):
@@ -344,15 +362,16 @@ class TildaMcpChannel:
             raise ValueError("Тильда: нужен https-адрес блога на сайте")
         self._key, self._zone = key, zone
         self._project, self._feed = str(project_id), str(feed_id)
-        self._base, self._host = public_base.rstrip("/") + "/", parts.hostname.lower()
+        self._base, self._host = public_base.rstrip("/") + "/", _host(parts.hostname)
         self._profile = profile
         self._options = {"transport": transport, "budget": budget, "clock": clock}
+        self._blocked = ""  # ключ или инструменты не годятся: остальные строки этого прохода не берем
 
     def target(self) -> str:
         return "tilda:mcp:%s:%s" % (self._project, self._feed)
 
     def ready(self) -> str:
-        return "" if enabled() else "tilda_mcp_off"
+        return self._blocked if enabled() else "tilda_mcp_off"
 
     def close(self) -> None:
         pass
@@ -370,10 +389,15 @@ class TildaMcpChannel:
         try:
             try:
                 if schema_problem(client.tools(), self._profile):
+                    self._blocked = "tilda_mcp_schema_mismatch"
                     raise Rejected(_code("schema_mismatch"))
                 posts = self._posts(client)
             except McpFailure as e:
+                if e.code == "key_rejected":
+                    self._blocked = "tilda_mcp_key_rejected"
                 raise _before_write(e) from None
+            except (AttributeError, KeyError, TypeError, ValueError):  # странный ответ: записи еще не было
+                raise Rejected(_code("bad_reply")) from None
             if any(self._same(post, item) for post in posts):
                 raise Unknown(_code("post_already_exists"))
             if client.remaining() < WRITE_RESERVE:
@@ -402,33 +426,39 @@ class TildaMcpChannel:
         return post_id
 
     def _release(self, client: McpClient, item: Outgoing, post_id: str) -> str:
-        """Публикует черновик и отдает адрес. Любой сбой здесь unknown: запись в потоке уже есть."""
+        """Публикует черновик и отдает адрес. Любой сбой здесь unknown с номером записи: она в потоке уже есть."""
         try:
             data = client.call(self._profile.publish_tool, {self._profile.publish_args["post"]: post_id})
             url = data.get(self._profile.url_key)
             if not url:
                 url = next((p.url for p in self._posts(client) if p.id == post_id), "")
         except McpFailure as e:
-            raise Unknown(_code("draft_left_" + e.code)) from None
+            raise UnknownNeedsHuman(_code("draft_left_" + e.code), external_id=post_id) from None
         url = self._public(url, item.slug)
         if not url:
-            raise Unknown(_code("unexpected_url"))
+            raise UnknownNeedsHuman(_code("unexpected_url"), external_id=post_id)
         return url
 
     def _public(self, url, slug: str) -> str:
-        """Адрес записи на сайте клиента: https, его хост, в конце наш slug. Иначе пусто."""
+        """Адрес записи на сайте клиента, собранный заново из проверенных частей: https, его хост, наш slug. Иначе
+        пусто. Пробелы, управляющие и не латинские знаки в пути не берем."""
         if not isinstance(url, str) or not url or len(url) > 900:
             return ""
         try:
-            full = urljoin(self._base, url)
-            parts = urlsplit(full)
+            parts = urlsplit(urljoin(self._base, url))
             port = parts.port
         except ValueError:
             return ""
-        if parts.scheme != "https" or (parts.hostname or "").lower() != self._host or "@" in parts.netloc:
+        host = _host(parts.hostname)
+        if parts.scheme != "https" or host != self._host or "@" in parts.netloc or port not in (None, 443):
             return ""
-        ours = _address_of(parts.path, slug)
-        return full if ours and port in (None, 443) and not parts.query and not parts.fragment else ""
+        # urlsplit молча выкидывает перевод строки и табуляцию, поэтому знаки проверяются и в присланной строке
+        if parts.query or parts.fragment or any(c <= " " or c == "\x7f" for c in url):
+            return ""
+        if not _PRINTABLE.fullmatch(parts.path) or not _address_of(parts.path, slug):
+            return ""
+        www = "www." if (parts.hostname or "").lower().startswith("www.") else ""
+        return "https://" + www + host + parts.path
 
     def _posts(self, client: McpClient) -> list[Post]:
         """Все записи потока, черновики тоже. Не дочитали до конца: отказ, «записи нет» из части списка не выводим."""
@@ -441,8 +471,11 @@ class TildaMcpChannel:
                 args[names["cursor"]] = cursor
             data = client.call(p.list_tool, args)
             listed = data.get(p.posts_key)
-            if not isinstance(listed, list) or not all(isinstance(x, dict) for x in listed):
+            if not isinstance(listed, list) or len(listed) > MAX_POSTS:
                 raise McpFailure("bad_reply", sent=False)
+            need = (p.id_key, p.alias_key, p.title_key)
+            if p.next_key not in data or not all(isinstance(x, dict) and all(k in x for k in need) for x in listed):
+                raise McpFailure("fields_mismatch", sent=False)
             for x in listed:
                 published = x.get(p.published_key)
                 posts.append(Post(str(x.get(p.id_key) or ""), str(x.get(p.alias_key) or ""),
@@ -451,7 +484,7 @@ class TildaMcpChannel:
             cursor = data.get(p.next_key)
             if not cursor:
                 return posts
-            if "cursor" not in names or not isinstance(cursor, (str, int)) or cursor in seen or len(posts) >= MAX_POSTS:
+            if not isinstance(cursor, (str, int)) or cursor in seen or len(posts) >= MAX_POSTS:
                 break
             seen.add(cursor)
         raise McpFailure("feed_incomplete", sent=False)
@@ -460,7 +493,7 @@ class TildaMcpChannel:
     def _same(post: Post, item: Outgoing) -> bool:
         """Наш адрес, его вариант с номером или тот же заголовок: вторую запись не создаем, решает человек."""
         alias = re.compile(re.escape(item.slug) + r"(-\d+)?")
-        return (bool(alias.fullmatch(post.alias)) or _address_of(post.url, item.slug)
+        return (bool(alias.fullmatch(post.alias)) or _address_of(post.url.split("?")[0], item.slug)
                 or post.title.strip().casefold() == item.title.strip().casefold())
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
@@ -489,7 +522,8 @@ def main(argv=None) -> int:
     parser.add_argument("command", choices=["probe"])
     parser.add_argument("--zone", choices=sorted(ENDPOINTS), default="tilda.cc")
     args = parser.parse_args(argv)
-    key = sys.stdin.readline().strip()  # не аргумент и не переменная: не видно в списке процессов и истории
+    # не аргумент и не переменная: не видно в списке процессов и истории; не UTF-8 дает отказ, а не трассировку
+    key = sys.stdin.buffer.readline(2048).decode("ascii", "replace").strip()
     if not _KEY.fullmatch(key):
         print("ключ не принят: ожидается одна строка без пробелов", file=sys.stderr)
         return 2
@@ -503,7 +537,8 @@ def main(argv=None) -> int:
         client.close()
     shown = [{"name": t["name"], "description": t.get("description"), "inputSchema": t.get("inputSchema")}
              for t in tools.values()]
-    print(json.dumps(shown, ensure_ascii=False, indent=2))
+    text = json.dumps(shown, ensure_ascii=False, indent=2)
+    print(text.encode("utf-8", "replace").decode("utf-8"))  # одиночный суррогат от сервера не роняет вывод
     return 0
 
 

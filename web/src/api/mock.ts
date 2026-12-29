@@ -5436,6 +5436,31 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoThreadsApp = { ...demoThreadsApp, configured: false, app_id: null, updated_at: null };
       return { ...demoThreadsApp };
     },
+    async getEngineState() {
+      needSuper();
+      await delay(150);
+      return {
+        generated_at: new Date().toISOString(),
+        clients: { total: 13, deleted: 1, failed: 0 },
+        connections: {
+          yandex: { active: 6, needs_action: 1, revoked: 2, none: 4 },
+          google: { active: 5, needs_action: 0, revoked: 0, none: 8 },
+        },
+        site: { connected: 5, action_required: 3, developer_pending: 1, error: 1, no_site: 3 },
+        channels: { tg: 2, vk: 1, threads: 0 },
+        sources: {
+          goals: { ok: 4, no_data: 4, not_connected: 5 },
+          indexing: { ok: 5, error: 1, no_data: 2, not_connected: 5 },
+          speed: { ok: 8, no_data: 2, not_connected: 3 },
+        },
+        publications: { statuses: { published: 19, pending: 48 }, publisher: "on" as const, restore_check: 0, alerts_pending: 0 },
+        attention: { unknown: 0, unknown_needs_human: 0, failed: 1, awaiting_needs_human: 0, revision_requested: 2, rejected: 0 },
+        jobs: {
+          total: 20, known: 20, silent: [],
+          failing: [{ title: "Операции банка в «Финансах»", errors: 4, overdue: true, last_ok_at: new Date(Date.now() - 8 * 3600_000).toISOString() }],
+        },
+      };
+    },
     async getVkKey() {
       needAdmin();
       await delay(150);

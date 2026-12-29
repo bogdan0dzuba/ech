@@ -4574,6 +4574,22 @@ export interface AccessLink {
   url?: string;
 }
 
+/** «Состояние движка» (Issue #1100). Везде счетчики: ни имен, ни адресов, ни id клиентов. */
+export interface EngineState {
+  generated_at: string;
+  clients: { total: number; deleted: number; failed: number };
+  connections: Record<"yandex" | "google", { active: number; needs_action: number; revoked: number; none: number }>;
+  /** Состояние подключения сайта (publish_connection) и no_site. */
+  site: Record<string, number>;
+  channels: Record<string, number>;
+  sources: Record<"goals" | "indexing" | "speed", Record<string, number>>;
+  publications: { statuses: Record<string, number>; publisher: "on" | "off" | "hold"; restore_check: number; alerts_pending: number };
+  attention: Record<"unknown" | "unknown_needs_human" | "failed" | "awaiting_needs_human" | "revision_requested" | "rejected", number>;
+  jobs: { total: number; known: number; failing: (EngineJob & { overdue: boolean })[]; silent: EngineJob[] };
+}
+
+export interface EngineJob { title: string; errors: number; last_ok_at: string | null }
+
 export interface Api {
   /** Клиент API для экрана одного кабинета: когда вкладка покажет другой, новых запросов он не шлет (Issue #1269). */
   forScreen?(view: { client: string; support: boolean }): Api;
@@ -5083,6 +5099,8 @@ export interface Api {
   setNotifyBotToken(token: string): Promise<NotifyBot>;
   /** DELETE /api/admin/telegram-bot: только super_admin. */
   removeNotifyBot(): Promise<void>;
+  /** GET /api/admin/engine: состояние платформы одними счетчиками, только super_admin. */
+  getEngineState(): Promise<EngineState>;
   /** /api/admin/vk-key: смотреть может раздел «Ключи ИИ», менять только super_admin. */
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;

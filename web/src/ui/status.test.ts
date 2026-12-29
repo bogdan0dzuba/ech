@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ArticleStatus, ArticleSummary, PublishTarget } from "../api/types";
-import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending, workBadge } from "./status";
+import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText, releaseStopText, serverPending, workBadge } from "./status";
 
 const fmt = (iso: string) => `d(${iso})`;
 const D = "2026-12-20T09:00:00Z";
@@ -29,7 +29,7 @@ describe("articleDateCaption (A-UI-01)", () => {
     expect(articleDateCaption("scheduled", D, fmt, { ready: false, kind: "blog", reason: "no_access" }, true)).toBe("Не выйдет, пока не подключен блог");
   });
   it("выпуск стоит: дату не обещаем", () => {
-    expect(articleDateCaption("approved", D, fmt, null, false, "index")).toBe("Готова, ждет выпуска");
+    expect(articleDateCaption("approved", D, fmt, null, false, "index")).toBe("Готова, выпуск приостановлен");
     expect(articleDateCaption("approved", D, fmt, null, true, "publisher")).toBe("Готова, ждет выпуска");
     expect(articleDateCaption("approved", D, fmt, null, true, "merge")).toBe("Готова, ждет чисел сайта");
     expect(articleDateCaption("approved", D, fmt, null, false, "merge")).toBe(`Придет запросом в GitHub: d(${D})`);
@@ -168,5 +168,22 @@ describe("ответ «где выходят статьи» и площадка 
     expect(publishBlocked("scheduled", manual)).toBe(false);
     expect(articleBadge("scheduled", manual).label).toBe("Поставьте на сайт");
     expect(publishBlockText({ ready: false, kind: "blog", reason: "place_unknown" })).toMatch(/Откройте «Подключение блога» и нажмите главную кнопку подключения/);
+  });
+});
+
+describe("releaseStopText: причина остановки из-за Google", () => {
+  const text = (over: object, one = false) => releaseStopText("index", { why: "share", checking: true, next_check: null, then_merge: false, ...over }, (x) => x, one);
+  it("без известного дня и ручного приема о них молчит", () => {
+    expect(text({}, true)).toBe("Статья готова, но ее выпуск приостановлен: Google взял в поиск мало страниц сайта. Проверяем раз в день. Ограничение снимется, когда Google возьмет больше страниц.");
+  });
+  it("проверка не идет: не обещаем ни дня, ни снятия", () => {
+    const t = text({ checking: false, then_merge: true });
+    expect(t).toMatch(/само ограничение не снимется/);
+    expect(t).not.toMatch(/Проверяем|возьмет|GitHub/);
+  });
+  it.each([["recent", /последних статей\. Проверяем.*больше последних статей/], ["both", /мало страниц сайта и не взял/], ["low", /мало страниц/], ["unchecked", /еще не все.*достаточно страниц/], ["stale", /нет свежей/], ["no_data", /еще не проверены/]])("%s: своя причина", (why, re) => expect(text({ why })).toMatch(re));
+  it("старый ответ или незнакомая причина: прежняя общая фраза", () => {
+    for (const x of [undefined, null, { why: "new", checking: true, next_check: null, then_merge: false }]) expect(releaseStopText("index", x as never, (d) => d)).toMatch(/^Новые статьи пока не выходят/);
+    expect(releaseStopText("paused", null, (d) => d)).toMatch(/на паузе/);
   });
 });

@@ -6,12 +6,17 @@ place: место публикации не готово, ход за челов
 setup: подключение доделываем мы; paused: выпуск на паузе; index: запрет новых статей (page_watch_gate);
 publisher: публикатор стоит;
 merge: запрос статьи (PR) в репозитории принимает владелец сайта. None: ничего из этого не мешает."""
-from datetime import datetime
+from datetime import datetime, time, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import connections as conns
 from echo_api import page_watch_gate, publish_connection, service_hold
-from echo_api.models import Client, Publication
+from echo_api import site_health as sh
+from echo_api.models import Client, PageWatch, Publication, Site
+
+DAILY_AT = time(6, 30)  # суточный проход, ops/systemd/echo-token-health.timer
 
 
 def reason(db: Session, client: Client, now: datetime) -> str | None:
@@ -31,6 +36,41 @@ def reason(db: Session, client: Client, now: datetime) -> str | None:
     if connection["publisher"] != "on":
         return "publisher"
     return "merge" if connection["merge"] == "manual" else None
+
+
+def index_detail(db: Session, client: Client, now: datetime) -> dict:
+    """Подробность причины index для кабинета: почему именно и что дальше.
+    why: share (Google взял мало страниц), recent (не берет последние статьи), both; запрет одного владельца проекта:
+    low (страниц мало), unchecked (проверены не все), stale (свежей проверки нет), no_data (проверки не было).
+    checking: проверка включена и Google доступен: только тогда ограничение может сняться само.
+    next_check: день ближайшего прохода по Москве; None: проверка не идет или прошлый проход пропущен, даты не знаем.
+    then_merge: и без ограничения запрос каждой статьи в репозитории принимает человек."""
+    row = db.get(PageWatch, client.id, populate_existing=True)
+    if row is None:  # запрет сняли между двумя чтениями
+        return {"why": "stale", "checking": False, "next_check": None, "then_merge": False}
+    by = page_watch_gate.held_by(row)
+    if by:
+        why = "both" if len(by) > 1 else by[0]
+    elif row.gate_at is None:
+        why = "no_data"
+    elif row.gate_at < now - page_watch_gate.GATE_FRESH:
+        why = "stale"
+    else:
+        why = row.gate_reason if row.gate_reason in ("low", "unchecked") else "stale"
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    checking = row.enabled and sh.gsc_closed(site, conns.get(db, client.id, provider=conns.GOOGLE)) is None
+    day = _next_pass(row.run_at, now) if checking else None
+    return {"why": why, "checking": checking, "next_check": day.isoformat() if day else None,
+            "then_merge": publish_connection.status(db, client.id)["merge"] == "manual"}
+
+
+def _next_pass(run_at: datetime | None, now: datetime):
+    """День первого суточного прохода после прошлого. Прошел этот день без прохода: сбой, срока не называем."""
+    if run_at is None:
+        return None
+    last = run_at.astimezone(sh.MSK)
+    day = last.date() if last.time() < DAILY_AT else last.date() + timedelta(days=1)
+    return day if day >= now.astimezone(sh.MSK).date() else None
 
 
 def concerns(pub: Publication | None) -> bool:

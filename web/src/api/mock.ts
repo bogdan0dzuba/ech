@@ -209,6 +209,7 @@ import {
   type TotpState,
   type TotpVerifyResult,
   type PublishConnection,
+  type IndexStop,
   type ReleaseStop,
   type PublishConnectionCheck,
   type PublishHandoff,
@@ -2177,6 +2178,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     if (pc.state !== "connected") return "place";
     return pc.merge === "manual" ? "merge" : null;
   };
+  const indexStop = (stopped: ReleaseStop | null): { stopped_index?: IndexStop } =>
+    stopped === "index" ? { stopped_index: { why: "share", checking: true, next_check: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), then_merge: publishConnection().merge === "manual" } } : {};
   const publishConnectionCore = (): PublishConnection => {
     const site = state.site;
     const base = { handoff: handoff?.mode ?? null, handoff_at: handoff?.at ?? null, blog_place: site?.blog_place ?? null, blog_url: site?.blog_url ?? null };
@@ -4165,7 +4168,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getAutoAccept() {
       need();
-      return { enabled: demoAutoAccept, turned_off: !demoAutoAccept, can_enable: !demoAutoAccept, stopped: releaseStop() }; // в демо режим выключен владельцем: видны все действия
+      return { enabled: demoAutoAccept, turned_off: !demoAutoAccept, can_enable: !demoAutoAccept, stopped: releaseStop(), ...indexStop(releaseStop()) }; // в демо режим выключен владельцем: видны все действия
     },
     async setAutoAccept(on) {
       need();
@@ -4177,7 +4180,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       const a = state.articles.find((x) => x.id === id);
       if (!a) throw new ApiRequestError("not_found", 404);
-      return withAnnouncements(a);
+      const stopped = a.status === "approved" || (demoAutoAccept && a.status === "in_review") ? releaseStop() : null;
+      return { ...withAnnouncements(a), ...(demoAutoAccept && a.status === "in_review" ? { auto_accept: true } : {}), ...(stopped === "index" ? { stopped, ...indexStop(stopped) } : {}) };
     },
     async repostAnnouncement(id) { // в демо вышедших анонсов нет
       need();

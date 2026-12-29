@@ -7,7 +7,7 @@ import { clientDecides as clientReviews, decides, isSeat } from "../roles";
 import { errorText } from "../errors";
 import { articleSiteNote } from "../repoAccess";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
-import { articleDateCaption, AUTO_ACCEPT_BADGE, needsDecision, RELEASE_STOP_NOTE, releaseStatus, releaseStopLink, workBadge } from "../ui/status";
+import { articleDateCaption, AUTO_ACCEPT_BADGE, needsDecision, releaseStatus, releaseStopLink, releaseStopText, workBadge } from "../ui/status";
 import "../styles/articles.css";
 import { BlogStatusLine } from "./BlogConnect";
 import { byDate, byTitle, FindAndSort, ListTools, PickRow, titleHas } from "./articles/ListTools";
@@ -107,6 +107,7 @@ export default function Articles() {
   const seat = session?.state.status === "ready" && isSeat(session.state.me);
   // место не готово: об этом говорит строка подключения с кнопкой, второй раз не повторяем
   const stopped = auto.status === "ready" ? auto.data?.stopped ?? null : null;
+  const stopText = stopped && releaseStopText(stopped, auto.status === "ready" ? auto.data?.stopped_index : null, fmtDate);
   const stopLink = stopped && releaseStopLink(stopped, team);
   const clientDecides = canEnable || (auto.status === "ready" && auto.data?.turned_off === true);
   const selected = filter ?? (waiting && !hold ? "review" : "all");
@@ -133,7 +134,7 @@ export default function Articles() {
         ? canDecide
           ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения.${clientDecides ? " Без вашего согласия ничего не публикуется." : ""}`
           : `${plural(waiting, "статья", "статьи", "статей")} на согласовании у ${byClient ? "клиента" : "владельца проекта"}.`
-        : stopped ? (stopped === "place" && !seat ? null : RELEASE_STOP_NOTE[stopped])
+        : stopped ? (stopped === "place" && !seat ? null : stopText)
         : autoOn ? "Статьи выходят на сайт сами после проверки."
         : canDecide ? "Вы утверждаете статью, потом она выходит по расписанию." : "Здесь видны статьи и их статусы.";
   return (
@@ -142,7 +143,7 @@ export default function Articles() {
       <PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} />
       {!drafts && <section className="article-bar" aria-label="Согласование статей">
         {sub && <p data-release-stop={!hold && waiting === 0 ? stopped ?? undefined : undefined}>{sub}</p>}
-        {!hold && waiting > 0 && stopped && stopped !== "place" && <p data-release-stop={stopped}>{RELEASE_STOP_NOTE[stopped]}</p>}
+        {!hold && waiting > 0 && stopped && stopped !== "place" && <p data-release-stop={stopped}>{stopText}</p>}
         {!hold && stopLink && canDecide && <Link className="btn sm" to={stopLink}>Подробнее</Link>}
         {canDecide && !hold && <>
           <ApproveAll items={mine} hidden={mine.some((a) => !shown.includes(a))} onDone={(text) => { setProblem(text); q.retry(); }} />

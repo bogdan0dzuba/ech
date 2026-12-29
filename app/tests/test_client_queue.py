@@ -315,12 +315,17 @@ def test_cabinet_names_one_reason_and_publisher_agrees(db, monkeypatch):
 
     assert told() == "index"
     assert articles_routes.get_auto_accept(SimpleNamespace(client=client), db)["stopped"] == "index"
+    detail = {"why": "share", "checking": False, "next_check": None, "then_merge": False}
+    cur = SimpleNamespace(client=client)
+    assert articles_routes.get_auto_accept(cur, db)["stopped_index"] == detail
+    assert articles_routes._card(db, cur, db.get(Article, aid))["stopped_index"] == detail
     assert taken(db) == 0
     db.get(PageWatch, cid).enabled = False  # проверка страниц выключена, а запрет держит (docs/PAGE-WATCH.md, раздел 3)
     assert told() == "index" and taken(db) == 0
     client = db.get(Client, cid)
     client.publishing_paused_at = T0
     assert told() == "paused"
+    assert "stopped_index" not in articles_routes.get_auto_accept(SimpleNamespace(client=client), db)
     client.publishing_paused_at = None
     db.get(PageWatch, cid).auto_state = None
     assert told() is None
@@ -361,3 +366,42 @@ def test_manual_section_has_no_stop(db, monkeypatch):
     monkeypatch.setattr(publish_connection, "status", lambda *a: {
         "state": "manual", "reason": "manual_section", "format_wait": None, "publisher": "off", "merge": None})
     assert release_stop.reason(db, db.get(Client, cid), T0) is None
+
+
+@pytest.mark.parametrize("fields, why", [
+    ({"auto_state": "held"}, "share"), ({"recent_state": "held"}, "recent"),
+    ({"auto_state": "held", "recent_state": "held", "hold_new": True}, "both"),
+    ({"hold_new": True}, "no_data"),
+    ({"hold_new": True, "gate_state": "closed", "gate_reason": "low", "gate_at": T0}, "low"),
+    ({"hold_new": True, "gate_state": "closed", "gate_reason": "unchecked", "gate_at": T0}, "unchecked"),
+    ({"hold_new": True, "gate_state": "closed", "gate_reason": "low", "gate_at": T0 - timedelta(days=4)}, "stale"),
+    ({"hold_new": True, "gate_state": "open", "gate_at": T0 - timedelta(days=4)}, "stale"),
+    ({"gate_state": "open", "gate_at": T0}, "stale"), (None, "stale")])  # запрет сняли между двумя чтениями
+def test_index_detail_names_the_rule(db, fields, why):
+    cid = make_client(db)
+    if fields is not None:
+        db.add(PageWatch(client_id=cid, **fields))
+    db.commit()
+    got = release_stop.index_detail(db, db.get(Client, cid), T0)
+    assert got == {"why": why, "checking": False, "next_check": None, "then_merge": False}
+
+
+@pytest.mark.parametrize("ago, enabled, closed, day", [
+    (timedelta(hours=5), True, None, 1),  # проход был сегодня в 07:00 по Москве: следующий завтра
+    (timedelta(hours=9), True, None, 0),  # ручной проход ночью, в 03:00: ближайший сегодня утром
+    (timedelta(hours=20), True, None, 0),  # вчера вечером: ближайший сегодня
+    (timedelta(days=2), True, None, None),  # проход пропущен: дня не обещаем
+    (None, True, None, None),
+    (timedelta(hours=5), False, None, None), (timedelta(hours=5), True, "action_required", None)])
+def test_index_detail_next_check(db, monkeypatch, ago, enabled, closed, day):
+    make_client(db, slug="other", site="https://other.example")
+    cid = make_client(db)
+    db.add(PageWatch(client_id=cid, enabled=enabled, auto_state="held", run_at=T0 - ago if ago else None))
+    db.commit()
+    asked = []
+    monkeypatch.setattr(release_stop.sh, "gsc_closed", lambda site, conn: asked.append(site) or closed)
+    monkeypatch.setattr(publish_connection, "status", lambda *a: {"merge": "manual"})
+    got = release_stop.index_detail(db, db.get(Client, cid), T0)
+    assert all(site is not None and site.client_id == cid for site in asked)
+    assert got["checking"] is (enabled and closed is None) and got["then_merge"] is True
+    assert got["next_check"] == (None if day is None else (T0.date() + timedelta(days=day)).isoformat())

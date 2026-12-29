@@ -437,10 +437,8 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.match(priv, /Редакция от 29\.12\.2026/);
   assert.match(priv, /Яндекс Метрика<\/b> \(с Вебвизором\)/);
   assert.match(priv, /Данные получает Яндекс/);
-  // решение 1853: передача фраз из запросов Вебмастера названа до ее включения
-  assert.match(priv, /общие фразы об услугах, отобранные из поисковых запросов/);
   assert.match(priv, /кроме данных Яндекс Метрики: их хранит Яндекс/);
-  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-29</);
+  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-28</);
   // счетчик отключен: ни политика, ни контакты о Метрике не говорят
   const offDir = build({ METRIKA_ID: 'off' }).out;
   assert.ok(!/Метрик/.test(read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0]));

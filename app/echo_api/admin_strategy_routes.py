@@ -19,7 +19,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import access, phrases_export, strategy_steps
+from echo_api import access, strategy_steps
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy as st
@@ -79,14 +79,12 @@ def topics_get(client_id: str, admin: Admin = Depends(require_clients), db: Sess
 @router.get("/{client_id}/webmaster-queries")
 def webmaster_queries_get(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     """Популярные запросы Яндекс Вебмастера клиента (Issue #679) на экране «Набор тем»: только просмотр сотрудником.
-    Выгрузки файлом нет: наружу запросы выводит только queries_export, у внешних клиентов через маску
-    phrases_export. sent: сколько фраз подготовлено автору тем в последний раз."""
+    Выгрузки файлом нет: наружу запросы выводит только queries_export, у внешних клиентов только через маску."""
     cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)
     body = wq.view(db, cid)
     body["candidates"] = wq.candidates(db, cid, svc.known_topic_keys(db, cid))  # кандидаты тем (#679, решение 980)
-    body["sent"] = phrases_export.sent(db, cid)
     return reply(body)
 
 

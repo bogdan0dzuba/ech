@@ -48,14 +48,14 @@
 | Сервер и чужие адреса | наружу только на публичные адреса, ответ ограничен по размеру и времени | `site_probe.py`, `publishing/wordpress.py` | `test_site_probe.py`, `test_publishing_wordpress.py` |
 | Публикация | хеш согласованного равен хешу выходящего, один захват, неизвестный исход не повторяется | `publishing/` | `test_publisher.py`, `test_publisher_restore.py`, `test_repo_auto_merge.py` (слияние PR статьи) |
 | Репозиторий сайта | репозитории продукта не привязываются | `gh_guard.py`, `github_app.py` | `test_gh_guard.py`, `test_github_app.py` |
-| Персональные данные и модель | из анкеты за границу уходит только облачный бриф после одобрения владельца; еще уходят правки клиента, план тем, страницы сайта, запросы Вебмастера двух наших сайтов и общие фразы об услугах из запросов остальных после маски, чем каждый ограничен, ниже | `pii.py`, `brief.py`, `content_input.py`, `generation_input.py`, `publishing/attention.py`, `queries_export.py`, `phrases_export.py` | `test_brief_public.py`, `test_brief_export.py`, `test_content_input.py`, `test_strategy_generation_input.py`, `test_publication_attention.py`, `test_queries_export.py`, `test_phrases_export.py` |
+| Персональные данные и модель | из анкеты за границу уходит только облачный бриф после одобрения владельца; еще уходят правки клиента, план тем и страницы сайта, чем каждый ограничен, ниже | `pii.py`, `brief.py`, `content_input.py`, `generation_input.py`, `publishing/attention.py`, `queries_export.py` | `test_brief_public.py`, `test_brief_export.py`, `test_content_input.py`, `test_strategy_generation_input.py`, `test_publication_attention.py`, `test_queries_export.py` |
 | Код и сервер | сервер меняют только workflow из main после обязательных проверок и приемок | `.github/workflows/`, `ops/` | «Приемка», `bootstrap`, `test_check_workflow_secrets.py` |
 
 Что уходит авторам статей (модели и закрытый GitHub за границей) помимо брифа:
 - правки клиента: свободный текст, самый вероятный путь для персональных данных. Комментарий, в котором `pii.kinds` что-то нашел, не выгружается;
 - план тем: тема с находкой `pii.kinds` в план не идет;
 - страницы сайта клиента: адрес и заголовки уже открытых страниц, поиск персональных данных по ним не идет;
-- запросы Вебмастера: только lida-ai.ru и echo-ai.tech, после повторного поиска персональных данных (решение 1470). Для внешних клиентов готова маска (`query_mask.py`, `test_query_mask.py`), передача не включена (решение 1806).
+- запросы Вебмастера: не уходят ни у кого, выключатель `ECHO_WM_QUERIES_EXPORT` по умолчанию `off` (решение 1853). Маска персональных данных разрешения не дает: условия Яндекса ограничивают передачу самих данных.
 
 Поиск не гарантия.
 В правках клиента проходит ФИО строчными буквами, в том числе с отчеством; в плане тем словарь имен выключен и проходят имя с фамилией даже с заглавных.

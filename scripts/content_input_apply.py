@@ -33,10 +33,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_public_content import PUBLIC_CLIENTS  # noqa: E402  публичные клиенты в ech-content не лежат
 
-FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv", "improve-tasks.json", "topic-phrases.txt")  # те же имена и порядок, что app/echo_api/content_input.py
+FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv", "improve-tasks.json")  # те же имена и порядок, что app/echo_api/content_input.py
 # Запросы Вебмастера коммитятся отдельно и первыми: их отзыв не должен ждать, пока исправят бриф, отклоненный правилами.
 # Задания на заголовки тоже отдельно: они не зависят от брифа, а снятое разрешение должно убрать их сразу.
-ALONE = ("queries-yandex.tsv", "topic-phrases.txt", "improve-tasks.json")
+ALONE = ("queries-yandex.tsv", "improve-tasks.json")
 GROUPS = (*((name,) for name in ALONE), tuple(name for name in FILES if name not in ALONE))
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MARK_PREFIX = "# plan_sha="

@@ -272,7 +272,8 @@ jobs:
           ops/test-echo-ctl-numbers.sh
           ops/test-echo-ctl-metrika-probe.sh
           ops/test-echo-ctl-publisher-status.sh
-          shellcheck -S warning ops/test-echo-ctl-weekly-rebuild.sh
+          shellcheck -S warning ops/test-echo-ctl-weekly-rebuild.sh ops/test-echo-ctl-ai-launch.sh
+          ops/test-echo-ctl-ai-launch.sh
           ops/test-echo-ctl-weekly-rebuild.sh
           shellcheck -S warning ops/test-echo-ctl-client-delete.sh
           ops/test-echo-ctl-client-delete.sh

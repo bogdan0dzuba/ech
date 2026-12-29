@@ -1,0 +1,71 @@
+name: Ключи и запуск ИИ
+
+# Решение 1988: ключи RouterAI и Yandex Search API из GitHub Secrets в зашифрованное хранилище кабинета («Ключи ИИ») и
+# включение платных функций в пределах, согласованных владельцем. Журнал публичный: ключи идут только в стандартный ввод
+# по SSH, печатаются закрытые слова и числа, клиент назван началом sha256 от адреса сайта.
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: 'status: состояние, ничего не меняет; keys: перенести ключи (действующие не заменяются); probe: замер одному клиенту; rewrite: переделка постов и картинки'
+        type: choice
+        options: [status, keys, probe, rewrite]
+        default: status
+        required: true
+      site:
+        description: 'probe: первые 4 знака sha256 адреса сайта без www (printf %s shop.ru | sha256sum). Сам адрес не вводить: входы видны в публичном журнале'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-launch
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    env:
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+      STEP: ${{ inputs.step }}
+      SITE: ${{ inputs.site }}
+    steps:
+      - name: SSH (ключ сервера проверяется)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+      - name: Выполнить шаг
+        env:
+          ROUTERAI: ${{ inputs.step == 'keys' && secrets.router_ai_ru || '' }}
+          YANDEX: ${{ inputs.step == 'keys' && secrets.YANDEX_SEARCH_API_KEY || '' }}
+          YANDEX_FOLDER: ${{ inputs.step == 'keys' && secrets.YANDEX_SEARCH_FOLDER_ID || '' }}
+        run: |
+          set +x
+          set -o pipefail
+          who="${GITHUB_ACTOR//\[bot\]/-bot}:$GITHUB_RUN_ID"
+          [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || { echo "::error::неожиданный логин запуска"; exit 1; }
+          if [ "$STEP" = probe ]; then
+            [[ "$SITE" =~ ^[0-9a-f]{4}$ ]] || { echo "::error::site: первые 4 знака sha256 адреса сайта"; exit 1; }
+          else
+            SITE=-
+          fi
+          ctl="sudo -n /opt/echo/bin/echo-ctl ai-launch $STEP $SITE $who"
+          if [ "$STEP" = keys ]; then
+            printf 'routerai=%s\nyandex=%s\nyandex_folder=%s\n' "$ROUTERAI" "$YANDEX" "$YANDEX_FOLDER" | ssh $SSH_OPTS echo "$ctl"
+          else
+            ssh $SSH_OPTS echo "$ctl" </dev/null
+          fi

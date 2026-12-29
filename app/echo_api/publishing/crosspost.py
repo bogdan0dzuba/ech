@@ -231,6 +231,11 @@ def _candidates(now: datetime):
     )
 
 
+def waiting(now: datetime):
+    """Подзапрос (client_id, article_id, channel): анонсы, которые `prepare` поставит в очередь сам."""
+    return _candidates(now)
+
+
 def candidates(db: Session, now: datetime) -> list[tuple[uuid.UUID, uuid.UUID, str]]:
     return [tuple(r) for r in db.execute(_candidates(now).order_by(Article.client_id, Article.id).limit(BATCH)).all()]
 

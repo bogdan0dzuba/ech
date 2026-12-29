@@ -32,6 +32,9 @@ describe("метка строки «Ждет решения» (решение 81
     expect(reason("Rejected: telegram: пост не принят к отправке")).toBe("Telegram: пост не принят к отправке");
     expect(reason("follow_failing: Unknown: площадка не ответила")).toBe("проверить запрос на изменение сайта не удается: площадка не ответила");
     expect(reason("restore_window: published_without_awaiting")).toBe("после восстановления из копии: неясно, создан ли запрос на изменение сайта");
+    // строки, которые после восстановления базы решает человек (Issue #1328, #426)
+    expect(reason("restore_window: no_adapter")).toContain("площадка не подключена: проверьте, вышла ли публикация");
+    expect(reason("restore_window: manual")).toContain("проверьте, не выложил ли клиент материал сам");
     expect(reason("TimeoutError")).toBe("причина не расшифрована");
     expect(reason("Unknown")).toBe("причина не расшифрована");
     expect(reason("ReadTimeout")).toBe("причина не расшифрована");

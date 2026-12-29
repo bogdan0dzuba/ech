@@ -5,7 +5,7 @@
     python3 -E -s <ech>/scripts/social_posts.py covers --dir <content/slug>          предметы обложек, давно не бывшие первыми
     python3 -E -s <ech>/scripts/social_posts.py cover --dir <content/slug> --post <файл поста> --out <файл.png>
 
-Печатает JSON: на каждую пару «статья и сеть» файл статьи, файл поста, назначенный формат, запасные и длину. Берутся вышедшие в
+Печатает JSON: на каждую пару «статья и сеть» файл статьи, файл поста, назначенный формат, запасные, длину и sells: продает ли пост услугу. Берутся вышедшие в
 main статьи клиента с датой от завтрашнего дня на AHEAD дней вперед, у которых поста этой сети еще нет, и только сети из
 строки `channels:` облачного брифа. У одной статьи в разных сетях форматы различаются. Внутри сети форматы чередуются
 поровну, пока сервер не сделал вывода по откликам (первые строки site-pages.tsv, POSTS_MARK): формат с пометкой more
@@ -90,6 +90,7 @@ def open_tasks(cdir: Path, today: dt.date, ahead: int = AHEAD) -> list:
             used[net].append(order[0])
             out.append({"article": f"{month}/{art.path.name}", "file": f"{month}/channels/{art.path.stem}.{net}.md",
                         "date": day.isoformat(), "channel": net, "format": order[0], "what": ca.POST_FORMATS[order[0]],
+                        "sells": net in ca.promo_module().SELLS,  # рассказать об услуге компании, без призыва
                         "length": list(ca.LONG_POST) if long_tg and net == "tg" else [ca.CHANNEL_MIN, ca.CHANNEL_LIMITS[net]],
                         "spare": order[1:]})
     return out

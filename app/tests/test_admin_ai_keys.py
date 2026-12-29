@@ -146,6 +146,8 @@ CLIENTS = {("/api/admin/clients", "GET"),
            ("/api/admin/clients/{client_id}/login/{user_id}", "DELETE"),
            ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
            ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
+           ("/api/admin/clients/{client_id}/google-check", "GET"),  # санкции Google (Issue #2037)
+           ("/api/admin/clients/{client_id}/google-check", "POST"),
            ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)
            ("/api/admin/clients/{client_id}/company-profile", "GET"),  # «О компании», вкладка (решение 967)
            ("/api/admin/deletion-requests", "GET"),  # заявки на удаление данных: список (Issue #195)

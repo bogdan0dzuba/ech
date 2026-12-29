@@ -204,7 +204,7 @@ test('проверка статей: плохой title, ё, дубль slug, h1
 test('внутренние ссылки ведут на существующие страницы', () => {
   for (const f of publicHtml) {
     const h = readFileSync(f, 'utf8');
-    for (const m of h.matchAll(/href="(\/[^"#]*)(#[^"]*)?"/g)) {
+    for (const m of h.matchAll(/href="(\/[^"#?]*)(?:\?v=[0-9a-f]+)?(#[^"]*)?"/g)) {
       const p = m[1];
       const target = p.endsWith('/') ? join(out, p, 'index.html') : join(out, p);
       assert.ok(existsSync(target), `${f}: битая ссылка ${p}`);
@@ -441,8 +441,8 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.ok(!/\ba\.(href|title|src)\b|setAttribute\('(?!data-act|type)/.test(pdfBlock.replace(/setAttribute\('data-act'[^)]*\)/, '')), 'в блоке кнопки PDF нет атрибутов, куда мог бы попасть адрес');
   assert.match(pdfBlock, /a\.type = 'button'/);
   // поле контакта: оба класса скрытия от Вебвизора (окно выводится только при тексте согласия, поэтому проверяем шаблон)
-  const home = readFileSync(join(root, 'lib', 'home.mjs'), 'utf8');
-  assert.match(home, /class="fld ym-hide-content ym-disable-keys" id="lead-contact"/);
+  const dialog = readFileSync(join(root, 'lib', 'audit-form.mjs'), 'utf8');
+  assert.match(dialog, /class="fld ym-hide-content ym-disable-keys" id="lead-contact"/);
   // страница согласия не индексируется
   const pages = readFileSync(join(root, 'lib', 'pages.mjs'), 'utf8');
   const consent = pages.slice(pages.indexOf('export function consentPage'), pages.indexOf('export function notFoundPage'));

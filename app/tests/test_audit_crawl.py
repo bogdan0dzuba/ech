@@ -62,8 +62,7 @@ def test_robots_rules_longest_match_and_ai_bots():
                      "User-agent: GPTBot\nUser-agent: ClaudeBot\nDisallow: /\n\nUser-agent: PerplexityBot\nDisallow: /\nAllow: /\n")
     assert rules.allowed("/shop") and not rules.allowed("/admin/x") and rules.allowed("/admin/public/a")
     assert rules.delay() == 2.0
-    assert rules.ai_report()["blocked"] == ["gptbot", "claudebot"]  # PerplexityBot снова открыт правилом Allow: /
-    assert ac.Rules("User-agent: *\nDisallow: /\n").ai_report()["blocked"] == []  # закрытие всех роботов это другая проверка
+    assert rules.ai_report() == {"blocked": [], "training": ["gptbot", "claudebot"]}  # PerplexityBot снова открыт правилом Allow: /
     assert ac.Rules("User-agent: echoai\nDisallow: /private$\n").allowed("/private/a") is True
 
 

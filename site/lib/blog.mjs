@@ -59,14 +59,15 @@ export function validDate(iso) {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
 }
 
-function slugify(s) {
+export function slugify(s) {
   const map = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' };
   return s.toLowerCase().split('').map((c) => map[c] ?? c).join('').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
-export function renderMarkdown(src) {
+// Разбор Markdown с нашими запретами: им же пользуются страницы отраслей, когда раскладывают текст по блокам.
+export function safeMarked() {
   const used = new Set();
-  const marked = new Marked({
+  return new Marked({
     gfm: true,
     renderer: {
       // Сырой HTML из статей не пропускаем: один текст для людей и роботов, без скрытого.
@@ -97,7 +98,10 @@ export function renderMarkdown(src) {
       },
     },
   });
-  return marked.parse(src);
+}
+
+export function renderMarkdown(src) {
+  return safeMarked().parse(src);
 }
 
 // Дата публикации считается по Москве (UTC+3).

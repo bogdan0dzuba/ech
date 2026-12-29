@@ -23,13 +23,15 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import pr_review_snapshot as snapshot
 import review_gate as gate
 
 CLAIM_MINUTES = 30
 WAIT_MAX = 9  # минут: команда в облачной сессии живет не дольше 10
-WAIT_STEP = 120  # секунд между чтениями: одно чтение это 4-7 запросов к GitHub на открытый PR
+WAIT_STEP = 120  # секунд между чтениями: одно чтение это 6-7 запросов к GitHub на открытый PR
+CACHE = Path.home() / ".cache" / "echo-review-queue.json"
 PER_REVIEWER = 3  # PR на одного приемщика: около 5 минут на вердикт (замер 29.12.2026), значит последний ждет до 15 минут
 CLAIM = re.compile(r"^Беру приемку \| head (" + gate.SHA + r") \| роль: «(сломай|документы)»[ \t]*$")
 SESSION = re.compile(r"session_[0-9A-Za-z]{8,}")
@@ -37,6 +39,59 @@ PASSED = frozenset(("success", "skipped", "neutral"))
 RED = frozenset(("failure", "timed_out", "action_required", "startup_failure", "stale"))
 # Обязательные проверки main без самой «Приемки», если правила GitHub не прочитались (docs/REVIEW-TIERS.md, раздел 8)
 REQUIRED = ("backend", "frontend", "bootstrap", "check", "Кабинет в браузере (демо-API)", "Нет содержимого внешних клиентов")
+
+
+def whole(body: str) -> bool:
+    """Оборванный ответ не запоминаем: GitHub отвечал бы на его ETag «не изменилось», и он не починился бы сам."""
+    try:
+        json.loads(body)
+    except ValueError:
+        return False
+    return True
+
+
+class Remembered:
+    """Чтение GitHub с памятью ответов: известный ответ запрашивается с его ETag, и если он не изменился, GitHub отвечает 304.
+    Такой ответ не тратит лимит 15 000 запросов в час, общий на все треды (29.12.2026 очередь помогла его исчерпать).
+    Свежесть проверяет GitHub на каждом запросе, поэтому устаревших данных из памяти не бывает. Файл хранит ответы между
+    запусками команды; не прочитался или не записался: просто полное чтение."""
+
+    def __init__(self):
+        self.used: dict[str, list[str]] = {}
+        try:
+            known = json.loads(CACHE.read_text(encoding="utf-8"))
+            self.known = {k: [tag, body] for k, (tag, body) in known.items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            self.known = {}
+
+    def __call__(self, args: list[str]) -> str:
+        if "GET" not in args:  # заявка в PR: отправляется как есть
+            return snapshot.ReadOnlyApi._gh(args)
+        key = json.dumps(args)
+        old = self.used.get(key) or self.known.get(key)
+        ask = [*args, "-i", *(["-H", "If-None-Match: " + old[0]] if old else [])]
+        done = subprocess.run(ask, capture_output=True, text=True, timeout=120)
+        head, _, body = done.stdout.replace("\r\n", "\n").partition("\n\n")
+        status = re.match(r"HTTP/\S+ (\d{3})", head)
+        if old and status and status.group(1) == "304":
+            self.used[key] = old
+            return old[1]
+        if done.returncode != 0 or not status:
+            raise gate.ApiError("gh api: код %d: %s" % (done.returncode, (done.stderr or "").strip()[:200]))
+        tag = re.search(r"(?im)^etag: *(\S.*)$", head)
+        if tag and whole(body):
+            self.used[key] = [tag.group(1).strip(), body]
+        return body
+
+    def save(self, complete: bool) -> None:
+        """После полного круга остаются только его ответы: закрытые PR из файла уходят сами. Круг прерван: прежнее не теряем."""
+        try:
+            CACHE.parent.mkdir(parents=True, exist_ok=True)
+            part = CACHE.with_name("%s.%d" % (CACHE.name, os.getpid()))  # две команды разом не портят файл друг другу
+            part.write_text(json.dumps(self.used if complete else {**self.known, **self.used}), encoding="utf-8")
+            part.replace(CACHE)
+        except OSError:
+            pass
 
 
 def moment(value: str) -> dt.datetime:
@@ -162,6 +217,8 @@ def read_queue(api, now: dt.datetime) -> list[Item]:
         try:
             return read_item(api, number, now)
         except (gate.ApiError, KeyError, TypeError, ValueError, AttributeError, subprocess.SubprocessError, OSError) as exc:
+            if "rate limit" in str(exc):  # исчерпан общий лимит: остальные PR тоже не прочитать, «свободных нет» было бы неправдой
+                raise
             return Item(number, "", error="не прочитан: %s" % str(exc)[:160])
     numbers = snapshot.open_numbers(api)
     with cf.ThreadPoolExecutor(8) as pool:
@@ -256,7 +313,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.take and not SESSION.fullmatch(args.session or ""):
         parser.error("для --take нужен --session session_…")
-    api = snapshot.ReadOnlyApi(args.repo)
+    memory = Remembered()
+    api = snapshot.ReadOnlyApi(args.repo, memory)
 
     def now() -> dt.datetime:
         return dt.datetime.now(dt.timezone.utc)
@@ -265,6 +323,7 @@ def main(argv=None) -> int:
         got, failed = None, ""
         try:
             items = read_queue(api, now())
+            memory.save(complete=True)
             if not args.take:
                 print(render(items, now()))
                 return 0
@@ -273,6 +332,7 @@ def main(argv=None) -> int:
             got = take(api, items, args.take, args.session, now)
         except (gate.ApiError, subprocess.SubprocessError) as exc:  # разовый сбой ожидание не прерывает
             failed = str(exc)[:200]
+            memory.save(complete=False)
         if got or time.monotonic() + WAIT_STEP > until:
             break
         time.sleep(WAIT_STEP)

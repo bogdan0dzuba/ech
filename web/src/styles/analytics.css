@@ -70,6 +70,9 @@
 .mr-title { overflow-wrap: anywhere; }
 .mr-places { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .mr-notes { margin-top: 10px; }
+.mr-top { margin-top: 16px; }
+.mr-top h3 { margin: 0 0 8px; font-size: 1rem; }
+.mr-ai { margin-top: 10px; }
 .mr-table .mr-num { display: inline-block; }
 table.mr-table .mr-total td { font-weight: 600; }
 .mr-table .delta { margin-left: 6px; font-weight: 400; }

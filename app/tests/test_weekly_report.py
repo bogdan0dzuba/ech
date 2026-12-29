@@ -7,7 +7,7 @@ from helpers import ORIGIN
 from sqlalchemy import func, select, text
 from test_metrika_collect import make_client
 
-from echo_api import alert_sites, article_days
+from echo_api import alert_sites, article_days, lead_goals
 from echo_api import site_health as sh
 from echo_api import weekly_report as wr
 from echo_api.database import session_factory
@@ -374,3 +374,75 @@ def test_status_of_reports_each_state(db, full):
     assert got["report"] == "partial" and got["code"] in (1, 2) and got["week"] == "2026-12-21"
     build(full, W_1, late=True)
     assert wr.status_of(db, full, date(2026, 12, 30))["report"] == "partial"
+
+
+@pytest.mark.parametrize("day_leads,before,now_leads,shown", [
+    (lambda i: 1, 0, 9, (9, 0)),  # цель считала обе недели: ноль прошлой недели измерен
+    (lambda i: None if i < 7 else 1, 0, 9, (9, None)),  # на прошлой неделе цели не было: роста с нуля нет
+    (lambda i: None if i < 7 else 0, 0, 0, (0, None)),  # тихая неделя с целью: ноль измерен
+    (lambda i: None if i < 10 else 0, 0, 0, (None, None)),  # цель появилась в середине недели и молчит: не ноль
+    (lambda i: None if i < 10 else 1, 0, 9, (9, None)),  # но настоящие заявки недели видны
+])
+def test_visit_sources_do_not_show_growth_from_days_without_the_goal(db, cid, day_leads, before, now_leads, shown):
+    fp = lead_goals.fingerprint([7])
+    db.execute(text("UPDATE site SET lead_goal_ids = '[7]', lead_goals_counter = :c"), {"c": COUNTER})
+    first = date(2026, 12, 14)
+    seed(db, cid, "goals", first, date(2026, 12, 27),
+         lambda i: dict(goals(10), leads=day_leads(i), leads_set=None if day_leads(i) is None else fp))
+    put_traffic(db, cid, first, date(2026, 12, 27))
+    db.execute(text("UPDATE site_traffic_day SET leads = 0, leads_set = :f"), {"f": fp})
+    for day, data in ((date(2026, 12, 18), "{}"), (date(2026, 12, 25), "[1]"),  # день без чисел, порча, день без визитов
+                      (date(2026, 12, 26), '{"visits": 0, "visits_no_robots": 0, "leads": null, "leads_set": null}')):
+        db.execute(text("UPDATE site_metric_history SET data = CAST(:v AS jsonb) WHERE day = :d"), {"v": data, "d": day})
+    for day, leads in ((date(2026, 12, 15), before), (date(2026, 12, 26), now_leads)):
+        db.execute(text("UPDATE site_traffic_day SET leads = :n WHERE day = :d AND bucket IN ('total', 'direct')"),
+                   {"n": leads, "d": day})
+    db.commit()
+    got = wr._traffic_numbers(wr.Ctx(db, cid, W0, date(2026, 12, 30), NOW, False))
+    total = got["total"]
+    assert (total["leads"], total["previous"]["leads"]) == shown
+    assert total["visits"] == total["previous"]["visits"] == 70  # визиты от этого не меняются
+    assert got["leads"] == ("no_data" if shown[0] is None else "ok")
+
+
+@pytest.mark.parametrize("lead,days,previous", [
+    ("2026-12-05", True, 0), ("2026-12-14", True, 1), ("2026-12-15", True, 1), ("2026-12-21", True, None), ("2026-12-21", False, 0)])
+def test_visit_sources_compare_leads_when_the_goal_is_known_to_be_older(db, cid, lead, days, previous):
+    """Заявки по дням глубже 14 дней не дочитываются, но в разрезах есть заявка не позже начала прошлой недели: цель
+    считала; настоящие заявки прошлой недели видны и так. Чисел Метрики по дням нет совсем: судить по ним нельзя."""
+    fp = lead_goals.fingerprint([7])
+    db.execute(text("UPDATE site SET lead_goal_ids = '[7]', lead_goals_counter = :c"), {"c": COUNTER})
+    if days:
+        seed(db, cid, "goals", W_1, date(2026, 12, 27), lambda i: goals(10))
+    put_traffic(db, cid, date(2026, 12, 1), date(2026, 12, 27))
+    db.execute(text("UPDATE site_traffic_day SET leads = 0, leads_set = :f"), {"f": fp})
+    db.execute(text("UPDATE site_traffic_day SET leads = 1 WHERE day = :d AND bucket = 'total'"), {"d": lead})
+    db.commit()
+    total = wr._traffic_numbers(wr.Ctx(db, cid, W0, date(2026, 12, 30), NOW, False))["total"]
+    assert (total["leads"], total["previous"]["leads"]) == (1 if lead >= "2026-12-21" else 0, previous)
+
+
+def test_visit_sources_without_chosen_goals_say_so(db, cid):
+    seed(db, cid, "goals", W_1, date(2026, 12, 27), lambda i: goals(10))
+    put_traffic(db, cid, W_1, date(2026, 12, 27))
+    got = wr._traffic_numbers(wr.Ctx(db, cid, W0, date(2026, 12, 30), NOW, False))
+    assert (got["leads"], got["total"]["leads"], got["total"]["visits"]) == ("not_chosen", None, 70)
+
+
+@pytest.mark.parametrize("auto,now_set,previous", [(True, False, 0), (False, False, None), (False, True, 0)])
+@pytest.mark.parametrize("gap", [False, True])
+def test_zero_of_previous_goal_set_counts_only_for_the_server(db, cid, auto, now_set, previous, gap):
+    """Дни прошлой недели посчитаны по прежнему набору. Набор брал сервер: ноль честный. Набор сменил человек: новая цель
+    могла появиться вчера, с нулем не сравниваем. Пропущенный день Метрики ответа не меняет."""
+    fp = lead_goals.fingerprint([7, 8])
+    db.execute(text("UPDATE site SET lead_goal_ids = '[7, 8]', lead_goals_counter = :c, lead_goals_auto = :a"),
+               {"c": COUNTER, "a": str(fp) if auto else None})
+    old = fp if now_set else lead_goals.fingerprint([7])
+    seed(db, cid, "goals", W_1, date(2026, 12, 27), lambda i: dict(goals(10), leads=0, leads_set=old),
+         skip=(date(2026, 12, 16),) if gap else ())
+    put_traffic(db, cid, W_1, date(2026, 12, 27))
+    db.execute(text("UPDATE site_traffic_day SET leads = 0, leads_set = :f"), {"f": fp})
+    db.execute(text("UPDATE site_traffic_day SET leads = 9 WHERE day = '2026-12-25' AND bucket = 'total'"))
+    db.commit()
+    total = wr._traffic_numbers(wr.Ctx(db, cid, W0, date(2026, 12, 30), NOW, False))["total"]
+    assert (total["leads"], total["previous"]["leads"]) == (9, previous)

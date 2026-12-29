@@ -29,6 +29,7 @@ from echo_api.models import (
     ArticleVariant,
     Brief,
     Client,
+    DraftPicture,
     DraftVersion,
     PlatformAuditLog,
     PlatformSetting,
@@ -39,7 +40,7 @@ from echo_api.models import (
 from . import crosspost, post_calls, prices, promo
 from .announce import _MONEY, LIMITS, utf16
 from .content import MANUAL_CHANNELS, audit, lock_client
-from .marker import ARTICLE_URL_MARK, channel_key, sha256_text
+from .marker import ARTICLE_URL_MARK, channel_key, post_sha, sha256_text
 
 CLIENT_MONTH_KOP = 30_000  # 300 рублей в месяц на клиента: выбор Кати 29.12.2026, поднять можно только решением
 ASKS_PER_MONTH = 30
@@ -85,7 +86,15 @@ WORDS = {
     "format": "Ответ должен быть одним объектом JSON в заданном виде, без пояснений и хештегов.",
 }
 _YO = str.maketrans("ёЁ", "еЕ")  # в текстах сервиса буквы «ё» нет
+# размер «120-60-75» похож на телефон и на дату. Сомнение в пользу метки: см. _size
+_SIZE = re.compile(r"(?<![\w+)/@.=-])(\d{2,3})-(\d{2,3})-(\d{2,3})(?![\d-])")
+_SIZE_WORD = re.compile(r"(?i)\b(?:размер|габарит)\w*:?[ \t]{1,2}\Z")
+# «см» единица, только если на нем мысль кончается: «см. сайт», «см Сайт», «см. 2 этаж» это «смотри»
+_SIZE_UNIT = re.compile(r"[ \t]*(?:мм\b|см(?=[ \t]*(?:[,;)]|\.?\s*\Z)))")
+_NOT_SIZE = re.compile(r"(?i)тел|тлф|\bт\.|набир|диспетч|\bд\.\s?р|моб|звон|номер|набер|ватсап|вотсап|whats|вайбер|viber|телег|связ|контакт|факс"
+                       r"|пиш|запис|родил|рожд|снилс|паспорт|инн|карт|сч[её]т|\d[\W_]*\Z")
 _HASHTAG = re.compile(r"(?<![\w/&])#\w+")
+PAID = (DraftVersion, DraftPicture)  # платные запросы клиента: переделка текста и картинки (pictures.py)
 NETS = {"tg": "Telegram", "vk": "ВКонтакте", "threads": "Threads"}
 
 
@@ -139,6 +148,16 @@ class Outcome:
 # ---------- просьба ----------
 
 
+def _size(m: re.Match) -> str:
+    """«120-60-75 см» и «размер 120-60-75» пишем через знак умножения, иначе число спрячется и в пост не попадет.
+    Рядом слово о телефоне или дате, другая цифра, похоже на дату: не трогаем, число станет меткой."""
+    before = m.string[max(0, m.start() - 160):m.start()]
+    named = _SIZE_WORD.search(before) or _SIZE_UNIT.match(m.string, m.end())
+    if not named or _NOT_SIZE.search(before) or int(m[2]) <= 12 and min(int(m[1]), int(m[3])) <= 31:
+        return m[0]
+    return "×".join(m.groups())
+
+
 def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[str]]:
     """(просьба для нейросети, контакты по порядку меток). Адреса сайтов и ботов становятся КОНТАКТ1 и могут вернуться в
     призыв, личные данные становятся метками names. RewriteError: что исправить."""
@@ -163,8 +182,11 @@ def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[
         raise RewriteError("ask_personal", 400)
     for rule in (post_calls._ADDRESS, post_calls._MENTION):
         parts[::2] = [rule.sub(keep, part) for part in parts[::2]]
+    text = "".join(parts)  # размер ищем в целой просьбе: слово о телефоне или продолжение фразы может стоять за почтой
+    mails = [m.span() for m in labels.EMAIL.finditer(text)]
+    text = _SIZE.sub(lambda m: m[0] if any(a <= m.start() < b for a, b in mails) else _size(m), text)
     try:
-        return (names or labels.Labels()).hide("".join(parts), ask=True), contacts
+        return (names or labels.Labels()).hide(text, ask=True), contacts
     except labels.Leak:
         raise RewriteError("ask_personal", 400) from None
 
@@ -175,11 +197,26 @@ def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[
 def _month(db: Session, client_id, now: datetime) -> tuple[int, int]:
     """(потрачено копеек, просьб) за месяц по Москве. Неудачная просьба в счет просьб не входит, а деньги входят."""
     first, last = ai_probe_limits.month_bounds(moscow_day(now))
-    row = db.execute(select(func.coalesce(func.sum(DraftVersion.cost_kop), 0),
-                            func.count().filter(DraftVersion.status.in_(("working", "done")))).where(
-        DraftVersion.client_id == client_id, DraftVersion.day >= first, DraftVersion.day <= last,
-        DraftVersion.status != "original")).one()
-    return int(row[0]), int(row[1])
+    spent = asks = 0
+    for table in PAID:  # тексты и картинки в одном пределе
+        row = db.execute(select(func.coalesce(func.sum(table.cost_kop), 0),
+                                func.count().filter(table.status.in_(("working", "done")))).where(
+            table.client_id == client_id, table.day >= first, table.day <= last, table.status != "original")).one()
+        spent, asks = spent + int(row[0]), asks + int(row[1])
+    return spent, asks
+
+
+def admit(db: Session, client_id, now: datetime) -> tuple[int, int]:
+    """Можно ли начать платный запрос: у клиента он один, от всех вместе не больше AT_ONCE. (потрачено, просьб)."""
+    # предел «сразу от всех» считаем по одному, иначе разные клиенты вместе его проскочат; дальше сразу commit
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext("draft_rewrite"))))
+    running = [c for table in PAID for c in db.scalars(select(table.client_id).where(
+        table.status == "working", table.created_at > now - BUSY))]
+    if client_id in running:
+        raise RewriteError("rewrite_busy")
+    if len(running) >= AT_ONCE:
+        raise RewriteError("rewrite_queue", 503)
+    return _month(db, client_id, now)
 
 
 def switched_on(db: Session) -> bool:
@@ -201,11 +238,14 @@ def switch(db: Session, actor, on: bool, now: datetime) -> None:
 def summary(db: Session, now: datetime) -> dict:
     """Для суперадмина: включено ли, есть ли ключ, расход месяца по всем клиентам."""
     first, last = ai_probe_limits.month_bounds(moscow_day(now))
-    spent, asks, clients = db.execute(select(
-        func.coalesce(func.sum(DraftVersion.cost_kop), 0), func.count(), func.count(DraftVersion.client_id.distinct()))
-        .where(DraftVersion.day >= first, DraftVersion.day <= last, DraftVersion.status != "original")).one()
-    return {"enabled": switched_on(db), "has_key": ai_gateway.has_key(db), "month_kop": int(spent), "asks": asks,
-            "clients": clients, "client_cap_kop": CLIENT_MONTH_KOP, "client_asks": ASKS_PER_MONTH}
+    spent, asks = 0, 0
+    clients: set[uuid.UUID] = set()
+    for table in PAID:
+        for client_id, cost, count in db.execute(select(table.client_id, func.sum(table.cost_kop), func.count()).where(
+                table.day >= first, table.day <= last, table.status != "original").group_by(table.client_id)):
+            spent, asks, clients = spent + int(cost), asks + count, clients | {client_id}
+    return {"enabled": switched_on(db), "has_key": ai_gateway.has_key(db), "month_kop": spent, "asks": asks,
+            "clients": len(clients), "client_cap_kop": CLIENT_MONTH_KOP, "client_asks": ASKS_PER_MONTH}
 
 
 def available(db: Session, client_id, now: datetime) -> bool:
@@ -282,17 +322,9 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
         messages, longest, draft = kind.request(art, channel, wish, body, item, company, names)
     except labels.Leak:
         raise RewriteError("rewrite_private") from None
-    # предел «сразу от всех» считаем по одному, иначе разные клиенты вместе его проскочат; дальше сразу commit
-    db.execute(select(func.pg_advisory_xact_lock(func.hashtext("draft_rewrite"))))
-    running = db.scalars(select(DraftVersion.client_id).where(DraftVersion.status == "working",
-                                                              DraftVersion.created_at > now - BUSY)).all()
-    if art.client_id in running:
-        raise RewriteError("rewrite_busy")
-    if len(running) >= AT_ONCE:
-        raise RewriteError("rewrite_queue", 503)
+    spent, asks = admit(db, art.client_id, now)
     # второй запрос длиннее первого на прежний ответ и список замечаний
     quote = price.quote(sum(len(m["content"]) for m in messages) + 2 * kind.max_tokens + 2000, kind.max_tokens)
-    spent, asks = _month(db, art.client_id, now)
     tries = min(TRIES, (CLIENT_MONTH_KOP - spent) // quote)
     if asks >= ASKS_PER_MONTH or tries < 1:
         raise RewriteError("rewrite_limit")
@@ -353,7 +385,7 @@ def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
         return None, "", ["labels"]
     body, invite = body.translate(_YO), said.translate(_YO)
     # полное имя, телефон или адрес, которых не было в черновике: придуманные или сложенные из двух меток, «ИМЯ1 ИМЯ2»
-    if labels.Labels.found(body.replace(ARTICLE_URL_MARK, " "), job.old):
+    if labels.Labels.found(body.replace(ARTICLE_URL_MARK, " "), job.old.translate(_YO)):
         return None, "", ["personal"]
     return body, invite, problems(body, invite, job)
 
@@ -531,17 +563,31 @@ def _invite(db: Session, art: Article, channel: str, invite: str, ask: str, *, u
     return None
 
 
+def variant(db: Session, art: Article, channel: str) -> ArticleVariant | None:
+    return db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == art.id, ArticleVariant.channel == channel)
+                     .execution_options(populate_existing=True))
+
+
 def _put(db: Session, art: Article, channel: str, body: str, now: datetime) -> None:
-    """Текст клиента становится текстом поста и ждет «Утвердить». Поста еще нет в очереди: строка заводится как у импорта."""
+    """Текст клиента становится текстом поста, картинка остается прежней."""
+    var = variant(db, art, channel)
+    put_post(db, art, channel, body, db.get(DraftPicture, var.picture_id) if var is not None and var.picture_id else None, now)
+
+
+def put_post(db: Session, art: Article, channel: str, body: str, picture: DraftPicture | None, now: datetime) -> None:
+    """Пост клиента: текст и своя картинка. Он ждет «Утвердить». Поста еще нет в очереди: строка заводится как у импорта."""
     sha = sha256_text(body)
-    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == art.id, ArticleVariant.channel == channel)
-                    .execution_options(populate_existing=True))
+    var = variant(db, art, channel)
     fresh = var is None
     if var is None:
         var = ArticleVariant(id=uuid.uuid4(), client_id=art.client_id, article_id=art.id, channel=channel, created_at=now)
         db.add(var)
     # формат и отклик считаются по тексту автора, поэтому у текста клиента формата нет
-    var.origin, var.format, var.body, var.body_sha256, var.content_sha256 = "import", None, body, sha, sha
+    if fresh or var.body != body:
+        var.format = None
+    var.origin, var.body, var.body_sha256 = "import", body, sha
+    var.picture_id = picture.id if picture is not None else None
+    var.content_sha256 = post_sha(sha, picture.sha256 if picture is not None else None)
     # цена из прежнего текста осталась старой: просьба клиента ее не подтверждает (prices.changed)
     sha_now = prices.sha_for(db, art.client_id, body, var.cover)
     var.price_sha = var.price_sha if sha_now is not None and var.price_sha is not None else sha_now
@@ -610,8 +656,7 @@ def attach(db: Session, art: Article, items: list[dict], now: datetime) -> list[
             continue
         if ready is None:
             ready, left = state(db, art, now)
-        var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == art.id,
-                                                     ArticleVariant.channel == item["channel"]))
+        var = variant(db, art, item["channel"])
         edited = var is not None and var.edited_at is not None
         agreed = var is not None and var.edited_at is not None and var.approved_sha256 == var.content_sha256
         item["draft"] = {

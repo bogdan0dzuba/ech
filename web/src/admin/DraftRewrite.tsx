@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useApi } from "../api/context";
-import type { DraftRewriteState } from "../api/types";
+import { ApiRequestError, type DraftRewriteState } from "../api/types";
 import { Badge, Banner, ErrorState, LoadingBlock, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
 import { isReauth, notifyBotErrorText, REAUTH_TEXT } from "./notifyBotModel";
@@ -24,18 +24,18 @@ export default function DraftRewrite() {
   }, [api, alive]);
   useEffect(load, [load]);
 
-  async function toggle(enabled: boolean) {
+  async function toggle(enabled: boolean, pictures = false) {
     setBusy(true);
     setError(null);
     try {
-      const next = await api.setDraftRewrite(enabled);
+      const next = await (pictures ? api.setDraftPictures(enabled) : api.setDraftRewrite(enabled));
       if (!alive.current) return;
       setState(next);
-      toast(enabled ? "Переделка включена" : "Переделка выключена");
+      toast(pictures ? (enabled ? "Картинки включены" : "Картинки выключены") : enabled ? "Переделка включена" : "Переделка выключена");
     } catch (e) {
       if (!alive.current) return;
       if (isReauth(e)) setReauth(true);
-      setError(notifyBotErrorText(e));
+      setError(e instanceof ApiRequestError && e.code === "picture_price_unknown" ? "RouterAI не назвал цену картинки или она выше потолка. Картинки не включены." : notifyBotErrorText(e));
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -59,6 +59,12 @@ export default function DraftRewrite() {
       {reauth && <TotpReauth text={REAUTH_TEXT} onDone={() => { setReauth(false); setError(null); }} />}
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="row"><button type="button" className="btn sm" disabled={busy} onClick={() => void toggle(!state.enabled)}>{state.enabled ? "Выключить у всех" : "Включить"}</button></div>
+      {state.pictures && (
+        <div className="stack">
+          <p style={{ margin: 0 }}>Картинки постов и статей по описанию клиента (рисует Google Gemini): {state.pictures.enabled ? `включены, одна до ${rub(state.pictures.kop ?? 0)}` : "выключены"}. Деньги и просьбы в том же пределе, работают вместе с переделкой.</p>
+          <div className="row"><button type="button" className="btn sm" disabled={busy || (!state.pictures.enabled && !state.has_key)} onClick={() => void toggle(!state.pictures!.enabled, true)}>{state.pictures.enabled ? "Выключить картинки" : "Узнать цену и включить картинки"}</button></div>
+        </div>
+      )}
     </section>
   );
 }

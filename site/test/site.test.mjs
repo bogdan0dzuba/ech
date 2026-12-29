@@ -440,6 +440,9 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.ok(!/сайт данные не собирает|персональных данных/.test(k.match(/<main id="main">.*<\/main>/s)[0]));
   const priv = read(out, 'politika-konfidencialnosti/index.html');
   assert.match(priv, /Редакция от 29\.12\.2026/);
+  assert.match(priv, /зарубежная нейросеть Claude через сервис RouterAI/); // решение 1936
+  assert.match(priv, /ее рисует зарубежная нейросеть Google Gemini через сервис RouterAI/);
+  assert.match(priv, /перед отправкой нейросетям и в GitHub программа заменяет условными метками или не передает совсем/);
   assert.match(priv, /Яндекс Метрика<\/b> \(с Вебвизором\)/);
   assert.match(priv, /Данные получает Яндекс/);
   // решение 1853: передача фраз из запросов Вебмастера названа до ее включения

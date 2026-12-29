@@ -2489,7 +2489,7 @@ const nonNeg = (v: unknown): number | null => {
   return n === null || n < 0 ? null : n;
 };
 
-const RELEASE_STOPS: ReleaseStop[] = ["paused", "place", "setup", "index", "publisher", "merge"];
+const RELEASE_STOPS: ReleaseStop[] = ["held", "paused", "place", "setup", "index", "publisher", "merge"];
 const QUEUE_STATES = ["scheduled", "awaiting_merge", "in_progress"] as const;
 
 /** Сводка Главной (решение 880). Неизвестное или битое поле это null («нет данных»), а не ноль. */

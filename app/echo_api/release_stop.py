@@ -1,6 +1,7 @@
 """Почему готовые статьи сейчас не выходят на сайт сами: одна причина для списка, карточки и «Обзора» (docs/CABINET.md).
 
 Только чтение, по тем же проверкам, что у публикатора. Коды по важности:
+held: обслуживание остановлено (service_hold: сайт отключен, клиент остановлен, заявка на удаление);
 place: место публикации не готово, ход за человеком (что сделать, говорит «Подключение блога»);
 setup: подключение доделываем мы; paused: выпуск на паузе; index: запрет новых статей (page_watch_gate);
 publisher: публикатор стоит;
@@ -9,11 +10,13 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from echo_api import page_watch_gate, publish_connection
+from echo_api import page_watch_gate, publish_connection, service_hold
 from echo_api.models import Client, Publication
 
 
 def reason(db: Session, client: Client, now: datetime) -> str | None:
+    if service_hold.is_held(db, client.id, service_hold.LIGHT, now):
+        return "held"
     connection = publish_connection.status(db, client.id)
     if connection["reason"] == "manual_section":
         return None  # статью ставит на сайт сам клиент: своего выхода у нее нет

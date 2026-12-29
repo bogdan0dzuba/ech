@@ -30,7 +30,7 @@ from echo_api import (
     release_stop,
     service_activation,
 )
-from echo_api.models import Article, Client, ClientBlog, PageWatch, Publication, ServicePackage, now
+from echo_api.models import Article, Client, ClientBlog, DeletionRequest, PageWatch, Publication, ServicePackage, now
 from echo_api.publishing import content
 
 
@@ -321,6 +321,20 @@ def test_cabinet_names_one_reason_and_publisher_agrees(db, monkeypatch):
     assert told() == "paused"
     client.publishing_paused_at = None
     db.get(PageWatch, cid).auto_state = None
+    assert told() is None
+    client = db.get(Client, cid)
+    client.site_off_at = T0
+    assert told() == "held" and taken(db) == 0
+    client = db.get(Client, cid)
+    client.site_off_at, client.status = None, "suspended"
+    assert told() == "held" and taken(db) == 0
+    client = db.get(Client, cid)
+    client.status = "active"
+    request = DeletionRequest(client_id=cid, client_ref=str(cid), status="new")
+    db.add(request)
+    assert told() == "held" and taken(db) == 0
+    db.delete(db.get(DeletionRequest, request.id))
+    client = db.get(Client, cid)
     assert told() is None
     publisher_state["now"] = "off"
     assert told() == "publisher"

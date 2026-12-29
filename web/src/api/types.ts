@@ -734,7 +734,7 @@ export interface ArticleSummary {
   stopped?: ReleaseStop | null;
 }
 /** Что держит выход статей на сайт (app/echo_api/release_stop.py). */
-export type ReleaseStop = "paused" | "place" | "setup" | "index" | "publisher" | "merge";
+export type ReleaseStop = "held" | "paused" | "place" | "setup" | "index" | "publisher" | "merge";
 /** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. can_enable: включить может владелец проекта. */
 export interface AutoAccept {
   enabled: boolean;

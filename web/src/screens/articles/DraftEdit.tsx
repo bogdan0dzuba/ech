@@ -21,7 +21,8 @@ export const DRAFT_ERROR: Record<string, string> = {
   rewrite_queue: "Сейчас много просьб сразу. Повторите через минуту.",
   rewrite_limit: "Просьбы на этот месяц закончились. Новые появятся первого числа.",
   rewrite_off: "Сейчас переделать текст нельзя. Попробуйте позже или напишите нам.",
-  rewrite_access: "Сейчас переделать текст нельзя. Мы уже видим сбой, попробуйте позже.",
+  rewrite_access: "Сейчас переделать текст нельзя. Попробуйте позже или напишите нам.",
+  rewrite_refused: "Сейчас переделать текст нельзя. Попробуйте позже или напишите нам.",
   rewrite_ad: "С такой просьбой пост станет рекламой, а ее нужно маркировать. Попросите без скидок, призывов купить и похвалы себе.",
   rewrite_price: "Цены и суммы в посты не ставим: они быстро устаревают. Попросите без них.",
   rewrite_number: "В новом тексте появились числа, которых нет в статье. Напишите просьбу точнее или назовите число сами.",
@@ -64,19 +65,19 @@ export function DraftEdit({ article, a, busy, act }: {
           <button type="button" className="btn sm" disabled={busy || at === d.versions.length - 1} aria-label="Следующая версия" onClick={() => go(1)}>→</button>
         </div>
       )}
-      {shown?.ask && <p className="small muted" style={{ overflowWrap: "anywhere" }}>Вы просили: «{shown.ask}»</p>}
+      {shown?.ask && <p className="small muted" style={{ overflowWrap: "anywhere" }}>Просьба: «{shown.ask}»</p>}
       {shown?.note && <Banner kind="warn">Приглашение в пост не добавили. {CALL_ERROR[shown.note] ?? "Добавьте его кнопкой «Добавить призыв»."}</Banner>}
       {d.edited && !d.approved && (
         <Banner kind="warn">
           <div className="stack">
-            <span>Вы меняли этот пост. Без вашего «Утвердить» он не выйдет.</span>
+            <span>Этот пост меняли. Без «Утвердить» он не выйдет.</span>
             <div className="row"><button type="button" className="btn primary" disabled={busy || wait || !d.sha} onClick={() => void act(() => api.approveDraft(article.id, a.channel, { sha: d.sha ?? "", on: true }), "Утверждено")}>Утвердить</button></div>
           </div>
         </Banner>
       )}
       {d.approved && (
         <div className="row">
-          <span>Вы утвердили этот текст, он выйдет сам.</span>
+          <span>Текст утвержден, пост выйдет сам.</span>
           <button type="button" className="btn ghost" disabled={busy} onClick={() => void act(() => api.approveDraft(article.id, a.channel, { sha: d.sha ?? "", on: false }), "Пост подождет вас")}>Отменить</button>
         </div>
       )}

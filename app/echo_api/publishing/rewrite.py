@@ -22,6 +22,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import ai_gateway, ai_probe_limits, pii, service_hold, work_access
+from echo_api.ai_probe_live import _dict
 from echo_api.ai_probe_store import moscow_day
 from echo_api.models import (
     Article,
@@ -45,11 +46,13 @@ ASKS_PER_MONTH = 30
 MAX_ASK = 600
 MAX_TOKENS = 3000  # развернутый пост 2900 знаков и разметка ответа
 TRIES = 2
-BUSY = timedelta(minutes=5)  # дольше запрос не идет: сервер перезапустили на полпути
+BUSY = crosspost.REWRITE_BUSY
 AT_ONCE = 10  # запросов сразу от всех клиентов: каждый держит поток сервера до нескольких минут
 SHOWN = 20  # версий в карточке
 OFF_KEY = "draft_rewrite.off"
 CONTACT = "КОНТАКТ"
+_CONTACT = re.compile(r"\b" + CONTACT + r"\d*\b")  # метка заглавными: «контакты розетки» и «ВКонтакте» это слова
+LEAST = 600  # копеек: примерно столько резервирует одна попытка
 MIN_LEN, LONG_LEN = 200, 2800
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
@@ -291,6 +294,8 @@ def _parse(text: str) -> tuple[str | None, str]:
         data = json.loads(text, strict=False)
     except (ValueError, RecursionError):
         return None, ""
+    if any(unicodedata.category(ch) == "Cs" for value in _dict(data).values() if isinstance(value, str) for ch in value):
+        return None, ""  # половина символа: такой текст не посчитать и не записать
     if not isinstance(data, dict) or not isinstance(data.get("post"), str) or not isinstance(data.get("invite", ""), str):
         return None, ""
     body = re.sub(r"[ \t]+\n", "\n", unicodedata.normalize("NFC", data["post"]).replace("\r\n", "\n"))
@@ -309,7 +314,7 @@ def problems(body: str, invite: str, job: Job) -> list[str]:
     if any(unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn") and ch not in "\n\u200d" for ch in body):
         out.append("format")
     hidden = bool(_HIDDEN.search(body))
-    if body.count(ARTICLE_URL_MARK) != 1 or _said(post_calls._ADDRESS, rest) - _said(post_calls._ADDRESS, job.old) or "@" in rest or CONTACT in body.upper() \
+    if body.count(ARTICLE_URL_MARK) != 1 or _said(post_calls._ADDRESS, rest) - _said(post_calls._ADDRESS, job.old) or "@" in rest or _CONTACT.search(body) \
             or (job.channel == "tg") != hidden or (job.channel != "tg" and ("**" in body or "](" in body)):
         out.append("link")
     if not MIN_LEN <= utf16(plain.replace(ARTICLE_URL_MARK, "")) <= job.longest:
@@ -383,8 +388,8 @@ def _invite(db: Session, art: Article, channel: str, invite: str, ask: str, *, u
     """Приглашение из просьбы становится призывом этого поста. Не подходит: код причины, сам текст остается."""
     contacts = clean_ask(ask)[1]
     text = re.sub(CONTACT + r"(\d{1,2})", lambda m: contacts[int(m[1]) - 1] if 0 < int(m[1]) <= len(contacts) else m[0],
-                  invite, flags=re.I)
-    if CONTACT.lower() in text.lower():
+                  invite)
+    if _CONTACT.search(text):
         return "call_link"
     site = db.scalar(select(Site.url).where(Site.client_id == art.client_id)) or ""
     try:
@@ -406,7 +411,9 @@ def _put(db: Session, art: Article, channel: str, body: str, now: datetime) -> N
         db.add(var)
     # формат и отклик считаются по тексту автора, поэтому у текста клиента формата нет
     var.origin, var.format, var.body, var.body_sha256, var.content_sha256 = "import", None, body, sha, sha
-    var.price_sha = prices.sha_for(db, art.client_id, body, var.cover)
+    # цена из прежнего текста осталась старой: просьба клиента ее не подтверждает (prices.changed)
+    sha_now = prices.sha_for(db, art.client_id, body, var.cover)
+    var.price_sha = var.price_sha if sha_now is not None and var.price_sha is not None else sha_now
     var.approved_sha256, var.approved_at, var.approved_by = None, None, None
     var.edited_at, var.updated_at = now, now
     db.flush()
@@ -460,7 +467,7 @@ def attach(db: Session, art: Article, items: list[dict], now: datetime) -> list[
         if ready is None:
             ready = available(db, art.client_id, now)
             spent, asks = _month(db, art.client_id, now)
-            left = max(0, ASKS_PER_MONTH - asks) if spent < CLIENT_MONTH_KOP else 0
+            left = max(0, ASKS_PER_MONTH - asks) if spent + LEAST <= CLIENT_MONTH_KOP else 0
         var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == art.id,
                                                      ArticleVariant.channel == item["channel"]))
         rows = db.scalars(select(DraftVersion).where(

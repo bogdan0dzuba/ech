@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -23,8 +23,8 @@ const two = [{ id: "v1", ask: "", current: false, note: null }, { id: "v2", ask:
 const post = (draft: Partial<PostDraft> | null, extra: Partial<Announcement> = {}): Announcement =>
   ({ channel: "tg", state: "planned", body: "Текст.\n\n[Читать статью]({{article_url}})", url: null, waits_channel: false, call: null, draft: draft && { ...none, ...draft }, ...extra });
 
-function setup(first: Announcement, next: Announcement | Error = first) {
-  const base = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+function setup(first: Announcement, next: Announcement | Error = first, query = "mock=connected") {
+  const base = createMockApi(memoryStorage(), `?${query}&mock_login=1`);
   let shown = first;
   const getArticle = vi.fn(async (id: string) => ({ ...(await base.getArticle(id)), announcements: [shown] }));
   const change = async (id: string) => {
@@ -50,10 +50,10 @@ describe("переделка черновика поста клиентом", ()
     await userEvent.type(field(b), " Короче ");
     await userEvent.click(button(b, "Переделать текст"));
     expect(calls.rewriteDraft).toHaveBeenCalledWith("a1", "tg", "Короче");
-    await within(b).findByText(/Без вашего «Утвердить» он не выйдет/);
+    await within(b).findByText(/Без «Утвердить» он не выйдет/);
     expect(b.textContent).toContain("Новый текст.");
     expect(b.textContent).toContain("Версия 2 из 2");
-    expect(b.textContent).toContain("Вы просили: «Короче»");
+    expect(b.textContent).toContain("Просьба: «Короче»");
     expect(b.textContent).toContain("Осталось просьб в этом месяце: 29");
     expect(field(b).value).toBe("");
   });
@@ -113,5 +113,18 @@ describe("переделка черновика поста клиентом", ()
   it("пост ушел или черновика нет: блока нет", async () => {
     setup(post(null));
     await waitFor(async () => expect((await block()).querySelector("[data-draft]")).toBeNull());
+  });
+
+  it("клиент в кабинете сотрудника меняет и утверждает, сторонний участник только читает", async () => {
+    setup(post({ edited: true, versions: two }), undefined, "mock=member&mock_seat=1");
+    const b = await block();
+    expect(button(b, "Утвердить").disabled).toBe(false);
+    expect(within(b).getByRole("button", { name: "Не публиковать анонс" })).toBeTruthy();
+    cleanup();
+    setup(post({ edited: true, versions: two }), undefined, "mock=member");
+    const c = await block();
+    expect(within(c).queryByRole("button", { name: "Утвердить" })).toBeNull();
+    expect(within(c).queryByLabelText("Что изменить в тексте")).toBeNull();
+    expect(c.textContent).toContain("Ждет «Утвердить»");
   });
 });

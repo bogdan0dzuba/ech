@@ -4,7 +4,7 @@ import { useApi } from "../../api/context";
 import { ApiRequestError, type Announcement, type ArticleDetail } from "../../api/types";
 import { useMe } from "../../auth/session";
 import { errorText } from "../../errors";
-import { isOwner } from "../../roles";
+import { isOwner, isSeat } from "../../roles";
 import { Badge, Banner, toast, type Tone } from "../../ui/kit";
 import { CHANNEL } from "../PublishingCard";
 import { DRAFT_ERROR, DRAFT_FAILED, DraftEdit } from "./DraftEdit";
@@ -16,7 +16,7 @@ const nameOf = (channel: string) => CHANNEL[channel] ?? channel;
 export function announcementBadge(a: Announcement, articleOut: boolean): { tone?: Tone; label: string } {
   switch (a.state) {
     case "planned": if (a.waits_channel) return { tone: "warn", label: "Ждет канала" };
-      if (a.draft?.edited && !a.draft.approved) return { tone: "warn", label: "Ждет вашего «Утвердить»" };
+      if (a.draft?.edited && !a.draft.approved) return { tone: "warn", label: "Ждет «Утвердить»" };
       return { tone: "accent", label: articleOut ? "Скоро выйдет" : "Выйдет после статьи" };
     case "declined": return { label: "Не публикуем" };
     case "no_text": return { label: "Не выйдет" };
@@ -62,6 +62,7 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mayEdit = !me.support && (isOwner(me) || isSeat(me)); // сервер решает так же (post_editor)
   const name = nameOf(a.channel);
   const badge = announcementBadge(a, article.status === "published");
   const head = <><span>Анонс: {name}</span><Badge tone={badge.tone}>{badge.label}</Badge></>;
@@ -103,9 +104,9 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
         {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
         {a.to_dzen && a.state === "planned" && <p className="small muted">Дзен повторяет пост из Telegram вместе с призывом. Отдельного текста для Дзена нет.</p>}
         {error && <Banner kind="crit">{error}</Banner>}
-        {isOwner(me) && !me.support && !confirm && <DraftEdit article={article} a={a} busy={busy} act={act} />}
-        {isOwner(me) && !me.support && !confirm && <PostCall article={article} a={a} busy={busy} act={act} />}
-        {a.state === "planned" && isOwner(me) && !me.support && (confirm ? (
+        {mayEdit && !confirm && <DraftEdit article={article} a={a} busy={busy} act={act} />}
+        {mayEdit && !confirm && <PostCall article={article} a={a} busy={busy} act={act} />}
+        {a.state === "planned" && mayEdit && (confirm ? (
           <>
             <p>Не публиковать анонс этой статьи? Вернуть его нельзя. Сама статья выйдет.</p>
             <div className="row">

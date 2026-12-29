@@ -121,7 +121,7 @@ def post_json(host: str, path: str, headers: dict, body: dict, *, connection=htt
     finally:
         conn.close()
     if status in (401, 403):
-        raise AccessRefused()
+        raise AccessRefused("http_%d" % status)
     if status == 429 or status >= 500:
         sleep(_retry_after(wait))
         raise Retryable()

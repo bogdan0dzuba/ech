@@ -10,7 +10,7 @@ from dataclasses import replace
 from html.parser import HTMLParser
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 from sqlalchemy import select
@@ -21,13 +21,14 @@ from echo_api import (
     alerts,
     auth_service,
     client_progress,
+    client_seat,
     page_watch_gate,
     repo_access,
     service_activation,
     service_package,
     work_access,
 )
-from echo_api.api_routes import Current, current, decider, owner, still_owner
+from echo_api.api_routes import Current, current, decider, owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
 from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
@@ -579,6 +580,18 @@ def repost_announcement(article_id: str, channel: str, cur: Current = Depends(ow
     return _card(db, cur, art)
 
 
+def _may_edit(db: Session, user_id, client_id) -> bool:
+    """Пост меняют ведущий сотрудник и клиент, который вошел в его кабинет (client_seat). Строки человека и клиента
+    держим до конца транзакции."""
+    return auth_service.lock_owner(db, user_id, client_id) or client_seat.may_consent(db, client_id, user_id)
+
+
+def post_editor(cur: Current = Depends(current), db: Session = Depends(get_db)) -> Current:
+    if cur.role != "owner" and not client_seat.decides(db, cur.user, cur.role, cur.client.id):
+        raise HTTPException(403, "owner_only")
+    return cur
+
+
 class CallBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: StrictStr
@@ -586,11 +599,10 @@ class CallBody(BaseModel):
 
 
 @router.put("/{article_id}/announcements/{channel}/call")
-def put_call(article_id: str, channel: str, body: CallBody, cur: Current = Depends(owner),
+def put_call(article_id: str, channel: str, body: CallBody, cur: Current = Depends(post_editor),
              db: Session = Depends(get_db)):
     """Призыв клиента в конце поста: этого или всех в этой сети (every). Пустой text убирает его."""
-    person_first(db, cur.user.id)
-    content.lock_client(db, cur.client.id)  # раньше чтения статьи: импорт и публикатор ждут решения
+    _hold_owner(db, cur)
     art = _article(db, cur.client.id, article_id)
     if art is None or channel not in crosspost.CHANNELS:
         return _error("not_found", 404)
@@ -627,7 +639,7 @@ def _draft_error(db: Session, e: rewrite.RewriteError) -> JSONResponse:
 
 
 @router.post("/{article_id}/announcements/{channel}/rewrite")
-def rewrite_draft(article_id: str, channel: str, body: RewriteBody, cur: Current = Depends(owner),
+def rewrite_draft(article_id: str, channel: str, body: RewriteBody, cur: Current = Depends(post_editor),
                   db: Session = Depends(get_db), chat=Depends(ai_chat), price=Depends(ai_price)):
     """Переделать черновик поста по просьбе клиента (publishing/rewrite.py). Запрос платный: деньги заняты и записаны до
     него, сам запрос идет без открытой транзакции. Новая версия ждет «Утвердить»."""
@@ -664,7 +676,7 @@ def rewrite_draft(article_id: str, channel: str, body: RewriteBody, cur: Current
     if art is None:
         db.rollback()
         return _error("not_found", 404)
-    if not auth_service.lock_owner(db, user_id, client_id):  # проект передали: расход пишем, текст не ставим
+    if not _may_edit(db, user_id, client_id):  # проект передали: расход пишем, текст не ставим
         got = replace(got, body=None, error="not_decidable")
     failed = rewrite.finish(db, art, job, got, user_id=user_id, now=now())
     db.commit()
@@ -679,7 +691,7 @@ class VersionBody(BaseModel):
 
 
 @router.put("/{article_id}/announcements/{channel}/version")
-def put_version(article_id: str, channel: str, body: VersionBody, cur: Current = Depends(owner),
+def put_version(article_id: str, channel: str, body: VersionBody, cur: Current = Depends(post_editor),
                 db: Session = Depends(get_db)):
     """Вернуть прежнюю версию черновика."""
     return _change_draft(db, cur, article_id, channel, lambda art: rewrite.choose(
@@ -693,7 +705,7 @@ class ApproveBody(BaseModel):
 
 
 @router.put("/{article_id}/announcements/{channel}/approve")
-def approve_draft(article_id: str, channel: str, body: ApproveBody, cur: Current = Depends(owner),
+def approve_draft(article_id: str, channel: str, body: ApproveBody, cur: Current = Depends(post_editor),
                   db: Session = Depends(get_db)):
     """Утвердить черновик, который менял клиент: без этого он не выйдет. on: false снимает согласие."""
     return _change_draft(db, cur, article_id, channel, lambda art: rewrite.approve(
@@ -704,7 +716,9 @@ def _hold_owner(db: Session, cur: Current) -> None:
     """Человек, замок клиента (раньше чтения статьи: импорт и публикатор ждут решения), затем строка клиента."""
     person_first(db, cur.user.id)
     content.lock_client(db, cur.client.id)
-    still_owner(db, cur)
+    if not _may_edit(db, cur.user.id, cur.client.id):
+        db.rollback()
+        raise HTTPException(403, "owner_only")
 
 
 def _change_draft(db: Session, cur: Current, article_id: str, channel: str, change):
@@ -721,7 +735,8 @@ def _change_draft(db: Session, cur: Current, article_id: str, channel: str, chan
 
 
 @router.post("/{article_id}/announcements/{channel}/decline")
-def decline_announcement(article_id: str, channel: str, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+def decline_announcement(article_id: str, channel: str, cur: Current = Depends(post_editor),
+                         db: Session = Depends(get_db)):
     """Не публиковать анонс этой статьи в канале. Доступно и на паузе: действие только убирает отправку."""
     content.lock_client(db, cur.client.id)  # раньше чтения статьи: импорт и публикатор ждут решения
     art = _article(db, cur.client.id, article_id)

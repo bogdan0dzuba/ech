@@ -5,7 +5,9 @@
 Unavailable. Тексты и ключ в журнал и ошибки не попадают. Лимиты считает вызывающий (publishing/rewrite.py).
 """
 import json
+import logging
 import math
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -19,6 +21,7 @@ from echo_api.ai_probe_live import _dict, _int, _list, post_json
 from echo_api.ai_providers import AccessRefused, NotSent, ProviderError
 from echo_api.models import PlatformSecret, now
 
+log = logging.getLogger("echo_api.ai_gateway")
 BASE_URL = "https://routerai.ru/api/v1"
 HOST, PATH = "routerai.ru", "/api/v1/chat/completions"
 MODELS = ("anthropic/claude-sonnet-5.6", "anthropic/claude-sonnet-5.5")  # берем первую, которая есть в каталоге
@@ -149,9 +152,14 @@ def chat(key: str, at: Price, messages: list[dict], max_tokens: int, post=post_j
             sleep=lambda seconds: None))
     except NotSent:
         raise Failed("not_sent", 0) from None
-    except AccessRefused:
-        raise Failed("access", 0) from None
-    except ProviderError:
+    except AccessRefused as e:
+        # 403 шлюз дает и на содержание одного запроса: из-за него ключ у всех не выключаем
+        raise Failed("refused" if str(e) == "http_403" else "access", 0) from None
+    except ProviderError as e:
+        # шлюз отклонил запрос до модели (400, 402 «нет денег», 404, 413, 422): расхода нет
+        if re.fullmatch(r"http_4\d\d", e.code):
+            log.warning("шлюз отклонил запрос: %s", e.code)
+            raise Failed("refused", 0) from None
         raise Failed("no_answer", most) from None
     choice, usage = _dict((_list(data.get("choices")) or [None])[0]), _dict(data.get("usage"))
     cost = _cost(usage, at, most)

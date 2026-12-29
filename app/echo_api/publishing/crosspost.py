@@ -25,6 +25,7 @@ from echo_api.models import (
     AuditLog,
     ChannelAutopost,
     Client,
+    DraftVersion,
     Publication,
     PublisherGuard,
     Site,
@@ -50,6 +51,7 @@ from .content import (
 from .marker import TOKEN_LEN, VariantError, article_link, channel_key, host_belongs, sha256_text
 
 CHANNELS = ("tg", "vk", "threads")  # каналы, где анонс уходит сам
+REWRITE_BUSY = timedelta(minutes=5)  # переделка черновика дольше не идет: сервер перезапустили на полпути
 WINDOW = timedelta(days=7)  # старше: новость устарела, анонс не готовим
 BATCH = 200
 
@@ -114,6 +116,13 @@ def revoke(db: Session, client_id, channel: str, *, user_id, now: datetime, role
 def _drop_waiting(db: Session, client_id, channel: str, now: datetime) -> None:
     """Собранные сервером анонсы, которые не начали отправлять: строка и вариант удаляются. Готовые анонсы каналов, где
     возможна ручная публикация (content.MANUAL_CHANNELS), возвращаются человеку."""
+    # «Утвердить» клиента относилось к этому каналу: включат другой или этот снова, согласие нужно новое
+    db.execute(update(ArticleVariant).where(
+        ArticleVariant.client_id == client_id, ArticleVariant.channel == channel, ArticleVariant.edited_at.is_not(None),
+        select(Publication.id).where(Publication.variant_id == ArticleVariant.id, Publication.status == "pending",
+                                     Publication.maybe_posted.is_(False)).exists())
+        .values(approved_sha256=None, approved_at=None, approved_by=None, updated_at=now)
+        .execution_options(synchronize_session=False))
     if channel in MANUAL_CHANNELS:
         _to_person(db, select(ArticleVariant.id).where(
             ArticleVariant.client_id == client_id, ArticleVariant.channel == channel,
@@ -164,6 +173,13 @@ def expire(db: Session, now: datetime) -> int:
     return len(clients)
 
 
+def rewriting(article_id, channel, now: datetime):
+    """Пост сейчас переделывают по просьбе клиента (rewrite.py): прежний текст не отправляем."""
+    return select(DraftVersion.id).where(
+        DraftVersion.article_id == article_id, DraftVersion.channel == channel, DraftVersion.status == "working",
+        DraftVersion.created_at > now - REWRITE_BUSY).exists()
+
+
 def may_send(now: datetime):
     """Условие запроса публикатора для строки канала (Publication и ArticleVariant уже соединены): разрешение включено для
     нынешнего сайта, а анонс без согласования человеком относится к статье, вышедшей после включения и не раньше WINDOW."""
@@ -174,7 +190,8 @@ def may_send(now: datetime):
     return select(auto.client_id).where(
         auto.client_id == Publication.client_id, auto.channel == Publication.channel, auto.enabled.is_(True),
         select(Site.id).where(Site.client_id == auto.client_id, Site.url == auto.site_url).correlate(auto).exists(),
-        or_(ArticleVariant.approved_by.is_not(None), late)).correlate(Publication, ArticleVariant).exists()
+        or_(ArticleVariant.approved_by.is_not(None), late),
+        ~rewriting(Publication.article_id, Publication.channel, now)).correlate(Publication, ArticleVariant).exists()
 
 
 def sendable(db: Session, publication_id, now: datetime) -> bool:
@@ -221,7 +238,10 @@ def _candidates(now: datetime):
                                         ArticleVariant.channel == ChannelAutopost.channel))
         .where(ChannelAutopost.enabled.is_(True), ChannelAutopost.channel.in_(CHANNELS),
                site_pub.status == "published", site_pub.url.is_not(None), site_pub.url != "",
-               site_pub.published_at >= ChannelAutopost.since, site_pub.published_at >= now - WINDOW,
+               # утвержденному клиентом тексту срок не важен: клиент мог думать дольше
+               or_(and_(site_pub.published_at >= ChannelAutopost.since, site_pub.published_at >= now - WINDOW),
+                   and_(ArticleVariant.edited_at.is_not(None),
+                        ArticleVariant.approved_sha256 == ArticleVariant.content_sha256)),
                Article.source == "import", Article.withdrawn_at.is_(None), Article.status == "approved",
                Article.approved_sha256 == Article.content_sha256,
                Client.publishing_paused_at.is_(None), service_hold.not_held(Client.id, service_hold.LIGHT, now),
@@ -414,15 +434,7 @@ def approve_edited(db: Session, art: Article, channel: str, sha: str, on: bool, 
         audit(db, art.client_id, "variant_unapproved", role="client", user_id=user_id, object_id=art.id, now=now,
               channel=channel)
         return True
-    if not approve_variant(db, art.client_id, art.id, channel, sha, user_id=user_id, role="client", now=now):
-        return False
-    site = _site_row(db, art.id)
-    if channel in MANUAL_CHANNELS and site is not None and site.status == "published":
-        # срок WINDOW мог пройти, пока клиент думал: prepare такую строку публикатору уже не отдаст
-        db.execute(update(Publication).where(
-            Publication.variant_id == var.id, Publication.mode == "manual", Publication.status == "pending")
-            .values(mode="auto", restore_check=_maybe_lost(db, art, site), updated_at=now))
-    return True
+    return approve_variant(db, art.client_id, art.id, channel, sha, user_id=user_id, role="client", now=now)
 
 
 def _broken(db: Session, client_id, channel: str) -> bool:

@@ -4,6 +4,12 @@ name: Проба переделки и картинки (RouterAI)
 # клиентов (решения 1929 и 1942). До 30 рублей за запуск: предел в scripts/draft_trial.py. На сервер ничего не попадает.
 on:
   workflow_dispatch:
+    inputs:
+      what:
+        description: 'all: пост и картинка; text: два раза пост потруднее, без картинки'
+        type: choice
+        options: [all, text]
+        default: all
 
 permissions: {}
 
@@ -39,9 +45,12 @@ jobs:
       - name: Текст и картинка
         env:
           AI_KEY: ${{ secrets.router_ai_ru }}
+          WHAT: ${{ inputs.what }}
         run: |
           code=0
-          python3 scripts/draft_trial.py --out trial-out || code=$?
+          only=()
+          if [ "$WHAT" = text ]; then only=(--only text); fi
+          python3 scripts/draft_trial.py --out trial-out "${only[@]}" || code=$?
           if [ -f trial-out/report.md ]; then cat trial-out/report.md >> "$GITHUB_STEP_SUMMARY"; fi
           exit "$code"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

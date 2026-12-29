@@ -145,8 +145,8 @@ Echo AI requests a META verification token, places it on the customer's website 
 |---|---|
 | Четыре права, запись только при согласии у кнопки и невыбранном сайте | `google_oauth.py`, `google_site.wanted`, `google_routes.py`, `access_routes.py` |
 | Подтверждаем и добавляем сайт, ничего не удаляем | `google_site.Pass.work`, `test_google_whitelist.py` |
-| Списки сайтов и ресурсов не сохраняем, фразы и посетителей не читаем | `google_api.py` (`dimensions` только `date` и `page`) |
-| Числа по дням, статьям и страницам, отчеты и подсказки | `metric_days.py`, `fresh_numbers.py`, `article_results.py`, `article_days.py`, `page_watch.py`, `weekly_report.py`, `monthly_report.py`, `weekly_signals.py`, `article_review.py` |
+| Списки сайтов и ресурсов не сохраняем, фразы и посетителей не читаем | `google_api.py` (`dimensions` только `date`, `page` и `brandedClassification`) |
+| Числа по дням, статьям и страницам, отчеты и подсказки | `metric_days.py`, `fresh_numbers.py`, `article_results.py`, `article_days.py`, `page_watch.py`, `weekly_report.py`, `monthly_report.py`, `weekly_signals.py`, `article_review.py`, `search_split.py` |
 | Сами меняем заголовки слабых страниц, если правка включена: с подключением сайта (репозиторий, отметка в плагине WordPress) или отдельно; числа до и после стираются при отключении | `page_improve.py`, `page_edit.auto_allowed`, `site_edit.auto_allowed`, `page_watch_gate.forget` (решения 1609, 1631, 1638 и 1639) |
 | В нейросети не уходят, на выбор тем не влияют | `generation_input.py`; `page_improve.tasks` отдает тексты страниц подряд, без чисел и выбора; `article_review.topic_feedback` и `page_feedback` считают только по Метрике |
 | Чисел и состояний страниц клиента из Google в Telegram нет: команде пишем только, что в кабинете новая находка. О своем сайте (внутренний проект) причину и число страниц называем | `notify/report.py`, `search_problems.py` |

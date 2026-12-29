@@ -2,11 +2,11 @@
 
 Только расширяющая: новая таблица search_split (строка на клиента, систему и период), существующие не меняются. Пишут
 сборщики Google и Вебмастера, текстов запросов в ней нет.
-Номер 0193: 0192 занят открытым PR 2057; перед слиянием down_revision ставится на голову main.
+Номер 0196: меньшие заняты открытыми PR; перед слиянием down_revision ставится на голову main.
 Откат релиза (код без таблицы): строки остаются, их никто не читает. Откат миграции: таблица удаляется, числа соберет
 заново следующий сбор (месяцы только последние два).
 
-Revision ID: 0193
+Revision ID: 0196
 Revises: 0191
 Create Date: 2026-12-29
 """
@@ -15,7 +15,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0193'
+revision: str = '0196'
 down_revision: Union[str, Sequence[str], None] = '0191'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

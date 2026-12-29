@@ -1036,8 +1036,8 @@ def test_month_cap_of_future_package_limits_articles_dated_from_its_start(db, ci
 def test_month_cap_report_names_migrated_number_as_legacy(db, cid, tmp_path):
     from datetime import date
 
-    set_cap(db, cid, override=1, package=3, legacy=True, started_on=date(2027, 1, 1))
     set_cap(db, make_client(db, slug="drugoy"), override=1)  # чужой признак не переносится на этого клиента
+    set_cap(db, cid, override=1, package=3, legacy=True, started_on=date(2027, 1, 1))
     write_n(tmp_path, 2, month="2026-12")
     write_n(tmp_path, 4, month="2027-01", day="2027-01-05")  # тариф уже действует на эти даты: число уступает ему
     got = [r.reason for r in run_import(tmp_path) if r.status == "capped"]

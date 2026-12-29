@@ -50,6 +50,18 @@ describe("Подробности Вебмастера в карточке кли
     show(with_("events", { status: "no_data", items: null, fetched_at: null }));
     expect(await screen.findByText("Страницы вне поиска: нет данных")).toBeTruthy();
     expect(page()).not.toContain("Среди примеров нет исключенных страниц");
+    expect(page()).toContain("Нет данных: еще не получали.");
+    expect(page()).not.toContain("Яндекс не ответил");
+  });
+
+  it("Вебмастер подключен, но сбора еще не было: не называется неподключенным", async () => {
+    show({ ...demoWebmasterRaw("c9"), host_id: "h" });
+    expect(await screen.findByText("Нет данных. Яндекс Вебмастер подключен, первый сбор еще не прошел.")).toBeTruthy();
+  });
+
+  it("старый и неполный снимок так и помечены", async () => {
+    show(with_("diagnostics", { stale_reason: "old", truncated: true }));
+    expect(await screen.findByText("Данные Яндекса от 18.12.2026, старше 7 дней. Прочитано не все, что есть у Яндекса.")).toBeTruthy();
   });
 
   it("сбой без прежних данных называет причину и не говорит, что проблем нет", async () => {

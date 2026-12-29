@@ -33,6 +33,7 @@ import { demoOldPostsApi } from "./mockOldPosts";
 import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
+import { demoWebmasterDetails } from "./mockWebmasterDetails";
 import { demoPostResults } from "./mockPostResults";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
@@ -236,8 +237,8 @@ let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] as const;
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] } },
-  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: null, delete_near: false, hold: null },
+  { id: "d1", number: "3f9a1c27", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] } },
+  { id: "d2", number: "b04e7d15", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: null, delete_near: false, hold: null },
 ];
 // «Ждет решения» (Issue #621): вымышленные клиенты, действия только в памяти страницы.
 let demoAttentionPubs: AdminAttentionPublication[] = [
@@ -2985,6 +2986,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         if (v !== null && !/^\d{1,20}$/.test(v)) throw new ApiRequestError("bad_property", 422);
         // как сервер: ресурс чужого сайта и ресурс, которого нет на доступе клиента, не сохраняются (resource_mismatch, Issue #494, #704)
         if (v !== null && v !== site.ga4_property_id && !["123456789", "555000222"].includes(v)) throw new ApiRequestError("resource_mismatch", 422);
+        if (v === null || v !== site.ga4_property_id) site.ga4_declined = v === null; // как сервер (#1046)
         site.ga4_property_id = v;
       }
       state.site = site;
@@ -3289,6 +3291,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     clientPageEdit: () => clientPages,
     ...demoPageMergeApi(() => repoAccess.status === "active"),
     clientPageMerge: () => clientMerge,
+    getClientWebmasterDetails: async (clientId) => demoWebmasterDetails(clientId),
     async getAiResults(): Promise<AiResults> {
       need();
       await delay(120);

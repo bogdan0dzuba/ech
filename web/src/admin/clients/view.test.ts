@@ -28,6 +28,11 @@ describe("следующий шаг: настройка сайта", () => {
     expect(nextActionText({ code: "site_setup", who: "client", reason: null }).title).toBe("Настройка сайта ждет вас");
     expect(nextActionText({ code: "publish_action_required", who: "team", reason: "place_unknown" }).hint).toMatch(/^Выберите за клиента/);
     expect(nextActionText({ code: "publish_action_required", who: "client", reason: "place_unknown" }).hint).toMatch(/^Клиент не ответил/);
+    // формат ждет клиента (#1802): не «настраиваем мы»; в проекте сотрудника за клиента подтверждает он
+    expect(nextActionText({ code: "publish_action_required", who: "client", reason: "format_confirm" }).title).toBe("Клиенту нужно подтвердить формат статей");
+    expect(nextActionText({ code: "publish_action_required", who: "team", reason: "format_confirm" }).title).toBe("Подтвердите формат статей");
+    expect(nextActionText({ code: "publish_action_required", who: "client", reason: "format_article" }).hint).toMatch(/^Клиенту нужно опубликовать/);
+    expect(nextActionText({ code: "publish_action_required", who: "team", reason: "format_article" }).hint).toMatch(/^Попросите клиента/);
     expect(nextActionText({ code: "setup_running", who: "team" }).title).toBe("Настройка сайта идет");
     // Вебмастер без данных (№1206, замечание 50): совет про поиск только там, где сайта нет в поиске
     const next = (reason: string) => nextActionText({ code: "wait_first_data", who: "team", reason }).hint;

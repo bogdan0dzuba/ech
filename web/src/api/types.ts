@@ -4301,7 +4301,7 @@ export interface DzenCheck {
   found: "seen" | "absent" | "no_data";
   problem: "no_plugin" | "no_access" | "paused" | "forbidden" | "failed" | "busy" | null;
 }
-export interface DzenSteps { site_confirmed?: boolean; subscribers?: number; status?: "none" | "sent" | "accepted" | "rejected" }
+export interface DzenSteps { site: string | null; site_confirmed?: boolean; subscribers?: number; status?: "none" | "sent" | "accepted" | "rejected" }
 /** Лента полных статей для Дзена (GET /api/connections/dzen/feed): то, что сейчас лежит на сайте клиента. */
 export interface DzenFeed {
   feed: string | null;
@@ -4885,7 +4885,8 @@ export interface Api {
   saveDzenAccess(url: string): Promise<DzenAccess>;
   removeDzenAccess(): Promise<DzenAccess>;
   getDzenFeed(): Promise<DzenFeed>;
-  saveDzenTag(tag: string): Promise<DzenAccess>;
+  /** site: сайт на экране. Его сменили, а вкладка старая: сервер откажет (site_changed). */
+  saveDzenTag(tag: string, site: string | null): Promise<DzenAccess>;
   checkDzenTag(): Promise<DzenAccess>;
   saveDzenSteps(steps: DzenSteps): Promise<DzenAccess>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */

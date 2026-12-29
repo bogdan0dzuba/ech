@@ -3028,14 +3028,14 @@ GA4: текущий день;
   PR: 1740
 - **PUT /api/connections/dzen/tag, POST /api/connections/dzen/tag/check**
   Что делает: Сохраняет метатег из Студии Дзена, ставит его на сайт, где есть доступ, и проверяет главную страницу (решение 1957, `dzen_setup.py`).
-  PUT `{tag}`: строка `<meta name="zen-verification" content="...">` целиком, иначе `bad_tag` (422). На сайт уходит только код из нее. POST без тела проверяет еще раз и ставит, если метатега нет.
+  PUT `{tag, site?}`: строка `<meta name="zen-verification" content="...">` целиком, иначе `bad_tag` (422). На сайт уходит только код из нее. POST без тела проверяет еще раз и ставит, если метатега нет.
   Ответ как у GET и `check {found, problem}`: `found` `seen`, `absent`, `no_data`;
-  `problem` `no_plugin` (плагина нет или он старше 1.7.0), `no_access` (доступа к WordPress сейчас нет), `paused` (база восстановлена из копии), `forbidden`, `failed`, `busy` (заняты проверки или метатег сменили по ходу) или null.
+  `problem` `no_plugin` (плагина нет или он старше 1.7.0), `no_access` (доступа к WordPress сейчас нет), `paused` (база восстановлена из копии, проект приостановлен или есть заявка на удаление данных), `forbidden`, `failed`, `busy` (заняты проверки или метатег сменили по ходу) или null.
   Метатег сохранен и при `problem`.
-  409: `service_hold`, `no_channel`, `no_site`, `no_tag`. Пишет только владелец. На восстановленной копии базы на сайт не пишет
+  409: `service_hold`, `no_channel`, `no_site`, `no_tag`, `site_changed` (`site` с экрана уже не сайт проекта). Пишет только владелец. На восстановленной копии базы на сайт не пишет
   PR: 1957
 - **PUT /api/connections/dzen/steps**
-  Что делает: Отметки клиента о том, что видно только в Студии (решение 1957): `{site_confirmed?, subscribers?, status?}`, `status` `none`, `sent`, `accepted`, `rejected`.
+  Что делает: Отметки клиента о том, что видно только в Студии (решение 1957): `{site?, site_confirmed?, subscribers?, status?}`, `status` `none`, `sent`, `accepted`, `rejected`.
   Ответ как у GET, отказы как у `/tag`
   PR: 1957
 - **GET /api/connections/dzen/feed**

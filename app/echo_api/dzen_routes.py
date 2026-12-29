@@ -151,10 +151,12 @@ def remove_dzen(cur: Current = Depends(owner), db: Session = Depends(get_db)):
 class TagBody(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     tag: StrictStr = Field(max_length=1000)
+    site: StrictStr | None = Field(default=None, max_length=300)
 
 
-def _setup_host(db: Session, cur: Current) -> str:
-    """Имя сайта, к которому относятся шаги. Вызывают под блокировкой проекта."""
+def _setup_host(db: Session, cur: Current, shown: str | None = None) -> str:
+    """Имя сайта, к которому относятся шаги. Вызывают под блокировкой проекта. shown: сайт на экране клиента. Сайт
+    сменили, а вкладка открыта с прежним: отметка легла бы не на тот сайт."""
     client = _lock(db, cur)
     host = dzen_setup.host_of(db, client.id)
     if service_hold.is_held(db, client.id, service_hold.FULL):
@@ -163,6 +165,8 @@ def _setup_host(db: Session, cur: Current) -> str:
         raise _Refusal("no_channel", 409)
     if host is None:
         raise _Refusal("no_site", 409)
+    if shown is not None and shown != host:
+        raise _Refusal("site_changed", 409)
     return host
 
 
@@ -184,7 +188,8 @@ def _writer(db: Session, cur: Current, host: str, code: str) -> tuple:
         return None, "busy"
     if dzen_setup.site_of(db, cur.client.id)[1] != "plugin":
         return None, None
-    if restore_guard.outbound_block(db) is not None:  # база восстановлена из копии: на сайты не пишем
+    # не пишем: проект приостановлен, есть заявка на удаление (DATA-DELETION 4.1) или база восстановлена из копии
+    if service_hold.is_held(db, cur.client.id) or restore_guard.outbound_block(db) is not None:
         return None, "paused"
     creds = dzen_setup.plugin_access(db, cur.client.id, host)
     return creds, None if creds is not None else "no_access"
@@ -229,7 +234,7 @@ def save_tag(body: TagBody, cur: Current = Depends(owner), db: Session = Depends
     if code is None:
         return reply({"error": "bad_tag"}, 422)
     try:
-        host = _setup_host(db, cur)
+        host = _setup_host(db, cur, body.site)
     except _Refusal as e:
         return _refuse(db, e)
     dzen_setup.change(db, cur.client.id, host, cur.user.id, tag_code=code)
@@ -253,6 +258,7 @@ def check_tag(cur: Current = Depends(owner), db: Session = Depends(get_db), site
 class StepsBody(BaseModel):
     """Что клиент видит в Студии. Присылают только то, что изменилось."""
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    site: StrictStr | None = Field(default=None, max_length=300)
     site_confirmed: StrictBool | None = None
     subscribers: StrictInt | None = Field(default=None, ge=0, le=100_000_000)
     status: Literal["none", "sent", "accepted", "rejected"] | None = None
@@ -261,7 +267,7 @@ class StepsBody(BaseModel):
 @router.put("/steps")
 def save_steps(body: StepsBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     try:
-        host = _setup_host(db, cur)
+        host = _setup_host(db, cur, body.site)
     except _Refusal as e:
         return _refuse(db, e)
     values: dict = {}

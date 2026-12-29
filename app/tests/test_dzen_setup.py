@@ -8,7 +8,17 @@ from sqlalchemy import func, select, text, update
 
 from echo_api import blog, crypto, dzen_routes, dzen_setup, service_hold, site_probe
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, ClientBlog, DzenSetup, Membership, Site, WpCredential, now
+from echo_api.models import (
+    AuditLog,
+    Client,
+    ClientBlog,
+    DeletionRequest,
+    DzenSetup,
+    Membership,
+    Site,
+    WpCredential,
+    now,
+)
 from echo_api.publishing.wordpress import EditError
 
 URL = "/api/connections/dzen"
@@ -196,16 +206,33 @@ def test_plugin_said_yes_but_the_page_has_no_tag(world, monkeypatch):
     assert put(world).json()["check"]["problem"] == "failed"  # записал не то
 
 
+def test_no_transaction_is_open_while_the_site_answers(world, monkeypatch):
+    """Сайт отвечает долго: соединение с базой отпущено при каждом чтении и при записи, на обоих маршрутах."""
+    with_wordpress(world)
+    asked = []
+
+    def idle(*_):
+        asked.append(world.db.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction'"
+                                          " AND datname = current_database() AND pid <> pg_backend_pid()")))
+        world.db.commit()
+
+    adapter = world.wordpress
+    monkeypatch.setattr(world, "wordpress", lambda creds: idle() or adapter(creds))
+    world.hook, world.page = idle, ""
+    put(world)
+    world.page = ""
+    world.web.post(URL + "/tag/check")
+    assert asked == [0] * 6
+
+
 @pytest.mark.parametrize("what", ["code", "channel", "site", "hold", "owner"])
 def test_things_changed_while_the_site_was_answering(world, monkeypatch, what):
-    """На сайт пишем только то, что верно к минуте записи; соединение с базой на время чтения отпущено."""
+    """На сайт пишем только то, что верно к минуте записи."""
     with_wordpress(world)
     world.page = ""
 
     def change():
         world.hook = None
-        assert world.db.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction'"
-                                    " AND datname = current_database() AND pid <> pg_backend_pid()")) == 0
         if what == "code":
             world.db.execute(update(DzenSetup).values(tag_code=OTHER))
         elif what == "channel":
@@ -274,6 +301,33 @@ def test_stopped_project_and_viewer_change_nothing(world, monkeypatch):
     for r in (put(world), world.web.post(URL + "/tag/check"), world.web.put(URL + "/steps", json={"subscribers": 5})):
         assert r.status_code == 403
     assert world.db.scalar(select(func.count()).select_from(DzenSetup)) == 0
+
+
+@pytest.mark.parametrize("state", ["suspended", "deletion_request"])
+def test_light_hold_keeps_the_tag_but_does_not_touch_the_site(world, state):
+    """Правки сайта стоят уже на легкой ступени (DATA-DELETION 4.1), а сохранить метатег и прочитать главную можно."""
+    with_wordpress(world)
+    world.page = ""
+    if state == "suspended":
+        world.db.execute(update(Client).where(Client.id == world.id).values(status="suspended"))
+    else:
+        world.db.add(DeletionRequest(client_id=world.id, client_ref=str(world.id), status="new", created_at=now()))
+    world.db.commit()
+    assert service_hold.service_hold(world.db, world.id) == state
+    for r in (put(world), world.web.post(URL + "/tag/check")):
+        assert (r.status_code, r.json()["check"]) == (200, {"found": "absent", "problem": "paused"})
+    assert world.wrote == [] and CODE in r.json()["setup"]["tag"]
+    world.page = CODE  # клиент вставил сам
+    assert world.web.post(URL + "/tag/check").json()["check"] == {"found": "seen", "problem": None}
+
+
+def test_an_old_tab_does_not_mark_the_new_site(world):
+    old = {"site": "staryi.ru"}
+    for r in (world.web.put(URL + "/steps", json={**old, "status": "accepted"}),
+              world.web.put(URL + "/tag", json={**old, "tag": TAG % CODE})):
+        assert (r.status_code, r.json()["error"]) == (409, "site_changed")
+    assert world.db.scalar(select(func.count()).select_from(DzenSetup)) == 0
+    assert steps(world, site="kuhni.ru", subscribers=3).json()["setup"]["subscribers"] == 3
 
 
 def steps(w, **body):

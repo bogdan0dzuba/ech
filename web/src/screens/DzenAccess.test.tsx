@@ -157,11 +157,11 @@ it("метатег: клиент вставил строку, Echo AI поста
   await userEvent.paste(` ${LINE} `);
   await userEvent.click(screen.getByRole("button", { name: "Поставить на сайт" }));
   expect(await screen.findByText(/Метатег стоит на главной странице kuhni.ru/)).toBeTruthy();
-  expect(api!.saveDzenTag).toHaveBeenCalledWith(LINE);
+  expect(api!.saveDzenTag).toHaveBeenCalledWith(LINE, "kuhni.ru");
   expect(api!.checkDzenTag).not.toHaveBeenCalled(); // проверка уже была в ответе на сохранение
   await userEvent.click(screen.getByRole("button", { name: "Дзен подтвердил сайт" }));
   expect(await screen.findByText(/Дзен подтвердил сайт kuhni.ru/)).toBeTruthy();
-  expect(api!.saveDzenSteps).toHaveBeenCalledWith({ site_confirmed: true });
+  expect(api!.saveDzenSteps).toHaveBeenCalledWith({ site_confirmed: true, site: "kuhni.ru" });
 });
 
 it("чужая строка: понятный отказ, поле остается", async () => {
@@ -204,7 +204,7 @@ it("заявка: отправлена, принята, перенос из Tele
   expect(await screen.findByText(/Новые статьи выходят в канале сами/)).toBeTruthy();
   expect(screen.getByText(/В ленте 10 статей, ошибок нет/)).toBeTruthy();
   expect(screen.getByText(/Иначе выйдут и статья, и анонс о ней/)).toBeTruthy();
-  expect(api!.saveDzenSteps).toHaveBeenLastCalledWith({ status: "accepted" });
+  expect(api!.saveDzenSteps).toHaveBeenLastCalledWith({ status: "accepted", site: "blog.kuhni.ru" });
 });
 
 it("отказ: дата новой заявки через полгода, посты из Telegram снова нужны", async () => {
@@ -221,7 +221,7 @@ it("отказ: раньше срока подать снова нельзя, о
   expect(screen.queryByRole("button", { name: "Подать заявку снова" })).toBeNull();
   expect(api!.saveDzenSteps).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Да, отказа не было" }));
-  expect(api!.saveDzenSteps).toHaveBeenCalledWith({ status: "sent" });
+  expect(api!.saveDzenSteps).toHaveBeenCalledWith({ status: "sent", site: "blog.kuhni.ru" });
   cleanup();
   render(withFeed({}, { ...setup, status_at: "2020-01-10T10:00:00Z" }));
   expect(await screen.findByRole("button", { name: "Подать заявку снова" })).toBeTruthy();

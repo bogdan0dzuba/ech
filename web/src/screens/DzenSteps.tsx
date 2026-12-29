@@ -57,12 +57,12 @@ export function DzenTag({ setup, owner, busy, act, check }: Props & { check: Dze
   const save = async (e: FormEvent) => {
     e.preventDefault();
     asked.current = true;
-    if (await act(() => api.saveDzenTag(tag.trim()), null)) setEdit(false);
+    if (await act(() => api.saveDzenTag(tag.trim(), setup.site), null)) setEdit(false);
   };
   // Наша проверка не обязательна: сайт бывает закрыт от роботов или подтвержден раньше, а знает это только клиент
-  const already = <button className="btn ghost" type="button" disabled={busy} onClick={() => void act(() => api.saveDzenSteps({ site_confirmed: true }), null)}>Дзен уже подтвердил сайт</button>;
+  const already = <button className="btn ghost" type="button" disabled={busy} onClick={() => void act(() => api.saveDzenSteps({ site_confirmed: true, site: setup.site }), null)}>Дзен уже подтвердил сайт</button>;
   if (setup.site_confirmed) return (
-    <p className="small">✓ Дзен подтвердил сайт {site}. {owner && <button className="btn ghost" type="button" disabled={busy} onClick={() => void act(() => api.saveDzenSteps({ site_confirmed: false }), null)}>Подтвердить заново</button>}</p>
+    <p className="small">✓ Дзен подтвердил сайт {site}. {owner && <button className="btn ghost" type="button" disabled={busy} onClick={() => void act(() => api.saveDzenSteps({ site_confirmed: false, site: setup.site }), null)}>Подтвердить заново</button>}</p>
   );
   if (!owner) return <p className="small muted">Сайт подтверждает владелец проекта.</p>;
   if (!setup.tag || edit) return (
@@ -85,7 +85,7 @@ export function DzenTag({ setup, owner, busy, act, check }: Props & { check: Dze
       {seen && <p className="small">Вернитесь в Студию Дзена и нажмите там «Проверить». У сайта появится зеленая галочка: отметьте это здесь.</p>}
       {!seen && setup.via === "manual" && <CopyForAi text={manualTask(setup.tag, site)}>Отправьте задание тому, кто ведет сайт. Когда строка появится, мы увидим ее сами.</CopyForAi>}
       <div className="row">
-        {seen && <button className="btn primary" type="button" disabled={busy} onClick={() => void act(() => api.saveDzenSteps({ site_confirmed: true }), null)}>Дзен подтвердил сайт</button>}
+        {seen && <button className="btn primary" type="button" disabled={busy} onClick={() => void act(() => api.saveDzenSteps({ site_confirmed: true, site: setup.site }), null)}>Дзен подтвердил сайт</button>}
         <button className="btn" type="button" disabled={busy} onClick={() => void verify()}>Проверить сайт</button>
         <button className="btn ghost" type="button" disabled={busy} onClick={() => { setTag(""); setEdit(true); }}>Вставить другую строку</button>
         {!seen && already}
@@ -136,7 +136,7 @@ export function DzenReadiness({ setup, feed, owner, busy, act, telegram }: Props
   const left = missing(setup, feed);
   const save = (e: FormEvent) => {
     e.preventDefault();
-    if (/^\d{1,8}$/.test(people.trim())) void act(() => api.saveDzenSteps({ subscribers: Number(people) }), "Сохранено.");
+    if (/^\d{1,8}$/.test(people.trim())) void act(() => api.saveDzenSteps({ subscribers: Number(people), site: setup.site }), "Сохранено.");
   };
   return <>
     <ul className="tg-steps dz-ready">
@@ -163,7 +163,7 @@ const StopSync = () => <>Отключить перенос: у <a href="https://
 export function DzenApply({ setup, feed, owner, busy, act, telegram }: Props & { feed: DzenFeed | null; telegram: boolean }) {
   const api = useApi();
   const [mistake, setMistake] = useState(false);
-  const to = (status: NonNullable<DzenSteps["status"]>) => () => void act(() => api.saveDzenSteps({ status }), null);
+  const to = (status: NonNullable<DzenSteps["status"]>) => () => void act(() => api.saveDzenSteps({ status, site: setup.site }), null);
   const button = (text: string, status: NonNullable<DzenSteps["status"]>, kind = "") => owner && <button className={`btn ${kind}`} type="button" disabled={busy} onClick={to(status)}>{text}</button>;
   if (setup.status === "accepted") return <>
     <Banner kind="info">✓ Дзен принял ленту. Новые статьи выходят в канале сами.</Banner>

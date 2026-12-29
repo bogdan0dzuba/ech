@@ -684,7 +684,7 @@ def test_site_row_taken_then_site_address_changed_needs_new_baseline(db):
                                                now=T0)):
         with pytest.raises(c.ManualError) as e:
             fn()
-        assert e.value.code in ("baseline_missing", "baseline_unsealed")
+        assert e.value.code in ("baseline_missing", "baseline_wait")
         db.rollback()
 
 

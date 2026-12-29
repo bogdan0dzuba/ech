@@ -907,10 +907,21 @@ def site_ready(db: Session, client_id, art: Article, *, sealing: bool = False) -
         raise ManualError("media_manual_unsupported", "у статьи есть картинки: вручную их не выложить, нужна площадка с картинками")
 
 
-def manual_material(db: Session, client_id, publication_id, *, secret: bytes | None) -> ManualMaterial:
+def _take_baseline(db: Session, client_id, art: Article, now: datetime) -> None:
+    """Срез «до» перед ручным выходом на сайт, если его еще нет. Печать навсегда, поэтому зовется последним."""
+    from echo_api import site_baseline  # внутри функции: site_baseline сам импортирует этот модуль
+
+    if site_baseline.auto_seal(db, client_id, now) == "wait":
+        raise ManualError("baseline_wait", "ждем числа сайта для исходного среза")
+    site_ready(db, client_id, art)
+
+
+def manual_material(db: Session, client_id, publication_id, *, secret: bytes | None,
+                    sealing: bool = False) -> ManualMaterial:
     """Текст для кнопки «Скопировать текст»: ровно тот, что ушел бы автоматически (раздел 14.6). Отказ при паузе клиента
     проверяется здесь, в коде, а не только скрытием кнопки. Строка сайта показывает текст, только если ее взяли на ручную
-    публикацию (`take_manual`): иначе ее заберет публикатор и выйдет дубль."""
+    публикацию (`take_manual`): иначе ее заберет публикатор и выйдет дубль. sealing: как у `site_ready`, нужен строке,
+    взятой до переезда клиента на другой домен (Issue #401)."""
     pub, art = _manual_row(db, client_id, publication_id)
     if pub.mode != "manual":
         raise ManualError("not_manual", "строка публикуется автоматически")
@@ -924,7 +935,7 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
     if pub.channel == "site":
         if not shown:
             prices_ready(db, art)
-        site_ready(db, client_id, art)  # срез, запрет после восстановления, хеш текста: те же условия, что у take
+        site_ready(db, client_id, art, sealing=sealing)  # срез, запрет после восстановления, хеш текста: те же условия, что у take
         # подпись после согласованного текста; sha256 это версия статьи, поэтому без подписи
         call = pub.call_text if shown else page_call.stamp(db, art, pub)["call_text"]
         body = art.html + ("\n" + page_call.as_html(call) if call else "")
@@ -976,9 +987,11 @@ def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: s
     if role not in ("client", "admin"):
         raise ManualError("forbidden", "копирует человек")
     lock_client(db, client_id)
-    material = manual_material(db, client_id, publication_id, secret=secret)
+    material = manual_material(db, client_id, publication_id, secret=secret, sealing=True)
     pub, art = _manual_row(db, client_id, publication_id)
     prices_ready(db, art if pub.channel == "site" else db.get_one(ArticleVariant, pub.variant_id))  # и повторно не выдаем
+    if pub.channel == "site":
+        _take_baseline(db, client_id, art, now)
     _remember_call(db, pub)
     audit(db, client_id, "manual_text_shown", role=role, user_id=user_id, object_id=publication_id, now=now,
           channel=material.channel)
@@ -1001,12 +1014,8 @@ def take_manual(db: Session, client_id, publication_id, *, user_id, role: str, n
         return False
     article_ready(art)
     prices_ready(db, art)
-    from echo_api import site_baseline  # внутри функции: site_baseline сам импортирует этот модуль
-
-    site_ready(db, client_id, art, sealing=True)  # срез запечатывается навсегда, поэтому он последний
-    if site_baseline.auto_seal(db, client_id, now) == "wait":
-        raise ManualError("baseline_wait", "ждем числа сайта для исходного среза")
-    site_ready(db, client_id, art)
+    site_ready(db, client_id, art, sealing=True)
+    _take_baseline(db, client_id, art, now)
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.channel == "site", Publication.mode == "auto",
@@ -1050,7 +1059,7 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
         raise ManualError("forbidden", "отмечает человек")
     url = clean_manual_url(url)
     lock_client(db, client_id)
-    material = manual_material(db, client_id, publication_id, secret=secret)
+    material = manual_material(db, client_id, publication_id, secret=secret, sealing=True)
     if material.channel == "site":
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
         if not host_belongs(url, site_url):
@@ -1059,6 +1068,7 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
             article_link(url, "site", "0" * 24)
         except ValueError:
             raise ManualError("invalid_url", "адрес для анонсов: до 400 знаков, без # и utm_") from None
+        _take_baseline(db, client_id, db.get_one(Article, material.article_id), now)
     elif refused := channel_url_error(material.channel, url):
         raise ManualError(refused, "нужен адрес самой публикации" if refused == "not_material"
                           else "адрес поста не на площадке этого канала")

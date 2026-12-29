@@ -24,6 +24,13 @@ export const statusLabel = (s: Pick<HealthSource, "status" | "reason">): string 
 
 // За подключение отвечает менеджер. Сохраняем причину без задания клиенту.
 const managedReasons = new Map([
+  ["site_missing", "Адрес сайта не указан."],
+  ["host_not_selected", "Не выбран сайт в Вебмастере."],
+  ["counter_not_selected", "Не выбран счетчик Метрики."],
+  ["sitemap_not_found", "Карта сайта не найдена ни в robots.txt, ни по адресу /sitemap.xml."],
+  ["other_site", "Проверка относится к другому адресу."],
+  ["wm_not_indexed", "По данным Яндекса сайта пока нет в поиске. Для нового сайта это обычно. Проверяем раз в сутки."],
+  ["subject_changed", "Сайт или счетчик изменился. Прежние числа не показываем, новых пока нет."],
   ["verification_needed", "Права на сайт в Вебмастере не подтверждены."],
   ["google_not_connected", "Google не подключен. Подключение по желанию."],
   ["google_scope_not_granted", "Нет доступа к данным этого сервиса Google."],
@@ -52,6 +59,7 @@ export function managedReasonText(s: HealthSource): string | null {
   if (!s.reason || s.status === "ok") return null;
   if (isGoogleSource(s.key)) return managedGoogleReasons.get(s.reason) ?? managedReasons.get(s.reason) ?? null;
   if (s.reason === "token_rejected") return "Яндекс не принял доступ при сборе.";
+  if (s.reason === "forbidden") return "Нет доступа к источнику, выбранному сайту или счетчику Яндекса.";
   if (s.reason === "not_found") return "Выбранного сайта или счетчика нет в аккаунте Яндекса.";
   return managedReasons.get(s.reason) ?? null;
 }

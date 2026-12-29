@@ -409,10 +409,16 @@ def next_publish(has_site: bool, publish: dict | None) -> dict:
     а не «не подключена»); статьи выходят (сами или клиент ставит их сам): none."""
     if not has_site:
         return {"code": "add_site", "who": "client"}
-    state = (publish or {}).get("state")
+    publish = publish or {}
+    state = publish.get("state")
     if state is None:
         return {"code": "publish_unknown", "who": "team"}
     if state in _PUBLISH_READY:
         return {"code": "none", "who": "none"}
+    # формат статей ждет клиента (`repo_access.format_wait`): confirm, он подтверждает предложение; article, на сайте
+    # нет ни одной статьи. Команде тут ждать нечего, хотя статус подключения остается team_pending (Issue #1802)
+    wait = publish.get("format_wait")
+    if publish.get("reason") == "format_pending" and wait in ("confirm", "article"):
+        return {"code": "publish_action_required", "who": "client", "reason": "format_" + wait}
     who = "team" if state == "team_pending" else "client"
     return {"code": "publish_" + state, "who": who, "reason": publish.get("fix") or publish.get("reason")}

@@ -138,8 +138,8 @@ export default function ClientActions({ row, canRename, canSupport, canManageSer
       {c.site_url && (
         <div className="cl-action">
           <div>
-            <b>Правка страниц</b>
-            <p className="small muted">Заголовки, описания и ссылки на вышедших страницах. Согласуете вы, если клиент это разрешил.</p>
+            <b>Страницы сайта и Яндекс</b>
+            <p className="small muted">Что пишет о сайте Яндекс; правка заголовков, описаний и ссылок, если клиент это разрешил.</p>
           </div>
           <button className="btn sm" aria-expanded={panel === "pages"} onClick={() => toggle("pages")}>Править страницы</button>
         </div>

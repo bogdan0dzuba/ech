@@ -93,7 +93,7 @@ IDENTITY_SQL = (
     "THEN (SELECT system_identifier::text FROM pg_control_system()) ELSE '-' END) "
     "|| ':' || (SELECT oid::text FROM pg_database WHERE datname = current_database())"
 )
-# окно, если время последнего запуска неизвестно: копии моложе 36 часов (BACKUP.md), с запасом
+# окно, если время последнего запуска неизвестно: копии моложе 8 часов (BACKUP.md), с запасом
 FALLBACK_WINDOW = timedelta(hours=48)
 # разрыв между запусками (п. 6): таймер раз в 5 минут, проход до 10 минут; час без запуска это простой или откат
 RUN_GAP = timedelta(hours=1)

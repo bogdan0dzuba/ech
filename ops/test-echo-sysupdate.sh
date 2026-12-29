@@ -160,7 +160,7 @@ bundle() {
   cp -a "$repo/ops" "$stage/ops"
   (cd "$stage" && for e in "$@"; do eval "$e"; done)
   printf 'commit=%s\ncommit_time=%s\n' "$(printf "$c%.0s" {1..40})" "$t" > "$stage/ops/BUILD"
-  (cd "$stage" && tar --owner=0 --group=0 --numeric-owner -cf "$S/$name.tar" ops/BUILD ops/root-apply.sh ops/deploy-switch ops/echo-ctl ops/echo-backup ops/echo-watch ops/echo-upkeep ops/echo-api.service ops/echo-backup.service ops/Caddyfile \
+  (cd "$stage" && tar --owner=0 --group=0 --numeric-owner -cf "$S/$name.tar" ops/BUILD ops/root-apply.sh ops/deploy-switch ops/echo-ctl ops/echo-backup ops/echo-watch ops/echo-upkeep ops/echo-api.service ops/echo-backup.service ops/echo-backup.timer ops/Caddyfile \
     ops/echo-sysupdate ops/sysupdate_verify.py ops/sysupdate-policy ops/systemd/*.service ops/systemd/*.timer ops/systemd/*.socket)
   install -m 600 -o echo-deploy -g echo-deploy "$S/$name.tar" /home/echo-deploy/sysupdate/echo-ops.tar
   mint "$S/$name.tar" "$(printf "$c%.0s" {1..40})" "${BMODE:-apply}"
@@ -193,6 +193,7 @@ chk '[[ -f $ST/enabled_echo-watch.timer && -f $ST/active_echo-watch.timer ]]' "�
 chk 'cmp -s "$repo/ops/echo-upkeep" /opt/echo/bin/echo-upkeep && [[ -f $ST/enabled_echo-upkeep.timer && -f $ST/active_echo-upkeep.timer ]]' "еженедельное обслуживание установлено, таймер включен"
 chk 'cmp -s "$repo/ops/systemd/echo-ai-probe.service" /etc/systemd/system/echo-ai-probe.service && [[ -f $ST/enabled_echo-ai-probe.timer && -f $ST/active_echo-ai-probe.timer ]]' "контрольные вопросы нейросетям: служба установлена, таймер включен (Issue 662)"
 chk 'cmp -s "$repo/ops/echo-api.service" /etc/systemd/system/echo-api.service && cmp -s "$repo/ops/echo-backup.service" /etc/systemd/system/echo-backup.service' "unit-файлы echo-api и echo-backup установлены (Issue 314)"
+chk 'cmp -s "$repo/ops/echo-backup.timer" /etc/systemd/system/echo-backup.timer && ! grep -Eq "systemctl (enable|disable|start|stop|restart|try-restart|mask).*echo-backup\.timer" "$ST/calls"' "таймер копий: файл обновлен, а включать или запускать его root-apply.sh не берется (Issue 2046)"
 chk '! grep -Eq "systemctl (restart|start|stop|try-restart).*echo-(api|backup)\.service" "$ST/calls"' "echo-api и echo-backup не перезапускались"
 # песочница: ключи GitHub заменяем своими (сеть не нужна), политику меняет только root вручную
 sed -i "s#^jwks=.*#jwks=$S/jwks.json#" /etc/echo/sysupdate-policy

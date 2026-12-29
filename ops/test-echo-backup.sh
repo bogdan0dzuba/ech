@@ -141,7 +141,8 @@ SHIM
     grep -q -- "$want" "$T/err" || { cat "$T/err" >&2; fail "нет сообщения «$want»"; }
   }
   # ротация: если манифест старого комплекта удалить не удалось, его части остаются (манифеста без частей и частей без манифеста не появляется)
-  od=$(date -u -d '-80 days' +%Y%m%d)
+  # вчерашний комплект нужен, чтобы старый не попал в последние PRUNE_KEEP=2 суток с копиями
+  od=$(date -u -d '-80 days' +%Y%m%d); yd=$(date -u -d '-1 day' +%Y%m%d); : > "$T/remote/sets/set-${yd}T020000Z.manifest"
   : > "$T/remote/sets/set-${od}T020000Z.manifest"; : > "$T/remote/sets/set-${od}T020000Z.manifest.sha256"
   : > "$T/remote/db/db-${od}T020000Z.dump.age"; : > "$T/remote/files/files-${od}T020000Z.tar.age"
   echo "*/sets/set-${od}T*.manifest" > "$T/fail"; sleep 1.2; ebf run || fail "run при сбое удаления манифеста"; : > "$T/fail"
@@ -150,6 +151,7 @@ SHIM
   sleep 1.2; ebf run || fail "run после сбоя удаления"
   [[ ! -e "$T/remote/sets/set-${od}T020000Z.manifest" && ! -e "$T/remote/db/db-${od}T020000Z.dump.age" && ! -e "$T/remote/files/files-${od}T020000Z.tar.age" ]] \
     || fail "следующий запуск не удалил старый комплект целиком"
+  rm -f "$T/remote/sets/set-${yd}T020000Z.manifest"
   # объекты с неверной датой и чужие имена не роняют запуск
   : > "$T/remote/sets/set-20261399T000000Z.manifest"; : > "$T/remote/db/db-20261399T000000Z.dump.age"; : > "$T/remote/sets/junk.txt"
   sleep 1.2; ebf run || { cat "$T/err" >&2; fail "run с мусорными именами в хранилище"; }
@@ -585,7 +587,8 @@ mkdir -p "$T/dir7" "$T/remote7/sets" "$T/remote7/db" "$T/remote7/files" "$T/bin7
 printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_REMOTE=%s\nBACKUP_S3_ENDPOINT=https://s3.test.invalid\n' "$rec" "$T/remote7" > "$T/backup7.env"; chmod 600 "$T/backup7.env"
 cat > "$T/bin7/date" <<SHIM
 #!/bin/bash
-# часы сервера сдвинуты на число секунд из файла; разбор даты (-d) не меняется
+# часы сервера сдвинуты на число секунд из файла; разбор даты (-d) не меняется; каждый запуск считается (раздел 7з)
+echo x >> "$T/dates7"
 for a in "\$@"; do [[ "\$a" == -d ]] && exec /usr/bin/date "\$@"; done
 exec /usr/bin/date -d "@\$(( \$(/usr/bin/date +%s) + \$(cat "$T/shift7") ))" "\$@"
 SHIM
@@ -605,10 +608,11 @@ sed -e "s#^CONF=.*#CONF=$T/backup7.env#" -e "s#^DIR=.*#DIR=$T/dir7#" -e "s#^LIVE
     -e "s#^export LC_ALL=C PATH=.*#export LC_ALL=C PATH=$T/bin7:/usr/sbin:/usr/bin:/sbin:/bin#" "$T/eb" > "$T/eb7"; chmod +x "$T/eb7"
 eb7() { sleep 1.1; "$T/eb7" "$@" 2>"$T/err7"; }
 day() { date -u -d "$1" +%Y%m%d; }
-seed7() { local d; for d in "$@"; do : > "$T/remote7/sets/set-${d}T020000Z.manifest"; : > "$T/remote7/sets/set-${d}T020000Z.manifest.sha256"; : > "$T/remote7/db/db-${d}T020000Z.dump.age"; : > "$T/remote7/files/files-${d}T020000Z.tar.age"; done; }
+lab7() { if [[ "$1" == *T* ]]; then L7=$1; else L7=${1}T020000Z; fi; }   # дата (тогда 02:00) или полная метка комплекта
+seed7() { local d; for d in "$@"; do lab7 "$d"; : > "$T/remote7/sets/set-$L7.manifest"; : > "$T/remote7/sets/set-$L7.manifest.sha256"; : > "$T/remote7/db/db-$L7.dump.age"; : > "$T/remote7/files/files-$L7.tar.age"; done; }
 snap7() { (cd "$T/remote7" && find . -type f | sort); }
-whole7() { local d; for d in "$@"; do [[ -e "$T/remote7/sets/set-${d}T020000Z.manifest" && -e "$T/remote7/db/db-${d}T020000Z.dump.age" && -e "$T/remote7/files/files-${d}T020000Z.tar.age" ]] || fail "A5-05: комплект $d удален или разобран"; done; }
-gone7() { local d; for d in "$@"; do [[ ! -e "$T/remote7/sets/set-${d}T020000Z.manifest" && ! -e "$T/remote7/db/db-${d}T020000Z.dump.age" && ! -e "$T/remote7/files/files-${d}T020000Z.tar.age" ]] || fail "A5-05: комплект $d не удален"; done; }
+whole7() { local d; for d in "$@"; do lab7 "$d"; [[ -e "$T/remote7/sets/set-$L7.manifest" && -e "$T/remote7/db/db-$L7.dump.age" && -e "$T/remote7/files/files-$L7.tar.age" ]] || fail "A5-05: комплект $d удален или разобран"; done; }
+gone7() { local d; for d in "$@"; do lab7 "$d"; [[ ! -e "$T/remote7/sets/set-$L7.manifest" && ! -e "$T/remote7/db/db-$L7.dump.age" && ! -e "$T/remote7/files/files-$L7.tar.age" ]] || fail "A5-05: комплект $d не удален"; done; }
 reset7() { rm -rf "$T/remote7" "$T/dir7"; mkdir -p "$T/remote7/sets" "$T/remote7/db" "$T/remote7/files" "$T/dir7"; rm -f "$T/noclock7" "$T/nolist7"; echo 0 > "$T/shift7"; }
 daily=(); for i in 1 2 3 4 5 6 7 8 9 10; do daily+=("$(day "-$i days")"); done
 # 7а. часы сверены и ушли вперед на 60 суток или назад на 40: копия не делается, ни в хранилище, ни на диске ничего не удалено
@@ -641,6 +645,11 @@ whole7 "${old[@]:0:6}"; gone7 "${old[@]:6}"
 reset7; seed7 "${daily[@]}"; sun=$(day 'last sunday -3 weeks'); sat=$(day "$sun -1 day"); seed7 "$sun" "$sat" "$(day '-60 days')"
 eb7 run || fail "A5-05: обычный run"
 whole7 "${daily[@]}" "$sun"; gone7 "$sat" "$(day '-60 days')"
+# границы сроков: 14 суток держатся все, на 15-е только воскресенье; воскресенье держится по 56-е сутки, следующее удаляется
+reset7; d15=$(day '-15 days'); [[ "$(date -u -d "$d15" +%u)" != 7 ]] || d15=$(day '-16 days')
+for ((k = 50; k <= 56; k++)); do s56=$(day "-$k days"); [[ "$(date -u -d "$s56" +%u)" == 7 ]] && break; done; s63=$(day "$s56 -7 days")
+seed7 "${daily[@]}" "$(day '-14 days')" "$d15" "$s56" "$s63"; eb7 run || fail "run на границах сроков"
+whole7 "${daily[@]}" "$(day '-14 days')" "$s56"; gone7 "$d15" "$s63"
 # 7д. список комплектов не получен: ничего не удаляется (ошибка чтения это не «комплектов нет»), команда sets отвечает ошибкой
 reset7; seed7 "${daily[@]}" "$(day '-60 days')"; touch "$T/nolist7"
 eb7 run || fail "A5-05: run без списка комплектов"
@@ -656,5 +665,25 @@ grep -q 'идет восстановление сервера из копии' "
 snap7 | cmp -s - "$T/before7" || fail "A5-04: хранилище изменено во время восстановления"
 echo 'switched=1' >> "$T/etc/restore-pending"; eb7 run || { cat "$T/err7" >&2; fail "A5-04: копия после переключения баз"; }
 rm -f "$T/etc/restore-pending"
+# 7ж. копий в сутки много (каждые три часа и при каждом выкате): последние семь комплектов это часы, поэтому после простоя держится еще
+# и новейшая копия каждых из последних семи суток с копиями (сегодня, вчера и пять давних); остальные копии давних суток удаляются
+reset7; y7=(); for h in 01 02 03 04 05 06 07 08; do y7+=("$(day '-1 day')T${h}0000Z"); done; seed7 "${y7[@]}"
+late=(); early=(); for i in 100 101 102 103 104 105 106; do early+=("$(day "-$i days")T010000Z"); late+=("$(day "-$i days")T020000Z"); done; seed7 "${late[@]}" "${early[@]}"
+eb7 run || { cat "$T/err7" >&2; fail "run после простоя с частыми копиями"; }
+whole7 "${y7[@]}" "${late[@]:0:5}"; gone7 "${late[@]:5}" "${early[@]}"
+# 7з. цена прореживания: число запусков date не растет с числом комплектов (29.12.2026: 530 комплектов, 25 секунд из 30 каждой копии)
+reset7; seed7 "${daily[@]}"; : > "$T/dates7"; eb7 run || fail "run при десяти комплектах"; few=$(wc -l < "$T/dates7")
+for h in 03 05 07 09 11 13 15 17 19 21; do for d in "${daily[@]}"; do seed7 "${d}T${h}0000Z"; done; done
+: > "$T/dates7"; eb7 run || fail "run при ста десяти комплектах"; many=$(wc -l < "$T/dates7")
+(( few > 0 && many - few < 30 )) || fail "прореживание снова запускает date на каждый комплект: $few раз при 10 комплектах, $many при 110"
+# 7и. счет времени метки совпадает с date на всех днях 2024-2032 годов, негодные метки отвергаются
+sed -n '/^EP=0$/,/^}$/p' "$here/echo-backup" > "$T/label.sh"; grep -q '^label_epoch()' "$T/label.sh" || fail "нет label_epoch в echo-backup"
+( set -Eeuo pipefail; . "$T/label.sh"
+  for ((i = 0; i < 3288; i++)); do printf '@%s\n' "$((1704067200 + i * 86400 + i * 7919 % 86400))"; done | date -u -f - '+%Y%m%dT%H%M%SZ %s' > "$T/labels7"
+  while read -r l e; do label_epoch "$l" && [[ "$EP" == "$e" ]] || { echo "метка $l: $EP вместо $e" >&2; exit 1; }; done < "$T/labels7"
+  for l in 20260229T000000Z 21000229T000000Z 20260431T000000Z 20261301T000000Z 20260001T000000Z 20260100T000000Z 20260132T000000Z 20260101T240000Z 20260101T006000Z 20260101T000060Z 20260101T000000 x20260101T000000Z ''; do
+    ! label_epoch "$l" || { echo "принята негодная метка $l" >&2; exit 1; }
+  done
+  [[ "$(sort -u "$T/labels7" | wc -l)" == 3288 ]] ) || fail "счет времени метки разошелся с date"
 drop_test_dbs
 echo "echo-backup: все проверки прошли"

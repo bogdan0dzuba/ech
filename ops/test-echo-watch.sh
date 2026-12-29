@@ -125,8 +125,8 @@ chk '[[ $(count) == 0 && ! -e $T/mem/api ]]' "API выключен намере�
 reset; : > "$T/token.env"; run
 chk '[[ $(count) == 1 ]] && last | grep -q "token.env"' "пустой файл ключа"
 echo 'TOKEN_ENC_KEY=x' > "$T/token.env"
-reset; echo "$(( $(date +%s) - 40 * 3600 )) db=x" > "$T/last-ok"; run
-chk '[[ $(count) == 1 ]] && last | grep -q "резервной копии за последние 36 часов"' "старая копия"
+reset; echo "$(( $(date +%s) - 9 * 3600 )) db=x" > "$T/last-ok"; run
+chk '[[ $(count) == 1 ]] && last | grep -q "резервной копии за последние 8 часов"' "старая копия"
 reset; rm "$T/last-ok"; run
 chk '[[ $(count) == 1 ]]' "нет отметки копии"
 reset; rm "$T/backup.env"; run; chk '[[ $(count) == 0 ]]' "копии не настроены: тишина"

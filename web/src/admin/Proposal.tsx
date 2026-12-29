@@ -53,10 +53,14 @@ function statusText(version: AuditProposal) {
   return version.status === "approved" ? "Утверждено" : "Черновик";
 }
 
-function errorText(error: unknown) {
+function errorText(error: unknown, submitted?: AuditProposalContent) {
   if (error instanceof ApiRequestError) {
-    if (error.code === "invalid_request" || error.code === "bad_proposal")
-      return "Заполните все поля, проверьте длину текста и уберите контактные данные. Проверка может принять расписание за телефон. Укажите дату и время в формате «19 декабря с 10:30 до 11:45».";
+    if (error.code === "invalid_request" || error.code === "bad_proposal") {
+      const message = "Заполните все поля, проверьте длину текста и уберите контактные данные.";
+      const schedule = /(?:^|\D)(?:[01]\d|2[0-3])\.[0-5]\d[\s‐‑‒–—−-]+(?:[01]\d|2[0-3])\.[0-5]\d(?!\d)/;
+      if (!submitted || !Object.values(submitted).some((value) => schedule.test(value))) return message;
+      return message + " Проверка может принять расписание за телефон. Укажите дату и время в формате «19 декабря с 10:30 до 11:45».";
+    }
     if (error.code === "section_closed" || error.code === "admin_only" || error.code === "support_mode")
       return "Доступно сотрудникам с правом работы с заявками.";
     if (error.code === "not_found") return "Заявка или версия больше недоступна.";
@@ -275,7 +279,7 @@ function ProposalForLead({ leadId, leadAt, onRejected, draftGuard }: { leadId: s
         return;
       }
       if (staleAccess(failure)) invalidate(failure);
-      setError(staleAccess(failure) ? staleMessage : errorText(failure));
+      setError(staleAccess(failure) ? staleMessage : errorText(failure, form));
     } finally {
       setBusy(false);
     }

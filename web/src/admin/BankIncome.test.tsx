@@ -144,7 +144,7 @@ describe("админка: приходы на счет", () => {
 
   it("получать, показывать и писать выбирают отдельно; пустой выбор не сохранить", async () => {
     const accounts = ["Налог", "ECHO AI", "Лида"].map((name, i) => ({ key: `k${i}`, name, last4: `000${i}`, error: i === 2 ? "refused" : null, picked: true, shown: true, notify: true }));
-    const setBankAccounts = vi.fn(async (p: BankPick) => ({ ...on, accounts: accounts.map((a) => ({ ...a, picked: p.keys.includes(a.key), shown: p.show.includes(a.key), notify: p.notify.includes(a.key) })) }));
+    const setBankAccounts = vi.fn(async (p: BankPick) => ({ ...on, accounts: accounts.map((a) => ({ ...a, picked: p.keys.includes(a.key), shown: p.show.includes(a.key), notify: p.notify.includes(a.key), error: p.notify.includes(a.key) ? a.error : null })) }));
     await show({ getBankIncome: vi.fn().mockResolvedValue({ ...on, accounts }), setBankAccounts });
     const box = (name: string, what: string) => screen.getByRole("checkbox", { name: new RegExp(`${name}.*: ${what}`) }) as HTMLInputElement;
     const button = () => screen.queryByRole("button", { name: "Сохранить выбор" }) as HTMLButtonElement | null;

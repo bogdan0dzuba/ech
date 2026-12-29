@@ -179,7 +179,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
                   const name = `${a.name}${a.last4 && `, …${a.last4}`}`;
                   return (
                     <tr key={a.key}>
-                      <th scope="row">{name}{a.notify && a.error && ` (${accountProblem(a)})`}</th>
+                      <th scope="row">{name}{(a.picked || a.notify) && a.error && ` (${accountProblem(a)})`}</th>
                       {COLUMNS.map(({ id, label }) => (
                         <td key={id}>
                           <label><input type="checkbox" aria-label={`${name}: ${label}`} checked={picked[id].includes(a.key)} disabled={busy}

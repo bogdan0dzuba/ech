@@ -5277,7 +5277,7 @@ export interface Api {
   getBankIncome(): Promise<BankIncome>;
   setBankToken(token: string): Promise<BankIncome>;
   setBankShowPayer(on: boolean): Promise<BankIncome>;
-  /** Какие счета вести: сообщения о приходах и «Финансы». keys: ключи из accounts. */
+  /** Три галочки счетов: ключи из accounts. Операции выбор не меняет. */
   setBankAccounts(pick: BankPick): Promise<BankIncome>;
   issueBankCode(): Promise<BankCode>;
   /** Тема подключенной группы по ссылке из Telegram; пустая строка: общий чат. */

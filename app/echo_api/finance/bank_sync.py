@@ -151,16 +151,29 @@ def _switch(db: Session, fin: FinAccount, show: bool, moment: datetime) -> None:
 def _revive(db: Session, fin: FinAccount, hidden_at: datetime) -> None:
     """Прежний выпуск, скрывая счет, помечал его операции удаленными, а месяцы отмененными. Узнаем это по месяцам: месяц
     из банка больше никто не отменяет. Снимаем обе пометки, а ближайшее чтение сверит все с начала учета. Строки,
-    которые заменила операция с другой суммой (ключ del:), не возвращаем."""
-    months = (FinImport.account_id == fin.id, FinImport.source == "api", FinImport.status == "rejected")
-    if db.scalar(select(FinImport.id).where(*months).limit(1)) is None:
+    которые заменила операция с другой суммой (ключ del:), не возвращаем. Вернулось не столько операций, сколько было
+    при последнем чтении месяца: он остается без выписки, а не становится полным без денег."""
+    months = list(db.scalars(select(FinImport).where(
+        FinImport.account_id == fin.id, FinImport.source == "api", FinImport.status == "rejected")))
+    if not months:
         return
     db.execute(update(FinTransaction).where(
         FinTransaction.account_id == fin.id, FinTransaction.is_manual.is_(False),
         FinTransaction.dedup_key.not_like("del:%"), FinTransaction.deleted_at >= hidden_at - timedelta(minutes=1))
         .values(deleted_at=None))
-    db.execute(update(FinImport).where(*months).values(status="confirmed"))
+    back = dict(db.execute(select(FinTransaction.import_id, func.count()).where(
+        FinTransaction.account_id == fin.id, FinTransaction.deleted_at.is_(None))
+        .group_by(FinTransaction.import_id)).all())
+    for month in months:
+        if back.get(month.id, 0) == month.rows_new:
+            month.status = "confirmed"
     fin.bank_read_from = None
+
+
+def on_screen(db: Session) -> set[str]:
+    """Ключи счетов банка, которые сейчас видны в отчетах."""
+    return set(db.scalars(select(FinAccount.bank_key).where(FinAccount.bank_key.is_not(None),
+                                                            FinAccount.hidden_at.is_(None))))
 
 
 def _bank_accounts(db: Session) -> list[FinAccount]:
@@ -217,6 +230,7 @@ def _finish(db: Session, sealed: bytes, only: Choice, moment: datetime, error: O
 
 
 def _refuse(db: Session, keys: list[str], code: str) -> None:
+    db.execute(select(FinAccount.id).where(FinAccount.bank_key.in_(keys)).order_by(FinAccount.id).with_for_update())
     db.execute(update(FinAccount).where(FinAccount.bank_key.in_(keys)).values(bank_error=code))
     db.commit()
 

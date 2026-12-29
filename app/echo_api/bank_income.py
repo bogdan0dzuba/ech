@@ -307,6 +307,14 @@ def _foreign(row: BankFeed, accounts: list[Account]) -> bool:
     return not any(account_key(a) in known for a in accounts)
 
 
+def _chosen(was: Optional[list], known: set[str], picked: list[str]) -> Optional[list]:
+    """Новый список одной галочки. None: все. Эту галочку не меняли: список остается прежним вместе со счетами, которых
+    банк больше не называет: на экране их нет, и снять с них галочку человек не мог."""
+    if {k for k in known if is_picked(was, k)} == set(picked):
+        return was
+    return None if known == set(picked) else sorted(set(picked))
+
+
 def set_accounts(db: Session, actor, keys: list[str], show: Optional[list[str]] = None,
                  notify: Optional[list[str]] = None) -> dict:
     """Три независимых выбора: операции каких счетов получать (keys), какие счета видны в «Финансах» (show) и о каких
@@ -320,9 +328,10 @@ def set_accounts(db: Session, actor, keys: list[str], show: Optional[list[str]] 
     known = {a["key"] for a in row.accounts}
     if not keys or not show or not known.issuperset([*keys, *show, *notify]):
         raise FeedError("bad_accounts")
-    row.only = None if known == set(keys) else sorted(set(keys))
-    row.shown = None if set(show) == set(keys) else sorted(set(show))
-    row.notify = None if set(notify) == set(keys) else sorted(set(notify))
+    seen, told = _chosen(shown(row), known, show), _chosen(notified(row), known, notify)
+    row.only = _chosen(row.only, known, keys)
+    row.shown = None if seen == row.only else sorted(known | bank_sync.on_screen(db)) if seen is None else seen
+    row.notify = None if told == row.only else sorted(known) if told is None else told
     row.accounts = [a if a["key"] in notify else {**a, "error": None, "read_at": None} for a in row.accounts]
     row.error, row.told = None, None
     row.ledger_at, row.ledger_error = None, None

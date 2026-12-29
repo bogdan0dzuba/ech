@@ -12,7 +12,7 @@ from pydantic import BaseModel, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import account_switch, mail, mfa, passwords
+from echo_api import account_switch, mfa, passwords
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
 from echo_api import yandex_oauth as y
@@ -20,6 +20,7 @@ from echo_api.api_routes import Current, current
 from echo_api.auth_routes import LINK_REF, NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.email_auth import email_enabled, get_mailer
 from echo_api.models import AppUser
 
 router = APIRouter()
@@ -31,21 +32,6 @@ TRUST_COOKIE = "echo_email_trust"  # браузер, где уже входил�
 TRUST_DAYS = 180
 
 log = logging.getLogger("echo_api.email")
-
-
-def get_mailer():
-    """Отправщик писем: в тестах подменяется."""
-    return mail.send
-
-
-def email_enabled(settings: Settings) -> bool:
-    if not settings.email_login or not ea.has_key():
-        return False  # без OAUTH_STATE_KEY хеш кода нечем защитить от перебора по утекшей базе
-    try:
-        mail.MailConfig.from_env()
-    except mail.MailDisabled:
-        return False
-    return True
 
 
 def _disabled():
@@ -320,7 +306,7 @@ def link_email_verify(
         return _limited(e)
     previous = cur.user.email
     try:
-        keep, merged = svc.link_identity(db, cur.user, email=row.email)
+        keep, merged, _ = svc.link_identity(db, cur.user, email=row.email)
     except svc.LinkError as e:
         return JSONResponse({"error": e.code}, status_code=409 if e.code != "disabled" else 403)
     if previous and previous != row.email:

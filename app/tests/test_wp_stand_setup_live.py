@@ -572,7 +572,7 @@ def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F
             post = made_by_admin(post_status="publish", post_name="l" + uuid.uuid4().hex[:8])
             put(post, text)
             other = php(row % post)
-            assert a.link_state(post) == {"content_sha256": wl.sha(text), "builder": False}
+            assert a.link_state(post) == {"content_sha256": wl.sha(text), "builder": False, "rewrite": True}
             st = a.read_post(post, text=True)
             assert st.content == text
             place = wl.places(text, "Доставка и сборка кухни")[0]
@@ -638,6 +638,136 @@ def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F
         assert a.link_state(post) is None
         with pytest.raises(EditError, match="forbidden"):
             a.put_link(post, link)
+
+
+LONG = "Кухню выбирают в три шага: снять размеры, решить, где плита, и только потом смотреть фасады. " * 7
+ALIVE = ('<!-- wp:embed {"url":"https://youtu.be/1"} -->\n<figure class="wp-block-embed">'
+         '<iframe src="https://video.example/1" allowfullscreen></iframe></figure>\n<!-- /wp:embed -->',
+         '<form action="/order/" onsubmit="send(this)"><input name="q" value="it\'s \\\\ 1"></form>',
+         '<div id="calc" data-key="a&b"></div><script>calc("#calc", "x\\n");</script>',
+         '[contact-form-7 id="5" title="Заявка"]')
+WEAK = ("<!-- wp:paragraph -->\n<p>Мы делаем кухни.</p>\n<!-- /wp:paragraph -->\n\n%s\n\n<!--more-->\n\n"
+        "<p>Звоните 🙂.</p>\n%s\n"
+        '<img src="/a.jpg" onerror="x()">\r\n<h2>Цены</h2>%s\n\n<p>Да.</p>%s' % ALIVE)
+
+
+def text_ask(old, draft):
+    """Что сервер отправит плагину: (новый текст, хеши и куски)."""
+    from echo_api.publishing import wp_links as wl
+    from echo_api.publishing import wp_text as wt
+    new = wt.rewrite(old, draft)
+    return new.after, {"before": wl.sha(old), "after": wl.sha(new.after), "parts": new.parts}
+
+
+def test_plugin_rewrites_the_text_and_returns_every_byte(plugin, pw):  # noqa: F811
+    """Этап 4: видео, формы и скрипты WordPress «Автору» вырезал бы, прежний текст и дата возвращаются до байта."""
+    from echo_api.publishing import wp_links as wl
+    old_day = "2025-03-01 10:00:00"
+    creds = creds_of(allow(old=True)[1])
+    post = made_by_admin(post_status="publish", post_name="t" + uuid.uuid4().hex[:8])
+    # отметку «этот текст заменил плагин» через сайт не подделать
+    xmlrpc(creds, post, "custom_fields",
+           "<array><data><value><struct><member><name>key</name><value>_echo_ai_connect_was</value></member><member>"
+           "<name>value</name><value>x</value></member></struct></value></data></array>")
+    rest(creds, "POST", "/posts/%d" % post, json={"meta": {"_echo_ai_connect_was": "x"}})
+    put(post, WEAK)
+    php("global $wpdb;$wpdb->update($wpdb->posts,"
+        "array('post_date'=>'%s','post_modified'=>'%s','post_modified_gmt'=>'%s'),"
+        "array('ID'=>%d));clean_post_cache(%d);update_option('default_pingback_flag',1);"
+        % (*[old_day] * 3, post, post))
+    dates = "$p=get_post(%d);echo $p->post_date.'|'.$p->post_modified.'|'.$p->post_modified_gmt;" % post
+    row = ("echo md5(serialize(array_diff_key((array)get_post(%d),"
+           "array_flip(array('post_content','post_modified','post_modified_gmt')))));" % post)
+    versions = ("echo wp_json_encode(array_map(fn($r)=>hash('sha256',$r->post_content),"
+                "array_values(wp_get_post_revisions(%d))));" % post)
+    marks = "echo wp_json_encode(get_post_meta(%d,'_echo_ai_connect_was'));" % post
+    other = php(row)
+    new, ask = text_ask(WEAK, LONG + "\n\n{{вставка 2}}\n\n## Как заказать\n\nОставьте заявку.")
+    try:
+        with factory(creds) as a:
+            assert a.link_state(post)["rewrite"] is True
+            evil = "<script>evil()</script>"
+            for bad in ({**ask, "parts": [*ask["parts"], {"text": evil}]}, {**ask, "parts": ask["parts"][:-1]},
+                        {**ask, "after": "0" * 64}, {**ask, "parts": None, "was": evil, "after": wl.sha(evil)},
+                        {**ask, "parts": None, "was": WEAK, "after": wl.sha(WEAK)}):
+                with pytest.raises(EditError, match="refused"):
+                    a.put_text(post, **bad)
+            with pytest.raises(EditError, match="conflict"):
+                a.put_text(post, **{**ask, "before": "0" * 64})
+            assert text_of(post) == WEAK and php(marks) == "[]" and php(dates) == "|".join([old_day] * 3)
+
+            php("delete_post_meta(%d,'_pingme');" % post)
+            assert a.put_text(post, **ask) == wl.sha(new)
+            assert text_of(post) == new and all(piece in new for piece in ALIVE) and "Мы делаем кухни" not in new
+            assert php(row) == other and php("echo get_post_meta(%d,'_pingme',true);" % post) == ""
+            day = php(dates).split("|")
+            assert day[0] == old_day and min(day[1:]) > "2026"  # адрес и дата выхода прежние, статья обновлена
+            assert json.loads(php(versions))[:2] == [wl.sha(new), wl.sha(WEAK)]  # прежний текст цел и в версиях сайта
+            page = a.read_post(post, text=True).rendered
+            assert "Как заказать" in page and "<iframe" in page and "calc(" in page and "Мы делаем кухни" not in page
+
+            back = {"before": wl.sha(new), "after": wl.sha(WEAK), "was": WEAK}
+            put(post, new + " ")
+            with pytest.raises(EditError, match="conflict"):  # клиент поправил статью: его правку не затираем
+                a.put_text(post, **back)
+            put(post, new)
+            with pytest.raises(EditError, match="refused"):
+                a.put_text(post, **{**back, "was": WEAK + evil})
+            assert a.put_text(post, **back) == wl.sha(WEAK)
+            assert (text_of(post), php(dates), php(row), php(marks)) == (WEAK, "|".join([old_day] * 3), other, "[]")
+            # обычным сохранением тот же текст «Автор» не пронесет: право прежнее
+            saved = rest(creds, "POST", "/posts/%d" % post, json={"content": new}).json()["content"]["raw"]
+            assert "<script" not in saved and "<form" not in saved
+            put(post, WEAK)
+            for closed in (made_by_admin(post_status="draft"), made_by_admin(post_status="publish", post_type="page"),
+                           made_by_admin(post_status="publish", post_password="x")):
+                put(closed, WEAK)
+                with pytest.raises(EditError, match="forbidden"):
+                    a.put_text(closed, **ask)
+                assert text_of(closed) == WEAK
+            built = made_by_admin(post_status="publish")
+            put(built, WEAK)
+            php("update_post_meta(%d,'_elementor_edit_mode','builder');" % built)
+            with pytest.raises(EditError, match="refused"):
+                a.put_text(built, **ask)
+            # отметку ставил прежний плагин: слов о новом тексте в ней не было
+            php(OURS + "delete_user_meta($u->ID,'echo_ai_connect_rewrite');")
+            assert old_right() and a.link_state(post)["rewrite"] is False
+            with pytest.raises(EditError, match="forbidden"):
+                a.put_text(post, **ask)
+    finally:
+        php("update_option('default_pingback_flag',0);")
+    save_form("author_test")
+    with adapter(pw, "author_test") as author, adapter(pw, "editor_test") as editor:
+        for who in (author, editor):
+            with pytest.raises(EditError, match="forbidden"):
+                who.put_text(post, **ask)
+    url = STAND + "/wp-json/echo-ai-connect/v1/text/%d" % post
+    assert httpx.post(url, verify=_ctx(), json=ask).status_code == 401 and text_of(post) == WEAK
+
+
+def test_wordpress_does_not_change_the_text_we_write(plugin):
+    """Плагин берет наш текст, только если чистка WordPress для «Автора» его не меняет: обычная статья проходит."""
+    import random
+
+    from echo_api.publishing import wp_text as wt
+    bits = ["Кухня & шкаф", "**жирно**", "*курсив*", "`код <b>`", "[слова](https://client.example/a/?x=1&y=2)",
+            "5 < 6 > 3", "it's «так» \"да\"",
+            "[почта](mailto:a@client.example)", "[звонок](tel:+79990000000)",
+            "[ссылка](/dostavka/ 'Доставка')", "&copy; &lt;b&gt;", "🙂", "<b>тег</b>", "<https://client.example/x>", 
+            "[скобки]", "[[двойные]]", "\\\\ косая", "100 % и $5", "a_b_c", "~~нет~~", "№ 1 — 2…"]
+    lines = ["%s", "## %s", "### %s", "- %s\n- %s\n  - %s", "1. %s\n2. %s", "> %s", "| а | б |\n|---|:--|\n| %s | %s |",
+             "%s  \n%s", "```\n%s\n```", "---", "%s\n%s"]
+    rnd, texts = random.Random(4), []
+    for _ in range(400):
+        line = rnd.choice(lines)
+        block = line % tuple(rnd.choice(bits) + rnd.choice(["", " ", ". "]) + rnd.choice(bits)
+                             for _ in range(line.count("%s")))
+        texts.append(wt._html(block))
+    sent = base64.b64encode(json.dumps(texts).encode()).decode()
+    code = ("$t=json_decode(base64_decode('%s'));"
+            "echo wp_json_encode(array_values(array_filter($t,fn($x)=>wp_kses_post($x)!==$x)));")
+    assert json.loads(php(code % sent)) == []
 
 
 def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin, monkeypatch):
@@ -724,6 +854,7 @@ def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin, monke
     assert act(se.start_rollback, brief).status == "rolled_back"
     assert php("echo get_post(%d)->post_title;" % post) == "Кухни<br>лофт" and php(row) == whole
     monkeypatch.setattr(se, "MAX_PROPOSALS_PER_HOUR", 99)
+    monkeypatch.setattr(se, "MAX_PER_DAY", 99)
     # этап 2: ссылка в тексте, на страницу этого же сайта
     text = "<p>В цену входят доставка и сборка кухни.</p>" + HARD
     put(post, text)
@@ -741,6 +872,20 @@ def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin, monke
     assert text_of(post) == want and want.split("<p>")[1][:40] in httpx.get(url, verify=_ctx()).text
     assert code(propose, field="link", value=STAND + "/%s/" % goal) == "already_linked"
     assert act(se.start_rollback, edit).status == "rolled_back" and text_of(post) == text and php(row) == whole
+    # этап 4: новый текст по тому же адресу
+    put(post, WEAK)
+    whole, was = php(row), se.read_text(db, client_id=cid, site=site(), url=url, editor=se.Editor(factory))
+    assert [(i["n"], i["must"]) for i in was["inserts"]] == [(1, True), (2, True), (3, False), (4, True), (5, True)]
+    edit = propose(field="text", value=LONG + "\n\n{{вставка 4}}\n\nКонец.")
+    seen = se.text_view(db, cid, site(), edit.id, staff=True)
+    assert seen["before"] == was["blocks"] and seen["after"][-2]["text"] == "Конец." and len(seen["moved"]) == 3
+    assert text_of(post) == WEAK
+    edit = act(se.approve, edit, sha=edit.before_sha)
+    assert (edit.status, edit.error, text_of(post)) == ("verified", None, edit.body["after"])
+    page = httpx.get(url, verify=_ctx()).text
+    assert "Кухню выбирают в три шага" in page and all(x in page for x in ("video.example/1", "send(this)", "calc("))
+    edit = act(se.start_rollback, edit)
+    assert (edit.status, text_of(post), php(row)) == ("rolled_back", WEAK, whole)
 
 
 def test_weak_post_is_improved_without_a_person_and_brought_back(db, plugin, monkeypatch):

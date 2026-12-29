@@ -536,14 +536,16 @@ def test_title_replaced_by_staff_is_not_our_result(st):
 
 @pytest.mark.parametrize("field,status,url,ours", [
     ("excerpt", "verified", URL, False), ("title", "rolled_back", URL, False), ("title", "unknown", URL, False),
-    ("title", "failed", URL, True), ("link", "verified", URL, True), ("title", "verified", OTHERS[0], True)])
+    ("title", "failed", URL, True), ("link", "verified", URL, True), ("text", "verified", URL, False),
+    ("title", "verified", OTHERS[0], True)])
 def test_which_later_edits_replace_ours(st, field, status, url, ours):
     sent(st)
     step(st)
     st.w.done(url=url, value="Кухни: ширина 60 см, глубина 56 см")
     later = next(e for e in edits(st) if not e.auto)
     st.db.execute(update(SiteEdit).where(SiteEdit.id == later.id).values(
-        field=field, status=status, link={"url": OTHERS[1], "style": "wrap"} if field == "link" else None))
+        field=field, status=status, link={"url": OTHERS[1], "style": "wrap"} if field == "link" else None,
+        body={"before": ""} if field == "text" else None))
     st.db.commit()
     assert improve_replaced(st) is not ours
 

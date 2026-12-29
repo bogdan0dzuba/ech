@@ -1,0 +1,239 @@
+"""Новый текст старой записи WordPress (Issue #1590, этап 4): что в прежнем тексте вставка, как собирается новый. Чистые
+функции, без базы. Плагин собирает тот же текст сам, его код сверяется с нашим до байта; права WordPress и настоящую
+чистку разметки проверяет test_wp_stand_setup_live.py."""
+import json
+import random
+import shutil
+import subprocess
+
+import pytest
+from test_wp_links import BITS
+from test_wp_plugin_form import PLUGIN
+
+from echo_api.publishing import wp_text as wt
+from echo_api.publishing.page_file import PageFileError
+
+VIDEO = '<figure class="wp-block-embed"><iframe src="https://www.youtube.com/embed/1"></iframe></figure>'
+VIDEO = "<!-- wp:embed {\"url\":\"https://youtu.be/1\"} -->\n%s\n<!-- /wp:embed -->" % VIDEO
+FORM = '[contact-form-7 id="5" title="Заявка"]'
+PHOTO = '<!-- wp:image {"id":3} -->\n<figure class="wp-block-image"><img src="https://client.example/a.jpg" alt=""/></figure>\n<!-- /wp:image -->'
+SCRIPT = '<div id="calc"></div><script>calc("#calc", "Привет");</script>'
+P1 = "<!-- wp:paragraph -->\n<p>Наша компания давно делает кухни на заказ.</p>\n<!-- /wp:paragraph -->"
+P2 = "<p>Звоните нам, мы работаем каждый день и ответим на вопросы.</p>"
+OLD = "\n\n".join([P1, PHOTO, VIDEO, P2, FORM, SCRIPT])
+LONG = "Кухню выбирают в три шага: снять размеры, решить, где плита и мойка, и только потом смотреть фасады. " * 6
+DRAFT = "%s\n\n## Как проходит сборка\n\nНа видео мастера собирают кухню.\n\n{{вставка 2}}\n\n- размер стен\n- высота\n" % LONG
+
+
+def kinds(raw):
+    return [(p.kind, raw[p.start:p.end]) for p in wt.parts(raw)]
+
+
+def code(fn, *args):
+    with pytest.raises(PageFileError) as e:
+        fn(*args)
+    return e.value.code
+
+
+def test_text_is_replaced_and_everything_else_is_an_insert():
+    assert kinds(OLD) == [("plain", P1), ("soft", PHOTO), ("must", VIDEO), ("plain", P2), ("must", "\n\n".join([FORM, SCRIPT]))]
+    assert wt.inserts(OLD) == [
+        {"n": 1, "what": "картинка (client.example)", "must": False},
+        {"n": 2, "what": "видео (www.youtube.com)", "must": True},
+        {"n": 3, "what": "форма", "must": True}]
+    assert wt.words(OLD) == 17
+
+
+@pytest.mark.parametrize("piece", [
+    VIDEO, FORM, SCRIPT, "<iframe src=x></iframe>", "<form><input></form>", "<style>p{}</style>", "<svg><path/></svg>",
+    "<video src=a.mp4></video>", "[su_box]Текст[/su_box]", "<noscript>x</noscript>", "<canvas></canvas>", "<!-- особое -->",
+    '<!-- wp:gallery-pro/x {"a":1} /-->', "<!-- wp:html --><b>x</b><!-- /wp:html -->", "<p onclick='x()'>Цена</p>",
+    '<div id="widget"></div>', '<div data-token="1">Отзывы</div>', '<div class="calc"></div>', '<a data-popup="1">Заказать</a>',
+    "<custom-tag>x</custom-tag>", "<button>Купить</button>", "<details><summary>x</summary></details>",
+])
+def test_what_may_be_alive_always_stays(piece):
+    raw = "<p>Один.</p>\n%s\n<p>Два.</p>" % piece
+    assert kinds(raw) == [("plain", "<p>Один.</p>"), ("must", piece), ("plain", "<p>Два.</p>")]
+
+
+@pytest.mark.parametrize("piece", [
+    '<p class="lead" style="color:red">Цена <a href="/x/">тут</a>, <b>да</b></p>', "<h2>Цена</h2>", "<ul><li>раз</li><li>два</li></ul>",
+    "<blockquote><p>Цитата</p></blockquote>", "Абзац без тегов", "<!-- wp:list --><ul><li>x</li></ul><!-- /wp:list -->",
+    '<div class="text"><p>Абзац</p></div>', "<hr/>", "<!--noindex-->", "<pre>код</pre>",
+])
+def test_plain_text_is_replaced(piece):
+    raw = "<p>Один.</p>\n\n%s\n\n<p>Два.</p>" % piece
+    assert {kind for kind, _ in kinds(raw)} == {"plain"}
+
+
+@pytest.mark.parametrize("piece", [PHOTO, "<table><tr><td>1</td></tr></table>", '[caption id="a"]<img src="x">Вид[/caption]',
+                                   '[gallery ids="1,2"]', '<p><img src="x"></p>'])
+def test_pictures_and_tables_may_be_left_out(piece):
+    raw = "<p>Один.</p>\n%s\n<p>Два.</p>" % piece
+    assert [kind for kind, _ in kinds(raw)] == ["plain", "soft", "plain"]
+
+
+@pytest.mark.parametrize("raw", ["<p>a</p><!-- wp:x", "<p>a</p>[/su_box]", "<p>a</p><!-- /wp:group -->", "<p>\x00</p>", "a\ud800"])
+def test_unclear_markup_is_a_refusal(raw):
+    assert code(wt.parts, raw) == "unclear_body"
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("<p>Один.\n<div><iframe></iframe></div>\n<p>Два.<h2>Цена</h2>", ["plain", "must", "plain", "plain"]),  # </p> не закрыли
+    ("Один.\n\n<img src='x'>\n\nДва.", ["plain", "soft", "plain"]), ("[su_map]Один.", ["must", "plain"]),
+    ("</div>\n<p>Один.</p></strong>", ["plain", "plain", "plain"]),
+])
+def test_careless_markup_is_still_divided(raw, want):
+    assert [kind for kind, _ in kinds(raw)] == want
+
+
+def test_endless_nesting_is_a_refusal():
+    assert code(wt.parts, "<div>" * 1000) == "unclear_body"
+
+
+def test_new_text_keeps_the_inserts_and_says_what_goes_away():
+    new = wt.rewrite(OLD, DRAFT)
+    assert [kind for kind, _ in kinds(new.after)][-1] == "must" and new.after.endswith("\n\n" + FORM + "\n\n" + SCRIPT)
+    assert new.after.index("собирают кухню.") < new.after.index(VIDEO) < new.after.index("размер стен")
+    assert (new.dropped, new.moved) == (["картинка (client.example)"], ["форма"])
+    for gone in (PHOTO, P2, "давно делает"):
+        assert gone not in new.after
+    assert wt.words(new.after) > 100 and wt.visible(new.after, new.after) and not wt.visible(new.after, OLD)
+    # куски для плагина: из прежнего текста берутся только места, сам он не отправляется
+    sent = json.dumps(new.parts, ensure_ascii=False)
+    assert "youtube" not in sent and "calc" not in sent and "contact-form" not in sent
+    data = OLD.encode()
+    assert "".join(p.get("text") or data[p["at"]:p["at"] + p["len"]].decode() for p in new.parts) == new.after
+
+
+def test_announcement_border_stays_after_the_first_paragraph():
+    for more in ("<!--more-->", "<!-- wp:more -->\n<!--more-->\n<!-- /wp:more -->", "<!--more Читать-->"):
+        raw = "\n\n".join([P1, more, P2, FORM])
+        assert ("more", more) in kinds(raw)
+        new = wt.rewrite(raw, LONG + "\n\nВторой абзац.")
+        assert new.after.index("смотреть фасады. </p>".replace(" <", "<")) < new.after.index(more) < new.after.index("Второй абзац")
+        assert new.after.count("<!--more") == 1
+
+
+@pytest.mark.parametrize("draft, want", [
+    ("Коротко", "draft_short"), ("## " + LONG, "draft_short"), ("{{вставка 2}}", "draft_short"),
+    (LONG + "\n\n![](https://x.example/a.jpg)", "draft_images"), ("a" * 100_001, "draft_long"),
+    (LONG + "\n\n{{вставка 9}}", "insert_unknown"), (LONG + "\n\n{{вставка 2}}\n\n{{вставка 2}}", "insert_unknown"),
+    (LONG + " {{вставка 2}}", "insert_place"), (LONG + "\n\n- пункт\n- {{вставка 2}}", "insert_place"),
+    (LONG + "\n\n> цитата\n> {{ВСТАВКА 2}}", "insert_place"),
+])
+def test_draft_that_cannot_be_placed_is_refused(draft, want):
+    assert code(wt.rewrite, OLD, draft) == want
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("<!-- wp:cover -->\n<p>%s</p>\n<!-- /wp:cover -->\n<p>Цена.</p>" % LONG, "text_in_blocks"),
+    (VIDEO, "no_text"), ("", "no_text"), ("x" * 1_100_000, "too_big"),
+])
+def test_posts_we_do_not_rewrite(raw, want):
+    assert code(wt.rewrite, raw, DRAFT.replace("{{вставка 2}}", "")) == want
+
+
+def test_markup_of_the_draft_is_text_and_cannot_bring_code():
+    evil = LONG + "\n\n<script>alert(1)</script> <iframe src=x></iframe> [evil_code x=1] [слова](javascript:alert(1)) \U0001f600\n\n# Заголовок"
+    after = wt.rewrite(P1, evil).after
+    for bad in ("<script", "<iframe", "[evil", 'href="javascript', "\U0001f600", "<h1", " id="):
+        assert bad not in after, bad
+    assert "&#091;evil_code x=1&#093;" in after and "&#x1f600;" in after and "<h2>Заголовок</h2>" in after
+
+
+def test_outline_shows_words_not_markup():
+    raw = '<h2>Цена &amp; срок</h2><p>Кухня<br>за <b>день</b>, <a href="/x/">подробно</a></p>\n<ul><li><p>раз</p></li><li>два</li></ul>\n%s\n<blockquote><p>Да</p></blockquote>\n\n<!--more-->\n\nКонец' % VIDEO
+    assert wt.outline(raw) == [
+        {"kind": "h", "text": "Цена & срок"}, {"kind": "p", "text": "Кухня\nза день, [подробно](/x/)"},
+        {"kind": "li", "text": "раз"}, {"kind": "li", "text": "два"}, {"kind": "insert", "text": "видео (www.youtube.com)", "n": 1},
+        {"kind": "quote", "text": "Да"}, {"kind": "more", "text": "граница анонса"}, {"kind": "p", "text": "Конец"}]
+
+
+def test_hidden_text_is_noticed():
+    """Тема показывает не этот текст: правка не была бы видна."""
+    assert wt.visible(P1 + P2, "<div><p>Наша компания давно делает кухни на заказ.</p></div>")
+    assert not wt.visible(P1 + P2, "<p>Другая страница</p>") and not wt.visible(FORM, "<form></form>")
+
+
+# ---------- плагин собирает то же самое ----------
+
+RUN = r"""
+define('ABSPATH', '/');
+function add_action() {}
+function add_filter() {}
+function plugin_basename() { return 'x'; }
+function register_deactivation_hook() {}
+// Настоящую чистку проверяет стенд. Здесь: то, чего «Автору» нельзя, меняет текст
+function wp_kses_post($t) { return preg_replace('~</?(script|iframe|form|input|style)\b[^>]*>|\son\w+=\S+~i', '', $t); }
+$in = json_decode(stream_get_contents(STDIN), true);
+require $argv[1];
+$out = array();
+foreach ($in as $c) {
+    $out[] = isset($c['at']) ? echo_ai_connect_link_place($c['text'], $c['at']) : echo_ai_connect_text_build($c['parts'], $c['text']);
+}
+echo json_encode($out);
+"""
+needs_php = pytest.mark.skipif(shutil.which("php") is None, reason="нет php")
+
+
+def plugin(cases):
+    done = subprocess.run(["php", "-d", "display_errors=stderr", "-r", RUN, "--", str(PLUGIN)], capture_output=True, text=True,
+                          timeout=60, check=False, input=json.dumps(cases))
+    assert done.returncode == 0 and done.stderr == "", done.stderr[-500:]
+    return json.loads(done.stdout)
+
+
+@needs_php
+def test_plugin_builds_the_same_text():
+    rnd, cases, want = random.Random(1590), [], []
+    pool = [*BITS, VIDEO, FORM, PHOTO, SCRIPT, P1, P2, "<!--more-->", "\n\n", "\n"]
+    for _ in range(3000):
+        raw = "".join(rnd.choice(pool) for _ in range(rnd.randint(1, 8)))
+        try:
+            n = len(wt.inserts(raw))
+            marks = rnd.sample(range(1, n + 1), rnd.randint(0, n))
+            new = wt.rewrite(raw, LONG + "".join("\n\nЕще абзац.\n\n{{вставка %d}}" % i for i in marks))
+        except PageFileError:
+            continue
+        cases.append({"text": raw, "parts": new.parts})
+        want.append(new.after)
+        assert wt._must(new.after) == wt._must(raw)
+    assert len(cases) > 500
+    assert plugin(cases) == want
+
+
+@needs_php
+def test_plugin_takes_no_foreign_code_and_loses_none():
+    at = len(OLD[:OLD.index(VIDEO)].encode())
+    video = {"at": at, "len": len(VIDEO.encode())}
+    rest = {"at": len(OLD[:OLD.index(FORM)].encode()), "len": len((FORM + "\n\n" + SCRIPT).encode())}
+    script = OLD.encode().index(b"<script>")
+    good = [{"text": "<p>Новый.</p>"}, video, rest]
+    assert plugin([{"text": OLD, "parts": good}]) == ["<p>Новый.</p>" + VIDEO + FORM + "\n\n" + SCRIPT]
+    bad = [
+        [{"text": "<p>x</p><script>evil()</script>"}, video, rest], [{"text": "<p onclick=x>x</p>"}, video, rest],
+        [{"text": "<p>x</p>"}, video], [{"text": "<p>x</p>"}, rest], [{"text": "<p>x</p>"}],  # вставка потеряна
+        [*good, video], [*good, {"text": "[evil]"}],  # лишняя
+        [{"text": "<p>x</p>"}, {"at": script + 8, "len": 5}, video, rest],  # кусок изнутри скрипта стал бы текстом
+        [{"text": "<p>x</p>"}, {**video, "len": video["len"] - 1}, rest], [{"text": "<p>x</p>"}, {**video, "at": at + 1}, rest],
+        [*good, {"at": -1, "len": 2}], [*good, {"at": 0, "len": 0}], [*good, {"at": 0, "len": 10**9}],
+        [*good, {"at": "0", "len": 2}], [*good, {"at": 0}], [*good, {"text": ["x"]}], [*good, "x"], [*good, None], [], "x", None, {},
+        [{"text": "x"}] * 501,
+    ]
+    assert plugin([{"text": OLD, "parts": p} for p in bad]) == [None] * len(bad)
+
+
+@needs_php
+def test_borders_are_open_by_the_same_rule():
+    rnd, cases, want = random.Random(4), [], []
+    pool = [*BITS, VIDEO, FORM, SCRIPT, "<pre>x", "<a href='x>y'>", "</a>", "<!-- x", "[box a='", "]", "<"]
+    for _ in range(2000):
+        raw = "".join(rnd.choice(pool) for _ in range(rnd.randint(1, 6)))
+        at = rnd.randint(0, len(raw))
+        cases.append({"text": raw, "at": len(raw[:at].encode())})
+        want.append(wt.open_place(raw, at))
+    got = plugin(cases)
+    assert [c for c, a, b in zip(cases, got, want, strict=True) if a != b] == [] and 300 < sum(want) < 1700
+
+

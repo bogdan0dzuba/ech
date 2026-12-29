@@ -78,6 +78,9 @@ import {
   type AiBots,
   type AiBotsState,
   type AiResults,
+  type OldText,
+  type OldTextBlock,
+  type OldTextPair,
   type SiteEditField,
   type SiteEditItem,
   type SiteEditProposal,
@@ -3177,7 +3180,7 @@ export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
     old: o.old === true,
     auto: o.auto === true,
     post_url: str(o.post_url),
-    field: o.field === "excerpt" || o.field === "link" ? (o.field as SiteEditField) : "title",
+    field: o.field === "excerpt" || o.field === "link" || o.field === "text" ? (o.field as SiteEditField) : "title",
     link: link && { url: str(link.url), title: str(link.title), words: str(link.words), before: str(link.before), after: str(link.after), line: link.line === true },
     before: str(o.before),
     after: str(o.after),
@@ -3196,6 +3199,26 @@ export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
   };
 }
 
+const TEXT_KINDS: OldTextBlock["kind"][] = ["h", "p", "li", "quote", "insert", "more"];
+const objects = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.map(asObj) : []);
+const textBlocks = (v: unknown): OldTextBlock[] =>
+  objects(v).map((o) => ({ kind: TEXT_KINDS.includes(o.kind as OldTextBlock["kind"]) ? (o.kind as OldTextBlock["kind"]) : "p", text: str(o.text), n: count(o.n) }));
+const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/** Прежний текст старой записи WordPress (Issue #1590). */
+export function normalizeOldText(raw: unknown): OldText {
+  const o = asObj(raw);
+  return {
+    url: str(o.url), title: str(o.title), words: count(o.words), blocks: textBlocks(o.blocks), min: count(o.min), max: count(o.max),
+    inserts: objects(o.inserts).map((x) => ({ n: count(x.n), what: str(x.what), must: x.must !== false })),
+  };
+}
+
+export function normalizeOldTextPair(raw: unknown): OldTextPair {
+  const o = asObj(raw);
+  return { before: textBlocks(o.before), after: textBlocks(o.after), dropped: texts(o.dropped), moved: texts(o.moved) };
+}
+
 export function normalizeSiteEdit(raw: unknown): SiteEditState {
   const r = asObj(raw);
   const lim = r.limits && typeof r.limits === "object" && !Array.isArray(r.limits) ? (r.limits as Record<string, unknown>) : {};
@@ -3205,7 +3228,7 @@ export function normalizeSiteEdit(raw: unknown): SiteEditState {
     available: r.available === true,
     reason: strOrNull(r.reason),
     enabled: r.enabled === true,
-    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true },
+    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true, text: old.text === true },
     site_url: strOrNull(r.site_url),
     note: str(r.note),
     limits: { per_day: count(lim.per_day), used_today: count(lim.used_today), title_max: count(lim.title_max), excerpt_max: count(lim.excerpt_max) },
@@ -4539,6 +4562,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         proposeOldPost: async (input) => normalizeSiteEdit(await must<unknown>("POST", `${base}/proposals`, input)),
         actOldPost: async (item, kind) =>
           normalizeSiteEdit(await must<unknown>("POST", `${base}/${encodeURIComponent(item.id)}/${kind}`, kind === "approve" ? { before_sha: item.before_sha } : undefined)),
+        readOldPost: async (url) => normalizeOldText(await must<unknown>("POST", `${base}/text`, { url })),
+        oldPostText: async (id) => normalizeOldTextPair(await must<unknown>("GET", `${base}/${encodeURIComponent(id)}/text`)),
       };
     },
     approveSiteEdit: async (id: string, beforeSha: string) =>
@@ -4546,6 +4571,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     rejectSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/reject`)),
     rollbackSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/rollback`)),
     checkSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/check`)),
+    getSiteEditText: async (id: string) => normalizeOldTextPair(await must<unknown>("GET", `/api/site/edit/${encodeURIComponent(id)}/text`)),
     getPublishConnection: () => must<PublishConnection>("GET", "/api/publish-connection"),
     checkPublishConnection: () => must<PublishConnectionCheck>("POST", "/api/publish-connection/check"),
     setPublishHandoff: (mode: PublishHandoff | null) => must<PublishConnection>("PUT", "/api/publish-connection/handoff", { mode }),

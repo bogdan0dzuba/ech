@@ -21,7 +21,27 @@ require_clients = require_section("clients")
 class OldProposalBody(BaseModel):
     url: str = Field(max_length=1000)
     field: str = Field(max_length=12)
-    value: str = Field(max_length=2000)
+    value: str = Field(max_length=110_000)  # новый текст статьи; короткие поля проверяет site_edit
+
+
+class OldTextBody(BaseModel):
+    url: str = Field(max_length=1000)
+
+
+def _answer(db: Session, client_id: str, fn, **kw):
+    cid = client_id_or_none(db, client_id)
+    if cid is None:
+        return reply({"error": "not_found"}, 404)
+    try:
+        return reply(fn(db, client_id=cid, site=se.site_of(db, cid), **kw))
+    except se.Refused as e:
+        return _refused(db, e)
+
+
+def _refused(db: Session, e: se.Refused):
+    db.rollback()
+    retry = {"Retry-After": str(e.extra["retry_after"])} if "retry_after" in e.extra else None
+    return reply({"error": e.code, **e.extra}, e.status, retry)
 
 
 def _run(db: Session, client_id: str, admin: Admin | None = None, fn=None, **kw):
@@ -33,9 +53,7 @@ def _run(db: Session, client_id: str, admin: Admin | None = None, fn=None, **kw)
         try:
             fn(db, client_id=cid, site=se.site_of(db, cid), user_id=admin.user.id, **kw)
         except se.Refused as e:
-            db.rollback()
-            retry = {"Retry-After": str(e.extra["retry_after"])} if "retry_after" in e.extra else None
-            return reply({"error": e.code, **e.extra}, e.status, retry)
+            return _refused(db, e)
         db.expire_all()
     return reply(se.view(db, cid, se.site_of(db, cid), staff=True))
 
@@ -49,6 +67,19 @@ def site_edit_get(client_id: str, admin: Admin = Depends(require_clients), db: S
 def site_edit_propose(client_id: str, body: OldProposalBody, admin: Admin = Depends(require_clients),
                       db: Session = Depends(get_db), editor: se.Editor = Depends(se.get_editor)):
     return _run(db, client_id, admin, se.propose, url=body.url, field=body.field, value=body.value, editor=editor)
+
+
+@router.post("/text")
+def site_edit_read_text(client_id: str, body: OldTextBody, admin: Admin = Depends(require_clients),
+                        db: Session = Depends(get_db), editor: se.Editor = Depends(se.get_editor)):
+    """Прежний текст записи, с которого сотрудник начинает новый (этап 4)."""
+    return _answer(db, client_id, se.read_text, url=body.url, editor=editor)
+
+
+@router.get("/{edit_id}/text")
+def site_edit_text(client_id: str, edit_id: str, admin: Admin = Depends(require_clients),
+                   db: Session = Depends(get_db)):
+    return _answer(db, client_id, se.text_view, edit_id=edit_id, staff=True)
 
 
 @router.post("/{edit_id}/approve")

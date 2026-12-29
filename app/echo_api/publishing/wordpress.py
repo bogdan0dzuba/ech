@@ -829,8 +829,9 @@ class WordPressAdapter:
         return out
 
     def link_state(self, post_id, deadline=None):
-        """Может ли плагин Echo AI на сайте поставить ссылку в эту запись: {"content_sha256", "builder"}. None: плагин старее
-        1.3.0, подключен не его кнопкой или эта запись ему закрыта. builder: страницу собрал конструктор. Один GET."""
+        """Может ли плагин Echo AI на сайте поставить ссылку в эту запись: {"content_sha256", "builder", "rewrite"}. None:
+        плагин старее 1.3.0, подключен не его кнопкой или эта запись ему закрыта. builder: страницу собрал конструктор.
+        rewrite: разрешен ли новый текст статьи (None: плагин старше 1.6.0 и не умеет). Один GET."""
         err = None
         try:
             status, _, raw = self._request("GET", "/link/%d" % post_id, api=CONNECT_API, deadline=deadline, max_body=SMALL_BODY)
@@ -843,14 +844,24 @@ class WordPressAdapter:
         return _link_view(_edit_json(status, raw, write=False), write=False)
 
     def put_link(self, post_id, link, undo=False, deadline=None):
-        """Поставить ссылку в текст записи (undo: убрать). Делает это плагин и только если текст на сайте все еще тот, что в
-        before (undo: after). Возвращает хеш текста после записи. EditError: conflict (текст другой) и refused (плагин не
-        взялся), в обоих случаях ничего не записано; sent=True: запрос мог дойти до сайта."""
+        """Поставить ссылку в текст записи (undo: убрать). Ответ и ошибки как у _put_content."""
         payload = {"style": link["style"], "at": link["at"], "words": link["words"], "url": link["url"],
                    "before": link["before_sha256"], "after": link["after_sha256"], "undo": bool(undo)}
+        return self._put_content("/link/%d" % post_id, payload, deadline)
+
+    def put_text(self, post_id, before, after, *, parts=None, was=None, deadline=None):
+        """Заменить текст записи: parts (publishing/wp_text.py) собирают новый, was это прежний текст целиком, плагин примет
+        только тот, который сам заменил. before, after: хеши текста до и после. Ответ и ошибки как у _put_content."""
+        payload = {"before": before, "after": after, **({"parts": parts} if was is None else {"was": was})}
+        return self._put_content("/text/%d" % post_id, payload, deadline)
+
+    def _put_content(self, route, payload, deadline):
+        """Текст меняет плагин и только если на сайте все еще тот, что в before. Возвращает хеш текста после записи.
+        EditError: conflict (текст другой) и refused (плагин не взялся), в обоих случаях ничего не записано; sent=True:
+        запрос мог дойти до сайта."""
         err = None
         try:
-            status, _, raw = self._request("POST", "/link/%d" % post_id, api=CONNECT_API, payload=payload, deadline=deadline,
+            status, _, raw = self._request("POST", route, api=CONNECT_API, payload=payload, deadline=deadline,
                                            max_body=SMALL_BODY)
         except Exception as e:
             err = _edit_net_error(e, write=True)
@@ -1222,7 +1233,9 @@ def _link_view(data, write):
     if (not isinstance(data, dict) or data.get("plugin") != "echo-ai-connect" or not isinstance(data.get("builder"), bool)
             or not isinstance(data.get("content_sha256"), str)):
         raise EditError("unexpected", sent=write)
-    return {"content_sha256": data["content_sha256"], "builder": data["builder"]}
+    rewrite = data.get("rewrite")
+    return {"content_sha256": data["content_sha256"], "builder": data["builder"],
+            "rewrite": rewrite if isinstance(rewrite, bool) else None}
 
 
 def _raw(node):

@@ -29,7 +29,7 @@ import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
-import { demoOldPostsApi } from "./mockOldPosts";
+import { demoOldPostsApi, demoOldTexts } from "./mockOldPosts";
 import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
@@ -302,7 +302,7 @@ const editView = (): SiteEditState => ({
   posts: DEMO_POSTS,
   edits: editItems,
   journal: editJournal,
-  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts },
+  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts, text: oldPosts },
 });
 const editLog = (edit_id: string | null, action: string, outcome = "ok") => {
   editJournal = [{ at: "2026-12-08T12:00:00Z", edit_id, actor: "client", action, outcome }, ...editJournal];
@@ -3694,6 +3694,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       return setEdit(id, { can_check: false });
     },
+    getSiteEditText: async () => demoOldTexts,
     async getRepoAccess(): Promise<RepoAccess> {
       need();
       await delay(100);

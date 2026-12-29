@@ -1241,8 +1241,8 @@ EDIT_STATUSES = ("proposed", "applying", "verified", "failed", "unknown", "stale
 
 class SiteEdit(Base):
     """Одна правка записи на сайте клиента (Issue #365, решение 109): что было, что станет, кто согласовал, итог.
-    Поля title и excerpt записи WordPress; link: внутренняя ссылка в тексте, только у старой
-    записи. publication_id: запись опубликовали мы; пусто: старая запись сайта, ее правит сотрудник по отдельному
+    Поля title и excerpt записи WordPress; link: внутренняя ссылка в тексте, text: новый текст статьи, оба только у
+    старой записи. publication_id: запись опубликовали мы; пусто: старая запись сайта, ее правит сотрудник по отдельному
     разрешению (Issue #1590). before_* это то, что прочитано с сайта до правки
     (откат пишет его обратно); before_sha связывает согласие клиента с тем состоянием, которое он видел в предпросмотре.
     Одно действие на сайт за раз (частичный уникальный индекс) и одно открытое предложение на запись и поле.
@@ -1256,8 +1256,9 @@ class SiteEdit(Base):
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_site_edit_site"),
         CheckConstraint("status IN %s" % (EDIT_STATUSES,), name="ck_site_edit_status"),
-        CheckConstraint("field IN ('title', 'excerpt', 'link')", name="ck_site_edit_field"),
+        CheckConstraint("field IN ('title', 'excerpt', 'link', 'text')", name="ck_site_edit_field"),
         CheckConstraint("(field = 'link') = (link IS NOT NULL)", name="ck_site_edit_link"),
+        CheckConstraint("(field = 'text') = (body IS NOT NULL)", name="ck_site_edit_body"),
         CheckConstraint("phase IS NULL OR phase IN ('apply', 'rollback')", name="ck_site_edit_phase"),
         Index("ux_site_edit_active", "site_id", unique=True,
               postgresql_where=text("status IN ('applying', 'rolling_back')")),
@@ -1284,6 +1285,10 @@ class SiteEdit(Base):
     # ссылка: url, title, style, at (байт текста), words, before, after (вокруг слов), before_sha256, after_sha256
     link: Mapped[dict | None] = mapped_column(
         JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    # новый текст: before и after целиком (прежний нужен для возврата), их хеши, parts (что отправить плагину), dropped,
+    # moved. Читается отдельно: в списке правок сотни килобайт текста не нужны
+    body: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True, deferred=True)
     basis: Mapped[str] = mapped_column(String(40), default="manual")  # пункт плана оптимизации или manual
     auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(16), default="proposed")

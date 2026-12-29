@@ -4241,6 +4241,11 @@ export interface DzenAccess {
   /** Публичное имя подключенного Telegram-канала без @: из него Дзен берет посты. null: переносить нечего. */
   telegram: string | null;
 }
+/** Картинка канала Дзена (GET /api/connections/dzen/avatar): PNG 600x600 строкой data:. site: значок сайта клиента. */
+export interface DzenAvatar {
+  image: string;
+  source: "site" | "letters";
+}
 /** Лента полных статей для Дзена (GET /api/connections/dzen/feed): то, что сейчас лежит на сайте клиента. */
 export interface DzenFeed {
   feed: string | null;
@@ -4822,6 +4827,7 @@ export interface Api {
   saveDzenAccess(url: string): Promise<DzenAccess>;
   removeDzenAccess(): Promise<DzenAccess>;
   getDzenFeed(): Promise<DzenFeed>;
+  getDzenAvatar(): Promise<DzenAvatar>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
   checkVkAccess(): Promise<VkAccess>;

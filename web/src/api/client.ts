@@ -145,7 +145,7 @@ import {
   type TelegramConfirm,
   type TelegramPending,
   type DzenAccess,
-  type DzenFeed,
+  type DzenAvatar, DzenFeed,
   type ThreadsAccess,
   type ThreadsAppState,
   type AiProbeLaunch,
@@ -2245,6 +2245,13 @@ export function normalizeDzenFeed(raw: unknown): DzenFeed {
     ready: r.ready === true && state === "ok" && feed !== null,
     need: { items: n(need.items, 10), recent: n(need.recent, 3), subscribers: n(need.subscribers, 10) },
   };
+}
+
+/** Чужой адрес вместо картинки на экран не пускаем. */
+export function normalizeDzenAvatar(raw: unknown): DzenAvatar {
+  const r = asObj(raw);
+  if (typeof r.image !== "string" || !r.image.startsWith("data:image/png;base64,")) throw new ApiRequestError("bad_response", 200);
+  return { image: r.image, source: r.source === "site" ? "site" : "letters" };
 }
 
 export function normalizeThreadsApp(raw: unknown): ThreadsAppState {
@@ -4699,6 +4706,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     saveDzenAccess: async (url: string) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen", { url })),
     removeDzenAccess: async () => normalizeDzen(await must<unknown>("DELETE", "/api/connections/dzen")),
     getDzenFeed: async () => normalizeDzenFeed(await must<unknown>("GET", "/api/connections/dzen/feed")),
+    getDzenAvatar: async () => normalizeDzenAvatar(await must<unknown>("GET", "/api/connections/dzen/avatar")),
     getThreadsAccess: async () => normalizeThreads(await must<unknown>("GET", "/api/connections/threads")),
     startThreads: async (consent_version: string) => threadsUrl(await must<unknown>("POST", "/api/connections/threads/start", { consent: true, consent_version })),
     checkThreadsAccess: async () => normalizeThreads(await must<unknown>("POST", "/api/connections/threads/check")),

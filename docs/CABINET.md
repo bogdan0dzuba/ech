@@ -2997,6 +2997,12 @@ GA4: текущий день;
   `state`: `ok`, `not_found`, `broken` (не лента), `no_data` (прочитать не вышло), `blog_wait` (блог на поддомене еще не подключен, на сайт не ходим), `no_site`, `cyrillic` (кириллический домен Дзен не берет).
   Число подписчиков канала сервер не знает, в `ready` оно не входит. Ничего не сохраняет; `busy` (503, `Retry-After: 10`)
   PR: 1934
+- **GET /api/connections/dzen/avatar**
+  Что делает: Картинка канала Дзена для клиента (`dzen_kit.py`): крупный значок с главной страницы его сайта (`apple-touch-icon` или `icon` от 120 точек) на квадрате 600x600, нет такого: первые буквы названия проекта.
+  Ответ `{image, source}`: `image` это PNG строкой `data:`, `source`: `site` или `letters`.
+  Страницу читает только с сайта проекта, значок с любого публичного адреса по https (внутренние адреса закрыты, `site_probe.py`), форматы PNG, JPEG, WEBP, GIF со стороной до 2048 точек.
+  Ничего не сохраняет, в Дзен не обращается, ответ `no-store`; `busy` (503, `Retry-After: 10`)
+  PR: PRNUM
 - **GET, DELETE /api/connections/threads, POST /api/connections/threads/start, POST /api/connections/threads/check, PUT /api/connections/threads/autopost, GET /auth/threads/callback**
   Что делает: Профиль Threads клиента (решение 1762, docs/THREADS.md).
   GET: `{status: none|active|needs_action, reason, version, profile, profile_url, checked_at, autopost, consent_version, available, ready}`, токена нет;

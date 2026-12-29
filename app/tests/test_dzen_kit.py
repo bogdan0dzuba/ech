@@ -1,0 +1,176 @@
+"""Аватар канала Дзена (dzen_kit.py, Issue #1928): значок сайта клиента или первые буквы названия."""
+import base64
+import io
+
+import pytest
+from helpers import sign_in
+from PIL import Image
+from sqlalchemy import select
+
+from echo_api import dzen_kit as k
+from echo_api import site_probe
+from echo_api.main import app
+from echo_api.models import Client, Membership, Site
+
+URL = "/api/connections/dzen/avatar"
+
+
+def png(size=(180, 180), color=(200, 30, 30, 255), mode="RGBA", fmt="PNG"):
+    out = io.BytesIO()
+    Image.new(mode, size, color if mode == "RGBA" else color[:3]).save(out, fmt)
+    return out.getvalue()
+
+
+def opened(data):
+    image = Image.open(io.BytesIO(data))
+    assert image.size == (600, 600) and image.format == "PNG"
+    return image.convert("RGB")
+
+
+class Answer:
+    def __init__(self, url, status=200, body=b"", truncated=False):
+        self.url, self.status, self.body, self.truncated = url, status, body, truncated
+
+    @property
+    def text(self):
+        return self.body.decode("utf-8", "replace")
+
+
+class Fetcher:
+    def __init__(self, pages):
+        self.pages, self.asked = pages, []
+
+    def get(self, url, limit):
+        self.asked.append(url)
+        got = self.pages.get(url)
+        if got is None:
+            return Answer(url, 404)
+        if isinstance(got, Exception):
+            raise got
+        return Answer(url, body=got[:limit], truncated=len(got) > limit)
+
+
+PAGE = (b'<head><link rel="shortcut icon" href="/f.ico" sizes="32x32"><link rel="icon" href="/big.png" sizes="192x192">'
+        b'<link rel="apple-touch-icon" href="https://cdn.example.net/touch.png"></head>')
+
+
+def test_candidates_order_and_https_only():
+    got = k.candidates(PAGE.decode(), "https://kuhni.ru/")
+    assert got == ["https://cdn.example.net/touch.png", "https://kuhni.ru/big.png",
+                   "https://kuhni.ru/apple-touch-icon.png"]
+    bad = ('<link rel="apple-touch-icon" href="http://kuhni.ru/a.png">'
+           '<link rel=icon sizes=200x200 href="data:image/png,x">')
+    assert k.candidates(bad, "https://kuhni.ru/") == ["https://kuhni.ru/apple-touch-icon.png"]
+
+
+@pytest.mark.parametrize("tag", [
+    '<a rel="apple-touch-icon" href="/a.png">', '<link rel="stylesheet" sizes="200x200" href="/a.png">',
+    '<link rel="apple-touch-icon">', '<link rel="apple-touch-icon" href=" ">', '<link href="/a.png" sizes="200x200">',
+    '<link rel="icon" href="/a.png">', '<link rel="icon" href="/a.png" sizes="32x32">', '<link rel="icon" href>',
+    '<link rel href="/a.png">'])
+def test_candidates_ignore_other_tags_and_small_icons(tag):
+    assert k.candidates(tag, "https://kuhni.ru/") == ["https://kuhni.ru/apple-touch-icon.png"]
+
+
+def test_candidates_do_not_repeat_the_standard_icon():
+    assert k.candidates('<link rel="apple-touch-icon" href="/apple-touch-icon.png">', "https://kuhni.ru/") == [
+        "https://kuhni.ru/apple-touch-icon.png"]
+
+
+def test_square_keeps_edge_color_and_fits():
+    image = opened(k.square(png()))
+    assert image.getpixel((0, 0)) == image.getpixel((300, 300)) == (200, 30, 30)
+
+
+@pytest.mark.parametrize("color,back", [((10, 10, 10, 255), (255, 255, 255)), ((250, 250, 250, 255), k.DARK)])
+def test_square_transparent_logo_stays_visible(color, back):
+    logo = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+    logo.paste(color, (50, 50, 150, 150))
+    out = io.BytesIO()
+    logo.save(out, "PNG")
+    image = opened(k.square(out.getvalue()))
+    assert image.getpixel((0, 0)) == back and image.getpixel((300, 300)) == color[:3]
+
+
+@pytest.mark.parametrize("data", [b"<svg/>", b"", png((64, 64)), png((3000, 200)), png(color=(0, 0, 0, 0)),
+                                  png(fmt="BMP", mode="RGB")])
+def test_square_refuses(data):
+    assert k.square(data) is None
+
+
+def test_initials():
+    assert k.initials("lida-ai.ru") == "LA"
+    assert k.initials("blog.kuhni.ru") == "K"
+    assert k.initials("Мебель на заказ") == "МН"
+    assert k.initials("Дом. Мебель и кухни") == "ДМ"  # точка в названии из слов это не адрес
+    opened(k.letters("Лида"))
+    opened(k.letters("—"))
+
+
+def test_find_skips_bad_icons():
+    site = "https://kuhni.ru/"
+    icons = Fetcher({"https://cdn.example.net/touch.png": site_probe.ProbeError("timeout", "долго"),
+                     "https://kuhni.ru/big.png": b"<html>",
+                     "https://kuhni.ru/apple-touch-icon.png": png()})
+    assert opened(k.find(site, Fetcher({site: PAGE}), icons))
+    assert len(icons.asked) == 3
+    assert k.find(site, Fetcher({}), icons) is None
+    assert k.find(site, Fetcher({site: site_probe.ProbeError("dns", "нет")}), icons) is None
+    assert k.find("", None, None) is None
+    huge = Fetcher({"https://kuhni.ru/apple-touch-icon.png": png() + b"\0" * k.ICON_LIMIT})
+    assert k.find(site, Fetcher({site: b"<p>"}), huge) is None
+
+
+def test_find_skips_an_error_page_with_a_picture():
+    class Missing(Fetcher):
+        def get(self, url, limit):
+            return Answer(url, 404, png())
+
+    assert k.find("https://kuhni.ru/", Fetcher({"https://kuhni.ru/": b"<p>"}), Missing({})) is None
+
+
+def test_route_reads_only_own_site(web, db):
+    seen = []
+    app.dependency_overrides[k.get_finder] = lambda: lambda site: seen.append(site) or png()
+    try:
+        assert web.get(URL).status_code == 401
+        sign_in(web)
+        mine = db.scalar(select(Membership.client_id))
+        other = Client(name="Чужой", slug="kit-other")
+        db.add(other)
+        db.flush()
+        db.add(Site(client_id=other.id, url="https://chuzhoy.ru/"))
+        db.execute(Site.__table__.delete().where(Site.client_id == mine))
+        db.commit()
+        got = web.get(URL).json()  # своего сайта нет: буквы, чужой сайт не читаем
+        assert got["source"] == "letters" and seen == []
+        db.add(Site(client_id=mine, url="https://kuhni.ru/"))
+        db.commit()
+        r = web.get(URL)
+        assert r.headers["cache-control"] == "no-store"
+        assert r.json()["source"] == "site" and seen == ["https://kuhni.ru/"]
+        assert base64.b64decode(r.json()["image"].removeprefix("data:image/png;base64,")) == png()
+        assert k._slots.acquire(blocking=False) and k._slots.acquire(blocking=False)
+        assert k._slots.acquire(blocking=False) and k._slots.acquire(blocking=False)
+        try:
+            busy = web.get(URL)
+            assert busy.status_code == 503 and busy.headers["retry-after"] == "10"
+        finally:
+            for _ in range(4):
+                k._slots.release()
+    finally:
+        app.dependency_overrides.pop(k.get_finder, None)
+
+
+def test_find_reads_the_page_only_from_the_site(monkeypatch):
+    """Страницу не берем с чужого домена после перехода; значку разрешен любой публичный адрес."""
+    made = []
+
+    class Probe(Fetcher):
+        def __init__(self, allowed_hosts=None):
+            super().__init__({"https://www.kuhni.ru/x": b"<p>"})
+            made.append(allowed_hosts)
+
+    monkeypatch.setattr(site_probe, "Fetcher", Probe)
+    assert k.find("https://www.kuhni.ru/x") is None
+    assert made == [frozenset(("kuhni.ru", "www.kuhni.ru")), None]

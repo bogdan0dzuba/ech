@@ -36,8 +36,8 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(['client_id'], ['client.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('client_id'),
     )
-    # destructive-ok: замена CHECK только расширяет допустимое (как 0129, 0153): добавлен источник site, прежние строки и
-    # прежний код новое условие проходят, данные не удаляются
+    # destructive-ok: замена CHECK только расширяет допустимое (как 0129, 0153): добавлен источник site, прежние строки
+    # и прежний код новое условие проходят, данные не удаляются
     op.drop_constraint('ck_search_problem_engine', 'search_problem', type_='check')
     op.create_check_constraint('ck_search_problem_engine', 'search_problem', "engine IN ('google', 'yandex', 'site')")
 

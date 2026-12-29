@@ -101,7 +101,8 @@ def quiet(own, db):  # noqa: F811
     (reply(status=404), "not_found"), (reply(status=410), "not_found"),
     (reply(status=403), "unknown"), (reply(status=429), "unknown"),
     (reply(status=500), "down"), (reply(status=401), "down"),
-    (fail("timeout"), "down"), (fail("tls"), "down"), (fail("bad_url"), "unknown"), (fail("blocked_address"), "unknown"),
+    (fail("timeout"), "down"), (fail("tls"), "down"),
+    (fail("bad_url"), "unknown"), (fail("blocked_address"), "unknown"),
     (fail("foreign_host"), "redirect"), (fail("too_many_redirects"), "redirect"),
     (reply(HTML % "", url=SITE + "/b/", chain=[(301, SITE + "/a/")]), "redirect"),
     (reply(HTML % "", url=SITE + "/a", chain=[(301, SITE + "/a/")]), "redirect"),
@@ -118,12 +119,15 @@ def quiet(own, db):  # noqa: F811
     (reply(HTML % '<meta name="robots" content="index, max-image-preview:none">'), "fine"),
     (reply(HTML % "", x_robots_tag="GPTBot: noindex, nofollow"), "fine"),
     (reply(HTML % "", x_robots_tag="GPTBot: nofollow, googlebot: noindex"), "noindex"),
+    (reply(HTML % "", x_robots_tag="max-image-preview: large, noindex"), "noindex"),
     (reply("<title>Just a moment...</title>", status=503), "unknown"),
+    (reply("<title>Just a moment...</title>", status=500), "down"),
     (reply("<title>Вы не робот?</title>", url=SITE + "/showcaptcha", chain=[(302, SITE + "/a/")]), "unknown"),
     (reply("%PDF", content_type="application/pdf"), "fine"),
     (reply("%PDF", content_type="application/pdf", x_robots_tag="noindex"), "noindex"),
     (reply(NOINDEX, content_type="text/plain"), "fine"),
-    (reply(NOINDEX, content_type=""), "noindex"), (site_probe.Response("", 200, [], NOINDEX.encode(), False, [], 5), "noindex"),
+    (reply(NOINDEX, content_type=""), "noindex"),
+    (site_probe.Response("", 200, [], NOINDEX.encode(), False, [], 5), "noindex"),
     (reply("<title>Just a moment...</title>" + NOINDEX), "unknown"),
 ])
 def test_what_an_answer_means(answer, code):
@@ -198,6 +202,9 @@ def test_every_project_is_read_at_its_own_address(quiet, db):
     pc.run(session_factory(), sleep=lambda s: None,
            fetch=lambda url, limit: (here if "example.ru" in url else there)(url, limit))
     assert ours(db, quiet) == {"not_found": 1} and ours(db, other) == {}
+    box = Box()
+    scan(box)
+    assert len(box.sent) == 1 and "example.ru" in box.sent[0]
     assert (row(db, quiet).subject, row(db, quiet).total) == ("example.ru", 2)
     assert (row(db, other).subject, row(db, other).total) == ("sosed.ru", 1)
 
@@ -209,6 +216,22 @@ def test_name_of_the_reason_is_not_hidden_for_a_client(quiet, db):
     go(Site_("/", "/a/", answers={"/a/": reply(status=404)}))
     scan(box)
     assert "Наша проверка: Страница из карты сайта не найдена (404)" in box.sent[0]
+
+
+def test_page_may_break_in_another_way(quiet, db):
+    go(Site_("/", "/a/", answers={"/a/": reply(NOINDEX)}))
+    go(Site_("/", "/a/", answers={"/a/": reply(status=404)}))
+    assert ours(db, quiet) == {"not_found": 1}
+
+
+def test_redirect_counts_for_pages_and_for_a_listed_home(quiet, db):
+    moved = {p: reply(HTML % "", url=SITE + "/x/", chain=[(301, SITE + p)]) for p in ("/", "/a/")}
+    site = Site_("/", "/a/", answers=moved)
+    go(site)
+    assert ours(db, quiet) == {"redirect": 2}
+    site.sitemap = reply(status=404)  # главная без карты ничему не противоречит, а у страницы причина прежняя
+    go(site)
+    assert ours(db, quiet) == {"redirect": 1}
 
 
 def test_page_removed_from_the_map_is_no_longer_a_problem(quiet, db):
@@ -341,6 +364,8 @@ def test_wall_against_robots_is_not_a_breakage(quiet, db, status):
 @pytest.mark.parametrize("where, body, found", [
     ("https://cdn.ru/map.xml", None, {}), ("/map.txt", SITE + "/a/", {}),
     ("/map.html", HTML % "", {"sitemap": None}), ("/map.txt", " ", {"sitemap": None}),
+    ("/map.xml", "<urlset></urlset>", {"sitemap": None}),
+    ("https://cdn.ru/map.xml\nSitemap: /none.html", None, {}),
 ])
 def test_declared_map_that_we_do_not_read_is_not_a_lost_map(quiet, db, where, body, found):
     site = Site_("/", robots=OPEN + "Sitemap: " + where, answers={where: reply(body or "", content_type="text/plain")})
@@ -350,16 +375,43 @@ def test_declared_map_that_we_do_not_read_is_not_a_lost_map(quiet, db, where, bo
     assert ours(db, quiet) == found
 
 
-def test_map_that_appeared_but_is_too_hard_for_us_closes_the_reason(quiet, db):
+@pytest.mark.parametrize("sitemap, robots", [
+    (reply("<sitemapindex>" + "<sitemap><loc>%s/m.xml</loc></sitemap>" % SITE * 12 + "</sitemapindex>"), OPEN),
+    (reply(b"\x1f\x8b"), OPEN), (reply(status=404), OPEN + "Sitemap: https://cdn.ru/map.xml"),
+])
+def test_map_that_appeared_but_is_too_hard_for_us_closes_the_reason(quiet, db, sitemap, robots):
     site = Site_("/", "/a/")
     site.sitemap = reply(status=404)
     go(site)
     go(site)
     assert ours(db, quiet) == {"sitemap": None}
-    site.sitemap = reply("<sitemapindex>" + "<sitemap><loc>%s/m.xml</loc></sitemap>" % SITE * 12 + "</sitemapindex>",
-                         content_type="application/xml")
+    site.sitemap, site.robots = sitemap, robots
     go(site)
     assert ours(db, quiet) == {}
+
+
+def test_lost_map_is_closed_only_by_a_map(quiet, db):
+    site = Site_("/")
+    site.sitemap = reply("что-то другое", content_type="text/plain")  # в robots.txt такой карты нет
+    site.robots = OPEN + "# ddos-guard"
+    go(site)
+    go(site)
+    for sitemap in (reply(status=403), reply("<urlset></urlset>")):  # не пустили, потом пустая
+        site.sitemap = sitemap
+        go(site)
+        assert ours(db, quiet) == {"sitemap": None}
+
+
+@pytest.mark.parametrize("home, sitemap, found", [
+    (reply(status=500), reply(status=503), {"unreachable": None}), (reply(status=500), None, {"blocked": 1}),
+    (reply(status=403), reply(status=404), {}),
+])
+def test_home_tells_a_silent_site_from_a_lost_map(quiet, db, home, sitemap, found):
+    site = Site_("/", answers={"/": home})
+    site.sitemap = sitemap
+    go(site)
+    go(site)
+    assert ours(db, quiet) == found and len(row(db, quiet).bad) == found.get("blocked", 0)
 
 
 def test_broken_part_of_the_map_does_not_hide_the_rest(quiet, db):
@@ -481,6 +533,40 @@ def test_addresses_that_are_not_ours_or_do_not_fit_are_dropped():
     assert list(pc._own(found, "www.example.ru").values()) == [SITE + "/a/"]
 
 
+def bad(path, code="noindex", known="2026-12-28T00:00:00+00:00"):
+    return {"url": SITE + path, "code": code, "at": "2026-12-28T00:00:00+00:00", "known": known, "sure": True}
+
+
+def saw(pages, trouble=None):
+    return pc.Seen({SITE + p: said for p, said in pages.items()}, None, SITE + "/", None, None, trouble, False, True)
+
+
+def test_full_memory_still_takes_the_home_page_and_what_it_knows():
+    today = "2026-12-29T00:00:00+00:00"
+    full = [bad("/p%d/" % i) for i in range(pc.MAX_BAD)]
+    rows = pc.remember(full, saw({"/": "noindex", "/p0/": "noindex", "/new/": "noindex"}), today)
+    assert len(rows) == pc.MAX_BAD + 1 and {r["url"] for r in rows if r["at"] == today} == {SITE + "/", SITE + "/p0/"}
+
+
+@pytest.mark.parametrize("code, trouble", [("blocked", None), ("noindex", "unreachable")])
+def test_what_is_not_forgotten_after_two_weeks(code, trouble):
+    rows = pc.remember([bad("/a/", code, "2026-12-01T00:00:00+00:00")], saw({"/a/": "down"}, trouble),
+                       "2026-12-29T00:00:00+00:00")
+    assert [(r["code"], r["sure"]) for r in rows] == [(code, True)]
+
+
+@pytest.mark.parametrize("status, read", [(429, 2), (403, 6)])
+def test_refusals_stop_the_reading_and_do_not_move_the_circle(quiet, db, status, read):
+    paths = ["/", *("/p%02d/" % i for i in range(29))]
+    site = Site_(*paths, answers={"/p00/": reply(NOINDEX)})
+    go(site)
+    go(site)
+    place, before = row(db, quiet).cursor, len(site.pages())
+    site.answers = {p: reply(status=status) for p in paths[1:]}
+    go(site)
+    assert len(site.pages()) - before == read and (row(db, quiet).cursor == place) is (status == 429)
+
+
 def test_page_without_an_answer_goes_to_the_end_of_the_queue():
     old = [{"url": SITE + p, "code": "noindex", "at": "2026-12-01T00:00:00+00:00", "known": "2026-12-28T00:00:00+00:00",
             "sure": True} for p in ("/a/", "/b/")]
@@ -567,6 +653,18 @@ def test_new_address_starts_the_memory_anew(quiet, db):
     assert ours(db, quiet) == {} and (row(db, quiet).subject, row(db, quiet).bad) == ("new.ru", [])
 
 
+def test_lost_map_of_the_previous_site_does_not_count_for_the_new_one(quiet, db):
+    old, new = Site_("/"), Site_("/", host="new.ru")
+    old.sitemap = new.sitemap = reply(status=404)
+    go(old)
+    db.execute(update(Site).where(Site.client_id == quiet).values(url="https://new.ru"))
+    db.commit()
+    go(new)
+    assert ours(db, quiet) == {}
+    go(new)
+    assert ours(db, quiet) == {"sitemap": None}
+
+
 def test_address_changed_during_the_reading_is_not_recorded(quiet, db):
     site = Site_("/")
 
@@ -638,18 +736,21 @@ def test_google_does_not_repeat_what_we_have_said(quiet, db):
     reason(db, quiet, "noindex", 1, "google")
     reason(db, quiet, "redirect", 1, "google")
     scan(box)
-    assert len(box.sent) == 1 and "Google: Адрес из карты" in box.sent[0] and "Google: Страница закрыта" not in box.sent[0]
+    assert len(box.sent) == 1 and "Google: Адрес из карты" in box.sent[0]
+    assert "Google: Страница закрыта" not in box.sent[0]
     assert known(db, quiet)["google", "noindex"].alerted_at is not None
 
     # мы уже закрыли причину, а Google увидел ее только сейчас
-    db.execute(update(SearchProblem).where(SearchProblem.engine == "site").values(resolved_at=now() - timedelta(days=6)))
+    db.execute(update(SearchProblem).where(SearchProblem.engine == "site").values(
+        resolved_at=now() - timedelta(days=6)))
     db.execute(update(SearchProblem).where(SearchProblem.engine == "google").values(alerted_at=None))
     db.execute(update(SearchProblem).where(SearchProblem.code == "redirect").values(resolved_at=now()))
     db.commit()
     scan(box)
     assert len(box.sent) == 1
     # прошло больше недели: это уже другая история
-    db.execute(update(SearchProblem).where(SearchProblem.engine == "site").values(resolved_at=now() - timedelta(days=8)))
+    db.execute(update(SearchProblem).where(SearchProblem.engine == "site").values(
+        resolved_at=now() - timedelta(days=8)))
     db.execute(update(SearchProblem).where(SearchProblem.engine == "google").values(alerted_at=None))
     db.commit()
     scan(box)

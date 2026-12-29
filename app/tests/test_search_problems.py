@@ -664,7 +664,8 @@ def test_twentieth_part_of_the_map_may_stay_silent_and_only_of_this_client(own, 
     other = clone(db, "sosed-2")
     for i in range(40):
         db.add(PageWatchPage(client_id=other, url=SITE + "/p%d/" % i))
-        db.add(PageWatchPage(client_id=own, url=SITE + "/p%d/" % i, **({"bucket": "indexed", "inspected_at": now()} if i > 1 else {})))
+        known = {"bucket": "indexed", "inspected_at": now()} if i > 1 else {}
+        db.add(PageWatchPage(client_id=own, url=SITE + "/p%d/" % i, **known))
     db.commit()
     assert sp._whole_map(db, own) is True and sp._whole_map(db, other) is False
     db.execute(update(PageWatchPage).where(PageWatchPage.client_id == own, PageWatchPage.url == SITE + "/p2/").values(

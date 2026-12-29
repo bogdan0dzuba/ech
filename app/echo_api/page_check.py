@@ -219,7 +219,8 @@ class _Net:
         if self.asked:
             self.sleep(ac.PAUSE)
         self.asked += 1
-        got = self._get(self.fetch or site_probe.Fetcher(allowed_hosts=site_probe.site_hosts(self.host)).get, url, limit)
+        site = site_probe.Fetcher(allowed_hosts=site_probe.site_hosts(self.host))
+        got = self._get(self.fetch or site.get, url, limit)
         if got.status != 200:
             return got
         if url.endswith("/robots.txt"):
@@ -370,7 +371,8 @@ def collect_one(factory, client_id, budget: Budget, fetch=None, sleep=time.sleep
     return Counter({"pages": len(seen.pages), "stopped_" + seen.error if seen.error else "ok": 1})
 
 
-def run(factory, fetch=None, deadline: float | None = None, hard_stop: float | None = None, sleep=time.sleep) -> Counter:
+def run(factory, fetch=None, deadline: float | None = None, hard_stop: float | None = None,
+        sleep=time.sleep) -> Counter:
     """Один проход по сайтам, давно не проверенные первыми. Остановленных, скрытых, тестовых и убранных в архив не
     читаем."""
     counts: Counter = Counter()

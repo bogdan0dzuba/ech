@@ -68,10 +68,26 @@ describe("разбор ответа журнала", () => {
   });
   it("действие словами: известное, шаг раздела и незнакомое", () => {
     expect(actionText("admin.enable")).toBe("Админу включен вход");
-    expect(actionText("page_edit.approved")).toBe("Правка страницы: approved");
+    expect(actionText("page_edit.approved")).toBe("Правка страницы: одобрена");
     expect(actionText("новое.действие")).toBe("новое.действие");
     expect(detailText({ before: "suspended", after: null }, "client.status")).toBe("было: приостановлен; стало: статус не задан");
   });
+  it("действия и значения, которые пишет сервер, названы словами (Issue #905)", () => {
+    const actions = [
+      "bank_feed.topic", "team_alert.topic", "admin.invite_mail_result", "client.invite_mail", "client.invite_mail_result", "client.slug_released",
+      "content_input.phrases", "content_input.queries", "content_input.plan_seen", "content_input.plan_missing", "service.activation",
+      "draft_picture.switch", "draft_rewrite.switch", "threads_app.set", "threads_app.remove", "deletion.approved", "deletion.declined",
+      "baseline.create", "baseline.control", "baseline.item", "baseline.capture", "baseline.seal", "deletion.alert.submitted", "deletion.alert_failed.overdue", "page_edit.proposed", "page_merge.resumed", "site_edit.rollback_start",
+    ];
+    for (const action of actions) expect(actionText(action), action).not.toMatch(/[a-z]+[._][a-z]+/);
+    expect(detailText({ mail_status: "accepted" }, "client.invite_mail")).toBe("письмо: принято почтой к отправке");
+    expect(detailText({ chat_type: "supergroup", topic: true }, "bank_feed.linked")).toBe("вид чата: группа; в теме группы: да");
+    expect(detailText({ fields: ["model", "base_url"] }, "ai_key.update")).toBe("поля: модель, адрес");
+    expect(detailText({ method: "totp" }, "admin.totp_disable")).toBe("способ: приложение для кодов");
+    expect(detailText({ reason: "revocation", how: "wiped", working_days: 2, overdue: false }, "audit_lead.erase")).toBe("причина: отзыв согласия; как: стерта только заявка; рабочих дней: 2; срок пропущен: нет");
+    expect(detailText({ field: "title", basis: "title_length" }, "site_edit.proposed")).toBe("что меняли: заголовок; основание: длина заголовка");
+  });
+
   it("detailText", () => {
     expect(detailText({})).toBe("нет данных");
     expect(detailText({ a: true, l: [], n: null })).toBe("a: да; l: пусто; n: нет данных");

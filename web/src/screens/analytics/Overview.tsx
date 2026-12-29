@@ -60,6 +60,7 @@ export function Overview({ period, range, system, scope, google, support, noGoog
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
   const seat = me !== null && isSeat(me);
+  const own = useSeatText();
   // Ни один источник не отдает ни чисел, ни дней ряда, а причина у всех одна: говорим ее один раз сверху, а не в каждом
   // блоке. Так у кабинета, который ведет сотрудник, и пока не указан сам сайт. Разные причины показываем по отдельности.
   const asked = [search, goals, ...(google.gsc ? [gsearch] : []), ...(google.ga4 ? [gtraffic] : [])];
@@ -68,7 +69,7 @@ export function Overview({ period, range, system, scope, google, support, noGoog
   if (scope === "site" && !off && closed.length === asked.length && said.length === 1 && said[0] && (seat || closed.every((p) => p.reason === "site_missing"))) {
     return (
       <EmptyState title="Чисел пока нет" action={<ConnectLink className="btn sm" />}>
-        {sentence(said[0])}
+        {sentence(own(said[0]))}
       </EmptyState>
     );
   }

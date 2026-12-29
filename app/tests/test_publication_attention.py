@@ -24,6 +24,7 @@ from test_publisher import (
     variant,
 )
 
+from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
 from echo_api.admin_routes import guarded
 from echo_api.main import app
@@ -600,11 +601,15 @@ def test_old_prices_listed_and_checked(db, web, monkeypatch, capsys):
 
 @pytest.mark.parametrize("undone", [True, False])
 @pytest.mark.parametrize("refused", [True, False])
-@pytest.mark.parametrize("external_id,manual", [("17", False), ("", True)])
-def test_pr_row_after_restore_is_not_given_to_human(db, external_id, manual, refused, undone):
-    """Строка PR после восстановления базы (версии попытки нет): человек решил «не вышла» или «не выйдет» и «Повторить».
-    PR мог остаться открытым, поэтому на ручную публикацию строка не идет, публикатор сначала сверит. Без PR идет."""
+@pytest.mark.parametrize("external_id,connected,manual", [
+    ("17", True, False), ("17", False, True), ("", True, True), ("", False, True)])
+def test_row_with_record_number_after_restore(db, external_id, connected, manual, refused, undone):
+    """Строка после восстановления базы (версии попытки нет): человек решил «не вышла» или «не выйдет» и «Повторить».
+    Номер записи известен, это может быть открытый PR: сначала сверяет публикатор. Без площадки сверять некому, и строка
+    идет на ручную публикацию, а не теряется."""
     cid = make_client(db)
+    if connected:
+        wpc.save(db, cid, None, "https://kuhni.ru", "echo-ai", "app pass word", wpc.CheckResult(None))
     p = pub(db, new_article(db, cid))
     p.status, p.needs_human, p.maybe_posted, p.attempt_started_at = "unknown", True, True, T0
     p.external_id, p.attempt_sha256 = external_id, None
@@ -621,3 +626,8 @@ def test_pr_row_after_restore_is_not_given_to_human(db, external_id, manual, ref
     db.commit()
     p = db.get(Publication, p.id, populate_existing=True)
     assert (p.status, p.maybe_posted, p.reconcile_first) == ("pending", not manual, not manual)
+    if manual:
+        c.take_manual(db, cid, p.id, role="client", **who)
+    else:
+        with pytest.raises(c.ManualError, match="мог выйти"):
+            c.take_manual(db, cid, p.id, role="client", **who)

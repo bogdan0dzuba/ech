@@ -19,12 +19,14 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api import access, crypto, hidden_projects
+from echo_api import access, crypto, hidden_projects, lead_mail
 from echo_api.config import Settings
 from echo_api.domain_names import shown_host
-from echo_api.models import AppUser, AuditReport, PlatformSetting, now
+from echo_api.email_auth import normalize_email
+from echo_api.models import AppUser, AuditMail, AuditReport, PlatformSetting, now
 
 RETENTION_DAYS = 365  # контакт хранится не дольше (условие включения сбора, Issue #202)
+KEEP = timedelta(days=RETENTION_DAYS)
 REVOKE_WORKING_DAYS = 10  # отзыв согласия обрабатывается за 10 рабочих дней
 STATUSES = ("new", "in_work", "done")
 ERASE_REASONS = ("revocation", "other")
@@ -35,7 +37,8 @@ SCAN_LIMIT = 200_000  # предохранитель поиска по конт�
 SCAN_BATCH = 500
 VERSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECKLIST = (
-    ("consent_text", "Текст согласия и политика утверждены владельцем и называют телефон и имя в Telegram, версия равна consent.version сайта"),
+    ("consent_text", "Текст согласия и политика утверждены владельцем и называют телефон, имя в Telegram и почту, "
+                     "версия равна consent.version сайта"),
     ("operator", "Уведомление РКН подано, реквизиты оператора опубликованы на сайте"),
     ("caddy_log", "Журнал ошибок Caddy не содержит ключ отчета (проверено на сервере)"),
     ("revocation", "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву («Продажи», «Настройки и отзыв согласия»)"),
@@ -115,7 +118,7 @@ def can_recheck(row: AuditReport) -> bool:
     return not (row.status == "done" and row.site_status == "ok" and pages.get("status") == "ok")
 
 
-def lead_view(row: AuditReport) -> dict:
+def lead_view(row: AuditReport, mail: AuditMail | None = None) -> dict:
     expires = row.lead_at + timedelta(days=RETENTION_DAYS) if row.lead_at else None
     contact = None
     readable = None
@@ -140,6 +143,7 @@ def lead_view(row: AuditReport) -> dict:
         "can_recheck": can_recheck(row),
         "checked_at": row.checked_at.isoformat() if row.checked_at else None,
         "claimed": row.client_id is not None,
+        "mail": lead_mail.view(mail) if readable else None,
     }
 
 
@@ -174,7 +178,8 @@ def list_leads(db: Session, status: str | None, before: str | None, limit: int, 
     if more and rows:
         last = rows[-1]
         next_cursor = "%d.%s" % (int(last.lead_at.timestamp() * 1_000_000), last.id)
-    return {"items": [lead_view(r) for r in rows], "next_before": next_cursor}
+    mails = {m.report_id: m for m in db.scalars(select(AuditMail).where(AuditMail.report_id.in_([r.id for r in rows])))}
+    return {"items": [lead_view(r, mails.get(r.id)) for r in rows], "next_before": next_cursor}
 
 
 def counts(db: Session, *, scope=None) -> dict:
@@ -231,6 +236,8 @@ def reveal(db: Session, actor: AppUser, report_id, *, expected_lead_at: str | No
     row = lead_for_action(db, report_id, expected_lead_at)
     try:
         value = crypto.decrypt(row.contact_enc, row.id, "audit", "contact")
+        item = lead_mail.of(db, row.id)
+        email = lead_mail.address_of(item) if item is not None else None
     except crypto.KeyUnavailable:
         db.rollback()
         raise LeadError("key_unavailable", 503) from None
@@ -239,7 +246,7 @@ def reveal(db: Session, actor: AppUser, report_id, *, expected_lead_at: str | No
         raise LeadError("contact_unreadable", 409) from None
     _log(db, actor, "audit_lead.reveal", row.id, kind=row.contact_kind)
     db.commit()
-    return {"id": str(row.id), "kind": row.contact_kind, "value": value}
+    return {"id": str(row.id), "kind": row.contact_kind, "value": value, "email": email}
 
 
 _ORDER = {"new": 0, "in_work": 1, "done": 2}
@@ -259,7 +266,7 @@ def set_status(db: Session, actor: AppUser, report_id, status: str | None, *, ex
     sales.stage_changed(db, actor, row)
     _log(db, actor, "audit_lead.status", row.id, before=before, after=status)
     db.commit()
-    return lead_view(row)
+    return lead_view(row, lead_mail.of(db, row.id))
 
 
 # ---------------------------------------------------------------- удаление
@@ -307,37 +314,50 @@ def erase(db: Session, actor: AppUser, report_id, reason: str, received_on: date
     return {"erased": 1, "how": how, "working_days": worked, "overdue": worked > REVOKE_WORKING_DAYS}
 
 
+def _contacts(kind: str):
+    """(id отчета, зашифрованное значение, id, к которому привязан шифр) заявок с контактом этого вида."""
+    if kind == "email":
+        return select(AuditReport.id, AuditMail.email_enc, AuditMail.id).join(
+            AuditMail, AuditMail.report_id == AuditReport.id)
+    return select(AuditReport.id, AuditReport.contact_enc, AuditReport.id).where(
+        AuditReport.contact_enc.is_not(None), AuditReport.contact_kind == kind)
+
+
 def erase_by_contact(db: Session, actor: AppUser, kind: str, value: str, received_on: date | None) -> dict:
-    """Удалить все заявки человека по его контакту (он пишет менеджеру или боту, а не знает ключ отчета).
+    """Удалить все заявки человека по его контакту или почте (он пишет менеджеру или боту, а не знает ключ отчета).
     Просмотр с расшифровкой: заявок немного (срок хранения 365 дней). Нечитаемые ключом заявки пропускаются и
     считаются отдельно: менеджер видит, что часть не проверена, и удаляет их по одной из списка."""
     from echo_api import audit_service  # локально: audit_service вызывает этот модуль из очистки
 
-    try:
-        wanted = audit_service.normalize_contact(kind, value)
-    except audit_service.AuditError:
-        raise LeadError("bad_contact", 422) from None
+    if kind == "email":
+        wanted = normalize_email(value)
+    else:
+        try:
+            wanted = audit_service.normalize_contact(kind, value)
+        except audit_service.AuditError:
+            wanted = None
+    if wanted is None:
+        raise LeadError("bad_contact", 422)
     day, worked = _received(received_on)
+    field = "email" if kind == "email" else "contact"
     found = unreadable = scanned = 0
     last = None
     matched: list = []
     incomplete = False
     while True:  # просмотр пачками по id без блокировок: поиск не держит строки и не мешает посетителям
-        q = (select(AuditReport.id, AuditReport.contact_enc).where(
-            AuditReport.contact_enc.is_not(None), AuditReport.contact_kind == kind)
-            .order_by(AuditReport.id).limit(SCAN_BATCH))
+        q = _contacts(kind).order_by(AuditReport.id).limit(SCAN_BATCH)
         if last is not None:
             q = q.where(AuditReport.id > last)
         # отзыв согласия действует и на заявку скрытого проекта: иначе контакт остался бы, а ответ был бы об успехе
         batch = db.execute(q, execution_options=hidden_projects.SEE).all()
         if not batch:
             break
-        for rid, enc in batch:
+        for rid, enc, bound in batch:
             last = rid
             scanned += 1
             try:
                 # имя в Telegram без учета регистра: @Ivan_Seo и @ivan_seo один человек
-                if crypto.decrypt(enc, rid, "audit", "contact").casefold() == wanted.casefold():
+                if crypto.decrypt(enc, bound, "audit", field).casefold() == wanted.casefold():
                     matched.append(rid)
             except crypto.KeyUnavailable:
                 db.rollback()
@@ -350,10 +370,11 @@ def erase_by_contact(db: Session, actor: AppUser, kind: str, value: str, receive
     for rid in matched:  # удаление под блокировкой строки с повторной сверкой: заявку могли заменить за время просмотра
         row = db.scalar(select(AuditReport).where(AuditReport.id == rid).with_for_update()
                         .execution_options(populate_existing=True, **hidden_projects.SEE))
-        if row is None or row.contact_enc is None:
+        found_now = db.execute(_contacts(kind).where(AuditReport.id == rid), execution_options=hidden_projects.SEE).first()
+        if row is None or found_now is None:
             continue
         try:
-            same = crypto.decrypt(row.contact_enc, row.id, "audit", "contact").casefold() == wanted.casefold()
+            same = crypto.decrypt(found_now[1], found_now[2], "audit", field).casefold() == wanted.casefold()
         except crypto.CryptoError:
             same = False
         if same:

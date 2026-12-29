@@ -136,6 +136,7 @@ mark.todo{background:var(--warn-bg);color:var(--warn);border:1px dashed var(--wa
 .seg span{display:block;text-align:center;padding:8px;border-radius:9px;font-weight:600;font-size:14px;color:var(--muted)}
 .seg input:checked+span{background:#fff;color:var(--fg);box-shadow:0 1px 3px rgba(0,0,0,.08)}.seg input:focus-visible+span{outline:2px solid var(--accent)}
 .fld{width:100%;border:1px solid var(--line-2);border-radius:12px;padding:12px 14px;font:inherit;font-size:16px}.fld:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 4px rgba(33,70,224,.12)}
+.lead-form .fld+label:not(.audit-consent){margin-top:14px}.lead-news{margin-top:10px}#lead-mail:placeholder-shown+.lead-news{display:none}
 .lead-form .btn{width:100%;margin-top:12px;align-self:stretch}
 
 /* Иллюстрация ответа нейросети */

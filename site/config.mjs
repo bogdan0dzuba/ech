@@ -1,5 +1,5 @@
 // Единственное место настроек сайта. Секретов здесь нет.
-import { CONSENT } from './consent.mjs';
+import { CONSENT, NEWS } from './consent.mjs';
 
 const env = process.env;
 
@@ -58,13 +58,16 @@ export const SITE = {
   // Бесплатный аудит по адресу сайта (форма на главной). AUDIT_API заменяет адрес сервера проверки, пустая ничего не меняет.
   // AUDIT_API=off: форма открывает письмо с адресом сайта, и аудит делаем мы; тексты вокруг формы это и говорят.
   auditApi: normApi(env.AUDIT_API),
-  // Согласие на обработку телефона или имени в Telegram для полного отчета: отдельный документ /soglasie/
+  // Согласие на обработку контакта для полного отчета: отдельный документ /soglasie/
   // (152-ФЗ с 01.09.2025). auditConsent = HTML текста согласия, auditConsentVersion = его версия (дата),
   // та же, что lead.consent_version на сервере. Пусто: окна контакта нет, контакты не собираем. Текст: consent.mjs.
   // auditPrivacy = абзац политики о форме (HTML).
   auditConsent: CONSENT.text,
   auditConsentVersion: CONSENT.version,
   auditPrivacy: CONSENT.privacy,
+  // Согласие на письма с советами и предложениями: своя страница /soglasie-na-pisma/ и своя необязательная отметка.
+  newsConsent: NEWS.text,
+  newsConsentVersion: NEWS.version,
   // Те же сведения, что в опубликованной оферте (site/pages/oferta.md): политика и контакты называют оператора всегда (152-ФЗ, ст. 18.1),
   // тест сверяет их с офертой.
   legal: {
@@ -84,8 +87,8 @@ export function requireForAudit() {
   if (SITE.auditConsentVersion && !/^\d{4}-\d{2}-\d{2}$/.test(SITE.auditConsentVersion)) {
     throw new Error('SITE.auditConsentVersion: нужна дата ГГГГ-ММ-ДД');
   }
-  // Форма спрашивает телефон или имя в Telegram, а сервер берет имя только с этой версии (audit_leads.TELEGRAM_SINCE).
-  if (SITE.auditConsentVersion && SITE.auditConsentVersion < '2026-12-28') {
-    throw new Error('SITE.auditConsentVersion: текст согласия должен называть имя в Telegram, версия от 2026-12-28 или новее');
+  // Форма спрашивает телефон, имя в Telegram и почту, а сервер берет почту только с этой версии (lead_mail.MAIL_SINCE).
+  if (SITE.auditConsentVersion && SITE.auditConsentVersion < '2026-12-30') {
+    throw new Error('SITE.auditConsentVersion: текст согласия должен называть имя в Telegram и почту, версия от 2026-12-30 или новее');
   }
 }

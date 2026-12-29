@@ -42,7 +42,7 @@ class EraseIn(LeadActionIn):
 
 class EraseByContactIn(BaseModel):
     kind: StrictStr = Field(max_length=16)
-    value: StrictStr = Field(max_length=64)
+    value: StrictStr = Field(max_length=254)
     received_on: date | None = None
 
 

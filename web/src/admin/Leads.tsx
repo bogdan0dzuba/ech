@@ -6,7 +6,7 @@ import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from ".
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
 import { ConsentCard, eraseText, RevokeCard } from "./LeadConsent";
-import { daysLeft, KIND_LABEL, leadErrorText, nextStatus, STATUS_LABEL } from "./leadsModel";
+import { daysLeft, KIND_LABEL, leadErrorText, MAIL_NEWS_LABEL, nextStatus, STATUS_LABEL } from "./leadsModel";
 import LeadsBoard, { STAGES } from "./LeadsBoard";
 import { saveBlob } from "./ledgerModel";
 import { isWorkable } from "./salesModel";
@@ -276,6 +276,7 @@ export default function Leads({ siteAudit = false }: { siteAudit?: boolean }) {
       details: <>
         {l.checked_at && <div className="faint small">Проверка {fmtDateTime(l.checked_at)}</div>}
         {l.claimed && <div className="faint small">Отчет в кабинете клиента</div>}
+        {l.mail && <div className="faint small">Почта {l.mail.masked ?? "не расшифровалась"}: {MAIL_NEWS_LABEL[l.mail.news]}</div>}
       </>,
       contact: <>
         <span className="faint small">{l.contact_kind ? KIND_LABEL[l.contact_kind] : "нет данных"}</span>{" "}

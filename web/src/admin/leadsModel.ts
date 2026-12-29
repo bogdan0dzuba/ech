@@ -1,9 +1,17 @@
 // Тексты и правила экрана «Заявки аудита» (Issue #202). Без React и без сети.
-import { ApiRequestError, type LeadStatus } from "../api/types";
+import { ApiRequestError, type LeadMail, type LeadStatus } from "../api/types";
 import { aiKeyErrorText } from "./aiKeysModel";
 
 export const STATUS_LABEL: Record<LeadStatus, string> = { new: "Новая", in_work: "В работе", done: "Обработана" };
 export const KIND_LABEL: Record<string, string> = { telegram: "Telegram", phone: "Телефон" };
+export const MAIL_REPORT_LABEL: Record<LeadMail["report"], string> = {
+  sent: "отчет отправлен", failed: "отчет не ушел", limited: "отчет не ушел: предел писем", unknown: "ушел ли отчет, неизвестно",
+};
+/** Можно ли писать человеку о предложениях. Без подтвержденного согласия реклама на почту запрещена законом. */
+export const MAIL_NEWS_LABEL: Record<LeadMail["news"], string> = {
+  none: "на предложения не соглашался", waiting: "согласие не подтверждено, предложения не слать",
+  on: "предложения слать можно", off: "отписался, предложения не слать",
+};
 export const CONSENT_VERSION_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Следующий шаг по заявке: назад статус не возвращается (сервер ответит bad_transition). */

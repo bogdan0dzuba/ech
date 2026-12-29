@@ -30,6 +30,7 @@ from echo_api import (
 from echo_api.connections import PROVIDER, PROVIDERS
 from echo_api.database import session_factory
 from echo_api.models import (
+    AuditMail,
     AuditReport,
     BankFeed,
     Connection,
@@ -75,6 +76,8 @@ def check(db) -> dict:
                 probe(conn.provider, blob, conn.client_id, conn.provider, field)
     for rep in db.scalars(select(AuditReport).where(AuditReport.contact_enc.is_not(None))):  # контакты заявок аудита
         probe("audit_contact", rep.contact_enc, rep.id, "audit", "contact")
+    for item in db.scalars(select(AuditMail)):  # почта в этих заявках (echo_api.lead_mail)
+        probe("audit_mail", item.email_enc, item.id, "audit", "email")
     for note in db.scalars(select(SalesNote)):  # заметки по заявкам (Issue #1671)
         probe("sales_note", note.body_enc, note.id, "audit", "note")
     for sale in db.scalars(select(SalesEvent).where(SalesEvent.step_enc.is_not(None))):  # следующий шаг по заявке

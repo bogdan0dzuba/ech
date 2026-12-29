@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { SITE, requireForAudit } from './config.mjs';
 import { html } from './lib/html.mjs';
 import { layout, abs } from './lib/layout.mjs';
-import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
+import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, newsConsentPage, notFoundPage } from './lib/pages.mjs';
 import { loadTextPages } from './lib/text-pages.mjs';
 import { industriesPage, industryExtra } from './lib/industries.mjs';
 import { serviceExtra, servicesOfPost } from './lib/services.mjs';
@@ -38,7 +38,7 @@ for (const p of services) p.body = html`${p.body}${serviceExtra(p, services, pos
 const industriesIndex = industriesPage(industries);
 
 const also = readAlso(posts);
-const pages = [homePage(posts, services), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, also[i], servicesOfPost(p.slug, services))), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), industriesIndex, ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const pages = [homePage(posts, services), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, also[i], servicesOfPost(p.slug, services))), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), industriesIndex, ...textPages, privacyPage(), consentPage(), newsConsentPage(), notFoundPage()].filter(Boolean);
 
 // Текстовая страница не занимает адрес страницы из кода и не ложится поверх файлов сайта
 for (const t of textPages) {

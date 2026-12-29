@@ -620,6 +620,8 @@
     var lmsg = lf.querySelector('.audit-msg');
     var contact = lf.querySelector('[data-f=contact]');
     var agree = lf.querySelector('[data-f=consent]');
+    var mail = lf.querySelector('[data-f=mail]');
+    var news = lf.querySelector('[data-f=news]');
     var send = lf.querySelector('[data-act=send]');
     function lsay(t, k) { lmsg.textContent = t; lmsg.className = 'audit-msg' + (k ? ' ' + k : ''); }
     dlg.addEventListener('close', function () {
@@ -635,18 +637,23 @@
       if (!st || st !== active || !acceptsLead(st, st.data)) { dlg.close(); return; }
       var lead = readContact(contact.value);
       if (!lead.value) { lsay('Введите полный номер, например +7 999 123-45-67, или имя в Telegram, например @imya.', 'err'); contact.focus(); return; }
+      var address = mail.value.trim(), wantsNews = Boolean(address && news.checked);
+      if (address && !/^[^\s@,;:<>()]+@[^\s@,;:<>()]+\.[^\s@.,;:<>()]{2,}$/.test(address)) { lsay('Проверьте адрес почты, например imya@sait.ru. Или оставьте поле пустым.', 'err'); mail.focus(); return; }
       if (!agree.checked) { lsay('Отметьте согласие на обработку персональных данных.', 'err'); agree.focus(); return; }
       send.disabled = true;
       st.submitting = true;
       invalidateRefresh(st);
       lsay('Отправляем...', '');
-      call(st.api, 'POST', auditPath(st) + '/lead', { contact: lead, consent: { version: st.form.getAttribute('data-consent') } }).then(function (res) {
+      var body = { contact: lead, consent: { version: st.form.getAttribute('data-consent') } };
+      if (address) body.mail = { address: address, news: wantsNews, news_version: wantsNews ? news.getAttribute('data-version') : null };
+      call(st.api, 'POST', auditPath(st) + '/lead', body).then(function (res) {
         st.submitting = false;
         if (st !== active) return;
         if (res.status === 404) { reportMissing(st); return; }
         if (res.status === 200 && res.body.key === st.key && fullReport(res.body)) {
           applyReport(st, res.body);
-          st.say('Заявка принята. Скачайте полный PDF. Если нужен другой способ отправки, менеджер уточнит его, когда свяжется с вами.', 'ok');
+          st.say('Заявка принята. Скачайте полный PDF. ' + (!address ? 'Если нужен другой способ отправки, менеджер уточнит его, когда свяжется с вами.' :
+            'Ссылку на него отправим и на почту.' + (wantsNews ? ' Чтобы получать советы и предложения, нажмите в письме «Подтвердить».' : '')), 'ok');
           var out = st.form.querySelector('.audit-out');
           var pdf = out.querySelector('[data-act=pdf]');
           if (pdf) pdf.focus();
@@ -665,6 +672,7 @@
           return refreshReport(st);
         }
         if (dlg._state === st && dlg.open) lsay(code === 'bad_contact' ? 'Проверьте номер или имя в Telegram.' :
+          code === 'bad_mail' ? 'Проверьте адрес почты. Или оставьте поле пустым.' :
           res.status === 429 ? 'Слишком много попыток. Попробуйте позже.' : 'Не получилось отправить. Попробуйте позже.', 'err');
       }).catch(function () {
         if (dlg._state === st && dlg.open) lsay('Нет связи с сервером. Попробуйте позже.', 'err');

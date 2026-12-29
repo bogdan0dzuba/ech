@@ -186,6 +186,7 @@ import {
   type AuditEntry,
   type AuditLead,
   type AuditLeadPage,
+  type LeadContactKind,
   type SiteAudit,
   type AuditPage,
   type AuditQuery,
@@ -1769,11 +1770,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     return manualOf(a);
   };
   // Заявки бесплатного аудита (Issue #202): демо-данные только в памяти страницы, настоящих контактов здесь нет.
-  const demoLeads: (AuditLead & { value: string })[] = [
-    { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-10T09:15:00Z", claimed: false, value: "@demo_contact" },
-    { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-08T13:50:00Z", claimed: false, value: "+79990000000" },
-    { id: "l3", domain: "parket.example", lead_at: "2026-12-07T10:00:00Z", expires_at: "2027-12-07T10:00:00Z", status: "in_work", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "unavailable", can_recheck: true, checked_at: "2026-12-07T10:02:00Z", claimed: false, value: "@demo_parket" },
-    { id: "l4", domain: "klen.example", lead_at: "2026-12-04T11:00:00Z", expires_at: "2027-12-04T11:00:00Z", status: "done", contact_kind: "phone", contact_masked: "+7********03", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-04T11:05:00Z", claimed: false, value: "+79990000003" },
+  const demoLeads: (AuditLead & { value: string; email?: string })[] = [
+    { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-10T09:15:00Z", claimed: false, mail: { masked: "de***@pochta.example", report: "sent", news: "on" }, value: "@demo_contact", email: "demo@pochta.example" },
+    { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-08T13:50:00Z", claimed: false, mail: null, value: "+79990000000" },
+    { id: "l3", domain: "parket.example", lead_at: "2026-12-07T10:00:00Z", expires_at: "2027-12-07T10:00:00Z", status: "in_work", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "unavailable", can_recheck: true, checked_at: "2026-12-07T10:02:00Z", claimed: false, mail: null, value: "@demo_parket" },
+    { id: "l4", domain: "klen.example", lead_at: "2026-12-04T11:00:00Z", expires_at: "2027-12-04T11:00:00Z", status: "done", contact_kind: "phone", contact_masked: "+7********03", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-04T11:05:00Z", claimed: false, mail: null, value: "+79990000003" },
   ];
   // Аудит для продаж: проверка в демо «идет» до второго обновления списка, файла в демо нет.
   const demoSiteAudits: SiteAudit[] = [
@@ -1796,7 +1797,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     if (!expectedLeadAt || lead.lead_at !== expectedLeadAt) throw new ApiRequestError("lead_changed", 409);
     return lead;
   }
-  const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
+  const publicLead = ({ value: _value, email: _email, ...l }: AuditLead & { value: string; email?: string }): AuditLead => ({ ...l });
   // Изолированный пример для проверки печати в демо. Утверждение и содержимое живут до перезагрузки.
   const salesOn = params.get("mock_sales") !== "off";
   // В двух вкладках демо разделяем только признак отзыва тестовой заявки, без текста и контакта.
@@ -1858,7 +1859,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     retention_last_run: demoConsent.retention ? NOW : null,
     retention_fresh: demoConsent.retention,
     checklist: [
-      { key: "consent_text", text: "Текст согласия и политика утверждены владельцем, версия равна consent.version сайта" },
+      { key: "consent_text", text: "Текст согласия и политика утверждены владельцем и называют телефон, имя в Telegram и почту, версия равна consent.version сайта" },
       { key: "operator", text: "Уведомление РКН подано, реквизиты оператора опубликованы на сайте" },
       { key: "caddy_log", text: "Журнал ошибок Caddy не содержит ключ отчета (проверено на сервере)" },
       { key: "revocation", text: "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву («Продажи», «Настройки и отзыв согласия»)" },
@@ -4887,7 +4888,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       await delay(120);
       const l = currentDemoLead(id, expectedLeadAt);
-      return { id, kind: l.contact_kind ?? "", value: l.value };
+      return { id, kind: l.contact_kind ?? "", value: l.value, email: l.email ?? null };
     },
     async listOrganizations() {
       needSuper();
@@ -5026,7 +5027,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const at = new Date().toISOString(), id = `l${++demoSaleSeq}`;
       const lead = { id, domain, lead_at: at, expires_at: "2027-12-11T09:00:00Z", status: "in_work" as const, contact_kind: input.contact_kind,
         contact_masked: input.contact_kind === "phone" ? "+7********00" : "@de***", contact_readable: true, consent_version: "manual",
-        report_status: "queued", site_status: null, can_recheck: false, checked_at: null, claimed: false, value: input.contact };
+        report_status: "queued", site_status: null, can_recheck: false, checked_at: null, claimed: false, mail: null, value: input.contact };
       demoLeads.unshift(lead);
       pushSale(id, "start", { source: input.source, owner_id: "demo" });
       window.setTimeout(() => Object.assign(lead, { report_status: "done", site_status: "ok", checked_at: new Date().toISOString() }), 3000);
@@ -5091,14 +5092,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoLeads.splice(demoLeads.indexOf(lead), 1);
       return { erased: 1, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
     },
-    async eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string) {
+    async eraseAuditLeadsByContact(kind: LeadContactKind, value: string) {
       needAdmin();
       await delay(150);
       const v = value.trim().toLowerCase().replace(/^@/, "");
       let erased = 0;
       for (let i = demoLeads.length - 1; i >= 0; i--) {
         const l = demoLeads[i];
-        if (l.contact_kind === kind && l.value.toLowerCase().replace(/^@/, "") === v) {
+        if (kind === "email" ? l.email === v : l.contact_kind === kind && l.value.toLowerCase().replace(/^@/, "") === v) {
           if (revokeKey && kind === "phone") localStorage.setItem(revokeKey, crypto.randomUUID());
           demoLeads.splice(i, 1);
           erased++;

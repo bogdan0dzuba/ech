@@ -1850,8 +1850,9 @@ class WmSync(Base):
     sitemap_urls: Mapped[int | None] = mapped_column(Integer, nullable=True)
     read_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok или код причины
     read_at: Mapped[datetime | None] = _ts(nullable=True)
-    submit_status: Mapped[str | None] = mapped_column(String(24), nullable=True)  # ok, unknown или код
-    submit_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # хеш карты, принятой Яндексом
+    submit_status: Mapped[str | None] = mapped_column(String(24), nullable=True)  # ok, known, unknown или код
+    # хеш карты, которую Яндекс принял (ok) или уже знал (known)
+    submit_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     submitted_at: Mapped[datetime | None] = _ts(nullable=True)
     attempted_at: Mapped[datetime | None] = _ts(nullable=True)  # последняя попытка отправки: не чаще раза в сутки
     retry_after_at: Mapped[datetime | None] = _ts(nullable=True)  # до этого времени Яндекс просил не обращаться (429)

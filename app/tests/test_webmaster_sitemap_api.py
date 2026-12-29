@@ -90,6 +90,35 @@ def test_submit_sitemap_already_added_is_not_an_error():
     assert api.webmaster_submit_sitemap("T", HOST, "https://example.ru/s.xml")["already_added"] is True
 
 
+@pytest.mark.parametrize("tail", ["user-added-sitemaps", "sitemaps"])
+def test_sitemap_listed_reads_the_list_with_get_and_compares_the_whole_address(tail):
+    rows = {"sitemaps": [None, {"sitemap_id": "1"}, {"sitemap_url": "https://example.ru/sitemap.xml"}]}
+    api, rec = api_with((200, rows), (200, rows), (200, {"sitemaps": []}))
+    assert api.webmaster_sitemap_listed("T", HOST, tail, "https://example.ru/sitemap.xml") is True
+    assert rec.calls[1] == ("GET", BASE + tail + "?limit=100", {"Authorization": "OAuth T"}, None)
+    assert api.webmaster_sitemap_listed("T", HOST, tail, "https://example.ru/sitemap") is False
+    assert api.webmaster_sitemap_listed("T", HOST, tail, "https://example.ru/sitemap.xml") is False
+
+
+@pytest.mark.parametrize("reply, code", [((200, {}), "bad_response"), ((200, {"sitemaps": {}}), "bad_response"),
+                                         ((403, {"error_code": "ACCESS_FORBIDDEN"}), "forbidden"),
+                                         ((404, {"error_code": "HOST_NOT_FOUND"}), "host_not_found")])
+def test_sitemap_listed_does_not_take_a_strange_answer_for_no(reply, code):
+    api, _ = api_with(reply)
+    with pytest.raises(ApiError) as e:
+        api.webmaster_sitemap_listed("T", HOST, "sitemaps", "https://example.ru/sitemap.xml")
+    assert e.value.code == code
+    if reply[0] != 200:  # по статусу итог сбора отличает отказ от «ответа не было»
+        assert (e.value.status, e.value.error_code) == (reply[0], reply[1].get("error_code"))
+
+
+def test_sitemap_listed_refuses_another_path_before_any_request():
+    api, rec = api_with()
+    with pytest.raises(ValueError):
+        api.webmaster_sitemap_listed("T", HOST, "verification", "https://example.ru/sitemap.xml")
+    assert not rec.calls
+
+
 def test_submit_sitemap_429_carries_wait_and_nothing_else_is_sent():
     api, rec = api_with(ApiError("rate_limited", 120))
     with pytest.raises(ApiError) as e:
@@ -395,13 +424,15 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         when = format_datetime(datetime.now(UTC) + timedelta(seconds=300), usegmt=True)
         headers, body = {
+            "/broken": ({}, b'{"error_code": "SOME_FAILURE", "error_message": "secret text"}'),
+            "/broken-odd": ({}, b'{"error_code": "secret text"}'),
             "/seconds": ({"Retry-After": "120"}, b"{}"),
             "/date": ({"Retry-After": when}, b"{}"),
             "/junk": ({"Retry-After": "soon"}, b"{}"),
             "/both": ({"Retry-After": "45"},
                       json.dumps({"exceeded_until": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}).encode()),
         }.get(self.path, ({}, b"{}"))
-        self.send_response(429)
+        self.send_response(500 if self.path.startswith("/broken") else 429)
         for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
@@ -431,6 +462,14 @@ def test_real_429_reads_retry_after_header(server):
     assert 290 <= wait("/date") <= 300
     assert wait("/both") == 45  # заголовок главнее тела
     assert wait("/junk") is None
+
+
+def test_real_5xx_keeps_the_status_and_only_a_whitelisted_code(server):
+    for path, code in (("/broken", "SOME_FAILURE"), ("/broken-odd", None)):
+        with pytest.raises(ApiError) as e:
+            _http_call("GET", server + path, {})
+        assert (e.value.code, e.value.status, e.value.error_code) == ("unavailable", 500, code)
+        assert "secret" not in repr(vars(e.value)) + str(e.value)
 
 
 def test_retry_after_header_parsing_bounds():

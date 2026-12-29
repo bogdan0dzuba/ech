@@ -36,6 +36,8 @@ _LIKE = re.compile(rf"(?i:(?<![а-яё])(?:{NAME}|{OTHER})[ \t_\-№#]*\d)"
 EMAIL = re.compile(r"([\w.+-]{1,64}(?:[ \t]{0,2}@[ \t]{0,2}"
                    r"|[ \t]{0,2}[(\[{<][ \t]?(?i:at|собака)[ \t]?[)\]}>][ \t]{0,2}"
                    r"|[ \t]{1,2}(?i:собака)[ \t]{1,2})[\w-]{1,63}(?:\.[\w-]{1,63}){1,6})")
+# «ул.\u00a0Ленина, 5»: неразрывный и узкий пробел для правил обычный, длина текста та же
+_SPACES = dict.fromkeys((0xA0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000), " ")
 _WORD = re.compile(r"[А-ЯЁа-яё]{2,}")
 _CAPS = re.compile(r"\b[А-ЯЁ]{3,}\b")
 _TAIL, _HEAD = re.compile(r"\w*$"), re.compile(r"\w*")  # метка не должна слипнуться с соседней буквой или цифрой
@@ -137,7 +139,7 @@ _STREET = (
     r"|набережн\w+|площад[ьи]|шоссе|бульвар[аеу]?|проезд[аеу]?|тупик[аеу]?|алле[яеи]|микрорайон[аеу]?)\b\.?")
 _TITLE = (r"(?:\d{1,3}(?:-?[а-я]{1,2})?[ \t]+(?:лет[ \t]+)?)?[А-ЯЁ][\w\-]{0,30}\.?"
           r"(?:[ \t]+[А-ЯЁ][\w\-]{0,30}\.?){0,2}")
-_ADDRESS = re.compile(rf"\b(?i:{_STREET})[ \t]*{_TITLE}{_HOUSE}|\b{_TITLE}[ \t]+(?i:{_STREET}){_HOUSE}"
+_ADDRESS = re.compile(rf"\b(?i:{_STREET})[ \t]*(?:им(?:\.|ени)[ \t]*)?{_TITLE}{_HOUSE}|\b{_TITLE}[ \t]+(?i:{_STREET}){_HOUSE}"
                       # без слова «улица»: «Советская, д. 12», «Советская дом 12», «Советская 12, кв 5»
                       rf"|\b(?:{_TITLE},|[А-ЯЁ][а-яё]{{2,30}}(?:ая|ой|ова|ева|ина|ого|их))"
                       rf"(?=[ \t]*(?:д\b|дом\b)){_HOUSE}"
@@ -301,8 +303,8 @@ def _brand(found: str, keep: frozenset[str]) -> bool:
 
 
 def _plain(text: str) -> str:
-    """Без знаков ударения и составных букв: «Мари́на» и «Андрей» с отдельной дужкой это те же имена."""
-    return unicodedata.normalize("NFC", _STRESS.sub("", text))
+    """Без невидимых знаков, ударений и составных букв: «Мари́на» и «Андрей» с отдельной дужкой это те же имена."""
+    return unicodedata.normalize("NFC", _STRESS.sub("", pii.strip_invisible(text)))
 
 
 def found(text: str, keep: frozenset[str], *, full: bool = False) -> bool:
@@ -364,6 +366,7 @@ def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
 def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
            keep: frozenset[str] | None = None) -> list[tuple[int, int, str]]:
     """seen: слова уже спрятанных имен, с заглавной прячем их везде («Директор Мельник. Мельник просит»)."""
+    text = text.translate(_SPACES)
     found = [(m.start(), m.end(), OTHER) for m in EMAIL.finditer(text)]
     found += [(m.start(), m.end(), OTHER) for m in LABEL.finditer(text)]  # в тексте клиента уже стоит «ИМЯ1»
     for _, rx in pii.RULES:

@@ -257,3 +257,28 @@ def test_company_name_stays_after_a_master_with_the_same_name():
     with pytest.raises(Leak) as e:
         Labels().hide("Пишите ivan собака mail точка ru", keep=KEEP)
     assert e.value.kinds == ["email"]
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u202f", "\u2009", "\u3000"])
+@pytest.mark.parametrize("text", [
+    "Адрес: ул. Ленина, 5", "Адрес: улица Ленина, д. 5", "ул. имени Калинина, 112", "Советская, д. 12", "Мастер Анна Петрова",
+    "Пишите: ivan @ mail.ru", "тел. 45-67-89", "Наш директор Мельник", "Советует А. С. Петров", "Мастер John Smith"])
+@pytest.mark.parametrize("keep", [None, KEEP])
+def test_no_break_space_hides_nobody(text, space, keep):
+    """Приемка ech-content 105: «ул.» и номер дома через неразрывный пробел уходили без метки."""
+    odd, names = text.replace(" ", space), Labels()
+    hidden = names.hide(odd, ask=True, keep=keep)
+    assert labels_of(hidden) == labels_of(Labels().hide(text, ask=True, keep=keep)) != []
+    assert names.restore(hidden) == odd
+
+
+def labels_of(text):
+    return [m[0] for m in labels.LABEL.finditer(text)]
+
+
+def test_invisible_sign_inside_a_name():
+    assert Labels().hide("Мастер Ма\u200bрина", keep=KEEP) == "Мастер ИМЯ1"
+
+
+def test_street_named_after_a_person_is_hidden_with_the_house():
+    assert Labels().hide("Адрес: ул. имени Калинина, 112") == "Адрес: ЛИЧНОЕ1"

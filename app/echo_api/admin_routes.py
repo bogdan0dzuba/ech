@@ -13,10 +13,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, account_switch, ai_gateway, ai_keys, crypto, hidden_projects, mfa, threads_app, vk_reader
+from echo_api import access, account_switch, ai_gateway, ai_keys, crypto, hidden_projects, mfa, session_cookie, threads_app, vk_reader
 from echo_api import auth_service as svc
 from echo_api import support as support_mod
-from echo_api.auth_routes import SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import AppUser, PlatformSecret, now
@@ -46,7 +45,7 @@ def require_admin(
 
 def admin_any_mode(request: Request, response: Response, db: Session, settings: Settings) -> Admin:
     """Админ по сессии, в том числе в режиме «поддержка» (нужно только для входа в режим и выхода из него)."""
-    raw = request.cookies.get(SESSION_COOKIE)
+    raw = session_cookie.token(request.scope, settings)
     found = svc.user_for_session(db, raw, settings)
     if found is None:
         raise HTTPException(401, "unauthorized")
@@ -57,8 +56,8 @@ def admin_any_mode(request: Request, response: Response, db: Session, settings: 
     # второй фактор (Issue #64, ADMIN.md правило 5, решение 93): добровольный; кто подключил приложение TOTP,
     # в каждой сессии сначала вводит код (403 totp_required)
     mfa.check_session(db, user, sess)
-    if touched:
-        put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
+    if touched or session_cookie.outdated(request.scope, settings):
+        session_cookie.put_session(response, raw, settings, svc.seconds_left(sess))
     hidden_projects.hide(db, request, user)  # скрытых проектов для сотрудника нет ни в одном маршруте админки
     return Admin(user, sess)
 

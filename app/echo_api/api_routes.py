@@ -30,6 +30,7 @@ from echo_api import (
     resource_match,
     service_activation,
     service_hold,
+    session_cookie,
     shown_version,
     site_check,
     site_edit,
@@ -47,7 +48,7 @@ from echo_api import brief as brief_svc
 from echo_api import support as support_mod
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
-from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, nonce_cookie, put_cookie
+from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.db_locks import client_first, person_first
@@ -75,7 +76,7 @@ class Current:
 
 def _login(request: Request, db: Session, settings: Settings):
     """Человек и серверная сессия из cookie или 401. Роль и отключение читаются из базы на каждый запрос."""
-    raw = request.cookies.get(SESSION_COOKIE)
+    raw = session_cookie.token(request.scope, settings)
     found = svc.user_for_session(db, raw, settings)
     if found is None:
         raise HTTPException(401, "unauthorized")
@@ -103,8 +104,8 @@ def account(
     if support is not None and mfa.session_ok(db, user, sess):
         raise HTTPException(403, "support_forbidden")
     mfa.check_session(db, user, sess)
-    if touched:
-        put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
+    if touched or session_cookie.outdated(request.scope, settings):
+        session_cookie.put_session(response, raw, settings, svc.seconds_left(sess))
     return Account(user, sess)
 
 
@@ -216,8 +217,8 @@ def current(
         mark_active(db, user.id, client.id)
     if role == "owner" and request.method not in _READ:
         owner_guard.watch(db, user.id, client.id)  # после фиксаций выше: сверяется первая фиксация самого маршрута
-    if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок
-        put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
+    if touched or session_cookie.outdated(request.scope, settings):  # новый срок или прежнее имя cookie
+        session_cookie.put_session(response, raw, settings, svc.seconds_left(sess))
     return Current(user, sess, client, role)
 
 

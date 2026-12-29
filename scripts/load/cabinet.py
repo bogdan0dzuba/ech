@@ -167,7 +167,7 @@ async def get(port, user, source, path, rows):
         try:
             # адрес источника свой у каждого клиента, как за Caddy: ограничитель запросов считает по нему
             writer.write((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: {source}\r\n"
-                          f"Cookie: echo_session={user[0]}\r\nConnection: close\r\n\r\n").encode())
+                          f"Cookie: echo_session={user[0]}; __Host-echo_session={user[0]}\r\nConnection: close\r\n\r\n").encode())
             answer = await asyncio.wait_for(reader.read(), 60)
         finally:
             writer.close()

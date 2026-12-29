@@ -1,0 +1,23 @@
+{
+  "id": "google-2026-07-review-reward",
+  "platform": "google",
+  "category": "policy",
+  "event_date": "2026-07-24",
+  "end_date": null,
+  "status": "published",
+  "scope": "unspecified",
+  "importance": "minor",
+  "title": "Google запретил выдуманные отзывы и скрытое вознаграждение за отзыв",
+  "summary": "В правила сниппетов с отзывами добавлен пункт: на странице и в разметке не должно быть отзывов без настоящего опыта и отзывов за деньги, скидку или подарок, о которых не сказано прямо.",
+  "echo_advice": "Публиковать только настоящие отзывы. За отзыв дали скидку или подарок: написать об этом рядом с ним. Звезды о своей компании на своем сайте в поиске не появятся.",
+  "article_advice": null,
+  "what_to_measure": "Отзывы на сайте с пометкой о вознаграждении и без нее, ошибки отчета о разметке отзывов в Search Console",
+  "interpretation_limit": "Пункт относится к показу отзывов в поиске Google. Правила карт и других площадок отдельные.",
+  "audience": "Владельцы сайтов, магазины, местные компании",
+  "guide_id": "reviews",
+  "source_url": "https://developers.google.com/search/docs/appearance/structured-data/review-snippet",
+  "date_basis": "Дата записи в журнале изменений документации Google.",
+  "checked_at": "2026-12-29",
+  "editorial_status": "published",
+  "published_at": "2026-12-30"
+}

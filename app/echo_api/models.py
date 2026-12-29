@@ -2407,6 +2407,9 @@ class Publication(Base):
     # строка сайта: подпись и номер этой статьи в Дзене, который берет ее лентой (page_call.py, миграция 0188)
     feed_call_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     feed_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # строка сайта: адрес сайта, на который она ушла. Пишет триггер publication_site_url (миграция 0190), код только
+    # читает (site_baseline.py)
+    site_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # строка была в unknown и пост мог выйти: такая строка считается начатой (импорт, удаление, предел), пока сверка
     # не скажет «не найдено» или не выйдет пост
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)

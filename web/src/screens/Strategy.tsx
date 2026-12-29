@@ -9,7 +9,7 @@ import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead 
 import { safeHttps } from "./ManualPublishing";
 import PlanMonth from "./PlanMonth";
 import { promotionHold } from "./home/PromotionHome";
-import { briefEmpty, DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, reasonText, staleText, strategyErrorText, topicsByKey } from "./strategyModel";
+import { briefEmpty, DECISION, fmtNumber, generationText, monthPlanNote, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, reasonText, staleText, strategyErrorText, topicsByKey } from "./strategyModel";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 
@@ -229,8 +229,7 @@ function Body({ data, owner, team, act, busy, held, onChange }: {
           <>
             <p className="small">
               Тем в плане: {planTopics.length}{r.month_plan.month_articles !== null ? `, по тарифу до ${r.month_plan.month_articles} в месяц` : ""}.
-              {/* заметка сервера начинается со строчной: здесь она отдельное предложение (Issue #696) */}
-              {r.month_plan.reason ? ` ${r.month_plan.reason.charAt(0).toUpperCase()}${r.month_plan.reason.slice(1)}.` : ""}
+              {r.month_plan.reason && ` ${monthPlanNote(r.month_plan.reason)}`}
             </p>
             <PlanMonth key={owner ? "edit" : "read"} data={data} owner={owner} held={held} act={act} busy={busy} onChange={onChange} />
           </>

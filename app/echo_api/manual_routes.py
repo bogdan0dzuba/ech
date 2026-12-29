@@ -61,12 +61,23 @@ def _pub(db: Session, client_id, art: Article, channel: str) -> Publication | No
                                                Publication.channel == channel))
 
 
+def _refuse(db: Session, client_id, e: c.ManualError) -> JSONResponse:
+    db.rollback()
+    if e.code == "baseline_wait":  # откат стер начало ожидания чисел: записываем его отдельно
+        site_baseline.note_wait(db, client_id, now())
+        db.commit()
+    return _fail(e)
+
+
 def _row(db: Session, client_id, art: Article, pub: Publication, secret: bytes | None) -> dict:
     reason, ready = None, False
     if pub.mode == "manual":
+        waits_site = pub.channel == "site" and pub.status == "pending"
+        baseline = site_baseline.manual_state(db, client_id, now()) if waits_site else None
         try:
-            c.manual_material(db, client_id, pub.id, secret=secret)
-            ready = True
+            c.manual_material(db, client_id, pub.id, secret=secret, sealing=baseline in ("seal", "start", "wait"))
+            ready = baseline != "wait"
+            reason = None if ready else "baseline_wait"
         except c.ManualError as e:
             reason = e.code if pub.status == "pending" else None
     takeable = (pub.channel == "site" and pub.mode == "auto" and pub.status == "pending"
@@ -130,11 +141,7 @@ def take(article_id: str, channel: str, cur: Current = Depends(owner), db: Sessi
     try:
         done = c.take_manual(db, cur.client.id, pub.id, user_id=cur.user.id, role="client", now=now())
     except c.ManualError as e:
-        db.rollback()
-        if e.code == "baseline_wait":  # откат стер начало ожидания чисел: записываем его отдельно
-            site_baseline.note_wait(db, cur.client.id, now())
-            db.commit()
-        return _fail(e)
+        return _refuse(db, cur.client.id, e)
     db.commit()
     return {"taken": done}
 
@@ -166,8 +173,7 @@ def text(article_id: str, channel: str, cur: Current = Depends(owner), db: Sessi
         m = c.show_manual_text(db, cur.client.id, pub.id, user_id=cur.user.id, role="client", now=now(),
                                secret=_secret())
     except c.ManualError as e:
-        db.rollback()
-        return _fail(e)
+        return _refuse(db, cur.client.id, e)
     db.commit()
     return {"channel": m.channel, "title": m.title, "meta_description": m.meta_description, "body": m.body,
             "format": "html" if m.channel == "site" else "text"}
@@ -183,8 +189,7 @@ def published(article_id: str, channel: str, body: UrlIn, cur: Current = Depends
         done = c.mark_manual_published(db, cur.client.id, pub.id, url=body.url, user_id=cur.user.id, role="client",
                                        now=now(), secret=_secret())
     except c.ManualError as e:
-        db.rollback()
-        return _fail(e)
+        return _refuse(db, cur.client.id, e)
     if not done:
         db.rollback()
         return _error("not_pending", 409)

@@ -688,6 +688,9 @@ def test_announcement_of_manual_article_after_restore_goes_to_human(db, restored
         restore_guard.hold(db, w.clock(), window_from=T0)
         db.commit()
         w.run()
+        # взятая на ручную публикацию строка ждет ответа человека (Issue #426)
+        attention.decide(db, w.cid, pub(db, aid).id, "not_published", user_id=user, role="admin", now=w.clock(),
+                         confirmed=True)
         release(db, w.clock(), user)
         db.commit()
     w.clock.advance(hours=1)

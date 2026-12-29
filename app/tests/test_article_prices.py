@@ -188,8 +188,10 @@ def test_not_due_article_waits_untouched(db):
 
 
 @pytest.mark.parametrize("found", [True, False])
-def test_possible_post_is_reconciled_first(db, found):
-    """Прошлая отправка могла дойти: сначала сверка. Пост нашелся: статья вышла; нет: остановка следом."""
+@pytest.mark.parametrize("marks", [True, False])
+def test_possible_post_is_reconciled_first(db, found, marks):
+    """Прошлая отправка могла дойти: сначала сверка. Пост нашелся: статья вышла; нет: остановка следом.
+    marks=False: после восстановления базы человек ответил «не вышла», осталось только начало окна (решение 1894)."""
     cid = make_client(db)
     save(db, cid, OLD)
     aid = ready(db, cid)
@@ -197,7 +199,7 @@ def test_possible_post_is_reconciled_first(db, found):
     p = pub(db, aid)
     if found:
         plat.add(p.idempotency_key)
-    p.maybe_posted, p.reconcile_first, p.attempt_started_at = True, True, T0 - timedelta(days=2)
+    p.maybe_posted, p.reconcile_first, p.attempt_started_at = marks, marks, T0 - timedelta(days=2)
     db.commit()
     save(db, cid, NEW)
     go(clock, plat=plat)

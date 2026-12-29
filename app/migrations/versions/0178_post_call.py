@@ -4,7 +4,7 @@
 код о них не знает. Строка без article_id это призыв для всех постов сети. Откат удаляет их: посты снова без призывов.
 
 Revision ID: 0178
-Revises: 0173
+Revises: 0174
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0178'
-down_revision: Union[str, Sequence[str], None] = '0173'
+down_revision: Union[str, Sequence[str], None] = '0174'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

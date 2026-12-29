@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import alerts, tg_format
 from echo_api.config import get_settings
-from echo_api.domain_names import display_domain
+from echo_api.domain_names import shown_host
 from echo_api.models import Client, Site
 
 OPEN = "Открыть %s в кабинете"
@@ -25,9 +25,10 @@ MAX_CARDS = 20  # клиентов в перечне сбоев; остальн�
 def site_name(url: str | None, slug: str) -> str:
     """Адрес сайта, как его пишут люди. Адреса нет: метка проекта."""
     try:
-        return display_domain((urllib.parse.urlsplit(url or "").hostname or "").removeprefix("www."))
+        host = (urllib.parse.urlsplit(url or "").hostname or "").removeprefix("www.")
     except ValueError:
         return slug
+    return shown_host(host) if "." in host else slug
 
 
 def site_names(db: Session, client_ids) -> dict[uuid.UUID, str]:

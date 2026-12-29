@@ -6,10 +6,11 @@ import pytest
 from sqlalchemy import select
 from test_publisher import make_client
 
-from echo_api import alert_sites, alerts, client_stall, hidden_projects, monthly_report
+from echo_api import alert_sites, alerts, client_stall, hidden_projects, monthly_report, token_health
 from echo_api.config import get_settings
 from echo_api.database import session_factory
 from echo_api.models import Client
+from echo_api.publishing import publisher
 
 ORIGIN = "https://app.example.test"
 CODE = "c-75d143c2"
@@ -97,3 +98,48 @@ def test_monthly_report_failure_names_the_site(db, monkeypatch):
     assert monthly_report.run(session_factory(), said.append, alert_errors=True)["error"] == 1
     assert len(said) == 1 and "\nkuhni.ru\n- Отчет за месяц: не собран." in said[0]
     assert "%s/admin/clients/%s" % (ORIGIN, cid) in said[0] and CODE not in said[0] + said[0].rich
+
+
+def test_unreadable_neighbour_address_does_not_break_the_mask(db):
+    """Чужой сайт, имя которого IDNA не разбирает (ab--cd.ru принимает форма), не снимает маску со скрытых."""
+    cid = make_client(db, slug="secret-shop", site="https://secret-shop.ru")
+    db.get(Client, cid).hidden = True
+    db.commit()
+    make_client(db, slug="odd", site="https://ab--cd.ru", baseline=False)
+    with session_factory()() as other:
+        change = hidden_projects.masker(other)
+    assert change("secret-shop.ru упал") == "скрытый проект упал"
+    assert alert_sites.site_name("https://ab--cd.ru/", CODE) == "ab--cd.ru"
+
+
+def test_publisher_redaction_keeps_table_and_link(monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts, "send", lambda text: sent.append(text) or True)
+    token = "123456789:" + "A" * 35
+    message = alert_sites.compose("Заголовок", ("А",), [alert_sites.Card(uuid.UUID(int=1), "site.ru", [(token,)])],
+                                  button=("Открыть", "/admin"))
+    assert publisher.telegram_notifier(message) is True
+    assert token not in sent[0] + sent[0].rich and "<table" in sent[0].rich and "/admin/clients/" in sent[0].rich
+    assert sent[0].button == ("Открыть", "/admin")
+
+
+def test_site_names_reads_only_the_asked_clients(db):
+    one = make_client(db, slug="one", site="https://one.ru")
+    make_client(db, slug="two", site="https://two.ru", baseline=False)
+    assert alert_sites.site_names(db, [one]) == {one: "one.ru"}
+
+
+def test_digest_has_no_links_without_https(monkeypatch):
+    changed = get_settings().__class__(**{**get_settings().__dict__, "app_origin": "http://localhost:5173"})
+    monkeypatch.setattr(alert_sites, "get_settings", lambda: changed)
+    message = client_stall.digest_message([{"client_id": "1", "slug": "a", "title": "Шаг", "who": "team", "hours": 30}])
+    assert "Открыть:" not in message and "href" not in message.rich
+
+
+def test_connection_disconnected_by_client_is_marked_without_message(db, monkeypatch):
+    """Отметка без сообщения (клиент сам отключил во время прогона): пустая строка от decide не становится карточкой."""
+    items = []
+    monkeypatch.setattr(token_health, "record", lambda *a: None)
+    monkeypatch.setattr(token_health, "decide", lambda *a: ("", None, None, None))
+    token_health._note(db, uuid.uuid4(), token_health.Result("ok"), items)
+    assert [card for card, _ in items] == [None]

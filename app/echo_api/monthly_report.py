@@ -355,7 +355,7 @@ def _candidates(factory, today: date) -> list:
 def run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float | None = None,
         today: date | None = None) -> Counter:
     """Один идемпотентный запуск по всем клиентам. Сбой клиента не останавливает остальных; о нем сообщает только
-    суточный вызов (alert_errors): slug без значений."""
+    суточный вызов (alert_errors): сайты без значений."""
     counts, failed = Counter(), []
     today = today or wr._today()
 

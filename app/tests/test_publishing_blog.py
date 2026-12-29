@@ -620,7 +620,11 @@ def test_articles_export_gives_db_html_of_rows_in_the_blog(db):
         published_at=datetime(2026, 12, 24, 21, 5, tzinfo=timezone.utc)))
     db.commit()
     assert b.articles(db, "kuhni")[0]["items"][0]["date"] == "2026-12-25"
-    assert set(item) == {"slug", "title", "description", "date", "html", "sha256"}
+    assert set(item) == {"slug", "title", "description", "date", "html", "sha256", "segment"}
+    assert item["segment"] == ""
+    db.execute(update(Article).where(Article.id == aid).values(segment="логистика"))
+    db.commit()
+    assert b.articles(db, "kuhni")[0]["items"][0]["segment"] == "логистика"
     # карта и тексты из одних строк
     assert {i["slug"]: i["sha256"] for i in data["items"]} == b.export(db, "kuhni")[0]["approved"]
 

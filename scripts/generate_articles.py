@@ -496,6 +496,8 @@ def render(t: Topic, title: str, description: str, body: str, day: dt.date, brie
     meta = [("title", f'"{title}"'), ("description", f'"{description}"'), ("date", day.isoformat()), ("status", "published"),
             ("primary_query", t.query), ("intent", t.intent), ("asset", t.asset), ("decision", t.decision),
             ("closest", t.closest), ("demand", t.demand), ("brief_sha", brief_sha), ("ymyl", t.ymyl)]
+    if t.segment:
+        meta.append(("segment", t.segment))  # по нему страница попадает в раздел отраслей на сайте
     return "---\n" + "\n".join(f"{k}: {v}" for k, v in meta) + "\n---\n" + body
 
 
@@ -639,7 +641,7 @@ def report(res: dict) -> str:
 # prepare собирает задание по тем же правилам, что run() до вызова модели; статью пишет тред Claude на подписке;
 # ingest принимает ответ треда в том же формате, что parse_answer, и кладет файл через тот же render().
 TASK_VERSION = 1
-CARD_FIELDS = ("query", "intent", "asset", "decision", "closest", "demand", "ymyl")
+CARD_FIELDS = ("query", "intent", "asset", "decision", "closest", "demand", "ymyl", "segment")
 MAX_ANSWER_BYTES = 200_000
 MAX_AHEAD_DAYS = 365  # дата статьи в задании не дальше года от дня приема
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -840,7 +842,7 @@ def ingest(repo: Path, task_path: Path, answers: Path, cfg_path: Path | None, mo
             e = entries[slug]
             path = repo / e["file"]
             path.parent.mkdir(exist_ok=True)
-            t = Topic(slug, **{k: e["card"][k] for k in ("query", "intent", "asset", "decision", "closest", "demand", "ymyl")})
+            t = Topic(slug, **{k: e["card"][k] for k in CARD_FIELDS})
             text = render(t, title, description, body, dt.date.fromisoformat(e["date"]), task["brief_sha"])
             try:
                 with open(path, "x", encoding="utf-8", newline="\n") as fh:  # существующий файл не перезаписывается

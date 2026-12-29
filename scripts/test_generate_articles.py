@@ -743,6 +743,13 @@ class Thread(Base):
         self.assertTrue(any("не проверяли: Google с 01.10.2026" in n for n in res["notes"]))
 
     # --- prepare ---
+    def test_segment_is_written_to_the_card(self):
+        plan = "kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD
+        for row, want in ((plan, None), (plan + "\t\tгостиницы", "гостиницы")):
+            self.plan([row])
+            meta, _ = ca.parse_front_matter(ga.render(ga.load_plan(self.cdir)[0][0], "Т", "О", "x\n", TODAY, "a" * 12))
+            self.assertEqual(meta.get("segment"), want)
+
     def test_prepare_calls_no_model_no_network_no_key(self):
         with mock.patch.dict("os.environ", {"AI_KEY": ""}), \
                 mock.patch.object(ga, "Router", side_effect=AssertionError("Router")), \
@@ -816,6 +823,13 @@ class Thread(Base):
         self.assertEqual((self.repo / r["files"][0]).read_bytes(), paid)
         self.assertEqual(r["articles"][0]["date"], "2026-12-22")
         self.assertEqual([f for f in r["findings"] if f["level"] == "error"], [])
+
+    def test_ingest_keeps_the_segment(self):
+        self.plan(["kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD + "\t\tгостиницы"])
+        self.prepare()
+        self.answer()
+        meta, _ = ca.parse_front_matter((self.repo / self.ingest()["files"][0]).read_text(encoding="utf-8"))
+        self.assertEqual(meta["segment"], "гостиницы")
 
     def test_ingest_date_and_path_come_from_task(self):
         self.prepare(start=dt.date(2026, 12, 29))

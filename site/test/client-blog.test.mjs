@@ -56,6 +56,41 @@ test('страницы: список, статьи по slug, canonical на п�
   assert.match(read(site, '404.html'), /noindex/);
 });
 
+test('страницы под отрасли: свой раздел /otrasli/, ссылка в шапке, в ленте статей их нет', () => {
+  const out = tmp();
+  const [page, plain] = [{ ...pick('kak-vybrat-kuhnyu')[0], segment: 'гостиницы' }, pick('materialy-fasadov')[0]];
+  const { site } = run(cfgA, [page, plain], out);
+  const list = read(site, 'otrasli', 'index.html');
+  assert.match(list, /<p class="small faint">Гостиницы<\/p><a class="card-t" href="\/kak-vybrat-kuhnyu\/">/);
+  assert.doesNotMatch(list, /materialy-fasadov/);
+  const index = read(site, 'index.html');
+  assert.doesNotMatch(index, /kak-vybrat-kuhnyu/);
+  assert.match(index, /materialy-fasadov/);
+  for (const f of ['index.html', '404.html', 'materialy-fasadov/index.html', 'otrasli/index.html']) {
+    assert.match(read(site, f), /<a class="to-site" href="\/otrasli\/">Отрасли<\/a>/, f);
+  }
+  assert.match(read(site, 'kak-vybrat-kuhnyu', 'index.html'), /<a href="\/">Блог<\/a> \/ <a href="\/otrasli\/">Отрасли<\/a><\/nav>/);
+  assert.match(read(site, 'kak-vybrat-kuhnyu', 'index.html'), /"position":2,"name":"Отрасли"/);
+  assert.match(read(site, 'materialy-fasadov', 'index.html'), /<a href="\/">Блог<\/a><\/nav>/);
+  assert.equal((read(site, 'sitemap.xml').match(/\/otrasli\/|\/kak-vybrat-kuhnyu\//g) || []).length, 2);
+  // обычных статей нет: главная не пустая
+  assert.match(read(run(cfgA, [page]).site, 'index.html'), /href="\/kak-vybrat-kuhnyu\/"/);
+  // страницу отрасли сняли: раздел исчезает вместе со ссылками
+  run(cfgA, [plain], out);
+  assert.ok(!existsSync(join(site, 'otrasli')));
+  assert.doesNotMatch(read(site, 'index.html') + read(site, 'sitemap.xml'), /otrasli/);
+});
+
+test('страницы под отрасли: адрес раздела занят статьей, выгрузка без поля и с разметкой в поле', () => {
+  const [a, b] = [{ ...articles[0], segment: 'школы' }, { ...articles[1], slug: 'otrasli' }];
+  const { site } = run(cfgA, [a, b]);
+  assert.match(read(site, 'otrasli', 'index.html'), /"@type":"BlogPosting"/);
+  assert.match(read(site, 'index.html'), new RegExp(`href="/${a.slug}/"`));
+  assert.doesNotMatch(read(site, 'index.html'), /class="to-site" href="\/otrasli/);
+  assert.equal(run(cfgA, [{ ...a, segment: undefined }]).broken.length, 0);
+  assert.deepEqual(run(cfgA, [{ ...a, segment: '<b>x' }]).broken, [{ slug: a.slug, reason: 'неверные поля: segment' }]);
+});
+
 test('sitemap и robots блога указывают на поддомен клиента', () => {
   const { site } = run(cfgA);
   const sm = read(site, 'sitemap.xml');

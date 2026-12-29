@@ -5,9 +5,11 @@ import { ApiRequestError, type ChannelSignatures } from "../../api/types";
 import { errorText } from "../../errors";
 import { Banner, LoadingBlock, toast } from "../../ui/kit";
 import { channelLabel } from "./channelLabel";
-import { CALL_ERROR, EVERY } from "./PostCall";
+import { CALL_ERROR, isPage, often } from "./PostCall";
 
 const SAMPLE: Record<string, string> = {
+  site: "Остались вопросы? Напишите в бот: t.me/имя_бота",
+  dzen: "Больше примеров на нашем сайте: адрес сайта",
   tg: "Вопросы можно задать в боте @имя_бота",
   vk: "Вопросы можно задать в группе: vk.com/имя_группы",
   threads: "Ответим в Telegram: t.me/имя_бота",
@@ -15,7 +17,7 @@ const SAMPLE: Record<string, string> = {
 const NEW = "new";
 const TEN = Array.from({ length: 10 }, (_, i) => i + 1);
 
-/** «Подписи и призывы»: подписи под именем у каждой сети и правило, какой и как часто ставить. Одно правило на сеть.
+/** «Подписи и призывы»: подписи под именем у каждой площадки и правило, какой и как часто ставить. Одно правило на площадку.
  * channel и onHere: окно открыли из поста, подпись можно поставить только в него. here: своя подпись этого поста. */
 export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }: {
   channel?: string; here?: string; onClose: () => void; onSaved: () => void; onHere?: (text: string) => Promise<unknown>;
@@ -34,6 +36,7 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
   const [error, setError] = useState<string | null>(null);
 
   const at = list?.find((c) => c.channel === net);
+  const every_ = often(net), page = isPage(net);
   /** Показать подпись сети: выбранную, иначе ту, что ставится сама, иначе первую. */
   function show(all: ChannelSignatures[], to: string, want?: string) {
     const c = all.find((x) => x.channel === to);
@@ -76,7 +79,7 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
       else if (Array.isArray(next)) { setList(next); show(next, net); }
     } catch (e) {
       const code = e instanceof ApiRequestError ? e.code : null;
-      setError((code && CALL_ERROR[code]) || (code === "not_decidable" ? "Этот пост уже уходит, подпись в нем не поменять." : errorText(e)));
+      setError((code && CALL_ERROR[code]) || (code === "not_decidable" ? page ? "Эта статья уже выходит, подпись в ней не поменять." : "Этот пост уже уходит, подпись в нем не поменять." : errorText(e)));
     } finally {
       setBusy(false);
     }
@@ -105,12 +108,12 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
           <div className="field">
             <label htmlFor={`${id}-net`}>Площадка</label>
             <select id={`${id}-net`} className="input" value={net} disabled={busy} onChange={(e) => show(list!, e.target.value)}>
-              {list!.map((c) => <option key={c.channel} value={c.channel}>{channelLabel(c)}{c.on ? "" : " (посты сейчас не выходят)"}</option>)}
+              {list!.map((c) => <option key={c.channel} value={c.channel}>{channelLabel(c)}{c.on ? "" : isPage(c.channel) ? " (сейчас не ставится)" : " (посты сейчас не выходят)"}</option>)}
             </select>
           </div>
           {rule && (
             <div className="sign-rule">
-              <span className="small">Сейчас сама ставится {EVERY[rule.every]}: {ruled ? `«${ruled.name}»` : `«${rule.text}»`}</span>
+              <span className="small">Сейчас сама ставится {every_[rule.every]}: {ruled ? `«${ruled.name}»` : `«${rule.text}»`}</span>
               <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void run(() => api.stopSignature(net), "Подпись больше не ставится сама", false)}>Выключить</button>
             </div>
           )}
@@ -132,25 +135,25 @@ export function SignatureDialog({ channel, here = "", onClose, onSaved, onHere }
           <div className="field">
             <label htmlFor={`${id}-text`}>Текст подписи</label>
             <textarea id={`${id}-text`} className="input" rows={2} maxLength={200} value={text} disabled={busy} placeholder={SAMPLE[net]} aria-describedby={`${id}-hint`} onChange={(e) => setText(e.target.value)} />
-            <span id={`${id}-hint`} className="small muted">До 200 знаков, одна ссылка: бот, группа или ваш сайт. Без цен, скидок и телефонов{net === "vk" ? "" : " и без рекламы услуг: в этой сети она нарушает закон"}.</span>
+            <span id={`${id}-hint`} className="small muted">До 200 знаков, одна ссылка: бот, группа или ваш сайт. Без цен, скидок и телефонов{net === "tg" || net === "threads" ? " и без рекламы услуг: в этой сети она нарушает закон" : ""}.</span>
           </div>
           <div className="field">
             <label htmlFor={`${id}-every`}>Добавлять автоматически</label>
             <select id={`${id}-every`} className="input" value={every} disabled={busy} onChange={(e) => setEvery(Number(e.target.value))}>
               <option value={0}>Нет, только вручную</option>
-              {Object.entries(EVERY).map(([n, words]) => <option key={n} value={n}>{words[0].toUpperCase() + words.slice(1)}</option>)}
+              {Object.entries(every_).map(([n, words]) => <option key={n} value={n}>{words[0].toUpperCase() + words.slice(1)}</option>)}
             </select>
           </div>
           <div className="sign-plan">
-            <b className="small">{every ? `Подпись в ${Math.floor(10 / every)} из 10 постов` : "Сама ставиться не будет"}</b>
+            <b className="small">{every ? `Подпись в ${Math.floor(10 / every)} из 10 ${page ? "статей" : "постов"}` : "Сама ставиться не будет"}</b>
             <ol aria-hidden="true">{TEN.map((n) => <li key={n} data-on={every > 0 && n % every === 0}>{n}</li>)}</ol>
             {replaces && <span className="small">Заменит правило «{ruled?.name ?? rule.text}»: на площадке оно одно.</span>}
-            <span className="small muted">Своя подпись поста и «Пропустить здесь» важнее правила.</span>
+            <span className="small muted">Своя подпись {page ? "статьи" : "поста"} и «Пропустить здесь» важнее правила.</span>
           </div>
           {error && <Banner kind="crit">{error}</Banner>}
           <div className="row">
             <button className="btn primary" disabled={busy || !name.trim() || !text.trim()}>Сохранить</button>
-            {onHere && net === channel && <button type="button" className="btn" disabled={busy || !text.trim()} onClick={() => void run(() => onHere(text), "Подпись стоит только в этом посте", true)}>Только здесь</button>}
+            {onHere && net === channel && <button type="button" className="btn" disabled={busy || !text.trim()} onClick={() => void run(() => onHere(text), page ? "Подпись стоит только в этой статье" : "Подпись стоит только в этом посте", true)}>Только здесь</button>}
           </div>
         </form>
       )}

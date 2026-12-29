@@ -77,6 +77,7 @@ from . import (
     live_page,
     media,
     own_links,
+    page_call,
     pictures,
     post_calls,
     prices,
@@ -1424,9 +1425,7 @@ class Publisher:
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
                             attempt_sha256=sha, target=target, reconcile_after=None, needs_human=False,
-                            call_text=post_calls.text_for(db, client_id, art.id, pub.channel, sending=True) or None,
-                            post_number=None if pub.channel == "site" else post_calls.number(
-                                db, client_id, art.id, pub.channel, sending=True),
+                            **self._calls(db, art, pub),
                             merge_tries=case((Publication.merge_tries >= MERGE_STOPPED, Publication.merge_tries),
                                              else_=0), updated_at=now)
                 ).rowcount
@@ -1472,6 +1471,14 @@ class Publisher:
             or_(Publication.status.in_(COUNTED), Publication.maybe_posted),
             Publication.attempt_started_at > since))
 
+    @staticmethod
+    def _calls(db, art, pub) -> dict:
+        """Подпись, с которой текст уходит, и его номер: столбцы строки (post_calls.py, у статьи page_call.py)."""
+        if pub.channel == "site":
+            return page_call.stamp(db, art, pub)
+        return {"call_text": post_calls.text_for(db, art.client_id, art.id, pub.channel, sending=True) or None,
+                "post_number": post_calls.number(db, art.client_id, art.id, pub.channel, sending=True)}
+
     def _build(self, db, client_id, pub, art, var, now):
         """(Outgoing, sha256) или None (вариант ждет статью на сайте) или строка причины failed."""
         published_on = _day(now)
@@ -1482,11 +1489,13 @@ class Publisher:
             if isinstance(images, str):
                 return images
             markdown, md_bad = self._markdown(art, images)
+            calls = self._calls(db, art, pub)
             return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
                             published_on=published_on, content_sha256=art.html_sha256,
                             description=art.meta_description or "", repo_round=pub.repo_round or 0,
                             images=images, markdown=markdown, markdown_mismatch=md_bad,
-                            segment=art.segment), art.html_sha256
+                            segment=art.segment, call=calls["call_text"] or "", feed_call=calls["feed_call_text"] or "",
+                            feed=db.get_one(Client, client_id).dzen_url is not None), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:
             return None
@@ -1755,7 +1764,8 @@ class Publisher:
                                  reconcile_first=False, maybe_posted=True, reconcile_after=self._clock() + FOLLOW_OPEN)
         if _follows(adapter):  # защита по умолчанию: адаптер с follow «вышло» сам не дает
             return self._outcome(c, "unknown", report, last_reason="published_without_awaiting", needs_human=True)
-        return self._outcome(c, "published", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
+        dropped = {"call_text": None} if getattr(post, "call_dropped", False) else {}
+        return self._outcome(c, "published", report, external_id=str(post.external_id)[:255], url=post.url[:1000], **dropped,
                              published_sha256=c.sha256, published_at=self._clock(), last_reason="published",
                              reconcile_first=False)
 

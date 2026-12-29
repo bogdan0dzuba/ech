@@ -1626,22 +1626,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       versions: (dr?.list ?? []).map((v, n) => ({ id: v.id, ask: v.ask, current: n === dr?.at, note: null })) };
   };
   const postCalls = new Map<string, string>(); // свои подписи постов: ключ «статья/канал», пусто: без подписи
-  const demoSigns: import("./types").ChannelSignatures[] = ["tg", "vk"].map((channel) => ({ channel, on: true, to_dzen: channel === "tg" && search.includes("mock_posts=all"), templates: [], rule: null }));
+  const fed = search.includes("mock_dzen=feed"); // Дзен принял ленту сайта
+  const demoSigns: import("./types").ChannelSignatures[] = ["site", ...(fed ? ["dzen"] : []), "tg", "vk"].map((channel) => ({ channel, on: true, to_dzen: channel === "tg" && search.includes("mock_posts=all") && !fed, templates: [], rule: null }));
   /** Номер поста по плану: порядок невышедших статей. */
   const demoCall = (id: string, channel: string): import("./types").AnnouncementCall => {
     const rule = demoSigns.find((c) => c.channel === channel)?.rule ?? null, own = postCalls.get(`${id}/${channel}`);
     const number = state.articles.filter((x) => ["in_review", "approved", "scheduled"].includes(x.status)).findIndex((x) => x.id === id) + 1;
     return { text: own ?? (rule && number % rule.every === 0 ? rule.text : ""), fits: true, common: rule?.text ?? "", every: rule?.every ?? 0, own: own !== undefined, number, last: "" };
   };
-  const demoSign = (text: string) => { // демо проверяет только скидку и пустоту: правила держит сервер
+  const demoSign = (text: string, channel: string) => { // демо проверяет только скидку и пустоту: правила держит сервер
     const call = text.trim().replace(/\s+/g, " ");
-    if (/скидк/i.test(call)) throw new ApiRequestError("call_sale", 400);
+    if (/скидк/i.test(call)) throw new ApiRequestError(channel === "site" ? "call_deal" : "call_sale", 400);
     return call;
   };
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
     const open = ["in_review", "approved", "scheduled"].includes(a.status);
     const extra = demoDrafts.get(`${a.id}/site`);
-    const card = { ...a, picture_templates: [...demoTemplates], blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra && !extra.kept && a.status !== "in_review", offer: extra?.offer && a.status === "in_review" ? { title: a.title, blocks: extra.offer.at ? [{ type: "p" as const, text: extra.list[extra.offer.at].extra.trim() }, ...a.blocks] : a.blocks } : null } : null, site_picture: open ? demoPicture(`${a.id}/site`, a.cover?.alt ?? null) : null };
+    const card = { ...a, picture_templates: [...demoTemplates], to_dzen: open && fed, site_calls: open ? demoSigns.filter((c) => c.channel === "site" || c.channel === "dzen").map((c) => ({ ...demoCall(a.id, c.channel), channel: c.channel, open: true, plugin: false })) : [], blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra && !extra.kept && a.status !== "in_review", offer: extra?.offer && a.status === "in_review" ? { title: a.title, blocks: extra.offer.at ? [{ type: "p" as const, text: extra.list[extra.offer.at].extra.trim() }, ...a.blocks] : a.blocks } : null } : null, site_picture: open ? demoPicture(`${a.id}/site`, a.cover?.alt ?? null) : null };
     if (declinedAnnouncements.has(a.id)) return { ...card, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
     const all = params.get("mock_posts") === "all"; // все сети сразу: вкладки каналов в карточке статьи
     if (!open || !(telegramStates.get(telegramKey())?.autopost || params.get("mock_posts") === "1" || all)) return { ...card, announcements: [] };
@@ -1651,7 +1652,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const text = (extra: string) => `${lead}\n\n${extra}Разбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.${tg ? "\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета" : ""}`;
       const call = demoCall(a.id, channel);
       const body = [text(dr?.list[dr.at].extra ?? ""), call.text, link].filter(Boolean).join("\n\n");
-      return { channel, state: "planned" as const, body, url: null, waits_channel: false, to_dzen: all && tg, call, size: { now: body.replace(/\*\*|\(?\{\{article_url\}\}\)?/g, "").length, max: channel === "threads" ? 500 : 1000 }, draft: { ...demoDraft(a.id, channel), offer: dr?.offer ? { before: [text(dr.list[dr.offer.at].extra), link].join("\n\n") } : null }, picture: tg ? demoPicture(`${a.id}/tg`, "Расчет воздухообмена") : null, cover: tg && !demoPictures.get(`${a.id}/tg`)?.current ? "Расчет воздухообмена" : null };
+      return { channel, state: "planned" as const, body, url: null, waits_channel: false, to_dzen: all && tg && !fed, call, size: { now: body.replace(/\*\*|\(?\{\{article_url\}\}\)?/g, "").length, max: channel === "threads" ? 500 : 1000 }, draft: { ...demoDraft(a.id, channel), offer: dr?.offer ? { before: [text(dr.list[dr.offer.at].extra), link].join("\n\n") } : null }, picture: tg ? demoPicture(`${a.id}/tg`, "Расчет воздухообмена") : null, cover: tg && !demoPictures.get(`${a.id}/tg`)?.current ? "Расчет воздухообмена" : null };
     }) };
   };
   const demoDraftArticle = async (id: string, channel: string) => {
@@ -1674,7 +1675,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoMarksOf = (a: import("./types").ArticleDetail): import("./types").PlanChannel[] => {
     if (!["in_review", "approved", "scheduled"].includes(a.status)) return [];
     const site = a.status !== "in_review" ? "approved" as const : demoAutoAccept ? "auto" as const : "waits" as const;
-    return [{ channel: "site", state: site, to_dzen: false }, ...(withAnnouncements(a).announcements ?? []).filter((p) => p.state === "planned")
+    return [{ channel: "site", state: site, to_dzen: fed }, ...(withAnnouncements(a).announcements ?? []).filter((p) => p.state === "planned")
       .map((p) => ({ channel: p.channel, state: !p.draft?.edited ? "auto" as const : p.draft.approved ? "approved" as const : "waits" as const, to_dzen: !!p.to_dzen }))];
   };
   /** Статья темы в плане. */
@@ -4274,8 +4275,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const a = state.articles.find((x) => x.id === id);
       const net = demoSigns.find((c) => c.channel === channel);
       if (!a || !net) throw new ApiRequestError("not_found", 404);
-      if (withAnnouncements(a).announcements?.find((p) => p.channel === channel)?.state !== "planned") throw new ApiRequestError("not_decidable", 409);
-      const call = demoSign(text);
+      const shown = withAnnouncements(a);
+      if (!shown.site_calls?.some((c) => c.channel === channel) && shown.announcements?.find((p) => p.channel === channel)?.state !== "planned") throw new ApiRequestError("not_decidable", 409);
+      const call = demoSign(text, channel);
       if (by_rule) postCalls.delete(`${id}/${channel}`);
       else if (!every) postCalls.set(`${id}/${channel}`, call);
       else { net.rule = call ? { text: call, every: 1, template: null } : null; if (call) postCalls.delete(`${id}/${channel}`); }
@@ -4292,7 +4294,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       const net = demoSigns.find((c) => c.channel === channel);
       if (!net) throw new ApiRequestError("not_found", 404);
-      const call = demoSign(text);
+      const call = demoSign(text, channel);
       if (!name.trim()) throw new ApiRequestError("template_name", 400);
       if (!call) throw new ApiRequestError("call_empty", 400);
       if (net.templates.some((t) => t.id !== id && t.name.toLowerCase() === name.trim().toLowerCase())) throw new ApiRequestError("template_twice", 400);

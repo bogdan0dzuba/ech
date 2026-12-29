@@ -38,6 +38,7 @@ from echo_api.publishing import (
     channel_marks,
     content,
     crosspost,
+    page_call,
     pictures,
     post_calls,
     rewrite,
@@ -403,6 +404,7 @@ def _card(db: Session, cur: Current, art: Article) -> dict:
                           "blocks": blocks_of(rewrite_site.page(db, art, before))}
     return {**card, **_stopped_index(db, cur.client, card["stopped"]),
             "site_draft": draft,
+            "site_calls": page_call.view(db, art, site),
             "site_picture": pictures.site_card(db, art, now()),
             "to_dzen": _to_dzen(db, cur.client, art, site),
             "announcements": pictures.attach(db, art, rewrite.attach(
@@ -653,7 +655,7 @@ def put_call(article_id: str, channel: str, body: CallBody, cur: Current = Depen
     """Призыв клиента в конце поста: этого или всех в этой сети (every). Пустой text убирает его."""
     _hold_owner(db, cur)
     art = _article(db, cur.client.id, article_id)
-    if art is None or channel not in crosspost.CHANNELS:
+    if art is None or channel not in (*crosspost.CHANNELS, *page_call.PAGES):
         return _error("not_found", 404)
     try:
         done = crosspost.set_call(db, art, channel, body.text, body.every, user_id=cur.user.id, now=now(),

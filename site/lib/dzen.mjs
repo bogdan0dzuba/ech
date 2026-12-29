@@ -134,10 +134,13 @@ const cdata = (s) => `<![CDATA[${clean(s).replaceAll(']]>', ']]]]><![CDATA[>')}]
 // Начало дня по Москве: в статье есть только дата, а время в будущем Дзен понял бы как отложенный выход.
 const pubDate = (iso) => `${new Date(`${iso}T00:00:00Z`).toUTCString().slice(0, 16)} 00:00:00 +0300`;
 
+// Подпись клиента в файле статьи: черта и последний абзац (page_call.py). Она для сайта, в Дзен не идет.
+export const withoutCall = (body) => body.replace(/\n\*\*\*\n+[^\n]+\s*$/, '\n');
+
 function item(p, me) {
   const url = me.page(p.slug);
   const cover = me.abs(p.image ? p.image.path.split('?')[0] : p.scene); // с заголовком, для карточки в ленте; в тексте та же картинка без него
-  const body = `<figure><img src="${p.scene ? me.abs(p.scene) : cover}"></figure>\n${dzenHtml(p.body, me)}<p>Источник: <a href="${url}?${esc(UTM)}">блог ${esc(me.name)}</a></p>`;
+  const body = `<figure><img src="${p.scene ? me.abs(p.scene) : cover}"></figure>\n${dzenHtml(me === ECHO ? withoutCall(p.body) : p.body, me)}${p.feedCall || ''}<p>Источник: <a href="${url}?${esc(UTM)}">блог ${esc(me.name)}</a></p>`;
   return `<item>
 <title>${esc(clean(p.title))}</title>
 <link>${url}</link>

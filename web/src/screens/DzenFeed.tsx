@@ -83,7 +83,7 @@ function Problem({ feed, sent, pluginUrl }: { feed: Feed; sent: boolean; pluginU
   if (feed.state === "ok") return null;
   const text = feed.state === "broken" ? "Лента на сайте есть, но прочитать ее не удалось." : "Ленты на сайте пока нет.";
   if (feed.plugin) return (
-    <Banner kind="info">{text} Ее отдает плагин Echo AI Connect версии 1.7.0, подключенный кнопкой «Разрешить»: обновите его, и лента появится с первой статьей. Плагин уже такой, а ленты нет: проверьте в WordPress «Настройки», «Чтение», не закрыт ли сайт от поисковых систем. <a href={pluginUrl}>Скачать плагин</a></Banner>
+    <Banner kind="info">{text} Ее отдает плагин Echo AI Connect версии 1.7.0 или новее, подключенный кнопкой «Разрешить»: обновите его, и лента появится с первой статьей. Плагин уже такой, а ленты нет: проверьте в WordPress «Настройки», «Чтение», не закрыт ли сайт от поисковых систем. <a href={pluginUrl}>Скачать плагин</a></Banner>
   );
   return feed.managed
     ? <Banner kind="info">{text} Echo AI кладет ее в блог сам в течение часа, когда вышла первая статья и блог открыт для поиска.</Banner>

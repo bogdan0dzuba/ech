@@ -107,6 +107,9 @@ class ArticlePayload:
     images: tuple = ()   # Image: картинки текста и обложка; в html ссылки `echo-media:<имя>`, адрес подставляет адаптер
     markdown: str = ""   # текст статьи после front matter (каналы, где тело уходит в markdown)
     section_id: int | None = None  # раздел (рубрика) сайта на WordPress; None: рубрика по умолчанию сайта
+    call: str = ""  # подписи сайта и Дзена (page_call.py); feed: канал в Дзене есть, подпись сайта в него попасть не должна
+    feed_call: str = ""
+    feed: bool = False
 
     def __post_init__(self):
         if not KEY_RE.match(self.key):
@@ -123,6 +126,7 @@ class Published:
     url: str
     remote_status: str  # статус поста на площадке (publish, future, trash, ...)
     revision: str = ""  # канал «репозиторий сайта»: blob SHA нашего файла статьи (решение 131), иначе пусто
+    call_dropped: bool = False  # статья вышла без подписи клиента: плагин на сайте не умеет скрыть ее от Дзена
 
 
 @dataclass(frozen=True)
@@ -166,6 +170,10 @@ class Outgoing:
     # markdown в базе не дает согласованный html (изменен мимо импорта): канал, которому нужен markdown, отказывает
     # (markdown_hash_mismatch), остальные идут по html, он сверен отдельно (html_hash_mismatch)
     markdown_mismatch: bool = False
+    # подписи клиента, только site (page_call.py): в body их нет, их добавляет площадка. feed: у клиента есть канал в Дзене
+    call: str = ""
+    feed_call: str = ""
+    feed: bool = False
 
     def __post_init__(self):
         if not KEY_RE.match(self.key) or not CHANNEL_RE.match(self.channel):

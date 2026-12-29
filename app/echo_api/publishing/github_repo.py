@@ -31,7 +31,7 @@ import httpx
 
 from echo_api import gh_guard
 
-from . import live_page
+from . import live_page, page_call
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -457,9 +457,12 @@ class RepoChannel:
             raise Rejected("repo: slug")
         if self._fmt.body == "markdown" and item.markdown_mismatch:  # текст в базе изменен мимо импорта
             raise Rejected("repo: markdown_hash_mismatch")
+        # пустой текст остается пустым: формат его отвергнет, а одна подпись статьей не станет
+        markdown = item.markdown + page_call.as_markdown(item.call) if item.markdown.strip() else item.markdown
         try:
             data = self._fmt.render(slug=item.slug, title=item.title, description=item.description,
-                                    when=_day(item.published_on), html=item.body, markdown=item.markdown,
+                                    when=_day(item.published_on), html=item.body + page_call.as_html(item.call),
+                                    markdown=markdown,
                                     segment=item.segment)
         except FormatError as e:
             raise Rejected("repo: " + e.code) from None

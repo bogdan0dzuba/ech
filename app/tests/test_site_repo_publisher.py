@@ -15,7 +15,7 @@ from test_publisher import MERGE, SECRET, T0, Alerts, FakeClock, approve, make_c
 from echo_api import repo_access, wp_credentials
 from echo_api.models import Publication, RepoAccess, Site
 from echo_api.publishing import content as c
-from echo_api.publishing import live_page, mdrender
+from echo_api.publishing import live_page, mdrender, post_calls
 from echo_api.publishing.github_repo import blob_sha
 from echo_api.publishing.live import LiveSource, site_target
 
@@ -126,6 +126,8 @@ def test_markdown_format_writes_article_markdown_and_follows_it(db):
         content_sha256=sha("kak-vybrat-md"), merge_sha=MERGE), now=T0)
     db.commit()
     approve(db, cid, r.article_id)
+    post_calls.put(db, cid, None, "site", "Закажите замер на kuhni.ru", user_id=None, now=T0)  # подпись клиента (#1954)
+    db.commit()
     aid = r.article_id
     empty = new_article(db, cid, slug="bez-teksta")  # импорт до 0073: markdown пуст, статья не уходит пустой
     env = Env(db, gh)
@@ -134,6 +136,7 @@ def test_markdown_format_writes_article_markdown_and_follows_it(db):
     assert p.status == "awaiting" and p.target == "repo:github:acme-web/site/blog"
     data = gh.branches["echo/kak-vybrat"]["files"]["blog/kak-vybrat.md"].decode()
     assert "\n## Таблица\n" in data and "<p>" not in data and 'status: "published"' in data
+    assert data.endswith("## Таблица\n\n***\n\nЗакажите замер на [kuhni.ru](https://kuhni.ru)\n")
     assert row(db, empty).status == "failed" and "no_markdown" in row(db, empty).last_reason
     assert "echo/bez-teksta" not in gh.branches
     gh.merge(1)

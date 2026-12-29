@@ -3,7 +3,7 @@
  * Plugin Name: Echo AI Connect
  * Plugin URI: https://echo-ai.tech/
  * Description: Подключает сайт к Echo AI: по кнопке администратора создает отдельного пользователя с ролью «Автор», ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google, добавляет описание для поиска к записям Echo AI, если его на странице нет, и отдает эти записи лентой для Дзена. Исправлять старые записи сайта разрешает только отдельная отметка администратора. Произвольный код не принимает.
- * Version: 1.7.0
+ * Version: 1.8.0
  * Requires at least: 5.6
  * Requires PHP: 7.2
  * Author: Echo AI
@@ -641,9 +641,10 @@ function echo_ai_connect_describe($page, $text, $whole) {
 function echo_ai_connect_reply($status = 200, $extra = array()) {
     $data = array(
         'plugin' => 'echo-ai-connect',
-        'version' => '1.7.0',
+        'version' => '1.8.0',
         'can_write' => echo_ai_connect_can_write(),
         'keeps_text' => echo_ai_connect_is_marked(get_current_user_id()), // правка заголовка не портит текст записи (echo_ai_connect_unchanged)
+        'hides_call' => true, // подпись сайта в ленту Дзена не попадает (dzen.php, echo_ai_connect_dzen_html)
         'values' => echo_ai_connect_values(),
     );
     $response = new WP_REST_Response(array_merge($data, $extra), $status);
@@ -657,7 +658,7 @@ add_action('rest_api_init', function () {
         'methods' => 'GET',
         'permission_callback' => '__return_true',
         'callback' => function () {
-            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.7.0'));
+            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.8.0'));
         },
     ));
     register_rest_route('echo-ai-connect/v1', '/link/(?P<post>\d+)', array(

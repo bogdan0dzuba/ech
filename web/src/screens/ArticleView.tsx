@@ -3,7 +3,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe, useSession } from "../auth/session";
 import { clientDecides, decides, isOwner, isSeat, isTeam } from "../roles";
-import type { ArticleDecisionBody, ArticleDetail, PostDraft } from "../api/types";
+import type { ArticleDecisionBody, ArticleDetail, PageCallInfo, PostDraft } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
@@ -11,16 +11,18 @@ import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, releaseStatus, releaseStopLink, releaseStopText, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { channelTab, editsDrafts, PostPanel } from "./articles/Announcements";
-import { channelLabel } from "./articles/channelLabel";
 import { ArticleImage } from "./articles/ArticleImage";
 import { DraftEdit, SITE_ERROR, useDraftAct } from "./articles/DraftEdit";
+import { channelLabel } from "./articles/channelLabel";
+import { channelName } from "./articles/ListTools";
+import { PostCall } from "./articles/PostCall";
 import { drawsPicture, PostPicture } from "./articles/PostPicture";
 import { heldArticle } from "./articles/heldArticle";
 import { promotionHold } from "./home/PromotionHome";
 import { withContact } from "../ui/contact";
 import { ScrollTabs } from "../ui/ScrollTabs";
 
-function Body({ a, cover }: { a: ArticleDetail; cover: boolean }) {
+function Body({ a, cover, sign }: { a: ArticleDetail; cover: boolean; sign?: string }) {
   return (
     <div className="article">
       {cover && a.cover && (
@@ -55,6 +57,7 @@ function Body({ a, cover }: { a: ArticleDetail; cover: boolean }) {
         if (b.type === "ul") return <ul key={i}>{(Array.isArray(b.text) ? b.text : [b.text]).map((t, j) => <li key={j}>{t}</li>)}</ul>;
         return <p key={i}>{b.text}</p>;
       })}
+      {sign && <p className="sign-text" data-sign>{sign}</p>}
     </div>
   );
 }
@@ -166,6 +169,20 @@ function SiteDraft({ a, d, onDone, onStale, reread }: { a: ArticleDetail; d: Pos
   );
 }
 
+/** Подпись статьи на выбранной площадке: сайт и Дзен настраивают порознь. */
+function PageSign({ a, call, onDone, onStale, reread }: { a: ArticleDetail; call: PageCallInfo; onDone: (a: ArticleDetail) => void; onStale: () => void; reread: () => void }) {
+  const api = useApi();
+  const { busy, error, act } = useDraftAct(SITE_ERROR, onDone, onStale);
+  return (
+    <>
+      {error && <Banner kind="crit">{error}</Banner>}
+      <PostCall article={a} channel={call.channel} call={call} busy={busy} act={act} onSaved={reread} />
+      {call.to_dzen && <p className="small muted">Ленту для Дзена собирает ваш сайт, поэтому эта подпись попадет и в Дзен. Слова «закажите» и «купите» в ней не ставим: в Дзене это реклама.</p>}
+      {call.plugin && (call.text || call.channel === "dzen") && <p className="small muted">Чтобы у сайта и Дзена были разные подписи, на сайте нужен плагин Echo AI Connect версии 1.8.0. {call.channel === "site" ? "Со старым статья выйдет без подписи." : "Старый подпись в Дзен не поставит."} <a href={api.sitePluginUrl()}>Скачать плагин</a></p>}
+    </>
+  );
+}
+
 export default function ArticleView() {
   const { id = "" } = useParams();
   return <ArticleCard id={id} />;
@@ -192,6 +209,7 @@ export function ArticleCard({ id, embedded = false, channel, stamp = 0, onChange
     api.getArticle(id).then(setShown, () => undefined);
   }, [api, id, stamp]);
   const [noticeFor, setNoticeFor] = useState<{ id: string; text: string; held?: boolean } | null>(null);
+  const [side, setSide] = useState("site"); // чью подпись показывает предпросмотр: сайта или Дзена
   const notice = noticeFor && noticeFor.id === id ? noticeFor.text : null; // предупреждение относится к одной статье
   // Решение относится к одной статье: при смене адреса показываем свежие данные новой статьи.
   const shown = override && override.id === id ? override : null;
@@ -213,6 +231,9 @@ export function ArticleCard({ id, embedded = false, channel, stamp = 0, onChange
   const release = releaseStatus(a);
   const posts = saved ? [] : a.announcements ?? [];
   const siteWaits = !!a.site_draft?.edited && !a.site_draft.approved;
+  const calls = saved ? [] : a.site_calls ?? [];
+  const call = calls.find((c) => c.channel === side) ?? calls[0];
+  const both = calls.length > 1;
   const tabs = [{ id: "site", label: channelLabel({ channel: "site", to_dzen: a.to_dzen }), mark: siteWaits ? "ждет «Утвердить»" : undefined }, ...posts.map(channelTab)];
   const tab = channel ?? tabs.find((t) => t.id === params.get("channel"))?.id ?? "site";
   const noText = tabs.every((t) => t.id !== tab);
@@ -301,12 +322,21 @@ export function ArticleCard({ id, embedded = false, channel, stamp = 0, onChange
         <div className="draft-cols" data-two={!!draft || asks}>
           <div className="stack">
             {a.client_comment && <Banner kind="info"><b>{decides(me) ? "Ваш комментарий" : "Комментарий клиента"}:</b> {a.client_comment}</Banner>}
-            {a.to_dzen && !saved && <p className="small muted">Дзен возьмет эту статью с сайта, отдельно менять ее не нужно. Вышла ли она в канале, видно в Студии Дзена.</p>}
+            {a.to_dzen && !saved && <p className="small muted">Дзен возьмет эту статью с сайта, отдельно менять текст не нужно. Вышла ли она в канале, видно в Студии Дзена.</p>}
             <section className="card stack">
-              {(channel || offer) && <div className="row"><h2>Статья на сайте</h2>{offer && <Badge tone="warn">Новый вариант</Badge>}</div>}
+              {(channel || offer) && <div className="row"><h2>{both ? "Статья на сайте и в Дзене" : "Статья на сайте"}</h2>{offer && <Badge tone="warn">Новый вариант</Badge>}</div>}
+              {both && (
+                <div className="stack">
+                  <div className="row" role="group" aria-label="Предпросмотр">
+                    {calls.map((c) => <button key={c.channel} type="button" className="chip" aria-pressed={c === call} onClick={() => setSide(c.channel)}>{channelName(c.channel)}</button>)}
+                  </div>
+                  <p className="small muted">Текст один, подписи разные.</p>
+                </div>
+              )}
               {isTeam(me) && <p className="small muted">Описание для поиска: {a.meta_description || "нет данных"}</p>}
               {offer && offer.title && offer.title !== a.title && <p>Новый заголовок: <b>{a.title}</b></p>}
-              {embedded ? <div className="plan-text" tabIndex={0} role="group" aria-label="Текст статьи"><Body a={a} cover={!picture} /></div> : <Body a={a} cover={!picture} />}
+              {embedded ? <div className="plan-text" tabIndex={0} role="group" aria-label="Текст статьи"><Body a={a} cover={!picture} sign={call?.text} /></div> : <Body a={a} cover={!picture} sign={call?.text} />}
+              {call?.open && editsDrafts(me) && <PageSign key={call.channel} a={a} call={call} onDone={setOverride} onStale={siteGone} reread={reread} />}
               {offer?.blocks && (
                 <details className="compare"><summary>Сравнить с текущим текстом</summary>
                   <div className="plan-text" tabIndex={0} role="group" aria-label="Текущий текст статьи">{offer.title && <p><b>{offer.title}</b></p>}<Body a={{ ...a, blocks: offer.blocks }} cover={false} /></div>

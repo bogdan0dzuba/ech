@@ -124,7 +124,7 @@ def test_publisher_writes_the_number(db):
     for n in range(2):
         ids.append(article(db, w.cid, slug="s%d" % n, title="Кухня, часть %d" % n, now=T0 + timedelta(minutes=n)))
         w.run(3, hours=9)
-    assert [pub(db, i, "tg").post_number for i in ids] == [1, 2] and pub(db, ids[0], "site").post_number is None
+    assert [pub(db, i, "tg").post_number for i in ids] == [1, 2] and pub(db, ids[0], "site").post_number == 1
 
 
 def test_articles_out_before_the_permission_are_not_counted(sample, db):  # noqa: F811
@@ -297,7 +297,7 @@ def test_number_of_signatures_is_limited(sample, db, monkeypatch):  # noqa: F811
     save(web)
     assert save(web, "Вторая").json() == {"error": "template_limit"}
     assert save(web, "вк", SITE, channel="vk").status_code == 200  # у каждой сети свои
-    assert web.put(f"{SIGN}/site", json={"id": None, "name": "а", "text": SITE, "every": 1},
+    assert web.put(f"{SIGN}/max", json={"id": None, "name": "а", "text": SITE, "every": 1},
                    headers=HEADERS).status_code == 404
 
 

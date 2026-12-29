@@ -271,7 +271,7 @@ def test_only_a_waiting_post_takes_a_call(sample, db):
     assert put(web, aid, "", every=True).status_code == 200  # перестать ставить общий призыв можно всегда
     assert post_calls.common(db, client.id, "tg") == ""
     assert put(web, aid, channel="vk").status_code == 409  # канала у клиента нет
-    assert put(web, aid, channel="site").status_code == 404
+    assert put(web, aid, channel="max").status_code == 404
 
 
 def test_only_the_owner_sets_a_call(sample, db):

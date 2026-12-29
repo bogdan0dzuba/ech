@@ -87,7 +87,7 @@ export function PostPanel({ article, a, onDone, onStale, onSaved }: { article: A
           {a.waits_channel && <p>Канал не принимает посты. <Link to={`/connect#${a.channel === "tg" ? "telegram" : a.channel}`}>Проверить подключение</Link></p>}
           {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
           {a.to_dzen && a.state === "planned" && <p className="small muted">Дзен повторит этот пост вместе с подписью. Изменится пост, изменится и текст в Дзене.</p>}
-          {edit && <PostCall article={article} a={a} busy={busy} act={act} onSaved={onSaved} />}
+          {edit && <PostCall article={article} channel={a.channel} call={a.call} busy={busy} act={act} onSaved={onSaved} />}
           {edit && a.channel !== "tg" && a.picture === null && <p className="small muted">Картинку сеть возьмет со страницы статьи.{drawsPicture(article.site_picture) ? " Поменять ее можно там, где текст для сайта." : ""}</p>}
         </div>
         {edit && (

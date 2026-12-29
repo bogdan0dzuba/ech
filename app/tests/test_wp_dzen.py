@@ -2,6 +2,7 @@
 Функции WordPress подставные, код плагина настоящий; на настоящем WordPress то же проверяет
 test_wp_stand_setup_live.py."""
 import json
+import re
 import shutil
 import subprocess
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ import pytest
 
 import echo_api
 from echo_api import dzen_feed
+from echo_api.publishing import page_call
 
 pytestmark = pytest.mark.skipif(shutil.which("php") is None, reason="нет php")
 PLUGIN = Path(echo_api.__file__).parent / "assets/wp-plugin/echo-ai-connect/dzen.php"
@@ -171,3 +173,40 @@ TAG = '<meta name="zen-verification" content="%s">'
 ])
 def test_only_the_dzen_confirmation_tag_is_shown(raw, line):
     assert run("echo echo_ai_connect_dzen_line();", echo_ai_connect_dzen_tag=raw).stdout == line
+
+
+# ---------- подписи сайта и Дзена (page_call.py) ----------
+
+
+def test_signature_of_the_site_stays_on_the_site_and_dzen_has_its_own():
+    body = "<p>Текст.</p>" + page_call.for_wordpress("Закажите замер на kuhni.ru", 'Советы & "ответы" на kuhni.ru/a_b.')
+    got = run("echo echo_ai_connect_dzen_feed();", posts=[post(post_content=body)]).stdout
+    assert "Закажите" not in got and "echo-" not in got.split("<content:encoded>")[1]
+    signed = re.search(r"<p>Советы.*?</p>", got)[0]
+    assert '<a href="https://kuhni.ru/a_b">kuhni.ru/a_b</a>.' in signed and "&amp;" in signed
+    assert got.index("Текст.") < got.index("Советы") < got.index("Источник")
+
+
+@pytest.mark.parametrize("said", ['Подробнее (kuhni.ru/a)', 'На "kuhni.ru/a" & рядом', "Https://kuhni.ru/A",
+                                  "kuhni.ru:8080/a.", "kuhni.ru?a=1&b=2", "Раз -- два kuhni.ru/a--b", "Просто слова"])
+def test_plugin_and_server_find_the_same_links(said):
+    body = "<p>Т.</p>" + page_call.for_wordpress("", said)
+    got = run("echo echo_ai_connect_dzen_feed();", posts=[post(post_content=body)]).stdout
+    links = re.findall(r'<a href="([^"]*)">', got.split("Источник")[0])
+    want = re.findall(r'<a href="([^"]*)">', page_call.as_html(said.replace("a--b", "a-%2Db")))
+    assert [x.replace("&#038;", "&amp;") for x in links] == want and "&amp;quot" not in got
+
+
+@pytest.mark.parametrize("note", ["", "<!-- echo-dzen:  -->", "<!-- echo-dzen: <script>x</script> -->"])
+def test_post_without_a_signature_and_odd_comment(note):
+    got = run("echo echo_ai_connect_dzen_feed();", posts=[post(post_content="<p>Текст.</p>\n" + note)]).stdout
+    assert "Текст." in got and "<script" not in got
+
+
+def test_signature_only_for_the_site_does_not_empty_the_article():
+    assert text("<p>Раз.</p>" + page_call.for_wordpress("Закажите замер", "")) == "<p>Раз.</p>"
+
+
+def test_classic_editor_keeps_paragraphs_next_to_the_signature():
+    got = text("Раз.\n\nДва." + page_call.for_wordpress("Закажите замер", "Советы"))
+    assert got == "<p>Раз.</p><p>Два.</p>"

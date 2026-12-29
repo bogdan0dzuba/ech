@@ -2304,8 +2304,8 @@ class CallTemplate(Base):
 
 
 class PostCall(Base):
-    """Призыв клиента в конце поста соцсети (publishing/post_calls.py). article_id пуст: правило сети, призыв ставится в
-    каждый every-й пост; у строки поста пустой text значит «без призыва»."""
+    """Призыв клиента в конце поста соцсети или статьи (publishing/post_calls.py, page_call.py). article_id пуст:
+    правило сети, призыв ставится в каждый every-й пост; у строки поста пустой text значит «без призыва»."""
 
     __tablename__ = "post_call"
     __table_args__ = (
@@ -2313,7 +2313,7 @@ class PostCall(Base):
                              name="fk_post_call_article"),
         UniqueConstraint("client_id", "channel", "article_id", name="uq_post_call_post"),
         Index("uq_post_call_common", "client_id", "channel", unique=True, postgresql_where=text("article_id IS NULL")),
-        CheckConstraint("channel IN ('tg', 'vk', 'threads')", name="ck_post_call_channel"),
+        CheckConstraint("channel IN ('site', 'dzen', 'tg', 'vk', 'threads')", name="ck_post_call_channel"),
         CheckConstraint("char_length(text) <= 200 AND (article_id IS NOT NULL OR text <> '')",
                         name="ck_post_call_text"),
         CheckConstraint("every IN (1, 3, 5)", name="ck_post_call_every"),
@@ -2404,6 +2404,9 @@ class Publication(Base):
     call_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # который это пост в сети: пишется при отправке или выдаче, повтор его не меняет (post_calls.number, миграция 0186)
     post_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # строка сайта: подпись и номер этой статьи в Дзене, который берет ее лентой (page_call.py, миграция 0188)
+    feed_call_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    feed_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # строка была в unknown и пост мог выйти: такая строка считается начатой (импорт, удаление, предел), пока сверка
     # не скажет «не найдено» или не выйдет пост
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)

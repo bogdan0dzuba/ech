@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../../api/context";
 import { createMockApi } from "../../api/mock";
-import { ApiRequestError, type Announcement, type AnnouncementCall, type Api, type ChannelSignatures } from "../../api/types";
+import { ApiRequestError, type Announcement, type AnnouncementCall, type Api, type ArticleDetail, type ChannelSignatures, type PageCallInfo } from "../../api/types";
 import { SessionProvider, useSession } from "../../auth/session";
 import ArticleView from "../ArticleView";
 import { CALL_ERROR } from "./PostCall";
@@ -123,5 +123,69 @@ describe("подпись в посте", () => {
   it("участник без прав владельца кнопок не видит", async () => {
     setup(post({ text: TEXT, common: TEXT, every: 1 }), undefined, "member");
     expect(within(await block()).queryByRole("button", { name: /подпись|Пропустить/i })).toBeNull();
+  });
+});
+
+describe("подписи сайта и Дзена", () => {
+  const page = (channel: string, call: Partial<PageCallInfo> = {}): PageCallInfo => ({ ...none, channel, open: true, ...call });
+  function card(calls: PageCallInfo[] | undefined, over: Partial<ArticleDetail> = {}, scenario = "connected") {
+    const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1`);
+    const setAnnouncementCall = vi.fn(async (id: string) => base.getArticle(id));
+    const api: Api = { ...base, setAnnouncementCall, sitePluginUrl: () => "/plugin.zip", getArticle: async (id) => ({ ...(await base.getArticle(id)), announcements: [], site_calls: calls, ...over }) };
+    render(<ApiProvider api={api}><SessionProvider><Ready><MemoryRouter initialEntries={["/articles/a1"]}><Routes><Route path="/articles/:id" element={<ArticleView />} /></Routes></MemoryRouter></Ready></SessionProvider></ApiProvider>);
+    return { setAnnouncementCall };
+  }
+
+  it("два предпросмотра: текст один, подпись у каждой площадки своя", async () => {
+    card([page("site", { text: "Закажите расчет", own: true }), page("dzen", { text: "Больше советов", common: "Больше советов", every: 1 })]);
+    const pick = await screen.findByRole("group", { name: "Предпросмотр" });
+    expect(document.querySelector("[data-sign]")?.textContent).toBe("Закажите расчет");
+    expect(screen.getByRole("group", { name: "Подпись: Сайт" }).textContent).toContain("Только для этой статьи");
+    await userEvent.click(within(pick).getByRole("button", { name: "Дзен" }));
+    expect(document.querySelector("[data-sign]")?.textContent).toBe("Больше советов");
+    expect(screen.getByRole("group", { name: "Подпись: Дзен" }).textContent).toContain("Ставится в каждую статью");
+    expect(document.querySelectorAll(".article")).toHaveLength(1);
+  });
+
+  it("пропускает подпись только на выбранной площадке", async () => {
+    const { setAnnouncementCall } = card([page("site", { text: "А", common: "А", every: 3 }), page("dzen", { text: "Б", common: "Б", every: 1 })]);
+    await userEvent.click(await screen.findByRole("button", { name: "Дзен" }));
+    await userEvent.click(screen.getByRole("button", { name: "Пропустить здесь" }));
+    expect(setAnnouncementCall).toHaveBeenCalledWith("a1", "dzen", { text: "", every: false });
+  });
+
+  it("Дзен ленту не берет: предпросмотр один, подпись сайта на месте", async () => {
+    card([page("site", { text: "Закажите расчет", own: true })]);
+    await screen.findByRole("group", { name: "Подпись: Сайт" });
+    expect(screen.queryByRole("group", { name: "Предпросмотр" })).toBeNull();
+  });
+
+  it("на WordPress говорит, какой нужен плагин", async () => {
+    card([page("site", { text: "А", plugin: true }), page("dzen", { plugin: true })]);
+    expect((await screen.findByRole("link", { name: "Скачать плагин" })).getAttribute("href")).toBe("/plugin.zip");
+    expect(screen.getByText(/Со старым статья выйдет без подписи/)).toBeTruthy();
+  });
+
+  it("статья вышла: подпись видна, менять нельзя", async () => {
+    card([page("site", { text: "Закажите расчет", open: false })]);
+    await waitFor(() => expect(document.querySelector("[data-sign]")?.textContent).toBe("Закажите расчет"));
+    expect(screen.queryByRole("button", { name: "Настроить подпись" })).toBeNull();
+  });
+
+  it("прежний сервер подписей не присылает: статья видна как раньше", async () => {
+    card(undefined);
+    await screen.findByText(/Как посчитать воздухообмен/);
+    expect(document.querySelector("[data-sign]")).toBeNull();
+  });
+
+  it("ленту собирает сайт клиента: подпись попадет и в Дзен", async () => {
+    card([page("site", { text: "А", to_dzen: true })]);
+    expect(await screen.findByText(/эта подпись попадет и в Дзен/)).toBeTruthy();
+  });
+
+  it("участник без прав подпись видит, но не меняет", async () => {
+    card([page("site", { text: "Закажите расчет" })], {}, "member");
+    await waitFor(() => expect(document.querySelector("[data-sign]")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Настроить подпись" })).toBeNull();
   });
 });

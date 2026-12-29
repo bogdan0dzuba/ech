@@ -1739,6 +1739,8 @@ export const scenarios = {
     // подпись: правило сети видно в посте, в одном посте ее можно пропустить
     await page.getByRole("button", { name: "Подписи и призывы" }).click();
     const box = page.getByRole("dialog", { name: "Подписи и призывы" });
+    check(await box.getByLabel("Площадка").locator("option").first().innerText() === "Сайт", "подпись есть и у сайта");
+    await box.getByLabel("Площадка").selectOption({ label: "Telegram и Дзен" });
     await box.getByLabel("Название").fill("Вопросы о кухнях на заказ и о сроках в боте");
     await box.getByLabel("Текст подписи").fill("Скидка в боте @kuhni_bot");
     await box.getByLabel("Добавлять автоматически").selectOption({ label: "В каждый пост" });
@@ -1765,6 +1767,51 @@ export const scenarios = {
       await page.setViewportSize({ width, height: orig.height });
       await afterResize(page);
       await noOverflow(`статьи ${width} px`);
+    }
+    await page.setViewportSize(orig);
+  },
+
+  // Подписи сайта и Дзена (#1954): кнопка «Сайт и Дзен», два предпросмотра, у каждой площадки своя подпись и свое правило
+  async pageSigns({ page, start, check, noOverflow, noYo, shot }) {
+    await start("connected", "/articles?mock_posts=all&mock_dzen=feed");
+    const row = page.locator(".arow").filter({ hasText: "Расчет воздухообмена склада" });
+    await row.locator(".places").getByRole("button", { name: /^Сайт и Дзен/ }).click();
+    const seen = row.getByRole("group", { name: "Предпросмотр" });
+    const side = (name) => seen.getByRole("button", { name, exact: true });
+    await seen.waitFor();
+    check(await side("Сайт").getAttribute("aria-pressed") === "true", "сначала открыт сайт");
+    const box = page.getByRole("dialog", { name: "Подписи и призывы" });
+    const sign = async (name, text, every) => {
+      await row.getByRole("group", { name: `Подпись: ${name}` }).getByRole("button", { name: "Настроить подпись" }).click();
+      check(await box.getByLabel("Площадка").locator("option:checked").innerText() === name, `${name}: окно открылось на своей площадке`);
+      await box.getByLabel("Название").fill(name);
+      await box.getByLabel("Текст подписи").fill(text);
+      await box.getByLabel("Добавлять автоматически").selectOption({ label: every });
+      await noOverflow(`подпись: ${name}`);
+      await box.getByRole("button", { name: "Сохранить" }).click();
+      await box.waitFor({ state: "hidden" });
+    };
+    await sign("Сайт", "Закажите расчет на ventprom.example", "В каждую статью");
+    const text = row.getByRole("group", { name: "Текст статьи" });
+    await text.getByText("Закажите расчет на ventprom.example").waitFor();
+    await shot("1954-sign-site", true);
+    await side("Дзен").click();
+    check(await text.getByText("Закажите расчет").count() === 0, "подпись сайта в Дзен не идет");
+    await sign("Дзен", "Больше расчетов на ventprom.example", "В каждую статью");
+    await text.getByText("Больше расчетов на ventprom.example").waitFor();
+    await noOverflow("предпросмотр Дзена");
+    await shot("1954-sign-dzen", true);
+    await row.getByRole("button", { name: "Пропустить здесь" }).click();
+    await row.getByText("В этой статье подпись пропущена").waitFor();
+    check(await text.getByText("Больше расчетов").count() === 0, "в Дзене подпись пропущена");
+    await side("Сайт").click();
+    await text.getByText("Закажите расчет на ventprom.example").waitFor();
+    await noYo("подписи сайта и Дзена");
+    const orig = page.viewportSize();
+    for (const width of [320, 390, 768, 1150]) {
+      await page.setViewportSize({ width, height: orig.height });
+      await afterResize(page);
+      await noOverflow(`подписи сайта и Дзена ${width} px`);
     }
     await page.setViewportSize(orig);
   },

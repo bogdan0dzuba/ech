@@ -3,8 +3,10 @@
 чистку разметки проверяет test_wp_stand_setup_live.py."""
 import json
 import random
+import re
 import shutil
 import subprocess
+from html.parser import HTMLParser
 
 import pytest
 from test_wp_links import BITS
@@ -48,6 +50,8 @@ def test_text_is_replaced_and_everything_else_is_an_insert():
     VIDEO, FORM, SCRIPT, "<iframe src=x></iframe>", "<form><input></form>", "<style>p{}</style>", "<svg><path/></svg>",
     "<video src=a.mp4></video>", "[su_box]Текст[/su_box]", "<noscript>x</noscript>", "<canvas></canvas>", "<!-- особое -->",
     '<!-- wp:gallery-pro/x {"a":1} /-->', "<!-- wp:html --><b>x</b><!-- /wp:html -->", "<p onclick='x()'>Цена</p>",
+    '<p data-popup="order">Звонок</p>', '<p><span class="popup-open">Заявка</span></p>', '<p>Есть <span data-call="1">вопрос</span></p>',
+    '<blockquote class="twitter-tweet"><p>Пост</p></blockquote>', '<blockquote class="x" data-embed-height="3">Пост</blockquote>',
     '<div id="widget"></div>', '<div data-token="1">Отзывы</div>', '<div class="calc"></div>', '<a data-popup="1">Заказать</a>',
     "<p>https://youtu.be/abc</p>", "https://youtu.be/abc", "<p>Ролик:\nhttps://youtu.be/abc\nСмотрите.</p>",  # WordPress делает из строки плеер
     '[3d-flip-book id="1"]', "[_form id=1]", '<a href="javascript:order()">Заказать</a>', '<p id="calc"></p>', '<ul id="tabs"></ul>',
@@ -186,18 +190,66 @@ def test_announcement_border_inside_a_paragraph():
 
 def test_outline_is_a_draft_that_keeps_levels_lists_and_links():
     raw = '<h3>Цена</h3><ol><li>раз<ul><li>а</li></ul></li><li>два</li></ol><p><a href="uslugi/kuhni">Кухни</a> <a href="?p=12">x</a> <a href="tg://a">y</a> <a href="http://[">z</a></p>'
-    got = [(b["mark"], b["text"]) for b in wt.outline(raw, "https://client.example/blog/kuhni/")]
-    assert got == [("### ", "Цена"), ("1. ", "раз"), ("    - ", "а"), ("1. ", "два"),
-                   ("", "[Кухни](https://client.example/blog/kuhni/uslugi/kuhni) [x](https://client.example/blog/kuhni/?p=12) [y](tg://a) [z](http://[)")]
+    assert wt.draft(raw, "https://client.example/blog/kuhni/") == (
+        "### Цена\n\n1. раз\n    - а\n1. два\n\n[Кухни](https://client.example/blog/kuhni/uslugi/kuhni) "
+        "[x](https://client.example/blog/kuhni/?p=12) [y](tg://a) [z](http://[)")
+    # пункт без слов не делает следующий за ним примером кода, вставки на местах, граница анонса не попадает
+    assert wt.draft("<ul><li><ul><li>а</li></ul></li></ul>\n<!--more-->\n%s\n<h1>Б<br>в</h1>" % VIDEO, "") == "- а\n\n{{вставка 1}}\n\n## Б в"
+
+
+SIGNS = """2026. Год был хорошим|5 * 3 * 2 = 30|Размер 60*40*20 и 30*40*20|цена_за_метр и _подчерк_|# решетка|#хештег|- минус|1) пункт
+Скидка ~~10%~~|a &lt;b&gt; c|[скобки] и (скобки)|[x](y) и [x][y]|[x]: https://client.example/|C:\\папка\\файл \\* \\|`код` и `|&gt; больше|---|- - -|+7 900 000-00-00
++ плюс|= равно|===|&#124; труба &#124; еще &#124;|:--|www.site.ru и info@site.ru|! [x](y)|***|**жирно** *курсив*|&amp;copy; и &amp;#169;
+https://client.example/a_b_c смотрите|&lt;https://client.example/&gt;|слово<br># решетка<br>===|слово<br>2. два|а<b>*</b>б*|Язык C #|~~~|https://client.example/_a_*|https://client.example/a<b>*</b>*|60*40 ` 5*6*7 `
+<a href="/a(1)/">ссылка</a>|<a href="https://w.example/?a=1&amp;copy;=2">[x]</a>|<a href="/x">а]</a>(б)|<a href="/x">жирно **a</a>|*<a href="/x">x</a>*""".replace("\n", "|").split("|")
+
+
+def words(text):
+    """Вид каждой строки и слова, которые видит посетитель. Адрес словами в новом тексте стал ссылкой: слова те же."""
+    seen = []
+    reader = HTMLParser(convert_charrefs=True)
+    reader.handle_data = seen.append
+    reader.feed(text)
+    reader.close()
+    return [b["kind"] for b in wt.outline(text)], "".join("".join(seen).split())
+
+
+@pytest.mark.parametrize("tag", ["p", "li", "h3", "blockquote"])
+def test_draft_without_changes_gives_the_same_words(tag):
+    """«Взять прежний текст за основу» не меняет чисел и знаков: сотрудник такую порчу не заметит."""
+    for sign in SIGNS:
+        if tag == "h3":
+            sign = sign.replace("<br>", " ")
+        raw = "<p>%s</p>\n\n<%s>%s</%s>\n\n<p>%s</p>" % (LONG, tag, sign, tag, LONG)
+        raw = raw.replace("<li>", "<ul><li>").replace("</li>", "</li></ul>")
+        assert words(wt.rewrite(raw, wt.draft(raw, "https://client.example/")).after) == words(raw), sign
+
+
+def test_draft_keeps_random_signs():
+    rnd = random.Random(1892)
+    bits = [*"*_~`[]()<>#+-=|:!\\&.0123 \n", "а", "б", "1. ", "**", "&amp;", "copy;", "https://a.example/x", "<br>", "<b>", "</b>"]
+    for _ in range(4000):
+        body = "".join({"<": "&lt;", ">": "&gt;"}.get(b, b) for b in (rnd.choice(bits) for _ in range(rnd.randint(1, 12))))
+        raw = "<p>%s</p>\n\n<p>я%s</p>\n\n<p>%s</p>" % (LONG, body, LONG)
+        try:
+            new = wt.rewrite(raw, wt.draft(raw, "")).after
+        except PageFileError as e:  # «[copy;» без пары это незакрытый шорткод: такую запись не трогаем
+            assert e.code == "unclear_body" and wt._RICH.search(body), body
+            continue
+        assert words(new) == words(raw), body
+
+
+def test_size_typed_by_hand_is_not_markup():
+    after = wt.rewrite(P2, LONG + "\n\nСтол 60*40*20, *курсив*, `5*6*7`, 2 * 3.").after
+    assert "Стол 60*40*20, <em>курсив</em>, <code>5*6*7</code>, 2 * 3." in after
 
 
 def test_outline_shows_words_not_markup():
     raw = '<h2>Цена &amp; срок</h2><p>Кухня<br>за <b>день</b>, <a href="/x/">подробно</a></p>\n<ul><li><p>раз</p></li><li>два</li></ul>\n%s\n<blockquote><p>Да</p></blockquote>\n\n<!--more-->\n\nКонец' % VIDEO
-    marks = {"h": "## ", "li": "- ", "quote": "> ", "p": ""}
-    assert wt.outline(raw) == [b | {"mark": marks[b["kind"]]} if b["kind"] in marks else b for b in [
+    assert wt.outline(raw) == [
         {"kind": "h", "text": "Цена & срок"}, {"kind": "p", "text": "Кухня\nза день, [подробно](/x/)"},
         {"kind": "li", "text": "раз"}, {"kind": "li", "text": "два"}, {"kind": "insert", "text": "видео (www.youtube.com)", "n": 1},
-        {"kind": "quote", "text": "Да"}, {"kind": "more", "text": "граница анонса"}, {"kind": "p", "text": "Конец"}]]
+        {"kind": "quote", "text": "Да"}, {"kind": "more", "text": "граница анонса"}, {"kind": "p", "text": "Конец"}]
 
 
 def test_hidden_text_is_noticed():
@@ -282,6 +334,9 @@ def test_plugin_counts_each_insert_by_itself():
              {"text": '[form id="5"]', "parts": [{"text": '[form id="999"]'}]},
              {"text": '<video src="a.mp4"></video>', "parts": [{"text": '<video src="https://evil.example/a.mp4"></video>'}]},
              {"text": "<p>https://youtu.be/1</p>", "parts": [{"text": "<p>Без ролика.</p>"}]},
+             # форма по частям и шорткод, который складывается на стыке кусков
+             {"text": '<form action="/a"><input name="x"></form>', "parts": [{"at": 0, "len": 18}, {"text": "<p>x</p>"}, {"at": 18, "len": 23}]},
+             {"text": "[raw_js]", "parts": [{"text": "["}, {"text": "raw_js]"}]},
              {"text": '[3d-flip-book id="1"]', "parts": [{"text": "<p>Без книги.</p>"}]}]
     good = {"text": a + b, "parts": [{"at": len(a), "len": len(b)}, {"at": 0, "len": len(a)}]}  # другой порядок можно
     assert plugin([*cases, good]) == [None] * len(cases) + [b + a]

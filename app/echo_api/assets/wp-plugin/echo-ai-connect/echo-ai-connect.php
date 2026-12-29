@@ -316,7 +316,7 @@ function echo_ai_connect_link_place($text, $at) {
     if ($rest === null || preg_match('~<(?:[a-z/!?]|\z)|\[[^\]]*\z~i', $rest) || !is_int(preg_match_all($marks, $before, $found, PREG_SET_ORDER))) {
         return false;
     }
-    $open = array('a' => 0, 'button' => 0);
+    $open = array('a' => 0, 'button' => 0, 'form' => 0);
     foreach ($found as $mark) {
         $name = isset($mark[2]) ? strtolower($mark[2]) : '';
         $close = substr($mark[0], 0, 2) === '</';
@@ -445,6 +445,7 @@ function echo_ai_connect_text_build($parts, $text) {
     }
     $new = '';
     $taken = array();
+    $marks = array();
     foreach ($parts as $part) {
         if (isset($part['text'])) {
             // <title> kses пропускает, а все, что за ним, браузер покажет буквами
@@ -466,10 +467,13 @@ function echo_ai_connect_text_build($parts, $text) {
             }
         }
         $taken[] = array($part['at'], $part['at'] + $part['len']);
-        $new .= substr($text, $part['at'], $part['len']);
+        $piece = substr($text, $part['at'], $part['len']);
+        $marks = array_merge($marks, (array) echo_ai_connect_rich($piece));
+        $new .= $piece;
     }
-    $rich = echo_ai_connect_rich($text);
-    return $rich !== null && echo_ai_connect_rich($new) === $rich ? $new : null;
+    sort($marks, SORT_STRING);
+    // все живое пришло из записи целыми кусками: на стыке двух кусков ничего нового не сложилось
+    return echo_ai_connect_rich($text) === $marks && echo_ai_connect_rich($new) === $marks ? $new : null;
 }
 
 function echo_ai_connect_text_on() {

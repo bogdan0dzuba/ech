@@ -5,7 +5,7 @@
 текстами: вернуть их на сайт из кабинета после этого нельзя, сами статьи на сайтах остаются.
 
 Revision ID: 0173
-Revises: 0175
+Revises: 0176
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -15,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0173'
-down_revision: Union[str, Sequence[str], None] = '0175'
+down_revision: Union[str, Sequence[str], None] = '0176'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

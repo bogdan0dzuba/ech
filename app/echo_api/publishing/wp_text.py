@@ -43,6 +43,8 @@ _LOADED = re.compile(r"\son(?:error|load)(?=\s*=)", re.I)  # картинка н
 _ID = re.compile(r"[\s\"']id\s*=(?!\s*[\"']?docs-internal-guid)", re.I)  # такой id ставит вставка из Google Docs
 _POPUP = re.compile(r"(?=.*\sclass\s*=)(?:.*\shref\s*=\s*(?:[\"']?\s*#|\"\s*\"|'\s*')|(?!.*\shref\s*=))", re.I | re.S)  # ссылка в никуда: по классу открывают окно
 _HOOK = re.compile(r"[\s\"'](?:id|data-(?!mce|start|end)[\w-]+)\s*=", re.I)
+_BUTTON = re.compile(r"\sdata-[\w-]*(?:popup|modal|call|toggle|target|form|order|action|open)|\sclass\s*=[^>]*(?:popup|modal|callback|\bjs-)", re.I)
+_POSTED = re.compile(r"\sclass\s*=[^>]*(?:twitter|reddit|instagram|tiktok|embed)", re.I)  # пост соцсети: цитату оживляет скрипт рядом
 _MORE = re.compile(r"\s*(?:<!-- wp:more\b.*?-->\s*)?<!--more.*?-->\s*(?:<!-- /wp:more -->\s*)?", re.S)
 _INNER_MORE = re.compile(r"<!--more.*?-->", re.S)
 _NEXT = re.compile(r"(?:<!-- wp:nextpage\b.*?-->\s*)?<!--nextpage-->(?:\s*<!-- /wp:nextpage -->)?", re.S)
@@ -149,8 +151,12 @@ def _kind(piece: str) -> str:
             return MUST
         elif name in _SOFT_TAGS:
             soft = True
-        elif name not in _TAGS or name in ("div", "a") and _HOOK.search(piece, a, b) or not heading and _ID.search(piece, a, b):
+        elif name not in _TAGS or name in ("div", "a", "blockquote") and _HOOK.search(piece, a, b) or not heading and _ID.search(piece, a, b):
             return MUST  # у заголовков id ставят оглавления
+        elif _BUTTON.search(piece, a, b):
+            return MUST  # кнопка темы из простого слова: окно откроет скрипт
+        elif name == "blockquote" and _POSTED.search(piece, a, b):
+            return MUST
         elif name == "a" and kind == "open" and _POPUP.match(piece[a:b]):
             return MUST
         elif name in ("div", "span"):
@@ -217,35 +223,74 @@ def inserts(raw: str) -> list[dict]:
     return [{"n": n, "what": _what(raw[p.start:p.end]), "must": p.kind == MUST} for n, p in enumerate(kept, 1)]
 
 
+# Слова сайта в Markdown: знак, который прочтется разметкой, получает косую черту. «60*40» и «а_б» разметкой не бывают
+_SIGNS = re.compile(r"[`<]|(?<!\d)\*|\*(?!\d)|(?<!\w)_|_(?!\w)|~(?=~)|(?<=~)~|\](?=[(:\[]|\Z)|&(?=#?\w*(?:;|\Z))|\\")
+_STARTS = re.compile(r"[#>=|]|[:-](?=[\s:|-]|$)|\+(?=\s|$)|\d{1,9}(?=[.)](?:\s|$))")
+
+
+def _escaped(words: str) -> str:
+    """Внутри голого адреса косая черта стала бы его частью: адрес, где есть что закрывать, ставим в <>."""
+    out = ""
+    for piece in re.split(r"(https?://[^\s<>]+<?)", words, flags=re.I):
+        safe = _SIGNS.sub(r"\\\g<0>", piece)
+        if safe != piece and re.match("https?://", piece, re.I):
+            safe = "<%s>%s" % (piece.rstrip("<"), "\\<" * piece.endswith("<"))
+        out += safe
+    return out
+
+
+def _line_starts(md: str) -> str:
+    """Начало строки, похожее на заголовок, список, цитату или черту, остается словами."""
+    out = []
+    for line in md.split("\n"):
+        if m := _STARTS.match(line):
+            line = line[:m.end()] + "\\" + line[m.end():] if m.group()[0].isdigit() else "\\" + line
+        out.append(re.sub(r"(?<=\s)#+$", r"\\\g<0>", line))  # решетки в конце заголовка Markdown убирает
+    return "\n".join(out)
+
+
+def _target(href: str) -> str:
+    href = re.sub(r"&(?=#?\w+;)|[\\<>]", r"\\\g<0>", href.strip()).replace(" ", "%20")
+    return "<%s>" % href if re.search(r"[()<>\\]", href) else href
+
+
 class _Blocks(HTMLParser):
-    """Простой текст строками для показа: заголовок, абзац, пункт списка, цитата. Ссылка видна вместе с адресом. mark: чем
-    такая строка начинается в Markdown (уровень заголовка, вид и вложенность списка)."""
+    """Простой текст строками для показа: заголовок, абзац, пункт списка, цитата. Ссылка видна вместе с адресом. Рядом то же
+    разметкой Markdown (md), чем строка начинается (mark) и вложенность пункта (depth): из них собирается заготовка."""
 
     def __init__(self, base: str):
         super().__init__(convert_charrefs=True)
         self.base, self.mark = base, ""
         self.lists: list[str] = []
         self.out: list[dict] = []
-        self.kind, self.text, self.quote = "p", "", 0
-        self.links: list[tuple[int, str]] = []
+        self.kind, self.text, self.md, self.quote = "p", "", "", 0
+        self.links: list[tuple[int, int, str]] = []
 
     def flush(self):
-        text = "\n".join(filter(None, (" ".join(line.split()) for line in self.text.split("\x00"))))
+        text, md = ("\n".join(filter(None, (" ".join(line.split()) for line in s.split("\x00")))) for s in (self.text, self.md))
         if text:
             kind = "quote" if self.quote and self.kind == "p" else self.kind
-            self.out.append({"kind": kind, "text": text, "mark": "> " if kind == "quote" else self.mark})
-        self.kind, self.text, self.links, self.mark = "p", "", [], ""
+            self.out.append({"kind": kind, "text": text, "md": _line_starts(md), "mark": "> " if kind == "quote" else self.mark,
+                             "depth": max(0, len(self.lists) - 1)})
+        self.kind, self.text, self.md, self.links, self.mark = "p", "", "", [], ""
+
+    def edge(self, tag):
+        """Адрес кончился на теге внутри строки: дальше может стоять знак, который иначе прочтется частью адреса."""
+        if not self.links and tag != "br" and tag not in wl._BLOCKS:
+            self.md = re.sub(r"(?<![^\\]\]\()(https?://[^\s<>\x00]+)\Z", r"<\1>", self.md, flags=re.I)
 
     def handle_starttag(self, tag, attrs):
+        self.edge(tag)
         if tag == "br":
             self.text += "\x00"
+            self.md += "\x00"
         elif tag == "a":
             href = dict(attrs).get("href") or ""
             try:  # «uslugi/kuhni» и «?p=12» без адреса записи ничего не значат
                 href = urljoin(self.base, href) if href and href[0] not in "/#" else href
             except ValueError:
                 pass
-            self.links.append((len(self.text), href))
+            self.links.append((len(self.text), len(self.md), href))
         elif tag in wl._BLOCKS or tag == "pre":
             if tag != "p" or self.kind != "li" or self.text.strip():  # <li><p>: это все еще пункт
                 self.flush()
@@ -253,15 +298,18 @@ class _Blocks(HTMLParser):
             if tag in ("ul", "ol"):
                 self.lists.append("1. " if tag == "ol" else "- ")
             elif tag == "li":
-                self.kind, self.mark = "li", "    " * (len(self.lists) - 1) + (self.lists or ["- "])[-1]
+                self.kind, self.mark = "li", (self.lists or ["- "])[-1]
             elif re.fullmatch("h[1-6]", tag):
                 self.kind, self.mark = "h", "#" * max(2, int(tag[1])) + " "
 
     def handle_endtag(self, tag):
+        self.edge(tag)
         if tag == "a" and self.links:
-            at, href = self.links.pop()
+            at, md, href = self.links.pop()
             if href and self.text[at:].strip():
                 self.text = "%s[%s](%s)" % (self.text[:at], self.text[at:], href)
+                words = re.sub(r"(?<!\\)[\[\]]", r"\\\g<0>", self.md[md:])
+                self.md = "%s[%s](%s)" % (self.md[:md], words, _target(href))
         elif tag in wl._BLOCKS or tag == "pre":
             self.flush()
             self.quote = max(0, self.quote - (tag == "blockquote"))
@@ -270,10 +318,34 @@ class _Blocks(HTMLParser):
 
     def handle_data(self, data):
         self.text += data
+        self.md += _escaped(data)
 
 
-def outline(raw: str, base: str = "") -> list[dict]:
-    """Текст для показа рядом: [{"kind": h, p, li, quote, insert или more, "text", "mark" у слов, "n" у вставки}]."""
+def outline(raw: str) -> list[dict]:
+    """Текст для показа рядом: [{"kind": h, p, li, quote, insert или more, "text", "n" у вставки}]."""
+    return [{k: line[k] for k in ("kind", "text", "n") if k in line} for line in _lines(raw, "")]
+
+
+def draft(raw: str, base: str) -> str:
+    """Прежний текст заготовкой нового в Markdown: без правок дает те же слова, вставки на своих местах."""
+    out, depth = "", -1  # depth: вложенность прошлого пункта, глубже чем на один следующий не бывает
+    for line in _lines(raw, base):
+        if line["kind"] == "more":
+            continue
+        if line["kind"] == "insert":
+            text = "{{вставка %d}}" % line["n"]
+        else:
+            text = line["mark"] + line["md"].replace("\n", " " if line["kind"] == "h" else "  \n")
+        gap, last = "\n\n", depth
+        depth = -1
+        if line["kind"] == "li":
+            gap, depth = "\n" if last >= 0 else "\n\n", min(line["depth"], last + 1)
+            text = "    " * depth + text
+        out += gap + text
+    return out.strip()
+
+
+def _lines(raw: str, base: str) -> list[dict]:
     out: list[dict] = []
     n = 0
     for part in parts(raw):
@@ -319,7 +391,7 @@ def open_place(text: str, at: int) -> bool:
     before = text[:at]
     if _REST.search(_MARKS.sub("", before)):
         return False
-    opened = {"a": 0, "button": 0}
+    opened = {"a": 0, "button": 0, "form": 0}
     for m in _MARKS.finditer(before):
         name = (m.group(2) or "").lower()
         close = m.group().startswith("</")
@@ -332,9 +404,10 @@ def open_place(text: str, at: int) -> bool:
 
 def _html(draft: str) -> str:
     """Markdown сотрудника в HTML, который WordPress оставит «Автору» как есть."""
-    targets = re.findall(r"\]\(\s*<?([^)\s>]*)", re.sub(r"(`+).*?\1", "", draft, flags=re.S))
+    targets = re.findall(r"(?<!\\)\]\(\s*<?([^)\s>]*)", re.sub(r"\\`|<https?://[^\s<>]*>|(`+).*?\1", " ", draft, flags=re.S))
     if any(u and (not safe_url(u) or u[0] in "/#" and ":" in u) for u in targets):
         raise PageFileError("draft_link")  # tg:, viber: и подобное WordPress «Автору» не сохранит
+    draft = re.sub(r"\\.|<https?://[^\s<>]*>|(`+).*?\1|(?<=\d)\*(?=\d)", lambda m: "\\*" if m.group() == "*" else m.group(), draft, flags=re.S)  # 60*40*20 это размер
     out = render_markdown(draft)
     out = re.sub(r"(<h[1-6]) id=\"[^\"]*\"", r"\1", out)  # такой же id бывает у формы или виджета прежнего текста
     out = re.sub(r"(</?)h1>", r"\1h2>", out)  # h1 на странице уже есть: это заголовок записи
@@ -411,7 +484,8 @@ def rewrite(raw: str, draft: str) -> Rewrite:
         else:
             out += [*([{"text": glue}] if glue else []),
                     {"at": len(raw[:item.start].encode()), "len": len(piece.encode())}]
-    if len(out) > _PARTS or _rich(after) != _rich(raw) or _must(after) != _must(raw):
+    taken = sorted(mark for item in line if isinstance(item, Part) for mark in _rich(raw[item.start:item.end]))
+    if len(out) > _PARTS or not _rich(after) == _rich(raw) == taken or _must(after) != _must(raw):
         raise PageFileError("unclear_body")
     if len(after.encode()) > page_links.MAX_BYTES:
         raise PageFileError("draft_long")

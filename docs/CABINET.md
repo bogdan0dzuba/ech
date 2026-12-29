@@ -2350,7 +2350,7 @@ GA4: текущий день;
   Поддержке (решение 110) `auto` всегда `false`, а в `journal` нет строк о предложении, согласии, начале возврата и смене разрешения.
   В `edits` последние 200 правок.
   Правки старых записей в `edits` помечены `old: true`; клиент видит только те, по которым уже шла запись на сайт, и может вернуть прежнее.
-  Прежний и новый текст статьи: отдельный GET `/api/site/edit/{id}/text`, `no-store`, ответ `{before, after, dropped, moved}` (решение 1892): строки `{kind (h, p, li, quote, insert, more), text, mark, n}` без разметки сайта, что убрано и что встало в конец; правка другого вида, чужая или еще не дошедшая до сайта: 404.
+  Прежний и новый текст статьи: отдельный GET `/api/site/edit/{id}/text`, `no-store`, ответ `{before, after, dropped, moved}` (решение 1892): строки `{kind (h, p, li, quote, insert, more), text, n}` без разметки сайта, что убрано и что встало в конец; правка другого вида, чужая или еще не дошедшая до сайта: 404.
   POST reject: из `proposed`.
   Ошибки в виде `{"error": код}`.
 - **PUT /api/site/edit/old-posts**
@@ -2368,7 +2368,7 @@ GA4: текущий день;
   Место в тексте выбирает сервер; место, которое сотрудник отклонил, второй раз не предлагает.
   В `edits` у ссылки поле `link {url, title, words, before, after, line}` (`line`: ссылка встанет отдельным абзацем «Читайте также» после абзаца `before`, иначе ею станут слова между `before` и `after`), у остальных правок `link: null`.
   Отказы ссылки: 422 `bad_target`, `same_page`, остальные 409: `target_foreign`, `target_query`, `target_home`, `target_not_found` (не опубликованная запись и не страница), `target_protected` (под паролем), `ambiguous_target`, `already_linked`, `plugin_old` (плагин старше 1.3.0 или подключен не его кнопкой), `builder` (страницу собрал конструктор), `text_unclear`, `text_not_used` (на странице другой текст), `unclear_body`, `too_big`, `no_place`, `no_more_places`.
-  `field: "text"`: value это новый текст статьи в Markdown, до 100 000 знаков (решение 1892). Прежний показывает POST `/api/admin/clients/{id}/site-edit/text` `{url}`: `{url, title, words, blocks, inserts [{n, what, must}], min, max}`, сайт только читаем.
+  `field: "text"`: value это новый текст статьи в Markdown, до 100 000 знаков (решение 1892). Прежний показывает POST `/api/admin/clients/{id}/site-edit/text` `{url}`: `{url, title, words, blocks, draft (прежний текст в Markdown: без правок дает те же слова), inserts [{n, what, must}], min, max}`, сайт только читаем.
   Строка `{{вставка N}}` ставит видео, форму или картинку прежнего текста на место; обязательная без места встает в конец.
   Оба текста до согласия: GET `/api/admin/clients/{id}/site-edit/{edit}/text`, договор как у владельца.
   Отказы текста: 422 `draft_short`, `draft_long`, `draft_images`, `draft_link`, `insert_place`, `insert_unknown`; 409 `text_permission` (владелец не принял новый текст разрешения), `text_off` (отметку в плагине не сохраняли после обновления), `text_plugin_old` (плагин старше 1.6.0), `text_in_blocks`, `no_text`, `builder`, `text_not_used`, `text_unclear`, `unclear_body`, `too_big`.

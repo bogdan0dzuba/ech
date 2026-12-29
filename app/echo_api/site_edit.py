@@ -851,7 +851,8 @@ def read_text(db: Session, *, client_id, site: Site | None, url, editor) -> dict
         finally:
             _note_read(db, client_id, site.id)
     return {"url": st.link, "title": html.unescape(st.title), "words": wp_text.words(st.content),
-            "blocks": wp_text.outline(st.content, st.link), "inserts": wp_text.inserts(st.content),
+            "blocks": wp_text.outline(st.content), "draft": wp_text.draft(st.content, st.link),
+            "inserts": wp_text.inserts(st.content),
             "min": wp_text.TEXT_MIN, "max": wp_text.TEXT_MAX}
 
 

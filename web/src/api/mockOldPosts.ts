@@ -15,12 +15,12 @@ export const demoOldPosts = (over: Partial<SiteEditState> = {}): SiteEditState =
   posts: [], edits: [demoOldEdit()], journal: [], old: { open: true, enabled: true, allowed: true, auto: true, text: true }, ...over,
 });
 
-const block = (kind: OldTextBlock["kind"], text: string, n = 0): OldTextBlock => ({ kind, text, n, mark: { h: "## ", li: "- ", quote: "> " }[kind as string] ?? "" });
+const block = (kind: OldTextBlock["kind"], text: string, n = 0): OldTextBlock => ({ kind, text, n });
 const VIDEO = "видео (www.youtube.com)";
 const FORM = "форма";
 const PHOTO = "картинка (example.ru)";
 export const demoOldText: OldText = {
-  url: `${SITE}/kak-vybrat-kuhnyu/`, title: "Кухни", words: 27, min: 500, max: 100000,
+  url: `${SITE}/kak-vybrat-kuhnyu/`, title: "Кухни", words: 27, draft: "Наша компания предлагает кухни на любой вкус. Мы работаем давно и делаем хорошо.\n\n{{вставка 1}}\n\nСмотрите видео о том, как собирают кухню.\n\n{{вставка 2}}\n\nЗвоните, мы ответим на вопросы.\n\n{{вставка 3}}", min: 500, max: 100000,
   blocks: [
     block("p", "Наша компания предлагает кухни на любой вкус. Мы работаем давно и делаем хорошо."),
     block("insert", PHOTO, 1), block("p", "Смотрите видео о том, как собирают кухню."), block("insert", VIDEO, 2),

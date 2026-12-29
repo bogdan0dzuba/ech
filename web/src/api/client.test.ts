@@ -62,15 +62,15 @@ describe("боевой клиент API", () => {
   });
 
   it("новый текст старой записи: адреса запросов, непонятное в ответе показывается простым текстом", async () => {
-    const f = vi.fn().mockImplementation(async () => json({ url: "https://shop.ru/a/", title: "А", words: 7, min: 500, max: 100000, blocks: [{ kind: "h", text: "Т", mark: "### " }, { kind: "script", text: "x" }], inserts: [{ n: 1, what: "видео" }, { n: 2, what: "картинка", must: false }] }));
+    const f = vi.fn().mockImplementation(async () => json({ url: "https://shop.ru/a/", title: "А", words: 7, draft: "## Т", min: 500, max: 100000, blocks: [{ kind: "h", text: "Т" }, { kind: "script", text: "x" }], inserts: [{ n: 1, what: "видео" }, { n: 2, what: "картинка", must: false }] }));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
     const own = api.clientOldPosts("c 1");
     expect(await own.readOldPost("https://shop.ru/a/")).toEqual({
-      url: "https://shop.ru/a/", title: "А", words: 7, min: 500, max: 100000, inserts: [{ n: 1, what: "видео", must: true }, { n: 2, what: "картинка", must: false }],
-      blocks: [{ kind: "h", text: "Т", mark: "### ", n: 0 }, { kind: "p", text: "x", mark: "", n: 0 }],
+      url: "https://shop.ru/a/", title: "А", words: 7, draft: "## Т", min: 500, max: 100000, inserts: [{ n: 1, what: "видео", must: true }, { n: 2, what: "картинка", must: false }],
+      blocks: [{ kind: "h", text: "Т", n: 0 }, { kind: "p", text: "x", n: 0 }],
     });
     f.mockImplementation(async () => json({ before: [{ kind: "insert", text: "видео", n: 2 }], after: "x", dropped: ["картинка", 1] }));
-    const pair = { before: [{ kind: "insert", text: "видео", mark: "", n: 2 }], after: [], dropped: ["картинка"], moved: [] };
+    const pair = { before: [{ kind: "insert", text: "видео", n: 2 }], after: [], dropped: ["картинка"], moved: [] };
     expect([await own.oldPostText("o 1"), await api.getSiteEditText("o 1")]).toEqual([pair, pair]);
     expect(f.mock.calls.map(([url, init]) => [init.method, url, init.body && JSON.parse(init.body)])).toEqual([
       ["POST", "https://api.test/api/admin/clients/c%201/site-edit/text", { url: "https://shop.ru/a/" }],

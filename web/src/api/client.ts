@@ -3206,14 +3206,14 @@ export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
 const TEXT_KINDS: OldTextBlock["kind"][] = ["h", "p", "li", "quote", "insert", "more"];
 const objects = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.map(asObj) : []);
 const textBlocks = (v: unknown): OldTextBlock[] =>
-  objects(v).map((o) => ({ kind: TEXT_KINDS.includes(o.kind as OldTextBlock["kind"]) ? (o.kind as OldTextBlock["kind"]) : "p", text: str(o.text), mark: str(o.mark), n: count(o.n) }));
+  objects(v).map((o) => ({ kind: TEXT_KINDS.includes(o.kind as OldTextBlock["kind"]) ? (o.kind as OldTextBlock["kind"]) : "p", text: str(o.text), n: count(o.n) }));
 const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /** Прежний текст старой записи WordPress (Issue #1590). */
 export function normalizeOldText(raw: unknown): OldText {
   const o = asObj(raw);
   return {
-    url: str(o.url), title: str(o.title), words: count(o.words), blocks: textBlocks(o.blocks), min: count(o.min), max: count(o.max),
+    url: str(o.url), title: str(o.title), words: count(o.words), blocks: textBlocks(o.blocks), draft: str(o.draft), min: count(o.min), max: count(o.max),
     inserts: objects(o.inserts).map((x) => ({ n: count(x.n), what: str(x.what), must: x.must !== false })),
   };
 }

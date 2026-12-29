@@ -1,11 +1,11 @@
 import { useState } from "react";
 import type { OldText } from "../api/types";
-import { draftOf, OldTextBlocks } from "../screens/OldTextView";
+import { OldTextBlocks } from "../screens/OldTextView";
 
 /** Новый текст старой записи: сотрудник видит прежний рядом и пишет свой (Issue #1590, этап 4). */
 export function OldPostDraft({ old, value, onChange }: { old: OldText; value: string; onChange: (value: string) => void }) {
   const [asked, setAsked] = useState(false);
-  const base = () => { setAsked(false); onChange(draftOf(old.blocks)); };
+  const base = () => { setAsked(false); onChange(old.draft); };
   const length = value.trim().length;
   const must = old.inserts.filter((x) => x.must);
   const soft = old.inserts.filter((x) => !x.must);

@@ -84,10 +84,12 @@ WORDS = {
     "format": "Ответ должен быть одним объектом JSON с полями post и invite, без пояснений и хештегов.",
 }
 _YO = str.maketrans("ёЁ", "еЕ")  # в текстах сервиса буквы «ё» нет
-# «120-60-75 см», «размер 120-60-75». Без «см» и слова «размер» число от телефона не отличить: прячем
-_SIZE = re.compile(r"(?:(?<![\w+)/@.=-])(?<!\d[ \t])(?<!\)[ \t])(\d{2,3})-(\d{2,3})-(\d{2,3})(?=[ \t]*(?:см|мм)\b)"
-                   r"|(?i:(?<=размер )|(?<=размеры )|(?<=размером )|(?<=размер: )|(?<=габариты ))"
-                   r"(\d{2,3})-(\d{2,3})-(\d{2,3})(?![\w-]))")
+# размер «120-60-75» похож на телефон и на дату. Сомнение в пользу метки: см. _size
+_SIZE = re.compile(r"(?<![\w+)/@.=-])(\d{2,3})-(\d{2,3})-(\d{2,3})(?![\d-])")
+_SIZE_WORD = re.compile(r"(?i)\b(?:размер|габарит)\w*:?[ \t]{1,2}\Z")
+_SIZE_UNIT = re.compile(r"[ \t]*(?:см|мм)\b(?!\.\s*[а-яёa-z])")  # «см. сайт» это «смотри»
+_NOT_SIZE = re.compile(r"(?i)тел|моб|звон|номер|набер|ватсап|вотсап|whats|вайбер|viber|телег|связ|контакт|факс"
+                       r"|пиш|запис|родил|рожд|снилс|паспорт|инн|карт|сч[её]т|\d[\W_]*\Z")
 _HASHTAG = re.compile(r"(?<![\w/&])#\w+")
 NETS = {"tg": "Telegram", "vk": "ВКонтакте", "threads": "Threads"}
 
@@ -128,6 +130,16 @@ class Outcome:
 # ---------- просьба ----------
 
 
+def _size(m: re.Match) -> str:
+    """«120-60-75 см» и «размер 120-60-75» пишем через знак умножения, иначе число спрячется и в пост не попадет.
+    Рядом слово о телефоне или дате, другая цифра, похоже на дату: не трогаем, число станет меткой."""
+    before = m.string[max(0, m.start() - 60):m.start()]
+    named = _SIZE_WORD.search(before) or _SIZE_UNIT.match(m.string, m.end())
+    if not named or _NOT_SIZE.search(before) or int(m[1]) <= 31 and int(m[2]) <= 12:
+        return m[0]
+    return "×".join(m.groups())
+
+
 def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[str]]:
     """(просьба для нейросети, контакты по порядку меток). Адреса сайтов и ботов становятся КОНТАКТ1 и могут вернуться в
     призыв, личные данные становятся метками names. RewriteError: что исправить."""
@@ -152,8 +164,7 @@ def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[
         raise RewriteError("ask_personal", 400)
     for rule in (post_calls._ADDRESS, post_calls._MENTION):
         parts[::2] = [rule.sub(keep, part) for part in parts[::2]]
-    # размер пишем через знак умножения: похожий на телефон спрячется, и в пост его не поставить
-    parts[::2] = [_SIZE.sub(lambda m: "×".join(n for n in m.groups() if n), part) for part in parts[::2]]
+    parts[::2] = [_SIZE.sub(_size, part) for part in parts[::2]]
     try:
         return (names or labels.Labels()).hide("".join(parts), ask=True), contacts
     except labels.Leak:

@@ -65,6 +65,8 @@ test('сайт открыт для поиска, карта сайта толь�
     for (const u of urls) assert.match(robots(dir, `${u}index.html`), /^index, follow/, u);
     for (const u of ['kabinet/index.html', '404.html']) assert.match(robots(dir, u), /^noindex/, u);
     assert.match(read(dir, 'demo/index.html'), /noindex/);
+    assert.match(read(dir, 'demo/index.html'), /<meta name="description" content="[^"]{50,300}"/);
+    assert.match(read(dir, 'demo/index.html'), /<link rel="canonical" href="https:\/\/echo-ai\.tech\/demo\/"/);
     assert.ok(!urls.includes('kabinet/') && !urls.includes('demo/'));
   }
   const closed = build({ SITE_INDEX: '0' }).out;

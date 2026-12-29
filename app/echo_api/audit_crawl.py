@@ -824,6 +824,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         known = list(dict.fromkeys([home, *sitemap_list]))
         if dates:
             probe_result = {**probe_result, "lastmod": lastmod}
+    # что объявлено в карте: только по полностью прочитанной карте можно сказать «страницы в карте нет»
+    listed = {_page_key(u) for u in sitemap_list} if sitemap_list and sitemap_info.get("complete") else None
     entries = sitemap.get("entries") if isinstance(sitemap.get("entries"), int) else 0
     known = _reorder(order, known, probe_result)
     captures, captured_chars, reordered = [], 0, False
@@ -890,6 +892,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             skipped_robots += 1  # редирект внутри сайта привел на закрытый robots.txt адрес: страница не используется
             continue
         page = parse_page(response.url, response)
+        if listed is not None:
+            page["in_sitemap"] = _page_key(url) in listed or _page_key(response.url) in listed
         if profile and response.status < 400 and captured_chars < MAX_CAPTURE_RUN:
             item = page_capture.capture(response.url, response.status, response.text)
             item["cut"] = item["cut"] or response.truncated  # последняя строка могла прочитаться не до конца
@@ -999,13 +1003,15 @@ def _toggle_slash(url):
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
+def _page_key(u):
+    parts = urllib.parse.urlsplit(u)
+    host = (parts.hostname or "").lower()
+    return (host[4:] if host.startswith("www.") else host, parts.path.rstrip("/"), parts.query)
+
+
 def _same_page(a, b):
     """Адреса одной страницы с точностью до схемы, www и слеша в конце."""
-    def key(u):
-        parts = urllib.parse.urlsplit(u)
-        host = (parts.hostname or "").lower()
-        return (host[4:] if host.startswith("www.") else host, parts.path.rstrip("/"), parts.query)
-    return key(a) == key(b)
+    return _page_key(a) == _page_key(b)
 
 
 def _variants(fetch, pages, hosts, home_host, rules, pause, sleep):

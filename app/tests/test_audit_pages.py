@@ -119,3 +119,39 @@ def test_preview_summary_does_not_reveal_hidden_checks():
     assert top and all(t["id"] in shown or t["id"] in ap.PAGE_CHECK_IDS for t in top) and len(top) <= 3
     page_view = ac.pages(s, False)
     assert page_view["scope"] == "first_10" and all("pages" not in i for i in page_view["issues"])
+
+
+def test_noindex_outside_the_sitemap_is_a_notice_without_penalty():
+    """Вход и согласия закрыты нарочно и в карте не числятся: справка. Страница из карты или неизвестная карта: предупреждение."""
+    def one(*pages):
+        return next(i for i in ap.analyze(list(pages)) if i["id"] == "page_noindex")
+
+    notice = one(pg(1, noindex=True, in_sitemap=False), pg(2, noindex=True, in_sitemap=False), pg(3, in_sitemap=True))
+    assert notice["severity"] == "info" and notice["count"] == 2 and notice["title"] == ap.NOINDEX_UNLISTED_TITLE
+    assert one(pg(1, noindex=True, in_sitemap=True))["severity"] == "warning"
+    assert one(pg(1, noindex=True, in_sitemap=False), pg(2, noindex=True, in_sitemap=True))["severity"] == "warning"
+    assert one(pg(1, noindex=True, in_sitemap=True), pg(2, noindex=True, in_sitemap=False))["severity"] == "warning"
+    assert one(pg(1, noindex=True))["severity"] == "warning"  # карта не прочитана: намерение неизвестно
+    # другие пункты на странице вне карты остаются собой и снижают оценку, в том числе справки
+    other = ac.build(PROBE, crawl=crawl_of([pg(0, in_sitemap=True), pg(1, canonical=None, title=None, in_sitemap=False)]))
+    assert {i["id"]: i["severity"] for i in other["pages"]["issues"]} == {"title_missing": "error", "canonical_missing": "info"}
+    assert ac.summary(other, True)["scores"]["seo"]["value"] == 90
+
+    for in_sitemap, value, warnings, top in ((False, 100, 0, []), (True, 96, 1, ["page_noindex"])):
+        report = ac.build(PROBE, crawl=crawl_of([pg(0, in_sitemap=True), pg(1, noindex=True, in_sitemap=in_sitemap)]))
+        summary = ac.summary(report, True)
+        assert summary["scores"]["seo"]["value"] == value, in_sitemap
+        assert summary["counts"]["warnings"] == warnings
+        assert [t["id"] for t in summary["top_problems"]] == top
+
+
+def test_missing_h1_on_a_partly_read_page_is_no_data():
+    def ids(**kw):
+        return [i["id"] for i in ap.analyze([pg(1, **kw)])]
+
+    assert ids(h1=0, truncated=True) == []
+    assert ids(h1=0) == ["h1_missing"]
+    assert ids(h1=2, truncated=True) == ["h1_multiple"]
+    assert ids(h1=0, js_shell=True) == [] and "h1_missing" not in ids(h1=0, status=404)
+    # найденный h1 на обрезанной странице это данные: страница входит в число проверенных
+    assert ap.analyze([pg(1, h1=0), pg(2, truncated=True)])[0]["of"] == 2

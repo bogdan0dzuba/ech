@@ -414,3 +414,40 @@ def test_staff_crawl_stops_checking_robots_rules_on_a_huge_closed_site():
                          "https://shop.ru/robots.txt": (200, [("content-type", "text/plain")], "User-agent: *\nDisallow: /x/")})
     out = _dated(pages)
     assert (out["stop"], out["skipped_by_robots"], len(out["unread"])) == ("cap", ac.MAX_SITEMAP_URLS, 3000)
+
+
+def test_pages_know_whether_the_sitemap_declares_them():
+    """in_sitemap есть только по полностью прочитанной карте; www и слеш в конце страницу не меняют, адрес переадресации тоже."""
+    links = '<a href="/a/">a</a><a href="/closed">c</a>'
+    urls = ("https://shop.ru/", "https://www.shop.ru/a", "https://shop.ru/old", "https://shop.ru/new-form")
+    sm = "<urlset>%s</urlset>" % "".join("<url><loc>%s</loc></url>" % u for u in urls)
+    pages = {"https://shop.ru/sitemap.xml": (200, [], sm), "https://shop.ru/": (200, [], page(body=links)),
+             "https://shop.ru/a": (200, [], page()), "https://shop.ru/a/": (200, [], page()),
+             "https://shop.ru/closed": (200, [], page()), "https://shop.ru/old": (200, [], page()),
+             "https://shop.ru/new-form": (200, [], page())}
+    probe = dict(OK_PROBE, sitemap={"status": "ok", "exists": True, "url": "https://shop.ru/sitemap.xml", "entries": 4})
+
+    def got(site_pages, moved=None):
+        site = FakeSite(site_pages)
+
+        def fetch(url, limit):
+            response = site(url, limit)
+            response.url = (moved or {}).get(url, url)
+            return response
+
+        return {p.get("url"): p.get("in_sitemap") for p in ac.crawl(probe, fetch=fetch, sleep=lambda s: None)["pages"]}
+
+    # /old переехала на /moved (в карте старый адрес), /new-form открывается по адресу из карты после переадресации
+    seen = got(pages, {"https://shop.ru/old": "https://shop.ru/moved", "https://shop.ru/closed": "https://shop.ru/new-form"})
+    assert seen["https://shop.ru/"] is True and seen["https://shop.ru/a/"] is True and seen["https://shop.ru/moved"] is True
+    assert seen["https://shop.ru/new-form"] is True
+    assert got(pages)["https://shop.ru/closed"] is False
+    broken = dict(pages, **{"https://shop.ru/sitemap.xml": (500, [], "")})
+    assert set(got(broken).values()) == {None}
+    empty = dict(pages, **{"https://shop.ru/sitemap.xml": (200, [], "<urlset></urlset>")})
+    assert set(got(empty).values()) == {None}  # пустая карта ничего не объявляет: по ней намерение не видно
+    # карта прочитана не вся (вложенная не открылась): адреса из нее не повод считать остальные «вне карты»
+    part = "<sitemapindex><sitemap><loc>https://shop.ru/1.xml</loc></sitemap><sitemap><loc>https://shop.ru/2.xml</loc></sitemap></sitemapindex>"
+    half = dict(pages, **{"https://shop.ru/sitemap.xml": (200, [], part), "https://shop.ru/1.xml": (200, [], sm),
+                          "https://shop.ru/2.xml": (500, [], "")})
+    assert set(got(half).values()) == {None}

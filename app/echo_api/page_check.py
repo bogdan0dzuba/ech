@@ -224,8 +224,7 @@ class _Net:
         if got.status != 200:
             return got
         if url.endswith("/robots.txt"):
-            for value in site_probe.parse_robots(got.text)["sitemaps"]:
-                address = urllib.parse.urljoin(url, value)
+            for address in sm.declared(url.removesuffix("/robots.txt"), got.text):
                 self.declared.add(address)
                 self.foreign = self.foreign or host_of(address) != host_of(self.host)
             return got

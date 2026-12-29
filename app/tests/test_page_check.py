@@ -198,15 +198,28 @@ def test_every_project_is_read_at_its_own_address(quiet, db):
     other = clone(db, "sosed-3")
     db.execute(update(Site).where(Site.client_id == other).values(url="https://sosed.ru"))
     db.commit()
-    here, there = Site_("/", "/a/", answers={"/a/": reply(status=404)}), Site_("/", host="sosed.ru")
+    here, there = Site_("/", "/a/", answers={"/a/": reply(status=404)}), Site_(
+        "/", host="sosed.ru", answers={"/": reply(NOINDEX)})
     pc.run(session_factory(), sleep=lambda s: None,
            fetch=lambda url, limit: (here if "example.ru" in url else there)(url, limit))
-    assert ours(db, quiet) == {"not_found": 1} and ours(db, other) == {}
+    assert ours(db, quiet) == {"not_found": 1} and ours(db, other) == {"noindex": 1}
     box = Box()
     scan(box)
-    assert len(box.sent) == 1 and "example.ru" in box.sent[0]
+    assert "example.ru" in "".join(box.sent) and "sosed.ru" in "".join(box.sent)
     assert (row(db, quiet).subject, row(db, quiet).total) == ("example.ru", 2)
     assert (row(db, other).subject, row(db, other).total) == ("sosed.ru", 1)
+
+
+def test_real_requests_go_only_to_the_site_itself(quiet, db, monkeypatch):
+    site, hosts = Site_("/", "/a/", answers={"/a/": reply(status=404)}), set()
+
+    def get(self, url, limit):
+        hosts.add(self.allowed_hosts)
+        return site(url, limit)
+
+    monkeypatch.setattr(site_probe.Fetcher, "get", get)
+    assert pc.run(session_factory(), sleep=lambda s: None) == Counter(ok=1, pages=2)
+    assert ours(db, quiet) == {"not_found": 1} and hosts == {frozenset({"example.ru", "www.example.ru"})}
 
 
 def test_name_of_the_reason_is_not_hidden_for_a_client(quiet, db):
@@ -366,6 +379,7 @@ def test_wall_against_robots_is_not_a_breakage(quiet, db, status):
     ("/map.html", HTML % "", {"sitemap": None}), ("/map.txt", " ", {"sitemap": None}),
     ("/map.xml", "<urlset></urlset>", {"sitemap": None}),
     ("https://cdn.ru/map.xml\nSitemap: /none.html", None, {}),
+    ("https://[x/", None, {"sitemap": None}),  # строка не адрес: карты нет, проход не падает
 ])
 def test_declared_map_that_we_do_not_read_is_not_a_lost_map(quiet, db, where, body, found):
     site = Site_("/", robots=OPEN + "Sitemap: " + where, answers={where: reply(body or "", content_type="text/plain")})

@@ -388,6 +388,10 @@ def test_declined_channel_and_removed_file_give_no_announcement(db):
     db.commit()
     w.run(times=3)
     assert w.tg_row(declined) is None and w.tg_row(removed) is None
+    c.files_returned(db, w.cid, {"snyataya"}, w.clock())  # файл вернули: анонс уходит (Issue #707)
+    db.commit()
+    w.run()
+    assert w.tg_row(declined) is None and w.tg_row(removed) is not None
 
 
 def test_declined_channel_stays_declined_after_import_drops_the_text(db):

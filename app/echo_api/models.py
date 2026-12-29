@@ -2044,6 +2044,8 @@ class Article(Base):
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="in_review")
     brief_sha: Mapped[str] = mapped_column(String(64), default="")
+    # отпечаток цен брифа при приеме статьи (publishing/prices.py, Issue #388); пусто: от цен статья не зависит
+    price_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # коммит main: ech для публичных клиентов, ech-content для внешних (решение 83)
     merge_sha: Mapped[str] = mapped_column(String(40))

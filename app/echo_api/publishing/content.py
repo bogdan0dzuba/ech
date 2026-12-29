@@ -19,7 +19,7 @@ from echo_api import service_hold
 from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, Publication, Site
 from echo_api.models import now as utcnow
 
-from . import restore_guard
+from . import prices, restore_guard
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .marker import ARTICLE_URL_MARK, article_link, channel_key, host_belongs, render_variant, sha256_text
 
@@ -161,6 +161,25 @@ def site_started(db, article_id) -> bool:
     return _started(_pub(db, article_id, "site"))
 
 
+def out_of_reach(db: Session, client_id, article_id) -> bool:
+    """Статью уже не остановить: выход на сайт начат или ее текст выдан человеку для ручной публикации."""
+    site = _pub(db, article_id, "site")
+    return _started(site) or _shown(db, client_id, site)
+
+
+def _price_sha(db: Session, client_id, item) -> str | None:
+    """Отпечаток цен для принимаемого файла (prices.py). item: ImportedArticle или разобранный файл импорта."""
+    description = getattr(item, "meta_description", None) or getattr(item, "description", "")
+    return prices.sha_for(db, client_id, item.title, description, item.body_md or item.html,
+                          *(v.body for v in item.variants))
+
+
+def note_prices(db: Session, client_id, art, item) -> None:
+    """Статья в очереди принята до миграции 0170: берем цены этого дня, согласование не трогаем. Начатую не меняем."""
+    if art.price_sha is None and not site_started(db, art.id):
+        art.price_sha = _price_sha(db, client_id, item)
+
+
 def import_article(db: Session, client_id, item: ImportedArticle, *, now: datetime) -> ImportResult:
     """Правила раздела 6 CONTENT-QUALITY.md: тот же хеш ничего не делает; другой хеш до публикации возвращает статью
     в in_review и сбрасывает согласование статьи и всех вариантов; статья в publishing, unknown или published новый
@@ -185,7 +204,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
                       html_sha256=sha256_text(item.html), content_sha256=item.content_sha256, status="in_review", brief_sha=item.brief_sha,
                       meta_description=item.meta_description,
                       pr_number=item.pr_number, merge_sha=item.merge_sha, source="import",
-                      publish_after=item.publish_after, created_at=now,
+                      publish_after=item.publish_after, price_sha=_price_sha(db, client_id, item), created_at=now,
                       updated_at=now)
         db.add(art)
         db.flush()
@@ -218,7 +237,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.html_sha256 = sha256_text(item.html)
         art.brief_sha, art.pr_number, art.merge_sha = item.brief_sha, item.pr_number, item.merge_sha
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
-        art.publish_after = item.publish_after
+        art.publish_after, art.price_sha = item.publish_after, _price_sha(db, client_id, item)
         art.status, art.updated_at = "in_review", now
     else:
         if art.body_md != item.body_md:
@@ -231,6 +250,10 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
             # версию приняли, когда журнал не хранил категорию или коммит: файл в main тот же, дописываем
             audit(db, client_id, VERSION_RECORDED, role="system", object_id=art.id, now=now, sha=art.content_sha256,
                   merge_sha=art.merge_sha, ymyl=item.ymyl)
+        if art.withdrawn_at is not None:  # статью приняли заново: сверяем с ценами этого дня
+            art.price_sha = _price_sha(db, client_id, item)
+        else:
+            note_prices(db, client_id, art, item)
     readmitted = art.withdrawn_at is not None
     if site is not None and (site.merge_tries or 0) >= MERGE_STOPPED and (article_changed or readmitted):
         site.merge_tries = 0  # новый текст принят (публикация не начата): автослияние снова возможно
@@ -305,14 +328,14 @@ def _stop_auto_merge(db: Session, client_id, site, now: datetime, reason: str) -
 
 
 WITHDRAW_REASONS = {"draft": "draft_in_main", "file_removed": "file_removed_from_main", "month_cap": "month_cap",
-                    "brief_stale": "brief_stale"}  # причина снятия -> запись в журнале
+                    "brief_stale": "brief_stale", "price_changed": "price_changed"}  # причина снятия -> запись в журнале
 
 
 def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason: str = "draft") -> ImportResult:
     """В main у статьи `status: draft` (reason `draft`) или файла статьи в полном снимке каталога клиента больше нет
     (reason `file_removed`, Issue #619, аудит A12-01): прежняя согласованная версия больше не опубликована в main. То же, когда
     в main другая версия статьи, но принять ее нельзя: нет места в месяце (`month_cap`) или она написана не по текущему
-    брифу (`brief_stale`): прежний текст выйти не должен. Пока публикация сайта
+    брифу (`brief_stale`), и когда в брифе сменились цены (`price_changed`, prices.py): прежний текст выйти не должен. Пока публикация сайта
     не начата, у статьи ставится признак снятия `withdrawn_at`, согласование статьи и ее вариантов снимается (статья в
     in_review, событие в журнале), так что публикатор ее не берет. Пока признак стоит, статью нельзя согласовать
     (`approve_article`, `approve_variant`) и взять в публикацию (захват), даже если хеш содержимого прежний: право
@@ -349,22 +372,44 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason
 
 
 PUBLISHED_FILE_REMOVED = "article_file_removed_published"  # событие: файла вышедшей статьи нет в main (Issue #619)
+FILE_RETURNED = "article_file_returned"  # событие: файл вышедшей статьи снова в main (Issue #707)
+
+
+def published_file_gone():
+    """Условие на Article: файл вышедшей статьи убрали из main и не вернули (решает последнее из двух событий)."""
+    return select(AuditLog.action).where(
+        AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(Article.id, String),
+        AuditLog.action.in_((PUBLISHED_FILE_REMOVED, FILE_RETURNED))
+    ).order_by(AuditLog.id.desc()).limit(1).correlate(Article).scalar_subquery() == PUBLISHED_FILE_REMOVED
+
+
+def is_file_gone(db: Session, client_id, article_id) -> bool:
+    return db.scalar(select(Article.id).where(Article.id == article_id, Article.client_id == client_id,
+                                              published_file_gone())) is not None
+
+
+def files_returned(db: Session, client_id, present: set[str], now: datetime) -> None:
+    """Файлы вышедших статей снова в main (present: slug файлов снимка): о следующем удалении или переименовании скажем
+    заново (Issue #707). Сам возврат отказа не дает: на сайте ничего не меняется."""
+    lock_client(db, client_id)
+    for article_id in db.scalars(select(Article.id).where(Article.client_id == client_id, Article.slug.in_(present),
+                                                          published_file_gone()).order_by(Article.id)).all():
+        audit(db, client_id, FILE_RETURNED, role="system", object_id=article_id, now=now)
 
 
 def _file_removed_published(db: Session, client_id, art, now: datetime) -> ImportResult:
     """Файла вышедшей статьи нет в main (удалили или переименовали). С площадки ее никто не снимает, но человек должен
     узнать: переименование вышедшей это кандидат во вторую публикацию того же текста, а удаление значит «тему сняли».
     Первый такой импорт дает отказ (код 3) и событие в журнале, следующие молча пропускаются, чтобы не краснел каждый
-    импорт. Согласование не начатых вариантов каналов снимается (анонс снятой темы не уходит); если клиент согласует
-    вариант снова, следующий импорт снова снимет его и снова откажет. Признак `withdrawn_at` не ставится: вышедшая
-    статья остается в счетчиках пакета, результатах и блоге."""
+    импорт. Файл вернули и убрали снова: это новое событие и новый отказ (`files_returned`). Согласование не начатых
+    вариантов каналов снимается (анонс снятой темы не уходит), и пока файла нет, согласовать их нельзя
+    (`approve_variant`). Признак `withdrawn_at` не ставится: вышедшая статья остается в счетчиках пакета, результатах и
+    блоге."""
     variants = [v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))
                 if v.approved_sha256 is not None and not _started(_pub(db, art.id, v.channel))]
     for v in variants:
         v.approved_sha256, v.approved_at, v.approved_by, v.updated_at = None, None, None, now
-    seen = db.scalar(select(AuditLog.id).where(AuditLog.client_id == client_id, AuditLog.action == PUBLISHED_FILE_REMOVED,
-                                               AuditLog.object_id == str(art.id)).limit(1))
-    if seen is not None and not variants:
+    if is_file_gone(db, client_id, art.id) and not variants:
         return ImportResult("skipped", art.id, "file_removed_article_published")
     audit(db, client_id, PUBLISHED_FILE_REMOVED, role="system", object_id=art.id, now=now,
           variants_reset=[v.channel for v in variants])
@@ -494,6 +539,8 @@ def approve_variant(db: Session, client_id, article_id, channel: str, expected_s
     lock_client(db, client_id)
     withdrawn = db.scalar(select(Article.withdrawn_at).where(Article.id == article_id, Article.client_id == client_id))
     if withdrawn is not None:  # снятая статья: варианты тоже не согласуются до нового импорта (решение 84)
+        return False
+    if is_file_gone(db, client_id, article_id):  # файла вышедшей статьи нет в main: анонс снятой темы не нужен (#707)
         return False
     done = db.execute(
         update(ArticleVariant)
@@ -733,6 +780,12 @@ def article_ready(art: Article) -> None:
         raise ManualError("not_due", "дата выхода статьи по календарю еще не наступила")
 
 
+def prices_ready(db: Session, art: Article, post: str | None = None) -> None:
+    """Текст с прежней ценой человеку не выдаем, как и не отправляем сами (Issue #388). post: текст поста канала."""
+    if prices.changed(db, art) if post is None else prices.post_stale(db, art, post):
+        raise ManualError("price_changed", "цены в брифе сменились после приема статьи")
+
+
 def site_ready(db: Session, client_id, art: Article, *, sealing: bool = False) -> None:
     """Условия строки сайта, общие для `take` и выдачи текста: тот же стоп исходного среза, что у публикатора
     (решение 85, `site_baseline.publish_gate`), и запрет отправки после восстановления базы (решение 86): пока он
@@ -766,7 +819,10 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
     if pub.status != "pending":
         raise ManualError("not_pending", "строка уже не ждет публикации")
     article_ready(art)
+    shown = _shown(db, client_id, pub)  # текст уже у человека и мог выйти: отметить «вышло» можно и после смены цен
     if pub.channel == "site":
+        if not shown:
+            prices_ready(db, art)
         site_ready(db, client_id, art)  # срез, запрет после восстановления, хеш текста: те же условия, что у take
         return ManualMaterial(pub.id, art.id, "site", art.title, art.meta_description, art.html, art.html_sha256)
     var = db.get(ArticleVariant, pub.variant_id)
@@ -774,6 +830,8 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
     site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
     if var is None or var.approved_sha256 is None or var.approved_sha256 != var.content_sha256:
         raise ManualError("variant_not_approved", "вариант не согласован")
+    if not shown:
+        prices_ready(db, art, var.body)
     if sha256_text(var.body) != var.body_sha256:
         raise ManualError("text_changed", "текст варианта изменен мимо импорта")
     if site is None or site.status != "published" or not site.url:
@@ -802,6 +860,8 @@ def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: s
         raise ManualError("forbidden", "копирует человек")
     lock_client(db, client_id)
     material = manual_material(db, client_id, publication_id, secret=secret)
+    pub, art = _manual_row(db, client_id, publication_id)
+    prices_ready(db, art, None if pub.channel == "site" else material.body)  # и при повторной выдаче
     audit(db, client_id, "manual_text_shown", role=role, user_id=user_id, object_id=publication_id, now=now,
           channel=material.channel)
     return material
@@ -822,6 +882,7 @@ def take_manual(db: Session, client_id, publication_id, *, user_id, role: str, n
     if pub.mode == "manual":
         return False
     article_ready(art)
+    prices_ready(db, art)
     from echo_api import site_baseline  # внутри функции: site_baseline сам импортирует этот модуль
 
     site_ready(db, client_id, art, sealing=True)  # срез запечатывается навсегда, поэтому он последний
@@ -893,3 +954,31 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
         audit(db, client_id, "manual_published", role=role, user_id=user_id, object_id=publication_id, now=now,
               channel=material.channel)
     return bool(done)
+
+
+def undo_manual_published(db: Session, client_id, publication_id, *, reason: str, user_id, now: datetime) -> list[str]:
+    """Отменить ошибочную отметку «вышло» (Issue #426, п. 2): строка снова ждет человека, как до отметки. Только отметка
+    ручной публикации и только сотрудником с причиной; прежний адрес остается в журнале клиента. Публикатору строка не
+    возвращается: она в ручном режиме. Ответ: каналы, куда уже ушли посты этой статьи со ссылкой на отмененный адрес."""
+    # байт NUL и половину суррогатной пары база не примет
+    reason = " ".join(re.sub(r"[\x00-\x1f\x7f\ud800-\udfff]", " ", str(reason or "")).split())
+    if not reason:
+        raise ManualError("reason_required", "нужна причина отмены")
+    lock_client(db, client_id)
+    pub = db.scalar(select(Publication).where(Publication.id == publication_id, Publication.client_id == client_id)
+                    .execution_options(populate_existing=True))
+    if pub is None:
+        raise ManualError("not_found", "нет публикации")
+    if pub.mode != "manual" or pub.status != "published":
+        raise ManualError("not_marked", "отметки «вышло» у этой публикации нет")
+    audit(db, client_id, "manual_published_undone", role="admin", user_id=user_id, object_id=pub.id, now=now,
+          channel=pub.channel, reason=reason[:500], url=pub.url or "",
+          published_at=pub.published_at.isoformat() if pub.published_at else None)
+    pub.status, pub.url, pub.published_at, pub.published_sha256 = "pending", None, None, None
+    pub.attempt_started_at, pub.last_reason, pub.updated_at = None, "human:manual_undone", now
+    db.flush()
+    if pub.channel != "site":
+        return []
+    return sorted(db.scalars(select(Publication.channel).where(
+        Publication.article_id == pub.article_id, Publication.client_id == client_id, Publication.channel != "site",
+        Publication.status == "published")))

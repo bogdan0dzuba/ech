@@ -1,0 +1,537 @@
+"""Статья с прежней ценой сама не выходит (Issue #388, prices.py). Настоящий PostgreSQL, площадка поддельная."""
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select, text, update
+from test_manual_publication import take
+from test_publisher import (
+    T0,
+    Alerts,
+    FakeChannel,
+    FakeClock,
+    Platform,
+    Source,
+    approve,
+    consent,
+    make_client,
+    pub,
+    publisher,
+    sha,
+    variant,
+)
+from test_publishing_import import NOW, art, export_brief, run_import, write
+from test_repo_auto_merge import opened
+from test_site_repo_publisher import row
+
+from echo_api import articles_routes, brief
+from echo_api.models import Article, ArticleVariant, AuditLog, Brief, Client, Publication
+from echo_api.publishing import __main__ as cli
+from echo_api.publishing import content as c
+from echo_api.publishing import prices
+from echo_api.publishing import publisher as P
+
+OLD, NEW = "Кухня от 150 000 руб.", "Кухня от 170 000 руб."
+TEXT = "Кухня под ключ стоит от 150 000 рублей."
+
+
+def save(db, cid, price_note, **more):
+    """Клиент сохранил бриф, владелец одобрил и выгрузил его: возвращает brief_sha для карточки."""
+    data = {"company": "Кухни", "price_note": price_note, **more}
+    full = brief.public_full_sha(brief.public_text(data, brief.site_domain(db, cid)))
+    db.merge(Brief(client_id=cid, data=data, approved_sha=full, exported_sha=full))
+    export_brief(db, cid, sha=full)
+    return full
+
+
+def imp(db, cid, body=TEXT, slug="kak-vybrat", variants=(), now=T0):
+    r = c.import_article(db, cid, c.ImportedArticle(
+        slug=slug, title="Как выбрать кухню", html="<p>%s</p>" % body, body_md=body, content_sha256=sha(slug + body),
+        merge_sha="a" * 40, variants=tuple(variants), ymyl="нет"), now=now)
+    db.commit()
+    return r
+
+
+def ready(db, cid, **kw):
+    aid = imp(db, cid, **kw).article_id
+    approve(db, cid, aid)
+    return aid
+
+
+def go(clock=None, alerts=None, plat=None, **channels):
+    plat = plat or Platform()
+    channels = channels or {"site": FakeChannel(plat)}
+    report = publisher(Source(**channels), clock or FakeClock(), alerts, page_ok=lambda u: True).run_once()
+    return plat, report
+
+
+def state(db, aid):
+    a = db.get(Article, aid, populate_existing=True)
+    return a.status, a.approved_sha256 is not None, a.withdrawn_at is not None
+
+
+STOPPED, WAITING = ("in_review", False, True), ("approved", True, False)
+
+
+# ---------- что считается ценой ----------
+
+def test_price_sha_ignores_layout_and_sees_price():
+    base = {"price_note": "- Кухня от 150 000 руб.\n- Замер бесплатно"}
+    same = {"price_note": "\u2022 замер  бесплатно;\n\nКУХНЯ от 150\u00a0000 руб", "company": "Другой текст, 20 лет",
+            "tone": "Просто"}
+    assert prices.price_sha(base) == prices.price_sha(same)
+    for other in ({"price_note": "Кухня от 150 001 руб.\nЗамер бесплатно"}, {"price_note": "Кухня от 150 000 руб."},
+                  {**base, "services": "Шкаф 30 000 \u20bd"}, {}):
+        assert prices.price_sha(other) != prices.price_sha(base), other
+    assert prices.price_sha({"company": "Работаем 20 лет, 5 тыс. клиентов", "price_note": "  \n"}) is None
+    assert prices.price_sha(None) is None
+
+
+@pytest.mark.parametrize("words,found", [
+    ("Стоит 150 000 рублей", True), ("от 5000 \u20bd", True), ("за 90 $ в месяц", True), ("обойдется в 200 тыс.", True),
+    ("Цена зависит от размера.\nНапример, 3 метра", True), ("Скидка 10%", True), ("Кухня обойдется в 150000", True),
+    ("Замер бесплатный", True), ("Стоимость зависит от размера", False), ("Высота 90 см, 3 ряда", False),
+    ("Работаем с 2015 года", False), ("О цене скажет мастер.\n\nВысота 90 см", False), ("", False), (None, False),
+    ("Замерить 10 раз", False),
+])
+def test_mentions(words, found):
+    assert prices.mentions(words, prices.price_lines({"price_note": OLD + "\nс 2015 года\nзамер бесплатно"})) is found
+
+
+def test_free_is_a_price_only_when_brief_says_so():
+    assert prices.mentions("Доставка бесплатно", ["кухня 5 руб"]) is False
+
+
+# ---------- публикатор ----------
+
+def test_changed_price_drops_approval_and_article_does_not_go(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid)
+    alerts = Alerts()
+    later = ready(db, cid, slug="pozzhe")
+    db.get(Article, later).publish_after = T0 + timedelta(days=9)
+    db.commit()
+    save(db, cid, NEW)
+    plat, report = go(alerts=alerts)
+    assert pub(db, later).last_reason == "" and not pub(db, later).alert_pending and state(db, later) == WAITING
+    assert plat.calls == 0 and report.counts["price_changed"] == 1
+    assert state(db, aid) == STOPPED
+    assert (pub(db, aid).status, pub(db, aid).last_reason) == ("pending", "price_changed")
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "article_withdrawn"))
+    assert log.detail["reason"] == "price_changed" and log.detail["was_approved"]
+    assert len(alerts) == 1 and "kuhni/kak-vybrat" in alerts[0] and "сменились цены" in alerts[0]
+    go(alerts=alerts)
+    assert len(alerts) == 1  # об одной остановке сказано один раз
+    # согласовать прежний текст нельзя, новый по новым ценам выходит
+    assert not c.approve_article(db, cid, aid, art(db).content_sha256, user_id=None, role="client", now=T0)
+    db.rollback()
+    assert imp(db, cid, body="Кухня от 170 000 рублей.").status == "updated"
+    approve(db, cid, aid)
+    assert go()[0].calls == 1 and pub(db, aid).status == "published"
+
+
+def test_price_check_leaves_others_alone(db):
+    """Прежние цены, текст без цен, бриф без цен, другая правка брифа и сосед: статьи выходят."""
+    cid, other = make_client(db), make_client(db, slug="sosed", site="https://sosed.ru")
+    imp(db, cid, slug="do-brifa")  # брифа еще нет: сверять не с чем
+    save(db, cid, OLD)
+    save(db, other, OLD)
+    for slug, body in (("bez-ceny", "Как выбрать фасады кухни."), ("sosed", TEXT)):
+        ready(db, other if slug == "sosed" else cid, slug=slug, body=body)
+    assert {a.slug: a.price_sha is not None for a in db.scalars(select(Article))} == {
+        "do-brifa": False, "bez-ceny": False, "sosed": True}
+    save(db, cid, NEW)
+    save(db, other, OLD, tone="Просто", services="Кухни на заказ")
+    plat, _ = go()
+    assert plat.calls == 2
+
+
+def test_price_is_checked_even_if_brief_is_not_approved_yet(db):
+    """Правка цены действует сразу после сохранения, до просмотра и выгрузки брифа."""
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid)
+    db.get(Brief, cid).data = {"company": "Кухни", "price_note": NEW}
+    db.commit()
+    assert go()[0].calls == 0 and state(db, aid) == STOPPED
+
+
+def test_auto_accepted_article_is_stopped_before_acceptance(db, monkeypatch):
+    """Статью примет система: с прежней ценой она ее не принимает и не отправляет."""
+    from echo_api.publishing import service_publication
+
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = imp(db, cid).article_id
+    monkeypatch.setattr(service_publication, "candidate", lambda now: Article.id == aid)
+    save(db, cid, NEW)
+    assert go()[0].calls == 0
+    assert state(db, aid) == STOPPED
+
+
+def test_not_due_article_waits_untouched(db):
+    """Клиент мог поправить цену и вернуть ее: статью с датой позже снимаем не раньше срока."""
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid)
+    db.get(Article, aid).publish_after = T0 + timedelta(days=2)
+    db.commit()
+    save(db, cid, NEW)
+    go()
+    assert state(db, aid) == WAITING
+    save(db, cid, OLD)
+    assert go(FakeClock(T0 + timedelta(days=3)))[0].calls == 1
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_possible_post_is_reconciled_first(db, found):
+    """Прошлая отправка могла дойти: сначала сверка. Пост нашелся: статья вышла; нет: остановка следом."""
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid)
+    plat, clock = Platform(), FakeClock()
+    p = pub(db, aid)
+    if found:
+        plat.add(p.idempotency_key)
+    p.maybe_posted, p.reconcile_first, p.attempt_started_at = True, True, T0 - timedelta(days=2)
+    db.commit()
+    save(db, cid, NEW)
+    go(clock, plat=plat)
+    clock.advance(minutes=10)
+    go(clock, plat=plat)
+    assert plat.calls == 0
+    assert pub(db, aid).status == ("published" if found else "pending")
+    assert state(db, aid) == (WAITING if found else STOPPED)
+
+
+def test_possible_post_without_reconcile_goes_to_human(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid)
+    p = pub(db, aid)
+    p.maybe_posted, p.reconcile_first = True, True
+    db.commit()
+    save(db, cid, NEW)
+    plat = Platform()
+    alerts = Alerts()
+    go(plat=plat, alerts=alerts, site=FakeChannel(plat, auto=False))
+    p = pub(db, aid)
+    assert (plat.calls, p.status, p.needs_human, p.last_reason) == (0, "failed", True, "price_changed")
+    assert len(alerts) == 1
+
+
+def test_price_changed_between_claim_and_send(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid)
+
+    class Late(FakeChannel):
+        def reconcile(self, item, **kw):
+            save(db, cid, NEW)
+            return super().reconcile(item, **kw)
+
+    p = pub(db, aid)
+    p.maybe_posted, p.reconcile_first, p.attempt_started_at = True, True, T0 - timedelta(days=2)
+    db.commit()
+    plat = Platform()
+    go(plat=plat, site=Late(plat))
+    assert plat.calls == 0 and pub(db, aid).status == "pending"
+
+
+# ---------- посты каналов ----------
+
+@pytest.mark.parametrize("post,status", [("От 150 000 рублей {{article_url}}", "failed"),
+                                         ("Как выбрать {{article_url}}", "published")])
+def test_post_with_old_price_is_not_sent(db, post, status):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    user = consent(db, cid)
+    aid = ready(db, cid, variants=[variant("tg", post)])
+    v = db.scalar(select(ArticleVariant))
+    assert c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=user, role="client", now=T0)
+    db.commit()
+    assert go()[0].calls == 1
+    save(db, cid, NEW)
+    plat = Platform()
+    go(tg=FakeChannel(plat, channel="tg", auto=False))
+    p = pub(db, aid, "tg")
+    assert p.status == status and plat.calls == (status == "published")
+    assert pub(db, aid).status == "published" and state(db, aid) == WAITING  # вышедшую статью не трогаем
+
+
+def test_post_waits_together_with_its_stopped_article(db):
+    """Статья еще не вышла: останавливается она, а пост не становится «не вышел» и ждет новой версии."""
+    cid = make_client(db)
+    save(db, cid, OLD)
+    user = consent(db, cid)
+    aid = ready(db, cid, variants=[variant("tg", "От 150 000 рублей {{article_url}}")])
+    v = db.scalar(select(ArticleVariant))
+    c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=user, role="client", now=T0)
+    db.commit()
+    save(db, cid, NEW)
+    plat, alerts = Platform(), Alerts()
+    go(alerts=alerts, plat=plat, site=FakeChannel(plat), tg=FakeChannel(plat, channel="tg", auto=False))
+    assert plat.calls == 0 and state(db, aid) == STOPPED and len(alerts) == 1
+    p = pub(db, aid, "tg")
+    assert (p.status, p.last_reason, p.alert_pending) == ("pending", "", False)
+
+
+def test_post_price_changed_while_page_is_checked(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    user = consent(db, cid)
+    aid = ready(db, cid, variants=[variant("tg", "От 150 000 рублей {{article_url}}")])
+    v = db.scalar(select(ArticleVariant))
+    c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=user, role="client", now=T0)
+    db.commit()
+    go()
+    plat = Platform()
+
+    def page(url):
+        save(db, cid, NEW)
+        return True
+
+    publisher(Source(tg=FakeChannel(plat, channel="tg", auto=False)), FakeClock(), page_ok=page).run_once()
+    assert plat.calls == 0 and pub(db, aid, "tg").status == "pending"
+
+
+# ---------- запрос на изменение в репозитории сайта ----------
+
+def awaiting(db, on=True):
+    cid, aid, gh, env = opened(db, on=on)
+    save(db, cid, OLD)
+    db.get(Article, aid).price_sha = prices.price_sha({"price_note": OLD})
+    db.commit()
+    return cid, aid, gh, env
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_open_pr_with_old_price_is_not_merged(db, on):
+    cid, aid, gh, env = awaiting(db, on)
+    env.run(minutes=31)
+    assert row(db, aid).last_reason == ("auto_merge_wait" if on else "awaiting_merge")
+    save(db, cid, NEW)
+    sent = len(env.alerts)
+    for _ in range(3):
+        env.run(hours=2)
+        p = row(db, aid)
+        assert (p.status, p.last_reason, p.needs_human) == ("awaiting", "price_changed_pr", True)
+    assert gh.merges == [] and len(env.alerts) == sent + 1 and "сменились цены" in env.alerts[-1]
+    assert p.merge_tries == c.MERGE_STOPPED
+    assert articles_routes._pr_merged(p.last_reason) is False  # кабинет: PR открыт
+    gh.merge(1)  # владелец сайта все же слил сам: статья вышла
+    env.go_live()
+    env.run(minutes=31)
+    assert row(db, aid).status == "published"
+
+
+def test_pr_already_waiting_for_human_keeps_its_reason(db):
+    cid, aid, gh, env = awaiting(db, on=False)
+    env.run(days=7, hours=1)
+    assert row(db, aid).last_reason == "pr_open_7d"
+    save(db, cid, NEW)
+    sent = len(env.alerts)
+    env.run(hours=1)
+    assert row(db, aid).last_reason == "pr_open_7d" and len(env.alerts) == sent
+
+
+def test_price_changed_right_before_merge(db):
+    cid, aid, gh, env = awaiting(db)
+    site = row(db, aid)
+    at = env.clock() + timedelta(hours=2)
+    with_price = P.Publisher._merge_allowed(env_publisher(), site, at)
+    save(db, cid, NEW)
+    assert with_price is not None and P.Publisher._merge_allowed(env_publisher(), site, at) is None
+
+
+def env_publisher():
+    return publisher(Source(), FakeClock())
+
+
+# ---------- импорт ----------
+
+def imported(db, tmp_path, **kw):
+    cid = make_client(db, slug="kuhni")
+    write(tmp_path, brief_sha=save(db, cid, OLD), body=TEXT + "\n", **kw)
+    assert run_import(tmp_path)[0].status == "created"
+    approve(db, cid, art(db).id)
+    return cid
+
+
+def outcome(tmp_path, **kw):
+    return [(r.status, r.reason) for r in run_import(tmp_path, **kw)]
+
+
+def test_import_of_same_file_after_price_change_stops_article(db, tmp_path, capsys):
+    cid = imported(db, tmp_path)
+    new = save(db, cid, NEW)
+    assert outcome(tmp_path, dry_run=True) == [("refused", "price_changed")]
+    assert state(db, art(db).id) == WAITING
+    assert cli.main(["import-release", str(tmp_path / "content"), "--merge-sha", "b" * 40]) == 3
+    assert "итого: refused 1, brief_stale 1" in capsys.readouterr().out
+    assert state(db, art(db).id) == STOPPED
+    # автор переписал статью по новым ценам
+    write(tmp_path, brief_sha=new, body="Кухня стоит от 170 000 рублей.\n")
+    assert outcome(tmp_path) == [("updated", "")]
+    assert art(db).price_sha == prices.price_sha({"price_note": NEW}) and art(db).withdrawn_at is None
+
+
+def test_import_after_other_brief_edit_changes_nothing(db, tmp_path):
+    cid = imported(db, tmp_path)
+    save(db, cid, OLD, tone="Просто")
+    assert outcome(tmp_path) == [("skipped", "brief_stale_unchanged")]
+    assert state(db, art(db).id) == WAITING
+
+
+def test_price_returned_brings_article_back(db, tmp_path):
+    cid = imported(db, tmp_path)
+    save(db, cid, NEW)
+    run_import(tmp_path)
+    assert outcome(tmp_path) == [("refused", "brief_stale")]
+    save(db, cid, OLD)
+    assert outcome(tmp_path) == [("readmitted", "withdrawn")]
+    approve(db, cid, art(db).id)
+    assert go(FakeClock(NOW + timedelta(days=30)))[0].calls == 1
+
+
+@pytest.mark.parametrize("status", ["published", "awaiting", "unknown"])
+def test_import_does_not_touch_started_article(db, tmp_path, status):
+    cid = imported(db, tmp_path)
+    p = pub(db, art(db).id)
+    p.status, p.published_at = status, NOW
+    db.commit()
+    before = art(db).price_sha
+    save(db, cid, NEW)
+    assert outcome(tmp_path) == [("skipped", "brief_stale_unchanged")]
+    assert state(db, art(db).id) == WAITING and art(db).price_sha == before
+
+
+def test_articles_accepted_before_migration_keep_going(db, tmp_path):
+    """После миграции отпечатка нет: ждущая статья выходит, ближайший импорт ставит цены этого дня, вышедшая прежняя."""
+    cid = imported(db, tmp_path)
+    write(tmp_path, name="02-vyshla.md", brief_sha=save(db, cid, OLD), body="Шкаф стоит 90 000 рублей.\n",
+          title="Сколько стоит шкаф: таблица и расчет")
+    run_import(tmp_path)
+    out = art(db, "vyshla")
+    pub(db, out.id).status = "published"
+    db.execute(update(Article).values(price_sha=None))
+    db.commit()
+    save(db, cid, NEW)  # цена сменилась раньше, чем статья получила отпечаток
+    assert outcome(tmp_path) == [("skipped", "brief_stale_unchanged")] * 2
+    assert art(db).price_sha == prices.price_sha({"price_note": NEW}) and art(db, "vyshla").price_sha is None
+    assert state(db, art(db).id) == WAITING
+    assert go(FakeClock(NOW + timedelta(days=30)))[0].calls == 1
+
+
+def test_article_without_price_sha_goes_out_after_price_change(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    ready(db, cid)
+    db.execute(update(Article).values(price_sha=None))
+    db.commit()
+    save(db, cid, NEW)
+    assert go()[0].calls == 1
+
+
+def test_price_sha_is_kept_until_article_is_accepted_anew(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid)
+    save(db, cid, NEW)
+    old, new = prices.price_sha({"price_note": OLD}), prices.price_sha({"price_note": NEW})
+    db.execute(update(Article).where(Article.id == ready(db, cid, slug="do-0170")).values(price_sha=None))
+    assert imp(db, cid, slug="do-0170").status == "unchanged" and art(db, "do-0170").price_sha == new
+    assert imp(db, cid).status == "unchanged" and art(db).price_sha == old
+    c.withdraw_article(db, cid, "kak-vybrat", now=T0)
+    db.commit()
+    assert imp(db, cid).status == "readmitted" and art(db).price_sha == new
+    assert state(db, aid) == ("in_review", False, False)
+
+
+# ---------- ручная публикация ----------
+
+def code(fn):
+    with pytest.raises(c.ManualError) as e:
+        fn()
+    return e.value.code
+
+
+def test_manual_text_with_old_price_is_not_given(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid)
+    rid = pub(db, aid).id
+    who = dict(user_id=None, role="client", now=T0)
+    save(db, cid, NEW)
+    assert code(lambda: c.take_manual(db, cid, rid, **who)) == "price_changed"
+    db.rollback()
+    save(db, cid, OLD)
+    take(db, cid, aid)
+    save(db, cid, NEW)
+    assert code(lambda: c.show_manual_text(db, cid, rid, secret=None, **who)) == "price_changed"
+    assert code(lambda: c.mark_manual_published(db, cid, rid, url="https://kuhni.ru/a/", **who)) == "price_changed"
+    db.rollback()
+    save(db, cid, OLD)
+    c.show_manual_text(db, cid, rid, secret=None, **who)
+    db.commit()
+    save(db, cid, NEW)
+    # второй раз прежний текст не выдаем, а отметить уже вышедшее можно
+    assert code(lambda: c.show_manual_text(db, cid, rid, secret=None, **who)) == "price_changed"
+    assert c.mark_manual_published(db, cid, rid, url="https://kuhni.ru/a/", **who)
+
+
+def test_import_leaves_article_whose_text_was_given_to_human(db, tmp_path):
+    cid = imported(db, tmp_path)
+    a = art(db)
+    db.execute(update(Article).values(publish_after=None))
+    db.commit()
+    take(db, cid, a.id)
+    c.show_manual_text(db, cid, pub(db, a.id).id, user_id=None, role="client", now=T0, secret=None)
+    db.commit()
+    save(db, cid, NEW)
+    assert outcome(tmp_path) == [("skipped", "brief_stale_unchanged")]
+    assert state(db, a.id) == WAITING
+
+
+@pytest.mark.parametrize("post,given", [("От 150 000 рублей {{article_url}}", False),
+                                        ("Как выбрать {{article_url}}", True)])
+def test_manual_post_with_old_price_is_not_given(db, post, given):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid, variants=[variant("ok", post)])
+    v = db.scalar(select(ArticleVariant))
+    c.approve_variant(db, cid, aid, "ok", v.content_sha256, user_id=None, role="client", now=T0)
+    site = pub(db, aid)
+    site.status, site.url = "published", "https://kuhni.ru/kak-vybrat/"
+    db.commit()
+    save(db, cid, NEW)
+
+    def show():
+        return c.show_manual_text(db, cid, pub(db, aid, "ok").id, user_id=None, role="client", now=T0, secret=b"s" * 32)
+
+    if given:
+        assert "Как выбрать" in show().body
+        return
+    rid, who = pub(db, aid, "ok").id, dict(user_id=None, role="client", now=T0, secret=b"s" * 32)
+    assert code(show) == "price_changed"
+    assert code(lambda: c.mark_manual_published(db, cid, rid, url="https://ok.ru/x/1", **who)) == "price_changed"
+    db.rollback()
+    save(db, cid, OLD)
+    show()
+    db.commit()
+    save(db, cid, NEW)
+    assert code(show) == "price_changed"  # второй раз не выдаем, а отметить вышедший пост можно
+    assert c.mark_manual_published(db, cid, rid, url="https://ok.ru/x/1", **who)
+
+
+def test_paused_client_is_not_touched(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid)
+    db.execute(update(Client).values(publishing_paused_at=T0))
+    db.commit()
+    save(db, cid, NEW)
+    go()
+    assert state(db, aid) == WAITING
+    assert db.scalar(select(Publication.last_reason)) == ""
+    assert db.scalar(text("SELECT count(*) FROM audit_log WHERE action = 'article_withdrawn'")) == 0

@@ -20,7 +20,8 @@
   `file_removed_from_main`); с начатой и не завершенной публикацией отказ `refused file_removed_article_<статус>` (код
   выхода 3, решает человек); вышедшая остается вышедшей, но первый раз дает отказ `refused
   file_removed_article_published` (код 3, событие в журнале, согласование не начатых вариантов снято), дальше молча
-  (`content._file_removed_published`). Файл тех же байтов под новым slug при начатой или вышедшей статье с этими
+  (`content._file_removed_published`), пока файл не вернут: после возврата удаление или переименование снова дает код 3
+  (`content.files_returned`, Issue #707). Файл тех же байтов под новым slug при начатой или вышедшей статье с этими
   байтами новой статьей не становится (`refused same_text_started`). Переименование (новый slug) поэтому дает новую
   статью на согласование (отклоненный или возвращенный на правки текст система не примет и под новым именем,
   решение 1277), а прежняя, если еще не вышла, снимается: второй публикации нет (кроме принятого риска
@@ -43,6 +44,9 @@
   `skipped brief_stale_unchanged`, согласование и очередь сохраняются; посты для каналов к ней принимаются. Файл другой:
   новый текст не принимается, а
   прежняя версия с не начатой публикацией снимается (как черновик), у начатой останавливается автослияние.
+- Цены (Issue #388, prices.py): статья, в тексте которой названы цены, запоминает цены брифа при приеме. Сменились цены,
+  а файл прежний и публикация не начата: `refused price_changed` (код 3), согласование снято, статья ждет новой версии.
+  В этот же момент без импорта ее останавливает публикатор. Остальные правки брифа принятую статью не трогают.
 - Потолок статей месяца (З4 docs/CLIENT-PIPELINE.md): новая статья (не черновик), которой нет в базе или которая снята,
   принимается, только если в ее месяце (`date`, по Москве) у клиента еще меньше статей, чем `service_package.month_cap`
   (единственный источник потолка: исключение с причиной, иначе тариф, решения 827 и 134). Сверх потолка файл не импортируется, отчет
@@ -74,7 +78,7 @@ from sqlalchemy import func, select
 from echo_api import service_hold, service_package, work_access
 from echo_api.models import Article, BriefExport, Client
 
-from . import covers
+from . import covers, prices
 from . import media as article_media
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .content import (
@@ -84,8 +88,11 @@ from .content import (
     ImportedMedia,
     ImportedVariant,
     ImportResult,
+    files_returned,
     import_article,
     lock_client,
+    note_prices,
+    out_of_reach,
     withdraw_article,
 )
 from .marker import ARTICLE_URL_MARK
@@ -460,14 +467,19 @@ def _stale_brief(db, client_id, parsed: ParsedArticle, *, now: datetime) -> Impo
             return None
 
     # Снятую статью не восстанавливаем: ее вернет только версия по текущему брифу.
-    previous = db.execute(select(Article.id, Article.content_sha256).where(
+    previous = db.scalar(select(Article).where(
         Article.client_id == client_id, Article.slug == parsed.slug, Article.source == "import",
-        Article.withdrawn_at.is_(None))).first()
+        Article.withdrawn_at.is_(None)))
     if previous is None:
         return ImportResult("refused", None, "brief_stale")
     if previous.content_sha256 != parsed.content_sha256:
         withdraw_article(db, client_id, parsed.slug, now=now, reason="brief_stale")
         return ImportResult("refused", previous.id, "brief_stale")
+    if prices.changed(db, previous) and not out_of_reach(db, client_id, previous.id):
+        # файл прежний, но в нем цены, которых в брифе больше нет (Issue #388): ждет новой версии
+        withdraw_article(db, client_id, parsed.slug, now=now, reason="price_changed")
+        return ImportResult("refused", previous.id, "price_changed")
+    note_prices(db, client_id, previous, parsed)
     wanted = {v.channel: v.content_sha256 for v in parsed.variants}
     have = dict(db.execute(select(ArticleVariant.channel, ArticleVariant.content_sha256).where(
         ArticleVariant.client_id == client_id, ArticleVariant.article_id == previous.id,
@@ -590,6 +602,9 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
     # (замена темы, переименование) должна видеть освободившееся место в том же импорте; отчет о снятых идет после файлов.
     removed: list[FileReport] = []
     if root == client_root and root.is_dir():  # полный снимок каталога клиента: статьи без файла снимаются (#619)
+        if not dry_run:
+            with sessions() as db, db.begin():
+                files_returned(db, client_id, set(seen), now)
         if complete:
             freed = []
             removed = _withdraw_removed(sessions, client_id, client_slug, set(seen), dry_run=dry_run, now=now, freed=freed)

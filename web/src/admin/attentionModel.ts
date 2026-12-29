@@ -68,6 +68,8 @@ export const REASON_TEXT: Record<string, string> = {
   target_changed_since_attempt: "после прошлой попытки сменилось место публикации: где статья, надо проверить самим",
   not_found_again_after_auto_retry: "статьи нет на площадке и после автоматического повтора",
   reconcile_bad_outcome: "сверка с площадкой вернула непонятный ответ",
+  price_changed: "в брифе сменились цены, а в тексте прежние: нужна новая версия",
+  price_changed_pr: "в брифе сменились цены, а в запросе на изменение сайта прежние: сами его не сольем, попросите владельца сайта закрыть",
   // отметка человека (publishing/content.py)
   "human:published": "отмечено человеком: вышла",
   "human:not_published": "отмечено человеком: не вышла",
@@ -76,6 +78,7 @@ export const REASON_TEXT: Record<string, string> = {
   "human:manual": "клиент ставит статью сам",
   "human:manual_released": "ручная публикация отменена",
   "human:manual_taken": "статью забрали на ручную публикацию",
+  "human:manual_undone": "отметку «вышла» отменили",
 };
 
 /** Приставки причин публикатора «что_не_вышло: подробности». */

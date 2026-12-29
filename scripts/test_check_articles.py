@@ -2767,7 +2767,7 @@ class ManyArticles(Base):
         for i in range(n):
             decision = rnd.choice(["новая", "новая", f"обновление {rnd.choice(names)}", "обновление https://acme.example/s1/"])
             self.r.art(f"{i:02d}-{names[i]}.md", card(primary_query=queries[i], decision=decision),
-                       body=rnd.choice(parts) + "\n\n" + words(100 + i, rnd.choice([0, 8, 60, 150])) + "\n")
+                       body=rnd.choice(parts) + "\n\n" + words(100 + i, rnd.choice([0, 8, 60, 150])) + "\n[a](https://acme.example/s1/)\n")
             self.r.write(f"2026-12/channels/{i:02d}-{names[i]}.tg.md", article(
                 {"channel": "tg", "article": f"{i:02d}-{names[i]}", "format": "chek"}, words(i, 40) + " {{article_url}}\n"))
         self.r.write("plan.tsv", "".join(f"{rnd.choice(names)}\t{q}\n" for q in queries[n:2 * n]))
@@ -2820,7 +2820,7 @@ class ManyArticles(Base):
                 mock.patch.object(ca, "page_key", side_effect=ca.page_key) as pages, \
                 mock.patch.object(ca, "money_values", side_effect=lambda text: seen.append(text) or real(text)):
             self.r.run()
-        self.assertEqual(pages.call_count, 12)  # страниц сайта 12, своих ссылок в текстах нет
+        self.assertEqual(pages.call_count, 12 + 12)  # страницы сайта один раз и по одной ссылке в каждой статье
         self.assertEqual(cut.call_count, 12)
         self.assertEqual(sum(brief in text for text in seen), 1)
 

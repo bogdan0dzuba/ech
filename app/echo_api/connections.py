@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, page_watch_gate, shown_version
+from echo_api import crypto, owner_guard, page_watch_gate, shown_version
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.models import (
@@ -248,7 +248,7 @@ def refresh(db: Session, conn: Connection, gateway, needed, mark_rejected: bool 
     elif tokens.scope is not None and provider == GOOGLE:
         # Google: рабочее подключение может потерять одно из двух прав (клиент снял его в аккаунте Google)
         conn.scopes = " ".join(sorted(set(tokens.scope.split())))
-    db.commit()
+    owner_guard.commit_anyway(db)  # прежний ключ сервис мог уже погасить: новый нужен проекту и при новом владельце
     return tokens.access_token, blob
 
 
@@ -285,7 +285,7 @@ def mark_needs_action(db: Session, conn: Connection, reason: str = "api_rejected
         .where(Connection.id == conn.id, Connection.status == "active", Connection.access_token_enc == used)
         .values(status="needs_action", reason=reason, updated_at=now())
     )
-    db.commit()
+    owner_guard.commit_anyway(db)
     db.refresh(conn)
     return result.rowcount == 1
 

@@ -51,7 +51,11 @@ const HOUR_IN_SECONDS = 3600;
 $GLOBALS['other'] = empty($in['other']) ? null : new WP_User($in['other']);
 if ($GLOBALS['other']) { $GLOBALS['other']->ID = 8; }
 function get_users() { return array_values(array_filter(array($GLOBALS['user'], $GLOBALS['other']))); }
-function get_user_meta($id) { return $id === 7 ? '1' : ''; }
+$GLOBALS['meta'] = $in['meta'] ?? array();
+function get_user_meta($id, $k = '') {
+    return $k === 'echo_ai_connect_rewrite' ? $GLOBALS['meta'][$id] ?? '' : ($id === 7 ? '1' : ''); }
+function update_user_meta($id, $k, $v) { $GLOBALS['meta'][$id] = $v; }
+function delete_user_meta($id, $k) { unset($GLOBALS['meta'][$id]); }
 function get_current_user_id() { return $GLOBALS['me'] ?? 7; }
 function get_userdata($id) { return $id === 7 ? $GLOBALS['user'] : null; }
 function get_role() { return $GLOBALS['role']; }
@@ -101,7 +105,7 @@ if (isset($in['posts'])) {
     }
 } elseif (isset($in['save'])) {
     $GLOBALS['posts'] = $in['was'];
-    if (isset($in['link'])) { echo_ai_connect_link_text(2, $in['link']); } // текст с нашей ссылкой собрал плагин
+    if (isset($in['ready'])) { echo_ai_connect_ready(2, $in['ready'][0], $in['ready'][1]); } // текст собрал сам плагин
     $out = array(echo_ai_connect_keep($in['save'], $in['sent'], $in['raw'] ?? array()),
         echo_ai_connect_no_trash($in['empty'] ?? false, $in['sent']));
 } elseif (isset($in['page'])) {
@@ -127,6 +131,7 @@ if (isset($in['posts'])) {
 $html = ob_get_clean();
 echo json_encode(array('db' => (object) $GLOBALS['db'], 'html' => $html, 'out' => $out,
     'caps' => $GLOBALS['user'] ? $GLOBALS['user']->caps : null,
+    'meta' => (object) $GLOBALS['meta'],
     'other' => $GLOBALS['other'] ? $GLOBALS['other']->caps : null));
 """
 
@@ -285,6 +290,19 @@ def test_only_the_tick_opens_old_posts_and_pressing_without_it_closes_them():
     assert caps == AUTHOR and "password=secret" in to
 
 
+def test_rewriting_needs_the_tick_set_when_it_already_spoke_of_a_new_text():
+    """Отметку прежнего плагина ставили под другими словами: статью по ней не переписываем, пока не сохранят заново."""
+    nonce, hint = {"echo_ai_connect_old_nonce": "x"}, "нажмите «Сохранить отметку»"
+    assert hint in php(caps=OLD)["html"] and hint not in php(caps=AUTHOR)["html"]
+    assert hint not in php(caps=OLD, meta={"7": "1"})["html"]
+    assert php(caps=OLD, post={**nonce, "echo_old_posts": "1"})["meta"] == {"7": "1"}
+    assert php(hook="admin_post_echo_ai_connect_allow", caps=AUTHOR,
+               post={"echo_state": STATE, "echo_old_posts": "1"})["meta"] == {"7": "1"}
+    for closed in ({"post": nonce}, {"hook": "off"},
+                   {"hook": "admin_post_echo_ai_connect_allow", "post": {"echo_state": STATE}}):
+        assert php(caps=OLD, meta={"7": "1"}, **closed)["meta"] == {}
+
+
 def test_refused_password_changes_no_rights():
     got = php(hook="admin_post_echo_ai_connect_allow", caps=AUTHOR, refuse=True,
               post={"echo_state": STATE, "echo_old_posts": "1"})
@@ -427,23 +445,38 @@ def test_untouched_fields_survive_the_cleaning_of_wordpress():
         assert got({"ID": 2, "post_content": slashed}, was=page)["post_content"] == " A &amp; B"
 
 
+def test_only_the_text_built_by_the_plugin_is_saved_without_cleaning():
+    video = "<iframe src='x'></iframe>"
+    slashed = video.replace("'", "\\'")
+
+    def got(ready, me=7):
+        return php(caps=OLD, save={**SENT, "post_content": "чистый"}, sent={"ID": 2}, was={"2": FOREIGN}, me=me,
+                   raw={"ID": 2, "post_content": slashed}, ready=ready)["out"][0]["post_content"]
+
+    assert got([video, None]) == slashed
+    assert got([video + " ", None]) == got(None) == got([video, None], me=4) == "чистый"
+
+
 def test_only_a_new_text_makes_the_post_updated():
     """Заголовок статью не обновляет: новую дату показали бы посетителю и поиску."""
     old, new = ({"post_modified": day, "post_modified_gmt": day + " gmt"} for day in ("2025", "2026"))
     was = {**FOREIGN, "post_status": "publish", "post_content": "Текст", "post_date": "2025", **old}
 
-    def dates(raw, was=was, me=7, link=None, **data):
+    def dates(raw, was=was, me=7, ready=None, **data):
         sent = {**SENT, "post_status": "publish", "post_content": raw["post_content"], "post_name": was["post_name"],
                 "post_date": "2025", **new, **data}
         out = php(caps=OLD, save=sent, sent={"ID": 2}, was={"2": was}, me=me, raw=raw,
-                  link=link)["out"][0]
+                  ready=ready)["out"][0]
         return {key: out[key] for key in new}
 
     same, other = {"ID": 2, "post_content": "Текст"}, {"ID": 2, "post_content": "Другой"}
     for author in ("1", "7"):  # чужая запись и своя
         assert dates(same, {**was, "post_author": author}) == old
         assert dates(other, {**was, "post_author": author}) == new
-    assert dates(other, link="Другой") == old and dates(other, link="Третий") == new  # в тексте только наша ссылка
+    # текст собрал сам плагин: наша ссылка и возврат прежнего текста дату не двигают, новый текст двигает
+    before = {"post_modified": "2024", "post_modified_gmt": "2024 gmt"}
+    for date, want in ((old, old), (before, before), (None, new)):
+        assert dates(other, ready=["Другой", date]) == want and dates(other, ready=["Третий", date]) == new
     assert dates(same, me=4) == new  # правит сам клиент
     mine = {**was, "post_author": "7"}
     assert dates(same, {**mine, "post_status": "draft"}) == new and dates(same, mine, post_status="draft") == new

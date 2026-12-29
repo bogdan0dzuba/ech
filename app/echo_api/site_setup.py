@@ -63,6 +63,7 @@ from echo_api import (
     site_check,
     wp_credentials,
 )
+from echo_api import auth_service as svc
 from echo_api import github_app as app_gh
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
@@ -1975,7 +1976,10 @@ def undo(db: Session, client_id, op_id, *, user_id, runner=None, deps=None) -> N
     lease = _take_lease(db, op.site_id)
     if lease is None:
         raise Refused("busy", 409, 30)
-    _lock_people(db, client_id, user_id)
+    if not svc.lock_owner(db, user_id, client_id):  # проект передали, пока ждали аренду
+        db.rollback()
+        _drop_lease(db, op.site_id, lease)
+        raise Refused("owner_only", 403)
     # сначала настройка, потом журнал: так же берет их «Запрос закрыт»
     setup = db.get(SiteSetup, op.site_id, populate_existing=True, with_for_update=True)
     taken = db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op.id, SiteSetupOp.status == op.status,

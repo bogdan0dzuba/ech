@@ -772,6 +772,8 @@ export interface ArticleDetail extends ArticleSummary {
   /** Анонсы статьи в каналах клиента (Issue #1131): что уйдет само, вышло или снято. Нет поля: прежний сервер. */
   announcements?: Announcement[];
 }
+/** text: призыв этого поста; fits false: в пост не поместился, выйдет без него; common: призыв для всех постов сети; last: прошлый призыв, подставить в новый. */
+export interface AnnouncementCall { text: string; fits: boolean; common: string; last: string }
 /** state planned: уйдет после выхода статьи, до этого владелец может его снять. body: текст с меткой {{article_url}}. */
 export interface Announcement {
   channel: string;
@@ -784,6 +786,10 @@ export interface Announcement {
   waits_channel: boolean;
   /** Вышедший пост можно удалить и опубликовать заново. */
   can_repost?: boolean;
+  /** Призыв клиента, уже стоит в body. null: поста нет. Нет поля: прежний сервер. */
+  call?: AnnouncementCall | null;
+  /** Дзен повторит этот пост Telegram. */
+  to_dzen?: boolean;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
@@ -5116,6 +5122,8 @@ export interface Api {
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/decline (только владелец): анонс этой статьи в канал не уйдет. */
   declineAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{channel}/call (только владелец): призыв в конце поста, этого или всех в сети. Пустой text убирает. */
+  setAnnouncementCall(id: string, channel: string, body: { text: string; every: boolean }): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/repost (только владелец): удалить вышедший пост и опубликовать анонс заново. */
   repostAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */

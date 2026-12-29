@@ -175,15 +175,17 @@ def advice(parts: list[tuple[str, str]], said: list[str], brand: re.Pattern | No
     return ""
 
 
-def build(title: str, description: str, body_md: str, channel: str, *, link_len: int, brand: re.Pattern | None = None) -> str:
+def build(title: str, description: str, body_md: str, channel: str, *, link_len: int, brand: re.Pattern | None = None,
+          reserve: int = 0) -> str:
     """Текст анонса с одной меткой {{article_url}}. link_len: длина готовой ссылки с метками (UTF-16).
+    reserve: сколько знаков оставить призыву клиента (post_calls.py).
     brand: имя компании (promo.brand_of), о ней анонс молчит."""
     tail = TAILS.get(channel, TAIL)
     # адрес, спрятанный в словах, в длину поста не входит
     tail_len = utf16(TAIL.replace(ARTICLE_URL_MARK, "")) if tail == TAIL else utf16(_plain(tail))
     if tail == TAIL and channel not in CARD_LINK:
         tail_len += link_len
-    limit = LIMITS[channel] - tail_len
+    limit = LIMITS[channel] - tail_len - reserve
     title, description = _plain(title or ""), _plain(description or "")
     lead, parts = sections(body_md)
     blocks: list[str] = []

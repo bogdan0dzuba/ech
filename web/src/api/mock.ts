@@ -1592,11 +1592,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const threadsNow = () => ({ ...(threadsStates.get(telegramKey()) ?? threadsEmpty()) });
   const telegramKey = () => activeProject() ?? "default";
   const declinedAnnouncements = new Set<string>();
+  const postCalls = new Map<string, string>(); // призывы: по статье и общий (ключ "")
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
     if (declinedAnnouncements.has(a.id)) return { ...a, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
-    const on = telegramStates.get(telegramKey())?.autopost && ["in_review", "approved", "scheduled"].includes(a.status);
+    const on = (telegramStates.get(telegramKey())?.autopost || params.get("mock_posts") === "1") && ["in_review", "approved", "scheduled"].includes(a.status);
     const body = `**${a.title}**\n\nРазбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета\n\n[Читать статью]({{article_url}})`;
-    return { ...a, announcements: on ? [{ channel: "tg", state: "planned", body, url: null, waits_channel: false }] : [] };
+    const common = postCalls.get("") ?? "";
+    const text = postCalls.get(a.id) ?? common;
+    const withCall = text ? body.replace("[Читать статью]", `${text}\n\n[Читать статью]`) : body;
+    return { ...a, announcements: on ? [{ channel: "tg", state: "planned", body: withCall, url: null, waits_channel: false, to_dzen: false, call: { text, fits: true, common, last: [...postCalls.values()].filter(Boolean).pop() ?? "" } }] : [] };
   };
   const handedOver = new Set<string>();
   const accessLinks = new Map<string, import("./types").AccessLink>();
@@ -4130,6 +4134,20 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay();
       throw new ApiRequestError(state.articles.some((x) => x.id === id) ? "not_repostable" : "not_found", 409);
+    },
+    async setAnnouncementCall(id, channel, { text, every }) { // в демо проверяем только скидку: правила держит сервер
+      need();
+      await delay();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const a = state.articles.find((x) => x.id === id);
+      if (!a || channel !== "tg") throw new ApiRequestError("not_found", 404);
+      if (withAnnouncements(a).announcements?.[0]?.state !== "planned") throw new ApiRequestError("not_decidable", 409);
+      const call = text.trim().replace(/\s+/g, " ");
+      if (/скидк/i.test(call)) throw new ApiRequestError("call_sale", 400);
+      if (!every) postCalls.set(id, call);
+      else if (call) { postCalls.set("", call); postCalls.delete(id); }
+      else postCalls.delete("");
+      return withAnnouncements(a);
     },
     async declineAnnouncement(id, channel) {
       need();

@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session, aliased, with_loader_criteria
 
 from echo_api.blog import OWN_DOMAIN
 from echo_api.database import Base
-from echo_api.domain_names import display_domain
+from echo_api.domain_names import shown_host
 from echo_api.models import AppUser, AuditReport, Client, PlatformAuditLog, Site
 
 KEY = "hidden_projects"
@@ -124,7 +124,7 @@ def masker(db: Session):
             Client.hidden, Client.slug, Client.name, typed, Site.url).outerjoin(
             Site, Site.client_id == Client.id).execution_options(**SEE)):
         host = re.sub(r"^https?://(www\.)?|[/:?#].*$", "", url or "")
-        forms = {n.casefold() for n in (slug, name, raw, host, host and display_domain(host)) if n and len(n) > 2}
+        forms = {n.casefold() for n in (slug, name, raw, host, host and shown_host(host)) if n and len(n) > 2}
         if hidden:
             names |= forms
         else:

@@ -469,7 +469,8 @@ def link_pages(cdir: Path, t: Topic, brief: str, cfg: dict) -> list:
         name = clean_line(h1 or title).replace("|", " ")[:100]
         pages.append((url, name, stem(f"{title} {h1}"), path))
     if c.links_home and not pages and c.site_pages:  # главной нет в списке: без нее автор не узнал бы о запрете
-        return [(re.sub(r"^(https?://[^/?#]+).*", r"\1/", c.site_pages[0][0]), "Главная")]
+        own = ca.brief_domain(brief)  # первая строка списка бывает поддоменом блога; домена в брифе нет: берем ее
+        return [(f"https://{own}/" if own else re.sub(r"^(https?://[^/?#]+).*", r"\1/", c.site_pages[0][0]), "Главная")]
     near = [p for p in pages if len(asked & p[2]) >= 2]
     near = sorted(near, key=lambda p: (-len(asked & p[2]), p[0]))[:LINKS_NEAR]
     main = [p for p in pages if p not in near and not BLOG_PAGE.search("/" + p[3])]
@@ -482,7 +483,7 @@ def goal_page(brief: str) -> str | None:
     m = re.search(r"^##\s+Цель\s*$(.*?)(?=^##\s|\Z)", brief, re.S | re.M)
     own = (ca.brief_domain(brief) or "").removeprefix("www.")
     for url in PAGE_URL.findall(m.group(1)) if m and own else ():
-        host = re.sub(r"^https?://([^/:?#]+).*", r"\1", url).lower()
+        host = ca.ascii_host(re.sub(r"^https?://([^/:?#]+).*", r"\1", url))
         if host == own or host.endswith("." + own):
             return url.rstrip(".,;:!?")
     return None

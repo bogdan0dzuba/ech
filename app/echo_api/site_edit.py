@@ -195,7 +195,7 @@ class Editor:
 
     @staticmethod
     def _real(creds):
-        # секрет метки здесь не нужен (адаптер только читает и правит записи), а процесс API его не знает (решение 74)
+        # секрет метки здесь не нужен (адаптер только читает и правит записи) и сюда не передается (решения 109, 1906)
         return WordPressAdapter(creds, marker_secret=os.urandom(32))
 
     def open(self, db: Session, client_id):

@@ -24,7 +24,7 @@
 #   publisher-disable        выключить echo-publisher.timer (идущий проход дорабатывает); коды 0, 1, 3
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 обновить в /etc/echo/api.env имена белого списка из secrets.env echo-deploy; прочие строки api.env (их пишет root) сохраняются, кроме платных ключей (Вордстат, выдача Яндекса)
-#   gh-app-key               закрытый ключ GitHub App (base64 файла .pem) из stdin прямо в api.env, минуя secrets.env (Issue #757); значение не печатается
+#   gh-app-key               закрытый ключ GitHub App (base64 файла .pem) из stdin прямо в github-app.env (root 0600, Issue #824), минуя secrets.env (Issue #757); значение не печатается
 #   work-access [--details [--limit N] [--offset N]]  сверка допуска, только чтение; подробности только в интерактивном терминале
 #   set-public NAME          несекретная настройка из stdin: выключатели из перечня PUBLIC_SWITCHES (значение проверяется по правилу перечня), а также ECHO_PAID_ACCESS (observe или enforce), ECHO_SALES_WORKSPACE (on или off), ECHO_SIGNUP (allowlist или closed), ECHO_SIGNUP_ALLOWLIST, ECHO_COMPANY_PROFILE (off, all или clients:<id клиента>,...), ECHO_GH_PROTECTED_REPO_IDS (номера репозиториев продукта через запятую); действует после перезапуска служб
 #   unset-public NAME        убрать строку настройки из api-public.env: выключатель из перечня PUBLIC_SWITCHES (кроме тех, что имеют только выключающее значение) или ECHO_SALES_WORKSPACE, если прежнее назначение не включает раздел
@@ -50,6 +50,8 @@ BACKUP=$ROOT/bin/echo-backup
 BKDIR=/var/backups/echo
 DRILL_LOCK=/run/echo/echo-drill-all.lock
 FLAG=/var/lib/echo/api-enabled
+UNIT_DIR=/etc/systemd/system
+SYSUPDATE_INPROGRESS=/var/lib/echo-sysupdate/inprogress   # ставит echo-sysupdate на время обновления, которое еще может откатиться
 SECRETS_SRC=/home/echo-deploy/.config/echo-ai/secrets.env
 GH_KEY_NAME=ECHO_GH_APP_PRIVATE_KEY_B64; GH_KEY_RE='^[A-Za-z0-9+/]{1000,8000}={0,2}$'   # закрытый ключ GitHub App, только командой gh-app-key
 LOGDIR=/var/log/echo
@@ -80,7 +82,7 @@ CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
 CT_TOPICS=0   # наборы тем только в снимке ech-content (content_import_ext); значение из окружения вызова не берется
 CT_MEDIA=0    # картинки статей (<основа>.media) только в снимке ech-content (content_import_ext), как CT_TOPICS
 EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=2147483648
-EXT_DISK_RESERVE=2147483648   # импорт ech-content не начинается, если после двух копий снимка останется меньше 2 ГБ (база на том же диске, Issue 893)
+EXT_DISK_RESERVE=2147483648   # импорт ech-content не начинается, если после двух копий снимка и роста базы на его размер останется меньше 2 ГБ (база на том же диске, Issue 893, 1459)
 
 # Выключатели и несекретные настройки службы, которые ставит и снимает `set-public`/`unset-public` (Issue 636, A11-05):
 # имя и допустимые значения (расширенное регулярное выражение на всю строку, без повторов {n}: mawk на раннере их во
@@ -526,7 +528,9 @@ content_ext_prepare() {  # каталог $EXT для echo-deploy (один ра
   stale_work_clean   # каждый запуск доставки, в том числе без внешних статей (files=0) и после purge: импорта может больше не быть
   cu=$(content_id) || exit 1   # группа каталога это идентификатор копирования: он должен быть свободен (как перед копированием)
   if [[ ! -e $EXT && ! -L $EXT ]]; then
-    install -d -m 2750 -o "$EXT_OWNER" -g "$cu" "$EXT" || die "не удалось создать $EXT"
+    # mkdir и chown вместо install -o/-g: install из uutils 0.8.0 (выпуск Ubuntu 26.04, исправлено в 0.10.0) не принимает номер без учетной записи (Issue 1459)
+    { mkdir -m 0750 -- "$EXT" && chown -- "$EXT_OWNER:$cu" "$EXT" && chmod 2750 -- "$EXT"; } \
+      || { rmdir -- "$EXT" 2>/dev/null || true; die "не удалось создать $EXT"; }
     log "создан: $EXT ($EXT_OWNER, группа $cu, 2750: читает только идентификатор копирования)"
   fi
   [[ -d $EXT && ! -L $EXT && "$(stat -c '%U %g %a' "$EXT")" == "$EXT_OWNER $cu 2750" ]] \
@@ -544,12 +548,13 @@ stale_work_clean() {  # снимки /var/tmp/echo-content.* прошлых за
   find /var/tmp -mindepth 1 -maxdepth 1 -type d -user 0 -name 'echo-content.*' -exec rm -rf -- {} + 2>/dev/null \
     || log "ПРЕДУПРЕЖДЕНИЕ: старые снимки /var/tmp/echo-content.* убрать не удалось"
 }
-ext_space_check() {  # ext_space_check DIR: место под две копии снимка (hold/d и hold/r в snapshot_content) и запас; только числа, без имен
+ext_space_check() {  # ext_space_check DIR: место под две копии снимка (hold/d и hold/r в snapshot_content), рост базы и запас; только числа, без имен
   local size free
   size=$(find "$1" -type f -printf '%s\n' 2>>"$LOG" | awk '{ s += $1 } END { printf "%.0f", s }') || die "размер каталога коммита не определен"
   free=$(df --output=avail -B1 /var/tmp | tail -n 1 | tr -d ' ') || die "свободное место не определено"
   [[ "$size" =~ ^[0-9]{1,15}$ && "$free" =~ ^[0-9]{1,18}$ ]] || die "размер каталога коммита или свободное место не определены"
-  (( free >= 2 * size + EXT_DISK_RESERVE )) || die "мало места на диске для снимка: свободно $free, нужно $((2 * size + EXT_DISK_RESERVE)) байт"
+  # Третий размер это база на том же диске: картинки пишутся в нее целиком, при первом импорте все сразу (Issue 1459)
+  (( free >= 3 * size + EXT_DISK_RESERVE )) || die "мало места на диске для снимка и базы: свободно $free, нужно $((3 * size + EXT_DISK_RESERVE)) байт"
 }
 content_import_ext() {  # content_import_ext SHA CT
   local sha=$1 ct=$2 m last cur api vid heads src rc missing summary
@@ -628,8 +633,8 @@ snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST 
   cu=$(content_id) || exit 1                         # отказ content_id (занятый идентификатор, диапазон) останавливает копирование и там, где errexit подавлен (вызов в составе && или ||)
   [[ "$cu" =~ ^[0-9]+$ ]] || die "идентификатор копирования content не определен"
   # Каждый шаг ниже с явным отказом: snapshot_content вызывают и там, где errexit подавлен (в составе && или ||), а шаги идут от root.
-  install -d -m 0700 -o "$cu" -g "$cu" "$hold" || die "не удалось создать рабочий каталог content"      # закрытый каталог: корневой член архива меняет права только вложенного d
-  [[ "$(stat -c '%u:%g' "$hold")" == "$cu:$cu" ]] || die "рабочий каталог content получил не того владельца (install ищет имя раньше номера)"
+  { mkdir -m 0700 -- "$hold" && chown -- "$cu:$cu" "$hold"; } || die "не удалось создать рабочий каталог content"      # закрытый каталог: корневой член архива меняет права только вложенного d
+  [[ "$(stat -c '%u:%g' "$hold")" == "$cu:$cu" ]] || die "рабочий каталог content получил не того владельца (chown ищет имя раньше номера)"
   as_content mkdir "$hold/d" || die "не удалось создать каталог копии content"
   as_content tar -C "$src" -cf - . | as_content tar -C "$hold/d" --no-same-owner --no-same-permissions -xf - \
     || die "не удалось скопировать content (нет прав на чтение или каталог подменен)"
@@ -658,7 +663,7 @@ build_venv() {  # build_venv РАБОЧИЙ_КАТАЛОГ КУДА : окруж
   local work=$1 dest=$2 cu
   cu=$(content_id) || exit 1
   [[ "$cu" =~ ^[0-9]+$ ]] || die "идентификатор сборки окружения не определен"
-  install -d -m 0700 -o "$cu" -g "$cu" "$work/build" || die "не удалось создать каталог сборки окружения"
+  { mkdir -m 0700 -- "$work/build" && chown -- "$cu:$cu" "$work/build"; } || die "не удалось создать каталог сборки окружения"
   [[ "$(stat -c '%u:%g' "$work/build")" == "$cu:$cu" ]] || die "каталог сборки окружения получил не того владельца"
   as_content python3 -m venv "$work/build/venv" || die "не удалось создать окружение python"
   # Только готовые wheel из снимка и проверка хэшей; сеть не используется; от непривилегированного идентификатора.
@@ -713,16 +718,12 @@ public_mode_from_files() {
   printf '%s' "$fallback"
 }
 paid_access_mode() {
-  # Порядок обратный EnvironmentFile: публичный, API, затем файлы служб.
-  local api publisher
-  api=$(public_mode_from_files ECHO_PAID_ACCESS "$ETC/api-public.env" "$ETC/api.env" "$ETC/token.env" "$ETC/database.env") || return 1
-  publisher=$(public_mode_from_files ECHO_PAID_ACCESS "$ETC/api-public.env" "$ETC/api.env" "$ETC/publisher.env" "$ETC/token.env" "$ETC/database.env") || return 1
-  [[ $api == "$publisher" ]] || return 1
-  printf '%s' "$api"
+  # Порядок обратный EnvironmentFile, у кабинета и публикатора он один (Issue 426); в github-app.env только ключ GitHub App.
+  public_mode_from_files ECHO_PAID_ACCESS "$ETC/api-public.env" "$ETC/api.env" "$ETC/publisher.env" "$ETC/token.env" "$ETC/database.env"
 }
 sales_workspace_mode() {
   local public=${1:-$ETC/api-public.env}
-  public_mode_from_files ECHO_SALES_WORKSPACE "$public" "$ETC/api.env" "$ETC/token.env" "$ETC/database.env"
+  public_mode_from_files ECHO_SALES_WORKSPACE "$public" "$ETC/api.env" "$ETC/publisher.env" "$ETC/token.env" "$ETC/database.env"
 }
 wm_queries_export() {  # вывод запросов Вебмастера в ech-content (#679): нет строки: on; любое значение кроме on выключает
   local v
@@ -894,6 +895,35 @@ api_env_new() {  # временный файл рядом с api.env: переи
 api_env_put() {  # api_env_put ФАЙЛ: готовый файл встает на место api.env переименованием (Issue 1029); до него любой сбой оставляет прежний
   { chown root:echo -- "$1" && chmod 0640 -- "$1" && sync -- "$1" && mv -fT -- "$1" "$ETC/api.env"; } || die "запись не удалась (место на диске?), api.env не изменен"
   sync -- "$ETC" || log "ПРЕДУПРЕЖДЕНИЕ: api.env заменен, но каталог $ETC не сброшен на диск"
+}
+# Закрытый ключ GitHub App лежит там, где его читают службы (Issue 824): отдельный файл github-app.env, который подключают
+# только echo-api, echo-publisher и echo-token-health. Файл root:root 0600: его читает systemd до смены пользователя, процессам echo он закрыт.
+# Пока на сервере хоть один из трех unit-файлов прежний или обновление еще идет (и может вернуть прежние), ключ остается в api.env. Строка в api.env перекрывает github-app.env (служба
+# читает api.env позже) и считается свежей: туда ключ пишет только прежняя версия этого скрипта, а новая ее оттуда убирает.
+gh_key_split() {  # код 0: все службы, которым нужен ключ, читают github-app.env
+  local u
+  [[ ! -e $SYSUPDATE_INPROGRESS ]] || return 1
+  for u in echo-api echo-publisher echo-token-health; do
+    [[ -f $UNIT_DIR/$u.service && ! -L $UNIT_DIR/$u.service ]] || return 1
+    grep -qxF 'EnvironmentFile=-/etc/echo/github-app.env' "$UNIT_DIR/$u.service" || return 1
+  done
+}
+gh_key_put() {  # gh_key_put КЛЮЧ: github-app.env целиком через временный файл; сбой оставляет прежний файл, api.env не меняется
+  local t
+  [[ ! -L $ETC/github-app.env && ( ! -e $ETC/github-app.env || -f $ETC/github-app.env ) ]] || die "github-app.env не обычный файл (api.env не изменен)"
+  rm -f -- "$ETC"/.github-app.env.??????
+  t=$(mktemp "$ETC/.github-app.env.XXXXXX") || die "не удалось создать временный файл в $ETC (github-app.env и api.env не изменены)"
+  { printf '%s=%s\n' "$GH_KEY_NAME" "$1" > "$t" && chown root:root -- "$t" && chmod 0600 -- "$t" && sync -- "$t" && mv -fT -- "$t" "$ETC/github-app.env"; } \
+    || { rm -f -- "$t"; die "github-app.env не записан (место на диске?), api.env не изменен"; }
+  sync -- "$ETC" || log "ПРЕДУПРЕЖДЕНИЕ: github-app.env заменен, но каталог $ETC не сброшен на диск"
+}
+gh_key_file() {  # печатает ключ из github-app.env; файла нет: пусто; файл не из одной верной строки: отказ
+  local line
+  [[ -e $ETC/github-app.env || -L $ETC/github-app.env ]] || return 0
+  [[ -f $ETC/github-app.env && ! -L $ETC/github-app.env && $(wc -l < "$ETC/github-app.env") == 1 ]] || return 1
+  IFS= read -r line < "$ETC/github-app.env" || return 1
+  [[ "$line" == "$GH_KEY_NAME="* && "${line#*=}" =~ $GH_KEY_RE ]] || return 1
+  printf '%s' "${line#*=}"
 }
 publisher_init() {  # publisher_init КАТАЛОГ ГРУППА: файл publisher.env создается один раз; существующий не перезаписывается (потеря секрета оставляет посты в unknown)
   local dir=$1 grp=$2 f=$1/publisher.env sec
@@ -1494,7 +1524,7 @@ case "$cmd" in
     echo "== служба"
     echo "echo-api: active=$(systemctl is-active echo-api.service 2>&1 || true) enabled=$(systemctl is-enabled echo-api.service 2>&1 || true) флаг-запуска=$([[ -f $FLAG ]] && echo есть || echo нет)"
     echo "== окружение (только имена)"
-    for f in api.env api-public.env token.env database.env publisher.env backup.env; do
+    for f in api.env api-public.env token.env database.env publisher.env github-app.env backup.env; do
       if [[ -f $ETC/$f ]]; then printf '%s %s: %s\n' "$(stat -c '%U:%G %a' "$ETC/$f")" "$f" "$({ grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$ETC/$f" || true; } | tr -d '=' | tr '\n' ' ')"; else echo "нет $f"; fi
     done
     # Репозиторий публичный (Issue 180): значения, идентифицирующие людей (логины списка допуска), в журнал не идут.
@@ -1782,7 +1812,8 @@ case "$cmd" in
     # комментарий (systemd до 254 продолжал и комментарий; запас для старых версий); повтор переносимого имени (действовал бы последний).
     # Пробелы внутри значения допустимы (например «111, 222»): строка переносится как есть, systemd читает ее так же. Журнал Actions
     # публичный: имена не ECHO_* в выводе не печатаются, в том числе в отказах.
-    kept=(); hidden=0; dropped=0
+    kept=(); hidden=0; dropped=0; ghkey=""; ghnote=""
+    split=0; if gh_key_split; then split=1; fi   # один ответ на всю команду: отметка обновления может появиться посреди нее, и ключ не попал бы ни в один файл
     if [[ -e $ETC/api.env || -L $ETC/api.env ]]; then
       [[ -f $ETC/api.env && ! -L $ETC/api.env ]] || die "api.env не обычный файл (api.env не изменен)"
       [[ $(LC_ALL=C tr -cd '\000\r' < "$ETC/api.env" | wc -c) -eq 0 ]] || die "в api.env символ NUL или CR (api.env не изменен)"
@@ -1803,14 +1834,26 @@ case "$cmd" in
         [[ "$allowed" != *" $n "* ]] || continue   # значение из secrets.env (выше)
         if [[ "$n" == WORDSTAT_* || "$n" == YANDEX_SEARCH_* ]]; then dropped=$((dropped + 1)); continue; fi   # решения 30, 1049: платные ключи службам не передаются
         [[ -z "${old[$n]:-}" ]] || die "api.env, строка $lno ($shown): имя повторяется (api.env не изменен)"
+        if [[ "$n" == "$GH_KEY_NAME" ]]; then ghkey=$v; if (( split )); then old[$n]=1; continue; fi; fi   # ниже ключ уйдет в github-app.env
         old[$n]=1; printf '%s=%s\n' "$n" "$v" >> "$tmp" || die "временный файл не записан (место на диске?), api.env не изменен"
         if [[ "$shown" == "$n" ]]; then kept+=("$n"); else hidden=$((hidden + 1)); fi
       done < "$ETC/api.env"
     fi
+    if (( split )); then
+      if [[ -n "$ghkey" ]]; then gh_key_put "$ghkey"; ghnote="; ключ GitHub App перенесен из api.env в github-app.env"; fi
+    elif [[ -z "$ghkey" ]]; then   # unit-файлы вернули прежние или могут вернуть: ключ возвращается туда, где они его читают
+      ghkey=$(gh_key_file) || die "github-app.env не из одной верной строки $GH_KEY_NAME (api.env не изменен; запишите ключ заново: gh-app-key)"
+      if [[ -n "$ghkey" ]]; then
+        printf '%s=%s\n' "$GH_KEY_NAME" "$ghkey" >> "$tmp" || die "временный файл не записан (место на диске?), api.env не изменен"
+        ghnote="; ключ GitHub App возвращен из github-app.env в api.env (unit-файлы прежние или обновление сервера еще идет)"
+      fi
+    fi
+    unset ghkey
     api_env_put "$tmp"
-    log "sync-env: api.env записан, из secrets.env: ${!seen[*]}; сохранены из прежнего api.env: ${kept[*]:-нет}, прочих имен: $hidden; убрано строк платных ключей: $dropped" ;;
+    log "sync-env: api.env записан, из secrets.env: ${!seen[*]}; сохранены из прежнего api.env: ${kept[*]:-нет}, прочих имен: $hidden; убрано строк платных ключей: $dropped$ghnote" ;;
   gh-app-key)
-    # Закрытый ключ GitHub App (Issue #757, решение 819): base64 файла .pem одной строкой из stdin, сразу в api.env (root:echo 0640).
+    # Закрытый ключ GitHub App (Issue #757, решение 819): base64 файла .pem одной строкой из stdin, сразу в github-app.env
+    # (root 0600, Issue #824); пока unit-файлы на сервере прежние, в api.env (root:echo 0640).
     # Не через secrets.env: тот файл читает ключ CI echo-deploy, а этот ключ дает запись во все репозитории, где клиенты поставили приложение
     # (как TOKEN_ENC_KEY: token.env вне досягаемости echo-deploy). Значение не печатается.
     [[ $# -eq 1 ]] || die "лишние аргументы"
@@ -1823,10 +1866,16 @@ case "$cmd" in
     tmp=$(api_env_new); trap 'rm -f -- "$tmp"' EXIT
     # код 1 у grep: других строк нет; больше: чтение или запись не удались, и часть строк пропала бы
     if [[ -f $ETC/api.env ]]; then grep -vE "^$GH_KEY_NAME=" "$ETC/api.env" > "$tmp" || [[ $? -eq 1 ]] || die "временный файл не записан (место на диске?), api.env не изменен"; fi
-    printf '%s=%s\n' "$GH_KEY_NAME" "$value" >> "$tmp" || die "временный файл не записан (место на диске?), api.env не изменен"
+    where=api.env
+    if gh_key_split; then
+      where=github-app.env
+      gh_key_put "$value"
+    else
+      printf '%s=%s\n' "$GH_KEY_NAME" "$value" >> "$tmp" || die "временный файл не записан (место на диске?), api.env не изменен"
+    fi
     unset value
-    api_env_put "$tmp"
-    log "gh-app-key: ключ GitHub App записан в api.env (перезапустите echo-api и публикатор)" ;;
+    if [[ $where == api.env ]] || grep -q "^$GH_KEY_NAME=" "$ETC/api.env" 2>/dev/null; then api_env_put "$tmp"; fi   # прежняя строка в api.env перекрыла бы новый ключ
+    log "gh-app-key: ключ GitHub App записан в $where (перезапустите echo-api: start-api)" ;;
   unset-public)
     # Убрать строку настройки из api-public.env: служба берет значение прежних файлов окружения или по умолчанию из кода.
     [[ $# -eq 2 ]] || die "нужно имя настройки"

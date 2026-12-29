@@ -41,7 +41,7 @@ jobs:
           fi
           echo "Изменены файлы:"; echo "$files"
           # Без grep -q: при pipefail досрочный выход дал бы SIGPIPE и ложный пропуск проверки.
-          opsfiles=$(printf '%s\n' "$files" | grep -E '^(ops/|\.github/workflows/(bootstrap-check|sysupdate|ops-upload|deploy|launch-api)\.yml$)' || true)
+          opsfiles=$(printf '%s\n' "$files" | grep -E '^(ops/|scripts/(content_ext_pack\.py|check_public_content\.py|content-repo/ext-remote\.sh)$|\.github/workflows/(bootstrap-check|sysupdate|ops-upload|deploy|launch-api)\.yml$)' || true)
           if [ -n "$opsfiles" ]; then
             echo "ops=true" >> "$GITHUB_OUTPUT"
           else
@@ -223,6 +223,10 @@ jobs:
             runuser -u echo-deploy -- $rs -n /opt/echo/bin/deploy-switch rollback
             ls /var/backups/echo | grep -q sudoers-echo-deploy
             cmp /work/ops/sudoers-echo-deploy /etc/sudoers.d/echo-deploy
+            # снимок статей на утилитах самой Ubuntu 26.04 (uutils), а не GNU, как на раннере (Issue 1459). Отказ install на номере без
+            # учетной записи был в uutils 0.8.0, его ловит подмена install в самом тесте: версия в этом образе новее
+            [[ "$(install --version)" == *uutils* ]]
+            bash /work/ops/test-echo-ctl-content.sh
             echo "Два запуска и проверки прошли; содержимое файла доступа не выводилось"
           '
   ops-backup:

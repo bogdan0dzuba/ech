@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, crypto, github_app, repo_access, service_hold, site_blog
+from echo_api import alert_sites, alerts, crypto, github_app, repo_access, service_hold, site_blog
 from echo_api import webmaster_sitemap as sm
 from echo_api.collect_budget import Budget, ClientTimeout
 from echo_api.collect_run import each_client
@@ -199,9 +199,10 @@ def run_one(client_id, deps: Deps, notify=alerts.send) -> str:
     # о новом отказе говорим один раз; не ушло: скажет следующая проверка
     told = [p for p in before.get("told") or [] if p in bad]
     fresh = [p for p in bad if p not in told]
-    sent = not fresh or notify(
-        "Echo AI, репозиторий сайта клиента %s: %s. Правки страниц могут не дойти до сайта. Что делать: "
-        "docs/SITE-REPO.md, раздел 3б." % (slug, "; ".join(WORDS[p] for p in fresh)))
+    sent = not fresh or notify(alert_sites.compose(
+        "Echo AI, репозиторий сайта клиента", ("Что не так",),
+        [alert_sites.Card(client_id, alert_sites.site_name(site_url, slug), [(WORDS[p],) for p in fresh])],
+        foot="Правки страниц могут не дойти до сайта. Что делать: docs/SITE-REPO.md, раздел 3б."))
     with deps.factory()() as db:
         row, site = repo_access.get(db, client_id, lock=True), repo_access.site_of(db, client_id)
         if row is None or site is None or row.status == "revoked" or _key(row, site.url) != key:

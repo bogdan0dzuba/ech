@@ -1227,6 +1227,17 @@ def test_connecting_google_to_two_sites_in_two_tabs_finishes_both(genv, web, db,
     assert not [c.name for c in web.cookies.jar if "nonce" in c.name]
 
 
+def test_google_does_not_accept_the_former_shared_cookie(genv, web, db, gw, ggw):
+    """Решение 1897: номер попытки читается только из cookie своего проекта, прежняя общая ничего не значит."""
+    sign_in(web)
+    state = state_of(start(web))
+    [mine] = [c for c in web.cookies.jar if c.name.startswith("echo_google_nonce_")]
+    web.cookies.delete(mine.name)
+    web.cookies.set("echo_google_nonce", mine.value, path=mine.path)
+    r = web.get("/auth/google/callback", params={"code": "c", "state": state})
+    assert query_of(r)["connect_error"] == ["oauth_failed"] and not _google_conns(db)
+
+
 def test_owner_who_became_a_member_before_google_answered_connects_nothing(genv, web, db, gw, ggw):
     """Issue #478: «Подключить» нажал владелец, а вернулся из Google уже участник."""
     sign_in(web)

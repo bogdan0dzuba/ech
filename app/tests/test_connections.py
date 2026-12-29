@@ -159,6 +159,20 @@ def test_connect_flow_errors(web, db, gw):
     assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["denied"]}
 
 
+def test_connect_does_not_accept_the_former_shared_cookie(web, db, gw):
+    """Решение 1897: номер попытки читается только из cookie своего проекта, прежняя общая ничего не значит."""
+    sign_in(web)
+    state = state_of(connect_start(web))
+    [name] = [c.name for c in web.cookies.jar if c.name.startswith("echo_oauth_nonce_")]
+    nonce = web.cookies.get(name, path="/auth/yandex")
+    web.cookies.delete(name)
+    web.cookies.set("echo_oauth_nonce", nonce, path="/auth/yandex")
+    gw.exchanged.clear()
+    r = web.get("/auth/yandex/callback", params={"code": "c", "state": state})
+    assert parse_qs(urlparse(r.headers["location"]).query) == {"connect_error": ["oauth_failed"]}
+    assert gw.exchanged == []
+
+
 def test_connect_state_cannot_be_used_without_or_with_other_session(web, db, gw):
     sign_in(web)
     state = state_of(connect_start(web))

@@ -163,6 +163,7 @@ jobs:
           if (( rc != 0 && n == 0 )); then echo "::error::проверка статей вернула код $rc без нарушений: коммит $TIP не доставлен"; exit 1; fi
           brc=0
           bout=$(python3 -I scripts/check_content_range.py --repo "$chk" --base "$base" --counts-only 2>/dev/null) || brc=$?
+          rm -rf "$chk"   # история и файлы коммита больше не нужны: место раннера упаковке (Issue 1459)
           bline=$(printf '%s\n' "$bout" | grep -E '^Граница клиента: коммитов main проверено [0-9]+, нарушений [0-9]+$' | tail -n 1 || true)
           echo "проверка статей: блокирующих $n, проверяющему $r; ${bline:-граница клиента: итога нет (код $brc)}"
           echo "### Правила статей на коммите ech-content $TIP: блокирующих $n, проверяющему $r. ${bline:-Граница клиента: итога нет}" >> "$GITHUB_STEP_SUMMARY"

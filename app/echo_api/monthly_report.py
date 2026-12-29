@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, job_health, search_updates, service_hold, topic_research
+from echo_api import alert_sites, alerts, job_health, search_updates, service_hold, topic_research
 from echo_api import connections as conns
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
@@ -358,7 +358,7 @@ def _candidates(factory, today: date) -> list:
 def run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float | None = None,
         today: date | None = None) -> Counter:
     """Один идемпотентный запуск по всем клиентам. Сбой клиента не останавливает остальных; о нем сообщает только
-    суточный вызов (alert_errors): slug без значений."""
+    суточный вызов (alert_errors): сайты без значений."""
     counts, failed = Counter(), []
     today = today or wr._today()
 
@@ -389,9 +389,12 @@ def run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float
                 fail(client_id, e)
     if failed and alert_errors:
         try:
-            notify("Echo AI, месячный отчет: сборка не удалась у клиентов %s (журнал echo-token-health). "
-                   "Отчета за месяц у них нет, следующий запуск повторит сборку."
-                   % ", ".join(wr._slug(factory, c) for c in failed[:20]))
+            cards = [wr._card(factory, c, [("Отчет за месяц", "не собран")]) for c in failed]
+            for message in alert_sites.listing(
+                    "Echo AI, месячный отчет: сборка не удалась", ("Что", "Сейчас"), cards,
+                    intro=("Следующий запуск повторит сборку (журнал echo-token-health).",),
+                    line=lambda row: "- %s: %s." % row):
+                notify(message)
         except Exception as e:  # noqa: BLE001 - оповещение не должно ронять запуск
             log.warning("месячный отчет: оповещение не ушло (%s)", type(e).__name__)
     return counts

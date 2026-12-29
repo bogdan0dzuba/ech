@@ -460,6 +460,17 @@ describe("Коммерческое предложение", () => {
     expect((screen.getByLabelText("Главный вывод") as HTMLTextAreaElement).value).toBe(draft.content.conclusion);
   });
 
+  it("не советует менять расписание при отказе без времени в тексте", async () => {
+    const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source });
+    const createAuditProposal = vi.fn().mockRejectedValue(new ApiRequestError("invalid_request", 422));
+    open({ listAuditProposals, createAuditProposal });
+    fireEvent.click(await screen.findByRole("button", { name: "Подготовить новую версию" }));
+    fireEvent.change(screen.getByLabelText("Условия работы"), { target: { value: "Пишите на info@example.org" } });
+    fireEvent.click(screen.getByText("Сохранить черновик"));
+    const hint = await screen.findByText(/уберите контактные данные/);
+    expect(hint.textContent).not.toContain("расписание");
+  });
+
   it("при отклонении расписания подсказывает формат и дает сохранить исправленный текст", async () => {
     const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source });
     const terms = "19 декабря с 10:30 до 11:45";

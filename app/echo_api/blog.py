@@ -547,7 +547,7 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
     не выгружаются, их число в `skipped`. Дата статьи: день, когда она вышла, по Москве, как в кабинете; пока живой
     проверки не было, день отправки. День календаря (`date` файла) не годится: статья могла выйти позже него."""
     from echo_api.publishing.marker import sha256_text
-    from echo_api.publishing.publisher import blog_export_rows
+    from echo_api.publishing.publisher import Publisher, blog_export_rows
 
     data, code = export(db, slug)
     if code != 0 or data.get("state") != "ready":
@@ -561,7 +561,8 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
         if sha256_text(art.html or "") != art.html_sha256:
             skipped += 1  # текст в базе изменен мимо импорта: не согласованная версия, в блог не идет
             continue
-        items.append({"slug": art.slug, "title": art.title, "description": art.meta_description or "",
+        # markdown нужен ленте Дзена (docs/research/dzen-rss.md, HTML там другой): сверенный с согласованным html, иначе пусто
+        items.append({"markdown": Publisher._markdown(art, ())[0], "slug": art.slug, "title": art.title, "description": art.meta_description or "",
                       "date": _moscow_day(pub.published_at) or _moscow_day(pub.attempt_started_at)
                       or _moscow_day(art.publish_after),
                       "html": art.html, "sha256": art.content_sha256, "segment": art.segment})

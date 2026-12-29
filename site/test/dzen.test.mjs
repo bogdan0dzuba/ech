@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DZEN_ITEMS, dzenFeed, dzenFile, dzenHtml, withoutPitch } from '../lib/dzen.mjs';
+import { DZEN_ITEMS, clientDzen, dzenFeed, dzenFile, dzenHtml, withoutPitch } from '../lib/dzen.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const post = (extra = {}) => ({
@@ -111,4 +111,38 @@ test('сборка кладет dzen.xml рядом с картой сайта; 
   assert.ok(!xml.includes('chernovik'));
   for (const [, path] of xml.matchAll(/(?:url|img src)="https:\/\/echo-ai\.tech(\/blog\/[^"]+\.png)"/g)) assert.ok(existsSync(join(build(), path)), path);
   assert.ok(!existsSync(join(build({ SITE_INDEX: '0' }), 'dzen.xml')));
+});
+
+// ---------- лента блога клиента ----------
+const CLIENT = clientDzen({ name: 'ООО «Кухни Ромашка»', host: 'blog.kuhni-test.ru', siteUrl: 'https://kuhni-test.ru', description: '' });
+
+test('лента клиента: адреса на его поддомене, имя клиента, нашего имени и домена нет', () => {
+  const xml = dzenFeed([post({ body: 'Смотрите [другую статью](/drugaya/).', image: { path: '/primer/cover.png?v=1' }, scene: '/primer/scene.png' })], CLIENT);
+  assert.match(xml, /<link>https:\/\/blog\.kuhni-test\.ru\/primer\/<\/link>/);
+  assert.match(xml, /<enclosure url="https:\/\/blog\.kuhni-test\.ru\/primer\/cover\.png"/);
+  assert.match(xml, /<a href="https:\/\/blog\.kuhni-test\.ru\/drugaya\/">/);
+  assert.match(xml, /<title>Блог ООО «Кухни Ромашка»<\/title>/);
+  assert.doesNotMatch(xml, /echo-ai|Echo AI/i);
+});
+
+test('лента клиента: призыв к клиенту уходит, рассказ о нем, совет и чужое имя остаются', () => {
+  for (const call of ['Закажите замер в «Кухнях Ромашке».', 'Обратитесь в Кухни Ромашка сегодня.', 'Оставьте заявку [на сайте](https://kuhni-test.ru/zamer/).',
+    'Оставьте заявку [тут](https://www.kuhni-test.ru).', 'Позвоните нам.', 'Напишите [сюда](https://msk.kuhni-test.ru/kontakty).']) {
+    assert.equal(dzenHtml(`Польза.\n\n${call}`, CLIENT).trim(), '<p>Польза.</p>', call);
+  }
+  for (const text of ['Кухни Ромашка делает фасады с 2010 года.', 'Закажите замер у двух компаний.', 'Закажите аудит у Echo AI.',
+    'Начните с [размеров](https://blog.kuhni-test.ru/razmery/).', 'Начните с [размеров](https://kuhni-test.ru/blog/razmery/).',
+    'Напишите [в реестр](https://kuhni-test.ru.example.com/).']) {
+    assert.notEqual(dzenHtml(text, CLIENT).trim(), '', text);
+  }
+});
+
+test('лента клиента: имя из одной-двух букв, со знаками и на латинице, домен на кириллице', () => {
+  const of = (name, siteUrl = 'https://site-test.ru') => clientDzen({ name, host: 'blog.site-test.ru', siteUrl, description: '' });
+  assert.notEqual(dzenHtml('Закажите шкаф у мастера.', of('ИП Я')).trim(), '');
+  assert.equal(dzenHtml('Закажите окна в A+B (Окна).', of('A+B (Окна)')).trim(), '');
+  assert.equal(dzenHtml('Попробуйте Fit-Lab сегодня.', of('Fit Lab')).trim(), '');
+  const idn = of('Дом', new URL('https://окна.рф').origin);
+  assert.equal(dzenHtml('Оставьте заявку [тут](https://окна.рф/).', idn).trim(), '');
+  assert.equal(dzenHtml('Оставьте заявку [тут](https://xn--80atjc.xn--p1ai/).', idn).trim(), '');
 });

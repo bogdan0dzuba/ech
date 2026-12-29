@@ -2981,6 +2981,13 @@ GA4: текущий день;
   PUT `{url}` принимает только адрес канала (`/id/<24 знака>` или короткое имя), иначе `bad_url` (422); `service_hold` (409, только PUT).
   Пишет только владелец (`owner_only`, 403), в Дзен сервер не обращается
   PR: 1740
+- **GET /api/connections/dzen/feed**
+  Что делает: Читает ленту полных статей на сайте клиента и говорит, готова ли она к заявке в Дзене (решение __PR__, `dzen_feed.py`).
+  Адрес: `/dzen.xml` на домене готового блога на поддомене (`managed: true`, ленту кладем мы), иначе на домене сайта.
+  Ответ `{feed, managed, state, items, recent, bad, ready, need}`: `items` статей в ленте, `recent` новых за 30 дней, `bad` статей без картинки, без текста или со ссылкой на другой домен, `need` условия Дзена.
+  `state`: `ok`, `not_found`, `broken` (не лента), `no_data` (сайт не ответил), `no_site`, `cyrillic` (кириллический домен Дзен не берет).
+  Число подписчиков канала сервер не знает, в `ready` оно не входит. Ничего не сохраняет; `busy` (503, `Retry-After: 10`)
+  PR: __PR__
 - **GET, DELETE /api/connections/threads, POST /api/connections/threads/start, POST /api/connections/threads/check, PUT /api/connections/threads/autopost, GET /auth/threads/callback**
   Что делает: Профиль Threads клиента (решение 1762, docs/THREADS.md).
   GET: `{status: none|active|needs_action, reason, version, profile, profile_url, checked_at, autopost, consent_version, available, ready}`, токена нет;

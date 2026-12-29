@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync, lstatSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseClientConfig, loadClientPosts, publishClientBlog, writeFileAtomic, renderClientBlog } from '../lib/client-blog.mjs';
+import { clientCovers, parseClientConfig, loadClientPosts, publishClientBlog, writeFileAtomic, renderClientBlog } from '../lib/client-blog.mjs';
 import { renderMarkdown, safeUrl } from '../lib/blog.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -436,4 +436,50 @@ test('safeUrl отвечает как safe_url сервера на общих п
   const { probes } = JSON.parse(readFileSync(join(root, 'test', 'fixtures', 'url-probes.json'), 'utf8'));
   assert.ok(probes.length >= 20);
   for (const [url, ok] of probes) assert.equal(safeUrl(url), ok, JSON.stringify(url));
+});
+
+// ---------- лента Дзена ----------
+async function runDzen(rawCfg, items, out = tmp(), load = undefined) {
+  const cfg = parseClientConfig({ approved: approveAll(items), ...rawCfg });
+  const { posts } = loadClientPosts(exportOf(cfg.clientId, items), cfg);
+  const covers = await clientCovers(cfg, posts, load);
+  publishClientBlog(cfg, posts, { root: out, today: TODAY, cssBase, covers });
+  return { out, site: join(out, 'sites', cfg.clientId) };
+}
+const md = (it) => ({ ...it, markdown: `## Раздел\n\nТекст статьи «${it.slug}».` });
+
+test('Дзен: лента на поддомене клиента, картинки рядом со статьей, страницы под отрасли и статьи без markdown не идут', async () => {
+  const [one, two] = articles;
+  const { site, out } = await runDzen(cfgA, [md(one), two, { ...md(pick('materialy-fasadov')[0]), slug: 'dlya-salonov', segment: 'салоны' }]);
+  const xml = read(site, 'dzen.xml');
+  assert.equal(xml.split('<item>').length - 1, 1);
+  assert.match(xml, new RegExp(`<link>https://blog\\.kuhni-test\\.ru/${one.slug}/</link>`));
+  const png = readFileSync(join(site, one.slug, 'cover.png'));
+  assert.equal(png.subarray(1, 4).toString(), 'PNG');
+  assert.ok(png.readUInt32BE(16) >= 700, 'Дзен просит картинку от 700 пикселей');
+  assert.ok(existsSync(join(site, one.slug, 'scene.png')));
+  assert.ok(!existsSync(join(site, two.slug, 'cover.png')));
+  assert.ok(!read(site, 'sitemap.xml').includes('dzen'));
+  // блог закрыли от поиска: лента и картинки уходят с сайта, статьи остаются
+  await runDzen({ ...cfgA, indexable: false }, [md(one), two], out);
+  assert.ok(!existsSync(join(site, 'dzen.xml')) && !existsSync(join(site, one.slug, 'cover.png')));
+  assert.ok(existsSync(join(site, one.slug, 'index.html')));
+});
+
+test('Дзен: у закрытого от поиска блога и без рисования картинок ленты нет, блог выходит', async () => {
+  const items = articles.map(md);
+  const broken = () => Promise.reject(new Error('нет модуля'));
+  for (const [cfg, load] of [[{ indexable: false }], [{}, broken]]) {
+    const { site } = await runDzen({ ...cfgA, ...cfg }, items, tmp(), load);
+    assert.ok(!existsSync(join(site, 'dzen.xml')), JSON.stringify(cfg));
+    assert.ok(existsSync(join(site, 'index.html')));
+  }
+});
+
+test('Дзен: повторная сборка ничего не меняет, в том числе картинки', async () => {
+  const items = articles.map(md);
+  const { site, out } = await runDzen(cfgA, items);
+  const before = walk(site).map((f) => [f, statSync(f).mtimeMs]);
+  await runDzen(cfgA, items, out);
+  assert.deepEqual(walk(site).map((f) => [f, statSync(f).mtimeMs]), before);
 });

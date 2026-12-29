@@ -115,7 +115,10 @@ def _before_demand(db: Session, client_id, plan: dict, unwritten: int) -> bool:
     row = db.scalar(select(Strategy).where(Strategy.site_id == site.id, Strategy.version == plan["version"]))
     if row is None or row.topic_set_id == ts.id or ts.site_url != site.url or _brief_gap(db, client_id, ts) is not None:
         return False
-    fresh = writable(db, client_id, ts) - {t["key"] for t in plan["topics"]}
+    known = {t["key"] for t in plan["topics"]}
+    if known & svc._open_pins(db, client_id, site).keys():  # клиент сам поставил эту тему и ждет по ней статью
+        return False
+    fresh = writable(db, client_id, ts) - known
     fresh -= set(svc._vetoes(db, client_id, site))
     fresh -= {k for k, r in svc._reviews(db, client_id, site).items() if r["decision"] == "refuse"}
     return _enough_demand({st.topic_key(t["query"]) for t in ts.topics if t.get("demand")} & fresh, unwritten)

@@ -544,6 +544,23 @@ def test_replaced_topics_do_not_take_the_paid_volume(auto, db, monkeypatch):
     assert is_due(db, cid) and seen == [0]
 
 
+def test_replacement_waits_for_the_topic_client_picked(auto, db, web):
+    """Клиент сам поставил тему в план: до ее статьи план без спроса не заменяется, после нее заменяется."""
+    cid, row = auto
+    spare = web.get("/api/strategy").json()["strategy"]["plan"]["reserve"][0]
+    swap = {"key": row.result["month_plan"]["topics"][1], "with_key": spare}
+    assert web.post("/api/strategy/topics/swap", json=swap, headers=H).status_code == 200
+    assert web.post("/api/strategy", headers=H).status_code == 201
+    assert counts(db)["counts"]["plan_approved"] == 1
+    picked = next(t["query"] for t in versions(db, cid)[-1].result["topics"] if t["key"] == spare)
+    new_set(db, cid, ("ремонт кухонной мойки", "замена дверных петель", "побелка потолка в кухне"))
+    assert not strategy_next.stock(db, cid).outdated
+    assert tick(db) == 0
+    assert picked in [t["query"] for t in svc.approved_plan(db, cid)["topics"]]
+    write(db, cid, [picked])
+    assert strategy_next.stock(db, cid).outdated
+
+
 def test_replacement_needs_enough_topics_with_demand(auto, db):
     """Ненаписанных тем три: одна тема с числом план не заменит, две заменят. Отказ Echo AI из счета уходит."""
     cid, row = auto

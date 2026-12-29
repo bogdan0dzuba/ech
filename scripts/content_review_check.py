@@ -33,6 +33,8 @@ TRAILER = re.compile(r"^Claude-Session:[ \t]*(\S+)[ \t]*$", re.MULTILINE | re.IG
 LINE = re.compile(r"^[ \t*`-]*(?:(?P<month>20\d\d-\d\d)/)?(?P<n>\d{1,3})(?:-[a-z0-9-]+(?:\.md)?|\.(?P<channel>[a-z0-9_]+))?"
                   r"[*`]*[ \t]*:(?!\d)[*`]*[ \t]*(?P<rest>.+)$", re.MULTILINE)
 PASSED = re.compile(r"[*`]*пройдено[*`]*\s*\.?[*`]*", re.IGNORECASE)
+# отказ всему PR без строк по статьям: вердикт треда «вердикт: CHANGES REQUESTED», «Итог: доработка», «заблокировано»
+WHOLE = re.compile(r"вердикт:\W*CHANGES[ _]REQUESTED|^\W*итог:\W*(?:доработка|заблокирован)|^\W*заблокирован", re.IGNORECASE | re.MULTILINE)
 MARKED_SESSION = re.compile(r"^\W*session=([A-Za-z0-9_]+)", re.MULTILINE)
 PR_FILE = re.compile(r"content/[^/]+/(20\d\d-\d\d)/(?:channels/)?(\d+)-")
 BODY_SESSION = re.compile(r"https://claude\.ai/code/(?:session|cse)_[A-Za-z0-9]{8,64}(?![A-Za-z0-9])")
@@ -75,6 +77,8 @@ def rejected_by_others(comments, shas, review_session, files):
         if not session or session_id(session.group(1)) == session_id(review_session):
             continue
         if any(sha in body for sha in shas):
+            if WHOLE.search(body) and not LINE.search(body):
+                return [f["filename"] for f in files]
             refused += [m for m in LINE.finditer(body) if not PASSED.fullmatch(m.group("rest").strip())]
     out = []
     for name in (f["filename"] for f in files):

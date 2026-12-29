@@ -141,6 +141,19 @@ class CollectTest(unittest.TestCase):
                 self.comments = [self.comment(lines), self.comment("01: пройдено", REVIEWER)]
                 self.assertEqual(self.errors(), ["rejected_by_other"])
 
+    def test_refusal_of_the_whole_pr_without_article_lines(self):
+        """Вердикт треда без строк «NN: ...» держит все файлы PR."""
+        for lines in ("Проверка | head x | уровень: полный | вердикт: CHANGES REQUESTED", "Итог: доработка", "**Заблокировано**: чужой клиент"):
+            with self.subTest(lines=lines):
+                self.comments = [self.comment(lines)]
+                self.assertEqual(self.errors(), ["rejected_by_other"])
+                self.comments = [self.comment(lines, REVIEWER)]
+                self.assertEqual(self.errors(), [])
+        for lines in ("вердикт: APPROVED", "Итог: пройдено", "01: пройдено\nИтог: доработка"):
+            with self.subTest(lines=lines):
+                self.comments = [self.comment(lines)]
+                self.assertEqual(self.errors(), [])
+
     def test_refusal_that_does_not_hold(self):
         for comment in (self.comment("2027-01/01: пройдено\n2027-01/02: пройдено."),
                         self.comment("2027-02/01: filler"), self.comment("03: filler"),

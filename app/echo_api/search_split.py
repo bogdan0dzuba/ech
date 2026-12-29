@@ -111,7 +111,7 @@ def months_due(db: Session, client_id, system: str, today: date) -> list[tuple[s
     """Какие месяцы пора собрать: последний закончившийся и тот, с которым его сравнивают. Удачный не перечитываем, даже
     если сайт сменился: отчет того месяца уже собран. Неудачный повторяем раз в сутки до RETRY_DAYS после конца."""
     have = {r.span: r for r in db.scalars(select(SearchSplit).where(
-        SearchSplit.client_id == client_id, SearchSplit.system == system, SearchSplit.span != LAST))}
+        SearchSplit.client_id == client_id, SearchSplit.system == system))}
     out = []
     for back in (1, 2):
         first = pkgs.add_months(today.replace(day=1), -back)

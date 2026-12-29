@@ -463,6 +463,7 @@ def _search_clicks(rows: dict) -> dict:
     out = {}
     for system, part, key in (("yandex", "summary_yandex", "search"), ("google", "summary_google", "google_search")):
         row = rows.get(part)
-        item = next((s for s in ((row.body if row else None) or {}).get("sources", []) if s.get("key") == key), {})
+        sources = ((row.body if row else None) or {}).get("sources", [])
+        item: dict = next((s for s in sources if s.get("key") == key), {})
         out[system] = tuple(((item.get(k) or {}).get("values") or {}).get("clicks") for k in ("current", "previous"))
     return out

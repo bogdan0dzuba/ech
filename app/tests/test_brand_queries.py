@@ -55,7 +55,7 @@ def test_service_query_is_not_the_company(rule, query):
     Brand("Окна Зеленодольск", ["https://okna-zelenodolsk.ru"], {"services": "пластиковые окна"}),  # город не из списка
     Brand("Матрасы Казань", ["https://matrasy-kazan.ru"]), Brand("Мастер окон", [], {"services": "окна"}),
     Brand("Ортодонт", ["https://ortodont-kazan.ru"]), Brand("Эвакуатор Химки", ["https://evakuator-himki.ru"]),
-    Brand("Улыбка"), Brand("Роман"), Brand("roman"), Brand("слово " * 7), Brand("я" * 50),
+    Brand("Дом и сад"), Brand("Улыбка"), Brand("Роман"), Brand("roman"), Brand("слово " * 7), Brand("я" * 50),
     Brand(None), Brand(""), Brand("ООО"), Brand("Стоматология", [], {"services": "стоматология"}),
 ])
 def test_name_of_ordinary_words_gives_no_rule(rule):
@@ -68,3 +68,10 @@ def test_name_comes_from_site_address_and_brief_too():
     assert Brand("Окна Казань", ["https://vasteco.ru"]).named("vasteco")
     assert Brand("Окна Казань", ["https:vasteco.ru:443"]).named("вастеко окна")
     assert Brand("Окна Казань", [], {"company": "Работаем как ООО «Вастэко» с прошлого года"}).named("вастэко")
+
+
+def test_words_of_the_brief_are_services_and_long_names_are_whole():
+    assert Brand("Флоатинг").named("флоатинг цена")  # редкой услуги нет ни в словаре, ни в анкете: предел правила
+    assert not Brand("Флоатинг", [], {"services": "флоатинг, массаж"})
+    long = Brand("Мебельная фабрика Вастэко Север")
+    assert long.named("адрес мебельной фабрики вастэко север") and not long.named("мебельная фабрика")

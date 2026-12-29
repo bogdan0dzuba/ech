@@ -61,8 +61,8 @@ def _said(name: str) -> set[str]:
 
 
 _LATIN = (("shch", "щ"), ("sch", "щ"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"), ("ch", "ч"), ("sh", "ш"), ("yu", "ю"),
-          ("ju", "ю"), ("ya", "я"), ("ja", "я"), ("yo", "е"), ("ck", "к"), ("y", "ыйи"), ("i", "ий"), ("e", "еэ"), ("c", "цк"),
-          ("j", "йж"), ("h", "х"), ("w", "в"), ("x", "х"), ("q", "к"),
+          ("ju", "ю"), ("ya", "я"), ("ja", "я"), ("yo", "е"), ("ck", "к"), ("y", "ыйи"), ("i", "ий"),
+          ("e", "еэ"), ("c", "цк"), ("j", "йж"), ("h", "х"), ("w", "в"), ("x", "х"), ("q", "к"),
           *zip("abvgdzklmnoprstuf", "абвгдзклмнопрстуф", strict=True))
 
 
@@ -94,12 +94,6 @@ def _nominative(word: str) -> bool:
 
 def _any(word: str, check) -> bool:
     return any(check(x) for x in ({word} | _cyrillic(word) if re.fullmatch("[a-z]+", word) else {word}))
-
-
-def _base(word: str) -> frozenset[str]:
-    """Начальные формы слова названия. Написано начальной формой («Лида»): другие разборы («лид») не в счет."""
-    lemmas = look(word).lemmas
-    return frozenset((word,)) if word in lemmas else lemmas
 
 
 def _surname(word: str) -> frozenset[str]:
@@ -162,13 +156,13 @@ class Brand:
         listed = all(p or _any(w, _common) for w, p in zip(words, plain, strict=True))
         # «Барбершоп Бритва»: два существительных в именительном падеже так подряд пишут только в названии
         beside = title and len(words) > 1 and not all(plain) and all(
-            _any(w, _nominative) and not _any(w, _place) for w in words)
+            _any(w, _nominative) and not _any(w, _place) and w not in query_norm.STOP_WORDS for w in words)
         if listed and (any(plain) or len(words) == 1) and not beside:
             return
         self.names |= {x for x in islice(_said("".join(words)), MAX_READINGS) if len(x) >= MIN_SOUNDS}
         if len(words) == 1:
-            self.lemmas |= _base(words[0])
-        elif title and not any(plain):
+            self.lemmas.add(words[0])
+        elif title and not beside:
             self.phrases.append([spoken(w) | _said(w) for w in words])
 
     def __bool__(self) -> bool:

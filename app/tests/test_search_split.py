@@ -111,6 +111,16 @@ def test_yandex_month_failure_keeps_window_and_is_retried(web, db, gw, on, code,
     assert split.months_due(db, cid, "yandex", now().date())
 
 
+def test_yandex_week_answer_keeps_its_own_dates(web, db, gw, on):  # noqa: F811
+    cid, _ = setup_client(web, db, gw)
+    named(db, cid)
+    api = QWm([])
+    api.week = ROWS  # за 28 дней пусто, запросы есть только за последнюю неделю
+    collect(gw, api)
+    row = rows_of(db, cid, "yandex")[split.LAST]
+    assert (row.period_from, row.period_to, numbers(row)) == (date(2026, 12, 14), date(2026, 12, 20), (35, 13, 300, 9))
+
+
 @pytest.mark.parametrize("answer, counter", [
     ({"date_from": "2026-12-14", "date_to": "2026-12-20"}, "split_other_days"),  # ответ за другие дни
     (None, "split_failed"),  # ошибка в нашем коде: остальные шаги клиента идут
@@ -291,22 +301,25 @@ def test_projects_do_not_touch_each_other(web, db, gw, monkeypatch):
     other = db.scalar(select(Client.id).where(Client.id != uuid.UUID(cid)))
     db.get(Client, uuid.UUID(cid)).name, db.get(Client, other).name = "Вастэко", "Ромлекс"
     for one in (cid, other):
-        db.add(Site(client_id=one, url="https://example.ru", engine="wordpress", webmaster_host_id=HOST,
-                    gsc_site_url=PROPERTY))
+        db.add(Site(client_id=one, url="https://%s.ru" % ("zubrex" if one == cid else "tavrolit"), engine="wordpress",
+                    webmaster_host_id=HOST if one == cid else "https:tavrolit.ru:443", gsc_site_url=PROPERTY))
         for system, what in (("google", PROPERTY), ("yandex", HOST)):
-            put(db, one, system, split.LAST, what, JAN, JAN, 1 if one == cid else 5, 2)
+            put(db, one, system, split.LAST, HOST if system == "yandex" else what, JAN, JAN, 1 if one == cid else 5, 2)
             put(db, one, system, "2020-01", what, JAN, JAN, 1, 2)
-    assert split.brand(db, cid).named("вастэко") and not split.brand(db, other).named("вастэко")
+    assert [split.brand(db, cid).named(q) for q in ("вастэко", "зубрекс", "ромлекс", "тавролит")] == [1, 1, 0, 0]
+    assert [split.brand(db, other).named(q) for q in ("вастэко", "зубрекс", "ромлекс", "тавролит")] == [0, 0, 1, 1]
     assert petr.get("/api/site/health/search-split").json()["yandex"]["brand_clicks"] == 1
     lines = numbers_summary.render(numbers_summary.collect(db), now())
     assert lines.count("  search split: yandex.last28=ok yandex.2020-01=ok google.last28=ok google.2020-01=ok") == 2
     split.put_google(db, cid, "2027-01", PROPERTY, (JAN, JAN), GOOD)
     assert [m for m, _ in split.months_due(db, other, "google", TODAY)] == ["2027-01", "2026-12"]
     assert set(rows_of(db, other, "google")) == {split.LAST, "2020-01"}
-    wq.erase(db, cid)
     conns.erase_google_data(db, cid)
     db.commit()
-    assert rows_of(db, cid, "google") == rows_of(db, cid, "yandex") == {}
+    assert rows_of(db, cid, "google") == {} and rows_of(db, cid, "yandex")
+    wq.erase(db, cid)
+    db.commit()
+    assert rows_of(db, cid, "yandex") == {}
     assert set(rows_of(db, other, "google")) == set(rows_of(db, other, "yandex")) == {split.LAST, "2020-01"}
 
 
@@ -396,9 +409,9 @@ def test_growth_is_not_judged_across_sites_and_month_length_counts(web, db, gw):
     put(db, cid, "google", "2026-12", "sc-domain:other.ru", date(2026, 12, 1), date(2026, 12, 31), 50, 1)
     got = split.month_view(db, cid, JAN, "https://example.ru", {"google": (250, 150)})["google"]
     assert not got["brand_growth_only"]
-    put(db, cid, "google", "2027-02", PROPERTY, date(2027, 2, 1), date(2027, 2, 28), 150, 1)
+    put(db, cid, "google", "2027-02", PROPERTY, date(2027, 2, 1), date(2027, 2, 28), 250, 1)
     # в январе остальных 100 за 31 день, в феврале 95 за 28: в пересчете на день их больше
-    assert not split.month_view(db, cid, date(2027, 2, 1), "https://example.ru", {"google": (295, 250)})["google"][
+    assert not split.month_view(db, cid, date(2027, 2, 1), "https://example.ru", {"google": (345, 250)})["google"][
         "brand_growth_only"]
 
 

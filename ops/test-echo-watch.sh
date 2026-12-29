@@ -184,7 +184,7 @@ chk '[[ $(healed) == 0 ]]' "API выключен намеренно: не тро
 echo "== Caddy падает и поднимается сам: команда об этом знает"
 reset; run; echo 2 > "$T/nrestarts"; run
 chk '[[ $(count) == 1 ]] && last | grep -q "Caddy (сайты и HTTPS) падал и поднялся сам"' "счетчик подъемов вырос: сообщено сразу"
-run; chk '[[ $(count) == 1 ]]' "больше не падал: повтора нет"
+run; chk '[[ $(count) == 1 && $(cut -d" " -f2 "$T/state/last-pass") == 0 ]]' "больше не падал: повтора нет, беда закрыта"
 echo 0 > "$T/nrestarts"; run; echo 1 > "$T/nrestarts"; age caddy_falls 90000; run
 chk '[[ $(count) == 2 ]]' "ручной запуск обнулил счетчик: порядок, новое падение видно"
 reset; : > "$T/nrestarts"; run; chk '[[ $(count) == 0 && ! -e $T/mem/caddy_falls ]]' "счетчик не прочитан: молчим"

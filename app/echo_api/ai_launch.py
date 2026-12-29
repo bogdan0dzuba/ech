@@ -54,6 +54,11 @@ def say(step: str, **codes) -> None:
     print("итог: %s%s" % (step, "".join(" %s=%s" % kv for kv in codes.items())), flush=True)
 
 
+def _code(value) -> str:
+    """Код из журнала в том виде, который пропускает echo-ctl: латиница, цифры, дефис."""
+    return re.sub(r"[^A-Za-z0-9_]+", "-", str(value))[:48] or "none"
+
+
 def owner(db: Session) -> AppUser:
     """Действие от имени единственного суперадмина: поручение его, в журнале рядом стоит запись о запуске."""
     user = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
@@ -256,6 +261,9 @@ def status(factory) -> bool:
         text, drawn = rewrite.summary(db, now()), pictures.summary(db)
         say("rewriting", key="ok" if text["has_key"] else "missing", rewrite="on" if text["enabled"] else "off",
             pictures="on" if drawn["enabled"] else "off", asks=text["asks"], month_kop=text["month_kop"])
+        for ask in rewrite.tries(db):
+            say("asked", channel=_code(ask["channel"]), result=_code(ask["result"]),
+                **{name: _code(what) for name, what in zip(("first", "second"), ask["tried"])})
         for run in db.scalars(select(AiProbeRun).where(AiProbeRun.mode == "live")
                               .order_by(AiProbeRun.created_at.desc(), AiProbeRun.system).limit(6)):
             count = dict(db.execute(select(AiProbeAnswer.status, func.count()).where(

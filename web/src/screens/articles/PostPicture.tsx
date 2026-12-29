@@ -70,7 +70,7 @@ export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
           <div className="row">
             <button type="button" className={wish ? "btn sm" : "btn sm primary"} disabled={wait} onClick={() => setOpen(true)}>{p.prompt ? "Изменить промпт картинки" : "Картинка и шаблон промпта"}</button>
             {wish && p.left > 0 && <button type="button" className="btn sm primary" disabled={stop} onClick={() => void draw()}>{wait ? "Рисуем…" : shown ? "Нарисовать заново" : "Нарисовать"}</button>}
-            {wait && <span className="small muted" role="status">Обычно это до минуты.{p.busy && !drawing ? " Обновите страницу чуть позже." : ""}</span>}
+            {wait && <span className="small muted" role="status">Обычно это до минуты.{p.busy && !drawing ? " Карточка обновится сама." : ""}</span>}
           </div>
           <p className="small muted">{p.left > 0 ? `Картинку нарисует зарубежная нейросеть. Осталось просьб в этом месяце: ${p.left}.` : "Просьбы на этот месяц закончились. Новые появятся первого числа."}</p>
           {open && <PicturePromptDialog article={article} channel={channel} p={p} onClose={() => setOpen(false)} onDone={onDone} onStale={() => { setOpen(false); onStale(); }} />}

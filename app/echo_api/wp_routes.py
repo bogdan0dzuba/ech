@@ -14,12 +14,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import crypto, shown_version, site_setup
+from echo_api import crypto, session_cookie, shown_version, site_setup
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, current, owner
-from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, nonce_cookie, put_cookie
+from echo_api.auth_routes import _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.publishing import wp_sections
@@ -225,7 +225,7 @@ def callback(request: Request, db: Session = Depends(get_db), settings: Settings
 def _finish(request: Request, db: Session, settings: Settings, checker: wpc.Checker, used: list) -> str:
     query = request.query_params
     state = query.get("state", "")
-    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    found = svc.user_for_session(db, session_cookie.token(request.scope, settings), settings)
     if found is None:
         return "session_expired"
     user, sess, _ = found

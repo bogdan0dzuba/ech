@@ -320,7 +320,7 @@ def test_closed_pages_do_not_starve_open_ones(db, monkeypatch):
         slug = "a%02d" % i
         new_article(db, cid, slug=slug)
         pages["https://%s/%s/" % (HOST, slug)] = Resp(200, "<html></html>", {"x-robots-tag": "noindex"})
-    for day in range(1, 4):  # не больше двух статей в сутки на клиента
+    for day in range(2, 8, 2):  # через день: проверка через 16 минут после выхода с 23:44 МСК попадает в следующие сутки
         publisher(live(), FakeClock(now() + timedelta(days=day))).run_once()
         confirm(db, minutes=day * 24 * 60 + 16)
     pages[URL] = Resp()
@@ -474,7 +474,7 @@ class Tick:
 def test_total_budget_stops_probing_and_leaves_rest_for_next_pass(db):
     cid, _ = published(db)
     db.execute(Client.__table__.update().values(site_daily_limit=2))
-    for i, day in enumerate(range(1, 3)):
+    for i, day in enumerate((2, 4)):  # через день, как выше
         new_article(db, cid, slug="b%02d" % i)
         publisher(live(), FakeClock(now() + timedelta(days=day))).run_once()
         confirm(db, minutes=day * 24 * 60 + 16)

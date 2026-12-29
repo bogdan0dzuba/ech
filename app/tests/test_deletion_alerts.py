@@ -149,6 +149,19 @@ def test_exception_in_transport_is_a_failure_and_does_not_stop_other_requests(db
     assert {str(first.id)[:8], str(second.id)[:8]} <= {t.split("номер ")[1][:8] for t in notes}
 
 
+def test_silent_telegram_does_not_hold_the_pass(db):
+    """Заявок пять, Telegram молчит: три попытки за проход, остальные в следующем (публикатор ждет этот проход)."""
+    for _ in range(5):
+        request(db)
+    notes = Notes()
+    notes.boom = True
+    at = CREATED + timedelta(minutes=1)
+    assert go(notes, at)["failed_submitted"] == da.MAX_FAILS_IN_ROW == 3
+    assert go(notes, at + timedelta(minutes=5))["failed_submitted"] == 2
+    notes.boom = False
+    assert go(notes, at + timedelta(hours=2))["sent_submitted"] == 5
+
+
 def test_decided_and_withdrawn_requests_are_not_alerted_and_neighbor_is(db):
     for status in ("declined", "withdrawn", "done"):
         request(db, status)

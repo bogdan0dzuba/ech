@@ -80,11 +80,14 @@ class WordPressChannel:
         return ""
 
     def publish(self, item: Outgoing) -> Published:
+        section_id = self._section_id
+        if item.segment:  # страница под отрасль: в рубрику «Отрасли», если она есть на сайте, иначе туда же, куда статьи
+            section_id = self._adapter.segment_section() or section_id
         # краткое описание в WordPress это HTML, а у нас обычный текст
         return self._adapter.publish(ArticlePayload(key=item.key, slug=item.slug, title=item.title, html=item.body,
                                                     excerpt=html.escape(item.description.strip(), quote=False),
                                                     images=item.images, markdown=item.markdown,
-                                                    section_id=self._section_id))
+                                                    section_id=section_id))
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         return self._adapter.reconcile(item.key, item.slug, attempt_started_at=attempt_started_at, now=now)

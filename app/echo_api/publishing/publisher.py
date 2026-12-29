@@ -258,6 +258,11 @@ def _blog_row(pub) -> bool:
     return (pub.target or "").startswith("blog:")
 
 
+def _by_page(adapter) -> bool:
+    """Блог на поддомене: внешних записей нет, сверка всегда отвечает «не найдено» (channels.BlogChannel)."""
+    return bool(getattr(adapter, "confirms_by_page", False))
+
+
 def _follows(adapter) -> bool:
     """Адаптер канала с ожиданием внешнего слияния (решение 131): «вышло» ставит только проверка ожидающих."""
     return adapter is not None and callable(getattr(adapter, "follow", None))
@@ -342,6 +347,9 @@ class Publisher:
             adapters = {}
             try:
                 adapters = self._adapters(client_id, channels, report)
+                missing = [ch for ch in channels if ch not in adapters]
+                if missing and self._lock_ok(report):
+                    self.restored_without_adapter(client_id, missing, report)
                 if self._lock_ok(report):  # строки awaiting проверяются и без доступа (только адрес) и при запрете
                     self.follow_client(client_id, adapters, report)
                 if adapters and self._lock_ok(report):
@@ -363,6 +371,7 @@ class Publisher:
                 print("client %s: %s" % (client_id, type(e).__name__), file=sys.stderr, flush=True)
             finally:
                 self._close_all(adapters)
+        self.settle_manual(report)
         self.send_alerts(report)
         return report
 
@@ -639,23 +648,68 @@ class Publisher:
                     self._audit(pub.client_id, "publication_published", pub.id, now, via="restore_reconcile")
             elif result.outcome == NOT_FOUND:
                 ok = self._restore_set(pub, now, restore_check=False, reconcile_errors=0,
-                                       last_reason="restore_not_found")
+                                       last_reason=restore_guard.BLOG_NOT_CHECKED if _by_page(adapter)
+                                       else "restore_not_found")
                 report.add("restore_not_found" if ok else "reconcile_stale_row")
             else:
                 self._restore_to_human(pub, now, since, ("restore_window: " + (result.detail or result.outcome))[:300],
                                        report)
 
+    def restored_without_adapter(self, client_id, channels: list[str], report: RunReport) -> None:
+        """Строка restore_check, а площадки у клиента нет: сверить нечем (Issue #1328). Считается сбоем сверки: доступ
+        могли еще не вернуть после восстановления. Не вернули за MAX_RECONCILE_ERRORS проходов: решает человек. До
+        согласования и до даты статья выйти не могла, анонс канала не мог выйти раньше статьи: такие строки ждут."""
+        now = self._clock()
+        site = aliased(Publication)
+        on_site = select(site.id).where(site.article_id == Publication.article_id, site.channel == "site",
+                                        site.status == "published").correlate(Publication).exists()
+        with self._sessions() as db:
+            window = db.scalar(select(PublisherGuard.window_from).where(PublisherGuard.id == 1))
+            rows = db.scalars(
+                select(Publication).join(Article, Article.id == Publication.article_id)
+                .where(Publication.client_id == client_id, Publication.channel.in_(channels),
+                       or_(Publication.channel == "site", on_site), Publication.mode == "auto",
+                       Publication.status == "pending", Publication.restore_check.is_(True),
+                       or_(Publication.reconcile_after.is_(None), Publication.reconcile_after <= now),
+                       Article.status == "approved", Article.approved_sha256 == Article.content_sha256,
+                       Article.withdrawn_at.is_(None),
+                       or_(Article.publish_after.is_(None), Article.publish_after <= now))).all()
+        for pub in rows:
+            errors = (pub.reconcile_errors or 0) + 1
+            if errors >= MAX_RECONCILE_ERRORS:
+                self._restore_to_human(pub, now, window or now - restore_guard.FALLBACK_WINDOW,
+                                       "restore_window: no_adapter", report)
+            else:
+                self._restore_set(pub, now, reconcile_after=now + RECONCILE_BACKOFF, reconcile_errors=errors,
+                                  last_reason="restore_reconcile: no_adapter")
+                report.add("restore_no_adapter")
+
+    def settle_manual(self, report: RunReport) -> None:
+        """Ручные каналы после восстановления (restore_guard, п. 9): итог по сайту мог появиться в этом проходе."""
+        try:
+            with self._sessions() as db, db.begin():
+                asked = restore_guard.settle_manual(db, self._clock())
+        except Exception as e:  # noqa: BLE001 - сбой не держит оповещения, следующий проход повторит
+            report.add("restore_manual_error:" + type(e).__name__)
+            return
+        if asked:
+            report.add("restore_manual_to_human", asked)
+
     def _restore_set(self, pub, now, **values) -> bool:
         with self._sessions() as db, db.begin():
-            return bool(db.execute(
+            done = bool(db.execute(
                 update(Publication).where(Publication.id == pub.id, Publication.status == "pending",
                                           Publication.restore_check.is_(True))
                 .values(updated_at=now, **values)).rowcount)
+            if done and values.get("restore_check") is False:  # сразу: статья еще может выйти в этом же проходе
+                restore_guard.settle_manual(db, now, pub.client_id)
+            return done
 
     def _restore_to_human(self, pub, now, since, reason, report) -> None:
         """Надежной сверки нет: строка становится unknown (пост мог выйти), решает человек (content.resolve_unknown)."""
         attempt = uuid.uuid4()
         ok = self._restore_set(pub, now, status="unknown", attempt_id=attempt, attempt_started_at=since,
+                               attempt_sha256=None,  # что вышло после копии, неизвестно; по этому признаку _recheck
                                maybe_posted=True, needs_human=True, restore_check=False,
                                reconcile_after=None, last_reason=reason[:300], **raise_alert(attempt, now=now))
         report.add("restore_needs_human" if ok else "reconcile_stale_row")
@@ -1235,6 +1289,7 @@ class Publisher:
                     continue
                 attempt_id = uuid.uuid4()
                 prev = (pub.attempt_started_at, pub.attempt_sha256, pub.reconcile_after)
+                recheck = _recheck(pub)  # до записи: она меняет и загруженную строку
                 prev_target = pub.target
                 done = db.execute(
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
@@ -1247,7 +1302,7 @@ class Publisher:
                     continue
                 report.add("claimed")
                 return Claimed(pub.id, client_id, attempt_id, now, pub.attempts, pub.page_checks, pub.channel, item,
-                               sha, pub.reconcile_first, prev[0], prev[1], prev[2], pub.reconcile_errors,
+                               sha, recheck, prev[0], prev[1], prev[2], pub.reconcile_errors,
                                pub.channel == "site" and service_publication.service_approved(db, art),
                                prev_target)
             return None
@@ -1298,7 +1353,8 @@ class Publisher:
             return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
                             published_on=published_on, content_sha256=art.html_sha256,
                             description=art.meta_description or "", repo_round=pub.repo_round or 0,
-                            images=images, markdown=markdown, markdown_mismatch=md_bad), art.html_sha256
+                            images=images, markdown=markdown, markdown_mismatch=md_bad,
+                            segment=art.segment), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:
             return None
@@ -1407,11 +1463,13 @@ class Publisher:
         """Человек сказал «не вышло» или повторил вручную после unknown: на площадке с автосверкой сначала сверка.
         Не раньше 10 минут от начала прошлой попытки и от обнаружения обрыва (сайт мог дописывать пост)."""
         started = c.prev_attempt_started_at or c.attempt_started_at
+        # отправки в этой попытке не было: следующая обязана увидеть прежние признаки и снова сверить (_recheck)
+        unsent = {"attempt_started_at": c.prev_attempt_started_at, "attempt_sha256": c.prev_attempt_sha256}
         earliest = max(started + RECONCILE_DELAY, c.prev_reconcile_after or started)
         now = self._clock()
         if now < earliest:
             self._finish(c, status="pending", where_status=("publishing",), attempt_id=None, not_before=earliest,
-                         attempt_started_at=c.prev_attempt_started_at, last_reason="reconcile_first_wait")
+                         last_reason="reconcile_first_wait", **unsent)
             report.add("reconcile_first_wait")
             return "pending"
         try:
@@ -1419,11 +1477,10 @@ class Publisher:
         except Exception as e:  # сбой сверки: ничего не отправляли, вернем в очередь; долго не выходит: человек
             if c.reconcile_errors + 1 >= MAX_RECONCILE_ERRORS:
                 return self._outcome(c, "failed", report, last_reason="reconcile_first_failing: " + _reason(e),
-                                     reconcile_errors=c.reconcile_errors + 1, attempt_started_at=c.prev_attempt_started_at,
-                                     needs_human=True)
+                                     reconcile_errors=c.reconcile_errors + 1, needs_human=True, **unsent)
             self._finish(c, status="pending", where_status=("publishing",), attempt_id=None,
                          not_before=now + RECONCILE_BACKOFF, reconcile_errors=c.reconcile_errors + 1,
-                         attempt_started_at=c.prev_attempt_started_at, last_reason="reconcile_first: " + _reason(e))
+                         last_reason="reconcile_first: " + _reason(e), **unsent)
             report.add("reconcile_first_error")
             return "pending"
         if result.outcome == FOUND and result.post is not None and _awaiting(result.post):
@@ -1525,7 +1582,7 @@ class Publisher:
             return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
                                  last_reason="tilda_page_wait", reconcile_first=False, maybe_posted=True,
                                  reconcile_after=self._clock())
-        if _awaiting(post) and getattr(adapter, "confirms_by_page", False):  # блог (Issue #620): в выгрузке, страницы нет
+        if _awaiting(post) and _by_page(adapter):  # блог (Issue #620): в выгрузке, страницы нет
             def still_there(db) -> None:
                 # отправка в блог и есть эта запись: выключение блога ждет ее или уже видно ей
                 db.execute(select(ClientBlog.id).where(ClientBlog.client_id == c.client_id).with_for_update(read=True))
@@ -1721,6 +1778,12 @@ class Publisher:
             db.execute(update(PublisherGuard).where(PublisherGuard.id == 1, PublisherGuard.hold_since == g.hold_since)
                        .values(alert_pending=False))
         report.add("alert_sent")
+
+
+def _recheck(pub: Publication) -> bool:
+    """Перед отправкой сверить площадку. Кроме решения человека это строка, которую отдали ему после восстановления базы:
+    начало окна у нее записано, а отправки отсюда не было (attention._reopen снимает с нее запрет ручной публикации)."""
+    return bool(pub.reconcile_first) or (pub.attempt_started_at is not None and pub.attempt_sha256 is None)
 
 
 def _day(moment: datetime) -> str:

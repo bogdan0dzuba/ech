@@ -329,6 +329,15 @@ def test_publisher_refuses_a_replaced_picture(db):
     assert w.tg_platform.calls == 0
 
 
+def test_publisher_refuses_a_version_sealed_with_another_picture(db):
+    """Утвержден хеш, в который вошла другая картинка: пост не уходит, даже если файл картинки цел."""
+    w, aid = world(db)
+    w.tg.supports_media = True
+    painted(db, w, aid, content_sha256="0" * 64, approved_sha256="0" * 64)
+    w.run(times=4)
+    assert w.site.calls == 1 and w.tg_platform.calls == 0
+
+
 def test_post_does_not_leave_while_a_picture_is_drawn(db):
     w, aid = world(db)
     w.tg.supports_media = True
@@ -548,6 +557,23 @@ def test_first_cover_of_the_article_can_be_returned(page, db):
     assert len(rows(db, "original")) == 1
 
 
+def test_cover_of_the_previous_file_is_not_shown(page, db):
+    """Клиент нарисовал свою поверх обложки, потом приняли новый файл без обложки: прежней у статьи уже нет."""
+    web, client, aid = page
+    first = drawing("PNG", (800, 600), "green")
+    was = content.ImportedMedia(name="plan.png", role="cover", alt="План кухни", mime="image/png", width=800, height=600,
+                                size=len(first), sha256=hashlib.sha256(first).hexdigest(), data=first)
+    content.import_article(db, client.id, dataclasses.replace(file(MD + "\n\nНовое."), media=(was,)), now=T0)
+    db.commit()
+    ask(web, aid, Draw(), channel="site")
+    assert card(web, aid)["site_picture"]["original"] == "План кухни"
+    db.execute(update(Article).values(withdrawn_at=T0))
+    content.import_article(db, client.id, file(MD + "\n\nБез обложки."), now=T0)
+    db.commit()
+    a = card(web, aid)
+    assert a["cover"] is None and a["site_picture"]["current"] is None and a["site_picture"]["original"] is None
+
+
 def test_article_without_a_cover_goes_back_to_none(page, db):
     web, _, aid = page
     ask(web, aid, Draw(), channel="site")
@@ -567,6 +593,16 @@ def test_only_a_site_that_takes_pictures(page, db):
     assert ask(web, aid, draw, channel="site").json() == {"error": "not_decidable"} and draw.asked == []
     assert put_site(web, aid, None).status_code == 200 and covers_of(db, aid) == []
     assert put_site(web, aid, str(row.id)).json() == {"error": "not_decidable"}
+
+
+@pytest.mark.parametrize("kind", ["repo", "tilda", "blog"])
+def test_only_wordpress_takes_the_picture(page, db, monkeypatch, kind):
+    web, _, aid = page
+    real = pictures.site_target
+    monkeypatch.setattr(pictures, "site_target", lambda *a: {**real(*a), "ready": True, "kind": kind})
+    draw = Draw()
+    assert card(web, aid)["site_picture"]["can_draw"] is False
+    assert ask(web, aid, draw, channel="site").json() == {"error": "not_decidable"} and draw.asked == []
 
 
 def test_site_and_post_pictures_do_not_mix(page, db):

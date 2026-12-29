@@ -96,10 +96,11 @@ it("Telegram подключили, пока шло сохранение: отк�
   expect(screen.getByRole("link", { name: "@novyj" })).toBeTruthy();
 });
 
-const FEED: DzenFeed = { feed: "https://blog.kuhni.ru/dzen.xml", managed: true, state: "ok", items: 10, recent: 3, bad: 0, ready: true, need: { items: 10, recent: 3, subscribers: 10 } };
+const FEED: DzenFeed = { feed: "https://blog.kuhni.ru/dzen.xml", managed: true, plugin: false, state: "ok", items: 10, recent: 3, bad: 0, ready: true, need: { items: 10, recent: 3, subscribers: 10 } };
 const withFeed = (over: Partial<DzenFeed>) => {
   const view = tree("active:kuhni", vi.fn().mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: "kuhni" }));
   api!.getDzenFeed = vi.fn().mockResolvedValue({ ...FEED, ...over });
+  api!.sitePluginUrl = () => "https://api.example/api/public/echo-ai-connect.zip";
   return view;
 };
 const APPLY = /вставьте адрес ленты/;
@@ -131,6 +132,20 @@ it("свой сайт без ленты: готовое задание с адр
   render(withFeed({ state: "not_found", managed: false, feed: "https://kuhni.ru/dzen.xml", ready: false }));
   await screen.findByRole("button", { name: "Скопировать задание" });
   expect(document.querySelector("[data-ai-task] pre")!.textContent).toContain("https://kuhni.ru/dzen.xml");
+});
+
+it("WordPress без ленты: обновить плагин, а не нанимать разработчика", async () => {
+  render(withFeed({ state: "not_found", managed: false, plugin: true, feed: "https://kuhni.ru/dzen.xml", ready: false }));
+  expect((await screen.findByRole("link", { name: "Скачать плагин" })).getAttribute("href")).toMatch(/\/api\/public\/echo-ai-connect\.zip$/);
+  expect(screen.queryByRole("button", { name: "Скопировать задание" })).toBeNull();
+});
+
+it("WordPress с готовой лентой: метатег клиент вставляет сам в настройках плагина", async () => {
+  render(withFeed({ managed: false, plugin: true, feed: "https://kuhni.ru/dzen.xml" }));
+  expect(await screen.findByText(/«Echo AI Connect», «Канал в Дзене»/)).toBeTruthy();
+  cleanup();
+  render(withFeed({ managed: false, plugin: true, feed: "https://kuhni.ru/blog/dzen.xml" }));
+  expect(await screen.findByText(/тому, кто ведет сайт: ее ставят на главную/)).toBeTruthy();
 });
 
 it("канал не назван: сайт не проверяем", async () => {

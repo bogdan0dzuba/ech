@@ -4014,7 +4014,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getDzenFeed() {
       need();
       if (state.scenario === "failing") throw new ApiRequestError("busy", 503);
-      return { feed: "https://blog.example.ru/dzen.xml", managed: true, state: "ok", items: 4, recent: 4, bad: 0, ready: false, need: { items: 10, recent: 3, subscribers: 10 } };
+      return { feed: "https://blog.example.ru/dzen.xml", managed: true, plugin: false, state: "ok", items: 4, recent: 4, bad: 0, ready: false, need: { items: 10, recent: 3, subscribers: 10 } };
     },
     async connectVk(input) {
       need();

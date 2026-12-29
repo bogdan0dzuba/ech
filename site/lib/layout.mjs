@@ -92,7 +92,7 @@ export function layout(page, { footer = [], industries = [] } = {}) {
 <title>${esc(page.title)}</title>
 <meta name="description" content="${esc(page.description)}">
 <link rel="canonical" href="${esc(canonical)}">
-<meta name="robots" content="${noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}">
+<meta name="robots" content="${noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}">${page.path === '/' ? `\n<meta name="zen-verification" content="${esc(SITE.dzenTag)}">` : ''}
 <meta name="theme-color" content="#fbfbfc">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">

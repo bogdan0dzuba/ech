@@ -38,7 +38,7 @@ HANDOFF_WRITES = r"^DELETE FROM membership"  # люди и клиент уже �
 
 @pytest.fixture
 def world(boss, gw, db, monkeypatch):  # noqa: F811
-    """Сотрудник olga ведет проект с соцсетями и доступами, anna его получит. Запросы olga идут из ее открытой вкладки."""
+    """Сотрудник olga ведет проект с соцсетями и доступами, anna его получит. Запросы olga идут из открытой вкладки."""
     monkeypatch.setenv("ECHO_SIGNUP", "open")
     olga, _ = staff_user(gw, db), staff_user(gw, db, "4005", "anna")
     cid = project(db, uid(db, "olga"))

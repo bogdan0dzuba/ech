@@ -373,7 +373,7 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
 
 def _company_noun(word: str, keep: frozenset[str]) -> bool:
     """«Клиника Белка Анна Ивановна»: «Белка» это название компании, а не фамилия."""
-    return word.lower() in _NOUN_SURNAMES - _WORD_SURNAMES and word.lower() in keep
+    return word.lower() in _NOUN_SURNAMES and word.lower() in keep
 
 
 def _low_pair(text: str, a: re.Match, b: re.Match, keep: frozenset[str]) -> bool:

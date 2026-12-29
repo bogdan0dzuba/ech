@@ -10,7 +10,7 @@ export const PICTURE_ERROR: Record<string, string> = {
   ask_empty: "Опишите словами, что нарисовать.",
   ask_long: "Описание длиннее 600 знаков. Сократите его.",
   ask_symbols: "В описании есть служебные знаки. Напишите его обычным текстом.",
-  ask_personal: "Уберите из описания имена, телефоны и почту.",
+  ask_personal: "Не получилось спрятать личные данные из описания. Уберите имена, телефоны и почту.",
   rewrite_off: "Сейчас нарисовать картинку нельзя. Попробуйте позже или напишите нам.",
   picture_failed: "Нарисовать не получилось, прежняя картинка на месте. Опишите ее иначе или повторите позже.",
   template_name: "Назовите шаблон: до 40 знаков.",
@@ -71,7 +71,7 @@ export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
           <div className="field">
             <label htmlFor={id}>Что нарисовать</label>
             <textarea id={id} className="input" rows={3} maxLength={600} value={ask} disabled={wait} placeholder="Например: светлая кухня, на столе рулетка и чертеж" aria-describedby={`${id}-hint`} onChange={(e) => setAsk(e.target.value)} />
-            <span id={`${id}-hint`} className="small muted">Картинку нарисует зарубежная нейросеть, без букв и логотипов. Не пишите имена, телефоны и почту. Осталось просьб в этом месяце: {p.left}</span>
+            <span id={`${id}-hint`} className="small muted">Картинку нарисует зарубежная нейросеть, без букв и логотипов. Имена, телефоны и почту мы прячем за метками, но лучше их не писать. Осталось просьб в этом месяце: {p.left}</span>
           </div>
           {templates.length > 0 && (
             <div className="stack" role="group" aria-label="Мои шаблоны картинок">

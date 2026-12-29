@@ -4,7 +4,7 @@
   (crosspost.may_send смотрит на approved_sha256). Кто ничего не менял, у того пост выходит сам, как раньше.
 - Предел месяца на клиента: CLIENT_MONTH_KOP рублей и ASKS_PER_MONTH просьб (выбор Кати 29.12.2026). Наибольшая стоимость
   резервируется строкой draft_version под замком клиента до запроса, после ответа в ней остается настоящая.
-- В запрос уходят статья, черновик, открытые поля брифа и просьба. Персональные данные в просьбе не принимаются, ссылки и
+- В запрос уходят статья, черновик, открытые поля брифа и просьба. Личные данные в них заменены метками (labels.py), ссылки и
   @имена заменяются меткой CONTACT: приглашение с ними ставит сервер как призыв клиента (post_calls.py).
 - Ответ проходит правила поста (`problems`): реклама, цены, числа не из статьи, обещания, длина, ссылка. Не прошел:
   нейросеть исправляет один раз, потом отказ, черновик прежний.
@@ -15,14 +15,14 @@ import re
 import unicodedata
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api import ai_gateway, ai_probe_limits, brief, pii, service_hold, work_access
+from echo_api import ai_gateway, ai_probe_limits, brief, labels, pii, service_hold, work_access
 from echo_api.ai_probe_store import moscow_day
 from echo_api.models import (
     Article,
@@ -77,6 +77,7 @@ WORDS = {
     "promise": "Обещание результата. Уберите.",
     "banned": "Есть слово из запрещенных клиентом. Уберите.",
     "personal": "Есть персональные данные. Уберите.",
+    "labels": "Метки %s и %s с номером верните без изменений, своих не добавляйте." % (labels.NAME, labels.OTHER),
     "length": "Длина не подходит.",
     "link": "Метка %s должна стоять ровно один раз и так же, как в черновике. Других адресов, @имен и слова %s в поле post "
             "быть не должно." % (ARTICLE_URL_MARK, CONTACT),
@@ -112,6 +113,8 @@ class Job:
     brand: re.Pattern | None
     longest: int
     max_tokens: int = 0
+    names: labels.Labels = field(default_factory=labels.Labels)  # личные данные запроса: метка -> значение
+    allowed: frozenset = frozenset()  # метки контактов и полных имен, которые уже стояли в черновике
 
 
 @dataclass(frozen=True)
@@ -119,7 +122,7 @@ class Kind:
     """Чем отличается черновик поста от статьи на сайте (rewrite_site.py)."""
     planned: Callable  # (db, art, channel, now) -> данные черновика или RewriteError
     current: Callable  # (db, art, channel) -> нынешний текст
-    request: Callable  # (db, art, channel, просьба, текст, данные, бриф) -> (сообщения, наибольшая длина)
+    request: Callable  # (db, art, channel, просьба, текст с метками, данные, бриф, метки) -> (сообщения, наибольшая длина)
     check: Callable  # (ответ нейросети, job) -> (текст, приглашение, коды нарушений)
     fits: Callable  # (db, art, channel, текст) -> bool
     put: Callable  # (db, art, channel, текст, now)
@@ -137,8 +140,9 @@ class Outcome:
 # ---------- просьба ----------
 
 
-def clean_ask(text: str) -> tuple[str, list[str]]:
-    """(просьба для нейросети, контакты по порядку меток). RewriteError: что исправить."""
+def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[str]]:
+    """(просьба для нейросети, контакты по порядку меток). Адреса сайтов и ботов становятся КОНТАКТ1 и могут вернуться в
+    призыв, личные данные становятся метками names. RewriteError: что исправить."""
     text = unicodedata.normalize("NFC", text).strip()
     if any(unicodedata.category(ch) in ("Cc", "Cs", "Co", "Cn") and ch not in "\n\t\r" for ch in text):
         raise RewriteError("ask_symbols", 400)
@@ -155,10 +159,15 @@ def clean_ask(text: str) -> tuple[str, list[str]]:
             contacts.append(value)
         return CONTACT + str(contacts.index(value) + 1) + match.group(0)[len(value):]
 
-    hidden = post_calls._MENTION.sub(keep, post_calls._ADDRESS.sub(keep, text)) if not pii.has_email(text) else text
-    if pii.kinds(hidden):
+    parts = labels.EMAIL.split(text)  # почта на нечетных местах: ее прячет names целиком, это не адрес сайта
+    if any(pii.has_email(part) for part in parts[::2]):  # после замены адресов на КОНТАКТ ее уже не узнать
         raise RewriteError("ask_personal", 400)
-    return hidden, contacts
+    for rule in (post_calls._ADDRESS, post_calls._MENTION):
+        parts[::2] = [rule.sub(keep, part) for part in parts[::2]]
+    try:
+        return (names or labels.Labels()).hide("".join(parts), ask=True), contacts
+    except labels.Leak:
+        raise RewriteError("ask_personal", 400) from None
 
 
 # ---------- пределы ----------
@@ -245,7 +254,10 @@ def _system(channel: str, longest: int) -> str:
         ("- Об услуге компании можно рассказать в 2-3 предложениях по брифу. Призывов купить, заказать, написать, скидок и "
          "акций нет." if sells else
          "- Пост только полезный: без рассказа о компании и ее услугах, без «мы» и «наш», без призывов и рекламы."),
-        "- Нет цен и сумм, обещаний результата, слов «лучший», «гарантируем», имен людей, телефонов и почты.",
+        "- Нет цен и сумм, обещаний результата, слов «лучший», «гарантируем», телефонов, почты и новых имен людей.",
+        "- Слова %s и %s с номером это скрытые имена и контакты. Где они стоят в черновике, оставь их точно такими же, не "
+        "склоняй и номер не меняй. %s из статьи, брифа и просьбы в пост не вставляй. %s из просьбы ставь в той же "
+        "форме фразы, что в просьбе: падеж скрытого имени не изменится." % (labels.NAME, labels.OTHER, labels.OTHER, labels.NAME),
         "- Метка %s стоит в посте ровно один раз. %s Других адресов нет." % (ARTICLE_URL_MARK, link),
         "- Первая строка говорит, что получит читатель." + (" Она выделена **так**." if channel == "tg" else " Разметки в тексте нет."),
         "- Длина от %d до %d знаков, если просьба не говорит о длине, держись длины черновика." % (MIN_LEN + 50, longest),
@@ -255,7 +267,7 @@ def _system(channel: str, longest: int) -> str:
         'Ответ: только объект JSON {"post": "...", "invite": "..."}.'])
 
 
-def _brief(db: Session, client_id) -> tuple[str, tuple]:
+def _brief(db: Session, client_id, names: labels.Labels) -> tuple[str, tuple]:
     """(открытые поля анкеты, запрещенные слова). Наружу уходит только версия, которую просмотрели и в которой проверка
     не нашла личных данных: то же условие, что у выгрузки для статей (brief.export_public, решения 20 и 87).
     Запрещенные слова проверяет наш сервер, поэтому они действуют и до просмотра."""
@@ -265,7 +277,7 @@ def _brief(db: Session, client_id) -> tuple[str, tuple]:
     parts = []
     for key, title in _BRIEF if state["approved"] and state["ready"] else ():
         lines = [line.strip() for line in str(data.get(key) or "").splitlines() if line.strip()]
-        kept = "\n".join(line for line in lines if not pii.kinds(line))[:1200]
+        kept = names.hide_lines("\n".join(lines)[:1200])
         if kept:
             parts.append(title + ": " + kept)
     banned = tuple(w for w in (w.strip().casefold() for w in re.split(r"[,;\n]", str(data.get("banned_words") or ""))) if w)
@@ -279,13 +291,18 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
         raise RewriteError("rewrite_off")
     kind = kind_of(channel)
     item = kind.planned(db, art, channel, now)
-    wish, _ = clean_ask(ask)
+    names = labels.Labels()
+    wish, _ = clean_ask(ask, names)
     spent, asks = admit(db, art.client_id, now)
     body = kind.current(db, art, channel)
     if body is None:
         raise RewriteError("not_decidable")
-    company, banned = _brief(db, art.client_id)
-    messages, longest = kind.request(db, art, channel, wish, body, item, company)
+    company, banned = _brief(db, art.client_id, names)
+    try:
+        draft = names.hide(body)
+    except labels.Leak:
+        raise RewriteError("rewrite_private") from None
+    messages, longest = kind.request(db, art, channel, wish, draft, item, company, names)
     # второй запрос длиннее первого на прежний ответ и список замечаний
     quote = price.quote(sum(len(m["content"]) for m in messages) + 2 * kind.max_tokens + 2000, kind.max_tokens)
     tries = min(TRIES, (CLIENT_MONTH_KOP - spent) // quote)
@@ -298,8 +315,8 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
     db.flush()
     site = db.scalar(select(Site.url).where(Site.client_id == art.client_id)) or ""
     return Job(row.id, channel, price, messages, tries, body,
-               "\n".join([art.title, art.meta_description or "", art.body_md or "", body, wish]), banned,
-               promo.brand_of(site), longest, kind.max_tokens)
+               "\n".join([art.title, art.meta_description or "", art.body_md or "", body, labels.LABEL.sub("", wish)]),
+               banned, promo.brand_of(site), longest, kind.max_tokens, names, frozenset(labels.Labels.private(draft)))
 
 
 def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
@@ -321,17 +338,41 @@ def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
     return Outcome(None, "", error, cost)
 
 
-def _request(db: Session, art: Article, channel: str, wish: str, body: str, item: dict, company: str) -> tuple[list, int]:
-    longest = LONG_LEN if channel == "tg" and (item["to_dzen"] or utf16(body) > LIMITS["tg"]) else LIMITS[channel] - 100
-    parts = ["Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip()[:14_000]),
-             "Бриф компании:\n" + company if company else "", "Черновик поста:\n" + body, "Просьба клиента:\n" + wish]
+def _request(db: Session, art: Article, channel: str, wish: str, draft: str, item: dict, company: str,
+             names: labels.Labels) -> tuple[list, int]:
+    size = utf16(names.restore(draft) or draft)
+    longest = LONG_LEN if channel == "tg" and (item["to_dzen"] or size > LIMITS["tg"]) else LIMITS[channel] - 100
+    source = names.hide_lines("Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip()[:14_000]))
+    parts = [source, "Бриф компании:\n" + company if company else "", "Черновик поста:\n" + draft, "Просьба клиента:\n" + wish]
     return [{"role": "system", "content": _system(channel, longest)},
             {"role": "user", "content": "\n\n".join(p for p in parts if p)}], longest
 
 
+def unhide(text: str, job: Job) -> tuple[str | None, str]:
+    """Личные данные возвращаются на место меток уже здесь, на нашем сервере. (текст, "") или (None, что не так)."""
+    if labels.Labels.private(text) - job.allowed:
+        return None, "personal"
+    body = job.names.restore(text)
+    if body is None:
+        return None, "labels"
+    body = body.translate(_YO)
+    # полное имя, телефон или адрес, которых не было в черновике: придуманные или сложенные из двух меток, «ИМЯ1 ИМЯ2»
+    if labels.Labels.found(body.replace(ARTICLE_URL_MARK, " "), job.old + "\n" + job.old.translate(_YO)):
+        return None, "personal"
+    return body, ""
+
+
 def _check(text: str, job: Job) -> tuple[str | None, str, list[str]]:
     body, invite = _parse(text)
-    return body, invite, problems(body, invite, job) if body is not None else ["format"]
+    if body is None:
+        return None, "", ["format"]
+    body, wrong = unhide(body, job)
+    # полное имя, телефон или адрес в приглашении: метку не раскрываем, _invite ее не примет, а сам пост останется
+    said = invite if labels.Labels.private(invite) else job.names.restore(invite)
+    if body is None or said is None:
+        return None, "", [wrong or "labels"]
+    invite = said.translate(_YO)
+    return body, invite, problems(body, invite, job)
 
 
 def read_json(text: str) -> dict | None:
@@ -464,6 +505,8 @@ def _fits(db: Session, art: Article, channel: str, body: str) -> bool:
 
 def _invite(db: Session, art: Article, channel: str, invite: str, ask: str, *, user_id, now: datetime) -> str | None:
     """Приглашение из просьбы становится призывом этого поста. Не подходит: код причины, сам текст остается."""
+    if labels.Labels.private(invite) or labels.Labels.found(invite):  # до контактов: бот клиента личным не считается
+        return "call_personal"
     contacts = clean_ask(ask)[1]
     text = re.sub(CONTACT + r"(\d{1,2})", lambda m: contacts[int(m[1]) - 1] if 0 < int(m[1]) <= len(contacts) else m[0],
                   invite)
@@ -539,7 +582,7 @@ def choose(db: Session, art: Article, channel: str, version_id: str, *, user_id,
           channel=channel)
 
 
-POST = Kind(_planned, crosspost.draft_body, _request, _check, _fits, _put, MAX_TOKENS)
+POST = Kind(_planned, lambda db, art, channel: crosspost.draft_body(db, art, channel), _request, _check, _fits, _put, MAX_TOKENS)
 KINDS: dict[str, Kind] = {}  # канал -> Kind, если это не пост (rewrite_site.py)
 
 

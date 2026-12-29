@@ -7,9 +7,10 @@ import pytest
 from sqlalchemy import select, update
 from test_article_announcements_api import URL, packet
 from test_crosspost import World, article
-from test_draft_rewrite import HEADERS, PRICE, Chat, sample  # noqa: F401
+from test_draft_rewrite import BRIEF, HEADERS, PRICE, Chat, reviewed, sample  # noqa: F401
 from test_publisher import T0
 
+from echo_api import labels
 from echo_api.models import Article, ArticleMedia, Brief, DraftVersion, Publication, now
 from echo_api.publishing import content, prices, publisher, rewrite, rewrite_site, service_publication
 from echo_api.publishing.mdrender import render_markdown
@@ -227,7 +228,7 @@ def test_new_file_from_the_repository(site, db, status, withdrawn, kept):
 
 @pytest.mark.parametrize("blocks,title,code", [
     ({"2": P * 4 + " Подробнее: https://evil.example/x"}, "", "article_link"),
-    ({"2": P * 4 + " Бот @kuhni"}, "", "article_link"), ({"2": P * 4 + " Подробнее на evil.ru"}, "", "article_link"),
+    ({"2": P * 4 + " Бот @kuhni"}, "", "personal"), ({"2": P * 4 + " Подробнее на evil.ru"}, "", "article_link"),
     ({"2": P * 4 + " tg://resolve"}, "", "article_link"), ({}, "Высота на evil.ru", "article_link"),
     ({"2": P * 4 + " <script>x</script>"}, "", "format"), ({"2": "# Заголовок\n\n" + P * 4}, "", "format"),
     ({"99": "нет такого"}, "", "format"), ({"2": P * 4 + " Всего 5 000 руб."}, "", "price"),
@@ -292,11 +293,67 @@ def test_odd_symbols_that_were_in_the_article_do_not_block_it(site, db):
 
 
 def test_paragraph_inside_a_list_item_keeps_its_place():
-    old = "# Т\n\n1. пол\n\n   продолжение\n\n2. стена"
-    text = rewrite_site._merge(reply({"2": "другое\n\nи еще"}), old)
+    job = rewrite.Job(None, "site", None, [], 1, "# Т\n\n1. пол\n\n   продолжение\n\n2. стена", "", (), None, 0)
+    text, _ = rewrite_site._merge(reply({"2": "другое\n\nи еще"}), job)
     assert text == "# Т\n\n1. пол\n\n   другое\n\n   и еще\n\n2. стена"
     assert render_markdown(rewrite_site.split(text)[1]).count("<ol") == 1
-    assert rewrite_site._merge(reply({"2": ""}), old) == "# Т\n\n1. пол\n\n2. стена"
+    assert rewrite_site._merge(reply({"2": ""}), job)[0] == "# Т\n\n1. пол\n\n2. стена"
+
+
+# ---------- личные данные за границу не уходят ----------
+
+
+def private(db, aid, body=MD + "\n\nСоветует мастер Ильдар Хабибуллин, +7 900 123-45-67."):
+    db.execute(update(Article).values(title="Кухня с Мариной", body_md=body, html=render_markdown(body)))
+    db.commit()
+
+
+def test_personal_data_of_the_article_goes_as_labels_and_comes_back(site, db):
+    web, client, aid = site
+    reviewed(db, client.id, {**BRIEF, "facts": "Замеры ведет Зульфия"})
+    private(db, aid)
+    chat = Chat(reply({"2": P * 4 + " Замеры ведет ИМЯ1.", "8": "Коротко: советует ЛИЧНОЕ1, ЛИЧНОЕ2."}))
+    assert ask(web, aid, chat, "Добавьте, что замеры ведет Гульнара").status_code == 200
+    sent = json.dumps(chat.asked, ensure_ascii=False)
+    assert "[8]\\nСоветует мастер ЛИЧНОЕ1, ЛИЧНОЕ2." in sent and "Замеры ведет ИМЯ" in sent
+    assert not any(x in sent for x in ("Зульфи", "Марин", "Ильдар", "Хабибуллин", "Гульнар", "123-45"))
+    art = art_of(db, aid)
+    assert art.title == "Кухня с Мариной"
+    assert art.body_md.endswith("Коротко: советует Ильдар Хабибуллин, +7 900 123-45-67.")
+    assert "Замеры ведет Гульнара." in art.body_md
+
+
+@pytest.mark.parametrize("blocks,title,code", [
+    ({"2": P * 4 + " Звоните: ЛИЧНОЕ1"}, "", "personal"), ({"2": P * 4 + " Ждет ИМЯ7."}, "", "labels"),
+    ({}, "Кухня с ИМЯ9", "labels"), ({"2": P * 4 + " Ждет Сергей Сидоров."}, "", "personal"),
+    ({"2": P * 4 + " Ждет ИМЯ1 ИМЯ2."}, "", "personal")])
+def test_labels_in_the_answer_are_checked(site, db, blocks, title, code):
+    web, _, aid = site
+    private(db, aid)
+    before = rewrite_site.text_of(art_of(db, aid))
+    chat = Chat(reply(blocks, title))
+    said = "Подпишите: Гульнара. Фамилия Петрова, +7 900 765-43-21"
+    assert ask(web, aid, chat, said).json() == {"error": "rewrite_" + code}
+    assert len(chat.asked) == 2 and "Гульнара" not in json.dumps(chat.asked, ensure_ascii=False)
+    assert rewrite_site.text_of(art_of(db, aid)) == before
+
+
+def test_article_that_cannot_be_hidden_is_not_sent(site, db, monkeypatch):
+    web, _, aid = site
+    private(db, aid, MD + "\n\nMаpина ждет")  # буквы двух алфавитов
+    chat = Chat(SHORT)
+    assert ask(web, aid, chat).json() == {"error": "rewrite_private"} and chat.asked == []
+    private(db, aid)
+    # метка накрыла границу абзацев: номера съехали бы, и правка легла бы не туда
+    monkeypatch.setattr(labels.Labels, "hide", lambda self, text, **kw: text.replace("\n\n", " ", 3))
+    assert ask(web, aid, chat).json() == {"error": "rewrite_private"} and chat.asked == []
+
+
+def test_name_with_the_letter_yo_stays_known(site, db):
+    web, _, aid = site
+    private(db, aid, MD + "\n\nСоветует Артём Петров.")
+    assert ask(web, aid, Chat(reply({"8": "Коротко: советует ЛИЧНОЕ1."}))).status_code == 200
+    assert art_of(db, aid).body_md.endswith("Коротко: советует Артем Петров.")
 
 
 def test_article_with_a_picture_keeps_it(site, db):

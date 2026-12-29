@@ -163,12 +163,25 @@ def test_other_networks_and_strangers_have_no_picture(post, db):
     assert db.scalar(select(func.count()).select_from(PictureTemplate)) == 1
 
 
-@pytest.mark.parametrize("text,code", [("", "ask_empty"), ("Мастер Иван Петров у стола", "ask_personal"),
+@pytest.mark.parametrize("text,code", [("", "ask_empty"), ("Подпись: ivan собака kuhni точка ru", "ask_personal"),
                                        ("Кухня. " * 100, "ask_long"), ("Кухня\x00", "ask_symbols")])
 def test_ask_is_checked_before_paying(post, db, text, code):
     web, _, aid = post
     draw = Draw()
     assert ask(web, aid, draw, text).json() == {"error": code} and not draw.asked and not rows(db)
+
+
+def test_personal_data_goes_to_the_painter_as_labels(post, db):
+    web, _, aid = post
+    db.execute(update(articles_routes.Article).values(title="Кухня мастера Ильдара Хабибуллина"))
+    db.commit()
+    draw = Draw()
+    said = "Марина у стола, на визитке Иван Петров, +7 900 123-45-67, ул. Советская, 15"
+    assert ask(web, aid, draw, said).status_code == 200
+    [prompt] = draw.asked
+    assert "ИМЯ1 у стола" in prompt and "Тема: Кухня мастера ЛИЧНОЕ" in prompt
+    assert not any(x in prompt for x in ("Марин", "Иван", "Петров", "123-45", "Советск", "Ильдар", "Хабибуллин"))
+    assert rows(db)[-1].ask == said  # просьба хранится у нас
 
 
 def test_off_and_limits(post, db):
@@ -327,7 +340,7 @@ def test_templates_are_saved_replaced_and_deleted(post, db, monkeypatch):
     [t] = save("Наша кухня", "Темная кухня").json()["picture_templates"]
     assert t["text"] == "Темная кухня"
     assert save("").json() == {"error": "template_name"} == save("ш" * 41).json() == save("а\x00").json()
-    assert save("Мастер", "Мастер Иван Петров").json() == {"error": "ask_personal"}
+    assert save("Мастер", "Почта ivanpetrov at mail.ru").json() == {"error": "ask_personal"}
     monkeypatch.setattr(pictures, "MAX_TEMPLATES", 1)
     assert save("Вторая").json() == {"error": "template_limit"} and save("Наша кухня").status_code == 200
     gone = web.delete(f"{URL}/{aid}/picture-templates/{t['id']}", headers=HEADERS)

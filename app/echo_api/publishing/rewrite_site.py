@@ -15,6 +15,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import labels
 from echo_api.models import Article, ArticleMedia
 
 from . import media, post_calls, prices, promo, rewrite
@@ -86,7 +87,9 @@ SYSTEM = "\n".join([
     "- Меняй только то, о чем просят. Абзацы, которых просьба не касается, не возвращай.",
     "- Факты и числа только из статьи, брифа и просьбы. Ничего не выдумывай, источники и оговорки не теряй.",
     "- Пиши по-русски, просто и точно, без буквы «ё». Без цен и скидок, которых нет в статье, без обещаний результата, "
-    "«лучший», «гарантируем», имен людей, телефонов и почты.",
+    "«лучший», «гарантируем», телефонов, почты и новых имен людей.",
+    "- Слова %s и %s с номером это скрытые имена и контакты. Где они стоят в статье, оставь их точно такими же, не склоняй "
+    "и номер не меняй. %s из брифа и просьбы в статью не вставляй." % (labels.NAME, labels.OTHER, labels.OTHER),
     "- Разметка markdown как в статье: подзаголовки ##, списки, таблицы. Заголовка первого уровня и HTML нет. Ссылки и "
     "картинки сохраняй дословно, новых адресов не добавляй. Слово КОНТАКТ с номером это скрытый адрес из просьбы: в "
     "статью его не вставляй.",
@@ -95,36 +98,45 @@ SYSTEM = "\n".join([
     "пустую строку."])
 
 
-def _request(db: Session, art: Article, channel: str, wish: str, text: str, item: dict, brief: str) -> tuple[list, int]:
+def _request(db: Session, art: Article, channel: str, wish: str, text: str, item: dict, brief: str,
+             names: labels.Labels) -> tuple[list, int]:
     title, body = split(text)
+    if len(blocks(body)) != len(blocks(art.body_md or "")):  # метка накрыла два абзаца: номера съехали бы
+        raise rewrite.RewriteError("rewrite_private")
     numbered = "\n\n".join("[%d]\n%s" % (n, b) for n, b in enumerate(blocks(body), 1))
     parts = ["Заголовок: " + title, "Статья по абзацам:\n" + numbered, "Бриф компании:\n" + brief if brief else "",
              "Просьба клиента:\n" + wish]
     return [{"role": "system", "content": SYSTEM},
-            {"role": "user", "content": "\n\n".join(p for p in parts if p)}], int(len(body) * 1.3) + 1500
+            {"role": "user", "content": "\n\n".join(p for p in parts if p)}], int(len((art.body_md or "").strip()) * 1.3) + 1500
 
 
-def _merge(answer: str, old: str) -> str | None:
-    """Статья с замененными абзацами или None, если ответ не разобрать."""
+def _merge(answer: str, job: rewrite.Job) -> tuple[str | None, str]:
+    """(статья с замененными абзацами, "") или (None, код нарушения). Метки раскрываем только в том, что вернула нейросеть."""
     data = rewrite.read_json(answer)
     if data is None or not isinstance(data.get("title", ""), str) or not isinstance(data.get("blocks"), dict):
-        return None
-    title, body = split(old)
+        return None, "format"
+    title, body = split(job.old)
     rows = blocks(body)
+    said, wrong = rewrite.unhide(data.get("title", ""), job)
+    if said is None:
+        return None, wrong
     for number, value in data["blocks"].items():
         if not re.fullmatch(r"\d{1,4}", number) or not 1 <= int(number) <= len(rows) or not isinstance(value, str):
-            return None
+            return None, "format"
+        shown, wrong = rewrite.unhide(value, job)
+        if shown is None:
+            return None, wrong
         # абзац внутри пункта списка держится на отступе, а нейросеть его теряет
         old_row = rows[int(number) - 1]
         indent = old_row[:len(old_row) - len(old_row.lstrip(" \t"))]
-        value = value.strip().translate(rewrite._YO)
+        value = shown.strip()
         rows[int(number) - 1] = value and indent + re.sub(r"\n[ \t]*\n(?=\S)", "\n\n" + indent, value)
-    return "# " + (" ".join(data.get("title", "").translate(rewrite._YO).split()) or title) + "\n\n" + "\n\n".join(r for r in rows if r)
+    return "# " + (" ".join(said.split()) or title) + "\n\n" + "\n\n".join(r for r in rows if r), ""
 
 
 def _check(answer: str, job: rewrite.Job) -> tuple[str | None, str, list[str]]:
-    text = _merge(answer, job.old)
-    return text, "", problems(text, job) if text is not None else ["format"]
+    text, wrong = _merge(answer, job)
+    return text, "", problems(text, job) if text is not None else [wrong]
 
 
 def _links(text: str) -> set[str]:

@@ -1,4 +1,7 @@
 """Маска запросов клиента (#1773). Все имена, названия и адреса вымышлены."""
+import time
+from itertools import product
+
 import pytest
 
 from echo_api import query_mask as qm
@@ -424,3 +427,16 @@ def test_broken_check_lets_nothing_out(mask, monkeypatch):
         raise ValueError
     monkeypatch.setattr(qm, "looks_personal", boom)
     assert qm.select(mask, GOOD) == []
+
+
+def test_dictionary_remembers_parts_of_words():
+    words = ["недо" * 9 + a + b + c for a, b, c in product("бвгдзклмнпрст", "аеиоуыя", "кт")]
+    start = time.process_time()
+    for word in words:
+        qm._morph().parse(word)
+    assert time.process_time() - start < 3  # обычно меньше 0,3 с, без памяти от 10 с
+
+
+def test_long_word_is_read_by_its_ending():
+    assert "ADJF" in qm._morph().parse("сверх" * 8 + "быстрыми")[0].tag
+    assert qm._morph().parse("не" * 5000)

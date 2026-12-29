@@ -867,6 +867,18 @@ def test_similar_words_without_nesting_are_a_pair_too():
         "Ремонт газовых котлов в квартире")
     assert topic_groups.Groups(["Ремонт газовых котлов"]).now("Ремонт старых насосов") == "Ремонт старых насосов"
     assert topic_groups.Groups(["Цена", None, 5]).now("Цены") == "Цены"  # значимых слов нет: пары не бывает
+    # то же имя важнее похожих
+    assert topic_groups.Groups(["Продвижение на картах", "Продвижение"]).now("Продвижения") == "Продвижение"
+    assert topic_groups.Groups(["Продвижение"]).now(None) is None
+
+
+def test_topic_of_two_sets_belongs_to_its_newest_group(db, full):  # noqa: F811
+    topic_set(db, full, topic("remont a", cluster="Насосы", intent="покупка"))
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
+    db.commit()
+    topic_set(db, full, topic("remont a", cluster="Котлы"), topic("remont b", cluster="Насосы"))
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    assert rv.topics_by_slug(db, full, site)["remont-a"] == {"cluster": "Котлы", "intent": "обучение"}
 
 
 def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811

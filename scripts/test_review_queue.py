@@ -1,0 +1,164 @@
+"""Очередь приемки (scripts/review_queue.py): недостающие роли, заявки, кто может взять, гонка двух приемщиков."""
+import datetime as dt
+import json
+import unittest
+
+import pr_review_snapshot as snap
+import review_gate as gate
+import review_queue as Q
+
+REPO = "example/project"
+HEAD, OLD = "a" * 40, "b" * 40
+NOW = dt.datetime(2026, 12, 29, 12, 0, tzinfo=dt.timezone.utc)
+ONE, TWO, AUTHOR = "session_11111111", "session_22222222", "session_99999999"
+
+
+def comment(cid, body, minutes_ago=5, login="bogdan0dzuba"):
+    at = (NOW - dt.timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"id": cid, "user": {"login": login, "type": "User"}, "author_association": "OWNER", "created_at": at, "body": body}
+
+
+def verdict(cid, role, session, result="APPROVED", head=HEAD):
+    return comment(cid, "Проверка | head %s | роль: «%s» | вердикт: %s\nsession=%s" % (head, role, result, session))
+
+
+def claim(cid, role, session, minutes_ago=5, head=HEAD, login="bogdan0dzuba"):
+    return comment(cid, "Беру приемку | head %s | роль: «%s»\nsession=%s" % (head, role, session), minutes_ago, login)
+
+
+class World:
+    """Поддельный GitHub: PR задаются списком, заявки из --take попадают в комментарии."""
+
+    def __init__(self):
+        self.prs, self.posts, self.before_post = {}, [], None
+
+    def add(self, number, comments=(), pushed="2026-12-29T11:40:00Z", files=("scripts/x.py",), conclusion="success", **pr):
+        self.prs[number] = dict(
+            pr={"number": number, "title": "PR %d" % number, "head": {"sha": HEAD, "ref": "claude/x"}, "base": {"ref": "main"},
+                "draft": False, "mergeable": True, "created_at": "2026-12-29T11:00:00Z", "changed_files": len(files),
+                "body": "Уровень приемки: легкий\nhttps://claude.ai/code/" + AUTHOR, **pr},
+            files=[{"filename": f, "status": "modified"} for f in files],
+            commits=[{"sha": HEAD, "parents": [{}], "commit": {"message": "x", "committer": {"date": pushed}}}],
+            comments=list(comments), conclusion=conclusion)
+        return self
+
+    def __call__(self, args):
+        if "POST" in args:
+            number = int(args[4].split("/")[4])
+            if self.before_post:
+                hook, self.before_post = self.before_post, None
+                hook(number)
+            cid = 1000 + len(self.posts)
+            self.posts.append(number)
+            self.prs[number]["comments"].append(comment(cid, args[-1][len("body="):], 0))
+            return json.dumps({"id": cid})
+        path = args[6][len("repos/%s/" % REPO):]
+        if "page=1" not in args and any(a.startswith("page=") for a in args):
+            return json.dumps([])
+        if path == "pulls":
+            return json.dumps([{"number": n} for n in self.prs])
+        parts = path.split("/")
+        if parts[0] == "commits":
+            state = {p["conclusion"] for p in self.prs.values()}.pop()
+            return json.dumps({"check_runs": [{"name": "backend", "head_sha": HEAD, "status": "completed", "conclusion": state}]}
+                              if parts[2] == "check-runs" else {"statuses": []})
+        if parts[0] in ("pulls", "issues"):
+            return json.dumps(self.prs[int(parts[1])][parts[2] if len(parts) > 2 else "pr"])
+        raise gate.ApiError("404 " + path)
+
+    def items(self):
+        return {i.number: i for i in Q.read_queue(snap.ReadOnlyApi(REPO, self), NOW)}
+
+    def take(self, role, session):
+        api = snap.ReadOnlyApi(REPO, self)
+        return Q.take(api, Q.read_queue(api, NOW), role, session, lambda: NOW)
+
+
+class Queue(unittest.TestCase):
+    def test_missing_roles_follow_the_gate(self):
+        w = World().add(1).add(2, [verdict(1, "сломай", ONE)]).add(3, [verdict(1, "сломай", ONE), verdict(2, "документы", TWO)])
+        w.add(4, [verdict(1, "сломай", ONE, head=OLD)]).add(5, files=("docs/STATUS.md",))
+        w.add(6, [verdict(1, "сломай", ONE)], files=("docs/STATUS.md",)).add(7, [verdict(1, "сломай", ONE, "INCOMPLETE")])
+        need = {n: i.need for n, i in w.items().items()}
+        both = ["сломай", "документы"]
+        self.assertEqual(need, {1: both, 2: ["документы"], 3: [], 4: both, 5: ["документы"], 6: [], 7: both})
+
+    def test_author_turn_is_not_offered(self):
+        for name, w in {"отказ": World().add(1, [verdict(1, "сломай", ONE, "CHANGES REQUESTED")]),
+                        "черновик": World().add(1, draft=True), "конфликт": World().add(1, mergeable=False),
+                        "красные": World().add(1, conclusion="failure")}.items():
+            with self.subTest(name):
+                self.assertIn(name, w.items()[1].author)
+                self.assertIsNone(w.take("документы", TWO))
+                self.assertEqual(w.posts, [])
+
+    def test_claim_holds_role_until_expiry_or_new_head(self):
+        cases = {"живая": (claim(1, "сломай", ONE), True), "старая": (claim(1, "сломай", ONE, Q.CLAIM_MINUTES), False),
+                 "другой head": (claim(1, "сломай", ONE, head=OLD), False),
+                 "чужой автор": (claim(1, "сломай", ONE, login="someone"), False),
+                 "без сессии": (comment(1, "Беру приемку | head %s | роль: «сломай»" % HEAD), False)}
+        for name, (c, held) in cases.items():
+            with self.subTest(name):
+                item = World().add(1, [c]).items()[1]
+                self.assertEqual("сломай" in item.claims, held)
+                self.assertIn("документы", item.free())
+
+    def test_claim_is_not_a_verdict(self):
+        self.assertIsNone(gate.parse_verdict(claim(1, "сломай", ONE)))
+        calc = gate.Gate(None, World().add(1).prs[1]["pr"], [], [], [claim(1, "сломай", ONE)])
+        self.assertEqual((calc.verdicts, calc.notes), ([], []))
+
+    def test_take_oldest_and_own_rechecks_first(self):
+        w = World().add(1, pushed="2026-12-29T11:50:00Z").add(2, pushed="2026-12-29T11:20:00Z")
+        self.assertEqual(w.take("сломай", ONE).number, 2)
+        self.assertEqual(w.take("сломай", TWO).number, 1)
+        self.assertIsNone(w.take("сломай", "session_33333333"))
+        w = World().add(1, [verdict(1, "сломай", ONE, "CHANGES REQUESTED", OLD)], "2026-12-29T11:50:00Z")
+        w.add(2, pushed="2026-12-29T11:20:00Z")
+        self.assertEqual(w.take("сломай", ONE).number, 1)
+
+    def test_author_and_other_role_cannot_take(self):
+        self.assertIsNone(World().add(1).take("сломай", AUTHOR))
+        self.assertIsNone(World().add(1, [verdict(1, "документы", ONE)]).take("сломай", ONE))
+        self.assertIsNone(World().add(1, [verdict(1, "документы", ONE, head=OLD)]).take("сломай", ONE))
+        self.assertIsNone(World().add(1, [claim(1, "документы", ONE)]).take("сломай", ONE))
+        self.assertEqual(World().add(1, [verdict(1, "документы", ONE)]).take("сломай", TWO).number, 1)
+
+    def test_repeat_returns_the_same_pr(self):
+        w = World().add(1, pushed="2026-12-29T11:20:00Z").add(2)
+        self.assertEqual([w.take("сломай", ONE).number for _ in range(2)], [1, 1])
+        self.assertEqual(w.posts, [1])
+        w.prs[1]["comments"].append(verdict(2000, "сломай", ONE))
+        self.assertEqual(w.take("сломай", ONE).number, 2)
+
+    def test_two_reviewers_at_once_first_comment_wins(self):
+        w = World().add(1, pushed="2026-12-29T11:20:00Z").add(2)
+        w.before_post = lambda n: w.prs[n]["comments"].append(claim(500, "сломай", TWO, 0))
+        self.assertEqual(w.take("сломай", ONE).number, 2)
+        self.assertEqual(w.posts, [1, 2])
+
+    def test_unreadable_pr_is_named_not_hidden(self):
+        w = World().add(1).add(2)
+        del w.prs[2]["files"]
+        text = Q.render(list(w.items().values()), NOW)
+        self.assertIn("Не прочитаны", text)
+        self.assertIn("#2", text)
+        self.assertEqual(w.take("сломай", ONE).number, 1)
+
+    def test_needed_reviewers_and_render(self):
+        self.assertEqual([Q.reviewers_needed(n) for n in (0, 1, 3, 4, 9)], [0, 1, 1, 2, 3])
+        w = World()
+        for n in range(1, 5):
+            w.add(n, [claim(1, "сломай", ONE)] if n == 1 else [])
+        text = Q.render(list(w.items().values()), NOW)
+        self.assertIn("«сломай»: ждут 4, из них свободны 3; приемщиков нужно 2", text)
+        self.assertIn("#2 20 мин, уровень «полный», свободен", text)
+
+    def test_plain_run_only_reads(self):
+        w = World().add(1)
+        w.items()
+        self.assertEqual(w.posts, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

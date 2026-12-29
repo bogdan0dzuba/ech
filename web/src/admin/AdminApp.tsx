@@ -7,6 +7,7 @@ import { visibleAdminItems } from "../screens/Layout";
 import { InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
+import DraftRewrite from "./DraftRewrite";
 import AiProbe from "./AiProbe";
 import Audit from "./Audit";
 import Organizations from "./Organizations";
@@ -59,7 +60,13 @@ function LeadsRoute() {
 
 function AiKeysRoute() {
   const me = useMe();
-  return <AiKeys canEdit={me.platform_role === "super_admin"} />;
+  const isSuper = me.platform_role === "super_admin";
+  return (
+    <>
+      <AiKeys canEdit={isSuper} />
+      {isSuper && <DraftRewrite />}
+    </>
+  );
 }
 
 /** «Состояние движка»: сводка по всей платформе только суперадмину. */

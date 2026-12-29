@@ -2,6 +2,7 @@
 
 - Нейросеть видит статью абзацами с номерами и возвращает только измененные: остальное остается слово в слово, а
   просьба стоит меньше. Картинки и таблицы, которых просьба не касается, не меняются.
+- Имена, телефоны, почта и адреса статьи уходят метками (labels.py), значения сервер ставит сам, до сверки с прежней.
 - Измененная статья это другая версия: свой content_sha256, статус in_review. Записи импорта о ней нет, поэтому система
   ее сама не примет (service_publication.acceptable), нужен «Утвердить» клиента. Возврат к первой версии ждет его же:
   файл в репозитории с тех пор мог смениться, а выйдет то, что клиент видит на экране.
@@ -16,6 +17,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import labels
 from echo_api.models import Article, ArticleMedia
 
 from . import crosspost, media, post_calls, prices, promo, rewrite
@@ -93,41 +95,78 @@ SYSTEM = "\n".join([
     "- Разметка markdown как в статье: подзаголовки ##, списки, таблицы. Заголовка первого уровня и HTML нет. Ссылки и "
     "картинки сохраняй дословно, новых адресов не добавляй. Слово КОНТАКТ с номером это скрытый адрес из просьбы: в "
     "статью его не вставляй.",
+    "- Слова %s и %s с номером это скрытые имена и контакты. Где они стоят в статье, оставь их точно такими же, не "
+    "склоняй и номер не меняй. %s из брифа и просьбы в статью не вставляй." % (labels.NAME, labels.OTHER, labels.OTHER),
     'Ответ: только объект JSON {"title": "новый заголовок или пустая строка", "blocks": {"3": "новый текст абзаца 3"}}. '
     "Номер это номер абзаца. Пустая строка удаляет абзац. Чтобы добавить новый, верни соседний абзац вместе с ним через "
     "пустую строку."])
 
 
-def _request(db: Session, art: Article, channel: str, wish: str, text: str, item: dict, brief: str) -> tuple[list, int]:
+def _hide(names: labels.Labels, text: str) -> tuple[str, list[str]]:
+    """Заголовок и абзацы с метками вместо личных данных. Leak: спрятать вышло не все. Каждый абзац отдельно, чтобы номера
+    остались прежними. Второй проход: фамилия, узнанная в конце статьи, прячется и в начале."""
     title, body = split(text)
-    numbered = "\n\n".join("[%d]\n%s" % (n, b) for n, b in enumerate(blocks(body), 1))
+    parts = [title, *blocks(body)]
+    for part in parts:
+        names.hide(part)
+    title, *rows = (names.hide(part) for part in parts)
+    return title, rows
+
+
+def _request(art: Article, channel: str, wish: str, text: str, item: dict, brief: str,
+             names: labels.Labels) -> tuple[list, int, str]:
+    title, rows = _hide(names, text)
+    numbered = "\n\n".join("[%d]\n%s" % (n, b) for n, b in enumerate(rows, 1))
     parts = ["Заголовок: " + title, "Статья по абзацам:\n" + numbered, "Бриф компании:\n" + brief if brief else "",
              "Просьба клиента:\n" + wish]
-    return [{"role": "system", "content": SYSTEM},
-            {"role": "user", "content": "\n\n".join(p for p in parts if p)}], int(len(body) * 1.3) + 1500
+    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(p for p in parts if p)}], \
+        int(len(split(text)[1]) * 1.3) + 1500, "\n\n".join([title, *rows])
 
 
-def _merge(answer: str, old: str) -> str | None:
-    """Статья с замененными абзацами или None, если ответ не разобрать."""
+def _parse(answer: str, count: int) -> tuple[str, dict[int, str]] | None:
+    """Новый заголовок (пусто: прежний) и новые абзацы по номерам. None: ответ не разобрать."""
     data = rewrite.read_json(answer)
     if data is None or not isinstance(data.get("title", ""), str) or not isinstance(data.get("blocks"), dict):
         return None
+    out = {}
+    for number, value in data["blocks"].items():
+        if not re.fullmatch(r"\d{1,4}", number) or not 1 <= int(number) <= count or not isinstance(value, str):
+            return None
+        out[int(number)] = value.strip().translate(rewrite._YO)
+    return " ".join(data.get("title", "").translate(rewrite._YO).split()), out
+
+
+def _merge(old: str, new_title: str, new_rows: dict[int, str]) -> str:
     title, body = split(old)
     rows = blocks(body)
-    for number, value in data["blocks"].items():
-        if not re.fullmatch(r"\d{1,4}", number) or not 1 <= int(number) <= len(rows) or not isinstance(value, str):
-            return None
+    for number, value in new_rows.items():
         # абзац внутри пункта списка держится на отступе, а нейросеть его теряет
-        old_row = rows[int(number) - 1]
+        old_row = rows[number - 1]
         indent = old_row[:len(old_row) - len(old_row.lstrip(" \t"))]
-        value = value.strip().translate(rewrite._YO)
-        rows[int(number) - 1] = value and indent + re.sub(r"\n[ \t]*\n(?=\S)", "\n\n" + indent, value)
-    return "# " + (" ".join(data.get("title", "").translate(rewrite._YO).split()) or title) + "\n\n" + "\n\n".join(r for r in rows if r)
+        rows[number - 1] = value and indent + re.sub(r"\n[ \t]*\n(?=\S)", "\n\n" + indent, value)
+    return "# " + (new_title or title) + "\n\n" + "\n\n".join(r for r in rows if r)
 
 
 def _check(answer: str, job: rewrite.Job) -> tuple[str | None, str, list[str]]:
-    text = _merge(answer, job.old)
-    return text, "", problems(text, job) if text is not None else ["format"]
+    """(статья, "", нарушения). Личные данные возвращаются на место меток здесь, на нашем сервере, и только в новых
+    абзацах: остальные берем из прежней статьи, меток в них не было."""
+    got = _parse(answer, len(blocks(split(job.old)[1])))
+    if got is None:
+        return None, "", ["format"]
+    said = "\n\n".join([got[0], *got[1].values()])
+    if rewrite.too_long(said, job):
+        return None, "", ["length"]
+    if labels.Labels.private(said) - job.allowed:
+        return None, "", ["personal"]
+    title, rows = job.names.restore(got[0]), {n: job.names.restore(value) for n, value in got[1].items()}
+    ready = {n: value for n, value in rows.items() if value is not None}
+    if title is None or len(ready) < len(rows):
+        return None, "", ["labels"]
+    # полное имя, телефон или адрес, которых в статье не было: придуманные или сложенные из двух меток
+    if labels.Labels.found("\n\n".join([title, *ready.values()]), job.old):
+        return None, "", ["personal"]
+    text = _merge(job.old, title, ready)
+    return text, "", problems(text, job)
 
 
 def _links(text: str) -> list[str]:
@@ -149,7 +188,7 @@ def _odd(text: str) -> set[str]:
 
 def problems(text: str, job: rewrite.Job) -> list[str]:
     """Что в новом тексте не так. Сравниваем с прежним: то, что в статье уже было, приняли раньше."""
-    if rewrite.too_long(text, job) or too_heavy(split(text)[1]):
+    if too_heavy(split(text)[1]):
         return ["length"]
     out = []
     (title, body), (old_title, old_body) = split(text), split(job.old)
@@ -160,7 +199,8 @@ def problems(text: str, job: rewrite.Job) -> list[str]:
         out.append("format")
     foreign = any(rewrite._said(rule, text) - rewrite._said(rule, job.old)
                   for rule in (post_calls._ADDRESS, rewrite._STRANGE, rewrite._CONTACT))
-    if foreign or _links(text) != _links(job.old) or _refs(body) != _refs(old_body) or sorted(_IMAGE.findall(body)) != sorted(_IMAGE.findall(old_body)) \
+    if foreign or _links(text) != _links(job.old) or _refs(body) != _refs(old_body) \
+            or sorted(_IMAGE.findall(body)) != sorted(_IMAGE.findall(old_body)) \
             or "@" in rewrite.new_words(text, job.old):
         out.append("article_link")
     if not min(1000, len(old_body)) <= len(body) <= job.longest or len(body) < len(old_body) * 0.4 \

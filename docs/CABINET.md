@@ -2572,7 +2572,7 @@ GA4: текущий день;
   `text` призыв этого поста, `common` призыв для всех постов сети, `last` прошлый (подставить в новый), `fits: false` пост с ним превысил бы предел площадки и выйдет без него.
   `to_dzen`: Дзен повторит этот пост Telegram, отдельного текста для Дзена нет.
   PUT .../call `{text, every}` пишет призыв, пока пост не отправляется: `every: false` этому посту (пустой `text`: без призыва, даже если есть общий), `every: true` всем постам сети, кроме тех, где есть свой (пустой `text`: больше не ставить, можно и когда этот пост уже вышел);
-  400: `call_empty`, `call_long` (200 знаков), `call_symbols`, `call_contact` (телефон, почта), `call_mention` (`@имя` вне Telegram), `call_links` (больше одной ссылки), `call_link` (чужой адрес), `call_sale` (скидка, цена, «купите»), `call_pitch` (реклама услуг в Telegram и Threads), `call_no_room` (в этот пост не помещается);
+  400: `call_empty`, `call_long` (200 знаков), `call_symbols`, `call_contact` (телефон, почта), `call_personal` (имя с фамилией, телефон, почта или адрес в призыве, который составила нейросеть), `call_mention` (`@имя` вне Telegram), `call_links` (больше одной ссылки), `call_link` (чужой адрес), `call_sale` (скидка, цена, «купите»), `call_pitch` (реклама услуг в Telegram и Threads), `call_no_room` (в этот пост не помещается);
   409 `not_decidable`.
   `draft`: переделка черновика клиентом (решение 1929, SOCIAL-POSTS.md, раздел 1в), `null`, если пост уже не ждет отправки: `{sha, edited, approved, can_rewrite, left, busy, versions}`.
   `edited: true` без `approved`: пост не выйдет, пока его не утвердят.
@@ -2581,13 +2581,13 @@ GA4: текущий день;
   `versions`: `[{id, ask, current, note}]`, первая с пустым `ask` это текст до просьб, `note` почему приглашение не стало призывом (коды `call_*`).
   POST .../rewrite `{ask}` (до 600 знаков) отвечает новой карточкой, запрос идет до нескольких минут. Пишут владелец и клиент, вошедший в кабинет сотрудника; так же /call и /decline.
   Просьба не подошла, 400: `ask_empty`, `ask_long`, `ask_symbols`, `ask_personal`;
-  409: `not_decidable`, `rewrite_busy` (прошлая еще идет), `rewrite_limit` (предел месяца), `rewrite_off`, `rewrite_access` (шлюз не принял ключ), `rewrite_refused` (шлюз отклонил запрос, расхода нет), `rewrite_no_answer`, `rewrite_not_sent`, `rewrite_bad_answer`, `rewrite_changed` (черновик за это время сменился);
-  409, новый текст нарушил правило дважды: `rewrite_ad`, `rewrite_price`, `rewrite_number`, `rewrite_promise`, `rewrite_banned`, `rewrite_personal`, `rewrite_length`, `rewrite_link`, `rewrite_same`, `rewrite_format`;
+  409: `not_decidable`, `rewrite_busy` (прошлая еще идет), `rewrite_limit` (предел месяца), `rewrite_off`, `rewrite_access` (шлюз не принял ключ), `rewrite_refused` (шлюз отклонил запрос, расхода нет), `rewrite_no_answer`, `rewrite_not_sent`, `rewrite_bad_answer`, `rewrite_private` (личные данные черновика не удалось заменить метками, запрос не ушел), `rewrite_changed` (черновик за это время сменился);
+  409, новый текст нарушил правило дважды: `rewrite_ad`, `rewrite_price`, `rewrite_number`, `rewrite_promise`, `rewrite_banned`, `rewrite_personal`, `rewrite_labels` (нейросеть испортила метку личных данных), `rewrite_length`, `rewrite_link`, `rewrite_same`, `rewrite_format`;
   503: `rewrite_off` (нет цены модели в каталоге шлюза), `rewrite_queue` (много запросов сразу).
   PUT .../version `{id}` возвращает прежнюю версию (404 `not_found`). PUT .../approve `{sha, on}` утверждает версию `draft.sha` или снимает согласие (409 `stale_version`: текст уже другой)
   `site_draft`: черновик текста статьи на сайте (решение 1933, SOCIAL-POSTS.md, раздел 1в), вид как у `draft`, `null`, когда статья ушла, снята или отклонена.
   Меняют его те же /rewrite и /version с каналом `site`, /approve для него отвечает 404: статью утверждает обычное решение, в нем `content_sha256` новой версии.
-  Своих отказов два: `rewrite_long` (статья длиннее 40 000 знаков), `rewrite_article_link` (новый текст меняет картинки, добавляет адрес, которого в статье не было, или убирает абзац со ссылкой).
+  `rewrite_private` здесь о самой статье. Своих отказов два: `rewrite_long` (статья длиннее 40 000 знаков), `rewrite_article_link` (новый текст меняет картинки, добавляет адрес, которого в статье не было, или убирает абзац со ссылкой).
   /repost удаляет старый пост и ставит анонс в очередь, пишет только владелец;
   ошибки 409: `not_repostable`, `night` (вне 10:00-21:00 по Москве), `not_deletable` (Telegram отказал);
   503 `network`: пост и строка остаются прежними;

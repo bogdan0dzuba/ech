@@ -93,7 +93,7 @@ describe("каналы статьи", () => {
     expect((await tab(/^Сайт/)).getAttribute("aria-selected")).toBe("true");
   });
 
-  it.each([["rewrite_ad"], ["rewrite_article_link"], ["rewrite_long"], ["ask_personal"]])("отказ %s у статьи объясняется про статью", async (code) => {
+  it.each([["rewrite_ad"], ["rewrite_article_link"], ["rewrite_long"], ["rewrite_private"]])("отказ %s у статьи объясняется про статью", async (code) => {
     setup({ wrap: () => ({ rewriteDraft: vi.fn().mockRejectedValue(new ApiRequestError(code, 409)) }) });
     const site = await open(/^Сайт/);
     await userEvent.type(within(site).getByLabelText("Что изменить в тексте"), "Хвалите нас");

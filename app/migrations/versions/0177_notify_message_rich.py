@@ -4,7 +4,7 @@
 и шлет текст; строки, созданные до выката, уходят текстом. Откат удаляет столбец.
 
 Revision ID: 0177
-Revises: 0174
+Revises: 0178
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0177'
-down_revision: Union[str, Sequence[str], None] = '0174'
+down_revision: Union[str, Sequence[str], None] = '0178'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

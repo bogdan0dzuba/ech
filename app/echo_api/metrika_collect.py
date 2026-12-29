@@ -5,7 +5,7 @@
 1. токен берется только из подключения этого клиента (connections.access, обновление под блокировкой строки);
 2. читается счетчик (проверка доступа) и итоги за окно PERIOD_DAYS суток, закончившееся PERIOD_GAP_DAYS суток назад
    (docs/SEO-INTEGRATIONS.md, раздел 7): все визиты и визиты без роботов (фильтр `ym:s:isRobot=='No'`, Issue #606)
-   и заявки, то есть достижения только тех целей, которые клиент отметил заявками (Issue #603, echo_api.lead_goals);
+   и заявки, то есть достижения только целей-заявок (Issue #603, echo_api.lead_goals);
    цели читаются, когда что-то отмечено (проверить, что отмеченные цели еще есть в счетчике) и когда человек целей не
    выбирал: тогда сервер сам берет однозначные (_auto_goals, Issue #2005);
 3. числа пишутся в site_metric источником «goals» через site_health.record, сбой через record_error;
@@ -126,8 +126,8 @@ def fetch(api, token: str, counter: int, first: datetime, last: datetime, lead_i
     его нельзя считать полным или так посчитать нельзя. Любой сбой Яндекса поднимается как ApiError (код как у
     YandexApi). lead_ids: цели-заявки клиента (lead_goals.chosen): пусто = заявок нет (None) и список целей не читается;
     цель, которой больше нет в счетчике, дает leads = None (неполную сумму не показываем). budget: перед каждым запросом
-    проверяется время клиента (ClientTimeout, Issue #523): не больше четырех запросов. goals: список целей счетчика, если
-    его в этом прогоне уже прочли (_auto_goals)."""
+    проверяется время клиента (ClientTimeout, Issue #523): не больше четырех запросов. goals: список целей счетчика,
+    если его в этом прогоне уже прочли (_auto_goals)."""
     check = budget.check if budget is not None else (lambda: None)
     ids = lead_goals.normalize(list(lead_ids)) or []
     check()
@@ -177,12 +177,13 @@ def fetch(api, token: str, counter: int, first: datetime, last: datetime, lead_i
             "leads_set": lead_goals.fingerprint(ids) if leads is not None else None}
 
 
-def _auto_goals(db: Session, api, token: str, client_id, counter: int, picked: list[int],
+def _auto_goals(db: Session, api, token: str, client_id, counter: int,
                 budget: Budget | None = None) -> tuple[list[int], list | None]:
     """Человек целей не выбирал: взять однозначные цели счетчика (Issue #2005). Возвращает (цели-заявки этого прогона,
-    прочитанный список целей). Список не прочитан: прежний набор и None, визиты из-за этого не теряются; исключение
-    rate_limited, при нем аккаунт ждет, как при любом запросе. Запись под блокировкой строки сайта, как в
-    lead_goals_routes.choose: человек или смена счетчика успели раньше, значит действует их выбор."""
+    прочитанный список целей). Список не прочитан: в этом прогоне заявок нет, визиты собираются, взятый раньше набор
+    остается до следующего сбора; исключение rate_limited, при нем аккаунт ждет, как при любом запросе. Запись под
+    блокировкой строки сайта, как в lead_goals_routes.choose: человек или смена счетчика успели раньше, значит
+    действует их выбор."""
     if budget is not None:
         budget.check()
     try:
@@ -191,7 +192,7 @@ def _auto_goals(db: Session, api, token: str, client_id, counter: int, picked: l
         if e.code == "rate_limited":
             raise
         log.info("метрика клиента %s: список целей не прочитан (%s)", client_id, e.code)
-        return picked, None
+        return [], None
     try:
         site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                          .execution_options(populate_existing=True))
@@ -266,7 +267,7 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
             first, last = period(started)
             try:
                 if by_server:
-                    picked, goals = _auto_goals(db, api, token, client_id, counter, picked, budget)
+                    picked, goals = _auto_goals(db, api, token, client_id, counter, budget)
                 numbers = fetch(api, token, counter, first, last, picked, budget, goals)
             except ApiError as e:
                 _fail(db, client_id, subject, ERROR_MAP.get(e.code, "error"), started)

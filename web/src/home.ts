@@ -321,7 +321,7 @@ export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
     value: mOk && m!.values.leads !== null ? atLeast(n0(m!.values.leads), m!.unnamed, "leads") : null,
     foot: mOk ? `Метрика, цели-заявки, ${range}` : "Метрика, цели-заявки",
     why: mOk && m!.values.leads !== null ? undefined : leadsWhy,
-    hint: "Достижения целей, которые вы отметили заявками, в визитах, начавшихся со страницы нашей статьи. Это достижения целей, а не оплаченные заказы.",
+    hint: "Достижения целей, которые считаются заявками, в визитах, начавшихся со страницы нашей статьи. Это достижения целей, а не оплаченные заказы.",
   });
   const gs = a.google_search;
   if (google) {

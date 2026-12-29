@@ -464,8 +464,15 @@ def parsed(*goals):
       goal(24, "messenger", conditions=[("messenger", "whatsapp")], source="user"),
       goal(25, "messenger", conditions=[("messenger", "telegram")], source="user")], [22, 24]),
     # целевой и уникальный звонок это часть всех звонков
-    ([goal(26, "conditional_call", "Целевой звонок"), goal(27, "call", "Уникальный звонок"), goal(28, "call", "Звонок")],
-     [28]),
+    ([goal(26, "conditional_call", "Целевой звонок"), goal(27, "call", "Уникальный звонок"),
+      goal(28, "call", "Звонок")], [28]),
+    ([goal(27, "call", "Уникальный звонок", "user", [("exact", "u")]),
+      goal(28, "call", "Звонок", "user", [("exact", "z")])], [28]),
+    # автоматическая цель охватывает все формы, даже если у нее есть условие
+    ([goal(20, "form", source="user", conditions=[("form", "f1")]),
+      goal(21, "form", conditions=[("form", "any")])], [21]),
+    # цель человека без условий охватывает все формы, отдельная форма в нее уже входит
+    ([goal(20, "form", source="user", conditions=[("form", "f1")]), goal(21, "form", source="user")], [21]),
     ([goal(26, "conditional_call", "Целевой звонок")], [26]),
     ([goal(20, "form", status="Archived"), goal(22, "messenger")], [22]),
 ])
@@ -533,22 +540,19 @@ def test_summary_says_goals_were_not_looked_at_yet(db, gw, web, world):
     assert "leads=not_chosen:not_checked " in line
 
 
-def test_unreadable_goal_list_keeps_the_set_taken_before(db, gw, web, world):
+def test_unreadable_goal_list_keeps_visits_and_the_set_taken_before(db, gw, web, world):
     cid = setup_client(db, web, world)
     set_goals(world, [goal(20, "form")])
     assert collect(gw, world, cid) == "ok"
-    real, seen = world.request, []
-
-    def once(method, url, headers, body=None):
-        if url.endswith("/goals"):
-            seen.append(url)
-            if len(seen) == 1:
-                return 500, {}
-        return real(method, url, headers, body)
-
-    world.request = once
+    world.counters[555].update(visits=310, human=310)
+    world.calls.clear()
+    world.fail[(555, "goals")] = (500, {})
     assert collect(gw, world, cid) == "ok"
-    assert taken(site_of(db, cid)) == (lead_goals.AUTO, [20]) and lead_of(db, cid)["value"] == 20
+    assert [c[1] for c in world.calls].count("/management/v1/counter/555/goals") == 1  # второй раз не спрашиваем
+    assert row(db, cid).data["visits"] == 310 and taken(site_of(db, cid)) == (lead_goals.AUTO, [20])
+    assert lead_of(db, cid)["value"] is None and lead_of(db, cid)["text"] == sh.LEADS_NO_DATA
+    world.fail.clear()
+    assert collect(gw, world, cid) == "ok" and lead_of(db, cid)["value"] == 20
 
 
 def test_rate_limit_on_goal_list_stops_the_client(db, gw, web, world):
@@ -589,6 +593,8 @@ def test_human_choice_with_a_vanished_goal_is_not_replaced(db, gw, web, world):
     set_goals(world, [goal(20, "form")])
     assert collect(gw, world, cid) == "ok"
     assert taken(site_of(db, cid)) == ("human", [3]) and lead_of(db, cid)["value"] is None
+    line = next(ln for ln in "\n".join(numbers_summary.run()).splitlines() if "metrika/goals" in ln)
+    assert "leads=no_data " in line  # цели выбраны, а числа нет: это другая причина
 
 
 def test_saving_the_same_goals_makes_the_choice_human(db, gw, web, world):
@@ -667,6 +673,25 @@ def test_choice_saved_by_the_previous_release_stays_human(db):
     site.metrika_counter_id = None
     assert lead_goals.state(site) is None and not lead_goals.open_to_auto(site)
     assert lead_goals.state(None) is None and not lead_goals.open_to_auto(None)
+    empty = Site(url="https://a.ru")  # счетчика нет: выбирать нечего ни человеку, ни серверу
+    assert lead_goals.state(empty) is None and not lead_goals.open_to_auto(empty)
+    lead_goals.save(empty, [1])
+    assert (empty.lead_goal_ids, empty.lead_goals_counter) == (None, None)
+
+
+def test_server_choice_touches_only_its_own_client(web, db, gw, world):
+    """Один и тот же счетчик у двух клиентов: сбор одного не выбирает цели другому."""
+    from test_metrika_collect import make_client
+
+    cid = setup_client(db, web, world)
+    others = [make_client(db, n, "TOKEN-%d" % n, 555) for n in (7, 8)]
+    declined = make_client(db, 9, "TOKEN-9", 555)
+    lead_goals.save(site_of(db, declined), [])
+    db.commit()
+    world.add(555, "TOKEN-7", goals=[goal(20, "form")], reaches={20: 20})
+    assert collect(gw, world, others[0]) == "ok" and taken(site_of(db, others[0])) == ("auto", [20])
+    assert [taken(site_of(db, o)) for o in (cid, others[1])] == [(None, []), (None, [])]
+    assert taken(site_of(db, declined)) == ("declined", [])
 
 
 def test_server_choice_locks_the_site_row_before_writing(web, db, gw, world):

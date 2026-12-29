@@ -133,7 +133,7 @@ describe("заявки на сайте: выбор целей Метрики", (
   it.each([
     ["declined", /Цели сняты вручную/],
     ["no_goals", /В счетчике Метрики нет целей/],
-    ["unclear", /ни одна не говорит однозначно/],
+    ["unclear", /нельзя однозначно сказать/],
   ] as const)("целей нет: причина названа словами (%s)", async (state, text) => {
     show({ ...base, site: { ...base.site!, lead_goals_state: state } });
     expect(await screen.findByText(text)).toBeTruthy();

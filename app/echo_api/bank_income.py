@@ -37,7 +37,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
-from echo_api import crypto
+from echo_api import crypto, tg_format
 from echo_api.bank_api import TOKEN_RE, Account, BankApi, BankError, Income
 from echo_api.models import AppUser, BankFeed, BankIncomeSeen, PlatformAuditLog, now
 from echo_api.publishing import restore_guard
@@ -101,7 +101,12 @@ def target(db: Session) -> Optional[Target]:
 
 
 def send(telegram: TelegramApi, to: Target, body: str) -> Reply:
-    return telegram.send_message(to.chat, body, thread=to.thread)
+    """Сообщение с таблицей; явный отказ Telegram: то же простым текстом. Неясный исход не повторяем здесь."""
+    if isinstance(body, tg_format.Alert):
+        reply = telegram.send_rich(to.chat, body.rich, thread=to.thread)
+        if reply.kind != REJECTED:
+            return reply
+    return telegram.send_message(to.chat, str(body), thread=to.thread)
 
 
 class FeedError(ValueError):
@@ -442,16 +447,23 @@ def message(account: Account, income: Income, show_payer: bool, fixed: bool = Fa
 
     brief = _brief(account)
     head = "Уточнение: банк исправил сумму прихода, о котором мы писали. Верная сумма: " if fixed else "Приход: "
-    lines = [head + money(income.amount, account.currency), "Счет: %s, …%s" % (brief["name"], brief["last4"])]
+    amount, where = money(income.amount, account.currency), "%s, …%s" % (brief["name"], brief["last4"])
+    lines, rows = [head + amount, "Счет: " + where], [["Счет", where]]
     if income.at is not None:
         local = income.at.astimezone(MSK)
-        lines.append(local.strftime("%d.%m.%Y %H:%M") if income.has_time else income.at.strftime("%d.%m.%Y"))
+        when = local.strftime("%d.%m.%Y %H:%M") if income.has_time else income.at.strftime("%d.%m.%Y")
+        lines.append(when)
+        rows.append(["Когда", when])
     if show_payer:
         if payer := clean(income.payer, 200):
             lines.append("От: " + payer)
+            rows.append(["От кого", payer])
         if purpose := clean(income.purpose, 400):
             lines.append("Назначение: " + purpose)
-    return "\n".join(lines)
+            rows.append(["Назначение", purpose])
+    # сумма в заголовке: ее видно и в уведомлении на телефоне
+    title = ("Сумма прихода исправлена: " if fixed else "Приход ") + amount
+    return tg_format.card("\n".join(lines), title, rows)
 
 
 def run(factory, transport=None, telegram: Optional[TelegramApi] = None) -> Counter:

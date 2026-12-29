@@ -257,8 +257,9 @@ def main(argv=None) -> int:
     def now() -> dt.datetime:
         return dt.datetime.now(dt.timezone.utc)
     until = time.monotonic() + args.wait * 60
-    try:
-        while True:
+    while True:
+        got, failed = None, ""
+        try:
             items = read_queue(api, now())
             if not args.take:
                 print(render(items, now()))
@@ -266,11 +267,13 @@ def main(argv=None) -> int:
             if args.not_full:
                 items = [i for i in items if i.level in ("легкий", "средний")]
             got = take(api, items, args.take, args.session, now)
-            if got or time.monotonic() + WAIT_STEP > until:
-                break
-            time.sleep(WAIT_STEP)
-    except gate.ApiError as exc:
-        print("Ошибка GitHub: %s" % exc, file=sys.stderr)
+        except (gate.ApiError, subprocess.SubprocessError) as exc:  # разовый сбой ожидание не прерывает
+            failed = str(exc)[:200]
+        if got or time.monotonic() + WAIT_STEP > until:
+            break
+        time.sleep(WAIT_STEP)
+    if failed:
+        print("Ошибка GitHub: %s" % failed, file=sys.stderr)
         return 2
     if not got:
         print("Свободных PR для роли «%s» нет." % args.take)

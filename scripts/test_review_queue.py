@@ -261,6 +261,15 @@ class Queue(unittest.TestCase):
                 self.assertEqual(naps, slept)
                 self.assertIn(line, out.getvalue())
 
+    def test_one_failure_does_not_stop_waiting(self):
+        got = Q.Item(5, "x", HEAD, "полный")
+        for wait, steps, code in (("9", [gate.ApiError("502"), got], 0), ("0", [gate.ApiError("502")], 2),
+                                  ("9", [Q.subprocess.TimeoutExpired("gh", 1), got], 0)):
+            with self.subTest(wait=wait, steps=steps), mock.patch.object(Q, "read_queue", return_value=[]), \
+                    mock.patch.object(Q, "take", side_effect=steps), mock.patch.object(Q.time, "sleep"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(Q.main(["--take", "сломай", "--session", ONE, "--wait", wait]), code)
+
     def test_late_comment_list_does_not_scatter_claims(self):
         w = World().add(1).add(2)
         w.lag = True

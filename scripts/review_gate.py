@@ -1143,9 +1143,10 @@ def may_have_migration(api: Api, number: int) -> bool:
     """Есть ли у PR миграция. Файлы не прочитаны: считаем, что есть, пересчет безопаснее пропуска."""
     try:
         files = api.pages("/repos/%s/pulls/%d/files" % (api.repo, number))
-    except ApiError:
+        return any((p or "").startswith("app/migrations/") for f in files
+                   for p in (f.get("filename"), f.get("previous_filename")))
+    except Exception:  # любой сбой чтения одного PR не должен оставить остальные без пересчета
         return True
-    return any((p or "").startswith("app/migrations/") for f in files for p in (f.get("filename"), f.get("previous_filename")))
 
 
 def target_prs(api: Api, event_name: str, event: dict, default_branch: str, manual: str) -> list[int]:

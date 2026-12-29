@@ -155,10 +155,11 @@ def _short_path(url):
     return path[:120]
 
 
-def analyze(pages, cap=MAX_URLS_PER_ISSUE):
+def analyze(pages, cap=MAX_URLS_PER_ISSUE, notice=None):
     """Список страниц обхода -> список видов проблем [{id, title, severity, count, of, pages[], fix}] и число страниц с данными.
     count это число страниц с проблемой, of число страниц, где проверка дала данные (нет данных в долю не входит).
-    cap: сколько адресов хранить в виде проблемы (None: все; нужно плану оптимизации для сравнения прогонов)."""
+    cap: сколько адресов хранить в виде проблемы (None: все; нужно плану оптимизации для сравнения прогонов).
+    notice: справка ли noindex, если это уже решено по всему сайту (None: решить по этим страницам)."""
     issues = []
     dup_titles = Counter(p["title"].lower() for p in pages if _ok_page(p) and p.get("title"))
     for cid, sev, title, fix, fn in PAGE_CHECKS:
@@ -175,7 +176,7 @@ def analyze(pages, cap=MAX_URLS_PER_ISSUE):
                 bad.append(_short_path(p["url"]))
                 unlisted = unlisted and p.get("in_sitemap") is False
         if bad:
-            if cid == "page_noindex" and unlisted and len(bad) <= seen * NOINDEX_NOTICE_SHARE:
+            if cid == "page_noindex" and (unlisted and len(bad) <= seen * NOINDEX_NOTICE_SHARE if notice is None else notice):
                 sev, title, fix = INFO, NOINDEX_UNLISTED_TITLE, NOINDEX_UNLISTED_FIX
             issues.append({"id": cid, "title": title, "severity": sev, "count": len(bad), "of": seen,
                            "pages": bad[:cap], "fix": fix})
@@ -193,13 +194,16 @@ def build_pages(crawl):
         return None
     pages = [p for p in (crawl.get("pages") or []) if isinstance(p, dict) and isinstance(p.get("url"), str)]
     got = with_data(pages)
+    # справка или предупреждение о noindex решается один раз по всему обходу: открытая часть (первые 10) говорит то же,
+    # что и полный отчет; обход, остановленный раньше конца, всего сайта не видел, и справки по нему нет
+    notice = crawl.get("stop") is None and any(is_notice(i) for i in analyze(got))
     out = {"status": crawl.get("status") if crawl.get("status") in ("ok", "no_data") else "no_data",
            "reason": (crawl.get("reason") or None) and str(crawl["reason"])[:200],
            "checked": len(got), "attempted": len(pages), "found": max(int(crawl.get("found") or 0), len(pages)),
            "stop": crawl.get("stop") if isinstance(crawl.get("stop"), str) else None,
-           "issues": analyze(got), "first": None}
+           "issues": analyze(got, notice=notice), "first": None}
     first = got[:PREVIEW_PAGES]
-    out["first"] = {"checked": len(first), "issues": analyze(first)}
+    out["first"] = {"checked": len(first), "issues": analyze(first, notice=notice)}
     return out
 
 

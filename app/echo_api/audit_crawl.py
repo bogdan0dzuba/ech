@@ -829,7 +829,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     # что объявлено в карте: только по полностью прочитанной карте можно сказать «страницы в карте нет»
     listed = {_page_key(u) for u in sitemap_list} if sitemap_list and sitemap_info.get("complete") else None
     robots_maps = (probe_result.get("robots") or {}).get("sitemaps") or ()
-    if listed is not None and not dates and any(_page_key(x) != _page_key(sitemap["url"]) for x in robots_maps):
+    if listed is not None and not dates and any(not _same_map(x, sitemap["url"]) for x in robots_maps):
         listed = None  # карт несколько, а читается только первая
     entries = sitemap.get("entries") if isinstance(sitemap.get("entries"), int) else 0
     known = _reorder(order, known, probe_result)
@@ -1012,6 +1012,14 @@ def _page_key(u):
     parts = urllib.parse.urlsplit(u)
     host = (parts.hostname or "").lower()
     return (host[4:] if host.startswith("www.") else host, parts.path.rstrip("/"), parts.query)
+
+
+def _same_map(line, url):
+    """Строка Sitemap из robots.txt это та же карта. Неразобранный адрес: чужая карта, а не сбой обхода."""
+    try:
+        return _page_key(line) == _page_key(url)
+    except ValueError:
+        return False
 
 
 def _same_page(a, b):

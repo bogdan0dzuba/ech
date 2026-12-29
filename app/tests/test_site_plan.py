@@ -451,3 +451,12 @@ def test_partly_read_page_without_h1_is_not_counted_as_fixed(monkeypatch):
     read = plan["baseline"]["read"]
     assert "/" in read and "/a" not in read and "/b" in read
 
+
+def test_note_about_closed_pages_keeps_its_own_title_and_advice():
+    closed = (200, html(title="Корзина покупателя магазина", noindex=True, links=["/"]))
+    pages = {HOME: (200, html(links=["/a", "/b", "/korzina"], ld=ORG, canonical=HOME)), "https://shop.ru/korzina": closed}
+    plan, _crawl = plan_of(good_site(**pages))
+    got = item(plan, "page_noindex")
+    assert got["severity"] == "info" and got["title"] == sp.audit_pages.NOINDEX_UNLISTED_TITLE
+    assert got["fix"] == sp.audit_pages.NOINDEX_UNLISTED_FIX and got["what"].startswith(got["title"])
+

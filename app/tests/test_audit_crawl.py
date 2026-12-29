@@ -462,3 +462,14 @@ def test_pages_know_whether_the_sitemap_declares_them():
                         (["https://www.shop.ru/sitemap.xml"], True)):
         probe["robots"] = {"sitemaps": maps}
         assert (None not in got(pages).values()) is known, maps
+    # кривая строка Sitemap не роняет обход: это «другая карта», признак снят, страницы на месте
+    for bad in ("https://[site]/sitemap.xml", "http://[shop.ru/sm.xml"):
+        probe["robots"] = {"sitemaps": ["https://shop.ru/sitemap.xml", bad]}
+        seen = got(pages)
+        assert len(seen) == 6 and set(seen.values()) == {None}, bad
+    # с датами правки (отчет продаж) читаются все названные карты: две полные карты намерение не прячут
+    two = dict(pages, **{"https://shop.ru/second.xml": (200, [], "<urlset><url><loc>https://shop.ru/a/</loc></url></urlset>")})
+    probe["robots"] = {"sitemaps": ["https://shop.ru/sitemap.xml", "https://shop.ru/second.xml"]}
+    dated = ac.crawl(probe, fetch=FakeSite(two), sleep=lambda s: None, dates=True)["pages"]
+    assert dated and None not in {p.get("in_sitemap") for p in dated}
+

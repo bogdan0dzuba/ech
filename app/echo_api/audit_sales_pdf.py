@@ -395,7 +395,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
         if partial:
             lead += " Обход остановлен раньше конца: остальные страницы не проверялись."
         sections.append(("Страницы сайта", [
-            Paragraph("Что поправить на страницах" if issues else "Страницы проверены не полностью" if partial
+            Paragraph("Что поправить на страницах" if any(not audit_pages.is_notice(i) for i in issues) else "Страницы проверены не полностью" if partial
                       else "На проверенных страницах замечаний нет", H1),
             Paragraph(_t(lead), LEAD), *rows]))
 

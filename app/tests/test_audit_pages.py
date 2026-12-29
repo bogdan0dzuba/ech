@@ -167,3 +167,20 @@ def test_many_closed_pages_outside_the_sitemap_stay_a_warning():
 
     assert severity(2, 8) == "info" and severity(3, 8) == "warning" and severity(99, 100) == "warning"
 
+
+def test_noindex_is_decided_once_for_the_whole_crawl():
+    """Открытая часть (первые 10) говорит то же, что полный отчет; остановленный обход справки не дает."""
+    closed = [pg(n, noindex=True, in_sitemap=False) for n in range(3)]
+    listed = [pg(n, in_sitemap=True) for n in range(3, 22)]
+
+    def severities(stop=None, pages=(*closed, *listed)):
+        block = ap.build_pages(crawl_of(list(pages), stop=stop))
+        return [[i["severity"] for i in part if i["id"] == "page_noindex"] for part in (block["issues"], block["first"]["issues"])]
+
+    assert severities() == [["info"], ["info"]]
+    assert severities(stop="cap") == [["warning"], ["warning"]]
+    # в первых десяти закрытые только вне карты, дальше закрытая из карты: предупреждение в обеих частях
+    assert severities(pages=(*closed, *listed, pg(30, noindex=True, in_sitemap=True))) == [["warning"], ["warning"]]
+    report = ac.build(PROBE, crawl=crawl_of([*closed, *listed]))
+    assert "page_noindex" not in [t["id"] for t in ac.summary(report, False)["top_problems"]]
+

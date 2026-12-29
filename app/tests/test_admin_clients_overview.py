@@ -277,7 +277,7 @@ def test_site_turned_off_by_the_client_has_nothing_to_fix(web, db, gw, monkeypat
     assert {s["key"]: s["state"] for s in card["sources"]} == listed["sources"]
     assert {s["reason"] for s in card["sources"] if s["state"] == "paused"} == {"site_off"}
     assert not any(d["grace"] for d in listed["source_details"].values())
-    assert [p["key"] for s in card["sources"] for p in s["parts"]] == ["search"]  # полученное остается, сбой нет
+    assert [p["key"] for s in card["sources"] for p in s["parts"]] == ["webmaster", "search"]  # полученное остается, сбой нет
     assert card["next_action"] == card["next_publish"] == {"code": "site_off", "who": "client"}
     assert card["problems"] == [{"where": "paused", "reason": "client"}]  # пауза остается: ее ставили отдельно
     assert card["stage"] == before["stage"] == listed["stage"]  # этап прежний: доступы сохранены

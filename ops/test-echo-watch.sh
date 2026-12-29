@@ -21,6 +21,8 @@ grep -q "^CHANNEL=$T/channel.env" "$T/echo-watch" && grep -q "PATH=$T/stubs" "$T
 cat > "$T/stubs/runuser" <<EOF
 #!/bin/bash
 [[ -e $T/down/db ]] && { echo "could not connect" >&2; exit 2; }
+# psql-*: событие, пока сторож ждал ответа API. Первый вопрос к базе в проходе это ее проверка, второй уже перед перезапуском
+echo x >> $T/psqln; (( \$(wc -l < $T/psqln) >= 2 )) || { echo 1; exit; }
 [[ -e $T/down/psql-revives-api ]] && rm -f $T/down/api
 for f in sysupdate upkeep; do [[ ! -e $T/down/psql-locks-\$f ]] || { rm $T/down/psql-locks-\$f; setsid flock $T/\$f.lock sleep 2 > /dev/null 2>&1 9<&- & sleep 0.3; }; done
 [[ -e $T/down/psql-stops-api ]] && rm -f $T/api-enabled
@@ -83,7 +85,7 @@ chmod +x "$T/stubs"/*
 
 fails=0
 chk() { if eval "$1"; then echo "  ok: $2"; else echo "  ПРОВАЛ: $2"; fails=$((fails+1)); echo "--- вывод:"; cat "$T/out"; fi; }
-run() { bash "$T/echo-watch" run > "$T/out" 2>&1; }
+run() { : > "$T/psqln"; bash "$T/echo-watch" run > "$T/out" 2>&1; }
 count() { ls "$T/sent" | wc -l; }
 last() { cat "$T/sent/$(ls "$T/sent" | tail -n 1)"; }
 channel() { printf 'TOKEN=%s\nCHAT=-1001234567890\n' "$TOKEN" > "$T/channel.env"; }

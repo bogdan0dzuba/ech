@@ -137,16 +137,16 @@ class RequestTests(Base):
             if part != "reach":
                 target.parent.rmdir()
 
+        other = self.root / "other"
+        other.mkdir()
+        (other / "content").symlink_to(self.repo / "content")
+        self.assertEqual(nr.build_request(other)[0]["items"], [])
         self.snapshot()
         (self.repo / "content/ssylka/reach").symlink_to(self.dir / "reach")
         self.assertEqual(nr.snapshots(self.repo / "content/ssylka"), [])
         (self.dir / "reach/2027-01-13.json").symlink_to(self.dir / "reach/2027-01-12.json")
         (self.dir / "reach/2027-01-14.json").mkdir()
         self.assertEqual([p.name for p in nr.snapshots(self.dir)], ["2027-01-12.json"])
-        other = self.root / "other"
-        other.mkdir()
-        (other / "content").symlink_to(self.repo / "content")
-        self.assertEqual(nr.build_request(other)[0]["items"], [])
 
     def test_limit_of_a_run_and_order(self):
         """Первыми те, кого не мерили, затем самые давние; кто не влез, ждет, и меньший список за ним проходит."""
@@ -229,8 +229,8 @@ class DeliverTests(Base):
         def form(row=None, **over):
             return answer(forms={"telegram": {**FORM, "signs": {**FORM["signs"], "photo": row or [1, 1, 1, 1]}, **over}})
         bad = [[], {}, {**ANSWER, "schema": 2}, {**ANSWER, "extra": 1}, {**ANSWER, "counts": {"Фирма": 1}}, {**ANSWER, "counts": {"x": -1}},
-               answer(slug="../x"), answer(date="вчера"), answer(sources=[]), answer(sources=[SOURCE, SOURCE]), answer(note=1),
-               source(status="?"), source(name="https://x"), source(median=None), source(platform="dzen"), source(members=1),
+               answer(slug="../x"), answer(date="вчера"), answer(sources=[], posts=[]), answer(sources=[SOURCE, SOURCE], posts=[]), answer(note=1),
+               source(status="?"), answer(sources=[{**SOURCE, "name": "https://x"}], posts=[]), source(median=None), source(platform="dzen"), source(members=1),
                post(url="https://evil.com/kotly_msk/5"), post(url="https://t.me/drugoi/5"), post(url="https://t.me/kotly_msk/5?x=1"),
                post(name="drugoi", url="https://t.me/drugoi/5"), post(title="а\nб"), post(title=" "), post(title="я" * 162), post(text="я" * 242),
                post(text="\u2028"), post(text=None), post(views=None), post(times=0), post(times=2.5), post(date="2027-13-01"), post(note=1), post(views=-1), post(views=True),

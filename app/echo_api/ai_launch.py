@@ -143,14 +143,15 @@ def client_of(db: Session, wanted: str) -> Client:
 
 def site_fields(db: Session, client: Client) -> tuple[dict | None, str]:
     """(поля, код для вывода). Услуги и регионы с сайта клиента: на них строятся вопросы, пока анкету никто не заполнил.
-    Анкету не меняет: ее, а с ней и статьи, по-прежнему подтверждает человек (решение 1794). «Предложенные» услуги это
-    страницы меню, догадка: берем их, только когда ни одной найденной нет, и говорим об этом кодом."""
+    Анкету не меняет: ее, а с ней и статьи, по-прежнему подтверждает человек (решение 1794). «Предложенные»
+    системой услуги это страницы меню, догадка: берем их, только когда ни одной найденной нет, код это называет."""
     row, site = db.get(CompanyProfileDraft, client.id), profiles.site_of(db, client.id)
     if row is None or site is None or row.host != profiles.host_key(site.url):
         return None, "none"
 
     def sure(item):
-        return company_draft.default_include(item) and item.get("status") != company_draft.SUGGESTED
+        guess = item.get("status") == company_draft.SUGGESTED and item.get("origin") != company_draft.CLIENT
+        return company_draft.default_include(item) and not guess
 
     found = company_draft.render(row.data, row.answers, include=sure, fields=("services", "regions"))
     if found["services"]:

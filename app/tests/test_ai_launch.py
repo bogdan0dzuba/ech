@@ -230,6 +230,21 @@ def test_an_empty_brief_takes_services_found_on_the_site(ready, db, capsys):
     assert db.get(CompanyProfileDraft, ready).confirmed_at is None
 
 
+def test_a_service_written_by_a_person_is_not_a_guess(ready, db, capsys):
+    site_draft(db, ready)
+    row = db.get(CompanyProfileDraft, ready)
+    data = json.loads(json.dumps(row.data))
+    data["fields"]["services"].append(
+        {"id": "own", "text": "Реставрация мебели", "status": "suggested", "origin": "client"})
+    row.data = data
+    db.commit()
+    assert put_keys()
+    assert "questions=approved_from_site probe=on" in run(capsys, "probe", "--site", SHOP)[1]
+    db.expire_all()
+    asked = [q.text for q in panels.questions_of(db, panels.approved(db, ready).id)]
+    assert any("Реставрация мебели" in t for t in asked) and not any("Доставка" in t for t in asked)
+
+
 def test_menu_pages_are_taken_only_without_found_services(ready, db, capsys):
     site_draft(db, ready)
     row = db.get(CompanyProfileDraft, ready)

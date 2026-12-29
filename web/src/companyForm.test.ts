@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CompanyItem, CompanyProfileState } from "./api/types";
 import { demoCompanyProfile } from "./api/mockCompanyProfile";
 import { nextChoice } from "./screens/CompanyProfile";
-import { analysisLine, applyOp, applyOps, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, layout, markOf, refreshWaitText, seenFields, sensitiveLines } from "./companyForm";
+import { analysisLine, ANSWERED, applyOp, applyOps, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, layout, markOf, refreshWaitText, seenFields, sensitiveLines } from "./companyForm";
 
 const item = (over: Partial<CompanyItem> = {}): CompanyItem => ({ id: "x", text: "т", status: "found", origin: "site", sensitive: false, sources: [{ page_title: "П" }], conflict: null, ...over });
 const ready = (): CompanyProfileState => demoCompanyProfile("ready");
@@ -43,7 +43,7 @@ describe("пометки текстом", () => {
   it("найдено, предложено с причиной, подтверждено, нужно уточнить, свое", () => {
     expect(markOf(item()).text).toBe("Найдено на сайте");
     expect(markOf(item({ status: "suggested", origin: "system", reason: "по словам «для бизнеса» на 3 страницах" }))).toMatchObject({ text: "Предложено системой", reason: "по словам «для бизнеса» на 3 страницах" });
-    expect(markOf(item({ status: "confirmed" })).text).toBe("Подтверждено вами");
+    expect(markOf(item({ status: "confirmed" })).text).toBe("Подтверждено");
     expect(markOf(item({ status: "needs_input", conflict: [{ text: "a", page_title: null, quote: "a" }] }))).toMatchObject({ text: "Нужно уточнить", reason: "на сайте разные значения" });
     expect(markOf(item({ origin: "client", sources: [] })).text).toBe("Добавлено вами");
     expect(markOf(item({ origin: "client", status: "suggested" })).text).toBe("Изменено вами");
@@ -56,6 +56,30 @@ describe("пометки текстом", () => {
 });
 
 describe("операции черновика на экране (раздел 8.3)", () => {
+  it("ответили на вопрос о цели: у пустого поля цели не стоит «Не нашли на сайте»; ответ сняли: слов об ответе нет", () => {
+    const s = ready();
+    s.fields = [{ id: "goal", required: false, collapsed: false, empty_text: "Не нашли на сайте", items: [] }];
+    s.questions = [{ id: "q_goal", text: "?", multiple: true, options: [{ id: "leads", label: "Больше заявок", preselected: false }] }];
+    const chosen = applyOp(s, { op: "choose", field: "q_goal", value: "leads" });
+    expect(chosen.fields[0].empty_text).toBe(ANSWERED);
+    expect(applyOp(chosen, { op: "choose", field: "q_goal", value: "" }).fields[0].empty_text).toBeNull();
+    expect(applyOp(s, { op: "set_text", field: "q_goal", value: "Звонки" }).fields[0].empty_text).toBe(ANSWERED);
+    expect(applyOp(s, { op: "set_text", field: "q_goal", value: " " }).fields[0].empty_text).toBe("Не нашли на сайте");
+  });
+
+  it("регионы: «Вся Россия» закрывает обязательное поле, свой ответ нет; убранный регион ответом не считается", () => {
+    const s = ready();
+    const regions = (items: CompanyItem[]) => ({ id: "regions", required: true, collapsed: false, empty_text: items.length ? null : "Не нашли на сайте", items });
+    const q = (own = "", pre = false) => ({ id: "q_regions", text: "?", multiple: true, own, options: [{ id: "x", label: "Омск", preselected: pre }, { id: "russia", label: "Вся Россия", preselected: false }] });
+    const none = { ...s, fields: [regions([])], questions: [q()], required_missing: ["regions"] };
+    const all = applyOp(none, { op: "choose", field: "q_regions", value: "russia" });
+    expect([all.required_missing, all.fields[0].empty_text]).toEqual([[], ANSWERED]);
+    const own = applyOp(none, { op: "set_text", field: "q_regions", value: "Урал" });
+    expect([own.required_missing, own.fields[0].empty_text]).toEqual([["regions"], "Не нашли на сайте"]);
+    expect(applyOp(none, { op: "add", field: "regions", item_id: "n", value: "Томск" }).required_missing).toEqual([]);
+    const gone = applyOp({ ...s, fields: [regions([item({ id: "x", priority: true })])], questions: [q("", true)] }, { op: "remove", field: "regions", item_id: "x" });
+    expect(gone.fields[0].empty_text).toBeNull();
+  });
   it("add с тем же id второй раз ничего не добавляет: повтор после 409 безопасен", () => {
     const op = { op: "add" as const, field: "services", item_id: "n1", value: "Шумоглушение" };
     const once = applyOp(ready(), op);

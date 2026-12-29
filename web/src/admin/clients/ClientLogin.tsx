@@ -35,10 +35,10 @@ const resent = (inv: ClientInvite): Login =>
  * место в нем. После первого входа статьи согласует и разрешает менять сайт только он. onChanged: вход изменился, а с ним и то, кого ждет
  * сайт, карточку пора перечитать.
  */
-export default function ClientLogin({ id, site, first, onChanged }: { id: string; site: string; first: Login; onChanged: () => void }) {
+export default function ClientLogin({ id, site, first, contact, onChanged }: { id: string; site: string; first: Login; /** контактная почта из карточки: второй раз ее не набирают */ contact?: string | null; onChanged: () => void }) {
   const api = useApi();
   const [login, setLogin] = useState(first);
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(contact ?? "");
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

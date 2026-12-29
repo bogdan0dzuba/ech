@@ -10,13 +10,13 @@ const none: Login = { status: "none", can_invite: true };
 const invited: Extract<Login, { status: "invited" | "expired" }> = { status: "invited", invite_id: "g1", login: "shop@mail.ru", expires_at: "2027-01-09T10:00:00Z", mail_status: "accepted", can_resend: true, resend_after: null };
 const joined: Login = { status: "joined", user_id: "u7", login: "shop@mail.ru", disabled: false, last_activity_at: null };
 
-function show(first: Login, over: Record<string, unknown> = {}) {
+function show(first: Login, over: Record<string, unknown> = {}, contact?: string) {
   const api = {
     openClientLogin: vi.fn().mockResolvedValue(invited), closeClientLogin: vi.fn().mockResolvedValue(none),
     resendClientInvite: vi.fn().mockResolvedValue(normalizeClientInvite({ id: "g1", email: "shop@mail.ru", status: "invited", expires_at: "2027-01-20T10:00:00Z", mail_status: "accepted", can_resend: false, resend_after: null })),
     cancelClientInvite: vi.fn().mockResolvedValue(undefined), changed: vi.fn(), ...over,
   };
-  render(<ApiProvider api={api as unknown as Api}><ClientLogin id="c1" site="shop.ru" first={first} onChanged={api.changed} /></ApiProvider>);
+  render(<ApiProvider api={api as unknown as Api}><ClientLogin id="c1" site="shop.ru" first={first} contact={contact} onChanged={api.changed} /></ApiProvider>);
   return api;
 }
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
@@ -32,6 +32,14 @@ describe("Вход клиента в карточке (Issue #1671)", () => {
     expect(screen.getByText(/приглашение до 09\.01\.2027/)).toBeTruthy();
     expect(screen.getByText(/Пока клиент не вошел, статьи согласует сотрудник/)).toBeTruthy();
     expect(screen.queryByLabelText("Почта клиента")).toBeNull();
+  });
+
+  it("контактная почта из карточки подставлена, набирать второй раз не нужно; сама не отправляется", async () => {
+    const api = show(none, {}, "shop@mail.ru");
+    expect((screen.getByLabelText("Почта клиента") as HTMLInputElement).value).toBe("shop@mail.ru");
+    expect(api.openClientLogin).not.toHaveBeenCalled();
+    await userEvent.click(button("Пригласить в кабинет"));
+    expect(api.openClientLogin).toHaveBeenCalledWith("c1", "shop@mail.ru");
   });
 
   it("аккаунт с этим адресом уже есть: кабинет открыт сразу, без письма", async () => {

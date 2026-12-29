@@ -931,6 +931,99 @@ def test_two_clients_files_do_not_mix(web, db, gw, monkeypatch):
     assert out["counts"]["blocked"] == 2 and "clients" not in out["counts"]
 
 
+# ---------- сбой у одного клиента ----------
+
+def add_client(db, slug="other-ru"):
+    """Второй клиент, в проходе раньше shop-ru."""
+    row = Client(name="Другой", slug=slug)
+    db.add(row)
+    db.commit()
+    return row.id
+
+
+def fail_for(monkeypatch, owner, name, cid, how=lambda db: 1 / 0):
+    """Вызов owner.name(db, клиент или его номер, ...) у клиента cid падает, у остальных работает."""
+    real = getattr(owner, name)
+
+    def call(db, client, *a, **k):
+        return how(db) if getattr(client, "id", client) == cid else real(db, client, *a, **k)
+
+    monkeypatch.setattr(owner, name, call)
+
+
+@pytest.mark.parametrize("how", [lambda db: 1 / 0, lambda db: db.execute(text("SELECT 1 / 0"))], ids=["code", "sql"])
+def test_failed_client_does_not_stop_the_rest(full, db, monkeypatch, caplog, how):
+    cid = add_client(db)
+    fail_for(monkeypatch, ci.tin, "preview", cid, how)
+    out = run(db)
+    assert sorted(item_of(out)["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"] and journal(db) == 1
+    assert out["counts"]["client_error"] == 1 and ci.COUNT_KEY.fullmatch("client_error")
+    assert str(cid) in caplog.text and "content_input.py:" in caplog.text
+    assert "Другой" not in caplog.text and "SELECT" not in caplog.text
+
+
+def test_failure_before_commit_leaves_no_files_and_no_journal(full, db, monkeypatch):
+    """Упал последний шаг: ни файлов, ни записи о выгрузке брифа; следующий запуск выдает все."""
+    with monkeypatch.context() as m:
+        fail_for(m, ci, "_record_transfer", full[1])
+        out = run(db)
+    assert out["items"] == [] and counts_of(out)["client_error"] == 1 and "items" not in out["counts"]
+    assert journal(db) == 0
+    assert db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == ci.EXPORT)) is None
+    out = run(db)
+    assert item_of(out) and "client_error" not in out["counts"] and journal(db) == 1
+
+
+def test_failed_client_still_gets_old_queries_withdrawn(full, db, monkeypatch):
+    have = manifest_of(item_of(run(db))) + "shop-ru\tqueries-yandex.tsv\t%s\n" % ("c" * 64)
+    fail_for(monkeypatch, ci, "_record_transfer", full[1])
+    out = run(db, have)
+    assert [i["slug"] for i in out["items"]] == ["shop-ru"]
+    assert out["items"][0]["files"] == {"queries-yandex.tsv": ci.queries_export.WITHDRAWN}
+
+
+@pytest.mark.parametrize("state", ["suspended", "deletion"])
+def test_stop_mark_survives_a_failure(full, db, monkeypatch, state):
+    """Проверка клиента упала: лежащая пометка остановки не снимается, иначе очередь статей взяла бы его снова."""
+    have = manifest_of(item_of(run(db)))
+    stop_client(db, full[1], state)
+    have += "shop-ru\t%s\t%s\n" % (ci.IMPROVE, sha(item_of(run(db, have))["files"][ci.IMPROVE]))
+    fail_for(monkeypatch, ci.tin, "preview", full[1])
+    out = run(db, have)
+    assert out["items"] == [] and out["counts"]["client_error"] == 1
+
+
+def test_given_client_is_not_given_again_by_the_second_pass(full, db):
+    have = "shop-ru\tqueries-yandex.tsv\t%s\n" % ("c" * 64)
+    ci.access.audit(db, None, ci.EXPORT, full[1], files=["queries-yandex.tsv"])
+    db.commit()
+    assert [i["slug"] for i in run(db, have)["items"]] == ["shop-ru"]
+
+
+def test_size_of_given_files_counts_towards_the_limit(full, db, monkeypatch):
+    """Предел ответа набран первым клиентом: второй ждет следующего запуска."""
+    monkeypatch.setattr(ci, "MAX_TOTAL_BYTES", 1)
+    late = add_client(db, "zzz-ru")
+    real, real_pages = ci.tin.preview, ci.gen.site_pages
+    first = db.get(Client, full[1])
+    monkeypatch.setattr(ci.tin, "preview", lambda db, client: real(db, first if client.id == late else client))
+    monkeypatch.setattr(ci.gen, "site_pages", lambda db, cid: real_pages(db, full[1] if cid == late else cid))
+    out = run(db)
+    assert [i["slug"] for i in out["items"]] == ["shop-ru"] and out["counts"]["deferred_size"] == 1
+
+
+def test_second_pass_failure_does_not_stop_the_rest_or_look_like_a_deleted_client(full, db, monkeypatch):
+    """Сбой сверки папки: соседу отзыв доезжает, а папка клиента со сбоем не считается брошенной; в счетчике он один."""
+    cid = add_client(db)
+    monkeypatch.setattr(ci.tin, "preview", lambda db, client: {"blocked": {"code": "no_brief"}})
+    ci.access.audit(db, None, ci.EXPORT, full[1], files=["site-pages.tsv"])
+    db.commit()
+    fail_for(monkeypatch, ci, "_foreign", cid)
+    out = run(db, "".join("%s\tqueries-yandex.tsv\t%s\n%s\ttopic-phrases.txt\t%s\n" % (s, "c" * 64, s, "d" * 64)
+                          for s in ("other-ru", "shop-ru")))
+    assert [i["slug"] for i in out["items"]] == ["shop-ru"] and out["counts"]["client_error"] == 1
+
+
 @pytest.mark.parametrize("bad", [
     "shop\tbrief-public.md\n",                       # два поля
     "shop\tbrief-public.md\t%s\textra\n" % ("a" * 64),

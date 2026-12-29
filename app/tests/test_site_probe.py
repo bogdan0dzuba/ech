@@ -946,6 +946,16 @@ class DeadlineTests(ProbeCase):
         self.assertLess(spent, sp.TOTAL_TIMEOUT + 2.0)
         self.assertEqual(result['status'], 'unavailable')
 
+    def test_temporary_resolver_failure_is_not_a_missing_site(self):
+        for failure, code in ((socket.gaierror(socket.EAI_AGAIN, "x"), "timeout"), (OSError(24, "x"), "timeout"),
+                              (socket.gaierror(socket.EAI_FAIL, "x"), "timeout"),
+                              (socket.gaierror(socket.EAI_NONAME, "x"), "dns")):
+            with mock.patch.object(socket, "getaddrinfo", side_effect=failure):
+                with self.assertRaises(sp.ProbeError) as caught:
+                    sp.resolve("example.test", 443)
+            self.assertEqual(caught.exception.code, code)
+            self.assertEqual(str(caught.exception) == sp.DNS_MISSING, code == "dns")
+
     def test_default_resolver_gets_deadline(self):
         seen = []
         original = sp.resolve
@@ -1092,6 +1102,29 @@ class SsrfTests(ProbeCase):
         self.assertEqual(result['reason_code'], 'blocked_address')
         self.assertIn('Редирект', result['reason'])
         self.assertEqual([r[0] for r in self.site.requests], ['site.test'])
+
+    def test_redirect_to_a_dead_name_is_not_a_missing_site(self):
+        # введенный адрес живой: по DNS_MISSING клиента просят проверить адрес, здесь так нельзя
+        def resolver(host, port):
+            if host == 'second.test':
+                raise OSError('no such name')
+            return [PUBLIC]
+        self.site.routes[('site.test', '/')] = (302, {'Location': 'http://second.test/'}, '')
+        result = self.run_probe(resolver=resolver)
+        self.assertEqual((result['reason_code'], result['reason']), ('dns', 'Редирект на ненайденный адрес'))
+
+    def test_only_the_dead_name_of_the_site_itself_is_missing(self):
+        def missing(host, port):
+            raise OSError('no such name')
+        self.assertEqual(self.run_probe(resolver=missing)['reason'], sp.DNS_MISSING)
+
+        def silent(host, port):
+            if host == 'second.test':
+                raise sp.ProbeError('timeout', 'Имя сайта не разрешилось вовремя')
+            return [PUBLIC]
+        self.site.routes[('site.test', '/')] = (302, {'Location': 'http://second.test/'}, '')
+        result = self.run_probe(resolver=silent)
+        self.assertEqual((result['reason_code'], result['reason']), ('timeout', 'Имя сайта не разрешилось вовремя'))
 
     def test_redirect_to_bad_targets_is_blocked(self):
         for location in ('file:///etc/passwd', 'http://127.0.0.1/admin', 'http://site.test:6379/',

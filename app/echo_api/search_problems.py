@@ -31,7 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from echo_api import (
@@ -179,9 +179,10 @@ def sync(db: Session, client_id, engine: str, subject: str, found: dict, gone: C
 
 def google_step(db: Session, client_id, subject: str, at: datetime, fresh: timedelta) -> None:
     """Причины Google по только что проверенным адресам. Зовет page_watch под своими блокировками, без commit."""
-    pages = db.execute(select(PageWatchPage.bucket, PageWatchPage.inspected_at).where(
-        PageWatchPage.client_id == client_id)).all()
-    known = [bucket for bucket, seen in pages if bucket is not None and seen is not None and seen >= at - fresh]
+    pages = page_watch_recent.own_pages(db, client_id, list(db.execute(select(
+        PageWatchPage.url, PageWatchPage.bucket, PageWatchPage.inspected_at).where(
+        PageWatchPage.client_id == client_id))))
+    known = [bucket for _, bucket, seen in pages if bucket is not None and seen is not None and seen >= at - fresh]
     counts = Counter(known)
     complete = bool(pages) and len(known) == len(pages)
     sync(db, client_id, GOOGLE, subject, {code: counts[code] for code in GOOGLE_TEXTS if counts[code]},
@@ -356,9 +357,9 @@ def lock(db: Session, client_id) -> None:
 def _whole_map(db: Session, client_id) -> bool:
     """Google ответил по всей карте. Один адрес или двадцатая часть могут молчать всегда: сообщений о росте это не
     отменяет."""
-    total, known = db.execute(select(func.count(), func.count(PageWatchPage.bucket)).where(
-        PageWatchPage.client_id == client_id)).one()
-    return total - known <= max(1, total // 20)
+    pages = page_watch_recent.own_pages(db, client_id, list(db.execute(
+        select(PageWatchPage.url, PageWatchPage.bucket).where(PageWatchPage.client_id == client_id))))
+    return sum(p.bucket is None for p in pages) <= max(1, len(pages) // 20)
 
 
 def _spoken(db: Session, client_id, site: Site | None, at: datetime) -> dict[str, int]:

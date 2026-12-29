@@ -26,7 +26,7 @@ def _reply(carrier: Response, body: dict, status: int = 200) -> JSONResponse:
 def accounts(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     """Аккаунты, в которые входили в этом браузере и чьи сессии живы. Без входа отвечает тем, что есть в cookie
     (экран входа предлагает «Продолжить как»). Адресов и логинов целиком нет, только маска."""
-    items, keep, changed = acc.listing(request, db)
+    items, keep, changed = acc.listing(request, db, settings)
     db.rollback()
     carrier = Response()
     if changed:  # закончившиеся и повторные записи убираются из cookie, сами сессии не трогаются
@@ -51,8 +51,8 @@ def switch(body: SwitchBody, request: Request, db: Session = Depends(get_db),
 
 
 @router.post("/auth/logout-browser")
-def logout_browser(request: Request, db: Session = Depends(get_db)):
+def logout_browser(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     """«Выйти из всех аккаунтов» на этом устройстве (общий компьютер). Без входа тоже 200: стирает cookie."""
     carrier = Response()
-    ended = acc.logout_browser(request, carrier, db)
+    ended = acc.logout_browser(request, carrier, db, settings)
     return _reply(carrier, {"ok": True, "ended": ended})

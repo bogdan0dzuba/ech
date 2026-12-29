@@ -2,7 +2,8 @@
 
 Включена у всех, кто подключил Google и выбрал сайт Search Console: проход сам включает ее (turn_on), пока человек не
 выключил. Что делает раз в сутки для проекта с включенной проверкой (page_watch.enabled):
-1. читает карту сайта (webmaster_sitemap.read: только сайт клиента, индекс карт до 10 вложенных);
+1. читает карту сайта (webmaster_sitemap.read: только сайт клиента, индекс карт до 10 вложенных); последние статьи
+   блога на поддомене добавляет из своей базы (page_watch_recent.blog_urls), карта сайта для них не нужна;
 2. спрашивает у Google состояние каждого адреса карты (URL Inspection, GoogleApi.gsc_inspect, только чтение): сначала
    ни разу не проверенные, дальше давно не проверенные; не больше DAILY_LIMIT адресов за проход (квота Google 2000 в
    сутки на сайт), пачками по BATCH в WORKERS потоков, пока есть время клиента;
@@ -234,8 +235,9 @@ def _key_share(db: Session, client_id) -> None:
     db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
 
 
-def _write(to: _Target, change) -> None:
+def _write(to: _Target, change):
     """Одна запись под guard: change(db, row) в той же транзакции, где проверены подключение, сайт и согласие.
+    Ответ: что вернула change.
     Порядок блокировок: клиент, подключение, page_watch, адреса. Клиента берем заранее и слабо (KEY SHARE, как внешний
     ключ новой строки адреса): PUT /api/site держит его целиком и потом ждет page_watch."""
     with to.factory() as db:
@@ -247,24 +249,35 @@ def _write(to: _Target, change) -> None:
         if row is None or not row.enabled or host_of(site_url or "") != host_of(to.site_url):
             db.rollback()
             raise _Gone()
-        change(db, row)
+        out = change(db, row)
         db.commit()
+        return out
 
 
-def _sync_pages(db: Session, row: PageWatch, urls: dict, subject: str) -> None:
-    """Список адресов карты: новые добавить, ушедшие из карты удалить. Другой сайт Search Console: начать заново."""
-    if row.subject != subject:
+def _sync_pages(db: Session, row: PageWatch, urls: dict | None, subject: str) -> bool:
+    """Список адресов: новые добавить, ушедшие удалить. Другой сайт Search Console: начать заново. Кроме карты сайта в
+    списке статьи блога на поддомене. urls None: карту не прочитали, ее адреса остаются прежними. Ответ: есть ли о чем
+    спрашивать, хотя карты нет (статьи блога)."""
+    blog = page_watch_recent.blog_urls(db, row.client_id, subject, now())
+    known = urls is not None or bool(blog)
+    if known and row.subject != subject:
         forget(db, row.client_id)
         db.refresh(row)
         row.subject = subject
-    keep = {u for u in urls.values() if len(u.encode()) <= MAX_URL and _in_property(u, subject)}
-    have = set(db.scalars(select(PageWatchPage.url).where(PageWatchPage.client_id == row.client_id)))
+    rows = db.execute(select(PageWatchPage.url).where(PageWatchPage.client_id == row.client_id)).all()
+    have = {p.url for p in rows}
+    if urls is None:
+        keep = {p.url for p in page_watch_recent.own_pages(db, row.client_id, list(rows))}
+    else:
+        keep = {u for u in urls.values() if len(u.encode()) <= MAX_URL and _in_property(u, subject)}
+        row.total = len(urls)
+    keep |= {u for u in blog if len(u.encode()) <= MAX_URL}
     gone = have - keep
     if gone:
         db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == row.client_id, PageWatchPage.url.in_(gone)))
     if keep - have:
         db.execute(insert(PageWatchPage), [{"client_id": row.client_id, "url": u} for u in sorted(keep - have)])
-    row.total = len(urls)
+    return known
 
 
 def _inspect(to: _Target, google: _Google, api, budget: Budget, counts: Counter) -> str | None:
@@ -380,9 +393,21 @@ def _numbers(to: _Target, google: _Google, api, today: date, check) -> None:
 
 
 def _evaluate(db: Session, row: PageWatch, at: datetime) -> None:
-    """Доля адресов карты в индексе Google и итог запрета. Непроверенный или давно проверенный адрес «в индексе» не
+    """Итог обоих правил запрета. Карту сайта не читали ни разу (total пуст): доли нет, а статьи блога судим."""
+    held = holds(row, at)
+    if row.total is not None:
+        _evaluate_share(db, row, at)
+    if page_watch_recent.decide(row, page_watch_recent.look(db, row.client_id, at)):
+        _journal(db, row.client_id, None, "system", "page_watch.auto_hold", {"rule": "recent"})
+    if held and not holds(row, at):  # запрет держал выпуск до этого итога: сроки ждавших PR идут отсюда
+        row.released_at = at
+
+
+def _evaluate_share(db: Session, row: PageWatch, at: datetime) -> None:
+    """Доля адресов карты в индексе Google и итог дня. Непроверенный или давно проверенный адрес «в индексе» не
     считается: запрет открывается только доказанной долей."""
-    pages = db.scalars(select(PageWatchPage).where(PageWatchPage.client_id == row.client_id)).all()
+    pages = page_watch_recent.own_pages(db, row.client_id, list(db.scalars(
+        select(PageWatchPage).where(PageWatchPage.client_id == row.client_id))))
     fresh = [p for p in pages if p.bucket is not None and p.inspected_at >= at - FRESH]
     row.checked, row.indexed = len(fresh), sum(1 for p in fresh if p.bucket == INDEXED)
     total, need = row.total or 0, row.min_share
@@ -392,15 +417,10 @@ def _evaluate(db: Session, row: PageWatch, at: datetime) -> None:
         state, reason = "closed", "unchecked"
     else:
         state, reason = "closed", "low"
-    held = holds(row, at)
     row.gate_state, row.gate_reason, row.gate_at = state, reason, at
     buckets = Counter(p.bucket for p in fresh)
     if decide_auto(row, buckets):
         _journal(db, row.client_id, None, "system", "page_watch.auto_hold", {"min_share": need})
-    if page_watch_recent.decide(row, page_watch_recent.look(db, row.client_id, at)):
-        _journal(db, row.client_id, None, "system", "page_watch.auto_hold", {"rule": "recent"})
-    if held and not holds(row, at):  # запрет держал выпуск до этого итога: сроки ждавших PR идут отсюда
-        row.released_at = at
     if not fresh:  # Google ничего не ответил: дня в истории нет, а не «0 в индексе»
         return
     seen = [p for p in pages if p.yandex_in_search is not None and p.yandex_at >= at - FRESH]
@@ -431,15 +451,19 @@ def collect_one(factory, client_id, gateway, api, fetch=None, today: date | None
     subject = site.gsc_site_url
     to = _Target(factory, client_id, subject, site.url)
     google = _Google(factory, gateway, conn.id)
-    stop, sitemap_failed, outside = None, None, None
+    urls, stop, sitemap_failed, outside = None, None, None, None
     try:
         try:
             urls = _read_sitemap(site, subject, fetch, budget.child(SITEMAP_LIMIT))
             covered = sum(1 for u in urls.values() if _in_property(u, subject))
             outside = None if covered == len(urls) else "property_partial" if covered else "property_mismatch"
-            _write(to, lambda db, row: _sync_pages(db, row, urls, subject))
         except sm.SitemapError as e:  # прежний список адресов остается, состояния обновляем по нему
             sitemap_failed = "sitemap_" + e.code
+        except ClientTimeout:
+            sitemap_failed = ClientTimeout.code
+        listed = _write(to, lambda db, row: _sync_pages(db, row, urls, subject))
+        if sitemap_failed == ClientTimeout.code and not listed:
+            raise ClientTimeout()  # сайт медленный: проход окончен. Есть блог на поддомене: спрашиваем о его статьях
         try:
             # числа раньше состояний: два запроса, а обход адресов может занять все время клиента
             budget.check()
@@ -705,7 +729,8 @@ def queue(db: Session, client_id, site: Site | None, visits: dict | None = None)
     visits = visits if visits is not None else _visits(db, client_id, site)
     reasons, titles = _yandex_reasons(db, client_id), _titles(db, client_id)
     pages = []
-    for p in db.scalars(select(PageWatchPage).where(PageWatchPage.client_id == client_id).order_by(PageWatchPage.url)):
+    for p in page_watch_recent.own_pages(db, client_id, list(db.scalars(
+            select(PageWatchPage).where(PageWatchPage.client_id == client_id).order_by(PageWatchPage.url)))):
         key = url_key(p.url)
         pages.append({"key": key, "url": p.url, "title": titles.get(key), "bucket": p.bucket, "coverage": p.coverage,
                       "canonical": p.canonical, "impressions": p.impressions, "clicks": p.clicks,

@@ -36,6 +36,7 @@ from echo_api import webmaster_sitemap as sm
 from echo_api.collect_budget import SITEMAP_LIMIT, Budget, ClientTimeout
 from echo_api.collect_run import each_client, run_lock
 from echo_api.models import Client, PageCheck, Site, now
+from echo_api.publishing.page_links import page_id
 from echo_api.webmaster_collect import url_key
 from echo_api.yandex_api import host_of
 
@@ -313,6 +314,14 @@ def remember(bad: list[dict], seen: Seen, at: str) -> list[dict]:
             if row or url == seen.home or sum(r["code"] == code for r in rows.values()) < MAX_BAD:
                 rows[url] = {"url": url, "code": code, "at": at, "known": at, "sure": said != DOWN or row is not None}
     return list(rows.values())
+
+
+def missing(db: Session, client_id, site: Site) -> set[str]:
+    """page_id страниц нынешнего адреса сайта, которые ответили нам 404 или 410."""
+    row = db.get(PageCheck, client_id)
+    if row is None or row.subject != host_of(site.url):
+        return set()
+    return {page_id(r["url"]) for r in row.bad if r["code"] == "not_found"}
 
 
 def _save(db: Session, client_id, site_url: str, before: PageCheck | None, seen: Seen) -> bool:

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from echo_api import hidden_projects
 from echo_api import service_package as sp
 from echo_api.finance import payments, reports
-from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinTransaction
+from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinTransaction, visible
 from echo_api.models import Client, ServicePackage
 
 
@@ -70,7 +70,7 @@ def receipts(db: Session, on: date) -> dict:
         .join(FinAccount, FinAccount.id == tx.account_id)
         .outerjoin(Client, Client.id == tx.client_id)
         .outerjoin(FinCategory, FinCategory.id == tx.category_id)
-        .where(tx.deleted_at.is_(None), tx.occurred_on.between(start, on), tx.currency == "RUB",
+        .where(visible(), tx.occurred_on.between(start, on), tx.currency == "RUB",
                tx.direction == "in", tx.is_manual.is_(False), Client.internal.is_not(True),
                FinCategory.direction.is_distinct_from("transfer"))
         .group_by(tx.client_id.is_(None), FinAccount.currency, tx.occurred_on)

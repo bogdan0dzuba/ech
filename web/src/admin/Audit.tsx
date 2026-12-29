@@ -211,7 +211,7 @@ const DETAIL_LABEL: Record<string, string> = {
   before: "было", after: "стало", old: "было", new: "стало", sections: "разделы", added: "открыто", removed: "закрыто", fields: "поля",
   reason: "причина", source: "откуда", status: "состояние", error: "ошибка", method: "способ", failures: "неверных попыток", minutes: "минут",
   sessions_ended: "закрыто сессий", login_restored: "вход включен снова", totp_removed: "приложение снято", replaced: "замена прежнего", recovery_left: "осталось кодов",
-  mail_status: "письмо", mail_attempted: "отправляли письмо", accounts: "счетов", picked: "выбрано", on: "включено", test: "тестовый", internal: "наш сайт",
+  mail_status: "письмо", mail_attempted: "отправляли письмо", accounts: "счетов", picked: "выбрано", shown: "в отчетах", notify: "пишем в Telegram", on: "включено", test: "тестовый", internal: "наш сайт",
   entered_before: "была внесена вручную", other_project_confirmed: "похожая оплата другого сайта подтверждена", transaction_id: "номер операции",
   rows: "строк", rows_new: "новых строк", rows_removed: "удалено строк", errors: "ошибок", count: "количество", company: "компания", site: "сайт", plan: "тариф",
   key_changed: "ключ заменен", is_primary: "основной", was_primary: "был основным", bot: "бот", ok: "успешно", version: "версия", package: "номер тарифа", outcome: "решение", decision: "решение", min_share: "нужная доля в поиске",

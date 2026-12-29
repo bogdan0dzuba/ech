@@ -23,7 +23,7 @@ from echo_api.admin_routes import Admin, fresh_until, require_admin, require_sec
 from echo_api.database import get_db
 from echo_api.finance import commerce
 from echo_api.finance import payments as pay
-from echo_api.finance.models import ClientPayment, FinTransaction
+from echo_api.finance.models import ClientPayment, FinTransaction, on_shown_account, visible
 from echo_api.models import Client, Membership, PlatformAuditLog, now
 
 router = APIRouter(prefix="/api/admin/finance", dependencies=[Depends(require_admin)])
@@ -116,8 +116,8 @@ def _client(db: Session, client_id: str, lock: bool = False) -> Client:
 
 def _transaction_for(db: Session, raw: str, client_id: uuid.UUID, exclude_payment: uuid.UUID | None = None):
     """Операция, которую можно связать с оплатой этого клиента. Блокируется до конца транзакции."""
-    tx = db.scalar(select(FinTransaction).where(FinTransaction.id == _uuid(raw, "transaction_not_found"))
-                   .with_for_update())
+    tx = db.scalar(select(FinTransaction).where(
+        FinTransaction.id == _uuid(raw, "transaction_not_found"), on_shown_account()).with_for_update())
     if tx is None:
         raise HTTPException(404, "transaction_not_found")
     if tx.deleted_at is not None:
@@ -423,7 +423,7 @@ def reconciliation(admin: Admin = Depends(require_finance), db: Session = Depend
         elif link.state == "mismatch":
             mismatch.append(item)
     unpaired_q = (select(FinTransaction)
-                  .where(FinTransaction.direction == "in", FinTransaction.deleted_at.is_(None),
+                  .where(FinTransaction.direction == "in", visible(),
                          FinTransaction.client_id.is_not(None),
                          FinTransaction.client_id.not_in(hidden_projects.of(db)),
                          FinTransaction.id.not_in(pay.linked_transaction_ids(db))))

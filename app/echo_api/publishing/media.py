@@ -4,6 +4,7 @@
 файла, поэтому здесь нет импортов из `echo_api`: только стандартная библиотека, Pillow и markdown-it-py).
 
 Правила (контракт Issue #806, разделы 1-3):
+- после конца картинки в файле только нули: вторая картинка или запись (и ее координаты) не принимаются;
 - каталог `<stem>.media/` рядом с `<stem>.md`; имена `[a-z0-9][a-z0-9-]{0,59}\\.(webp|jpg|jpeg|png)`; до 10 файлов, каждый до
   1 МБ, всего до 5 МБ; ширина 600-4000, высота до 4000; формат по заголовку совпадает с расширением; без анимации; без
   GPS в EXIF; ссылки и вложенные каталоги не принимаются. Байты не перекодируются: хеш и согласование относятся к тем же
@@ -21,6 +22,7 @@ import os
 import re
 import stat
 import unicodedata
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,6 +47,10 @@ _SRC_LEFT = " src=\"" + SCHEME
 _FILLERS = frozenset("\u3164\u115f\u1160\uffa0\u2800")  # «пустые» буквы: выглядят как пробел
 _XMP_GPS = re.compile(r"GPS(?:Dest)?(?:Latitude|Longitude|Position)", re.IGNORECASE)
 _XMP_CODECS = (("latin-1", 1), ("utf-16-le", 2), ("utf-16-be", 2), ("utf-32-le", 4), ("utf-32-be", 4))
+_XMP_EXTENSION = b"http://ns.adobe.com/xmp/extension/"
+_RAW_PROFILE = b"Raw profile type "  # ImageMagick: EXIF и XMP в PNG шестнадцатеричным текстом, поиск по байтам их не видит
+_TIFF = (b"Exif\x00\x00", b"II*\x00", b"MM\x00*")
+MAX_UNPACKED = 4_000_000  # сжатые тексты PNG после распаковки, всего на файл
 
 
 class MediaError(ValueError):
@@ -99,15 +105,97 @@ def check_alt(alt: str, name: str) -> str:
     return ""
 
 
-def _xmp_gps(img, data: bytes) -> bool:
-    """GPS в XMP: все байты файла (в них и хвост JPEG после EOI, который Pillow не читает), распакованные текстовые блоки и
+def _jpeg_parts(data: bytes) -> tuple[int | None, list[bytes], list[bytes]]:
+    """(конец первой картинки, блоки EXIF, тексты): разбор по маркерам до EOI. None: EOI не найден. Внутри сжатых данных
+    `FF 00` и `FF D0-D7` не маркеры, `find` проходит по ним дальше."""
+    pos, exif = 2, list[bytes]()
+    while (pos := data.find(b"\xff", pos)) >= 0:
+        while pos < len(data) and data[pos] == 0xFF:
+            pos += 1
+        if pos >= len(data):
+            break
+        marker = data[pos]
+        pos += 1
+        if marker == 0xD9:
+            return pos, exif, []
+        if marker in (0x00, 0x01) or 0xD0 <= marker <= 0xD8:
+            continue
+        size = int.from_bytes(data[pos:pos + 2], "big")
+        if size < 2:
+            break
+        if marker == 0xE1 and data[pos + 2:pos + 8] == _TIFF[0]:
+            exif.append(data[pos + 2:pos + size])
+        pos += size
+    return None, exif, []
+
+
+def _png_parts(name: str, data: bytes) -> tuple[int | None, list[bytes], list[bytes]]:
+    """(конец IEND, блоки eXIf, тексты): все куски tEXt, zTXt и iTXt, в том числе повторные с тем же ключом (в `img.info`
+    остается только последний); сжатые распакованы, `Raw profile type` переведен из шестнадцатеричного вида."""
+    pos, unpacked, exif, texts = 8, 0, list[bytes](), list[bytes]()
+    while pos + 12 <= len(data):
+        size = int.from_bytes(data[pos:pos + 4], "big")
+        kind, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + size]
+        pos += 12 + size
+        if pos > len(data):
+            break
+        if kind == b"IEND":
+            return pos, exif, texts
+        if kind == b"eXIf":
+            exif.append(body)
+        if kind not in (b"tEXt", b"zTXt", b"iTXt"):
+            continue
+        key, _, value = body.partition(b"\x00")
+        packed = kind == b"zTXt"
+        if packed:
+            value = value[1:]  # метод сжатия
+        elif kind == b"iTXt":
+            packed, value = value[:1] == b"\x01", value[2:].split(b"\x00", 2)[-1]  # признак, метод, язык, перевод ключа
+        if packed:
+            value = zlib.decompressobj().decompress(value, MAX_UNPACKED - unpacked + 1)
+            unpacked += len(value)
+            if unpacked > MAX_UNPACKED:
+                raise MediaError("media_format", "файл %s: слишком большие сжатые тексты" % name)
+        texts.append(value)
+        if key.startswith(_RAW_PROFILE):
+            try:  # строки: пустая, имя, длина, дальше шестнадцатеричные
+                profile = bytes.fromhex(b"".join(value.strip().split(b"\n")[2:]).decode("ascii"))
+            except ValueError:
+                raise MediaError("media_gps", "в файле %s нечитаемый Raw profile: удалите EXIF и XMP" % name) from None
+            texts.append(profile)
+            if profile.startswith(_TIFF):
+                exif.append(profile)
+    return None, exif, texts
+
+
+def _webp_parts(data: bytes) -> tuple[int | None, list[bytes], list[bytes]]:
+    """(конец контейнера RIFF, все куски EXIF, тексты)."""
+    end = 8 + int.from_bytes(data[4:8], "little")
+    if end > len(data):
+        return None, [], []
+    pos, exif = 12, list[bytes]()
+    while pos + 8 <= end:
+        size = int.from_bytes(data[pos + 4:pos + 8], "little")
+        if data[pos:pos + 4] == b"EXIF":
+            exif.append(data[pos + 8:pos + 8 + size])
+        pos += 8 + size + size % 2
+    return end, exif, []
+
+
+def _exif_gps(blob: bytes) -> bool:
+    exif = Image.Exif()
+    exif.load(blob)
+    return bool(exif.get_ifd(_GPS_IFD))
+
+
+def _xmp_gps(img, data: bytes, texts: list[bytes]) -> bool:
+    """GPS в XMP: все байты файла (в них и хвост JPEG после EOI, который Pillow не читает), распакованные тексты PNG и
     сегменты APP JPEG; читаются UTF-8, Latin-1, UTF-16 и UTF-32 с любым сдвигом. Расширенный XMP (`xmp/extension/`:
     координаты могли уйти в его часть) отклоняется целиком."""
-    blobs = [data] + [v for v in img.info.values() if isinstance(v, (bytes, str))]
-    for marker, payload in getattr(img, "applist", None) or []:
-        if b"http://ns.adobe.com/xmp/extension/" in payload:
-            return True
-        blobs.append(payload)
+    applist = [payload for _, payload in getattr(img, "applist", None) or []]
+    if any(_XMP_EXTENSION in blob for blob in applist + texts):
+        return True
+    blobs = [data] + [v for v in img.info.values() if isinstance(v, (bytes, str))] + applist + texts
     for v in blobs:
         raw = v if isinstance(v, bytes) else v.encode("utf-8", "ignore")
         for codec, width in _XMP_CODECS:
@@ -117,7 +205,7 @@ def _xmp_gps(img, data: bytes) -> bool:
 
 
 def inspect(name: str, data: bytes) -> MediaFile:
-    """Проверка одного файла по байтам: размер, формат по заголовку, размеры, анимация, GPS."""
+    """Проверка одного файла по байтам: размер, формат по заголовку, размеры, анимация, GPS, хвост после конца картинки."""
     if not NAME_RE.fullmatch(name):
         raise MediaError("media_name", "имя файла %s: латиница в нижнем регистре, цифры, дефис, webp, jpg, jpeg или png" % name[:80])
     if len(data) > MAX_FILE:
@@ -136,8 +224,17 @@ def inspect(name: str, data: bytes) -> MediaFile:
         if getattr(img, "n_frames", 1) > 1 or getattr(img, "is_animated", False):
             raise MediaError("media_animated", "файл %s анимирован" % name)
         img.load()  # обрезанный или испорченный файл падает здесь, размеры уже в пределах (не больше 16 млн пикселей)
-        if img.getexif().get_ifd(_GPS_IFD) or _xmp_gps(img, data):  # EXIF и XMP (PNG iTXt, JPEG, WebP): координаты в любом из них
+        if fmt == "PNG":
+            end, exif, texts = _png_parts(name, data)
+        else:
+            end, exif, texts = _jpeg_parts(data) if fmt == "JPEG" else _webp_parts(data)
+        # EXIF и XMP (PNG, JPEG, WebP), все блоки, а не только первый: координаты в любом из них
+        if img.getexif().get_ifd(_GPS_IFD) or any(map(_exif_gps, exif)) or _xmp_gps(img, data, texts):
             raise MediaError("media_gps", "в файле %s есть GPS-координаты: удалите EXIF и XMP" % name)
+        if end is None:
+            raise MediaError("media_format", "файл %s поврежден: не найден конец картинки" % name)
+        if data[end:].strip(b"\x00"):  # вторая картинка, видео или архив за концом: их метаданные никто не читает
+            raise MediaError("media_tail", "файл %s: после конца картинки есть лишние данные, пересохраните картинку" % name)
     except MediaError:
         raise
     except Exception:  # noqa: BLE001

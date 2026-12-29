@@ -292,8 +292,8 @@ test('после статьи один следующий шаг: аудит и 
     return page.match(/<aside[\s\S]*<\/aside>/)?.[0] ?? '';
   };
   assert.match(side('<p>Текст</p>'), /href="\/#audit"[\s\S]*href="\/kejs\/lida\/"/);
-  for (const url of ['/#audit', 'https://echo-ai.tech/#audit', 'https://echo-ai.tech/']) assert.ok(!side(`<a href="${url}">х</a>`).includes('#audit'));
-  assert.ok(side('<a href="https://echo-ai.tech/kontakty/">х</a>').includes('#audit'));
+  for (const url of ['/#audit', 'https://echo-ai.tech/#audit']) assert.ok(!side(`<a href="${url}">х</a>`).includes('#audit'));
+  for (const url of ['/', 'https://echo-ai.tech/', 'https://echo-ai.tech/kontakty/']) assert.ok(side(`<a href="${url}">х</a>`).includes('#audit'));
   assert.equal(side('<a href="/#audit">х</a> <a href="https://echo-ai.tech/kejs/lida/">х</a>'), '');
   assert.match(read(out, 'index.html'), /id="audit"/); // якорь, на который ведет кнопка
 });

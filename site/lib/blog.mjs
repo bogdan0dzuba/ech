@@ -215,7 +215,7 @@ export function readAlso(posts) {
 
 // Следующий шаг после статьи: аудит и кейс. Стоит вне блока echo_article, поэтому чтение текста по Метрике не меняется.
 // Статья уже ведет туда сама: второй раз не повторяем.
-const AUDIT_LINK = /href="(?:https:\/\/echo-ai\.tech)?\/(?:#audit)?"/;
+const AUDIT_LINK = /href="(?:https:\/\/echo-ai\.tech)?\/#audit"/;
 function nextStep(content) {
   const audit = !AUDIT_LINK.test(content), kase = !content.includes('/kejs/lida/"');
   if (!audit && !kase) return '';

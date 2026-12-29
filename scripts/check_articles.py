@@ -1123,6 +1123,7 @@ def check_own_links(doc: "Doc", c: "Client", own: str | None, review):
     ссылок только главная. Список страниц отстает от сайта, поэтому все это замечания проверяющему, а не блок."""
     if not own or not c.site_pages:
         return
+    own = own.removeprefix("www.")
     known, found = {page_key(u) for u, _, _ in c.site_pages}, False
     for target in dict.fromkeys(t.strip() for t in link_targets(body_without_sources(doc.body))):
         if re.match(r"/(?!/)", target):

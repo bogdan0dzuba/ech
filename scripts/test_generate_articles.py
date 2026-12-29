@@ -783,8 +783,23 @@ class Thread(Base):
     def test_next_step_page_only_from_own_site(self):
         goal = "\n## Цель\n\nhttps://None/ https://zapis.k.example/forma\n"
         self.assertEqual(ga.goal_page("domain: k.example\n" + goal), "https://zapis.k.example/forma")
+        self.assertEqual(ga.goal_page("domain: www.k.example\n\n## Цель\n\nhttp://k.example/z\n"), "http://k.example/z")
         self.assertIsNone(ga.goal_page(goal))  # свой домен неизвестен
         self.assertIsNone(ga.goal_page("domain: k.example\n"))
+
+    def test_link_trial_keeps_the_next_step_on_the_main_page(self):
+        home = [("https://k.example/", "Главная")]
+        self.assertNotIn("/uslugi", ga.links_task(home, "https://k.example/uslugi/"))
+        self.assertIn("https://k.example/#zamer", ga.links_task(home, "https://k.example/#zamer"))
+        self.assertIn("страницу https://k.example/uslugi/", ga.links_task(home + [("https://k.example/a", "А")], "https://k.example/uslugi/"))
+
+    def test_service_pages_are_whole_words(self):
+        for p in ("politika", "politika-konfidencialnosti/", "privacy-policy", "public-oferta", "polzovatelskoe-soglashenie/", "vhod.html",
+                  "lichnyj-kabinet/", "account/x", "cart", "tag/a", "blog/page/2", "wp-json", "soglasie-na-obrabotku"):
+            self.assertTrue(ga.SERVICE_PAGE.search("/" + p + "/"), p)
+        for p in ("vhodnye-dveri", "soglasovanie-pereplanirovki", "poiskovoe-prodvizhenie", "search-engine-optimization", "accounting-services",
+                  "cartridges", "policlinika", "politicheskie-tehnologii", "kabinet-stomatologa", "author-tours", "registraciya-ooo"):
+            self.assertFalse(ga.SERVICE_PAGE.search("/" + p + "/"), p)
 
     def test_page_name_is_heading_then_title(self):
         self.pages("https://k.example/a\tИз заголовка\t", "https://k.example/b\tНет\tИз текста")

@@ -29,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import client_slug, pii, service_hold, service_package, work_access
+from echo_api import client_slug, page_trials, pii, service_hold, service_package, work_access
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.models import Article, Client
@@ -353,7 +353,8 @@ def export(db: Session, client: Client, admin_user, ymyl_given, plan_sha) -> tup
         raise GenerationError("brief_changed")
     files = {"brief-public.md": exported["text"].encode("utf-8"),
              "plan.tsv": plan_tsv(prep["rows"], ymyl).encode("utf-8"),
-             "site-pages.tsv": site_pages_tsv(site_pages(db, client.id)).encode("utf-8")}
+             "site-pages.tsv": site_pages_tsv(
+                 site_pages(db, client.id), links_home=page_trials.running(db, client.id) is not None).encode("utf-8")}
     summary = {"version": prep["plan"]["version"], "plan_sha": prep["plan"]["plan_sha"], "topics": len(prep["rows"]),
                "skipped": len(prep["skipped"]), "brief_sha": exported["full_sha"]}
     return archive(client.slug, files), summary

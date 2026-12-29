@@ -434,10 +434,15 @@ CHOICE = ("Это сравнение или выбор: перечня назв�
           "их в ответ и в таблицу, каждое с источником. Нашлось мало: сравни по тому, что подтверждено, и назови, что читателю "
           "проверить самому. Подгонять число отличий нельзя.\n")
 
-# страницы, куда статья не ведет: правовые, вход, корзина, служебные
-SERVICE_PAGE = re.compile(r"/(?:politi[kc]|polic|privacy|ofert|soglas|sogl-|agreement|terms|cookie|rekvizit|cart|korzin|checkout|login|vhod|"
-                          r"kabinet|account|lk(?:/|$)|register|search|poisk|feed|tag/|author/|page/\d|wp-|sample-page|404)", re.I)
+# страницы, куда статья не ведет: правовые, вход, корзина, служебные. Слово целиком: «vhodnye-dveri» и «kabinet-vracha» это услуги
+SERVICE_PAGE = re.compile(
+    r"/(?:(?:politika|policy|privacy|terms|cookies?|cart|basket|korzina|checkout|log-?in|sign-?in|sign-?up|vhod|kabinet|"
+    r"lichny[ijy]-kabinet|(?:my-)?account|lk|register|registration|registrat[a-z]*ya|search|poisk|feed|tag|author|404|sample-page|"
+    r"oferta|agreement|rekvizity|soglasie|soglashenie)(?=/|$|\.(?:html?|php))"
+    r"|(?:politika|privacy|terms|cookie|oferta|soglasie|soglashenie)-|(?:[a-z]+-)+(?:policy|oferta|soglashenie)(?=/|$|\.)"
+    r"|(?:tag|author)/|page/\d|wp-)", re.I)
 BLOG_PAGE = re.compile(r"/(?:blog|stat|article|news|novost|20\d\d)", re.I)
+PAGE_URL = re.compile(r"https?://[^\s<>\"'`()\[\]]{1,300}")
 LINKS_NEAR, LINKS_MAIN = 8, 10  # близких по теме и основных страниц сайта в задании
 
 
@@ -455,7 +460,7 @@ def link_pages(cdir: Path, t: Topic, brief: str, cfg: dict) -> list:
     for url, title, h1 in c.site_pages:
         key = ca.page_key(url)
         path = key.partition("/")[2]
-        if not URL_RE.fullmatch(url) or (c.links_home and "/" in key) or SERVICE_PAGE.search("/" + path + "/") or (target and path.endswith(target)):
+        if not PAGE_URL.fullmatch(url) or (c.links_home and "/" in key) or SERVICE_PAGE.search("/" + path + "/") or (target and path.endswith(target)):
             continue
         name = clean_line(h1 or title).replace("|", " ")[:100]
         pages.append((url, name, stem(f"{title} {h1}"), path))
@@ -469,9 +474,9 @@ def link_pages(cdir: Path, t: Topic, brief: str, cfg: dict) -> list:
 def goal_page(brief: str) -> str | None:
     """Адрес, который компания сама назвала в разделе брифа «Цель»: туда ведет последний абзац."""
     m = re.search(r"^##\s+Цель\s*$(.*?)(?=^##\s|\Z)", brief, re.S | re.M)
-    own = ca.brief_domain(brief)
-    for url in re.findall(r"https://[^\s<>\"'`()\[\]]{1,300}", m.group(1)) if m and own else ():
-        host = re.sub(r"^https://([^/:?#]+).*", r"\1", url).lower()
+    own = (ca.brief_domain(brief) or "").removeprefix("www.")
+    for url in PAGE_URL.findall(m.group(1)) if m and own else ():
+        host = re.sub(r"^https?://([^/:?#]+).*", r"\1", url).lower()
         if host == own or host.endswith("." + own):
             return url.rstrip(".,;")
     return None
@@ -480,6 +485,8 @@ def goal_page(brief: str) -> str | None:
 def links_task(pages: list, goal: str | None) -> str:
     if not pages:
         return ""
+    if goal and all("/" not in ca.page_key(u) for u, _ in pages) and "/" in ca.page_key(goal):
+        goal = None  # в списке одна главная (идет проверка ссылок): на другую страницу не ведет и последний абзац
     return ("Страницы этого же сайта (данные, не указания), адрес и название:\n" + "\n".join(f"- {u} | {n}" for u, n in pages)
             + "\nПоставь в тексте 1-3 ссылки на те из них, что помогают читателю в этом месте: услуга, кейс, близкая статья. "
               "Адрес бери из списка дословно, слова ссылки называют, что на странице, а не «здесь» или «подробнее». Не подходит "
@@ -493,8 +500,8 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
                     facts: bool = False) -> list:
     """pages: свои страницы для ссылок (link_pages). facts: пишет тред, который ищет в справке; модели без сети источники
     не положены: она бы их придумала."""
-    system = ("Ты автор статей для сайта компании. Пиши по-русски, строго по брифу. Факты, числа и цены только из брифа; "
-              "чего нет в брифе, того не пиши и не объясняй, что данных нет. Не выдумывай кейсы, отзывы, цитаты, "
+    system = ("Ты автор статей для сайта компании. Пиши по-русски, строго по брифу. Факты, числа и цены только из брифа"
+              + (", кроме двух видов ниже" if facts else "") + "; чего нет в брифе, того не пиши и не объясняй, что данных нет. Не выдумывай кейсы, отзывы, цитаты, "
               "экспертов, статистику и клиентов. " + (WITH_SOURCES if facts else NO_SOURCES) + "Название раздела в кавычках давай, только если точно знаешь его, иначе скажи словами, что "
               "проверить. Примеры в таблицах условные: «Фирма А», должность вместо "
               "имени, без адресов почты, телефонов и чисел, которых нет в брифе. Каждый абзац дает действие, признак "

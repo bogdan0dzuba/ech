@@ -336,6 +336,12 @@ def test_link_trial_mark_names_no_pages(full, db):
                       pages=[{"url": "https://shop.ru/unread", "arm": "control", "pair": 0, "read": None}])
     db.add(trial)
     db.commit()
+    boss, url = full[0], "/api/admin/clients/%s/generation-input" % full[1]
+    view = boss.get(url).json()
+    r = boss.post(url, json={"ymyl": {x["key"]: "нет" for x in view["topics"]}, "plan_sha": view["plan_sha"]},
+                  headers=H)
+    by_hand = zipfile.ZipFile(io.BytesIO(r.content)).read("content/shop-ru/site-pages.tsv").decode("utf-8")
+    assert by_hand.startswith(gen.LINKS_HOME_MARK + "\n")  # ручная выгрузка говорит то же
     changed = item_of(run(db, manifest_of(first)))["files"]
     assert changed == {"site-pages.tsv": gen.LINKS_HOME_MARK + "\n" + first["files"]["site-pages.tsv"]}
     trial.status, trial.finished_at = "stopped", now()

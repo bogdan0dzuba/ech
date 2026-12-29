@@ -366,6 +366,11 @@ class OwnLinks(Base):
         self.assertFalse([x for x in codes(found) if x.startswith("own-link")])
         return [x for x in codes(found, "review") if x.startswith("own-link")]
 
+    def test_domain_with_www_in_brief_is_the_same_site(self):
+        brief = BRIEF.replace("acme.example", "www.acme.example")
+        self.assertNotEqual(brief, BRIEF)
+        self.assertEqual(self.said("[у](https://acme.example/uslugi/)", brief=brief), [])
+
     def test_known_page_in_any_spelling_is_fine(self):
         for url in ("https://acme.example/uslugi/", "http://WWW.acme.example/uslugi?a=1#forma", "https://acme.example/а/"):
             with self.subTest(url=url):

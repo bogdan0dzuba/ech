@@ -116,7 +116,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
             {data.url && <button className="btn ghost" type="button" disabled={busy} onClick={() => void act(() => api.removeDzenAccess(), "Адрес убран. Перенос постов отключают в самом Дзене.")}>Убрать адрес</button>}
           </div>
         </form> : <p className="small muted">Каналом управляет владелец проекта.</p>}
-        {data.url && <DzenFeed key={data.url} onReady={setReady} />}
+        {data.url ? <DzenFeed key={data.url} onReady={setReady} /> : <p className="small muted">Укажите адрес канала, и мы проверим, готов ли сайт отдавать в Дзен полные статьи.</p>}
         <details open={!ready} data-dzen-telegram>
           <summary>{ready ? "Пока лента не принята: посты из Telegram" : "Посты из Telegram"}</summary>
           <div className="stack">

@@ -1,4 +1,5 @@
 """Лента полных статей для Дзена (dzen_feed.py, Issue #1928): где лежит и готова ли к заявке."""
+import re
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 
@@ -16,9 +17,10 @@ HOST = "blog.kuhni.ru"
 NOW = datetime(2026, 12, 29, 12, tzinfo=UTC)
 
 
-def item(n, days=1, host=HOST, image='<enclosure url="https://x/1.png" type="image/png"/>', text="Текст", at=NOW):
+def item(n, days=1, host=HOST, mark="noindex",
+         image='<enclosure url="https://x/1.png" type="image/png"/>', text="Текст", at=NOW):
     day = format_datetime(at - timedelta(days=days))
-    return (f"<item><link>https://{host}/s-{n}/</link><pubDate>{day}</pubDate>{image}"
+    return (f"<item><link>https://{host}/s-{n}/</link><pubDate>{day}</pubDate>{image}<category>{mark}</category>"
             f"<content:encoded><![CDATA[{text}]]></content:encoded></item>")
 
 
@@ -36,7 +38,8 @@ def test_counts_articles_and_month():
 
 
 @pytest.mark.parametrize("spoiled", [
-    item(1, host="evil.example"), item(1, host="kuhni.ru"), item(1, image=""), item(1, text=" ")])
+    item(1, host="evil.example"), item(1, host="kuhni.ru"), item(1, image=""), item(1, text=" "),
+    item(1, mark="format-article")])
 def test_article_that_dzen_may_refuse_is_counted(spoiled):
     assert f.read(feed(item(0), spoiled), HOST, NOW)["bad"] == 1
 
@@ -55,6 +58,14 @@ def test_www_is_the_same_site_and_bad_or_future_date_is_not_recent():
 ])
 def test_not_a_feed(text):
     assert f.read(text, HOST, NOW) == {"state": "broken", "items": 0, "recent": 0, "bad": 0}
+
+
+@pytest.mark.parametrize("day", ["Tue, 29 Dec 2026 00:00:00 +99999999999999999999",
+                                 "Tue, 29 Dec 99999999999999999999 00:00:00 +0000",
+                                 "Mon, 01 Jan 0001 00:00:00 +2359"])
+def test_impossible_date_is_not_recent(day):
+    text = feed(re.sub("<pubDate>.*?</pubDate>", f"<pubDate>{day}</pubDate>", item(1)))
+    assert f.read(text, HOST, NOW) == {"state": "ok", "items": 1, "recent": 0, "bad": 0}
 
 
 def test_empty_item_and_date_without_zone_do_not_break_the_check():

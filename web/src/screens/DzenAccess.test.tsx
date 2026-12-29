@@ -107,13 +107,14 @@ const APPLY = /вставьте адрес ленты/;
 it("лента готова: шаги заявки, предупреждение об отказе, перенос из Telegram свернут", async () => {
   const { container } = render(withFeed({}));
   expect(await screen.findByText(APPLY)).toBeTruthy();
+  expect(screen.getByText(/нет ли в них призывов купить, скидок и акций/).textContent).toMatch(/сначала напишите нам, заявку не подавайте/);
   expect(screen.getByText(/после отказа новую заявку Дзен примет только через 6 месяцев/)).toBeTruthy();
   expect(container.querySelector("[data-dzen-telegram]")!.hasAttribute("open")).toBe(false);
 });
 
 it.each<[string, Partial<DzenFeed>, RegExp]>([
   ["статей мало", { items: 4, ready: false }, /Статей в ленте: 4, нужно 10/],
-  ["статьи с ошибкой", { bad: 2, ready: false }, /на другой сайт: 2, нужно 0/],
+  ["статьи с ошибкой", { bad: 2, ready: false }, /С ошибкой: 2, нужно 0/],
   ["сайт не ответил", { state: "no_data", ready: false }, /неизвестно/],
   ["ленты в блоге еще нет", { state: "not_found", ready: false }, /кладет ее в блог сам/],
   ["кириллический адрес", { state: "cyrillic", ready: false }, /кириллическом адресе/],
@@ -136,7 +137,7 @@ it("канал не назван: сайт не проверяем", async () =>
   const view = tree("active:kuhni", vi.fn().mockResolvedValue({ url: null, telegram: "kuhni" }));
   api!.getDzenFeed = vi.fn();
   render(view);
-  await screen.findByLabelText("Адрес канала в Дзене");
+  expect(await screen.findByText(/Укажите адрес канала/)).toBeTruthy();
   expect(api!.getDzenFeed).not.toHaveBeenCalled();
 });
 

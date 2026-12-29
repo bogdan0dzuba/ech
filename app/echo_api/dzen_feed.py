@@ -47,13 +47,14 @@ def _bare(url: str | None) -> str:
 def _recent(raw: str | None, at: datetime) -> bool:
     try:
         day = parsedate_to_datetime(raw or "")
-    except ValueError:
+        return at - MONTH <= (day if day.tzinfo else day.replace(tzinfo=UTC)) <= at
+    except (ValueError, OverflowError):  # чужая лента: дата любая, в том числе с годом больше календаря
         return False
-    return at - MONTH <= (day if day.tzinfo else day.replace(tzinfo=UTC)) <= at
 
 
 def read(text: str, host: str, at: datetime) -> dict:
-    """Что в ленте. bad: статьи со ссылкой на другой домен, без текста или картинки: за них Дзен может отказать."""
+    """Что в ленте. bad: статьи со ссылкой на другой домен, без текста или картинки (Дзен может
+    отказать) и без отметки noindex: копия попала бы в поиск рядом со страницей сайта."""
     empty = {"state": BROKEN, **NOTHING}
     if "<!DOCTYPE" in text:  # в ленте им делать нечего, а раскрытие сущностей займет память
         return empty
@@ -66,6 +67,7 @@ def read(text: str, host: str, at: datetime) -> dict:
     # одна статья дважды это одна статья
     items = list({(i.findtext("link") or "").strip(): i for i in root.findall("./channel/item")}.values())
     bad = sum(1 for i in items if _bare(i.findtext("link")) != host.removeprefix("www.") or i.find("enclosure") is None
+              or "noindex" not in [(c.text or "").strip() for c in i.findall("category")]
               or not (i.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or "").strip())
     recent = sum(1 for i in items if _recent(i.findtext("pubDate"), at))
     return {"state": OK, "items": len(items), "recent": recent, "bad": bad}

@@ -26,7 +26,12 @@ const ECHO = {
 };
 const CALL = /(?<![а-я])(?:закажите|заказывайте|запишитесь|зарегистрируйтесь|оставьте|отправьте|получите|обратитесь|обращайтесь|напишите|пишите|позвоните|звоните|свяжитесь|попробуйте|подключите|подключитесь|начните|воспользуйтесь|приходите|сообщите|уточните)(?![а-я])|скидк|промокод|распродаж/i;
 const TO_US = /(?<![а-я«])(?:напишите|пишите|позвоните|звоните|обратитесь|обращайтесь|приходите)\s+(?:к\s+)?нам(?![а-я])|(?<![а-я«])свяжитесь\s+с\s+нами|(?<![а-я«])(?:по)?звоните(?:\s+по\s+(?:номеру|телефону))?[\s:,]*\+?[78][\s(-]*\d{3}/i;
-const isPitch = (h, me) => Boolean(me.form?.test(h)) || TO_US.test(h) || (CALL.test(h) && (Boolean(me.ours?.test(plain(h).replace(/ё/g, 'е'))) || me.door.test(h)));
+// У клиентов отбор строже: продающие слова рядом с «у нас», «к нам» или телефоном и своя скидка это приглашение и без имени
+const SELL = /(?<![а-я])(?:купите|покупайте|приезжайте|заходите|выбирайте|забронируйте|оформите)(?![а-я])/i;
+const NEAR = /(?<![а-я])(?:у\s+нас|к\s+нам)(?![а-я])|(?<!\d)\+?[78][\s(-]*\d{3}[\s)-]*\d{3}/i;
+const OUR_SALE = /(?<![а-я])(?:мы|у\s+нас|наш[а-я]*)(?![а-я]).*(?:скидк|промокод|распродаж)|(?:скидк|промокод|распродаж).*(?<![а-я])(?:у\s+нас|наш[а-я]*)(?![а-я])/is;
+const strict = (text) => ((CALL.test(text) || SELL.test(text)) && NEAR.test(text)) || OUR_SALE.test(text);
+const isPitch = (h, me) => Boolean(me.form?.test(h)) || TO_US.test(h) || Boolean(me.strict && strict(plain(h))) || (CALL.test(h) && (Boolean(me.ours?.test(plain(h).replace(/ё/g, 'е'))) || me.door.test(h)));
 const balanced = (h) => ['a', 'b', 'i', 's'].every((t) => h.split(`<${t}>`).length + h.split(`<${t} `).length - 1 === h.split(`</${t}>`).length);
 export function withoutPitch(h, me = ECHO) {
   const said = h.split(/(?<=[.!?])\s+(?=(?:<[^>]+>)?[«А-ЯA-Z])/);
@@ -192,7 +197,7 @@ export function clientDzen(cfg) {
   return {
     name: cfg.name, title: `Блог ${cfg.name}`, home: `https://${cfg.host}/`, description: cfg.description || `Статьи компании ${cfg.name}`,
     abs: (path) => `https://${cfg.host}${path}`, page: (slug) => `https://${cfg.host}/${slug}/`,
-    ours: nameRule(cfg.name),
+    strict: true, ours: nameRule(cfg.name),
     door: new RegExp(`href="https?:\\/\\/(?!${quote(cfg.host)}[/"?#])(?:[^/"@]+\\.)?(?:${hosts})(?![\\wа-я.-])(?!\\/(?:blog|stati|articles|news)[/"?#])`, 'i'),
   };
 }

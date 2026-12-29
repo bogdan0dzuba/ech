@@ -92,6 +92,10 @@ def test_price_sha_ignores_layout_and_sees_price():
     ("Замер бесплатный", True), ("Стоимость зависит от размера", False), ("Высота 90 см, 3 ряда", False),
     ("Работаем с 2015 года", False), ("О цене скажет мастер.\n\nВысота 90 см", False), ("", False), (None, False),
     ("Замерить 10 раз", False),
+    ("Кухня обойдется в 90 тысяч", True), ("Нужно 1,5 миллиона", True), ("это 90к", True), ("за 90 т.р.", True),
+    ("Обойдется в полтора миллиона", True), ("Платить в 2 этапа", True), ("Соотношение 2 к 1", False),
+    ("Платформа на 2 этажа", False), ("Тысячи клиентов", False),
+    ("Кухня за 150000 с монтажом", True), ("Кухня за 150 000 с монтажом", True), ("Кухня за 160000 с монтажом", False),
 ])
 def test_mentions(words, found):
     assert prices.mentions(words, prices.price_lines({"price_note": OLD + "\nс 2015 года\nзамер бесплатно"})) is found
@@ -218,6 +222,11 @@ def test_possible_post_without_reconcile_goes_to_human(db):
     p = pub(db, aid)
     assert (plat.calls, p.status, p.needs_human, p.last_reason) == (0, "failed", True, "price_changed")
     assert len(alerts) == 1
+    # человек проверил площадку и цены: статья идет, тупика нет
+    c.retry_failed(db, cid, p.id, user_id=None, role="admin", now=T0)
+    db.commit()
+    go(plat=plat, site=FakeChannel(plat, auto=False))
+    assert plat.calls == 1 and pub(db, aid).status == "published"
 
 
 def test_price_changed_between_claim_and_send(db):
@@ -293,6 +302,159 @@ def test_post_price_changed_while_page_is_checked(db):
 
     publisher(Source(tg=FakeChannel(plat, channel="tg", auto=False)), FakeClock(), page_ok=page).run_once()
     assert plat.calls == 0 and pub(db, aid, "tg").status == "pending"
+
+
+FREE = "Замер бесплатно"
+
+
+def with_post(db, *posts, price=OLD, body="Как выбрать фасады кухни."):
+    """Вышедшая статья без цен и согласованный пост к ней."""
+    cid = make_client(db)
+    save(db, cid, price)
+    user = consent(db, cid)
+    aid = ready(db, cid, body=body, variants=posts)
+    assert go()[0].calls == 1
+    return cid, aid, user
+
+
+def accept_post(db, cid, aid, user):
+    v = db.scalar(select(ArticleVariant).execution_options(populate_existing=True))
+    assert c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=user, role="client", now=T0)
+    db.commit()
+
+
+def send(db, aid):
+    plat = Platform()
+    go(tg=FakeChannel(plat, channel="tg", auto=False))
+    p = pub(db, aid, "tg")
+    return plat.calls, p.status, p.last_reason
+
+
+def post(body, cover=None):
+    return c.ImportedVariant(channel="tg", body=body + " {{article_url}}", content_sha256=sha(body), cover=cover)
+
+
+STALE = (0, "failed", "price_changed")
+
+
+@pytest.mark.parametrize("old,words", [
+    (FREE, post("Замер бесплатный")), (OLD, post("Обойдется в 150000")),  # в новом брифе этих слов уже нет
+    (OLD, post("Как выбрать", cover="kitchen: от 150000 руб")),
+])
+def test_post_is_judged_by_prices_it_was_accepted_with(db, old, words):
+    cid, aid, user = with_post(db, words, price=old)
+    accept_post(db, cid, aid, user)
+    save(db, cid, "Замер 1 000 руб.")
+    assert send(db, aid) == STALE
+
+
+def test_post_added_after_article_went_out_is_guarded_and_replaceable(db):
+    """Пост с ценой принят к вышедшей статье. Цена сменилась: он стоит, а новый пост с новой ценой уходит."""
+    text = "Как выбрать фасады кухни."
+    cid, aid, user = with_post(db)
+    assert imp(db, cid, body=text, variants=[post("От 150 000 рублей")]).status == "unchanged"
+    accept_post(db, cid, aid, user)
+    save(db, cid, NEW)
+    assert send(db, aid) == STALE
+    assert imp(db, cid, body=text, variants=[post("От 170 000 рублей")]).status == "unchanged"
+    assert db.scalar(select(ArticleVariant.price_sha)) == prices.price_sha({"price_note": NEW})
+    accept_post(db, cid, aid, user)
+    c.retry_failed(db, cid, pub(db, aid, "tg").id, user_id=user, role="admin", now=T0)
+    db.commit()
+    assert send(db, aid)[:2] == (1, "published")
+
+
+def test_human_retry_confirms_price_until_next_change(db):
+    """Сменилась другая цена, а в посте все верно: сотрудник нажал «Повторить», и пост идет. Новая смена остановит."""
+    cid, aid, user = with_post(db, post("От 150 000 рублей"))
+    accept_post(db, cid, aid, user)
+    save(db, cid, OLD + "\nШкаф 30 000 руб.")
+    assert send(db, aid) == STALE
+    who = dict(user_id=user, role="admin", now=T0)
+    c.retry_failed(db, cid, pub(db, aid, "tg").id, **who)
+    db.commit()
+    save(db, cid, NEW)
+    assert send(db, aid) == STALE
+    c.retry_failed(db, cid, pub(db, aid, "tg").id, **who)
+    db.commit()
+    assert send(db, aid)[:2] == (1, "published")
+
+
+def test_retry_after_other_failure_does_not_confirm_price(db):
+    cid, aid, user = with_post(db, post("От 150 000 рублей"))
+    accept_post(db, cid, aid, user)
+    p = pub(db, aid, "tg")
+    p.status, p.last_reason = "failed", "http_400"
+    db.commit()
+    save(db, cid, NEW)
+    c.retry_failed(db, cid, p.id, user_id=user, role="admin", now=T0)
+    db.commit()
+    assert send(db, aid) == STALE
+
+
+def test_old_price_only_in_post_does_not_hold_article(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    aid = ready(db, cid, body="Как выбрать фасады кухни.", variants=[post("От 150 000 рублей")])
+    save(db, cid, NEW)
+    assert go()[0].calls == 1 and state(db, aid) == WAITING
+
+
+def test_post_accepted_before_migration_gets_prices_at_next_import(db):
+    cid, aid, user = with_post(db, post("От 150 000 рублей"))
+    db.execute(update(ArticleVariant).values(price_sha=None))
+    db.commit()
+    imp(db, cid, body="Как выбрать фасады кухни.", variants=[post("От 150 000 рублей")])
+    assert db.scalar(select(ArticleVariant.price_sha)) == prices.price_sha({"price_note": OLD})
+    pub(db, aid, "tg").status = "published"
+    db.execute(update(ArticleVariant).values(price_sha=None))
+    db.commit()
+    imp(db, cid, body="Как выбрать фасады кухни.", variants=[post("От 150 000 рублей")])
+    assert db.scalar(select(ArticleVariant.price_sha)) is None  # вышедший пост не трогаем
+
+
+def test_backfill_skips_post_whose_file_is_other(db):
+    """Файл поста другой, но еще не принят: отпечаток по чужому тексту не ставим."""
+    cid = make_client(db)
+    save(db, cid, OLD)
+    ready(db, cid, variants=[post("Как выбрать")])
+    item = c.ImportedArticle(slug="kak-vybrat", title="Как выбрать кухню", html="<p>к</p>", body_md=TEXT,
+                             content_sha256=sha("x"), merge_sha="a" * 40, variants=(post("От 150 000 рублей"),), ymyl="нет")
+    c.note_prices(db, cid, art(db), item)
+    assert db.scalar(select(ArticleVariant.price_sha)) is None
+
+
+def test_author_post_replaces_server_one_with_its_prices(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    ready(db, cid, variants=[post("Как выбрать")])
+    db.execute(update(ArticleVariant).values(origin="auto"))
+    db.commit()
+    imp(db, cid, variants=[post("От 150 000 рублей")])
+    assert db.scalar(select(ArticleVariant.price_sha)) == prices.price_sha({"price_note": OLD})
+
+
+def test_readmitted_article_brings_posts_to_new_prices(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    ready(db, cid, variants=[post("От 150 000 рублей")])
+    save(db, cid, NEW)
+    c.withdraw_article(db, cid, "kak-vybrat", now=T0)
+    db.commit()
+    assert imp(db, cid, variants=[post("От 150 000 рублей")]).status == "readmitted"
+    assert db.scalar(select(ArticleVariant.price_sha)) == prices.price_sha({"price_note": NEW})
+
+
+def test_unchanged_post_takes_new_prices_with_new_article(db):
+    cid = make_client(db)
+    save(db, cid, OLD)
+    ready(db, cid, variants=[post("От 150 000 рублей")])
+    save(db, cid, NEW)
+    imp(db, cid, variants=[post("От 150 000 рублей")])
+    old = db.scalar(select(ArticleVariant.price_sha))
+    assert old == prices.price_sha({"price_note": OLD})  # тот же файл: прежние цены
+    assert imp(db, cid, body="Кухня от 170 000 рублей.", variants=[post("От 150 000 рублей")]).status == "updated"
+    assert db.scalar(select(ArticleVariant.price_sha)) == prices.price_sha({"price_note": NEW})
 
 
 # ---------- запрос на изменение в репозитории сайта ----------

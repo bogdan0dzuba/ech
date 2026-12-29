@@ -39,10 +39,14 @@ def _started(pub) -> bool:
     return pub is not None and (pub.status in STARTED or bool(pub.maybe_posted))
 
 
+# после этих событий текст мог выложить человек: автоматике строку не возвращаем, иначе выйдет второй экземпляр
+HANDED = ("manual_text_shown", "manual_published_undone")
+
+
 def _shown(db: Session, client_id, pub) -> bool:
-    """Текст строки выдавали человеку кнопкой «Скопировать текст»."""
+    """Текст строки выдавали человеку кнопкой «Скопировать текст», или он уже отмечал ее «вышло» и отметку отменили."""
     return pub is not None and db.scalar(select(AuditLog.id).where(
-        AuditLog.client_id == client_id, AuditLog.action == "manual_text_shown",
+        AuditLog.client_id == client_id, AuditLog.action.in_(HANDED),
         AuditLog.object_id == str(pub.id)).limit(1)) is not None
 
 
@@ -168,16 +172,27 @@ def out_of_reach(db: Session, client_id, article_id) -> bool:
 
 
 def _price_sha(db: Session, client_id, item) -> str | None:
-    """Отпечаток цен для принимаемого файла (prices.py). item: ImportedArticle или разобранный файл импорта."""
+    """Отпечаток цен для принимаемого файла (prices.py). item: ImportedArticle или разобранный файл импорта. Посты
+    каналов считаются отдельно (`_post_sha`): пост с прежней ценой статью без цен не держит."""
     description = getattr(item, "meta_description", None) or getattr(item, "description", "")
-    return prices.sha_for(db, client_id, item.title, description, item.body_md or item.html,
-                          *(v.body for v in item.variants))
+    return prices.sha_for(db, client_id, item.title, description, item.body_md or item.html)
+
+
+def _post_sha(db: Session, client_id, post) -> str | None:
+    return prices.sha_for(db, client_id, post.body, post.cover)
 
 
 def note_prices(db: Session, client_id, art, item) -> None:
-    """Статья в очереди принята до миграции 0170: берем цены этого дня, согласование не трогаем. Начатую не меняем."""
+    """Статья и посты в очереди приняты до миграции 0170: берем цены этого дня, согласование не трогаем. Начатое не
+    меняем."""
     if art.price_sha is None and not site_started(db, art.id):
         art.price_sha = _price_sha(db, client_id, item)
+    posts = {v.channel: v for v in item.variants}
+    for var in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id,
+                                                       ArticleVariant.price_sha.is_(None))).all():
+        new = posts.get(var.channel)
+        if new is not None and new.content_sha256 == var.content_sha256 and not _started(_pub(db, art.id, var.channel)):
+            var.price_sha = _post_sha(db, client_id, new)
 
 
 def import_article(db: Session, client_id, item: ImportedArticle, *, now: datetime) -> ImportResult:
@@ -218,7 +233,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
               merge_sha=item.merge_sha, ymyl=item.ymyl)
         if restore_guard.was_unaccepted(db, client_id, item.slug):  # решение клиента могло пропасть вместе с базой
             audit(db, client_id, restore_guard.CLIENT_DECIDES, role="system", object_id=art.id, now=now)
-        refused = _sync_variants(db, client_id, art, item, now, article_changed=False, need_check=need_check)
+        refused = _sync_variants(db, client_id, art, item, now, article_changed=False, need_check=need_check, accepted=True)
         return ImportResult("created", art.id, refused_channels=refused)
 
     site = _pub(db, art.id, "site")
@@ -261,7 +276,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.withdrawn_at, art.updated_at = None, now
         audit(db, client_id, "article_readmitted", role="system", object_id=art.id, now=now, sha=item.content_sha256,
               merge_sha=item.merge_sha)
-    refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed, need_check=need_check)
+    refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed, need_check=need_check,
+                             accepted=article_changed or readmitted)
     if article_changed:
         return ImportResult("updated", art.id, refused_channels=refused)
     if refused:  # вариант в начатом канале не принят: нужен человек, код выхода 3, как и без снятия
@@ -416,7 +432,8 @@ def _file_removed_published(db: Session, client_id, art, now: datetime) -> Impor
     return ImportResult("refused", art.id, "file_removed_article_published")
 
 
-def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check) -> tuple[str, ...]:
+def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check, accepted) -> tuple[str, ...]:
+    """accepted: файл статьи принят заново, поэтому и цены прежних постов сверены с нынешним брифом."""
     refused = []
     current = {v.channel: v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))}
     wanted = {v.channel: v for v in item.variants}
@@ -429,7 +446,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
             if channel in wanted and not started:
                 new = wanted[channel]
                 var.origin, var.body, var.body_sha256 = "import", new.body, sha256_text(new.body)
-                var.format, var.cover = new.format, new.cover
+                var.format, var.cover, var.price_sha = new.format, new.cover, _post_sha(db, client_id, new)
                 var.content_sha256, var.updated_at = new.content_sha256, now
                 var.approved_sha256, var.approved_at, var.approved_by = None, None, None
                 audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
@@ -453,12 +470,14 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
                 refused.append(channel)
                 continue
             var.body, var.body_sha256, var.content_sha256 = new.body, sha256_text(new.body), new.content_sha256
-            var.format, var.cover = new.format, new.cover
+            var.format, var.cover, var.price_sha = new.format, new.cover, _post_sha(db, client_id, new)
             var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
             audit(db, client_id, "variant_content_changed", role="system", object_id=var.id, now=now, channel=channel)
         elif article_changed and var.approved_sha256 is not None and not started:
             # факты варианта взяты из статьи: новый текст статьи снимает согласование вариантов (14.6)
             var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
+        elif accepted and not started:
+            var.price_sha = _post_sha(db, client_id, new)
         if not started and (var.format, var.cover) != (new.format, new.cover):
             # файл прежний, а прежний релиз сервера этих полей или предмета не знал: согласовали этот же файл
             var.format, var.cover, var.updated_at = new.format, new.cover, now
@@ -467,7 +486,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
             continue
         var = ArticleVariant(id=uuid.uuid4(), client_id=client_id, article_id=art.id, channel=channel, body=new.body,
                              body_sha256=sha256_text(new.body), content_sha256=new.content_sha256, format=new.format, cover=new.cover,
-                             created_at=now, updated_at=now)
+                             price_sha=_post_sha(db, client_id, new), created_at=now, updated_at=now)
         db.add(var)
         db.flush()
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,
@@ -665,6 +684,13 @@ def retry_failed(db: Session, client_id, publication_id, *, user_id, role: str, 
     if role not in ("client", "admin"):
         raise ContentError("повтор делает человек")
     lock_client(db, client_id)
+    pub = db.scalar(select(Publication).where(Publication.id == publication_id, Publication.client_id == client_id)
+                    .execution_options(populate_existing=True))
+    if pub is not None and pub.status == "failed" and pub.last_reason == "price_changed":
+        # человек узнал из причины, что цены сменились, и все же вернул текст: цены в нем он проверил (Issue #388)
+        prices.confirm(db, db.get_one(Article, pub.article_id) if pub.channel == "site"
+                       else db.get_one(ArticleVariant, pub.variant_id))
+        db.flush()
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.status == "failed")
@@ -780,10 +806,10 @@ def article_ready(art: Article) -> None:
         raise ManualError("not_due", "дата выхода статьи по календарю еще не наступила")
 
 
-def prices_ready(db: Session, art: Article, post: str | None = None) -> None:
-    """Текст с прежней ценой человеку не выдаем, как и не отправляем сами (Issue #388). post: текст поста канала."""
-    if prices.changed(db, art) if post is None else prices.post_stale(db, art, post):
-        raise ManualError("price_changed", "цены в брифе сменились после приема статьи")
+def prices_ready(db: Session, row: Article | ArticleVariant) -> None:
+    """Статью или пост с прежней ценой человеку не выдаем, как и не отправляем сами (Issue #388)."""
+    if prices.changed(db, row):
+        raise ManualError("price_changed", "цены в брифе сменились после приема текста")
 
 
 def site_ready(db: Session, client_id, art: Article, *, sealing: bool = False) -> None:
@@ -831,7 +857,7 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
     if var is None or var.approved_sha256 is None or var.approved_sha256 != var.content_sha256:
         raise ManualError("variant_not_approved", "вариант не согласован")
     if not shown:
-        prices_ready(db, art, var.body)
+        prices_ready(db, var)
     if sha256_text(var.body) != var.body_sha256:
         raise ManualError("text_changed", "текст варианта изменен мимо импорта")
     if site is None or site.status != "published" or not site.url:
@@ -861,7 +887,7 @@ def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: s
     lock_client(db, client_id)
     material = manual_material(db, client_id, publication_id, secret=secret)
     pub, art = _manual_row(db, client_id, publication_id)
-    prices_ready(db, art, None if pub.channel == "site" else material.body)  # и при повторной выдаче
+    prices_ready(db, art if pub.channel == "site" else db.get_one(ArticleVariant, pub.variant_id))  # и повторно не выдаем
     audit(db, client_id, "manual_text_shown", role=role, user_id=user_id, object_id=publication_id, now=now,
           channel=material.channel)
     return material

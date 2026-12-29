@@ -1,8 +1,9 @@
 """Отпечаток цен брифа, при которых принята статья (Issue #388, docs/ARCHITECTURE.md, «Публикатор»).
 
-Только добавляющая: один пустой столбец article.price_sha. Пусто: цен в тексте статьи нет, в брифе их нет или статья
-принята до этой миграции; такая статья от смены цен не останавливается, поэтому вышедшие и ждущие статьи миграция не
-трогает. Прежний код столбца не знает. Откат удаляет столбец: статьи снова не зависят от цен, снятые остаются снятыми.
+Только добавляющая: пустые столбцы article.price_sha и article_variant.price_sha (у поста канала свой отпечаток). Пусто:
+цен в тексте нет, в брифе их нет или текст принят до этой миграции; такой текст от смены цен не останавливается,
+поэтому вышедшие и ждущие статьи миграция не трогает. Прежний код столбцов не знает. Откат удаляет их: статьи снова не
+зависят от цен, снятые остаются снятыми.
 
 Revision ID: 0170
 Revises: 0168
@@ -20,8 +21,10 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column('article', sa.Column('price_sha', sa.String(64), nullable=True))
+    for table in ('article', 'article_variant'):
+        op.add_column(table, sa.Column('price_sha', sa.String(64), nullable=True))
 
 
 def downgrade() -> None:
-    op.drop_column('article', 'price_sha')
+    for table in ('article_variant', 'article'):
+        op.drop_column(table, 'price_sha')

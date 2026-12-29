@@ -992,8 +992,8 @@ class Publisher:
         такую строку сначала сверяем с площадкой, а без сверки ее решает человек."""
         keep = []
         for pub, art, var in rows:
-            old = prices.changed(db, art) if pub.channel == "site" else (
-                var is not None and prices.post_stale(db, art, var.body))
+            text = art if pub.channel == "site" else var
+            old = text is not None and prices.changed(db, text)
             if not old or (pub.reconcile_first and adapters[pub.channel].auto_reconcile):
                 keep.append((pub, art, var))
             elif site_started(db, art.id):
@@ -1604,7 +1604,7 @@ class Publisher:
                 and pub.status == "publishing" and pub.attempt_id == c.attempt_id
                 and art.withdrawn_at is None and var.approved_sha256 == var.content_sha256
                 and service_hold.service_hold(db, c.client_id, self._clock()) is None and not restore_guard.is_held(db)
-                and not prices.post_stale(db, art, var.body)
+                and not prices.changed(db, var)
                 and crosspost.allows(db, pub.id, adapter.target(), self._clock()))
 
     def _outcome(self, c: Claimed, status: str, report: RunReport, **values) -> str:

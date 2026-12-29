@@ -33,9 +33,10 @@ from echo_api.models import (
     VkChannelAccess,
 )
 
-from . import announce, covers, promo, restore_guard
+from . import announce, covers, prices, promo, restore_guard
 from .base import fit_target
 from .content import (
+    HANDED,
     MANUAL_CHANNELS,
     _shown,
     audit,
@@ -206,7 +207,7 @@ def _candidates(now: datetime):
     # текст ручного канала уже выдан человеку: он мог его выложить, сам анонс не уходит
     shown = select(AuditLog.id).where(
         AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(own.id, String),
-        AuditLog.action == "manual_text_shown").correlate(Article, own).exists()
+        AuditLog.action.in_(HANDED)).correlate(Article, own).exists()
     return (
         select(Article.client_id, Article.id, ChannelAutopost.channel)
         .join(ChannelAutopost, ChannelAutopost.client_id == Article.client_id)
@@ -428,6 +429,7 @@ def _repostable(db: Session, art: Article, pub: Publication, channel: str, now: 
             and service_hold.service_hold(db, art.client_id, now) is None and not restore_guard.is_held(db)
             and art.withdrawn_at is None and art.status == "approved" and art.approved_sha256 == art.content_sha256
             and not is_file_gone(db, art.client_id, art.id)
+            and not prices.changed(db, db.get_one(ArticleVariant, pub.variant_id, populate_existing=True))
             and site is not None and site.status == "published" and host_belongs(site.url or "", _site(db, art.client_id)))
 
 

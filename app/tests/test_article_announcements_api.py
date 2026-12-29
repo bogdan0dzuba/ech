@@ -89,7 +89,7 @@ def test_decline_before_anything_is_queued(sample, db):
     card = decline(web, aid).json()
     assert card["announcements"] == [{"channel": "tg", "state": "declined", "body": None, "cover": None, "url": None,
                                       "waits_channel": False, "can_repost": False, "call": None, "to_dzen": False,
-                                      "draft": None}]
+                                      "draft": None, "picture": None}]
     assert decline(web, aid).status_code == 200  # повтор нажатия
     assert actions(db, client).count("channel_declined") == 1
     assert db.get(Article, aid, populate_existing=True).status == "in_review"  # статья остается
@@ -145,7 +145,7 @@ def test_article_without_suitable_text_says_so(sample, db):
     db.commit()
     assert shown(web, aid) == [{"channel": "tg", "state": "no_text", "body": None, "cover": None, "url": None,
                                       "waits_channel": False, "can_repost": False, "call": None, "to_dzen": False,
-                                      "draft": None}]
+                                      "draft": None, "picture": None}]
     assert decline(web, aid).status_code == 409
 
 

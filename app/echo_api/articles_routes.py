@@ -33,7 +33,7 @@ from echo_api.api_routes import Current, current, decider, owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
 from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
-from echo_api.publishing import content, crosspost, post_calls, rewrite, rewrite_site, service_publication
+from echo_api.publishing import content, crosspost, pictures, post_calls, rewrite, rewrite_site, service_publication
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
@@ -380,7 +380,10 @@ def _card(db: Session, cur: Current, art: Article) -> dict:
                    automatic, service_publication.topic(db, art), waits, release_stop.reason(db, cur.client, now()))
     return {**card, **_stopped_index(db, cur.client, card["stopped"]),
             "site_draft": rewrite_site.card(db, art, now()),
-            "announcements": rewrite.attach(db, art, crosspost.for_article(db, art, now()), now())}
+            "site_picture": pictures.site_card(db, art, now()),
+            "announcements": pictures.attach(db, art, rewrite.attach(
+                db, art, crosspost.for_article(db, art, now()), now()), now()),
+            "picture_templates": pictures.templates(db, cid)}
 
 
 def _article(db: Session, client_id, raw_id: str) -> Article | None:
@@ -478,7 +481,13 @@ def get_media(article_id: str, name: str, cur: Current = Depends(current), db: S
         .order_by(ArticleMedia.role).limit(1))
     if row is None:
         return _error("not_found", 404)
-    return Response(bytes(row.data), media_type=row.mime, headers={
+    return _image(bytes(row.data), row.mime)
+
+
+def _image(data: bytes | None, mime: str) -> Response:
+    if data is None:
+        return _error("not_found", 404)
+    return Response(data, media_type=mime, headers={
         "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
         "Content-Disposition": "inline"})
 
@@ -699,6 +708,106 @@ def rewrite_draft(article_id: str, channel: str, body: RewriteBody, cur: Current
     if failed is not None:
         return _error(failed if failed == "not_decidable" else "rewrite_" + failed, 409)
     return _card(db, cur, art)
+
+
+def ai_picture():
+    """Запрос картинки. Тесты подменяют: настоящий платный."""
+    return ai_gateway.picture
+
+
+def ai_picture_price():
+    return ai_gateway.picture_price
+
+
+@router.post("/{article_id}/announcements/{channel}/picture")
+def draw_picture(article_id: str, channel: str, body: RewriteBody, cur: Current = Depends(post_editor),
+                 db: Session = Depends(get_db), draw=Depends(ai_picture), price=Depends(ai_picture_price)):
+    """Нарисовать картинку поста или статьи по описанию клиента (publishing/pictures.py). Порядок как у /rewrite."""
+    client_id, user_id = cur.client.id, cur.user.id
+    if channel not in pictures.CHANNELS or _article(db, client_id, article_id) is None:
+        return _error("not_found", 404)
+    try:
+        rewrite.clean_ask(body.ask)
+        if not pictures.available(db, client_id, now()):
+            raise rewrite.RewriteError("rewrite_off")
+        key = ai_gateway.open_key(db)
+        db.commit()
+        at = price(key)
+        _hold_owner(db, cur)
+        art = _article(db, client_id, article_id)
+        if art is None:
+            db.rollback()
+            return _error("not_found", 404)
+        job = pictures.start(db, art, channel, body.ask, at, user_id=user_id, now=now())
+        db.commit()
+    except rewrite.RewriteError as e:
+        return _draft_error(db, e)
+    except ai_gateway.Unavailable as e:
+        db.rollback()
+        log.warning("картинка недоступна: %s", e)
+        return _error("rewrite_off", 503)
+    got = pictures.run(key, job, draw)
+    if got[1] == "access":
+        ai_gateway.reject_key(db, key)
+        db.commit()
+    person_first(db, user_id)
+    content.lock_client(db, client_id)
+    art = _article(db, client_id, article_id)
+    if art is None:
+        db.rollback()
+        return _error("not_found", 404)
+    if not _may_edit(db, user_id, client_id):  # проект передали: расход пишем, картинку не ставим
+        got = (None, "not_decidable", got[2])
+    failed = pictures.finish(db, art, job, got, user_id=user_id, now=now())
+    db.commit()
+    if failed is not None:
+        return _error(failed if failed == "not_decidable" else "picture_failed", 409)
+    return _card(db, cur, art)
+
+
+class PictureChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: StrictStr | None  # null: картинка, которая была до просьб клиента
+
+
+@router.put("/{article_id}/announcements/{channel}/picture")
+def put_picture(article_id: str, channel: str, body: PictureChoice, cur: Current = Depends(post_editor),
+                db: Session = Depends(get_db)):
+    if channel not in pictures.CHANNELS:
+        return _error("not_found", 404)
+    return _change_draft(db, cur, article_id, channel, lambda art: pictures.choose(
+        db, art, channel, body.id, user_id=cur.user.id, now=now()))
+
+
+@router.get("/{article_id}/pictures/{picture_id}")
+def get_picture(article_id: str, picture_id: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Нарисованная картинка поста или статьи. `original`: обложка поста, которую рисует сервер."""
+    art = _article(db, cur.client.id, article_id)
+    row = pictures.find(db, art, picture_id) if art is not None else None
+    if art is not None and picture_id == "original":
+        return _image(pictures.original(db, art), "image/png")
+    return _image(row.data if row is not None else None, "image/jpeg")
+
+
+class TemplateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr
+    text: StrictStr
+
+
+@router.post("/{article_id}/picture-templates")
+def save_template(article_id: str, body: TemplateBody, cur: Current = Depends(post_editor),
+                  db: Session = Depends(get_db)):
+    """Сохранить описание картинки под именем: оно видно у всех статей проекта. Ответ: карточка."""
+    return _change_draft(db, cur, article_id, rewrite_site.CHANNEL, lambda art: pictures.save_template(
+        db, art.client_id, body.name, body.text, user_id=cur.user.id, now=now()))
+
+
+@router.delete("/{article_id}/picture-templates/{template_id}")
+def delete_template(article_id: str, template_id: str, cur: Current = Depends(post_editor),
+                    db: Session = Depends(get_db)):
+    return _change_draft(db, cur, article_id, rewrite_site.CHANNEL, lambda art: pictures.delete_template(
+        db, art.client_id, template_id, user_id=cur.user.id, now=now()))
 
 
 class VersionBody(BaseModel):

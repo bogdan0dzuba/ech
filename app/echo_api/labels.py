@@ -116,7 +116,8 @@ _JOB = re.compile(
     r"(?i)\b(?:косметолог|парикмахер|массажист|логопед|нян|репетитор|адвокат|юрист|нотариус|риелтор|повар|фотограф"
     r"|визажист|стилист|барбер|тренер|преподавател|педагог|учител|психолог|бухгалтер|сотрудни|администратор"
     r"|основател|ип|предпринимател)\w*[ \t]+$"
-    r"|(?i:\b(?:врач|доктор|директор|менеджер)(?:а|у|ом|ем|е))[ \t]+$")
+    r"|(?i:\b(?:врач|доктор|директор|менеджер|хирург|стоматолог|терапевт|ортодонт)(?:а|у|ом|ем|е))[ \t]+$"
+    r"|(?i:\b(?:хирург|стоматолог|терапевт|ортодонт))[ \t]+$")  # не «стоматологии Подольска»
 _URL_PHONE = re.compile(
     r"(?<!\d)(?:\+7[ \-()]*(?:\d[ \-()]*){9}\d|[78][ \-(]+\d{3}[ \-)]+\d{3}[ \-]?\d\d[ \-]?\d\d)(?!\d)")
 # «- Катя, стаж 5 лет»: пункт списка людей
@@ -432,7 +433,8 @@ def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
     if names:  # фамилия, похожая на обычное слово, на новой строке после спрятанного имени (#800)
         ends = {end for _, end, kind in found if kind == NAME}
         found += [(*m.span(2), NAME) for m in _BREAK.finditer(text)
-                  if m.end(1) in ends and _clear_name(m[1]) and m[2].lower() in _WORD_SURNAMES]
+                  if m.end(1) in ends and _clear_name(m[1]) and m[2].lower() in _WORD_SURNAMES
+                  and (keep is None or not _kept(m[2], keep))]
         if seen is not None:
             seen |= {w[0].lower() for a, b, kind in found if kind == NAME for w in _WORD.finditer(text, a, b)
                      if len(w[0]) > 3 and w[0][0].isupper() and (keep is None or not _kept(w[0], keep))}

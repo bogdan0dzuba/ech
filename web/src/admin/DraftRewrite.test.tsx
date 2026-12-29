@@ -36,4 +36,18 @@ describe("переделка черновиков клиентами в адми
     await waitFor(() => expect(document.querySelector("input")).toBeTruthy());
     expect(screen.getByText("Работает")).toBeTruthy();
   });
+
+  it("картинки включаются отдельно и показывают цену", async () => {
+    const off = { ...ON, pictures: { enabled: false, kop: null } };
+    const setDraftPictures = vi.fn().mockRejectedValueOnce(new ApiRequestError("picture_price_unknown", 409)).mockResolvedValue({ ...ON, pictures: { enabled: true, kop: 672 } });
+    const setDraftRewrite = vi.fn();
+    open({ getDraftRewrite: vi.fn().mockResolvedValue(off), setDraftPictures, setDraftRewrite });
+    fireEvent.click(await screen.findByText("Узнать цену и включить картинки"));
+    expect(await screen.findByText(/не назвал цену картинки/)).toBeTruthy();
+    expect(screen.getByText(/Картинки постов и статей по описанию клиента \(рисует Google Gemini\): выключены/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Узнать цену и включить картинки"));
+    expect(await screen.findByText(/включены, одна до 7 руб\./)).toBeTruthy();
+    expect(setDraftPictures).toHaveBeenCalledWith(true);
+    expect(setDraftRewrite).not.toHaveBeenCalled();
+  });
 });

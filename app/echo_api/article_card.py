@@ -82,8 +82,13 @@ def _history(db: Session, client_id, article: Article, pubs: list[Publication]) 
                    AuditLog.detail["channel"].as_string() == "site"))
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(HISTORY_LIMIT)).all()
     items = []
+    out = any(p.channel == "site" and p.status == "published" for p in pubs)
     for r in rows:
         text = HISTORY_ACTIONS[r.action]
+        if r.action == "article_restore_waits" and (r.detail or {}).get("accepted"):
+            if out:  # вышедшую импорт не меняет: новой версии на согласование не будет
+                continue
+            text = "После восстановления данных новую версию статьи утверждаете вы"  # принятая выходит сама
         if r.action == "article_content_changed" and (r.detail or {}).get("approval_reset"):
             text += ", прежнее согласие сброшено"
         items.append({"at": _iso(r.created_at), "kind": r.action,

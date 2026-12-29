@@ -15,7 +15,7 @@ API_FLAG=/var/lib/echo/api-enabled   # без файла служба не за�
 API_HEALTH=http://127.0.0.1:8000/health
 HEALTH_WAIT=60        # секунд ждать, пока echo-api после перезапуска ответит версией релиза (на сервере обычно до 5)
 HEALTH_DELAY=1
-# Коды выхода switch и rollback (Issue 372): 0 переключено, API перезапущен и отвечает; 10 API на новом релизе не поднялся, предыдущий
+# Коды выхода switch и rollback (Issue 372): 0 переключено, API перезапущен и отвечает (новый релиз видит и базу); 10 API на новом релизе не поднялся, предыдущий
 # релиз возвращен и его API отвечает (новый релиз не работает); 11 откат не удался (нужен человек).
 # Любой другой код (1, 255) это отказ до изменений или потеря связи: состояние сверяет вызывающий через status.
 RC_ROLLED_BACK=10
@@ -53,31 +53,39 @@ point() {  # атомарное переключение симлинка curren
   ln -s "$ROOT/releases/$id" "$tmp"
   mv -T -- "$tmp" "$ROOT/current"
 }
-restart_api() {  # 1: перезапуск не удался; 2: служба перезапущена, но версией релиза $1 не ответила
+restart_api() {  # restart_api РЕЛИЗ [db]: 1 перезапуск не удался; 2 служба перезапущена, но версией релиза не ответила (с db: или работает без базы)
   # Службы приложения появятся позже; перезапуск только если юнит установлен. Код возврата сбоя не скрывается.
   if "$SYSTEMCTL" cat echo-api.service >/dev/null 2>&1; then
     # Сбрасывает счетчик предела запусков (StartLimitBurst 5 за 60 с): сломавший релиз мог его израсходовать, и без
     # сброса перезапуск при откате systemd отклонил бы (start-limit-hit), оставив API лежать.
     "$SYSTEMCTL" reset-failed echo-api.service >/dev/null 2>&1 || true
     timeout "$RESTART_TIMEOUT" "$SYSTEMCTL" restart echo-api.service || return 1
-    api_answers "$1" || return 2
+    api_answers "$1" "${2:-}" || return 2
   fi
 }
 # Служба простая (Type=simple): `systemctl restart` успешен, как только процесс создан, и падение приложения на старте не
 # видит (Issue 630, A4-03). Поэтому успех это ответ /health версией релиза. Иначе откат зависел бы от задания в Actions:
 # оборвись оно после переключения, кабинет лежал бы до прихода человека.
+# Второй аргумент db: служба еще и видит базу (Issue #2047). Это условие только для нового релиза. При возврате прежнего
+# хватает версии: если лежит сама база, возврат все равно выполнен, и называть его неудачным нельзя. Релиз старше этого
+# ответа поля db не присылает: он проходит, как раньше.
 api_answers() {
-  local id=$1 end=$((SECONDS + HEALTH_WAIT)) body=""
+  local id=$1 need_db=${2:-} end=$((SECONDS + HEALTH_WAIT)) body="" nodb=0
   # Службе не разрешен запуск или в релизе нет API: условия юнита не выполнены, отвечать некому
   [[ -f "$API_FLAG" && -d "$ROOT/releases/$id/api" ]] || return 0
   while :; do
     body=$(curl --silent --max-time 5 --noproxy '*' "$API_HEALTH" 2>/dev/null) || body=""
-    [[ "$body" =~ \"version\"\ *:\ *\"$id\" ]] && return 0
+    nodb=0
+    if [[ "$body" =~ \"version\"\ *:\ *\"$id\" ]]; then
+      [[ -n "$need_db" && "$body" =~ \"db\"\ *:\ *\"down\" ]] || return 0
+      nodb=1
+    fi
     if "$SYSTEMCTL" is-failed --quiet echo-api.service; then log "echo-api на релизе $id падает при запуске, предел перезапусков исчерпан"; return 1; fi
     (( SECONDS < end )) || break
     sleep "$HEALTH_DELAY"
   done
-  log "echo-api на релизе $id за $HEALTH_WAIT с не ответил своей версией"
+  if (( nodb )); then log "echo-api на релизе $id отвечает, но за $HEALTH_WAIT с не связался с базой"
+  else log "echo-api на релизе $id за $HEALTH_WAIT с не ответил своей версией"; fi
   return 1
 }
 set_previous() {  # $1 пусто: файл previous убирается
@@ -151,7 +159,7 @@ case "${1:-}" in
       log "switch: $cur -> $id"
       back=$cur; prev_file=$old_prev; mark=$old_mark
     fi
-    rc=0; restart_api "$id" || rc=$?
+    rc=0; restart_api "$id" db || rc=$?
     if (( rc != 0 )); then
       # Повтор уже текущего релиза. Возвращаться некуда: снимать рабочий сайт из-за сбоя API нельзя (статика от него не
       # зависит, сбой может быть разовым). Служба запустилась, но не отвечает: этот релиз уже работал, причина скорее

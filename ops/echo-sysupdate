@@ -84,6 +84,7 @@ managed_list() {  # пути, которые обновление может м�
   find /opt/echo/bin /opt/echo/lib -xdev \( -type f -o -type l \) -print 2>/dev/null
   units_list | sed 's#^#/etc/systemd/system/#'
   [[ -f /etc/caddy/Caddyfile ]] && echo /etc/caddy/Caddyfile
+  [[ -f /etc/systemd/system/caddy.service.d/echo.conf ]] && echo /etc/systemd/system/caddy.service.d/echo.conf
   return 0
 }
 invariant_hash() {  # обновление не должно трогать доступы: sudoers, SSH, пользователей, политику доверия

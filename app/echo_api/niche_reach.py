@@ -18,6 +18,7 @@ import time
 import unicodedata
 from collections import Counter
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
@@ -161,16 +162,12 @@ class _Page(audit_activity._Feed):
 
 def _again(fetch: Callable[[str], str], url: str, until: float) -> str:
     """Страница, если нужно, со второй попытки: один обрыв сети не должен лишать нас целого канала."""
-    for last in (False, True):
-        if time.monotonic() >= until:
-            break
-        time.sleep(PAUSE)
-        try:
-            return fetch(url)
-        except ProbeError:
-            if last:
-                raise
-    raise ProbeError("timeout", "время замера вышло")
+    for _ in range(2):
+        if time.monotonic() < until:
+            time.sleep(PAUSE)
+            with suppress(ProbeError):
+                return fetch(url)
+    raise ProbeError("no_answer", "страница не прочитана")
 
 
 def read_telegram(name: str, since: date, fetch: Callable[[str], str], until: float) -> Source:
@@ -200,10 +197,10 @@ def _vk_post(raw) -> Post | None:
     if not isinstance(raw, dict) or raw.get("is_pinned") or type(raw.get("id")) is not int \
             or type(raw.get("date")) is not int:
         return None
-    text, views = str(raw.get("text") or ""), (raw.get("views") or {}).get("count")
+    text = str(raw.get("text") or "")
     kinds = {x.get("type") for x in raw.get("attachments") or () if isinstance(x, dict)}
     return Post(raw["id"], datetime.fromtimestamp(raw["date"], UTC).astimezone(MSK).date(),
-                views if type(views) is int and views >= 0 else None, text[:TEXT],
+                (raw.get("views") or {}).get("count"), text[:TEXT],
                 frozenset(kinds & {"photo", "video", "poll"}), bool(raw.get("copy_history")),
                 bool(raw.get("marked_as_ads") or _PAID.search(text)))
 
@@ -235,8 +232,8 @@ def read_vk(name: str, since: date, key: str, until: float, transport=None) -> S
 
 def signs(post: Post) -> set[str]:
     """Форма записи: какие первые строки, длина и вложения в нише собирают больше. Самого текста тут нет."""
-    lines = [x for x in post.text.splitlines() if x.strip()]
-    first, size = lines[0] if lines else "", len(post.text.strip())
+    text = post.text.strip()
+    first, size = text.partition("\n")[0], len(text)
     seen = {"question": "?" in first, "number": re.search(r"\d", first), "short": 0 < size < SHORT,
             "long": size >= LONG, "list": len(_ITEM.findall(post.text)) >= 3,
             **{kind: kind in post.media for kind in ("photo", "video", "poll")}}

@@ -95,18 +95,23 @@ def test_request_over_the_run_limit_is_refused():
 # ---------- Telegram ----------
 
 def test_text_and_media_of_a_telegram_page():
-    page = (
+    got, asked = telegram(
         message(5, "1.2K", text='Котел шумит?<br/>Три причины:<div class="q">накипь</div>и воздух &amp; грязь',
                 extra='<a class="tgme_widget_message_photo_wrap" href="#"></a>')
         + message(6, "300", text="Опрос", extra='<div class="tgme_widget_message_poll"></div>')
         + message(7, "80", text=None, extra='<i class="tgme_widget_message_video_player"></i>'))
-    got, asked = telegram(page)
     assert (got.status, got.link) == ("ok", "https://t.me/lead/")
     assert asked == ["https://t.me/s/lead", "https://t.me/s/lead?before=5"]
     five, six, seven = got.posts
     assert (five.id, five.views, five.day, five.media) == (5, 1200, DAY - timedelta(days=10), {"photo"})
     assert five.text == "Котел шумит?\nТри причины:накипьи воздух & грязь"
     assert (six.media, seven.media, seven.text) == ({"poll"}, {"video"}, "")
+
+
+def test_record_without_a_day_and_the_same_page_again():
+    page = '<div class="tgme_widget_message" data-post="lead/4">без даты</div>' + message(5) + message(6)
+    got, asked = telegram(page, page, page)
+    assert [p.id for p in got.posts] == [5, 6] and len(asked) == 2
 
 
 def test_quoted_record_is_not_the_text_of_the_answer():

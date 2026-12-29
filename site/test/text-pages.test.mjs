@@ -148,6 +148,13 @@ test('страница услуги: меню, блок главной, стат
   assert.match(read('sitemap.xml'), /<loc>https:\/\/echo-ai\.tech\/<\/loc><lastmod>2026-12-30</);
 });
 
+test('статья уже ведет на аудит и кейс: ссылка на услуги остается, для двух услуг во множественном числе', () => {
+  const blog = mkdtempSync(join(tmpdir(), 'echo-blog-'));
+  writeFileSync(join(blog, 'a.md'), `---\ntitle: "${base.title}"\ndescription: "${base.description}"\ndate: 2026-12-01\nstatus: published\n---\n[Аудит](/#audit) и [кейс](/kejs/lida/).\n`);
+  const read = build({ 'stati.md': md({ ...texts, posts: 'a' }), 'seo.md': md({ ...seo, posts: 'a' }) }, blog);
+  assert.match(read('blog/a/index.html'), /Можем сделать за вас<\/h2>\s*<p>Услуги Echo AI по этой теме: <a href="\/seo\/">SEO под ключ<\/a>, <a href="\/stati\/">Статьи для сайта<\/a>\./);
+});
+
 test('страниц услуг нет: ни меню, ни блока, ни строки под статьей', () => {
   const read = build({ 'dostavka.md': md() }, join(root, 'test', 'fixtures', 'blog'));
   for (const p of ['index.html', 'blog/primer-stati/index.html']) assert.ok(!/<summary>Услуги<|id="uslugi"|Услуга Echo AI/.test(read(p)), p);
@@ -161,6 +168,7 @@ test('поля услуги проверяются, одна страница н
   bad(/posts: только у страницы услуги/, { posts: 'primer-stati' });
   bad(/posts: имена статей/, { ...seo, posts: 'a, ../b' });
   bad(/posts: имена статей/, { ...seo, posts: '' });
+  bad(/статья названа дважды/, { ...seo, posts: 'a, b, a' });
   const dir = mkdtempSync(join(tmpdir(), 'echo-pages-'));
   writeFileSync(join(dir, 'a.md'), md(seo)); writeFileSync(join(dir, 'b.md'), md(seo));
   assert.throws(() => loadTextPages(dir), /у услуги «SEO под ключ» две страницы/);

@@ -28,7 +28,7 @@ export function servicesBlock(pages = []) {
   const items = listed(pages);
   if (!items.length) return '';
   return html`<section id="uslugi" class="sec sec-alt"><div class="wrap">
-<header class="sec-head"><p class="eyebrow">Услуги</p><h2>С какой задачей вы пришли</h2><p class="muted">Выберите свою: внутри состав работ, что нужно от вас и что вы получите.</p></header>
+<header class="sec-head"><p class="eyebrow">Услуги</p><h2>С какой задачей вы пришли</h2><p class="muted">Выберите свою: внутри сказано, что делаем мы, а что остается за вами.</p></header>
 <ul class="cards">${items.map((x) => html`<li class="card"><a class="card-t" href="${x.page.path}">${x.name}</a><p class="muted small">${x.text}</p></li>`)}</ul>
 </div></section>`;
 }

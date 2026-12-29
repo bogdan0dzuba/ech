@@ -37,6 +37,7 @@ export function parseTextPage(name, text) {
   const posts = meta.posts === undefined ? [] : meta.posts.split(',').map((x) => x.trim());
   if (posts.length && !meta.service) errors.push('posts: только у страницы услуги (service)');
   if (posts.some((x) => !SLUG.test(x))) errors.push('posts: имена статей блога через запятую');
+  if (new Set(posts).size < posts.length) errors.push('posts: статья названа дважды');
   if (meta.title && (meta.title.length < 50 || meta.title.length > 60)) errors.push(`title ${meta.title.length} символов, нужно 50-60`);
   if (meta.description && (meta.description.length < 70 || meta.description.length > 160)) errors.push(`description ${meta.description.length} символов, нужно 70-160`);
   if (/ё/i.test(text)) errors.push('буква «ё» не используется');

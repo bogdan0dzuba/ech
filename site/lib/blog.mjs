@@ -224,7 +224,7 @@ function nextStep(content, services = []) {
 ${audit ? html`<p>Бесплатный аудит покажет, что мешает вашему сайту попасть в ответы поиска и нейросетей.</p>
 <p><a class="btn btn-accent" href="/#audit">Получить бесплатный аудит</a></p>` : ''}
 ${kase ? html`<p>Как мы измеряем результат на собственном проекте: <a href="/kejs/lida/">кейс lida-ai.ru с числами и источниками</a>.</p>` : ''}
-${services.length ? html`<p>Услуга Echo AI по этой теме: ${services.map((x, i) => html`${i ? ', ' : ''}<a href="${x.page.path}">${x.name}</a>`)}.</p>` : ''}</aside>`;
+${services.length ? html`<p>${services.length > 1 ? 'Услуги' : 'Услуга'} Echo AI по этой теме: ${services.map((x, i) => html`${i ? ', ' : ''}<a href="${x.page.path}">${x.name}</a>`)}.</p>` : ''}</aside>`;
 }
 
 export function postPage(p, also = [], services = []) {

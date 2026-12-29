@@ -897,3 +897,62 @@ def test_general_code_ignores_google_statuses():
     ctx = SimpleNamespace(health={"google_search": {"status": "action_required"}, "goals": {"status": "ok"}},
                           errors=[], no_numbers=[], incomplete=[], g_errors=[], g_no_numbers=[], g_incomplete=[])
     assert wr._code_of(ctx) == 0 and wr._code_of(ctx, True) == 3
+
+
+# ---- строка report в echo-ctl numbers: почему неделя ждет или неполная ------------------------------------------------
+
+def report_line(db, cid):
+    db.expire_all()
+    return numbers_summary._report(db, cid)
+
+
+def test_numbers_name_the_sources_a_waiting_week_is_held_by(db, both):
+    db.execute(text("UPDATE site SET ga4_property_id = NULL"))
+    db.execute(text("DELETE FROM site_metric_history WHERE day = '2026-12-23' AND source IN ('search', 'google_search')"))
+    db.commit()
+    got = report_line(db, both)
+    assert (got["state"], got["reason"], got["why"]) == ("waiting", "sources_incomplete", "google,search")
+
+
+def test_numbers_say_why_a_built_week_is_not_whole(db, both, monkeypatch):
+    db.execute(text("DELETE FROM site_metric_history WHERE day = '2026-12-23' AND source = 'search'"))
+    db.commit()
+    monkeypatch.setattr(wr, "part_ai", lambda ctx: 1 / 0)
+    monkeypatch.setattr(sh, "_sitemap_source", lambda *a: sh._source("sitemap", "Карта", "Яндекс", "error", reason="x"))
+    assert build(both) == "built"
+    got = report_line(db, both)
+    assert got["state"] == "partial" and got["why"].split(",") == ["part:ai", "search:incomplete", "sitemap:error"]
+    line = next(s for s in numbers_summary.render(numbers_summary.collect(db), NOW) if "  report: " in s)
+    assert line.endswith("why=part:ai,search:incomplete,sitemap:error")
+
+
+def test_numbers_name_lost_visit_sources_and_stay_short(db, both):
+    db.execute(text("DELETE FROM site_traffic_day WHERE day = '2026-12-23'"))
+    db.commit()
+    assert build(both) == "built"
+    assert "traffic:incomplete" in report_line(db, both)["why"].split(",")
+    db.execute(text("UPDATE weekly_report_part SET body = jsonb_set(body, '{failed_parts}', "
+                    "(SELECT jsonb_agg('part_' || n) FROM generate_series(1, 9) n)) WHERE part = 'header'"))
+    db.execute(text("UPDATE weekly_report_part SET body = body - 'incomplete_sources' WHERE part = 'notes'"))
+    db.execute(text("UPDATE weekly_report_part SET body = body - 'sources' WHERE part = 'header'"))
+    db.commit()
+    assert report_line(db, both)["why"] == ",".join("part:part_%d" % i for i in range(1, 7)) + ",more:3"
+
+
+def test_numbers_have_no_reason_for_a_whole_week_and_for_a_site_without_data(db, both):
+    empty = make_client(db, 2)
+    assert build(both) == "built"
+    for client, week in ((empty, W0), (both, W_1)):  # чужой проект и другая неделя
+        db.add(WeeklyReportPart(client_id=client, week_start=week, part="header", google=False, status="ok",
+                                body={"failed_parts": ["ai"]}, rules_version=1, built_at=NOW, late=False))
+    db.commit()
+    got = report_line(db, both)
+    assert not [w for w in got["why"].split(",") if w.startswith(("part:", "search", "goals", "google"))]
+    assert report_line(db, make_client(db, 3))["why"] == "-"
+
+
+def test_numbers_say_from_which_week_a_new_site_gets_reports(db, both):
+    db.execute(text("UPDATE site_metric_history SET fetched_at = '2026-12-23T04:00:00Z'"))
+    db.commit()
+    got = report_line(db, both)
+    assert (got["state"], got["reason"], got["why"]) == ("waiting", "no_data_yet", "from:2026-12-28")

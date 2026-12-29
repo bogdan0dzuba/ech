@@ -184,7 +184,7 @@ export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; ver
         </details>
         <Segmented<"short" | "full"> label="Вид списка" size="sm" value={full ? "full" : "short"} onChange={(v) => { rows.close(); setFull(v === "full"); }} options={[{ id: "short", label: "Простой" }, { id: "full", label: "Развернутый" }]} />
       </form>
-      {waits && me.platform_role === "super_admin" && <p className="small muted">Раз в день бот присылает этот список в Telegram, если чат команды подключен. <Link to="/admin/telegram-bot">Куда присылать</Link></p>}
+      {waits && me.platform_role === "super_admin" && <p className="small muted">Утром в рабочий день бот присылает в Telegram, кто ждет команду, если чат подключен. <Link to="/admin/telegram-bot">Куда присылать</Link></p>}
       {filtered && <div className="row" role="status">
         {data && <span className="small muted">Найдено: {data.matched} из {data.total}</span>}
         <button type="button" className="btn ghost sm" onClick={reset}>Сбросить</button>

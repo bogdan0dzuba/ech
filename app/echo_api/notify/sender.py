@@ -567,7 +567,8 @@ WORKS = (
     # считается и при сбое сводок (их сбой не должен глушить застой, приемка PR 964, Н3), свой сбой не меняет код выхода
     Work("stall", "stall_", "застой клиентов", "echo_api.client_stall:run", ("failed",), ("clients",),
          ("skipped_recent",)),
-    Work("queue", "queue_", "сводка очереди", "echo_api.client_stall:daily", hours="DIGEST_HOURS"),
+    Work("queue", "queue_", "сводка очереди", "echo_api.client_stall:daily", idle=("skipped_rest",),
+         hours="DIGEST_HOURS"),
     # формат статей клиента ждет команду (Issue #1020): одно сообщение на предложение
     Work("format_requests", "format_", "формат статей", "echo_api.format_requests:run",
          ("send_failed", "client_failed"), ("sent",), ("no_chat",)),

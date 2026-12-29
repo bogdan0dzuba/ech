@@ -113,6 +113,45 @@ describe("Подробности Вебмастера в карточке кли
     expect(page()).not.toMatch(/нет исключенных|не прислал/);
   });
 
+  it("прочитаны не все события: исключенных среди прочитанных нет, но это не ноль", async () => {
+    show(with_("events", { truncated: true, items: { rows: [{ url: "https://echo-ai.tech/a", event: "APPEARED_IN_SEARCH" }] } }));
+    expect(await screen.findByText("Страницы вне поиска, в примерах Яндекса: проверено не все")).toBeTruthy();
+    expect(page()).toContain("Прочитано не все, что есть у Яндекса");
+    expect(page()).not.toContain("нет исключенных");
+  });
+
+  it("все прочитано и исключенных нет: ноль и так сказано", async () => {
+    show(with_("events", { items: { rows: [] } }));
+    expect(await screen.findByText("Страницы вне поиска, в примерах Яндекса: 0")).toBeTruthy();
+    expect(page()).toContain("Среди примеров нет исключенных страниц.");
+  });
+
+  it.each([
+    [{ status: "error", error: "timeout" }, "последнее чтение не удалось"],
+    [{ stale_reason: "old" }, "данные старые"],
+    [{ stale_reason: "other_host" }, "другой сайт"],
+  ])("сомнение в числе видно в свернутой строке: %o", async (over, mark) => {
+    const raw = demoWebmasterRaw("c1");
+    show({ ...raw, kinds: { ...raw.kinds, events: { ...raw.kinds.events, ...over }, links_samples: { ...raw.kinds.links_samples, ...over }, links_history: { ...raw.kinds.links_history, ...over } } });
+    expect(await screen.findByText(`Страницы вне поиска, в примерах Яндекса: 3, ${mark}`)).toBeTruthy();
+    expect(screen.getByText(`Внешние ссылки на сайт: 5, ${mark}`)).toBeTruthy();
+  });
+
+  it("замена и код ответа страницы, источник без адреса, сколько доменов показано", async () => {
+    const raw = demoWebmasterRaw("c1");
+    show({ ...raw, kinds: {
+      ...raw.kinds,
+      events: { ...raw.kinds.events, items: { rows: [{ url: "https://echo-ai.tech/a", event: "REMOVED_FROM_SEARCH", bad_http_status: 410, target_url: "https://echo-ai.tech/b" }] } },
+      links_samples: { ...raw.kinds.links_samples, items: { rows: [{ source_url: null, destination_url: "https://echo-ai.tech/" }], domains: { total_domains: 45, top: [{ domain: "a.example", links: 1 }] } } },
+    } });
+    const link = await screen.findByRole("link", { name: "https://echo-ai.tech/b" });
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(page()).toContain("Вместо нее:");
+    expect(page()).toContain("(ответ 410)");
+    expect(page()).toContain("Адрес источника не сохранен");
+    expect(page()).toContain("Домены в примерах (45, показаны 1)");
+  });
+
   it("причины, даты, домены и подозрительный адрес", async () => {
     const raw = demoWebmasterRaw("c1");
     show({ ...raw, kinds: {

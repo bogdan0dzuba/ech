@@ -68,6 +68,12 @@ function counted<T>(kind: WmKind<T>, n: (data: T) => number | null): string {
   return `: ${n(kind.data) ?? "проверено не все"}`;
 }
 
+/** Пометка в свернутой строке: без нее старое число выглядит свежим. */
+function doubts(...kinds: WmKind<unknown>[]): string {
+  const all = kinds.flatMap((k) => (k.data ? [k.status === "error" && "последнее чтение не удалось", k.stale_reason === "other_host" && "другой сайт", k.stale_reason === "old" && "данные старые"] : []));
+  return [...new Set(all.filter(Boolean))].map((x) => `, ${x}`).join("");
+}
+
 const present = (items: WmProblem[]) => items.filter((p) => p.state === "PRESENT");
 const unchecked = (items: WmProblem[]) => items.filter((p) => p.state !== "PRESENT");
 /** Все ли проверено: пустой список проблем значит «проблем нет», только если да. */
@@ -109,7 +115,7 @@ function Body({ d }: { d: WebmasterDetails }) {
         </Part>
       </div>
       <details>
-        <summary>Страницы вне поиска, в примерах Яндекса{counted(d.pages, (x) => excluded(x.rows).length || (x.unreadable ? null : 0))}</summary>
+        <summary>Страницы вне поиска, в примерах Яндекса{counted(d.pages, (x) => excluded(x.rows).length || (x.unreadable || d.pages.truncated ? null : 0))}{doubts(d.pages)}</summary>
         <div className="stack">
         <Part kind={d.pages}>
           {({ rows, unreadable }) => {
@@ -118,7 +124,7 @@ function Body({ d }: { d: WebmasterDetails }) {
               <>
                 <p className="small muted">Это примеры от Яндекса, не полный список: если страницы тут нет, это не значит, что она в поиске.</p>
                 <Skipped n={unreadable} />
-                {out.length === 0 ? (!unreadable && <p className="small">Среди примеров нет исключенных страниц.</p>) : (
+                {out.length === 0 ? (!unreadable && !d.pages.truncated && <p className="small">Среди примеров нет исключенных страниц.</p>) : (
                   <Rows rows={out} keyOf={(p) => p.url}>
                     {(p) => (
                       <div>
@@ -142,7 +148,7 @@ function Body({ d }: { d: WebmasterDetails }) {
         </div>
       </details>
       <details>
-        <summary>Внешние ссылки на сайт{d.history.data ? `: ${last ? last.value : "нет данных"}` : ": нет данных"}</summary>
+        <summary>Внешние ссылки на сайт{d.history.data ? `: ${last ? last.value : "нет данных"}` : ": нет данных"}{doubts(d.history, d.links)}</summary>
         <div className="stack">
         <h4>Сколько ссылок</h4>
         <Part kind={d.history}>
@@ -158,7 +164,7 @@ function Body({ d }: { d: WebmasterDetails }) {
           {({ rows, top, total_domains, unreadable }) => (rows.length === 0 ? (unreadable ? <Skipped n={unreadable} /> : <p className="small">Яндекс не прислал примеров ссылок.</p>) : (
             <>
               <Skipped n={unreadable} />
-              <p className="small" style={WRAP}>Домены в примерах ({total_domains}), наш подсчет: {top.map((t) => `${decodeHost(t.domain)} (${t.links})`).join(", ") || "нет данных"}.</p>
+              <p className="small" style={WRAP}>Домены в примерах ({total_domains}{total_domains > top.length ? `, показаны ${top.length}` : ""}), наш подсчет: {top.map((t) => `${decodeHost(t.domain)} (${t.links})`).join(", ") || "нет данных"}.</p>
               <Rows rows={rows} keyOf={(l, i) => `${l.source_url}-${l.destination_url}-${i}`}>
                 {(l) => (
                   <div className="small">

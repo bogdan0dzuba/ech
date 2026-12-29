@@ -23,6 +23,7 @@ from echo_api import (
     google_oauth,
     lead_goals,
     mfa,
+    owner_guard,
     page_watch_gate,
     projects,
     repo_access,
@@ -213,6 +214,8 @@ def current(
             team_project.note_view(db, user, client)
     if request.url.path != "/api/me":  # /api/me грузит и админка (SessionProvider): это не активность в кабинете
         mark_active(db, user.id, client.id)
+    if role == "owner" and request.method not in _READ:
+        owner_guard.watch(db, user.id, client.id)  # после фиксаций выше: сверяется первая фиксация самого маршрута
     if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
     return Current(user, sess, client, role)

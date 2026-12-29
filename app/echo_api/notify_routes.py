@@ -178,7 +178,10 @@ class MailIn(BaseModel):
 
 def _member(db: Session, cur: Current, lock: bool = False) -> Membership:
     query = select(Membership).where(Membership.user_id == cur.user.id, Membership.client_id == cur.client.id)
-    return db.execute(query.with_for_update() if lock else query).scalar_one()
+    member = db.scalar(query.with_for_update() if lock else query)
+    if member is None:  # проект передали, пока запрос ждал
+        raise HTTPException(403, "owner_only")
+    return member
 
 
 def _mail_view(cur: Current, member: Membership) -> dict:

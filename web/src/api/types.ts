@@ -48,6 +48,8 @@ export interface Site {
   /** Выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4 (Issue #332). null = не выбран. */
   gsc_site_url?: string | null;
   ga4_property_id?: string | null;
+  /** Человек сам отказался от GA4 (#1046): ресурс заранее не подставляем. */
+  ga4_declined?: boolean;
   /** Цели Метрики, которые клиент считает заявками (Issue #603), только для выбранного счетчика. Пусто или нет поля = не выбраны. */
   lead_goal_ids?: string[];
   /**

@@ -23,7 +23,7 @@ import {
   blockedText, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, indexingNotes, pastDaysNote, lineChangeText, trafficBlocked, trafficNotes,
   type System,
 } from "./analyticsModel";
-import { GOOGLE_HIDDEN, readOnly } from "../roles";
+import { GOOGLE_HIDDEN, GOOGLE_HIDDEN_SUPPORT, readOnly } from "../roles";
 
 type Tab = "overview" | "sources" | "pages" | "indexing" | "months";
 const TABS: { id: Tab; label: string }[] = [
@@ -166,10 +166,6 @@ function Indexing() {
   );
 }
 
-function SupportClosed() {
-  return <EmptyState title="В режиме поддержки не показываются">Эти данные видит только клиент.</EmptyState>;
-}
-
 export default function Analytics() {
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
@@ -217,6 +213,7 @@ export default function Analytics() {
         {filters && <V10Period value={selection} onChange={setSelection} />}
       </header>
       <div className="stack an-page">
+        {support && numbers && me && googleVisible(me) && <p className="small muted" data-role="google-support">{GOOGLE_HIDDEN_SUPPORT}</p>}
         <ScrollTabs items={tabs} value={tab} onChange={go} label="Разделы аналитики" idPrefix="an-tab" controls="an-panel" />
         {filters && (
           <div className="an-toolbar" role="toolbar" aria-label="Фильтры аналитики">
@@ -229,9 +226,7 @@ export default function Analytics() {
           {pending === "loading" && <LoadingBlock rows={4} label="Загружаем аналитику" />}
           {pending !== null && pending !== "loading" && <p className="muted" role="status">{NUMBERS_WAIT.setup} {!support && <Link to={pending.to}>{pending.label}</Link>}</p>}
           {filters && tab === "overview" && <Overview period={shownPeriod} range={range} system={system} scope={support ? "site" : scope} google={shown} support={support} noGoogle={noGoogle} openTab={go} />}
-          {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
-              запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}
-          {filters && tab === "sources" && (support ? <SupportClosed /> : <Sources period={shownPeriod} range={range} system={system} />)}
+          {filters && tab === "sources" && <Sources period={shownPeriod} range={range} system={system} />}
           {filters && tab === "pages" && <Pages period={shownPeriod} range={range} week={selection.choice === "7"} support={support} />}
           {tab === "indexing" && <Indexing />}
           {tab === "months" && <MonthlyReportList />}

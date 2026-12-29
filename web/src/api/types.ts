@@ -3590,7 +3590,7 @@ export interface AiBots {
 /**
  * GET /api/site/traffic-sources (Issue #613, решение 149): переходы людей из нейросетей по ссылке из ответа (Метрика, без
  * роботов). Из ответа берем только нужное блоку «Люди из нейросетей». Нет данных = null, не ноль.
- * В режиме поддержки 403 (маршрута нет в списке разрешенных).
+ * Поддержке маршрут открыт (решение 149 п. 7), но блок «Люди из нейросетей» его там пока не запрашивает.
  */
 export type TrafficLeads = "ok" | "not_chosen" | "no_data";
 export interface TrafficAiRow {
@@ -4949,7 +4949,7 @@ export interface Api {
   getAiAnswers(key: string): Promise<AiQuestionAnswers>;
   /** GET /api/ai-bots: заходы роботов ИИ на статьи блога на нашем поддомене за 30 дней. В режиме поддержки 403. */
   getAiBots(): Promise<AiBots>;
-  /** GET /api/site/traffic-sources?days=28: переходы людей из нейросетей (группа «нейросети»). В режиме поддержки 403. */
+  /** GET /api/site/traffic-sources?days=28: переходы людей из нейросетей (группа «нейросети»). Блок в поддержке его не запрашивает. */
   getTrafficAi(): Promise<TrafficAi>;
   /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
   getSitePlan(): Promise<SitePlanState>;

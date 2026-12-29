@@ -127,16 +127,16 @@ describe("Обзор: границы периода и режим поддерж
     expect(homeRangeError("2026-12-20", "2026-12-21", "2026-12-20")).toBe("Выберите даты не позже сегодняшнего дня.");
   });
 
-  it("поддержка игнорирует сохраненный набор и не запрашивает источники визитов", async () => {
+  it("поддержка: сохраненный набор не берется, источники визитов видны, про Google сказано (Issue #761)", async () => {
     window.localStorage.setItem("echo.home.metrics.v1:c1:u", JSON.stringify(["goals:leads"]));
     try {
       const getTrafficSources = vi.fn().mockResolvedValue(null);
-      await show({ ...base, support: { expires_at: "2027-01-01T00:00:00Z" } }, { getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(ok(s, p, { visits_no_robots: 12, clicks: 8 }))), getTrafficSources });
+      await show({ ...base, google_available: true, support: { expires_at: "2027-01-01T00:00:00Z" } }, { getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(ok(s, p, { visits_no_robots: 12, clicks: 8 }))), getTrafficSources });
       const metrics = screen.getByTestId("v10-metrics");
       expect(await within(metrics).findByText("Визиты людей")).toBeTruthy();
       expect(within(metrics).queryByText("Настроить показатели")).toBeNull();
-      expect(await screen.findByText("Разбивка источников доступна клиенту.")).toBeTruthy();
-      expect(getTrafficSources).not.toHaveBeenCalled();
+      await waitFor(() => expect(getTrafficSources).toHaveBeenCalled());
+      expect(screen.getByText("Числа Google в режиме поддержки скрыты.")).toBeTruthy();
     } finally {
       window.localStorage.removeItem("echo.home.metrics.v1:c1:u");
     }
@@ -850,5 +850,14 @@ describe("«Обзор» с Google, пока счетчик заводит на�
         cleanup();
       }
     });
+  });
+
+  it("Google виден, но сервер предлагает только GA4: чисел Search Console не запрашиваем (Issue #761)", async () => {
+    const getMetricPeriods = vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(ok(s, p, { visits_no_robots: 12, clicks: 8 })));
+    await show({ ...withGoogle, google_offered: ["ga4"], connections: [...base.connections, { provider: "google", status: "connected", scopes: [GA4_SCOPE], updated_at: null }] }, { getMetricPeriods });
+    await waitFor(() => expect(getMetricPeriods.mock.calls.map((c) => c[0])).toContain("search"));
+    await waitFor(() => expect(screen.getByTestId("v10-metrics").querySelector('[data-source="search"][data-metric="clicks"]')!.textContent).toContain("8"));
+    expect(getMetricPeriods.mock.calls.map((c) => c[0])).not.toContain("google_search");
+    expect(screen.queryByText("Числа Google в режиме поддержки скрыты.")).toBeNull();
   });
 });

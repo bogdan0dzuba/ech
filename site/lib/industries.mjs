@@ -22,21 +22,26 @@ export function industriesMenu(pages = []) {
   const foot = pages.length
     ? html`<a href="${INDUSTRIES_PATH}">Все отрасли</a>. Страницы остальных отраслей готовим.`
     : 'Страницы по отраслям готовим.';
-  return html`<details class="nav-dd"><summary>Отрасли</summary><div class="mega"><div class="mega-grid">${cols}</div>
+  return html`<details class="nav-dd" name="menu"><summary>Отрасли</summary><div class="mega"><div class="mega-grid">${cols}</div>
 <div class="mega-card"><p class="mega-k">Бесплатный аудит</p><p>Покажем, что мешает вашему сайту попасть в ответы поиска и нейросетей.</p><a class="btn btn-accent btn-small" href="/#audit">Получить аудит</a></div>
 <p class="mega-foot">${foot} Медицина, право и финансы только с проверкой специалистом с вашей стороны.</p></div></details>`;
 }
 
 const link = (p) => html`<li><a href="${p.path}">${p.industry}</a><span>${p.description}</span></li>`;
 
-// Блоки под текстом страницы отрасли: проверка сайта и ссылки на соседние отрасли (без них страницы ни с чем не связаны)
-export function industryExtra(page, pages) {
-  const other = pages.filter((p) => p !== page);
+// Кнопка проверки сайта под текстом страницы отрасли и услуги
+export function checkCta() {
   return html`<section class="sec sec-alt"><div class="wrap narrow ind-cta">
 <h2>Начните с бесплатной проверки сайта</h2>
 <p class="lead">Укажите адрес: покажем, что мешает страницам попасть в поиск и ответы нейросетей. Доступы к сайту не нужны.</p>
 <p><a class="btn btn-accent btn-lg" href="/#audit">Проверить сайт бесплатно</a></p>
-</div></section>
+</div></section>`;
+}
+
+// Блоки под текстом страницы отрасли: проверка сайта и ссылки на соседние отрасли (без них страницы ни с чем не связаны)
+export function industryExtra(page, pages) {
+  const other = pages.filter((p) => p !== page);
+  return html`${checkCta()}
 ${other.length ? html`<section class="sec"><div class="wrap narrow"><h2>Другие отрасли</h2><ul class="ind-list">${other.map(link)}</ul></div></section>` : ''}`;
 }
 

@@ -346,7 +346,7 @@ def _started(state: str) -> float:
     """Когда начата попытка из cookie: только чтобы выбрать последнюю, подпись проверит check_state."""
     try:
         return y.started_at(state).timestamp()
-    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
         return 0
 
 

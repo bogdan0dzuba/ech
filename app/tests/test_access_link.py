@@ -170,6 +170,16 @@ def give(phone, token, provider="yandex", create=False, **params):
     return seen(phone, token)[provider]
 
 
+@pytest.mark.parametrize("provider", ["yandex", "google"])
+def test_return_removes_its_cookie(web, staff, phone, ya, goo, provider):  # noqa: F811
+    token = issue(web, staff)
+    state = begin(phone, token, provider)["state"][0]
+    name = project_cookie(phone.cookies, f"__Host-echo-access-{provider}")
+    resp = back(phone, state, provider)
+    assert resp.status_code == 303
+    assert any(c.startswith(name + '=""') and "Max-Age=0" in c for c in resp.headers.get_list("set-cookie"))
+
+
 def seen(phone, token):
     resp = phone.post("/access-link/status", headers=H, json={"token": token})
     assert resp.status_code == 200, resp.text

@@ -432,3 +432,31 @@ def test_plan_does_not_keep_page_text_or_secrets():
     plan, _ = plan_of(good_site())
     blob = repr(plan)
     assert WORDS not in blob and "слово слово" not in blob
+
+
+def test_partly_read_page_without_h1_is_not_counted_as_fixed(monkeypatch):
+    """Обрезанная страница без h1 это «нет данных»: в срезе она не прочитана, и сравнение не назовет ее исправленной."""
+    parse = ac.parse_page
+
+    def cut(url, response):
+        page = parse(url, response)
+        if url.endswith("/a"):
+            page.update(truncated=True, h1=0)
+        if url.endswith("/b"):
+            page.update(truncated=True)
+        return page
+
+    monkeypatch.setattr(ac, "parse_page", cut)
+    plan, _crawl = plan_of(good_site())
+    read = plan["baseline"]["read"]
+    assert "/" in read and "/a" not in read and "/b" in read
+
+
+def test_note_about_closed_pages_keeps_its_own_title_and_advice():
+    closed = (200, html(title="Корзина покупателя магазина", noindex=True, links=["/"]))
+    pages = {HOME: (200, html(links=["/a", "/b", "/korzina"], ld=ORG, canonical=HOME)), "https://shop.ru/korzina": closed}
+    plan, _crawl = plan_of(good_site(**pages))
+    got = item(plan, "page_noindex")
+    assert got["severity"] == "info" and got["title"] == sp.audit_pages.NOINDEX_UNLISTED_TITLE
+    assert got["fix"] == sp.audit_pages.NOINDEX_UNLISTED_FIX and got["what"].startswith(got["title"])
+

@@ -1843,7 +1843,7 @@ class Publisher:
                         "снимка сервера, восстановление поверх той же базы или простой (таймер выключали, API "
                         "остановлен, база недоступна, сломан релиз). Если это простой, снять по docs/BACKUP.md. Пока "
                         "запрет стоит, вместе со статьями ждут сводки и отчеты клиентам в Telegram, письма клиентам и "
-                        "настройка сайтов.")
+                        "настройка и правка сайтов.")
         if not self._safe_notify(message):
             report.add("alert_failed")
             print("ALERT_UNDELIVERED publisher_guard hold_since=%s" % g.hold_since.isoformat(), file=sys.stderr, flush=True)

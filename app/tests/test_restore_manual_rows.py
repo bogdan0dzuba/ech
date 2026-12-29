@@ -528,29 +528,84 @@ def test_channel_row_flagged_before_fresh_publication_is_cleared(db):
     assert row.status == "pending" and not row.restore_check and w.listed() == []
 
 
-@pytest.mark.parametrize("when", ["held", "released"])
-def test_channel_row_created_by_import_after_restore_asks_too(db, when):
-    """Статья вышла до аварии, вариант канала вернул импорт: строка новая, а пост мог уже выйти."""
+def add_variant(w, aid, channel="dzen", now=None):
+    """Импорт вернул вариант канала статье, которая уже в базе."""
+    art = w.db.get(Article, aid)
+    c.import_article(w.db, art.client_id, c.ImportedArticle(
+        slug=art.slug, title=art.title, html=art.html, content_sha256=art.content_sha256, merge_sha="b" * 40,
+        variants=(c.ImportedVariant(channel, "Анонс {{article_url}}", "d" * 64),), ymyl="нет"), now=now or w.clock())
+    w.db.commit()
+
+
+@pytest.mark.parametrize("when", ["held", "released", "import_began_before_release"])
+def test_channel_row_created_by_import_after_restore_asks_at_once(db, when):
+    """Статья вышла до аварии, вариант канала вернул импорт: строка новая, а пост мог уже выйти. Человека спрашивает
+    сам импорт: до прохода публикатора кабинет текст не выдает."""
     w = Case(db)
     aid = new_article(db, w.cid)
     assert w.take(aid)
     w.publish_by_hand(aid)
     w.clock.advance(hours=3)
     w.hold()
-    if when == "released":
-        w.release()
+    began = w.clock()
     w.clock.advance(minutes=3)
-    row = c.ImportedVariant("dzen", "Анонс {{article_url}}", "d" * 64)
-    art = db.get(Article, aid)
-    c.import_article(db, w.cid, c.ImportedArticle(slug=art.slug, title=art.title, html=art.html,
-                                                  content_sha256=art.content_sha256, merge_sha="b" * 40,
-                                                  variants=(row,), ymyl="нет"), now=w.clock())
-    db.commit()
-    assert pub(db, aid, "dzen").status == "pending"
+    if when != "held":
+        w.release()
+    add_variant(w, aid, now=began if when == "import_began_before_release" else None)
+    assert w.listed() == [("dzen", rg.ASK_MANUAL)]
     if when == "held":
         w.release()
-    else:
-        w.run(minutes=5)
+    approve_channel(w, aid)
+    assert w.text(pub(db, aid, "dzen")) == "not_pending"
+    w.decide(pub(db, aid, "dzen"), "not_published")
+    w.run(minutes=5, times=2)
+    assert w.text(pub(db, aid, "dzen")) is None and w.listed() == []
+
+
+def test_import_after_restore_does_not_ask_about_posts_that_could_not_be_out(db):
+    """Статья на сайте не выходила: пометки нет. Итога по сайту еще нет: пометка ждет, человека не зовет."""
+    w = Case(db)
+    clear, waits = new_article(db, w.cid, slug="clear"), new_article(db, w.cid, slug="waits")
+    w.hold()
+    pub(db, clear).restore_check = False  # сверка сайта: не найдено
+    db.commit()
+    w.release()
+    w.clock.advance(minutes=3)
+    add_variant(w, clear)
+    add_variant(w, waits)
+    assert w.listed() == [] and [pub(db, a, "dzen").status for a in (clear, waits)] == ["pending"] * 2
+    assert not pub(db, clear, "dzen").restore_check and pub(db, waits, "dzen").restore_check
+
+
+def test_import_after_downtime_does_not_ask(db):
+    w = Case(db)
+    aid = new_article(db, w.cid)
+    assert w.take(aid)
+    w.publish_by_hand(aid)
+    rg.check(db, w.clock())
+    w.clock.advance(hours=3)
+    assert rg.check(db, w.clock()).hold_reason == "run_gap"
+    db.commit()
+    w.release()
+    add_variant(w, aid)
+    row = pub(db, aid, "dzen")
+    assert row.status == "pending" and not row.restore_check and w.listed() == []
+
+
+def test_import_asks_only_about_its_client(db):
+    w = Case(db)
+    mine, own = new_article(db, w.cid), w.cid
+    w.cid = make_client(db, "other")
+    theirs = with_channel(w)
+    w.hold()
+    w.release()
+    for aid in (mine, theirs):  # итог по сайту есть, проход публикатора еще не дошел
+        row = pub(db, aid)
+        row.status, row.url, row.attempt_started_at, row.restore_check = "published", ART_URL, T0, False
+    db.commit()
+    add_variant(w, mine)
+    assert w.listed() == [] and pub(db, theirs, "dzen").restore_check
+    w.cid = own
     assert w.listed() == [("dzen", rg.ASK_MANUAL)]
 
 

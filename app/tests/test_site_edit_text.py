@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
+from notify_support import restore_hold
 from sqlalchemy import inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from test_publisher import SECRET
@@ -370,6 +371,21 @@ def test_check_takes_back_a_text_that_the_page_does_not_show(w):
     w.fake.before_text = w.fake.fail_one = None
     edit = w.act(se.start_check, edit)
     assert (edit.status, edit.error, raw(w)) == ("failed", "mismatch", OLD)
+
+
+def test_restored_database_stops_the_new_text_too(w):
+    """После восстановления базы из копии (Issue #1811): ни чтения, ни записи, ни возврата, ни уборки при сверке."""
+    done, waits = w.act(se.approve, offer(w)), offer(w, DRAFT.replace("Конец", "Финал"))
+    now = raw(w)
+    restore_hold(w.db)
+    for call in (lambda: read(w), lambda: offer(w), lambda: w.act(se.approve, waits), lambda: w.act(se.start_rollback, done)):
+        assert refused(call) == "restore_hold"
+    restore_hold(w.db, None)
+    w.db.execute(update(SiteEdit).where(SiteEdit.id == done.id).values(status="unknown", phase="apply"))
+    w.db.commit()
+    w.fake.text_mode, w.fake.after_read = "hidden", lambda: restore_hold(w.db)
+    edit = w.act(se.start_check, done)
+    assert (edit.status, edit.error, raw(w)) == ("unknown", "restore_hold", now)
 
 
 def test_two_rewrites_are_returned_one_by_one(w):

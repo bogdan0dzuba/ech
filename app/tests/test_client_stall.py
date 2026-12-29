@@ -682,3 +682,22 @@ def test_old_prices_are_in_queue_and_daily_summary(db):
     db.execute(update(Client).where(Client.id == cid).values(test=True))
     db.commit()
     assert client_stall.queue(db, moment) == []
+
+
+def test_old_prices_of_hidden_project_do_not_reach_team_chat(db):
+    """Скрытый проект (решение 1687): в общий чат ни строки, ни ссылки, соседняя работа уходит; в списке он остается."""
+    from test_article_prices import NEW, out, save
+
+    moment = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
+    secret, _, _ = out(db)
+    save(db, secret, NEW)
+    db.execute(update(Client).where(Client.id == secret).values(hidden=True))
+    db.commit()
+    box = Box()
+    daily(box, moment)
+    assert box.sent == [] and [x["client_id"] for x in client_stall.queue(db, moment)] == [str(secret)]
+    seen, _, _ = out(db, slug="sosed", site="https://sosed.ru")
+    save(db, seen, NEW)
+    daily(box, moment)
+    message, = box.sent
+    assert "Сделать нам: 1" in message and str(seen) in message and str(secret) not in message

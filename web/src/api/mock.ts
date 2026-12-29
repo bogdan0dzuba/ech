@@ -5452,6 +5452,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         sources: {
           goals: { ok: 4, no_data: 4, not_connected: 5 },
           indexing: { ok: 5, error: 1, no_data: 2, not_connected: 5 },
+          google_search: { ok: 4, no_data: 1, not_connected: 8 },
+          google_traffic: { ok: 2, not_connected: 11 },
           speed: { ok: 8, no_data: 2, not_connected: 3 },
         },
         publications: { statuses: { published: 19, pending: 48 }, publisher: "on" as const, restore_check: 0, alerts_overdue: 0 },

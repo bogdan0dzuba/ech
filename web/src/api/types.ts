@@ -4583,7 +4583,7 @@ export interface EngineState {
   site: Record<string, number>;
   channels: Record<string, number>;
   channels_broken: number;
-  sources: Record<"goals" | "indexing" | "speed", Record<string, number>>;
+  sources: Record<"goals" | "indexing" | "google_search" | "google_traffic" | "speed", Record<string, number>>;
   publications: { statuses: Record<string, number>; publisher: "on" | "off" | "hold"; restore_check: number; alerts_overdue: number };
   attention: Record<"unknown" | "unknown_needs_human" | "failed" | "awaiting_needs_human" | "revision_requested" | "rejected", number>;
   jobs: { total: number; known: number; last_run_at: string | null; failing: (EngineJob & { overdue: boolean })[]; silent: EngineJob[] };

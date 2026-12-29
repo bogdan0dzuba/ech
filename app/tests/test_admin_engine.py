@@ -3,12 +3,25 @@ import json
 import re
 from datetime import timedelta
 
+import pytest
 from helpers import sign_in
 from sqlalchemy import select, update
 
-from echo_api import job_health, numbers_summary
+from echo_api import google_oauth as go
+from echo_api import job_health, numbers_summary, site_health
 from echo_api.admin_engine_routes import _site_state, overview
-from echo_api.models import AppUser, Article, Client, Connection, JobHealth, Publication, Site, TgChannel, now
+from echo_api.models import (
+    AppUser,
+    Article,
+    Client,
+    Connection,
+    JobHealth,
+    Publication,
+    Site,
+    SiteMetric,
+    TgChannel,
+    now,
+)
 from echo_api.publishing import crosspost
 from echo_api.publishing.__main__ import status as publisher_status
 
@@ -60,7 +73,7 @@ def test_counts_and_nothing_about_a_client(db):
     assert result["clients"] == {"total": 2, "deleted": 0, "failed": 0}
     assert result["connections"] == {"yandex": {"active": 1, "needs_action": 0, "revoked": 0, "none": 1},
                                      "google": {"active": 0, "needs_action": 1, "revoked": 0, "none": 1}}
-    assert set(result["sources"]) == {"goals", "indexing", "speed"}  # Google не считаем (решение 110)
+    assert set(result["sources"]) == {"goals", "indexing", "google_search", "google_traffic", "speed"}
     assert result["publications"]["statuses"] == {"published": 1, "pending": 1, "failed": 1, "unknown": 1}
     assert result["publications"]["alerts_overdue"] == 0  # только что: таймер еще доставит
     assert result["attention"]["failed"] == 1 and result["attention"]["unknown_needs_human"] == 1
@@ -82,6 +95,9 @@ def test_numbers_match_server_verify(db, capsys):
               for name, rest in (line.strip().split(": ", 1) for line in lines[start + 1:-1])}
     for key, group in (("goals", "metrika"), ("indexing", "webmaster"), ("speed", "pagespeed")):
         assert result["sources"][key] == totals[group], key
+    # у Google «не подключено» названо своим словом, `numbers` пишет его как no_data
+    for key, group in (("google_search", "gsc"), ("google_traffic", "ga4")):
+        assert sum(result["sources"][key].values()) == sum(totals[group].values()), key
     assert "clients=%d" % result["clients"]["total"] in lines[0]
     assert "known=%d/%d" % (result["jobs"]["known"], result["jobs"]["total"]) in lines[-1]
     assert "failing=client_mail/3/TimeoutError" in lines[-1]
@@ -98,6 +114,26 @@ def test_numbers_match_server_verify(db, capsys):
     assert "restore_check %d" % result["publications"]["restore_check"] in printed
     for name, n in result["attention"].items():
         assert "attention_%s %d" % (name, n) in printed
+
+
+@pytest.mark.parametrize("error,age_days,state", [("forbidden", 0, "error"), ("no_rows", 0, "ok"), (None, 0, "ok"),
+                                                  (None, 5, "stale")])
+def test_google_collect_state_without_numbers(db, error, age_days, state):
+    """Числа Google скрыты (решение 110), а сбой и остановка сбора видны, даже когда прежние числа есть."""
+    a, _ = _seed(db)
+    site = db.scalar(select(Site).where(Site.client_id == a.id))
+    site.gsc_site_url = "sc-domain:secret-site.test"
+    db.add(Connection(client_id=a.id, provider="google", provider_uid="g", status="active", scopes=go.GSC_SCOPE))
+    seen = now() - timedelta(days=age_days)
+    db.add(SiteMetric(client_id=a.id, source="google_search", subject=site_health.subject_of("google_search", site),
+                      status="error" if error else "ok", error=error, data={"clicks": 7654321},
+                      period_from=seen - timedelta(days=30), period_to=seen - timedelta(days=3), fetched_at=seen,
+                      attempted_at=seen))
+    db.commit()
+    result = overview(db)
+    assert result["sources"]["google_search"] == {state: 1, "no_data": 1}  # у второго клиента нет сайта
+    assert result["sources"]["google_traffic"] == {"not_connected": 1, "no_data": 1}
+    assert "7654321" not in json.dumps(result)
 
 
 def test_deleted_project_is_counted_apart(db):

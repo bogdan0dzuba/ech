@@ -17,7 +17,8 @@ const SITE = [
   ["no_site", "сайт не указан"],
 ] as const;
 const CHANNELS = [["tg", "Telegram"], ["vk", "ВКонтакте"], ["threads", "Threads"]] as const;
-const SOURCES = [["goals", "Метрика"], ["indexing", "Вебмастер"], ["speed", "Скорость сайта"]] as const;
+const SOURCES = [["goals", "Метрика"], ["indexing", "Вебмастер"], ["google_search", "Google Search Console"],
+  ["google_traffic", "Google Analytics"], ["speed", "Скорость сайта"]] as const;
 const SOURCE_STATES = [
   ["ok", "собираются"],
   ["stale", "устарели"],
@@ -140,7 +141,7 @@ function State({ s }: { s: EngineState }) {
       </Card>
       <Card title="Сбор данных">
         <Rows rows={SOURCES.map(([code, name]) => [name, listed(s.sources[code], SOURCE_STATES)] as const)} />
-        <p className="muted small">Числа Google видит только клиент, здесь их нет.</p>
+        <p className="muted small">Числа Google видит только тот, кто ведет сайт: здесь только идет ли сбор.</p>
       </Card>
       <Card title="Публикации">
         <Rows rows={[

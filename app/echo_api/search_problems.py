@@ -238,8 +238,11 @@ def _removed(db: Session, site_id, events: WmSnapshot, at: datetime) -> dict:
 
 def words(engine: str, code: str) -> tuple[str, str]:
     """Название причины и что с ней делать."""
-    if engine != YANDEX:
-        return (GOOGLE_TEXTS if engine == GOOGLE else SITE_TEXTS)[code]
+    if engine == SITE:  # после отката в базе может лежать причина более новой версии
+        return SITE_TEXTS.get(code, ("Нашли ошибку на странице сайта",
+                                     "Откройте страницу и проверьте, что она работает."))
+    if engine == GOOGLE:
+        return GOOGLE_TEXTS[code]
     said = wm_texts.reason(code[len(REMOVED):]) if code.startswith(REMOVED) else wm_texts.problem(code)
     return said["title"], said["text"]
 

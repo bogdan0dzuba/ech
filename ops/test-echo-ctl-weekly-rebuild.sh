@@ -7,7 +7,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 LOG=$T/ctl.log
 eval "$(grep -E '^(log|die)\(\) \{' "$here/echo-ctl")"   # настоящие: log пишет и в stderr, то есть в канал SSH
-eval "$(sed -n '/^weekly_rebuild() {/,/^}/p; /^load_token_env() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^schema_state() {/,/^}/p; /^schema_gate() {/,/^}/p; /^weekly_rebuild() {/,/^}/p; /^load_token_env() {/,/^}/p' "$here/echo-ctl")"
 KEY=$(printf 'k%.0s' {1..43}); ETC=$T/etc; mkdir "$ETC"; printf 'TOKEN_ENC_KEY=%s\n' "$KEY" > "$ETC/token.env"
 [[ "$(type -t log)$(type -t die)$(type -t weekly_rebuild)" == functionfunctionfunction ]] || fail "функции не найдены в echo-ctl"
 

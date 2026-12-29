@@ -146,6 +146,9 @@ import {
   type TelegramAccess,
   type TelegramConfirm,
   type TelegramPending,
+  type DzenCheck,
+  type DzenSetup,
+  type DzenSteps,
   type DzenAccess,
   type DzenFeed,
   type ThreadsAccess,
@@ -2233,7 +2236,25 @@ export function normalizeTeamAlertCode(raw: unknown): TeamAlertCode {
 /** Канал в Дзене: адрес уходит в href, поэтому только https://dzen.ru/. */
 export function normalizeDzen(raw: unknown): DzenAccess {
   const r = asObj(raw);
-  return { url: typeof r.url === "string" && r.url.startsWith("https://dzen.ru/") ? r.url : null, telegram: strOrNull(r.telegram) };
+  return { url: typeof r.url === "string" && r.url.startsWith("https://dzen.ru/") ? r.url : null, telegram: strOrNull(r.telegram), setup: normalizeDzenSetup(r.setup ?? {}), ...(r.check ? { check: normalizeDzenCheck(r.check) } : {}) };
+}
+
+function normalizeDzenSetup(raw: unknown): DzenSetup {
+  const r = asObj(raw);
+  return {
+    site: strOrNull(r.site), via: r.via === "blog" || r.via === "plugin" || r.via === "manual" ? r.via : null,
+    tag: strOrNull(r.tag), tag_seen_at: strOrNull(r.tag_seen_at), site_confirmed: r.site_confirmed === true,
+    subscribers: typeof r.subscribers === "number" ? r.subscribers : null,
+    status: r.status === "sent" || r.status === "accepted" || r.status === "rejected" ? r.status : null, status_at: strOrNull(r.status_at),
+  };
+}
+
+function normalizeDzenCheck(raw: unknown): DzenCheck {
+  const r = asObj(raw);
+  return {
+    found: r.found === "seen" || r.found === "absent" ? r.found : "no_data",
+    problem: r.problem === "no_plugin" || r.problem === "no_access" || r.problem === "paused" || r.problem === "forbidden" || r.problem === "failed" || r.problem === "busy" ? r.problem : null,
+  };
 }
 
 const FEED_STATES: DzenFeed["state"][] = ["ok", "blog_wait", "not_found", "broken", "no_data", "no_site", "cyrillic"];
@@ -4706,6 +4727,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return { disconnected: r.disconnected === true };
     },
     getVkAccess: async () => normalizeVk(await must<unknown>("GET", "/api/connections/vk")),
+    saveDzenTag: async (tag, site) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen/tag", { tag, site })),
+    checkDzenTag: async () => normalizeDzen(await must<unknown>("POST", "/api/connections/dzen/tag/check")),
+    saveDzenSteps: async (steps: DzenSteps) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen/steps", steps)),
     getDzenAccess: async () => normalizeDzen(await must<unknown>("GET", "/api/connections/dzen")),
     saveDzenAccess: async (url: string) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen", { url })),
     removeDzenAccess: async () => normalizeDzen(await must<unknown>("DELETE", "/api/connections/dzen")),

@@ -42,6 +42,7 @@ import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource,
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   type AnalysisStage,
+  type DzenSetup,
   type AnalysisState,
   ApiRequestError,
   type AdminBaseline,
@@ -1587,7 +1588,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   let demoAutoAccept = false;
   const demoMarks: Record<string, Pick<AdminClient, "test" | "test_tag" | "archived" | "hidden">> = {};
   const dzenUrls = new Map<string, string>();
-  const dzenView = () => ({ url: dzenUrls.get(telegramKey()) ?? null, telegram: telegramStates.get(telegramKey())?.channel ?? null });
+  const dzenSetups = new Map<string, DzenSetup>();
+  const dzenSetup = (): DzenSetup => dzenSetups.get(telegramKey()) ?? { site: "blog.example.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: false, subscribers: null, status: null, status_at: null };
+  const dzenView = () => ({ url: dzenUrls.get(telegramKey()) ?? null, telegram: telegramStates.get(telegramKey())?.channel ?? null, setup: dzenSetup() });
   const vkStates = new Map<string, import("./types").VkAccess>();
   const vkEmpty = (): import("./types").VkAccess => ({
     status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null,
@@ -4052,12 +4055,33 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       dzenUrls.delete(telegramKey());
+      dzenSetups.delete(telegramKey());
+      return dzenView();
+    },
+    async saveDzenTag(tag) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!/^<meta\s+name="zen-verification"\s+content="[\w=+/.:-]{6,200}"\s*\/?>$/i.test(tag)) throw new ApiRequestError("bad_tag", 422);
+      dzenSetups.set(telegramKey(), { ...dzenSetup(), tag, tag_seen_at: null, site_confirmed: false });
+      return { ...dzenView(), check: { found: "absent" as const, problem: null } };
+    },
+    async checkDzenTag() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      dzenSetups.set(telegramKey(), { ...dzenSetup(), tag_seen_at: new Date().toISOString() });
+      return { ...dzenView(), check: { found: "seen" as const, problem: null } };
+    },
+    async saveDzenSteps({ status, ...rest }) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const said = status === undefined ? {} : { status: status === "none" ? null : status, status_at: status === "none" ? null : new Date().toISOString() };
+      dzenSetups.set(telegramKey(), { ...dzenSetup(), ...rest, ...said });
       return dzenView();
     },
     async getDzenFeed() {
       need();
       if (state.scenario === "failing") throw new ApiRequestError("busy", 503);
-      return { feed: "https://blog.example.ru/dzen.xml", managed: true, plugin: false, state: "ok", items: 4, recent: 4, bad: 0, ready: false, need: { items: 10, recent: 3, subscribers: 10 } };
+      return { feed: "https://blog.example.ru/dzen.xml", managed: true, plugin: false, state: "ok", items: 10, recent: 4, bad: 0, ready: true, need: { items: 10, recent: 3, subscribers: 10 } };
     },
     async connectVk(input) {
       need();

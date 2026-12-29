@@ -10,6 +10,7 @@ from datetime import datetime
 from sqlalchemy import String, cast, select
 from sqlalchemy.orm import Session
 
+from echo_api import dzen_setup
 from echo_api.models import Article, ArticleVariant, AuditLog, ChannelAutopost, Client, Publication, Site
 
 from .content import HANDED, published_file_gone
@@ -74,6 +75,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
             return True
         return page.published_at is not None and page.published_at >= max(since[channel], now - WINDOW)
 
+    copied = client.dzen_url is not None and not dzen_setup.accepted(db, db.get_one(Client, client_id))  # Дзен берет посты из Telegram
     out = {}
     for art in arts:
         site = _row(pubs.get((art.id, "site")))
@@ -89,6 +91,6 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
                     "approved" if var.approved_sha256 == var.content_sha256 else "waits"
             if state is not None:
                 marks.append({"channel": channel, "state": state,
-                              "to_dzen": channel == "tg" and client.dzen_url is not None})
+                              "to_dzen": channel == "tg" and copied})
         out[art.id] = marks
     return out

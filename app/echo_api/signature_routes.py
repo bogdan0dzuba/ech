@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from echo_api.api_routes import Current, current
 from echo_api.articles_routes import _hold_owner, post_editor
 from echo_api.database import get_db
-from echo_api.models import Client, Site, now
+from echo_api.models import Site, now
 from echo_api.publishing import crosspost, post_calls
 from echo_api.publishing.content import audit
 from echo_api.route_tools import reply
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/signatures")
 
 def _view(db: Session, client_id) -> dict:
     """Сети, куда посты уходят сами, и те, где подписи уже сохранены. every 0: ставится только вручную."""
-    copied = db.scalar(select(Client.dzen_url).where(Client.id == client_id)) is not None
+    copied = crosspost.dzen_copies(db, client_id)
     out = []
     for channel in crosspost.CHANNELS:
         have, rule = post_calls.templates(db, client_id, channel), post_calls.rule(db, client_id, channel)

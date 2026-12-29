@@ -4,7 +4,7 @@
 Прежний код столбцов не знает: общий призыв он поставит в каждый пост, а версии ждут «Утвердить», как и раньше.
 
 Revision ID: 0186
-Revises: 0182
+Revises: 0183
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0186'
-down_revision: Union[str, Sequence[str], None] = '0182'
+down_revision: Union[str, Sequence[str], None] = '0183'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -462,6 +462,14 @@ def _broken(db: Session, client_id, channel: str) -> bool:
                                                    model.status == "needs_action")) is not None
 
 
+def dzen_copies(db: Session, client_id) -> bool:
+    """Дзен повторяет посты Telegram: канал есть, а ленту статей он еще не принял."""
+    from echo_api import dzen_setup  # по месту: он сам читает подключение публикации
+
+    client = db.get(Client, client_id)
+    return client is not None and client.dzen_url is not None and not dzen_setup.accepted(db, client)
+
+
 def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
     """Анонсы статьи для карточки: только каналы, где анонс уже есть, уйдет сам или снят клиентом.
     state: planned (уйдет после выхода статьи), declined, no_text (собрать не из чего), publishing, published, failed,
@@ -469,7 +477,7 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
     cover: слова на картинке поста. waits_channel: анонс ждет починки подключения. call: призыв клиента, он уже стоит в body (post_calls.py);
     null: отказов и постов без текста он не касается. to_dzen: Синхробот Дзена повторит этот пост."""
     out = []
-    copied = db.scalar(select(Client.dzen_url).where(Client.id == art.client_id)) is not None
+    copied = dzen_copies(db, art.client_id)
     for channel in CHANNELS:
         pub = _own_row(db, art, channel)
         var = db.get(ArticleVariant, pub.variant_id) if pub is not None else None
@@ -490,7 +498,7 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
         call = size = None
         if body is not None:
             body, call = _with_call(db, art, body, channel, pub if state in ("publishing", "published", "unknown") else None)
-            size = _size(db, art, body, channel)
+            size = _size(db, art, body, channel, copied)
         out.append({"channel": channel, "state": state, "body": body, "url": url, "call": call, "size": size,
                     "to_dzen": channel == "tg" and copied and body is not None,
                     "cover": covers.shown(var.cover) if var is not None and body and var.picture_id is None else None,
@@ -504,14 +512,13 @@ def long_post(body: str, channel: str, to_dzen: bool) -> bool:
     return channel == "tg" and (to_dzen or announce.utf16(body) > announce.LIMITS["tg"])
 
 
-def _size(db: Session, art: Article, body: str, channel: str) -> dict | None:
+def _size(db: Session, art: Article, body: str, channel: str, copied: bool) -> dict | None:
     """Длина поста вместе с призывом и ссылкой и предел: {now, max}. None: адрес статьи не подходит, поста не будет."""
     try:
         link = sample_link(db, art, channel)
     except VariantError:
         return None
     now = post_calls.size(body.replace(announce.ARTICLE_URL_MARK, link), channel, link)
-    copied = channel == "tg" and db.scalar(select(Client.dzen_url).where(Client.id == art.client_id)) is not None
     return {"now": now, "max": telegram_publisher.MAX_TEXT if long_post(body, channel, copied) else announce.LIMITS[channel]}
 
 

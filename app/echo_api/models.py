@@ -2304,6 +2304,28 @@ class PostCall(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class DzenSetup(Base):
+    """Подключение Дзена по шагам (dzen_setup.py, миграция 0183): метатег из Студии, подписчики и ответ Дзена со слов
+    клиента. host: имя сайта, к которому это относится."""
+
+    __tablename__ = "dzen_setup"
+    __table_args__ = (
+        CheckConstraint("feed_status IN ('sent', 'accepted', 'rejected')", name="ck_dzen_setup_feed_status"),
+        CheckConstraint("subscribers >= 0", name="ck_dzen_setup_subscribers"),
+        CheckConstraint("(feed_status IS NULL) = (feed_status_at IS NULL)", name="ck_dzen_setup_feed_status_at"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    tag_code: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    tag_seen_at: Mapped[datetime | None] = _ts(nullable=True)  # последний раз видели метатег на главной
+    site_confirmed_at: Mapped[datetime | None] = _ts(nullable=True)
+    subscribers: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    feed_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    feed_status_at: Mapped[datetime | None] = _ts(nullable=True)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 class Publication(Base):
     """Одна строка на статью и канал. Машина состояний: docs/ARCHITECTURE.md, «Публикация без дублей»."""
 

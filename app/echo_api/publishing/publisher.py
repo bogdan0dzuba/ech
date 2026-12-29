@@ -43,7 +43,7 @@ import uuid
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import and_, case, distinct, func, not_, or_, select, text, update
@@ -72,7 +72,17 @@ from echo_api.models import (
     Site,
 )
 
-from . import crosspost, live_page, media, pictures, post_calls, prices, restore_guard, service_publication
+from . import (
+    crosspost,
+    live_page,
+    media,
+    own_links,
+    pictures,
+    post_calls,
+    prices,
+    restore_guard,
+    service_publication,
+)
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -92,6 +102,8 @@ from .base import (
 )
 from .channels import blog_target
 from .content import (
+    DEAD_LINK,
+    DEAD_LINK_STOP,
     MERGE_STOPPED,
     MERGE_TRIES,
     audit,
@@ -106,11 +118,15 @@ from .mdrender import render_markdown
 from .repo_format import too_heavy
 
 STALE_AFTER = timedelta(minutes=10)
+_WAITS_SINCE = re.compile(DEAD_LINK + r": с (\d{4}-\d\d-\d\d) ")
 _MEDIA_STEM = re.compile(r"([A-Za-z0-9._-]+)\.media/")  # каталог картинок статьи в ссылках markdown (importer)
 RECONCILE_DELAY = timedelta(seconds=RECONCILE_MIN_DELAY)
 RECONCILE_BACKOFF = timedelta(minutes=30)
 PAGE_RETRY = timedelta(hours=1)
 MAX_PAGE_CHECKS = 24  # проверок страницы статьи раз в час днем (publish_pace.send_time) до failed с оповещением
+# ссылка статьи на страницу своего сайта, которой нет (решение 1951): статья ждет, пока страница откроется
+LINK_RETRY = timedelta(hours=3)
+LINK_MAX = timedelta(days=7)  # ждет дольше: failed, решает человек
 MAX_ATTEMPTS = 3          # попыток всего на строку до failed (первая и два повтора после NotSent)
 MAX_AUTO_FROM_UNKNOWN = 1  # автоповторов после сверки not_found на строку; дальше решает человек
 # в пределе считаются попытки за сутки, после которых пост вышел или мог выйти: failed тоже, если строка была в unknown
@@ -183,6 +199,10 @@ AWAITING_ALERTS = {
     "blog_not_live_48h": "статья передана в блог 48 часов назад, страницы на поддомене нет: проверьте доставку блогов",
     "blog_mismatch_48h": "статья передана в блог 48 часов назад, страница открывается, но заголовок или начало текста не "
                          "совпали с нашей статьей: проверьте страницу",
+    DEAD_LINK: "статья ссылается на страницу сайта, которой нет: сама выйдет, когда страница откроется, или исправьте "
+               "ссылку в тексте",
+    DEAD_LINK_STOP: "статья 7 суток ждала страницу сайта, на которую ссылается: исправьте ссылку в тексте или верните "
+                    "страницу и повторите",
     "blog_target_gone": "статья ждала страницы в блоге, но блог выключен, не подтвержден или сменил имя: решите судьбу статьи",
 }  # строки awaiting с открытым PR (предел одновременно открытых)
 BLOG_LATE = ("blog_not_live_48h", "blog_mismatch_48h")  # страница блога не подтверждена за 48 часов
@@ -311,7 +331,7 @@ def _run_lock_held(conn) -> bool:
 class Publisher:
     def __init__(self, sessions, source, notifier=stderr_notifier, *, secret: bytes, clock=utcnow, page_ok=None,
                  max_claims_per_client: int = 10, single_run: bool = True, heartbeat_every: float = HEARTBEAT_EVERY,
-                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN, live_check=None,
+                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN, live_check=None, dead_link=None,
                  run_gap: timedelta | None = restore_guard.RUN_GAP):
         """sessions: фабрика Session; source.get(db, client_id, channel) -> ChannelAdapter | None;
         page_ok(url) -> bool: страница статьи отвечает 200 (раздел 14.6) до публикации варианта в канал;
@@ -327,6 +347,7 @@ class Publisher:
         self._page_ok = page_ok
         self._live = live_check or live_page.check  # (url, title, fragment) -> ok | not_found | not_ready | mismatch
         self._live_injected = live_check is not None  # тесты: подмена проверки и для блога
+        self._dead_link = dead_link or own_links.first_dead  # ([адреса], fetcher_factory) -> адрес, которого нет, или ""
         self._max_claims = max_claims_per_client
         self._single_run = single_run
         self._heartbeat_every = heartbeat_every
@@ -911,6 +932,46 @@ class Publisher:
         if host and not self._live_injected:
             return live_page.check(url, fetcher_factory=self._own_blog_fetcher(host)) == live_page.OK
         return bool(self._page_ok(url))
+
+    def _dead_own_link(self, c) -> str:
+        """Страница своего сайта, на которую ведет статья и которой нет (решение 1951), или пусто."""
+        dead = self._ask_own_links(c)
+        if not dead:  # ждать больше нечего: недоставленное оповещение о ссылке стало бы рассказом о сбое, которого не было
+            with self._sessions() as db, db.begin():
+                db.execute(update(Publication).where(
+                    Publication.id == c.publication_id, Publication.attempt_id == c.attempt_id,
+                    Publication.last_reason.startswith(DEAD_LINK + ": ")).values(last_reason="", alert_pending=False))
+        return dead
+
+    def _ask_own_links(self, c) -> str:
+        with self._sessions() as db:
+            site_url = db.scalar(select(Site.url).where(Site.client_id == c.client_id)) or ""
+            target = db.scalar(select(Publication.target).where(Publication.id == c.publication_id))
+        blog = self._blog_current(c.client_id, target) if (target or "").startswith("blog:") else ""
+        urls = own_links.of(c.item.body, c.item.slug, site_url, blog)
+        if not urls:
+            return ""
+        return self._dead_link(urls, self._own_blog_fetcher(blog) if blog else None)
+
+    def _wait_for_link(self, c: Claimed, dead: str, report: RunReport) -> str:
+        """Запрос на площадку не уходил: строка такая, как до захвата, иначе она занимала бы место в суточном пределе.
+        Разовый 404 бывает во время выкладки сайта, поэтому команде пишем со второй проверки. Срок идет с первой (ее день
+        стоит в причине) и общий на все ссылки статьи: мертвые страницы могут отвечать через раз. Сбрасывает его новый
+        текст (content.forget_dead_link)."""
+        with self._sessions() as db:
+            reason = db.scalar(select(Publication.last_reason).where(Publication.id == c.publication_id)) or ""
+        now = self._clock()
+        before = _WAITS_SINCE.match(reason)
+        since, checks = (before[1], c.page_checks + 1) if before else (_day(now), 1)
+        same = dict(target=c.prev_target, reconcile_after=c.prev_reconcile_after, page_checks=checks,
+                    attempt_started_at=c.prev_attempt_started_at, attempt_sha256=c.prev_attempt_sha256)
+        report.add("dead_link")
+        if date.fromisoformat(_day(now)) - date.fromisoformat(since) >= LINK_MAX:
+            return self._outcome(c, "failed", report, last_reason=("%s: %s" % (DEAD_LINK_STOP, dead))[:300],
+                                 needs_human=True, **same)
+        return self._outcome(c, "pending", report, last_reason=("%s: с %s %s" % (DEAD_LINK, since, dead))[:300],
+                             attempt_id=None, not_before=now + LINK_RETRY, **same,
+                             **(raise_alert(c.attempt_id, now=now) if checks == 2 else {}))
 
     def _follow_blog(self, pub, art, now, report) -> None:
         """Строка блога на поддомене в выгрузке (Issue #620, A12-02): страницу собирает доставка из html этой статьи в базе.
@@ -1603,6 +1664,15 @@ class Publisher:
                              last_reason="article_page_not_ok")
                 report.add("page_not_ok")
                 return "pending"
+        else:
+            try:
+                dead = self._dead_own_link(c)
+            except Exception as e:  # noqa: BLE001 - сбой самой проверки статью не держит
+                print("link_check_error %s" % type(e).__name__, file=sys.stderr)
+                report.add("link_check_error")
+                dead = ""
+            if dead:
+                return self._wait_for_link(c, dead, report)
         # Повторно после сверки прошлой попытки и проверки страницы, прямо перед отправкой.
         with self._sessions() as db:
             current = self._current(db, c.client_id, c.channel, adapter)
@@ -1787,8 +1857,10 @@ class Publisher:
         fails_in_row = 0
         for (pub_id, client_id, status, reason, channel, client_slug, article_slug, auto_retries, attempt_id, since,
              tries, site_url) in rows:
-            if status == "awaiting" or reason in AWAITING_ALERTS:
-                what = AWAITING_ALERTS.get(reason, "ждет слияния PR в репозитории сайта")
+            code, _, page = (reason or "").partition(": ")  # у dead_link после кода стоит адрес страницы
+            where = ("Страница", page.split(" ")[-1]) if code in (DEAD_LINK, DEAD_LINK_STOP) else ("Причина", reason or "нет данных")
+            if status == "awaiting" or code in AWAITING_ALERTS:
+                what = AWAITING_ALERTS.get(code, "ждет слияния PR в репозитории сайта")
             elif status == "unknown":
                 what = "результат неизвестен, пост мог выйти; повтор только после сверки или решения человека (админка, «Ждет решения»)"
             elif status == "failed":
@@ -1807,7 +1879,7 @@ class Publisher:
             else:
                 what = status
             message = publication_alert(client_id, alert_sites.site_name(site_url, client_slug), article_slug, channel,
-                                        what, ("Причина", reason or "нет данных"))
+                                        what, where)
             now = self._clock()
             if not self._safe_notify(message):
                 fails_in_row += 1

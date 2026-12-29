@@ -28,6 +28,7 @@ import uuid
 from collections import Counter
 from datetime import timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -447,7 +448,7 @@ class _Desk:
         if self.rules is None:
             return "no" if self.no_rules == "no_redirects" else "unknown"
         try:
-            return "yes" if redirects.leads(*self.rules, _path(address)) else "no"
+            return "yes" if redirects.leads(*self.rules, _path(address), urlsplit(address).hostname) else "no"
         except RedirectsError:
             return "unknown"
 

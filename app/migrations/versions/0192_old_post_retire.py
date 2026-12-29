@@ -5,7 +5,7 @@
 статьи из кабинета после этого нельзя, на сайтах их возвращают в админке WordPress (docs/PAGE-EDIT.md).
 
 Revision ID: 0192
-Revises: 0188
+Revises: 0190
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -15,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0192'
-down_revision: Union[str, Sequence[str], None] = '0188'
+down_revision: Union[str, Sequence[str], None] = '0190'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

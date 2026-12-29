@@ -645,7 +645,7 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host, info=None, dates=None, o
         if response.truncated:
             complete = False  # карта обрезана по LIMIT_SITEMAP: адреса после обреза не прочитаны
         text = response.text
-        if dates is not None and not _MAP.search(text):
+        if not _MAP.search(text):
             complete = False  # ответ 200, а внутри не карта: заглушка или страница ошибки
         # линейный разбор без регулярных выражений
         locs = [(x, "") for x in iter_locs(text, cap * 3)] if dates is None else _dated_locs(text, cap * 3)
@@ -659,6 +659,8 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host, info=None, dates=None, o
                 else:
                     complete = False
             continue
+        if len(locs) >= cap * 3:
+            complete = False  # разбор остановлен на пределе тегов loc: остаток карты не прочитан
         cut = set()
         for loc, day in locs:
             n = normalize(address, loc, hosts, home_host, cut=cut)
@@ -826,6 +828,9 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             probe_result = {**probe_result, "lastmod": lastmod}
     # что объявлено в карте: только по полностью прочитанной карте можно сказать «страницы в карте нет»
     listed = {_page_key(u) for u in sitemap_list} if sitemap_list and sitemap_info.get("complete") else None
+    robots_maps = (probe_result.get("robots") or {}).get("sitemaps") or ()
+    if listed is not None and not dates and any(_page_key(x) != _page_key(sitemap["url"]) for x in robots_maps):
+        listed = None  # карт несколько, а читается только первая
     entries = sitemap.get("entries") if isinstance(sitemap.get("entries"), int) else 0
     known = _reorder(order, known, probe_result)
     captures, captured_chars, reordered = [], 0, False

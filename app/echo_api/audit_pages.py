@@ -137,13 +137,15 @@ PAGE_CHECK_IDS = tuple(c[0] for c in PAGE_CHECKS)
 assert len(PAGE_CHECKS) == 14
 
 # noindex у страниц, которых нет в карте сайта: вход, корзина, согласия. Сайт сам не зовет их в поиск, это не поломка,
-# а справка без снижения оценки. Хоть одна такая страница в карте (или карта не прочитана целиком): предупреждение.
+# а справка без снижения оценки. Хоть одна такая страница в карте (или карта не прочитана целиком), или закрыта больше
+# чем NOINDEX_NOTICE_SHARE проверенных страниц (плагины сами убирают noindex из карты): предупреждение.
+NOINDEX_NOTICE_SHARE = 0.25
 NOINDEX_UNLISTED_TITLE = "Закрыты от индексации и не входят в карту сайта"
 NOINDEX_UNLISTED_FIX = ("Обычно так и задумано (вход в кабинет, корзина, служебные страницы). Если какая-то из них "
                         "должна быть в поиске, убрать noindex и добавить ее в карту сайта.")
 
 
-def _is_notice(issue):
+def is_notice(issue):
     return issue["id"] == "page_noindex" and issue["severity"] == INFO
 
 
@@ -173,7 +175,7 @@ def analyze(pages, cap=MAX_URLS_PER_ISSUE):
                 bad.append(_short_path(p["url"]))
                 unlisted = unlisted and p.get("in_sitemap") is False
         if bad:
-            if cid == "page_noindex" and unlisted:
+            if cid == "page_noindex" and unlisted and len(bad) <= seen * NOINDEX_NOTICE_SHARE:
                 sev, title, fix = INFO, NOINDEX_UNLISTED_TITLE, NOINDEX_UNLISTED_FIX
             issues.append({"id": cid, "title": title, "severity": sev, "count": len(bad), "of": seen,
                            "pages": bad[:cap], "fix": fix})
@@ -238,7 +240,7 @@ def seo_score(checks, pages):
     page_pen, kinds = 0.0, 0
     if got:
         for i in pages.get("issues", []):
-            if _is_notice(i):
+            if is_notice(i):
                 continue
             share = i["count"] / max(1, i.get("of") or got)
             page_pen += PAGE_PENALTY[i["severity"]] * min(1.0, 0.4 + 0.6 * share)
@@ -285,6 +287,6 @@ def top_problems(shown_checks, page_issues):
     """До 3 самых заметных проблем из тех, что показываются посетителю (в открытой части скрытое не раскрывается)."""
     items = [{"id": c["id"], "title": c["title"], "severity": c.get("severity") or severity_of_weight(c["weight"]),
               "w": c["weight"]} for c in shown_checks if c["status"] == "problem"]
-    items += [{"id": i["id"], "title": i["title"], "severity": i["severity"], "w": 3} for i in page_issues if not _is_notice(i)]
+    items += [{"id": i["id"], "title": i["title"], "severity": i["severity"], "w": 3} for i in page_issues if not is_notice(i)]
     items.sort(key=lambda x: (SEV_RANK[x["severity"]], -x["w"]))
     return [{"id": x["id"], "title": x["title"], "severity": x["severity"]} for x in items[:3]]

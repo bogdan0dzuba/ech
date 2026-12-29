@@ -124,7 +124,8 @@ def test_preview_summary_does_not_reveal_hidden_checks():
 def test_noindex_outside_the_sitemap_is_a_notice_without_penalty():
     """Вход и согласия закрыты нарочно и в карте не числятся: справка. Страница из карты или неизвестная карта: предупреждение."""
     def one(*pages):
-        return next(i for i in ap.analyze(list(pages)) if i["id"] == "page_noindex")
+        rest = [pg(n, in_sitemap=True) for n in range(20, 30)]
+        return next(i for i in ap.analyze([*pages, *rest]) if i["id"] == "page_noindex")
 
     notice = one(pg(1, noindex=True, in_sitemap=False), pg(2, noindex=True, in_sitemap=False), pg(3, in_sitemap=True))
     assert notice["severity"] == "info" and notice["count"] == 2 and notice["title"] == ap.NOINDEX_UNLISTED_TITLE
@@ -137,8 +138,9 @@ def test_noindex_outside_the_sitemap_is_a_notice_without_penalty():
     assert {i["id"]: i["severity"] for i in other["pages"]["issues"]} == {"title_missing": "error", "canonical_missing": "info"}
     assert ac.summary(other, True)["scores"]["seo"]["value"] == 90
 
-    for in_sitemap, value, warnings, top in ((False, 100, 0, []), (True, 96, 1, ["page_noindex"])):
-        report = ac.build(PROBE, crawl=crawl_of([pg(0, in_sitemap=True), pg(1, noindex=True, in_sitemap=in_sitemap)]))
+    for in_sitemap, value, warnings, top in ((False, 100, 0, []), (True, 97, 1, ["page_noindex"])):
+        rest = [pg(n, in_sitemap=True) for n in range(2, 8)]
+        report = ac.build(PROBE, crawl=crawl_of([pg(0, in_sitemap=True), pg(1, noindex=True, in_sitemap=in_sitemap), *rest]))
         summary = ac.summary(report, True)
         assert summary["scores"]["seo"]["value"] == value, in_sitemap
         assert summary["counts"]["warnings"] == warnings
@@ -155,3 +157,13 @@ def test_missing_h1_on_a_partly_read_page_is_no_data():
     assert ids(h1=0, js_shell=True) == [] and "h1_missing" not in ids(h1=0, status=404)
     # найденный h1 на обрезанной странице это данные: страница входит в число проверенных
     assert ap.analyze([pg(1, h1=0), pg(2, truncated=True)])[0]["of"] == 2
+
+
+def test_many_closed_pages_outside_the_sitemap_stay_a_warning():
+    """Плагины убирают noindex из карты сами: закрыто больше четверти сайта, значит это не служебные страницы."""
+    def severity(closed, total):
+        pages = [pg(n, noindex=n < closed, in_sitemap=n >= closed) for n in range(total)]
+        return next(i["severity"] for i in ap.analyze(pages) if i["id"] == "page_noindex")
+
+    assert severity(2, 8) == "info" and severity(3, 8) == "warning" and severity(99, 100) == "warning"
+

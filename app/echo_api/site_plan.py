@@ -992,7 +992,9 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None, 
     partial = crawl.get("stop") is not None
     complete_run = status == "ok" and crawl_ok and not partial
     baseline = (site_plan_changes.snapshot(items, coverage, checked_at, site_url, known=[_short(p["url"]) for p in site.pages],
-                                           read=[_short(p["url"]) for p in site.got if _has_html(p)]) if complete_run else None)
+                                           read=[_short(p["url"]) for p in site.got
+                                                 if _has_html(p) and not (p.get("truncated") and not p.get("h1"))])
+                if complete_run else None)
     for it in items:
         it["prompt"] = agent_prompt(it, site_url)
         it.pop("_keys", None)

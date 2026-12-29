@@ -451,3 +451,14 @@ def test_pages_know_whether_the_sitemap_declares_them():
     half = dict(pages, **{"https://shop.ru/sitemap.xml": (200, [], part), "https://shop.ru/1.xml": (200, [], sm),
                           "https://shop.ru/2.xml": (500, [], "")})
     assert set(got(half).values()) == {None}
+    # вложенная карта ответила заглушкой с кодом 200: ее адресов мы не видели
+    stub = dict(half, **{"https://shop.ru/2.xml": (200, [], "<html>ой</html>")})
+    assert set(got(stub).values()) == {None}
+    # разбор остановился на пределе тегов loc (карта с картинками): остаток не прочитан
+    huge = "<urlset><url><loc>https://shop.ru/</loc></url>%s</urlset>" % ("<url><loc>https://other.ru/i</loc></url>" * 3000)
+    assert set(got(dict(pages, **{"https://shop.ru/sitemap.xml": (200, [], huge)})).values()) == {None}
+    # в robots.txt две карты, а читается первая: «вне карты» утверждать нельзя; та же карта под www не в счет
+    for maps, known in ((["https://shop.ru/sitemap.xml", "https://shop.ru/second.xml"], False),
+                        (["https://www.shop.ru/sitemap.xml"], True)):
+        probe["robots"] = {"sitemaps": maps}
+        assert (None not in got(pages).values()) is known, maps

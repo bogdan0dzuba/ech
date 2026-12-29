@@ -469,6 +469,15 @@ def test_pdf_orders_findings_and_shows_examples(draw):
     assert "Поиску мешают настройки сайта" in out and "Нейросети могут прочитать сайт" in out
 
 
+def test_pdf_does_not_start_from_a_note(draw):
+    """Справка о нарочно закрытых страницах это не дело, с которого начинать."""
+    note = issue(1, id="page_noindex", severity="info")
+    out = draw(pages={**CLEAN, "issues": [note]}, counts={"errors": 0, "warnings": 0, "info": 1}, scores=GEO)
+    assert "С чего начать" not in out
+    out = draw(pages={**CLEAN, "issues": [note, issue(2, severity="info")]}, scores=GEO)
+    assert "С чего начать 1. Совет 2" in out and "2. Совет 1" not in out
+
+
 @pytest.mark.parametrize("checked,total", [(100, 5000), (21, 61)])  # предел одной проверки; страницы не ответили
 def test_pdf_names_coverage_next_to_the_verdict(draw, checked, total):
     out = draw(pages={**CLEAN, "checked": checked, "total": total}, scores=GEO)

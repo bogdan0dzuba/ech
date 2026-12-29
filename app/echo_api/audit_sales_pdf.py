@@ -34,6 +34,8 @@ from reportlab.platypus import (  # type: ignore[import-untyped]
     TableStyle,
 )
 
+from echo_api import audit_pages
+
 FONTS = pathlib.Path(__file__).parent / "assets" / "fonts"
 DARK, BLUE, GREY = colors.HexColor("#1b1c1e"), colors.HexColor("#2b5597"), colors.HexColor("#f1f2f4")
 MUTED, LINE = colors.HexColor("#63666b"), colors.HexColor("#d9dbdf")
@@ -190,6 +192,7 @@ def _findings(checks: list, issues: list) -> list:
     out = [{"title": c["summary"], "severity": c.get("severity") or "info", "why": c.get("detail"), "fix": c.get("fix"), "share": 1.0}
            for c in checks if c["status"] == "problem"]
     out += [{"title": "%s: %d из %d" % (i["title"], i["count"], i.get("of") or i["count"]), "severity": i["severity"], "why": None,
+             "notice": audit_pages.is_notice(i),
              "fix": i.get("fix"), "share": i["count"] / max(1, i.get("of") or i["count"])} for i in issues]
     return sorted(out, key=lambda f: (RANK.get(f["severity"], 3), -f["share"]))
 
@@ -314,9 +317,10 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
                 (str(checked) if checked else "Нет данных", "Страниц проверено",
                  "Из %d найденных" % total if checked else "Страницы сайта получить не удалось"),
             ])]
-    if findings:
+    start = [f for f in findings if not f.get("notice")][:3]  # справка это не дело, с которого начинать
+    if start:
         first = [Paragraph("С чего начать", H2)]
-        first += [Paragraph("%d. %s" % (n, _t(f["fix"] or f["title"])), BODY) for n, f in enumerate(findings[:3], 1)]
+        first += [Paragraph("%d. %s" % (n, _t(f["fix"] or f["title"])), BODY) for n, f in enumerate(start, 1)]
         body += [_box(first), Spacer(1, 10)]
     body.append(_box([Paragraph("Что предлагает Echo AI", H2), Paragraph(
         "Работать над тем, чтобы на вопросы ваших покупателей отвечали вы: в Яндексе и Google, в российских и мировых нейросетях. "

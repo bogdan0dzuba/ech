@@ -432,3 +432,22 @@ def test_plan_does_not_keep_page_text_or_secrets():
     plan, _ = plan_of(good_site())
     blob = repr(plan)
     assert WORDS not in blob and "слово слово" not in blob
+
+
+def test_partly_read_page_without_h1_is_not_counted_as_fixed(monkeypatch):
+    """Обрезанная страница без h1 это «нет данных»: в срезе она не прочитана, и сравнение не назовет ее исправленной."""
+    parse = ac.parse_page
+
+    def cut(url, response):
+        page = parse(url, response)
+        if url.endswith("/a"):
+            page.update(truncated=True, h1=0)
+        if url.endswith("/b"):
+            page.update(truncated=True)
+        return page
+
+    monkeypatch.setattr(ac, "parse_page", cut)
+    plan, _crawl = plan_of(good_site())
+    read = plan["baseline"]["read"]
+    assert "/" in read and "/a" not in read and "/b" in read
+

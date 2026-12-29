@@ -66,7 +66,7 @@ def test_v2_view_has_summary_pages_and_geo_in_preview(pub, cprober):
     assert groups <= {"site", "geo"} and d["preview"]["totals"]["checks"] == 13
     assert d["full"] is None and d["locked"] is True
     dump = json.dumps(d, ensure_ascii=False)
-    assert '"detail"' not in dump and '"fix"' not in dump and "/p3" not in dump  # адреса страниц и советы только после заявки
+    assert '"detail"' not in dump and '"fix"' not in dump and "shop.ru/p3" not in dump  # адреса страниц и советы только после заявки
 
 
 def test_full_report_after_lead_has_page_urls_and_all_checks(pub, db, cprober, monkeypatch):

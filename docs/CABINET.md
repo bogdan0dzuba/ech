@@ -2344,7 +2344,8 @@ GA4: текущий день;
   Экран `web/src/screens/PlanMonth.tsx` внутри экрана `/strategy`: статья справа это карточка из `ArticleView.tsx`, тема и канал стоят в адресе (`?topic=&channel=`)
   PR: Issue #452
 - **GET /api/analysis**
-  Что делает: этапы анализа бизнеса и сайта (решение 958, `app/echo_api/client_analysis.py`): `stages[]` по порядку `site, company, pages, tech, demand, sources, competitors, directions`, у каждого `state` (done, partial, running, queued, waiting, action, failed, off), `reason` (код, у done null), `at`, `detail` (счетчики; у `strategy_not_built` и `strategy_stale` еще `auto`: сервер соберет стратегию сам, экран не просит об этом);
+  Что делает: этапы анализа бизнеса и сайта (решение 958, `app/echo_api/client_analysis.py`): `stages[]` по порядку `site, company, pages, tech, demand, sources, competitors, directions`, у каждого `state` (done, partial, running, queued, waiting, action, failed, off), `reason` (код, у done null), `at`, `detail` (счетчики;
+  у `strategy_not_built` и `strategy_stale` еще `auto`: сервер соберет стратегию сам, экран не просит об этом);
   `candidates[]`: сайты из ответов нейросетей по вопросам клиента за 90 дней (только адреса, кандидаты, не проверенные конкуренты).
   Только чтение, любой участник клиента и режим поддержки.
   Блок «Что Echo AI уже изучил» в «Обзоре» (при сохраненном сайте; у отключенного его нет, как и «Нужно от вас» и «Запуска»: просить нечего, говорит плашка «Сайт отключен»).

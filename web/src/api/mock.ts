@@ -33,6 +33,7 @@ import { demoOldPostsApi } from "./mockOldPosts";
 import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
+import { demoWebmasterDetails } from "./mockWebmasterDetails";
 import { demoPostResults } from "./mockPostResults";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
@@ -3289,6 +3290,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     clientPageEdit: () => clientPages,
     ...demoPageMergeApi(() => repoAccess.status === "active"),
     clientPageMerge: () => clientMerge,
+    getClientWebmasterDetails: async (clientId) => demoWebmasterDetails(clientId),
     async getAiResults(): Promise<AiResults> {
       need();
       await delay(120);

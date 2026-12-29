@@ -2381,7 +2381,7 @@ GA4: текущий день;
   `links_samples`: строки и сводка `domains` (число образцов на домен источника, топ-20, `own_count` истинно: это наш подсчет по образцам, не данные Яндекса).
   Яндекс не вызывается.
   Раздел «clients», только чтение, `no-store`, режим «поддержка» 403 `support_mode`, чужой клиент 404;
-  экрана кабинета нет.
+  экран есть только в админке (карточка клиента, «Что Яндекс пишет о сайте»), в кабинете клиента нет.
 - **GET, POST /api/admin/clients/{id}/baseline; PUT .../baseline/control; POST .../baseline/items, .../baseline/capture, .../baseline/seal**
   Что делает: Исходный срез показателей сайта (решение 85, Issue #377), только админ с открытым разделом «clients» (super_admin всегда), клиент не видит.
   GET: `state` (none, draft, sealed), `gate` (null или `baseline_missing`, `baseline_unsealed`: публикация на сайт без печати не идет), `changed`, `first_change_at`, `late` (печать позже первой публикации: срез не «до»), `missing` (источники без наблюдения), `all_unavailable`, `other_site_baselines` (срезы прежних адресов: история, текущий не открывают), действующие `items[]`.

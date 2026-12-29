@@ -428,6 +428,16 @@ def test_no_comparison_when_metrika_hid_pages(db, full, old):  # noqa: F811
     assert "статьи (Метрика): не меньше 70, часть страниц Метрика не называет" in text_of(db, chat)
 
 
+def test_hidden_pages_last_week_keep_this_week_exact(db, full, old):  # noqa: F811
+    put_days(db, full, "metrika", W0 - 70 * DAY, W0 - DAY, (100, None), {old: (5, None)}, rest=3)
+    put_days(db, full, "metrika", W0, END, (100, None), {old: (10, None)})
+    chat = tick(db, full)
+    build(full)
+    item = parts_of(db, full)["articles"].body["contribution"]["changes"]["visits"]
+    assert (item["now"], item["before"], item["reason"]) == (70, None, "no_data_previous")
+    assert "статьи (Метрика): 70, за прошлую неделю нет данных" in text_of(db, chat)
+
+
 def test_no_percent_when_another_article_came_out_last_week(db, full, old):  # noqa: F811
     added = published(db, full, "novaya", W0 - 3 * DAY)
     put_days(db, full, "metrika", W0 - 7 * DAY, W0 - 4 * DAY, (100, None), {old: (5, None)})
@@ -593,6 +603,27 @@ def test_group_is_raised_by_visits_per_article_not_by_their_number(db, full):  #
     db.commit()
     got = rv.topic_feedback(db, full, TODAY)["clusters"]
     assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Мало"): "leads", st.topic_key("Много"): "below"}
+
+
+def test_hidden_pages_give_no_bad_verdict_and_raise_only_for_sure(db, full):  # noqa: F811
+    """Визиты без названной страницы могли быть на любой статье (Issue #1926): «никого не привели» и «меньше среднего»
+    не говорим, а поднимаем группу, только если она не ниже среднего и вместе с ними."""
+    topic_set(db, full, *[topic("tiho %s" % x, cluster="Тихо") for x in "abc"], topic("gromko a", cluster="Громко"))
+    for x in "abc":
+        published(db, full, "tiho-%s" % x, FIRST90 - 10 * DAY)
+    loud = published(db, full, "gromko-a", FIRST90 - 10 * DAY)
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, None), {})
+    put_days(db, full, "metrika", END, END, (900, None), {loud: (20, None)})
+
+    def verdicts(hidden):
+        db.execute(ArticleDay.__table__.update().where(ArticleDay.day == END).values(site_visits_rest=hidden))
+        db.commit()
+        return {k: v["verdict"] for k, v in rv.topic_feedback(db, full, TODAY)["clusters"].items()}
+
+    quiet, noisy = st.topic_key("Тихо"), st.topic_key("Громко")
+    assert verdicts(0) == {quiet: "silent", noisy: "visits"}
+    assert verdicts(60) == {noisy: "visits"}  # 20 на статью, среднее не выше (20 + 60) / 4
+    assert verdicts(61) == {}
 
 
 def test_new_group_does_not_lose_by_age(db, full):  # noqa: F811

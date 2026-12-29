@@ -1,4 +1,4 @@
-import { hasUnnamed, UNNAMED_WHY } from "../../unnamed";
+import { atLeast, hasUnnamed, UNNAMED_WHY } from "../../unnamed";
 import { useState } from "react";
 import "../../styles/analytics.css";
 import { Link } from "react-router-dom";
@@ -472,12 +472,13 @@ function TopArticles({ system, scope, google, support, contrib }: { system: Syst
       const why = off || !b || b.status === "ok" ? "" : ` ${contribReason(b.reason, src)}`;
       return <p className="small" data-role="unsupported">{system === "google" ? "Чисел Google по статьям нет." : "Чисел Метрики по статьям нет."}{why}</p>;
     }
+    const part = (v: number | null, key: string) => (v === null ? NO_DATA : atLeast(fmtValue(v), c.metrika?.unnamed, key));
     const cols: SortColumn<ContributionTop>[] = [
       { key: "title", label: "Статья", value: (r) => r.title ?? r.url, render: (r) => <a href={r.url} target="_blank" rel="noreferrer">{r.title ?? r.url}</a> },
       { key: "published_on", label: "Вышла", value: (r) => r.published_on || null, render: (r) => (r.published_on ? fmtDate(r.published_on) : NO_DATA), firstDir: "desc" },
     ];
     if (g) cols.push({ key: "impressions", label: "Показы в Google", value: (r) => r.impressions, numeric: true }, { key: "clicks", label: "Переходы из Google", value: (r) => r.clicks, numeric: true });
-    if (m) cols.push({ key: "visits", label: "Визиты из поиска", value: (r) => r.visits, numeric: true, title: "Визиты людей из поиска, вошедших на сайт через статью (Метрика)" }, { key: "leads", label: "Заявки", value: (r) => r.leads, numeric: true });
+    if (m) cols.push({ key: "visits", label: "Визиты из поиска", value: (r) => r.visits, render: (r) => part(r.visits, "visits"), numeric: true, title: "Визиты людей из поиска, вошедших на сайт через статью (Метрика)" }, { key: "leads", label: "Заявки", value: (r) => r.leads, render: (r) => part(r.leads, "leads"), numeric: true });
     const table = <SortTable rows={c.top} columns={cols} rowKey={(r) => r.publication_id} caption="Лучшие статьи Echo AI за период" initial={{ key: m ? "visits" : "clicks", dir: "desc" }} limit={5} empty="Чисел по статьям за этот период еще нет." />;
     const hidden = m && hasUnnamed(c.metrika?.unnamed, "visits") ? <p className="small muted" data-role="unnamed-note">{UNNAMED_WHY}, поэтому визитов и заявок у статей может быть больше.</p> : null;
     if (scope !== "rest") return hidden ? <>{table}{hidden}</> : table;

@@ -67,12 +67,12 @@ CODES = frozenset({"rate_limited", "quota_exceeded", "forbidden", "scope_missing
 OUR_ERRORS = frozenset({"bad_id", "bad_counter", "bad_metric", "bad_period", "bad_filter", "bad_page"})
 # причина отказа отчета для строки итога (Issue #875): «bad_response» один на отказ запроса и на расхождение чисел.
 # Только эти коды и без значений; в базу и на экран идет по-прежнему основной код
-WHY = frozenset({"http_bad_request", "http_other", "shape", "no_totals", "totals_more", "fraction",
+WHY = frozenset({"http_bad_request", "http_other", "shape", "no_totals", "totals_more", "rows_short", "fraction",
                  "negative", "above_site", "goals"})  # goals: непонятен ответ о целях, до отчета
 
 
 class ReportError(RuntimeError):
-    """Отчет нельзя принять целиком (выборка, слишком много строк, сумма строк не равна итогу)."""
+    """Отчет нельзя принять целиком (выборка, слишком много строк, строк больше итога)."""
 
     def __init__(self, code: str, detail: str | None = None):
         super().__init__(code)
@@ -251,8 +251,10 @@ def fetch_metrika(api, token: str, counter: int, pages: list, first: date, last:
         offset += len(got["rows"])
         if not got["rows"] or offset > got["total_rows"]:
             break
-    if totals is None:
+    if totals is None or (totals[0] is None and (rows_seen or withheld)):
         raise ReportError("bad_response", "no_totals")
+    if rows_seen < got["total_rows"] and not withheld:
+        raise ReportError("bad_response", "rows_short")  # отчет оборван, а не скрыт: прежний снимок не заменяем
     site_visits = _int(totals[0])
     site_leads = sum(_int(v) for v in totals[1:]) if count_goals else None
     rest = [_int(t) - s for t, s in zip(totals, seen, strict=True)]

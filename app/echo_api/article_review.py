@@ -299,11 +299,13 @@ def _born(db: Session, client_id, pids) -> dict:
                                                                Publication.id.in_(list(pids))))}
 
 
-def _at_least(changes: dict, *blocks) -> None:
-    """Метрика назвала не все страницы хотя бы одной из недель (unnamed): числа «не меньше», не сравниваются."""
+def _at_least(changes: dict, cur: dict, prev: dict) -> None:
+    """Метрика назвала не все страницы одной из недель (unnamed): сравнения нет. Неполна эта неделя: число «не меньше»,
+    неполна только прошлая: число этой точное, а прошлого нет."""
     for key, item in changes.items():
-        if any((b.get("unnamed") or {}).get(key) for b in blocks):
-            item.update(before=None, delta=None, pct=None, reason="pages_unnamed")
+        now_hidden, was_hidden = (bool((b.get("unnamed") or {}).get(key)) for b in (cur, prev))
+        if now_hidden or was_hidden:
+            item.update(before=None, delta=None, pct=None, reason="pages_unnamed" if now_hidden else "no_data_previous")
 
 
 def contribution(ctx, change, google: bool = False) -> dict:
@@ -477,6 +479,11 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     period = "Метрика, %s-%s" % tuple(date.fromisoformat(out[k]).strftime("%d.%m.%Y") for k in ("from", "to"))
     with_leads = block["site"]["leads"] is not None
     total = {k: sum(g[k] for g in groups.values()) for k in ("days", "visits", "leads")}
+    # визиты без названной страницы могли быть на любой статье (Issue #1926): среднее берем с ними, а выводов «меньше
+    # среднего» и «никого не привели» тогда нет
+    hidden = block.get("unnamed") or {}
+    for k in ("visits", "leads"):
+        total[k] += hidden.get(k) or 0
 
     def not_below_average(g: dict, what: str) -> bool:
         return g[what] * total["days"] >= total[what] * g["days"]
@@ -487,6 +494,8 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
                                           "сайте срабатывают (%s)" % period)
         elif g["visits"] >= FEEDBACK_VISITS and not_below_average(g, "visits"):
             got = ("visits", VISITS_POINTS, "вышедшие статьи этой группы уже приводят людей из поиска (%s)" % period)
+        elif hidden.get("visits"):
+            continue
         elif g["visits"] >= FEEDBACK_VISITS:  # не поднимает, но важнее вывода по прежним страницам
             got = ("below", 0.0, "вышедшие статьи этой группы приводят людей из поиска, но с учетом возраста статей "
                                  "меньше, чем в среднем по всем группам (%s)" % period)

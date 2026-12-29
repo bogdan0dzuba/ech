@@ -61,7 +61,7 @@ class FakeMetrika:
     def __init__(self):
         self.goals = []
         self.rows = []
-        self.totals = None
+        self.totals = self.total_rows = None
         self.sampled = self.withheld = False
         self.page_size = 10_000
         self.calls, self.errors = [], []
@@ -78,7 +78,7 @@ class FakeMetrika:
         rows = [(url, [float(v)] + [float(r.get(i, 0)) for i in ids]) for url, v, r in self.rows]
         totals = self.totals or [sum(r[1][i] for r in rows) for i in range(len(metrics))]
         part = rows[offset - 1:offset - 1 + self.page_size]
-        return {"rows": part, "total_rows": len(rows), "totals": totals, "sampled": self.sampled,
+        return {"rows": part, "total_rows": self.total_rows or len(rows), "totals": totals, "sampled": self.sampled,
                 "withheld": self.withheld}
 
 
@@ -823,3 +823,16 @@ def test_article_with_query_address_asks_for_full_url():
         fm.rows = [(url, 4, {})]
         got = ac.fetch_metrika(fm, "t", 1, [("pid", url, day)], day, day, [], budget)
         assert fm.full_url is full and got["pages"] == {"pid": (4, None)} and got["rest"]["visits"] == 0
+
+
+def test_cut_report_is_refused_unless_metrika_says_it_hides(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.rows, fm.totals, fm.total_rows = [("https://example.ru/blog/a/", 12, {})], [40.0], 3
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["metrika_why_rows_short"] == 2 and not c["metrika_ok"], c
+    fm.withheld = True
+    age_failures(db, cid)
+    assert collect(cid, gw, fg, fm, ggw=ggw)["metrika_ok"] == 2
+    fm.rows, fm.totals, fm.total_rows = [], [None], 0  # скрыто все, и итога нет: это не ноль визитов
+    c = collect(cid, gw, fg, fm, today=TODAY + timedelta(days=1), ggw=ggw)
+    assert c["metrika_why_no_totals"] == 2, c

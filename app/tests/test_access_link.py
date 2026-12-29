@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, project_cookie, sign_in
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 from test_person_locks import paused_at
@@ -326,7 +326,8 @@ def test_state_belongs_to_one_browser_one_service_and_one_return(web, staff, pho
     state = begin(phone, token)["state"][0]
     begin(browser(), token, "google")
     forged = browser()
-    forged.cookies.set("__Host-echo-access-yandex", "другой браузер".encode().hex(), domain="api.echo-ai.tech")
+    forged.cookies.set(project_cookie(phone.cookies, "__Host-echo-access-yandex"), "другой браузер".encode().hex(),
+                       domain="api.echo-ai.tech")
     for other in (web, browser(), forged):
         back(other, state)
     back(phone, state, "google")
@@ -1131,23 +1132,25 @@ def test_step_finished_during_the_request_is_not_a_dead_link(web, staff, phone, 
 
 
 def test_two_projects_in_two_tabs_do_not_mix(web, staff, phone, ya, db):
-    """Один браузер, две ссылки: вход первой вкладки не принимается, но она об этом узнает и повторяет."""
+    """Один браузер, две ссылки: у каждой своя cookie, оба входа принимаются, доступы не путаются (Issue #478)."""
     second = create(web, "second.org")
     one, two = issue(web, staff), issue(web, second, "second.org")
     ya.counters.append({"id": 22, "name": "", "site": "second.org"})
     ya.hosts.append({"host_id": "https:second.org:443", "url": "https://second.org", "verified": True})
     first, other = begin(phone, one)["state"][0], begin(phone, two)["state"][0]
-    assert back(phone, first).headers["location"] == "/access-link?login=yandex"
+    assert back(phone, first).headers["location"] == "/access-link"
+    assert conn(db, second) is None  # возврат первой вкладки дает доступ только своему проекту
     assert back(phone, other).headers["location"] == "/access-link"
-    assert conn(db, staff) is None and conn(db, second).delegated_domain == "second.org"
-    assert give(phone, one) == OK and site(db, staff).metrika_counter_id == 11
+    assert conn(db, staff).delegated_domain != "second.org" and conn(db, second).delegated_domain == "second.org"
+    assert site(db, staff).metrika_counter_id == 11 and site(db, second).metrika_counter_id == 22
 
 
 def test_broken_off_exchange_does_not_wait_for_ever(web, staff, phone, ya, db, monkeypatch):
     token = issue(web, staff)
     state = begin(phone, token)["state"][0]
     with session_factory()() as other:  # сервер упал между погашением входа и ответом Яндекса
-        assert invites.claim(other, state, "yandex", phone.cookies["__Host-echo-access-yandex"])
+        name = project_cookie(phone.cookies, "__Host-echo-access-yandex")
+        assert invites.claim(other, state, "yandex", phone.cookies[name])
         other.commit()
     later(monkeypatch, seconds=601)
     assert seen(phone, token)["yandex"]["reason"] == "expired"

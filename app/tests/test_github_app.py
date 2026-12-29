@@ -18,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fake_github import REPO, FakeGitHub
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, project_cookie, sign_in
 from sqlalchemy import select, text
 
 from echo_api import github_app as app_gh
@@ -316,7 +316,7 @@ def test_start_needs_owner_consent_and_configured_app(web, db, fake, monkeypatch
     assert r.status_code == 409 and r.json() == {"error": "consent_outdated"}
     url = start(web)
     assert url.startswith("https://github.com/apps/echo-ai-clients/installations/new?state=")
-    assert "echo_github_nonce" in web.cookies
+    assert project_cookie(web.cookies, "echo_github_nonce")
     auth = start(web, mode="authorize")
     assert auth.startswith("https://github.com/login/oauth/authorize?") and "client_id=Iv23liTEST" in auth
     monkeypatch.delenv("ECHO_GH_APP_CLIENT_SECRET")
@@ -374,10 +374,11 @@ def test_several_repos_go_through_signed_choice(web, db, fake):
     # не из списка: отказ
     r = web.post(URL + "/github-app/choose", json={"installation_id": INSTALL, "repository_id": 1}, headers=H)
     assert r.status_code == 404
-    cookie = web.cookies.get("echo_github_choice")
-    web.cookies.set("echo_github_choice", cookie[:-3] + "AAA", path="/api/repo-access/github-app")
+    name = project_cookie(web.cookies, "echo_github_choice")
+    cookie = web.cookies.get(name)
+    web.cookies.set(name, cookie[:-3] + "AAA", path="/api/repo-access/github-app")
     assert web.get(URL + "/github-app/choices").status_code == 404  # подпись не сходится
-    web.cookies.set("echo_github_choice", cookie, path="/api/repo-access/github-app")
+    web.cookies.set(name, cookie, path="/api/repo-access/github-app")
     r = web.post(URL + "/github-app/choose", json={"installation_id": INSTALL, "repository_id": REPO_ID}, headers=H)
     assert r.status_code == 200, r.text
     assert r.json()["method"] == "app" and row(db).repo == REPO
@@ -453,7 +454,7 @@ def test_choice_fits_cookie_with_long_names_and_flags(web, db, fake):
     fake.installs[INSTALL]["repos"] = [(100 + i, "%s/%s-%02d" % (long_owner, "r" * 95, i), True) for i in range(40)]
     fake.installs[INSTALL]["repos"].append((999, long_owner + "/acme-example", True))
     assert back(callback(web, start(web))) == {"connected": "github", "choose": "1"}
-    cookie = web.cookies.get("echo_github_choice")
+    cookie = web.cookies.get(project_cookie(web.cookies, "echo_github_choice"))
     assert len(cookie) <= 3800
     got = web.get(URL + "/github-app/choices").json()
     assert got["items"][0]["repo"] == long_owner + "/acme-example"  # похожий на сайт первым
@@ -621,3 +622,27 @@ def test_app_consent_texts_are_pinned(block, const):
     assert sent and sent.group(1) == server, "версия в repoAccess.ts и на сервере разные"
     assert APP_TEXT_SHA.get((block, const, server)) == hashlib.sha256(m.group(1).encode()).hexdigest(), \
         "текст изменен: поднимите версию"
+
+
+def test_two_projects_in_two_tabs_both_connect(web, db, fake, monkeypatch):
+    """Issue #478: у каждого проекта своя cookie и номера, и списка репозиториев на выбор."""
+    monkeypatch.setattr(repo_access.Checker, "check",
+                        lambda *_: repo_access.gh.AccessReport(None, base_branch="main"))
+    owner_with_site(web)
+    fake.installs[INSTALL]["repos"].append((7002, "acme-web/other", True))
+    first = web.get("/api/me").json()["client"]["id"]
+    second = web.post("/api/projects", json={"name": "Лида", "site_url": "lida.example"}, headers=H).json()["id"]
+    heads = {pid: {**H, "X-Echo-Project": pid} for pid in (first, second)}
+    assert web.put("/api/site", json={"url": "lida.example", "engine": "static"},
+                   headers=heads[second]).status_code == 200
+    body = {"consent": True, "consent_version": repo_access.APP_CONSENT_VERSION, "mode": "install"}
+    urls = {pid: web.post(START, json=body, headers=heads[pid]).json()["url"] for pid in heads}
+    for pid in heads:  # оба возврата с GitHub раньше, чем сделан первый выбор
+        assert back(callback(web, urls[pid])) == {"connected": "github", "choose": "1"}, pid
+    for pid, repository in ((first, REPO_ID), (second, 7002)):
+        assert web.get(URL + "/github-app/choices", headers=heads[pid]).status_code == 200, pid
+        r = web.post(URL + "/github-app/choose", json={"installation_id": INSTALL, "repository_id": repository},
+                     headers=heads[pid])
+        assert r.status_code == 200, r.text
+    assert {str(r.client_id): r.repo for r in db.scalars(select(RepoAccess))} == {first: REPO, second: "acme-web/other"}
+    assert not [c.name for c in web.cookies.jar if "github" in c.name]

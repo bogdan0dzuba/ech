@@ -56,8 +56,9 @@ def put_cookie(response: Response, name, value, settings: Settings, path="/", ma
 
 
 def nonce_cookie(base: str, project: str | None) -> str:
-    """Имя cookie для подключения из проекта: свое у каждого, поэтому «Подключить» в другой вкладке не сбивает первую
-    (Issue #478). project приходит и из непроверенного state: это только имя, сам nonce сверяет check_state."""
+    """Имя cookie для подключения из проекта или по ссылке клиента (тогда project это id приглашения): свое у каждого,
+    поэтому «Подключить» в другой вкладке не сбивает первую (Issue #478). project приходит и из непроверенного state:
+    это только имя, сам nonce сверяет check_state."""
     try:
         return f"{base}_{uuid.UUID(project or '').hex}"
     except ValueError:

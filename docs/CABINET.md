@@ -3023,7 +3023,7 @@ GA4: текущий день;
   PR: 1486
 - **POST /api/connections/wordpress/authorize, тело `{"path"}` (необязательно); GET /api/connections/wordpress/callback**
   Что делает: подключение WordPress кнопкой «Разрешить» (Issue #129, решение 125): POST (только владелец, 403 в режиме «поддержка», предел частоты как у проверки) ищет на сайте клиента страницу `authorize-application.php` и отвечает `{authorize_url}` или 422 `no_authorize` (механизма нет или он выключен: остается ручной ввод), 422 с кодом проблемы поиска (`url`, `resolve`, `network`, `tls`, `redirect`), 409 `no_site`, 429, 503 `busy`, `not_configured`;
-  ставит cookie nonce `echo_wp_nonce`.
+  ставит cookie nonce `echo_wp_nonce_<проект>`.
   GET callback вызывает WordPress с `state`, `site_url`, `user_login`, `password` (или `rejected=1`), без `Origin`, по cookie сессии;
   отвечает всегда `303` на `/connect?step=access&wordpress=<ok, rejected или код: state_invalid, session_expired, owner_only, host_mismatch, bad_response, site_changed, superseded, no_site, storage, failed или код проверки доступа>`, строку запроса не отражает
   PR: 534
@@ -3452,13 +3452,13 @@ WordPress потерял доступ (это узнает и сама наст�
   для страницы клиента, только с Origin самого API;
   410 `invalid_link` (отозвана, истекла или домен сменился), у skip и start 409 `step_done` (шаг уже завершен) и `disconnected` (сервис отключили после выпуска ссылки), у start еще 409 `service_hold`, 503 `not_configured`
 - **POST /access-link/site/wordpress (тело `{token, path?}`, `path`: папка WordPress, например `/blog`; негодная 422 `bad_path`)**
-  адрес страницы плагина `{url, host}` и cookie `echo_wp_link_nonce`;
+  адрес страницы плагина `{url, host}` и cookie `echo_wp_link_nonce_<приглашение>`;
   410 `invalid_link`, 409 `already_connected`, `service_hold`, 422 `no_plugin` или код поиска, как у `/api/connections/wordpress/authorize`, 429, 503.
   Возврат приходит на обычный `/api/connections/wordpress/callback`, `state` начинается с `wplink` и привязан к приглашению и браузеру
 - **POST /access-link/site/check (тело `{token}`)**
   проверить код, плагин и запись сейчас, частота как у кнопок кабинета; ответ `{site, soon}`: `site` как в status, `soon`: только что проверяли, нового прохода нет
 - **POST /access-link/github/start (тело `{token, consent, consent_version, mode}`, `mode`: `install` или `authorize`)**
-  адрес GitHub `{url}` и cookie `echo_github_link`;
+  адрес GitHub `{url}` и cookie `echo_github_link_<приглашение>`;
   410 `invalid_link`, 409 `service_hold`, `not_offered` (шаг сайту не нужен), `already_connected`, `disconnected`, `consent_outdated`, 422 `consent_required`, `mode`, 503 `network`.
   Возврат приходит на обычный `/auth/github/callback`, `state` начинается с `ghlink` и привязан к приглашению и браузеру
 - **POST /access-link/github/choices (тело `{token}`), /github/choose (`{token, installation_id, repository_id}`), /github/skip (`{token}`)**
@@ -3470,7 +3470,7 @@ WordPress потерял доступ (это узнает и сама наст�
 
 Маршруты `/api/access-link*` только для владельца проекта, в режиме «поддержка» закрыты;
 проект обязателен в заголовке вкладки, иначе 409 `select_project` (запись у человека с двумя и более проектами и у админа раньше отклоняет общее правило: 400 `project_required`, решение 1261).
-Возврат от Яндекса и Google приходит на обычные адреса `/auth/<сервис>/callback` со `state`, который начинается с `access_`: он одноразовый, действует 10 минут и привязан к браузеру cookie `__Host-echo-access-<сервис>`.
+Возврат от Яндекса и Google приходит на обычные адреса `/auth/<сервис>/callback` со `state`, который начинается с `access_`: он одноразовый, действует 10 минут и привязан к браузеру cookie `__Host-echo-access-<сервис>_<приглашение>` (своя у каждой ссылки и проекта, так у всех подключений: вторая вкладка не сбивает первую).
 
 Другие маршруты при доступе по ссылке: `PUT /api/site` со сменой домена 409 `access_domain_locked`;
 `POST /api/site/webmaster/add` и `/verify` без разрешения создавать 403 `write_consent_required`;

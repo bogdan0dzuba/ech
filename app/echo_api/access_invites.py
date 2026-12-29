@@ -245,6 +245,15 @@ def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counte
     return raw if changed == 1 else None
 
 
+def of_state(db, raw_state, provider):
+    """id приглашения, начавшего этот вход, или None: только чтобы выбрать cookie браузера. Проверяет все `claim`."""
+    _provider(provider)
+    if not isinstance(raw_state, str) or not raw_state.startswith(STATE_PREFIX) or len(raw_state) > 256:
+        return None
+    return db.scalar(sa.select(_step.c.invite_id).where(_step.c.state_hash == _hash(raw_state),
+                                                        _step.c.provider == provider))
+
+
 def claim(db, raw_state, provider, browser_secret):
     """Погасить state до обмена кода. Вызывающий сразу фиксирует транзакцию: дальше идут вызовы сервиса, держать во
     время них блокировки нельзя. Условия проверяются заново при сохранении (`confirm`)."""

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    admin_engine_routes,
     client_asks,
     client_contacts,
     client_overview,
@@ -199,6 +200,7 @@ def clients_list(
     no_email: bool = False,  # только без подтвержденной почты владельца
     dup: bool = False,  # только возможные дубли: тот же сайт у другого клиента (решение 949)
     view: str = Query("all", pattern="^(all|mine|stalls|wait|tests|archive)$"),  # client_overview.build_rows
+    reason: str | None = Query(None, pattern="^(%s)$" % "|".join(admin_engine_routes.REASONS)),  # из «Состояния движка»
     sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email|waiting|visits|plan|lead)$"),
     dir: str = Query("desc", pattern="^(asc|desc)$"),  # noqa: A002 - имя параметра запроса
     admin: Admin = Depends(require_clients),
@@ -209,6 +211,10 @@ def clients_list(
     сайта, входов) в конце сортировки и в ответе null."""
     if re.search(r"[\x00-\x1f\x7f]", q):
         raise HTTPException(422, "bad_q")  # управляющие символы (NUL роняет базу) в поиске не нужны
+    # «Состояние движка» видит только владелец платформы, отбор по его причинам тоже
+    if reason and admin.user.platform_role != "super_admin":
+        raise HTTPException(403, "super_admin_only")
+    only = admin_engine_routes.clients_with(db, reason) if reason else None
     stalls = _stalls(db)
     # пустой проект сотрудника, по которому очередь все же напоминает (заполнен бриф), в списке остается
     empty = client_overview.empty_staff_ids(db) - set(stalls)
@@ -218,7 +224,7 @@ def clients_list(
     total = db.scalar(select(func.count()).select_from(Client).where(shown))
     rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc", dup, empty,
                                               view, set(roles), stalls,
-                                              lambda ids: _visit_counts(db, admin.user, ids, roles))
+                                              lambda ids: _visit_counts(db, admin.user, ids, roles), only)
     page = rows[offset:offset + limit]
     items = _items(db, page)
     summaries = _summaries(db, admin.user, [r["id"] for r in page], roles)

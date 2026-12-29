@@ -1969,6 +1969,8 @@ export interface AdminClientStall {
 export type TestTag = "training" | "not_client";
 /** Отборы списка «Клиенты»: все, с остановками, ждем клиента, проекты самого сотрудника, с меткой команды, архив. */
 export type ClientsView = "all" | "stalls" | "wait" | "mine" | "tests" | "archive";
+/** Причины «Требует человека», по которым сервер отбирает клиентов (admin_engine_routes.REASONS). */
+export type EngineReason = "yandex" | "google" | "channels" | "site_error" | "site_pending" | "goals" | "indexing" | "google_search" | "google_traffic" | "speed";
 export interface AdminClientsQuery {
   offset?: number;
   view?: ClientsView;
@@ -1978,6 +1980,8 @@ export interface AdminClientsQuery {
   noEmail?: boolean;
   /** Только возможные дубли: тот же сайт у другого клиента. */
   dup?: boolean;
+  /** Причина из «Состояния движка» (только суперадмин). */
+  reason?: EngineReason;
   /** waiting: по самой давней остановке; plan: по числу статей в месяц; lead: по сотруднику, который ведет. */
   sort?: "created" | "activity" | "name" | "domain" | "stage" | "email" | "waiting" | "visits" | "plan" | "lead";
   dir?: "asc" | "desc";

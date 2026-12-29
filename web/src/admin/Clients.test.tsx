@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -164,6 +165,33 @@ describe("Клиенты: список", () => {
     expect(box.queryByRole("button", { name: "Запросить доступы" })).toBeNull();
     expect(box.queryByRole("button", { name: /^Кабинет/ })).toBeNull();
     expect(box.queryByRole("button", { name: /^Подключения/ })).toBeNull();
+  });
+
+  it("отбор из «Состояния движка»: причина названа, уходит на сервер и снимается кнопкой «Сбросить»", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1", { name: "Вентпром", site_url: "https://vent.ru/" })]));
+    mount({ me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }), listClients }, "/admin/clients?reason=google");
+    await line("vent.ru");
+    expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ reason: "google" }));
+    expect(screen.getByText(/^Нужно переподключить Google\./)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+    await waitFor(() => expect(listClients.mock.lastCall![0]).not.toHaveProperty("reason"));
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
+  });
+
+  it("отбор по причине подсказывает про архивные проекты и открывает их", async () => {
+    const found = list([item("1", { site_url: "https://vent.ru/" })]);
+    const listClients = vi.fn().mockResolvedValue({ ...found, counts: { ...found.counts, views: { ...found.counts.views, archive: 2 } } });
+    mount({ me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }), listClients }, "/admin/clients?reason=yandex");
+    await line("vent.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Еще в архиве: 2" }));
+    await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ reason: "yandex", view: "archive" })));
+  });
+
+  it.each([["/admin/clients?reason=google", "admin"], ["/admin/clients?reason=чужое", "super_admin"]])("отбор %s для роли %s не действует", async (path, role) => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1", { site_url: "https://vent.ru/" })]));
+    mount({ me: vi.fn().mockResolvedValue({ ...helper, platform_role: role }), listClients }, path);
+    await line("vent.ru");
+    expect(listClients.mock.lastCall![0]).not.toHaveProperty("reason");
   });
 
   it("свой сайт ведут прямо из строки: шаг, кабинет, отчет и группа Telegram, подключения", async () => {

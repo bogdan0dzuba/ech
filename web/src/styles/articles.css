@@ -183,6 +183,7 @@ a.place-tag:hover { text-decoration: underline; }
   .arow-open { padding: 0 14px 16px; }
   .sign-dialog { padding: 16px; }
   .sign-dialog .input { font-size: 16px; }
-  /* главная кнопка окна видна без прокрутки */
+  /* главная кнопка окна видна без прокрутки и не закрывает поле, в которое пишут */
+  .sign-dialog { scroll-padding-bottom: 120px; }
   .sign-actions { position: sticky; bottom: -16px; padding: 10px 0; background: var(--surface); }
 }

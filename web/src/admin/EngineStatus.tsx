@@ -1,12 +1,12 @@
 import { type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type EngineState } from "../api/types";
+import { ApiRequestError, type EngineReason, type EngineState } from "../api/types";
 import { ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { SuperAdminOnlyNotice } from "./AdminOnly";
 import { fmtDateTime } from "./aiKeysModel";
+import { PROVIDERS, REASON_TITLE, SOURCES } from "./engineReasons";
 
-const PROVIDERS = { yandex: "Яндекс", google: "Google" } as const;
 const SITE = [
   ["connected", "подключен"],
   ["action_required", "ждем действия клиента"],
@@ -17,8 +17,6 @@ const SITE = [
   ["no_site", "сайт не указан"],
 ] as const;
 const CHANNELS = [["tg", "Telegram"], ["vk", "ВКонтакте"], ["threads", "Threads"]] as const;
-const SOURCES = [["goals", "Метрика"], ["indexing", "Вебмастер"], ["google_search", "Google Search Console"],
-  ["google_traffic", "Google Analytics"], ["speed", "Скорость сайта"]] as const;
 const SOURCE_STATES = [
   ["ok", "собираются"],
   ["stale", "устарели"],
@@ -56,7 +54,8 @@ function quiet(s: EngineState): boolean {
 
 /** Все, что само не разрешится: по строке на причину, с переходом туда, где это решают. */
 function todos(s: EngineState): Todo[] {
-  const clients = "/admin/clients";
+  // «Клиенты» открываются уже с отбором по причине строки
+  const clients = (reason: EngineReason) => ({ text: REASON_TITLE[reason], to: `/admin/clients?reason=${reason}` });
   const decisions = "/admin/clients#decisions";
   const p = s.publications;
   const a = s.attention;
@@ -72,17 +71,17 @@ function todos(s: EngineState): Todo[] {
     a.rejected > 0 && { text: "Клиент отклонил статью", n: a.rejected, to: decisions },
     p.restore_check > 0 && { text: "Публикации ждут сверки после восстановления базы", n: p.restore_check },
     p.alerts_overdue > 0 && { text: "Оповещения о публикациях не доставлены больше часа", n: p.alerts_overdue },
-    ...Object.entries(PROVIDERS).map(([code, name]) => {
-      const n = s.connections[code as keyof typeof PROVIDERS].needs_action;
-      return n > 0 && { text: `Нужно переподключить ${name}`, n, to: clients };
+    ...(Object.keys(PROVIDERS) as (keyof typeof PROVIDERS)[]).map((code) => {
+      const n = s.connections[code].needs_action;
+      return n > 0 && { ...clients(code), n };
     }),
-    s.channels_broken > 0 && { text: "Нужно переподключить канал анонсов", n: s.channels_broken, to: clients },
-    ...SOURCES.map(([code, name]) => {
+    s.channels_broken > 0 && { ...clients("channels"), n: s.channels_broken },
+    ...SOURCES.map(([code]) => {
       const n = (s.sources[code].error ?? 0) + (s.sources[code].stale ?? 0);
-      return n > 0 && { text: `${name}: сбор со сбоем или числа устарели`, n, to: clients };
+      return n > 0 && { ...clients(code), n };
     }),
-    (s.site.error ?? 0) > 0 && { text: "Сломалось подключение сайта", n: s.site.error, to: clients },
-    (s.site.team_pending ?? 0) > 0 && { text: "Подключение сайта ждет нас", n: s.site.team_pending, to: clients },
+    (s.site.error ?? 0) > 0 && { ...clients("site_error"), n: s.site.error },
+    (s.site.team_pending ?? 0) > 0 && { ...clients("site_pending"), n: s.site.team_pending },
     quiet(s) && { text: "Фоновые работы давно не отмечались" },
     stuck > 0 && { text: "Фоновые работы долго не удаются, подробности ниже", n: stuck },
     s.clients.failed > 0 && { text: "Клиентов не удалось посчитать", n: s.clients.failed },

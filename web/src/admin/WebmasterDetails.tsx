@@ -17,7 +17,7 @@ const SEVERITY: Record<string, { label: string; tone?: "crit" | "warn" }> = {
 
 function failure(code: string | null): string {
   if (code === "token_rejected") return "Яндекс не принял доступ: подключение Яндекса у клиента нужно обновить.";
-  if (code === "forbidden") return "Яндекс не дал читать эти данные: проверьте, подтверждены ли права на сайт в Вебмастере.";
+  if (code === "forbidden") return "Яндекс не дал читать эти данные: не подтверждены права на сайт в Вебмастере или у доступа нет нужного разрешения.";
   if (code === "rate_limited" || code === "quota_exceeded") return "Яндекс ограничил число запросов.";
   if (code === "not_found") return "Яндекс не нашел сайт в Вебмастере.";
   if (code === "wm_not_loaded") return "Яндекс еще не загрузил данные сайта.";
@@ -132,7 +132,7 @@ function Body({ d }: { d: WebmasterDetails }) {
                         <p className="small">
                           {p.reason?.title ?? "Причину Яндекс не назвал"}
                           {p.bad_http_status ? ` (ответ ${p.bad_http_status})` : ""}
-                          <span className="muted">, {day(p.event_date)}</span>
+                          {p.event_date && <span className="muted">, {day(p.event_date)}</span>}
                           {p.reason?.may_be_intentional && <> <Badge plain>Может быть так задумано</Badge></>}
                         </p>
                         {p.reason && <p className="small muted">{p.reason.text}</p>}
@@ -170,7 +170,7 @@ function Body({ d }: { d: WebmasterDetails }) {
                   <div className="small">
                     {/* чужой адрес только текстом: его не открываем случайным нажатием */}
                     <p>{l.source_url ?? "Адрес источника не сохранен"}</p>
-                    <p className="muted">на {l.destination_url}, найдена {day(l.discovery_date)}</p>
+                    <p className="muted">на {l.destination_url}{l.discovery_date ? `, найдена ${day(l.discovery_date)}` : ""}</p>
                   </div>
                 )}
               </Rows>

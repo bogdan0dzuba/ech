@@ -598,3 +598,21 @@ def test_heavy_picture_is_pressed_to_the_limit(monkeypatch):
     assert 0 < len(pictures.fit(out.getvalue())) < top
     monkeypatch.setattr(pictures.media, "MAX_FILE", 1000)
     assert pictures.fit(out.getvalue()) is None
+
+
+def test_next_file_waits_for_the_client_who_drew_the_picture(page, db):
+    """Картинку статьи клиент менял сам: и новый файл из репозитория выпускает он, а не система."""
+    web, client, aid = page
+    ok = select(Article.id).where(service_publication.acceptable())
+
+    def renew(words):
+        db.execute(update(Article).values(withdrawn_at=T0))
+        content.import_article(db, client.id, file(MD + words), now=T0)
+        db.commit()
+        return db.scalar(ok)
+    kinds = lambda: [h["kind"] for h in web.get(f"{URL}/{aid}/card").json()["history"]]  # noqa: E731
+    assert renew("\n\nНовый абзац.") == aid
+    ask(web, aid, Draw())  # картинка поста статьи не касается
+    assert renew("\n\nДругой абзац.") == aid and "draft_picture_drawn" not in kinds()
+    assert ask(web, aid, Draw(), "Светлая кухня", "site").status_code == 200
+    assert renew("\n\nТретий абзац.") is None and kinds().count("draft_picture_drawn") == 1

@@ -19,6 +19,8 @@ ACTION = "article_service_approved"
 RETURNED = "article_service_returned"
 # После этих событий статья ждет человека, даже если текст потом обновили: клиент просил правки или отказал, режим
 # выключали или базу восстановили из копии, и решение клиента могло пропасть
+# клиент менял черновик (publishing/rewrite.py и pictures.py); в поле channel записи: статья это site
+BY_CLIENT = ("draft_rewritten", "draft_version_chosen", "draft_picture_drawn", "draft_picture_chosen")
 DECIDED = ("article_revision_requested", "article_rejected", RETURNED, restore_guard.CLIENT_DECIDES)
 
 
@@ -63,6 +65,9 @@ def acceptable():
     # согласие человека: дальше решает он. Принятое системой повторно не принимаем, только новый текст
     decided = select(AuditLog.id).where(log, or_(
         AuditLog.action.in_(DECIDED),
+        # клиент сам менял текст или картинку статьи: и следующий файл выпускает он
+        and_(AuditLog.action.in_(BY_CLIENT),
+             AuditLog.detail["channel"].as_string() == "site"),
         and_(AuditLog.action == "article_approved", AuditLog.actor_role != "system"),
         and_(AuditLog.action == ACTION, AuditLog.detail["sha"].as_string() == Article.content_sha256,
              ~only_price)))

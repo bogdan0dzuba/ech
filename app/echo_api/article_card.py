@@ -25,7 +25,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import article_contribution as ac
@@ -43,6 +43,7 @@ from echo_api.models import (
     Site,
     now,
 )
+from echo_api.publishing.service_publication import BY_CLIENT
 
 PERIODS = ("28", "90", "start")
 HISTORY_LIMIT = 30
@@ -58,6 +59,10 @@ HISTORY_ACTIONS = {
     "article_rejected": "Статья отклонена",
     "article_withdrawn": "Статья снята с публикации",
     "article_readmitted": "Статья снова допущена после снятия",
+    "draft_rewritten": "Текст статьи переделан по просьбе в кабинете",
+    "draft_version_chosen": "В кабинете выбрали другую версию текста статьи",
+    "draft_picture_drawn": "Картинка статьи нарисована по описанию в кабинете",
+    "draft_picture_chosen": "В кабинете выбрали другую картинку статьи",
 }
 CHANNEL_TITLE = {"site": "Сайт"}
 
@@ -71,7 +76,10 @@ def _history(db: Session, client_id, article: Article, pubs: list[Publication]) 
     rows = db.scalars(
         select(AuditLog)
         .where(AuditLog.client_id == client_id, AuditLog.object_id == str(article.id),
-               AuditLog.action.in_(tuple(HISTORY_ACTIONS)))
+               AuditLog.action.in_(tuple(HISTORY_ACTIONS)),
+               # переделка поста это не событие статьи
+               or_(AuditLog.action.not_in(BY_CLIENT),
+                   AuditLog.detail["channel"].as_string() == "site"))
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(HISTORY_LIMIT)).all()
     items = []
     for r in rows:

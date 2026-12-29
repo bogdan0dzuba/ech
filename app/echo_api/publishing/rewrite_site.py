@@ -7,7 +7,8 @@
   файл в репозитории с тех пор мог смениться, а выйдет то, что клиент видит на экране.
 - `Article.source_sha256` хранит хеш файла, из которого текст переделан: по нему импорт узнает, что файл прежний
   (content.import_article). Пусто: клиент статью не менял.
-Посты соцсетей этой правкой не меняются, кроме тех, которые сервер соберет из статьи после ее выхода.
+Посты соцсетей этой правкой не меняются: тексты, которые сервер собрал бы из статьи, закрепляем до нее
+(crosspost.keep_texts).
 """
 import re
 from datetime import datetime
@@ -18,7 +19,7 @@ from sqlalchemy.orm import Session
 from echo_api import labels
 from echo_api.models import Article, ArticleMedia
 
-from . import media, post_calls, prices, promo, rewrite
+from . import crosspost, media, post_calls, prices, promo, rewrite
 from .announce import _MONEY
 from .content import out_of_reach
 from .marker import sha256_text
@@ -36,6 +37,8 @@ _IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _STEM = re.compile(r"\]\(([^()\s/]+)\.media/")
 _HTML = re.compile(r"<[a-zA-Z/!?]")
 _H1 = re.compile(r"(?m)^ {0,3}#(?:\s|$)|^ {0,3}=+\s*$")
+# условия сделки: их в статье не было, значит проверить нечем
+_DEAL = re.compile(r"\b(?:скид(?:к|оч)|промокод|распродаж|рассрочк|кэшбэк)\w*", re.I)
 _FENCE = re.compile(r"^ {0,3}(```|~~~)")
 
 
@@ -139,8 +142,17 @@ def _check(answer: str, job: rewrite.Job) -> tuple[str | None, str, list[str]]:
     return text, "", problems(text, job) if text is not None else [wrong]
 
 
-def _links(text: str) -> set[str]:
-    return {(m[1] or m[2] or m[0]).rstrip(".,;:") for m in _LINK.finditer(text)}
+def _links(text: str) -> list[str]:
+    return sorted((m[1] or m[2] or m[0]).rstrip(".,;:") for m in _LINK.finditer(text))
+
+
+def _refs(body: str) -> list[str]:
+    """Адреса готовой страницы: разметка умеет прятать ссылку так, что по тексту ее не видно."""
+    return sorted(re.findall(r'(?:href|src)="([^"]*)"', render_markdown(body)))
+
+
+def _tags(body: str, tag: str) -> int:
+    return render_markdown(body).count(tag)
 
 
 def _odd(text: str) -> set[str]:
@@ -149,20 +161,26 @@ def _odd(text: str) -> set[str]:
 
 def problems(text: str, job: rewrite.Job) -> list[str]:
     """Что в новом тексте не так. Сравниваем с прежним: то, что в статье уже было, приняли раньше."""
+    if rewrite.too_long(text, job) or too_heavy(split(text)[1]):
+        return ["length"]
     out = []
-    (title, body), (_, old_body) = split(text), split(job.old)
-    if _odd(text) - _odd(job.old) or _H1.search(body) or re.search(r"[<>]", title) \
+    (title, body), (old_title, old_body) = split(text), split(job.old)
+    # знаки разметки в заголовке сайт покажет как есть
+    marks = set(re.findall(r"[<>*`#\[\]]", title)) - set(old_title)
+    if _odd(text) - _odd(job.old) or _H1.search(body) or _tags(body, "<h1") > _tags(old_body, "<h1") or marks \
             or len(_HTML.findall(body)) > len(_HTML.findall(old_body)):
         out.append("format")
     foreign = any(rewrite._said(rule, text) - rewrite._said(rule, job.old)
                   for rule in (post_calls._ADDRESS, rewrite._STRANGE, rewrite._CONTACT))
-    if foreign or _links(text) != _links(job.old) or sorted(_IMAGE.findall(body)) != sorted(_IMAGE.findall(old_body)) \
+    if foreign or _links(text) != _links(job.old) or _refs(body) != _refs(old_body) or sorted(_IMAGE.findall(body)) != sorted(_IMAGE.findall(old_body)) \
             or "@" in rewrite.new_words(text, job.old):
         out.append("article_link")
     if not min(1000, len(old_body)) <= len(body) <= job.longest or len(body) < len(old_body) * 0.4 \
-            or not 0 < len(title) <= max(MAX_TITLE, len(split(job.old)[0])) or too_heavy(body):
+            or not 0 < len(title) <= max(MAX_TITLE, len(old_title)):
         out.append("length")
     out += rewrite.shared_problems(text, job, [promo.BOAST], _MONEY)
+    if rewrite._said(_DEAL, text) - rewrite._said(_DEAL, job.old) and "price" not in out:
+        out.append("price")
     if " ".join(text.split()) == " ".join(job.old.split()):
         out.append("same")
     return out
@@ -186,6 +204,7 @@ def _put(db: Session, art: Article, channel: str, text: str, now: datetime) -> N
     html = _render(db, art, body)
     if html is None:
         raise rewrite.RewriteError("rewrite_article_link")
+    crosspost.keep_texts(db, art, now)  # до правки: посты остаются прежними
     art.title, art.body_md, art.html, art.html_sha256 = title, body, html, sha256_text(html)
     fresh = prices.sha_for(db, art.client_id, title, art.meta_description or "", body)
     art.price_sha = art.price_sha if fresh is not None and art.price_sha is not None else fresh

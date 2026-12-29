@@ -429,6 +429,14 @@ def test_number_of_a_label_is_not_a_fact(sample, db):
     assert ask(web, aid, chat, "Подпишите: " + ", ".join(names[:n])).json() == {"error": "rewrite_number"}
 
 
+def test_latin_full_name_of_the_ask_gets_neither_into_the_post_nor_into_the_call(sample, db):
+    web, _, aid = sample
+    said = "Подпишите: John Smith, пригласите в бот @kuhni_bot"
+    assert ask(web, aid, Chat(answer(GOOD + " Ждет ЛИЧНОЕ1.")), said).json() == {"error": "rewrite_personal"}
+    [a] = ask(web, aid, Chat(answer(invite="ЛИЧНОЕ1 в боте КОНТАКТ1")), said).json()["announcements"]
+    assert a["draft"]["versions"][-1]["note"] == "call_personal" and "John" not in a["body"]
+
+
 def test_two_labels_do_not_make_a_full_name_in_the_post(sample, db):
     web, _, aid = sample
     chat = Chat(answer(GOOD + " Советует ИМЯ1 ИМЯ2."))
@@ -439,7 +447,8 @@ def test_latin_names_and_nicks_are_hidden_everywhere(sample, db, monkeypatch):
     web, _, aid = sample
     db.execute(update(Article).values(body_md=BODY + "\n\nДизайнер John Smith, телеграм john_smith."))
     db.commit()
-    monkeypatch.setattr(crosspost, "draft_body", lambda *a: GOOD + " Советует Maria Petrova.")
+    said = " Советует Maria Petrova, наш Telegram Maria Petrova."
+    monkeypatch.setattr(crosspost, "draft_body", lambda *a: GOOD + said)
     chat = Chat()
     ask(web, aid, chat)
     sent = json.dumps(chat.asked, ensure_ascii=False)

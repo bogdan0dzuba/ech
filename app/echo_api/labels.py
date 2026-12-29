@@ -12,7 +12,8 @@
 - Телефоны и адреса ищут еще и свои правила: в pii.py они узкие, чтобы проверка не закрывала анкету зря, а здесь
   лишняя метка дешевле пропуска.
 Предел: имя или фамилия, которые словарь считает обычным словом («Мельник просит», «вера ждет»), без имени, должности
-или слова «подпишите» рядом, одно имя латиницей, прозвище не узнаются; в «на Ленина 5» номер дома остается.
+или слова «подпишите» рядом, редкое имя латиницей без фамилии и прозвище не узнаются; в «на Ленина 5» номер дома
+остается.
 """
 import re
 from functools import lru_cache
@@ -41,6 +42,21 @@ _SERVICES = frozenset(
     "google yandex telegram threads instagram facebook whatsapp youtube microsoft windows apple android wordpress "
     "tilda bitrix search core page business open chat claude gemini perplexity deep featured rich schema tag looker "
     "data power adobe photoshop mail".split())
+# частые имена латиницей: с ними слово рядом это фамилия, а не марка («Maria Petrova», «MARIA PETROVA», «maria petrova»)
+_LATIN_FIRST = (
+    "alexander|aleksandr|alexandr|alexey|aleksey|alexei|aleksei|andrey|andrei|andrew|anton|artem|artyom|boris|vadim|valentin"
+    "|valentina|valery|valeria|vasily|vasiliy|victor|viktor|victoria|viktoria|viktoriya|vitaly|vitaliy|vladimir|vladislav"
+    "|gennady|georgy|gleb|grigory|daniil|daniel|denis|dmitry|dmitriy|dmitri|dima|evgeny|evgeniy|evgenia|evgeniya|egor|ivan"
+    "|igor|ilya|kirill|konstantin|leonid|maxim|maksim|matvey|michael|mikhail|nikita|nikolay|nikolai|oleg|pavel|petr|pyotr"
+    "|roman|ruslan|sergey|sergei|stanislav|stepan|timofey|timur|fedor|yuri|yury|yaroslav|anastasia|anastasiya|anna|alina"
+    "|alena|alyona|galina|darya|daria|ekaterina|katerina|elena|helen|elizaveta|elizabeth|irina|ksenia|kseniya|larisa|lidia"
+    "|lubov|lyudmila|ludmila|margarita|maria|mariya|marina|natalia|nataliya|natalya|nadezhda|nina|oksana|olga|polina|svetlana"
+    "|sofia|sofya|tatiana|tatyana|yulia|julia|yana|ildar|rustam|gulnara|zulfiya|aigul|john|james|robert|william|david|thomas"
+    "|peter|paul|george|mary|sarah|emma|kate|jane|alice|steve|kevin")
+_LATIN_NAME = re.compile(
+    rf"(?<![\w./@\-])(?:[A-Z][A-Za-z'’\-]+[ \t]+)?(?i:{_LATIN_FIRST})(?![\w/@\-]|\.\w)"
+    r"(?:(?:[ \t]+[A-Z]\.)?(?:[ \t]+[A-Z][A-Za-z'’\-]+){1,2}"
+    r"|[ \t]+[a-z]{2,}(?:ov|ova|ev|eva|in|ina|sky|skiy|skaya|ko|uk|yuk|yan|ich|son|th|es)\b)?")
 _NICK = re.compile(  # «телеграм marina_shop», «вк id12345»; «Telegram Ads» с заглавной не ник
     r"(?i:\b(?:телеграм\w*|телег[аеу]|telegram|тг|tg|инстаграм\w*|инст[аеу]|instagram|вк|вконтакте|vk|ватсап\w*"
     r"|вотсап\w*|whatsapp|viber|вайбер\w*|скайп\w*|skype|ник|аккаунт\w*|профиль))[ \t]*[:\-–—]?[ \t]*"
@@ -205,8 +221,14 @@ def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None) -> l
             seen |= {w[0].lower() for a, b, kind in found if kind == NAME for w in _WORD.finditer(text, a, b)
                      if len(w[0]) > 3 and w[0][0].isupper()}
             found += [(*m.span(), NAME) for m in _WORD.finditer(text) if m[0][0].isupper() and m[0].lower() in seen]
-        found += [(m.start(), m.end(), NAME) for m in _LATIN.finditer(text)
-                  if m[0].split()[0].lower() not in _SERVICES]
+        for rx in (_LATIN, _LATIN_NAME):
+            for m in rx.finditer(text):
+                words = list(re.finditer(r"\S+", m[0]))
+                while words and words[0][0].lower() in _SERVICES:  # «Telegram Maria Petrova»: сервис остается, имя нет
+                    words.pop(0)
+                if len(words) > 1 or words and rx is _LATIN_NAME:
+                    kind = OTHER if rx is _LATIN_NAME and len(words) > 1 else NAME
+                    found.append((m.start() + words[0].start(), m.end(), kind))
         found += [(*m.span(m.lastindex or 0), OTHER) for m in _NICK.finditer(text)]
     out: list[tuple[int, int, str]] = []
     for start, end, kind in sorted(found):
@@ -268,6 +290,9 @@ class Labels:
         hidden = "".join(parts) + text[at:]
         plain = LABEL.sub("•", hidden)
         self._like |= set(_LIKE.findall(plain))
+        # «ivan собака mail точка ru»: после замены имени почту уже не узнать, поэтому смотрим исходный текст
+        if any(pii.has_email(part) for part in EMAIL.split(text)[::2]):
+            raise Leak
         if pii.kinds(_calm(plain), names=names) or self.restore(hidden) != text:
             raise Leak
         return hidden

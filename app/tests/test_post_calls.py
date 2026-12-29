@@ -30,8 +30,10 @@ MARK = "{{article_url}}"
     CALL, "Напишите нам в бот: https://t.me/kuhni_bot?start=post", "Поддержка: t.me/kuhni_help.",
     "Подробности на kuhni.ru/kontakty/",
     "Обсудить можно на blog.kuhni.ru", "Спросите в нашей группе vk.com/kuhni",
-    "Напишите нашему специалисту @kuhni_help",
-    "Адрес с телефона: m.vk.com/kuhni", "Пишите: t.me/kuhni_bot?start=a__b", "Отвечаем с 2024 года каждый день"])
+    "Напишите нашему специалисту @kuhni_help", "Наши специалисты ответят в боте @kuhni_bot",
+    "Адрес с телефона: m.vk.com/kuhni", "Пишите: t.me/kuhni_bot?start=a__b", "Отвечаем с 2024 года каждый день",
+    "Вопросы по заказу в боте @kuhni_bot", "Статус заказа подскажет @kuhni_bot", "Т.е. пишите в бот @kuhni_bot",
+    "Отвечаем с 9.00 до 18.30", "Мы в Telegram и на сайте", "Прошлый призыв был другим"])
 def test_accepted_in_telegram(text):
     assert post_calls.clean(text, "tg", SITE) == text
 
@@ -45,7 +47,9 @@ def test_accepted_in_telegram(text):
     "Мы лучшие, пишите в бот", "Оставьте заявку в боте", "Успейте написать в бот", "Подарок за сообщение",
     "СКИДКИ в боте",
     "Кухни №1, пишите", "Ски\u0301дка в боте", "-20% на все кухни", "Кухни от 90000 в боте", "Замер бесплатен",
-    "Купон в боте", "Дарим мойку", "Лучшее качество", "Суперскидка в боте", "Расценки в боте"])
+    "Купон в боте", "Дарим мойку", "Лучшее качество", "Суперскидка в боте", "Расценки в боте",
+    "Заказ в боте", "Заказы принимаем в боте", "Принимаем ваши заказы", "Розыгрыш в боте", "Разыгрываем мойку",
+    "Призы в боте", "Cкидка в боте", "CKИДKA в боте"])
 def test_sale_is_refused_everywhere(text, channel):
     with pytest.raises(post_calls.CallError) as e:
         post_calls.clean(text, channel, SITE)
@@ -54,7 +58,9 @@ def test_sale_is_refused_everywhere(text, channel):
 
 @pytest.mark.parametrize("text", [
     "Мы поможем с проектом, пишите", "Наша компания на связи", "Запишитесь на замер в боте",
-    "Оказываем услуги", "Приходите в наш салон", "Продаем кухни", "Запись на замер в боте", "Поможем с проектом"])
+    "Оказываем услуги", "Приходите в наш салон", "Продаем кухни", "Запись на замер в боте", "Поможем с проектом",
+    "Начните с аудита на kuhni.ru", "Приглашаем в шоурум", "Наши мастера соберут кухню за день",
+    "Кухни на заказ от производителя", "Кухни под ключ"])
 def test_own_services_only_where_selling_is_allowed(text):
     assert post_calls.clean(text, "vk", SITE) == text
     for channel in ("tg", "threads"):
@@ -71,7 +77,9 @@ def test_own_services_only_where_selling_is_allowed(text):
     ("Пишите в https://t.me@evil.ru/x", "call_contact"), ("Пишите в t.me/a и t.me/b", "call_links"),
     ("Пишите @kuhni_bot или t.me/kuhni", "call_links"), ("Пишите на evil.ru", "call_link"),
     ("Пишите в t.me.evil.ru/x", "call_link"), ("Пишите в ftp://kuhni.ru/x", "call_link"),
-    ("Пишите в notkuhni.ru", "call_link")])
+    ("Пишите в notkuhni.ru", "call_link"), ("Пишите на http://1.2.3.4/x", "call_link"), ("1.2.3.4 пишите", "call_link"),
+    ("Пишите tg://resolve?domain=evil", "call_link"), ("Пишите на evil.москва", "call_link"),
+    ("evil.ком/x пишите", "call_link")])
 def test_refused_with_a_reason(text, code):
     with pytest.raises(post_calls.CallError) as e:
         post_calls.clean(text, "tg", SITE)
@@ -124,6 +132,14 @@ def test_length_limit_of_the_network(channel, limit, visible):
     assert fits and CALL in out
     longer = "а" * (room + 1) + "\n\n" + tail
     assert post_calls.attach(longer, CALL, channel, link) == (longer, False)
+
+
+def test_threads_counts_emoji_by_its_own_rule():
+    """Эмодзи в Threads занимает больше, чем в UTF-16: пост ровно по UTF-16 площадка бы не приняла."""
+    link, call = article_link(SITE + "/kitchen/", "threads", "0" * 24), "Пишите нам " + "🙂" * 20
+    assert text_size(call) > utf16(call)
+    for room, fits in ((500 - text_size(call) - 2, True), (500 - utf16(call) - 2, False)):
+        assert post_calls.attach("а" * room + "\n\n" + MARK, call, "threads", link)[1] is fits
 
 
 @pytest.mark.parametrize("channel", ["tg", "vk", "threads"])
@@ -318,6 +334,39 @@ def test_manual_text_has_the_same_call(db):
     assert text.startswith("Анонс статьи\n\nПишите: vk.com/kuhni\n\nhttps://")
     post_calls.put(db, w.cid, None, "vk", "Другой призыв", user_id=None, now=T0)
     assert content.manual_text(db, w.cid, pid, secret=SECRET) == text  # выданный текст не меняется
+
+
+def test_call_is_remembered_when_the_text_was_not_copied(db):
+    """Отметили «Вышло», не нажимая «Скопировать»: карточка помнит призыв, с которым записан текст."""
+    w = World(db)
+    post_calls.put(db, w.cid, None, "vk", "Пишите: vk.com/kuhni", user_id=None, now=T0)
+    aid = article(db, w.cid, variants=[variant("vk", "Анонс статьи\n\n{{article_url}}")])
+    w.run(2)
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    assert content.approve_variant(db, w.cid, aid, "vk", var.content_sha256, user_id=None, role="client", now=T0)
+    pid = db.scalar(select(Publication.id).where(Publication.article_id == aid, Publication.channel == "vk"))
+    text = content.manual_text(db, w.cid, pid, secret=SECRET)
+    assert content.mark_manual_published(db, w.cid, pid, url="https://vk.com/wall-1_2", user_id=None, role="client",
+                                         now=T0, secret=SECRET)
+    pub = db.get(Publication, pid, populate_existing=True)
+    assert (pub.call_text, pub.published_sha256) == ("Пишите: vk.com/kuhni", sha(text))
+
+
+@pytest.mark.parametrize("status", ["publishing", "unknown"])
+def test_card_shows_the_call_of_a_post_on_its_way(db, status):
+    """Пост уже ушел или мог уйти, клиент поменял общий призыв: карточка показывает прежний."""
+    w = World(db)
+    w.allow()
+    post_calls.put(db, w.cid, None, "tg", CALL, user_id=None, now=T0)
+    db.commit()
+    aid = article(db, w.cid)
+    w.run(3)
+    db.execute(update(Publication).where(Publication.article_id == aid, Publication.channel == "tg")
+               .values(status=status))
+    post_calls.put(db, w.cid, None, "tg", "Другой призыв", user_id=None, now=T0)
+    db.commit()
+    [a] = crosspost.for_article(db, db.get(content.Article, aid, populate_existing=True), w.clock())
+    assert (a["state"], a["call"]["text"]) == (status, CALL) and CALL in a["body"]
 
 
 def test_calls_of_another_client_are_not_used(db):

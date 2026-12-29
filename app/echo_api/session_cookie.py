@@ -74,8 +74,8 @@ def host_name(name: str, settings: Settings) -> str:
     return HOST_PREFIX + name if settings.cookie_secure else name
 
 
-def put_session(response: Response, raw: str, settings: Settings, max_age: int) -> None:
-    response.set_cookie(host_name(LEGACY_NAME, settings), raw, max_age=max_age, path="/", httponly=True,
+def put_session(response: Response, raw: str | None, settings: Settings, max_age: int) -> None:
+    response.set_cookie(host_name(LEGACY_NAME, settings), raw or "", max_age=max_age, path="/", httponly=True,
                         secure=settings.cookie_secure, samesite="lax")
 
 

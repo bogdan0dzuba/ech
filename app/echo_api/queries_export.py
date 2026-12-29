@@ -1,18 +1,9 @@
-"""Запросы Яндекс Вебмастера для автора тем: файл queries-yandex.tsv канала входа в ech-content (Issue #679).
+"""Запросы Яндекс Вебмастера для автора тем (Issue #679, #1773): что из снимка можно отдать и как называют клиента.
 
-Передача выключена (решение 1853): Катя 29.12.2026 решила не передавать запросы третьим лицам, ни наши, ни клиентов.
-Условия API Вебмастера ограничивают передачу его данных, маска этого не меняет. Не включать ECHO_WM_QUERIES_EXPORT и не
-подключать masked к каналу входа без нового решения владельца. Код остается ради отзыва лежащих файлов; правила ниже
-действовали с 23.12.2026 для двух наших сайтов (решение 1470).
-
-Границы здесь, а не у вызывающего:
-- сайт сверяется по объекту Вебмастера (SITES), чьи запросы и собраны, а не по имени или slug клиента;
-- уходят только фраза, показы, клики и средняя позиция; только фразы от MIN_SHOWS показов за период (редкая фраза может
-  назвать человека) и после повторного фильтра ПДн: фильтр мог стать строже с тех пор, как снимок записан;
-- доступа больше нет (Яндекс отключен или ждет переподключения, сайт сменился, ECHO_WM_QUERIES_EXPORT=off): файл
-  в ech-content заменяется пустым WITHDRAWN. История git при этом остается, ее чистит удаление данных
-  (docs/DATA-DELETION.md, раздел 7);
-- временный сбой сбора или снимок старше 7 дней файл не трогает, но не дольше KEEP.
+Катя 29.12.2026: передавать только с масками, риск условий Яндекса принят (решение 1853). Прежний файл двух наших сайтов
+с показами и позициями (queries-yandex.tsv, решение 1470) больше не собирается, лежащий заменяется пустым WITHDRAWN.
+Наружу выходит только список masked, его выдает phrases_export после второго слоя (phrases_gate).
+История git при отзыве остается, ее чистит удаление данных (docs/DATA-DELETION.md, раздел 7).
 """
 import hashlib
 import os
@@ -25,12 +16,10 @@ from echo_api import access, query_mask
 from echo_api import brief as brief_mod
 from echo_api import site_health as sh
 from echo_api import webmaster_queries as wq
-from echo_api.models import Client, Connection, PlatformAuditLog, Site, WmQuery, now
+from echo_api.models import Client, Connection, Site, WmQuery
 
 NAME = "queries-yandex.tsv"
 ACTION = "content_input.queries"
-SITES = frozenset({"lida-ai.ru", "echo-ai.tech"})
-MIN_SHOWS = 10
 REFRESH = timedelta(days=7)  # снимок меняется каждый день, а коммит в ech-content нужен к набору тем, не ежедневно
 HEAD = "# queries_yandex=1"
 WITHDRAWN = HEAD + "\n# withdrawn=1\n"
@@ -47,52 +36,20 @@ def enabled() -> bool:
     return os.getenv("ECHO_WM_QUERIES_EXPORT") == "on"
 
 
-def own_site(host_id: str | None) -> bool:
-    """host_id Вебмастера: `https:lida-ai.ru:443`."""
-    parts = (host_id or "").strip().lower().split(":")
-    return len(parts) == 3 and parts[0] in ("http", "https") and parts[1].removeprefix("www.") in SITES
-
-
-def _sha(text: str) -> str:
+def sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _number(value, form: str) -> str:
-    return "нет данных" if value is None else form % value
-
-
-def _text(row) -> tuple[str, int]:
-    lines = []
-    for r in row.rows or []:
-        query = r["query"]
-        # «#» в начале строки файла это комментарий
-        if r["shows"] < MIN_SHOWS or query.startswith("#") or wq.looks_personal(query):
-            continue
-        lines.append("%s\t%d\t%s\t%s" % (query, r["shows"], _number(r.get("clicks"), "%d"),
-                                         _number(r.get("position"), "%.1f")))
-    head = [HEAD, "# fetched=%s" % row.fetched_at.date().isoformat(),
-            "# period=%s" % ("%s..%s" % (row.period_from, row.period_to) if row.period_from else "нет данных"),
-            "# min_shows=%d" % MIN_SHOWS,
-            "# запрос<TAB>показы<TAB>клики<TAB>средняя позиция"]
-    return "\n".join(head + lines) + "\n", len(lines)
-
-
-def _last(db: Session, client_id):
-    log = PlatformAuditLog
-    return db.execute(select(log.created_at, log.detail).where(log.action == ACTION, log.object_id == str(client_id))
-                      .order_by(log.created_at.desc(), log.id.desc()).limit(1)).first()
-
-
-def _ours(db: Session, client_id) -> str | None:
-    """Объект Вебмастера, запросы которого сейчас разрешено передавать, или None."""
+def host_of(db: Session, client_id) -> str | None:
+    """Объект Вебмастера клиента, пока Яндекс подключен и выгрузка включена, иначе None."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     host = sh.norm_subject(site.webmaster_host_id) if site is not None and site.webmaster_host_id else None
     active = db.scalar(select(Connection.status).where(Connection.client_id == client_id,
                                                       Connection.provider == "yandex"))
-    return host if enabled() and own_site(host) and active == "active" else None
+    return host if enabled() and active == "active" else None
 
 
-def _snapshot(db: Session, client_id):
+def snapshot(db: Session, client_id):
     """Свежий снимок или причина, по которой его нет. Отказ Яндекса важнее возраста: у снимка старше 7 дней fresh
     назвал бы только возраст, а это временный сбой."""
     row, why = wq.fresh(db, client_id)  # блокирует строку подключения: отзыв ждет этой записи
@@ -101,42 +58,17 @@ def _snapshot(db: Session, client_id):
 
 
 def withdrawal(db: Session, client_id, have: str | None) -> str | None:
-    """Пустой файл взамен лежащего в ech-content, если передавать запросы больше нельзя. Нужен и клиенту, которого канал
-    пропускает (обслуживание остановлено, бриф не одобрен): отзыв от этого не зависит.
-    Временный сбой сбора файл не трогает, пока он моложе KEEP и относится к тому же сайту."""
-    if have in (None, _sha(WITHDRAWN)):
+    """Пустой файл взамен запросов с числами, которые передавались до решения 1853."""
+    if have in (None, sha(WITHDRAWN)):
         return None
-    _, why = _snapshot(db, client_id)
-    host, last = _ours(db, client_id), _last(db, client_id)
-    known = last is not None and (last.detail or {}).get("host") == host and now() - last.created_at < KEEP
-    if host is not None and known and why not in LOST:
-        return None
-    return _give(db, client_id, last, WITHDRAWN, 0, host)
+    access.audit(db, None, ACTION, client_id, sha=sha(WITHDRAWN), rows=0, host=None)
+    return WITHDRAWN
 
 
-def _give(db: Session, client_id, last, text: str, count: int, host: str | None) -> str:
-    """Журнал платформы пишется до выдачи и один раз на содержимое; фиксирует вызывающий."""
-    if last is None or (last.detail or {}).get("sha") != _sha(text):
-        access.audit(db, None, ACTION, client_id, sha=_sha(text), rows=count, host=host)
-    return text
+pending = withdrawal  # нового содержимого у этого файла нет
 
 
-def pending(db: Session, client_id, have: str | None) -> str | None:
-    """Текст, который нужно положить в ech-content, или None. have: sha256 файла, который там лежит."""
-    row, _ = _snapshot(db, client_id)
-    host = _ours(db, client_id)
-    if host is None or row is None:
-        return withdrawal(db, client_id, have)
-    text, count = _text(row)
-    last = _last(db, client_id)
-    detail = (last.detail or {}) if last is not None else {}
-    if have == _sha(text) or (have not in (None, _sha(WITHDRAWN)) and have == detail.get("sha")
-                              and detail.get("host") == host and now() - last.created_at < REFRESH):
-        return None
-    return _give(db, client_id, last, text, count, host)
-
-
-def _identity(db: Session, client_id, brief: dict) -> list[str]:
+def identity(db: Session, client_id, brief: dict) -> list[str]:
     """Чем клиента называют: имя проекта, slug, домены сайта, контакт из анкеты. Наружу не идет, нужно для отсева."""
     client = db.get_one(Client, client_id)
     webmaster = db.scalar(select(Site.webmaster_host_id).where(Site.client_id == client_id)) or ""
@@ -151,7 +83,7 @@ def masked(db: Session, client_id) -> list[str]:
     """Общие фразы об услугах клиента из запросов Яндекса, которые можно отдать автору тем: без чисел, дат, адресов и
     названий (query_mask). Пусто, если Яндекс отключен или отказал, снимка нет или он старше 7 дней, выгрузка
     выключена, анкета не одобрена в нынешнем виде или есть заявка на удаление. Сбой сборки правил это исключение."""
-    row, _ = _snapshot(db, client_id)
+    row, _ = snapshot(db, client_id)
     active = db.scalar(select(Connection.status).where(Connection.client_id == client_id,
                                                       Connection.provider == "yandex")) == "active"
     if row is None or not active or not enabled():
@@ -160,4 +92,4 @@ def masked(db: Session, client_id) -> list[str]:
     state = brief_mod.public_state(db, client_id, brief)
     if brief is None or not state["approved"] or not state["ready"] or state["deletion_pending"]:
         return []
-    return query_mask.select(query_mask.Mask(brief.data, _identity(db, client_id, brief.data)), row.rows or [])
+    return query_mask.select(query_mask.Mask(brief.data, identity(db, client_id, brief.data)), row.rows or [])

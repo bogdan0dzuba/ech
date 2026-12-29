@@ -34,6 +34,16 @@ describe("Запросы Яндекса на экране «Набор тем» 
     expect(screen.getByText(/Всего запросов у Яндекса: 3000/)).toBeTruthy();
   });
 
+  it.each([
+    [undefined, "Автору тем пока ничего не подготовлено."],
+    [{ count: "3", at: "2026-12-29T05:00:00Z" }, "Автору тем пока ничего не подготовлено."],
+    [{ count: 7, at: "2026-12-29T05:00:00Z" }, "Подготовлено автору тем общих фраз: 7,"],
+    [{ count: 0, at: "2026-12-29T05:00:00Z" }, "Автору тем сейчас ничего не передается"],
+  ])("сколько фраз ушло автору тем: %j", async (sent, text) => {
+    show({ status: "ok", rows: [{ query: "ремонт котла", shows: 120 }], sent });
+    expect((await screen.findByTestId("webmaster-sent")).textContent).toContain(text);
+  });
+
   it("показывает первые 50, остальные по кнопке", async () => {
     const rows = Array.from({ length: 60 }, (_, i) => ({ query: `запрос ${i}`, shows: 100 - i, clicks: 0, position: 2 }));
     show({ status: "ok", rows });

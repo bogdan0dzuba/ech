@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import { Badge, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeysModel";
-import type { WebmasterCandidates } from "../api/types";
+import type { AdminWebmasterQueries, WebmasterCandidates } from "../api/types";
 
 const SHOWN = 50;
 
@@ -51,8 +51,14 @@ function Candidates({ c, period }: { c: WebmasterCandidates; period: string }) {
   );
 }
 
+function sentText(sent: AdminWebmasterQueries["sent"]): string {
+  if (!sent) return "Автору тем пока ничего не подготовлено.";
+  if (sent.count > 0) return `Подготовлено автору тем общих фраз: ${sent.count}, ${fmtDate(sent.at)}.`;
+  return `Автору тем сейчас ничего не передается (решено ${fmtDate(sent.at)}): нет доступа к запросам или подходящих фраз меньше трех. Темы пишутся по анкете и страницам сайта.`;
+}
+
 /** Популярные запросы Яндекс Вебмастера клиента (Issue #679): только просмотр сотрудником на экране «Набор тем».
- * Числа «нет данных» не превращаются в ноль; автору тем уходят запросы только двух наших сайтов (queries_export.py). */
+ * Числа «нет данных» не превращаются в ноль; автору тем запросы уходят только через маску (phrases_export.py). */
 export default function WebmasterQueries({ clientId }: { clientId: string }) {
   const api = useApi();
   const q = useAsync(() => api.getClientWebmasterQueries(clientId), [api, clientId]);
@@ -70,8 +76,9 @@ export default function WebmasterQueries({ clientId }: { clientId: string }) {
       </summary>
       <p className="small muted">
         Популярные запросы Вебмастера: показы, клики и средняя позиция за {period}
-        {v.fetched_at ? `, получено ${fmtDate(v.fetched_at)}` : ""}. Темы с такими запросами получают в стратегии отметку «есть показы в Яндексе» (или «уже на первой странице»: тогда новая статья идет на проверку). Запросы никуда не передаются. Не переносите их текст и числа в набор тем, спрос, чаты и задания исполнителям: это данные Яндекса, посторонним сервисам их отдавать нельзя.
+        {v.fetched_at ? `, получено ${fmtDate(v.fetched_at)}` : ""}. Темы с такими запросами получают в стратегии отметку «есть показы в Яндексе» (или «уже на первой странице»: тогда новая статья идет на проверку). Автору тем система сама передает только общие фразы об услугах: без чисел, названий, ссылок и адресов. Не переносите текст запросов и их числа в набор тем, спрос, чаты и задания исполнителям.
       </p>
+      <p className="small" data-testid="webmaster-sent">{sentText(v.sent)}</p>
       <Candidates c={v.candidates} period={period} />
       {v.reason_text && <p className="small">Нет данных: {v.reason_text}.</p>}
       {v.stale && <p className="small">Снимок старше 7 дней: сбор, похоже, остановлен.</p>}

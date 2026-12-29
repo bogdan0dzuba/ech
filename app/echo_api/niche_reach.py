@@ -111,6 +111,7 @@ class _Page(post_results._Feed):
         self.members: int | None = None
         self._now: int | None = None  # запись, внутри которой мы сейчас; у служебной None
         self._depth = 0  # вложенность div внутри текста записи
+        self._quote = False  # внутри строки записи, на которую отвечают: она с тем же классом, что и текст
         self._counter: int | None = None
         self._span = ""
 
@@ -120,7 +121,9 @@ class _Page(post_results._Feed):
         a = {k: v or "" for k, v in attrs}
         classes = a.get("class", "").split()
         if "data-post" in a:
-            self._now, self._depth = self.posts[-1][0] if len(self.posts) > before else None, 0
+            self._now, self._depth, self._quote = self.posts[-1][0] if len(self.posts) > before else None, 0, False
+        elif tag == "a" and "tgme_widget_message_reply" in classes:
+            self._quote = True
         self._span = next((c for c in classes if c in ("counter_value", "counter_type")), "")
         if self._now is None:
             return
@@ -131,13 +134,14 @@ class _Page(post_results._Feed):
             self._depth += tag == "div"
             if tag == "br":
                 self.texts[self._now].append("\n")
-        elif tag == "div" and "tgme_widget_message_text" in classes:
+        elif tag == "div" and "tgme_widget_message_text" in classes and not self._quote:
             self._depth = 1
             self.texts.setdefault(self._now, [])
 
     def handle_endtag(self, tag):
         if self._depth and tag == "div":
             self._depth -= 1
+        self._quote = self._quote and tag != "a"
 
     def handle_data(self, data):
         super().handle_data(data)

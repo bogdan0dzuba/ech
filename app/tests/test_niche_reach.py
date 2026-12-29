@@ -114,6 +114,15 @@ def test_text_media_and_members_of_a_telegram_page():
     assert (six.media, seven.media, seven.text) == ({"poll"}, {"video"}, "")
 
 
+def test_quoted_record_is_not_the_text_of_the_answer():
+    quote = ('<a class="tgme_widget_message_reply" href="https://t.me/lead/1">'
+             '<div class="tgme_widget_message_author">Котлы</div>'
+             '<div class="tgme_widget_message_text js-message_reply_text">Прежняя запись</div></a>')
+    got, _ = telegram(message(8, text='Ответ <a href="#">здесь</a>, смотрите', extra=quote)
+                      + message(9, text=None, extra=quote[:-4]) + message(10, text="Новая запись"))
+    assert [p.text for p in got.posts] == ["Ответ здесь, смотрите", "", "Новая запись"]
+
+
 def test_service_records_and_reposts():
     service = ('<div class="tgme_widget_message service_message" data-post="lead/8">'
                '<div class="tgme_widget_message_text">Канал создан</div>'

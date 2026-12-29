@@ -239,6 +239,7 @@ ${nextStep(p.content, services)}
 ${also.length ? html`<nav aria-labelledby="echo_read_also"><h2 id="echo_read_also">Читайте также</h2>
 <ul>${also.map((x) => html`<li><a href="/blog/${x.slug}/">${x.title}</a></li>`)}</ul></nav>` : ''}
 <hr>
+<p class="small muted">Статью подготовил сервис Echo AI: черновик пишет нейросеть, перед выходом его проверяют программа и вторая нейросеть. Так же мы готовим <a href="/#kak-rabotaet">статьи для клиентов</a>.</p>
 <p class="small muted">Echo AI не обещает позиции, трафик и упоминания в нейросетях. Нашли ошибку: <a href="/kontakty/">напишите нам</a>.</p>
 </article>`;
   return {

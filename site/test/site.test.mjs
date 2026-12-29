@@ -305,6 +305,16 @@ test('после статьи один следующий шаг: аудит и 
   assert.match(read(out, 'index.html'), /id="audit"/); // якорь, на который ведет кнопка
 });
 
+test('под статьей сказано, кто и как ее готовит, и это не часть текста статьи', () => {
+  const post = { slug: 'a', title: 'А', description: 'Б', date: '2026-12-01', updated: '2026-12-01', dateRu: '1 декабря 2026', updatedRu: '', words: 1, content: '<p>Текст</p>' };
+  const page = String(postPage(post).body);
+  const how = page.match(/<p class="small muted">Статью подготовил сервис Echo AI: [^\n]*<\/p>/g);
+  assert.equal(how.length, 1);
+  assert.match(how[0], /пишет нейросеть, перед выходом его проверяют программа и вторая нейросеть/);
+  assert.ok(page.indexOf(how[0]) > page.indexOf('<hr>') && page.indexOf('<hr>') > page.indexOf('id="echo_article"'));
+  assert.match(read(out, 'index.html'), new RegExp(`id="${how[0].match(/href="\/#([^"]+)"/)[1]}"`)); // якорь ссылки есть на главной
+});
+
 test('robots.txt: Sitemap только при открытой индексации', () => {
   assert.ok(!read(build({ SITE_INDEX: '0' }).out, 'robots.txt').includes('Sitemap: https'));
   assert.match(read(out, 'robots.txt'), /Sitemap: https:\/\/echo-ai\.tech\/sitemap\.xml/);

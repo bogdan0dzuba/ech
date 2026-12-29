@@ -1608,8 +1608,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoDrafts = new Map<string, DemoDraft>(); // версии черновика: ключ «статья/канал»
   const demoPictures = new Map<string, { list: { id: string; ask: string }[]; current: string | null }>(); // картинки: ключ «статья/канал»
   const demoTemplates: import("./types").PictureTemplate[] = [{ id: "t1", name: "Светлый фон, один предмет", text: "Один предмет крупно на светлом фоне, без людей" }];
+  const demoPrompts = new Map<string, { style: string; scene: string }>(); // промпты картинок: ключ «статья/канал»
+  const demoNoWords = (t: string) => !/\p{L}/u.test(t.replace(/(https?:\/\/|www\.)?[\p{L}\d-]+(\.[\p{L}\d-]+)+\S*/gu, " ")); // один адрес сайта: рисовать нечего
+  const demoStyles = new Map<string, string>(); // стиль площадки: канал и шаблон
   const demoLeft = () => 30 - [...demoDrafts.values()].reduce((n, x) => n + x.list.length - 1, 0) - [...demoPictures.values()].reduce((n, x) => n + x.list.length, 0);
-  const demoPicture = (key: string, original: string | null): import("./types").PostPictures => ({ can_draw: true, left: demoLeft(), current: demoPictures.get(key)?.current ?? null, original, busy: false, versions: demoPictures.get(key)?.list ?? [] });
+  const demoPicture = (key: string, original: string | null): import("./types").PostPictures => ({ can_draw: true, left: demoLeft(), current: demoPictures.get(key)?.current ?? null, original, busy: false, versions: demoPictures.get(key)?.list ?? [], prompt: demoPrompts.get(key) ?? null, default: demoStyles.get(key.split("/")[1]) ?? null });
   /** Картинка сменилась: пост или статья снова ждет «Утвердить». */
   const demoRepaint = (a: import("./types").ArticleDetail, channel: string, current: string | null) => {
     const key = `${a.id}/${channel}`, p = demoPictures.get(key);
@@ -4354,14 +4357,27 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoDrafts.set(key, { ...dr, approved: on, offer: undefined });
       return withAnnouncements(a);
     },
-    async drawPicture(id, channel, ask) { // демо не рисует: цвет картинки зависит от описания
+    async drawPicture(id, channel, seen) { // демо не рисует: цвет картинки зависит от описания
       const a = await demoDraftArticle(id, channel);
-      if (/\d{6}|@/.test(ask)) throw new ApiRequestError("ask_personal", 400);
+      const own = demoPrompts.get(`${id}/${channel}`), style = own?.style ?? demoTemplates.find((t) => t.id === demoStyles.get(channel))?.text;
+      if (!style) throw new ApiRequestError("ask_empty", 400);
+      if (seen.style !== style || seen.scene !== (own?.scene ?? "")) throw new ApiRequestError("prompt_changed", 409);
+      const ask = [style, own?.scene].filter(Boolean).join("\n");
       const key = `${id}/${channel}`, p = demoPictures.get(key) ?? { list: [], current: null };
       const made = `${channel}${p.list.length + 1}`;
       p.list = [...p.list, { id: made, ask }];
       demoPictures.set(key, p);
       return demoRepaint(a, channel, made);
+    },
+    async savePicturePrompt(id, channel, { style, scene, template, default: usual }) {
+      const a = await demoDraftArticle(id, channel);
+      if (demoNoWords(style) || scene && demoNoWords(scene)) throw new ApiRequestError("ask_empty", 400);
+      const has = demoTemplates.some((t) => t.id === template);
+      if (usual && !has) throw new ApiRequestError("template_gone", 409);
+      demoPrompts.set(`${id}/${channel}`, { style, scene });
+      if (usual && template) demoStyles.set(channel, template);
+      else if (usual === false && template && demoStyles.get(channel) === template) demoStyles.delete(channel);
+      return withAnnouncements(a);
     },
     async setPicture(id, channel, picture) {
       const a = await demoDraftArticle(id, channel);
@@ -4378,6 +4394,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async savePictureTemplate(id, { name, text }) {
       const a = await demoDraftArticle(id, "site");
+      if (demoNoWords(text)) throw new ApiRequestError("ask_empty", 400);
       if (!name.trim()) throw new ApiRequestError("template_name", 400);
       const old = demoTemplates.find((t) => t.name === name.trim());
       if (old) old.text = text; else demoTemplates.push({ id: `t${demoTemplates.length + 1}-${Date.now()}`, name: name.trim(), text });
@@ -4387,6 +4404,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const a = await demoDraftArticle(id, "site");
       const at = demoTemplates.findIndex((t) => t.id === template);
       if (at >= 0) demoTemplates.splice(at, 1);
+      for (const [channel, t] of demoStyles) if (t === template) demoStyles.delete(channel);
       return withAnnouncements(a);
     },
     async declineAnnouncement(id, channel) {

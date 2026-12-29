@@ -279,7 +279,7 @@ def _back(db: Session, art: Article, channel: str, text: str, state: dict, user_
         setattr(art, key, state[key])
     db.flush()
     if prices.changed(db, art) or not work_access.allows(db, art.client_id, "approve") \
-            or not _decides(db, art.client_id, user_id) or rewrite.restored(db, art):
+            or not _decides(db, art.client_id, user_id) or rewrite.restored(db, art, state):
         return
     if state["approved"]:
         who = rewrite.person(db, state)

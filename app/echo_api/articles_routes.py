@@ -759,15 +759,24 @@ def ai_picture_price():
     return ai_gateway.picture_price
 
 
+class PictureAsk(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ask: StrictStr | None = None  # описание одной строкой: страница, открытая до выката промптов
+    # промпт, который человек видит на экране: другой на сервере, значит 409 prompt_changed, деньги не тратим
+    style: StrictStr = ""
+    scene: StrictStr = ""
+
+
 @router.post("/{article_id}/announcements/{channel}/picture")
-def draw_picture(article_id: str, channel: str, body: RewriteBody, cur: Current = Depends(post_editor),
+def draw_picture(article_id: str, channel: str, body: PictureAsk, cur: Current = Depends(post_editor),
                  db: Session = Depends(get_db), draw=Depends(ai_picture), price=Depends(ai_picture_price)):
     """Нарисовать картинку поста или статьи по описанию клиента (publishing/pictures.py). Порядок как у /rewrite."""
     client_id, user_id = cur.client.id, cur.user.id
     if channel not in pictures.CHANNELS or _article(db, client_id, article_id) is None:
         return _error("not_found", 404)
     try:
-        rewrite.clean_ask(body.ask)
+        wish = pictures.Wish.of(body.style, body.scene) if body.ask is None else pictures.Wish.of(body.ask)
+        rewrite.clean_ask(wish.style, limit=pictures.MAX_PART)
         if not pictures.available(db, client_id, now()):
             raise rewrite.RewriteError("rewrite_off")
         key = ai_gateway.open_key(db)
@@ -778,7 +787,7 @@ def draw_picture(article_id: str, channel: str, body: RewriteBody, cur: Current 
         if art is None:
             db.rollback()
             return _error("not_found", 404)
-        job = pictures.start(db, art, channel, body.ask, at, user_id=user_id, now=now())
+        job = pictures.start(db, art, channel, wish, at, saved=body.ask is None, user_id=user_id, now=now())
         db.commit()
     except rewrite.RewriteError as e:
         return _draft_error(db, e)
@@ -803,6 +812,24 @@ def draw_picture(article_id: str, channel: str, body: RewriteBody, cur: Current 
     if failed is not None:
         return _error(failed if failed == "not_decidable" else "picture_failed", 409)
     return _card(db, cur, art)
+
+
+class PromptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    style: StrictStr
+    scene: StrictStr
+    template: StrictStr | None = None  # какой шаблон ставят стилем площадки или снимают
+    default: StrictBool | None = None  # шаблон и для остальных публикаций площадки; null: стиль площадки не трогать
+
+
+@router.put("/{article_id}/announcements/{channel}/picture-prompt")
+def put_picture_prompt(article_id: str, channel: str, body: PromptBody, cur: Current = Depends(post_editor),
+                       db: Session = Depends(get_db)):
+    """Сохранить промпт картинки публикации (pictures.save_prompt). Бесплатно: нейросеть не зовется."""
+    if channel not in pictures.CHANNELS:
+        return _error("not_found", 404)
+    return _change_draft(db, cur, article_id, channel, lambda art: pictures.save_prompt(
+        db, art, channel, body.style, body.scene, body.template, body.default, user_id=cur.user.id, now=now()))
 
 
 class PictureChoice(BaseModel):

@@ -204,7 +204,7 @@ def _size(m: re.Match) -> str:
     return "×".join(m.groups())
 
 
-def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[str]]:
+def clean_ask(text: str, names: labels.Labels | None = None, limit: int = MAX_ASK) -> tuple[str, list[str]]:
     """(просьба для нейросети, контакты по порядку меток). Адреса сайтов и ботов становятся КОНТАКТ1 и могут вернуться в
     призыв, личные данные становятся метками names. RewriteError: что исправить."""
     text = unicodedata.normalize("NFC", text).strip()
@@ -212,7 +212,7 @@ def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[
         raise RewriteError("ask_symbols", 400)
     if not any(ch.isalpha() for ch in text):
         raise RewriteError("ask_empty", 400)
-    if len(text) > MAX_ASK:
+    if len(text) > limit:
         raise RewriteError("ask_long", 400)
     text = post_calls.unglue(text)
     contacts: list[str] = []
@@ -813,11 +813,14 @@ def _grant(db: Session, client_id, channel: str) -> str | None:
     return row.since.isoformat() if row is not None and row.enabled else None
 
 
-def restored(db: Session, art: Article) -> bool:
-    """После восстановления базы эту статью и ее посты решает клиент (restore_guard)."""
-    return db.scalar(select(AuditLog.id).where(
-        AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id),
-        AuditLog.action == restore_guard.CLIENT_DECIDES).limit(1)) is not None
+def restored(db: Session, art: Article, state: dict) -> bool:
+    """Базу восстановили после прежнего согласия: статью и ее посты решает клиент (restore_guard). Согласие, данное уже
+    после восстановления, в силе."""
+    waits = select(AuditLog.id).where(AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id),
+                                      AuditLog.action == restore_guard.CLIENT_DECIDES)
+    if state.get("approved_at"):
+        waits = waits.where(AuditLog.created_at >= datetime.fromisoformat(state["approved_at"]))
+    return db.scalar(waits.limit(1)) is not None
 
 
 def person(db: Session, state: dict) -> uuid.UUID | None:
@@ -839,7 +842,7 @@ def _back(db: Session, art: Article, channel: str, body: str, state: dict, user_
     var, same = variant(db, art, channel), (art.source_sha256 or art.content_sha256) == state["file"]
     if var is None:
         raise RewriteError("not_decidable")
-    stands = state.get("grant") == _grant(db, art.client_id, channel) and not restored(db, art)
+    stands = state.get("grant") == _grant(db, art.client_id, channel) and not restored(db, art, state)
     if not state["edited"] and (same or state["sha"] is None or state["origin"] == "auto"):
         pub = select(Publication.id).where(Publication.variant_id == var.id)
         if not same:

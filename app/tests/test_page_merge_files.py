@@ -223,4 +223,21 @@ def test_cyrillic_location_is_read_as_utf8():
     (rd.JSON, b'{"/blog/a": "/blog/a/"}', False),
     (rd.APACHE, b"Redirect 301 /old /blog/a/", True), (rd.APACHE, b"Redirect 301 /old /blog/b/", False)])
 def test_rules_that_lead_to_a_page(kind, data, want):
-    assert rd.leads(data, kind, "/blog/a/") is want
+    assert rd.leads(data, kind, "/blog/a/", "acme.example") is want
+
+
+@pytest.mark.parametrize("kind,data", [
+    (rd.JSON, '{"/old": "%s"}'), (rd.NETLIFY, "/old %s 301"), (rd.APACHE, "Redirect 301 /old %s"),
+    (rd.APACHE, 'RedirectMatch 301 "^/old$" "%s"')])
+@pytest.mark.parametrize("to,host,want", [
+    ("https://chuzhoj.example/blog/a/", "acme.example", False),
+    ("HTTP://chuzhoj.example/blog/a", "acme.example", False),
+    ("//chuzhoj.example/blog/a/", "acme.example", False),
+    ("https://acme.example/blog/a/", "acme.example", True),
+    ("https://www.acme.example/blog/a/", "acme.example", True),
+    ("https://acme.example/blog/a/", "www.acme.example", True),
+    ("https://кухни.example/blog/a/", "xn--e1afg7a5b.example", False),
+    ("https://кухни.example/blog/a/", "кухни.example".encode("idna").decode(), True),
+    ("https://%{HTTP_HOST}/blog/a/", "acme.example", True)])
+def test_rule_to_another_site_does_not_lead_to_the_page(kind, data, to, host, want):
+    assert rd.leads((data % to).encode(), kind, "/blog/a/", host) is want

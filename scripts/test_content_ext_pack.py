@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -551,10 +552,96 @@ class OnlyNew(unittest.TestCase):
             st = (self.ext / two / (f + ".md")).stat()
             self.assertEqual((st.st_uid, st.st_gid), (0, self.ext.stat().st_gid))
 
-    def build(self, *args):
+    def start(self, *args, **env):
         with open(HERE / "content-repo" / "ext-remote.sh", encoding="utf-8") as fh:
-            return subprocess.run(["bash", "-s", "--", *args], stdin=fh, env={**os.environ, "EXT_ROOT": str(self.ext)},
-                                  capture_output=True, text=True)
+            return subprocess.Popen(["bash", "-s", "--", *args], stdin=fh, env={**os.environ, "EXT_ROOT": str(self.ext), **env},
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def build(self, *args, **env):
+        p = self.start(*args, **env)
+        out, err = p.communicate(timeout=60)
+        return subprocess.CompletedProcess(args, p.returncode, out, err)
+
+    def upload(self, tip, files):
+        """Загруженный целиком архив коммита без прошлого каталога; возвращает (хэш архива, каталог загрузки)."""
+        import hashlib
+        import io as _io
+        buf = _io.BytesIO()
+        manifest = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in files.items()).encode()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            for n, data in {**files, "manifest.sha256": manifest, "reuse.list": b""}.items():
+                i = tarfile.TarInfo(n)
+                i.size = len(data)
+                t.addfile(i, _io.BytesIO(data))
+        full = hashlib.sha256(buf.getvalue()).hexdigest()
+        up = self.ext / f"{tip}.up-{full[:12]}"
+        up.mkdir()
+        (up / "p.0000").write_bytes(buf.getvalue())
+        return full, up
+
+    FILES = {"content/kuhni/2026-12/01-a.md": b"one\n", "content/kuhni/2026-12/02-b.md": b"two\n"}
+
+    def test_two_builds_of_one_commit_do_not_spoil_each_other(self):
+        """Issue 1459: первая сборка осталась на сервере после обрыва SSH, вторая началась между ее сверкой и переносом.
+        Без блокировки вторая удаляла .tmp первой, и готовым становился неполный каталог."""
+        tip, mark = "c" * 40, Path(self.tmp.name)
+        full, up = self.upload(tip, self.FILES)
+        real = {c: subprocess.run(["bash", "-c", f"command -v {c}"], capture_output=True, text=True).stdout.strip()
+                for c in ("sha256sum", "tar")}
+        wait = 'for _ in $(seq %d); do [ -e "$MARK/%s" ] && break; sleep 0.05; done\n'
+        for name, body in {
+            # первая: сверка прошла, перенос ждет, пока вторая возьмется за каталог (или секунду: с блокировкой не возьмется)
+            "sha256sum": f'{real["sha256sum"]} "$@"; rc=$?\nif [ "$1" = -c ] && [ "$WHO" = 1 ]; then : > "$MARK/checked"\n'
+                         + wait % (20, "second") + 'fi\nexit $rc\n',
+            # вторая: дошла до распаковки в пустой .tmp, ждет переноса первой
+            "tar": f'if [ "$WHO" = 2 ]; then : > "$MARK/second"\n' + wait % (40, "moved") + f'fi\nexec {real["tar"]} "$@"\n',
+        }.items():
+            (self.bin / name).write_text("#!/bin/bash\n" + body)
+            (self.bin / name).chmod(0o755)
+        env = {"MARK": str(mark), "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
+        one = self.start("build", tip, "none", full, WHO="1", **env)
+        for _ in range(200):
+            if (mark / "checked").exists():
+                break
+            time.sleep(0.05)
+        two = self.start("build", tip, "none", full, WHO="2", **env)
+        out1 = one.communicate(timeout=60)
+        (mark / "moved").touch()
+        out2 = two.communicate(timeout=60)
+        self.assertEqual((one.returncode, two.returncode), (0, 0), (out1, out2))
+        self.assertEqual(self.tree(tip), self.FILES)
+        self.assertIn("каталог уже собран другим запуском", out2[0])
+        self.assertEqual([p.name for p in self.ext.iterdir()], [tip])
+
+    def test_build_after_interrupted_one(self):
+        """Остаток .tmp прерванной сборки того же коммита не попадает в готовый каталог и не мешает."""
+        tip = "c" * 40
+        full, up = self.upload(tip, self.FILES)
+        left = self.ext / (tip + ".tmp") / "content/kuhni/2026-12"
+        left.mkdir(parents=True)
+        (left / "99-old.md").write_bytes(b"old")
+        r = self.build("build", tip, "none", full)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.tree(tip), self.FILES)
+        self.assertEqual([p.name for p in self.ext.iterdir()], [tip])
+
+    def test_build_does_not_replace_ready_directory_or_wait_forever(self):
+        import fcntl
+        tip = "c" * 40
+        full, up = self.upload(tip, self.FILES)
+        ready = self.ext / tip / "content"   # готовый каталог из другого архива (reimport): молча не подходит и не меняется
+        ready.mkdir(parents=True)
+        (ready / "x.md").write_bytes(b"other")
+        r = self.build("build", tip, "none", full)
+        self.assertEqual((r.returncode, self.tree(tip), up.exists()), (1, {"content/x.md": b"other"}, True), r.stdout)
+        other = "d" * 40
+        full, up = self.upload(other, self.FILES)
+        fd = os.open(self.ext, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        r = self.build("build", other, "none", full, EXT_LOCK_WAIT="0")
+        self.assertEqual((r.returncode, (self.ext / other).exists(), up.exists()), (1, False, True), r.stdout)
+        self.assertIn("другая сборка еще идет", r.stdout)
 
     def test_build_refuses_what_does_not_match_the_list(self):
         import hashlib

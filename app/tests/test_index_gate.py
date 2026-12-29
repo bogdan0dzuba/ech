@@ -165,7 +165,8 @@ def test_person_switches_off_during_the_run(db, cid, monkeypatch):
 
 
 def test_alert_is_a_table_with_the_site_and_own_link(db, cid, monkeypatch):
-    monkeypatch.setattr(ig.search_problems, "search_link", lambda c: "https://app.test/admin/clients/%s/search" % c)
+    monkeypatch.setattr(ig.alert_sites, "client_link",
+                        lambda c, page="": "https://app.test/admin/clients/%s%s" % (c, page))
     many(db, cid, 20, 5)
     sent = Sent()
     run(sent)

@@ -25,6 +25,7 @@ from test_repo_routes import (  # noqa: F401 - фикстуры поддельн
 from test_strategy_api import client_of, sign_boss
 
 from echo_api import (
+    alert_sites,
     alerts,
     client_overview,
     client_progress,
@@ -388,7 +389,7 @@ def test_quiet_projects_are_not_sent_to_chat(web, db, remote, det, why):  # noqa
 
 @pytest.mark.parametrize("origin", ["", "http://app.echo-ai.tech", "javascript:alert(1)"])
 def test_link_only_over_https(monkeypatch, origin):
-    monkeypatch.setattr(format_requests, "get_settings", lambda: SimpleNamespace(app_origin=origin))
+    monkeypatch.setattr(alert_sites, "get_settings", lambda: SimpleNamespace(app_origin=origin))
     note = format_requests.Note(uuid.uuid4(), "acme.example", [format_requests.OTHER], "k")
     said = format_requests.message([note])
     assert note.link is None and "Открыть:" not in said and "href" not in said.rich

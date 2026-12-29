@@ -595,7 +595,8 @@ def test_daily_summary_marks_only_clients_without_site(web, db, gw, monkeypatch)
     daily(box, datetime(2026, 12, 19, 8, 0, tzinfo=UTC))
     slugs = dict(db.execute(select(Client.id, Client.slug).where(Client.id.in_([with_site, other]))).all())
     assert slugs[other] + ", сайт не добавлен" in box.sent[0]
-    assert slugs[with_site] in box.sent[0] and slugs[with_site] + ", сайт" not in box.sent[0]
+    assert "\n- example.test: " in box.sent[0] and "example.test, сайт" not in box.sent[0]
+    assert slugs[with_site] not in box.sent[0] and "/admin/clients/%s" % with_site in box.sent[0]
 
 
 def test_daily_summary_empty_queue_or_no_chat_is_silent(web, db, gw, monkeypatch):

@@ -173,7 +173,10 @@ def delete_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
     """Отключить: стереть токен у нас (всегда), затем попытаться отозвать его в GitHub. Отзыв не ограничивается
     частотой проверок: отключение не должно ждать. expected: версия доступа с экрана, он уже другой:
     409 connection_changed."""
-    result = ra.disconnect(db, checker, cur.client.id, cur.user.id, expected)
+    try:
+        result = ra.disconnect(db, checker, cur.client.id, cur.user.id, expected)
+    except ra.ConnectError as e:  # owner_only: проект передали, пока запрос ждал
+        return _error(e.code, e.status)
     if not result["disconnected"]:
         return _error("not_connected", 409)
     extra = {k: result[k] for k in ("method", "app_page") if k in result}  # приложение: удаляет клиент в GitHub

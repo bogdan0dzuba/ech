@@ -105,7 +105,10 @@ def delete_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
     """Отключить: стереть пароль у нас (всегда), затем попытаться удалить пароль приложения на сайте.
     Отзыв на сайте не ограничивается частотой проверок: отключение не должно ждать.
     expected: версия доступа с экрана, он уже другой: 409 connection_changed, на сайт не ходим."""
-    erased = wpc.revoke(db, cur.client.id, cur.user.id, expected=expected)
+    try:
+        erased = wpc.revoke(db, cur.client.id, cur.user.id, expected=expected)
+    except wpc.OwnerChanged:  # проект передали, пока запрос ждал
+        return _error("owner_only", 403)
     if erased is None:
         return _error("not_connected", 409)
     creds, uuid = erased

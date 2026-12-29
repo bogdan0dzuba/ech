@@ -148,7 +148,7 @@ class Checker:
 
     @staticmethod
     def _real(creds):
-        # секрет ключа повтора здесь не нужен (только чтение прав и отзыв пароля), а API его не знает (решение 74):
+        # секрет ключа повтора здесь не нужен (только чтение прав и отзыв пароля) и сюда не передается (решение 1906):
         # случайный секрет на один вызов, записи этим адаптером не создаются
         return WordPressAdapter(creds, marker_secret=os.urandom(32))
 
@@ -597,10 +597,15 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[WpCreden
 def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None):
     """Стереть доступ у нас. Возвращает (доступ до стирания, uuid) для отзыва на сайте или None, если стирать нечего.
     Один условный UPDATE ... RETURNING по строке в базе, не по объекту в памяти.
-    expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
+    expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто.
+    Проект передали другому, пока запрос ждал: OwnerChanged. user_id None: удаление данных, человека нет."""
     from echo_api import site_edit  # site_edit -> wp_credentials: импорт на месте, без цикла
 
-    _lock_client(db, client_id, user_id)
+    if user_id is None:
+        _lock_client(db, client_id)
+    elif not svc.lock_owner(db, user_id, client_id):
+        db.rollback()
+        raise OwnerChanged()
     # сайт до доступа: порядок как в save
     db.execute(select(Site.id).where(Site.client_id == client_id).with_for_update(read=True, key_share=True))
     row = get(db, client_id, lock=True)

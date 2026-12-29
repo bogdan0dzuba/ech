@@ -127,7 +127,8 @@ def test_changed_price_drops_approval_and_article_does_not_go(db):
     assert (pub(db, aid).status, pub(db, aid).last_reason) == ("pending", "price_changed")
     log = db.scalar(select(AuditLog).where(AuditLog.action == "article_withdrawn"))
     assert log.detail["reason"] == "price_changed" and log.detail["was_approved"]
-    assert len(alerts) == 1 and "kuhni/kak-vybrat" in alerts[0] and "сменились цены" in alerts[0]
+    assert len(alerts) == 1 and "\nkuhni.ru\n- Статья: kak-vybrat.\n" in alerts[0] and "сменились цены" in alerts[0]
+    assert "/admin/clients/%s" % cid in alerts[0]
     go(alerts=alerts)
     assert len(alerts) == 1  # об одной остановке сказано один раз
     # согласовать прежний текст нельзя, новый по новым ценам выходит

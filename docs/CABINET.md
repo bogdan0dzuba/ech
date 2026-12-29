@@ -2565,7 +2565,7 @@ GA4: текущий день;
   Пишет только владелец;
   400: `call_empty`, `call_long` (200 знаков), `call_symbols`, `call_contact` (телефон, почта), `call_mention` (`@имя` вне Telegram), `call_links` (больше одной ссылки), `call_link` (чужой адрес), `call_sale` (скидка, цена, «купите»), `call_pitch` (реклама услуг в Telegram и Threads), `call_no_room` (в этот пост не помещается);
   409 `not_decidable`.
-  `draft`: переделка черновика клиентом (решение __PR__, SOCIAL-POSTS.md, раздел 1в), `null`, если пост уже не ждет отправки: `{sha, edited, approved, can_rewrite, left, busy, versions}`.
+  `draft`: переделка черновика клиентом (решение 1929, SOCIAL-POSTS.md, раздел 1в), `null`, если пост уже не ждет отправки: `{sha, edited, approved, can_rewrite, left, busy, versions}`.
   `edited: true` без `approved`: пост не выйдет, пока его не утвердят.
   `can_rewrite: false`: нет ключа шлюза, переделка выключена или работы по клиенту остановлены.
   `left`: сколько просьб осталось в этом месяце.

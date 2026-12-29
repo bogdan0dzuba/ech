@@ -1,4 +1,4 @@
-import type { ArticleStatus, ArticleSummary, ConnectionStatus, PublishTarget, ReleaseStop } from "../api/types";
+import type { ArticleStatus, ArticleSummary, ConnectionStatus, IndexStop, PublishTarget, ReleaseStop } from "../api/types";
 import { platformOf } from "../found";
 import type { Tone } from "./kit";
 
@@ -94,7 +94,6 @@ export function publishBlockText(target: PublishTarget, siteUrl?: string | null)
   return "Статья готова, но не выйдет, пока блог не подключен. Выдайте доступ WordPress на экране «Подключение блога», и статья встанет в очередь публикации.";
 }
 
-/** Перед первой статьей система ждет числа сайта для исходного среза, до 26 часов (решение 1313). Срок не обещаем точно. */
 /** Почему готовые статьи не выходят: одна фраза для списка и карточки. */
 export const RELEASE_STOP_NOTE: Record<ReleaseStop, string> = {
   held: "Работа по сайту остановлена, поэтому статьи не выходят.",
@@ -105,9 +104,37 @@ export const RELEASE_STOP_NOTE: Record<ReleaseStop, string> = {
   publisher: "Выпуск статей сейчас остановлен на нашей стороне. Готовые статьи подождут, от вас ничего не нужно.",
   merge: "Статьи на сайт сами не выходят: каждая приходит запросом в GitHub, и принять его должен владелец сайта.",
 };
+const INDEX_WHY: Record<IndexStop["why"], string> = {
+  share: "по нашим проверкам Google взял в поиск мало страниц сайта",
+  recent: "по нашим проверкам Google не взял в поиск многие из последних статей",
+  both: "по нашим проверкам Google взял в поиск мало страниц сайта и не взял многие из последних статей",
+  low: "по нашим проверкам Google взял в поиск мало страниц сайта",
+  unchecked: "еще не все страницы сайта проверены в Google",
+  stale: "нет свежей проверки страниц сайта в Google",
+  no_data: "страницы сайта еще не проверены в Google",
+};
+const INDEX_UNTIL: Record<IndexStop["why"], string> = {
+  share: "Google не возьмет больше страниц", low: "Google не возьмет больше страниц",
+  recent: "Google не возьмет больше последних статей", both: "Google не возьмет больше страниц и последних статей",
+  unchecked: "проверка не покажет, что страниц в поиске достаточно", stale: "проверка не покажет, что страниц в поиске достаточно", no_data: "проверка не покажет, что страниц в поиске достаточно",
+};
+/**
+ * Фраза об остановке: причина, что дальше и день следующей проверки, если он известен. one: речь об одной статье (карточка).
+ * «Действует, пока»: выпуск могут держать сразу несколько запретов, поэтому «снимется, когда» обещать нельзя.
+ */
+export function releaseStopText(stopped: ReleaseStop, index: IndexStop | null | undefined, fmt: (iso: string) => string, one = false): string {
+  if (stopped !== "index" || !index || !INDEX_WHY[index.why]) return RELEASE_STOP_NOTE[stopped];
+  const lead = `${one ? "Статья готова, но ее выпуск приостановлен" : "Выпуск новых статей приостановлен"}: ${INDEX_WHY[index.why]}.`;
+  if (!index.checking) {
+    return `${lead} ${index.needs_google ? "Новой проверки не будет, пока в «Подключениях» нет доступа к Google и выбранного сайта."
+      : index.starts_itself ? "Проверка страниц включится сама в ближайшие сутки, тогда решим заново." : "Проверка страниц сейчас выключена, без нее ограничение не снимется. Возобновить выпуск может владелец проекта."}`;
+  }
+  return `${lead} Проверяем раз в день${index.next_check ? `, следующая проверка ${fmt(index.next_check)}` : ""}. Ограничение действует, пока ${INDEX_UNTIL[index.why]}.${index.then_merge ? " Потом каждую статью еще нужно будет принять в GitHub." : ""}`;
+}
 /** Где точная причина и что с ней сделать. null: идти некуда, все сказано фразой. */
 export const releaseStopLink = (stopped: ReleaseStop, team: boolean): string | null =>
   stopped === "merge" ? "/connect?step=access" : stopped === "index" ? (team ? "/analytics?tab=pages#team-tools" : "/analytics?tab=pages") : null;
+/** Перед первой статьей система ждет числа сайта для исходного среза, до 26 часов (решение 1313). Срок не обещаем точно. */
 export const NUMBERS_WAIT_SHORT = "ждем числа сайта";
 export const NUMBERS_WAIT_NOTE = "Перед первой статьей собираем числа сайта, чтобы потом сравнить «до и после». Обычно это не дольше суток, потом статьи пойдут по очереди. Сейчас от вас ничего не нужно.";
 
@@ -124,6 +151,7 @@ export function articleDateCaption(status: ArticleStatus, publishAt: string | nu
   if (formatPending(status, target)) return "Выйдет после подтверждения формата статьи";
   if (publishBlocked(status, target)) return "Не выйдет, пока не подключен блог";
   const ready = status === "approved" || status === "scheduled";
+  if (ready && stopped === "index") return "Готова, выпуск приостановлен";
   if (ready && stopped && stopped !== "merge") return "Готова, ждет выпуска";
   if (waitsNumbers) return stopped === "merge" ? "Готова, ждет чисел сайта" : "Выйдет, когда соберем числа сайта";
   if (!publishAt || status === "rejected") return null;

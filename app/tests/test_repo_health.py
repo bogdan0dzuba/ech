@@ -58,7 +58,10 @@ def test_daily_recheck_flags_guarded_repo_and_tells_team(web, db, fake):  # noqa
     fake.gh.owner_id = OWNER  # репозиторий перенесли в аккаунт под охраной
     assert recheck(fake, notes) == {"needs_action": 1}
     assert app_row(db).status == "needs_action" and app_row(db).reason == "repo_not_allowed"
-    assert len(notes) == 1 and "%s: repo_not_allowed" % slug in notes[0] and "acme-web" not in notes[0]
+    cid = db.scalar(select(Client.id).where(Client.slug == slug))
+    assert len(notes) == 1 and "\nacme.example\n- Доступ не годится: repo_not_allowed.\n" in notes[0]
+    assert "/admin/clients/%s" % cid in notes[0] and "acme-web" not in notes[0]
+    assert "<h4>acme.example</h4><table" in notes[0].rich
     role = db.scalar(select(AuditLog.actor_role).where(AuditLog.action == "repo.check").order_by(AuditLog.id.desc()))
     assert role == "system"
     unlimit(db)

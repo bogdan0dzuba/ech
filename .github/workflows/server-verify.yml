@@ -160,6 +160,9 @@ jobs:
             grep -q '^key-confirmed: [0-9]' <<< "$st" || bad "владелец не подтвердил сохранение ключа age (key-confirmed)"
             grep -q '^timer: active' <<< "$st" || bad "таймер копий не активен"
             ! grep -qE 'WORDSTAT|YANDEX_SEARCH' <<< "$(sed -nE '/ api(-public)?\.env:/p' <<< "$st")" || bad "в api.env или api-public.env попали платные ключи Вордстата или выдачи Яндекса (решения 30, 1017, 1049)"
+            # ключ GitHub App: только в github-app.env, закрытом для echo; в api.env его получали бы и службы, которым он не нужен (Issue 824)
+            ! grep -q 'ECHO_GH_APP_PRIVATE_KEY_B64' <<< "$(sed -nE '/ api(-public)?\.env:/p' <<< "$st")" || bad "ключ GitHub App лежит в api.env: Запуск API -> sync-env перенесет его в github-app.env"
+            ! grep -q ' github-app\.env: ' <<< "$st" || grep -q '^root:root 600 github-app\.env: ' <<< "$st" || bad "права /etc/echo/github-app.env не root:root 600"
             if grep -q 'echo-api: active=active' <<< "$st"; then
               grep -q '(head)' <<< "$st" || bad "API запущен, но миграции не на head"
               ! sudo -n /usr/bin/systemctl --no-pager status echo-api.service 2>&1 | grep -qE 'code=[A-Za-z0-9_-]{8,}' || bad "в статусе службы виден code= (журнал доступа должен быть выключен)"

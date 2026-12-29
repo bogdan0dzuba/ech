@@ -32,7 +32,7 @@ from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.access_providers import choose_google, exclusive_ga4, restrict_discovery
-from echo_api.api_routes import Current, SiteExpected, _site, _site_view, current, owner
+from echo_api.api_routes import Current, SiteExpected, _site, _site_view, current, owner, still_owner
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -348,7 +348,9 @@ def disconnect(
     по ссылке: у Google одно разрешение на аккаунт, а на нем могут быть подключены и другие сайты, поэтому стираем
     только у себя, разрешение в аккаунте Google убирает тот, кто его дал. По той же причине не отзываем и обычный
     доступ, если им может пользоваться другой проект (connections.google_shared): тогда в ответе google_shared: true.
-    expected: версия подключения с экрана, оно уже другое: 409 connection_changed, у Google ничего не отзываем."""
+    expected: версия подключения с экрана, оно уже другое: 409 connection_changed, у Google ничего не отзываем.
+    Проект передали другому, пока запрос ждал: 403 owner_only."""
+    still_owner(db, cur)
     # токен читаем под той же блокировкой, что и стираем: отзываем у Google ровно тот доступ, который отключили
     conn = connections.get(db, cur.client.id, lock=True, provider=PROVIDER)
     shown_version.check(db, conn, expected)

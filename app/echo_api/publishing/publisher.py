@@ -49,7 +49,16 @@ from urllib.parse import urlsplit
 from sqlalchemy import and_, case, distinct, func, not_, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import page_watch_gate, publish_pace, service_hold, site_baseline, site_probe, work_access
+from echo_api import (
+    alert_sites,
+    page_watch_gate,
+    publish_pace,
+    service_hold,
+    site_baseline,
+    site_probe,
+    tg_format,
+    work_access,
+)
 from echo_api.models import (
     Article,
     ArticleMedia,
@@ -201,7 +210,16 @@ def telegram_notifier(message: str) -> bool:
     from echo_api import alerts
     from echo_api.telegram_publisher import redact
 
+    if isinstance(message, tg_format.Alert):  # redact вернул бы обычную строку: таблица и ссылка пропали бы
+        return alerts.send(tg_format.Alert(redact(message), redact(message.rich), message.button)) is True
     return alerts.send(redact(message)) is True
+
+
+def publication_alert(client_id, site: str, article_slug: str, channel: str, what: str, *more: tuple):
+    """Оповещение о статье клиента: сайт, таблица и ссылка в его карточку (alert_sites)."""
+    rows = [("Статья", article_slug), ("Канал", channel), ("Что случилось", what), *more]
+    return alert_sites.compose("Публикация статьи", ("Что", "Сейчас"), [alert_sites.Card(client_id, site, rows)],
+                               line=lambda row: "- %s: %s." % row)
 
 
 def raise_alert(attempt_id=None, *, now: datetime) -> dict:
@@ -1650,6 +1668,15 @@ class Publisher:
                              published_sha256=c.sha256, published_at=self._clock(), last_reason="published",
                              reconcile_first=False)
 
+    def _late_alert(self, c: Claimed, url: str):
+        try:
+            with self._sessions() as db:
+                site = alert_sites.site_names(db, [c.client_id])[c.client_id]
+        except Exception:  # noqa: BLE001 - пост уже вышел: сказать о нем важнее, чем назвать сайт
+            site = "сайт не прочитан"
+        return publication_alert(c.client_id, site, c.item.slug, c.channel,
+                                 "пост вышел, но строку уже изменили; проверьте вручную", ("Адрес", url or "нет данных"))
+
     def _channel_allowed(self, db, c: Claimed, adapter) -> bool:
         """Анонс прямо перед отправкой: пока проверяли страницу статьи, клиент мог выключить анонсы, поставить паузу или
         уйти под остановку, а статью могли снять."""
@@ -1678,8 +1705,7 @@ class Publisher:
         if not ok:
             report.add("late_result_" + status)
             if status == "published":  # итог своей попытки не записался: человек должен знать про пост
-                self._safe_notify("Публикация %s: пост вышел (%s), но строку уже изменили; проверьте вручную"
-                                  % (c.item.key, values.get("url", "")))
+                self._safe_notify(self._late_alert(c, values.get("url", "")))
             return "late"
         report.add(status)
         if status in ("published", "failed", "unknown", "awaiting"):
@@ -1734,15 +1760,16 @@ class Publisher:
             rows = db.execute(
                 select(Publication.id, Publication.client_id, Publication.status, Publication.last_reason,
                        Publication.channel, Client.slug, Article.slug, Publication.auto_retries_from_unknown,
-                       Publication.alert_attempt_id, Publication.alert_since, Publication.alert_tries)
+                       Publication.alert_attempt_id, Publication.alert_since, Publication.alert_tries, Site.url)
                 .join(Client, Client.id == Publication.client_id).join(Article, Article.id == Publication.article_id)
+                .outerjoin(Site, Site.client_id == Publication.client_id)
                 .where(Publication.alert_pending.is_(True)).order_by(Publication.alert_since.nulls_first(),
                                                                      Publication.updated_at)
                 .limit(MAX_ALERTS_PER_RUN)
             ).all()
         fails_in_row = 0
         for (pub_id, client_id, status, reason, channel, client_slug, article_slug, auto_retries, attempt_id, since,
-             tries) in rows:
+             tries, site_url) in rows:
             if status == "awaiting" or reason in AWAITING_ALERTS:
                 what = AWAITING_ALERTS.get(reason, "ждет слияния PR в репозитории сайта")
             elif status == "unknown":
@@ -1762,8 +1789,8 @@ class Publisher:
                 what = "был сбой (unknown), затем пришел итог попытки: пост опубликован; проверьте, что он один"
             else:
                 what = status
-            message = "Публикация %s/%s [%s]: %s. Причина: %s" % (client_slug, article_slug, channel, what,
-                                                                   reason or "нет данных")
+            message = publication_alert(client_id, alert_sites.site_name(site_url, client_slug), article_slug, channel,
+                                        what, ("Причина", reason or "нет данных"))
             now = self._clock()
             if not self._safe_notify(message):
                 fails_in_row += 1

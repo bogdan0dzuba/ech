@@ -91,7 +91,13 @@ _ASK_NOT = re.compile(
     r"|чересчур|излишне|смягчи(?:те)?|приглуши(?:те)?|сбавь(?:те)?|уменьши(?:те)?|(?:звучит|выглядит)\s+как|похож\w*\s+на)\s+"
     r"(?:(?!добав|напиш|сдела|постав|предлож|встав|расска|укаж|упомян|забу|забыв|но\b|а\b|больше|побольше)[\w«»-]+[\s,]+){0,3}[«\"„]?$", re.I)
 _ASK_NOT_LESS = re.compile(r"\bне\s+(?:менее|меньше|только)\b", re.I)  # «не менее продающий»: это просьба о рекламе
-_HIDDEN = re.compile(r"\[[^\]\[\n*]+\]\(" + re.escape(ARTICLE_URL_MARK) + r"\)")
+_HIDDEN = re.compile(r"\[([^\]\[\n*]+)\]\(" + re.escape(ARTICLE_URL_MARK) + r"\)")
+_MARK_NAME = ARTICLE_URL_MARK.strip("{}")
+_BENT_MARK = re.compile(r"(?:\{+\s*)?\b" + _MARK_NAME + r"\b(?:\s*\}+)?", re.I)  # {article_url}, {{ article_url }}: метка с лишним или потерянным знаком
+_BENT_LINK = re.compile(r"\[\**([^\]\[\n*]+)\**\]\s?\(\s?" + re.escape(ARTICLE_URL_MARK) + r"\s?\)")  # [**слова**] (метка)
+_BARE_LINK = re.compile(r"(?m)^([^\]\[\n*]{0,80}?)[ \t]*[:—–-]?[ \t]*" + re.escape(ARTICLE_URL_MARK) + r"[ \t]*$")  # «Читать статью: метка»
+# robots.txt и sitemap.xml это имена файлов: соцсети не делают из них ссылку
+_FILE = re.compile(r"[\w.-]+\.(?:txt|xml|html?|json|css|csv|pdf|docx?|xlsx?)", re.I)
 _BRIEF = (("company", "Компания"), ("services", "Услуги и товары"), ("facts", "Факты и ограничения"),
           ("tone", "Тон"), ("banned_words", "Запрещенные слова и темы"))
 
@@ -104,8 +110,9 @@ WORDS = {
     "personal": "Есть персональные данные. Уберите.",
     "labels": "Метки %s и %s с номером верните без изменений, своих не добавляйте." % (labels.NAME, labels.OTHER),
     "length": "Длина не подходит.",
-    "link": "Метка %s должна стоять ровно один раз и так же, как в черновике. Других адресов, @имен и слова %s в поле post "
-            "быть не должно." % (ARTICLE_URL_MARK, CONTACT),
+    "link": "Метка %s должна стоять ровно один раз и так же, как в черновике. Слова %s в поле post быть не должно."
+            % (ARTICLE_URL_MARK, CONTACT),
+    "address": "В поле post не должно быть адресов сайтов, даже учебных, и @имен. Уберите их, скажите словами.",
     "article_link": "Ссылки и картинки должны остаться дословно, новых адресов, @имен и слова %s быть не должно." % CONTACT,
     "same": "Текст не изменился. Выполните просьбу.",
     "format": "Ответ должен быть одним объектом JSON в заданном виде, без пояснений и хештегов.",
@@ -324,7 +331,7 @@ def _system(channel: str, longest: int) -> str:
         "- Слова %s и %s с номером это скрытые имена и контакты. Где они стоят в черновике, оставь их точно такими же, не "
         "склоняй и номер не меняй. %s из статьи, брифа и просьбы в пост не вставляй. %s из просьбы ставь в той же "
         "форме фразы, что в просьбе: падеж скрытого имени не изменится." % (labels.NAME, labels.OTHER, labels.OTHER, labels.NAME),
-        "- Метка %s стоит в посте ровно один раз. %s Других адресов нет." % (ARTICLE_URL_MARK, link),
+        "- Метка %s стоит в посте ровно один раз. %s Других адресов нет, даже учебных вроде example.com: скажите словами." % (ARTICLE_URL_MARK, link),
         "- Первая строка говорит, что получит читатель." + (" Она выделена **так**." if channel == "tg" else " Разметки в тексте нет."),
         "- Длина от %d до %d знаков, если просьба не говорит о длине, держись длины черновика." % (MIN_LEN + 50, longest),
         "- Клиент просит пригласить читателя написать в бот, группу или поддержку: в post этого не пиши, а верни одной строкой "
@@ -442,7 +449,7 @@ def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
         return None, "", ["length"]
     if labels.Labels.private(body) - job.allowed:
         return None, "", ["personal"]
-    body = job.names.restore(body)
+    body = job.names.restore(relink(body, job))
     # полное имя, телефон или адрес в приглашении: метку не раскрываем, _invite ее не примет, а сам пост останется
     said = invite if labels.Labels.private(invite) else job.names.restore(invite)
     if body is None or said is None:
@@ -472,6 +479,32 @@ def _parse(text: str) -> tuple[str | None, str]:
     body, invite = (unicodedata.normalize("NFC", s).translate(_YO) for s in (data["post"], data.get("invite", "")))
     body = re.sub(r"[ \t]+\n", "\n", body.replace("\r\n", "\n"))
     return re.sub(r"\n{3,}", "\n\n", body).strip(), " ".join(invite.split())
+
+
+def relink(body: str, job: Job) -> str:
+    """Ссылку на статью ставит сервер: из-за метки, которую нейросеть потеряла, исказила или повторила, готовый текст не
+    бросаем. Остальное, что с ней не так, увидит problems."""
+    body = _BENT_MARK.sub(lambda m: ARTICLE_URL_MARK, body)
+    line = next((s for s in job.old.splitlines() if ARTICLE_URL_MARK in s), "")
+    hidden = _HIDDEN.search(line)
+    own = hidden[0] if hidden else line
+    if ARTICLE_URL_MARK not in body:
+        return (body + "\n\n" + own).strip()
+    if job.channel != "tg":
+        return body
+    body = _BENT_LINK.sub(lambda m: "[%s](%s)" % (m[1], ARTICLE_URL_MARK), body)
+    links = len(_HIDDEN.findall(body))
+    if links > 1:  # лишние ссылки становятся словами, остается последняя
+        body = _HIDDEN.sub(lambda m: m[1], body, count=links - 1)
+    if not links:
+        body = _BARE_LINK.sub(lambda m: "[%s](%s)" % (m[1], ARTICLE_URL_MARK) if m[1].strip() else own, body, count=1)
+    return body
+
+
+def addresses(rest: str, old: str) -> set[str]:
+    """Чужие адреса текста, которых не было в черновике."""
+    found = set().union(*(_said(rule, rest) - _said(rule, old) for rule in (post_calls._ADDRESS, _STRANGE)))
+    return {a for a in found if not _FILE.fullmatch(a)}
 
 
 def _said(rule: re.Pattern, text: str) -> set[str]:
@@ -550,8 +583,9 @@ def problems(body: str, invite: str, job: Job) -> list[str]:
     if hidden_symbols(body) or _said(_HASHTAG, rest) - _said(_HASHTAG, job.old):
         out.append("format")
     hidden = bool(_HIDDEN.search(body))
-    foreign = any(_said(rule, rest) - _said(rule, job.old) for rule in (post_calls._ADDRESS, _STRANGE))
-    if body.count(ARTICLE_URL_MARK) != 1 or foreign or "@" in rest or _CONTACT.search(body) \
+    if addresses(rest, job.old) or "@" in rest:
+        out.append("address")
+    if body.count(ARTICLE_URL_MARK) != 1 or _CONTACT.search(body) \
             or (job.channel == "tg") != hidden or (job.channel != "tg" and ("**" in body or "](" in body)):
         out.append("link")
     if not MIN_LEN <= post_len(body) <= job.longest:

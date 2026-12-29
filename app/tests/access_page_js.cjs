@@ -1323,7 +1323,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   type('vk.com/kuhni');
   assert.match(all(paste.card(3)).map(e => e.textContent).join(' '), /Определяем номер сообщества/);
   await paste.tick();
-  assert.deepEqual(paste.calls[1], ['/access-link/social/vk-page', {token:'secret', address:'vk.com/kuhni'}]);
+  assert.deepEqual(paste.calls[1], ['/access-link/social/vk-page', {token:'secret', address:'kuhni'}]);
   assert.equal(linkOf().href, 'https://vk.ru/club5?act=tokens');
   type('vk.com/ivan');
   await paste.tick();

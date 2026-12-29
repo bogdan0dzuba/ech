@@ -200,12 +200,12 @@ function VkKeyLink() {
     if (!ask) return;
     let stop = false;
     const timer = window.setTimeout(() => {
-      api.findVkPage(address)
+      api.findVkPage(name) // серверу только разобранное имя: пробелы и невидимые знаки он режет иначе
         .catch((): VkKeyPage => ({ url: null, problem: "unknown" }))
         .then((r) => { if (!stop) setFound({ ...r, address }); });
     }, 600);
     return () => { stop = true; window.clearTimeout(timer); };
-  }, [api, address, ask]);
+  }, [api, address, ask, name]);
   const answer = ask && found?.address === address ? found : null;
   const url = name === null ? null : ask ? answer?.url ?? null : vkPage(name);
   const words = name === null ? (address.trim() ? "Это не похоже на ссылку сообщества. Пример: vk.ru/club123." : null)

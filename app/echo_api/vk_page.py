@@ -14,7 +14,7 @@ from echo_api import crypto, vk_reader
 PAGE = "https://vk.ru/%s?act=tokens"
 # те же правила в кабинете (web/src/vkChannel.ts) и на странице по ссылке (access_social_page)
 _PREFIX = re.compile(r"^(https?://)?((www|m)\.)?vk\.(com|ru)/", re.I | re.A)
-_NUMBER = re.compile(r"^(public|event|club)?([0-9]{1,15})$", re.I | re.A)
+_NUMBER = re.compile(r"^(public|event|club)?([1-9][0-9]{0,14})$", re.I | re.A)
 _NAME = re.compile(r"[a-z0-9_.]{2,64}", re.I | re.A)
 _NOT_GROUP = re.compile(r"id[0-9]+|feed|im|groups|settings|.*\.(com|ru|me)", re.I | re.A)
 WAIT = 5.0  # человек ждет кнопку
@@ -75,9 +75,9 @@ def find(address: str, who: str, transport=None) -> dict:
         return {"url": None, "problem": "bad_address"}
     if not _NUMBER.fullmatch(name):
         number = None
-        if _allowed(who) and _SLOTS.acquire(blocking=False):
+        if _SLOTS.acquire(blocking=False):  # занято: не ждем и попытку проекта не тратим
             try:
-                number = _ask(name, transport)
+                number = _ask(name, transport) if _allowed(who) else None
             finally:
                 _SLOTS.release()
         if not number:

@@ -112,12 +112,12 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
  // страница ключей сообщества по его адресу; те же правила в кабинете (web/src/vkChannel.ts) и на сервере (vk_page)
  const vkName = address => {
    const name = address.trim().replace(/^(https?:\/\/)?((www|m)\.)?vk\.(com|ru)\//i, '').replace(/^@/, '')
-     .split(/[?#]/)[0].replace(/\/+$/, '').replace(/^(public|event|club)?([0-9]{1,15})$/i, 'club$2');
+     .split(/[?#]/)[0].replace(/\/+$/, '').replace(/^(public|event|club)?([1-9][0-9]{0,14})$/i, 'club$2');
    if (!/^[a-z0-9_.]{2,64}$/i.test(name) || !/[a-z]/i.test(name)) return null;
    return /^(id[0-9]+|feed|im|groups|settings|.*\.(com|ru|me))$/i.test(name) ? null : name;
  };
  const vkPage = name => 'https://vk.ru/' + name + '?act=tokens';
- const vkNumbered = name => /^club[0-9]+$/.test(name);
+ const vkNumbered = name => /^club[1-9][0-9]{0,14}$/.test(name);
  // номер короткого имени узнает сервер; не узнал: ссылки нет, человек идет по меню
  const vkTyped = value => {
    vkAddress = value; clearTimeout(vkTimer); vkDraw();
@@ -125,8 +125,11 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
    if (!name || vkNumbered(name) || vkFound.address === value && vkFound.problem !== 'unknown') return;
    vkTimer = setTimeout(async () => {
      let found;
-     try { found = await request('social/vk-page', {token, address:value}, netTexts); }
-     catch (_) { found = {url:null, problem:'unknown'}; }
+     try { found = await request('social/vk-page', {token, address:name}, netTexts); }
+     catch (error) {
+       if (error.message === 'gone') return refuse('gone'); // ссылку отозвали: не посылаем за ключом
+       found = {url:null, problem:'unknown'};
+     }
      if (vkAddress !== value) return;
      vkFound = {...found, address:value}; vkDraw();
    }, 600);

@@ -95,7 +95,7 @@ describe("Telegram-канал", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS + 50); });
     expect(screen.getByText(CODE)).toBeTruthy(); // поста еще нет: код на месте
     expect(screen.getByText(/Подписчики увидят этот одноразовый код/)).toBeTruthy();
-    expect(screen.getByText("удалите пост").closest(".banner")?.textContent).toMatch(/подтвердите найденный канал.*«Подключено».*удалите пост/);
+    expect(screen.getByText("удалите пост").closest(".banner")?.textContent).toMatch(/подтвердите найденный канал.*«Канал подключен».*удалите пост/);
     await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS + 50); });
     expect(screen.getByText("Кухни (@example)")).toBeTruthy();
     expect(screen.queryByText(CODE)).toBeNull();

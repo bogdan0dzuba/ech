@@ -179,7 +179,7 @@ describe("ссылка на ключи сообщества", () => {
     const find = vi.fn().mockResolvedValue({ url: "https://vk.ru/club5?act=tokens", problem: null });
     await userEvent.type(await open(find), "vk.com/kuhni");
     await waitFor(() => expect(link()?.getAttribute("href")).toBe("https://vk.ru/club5?act=tokens"), { timeout: 3000 });
-    expect(find).toHaveBeenLastCalledWith("vk.com/kuhni");
+    expect(find).toHaveBeenLastCalledWith("kuhni");
   });
 
   it("такого сообщества нет: ссылки нет, есть объяснение", async () => {

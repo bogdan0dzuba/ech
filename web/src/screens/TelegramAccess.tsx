@@ -249,7 +249,7 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
                 : <div className="row"><button className="btn sm" disabled={busy} onClick={() => void start()}>Показать новый код</button></div>}
             </li>
           </ol>
-          <Banner kind="warn">Порядок: опубликуйте отдельным постом → вернитесь в кабинет → подтвердите найденный канал → дождитесь статуса «Подключено» → <b>удалите пост</b>. Нажимать «Проверить» не нужно.</Banner>
+          <Banner kind="warn">Порядок: опубликуйте отдельным постом → вернитесь в кабинет → подтвердите найденный канал → дождитесь сообщения «Канал подключен» → <b>удалите пост</b>. Нажимать «Проверить» не нужно.</Banner>
           <p className="small muted" role="status">Ждем код из канала. Он действует 30 минут.</p>
           <div className="row"><button className="btn" onClick={() => { setHidden(true); setCode(null); }}>Отмена</button></div>
         </div>}

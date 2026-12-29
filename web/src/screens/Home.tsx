@@ -23,7 +23,7 @@ import FirstDiagnostics, { midSentence, siteGaveUp } from "./FirstDiagnostics";
 import { EmailNudge } from "./EmailNudge";
 import { MailQuestion } from "./MailQuestion";
 import { BlockError, useBlock } from "./home/block";
-import { nextFact, stopReason } from "./home/packageNowModel";
+import { firstArticleDay, nextFact, stopReason } from "./home/packageNowModel";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
 import { PromotionHome, promotionHold } from "./home/PromotionHome";
 import { PackageNow } from "./home/PackageNow";
@@ -309,24 +309,31 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     extra.push({ key: "review", title: `Статьи ждут вашего решения: ${inReview}`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" });
   }
   // План тем без согласования не дает писать статьи: когда согласует клиент (не система, решение 1267), это его действие и оно не прячется в раскрытии.
-  const strategy = useBlock(() => api.getStrategy(), [api], Boolean(me.site) && owner);
+  const strategy = useBlock(() => api.getStrategy(), [api], Boolean(me.site) && !support);
   const planSaid = need !== "loading" && need?.code === "approve_plan";
   const plan = strategy.status === "ready" ? planSummary(strategy.data) : null;
   const unapproved = strategy.status === "ready" && strategy.data.auto_approve !== true && strategy.data.strategy && !strategy.data.strategy.approved;
-  if (unapproved && !planSaid) {
+  if (owner && unapproved && !planSaid) {
     // устаревший план согласовать нельзя, даже если тем на месяц в нем нет: сначала владелец собирает его заново
     if (strategy.data.stale.length > 0) extra.push({ key: "plan", title: "План тем нужно собрать заново", note: "После сборки изменились данные. Соберите план заново: пока он не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Открыть план" });
     else if (plan?.kind === "ok" && plan.topics > 0) extra.push({ key: "plan", title: "План тем ждет вашего согласования", note: "Пока план не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Согласовать план" });
   }
   // Остановка выпуска и ожидание на нашей стороне не прячутся в раскрытии.
   const pub = useBlock(() => api.getPublishing(), [api], Boolean(me.site) && !support);
+  const auto = useBlock(() => api.getAutoAccept(), [api], Boolean(me.site) && !support);
   const stop = stopReason({ siteOff: false, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : undefined, reasons: undefined });
   const stopNote = stop && ["publishing_paused", "publishing_paused_client", "publisher_hold", "publisher_off"].includes(stop) ? nextFact(null, "", stop).note : null;
   const notes = seat || pending || articles.status === "loading" ? [] : publishNotes(steps, articles);
   const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading" && !(owner && me.site && (strategy.status === "loading" || siteRun.status === "loading"));
   // выводы или сводка не ответили: нужно ли что-то от клиента, неизвестно (нет данных), «ничего не нужно» не пишем
-  const needFailed = needResolved && (insights.status === "error" || results.status === "error" || strategy.status === "error" || siteRun.status === "error");
+  const needFailed = needResolved && (insights.status === "error" || results.status === "error" || (owner && strategy.status === "error") || siteRun.status === "error");
   const needCount = needResolved && !needFailed ? (need ? 1 : 0) + extra.length : null;
+  // Что будет дальше, пока не вышла ни одна статья: день из очереди или согласованного плана, только когда от клиента
+  // ничего не нужно и выпуск не стоит. Причины остановки и выключенное автопринятие плана в очереди не видно: берем их
+  // у «Статей»; без ответа даты нет.
+  const firstDay = needCount === 0 && !off && !notes.length && articles.status === "ready" && recent.length === 0 && inReview === 0 && pub.status === "ready" && pc.status === "ready" && auto.status === "ready" && auto.data.enabled && !auto.data.stopped
+    ? firstArticleDay(res?.planned ?? null, strategy.status === "ready" ? strategy.data : null, res?.today ?? "", stop)
+    : null;
   const summaryLine = (
     <p className="small muted" data-testid="conn-summary">
       Подключения: {sum.title.charAt(0).toLowerCase() + sum.title.slice(1)}.
@@ -475,7 +482,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         )}
         {v10 && pub.status === "error" && <BlockError what="не удалось проверить паузу выпуска" onRetry={pub.retry} />}
         {v10 && Boolean(me.site) && pc.status === "failed" && steps.find((s) => s.id === "access")?.state !== "skipped" && <BlockError what="не удалось проверить место публикации" onRetry={pc.retry} />}
-        {v10 && strategy.status === "error" && <BlockError what="не удалось проверить согласование плана" onRetry={strategy.retry} />}
+        {v10 && owner && strategy.status === "error" && <BlockError what="не удалось проверить согласование плана" onRetry={strategy.retry} />}
         {v10 && support && googleVisible(me) && <p className="small muted" data-role="google-support">{GOOGLE_HIDDEN_SUPPORT}</p>}
         {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={onEmpty} wait={wait === "loading" ? null : wait} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
         {v10 && insights.status === "ready" && (() => {
@@ -502,7 +509,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
                 <ul className="hm-list">{recent.map(({ article: a, time }) => (
                   <li key={a.id}><span className="hm-list-day">{time === null ? "—" : publicationDay.format(time).replace("/", ".")}</span><Link to={`/articles/${encodeURIComponent(a.id)}`}>{a.title}</Link></li>
                 ))}</ul>
-              ) : <p className="small muted">Опубликованных статей пока нет.</p>}
+              ) : firstDay ? <p className="small" data-testid="first-article">Первая статья выйдет {firstDay}, делать ничего не нужно.</p> : <p className="small muted">Опубликованных статей пока нет.</p>}
           </Section>
           <AiBlock support={support} />
           {isTeam(me) && <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />}

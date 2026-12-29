@@ -448,6 +448,21 @@ def _without_changed_google(health: dict | None, before: dict, after: dict) -> d
     return {**health, "sources": [s for s in health.get("sources") or [] if s.get("key") not in gone]}
 
 
+def saved_health(db: Session, client_id) -> dict | None:
+    """«Здоровье сайта» внутри транзакции вызывающего: у системной сборки и у проверки `strategy_next.missing` порядок
+    тем считается по одним и тем же числам. Числа необязательны: сбой откатывает только точку сохранения."""
+    try:
+        with db.begin_nested():
+            return site_health.build(db, client_id, nested=True)
+    except Exception:  # noqa: BLE001 - без чисел «нет данных»
+        _no_health()
+        return None
+
+
+def _no_health() -> None:
+    log.warning("стратегия: здоровье сайта не собрано (%s)", type(sys.exc_info()[1]).__name__)
+
+
 def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None = None,
           follow_up: bool = False) -> Strategy:
     """Ручная сборка читает здоровье до блокировки. При доставке блокировка уже взята вместе с записью набора.
@@ -461,16 +476,14 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
     google = {"gsc": site.gsc_site_url, "ga4": site.ga4_property_id}  # чьи числа Google войдут в здоровье
     if not work_access.allows(db, client_id, "strategy"):
         raise StrategyError("work_unavailable")
-    health = None
-    try:
-        if not system:
+    if system:
+        health = saved_health(db, client_id)
+    else:
+        try:
             health = site_health.build(db, client_id)
-        else:
-            with db.begin_nested():
-                health = site_health.build(db, client_id, nested=True)
-    except Exception:  # noqa: BLE001 - числа источников необязательны: без них «нет данных»
-        log.warning("стратегия: здоровье сайта не собрано (%s)", type(sys.exc_info()[1]).__name__)
-        if not system:
+        except Exception:  # noqa: BLE001 - числа источников необязательны: без них «нет данных»
+            health = None
+            _no_health()
             db.rollback()
     db.expire_all()  # сайт читается заново из базы: адрес мог смениться, пока собиралось здоровье (до сборки записей нет)
     site = _site_required(db, client_id)

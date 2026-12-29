@@ -906,9 +906,11 @@ def test_article_for_a_person_is_not_hidden_by_the_queue(web, db, monkeypatch):
     db.query(so.client_progress.Article).filter_by(title="Без строки").delete()
     db.commit()
     monkeypatch.setattr(so.client_progress.site_baseline, "publish_gate", lambda *_: "baseline_missing")
-    for plan in ("manual", "seal", "wait"):  # 1323-С3: взятой статье система срез уже не снимет, что бы ни решил план
-        monkeypatch.setattr(so.client_progress.site_baseline, "auto_plan", lambda *_, p=plan: (p, {}))
-        assert row() == ("act", "queue_stopped", "baseline_missing")
+    # взятой до переезда статье срез снимет выдача текста (Issue #401), без чисел его снимает человек
+    for plan, want in (("seal", "manual_ready"), ("start", "manual_ready"), ("manual", "queue_stopped")):
+        monkeypatch.setattr(so.client_progress.site_baseline, "manual_state", lambda *_, p=plan: p)
+        assert row() == ("act", want, None if want == "manual_ready" else "baseline_missing")
+    monkeypatch.setattr(so.client_progress.site_baseline, "auto_plan", lambda *_: ("wait", {}))
     pubs[0].mode = "auto"  # рядом статья публикатора: причина взятой не теряется, пока он сам не снимет срез
     db.commit()
     assert row() == ("act", "queue_stopped", "baseline_missing")  # ждет чисел для среза

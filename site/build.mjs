@@ -8,6 +8,7 @@ import { layout, abs } from './lib/layout.mjs';
 import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
 import { loadTextPages } from './lib/text-pages.mjs';
 import { industriesPage, industryExtra } from './lib/industries.mjs';
+import { serviceExtra, servicesOfPost } from './lib/services.mjs';
 import { loadPosts, blogIndexPage, postPage, readAlso } from './lib/blog.mjs';
 import { connectGuidePages } from './lib/connect-guide.mjs';
 import { loadUpdates, updatesPages } from './lib/updates.mjs';
@@ -32,10 +33,12 @@ const updPages = updatesPages(updates);
 const textPages = loadTextPages(pagesDir);
 const industries = textPages.filter((p) => p.industry);
 for (const p of industries) p.body = html`${p.body}${industryExtra(p, industries)}`;
+const services = textPages.filter((p) => p.service);
+for (const p of services) p.body = html`${p.body}${serviceExtra(p, services, posts)}`;
 const industriesIndex = industriesPage(industries);
 
 const also = readAlso(posts);
-const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, also[i])), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), industriesIndex, ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const pages = [homePage(posts, services), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, also[i], servicesOfPost(p.slug, services))), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), industriesIndex, ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
 
 // Текстовая страница не занимает адрес страницы из кода и не ложится поверх файлов сайта
 for (const t of textPages) {
@@ -53,13 +56,13 @@ cpSync(join(root, 'static'), out, { recursive: true });
 for (const p of pages) {
   const file = p.path.endsWith('.html') ? join(out, p.path) : join(out, p.path, 'index.html');
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, layout(p, { footer, industries }));
+  writeFileSync(file, layout(p, { footer, industries, services }));
 }
 
 for (const [path, png] of covers) writeFileSync(join(out, path), png); // каталог статьи уже создан
 
 // sitemap.xml: только индексируемые страницы
-const lastmod = { '/': SITE.updated, '/kejs/lida/': '2026-12-24', '/blog/': posts.map((x) => x.updated).sort().pop() || SITE.updated };
+const lastmod = { '/': [SITE.updated, ...services.map((p) => p.lastmod)].sort().pop(), '/kejs/lida/': '2026-12-24', '/blog/': posts.map((x) => x.updated).sort().pop() || SITE.updated };
 const urls = pages.filter((p) => !p.noindex).map((p) => {
   const post = posts.find((x) => p.path === `/blog/${x.slug}/`);
   return `  <url><loc>${abs(p.path)}</loc><lastmod>${post ? post.updated : p.lastmod || lastmod[p.path] || SITE.updated}</lastmod></url>`;

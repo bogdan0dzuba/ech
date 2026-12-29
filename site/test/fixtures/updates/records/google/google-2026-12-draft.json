@@ -17,6 +17,7 @@
   "id": "google-2026-12-draft",
   "platform": "google",
   "event_date": "2026-12-01",
+  "engine_change": "Не нужна: проверочная запись тестов сборки.",
   "title": "Черновик, который не должен попасть на сайт",
   "source_url": "https://status.search.google.com/incidents/test3"
 }

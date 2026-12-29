@@ -275,13 +275,19 @@ class Queue(unittest.TestCase):
         self.assertIn("автослияние выключено", World().add(1, done, auto_merge=None).items()[1].waits)
         self.assertEqual(World().add(1, done).items()[1].waits, "")
         self.assertEqual(World().add(1, auto_merge=None).items()[1].waits, "")  # приемщик ему еще нужен
+        self.assertIn("узнать у автора", World().add(1, done, auto_merge=None).items()[1].waits)
+        with mock.patch.object(gate.Gate, "stale_migrations", return_value=None):  # такому PR автослияние включает координатор
+            waits = World().add(1, done, auto_merge=None, files=("scripts/x.py", "app/migrations/versions/0200_x.py")).items()[1].waits
+        self.assertIn("автослияние включает координатор", waits)
+        self.assertNotIn("узнать у автора", waits)
 
     def test_empty_answer_names_unread_pr(self):
-        w, out = World().add(1), io.StringIO()
+        w, out = World().add(1).add(2, [verdict(1, "документы", ONE)], files=("docs/STATUS.md",)), io.StringIO()  # второй прочитан и принят
         del w.prs[1]["files"]
         with mock.patch.object(Q.snapshot, "ReadOnlyApi", return_value=snap.ReadOnlyApi(REPO, w)), contextlib.redirect_stdout(out):
             self.assertEqual(Q.main(["--take", "сломай", "--session", ONE, "--not-full"]), 0)
         self.assertIn("#1 не прочитан", out.getvalue())
+        self.assertNotIn("#2", out.getvalue())
 
     def test_late_comment_list_does_not_scatter_claims(self):
         w = World().add(1).add(2)

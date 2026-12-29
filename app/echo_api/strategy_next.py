@@ -229,7 +229,8 @@ def missing(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> 
     if known is None:
         return why
     try:
-        result = svc.calculate(db, client_id, site, ts, writable=writable(db, client_id, ts), lock=False)[0]
+        result = svc.calculate(db, client_id, site, ts, health=svc.saved_health(db, client_id),
+                               writable=writable(db, client_id, ts), lock=False)[0]
         accept(db, client_id, result, known)
     except svc.StrategyError as exc:
         return exc.extra.get("why")

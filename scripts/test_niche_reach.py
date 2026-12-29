@@ -255,13 +255,20 @@ class ReadTests(Base):
             "1. в 22 раза больше обычного, просмотров 9000, ВКонтакте kotly.rf, 2027-01-02: Почему котел шумит по ночам",
             "2. в 9 раз больше обычного, просмотров 9000, Telegram kotly_msk, 2027-01-02: Почему котел шумит по ночам | Три причины",
             "3. в 3 раза больше обычного, просмотров 9000, Telegram kotly_msk, 2027-01-02: Почему котел шумит по ночам | Три причины"])
-        self.assertEqual(out[-2], "telegram kotly_msk: ok, записей 60, обычная 1000, выше обычного 1")
+        self.assertEqual(len(out), 5)
         self.assertEqual([nr._times(n) for n in (2, 5, 11, 12, 21, 24, 112)],
                          ["в 2 раза", "в 5 раз", "в 11 раз", "в 12 раз", "в 21 раз", "в 24 раза", "в 112 раз"])
 
+    def test_channels_of_the_last_snapshot_help_the_next_order(self):
+        self.assertEqual(self.run_main("channels", "--dir", self.dir), (0, "снимков нет: список каналов составлять заново\n"))
+        self.snapshot("2026-07-01", sources=[{**ITEM["sources"][1], "status": "closed", "hits": 0, "posts": 0, "median": 0}, SOURCE])
+        self.assertEqual(nr.channel_lines(self.dir, TODAY), ["telegram kotly_msk: ok, записей 60, обычная 1000, выше обычного 1",
+                                                             "vk kotly.rf: closed, записей 0, обычная 0, выше обычного 0"])
+        self.assertEqual(nr.show_lines(self.dir, TODAY), ["свежего снимка нет"])
+
     def test_form_is_named_only_when_it_is_not_a_chance(self):
         none = ["надежных отличий нет: форму выбирать по правилам постов"]
-        self.assertEqual(nr.form_lines(self.dir, TODAY), none)
+        self.assertEqual(self.run_main("forms", "--dir", self.dir), (0, none[0] + "\n"))
 
         def lines(row, sign="list"):
             self.snapshot(forms={"telegram": {**FORM, "signs": {**{k: [0, 0, 0, 0] for k in nr.SIGNS}, sign: row}}})
@@ -270,6 +277,8 @@ class ReadTests(Base):
         self.assertEqual(lines([50, 5, 15.0, 9.0]), ["Telegram, список пунктов: набирает реже (записей выше обычного 5, случайно было бы 15)"])
         for quiet in ([50, 22, 15.0, 9.0], [50, 18, 15.0, 1.0], [20, 4, 1.0, 0.5], [50, 0, 4.0, 1.0], [50, 20, 15.0, 0]):
             self.assertEqual(lines(quiet), none, quiet)  # мала разница, мало записей или сравнить не с чем
+        lines([50, 24, 15.0, 9.0])
+        self.assertEqual([len(nr.form_lines(self.dir, TODAY + dt.timedelta(days=n))[0]) == len(none[0]) for n in (61, 62)], [False, True])
 
 
 if __name__ == "__main__":

@@ -10,10 +10,11 @@
   request --repo R --out F   собрать запрос серверу по клиентам, чей список каналов еще не замерен
   deliver --repo R --json F  записать снимки, по коммиту на клиента, и отправить в main
 Действия треда (печатают данные клиента, поэтому только в сессии с закрытым репозиторием):
-  mode  --dir content/<slug>   нужен ли замер перед разбором: order, fresh (снимок свежий) или no
-  check --dir content/<slug>   проверить sources.txt до коммита
-  show  --dir content/<slug>   записи последнего снимка с номерами: по ним помощник пишет углы разбора
-  forms --dir content/<slug>   какая форма записи в нише набирает чаще: подсказка автору постов
+  mode     --dir content/<slug>   нужен ли замер перед разбором: order, fresh (снимок свежий) или no
+  channels --dir content/<slug>   что дал каждый канал прошлого списка: кого оставить в новом
+  check    --dir content/<slug>   проверить sources.txt до коммита
+  show     --dir content/<slug>   записи свежего снимка с номерами: по ним помощник пишет углы разбора
+  forms    --dir content/<slug>   какая форма записи в нише набирает чаще: подсказка автору постов
 """
 from __future__ import annotations
 
@@ -41,7 +42,7 @@ RUN_SOURCES, TOP = 60, 40  # каналов за запуск; записей в
 TITLE, REST = 161, 241  # знаков первой строки и начала текста, с многоточием
 MAX_SOURCES = 24  # на клиента
 GOAL = {"telegram": 5, "vk": 3}  # меньше допустимо, но помощник ищет дальше
-FRESH_DAYS = 28  # как у разбора и Вордстата
+FRESH_DAYS, USE_DAYS = 28, 62  # новый замер; сколько дней форме записей еще можно верить (как у разбора)
 TITLES = {"telegram": "Telegram", "vk": "ВКонтакте"}
 AUTHOR = "Echo AI niche-reach <niche-reach@users.noreply.github.com>"
 SOURCE_KEYS = {"platform", "name", "status", "members", "posts", "median", "hits"}
@@ -154,11 +155,11 @@ def load(path: Path) -> dict:
     return body
 
 
-def latest(cdir: Path, today: dt.date) -> tuple[str, dict] | None:
-    """(имя без расширения, снимок) моложе FRESH_DAYS дней. Испорченный пропускается."""
+def latest(cdir: Path, today: dt.date, days: int = FRESH_DAYS) -> tuple[str, dict] | None:
+    """(имя без расширения, снимок) моложе days дней. Испорченный пропускается."""
     for path in reversed(snapshots(cdir)):
         try:
-            if 0 <= (today - dt.date.fromisoformat(_order(path.name)[0])).days < FRESH_DAYS:
+            if 0 <= (today - dt.date.fromisoformat(_order(path.name)[0])).days < days:
                 return path.stem, load(path)
         except (ValueError, OSError, RecursionError):
             continue
@@ -263,15 +264,21 @@ def show_lines(cdir: Path, today: dt.date) -> list[str]:
         more = f" | {p['text']}" if p["text"] else ""
         out.append(f"{n}. {_times(p['times'])} больше обычного, просмотров {p['views']}, {TITLES[p['platform']]} {p['name']}, "
                    f"{p['date']}: {p['title']}{more}")
-    out += ["", "Каналы (для списка следующего замера: без пользы те, что не ok, и те, где выше обычного 0):"]
-    out += [f"{s['platform']} {s['name']}: {s['status']}, записей {s['posts']}, обычная {s['median']}, выше обычного {s['hits']}"
-            for s in body["sources"]]
     return out
+
+
+def channel_lines(cdir: Path, today: dt.date) -> list[str]:
+    """Каналы последнего снимка любой давности, полезные первыми."""
+    found = latest(cdir, today, days=3650)
+    if found is None:
+        return ["снимков нет: список каналов составлять заново"]
+    return [f"{s['platform']} {s['name']}: {s['status']}, записей {s['posts']}, обычная {s['median']}, выше обычного {s['hits']}"
+            for s in sorted(found[1]["sources"], key=lambda s: -s["hits"])]
 
 
 def form_lines(cdir: Path, today: dt.date) -> list[str]:
     """Чем записи, набравшие больше обычного, отличаются по форме. Пишем только то, что не похоже на случайность."""
-    found = latest(cdir, today)
+    found = latest(cdir, today, USE_DAYS)
     out = []
     for platform, form in sorted(found[1]["forms"].items()) if found else []:
         for sign, (_, hits, wait, spread) in form["signs"].items():
@@ -291,7 +298,8 @@ def main(argv=None) -> int:
         p = sub.add_parser(name)
         p.add_argument("--repo", required=True, type=Path)
         p.add_argument("--out" if name == "request" else "--json", required=True, type=Path)
-    for name in ("mode", "check", "show", "forms"):
+    lines = {"show": show_lines, "channels": channel_lines, "forms": form_lines}
+    for name in ("mode", "check", *lines):
         sub.add_parser(name).add_argument("--dir", required=True, type=Path)
     args = ap.parse_args(argv)
     today = dt.datetime.now(dt.timezone.utc).date()
@@ -324,7 +332,7 @@ def main(argv=None) -> int:
             print("каналов: Telegram %d, ВКонтакте %d%s" % (have["telegram"], have["vk"], few))
             return 1 if errors else 0
         else:
-            print("\n".join((show_lines if args.cmd == "show" else form_lines)(args.dir, today)))
+            print("\n".join(lines[args.cmd](args.dir, today)))
         return 0
     except Refuse as exc:
         print("::error::%s" % exc)

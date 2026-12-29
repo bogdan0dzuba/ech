@@ -228,6 +228,27 @@ def auto_assign(db: Session, client_id, url: str | None = None, taken=frozenset(
                        .execution_options(populate_existing=True))
     if client is None or not RANDOM_RE.fullmatch(client.slug) or blocker(db, client) is not None:
         return None
+    return _name_from_site(db, client, url, taken)
+
+
+def move_from_folder(db: Session, client_id, taken) -> str | None:
+    """Имя назначено раньше выдачи (сохранение сайта, создание проекта), а папка с ним в ech-content чужая (#1893):
+    дать следующее свободное. Только если нынешнее имя назначил сервер и к нему ничего не привязано: имя, выбранное
+    человеком, без него не меняется. Правила, журнал и коммит те же, что у auto_assign."""
+    client = db.scalar(select(Client).where(Client.id == client_id).with_for_update()
+                       .execution_options(populate_existing=True))
+    if client is None or blocker(db, client) is not None:
+        return None
+    last = db.scalar(select(PlatformAuditLog.detail).where(
+        PlatformAuditLog.action == "client.slug", PlatformAuditLog.object_id == str(client.id))
+        .order_by(PlatformAuditLog.id.desc()).limit(1)) or {}
+    if last.get("source") != "auto" or last.get("new") != client.slug:
+        return None
+    return _name_from_site(db, client, None, taken)
+
+
+def _name_from_site(db: Session, client: Client, url: str | None, taken) -> str | None:
+    """Первое свободное имя из адреса сайта; строку клиента уже заблокировал и проверил вызывающий."""
     if url is None:
         url = db.scalar(select(Site.url).where(Site.client_id == client.id))
     base = base_from_url(url)

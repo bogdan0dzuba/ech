@@ -681,3 +681,48 @@ def test_stall_message_is_a_table_with_client_links(monkeypatch):
     assert said.rich.count("<table") == 2 and "<td>a.ru</td><td>Назначить тариф, подключить Яндекс</td>" in said.rich
     assert '<p>Открыть: <a href="%s1">a.ru</a></p>' % link in said.rich
     assert said.button == ("Открыть клиентов", "/admin/clients")
+
+
+def test_old_prices_are_in_queue_and_daily_summary(db):
+    """Вышедшие статьи с прежней ценой (Issue #388): одна строка на клиента, команде; тестовые проекты не видны."""
+    from test_article_prices import NEW, out, ready, save
+    from test_publisher import pub
+
+    cid, _, _ = out(db)
+    assert client_stall.queue(db, T0) == []
+    second = pub(db, ready(db, cid, slug="vtoraya"))
+    second.status, second.published_at = "published", T0
+    save(db, cid, NEW)
+    db.execute(update(Brief).where(Brief.client_id == cid).values(updated_at=T0))
+    db.commit()
+    moment = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
+    line, = client_stall.queue(db, moment)
+    assert (line["client_id"], line["step"], line["who"], line["since"], line["hours"]) == (
+        str(cid), "old_prices", "team", T0.isoformat(), 20)
+    assert line["title"] == "Поправить цены в вышедших статьях: 2" and "Ждет решения" in line["text"]
+    box = Box()
+    daily(box, moment)
+    message, = box.sent
+    assert "Сделать нам: 1\n" in message and "оправить цены в вышедших статьях: 2" in message
+    db.execute(update(Client).where(Client.id == cid).values(test=True))
+    db.commit()
+    assert client_stall.queue(db, moment) == []
+
+
+def test_old_prices_of_hidden_project_do_not_reach_team_chat(db):
+    """Скрытый проект (решение 1687): в общий чат ни строки, ни ссылки, соседняя работа уходит; в списке он остается."""
+    from test_article_prices import NEW, out, save
+
+    moment = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
+    secret, _, _ = out(db)
+    save(db, secret, NEW)
+    db.execute(update(Client).where(Client.id == secret).values(hidden=True))
+    db.commit()
+    box = Box()
+    daily(box, moment)
+    assert box.sent == [] and [x["client_id"] for x in client_stall.queue(db, moment)] == [str(secret)]
+    seen, _, _ = out(db, slug="sosed", site="https://sosed.ru")
+    save(db, seen, NEW)
+    daily(box, moment)
+    message, = box.sent
+    assert "Сделать нам: 1" in message and str(seen) in message and str(secret) not in message

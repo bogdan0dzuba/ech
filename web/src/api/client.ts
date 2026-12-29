@@ -2872,6 +2872,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
     problems: recs(r.problems).filter((p) => ["google", "yandex", "site"].includes(str(p.engine)) && str(p.title)).map((p) => ({
       engine: p.engine as SearchProblem["engine"], code: str(p.code), title: str(p.title), text: str(p.text), pages: finiteOrNull(p.pages),
       since: strOrNull(p.since), seen: strOrNull(p.seen),
+      links: recs(p.links).map((l) => ({ page: str(l.page), to: (Array.isArray(l.to) ? l.to : []).filter((u): u is string => typeof u === "string") })).filter((l) => l.page && l.to.length),
     })),
     not_ready: strOrNull(r.not_ready),
     run: { at: strOrNull(run.at), status: runStatus, error: strOrNull(run.error) },
@@ -2976,7 +2977,7 @@ export function normalizePageMerge(raw: unknown): PageMergeState {
     items: recs(r.items).filter((i) => httpUrl(i.url) && typeof i.id === "string" && (i.target === null || httpUrl(i.target)) && PAGE_MERGE_STATUSES.includes(i.status as PageMergeStatus)).map((i): PageMergeItem => ({
       id: str(i.id), batch: strOrNull(i.batch), url: str(i.url), title: str(i.title), target: strOrNull(i.target), target_title: strOrNull(i.target_title),
       section: strOrNull(i.section), has_section: i.has_section === true, status: i.status as PageMergeStatus, error: strOrNull(i.error),
-      info: isRec(i.info) ? { words: finiteOrNull(i.info.words) ?? 0, heads: Array.isArray(i.info.heads) ? i.info.heads.filter((h): h is string => typeof h === "string") : [], visited: typeof i.info.visited === "boolean" ? i.info.visited : null, old_redirects: (["yes", "no", "unknown"] as const).find((v) => v === (i.info as Record<string, unknown>).old_redirects) ?? null } : null,
+      info: isRec(i.info) ? { words: finiteOrNull(i.info.words) ?? 0, heads: Array.isArray(i.info.heads) ? i.info.heads.filter((h): h is string => typeof h === "string") : [], visited: typeof i.info.visited === "boolean" ? i.info.visited : null, old_redirects: (["yes", "no", "unknown"] as const).find((v) => v === (i.info as Record<string, unknown>).old_redirects) ?? null, linked_from: finiteOrNull(i.info.linked_from) } : null,
       preview_sha: str(i.preview_sha), expires_at: strOrNull(i.expires_at), approved_at: strOrNull(i.approved_at), verified_at: strOrNull(i.verified_at), can_rollback: i.can_rollback === true,
     })),
     batches: recs(r.batches).filter((b) => typeof b.id === "string" && MERGE_BATCH_STATUSES.includes(b.status as PageMergeBatch["status"])).map((b): PageMergeBatch => ({

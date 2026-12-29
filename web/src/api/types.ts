@@ -3409,8 +3409,9 @@ export interface PageMergeItem {
   /** Код причины; текст строит экран (pageMerge.ts). */
   error: string | null;
   /** Что теряем, только у ждущих согласия. visited: заходили ли из поиска за 28 дней по Метрике, null: данных нет.
-   *  old_redirects: ведут ли на страницу прежние переадресации, только у исхода «убрать»; unknown: файл не прочитан. */
-  info: { words: number; heads: string[]; visited: boolean | null; old_redirects?: "yes" | "no" | "unknown" | null } | null;
+   *  old_redirects: ведут ли на страницу прежние переадресации, только у исхода «убрать»; unknown: файл не прочитан.
+   *  linked_from: сколько страниц сайта ссылается на нее по индексу страниц, тоже только у исхода «убрать». */
+  info: { words: number; heads: string[]; visited: boolean | null; old_redirects?: "yes" | "no" | "unknown" | null; linked_from?: number | null } | null;
   preview_sha: string;
   expires_at: string | null;
   approved_at: string | null;
@@ -3560,6 +3561,8 @@ export interface SearchProblem {
   /** Когда нашли и когда видели последний раз. */
   since: string | null;
   seen: string | null;
+  /** Где стоят мертвые ссылки и куда они ведут, только у dead_link. Нет поля: прежний сервер. */
+  links?: { page: string; to: string[] }[];
 }
 /** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1344). В режиме поддержки 403. */
 export interface PageWatch {

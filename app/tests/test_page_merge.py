@@ -27,6 +27,7 @@ from echo_api.models import (
     AdminAccess,
     AppUser,
     AuditLog,
+    Client,
     Membership,
     PageEditSetting,
     PageMergeBatch,
@@ -36,6 +37,7 @@ from echo_api.models import (
     PlatformAuditLog,
     RepoAccess,
     Site,
+    SiteIndexPage,
     now,
 )
 from echo_api.publishing import live_page, redirects
@@ -543,6 +545,30 @@ def test_preview_warns_about_old_redirects(db, rules, want):
     assert e.propose(("a", None), ("b", None)) == [None, None]
     got = {i["url"]: i["info"]["old_redirects"] for i in e.view()["items"]}
     assert got == {url("a"): want, url("b"): "unknown" if want == "unknown" else "no"}
+
+
+def test_preview_says_how_many_pages_link_to_the_removed_one(db):
+    """Убранная без переадресации страница оставляет мертвые ссылки на остальных (решение __PR__)."""
+    e = Env(db)
+    alien = Client(name="Чужой", slug="chuzhoj")
+    db.add(alien)
+    db.flush()
+    other = Site(client_id=alien.id, url=SITE, engine="wordpress")
+    db.add(other)
+    db.flush()
+
+    def known(slug, links, client=e.cid, site=e.site, kind="page"):
+        db.add(SiteIndexPage(client_id=client, site_id=site, url=url(slug), kind=kind, links=links))
+
+    known("a", [url("a"), url("b")])
+    known("c", [url("a").replace("https://", "http://www."), url("a") + "#x"])
+    known("d", [url("a").rstrip("/")])
+    known("e", [url("a")], kind="unreadable")
+    known("f", None)
+    known("z", [url("a")], alien.id, other.id)
+    db.commit()
+    assert e.propose(("a", None), ("b", None)) == [None, None]
+    assert {i["url"]: i["info"]["linked_from"] for i in e.view()["items"]} == {url("a"): 2, url("b"): 0}
 
 
 @pytest.mark.parametrize("how,code", [("file", "target_not_found"), ("page", "target_not_found"),

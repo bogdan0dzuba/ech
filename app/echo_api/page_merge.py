@@ -46,6 +46,7 @@ from echo_api.models import (
     PageMergeItem,
     PageTask,
     Publication,
+    SiteIndexPage,
     now,
 )
 from echo_api.page_edit import (
@@ -311,7 +312,19 @@ class _Facts:
             PageEdit.site_id == site_id, PageEdit.status.in_(("proposed", *pe.ACTIVE)))))
         self.weak, self.targets = _pairs(db, site_id)
         visits = page_watch._visits(db, client_id, site_of(db, client_id))
+        self.linked = _linked(db, client_id, site_id)
         self.visits, self.missing = {page_id(u): n for u, n in visits["pages"].items()}, visits["missing"]
+
+
+def _linked(db: Session, client_id, site_id) -> dict[str, set[str]]:
+    """page_id страницы: какие страницы сайта на нее ссылаются, по индексу страниц. Индекс отстает на дни."""
+    out: dict[str, set[str]] = {}
+    for url, links in db.execute(select(SiteIndexPage.url, SiteIndexPage.links).where(
+            SiteIndexPage.client_id == client_id, SiteIndexPage.site_id == site_id, SiteIndexPage.kind == "page")):
+        me = page_id(url)
+        for there in {page_id(u) for u in links or () if isinstance(u, str)} - {me, ""}:
+            out.setdefault(there, set()).add(me)
+    return out
 
 
 def _pairs(db: Session, site_id) -> tuple[set[str], set[str]]:
@@ -415,6 +428,7 @@ class _Desk:
             raise _Bad("section_needs_target")
         else:
             info["old_redirects"] = self._old_redirects(address)
+            info["linked_from"] = len(facts.linked.get(me, set()) - facts.weak)
         item = PageMergeItem(id=uuid.uuid4(), url=address, slug=slug, path=path, blob=self.tree.files[path],
                              title=title.value[:500], target_url=target, target_title=name, section=text_, info=info)
         facts.weak.add(me)

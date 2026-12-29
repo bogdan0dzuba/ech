@@ -368,13 +368,17 @@ def _wait_numbers_ids(db: Session, client: Client, rows, auto: set) -> set:
     return held if held and client_progress.numbers_wait(db, client, t) else set()
 
 
+def _stopped_index(db: Session, client: Client, stopped: str | None) -> dict:
+    return {"stopped_index": release_stop.index_detail(db, client, now())} if stopped == "index" else {}
+
+
 def _card(db: Session, cur: Current, art: Article) -> dict:
     cid = cur.client.id
     site, automatic = _site_pub(db, art.id), _automatic(db, art)
     waits = bool(_wait_numbers_ids(db, cur.client, [(art, site)], {art.id} if automatic else set()))
-    return {**_detail(art, site, site_target(db, cid), _repo_name(db, cid), _cover(db, art),
-                      automatic, service_publication.topic(db, art), waits,
-                      release_stop.reason(db, cur.client, now())),
+    card = _detail(art, site, site_target(db, cid), _repo_name(db, cid), _cover(db, art),
+                   automatic, service_publication.topic(db, art), waits, release_stop.reason(db, cur.client, now()))
+    return {**card, **_stopped_index(db, cur.client, card["stopped"]),
             "site_draft": rewrite_site.card(db, art, now()),
             "site_picture": pictures.site_card(db, art, now()),
             "announcements": pictures.attach(db, art, rewrite.attach(
@@ -420,7 +424,9 @@ def _auto_accept(db: Session, client_id) -> dict:
 @router.get("/auto-accept")
 def get_auto_accept(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Принимаются ли статьи проекта автоматически (решение 1277) и что сейчас не дает им выходить (release_stop)."""
-    return {**_auto_accept(db, cur.client.id), "stopped": release_stop.reason(db, cur.client, now())}
+    stopped = release_stop.reason(db, cur.client, now())
+    return {**_auto_accept(db, cur.client.id), "stopped": stopped,
+            **_stopped_index(db, cur.client, stopped)}
 
 
 class AutoAccept(BaseModel):

@@ -18,7 +18,7 @@ set -euo pipefail
 # Тот же перечень, что в ops/echo-ctl, буква в букву (сверяет ops/test-echo-ctl-set-public.sh): имя и правило значения.
 # BEGIN PUBLIC_SWITCHES
 PUBLIC_SWITCHES='ECHO_ADMIN_INVITE_MAIL on|off
-ECHO_AI_PROBE_MODE off
+ECHO_AI_PROBE_MODE live|off
 ECHO_BLOG_CNAME on|off
 ECHO_CLIENT_DELETE_APPLY 0
 ECHO_EMAIL_LOGIN on|off

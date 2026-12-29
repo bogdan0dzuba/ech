@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from sqlalchemy import String, and_, case, cast, delete, select, text, update
+from sqlalchemy import String, and_, case, cast, delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import service_hold
@@ -167,6 +167,11 @@ def site_started(db, article_id) -> bool:
     return _started(_pub(db, article_id, "site"))
 
 
+def file_sha(article=Article):
+    """Хеш файла в репозитории. У статьи, которую переделал клиент, свой content_sha256 (rewrite_site.py)."""
+    return func.coalesce(article.source_sha256, article.content_sha256)
+
+
 def out_of_reach(db: Session, client_id, article_id) -> bool:
     """Статью уже не остановить: выход на сайт начат или ее текст выдан человеку для ручной публикации."""
     site = _pub(db, article_id, "site")
@@ -215,8 +220,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         # вышла бы второй записью с тем же текстом; отказ, решает человек (Issue #619)
         twin = db.scalar(select(Article.id).join(Publication, (Publication.article_id == Article.id)
                                                  & (Publication.channel == "site"))
-                         .where(Article.client_id == client_id, Article.content_sha256 == item.content_sha256,
-                                Article.slug != item.slug,
+                         .where(Article.client_id == client_id, Article.slug != item.slug,
+                                file_sha(Article) == item.content_sha256,
                                 Publication.status.in_(STARTED) | Publication.maybe_posted.is_(True)).limit(1))
         if twin is not None:
             return ImportResult("refused", None, "same_text_started")
@@ -243,7 +248,12 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         return ImportResult("created", art.id, refused_channels=refused)
 
     site = _pub(db, art.id, "site")
-    article_changed = art.content_sha256 != item.content_sha256
+    if not _started(site) and _kept_by_client(db, art, item, now):  # статью переделал клиент (rewrite_site.py)
+        return ImportResult("unchanged", art.id, refused_channels=_sync_variants(
+            db, client_id, art, item, now, article_changed=False, need_check=need_check))
+    # цены сменились, и статью клиента сняли: тот же файл приняли заново, его текст и берем, иначе она снималась бы снова
+    article_changed = (art.source_sha256 or art.content_sha256) != item.content_sha256 or (
+        art.source_sha256 is not None and art.withdrawn_at is not None and prices.changed(db, art))
     if article_changed:
         if _started(site):
             _stop_auto_merge(db, client_id, site, now, "article_changed")
@@ -251,7 +261,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         audit(db, client_id, "article_content_changed", role="system", object_id=art.id, now=now,
               old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None,
               merge_sha=item.merge_sha, ymyl=item.ymyl)
-        art.title, art.html, art.content_sha256 = item.title, item.html, item.content_sha256
+        art.title, art.html, art.content_sha256, art.source_sha256 = item.title, item.html, item.content_sha256, None
         art.body_md = item.body_md
         _put_media(db, client_id, art.id, item.media, now)
         art.meta_description, art.segment = item.meta_description, item.segment
@@ -260,7 +270,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
         art.publish_after, art.price_sha = item.publish_after, _price_sha(db, client_id, item)
         art.status, art.updated_at = "in_review", now
-    else:
+    elif art.source_sha256 is None:
         if art.body_md != item.body_md:
             art.body_md = item.body_md  # статья импортирована до миграции 0073: тот же файл, тот же хеш, текст для каналов дописан
         if _media_differs(db, client_id, art.id, item.media):
@@ -290,6 +300,20 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     if readmitted:
         return ImportResult("readmitted", art.id, "withdrawn")
     return ImportResult("unchanged", art.id)
+
+
+def _kept_by_client(db: Session, art: Article, item, now: datetime) -> bool:
+    """Файл из репозитория не заменяет текст, который переделал клиент. Статью сняли, клиент попросил правки у нас
+    или сменились цены: новую версию берем, прежняя правка клиента устарела (в версиях она остается)."""
+    if art.source_sha256 is None or art.withdrawn_at is not None or art.status not in ("in_review", "approved"):
+        return False
+    if art.source_sha256 != item.content_sha256:
+        if prices.changed(db, art):
+            return False
+        art.source_sha256, art.publish_after = item.content_sha256, item.publish_after
+        audit(db, art.client_id, "article_kept_by_client", role="system", object_id=art.id, now=now,
+              new_sha=item.content_sha256, merge_sha=item.merge_sha)
+    return True
 
 
 # событие журнала: категория и коммит версии, принятой раньше, чем журнал стал их хранить (решение 1364)

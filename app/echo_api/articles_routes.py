@@ -33,7 +33,7 @@ from echo_api.api_routes import Current, current, decider, owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
 from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
-from echo_api.publishing import content, crosspost, post_calls, rewrite, service_publication
+from echo_api.publishing import content, crosspost, post_calls, rewrite, rewrite_site, service_publication
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
@@ -375,6 +375,7 @@ def _card(db: Session, cur: Current, art: Article) -> dict:
     return {**_detail(art, site, site_target(db, cid), _repo_name(db, cid), _cover(db, art),
                       automatic, service_publication.topic(db, art), waits,
                       release_stop.reason(db, cur.client, now())),
+            "site_draft": rewrite_site.card(db, art, now()),
             "announcements": rewrite.attach(db, art, crosspost.for_article(db, art, now()), now())}
 
 
@@ -644,13 +645,16 @@ def _draft_error(db: Session, e: rewrite.RewriteError) -> JSONResponse:
     return _error(e.code, e.status)
 
 
+DRAFTS = (*crosspost.CHANNELS, rewrite_site.CHANNEL)  # что клиент переделывает: посты и текст статьи на сайте
+
+
 @router.post("/{article_id}/announcements/{channel}/rewrite")
 def rewrite_draft(article_id: str, channel: str, body: RewriteBody, cur: Current = Depends(post_editor),
                   db: Session = Depends(get_db), chat=Depends(ai_chat), price=Depends(ai_price)):
     """Переделать черновик поста по просьбе клиента (publishing/rewrite.py). Запрос платный: деньги заняты и записаны до
     него, сам запрос идет без открытой транзакции. Новая версия ждет «Утвердить»."""
     client_id, user_id = cur.client.id, cur.user.id
-    if channel not in crosspost.CHANNELS or _article(db, client_id, article_id) is None:
+    if channel not in DRAFTS or _article(db, client_id, article_id) is None:
         return _error("not_found", 404)
     try:
         rewrite.clean_ask(body.ask)  # до обращения к шлюзу
@@ -714,6 +718,8 @@ class ApproveBody(BaseModel):
 def approve_draft(article_id: str, channel: str, body: ApproveBody, cur: Current = Depends(post_editor),
                   db: Session = Depends(get_db)):
     """Утвердить черновик, который менял клиент: без этого он не выйдет. on: false снимает согласие."""
+    if channel == rewrite_site.CHANNEL:  # статью утверждает /decision
+        return _error("not_found", 404)
     return _change_draft(db, cur, article_id, channel, lambda art: rewrite.approve(
         db, art, channel, body.sha, body.on, user_id=cur.user.id, now=now()))
 
@@ -730,7 +736,7 @@ def _hold_owner(db: Session, cur: Current) -> None:
 def _change_draft(db: Session, cur: Current, article_id: str, channel: str, change):
     _hold_owner(db, cur)
     art = _article(db, cur.client.id, article_id)
-    if art is None or channel not in crosspost.CHANNELS:
+    if art is None or channel not in DRAFTS:
         return _error("not_found", 404)
     try:
         change(art)

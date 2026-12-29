@@ -446,6 +446,9 @@ def test_latin_full_name_of_the_ask_gets_neither_into_the_post_nor_into_the_call
     ("Наш 345-67-89 см. сайт", "Наш ЛИЧНОЕ1 см. сайт"), ("+7 (912)\n345-67-89 см. сайт", "ЛИЧНОЕ1 см. сайт"),
     ("Размер 8 912\xa0345-67-89 см", "Размер ЛИЧНОЕ1 см"), ("+7 912  345-67-89 см", "ЛИЧНОЕ1 см"),
     ("родилась 10-05-85 см. паспорт", "ЛИЧНОЕ1 см. паспорт"), ("Мария, 10-05-85 см", "ИМЯ1, ЛИЧНОЕ1 см"),
+    ("диспетчер 345-67-89 см Сайт", "диспетчер ЛИЧНОЕ1 см Сайт"), ("☎ 345-67-89 см. 2 этаж", "☎ ЛИЧНОЕ1 см. 2 этаж"),
+    ("наш 85-05-10 см", "наш ЛИЧНОЕ1 см"), ("шкаф 120-60-75 см, глубже", "шкаф 120×60×75 см, глубже"),
+    ("шкаф 120-60-75 мм глубже", "шкаф 120×60×75 мм глубже"),
     ("размер 120-60-75 и 60-60-90 см", "размер 120×60×75 и 60×60×90 см")])
 def test_sizes_are_not_phones(said, sent):
     assert rewrite.clean_ask(said)[0] == sent
@@ -499,6 +502,9 @@ def test_services_only_where_selling_is_allowed():
     assert rewrite.problems(text, "", replace(JOB, channel="vk")) == []
     assert rewrite.problems(text + " Напишите нам.", "", replace(JOB, channel="vk")) == ["ad"]
     assert "ad" in rewrite.problems(text, "", replace(JOB, channel="threads"))
+    gifts = text + " Дарим подарок."  # магазину подарков во ВКонтакте это обычные слова
+    assert rewrite.problems(gifts, "", replace(JOB, channel="vk")) == []
+    assert all("ad" in rewrite.problems(gifts, "", replace(JOB, channel=c)) for c in ("tg", "threads"))
 
 
 def test_bad_answer_is_corrected_once_then_refused(sample, db):
@@ -517,7 +523,7 @@ def test_bad_answer_is_corrected_once_then_refused(sample, db):
 
 def test_text_that_does_not_fit_with_the_real_link_is_not_saved(sample, db, monkeypatch):
     web, _, aid = sample
-    monkeypatch.setattr(rewrite, "_fits", lambda *a: False)
+    monkeypatch.setattr(rewrite, "POST", replace(rewrite.POST, fits=lambda *a: False))
     assert ask(web, aid, Chat()).json() == {"error": "rewrite_length"} and rows(db, "done") == []
 
 
@@ -544,8 +550,8 @@ def test_two_requests_at_once_are_counted_one_by_one(sample, db, monkeypatch, sa
     db.commit()
     monkeypatch.setattr(rewrite, "AT_ONCE", 1)
     monkeypatch.setattr(rewrite, "available", lambda *a: True)
-    monkeypatch.setattr(rewrite, "_planned", lambda *a: {"to_dzen": False})
-    monkeypatch.setattr(crosspost, "draft_body", lambda *a: GOOD)
+    monkeypatch.setattr(rewrite, "POST", replace(rewrite.POST, planned=lambda *a: {"to_dzen": False},
+                                                 current=lambda *a: GOOD))
     rewrite.start(db, db.get(Article, aid), "tg", "Короче", PRICE, user_id=None, now=now())
     with Session(db.get_bind()) as late:
         late.execute(text("SET LOCAL lock_timeout = '200ms'"))

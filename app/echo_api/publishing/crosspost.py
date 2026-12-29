@@ -274,7 +274,7 @@ def prepare(db: Session, client_id, article_id, channel: str, now: datetime) -> 
     if db.execute(_candidates(now).where(Article.client_id == client_id, Article.id == article_id,
                                          ChannelAutopost.channel == channel)).first() is None:
         return ""
-    art = db.get(Article, article_id, populate_existing=True)
+    art = db.get_one(Article, article_id, populate_existing=True)
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == article_id,
                                                  ArticleVariant.channel == channel)
                     .execution_options(populate_existing=True))
@@ -298,19 +298,37 @@ def prepare(db: Session, client_id, article_id, channel: str, now: datetime) -> 
         audit(db, client_id, "announce_skipped", role="system", object_id=article_id, now=now, channel=channel,
               reason=reason[:60])
         return "skipped"
-    digest = sha256_text(body)
-    var = ArticleVariant(id=uuid.uuid4(), client_id=client_id, article_id=article_id, channel=channel, body=body,
-                         body_sha256=digest, content_sha256=digest, origin="auto", approved_sha256=digest,
-                         approved_at=now, approved_by=None, created_at=now, updated_at=now)
-    db.add(var)
-    db.flush()
-    db.add(Publication(client_id=client_id, article_id=article_id, variant_id=var.id, channel=channel, mode="auto",
-                       idempotency_key=channel_key(client_id, article_id, channel), status="pending", attempts=0,
-                       auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
-                       restore_check=_maybe_lost(db, art, site), created_at=now, updated_at=now))
+    digest = _enqueue(db, art, channel, body, now, agreed=True)
     audit(db, client_id, "variant_auto_approved", role="system", object_id=article_id, now=now, channel=channel,
           sha=digest)
     return "created"
+
+
+def _enqueue(db: Session, art: Article, channel: str, body: str, now: datetime, *, agreed: bool) -> str:
+    """Собранный сервером анонс и его строка публикации. agreed ложь: текст ждет выхода статьи, согласие поставит prepare."""
+    digest = sha256_text(body)
+    var = ArticleVariant(id=uuid.uuid4(), client_id=art.client_id, article_id=art.id, channel=channel, body=body,
+                         body_sha256=digest, content_sha256=digest, origin="auto",
+                         approved_sha256=digest if agreed else None, approved_at=now if agreed else None,
+                         approved_by=None, created_at=now, updated_at=now)
+    db.add(var)
+    db.flush()
+    db.add(Publication(client_id=art.client_id, article_id=art.id, variant_id=var.id, channel=channel, mode="auto",
+                       idempotency_key=channel_key(art.client_id, art.id, channel), status="pending", attempts=0,
+                       auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
+                       restore_check=maybe_lost(db, art), created_at=now, updated_at=now))
+    db.flush()
+    return digest
+
+
+def keep_texts(db: Session, art: Article, now: datetime) -> None:
+    """Клиент меняет статью (rewrite_site.py), а посты не трогал: тексты, которые сервер собрал бы из статьи, закрепляем
+    до правки. Дальше они как любой собранный анонс: выходят сами после статьи, без нового решения."""
+    for item in for_article(db, art, now):
+        if item["state"] == "planned" and _own_row(db, art, item["channel"]) is None:
+            body = _draft(db, art, item["channel"])
+            if body is not None:
+                _enqueue(db, art, item["channel"], body, now, agreed=False)
 
 
 def _site_row(db: Session, article_id) -> Publication:

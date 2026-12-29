@@ -3,7 +3,8 @@ import { useApi } from "../api/context";
 import type { HealthSource } from "../api/types";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, sentence, useAsync } from "../ui/kit";
 import { errorText } from "../errors";
-import { useMe } from "../auth/session";
+import { isSeat } from "../roles";
+import { useMe, useSessionOptional } from "../auth/session";
 import { NUMBERS_WAIT, numbersWait, yandexState } from "../home";
 import { useLoadable } from "./Connections";
 import { HEALTH_STATUS, hiddenNumbers, isGoogleSource, itemValue, needsConnectLink, needsLook, periodText, reasonText, setupReason, setupText, statusLabel, waitsFirst } from "./siteHealthModel";
@@ -15,9 +16,19 @@ import "./Settings.css";
 
 type Lead = Pick<SetupLead, "note" | "to" | "label"> | null;
 
+// За подключение отвечает менеджер. Сохраняем причину без задания клиенту.
+const managedReasons = new Map([
+  ["verification_needed", "Права на сайт в Вебмастере не подтверждены."],
+  ["google_not_connected", "Google не подключен. Подключение по желанию."],
+  ["google_scope_not_granted", "Нет доступа к данным этого сервиса Google."],
+]);
+
 /** Что известно об источнике: откуда и за какие даты, причина, числа, ссылка на подключение. */
 function SourceBody({ s, lead, quiet }: { s: HealthSource; lead: Lead; quiet: boolean }) {
-  const why = quiet ? null : lead ? sentence(lead.note) : reasonText(s);
+  const state = useSessionOptional()?.state;
+  const managed = state?.status === "ready" && isSeat(state.me);
+  const managedReason = managed && s.status !== "ok" && s.reason ? managedReasons.get(s.reason) : null;
+  const why = quiet ? null : managedReason ?? (lead ? sentence(lead.note) : reasonText(s));
   const period = periodText(s.period);
   return (
     <>
@@ -170,7 +181,7 @@ export default function SiteHealth() {
                         <h3 id="health-google-setup" className="set-name">Google не подключен</h3>
                         <span className="small muted">Появятся: {googleWaiting.map((s) => s.title).join(", ")}.</span>
                       </span>
-                      <Link className="nowrap" to="/connect">Подключить</Link>
+                      <ConnectLink className="nowrap" lead={{ to: "/connect", label: "Подключить" }} />
                     </div>
                   </section>
                 )}

@@ -19,7 +19,7 @@
 | Уже сделано | вышло из обязательства пакета, полоса прогресса, остаток, выход в этом месяце; пакет не начался: так и пишем | `totals`, `months`, `after_term` |
 | Делаем сейчас | в очереди на выход, ждут слияния на сайте, на доработке, проверяем публикацию | `pipeline` |
 | Ждет вашего согласия | статьи на согласовании и правки статей; «Ничего» только при известных обеих половинах | список статей, `planned.edits_waiting` |
-| Следующая публикация | ближайшая дата из очереди; причина вместо даты, если выпуск стоит (сайт отключен, пауза выпуска, место публикации не готово, раздел сайта без доступа, публикатор остановлен); «Ждем числа сайта» перед первой статьей (решение 1313); «дата пока не назначена» без дат; непроверенное называется | `planned.queue`, `me.client.site_off`, `GET /api/publishing`, `GET /api/publish-connection`, `reasons` |
+| Следующая публикация | ближайшая дата из очереди; причина вместо даты, если выпуск стоит (сайт отключен, пауза выпуска, место публикации не готово, раздел сайта без доступа, публикатор остановлен, запрет новых статей); «Ждем числа сайта» перед первой статьей (решение 1313); «дата пока не назначена» без дат; непроверенное называется | `planned.queue`, `me.client.site_off`, `GET /api/publishing`, `GET /api/publish-connection`, `reasons` |
 | Результат статей | визиты из поиска через статьи за выбранный период; нет числа: «Чисел пока нет» | `results.articles.metrika` |
 
 Сбой пакета не ломает экран: строка «Нет данных» с повтором, остальные строки остаются. Пока ответы идут, строки без данных не мигают.
@@ -42,7 +42,7 @@
 `work.published` (`period`, `site`, `total`); `work.in_search.yandex` (`status`, `reason`, `in_search`, `checked`, `total`, `checked_at`), `work.in_search.google` (`status`, `reason`, `shown`, `checked`, `total`); `work.improved` (`status`, `reason`: `not_enabled`, `not_available`, `site_missing`; `period`, `total`);
 `results.articles` (ответ `GET /api/site/articles-contribution` того же периода), `results.yandex` (`status` ok, partial, no_data; `reason`; `impressions`, `clicks`, `days`, `days_total`, `from`, `to`);
 `history[]` (`month`, `published`, `cumulative`, `before`); `done[]` (`kind`: published, improved, plan_approved; `day`, `title`, `url`, `channels`, `field`, `version`), `done_total`;
-`planned` (`month`: `from`, `to`, `due`, `published`, `remaining` или null; `package`; `queue[]`: `title`, `state` scheduled, awaiting_merge, in_progress, `after`, `waits_numbers` (дата наступила, но перед первой статьей ждем числа сайта, решение 1313: «Следующая публикация» пишет «Ждем числа сайта», а не «В ближайшее время»); `queue_total`, `revising`, `edits_waiting`); `google_hidden`. В `queue[]` есть и статьи, которые выйдут без решения клиента (решение 1277); порядок тот же, в котором их берет публикатор, показаны первые 5, `queue_total` считает все.
+`planned` (`month`: `from`, `to`, `due`, `published`, `remaining` или null; `package`; `queue[]`: `title`, `state` scheduled, awaiting_merge, in_progress, `after`, `waits_numbers` (дата наступила, но перед первой статьей ждем числа сайта, решение 1313: «Следующая публикация» пишет «Ждем числа сайта», а не «В ближайшее время»), `stopped` (что держит выход, docs/CABINET.md: при любой причине, кроме `merge`, «Следующая публикация» пишет «Сейчас не выходит» и почему); `queue_total`, `revising`, `edits_waiting`); `google_hidden`. В `queue[]` есть и статьи, которые выйдут без решения клиента (решение 1277); порядок тот же, в котором их берет публикатор, показаны первые 5, `queue_total` считает все.
 
 ## Не сделано
 

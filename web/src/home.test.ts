@@ -194,6 +194,8 @@ describe("сводка Главной (решение 880)", () => {
     expect(doneText({ kind: "improved", day: "2026-12-10", title: "Т", field: "title" }).text).toBe("Улучшен заголовок статьи");
     expect(doneText({ kind: "plan_approved", day: "2026-12-10", version: 2 }).text).toBe("Согласован план тем, версия 2");
     expect(queueText({ title: "a", state: "scheduled", after: "2026-12-21" })).toBe("выйдет 21.12");
+    expect(queueText({ title: "a", state: "scheduled", after: "2026-12-21", stopped: "index" })).toBe("готова, ждет выпуска");
+    expect(queueText({ title: "a", state: "scheduled", after: "2026-12-21", stopped: "merge" })).toBe("придет запросом в GitHub 21.12");
     expect(queueText({ title: "a", state: "awaiting_merge", after: null })).toMatch(/слияния/);
     expect(monthText({ from: "2026-12-04", to: "2027-01-03", due: 4, published: 2, remaining: 2 })).toBe("По плану до 03.01 осталось 2 статьи: вышло 2 из 4.");
     expect(monthText({ from: "2026-12-04", to: "2027-01-03", due: 4, published: 5, remaining: 0 })).toMatch(/План месяца выполнен/);

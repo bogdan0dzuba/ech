@@ -23,9 +23,9 @@ const row = (p: Partial<ManualRow> = {}): ManualRow => ({
 });
 const st = (rows: ManualRow[], paused = false): ManualState => ({ paused, rows });
 
-function Ready() {
+function Ready({ stopped = false }: { stopped?: boolean }) {
   const { state } = useSession();
-  return state.status === "ready" ? <ManualPublishing articleId="a1" /> : null;
+  return state.status === "ready" ? <ManualPublishing articleId="a1" stopped={stopped} /> : null;
 }
 function show(role: "owner" | "member", api: Partial<Api>) {
   render(
@@ -40,6 +40,12 @@ function show(role: "owner" | "member", api: Partial<Api>) {
 }
 
 describe("ручная публикация статьи", () => {
+  it("выпуск стоит: «автоматически» не пишем", async () => {
+    const api = { me: vi.fn().mockResolvedValue(me("owner")), getManualState: vi.fn().mockResolvedValue(st([row()])) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready stopped /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText("Ждет выпуска")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/автоматически/i);
+  });
   it("взять статью на ручную публикацию можно только после подтверждения", async () => {
     const takeManual = vi.fn().mockResolvedValue(undefined);
     const getManualState = vi.fn().mockResolvedValueOnce(st([row()])).mockResolvedValue(st([row({ mode: "manual", ready: true, can_take: false, can_release: true })]));

@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import article_contribution, article_results, client_progress, metric_days
+from echo_api import article_contribution, article_results, client_progress, metric_days, release_stop
 from echo_api import connections as conns
 from echo_api import service_package as sp
 from echo_api.models import (
@@ -329,10 +329,12 @@ def _planned(db: Session, client_id, today: date) -> dict:
         .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at, Article.title)
     ).all()
     held = [client_progress.held_by_numbers(pub, after, t0) for _, after, pub in rows]
-    client = db.get(Client, client_id) if any(held) else None
-    waits = client is not None and client_progress.numbers_wait(db, client, t0)
+    client = db.get(Client, client_id) if rows else None
+    stopped = release_stop.reason(db, client, t0) if client is not None else None
+    waits = client is not None and any(held) and client_progress.numbers_wait(db, client, t0)
     queue = [{"title": t, "state": _queue_state(pub.status, pub.target),
-              "after": _day(after).isoformat() if after is not None else None, "waits_numbers": waits and h}
+              "after": _day(after).isoformat() if after is not None else None, "waits_numbers": waits and h,
+              "stopped": stopped if release_stop.concerns(pub) else None}
              for (t, after, pub), h in zip(rows, held, strict=True)]
     revising = db.scalar(select(func.count()).select_from(Article).where(
         Article.client_id == client_id, Article.status == "revision_requested", Article.withdrawn_at.is_(None)))

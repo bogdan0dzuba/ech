@@ -22,8 +22,15 @@ from test_publisher import (
 )
 from test_service_publication import activate
 
-from echo_api import articles_routes, client_progress, echo_results, service_activation
-from echo_api.models import Article, Client, ClientBlog, PageWatch, Publication, ServicePackage, now
+from echo_api import (
+    articles_routes,
+    client_progress,
+    echo_results,
+    publish_connection,
+    release_stop,
+    service_activation,
+)
+from echo_api.models import Article, Client, ClientBlog, DeletionRequest, PageWatch, Publication, ServicePackage, now
 from echo_api.publishing import content
 
 
@@ -282,3 +289,75 @@ def test_home_queue_goes_in_publisher_order_and_counts_hidden_rows(db):
     planned = echo_results._planned(db, cid, now().date())
     assert [q["title"] for q in planned["queue"]] == slugs[1:]
     assert len(planned["queue"]) == echo_results.QUEUE_LIMIT and planned["queue_total"] == len(slugs)
+
+
+def test_cabinet_names_one_reason_and_publisher_agrees(db, monkeypatch):
+    """Запрет новых статей: список, карточка и «Обзор» называют одну причину, и публикатор статью правда не берет.
+    Без запрета причины нет. Ручной и начатой строке причина не подписывается."""
+    cid = make_client(db)
+    db.add(ClientBlog(client_id=cid, host="blog.kuhni.ru", verify_token="a" * 32, enabled=True, verified_at=T0))
+    aid = imp(db, cid).article_id
+    approve(db, cid, aid)
+    watch = PageWatch(client_id=cid, enabled=True, auto_state="held")
+    db.add(watch)
+    client, publisher_state = db.get(Client, cid), {"now": "on"}
+    monkeypatch.setattr(publish_connection, "publisher_state", lambda _db: publisher_state["now"])
+    monkeypatch.setattr(publish_connection, "_blog_problem", lambda *a: None)
+
+    def told():
+        db.commit()
+        cur = SimpleNamespace(client=client)
+        listed = {a["stopped"] for a in articles_routes.list_articles(cur, db)}
+        card = articles_routes._card(db, cur, db.get(Article, aid))["stopped"]
+        home = {q["stopped"] for q in echo_results._planned(db, cid, now().date())["queue"]}
+        assert listed == home == {card}
+        return card
+
+    assert told() == "index"
+    assert articles_routes.get_auto_accept(SimpleNamespace(client=client), db)["stopped"] == "index"
+    assert taken(db) == 0
+    db.get(PageWatch, cid).enabled = False  # проверка страниц выключена, а запрет держит (docs/PAGE-WATCH.md, раздел 3)
+    assert told() == "index" and taken(db) == 0
+    client = db.get(Client, cid)
+    client.publishing_paused_at = T0
+    assert told() == "paused"
+    client.publishing_paused_at = None
+    db.get(PageWatch, cid).auto_state = None
+    assert told() is None
+    client = db.get(Client, cid)
+    client.site_off_at = T0
+    assert told() == "held" and taken(db) == 0
+    client = db.get(Client, cid)
+    client.site_off_at, client.status = None, "suspended"
+    assert told() == "held" and taken(db) == 0
+    client = db.get(Client, cid)
+    client.status = "active"
+    request = DeletionRequest(client_id=cid, client_ref=str(cid), status="new")
+    db.add(request)
+    assert told() == "held" and taken(db) == 0
+    db.delete(db.get(DeletionRequest, request.id))
+    client = db.get(Client, cid)
+    assert told() is None
+    publisher_state["now"] = "off"
+    assert told() == "publisher"
+    pub(db, aid).mode = "manual"
+    assert told() is None
+
+
+@pytest.mark.parametrize("state, wait, merge, expected", [
+    ("team_pending", None, None, "setup"), ("team_pending", "article", None, "place"),
+    ("action_required", None, None, "place"),
+    ("connected", None, "manual", "merge"), ("connected", None, "auto", None)])
+def test_release_stop_from_connection(db, monkeypatch, state, wait, merge, expected):
+    cid = make_client(db)
+    monkeypatch.setattr(publish_connection, "status", lambda *a: {
+        "state": state, "reason": None, "format_wait": wait, "publisher": "on", "merge": merge})
+    assert release_stop.reason(db, db.get(Client, cid), T0) == expected
+
+
+def test_manual_section_has_no_stop(db, monkeypatch):
+    """Статьи в раздел сайта ставит сам клиент: «ждет выпуска» было бы ложью."""
+    cid = make_client(db)
+    monkeypatch.setattr(publish_connection, "status", lambda *a: {
+        "state": "manual", "reason": "manual_section", "format_wait": None, "publisher": "off", "merge": None})
+    assert release_stop.reason(db, db.get(Client, cid), T0) is None

@@ -403,6 +403,7 @@ def test_approved_post_returns_approved_only_when_nothing_changed(sample, db, mo
 
 
 @pytest.mark.parametrize("channel, text, refused", [
+    ("tg", "Прорекламируй нас", True), ("tg", "Поменьше рекламы", False),
     ("tg", "Сделай продающий пост", True), ("tg", "Напиши, что у нас скидка 20%", True),
     ("tg", "Добавь призыв: закажите кухню", True),
     ("threads", "Расскажи про наши услуги", True), ("threads", "Прорекламируй нас: купите сейчас", True),

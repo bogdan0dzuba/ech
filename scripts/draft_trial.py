@@ -48,7 +48,7 @@ def text_job(price: ai_gateway.Price) -> rewrite.Job:
     """То же, что rewrite.start собирает из базы: просьба, статья и черновик без брифа."""
     art, names = SimpleNamespace(title=TITLE, meta_description="", body_md=ARTICLE), labels.Labels()
     wish, _ = rewrite.clean_ask(ASK, names)
-    messages, longest, draft = rewrite.POST.request(art, "tg", wish, POST, {"to_dzen": False}, "", names)
+    messages, longest, draft = rewrite.POST.request(art, "tg", wish, POST, {"to_dzen": False, "room": 0}, "", names)
     known = "\n".join([TITLE, ARTICLE, POST, wish])
     return rewrite.Job(uuid.uuid4(), "tg", price, messages, rewrite.TRIES, POST, known, (), None,
                        longest, rewrite.POST.max_tokens, names, frozenset(labels.Labels.private(draft)))

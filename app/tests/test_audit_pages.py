@@ -119,3 +119,68 @@ def test_preview_summary_does_not_reveal_hidden_checks():
     assert top and all(t["id"] in shown or t["id"] in ap.PAGE_CHECK_IDS for t in top) and len(top) <= 3
     page_view = ac.pages(s, False)
     assert page_view["scope"] == "first_10" and all("pages" not in i for i in page_view["issues"])
+
+
+def test_noindex_outside_the_sitemap_is_a_notice_without_penalty():
+    """Вход и согласия закрыты нарочно и в карте не числятся: справка. Страница из карты или неизвестная карта: предупреждение."""
+    def one(*pages):
+        rest = [pg(n, in_sitemap=True) for n in range(20, 30)]
+        return next(i for i in ap.analyze([*pages, *rest]) if i["id"] == "page_noindex")
+
+    notice = one(pg(1, noindex=True, in_sitemap=False), pg(2, noindex=True, in_sitemap=False), pg(3, in_sitemap=True))
+    assert notice["severity"] == "info" and notice["count"] == 2 and notice["title"] == ap.NOINDEX_UNLISTED_TITLE
+    assert one(pg(1, noindex=True, in_sitemap=True))["severity"] == "warning"
+    assert one(pg(1, noindex=True, in_sitemap=False), pg(2, noindex=True, in_sitemap=True))["severity"] == "warning"
+    assert one(pg(1, noindex=True, in_sitemap=True), pg(2, noindex=True, in_sitemap=False))["severity"] == "warning"
+    assert one(pg(1, noindex=True))["severity"] == "warning"  # карта не прочитана: намерение неизвестно
+    # другие пункты на странице вне карты остаются собой и снижают оценку, в том числе справки
+    other = ac.build(PROBE, crawl=crawl_of([pg(0, in_sitemap=True), pg(1, canonical=None, title=None, in_sitemap=False)]))
+    assert {i["id"]: i["severity"] for i in other["pages"]["issues"]} == {"title_missing": "error", "canonical_missing": "info"}
+    assert ac.summary(other, True)["scores"]["seo"]["value"] == 90
+
+    for in_sitemap, value, warnings, top in ((False, 100, 0, []), (True, 97, 1, ["page_noindex"])):
+        rest = [pg(n, in_sitemap=True) for n in range(2, 8)]
+        report = ac.build(PROBE, crawl=crawl_of([pg(0, in_sitemap=True), pg(1, noindex=True, in_sitemap=in_sitemap), *rest]))
+        summary = ac.summary(report, True)
+        assert summary["scores"]["seo"]["value"] == value, in_sitemap
+        assert summary["counts"]["warnings"] == warnings
+        assert [t["id"] for t in summary["top_problems"]] == top
+
+
+def test_missing_h1_on_a_partly_read_page_is_no_data():
+    def ids(**kw):
+        return [i["id"] for i in ap.analyze([pg(1, **kw)])]
+
+    assert ids(h1=0, truncated=True) == []
+    assert ids(h1=0) == ["h1_missing"]
+    assert ids(h1=2, truncated=True) == ["h1_multiple"]
+    assert ids(h1=0, js_shell=True) == [] and "h1_missing" not in ids(h1=0, status=404)
+    # найденный h1 на обрезанной странице это данные: страница входит в число проверенных
+    assert ap.analyze([pg(1, h1=0), pg(2, truncated=True)])[0]["of"] == 2
+
+
+def test_many_closed_pages_outside_the_sitemap_stay_a_warning():
+    """Плагины убирают noindex из карты сами: закрыто больше четверти сайта, значит это не служебные страницы."""
+    def severity(closed, total):
+        pages = [pg(n, noindex=n < closed, in_sitemap=n >= closed) for n in range(total)]
+        return next(i["severity"] for i in ap.analyze(pages) if i["id"] == "page_noindex")
+
+    assert severity(2, 8) == "info" and severity(3, 8) == "warning" and severity(99, 100) == "warning"
+
+
+def test_noindex_is_decided_once_for_the_whole_crawl():
+    """Открытая часть (первые 10) говорит то же, что полный отчет; остановленный обход справки не дает."""
+    closed = [pg(n, noindex=True, in_sitemap=False) for n in range(3)]
+    listed = [pg(n, in_sitemap=True) for n in range(3, 22)]
+
+    def severities(stop=None, pages=(*closed, *listed)):
+        block = ap.build_pages(crawl_of(list(pages), stop=stop))
+        return [[i["severity"] for i in part if i["id"] == "page_noindex"] for part in (block["issues"], block["first"]["issues"])]
+
+    assert severities() == [["info"], ["info"]]
+    assert severities(stop="cap") == [["warning"], ["warning"]]
+    # в первых десяти закрытые только вне карты, дальше закрытая из карты: предупреждение в обеих частях
+    assert severities(pages=(*closed, *listed, pg(30, noindex=True, in_sitemap=True))) == [["warning"], ["warning"]]
+    report = ac.build(PROBE, crawl=crawl_of([*closed, *listed]))
+    assert "page_noindex" not in [t["id"] for t in ac.summary(report, False)["top_problems"]]
+

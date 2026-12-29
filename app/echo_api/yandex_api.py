@@ -815,6 +815,9 @@ class YandexApi:
         params = {"ids": cid, "dimensions": METRIKA_LANDING_DIMENSION, "metrics": ",".join(metrics),
                   "filters": METRIKA_ORGANIC, "date1": date_from.isoformat(), "date2": date_to.isoformat(),
                   "accuracy": "full", "offset": offset, "limit": METRIKA_LANDING_LIMIT,
+                  # визит без адреса страницы входа тоже строка. Предположение, что без этого сумма строк меньше итога,
+                  # на живом счетчике не проверено (у отчета по ссылающейся странице не сходилось и так, решение 788)
+                  "include_undefined": "true",
                   "sort": METRIKA_LANDING_DIMENSION}  # порядок строк между страницами не плавает (Issue #773)
         data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
 
@@ -846,7 +849,7 @@ class YandexApi:
                     raise TypeError("url")
                 rows.append((None if url is None else url[:METRIKA_URL_MAX], numbers(r["metrics"])))
         except (KeyError, TypeError, ValueError, AttributeError):
-            raise ApiError("bad_response") from None
+            raise ApiError("bad_response", detail="shape") from None
         return {"rows": rows, "total_rows": total, "totals": totals, "sampled": data.get("sampled") is True}
 
     def metrika_counter_settings(self, token, counter_id):

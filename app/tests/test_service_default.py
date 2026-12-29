@@ -657,8 +657,10 @@ def test_accepted_article_without_update_goes_out_after_restore(db):
     art = db.get(Article, aid, populate_existing=True)
     assert art.status == "approved" and service_publication.authorized(db, art, T0)
     platform = Platform()
-    for step in range(1, 4):  # первый проход сверяет строку с сайтом после восстановления, отправляет следующий
-        run(platform, at=T0 + timedelta(minutes=20 * step))
+    # первый проход сверяет строку с сайтом после восстановления, отправляет следующий; на сайт в день выходит одна
+    # статья, при равных датах порядок случаен: вторая из двух готовых выйдет завтра
+    for at in (timedelta(minutes=20), timedelta(minutes=40), timedelta(days=1), timedelta(days=1, minutes=20)):
+        run(platform, at=T0 + at)
     assert pub(db, aid).status == "published" and platform.count(pub(db, aid).idempotency_key) == 1
     art = db.get(Article, aid, populate_existing=True)
     history = article_card._history(db, client.id, art, [pub(db, aid)])

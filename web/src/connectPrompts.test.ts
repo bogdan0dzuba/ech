@@ -109,11 +109,13 @@ describe("задание ИИ-агенту на подключение", () => {
     expect(t).toContain("без HTML, без {{, {%, {#, <%, ${ и без групп {...} даже в коде");
     expect(t).toContain("HTML, {{, {%, {#, <%, ${ и группы {...} в тексте статьи и коде Echo AI не пишет");
     // свой сборщик (как site/build.mjs echo-ai.tech экранирует HTML): формат custom + markdown, а не правка сборщика
-    const own = t.slice(t.indexOf("3б. Свой сборщик"), t.indexOf("4. Выкладка"));
+    const own = t.slice(t.indexOf("3б. Astro или свой сборщик"), t.indexOf("4. Выкладка"));
     expect(own).toContain("это не повод его менять");
     expect(own).not.toContain("изменение");
-    expect(t.indexOf("Hugo, Jekyll и Eleventy этим способом пока не подключаются")).toBeLessThan(t.indexOf("3б. Свой сборщик"));
+    expect(t.indexOf("Hugo, Jekyll и Eleventy этим способом пока не подключаются")).toBeLessThan(t.indexOf("3б. Astro или свой сборщик"));
     expect(t).toContain('тело "markdown" только у настоящего Astro');
+    expect(t).toContain("3а. Hugo, Jekyll и Eleventy (не Astro): пробный файл с HTML");
+    expect(developerSpec(LIDA)).toContain("Astro или свой сборщик: пробный файл с телом markdown");
     // проба ловит attr_list и вставки, в обоих текстах; пробы ограничены метками
     for (const text of [t, developerSpec(LIDA)]) {
       expect(text).toContain(`${ATTR_PROBE} видн`);
@@ -170,7 +172,7 @@ describe("пробный файл и образец договора", () => {
   it("образец договора разбирается как JSON и проходит правила формата", () => {
     const j = JSON.parse(contractExample(LIDA));
     expect(j.echo_ai).toBe(1);
-    expect(j.format.generator).toBe("astro");
+    expect([j.format.generator, j.format.body]).toEqual(["astro", "markdown"]); // html сервер у Astro заменил бы сам
     expect(["{slug}.md", "{slug}/index.md"]).toContain(j.format.file);
     expect(j.format.url).toBe("https://lida-ai.ru/blog/{slug}/");
     expect(j.format.url.split("{slug}").length).toBe(2);

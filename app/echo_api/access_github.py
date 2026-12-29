@@ -322,8 +322,8 @@ def choose(body: Choose, request: Request, tasks: BackgroundTasks, db: Session =
         invites.note_repo(db, link["id"], "choosing", e.code, attempt=got.attempt)
         db.commit()
         return _error(e.code, e.status)
-    repo_notice.tell(db, post, tasks, cid, repo_notice.CONNECTED)
     answer = {"github": page_state(db, cid, {**link, "repo": None})}
+    repo_notice.tell(db, post, tasks, cid, repo_notice.CONNECTED)
     db.rollback()  # изучение после ответа идет до минуты: соединение с базой его не ждет
     tasks.add_task(repo_suggest.study, cid, link["created_by"], detector)
     response = JSONResponse(answer)

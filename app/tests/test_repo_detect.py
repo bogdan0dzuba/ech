@@ -743,10 +743,10 @@ def test_contract_html_body_without_astro_goes_to_team():
              "blog/alpha.md": post}
     s = run(contract_site(ASTRO_HTML, files=files), Live({SITE + "/blog/alpha/"}))
     assert s.format is not None and "contract_html_unverified" in s.warnings
-    assert s.format["body"] == "html" and "body_changed" not in s.evidence
+    assert s.format["body"] == "html"
     files["package.json"] = PKG  # сайт на Astro: предлагаем markdown, остальное как в договоре
     s = run(contract_site(ASTRO_HTML, files=files), Live({SITE + "/blog/alpha/"}))
-    assert s.warnings == [] and s.evidence["body_changed"] is True
+    assert s.warnings == []
     assert s.format == {**RepoFormat.parse(ASTRO_HTML, SITE).to_json(), "body": "markdown"}
 
 

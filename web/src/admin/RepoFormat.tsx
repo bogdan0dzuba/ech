@@ -41,6 +41,7 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
     try {
       const s = await api.suggestClientRepoFormat(clientId);
       setHint(s);
+      setChecked(false); // проверяли прежний черновик, а не это предложение
       if (s.format) edit(JSON.stringify(s.format, null, 2));
     } catch (e) {
       setError(repoFormatErrorText(e));
@@ -138,7 +139,7 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
           {!shown.format && <p className="small">Сервер не смог предложить формат: впишите его вручную по образцу из docs/SITE-REPO.md, раздел 3.</p>}
           {saved?.format && (
             <div className="row">
-              <button className="btn sm" disabled={busy !== null} onClick={() => { edit(JSON.stringify(saved.format, null, 2)); setError(null); }}>
+              <button className="btn sm" disabled={busy !== null} onClick={() => { edit(JSON.stringify(saved.format, null, 2)); setChecked(false); setError(null); }}>
                 Взять предложение
               </button>
             </div>

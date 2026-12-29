@@ -67,8 +67,9 @@ def put_access(body: AccessBody, tasks: BackgroundTasks, cur: Current = Depends(
                    consent_version=body.consent_version)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
+    answer = reply(_view(db, cur.client.id))
     repo_notice.tell(db, post, tasks, cur.client.id, repo_notice.CONNECTED)
-    return reply(_view(db, cur.client.id))
+    return answer
 
 
 @router.post("/check")
@@ -126,9 +127,10 @@ def put_auto_merge(body: AutoMergeBody, tasks: BackgroundTasks, cur: Current = D
         ra.set_auto_merge(db, cur.client.id, cur.user.id, body.enabled, body.consent_version)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
+    answer = reply(_view(db, cur.client.id))
     if body.enabled and not was:
         repo_notice.tell(db, post, tasks, cur.client.id, repo_notice.AUTO_MERGE)
-    return reply(_view(db, cur.client.id))
+    return answer
 
 
 @router.post("/format/detect")

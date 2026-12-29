@@ -1,6 +1,6 @@
 """О новом доступе к репозиторию и включенном выходе статей узнают владельцы проекта и команда (решение __PR__)."""
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from test_access_github import SITE as LINK_SITE
 from test_access_github import back as link_back
 from test_access_github import go, owner, several, study  # noqa: F401
@@ -13,6 +13,7 @@ from test_github_app import start as app_start
 from test_repo_routes import TOKEN, URL, H, connect, owner_with_site, remote, unlimit  # noqa: F401
 
 from echo_api import alerts, mail, repo_access, repo_notice
+from echo_api.database import session_factory
 from echo_api.models import AppUser, AuditLog, Client, Membership, now
 
 MERGE = URL + "/auto-merge"
@@ -35,9 +36,16 @@ def mails(web, box, db):  # noqa: F811
     got = Mails()
     from echo_api.email_auth import get_mailer
     from echo_api.main import app
-    app.dependency_overrides[get_mailer] = lambda: lambda to, subject, text, **kw: got.append((to, subject, text))
+    app.dependency_overrides[get_mailer] = lambda: lambda to, subject, words, **kw: got.append((to, subject, words))
     yield got
     app.dependency_overrides.pop(get_mailer, None)
+
+
+def idle():
+    """Сколько соединений держит открытую транзакцию без работы."""
+    with session_factory()() as s:
+        return s.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                             "AND state LIKE 'idle in transaction%'"))
 
 
 def turn(web, enabled):
@@ -62,8 +70,9 @@ def test_new_key_tells_every_owner_and_the_team(web, db, remote, team, mails):  
     assert mails == [] and team == []  # не сохранилось: сообщать не о чем
     assert connect(web).status_code == 200
     assert [m[0] for m in mails] == ["owner@acme.example", "second@acme.example"]
-    _, subject, text = mails[0]
-    assert subject == "Подключен репозиторий сайта: acme.example" and REPO in text and TOKEN not in text
+    _, subject, words = mails[0]
+    assert subject == "Подключен репозиторий сайта: acme.example" and REPO in words and TOKEN not in words
+    assert "Echo AI сам сливает" in words  # подключение включает и автослияние, второго письма о нем нет
     assert len(team) == 1 and "acme.example, подключен новый доступ к репозиторию" in team[0]
     assert "/admin/clients/%s" % client_id in team[0].rich
     assert REPO not in team[0] and "@" not in team[0]
@@ -81,8 +90,12 @@ def test_auto_merge_is_told_only_when_it_turns_on(web, db, remote, team, mails):
     assert web.put(MERGE, json={"enabled": True, "consent_version": "old"}, headers=H).status_code == 409
     assert len(mails) == len(team) == 1
     turn(web, True)
-    assert mails[1][1] == "Включен автоматический выход статей: acme.example" and REPO in mails[1][2]
-    assert "включен автоматический выход статей" in team[1]
+    assert mails[1][1] == "Включено автоматическое слияние: acme.example" and REPO in mails[1][2]
+    assert "включено автоматическое слияние статей" in team[1] and "«Автоматическое слияние»" in mails[1][2]
+    turn(web, False)
+    unlimit(db)
+    connect(web)  # выключенное новый ключ не включает, и письмо этого не обещает
+    assert "Echo AI сам сливает" not in mails[2][2]
 
 
 def test_repeats_do_not_eat_the_mail_limit(web, db, remote, team, mails):  # noqa: F811
@@ -92,13 +105,18 @@ def test_repeats_do_not_eat_the_mail_limit(web, db, remote, team, mails):  # noq
     for _ in range(repo_notice.DAY_LIMIT + 2):
         turn(web, False)
         turn(web, True)
-    assert len(mails) == len(team) == repo_notice.DAY_LIMIT
-    unlimit(db)
-    assert connect(web).status_code == 200 and len(mails) == repo_notice.DAY_LIMIT
+    limit = repo_notice.DAY_LIMIT
+    assert len(mails) == len(team) == limit + 1
+    said = [repo_notice.LAST in m[2] for m in mails]
+    assert said == [False] * limit + [True] and [repo_notice.LAST in t for t in team] == said
+    for n in range(limit + 1):  # новый доступ за переключениями не спрятать, у него свой счет
+        unlimit(db)
+        assert connect(web).status_code == 200 and len(mails) == len(team) == min(limit + 2 + n, 2 * limit)
+    assert repo_notice.LAST in mails[-1][2]
     db.execute(update(AuditLog).values(created_at=AuditLog.created_at - repo_notice.timedelta(days=1)))
     db.commit()
     unlimit(db)
-    assert connect(web).status_code == 200 and len(mails) == len(team) == repo_notice.DAY_LIMIT + 1
+    assert connect(web).status_code == 200 and len(mails) == len(team) == 2 * limit + 1
 
 
 def test_only_real_events_of_this_project_count(web, db, remote, team, mails):  # noqa: F811
@@ -130,11 +148,28 @@ def test_no_address_or_broken_mail_does_not_break_the_connection(web, db, remote
     assert connect(web).status_code == 200 and mails == [] and len(team) == 1  # вход только через Яндекс ID
     mails.address()
 
-    def refuse(*a, **k):
-        raise mail.MailError("no")
-    app.dependency_overrides[get_mailer] = lambda: refuse
-    unlimit(db)
-    assert connect(web).status_code == 200 and len(team) == 2
+    for n, error in enumerate((mail.MailError("no"), UnicodeEncodeError("ascii", "x", 0, 1, "no"))):
+        def refuse(*a, error=error, **k):
+            raise error
+        app.dependency_overrides[get_mailer] = lambda refuse=refuse: refuse
+        unlimit(db)
+        assert connect(web).status_code == 200 and len(team) == 2 + n
+
+
+@pytest.mark.parametrize("what", ["key", "merge"])
+def test_letters_do_not_hold_the_database(web, db, remote, team, mails, what):  # noqa: F811
+    from echo_api.email_auth import get_mailer
+    from echo_api.main import app
+    owner_with_site(web)
+    mails.address()
+    if what == "merge":
+        connect(web)
+        turn(web, False)
+    held = []
+    app.dependency_overrides[get_mailer] = lambda: lambda *a, **k: held.append(idle())
+    db.rollback()
+    connect(web) if what == "key" else turn(web, True)
+    assert held == [0]
 
 
 def test_failed_lookup_keeps_the_access(web, db, remote, team, mails, monkeypatch):  # noqa: F811

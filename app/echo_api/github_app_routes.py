@@ -352,8 +352,8 @@ def choose(body: ChooseBody, request: Request, tasks: BackgroundTasks, cur: Curr
                        consent_version=ra.APP_CONSENT_VERSION, attempt=attempt, host=got.host)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
-    repo_notice.tell(db, post, tasks, cur.client.id, repo_notice.CONNECTED)
     response = reply(ra.view(ra.get(db, cur.client.id), ra.state(db, cur.client.id),
                              ra.consent_version(db, cur.client.id)))
     response.delete_cookie(nonce_cookie(CHOICE_COOKIE, str(cur.client.id)), path=CHOICE_PATH)
+    repo_notice.tell(db, post, tasks, cur.client.id, repo_notice.CONNECTED)
     return response

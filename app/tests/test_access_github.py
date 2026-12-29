@@ -187,6 +187,21 @@ def test_study_after_the_choice_holds_no_connection(web, owner, phone, fake, stu
     assert held == [0]
 
 
+def test_study_after_the_return_holds_no_connection(web, owner, phone, fake, study, db):  # noqa: F811
+    token = issue(web, owner, SITE)
+    state = go(phone, token)
+    db.rollback()
+    held = []
+
+    def run(*_args, **_kw):
+        with session_factory()() as s:
+            held.append(s.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                      "AND state LIKE 'idle in transaction%'")))
+        raise DetectError("network")
+    study.run = run
+    assert back(phone, state) == "ok" and held == [0]
+
+
 def test_study_leaves_a_confirmed_format(web, owner, phone, fake, study, db):  # noqa: F811
     token = issue(web, owner, SITE)
     assert back(phone, go(phone, token)) == "ok"

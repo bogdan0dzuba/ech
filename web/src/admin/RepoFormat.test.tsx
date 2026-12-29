@@ -144,6 +144,21 @@ describe("Формат статьи на сайте (этап 4а, Issue #754)",
     expect(save).toHaveBeenLastCalledWith("c1", html, "acme-web/site", true);
   });
 
+  it("отметка о пробном файле не переходит на новое предложение с html (Issue #896)", async () => {
+    const html = { ...FORMAT, body: "html" };
+    const suggest = vi.fn().mockResolvedValue(normalizeRepoFormatSuggestion({ repo: "acme-web/site", format: html, warnings: [], evidence: {} }));
+    show({ status: "no_format", repo: "acme-web/site", proposal: { ...SAVED, format: html } }, { suggestClientRepoFormat: suggest });
+    const mark = () => screen.getByLabelText(/Проверено пробным файлом/) as HTMLInputElement;
+    for (const button of ["Взять предложение", "Предложить формат"]) {
+      if (screen.queryByLabelText(/Проверено пробным файлом/) === null) fireEvent.click(await screen.findByText("Взять предложение"));
+      fireEvent.click(mark());
+      expect(mark().checked).toBe(true);
+      fireEvent.click(screen.getByText(button));
+      await vi.waitFor(() => expect(mark().checked).toBe(false));
+    }
+    expect(suggest).toHaveBeenCalledOnce();
+  });
+
   it("отказ предложения словами, а не кодом", async () => {
     show({ status: "no_format", repo: "acme-web/site" }, { suggestClientRepoFormat: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429)) });
     fireEvent.click(await screen.findByText("Предложить формат"));

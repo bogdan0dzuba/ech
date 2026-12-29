@@ -765,7 +765,6 @@ def _contract(client: GitHubClient, paths: list[str], branch: str, site_url: str
         # markdown понимает любой сборщик .md, а HTML сайт может показать текстом с тегами, и узнали бы мы это только по
         # первой статье (решение __PR__)
         fmt = replace(fmt, body="markdown")
-        out.evidence["body_changed"] = True
     elif fmt.body == "html":
         # тело html годится только сборщику Astro: Liquid, Hugo, Nunjucks обработают {{ }} и {% %} в тексте статьи, Hugo
         # выбросит сырой HTML. Для сайта не на Astro метка astro с html допустима только после проверки шаблонизатора

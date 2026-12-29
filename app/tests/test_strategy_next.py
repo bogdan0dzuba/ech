@@ -510,9 +510,9 @@ def test_plan_made_before_demand_was_measured_is_replaced_once(auto, db):
 @pytest.mark.parametrize("case", ("no_numbers", "same_topics", "old_brief", "old_site", "client_approves", "rejected", "stock"))
 def test_plan_without_demand_stays(auto, db, case):
     cid, row = auto
-    query = "ремонт кухонной мойки"
+    query, more = "ремонт кухонной мойки", "замена дверных петель"
     over = {"old_brief": {"brief_sha": "0" * 64}, "old_site": {"site_url": "https://old.example"}}.get(case, {})
-    new_set(db, cid, planned(row) if case == "same_topics" else (query,), None if case == "no_numbers" else DEMAND, **over)
+    new_set(db, cid, planned(row) if case == "same_topics" else (query, more), None if case == "no_numbers" else DEMAND, **over)
     if case == "client_approves":
         svc.set_approval_mode(db, cid, None, False)
     if case == "rejected":
@@ -540,8 +540,40 @@ def test_replaced_topics_do_not_take_the_paid_volume(auto, db, monkeypatch):
     seen = []
     monkeypatch.setattr(service_package, "open_package", lambda *a: SimpleNamespace(started_on=date(2099, 1, 1)))
     monkeypatch.setattr(service_package, "remaining_of", lambda *a, extra_queued, **k: seen.append(extra_queued) or 1)
-    new_set(db, cid, ("ремонт кухонной мойки",))
+    new_set(db, cid, ("ремонт кухонной мойки", "замена дверных петель"))
     assert is_due(db, cid) and seen == [0]
+
+
+def test_replacement_needs_enough_topics_with_demand(auto, db):
+    """Ненаписанных тем три: одна тема с числом план не заменит, две заменят. Отказ Echo AI из счета уходит."""
+    cid, row = auto
+    names = ("ремонт кухонной мойки", "замена дверных петель")
+    new_set(db, cid, names[:1])
+    assert strategy_next.stock(db, cid).outdated is False
+    new_set(db, cid, names)
+    assert strategy_next.stock(db, cid).outdated is True
+    site = svc.site_of(db, cid)
+    db.add(StrategyTopicReview(client_id=cid, site_id=site.id, topic_key=strategy_next.st.topic_key(names[0]), query=names[0],
+                               decision="refuse", reason="не наша услуга", decided_at=PAST))
+    db.commit()
+    assert strategy_next.stock(db, cid).outdated is False and tick(db) == 0
+
+
+@pytest.mark.parametrize("case", ("pages", "rules"))
+def test_failed_replacement_keeps_the_plan_and_is_not_an_alarm(auto, db, monkeypatch, case):
+    cid, row = auto
+    new_set(db, cid, ("ремонт кухонной мойки", "замена дверных петель"))
+    if case == "pages":
+        set_index(db, cid, unread=5)
+    else:  # правила допустили тему без числа, а темы с числом нет
+        real = strategy_next.accept
+
+        def accept(db, client_id, result, known):
+            real(db, client_id, {**result, "topics": [{**t, "demand": None} for t in result["topics"]]}, known)
+        monkeypatch.setattr(strategy_next, "accept", accept)
+    out = counts(db)["counts"]
+    assert "next_draft" not in out and not [k for k in out if k.startswith("no_draft")]
+    assert current(db, cid) == ("ok", 1) and step(db, cid)["done"]
 
 
 def test_update_of_an_old_article_does_not_make_the_plan_a_leftover(auto, db):

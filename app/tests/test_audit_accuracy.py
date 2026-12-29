@@ -384,6 +384,25 @@ def test_broken_link_is_reported_once_with_its_source():
     assert all("pages" not in i and "fix" not in i for i in text["issues"])
 
 
+def test_general_finding_stays_when_the_exact_one_covers_only_some_pages():
+    links = [pg(2)["url"]]
+    crawl = crawl_of([pg(0, links=links), pg(1, status=500), pg(2, status=404)])
+    issues = {i["id"]: i for i in audit_links.extend(audit_checks.build(PROBE, crawl=crawl), crawl)["pages"]["issues"]}
+    assert issues["page_status"]["count"] == 2 and issues["broken_links"]["count"] == 1
+
+
+def test_pages_that_differ_only_in_the_query_are_two_pages():
+    pages = [dict(pg(1), url="https://example.ru/item?id=%d" % n, canonical=None) for n in (1, 2)]
+    assert len(audit_pages.own_pages(pages)) == 2
+
+
+def test_site_that_opens_any_address_is_not_blamed_for_slashes_too():
+    home = {"/": html("Главная", ["/a"]), "/a": html("Чай", ["/"])}
+    assert "dup_slash" in report(dict(home, **{"/a/": html("Чай", ["/"])}))[0]
+    issues = report(home, other=html("Не найдено"))[0]
+    assert "soft_404" in issues and "dup_slash" not in issues
+
+
 def test_error_page_without_links_keeps_the_general_finding():
     crawl = crawl_of([pg(0, links=[]), pg(1, status=500)])
     ids = {i["id"] for i in audit_links.extend(audit_checks.build(PROBE, crawl=crawl), crawl)["pages"]["issues"]}

@@ -252,41 +252,54 @@ class _Net:
 
 def _dead_links(reader, net: _Net, listed: dict, bad: list[dict], pages: dict, links: dict) -> dict:
     """{страница: [ссылки на отсутствующие страницы]} и отметка в pages. Адреса карты сайта проверяет сам круг, здесь
-    остальные: прежние мертвые первыми, затем вразброс по дням, иначе меню сайта каждый день занимало бы все места.
-    Прежняя мертвая ссылка без ответа ничего не закрывает: страница остается под вопросом."""
-    known = {r["url"]: set(r.get("to") or ()) for r in bad if r["code"] == "dead_link"}
-    before = {u for page in links for u in known.get(page, ())}
-    ours = {u for found in links.values() for u in found if url_key(u) not in listed and u not in links
-            and not ac._target(u).startswith("/cdn-cgi/")}  # почту там прячет Cloudflare, без браузера это 404
-    day = now().date().isoformat()
-    order = sorted(ours, key=lambda u: (u not in before, hashlib.sha256((day + u).encode()).hexdigest()))
-    alive: set[str] = set()
-    gone = {u for u in pages if pages[u] == "not_found"}
+    остальные и прежние мертвые. Прежние первыми, затем вразброс по дням, иначе меню сайта каждый день занимало бы все
+    места. Прежняя мертвая ссылка без ответа ничего не закрывает: страница остается под вопросом."""
+    known = {r["url"]: {url_key(u) for u in r.get("to") or ()} for r in bad if r["code"] == "dead_link"}
+    before = {k for page in links for k in known.get(page, ())}
+    gone = {url_key(u) for u, said in pages.items() if said == "not_found"}
+    alive = {url_key(u) for u, said in pages.items() if said not in ("not_found", UNKNOWN, DOWN)}
+    day, ours = now().date().isoformat(), {}
+    for url in (u for found in links.values() for u in found if _worth(u)):
+        k = url_key(url)
+        if k not in gone and k not in alive and (k in before or k not in listed):
+            ours.setdefault(k, url)
+    order = sorted(ours, key=lambda k: (k not in before, hashlib.sha256((day + ours[k]).encode()).hexdigest()))
+    refused = 0
     try:
-        for url in order[:LINKS]:
+        for k in order[:LINKS]:
             if reader.stop:
                 break
-            if url in gone or not reader.rules.allowed(ac._target(url)):
+            if not reader.rules.allowed(ac._target(ours[k])):
                 continue
             net.last = None
-            reader.read(url)
+            reader.read(ours[k])
             status = getattr(net.last, "status", None)
+            refused = refused + 1 if status == 403 else 0
+            if refused and refused < ac.MAX_ERRORS_IN_ROW:
+                reader.stop = None  # закрыта эта страница (вход, админка), а не весь сайт
             if status in (404, 410):
-                gone.add(url)
+                gone.add(k)
             elif status is not None and status < 400 and not _wall(net.last):
-                alive.add(url)
+                alive.add(k)
     except ClientTimeout:  # сами страницы уже прочитаны
         pass
     dead = {}
     for page, found in links.items():
         if pages[page] != FINE:
             continue
-        to = [u for u in found if u in gone]
+        keys = {url_key(u): u for u in found}
+        to = [u for k, u in keys.items() if k in gone and _worth(u)]
         if to:
             pages[page], dead[page] = "dead_link", to[:MAX_TO]
-        elif any(u in found and u not in alive and url_key(u) not in listed for u in known.get(page, ())):
+        elif any(k in keys and k not in alive for k in known.get(page, ())):
             pages[page] = UNKNOWN
     return dead
+
+
+def _worth(url: str) -> bool:
+    """Не адрес страницы: почта, которую прячет Cloudflare (без браузера это 404), и заготовка шаблона {{id}}."""
+    path = ac._target(url)
+    return not path.startswith("/cdn-cgi/") and "{" not in urllib.parse.unquote(path)
 
 
 def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fetch=None, sleep=time.sleep,
@@ -297,6 +310,7 @@ def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fet
     pages: dict[str, str] = {}
     links: dict[str, list] = {}
     dead: dict[str, list] = {}
+    listed: dict = {}
     urls, map_error, error, home = None, None, None, "%s://%s/" % (scheme, host)
     reader = site_index.Reader(net.page, scheme, host, sleep)
     try:
@@ -328,12 +342,11 @@ def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fet
                     cursor = _order(url)
                 if reader.stop:
                     break
-            error = reader.stop
-            dead = _dead_links(reader, net, listed, bad, pages, links)
-        else:
-            error = reader.stop
+        error = reader.stop
     except ClientTimeout:
         error = "timeout"
+    if links:  # и когда время вышло на страницах: прочитанная без проверки ссылок не значит исправленная
+        dead = _dead_links(reader, net, listed, bad, pages, links)
     said = pages.get(home, UNKNOWN)
     if net.wall:
         trouble = None

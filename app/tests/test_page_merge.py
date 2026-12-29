@@ -565,10 +565,18 @@ def test_preview_says_how_many_pages_link_to_the_removed_one(db):
     known("d", [url("a").rstrip("/")])
     known("e", [url("a")], kind="unreadable")
     known("f", None)
+    db.add(SiteIndexPage(client_id=e.cid, site_id=e.site, url=url("staryj"), final_url=url("a"), kind="page",
+                         links=[url("a")]))
     known("z", [url("a")], alien.id, other.id)
     db.commit()
     assert e.propose(("a", None), ("b", None)) == [None, None]
     assert {i["url"]: i["info"]["linked_from"] for i in e.view()["items"]} == {url("a"): 2, url("b"): 0}
+
+
+def test_preview_without_the_index_does_not_say_that_nobody_links(db):
+    e = Env(db)
+    assert e.propose(("a", None)) == [None]
+    assert e.view()["items"][0]["info"]["linked_from"] is None
 
 
 @pytest.mark.parametrize("how,code", [("file", "target_not_found"), ("page", "target_not_found"),

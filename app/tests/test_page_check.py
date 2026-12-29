@@ -920,6 +920,44 @@ def test_silence_neither_opens_nor_closes_a_dead_link(quiet, db, answer):
     assert ours(db, quiet) == {"dead_link": 1} and row(db, quiet).run_error is None
 
 
+@pytest.mark.parametrize("answer", [fail("timeout"), reply(status=403), reply(status=500)])
+def test_silence_of_a_page_from_the_map_does_not_close_a_dead_link(quiet, db, answer):
+    site = Site_("/", "/a/", "/net/", answers={"/a/": linked("/net"), "/net/": reply(status=404),
+                                               "/net": reply(status=404)})
+    go(site)
+    assert ours(db, quiet) == {"dead_link": 1, "not_found": 1}  # в карте со слешем, в ссылке без
+    site.answers["/net/"] = site.answers["/net"] = answer
+    go(site)
+    assert "dead_link" in ours(db, quiet)
+    site.answers["/net/"] = site.answers["/net"] = reply(HTML % "")
+    go(site)
+    assert ours(db, quiet) == {}
+
+
+def test_time_that_ends_on_pages_does_not_close_a_dead_link(quiet):
+    class Clock(Budget):
+        left_ = 5  # robots.txt, карта, robots.txt, главная и страница со ссылкой
+
+        def check(self):
+            self.left_ -= 1
+            if self.left_ < 0:
+                raise ClientTimeout()
+
+    site = Site_("/", "/a/", "/b/", "/c/", answers={"/a/": linked("/net/"), "/net/": reply(status=404)})
+    known = [{**bad("/a/", "dead_link"), "to": [SITE + "/net/"]}]
+    seen = pc.look(SITE, known, None, Clock(60, None), fetch=site, sleep=lambda s: None)
+    assert seen.error == "timeout" and seen.pages[SITE + "/a/"] == "unknown"
+    assert [r["to"] for r in pc.remember(known, seen, now().isoformat())] == [[SITE + "/net/"]]
+
+
+def test_closed_pages_among_links_do_not_end_the_check(quiet, db):
+    closed = ["/z%d/" % n for n in range(4)]
+    paths = {p: reply(status=403) for p in closed}
+    site = Site_("/", "/a/", answers={"/a/": linked(*closed, "/net/", "/{{id}}/"), "/net/": reply(status=404), **paths})
+    go(site)
+    assert memory(db, quiet) == {SITE + "/a/": [SITE + "/net/"]}
+
+
 def test_link_to_a_lost_page_of_the_map_is_seen_without_a_second_request(quiet, db):
     site = Site_("/", "/a/", "/net/", answers={"/a/": linked("/net/"), "/net/": reply(status=404)})
     go(site)

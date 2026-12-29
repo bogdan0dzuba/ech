@@ -88,7 +88,7 @@ def _row(db: Session, client_id, art: Article, pub: Publication, secret: bytes |
     can_release = False
     if pub.channel == "site" and pub.mode == "manual" and pub.status == "pending":
         can_release = not db.scalar(select(func.count()).select_from(AuditLog).where(
-            AuditLog.client_id == client_id, AuditLog.action == "manual_text_shown",
+            AuditLog.client_id == client_id, AuditLog.action.in_(c.HANDED),
             AuditLog.object_id == str(pub.id)))
     return {"channel": pub.channel, "mode": pub.mode, "status": pub.status, "url": pub.url,
             "published_at": pub.published_at.isoformat() if pub.published_at else None,

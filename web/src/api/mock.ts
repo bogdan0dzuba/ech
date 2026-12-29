@@ -186,6 +186,7 @@ import {
   type AuditPage,
   type AuditQuery,
   type AdminClient,
+  type ManualMark,
   type TestTag,
   type AdminClientCard,
   type AdminClientStall,
@@ -242,6 +243,7 @@ let demoAdminDeletions: AdminDeletion[] = [
   { id: "d2", number: "b04e7d15", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: null, delete_near: false, hold: null },
 ];
 // «Ждет решения» (Issue #621): вымышленные клиенты, действия только в памяти страницы.
+let demoManualMarks: ManualMark[] = [{ id: "mm1", title: "Как выбрать кухню: таблица размеров", channel: "site", url: "https://example.ru/kak-vybrat-kuhnyu/", published_at: "2026-12-24T09:00:00+00:00" }];
 let demoAttentionPubs: AdminAttentionPublication[] = [
   { id: "p1", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a1", article_slug: "kak-vybrat-stoleshnicu", title: "Как выбрать столешницу для кухни: материалы и цены", channel: "site", status: "unknown", reason: "stale_publishing", needs_human: true, maybe_posted: true, attempts: 2, attempt_started_at: "2026-12-14T09:00:00Z", updated_at: "2026-12-14T09:20:00Z", url: "https://github.com/kitchens-example/site/pull/7", actions: ["published", "not_published", "failed", "retry_confirmed"] },
   { id: "p2", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a2", article_slug: "razmery-kuhonnogo-ugolka", title: "Размеры кухонного уголка: таблица по метражу", channel: "tg", status: "failed", reason: "telegram: пост не принят к отправке: чат не найден", needs_human: true, maybe_posted: false, attempts: 3, attempt_started_at: null, updated_at: "2026-12-15T11:00:00Z", url: null, actions: ["retry", "failed"] },
@@ -2749,6 +2751,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (p.actions.includes("retry_confirmed") && !confirmed) throw new ApiRequestError("confirm_required", 400);
       demoAttentionPubs = demoAttentionPubs.filter((x) => x.id !== publicationId);
       return { status: "queued" };
+    },
+    async listManualMarks() {
+      await delay(120);
+      return demoManualMarks;
+    },
+    async undoManualMark(_clientId: string, publicationId: string, reason: string) {
+      needFresh();
+      await delay(120);
+      if (!reason.trim()) throw new ApiRequestError("reason_required", 400);
+      if (!demoManualMarks.some((m) => m.id === publicationId)) throw new ApiRequestError("not_marked", 409);
+      demoManualMarks = demoManualMarks.filter((m) => m.id !== publicationId);
+      return { sent_channels: ["tg" as const] };
     },
     async downloadRevisions(clientId: string): Promise<Blob> {
       needFresh();

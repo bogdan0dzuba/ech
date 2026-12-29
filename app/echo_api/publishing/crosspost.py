@@ -14,7 +14,7 @@
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import String, and_, cast, delete, or_, select, update
+from sqlalchemy import String, and_, cast, delete, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
 from echo_api import publish_pace, service_hold, telegram_publisher, work_access
@@ -33,16 +33,18 @@ from echo_api.models import (
     VkChannelAccess,
 )
 
-from . import announce, covers, promo, restore_guard
+from . import announce, covers, prices, promo, restore_guard
 from .base import fit_target
 from .content import (
+    HANDED,
     MANUAL_CHANNELS,
-    PUBLISHED_FILE_REMOVED,
     _shown,
     audit,
     decline_channel,
+    is_file_gone,
     lock_client,
     lock_clients,
+    published_file_gone,
 )
 from .marker import TOKEN_LEN, VariantError, article_link, channel_key, host_belongs, sha256_text
 
@@ -196,17 +198,16 @@ def _candidates(now: datetime):
     """Статьи, у которых анонса в разрешенном канале еще нет или он из репозитория и никем не согласован."""
     site_pub, own = aliased(Publication), aliased(Publication)
 
-    def logged(*actions, by_channel: bool):
-        q = select(AuditLog.id).where(AuditLog.client_id == Article.client_id,
-                                      AuditLog.object_id == cast(Article.id, String), AuditLog.action.in_(actions))
-        if by_channel:
-            q = q.where(AuditLog.detail["channel"].as_string() == ChannelAutopost.channel)
-        return q.correlate(Article, ChannelAutopost).exists()
+    # клиент отказался от канала у этой статьи или анонс собрать не вышло
+    closed = select(AuditLog.id).where(
+        AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(Article.id, String),
+        AuditLog.action.in_(("channel_declined", "announce_skipped")),
+        AuditLog.detail["channel"].as_string() == ChannelAutopost.channel).correlate(Article, ChannelAutopost).exists()
 
     # текст ручного канала уже выдан человеку: он мог его выложить, сам анонс не уходит
     shown = select(AuditLog.id).where(
         AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(own.id, String),
-        AuditLog.action == "manual_text_shown").correlate(Article, own).exists()
+        AuditLog.action.in_(HANDED)).correlate(Article, own).exists()
     return (
         select(Article.client_id, Article.id, ChannelAutopost.channel)
         .join(ChannelAutopost, ChannelAutopost.client_id == Article.client_id)
@@ -226,8 +227,7 @@ def _candidates(now: datetime):
                    and_(own.status == "pending", own.maybe_posted.is_(False),
                         or_(and_(own.mode == "auto", ArticleVariant.approved_sha256.is_(None)),
                             and_(own.mode == "manual", ~shown)))),
-               ~logged("channel_declined", "announce_skipped", by_channel=True),
-               ~logged(PUBLISHED_FILE_REMOVED, by_channel=False))
+               ~closed, func.coalesce(published_file_gone(), False).is_(False))
     )
 
 
@@ -314,12 +314,10 @@ def _maybe_lost(db: Session, art: Article, site: Publication) -> bool:
 # ---------- анонсы в карточке статьи ----------
 
 
-def _logged(db: Session, art: Article, action: str, channel: str | None = None) -> bool:
-    q = select(AuditLog.id).where(AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id),
-                                  AuditLog.action == action)
-    if channel is not None:
-        q = q.where(AuditLog.detail["channel"].as_string() == channel)
-    return db.scalar(q.limit(1)) is not None
+def _logged(db: Session, art: Article, action: str, channel: str) -> bool:
+    return db.scalar(select(AuditLog.id).where(
+        AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id), AuditLog.action == action,
+        AuditLog.detail["channel"].as_string() == channel).limit(1)) is not None
 
 
 def _own_row(db: Session, art: Article, channel: str) -> Publication | None:
@@ -332,7 +330,7 @@ def _will_go(db: Session, art: Article, pub: Publication | None, var: ArticleVar
     """Уйдет ли анонс статьи по нынешнему разрешению. Паузу клиента и остановку
     обслуживания не смотрим: после них анонс уйдет. Предел канала 0 смотрим."""
     if not enabled(db, art.client_id, channel) or not _site(db, art.client_id) or art.withdrawn_at is not None or art.source != "import" \
-            or art.status not in ("in_review", "approved") or _logged(db, art, PUBLISHED_FILE_REMOVED):
+            or art.status not in ("in_review", "approved") or is_file_gone(db, art.client_id, art.id):
         return False
     if pub is not None:
         if pub.mode == "manual" and _shown(db, art.client_id, pub):  # текст уже выдан человеку, он мог его выложить
@@ -435,7 +433,8 @@ def _repostable(db: Session, art: Article, pub: Publication, channel: str, now: 
             and client.publishing_paused_at is None and client.channel_daily_limit > 0
             and service_hold.service_hold(db, art.client_id, now) is None and not restore_guard.is_held(db)
             and art.withdrawn_at is None and art.status == "approved" and art.approved_sha256 == art.content_sha256
-            and not _logged(db, art, PUBLISHED_FILE_REMOVED)
+            and not is_file_gone(db, art.client_id, art.id)
+            and not prices.changed(db, db.get_one(ArticleVariant, pub.variant_id, populate_existing=True))
             and site is not None and site.status == "published" and host_belongs(site.url or "", _site(db, art.client_id)))
 
 

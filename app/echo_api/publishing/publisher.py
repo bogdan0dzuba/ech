@@ -62,7 +62,7 @@ from echo_api.models import (
     Site,
 )
 
-from . import crosspost, live_page, media, restore_guard, service_publication
+from . import crosspost, live_page, media, prices, restore_guard, service_publication
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -81,7 +81,15 @@ from .base import (
     fit_target,
 )
 from .channels import blog_target
-from .content import MERGE_STOPPED, MERGE_TRIES, audit, lock_client, sha256_bytes
+from .content import (
+    MERGE_STOPPED,
+    MERGE_TRIES,
+    audit,
+    lock_client,
+    sha256_bytes,
+    site_started,
+    withdraw_article,
+)
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
 from .marker import VariantError, render_variant, sha256_text
 from .mdrender import render_markdown
@@ -128,8 +136,11 @@ AUTO_MERGE_AFTER = timedelta(hours=1, minutes=5)
 AUTO_MERGE_REASONS = ("auto_merge_wait", "auto_merge_refused", "auto_merge_edited", "auto_merge_protected",
                       "auto_merge_stopped", "auto_merge_failed")
 INDEX_HOLD = page_watch_gate.HOLD_REASON  # решение 1344: PR ждет доли страниц в индексе
-OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting", INDEX_HOLD) + AUTO_MERGE_REASONS
+PRICE_CHANGED, PRICE_PR = "price_changed", "price_changed_pr"  # Issue #388: в брифе уже другие цены
+OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting", INDEX_HOLD, PRICE_PR) + AUTO_MERGE_REASONS
 AWAITING_ALERTS = {
+    PRICE_CHANGED: "в брифе сменились цены, а в тексте прежние: не вышло, нужна новая версия текста",
+    PRICE_PR: "в брифе сменились цены, а в PR статьи прежние: сами не сольем, попросите владельца сайта закрыть PR",
     "pr_open_7d": "PR со статьей открыт 7 суток, владелец сайта его не слил",
     "pr_open_14d": "PR со статьей не слит 14 суток: публикация остановлена, PR стоит закрыть",
     "pr_closed_unmerged": "владелец сайта закрыл PR без слияния; новый PR только по решению человека",
@@ -965,6 +976,8 @@ class Publisher:
             if (art is None or art.client_id != client_id or art.withdrawn_at is not None or art.status != "approved"
                     or art.approved_sha256 is None or art.approved_sha256 != art.content_sha256):
                 return None
+            if prices.changed(db, art):
+                return None
             if service_publication.service_approved(db, art) and not service_publication.authorized(db, art, now):
                 return None
             if not work_access.allows(db, client_id, "merge"):
@@ -1023,6 +1036,29 @@ class Publisher:
             return True, None, {}, None
         return False, "auto_merge_refused", {"merge_tries": tries}, None
 
+    def _price_changed(self, art) -> bool:
+        with self._sessions() as db:
+            return prices.changed(db, art)
+
+    def _stop_old_prices(self, db, client_id, rows, adapters, now, report) -> list:
+        """Наступившие строки, где в тексте прежние цены (Issue #388), в работу не идут: у статьи снимается согласование
+        и она ждет новой версии, пост канала останавливается. Команда узнает из оповещения. Прошлая отправка могла дойти:
+        такую строку сначала сверяем с площадкой, а без сверки ее решает человек."""
+        keep = []
+        for pub, art, var in rows:
+            text = art if pub.channel == "site" else var
+            old = text is not None and prices.changed(db, text)
+            if not old or (_recheck(pub) and adapters[pub.channel].auto_reconcile):
+                keep.append((pub, art, var))
+            elif site_started(db, art.id):
+                self._fail_in_claim(db, pub, now, PRICE_CHANGED, report)
+            elif pub.channel == "site":  # пост еще не вышедшей статьи ждет вместе с ней
+                withdraw_article(db, client_id, art.slug, now=now, reason=PRICE_CHANGED)
+                db.execute(update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
+                           .values(last_reason=PRICE_CHANGED, updated_at=now, **raise_alert(now=now)))
+                report.add(PRICE_CHANGED)
+        return keep
+
     def _follow_one(self, pub, art, adapter, item, now, report) -> None:
         try:
             fr = adapter.follow(item, pub.external_id or "")
@@ -1056,6 +1092,10 @@ class Publisher:
             if age >= PR_OPEN_MAX:  # до автослияния: PR старше 14 суток не сливаем, а останавливаем
                 self._awaiting_to(pub, now, report, "failed", "pr_open_14d", needs_human=True, maybe_posted=True)
                 return
+            if not pub.needs_human and (pub.merge_tries or 0) < MERGE_STOPPED and self._price_changed(art):
+                self._awaiting_to(pub, now, report, "awaiting", PRICE_PR, needs_human=True, merge_tries=MERGE_STOPPED,
+                                  reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0)
+                return
             done, note, extra, until = self._auto_merge(pub, adapter, item, now, report)
             if done:
                 return
@@ -1067,7 +1107,8 @@ class Publisher:
                 if until is not None:  # окно до слияния кончается раньше обычной проверки
                     step = max(min(FOLLOW_OPEN, until - now), timedelta(minutes=1))
                 self._set_awaiting(pub, now, reconcile_after=now + step, reconcile_errors=0,
-                                   last_reason=note or ("pr_open_7d" if pub.needs_human else "awaiting_merge"), **extra)
+                                   last_reason=PRICE_PR if pub.last_reason == PRICE_PR else
+                                   note or ("pr_open_7d" if pub.needs_human else "awaiting_merge"), **extra)
                 report.add("follow_open")
             return
         if not fr.files_ok:  # в слитом PR есть чужие файлы: под видом статьи слито что-то еще, решает человек
@@ -1199,6 +1240,7 @@ class Publisher:
             if rows and not work_access.allows(db, client_id, "publish"):
                 report.add("work_unavailable")
                 return None
+            rows = self._stop_old_prices(db, client_id, rows, adapters, now, report)
             used: dict[str, int] = {}
             site_cap = publish_pace.site_limit(db, client, now) if rows else client.site_daily_limit  # решение 959
             service_enabled = any(pub.channel == "site" for pub, _, _ in rows) and service_publication.enabled(db, client_id, now)
@@ -1530,9 +1572,11 @@ class Publisher:
         with self._sessions() as db:
             current = self._current(db, c.client_id, c.channel, adapter)
             allowed = work_access.allows(db, c.client_id, "publish")
+            old_price = False  # цены сменили, пока шла сверка: строку остановит следующий захват
             if c.channel == "site":
                 pub = db.get(Publication, c.publication_id)
                 art = db.get(Article, pub.article_id) if pub is not None and pub.client_id == c.client_id else None
+                old_price = art is not None and prices.changed(db, art)
                 if c.service_authorized:
                     client = db.get(Client, c.client_id)
                     allowed = (allowed and pub is not None and art is not None and art.client_id == c.client_id
@@ -1548,7 +1592,7 @@ class Publisher:
                 allowed = allowed and self._channel_allowed(db, c, adapter)
         if not current:
             return self._way_changed(c, report)
-        if not allowed:
+        if not allowed or old_price:
             return self._outcome(c, "pending", report, last_reason="work_unavailable", attempt_id=None,
                                  not_before=self._clock() + timedelta(minutes=5))
         try:
@@ -1617,6 +1661,7 @@ class Publisher:
                 and pub.status == "publishing" and pub.attempt_id == c.attempt_id
                 and art.withdrawn_at is None and var.approved_sha256 == var.content_sha256
                 and service_hold.service_hold(db, c.client_id, self._clock()) is None and not restore_guard.is_held(db)
+                and not prices.changed(db, var)
                 and crosspost.allows(db, pub.id, adapter.target(), self._clock()))
 
     def _outcome(self, c: Claimed, status: str, report: RunReport, **values) -> str:

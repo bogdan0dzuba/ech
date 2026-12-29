@@ -34,6 +34,7 @@ class World:
 
     def __init__(self):
         self.prs, self.posts, self.before_post, self.lag = {}, [], None, False
+        self.reruns, self.rules = [], None
 
     def add(self, number, comments=(), pushed="2026-12-29T11:40:00Z", files=("scripts/x.py",), conclusion="success", **pr):
         self.prs[number] = dict(
@@ -62,10 +63,14 @@ class World:
         if path == "pulls":
             return json.dumps([{"number": n} for n in self.prs])
         parts = path.split("/")
+        if parts[0] == "rules" and self.rules:
+            return json.dumps([{"type": "required_status_checks", "parameters": {
+                "required_status_checks": [{"context": n} for n in self.rules]}}])
         if parts[0] == "commits":
             state = {p["conclusion"] for p in self.prs.values()}.pop()
             return json.dumps({"check_runs": [] if state == "нет" else [
-                {"name": n, "head_sha": HEAD, "status": "completed" if state else "in_progress", "conclusion": state} for n in Q.REQUIRED]}
+                {"id": 10, "name": n, "head_sha": HEAD, "status": "completed" if state else "in_progress", "conclusion": state}
+                for n in Q.REQUIRED] + self.reruns}
                               if parts[2] == "check-runs" else {"statuses": []})
         if parts[0] in ("pulls", "issues"):
             return json.dumps(self.prs[int(parts[1])][parts[2] if len(parts) > 2 else "pr"])
@@ -173,6 +178,33 @@ class Queue(unittest.TestCase):
                 self.assertIsNone(w.take("сломай", ONE))
                 self.assertEqual(w.posts, [])
 
+    def test_last_run_of_a_check_decides(self):
+        run = {"name": "check", "head_sha": HEAD, "status": "completed"}
+        for first, last, need in (("failure", "success", 1), ("success", "failure", 0)):
+            for order in (1, -1):  # порядок в ответе GitHub не важен
+                with self.subTest(last=last, order=order):
+                    w = World().add(1)
+                    w.reruns = [{**run, "id": 11, "conclusion": first}, {**run, "id": 12, "conclusion": last}][::order]
+                    item = w.items()[1]
+                    self.assertEqual((bool(item.author), bool(w.take("сломай", ONE))), (not need, bool(need)))
+
+    def test_required_checks_come_from_main_rules(self):
+        w = World().add(1)
+        w.rules = ["backend", "новая", "Приемка"]
+        self.assertEqual(w.items()[1].waits, "проверки: новая")
+
+    def test_incomplete_frees_the_role_for_another_session(self):
+        w = World().add(1, [claim(1, "сломай", ONE), verdict(2, "сломай", ONE, "INCOMPLETE")])
+        self.assertIsNone(w.take("сломай", ONE))
+        self.assertEqual(w.posts, [])
+        self.assertEqual(w.take("сломай", TWO).number, 1)
+        self.assertEqual(World().add(1, [verdict(2, "сломай", ONE, "INCOMPLETE", OLD)]).take("сломай", ONE).number, 1)
+
+    def test_own_claim_is_not_returned_when_author_must_act(self):
+        for change in ({"mergeable": False}, {"draft": True}):
+            with self.subTest(change):
+                self.assertIsNone(World().add(1, [claim(1, "сломай", ONE)], **change).take("сломай", ONE))
+
     def test_change_during_the_claim_gives_the_turn_back(self):
         for change in ({"mergeable": False}, "refusal"):
             with self.subTest(change):
@@ -211,6 +243,32 @@ class Queue(unittest.TestCase):
                         mock.patch.object(Q, "CLAIM_MINUTES", 10 ** 9):
                     self.assertEqual(Q.main(["--take", "документы", "--session", ONE, "--not-full"]), 0)
                 self.assertIn(lines, out.getvalue())
+
+    def test_wait_takes_the_pr_that_appears(self):
+        for wait, slept, line in (("0", [], "Свободных PR"), ("9", [Q.WAIT_STEP] * 2, "Взят #2"), ("3", [Q.WAIT_STEP], "Свободных PR")):
+            with self.subTest(wait):
+                w, out, clock, naps = World().add(1, draft=True), io.StringIO(), [0.0], []
+
+                def nap(sec, w=w, clock=clock, naps=naps):
+                    naps.append(sec)
+                    clock[0] += sec
+                    if len(naps) == 2:
+                        w.add(2)
+                with mock.patch.object(Q.snapshot, "ReadOnlyApi", return_value=snap.ReadOnlyApi(REPO, w)), \
+                        mock.patch.object(Q, "time", mock.Mock(sleep=nap, monotonic=lambda clock=clock: clock[0])), \
+                        mock.patch.object(Q, "CLAIM_MINUTES", 10 ** 9), contextlib.redirect_stdout(out):
+                    Q.main(["--take", "сломай", "--session", ONE, "--wait", wait])
+                self.assertEqual(naps, slept)
+                self.assertIn(line, out.getvalue())
+
+    def test_one_failure_does_not_stop_waiting(self):
+        got = Q.Item(5, "x", HEAD, "полный")
+        for wait, steps, code in (("9", [gate.ApiError("502"), got], 0), ("0", [gate.ApiError("502")], 2),
+                                  ("9", [Q.subprocess.TimeoutExpired("gh", 1), got], 0)):
+            with self.subTest(wait=wait, steps=steps), mock.patch.object(Q, "read_queue", return_value=[]), \
+                    mock.patch.object(Q, "take", side_effect=steps), mock.patch.object(Q.time, "sleep"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(Q.main(["--take", "сломай", "--session", ONE, "--wait", wait]), code)
 
     def test_late_comment_list_does_not_scatter_claims(self):
         w = World().add(1).add(2)

@@ -3,6 +3,7 @@
 
   python3 scripts/review_queue.py                                    очередь и сколько приемщиков нужно сейчас (только чтение)
   python3 scripts/review_queue.py --take сломай --session session_…  взять самый старый свободный PR (комментарий-заявка в PR)
+  … --take сломай --session session_… --wait 9                       если свободных нет, ждать появления до 9 минут
 
 Порядок работы: docs/COORDINATION.md, раздел 3. Роли и уровень считает review_gate.py, те же ворота, что ставят «Приемка»;
 сама очередь ничего не принимает и не сливает. Предлагается только готовый PR (REVIEW-TIERS, У1): без конфликта, отказа и с
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import datetime as dt
+import functools
 import json
 import os
 import re
@@ -26,11 +28,14 @@ import pr_review_snapshot as snapshot
 import review_gate as gate
 
 CLAIM_MINUTES = 30
+WAIT_MAX = 9  # минут: команда в облачной сессии живет не дольше 10
+WAIT_STEP = 120  # секунд между чтениями: одно чтение это 4-7 запросов к GitHub на открытый PR
 PER_REVIEWER = 3  # PR на одного приемщика: около 5 минут на вердикт (замер 29.12.2026), значит последний ждет до 15 минут
 CLAIM = re.compile(r"^Беру приемку \| head (" + gate.SHA + r") \| роль: «(сломай|документы)»[ \t]*$")
 SESSION = re.compile(r"session_[0-9A-Za-z]{8,}")
 PASSED = frozenset(("success", "skipped", "neutral"))
-# Обязательные проверки правил main без самой «Приемки»: docs/REVIEW-TIERS.md, раздел 8
+RED = frozenset(("failure", "timed_out", "action_required", "startup_failure", "stale"))
+# Обязательные проверки main без самой «Приемки», если правила GitHub не прочитались (docs/REVIEW-TIERS.md, раздел 8)
 REQUIRED = ("backend", "frontend", "bootstrap", "check", "Кабинет в браузере (демо-API)", "Нет содержимого внешних клиентов")
 
 
@@ -56,6 +61,7 @@ class Item:
     need: list[str] = field(default_factory=list)  # роли без решающего вердикта на текущем head
     claims: dict[str, Claim] = field(default_factory=dict)
     seen: set[str] = field(default_factory=set)  # сессии автора: им этот PR брать нельзя
+    unfinished: dict[str, set[str]] = field(default_factory=dict)  # кто ответил INCOMPLETE на этом head: дальше другая сессия
     by_role: dict[str, set[str]] = field(default_factory=dict)  # кто какую роль уже смотрел в этом PR
     author: str = ""  # почему ход за автором
     waits: str = ""  # что ждет PR кроме приемщика: проверки или ворота при набранных ролях
@@ -66,8 +72,9 @@ class Item:
         return [r for r in self.need if r not in self.claims]
 
 
-def claims_of(comments: list[dict], head: str, now: dt.datetime) -> dict[str, Claim]:
-    """Действующие заявки по ролям. Одну роль держит самая ранняя заявка: вторая опоздала."""
+def claims_of(comments: list[dict], head: str, now: dt.datetime, unfinished: dict[str, set[str]]) -> dict[str, Claim]:
+    """Действующие заявки по ролям. Одну роль держит самая ранняя заявка: вторая опоздала.
+    Сессия, ответившая INCOMPLETE, роль больше не держит, даже если срок заявки не вышел."""
     out: dict[str, Claim] = {}
     for c in sorted(comments, key=lambda c: int(c["id"])):
         if not gate.is_trusted(c):
@@ -77,7 +84,7 @@ def claims_of(comments: list[dict], head: str, now: dt.datetime) -> dict[str, Cl
         if not m or not s or m.group(1).lower() != head:
             continue
         made = moment(c["created_at"])
-        if now - made < dt.timedelta(minutes=CLAIM_MINUTES):
+        if s.group(1).lower() not in unfinished.get(m.group(2), set()) and now - made < dt.timedelta(minutes=CLAIM_MINUTES):
             out.setdefault(m.group(2), Claim(int(c["id"]), m.group(2), s.group(1), made))
     return out
 
@@ -91,14 +98,21 @@ def missing_roles(level: str, roles: dict) -> list[str]:
     return [r for r in gate.ROLES if r not in roles]
 
 
+@functools.lru_cache(maxsize=None)
+def required(api) -> tuple[str, ...]:
+    """Обязательные проверки по действующим правилам main, один запрос на запуск команды."""
+    return tuple(n for n in snapshot.required_checks(api, "main") or () if n != gate.CHECK_NAME) or REQUIRED
+
+
 def checks_left(api, sha: str) -> tuple[list[str], list[str]]:
     """Обязательные проверки head: (красные, еще не пройденные)."""
-    states: dict[str, set] = {name: set() for name in REQUIRED}
-    for c in snapshot.head_checks(api, sha):
-        if c["source"] == "check_run" and c["name"] in states:
-            states[c["name"]].add(c["state"])
-    red = [n for n, s in states.items() if s - PASSED - {"queued", "in_progress", "waiting", "pending", "requested", "cancelled"}]
-    return red, [n for n, s in states.items() if n not in red and (not s or s - PASSED)]
+    last: dict[str, dict] = {}
+    for c in snapshot.head_checks(api, sha):  # повтор на том же head отменяет прежний итог, как и в правилах GitHub
+        if c["source"] == "check_run" and (c["name"] not in last or c["id"] > last[c["name"]]["id"]):
+            last[c["name"]] = c
+    states = {n: last[n]["state"] if n in last else None for n in required(api)}
+    red = [n for n, s in states.items() if s in RED]
+    return red, [n for n, s in states.items() if n not in red and s not in PASSED]
 
 
 def read_item(api, number: int, now: dt.datetime) -> Item:
@@ -117,11 +131,13 @@ def read_item(api, number: int, now: dt.datetime) -> Item:
     item.comments = {int(c["id"]) for c in comments}
     pushed = [c["commit"]["committer"]["date"] for c in commits if c["sha"].lower() == item.head]
     item.since = max(moment(t) for t in [pr["created_at"], *pushed])
-    item.claims = claims_of(comments, item.head, now)
     item.seen = {s.lower() for s in calc.author}
     for v in calc.verdicts:
         for r in gate.ROLES if v.role == gate.BOTH else (v.role,):
             item.by_role.setdefault(r, set()).add(v.session.lower())
+            if v.head == item.head and v.verdict == gate.INCOMPLETE:
+                item.unfinished.setdefault(r, set()).add(v.session.lower())
+    item.claims = claims_of(comments, item.head, now, item.unfinished)
     if any(r.verdict == gate.CHANGES for r in roles.values()):
         item.author = "отказ на этом head"
     elif pr.get("mergeable") is False:
@@ -186,7 +202,7 @@ def allowed(item: Item, role: str, session: str) -> bool:
     who = session.lower()
     other = next(r for r in gate.ROLES if r != role)
     held = item.claims.get(other)
-    if role not in item.free() or item.author or item.waits or item.error or who in item.seen:
+    if role not in item.free() or item.author or item.waits or item.error or who in item.seen | item.unfinished.get(role, set()):
         return False
     return item.level != "полный" or (
         who not in item.by_role.get(other, set()) and not (held and held.session.lower() == who))
@@ -229,6 +245,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--take", choices=gate.ROLES, help="взять самый старый свободный PR в этой роли")
     parser.add_argument("--session", help="номер сессии приемщика, session_…")
+    parser.add_argument("--wait", type=int, default=0, metavar="МИНУТ", choices=range(WAIT_MAX + 1),
+                        help="с --take: ждать свободный PR, не больше %d минут" % WAIT_MAX)
     parser.add_argument("--not-full", action="store_true", help="не брать полный уровень: его принимает только Opus high")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY") or snapshot.DEFAULT_REPO)
     args = parser.parse_args(argv)
@@ -238,16 +256,24 @@ def main(argv=None) -> int:
 
     def now() -> dt.datetime:
         return dt.datetime.now(dt.timezone.utc)
-    try:
-        items = read_queue(api, now())
-        if not args.take:
-            print(render(items, now()))
-            return 0
-        if args.not_full:
-            items = [i for i in items if i.level in ("легкий", "средний")]
-        got = take(api, items, args.take, args.session, now)
-    except gate.ApiError as exc:
-        print("Ошибка GitHub: %s" % exc, file=sys.stderr)
+    until = time.monotonic() + args.wait * 60
+    while True:
+        got, failed = None, ""
+        try:
+            items = read_queue(api, now())
+            if not args.take:
+                print(render(items, now()))
+                return 0
+            if args.not_full:
+                items = [i for i in items if i.level in ("легкий", "средний")]
+            got = take(api, items, args.take, args.session, now)
+        except (gate.ApiError, subprocess.SubprocessError) as exc:  # разовый сбой ожидание не прерывает
+            failed = str(exc)[:200]
+        if got or time.monotonic() + WAIT_STEP > until:
+            break
+        time.sleep(WAIT_STEP)
+    if failed:
+        print("Ошибка GitHub: %s" % failed, file=sys.stderr)
         return 2
     if not got:
         print("Свободных PR для роли «%s» нет." % args.take)

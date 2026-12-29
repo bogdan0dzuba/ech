@@ -2,7 +2,9 @@
 
 Клиенту с доступом к репозиторию сайта кабинет пишет «Формат проверяет команда Echo AI» (`repo_access.format_wait` ==
 "team" в состоянии `no_format`). Здесь тот же отбор по всем клиентам: пока команда не подтвердит формат, статьи клиента
-не выходят. Клиент с остановленным обслуживанием (`service_hold`) не показывается: его репозиторий мы не читаем.
+не выходят. Клиент с остановленным обслуживанием (`service_hold`) не показывается: его репозиторий мы не читаем. Не
+показывается и тот, у кого статьи держит не формат, а другое (`publishing/live.py`, `site_target`: ответ «на поддомене»
+или «блога нет», действует другой канал): кабинет клиенту называет ту же причину (Issue #1802).
 
 Одно сообщение на предложение: отпечаток того, о чем сказали (`_key`), лежит в журнале платформы (`repo.format_alert`,
 object_id = id клиента), новых таблиц нет, как у `client_stall`. То же предложение, составленное заново, второго
@@ -24,10 +26,21 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, client_overview, domain_moves, hidden_projects, repo_access, service_hold, tg_format
+# service_package грузим раньше publishing.live: иначе первый импорт модуля падает на круге импортов (Issue #1834)
+from echo_api import (
+    alerts,
+    client_overview,
+    domain_moves,
+    hidden_projects,
+    repo_access,
+    service_hold,
+    service_package,  # noqa: F401
+    tg_format,
+)
 from echo_api.collect_run import run_lock
 from echo_api.config import get_settings
 from echo_api.models import Client, PlatformAuditLog, RepoAccess, Site, now
+from echo_api.publishing.live import site_target
 from echo_api.search_problems import site_name
 
 log = logging.getLogger("echo_api.format_requests")
@@ -47,12 +60,15 @@ WORDS = {
     "no_collection": ("Не нашли каталог статей", "Вписать формат самим"),
     "mdx_majority": ("Статьи в формате MDX", "Вписать формат самим"),
     "no_frontmatter": ("У статей нет шапки", "Вписать формат самим"),
+    "no_title_key": ("В статьях нет поля заголовка", "Вписать формат самим"),
+    "no_date_key": ("В статьях нет поля даты", "Дописать поле даты, если сайт требует"),
     "no_format": ("Сервер не составил формат", "Вписать формат самим"),
     "deploy_on_any_branch": ("Сайт собирается из любой ветки", "Попросить собирать только основную ветку"),
     "no_deploy_workflow": ("Не нашли сборку сайта", "Проверить, обновится ли сайт после слияния"),
     "url_unconfirmed": ("Адрес статьи не проверен", "Сверить адрес с живой статьей"),
     "soft_404": ("Сайт открывает страницу на любой адрес", "Сверить адрес с живой статьей"),
     "unfilled_keys": ("В статьях есть поля, которые мы не заполняем", "Дописать их, если сайт требует"),
+    "source_unknown": ("Неясно, откуда взят формат", "Прочитать репозиторий заново"),
 }
 OTHER = ("Есть другие замечания", "Прочитать их в карточке")
 
@@ -90,18 +106,21 @@ def _rows(db: Session):
                       .order_by(RepoAccess.format_proposed_at, Client.id)).all()
 
 
-def _waiting(client: Client, row: RepoAccess, site: Site, told: dict) -> Waiting | None:
-    if repo_access.state_of(row, site) != "no_format" or repo_access.format_wait(row) != "team":
+def _waiting(db: Session, client: Client, row: RepoAccess, site: Site, told: dict) -> Waiting | None:
+    status = repo_access.state_of(row, site)
+    if status != "no_format" or repo_access.format_wait(row) != "team":
         return None
     key = _key(row, site)
-    if key is None:
+    # статьи держит не формат: подтверждать нечего. Вопрос при этом не закрыт, второго сообщения о нем не будет
+    if key is None or site_target(db, client.id)["reason"] != "format_pending":
         return None
     # время предложения обновляет каждое изучение и проверка: о том же вопросе ждут с первого сообщения о нем
     since = row.format_proposed_at or row.updated_at
     said, at = told.get(str(client.id), (None, None))
     prop = row.format_proposal if row.format_confirmed_at is None else None
+    offered = repo_access.offered_proposal(row, status)
     return Waiting(client, row, site.url, key, list(prop.get("reasons") or []) if prop else [UNFIT],
-                   min(since, at) if said == key else since, bool(prop and prop.get("format")))
+                   min(since, at) if said == key else since, bool(offered and offered.get("format")))
 
 
 @dataclass(frozen=True)
@@ -119,7 +138,7 @@ def look(db: Session, told: dict) -> Look:
         try:
             if _key(row, site) is not None:
                 still.add(str(client.id))
-            item = _waiting(client, row, site, told) if client.id not in held else None
+            item = _waiting(db, client, row, site, told) if client.id not in held else None
         except Exception as e:  # noqa: BLE001 - только тип, без текста: в нем бывает адрес
             log.error("Формат статей: строка клиента не разобрана (%s)", type(e).__name__)
             still.add(str(client.id))

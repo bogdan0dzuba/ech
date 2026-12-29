@@ -111,6 +111,8 @@ def setup(reason, urgent=True, by_link=True):
     ({"articles": {"in_review": 2}, "reviewer": "client"}, "act", "review_articles", "client"),
     ({"publish": "developer_pending"}, "wait", "wait_helper", "client"),
     ({"publish": "team_pending"}, "run", "publish_team_pending", "team"),
+    ({"publish": "team_pending", "format": "confirm"}, "act", "publish_action_required", "me"),
+    ({"publish": "team_pending", "format": "article", "brief": "fill_company"}, "act", "publish_action_required", "me"),
     ({"analytics": {"code": "check_counter", "who": "client"}}, "act", "check_counter", "me"),
     ({"analytics": {"code": "wait_first_data", "who": "team"}}, "run", "wait_first_data", "system"),
     ({"analytics": {"code": "wait_first_data", "who": "team", "reason": "wm_not_indexed"}}, "run", "wait_first_data",

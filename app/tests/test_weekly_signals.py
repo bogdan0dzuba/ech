@@ -919,3 +919,35 @@ def test_reconnected_yandex_does_not_make_every_query_new(db, full):
 def test_metrika_without_visits_has_own_reason_text():
     text = wsig.reason_text("metrika_no_visits")
     assert text and text != wsig.UNKNOWN_REASON and "Метрика" in text
+
+
+# (источник, система, обычный день, тихий день, тихий день считается пустым)
+_G = {"impressions": 100, "clicks": 10, "ctr": 10.0}
+_GA = {"sessions": 50, "users": 40}
+VOLUME_CASES = [
+    ("google_search", "google", _G, {"impressions": 100, "clicks": 0, "ctr": 0.0}, False),
+    ("google_search", "google", _G, {"impressions": 0, "clicks": 0, "ctr": 0.0}, True),
+    ("google_search", "google", _G, {"impressions": 0, "clicks": 3, "ctr": 0.0}, False),
+    ("google_genai", "google", _G, {"impressions": 100, "clicks": 0, "ctr": 0.0}, False),
+    ("google_genai", "google", _G, {"impressions": 0, "clicks": 0, "ctr": 0.0}, True),
+    ("goals", "yandex", goals(50), {"visits": 100, "visits_no_robots": 0, "leads": None, "leads_set": None}, False),
+    ("goals", "yandex", goals(50), goals(0), True),
+    ("google_traffic", "google", _GA, {"sessions": 0, "users": 5}, True),
+    ("search", "yandex", SEARCH, {"impressions": 0, "clicks": 3, "avg_position": None}, False),
+]
+
+
+@pytest.mark.parametrize(("key", "system", "usual", "quiet", "fires"), VOLUME_CASES)
+def test_empty_days_volume_of_each_source(db, cid, key, system, usual, quiet, fires):
+    """#818: пустой день это нулевой объем источника (показы, визиты, сеансы) и ноль числа правила."""
+    if key.startswith("google"):
+        connect_google(db, cid)
+    subject = {"google_search": GSC, "google_genai": GSC, "google_traffic": "222"}.get(key)
+    quiet_days = (date(2026, 12, 22), date(2026, 12, 23))
+    seed(db, cid, key, date(2026, 12, 7), date(2026, 12, 29),
+         lambda i: quiet if date(2026, 12, 7) + timedelta(days=i) in quiet_days else usual, subject=subject)
+    fresh(db, cid, key, usual)
+    build(cid)
+    found = [r.subject for r in rows_of(db, cid, rule="empty_days")]
+    assert found == ([key] if fires else [])
+    assert record(db, cid, "empty_days", system, google=system == "google")["status"] == "counted"

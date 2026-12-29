@@ -419,7 +419,8 @@ def test_backfill_skips_post_whose_file_is_other(db):
     save(db, cid, OLD)
     ready(db, cid, variants=[post("Как выбрать")])
     item = c.ImportedArticle(slug="kak-vybrat", title="Как выбрать кухню", html="<p>к</p>", body_md=TEXT,
-                             content_sha256=sha("x"), merge_sha="a" * 40, variants=(post("От 150 000 рублей"),), ymyl="нет")
+                             content_sha256=sha("x"), merge_sha="a" * 40, ymyl="нет",
+                             variants=(post("От 150 000 рублей"),))
     c.note_prices(db, cid, art(db), item)
     assert db.scalar(select(ArticleVariant.price_sha)) is None
 

@@ -7,11 +7,12 @@ mkdir -p "$T/releases" "$T/run"
 sed -e "s#^ROOT=/opt/echo#ROOT=$T#" -e "s#^LOGDIR=/var/log/echo#LOGDIR=$T/log#" \
     -e "s#install -d -m 0750 -o root -g root#install -d -m 0750#" \
     -e "s#^LOCKDIR=.*#LOCKDIR=$T/run#" -e "s#install -d -m 0700 -o root -g root#install -d -m 0700#" \
-    -e "s#^SYSTEMCTL=.*#SYSTEMCTL=$T/systemctl#" -e "s#^RESTART_TIMEOUT=[0-9]*#RESTART_TIMEOUT=2#" "$here/deploy-switch" > "$T/ds"
+    -e "s#^SYSTEMCTL=.*#SYSTEMCTL=$T/systemctl#" -e "s#^RESTART_TIMEOUT=[0-9]*#RESTART_TIMEOUT=2#" \
+    -e "s#^API_FLAG=.*#API_FLAG=$T/api-enabled#" -e "s#^HEALTH_WAIT=[0-9]*#HEALTH_WAIT=2#" -e "s#^HEALTH_DELAY=.*#HEALTH_DELAY=0.1#" "$here/deploy-switch" > "$T/ds"
 chmod +x "$T/ds"
 # Подмена systemctl: юнит echo-api «установлен», только если есть файл $T/unit; restart пишет в $T/restarts релиз,
 # на который указывает current в момент перезапуска; падает, если этот релиз записан в $T/bad (одна строка на релиз),
-# и зависает, если записан в $T/hang.
+# и зависает, если записан в $T/hang. is-failed: предел перезапусков исчерпан у релиза из $T/crash.
 cat > "$T/systemctl" <<STUB
 #!/usr/bin/env bash
 case "\$1" in
@@ -22,12 +23,28 @@ case "\$1" in
     echo "\$id" >> "$T/restarts"
     grep -qx "\$id" "$T/hang" 2>/dev/null && sleep 30
     ! grep -qx "\$id" "$T/bad" 2>/dev/null ;;
+  is-failed) grep -qx "\$(basename "\$(readlink "$T/current")")" "$T/crash" 2>/dev/null ;;
   *) exit 1 ;;
 esac
 STUB
 chmod +x "$T/systemctl"
+# Подмена curl: /health отвечает версией current, если этот релиз не записан в $T/dead (процесс создан, но приложение не
+# поднялось); релиз из $T/slow начинает отвечать с третьего запроса; $T/wrong: ответ чужой версией. Вызовы в $T/curls.
+mkdir -p "$T/bin"
+cat > "$T/bin/curl" <<STUB
+#!/usr/bin/env bash
+[[ "\${@: -1}" == http://127.0.0.1:8000/health ]] || exit 99
+id=\$(basename "\$(readlink "$T/current" 2>/dev/null)")
+echo "\$id" >> "$T/curls"
+grep -qx "\$id" "$T/dead" 2>/dev/null && exit 7
+grep -qx "\$id" "$T/slow" 2>/dev/null && (( \$(grep -cx "\$id" "$T/curls") < 3 )) && exit 7
+[[ ! -s "$T/wrong" ]] || id=\$(cat "$T/wrong")
+printf '{"status":"ok","version":"%s"}' "\$id"
+STUB
+chmod +x "$T/bin/curl"
+sed -i "s#^export LC_ALL=C PATH=#export LC_ALL=C PATH=$T/bin:#" "$T/ds"
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40}); C=$(printf 'c%.0s' {1..40})
-for id in $A $B $C; do mkdir -p "$T/releases/$id/site"; echo "$id" > "$T/releases/$id/site/index.html"; done
+for id in $A $B $C; do mkdir -p "$T/releases/$id/site" "$T/releases/$id/api"; echo "$id" > "$T/releases/$id/site/index.html"; done
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 cur() { basename "$(readlink "$T/current")"; }
 
@@ -70,7 +87,7 @@ touch "$T/unit"
 prev() { cat "$T/previous" 2>/dev/null || true; }
 restarts() { grep -vx reset "$T/restarts" 2>/dev/null | tr '\n' ' ' | sed 's/ $//' || true; }
 rawcalls() { tr '\n' ' ' < "$T/restarts" 2>/dev/null | sed 's/ $//'; }
-reset() { rm -f "$T/current" "$T/previous" "$T/restarts" "$T/bad" "$T/hang"; }
+reset() { rm -f "$T/current" "$T/previous" "$T/restarts" "$T/bad" "$T/hang" "$T/rolled-back" "$T/dead" "$T/slow" "$T/wrong" "$T/crash" "$T/curls" "$T/api-enabled"; }
 rc_of() { local rc=0; "$@" 2>/dev/null || rc=$?; echo "$rc"; }
 
 # 1. нормальное переключение перезапускает API на новом релизе
@@ -130,7 +147,7 @@ start=$SECONDS; rc=$(rc_of "$T/ds" switch "$B")
 reset; "$T/ds" switch "$A" 2>/dev/null; echo "$B" > "$T/bad"; rm -rf "$T/releases/$A"
 rc=$(rc_of "$T/ds" switch "$B")
 [[ "$rc" == 11 ]] || fail "9: код выхода $rc, ожидался 11"
-mkdir -p "$T/releases/$A/site"; echo "$A" > "$T/releases/$A/site/index.html"; rm -f "$T/bad"
+mkdir -p "$T/releases/$A/site" "$T/releases/$A/api"; echo "$A" > "$T/releases/$A/site/index.html"; rm -f "$T/bad"
 
 # 10. rollback: перезапуск предыдущего падает: код 11; успех: код 0 и API перезапущен
 reset; "$T/ds" switch "$A" 2>/dev/null; "$T/ds" switch "$B" 2>/dev/null; echo "$A" > "$T/bad"
@@ -166,5 +183,53 @@ rm -f "$T/bad"
 reset; "$T/ds" switch "$A" 2>/dev/null; rm -f "$T/restarts"; echo "$B" > "$T/bad"
 "$T/ds" switch "$B" 2>/dev/null || true
 [[ "$(rawcalls)" == "reset $B reset $A" ]] || fail "14: порядок вызовов '$(rawcalls)'"
+
+# --- Issue 630, A4-03: перезапуск «успешен», а приложение не поднялось ---
+dead() { printf '%s\n' "$@" > "$T/dead"; }
+two() { reset; touch "$T/api-enabled"; "$T/ds" switch "$A" 2>/dev/null; "$T/ds" switch "$B" 2>/dev/null; rm -f "$T/restarts" "$T/curls"; }   # current=B, previous=A
+
+# 15. новый релиз не отвечает: сервер сам возвращает прежний, код 10; previous прежний
+two; dead "$C"; rc=$(rc_of "$T/ds" switch "$C")
+[[ "$rc" == 10 && $(cur) == "$B" && $(prev) == "$A" && "$(restarts)" == "$C $B" ]] || fail "15: rc=$rc current=$(cur) previous=$(prev) перезапуски '$(restarts)'"
+# 15б. чужая версия в ответе это не новый релиз
+two; echo "$B" > "$T/wrong"; rc=$(rc_of "$T/ds" switch "$C"); [[ "$rc" == 10 && $(cur) == "$B" ]] || fail "15б: rc=$rc current=$(cur)"
+# 15в. служба ответила не сразу: выкат успешен
+two; echo "$C" > "$T/slow"; rc=$(rc_of "$T/ds" switch "$C"); [[ "$rc" == 0 && $(cur) == "$C" ]] || fail "15в: rc=$rc current=$(cur)"
+# 15г. предел перезапусков исчерпан: откат сразу, без ожидания до конца
+two; dead "$C"; echo "$C" > "$T/crash"; rc=$(rc_of "$T/ds" switch "$C")
+[[ "$rc" == 10 && $(grep -cx "$C" "$T/curls") == 1 ]] || fail "15г: rc=$rc запросов $(grep -cx "$C" "$T/curls")"
+# 15д. не отвечает и прежний: код 11, current на прежнем, цикла нет
+two; dead "$B" "$C"; rc=$(rc_of "$T/ds" switch "$C"); [[ "$rc" == 11 && $(cur) == "$B" && "$(restarts)" == "$C $B" ]] || fail "15д: rc=$rc current=$(cur)"
+# 15е. повтор текущего релиза, не отвечает: не уходим на старый код, решает человек
+two; dead "$B"; rc=$(rc_of "$T/ds" switch "$B"); [[ "$rc" == 11 && $(cur) == "$B" && $(prev) == "$A" ]] || fail "15е: rc=$rc current=$(cur) previous=$(prev)"
+# 15ж. API не включен (нет файла запуска) или в релизе нет api: ответ не требуется
+two; rm -f "$T/api-enabled"; dead "$C"; rc=$(rc_of "$T/ds" switch "$C"); [[ "$rc" == 0 && $(cur) == "$C" ]] || fail "15ж: rc=$rc"
+two; rmdir "$T/releases/$C/api"; dead "$C"; rc=$(rc_of "$T/ds" switch "$C"); mkdir "$T/releases/$C/api"; [[ "$rc" == 0 ]] || fail "15ж: релиз без api: rc=$rc"
+# 15з. ручной откат на релиз, который не отвечает: код 11
+two; dead "$A"; rc=$(rc_of "$T/ds" rollback); [[ "$rc" == 11 && $(cur) == "$A" ]] || fail "15з: rc=$rc"
+
+# --- Issue 630: повтор отката не возвращает откаченный релиз ---
+status() { "$T/ds" status | tr '\n' ' '; }
+# 16. второй rollback отказывает и ничего не меняет, status называет откаченный релиз
+two; [[ "$(status)" == "current=$B previous=$A " ]] || fail "16: до отката '$(status)'"
+"$T/ds" rollback 2>/dev/null; [[ "$(status)" == "current=$A previous=$B rolledback=$B " ]] || fail "16: после отката '$(status)'"
+rm -f "$T/restarts"; rc=$(rc_of "$T/ds" rollback)
+[[ "$rc" == 1 && $(cur) == "$A" && $(prev) == "$B" && -z "$(restarts)" ]] || fail "16: повтор отката rc=$rc current=$(cur)"
+# 16б. следующий выкат снимает отметку: откат с него работает; осознанный выкат того же B тоже
+"$T/ds" switch "$C" 2>/dev/null; [[ "$(status)" == "current=$C previous=$A " ]] || fail "16б: '$(status)'"
+"$T/ds" rollback 2>/dev/null; [[ $(cur) == "$A" ]] || fail "16б: откат после нового выката"
+two; "$T/ds" rollback 2>/dev/null; "$T/ds" switch "$B" 2>/dev/null; "$T/ds" switch "$C" 2>/dev/null; "$T/ds" rollback 2>/dev/null
+[[ $(cur) == "$B" ]] || fail "16б: B выкачен заново, откат на него отвергнут"
+# 16в. неудачный выкат после отката возвращает и отметку
+two; "$T/ds" rollback 2>/dev/null; dead "$C"; rc=$(rc_of "$T/ds" switch "$C")
+[[ "$rc" == 10 && "$(status)" == "current=$A previous=$B rolledback=$B " ]] || fail "16в: rc=$rc '$(status)'"
+# 16г. повтор текущего релиза после отката, перезапуск падает: на откаченный не возвращаемся
+two; "$T/ds" rollback 2>/dev/null; echo "$A" > "$T/bad"; rc=$(rc_of "$T/ds" switch "$A")
+[[ "$rc" == 11 && $(cur) == "$A" ]] || fail "16г: rc=$rc current=$(cur)"
+# 16д. сервер сам ушел с упавшего текущего релиза (случай 5): ручной откат на него не возвращает
+two; echo "$B" > "$T/bad"; rc=$(rc_of "$T/ds" switch "$B"); rm -f "$T/bad"; [[ "$rc" == 10 && $(cur) == "$A" ]] || fail "16д: rc=$rc"
+rc=$(rc_of "$T/ds" rollback); [[ "$rc" == 1 && $(cur) == "$A" ]] || fail "16д: rollback rc=$rc current=$(cur)"
+# 16е. откат оборвался между отметкой и переключением: отметка стоит на текущем релизе, повтор отката работает
+two; echo "$B" > "$T/rolled-back"; rc=$(rc_of "$T/ds" rollback); [[ "$rc" == 0 && $(cur) == "$A" ]] || fail "16е: rc=$rc current=$(cur)"
 
 echo "deploy-switch: все проверки прошли"

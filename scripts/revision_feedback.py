@@ -43,6 +43,8 @@ GUIDANCE = {
     "step_unworkable": "Совет не сработает или его результат ничего не доказывает. Пройдите шаги по порядку и проверьте, что "
                        "вывод следует из них.",
     "keyword_insert": "Фраза вставлена ради запроса и к теме не относится. Уберите ее.",
+    "no_own_link": "Нет ссылки на подходящую страницу этого сайта или шага к заявке в конце. Возьмите адреса из списка страниц "
+                   "в task.md: 1-3 ссылки по смыслу и один следующий шаг в последнем абзаце.",
     "description_mismatch": "Заголовок или описание обещает то, чего нет в тексте. Приведите их к содержанию.",
     "invented": "Выдуманный пример, отзыв, эксперт или число. Уберите или прямо назовите пример условным.",
     "promise": "Обещание результата. Уберите.",
@@ -67,7 +69,7 @@ POINTS = {
     7: "Пункт 7: тема чувствительная, проверьте отметку ymyl и роль специалиста.",
 }
 # какой пункт чек-листа уже объяснен кодом
-CODE_POINT = {"intent_incomplete": 1, "no_own_value": 1, "fact_unconfirmed": 2, "fact_wrong": 2, "fact_incomplete": 2, "brief_mismatch": 2, "calc_error": 2,
+CODE_POINT = {"intent_incomplete": 1, "no_own_value": 1, "no_own_link": 1, "fact_unconfirmed": 2, "fact_wrong": 2, "fact_incomplete": 2, "brief_mismatch": 2, "calc_error": 2,
               "invented": 3, "keyword_insert": 4, "filler": 4, "description_mismatch": 5, "promise": 6, "sensitive_topic": 7}
 UNKNOWN = "Причина в комментарии не названа кодом. Пройдите весь чек-лист заново."
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}

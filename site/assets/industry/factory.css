@@ -1,0 +1,25 @@
+/* Производители: лента конвейера во всю ширину, коробки это страницы, робот укладывает новую */
+.ind-factory{--i-top:#e3e8eb;--accent:#22282d;--accent-2:#000;--i-tint:#eff2f4;--i-deep:#22282d;--i-line:#cfd6da;--i-focus:rgba(255,210,31,.8);--i-r:8px;--i-font:"Ind Sign","Arial Narrow",var(--display);--i-w:700;--i-ls:-.015em;--fa-y:#ffd21f;
+--i-mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M6 1h8l5 9-5 9H6l-5-9z M10 6.4a3.6 3.6 0 1 0 0 7.2a3.6 3.6 0 1 0 0-7.2z' fill-rule='evenodd'/%3E%3C/svg%3E")}
+.ind-factory h1{font-size:clamp(42px,6.2vw,80px);line-height:.96}.ind-factory h2{font-size:clamp(30px,3.9vw,50px);line-height:1.02}
+.ind-factory .ih{padding-bottom:0}.ind-factory .ih .ih-grid{align-items:end}.ind-factory .ih .ih-grid>div{padding-bottom:60px;align-self:center}
+.ind-factory .ih .audit-row{border:2px solid #22282d;border-radius:10px;box-shadow:none}.ind-factory .btn{border-radius:6px}
+.fa-robot{display:block;width:100%;height:auto;margin-bottom:-64px;position:relative;z-index:-1}
+.fa-roof{fill:#d3dade}.fa-sheet rect{fill:#fff;stroke:#22282d;stroke-width:3}.fa-sheet path{stroke:#9aa5ac;stroke-width:6;stroke-linecap:round}.fa-sheet path{fill:none}
+.fa-arm,.fa-arm2{fill:none;stroke-linejoin:round;stroke-linecap:round}.fa-arm2{stroke:#22282d;stroke-width:44}.fa-arm{stroke:var(--fa-y);stroke-width:36}
+.fa-joint circle{fill:#22282d}.fa-pin circle{fill:#9aa5ac}.fa-grip{fill:none;stroke:#22282d;stroke-width:9;stroke-linecap:round;stroke-linejoin:round}.fa-base{fill:#22282d}
+.fa-ask{position:absolute;z-index:2;right:0;top:-34px;max-width:300px;margin:0;background:var(--fa-y);padding:14px 20px 16px;border-radius:8px;font:700 23px/1.15 var(--i-font)}.fa-ask span{display:block;font:400 13px/1.5 var(--font)}
+.fa-line{position:relative;height:132px;overflow:hidden;background:linear-gradient(#0000 70px,#22282d 70px 86px,#3a4249 86px)}
+.fa-line::after{content:"";position:absolute;left:0;right:0;bottom:0;height:16px;background:repeating-linear-gradient(135deg,var(--fa-y) 0 18px,#22282d 18px 36px)}
+.fa-line::before{content:"";position:absolute;left:0;right:0;top:88px;height:22px;background:radial-gradient(circle at 50% 50%,#8f9aa1 0 7px,#22282d 8px 10px,transparent 11px) 0 0/46px 22px}
+.fa-line ul{list-style:none;margin:0;padding:0;display:flex;gap:26px;width:max-content;animation:fa-run 4.8s cubic-bezier(.2,.7,.3,1) both}
+.fa-line li{height:70px;display:grid;place-items:center;padding:0 26px;background:#fff;border:2.5px solid #22282d;border-bottom:0;font:700 23px/1 var(--i-font);white-space:nowrap}.fa-line li:nth-child(3n+2){background:var(--fa-y)}.fa-line li:nth-child(3n){background:#22282d;color:#fff}
+@keyframes fa-run{to{transform:translateX(-340px)}}
+.fa-cap{font-size:13px;color:var(--muted);margin:14px auto 0;padding-bottom:14px}
+.ind-factory .i-strip{background:var(--fa-y);color:#22282d}.ind-factory .i-strip::after{content:"";position:absolute;left:0;right:0;bottom:0;height:10px;background:repeating-linear-gradient(135deg,var(--fa-y) 0 14px,#22282d 14px 28px)}
+.ind-factory .i-final .btn-accent{background:var(--fa-y);border-color:var(--fa-y);color:#22282d}.ind-factory .i-final .btn-accent:hover{background:#ffe063}
+.ind-factory .i-steps li::before{background:var(--fa-y);color:#22282d;border-radius:6px}.ind-factory .i-rows h3,.ind-factory .i-pages h3{font:700 24px/1.15 var(--i-font)}
+.ind-factory .i-chat-a b{background:var(--fa-y);border-color:var(--fa-y);color:#22282d}
+.ind-factory .i-sheet{border:2.5px solid #22282d}.ind-factory .i-sheet th{background:#22282d;color:#fff}
+@media(max-width:980px){.ind-factory .ih .ih-grid>div{padding-bottom:0}.fa-ask{top:-16px}.fa-robot{max-width:520px}}
+@media(max-width:700px){.fa-robot{margin-bottom:-46px}.fa-ask{max-width:220px;font-size:20px;padding:10px 14px 12px}.fa-line li{font-size:20px;padding:0 18px}.ind-factory .i-sheet{border:0}}

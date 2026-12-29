@@ -281,6 +281,7 @@ import {
   type NotifyOverview,
   type AdminClientStall,
   type ClientAsks,
+  type GoogleCheck,
   type ClientsView,
   type TestTag,
   type MailNotify,
@@ -307,11 +308,13 @@ import {
   type TotpVerifyResult,
   type MetricChange,
   type MonthChange,
+  type MonthAiSystem,
   type MonthlyReport,
   type MonthlyReports,
   type SearchSplit,
   type SearchSplitPart,
   type MonthSource,
+  type MonthTopArticle,
   type MonthTrafficLine,
   type MetricDaySource,
   type MetricPeriod,
@@ -1248,6 +1251,17 @@ function normalizeStalls(raw: unknown): AdminClientStall[] {
     const r = asObj(x), who = STALL_WHO.find((w) => w === r.who);
     return str(r.step) && str(r.title) && who ? [{ step: str(r.step), title: str(r.title), text: str(r.text), who, hours: countOr0(r.hours) }] : [];
   });
+}
+
+/** Ссылки открываются в новой вкладке: берем только адреса Search Console и только обе сразу. */
+export function normalizeGoogleCheck(raw: unknown): GoogleCheck {
+  const r = asObj(raw), links = asObj(r.links ?? {}), last = asObj(r.last ?? {});
+  const report = (v: unknown) => (typeof v === "string" && v.startsWith("https://search.google.com/search-console/") ? v : null);
+  const actions = report(links.actions), security = report(links.security), at = str(last.at);
+  return {
+    links: actions && security ? { actions, security } : null,
+    last: at && (last.result === "clean" || last.result === "found") ? { at, result: last.result, note: str(last.note) } : null,
+  };
 }
 
 export function normalizeClientAsks(raw: unknown): ClientAsks {
@@ -2766,6 +2780,20 @@ export function normalizeSearchSplit(raw: unknown): SearchSplit {
   const r = isRec(raw) ? raw : {};
   return { yandex: searchSplitPart(r.yandex), google: searchSplitPart(r.google) };
 }
+/** Блок вклада статей из части отчета; части нет или она скрыта от поддержки: null. */
+function monthArticles(parts: Record<string, unknown>, name: string): ContributionBlock | null {
+  const p = parts[name];
+  return isRec(p) && isRec(p.body) ? contributionBlock({ ...p.body, status: p.status }) : null;
+}
+const monthTop = (v: unknown): MonthTopArticle[] =>
+  recs(v).filter((a) => typeof a.url === "string" && /^https?:\/\//i.test(a.url)).map((a) => {
+    const n = nonNegMap({ visits: a.visits, leads: a.leads, clicks: a.clicks });
+    return { title: strOrNull(a.title), url: str(a.url), published_on: isoDay(a.published_on), visits: n.visits ?? null, leads: n.leads ?? null, clicks: n.clicks ?? null };
+  });
+const monthAi = (v: unknown): MonthAiSystem[] =>
+  recs(v).filter((s) => typeof s.system === "string" && isoDay(s.measured_on) !== null).map((s) => ({
+    system: str(s.system), kind: aiKind(s.kind), measured_on: str(s.measured_on), named: nonNegOrNull(s.named), answered: intOr0(s.answered), total: intOr0(s.total), note: AI_NOTES.find((n) => n === s.note) ?? null,
+  }));
 
 /** Отчет месяца (Issue #1315). Нет числа = null, не ноль; адреса материалов только http(s). */
 export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
@@ -2779,6 +2807,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
   const pkg = mat.package, research = mat.research;
   const google = parts.summary_google;
   const leads = tr.leads;
+  const metrikaArticles = monthArticles(parts, "articles"), googleArticles = monthArticles(parts, "articles_google");
   return {
     month: r.month,
     built_at: str(r.built_at),
@@ -2808,6 +2837,12 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
       leads: leads === "ok" || leads === "not_chosen" || leads === "no_data" ? leads : null,
       previous_reason: strOrNull(tr.previous_reason),
     },
+    articles: metrikaArticles && {
+      metrika: metrikaArticles,
+      google: googleArticles,
+      top: monthTop(partBody(parts, googleArticles?.status === "ok" ? "articles_google" : "articles").top),
+    },
+    ai_answers: isRec(parts.ai_answers) && isRec(parts.ai_answers.body) ? monthAi(partBody(parts, "ai_answers").systems) : null,
     notes: [...recs(notes.notes), ...recs(partBody(parts, "notes_google").notes)].map((n) => str(n.text)).filter(Boolean),
     updates: recs(isRec(notes.updates) ? notes.updates.events : null).filter((e) => typeof e.id === "string").map((e) => ({
       id: str(e.id), platform: str(e.platform), title: str(e.title), event_date: str(e.event_date), end_date: strOrNull(e.end_date),
@@ -5117,6 +5152,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (query.problem) p.set("problem", "true");
       if (query.noEmail) p.set("no_email", "true");
       if (query.dup) p.set("dup", "true");
+      if (query.reason) p.set("reason", query.reason);
       if (query.sort) p.set("sort", query.sort);
       if (query.dir) p.set("dir", query.dir);
       const qs = p.toString();
@@ -5135,6 +5171,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return normalizeAiPlaces(sources, gaps);
     },
     getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
+    getGoogleCheck: async (id) => normalizeGoogleCheck(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/google-check`)),
+    markGoogleCheck: async (id, result, note = "") => {
+      const r = await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/google-check`, { result, note });
+      return { ...normalizeGoogleCheck(r), paused_now: asObj(r).paused_now === true };
+    },
     clientAsksPdf: async (id, codes, version) => {
       const q = new URLSearchParams({ version });
       for (const code of codes) q.append("codes", code);

@@ -61,6 +61,7 @@ CONTACT = "КОНТАКТ"
 _CONTACT = re.compile(r"\b" + CONTACT + r"\d*\b")  # метка заглавными: «контакты розетки» и «ВКонтакте» это слова
 LEAST = 600  # копеек: примерно столько резервирует одна попытка у поста, у статьи больше (rewrite_site.LEAST)
 MIN_LEN = 200
+SENTENCE = 90  # знаков в коротком предложении поста вместе с пробелом
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _PROMISE = re.compile(r"\bгарант\w+|\b100\s*%|\bперв\w+\s+(?:мест|позици|строчк)\w*|\b(?:в\s+)?топ(?:-?\s?\d+|е)?\b", re.I)
@@ -340,7 +341,8 @@ def _system(channel: str, longest: int) -> str:
          "акций нет." if sells else
          "- Пост только полезный: без рассказа о компании и ее услугах, без «мы» и «наш», без призывов и рекламы. "
          "Просят позвать читателя обратиться, позвонить или написать человеку: в post этого не пиши, остальную просьбу выполни."),
-        "- Нет цен и сумм, обещаний результата, слов «лучший», «гарантируем», «бесплатно», «дешевле», телефонов, почты и новых имен людей.",
+        "- Нет цен и сумм, обещаний результата, слов «лучший», «бесплатно», «дешевле», телефонов, почты и новых имен людей. "
+        "Слов «топ», «первое место», «100%», «гарантия» и «гарантирует» нет даже вместе с «не».",
         "- Слова %s и %s с номером это скрытые имена и контакты. Где они стоят в черновике, оставь их точно такими же, не "
         "склоняй и номер не меняй. %s из статьи, брифа и просьбы в пост не вставляй. %s из просьбы ставь в той же "
         "форме фразы, что в просьбе: падеж скрытого имени не изменится." % (labels.NAME, labels.OTHER, labels.OTHER, labels.NAME),
@@ -451,12 +453,28 @@ def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
         words = dict(WORDS)
         if "ad" in found and (named := ad_words(reply.text, job)):
             words["ad"] += " Уберите или замените: %s." % ", ".join("«%s»" % w for w in named)
-        if job.channel in LIMITS and body is not None:
-            words["length"] = "Длина текста %d знаков, а нужно от %d до %d." % (post_len(body), MIN_LEN, job.longest)
+        if "promise" in found and (named := new_said([_PROMISE], reply.text, job)):
+            words["promise"] += " Уберите даже вместе с «не»: %s." % ", ".join("«%s»" % w for w in named)
+        if job.channel in LIMITS:
+            words["length"] = _length_words(post_len(body) if body is not None else 0, job.longest)
         messages = [*job.messages, {"role": "assistant", "content": reply.text[:2 * job.max_tokens]},
                     {"role": "user", "content": "Исправьте и верните ответ целиком в том же виде:\n" + "\n".join(
                         "- " + words[code] for code in found)}]
     return Outcome(None, "", error, cost, tuple(tried))
+
+
+def _about(chars: int) -> str:
+    """Знаков нейросеть не считает: просили до 2800, вернула 3832, после замечания 3759. Предложения она считает."""
+    return "не больше %d знаков, это примерно %d коротких предложений" % (chars, max(2, chars // SENTENCE))
+
+
+def _length_words(now: int, longest: int) -> str:
+    """Замечание о длине. now: сколько знаков в ответе, 0: он длиннее предела в разы и не разбирался."""
+    if 0 < now <= longest:
+        return "Пост слишком короткий: %d знаков, а нужно не меньше %d." % (now, MIN_LEN + 50)
+    goal = longest * 3 // 4  # с запасом: сокращает она меньше, чем просят
+    return ("Пост слишком длинный%s. Напишите его заново: %s. Второстепенные советы и примеры выбросьте целиком."
+            % (": %d знаков, лишнего %d%%" % (now, 100 - 100 * goal // now) if now else "", _about(goal)))
 
 
 def _request(art: Article, channel: str, wish: str, body: str, item: dict, company: str,
@@ -466,7 +484,9 @@ def _request(art: Article, channel: str, wish: str, body: str, item: dict, compa
     draft = names.hide(body)
     source = shorten(names.hide_lines("Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip())), 14_000)
     parts = [source, "Бриф компании:\n" + company if company else "", "Черновик поста:\n" + draft,
-             "Просьба клиента:\n" + wish]
+             "Просьба клиента:\n" + wish,
+             "Размер: в черновике %d знаков. Новый пост %s, а если клиент просит подробнее, %s. Статью целиком не пересказывай."
+             % (post_len(body), _about(min(max(post_len(body), MIN_LEN * 2), longest * 7 // 8)), _about(longest * 7 // 8))]
     return [{"role": "system", "content": _system(channel, longest)},
             {"role": "user", "content": "\n\n".join(p for p in parts if p)}], longest, draft
 
@@ -638,14 +658,19 @@ def ad_rules(job: Job) -> list[re.Pattern]:
     return [_SELL, promo.BOAST, promo.AD, _OFFER, *([job.brand] if job.brand is not None else [])]
 
 
-def ad_words(reply: str, job: Job) -> list[str]:
-    """Какие слова ответа сделали пост рекламой. Берем из самого ответа, до возврата имен на место меток: нейросети
-    возвращается только то, что она написала. Общее «это реклама» она не понимает и повторяет «бесплатный»."""
+def new_said(rules: list, reply: str, job: Job) -> list[str]:
+    """Слова ответа, которые нарушают правила и которых не было в черновике."""
     body = _parse(reply)[0] if job.channel in LIMITS else None
     if body is None:
         return []
     old = job.old.replace("**", "")
-    return sorted({w for rule in ad_rules(job) for w in _said(rule, body.replace("**", "")) - _said(rule, old)})[:8]
+    return sorted({w for rule in rules for w in _said(rule, body.replace("**", "")) - _said(rule, old)})[:8]
+
+
+def ad_words(reply: str, job: Job) -> list[str]:
+    """Какие слова ответа сделали пост рекламой. Берем из самого ответа, до возврата имен на место меток: нейросети
+    возвращается только то, что она написала. Общее «это реклама» она не понимает и повторяет «бесплатный»."""
+    return new_said(ad_rules(job), reply, job)
 
 
 def problems(body: str, invite: str, job: Job) -> list[str]:

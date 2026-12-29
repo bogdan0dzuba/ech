@@ -12,6 +12,7 @@
 Когда собирается месяц с последним днем end: с end + READY_AFTER, как только ни один подключенный источник не
 отстал (`_lagging`). С end + SILENT_UNTIL не ждем источники, которые за месяц не дали ни одного дня, с end + WAIT_UNTIL
 не ждем никого: собираем с тем, что есть. Пропущенные месяцы досборываются за последние BACKFILL_MONTHS с пометкой late.
+Дней вклада статей (article_days) тоже ждем до SILENT_UNTIL: их читает отдельный шаг сборщика после чисел сайта.
 Внешние сервисы и ИИ не вызываются. Точки вызова те же, что у недельного отчета: `notify run` и запасная в token_health.
 """
 import logging
@@ -24,7 +25,17 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from echo_api import alert_sites, alerts, job_health, search_split, search_updates, service_hold, topic_research
+from echo_api import (
+    ai_results,
+    alert_sites,
+    alerts,
+    article_days,
+    job_health,
+    search_split,
+    search_updates,
+    service_hold,
+    topic_research,
+)
 from echo_api import connections as conns
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
@@ -42,13 +53,16 @@ from echo_api.models import (
 
 log = logging.getLogger("echo_api.monthly_report")
 
-RULES_VERSION = 1
+RULES_VERSION = 2  # 2: части articles, articles_google и ai_answers (Issue #2081)
 SINCE = date(2026, 12, 1)  # первый месяц, за который собирается отчет: месяц включения функции (константа релиза)
 READY_AFTER = wr.READY_AFTER  # дней после конца месяца: последний день месяца вошел в окно сборщиков
 SILENT_UNTIL = wr.WAIT_UNTIL  # столько ждем источник, который за месяц не дал ни одного дня: скорее всего, и не даст
 # столько ждем источник, который в этом месяце работал и отстал. Дольше недели: без последнего дня у месяца нет чисел
 # источника вовсе, готовый отчет не пересобирается, а доступ после праздников клиент обновляет не сразу
 WAIT_UNTIL = 10
+TOP_ARTICLES = 3  # лучших статей месяца
+# дня вклада статей нет, но сборщик его еще прочитает; сбой дня он тоже повторит
+ARTICLES_LATE = frozenset({"days_missing", "error"})
 RARE = wr.RARE  # показы в ответах ИИ Google дольше SILENT_UNTIL отчет не держат
 BACKFILL_MONTHS = 3
 RESEARCH_BACK = timedelta(days=93)  # столько до месяца ищем наборы с тем же разбором: авторам он отдается 62 дня
@@ -65,10 +79,12 @@ NOTES = {
     "recalculated": "Числа прошлого месяца пересчитаны на дату сборки: Яндекс и Метрика уточняют прошлые дни.",
     "metrika": "Визиты и заявки посчитаны Яндекс Метрикой без роботов. Заявка относится к источнику того визита, в "
                "котором она оставлена.",
+    "articles": "В части «Что сделали наши статьи» только страницы наших статей. Эти числа уже входят в числа всего "
+                "сайта, складывать их не нужно.",
     "updates": "В этом месяце были обновления поиска (список ниже).",
 }
 GOOGLE_NOTES = ("pacific", "google_vs_metrika")
-GOOGLE_SHARED = ("whole_site", "month_length")  # оговорки, верные и для чисел Google
+GOOGLE_SHARED = ("whole_site", "month_length", "articles")  # оговорки, верные и для чисел Google
 
 
 # ---------- месяцы ----------
@@ -124,7 +140,18 @@ def _lagging(db: Session, client_id, month: date, today: date) -> dict:
             *mine, SiteTrafficDay.day.between(month, end)))
         if days < (end - month).days + 1 and db.scalar(select(func.count()).select_from(SiteTrafficDay).where(*mine)):
             out["traffic"] = days > 0
+    if _articles_late(article_days.view(db, client_id, month, end, today=today, stored=True)):
+        out["articles"] = False  # работал или нет, дольше SILENT_UNTIL весь отчет ради статей не держим
     return out
+
+
+def _articles_late(view: dict) -> bool:
+    """Не все дни вклада статей собраны или часть прочитана с прежними целями-заявками. Почти всегда сборщик их
+    дочитает; пустые дни Google до первого показа сайта и удаленную в Метрике цель нет, тогда ждем зря, но не дольше
+    SILENT_UNTIL. Статей, подключения или сайта нет: ждать нечего. Последний день месяца к READY_AFTER уже
+    окончательный (article_contribution.LAG_DAYS)."""
+    blocks = [view[s] for s in ("google_search", "metrika") if view[s] is not None]
+    return any(b["reason"] in ARTICLES_LATE or b.get("leads_reason") == "no_data" for b in blocks)
 
 
 def _ready(db: Session, client_id, month: date, today: date) -> bool:
@@ -248,6 +275,35 @@ def part_materials(ctx: wr.Ctx) -> dict:
         "date_unknown": sum(1 for r in rows if r.published_at is None), "package": package, "research": _research(ctx)}}
 
 
+def part_articles(ctx: wr.Ctx, google: bool) -> dict:
+    """Что пришло через страницы наших статей за месяц (article_days, сумма дней) и три лучшие статьи. Числа Google и
+    порядок статей с их учетом только в части Google: ее стирает отключение и не видит поддержка (решение 110)."""
+    source = "google_search" if google else "metrika"
+    got = article_days.view(ctx.db, ctx.client_id, ctx.week, ctx.end, hide_google=not google, today=ctx.today,
+                            stored=True)
+    block, reason = got[source], got["reason"]
+    ok = block is not None and block["status"] == "ok"
+    if block is not None:
+        reason = "days_missing" if block["reason"] in ARTICLES_LATE else block["reason"]
+    body: dict = {"reason": reason, "from": None, "to": None, "values": None, "site": None, "share": None, "top": []}
+    if ok:
+        body |= {k: block[k] for k in ("from", "to", "values", "site", "share")}
+        body |= {k: block[k] for k in ("leads_reason", "unnamed") if k in block}
+        keys = ("leads", "visits") + (("clicks",) if google else ())
+        best: dict = {}  # адрес, который среди месяца перешел к другой статье, в списке один раз
+        for a in got["top"]:
+            if any(a[k] for k in keys):
+                best.setdefault(a["url"], {k: a[k] for k in ("title", "url", "published_on", *keys)})
+        body["top"] = list(best.values())[:TOP_ARTICLES]
+    return {"status": "ok" if ok else "no_data", "body": body}
+
+
+def part_ai_answers(ctx: wr.Ctx) -> dict:
+    """Замеры ответов нейросетей, законченные в этом месяце. Замера не было: пустой список, а не ноль упоминаний."""
+    systems = ai_results.of_period(ctx.db, ctx.client_id, ctx.week, ctx.end)
+    return {"status": "ok" if any(s["named"] is not None for s in systems) else "no_data", "body": {"systems": systems}}
+
+
 def _codes(ctx: wr.Ctx, summary: dict, traffic: dict | None = None) -> list[str]:
     """Оговорки к числам, которые в отчете есть: о ненайденных числах отчет не говорит."""
     sources = summary["body"]["sources"]
@@ -266,8 +322,8 @@ def _codes(ctx: wr.Ctx, summary: dict, traffic: dict | None = None) -> list[str]
     return codes
 
 
-def part_notes(ctx: wr.Ctx, summary: dict, traffic: dict) -> dict:
-    codes = _codes(ctx, summary, traffic)
+def part_notes(ctx: wr.Ctx, summary: dict, traffic: dict, articles: dict) -> dict:
+    codes = _codes(ctx, summary, traffic) + (["articles"] if articles["status"] == "ok" else [])
     events = search_updates.week_events(ctx.week, ctx.end, ctx.today)
     if events:
         codes.append("updates")
@@ -276,28 +332,33 @@ def part_notes(ctx: wr.Ctx, summary: dict, traffic: dict) -> dict:
                                                  "events": events or []}}}
 
 
-def part_notes_google(ctx: wr.Ctx, summary: dict, general: dict) -> dict:
+def part_notes_google(ctx: wr.Ctx, summary: dict, general: dict, articles: dict) -> dict:
     """Оговорки чисел Google; общие (весь сайт, длина месяца) только если их нет в общей части."""
     said = {n["code"] for n in general["body"]["notes"]}
-    notes = [{"code": c, "text": NOTES[c]} for c in _codes(ctx, summary) if c in GOOGLE_SHARED and c not in said]
+    codes = _codes(ctx, summary) + (["articles"] if articles["status"] == "ok" else [])
+    notes = [{"code": c, "text": NOTES[c]} for c in codes if c in GOOGLE_SHARED and c not in said]
     notes += [n for n in wr.part_notes(ctx, True)["body"]["notes"] if n["code"] in GOOGLE_NOTES]
     return {"status": "ok" if notes else "no_data", "body": {"notes": notes}}
 
 
 def build_parts(ctx: wr.Ctx) -> dict:
     yandex, google, traffic = part_summary(ctx, wr.PRIMARY), part_summary(ctx, wr.GOOGLE_SOURCES), part_traffic(ctx)
-    notes = part_notes(ctx, yandex, traffic)
+    articles, articles_google = part_articles(ctx, google=False), part_articles(ctx, google=True)
+    notes = part_notes(ctx, yandex, traffic, articles)
     return {
         "header": {"status": "ok", "body": {
             "month": {"from": ctx.week.isoformat(), "to": ctx.end.isoformat()},
             "previous_month": {"from": ctx.prev_start.isoformat(), "to": ctx.prev_end.isoformat()},
             "built_on": ctx.today.isoformat(), "site": ctx.site.url if ctx.site is not None else None}},
         "materials": part_materials(ctx),
+        "articles": articles,
+        "articles_google": articles_google,
+        "ai_answers": part_ai_answers(ctx),
         "summary_yandex": yandex,
         "summary_google": google,
         "traffic": traffic,
         "notes": notes,
-        "notes_google": part_notes_google(ctx, google, notes),
+        "notes_google": part_notes_google(ctx, google, notes, articles_google),
     }
 
 
@@ -443,14 +504,16 @@ def list_months(db: Session, client_id, today: date | None = None) -> dict:
             "next": upcoming(db, client_id, today or wr._today())}
 
 
-def month_view(db: Session, client_id, month: date, hide_google: bool = False) -> dict | None:
-    """Отчет месяца или None. hide_google: режим «поддержка», части Google без чисел и текста (решение 110)."""
+def month_view(db: Session, client_id, month: date, hide_google: bool = False, hide_ai: bool = False) -> dict | None:
+    """Отчет месяца или None. hide_google: режим «поддержка» и сотрудник в чужом кабинете, части Google без чисел и
+    текста (решение 110). hide_ai: режим «поддержка», замеры нейросетей тоже закрыты, как их раздел."""
     rows = {r.part: r for r in db.scalars(select(MonthlyReportPart).where(
         MonthlyReportPart.client_id == client_id, MonthlyReportPart.month_start == month))}
     head = rows.get("header")
     if head is None:
         return None
-    parts = {name: {"status": "no_data", "reason": "support_hidden", "body": None} if r.google and hide_google
+    hidden = {"status": "no_data", "reason": "support_hidden", "body": None}
+    parts = {name: hidden if (r.google and hide_google) or (name == "ai_answers" and hide_ai)
              else {"status": r.status, "body": r.body} for name, r in sorted(rows.items())}
     return {"month": month.isoformat()[:7], "built_at": head.built_at.isoformat(), "late": head.late,
             "data_as_of": head.data_as_of and head.data_as_of.isoformat(), "rules_version": head.rules_version,

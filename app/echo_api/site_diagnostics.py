@@ -142,7 +142,7 @@ def diagnose(result, url):
 
     noindex = result.get("noindex") or {}
     robots = result.get("robots") or {}
-    if noindex.get("noindex") is True or robots.get("blocks_all") or robots.get("blocks_yandex"):
+    if noindex.get("noindex") is True or any(robots.get(k) for k in ("blocks_all", "blocks_yandex", "blocks_google")):
         add(
             "indexing",
             "needs_setup",

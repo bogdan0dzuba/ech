@@ -385,7 +385,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
             urls = i.get("pages") or []
             if urls:
                 more = " и еще %d" % (i["count"] - MAX_URLS) if i["count"] > MAX_URLS else ""
-                block.append(Paragraph("Например: %s%s" % (", ".join(_t(u if len(u) <= MAX_URL else u[:MAX_URL] + "…") for u in map(unquote, urls[:MAX_URLS])), more), SMALL))
+                block.append(Paragraph("Например: %s%s" % ("; ".join(_t(u if len(u) <= MAX_URL else u[:MAX_URL] + "…") for u in map(unquote, urls[:MAX_URLS])), more), SMALL))
             rows += [KeepTogether([*block, Spacer(1, 12)])]
         partial = bool((pages or {}).get("partial"))
         lead = "Проверили %d %s%s." % (

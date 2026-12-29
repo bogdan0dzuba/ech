@@ -204,7 +204,7 @@ test('проверка статей: плохой title, ё, дубль slug, h1
 test('внутренние ссылки ведут на существующие страницы', () => {
   for (const f of publicHtml) {
     const h = readFileSync(f, 'utf8');
-    for (const m of h.matchAll(/href="(\/[^"#]*)(#[^"]*)?"/g)) {
+    for (const m of h.matchAll(/href="(\/[^"#?]*)(?:\?v=[0-9a-f]+)?(#[^"]*)?"/g)) {
       const p = m[1];
       const target = p.endsWith('/') ? join(out, p, 'index.html') : join(out, p);
       assert.ok(existsSync(target), `${f}: битая ссылка ${p}`);
@@ -303,6 +303,18 @@ test('после статьи один следующий шаг: аудит и 
   for (const url of ['/', 'https://echo-ai.tech/', 'https://echo-ai.tech/kontakty/']) assert.ok(side(`<a href="${url}">х</a>`).includes('#audit'));
   assert.equal(side('<a href="/#audit">х</a> <a href="https://echo-ai.tech/kejs/lida/">х</a>'), '');
   assert.match(read(out, 'index.html'), /id="audit"/); // якорь, на который ведет кнопка
+});
+
+test('под статьей сказано, кто и как ее готовит, и это не часть текста статьи', () => {
+  const post = { slug: 'a', title: 'А', description: 'Б', date: '2026-12-22', updated: '2026-12-22', dateRu: '22 декабря 2026', updatedRu: '', words: 1, content: '<p>Текст</p>' };
+  const page = String(postPage(post).body);
+  const how = page.match(/<p class="small muted">Статью подготовил сервис Echo AI: [^\n]*<\/p>/g);
+  assert.equal(how.length, 1);
+  assert.match(how[0], /пишет нейросеть, перед выходом его проверяют программа и еще раз, независимо, нейросеть/);
+  const early = String(postPage({ ...post, date: '2026-12-21' }).body);
+  assert.match(early, /черновик пишет нейросеть\. Так мы готовим/); // про раннюю статью проверки не обещаем
+  assert.ok(page.indexOf(how[0]) > page.indexOf('<hr>') && page.indexOf('<hr>') > page.indexOf('id="echo_article"'));
+  assert.match(read(out, 'index.html'), new RegExp(`id="${how[0].match(/href="\/#([^"]+)"/)[1]}"`)); // якорь ссылки есть на главной
 });
 
 test('robots.txt: Sitemap только при открытой индексации', () => {
@@ -429,8 +441,8 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.ok(!/\ba\.(href|title|src)\b|setAttribute\('(?!data-act|type)/.test(pdfBlock.replace(/setAttribute\('data-act'[^)]*\)/, '')), 'в блоке кнопки PDF нет атрибутов, куда мог бы попасть адрес');
   assert.match(pdfBlock, /a\.type = 'button'/);
   // поле контакта: оба класса скрытия от Вебвизора (окно выводится только при тексте согласия, поэтому проверяем шаблон)
-  const home = readFileSync(join(root, 'lib', 'home.mjs'), 'utf8');
-  assert.match(home, /class="fld ym-hide-content ym-disable-keys" id="lead-contact"/);
+  const dialog = readFileSync(join(root, 'lib', 'audit-form.mjs'), 'utf8');
+  assert.match(dialog, /class="fld ym-hide-content ym-disable-keys" id="lead-contact"/);
   // страница согласия не индексируется
   const pages = readFileSync(join(root, 'lib', 'pages.mjs'), 'utf8');
   const consent = pages.slice(pages.indexOf('export function consentPage'), pages.indexOf('export function notFoundPage'));

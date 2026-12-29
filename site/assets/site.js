@@ -292,7 +292,7 @@
       section(rep, 'SEO по страницам', pnote);
       var pl = el('ul', 'arep-list');
       (pages.issues || []).forEach(function (is) {
-        var row = checkRow({ title: is.title, status: 'problem', severity: is.severity, summary: full && is.pages && is.pages.length ? is.pages.slice(0, 5).join(', ') + (is.pages.length > 5 ? ' и еще ' + (is.pages.length - 5) : '') : '' }, false,
+        var row = checkRow({ title: is.title, status: 'problem', severity: is.severity, summary: full && is.pages && is.pages.length ? is.pages.slice(0, 5).join('; ') + (is.pages.length > 5 ? ' и еще ' + (is.pages.length - 5) : '') : '', fix: is.fix }, full,
           num(is.count) ? is.count + ' ' + plural(is.count, 'страница', 'страницы', 'страниц') : '');
         pl.appendChild(row);
       });

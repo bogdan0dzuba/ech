@@ -237,6 +237,16 @@ def test_competitors_from_brief_or_ai_answers(db):
     assert s["state"] == "done" and s["detail"] == {"brief": 2, "candidates": 1}
 
 
+def test_competitors_given_only_as_social_pages_are_not_called_missing(db):
+    """Поле просит адреса: одни ссылки на ВКонтакте без названий это заполненное поле, а не «Конкуренты не указаны»."""
+    c = new_client(db)
+    add_site(db, c)
+    db.add(Brief(client_id=c.id, data={"competitors": "https://vk.com/lotos\nhttps://yandex.ru/maps/org/pion/1"}))
+    db.commit()
+    s = one(db, c.id)["competitors"]
+    assert (s["state"], s["detail"]["brief"]) == ("done", 2)
+
+
 def test_one_broken_stage_does_not_hide_others(db, monkeypatch):
     c = new_client(db)
     add_site(db, c)

@@ -97,7 +97,7 @@
 - Мутации не запускались: тесты не менялись. Они нужны при каждом объединении.
 
 ## Как повторить
-Нужны `app/requirements.lock`, `pytest-cov` и одноразовая база PostgreSQL.
+Нужны `app/requirements.lock`, `app/requirements-test.lock`, `pytest-cov` и одноразовая база PostgreSQL.
 
 ```sh
 export DATABASE_URL=postgresql+psycopg://echo@127.0.0.1:55432/echo ECHO_TESTS_ALLOW_TRUNCATE=1

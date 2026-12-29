@@ -12,7 +12,7 @@ import { Section } from "../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../ui/KpiTile";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
 import { fmtValue, periodRange } from "./analyticsModel";
-import { capital, isMonthKey, lineDelta, materialRows, monthBlock, monthLabel, monthReason, monthScale, nextText } from "./monthlyReportModel";
+import { aiLine, articlesView, capital, isMonthKey, lineDelta, materialRows, monthBlock, monthLabel, monthReason, monthScale, nextText, topNumbers } from "./monthlyReportModel";
 import { SearchSplitLines } from "./SearchSplitLines";
 import { withContact } from "../ui/contact";
 
@@ -29,7 +29,7 @@ export function MonthlyReportList() {
   if (!months.length) return <EmptyState title="Отчетов по месяцам пока нет">{next ? nextText(next) : "Первый отчет появится после первого полного месяца."}</EmptyState>;
   return (
     <Section title="Отчеты по месяцам" className="mr-list">
-      <p className="small muted">Что вышло за месяц, сколько было визитов и заявок и откуда пришли люди.</p>
+      <p className="small muted">Что вышло за месяц, что сделали статьи, сколько было визитов и заявок, откуда пришли люди и что отвечают нейросети.</p>
       <ul className="mr-months">
         {months.map((m) => (
           <li key={m.month}>
@@ -63,9 +63,11 @@ export default function MonthlyReportPage() {
       <PageHead title={title} sub={[host, r.period && periodRange(r.period, fmtDate), `собран ${fmtDate(r.built_at)}${r.late ? ", позже срока" : ""}`].filter(Boolean).join(" · ")}>{back}</PageHead>
       <div className="stack-lg">
         <Materials r={r} />
+        <Articles r={r} />
         <Numbers r={r} />
         <SearchSplitLines split={r.search_split} />
         <Traffic r={r} />
+        <AiAnswers r={r} />
         <Notes r={r} />
       </div>
     </>
@@ -110,6 +112,63 @@ function Materials({ r }: { r: MonthlyReport }) {
         {unknown ? ` Еще у ${plural(unknown, "материала", "материалов", "материалов")} дата выхода неизвестна, в список месяца они не попали.` : ""}
       </p>
       {r.materials.research && <p className="small muted" data-role="research" style={{ overflowWrap: "anywhere" }}>{researchText(r.materials.research)}</p>}
+    </Section>
+  );
+}
+
+/** Числа по страницам наших статей (Issue #2081). У отчетов, собранных раньше, этой части нет. */
+function Articles({ r }: { r: MonthlyReport }) {
+  if (!r.articles) return null;
+  const { tiles, notes, from } = articlesView(r.articles, r.period);
+  const { top, metrika } = r.articles;
+  return (
+    <Section title="Что сделали наши статьи" aside={tiles.length ? <span className="small muted">{from ? `с ${fmtDate(from)}, когда вышла первая статья` : "все статьи Echo AI на сайте"}</span> : undefined}>
+      {tiles.length > 0 && (
+        <KpiRow label="Что сделали наши статьи">
+          {tiles.map((t) => <KpiTile key={t.metric} label={t.label} value={t.value} foot={t.foot} warn={t.warn} data={{ source: "articles", metric: t.metric }} />)}
+        </KpiRow>
+      )}
+      {top.length > 0 && (
+        <div className="mr-top">
+          <h3>Лучшие статьи месяца</h3>
+          <ol className="mr-items">
+            {top.map((a) => (
+              <li key={a.url}>
+                <a className="mr-title" href={a.url} target="_blank" rel="noopener noreferrer">{a.title || a.url}</a>
+                <span className="small muted">{topNumbers(a, metrika.unnamed)}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {notes.length > 0 && <ul className={tiles.length ? "an-notes mr-notes" : "an-notes"}>{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+    </Section>
+  );
+}
+
+/** Замеры ответов нейросетей за месяц: без вопросов и чужих названий, как в разделе «Нейросети». */
+function AiAnswers({ r }: { r: MonthlyReport }) {
+  if (!r.ai_answers) return null;
+  return (
+    <Section title="Что отвечают нейросети">
+      {r.ai_answers.length ? (
+        <>
+          <p className="small muted">Задаем нейросетям вопросы о ваших услугах, не называя компанию, и смотрим, советуют ли они вас.</p>
+          <ul className="mr-items mr-ai">
+            {r.ai_answers.map((s) => {
+              const { title, text } = aiLine(s);
+              return (
+                <li key={`${s.system}-${s.kind}`} data-system={s.system}>
+                  <span className="mr-title"><strong>{title}</strong> <span className="small muted">замер {fmtDate(s.measured_on)}</span></span>
+                  <span>{text}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ) : (
+        <p>В этом месяце мы не замеряли ответы нейросетей, поэтому сказать, называют ли они компанию, нельзя.</p>
+      )}
     </Section>
   );
 }

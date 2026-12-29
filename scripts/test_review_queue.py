@@ -3,7 +3,10 @@ import contextlib
 import datetime as dt
 import io
 import json
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import pr_review_snapshot as snap
@@ -84,7 +87,98 @@ class World:
         return Q.take(api, Q.read_queue(api, NOW), role, session, lambda: NOW)
 
 
-class Queue(unittest.TestCase):
+class OwnCache(unittest.TestCase):
+    """Память ответов у каждого теста своя: настоящий файл приемщика тесты не трогают."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patch = mock.patch.object(Q, "CACHE", Path(folder.name) / "нет" / "queue.json")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+
+class Memory(OwnCache):
+    ASK = ["gh", "api", "-X", "GET", "repos/%s/pulls" % REPO]
+
+    def setUp(self):
+        super().setUp()
+        self.body, self.asked, self.code = '[{"n": 1}]', [], 0
+        patch = mock.patch.object(Q.subprocess, "run", self.github)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def github(self, args, **kw):
+        tag, self.asked = '"%s"' % hash(self.body), [*self.asked, args]
+        if self.code:
+            return subprocess.CompletedProcess(args, 1, "HTTP/1.1 %d X\r\n\r\n{}" % self.code, "gh: API rate limit exceeded")
+        if "If-None-Match: " + tag in args:
+            return subprocess.CompletedProcess(args, 1, "HTTP/1.1 304 Not Modified\nEtag: %s\r\n\r\n" % tag, "gh: HTTP 304")
+        return subprocess.CompletedProcess(args, 0, ("HTTP/1.1 200 OK\nEtag: %s\r\n\r\n" % tag if "-i" in args else "") + self.body, "")
+
+    def told(self):
+        """Назвал ли последний запрос прежний ETag."""
+        return any(a.startswith("If-None-Match") for a in self.asked[-1])
+
+    def test_unchanged_answer_comes_from_memory_and_changed_from_github(self):
+        m = Q.Remembered()
+        self.assertEqual((m(self.ASK), self.told()), (self.body, False))
+        self.assertEqual((m(self.ASK), self.told()), (self.body, True))
+        self.body = '[{"n": 2}]'
+        self.assertEqual((m(self.ASK), self.told()), ('[{"n": 2}]', True))
+        self.assertEqual(m(self.ASK), '[{"n": 2}]')
+        self.assertFalse(m([*self.ASK, "-f", "page=2"]) and self.told())  # другой запрос, другая память
+        self.assertEqual(len(self.asked), 5)  # GitHub спрошен каждый раз
+
+    def test_memory_outlives_the_command_and_drops_the_unused(self):
+        first, other = Q.Remembered(), [*self.ASK, "-f", "page=2"]
+        first(self.ASK), first(other), first.save(complete=True)
+        second = Q.Remembered()
+        self.assertEqual((second(self.ASK), self.told()), (self.body, True))
+        second.save(complete=True)
+        third = Q.Remembered()
+        self.assertEqual((third(self.ASK), self.told()), (self.body, True))  # ответ 304 тоже остается в памяти
+        third(other)
+        self.assertFalse(self.told())
+        self.assertEqual([f.name for f in Q.CACHE.parent.iterdir()], [Q.CACHE.name])
+
+    def test_broken_file_means_full_reading(self):
+        Q.CACHE.parent.mkdir()
+        for text in ("{", "[]", "", "[1, 2]", '{"a": 1}', '{"a": ["t"]}'):
+            Q.CACHE.write_text(text, encoding="utf-8")
+            with self.subTest(text):
+                self.assertEqual((Q.Remembered()(self.ASK), self.told()), (self.body, False))
+        with mock.patch.object(Q, "CACHE", Path("/dev/null/нельзя")):
+            Q.Remembered().save(complete=True)
+
+    def test_interrupted_round_keeps_the_former_answers(self):
+        first, other = Q.Remembered(), [*self.ASK, "-f", "page=2"]
+        first(self.ASK), first.save(complete=True)
+        second = Q.Remembered()
+        second(other), second.save(complete=False)
+        third = Q.Remembered()
+        for ask in (self.ASK, other):
+            self.assertEqual((third(ask), self.told()), (self.body, True))
+
+    def test_torn_answer_is_not_remembered(self):
+        self.body, m = '[{"n": ', Q.Remembered()
+        m(self.ASK), m(self.ASK)
+        self.assertFalse(self.told())
+
+    def test_failure_is_not_an_answer(self):
+        m = Q.Remembered()
+        m(self.ASK)
+        self.code = 403
+        with self.assertRaisesRegex(gate.ApiError, "rate limit"):
+            m(self.ASK)
+
+    def test_claim_is_sent_as_is(self):
+        post, m = ["gh", "api", "-X", "POST", "repos/x/issues/1/comments", "-f", "body=x"], Q.Remembered()
+        self.assertEqual(m(post), self.body)
+        self.assertEqual((self.asked, m.used), ([post], {}))
+
+
+class Queue(OwnCache):
     def test_missing_roles_follow_the_gate(self):
         w = World().add(1).add(2, [verdict(1, "сломай", ONE)]).add(3, [verdict(1, "сломай", ONE), verdict(2, "документы", TWO)])
         w.add(4, [verdict(1, "сломай", ONE, head=OLD)]).add(5, files=("docs/STATUS.md",))
@@ -288,6 +382,28 @@ class Queue(unittest.TestCase):
             self.assertEqual(Q.main(["--take", "сломай", "--session", ONE, "--not-full"]), 0)
         self.assertIn("#1 не прочитан", out.getvalue())
         self.assertNotIn("#2", out.getvalue())
+
+    def test_spent_limit_is_named_instead_of_no_free_pr(self):
+        w, out, err = World().add(1).add(2), io.StringIO(), io.StringIO()
+        saved = mock.patch.object(Q.Remembered, "save", autospec=True).start()
+        self.addCleanup(mock.patch.stopall)
+
+        def github(args):
+            if args[6].endswith("/files"):
+                raise gate.ApiError("gh api: код 1: gh: API rate limit exceeded for user ID 1")
+            return w(args)
+        with mock.patch.object(Q.snapshot, "ReadOnlyApi", return_value=snap.ReadOnlyApi(REPO, github)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(Q.main(["--take", "сломай", "--session", ONE]), 2)
+        self.assertIn("rate limit", err.getvalue())
+        saved.assert_called_once_with(mock.ANY, complete=False)  # прочитанное до сбоя второй раз не покупаем
+        self.assertEqual(out.getvalue(), "")
+
+    def test_command_remembers_between_runs(self):
+        with mock.patch.object(Q, "read_queue", side_effect=lambda api, now: api.runner.used.update(a=["t", "b"]) or []), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(Q.main([]), 0)
+        self.assertEqual(Q.Remembered().known, {"a": ["t", "b"]})
 
     def test_late_comment_list_does_not_scatter_claims(self):
         w = World().add(1).add(2)

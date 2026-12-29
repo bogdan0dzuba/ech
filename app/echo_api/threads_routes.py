@@ -11,11 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import crypto, service_hold, shown_version, threads_app
+from echo_api import crypto, service_hold, session_cookie, shown_version, threads_app
 from echo_api import threads_access as threads
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, current, owner
-from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, nonce_cookie, put_cookie
+from echo_api.auth_routes import _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.route_tools import reply
@@ -117,7 +117,7 @@ def _finish(request: Request, nonce: str, db: Session, settings: Settings, api: 
     query = request.query_params
     if query.get("error") == "access_denied":
         return "denied"
-    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    found = svc.user_for_session(db, session_cookie.token(request.scope, settings), settings)
     if found is None:
         return "session_expired"
     user, session, _ = found

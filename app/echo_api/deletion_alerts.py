@@ -44,6 +44,7 @@ REPEAT = {"deadline_near": timedelta(days=1), "overdue": timedelta(days=1), "no_
           "submitted": None}  # None: один раз
 RETRY_FAILED = timedelta(hours=1)
 SENT, FAILED = "deletion.alert.", "deletion.alert_failed."
+MAX_FAILS_IN_ROW = 3  # Telegram недоступен: остальные заявки ждут следующего прохода, публикатор идет дальше
 
 
 class Req(NamedTuple):
@@ -148,7 +149,10 @@ def run(factory, notify=alerts.send, now: datetime | None = None) -> Counter:
             .where(DeletionRequest.status.in_(("new", "approved")))
             .order_by(DeletionRequest.created_at, DeletionRequest.id))]
         db.rollback()
+    fails = 0
     for row in rows:
+        if fails >= MAX_FAILS_IN_ROW:
+            break
         kind = current_kind(row, today)
         if kind is None:
             counts["nothing"] += 1
@@ -166,6 +170,7 @@ def run(factory, notify=alerts.send, now: datetime | None = None) -> Counter:
             db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action=(SENT if ok else FAILED) + kind,
                                     object_id=str(row.id), detail={}, created_at=moment))  # часы прохода, не сервера
             db.commit()
+        fails = 0 if ok else fails + 1
         counts[("sent_" if ok else "failed_") + kind] += 1
     return counts
 

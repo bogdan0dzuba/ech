@@ -455,7 +455,7 @@ def test_new_rules_rerun_incomplete_draft_once(owner, db, tools):  # noqa: F811
     cid, site = cid_uuid(db), db.scalar(select(Site))
     assert not cps.needs_run(db, cid, site)
     older(db)
-    assert not cps.needs_run(db, cid, site)  # обязательное есть: ради новой версии сайт не беспокоим
+    assert not cps.needs_run(db, cid, site)  # обязательное и факты есть: ради новой версии сайт не беспокоим
     drop_field(db, "regions")
     assert cps.needs_run(db, cid, site)
     expire(db)
@@ -467,6 +467,21 @@ def test_new_rules_rerun_incomplete_draft_once(owner, db, tools):  # noqa: F811
     assert not cps.needs_run(db, cid, site)  # эти правила уже пробовали
     older(db, host="old.example")
     assert not cps.needs_run(db, cid, site)  # черновик не этого запуска: по нему не судим
+
+
+def test_draft_without_own_facts_is_read_again_before_it_is_confirmed(owner, db, tools):  # noqa: F811
+    """Человек подтверждает один раз: примеры работ и вопросы должны ждать его в черновике, а не прийти после."""
+    cid, site = cid_uuid(db), db.scalar(select(Site))
+    older(db)
+    assert not cps.needs_run(db, cid, site)  # опыт есть
+    drop_field(db, "experience")
+    drop_field(db, "facts")
+    assert cps.needs_run(db, cid, site) and cps.draft_state(db, cid)["state"] == "ready"
+    expire(db)
+    svc.sweep_once(tools=tools, runner=svc.InlineRunner())
+    db.expire_all()
+    assert tools.profile_calls == 2 and not cps.needs_run(db, cid, site)
+    assert db.scalar(select(CompanyProfileDraft)).data["fields"]["experience"]
 
 
 def test_automatic_rerun_does_not_wipe_what_was_read(owner, db, tools):  # noqa: F811

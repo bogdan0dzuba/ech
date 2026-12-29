@@ -395,9 +395,9 @@ def test_who_may_hide_and_what(case, db, monkeypatch):
     assert hide(case).json() == {"error": "client_shared"}
     db.execute(text("UPDATE client SET internal = false WHERE id = :c"), {"c": case.secret})
     db.commit()
-    monkeypatch.setattr(team_project, "configured_id", lambda db: uuid.UUID(case.secret))
-    assert hide(case).json() == {"error": "client_shared"}
-    monkeypatch.undo()
+    with monkeypatch.context() as ours:
+        ours.setattr(team_project, "configured_id", lambda db: uuid.UUID(case.secret))
+        assert hide(case).json() == {"error": "client_shared"}
     assert hide(case, GHOST).status_code == 404
     assert hide(case, value="да").status_code == 422
     assert [hide(case).status_code, hide(case).status_code] == [200, 200]

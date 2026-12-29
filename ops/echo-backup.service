@@ -11,7 +11,7 @@ ConditionPathExists=/etc/echo/backup.env
 Type=oneshot
 ExecStart=/opt/echo/bin/echo-backup run
 ExecStartPost=/opt/echo/bin/echo-backup verify-remote
-# Запуск убит без ловушки (SIGKILL, нехватка памяти): открытый дамп и секрет убираются сразу, а не следующей ночью (Issue #415).
+# Запуск убит без ловушки (SIGKILL, нехватка памяти): открытый дамп и секрет убираются сразу, а не со следующей копией (Issue #415).
 # «-»: сбой уборки не меняет итог копии.
 ExecStopPost=-/opt/echo/bin/echo-backup sweep
 TimeoutStartSec=3600

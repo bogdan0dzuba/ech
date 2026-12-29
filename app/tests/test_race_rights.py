@@ -418,7 +418,9 @@ def test_concurrent_article_decisions(db, paid, first, second):
     one, two = meet(db, lambda: send(first), r"^UPDATE article SET", lambda: send(second))
     states = {"approve": "approved", "request_revision": "revision_requested"}
     assert (one.status_code, two.status_code) == (200, 200), (one.text, two.text)
-    assert (one.json()["status"], two.json()["status"]) == (states[first], states[second])
+    # Первый запрос перечитывает карточку после commit и уже может увидеть второе решение.
+    assert one.json()["status"] in (states[first], states[second])
+    assert two.json()["status"] == states[second]
     art = db.get(Article, aid, populate_existing=True)
     assert (art.status, art.content_sha256) == (states[second], sha)
     if second == "approve":

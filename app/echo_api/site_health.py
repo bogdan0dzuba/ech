@@ -697,15 +697,16 @@ def _sitemap_source(db: Session, client_id, site: Site | None, conn) -> dict:
     if sent == "permission_missing" and row.submit_hash and row.submit_hash == row.sitemap_hash:
         # эту карту Яндекс уже принял или знал, право на запись потом отозвали: новой карты пока нет
         sent = "ok" if row.submitted_at is not None else "known"
-    if sent == "known":  # карта есть в списках Вебмастера, отправлять ее не нужно
-        stale = row.read_at is None or _old(row.read_at, SITEMAP_FRESH_DAYS)
-        return _source("sitemap", title, origin, "stale" if stale else "ok", observed_at=observed, items=items,
-                       note="Яндекс уже знает эту карту сайта, отправлять ее не нужно.")
-    if sent == "ok" and row.submitted_at is not None:
-        items.append({"key": "submitted_at", "label": "Отправлена в Вебмастер (UTC)", "value": None,
-                      "text": _aware(row.submitted_at).strftime("%d.%m.%Y"), "unit": ""})
-        note = ("Карта изменилась после отправки: повторная отправка не чаще раза в сутки."
-                if row.sitemap_hash != row.submit_hash else None)
+    if sent == "known" or (sent == "ok" and row.submitted_at is not None):
+        note = None
+        if row.submitted_at is not None:
+            items.append({"key": "submitted_at", "label": "Отправлена в Вебмастер (UTC)", "value": None,
+                          "text": _aware(row.submitted_at).strftime("%d.%m.%Y"), "unit": ""})
+        if sent == "known":  # карта есть в списках Вебмастера
+            note = "Яндекс уже знает эту карту сайта, отправлять ее не нужно."
+        elif row.sitemap_hash != row.submit_hash:
+            note = ("Карта изменилась после отправки: при ближайшем сборе проверим, знает ли ее Яндекс, и при "
+                    "необходимости отправим снова, не чаще раза в сутки.")
         stale = row.read_at is None or _old(row.read_at, SITEMAP_FRESH_DAYS)
         return _source("sitemap", title, origin, "stale" if stale else "ok", observed_at=observed, items=items,
                        note=note)
@@ -892,12 +893,12 @@ def _first_collect_keys(client_id) -> frozenset:
     return first_collect.collecting_keys(client_id)
 
 
-def _diagnostics_silence(db: Session, client_id, site: Site) -> str | None:
+def _diagnostics_silence(db: Session, client_id, site: Site | None) -> str | None:
     """Диагностика собрана, а чисел нет: сборщик не пишет строку, когда нуля мы не знаем. По снимку того же сайта:
     diagnostics_not_checked (Яндекс не проверил ни одного пункта) или diagnostics_partial (часть проверил, проблем
     среди них нет, остальное неизвестно). None: снимка нет, диагностика и правда не собиралась."""
     snap = db.scalar(select(WmSnapshot).where(WmSnapshot.client_id == client_id, WmSnapshot.kind == "diagnostics"))
-    if snap is None or snap.host_id != site.webmaster_host_id or not isinstance(snap.items, dict):
+    if site is None or snap is None or snap.host_id != site.webmaster_host_id or not isinstance(snap.items, dict):
         return None
     rows = snap.items.get("problems")
     if not isinstance(rows, list):

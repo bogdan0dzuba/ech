@@ -8,6 +8,7 @@ import re
 import threading
 from collections import Counter
 from datetime import timedelta
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -1266,6 +1267,75 @@ def test_known_sitemap_that_changed_and_vanished_from_the_lists_is_sent(web, db,
     assert state(db, cid).submit_status == "ok" and state(db, cid).submitted_at is not None
 
 
+def test_changed_sitemap_we_sent_before_is_known_and_keeps_its_date(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api, site, t0 = FakeWm(), FakeSite(), now() - timedelta(days=5)
+    collect(gw, api, fetch=site, clock=lambda: t0)
+    sent_at = state(db, cid).submitted_at
+    api.listed = {"user-added-sitemaps": (SM_URL,)}  # Яндекс принял карту и держит ее в списке
+    site.pages[SM_URL] = resp(SM_URL, body=urlset("/", "/new"))
+    collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(days=1))
+    row = state(db, cid)
+    assert api.names().count("submit") == 1 and row.submit_status == "known"
+    assert row.submit_hash == row.sitemap_hash and row.submitted_at == sent_at
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert "submitted_at" in {i["key"] for i in src["items"]} and "уже знает" in src["note"]
+
+
+@pytest.mark.parametrize("change, counter", [
+    ("revoked", "sitemap_connection_changed"), ("read_only", "sitemap_permission_missing"),
+    ("held", "sitemap_hold"), ("restored", "sitemap_restore_hold")])
+def test_access_lost_while_reading_the_lists_stops_the_submit(web, db, gw, monkeypatch, change, counter):
+    """Между проверкой прав и записью идут два чтения: доступ проверяется еще раз прямо перед отправкой."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    by_link(db, cid, agreed=True)
+
+    class Losing(FakeWm):
+        def webmaster_sitemap_listed(self, token, host_id, tail, sitemap_url):
+            if change == "held":
+                monkeypatch.setattr(wc.service_hold, "is_held", lambda *a, **k: True)
+            elif change == "restored":
+                monkeypatch.setattr(wc.restore_guard, "outbound_block", lambda *a, **k: "restored")
+            else:
+                values = {"status": "revoked"} if change == "revoked" else {"write_consent_at": None}
+                with session_factory()() as s:
+                    s.execute(update(Connection).where(Connection.client_id == cid).values(**values))
+                    s.commit()
+            return super().webmaster_sitemap_listed(token, host_id, tail, sitemap_url)
+
+    api = Losing()
+    counts = collect(gw, api)
+    assert counts[counter] == 1 and "listed_sitemaps" in api.names() and "submit" not in api.names()
+    assert state(db, cid).attempted_at is None and not journal(db, cid, "webmaster.sitemap_submit")
+
+
+def test_time_ran_out_before_the_lists_sends_nothing_and_keeps_the_day(web, db, gw, monkeypatch):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    seen = []
+
+    def late(self, db):
+        seen.append(1)
+        self.budget = SimpleNamespace(check=lambda: (_ for _ in ()).throw(wc.ClientTimeout()))
+
+    monkeypatch.setattr(wc.ClientRun, "_blocked", late)
+    api = FakeWm()
+    counts = collect(gw, api)
+    assert seen, counts
+    assert counts["client_timeout"] == 1 and not [n for n in api.names() if n in (*LISTS, "submit")]
+    assert state(db, cid).attempted_at is None and state(db, cid).submit_status is None
+
+
+def test_refused_list_is_named_as_an_answer(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    refusal = ApiError("unavailable", status=404)
+    refusal.error_code = "RESOURCE_NOT_FOUND"
+    api.fail["listed_sitemaps"] = refusal
+    counts = collect(gw, api)
+    assert counts["sitemap_list_error"] == 1 and counts["sitemap_list_http_not_found"] == 1
+    assert counts["sitemap_list_code_resource_not_found"] == 1 and counts["sitemap_list_no_answer"] == 0
+
+
 def test_unreadable_sitemap_lists_do_not_stop_the_submit(web, db, gw):
     """Списки не прочитались: это не ответ «карты нет» и не повод молчать, карта отправляется, сбой виден счетчиком."""
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
@@ -1291,7 +1361,7 @@ def test_429_or_dead_token_on_the_lists_stops_before_the_submit(web, db, gw, rea
     counts = collect(gw, api, clock=lambda: t0)
     assert counts[stopped] == 1 and "submit" not in api.names() and "listed_sitemaps" not in api.names()
     row = state(db, cid)
-    assert row.submit_status == ("permission_missing" if read_only else code)
+    assert row.submit_status is None and row.attempted_at is None  # не отправляли: попытка дня не потрачена
     assert row.retry_after_at == (t0 + timedelta(seconds=900) if code == "rate_limited" else None)
     assert not journal(db, cid, "webmaster.sitemap_submit")
 
@@ -1850,7 +1920,6 @@ def test_baseline_capture_skips_a_frozen_webmaster_source(web, db, gw):
 
 
 def test_history_stalled_applies_only_to_webmaster_sources_without_period(web, db, gw):
-    from types import SimpleNamespace
 
     from echo_api import site_health as sh
 

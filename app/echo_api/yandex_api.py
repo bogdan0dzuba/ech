@@ -232,8 +232,9 @@ class ApiError(RuntimeError):
     пропускают, читает только проба методов Вебмастера (webmaster_probe).
     Еще один вид: у bad_response вклада статей причина из списка WHY (article_contribution): числа отчета не сошлись,
     goals значит непонятный ответ о целях.
-    status и error_code: HTTP-статус ответа и код ошибки Яндекса из белого списка (у 5xx любого вызова с записью и у
-    отправки Sitemap); сборщик выводит их в итог, иначе отказ Яндекса не отличить от «Яндекс не отвечает»."""
+    status и error_code: HTTP-статус ответа и код ошибки Яндекса из белого списка (у 5xx любого вызова через _http_call,
+    у отправки Sitemap и чтения списков карт); сборщик выводит их в итог, иначе отказ Яндекса не
+    отличить от «Яндекс не отвечает»."""
 
     def __init__(self, code, retry_after=None, detail=None, status=None):
         super().__init__(code)
@@ -1034,7 +1035,13 @@ class YandexApi:
         sitemap_url) по открытым клиентам API, живьем не проверен; непонятный ответ это bad_response, а не «нет»."""
         if tail not in SITEMAP_LISTS:
             raise ValueError("tail")
-        rows = self._wm_get(token, host_id, tail, {"limit": 100}).get("sitemaps")
+        url = self._wm_url(token, host_id, tail) + "?limit=100"
+        status, data = self._write_call("GET", url, token)
+        try:
+            rows = self._wm_data(status, data).get("sitemaps")
+        except ApiError as e:
+            e.status, e.error_code = status, _error_code(data)
+            raise
         if not isinstance(rows, list):
             raise ApiError("bad_response")
         return any(isinstance(r, dict) and r.get("sitemap_url") == sitemap_url for r in rows)

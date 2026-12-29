@@ -108,6 +108,8 @@ def test_sitemap_listed_does_not_take_a_strange_answer_for_no(reply, code):
     with pytest.raises(ApiError) as e:
         api.webmaster_sitemap_listed("T", HOST, "sitemaps", "https://example.ru/sitemap.xml")
     assert e.value.code == code
+    if reply[0] != 200:  # по статусу итог сбора отличает отказ от «ответа не было»
+        assert (e.value.status, e.value.error_code) == (reply[0], reply[1].get("error_code"))
 
 
 def test_sitemap_listed_refuses_another_path_before_any_request():

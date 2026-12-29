@@ -14,10 +14,11 @@
   каждому виду, выключатель ECHO_WM_DETAILS=off: события страниц с причиной исключения (events), образцы внешних ссылок
   (links_samples) и число внешних ссылок по дням (links_history); коды проблем диагностики (kind diagnostics) пишет
   источник diagnostics из того же ответа без лишнего вызова. Счетчики details_* без значений и адресов;
-- sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
-  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только с правом webmaster:verify и если клиент,
-  давший доступ по ссылке, не выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту и
-  при запрете после восстановления базы (`restore_guard`) не отправляет;
+- sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если ее нет в списках Вебмастера
+  (такая карта получает итог known) и она изменилась, не отправлялась или прошлая отправка не удалась, не чаще
+  раза в сутки (webmaster_sitemap), только с правом webmaster:verify и если клиент, давший доступ по ссылке, не
+  выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту и при запрете
+  после восстановления базы (`restore_guard`) не отправляет;
 - probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
   (webmaster_probe): статус и код Яндекса по каждому методу в строку итога (p_*), без текстов, адресов и токена;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
@@ -813,73 +814,83 @@ class ClientRun:
                 self.counts["sitemap_" + why] += 1
                 if action != "submit":
                     return
-                if service_hold.is_held(db, self.client_id):  # чтение разрешено и на легкой ступени, запись нет
-                    self.counts["sitemap_hold"] += 1
+                blocked = self._blocked(db)
+                if blocked not in (None, "permission_missing"):  # без права на запись списки прочитать можно
+                    self.counts["sitemap_" + blocked] += 1
                     return
-                if restore_guard.outbound_block(db) is not None:  # база из копии: доступ могли отозвать после нее
-                    self.counts["sitemap_restore_hold"] += 1
+            if self._known(found.url):
+                with self.factory() as db:
+                    sm.finish(db, self.client_id, "known", found.digest)
+                    db.commit()
+                return
+            with self.factory() as db:  # пока читали списки, доступ могли отозвать: проверяем прямо перед записью
+                blocked = self._blocked(db)
+                if blocked is not None:
+                    self.counts["sitemap_" + blocked] += 1
+                    if blocked == "permission_missing":
+                        sm.mark_permission_missing(db, db.get(WmSync, self.client_id))
                     return
-                self.token()
-                conn = conns.get(db, self.client_id)
-                # пока шел прогон, Яндекс отключили или подключили другой аккаунт: согласие там уже не к нашему токену
-                if (conn is None or conn.status != "active"
-                        or wq.generation(db, self.client_id) != self._issued):
-                    self.counts["sitemap_connection_changed"] += 1
-                    return
-                allowed = sm.may_send(conn)
-                if not allowed:
-                    sm.mark_permission_missing(db, row)
-                    self.counts["sitemap_permission_missing"] += 1
-                    if "webmaster:hostinfo" not in conn.scopes.split():
-                        return
-                elif not sm.claim(db, self.client_id, at):
+                if not sm.claim(db, self.client_id, at):
                     self.counts["sitemap_daily_limit"] += 1
                     return
-            self._submit(found, why, allowed)
+            self._submit(found, why)
+
+    def _blocked(self, db: Session) -> str | None:
+        """Почему сейчас нельзя писать в Вебмастер клиента (хвост счетчика sitemap_*); None: можно."""
+        if service_hold.is_held(db, self.client_id):  # чтение разрешено и на легкой ступени, запись нет
+            return "hold"
+        if restore_guard.outbound_block(db) is not None:  # база из копии: доступ могли отозвать после нее
+            return "restore_hold"
+        self.token()
+        conn = conns.get(db, self.client_id)
+        # пока шел прогон, Яндекс отключили или подключили другой аккаунт: согласие там уже не к нашему токену
+        if conn is None or conn.status != "active" or wq.generation(db, self.client_id) != self._issued:
+            return "connection_changed"
+        return None if sm.may_send(conn) else "permission_missing"
 
     def _known(self, url: str) -> bool:
         """Знает ли Вебмастер эту карту (чтение списков, в аккаунте клиента ничего не меняется). Сбой чтения списка не
-        ответ «нет»: он виден счетчиком, карта отправляется как раньше. 429 и отвергнутый токен уходят вызывающему."""
+        ответ «нет»: он виден счетчиком, карта отправляется как раньше. 429 и отвергнутый токен останавливают клиента,
+        состояние отправки и суточный предел при этом не трогаются: мы ничего не отправляли."""
         for tail, name in (("user-added-sitemaps", "added"), ("sitemaps", "found")):
+            self.budget.check()
             try:
                 if self.api.webmaster_sitemap_listed(self.token(), self.host_id, tail, url):
                     self.counts["sitemap_known_" + name] += 1
                     return True
             except ApiError as e:
-                self.counts["sitemap_list_" + CODE_MAP.get(e.code, "error")] += 1
+                code = self._refusal(e)
+                self.counts["sitemap_list_" + code] += 1
                 self._reply("sitemap_list", e)
-                if e.code in ("rate_limited", "token_rejected"):
-                    raise
+                if code == "rate_limited":
+                    self._hold(e.retry_after)
+                if code in ("rate_limited", "token_rejected"):
+                    self._stop = code
+                    raise Stop(self._stop) from None
         return False
 
-    def _submit(self, found: sm.Sitemap, why: str, allowed: bool) -> None:
-        """Карту, которую Вебмастер уже знает, не отправляем. allowed=False: права на запись нет, только сверка."""
-        status, wait, sent = "ok", None, False
+    @staticmethod
+    def _refusal(e: ApiError) -> str:
+        """Код сбоя. Яндекс ответил отказом: это не «не отвечает», и ждать его восстановления незачем."""
+        if e.code == "unavailable" and e.status is not None and e.status < 500:
+            return "error"
+        return CODE_MAP.get(e.code, "error")
+
+    def _submit(self, found: sm.Sitemap, why: str) -> None:
+        status, wait = "ok", None
         try:
-            if self._known(found.url):
-                status = "known"
-            elif not allowed:
-                return
-            else:
-                sent = True
-                self.api.webmaster_submit_sitemap(self.token(), self.host_id, found.url)
+            self.api.webmaster_submit_sitemap(self.token(), self.host_id, found.url)
         except ApiError as e:
-            status = CODE_MAP.get(e.code, "error")
+            status = self._refusal(e)
             wait = e.retry_after if e.code == "rate_limited" else None
-            # Яндекс ответил отказом: это не «не отвечает», и ждать его восстановления незачем
-            if e.code == "unavailable" and e.status is not None and e.status < 500:
-                status = "error"
-            if sent:
-                self._detail("sitemap_submit_" + status, e)
-                self._reply("sitemap_submit", e)
-        if allowed or status == "known":  # без права на запись сбой сверки прежнего состояния не меняет
-            with self.factory() as db:
-                sm.finish(db, self.client_id, status, found.digest, self.clock())
-                db.commit()
-        if sent:  # журнал клиента только о настоящей записи в его аккаунт
-            self._journal("webmaster.sitemap_submit", {"result": status, "reason": why, "urls": found.count},
-                          found.digest[:12])
-            self.counts["sitemap_submit_" + status] += 1
+            self._detail("sitemap_submit_" + status, e)
+            self._reply("sitemap_submit", e)
+        with self.factory() as db:
+            sm.finish(db, self.client_id, status, found.digest, self.clock())
+            db.commit()
+        self._journal("webmaster.sitemap_submit", {"result": status, "reason": why, "urls": found.count},
+                      found.digest[:12])
+        self.counts["sitemap_submit_" + status] += 1
         if status == "rate_limited":
             self._hold(wait)
             self._stop = "rate_limited"
@@ -889,8 +900,9 @@ class ClientRun:
             raise Stop(self._stop)
 
     def _reply(self, prefix: str, e: ApiError) -> None:
-        """Чем ответил Яндекс на отправку: счетчики «<префикс>_http_<слово>» и «<префикс>_code_<код ошибки>», без
-        значений и тел ответов. Нет статуса у unavailable: ответа не было (сеть, тайм-аут)."""
+        """Чем ответил Яндекс на отправку или чтение списка карт: счетчики «<префикс>_http_<слово>» и
+        «<префикс>_code_<код ошибки>», без значений и тел ответов. Нет статуса у unavailable: ответа не было
+        (сеть, тайм-аут)."""
         if e.status is not None:
             word = HTTP_WORDS.get(e.status) or {3: "redirect", 5: "server"}.get(e.status // 100, "other")
             self.counts[prefix + "_http_" + word] += 1

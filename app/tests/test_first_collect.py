@@ -473,7 +473,8 @@ def test_job_repeats_failed_expensive_reads_but_not_successful_ones(web, db, gw,
     from test_metrika_collect import make_client
     other = make_client(db, n=2, token="TOKEN-B")
     for kind in ("events", "links_samples", "links_history"):  # чужой сбой паузу этого клиента не снимает
-        db.add(WmSnapshot(client_id=other, kind=kind, host_id=HOST, status="error", error="forbidden", attempted_at=now()))
+        db.add(WmSnapshot(client_id=other, kind=kind, host_id=HOST, status="error", error="forbidden",
+                          attempted_at=now()))
     db.commit()
     api = FullWm()
 

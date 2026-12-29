@@ -32,6 +32,7 @@ from echo_api import (
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
+from echo_api.domain_names import shown_host
 from echo_api.google_api import ApiError as GoogleApiError
 from echo_api.google_api import GoogleApi, get_google_api
 from echo_api.google_oauth import get_google_gateway
@@ -485,7 +486,7 @@ def test_cyrillic_domain_is_shown_in_letters(web, staff, phone):
     headers = create(web, "окна.рф")
     got = seen(phone, issue(web, headers, "xn--80atjc.xn--p1ai"))
     assert (got["domain"], got["name"]) == ("xn--80atjc.xn--p1ai", "окна.рф")
-    assert invites.readable("localhost") == "localhost"
+    assert shown_host("localhost") == "localhost"
 
 
 def test_link_stops_when_the_site_domain_changes(web, staff, phone):

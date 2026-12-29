@@ -397,41 +397,58 @@ def site_queries(cdir: Path, today: dt.date) -> tuple[str, str, list[tuple[str, 
 
 def last_snapshot(cdir: Path) -> tuple[Path | None, dict, list]:
     """Последний снимок клиента, в котором есть запросы: файл, шапка, строки. Нет такого: пусто."""
+    return next(iter(recent_snapshots(cdir)), (None, {}, []))
+
+
+def recent_snapshots(cdir: Path) -> list[tuple[Path, dict, list]]:
+    """Снимки с запросами от новых к старым: последний и те, что старше его меньше чем на FRESH_DAYS дней, того же
+    региона. Замер это до 30 фраз: по одному последнему замер отраслей стирал бы числа всех остальных тем (#1879)."""
+    out: list = []
     for path in reversed(snapshots(cdir)):
         head, rows = read_snapshot(path)
-        if rows:
-            return path, head, rows
-    return None, {}, []
+        day = dt.date.fromisoformat(SNAP_RE.fullmatch(path.name).group(1))
+        if out and (newest - day).days >= FRESH_DAYS:
+            break
+        if rows and (not out or head.get("region") == out[0][1].get("region")):
+            newest = newest if out else day
+            out.append((path, head, rows))
+    return out
 
 
 def client_rows(cdir: Path) -> tuple[dict, list]:
-    return last_snapshot(cdir)[1:]
+    """Шапка последнего снимка и запросы всех свежих. Запрос, который есть в новом снимке, из прежнего не берется."""
+    found = recent_snapshots(cdir)
+    out, seen = [], set()
+    for _, _, rows in found:
+        out += [r for r in rows if r[1] not in seen]
+        seen |= {phrase for kind, phrase, _ in rows if kind != "similar"}  # похожие не читает никто: число они не заменяют
+    return found[0][1] if found else {}, out
 
 
 def demands(cdir: Path, queries: list[str]) -> list[dict | None]:
     """Спрос по каждой теме для карточки (docs/STRATEGY.md, раздел 4). Число берется у запроса, в котором все слова те же, а
     различаются окончания, порядок и дефис. Тема вида «запрос людей: уточнение» получает число запроса до двоеточия, если в
-    нем не меньше двух слов. Чей это запрос, видно в поле phrase. Просто близкий запрос числа не дает: тогда None."""
-    path, head, rows = last_snapshot(cdir)
-    if path is None:
-        return [None] * len(queries)
+    нем не меньше двух слов. Чей это запрос, видно в поле phrase. Просто близкий запрос числа не дает: тогда None.
+    Снимков несколько: число из самого нового, где запрос есть, дата и файл в карточке от него же."""
     best: dict = {}
-    for kind, phrase, count in rows:
-        if kind != "similar" and (words := _words(phrase)) and (words not in best or count > best[words][1]):
-            best[words] = (phrase, count)
-    checked = head.get("checked_at", "")
-    base = {"month": checked[:7], "region": head.get("region"), "checked_at": checked, "source": "wordstat",
-            "snapshot": f"content/{cdir.name}/wordstat/{path.name}@sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"}
+    for path, head, rows in recent_snapshots(cdir):
+        here: dict = {}
+        for kind, phrase, count in rows:
+            if kind != "similar" and (words := _words(phrase)) and (words not in here or count > here[words]["count"]):
+                here[words] = {"count": count, "phrase": phrase}
+        checked = head.get("checked_at", "")
+        base = {"month": checked[:7], "region": head.get("region"), "checked_at": checked, "source": "wordstat",
+                "snapshot": f"content/{cdir.name}/wordstat/{path.name}@sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"}
+        best = {words: {**hit, **base} for words, hit in here.items()} | best
     out = []
     for query in queries:
         lead = _words(query.partition(":")[0])
-        hit = best.get(_words(query)) or (best.get(lead) if len(lead) > 1 else None)
-        out.append({"count": hit[1], "phrase": hit[0], **base} if hit else None)
+        out.append(best.get(_words(query)) or (best.get(lead) if len(lead) > 1 else None))
     return out
 
 
 def topic_keys(cdir: Path, queries: list[tuple[str, str]]) -> list[list[str]]:
-    """Близкие запросы людей к каждой теме (запрос, отрасль или пусто) из последнего снимка, без чисел."""
+    """Близкие запросы людей к каждой теме (запрос, отрасль или пусто) из свежих снимков, без чисел."""
     _, rows = client_rows(cdir)
     return [[phrase for phrase, _ in related(q, rows, segment=s)] if rows else [] for q, s in queries]
 

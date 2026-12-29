@@ -438,8 +438,8 @@ class DemandTests(unittest.TestCase):
         self.cdir = Path(tmp.name) / "client-a"
         (self.cdir / "wordstat").mkdir(parents=True)
 
-    def snap(self, name, *rows):
-        head = "# checked_at=2026-12-22\n# region=Россия\n"
+    def snap(self, name, *rows, region="Россия"):
+        head = f"# checked_at={'2026-12-22' if name > '2026-12-20' else name[:10]}\n# region={region}\n"
         (self.cdir / "wordstat" / name).write_text(head + "".join("%s\t%s\t%d\n" % r for r in rows), encoding="utf-8")
 
     def counts(self, *queries):
@@ -464,6 +464,27 @@ class DemandTests(unittest.TestCase):
         self.assertEqual(wk.demands(self.cdir, ["ремонт котлов"]), [{
             "count": 0, "phrase": "ремонт котлов", "month": "2026-12", "region": "Россия", "checked_at": "2026-12-22", "source": "wordstat",
             "snapshot": "content/client-a/wordstat/2026-12-22.tsv@sha256:" + hashlib.sha256(data).hexdigest()}])
+
+    def test_other_fresh_snapshots_are_not_lost(self):
+        """29.12: замер по отраслям стал последним, и у остальных тем числа пропали бы (#1879)."""
+        self.snap("2026-11-01.tsv", ("top", "замена труб", 7))
+        self.snap("2026-12-05.tsv", ("top", "ремонт котла", 900), ("top", "чистка котлов", 40), ("top", "замена насоса", 6))
+        self.snap("2026-12-22.tsv", ("top", "ремонт котлов", 300), ("similar", "замена насоса", 5))
+        self.assertEqual(self.counts("ремонт котлов", "чистка котлов", "замена насоса", "замена труб"), [300, 40, 6, None])
+        old = wk.demands(self.cdir, ["чистка котлов"])[0]
+        self.assertEqual((old["checked_at"], old["snapshot"].split("@")[0]), ("2026-12-05", "content/client-a/wordstat/2026-12-05.tsv"))
+        head, rows = wk.client_rows(self.cdir)
+        self.assertEqual((head["checked_at"], [r for r in rows if r[1] == "замена насоса"]),
+                         ("2026-12-22", [("similar", "замена насоса", 5), ("top", "замена насоса", 6)]))
+        self.assertEqual(wk.last_snapshot(self.cdir)[0].name, "2026-12-22.tsv")
+
+    def test_age_border_and_other_region(self):
+        self.snap("2026-12-22.tsv", ("top", "ремонт котлов", 300))
+        for name, region, found in (("2026-11-24.tsv", "Россия", None), ("2026-11-25.tsv", "Россия", 7), ("2026-11-25.tsv", "Москва", None)):
+            with self.subTest(name=name, region=region):
+                self.snap(name, ("top", "замена труб", 7), region=region)
+                self.assertEqual(self.counts("замена труб"), [found])
+                (self.cdir / "wordstat" / name).unlink()
 
     def test_words_that_only_look_alike(self):
         self.snap("2026-12-22.tsv", ("top", "шкаф купе", 900), ("top", "курсы c", 50), ("top", "котлы", 8000))

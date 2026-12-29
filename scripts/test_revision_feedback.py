@@ -82,6 +82,7 @@ class Parse(unittest.TestCase):
         self.assertLessEqual(set(rf.CODE_POINT), set(rf.GUIDANCE))
         self.assertLessEqual(set(rf.CODE_POINT.values()), set(rf.POINTS))
         self.assertEqual(rf.CODE_POINT["no_own_value"], 1)
+        self.assertEqual(rf.CODE_POINT["no_own_link"], 1)
 
 
 class FakeGitHub(rf.GitHub):

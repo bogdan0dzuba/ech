@@ -17,6 +17,9 @@ DEPTH = 5  # уровней вложенности в названии
 NAMES = ("статьи", "полезные статьи", "блог", "articles", "blog")
 SLUGS = ("stati", "statyi", "statii", "poleznye-stati", "poleznye-statyi", "articles", "blog")
 WORDS = frozenset({"статьи", "блог", "articles", "blog"})
+# рубрика страниц под отрасли (docs/STRATEGY.md, раздел 5а): заводит ее человек, наши права рубрик не создают
+SEGMENT_NAMES = ("отрасли", "по отраслям", "решения по отраслям", "отраслевые решения", "для кого", "industries")
+SEGMENT_SLUGS = ("otrasli", "po-otraslyam", "resheniya-po-otraslyam", "otraslevye-resheniya", "dlya-kogo", "industries")
 _BAD = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
@@ -63,6 +66,12 @@ def pick(sections: list[dict]) -> int | None:
         return exact[0][2]
     similar = [s["id"] for s in sections if WORDS & set(re.findall(r"\w+", s["name"].lower()))]
     return similar[0] if len(similar) == 1 else None
+
+
+def pick_segment(sections: list[dict]) -> int | None:
+    """id рубрики для страниц под отрасли: точное название или адрес и ровно одна такая на сайте."""
+    found = [s["id"] for s in sections if s["name"].lower() in SEGMENT_NAMES or s["slug"] in SEGMENT_SLUGS]
+    return found[0] if len(found) == 1 else None
 
 
 def shown(sections: list[dict]) -> list[dict]:

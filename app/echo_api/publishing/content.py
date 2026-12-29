@@ -119,6 +119,7 @@ class ImportedArticle:
     body_md: str = ""    # текст статьи после front matter, как в файле (каналы, где тело уходит в markdown)
     media: tuple[ImportedMedia, ...] = field(default_factory=tuple)  # картинки версии (Issue #806)
     ymyl: str = ""       # категория карточки; автоматически принимается только «нет», пусто решает клиент
+    segment: str = ""    # отрасль покупателя, если это страница под отрасль (docs/STRATEGY.md, раздел 5а)
 
     def __post_init__(self):
         if not SLUG_RE.match(self.slug) or len(self.slug) > MAX_SLUG:
@@ -183,7 +184,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art = Article(id=uuid.uuid4(), client_id=client_id, slug=item.slug, title=item.title, html=item.html,
                       body_md=item.body_md,
                       html_sha256=sha256_text(item.html), content_sha256=item.content_sha256, status="in_review", brief_sha=item.brief_sha,
-                      meta_description=item.meta_description,
+                      meta_description=item.meta_description, segment=item.segment,
                       pr_number=item.pr_number, merge_sha=item.merge_sha, source="import",
                       publish_after=item.publish_after, created_at=now,
                       updated_at=now)
@@ -214,7 +215,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.title, art.html, art.content_sha256 = item.title, item.html, item.content_sha256
         art.body_md = item.body_md
         _put_media(db, client_id, art.id, item.media, now)
-        art.meta_description = item.meta_description
+        art.meta_description, art.segment = item.meta_description, item.segment
         art.html_sha256 = sha256_text(item.html)
         art.brief_sha, art.pr_number, art.merge_sha = item.brief_sha, item.pr_number, item.merge_sha
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None

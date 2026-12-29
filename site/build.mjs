@@ -33,7 +33,8 @@ const industries = textPages.filter((p) => p.industry);
 for (const p of industries) p.body = html`${p.body}${industryExtra(p, industries)}`;
 const industriesIndex = industriesPage(industries);
 
-const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, readAlso(posts, i))), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), industriesIndex, ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const also = readAlso(posts);
+const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, also[i])), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), industriesIndex, ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
 
 // Текстовая страница не занимает адрес страницы из кода и не ложится поверх файлов сайта
 for (const t of textPages) {

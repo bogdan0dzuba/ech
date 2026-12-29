@@ -109,6 +109,11 @@ class ArticleCard(Base):
         c = codes(self.r.run())
         self.assertGreaterEqual(c.count("card-format"), 5)
 
+    def test_segment_is_optional_and_short(self):
+        for value, want in (("логистика", []), ("я" * 60, []), ("я" * 61, ["card-format"]), ("<b>", ["card-format"])):
+            self.r.art(meta=card(segment=value))
+            self.assertEqual(codes(self.r.run()), want, value)
+
     def test_demand_with_wordstat_ok(self):
         self.r.art(meta=card(demand="1 200, Вордстат, Россия, 30 дней, 09.12.2026"))
         self.assertEqual(codes(self.r.run()), [])
@@ -359,6 +364,50 @@ class Review(Base):
         f = self.r.run()
         self.assertEqual(codes(f), [])
         self.assertEqual(codes(f, "review").count("no-source-phrase"), 3)
+
+
+class OwnLinks(Base):
+    """Ссылки статьи на страницы своего сайта (Issue #1880): замечания проверяющему, не блок."""
+    PAGES = "# url\ttitle\th1\nhttps://www.acme.example/uslugi/\tУслуги\tУслуги\nhttps://acme.example/%D0%B0/\tА\tА\n"
+
+    def said(self, link, pages=PAGES, brief=BRIEF):
+        self.r.client("acme", brief)
+        self.r.write("site-pages.tsv", pages)
+        self.r.art(body=GOOD_BODY + f"\n{link}\n")
+        found = self.r.run()
+        self.assertFalse([x for x in codes(found) if x.startswith("own-link")])
+        return [x for x in codes(found, "review") if x.startswith("own-link")]
+
+    def test_domain_with_www_in_brief_is_the_same_site(self):
+        brief = BRIEF.replace("acme.example", "www.acme.example")
+        self.assertNotEqual(brief, BRIEF)
+        self.assertEqual(self.said("[у](https://acme.example/uslugi/)", brief=brief), [])
+
+    def test_known_page_in_any_spelling_is_fine(self):
+        for url in ("https://acme.example/uslugi/", "http://WWW.acme.example/uslugi?a=1#forma", "https://acme.example/а/"):
+            with self.subTest(url=url):
+                self.assertEqual(self.said(f"[услуги]({url})"), [])
+
+    def test_missing_unknown_and_relative(self):
+        self.assertEqual(self.said("без ссылки"), ["own-link-none"])
+        self.assertEqual(self.said("[чужое](https://other.example/) [обман](https://notacme.example/uslugi/)"), ["own-link-none"])
+        self.assertEqual(self.said("## Источники\n\n- [у](https://acme.example/uslugi/), проверено 03.12.2026"), ["own-link-none"])
+        self.assertEqual(self.said("[нет](https://acme.example/net/) [нет](https://acme.example/net/)"), ["own-link-unknown"])
+        self.assertEqual(self.said("[услуги](/uslugi/)"), ["own-link-relative"])
+
+    def test_no_list_or_no_domain_says_nothing(self):
+        self.assertEqual(self.said("без ссылки", pages="# нет списка страниц\n"), [])
+        self.assertEqual(self.said("без ссылки", brief=BRIEF.replace("domain:", "")), [])
+
+    def test_link_trial_leaves_only_the_home_page(self):
+        pages = ca.LINKS_HOME_MARK + "\n" + self.PAGES + "https://acme.example/\tГлавная\tГлавная\n"
+        self.assertEqual(self.said("[г](https://acme.example/#forma)", pages), [])
+        self.assertEqual(self.said("[у](https://acme.example/uslugi/)", pages), ["own-link-trial"])
+        src = "[г](https://acme.example/)\n\n## Источники\n\n- [%s](%s), проверено 13.12.2026"
+        self.assertEqual(self.said(src % ("К", "https://acme.example/uslugi/"), pages), ["own-link-trial"])
+        self.assertEqual(self.said(src % ("Г", "https://acme.example/"), pages), [])
+        src = (Path(ca.__file__).parents[1] / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
+        self.assertIn(f'LINKS_HOME_MARK = "{ca.LINKS_HOME_MARK}"', src)
 
 
 class LinkSchemes(Base):
@@ -2763,13 +2812,15 @@ class ManyArticles(Base):
                 met.update(code for _, code in want)
         self.assertEqual(set(met), {"query-conflict", "query-similar", "text-duplicate", "text-similar"})  # случай не пустой
 
-    def test_each_text_and_brief_is_read_once(self):
+    def test_each_text_page_and_brief_is_read_once(self):
         self.fill(12)
         real, brief = ca.money_values, (self.r.content / "acme" / "brief-public.md").read_text(encoding="utf-8")
         seen = []
         with mock.patch.object(ca, "shingles", side_effect=ca.shingles) as cut, \
+                mock.patch.object(ca, "page_key", side_effect=ca.page_key) as pages, \
                 mock.patch.object(ca, "money_values", side_effect=lambda text: seen.append(text) or real(text)):
             self.r.run()
+        self.assertEqual(pages.call_count, 12)  # страниц сайта 12, своих ссылок в текстах нет
         self.assertEqual(cut.call_count, 12)
         self.assertEqual(sum(brief in text for text in seen), 1)
 

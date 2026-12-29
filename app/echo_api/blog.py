@@ -564,7 +564,7 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
         items.append({"slug": art.slug, "title": art.title, "description": art.meta_description or "",
                       "date": _moscow_day(pub.published_at) or _moscow_day(pub.attempt_started_at)
                       or _moscow_day(art.publish_after),
-                      "html": art.html, "sha256": art.content_sha256})
+                      "html": art.html, "sha256": art.content_sha256, "segment": art.segment})
     return {"schema": 1, "state": "ready", "client_id": client.slug, "items": items, "skipped": skipped}, 0
 
 

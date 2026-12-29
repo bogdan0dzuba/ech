@@ -17,16 +17,16 @@ down_revision: Union[str, Sequence[str], None] = '0169'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-COLUMNS = ('site_visits_rest', 'site_leads_rest')
-
 
 def upgrade() -> None:
-    for name in COLUMNS:
-        op.add_column('article_window', sa.Column(name, sa.BigInteger(), nullable=True))
-        op.add_column('article_day', sa.Column(name, sa.BigInteger(), nullable=True))
+    op.add_column('article_window', sa.Column('site_visits_rest', sa.BigInteger(), nullable=True))
+    op.add_column('article_window', sa.Column('site_leads_rest', sa.BigInteger(), nullable=True))
+    op.add_column('article_day', sa.Column('site_visits_rest', sa.BigInteger(), nullable=True))
+    op.add_column('article_day', sa.Column('site_leads_rest', sa.BigInteger(), nullable=True))
 
 
 def downgrade() -> None:
-    for name in COLUMNS:
-        op.drop_column('article_day', name)
-        op.drop_column('article_window', name)
+    op.drop_column('article_day', 'site_leads_rest')
+    op.drop_column('article_day', 'site_visits_rest')
+    op.drop_column('article_window', 'site_leads_rest')
+    op.drop_column('article_window', 'site_visits_rest')

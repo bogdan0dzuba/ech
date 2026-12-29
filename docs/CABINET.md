@@ -2183,6 +2183,11 @@ GA4: текущий день;
   approve: `{items: [{id, preview_sha}]}` до 300, все или ничего;
   reject и rollback: `{ids}`.
   Ответ это раздел целиком, отказ `{"error": код}`.
+- **GET /api/admin/engine** (Issue #1100, `admin_engine_routes.py`, только super_admin): «Состояние движка», одни счетчики по платформе.
+  `clients` (`total`, `deleted`, `failed`), `connections` (Яндекс и Google по статусам), `site` (состояния `publish_connection` и `no_site`;
+  формат, который подтверждает клиент, считается ходом клиента), `channels`, `channels_broken`, `sources` (Метрика, Вебмастер, Search Console, GA4, скорость;
+  у Google только состояние сбора: чисел, периода и даты нет, решение 110), `publications` (статусы, `publisher`, `restore_check`, `alerts_overdue`: недоставленные старше часа),
+  `attention` (счетчики очереди «Ждет решения»), `jobs` (`known`, `total`, `last_run_at` прогона `echo-notify`, `failing` с `overdue`, `silent`).
 - **GET /api/admin/clients/{id}/page-edit; POST .../read, /proposals, /links, /links/proposals, /links/auto, /links/approve, /{edit}/approve, /reject, /rollback, /check**
   Что делает: правка страниц клиента сотрудником (решение 1404, docs/PAGE-EDIT.md, раздел 4а), раздел «clients», `no-store`.
   Тела, ответы и отказы как у `/api/site/page-edit`.

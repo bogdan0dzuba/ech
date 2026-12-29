@@ -194,16 +194,22 @@ def _fresh(db, client_id, keys) -> bool:
 
 def tried(db, client_id, read: str) -> bool:
     """Для кнопки «Проверить права» (read: ok или pending, что она сейчас прочитала): нужен ли еще один сбор Вебмастера.
-    Нет, если он уже ждет или идет, либо сводку того же сайта меньше RECENT_OK назад пробовали и с тех пор ничего не
-    изменилось: она записана удачно, не записалась из-за нашего сбоя или срока, а при pending и «данных еще нет».
-    Иначе показатель, который падает стабильно, заставлял бы каждое нажатие читать все заново (#844). Любой другой сбой
-    сводки (права, связь, токен, лимит) не в счет: кнопка только что прочитала ее, значит это прошло."""
-    if collecting_keys(client_id).issuperset(KEYS["webmaster"]):
+    Нет, если он уже ждет, идет и сводку еще не записал, либо сводку того же сайта меньше RECENT_OK назад пробовали и с
+    тех пор ничего не изменилось: она записана удачно, не записалась из-за нашего сбоя или срока, а при pending и
+    «данных еще нет». Записанную сводку идущего задания судим по ее сайту и коду: его шаг Вебмастера мог уже получить
+    отказ, а само задание еще читает Google и числа по дням. Иначе показатель, который падает стабильно, заставлял бы
+    каждое нажатие читать все заново (#844). Любой другой сбой сводки (права, связь, токен, лимит) не в счет: кнопка
+    только что прочитала ее, значит это прошло."""
+    with _lock:
+        waits, runs = "webmaster" in _pending.get(client_id, ()), "webmaster" in _running.get(client_id, ())
+    if waits:
         return True
     calm = {"timeout", "error"} | (sh.WM_NOT_READY if read == "pending" else set())
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     row = db.get(SiteMetric, (client_id, "indexing"))
-    return (site is not None and row is not None and row.subject == sh.subject_of("indexing", site)
+    if row is None:
+        return runs
+    return (site is not None and row.subject == sh.subject_of("indexing", site)
             and (row.status == "ok" or row.error in calm)
             and row.attempted_at is not None and datetime.now(UTC) - row.attempted_at < RECENT_OK)
 

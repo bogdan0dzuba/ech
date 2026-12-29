@@ -509,3 +509,32 @@ def test_tried_looks_at_the_site_of_its_own_client(db, gw, on):
             select(Site).where(Site.client_id == cid))), status="ok", data={}, fetched_at=now(), attempted_at=now()))
     db.commit()
     assert all(fc.tried(db, cid, "ok") for cid in cids)
+
+
+def test_check_during_the_rest_of_a_refused_job_queues_a_new_one(web, db, gw, spy, wmfake, monkeypatch):
+    """Шаг Вебмастера уже получил отказ, задание еще читает числа по дням, клиент подтвердил права и нажал кнопку."""
+    from test_webmaster import ready, reset_limit
+
+    ready(web)
+    cid = client_of(web)
+    web.post("/api/site/webmaster/add", headers=H)
+    api = FakeWm()
+    api.verified = False
+    app.dependency_overrides[fc.get_deps] = lambda: Deps(gw, api)
+    fc.schedule(uuid.UUID(str(cid)), ("webmaster",), spy, Deps(gw, api))
+
+    def days(*args, **kwargs):
+        api.verified = True
+        wmfake.state = {"state": "VERIFIED", "uin": None, "method": "META_TAG", "fail_reason": None, "checked_at": None}
+        reset_limit(db)
+        assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "ok"
+        return Counter()
+
+    monkeypatch.setattr(fc.metric_days, "collect_client", days)
+    spy.run()
+    assert queued(cid) == {"webmaster"}
+    monkeypatch.setattr(fc.metric_days, "collect_client", lambda *args, **kwargs: Counter())
+    spy.run()
+    db.expire_all()
+    for key in fc.KEYS["webmaster"]:
+        assert db.get(SiteMetric, (uuid.UUID(str(cid)), key)).status == "ok", key

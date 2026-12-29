@@ -1,0 +1,321 @@
+"""Призыв клиента в конце поста (publishing/post_calls.py): что принимаем, куда ставим, что уходит. Без сети."""
+from datetime import timedelta
+
+import pytest
+from helpers import sign_in
+from notify_support import HEADERS, client_of
+from sqlalchemy import func, select, update
+from test_announce import BODY, DESC
+from test_article_announcements_api import MERGE, URL, actions, packet, sha, shown
+from test_crosspost import CHAT, World, article
+from test_publisher import SECRET, T0, consent, variant
+
+from echo_api.models import ArticleVariant, Client, Membership, PostCall, Publication, Site, now
+from echo_api.publishing import content, crosspost, post_calls
+from echo_api.publishing.announce import text_size, utf16
+from echo_api.publishing.marker import article_link
+
+SITE = "https://kuhni.ru"
+LINK = article_link(SITE + "/kitchen/", "tg", "0" * 24)
+CALL = "Вопросы можно задать в боте @kuhni_bot"
+MARK = "{{article_url}}"
+
+
+# ---------- что принимаем ----------
+
+
+@pytest.mark.parametrize("text", [
+    CALL, "Напишите нам в бот: https://t.me/kuhni_bot?start=post", "Поддержка: t.me/kuhni_help.",
+    "Подробности на kuhni.ru/kontakty/",
+    "Обсудить можно на blog.kuhni.ru", "Спросите в нашей группе vk.com/kuhni",
+    "Напишите нашему специалисту @kuhni_help"])
+def test_accepted_in_telegram(text):
+    assert post_calls.clean(text, "tg", SITE) == text
+
+
+@pytest.mark.parametrize("channel", ["tg", "vk", "threads"])
+@pytest.mark.parametrize("text", [
+    "Скидка 10% в боте t.me/kuhni_bot", "Промокод в боте", "Акция до пятницы", "Закажите кухню в боте",
+    "Купить можно в боте",
+    "Бесплатный замер в боте", "Кухни от 90 000 руб.", "Узнайте цену в боте", "Дешёвле, чем у других",
+    "Ски\u200bдка в боте",
+    "Мы лучшие, пишите в бот", "Оставьте заявку в боте", "Успейте написать в бот", "Подарок за сообщение",
+    "СКИДКИ в боте"])
+def test_sale_is_refused_everywhere(text, channel):
+    with pytest.raises(post_calls.CallError) as e:
+        post_calls.clean(text, channel, SITE)
+    assert e.value.code == "call_sale"
+
+
+@pytest.mark.parametrize("text", [
+    "Мы поможем с проектом, пишите", "Наша компания на связи", "Запишитесь на замер в боте"])
+def test_own_services_only_where_selling_is_allowed(text):
+    assert post_calls.clean(text, "vk", SITE) == text
+    for channel in ("tg", "threads"):
+        with pytest.raises(post_calls.CallError) as e:
+            post_calls.clean(text, channel, SITE)
+        assert e.value.code == "call_pitch"
+
+
+@pytest.mark.parametrize("text,code", [
+    ("   ", "call_empty"), ("...", "call_empty"), ("а" * 201, "call_long"), ("[бот](t.me/kuhni)", "call_symbols"),
+    ("Пишите {{article_url}}", "call_symbols"), ("Пишите **сюда**", "call_symbols"), ("Пишите\x00сюда", "call_symbols"),
+    ("Пишите на info@kuhni.ru", "call_contact"), ("Звоните +7 (900) 123-45-67", "call_contact"),
+    ("Пишите в https://t.me@evil.ru/x", "call_contact"), ("Пишите в t.me/a и t.me/b", "call_links"),
+    ("Пишите @kuhni_bot или t.me/kuhni", "call_links"), ("Пишите на evil.ru", "call_link"),
+    ("Пишите в t.me.evil.ru/x", "call_link"), ("Пишите в ftp://kuhni.ru/x", "call_link"),
+    ("Пишите в notkuhni.ru", "call_link")])
+def test_refused_with_a_reason(text, code):
+    with pytest.raises(post_calls.CallError) as e:
+        post_calls.clean(text, "tg", SITE)
+    assert e.value.code == code
+
+
+def test_name_with_at_sign_only_in_telegram():
+    for channel in ("vk", "threads"):
+        with pytest.raises(post_calls.CallError) as e:
+            post_calls.clean(CALL, channel, SITE)
+        assert e.value.code == "call_mention"
+    assert post_calls.clean("Пишите: t.me/kuhni_bot", "vk", SITE)
+
+
+def test_text_becomes_one_plain_line():
+    assert post_calls.clean("- Пишите\n\n  в бот\u202e @kuhni_bot ", "tg", SITE) == "Пишите в бот @kuhni_bot"
+
+
+def test_own_site_in_cyrillic():
+    assert post_calls.clean("Ответим на окна.рф", "tg", "https://xn--80atjc.xn--p1ai")
+
+
+# ---------- куда ставим ----------
+
+
+FACT = "Высоту верхних шкафов считают от столешницы, а не от пола. " * 4
+
+
+@pytest.mark.parametrize("body,want", [
+    (FACT + "\n\n[Читать статью](" + MARK + ")", FACT.strip() + "\n\n" + CALL + "\n\n[Читать статью](" + MARK + ")"),
+    (FACT + "\nЧитать статью: " + MARK, FACT + "\n\n" + CALL + "\n\nЧитать статью: " + MARK),
+    ("Разбор: " + MARK + "\n\n" + FACT, "Разбор: " + MARK + "\n\n" + FACT.strip() + "\n\n" + CALL)])
+def test_call_stands_before_the_article_link(body, want):
+    out, fits = post_calls.attach(body, CALL, "tg", LINK)
+    assert fits and out.replace(" \n", "\n") == want.replace(" \n", "\n")
+    assert post_calls.attach(body, "", "tg", LINK) == (body, True)
+
+
+@pytest.mark.parametrize("channel,limit,visible", [("tg", 2900, 13), ("vk", 1500, None), ("threads", 500, 0)])
+def test_length_limit_of_the_network(channel, limit, visible):
+    """Ровно предел площадки проходит, знаком больше нет: тогда пост остается прежним."""
+    link = article_link(SITE + "/kitchen/", channel, "0" * 24)
+    tail = "[Читать статью](%s)" % MARK if channel == "tg" else MARK
+    taken = len(link) if visible is None else visible
+    room = limit - taken - len(CALL) - (4 if channel != "threads" else 2)
+    body = "а" * room + "\n\n" + tail
+    out, fits = post_calls.attach(body, CALL, channel, link)
+    assert fits and CALL in out
+    longer = "а" * (room + 1) + "\n\n" + tail
+    assert post_calls.attach(longer, CALL, channel, link) == (longer, False)
+
+
+@pytest.mark.parametrize("channel", ["tg", "vk", "threads"])
+def test_server_post_leaves_room_for_the_call(channel):
+    long = "## Замер\n\n" + "\n\n".join((
+        "Длину стены проверяют рулеткой возле пола и потолка.", "Розетки располагают выше столешницы на ладонь.",
+        "Вытяжка требует отдельного кабеля и воздуховода.", "Фартук кладут раньше навесных полок.",
+        "Холодильник отодвигают от плиты минимум на полметра.", "Плинтус закрывает зазор между цоколем и плиткой.",
+        "Петли регулируют отверткой после навески дверей.", "Сифон прячут в тумбу возле мойки целиком.",
+        "Подсветку монтируют под верхним рядом шкафов.", "Угловой модуль собирают первым, остальные следом."))
+    art = type("A", (), {"title": "Как выбрать кухню", "meta_description": "", "body_md": long, "slug": "kitchen"})
+    call = "Вопросы по размерам и материалам можно задать в поддержке: t.me/kuhni_help"
+    body = crosspost.compose(art, SITE + "/kitchen/", SITE, channel, call)
+    out, fits = post_calls.attach(body, call, channel, article_link(SITE + "/kitchen/", channel, "0" * 24))
+    assert fits and call in out
+    if channel == "threads":
+        plain = crosspost.compose(art, SITE + "/kitchen/", SITE, channel)
+        assert text_size(plain.split("\n\nЧитать")[0]) + utf16(call) + 2 > 500  # без запаса призыв бы не вошел
+
+
+# ---------- карточка и маршрут ----------
+
+
+@pytest.fixture
+def sample(web, gw, db):
+    sign_in(web)
+    client = client_of(db, "ivan")
+    db.add(Site(client_id=client.id, url=SITE))
+    aid = content.import_article(db, client.id, packet(), now=T0).article_id
+    consent(db, client.id, CHAT, now=now() - timedelta(days=1))
+    db.commit()
+    return web, client, aid
+
+
+def put(web, aid, text=CALL, every=False, channel="tg"):
+    return web.put(f"{URL}/{aid}/announcements/{channel}/call", json={"text": text, "every": every}, headers=HEADERS)
+
+
+def second(db, client):
+    aid = content.import_article(db, client.id, content.ImportedArticle(
+        slug="shkaf", title="Как выбрать шкаф", html="<p>2</p>", content_sha256=sha("2"), merge_sha=MERGE,
+        meta_description=DESC, body_md=BODY), now=T0).article_id
+    db.commit()
+    return aid
+
+
+def test_call_of_one_post(sample, db):
+    web, client, aid = sample
+    other = second(db, client)
+    assert shown(web, aid)[0]["call"] == {"text": "", "fits": True, "common": "", "last": ""}
+    [a] = put(web, aid).json()["announcements"]
+    assert a["call"] == {"text": CALL, "fits": True, "common": "", "last": CALL}
+    assert a["body"].endswith("\n\n" + CALL + "\n\n[Читать статью]({{article_url}})")
+    [b] = shown(web, other)
+    assert CALL not in b["body"] and b["call"] == {"text": "", "fits": True, "common": "", "last": CALL}
+    assert "call" not in "".join(put(web, aid, "").json()["announcements"][0]["body"])
+    assert CALL not in shown(web, aid)[0]["body"]
+    assert actions(db, client)[-2:] == ["post_call_set", "post_call_removed"]
+
+
+def test_common_call_goes_to_all_posts_except_removed(sample, db):
+    web, client, aid = sample
+    other = second(db, client)
+    put(web, aid, "Прежний призыв")
+    put(web, aid, CALL, every=True)  # общий заменяет и свой призыв этого поста
+    assert [CALL in shown(web, x)[0]["body"] for x in (aid, other)] == [True, True]
+    assert shown(web, other)[0]["call"]["common"] == CALL
+    put(web, other, "")
+    assert [CALL in shown(web, x)[0]["body"] for x in (aid, other)] == [True, False]
+    put(web, aid, "", every=True)
+    assert [CALL in shown(web, x)[0]["body"] for x in (aid, other)] == [False, False]
+    assert db.scalar(select(func.count()).select_from(PostCall)) == 1  # у второго поста отказ остается
+
+
+def test_repeat_does_not_make_a_second_row(sample, db):
+    web, _, aid = sample
+    for _ in range(2):
+        assert put(web, aid, every=True).status_code == 200
+    assert db.scalar(select(func.count()).select_from(PostCall)) == 1
+
+
+def test_refusal_keeps_the_previous_call(sample, db):
+    web, _, aid = sample
+    put(web, aid)
+    r = put(web, aid, "Скидка в боте @kuhni_bot")
+    assert (r.status_code, r.json()) == (400, {"error": "call_sale"})
+    assert put(web, aid, "а" * 5000).json() == {"error": "call_long"}
+    assert shown(web, aid)[0]["call"]["text"] == CALL
+
+
+def test_post_without_room_is_told_at_once(sample, db):
+    web, client, aid = sample
+    body = "а" * 2880 + "\n\n[Читать статью]({{article_url}})"
+    content.import_article(db, client.id, packet(variants=[variant("tg", body)]), now=T0)
+    db.commit()
+    r = put(web, aid)
+    assert (r.status_code, r.json()) == (400, {"error": "call_no_room"})
+    assert db.scalar(select(func.count()).select_from(PostCall)) == 0
+    [a] = put(web, aid, every=True).json()["announcements"]  # остальным постам он подходит
+    assert (a["call"]["fits"], a["body"]) == (False, body)
+
+
+def test_only_a_waiting_post_takes_a_call(sample, db):
+    web, client, aid = sample
+    put(web, aid, every=True)
+    web.post(f"{URL}/{aid}/announcements/tg/decline", headers=HEADERS)
+    assert put(web, aid).json() == {"error": "not_decidable"}
+    assert shown(web, aid)[0]["call"] is None
+    assert put(web, aid, "", every=True).status_code == 200  # перестать ставить общий призыв можно всегда
+    assert post_calls.common(db, client.id, "tg") == ""
+    assert put(web, aid, channel="vk").status_code == 409  # канала у клиента нет
+    assert put(web, aid, channel="site").status_code == 404
+
+
+def test_only_the_owner_sets_a_call(sample, db):
+    web, client, aid = sample
+    db.execute(update(Membership).where(Membership.client_id == client.id).values(role="member"))
+    db.commit()
+    assert put(web, aid).status_code == 403
+    assert db.scalar(select(func.count()).select_from(PostCall)) == 0
+
+
+def test_article_of_another_client_is_not_found(sample, db):
+    web, client, _ = sample
+    alien = Client(name="Чужой", slug="alien")
+    db.add(alien)
+    db.flush()
+    db.add(Site(client_id=alien.id, url="https://okna.ru"))
+    aid = content.import_article(db, alien.id, packet(), now=T0).article_id
+    db.commit()
+    assert put(web, aid).status_code == 404
+
+
+def test_dzen_repeats_the_telegram_post(sample, db):
+    web, client, aid = sample
+    assert shown(web, aid)[0]["to_dzen"] is False
+    db.execute(update(Client).where(Client.id == client.id).values(dzen_url="https://dzen.ru/kuhni"))
+    db.commit()
+    assert shown(web, aid)[0]["to_dzen"] is True
+
+
+# ---------- что уходит ----------
+
+
+def test_published_post_has_the_call_and_the_card_remembers_it(db):
+    w = World(db)
+    w.allow()
+    post_calls.put(db, w.cid, None, "tg", CALL, user_id=None, now=T0)
+    db.commit()
+    aid = article(db, w.cid)
+    w.run(3)
+    [item] = w.tg.items
+    assert item.body.count(CALL) == 1 and item.body.index(CALL) < item.body.index("utm_source=tg")
+    assert CALL not in db.scalar(select(ArticleVariant.body))  # текст поста призыва не содержит
+    post_calls.put(db, w.cid, None, "tg", "Новый призыв", user_id=None, now=T0)
+    db.commit()
+    [a] = crosspost.for_article(db, db.get(content.Article, aid), w.clock())
+    assert a["state"] == "published" and CALL in a["body"] and "Новый призыв" not in a["body"]
+
+
+def test_later_common_call_is_not_shown_in_an_old_post(db):
+    w = World(db)
+    w.allow()
+    aid = article(db, w.cid)
+    w.run(3)
+    post_calls.put(db, w.cid, None, "tg", CALL, user_id=None, now=T0)
+    db.commit()
+    [a] = crosspost.for_article(db, db.get(content.Article, aid), w.clock())
+    assert a["state"] == "published" and CALL not in a["body"] and a["call"]["text"] == ""
+
+
+def test_removed_call_does_not_go_out(db):
+    w = World(db)
+    w.allow()
+    post_calls.put(db, w.cid, None, "tg", CALL, user_id=None, now=T0)
+    aid = article(db, w.cid)
+    post_calls.put(db, w.cid, aid, "tg", "", user_id=None, now=T0)
+    db.commit()
+    w.run(3)
+    assert [CALL in i.body for i in w.tg.items] == [False]
+
+
+def test_manual_text_has_the_same_call(db):
+    w = World(db)
+    post_calls.put(db, w.cid, None, "vk", "Пишите: vk.com/kuhni", user_id=None, now=T0)
+    aid = article(db, w.cid, variants=[variant("vk", "Анонс статьи\n\n{{article_url}}")])
+    w.run(2)
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    assert content.approve_variant(db, w.cid, aid, "vk", var.content_sha256, user_id=None, role="client", now=T0)
+    pid = db.scalar(select(Publication.id).where(Publication.article_id == aid, Publication.channel == "vk"))
+    text = content.show_manual_text(db, w.cid, pid, user_id=None, role="client", now=T0, secret=SECRET).body
+    assert text.startswith("Анонс статьи\n\nПишите: vk.com/kuhni\n\nhttps://")
+    post_calls.put(db, w.cid, None, "vk", "Другой призыв", user_id=None, now=T0)
+    assert content.manual_text(db, w.cid, pid, secret=SECRET) == text  # выданный текст не меняется
+
+
+def test_calls_of_another_client_are_not_used(db):
+    w, x = World(db), World(db, slug="okna")
+    w.allow()
+    post_calls.put(db, x.cid, None, "tg", CALL, user_id=None, now=T0)
+    db.commit()
+    article(db, w.cid)
+    w.run(3)
+    assert len(w.tg.items) == 1 and CALL not in w.tg.items[0].body

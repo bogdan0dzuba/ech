@@ -950,6 +950,9 @@ class CompanyProfileRun(Base):
     pages_read: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     facts_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     extractor_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # причина -> сколько блоков отбросило извлечение (без текста сайта); NULL: запуск не считал (решение 967, п. 13)
+    dropped: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     started_at: Mapped[datetime] = _ts(default=now)
     finished_at: Mapped[datetime | None] = _ts(nullable=True)
 

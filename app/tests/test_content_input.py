@@ -25,6 +25,7 @@ from echo_api import brief as brief_mod
 from echo_api import content_input as ci
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
+from echo_api.database import session_factory
 from echo_api.models import (
     Brief,
     BriefExport,
@@ -530,6 +531,79 @@ def test_random_slug_is_replaced_by_readable_one_before_first_delivery(web, db, 
     assert run(db, manifest_of(out["items"][0]))["items"] == []
 
 
+def test_name_lost_between_preview_and_assign_gives_nothing(web, db, gw, monkeypatch):
+    """Приемка PR 829, Ж1: просмотр видел свободное имя, а назначить его не вышло: под c-xxxxxxxx не выдаем."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    monkeypatch.setattr(ci.client_slug, "auto_assign", lambda *a, **k: None)
+    out = run(db)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+
+
+def test_name_assigned_by_parallel_request_is_used(full, db, monkeypatch):
+    """Параллельный запрос назначил имя и выгрузил бриф: канал отдает файлы под новым именем, а не под старым."""
+    boss, cid = full
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    real = ci.client_slug.auto_assign
+
+    def raced(session, client_id, **kw):
+        if client_id == cid:
+            with session_factory()() as other:
+                real(other, cid)
+                brief_mod.export_public(other, cid, svc.cloud_brief_sha(other, cid), None, ci.RECIPIENT)
+                other.commit()
+        return real(session, client_id, **kw)
+
+    monkeypatch.setattr(ci.client_slug, "auto_assign", raced)
+    with session_factory()() as session:
+        out = ci.build(session, {})
+    assert [i["slug"] for i in out["items"]] == ["shop"]
+
+
+def test_folder_already_in_ech_content_is_not_taken_over(web, db, gw, monkeypatch):
+    """Приемка PR 829, Ж2: папка content/shop лежит без клиента на сервере: имя shop не назначается поверх нее."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    out = run(db, "shop\tbrief-public.md\t%s\n" % ("a" * 64))
+    assert [i["slug"] for i in out["items"]] == ["shop-2"]
+    assert db.get(Client, cid).slug == "shop-2"
+    assert run(db, manifest_of(out["items"][0]) + "shop\tbrief-public.md\t%s\n" % ("a" * 64))["items"] == []
+
+
+def test_all_names_taken_by_folders_gives_nothing(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    taken = "".join("%s\tbrief-public.md\t%s\n" % (n, "a" * 64) for n in ci.client_slug.candidates("shop"))
+    out = run(db, taken)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+    assert db.get(Client, cid).slug == "c-0000abcd"
+
+
+@pytest.mark.parametrize("why", ["bound", "no_pages"])
+def test_slug_check_does_not_keep_client_row_locked(web, db, gw, monkeypatch, why):
+    """Приемка PR 829, Н1: случайный slug с привязкой или без страниц не держит FOR UPDATE до следующего клиента."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    assert item_of(run(db), "shop")
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    real, seen = ci.gen.site_pages, []
+
+    def pages(session, client_id):
+        with session.get_bind().connect() as other:
+            other.execute(text("SELECT id FROM client WHERE id = :i FOR UPDATE NOWAIT"), {"i": client_id})
+            other.rollback()
+        seen.append(client_id)
+        return real(session, client_id) if why == "bound" else []
+
+    monkeypatch.setattr(ci.gen, "site_pages", pages)
+    run(db)
+    assert cid in seen
+
+
 def test_random_slug_with_bindings_is_not_renamed_and_delivered_under_it(web, db, gw, monkeypatch):
     """Случайный slug с привязкой (журнал брифа с его путем) остается папкой клиента: имя уже не меняется."""
     boss, cid = ready(web, db, gw, monkeypatch, rename=None)
@@ -539,7 +613,8 @@ def test_random_slug_with_bindings_is_not_renamed_and_delivered_under_it(web, db
     out = run(db)  # журнал брифа уже есть: blocker, auto_assign ничего не меняет
     db.expire_all()
     assert db.get(Client, cid).slug == "c-0000abcd"
-    assert out["items"] == [] or out["items"][0]["slug"] == "c-0000abcd"
+    assert [i["slug"] for i in out["items"]] == ["c-0000abcd"]
+    assert sorted(out["items"][0]["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"]
 
 
 def test_public_client_echo_ai_gives_nothing(full, db, monkeypatch):

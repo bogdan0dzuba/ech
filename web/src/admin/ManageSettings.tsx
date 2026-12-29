@@ -24,6 +24,7 @@ export default function ManageSettings() {
         !finance && hasSection(me, "receipts") && hasSection(me, "clients") && { to: RECEIPTS_PATH, label: "Поступления без клиента", note: "Чей это платеж и какой период оплачен" },
       )} />
       <LinkCard title="Система" items={only(
+        boss && { to: "/admin/engine", label: "Состояние движка", note: "Подключения, сбор данных, публикации, что ждет человека" },
         hasSection(me, "ai_keys") && { to: "/admin/ai-keys", label: "Ключи и боты", note: "Нейросети, Telegram, ВКонтакте" },
         boss && { to: "/admin/ai-probe", label: "Замер нейросетей", note: "Что спрашивать, сколько это стоит, включить и остановить" },
         hasSection(me, "audit") && { to: "/admin/audit", label: "Журнал действий", note: "Кто и что менял, входы" },

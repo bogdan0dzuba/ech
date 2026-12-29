@@ -39,7 +39,6 @@ from echo_api.models import (
 )
 from echo_api.page_watch_gate import HOLD_REASON
 from echo_api.publishing.base import waits_page
-from echo_api.publishing.live import site_target
 from echo_api.site_health import MSK
 
 MAX_PRICE_MINOR = 100_000_000_000  # 1 млрд рублей в копейках: больше это ошибка ввода (CHECK в миграции 0092)
@@ -326,6 +325,7 @@ def _stoppers(db: Session, client_id, queued: int) -> list[str]:
                         .where(Client.id == client_id)).one_or_none()
     if paused is not None and paused.publishing_paused_at is not None:  # паузу ставит клиент или команда: слова разные
         out.append("publishing_paused_client" if paused.publishing_paused_role == "client" else "publishing_paused")
+    from echo_api.publishing.live import site_target  # не на уровне модуля: круг импортов (#1834)
     target = site_target(db, client_id) if queued else {"ready": True}
     if not target["ready"]:  # Тильда: учетку на сервере настраиваем мы, клиенту ничего не нужно (решение 813)
         out.append("tilda_setup_pending" if target.get("reason") == "server_pending" else "no_publish_target")

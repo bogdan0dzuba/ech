@@ -763,7 +763,8 @@ def test_wordpress_does_not_change_the_text_we_write(plugin):
     lines = ["%s", "## %s", "### %s", "- %s\n- %s\n  - %s", "1. %s\n2. %s", "> %s", "| а | б |\n|---|:--|\n| %s | %s |",
              "%s  \n%s", "```\n%s\n```", "---", "%s\n%s"]
     rnd, texts = random.Random(4), []
-    for link in ("HTTPS://CLIENT.EXAMPLE/A", "/a/?b=1", "#cena", "/a%3Ab", "https://client.example/a::b:c", "MAILTO:a@b.example"):
+    for link in ("HTTPS://CLIENT.EXAMPLE/A", "/a/?b=1", "#cena", "/a%3Ab", "https://client.example/a::b:c",
+                 "MAILTO:a@b.example"):
         texts.append(wt._html("[a](%s)" % link))
     for _ in range(250):
         line = rnd.choice(lines)
@@ -777,11 +778,12 @@ def test_wordpress_does_not_change_the_text_we_write(plugin):
 
 
 def test_what_stays_works_on_the_page_as_before():
-    """Вставка цела не только в базе: скрипт записи из блоков WordPress не рвет абзацами, адрес ролика остается плеером."""
+    """Вставка цела не только в базе: скрипт записи из блоков WordPress не рвет, адрес ролика остается плеером."""
     from echo_api.publishing import wp_text as wt
     script = '<div id="calc"></div>\n<script>\nvar a = 1;\n\nvar b = 2;\n</script>'
     video = "<p>https://client.example/film.mp4</p>"
-    old = "<!-- wp:paragraph -->\n<p>Мы давно делаем кухни на заказ и шкафы.</p>\n<!-- /wp:paragraph -->\n\n" + script + "\n\n" + video
+    old = "<!-- wp:paragraph -->\n" \
+          "<p>Мы давно делаем кухни на заказ и шкафы.</p>\n<!-- /wp:paragraph -->\n\n" + script + "\n\n" + video
     new = wt.rewrite(old, LONG + "\n\n## Цена\n\n- раз\n- два\n\n{{вставка 1}}\n\nКонец.").after
 
     def shown(text):

@@ -4,7 +4,7 @@
 Раздел «clients», только чтение: Яндекс здесь не вызывается, читаются снимки wm_snapshot, которые пишет сборщик
 Вебмастера (webmaster_collect). Режим «поддержка» маршрут не открывает (require_admin: 403 support_mode, как у соседних
 маршрутов). Данные только своего клиента из пути; чужой или несуществующий client_id: 404. Клиенту маршрут недоступен,
-экрана кабинета пока нет.
+в кабинете клиента этих данных пока нет; сотрудник видит их в карточке клиента (web/src/admin/WebmasterDetails.tsx).
 GET /api/admin/clients/{id}/webmaster-details: по каждому виду (diagnostics, events, links_samples, links_history)
 status (ok, error, no_data), даты, код ошибки, api_count, truncated, stale и разобранные данные. Нет строки это
 «нет данных», а не ноль и не пустой список.

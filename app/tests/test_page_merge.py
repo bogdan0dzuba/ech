@@ -535,7 +535,8 @@ def test_withdraw_closes_only_our_own_branch():
 
 @pytest.mark.parametrize("rules,want", [
     (b"/old/ /blog/a/ 301\n", "yes"), (b"/old/ %s/blog/a 301\n" % SITE.encode(), "yes"),
-    (b"# /old/ /blog/a/ 301\n/old/ /blog/ab/ 301\n", "no"), (b"/old/\n", "no"), (None, "no"), (b"\xff\xfe", "unknown")])
+    (b"# /old/ /blog/a/ 301\n/old/ /blog/ab/ 301\n", "no"), (b"/old/\n", "no"), (None, "no"),
+    (b"/old/ https://chuzhoj.example/blog/a 301\n", "no"), (b"\xff\xfe", "unknown")])
 def test_preview_warns_about_old_redirects(db, rules, want):
     """С5: страницу убираем, а прежние адреса сайта ведут на нее."""
     e = Env(db, rules=rules)

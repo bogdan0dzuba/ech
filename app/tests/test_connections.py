@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from helpers import ORIGIN, TOKEN, begin, count, sign_in, state_of
 from sqlalchemy import func, select, text, update
 
-from echo_api import api_routes, crypto
+from echo_api import api_routes, crypto, wp_authorize
 from echo_api import connections as conn_svc
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
@@ -605,6 +605,43 @@ def test_state_issued_before_the_release_has_start_time():
     assert y.started_at(fresh).timestamp() == 1000.75
     body = base64.urlsafe_b64encode(b'{"n":"n","c":"c","s":"s","e":%d}' % (1000 + y.STATE_TTL)).rstrip(b"=").decode()
     assert y.started_at(body + ".x").timestamp() == 1000
+
+
+RETURNS = ["/auth/yandex/callback", "/auth/google/callback", "/auth/github/callback", "/auth/threads/callback",
+           "/api/connections/wordpress/callback"]
+
+
+@pytest.mark.parametrize("path", RETURNS)
+def test_unreadable_state_is_an_ordinary_refusal(web, db, gw, path, monkeypatch):
+    """Негодный state на возврате от сервиса: обычный отказ, а не внутренняя ошибка."""
+    def refusal(state):
+        r = web.get(path, params={"code": "c", "state": state})
+        assert r.status_code in (302, 303) and r.headers["location"].startswith(("https://app.", "/access-link"))
+        return r.headers["location"]
+
+    def packed(raw):
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode() + ".x"
+
+    usual = refusal("bad.state")
+    assert refusal(packed(b"[" * 40000)) == usual
+    assert refusal(packed(b"[" * 2000)) == usual
+
+    def deep(*args, **kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr(y.json, "loads", deep)
+    assert refusal(packed(b'{"c":"login|x"}')) == usual
+
+
+def test_state_length_is_checked_before_reading(monkeypatch):
+    longest = "https://%s%s" % ("a" * 253, "/" + "b" * 199)
+    ref = wp_authorize.link_ref(uuid.uuid4(), longest, 10 ** 11)
+    state, nonce = y.make_state(b"k" * 32, ref, "s", y.MemoryNonceStore())
+    assert len(state) <= y.STATE_MAX // 2 and y.read_state(state)["c"] == ref  # самый длинный свой state проходит
+    monkeypatch.setattr(y.json, "loads", lambda raw: raw)
+    assert y.read_state("a" * y.STATE_MAX)
+    with pytest.raises(ValueError):
+        y.read_state("a" * (y.STATE_MAX + 4))  # +4: по длине это годный base64, отказ дает только предел
 
 
 # ---- вход не перезаписывает подключение --------------------------------------------------------------

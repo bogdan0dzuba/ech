@@ -36,7 +36,7 @@ from test_wp_stand_live import (  # noqa: F401
     run_publisher,
 )
 
-from echo_api import dzen_feed, improve_wp, page_improve, site_probe
+from echo_api import dzen_feed, dzen_setup, improve_wp, page_improve, site_probe
 from echo_api import site_edit as se
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
@@ -147,7 +147,7 @@ def dzen_form(raw):
 
 
 def test_dzen_tag_is_only_on_the_home_page_and_leaves_with_the_plugin(plugin):
-    """Issue #1928: строку из Студии Дзена администратор вставляет сам, сервер Echo AI ее не видит."""
+    """Issue #1928: администратор может вставить строку из Студии Дзена и в самом плагине."""
     save_form(**FULL)
     line = '<meta name="zen-verification" content="AbC123_-xyz=">'
     assert "Сохранено" in dzen_form("  <meta name='zen-verification' content='AbC123_-xyz=' /> ")
@@ -196,6 +196,10 @@ def test_dzen_tag_from_the_cabinet_needs_the_same_right_as_the_codes(plugin, pw)
     for bad in ('<meta name="robots" content="noindex">', None, ["x"], line + "<script>"):
         assert send(bad).status_code == 422 and line in home()
     assert send(line, "editor_test").status_code == 403
+    with adapter(pw, "author_test") as a:  # так его ставит кабинет
+        assert dzen_setup.install(a, "Other123") is None and dzen_setup.line("Other123") in home()
+    with adapter(pw, "editor_test") as e:
+        assert dzen_setup.install(e, "AbC123") == "forbidden" and line not in home()
     assert send("").json() == {"tag": ""} and "zen-verification" not in home()
 
 

@@ -10,7 +10,7 @@ import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useA
 import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, releaseStatus, releaseStopLink, releaseStopText, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
-import { channelTab, editsDrafts, PostPanel } from "./articles/Announcements";
+import { channelLabel, channelTab, editsDrafts, PostPanel } from "./articles/Announcements";
 import { ArticleImage } from "./articles/ArticleImage";
 import { DraftEdit, SITE_ERROR, useDraftAct } from "./articles/DraftEdit";
 import { drawsPicture, PostPicture } from "./articles/PostPicture";
@@ -201,7 +201,7 @@ export function ArticleCard({ id, embedded = false, onChange }: { id: string; em
   const release = releaseStatus(a);
   const posts = saved ? [] : a.announcements ?? [];
   const siteWaits = !!a.site_draft?.edited && !a.site_draft.approved;
-  const tabs = [{ id: "site", label: "Сайт", mark: siteWaits ? "ждет «Утвердить»" : undefined }, ...posts.map(channelTab)];
+  const tabs = [{ id: "site", label: channelLabel({ channel: "site", to_dzen: a.to_dzen }), mark: siteWaits ? "ждет «Утвердить»" : undefined }, ...posts.map(channelTab)];
   const tab = tabs.find((t) => t.id === params.get("channel"))?.id ?? "site";
   const pick = (channel: string) => setParams((p) => { p.set("channel", channel); return p; }, { replace: true });
   // Все вкладки остаются на странице: недописанная просьба не пропадает при переходе в другой канал.
@@ -282,6 +282,7 @@ export function ArticleCard({ id, embedded = false, onChange }: { id: string; em
       )}
       <div className="stack" {...panel("site")}>
         {a.client_comment && <Banner kind="info"><b>{decides(me) ? "Ваш комментарий" : "Комментарий клиента"}:</b> {a.client_comment}</Banner>}
+        {a.to_dzen && !saved && <p className="small muted">Дзен возьмет эту статью с сайта, отдельно менять ее не нужно: призывы уберем, таблицы заменим списками. Вышла ли она в канале, видно в Студии Дзена.</p>}
         {picture && <div className="card"><PostPicture key={`pic-${a.id}`} article={a} channel="site" p={picture} locked={false} onDone={setOverride} onStale={siteGone} /></div>}
         <section className="card">
           {isTeam(me) && <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>}

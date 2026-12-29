@@ -439,6 +439,8 @@ export function normalizeProjectList(raw: unknown): ProjectList {
 }
 
 const SITE_GROUPS: SiteGroup[] = ["act", "wait", "run", "stopped"];
+const DZEN_ASKS = ["dzen_tag", "dzen_ready", "dzen_down"] as const;
+const CONNECTION_NOTES = ["no_visits", "stale", "silent", ...DZEN_ASKS] as const;
 const SERVICE_STATES: SiteServiceState[] = ["on", "wait", "act", "off", "unknown"];
 
 /** Сводка по сайтам. Незнакомое состояние сервиса это «нет данных», строка без известной группы не показывается. */
@@ -479,7 +481,7 @@ export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
     return key ? [{
       key, state: SERVICE_STATES.find((s) => s === r.state) ?? "unknown", name: strOrNull(r.name), kind: strOrNull(r.kind),
       checked_at: strOrNull(r.checked_at), checked: r.checked === "data" || r.checked === "access" ? r.checked : null,
-      note: r.note === "no_visits" || r.note === "stale" || r.note === "silent" ? r.note : null, optional: r.optional === true,
+      note: CONNECTION_NOTES.find((n) => n === r.note) ?? null, optional: r.optional === true,
       url: httpUrl(r.url), autopost: typeof r.autopost === "boolean" ? r.autopost : null,
     }] : [];
   });
@@ -2246,6 +2248,7 @@ function normalizeDzenSetup(raw: unknown): DzenSetup {
     tag: strOrNull(r.tag), tag_seen_at: strOrNull(r.tag_seen_at), site_confirmed: r.site_confirmed === true,
     subscribers: typeof r.subscribers === "number" ? r.subscribers : null,
     status: r.status === "sent" || r.status === "accepted" || r.status === "rejected" ? r.status : null, status_at: strOrNull(r.status_at),
+    ask: DZEN_ASKS.find((a) => a === r.ask) ?? null,
   };
 }
 

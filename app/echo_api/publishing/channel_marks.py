@@ -33,7 +33,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
     if not ids:
         return {}
     arts = db.execute(select(
-        Article.id, Article.status, Article.withdrawn_at, Article.source, Article.approved_sha256, Article.content_sha256,
+        Article.id, Article.segment, Article.status, Article.withdrawn_at, Article.source, Article.approved_sha256, Article.content_sha256,
         published_file_gone().label("file_gone")).where(Article.client_id == client_id, Article.id.in_(ids))).all()
     handed = select(AuditLog.id).where(
         AuditLog.client_id == client_id, AuditLog.object_id == cast(Publication.id, String),
@@ -75,14 +75,15 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
             return True
         return page.published_at is not None and page.published_at >= max(since[channel], now - WINDOW)
 
-    copied = client.dzen_url is not None and not dzen_setup.accepted(db, db.get_one(Client, client_id))  # Дзен берет посты из Telegram
+    fed = client.dzen_url is not None and dzen_setup.accepted(db, db.get_one(Client, client_id))  # статьи лентой
+    copied = client.dzen_url is not None and not fed  # Дзен повторяет посты Telegram
     out = {}
     for art in arts:
         site = _row(pubs.get((art.id, "site")))
         if site is None and art.withdrawn_at is None and art.status in _OPEN:
             agreed = art.status == "approved" and art.approved_sha256 == art.content_sha256
             site = "approved" if agreed else "auto" if art.id in automatic else "waits"
-        marks = [{"channel": "site", "state": site, "to_dzen": False}] if site else []
+        marks = [{"channel": "site", "state": site, "to_dzen": fed and not art.segment and site in ("waits", "approved", "auto")}] if site else []
         for channel in CHANNELS:
             state = _row(pubs.get((art.id, channel)))
             if state is None and goes(art, channel):

@@ -8,7 +8,7 @@ import { ApiRequestError, type Api, type DzenFeed, type DzenSetup, type Me } fro
 import { SessionProvider, useSession } from "../auth/session";
 import { DzenAccess } from "./DzenAccess";
 
-const NONE: DzenSetup = { site: "blog.kuhni.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: false, subscribers: null, status: null, status_at: null };
+const NONE: DzenSetup = { site: "blog.kuhni.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: false, subscribers: null, status: null, status_at: null, ask: null };
 afterEach(cleanup);
 let api: Api | undefined;
 afterEach(() => { api = undefined; });
@@ -240,13 +240,22 @@ it("лента не прочиталась или статей стало мал
 });
 
 it("сайт закрыт от нашей проверки: клиент сам отмечает, что Дзен его подтвердил", async () => {
-  const setup = { ...NONE, tag: LINE };
+  const setup: DzenSetup = { ...NONE, via: "manual", tag: LINE };
   render(withFeed({}, setup));
   api!.checkDzenTag = vi.fn().mockResolvedValue({ ...CHANNEL, setup, check: { found: "no_data", problem: null } });
   api!.saveDzenSteps = vi.fn().mockResolvedValue({ ...CHANNEL, setup: { ...setup, site_confirmed: true } });
   expect(await screen.findByText(/Прочитать главную страницу сайта не вышло/)).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Дзен уже подтвердил сайт" }));
   expect(await screen.findByText(/Дзен подтвердил сайт blog.kuhni.ru/)).toBeTruthy();
+});
+
+it("блог без статей еще не открывается: метатег появится с первой статьей, а не «сайт не читается»", async () => {
+  const setup = { ...NONE, tag: LINE };
+  render(withFeed({}, setup));
+  api!.checkDzenTag = vi.fn().mockResolvedValue({ ...CHANNEL, setup, check: { found: "no_data", problem: null } });
+  await waitFor(() => expect(api!.checkDzenTag).toHaveBeenCalled());
+  expect(await screen.findByText(/если в блоге еще нет статей, то вместе с первой/)).toBeTruthy();
+  expect(screen.queryByText(/Прочитать главную страницу/)).toBeNull();
 });
 
 it("другая строка не подошла: набранное остается, отмена возвращает прежнюю", async () => {
@@ -311,4 +320,14 @@ it("ответ сервера о шагах: незнакомое не прин�
   expect(normalizeDzen({ ...CHANNEL, setup: DONE })).toEqual({ ...CHANNEL, setup: DONE });
   expect(normalizeDzen({ ...CHANNEL, setup: { ...DONE, via: "x", status: "y", subscribers: "12" }, check: { found: "z", problem: "q" } })).toEqual({
     ...CHANNEL, setup: { ...DONE, via: null, subscribers: null }, check: { found: "no_data", problem: null } });
+});
+
+it("шаг 1 помогает оформить канал, приглашение видно, пока подписчиков нет десяти", async () => {
+  render(withFeed({}, { ...DONE, subscribers: 6 }));
+  expect(await screen.findByText(/^Название, описание и картинка/)).toBeTruthy();
+  expect(await screen.findByText("Первые 10 подписчиков")).toBeTruthy();
+  cleanup();
+  render(withFeed({}, { ...DONE, subscribers: 10 }));
+  expect(await screen.findByText(/^Название, описание и картинка/)).toBeTruthy();
+  expect(screen.queryByText("Первые 10 подписчиков")).toBeNull();
 });

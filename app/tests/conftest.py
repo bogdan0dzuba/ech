@@ -232,12 +232,13 @@ def site_alerts_silent(monkeypatch):
 def no_sweepers(monkeypatch):
     """Обходы тесты зовут сами. Поток, поднятый запуском службы, жил бы до конца процесса и через минуту писал в базу
     уже другого теста, поэтому запрет действует и там, где `env` не взят."""
-    from echo_api import blog_sweep
+    from echo_api import blog_sweep, dzen_sweep
 
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики и его досылка (Issue #439)
     monkeypatch.setenv("ECHO_SITE_SETUP_SWEEP", "off")  # обход настройки сайтов (Issue #1207)
     monkeypatch.setenv("ECHO_PAGE_EDIT_SWEEP", "off")  # обходы страниц (правка, улучшение, объединение)
     monkeypatch.setattr(blog_sweep, "start_sweeper", lambda *a, **k: False)  # Issue #499
+    monkeypatch.setattr(dzen_sweep, "start_sweeper", lambda *a, **k: False)  # Issue #1928
 
 
 @pytest.fixture

@@ -244,7 +244,7 @@ export interface SiteConnection {
   /** data: дата сбора чисел, access: дата проверки доступа. */
   checked: "data" | "access" | null;
   /** no_visits: счетчик отвечает, но посещений нет; stale: числа давно не обновлялись. Только у источников Яндекса. */
-  note: "no_visits" | "stale" | "silent" | null;
+  note: "no_visits" | "stale" | "silent" | "dzen_tag" | "dzen_ready" | "dzen_down" | null;
   /** Не подключено, но и не обязательно: второй источник Google уже работает, чаты уведомлений по желанию. */
   optional: boolean;
   /** Публичный адрес, где читают статьи или анонсы. */
@@ -792,6 +792,8 @@ export interface ArticleDetail extends ArticleSummary {
   site_draft?: PostDraft | null;
   /** Картинка статьи по описанию клиента: ее видно на странице и в карточке ссылки у ВКонтакте и Threads. null: статья уже ушла. Нет поля: прежний сервер. */
   site_picture?: PostPictures | null;
+  /** Дзен принял ленту: статью он берет с сайта, отдельного текста нет. */
+  to_dzen?: boolean;
   /** Описания картинок, которые клиент сохранил: одни на весь проект. */
   picture_templates?: PictureTemplate[];
 }
@@ -4300,6 +4302,8 @@ export interface DzenSetup {
   subscribers: number | null;
   status: "sent" | "accepted" | "rejected" | null;
   status_at: string | null;
+  /** Что нужно от клиента: нажать «Проверить», подать заявку, починить ленту. */
+  ask?: "dzen_tag" | "dzen_ready" | "dzen_down" | null;
 }
 export interface DzenCheck {
   found: "seen" | "absent" | "no_data";

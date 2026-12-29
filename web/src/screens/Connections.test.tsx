@@ -847,6 +847,14 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(card("telegram").querySelector(".cx-switch")!.textContent).toBe("На паузе");
     });
 
+    it("Дзену нужен шаг клиента: строка говорит «Нужно действие»", async () => {
+      await show(mine, "/connect", {
+        ...days, siteSummary: vi.fn(async () => row("ok", "run")), getDzenFeed: vi.fn().mockRejectedValue(new ApiRequestError("busy", 503)),
+        getDzenAccess: vi.fn().mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: null, setup: { site: "kuhni.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: true, subscribers: 10, status: null, status_at: null, ask: "dzen_ready" } }),
+      });
+      await waitFor(() => expect(card("dzen").querySelector(".badge")!.textContent).toBe("Нужно действие"));
+    });
+
     it("отказ сервера: выключатель остается как был, причину видно и при свернутой строке; в поддержке выключателя нет", async () => {
       const vk = { status: "active", reason: null, group: "Кухни", group_url: null, checked_at: null, autopost: true, available: true, consent_version: "", problem: null };
       const setVkAutopost = vi.fn().mockRejectedValue(new ApiRequestError("server_error", 500));

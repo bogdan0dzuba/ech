@@ -22,6 +22,12 @@ const ITEMS: Record<SiteConnection["key"], { service: SiteService | null; name: 
 const KINDS: Record<string, string> = {
   wordpress: "WordPress", tilda: "Тильда", repo: "репозиторий сайта", blog: "блог на поддомене", manual: "статьи ставит человек",
 };
+/** Что Дзен ждет от клиента: те же три случая, что в сводке Telegram (dzen_setup.news). */
+const DZEN: Record<string, string> = {
+  dzen_tag: "метатег стоит на сайте, нажмите «Проверить» в Студии Дзена",
+  dzen_ready: "лента готова, можно подать заявку",
+  dzen_down: "лента на сайте не открывается больше суток",
+};
 const ACTION = { off: "Подключить", act: "Исправить", on: "Открыть", wait: "Открыть", unknown: "Открыть" } as const;
 
 function detail(c: SiteConnection): string {
@@ -47,6 +53,7 @@ function short(url: string): string {
 function extra(c: SiteConnection): string {
   if (c.optional && c.state === "off") return "необязательно";
   if (c.note === "silent") return "сообщения не приходят";
+  if (c.note && Object.hasOwn(DZEN, c.note)) return DZEN[c.note];
   if (c.state !== "on" || c.autopost === false) return "";
   if (c.note === "no_visits") return "посещений пока не видно";
   // выпускаются ли статьи сейчас, говорит «Выпуск статей», а не эта строка

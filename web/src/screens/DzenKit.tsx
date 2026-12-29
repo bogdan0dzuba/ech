@@ -22,22 +22,23 @@ const CopyButton = ({ text, what, label = "Скопировать" }: { text: st
 );
 
 /** Оформление канала Дзена и первые подписчики (Issue #1928). channel: сохраненный адрес канала или null.
- *  Родитель задает key проекта: набранные здесь тексты нигде не сохраняются и к другому проекту не переходят. */
-export function DzenKit({ channel }: { channel: string | null }) {
+ *  enough: подписчики уже набраны, приглашать не просим. Родитель задает key проекта: набранные здесь тексты нигде не сохраняются и к другому проекту не переходят. */
+export function DzenKit({ channel, enough = false }: { channel: string | null; enough?: boolean }) {
   return (
     <div className="stack" data-dzen-kit>
-      <Design startOpen={!channel} />
-      {channel && <Invite url={channel} />}
+      <Design />
+      {channel && !enough && <Invite url={channel} />}
     </div>
   );
 }
 
-function Design({ startOpen }: { startOpen: boolean }) {
-  const [open, setOpen] = useState(startOpen);
+/** Свернуто: анкету и значок с сайта клиента читаем, только когда раздел открыли. */
+function Design() {
+  const [open, setOpen] = useState(false);
   const toggle = (e: SyntheticEvent<HTMLDetailsElement>) => setOpen(e.currentTarget.open);
   return (
     <details open={open} onToggle={toggle}>
-      <summary>Название, описание и картинка канала</summary>
+      <summary>Название, описание и картинка для канала</summary>
       {open && <Fields />}
     </details>
   );

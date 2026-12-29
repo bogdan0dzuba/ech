@@ -18,6 +18,7 @@ from echo_api import (
     author_admission,
     blog_sweep,
     crypto,
+    dzen_sweep,
     own_sites,
     page_edit,
     page_improve,
@@ -68,6 +69,8 @@ async def lifespan(_app):
     site_setup.start_sweeper()
     # проверка записи домена блога без кнопки (Issue #499)
     blog_sweep.start_sweeper()
+    # подключения Дзена (Issue #1928): метатег, готовность и сбои ленты
+    dzen_sweep.start_sweeper()
     # правка вышедших страниц (Issue #1359): слияние согласованного и проверка живой страницы
     page_edit.start_sweeper()
     # улучшение страниц без человека (Issue #1605): что и когда править, вернуть ли прежнее

@@ -157,7 +157,15 @@ def test_dzen_is_named_with_telegram(sample, db):  # noqa: F811
                      feed_status_at=now()))
     db.commit()
     got = channel_marks.of(db, client.id, [aid], set(), now())[aid]
-    assert [m["to_dzen"] for m in got] == [False, False]  # Дзен берет статью лентой
+    assert [(m["channel"], m["to_dzen"]) for m in got] == [("site", True), ("tg", False)]  # Дзен берет статью лентой
+    db.execute(update(Article).values(segment="Стройка"))
+    db.commit()
+    assert channel_marks.of(db, client.id, [aid], set(), now())[aid][0]["to_dzen"] is False  # в ленте таких страниц нет
+    db.execute(update(Article).values(segment=""))
+    db.execute(update(Publication).where(Publication.channel == "site").values({**OUT, "published_at": now()}))
+    db.commit()
+    got = channel_marks.of(db, client.id, [aid], set(), now())[aid]
+    assert got[0] == {"channel": "site", "state": "out", "to_dzen": False}  # вышла на сайте, про Дзен не знаем
 
 
 def test_foreign_article_is_not_read(sample, db):  # noqa: F811

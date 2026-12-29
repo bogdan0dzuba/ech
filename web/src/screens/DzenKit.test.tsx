@@ -15,6 +15,7 @@ const user: Me = {
   client: { id: "a", name: "lida-ai.ru", slug: "a" }, platform_role: "client", membership_role: "owner",
   admin_sections: [], connections: [], site: { url: "https://lida-ai.ru/" } as Me["site"],
 };
+const KIT = /^Название, описание и картинка/;
 const PNG = "data:image/png;base64,AAAA";
 const brief = { data: { company: "Поиск клиентов для бизнеса", services: "- Базы компаний\n- Рассылки", regions: "Россия" }, updated_at: null };
 
@@ -26,10 +27,12 @@ function show(channel: string | null, over: Partial<Api> = {}) {
   return api;
 }
 
-it("без адреса канала оформление раскрыто и собрано из анкеты, приглашения нет", async () => {
+it("без адреса канала оформление собрано из анкеты, приглашения нет", async () => {
   const actor = userEvent.setup();
   const write = vi.spyOn(navigator.clipboard, "writeText");
-  show(null);
+  const api = show(null);
+  await actor.click(await screen.findByText(KIT));
+  expect(api.getBrief).toHaveBeenCalledTimes(1);
   expect((await screen.findByLabelText<HTMLInputElement>("Название канала")).value).toBe("Lida AI");
   expect(screen.getByLabelText<HTMLTextAreaElement>("Описание").value).toBe("Поиск клиентов для бизнеса. Услуги: Базы компаний, Рассылки. Регионы: Россия.");
   expect(screen.getByText("lida_ai")).toBeTruthy();
@@ -60,6 +63,7 @@ it("канал сохранен: ссылка, текст, QR и «Подели�
 it("анкету и картинку прочитать не вышло: название и адрес остаются", async () => {
   const fail = vi.fn().mockRejectedValue(new Error("сеть"));
   show(null, { getBrief: fail, getDzenAvatar: fail });
+  await userEvent.click(await screen.findByText(KIT));
   expect((await screen.findByLabelText<HTMLInputElement>("Название канала")).value).toBe("Lida AI");
   expect(screen.getByLabelText<HTMLTextAreaElement>("Описание").value).toBe("");
   expect(await screen.findByText(/Картинку подготовить не вышло/)).toBeTruthy();
@@ -75,6 +79,7 @@ it("описание не длиннее предела и без ссылок, 
     .toBe("Кухни. Пишите на, звоните, смотрите и.");
   expect(channelDescription("", "1. Замер; 2) Монтаж", "")).toBe("Услуги: Замер, Монтаж.");
   expect(channelDescription("Кухни с 2010-2026. t.me/kuhni, kuhni.ru, +375 29 123-45-67, 8 35163 2-00-00", "", "")).toBe("Кухни с 2010-2026.,,,.");
+  expect(channelDescription("Кухни, 8.900.123.45.67", "", "")).not.toMatch(/\d/);
   const started = Date.now();
   channelDescription("a@".repeat(2500), "a.".repeat(2500), "");
   channelDescription("1 ".repeat(2500), "a".repeat(5000), "");

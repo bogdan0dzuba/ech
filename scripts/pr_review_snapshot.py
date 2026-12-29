@@ -83,7 +83,7 @@ def required_checks(api, base):
 def head_checks(api, sha):
     """Задания CI (последняя попытка каждого) и статусы коммита (последний по каждому имени) на SHA."""
     runs = api.pages("/repos/%s/commits/%s/check-runs" % (api.repo, sha), {"filter": "latest"}, key="check_runs")
-    out = [{"name": r.get("name"), "sha": (r.get("head_sha") or "").lower(),
+    out = [{"name": r.get("name"), "id": r.get("id"), "sha": (r.get("head_sha") or "").lower(),
             "state": r.get("conclusion") if r.get("status") == "completed" else r.get("status"),
             "source": "check_run", "app": (r.get("app") or {}).get("slug")} for r in runs]
     combined = api.get("/repos/%s/commits/%s/status" % (api.repo, sha), {"per_page": 100})

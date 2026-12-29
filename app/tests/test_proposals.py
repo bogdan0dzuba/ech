@@ -311,3 +311,26 @@ def test_ineligible_lead_revocation_and_expiry(boss, db, enabled):
     audit_leads.purge_expired(db)
     assert row(db, expired).lead_at is None
     assert db.scalar(select(func.count()).select_from(AuditProposal)) == 0
+
+
+def test_version_times_are_utc_when_database_uses_moscow(boss, db, enabled):
+    """Время версии в списке не зависит от часового пояса соединения (Issue #1126, М34)."""
+    rid = report(db)
+    draft = create(boss, rid)
+    approved = boss.post(f"{path(rid)}/{draft['id']}/approve", headers=H)
+    assert approved.status_code == 200
+    db.expire_all()
+    db.execute(text("SET LOCAL TIME ZONE 'Europe/Moscow'"))
+    saved = db.get(AuditProposal, uuid.UUID(draft["id"]))
+    assert saved.created_at.utcoffset() == saved.approved_at.utcoffset() == timedelta(hours=3)
+    (version,) = proposals.list_versions(db, rid, enabled=True)["items"]
+    assert version["created_at"] == saved.created_at.astimezone(UTC).isoformat()
+    assert version["approved_at"] == saved.approved_at.astimezone(UTC).isoformat()
+
+
+@pytest.mark.parametrize("prefix", ["", ".", "-", pytest.param("а." * 1470, id="dots"),
+                                    pytest.param("а-" * 1470, id="dashes")])
+def test_contact_after_long_name_is_still_hidden(prefix):
+    assert not proposals._has_contact(prefix + "пример текста")
+    assert proposals._has_contact(prefix + "пример (a) example dot org")
+    assert proposals._has_contact(prefix + "пример (a) example.org")

@@ -17,6 +17,27 @@ describe("«О компании»: раскладка по блокам (реш�
     expect([...l.main, ...l.extra].flatMap((f) => f.items).some((i) => i.sensitive)).toBe(false);
   });
 
+  it("сверху пять главных полей по порядку; слова, которых избегать, свернуты, и свое в них подтверждается без раскрытия", () => {
+    const s = ready();
+    const own = item({ id: "b1", origin: "client", sources: [] });
+    s.fields.push(
+      { id: "goal", required: false, collapsed: false, empty_text: null, items: [] },
+      { id: "banned_words", required: false, collapsed: false, empty_text: null, items: [own] },
+      { id: "audience", required: false, collapsed: false, empty_text: null, items: [] },
+    );
+    expect(layout(s.fields).main.map((f) => f.id)).toEqual(["company", "services", "regions", "audience", "goal"]);
+    expect(layout(s.fields).extra.map((f) => f.id)).toContain("banned_words");
+    expect(seenFields(s, false)).toContain("banned_words");
+    expect(seenFields(s, false)).not.toContain("topic");
+    // найденное на сайте без раскрытия не подтверждается
+    s.fields.find((f) => f.id === "banned_words")!.items.push(item({ id: "b2" }));
+    expect(seenFields(s, false)).not.toContain("banned_words");
+    expect(seenFields(s, true)).toContain("banned_words");
+    // противоречие прятать нельзя
+    s.fields.find((f) => f.id === "banned_words")!.items.push(item({ id: "b3", status: "needs_input" }));
+    expect(layout(s.fields).main.map((f) => f.id)).toContain("banned_words");
+  });
+
   it("пустые цены и опыт показываются в блоке «Цены, цифры и обещания» с «Не нашли на сайте», не в «Главном»", () => {
     const l = layout(demoCompanyProfile("unavailable").fields.concat([{ id: "price_note", required: false, collapsed: false, empty_text: null, items: [] }]));
     expect(l.sensitive.map((g) => g.field.id)).toEqual(["price_note"]);

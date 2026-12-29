@@ -605,3 +605,54 @@ def test_unlinked_replace_never_eats_or_doubles_lines(old, brief_text):
                                                                "new_text": PRICE_NEW}], version=2)
     expect = brief_text if PRICE_NEW in brief_text else brief_text + "\n" + PRICE_NEW
     assert texts["price_note"] == expect
+
+
+@pytest.mark.parametrize("found,fixed", [
+    ("Частные лица", "private"), ("Частных клиентов", "private"), ("Физические лица", "private"),
+    ("Компании (B2B)", "business"), ("Оптовые покупатели", "wholesale"), ("Госзаказчики", "government"),
+])
+def test_audience_from_site_replaces_the_same_ready_option(found, fixed):
+    """«Частные лица» с сайта и готовое «Частных клиентов» это одно и то же: на экране и в анкете по разу."""
+    data = cd.build([fact("audience", found, ["для них"], status="suggested")], {}, None, {}, version=1, host="h")
+    item = items(data, "audience")[0]
+    old = {cd.Q_AUDIENCE: {"options": [fixed]}}  # ответ, данный до этой правки
+    q = next(q for q in cd.questions(data, [], old) if q["id"] == cd.Q_AUDIENCE)
+    assert [o["id"] for o in q["options"] if o["id"] in (item["id"], fixed)] == [item["id"]]
+    assert cd.render(data, old)["audience"] == found
+    data, answers, _ = cd.apply_ops(data, old, {}, [{"op": "choose", "field": cd.Q_AUDIENCE, "value": item["id"]}])
+    assert answers[cd.Q_AUDIENCE]["options"] == []
+
+
+def test_narrower_audience_keeps_the_ready_option():
+    data = cd.build([fact("audience", "Компании, строящие дома", ["для них"], status="suggested")], {}, None, {},
+                    version=1, host="h")
+    q = next(q for q in cd.questions(data, [], {}) if q["id"] == cd.Q_AUDIENCE)
+    assert "business" in [o["id"] for o in q["options"]]
+
+
+@pytest.mark.parametrize("hidden,by_client,old_choice,expected", [
+    (True, True, [], [("private", False)]),  # убранное клиентом не заменяет готовый вариант
+    (False, True, [], [("item", True)]),  # добавленное клиентом заменяет
+    (True, False, [], [("item", False)]),  # снятое предложенное остается вариантом
+    (True, False, ["private"], [("item", True)]),  # прежний ответ готовым вариантом отмечает ту же строку
+])
+def test_hidden_audience_and_the_same_ready_option(hidden, by_client, old_choice, expected):
+    data = cd.build([fact("audience", "Частные лица", ["для них"], status="suggested")], {}, None, {},
+                    version=1, host="h")
+    item = items(data, "audience")[0]
+    item["hidden"] = hidden
+    if by_client:
+        item["origin"] = cd.CLIENT
+    q = next(q for q in cd.questions(data, [], {cd.Q_AUDIENCE: {"options": old_choice}}) if q["id"] == cd.Q_AUDIENCE)
+    shown = [("item" if o["id"] == item["id"] else o["id"], o["preselected"])
+             for o in q["options"] if o["id"] in (item["id"], "private")]
+    assert shown == expected
+
+
+@pytest.mark.parametrize("over", [{"origin": cd.BRIEF}, {"status": cd.NEEDS_INPUT}])
+def test_hidden_audience_that_is_no_option_keeps_the_ready_one(over):
+    data = cd.build([fact("audience", "Физ. лица", ["для них"], status="suggested")], {}, None, {},
+                    version=1, host="h")
+    items(data, "audience")[0].update(hidden=True, **over)
+    q = next(q for q in cd.questions(data, [], {}) if q["id"] == cd.Q_AUDIENCE)
+    assert [o["id"] for o in q["options"]][0] == "private"

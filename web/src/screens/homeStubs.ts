@@ -7,6 +7,7 @@ export function homeStubs() {
   return {
     getPackage: vi.fn().mockResolvedValue({ package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: [], plans: [] }),
     // пауза выпуска (блок «Ваш пакет и ход работы», решение 947): по умолчанию не на паузе
+    getAutoAccept: vi.fn().mockResolvedValue({ enabled: true, turned_off: false, stopped: null }),
     getPublishing: vi.fn().mockResolvedValue({ site: null, paused: null, limits: { site_per_day: 3, channel_per_day: 3 }, channels: [] }),
     getMetricPeriods: vi.fn((source: MetricDaySource, period: MetricPeriod) =>
       Promise.resolve({ source, title: "", origin: "", period, status: "no_data", reason: "not_collected_yet", metrics: [], current: null, previous: null, changes: null, compare_reason: null, no_control: null }),

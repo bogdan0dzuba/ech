@@ -31,11 +31,18 @@
 .cp-list:not(.plain) > li .cp-text::before { content: counter(cp) ". "; color: var(--faint); font-variant-numeric: tabular-nums; }
 .cp-list > li + li { border-top: 1px solid var(--line); }
 .cp-item { display: grid; gap: 6px; padding: 10px 12px; min-width: 0; }
+.cp-list > .cp-item:has(.cp-compact) { padding-block: 6px; }
 .cp-field > .cp-item { padding: 0; }
 .cp-item.fresh { background: var(--accent-soft); border-radius: var(--r-sm); }
 .cp-row { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; min-width: 0; }
 .cp-text { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
 .cp-actions { display: inline-flex; gap: 2px; flex-wrap: wrap; }
+/* строка списка: текст и одна кнопка; остальное раскрывается под ней */
+.cp-compact { flex-wrap: nowrap; }
+.cp-compact .cp-text { flex-basis: 0; }
+.cp-compact > .cp-tag { flex: none; }
+.cp-more { flex: none; }
+.cp-details { display: grid; gap: 6px; min-width: 0; }
 .cp-actions .btn.sm { min-height: 32px; padding: 0 10px; }
 
 .cp-mark-line { display: flex; gap: 4px 10px; align-items: baseline; flex-wrap: wrap; font-size: 13px; min-width: 0; }
@@ -86,6 +93,8 @@
 @media (max-width: 520px) {
   .cp-actions-row .btn.primary { width: 100%; }
   .cp-row .cp-actions { width: 100%; justify-content: flex-start; }
+  .cp-compact { flex-wrap: wrap; }
+  .cp-compact .cp-text { flex-basis: 60%; }
   .cp-item { padding: 10px; }
 }
 

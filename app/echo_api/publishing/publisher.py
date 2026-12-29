@@ -347,7 +347,7 @@ class Publisher:
         self._page_ok = page_ok
         self._live = live_check or live_page.check  # (url, title, fragment) -> ok | not_found | not_ready | mismatch
         self._live_injected = live_check is not None  # тесты: подмена проверки и для блога
-        self._dead_link = dead_link or own_links.first_dead  # ([адреса], fetcher_factory) -> адрес, которого нет, или ""
+        self._dead_link = dead_link or own_links.first_dead  # ([адреса], fetcher_factory, прежний) -> адрес, которого нет, или ""
         self._max_claims = max_claims_per_client
         self._single_run = single_run
         self._heartbeat_every = heartbeat_every
@@ -946,12 +946,14 @@ class Publisher:
     def _ask_own_links(self, c) -> str:
         with self._sessions() as db:
             site_url = db.scalar(select(Site.url).where(Site.client_id == c.client_id)) or ""
-            target = db.scalar(select(Publication.target).where(Publication.id == c.publication_id))
+            target, reason = db.execute(select(Publication.target, Publication.last_reason).where(
+                Publication.id == c.publication_id)).one()
+        waits = _WAITS_SINCE.match(reason or "")
         blog = self._blog_current(c.client_id, target) if (target or "").startswith("blog:") else ""
         urls = own_links.of(c.item.body, c.item.slug, site_url, blog)
         if not urls:
             return ""
-        return self._dead_link(urls, self._own_blog_fetcher(blog) if blog else None)
+        return self._dead_link(urls, self._own_blog_fetcher(blog) if blog else None, reason[waits.end():] if waits else "")
 
     def _wait_for_link(self, c: Claimed, dead: str, report: RunReport) -> str:
         """Запрос на площадку не уходил: строка такая, как до захвата, иначе она занимала бы место в суточном пределе.

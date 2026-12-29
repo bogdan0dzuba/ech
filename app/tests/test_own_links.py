@@ -1,5 +1,6 @@
 """Ссылка статьи на страницу своего сайта, которой нет (решение 1951): статья не уходит, пока страница не откроется,
 а в список страниц для автора снятая страница не попадает."""
+import time
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
@@ -84,6 +85,21 @@ def test_only_a_clear_no_page_answer_is_dead(answer, dead):
     assert net.asked == [SITE + "/a", GONE] and net.hosts[0] == {"kuhni.ru", "www.kuhni.ru"}
 
 
+@pytest.mark.parametrize(("answer", "dead"), [(404, True), (200, False), (403, True), (503, True), ("timeout", True),
+                                              ("foreign_host", False)])
+def test_silence_does_not_open_the_page_we_wait_for(answer, dead):
+    net = Net({GONE: answer})
+    assert own_links.first_dead([SITE + "/a", GONE], net, GONE) == (GONE if dead else "")
+    assert net.asked[0] == GONE  # ее спрашиваем первой: времени может не хватить
+    assert own_links.first_dead([SITE + "/a"], Net({}), GONE) == ""  # ссылки в тексте уже нет
+
+
+def test_one_page_has_its_own_time_limit():
+    net = Net({})
+    own_links.first_dead([GONE], net)
+    assert net.deadline <= time.monotonic() + own_links.ONE_TIME
+
+
 def test_slow_site_does_not_hold_the_publisher():
     urls = ["%s/%d" % (SITE, n) for n in range(own_links.MAX_LINKS)]
     net = Net({urls[-1]: 404}, tick=own_links.ONE_TIME)
@@ -100,9 +116,10 @@ class Site404:
     """Страницы, которых на сайте сейчас нет."""
 
     def __init__(self, *gone):
-        self.gone, self.asked, self.factory = set(gone), [], []
+        self.gone, self.asked, self.factory, self.waiting = set(gone), [], [], []
 
-    def __call__(self, urls, factory):
+    def __call__(self, urls, factory, waiting):
+        self.waiting.append(waiting)
         self.asked.append(urls)
         self.factory.append(factory)
         return next((u for u in urls if u in self.gone), "")
@@ -132,6 +149,7 @@ def test_article_with_a_dead_link_waits_and_goes_out_when_the_page_opens(db):
     s.site.gone.clear()
     s.clock.t += P.LINK_RETRY
     go(s)
+    assert s.site.waiting == ["", GONE]
     row = pub(db, s.aid)
     assert s.plat.calls == 1 and (row.status, row.last_reason) == ("published", "published")
 
@@ -145,7 +163,7 @@ def test_team_is_told_once_from_the_second_check(db):
         go(s)
     assert len(s.alerts) == 1
     assert "ссылается на страницу сайта, которой нет" in s.alerts[0] and GONE in s.alerts[0]
-    assert "dead_link" not in s.alerts[0]  # человеку адрес страницы, а не код
+    assert "dead_link" not in s.alerts[0] and "с 2026-" not in s.alerts[0]  # человеку адрес страницы, а не код
 
 
 def test_dead_link_ends_with_a_person(db, monkeypatch):
@@ -280,6 +298,17 @@ def test_undelivered_word_about_the_link_is_dropped_when_the_article_goes_out(db
     s.alerts = Alerts()
     go(s)
     assert pub(db, s.aid).status == "published" and not s.alerts
+
+
+def test_undelivered_word_about_the_link_is_dropped_by_a_new_file(db):
+    s = stand(db)
+    s.alerts = type("Mute", (list,), {"__call__": lambda self, text: self.append(text) and False})()
+    for _ in range(2):
+        go(s)
+        s.clock.t += P.LINK_RETRY
+    assert pub(db, s.aid).alert_pending
+    imp(db, s.cid, body="Без ссылки", now=s.clock())
+    assert not pub(db, s.aid).alert_pending
 
 
 def test_link_is_measured_by_the_site_of_its_own_client(db):

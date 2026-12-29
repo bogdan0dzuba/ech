@@ -61,19 +61,22 @@ def of(article_html: str, slug: str, site_url: str, blog_host: str = "") -> list
     return list(out)[:MAX_LINKS]
 
 
-def first_dead(urls: list[str], fetcher_factory=None, *, clock=time.monotonic) -> str:
-    """Первая страница, которой нет, или пусто. fetcher_factory(имена) -> site_probe.Fetcher."""
+def first_dead(urls: list[str], fetcher_factory=None, waiting: str = "", *, clock=time.monotonic) -> str:
+    """Первая страница, которой нет, или пусто. fetcher_factory(имена) -> site_probe.Fetcher. waiting: страница, которой
+    не было прошлый раз. Ее спрашиваем первой, и молчание сайта не значит, что она открылась."""
     factory = fetcher_factory or (lambda hosts: site_probe.Fetcher(allowed_hosts=hosts))
     until = clock() + ALL_TIME
-    for url in urls:
+    for url in sorted(urls, key=lambda u: u != waiting):
         if clock() >= until:
             return ""
         host = _host(url)
         try:
             fetcher = factory(site_probe.site_hosts(host))
             fetcher.deadline = min(fetcher.deadline, time.monotonic() + ONE_TIME)
-            if fetcher.get(url, 1024).status in GONE:
+            status = fetcher.get(url, 1024).status
+            if status in GONE or (url == waiting and status >= 400):
                 return url
-        except Exception:  # noqa: BLE001 - страницу не прочитали: это не «страницы нет»
-            continue
+        except Exception as e:  # noqa: BLE001 - страницу не прочитали: это не «страницы нет»
+            if url == waiting and getattr(e, "code", "") not in site_probe.MOVED:
+                return url
     return ""

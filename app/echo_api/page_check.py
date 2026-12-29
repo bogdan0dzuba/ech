@@ -59,7 +59,6 @@ LINKS = 30  # адресов, на которые ведут прочитанн�
 MAX_TO = 5  # мертвых ссылок одной страницы в памяти
 FRESH, FRESH_FOR = 5, timedelta(days=2)  # недавно вышедших статей читаем вне круга: повторная проверка после выхода
 FINE, DOWN, UNKNOWN = "fine", "down", "unknown"
-_MOVED = frozenset({"foreign_host", "blocked_redirect", "bad_redirect", "too_many_redirects"})
 _SILENT = frozenset({"dns", "connection", "timeout", "tls"})
 # от имени кого спрашиваем robots.txt: сначала точное имя робота, затем общее имя сервиса
 SEARCH_BOTS = (("googlebot",), ("yandexbot", "yandex"))
@@ -95,7 +94,7 @@ def _exact(url: str) -> tuple:
 def judge(url: str, answer) -> str:
     """Ответ сайта (site_probe.Response или ProbeError) в одно из PAGE_CODES, FINE, DOWN или UNKNOWN."""
     if isinstance(answer, site_probe.ProbeError):
-        return "redirect" if answer.code in _MOVED else DOWN if answer.code in _SILENT else UNKNOWN
+        return "redirect" if answer.code in site_probe.MOVED else DOWN if answer.code in _SILENT else UNKNOWN
     if answer.status in (403, 429):
         return UNKNOWN
     if answer.status in (404, 410):

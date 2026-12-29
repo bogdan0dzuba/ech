@@ -252,10 +252,10 @@ def test_other_place_for_articles_hides_the_step(web, owner, phone, db, place, w
 def test_no_step_without_the_app_or_while_held(web, owner, phone, monkeypatch):  # noqa: F811
     token = issue(web, owner, SITE)
     state = go(phone, token)
-    monkeypatch.setattr(service_hold, "service_hold", lambda *a, **k: "suspended")
-    assert step(phone, token) is None and press(phone, token).json() == {"error": "service_hold"}
-    assert back(phone, state) == "service_hold"
-    monkeypatch.undo()
+    with monkeypatch.context() as held:
+        held.setattr(service_hold, "service_hold", lambda *a, **k: "suspended")
+        assert step(phone, token) is None and press(phone, token).json() == {"error": "service_hold"}
+        assert back(phone, state) == "service_hold"
     monkeypatch.setenv("ECHO_GH_APP_CLIENT_SECRET", "")
     assert step(phone, token) is None and status(web, owner)["github"] is None
 

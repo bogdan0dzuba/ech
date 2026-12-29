@@ -43,6 +43,7 @@ import argparse
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -55,6 +56,8 @@ from . import attention, live_page, old_prices, restore_guard
 from .live import LiveSource
 from .marker import MarkerSecretMissing, marker_secret_from_env
 from .publisher import Publisher, telegram_notifier, utcnow
+
+INDEXNOW_UNTIL = 540.0  # секунд от старта: дальше IndexNow блоги не начинает, предел службы 600 (echo-publisher.service)
 
 
 def status() -> int:
@@ -183,7 +186,8 @@ def _deletion_alerts() -> None:
         print("deletion_alerts_error %s" % type(e).__name__, file=sys.stderr)
 
 
-def run() -> int:
+def run(monotonic=time.monotonic) -> int:
+    started = monotonic()  # срок запуска общий с заявками на удаление и IndexNow: службу systemd обрывает через 10 минут
     _deletion_alerts()
     try:
         secret = marker_secret_from_env()
@@ -191,14 +195,16 @@ def run() -> int:
         print(str(e), file=sys.stderr)
         return 2
     report = Publisher(session_factory(), LiveSource(secret, tilda_notify=telegram_notifier), telegram_notifier,
-                       secret=secret, page_ok=lambda url: live_page.check(url) == live_page.OK).run_once()
+                       secret=secret, page_ok=lambda url: live_page.check(url) == live_page.OK,
+                       started=started, monotonic=monotonic).run_once()
     for name, n in sorted(report.counts.items()):
         print("%s %d" % (name, n))
     # IndexNow (Issue #39, решение 128): независимая операция после прохода, по умолчанию выключена (ECHO_INDEXNOW=1);
     # любой сбой здесь не меняет результат публикации и не меняет код выхода
     from echo_api import indexnow_service
 
-    for name, n in sorted(indexnow_service.run_once(session_factory()).items()):
+    budget = min(indexnow_service.RUN_BUDGET, max(0.0, INDEXNOW_UNTIL - (monotonic() - started)))
+    for name, n in sorted(indexnow_service.run_once(session_factory(), budget=budget, monotonic=monotonic).items()):
         print("indexnow_%s %d" % (name, n))
     return 0
 

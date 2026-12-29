@@ -66,7 +66,7 @@ JOBS = {
     "digest": Job("Сводки и отчеты клиентам в Telegram", timedelta(hours=1)),
     "report_queue": Job("Отчеты клиентам в очередь Telegram", event=True),  # пишет только `lost`
     "stall": Job("Поиск застрявших клиентов"),
-    "queue": Job("Сводка команде, кому напомнить"),
+    "queue": Job("Таблица команде «Ждет вас»"),
     "format_requests": Job("Сообщения о формате статей"),
     "client_mail": Job("Письма клиентам"),
     "bank_income": Job("Приходы на счет в Telegram"),

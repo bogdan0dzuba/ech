@@ -305,7 +305,7 @@ def test_sitemap_failure_keeps_list_and_is_visible(cid, db, ggw):  # noqa: F811
 def test_never_read_sitemap_leaves_gate_without_result(cid, db, ggw):  # noqa: F811
     go(cid, ggw, Api(), FakeSite({}))
     r = row(db, cid)
-    assert r.gate_state is None and r.run_status == "error" and gate.blocked(db, cid, now())
+    assert r.gate_state is None and r.subject is None and r.run_status == "error" and gate.blocked(db, cid, now())
 
 
 def test_removed_address_goes_away_and_foreign_is_ignored(cid, db, ggw):  # noqa: F811

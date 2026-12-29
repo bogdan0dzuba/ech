@@ -8,7 +8,7 @@ import { ErrorState, fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
 import { PageEditOffer } from "../PageEditConsent";
 import { NOT_READY, Problems } from "../PageWatch";
 import { fmtValue } from "../analyticsModel";
-import { ConnectLink } from "../ConnectLink";
+import { ConnectLink, useSeatText } from "../ConnectLink";
 import { ImprovedPages } from "./ImprovedPages";
 
 const DONE: Record<PageTaskKind, string> = {
@@ -97,6 +97,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
   const [permission, setPermission] = useState(firstEdits);
   const edits = permission?.edits ?? null;
   const [busy, setBusy] = useState(false);
+  const own = useSeatText();
   const [problem, setProblem] = useState<string | null>(null);
   const works = pageWorks(w.decided, edits ?? [], w.visits.to);
   const measured = works.filter((x) => x.before !== null && x.now !== null);
@@ -145,7 +146,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
       {!off && w.enabled && !google && !w.not_ready && <p className="small muted">Сколько страниц сайта есть в Google, покажем после первой проверки.</p>}
       {!off && w.enabled && w.not_ready && (
         <p className="small" role="status" data-role="not-ready">
-          Проверка страниц стоит{google && ", числа прежние"}. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <ConnectLink />
+          Проверка страниц стоит{google && ", числа прежние"}. {own(NOT_READY[w.not_ready] ?? "Проверка пока недоступна.")} <ConnectLink />
         </p>
       )}
       <Problems items={problems} />

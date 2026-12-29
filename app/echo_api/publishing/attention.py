@@ -232,11 +232,10 @@ def retry(db: Session, client_id, publication_id, *, user_id, role: str, now: da
 
 
 def _only_lost(pub: Publication) -> bool:
-    """Строку сайта отдали человеку только из-за восстановления базы: окно записано, а версии попытки нет. У строки с
-    отмененной отметкой «вышла» и номером PR он может быть открыт: на ручную публикацию ее отдавать нельзя, ее сверяют."""
+    """Строку сайта отдали человеку только из-за восстановления базы: окно записано, а версии попытки нет. Номер записи
+    на площадке известен: это может быть открытый PR, на ручную публикацию строку отдавать нельзя, ее сначала сверяют."""
     return (pub.channel == "site" and pub.maybe_posted and pub.attempt_started_at is not None
-            and pub.attempt_sha256 is None
-            and not (pub.external_id and pub.last_reason == content.UNDONE_DECISION))
+            and pub.attempt_sha256 is None and not pub.external_id)
 
 
 def _reopen(db: Session, pub: Publication) -> None:

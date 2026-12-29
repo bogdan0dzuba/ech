@@ -42,7 +42,6 @@ def _started(pub) -> bool:
 # после этих событий текст мог выложить человек: автоматике строку не возвращаем, иначе выйдет второй экземпляр
 HANDED = ("manual_text_shown", "manual_published_undone")
 DECIDED_PUBLISHED = "human:published"  # «Вышла» в «Ждет решения»: last_reason строки, которую решил человек
-UNDONE_DECISION = "human:published_undone"  # эту отметку отменили
 
 
 def _shown(db: Session, client_id, pub) -> bool:
@@ -1019,7 +1018,7 @@ def undo_manual_published(db: Session, client_id, publication_id, *, reason: str
           published_at=pub.published_at.isoformat() if pub.published_at else None)
     pub.url, pub.published_at, pub.published_sha256, pub.updated_at = None, None, None, now
     if decided:
-        pub.status, pub.last_reason = "unknown", UNDONE_DECISION
+        pub.status, pub.last_reason = "unknown", "human:published_undone"
         pub.needs_human, pub.maybe_posted, pub.reconcile_after = True, True, None
     else:
         pub.status, pub.attempt_started_at, pub.last_reason = "pending", None, "human:manual_undone"

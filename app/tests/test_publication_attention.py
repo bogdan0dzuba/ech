@@ -520,6 +520,7 @@ def decided(db, status="unknown", channel="site"):
     db.commit()
     link = "https://kuhni.ru/oshibka/" if channel == "site" else "https://t.me/kuhni/7"
     attention.decide(db, cid, p.id, "published", url=link, user_id=None, role="admin", now=T0)
+    p.maybe_posted, p.reconcile_after = False, T0  # отмена обязана выставить их сама
     db.commit()
     return cid, aid, p.id
 
@@ -536,6 +537,7 @@ def test_undo_published_decision_returns_to_attention(db, web, monkeypatch, stat
     p = pub(db, aid, channel)
     assert (p.status, p.mode, p.last_reason) == ("unknown", "auto", "human:published_undone")
     assert (p.url, p.published_at, p.published_sha256, p.needs_human, p.maybe_posted) == (None, None, None, True, True)
+    assert p.reconcile_after is None
     log = db.scalar(select(AuditLog).where(AuditLog.action == "decision_published_undone"))
     assert (log.actor_role, log.object_id, log.detail["channel"], log.detail["reason"]) == (
         "admin", str(rid), channel, "не та статья")
@@ -596,19 +598,26 @@ def test_old_prices_listed_and_checked(db, web, monkeypatch, capsys):
     assert (r.status_code, r.json()["error"]) == (409, "not_waiting")
 
 
+@pytest.mark.parametrize("undone", [True, False])
+@pytest.mark.parametrize("refused", [True, False])
 @pytest.mark.parametrize("external_id,manual", [("17", False), ("", True)])
-def test_undone_pr_row_after_restore_is_not_given_to_human(db, external_id, manual):
-    """Строка PR после восстановления базы (версии попытки нет): отметку отменили и решили «не вышла». PR мог остаться
-    открытым, поэтому на ручную публикацию строка не идет, публикатор сначала сверит. Без PR все как раньше."""
+def test_pr_row_after_restore_is_not_given_to_human(db, external_id, manual, refused, undone):
+    """Строка PR после восстановления базы (версии попытки нет): человек решил «не вышла» или «не выйдет» и «Повторить».
+    PR мог остаться открытым, поэтому на ручную публикацию строка не идет, публикатор сначала сверит. Без PR идет."""
     cid = make_client(db)
     p = pub(db, new_article(db, cid))
     p.status, p.needs_human, p.maybe_posted, p.attempt_started_at = "unknown", True, True, T0
     p.external_id, p.attempt_sha256 = external_id, None
     db.commit()
     who = dict(user_id=None, now=T0)
-    attention.decide(db, cid, p.id, "published", url="https://kuhni.ru/a/", role="admin", **who)
-    c.undo_manual_published(db, cid, p.id, reason="ошибка", **who)
-    attention.decide(db, cid, p.id, "not_published", confirmed=True, role="admin", **who)
+    if undone:
+        attention.decide(db, cid, p.id, "published", url="https://kuhni.ru/a/", role="admin", **who)
+        c.undo_manual_published(db, cid, p.id, reason="ошибка", **who)
+    if refused:
+        attention.decide(db, cid, p.id, "failed", role="admin", **who)
+        attention.retry(db, cid, p.id, confirmed=True, role="admin", **who)
+    else:
+        attention.decide(db, cid, p.id, "not_published", confirmed=True, role="admin", **who)
     db.commit()
     p = db.get(Publication, p.id, populate_existing=True)
     assert (p.status, p.maybe_posted, p.reconcile_first) == ("pending", not manual, not manual)

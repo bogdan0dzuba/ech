@@ -859,6 +859,28 @@ def test_post_with_old_price_is_stopped_even_after_page_check(db, check):
     assert plat.calls == 0 and pub(db, aid, "tg").last_reason.startswith("price_changed")
 
 
+def test_last_of_two_checks_counts(db):
+    cid, _, pid = out(db)
+    for price in (NEW, "Кухня от 190 000 руб."):
+        save(db, cid, price)
+        old_prices.checked(db, cid, pid, listed(db)[0]["prices"], user_id=None, now=T0)
+        db.commit()
+        assert listed(db) == []
+    save(db, cid, NEW)  # с первой отметкой цены совпали, но страницу сверяли позже, с другими
+    assert len(listed(db)) == 1
+
+
+@pytest.mark.parametrize("status,marked", [("published", True), ("awaiting", False), ("unknown", False)])
+def test_price_sha_of_started_article_is_set_only_when_it_is_out(db, tmp_path, status, marked):
+    cid = imported(db, tmp_path)
+    pub(db, art(db).id).status = status
+    db.execute(update(Article).values(price_sha=None))
+    db.commit()
+    save(db, cid, NEW)
+    run_import(tmp_path)
+    assert (art(db).price_sha is not None) is marked
+
+
 def test_check_of_previous_release_does_not_count(db):
     """Отметку «вышло» отменили, статья вышла снова с тем же текстом: страница новая, прошлая проверка не о ней."""
     cid, _, pid = out(db)

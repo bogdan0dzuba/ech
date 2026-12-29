@@ -17,6 +17,7 @@ import json
 import re
 import sys
 import unicodedata
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -38,6 +39,7 @@ FRESH_DAYS = 180  # поиск показывает немного совсем 
 USE_DAYS = 62  # разбор старше двух месяцев авторам не отдается
 MAX_MATERIALS, MAX_ANGLES = 15, 15
 MIN_MATERIALS, MIN_ANGLES = 10, 5  # меньше допустимо: нашлось сколько нашлось
+PER_ANGLE = 3  # тем с отметкой одного угла: угол это один вопрос, а отметка поднимает тему в плане статей
 MAX_TEXT = 200
 MAX_BYTES = 64 * 1024
 FILE_KEYS = {"schema", "date", "generator", "materials", "angles"}  # схема 2 еще с reach: имя снимка замера ниши или null
@@ -245,7 +247,7 @@ def check_topics(cdir: Path, topics: list, today: date | None = None, asked=lamb
     fresh = latest(cdir, today or datetime.now(UTC).date())
     month, body = fresh if fresh else (None, {"materials": [], "angles": []})
     known = [(tr.mark(m), tr.reach(m)) for m in marks(cdir, month, body)]
-    marked = 0
+    taken: Counter = Counter()
     for i, t in enumerate(topics, 1):
         for name in ("query", "asset"):
             if name == "query" and asked(t["query"]):
@@ -254,11 +256,14 @@ def check_topics(cdir: Path, topics: list, today: date | None = None, asked=lamb
             if tr.copied(tv.split(t[name])[2] if name == "asset" else t[name], foreign, t["query"] if name == "asset" else ""):
                 errors.append((i, name, "повторяет заголовок чужого материала из разбора: сказать своими словами"))
         if MARKED.match(t["reason"]):
-            if (tr.mark(t["reason"]), tr.reach(t["reason"])) not in known:
+            mark = tr.mark(t["reason"])
+            if (mark, tr.reach(t["reason"])) not in known:
                 errors.append((i, "reason", "отметка разбора не та: взять строку mark своего угла из check_research.py show"))
-            else:
-                marked += 1
-    if body["angles"] and not marked:
+                continue
+            taken[mark] += 1
+            if taken[mark] > PER_ANGLE:
+                errors.append((i, "reason", f"отметка этого угла уже стоит у {PER_ANGLE} тем: угол это один вопрос, здесь ее убрать"))
+    if body["angles"] and not taken:
         notes.append((None, None, "есть свежий разбор материалов, а ни одной темы из него нет"))
     return errors, notes
 

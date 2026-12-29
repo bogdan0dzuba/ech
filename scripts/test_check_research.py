@@ -186,6 +186,13 @@ class ForAuthors(Base):
         self.put({**BODY, "reach": "2027-01-10", "angles": [{**ANGLE, "reach": 5}]})
         self.assertEqual(self.topics({"reason": MARK}), ([], 0))
 
+    def test_one_question_does_not_lift_the_whole_set(self):
+        self.put({**BODY, "angles": [ANGLE, ANGLE]})
+        other = {"reason": MARK.replace("угол 1", "угол 2")}
+        full = [{"reason": MARK}] * cr.PER_ANGLE + [other] * cr.PER_ANGLE
+        self.assertEqual(self.topics(*full), ([], 0))
+        self.assertEqual(self.topics(*full, other, {}, {"reason": MARK}), ([(7, "reason"), (9, "reason")], 0))
+
     def test_mark_reads_back(self):
         for n, word in ((1, "материал"), (2, "материала"), (5, "материалов"), (11, "материалов"), (12, "материалов"), (21, "материал"), (24, "материала")):
             self.assertEqual(cr.made("2027-01", n, 3), f"Разбор 2027-01 ({n} {word}, угол 3): ")

@@ -24,6 +24,8 @@ def test_reach_of_the_measured_posts():
     assert tr.reach(start + ", каналов 12, до 121 раза больше обычного): спрос есть") == (12, 121)
     assert tr.reach(start + "): вопрос частый") is None and tr.reach("до 7 раз больше обычного") is None
     assert tr.reach(None) is None
+    for never in (", каналов 0, до 0 раз больше обычного): ", ", каналов 02, до 7 раз больше обычного): "):
+        assert tr.mark(start + never) is None and tr.reach(start + never) is None
 
 
 @pytest.mark.parametrize("text,want", [

@@ -21,7 +21,7 @@ from echo_api.query_mask import _morph
 NAME, OTHER = "ИМЯ", "ЛИЧНОЕ"
 LABEL = re.compile(rf"\b({NAME}|{OTHER})(\d{{1,3}})\b")
 _LIKE = re.compile(rf"(?i)(?<![а-яё])(?:{NAME}|{OTHER})[ \t_\-№#]*\d")  # «имя 1», «Имя1»: метка, которую испортили
-EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,6}")
+EMAIL = re.compile(r"([\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,6})")  # группа одна: split оставляет почту в списке
 _WORD = re.compile(r"[А-ЯЁа-яё]{3,}")
 _LETTERS = re.compile(r"[А-ЯЁа-яё]+")
 _LATIN = re.compile(r"\b[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+)+\b")  # «John Smith» в просьбе; марка тоже вернется на место

@@ -121,7 +121,7 @@ export function freshReason(s: FreshSource): string | null {
     default:
       break;
   }
-  if (s.status === "not_connected") return "Яндекс не подключен: подключите его на странице «Подключения».";
+  if (s.status === "not_connected") return "Яндекс не подключен.";
   if (s.status === "action_required") return "Подключение требует действия: подключите сервис заново на странице «Подключения».";
   if (s.status === "error") return `Свежие числа получить не удалось: ${freshErrorText(s.reason)}. Попробуем снова при следующем открытии кабинета.`;
   return "Свежих чисел пока нет.";

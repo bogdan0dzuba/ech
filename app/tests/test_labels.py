@@ -328,5 +328,23 @@ def test_towns_and_plain_words_stay(text):
     assert Labels().hide(text, keep=KEEP) == text
 
 
+@pytest.mark.parametrize("town", [
+    "Березовский", "Йошкар-Ола", "Сергиев Посад", "Великие Луки", "Нарьян-Мар", "г. Берёзовский", "город Кропоткин",
+    "г.Нижний Ломов", "ВЕЛИКИЕ ЛУКИ", "Березовский (Свердловская область)", "Казань и Березовский",
+    "Березовский — Екатеринбург", "\n- Березовский\n2. Сергиев Посад"])
+def test_client_town_that_looks_like_a_surname_stays(town):
+    """Проход глазами клиента 29.12: в «Регионах» брифа вместо города автор видел «ИМЯ1»."""
+    towns = f"Екатеринбург, {town}; Москва"
+    assert Labels().hide(f"Регионы: {towns}", keep=labels.public_words("Окна", towns)) == f"Регионы: {towns}"
+
+
+def test_town_in_the_list_does_not_open_a_person():
+    keep = labels.public_words("Окна", "Березовский, Великие Луки, Иван Кропоткин")
+    for text, hidden in [("Работает Иван Березовский", "Работает ЛИЧНОЕ1"), ("Мастер Березовский", "Мастер ИМЯ1"),
+                         ("Мастер Лука", "Мастер ИМЯ1"), ("Приехал Лука", "Приехал ИМЯ1"),
+                         ("Вчера Кропоткин прислал фото", "Вчера ИМЯ1 прислал фото")]:
+        assert Labels().hide(text, keep=keep) == hidden
+
+
 def test_sole_trader_is_not_a_brand():
     assert labels.public_words("ИП Петров") == frozenset()

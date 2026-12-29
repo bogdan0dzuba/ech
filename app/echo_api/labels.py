@@ -93,6 +93,10 @@ _CUE = re.compile(
     r"(?:(?:от|у|к|имени|как|нашего|наш|наша)[ \t]+)?$")
 _NOT_NOUN = ("VERB", "INFN", "GRND", "ADVB", "PREP", "CONJ", "PRCL", "NPRO", "PRED", "NUMR", "COMP", "PRTS", "ADJS")
 
+# города, которые словарь знает фамилией, именем или словом: в списке городов компании они остаются
+_TOWNS = frozenset((
+    "березовский", "кропоткин", "йошкар-ола", "нарьян-мар", "тарко-сале", "сергиев посад", "павловский посад",
+    "великие луки", "матвеев курган", "нижний ломов"))
 # режим keep. Марки и блюда, которые словарь принимает за имена и фамилии: в анкете они остаются
 _BRANDS = frozenset(
     "лада веста октавия рено логан мазда порше камри хендай хундай скания никон сони занусси индезит кнауф петрович "
@@ -251,6 +255,10 @@ def public_words(brands: str, towns: str = "") -> frozenset[str]:
     for found in _WORD.finditer(towns):
         if _tag(found[0].lower(), "Geox"):
             out.update(_lemmas(found[0].lower()))
+    for town in re.split(r"[\n,;()/\0]|\s[-–—]\s|\sи\s", towns.lower()):
+        town = re.sub(r"^(?:[-–—•*]|\d+[.)])? ?(?:г\.|г |город )?", "", " ".join(town.split())).strip(" .")
+        if town.replace("ё", "е") in _TOWNS:  # сами слова без других форм: из-за «Великие Луки» имя «Лука» не остается
+            out.update(_WORD.findall(town))
     return frozenset(out)
 
 
@@ -331,6 +339,7 @@ def _people(text: str, keep: frozenset[str]) -> list[tuple[int, int, str]]:
     out = [(m.start(), m.end(), NAME) for m in words if _is_person(text, m, keep)]
     for a, b in zip(words, words[1:]):  # «Анна Мельник» и «иванов иван» прячем, даже если «Анна» это название компании
         if _NEAR.fullmatch(text, a.end(), b.start()) and _pair(a[0], b[0]) and (
+                text[a.start():b.end()].lower() not in _TOWNS) and (
                 _lemmas(a[0].lower()).isdisjoint(_BRANDS) or _lemmas(b[0].lower()).isdisjoint(_BRANDS)):
             out.append((a.start(), b.end(), NAME))
     return out + [(m.start(), m.end(), NAME) for m in _INITIALS.finditer(text) if _person(m[1].lower())[1] >= 0.5]

@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { Engine, PublishConnection, PublishHandoff, SiteProbe } from "../api/types";
 import { useMe, useSession } from "../auth/session";
-import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, blogBlocked, checkNote, connectContext, effectiveEngine, engineSource, formatNeedsYou, leadText, primaryAction, statusView, type Tone, viaWordpress, wordpressWaits, wordpressWaitsView } from "../blogConnect";
+import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, blogBlocked, checkNote, connectContext, effectiveEngine, engineSource, engineUnknown, formatNeedsYou, hasAutoConnect, leadText, primaryAction, statusView, type StatusView, type Tone, viaWordpress, wordpressWaits, wordpressWaitsView } from "../blogConnect";
 import { placeHint } from "../blogPlace";
 import { agentConnectPrompt, developerSpec, HANDOFF_NO_LINK, handoffLink, selfSteps } from "../connectPrompts";
 import { githubChoosePending } from "../connectReturn";
@@ -12,7 +12,7 @@ import { errorText } from "../errors";
 import { expectedEngine } from "../expectedSite";
 import { platformOf } from "../found";
 import { ENGINE_LABEL } from "../guides";
-import { hasSection, isOwner, readOnly } from "../roles";
+import { hasSection, isOwner, isSeat, readOnly } from "../roles";
 import { Badge, toast, type Tone as BadgeTone } from "../ui/kit";
 import { BlogCard } from "./BlogCard";
 import { BlogPlaceQuestion } from "./BlogPlace";
@@ -27,7 +27,7 @@ type Panel = "auto" | "agent" | "developer" | null;
 const CHOOSE: Engine[] = ["static", "wordpress", "tilda", "bitrix", "other"];
 
 /** «На чем сделан сайт?»: одно нажатие сохраняет движок у сайта, дальше его используют все шаги и задание помощнику. */
-function EngineChooser({ busy, current, onPick }: { busy: boolean; current: Engine | null; onPick: (e: Engine) => void }) {
+function EngineChooser({ busy, current, onPick, onUnsure }: { busy: boolean; current: Engine | null; onPick: (e: Engine) => void; onUnsure?: () => void }) {
   return (
     <div className="stack" style={{ gap: 8 }} data-engine-chooser>
       <b className="small">На чем сделан сайт?</b>
@@ -37,6 +37,11 @@ function EngineChooser({ busy, current, onPick }: { busy: boolean; current: Engi
             {ENGINE_LABEL[e]}
           </button>
         ))}
+        {onUnsure && (
+          <button type="button" className="btn sm" disabled={busy} onClick={onUnsure}>
+            {ENGINE_LABEL.unknown}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -54,6 +59,9 @@ function SentButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
 }
 
 const BADGE: Record<Tone, BadgeTone | undefined> = { ok: "ok", info: "accent", warn: "warn", crit: "crit", neutral: undefined };
+
+/** Блог подключает сотрудник: клиента, чей сайт он ведет, действовать не просим. */
+const SEAT_VIEW: StatusView = { tone: "neutral", title: "Не подключен", text: "Блог подключает ваш менеджер Echo AI, от вас ничего не нужно." };
 
 /** Состояние одной строкой: его показывает и свернутая строка «Настроек». */
 export interface BlogStatus {
@@ -116,6 +124,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [cardKey, setCardKey] = useState(0);
+  const [unsure, setUnsure] = useState<string | null>(null); // для какого сайта ответили «Не знаю»
   const wpSaid = useRef<WordPressSaid>({});
 
   const load = useCallback(() => {
@@ -145,7 +154,10 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 
   const tildaReady = got?.pc.tilda_ready === true; // готовность нашей публикации в Тильду от места статей не зависит
   const toWordpress = viaWordpress(pc);
-  const method = bestMethod(site ?? null, probe, tildaReady, toWordpress);
+  const best = bestMethod(site ?? null, probe, tildaReady, toWordpress);
+  // «Не знаю, на чем сайт»: блог на поддомене от движка не зависит. Движок не выдумываем и не сохраняем.
+  const canSubdomain = Boolean(site) && platformOf(site!.url) === null && engineUnknown(effectiveEngine(site ?? null, probe)) && !hasAutoConnect(best);
+  const method = canSubdomain && unsure === site!.url ? "subdomain" : best;
   // возврат с GitHub или WordPress: блок способа сразу открыт, иначе выбор репозитория или итог спрятаны
   useEffect(() => {
     if ((method === "github_app" && githubChoosePending()) || (method === "wordpress" && params.get("wordpress"))) setPanel("auto");
@@ -168,7 +180,8 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   }, [dnsWaits]);
 
   const wpWaits = wordpressWaits(site ?? null, pc);
-  const shown = site && pc ? wpWaits && pc.state === "connected" ? wordpressWaitsView(pc) : statusView(pc, Date.now(), effectiveEngine(site, probe), platformOf(site.url)) : null;
+  const ready = pc?.state === "connected" || pc?.state === "team_pending";
+  const shown = isSeat(me) && pc && !ready ? SEAT_VIEW : site && pc ? wpWaits && pc.state === "connected" ? wordpressWaitsView(pc) : statusView(pc, Date.now(), effectiveEngine(site, probe), platformOf(site.url)) : null;
   const shownTitle = shown?.title ?? (loadError ? "Нет данных" : null);
   const shownTone = shown ? BADGE[shown.tone] : undefined;
   useEffect(() => onStatus?.(shownTitle ? { title: shownTitle, tone: shownTone } : null), [onStatus, shownTitle, shownTone]);
@@ -317,7 +330,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           Доступ к репозиторию есть. Статьи пойдут, когда вы подтвердите их формат: <Link to={`/admin/clients/${encodeURIComponent(me.client.id)}`}>карточка клиента</Link>, «Техническое», «Формат статьи».
         </p>
       ) : view && view.text && <p style={{ margin: 0 }} data-status-text>{withContact(view.text)}</p>}
-      {!connected && pc && pc.state !== "developer_pending" && (pc.state !== "manual" || primary === "later") && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found), engine, platform)}</p>}
+      {!connected && !isSeat(me) && pc && pc.state !== "developer_pending" && (pc.state !== "manual" || primary === "later") && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found), engine, platform)}</p>}
 
       {owner && !connected && panel === "auto" && (
         <p style={{ margin: 0 }}>
@@ -327,7 +340,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
         </p>
       )}
       {looking && !connected && primary === "engine" && <p className="small muted" role="status" style={{ margin: 0 }}>Смотрим, на чем сделан сайт: до полуминуты. Если знаете, выберите сами.</p>}
-      {owner && !connected && panel !== "auto" && primary === "engine" && <EngineChooser busy={busy !== null} current={null} onPick={(e) => void pickEngine(e)} />}
+      {owner && !connected && panel !== "auto" && primary === "engine" && <EngineChooser busy={busy !== null} current={null} onPick={(e) => void pickEngine(e)} onUnsure={canSubdomain ? () => { setUnsure(site.url); setPanel("auto"); } : undefined} />}
       {owner && !connected && panel !== "auto" && (
         <div className="row" style={{ flexWrap: "wrap" }} data-blog-actions>
           {primary === "auto" && autoLabel && (
@@ -392,7 +405,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           </button>
         </div>
       )}
-      {!owner && <p className="small muted" style={{ margin: 0 }}>Подключает блог владелец кабинета.</p>}
+      {!owner && !isSeat(me) && <p className="small muted" style={{ margin: 0 }}>Подключает блог владелец кабинета.</p>}
       {note && <p className="small" role="status" style={{ margin: 0 }}>{note}</p>}
       {error && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(error)}</p>}
 
@@ -497,6 +510,7 @@ export function BlogStatusLine({ covered = false }: { covered?: boolean }) {
     };
   }, [api, me.site]);
   if (covered || !me.site || !pc || autoAvailable(pc) || (pc.state === "team_pending" && !formatNeedsYou(pc))) return null;
+  if (isSeat(me)) return pc.state === "connected" ? null : <p className="small" style={{ margin: 0 }} data-blog-status-line={pc.state}>Статьи начнут выходить на сайте, когда ваш менеджер Echo AI подключит блог. От вас ничего не нужно.</p>;
   const view = statusView(pc, Date.now(), me.site.engine, platformOf(me.site.url));
   return (
     <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }} data-blog-status-line={pc.state}>

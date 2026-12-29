@@ -37,6 +37,7 @@ export const canWriteCompany = (me: Me) => !readOnly(me) && COMPANY_EDITOR_ROLES
 export const WIZARD_TITLE = "Проверьте информацию о вашей компании";
 export const LEAD =
   "Мы изучили ваш сайт и подготовили информацию о бизнесе. Проверьте и дополните ее, чтобы Echo AI точнее подбирал темы, писал экспертные статьи и продвигал приоритетные для вас услуги";
+export const LEAD_LOOKING = "Сведения о компании появятся здесь сами. Проверьте и дополните их, чтобы Echo AI точнее подбирал темы и писал экспертные статьи";
 export const WHY = "По этим данным мы готовим стратегию и статьи. Без вашего подтверждения ничего из этого в статьи не попадет";
 
 const SAVE_TEXT: Record<SaveStatus, string> = { idle: "", saving: "Сохраняем…", saved: "Изменения сохранены", retrying: "Не сохранилось, повторяем" };
@@ -329,7 +330,7 @@ function SensitiveBlock({ groups, edit, readOnly, fresh }: { groups: ReturnType<
   return (
     <Section title="Цены, цифры и обещания">
       <p className="small muted">Это попадет в статьи. Уберите чужие примеры, старые суммы и условия партнеров.</p>
-      <div className="stack">
+      <div className="stack" style={{ marginTop: 16 }}>
         {groups.map(({ field, items }) => (
           <div className="cp-field" key={field.id}>
             <div className="cp-field-head"><h3>{field.id === "price_note" ? "Цены и условия" : fieldLabel(field.id)}</h3></div>
@@ -606,7 +607,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
       <div className="stack">
         {mode === "wizard" ? <h2 className="cp-title">{WIZARD_TITLE}</h2> : <PageHead title="О компании" />}
         {mode === "wizard" ? <>
-          <p className="cp-lead">{LEAD}.</p>
+          <p className="cp-lead">{status.running ? LEAD_LOOKING : LEAD}.</p>
           <p className="small muted">{WHY}.</p>
         </> : <>
           <div id="company-brief" className="page-anchor" tabIndex={-1}>

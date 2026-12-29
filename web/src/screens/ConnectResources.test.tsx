@@ -392,6 +392,35 @@ describe("счетчик и сайт ведет «Настройка сайта�
     expect(screen.queryByText(/Как добавить сайт/)).toBeNull();
   });
 
+  const own: Me = { ...linked, connections: [{ ...linked.connections[0], delegated: false }] };
+  const off = (over: object = {}) => setup(null, { status: "off", consent: null, offer: { version: "1", actions: [{ code: "counter_create", text: "" }, { code: "webmaster_add", text: "" }] }, ...over });
+
+  it("настройка не запущена: мастер не посылает создавать счетчик руками, а на последнем шаге дает «Настроить сайт»", async () => {
+    await show(own, "/connect?step=metrika&guided=1", empty, { getSiteSetup: vi.fn().mockResolvedValue(off()), sitePluginUrl: () => "#" });
+    expect(await screen.findByText(/Создадим его сами, когда вы нажмете «Настроить сайт» на последнем шаге\. Сейчас от вас ничего не нужно/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /создать и поставить/i })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(await screen.findByText(/Добавим и подтвердим его сами/)).toBeTruthy();
+    expect(screen.queryByText(/Как добавить сайт/)).toBeNull();
+    expect(window.localStorage.getItem("echo.connections.skipped.v1:c") ?? "[]").toBe("[]");
+    cleanup();
+    await show(own, "/connect?step=done&guided=1", empty, { getSiteSetup: vi.fn().mockResolvedValue(off()), sitePluginUrl: () => "#" });
+    expect((await screen.findByRole("link", { name: "Настроить сайт" })).getAttribute("href")).toBe("/connect#site-setup");
+  });
+
+  it("настройка не запущена, шаг открыт сам: кнопка ведет к ней; чужой счетчик или нет согласия на создание: прежние слова", async () => {
+    await show(own, "/connect?step=metrika", empty, { getSiteSetup: vi.fn().mockResolvedValue(off()) });
+    expect((await screen.findByRole("link", { name: "Настроить сайт" })).getAttribute("href")).toBe("/connect#site-setup");
+    cleanup();
+    const probe = { url: siteBase.url, status: "ok", reason: null, checked_at: null, engine: "tilda", counters: { status: "found", ids: ["99900001"] } };
+    await show(own, "/connect?step=metrika", empty, { getSiteSetup: vi.fn().mockResolvedValue(off()), getProbe: vi.fn().mockResolvedValue(probe) });
+    expect(await screen.findByText(/Нашли на вашем сайте счетчик/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Создадим его сами/);
+    cleanup();
+    await show(own, "/connect?step=metrika", empty, { getSiteSetup: vi.fn().mockResolvedValue(off({ offer: { version: "1", actions: [] } })) });
+    expect(await screen.findByRole("link", { name: /создать и поставить/i })).toBeTruthy();
+  });
+
   it("Яндекс проверяет права, а список уже «подтвержден»: рядом не стоят, пока настройка идет или загружается (№1206, замечание 56)", async () => {
     const m = { ...linked, site: { ...linked.site!, webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "checking" as const } };
     const verified: DiscoverResponse = { ...empty, webmaster: { status: "ok", items: [{ id: "https:ventprom.example:443", url: "https://ventprom.example", verified: true, suggested: true, fits: true, selected: true }] } };

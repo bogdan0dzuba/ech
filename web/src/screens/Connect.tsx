@@ -23,7 +23,7 @@ import { Connections, useLoadable } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, webmasterRights, yandex } from "../setup";
-import { LEAD_LOADING, type SetupLead, setupLeads, setupMatters } from "../setupLead";
+import { LEAD_LOADING, type SetupLead, setupLeads, setupMatters, startLead } from "../setupLead";
 import { SITE_SETUP_PATH } from "../siteSetup";
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleTitle, googleVisible, gscLabel, showsGa4 } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
@@ -483,6 +483,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const hereEngine = typedHost !== null && engineHost === typedHost ? engine : null;
   const hereManual = manualEngine && typedHost !== null && engineHost === typedHost;
   const pickEngine = (en: Engine | null) => {
+    setUrlError(null); // просьба «выберите» выполнена
     setEngine(en);
     setManualEngine(true);
     setEngineHost(typedHost);
@@ -633,13 +634,17 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   // Выбирать нечего, а счетчик или сайт ведет настройка: вместо «как создать» ее шаг. Нашлось подходящее: выбор остается.
   // На сайте чужой счетчик или, возможно, стоит невидимый нам: новый без отдельного согласия не создаем, поэтому не обещаем, а говорим только, что нужно.
   const foreign = mv.kind === "foreign" || (mv.kind === "no_data" && Boolean(mv.installed || mv.maybe));
-  const mk = leads.metrika !== "loading" ? leads.metrika : null;
+  const setupNow = setup?.status === "ready" ? setup.data : null;
+  // Чужой или невидимый нам счетчик и непрочитанные визиты: сначала разобраться с ним, новый не предлагаем.
+  const mk = leads.metrika !== "loading" ? leads.metrika ?? (foreign || visitsUnread || savedCounter ? null : startLead(me, setupNow, "counter_create", guided)) : null;
   const counterLead = metrikaNoFit && mk && !(foreign && mk.self) ? (foreign ? { ...mk, note: mk.ask } : mk) : null;
   const wmLead = leads.webmaster !== "loading" && !rightsStale ? leads.webmaster : null;
-  const hostLead = webmasterNoFit ? wmLead : null;
+  const hostLead = webmasterNoFit ? wmLead ?? (savedHost === null ? startLead(me, setupNow, "webmaster_add", guided) : null) : null;
   // Кто ведет шаг, еще не знаем: инструкция «создайте сами» не мелькает.
   const counterWait = metrikaNoFit && leads.metrika === "loading";
   const hostWait = webmasterNoFit && leads.webmaster === "loading";
+  // Последний шаг: счетчик или сайт в Вебмастере еще не выбраны, а настройка сделает это сама после одного нажатия.
+  const toStart = me.site && ((!savedCounter && startLead(me, setupNow, "counter_create")) || (!savedHost && startLead(me, setupNow, "webmaster_add"))) || null;
   const verifyShown = showVerify && !(hostLead && savedHost === null && !hostLead.manual);
   const counterAuto = counter === null && counterValue !== null && counterValue === counterSplit?.sole?.id;
   const hostAuto = host === null && hostValue !== null && hostValue === hostSplit?.sole?.id;
@@ -726,12 +731,13 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                       <input type="radio" name="engine" checked={engineValue === en} onChange={() => pickEngine(en)} />
                       <span>
                         {ENGINE_LABEL[en]}
-                        {en === "unknown" && <span className="sub"> · подскажем, как узнать</span>}
+                        {en === "unknown" && <span className="sub"> · тоже подойдет</span>}
                         {en === "static" && <span className="sub"> · Astro, Hugo, Next.js и другие генераторы</span>}
                       </span>
                     </label>
                   ))}
                 </fieldset>
+                {engineValue === "unknown" && <Banner kind="info">Это не помешает: нажмите «{guided ? "Дальше" : "Сохранить"}», место для статей подберем на шаге «Блог». Узнать точно можно у того, кто делал сайт: ответ меняется здесь же.</Banner>}
               </>
             )}
             {!choosing && !probeBusy && <p className="hint">Движок и счетчик Метрики определим сами. Вход на сайт и пароли для этого не нужны.</p>}
@@ -1038,21 +1044,25 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <li>{publishing}</li>
               <li>Соцсети для анонсов: <Link to="/connect#telegram">подключить Telegram, ВКонтакте или Дзен</Link></li>
             </ul>
+            {toStart && <p className="small" style={{ margin: 0 }}>Счетчик и сайт в Вебмастере, которых еще нет, подключим сами: нажмите «Настроить сайт» и подтвердите.</p>}
             <div className="row">
-              <button
-                className="btn primary"
-                onClick={() => {
-                  toast("Дальше: бриф о компании");
-                  nav("/brief");
-                }}
-              >
-                Заполнить бриф
-              </button>
+              {toStart && <Link className="btn primary" to={toStart.to}>{toStart.label}</Link>}
+              {!company.confirmed && (
+                <button
+                  className={toStart ? "btn" : "btn primary"}
+                  onClick={() => {
+                    toast("Дальше: бриф о компании");
+                    nav("/brief");
+                  }}
+                >
+                  Заполнить бриф
+                </button>
+              )}
+              <Link className={company.confirmed && !toStart ? "btn primary" : "btn ghost"} to={siteOverviewPath(me)}>
+                На обзор
+              </Link>
               <Link className="btn ghost" to="/connect">
                 Все подключения
-              </Link>
-              <Link className="btn ghost" to={siteOverviewPath(me)}>
-                На обзор
               </Link>
             </div>
           </section>

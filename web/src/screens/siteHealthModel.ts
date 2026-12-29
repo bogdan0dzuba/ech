@@ -124,7 +124,7 @@ export function reasonByCode(reason: string | null | undefined, key?: string): s
 
 /** Объяснение для источника простыми словами. Незнакомый код не выдумываем: общий текст без кода. */
 export function reasonText(s: Pick<HealthSource, "status" | "reason"> & { key?: string }): string | null {
-  if (s.status === "not_connected") return "Подключите Яндекс на странице «Подключения»: без этого данные Метрики и Вебмастера недоступны.";
+  if (s.status === "not_connected") return "Яндекс не подключен: без него нет данных Метрики и Вебмастера.";
   if (s.status === "ok") return null;
   if (s.status === "stale" && !s.reason) return "Данные давно не обновлялись. Это не значит, что с сайтом что-то не так: новых чисел просто нет.";
   if (!s.reason && s.status !== "error") return null;

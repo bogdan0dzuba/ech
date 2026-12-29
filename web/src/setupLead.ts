@@ -4,6 +4,7 @@
 import type { Me, SiteSetup, SiteSetupNeed } from "./api/types";
 import type { Loadable } from "./connections";
 import { setupLine, SITE_SETUP_PATH } from "./siteSetup";
+import { isOwner } from "./roles";
 import { webmasterRights, yandex } from "./setup";
 
 export interface SetupLead {
@@ -68,6 +69,18 @@ export function metrikaLead(me: Me, s: SiteSetup | null): SetupLead | null {
   if (need.code === "counter_unknown") return wait("Проверяем, создался ли счетчик");
   if (byHand(need)) return null;
   return act(setupLine(need.code), UNREAD.includes(need.code), THEN_US.includes(need.code) ? ours : "");
+}
+
+/**
+ * Настройка еще не запущена, а создать счетчик и добавить сайт она может сама: шаг зовет к ней, а не к ручной инструкции.
+ * later: человек идет по мастеру, запуск ждет на последнем шаге, сейчас от него ничего не нужно.
+ */
+export function startLead(me: Me, s: SiteSetup | null, action: "counter_create" | "webmaster_add", later = false): SetupLead | null {
+  if (!s || s.site !== me.site?.url || s.status !== "off" || s.held || !s.yandex || yandex(me)?.status !== "connected" || !isOwner(me)) return null;
+  if (!s.offer.actions.some((a) => a.code === action)) return null;
+  const what = action === "counter_create" ? "Счетчика для этого сайта нет. Создадим его сами" : "Сайта в Вебмастере нет. Добавим и подтвердим его сами";
+  const note = `${what}, когда вы нажмете «Настроить сайт»${later ? " на последнем шаге" : ""}`;
+  return { note, ask: note, to: SITE_SETUP_PATH, label: "Настроить сайт", self: later, manual: false };
 }
 
 /** Сайт в Вебмастере не выбран или не подтвержден. Подтвержденные раньше и потерянные права настройка не проверяет. */

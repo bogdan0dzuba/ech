@@ -131,13 +131,15 @@ def is_gap(a: AiProbeAnswer) -> bool:
 def gaps(db: Session, client_id, *, mode: str = "live", days: int | None = None, today: date | None = None) -> dict:
     """Разрыв по вопросам панели. Строка `items`: вопрос, система и вид, сколько полных ответов и в скольких из них
     разрыв (`gap_runs` из `ok_runs`), дата последнего разрыва, назван ли разрыв в последнем замере, конкуренты со
-    счетом замеров. Вопросы без разрыва в выдачу не входят. `not_counted`: ответы без данных, в разрыв не вошли."""
+    счетом замеров. Вопросы без разрыва в выдачу не входят. `not_counted`: ответы без данных, в разрыв не вошли.
+    `competitors_listed`: сколько конкурентов в списке панели; при нуле пустой `items` значит «сравнить не с кем»."""
     _check(mode, days)
     panel, runs = _scope(db, client_id, mode, days, today or st.moscow_day())
     out = _head(mode, panel, days, runs)
-    out.update({"items": [], "ok_answers": 0, "gap_answers": 0, "not_counted": 0})
+    out.update({"items": [], "ok_answers": 0, "gap_answers": 0, "not_counted": 0, "competitors_listed": 0})
     if panel is None:
         return out
+    out["competitors_listed"] = len(svc.aliases_of(db, panel.id)["competitors"])
     questions = _general_keys(db, panel)
     by_run = {r.id: r for r in runs}
     cells: dict = {}

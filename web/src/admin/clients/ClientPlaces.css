@@ -1,0 +1,8 @@
+.cl-places { max-width: none; font-size: 0.875rem; overflow-wrap: anywhere; }
+.cl-places :is(p, h4, ul, ol) { margin: 0; }
+.cl-places h4 { font-size: 0.9375rem; font-weight: 600; }
+.cl-places-group { display: grid; gap: 0.375rem; justify-items: start; }
+.cl-places-group ul { display: grid; gap: 0.375rem; padding: 0; list-style: none; }
+.cl-places-group ul ul { gap: 0.125rem; margin-top: 0.125rem; padding-left: 0.75rem; }
+.cl-places-start { display: grid; gap: 0.5rem; padding-left: 1.25rem; }
+.cl-places-start .btn { margin-left: 0.25rem; }

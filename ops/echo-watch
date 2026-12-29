@@ -24,6 +24,7 @@ API_TRY_DELAY=20
 HEAL_EVERY=3600     # перезапуск не помог: причина не в зависании, раз в минуту дергать службу незачем
 HEAL_WAIT=30        # секунд ждать ответа после перезапуска
 HEAL_TIMEOUT=120    # остановка до 90 (TimeoutStopSec по умолчанию) и запуск
+SYSUPDATE_LOCK=/run/echo/echo-sysupdate.lock
 SWITCH_LOCK=/run/echo/deploy-switch.lock   # держит идущий выкат: пока он меняет релиз, API молчит законно
 TOKEN_ENV=/etc/echo/token.env
 BACKUP_CONF=/etc/echo/backup.env
@@ -127,11 +128,11 @@ api_db_ok() {  # служба отвечает, но базы не видит; �
   db_ok || return 2
   return 1
 }
-upkeep_busy() {  # идет плановое обновление (echo-upkeep держит блокировку)
-  local rc=0; [[ ! -f $UPKEEP_LOCK ]] || flock -n -E 75 "$UPKEEP_LOCK" true || rc=$?
+busy() {  # busy ФАЙЛ: блокировку держит другой процесс. Нет файла (после перезагрузки) или он не читается: не занята
+  local rc=0; [[ ! -f $1 ]] || flock -n -E 75 "$1" true || rc=$?
   (( rc == 75 ))
 }
-api_stuck() {  # active: процесс есть, ответа нет; failed: systemd исчерпал перезапуски. Остановленная человеком (inactive) не в счет
+api_stuck() {  # active: процесс есть, ответа нет; failed: systemd исчерпал перезапуски. inactive: службу остановили, не трогать
   case "$(systemctl show -p ActiveState --value echo-api.service 2>/dev/null)" in active|failed) return 0 ;; *) return 1 ;; esac
 }
 healed_at() {
@@ -144,16 +145,18 @@ healed_at() {
 }
 heal_api() {  # API молчит: перезапустить. Код 1, только если перезапуск был и не помог
   local i now last end
-  api_stuck || return 0
   now=$(date +%s); last=$(healed_at)
   (( now < last || now - last >= HEAL_EVERY )) || return 0
   for (( i = 1; i < API_TRIES; i++ )); do sleep "$API_TRY_DELAY"; ! api_ok || return 0; done
-  # База лежит: перезапуск не поможет. Состояние сверяется снова: за эту минуту службу могли остановить или начать обновление
-  db_ok && api_stuck && ! upkeep_busy || return 0
+  db_ok || return 0   # лежит база: перезапуск не поможет
+  # Обновление системы и системное обновление сами останавливают и проверяют службы: перезапуск выглядел бы их сбоем
+  if busy "$UPKEEP_LOCK" || busy "$SYSUPDATE_LOCK"; then log "echo-api молчит, но идет обновление: не перезапускаю"; return 0; fi
   # Файл блокировки только читается: /run для сторожа закрыт на запись, а файла нет, пока после перезагрузки не было выката
   if [[ -f $SWITCH_LOCK ]]; then
     { exec 8< "$SWITCH_LOCK" && flock -n 8; } 2>/dev/null || { log "echo-api молчит, но идет выкат: не перезапускаю"; exec 8<&-; return 0; }
   fi
+  # За эту минуту выкат мог закончиться, а службу остановить человек (echo-ctl api-stop снимает флаг запуска): сверяем под блокировкой
+  if [[ ! -f $API_FLAG ]] || api_ok || ! api_stuck; then exec 8<&-; return 0; fi
   now=$(date +%s)
   # без отметки перезапуск повторялся бы каждый проход
   { printf '%s\n' "$now" > "$RUN_STATE/api-heal" || printf '%s\n' "$now" > "$STATE/api-heal"; } 2>/dev/null \
@@ -164,10 +167,24 @@ heal_api() {  # API молчит: перезапустить. Код 1, толь
   exec 8<&-
   end=$((SECONDS + HEAL_WAIT))
   while ! api_ok; do
-    (( SECONDS < end )) || { log "echo-api не отвечает и после перезапуска"; return 1; }
+    if (( SECONDS >= end )); then
+      ! busy "$SWITCH_LOCK" || return 0   # ждавший нас выкат уже перезапускает службу сам
+      log "echo-api не отвечает и после перезапуска"; return 1
+    fi
     sleep 1
   done
   send "Echo AI, сервер: кабинет не отвечал, сторож перезапустил его, снова работает" || true
+}
+# Caddy поднимает systemd (ops/systemd/caddy-echo.conf), и проход сторожа застанет его живым. Счетчик автоматических подъемов
+# вырос с прошлого прохода: Caddy падает, причину надо искать. Ручной запуск и перезагрузка счетчик обнуляют.
+caddy_steady() {
+  local n was=0 f=$RUN_STATE/caddy-restarts
+  n=$(systemctl show -p NRestarts --value caddy.service 2>/dev/null)
+  [[ $n =~ ^[0-9]{1,9}$ ]] || return 2
+  [[ -f $f ]] && read -r was < "$f"
+  [[ $was =~ ^[0-9]{1,9}$ ]] || was=0
+  { printf '%s\n' "$n" > "$f"; } 2>/dev/null || return 2
+  (( n <= was ))
 }
 key_ok() { [[ -s $TOKEN_ENV ]]; }
 unit_ok() {  # пока служба снова выполняется, прошлый сбой не снят и новый еще не известен
@@ -221,6 +238,7 @@ run() {
   local u certs api_need=$CONFIRM
   check db "$CONFIRM" "база PostgreSQL не отвечает" db_ok
   check caddy "$CONFIRM" "Caddy (сайты и HTTPS) не работает" caddy_ok
+  check caddy_falls 0 "Caddy (сайты и HTTPS) падал и поднялся сам (journalctl -u caddy)" caddy_steady
   if [[ -f $API_FLAG ]]; then
     api_ok || heal_api || api_need=0   # перезапуск не помог: ждать подтверждения незачем
     check api "$api_need" "API кабинета не отвечает на /health" api_ok
@@ -257,7 +275,7 @@ mkdir -p "$RUN_STATE" 2>/dev/null && chmod 0700 "$RUN_STATE" || log "нет ка
 exec 9> "$STATE/.lock"
 flock -w 90 9 || { log "сторож занят другим запуском"; exit 1; }
 # Идет плановое обновление (echo-upkeep держит блокировку): таймеры и база остановлены намеренно, о сбое сообщит следующий проход
-! upkeep_busy || { log "идет плановое обновление системы: проход пропущен"; exit 0; }
+! busy "$UPKEEP_LOCK" || { log "идет плановое обновление системы: проход пропущен"; exit 0; }
 run
 finish
 exit 0

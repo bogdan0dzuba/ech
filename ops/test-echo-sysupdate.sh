@@ -287,16 +287,18 @@ chk '[[ $rc != 0 ]] && grep -q "адрес журнала роботов 127.0.0
 chk 'held 127.0.0.1:9124 && [[ -n "$(first_line "systemctl restart echo-ai-bots.socket")" ]]' "после отката адрес 127.0.0.1:9124 снова занят"
 
 echo "== 9. сайт не отвечает после применения: откат"
-bundle down e $((NOW-30)) 'echo "#SITE_DOWN" >> ops/Caddyfile'
+bundle down e $((NOW-30)) 'echo "#SITE_DOWN" >> ops/Caddyfile' 'echo "# v5" >> ops/systemd/caddy-echo.conf'
 cf_before=$(sha256sum < /etc/caddy/Caddyfile)
 ctl sysupdate-apply
 chk '[[ $rc != 0 && "$(sha256sum < /etc/caddy/Caddyfile)" == "$cf_before" ]]' "Caddyfile возвращен (root-apply или снимок)"
+chk 'grep -q "обновлен: $dropin" "$ST/out" && cmp -s "$repo/ops/systemd/caddy-echo.conf" "$dropin"' "настройка подъема Caddy успела замениться и возвращена снимком (Issue 2047)"
 
 echo "== 10. обновление пытается изменить sudoers: откат и возврат доступа"
-sud_before=$(sha256sum < /etc/sudoers.d/echo-deploy)
+sud_before=$(sha256sum < /etc/sudoers.d/echo-deploy); rm "$dropin"
 bundle sudo f $((NOW-20)) \
   'before_units "echo \"echo-deploy ALL=(ALL) NOPASSWD: ALL\" > /etc/sudoers.d/zz-evil; echo \"# x\" >> /etc/sudoers.d/echo-deploy"'
 ctl sysupdate-apply
+chk 'grep -q "обновлен: $dropin" "$ST/out" && [[ ! -e $dropin ]]' "файла подъема Caddy до обновления не было: после отката его снова нет"
 chk '[[ $rc != 0 ]] && grep -q "изменены sudoers" "$ST/out"' "изменение sudoers обнаружено"
 chk '[[ ! -e /etc/sudoers.d/zz-evil && "$(sha256sum < /etc/sudoers.d/echo-deploy)" == "$sud_before" ]]' "sudoers возвращены, лишний файл удален"
 

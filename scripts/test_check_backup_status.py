@@ -77,6 +77,12 @@ class Check(unittest.TestCase):
             self.assertEqual(code, 1, msgs)
             self.assertIn(word, msgs[-1])
 
+    def test_guard_turned_off_on_purpose_is_a_note(self):
+        code, msgs = self.guard(last=f"last-pass: {NOW - 90000}\nopen: 0\nunsent: 0\nchannel-ok: 0\ntimer: disabled")
+        self.assertEqual(code, 0, msgs)
+        self.assertTrue(len(msgs) == 1 and msgs[0].startswith("заметка: сторож сервера выключен намеренно"), msgs)
+        self.assertEqual(self.guard(last=f"last-pass: {NOW - 90000}\ntimer: enabled")[0], 1)
+
     def test_open_trouble_already_told_is_not_a_failure(self):
         code, msgs = self.guard(still=3)
         self.assertEqual(code, 0, msgs)

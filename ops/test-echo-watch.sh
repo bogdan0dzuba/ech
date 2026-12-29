@@ -11,7 +11,7 @@ TOKEN='1234567890:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 
 sed -e "s#^export LC_ALL=C.UTF-8 PATH=.*#export LC_ALL=C.UTF-8 PATH=$T/stubs:/usr/bin:/bin#" \
     -e "s#^CHANNEL=.*#CHANNEL=$T/channel.env#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^RUN_STATE=.*#RUN_STATE=$T/mem#" -e "s#^MEMINFO=.*#MEMINFO=$T/meminfo#" -e "s#^API_FLAG=.*#API_FLAG=$T/api-enabled#" \
-    -e "s#^API_TRY_DELAY=.*#API_TRY_DELAY=0#" -e "s#^HEAL_WAIT=.*#HEAL_WAIT=1#" -e "s#^SWITCH_LOCK=.*#SWITCH_LOCK=$T/switch.lock#" \
+    -e "s#^API_TRY_DELAY=.*#API_TRY_DELAY=0#" -e "s#^HEAL_WAIT=.*#HEAL_WAIT=1#" -e "s#^SWITCH_LOCK=.*#SWITCH_LOCK=$T/switch.lock#" -e "s#^SYSUPDATE_LOCK=.*#SYSUPDATE_LOCK=$T/sysupdate.lock#" \
     -e "s#^TOKEN_ENV=.*#TOKEN_ENV=$T/token.env#" -e "s#^BACKUP_CONF=.*#BACKUP_CONF=$T/backup.env#" -e "s#^BACKUP_OK=.*#BACKUP_OK=$T/last-ok#" \
     -e "s#^UPKEEP_OK=.*#UPKEEP_OK=$T/upkeep-ok#" -e "s#^UPKEEP_LOCK=.*#UPKEEP_LOCK=$T/upkeep.lock#" -e "s#^UPKEEP_TIMER=.*#UPKEEP_TIMER=$T/upkeep.timer#" -e "s#^UPKEEP_OFF=.*#UPKEEP_OFF=$T/upkeep.off#" \
     "$here/echo-watch" > "$T/echo-watch"
@@ -21,6 +21,9 @@ grep -q "^CHANNEL=$T/channel.env" "$T/echo-watch" && grep -q "PATH=$T/stubs" "$T
 cat > "$T/stubs/runuser" <<EOF
 #!/bin/bash
 [[ -e $T/down/db ]] && { echo "could not connect" >&2; exit 2; }
+[[ -e $T/down/psql-revives-api ]] && rm -f $T/down/api
+for f in sysupdate upkeep; do [[ ! -e $T/down/psql-locks-\$f ]] || { rm $T/down/psql-locks-\$f; setsid flock $T/\$f.lock sleep 2 > /dev/null 2>&1 9<&- & sleep 0.3; }; done
+[[ -e $T/down/psql-stops-api ]] && rm -f $T/api-enabled
 echo 1
 EOF
 cat > "$T/stubs/systemctl" <<EOF
@@ -28,13 +31,16 @@ cat > "$T/stubs/systemctl" <<EOF
 args=(); for a in "\$@"; do [[ \$a == --quiet ]] || args+=("\$a"); done
 verb=\${args[0]}; unit=\${args[1]}
 case "\$verb" in
-  show) u=\${args[\$((\${#args[@]} - 1))]}
+  show) [[ " \$* " != *" NRestarts "* ]] || { cat $T/nrestarts; exit; }
+        u=\${args[\$((\${#args[@]} - 1))]}
         if [[ -e $T/down/failed-\$u ]]; then echo failed; elif [[ \$u == echo-api.service && ! -e $T/down/stopped-\$u ]]; then echo active; elif [[ -e $T/down/running-\$u ]]; then echo activating; else echo inactive; fi ;;
-  is-enabled) [[ \$unit == *.timer ]] ;;
+  is-enabled) [[ ! -e $T/down/timer-off ]] || { echo disabled; exit 1; }
+              [[ " \$* " == *" --quiet "* ]] || echo enabled; [[ \$unit == *.timer ]] ;;
   is-active) [[ ! -e $T/down/stopped-\$unit ]] ;;
   reset-failed) echo "reset-failed \$unit" >> $T/heals ;;
   restart) echo "restart \$unit" >> $T/heals
            flock -n $T/switch.lock true && echo "блокировка выката не взята" >> $T/heals
+           if [[ -e $T/down/switch-after ]]; then setsid flock $T/switch.lock sleep 4 > /dev/null 2>&1 8<&- 9<&- & sleep 0.3; fi
            if [[ -e $T/down/healable ]]; then rm -f $T/down/api $T/down/failed-echo-api.service; fi ;;
   *) echo "неожиданно: \$*" >> $T/unexpected ;;
 esac
@@ -83,7 +89,7 @@ last() { cat "$T/sent/$(ls "$T/sent" | tail -n 1)"; }
 channel() { printf 'TOKEN=%s\nCHAT=-1001234567890\n' "$TOKEN" > "$T/channel.env"; }
 cert() { /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days "$2" -subj "/CN=$1" -keyout /dev/null -out "$T/certs/$1" 2>/dev/null; }  # cert ИМЯ ДНЕЙ
 mem() { printf 'MemTotal: 1000 kB\nMemFree: 1 kB\nMemAvailable: %s kB\n' "$1" > "$T/meminfo"; }
-reset() { echo 25% > "$T/disk"; echo 3% > "$T/inodes"; mem 800; rm -rf "$T/state" "$T/mem" "$T/down" "$T/sent"; mkdir -p "$T/state" "$T/down" "$T/sent"; : > "$T/curl.args"; : > "$T/heals"; : > "$T/asked"; : > "$T/switch.lock"; : > "$T/getchat"; channel; }
+reset() { echo 0 > "$T/nrestarts"; echo 25% > "$T/disk"; echo 3% > "$T/inodes"; mem 800; rm -rf "$T/state" "$T/mem" "$T/down" "$T/sent"; mkdir -p "$T/state" "$T/down" "$T/sent"; : > "$T/curl.args"; : > "$T/heals"; : > "$T/asked"; : > "$T/switch.lock"; : > "$T/getchat"; channel; }
 age() {  # age КЛЮЧ СЕКУНДЫ: будто все, что записано о беде, случилось раньше
   local f=$T/mem/$1 a b c d; read -r a b c d < "$f"
   (( a == 0 )) || a=$((a - $2)); (( b == 0 )) || b=$((b - $2)); (( d == 0 )) || d=$((d - $2)); echo "$a $b $c $d" > "$f"
@@ -156,11 +162,30 @@ reset; : > "$T/down/api"; : > "$T/down/db"; run
 chk '[[ $(healed) == 0 ]]' "лежит база: перезапуск не поможет"
 reset; : > "$T/down/api"; exec 5> "$T/switch.lock"; flock 5; run; exec 5>&-
 chk '[[ $(healed) == 0 && ! -e $T/mem/api-heal ]] && grep -q "идет выкат" "$T/out"' "идет выкат: не вмешиваемся"
+for f in sysupdate upkeep; do
+  reset; : > "$T/down/api"; : > "$T/$f.lock"; : > "$T/down/psql-locks-$f"; run; rm "$T/$f.lock"
+  chk '[[ $(healed) == 0 ]] && grep -q "идет обновление: не перезапускаю" "$T/out"' "обновление ($f) началось, пока сторож ждал ответа: не вмешиваемся"
+done
+reset; : > "$T/down/api"; : > "$T/down/psql-revives-api"; run
+chk '[[ $(healed) == 0 && $(count) == 0 ]]' "ожил перед самым перезапуском (выкат закончился): здоровый не перезапускаем"
+reset; : > "$T/down/api"; : > "$T/down/psql-stops-api"; run; : > "$T/api-enabled"
+chk '[[ $(healed) == 0 && $(count) == 0 ]]' "остановлен командой api-stop, пока сторож ждал: не запускаем и не тревожим"
+reset; : > "$T/down/api"; : > "$T/down/switch-after"; run
+chk '[[ $(healed) == 1 && $(count) == 0 ]]' "сразу после перезапуска начался выкат: ответа ждет он, тревоги нет"
+sleep 3; reset; : > "$T/down/api"
 rm "$T/switch.lock"; run; chk '[[ $(healed) == 1 ]]' "файла блокировки нет (после перезагрузки не выкатывали): перезапуск"
 reset; mkdir -p "$T/mem/api-heal" "$T/state/api-heal"; : > "$T/down/api"; run
 chk '[[ $(healed) == 0 ]] && grep -q "отметку не записать" "$T/out"' "отметку не записать: иначе перезапуск был бы каждый проход"
 reset; rm "$T/api-enabled"; : > "$T/down/api"; run; : > "$T/api-enabled"
 chk '[[ $(healed) == 0 ]]' "API выключен намеренно: не трогаем"
+
+echo "== Caddy падает и поднимается сам: команда об этом знает"
+reset; run; echo 2 > "$T/nrestarts"; run
+chk '[[ $(count) == 1 ]] && last | grep -q "Caddy (сайты и HTTPS) падал и поднялся сам"' "счетчик подъемов вырос: сообщено сразу"
+run; chk '[[ $(count) == 1 ]]' "больше не падал: повтора нет"
+echo 0 > "$T/nrestarts"; run; echo 1 > "$T/nrestarts"; age caddy_falls 90000; run
+chk '[[ $(count) == 2 ]]' "ручной запуск обнулил счетчик: порядок, новое падение видно"
+reset; : > "$T/nrestarts"; run; chk '[[ $(count) == 0 && ! -e $T/mem/caddy_falls ]]' "счетчик не прочитан: молчим"
 
 echo "== кабинет не видит базу, хотя база отвечает"
 reset; : > "$T/down/api-db"; run; chk '[[ $(count) == 0 ]]' "одним проходом: еще не сообщаем"
@@ -180,14 +205,15 @@ reset; : > "$T/down/telegram"; : > "$T/down/failed-echo-notify.service"; run
 chk '[[ "$(pass)" == *" 1 1 0" ]]' "Telegram недоступен: сообщение не ушло, подтверждения не было"
 rm "$T/down/telegram"; run; chk '[[ "$(pass)" == *" 1 0 "[1-9]* ]]' "Telegram вернулся: все ушло"
 # тот же путь, что у внешней проверки: echo-ctl status -> redact-status.sh -> check_backup_status.py
-ctl=$(sed -n '/^    echo "== сторож"$/,/^    else echo "last-pass: нет"; fi$/p' "$here/echo-ctl")
-outside() { ( WATCH_LAST=$T/state/last-pass; eval "$ctl" ) | bash "$here/redact-status.sh" | python3 -I -c '
+ctl=$(sed -n '/^    echo "== сторож"$/,/^    echo "timer: /p' "$here/echo-ctl")
+outside() { ( PATH=$T/stubs:$PATH; WATCH_LAST=$T/state/last-pass; eval "$ctl" ) | bash "$here/redact-status.sh" | python3 -I -c '
 import sys, time; sys.path.insert(0, sys.argv[1]); import check_backup_status as c
 print("\n".join(c.watch(c.parse(sys.stdin.read(), "сторож"), int(time.time()))))' "$here/../scripts"; }
 chk '[[ "$(outside)" == "ok: сторож сервера: проход 0 мин назад"$'"'\n'"'"заметка: сторож сервера: сейчас держится бед: 1"* ]]' "снаружи: сторож ходит, беда одна, о ней сообщено"
 : > "$T/down/telegram"; rm -r "$T/mem" "$T/state"/unit_*; run; chk '[[ "$(outside)" == *"СБОЙ: сторож сервера: не ушло сообщений в Telegram: 1"* ]]' "снаружи: сообщение не ушло"
 echo "$(( $(date +%s) - 7200 )) 0 0 0" > "$T/state/last-pass"; chk '[[ "$(outside)" == "СБОЙ: сторож сервера молчит: последний проход 120 мин назад" ]]' "снаружи: сторож остановился"
 echo 'мусор $(id)' > "$T/state/last-pass"; chk '[[ "$(outside)" == "СБОЙ: сторож сервера: записи о проходе нет" ]]' "снаружи: испорченная запись не печатается"
+: > "$T/down/timer-off"; chk '[[ "$(outside)" == "заметка: сторож сервера выключен намеренно"* ]]' "снаружи: выключен намеренно, это не сбой"
 reset; : > "$T/down/db"; run; chk '[[ "$(pass)" == *" 0 0 "* ]]' "беда еще не подтверждена временем: не считается"
 reset; : > "$T/upkeep.lock"; exec 5> "$T/upkeep.lock"; flock 5; run; exec 5>&-; rm "$T/upkeep.lock"
 chk '[[ ! -e $T/state/last-pass ]]' "проход пропущен из-за обновления: отметки нет, зависшее обновление будет видно"

@@ -1651,6 +1651,8 @@ case "$cmd" in
     if [[ -f $WATCH_LAST && "$(<"$WATCH_LAST")" =~ ^([0-9]{1,12})\ ([0-9]{1,4})\ ([0-9]{1,4})\ ([0-9]{1,12})$ ]]; then
       printf 'last-pass: %s\nopen: %s\nunsent: %s\nchannel-ok: %s\n' "${BASH_REMATCH[@]:1:4}"
     else echo "last-pass: нет"; fi
+    # выключен намеренно (systemctl disable): молчание тогда не сбой
+    echo "timer: $(systemctl is-enabled echo-watch.timer 2>/dev/null | grep -xE 'enabled|disabled' || echo нет)"
     echo "== релиз и окружение python"
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"

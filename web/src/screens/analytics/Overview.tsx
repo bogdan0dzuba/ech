@@ -51,7 +51,7 @@ export function Overview({ period, range, system, scope, google, support, noGoog
   // отметки графика (решение 879): выход статей и проверенные правки; поддержке маршрут открыт
   const marks = useAsync<ChartMarkers | null>(() => api.getChartMarkers(period, r), [api, period, rk]);
   const states: Record<SiteSource, Load<MetricPeriods | null>> = { search, goals, google_search: gsearch, google_traffic: gtraffic };
-  const sources = <SourcesMini period={period} range={r ?? null} system={system} scope={scope} support={support} openTab={openTab} />;
+  const sources = <SourcesMini period={period} range={r ?? null} system={system} scope={scope} openTab={openTab} />;
   const markers = marks.status === "ready" ? marks.data : null;
   const off = useSiteOff();
   return (
@@ -370,10 +370,9 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
   );
 }
 
-function SourcesMini({ period, range, system, scope, support, openTab }: { period: AnalyticsPeriod; range: DateRange | null; system: System; scope: Scope; support: boolean; openTab: (t: OverviewTab) => void }) {
+function SourcesMini({ period, range, system, scope, openTab }: { period: AnalyticsPeriod; range: DateRange | null; system: System; scope: Scope; openTab: (t: OverviewTab) => void }) {
   const api = useApi();
   const unsupported =
-    support ? "В режиме поддержки не показываются." :
     scope !== "site" ? "Источники визитов есть только для всего сайта: по группам страниц они не делятся. Выберите «Весь сайт»." : null;
   const days: 28 | 90 = period === "90" ? 90 : 28;
   const r = period === "custom" ? range : null;

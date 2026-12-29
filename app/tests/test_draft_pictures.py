@@ -35,7 +35,16 @@ from echo_api.models import (
     WpCredential,
     now,
 )
-from echo_api.publishing import content, covers, crosspost, pictures, publisher, rewrite, service_publication
+from echo_api.publishing import (
+    content,
+    covers,
+    crosspost,
+    pictures,
+    publisher,
+    rewrite,
+    rewrite_site,
+    service_publication,
+)
 from echo_api.publishing.marker import post_sha, sha256_text
 
 PRICE = ai_gateway.Price("google/gemini-2.5-flash-image", 0.00004, 0.0033)
@@ -348,8 +357,10 @@ def test_templates_are_saved_replaced_and_deleted(post, db, monkeypatch):
     assert t["text"] == "Темная кухня"
     assert save("").json() == {"error": "template_name"} == save("ш" * 41).json() == save("а\x00").json()
     assert save("Мастер", "Почта ivanpetrov at mail.ru").json() == {"error": "ask_personal"}
-    monkeypatch.setattr(pictures, "MAX_TEMPLATES", 1)
-    assert save("Вторая").json() == {"error": "template_limit"} and save("Наша кухня").status_code == 200
+    monkeypatch.setattr(pictures, "MAX_TEMPLATES", 2)
+    [_, second] = save("Вторая").json()["picture_templates"]
+    assert save("Третья").json() == {"error": "template_limit"} and save("Наша кухня").status_code == 200
+    web.delete(f"{URL}/{aid}/picture-templates/{second['id']}", headers=HEADERS)
     gone = web.delete(f"{URL}/{aid}/picture-templates/{t['id']}", headers=HEADERS)
     assert gone.status_code == 200 and gone.json()["picture_templates"] == []
     assert web.delete(f"{URL}/{aid}/picture-templates/нет", headers=HEADERS).status_code == 200
@@ -648,6 +659,9 @@ def beside(db, art, mine, day):
 def test_neighbours_do_not_mix(page, db):
     """Статьи, картинки, шаблоны и деньги другого клиента и другой статьи не видны и не меняются."""
     web, client, aid = page
+    db.add(ArticleMedia(article_id=aid, client_id=client.id, name="a.webp", role="inline", mime="image/webp", width=9,
+                        height=9, size=1, sha256="f" * 64, alt="Схема", data=b"x"))
+    db.commit()
     ask(web, aid, Draw(), channel="site")
     ask(web, aid, Draw(drawing(color="green")))
     ask(web, aid, Draw(b"no"))
@@ -677,7 +691,12 @@ def test_neighbours_do_not_mix(page, db):
                             created_at=now() + timedelta(minutes=2 + n)))
     db.add_all(PictureTemplate(client_id=other.id, name=f"Кухня {n}", text="чужое")
                for n in range(pictures.MAX_TEMPLATES))
+    db.flush()
+    db.execute(update(ArticleVariant).where(ArticleVariant.article_id == aid).values(updated_at=now()))  # наш не первый
     db.commit()
+    assert db.scalar(select(crosspost.rewriting(aid, "tg", now()))) is False
+    assert db.scalar(select(crosspost.rewriting(second.id, "tg", now()))) is True
+    assert db.scalar(select(crosspost.rewriting(second.id, "tg", now() + crosspost.REWRITE_BUSY * 2))) is False
 
     assert card(web, aid) == before and rewrite._month(db, client.id, now()) == (kop, asks)
     everyone = rewrite.summary(db, now())
@@ -698,12 +717,19 @@ def test_neighbours_do_not_mix(page, db):
     assert db.scalar(select(func.count()).where(PictureTemplate.text == "чужое")) == pictures.MAX_TEMPLATES
 
     # свою убрали и нарисовали новую: у соседей прежние обложки и строки
+    db.add(DraftPicture(client_id=client.id, article_id=aid, channel="tg", status="done", ask="Та же", data=mine.data,
+                        sha256=mine.sha256, day=today, created_at=now()))
+    db.commit()
+    assert card(web, aid)["site_picture"]["current"] == str(mine.id)  # та же картинка у поста, а не у статьи
     assert put_site(web, aid, None).json()["cover"] is None
     assert ask(web, aid, Draw(), channel="site").json() == {"error": "rewrite_busy"}  # у клиента просьба одна сразу
     db.execute(update(DraftPicture).where(DraftPicture.article_id == second.id, DraftPicture.status == "working")
                .values(status="failed"))
     db.commit()
     assert ask(web, aid, Draw(drawing(color="blue")), channel="site").status_code == 200
+    art, [cover] = db.get(Article, aid, populate_existing=True), covers_of(db, aid)
+    assert art.content_sha256 == sha256_text(  # в версии статьи стоит ее обложка, а не чужая и не рисунок из текста
+        "\n".join(["client", str(aid), rewrite_site.text_of(art), "cover " + cover.sha256]))
     for art in (theirs, second):
         [cover] = covers_of(db, art.id)
         assert cover.name == "their.jpg" and len([r for r in rows(db, "original") if r.article_id == art.id]) == 1

@@ -128,7 +128,7 @@ def _jobs(db: Session) -> dict:
 
     # прогон `echo-notify`: обходы внутри API отмечаются сами и его остановку скрыли бы
     runs = [r.last_run_at for r in rows if not job_health.JOBS[r.job].sweep]
-    return {"total": len(job_health.JOBS), "known": len(rows),
+    return {"total": job_health.TOTAL, "known": len(rows),
             "last_run_at": max(runs).isoformat() if runs else None,
             "failing": [{**view(r), "overdue": job_health.overdue(r, moment)} for r in failing],
             "silent": [view(r) for r in silent]}

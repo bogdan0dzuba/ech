@@ -806,6 +806,18 @@ class Thread(Base):
         self.assertIn("только на главную, в разделе «Источники» тоже", ga.links_task(found, None))
         self.assertNotIn("«Источники» тоже", ga.links_task(found + [("https://k.example/a", "А")], None))
 
+    def test_cyrillic_domain_next_step_page_and_main_page(self):
+        for domain in ("окна.рф", "xn--80atjc.xn--p1ai"):
+            for url in ("https://окна.рф/z", "https://zapis.xn--80atjc.xn--p1ai/z"):
+                self.assertEqual(ga.goal_page(f"domain: {domain}\n\n## Цель\n\n{url}\n"), url, domain)
+            self.assertIsNone(ga.goal_page(f"domain: {domain}\n\n## Цель\n\nhttps://дома.рф/z\n"))
+        # первая строка списка это блог на поддомене: главная строится от домена брифа, а не от нее
+        self.pages("https://blog.k.example/post/\tП\tП", head=ca.LINKS_HOME_MARK + "\n")
+        topic = ga.load_plan(self.cdir)[0][0]
+        for domain, home in (("k.example", "https://k.example/"), ("окна.рф", "https://xn--80atjc.xn--p1ai/")):
+            found = ga.link_pages(self.cdir, topic, f"domain: {domain}\n", self.cfg())
+            self.assertEqual(found, [(home, "Главная")])
+
     def test_service_pages_are_whole_words(self):
         for p in ("politika", "politika-konfidencialnosti/", "privacy-policy", "public-oferta", "polzovatelskoe-soglashenie/", "vhod.html",
                   "lichnyj-kabinet/", "account/x", "cart", "tag/a", "blog/page/2", "wp-json", "soglasie-na-obrabotku", "privacy_policy", "personal-data", "auth",

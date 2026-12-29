@@ -316,6 +316,27 @@ def _blog_lag(db: Session, client_id, site: Site) -> str | None:
 
 # ---------- проход ----------
 
+class _Watched:
+    """Клиент Яндекса, который запоминает в проходе временный отказ: проход его переживает молча, а `job_health` должен
+    знать (Issue #1811)."""
+
+    def __init__(self, api, owner):
+        self._api, self._owner = api, owner
+
+    def __getattr__(self, name):
+        found = getattr(self._api, name)
+
+        def call(*args, **kwargs):
+            try:
+                return found(*args, **kwargs)
+            except ApiError as e:
+                if e.code in ("unavailable", "rate_limited"):
+                    self._owner.refused = True
+                raise
+
+        return call
+
+
 class Pass:
     def __init__(self, deps, client_id, site: Site, setup: SiteSetup, lease: uuid.UUID):
         self.deps, self.factory = deps, deps.factory()
@@ -327,6 +348,7 @@ class Pass:
         self.account = None  # отметка аккаунта Яндекса, чьи ответы собрал проход
         self.needs: list[dict] = []
         self.progress = self.soon = False
+        self.refused = False  # Яндекс временно отказал хотя бы раз: проход в `job_health` не удался
         self.unsettled = False  # судьбу нашего запроса на изменение узнать не вышло: «готово» не пишем
         self.view = None  # свежая проба главной или None (нет данных)
         self.token = self.conn = None
@@ -463,7 +485,8 @@ class Pass:
         self.needs.sort(key=lambda n: n["code"] == BLOG_LAG)  # сначала сайт, потом блог
 
     def connect(self) -> bool:
-        gateway, self.api = self.deps.yandex()
+        gateway, api = self.deps.yandex()
+        self.api = _Watched(api, self)
         with self.factory() as db:
             conn = connections.get(db, self.client_id)
             if conn is None or conn.status == "revoked":
@@ -476,7 +499,7 @@ class Pass:
             try:
                 self.token, self.token_enc = connections.access(db, conn, gateway)
             except connections.TemporaryError:
-                self.soon = True
+                self.soon = self.refused = True
                 return False
             except crypto.KeyUnavailable:
                 raise
@@ -502,6 +525,7 @@ class Pass:
                 token, enc = connections.refresh(db, conn, self.deps.yandex()[0],
                                                  lambda c: c.access_token_enc == self.token_enc)
             except connections.TemporaryError:
+                self.refused = True
                 raise ApiError("unavailable") from None  # токен отвергнут, но обновить его пока нечем: ждем
             except crypto.KeyUnavailable:
                 raise
@@ -1599,7 +1623,10 @@ def run(client_id, deps=None) -> str:
     try:
         current.work()
         current.finish()
-        passes.fine()
+        if current.refused:
+            passes.failed(ApiError("unavailable"))
+        else:
+            passes.fine()
         return "ok"
     except Stopped:
         current.release()

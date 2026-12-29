@@ -20,7 +20,7 @@ from notify_support import restore_hold
 from sqlalchemy import func, select, text, update
 from test_publisher import make_client
 
-from echo_api import access_site, connections, repo_access, site_check, site_probe
+from echo_api import access_site, connections, job_health, repo_access, site_check, site_probe
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
@@ -2354,3 +2354,23 @@ def test_empty_verification_tag_is_replaced_not_doubled(db, world):
     world.html_meta = "other"  # рядом с пустым поставили второй, Яндекс его не принял
     go(db, cid, world)
     assert next(n for n in ss.setup_of(db, cid).needs if n["code"] == "webmaster_other_code")["empty_tag"] is True
+
+
+@pytest.mark.parametrize("method", ["metrika_counters", "webmaster_hosts"])
+@pytest.mark.parametrize("code, counted", [("unavailable", True), ("rate_limited", True), ("forbidden", False)])
+def test_temporary_yandex_refusal_reaches_job_health(db, world, write_on, monkeypatch, method, code, counted):
+    """Issue #1811: временный отказ Яндекса проход переживает молча, но для `job_health` он не удался."""
+    cid, uid = make(db, world)
+    begin(db, cid, uid)
+    monkeypatch.setattr(ss, "passes", job_health.Passes())
+
+    def refuse(*_a, **_kw):
+        raise ApiError(code)
+
+    monkeypatch.setattr(world, method, refuse)
+    assert go(db, cid, world) == "ok"
+    if counted:
+        with pytest.raises(job_health.AllFailed):
+            ss.passes.take()
+    else:
+        assert ss.passes.take() == 1

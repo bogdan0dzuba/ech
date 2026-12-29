@@ -384,7 +384,9 @@ def _quantities(text: str):
 
 def _address(url: str) -> str:
     url = re.sub(r"^https?://", "", url.strip().lower())
-    return re.sub(r"^www\.", "", url).split("#")[0].rstrip("/.,;:")
+    url = re.sub(r"^www\.", "", url).split("#")[0].rstrip("/.,;:")
+    host = re.match(r"[^/?:]*", url).group(0)
+    return ca.ascii_host(host) + url[len(host):]
 
 
 def facts_check(brief: str, article: str, known_urls: list = ()) -> list:

@@ -90,7 +90,7 @@ describe("Страницы в поиске", () => {
 
   it("без Google и не владельцу кнопки нет", async () => {
     show(demoPageWatch(false, undefined));
-    expect(await screen.findByText(/Подключите Google Search Console/)).toBeTruthy();
+    expect(await screen.findByText(/Google Search Console не подключен/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Включить проверку" })).toBeNull();
   });
 

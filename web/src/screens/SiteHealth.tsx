@@ -9,6 +9,7 @@ import { useLoadable } from "./Connections";
 import { HEALTH_STATUS, hiddenNumbers, isGoogleSource, itemValue, needsConnectLink, needsLook, periodText, reasonText, setupReason, setupText, statusLabel, waitsFirst } from "./siteHealthModel";
 import type { SetupLead } from "../setupLead";
 import { withContact } from "../ui/contact";
+import { ConnectLink } from "./ConnectLink";
 import { useSetupWhy } from "./setupWhy";
 import "./Settings.css";
 
@@ -37,9 +38,7 @@ function SourceBody({ s, lead, quiet }: { s: HealthSource; lead: Lead; quiet: bo
       </p>
       {needsConnectLink(s) && !quiet && (
         <div>
-          <Link className="btn sm" to={lead?.to ?? "/connect"}>
-            {lead?.label ?? "Открыть «Подключения»"}
-          </Link>
+          <ConnectLink lead={lead} className="btn sm" />
         </div>
       )}
     </>
@@ -105,9 +104,7 @@ function SetupCard({ sources, id, title }: { sources: HealthSource[]; id: string
       <p className="small">Причина: {setupText(sources)}.</p>
       <p className="small muted">{sources.map((s) => s.title).join(", ")}.</p>
       <div>
-        <Link className="btn sm" to="/connect">
-          Открыть «Подключения»
-        </Link>
+        <ConnectLink className="btn sm" />
       </div>
     </section>
   );

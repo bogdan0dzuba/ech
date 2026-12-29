@@ -15,7 +15,7 @@ import { google as googleConn, googleActive, googleAvailable, googleConnectError
 import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { needsDecision } from "../ui/status";
-import { decides, isOwner, isSeat, isTeam, readOnly } from "../roles";
+import { decides, isOwner, isSeat, isTeam, readOnly, GOOGLE_HIDDEN_SUPPORT } from "../roles";
 import { launchMode, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
 import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
@@ -476,6 +476,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         {v10 && pub.status === "error" && <BlockError what="не удалось проверить паузу выпуска" onRetry={pub.retry} />}
         {v10 && Boolean(me.site) && pc.status === "failed" && steps.find((s) => s.id === "access")?.state !== "skipped" && <BlockError what="не удалось проверить место публикации" onRetry={pc.retry} />}
         {v10 && strategy.status === "error" && <BlockError what="не удалось проверить согласование плана" onRetry={strategy.retry} />}
+        {v10 && support && googleVisible(me) && <p className="small muted" data-role="google-support">{GOOGLE_HIDDEN_SUPPORT}</p>}
         {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={onEmpty} wait={wait === "loading" ? null : wait} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
         {v10 && insights.status === "ready" && (() => {
           const changes = insights.data.changes.filter((c) => c.trend === "up" || c.trend === "down").slice(0, 2);

@@ -80,6 +80,23 @@ class Local(unittest.TestCase):
         self.assertIn("нет ответа", fields["body"])
         self.assertRegex(fields["body"], uw.MARK)
 
+    def test_red_only_with_news(self):
+        url = dead_address()
+        self.issues = [{"number": 5, "title": uw.TITLE, "body": "x\n<!-- uptime-watch: api|%s -->"
+                        % datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        code, out = self.run_main(url)
+        self.assertEqual((code, self.writes()), (0, []))
+        self.assertIn("::warning::api не отвечает снаружи", out)
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        code, out = self.run_main(url)
+        self.assertEqual(code, 1)
+        self.assertIn("::error::api не отвечает снаружи", out)
+
+    def test_manual_run_of_alive_is_green(self):
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        Server.answers = [(200, "ok")]
+        self.assertEqual(self.run_main(self.url)[0], 0)
+
     def test_single_failure_is_quiet(self):
         Server.answers = [(502, ""), (200, "ok")]
         code, _ = self.run_main(self.url)
@@ -180,6 +197,7 @@ class Workflow(unittest.TestCase):
         self.wf = yaml.safe_load((ROOT / ".github/workflows/uptime-watch.yml").read_text(encoding="utf-8"))
 
     def test_targets(self):
+        self.assertEqual((uw.WAITS, uw.REMIND), ((60, 120), timedelta(hours=6)))
         self.assertEqual([u for _, u, _ in uw.TARGETS], ["https://echo-ai.tech/", "https://app.echo-ai.tech/",
                                                         "https://api.echo-ai.tech/health"])
         self.assertIn(uw.TARGETS[1][2], (ROOT / "web/index.html").read_text(encoding="utf-8"))

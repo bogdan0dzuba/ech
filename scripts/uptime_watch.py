@@ -3,8 +3,10 @@
 
 Вызывает .github/workflows/uptime-watch.yml. Выключенный сервер сторож echo-watch на нем самом не заметит.
 Адрес, не ответивший верно, спрашивается еще дважды с паузами: разовый сбой и смена версии тревоги не поднимают.
-Не ответил все три раза: код 1 (красный запуск) и задача GitHub. Повторно в нее пишется, когда меняется список
-молчащих адресов или прошло REMIND; когда все снова отвечает, задача получает комментарий и закрывается.
+Не ответил все три раза: задача GitHub. Повторно в нее пишется, когда меняется список молчащих адресов или
+прошло REMIND; когда все снова отвечает, задача получает комментарий и закрывается. Красный запуск (код 1) только
+вместе с записью в задачу, при ее сбое и при ручном запуске: GitHub шлет письмо о каждом красном, а проверку будят
+события по многу раз в час.
 Нужны gh, GH_TOKEN с issues: write и GITHUB_REPOSITORY; секретов сервера нет.
 """
 from __future__ import annotations
@@ -82,7 +84,8 @@ def open_issue() -> dict | None:
     return next((i for i in found if i["title"] == TITLE and "pull_request" not in i), None)
 
 
-def report(down: dict[str, tuple[str, str]], now: datetime, run_url: str) -> None:
+def report(down: dict[str, tuple[str, str]], now: datetime, run_url: str) -> bool:
+    """Записывает итог в задачу; правда, если о молчащих адресах сейчас что-то записано."""
     issue = open_issue()
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     if not down:
@@ -90,7 +93,7 @@ def report(down: dict[str, tuple[str, str]], now: datetime, run_url: str) -> Non
             gh("POST", f"issues/{issue['number']}/comments",
                {"body": f"Все адреса снова отвечают ({stamp}, запуск {run_url}). Задача закрыта сама."})
             gh("PATCH", f"issues/{issue['number']}", {"state": "closed", "state_reason": "completed"})
-        return
+        return False
     names = ",".join(sorted(down))
     lines = "\n".join(f"- {name} ({url}): {why}" for name, (url, why) in down.items())
     text = f"Не отвечает снаружи ({stamp}):\n\n{lines}\n\nЗапуск: {run_url}"
@@ -100,27 +103,30 @@ def report(down: dict[str, tuple[str, str]], now: datetime, run_url: str) -> Non
             f"когда все ответит. Refs #628.\n\n{mark}")
     if not issue:
         gh("POST", "issues", {"title": TITLE, "body": body})
-        return
+        return True
     seen = MARK.search(issue.get("body") or "")
     if seen and seen["names"] == names and now - datetime.fromisoformat(seen["at"].replace("Z", "+00:00")) < REMIND:
-        return
+        return False
     gh("POST", f"issues/{issue['number']}/comments", {"body": text})
     # отметка о последнем сообщении в описании: правка описания писем не шлет
     gh("PATCH", f"issues/{issue['number']}", {"body": body})
+    return True
 
 
 def main(targets=TARGETS, sleep=time.sleep) -> int:
     down = check(targets, sleep=sleep)
     run_url = "{}/{}/actions/runs/{}".format(os.environ.get("GITHUB_SERVER_URL", "https://github.com"),
                                             os.environ["GITHUB_REPOSITORY"], os.environ.get("GITHUB_RUN_ID", "0"))
+    red = bool(down) and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     try:
-        report(down, datetime.now(timezone.utc), run_url)
+        red = report(down, datetime.now(timezone.utc), run_url) or red
     except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError) as e:
         # при живом сервере сбой API GitHub не повод для красного запуска: следующий повторит
         print(f"::{'error' if down else 'warning'}::задача GitHub: {type(e).__name__}: {e}")
+        red = bool(down)
     for name, (url, why) in down.items():
-        print(f"::error::{name} не отвечает снаружи ({url}): {why}")
-    return 1 if down else 0
+        print(f"::{'error' if red else 'warning'}::{name} не отвечает снаружи ({url}): {why}")
+    return 1 if red else 0
 
 
 if __name__ == "__main__":

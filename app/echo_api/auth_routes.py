@@ -3,7 +3,7 @@ import secrets
 import uuid
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, StrictBool
 from sqlalchemy import delete, select
@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import account_switch, connections, crypto, first_collect, site_setup
 from echo_api import auth_service as svc
+from echo_api import email_auth as ea
 from echo_api import support as support_mod
 from echo_api import yandex_oauth as y
 from echo_api.config import Settings, get_settings
@@ -111,6 +112,7 @@ def _back_connect(settings: Settings, error: str | None = None) -> RedirectRespo
 @router.get("/auth/yandex/callback")
 def callback(
     request: Request,
+    tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
     gateway: YandexGateway = Depends(get_gateway),
@@ -119,6 +121,7 @@ def callback(
     collect_deps=Depends(first_collect.get_deps),
     setup_runner=Depends(site_setup.get_runner),
     setup_deps=Depends(site_setup.get_deps),
+    sender=Depends(ea.get_mailer),
 ):
     def resume(client_id):
         site_setup.resume(db, client_id, setup_runner, setup_deps)
@@ -131,7 +134,7 @@ def callback(
     nonce = request.cookies.get(NONCE_COOKIE, "")
     ref = _peek_ref(query.get("state", ""))
     if ref is not None and ref.startswith(LINK_REF):
-        result = _finish_link(request, query, nonce, db, settings, gateway)
+        result = _finish_link(request, query, nonce, db, settings, gateway, tasks, sender)
     elif ref is not None and not ref.startswith("login|"):
         def connected(client_id):
             first_collect.safely(client_id, first_collect.YANDEX, collector, collect_deps)
@@ -272,7 +275,7 @@ def _back_link(settings: Settings, error: str | None = None, merged=False) -> Re
     return response
 
 
-def _finish_link(request, query, nonce, db, settings, gateway) -> Response:
+def _finish_link(request, query, nonce, db, settings, gateway, tasks, sender) -> Response:
     """Привязка Яндекс ID к аккаунту, вошедшему по почте (решение 50). state привязан к этой сессии и одноразовый,
     поэтому чужой код Яндекса к чужому аккаунту не прикрепить. Токены с правом только login:info не хранятся."""
     if query.get("error") == "access_denied":
@@ -290,9 +293,12 @@ def _finish_link(request, query, nonce, db, settings, gateway) -> Response:
     except y.OAuthError:
         return _back_link(settings, "oauth_failed")
     try:
-        keep, merged = svc.link_identity(db, user, yandex=info)
+        keep, merged, added = svc.link_identity(db, user, yandex=info)
     except svc.LinkError as e:
         return _back_link(settings, e.code)
+    if added and keep.email and ea.email_enabled(settings):
+        # как при отвязке и смене пароля: о новом входе в аккаунт человек узнает из своей почты
+        tasks.add_task(ea.send_notice, sender, "login_method_added", keep.email, settings.app_origin)
     response = _back_link(settings, merged=merged)
     if keep.id != user.id:  # текущий пустой аккаунт удален при слиянии: сессия ведет в оставшийся
         raw = svc.create_session(db, keep, settings, method="merge",

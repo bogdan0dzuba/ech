@@ -87,6 +87,7 @@ from echo_api import (
     client_analysis,
     company_profile_service,
     job_health,
+    lead_goals,
     page_watch,
     page_watch_gate,
     repo_access,
@@ -351,6 +352,11 @@ def _share(part: int, whole: int) -> str:
     return "low" if part * 10 < whole else "some" if part * 2 < whole else "most"
 
 
+# почему у заявок не выбраны цели (lead_goals.state): человек намеренно оставил пусто; целей в счетчике нет; есть, но
+# однозначных нет. Иначе not_checked: сборщик еще не читал цели этого счетчика
+LEADS_WHY = {lead_goals.DECLINED: "by_human", lead_goals.NO_GOALS: "no_goals", lead_goals.UNCLEAR: "unclear"}
+
+
 def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None) -> dict:
     """Одна строка сводки: статус как у клиента плюс даты и итог попытки. Значения показателей не читаются.
 
@@ -427,6 +433,9 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     }
     for group, keys in GROUPS:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
+    for source in (s for _, listed in out["groups"] for s in listed):
+        if source.get("leads") == "not_chosen":  # почему целей нет (Issue #2005): код, без номеров и названий целей
+            source["leads"] = "not_chosen:" + LEADS_WHY.get(lead_goals.state(site), "not_checked")
     out["report"] = _report(db, client.id)
     out["month_report"] = _month_report(db, client.id)
     out["publish"] = _publish(db, client.id, site)

@@ -330,9 +330,11 @@ def _actions(changes: list, health: dict, site: Site | None, hide_google: bool) 
                         "text": "Подключите %s заново: без этого числа %s не обновляются." % (
                             name, "Google" if provider == "google" else "Вебмастера и Метрики"),
                         "link": "/connect", "link_text": "Открыть «Подключения»"})
-    # DO-2: цели-заявки не отмечены, а Метрика собирает визиты
+    # DO-2: цели-заявки не отмечены, а Метрика собирает визиты. Человек сам оставил пусто или целей в счетчике нет:
+    # отмечать нечего, не просим (Issue #2005)
     goals = by_key.get("goals")
-    if goals is not None and goals.get("status") in ("ok", "stale") and not lead_goals.chosen(site):
+    if goals is not None and goals.get("status") in ("ok", "stale") and not lead_goals.chosen(site) \
+            and lead_goals.state(site) not in (lead_goals.DECLINED, lead_goals.NO_GOALS):
         out.append({"code": "lead_goals", "kind": "client", "system": "yandex", "source": "goals",
                     "text": "Отметьте в Метрике цели, которые считаются заявками: без этого заявки не считаются и "
                             "не сравниваются.",

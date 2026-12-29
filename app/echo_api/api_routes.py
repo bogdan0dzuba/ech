@@ -265,6 +265,8 @@ def _site_view(site, db=None):
            and resource_match.ga4_declined(db, site.client_id) else {}),
         # цели Метрики, которые клиент считает заявками (Issue #603): только для текущего счетчика; [] = не выбраны
         "lead_goal_ids": [str(i) for i in lead_goals.chosen(site)],
+        # кто их выбрал (human, auto) или почему их нет (declined, no_goals, unclear); null = еще не смотрели (#2005)
+        "lead_goals_state": lead_goals.state(site),
         # где выходят статьи по ответу клиента (решение 768): path, subdomain, none; null = клиент еще не ответил
         "blog_place": site.blog_place,
         "blog_url": site.blog_url,  # только у path: адрес раздела на основном сайте

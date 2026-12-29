@@ -116,6 +116,31 @@ describe("заявки на сайте: выбор целей Метрики", (
     expect(await screen.findByText(/Сначала выберите счетчик Метрики/)).toBeTruthy();
   });
 
+  it("цели взял сервер: сказано, что автоматически, и их можно поменять", async () => {
+    show({ ...base, site: { ...base.site!, lead_goal_ids: ["1", "2"], lead_goals_state: "auto" } });
+    expect(await screen.findByText("Выбрано автоматически: 2")).toBeTruthy();
+    expect(screen.getByText(/Эти цели мы взяли сами/)).toBeTruthy();
+    expect(screen.queryByText(/Целей отмечено/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Изменить цели" })).toBeTruthy();
+  });
+
+  it("цели выбрал человек: слова «автоматически» нет", async () => {
+    show({ ...base, site: { ...base.site!, lead_goal_ids: ["1"], lead_goals_state: "human" } });
+    expect(await screen.findByText("Целей отмечено: 1")).toBeTruthy();
+    expect(screen.queryByText(/автоматически|взяли сами/i)).toBeNull();
+  });
+
+  it.each([
+    ["declined", /Цели сняты вручную/],
+    ["no_goals", /В счетчике Метрики нет целей/],
+    ["unclear", /ни одна не говорит однозначно/],
+  ] as const)("целей нет: причина названа словами (%s)", async (state, text) => {
+    show({ ...base, site: { ...base.site!, lead_goals_state: state } });
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.getByText("Цели не выбраны")).toBeTruthy();
+    expect(screen.queryByText(/Пока цели не выбраны/)).toBeNull();
+  });
+
   it("не владелец видит выбор, но кнопок нет", async () => {
     show({ ...base, membership_role: "member", site: { ...base.site!, lead_goal_ids: ["1"] } });
     expect(await screen.findByText("Целей отмечено: 1")).toBeTruthy();

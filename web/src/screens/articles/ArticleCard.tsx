@@ -10,6 +10,7 @@ import { KpiRow, KpiTile } from "../../ui/KpiTile";
 import { Segmented } from "../../ui/Segmented";
 import { Badge, ErrorState, fmtDate, LoadingBlock, plural, useAsync } from "../../ui/kit";
 import { safeHttps } from "../ManualPublishing";
+import { atLeast, hasUnnamed, UNNAMED_WHY } from "../../unnamed";
 import { updatesDuring } from "../results";
 import "../../styles/articles.css";
 import ReaderBehavior from "./ReaderBehavior";
@@ -200,7 +201,7 @@ function PeriodsBlock({ periods }: { periods: Card["periods"] }) {
   const mv = m && m.status === "ok" ? (m as ArticleCardBlock) : null;
   const shareText = (b: ArticleCardBlock | null, key: string, of: string) => {
     const v = b?.share[key];
-    return typeof v === "number" ? `${v.toLocaleString("ru-RU")}% от ${of} сайта` : null;
+    return typeof v === "number" ? `${atLeast(v.toLocaleString("ru-RU"), b?.unnamed, key)}% от ${of} сайта` : null;
   };
   return (
     <Block title="Визиты, цели и клики за период" hint="Снимки по периодам, не по дням: считаем по адресу статьи. Визиты это люди, пришедшие из поиска на эту страницу, роботы не входят. Достижения целей и визиты с целью не равны принятым заявкам: «заявкой» мы называем только подтвержденное.">
@@ -211,16 +212,16 @@ function PeriodsBlock({ periods }: { periods: Card["periods"] }) {
       <KpiRow label="Числа статьи за период">
         <KpiTile
           label="Визиты из поиска"
-          value={mv && typeof mv.values.visits === "number" ? fmtInt(mv.values.visits) : "нет данных"}
+          value={mv && typeof mv.values.visits === "number" ? atLeast(fmtInt(mv.values.visits), mv.unnamed, "visits") : "нет данных"}
           foot={mv ? [mv.source, shareText(mv, "visits", "визитов из поиска")].filter(Boolean).join(" · ") : "Яндекс Метрика"}
-          warn={mv ? undefined : m ? blockWarn(m, off) : "нет данных"}
+          warn={mv ? (hasUnnamed(mv.unnamed, "visits") ? UNNAMED_WHY : undefined) : m ? blockWarn(m, off) : "нет данных"}
           data={{ metric: "visits" }}
         />
         <KpiTile
           label="Достижения целей"
-          value={mv && typeof mv.values.leads === "number" ? fmtInt(mv.values.leads) : "нет данных"}
+          value={mv && typeof mv.values.leads === "number" ? atLeast(fmtInt(mv.values.leads), mv.unnamed, "leads") : "нет данных"}
           foot={mv ? mv.source : "Яндекс Метрика"}
-          warn={mv?.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : mv?.leads_reason === "no_data" ? "заявок нет данных" : mv ? undefined : m ? blockWarn(m, off) : "нет данных"}
+          warn={mv?.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : mv?.leads_reason === "no_data" ? "заявок нет данных" : mv ? (hasUnnamed(mv.unnamed, "leads") ? UNNAMED_WHY : undefined) : m ? blockWarn(m, off) : "нет данных"}
           data={{ metric: "leads" }}
         />
         <KpiTile

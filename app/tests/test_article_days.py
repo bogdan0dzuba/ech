@@ -251,11 +251,12 @@ def test_refused_day_says_why(web, db, gw, genv, ggw, fg, fm):  # noqa: F811
     from echo_api import yandex_api as ya
     cid, a, b = setup(web, db, ggw)
     fm.rows = [("https://example.ru/blog/a/", 3, {})]
-    fm.totals = [9.0]  # строк меньше итога
+    fm.totals = [1.0]  # строк больше итога
     fm.errors = [ya.ApiError("unavailable")]  # первый день падает без подробности
     c = collect(cid, gw, fg, fm)
-    assert c["metrika_day_why_totals_less"] >= 1 and c["day_failed_bad_response"] == c["metrika_day_why_totals_less"], c
-    assert not c["google_day_why_totals_less"], c
+    assert c["metrika_day_why_totals_more"] >= 1 and c["day_failed_bad_response"] == c["metrika_day_why_totals_more"], c
+    assert not c["google_day_why_totals_more"], c
+    assert {k.partition("_day_why_")[2] for k in c if "_day_why_" in k} <= ac.WHY
     fg.errors = [ac.ReportError("bad_response", "above_site")]
     db.execute(delete(ArticleDay).where(ArticleDay.client_id == cid))
     db.commit()
@@ -349,3 +350,16 @@ def test_missing_goal_is_not_reread_every_run(web, db, gw, genv, ggw, fg, fm):  
     assert collect(cid, gw, fg, fm)["day_ok"] == 0 and len(fm.calls) == n
     m = view(db, cid, LAST - timedelta(days=6), LAST)["metrika"]
     assert m["status"] == "ok" and m["values"]["leads"] is None and m["leads_reason"] == "no_data"
+
+
+def test_days_with_unnamed_pages_give_a_lower_bound(web, db, gw, genv, ggw, fg, fm):  # noqa: F811
+    """Метрика назвала не все страницы дня (Issue #1926): сумма остается, у статьи без строк нет данных, а не ноль."""
+    cid, a, b = setup(web, db, ggw)
+    fg.pages = {"https://example.ru/blog/b/": (10, 1)}
+    fm.rows, fm.totals, fm.withheld = [("https://example.ru/blog/a/", 3, {})], [9.0], True
+    c = collect_all(cid, gw, fg, fm, ggw=ggw)
+    assert not c["day_failed_bad_response"], c
+    body = view(db, cid, LAST - timedelta(days=6), LAST)
+    m, top = body["metrika"], {t["publication_id"]: t["visits"] for t in body["top"]}
+    assert m["values"]["visits"] == 21 and m["site"]["visits"] == 63 and m["unnamed"]["visits"] == 42
+    assert top == {str(a): 21, str(b): None}

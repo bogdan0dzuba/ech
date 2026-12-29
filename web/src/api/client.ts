@@ -137,6 +137,7 @@ import {
   type RepoAccessCheck,
   type RepoFormatProposal,
   type PublishConnection,
+  type ReleaseStop,
   type PublishConnectionCheck,
   type PublishHandoff,
   type RepoAccessInput,
@@ -2489,6 +2490,7 @@ const nonNeg = (v: unknown): number | null => {
   return n === null || n < 0 ? null : n;
 };
 
+const RELEASE_STOPS: ReleaseStop[] = ["held", "paused", "place", "setup", "index", "publisher", "merge"];
 const QUEUE_STATES = ["scheduled", "awaiting_merge", "in_progress"] as const;
 
 /** Сводка Главной (решение 880). Неизвестное или битое поле это null («нет данных»), а не ноль. */
@@ -2539,7 +2541,7 @@ export function normalizeHomeResults(raw: unknown, period: MetricPeriod): HomeRe
       month,
       package: pl.package === true,
       queue: (Array.isArray(pl.queue) ? pl.queue : []).filter(isRec).flatMap((q) =>
-        typeof q.title === "string" ? [{ title: q.title, state: QUEUE_STATES.find((s) => s === q.state) ?? "in_progress", after: strOrNull(q.after), ...(q.waits_numbers === true ? { waits_numbers: true } : {}) }] : []),
+        typeof q.title === "string" ? [{ title: q.title, state: QUEUE_STATES.find((s) => s === q.state) ?? "in_progress", after: strOrNull(q.after), ...(q.waits_numbers === true ? { waits_numbers: true } : {}), ...(RELEASE_STOPS.includes(q.stopped as ReleaseStop) ? { stopped: q.stopped as ReleaseStop } : {}) }] : []),
       queue_total: nonNeg(pl.queue_total) ?? 0,
       revising: nonNeg(pl.revising) ?? 0,
       edits_waiting: nonNeg(pl.edits_waiting) ?? 0,
@@ -2994,6 +2996,7 @@ function contributionBlock(v: unknown): ContributionBlock | null {
     site: ok ? nonNegMap(v.site) : {},
     share: ok ? shareMap(v.share) : {},
     ...(v.leads_reason === "not_chosen" || v.leads_reason === "no_data" ? { leads_reason: v.leads_reason } : {}),
+    ...(ok && isRec(v.unnamed) ? { unnamed: Object.fromEntries(Object.entries(nonNegMap(v.unnamed)).filter((e): e is [string, number] => e[1] !== null)) } : {}),
     ...(v.days_missing !== undefined ? { days_missing: nonNegOrNull(v.days_missing) } : {}),
     ...(typeof v.zero_days === "number" && Number.isInteger(v.zero_days) && v.zero_days >= 0 ? { zero_days: v.zero_days } : {}),
   };

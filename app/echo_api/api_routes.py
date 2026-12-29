@@ -373,6 +373,22 @@ def _rejected(*parts):
     return any(p.get("error") == "token_rejected" for p in parts)
 
 
+def _by_visits(db, cur, conn, api, token, items):
+    """(адрес сайта, {номер счетчика: да, нет, None нет данных}): чьи визиты начинаются на сайте клиента
+    (resource_match.visits_here). Спрашиваем про выбранный, если он не подходит, а про остальные, только если не
+    подходит ни один. Доступ дан к одному домену: чужие адреса не предлагаем."""
+    site = _site(db, cur.client.id)
+    if site is None or conn.delegated_domain:
+        return None, {}
+    url, saved = site.url, str(site.metrika_counter_id)
+    probe_ids = resource_match.probe_counter_ids(db, cur.client.id, url)
+    ids = [c["id"] for c in items if not resource_match.counter_fits(c, url, probe_ids)]
+    if len(ids) < len(items):
+        ids = [i for i in ids if i == saved]
+    db.rollback()  # на время запросов к Метрике соединение с базой не держим
+    return url, resource_match.by_visits(api, token, sorted(ids, key=lambda i: i != saved), url)
+
+
 @router.post("/connections/yandex/discover")
 def discover(
     cur: Current = Depends(owner),
@@ -412,6 +428,7 @@ def discover(
             webmaster = _discover_part(api.webmaster_hosts, token, _host)
             if _rejected(metrika, webmaster):
                 connections.mark_needs_action(db, conn, "api_rejected", used=used)
+    asked_url, visits = _by_visits(db, cur, conn, api, token, metrika["items"]) if metrika["items"] else (None, {})
     db.refresh(conn)
     if conn.status == "revoked":  # «Отключить» нажато, пока шел запрос: результат по отозванному токену не отдаем
         return JSONResponse({"error": "not_connected"}, status_code=409)
@@ -427,6 +444,8 @@ def discover(
     for c in metrika["items"]:
         c["suggested"] = bool(wanted) and host_of(c["site"]) == wanted
         c["fits"] = resource_match.counter_fits(c, url, probe_ids)
+        # адрес другой, а визиты здешние: кабинет спрашивает человека; null: Метрика о визитах не ответила
+        c["by_data"] = (visits.get(c["id"], False) if not c["fits"] and host_of(asked_url) == wanted else False)
         # занят, только если подходит к сайту того проекта (решение 814); зеркала нужны и для этой сверки
         c["in_other_project"] = resource_match.counter_holder(db, others, c)
         c.pop("mirrors", None)  # зеркала нужны только для сверки, наружу не отдаются
@@ -444,9 +463,10 @@ def discover(
 def _verify_counter(db, cur, gateway, api, counter, url):
     """Счетчик подходит к сайту url, иначе HTTPException. Счетчики берутся с токена клиента (как в discover, права
     не добавляются). 409 not_connected: Яндекс не подключен; 409 resource_unverifiable: списка нет (Яндекс недоступен,
-    токен отвергнут, счетчиков больше предела списка): нет данных для сверки не считается ни «подходит», ни «не
-    подходит», сохраненное значение не трогается; 422 resource_mismatch: счетчика нет у клиента или он другого сайта.
-    Возвращает элемент списка счетчиков (с зеркалами): по нему же сверяется занятость другим проектом."""
+    токен отвергнут, счетчиков больше предела списка) или Метрика не ответила о визитах: нет данных для сверки не
+    считается ни «подходит», ни «не подходит», сохраненное значение не трогается; 422 resource_mismatch: счетчика нет
+    у клиента или он другого сайта. Возвращает элемент списка счетчиков (с зеркалами; by_data, если подошел только по
+    визитам): по нему же сверяется занятость другим проектом."""
     conn = connections.get(db, cur.client.id)
     if conn is None or conn.status == "revoked":
         raise HTTPException(409, "not_connected")
@@ -464,9 +484,16 @@ def _verify_counter(db, cur, gateway, api, counter, url):
                             "resource_unverifiable" if len(items) >= YANDEX_MAX_ITEMS else "resource_mismatch")
     if conn.delegated_domain and not (host_of(found.get("site")) == host_of(url) == conn.delegated_domain):
         raise HTTPException(422, "resource_mismatch")
-    if not resource_match.counter_fits(found, url, resource_match.probe_counter_ids(db, cur.client.id, url)):
+    if resource_match.counter_fits(found, url, resource_match.probe_counter_ids(db, cur.client.id, url)):
+        return found
+    db.rollback()  # на время запроса к Метрике соединение с базой не держим
+    try:
+        ours = resource_match.visits_here(api, token, counter, url)
+    except ApiError:
+        raise HTTPException(409, "resource_unverifiable") from None
+    if not ours:
         raise HTTPException(422, "resource_mismatch")
-    return found
+    return {**found, "by_data": True}
 
 
 @router.delete("/connections/yandex", status_code=204)

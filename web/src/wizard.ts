@@ -61,7 +61,10 @@ export function metrikaVerdict(probe: SiteProbe | null, account: SourceResult<Me
   }
   // Подходит ли счетчик, решает сервер (он знает и зеркала). Занятый другим проектом выбрать нельзя, поэтому и код его не предлагаем.
   const fits = (i: MetrikaCounter) => (i.fits !== undefined ? i.fits : i.suggested || (siteHost !== "" && hostOf(i.site) === siteHost));
-  const near = account.status === "ok" ? account.items.filter(fits) : [];
+  const items = account.status === "ok" ? account.items : [];
+  const near = items.filter((i) => fits(i) || i.by_data === true);
+  // О посещениях части счетчиков Метрика не ответила: нужный может быть среди них, «создайте новый» было бы неправдой.
+  if (!near.length && items.some((i) => i.by_data === null)) return { kind: "no_data", maybe: true, reason: "В коде главной страницы счетчик не найден. Не удалось проверить, есть ли посещения вашего сайта в счетчиках на подключенном Яндексе." };
   const free = near.filter((i) => !i.in_other_project);
   const mine = free.find((i) => i.id === picked) ?? (free.length === 1 ? free[0] : undefined);
   if (mine) return { kind: "not_found", accountCounterId: mine.id };

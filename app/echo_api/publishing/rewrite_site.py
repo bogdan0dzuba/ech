@@ -15,7 +15,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api.models import Article, ArticleMedia, Publication
+from echo_api.models import Article, ArticleMedia
 
 from . import media, post_calls, prices, promo, rewrite
 from .announce import _MONEY

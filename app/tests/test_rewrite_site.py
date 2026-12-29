@@ -10,8 +10,8 @@ from test_crosspost import World, article
 from test_draft_rewrite import HEADERS, PRICE, Chat, sample  # noqa: F401
 from test_publisher import T0
 
-from echo_api.models import Article, DraftVersion, Publication, now
-from echo_api.publishing import content, publisher, rewrite, rewrite_site, service_publication
+from echo_api.models import Article, ArticleMedia, Brief, DraftVersion, Publication, now
+from echo_api.publishing import content, prices, publisher, rewrite, rewrite_site, service_publication
 from echo_api.publishing.mdrender import render_markdown
 
 P = "Высоту верхних шкафов считают от столешницы, а не от пола. Проверьте это до заказа техники. "
@@ -163,15 +163,27 @@ def test_text_given_to_a_person_is_not_changed(site, db):
     assert ask(web, aid, Chat(SHORT)).json() == {"error": "not_decidable"}
 
 
-def test_approval_ends_with_the_change_and_old_price_stays_old(site, db):
+def test_approval_ends_with_the_change(site, db):
     web, _, aid = site
-    db.execute(update(Article).values(status="approved", approved_sha256=Article.content_sha256, approved_at=T0,
-                                      price_sha="0" * 64))
+    db.execute(update(Article).values(status="approved", approved_sha256=Article.content_sha256, approved_at=T0))
     db.commit()
     ask(web, aid, Chat(SHORT))
     art = art_of(db, aid)
     assert (art.approved_sha256, art.approved_at, art.approved_by) == (None, None, None)
-    assert art.price_sha in (None, "0" * 64)  # просьба старую цену не подтверждает
+
+
+def test_changed_price_is_still_old_after_a_rewrite(site, db):
+    """Цену в анкете сменили, а в статье прежняя: просьба о другом абзаце старую цену не подтверждает."""
+    web, client, aid = site
+    brief = Brief(client_id=client.id, data={"price_note": "Замер 5 000 руб."})
+    db.add(brief)
+    db.flush()
+    content.import_article(db, client.id, file(MD + "\n\nЗамер стоит 5 000 руб."), now=T0)
+    brief.data = {"price_note": "Замер 7 000 руб."}
+    db.commit()
+    assert prices.changed(db, art_of(db, aid))
+    assert ask(web, aid, Chat(SHORT)).status_code == 200
+    assert prices.changed(db, art_of(db, aid))
 
 
 def test_too_long_article_is_refused_before_paying(site, db):
@@ -287,6 +299,23 @@ def test_paragraph_inside_a_list_item_keeps_its_place():
     assert rewrite_site._merge(reply({"2": ""}), old) == "# Т\n\n1. пол\n\n2. стена"
 
 
+def test_article_with_a_picture_keeps_it(site, db):
+    web, client, aid = site
+    db.add(ArticleMedia(article_id=aid, client_id=client.id, name="a.webp", role="inline", mime="image/webp", width=800,
+                        height=600, size=1, sha256="0" * 64, alt="Схема кухни", data=b"x"))
+    shot = "![Схема кухни](01.media/a.webp)"
+    body = MD + "\n\n" + shot
+    html = render_markdown(body, stem="01", media={"a.webp": (800, 600)})
+    db.execute(update(Article).values(body_md=body, html=html))
+    db.commit()
+    assert "echo-media:a.webp" in html
+    assert ask(web, aid, Chat(reply({"8": ""}))).json() == {"error": "rewrite_article_link"}
+    assert ask(web, aid, Chat(SHORT)).status_code == 200
+    art = art_of(db, aid)
+    assert "echo-media:a.webp" in art.html and shot in art.body_md
+    assert rewrite_site._render(db, art, MD) is None  # второй заслон: разбор дал другие картинки
+
+
 def test_code_block_is_one_paragraph():
     assert rewrite_site.blocks("а\n\n```\nб\n\nв\n```\n\nг") == ["а", "```\nб\n\nв\n```", "г"]
 
@@ -294,6 +323,7 @@ def test_code_block_is_one_paragraph():
 @pytest.mark.parametrize("spent,left", [(28_600, 30), (28_700, 0)])
 def test_counter_promises_only_what_the_server_allows(site, db, spent, left):
     web, client, aid = site
-    db.add(DraftVersion(client_id=client.id, article_id=aid, channel="site", status="failed", cost_kop=spent, day=now().date()))
+    db.add(DraftVersion(client_id=client.id, article_id=aid, channel="site", status="failed", cost_kop=spent,
+                        day=now().date()))
     db.commit()
     assert card(web, aid)["site_draft"]["left"] == left

@@ -402,7 +402,7 @@ def test_full_name_of_the_draft_stays_and_a_new_one_is_refused(sample, db, monke
 
 
 def test_names_in_the_ask_are_found_in_small_letters():
-    assert rewrite.clean_ask("Спросите марину о сроках")[0] == "Спросите ИМЯ1 о сроках"
+    assert rewrite.clean_ask("пусть вера ведет замеры")[0] == "пусть ИМЯ1 ведет замеры"
 
 
 def test_draft_that_cannot_be_hidden_is_not_sent(sample, db, monkeypatch):

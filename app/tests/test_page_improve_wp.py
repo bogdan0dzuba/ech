@@ -809,9 +809,22 @@ def test_mark_taken_off_on_the_site_stops_our_article_too(st):
     st.fake.right = False
     step(st)
     edit = edits(st)[0]
-    assert (edit.status, edit.error) == ("failed", "no_right") and st.fake.writes == [] and post["title"]["raw"] == "Кухни"
+    assert (edit.status, edit.error) == ("failed", "no_right")
+    assert st.fake.writes == [] and post["title"]["raw"] == "Кухни"
     step(st)
-    assert (rows(st, post["link"])[0].status, rows(st, post["link"])[0].reason) == ("stopped", "no_right")
+    row = rows(st, post["link"])[0]
+    assert (row.status, row.reason) == ("stopped", "no_right")
+
+
+def test_site_that_does_not_tell_the_rights_is_not_written_to(st):
+    post, _ = published(st)
+    numbers(st, URL, 400, 40, since=31)
+    numbers(st, post["link"], 1000, 5, since=31)
+    step(st)
+    answer(st, post["link"])
+    st.fake.right = None
+    step(st)
+    assert edits(st)[0].error == "read_unexpected" and st.fake.writes == []
 
 
 def test_title_of_our_article_goes_back_without_the_mark(st):

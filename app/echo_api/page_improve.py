@@ -885,7 +885,8 @@ def _shown_numbers(raw: dict | None) -> dict | None:
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-improve: что Echo AI изменил сам и что это дало."""
     site = pe.site_of(db, client_id)
-    out: dict[str, Any] = {"enabled": False, "running": sweep_enabled(), "numbers": False, "preparing": 0, "personal": 0, "wordpress": False,
+    out: dict[str, Any] = {"enabled": False, "running": sweep_enabled(),
+                           "numbers": False, "preparing": 0, "personal": 0, "wordpress": False,
                            "counts": dict.fromkeys(("total", "better", "returned", "waiting"), 0), "items": []}
     if site is None:
         return out

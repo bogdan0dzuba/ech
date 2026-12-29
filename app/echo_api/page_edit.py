@@ -294,8 +294,8 @@ def _choice(db: Session, site_id) -> PageEditSetting | None:
 
 
 def setting(db: Session, site: Site) -> PageEditSetting:
-    """Строка разрешений сайта. Новая говорит то же, что и ее отсутствие: о правке человек не решал. Поэтому дата в ней не
-    нынешняя: по дате решается, какие согласия действуют, и согласованная раньше правка остановилась бы. Без commit."""
+    """Строка разрешений сайта. Новая говорит то же, что и ее отсутствие: о правке человек не решал. Поэтому дата в ней
+    не нынешняя: по ней решается, какие согласия действуют, и согласованная раньше правка остановилась бы. Без commit."""
     row = db.get(PageEditSetting, site.id, populate_existing=True)
     if row is None:
         row = PageEditSetting(site_id=site.id, client_id=site.client_id, enabled=False, version=NO_CHOICE,
@@ -465,8 +465,8 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
     was = enabled(db, site.id)
     row = setting(db, site)
     if on and was:
-        # уже включено, кнопкой или подключением: дату не двигаем, по ней решается, какие согласия действуют. Новый текст
-        # только добавляет права (согласие сотрудника, правки без согласия на каждую): согласованное раньше идет дальше
+        # уже включено, кнопкой или подключением: дату не двигаем, по ней решается, какие согласия действуют. Новый
+        # текст только добавляет права (согласие сотрудника, правки без согласия на каждую): согласованное идет дальше
         if row.version != PERMISSION_VERSION or row.changed_by != user_id:
             row.enabled, row.version, row.changed_by = True, PERMISSION_VERSION, user_id
             _audit(db, client_id, user_id, "permission", enabled=True, version=row.version)

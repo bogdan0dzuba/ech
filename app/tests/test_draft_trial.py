@@ -104,6 +104,21 @@ def test_only_text_asks_twice_and_keeps_every_reply(prices, tmp_path):
     assert not any("бесплатный" in line for line in lines)
 
 
+def test_only_text_one_bad_post_of_two_is_a_failure(prices, tmp_path):
+    bad, lines = post_answer(HARD_GOOD.replace("Добавьте", "Это бесплатный сервис. Добавьте")), []
+    left = [bad, bad, post_answer(HARD_GOOD)]
+    assert not trial.trial(KEY, tmp_path, lines.append, lambda *a, **kw: left.pop(0), only_text=True) and left == []
+
+
+def test_only_text_limit_counts_both_posts(prices, tmp_path, monkeypatch):
+    lines = []
+    trial.trial(KEY, tmp_path, lines.append, lambda *a, **kw: post_answer(HARD_GOOD), only_text=True)
+    one = round(float(lines[0].split("расчет до ")[1].split()[0]) * 100)
+    monkeypatch.setattr(trial, "MAX_KOP", 2 * one - 1)
+    assert not trial.trial(KEY, tmp_path, lines.append, lambda *a, **kw: pytest.fail("запрос ушел"), only_text=True)
+    assert "Запросов не было" in lines[-1]
+
+
 def test_what_the_gateway_said(prices, tmp_path):
     good, lines, _ = go(tmp_path, post_answer(invite="Пишите нам"), {**picture_answer(), "usage": None})
     assert good and any("стоимость не назвал" in line for line in lines)

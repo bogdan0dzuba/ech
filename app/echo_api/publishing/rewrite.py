@@ -95,7 +95,7 @@ _ASK_NOT_LESS = re.compile(r"\bне\s+(?:менее|меньше|только)\b
 _HIDDEN = re.compile(HIDDEN_LINK % re.escape(ARTICLE_URL_MARK))
 _SEEN = re.compile(LINK_START + re.escape(ARTICLE_URL_MARK) + LINK_END)
 _MARK_NAME = ARTICLE_URL_MARK.strip("{}")
-_SAMPLE = "https://echo-ai.tech/a"  # вместо адреса статьи в проверке problems: в пост не попадает
+_SAMPLE = "https://echo-ai.tech/no-such-page-0000"  # вместо адреса статьи в проверке problems: в пост не попадает
 # {article_url}, {{ ARTICLE_URL }}, [слова](article_url): метка с лишним или потерянным знаком
 _BENT_MARK = re.compile(r"(?<!\$)\{+\s*" + _MARK_NAME + r"\s*\}+|(?<=\]\()" + _MARK_NAME + r"(?=\))", re.I)
 _BENT_LINK = re.compile(r"\[\**([^\]\[\n*]+)\**\]\s?\(\s?" + re.escape(ARTICLE_URL_MARK) + r"\s?\)")  # [**слова**] (метка)
@@ -464,9 +464,10 @@ def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
         return None, "", ["format"]
     if too_long(body, job):
         return None, "", ["length"]
+    body = rebold(body, job.channel)  # до проверки меток: «ЛИЧНОЕ**1**» без звездочек это уже метка
     if labels.Labels.private(body) - job.allowed:
         return None, "", ["personal"]
-    body = job.names.restore(relink(rebold(body, job.channel), job))
+    body = job.names.restore(relink(body, job))
     # полное имя, телефон или адрес в приглашении: метку не раскрываем, _invite ее не примет, а сам пост останется
     said = invite if labels.Labels.private(invite) else job.names.restore(invite)
     if body is None or said is None:

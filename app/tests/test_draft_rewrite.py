@@ -36,7 +36,7 @@ from echo_api.models import (
     Site,
     now,
 )
-from echo_api.publishing import content, crosspost, marker, prices, rewrite, vk_channel
+from echo_api.publishing import content, crosspost, marker, prices, promo, rewrite, vk_channel
 
 MARK = "{{article_url}}"
 KEY = "sk-" + "test" * 8  # не настоящий ключ
@@ -423,6 +423,17 @@ def test_markup_telegram_refuses_does_not_cost_a_try(change):
     assert found == [] and leaves(body, "tg") and body.replace("**", "").split() == GOOD.replace("**", "").split()
 
 
+@pytest.mark.parametrize("channel", ["tg", "vk"])
+@pytest.mark.parametrize("bent", ["%s**1", "%s**1**", "**%s**1", "%s****1"])
+def test_markup_inside_a_label_does_not_open_a_name(channel, bent):
+    names = labels.Labels()
+    assert names.hide("Упомяните анна мороз", ask=True) == "Упомяните %s1" % labels.OTHER
+    good = GOOD if channel == "tg" else VK_GOOD
+    job = replace(JOB, channel=channel, old=good.replace("Где ошибаются", "Черновик"), names=names)
+    text = good.replace("\n\n", "\n\nОб этом говорит " + bent % labels.OTHER + ". ", 1)
+    assert rewrite._answer(answer(text), job)[2] in (["personal"], ["labels"])
+
+
 def test_good_markup_stays():
     text = GOOD.replace("Проверьте это", "**Проверьте** это", 1)
     assert rewrite._answer(answer(text), JOB)[0] == text
@@ -443,6 +454,19 @@ def test_retry_names_the_words_that_made_an_ad(sample, db):
     assert "Уберите или замените: «бесплатный», «позвоните»." in chat.asked[1][-1]["content"]
     said = db.scalars(select(AuditLog.detail).where(AuditLog.action == "draft_rewritten")).one()
     assert said["tried"] == ["ad"]
+
+
+def test_gateway_failure_ends_the_list_of_tries():
+    got = rewrite.run(KEY, JOB, Chat("не json", ai_gateway.Failed("no_answer", 5)))
+    assert got.tried == ("format", "no_answer") and got.error == "no_answer"
+
+
+def test_company_name_makes_an_ad_where_selling_is_not_allowed():
+    text = GOOD.replace("Проверьте", "Так делают в Ventprom. Проверьте", 1)
+    job = replace(JOB, brand=promo.brand_of("https://ventprom.ru"))
+    assert rewrite._answer(answer(text), job)[2] == ["ad"] and rewrite.ad_words(answer(text), job) == ["ventprom"]
+    vk = VK_GOOD.replace("Проверьте", "Так делают в Ventprom. Проверьте", 1)
+    assert rewrite._answer(answer(vk), replace(job, channel="vk", old="Черновик " + VK_GOOD))[2] == []
 
 
 def test_words_of_the_draft_are_not_named():

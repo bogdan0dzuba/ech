@@ -2,6 +2,7 @@ import type { ReceiptAssign, ReceiptAssigned, ReceiptLinked, ReceiptOverlap, Rec
 import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
 import type { ClientAdded, ClientForm, NewClient, StaffName } from "../admin/clientAddTypes";
 import type { NewLead, SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
+import type { AiPlaces } from "./aiInsights";
 import type { WebmasterDetails } from "./webmasterDetails";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
@@ -5511,6 +5512,8 @@ export interface Api {
   activateDomainMove(id: string, input: Omit<DomainMoveAction, "cancel_reason">): Promise<DomainMoveTarget>;
   cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** Где появиться, чтобы нейросети назвали клиента: только чтение последнего замера. */
+  getAiPlaces(clientId: string): Promise<AiPlaces>;
   /** Что отправить клиенту: текст целиком и группы, куда может писать бот. */
   getClientAsks(clientId: string): Promise<ClientAsks>;
   clientAsksPdf(clientId: string, codes: string[], version: string): Promise<Blob>;
@@ -5567,7 +5570,7 @@ export interface Api {
   /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; сохраняет само предложение, формат не меняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */
   suggestClientRepoFormat(clientId: string): Promise<AdminRepoFormatSuggestion>;
   /** PUT .../repo-access/format: подтвердить формат (с этого момента публикатор берет статьи клиента). repo: по какому репозиторию составлен формат; клиент сменил его: 409 repo_changed. 422 {error: "format", code}. */
-  setClientRepoFormat(clientId: string, format: AdminRepoFormat, repo?: string | null): Promise<AdminRepoAccess>;
+  setClientRepoFormat(clientId: string, format: AdminRepoFormat, repo?: string | null, htmlChecked?: boolean): Promise<AdminRepoAccess>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */

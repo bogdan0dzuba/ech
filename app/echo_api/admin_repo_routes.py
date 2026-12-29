@@ -13,7 +13,7 @@ repo.format_propose (предложение сохранено, роль admin; 
 Ответы не кэшируются.
 """
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from echo_api import access, repo_access, repo_reach, repo_suggest
@@ -30,6 +30,7 @@ class FormatIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     format: dict
     repo: str | None = Field(default=None, max_length=140)  # репозиторий, по которому составлен формат (этап 4а)
+    html_checked: StrictBool = False  # пробный файл: сайт показывает тело HTML оформленным, а не тегами
 
 
 def _view(db: Session, cid) -> dict:
@@ -62,7 +63,8 @@ def repo_access_format(client_id: str, body: FormatIn, admin: Admin = Depends(re
         return reply({"error": "not_found"}, 404)
     access.audit(db, admin.user, "repo.format", object_id=cid)  # фиксируется одной транзакцией с форматом
     try:
-        repo_access.set_format(db, cid, body.format, admin.user.id, expected_repo=body.repo)
+        repo_access.set_format(db, cid, body.format, admin.user.id, expected_repo=body.repo,
+                               html_checked=body.html_checked)
     except FormatError as exc:
         db.rollback()
         return reply({"error": "format", "code": exc.code}, 422)

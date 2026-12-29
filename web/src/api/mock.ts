@@ -31,6 +31,7 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi, demoOldTexts } from "./mockOldPosts";
+import { demoAiPlaces } from "./mockAiInsights";
 import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
@@ -228,7 +229,7 @@ let siteOff: SiteOff = null; // отключение сайта владельц
 // Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
 const DEMO_REPO_FORMAT: AdminRepoFormat = {
   generator: "astro", dir: "src/content/blog", file: "{slug}.md", url: "https://example.com/blog/{slug}/",
-  fields: { title: "title", description: "description", date: "pubDate" }, date_format: "date", static: { draft: false }, body: "html",
+  fields: { title: "title", description: "description", date: "pubDate" }, date_format: "date", static: { draft: false }, body: "markdown",
 };
 let demoRepoAccess: AdminRepoAccess = { status: "no_format", reason: null, repo: "example/site", checked_at: null, format: null, proposal: null };
 const demoRepoSuggestion = (): AdminRepoFormatSuggestion => ({
@@ -5473,6 +5474,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const old = moveTarget;
       moveTarget = null;
       return old;
+    },
+    async getAiPlaces(clientId: string) {
+      await delay(120);
+      needAdmin();
+      return demoAiPlaces(clientId);
     },
     async getClientAsks(clientId: string): Promise<ClientAsks> {
       await delay(120);

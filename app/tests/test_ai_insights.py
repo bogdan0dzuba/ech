@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 import pytest
 from helpers import ORIGIN
 from sqlalchemy import select, update
+from test_ai_panel import BRIEF
 from test_ai_panel_api import admin_url, setup
 from test_ai_probe_store import approved_panel, general_keys
 from test_strategy_api import sign_boss
@@ -67,6 +68,7 @@ def test_gap_is_a_complete_answer_with_a_competitor_and_without_the_client(db):
     assert first["last_gap_on"] == "2026-12-18" and first["gap_in_latest_run"] is True
     assert {c["label"] for c in first["competitors"]} == {"Лотос", "Гвоздика"}
     assert out["gap_answers"] == 2 and out["ok_answers"] == 13 and out["not_counted"] == 2  # обрыв и «нет ответа»
+    assert out["competitors_listed"] == 3  # весь список панели, а не только названные в ответах
     assert out["panel_version"] == 1 and out["demo"] is False and "не доказанная причина" in out["note"]
     assert out["items"][0]["question"] and out["runs"] == [
         {"system": "alice", "kind": "search", "measured_on": "2026-12-18", "status": "done"}]
@@ -136,10 +138,17 @@ def test_no_panel_and_bad_arguments(db):
 
     cid = make_client(db, "bare", "https://bare.ru")
     out = ins.gaps(db, cid, today=TODAY)
-    assert out["items"] == [] and out["panel_version"] is None and out["runs"] == []
+    assert out["items"] == [] and out["panel_version"] is None and out["runs"] == [] and out["competitors_listed"] == 0
     for bad in ({"mode": "paid"}, {"days": 0}, {"days": 366}, {"days": True}):
         with pytest.raises(ins.InsightError):
             ins.gaps(db, cid, **bad)
+
+
+def test_without_competitors_the_empty_gap_says_there_is_nobody_to_compare_with(db):
+    cid, _ = approved_panel(db, brief={**BRIEF, "competitors": ""})
+    make_run(db, cid, full(GAP), finished=TODAY)
+    out = ins.gaps(db, cid, today=TODAY)
+    assert out["items"] == [] and out["ok_answers"] == 15 and out["competitors_listed"] == 0
 
 
 def test_another_panel_version_does_not_mix_in(db):
@@ -199,6 +208,25 @@ def test_sources_cap_examples_and_domains_and_skip_unusable_answers(db):
     assert len(out["domains"]) == 1 and len(out["domains"][0]["examples"]) == ins.EXAMPLES == 20
     assert out["ok_answers"] == 14  # оборванный ответ источников не дает
     assert ins.sources(db, cid, today=TODAY, limit=0)["domains"] == []
+
+
+def test_portal_sections_are_separate_places_and_mirrors_are_one(db):
+    """«Яндекс Карты в N ответах» это счет карт, а не всего yandex.ru; vk.ru и vk.com это одно место."""
+    cid, _ = approved_panel(db)
+    cites = {
+        0: ["https://yandex.ru/maps/org/a/1", "https://yandex.ru/maps/org/b/2", "https://www.yandex.ru/q/article/1"],
+        1: ["https://yandex.ru/profile/3", "https://maps.yandex.ru/?ll=1"],
+        2: ["https://yandex.ru/q/article/2", "https://yandex.ru/mapsnews/1", "https://news.yandex.ru/1"],
+        3: ["https://yandex.ru/uslugi/y", "https://uslugi.yandex.ru/x", "https://m.vk.ru/wall-1"],
+        4: ["https://vk.com/wall-2", "https://yandex.ru"],
+    }
+    make_run(db, cid, full(NONE), cites=cites, finished=TODAY)
+    out = ins.sources(db, cid, today=TODAY)
+    assert {d["domain"]: d["answers"] for d in out["domains"]} == {
+        "yandex.ru/maps": 2, "yandex.ru": 3, "uslugi.yandex.ru": 1, "vk.com": 2}
+    assert out["total_domains"] == 4 and {d["class"] for d in out["domains"]} == {"other"}
+    maps = next(d for d in out["domains"] if d["domain"] == "yandex.ru/maps")
+    assert len(maps["examples"]) == 4 and not any("/q/" in e["url"] for e in maps["examples"])
 
 
 def test_a_host_missing_from_the_parsed_links_is_unknown_not_other(db):

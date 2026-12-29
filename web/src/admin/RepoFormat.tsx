@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import type { AdminRepoAccess, AdminRepoFormat, AdminRepoFormatSuggestion } from "../api/types";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { PRODUCT_SIGN, repoFormatErrorText, STATUS_TEXT, warningText } from "./repoFormatModel";
+import { isHtmlBody, PRODUCT_SIGN, repoFormatErrorText, STATUS_TEXT, warningText } from "./repoFormatModel";
 
 const TONE: Record<AdminRepoAccess["status"], "ok" | "warn" | "crit" | undefined> = {
   active: "ok",
@@ -20,8 +20,13 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
   const [hint, setHint] = useState<AdminRepoFormatSuggestion | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<"suggest" | "save" | null>(null);
+  const [checked, setChecked] = useState(false); // отметка о пробном файле нужна только телу html
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const edit = (text: string) => {
+    setDraft(text);
+    if (!isHtmlBody(text)) setChecked(false); // отметка относилась к прежнему телу html
+  };
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем доступ к репозиторию" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить доступ к репозиторию" hint={repoFormatErrorText(q.error)} onRetry={q.retry} />;
   const v = view ?? q.data;
@@ -36,7 +41,8 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
     try {
       const s = await api.suggestClientRepoFormat(clientId);
       setHint(s);
-      if (s.format) setDraft(JSON.stringify(s.format, null, 2));
+      setChecked(false); // проверяли прежний черновик, а не это предложение
+      if (s.format) edit(JSON.stringify(s.format, null, 2));
     } catch (e) {
       setError(repoFormatErrorText(e));
     } finally {
@@ -56,7 +62,7 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
     setError(null);
     setDone(null);
     try {
-      setView(await api.setClientRepoFormat(clientId, parsed, shown?.repo || v.repo));
+      setView(await api.setClientRepoFormat(clientId, parsed, shown?.repo || v.repo, checked && isHtmlBody(draft)));
       setDone("Формат подтвержден. Статьи клиента пойдут на сайт запросом на слияние при следующем запуске публикатора.");
     } catch (e) {
       setError(repoFormatErrorText(e));
@@ -108,7 +114,7 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
       {shown && canSuggest && (
         <div className="stack" data-testid="repo-format-hint">
           <p className="small">Предложение по репозиторию {shown.repo}{saved?.proposed_at ? ` от ${fmtDate(saved.proposed_at)}` : ""}.</p>
-          {saved?.stale && <Banner kind="warn">Предложению больше недели, сайт мог измениться: нажмите «Предложить формат».</Banner>}
+          {saved?.stale && <Banner kind="warn">Предложение устарело: ему больше недели или правила с тех пор изменились. Чтобы прочитать сайт заново, нажмите «Предложить формат».</Banner>}
           {shown.warnings.length > 0 ? (
             <ul className="small">
               {shown.warnings.map((w) => (
@@ -133,7 +139,7 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
           {!shown.format && <p className="small">Сервер не смог предложить формат: впишите его вручную по образцу из docs/SITE-REPO.md, раздел 3.</p>}
           {saved?.format && (
             <div className="row">
-              <button className="btn sm" disabled={busy !== null} onClick={() => { setDraft(JSON.stringify(saved.format, null, 2)); setError(null); }}>
+              <button className="btn sm" disabled={busy !== null} onClick={() => { edit(JSON.stringify(saved.format, null, 2)); setChecked(false); setError(null); }}>
                 Взять предложение
               </button>
             </div>
@@ -145,7 +151,12 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
           <label className="xs" htmlFor={`repo-format-${clientId}`}>
             Формат (JSON). Постоянные поля в «static» можно дописать, если схема сайта требует их (например, автор).
           </label>
-          <textarea id={`repo-format-${clientId}`} rows={12} value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
+          <textarea id={`repo-format-${clientId}`} rows={12} value={draft} onChange={(e) => edit(e.target.value)} spellCheck={false} />
+          {isHtmlBody(draft) && (
+            <label className="small">
+              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} /> Проверено пробным файлом: сайт показывает HTML оформленным, а не текстом с тегами. Если проверки не было, поставьте «body»: «markdown».
+            </label>
+          )}
           <div className="row">
             <button className="btn primary sm" disabled={busy !== null || !draft.trim()} onClick={() => void save()}>
               {busy === "save" ? "Сохраняем…" : "Подтвердить формат"}

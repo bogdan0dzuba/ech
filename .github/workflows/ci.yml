@@ -65,7 +65,7 @@ jobs:
         env:
           ECHO_TEST_FULL_REPORT: ${{ runner.temp }}/full/full.json
         run: |
-          python -m pip install -q --require-hashes -r requirements.lock
+          python -m pip install -q --require-hashes -r requirements.lock -r requirements-test.lock
           mkdir -p "$(dirname "$ECHO_TEST_FULL_REPORT")"
           set -o pipefail
           pytest -q --collect-only | tail -40  # при ошибке сбора видно файл и причину
@@ -137,7 +137,7 @@ jobs:
             echo "pages=true" >> "$GITHUB_OUTPUT"; echo "Есть текстовые страницы сайта: их проверяет задание site-pages"
           fi
           # Документы, которые читает код тестов: их правка идет с полной проверкой.
-          read_by_code='^docs/(ADMIN|TOPIC-RESEARCH)\.md$'
+          read_by_code='^docs/(ADMIN|TOPIC-RESEARCH|CONTENT-QUEUE-RUN)\.md$'
           # Без досрочного выхода из конвейера (grep -q): при pipefail SIGPIPE первого grep дал бы ложное «только документы».
           nondoc=$(printf '%s\n' "$files" | grep -Ev '^(docs/.+|[^/]+)\.md$' | grep -Ev "$page" || true)
           readdoc=$(printf '%s\n' "$files" | grep -E "$read_by_code" || true)
@@ -240,9 +240,11 @@ jobs:
             image=mirror.gcr.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
             # разовый сбой зеркала не должен красить backend: до трех попыток, как делал сам GitHub для services
             for _ in 1 2 3; do docker pull -q "$image" && break; sleep 5; done
-            docker run -d --name test-db -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql:rw \
+            # сеть машины, а не -p: с -p каждый запрос тестов идет через посредника docker-proxy
+            docker run -d --name test-db --network host --tmpfs /var/lib/postgresql:rw \
               -e POSTGRES_USER=echo -e POSTGRES_PASSWORD="$PGPASSWORD" -e POSTGRES_DB=echo \
-              "$image" -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+              "$image" -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+              -c listen_addresses=127.0.0.1
             q() { psql -h 127.0.0.1 -U echo -d echo -v ON_ERROR_STOP=1 -Atc "$1"; }
             # временный сервер первичной настройки образа слушает только сокет: ответ по TCP дает уже рабочая база
             for _ in $(seq 1 120); do q 'SELECT 1' >/dev/null 2>&1 && break; sleep 0.5; done
@@ -251,7 +253,7 @@ jobs:
             [ "$got" = "off off off" ] || { docker logs test-db; return 1; }
           }
           age_tool() { sudo apt-get update -qq; sudo apt-get install -y -qq age; }
-          packages() { python -m pip install --require-hashes -r requirements.lock; }
+          packages() { python -m pip install --require-hashes -r requirements.lock -r requirements-test.lock; }
           names=(base age_tool packages); pids=()
           for n in "${names[@]}"; do "$n" > "$RUNNER_TEMP/$n.log" 2>&1 & pids+=($!); done
           bad=0
@@ -522,7 +524,7 @@ jobs:
           python-version: '3.14'
       - name: Установить зависимости
         run: |
-          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install --require-hashes -r requirements.lock -r requirements-test.lock
           python -m pip install --require-hashes -r requirements-tilda.lock
       - name: Браузерные тесты Тильды
         env:

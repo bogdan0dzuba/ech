@@ -168,9 +168,24 @@ class Word(NamedTuple):
     adjective: bool
 
 
+LONGEST = 40  # букв: обычных слов длиннее нет
+
+
+class _Dictionary(pymorphy3.MorphAnalyzer):
+    """Словарь, который помнит разборы: остаток слова после приставки он иначе разбирал бы заново. Слово длиннее LONGEST
+    разбирает по его концу: там окончание."""
+
+    def __init__(self):
+        super().__init__()
+        self._seen = lru_cache(maxsize=5000)(super().parse)
+
+    def parse(self, word: str) -> list:
+        return self._seen(word[-LONGEST:])
+
+
 @lru_cache(maxsize=1)
-def _morph() -> pymorphy3.MorphAnalyzer:
-    return pymorphy3.MorphAnalyzer()  # словарь около 25 МБ в памяти: грузится при первой маске, а не при старте службы
+def _morph() -> _Dictionary:
+    return _Dictionary()  # около 25 МБ в памяти: грузится при первой маске, а не при старте службы
 
 
 @lru_cache(maxsize=20000)

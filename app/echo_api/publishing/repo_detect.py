@@ -25,7 +25,7 @@ import base64
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlsplit
 
 from . import live_page
@@ -688,7 +688,7 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check, 
     if "title" not in fields:
         return out
     raw = {"generator": "astro", "dir": directory, "file": file, "url": url, "fields": fields,
-           "date_format": date_format, "static": static, "body": "html"}
+           "date_format": date_format, "static": static, "body": "markdown"}  # html сайт мог бы показать тегами
     try:
         out.format = RepoFormat.parse(raw, site_url).to_json()
     except FormatError as e:
@@ -761,7 +761,11 @@ def _contract(client: GitHubClient, paths: list[str], branch: str, site_url: str
         return
     out.evidence["generator"] = fmt.generator
     out.evidence["dir"] = fmt.dir
-    if fmt.body == "html" and not is_astro(_text(client, "package.json", branch) if "package.json" in paths else None):
+    if fmt.body == "html" and is_astro(_text(client, "package.json", branch) if "package.json" in paths else None):
+        # markdown понимает любой сборщик .md, а HTML сайт может показать текстом с тегами, и узнали бы мы это только по
+        # первой статье (решение 2109)
+        fmt = replace(fmt, body="markdown")
+    elif fmt.body == "html":
         # тело html годится только сборщику Astro: Liquid, Hugo, Nunjucks обработают {{ }} и {% %} в тексте статьи, Hugo
         # выбросит сырой HTML. Для сайта не на Astro метка astro с html допустима только после проверки шаблонизатора
         # пробным файлом (решения 847 (2), 809 (5), docs/CONNECT-HANDOFF.md): решает команда (приемка «сломай» PR 1018, С1)

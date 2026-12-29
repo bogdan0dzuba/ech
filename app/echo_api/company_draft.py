@@ -85,6 +85,19 @@ FIXED_OPTIONS = {
               ("no_discounts", "Не упоминать скидки")),
 }
 QUESTIONS = (Q_SERVICES, Q_AUDIENCE, Q_REGIONS, Q_GOAL, Q_AVOID)
+# Значения аудитории, которые значат то же, что готовый вариант: с ними вариант не повторяется ни на экране, ни в анкете
+# (рядом «Частные лица» и «Частных клиентов»). Только значение целиком: «Компании, строящие дома» это уже уточнение.
+SAME_AUDIENCE = {
+    "private": re.compile(r"(частн\w+|физическ\w+) (лиц\w*|клиент\w*)|физлиц\w*|физ\. ?лиц\w*"),
+    "business": re.compile(r"компании( \(b2b\))?|b2b|юридическ\w+ (лиц\w*|клиент\w*)"),
+    "wholesale": re.compile(r"оптов\w+ (покупател\w+|клиент\w+)|оптовики"),
+    "government": re.compile(r"госзаказчик\w*|государственн\w+ заказчик\w*"),
+}
+
+
+def _same_as(option_id: str, text) -> bool:
+    pattern = SAME_AUDIENCE.get(option_id)
+    return bool(pattern and pattern.fullmatch(one_line(text).lower().strip(" .")))
 
 OPS = ("set_text", "add", "remove", "move", "mark_priority", "choose", "resolve", "rebase")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -681,7 +694,9 @@ def render(draft: dict, answers: dict, *, include=default_include, fields=None) 
         elif field == "regions":
             value = ", ".join(_dedupe(texts + _labels(answers, Q_REGIONS)))
         elif field == "audience":
-            value = ", ".join(_dedupe(texts + _labels(answers, Q_AUDIENCE) + _own(answers, Q_AUDIENCE)))
+            chosen = [label for oid, label in FIXED_OPTIONS[Q_AUDIENCE]
+                      if label in _labels(answers, Q_AUDIENCE) and not any(_same_as(oid, t) for t in texts)]
+            value = ", ".join(_dedupe(texts + chosen + _own(answers, Q_AUDIENCE)))
         elif field == "goal":
             labels = _labels(answers, Q_GOAL)
             value = "\n".join(texts + ([", ".join(labels)] if labels else []) + _own(answers, Q_GOAL))
@@ -733,17 +748,24 @@ def questions(draft: dict, facts=(), answers: dict | None = None) -> list:
         field = QUESTION_FIELD[qid]
         chosen = set(_answer(answers, qid).get("options") or [])
         options = []
+        # скрытое заменяет готовый вариант, только если само остается вариантом ответа (ниже)
+        listed = [i for i in fields.get(field, []) if not (i.get("hidden") and (
+            i.get("origin") in (CLIENT, BRIEF) or i.get("status") == NEEDS_INPUT))] if qid == Q_AUDIENCE else []
+        fixed = []
+        for oid, label in FIXED_OPTIONS.get(qid, ()):
+            if not any(_same_as(oid, i.get("text")) for i in listed):
+                fixed.append({"id": oid, "label": label, "preselected": oid in chosen})
         if qid in (Q_SERVICES, Q_AUDIENCE, Q_REGIONS):
             for item in fields.get(field, []):
                 if item.get("origin") == BRIEF or item.get("status") == NEEDS_INPUT:
                     continue
                 if item.get("hidden") and item.get("origin") == CLIENT:
                     continue  # убранное клиентом не вариант ответа (снятое предложенное остается вариантом)
-                pre = (visible(item) and item.get("priority")) if qid != Q_AUDIENCE else visible(item)
+                pre = (visible(item) and item.get("priority")) if qid != Q_AUDIENCE \
+                    else visible(item) or any(_same_as(o, item.get("text")) for o in chosen)
                 options.append({"id": item["id"], "label": one_line(item.get("text"))[:200],
                                 "preselected": bool(pre)})
-        options += [{"id": oid, "label": label, "preselected": oid in chosen}
-                    for oid, label in FIXED_OPTIONS.get(qid, ())]
+        options += fixed
         out.append({"id": qid, "field": field, "text": QUESTION_TEXT[qid], "multiple": True, "options": options,
                     "own": norm(_answer(answers, qid).get("own") or "")})
     return out

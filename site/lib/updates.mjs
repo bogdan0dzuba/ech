@@ -12,12 +12,16 @@ const ID_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/;
 
 const REQUIRED = ['id', 'platform', 'category', 'event_date', 'end_date', 'status', 'scope', 'importance', 'title', 'summary',
   'echo_advice', 'what_to_measure', 'interpretation_limit', 'audience', 'guide_id', 'source_url', 'date_basis', 'checked_at', 'editorial_status'];
-const OPTIONAL = ['specialist_note', 'source_locator', 'duration_reported', 'published_at', 'article_advice'];
+const OPTIONAL = ['specialist_note', 'source_locator', 'duration_reported', 'published_at', 'article_advice', 'engine_change'];
 // Что изменение значит для текста статьи: это поле читает генератор статей (scripts/generate_articles.py, решение 1327), на
 // странице справочника его нет. null = изменение разобрано, нового правила для текста нет. У событий Google и Яндекса с этой
 // даты поле обязательно: иначе новое изменение поиска молча не дошло бы до автора статей.
 const ARTICLE_ADVICE_SINCE = '2026-01-01';
 const ARTICLE_ADVICE_PLATFORMS = ['google', 'yandex'];
+// Что изменение значит для кода движка: номер задачи GitHub на правку или строка, почему правка не нужна; на странице
+// справочника поля нет. Без него изменение, которое требует правки движка, молча не становилось задачей (Issue #2068).
+const ENGINE_CHANGE_SINCE = '2026-11-01';
+const ENGINE_CHANGE_LENGTH = [20, 250];
 const NULLABLE = ['end_date', 'article_advice'];
 // Предельные длины текстовых полей: карточка это справка, а не статья.
 const TEXT = {
@@ -140,7 +144,7 @@ export function recordErrors(r, ctx) {
   for (const k of Object.keys(r)) if (!REQUIRED.includes(k) && !OPTIONAL.includes(k)) e(`неизвестное поле «${k}»`);
   for (const k of REQUIRED) if (!(k in r)) e(`нет поля «${k}»`);
   for (const k of [...REQUIRED, ...OPTIONAL]) {
-    if (k in r && typeof r[k] !== 'string' && !(NULLABLE.includes(k) && r[k] === null)) e(`${k}: нужна строка${NULLABLE.includes(k) ? ' или null' : ''}`);
+    if (k !== 'engine_change' && k in r && typeof r[k] !== 'string' && !(NULLABLE.includes(k) && r[k] === null)) e(`${k}: нужна строка${NULLABLE.includes(k) ? ' или null' : ''}`);
   }
   if (errors.length) return errors;
 
@@ -164,6 +168,16 @@ export function recordErrors(r, ctx) {
 
   if (ARTICLE_ADVICE_PLATFORMS.includes(r.platform) && r.event_date >= ARTICLE_ADVICE_SINCE && !('article_advice' in r)) {
     e('нет поля «article_advice»: что изменение значит для текста статьи, или null, если ничего');
+  }
+
+  if (ARTICLE_ADVICE_PLATFORMS.includes(r.platform) && r.event_date >= ENGINE_CHANGE_SINCE && !('engine_change' in r)) {
+    e('нет поля «engine_change»: номер задачи на правку движка или строка, почему правка не нужна');
+  }
+  if ('engine_change' in r) {
+    const v = r.engine_change;
+    if (typeof v === 'string') {
+      for (const m of textErrors(v, ENGINE_CHANGE_LENGTH)) e(`engine_change: ${m}`);
+    } else if (!Number.isInteger(v) || v < 1) e('engine_change: номер задачи числом или строка с причиной');
   }
 
   if (!validDate(r.event_date)) e('event_date: существующая дата ГГГГ-ММ-ДД');

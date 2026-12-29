@@ -540,10 +540,13 @@ def recheck(db: Session, checker: Checker, client_id, user_id,
     return row, transient if done else None
 
 
-def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | None = None) -> RepoAccess:
+def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | None = None,
+               html_checked: bool = False) -> RepoAccess:
     """Формат статьи (админ Echo AI). FormatError при неверной настройке или ConnectError, если доступа нет.
     expected_repo: репозиторий, по которому админ составил формат (предложение, этап 4а); клиент мог сменить его
-    между предложением и подтверждением: тогда 409 repo_changed, формат чужого репозитория не сохраняется."""
+    между предложением и подтверждением: тогда 409 repo_changed, формат чужого репозитория не сохраняется.
+    html_checked: админ проверил пробным файлом, что сайт показывает тело HTML оформленным; без отметки новый формат с
+    телом html не принимается (html_unchecked), уже подтвержденный с html правится как прежде (решение 2109)."""
     site = site_of(db, client_id)
     hold_place(db, client_id, admin_user_id)
     row = get(db, client_id, lock=True)
@@ -554,11 +557,14 @@ def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | 
         db.rollback()
         raise ConnectError("repo_changed", 409)
     fmt = RepoFormat.parse(raw, site.url if site else "")
+    if fmt.body == "html" and not html_checked and not (row.format_confirmed_at and _html_body(row.format)):
+        raise FormatError("html_unchecked")
     row.format = fmt.to_json()
     row.format_confirmed_at = row.updated_at = now()
     row.format_source = "admin"
     row.format_proposal, row.format_proposed_at = None, None  # формат решен: прежнее предложение больше не нужно
-    _audit(db, client_id, admin_user_id, "repo.format", role="admin", dir=fmt.dir, file=fmt.file)
+    _audit(db, client_id, admin_user_id, "repo.format", role="admin", dir=fmt.dir, file=fmt.file,
+           html_checked=html_checked and fmt.body == "html")
     db.commit()
     return row
 
@@ -616,7 +622,15 @@ def format_wait(row: RepoAccess | None) -> str | None:
     return "article" if empty and only_url else "team"
 
 
+def _html_body(fmt) -> bool:
+    return isinstance(fmt, dict) and fmt.get("body", "html") == "html"
+
+
 def _proposal_stale(row: RepoAccess) -> bool:
+    """Предложению больше недели или оно составлено до решения 2109 с телом html: кабинет изучит репозиторий снова."""
+    prop = row.format_proposal
+    if isinstance(prop, dict) and prop.get("confidence") == "high" and _html_body(prop.get("format")):
+        return True
     return row.format_proposed_at is None or (now() - row.format_proposed_at).total_seconds() >= PROPOSAL_TTL
 
 
@@ -661,8 +675,8 @@ def confirm_proposal(db: Session, client_id, user_id, seen: str) -> RepoAccess:
     if not isinstance(prop, dict) or row.format_proposed_at is None:
         db.rollback()
         raise ConnectError("no_proposal", 409)
-    fresh = (now() - row.format_proposed_at).total_seconds() < PROPOSAL_TTL
-    if not fresh or proposal_hash(prop) != seen or (prop.get("repo") or "").lower() != (row.repo or "").lower():
+    same_repo = (prop.get("repo") or "").lower() == (row.repo or "").lower()
+    if _proposal_stale(row) or proposal_hash(prop) != seen or not same_repo:
         db.rollback()
         raise ConnectError("proposal_changed", 409)
     level, _ = proposal_confidence({"format": prop.get("format"), "warnings": prop.get("warnings"),

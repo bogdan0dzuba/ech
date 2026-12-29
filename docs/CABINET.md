@@ -1649,7 +1649,8 @@ GA4: текущий день;
 
 Ответ любого маршрута API может дать слой защиты до обработчика (решения 135 и 737): 413 `{"error": "too_large"}` (тело больше предела), 503 `{"error": "server_busy"}` с `Retry-After` (общий бюджет тел занят), 429 `{"error": "too_many_requests", "retry_after": N}` с `Retry-After` (слишком много запросов с адреса;
 у возврата Яндекса редирект на страницу входа с `?auth_error=too_many_requests`).
-Код `rate_limited` остается за маршрутами с собственным лимитом.
+Код `too_many_requests` отвечает и `POST /api/me/deletion-request` при суточном лимите заявок (без `retry_after`, текст берет `deletionErrorText`).
+Остальные маршруты с собственным лимитом отвечают `rate_limited`.
 
 *Метод и путь · Что делает · PR*
 

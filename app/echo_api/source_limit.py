@@ -32,11 +32,13 @@ admin, id пользователя, срок самой сессии): при з
 или просроченная сессия, выход на всех устройствах, отключение, снятие роли и удаление аккаунта убирают запись
 (`forget`, `forget_user`). Cookie, которого в наборе нет, не живая сессия: выдуманные cookie ничего не стоят атакующему
 и ничего не дают (ни приоритета, ни обращения к базе: приемка PR 737, С1 и С3). Набор в памяти одного процесса (служба
-одна); сессию, закрытую вне службы (команда сброса TOTP на сервере), он держит до ее срока или до первого запроса с ней
-(приложение ее отклонит и уберет): доступа это не дает, права проверяет база на каждом запросе. Не загрузилось при
-запуске (база недоступна): люди без записи считаются анонимными, пока приложение не проверит их сессию. Больше
-KNOWN_MAX живых сессий: загружаются самые свежие по последнему запросу. Тот же набор дает BodyLimit приоритет бюджета
-тел вошедшим и отдельный пул выписки банка администраторам.
+одна); сессию, закрытую вне службы (например команда сброса TOTP или исполнение удаления данных `python -m
+echo_api.client_delete apply` на сервере), он держит до ее срока или до первого запроса с ней (приложение ее отклонит и
+уберет): доступа это не дает, права проверяет база на каждом запросе. Не загрузилось при запуске (база недоступна):
+служба повторяет загрузку в фоне, пока она не удастся (`main.py`), а до тех пор люди без записи считаются анонимными,
+пока приложение не проверит их сессию. У одного человека в наборе не больше USER_SESSIONS самых свежих сессий, лишняя
+давняя вытесняется. Больше KNOWN_MAX живых сессий: загружаются самые свежие по последнему запросу. Тот же набор дает
+BodyLimit приоритет бюджета тел вошедшим и отдельный пул выписки банка администраторам.
 
 Журнал: ни адресов, ни cookie (журнал Actions публичный). Первый отказ виден сразу, дальше не чаще раза в минуту
 строка «ограничитель запросов: отказов: N» (счет с прошлой строки).
@@ -50,6 +52,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from urllib.parse import urlencode
 
 from echo_api.config import get_settings
@@ -62,9 +65,10 @@ LIMIT_ANON_OPEN = 120
 LIMIT_ANON = 300
 LIMIT_USER = 1500
 NET_FACTOR = 8             # лимит сети IPv6 /48 в числе лимитов одной /64
-MAX_KEYS = 50_000          # пар (источник, ступень) в памяти: ~200 байт каждая
+MAX_KEYS = 50_000          # пар (источник, ступень) в памяти: около 330 байт каждая
 KNOWN_TTL = 600            # секунд записи по умолчанию (приложение ставит срок самой сессии)
-KNOWN_MAX = 100_000        # живых сессий в памяти: ~200 байт каждая
+KNOWN_MAX = 100_000        # живых сессий в памяти: до 660 байт каждая
+USER_SESSIONS = 20         # из них не больше стольких у одного человека (Issue #775): один не занимает весь набор
 EXEMPT_PATHS = ("/health",)
 OPEN_PREFIXES = ("/auth/", "/public/", "/access-link/")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
@@ -112,10 +116,12 @@ class Sessions:
     блокировка. Указатель по пользователю нужен, чтобы выход со всех устройств, отключение и удаление пользователя
     снимали приоритет у всех его сессий сразу, а не через 10 минут."""
 
-    def __init__(self, ttl: int = KNOWN_TTL, cap: int = KNOWN_MAX, clock=time.monotonic):
-        self.ttl, self.cap, self.clock = ttl, cap, clock
+    def __init__(self, ttl: int = KNOWN_TTL, cap: int = KNOWN_MAX, clock=time.monotonic,
+                 per_user: int = USER_SESSIONS):
+        self.ttl, self.cap, self.clock, self.per_user = ttl, cap, clock, per_user
         self._items: OrderedDict = OrderedDict()
-        self._by_user: dict = {}
+        self._by_user: dict = {}  # id пользователя -> ключи его сессий по давности проверки (dict без значений)
+        self._gone: tuple | None = None  # идет загрузка из базы: (снятые ключи, снятые пользователи)
         self._lock = threading.Lock()
 
     @staticmethod
@@ -127,7 +133,7 @@ class Sessions:
         if found is not None and found[2] is not None:
             keys = self._by_user.get(found[2])
             if keys is not None:
-                keys.discard(key)
+                keys.pop(key, None)
                 if not keys:
                     del self._by_user[found[2]]
 
@@ -139,26 +145,67 @@ class Sessions:
         """Запись по SHA-256 значения cookie (так сессии хранит база). ttl: секунд до конца сессии."""
         now = self.clock()
         with self._lock:
-            self._drop(key)  # заново в конец: порядок = давность последней проверки
-            self._items[key] = ("admin" if admin else "user", now + (self.ttl if ttl is None else ttl), user_id)
-            if user_id is not None:
-                self._by_user.setdefault(user_id, set()).add(key)
-            while len(self._items) > self.cap:
-                self._drop(next(iter(self._items)))
+            self._put(key, ("admin" if admin else "user", now + (self.ttl if ttl is None else ttl), user_id))
+
+    def _put(self, key: bytes, value: tuple) -> None:
+        self._drop(key)  # заново в конец: порядок = давность последней проверки
+        self._items[key] = value
+        if value[2] is not None:
+            keys = self._by_user.setdefault(value[2], {})
+            keys[key] = None
+            while len(keys) > self.per_user:  # лишняя это давняя сессия того же человека, чужие не трогаем
+                self._drop(next(iter(keys)))
+        while len(self._items) > self.cap:
+            self._drop(next(iter(self._items)))
+
+    @contextmanager
+    def loading(self):
+        """Окно загрузки из базы, пока служба уже отвечает на запросы: сессии, снятые после начала чтения, `load`
+        не вернет."""
+        with self._lock:
+            self._gone = (set(), set())
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._gone = None
+
+    def load(self, rows) -> None:
+        """Влить прочитанные из базы сессии (ключ, admin, id пользователя, секунд до конца), свежие первыми, внутри
+        `loading`. Они встают раньше занесенных приложением за это время: те свежее и при переполнении остаются."""
+        now = self.clock()
+        with self._lock:
+            assert self._gone is not None, "load вызывается внутри loading"
+            gone_keys, gone_users = self._gone
+            marked = list(self._items.items())
+            self._items.clear()
+            self._by_user.clear()
+            for key, admin, user_id, ttl in reversed(rows):
+                if key not in gone_keys and user_id not in gone_users:
+                    self._put(key, ("admin" if admin else "user", now + ttl, user_id))
+            for key, value in marked:
+                self._put(key, value)
+
+    def _forget_key(self, key: bytes) -> None:
+        if self._gone is not None:
+            self._gone[0].add(key)
+        self._drop(key)
 
     def forget(self, raw: str | None) -> None:
         if raw:
             with self._lock:
-                self._drop(self._key(raw))
+                self._forget_key(self._key(raw))
 
     def forget_hash(self, key: bytes) -> None:
         """Снять одну сессию по SHA-256 cookie (завершение одного сеанса в настройках, Issue #889)."""
         with self._lock:
-            self._drop(key)
+            self._forget_key(key)
 
     def forget_user(self, user_id) -> None:
         """Снять приоритет у всех сессий пользователя (выход везде, отключение, удаление)."""
         with self._lock:
+            if self._gone is not None:
+                self._gone[1].add(user_id)
             for key in list(self._by_user.get(user_id, ())):
                 self._drop(key)
 

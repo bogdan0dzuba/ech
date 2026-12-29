@@ -548,6 +548,7 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
     проверки) с html, чей хеш совпал с хешем при импорте (как перед отправкой у публикатора); несовпавшие
     не выгружаются, их число в `skipped`. Дата статьи: день, когда она вышла, по Москве, как в кабинете; пока живой
     проверки не было, день отправки. День календаря (`date` файла) не годится: статья могла выйти позже него."""
+    from echo_api.publishing import page_call
     from echo_api.publishing.marker import sha256_text
     from echo_api.publishing.publisher import Publisher, blog_export_rows
 
@@ -568,6 +569,9 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
                       "title": art.title, "description": art.meta_description or "",
                       "date": _moscow_day(pub.published_at) or _moscow_day(pub.attempt_started_at)
                       or _moscow_day(art.publish_after),
+                      # подписи клиента: первая на странице, вторая только в ленте Дзена (page_call.py)
+                      "call": page_call.as_html(page_call.went(pub)["site"]),
+                      "feed_call": page_call.as_html(pub.feed_call_text),
                       "html": art.html, "sha256": art.content_sha256, "segment": art.segment})
     return {"schema": 1, "state": "ready", "client_id": client.slug, "items": items, "skipped": skipped}, 0
 

@@ -115,11 +115,17 @@ function postFromItem(it) {
   if (typeof it.html !== 'string' || !it.html.trim() || it.html.length > MAX_HTML) problems.push('html');
   const segment = it.segment === undefined ? '' : headText(it.segment);
   if (badHeadText(segment)) problems.push('segment');
+  // подпись клиента: абзац, собранный сервером (page_call.py), отдельно для страницы и для ленты Дзена
+  const [call, feedCall] = [it.call, it.feed_call].map((c) => {
+    if (typeof c === 'string' && c.length <= 2000 && /^<p>(?:[^<>]|<a href="https?:[^"<>]*">[^<>]*<\/a>)*<\/p>$/.test(c)) return c;
+    if (c) console.warn(`::warning::${it.slug}: подпись не в нашем виде, статья выйдет без нее`); // статья важнее подписи
+    return '';
+  });
   if (problems.length) throw new Error(`неверные поля: ${problems.join(', ')}`);
   const text = it.html.replace(/<[^>]*>/g, ' ');
   return {
     slug: it.slug, title, description: description || title, date: it.date, updated: it.date,
-    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: it.html, body: typeof it.markdown === 'string' && it.markdown.length <= MAX_HTML ? it.markdown : '', segment: segment.charAt(0).toUpperCase() + segment.slice(1),
+    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: call ? `${it.html}\n${call}` : it.html, feedCall, body: typeof it.markdown === 'string' && it.markdown.length <= MAX_HTML ? it.markdown : '', segment: segment.charAt(0).toUpperCase() + segment.slice(1),
     words: text.split(/\s+/).filter(Boolean).length,
   };
 }

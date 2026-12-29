@@ -467,6 +467,17 @@ test('Дзен: лента на поддомене клиента, картин�
   assert.ok(existsSync(join(site, one.slug, 'index.html')));
 });
 
+test('подписи клиента: на странице подпись сайта, в ленте своя, битая подпись статью не держит', async () => {
+  const [one, two] = articles;
+  const site_ = '<p>Закажите замер на <a href="https://kuhni.ru/a?b=1&amp;c=2">kuhni.ru</a></p>', zen = '<p>Больше советов на сайте</p>';
+  const { site } = await runDzen(cfgA, [{ ...md(one), call: site_, feed_call: zen }, { ...md(two), call: '<p onclick="x">я</p>' }]);
+  const page = read(site, one.slug, 'index.html'), xml = read(site, 'dzen.xml');
+  assert.ok(page.includes(site_) && !page.includes('Больше советов'));
+  assert.ok(xml.includes(zen) && !xml.includes('Закажите замер'));
+  const bare = read(site, two.slug, 'index.html');
+  assert.ok(!bare.includes('onclick') && !bare.includes('<p >'), 'разметка не наша: статья выходит без подписи');
+});
+
 test('Дзен: у закрытого от поиска блога и без рисования картинок ленты нет, блог выходит', async () => {
   const items = articles.map(md);
   const broken = () => Promise.reject(new Error('нет модуля'));

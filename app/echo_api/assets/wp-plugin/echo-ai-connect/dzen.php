@@ -164,6 +164,7 @@ function echo_ai_connect_dzen_item($post) {
     list($image, $type) = echo_ai_connect_dzen_image($post);
     $title = html_entity_decode(wp_strip_all_tags($post->post_title), ENT_QUOTES | ENT_HTML5, 'UTF-8');
     $about = html_entity_decode(wp_strip_all_tags($post->post_excerpt, true), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $body .= echo_ai_connect_dzen_call($post->post_content);
     $source = $url . (strpos($url, '?') === false ? '?' : '&') . ECHO_AI_CONNECT_DZEN_UTM;
     $body = '<figure><img src="' . esc_url($image) . '"></figure>' . "\n" . $body
         . '<p>Источник: <a href="' . esc_url($source) . '">' . esc_html('блог ' . echo_ai_connect_dzen_name()) . '</a></p>';
@@ -174,6 +175,27 @@ function echo_ai_connect_dzen_item($post) {
         . "<category>format-article</category>\n<category>noindex</category>\n"
         . '<enclosure url="' . echo_ai_connect_xml($image) . '" type="' . $type . "\"/>\n"
         . '<content:encoded><![CDATA[' . str_replace(']]>', ']]]]><![CDATA[>', echo_ai_connect_dzen_clean($body)) . "]]></content:encoded>\n</item>\n";
+}
+
+/** Подпись клиента для Дзена: сервер кладет ее комментарием в запись, на странице ее не видно. Отбор призывов ее не касается:
+ * текст проверил сервер (post_calls.py, clean). */
+function echo_ai_connect_dzen_call($content) {
+    if (!preg_match('~<!-- echo-dzen: (.{1,1500}?) -->~su', $content, $found)) {
+        return '';
+    }
+    $text = html_entity_decode($found[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $html = '';
+    $at = 0;
+    preg_match_all('~(?<![\w@.-])(https?://)?(?:[\w-]+\.)+[^\W\d_][\w-]+(?::\d+)?(?:[/?#]\S*)?~iu', $text, $links, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+    foreach ($links as $link) { // те же адреса, что находит сервер (page_call.py, _parts); смещения в байтах
+        $shown = preg_replace('~[.,;:!?»)"\']+$~u', '', $link[0][0]);
+        $scheme = isset($link[1]) ? $link[1][0] : '';
+        $url = $scheme === '' ? 'https://' . $shown : strtolower($scheme) . substr($shown, strlen($scheme));
+        $html .= esc_html(substr($text, $at, $link[0][1] - $at)) . '<a href="' . esc_url($url) . '">' . esc_html($shown) . '</a>';
+        $at = $link[0][1] + strlen($shown);
+    }
+    $text = $html . esc_html(substr($text, $at));
+    return $text ? "<p>$text</p>\n" : '';
 }
 
 /** Обложка записи, если она не уже 700 пикселей и в понятном Дзену виде, иначе одна из картинок плагина. */
@@ -318,6 +340,7 @@ function echo_ai_connect_dzen_url($attributes, $name) {
 
 /** Текст записи в разметке, которую показывает Дзен. Не разобрали: пустая строка, и записи в ленте нет. */
 function echo_ai_connect_dzen_html($content) {
+    $content = (string) preg_replace('~<!-- echo-podpis -->.*?<!-- /echo-podpis -->~s', '', $content); // у Дзена своя подпись
     $html = preg_replace('~<!--.*?-->|<(script|style|form|iframe|noscript|svg|video|audio|object|button)\b.*?</\1\s*>~is', '', strip_shortcodes($content));
     if (!has_blocks($content)) {
         $html = wpautop((string) $html); // как сам WordPress: редактор хранит абзацы без разметки

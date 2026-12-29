@@ -85,6 +85,7 @@ describe("тексты площадок в списке", () => {
     const li = await row(ONE);
     (await post(ONE, "tg")).getByText(/Подписи нет/);
     await userEvent.click(screen.getByRole("button", { name: "Подписи и призывы" }));
+    await userEvent.selectOptions(await screen.findByLabelText("Площадка"), "tg");
     await userEvent.type(await screen.findByLabelText("Название"), "Бот");
     await userEvent.type(screen.getByLabelText("Текст подписи"), "Вопросы можно задать в боте @kuhni_bot");
     await userEvent.selectOptions(screen.getByLabelText("Добавлять автоматически"), "1");

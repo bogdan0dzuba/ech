@@ -797,6 +797,8 @@ export interface ArticleDetail extends ArticleSummary {
   site_picture?: PostPictures | null;
   /** Дзен принял ленту: статью он берет с сайта, отдельного текста нет. */
   to_dzen?: boolean;
+  /** Подписи статьи: сайт и, если Дзен берет статьи лентой, Дзен. Нет поля: прежний сервер. */
+  site_calls?: PageCallInfo[];
   /** Описания картинок, которые клиент сохранил: одни на весь проект. */
   picture_templates?: PictureTemplate[];
 }
@@ -817,6 +819,8 @@ export interface PostPictures {
 /** Подпись поста. common и every: правило сети (0: сама не ставится). own: у этого поста свое решение, правило на него не действует.
  * number: который это пост в сети, по нему считается «каждый третий»; до выхода по плану. Нет every: прежний сервер. */
 export interface AnnouncementCall { text: string; fits: boolean; common: string; last: string; every?: number; own?: boolean; number?: number | null }
+/** Подпись статьи на сайте или в Дзене. open: статья еще не ушла. plugin: ее показывает плагин WordPress, нужна версия 1.8.0. to_dzen: ленту собирает сам сайт, подпись попадет и в Дзен. */
+export interface PageCallInfo extends AnnouncementCall { channel: string; open: boolean; plugin?: boolean; to_dzen?: boolean }
 /** Подпись под именем. */
 export interface Signature { id: string; name: string; text: string }
 /** Подписи одной сети. rule null: сами не ставятся. template null: текст правила под именем не сохранен. on: посты сюда уходят сами. */

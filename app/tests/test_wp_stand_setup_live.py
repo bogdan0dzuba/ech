@@ -40,8 +40,19 @@ from echo_api import dzen_feed, dzen_setup, improve_wp, page_improve, site_probe
 from echo_api import site_edit as se
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
-from echo_api.models import AppUser, Article, Membership, PageImprove, PageWatch, PageWatchPage, Site, SiteEdit, now
-from echo_api.publishing import base, live_page
+from echo_api.models import (
+    AppUser,
+    Article,
+    Client,
+    Membership,
+    PageImprove,
+    PageWatch,
+    PageWatchPage,
+    Site,
+    SiteEdit,
+    now,
+)
+from echo_api.publishing import base, live_page, page_call, post_calls
 from echo_api.publishing.wordpress import EditError, WordPressCredentials
 
 pytestmark = pytest.mark.skipif(not LIVE, reason="нужен тестовый WordPress: WP_STAND_LIVE=1")
@@ -1181,3 +1192,39 @@ def test_dzen_feed_has_only_our_published_posts(plugin):
         assert httpx.get(STAND + "/dzen.xml", verify=_ctx(), timeout=30).status_code == 404
     finally:
         php("foreach(%s as $id)wp_delete_post($id,true);update_option('blog_public','0');" % json.dumps(ids))
+
+
+@pytest.mark.parametrize("old_plugin", [False, True])
+def test_signatures_of_the_site_and_dzen_do_not_mix(db, plugin, monkeypatch, old_plugin):
+    """Issue #1954: статья вышла публикатором под ролью «Автор»; на странице подпись сайта, в ленте подпись Дзена."""
+    creds = creds_of(allow()[1])
+    cid = make_client(db, slug="sign-" + uuid.uuid4().hex[:8], site=STAND)
+    wpc.connect(db, wpc.Checker(factory), cid, None, STAND, creds.username, creds.app_password, limit=False)
+    db.get(Client, cid).dzen_url = "https://dzen.ru/kuhni"
+    ours, zen = "Закажите замер & консультацию: 127.0.0.1", 'Больше "советов" -- на kuhni.ru/a_b & рядом'
+    for channel, said in (("site", ours), ("dzen", zen)):
+        post_calls.put(db, cid, None, channel, said, user_id=None, now=now(), every=1)
+    db.commit()
+    monkeypatch.setattr(page_call, "feed", lambda *a: "plugin")  # Дзен принял ленту
+    if old_plugin:
+        main = Path(PLUGINS) / "echo-ai-connect/echo-ai-connect.php"
+        main.write_text(main.read_text().replace("'hides_call' => true,", ""))
+    aid = new_article(db, cid, slug="e2e-" + uuid.uuid4().hex[:10])
+    php("update_option('blog_public','1');")
+    try:
+        run_publisher()
+        db.expire_all()
+        row = pub(db, aid)
+        assert row.status == "published", (row.status, row.last_reason)
+        assert (row.call_text, row.feed_call_text) == (None if old_plugin else ours, zen)
+        page = httpx.get(row.url, verify=_ctx(), timeout=30, follow_redirects=True).text
+        seen = re.sub(r"<!--.*?-->", "", page, flags=re.S)
+        assert ("Закажите замер" in page) is not old_plugin and "советов" not in seen
+        feed = ElementTree.fromstring(httpx.get(STAND + "/dzen.xml", verify=_ctx(), timeout=30).text)
+        [body] = [i.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") for i in feed.iter("item")]
+        assert "Закажите замер" not in body and "echo-podpis" not in body and "echo-dzen" not in body
+        assert ('Больше &quot;советов&quot; — на <a href="https://kuhni.ru/a_b">kuhni.ru/a_b</a> &amp; рядом</p>'
+                in body.split("Источник")[0])
+    finally:
+        php("update_option('blog_public','0');foreach(get_posts(array('author'=>echo_ai_connect_author()->ID,"
+            "'numberposts'=>-1,'post_status'=>'any')) as $p)wp_delete_post($p->ID,true);")

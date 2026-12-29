@@ -39,14 +39,14 @@ import socket
 import ssl
 import time
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 import httpcore
 import httpx
 
-from . import media, wp_sections
+from . import media, page_call, wp_sections
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -503,6 +503,8 @@ class WordPressAdapter:
             html = media.substitute(article.html, {n: urls[n] for n in inline if n in urls})
             cover = next((i for i in article.images if i.role == media.COVER), None)
             featured = files[cover.name][0] if cover is not None else None
+        call = article.call if article.call and (not article.feed or self._hides_call()) else ""
+        html += page_call.for_wordpress(call, article.feed_call)
         body = {"title": article.title, "slug": article.slug, "status": "publish", "content": marker + "\n" + html}
         if featured is not None:
             body["featured_media"] = featured
@@ -522,7 +524,17 @@ class WordPressAdapter:
             self._verify_images(post, featured, [urls[n] for n in inline if n in urls])
         if article.section_id is not None:
             self._verify_section(post, article.section_id, raw)
-        return post
+        return replace(post, call_dropped=bool(article.call and not call))
+
+    def _hides_call(self) -> bool:
+        """Плагин на сайте уберет подпись сайта из ленты Дзена (с версии 1.8.0). Не ответил, старый, нет его: False."""
+        try:
+            status, _, raw = self._request("GET", CONNECT_ROUTE, api=CONNECT_API, max_body=SMALL_BODY,
+                                           deadline=self._clock() + SECTION_DEADLINE)
+        except Exception:  # noqa: BLE001 - статья важнее подписи: выйдет без нее
+            return False
+        data = _safe_json(raw) if status == 200 else None
+        return isinstance(data, dict) and data.get("plugin") == "echo-ai-connect" and data.get("hides_call") is True
 
     # --- раздел (рубрика) для статей -------------------------------------------------------------------------------
 

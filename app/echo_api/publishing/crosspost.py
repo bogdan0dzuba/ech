@@ -35,7 +35,7 @@ from echo_api.models import (
     VkChannelAccess,
 )
 
-from . import announce, covers, post_calls, prices, promo, restore_guard
+from . import announce, covers, page_call, post_calls, prices, promo, restore_guard
 from .base import fit_target
 from .content import (
     HANDED,
@@ -547,6 +547,12 @@ def set_call(db: Session, art: Article, channel: str, text: str, every: bool, *,
     этого поста или общий. by_rule: своего у поста больше нет, снова действует правило сети. False: пост уже отправляется,
     вышел или снят. CallError: текст не подходит."""
     lock_client(db, art.client_id)
+    if channel in page_call.PAGES:  # подпись статьи; правило для сайта и Дзена меняют в окне подписей
+        if every or not page_call.set_call(db, art, channel, text, user_id=user_id, now=now, by_rule=by_rule):
+            return False
+        audit(db, art.client_id, "post_call_set" if text.strip() else "post_call_removed", role="client",
+              user_id=user_id, object_id=art.id, now=now, channel=channel, every=False)
+        return True
     item = next((a for a in for_article(db, art, now) if a["channel"] == channel), None)
     stop_all = every and not text.strip()  # перестать ставить общий призыв можно и когда этот пост уже вышел
     if item is None or (item["state"] != "planned" and not stop_all):

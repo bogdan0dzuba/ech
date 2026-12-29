@@ -139,6 +139,7 @@ describe("«О компании»: экран и шаг мастера (реше
     await userEvent.click(await screen.findByRole("button", { name: "Подтвердить изменения" }));
     const go = await screen.findByRole("button", { name: "Перейти к брифу" }, SLOW);
     expect(go.closest(".banner")!.textContent).toMatch(/^Подтверждено\. Не просмотрено: Дополнительно\. Остался один шаг: прочитайте бриф для ИИ-автора и подтвердите его\./);
+    await waitFor(() => expect(document.activeElement?.className).toBe("cp-foot")); // фокус на итог ставит следующий кадр: нажать раньше, он уведет фокус с брифа
     await userEvent.click(go);
     expect(document.activeElement?.id).toBe("company-brief");
     await userEvent.click(screen.getByRole("button", { name: "Прочитать и подтвердить" }));

@@ -43,15 +43,18 @@ _GLUED = re.compile(r"((?<=[а-яё])|(?<![\w.-])\d+)\.(?=[А-ЯЁ])|(?<![\w.-])
 _MENTION = re.compile(r"(?<![\w.@/])@[A-Za-z]\w{3,31}(?![\w@.]*@)")
 _MARKUP = re.compile(r"[\[\]{}<>*`|\\]|://\s")
 _BIDI = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-# продажа: такой пост нужно помечать как рекламу, поэтому ее нет ни в одной сети
-_SALE = re.compile(
+# цена и выгода: устареют раньше статьи, поэтому их нет и на сайте
+_DEAL = re.compile(
     r"\b(?:\w*скид(?:к|ок|оч)|промокод|купон|распродаж|(?:промо)?акци(?:я|и|ю|ей|ям|ях)\b|акционн|рассрочк|к[эе]шб[эе]к"
-    r"|(?:по)?дар(?:им|ок|к[аиоу])|бонус|бесплат(?:н|ен)|даром\b|дешев|недорог|выгодн|купи|покупай|покупк|приобре"
-    r"|закаж|заказать|заказыва|(?<!по )(?<!про )(?<!о )заказы?\s+(?:\w+\s+)?(?:в|через|на|у|тут|здесь|принима\w+)\b"
-    r"|принима\w+\s+(?:\w+\s+)?заказ|розыгр|разыгр|лотере|приз(?:ы|ов|ам)?\b|(?:сдела|оформ)\w*\s+(?:\w+\s+)?заказ"
-    r"|успе(?:й|вай)|только\s+(?:сегодня|сейчас|до)\b"
-    r"|спецпредложени|специальн\w+\s+предложени|(?:остав|отправ)\w*\s+(?:\w+\s+)?заявк|цен(?:а|ы|у|е|ой|ам|ами|ах)?\b|расценк"
+    r"|(?:по)?дар(?:им|ок|к[аиоу])|бонус|бесплат(?:н|ен)|даром\b|дешев|недорог|выгодн|розыгр|разыгр|лотере|приз(?:ы|ов|ам)?\b"
+    r"|только\s+(?:сегодня|сейчас|до)\b|спецпредложени|специальн\w+\s+предложени|цен(?:а|ы|у|е|ой|ам|ами|ах)?\b|расценк"
     r"|стоимост|прайс|тариф|лучш(?:ий|ая|ее|ие|их|его|ую|им|ими)\b)|\d\s*%", re.I)
+# продажа: такой пост нужно помечать как рекламу, поэтому ее нет ни в одной сети. На своем сайте «закажите» можно
+_SALE = re.compile(
+    r"\b(?:купи|покупай|покупк|приобре"
+    r"|закаж|заказать|заказыва|(?<!по )(?<!про )(?<!о )заказы?\s+(?:\w+\s+)?(?:в|через|на|у|тут|здесь|принима\w+)\b"
+    r"|принима\w+\s+(?:\w+\s+)?заказ|(?:сдела|оформ)\w*\s+(?:\w+\s+)?заказ"
+    r"|успе(?:й|вай)|(?:остав|отправ)\w*\s+(?:\w+\s+)?заявк)", re.I)
 # рассказ о своих услугах: во ВКонтакте можно, в Telegram и Threads нет (promo.SELLS)
 _PITCH = re.compile(
     r"\b(?:наш\w{0,3}\s+(?:\w+\s+)?(?:сервис|компани|услуг|продукт|товар|магазин|салон|офис|шоурум|склад|студи|мастерск)"
@@ -110,7 +113,11 @@ def clean(text: str, channel: str, site_url: str) -> str:
     said = said.replace("ё", "е").replace("Ё", "Е")
     said = re.sub(r"\w*[а-яА-Я]\w*", lambda m: m[0].translate(_LOOKALIKE), said)
     # «№» NFKC превращает в «No», поэтому «№1» ищем и в исходном тексте
-    if _SALE.search(said) or _MONEY.search(said) or _BIG.search(said) or promo.BOAST.search(said) or promo.BOAST.search(rest):
+    if _DEAL.search(said) or _MONEY.search(said) or _BIG.search(said) or promo.BOAST.search(said) or promo.BOAST.search(rest):
+        raise CallError("call_deal" if channel == "site" else "call_sale")
+    if channel == "site":  # о своих услугах и заказе свой сайт говорит свободно
+        return text
+    if _SALE.search(said):
         raise CallError("call_sale")
     if channel not in promo.SELLS and _PITCH.search(said):
         raise CallError("call_pitch")
@@ -174,22 +181,31 @@ def longest_for(db: Session, client_id, article_id, channel: str) -> str:
     return row.text if row is not None else common(db, client_id, channel)
 
 
-def _issued(pub):
+def _slot(channel: str) -> tuple[str, str]:
+    """(канал строки публикации, столбец номера). Дзен берет статью с сайта, его номер в строке сайта (page_call.py)."""
+    return ("site", "feed_number") if channel == "dzen" else (channel, "post_number")
+
+
+def _issued(pub, column: str):
     """Пост ждет, а номер у него уже есть: текст выдан человеку или площадка разово отказала и он уйдет снова. Номер за ним."""
-    return and_(pub.status == "pending", pub.post_number.is_not(None))
+    return and_(pub.status == "pending", getattr(pub, column).is_not(None))
 
 
 def number(db: Session, client_id, article_id, channel: str, *, sending: bool = False) -> int:
     """Который это пост в сети. Считаем разные посты, которые вышли, уходят, могли уйти или выданы человеку. Номер, с которым
     пост уже отправляли, остается за ним, если площадка его не отвергла и номер с тех пор не занял другой пост. Пока пост не
     уходит, добавляем те, что по плану выйдут раньше: клиент видит номер заранее, он уточнится в день выхода."""
-    here = and_(Publication.client_id == client_id, Publication.channel == channel)
+    row, column = _slot(channel)
+    numbered = getattr(Publication, column)
+    here = and_(Publication.client_id == client_id, Publication.channel == row)
+    if channel == "dzen":  # статьи, вышедшие до того, как Дзен принял ленту, не считаем
+        here = and_(here, numbered.is_not(None))
     sent = or_(Publication.status.in_(("published", "publishing", "unknown", "awaiting")), Publication.maybe_posted.is_(True),
-               _issued(Publication))
-    others = select(func.count(), func.max(Publication.post_number)).where(here, Publication.article_id != article_id, sent)
+               _issued(Publication, column))
+    others = select(func.count(), func.max(numbered)).where(here, Publication.article_id != article_id, sent)
     count, top = db.execute(others).one()
-    mine_no = db.scalar(select(Publication.post_number).where(here, Publication.article_id == article_id))
-    if mine_no is not None and not db.scalar(others.where(Publication.post_number == mine_no).with_only_columns(func.count())):
+    mine_no = db.scalar(select(numbered).where(here, Publication.article_id == article_id))
+    if mine_no is not None and not db.scalar(others.where(numbered == mine_no).with_only_columns(func.count())):
         return mine_no
     out = max(count, top or 0)
     if sending:
@@ -209,11 +225,11 @@ def number(db: Session, client_id, article_id, channel: str, *, sending: bool = 
     mine = db.execute(rows.where(Article.id == article_id)).first()
     if mine is None:
         return out + 1
-    waiting = rows.outerjoin(own, and_(own.article_id == Article.id, own.channel == channel)).where(
+    waiting = rows.outerjoin(own, and_(own.article_id == Article.id, own.channel == row)).where(
         Article.id != article_id, Article.withdrawn_at.is_(None), Article.source == "import",
         Article.status.in_(("in_review", "approved")), tuple_(when, Article.created_at, Article.id) < tuple_(
             literal(mine.at), literal(mine.created_at), literal(mine.id)),
-        or_(own.id.is_(None), and_(own.status == "pending", own.maybe_posted.is_(False), ~_issued(own))),
+        or_(own.id.is_(None), and_(own.status == "pending", own.maybe_posted.is_(False), ~_issued(own, column))),
         or_(site.published_at.is_(None), site.published_at >= fresh), ~closed)
     return out + (db.scalar(select(func.count()).select_from(waiting.subquery())) or 0) + 1
 

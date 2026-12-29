@@ -20,7 +20,7 @@ from echo_api import service_hold
 from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, DraftVersion, Publication, Site
 from echo_api.models import now as utcnow
 
-from . import post_calls, prices, restore_guard
+from . import page_call, post_calls, prices, restore_guard
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .marker import ARTICLE_URL_MARK, article_link, channel_key, host_belongs, render_variant, sha256_text
 
@@ -925,7 +925,10 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
         if not shown:
             prices_ready(db, art)
         site_ready(db, client_id, art)  # срез, запрет после восстановления, хеш текста: те же условия, что у take
-        return ManualMaterial(pub.id, art.id, "site", art.title, art.meta_description, art.html, art.html_sha256)
+        # подпись после согласованного текста; sha256 это версия статьи, поэтому без подписи
+        call = pub.call_text if shown else page_call.stamp(db, art, pub)["call_text"]
+        body = art.html + ("\n" + page_call.as_html(call) if call else "")
+        return ManualMaterial(pub.id, art.id, "site", art.title, art.meta_description, body, art.html_sha256)
     var = db.get(ArticleVariant, pub.variant_id)
     site = db.scalar(select(Publication).where(Publication.article_id == pub.article_id, Publication.channel == "site"))
     site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
@@ -958,11 +961,12 @@ def manual_text(db: Session, client_id, publication_id, *, secret: bytes | None 
 
 def _remember_call(db: Session, pub: Publication) -> None:
     """Записать призыв, с которым текст уходит к человеку. После первой выдачи не меняется."""
-    if not _shown(db, pub.client_id, pub):
-        db.execute(update(Publication).where(Publication.id == pub.id).values(
-            call_text=post_calls.text_for(db, pub.client_id, pub.article_id, pub.channel, sending=True) or None,
-            post_number=None if pub.channel == "site" else post_calls.number(
-                db, pub.client_id, pub.article_id, pub.channel, sending=True)))
+    if _shown(db, pub.client_id, pub):
+        return
+    values = page_call.stamp(db, db.get_one(Article, pub.article_id), pub) if pub.channel == "site" else {
+        "call_text": post_calls.text_for(db, pub.client_id, pub.article_id, pub.channel, sending=True) or None,
+        "post_number": post_calls.number(db, pub.client_id, pub.article_id, pub.channel, sending=True)}
+    db.execute(update(Publication).where(Publication.id == pub.id).values(**values))
 
 
 def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: str, now: datetime,
@@ -1058,8 +1062,7 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
     elif refused := channel_url_error(material.channel, url):
         raise ManualError(refused, "нужен адрес самой публикации" if refused == "not_material"
                           else "адрес поста не на площадке этого канала")
-    if material.channel != "site":
-        _remember_call(db, _manual_row(db, client_id, publication_id)[0])
+    _remember_call(db, _manual_row(db, client_id, publication_id)[0])
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.mode == "manual", Publication.status == "pending")

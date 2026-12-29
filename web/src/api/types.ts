@@ -221,7 +221,8 @@ export type SiteGroup = "act" | "wait" | "run" | "stopped";
 export interface SiteSummary {
   id: string;
   group: SiteGroup;
-  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null };
+  /** index: только при reason index_share_hold, почему выпуск на паузе и когда следующая проверка (как в «Статьях»). */
+  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null; index?: IndexStop };
   /** Тариф без цены. renew: пора договариваться о продлении, считает сервер. null: тариф не назначен. */
   package: { title: string; kind: PackageKind; started_on: string; ends_on: string; days_left: number; renew: boolean; awaits_first_article?: boolean } | null;
   /** Визиты без роботов за последнюю собранную неделю. null: нет данных, а не ноль. */

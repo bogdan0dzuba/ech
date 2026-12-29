@@ -213,7 +213,7 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
           </>}
         </div>}
       </section>
-      <V10Traffic period={period} range={range} support={support} />
+      <V10Traffic period={period} range={range} />
       </div>
     </section>
   );

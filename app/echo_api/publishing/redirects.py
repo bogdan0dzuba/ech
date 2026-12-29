@@ -11,6 +11,8 @@ import json
 import re
 from urllib.parse import unquote, urlsplit
 
+from echo_api.page_address import url_key
+
 from .repo_format import DIR_PART, FORBIDDEN_DIRS
 
 JSON, NETLIFY, APACHE = "json", "netlify", "apache"
@@ -123,17 +125,18 @@ def mentions(data: bytes, kind: str, path: str) -> bool:
     return _named(data, kind, path, every=True)
 
 
-def leads(data: bytes, kind: str, path: str) -> bool:
-    """Есть ли правило, которое ведет на path с другого адреса. Общие правила (`*`, `:имя`) не раскрываются. В .htaccess
-    место цели зависит от директивы, поэтому там ответ «да» дает любое упоминание."""
+def leads(data: bytes, kind: str, path: str, host: str | None) -> bool:
+    """Есть ли правило, которое ведет на path сайта host с другого адреса. Правило на другой сайт с тем же путем не в
+    счет. Общие правила (`*`, `:имя`) не раскрываются. В .htaccess место цели зависит от директивы, поэтому там ответ
+    «да» дает любое упоминание."""
     want = _norm(path)
     if kind == JSON:
-        return any(_norm(to) == want != _norm(old) for old, to in _rules(data).items())
+        return any(_norm(to) == want != _norm(old) and not _foreign(to, host) for old, to in _rules(data).items())
     if kind == APACHE:
-        return mentions(data, kind, path)
+        return _named(data, kind, path, every=True, host=host)
     for old, *rest in filter(None, (line.split() for line in _text(data).splitlines())):
         to = next((w for w in rest if w.startswith(("/", "http"))), None)  # до цели бывают условия вида id=:id
-        if to is not None and not old.startswith("#") and _norm(to) == want != _norm(old):
+        if to is not None and not old.startswith("#") and _norm(to) == want != _norm(old) and not _foreign(to, host):
             return True
     return False
 
@@ -142,7 +145,7 @@ def _sources(data: bytes, kind: str, path: str) -> bool:
     return _named(data, kind, path, every=kind == APACHE)  # где в .htaccess источник, зависит от директивы
 
 
-def _named(data: bytes, kind: str, path: str, every: bool) -> bool:
+def _named(data: bytes, kind: str, path: str, every: bool, host: str | None = None) -> bool:
     want = _norm(path)
     if kind == JSON:
         rules = _rules(data)
@@ -150,14 +153,31 @@ def _named(data: bytes, kind: str, path: str, every: bool) -> bool:
     for line in _text(data).splitlines():
         words = line.split()
         if words and not words[0].startswith("#") and any(
-                _norm(w) == want for w in (words if every else words[:1])):
+                _norm(w) == want and not _foreign(w, host) for w in (words if every else words[:1])):
             return True
     return False
 
 
+def _bare(value: str) -> str:
+    """Адрес из правила без кавычек и знаков шаблона."""
+    return value.strip("\"'").removeprefix("^").removesuffix("$").removesuffix("?").replace("\\", "")
+
+
+def _foreign(value: str, host: str | None) -> bool:
+    """Полный адрес другого сайта. www и punycode не различают. Путь без имени и имя с подстановкой
+    (`%{HTTP_HOST}`, `:host`) считаются своими."""
+    try:
+        name = urlsplit(_bare(value)).hostname
+    except ValueError:
+        return False
+    if not host or not name or not re.fullmatch(r"[\w.-]+", name):
+        return False
+    return url_key("//" + name) != url_key("//" + host)
+
+
 def _norm(value: str) -> str:
     """Путь из правила: без кавычек, знаков шаблона, хоста и косой черты в конце."""
-    value = value.strip("\"'").removeprefix("^").removesuffix("$").removesuffix("?").replace("\\", "")
+    value = _bare(value)
     try:
         value = unquote(urlsplit(value).path)
     except ValueError:

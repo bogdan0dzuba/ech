@@ -852,6 +852,19 @@ def test_the_seat_changes_while_the_request_waits(cabinet, e, monkeypatch, staff
     assert (r.status_code, r.json()["error"]) == (403, "client_decides" if staff else "owner_only") and e.row() is None
 
 
+def test_the_login_is_closed_while_the_client_switches_off(cabinet, e, monkeypatch):
+    seat(e, staff=False)
+    e.allow()
+    real = dzen_routes.permits
+
+    def late(on, cur, db):
+        real(on, cur, db)
+        e.db.execute(delete(Membership).where(Membership.user_id == e.uid))
+        e.db.commit()
+    monkeypatch.setattr(dzen_routes, "permits", late)
+    assert cabinet.delete(URL + "/repo", headers=H).status_code == 403 and e.row().status == "on"
+
+
 def test_a_disabled_client_pauses_the_permission_and_a_closed_login_ends_it(e):
     e.article()
     staff = seat(e, staff=False)

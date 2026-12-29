@@ -235,7 +235,7 @@ const REASON_TEXT: Record<string, { text: string; link?: string; linkText?: stri
   not_available: { text: "Для вашего сайта пока недоступно" },
   not_collected: { text: "Яндекс по адресам статей пока не собираем" },
   threshold_unset: { text: "Яндекс по адресам статей пока не собираем" },
-  not_final_yet: { text: "Яндекс окончательно отдает дни через 2 недели" },
+  not_final_yet: { text: "Яндекс еще досчитывает эти дни" },
   error: { text: "Сервис не ответил, повторим ночью" },
 };
 
@@ -342,7 +342,7 @@ export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
       label: "Переходы из Яндекса по статьям",
       value: y.clicks === null ? null : n0(y.clicks),
       foot: `Вебмастер, ${spanText(y.from, y.to)}${y.status === "partial" && y.days !== null && y.days_total !== null ? `, за ${n0(y.days)} из ${n0(y.days_total)} дней` : ""}`,
-      hint: "Переходы из поиска Яндекса по адресам наших статей (клики по Вебмастеру). Дни Яндекс отдает окончательно через две недели, поэтому часть дней может еще не входить.",
+      hint: "Переходы из поиска Яндекса по адресам наших статей (клики по Вебмастеру). Последние дни Яндекс еще досчитывает, поэтому часть дней может не входить.",
     });
   }
   return out;

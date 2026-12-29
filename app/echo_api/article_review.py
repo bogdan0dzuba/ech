@@ -53,7 +53,7 @@ from echo_api.models import (
 )
 
 WINDOW_DAYS = 28  # длина окна сравнения; два соседних окна
-YANDEX_SHIFT_MAX = article_results.QA_SHIFT_MAX  # на столько дней раньше могут кончаться окна Яндекса: его дни окончательны позже
+YANDEX_SHIFT_MAX = article_results.QA_SHIFT_MAX  # на столько дней раньше могут кончаться окна Яндекса
 READING_WEEKS = 4  # закрытых недель чтения, столько же дней, сколько в окне
 MAX_ITEMS = 50  # статей в части отчета: сначала те, где есть что делать, затем с большими визитами
 MAX_TOPIC_SETS = 40  # последних наборов тем сайта, по которым статья узнает свою группу и намерение
@@ -487,7 +487,8 @@ def _yandex_groups(db: Session, client_id, today: date, topics: dict) -> dict | 
             found = ("below", 0.0, "вышедшие статьи этой группы открывают из Яндекса, но реже, чем в среднем по всем "
                                    "группам (%s)" % period)
         elif ao.rarely_opened(g["clicks"], g["shows"]):
-            found = ("shown", 0.0, "Яндекс показывает вышедшие статьи этой группы, но их почти не открывают (%s)" % period)
+            found = ("shown", 0.0, "Яндекс показывает вышедшие статьи этой группы, но их почти не открывают (%s)"
+                     % period)
         elif g["old"] >= FEEDBACK_MIN_ARTICLES and g["shows"] == 0 and (site_shows or 0) >= ao.SITE_SHOWS_MIN:
             found = ("silent", SILENT_POINTS, "вышедшие статьи этой группы Яндекс за четыре недели ни разу не показал, "
                                               "хотя сайт показывает (%s): тема ниже в очереди" % period)

@@ -4,7 +4,7 @@
 кликов и адресов нет. Прежний код ее не читает; после отката релиза строки остаются в базе.
 
 Revision ID: 0194
-Revises: 0190
+Revises: 0191
 Create Date: 2026-12-30
 """
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0194'
-down_revision: Union[str, Sequence[str], None] = '0190'
+down_revision: Union[str, Sequence[str], None] = '0191'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

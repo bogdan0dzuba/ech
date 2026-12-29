@@ -469,7 +469,6 @@ def test_week_coverage_counts_only_articles_published_by_the_end_of_the_week(db,
 def test_window_ends_on_the_last_final_day(db, full, monkeypatch):
     """Воскресенье к среде отчета еще не окончательное (Issue #2069): окно сдвигается к последнему окончательному дню,
     в числа и в возраст статьи входят только его дни."""
-    monkeypatch.setattr(wsig, "SITE_SHOWS_MIN", 0, raising=False)
     final_window(db, full, monkeypatch, first=date(2026, 11, 24), last=date(2026, 12, 21))
     for i in range(6):  # 22-27 декабря прочитаны, но не окончательно
         db.add(YandexQaDay(client_id=full, day=date(2026, 12, 22) + timedelta(days=i), subject=HOST, read_at=NOW,
@@ -482,9 +481,8 @@ def test_window_ends_on_the_last_final_day(db, full, monkeypatch):
     db.commit()
     build(full)
     row, = rows_of(db, full, rule="no_impressions")
-    period = json.loads(json.dumps(row.evidence, default=str))
-    assert "2026-11-24" in json.dumps(period) and "2026-12-21" in json.dumps(period)
-    assert "2026-12-27" not in json.dumps(period)
+    assert (row.refs[0]["from"], row.refs[0]["to"]) == ("2026-11-24", "2026-12-21")
+    assert row.numbers["age_days"] == 81  # на 21 декабря, а не на воскресенье
 
 
 @pytest.mark.parametrize("shift, reason", [(7, None), (8, "days_not_final")])

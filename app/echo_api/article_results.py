@@ -198,7 +198,7 @@ def final_days(db: Session) -> int | None:
 
 
 def search_was_read(db: Session, client_id) -> bool:
-    """Есть ли у клиента хоть один прочитанный день Яндекса: нет, значит, сбор у него еще не шел (а не «досчитывает»)."""
+    """Есть ли у клиента хоть один прочитанный день Яндекса: нет, значит, сбор у него еще не шел."""
     return db.scalar(select(YandexQaDay.day).where(YandexQaDay.client_id == client_id).limit(1)) is not None
 
 

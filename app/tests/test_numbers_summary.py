@@ -36,6 +36,7 @@ from echo_api.models import (
     TgChannel,
     WmSnapshot,
     WmSync,
+    YandexQaRun,
     now,
 )
 from echo_api.publishing import crosspost
@@ -333,7 +334,7 @@ def test_final_day_of_yandex_is_named_without_numbers(db, monkeypatch):
                     "revised_days=0 oldest=-")
     client = new_client(db)
     for i in range(7):
-        db.add(YandexQaRun(client_id=client, read_day=now().date() - timedelta(days=i), checked_days=9,
+        db.add(YandexQaRun(client_id=client.id, read_day=now().date() - timedelta(days=i), checked_days=9,
                            revised_days=2 if i == 3 else 0, revised_age=5 if i == 3 else None))
     db.commit()
     line, = lines_of(summary(db), "yandex final day:")

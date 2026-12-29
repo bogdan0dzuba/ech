@@ -447,7 +447,16 @@ def test_migration_marks_only_paid_tariffs_without_articles():
                     "CASE WHEN :c THEN now() END, CASE WHEN :c THEN 'ended' END FROM c"),
                     {"n": name, "k": kind, "e": ends, "c": closed})
         with Session(eng) as s:
-            publish(s, s.scalar(select(Client.id).where(Client.slug == "article")), msk(ASSIGNED))
+            client = s.scalar(select(Client.id).where(Client.slug == "article"))
+            # статья SQL, а не моделью: у модели есть столбцы более поздних миграций
+            art = s.scalar(text(
+                "INSERT INTO article (id, client_id, slug, title, html, html_sha256, content_sha256, brief_sha, "
+                "status, merge_sha, source, created_at, updated_at) VALUES (gen_random_uuid(), :c, 'one', 'one', "
+                "'<p>x</p>', :h, :h, '', 'approved', :m, 'import', now(), now()) RETURNING id"),
+                {"c": client, "h": "0" * 64, "m": "0" * 40})
+            s.add(Publication(client_id=client, article_id=art, channel="site", status="published",
+                              idempotency_key=uuid.uuid4().hex, published_at=msk(ASSIGNED)))
+            s.commit()
         r = _alembic(url, "upgrade", "0116")
         assert r.returncode == 0, r.stderr[-800:]
         with eng.connect() as c:

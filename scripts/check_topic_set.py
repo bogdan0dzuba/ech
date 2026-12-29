@@ -109,7 +109,7 @@ def _page(url: str) -> str:
 def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = False,
           articles: list = (), keys: list = ()) -> tuple[list, list, dict | None]:
     """(ошибки, замечания, чистый набор или None). Ошибка и замечание: (номер темы с 1 или None, поле или None, текст).
-    keys: строки последнего снимка Вордстата: ими доказывается спрос на страницу отрасли."""
+    keys: строки свежих снимков Вордстата: ими доказывается спрос на страницу отрасли."""
     if len(body_bytes) > st.MAX_BYTES * 2:  # как маршрут загрузки: тело больше 512 КБ не разбирается
         return [(None, None, CODES["too_large"])], [], None
     try:

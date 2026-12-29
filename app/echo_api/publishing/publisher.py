@@ -1340,7 +1340,8 @@ class Publisher:
             return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
                             published_on=published_on, content_sha256=art.html_sha256,
                             description=art.meta_description or "", repo_round=pub.repo_round or 0,
-                            images=images, markdown=markdown, markdown_mismatch=md_bad), art.html_sha256
+                            images=images, markdown=markdown, markdown_mismatch=md_bad,
+                            segment=art.segment), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:
             return None

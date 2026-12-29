@@ -49,6 +49,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTENT = ROOT / "content"
 
 INTENTS = {"обучение", "сравнение", "покупка", "навигация"}
+MAX_SEGMENT = 60  # как у импорта (publishing/importer.py)
 YMYL = {"нет", "медицина", "право", "финансы", "безопасность"}
 # границы ссылки в анонсе: те же, что у публикатора (app/echo_api/publishing/marker.py, LINK_START и LINK_END)
 VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\}\}(?=[.,;:!?)\]»"'”“’…]*(?:\s|$))""")
@@ -1519,6 +1520,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         err("card-format", f"intent «{meta['intent']}»: нужно одно из {', '.join(sorted(INTENTS))}")
     if meta.get("ymyl") and meta["ymyl"] not in YMYL:
         err("card-format", f"ymyl «{meta['ymyl']}»: нужно одно из {', '.join(sorted(YMYL))}")
+    if len(meta.get("segment", "").strip()) > MAX_SEGMENT or re.search(r"[<>]", meta.get("segment", "")):
+        err("card-format", f"segment: отрасль до {MAX_SEGMENT} знаков без < и >")
     if meta.get("ymyl") in YMYL and meta["ymyl"] != "нет" and brief_specialist(c) is None:
         err("ymyl-specialist",
             f"ymyl «{meta['ymyl']}»: в облачном брифе клиента (content/{c.name}/brief-public.md) нет роли специалиста, "

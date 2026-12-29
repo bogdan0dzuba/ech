@@ -1,5 +1,6 @@
 """Канал «репозиторий сайта» без базы (решение 131, docs/SITE-REPO.md): формат Astro, адаптер на поддельном GitHub,
 живая проверка страницы. Требования раздела 13 и Issue #589 закреплены тестами здесь и в test_site_repo_publisher.py."""
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -99,6 +100,25 @@ def test_format_roundtrip_and_read_back():
     assert f.read_back(b"---\ntitle: 'It''s new' \n---\n<p>x</p>\n")[0] == "It's new"
     assert f.read_back(b"---\ntitle: plain text # note\n---\n")[0] == "plain text"
     assert f.read_back(b"---\ntitle: |\n  multi\n---\n")[0] == ""
+
+
+def test_segment_goes_to_its_field_only_for_industry_pages():
+    """Поле отрасли пишется, если формат его назвал и статья это страница под отрасль."""
+    gh = FakeGitHub()
+    fields = {**RAW["fields"], "segment": "industry"}
+    f = fmt(fields=fields)
+    assert RepoFormat.parse(f.to_json(), SITE) == f
+    page = dict(slug="s", title="Т", description="О", when=NOW, html="<p>x</p>")
+    assert b'\nindustry: "\xd0\x9b\xd0\xbe\xd0\xb3"\n' in f.render(**page, segment="Лог")
+    assert b"industry" not in f.render(**page) and b"industry" not in fmt().render(**page, segment="Лог")
+    for bad in ("Ло\x07г", "Ло\u2028г"):
+        with pytest.raises(FormatError, match="bad_text"):
+            f.render(**page, segment=bad)
+    with pytest.raises(FormatError, match="template_syntax"):
+        fmt(fields=fields, body="markdown").render(**page, markdown=MD, segment="{{ x }}")
+    channel(gh, fields=fields).publish(replace(item(), segment="Логистика"))
+    sent = [data for br in gh.branches.values() for data in br["files"].values()]
+    assert len(sent) == 1 and 'industry: "Логистика"' in sent[0].decode()
 
 
 MD = ("Первый абзац статьи про кухни и размеры, длиннее сорока знаков.\r\n\r\n## Таблица\r\n\r\n"

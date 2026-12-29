@@ -99,6 +99,7 @@ from .marker import ARTICLE_URL_MARK
 from .mdrender import render_markdown
 
 MAX_FILE = 1_000_000
+MAX_SEGMENT = 60  # столбец article.segment; тот же предел в check_articles
 HOLD_REASON = "service_hold"  # код отчета при остановке клиента (#627): без текста статьи; код выхода не меняет
 # как scripts/check_articles.py: управляющие и скрытые разделители строк (Python splitlines режет по ним, GitHub и blog.mjs нет)
 BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]|\r(?!\n)")  # одиночный CR blog.mjs не принимает
@@ -131,6 +132,7 @@ class ParsedArticle:
     body_md: str = ""
     media: tuple[ImportedMedia, ...] = field(default_factory=tuple)
     ymyl: str = ""
+    segment: str = ""
 
     @property
     def publish_after(self) -> datetime:
@@ -229,6 +231,9 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
         raise ImportFileError("description: пусто или длиннее 300 знаков")
     if re.search(r"[<>]", title + description):  # заголовок уходит площадке как есть: разметка в нем это XSS
         raise ImportFileError("title и description без знаков < и >")
+    segment = meta.get("segment", "").strip()
+    if len(segment) > MAX_SEGMENT or re.search(r"[<>]", segment):  # уходит площадке подписью страницы
+        raise ImportFileError("segment: отрасль до %d знаков без < и >" % MAX_SEGMENT)
     day = _valid_date(meta.get("date", ""))
     status = meta.get("status", "")
     if status not in ("published", "draft"):
@@ -256,7 +261,7 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
                          status=status, channels=channels, brief_sha=meta.get("brief_sha", "").strip()[:64],
                          content_sha256=article_media.content_sha256(hashlib.sha256(raw).hexdigest(), files), html=html,
                          variants=tuple(variants), body_md=body, media=media_rows,
-                         ymyl=meta.get("ymyl", "").strip()[:16])
+                         ymyl=meta.get("ymyl", "").strip()[:16], segment=segment)
 
 
 def _read_media(path: Path, client_root: Path, stem: str, meta: dict, body: str):
@@ -675,7 +680,8 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                                                content_sha256=parsed.content_sha256, merge_sha=merge_sha,
                                                brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
                                                meta_description=parsed.description, publish_after=parsed.publish_after,
-                                               body_md=parsed.body_md, media=parsed.media, ymyl=parsed.ymyl)
+                                               body_md=parsed.body_md, media=parsed.media, ymyl=parsed.ymyl,
+                                               segment=parsed.segment)
                         result = import_article(db, client_id, item, now=now)
                 if dry_run:
                     # поправка пробы: статья заняла месяц или освободила прежний (в базе откат, следующие файлы этого не

@@ -7,6 +7,7 @@ from datetime import date
 
 PER_MONTH = 30  # на площадке: тариф на 30 статей в месяц, одна в день, анонс каждой в каналы
 UNKNOWN = "Не удалось узнать"
+TARIFF = "Число указано для тарифа на %d статей в месяц: анонс каждой статьи выходит в каналы, которые вы подключите." % PER_MONTH
 LATER = "Обсудим отдельно"  # сами туда пока не публикуем
 
 
@@ -34,6 +35,11 @@ def _silent(tg: dict, vk: dict) -> str:
     return ", ".join(out)
 
 
+def _lost(tg: dict, vk: dict) -> str:
+    """Каналы, про которые ничего не узнали: не ответили или ссылку на них не удалось проверить."""
+    return " и ".join(name for name, x in (("Telegram", tg), ("ВКонтакте", vk)) if x.get("status") in ("no_data", "unread", "no_key"))
+
+
 def _vk_now(vk: dict, link: bool | None) -> str:
     if vk.get("status") != "ok":
         return {"closed": "vk.com/%s: записи закрыты" % vk.get("name"), "deleted": "vk.com/%s: сообщество удалено или заблокировано" % vk.get("name"),
@@ -54,6 +60,10 @@ def _verdict(a: dict | None, tg: dict, vk: dict, contact: str = "Ответьт�
                 "В тарифе на %d статей в месяц анонс каждой статьи сам выходит в Telegram и ВКонтакте." % (
                     silent[0].upper() + silent[1:], works, PER_MONTH))
     known = [x["d30"] for x in (a, *(y for y in (tg, vk) if y.get("status") == "ok")) if x is not None]
+    lost = _lost(tg, vk)
+    if not known and lost:
+        return ("Публикации посчитать не удалось", "Статей с датой на сайте мы не нашли, а %s проверить не удалось. Поэтому не "
+                "говорим, что публикаций нет или мало. %s" % (lost, contact))
     if not known:
         return ("Ваших публикаций мы не увидели", "Ни дат статей на сайте, ни открытых постов найти не удалось. Возможно, вы "
                 "пишете там, куда мы не заглянули. %s" % contact)
@@ -69,10 +79,11 @@ def _verdict(a: dict | None, tg: dict, vk: dict, contact: str = "Ответьт�
                 "там нужны страницы вашего сайта. В тарифе на %d статей в месяц каждая статья дает и готовый анонс для канала." % (
                     ", ".join("%s: %s" % (name, n[0].lower() + n[1:]) for name, n in found), PER_MONTH))
     if sum(known) < 8:
-        return ("Мы нашли немного ваших публикаций",
-                "Посты %s мы не считали. Поиск и нейросети отвечают покупателям по тем материалам, которые "
+        return ("Мы увидели не все ваши публикации" if lost else "Мы нашли немного ваших публикаций",
+                "%sПосты %s мы не считали. Поиск и нейросети отвечают покупателям по тем материалам, которые "
                 "смогли найти. Чем меньше ваших ответов на вопросы покупателей, тем меньше у них поводов назвать вас." % (
-                    "в Дзене и Threads" if vk.get("status") == "ok" else "во ВКонтакте, Дзене и Threads"))
+                    "%s проверить не удалось, публикаций может быть больше. " % lost if lost else "",
+                    "в Дзене и Threads" if vk.get("status") == "ok" or "ВКонтакте" in lost else "во ВКонтакте, Дзене и Threads"))
     return ("Вы рассказываете о себе, это можно усилить", "Публикации у вас выходят. Следующий шаг: чтобы каждая отвечала на вопрос, который "
             "покупатель задает перед покупкой, и чтобы ее находили поиск и нейросети.")
 
@@ -110,4 +121,5 @@ def brief(activity, unlocked: bool) -> dict | None:
         return None
     title, text = _verdict(*_parts(activity), contact="Посмотрим вместе, когда свяжемся с вами." if unlocked else "Оставьте контакт, посмотрим вместе.")
     return {"title": title, "text": text,
-            "places": [{"name": a, "now": b, "add": c} for a, b, c in places(activity)] if unlocked else None}
+            "places": [{"name": a, "now": b, "add": c} for a, b, c in places(activity)] if unlocked else None,
+            "note": TARIFF if unlocked else None}

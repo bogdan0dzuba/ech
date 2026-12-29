@@ -375,7 +375,7 @@ def draw(monkeypatch):
 
     def run(articles=ARTICLES, telegram=CHANNEL, checked=40, counts=None, host="a.ru", platforms=None, vk=None):
         seen.clear()
-        activity = {"articles": articles, "telegram": telegram, **({"platforms": platforms} if platforms else {}), **({"vk": vk} if vk else {})}
+        activity = {"articles": articles, "telegram": telegram, **({"platforms": platforms} if platforms else {}), "vk": vk or {"status": "none"}}
         assert audit_offer_pdf.render(host, "2026-12-24T10:00:00Z", activity, counts or {"errors": 2, "warnings": 3},
                                       checked)[:5] == b"%PDF-"
         out = " ".join(seen)
@@ -397,7 +397,9 @@ def test_offer_compares_now_and_with_us(draw):
     ({"status": "no_data"}, "Telegram не ответил"), ({"status": "unread"}, "проверить не удалось")])
 def test_offer_does_not_call_unknown_a_zero(draw, telegram, words):
     out = draw(None, telegram, checked=0)
-    assert words in out and "Ваших публикаций мы не увидели" in out and "Не удалось узнать" in out
+    lost = telegram["status"] in ("no_data", "unread")
+    head = "Публикации посчитать не удалось" if lost else "Ваших публикаций мы не увидели"
+    assert words in out and head in out and "Не удалось узнать" in out
     assert "Вилку охвата не считаем" in out and "Мы нашли немного" not in out and "проверить не удалось" in out
 
 

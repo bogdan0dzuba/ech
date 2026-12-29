@@ -47,6 +47,7 @@ def test_conclusion_is_open_and_the_table_comes_after_the_contact(pub, db, cprob
     out = words()
     assert "Публикации: мы нашли немного ваших публикаций" in out and "+30 статей" not in out and "оставьте контакт" in out
     full = unlock(pub, db, d["key"], monkeypatch)["publications"]
+    assert said["note"] is None and full["note"].startswith("Число указано для тарифа на 30 статей в месяц")
     assert full["places"][0] == {"name": "Статьи с датой на сайте", "now": "2", "add": "+30 статей"}
     assert [(p["name"], p["now"]) for p in full["places"][1:]] == [
         ("Telegram-канал", "1"), ("ВКонтакте", "На главной не нашли"), ("Дзен", "Ссылка есть"), ("Threads", "Не удалось узнать")]
@@ -81,6 +82,17 @@ def test_nothing_found_asks_for_a_contact_not_for_a_sender():
     opened = audit_publications.brief(empty, True)["text"]
     assert "Оставьте контакт" not in opened and opened.endswith("Посмотрим вместе, когда свяжемся с вами.")
     assert "прислал" in audit_publications._verdict(None, {"status": "none"}, {"status": "none"})[1]
+
+
+@pytest.mark.parametrize("telegram,vk,lost", [
+    ("no_data", "none", "Telegram"), ("unread", "closed", "Telegram"), ("none", "no_data", "ВКонтакте"), ("none", "no_key", "ВКонтакте"),
+    ("no_data", "unread", "Telegram и ВКонтакте")])
+@pytest.mark.parametrize("articles", [None, {"d30": 1, "d90": 1, "last": "2026-12-20", "dated": 1, "whole": True}])
+def test_silent_channel_is_named_and_not_taken_for_few_publications(telegram, vk, lost, articles):
+    said = audit_publications.brief({"articles": articles, "telegram": {"status": telegram}, "vk": {"status": vk}}, False)
+    assert said["title"] == ("Мы увидели не все ваши публикации" if articles else "Публикации посчитать не удалось")
+    assert "%s проверить не удалось" % lost in said["text"] and "увидели немного" not in said["text"]
+    assert said["note"] is None and said["text"].count("ВКонтакте") == lost.count("ВКонтакте") + bool(articles and "ВКонтакте" not in lost)
 
 
 def test_closed_site_keeps_the_plain_report(words):

@@ -289,7 +289,7 @@ def test_unknown_publications_still_make_a_ready_report(boss, probe, words):  # 
     first = run(boss).json()["id"]
     assert run(boss).json()["id"] == first and len(probe.calls) == 1
     assert boss.post("%s/%s/pdf" % (API, first), headers=H).status_code == 200
-    assert "Ваших публикаций мы не увидели" in words()
+    assert "Публикации посчитать не удалось" in words()
 
 
 def test_visitor_report_is_not_available_here(boss, db, probe):  # noqa: F811

@@ -383,10 +383,11 @@ test('публикации: вывод виден сразу, таблица п�
   assert.equal(box.querySelector('table'), null);
 
   const places = [{ name: 'Дзен', now: 'На главной не нашли', add: 'Обсудим отдельно' }];
-  const open = visit({ ...report(true), publications: { ...publications, places } });
+  const open = visit({ ...report(true), publications: { ...publications, places, note: 'Число для тарифа.' } });
   open.start();
   await flush();
   assert.match(open.out.querySelector('.arep-pub').querySelector('table').textContent, /Дзен.*На главной не нашли.*Обсудим отдельно/);
+  assert.match(open.out.querySelector('.arep-pub').textContent, /Обсудим отдельно\s*Число для тарифа\./);
 
   // отчет до этой правки: публикаций в ответе нет
   const old = visit(report(true));

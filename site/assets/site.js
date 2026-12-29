@@ -291,6 +291,7 @@
           tb.appendChild(tr);
         });
         said.appendChild(tb);
+        if (pub.note) said.appendChild(el('p', '', pub.note));
       }
       rep.appendChild(said);
     }

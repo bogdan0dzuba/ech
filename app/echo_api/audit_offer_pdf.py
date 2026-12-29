@@ -9,7 +9,7 @@
 from reportlab.platypus import Paragraph, Spacer  # type: ignore[import-untyped]
 
 from echo_api import audit_sales_pdf as base
-from echo_api.audit_publications import LATER, PER_MONTH, _least, _num, _short, _verdict, places
+from echo_api.audit_publications import LATER, PER_MONTH, TARIFF, _least, _num, _short, _verdict, places
 from echo_api.audit_sales_pdf import BODY, CELL, CELL_B, H1, H2, LEAD, SMALL, _box, _t, _word
 
 ARTICLES = "Статей с датой на сайте за 3 месяца"  # статьи без даты не видны: ноль всегда «не нашли»
@@ -62,7 +62,7 @@ def table(activity: dict | None) -> list:
                          [*rows, ("Всего", "", "+%d публикаций" % (PER_MONTH * sum(z != LATER for _x, _y, z in rows)))]], (0.3, 0.35, 0.35)),
             Spacer(1, 14), *_forecast((activity or {}).get("telegram") or {}), Spacer(1, 6),
             Paragraph("Посещаемость чужого сайта снаружи не видна, поэтому охвата статей здесь нет: покажем его по вашей Метрике после "
-                      "подключения. Число указано для тарифа на 30 статей в месяц: анонс каждой статьи выходит в каналы, которые вы подключите.", SMALL)]
+                      "подключения. " + TARIFF, SMALL)]
 
 
 def _site(counts: dict, checked: int) -> str:

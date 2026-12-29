@@ -3082,7 +3082,7 @@ GA4: текущий день;
   `/api/site/article-visits` поддержке закрыт), запись 403 `support_read_only`, остальное 403 `support_forbidden`, `/api/admin/*` 403 `support_mode`
   PR: 241
 - **GET /api/audit/reports, GET /api/audit/reports/{id}, GET /api/audit/reports/{id}/pdf**
-  Что делает: отчеты бесплатного аудита клиента (Issue #203, раздел 4а, решение 70): список (`id`, `domain`, `domain_display`, `status`, `site_status`, `created_at`, `checked_at`, `claimed_at`, `totals` или null), полный отчет (вид `view()` посетителя: `locked`, `preview`, `full` только после заявки, `error`, `poll_after_ms`, `lead: {open}`;
+  Что делает: отчеты бесплатного аудита клиента (Issue #203, раздел 4а, решение 70): список (`id`, `domain`, `domain_display`, `status`, `site_status`, `created_at`, `checked_at`, `claimed_at`, `totals` или null), полный отчет (вид `view()` посетителя: `locked`, `preview`, `full` только после заявки, `error`, `poll_after_ms`, `lead: {open}`, `publications`;
   без `key` и данных заявки;
   `pdf_url` ведет на этот же `/api/audit`) и PDF (до заявки только треть).
   Читает любой участник клиента;

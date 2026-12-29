@@ -343,10 +343,10 @@ def test_handoff_journal_and_not_owner(web, db, gw):
 
 def test_handoff_refused_under_full_service_hold(web, db, monkeypatch):
     site(web)
-    monkeypatch.setattr(service_hold, "is_held", lambda *a, **k: True)
-    r = web.put(URL + "/handoff", json={"mode": "agent"}, headers=H)
+    with monkeypatch.context() as held:
+        held.setattr(service_hold, "is_held", lambda *a, **k: True)
+        r = web.put(URL + "/handoff", json={"mode": "agent"}, headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "service_hold"})
-    monkeypatch.undo()
     assert state(web)["handoff"] is None
 
 

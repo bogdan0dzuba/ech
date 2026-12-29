@@ -3,7 +3,8 @@
 
 В закрытом репозитории содержимого:
   wordstat-clients.txt                     кому разрешен замер: строка `<slug> once`, `<slug> auto` или `<slug> off`, общая
-                                           строка `* auto` для всех остальных клиентов с брифом (docs/CONTENT-REPO.md, 6б)
+                                           строка `* auto` для всех остальных клиентов с брифом (docs/CONTENT-REPO.md, 6б).
+                                           Клиента, которого не обслуживаем (service_off), не берет ни одна строка
   content/<slug>/wordstat/seeds.txt        фразы, до 30: по одной на строку, регион строкой `# region=Россия`. Файл это
                                            заказ одного замера; те же фразы снова: строка `# замер=ГГГГ-ММ-ДД`
   content/<slug>/wordstat/<дата>[-N].tsv   снимок: до 300 запросов Яндекса на каждую фразу с числом показов за 30 дней
@@ -43,6 +44,7 @@ RUN_SEEDS = 60  # на запуск, как KEYS_MAX_SEEDS в api/seo/integratio
 MAX_WORDS = 7  # длиннее Вордстат не принимает
 MAX_FILE = 900_000  # байтов в снимке; что не влезло, отбрасывается с самых редких запросов
 KEYS_PER_TOPIC = 8
+OFF_FILE = "improve-tasks.json"  # как app/echo_api/content_input.IMPROVE: там сервер пишет признак остановки
 FRESH_DAYS = 28  # снимок моложе: новый замер не нужен, а клиенту по общей строке и не разрешен
 AUTHOR = ("Echo AI wordstat-keys", "wordstat-keys@users.noreply.github.com")
 
@@ -58,8 +60,21 @@ def _measurable(cdir: Path) -> bool:
         and not brief.is_symlink() and brief.is_file() and brief.stat().st_size > 0
 
 
-def allowed(repo: Path) -> dict:
-    """{slug: режим} из wordstat-clients.txt: once и auto по своей строке, `*` по общей. Нет файла: замер никому не разрешен."""
+def service_off(cdir: Path) -> bool:
+    """Сервер сообщил каналом входа, что клиента не обслуживаем (остановка или заявка на удаление, #1856). Снимается тем же
+    каналом. Нет файла или он не читается: обслуживаем."""
+    path = cdir / OFF_FILE
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("service_off") is True
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return False
+
+
+def allowed(repo: Path, served_only: bool = True) -> dict:
+    """{slug: режим} из wordstat-clients.txt: once и auto по своей строке, `*` по общей. Нет файла: замер никому не разрешен.
+    Клиентов с service_off здесь нет; served_only=False оставляет их: уже оплаченные числа доставка статей не снимает."""
     path = repo / "wordstat-clients.txt"
     if path.is_symlink() or not path.is_file():
         return {}
@@ -77,7 +92,8 @@ def allowed(repo: Path) -> dict:
         for cdir in content.iterdir():
             if cdir.name not in out and _measurable(cdir):
                 out[cdir.name] = "*"
-    return {slug: mode for slug, mode in out.items() if mode != "off"}
+    return {slug: mode for slug, mode in out.items()
+            if mode != "off" and not (served_only and service_off(content / slug))}
 
 
 def parse_seeds(text: str) -> tuple[str, list[str], list[str]]:

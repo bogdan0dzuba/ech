@@ -94,7 +94,7 @@ def entries(files: list[str]) -> list[str]:
 def measured_slugs(root: Path) -> set[str]:
     import wordstat_keys as wk
     try:
-        return set(wk.allowed(root))
+        return set(wk.allowed(root, served_only=False))
     except (wk.Refuse, OSError, ValueError):
         return set()  # список с ошибкой: чисел нет ни у кого, доставка статей идет
 

@@ -94,6 +94,7 @@ from echo_api import (
     client_analysis,
     company_profile_service,
     job_health,
+    lead_goals,
     page_watch,
     page_watch_gate,
     repo_access,
@@ -361,13 +362,18 @@ def _share(part: int, whole: int) -> str:
     return "low" if part * 10 < whole else "some" if part * 2 < whole else "most"
 
 
-def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None) -> dict:
+# почему у заявок не выбраны цели (lead_goals.state): человек намеренно оставил пусто; целей в счетчике нет; есть, но
+# однозначных нет. Иначе not_checked: сборщик еще не читал цели этого счетчика
+LEADS_WHY = {lead_goals.DECLINED: "by_human", lead_goals.NO_GOALS: "no_goals", lead_goals.UNCLEAR: "unclear"}
+
+
+def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None, why: str = "not_checked") -> dict:
     """Одна строка сводки: статус как у клиента плюс даты и итог попытки. Значения показателей не читаются.
 
     Источники Google (решение 110, п. 4) печатаются не шире, чем видит поддержка (`hide_google_numbers`): статус и
     причина после этого правила, без счета показателей, даты и периода данных Google; итог попытки только `done` или
     код сбоя (факт «Google не вернул строк» и `no_rows` скрыты). Время попытки наше: оно показывает, что сборщик
-    ходил."""
+    ходил. why: почему не выбраны цели-заявки (LEADS_WHY), без номеров и названий целей."""
     if built is None:
         return {"key": key, "status": "other", "reason": "not_built"}
     google = key in sh.GOOGLE_KEYS
@@ -397,7 +403,7 @@ def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | N
                          else "differ" if with_robots != without else "same")
         lead = next((i for i in items if i.get("key") == "leads"), None)
         out["leads"] = ("-" if lead is None else "ok" if lead.get("value") is not None
-                        else "not_chosen" if lead.get("text") == sh.LEADS_NOT_CHOSEN else "no_data")
+                        else "not_chosen:" + why if lead.get("text") == sh.LEADS_NOT_CHOSEN else "no_data")
     if key == "sitemap":
         out["attempt"] = _moment(wm.attempted_at) if wm else "-"
         out["result"] = _code(wm.submit_status, SITEMAP_SENT) if wm else "-"
@@ -435,8 +441,9 @@ def client_view(db: Session, number: int, client: Client) -> dict:
         "google": dict(_connection(google), gsc=_yes(go.GSC_SCOPE in granted), ga4=_yes(go.GA4_SCOPE in granted)),
         "groups": [],
     }
+    why = LEADS_WHY.get(lead_goals.state(site) or "", "not_checked")
     for group, keys in GROUPS:
-        out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
+        out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm, why) for k in keys]))
     out["report"] = _report(db, client.id)
     out["month_report"] = _month_report(db, client.id)
     out["publish"] = _publish(db, client.id, site)

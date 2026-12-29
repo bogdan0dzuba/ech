@@ -5,7 +5,7 @@
 ведет и показывает счета из only.
 
 Revision ID: 0184
-Revises: 0182
+Revises: 0183
 """
 from typing import Sequence, Union
 
@@ -14,7 +14,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0184'
-down_revision: Union[str, Sequence[str], None] = '0182'
+down_revision: Union[str, Sequence[str], None] = '0183'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

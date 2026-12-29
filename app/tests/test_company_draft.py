@@ -591,3 +591,17 @@ def test_removal_of_unconfirmed_value_leaves_brief_even_if_text_is_there():
     _out, texts = cd.accept(data, {"regions": "Пермь"}, [{"id": "c", "field": "regions", "action": "remove",
                                                          "item_id": "r", "old_text": "Пермь"}], version=2)
     assert texts["regions"] == "Пермь"
+
+
+@pytest.mark.parametrize("old,brief_text", [
+    # блок из двух строк внутри чужой строки: чужие условия к новой цене не приписываются
+    ("Монтаж от 900 руб\nМонтаж от 1 500", "Монтаж от 900 руб\nМонтаж от 1 500 000 руб под ключ"),
+    (PRICE_OLD, PRICE_OLD + "\n" + PRICE_NEW),  # новое уже вписано: вторым не дублируется
+])
+def test_unlinked_replace_never_eats_or_doubles_lines(old, brief_text):
+    data = {"fields": {"price_note": [_it("p", old, "found", ctext=None)]}}
+    _out, texts = cd.accept(data, {"price_note": brief_text}, [{"id": "c", "field": "price_note", "action": "replace",
+                                                               "item_id": "p", "old_text": old,
+                                                               "new_text": PRICE_NEW}], version=2)
+    expect = brief_text if PRICE_NEW in brief_text else brief_text + "\n" + PRICE_NEW
+    assert texts["price_note"] == expect

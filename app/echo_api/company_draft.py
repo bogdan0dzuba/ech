@@ -583,8 +583,10 @@ def accept(data: dict, current: dict, changes, *, version: int, origin: str = ""
             raise StaleChange(c.get("id"))  # основание предложения не то, на котором оно строилось
         old = confirmed_text(target) if target is not None else c.get("old_text")
         new = c.get("new_text") or ""
-        if old is None and c["action"] == "replace" and in_text(field, text_, c.get("old_text")):
-            old = c["old_text"]  # связи с целью нет, а тот же текст в анкете есть: замена, а не второе значение
+        was = c.get("old_text") or ""
+        if (old is None and c["action"] == "replace" and "\n" not in was  # блок из строк искался бы внутри чужих
+                and in_text(field, text_, was) and not in_text(field, text_, new)):
+            old = was  # связи с целью нет, а тот же текст в анкете есть: замена, а не второе значение
         try:
             if c["action"] == "add":
                 texts[field] = change_text(field, text_, "add", None, new, origin)

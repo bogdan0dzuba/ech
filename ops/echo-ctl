@@ -1813,6 +1813,7 @@ case "$cmd" in
     # Пробелы внутри значения допустимы (например «111, 222»): строка переносится как есть, systemd читает ее так же. Журнал Actions
     # публичный: имена не ECHO_* в выводе не печатаются, в том числе в отказах.
     kept=(); hidden=0; dropped=0; ghkey=""; ghnote=""
+    split=0; if gh_key_split; then split=1; fi   # один ответ на всю команду: отметка обновления может появиться посреди нее, и ключ не попал бы ни в один файл
     if [[ -e $ETC/api.env || -L $ETC/api.env ]]; then
       [[ -f $ETC/api.env && ! -L $ETC/api.env ]] || die "api.env не обычный файл (api.env не изменен)"
       [[ $(LC_ALL=C tr -cd '\000\r' < "$ETC/api.env" | wc -c) -eq 0 ]] || die "в api.env символ NUL или CR (api.env не изменен)"
@@ -1833,12 +1834,12 @@ case "$cmd" in
         [[ "$allowed" != *" $n "* ]] || continue   # значение из secrets.env (выше)
         if [[ "$n" == WORDSTAT_* || "$n" == YANDEX_SEARCH_* ]]; then dropped=$((dropped + 1)); continue; fi   # решения 30, 1049: платные ключи службам не передаются
         [[ -z "${old[$n]:-}" ]] || die "api.env, строка $lno ($shown): имя повторяется (api.env не изменен)"
-        if [[ "$n" == "$GH_KEY_NAME" ]]; then ghkey=$v; if gh_key_split; then old[$n]=1; continue; fi; fi   # ниже ключ уйдет в github-app.env
+        if [[ "$n" == "$GH_KEY_NAME" ]]; then ghkey=$v; if (( split )); then old[$n]=1; continue; fi; fi   # ниже ключ уйдет в github-app.env
         old[$n]=1; printf '%s=%s\n' "$n" "$v" >> "$tmp" || die "временный файл не записан (место на диске?), api.env не изменен"
         if [[ "$shown" == "$n" ]]; then kept+=("$n"); else hidden=$((hidden + 1)); fi
       done < "$ETC/api.env"
     fi
-    if gh_key_split; then
+    if (( split )); then
       if [[ -n "$ghkey" ]]; then gh_key_put "$ghkey"; ghnote="; ключ GitHub App перенесен из api.env в github-app.env"; fi
     elif [[ -z "$ghkey" ]]; then   # unit-файлы вернули прежние или могут вернуть: ключ возвращается туда, где они его читают
       ghkey=$(gh_key_file) || die "github-app.env не из одной верной строки $GH_KEY_NAME (api.env не изменен; запишите ключ заново: gh-app-key)"

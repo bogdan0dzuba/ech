@@ -288,6 +288,17 @@ sync_env >/dev/null && in_api && [[ ! -e $GF ]] || fail "sync-env перенес
 printf 'A=1\n' > "$ETC/api.env"; printf '%s\n' "$GL" > "$GF"
 sync_env >/dev/null && grep -qxF "$GL" "$ETC/api.env" || fail "sync-env не вернул ключ во время обновления сервера"
 mv "$SYSUPDATE_INPROGRESS" "$T/inprogress.done"; mv "$GF" "$T/gf.done"
+# ответ gh_key_split меняется посреди команды (началось обновление сервера, не запустился grep): ключ все равно остается в одном из файлов
+eval "real_$(declare -f gh_key_split)"
+for flip in 1 0; do   # какой ответ приходит со второго вопроса
+  new_units; : > "$T/asked"; printf 'A=1\n%s\nB=2\n' "$GL" > "$ETC/api.env"; printf 'ECHO_GH_APP_PRIVATE_KEY_B64=%s\n' "$KEYOLD" > "$GF"
+  (( flip )) || sed -i '/github-app\.env/d' "$UNIT_DIR/echo-api.service"
+  ( gh_key_split() { [[ ! -s $T/asked ]] || return "$flip"; echo x >> "$T/asked"; real_gh_key_split; }; sync_env ) >/dev/null || fail "sync-env при смене ответа gh_key_split ($flip)"
+  [[ -s $T/asked ]] || fail "gh_key_split не вызывался"
+  if (( flip )); then [[ "$(cat "$GF")" == "$GL" ]] && ! in_api || fail "ключ потерян: ответ gh_key_split сменился на отказ посреди sync-env"
+  else grep -qxF "$GL" "$ETC/api.env" || fail "ключ потерян: ответ gh_key_split сменился на согласие посреди sync-env"; fi
+done
+mv "$GF" "$T/gf.done"
 # все службы новые: перенос, прочие строки на месте, повтор ничего не меняет, значение не печатается
 new_units; : > "$T/chown"; : > "$logf"
 printf '%s%s\nOTHER_ROOT_X=val1\n' "$GUARD" "$GL" > "$ETC/api.env"

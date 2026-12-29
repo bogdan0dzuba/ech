@@ -126,6 +126,8 @@ SCREEN_SENSITIVE = frozenset({
     "planmonth",
     # способы входа (пароль, отвязка) и сеансы в настройках (решение 900)
     "loginmethodscard", "sessionscard", "startpage",
+    # вопрос о письмах на «Обзоре»: согласие клиента (Issue #626)
+    "mailquestion",
     # «О компании» с автозаполнением: подтверждение пишет анкету, автосохранение черновика (решение 935, пакет П3)
     "companyprofile", "usecompanydraft",
     # смена аккаунта в браузере (docs/ACCOUNT-SWITCH.md): переключение и выход из всех аккаунтов

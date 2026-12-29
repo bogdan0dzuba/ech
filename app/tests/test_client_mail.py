@@ -697,7 +697,7 @@ def test_answer_to_the_question_is_remembered_either_way(db, gw, report_mail, ye
     [row] = db.scalars(select(AuditLog).where(AuditLog.action == "notify.mail")).all()
     assert row.detail["on"] is yes and row.detail["reports_on"] is yes
     assert web.put("/api/notify/mail", json={"on": yes, "reports_on": yes}, headers=HEADERS).status_code == 200
-    assert len(db.scalars(select(AuditLog).where(AuditLog.action == "notify.mail")).all()) == 1  # повтор без новой записи
+    [_] = db.scalars(select(AuditLog).where(AuditLog.action == "notify.mail")).all()  # повтор без новой записи
 
 
 @pytest.mark.parametrize("reason", ["db_identity_changed", "run_gap"])
@@ -723,3 +723,12 @@ def test_hold_in_the_middle_of_a_pass_stops_the_next_letter(db):
         restore_hold(db, "manual")
 
     assert go(send)["sent"] == 1 and len(box.sent) == 1
+
+
+@pytest.mark.parametrize("mark", ["mail_notify", "mail_reports"])
+def test_one_earlier_choice_is_enough_not_to_ask(db, gw, mark):
+    """Кто уже выбрал хоть одну отметку в «Уведомлениях», вопроса при регистрации не видит."""
+    web = web_user(gw, "u1", "ivan")
+    setattr(db.scalar(select(Membership)), mark, False)
+    db.commit()
+    assert web.get("/api/notify/mail").json()["asked"] is True

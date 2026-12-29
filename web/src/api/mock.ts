@@ -4242,7 +4242,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (d.content_sha256 !== a.content_sha256) throw new ApiRequestError("stale_version", 409);
       if (a.status === "withdrawn") throw new ApiRequestError("withdrawn", 409);
       if (a.status !== "in_review") throw new ApiRequestError("not_decidable", 409);
-      if (d.decision === "approve") a.status = "approved";
+      if (d.decision === "approve") {
+        a.status = "approved";
+        a.publish_target ??= { ready: true, kind: "wordpress", reason: null };
+      }
       else if (d.decision === "request_revision") {
         a.status = "revision_requested";
         a.client_comment = d.comment;

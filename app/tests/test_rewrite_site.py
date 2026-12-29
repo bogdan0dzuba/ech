@@ -4,15 +4,17 @@ import json
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from test_article_announcements_api import URL, packet
-from test_crosspost import World, article
+from test_crosspost import World, approve, article
 from test_draft_rewrite import HEADERS, PRICE, Chat, sample  # noqa: F401
 from test_publisher import T0
 
-from echo_api.models import Article, ArticleMedia, Brief, DraftVersion, Publication, now
-from echo_api.publishing import content, prices, publisher, rewrite, rewrite_site, service_publication
+from echo_api.models import Article, ArticleMedia, ArticleVariant, Brief, DraftVersion, Publication, now
+from echo_api.notify import digest
+from echo_api.publishing import content, crosspost, prices, publisher, rewrite, rewrite_site, service_publication
 from echo_api.publishing.mdrender import render_markdown
+from echo_api.publishing.repo_format import MAX_MD_QUOTES
 
 P = "Высоту верхних шкафов считают от столешницы, а не от пола. Проверьте это до заказа техники. "
 MD = "\n\n".join(["## Как мерить", P * 4, "- пол\n- стена", "| Шкаф | Высота |\n|---|---|\n| верхний | 72 см |",
@@ -237,7 +239,12 @@ def test_new_file_from_the_repository(site, db, status, withdrawn, kept):
     ({"2": P * 4 + " Пишите КОНТАКТ1"}, "", "article_link"),
     ({"6": P * 5}, "", "article_link"), ({"6": P * 5 + "[b][q]\n\n[q]: /zakaz"}, "", "article_link"),
     ({"2": P * 4 + "[b][q]\n\n[q]: /zakaz"}, "", "article_link"), ({"2": P * 4 + "нев\u200bидимка"}, "", "format"),
-    ({"2": P * 4 + "![x](01.media/a.png)"}, "", "article_link")])
+    ({"2": P * 4 + "![x](01.media/a.png)"}, "", "article_link"),
+    ({"2": P * 4 + " Скидка всем до конца месяца."}, "", "price"),
+    ({"2": P * 4 + "\n\n- [q]: /zakaz\n\n[b][q]"}, "", "article_link"),
+    ({"2": P * 4 + "\n\n> # Заголовок"}, "", "format"), ({}, "**Высота** шкафов", "format"),
+    ({}, "Высота <шкафов>", "format"), ({"2": P * 100}, "", "length"), ({"2": "а" * 24_000}, "", "length"),
+    ({"2": P * 4 + "\n\n" + ">" * (MAX_MD_QUOTES + 1) + " глубоко"}, "", "length")])
 def test_answer_is_checked(site, db, blocks, title, code):
     web, _, aid = site
     chat = Chat(reply(blocks, title))
@@ -259,6 +266,167 @@ def test_published_article_is_not_touched(site, db):
     db.commit()
     assert card(web, aid)["site_draft"] is None
     assert ask(web, aid, Chat(SHORT)).json() == {"error": "not_decidable"}
+
+
+def posts(web, aid):
+    return [(a["channel"], a["state"], a["body"], a["draft"]["edited"]) for a in card(web, aid)["announcements"]]
+
+
+def test_posts_keep_their_text_when_the_article_changes(site, db):
+    web, _, aid = site
+    db.query(Publication).filter(Publication.channel != "site").delete()
+    db.query(ArticleVariant).delete()
+    db.commit()
+    before = posts(web, aid)
+    assert before and before[0][:2] == ("tg", "planned") and "Где мерить высоту" not in before[0][2]
+    got = ask(web, aid, Chat(SHORT)).json()
+    assert got["title"] == "Где мерить высоту шкафов" and posts(web, aid) == before
+    first = got["site_draft"]["versions"][0]["id"]
+    web.put(f"{URL}/{aid}/announcements/site/version", json={"id": first}, headers=HEADERS)
+    assert posts(web, aid) == before
+    db.expire_all()
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.channel == "tg"))
+    assert (var.origin, var.approved_sha256, var.edited_at) == ("auto", None, None)
+
+
+def test_kept_post_goes_by_itself_after_the_article(db):
+    w = World(db)
+    w.allow()
+    aid = article(db, w.cid)
+    art = db.get(Article, aid)
+    text = crosspost.draft_body(db, art, "tg")
+    crosspost.keep_texts(db, art, w.clock())
+    crosspost.keep_texts(db, art, w.clock())
+    art.title, art.body_md, art.content_sha256 = "Новый заголовок", "Новый текст. " * 40, "f" * 64
+    art.status, art.approved_sha256 = "in_review", None
+    db.commit()
+    w.run(times=3)
+    assert w.site.calls == 0 == w.tg_platform.calls
+    approve(db, w.cid, aid)
+    w.run(times=6)
+    assert w.site.calls == 1 and w.tg_platform.calls == 1 and w.tg_row(aid).status == "published"
+    assert w.tg.items[0].body.split("\n")[0] == text.split("\n")[0] and "Новый" not in w.tg.items[0].body
+    assert db.scalar(select(func.count()).select_from(ArticleVariant)) == 1
+
+
+def test_kept_post_leaves_with_the_channel_permission(db):
+    w = World(db)
+    user = w.allow()
+    aid = article(db, w.cid)
+    crosspost.keep_texts(db, db.get(Article, aid), w.clock())
+    crosspost.revoke(db, w.cid, "tg", user_id=user, now=w.clock())
+    db.commit()
+    w.run(times=6)
+    assert w.site.calls == 1 and w.tg_platform.calls == 0 and w.tg_row(aid) is None
+
+
+PRICED = MD + "\n\nЗамер стоит 5 000 руб., доставка 2 000 руб. Гарантия 25 месяцев."
+
+
+@pytest.mark.parametrize("text,code", [("Замер стоит 72 000 руб.", "price"), ("Замер стоит 25 000 руб.", "price"),
+                                       ("Замер стоит 25 000 ₽.", "price"), ("Замер стоит 5.000 руб.", None),
+                                       ("Замер стоит 5000 ₽, доставка 2 000 рублей.", None)])
+def test_sums_are_compared_whole(site, db, text, code):
+    web, client, aid = site
+    content.import_article(db, client.id, file(PRICED), now=T0)
+    db.commit()
+    r = ask(web, aid, Chat(reply({"8": text})))
+    assert r.json().get("error") == (code and "rewrite_" + code), r.text
+
+
+@pytest.mark.parametrize("body", [PRICED.replace("5 000", "7 000"), PRICED])
+def test_article_goes_out_after_the_price_changed(db, monkeypatch, body):
+    monkeypatch.setattr(rewrite, "available", lambda *a: True)
+    w = World(db)
+    user = w.allow()
+    brief = Brief(client_id=w.cid, data={"price_note": "Замер 5 000 руб."})
+    db.add(brief)
+    db.flush()
+    aid = content.import_article(db, w.cid, file(PRICED), now=w.clock()).article_id
+    db.commit()
+    job = rewrite.start(db, art_of(db, aid), "site", "Короче", PRICE, user_id=user, now=w.clock())
+    got = rewrite.Outcome(rewrite_site._merge(SHORT, job.old), "", None, 200)
+    assert rewrite.finish(db, art_of(db, aid), job, got, user_id=user, now=w.clock()) is None
+    db.get(Brief, w.cid).data = {"price_note": "Замер 7 000 руб."}
+    db.commit()
+    for _ in range(3):
+        content.import_article(db, w.cid, file(body), now=w.clock())
+        db.commit()
+        assert body == PRICED or art_of(db, aid).body_md == body  # исправленный файл принят сразу
+        assert db.scalar(select(Article.id).where(service_publication.acceptable())) is None  # решает клиент
+        sha = art_of(db, aid).content_sha256
+        content.approve_article(db, w.cid, aid, sha, user_id=user, role="client", now=w.clock())
+        db.commit()
+        w.run(times=2)
+    assert w.site.calls == 1 and art_of(db, aid).body_md == body
+
+
+def test_text_of_the_team_stays_among_the_versions(site, db):
+    web, client, aid = site
+    ask(web, aid, Chat(SHORT))
+    db.execute(update(Article).values(status="revision_requested"))
+    db.commit()
+    team = MD + "\n\nПоправили по вашей просьбе."
+    content.import_article(db, client.id, file(team), now=T0)
+    db.commit()
+    versions = ask(web, aid, Chat(reply({"8": "Другое."}))).json()["site_draft"]["versions"]
+    assert [v["ask"] for v in versions] == ["", "Сделайте начало короче", "", "Сделайте начало короче"]
+    web.put(f"{URL}/{aid}/announcements/site/version", json={"id": versions[2]["id"]}, headers=HEADERS)
+    assert art_of(db, aid).body_md == team
+
+
+def test_same_file_returns_the_withdrawn_text_of_the_client(site, db):
+    web, client, aid = site
+    ask(web, aid, Chat(SHORT))
+    content.withdraw_article(db, client.id, art_of(db, aid).slug, now=T0)
+    db.commit()
+    assert content.import_article(db, client.id, file(), now=T0).status == "readmitted"
+    db.commit()
+    art = art_of(db, aid)
+    assert art.title == "Где мерить высоту шкафов" and art.body_md != MD and art.withdrawn_at is None
+
+
+def test_other_file_after_the_edited_article_is_published(site, db):
+    web, client, aid = site
+    ask(web, aid, Chat(SHORT))
+    db.execute(update(Publication).where(Publication.channel == "site").values(status="published"))
+    db.commit()
+    got = content.import_article(db, client.id, file(MD + "\n\nЕще."), now=T0)
+    assert (got.status, got.reason) == ("refused", "article_published") and "Еще." not in art_of(db, aid).body_md
+
+
+def test_digest_does_not_call_the_edit_a_new_article(site, db):
+    web, client, aid = site
+    before = [r[:2] for r in digest.awaiting_articles(db, client.id, now())]
+    ask(web, aid, Chat(SHORT))
+    assert before and [r[:2] for r in digest.awaiting_articles(db, client.id, now())] == before
+
+
+def test_money_is_reserved_for_the_long_answer(site, db):
+    web, _, aid = site
+    held = []
+    chat = Chat(SHORT)
+    ask(web, aid, lambda *a: held.append(db.scalar(select(DraftVersion.cost_kop).where(
+        DraftVersion.status == "working"))) or chat(*a))
+    assert held[0] >= 2 * PRICE.quote(len(MD), rewrite_site.MAX_TOKENS)
+
+
+def test_repeated_link_is_not_lost(site, db):
+    web, _, aid = site
+    body = MD.replace("## Где ошибаются", P + "[Правила](https://example.org/rules)\n\n## Где ошибаются")
+    content.import_article(db, db.get(Article, aid).client_id, file(body), now=T0)
+    db.commit()
+    assert ask(web, aid, Chat(reply({"5": P}))).json() == {"error": "rewrite_article_link"}
+
+
+def test_article_history_names_the_change_of_the_article_only(site, db):
+    web, _, aid = site
+    from test_draft_rewrite import ask as post
+    kinds = lambda: [h["kind"] for h in web.get(f"{URL}/{aid}/card").json()["history"]]  # noqa: E731
+    post(web, aid, Chat())
+    assert "draft_rewritten" not in kinds()
+    ask(web, aid, Chat(SHORT))
+    assert kinds().count("draft_rewritten") == 1
 
 
 def test_article_and_posts_share_the_limit_and_do_not_mix(site, db):

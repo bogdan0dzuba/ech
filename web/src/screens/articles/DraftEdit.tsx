@@ -72,7 +72,7 @@ export function useDraftAct(words: Record<string, string>, onDone: (a: ArticleDe
 }
 
 /** Черновик одного канала: попросить изменить, вернуть прежнюю версию, утвердить. Не трогали: пост выходит сам.
- * Статью на сайте (channel site) утверждает блок «Ваше решение», auto: без правок она выйдет сама. */
+ * Статью на сайте (channel site) утверждает блок «Ваше решение», auto: она выйдет без человека. */
 export function DraftEdit({ articleId, channel, d, auto = true, busy, act }: {
   articleId: string; channel: string; d: PostDraft; auto?: boolean; busy: boolean;
   act: (run: () => Promise<ArticleDetail>, done: string) => Promise<boolean>;
@@ -114,7 +114,7 @@ export function DraftEdit({ articleId, channel, d, auto = true, busy, act }: {
       )}
       {d.approved && (
         <div className="row">
-          <span>Текст утвержден, {it} выйдет {site ? "сама" : "сам"}.</span>
+          <span>Текст утвержден{auto ? `, ${it} выйдет ${site ? "сама" : "сам"}` : ""}.</span>
           {!site && <button type="button" className="btn ghost" disabled={busy} onClick={() => void act(() => api.approveDraft(articleId, channel, { sha: d.sha ?? "", on: false }), "Пост подождет вас")}>Отменить</button>}
         </div>
       )}

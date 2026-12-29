@@ -63,6 +63,9 @@ def acceptable():
     # согласие человека: дальше решает он. Принятое системой повторно не принимаем, только новый текст
     decided = select(AuditLog.id).where(log, or_(
         AuditLog.action.in_(DECIDED),
+        # клиент переделывал текст статьи сам (publishing/rewrite_site.py): и следующий файл выпускает он
+        and_(AuditLog.action.in_(("draft_rewritten", "draft_version_chosen")),
+             AuditLog.detail["channel"].as_string() == "site"),
         and_(AuditLog.action == "article_approved", AuditLog.actor_role != "system"),
         and_(AuditLog.action == ACTION, AuditLog.detail["sha"].as_string() == Article.content_sha256,
              ~only_price)))

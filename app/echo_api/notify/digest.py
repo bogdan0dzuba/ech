@@ -96,7 +96,7 @@ def awaiting_articles(db: Session, client_id, moment: datetime) -> list:
     begun = select(Publication.article_id).where(Publication.client_id == client_id,
                                                  Publication.status.in_(content.STARTED))
     return list(db.execute(
-        # версия по файлу: своя переделка статьи клиенту не новость, второго письма о ней нет
+        # версия по файлу: о своей переделке письма клиенту нет; сменился файл в репозитории, письмо придет еще раз
         select(Article.id, content.file_sha().label("content_sha256"), Article.title)
         .where(Article.client_id == client_id, Article.status == "in_review", Article.withdrawn_at.is_(None),
                Article.approved_sha256.is_(None) | (Article.approved_sha256 != Article.content_sha256),

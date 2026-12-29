@@ -172,6 +172,9 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
   );
 }
 
+/** Статья выйдет без человека: решение не нужно, место для нее готово, ничего не держит. Обещаем только тогда. */
+const goesAlone = (a: ArticleDetail) => !needsDecision(a) && a.publish_target?.ready === true && !a.stopped;
+
 /** Переделка текста статьи на сайте. Посты соцсетей меняются в своих вкладках. */
 function SiteDraft({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
   const { busy, error, act } = useDraftAct(SITE_ERROR, onDone, onStale);
@@ -180,7 +183,7 @@ function SiteDraft({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Artic
   return (
     <section className="card stack" aria-label="Текст на сайте">
       {error && <Banner kind="crit">{error}</Banner>}
-      <DraftEdit articleId={a.id} channel="site" d={d} auto={!!a.auto_accept || a.status !== "in_review"} busy={busy} act={act} />
+      <DraftEdit articleId={a.id} channel="site" d={d} auto={goesAlone(a)} busy={busy} act={act} />
     </section>
   );
 }
@@ -290,7 +293,7 @@ export default function ArticleView() {
       {posts.length > 0 && (
         <>
           <ScrollTabs items={tabs} value={tab} onChange={pick} label="Каналы" idPrefix="ch" />
-          {editsDrafts(me) && <p className="small muted">В каждом канале свой текст. Меняете один, остальные остаются прежними.</p>}
+          {editsDrafts(me) && <p className="small muted">В каждом канале свой текст. Меняете один, остальные остаются прежними. Исправили ошибку в одном, проверьте и другие.</p>}
         </>
       )}
       <div className="stack" {...panel("site")}>

@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../../api/context";
 import { createMockApi } from "../../api/mock";
-import { ApiRequestError, type Api, type ArticleDetail } from "../../api/types";
+import { ApiRequestError, type Api, type ArticleDetail, type PostDraft, type PublishTarget } from "../../api/types";
 import { SessionProvider, useSession } from "../../auth/session";
 import ArticleView from "../ArticleView";
 import { SITE_ERROR } from "./DraftEdit";
@@ -32,6 +32,8 @@ const ask = async (panel: HTMLElement, text: string) => {
   await userEvent.click(within(panel).getByRole("button", { name: "Переделать текст" }));
   await within(panel).findByText("Версия 2 из 2", {}, { timeout: 3000 });
 };
+const PLACE: PublishTarget = { ready: true, kind: "wordpress", reason: null };
+const DRAFT: PostDraft = { sha: "s", edited: false, approved: false, can_rewrite: true, left: 30, busy: false, versions: [] };
 const REWRITTEN = /переписанный по вашей просьбе/;
 
 describe("каналы статьи", () => {
@@ -118,12 +120,27 @@ describe("каналы статьи", () => {
   });
 
   it("само выйдет: сказано, что делать ничего не нужно; ждет решения: не сказано", async () => {
-    setup(only({ auto_accept: true }));
+    setup(only({ auto_accept: true, publish_target: PLACE }));
     expect(await screen.findByText("Если все нравится, ничего делать не нужно: статья выйдет сама.")).toBeTruthy();
     cleanup();
     setup(only({ auto_accept: false }));
     await screen.findByLabelText("Что изменить в тексте");
     expect(screen.queryByText(/ничего делать не нужно/)).toBeNull();
+  });
+
+  it.each<[string, Partial<ArticleDetail>]>([
+    ["блог не подключен", { publish_target: { ready: false, kind: "wordpress", reason: "no_access" } }],
+    ["статью ставит клиент", { publish_target: { ready: false, kind: "repo", reason: "manual_section" } }],
+    ["ручная публикация", { publish_target: null }],
+    ["выпуск остановлен", { publish_target: PLACE, stopped: "place" }],
+  ])("%s: не обещаем, что статья выйдет сама", async (_, patch) => {
+    for (const approved of [false, true]) {
+      setup(only({ status: "approved", ...patch, site_draft: { ...DRAFT, edited: approved, approved } }));
+      expect(await screen.findByLabelText("Что изменить в тексте")).toBeTruthy();
+      expect(screen.queryByText(/статья выйдет сама/)).toBeNull();
+      expect(screen.queryByText("Текст утвержден.") !== null).toBe(approved);
+      cleanup();
+    }
   });
 
   it.each([[null], [undefined]])("статья вышла или сервер прежний (%s): переделки статьи нет", async (site_draft) => {

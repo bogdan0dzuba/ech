@@ -361,18 +361,38 @@ def new_words(text: str, old: str) -> str:
     return " ".join(set(text.split()) - set(old.split()))
 
 
+def joined(text: str) -> str:
+    """«72 000» и «72.000» одним числом: по группам цифр чужая сумма похожа на свою."""
+    return re.sub(r"(?<=\d)[ \u00a0\u202f\u2009.,](?=\d{3}(?!\d))", "", text)
+
+
+def sums(money: re.Pattern, text: str) -> set[str]:
+    """Суммы целиком: правило money видит только цифру рядом с валютой."""
+    text, out = joined(text).lower(), set()
+    for m in money.finditer(text):
+        start, end = m.span()
+        while start and text[start].isdigit() and (text[start - 1].isdigit() or text[start - 1] in ".,"
+                                                   and start > 1 and text[start - 2].isdigit()):
+            start -= 1 if text[start - 1].isdigit() else 2
+        while text[end - 1].isdigit() and end < len(text) and text[end].isdigit():
+            end += 1
+        said = re.sub(r"[\s\u00a0\u202f]+", "", text[start:end])
+        out.add(re.sub(r"(?<=\d)(?:₽|руб|р\.?)$", "руб", said))
+    return out
+
+
 def shared_problems(text: str, job: Job, ads: list, money: re.Pattern) -> list[str]:
     """Правила, общие для поста и статьи: реклама, цена, обещание, число, запрет клиента, личные данные."""
     out = []
     plain, old = text.replace("**", ""), job.old.replace("**", "")
     if any(_said(rule, plain) - _said(rule, old) for rule in ads):
         out.append("ad")
-    if _said(money, plain) - _said(money, old):
+    if sums(money, plain) - sums(money, old):
         out.append("price")
     if _said(_PROMISE, plain) - _said(_PROMISE, old):
         out.append("promise")
     unlisted = re.sub(r"(?m)^\s*\d{1,2}[.)]\s", "", plain)
-    if set(_NUMBER.findall(unlisted.replace(",", "."))) - set(_NUMBER.findall(job.known.replace(",", "."))):
+    if set(_NUMBER.findall(joined(unlisted).replace(",", "."))) - set(_NUMBER.findall(joined(job.known).replace(",", "."))):
         out.append("number")
     if any(_has(word, plain) and not _has(word, old) for word in job.banned):
         out.append("banned")
@@ -381,10 +401,18 @@ def shared_problems(text: str, job: Job, ads: list, money: re.Pattern) -> list[s
     return out
 
 
+def too_long(text: str, job: Job) -> bool:
+    """Нейросеть зациклилась. Дальше такой текст не разбираем: правила на тысячах одинаковых знаков думают секунды."""
+    return len(text) > 2 * job.longest + 1000 or max(map(len, text.split()), default=0) > max(
+        500, max(map(len, job.old.split()), default=0))
+
+
 def problems(body: str, invite: str, job: Job) -> list[str]:
     """Что в новом тексте не так (коды WORDS). Слова, которые уже были в черновике, не нарушение: их приняли раньше."""
     out = []
     plain = body.replace("**", "")
+    if too_long(body, job):
+        return ["length"]
     rest = body.replace(ARTICLE_URL_MARK, " ")
     if hidden_symbols(body) or _said(_HASHTAG, rest) - _said(_HASHTAG, job.old):
         out.append("format")
@@ -433,7 +461,8 @@ def finish(db: Session, art: Article, job: Job, got: Outcome, *, user_id, now: d
               channel=job.channel, reason=error)
         return error
     if db.scalar(select(DraftVersion.id).where(DraftVersion.article_id == art.id, DraftVersion.channel == job.channel,
-                                               DraftVersion.status == "original").limit(1)) is None:
+                                               DraftVersion.body == job.old).limit(1)) is None:
+        # текст, с которого начали, всегда среди версий: после «правок у нас» это текст команды
         db.add(DraftVersion(id=uuid.uuid4(), client_id=art.client_id, article_id=art.id, channel=job.channel,
                             status="original", ask="", body=job.old, cost_kop=0, day=row.day, created_by=None,
                             created_at=row.created_at - timedelta(microseconds=1)))

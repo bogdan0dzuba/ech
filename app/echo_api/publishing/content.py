@@ -251,7 +251,9 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     if not _started(site) and _kept_by_client(db, art, item, now):  # статью переделал клиент (rewrite_site.py)
         return ImportResult("unchanged", art.id, refused_channels=_sync_variants(
             db, client_id, art, item, now, article_changed=False, need_check=need_check))
-    article_changed = (art.source_sha256 or art.content_sha256) != item.content_sha256
+    # цены сменились, и статью клиента сняли: тот же файл приняли заново, его текст и берем, иначе она снималась бы снова
+    article_changed = (art.source_sha256 or art.content_sha256) != item.content_sha256 or (
+        art.source_sha256 is not None and art.withdrawn_at is not None and prices.changed(db, art))
     if article_changed:
         if _started(site):
             _stop_auto_merge(db, client_id, site, now, "article_changed")
@@ -301,11 +303,13 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
 
 
 def _kept_by_client(db: Session, art: Article, item, now: datetime) -> bool:
-    """Файл из репозитория не заменяет текст, который переделал клиент. Статью сняли или клиент попросил правки у нас:
-    новую версию берем, прежняя правка клиента устарела."""
+    """Файл из репозитория не заменяет текст, который переделал клиент. Статью сняли, клиент попросил правки у нас
+    или сменились цены: новую версию берем, прежняя правка клиента устарела (в версиях она остается)."""
     if art.source_sha256 is None or art.withdrawn_at is not None or art.status not in ("in_review", "approved"):
         return False
     if art.source_sha256 != item.content_sha256:
+        if prices.changed(db, art):
+            return False
         art.source_sha256, art.publish_after = item.content_sha256, item.publish_after
         audit(db, art.client_id, "article_kept_by_client", role="system", object_id=art.id, now=now,
               new_sha=item.content_sha256, merge_sha=item.merge_sha)

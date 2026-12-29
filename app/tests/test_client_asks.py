@@ -181,6 +181,15 @@ def test_address_that_is_not_found_is_asked_from_client(db, kuhni):
     db.commit()
     assert codes(db, kuhni) == ["address"]  # открывался до той проверки
     probe.result_at = month_ago + timedelta(days=1)
+    for host, result in (("drugoy.example", {"status": "ok"}), ("kuhni.example", {"status": "no_data"}),
+                         ("kuhni.example", None)):
+        probe.host, probe.result = host, result
+        db.commit()
+        assert codes(db, kuhni) == ["address"]  # открылся не этот сайт или не открылся
+    db.execute(update(SiteProbe).where(SiteProbe.client_id == other).values(host="kuhni.example"))
+    db.commit()
+    assert codes(db, kuhni) == ["address"]  # удачная проба соседа того же адреса не наша
+    probe.host, probe.result = "kuhni.example", {"status": "ok"}
     db.commit()
     assert codes(db, kuhni) == []  # с тех пор открылся, пусть и давно
     db.delete(probe)

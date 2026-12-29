@@ -1113,6 +1113,19 @@ class SsrfTests(ProbeCase):
         result = self.run_probe(resolver=resolver)
         self.assertEqual((result['reason_code'], result['reason']), ('dns', 'Редирект на ненайденный адрес'))
 
+    def test_only_the_dead_name_of_the_site_itself_is_missing(self):
+        def missing(host, port):
+            raise OSError('no such name')
+        self.assertEqual(self.run_probe(resolver=missing)['reason'], sp.DNS_MISSING)
+
+        def silent(host, port):
+            if host == 'second.test':
+                raise sp.ProbeError('timeout', 'Имя сайта не разрешилось вовремя')
+            return [PUBLIC]
+        self.site.routes[('site.test', '/')] = (302, {'Location': 'http://second.test/'}, '')
+        result = self.run_probe(resolver=silent)
+        self.assertEqual((result['reason_code'], result['reason']), ('timeout', 'Имя сайта не разрешилось вовремя'))
+
     def test_redirect_to_bad_targets_is_blocked(self):
         for location in ('file:///etc/passwd', 'http://127.0.0.1/admin', 'http://site.test:6379/',
                          'gopher://site.test/', 'http://[::1]/'):

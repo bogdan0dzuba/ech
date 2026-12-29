@@ -9,11 +9,12 @@ import time
 import httpx
 import pytest
 from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.exc import InternalError
 from sqlalchemy.orm import Session
 
-from echo_api import author_admission, database
+from echo_api import alerts, api_errors, author_admission, database, main
 from echo_api.author_admission import PATH
 from echo_api.database import DB_REQUESTS, get_db, session_factory
 from echo_api.main import app as real_app
@@ -199,6 +200,48 @@ def test_stuck_statement_fails_and_frees_the_connection(own_pool, monkeypatch):
         assert _burst(app, "/stuck", 5) == [500] * 5
         assert time.monotonic() - started < 10
     assert _burst(app, "/two", 5) == [200] * 5
+
+
+@pytest.fixture
+def real_routes(own_pool, monkeypatch):
+    """Маршруты в настоящем приложении и перехваченные оповещения команде."""
+    sent = []
+    monkeypatch.setattr(alerts, "send_async", sent.append)
+    monkeypatch.setattr(main, "_errors", api_errors.ErrorMeter())
+    before = list(real_app.router.routes)
+
+    def slow(item: str, db=Depends(get_db)):
+        db.execute(text("SELECT pg_sleep(5), :item"), {"item": item})
+
+    def wrong(db=Depends(get_db)):
+        db.execute(text("SELECT нет_такой_колонки"))
+
+    real_app.add_api_route("/api/zz-slow/{item}", slow, methods=["GET"])
+    real_app.add_api_route("/public/zz-slow/{item}", slow, methods=["GET"])
+    real_app.add_api_route("/api/zz-wrong", wrong, methods=["GET"])
+    yield TestClient(real_app, raise_server_exceptions=False), sent
+    real_app.router.routes[:] = before
+
+
+@pytest.mark.parametrize("path,origin", [("/api/zz-slow/tayna", main._CABINET_ORIGIN),
+                                         ("/public/zz-slow/tayna", main._PUBLIC_ORIGINS[0])])
+def test_statement_over_the_limit_answers_503_and_the_team_knows(real_routes, monkeypatch, caplog, path, origin):
+    """Обрыв по сроку это «повторите», а не ошибка сервиса; причину команда видит как у 500, без значений запроса."""
+    monkeypatch.setattr(database, "_LIMITS_SQL", "SET LOCAL statement_timeout = '100ms'")
+    client, sent = real_routes
+    reply = client.get(path, headers={"Origin": origin})
+    assert (reply.status_code, reply.json()) == (503, {"error": "database_timeout"})
+    assert reply.headers["access-control-allow-origin"] == origin
+    assert main._errors.total == len(sent) == 1
+    assert "QueryCanceled на GET %s" % path.replace("tayna", "{item}") in sent[0]
+    assert "pg_sleep" in caplog.text and "tayna" not in caplog.text + sent[0]
+
+
+def test_other_database_errors_stay_500(real_routes):
+    client, sent = real_routes
+    reply = client.get("/api/zz-wrong")
+    assert (reply.status_code, reply.json()) == (500, {"error": "internal_error"})
+    assert main._errors.total == len(sent) == 1  # одна ошибка: одно оповещение
 
 
 def test_pool_is_larger_than_the_queue():

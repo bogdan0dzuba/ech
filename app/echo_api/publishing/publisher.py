@@ -20,6 +20,8 @@
    восстановления). Адаптеры открываются только для каналов с такой работой. Обход по кругу по курсору в базе
    (publisher_guard.client_cursor): несколько клиентов с нерасходуемой работой (предел суток) не задерживают остальных.
    Захват (шаг 3) по-прежнему перепроверяет все условия под блокировкой клиента: выборка только подсказка.
+   У запуска свой срок RUN_BUDGET (A7-03, Issue #634): после него новые обращения к площадкам не начинаются, начатое
+   доводится до итога, следующий запуск продолжает круг с места остановки.
 0. Перед всем: опознание базы (restore_guard.py, Issue #373, решение 86). База восстановлена из копии или перенесена:
    запрет отправки до решения человека, очередь помечается на сверку окна от копии до сбоя (restore_check); такие строки
    сверяются по ключу маркера (шаг 2а) и не захватываются до итога сверки.
@@ -138,6 +140,11 @@ RUN_LOCK = (96, 0)  # pg_try_advisory_lock на время запуска: од�
 HEARTBEAT_EVERY = 30.0  # секунд реального времени между отметками живости во время вызова площадки
 HEARTBEAT_MAX = 300.0  # дольше отметку не обновляем: зависший вызов станет unknown с оповещением (попытка до 3 минут)
 MAX_CLIENTS_PER_RUN = 100  # клиентов с работой за один запуск; остальных берет следующий запуск по курсору (A-SCALE-01)
+# Секунд от старта службы, после которых запуск новых обращений к площадкам не начинает (начатое доводит до итога).
+# С задержкой таймера до 30 секунд это меньше его шага в 5 минут: следующий запуск не пропадает. До предела службы
+# (TimeoutStartSec 10 минут, дальше systemd обрывает вызов посреди работы) остается время на последний вызов и оповещения
+RUN_BUDGET = 240.0
+RUN_LEAST = 60.0  # но не меньше стольких секунд на площадки, даже если срок съела работа до них
 MAX_ALERTS_PER_RUN = 20  # отправок оповещений за один запуск (остальные в следующем запуске)
 MAX_ALERT_FAILS_IN_ROW = 3  # неудач подряд: дальше за этот запуск не пробуем (Telegram недоступен)
 MAX_RECONCILE_ERRORS = 6  # сбоев сверки перед повтором подряд (раз в 30 минут) до failed с оповещением
@@ -333,11 +340,13 @@ class Publisher:
     def __init__(self, sessions, source, notifier=stderr_notifier, *, secret: bytes, clock=utcnow, page_ok=None,
                  max_claims_per_client: int = 10, single_run: bool = True, heartbeat_every: float = HEARTBEAT_EVERY,
                  max_clients_per_run: int = MAX_CLIENTS_PER_RUN, live_check=None, dead_link=None,
-                 run_gap: timedelta | None = restore_guard.RUN_GAP):
+                 run_gap: timedelta | None = restore_guard.RUN_GAP, run_budget: float | None = RUN_BUDGET,
+                 started: float | None = None, monotonic=time.monotonic):
         """sessions: фабрика Session; source.get(db, client_id, channel) -> ChannelAdapter | None;
         page_ok(url) -> bool: страница статьи отвечает 200 (раздел 14.6) до публикации варианта в канал;
         без проверки варианты каналов не публикуются. run_gap: разрыв между запусками, включающий запрет (Issue #622);
-        None только в тестах, где поддельные часы перескакивают часы между запусками, а таймер «не шел»."""
+        None только в тестах, где поддельные часы перескакивают часы между запусками, а таймер «не шел».
+        run_budget: срок запуска в секундах от started (показание monotonic на старте службы; None: от run_once)."""
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise ValueError("ECHO_MARKER_SECRET: не короче 32 байт")
         self._sessions = sessions
@@ -356,6 +365,11 @@ class Publisher:
             raise ValueError("max_clients_per_run: не меньше 1")
         self._max_clients = max_clients_per_run
         self._run_gap = run_gap
+        self._run_budget = run_budget
+        self._started = started
+        self._monotonic = monotonic
+        self._deadline: float | None = None  # ставится в run_once
+        self._late = False
         self._lock_lost = False
         self._lock_held = None  # проверка «блокировка запуска еще за нами», ставится в run_once
 
@@ -363,7 +377,11 @@ class Publisher:
     def run_once(self) -> RunReport:
         """Один запуск. Второй одновременный запуск выходит сразу (блокировка сессии PostgreSQL)."""
         report = RunReport()
-        self._lock_lost = False
+        self._lock_lost = self._late = False
+        if self._run_budget is not None:
+            now = self._monotonic()
+            self._deadline = max((now if self._started is None else self._started) + self._run_budget,
+                                 now + min(RUN_LEAST, self._run_budget))
         if not self._single_run:
             return self._run(report)
         with self._sessions() as lock_db:
@@ -392,40 +410,78 @@ class Publisher:
         self.recover_stale(report)
         if not held:
             self.prepare_announcements(report)
-        work = self._clients_with_work(held, report)
-        for client_id, channels in work:
-            if not self._lock_ok(report):  # блокировка потеряна: весь проход по клиентам кончается (оповещения ниже уходят)
+        work, after = self._clients_with_work(held, report)
+        done = None  # последний клиент, с которым закончили
+        for n, (client_id, channels) in enumerate(work):
+            if not self._may_go_on(report):  # блокировка потеряна или срок вышел: оповещения ниже все равно уходят
                 break
-            adapters = {}
-            try:
-                adapters = self._adapters(client_id, channels, report)
-                missing = [ch for ch in channels if ch not in adapters]
-                if missing and self._lock_ok(report):
-                    self.restored_without_adapter(client_id, missing, report)
-                if self._lock_ok(report):  # строки awaiting проверяются и без доступа (только адрес) и при запрете
-                    self.follow_client(client_id, adapters, report)
-                if adapters and self._lock_ok(report):
-                    self.reconcile_restored(client_id, adapters, report)
-                    self.reconcile_client(client_id, adapters, report)
-                    if held:  # запрет после восстановления: только сверка, ни одной отправки
-                        continue
-                    for _ in range(self._max_claims):
-                        if not self._lock_ok(report):
-                            break
-                        ready = {ch: a for ch, a in adapters.items() if not a.ready()}  # флаг мог встать в запуске
-                        claimed = self.claim(client_id, ready, report) if ready else None
-                        if claimed is None:
-                            break
-                        self.publish_claimed(claimed, ready[claimed.channel], report)
-            except Exception as e:  # сбой одного клиента не останавливает остальных и оповещения
-                # в журнал службы, не в Telegram: иначе сломанное подключение слало бы сообщение каждые 5 минут
-                report.add("client_error:" + type(e).__name__)
-                print("client %s: %s" % (client_id, type(e).__name__), file=sys.stderr, flush=True)
-            finally:
-                self._close_all(adapters)
+            self._save_cursor(client_id, report)  # до обработки: клиент, на котором запуск упал, не может остановить круг
+            self._serve(client_id, channels, held, report)
+            if self._late:  # срок вышел посреди клиента: в следующем запуске он первый, со всем сроком
+                if done is not None:
+                    self._save_cursor(done, report)
+                break
+            done = client_id
+        else:
+            n = len(work)
+            if work:
+                self._save_cursor(after, report)
+        if self._late:
+            report.add("clients_left", len(work) - n)
         self.settle_manual(report)
         self.send_alerts(report)
         return report
+
+    def _serve(self, client_id, channels, held: bool, report: RunReport) -> None:
+        """Вся работа одного клиента за этот запуск."""
+        adapters = {}
+        try:
+            adapters = self._adapters(client_id, channels, report)
+            missing = [ch for ch in channels if ch not in adapters]
+            if missing and self._may_go_on(report):
+                self.restored_without_adapter(client_id, missing, report)
+            if self._may_go_on(report):  # строки awaiting проверяются и без доступа (только адрес) и при запрете
+                self.follow_client(client_id, adapters, report)
+            if adapters and self._may_go_on(report):
+                self.reconcile_restored(client_id, adapters, report)
+                self.reconcile_client(client_id, adapters, report)
+                if held:  # запрет после восстановления: только сверка, ни одной отправки
+                    return
+                for _ in range(self._max_claims):
+                    if not self._may_go_on(report):
+                        break
+                    ready = {ch: a for ch, a in adapters.items() if not a.ready()}  # флаг мог встать в запуске
+                    claimed = self.claim(client_id, ready, report) if ready else None
+                    if claimed is None:
+                        break
+                    self.publish_claimed(claimed, ready[claimed.channel], report)
+        except Exception as e:  # сбой одного клиента не останавливает остальных и оповещения
+            # в журнал службы, не в Telegram: иначе сломанное подключение слало бы сообщение каждые 5 минут
+            report.add("client_error:" + type(e).__name__)
+            print("client %s: %s" % (client_id, type(e).__name__), file=sys.stderr, flush=True)
+        finally:
+            self._close_all(adapters)
+
+    def _may_go_on(self, report: RunReport) -> bool:
+        """Можно начинать следующее обращение к площадке: блокировка запуска наша и срок запуска не вышел (A7-03)."""
+        if not self._lock_ok(report):
+            return False
+        if self._deadline is None or self._monotonic() < self._deadline:
+            return True
+        if not self._late:
+            self._late = True
+            report.add("run_deadline")
+        return False
+
+    def _save_cursor(self, client_id, report: RunReport) -> None:
+        """Следующий запуск начнет с клиента после этого; None: с начала круга."""
+        try:
+            with self._sessions() as db, db.begin():
+                db.execute(update(PublisherGuard).where(
+                    PublisherGuard.id == 1, PublisherGuard.client_cursor.is_distinct_from(client_id))
+                    .values(client_cursor=client_id))
+        except Exception as e:  # noqa: BLE001 - место в круге не повод терять работу запуска и оповещения
+            report.add("cursor_error:" + type(e).__name__)
 
     def _lock_ok(self, report: RunReport) -> bool:
         """Блокировка запуска еще за нами. Нет (соединение оборвалось, ее мог взять второй запуск): запросов на площадки
@@ -475,12 +531,12 @@ class Publisher:
             or_(Publication.channel != "site", not_(page_watch_gate.blocking(Client.id, now))))
         return or_(reconcile, restored, follow, claimable)
 
-    def _clients_with_work(self, held: bool, report: RunReport) -> list[tuple[uuid.UUID, tuple[str, ...]]]:
-        """Не больше max_clients_per_run клиентов с работой и каналы этой работы, по кругу по client_id.
+    def _clients_with_work(self, held: bool, report: RunReport):
+        """Не больше max_clients_per_run клиентов с работой и каналы этой работы, по кругу по client_id; вторым значением
+        курсор, который ставится, когда обойдены все выбранные (None: круг пройден).
 
         Короткие выборки (курсор и сама работа, не больше трех) независимо от числа клиентов в базе; клиент без готовой работы
-        (в том числе с pending у несогласованной статьи) в выборку не попадает и адаптер для него не открывается.
-        Курсор сохраняется сразу, до обработки: клиент, на котором запуск упал, не может остановить круг."""
+        (в том числе с pending у несогласованной статьи) в выборку не попадает и адаптер для него не открывается."""
         now = self._clock()
         with self._sessions() as db, db.begin():
             # у скольких клиентов согласованная статья стоит по запрету решения 1344: тем же запросом, что и курсор
@@ -512,12 +568,10 @@ class Publisher:
             else:
                 nxt = rows[-1][0]
                 report.add("clients_batch_full")
-            if nxt != cursor:
-                db.execute(update(PublisherGuard).where(PublisherGuard.id == 1).values(client_cursor=nxt))
             if waiting:  # их статьи стоят по запрету (решение 1344), в выборку они не попали
                 report.add("clients_index_share_hold", waiting)
         report.add("clients_selected", len(rows))
-        return [(cid, tuple(sorted(chs))) for cid, chs in rows]
+        return [(cid, tuple(sorted(chs))) for cid, chs in rows], nxt
 
     def _adapters(self, client_id, channels, report) -> dict:
         adapters = {}
@@ -601,7 +655,7 @@ class Publisher:
             ).all()
         for pub, slug, title in rows:
             adapter = adapters[pub.channel]
-            if not self._lock_ok(report):  # блокировка пропала посреди сверки: к сайту больше ни одного запроса
+            if not self._may_go_on(report):  # блокировка пропала или вышел срок: к сайту больше ни одного запроса
                 return
             if not adapter.auto_reconcile:  # unknown решает человек; оповещение уже ушло при переходе в unknown
                 if self._set(pub, now, needs_human=True):  # иначе выборка решения 89 брала бы клиента каждый запуск
@@ -653,7 +707,7 @@ class Publisher:
             ).all()
         since = window or now - restore_guard.FALLBACK_WINDOW
         for pub, slug, title in rows:
-            if not self._lock_ok(report):  # блокировка пропала: к сайту больше ни одного запроса (как в reconcile_client)
+            if not self._may_go_on(report):  # как в reconcile_client
                 return
             adapter = adapters[pub.channel]
             if not adapter.auto_reconcile:
@@ -830,7 +884,7 @@ class Publisher:
                        or_(Publication.reconcile_after.is_(None), Publication.reconcile_after <= now))
             ).all()
         for pub, art in rows:
-            if not self._lock_ok(report):
+            if not self._may_go_on(report):
                 return
             adapter = adapters.get(pub.channel)
             if adapter is not None and (not _follows(adapter) or (pub.target and pub.target != fit_target(adapter.target()))):

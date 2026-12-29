@@ -245,6 +245,22 @@ def test_a_service_written_by_a_person_is_not_a_guess(ready, db, capsys):
     assert any("Реставрация мебели" in t for t in asked) and not any("Доставка" in t for t in asked)
 
 
+def test_services_with_the_name_or_an_address_are_skipped(ready, db, capsys):
+    site_draft(db, ready)
+    db.get(Client, ready).name = "Уютный дом"
+    row = db.get(CompanyProfileDraft, ready)
+    data = json.loads(json.dumps(row.data))
+    data["fields"]["services"] += [{"id": t, "text": t, "status": "found", "origin": "site"} for t in (
+        "Каталог Уютный дом", "Работы на Tilda.com", "Крои\u0306ка ткани")]
+    row.data = data
+    db.commit()
+    assert put_keys()
+    assert "questions=approved_from_site probe=on" in run(capsys, "probe", "--site", SHOP)[1]
+    db.expire_all()
+    asked = [q.text for q in panels.questions_of(db, panels.approved(db, ready).id) if q.kind == "general"]
+    assert not any(w in t for t in asked for w in ("Уютный", "Tilda")) and any("Кро\u0439ка ткани" in t for t in asked)
+
+
 def test_menu_pages_are_taken_only_without_found_services(ready, db, capsys):
     site_draft(db, ready)
     row = db.get(CompanyProfileDraft, ready)

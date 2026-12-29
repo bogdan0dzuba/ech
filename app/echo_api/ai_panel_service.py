@@ -120,9 +120,10 @@ def _add_aliases(db: Session, panel: AiPanel, brands, domains, competitors) -> N
             db.add(AiBrandAlias(panel_id=panel.id, client_id=panel.client_id, kind=COMP_DOMAIN, value=d, label=c.label))
 
 
-def start_draft(db: Session, client_id, user_id, spare: dict | None = None) -> AiPanel:
+def start_draft(db: Session, client_id, user_id, spare: dict | None = None, brands=()) -> AiPanel:
     """Новый черновик: копия утвержденной панели (те же ключи вопросов) или шаблоны из брифа. Один на клиента. spare:
-    тексты полей services и regions, если услуг в анкете нет (черновик «О компании», решение 1992)."""
+    тексты полей services и regions, если услуг в анкете нет (черновик «О компании», решение 1992). brands: название,
+    если его нет в анкете: услуги с ним в вопросы не идут."""
     _lock(db, client_id)
     if draft(db, client_id) is not None:
         raise PanelError("draft_exists", 409)
@@ -138,7 +139,7 @@ def start_draft(db: Session, client_id, user_id, spare: dict | None = None) -> A
         inputs = replace(inputs, services=ap.parse_list(spare.get("services"), 20),
                          regions=inputs.regions or ap.parse_list(spare.get("regions"), 10))
     if prev is None:
-        drafts, _notes = ap.generate(inputs)
+        drafts, _notes = ap.generate(inputs, () if ap.usable_brand(inputs.company) else brands)
         panel.region = inputs.regions[0][:100] if inputs.regions else None
     db.add(panel)
     db.flush()

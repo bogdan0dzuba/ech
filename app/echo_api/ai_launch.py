@@ -166,12 +166,13 @@ def approve_panel(db: Session, client: Client, user: AppUser) -> str:
     if panels.draft(db, client.id) is not None:
         raise Refused("draft_exists")  # его начал человек: утверждать недоделанное нельзя
     spare, done = (None, "approved") if panels.has_services(db, client.id) else site_fields(db, client)
-    panel = panels.start_draft(db, client.id, user.id, spare=spare)
-    access.audit(db, user, "ai_panel.draft", object_id=client.id, version=panel.version)
-    have = panels.aliases_of(db, panel.id)
     # в анкете нет короткого названия: берем имя проекта, а если это адрес сайта, то его первое слово
     name = client.name.split(".")[0] if ai_answer.host_of(client.name) else client.name
-    if not have["brands"] and ai_panel.usable_brand(name) and not ai_panel.brand_doubtful(name):
+    named = ai_panel.usable_brand(name) and not ai_panel.brand_doubtful(name)
+    panel = panels.start_draft(db, client.id, user.id, spare=spare, brands=(name,) if named else ())
+    access.audit(db, user, "ai_panel.draft", object_id=client.id, version=panel.version)
+    have = panels.aliases_of(db, panel.id)
+    if not have["brands"] and named:
         panels.set_aliases(db, client.id, [name], have["domains"], [
             {"label": c.label, "names": list(c.names), "domains": list(c.domains)} for c in have["competitors"]])
     if problems := panels.problems_of(db, panel):

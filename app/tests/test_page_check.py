@@ -296,6 +296,8 @@ def test_closed_only_to_us_is_not_read_and_says_nothing(quiet, db):
 
 # ---------- карта сайта и молчащий сайт ----------
 
+WALL = "<html><head><title>Just a moment...</title></head><body></body></html>"
+
 @pytest.mark.parametrize("sitemap, code", [
     (reply(status=404), "sitemap"), (reply("<urlset></urlset>", content_type="application/xml"), "sitemap"),
     (reply(status=503), "sitemap"),  # сам сайт открывается
@@ -360,9 +362,6 @@ def test_map_lives_on_the_name_without_www(quiet, db):
     db.commit()
     go(Site_("/", "/a/", answers={"/a/": reply(status=404)}))
     assert ours(db, quiet) == {"not_found": 1} and row(db, quiet).total == 2
-
-
-WALL = "<html><head><title>Just a moment...</title></head><body></body></html>"
 
 
 @pytest.mark.parametrize("status", [200, 503])
@@ -909,7 +908,8 @@ def test_dead_link_is_closed_when_it_is_taken_off_the_page(quiet, db):
     assert ours(db, quiet) == {}
 
 
-@pytest.mark.parametrize("answer", [fail("timeout"), reply(status=403), reply(status=500), reply(status=429)])
+@pytest.mark.parametrize("answer", [fail("timeout"), reply(status=403), reply(status=500), reply(status=429),
+                                    reply(WALL)])
 def test_silence_neither_opens_nor_closes_a_dead_link(quiet, db, answer):
     site = Site_("/", "/a/", answers={"/a/": linked("/net/"), "/net/": answer})
     go(site)
@@ -1040,14 +1040,18 @@ def test_time_that_ends_on_links_keeps_the_pages(quiet):
 
 def test_fresh_article_is_read_first_when_it_is_in_the_map(quiet, db):
     paths = ["/p%d/" % n for n in range(200)]
-    for n, (path, age, status) in enumerate([
-            ("/p150/", 1, "published"), ("/p151", 1, "published"), ("/p152/", 5, "published"),
-            ("/net-v-karte/", 0, "published"), ("/p154/", 1, "failed")]):
-        art = Article(client_id=quiet, slug="s%d" % n, title="T", html="", html_sha256="0" * 64,
+    alien = Client(name="Сосед", slug="sosed-3")
+    db.add(alien)
+    db.flush()
+    for n, (path, age, status, owner) in enumerate([
+            ("/p150/", 1, "published", quiet), ("/p151", 1, "published", quiet), ("/p152/", 5, "published", quiet),
+            ("/net-v-karte/", 0, "published", quiet), ("/p154/", 1, "failed", quiet),
+            ("/p155/", 1, "published", alien.id)]):
+        art = Article(client_id=owner, slug="s%d" % n, title="T", html="", html_sha256="0" * 64,
                       content_sha256=str(n) * 64, status="approved", source="import", merge_sha="a" * 40)
         db.add(art)
         db.flush()
-        db.add(Publication(client_id=quiet, article_id=art.id, channel="site", mode="auto",
+        db.add(Publication(client_id=owner, article_id=art.id, channel="site", mode="auto",
                            idempotency_key="k%d" % n, status=status, url=SITE + path,
                            published_at=now() - timedelta(days=age)))
     db.commit()
@@ -1055,7 +1059,7 @@ def test_fresh_article_is_read_first_when_it_is_in_the_map(quiet, db):
     go(site)
     pages = site.pages()
     assert {SITE + "/p150/", SITE + "/p151/"} <= set(pages[:5]) and len(pages) == pc.PORTION
-    assert not {SITE + p for p in ("/net-v-karte/", "/p152/", "/p154/")} & set(pages)
+    assert not {SITE + p for p in ("/net-v-karte/", "/p152/", "/p154/", "/p155/")} & set(pages)
 
 
 def test_plan_puts_fresh_pages_next_to_the_home_page():

@@ -190,18 +190,23 @@ export const ACTION_LABEL: Record<string, string> = {
   "admin.invite_mail_result": "Результат письма с приглашением админу",
   "client.invite_mail": "Отправка письма с приглашением клиенту",
   "client.invite_mail_result": "Результат письма с приглашением клиенту",
-  "client.slug_released": "Освобожден короткий адрес удаленного клиента",
-  "content_input.phrases": "Автору переданы поисковые фразы клиента",
-  "content_input.queries": "Автору переданы запросы из Вебмастера",
+  "client.slug_released": "Короткий адрес удаленного клиента закреплен, другому не выдается",
+  "content_input.phrases": "Обновлены поисковые фразы клиента для автора",
+  "content_input.queries": "Переданные автору запросы из Вебмастера отозваны",
   "content_input.plan_seen": "План статей передан автору",
   "content_input.plan_missing": "Отметка о передаче плана статей снята",
   "service.activation": "Изменена автопубликация по тарифу",
-  "draft_picture.switch": "Переключены картинки к черновикам клиента",
-  "draft_rewrite.switch": "Переключена переделка черновиков клиентом",
+  "draft_picture.switch": "Переключены картинки к черновикам у всех клиентов",
+  "draft_rewrite.switch": "Переключена переделка черновиков у всех клиентов",
   "threads_app.set": "Сохранено приложение Threads",
   "threads_app.remove": "Удалено приложение Threads",
   "deletion.approved": "Заявка на удаление одобрена",
   "deletion.declined": "Заявка на удаление отклонена",
+  "baseline.create": "Заведен исходный срез клиента",
+  "baseline.control": "Изменена контрольная страница исходного среза",
+  "baseline.item": "Добавлено значение в исходный срез",
+  "baseline.capture": "В исходный срез перенесены числа из «Здоровья сайта»",
+  "baseline.seal": "Исходный срез запечатан",
 };
 
 const GROUPS = [
@@ -234,6 +239,7 @@ const DETAIL_LABEL: Record<string, string> = {
   mail_status: "письмо", mail_attempted: "отправляли письмо", accounts: "счетов", picked: "выбрано", shown: "в отчетах", notify: "пишем в Telegram", on: "включено", test: "тестовый", internal: "наш сайт",
   entered_before: "была внесена вручную", other_project_confirmed: "похожая оплата другого сайта подтверждена", transaction_id: "номер операции",
   rows: "строк", rows_new: "новых строк", rows_removed: "удалено строк", errors: "ошибок", count: "количество", company: "компания", site: "сайт", plan: "тариф",
+  active: "действует", brands: "названий бренда", cleared: "значение убрано", competitors: "конкурентов", contact: "контакт", created: "создан", domains: "доменов", done: "выполнено", ends_on: "действует до", how: "как", ids: "номера операций", incomplete: "просмотрено не все", invite: "приглашение", invite_id: "номер приглашения", kept_projects: "оставлены проекты", key: "ключ вопроса", lead_id: "номер заявки", marked: "отмечено", merge_sha: "версия слияния", min_pages: "нужно страниц", missing: "не хватает", note: "есть заметка", note_id: "номер заметки", op: "что сделано", owner_id: "номер владельца", package_kind: "вид тарифа", payments: "перенесено оплат", preparation: "номер подготовки", previous: "было раньше", price_changed: "цена изменена", receipt: "с поступлением", received_on: "получен", recipient: "кому", referred_by: "кто привел", report_id: "номер заявки", request_id: "номер заявки на удаление", rows_duplicate: "повторных строк", run: "кто запустил", sale: "с продажей", scanned: "просмотрено", schema: "версия формата", skipped: "пропущено", slug: "короткий адрес", start: "начало", started_on: "действует с", support_session_id: "номер просмотра кабинета", term_months: "срок, месяцев", transfer_ack: "передача за границу подтверждена", unreadable: "не прочитано", value: "значение", warnings: "замечания", week: "неделя с", withheld: "не выгружено", without_ext: "без расширения", working_days: "рабочих дней", overdue: "срок пропущен", ymyl: "чувствительная тема", articles: "статей", payment: "оплата", via: "через", had: "было подключено", seen: "просмотрено", carried: "перенесено", linked: "привязана операция", mismatch: "суммы расходятся", overlap: "сроки пересекаются", hidden: "скрыт", archived: "в архиве", password_removed: "пароль удален", plan_sha: "отпечаток плана", price: "цена",
   key_changed: "ключ заменен", topic: "в теме группы", chat_type: "вид чата", other_company: "счет другой компании", kop: "цена, коп.", name: "название", model: "модель", host: "адрес",
   field: "что меняли", basis: "основание", post_id: "номер страницы", auto: "без человека", by_client: "сделал клиент", client_approves: "клиент согласует статьи", kind: "вид", pr: "запрос на изменение", limit: "предел в сутки", listed: "в списке", sha: "отпечаток", is_primary: "основной", was_primary: "был основным", bot: "бот", ok: "успешно", version: "версия", package: "номер тарифа", outcome: "решение", decision: "решение", min_share: "нужная доля в поиске",
   client: "номер клиента", client_id: "номер клиента", user_id: "номер человека", seat: "готовый кабинет", topics: "тем", files: "файлы", articles_per_month: "статей в месяц", system: "нейросеть", direction: "куда изменен", route: "страница", enabled: "включено", webhook_deleted: "связь с Telegram снята",
@@ -253,7 +259,7 @@ const DETAIL_VALUE: Record<string, Record<string, string>> = {
 
 const MAIL_VALUE: Record<string, string> = {
   accepted: "принято почтой к отправке", rejected: "почта отказала", unknown: "неизвестно, ушло ли", disabled: "отправка писем выключена",
-  inactive: "приглашение уже не действует",
+  inactive: "приглашение уже не действует", rate_limited: "слишком часто, не отправляли", no_email: "нет адреса почты",
 };
 const METHOD_VALUE: Record<string, string> = { totp: "приложение для кодов", recovery: "код восстановления" };
 /** Значения, понятные по названию поля, у какого бы действия оно ни было. */
@@ -264,7 +270,13 @@ const KEY_VALUE: Record<string, Record<string, string>> = {
   method: METHOD_VALUE,
   chat_type: { private: "личный", group: "группа", supergroup: "группа", channel: "канал" },
   fields: { name: "название", model: "модель", base_url: "адрес", key: "ключ", is_primary: "основной" },
-  reason: { login_closed: "клиенту закрыт вход", previous_deleted: "прежний основной удален", staff: "отклонил сотрудник", client: "отклонил клиент", withdrawn: "сервис отозвал сам" },
+  reason: { login_closed: "клиенту закрыт вход", previous_deleted: "прежний основной удален", staff: "отклонил сотрудник", client: "отклонил клиент", withdrawn: "зачет снят", confirmed: "подтверждено", correction: "исправление", same_day: "заявка в день оплаты", revocation: "отзыв согласия", other: "другая причина", owner_login: "вход владельца" },
+  kind: { paid: "платный", free: "бесплатный", trial: "пробный", telegram: "Telegram", phone: "телефон", email: "почта" },
+  how: { deleted: "отчет удален целиком", wiped: "стерта только заявка" },
+  direction: { up: "увеличен", down: "уменьшен" },
+  op: { add: "добавлен", edit: "изменен", remove: "убран" },
+  source: { auto: "сам сервис", interface: "выбран в кабинете", server: "настройки сервера" },
+  recipient: { "ech-content": "репозиторий статей" },
 };
 
 /** Действия с множеством шагов: раздел словами и шаг словами. */
@@ -272,7 +284,7 @@ const ACTION_GROUP: Record<string, string> = {
   page_edit: "Правка страницы", site_edit: "Безопасная правка", page_merge: "Объединение страниц", deletion: "Заявка на удаление", support: "Просмотр кабинета клиента",
 };
 const STEP_LABEL: Record<string, string> = {
-  proposed: "предложена", approved: "одобрена", rejected: "отклонена", rollback: "возвращено прежнее", resumed: "очередь продолжена",
+  proposed: "предложена", approved: "одобрена", rejected: "отклонена", rollback: "запрошен возврат прежнего", resumed: "очередь продолжена",
   limit: "достигнут суточный предел", rollback_start: "начат возврат прежнего", check_start: "начата проверка",
 };
 const DELETION_ALERT: Record<string, string> = {

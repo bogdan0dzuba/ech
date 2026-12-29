@@ -21,6 +21,8 @@ export const STATUS: Record<SiteEditStatus, { label: string; tone?: Tone }> = {
 /** Идет работа на сайте: экран опрашивает сервер. */
 export const isBusy = (s: SiteEditStatus): boolean => s === "applying" || s === "rolling_back";
 
+const RESTORE_HOLD = "Мы восстанавливаем базу и пока ничего не пишем на сайты. Повторите позже.";
+
 const ERROR_CODE: Record<string, string> = {
   changed_on_site: "Запись на сайте изменили после предпросмотра, мы ее не трогали. Сделайте новое предложение.",
   not_ours: "Запись больше не похожа на опубликованную Echo AI (нет нашей метки или другой адрес), мы ее не трогали.",
@@ -52,6 +54,7 @@ const ERROR_CODE: Record<string, string> = {
   builder: "Страницу теперь собирает конструктор, ссылка в тексте записи не была бы видна. Ничего не записано.",
   site_changed: "Сайт в кабинете сменили, предложение снято.",
   access_changed: "Доступ к WordPress сменили, предложение снято.",
+  restore_hold: RESTORE_HOLD,
 };
 
 /** У ссылки речь о тексте записи, а не о значении поля. */
@@ -131,6 +134,7 @@ const API_CODE: Record<string, string> = {
   trial_control: "Одна из этих страниц в контрольной группе идущей проверки ссылок. До конца проверки ее не трогаем и ссылок на нее не ставим.",
   service_hold: "Обслуживание клиента остановлено, правок сейчас нет.",
   work_unavailable: "Обслуживание клиента не оплачено, правок сейчас нет.",
+  restore_hold: RESTORE_HOLD,
 };
 
 const SITE_REASON: Record<string, string> = {

@@ -10,7 +10,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import func, select, update
+from notify_support import restore_hold
+from sqlalchemy import func, select, text, update
 from test_person_locks import meet
 from test_publisher import SECRET, make_client, new_article, pub
 from test_publishing_wordpress import resolve_public
@@ -474,6 +475,62 @@ def test_stopped_client_is_not_edited(db, w):
     for call in (w.propose, lambda: w.act(se.approve, edit), lambda: w.act(se.start_rollback, undo)):
         assert refused(call) == "service_hold"
     assert w.fake.writes == []
+
+
+@pytest.mark.parametrize("reason", ["db_identity_changed", "run_gap", "other_base", "no_row"])
+def test_restored_database_stops_edits_by_button(db, w, reason):
+    """База из копии (Issue #1811): снятое потом разрешение и сделанные правки она не помнит. Опознание чужое, а
+    публикатор еще не запускался, или строки запрета нет: то же самое."""
+    edit, undo, lost = w.propose(), w.done(field="excerpt", value="Описание"), unsure(w)
+    w.fake.requests.clear()
+    if reason == "other_base":
+        db.execute(text("UPDATE publisher_guard SET db_identity = 'x'"))
+        db.commit()
+    elif reason == "no_row":
+        db.execute(text("DELETE FROM publisher_guard"))
+        db.commit()
+    else:
+        restore_hold(db, reason)
+    calls = (lambda: w.propose(field="excerpt", value="Другое"), lambda: w.act(se.approve, edit),
+             lambda: w.act(se.start_rollback, undo), lambda: w.act(se.start_check, lost),
+             lambda: w.act(se.start_rollback, undo, user=w.owner, staff=False))
+    for call in calls:
+        assert refused(call) == "restore_hold"
+    assert w.fake.requests == [] and w.fresh(edit).status == "proposed" and w.fresh(undo).status == "verified"
+    assert w.view()["edits"] and w.act(se.reject, edit).status == "rejected"  # экран и отказ сайта не касаются
+    if reason in ("db_identity_changed", "run_gap"):
+        restore_hold(db, None)
+        assert w.act(se.start_rollback, undo).status == "rolled_back"
+
+
+def unsure(w):
+    """Правка с неизвестным исходом на другой записи."""
+    offer, w.fake.fail_update = w.propose(url=w.fake.add_old("drugaya")["link"]), "timeout_before"
+    edit = w.act(se.approve, offer)
+    w.fake.fail_update = None
+    assert edit.status == "unknown"
+    return edit
+
+
+@pytest.mark.parametrize("when", ["queue", "read"])
+def test_hold_turned_on_while_the_action_waits_or_reads(db, w, when):
+    """Запрет включили после нажатия: до записи на сайт действие не доходит, вернуть и согласовать можно потом."""
+    undo = w.done(field="excerpt", value="Описание")
+    edit = w.propose()
+    w.fake.writes.clear()
+
+    class Later:
+        def submit(self, fn):
+            if when == "queue":
+                restore_hold(db)
+            else:
+                w.fake.after_read = lambda: restore_hold(db)
+            fn()
+
+    for fn, one, status in ((se.approve, edit, "failed"), (se.start_rollback, undo, "verified")):
+        got = w.act(fn, one, runner=Later())
+        assert (got.status, got.error) == (status, "restore_hold") and w.fake.writes == []
+        restore_hold(db, None)
 
 
 def test_deletion_request_stops_edits(db, w):

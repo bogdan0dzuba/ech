@@ -237,6 +237,13 @@ describe("готовая статья, которая не выходит", () =
       expect([step.title !== undefined, step.note !== undefined, step.action]).toEqual([true, true, undefined]);
     });
   });
+  it("причина паузы из ответа сервера доходит до шага; незнакомая причина это общая фраза", () => {
+    const answer = (why: string) => normalizeSites({ sites: [{ id: "p1", group: "run", services: {}, articles: {}, next: { code: "queue_stopped", who: "team", reason: "index_share_hold", index: { why, checking: false, needs_google: true, starts_itself: false, next_check: null, then_merge: false } } }] })[0];
+    const step = siteStep(answer("stale"), project, me("admin", ["clients"]));
+    expect([step.title, step.action?.label]).toEqual(["Статьи готовы, выпуск на паузе", "Подключить Google"]);
+    expect(step.note).toContain("нет свежей проверки");
+    expect(siteStep(answer("новая"), project, me("admin")).text).toContain("Новые статьи ждут");
+  });
   it("дата выхода и начало пакета названы днем", () => {
     expect(siteStep(row("scheduled", { date: "2026-12-29" }), project, me("admin")).text).toBe("Следующая статья выйдет 29.12.2026");
     expect(siteStep(row("starts", { date: "2027-01-05" }), project, me("admin")).text).toBe("Статьи начнут выходить 05.01.2027, с начала пакета");

@@ -64,6 +64,7 @@ import {
   type TrafficLeads,
   type LeadGoalsList,
   type SiteHealth,
+  type IndexStop,
   type SiteGroup,
   type SiteOff,
   type SiteService,
@@ -437,6 +438,14 @@ export function normalizeProjectList(raw: unknown): ProjectList {
 const SITE_GROUPS: SiteGroup[] = ["act", "wait", "run", "stopped"];
 const SERVICE_STATES: SiteServiceState[] = ["on", "wait", "act", "off", "unknown"];
 
+const INDEX_WHY: IndexStop["why"][] = ["share", "recent", "both", "low", "unchecked", "stale", "no_data"];
+
+/** Почему держит Google (next.index). Незнакомая причина: поля нет, экран говорит общими словами. */
+function indexStop(raw: unknown): IndexStop | null {
+  const o = asObj(raw ?? {}), why = INDEX_WHY.find((w) => w === o.why);
+  return why ? { why, checking: o.checking === true, needs_google: o.needs_google === true, starts_itself: o.starts_itself === true, next_check: str(o.next_check) || null, then_merge: o.then_merge === true } : null;
+}
+
 /** Сводка по сайтам. Незнакомое состояние сервиса это «нет данных», строка без известной группы не показывается. */
 export function normalizeSites(raw: unknown): SiteSummary[] {
   const rows = asObj(raw).sites;
@@ -447,12 +456,12 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
     const r = asObj(row), next = asObj(r.next), services = asObj(r.services), articles = asObj(r.articles);
     const report = r.report ? asObj(r.report) : null;
     const plan = asObj(r.package ?? {}), visits = asObj(r.visits ?? {}), days = num(plan.days_left), seen = num(visits.count);
-    const group = SITE_GROUPS.find((g) => g === r.group);
+    const group = SITE_GROUPS.find((g) => g === r.group), index = indexStop(next.index);
     if (!group || !str(r.id)) return [];
     const state = (key: SiteService) => SERVICE_STATES.find((s) => s === services[key]) ?? "unknown";
     return [{
       id: str(r.id), group,
-      next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null, date: str(next.date) || null },
+      next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null, date: str(next.date) || null, ...(index ? { index } : {}) },
       package: str(plan.title) && str(plan.ends_on) && days !== null
         ? { title: str(plan.title), kind: plan.kind === "trial" || plan.kind === "free" ? plan.kind : "paid", started_on: str(plan.started_on), ends_on: str(plan.ends_on), days_left: days, renew: plan.renew === true, ...(plan.awaits_first_article === true ? { awaits_first_article: true } : {}) }
         : null,

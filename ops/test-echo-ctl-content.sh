@@ -20,7 +20,7 @@ mk() {  # mk NAME: каталог content с нормальной статьей
   local d=$T/$1/content/kuhni/2026-12; mkdir -p "$d/channels"
   printf -- '---\ntitle: x\n---\nтекст\n' > "$d/01-kak-vybrat.md"; printf -- '---\narticle: 01-kak-vybrat\n---\nx\n' > "$d/channels/01-kak-vybrat.tg.md"
 }
-# install из uutils (Ubuntu 26.04 на сервере) не принимает номер без учетной записи (Issue 1459): на такой вызов здесь тоже отказ
+# install из uutils 0.8.0 (выпуск Ubuntu 26.04; в 0.10.0 исправлено) не принимает номер без учетной записи (Issue 1459): на такой вызов здесь тоже отказ
 install() {
   if [[ " $* " =~ \ -[og]\ [0-9]+\  ]]; then echo "install: invalid user" >&2; return 1; fi
   command install "$@"

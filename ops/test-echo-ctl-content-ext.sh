@@ -33,7 +33,7 @@ for fn in check_sha release_api lock_id check_content_tree id_taken subid_taken 
   [[ -n $def ]] || fail "в echo-ctl нет функции $fn"
   eval "$def"
 done
-# install из uutils (Ubuntu 26.04 на сервере) не принимает номер без учетной записи (Issue 1459): на такой вызов здесь тоже отказ
+# install из uutils 0.8.0 (выпуск Ubuntu 26.04; в 0.10.0 исправлено) не принимает номер без учетной записи (Issue 1459): на такой вызов здесь тоже отказ
 install() {
   if [[ " $* " =~ \ -[og]\ [0-9]+\  ]]; then echo "install: invalid user" >&2; return 1; fi
   command install "$@"

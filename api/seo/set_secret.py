@@ -18,7 +18,7 @@ NAMES = frozenset({
     # выдача Яндекса (Issue #976): отдельный ключ с областью yc.search-api.execute и каталог; службам не передается
     "YANDEX_SEARCH_API_KEY", "YANDEX_SEARCH_FOLDER_ID",
     # GitHub App Echo AI (Issue #757, решение 819): секрет клиента OAuth. Закрытый ключ сюда не пишется (этот файл читает
-    # ключ CI): его передает echo-ctl gh-app-key прямо в /etc/echo/api.env
+    # ключ CI): его передает echo-ctl gh-app-key прямо в /etc/echo/github-app.env
     "ECHO_GH_APP_CLIENT_SECRET",
 })
 # Снятые имена (решение 54: токен бота Telegram один, вводится в кабинете): строки из старого файла читаются и при

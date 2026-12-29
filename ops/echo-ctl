@@ -51,6 +51,7 @@ BKDIR=/var/backups/echo
 DRILL_LOCK=/run/echo/echo-drill-all.lock
 FLAG=/var/lib/echo/api-enabled
 UNIT_DIR=/etc/systemd/system
+SYSUPDATE_INPROGRESS=/var/lib/echo-sysupdate/inprogress   # ставит echo-sysupdate на время обновления, которое еще может откатиться
 SECRETS_SRC=/home/echo-deploy/.config/echo-ai/secrets.env
 GH_KEY_NAME=ECHO_GH_APP_PRIVATE_KEY_B64; GH_KEY_RE='^[A-Za-z0-9+/]{1000,8000}={0,2}$'   # закрытый ключ GitHub App, только командой gh-app-key
 LOGDIR=/var/log/echo
@@ -81,7 +82,7 @@ CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
 CT_TOPICS=0   # наборы тем только в снимке ech-content (content_import_ext); значение из окружения вызова не берется
 CT_MEDIA=0    # картинки статей (<основа>.media) только в снимке ech-content (content_import_ext), как CT_TOPICS
 EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=2147483648
-EXT_DISK_RESERVE=2147483648   # импорт ech-content не начинается, если после двух копий снимка останется меньше 2 ГБ (база на том же диске, Issue 893)
+EXT_DISK_RESERVE=2147483648   # импорт ech-content не начинается, если после двух копий снимка и роста базы на его размер останется меньше 2 ГБ (база на том же диске, Issue 893, 1459)
 
 # Выключатели и несекретные настройки службы, которые ставит и снимает `set-public`/`unset-public` (Issue 636, A11-05):
 # имя и допустимые значения (расширенное регулярное выражение на всю строку, без повторов {n}: mawk на раннере их во
@@ -527,7 +528,7 @@ content_ext_prepare() {  # каталог $EXT для echo-deploy (один ра
   stale_work_clean   # каждый запуск доставки, в том числе без внешних статей (files=0) и после purge: импорта может больше не быть
   cu=$(content_id) || exit 1   # группа каталога это идентификатор копирования: он должен быть свободен (как перед копированием)
   if [[ ! -e $EXT && ! -L $EXT ]]; then
-    # mkdir и chown вместо install -o/-g: install из uutils (Ubuntu 26.04) не принимает номер без учетной записи (Issue 1459)
+    # mkdir и chown вместо install -o/-g: install из uutils 0.8.0 (выпуск Ubuntu 26.04, исправлено в 0.10.0) не принимает номер без учетной записи (Issue 1459)
     { mkdir -m 0750 -- "$EXT" && chown -- "$EXT_OWNER:$cu" "$EXT" && chmod 2750 -- "$EXT"; } \
       || { rmdir -- "$EXT" 2>/dev/null || true; die "не удалось создать $EXT"; }
     log "создан: $EXT ($EXT_OWNER, группа $cu, 2750: читает только идентификатор копирования)"
@@ -897,10 +898,11 @@ api_env_put() {  # api_env_put ФАЙЛ: готовый файл встает н
 }
 # Закрытый ключ GitHub App лежит там, где его читают службы (Issue 824): отдельный файл github-app.env, который подключают
 # только echo-api, echo-publisher и echo-token-health. Файл root:root 0600: его читает systemd до смены пользователя, процессам echo он закрыт.
-# Пока на сервере хоть один из трех unit-файлов прежний, ключ остается в api.env. Строка в api.env перекрывает github-app.env (служба
+# Пока на сервере хоть один из трех unit-файлов прежний или обновление еще идет (и может вернуть прежние), ключ остается в api.env. Строка в api.env перекрывает github-app.env (служба
 # читает api.env позже) и считается свежей: туда ключ пишет только прежняя версия этого скрипта, а новая ее оттуда убирает.
 gh_key_split() {  # код 0: все службы, которым нужен ключ, читают github-app.env
   local u
+  [[ ! -e $SYSUPDATE_INPROGRESS ]] || return 1
   for u in echo-api echo-publisher echo-token-health; do
     [[ -f $UNIT_DIR/$u.service && ! -L $UNIT_DIR/$u.service ]] || return 1
     grep -qxF 'EnvironmentFile=-/etc/echo/github-app.env' "$UNIT_DIR/$u.service" || return 1
@@ -1838,11 +1840,11 @@ case "$cmd" in
     fi
     if gh_key_split; then
       if [[ -n "$ghkey" ]]; then gh_key_put "$ghkey"; ghnote="; ключ GitHub App перенесен из api.env в github-app.env"; fi
-    elif [[ -z "$ghkey" ]]; then   # unit-файлы вернули прежние: ключ возвращается туда, где они его читают
+    elif [[ -z "$ghkey" ]]; then   # unit-файлы вернули прежние или могут вернуть: ключ возвращается туда, где они его читают
       ghkey=$(gh_key_file) || die "github-app.env не из одной верной строки $GH_KEY_NAME (api.env не изменен; запишите ключ заново: gh-app-key)"
       if [[ -n "$ghkey" ]]; then
         printf '%s=%s\n' "$GH_KEY_NAME" "$ghkey" >> "$tmp" || die "временный файл не записан (место на диске?), api.env не изменен"
-        ghnote="; ключ GitHub App возвращен из github-app.env в api.env (unit-файлы прежние)"
+        ghnote="; ключ GitHub App возвращен из github-app.env в api.env (unit-файлы прежние или обновление сервера еще идет)"
       fi
     fi
     unset ghkey

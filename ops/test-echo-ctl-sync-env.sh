@@ -15,6 +15,8 @@ eval "$(sed -n '/^api_env_new() {/,/^}/p; /^api_env_put() {/,/^}/p; /^gh_key_spl
 # Разделы 1-8 идут с прежними unit-файлами (ключ GitHub App живет в api.env), раздел 9 с новыми (Issue 824)
 # shellcheck disable=SC2034  # UNIT_DIR читает gh_key_split
 UNIT_DIR=$T/no-units
+# shellcheck disable=SC2034  # SYSUPDATE_INPROGRESS тоже читает gh_key_split
+SYSUPDATE_INPROGRESS=$T/inprogress
 [[ "$(type -t api_env_new)$(type -t api_env_put)" == functionfunction ]] || fail "api_env_new и api_env_put не найдены в echo-ctl"
 # shellcheck disable=SC2034  # ETC и SECRETS_SRC читает выполняемая через eval ветка sync-env
 ETC=$T/etc; mkdir "$ETC"; SECRETS_SRC=$T/secrets.env
@@ -280,6 +282,12 @@ for off in echo-api echo-publisher echo-token-health; do   # хоть одна �
     printf '%s\n' "$KEYB64" | ghkey >/dev/null && grep -qxF "$GL" "$ETC/api.env" && [[ ! -e $GF ]] || fail "gh-app-key при $off ($how) пишет не туда"
   done
 done
+# обновление сервера еще идет и может вернуть прежние unit-файлы: ключ не переносится, а уже перенесенный возвращается
+new_units; : > "$SYSUPDATE_INPROGRESS"; printf '%s\n' "$GL" > "$ETC/api.env"
+sync_env >/dev/null && in_api && [[ ! -e $GF ]] || fail "sync-env перенес ключ во время обновления сервера"
+printf 'A=1\n' > "$ETC/api.env"; printf '%s\n' "$GL" > "$GF"
+sync_env >/dev/null && grep -qxF "$GL" "$ETC/api.env" || fail "sync-env не вернул ключ во время обновления сервера"
+mv "$SYSUPDATE_INPROGRESS" "$T/inprogress.done"; mv "$GF" "$T/gf.done"
 # все службы новые: перенос, прочие строки на месте, повтор ничего не меняет, значение не печатается
 new_units; : > "$T/chown"; : > "$logf"
 printf '%s%s\nOTHER_ROOT_X=val1\n' "$GUARD" "$GL" > "$ETC/api.env"

@@ -138,6 +138,7 @@ class BootstrapDecideTests(unittest.TestCase):
         self.assertEqual(self.ops(["ops/x.sh"]), "true")
         # серверный тест доставки (ops/test-echo-ctl-content-ext.sh) запускает и эти файлы (Issue 1459)
         self.assertEqual(self.ops(["scripts/content_ext_pack.py"]), "true")
+        self.assertEqual(self.ops(["scripts/check_public_content.py"]), "true")   # его читает content_ext_pack.py
         self.assertEqual(self.ops(["scripts/content-repo/ext-remote.sh"]), "true")
         self.assertEqual(self.ops(["scripts/content-repo/author.yml"]), "false")
         self.assertEqual(self.ops(["docs/STATUS.md"], base="claude/other"), "true")

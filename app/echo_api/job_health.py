@@ -78,6 +78,7 @@ JOBS = {
     "site_setup": Job("Настройка сайтов", sweep=True),
     "google_site": Job("Добавление сайтов в Google", sweep=True),
     "blog": Job("Проверка адресов блогов", sweep=True),
+    "dzen": Job("Проверка подключений Дзена", sweep=True),
     "page_edit": Job("Правка страниц", sweep=True),
     "page_improve": Job("Улучшение страниц", timedelta(hours=6), sweep=True),
     "page_merge": Job("Объединение страниц", sweep=True),

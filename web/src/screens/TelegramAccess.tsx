@@ -203,7 +203,7 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
   const live = data?.status === "active" || data?.status === "needs_action";
   const pending = owner && !hidden ? data?.pending ?? null : null;
   useChannelState(onState, data?.status ?? null, loading, false, data && data.status !== "none" ? channelName(data) : null,
-    { reason: data?.reason, muted: data?.autopost === false, busy, set: owner ? (on) => void autopost(on, toast) : undefined, asks: pending?.state === "found", url: channelUrl(data?.channel) });
+    { reason: data?.reason, muted: data?.autopost === false, busy, set: owner ? (on) => void autopost(on, toast) : undefined, asks: pending?.state === "found" ? "Нашли канал, ответьте, ваш ли он" : null, url: channelUrl(data?.channel) });
   // право вернули: хватит проверки; бота убирали: канал подключают заново (сервер вернет reconnect_needed)
   const checkable = data?.status === "active" || data?.reason === "no_post_right";
   const outdated = data !== null && data.consent_version !== TELEGRAM_CONSENT_VERSION;

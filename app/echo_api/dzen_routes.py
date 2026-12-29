@@ -52,8 +52,10 @@ def _view(db: Session, client_id) -> dict:
     """telegram: публичное имя канала Telegram, даже если наш бот потерял доступ: бот Дзена от нашего не зависит."""
     row = tg_channel.get(db, client_id)
     host, via = dzen_setup.site_of(db, client_id)
+    news = dzen_setup.news(db, client_id, now())
     return {"url": db.scalar(select(Client.dzen_url).where(Client.id == client_id)),
-            "setup": {"site": host, "via": via, **dzen_setup.view(dzen_setup.current(db, client_id, host))},
+            "setup": {"site": host, "via": via, **dzen_setup.view(dzen_setup.current(db, client_id, host)),
+                      "ask": news and news[0]},
             "telegram": row.chat_username if row is not None and row.status in ("active", "needs_action") else None}
 
 
@@ -87,23 +89,16 @@ def get_site():
 @router.get("/feed")
 def get_feed(cur: Current = Depends(current), db: Session = Depends(get_db), reader=Depends(get_reader)):
     """Лента полных статей: где лежит и выполнены ли условия Дзена. Читает сайт клиента, поэтому отдельно от адреса."""
-    url, managed, wait = dzen_feed.place(db, cur.client.id)
-    plugin = None if managed else dzen_feed.by_plugin(db, cur.client.id, url)
-    url = url if plugin is None else plugin + dzen_feed.FILE
+    where = dzen_feed.address(db, cur.client.id)
     need = {"items": dzen_feed.NEED_ITEMS, "recent": dzen_feed.NEED_RECENT, "subscribers": dzen_feed.NEED_SUBSCRIBERS}
-    out = {"feed": url, "managed": managed, "plugin": plugin is not None, "need": need}
-    if wait:
+    out = {"feed": where["feed"], "managed": where["managed"], "plugin": where["plugin"] is not None, "need": need}
+    if where["wait"]:
         return reply({**out, "state": dzen_feed.BLOG_WAIT, **dzen_feed.NOTHING, "ready": False})
     if not _slots.acquire(blocking=False):
         return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "10"})
     try:
         db.rollback()  # соединение с базой не держим, пока отвечает чужой сайт
-        found = reader(url)
-        if plugin is not None and found["state"] in (dzen_feed.NOT_FOUND, dzen_feed.BROKEN):
-            spare = plugin + dzen_feed.SPARE
-            other = reader(spare)
-            if other["state"] == dzen_feed.OK:
-                out["feed"], found = spare, other
+        out["feed"], found = dzen_feed.fetch(where, reader)
     finally:
         _slots.release()
     return reply({**out, **found, "ready": dzen_feed.ready(found)})

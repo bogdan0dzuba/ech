@@ -105,3 +105,21 @@ def check(url: str | None, fetcher=None) -> dict:
 
 def ready(found: dict) -> bool:
     return found["state"] == OK and found["items"] >= NEED_ITEMS and found["recent"] >= NEED_RECENT and not found["bad"]
+
+
+def address(db: Session, client_id) -> dict:
+    """Где лежит лента клиента: {feed, managed, plugin, wait}. plugin: корень WordPress, который ее отдает."""
+    url, managed, wait = place(db, client_id)
+    plugin = None if managed else by_plugin(db, client_id, url)
+    return {"feed": url if plugin is None else plugin + FILE, "managed": managed, "plugin": plugin, "wait": wait}
+
+
+def fetch(where: dict, reader=check) -> tuple[str | None, dict]:
+    """(адрес, что в ленте). Базы не касается: чужой сайт может отвечать долго. У плагина есть второй адрес."""
+    found = reader(where["feed"])
+    if where["plugin"] is not None and found["state"] in (NOT_FOUND, BROKEN):
+        spare = where["plugin"] + SPARE
+        other = reader(spare)
+        if other["state"] == OK:
+            return spare, other
+    return where["feed"], found

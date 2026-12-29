@@ -50,6 +50,17 @@ describe("каналы статьи", () => {
     expect(screen.getByTestId("where").textContent).toBe("?channel=vk");
   });
 
+  it("Дзен принял ленту: он рядом с сайтом, отдельного текста нет", async () => {
+    setup({ wrap: (api) => ({ getArticle: async (id) => {
+      const a = await api.getArticle(id);
+      return { ...a, to_dzen: true, announcements: a.announcements?.map((p) => ({ ...p, to_dzen: false })) };
+    } }) });
+    await tab(/^Сайт и Дзен/);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Сайт и Дзен", "Telegram", "ВКонтакте", "Threads"]);
+    expect(screen.getByRole("tabpanel").textContent).toContain("Дзен возьмет эту статью с сайта");
+    expect((await open(/^Telegram/)).textContent).not.toContain("Дзен");
+  });
+
   it("изменили Telegram: сайт, ВКонтакте и Threads прежние, точка только у Telegram", async () => {
     setup();
     await ask(await open(/^Telegram/), "Короче");

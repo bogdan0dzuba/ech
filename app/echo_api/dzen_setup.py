@@ -9,7 +9,7 @@
 """
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import delete, select
@@ -72,6 +72,13 @@ def accepted(db: Session, client: Client) -> bool:
     return row is not None and row.feed_status == "accepted" and row.host == host_of(db, client.id)
 
 
+def takes(db: Session, client: Client) -> tuple[bool, bool]:
+    """Что Дзен берет с сайта: (статьи, страницы под отрасли). Наш блог отраслевые в ленту не кладет, плагин отдает все
+    записи нашего пользователя. Ленту на своем сайте собирает человек клиента, поэтому отраслевые там не обещаем."""
+    fed = accepted(db, client)
+    return fed, fed and dzen_feed.address(db, client.id)["plugin"] is not None
+
+
 def tag_code(db: Session, client_id, host: str) -> str:
     """Код для главной блога. Пусто: метатега нет или он другого сайта."""
     row = current(db, client_id, host)
@@ -97,9 +104,12 @@ def change(db: Session, client_id, host: str, user_id, **values) -> DzenSetup:
         row.tag_seen_at = row.site_confirmed_at = None
     if "feed_status" in values and values["feed_status"] != row.feed_status:
         row.feed_status_at = now() if values["feed_status"] else None
+        # заявка подана или начинается заново: о готовности скажем снова, а сбой считаем с этой минуты
+        row.ready_at = row.feed_down_at = row.down_told_at = None
     for key, value in values.items():
         setattr(row, key, value)
     row.updated_by, row.updated_at = user_id, now()
+    row.checked_at = None  # обход (dzen_sweep.py) посмотрит в ближайший проход, а не через полсуток
     return row
 
 
@@ -163,3 +173,37 @@ def view(row: DzenSetup | None) -> dict:
     return {"tag": line(row.tag_code) if row.tag_code else None, "tag_seen_at": _iso(row.tag_seen_at),
             "site_confirmed": row.site_confirmed_at is not None, "subscribers": row.subscribers,
             "status": row.feed_status, "status_at": _iso(row.feed_status_at)}
+
+
+# ---------- о чем сказать клиенту: сводка Telegram и список подключений ----------
+
+DOWN = timedelta(days=1)  # короткий сбой сайта новостью не считаем
+TAG, READY, FEED_DOWN = "dzen_tag", "dzen_ready", "dzen_down"
+SAY = {
+    TAG: ("Метатег Дзена стоит на сайте", "нажмите «Проверить» в Студии Дзена, потом отметьте это в «Подключениях»"),
+    READY: ("Лента для Дзена готова", "подайте заявку по шагам в «Подключениях», строка «Дзен»"),
+    FEED_DOWN: ("Лента для Дзена не открывается больше суток", "проверьте сайт, Дзен берет статьи оттуда"),
+}
+
+
+def news(db: Session, client_id, at: datetime) -> tuple[str, datetime] | None:
+    """(что нужно от клиента, с какого времени). Лента в нашем блоге не открывается: это дело команды, не клиента."""
+    client = db.get(Client, client_id)
+    if client is None or client.dzen_url is None:
+        return None
+    row = db.scalar(select(DzenSetup).where(DzenSetup.client_id == client_id))
+    if row is None:
+        return None
+    host, via = site_of(db, client_id)
+    if row.host != host:
+        return None
+    if row.feed_status in ("sent", "accepted"):
+        if via != "blog" and row.feed_down_at is not None and row.feed_down_at + DOWN <= at:
+            return FEED_DOWN, row.feed_down_at + DOWN
+        return None
+    if row.feed_status is None and row.site_confirmed_at is None and row.tag_seen_at is not None:
+        return TAG, row.tag_seen_at
+    if row.feed_status is None and row.ready_at is not None and row.site_confirmed_at is not None \
+            and (row.subscribers or 0) >= dzen_feed.NEED_SUBSCRIBERS:
+        return READY, row.ready_at
+    return None

@@ -22,6 +22,7 @@ from echo_api import (
     auth_service,
     client_progress,
     client_seat,
+    dzen_setup,
     page_watch_gate,
     release_stop,
     repo_access,
@@ -381,6 +382,14 @@ def _stopped_index(db: Session, client: Client, stopped: str | None) -> dict:
     return {"stopped_index": release_stop.index_detail(db, client, now())} if stopped == "index" else {}
 
 
+def _to_dzen(db: Session, client: Client, art: Article, site) -> bool:
+    """Дзен возьмет статью лентой, когда она выйдет: то же правило, что у меток (channel_marks). Берет ли он страницы
+    под отрасли, зависит от сайта (dzen_setup.takes)."""
+    waits = site is None or site.status == "pending" and not site.maybe_posted and not site.restore_check
+    return waits and art.withdrawn_at is None and art.status in ("in_review", "approved") \
+        and dzen_setup.takes(db, client)[bool(art.segment)]
+
+
 def _card(db: Session, cur: Current, art: Article) -> dict:
     cid = cur.client.id
     site, automatic = _site_pub(db, art.id), _automatic(db, art)
@@ -395,6 +404,7 @@ def _card(db: Session, cur: Current, art: Article) -> dict:
     return {**card, **_stopped_index(db, cur.client, card["stopped"]),
             "site_draft": draft,
             "site_picture": pictures.site_card(db, art, now()),
+            "to_dzen": _to_dzen(db, cur.client, art, site),
             "announcements": pictures.attach(db, art, rewrite.attach(
                 db, art, crosspost.for_article(db, art, now()), now()), now()),
             "picture_templates": pictures.templates(db, cid)}

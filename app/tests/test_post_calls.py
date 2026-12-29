@@ -13,7 +13,7 @@ from test_person_locks import until_waits
 from test_publisher import SECRET, T0, consent, variant
 
 from echo_api import dzen_setup
-from echo_api.models import ArticleVariant, Client, DzenSetup, Membership, PostCall, Publication, Site, now
+from echo_api.models import Article, ArticleVariant, Client, DzenSetup, Membership, PostCall, Publication, Site, now
 from echo_api.publishing import content, crosspost, post_calls
 from echo_api.publishing.announce import text_size, utf16
 from echo_api.publishing.marker import article_link
@@ -299,10 +299,16 @@ def test_dzen_repeats_the_telegram_post(sample, db):
     db.execute(update(Client).where(Client.id == client.id).values(dzen_url="https://dzen.ru/kuhni"))
     db.commit()
     assert shown(web, aid)[0]["to_dzen"] is True
+    assert web.get(f"/api/articles/{aid}").json()["to_dzen"] is False
     db.add(DzenSetup(client_id=client.id, host=dzen_setup.host_of(db, client.id), feed_status="accepted",
                      feed_status_at=now()))
     db.commit()
     assert shown(web, aid)[0]["to_dzen"] is False  # Дзен берет статью лентой
+    assert web.get(f"/api/articles/{aid}").json()["to_dzen"] is True
+    for values in ({"segment": "Стройка"}, {"segment": "", "status": "rejected"}):
+        db.execute(update(Article).where(Article.id == aid).values(**values))
+        db.commit()
+        assert web.get(f"/api/articles/{aid}").json()["to_dzen"] is False
 
 
 # ---------- что уходит ----------

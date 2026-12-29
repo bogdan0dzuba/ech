@@ -137,7 +137,7 @@ jobs:
             echo "pages=true" >> "$GITHUB_OUTPUT"; echo "Есть текстовые страницы сайта: их проверяет задание site-pages"
           fi
           # Документы, которые читает код тестов: их правка идет с полной проверкой.
-          read_by_code='^docs/(ADMIN|TOPIC-RESEARCH)\.md$'
+          read_by_code='^docs/(ADMIN|TOPIC-RESEARCH|CONTENT-QUEUE-RUN)\.md$'
           # Без досрочного выхода из конвейера (grep -q): при pipefail SIGPIPE первого grep дал бы ложное «только документы».
           nondoc=$(printf '%s\n' "$files" | grep -Ev '^(docs/.+|[^/]+)\.md$' | grep -Ev "$page" || true)
           readdoc=$(printf '%s\n' "$files" | grep -E "$read_by_code" || true)

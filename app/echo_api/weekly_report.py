@@ -470,6 +470,13 @@ def part_header(ctx: Ctx, google: bool) -> dict:
     return {"status": "ok" if sources else "no_data", "body": body}
 
 
+def _leads_unknown(ctx: Ctx, days: dict, lead: date | None, first: date, last: date) -> bool:
+    """Визиты Метрики за период есть, а заявок по дням нет: цели тогда еще не считали (metric_days.leads_since). lead:
+    день первой заявки в разрезах; она раньше периода, значит цель считала, а дни старше 14 просто не дочитывались."""
+    values = md.aggregate("goals", days, first, last, ctx.site)["values"]
+    return values["visits"] is not None and values["leads"] is None and (lead is None or lead > first)
+
+
 def _traffic_numbers(ctx: Ctx) -> dict:
     """Визиты и заявки по группам источника за неделю и прошлую неделю (site_traffic_day, решение 149)."""
     closed = ctx.gate("goals")
@@ -499,8 +506,17 @@ def _traffic_numbers(ctx: Ctx) -> dict:
         prev, out["previous_reason"] = None, "before_first_visit"
     elif prev is None:
         out["previous_reason"] = "no_previous_week"
-    if fp is not None and not cur["leads_ok"]:
-        out["leads"] = "no_data"
+    if fp is not None:
+        # тот же ответ, что в числах Метрики по дням (Issue #2086): заявки прошлой недели там «нет данных», значит и здесь
+        # не сравниваем; ноль за неделю, где цель еще не считала, не показываем. Настоящие заявки показываем всегда
+        days = md.day_rows(ctx.db, ctx.client_id, "goals", subject, ctx.prev_start, ctx.end)
+        lead = md.first_lead(ctx.db, ctx.client_id, subject, fp)
+        if prev is not None and _leads_unknown(ctx, days, lead, ctx.prev_start, ctx.prev_end):
+            prev = dict(prev, leads_ok=False)
+        if not cur["cells"].get("total", (0, 0))[1] and _leads_unknown(ctx, days, lead, ctx.week, ctx.end):
+            cur = dict(cur, leads_ok=False)
+        if not cur["leads_ok"]:
+            out["leads"] = "no_data"
 
     def line(key: str, label: str) -> dict:
         visits, leads = cur["cells"].get(key, (0, 0 if cur["leads_ok"] else None))

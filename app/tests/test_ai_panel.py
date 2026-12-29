@@ -69,6 +69,7 @@ def test_parse_competitors_names_and_domains():
     ("Тюльпан 2gis.ru/kazan/firm/7", ("Тюльпан", ())),
     ("Лотос https://vk.com/lotos мебель", ("Лотос мебель", ())),
     ("Лотос-https://vk.com/lotos", ("Лотос", ())),
+    ("Лотос -vk.com/lotos", ("Лотос", ())),
     ("ВКонтакте vk.com", ("ВКонтакте", ())),
     ("Лотос vk.com/lotos lotos.ru", ("Лотос", ("lotos.ru",))),  # свой сайт рядом со страницей остается
     ("Лотос lotos.ru/katalog", ("Лотос", ("lotos.ru",))),
@@ -81,7 +82,7 @@ def test_parse_competitors_does_not_take_a_platform_for_the_competitor_site(item
 
 def test_parse_competitors_platform_links_keep_neighbours_and_skip_nameless():
     got = ap.parse_competitors("https://vk.com/lotos\nЛотос (vk.com/a), Гвоздика (2gis.ru/firm/1);Тюльпан ok.ru/t;"
-                               "tulip.ru\n- t.me/x")
+                               "tulip.ru\n- t.me/x\n-vk.com/club1")
     assert [(c.label, c.domains) for c in got] == [
         ("Лотос", ()), ("Гвоздика", ()), ("Тюльпан", ()), ("tulip.ru", ("tulip.ru",))]
     got = ap.parse_competitors("Лотос  https://vk.com/lotos Гвоздика  Тюльпан")

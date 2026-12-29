@@ -716,7 +716,7 @@ class Thread(Base):
             self.assertEqual(ga.main(["updates", "--updates", str(base)]), 0)
             self.assertEqual(ga.main(["updates", "--updates", str(self.updates())]), 0)
         first, empty, warning = out.getvalue().splitlines()
-        self.assertEqual((first, empty), ("- Google, 01.12.2026: Отвечать сразу.", "Правил нет"))
+        self.assertEqual((first, empty), ("- [google-0] Google, 01.12.2026: Отвечать сразу.", "Правил нет"))
         self.assertIn("Внимание: справочник обновлений поиска не найден", warning)
 
     def test_cli_prepare_passes_the_newer_directory(self):

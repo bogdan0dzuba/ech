@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1516,6 +1517,17 @@ class Contract(unittest.TestCase):
     def test_hold_mark_is_same_as_server(self):
         src = (Path(cq.__file__).resolve().parents[1] / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
         self.assertIn(f'HOLD_MARK = "{cq.HOLD_MARK}"', src)
+
+
+class SearchRulesInTasks(unittest.TestCase):
+    """Правила из изменений Google и Яндекса есть в задании каждого действия, где пишут или проверяют текст (#2068)."""
+
+    def test_every_writing_and_checking_action_gets_the_rules(self):
+        doc = (Path(__file__).resolve().parents[1] / "docs" / "CONTENT-QUEUE-RUN.md").read_text(encoding="utf-8")
+        blocks = {m.group(1): m.group(0) for m in
+                  re.finditer(r"^- \*\*([a-z_]+)\.\*\*.*?(?=^- \*\*|^\*\*|^## )", doc, re.M | re.S)}
+        for action in ("topics", "articles", "review", "improve", "merge_improve"):
+            self.assertRegex(blocks[action], r"/tmp/search-(rules\.txt|updates)", action)
 
 
 if __name__ == "__main__":

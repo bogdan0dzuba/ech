@@ -55,6 +55,19 @@ class Parse(unittest.TestCase):
         self.assertEqual(self.one("07: fact_wrong; строки 5\n07: calc_error, пункт 1; строки 5, 9"),
                          (False, ["fact_wrong", "calc_error"], [1], [5, 9]))
 
+    def test_search_rule_keeps_the_record_id(self):
+        line = "07: search_rule google-2026-12-spam, пункт 4; строки 5, 9"
+        self.assertEqual(self.one(line), (False, ["search_rule", "google-2026-12-spam"], [4], [5, 9]))
+        self.assertEqual(rf.marks_text(rf.parse_comment(line)), ["07: search_rule, google-2026-12-spam, пункт 4; строки 5, 9"])
+        self.assertEqual(self.one("07: fact_wrong google-2026-12-spam")[1], ["fact_wrong"])  # id без кода не берется
+
+    def test_named_rule_reaches_the_author_as_text_from_the_directory(self):
+        tries = [rf.Attempt("b", "s", A, False, ["search_rule", "google-2026-12-spam", "google-net-takogo"])]
+        text = "\n".join(rf.topic_text("razmery", tries, True))
+        self.assertIn("- search_rule: ", text)
+        self.assertIn("- правило google-2026-12-spam: Одна статья закрывает вопрос целиком", text)
+        self.assertNotIn("google-net-takogo", text)
+
     def test_word_ymyl_is_not_a_code(self):
         self.assertEqual(self.one("07: fact_wrong; ymyl: нет")[1], ["fact_wrong"])
 

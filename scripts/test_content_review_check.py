@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import content_review_check as review
+import revision_feedback as rf
 from content_review_check import check, collect, main
 
 URL = "https://claude.ai/code/session_"
@@ -25,6 +27,7 @@ class ReviewCheckTest(unittest.TestCase):
             "content_ci": {"workflow": "content-ci.yml", "head_sha": self.head,
                            "status": "completed", "conclusion": "success"},
             "passed_only": True,
+            "rejected_by_others": [],
         }
 
     def test_valid(self):
@@ -104,6 +107,7 @@ class CollectTest(unittest.TestCase):
         self.passed = ["content/shop/2027-01/01-a.md", "content/shop/2027-01/02-b.md"]
         self.files = [{"filename": f, "status": "added"} for f in self.passed]
         self.trim, self.reviewed = None, self.head
+        self.comments = []
 
     @staticmethod
     def commit(sha, message):
@@ -115,7 +119,7 @@ class CollectTest(unittest.TestCase):
 
     def errors(self, reviewer="session_" + REVIEWER):
         return check(collect(self.pull, self.commits, self.runs, reviewer, self.reviewed, "пройдено", self.files,
-                             self.passed, self.trim))
+                             self.passed, self.comments, self.trim))
 
     def cut(self, session=REVIEWER):
         """Проверяющий убрал из PR непройденную третью статью отдельным коммитом."""
@@ -125,6 +129,53 @@ class CollectTest(unittest.TestCase):
         self.pull["commits"] = 3
         self.trim = {"sha": self.head, "parents": [{"sha": self.reviewed}],
                      "files": [{"filename": "content/shop/2027-01/03-c.md", "status": "removed"}]}
+
+    def comment(self, lines, session=OTHER, sha=None):
+        return {"body": f"Модель: Opus.\nВершина: {sha or self.head}\nsession=session_{session}\n\n{lines}\n"}
+
+    def test_refusal_of_another_session_holds_its_article(self):
+        """Случай статьи 34: тред отказал, а следующий запуск на той же вершине написал «пройдено»."""
+        for lines in ("2027-01/01: fact_wrong, пункт 2; строки 32", "01: пройдено, но есть оговорка",
+                      "`01`: доработка"):
+            with self.subTest(lines=lines):
+                self.comments = [self.comment(lines), self.comment("01: пройдено", REVIEWER)]
+                self.assertEqual(self.errors(), ["rejected_by_other"])
+
+    def test_refusal_that_does_not_hold(self):
+        for comment in (self.comment("2027-01/01: пройдено\n2027-01/02: пройдено."),
+                        self.comment("2027-02/01: filler"), self.comment("03: filler"),
+                        self.comment("01: filler", REVIEWER), self.comment("01: filler", sha="b" * 40),
+                        self.comment("01.tg: filler"), {"body": "01: filler"}, {"body": None}):
+            with self.subTest(comment=comment):
+                self.comments = [comment]
+                self.assertEqual(self.errors(), [])
+
+    def test_refusal_of_a_post_holds_only_that_post(self):
+        self.passed = ["content/shop/2027-01/channels/01-a.tg.md", "content/shop/2027-01/channels/01-a.vk.md"]
+        self.files = [{"filename": f, "status": "added"} for f in self.passed]
+        self.comments = [self.comment("01.vk: filler")]
+        self.assertEqual(self.errors(), ["rejected_by_other"])
+        self.comments = [self.comment("01.dzen: filler")]
+        self.assertEqual(self.errors(), [])
+
+    def test_refusal_on_reviewed_sha_survives_trim(self):
+        self.cut()
+        self.comments = [self.comment("02: filler", sha=self.reviewed)]
+        self.assertEqual(self.errors(), ["rejected_by_other"])
+        self.comments = [self.comment("03: filler", sha=self.reviewed)]
+        self.assertEqual(self.errors(), [])
+
+    def test_incomplete_comment_list_blocks(self):
+        self.comments = [{"body": ""}] * 100
+        with self.assertRaises(ValueError):
+            self.errors()
+
+    def test_line_is_read_like_the_next_author_reads_it(self):
+        for line in ("2027-01/34: fact_wrong; строки 3", "**01**: доработка", "- 02-slug.md: пройдено"):
+            with self.subTest(line=line):
+                got, want = review.LINE.search(line), rf.LINE.search(line)
+                self.assertEqual([got[k] for k in ("month", "n", "rest")], [want[k] for k in ("month", "n", "rest")])
+        self.assertEqual(review.PASSED.pattern, rf.PASSED.pattern)
 
     def test_reviewer_may_remove_failed_articles(self):
         self.cut()
@@ -227,7 +278,7 @@ class CollectTest(unittest.TestCase):
     def call(self, **files):
         with tempfile.TemporaryDirectory() as tmp:
             args = []
-            for name in ("pull", "commits", "runs", "files"):
+            for name in ("pull", "commits", "runs", "files", "comments"):
                 path = Path(tmp) / f"{name}.json"
                 path.write_text(files.get(name) or json.dumps(getattr(self, name)), encoding="utf-8")
                 args += [f"--{name}", str(path)]

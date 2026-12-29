@@ -6,6 +6,7 @@
   keys             ключи со стандартного ввода, строки «имя=значение» (NAMES). Ключ того же адреса не трогаем
   probe ХЕШ        вопросы одного клиента и замер: Алиса и Perplexity раз в месяц, не дороже PROBE_MAX_KOP
   rewrite          переделка текста и картинки, пределы на клиента в коде
+  stop-probe, stop-rewrite, stop-pictures  выключить то же без кабинета (решение 2059)
   status           состояние, ничего не меняет
 
 Журнал Actions публичный: печатаются только строки «итог: шаг имя=код», без ключей, адресов и названий клиентов. Клиент
@@ -242,6 +243,30 @@ def rewriting(factory, who: str, price=ai_gateway.picture_price) -> bool:
     return drawn != "price_unknown"
 
 
+# --- выключение ---------------------------------------------------------------------------------------------------
+
+STOPS = {  # шаг -> (слово вывода, включено ли, выключить)
+    "stop-probe": ("probe", lim.live_flag, lambda db, user: lim.set_live(db, user, False)),
+    "stop-rewrite": ("rewrite", rewrite.switched_on, lambda db, user: rewrite.switch(db, user, False, now())),
+    "stop-pictures": ("pictures", pictures.switched_on, lambda db, user: pictures.switch(db, user, None, now())),
+}
+
+
+def stop(factory, step: str, who: str) -> bool:
+    """То же, что кнопка суперадмина. Начатый запрос доходит до конца, следующий не уйдет. Повтор ничего не меняет."""
+    name, is_on, switch_off = STOPS[step]
+    with factory() as db:
+        lim.lock(db)
+        done = "kept_off"
+        if is_on(db):
+            switch_off(db, owner(db))
+            _note(db, step, who)
+            done = "off"
+        db.commit()
+    say("stop", **{name: done})
+    return True
+
+
 # --- состояние ----------------------------------------------------------------------------------------------------
 
 def status(factory) -> bool:
@@ -270,10 +295,11 @@ def status(factory) -> bool:
 def main(argv=None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(prog="python -m echo_api.ai_launch")
-    parser.add_argument("step", choices=("keys", "probe", "rewrite", "status"))
+    parser.add_argument("step", choices=("keys", "probe", "rewrite", *STOPS, "status"))
     parser.add_argument("--who", required=True)
     parser.add_argument("--site", default="")
     args = parser.parse_args(argv)
+    word = args.step.partition("-")[0]
     from echo_api.database import session_factory
 
     try:
@@ -286,13 +312,15 @@ def main(argv=None) -> int:
             done = probe(factory, args.site, args.who)
         elif args.step == "rewrite":
             done = rewriting(factory, args.who)
+        elif args.step in STOPS:
+            done = stop(factory, args.step, args.who)
         else:
             done = status(factory)
     except (Refused, panels.PanelError, lim.LimitError) as e:
-        say(args.step, refused=e if isinstance(e, Refused) else e.code)
+        say(word, refused=e if isinstance(e, Refused) else e.code)
         return 2
     except Exception as e:  # текст исключения может повторить значение: в журнал только тип
-        say(args.step, failed=type(e).__name__)
+        say(word, failed=type(e).__name__)
         return 1
     return 0 if done else 1
 

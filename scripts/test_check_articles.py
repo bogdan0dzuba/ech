@@ -1373,6 +1373,19 @@ class KeywordSpam(Base):
         self.assertEqual(self._codes("", primary_query="SEO сайта", title="SEO сайта: как заказать работы и проверить счет 2026"), [])
 
 
+class PersonLabels(Base):
+    def test_article_and_post_with_a_label_do_not_pass(self):
+        r = Repo(self)
+        r.art(body=GOOD_BODY + "\nМастер ИМЯ1 отвечает на вопросы.")
+        r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\n---\n"
+                + VARIANT_TG + "\nПишите: ЛИЧНОЕ12")
+        found = [f.file for f in ca.run(r.content, None, TODAY) if f.code == "person-label" and f.level == "error"]
+        self.assertEqual(len(found), 2, found)
+        r = Repo(self)
+        r.art(body=GOOD_BODY + "\nИМЯ 1 и ЛИЧНОЕ мнение.")
+        self.assertFalse([f for f in ca.run(r.content, None, TODAY) if f.code == "person-label"])
+
+
 class TemplateAndCliches(Base):
     def _codes(self, body="", **meta):
         r = Repo(self)

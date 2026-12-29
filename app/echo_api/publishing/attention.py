@@ -23,8 +23,8 @@
 площадок адрес не принимает.
 
 Выгрузка правок для автора (`revisions_text`): комментарии клиента к правкам и отказам одним файлом Markdown. Автор это
-тред модели вне России, поэтому комментарий с находками проверки ПДн (модуль pii) не выгружается: вместо него пометка,
-что пересказать нужно своими словами. Под остановкой обслуживания (service_hold) выгрузки нет.
+тред модели вне России, поэтому имена людей и контакты в комментарии заменяются метками (labels.py); спрятать не вышло:
+вместо комментария пометка, что пересказать нужно своими словами. Под остановкой обслуживания (service_hold) выгрузки нет.
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -32,7 +32,7 @@ from datetime import datetime
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session, defer
 
-from echo_api import pii, service_hold, service_package, work_access
+from echo_api import brief, labels, service_hold, service_package, work_access
 from echo_api.models import Article, ArticleVariant, Client, Publication, ServicePackage, Site
 
 from . import content, crosspost, live, restore_guard
@@ -119,6 +119,15 @@ def exhausted(db: Session, limit: int = MAX_ROWS) -> list[dict]:
     return out
 
 
+def _stays(comment: str, keep: frozenset[str]) -> list[str]:
+    """Почему комментарий не уйдет автору: что в нем не удалось заменить метками."""
+    try:
+        labels.Labels().hide(comment, ask=True, keep=keep)
+    except labels.Leak as e:
+        return e.kinds
+    return []
+
+
 def articles(db: Session, client_id=None, limit: int = MAX_ROWS) -> list[dict]:
     """Статьи, которые клиент вернул на правки или отклонил. Комментарий клиента адресован нам: показывается целиком."""
     q = (select(Article, Client.name, Client.slug).options(defer(Article.html), defer(Article.body_md))
@@ -133,7 +142,7 @@ def articles(db: Session, client_id=None, limit: int = MAX_ROWS) -> list[dict]:
         out.append({
             "id": str(art.id), "client_id": str(art.client_id), "client_name": client_name, "client_slug": client_slug,
             "slug": art.slug, "title": art.title, "status": art.status, "comment": comment,
-            "comment_pii": pii.kinds(comment) if comment else [], "content_sha256": art.content_sha256,
+            "comment_pii": _stays(comment, brief.client_words(db, art.client_id)), "content_sha256": art.content_sha256,
             "updated_at": _iso(art.updated_at),
         })
     return out
@@ -266,11 +275,12 @@ def _resend(db: Session, pub: Publication, user_id, now: datetime) -> None:
 class RevisionExport:
     text: str
     articles: int
-    withheld: int  # комментариев не выгружено из-за находок ПДн
+    withheld: int  # комментариев не выгружено: личные данные не удалось заменить метками
 
 
 def revisions_text(db: Session, client: Client, now: datetime) -> RevisionExport:
-    """Файл правок клиента для автора статей. Только статусы, slug, версия и комментарий без находок ПДн."""
+    """Файл правок клиента для автора статей. Только статусы, slug, версия и комментарий, где вместо имен
+    людей и контактов метки. Спрятать не вышло: вместо комментария пометка."""
     if service_hold.service_hold(db, client.id, now) is not None:
         raise DecisionError("service_hold", 409, "обслуживание клиента остановлено")
     rows = articles(db, client.id, limit=MAX_ROWS)
@@ -278,19 +288,24 @@ def revisions_text(db: Session, client: Client, now: datetime) -> RevisionExport
              "Выгружено из кабинета Echo AI %s UTC. Статус «revision_requested»: клиент просит правки, новая версия "
              "файла снова уходит на согласование. «rejected»: клиент отказался от статьи." % now.strftime("%Y-%m-%d %H:%M"),
              ""]
-    withheld = 0
+    withheld, found, keep = 0, labels.Labels(), brief.client_words(db, client.id)
     for r in rows:
         lines += ["## %s" % r["slug"], "", "- Статус: %s" % r["status"], "- Версия текста (sha256): %s" % r["content_sha256"],
                   "- Когда: %s" % (r["updated_at"] or "нет данных"), ""]
         if not r["comment"].strip():
             lines += ["Комментария нет.", ""]
-        elif r["comment_pii"]:
+            continue
+        try:
+            comment = found.hide(r["comment"].strip(), ask=True, keep=keep)
+        except labels.Leak as e:
             withheld += 1
             lines += ["Комментарий не выгружен: проверка нашла персональные данные (%s). Перескажите автору своими "
-                      "словами без них." % ", ".join(r["comment_pii"]), ""]
-        else:
-            lines += ["Комментарий клиента:", ""] + ["> " + s if s else ">" for s in r["comment"].strip().splitlines()]
-            lines.append("")
+                      "словами без них." % ", ".join(e.kinds), ""]
+            continue
+        lines += ["Комментарий клиента:", ""] + ["> " + s if s else ">" for s in comment.splitlines()] + [""]
+        if labels.LABEL.search(comment):
+            lines += ["Метки %s1 и %s1 стоят вместо имен людей и контактов. В статью их не переносите: если правка о них, "
+                      "ее вносит сотрудник." % (labels.NAME, labels.OTHER), ""]
     if not rows:
         lines += ["Статей на правках и отказов нет.", ""]
     return RevisionExport("\n".join(lines), len(rows), withheld)

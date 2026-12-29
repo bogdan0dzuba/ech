@@ -13,7 +13,8 @@
 - приходы, которые были до подключения чата (since_at), не шлем, только запоминаем;
 - операция отмечается показанной после ответа Telegram «принято». При неясном исходе она уйдет еще раз: лишнее
   сообщение о деньгах лучше пропавшего;
-- имя плательщика и назначение (персональные данные, Telegram зарубежный) только при включенном show_payer;
+- плательщик и назначение только при включенном show_payer, имена людей и контакты и тогда скрыты: Telegram
+  зарубежный сервис;
 - отказ банка виден на экране и один раз приходит в чат;
 - у одного номера две суммы: не пишем ни одну, пока банк не оставит верную. Изменил сумму, о которой мы уже написали:
   присылаем уточнение;
@@ -25,6 +26,7 @@
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from collections import Counter
@@ -37,7 +39,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, tg_format
+from echo_api import crypto, labels, tg_format
 from echo_api.bank_api import TOKEN_RE, Account, BankApi, BankError, Income
 from echo_api.models import AppUser, BankFeed, BankIncomeSeen, PlatformAuditLog, now
 from echo_api.publishing import restore_guard
@@ -490,6 +492,33 @@ def money(amount: Decimal, currency: str) -> str:
     return whole + (" ₽" if currency in ("643", "810", "RUB", "") else " (валюта %s)" % currency[:3])
 
 
+# организация по форме в названии; ИП и человек сюда не подходят: их название это ФИО
+_COMPANY = re.compile(
+    r"(?i)(?<!\w)(?:[онпз]?ао|ооо|оао|ано|фгуп|гуп|муп|фгбу|гбу|мбу|фгку|тсж|снт|банк|"
+    r"(?:общество\s+с\s+ограниченной|(?:публичное\s+|непубличное\s+|закрытое\s+|открытое\s+)?акционерное\s+общество)\w*)(?!\w)")
+_PERSON = re.compile(r"(?i)(?<!\w)(?:ип|индивидуальн\w+\s+предпринимател\w+|самозанят\w+|кфх)(?!\w)")
+_AFTER_BANK = re.compile(r"(?i)банк\w*[\s\"»)(.,]+(?!(?:ПАО|АО|ООО|НКО)\b)\w")
+HIDDEN = "человек или ИП, имя в админке: «Финансы», «Операции»"
+
+
+def payer_shown(name: str) -> str:
+    """Кто заплатил, как это можно назвать в Telegram: организацию по названию, человека и ИП без имени (решение Кати
+    29.12.2026: личные данные за границу не уходят). Сомнение решается в пользу «без имени»."""
+    if not name:
+        return ""
+    # «АО Альфа-Банк Кулаков»: после банка в этом поле стоит его клиент
+    person = _PERSON.search(name) or _AFTER_BANK.search(name) or labels.found(name, frozenset())
+    return name if _COMPANY.search(name) and not person else HIDDEN
+
+
+def purpose_shown(text: str) -> str:
+    """Назначение платежа с метками вместо имен и контактов. Спрятать не вышло: не показываем вовсе."""
+    try:
+        return labels.Labels().hide(text, ask=True, keep=frozenset()) if text else ""
+    except labels.Leak:
+        return "есть личные данные, текст в админке: «Финансы», «Операции»"
+
+
 def message(account: Account, income: Income, show_payer: bool, fixed: bool = False) -> str:
     """fixed: о приходе уже писали, но банк изменил сумму."""
     from echo_api.notify.digest import clean
@@ -504,10 +533,10 @@ def message(account: Account, income: Income, show_payer: bool, fixed: bool = Fa
         lines.append(when)
         rows.append(["Когда", when])
     if show_payer:
-        if payer := clean(income.payer, 200):
+        if payer := payer_shown(clean(income.payer, 200)):
             lines.append("От: " + payer)
             rows.append(["От кого", payer])
-        if purpose := clean(income.purpose, 400):
+        if purpose := purpose_shown(clean(income.purpose, 400)):
             lines.append("Назначение: " + purpose)
             rows.append(["Назначение", purpose])
     # сумма в заголовке: ее видно и в уведомлении на телефоне

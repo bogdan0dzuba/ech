@@ -238,7 +238,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
                 if (alive.current) setFeed(f);
               });
             }} />
-            <span>Писать, кто заплатил и за что. Имя и назначение платежа уйдут в Telegram, это зарубежный сервис.{feed.group && feed.linked && " Их увидят все участники группы."}</span>
+            <span>Писать, кто заплатил и за что. Telegram зарубежный сервис, поэтому имена людей и ИП туда не пишем: их видно в «Финансах».{feed.group && feed.linked && " Их увидят все участники группы."}</span>
           </label>
         </>
       )}

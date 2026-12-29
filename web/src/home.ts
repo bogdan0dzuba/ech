@@ -375,6 +375,7 @@ const QUEUE_TEXT: Record<HomeResults["planned"]["queue"][number]["state"], strin
 };
 
 export function queueText(q: HomeResults["planned"]["queue"][number]): string {
+  if (q.stopped === "index") return "готова, выпуск приостановлен";
   if (q.stopped && q.stopped !== "merge") return "готова, ждет выпуска";
   if (q.waits_numbers) return NUMBERS_WAIT_SHORT;
   if (q.stopped === "merge" && q.after) return `придет запросом в GitHub ${ddmm(q.after)}`;

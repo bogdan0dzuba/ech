@@ -1898,6 +1898,7 @@ class MainTest(unittest.TestCase):
                     self.assertEqual(g.main(), code)
                     self.assertIn(line, out.getvalue())
                     self.assertEqual(calls, seen)
+                    self.assertEqual("Нет PR" in out.getvalue(), not numbers)
 
 
 class WorkflowTest(unittest.TestCase):

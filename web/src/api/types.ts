@@ -3187,7 +3187,7 @@ export interface MonthSearchUpdate {
 /** Переходы из поиска одной системы: по названию компании (brand) и по остальным запросам (other). null = неизвестно, не ноль. */
 export interface SearchSplitPart {
   status: "ok" | "no_data";
-  /** few_data: Google не делит запросы этого сайта; no_name: название из обычных слов; empty: запросов нет. */
+  /** few_data: Google не делит запросы этого сайта; no_name: название из обычных слов; no_title: названия не знаем; empty: запросов нет. */
   reason: string | null;
   period: DateRange | null;
   brand_clicks: number | null;

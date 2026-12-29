@@ -23,7 +23,7 @@ from echo_api import insights
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
 from echo_api.brand_queries import Brand
-from echo_api.models import Client, SearchSplit, Site, SiteMetric, now
+from echo_api.models import AppUser, Client, Membership, SearchSplit, Site, SiteMetric, now
 
 GOOGLE = False  # читать ли деление у Google: политика обещает сначала спросить согласие, решает владелец (2111)
 LAST = "last28"
@@ -41,9 +41,14 @@ FIELDS = ("brand_shows", "brand_clicks", "other_shows", "other_clicks")
 def brand(db: Session, client_id) -> Brand:
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     brief = brief_mod.get(db, client_id)
+    users = db.scalars(select(AppUser).join(Membership, Membership.user_id == AppUser.id)
+                       .where(Membership.client_id == client_id))
+    # регистрация называет проект именем человека или началом его почты (auth_service._first_project)
+    people = [x for u in users for x in (u.display_name, u.yandex_login, *(
+        (a or "").split("@")[0] for a in (u.email, u.yandex_email)))]
     return Brand(db.scalar(select(Client.name).where(Client.id == client_id)),
                  (site.url, site.webmaster_host_id) if site is not None else (),
-                 brief.data if brief is not None else None)
+                 brief.data if brief is not None else None, people)
 
 
 def count(rows: list, rule: Brand) -> dict:
@@ -63,7 +68,7 @@ def _put(db: Session, client_id, system: str, span: str, subject: str, period: t
     values = {"client_id": client_id, "system": system, "span": span, "subject": sh.norm_subject(subject),
               "status": "ok" if numbers else "no_data", "reason": None if numbers else reason,
               "period_from": period[0], "period_to": period[1], "fetched_at": now(),
-              **(numbers or dict.fromkeys(FIELDS))}
+              **dict.fromkeys((*FIELDS, "rule")), **(numbers or {})}
     db.execute(insert(SearchSplit).values(**values).on_conflict_do_update(
         index_elements=[SearchSplit.client_id, SearchSplit.system, SearchSplit.span], set_=values))
     if span != LAST:
@@ -78,12 +83,14 @@ def measure(db: Session, client_id, rows: list) -> tuple[dict | None, str]:
     if not rows:
         return None, "empty"
     rule = brand(db, client_id)
-    return (count(rows, rule), "ok") if rule else (None, "no_name")
+    if rule.reason:
+        return None, rule.reason
+    return {**count(rows, rule), "rule": rule.mark()}, "ok"
 
 
 def put_yandex(db: Session, client_id, span: str, host_id: str, period: tuple, numbers: dict | None,
                reason: str) -> str:
-    """Записать итог measure. Возвращает исход для строки итога сбора: ok, empty, no_name или no_period."""
+    """Записать итог measure. Возвращает исход для строки итога сбора: ok, empty, no_name, no_title или no_period."""
     if None in period:
         return "no_period"
     _put(db, client_id, "yandex", span, host_id, period, numbers, reason)
@@ -142,8 +149,8 @@ def _total(db: Session, client_id, row: SearchSplit) -> int | None:
 def brand_growth_only(row: SearchSplit, before: SearchSplit | None, total: int | None, total_was: int | None) -> bool:
     """Переходов за месяц стало заметно больше, и все прибавившиеся по названию компании: остальных, вместе с теми, о
     которых система промолчала, не прибавилось. Чего-то не знаем: вывода нет."""
-    if before is None or before.subject != row.subject:
-        return False
+    if before is None or before.subject != row.subject or before.rule != row.rule:
+        return False  # другой сайт, или название между месяцами сменилось и считали по-разному
     brand_was, brand_now = before.brand_clicks, row.brand_clicks
     if brand_now is None or brand_was is None or total is None or total_was is None:
         return False

@@ -21,7 +21,7 @@ from echo_api import search_split as split
 from echo_api import webmaster_queries as wq
 from echo_api import yandex_oauth as y
 from echo_api.brand_queries import Brand
-from echo_api.models import Client, SearchSplit, Site, now
+from echo_api.models import AppUser, Client, Membership, SearchSplit, Site, now
 from echo_api.yandex_api import ApiError
 
 H = {"Origin": ORIGIN}
@@ -138,7 +138,24 @@ def test_yandex_strange_month_answer_is_not_the_month(web, db, gw, on, answer, c
 
     counts = collect(gw, Strange(ROWS))
     assert counts[counter] >= 1
-    assert set(rows_of(db, cid, "yandex")) == {split.LAST}
+    got = rows_of(db, cid, "yandex")
+    assert numbers(got.pop(split.LAST)) == (35, 13, 300, 9)
+    # чужие дни это месяц без чисел, его повторяем не дольше прочих неудач; после ошибки записи нет
+    assert {(r.reason, numbers(r)) for r in got.values()} == ({("empty", (None,) * 4)} if answer else set())
+
+
+@pytest.mark.parametrize("column, value", [
+    ("display_name", "Вастэко"), ("yandex_login", "вастэко"),
+    ("email", "вастэко@x.ru"), ("yandex_email", "вастэко@x.ru")])
+def test_name_given_at_sign_up_is_not_the_company(web, db, gw, column, value):
+    sign_in(web)
+    cid = db.scalar(select(Client.id))
+    user = db.scalar(select(AppUser))
+    named(db, cid)
+    assert split.brand(db, cid)
+    setattr(user, column, value)
+    db.commit()
+    assert split.measure(db, cid, ROWS) == (None, "no_title")
 
 
 def test_yandex_disconnect_erases_and_late_answer_is_refused(web, db, gw, on):  # noqa: F811
@@ -313,6 +330,9 @@ def test_projects_do_not_touch_each_other(web, db, gw, monkeypatch):
     _, petr, cid = setup_two(web, gw, monkeypatch)
     other = db.scalar(select(Client.id).where(Client.id != uuid.UUID(cid)))
     db.get(Client, uuid.UUID(cid)).name, db.get(Client, other).name = "Вастэко", "Ромлекс"
+    for user in db.scalars(select(AppUser)):  # соседа зовут, как чужую компанию: названием она быть не перестает
+        mine = db.get(Membership, (user.id, uuid.UUID(cid)))
+        user.display_name = "Ромлекс" if mine else "Вастэко"
     for one in (cid, other):
         db.add(Site(client_id=one, url="https://%s.ru" % ("zubrex" if one == cid else "tavrolit"), engine="wordpress",
                     webmaster_host_id=HOST if one == cid else "https:tavrolit.ru:443", gsc_site_url=PROPERTY))
@@ -429,6 +449,28 @@ def test_growth_is_not_judged_across_sites_and_month_length_counts(web, db, gw):
     # в январе остальных 100 за 31 день, в феврале 95 за 28: в пересчете на день их больше
     assert not split.month_view(db, cid, date(2027, 2, 1), "https://example.ru", {"google": (345, 250)})["google"][
         "brand_growth_only"]
+
+
+@pytest.mark.parametrize("was, only", [("Вастэко", False), ("Зубрекс", False), ("ООО «Вастэко»", False)])
+def test_growth_is_not_judged_when_the_name_changed(web, db, gw, was, only):
+    """Декабрь посчитан под прежним названием, январь под новым: услуги выросли с 50 до 90, а не только название."""
+    sign_in(web)
+    cid = db.scalar(select(Client.id))
+    for title, span, first, last, brand, other in (
+            (was, "2026-12", date(2026, 12, 1), date(2026, 12, 31), 50, 50),
+            ("Вастэко", "2027-01", JAN, date(2027, 1, 31), 60, 90)):
+        named(db, cid, title)
+        rows = [{"query": "вастэко", "shows": 900, "clicks": brand},
+                {"query": "вывоз мусора", "shows": 900, "clicks": other}]
+        split.put_yandex(db, cid, span, HOST, (first, last), *split.measure(db, cid, rows))
+        db.commit()
+    got = split.month_view(db, cid, JAN, "https://example.ru", {"yandex": (150, 100)})["yandex"]
+    assert got["brand_growth_only"] is only
+
+
+def test_mark_follows_the_name_not_the_spelling():
+    assert Brand("Вастэко").mark() == Brand("ООО «Вастэко»").mark() != Brand("Зубрекс").mark()
+    assert Brand("Стоматология Улыбка").mark() != Brand("Стоматология Дантист").mark()  # только целиком
 
 
 @pytest.mark.parametrize("site, shown", [

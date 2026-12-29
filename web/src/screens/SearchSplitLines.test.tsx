@@ -23,7 +23,7 @@ describe("Искали услугу или вашу компанию", () => {
     const one = splitText("google", part({ brand_clicks: null }));
     expect(one).toBe("по запросам об услугах 40 переходов, по названию компании числа нет.");
     expect(splitText("google", part({ brand_clicks: null, other_clicks: null }))).toBe("данных пока нет.");
-    for (const reason of ["few_data", "no_name", "empty", "что-то новое", null]) {
+    for (const reason of ["few_data", "no_name", "no_title", "empty", "что-то новое", null]) {
       expect(splitText("google", part({ status: "no_data", reason, brand_clicks: null, other_clicks: null }))).not.toMatch(/\d/);
     }
   });

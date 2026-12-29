@@ -8,9 +8,12 @@
 Сомнение решается в пользу услуги: лишний запрос «по названию» спрятал бы работу статей. Поэтому название, которое
 целиком из слов словаря и в котором есть услуга, место или обычное слово («Окна Казань», «Мастер окон»), и название из
 одного слова словаря («Улыбка», «Ортодонт») правила не дают, и числа нет. Исключение: «Стоматология Улыбка», такая пара
-подряд бывает только названием. Необычный домен таким компаниям не помогает: ищут их и по названию. Текст запроса
-отсюда никуда не уходит.
+подряд бывает только названием. Необычный домен таким компаниям не помогает: ищут их и по названию. Поэтому и по одному
+домену не делим: он считается названием, только если так же компанию называют анкета или имя проекта. Имя человека или
+часть его почты, ставшие именем проекта при регистрации, названием сами не считаются. Текст запроса отсюда никуда не
+уходит.
 """
+import hashlib
 import re
 from collections.abc import Iterable
 from itertools import islice, product
@@ -18,6 +21,7 @@ from itertools import islice, product
 from echo_api import phrases_gate, query_norm
 from echo_api.query_mask import _PROPER, _morph, look, ordinary, ordinary_sounds, readings, skeleton, spoken
 
+VERSION = 1  # правило стало считать иначе: увеличить, иначе месяцы, посчитанные по-разному, сравнят между собой
 MIN_ALONE = 4  # букв в фамилии, которая называет компанию сама
 MIN_SOUNDS = 3
 MAX_NAME = 6  # слов в названии
@@ -38,6 +42,9 @@ _BORROWED = frozenset(
     "пескоструй психолог риелтор риэлтор ритейл роллы сантехник секонд септик скрининг суши тату тендер тонировка "
     "трихолог хостел шаурма шиномонтаж шугаринг шоурум эвакуатор эпиляция".split())
 _CALLED = re.compile(r"\b(?:ООО|ОАО|ЗАО|ПАО|АО|ИП|АНО|[Кк]омпани[яиюей]+)\s*[«\"“„]([^«»\"“”„\n]{2,80})[»\"”“]")
+
+
+_ADDRESS = re.compile(r"[^\s«»\"(]+\.(?:[a-z]{2,}|рф|рус)(?:[/:]\S*)?", re.I)  # «М.Видео» и «Дом.ру» это названия
 
 
 def _words(text: str | None) -> list[str]:
@@ -102,9 +109,12 @@ def _surname(word: str) -> frozenset[str]:
 
 
 class Brand:
-    """Как называют одного клиента. Пусто (bool): по запросам его не отличить."""
+    """Как называют одного клиента. Пусто (bool): по запросам его не отличить, почему, сказано в reason."""
 
-    def __init__(self, title: str | None, addresses: Iterable[str | None] = (), brief: dict | None = None):
+    def __init__(self, title: str | None, addresses: Iterable[str | None] = (), brief: dict | None = None,
+                 people: Iterable[str | None] = ()):
+        """people: как зовут участников проекта и начала их почты."""
+        title = (title or "").strip()
         brief = brief or {}
         text = " ".join(str(brief.get(k) or "") for k in ("services", "topic", "regions"))
         self.service = frozenset(x for w in _words(text) if w not in query_norm.STOP_WORDS for x in look(w).lemmas)
@@ -115,13 +125,18 @@ class Brand:
         self.phrases: list[list[frozenset[str]]] = []  # названия из нескольких слов: каждое слово во всех формах
         self.alone: set[str] = set()  # фамилия из названия: называет компанию сама
         self.lemmas: set[str] = set()  # фамилия и название из одного слова в начальной форме
-        address = title and " " not in title.strip() and "." in title  # проект назван адресом сайта
-        called = [_words(x) for x in (None if address else title, *_CALLED.findall(str(brief.get("company") or "")))]
+        address = _ADDRESS.fullmatch(title) is not None
+        signed_up = title.casefold() in {(x or "").strip().casefold() for x in people}
+        about = str(brief.get("company") or "")
+        called = [title] if title and not address and not signed_up else []
         # домен не поможет, если саму компанию зовут обычными словами: «улыбка отзывы» ушло бы к услугам
-        self.clear = all([self._add(name, title=True) for name in called if set(name) - phrases_gate.LEGAL])
+        known = [self._add(_words(name), title=True) for name in (*called, *_CALLED.findall(about))]
         for site in (*addresses, title if address else None):
             for label in phrases_gate._labels(site):
                 self._add(_words(label), title=False)
+        # smile-dent.ru про «Улыбку» ничего не говорит, а «ВентПром, вентиляция» на ventprom.ru говорит
+        said = known or any(self._has(_words(x)) for x in (title if signed_up else "", _ADDRESS.sub(" ", about)))
+        self.reason = None if self.names and all(known) and said else "no_name" if known else "no_title"
 
     def _plain(self, word: str) -> bool:
         if word not in self._seen:
@@ -146,7 +161,7 @@ class Brand:
         return len(sound) in ends
 
     def _add(self, words: list[str], *, title: bool) -> bool:
-        """Запомнить название. False: по запросам его не отличить."""
+        """Запомнить название. False: по запросам его не отличить («Улыбка», «АБ», «7745»)."""
         words = [w for w in words if w not in phrases_gate.LEGAL]
         if not words or len(words) > MAX_NAME or sum(map(len, words)) > MAX_LETTERS:
             return False
@@ -162,8 +177,11 @@ class Brand:
             _any(w, _nominative) and not _any(w, _place) and w not in query_norm.STOP_WORDS for w in words)
         if listed and (any(plain) or len(words) == 1) and not beside:
             return False
-        for spelled in {"".join(words), "".join("ии" if w == "ai" else w for w in words)}:  # «эхо ии»
-            self.names |= {x for x in islice(_said(spelled), MAX_READINGS) if len(x) >= MIN_SOUNDS}
+        said = {x for spelled in ("".join(words), "".join("ии" if w == "ai" else w for w in words))  # «эхо ии»
+                for x in islice(_said(spelled), MAX_READINGS) if len(x) >= MIN_SOUNDS}
+        if not said:
+            return False
+        self.names |= said
         if len(words) == 1:
             self.lemmas.add(words[0])
         elif title and not beside:
@@ -171,7 +189,13 @@ class Brand:
         return True
 
     def __bool__(self) -> bool:
-        return self.clear and bool(self.names)
+        return self.reason is None
+
+    def mark(self) -> str:
+        """Отпечаток правила: у двух месяцев он один, значит, название в запросах искали одинаково."""
+        said = (VERSION, sorted(self.names), sorted(self.alone), sorted(self.lemmas),
+                sorted([sorted(forms) for forms in name] for name in self.phrases))
+        return hashlib.sha256(repr(said).encode()).hexdigest()[:16]
 
     def _single(self, word: str) -> bool:
         """Название одним словом. В другой форме: «соколовым», но «лиды» могут быть заявками, а не «Лидой», а «мая»
@@ -194,11 +218,15 @@ class Brand:
         said = skeleton("".join(part))
         return any(len(name) >= MIN_TYPO and _near(said, name) for name in self.names)
 
+    def _has(self, words: list[str]) -> bool:
+        """Название в словах есть, без опечаток."""
+        longest = max(MAX_SPLIT, *map(len, self.phrases)) if self.phrases else MAX_SPLIT
+        return any(map(self._single, words)) or any(
+            self._whole(words[i:i + n]) for n in range(2, longest + 1) for i in range(len(words) - n + 1))
+
     def named(self, query: str) -> bool:
         if not self or len(query) > MAX_QUERY:
             return False
         words = _words(query)
-        longest = max(MAX_SPLIT, *map(len, self.phrases)) if self.phrases else MAX_SPLIT
-        parts = [words[i:i + n] for n in range(2, longest + 1) for i in range(len(words) - n + 1)]
-        short = [[w] for w in words] + [p for p in parts if len(p) <= MAX_SPLIT]
-        return any(map(self._single, words)) or any(map(self._whole, parts)) or any(map(self._typo, short))
+        return self._has(words) or any(
+            self._typo(words[i:i + n]) for n in range(1, MAX_SPLIT + 1) for i in range(len(words) - n + 1))

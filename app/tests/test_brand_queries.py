@@ -67,9 +67,40 @@ def test_name_of_ordinary_words_gives_no_rule(rule):
 
 
 def test_name_comes_from_site_address_and_brief_too():
-    assert Brand("vasteco.ru").named("вастеко")  # проект назван адресом
     assert Brand("Вастэко", ["https:zubrex.ru:443"]).named("зубрекс отзывы")
     assert Brand("Зубрекс", [], {"company": "Работаем как ООО «Вастэко» с прошлого года"}).named("вастэко")
+
+
+ABOUT = {"company": "Вастэко, вывоз мусора"}
+
+
+@pytest.mark.parametrize("title, site, brief, people, reason", [
+    # проект назван адресом: домен это название, только если так же компанию называет анкета
+    ("smile-dent.ru", "https://smile-dent.ru", {"company": "Улыбка, стоматология в Казани"}, (), "no_title"),
+    ("vst-trade.ru", "https://vst-trade.ru", ABOUT, (), "no_title"),
+    ("vasteco.ru", "https://vasteco.ru", {}, (), "no_title"),
+    ("vasteco.ru", "https://vasteco.ru", {"company": "Сайт https://vasteco.ru/a, a@vasteco.ru"}, (), "no_title"),
+    ("vasteco.ru", "https://vasteco.ru", ABOUT, (), None),
+    ("https://www.vasteco.ru/", None, ABOUT, (), None),
+    ("vst-trade.ru", "https://vst-trade.ru", {"company": "Компания «Вастэко» вывозит мусор"}, (), None),
+    ("vst-trade.ru", "https://vst-trade.ru", {"company": "Компания «Улыбка»"}, (), "no_name"),
+    # проект назван при регистрации: почта или имя человека
+    ("marketing", "https://vasteco.ru", {}, ("marketing",), "no_title"),
+    ("marketing", "https://vasteco.ru", ABOUT, ("Marketing",), None),
+    ("Марина", "https://vst-trade.ru", {}, ("Марина",), "no_title"),
+    ("Роман", "https://vasteco.ru", ABOUT, ("Роман",), None),
+    ("vasteco", "https://vasteco.ru", {}, ("vasteco",), None),  # начало почты и домен называют одинаково
+    ("", "https://vasteco.ru", {}, ("",), "no_title"), (None, None, None, (None,), "no_title"),
+    # название есть, но узнать его в запросе нельзя
+    ("7745", "https://vasteco.ru", ABOUT, (), "no_name"), ("АБ", "https://vasteco.ru", ABOUT, (), "no_name"),
+    ("ООО", "https://vasteco.ru", {}, (), "no_name"), ("Дом.ру", "https://vasteco.ru", {}, (), "no_name"),
+    ("М.Видео", "https://vst-trade.ru", {}, (), None),
+])
+def test_what_we_take_for_the_name(title, site, brief, people, reason):
+    rule = Brand(title, [site], brief, people)
+    assert (rule.reason, bool(rule)) == (reason, reason is None)
+    if reason is None:  # правило, которое не узнает само название, показало бы «по названию ни одного»
+        assert rule.named("м видео" if title == "М.Видео" else "вастэко отзывы")
 
 
 def test_words_of_the_brief_are_services_and_long_names_are_whole():

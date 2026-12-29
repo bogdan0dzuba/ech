@@ -33,6 +33,7 @@ def upgrade() -> None:
     sa.Column('brand_clicks', sa.BigInteger(), nullable=True),
     sa.Column('other_shows', sa.BigInteger(), nullable=True),
     sa.Column('other_clicks', sa.BigInteger(), nullable=True),
+    sa.Column('rule', sa.String(length=16), nullable=True),
     sa.Column('period_from', sa.Date(), nullable=False),
     sa.Column('period_to', sa.Date(), nullable=False),
     sa.Column('fetched_at', sa.DateTime(timezone=True), nullable=False),

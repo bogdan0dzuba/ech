@@ -728,7 +728,7 @@ class ClientRun:
                 named = (wq._day(got.get("date_from")), wq._day(got.get("date_to")))
                 if named not in ((None, None), (first, last)):  # Яндекс ответил за другие дни: это не числа месяца
                     self.counts["split_other_days"] += 1
-                    continue
+                    got = {"rows": []}  # месяц без чисел: повторим, пока он свежий, как любую неудачу
                 self._split(span, (first, last), got["rows"])
         except ApiError as e:
             self.counts["split_api_error"] += 1

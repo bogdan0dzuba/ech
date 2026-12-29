@@ -1919,6 +1919,7 @@ class SearchSplit(Base):
     brand_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     other_shows: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     other_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    rule: Mapped[str | None] = mapped_column(String(16), nullable=True)  # отпечаток правила Яндекса (Brand.mark)
     period_from: Mapped[date] = mapped_column(Date)
     period_to: Mapped[date] = mapped_column(Date)
     fetched_at: Mapped[datetime] = _ts(default=now)

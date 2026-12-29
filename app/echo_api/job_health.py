@@ -16,8 +16,8 @@
 - обход внутри API отмечается на каждом проходе. Отметок нет дольше срока: поток завис или не запущен, это тоже сбой.
   Ни один обход не отмечался `DOWN`: не работает само API, об этом сообщает сторож сервера, здесь молчим. Отметки
   перед простоем стоят не одновременно, поэтому ждать, пока срок выйдет у всех, нельзя (Issue #1811);
-- потеря (`LOST`: отчет собран, но в очередь Telegram не встал) сама не повторяется и не чинится следующим проходом:
-  сообщаем сразу, а удачный проход отметку не стирает, пока команда не узнала (не дольше `GAP`);
+- потеря (`lost`: отчет собран, но в очередь Telegram не встал) сама не повторяется и не чинится следующим проходом,
+  поэтому у нее своя строка `report_queue`: сообщаем сразу, удачные проходы и сбои сборки отчетов ее не трогают;
 - сообщение одно на сбой, все работы одной таблицей; снова, только когда работа успела получиться. В нем же работы,
   которые падают не первый раз, но срока еще не прошли: причина обычно общая. Не доставлено: повтор раз в `RETRY`;
 - запись итога никогда не роняет саму работу. База недоступна: итог не записан, об этом сообщает `ops/echo-watch`.
@@ -32,7 +32,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Callable, Optional, TypeVar
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, delete, false, func, not_, or_, select, update
+from sqlalchemy import case, delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from echo_api import alerts, tg_format
@@ -63,6 +63,7 @@ JOBS = {
     "weekly_report": Job("Сборка недельных отчетов"),
     "monthly_report": Job("Сборка месячных отчетов"),
     "digest": Job("Сводки и отчеты клиентам в Telegram", timedelta(hours=1)),
+    "report_queue": Job("Отчеты клиентам в очередь Telegram"),  # пишет только `lost`, из сборки отчетов
     "stall": Job("Поиск застрявших клиентов"),
     "queue": Job("Сводка команде, кому напомнить"),
     "format_requests": Job("Сообщения о формате статей"),
@@ -102,20 +103,18 @@ def _quietly(write) -> None:
         log.warning("итог фоновой работы не записан (%s)", type(e).__name__)
 
 
-def _upsert(job: str, values: dict, changes: dict, where=None) -> None:
+def _upsert(job: str, values: dict, changes: dict) -> None:
     if job not in JOBS:
         raise KeyError(job)
     _quietly(lambda db: db.execute(insert(JobHealth).values(job=job, **values).on_conflict_do_update(
-        index_elements=[JobHealth.job], set_=changes, where=where)))
+        index_elements=[JobHealth.job], set_=changes)))
 
 
 def ok(job: str, now: Optional[datetime] = None) -> None:
     moment = now or datetime.now(UTC)
     values = {"last_run_at": moment, "last_ok_at": moment, "errors": 0, "failing_since": None, "last_error_at": None,
               "error": None, "alerted_at": None, "alert_tried_at": None}
-    untold = and_(JobHealth.error.is_not(None), JobHealth.error.startswith(LOST), JobHealth.alerted_at.is_(None),
-                  JobHealth.last_error_at >= moment - GAP)
-    _upsert(job, values, values, not_(func.coalesce(untold, false())))
+    _upsert(job, values, values)
 
 
 def failed(job: str, error: str, now: Optional[datetime] = None) -> None:
@@ -127,6 +126,11 @@ def failed(job: str, error: str, now: Optional[datetime] = None) -> None:
         "failing_since": case((same, JobHealth.failing_since), else_=moment),
         "alerted_at": case((same, JobHealth.alerted_at), else_=None),
         "alert_tried_at": case((same, JobHealth.alert_tried_at), else_=None)})
+
+
+def lost(what: str, now: Optional[datetime] = None) -> None:
+    """Отчет клиента потерян по дороге в очередь Telegram: повтора не будет."""
+    failed("report_queue", LOST + what, now)
 
 
 def idle(job: str, now: Optional[datetime] = None) -> None:
@@ -201,8 +205,8 @@ def _state(row: JobHealth, moment: datetime) -> Optional[str]:
     job = JOBS[row.job]
     if job.sweep and moment - row.last_run_at >= job.limit:
         return "silent"
-    if (row.error or "").startswith(LOST) and moment - row.last_error_at <= GAP:
-        return "late"
+    if (row.error or "").startswith(LOST):
+        return "late" if row.last_error_at and moment - row.last_error_at <= GAP else None
     if row.failing_since is None or row.last_error_at is None or moment - row.last_error_at > RECENT:
         return None
     if moment - row.failing_since >= job.limit and row.errors >= ENOUGH:
@@ -219,14 +223,15 @@ def _reason(row: JobHealth, state: str) -> str:
         return "нет отметок, работа зависла или не запущена"
     error, why = row.error or "", ""
     if error.startswith(LOST):
-        return "отчет клиента собран, но в очередь Telegram не поставлен и сам туда не попадет"
+        return "отчет клиента собран, но в очередь Telegram не поставлен, повтора не будет"
     if error.startswith(ALL):
         error, why = error[len(ALL):], "проход идет, но удачных результатов нет, "
     return "%sошибок подряд: %d%s" % (why, row.errors, " (%s)" % error if error else "")
 
 
 HEAD = "Фоновые работы не удаются"
-FOOT = ("Сервер продолжает пробовать сам. Что сделать: переслать это сообщение в проект Echo AI, агенты найдут "
+RETRIES = "Сервер продолжает пробовать сам. "  # не про потерю: ее сервер не повторит
+FOOT = ("Что сделать: переслать это сообщение в проект Echo AI, агенты найдут "
         "причину. Время московское, об одном сбое пишем один раз.")
 
 
@@ -234,9 +239,10 @@ def message(rows: list[tuple[JobHealth, str]]) -> str:
     cells = [[JOBS[r.job].title, _at(r.last_run_at if state == "silent" else r.failing_since), _at(r.last_ok_at),
               _reason(r, state)] for r, state in rows]
     plain = [HEAD, ""] + ["- %s: не удается с %s, последний удачный проход: %s, %s." % tuple(c) for c in cells]
-    return tg_format.Alert("\n".join(plain + ["", FOOT]), "<h3>%s</h3>%s<footer>%s</footer>" % (
+    foot = FOOT if any((r.error or "").startswith(LOST) for r, _ in rows) else RETRIES + FOOT
+    return tg_format.Alert("\n".join(plain + ["", foot]), "<h3>%s</h3>%s<footer>%s</footer>" % (
         HEAD, tg_format.table(["Работа", "Не удается с", "Последний удачный проход", "Что происходит"], cells),
-        tg_format.esc(FOOT)))
+        tg_format.esc(foot)))
 
 
 SUMMARY_MAX = 300  # предел строки в ops/echo-ctl
@@ -247,7 +253,8 @@ def summary(db, moment: datetime) -> str:
     столько, что строка не помещается: остаются одни коды работ, их хватает (проверено на всех сразу)."""
     rows = [row for row in db.scalars(select(JobHealth).order_by(JobHealth.job)) if row.job in JOBS]
     silent = [row.job for row in rows if _state(row, moment) == "silent"]
-    failing = [row for row in rows if row.errors and row.job not in silent]
+    failing = [row for row in rows if row.errors and row.job not in silent
+               and not ((row.error or "").startswith(LOST) and _state(row, moment) is None)]  # давняя потеря
     full, short = ["jobs: known=%d/%d succeeded=%d failing=%s silent=%s" % (
         len(rows), len(JOBS), sum(row.last_ok_at is not None for row in rows), ",".join(names) or "-",
         ",".join(silent) or "-") for names in (["%s/%d/%s" % (row.job, row.errors, row.error) for row in failing],

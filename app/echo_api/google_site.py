@@ -300,7 +300,7 @@ def run(client_id, deps=None) -> str:
     except Later as e:
         need = current.need  # прежняя причина еще в силе: сбой ее не отменяет
         if e.args:  # отказал сам Google, а не сайт клиента или плагин
-            passes.failed(e)
+            passes.failed(ApiError("unavailable"))
     except Stopped:
         current.release()
         return "stopped"

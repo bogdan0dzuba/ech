@@ -105,7 +105,7 @@ def test_digest_failure_keeps_the_exit_code_and_is_recorded(db, team, monkeypatc
 def test_every_work_of_the_run_is_known():
     works = [work.job for work in (*sender.WORKS, sender.CHANNEL)]
     sweeps = [name for name, job in job_health.JOBS.items() if job.sweep]
-    assert sorted(works + sweeps) == sorted(job_health.JOBS)
+    assert sorted(works + sweeps + ["report_queue"]) == sorted(job_health.JOBS)  # report_queue пишет сборка
 
 
 def outcome(db, monkeypatch, result, hour=12, **work):
@@ -690,29 +690,30 @@ def test_one_frozen_sweep_next_to_a_live_one_is_still_told(db, team):
     assert report(START + 3 * HOUR) == 1 and len(team) == 1
 
 
-@pytest.mark.parametrize("job", ["weekly_report", "monthly_report"])
-def test_lost_report_is_told_at_once_and_not_wiped_before_that(db, team, monkeypatch, job):
-    work = next(w for w in sender.WORKS if w.job == job)
-    home = __import__("echo_api." + job, fromlist=["safe_run"])
-    monkeypatch.setattr(home, "safe_run", lambda factory: sender.Counter({"built": 2, "queue_error": 1}))
+@pytest.mark.parametrize("name", ["weekly_report", "monthly_report"])
+def test_lost_report_is_told_at_once_and_nothing_hides_it(db, team, monkeypatch, name):
+    """Сборку зовет и прогон сводок, и суточная проверка подключений: отметку пишет сама сборка (`safe_run`)."""
+    home = __import__("echo_api." + name, fromlist=["safe_run"])
+    monkeypatch.setattr(home, "run", lambda *_a: sender.Counter({"built": 2, "queue_error": 1}))
     team.answer = False
-    sender.perform(work, sender.Counter())
+    home.safe_run(session_factory())
     now = datetime.now(UTC)
-    assert report(now) == 1 and "в очередь Telegram не поставлен" in team[0]
-    job_health.ok(job)
-    job_health.empty(job)
-    assert row(db, job).error == "lost:queue_error"  # команда еще не узнала
+    assert report(now) == 1 and "в очередь Telegram не поставлен" in team[0] and "пробовать сам" not in team[0]
+    job_health.ok(name)
+    job_health.failed(name, "KeyError")
     team.answer = True
-    assert report(now + HOUR + timedelta(minutes=1)) == 1 and len(team) == 2
-    job_health.ok(job)
-    assert (row(db, job).errors, row(db, job).error) == (0, None)
+    assert report(now + HOUR + timedelta(minutes=1)) == 1 and len(team) == 2 and "повтора не будет" in team[1]
+    assert report(now + 2 * HOUR) == 1 and len(team) == 2  # доставлено: не повторяем
+    assert "report_queue/1/lost:queue_error" in job_health.summary(db, now)
 
 
-def test_old_lost_mark_does_not_stick(db, team):
-    job_health.failed("weekly_report", job_health.LOST + "queue_error", datetime.now(UTC) - 27 * HOUR)
-    assert report(datetime.now(UTC)) == 0
-    job_health.ok("weekly_report")
-    assert row(db, "weekly_report").errors == 0
+def test_next_week_loss_is_told_again_and_an_old_one_leaves_the_numbers(db, team):
+    start = datetime.now(UTC) - 7 * 24 * HOUR
+    job_health.lost("queue_error", start)
+    assert report(start) == 1
+    assert report(start + 27 * HOUR) == 0 and "failing=-" in job_health.summary(db, start + 27 * HOUR)
+    job_health.lost("queue_error", start + 7 * 24 * HOUR)
+    assert report(start + 7 * 24 * HOUR) == 1 and len(team) == 2
 
 
 @pytest.mark.parametrize("result, expected", [

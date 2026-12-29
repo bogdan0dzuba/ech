@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, search_updates, service_hold, topic_research
+from echo_api import alerts, job_health, search_updates, service_hold, topic_research
 from echo_api import connections as conns
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
@@ -400,7 +400,10 @@ def run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float
 def safe_run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float | None = None) -> Counter:
     """Запуск, который не падает: сбой не должен останавливать сводки Telegram и проверку подключений."""
     try:
-        return run(factory, notify, alert_errors, deadline)
+        counts = run(factory, notify, alert_errors, deadline)
+        if counts["queue_error"]:  # здесь, а не в прогоне сводок: сборку запускает и token_health
+            job_health.lost("queue_error")
+        return counts
     except Exception as e:  # noqa: BLE001 - база недоступна и т. п.
         log.error("месячный отчет: запуск не удался (%s)", type(e).__name__)
         return Counter({"error": 1})

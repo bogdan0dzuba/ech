@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import service_package as sp
 from echo_api.models import Article, Publication, now
-from echo_api.publishing import service_publication
+from echo_api.publishing import channel_marks, service_publication
 from echo_api.publishing.content import STARTED
 from echo_api.strategy import cards_by_key
 
@@ -117,8 +117,8 @@ def progress(db: Session, client_id, cards: list, approved: bool, generation: di
              all_cards: list | None = None) -> list:
     """По теме плана: этап, дата, статья. cards: карточки тем плана по порядку, dates: плановые даты по порядку."""
     from echo_api import generation_input as gen  # тот же slug, что у выгрузки (модули ссылаются друг на друга)
-    articles = db.execute(select(Article.id, Article.slug, Article.status, Article.withdrawn_at, Article.publish_after)
-                          .where(Article.client_id == client_id)).all()
+    articles = db.execute(select(Article.id, Article.slug, Article.title, Article.status, Article.withdrawn_at,
+                                 Article.publish_after).where(Article.client_id == client_id)).all()
     pubs = {}
     for p in db.execute(select(Publication.article_id, Publication.status, Publication.url, Publication.published_at)
                         .where(Publication.client_id == client_id, Publication.channel == "site")).all():
@@ -128,10 +128,12 @@ def progress(db: Session, client_id, cards: list, approved: bool, generation: di
                  if any(a.status == "in_review" for a in articles) else set())
     today = sp.today()
     bases = {gen.translit(c.get("query") or "") for c in (all_cards if all_cards is not None else cards)}
+    own = [gen.translit(c.get("query") or "") for c in cards]
+    found = [_match(base, list(articles), frozenset(bases - {base})) if c.get("decision") == "new" else None
+             for c, base in zip(cards, own, strict=True)]
+    marks = channel_marks.of(db, client_id, [a.id for a in found if a is not None], automatic, now())
     out = []
-    for i, card in enumerate(cards):
-        base = gen.translit(card.get("query") or "")
-        art = _match(base, articles, frozenset(bases - {base})) if card.get("decision") == "new" else None
+    for i, (card, art) in enumerate(zip(cards, found, strict=True)):
         pub = pubs.get(art.id) if art is not None else None
         stage = _stage(card, approved, generation, art, pub)
         planned = dates[i] if i < len(dates) else None
@@ -144,6 +146,8 @@ def progress(db: Session, client_id, cards: list, approved: bool, generation: di
                     "late": bool(day and kind != "published" and day < today
                                  and stage not in ("page_update", "rejected", "withdrawn", "published")),
                     "article_id": str(art.id) if art is not None else None,
+                    "title": art.title if art is not None else None,
+                    "channels": marks.get(art.id, []) if art is not None else [],
                     "url": pub.url if stage == "published" and pub is not None else None,
                     "needs_client": stage == "review" and art.id not in automatic})
     return out

@@ -65,13 +65,24 @@ from echo_api.models import (
     ArticleVariant,
     Client,
     ClientBlog,
+    DraftPicture,
     Publication,
     PublisherGuard,
     RepoBlobApproval,
     Site,
 )
 
-from . import crosspost, live_page, media, own_links, post_calls, prices, restore_guard, service_publication
+from . import (
+    crosspost,
+    live_page,
+    media,
+    own_links,
+    pictures,
+    post_calls,
+    prices,
+    restore_guard,
+    service_publication,
+)
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -102,7 +113,7 @@ from .content import (
     withdraw_article,
 )
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
-from .marker import TOKEN_LEN, VariantError, article_link, render_variant, sha256_text
+from .marker import TOKEN_LEN, VariantError, article_link, post_sha, render_variant, sha256_text
 from .mdrender import render_markdown
 from .repo_format import too_heavy
 
@@ -1479,8 +1490,15 @@ class Publisher:
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
         if sha256_text(var.body) != var.body_sha256:
             return "variant_hash_mismatch"
-        images = ()
-        if pub.channel == "tg":
+        images, cover = (), var.cover or ""
+        if var.picture_id is not None:  # картинка клиента согласована вместе с текстом (pictures.py)
+            picture = db.get(DraftPicture, var.picture_id)
+            if picture is None or picture.data is None or sha256_bytes(picture.data) != picture.sha256 \
+                    or var.content_sha256 != post_sha(var.body_sha256, picture.sha256):
+                return "variant_picture_mismatch"
+            if pub.channel == "tg":
+                images, cover = (pictures.image(picture),), ""
+        elif pub.channel == "tg":
             images = self._images(db, art, cover_only=True)
             if isinstance(images, str):
                 return images
@@ -1492,7 +1510,7 @@ class Publisher:
                                       key=pub.idempotency_key, channel=pub.channel, secret=self._secret)
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title,
                             body=rendered, published_on=published_on, article_url=site_pub.url, images=images,
-                            cover=var.cover or "")
+                            cover=cover)
         except (VariantError, ValueError) as e:
             return "variant: " + str(e)[:200]
         return item, sha256_text(rendered)

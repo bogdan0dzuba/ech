@@ -315,7 +315,8 @@ def test_cabinet_names_one_reason_and_publisher_agrees(db, monkeypatch):
 
     assert told() == "index"
     assert articles_routes.get_auto_accept(SimpleNamespace(client=client), db)["stopped"] == "index"
-    detail = {"why": "share", "checking": False, "needs_google": True, "next_check": None, "then_merge": False}
+    detail = {"why": "share", "checking": False, "needs_google": True, "starts_itself": False,
+              "next_check": None, "then_merge": False}
     cur = SimpleNamespace(client=client)
     assert articles_routes.get_auto_accept(cur, db)["stopped_index"] == detail
     assert articles_routes._card(db, cur, db.get(Article, aid))["stopped_index"] == detail
@@ -383,8 +384,8 @@ def test_index_detail_names_the_rule(db, fields, why):
         db.add(PageWatch(client_id=cid, **fields))
     db.commit()
     got = release_stop.index_detail(db, db.get(Client, cid), T0)
-    assert got == {"why": why, "checking": False, "needs_google": fields is not None, "next_check": None,
-                   "then_merge": False}
+    assert got == {"why": why, "checking": False, "needs_google": fields is not None,
+                   "starts_itself": False, "next_check": None, "then_merge": False}
 
 
 @pytest.mark.parametrize("ago, enabled, closed, day", [

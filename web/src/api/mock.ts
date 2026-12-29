@@ -2179,7 +2179,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     return pc.merge === "manual" ? "merge" : null;
   };
   const indexStop = (stopped: ReleaseStop | null): { stopped_index?: IndexStop } =>
-    stopped === "index" ? { stopped_index: { why: "share", checking: true, needs_google: false, next_check: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), then_merge: publishConnection().merge === "manual" } } : {};
+    stopped === "index" ? { stopped_index: { why: "share", checking: true, needs_google: false, starts_itself: false, next_check: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), then_merge: publishConnection().merge === "manual" } } : {};
   const publishConnectionCore = (): PublishConnection => {
     const site = state.site;
     const base = { handoff: handoff?.mode ?? null, handoff_at: handoff?.at ?? null, blog_place: site?.blog_place ?? null, blog_url: site?.blog_url ?? null };

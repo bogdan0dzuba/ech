@@ -357,6 +357,8 @@ MERGE_RULES = {
     "channel_autopost": BLOCK,  # разрешение анонсов в канале (Issue #1131): живет вместе с каналом
     "post_call": BLOCK,  # призыв клиента в постах соцсетей (Issue #1131): как разрешение анонсов
     "draft_version": BLOCK,  # версии черновиков по просьбам клиента (Issue #1131)
+    "draft_picture": BLOCK,  # картинки постов по описаниям клиента (Issue #1131)
+    "picture_template": BLOCK,  # сохраненные описания картинок (Issue #1131)
     "vk_channel": BLOCK,  # зашифрованный ключ сообщества ВКонтакте (Issue #1131)
     "threads_channel": BLOCK,  # зашифрованный токен профиля Threads (Issue #1133)
     "tg_channel": BLOCK,  # канал Telegram клиента для анонсов (Issue #109): владение доказано кодом

@@ -6,6 +6,7 @@ export const timings = {
   "oneLookAdmin": {"iphone13": 10000, "desktop": 10000},
   "oneLookFinance": {"iphone13": 14000, "desktop": 14000},
   "proposalRevokedInAnotherTab": {"iphone13": 5000, "desktop": 5000},
+  "clientDrafts": {"iphone13": 12000, "desktop": 12000},
   "promotionHold": {"iphone13": 5000, "desktop": 5000},
   "bootStuck": {"iphone13": 1300, "desktop": 1300},
   "publicAuditPdf": {"iphone13": 5000, "desktop": 5000},

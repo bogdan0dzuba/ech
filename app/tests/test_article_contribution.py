@@ -14,14 +14,14 @@ from test_article_results import published
 from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
 from test_google_metrics import world as gworld
 
+from echo_api import article_card, article_reading, article_results, lead_goals, metric_days, page_address
 from echo_api import article_contribution as ac
-from echo_api import article_results, lead_goals, metric_days, page_address
 from echo_api import connections as conns
 from echo_api import google_api as ga
 from echo_api import yandex_api as ya
 from echo_api.collect_budget import Budget
 from echo_api.database import session_factory
-from echo_api.models import ArticleWindow, ArticleWindowPage, Site
+from echo_api.models import ArticleWindow, ArticleWindowPage, Publication, Site
 
 TODAY = date(2026, 12, 15)
 LAST = TODAY - timedelta(days=ac.LAG_DAYS)
@@ -61,23 +61,25 @@ class FakeMetrika:
     def __init__(self):
         self.goals = []
         self.rows = []
-        self.totals = None
-        self.sampled = False
+        self.totals = self.total_rows = None
+        self.sampled = self.withheld = False
         self.page_size = 10_000
         self.calls, self.errors = [], []
 
     def metrika_goals(self, token, counter_id):
         return [{"id": g} for g in self.goals]
 
-    def metrika_landing(self, token, counter_id, metrics, date_from, date_to, offset=1):
+    def metrika_landing(self, token, counter_id, metrics, date_from, date_to, offset=1, full_url=False):
         self.calls.append((date_from, date_to, offset))
+        self.full_url = full_url
         if self.errors:
             raise self.errors.pop(0)
         ids = [int(m[len("ym:s:goal"):-len("reaches")]) for m in metrics[1:]]
         rows = [(url, [float(v)] + [float(r.get(i, 0)) for i in ids]) for url, v, r in self.rows]
         totals = self.totals or [sum(r[1][i] for r in rows) for i in range(len(metrics))]
         part = rows[offset - 1:offset - 1 + self.page_size]
-        return {"rows": part, "total_rows": len(rows), "totals": totals, "sampled": self.sampled}
+        return {"rows": part, "total_rows": self.total_rows or len(rows), "totals": totals, "sampled": self.sampled,
+                "withheld": self.withheld}
 
 
 @pytest.fixture
@@ -286,8 +288,8 @@ def test_gsc_pages_rejects_negative_numbers():
 
 def test_metrika_landing_reads_only_start_url_with_organic_filter():
     seen = []
-    answer = {"data": [{"dimensions": [{"name": "https://e.ru/a", "id": None}], "metrics": [3.0]},
-                       {"dimensions": [{"name": None, "id": None}], "metrics": [1.0]}],
+    answer = {"data": [{"dimensions": [{"name": "e.ru"}, {"name": "/a"}], "metrics": [3.0]},
+                       {"dimensions": [{"name": "e.ru"}, {"name": None}], "metrics": [1.0]}],
               "total_rows": 2, "totals": [4.0], "sampled": False}
 
     def req(method, url, headers, body=None):
@@ -297,13 +299,20 @@ def test_metrika_landing_reads_only_start_url_with_organic_filter():
     api = ya.YandexApi(request=req)
     got = api.metrika_landing("t", 1, ["ym:s:visits"], date(2026, 11, 1), date(2026, 11, 2))
     assert got["rows"] == [("https://e.ru/a", [3.0]), (None, [1.0])] and got["totals"] == [4.0]
+    assert got["withheld"] is False
     method, url, body = seen[-1]
     assert method == "GET" and body is None
     q = parse_qs(urlsplit(url).query)
-    assert q["dimensions"] == ["ym:s:startURL"] and q["filters"] == [ya.METRIKA_ORGANIC]
+    assert q["dimensions"] == ["ym:s:startURLDomain,ym:s:startURLPath"] and q["filters"] == [ya.METRIKA_ORGANIC]
     assert q["accuracy"] == ["full"] and "searchPhrase" not in url
-    assert q["sort"] == ["ym:s:startURL"]  # страницы отчета не меняют порядок строк (Issue #773)
+    assert q["sort"] == q["dimensions"]  # страницы отчета не меняют порядок строк (Issue #773)
     assert q["include_undefined"] == ["true"]  # визит без страницы входа остается в строках (Issue #875)
+    full = {"data": [{"dimensions": [{"name": "https://e.ru/?p=1", "id": None}], "metrics": [3.0]}], "total_rows": 1,
+            "totals": [9.0], "sampled": False, "contains_sensitive_data": True}
+    got = ya.YandexApi(request=lambda *a, **k: (seen.append(a), (200, full))[1]).metrika_landing(
+        "t", 1, ["ym:s:visits"], date(2026, 11, 1), date(2026, 11, 2), full_url=True)
+    assert got["rows"] == [("https://e.ru/?p=1", [3.0])] and got["withheld"] is True
+    assert parse_qs(urlsplit(seen[-1][1]).query)["dimensions"] == ["ym:s:startURL"]
     answer["data"][0]["metrics"] = [-1.0]  # отрицательное число: непонятный ответ
     with pytest.raises(ya.ApiError) as e:
         api.metrika_landing("t", 1, ["ym:s:visits"], date(2026, 11, 1), date(2026, 11, 2))
@@ -328,7 +337,7 @@ def test_collects_three_periods_with_site_totals_and_only_our_pages(web, db, gw,
     site.lead_goals_counter = COUNTER
     db.commit()
     fm.rows = [("https://example.ru/blog/a/?utm_source=x", 30, {7: 2}), ("https://example.ru/blog/a", 5, {}),
-               ("https://example.ru/price/", 100, {7: 9}), (None, 1, {})]
+               ("https://example.ru/price/", 101, {7: 9})]
     c = collect(cid, gw, fg, fm, ggw=ggw)
     assert c["ok"] == 6, c  # два источника, три периода
     assert c["google_ok"] == 3 and c["metrika_ok"] == 3, c  # по источникам: видно, что читался Google (Issue #875)
@@ -495,9 +504,9 @@ def test_incomplete_metrika_report_is_failure_and_keeps_previous_snapshot(web, d
     fm.rows = [("https://example.ru/blog/a/", 10, {})]
     collect(cid, gw, fg, fm, ggw=ggw)
     before = view(db, cid)["metrika"]
-    fm.totals = [99.0]  # итог не сходится со строками
+    fm.totals = [1.0]  # строк больше итога: отчет себе противоречит
     c = collect(cid, gw, fg, fm, today=TODAY + timedelta(days=1), ggw=ggw)
-    assert c["failed_bad_response"] == 2 and c["metrika_why_totals_less"] == 2, c
+    assert c["failed_bad_response"] == 2 and c["metrika_why_totals_more"] == 2, c
     after = view(db, cid)["metrika"]
     assert after["status"] == "ok" and after["values"] == before["values"] and after["last_error"] == "bad_response"
     assert after["to"] == before["to"]  # прежний снимок со своими датами
@@ -723,6 +732,7 @@ def test_token_health_runs_contribution_and_alerts_only_on_our_failure(monkeypat
     monkeypatch.setattr("echo_api.post_results.run", lambda *a, **k: Counter())  # отклик постов (#1131)
     monkeypatch.setattr("echo_api.page_watch.run", lambda *a, **k: Counter())  # проверка страниц (1344)
     monkeypatch.setattr("echo_api.search_problems.run", lambda *a, **k: Counter())  # причины поиска (355)
+    monkeypatch.setattr("echo_api.page_check.run", lambda *a, **k: Counter())  # своя проверка страниц (1768)
     monkeypatch.setattr("echo_api.fresh_numbers.run", lambda *a, **k: Counter())  # оперативные числа (937)
     monkeypatch.setattr(ac, "run", lambda *a, **k: order.append("c") or Counter(ok=2, failed_rate_limited=1))
     sent = []
@@ -751,3 +761,116 @@ def test_support_response_does_not_depend_on_google_snapshot(web, db, gw, genv, 
     assert view(db, cid, hide=True)["google_search"] == body["google_search"]
     second = article_days.view(db, cid, LAST - timedelta(days=2), LAST, hide_google=True)
     assert second["google_search"] == custom["google_search"]
+
+
+# ---- Метрика не назвала часть страниц (Issue #1926) ---------------------------------------------------------------
+
+def test_unnamed_pages_keep_numbers_but_never_become_zero(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.rows, fm.totals, fm.withheld = [("https://example.ru/blog/a/", 12, {}), ("https://example.ru/", 20, {}),
+                                       (None, 3, {})], [40.0], True
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["metrika_ok"] == 2 and c["metrika_unnamed"] == 2 and c["metrika_unnamed_withheld"] == 2, c
+    assert c["metrika_unnamed_blank_row"] == 2 and not c["metrika_unnamed_no_rows"], c
+    assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in c), c
+    body = view(db, cid)
+    m = body["metrika"]
+    assert m["site"]["visits"] == 40 and m["values"]["visits"] == 12 and m["share"]["visits"] == 30.0
+    assert m["unnamed"] == {"visits": 8, "leads": 0}  # 5 нет в строках, 3 пришли строкой без адреса
+    other = [t["visits"] for t in body["top"] if t["publication_id"] == str(b)]
+    assert other in ([], [None])  # у второй статьи строки нет: не ноль
+
+
+def test_all_pages_unnamed_is_no_data_not_zero(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.rows, fm.totals = [], [7.0]
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["metrika_ok"] == 2 and c["metrika_unnamed_no_rows"] == 2 and not c["metrika_unnamed_withheld"], c
+    m = view(db, cid)["metrika"]
+    assert m["status"] == "ok" and m["site"]["visits"] == 7
+    assert m["values"]["visits"] is None and m["share"]["visits"] is None and m["unnamed"]["visits"] == 7
+
+
+def test_complete_report_still_gives_exact_zero(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.rows = [("https://example.ru/", 20, {})]
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["metrika_ok"] == 2 and not c["metrika_unnamed"], c
+    m = view(db, cid)["metrika"]
+    assert m["values"]["visits"] == 0 and m["unnamed"] == {"visits": 0, "leads": 0}
+
+
+def test_unnamed_leads_are_kept_apart_from_visits(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.goals = [7]
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    lead_goals.save(site, [7])
+    site.lead_goals_counter = COUNTER
+    db.commit()
+    fm.rows, fm.totals = [("https://example.ru/blog/a/", 12, {})], [20.0, 0.0]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    m = view(db, cid)["metrika"]
+    assert m["values"] == {"visits": 12, "leads": 0} and m["unnamed"] == {"visits": 8, "leads": 0}  # заявок не было
+    fm.totals = [20.0, 2.0]
+    collect(cid, gw, fg, fm, today=TODAY + timedelta(days=1), ggw=ggw)
+    body = view(db, cid)
+    m = body["metrika"]
+    assert m["values"] == {"visits": 12, "leads": None} and m["unnamed"]["leads"] == 2
+    assert [(t["visits"], t["leads"]) for t in body["top"] if t["publication_id"] == str(a)] == [(12, None)]
+    # карточка статьи и «Чтение»: остаток виден экрану, а ноль при нем неизвестен
+    block = article_card.build(db, cid, db.get(Publication, a).article_id, hide_google=False,
+                               today=TODAY)["periods"]["28"]["metrika"]
+    assert block["unnamed"] == {"visits": 8, "leads": 2}
+    pages = [(a, "https://example.ru/blog/a/", TODAY - timedelta(days=60)),
+             (b, "https://example.ru/blog/b/", TODAY - timedelta(days=10))]
+    db.refresh(site)
+    got = {pid: article_reading.goals(db, cid, pid, day, site, pages)["periods"]["28"] for pid, _url, day in pages}
+    assert {pid: (p["status"], p["visits"], p["leads"], p["unnamed"]) for pid, p in got.items()} == {
+        a: ("ok", 12, None, {"visits": 8, "leads": 2}), b: ("ok", None, None, {"visits": 8, "leads": 2})}
+
+
+def test_hiding_named_on_the_first_report_page_is_not_lost():
+    """Признак скрытия стоит на первой странице отчета, на последней его нет: это скрытие, а не обрыв."""
+    fm, day = FakeMetrika(), date(2026, 12, 1)
+    fm.page_size, fm.totals, fm.total_rows = 1, [40.0], 3
+    fm.rows = [("https://example.ru/blog/a/", 12, {}), ("https://example.ru/", 20, {})]
+    real = fm.metrika_landing
+    fm.metrika_landing = lambda *a, **kw: dict(real(*a, **kw), withheld=len(fm.calls) == 1)
+    got = ac.fetch_metrika(fm, "t", 1, [("pid", "https://example.ru/blog/a/", day)], day, day, [], ac.Budget(60, None))
+    assert got["rest"]["visits"] == 8 and "unnamed_withheld" in got["notes"]
+
+
+def test_failure_of_another_counter_erases_the_old_remainder(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.rows, fm.totals = [("https://example.ru/blog/a/", 12, {})], [20.0]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    row = db.scalar(select(ArticleWindow).where(ArticleWindow.client_id == cid, ArticleWindow.source == "metrika",
+                                                ArticleWindow.period == "28"))
+    assert row.site_visits_rest == 8
+    row.site_leads_rest = 2
+    ac.record_failure(db, cid, "metrika", "28", "555", "unavailable", row.attempted_at)
+    db.commit()
+    db.expire_all()
+    assert (row.site_visits, row.site_visits_rest, row.site_leads_rest) == (None, None, None)
+
+
+def test_article_with_query_address_asks_for_full_url():
+    fm = FakeMetrika()
+    day, budget = date(2026, 12, 1), ac.Budget(60, None)
+    for url, full in (("https://example.ru/?p=5", True), ("https://example.ru/blog/a/", False)):
+        fm.rows = [(url, 4, {})]
+        got = ac.fetch_metrika(fm, "t", 1, [("pid", url, day)], day, day, [], budget)
+        assert fm.full_url is full and got["pages"] == {"pid": (4, None)} and got["rest"]["visits"] == 0
+
+
+def test_cut_report_is_refused_unless_metrika_says_it_hides(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.rows, fm.totals, fm.total_rows = [("https://example.ru/blog/a/", 12, {})], [40.0], 3
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["metrika_why_rows_short"] == 2 and not c["metrika_ok"], c
+    fm.withheld = True
+    age_failures(db, cid)
+    assert collect(cid, gw, fg, fm, ggw=ggw)["metrika_ok"] == 2
+    fm.rows, fm.totals, fm.total_rows = [], [None], 0  # скрыто все, и итога нет: это не ноль визитов
+    c = collect(cid, gw, fg, fm, today=TODAY + timedelta(days=1), ggw=ggw)
+    assert c["metrika_why_no_totals"] == 2, c

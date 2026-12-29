@@ -11,6 +11,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    ColumnElement,
     Date,
     ForeignKey,
     Index,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    select,
 )
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
@@ -58,7 +60,7 @@ class FinAccount(Base):
     bank_read_from: Mapped[date | None] = mapped_column(Date, nullable=True)  # с какого дня читать в следующий раз
     bank_error: Mapped[str | None] = mapped_column(String(32), nullable=True)
     bank_balance_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # остаток, который назвал банк
-    # владелец снял галочку со счета (bank_income.set_accounts): в отчетах его нет, операции помечены удаленными
+    # владелец убрал счет из отчетов (bank_income.set_accounts): сами операции не меняются, отчеты их не берут (visible)
     hidden_at: Mapped[datetime | None] = _ts(nullable=True)
     # последний день закрытого счета (миграция 0165): выписок после него отчеты не ждут
     closed_on: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -157,6 +159,17 @@ class FinTransaction(Base):
     @validates("amount_minor")
     def _money(self, key, value):
         return _whole_minor(value)
+
+
+def on_shown_account() -> ColumnElement[bool]:
+    """Операция счета, который владелец не скрыл."""
+    return FinTransaction.account_id.not_in(select(FinAccount.id).where(FinAccount.hidden_at.is_not(None)))
+
+
+def visible() -> ColumnElement[bool]:
+    """Операция видна в отчетах, списках и очередях: не удалена, и ее счет не скрыт. Запрос по всем счетам сразу берет
+    это условие, а не один deleted_at: скрытый счет своих операций удаленными не помечает."""
+    return FinTransaction.deleted_at.is_(None) & on_shown_account()
 
 
 class FinCounterpartyRule(Base):

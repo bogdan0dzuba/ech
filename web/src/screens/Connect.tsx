@@ -7,7 +7,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
-import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult, WebmasterStatus } from "../api/types";
+import type { DiscoverResponse, Engine, Me, MetrikaCounter, SiteProbe, SourceResult, WebmasterHost, WebmasterStatus } from "../api/types";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { checkSiteUrl } from "../domain/url";
 import { beginConnect } from "../auth/login";
@@ -23,7 +23,7 @@ import { Connections, useLoadable } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, webmasterRights, yandex } from "../setup";
-import { LEAD_LOADING, type SetupLead, setupLeads, setupMatters } from "../setupLead";
+import { LEAD_LOADING, type SetupLead, setupLeads, setupMatters, startLead } from "../setupLead";
 import { SITE_SETUP_PATH } from "../siteSetup";
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleTitle, googleVisible, gscLabel, showsGa4 } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
@@ -483,6 +483,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const hereEngine = typedHost !== null && engineHost === typedHost ? engine : null;
   const hereManual = manualEngine && typedHost !== null && engineHost === typedHost;
   const pickEngine = (en: Engine | null) => {
+    setUrlError(null); // просьба «выберите» выполнена
     setEngine(en);
     setManualEngine(true);
     setEngineHost(typedHost);
@@ -633,13 +634,39 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   // Выбирать нечего, а счетчик или сайт ведет настройка: вместо «как создать» ее шаг. Нашлось подходящее: выбор остается.
   // На сайте чужой счетчик или, возможно, стоит невидимый нам: новый без отдельного согласия не создаем, поэтому не обещаем, а говорим только, что нужно.
   const foreign = mv.kind === "foreign" || (mv.kind === "no_data" && Boolean(mv.installed || mv.maybe));
-  const mk = leads.metrika !== "loading" ? leads.metrika : null;
+  const setupNow = setup?.status === "ready" ? setup.data : null;
+  // Новый счетчик предлагаем, только когда знаем, что его нет: сайт прочитан, список полный (Яндекс отдает до 100), подходящий не занят другим проектом.
+  const noCounter = mv.kind === "not_found" && !mv.busy && !mv.choose && !savedCounter && (metrikaRes?.items.length ?? 0) < 100;
+  const mk = leads.metrika !== "loading" ? leads.metrika ?? (!noCounter ? null : startLead(me, setupNow, "counter_create", guided)) : null;
   const counterLead = metrikaNoFit && mk && !(foreign && mk.self) ? (foreign ? { ...mk, note: mk.ask } : mk) : null;
   const wmLead = leads.webmaster !== "loading" && !rightsStale ? leads.webmaster : null;
-  const hostLead = webmasterNoFit ? wmLead : null;
+  const hostLead = webmasterNoFit ? wmLead ?? (savedHost === null ? startLead(me, setupNow, "webmaster_add", guided) : null) : null;
   // Кто ведет шаг, еще не знаем: инструкция «создайте сами» не мелькает.
   const counterWait = metrikaNoFit && leads.metrika === "loading";
   const hostWait = webmasterNoFit && leads.webmaster === "loading";
+  // Последний шаг: счетчик или сайт в Вебмастере еще не выбраны, а настройка сделает это сама после одного нажатия.
+  const startCounter = !savedCounter && siteProbe?.status === "ok" && siteProbe.counters.status === "not_in_html" ? startLead(me, setupNow, "counter_create") : null;
+  const startHost = savedHost ? null : startLead(me, setupNow, "webmaster_add");
+  const toStart = startCounter ?? startHost;
+  const counterRow = (c: MetrikaCounter) => (
+    <>
+      <b>{c.name}</b> <span className="mono xs muted">№ {c.id}</span>
+      <div className="sub">{c.site}</div>
+      {resourceKind(c) !== "foreign" && (c.fits === true || c.suggested || (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
+    </>
+  );
+  const hostRow = (h: WebmasterHost) => (
+    <>
+      <b>{h.url.replace(/^https?:\/\//, "")}</b>{" "}
+      {h.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Вебмастере</Badge>}
+      {resourceKind(h) !== "foreign" && (h.fits === true || h.suggested || (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
+      {!h.verified && resourceKind(h) !== "foreign" && (
+        <div className="sub">
+          Выбрать нельзя, пока сайт не подтвержден в Вебмастере. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>
+        </div>
+      )}
+    </>
+  );
   const verifyShown = showVerify && !(hostLead && savedHost === null && !hostLead.manual);
   const counterAuto = counter === null && counterValue !== null && counterValue === counterSplit?.sole?.id;
   const hostAuto = host === null && hostValue !== null && hostValue === hostSplit?.sole?.id;
@@ -726,12 +753,13 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                       <input type="radio" name="engine" checked={engineValue === en} onChange={() => pickEngine(en)} />
                       <span>
                         {ENGINE_LABEL[en]}
-                        {en === "unknown" && <span className="sub"> · подскажем, как узнать</span>}
+                        {en === "unknown" && <span className="sub"> · тоже подойдет</span>}
                         {en === "static" && <span className="sub"> · Astro, Hugo, Next.js и другие генераторы</span>}
                       </span>
                     </label>
                   ))}
                 </fieldset>
+                {engineValue === "unknown" && <Banner kind="info">Это не помешает: нажмите «{guided ? "Дальше" : "Сохранить"}». Узнать точно можно у того, кто делал сайт: ответ меняется здесь же.</Banner>}
               </>
             )}
             {!choosing && !probeBusy && <p className="hint">Движок и счетчик Метрики определим сами. Вход на сайт и пароли для этого не нужны.</p>}
@@ -776,11 +804,14 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                   </div>
                 )}
                 {counterLead ? (
-                  counterLead.manual && (
-                    <p className="small muted">
-                      Не получается: <Link to={guideUrl(GUIDE.metrikaCreate)}>как создать и поставить счетчик самому</Link>.
-                    </p>
-                  )
+                  <>
+                    {counterLead.manual && (
+                      <p className="small muted">
+                        Не получается: <Link to={guideUrl(GUIDE.metrikaCreate)}>как создать и поставить счетчик самому</Link>.
+                      </p>
+                    )}
+                    {!leads.metrika && <OthersToggle items={counterSplit?.hidden ?? []} idOf={(x) => x.id} render={counterRow} />}
+                  </>
                 ) : (
                   <ResourceBlock
                     result={disc.data.metrika}
@@ -835,13 +866,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                     staleWhat={(c) => <>Выбранный счетчик «{c.name}» № {c.id}</>}
                     staleNone={<>Подходящего счетчика на аккаунте нет: добавьте счетчик этого сайта на аккаунт Яндекса или подключите Метрику позже.</>}
                     replaceLabel={(c) => <>«{c.name}» № {c.id}</>}
-                    render={(c) => (
-                      <>
-                        <b>{c.name}</b> <span className="mono xs muted">№ {c.id}</span>
-                        <div className="sub">{c.site}</div>
-                        {resourceKind(c) !== "foreign" && (c.fits === true || c.suggested || (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
-                      </>
-                    )}
+                    render={counterRow}
                   />
                 )}
                 {metrikaNoFit && <OtherAccount service="yandex" busy={busy} onSwitch={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))} />}
@@ -907,6 +932,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                 {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
                 {hostLead && savedHost === null && <LeadBanner lead={hostLead} />}
                 {!hostLead && (!rightsProblem || rightsSaid) && !(wmLead && savedHost !== null) && <WebmasterVerdictBanner verdict={wv} listed={disc.data.webmaster.status === "ok"} />}
+                {hostLead && !wmLead && <OthersToggle items={hostSplit?.hidden ?? []} idOf={(x) => x.id} render={hostRow} />}
                 {!hostLead && (
                   <ResourceBlock
                     result={disc.data.webmaster}
@@ -933,18 +959,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                     staleWhat={(h) => <>Выбранный сайт {h.url.replace(/^https?:\/\//, "")}</>}
                     staleNone={<>Подходящего сайта в Вебмастере нет: добавьте сайт клиента в Вебмастер и подтвердите его, или подключите Вебмастер позже.</>}
                     replaceLabel={(h) => <>{h.url.replace(/^https?:\/\//, "")}</>}
-                    render={(h) => (
-                      <>
-                        <b>{h.url.replace(/^https?:\/\//, "")}</b>{" "}
-                        {h.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Вебмастере</Badge>}
-                        {resourceKind(h) !== "foreign" && (h.fits === true || h.suggested || (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
-                        {!h.verified && resourceKind(h) !== "foreign" && (
-                          <div className="sub">
-                            Выбрать нельзя, пока сайт не подтвержден в Вебмастере. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>
-                          </div>
-                        )}
-                      </>
-                    )}
+                    render={hostRow}
                   />
                 )}
                 {webmasterNoFit && <OtherAccount service="yandex" busy={busy} onSwitch={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))} />}
@@ -1038,21 +1053,25 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <li>{publishing}</li>
               <li>Соцсети для анонсов: <Link to="/connect#telegram">подключить Telegram, ВКонтакте или Дзен</Link></li>
             </ul>
+            {toStart && <p className="small" style={{ margin: 0 }}>{[startCounter && "Метрика", startHost && "Вебмастер"].filter(Boolean).join(" и ")}: нажмите «Настроить сайт» и дайте разрешение. Что сможем, подключим сами, а если понадобится ваш шаг, напишем какой.</p>}
             <div className="row">
-              <button
-                className="btn primary"
-                onClick={() => {
-                  toast("Дальше: бриф о компании");
-                  nav("/brief");
-                }}
-              >
-                Заполнить бриф
-              </button>
+              {toStart && <Link className="btn primary" to={toStart.to}>{toStart.label}</Link>}
+              {!company.confirmed && (
+                <button
+                  className={toStart ? "btn" : "btn primary"}
+                  onClick={() => {
+                    toast("Дальше: бриф о компании");
+                    nav("/brief");
+                  }}
+                >
+                  Заполнить бриф
+                </button>
+              )}
+              <Link className={company.confirmed && !toStart ? "btn primary" : "btn ghost"} to={siteOverviewPath(me)}>
+                На обзор
+              </Link>
               <Link className="btn ghost" to="/connect">
                 Все подключения
-              </Link>
-              <Link className="btn ghost" to={siteOverviewPath(me)}>
-                На обзор
               </Link>
             </div>
           </section>

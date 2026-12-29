@@ -5,6 +5,7 @@
 слияние удаляет только пустой обычный аккаунт; super_admin и аккаунты с данными не удаляются никогда.
 """
 import threading
+import time
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
@@ -15,6 +16,7 @@ from sqlalchemy import delete, select, update
 
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
+from echo_api import mail
 from echo_api import yandex_oauth as y
 from echo_api.config import OFFER_CONSENT_VERSION
 from echo_api.config import get_settings as settings
@@ -534,6 +536,125 @@ def test_email_user_links_yandex_then_yandex_login_enters_same_account(web, box,
     assert count(db, AppUser) == 1 and web.get("/api/me").json()["user"]["email"] == "anna@mail.ru"
 
 
+def linked_log(db):
+    db.expire_all()
+    return [(x.action, x.object_id, x.detail or {}) for x in
+            db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.like("account.%linked"))
+                       .order_by(PlatformAuditLog.id))]
+
+
+def test_new_login_method_leaves_record_and_letter(web, box, db, gw):
+    """Новый вход в аккаунт виден: одна запись без адреса и логина, письмо на почту аккаунта, сеансы не закрыты."""
+    email_login(web, box)
+    uid = str(db.scalar(select(AppUser.id)))
+    before, sessions = len(box.sent), count(db, UserSession)
+    link_yandex(web)
+    assert linked_log(db) == [("account.yandex_linked", uid, {})]
+    assert [(to, subject) for to, subject, _ in box.sent[before:]] == [
+        ("anna@mail.ru", "Добавлен вход в Echo AI через Яндекс ID")]
+    assert "ivan" not in box.sent[-1][2] and count(db, UserSession) == sessions
+
+
+def test_failed_letter_and_disabled_mail_do_not_break_linking(web, box, db, gw, monkeypatch):
+    email_login(web, box)
+    box.fail = mail.MailError("нет связи")
+    assert back(link_yandex(web)) == ("/settings", {"linked": "yandex"})
+    assert db.scalar(select(AppUser.yandex_uid)) == "1001"
+    db.execute(update(AppUser).values(yandex_uid=None, yandex_login=None))
+    db.commit()
+    box.fail = None
+    sent = len(box.sent)
+    monkeypatch.setenv("ECHO_EMAIL_LOGIN", "off")
+    assert back(link_yandex(web)) == ("/settings", {"linked": "yandex"})
+    assert len(box.sent) == sent and len(linked_log(db)) == 2
+
+
+def test_refused_link_leaves_no_record_and_no_letter(web, box, db, gw):
+    email_login(web, box)
+    q = parse_qs(urlparse(web.post("/api/account/yandex/link", headers=H).json()["url"]).query)
+    sent = len(box.sent)
+    r = web.get("/auth/yandex/callback", params={"error": "access_denied", "state": q["state"][0]})
+    assert back(r)[1] == {"link_error": "denied"} and linked_log(db) == [] and len(box.sent) == sent
+
+
+def test_same_method_confirmed_twice_is_recorded_once(web, box, db, gw):
+    """Две вкладки подтвердили один и тот же способ: второй раз ничего не добавилось."""
+    email_login(web, box)
+    user = db.scalar(select(AppUser))
+    before = len(box.sent)
+    link_yandex(web)
+    again = svc.link_identity(db, user, yandex=y.YandexUser("1001", "ivan", "Иван"))
+    assert (again.merged, again.added) == (False, False)
+    assert len(linked_log(db)) == 1 and len(box.sent) == before + 1
+
+
+def test_added_and_replaced_email_are_recorded_without_address(web, box, db, gw):
+    sign_in(web)
+    uid = str(db.scalar(select(AppUser.id)))
+    for address in ("ivan@mail.ru", "new@mail.ru"):
+        assert link_email(web, address).status_code == 200
+        assert link_verify(web, box.code(address)).json() == {"ok": True, "merged": False}
+    assert linked_log(db) == [("account.email_linked", uid, {}), ("account.email_linked", uid, {"replaced": True})]
+    assert box.sent[-1][:2] == ("ivan@mail.ru", "Почта для входа в Echo AI изменена")
+
+
+@pytest.mark.parametrize("kind", ["yandex", "email"])
+def test_parallel_confirmations_are_recorded_once(web, box, db, gw, kind):
+    """Два подтверждения одного способа разом: второе ждет первое и видит, что способ уже есть."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_service_default import waiting_for_lock
+
+    uid = people(db, 1)[0]
+    if kind == "yandex":
+        db.execute(update(AppUser).values(yandex_uid=None, yandex_login=None, email="anna@mail.ru"))
+        db.commit()
+    method = {"yandex": y.YandexUser("1001", "ivan", "Иван")} if kind == "yandex" else {"email": "new@mail.ru"}
+
+    def link():
+        with session_factory()() as own:
+            return svc.link_identity(own, own.get(AppUser, uid), **method).added
+
+    with session_factory()() as holder, ThreadPoolExecutor(2) as pool:
+        holder.execute(select(AppUser.id).where(AppUser.id == uid).with_for_update())
+        jobs = [pool.submit(link), pool.submit(link)]
+        waited = waiting_for_lock(db)
+        time.sleep(0.3)  # второй запрос тоже успевает найти, что способ пока ничей
+        holder.commit()
+        assert waited and sorted(job.result(20) for job in jobs) == [False, True]
+    assert [(action, detail) for action, _, detail in linked_log(db)] == [("account.%s_linked" % kind, {})]
+
+
+def test_merge_that_replaces_email_is_recorded(web, box, db):
+    email_login(TestClient(app, follow_redirects=False, client=("10.27.0.1", 1)), box, "dup@mail.ru")
+    age(db, 61)
+    email_login(web, box)
+    assert link_email(web, "dup@mail.ru").status_code == 200
+    assert link_verify(web, box.code("dup@mail.ru")).json() == {"ok": True, "merged": True}
+    assert [(action, detail) for action, _, detail in linked_log(db)] == [
+        ("account.email_linked", {"merged": True, "replaced": True})]
+
+
+@pytest.mark.parametrize("stays", ["current", "other"])
+def test_merge_records_method_only_where_it_was_added(web, box, db, gw, stays):
+    """Остался текущий аккаунт: у него новый вход, запись и письмо. Остался другой: способ у него уже был."""
+    dup = TestClient(app, follow_redirects=False)
+    sign_in(dup)
+    if stays == "other":
+        db.add(Site(client_id=db.scalar(select(Membership.client_id)), url="https://d.ru", engine="other"))
+        db.execute(update(AppUser).values(email="ivan@mail.ru"))  # и письмо слать есть куда, но не о чем
+        db.commit()
+    email_login(web, box)
+    mine = str(db.scalar(select(AppUser.id).where(AppUser.email == "anna@mail.ru")))
+    before = len(box.sent)
+    assert back(link_yandex(web))[1] == {"linked": "yandex", "merged": "1"}
+    if stays == "current":
+        assert linked_log(db) == [("account.yandex_linked", mine, {"merged": True})]
+        assert [to for to, _, _ in box.sent[before:]] == ["anna@mail.ru"]
+    else:
+        assert linked_log(db) == [] and len(box.sent) == before
+
+
 def test_link_yandex_absorbs_empty_yandex_duplicate(web, box, db, gw):
     dup = TestClient(app, follow_redirects=False)
     sign_in(dup)  # пустой аккаунт через Яндекс, с подключением Метрики от входа
@@ -932,6 +1053,165 @@ def test_service_wide_cap_ignores_unmailed_codes_and_trusted_browser(web, box, d
 
 def test_guess_budget_of_service_is_documented(web, box, db):
     assert ea.SERVICE_FAILS_PER_DAY + ea.SERVICE_DAY_LIMIT[1] == 400  # число из описания модуля и docs/CABINET.md
+    assert ea.LINK_SERVICE_FAILS_PER_DAY + ea.LINK_SERVICE_DAY_LIMIT[1] == 100
+
+
+def people(db, count):
+    rows = [AppUser(yandex_uid="p%d" % i, yandex_login="p%d" % i, display_name="p") for i in range(count)]
+    db.add_all(rows)
+    db.commit()
+    return [row.id for row in rows]
+
+
+def test_link_codes_have_hour_and_day_limit_per_account(web, box, db):
+    """Предел привязки считается по аккаунту, с какого бы адреса сети ни шли запросы."""
+    sign_in(web)
+    token = web.cookies["echo_session"]
+
+    def ask(i):
+        c = TestClient(app, client=("10.20.0.%d" % i, 1))
+        c.cookies.set("echo_session", token)
+        return link_email(c, "n%d@mail.ru" % i)
+
+    assert [ask(i).status_code for i in range(5)] == [200] * 5
+    r = ask(5)
+    assert r.status_code == 429 and r.json()["error"] == "rate_limited" and 3500 < r.json()["retry_after"] <= 3601
+    age(db, 3601)
+    assert [ask(i).status_code for i in range(6, 11)] == [200] * 5
+    age(db, 3601)
+    r = ask(11)
+    assert r.status_code == 429 and r.json()["retry_after"] > 3600  # десять за сутки
+    assert len(box.sent) == 10
+    neighbour = people(db, 1)[0]
+    ea.start(db, "link", "other@mail.ru", "10.20.1.1", user_id=neighbour)  # чужой аккаунт предел не делит
+    assert start(TestClient(app, client=("10.20.1.2", 1)), "boris@mail.ru").status_code == 200
+
+
+def test_link_code_keeps_limits_of_address_and_network(web, box, db):
+    """Предел аккаунта добавлен к прежним, а не вместо них."""
+    uid = people(db, 1)[0]
+    for _ in range(3):
+        ea.start(db, "link", "anna@mail.ru", "10.24.0.1", user_id=uid)
+        age(db, 61)
+    with pytest.raises(ea.RateLimited) as e:
+        ea.start(db, "link", "anna@mail.ru", "10.24.0.1", user_id=uid)
+    assert e.value.retry_after <= 900
+
+
+@pytest.mark.parametrize("stays", ["other", "current"])
+def test_account_merge_keeps_link_code_counts(web, box, db, stays):
+    """Человек один и тот же: после слияния его счет кодов прежний, а выданные раньше коды погашены."""
+    main = TestClient(app, follow_redirects=False, client=("10.25.0.9", 1))
+    email_login(main, box, "main@mail.ru")
+    age(db, 61)
+    if stays == "other":
+        db.add(Site(client_id=db.scalar(select(Membership.client_id)), url="https://m.ru", engine="other"))
+        db.commit()
+    sign_in(web)
+    mine = db.scalar(select(AppUser.id).where(AppUser.yandex_uid == "1001"))
+    gone = mine if stays == "other" else db.scalar(select(AppUser.id).where(AppUser.id != mine))
+    old = ea.start(db, "link", "old@mail.ru", "10.25.0.1", user_id=gone)
+    for i in range(3):
+        assert link_email(web if stays == "other" else main, "n%d@mail.ru" % i).status_code == 200
+    assert link_email(web, "main@mail.ru").status_code == 200
+    assert link_verify(web, box.code("main@mail.ru")).json() == {"ok": True, "merged": True}
+    db.expire_all()
+    left = db.scalar(select(AppUser.id))
+    assert count(db, AppUser) == 1 and (left == mine) == (stays == "current")
+    r = link_email(web, "more@mail.ru")
+    assert r.status_code == 429 and r.json()["error"] == "rate_limited"
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "link", old.flow, old.code, user_id=left)
+
+
+def test_code_request_waits_for_account_merge(web, box, db):
+    """Запрос кода и слияние того же человека идут по очереди, без взаимной блокировки."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_service_default import waiting_for_lock
+
+    uid, keep = people(db, 2)
+    ea.start(db, "link", "old@mail.ru", "10.26.0.1", user_id=uid)
+    age(db, 2 * 86400)
+
+    def ask():
+        with session_factory()() as own:
+            return ea.start(own, "link", "new@mail.ru", "10.26.0.2", user_id=uid)
+
+    with session_factory()() as holder, ThreadPoolExecutor(1) as pool:
+        users = {u.id: u for u in holder.scalars(select(AppUser).where(AppUser.id.in_([uid, keep])).with_for_update())}
+        got = pool.submit(ask)
+        waited = waiting_for_lock(db)
+        svc._move_code_counts(holder, users[uid], users[keep])
+        holder.commit()
+        assert waited and got.result(20).code
+
+
+def test_parallel_link_requests_do_not_pass_account_limit(web, box, db):
+    uid = people(db, 1)[0]
+    results = []
+    gate = threading.Barrier(12)
+
+    def go(i):
+        with session_factory()() as own:
+            gate.wait()
+            try:
+                ea.start(own, "link", "r%d@mail.ru" % i, "10.21.0.%d" % i, user_id=uid)
+                results.append("ok")
+            except ea.RateLimited:
+                results.append("limited")
+
+    threads = [threading.Thread(target=go, args=(i,)) for i in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(results) == ["limited"] * 7 + ["ok"] * 5
+
+
+def test_link_and_login_letters_have_separate_service_limits(web, box, db, monkeypatch):
+    monkeypatch.setattr(ea, "LINK_SERVICE_DAY_LIMIT", (timedelta(days=1), 3))
+    monkeypatch.setattr(ea, "SERVICE_DAY_LIMIT", (timedelta(days=1), 2))
+    ids = people(db, 5)
+    for i in range(3):
+        ea.start(db, "link", "s%d@mail.ru" % i, "10.22.0.%d" % i, user_id=ids[i])
+    with pytest.raises(ea.RateLimited):
+        ea.start(db, "link", "s3@mail.ru", "10.22.0.3", user_id=ids[3])
+    for i in range(2):  # предел привязки выбран, а вход идет своим счетом
+        assert start(TestClient(app, client=("10.22.1.%d" % i, 1)), "v%d@mail.ru" % i).status_code == 200
+    assert start(TestClient(app, client=("10.22.1.9", 1)), "v9@mail.ru").status_code == 429
+    age(db, 86401)
+    for i in range(2):
+        ea.start(db, "login", "w%d@mail.ru" % i, "10.22.2.%d" % i)
+    ea.start(db, "link", "s4@mail.ru", "10.22.0.4", user_id=ids[4])  # и наоборот
+
+
+def test_link_and_login_wrong_codes_have_separate_service_limits(web, box, db, monkeypatch):
+    monkeypatch.setattr(ea, "LINK_SERVICE_FAILS_PER_DAY", 2)
+    monkeypatch.setattr(ea, "SERVICE_FAILS_PER_DAY", 3)
+    ids, cv = people(db, 3), settings().consent_version
+
+    def fail(purpose, s, **kw):
+        with pytest.raises(ea.CodeError) as e:
+            ea.verify(db, purpose, s.flow, wrong(s), **kw)
+        return e.value.code
+
+    first = ea.start(db, "link", "a@mail.ru", "10.23.0.1", user_id=ids[0])
+    assert fail("link", first, user_id=ids[0]) == "bad_code"
+    assert fail("link", first, user_id=ids[0]) == "code_expired"  # предел привязки выбран: дальше одна попытка
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "link", first.flow, first.code, user_id=ids[0])
+    login = ea.start(db, "login", "b@mail.ru", "10.23.0.2", consent_version=cv)
+    assert fail("login", login) == "bad_code"  # неверные коды привязки вход не ограничивают
+    assert ea.verify(db, "login", login.flow, login.code).email == "b@mail.ru"
+    fresh = ea.start(db, "link", "c@mail.ru", "10.23.0.3", user_id=ids[1])
+    assert ea.verify(db, "link", fresh.flow, fresh.code, user_id=ids[1]).email == "c@mail.ru"
+    age(db, 86401)
+    login = ea.start(db, "login", "d@mail.ru", "10.23.0.4", consent_version=cv)
+    assert [fail("login", login) for _ in range(3)] == ["bad_code", "bad_code", "code_expired"]
+    link = ea.start(db, "link", "e@mail.ru", "10.23.0.5", user_id=ids[2])
+    assert fail("link", link, user_id=ids[2]) == "bad_code"  # и наоборот
+    assert ea.verify(db, "link", link.flow, link.code, user_id=ids[2]).email == "e@mail.ru"
 
 
 def test_ip_bucket_handles_scope_id_and_junk(web, box, db):

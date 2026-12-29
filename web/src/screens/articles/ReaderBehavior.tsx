@@ -5,6 +5,7 @@ import { errorText } from "../../errors";
 import { Hint } from "../../ui/Hint";
 import { KpiRow, KpiTile } from "../../ui/KpiTile";
 import { ErrorState, fmtDate, LoadingBlock, plural, useAsync } from "../../ui/kit";
+import { atLeast, hasUnnamed, UNNAMED_WHY } from "../../unnamed";
 import { fmtInt } from "./cardView";
 
 /**
@@ -255,9 +256,9 @@ function Goals({ r }: { r: ArticleReading }) {
                 </th>
                 {p?.status === "ok" ? (
                   <>
-                    <td className="num">{p.visits === null ? "нет данных" : fmtInt(p.visits)}</td>
+                    <td className="num">{p.visits === null ? "нет данных" : atLeast(fmtInt(p.visits), p.unnamed, "visits")}</td>
                     <td className="num">
-                      {p.leads !== null ? fmtInt(p.leads) : <span className="muted">{p.leads_reason === "not_chosen" ? "цели не выбраны" : "нет данных"}</span>}
+                      {p.leads !== null ? atLeast(fmtInt(p.leads), p.unnamed, "leads") : <span className="muted">{p.leads_reason === "not_chosen" ? "цели не выбраны" : "нет данных"}</span>}
                     </td>
                   </>
                 ) : (
@@ -268,7 +269,7 @@ function Goals({ r }: { r: ArticleReading }) {
           </tbody>
         </table>
       </div>
-      <p className="small muted">Это визиты людей из поиска, начавшиеся на странице статьи. Они не равны чтению и принятым заявкам.</p>
+      <p className="small muted">Это визиты людей из поиска, начавшиеся на странице статьи. Они не равны чтению и принятым заявкам.{rows.some(([, p]) => hasUnnamed(p?.unnamed, "visits")) ? ` ${UNNAMED_WHY}, поэтому входов может быть больше.` : ""}</p>
     </section>
   );
 }

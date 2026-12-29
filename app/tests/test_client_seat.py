@@ -562,7 +562,7 @@ def test_release_without_consent_is_turned_on_only_by_the_client(paid, db, by_cl
         auto(shop, False)
     else:
         assert switch(False).status_code == 200
-    assert auto(shop) == {"enabled": False, "turned_off": True, "can_enable": True}
+    assert auto(shop) == {"enabled": False, "turned_off": True, "can_enable": True, "stopped": "place"}
     assert switch.view()["client_decides"] is True
     r = switch(True)
     assert (r.status_code, r.json()["error"]) == (403, "client_decides")

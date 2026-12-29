@@ -64,6 +64,25 @@ describe("Страницы в поиске", () => {
     expect(box()).not.toContain("Google:");
   });
 
+  it("причина нашей проверки подписана своим именем и видна без Google", async () => {
+    show(normalizePageWatch({ ...demoPageWatch(false, undefined), problems: [
+      { engine: "site", code: "noindex", title: "Страница закрыта", text: "Снимите запрет.", pages: 2, since: null, seen: null },
+      { engine: "site", code: "sitemap", title: "Карта сайта не открывается", text: "", pages: null, since: null, seen: null },
+    ] }));
+    await screen.findByText("Что мешает страницам попасть в поиск");
+    const said = document.querySelector('[data-role="search-problems"]')?.textContent ?? "";
+    expect(said).toContain("Наша проверка: Страница закрыта, страниц: 2");
+    expect(said).toContain("Наша проверка: Карта сайта не открывается");
+  });
+
+  it("мертвая ссылка: видно, на какой странице стоит и куда ведет", async () => {
+    show(normalizePageWatch({ ...demoPageWatch(false, undefined), problems: [
+      { engine: "site", code: "dead_link", title: "Ссылки в никуда", text: "", pages: 1, since: null, seen: null, links: [{ page: "https://site.ru/a", to: ["https://site.ru/net", 5] }, { page: "https://site.ru/b" }, "мусор"] },
+    ] }));
+    expect((await screen.findByText(/Где стоят ссылки \(1\)/)).parentElement?.textContent).toContain("https://site.ru/a ведет на https://site.ru/net");
+    expect(screen.queryByText("https://site.ru/b")).toBeNull();
+  });
+
   it("причин нет: заголовка тоже нет; ответ старого сервера без причин читается", async () => {
     const old: Record<string, unknown> = { ...demoPageWatch(true, on) };
     delete old.problems;
@@ -71,7 +90,7 @@ describe("Страницы в поиске", () => {
     const w = normalizePageWatch(old);
     expect([w.problems, w.starts_itself]).toEqual([[], false]);
     expect(normalizePageWatch({ ...old, problems: [{ engine: "bing", title: "x" }, { engine: "google" }, { engine: "yandex", title: "Т", pages: "много" }] }).problems)
-      .toEqual([{ engine: "yandex", code: "", title: "Т", text: "", pages: null, since: null, seen: null }]);
+      .toEqual([{ engine: "yandex", code: "", title: "Т", text: "", pages: null, since: null, seen: null, links: [] }]);
     show(w);
     await screen.findByText("45%");
     expect(screen.queryByText("Что мешает страницам попасть в поиск")).toBeNull();
@@ -79,7 +98,7 @@ describe("Страницы в поиске", () => {
 
   it("без Google и не владельцу кнопки нет", async () => {
     show(demoPageWatch(false, undefined));
-    expect(await screen.findByText(/Подключите Google Search Console/)).toBeTruthy();
+    expect(await screen.findByText(/Google Search Console не подключен/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Включить проверку" })).toBeNull();
   });
 

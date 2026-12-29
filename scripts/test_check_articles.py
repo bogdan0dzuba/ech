@@ -1373,6 +1373,19 @@ class KeywordSpam(Base):
         self.assertEqual(self._codes("", primary_query="SEO сайта", title="SEO сайта: как заказать работы и проверить счет 2026"), [])
 
 
+class PersonLabels(Base):
+    def test_article_and_post_with_a_label_do_not_pass(self):
+        r = Repo(self)
+        r.art(body=GOOD_BODY + "\nМастер ИМЯ1 отвечает на вопросы.")
+        r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\n---\n"
+                + VARIANT_TG + "\nПишите: ЛИЧНОЕ12")
+        found = [f.file for f in ca.run(r.content, None, TODAY) if f.code == "person-label" and f.level == "error"]
+        self.assertEqual(len(found), 2, found)
+        r = Repo(self)
+        r.art(body=GOOD_BODY + "\nИМЯ 1 и ЛИЧНОЕ мнение.")
+        self.assertFalse([f for f in ca.run(r.content, None, TODAY) if f.code == "person-label"])
+
+
 class TemplateAndCliches(Base):
     def _codes(self, body="", **meta):
         r = Repo(self)
@@ -2032,6 +2045,16 @@ class ImportFields(ContentBase):
         self.assertIn(f"len(title) > {ca.MAX_TITLE_IMPORT}", imp)
 
 
+class HeavyBody(ContentBase):
+    """Тяжелую статью сервер не импортирует (importer.parse_article, Issue #1706): CI говорит об этом до слияния."""
+
+    def test_heavy_body_blocks(self):
+        self.assertIn("body-heavy", self.check("[а](/b) " * 3000))
+
+    def test_ordinary_body_passes(self):
+        self.assertNotIn("body-heavy", self.check("Обычный абзац со [ссылкой](/b)."))
+
+
 class PricesFile(ContentBase):
     def test_new_or_changed_prices_file_blocks(self):
         p = self.r.write("prices.md", "Аудит: 20 000 руб")
@@ -2473,7 +2496,7 @@ class Hostile(ContentBase):
         text = doc.read_text(encoding="utf-8")
         for code in ("promise", "forbidden-phrase", "invented-claim", "ymyl-plan", "ymyl-topic", "date", "status", "slug",
                      "date-past", "prices-file", "file-size", "promise-word", "forbidden-unparsed", "service-source",
-                     "media-name", "media-format", "media-size", "media-dimensions", "media-gps", "media-animated",
+                     "media-name", "media-format", "media-size", "media-dimensions", "media-gps", "media-tail", "body-heavy", "media-animated",
                      "media-count", "media-total", "media-dir", "media-ref", "media-missing", "media-alt",
                      "media-cover", "media-unused", "media-orphan", "media-tool"):
             self.assertIn(f"`{code}`", text, code)

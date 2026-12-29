@@ -45,7 +45,7 @@ def test_stale_incomplete_pii_and_short_hash_rejected(web, db, gw):
     save(web, {"company": "ВентПром"})
     state = web.get(PATH).json()
     assert approve(web, state["full_sha"]).json() == {"error": "incomplete"}
-    save(web, {**FULL, "experience": "Звоните +7 912 345-67-89"})
+    save(web, {**FULL, "experience": "перевод на карту 4276 1234 5678 9014"})
     state = web.get(PATH).json()
     assert approve(web, state["full_sha"]).json() == {"error": "pii_found"}
     save(web, {"experience": "Работаем с 2010 года"})

@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { PageEditItem, PageEditState, PageTaskDone, PageTaskKind, PageWatch } from "../../api/types";
 import { useSessionOptional, useSiteOff } from "../../auth/session";
@@ -9,6 +8,7 @@ import { ErrorState, fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
 import { PageEditOffer } from "../PageEditConsent";
 import { NOT_READY, Problems } from "../PageWatch";
 import { fmtValue } from "../analyticsModel";
+import { ConnectLink } from "../ConnectLink";
 import { ImprovedPages } from "./ImprovedPages";
 
 const DONE: Record<PageTaskKind, string> = {
@@ -64,6 +64,7 @@ const EDIT_LIMIT = 30;
 
 /** Почему новые статьи стоят: словами, без обещания, что пауза снимется сама, когда проверка выключена. */
 function pauseText(w: PageWatch): string {
+  if (!w.enabled && w.starts_itself && !w.not_ready) return "Новые статьи на паузе: стоит запрет на выпуск. Проверка страниц включится сама в ближайшие сутки, тогда решим заново.";
   if (!w.enabled) return "Новые статьи на паузе: стоит запрет на выпуск, а проверка страниц выключена, поэтому сама пауза не снимется.";
   const need = `Выпускаем, когда в Google есть не меньше ${w.gate.min_share}% страниц сайта`;
   if (w.gate.by.includes("recent")) return `Новые статьи на паузе: Google пока не берет больше половины последних статей, поэтому сначала улучшаем их. ${w.gate.by.length > 1 ? `${need} и последние статьи он берет` : "Продолжим, когда Google их возьмет"}.`;
@@ -144,7 +145,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
       {!off && w.enabled && !google && !w.not_ready && <p className="small muted">Сколько страниц сайта есть в Google, покажем после первой проверки.</p>}
       {!off && w.enabled && w.not_ready && (
         <p className="small" role="status" data-role="not-ready">
-          Проверка страниц стоит{google && ", числа прежние"}. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link>
+          Проверка страниц стоит{google && ", числа прежние"}. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <ConnectLink />
         </p>
       )}
       <Problems items={problems} />

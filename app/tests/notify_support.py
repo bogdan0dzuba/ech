@@ -113,7 +113,7 @@ def make_user(db, login, role="client"):
     return user
 
 
-def make_client(db, name="Кухни Иван", owner="ivan"):
+def make_client(db, name="Кухни на заказ", owner="ivan"):
     """Клиент с владельцем без входа через Яндекс: для тестов сборки сводки и отправки."""
     client = Client(name=name, slug="c-" + uuid.uuid4().hex[:8])
     db.add(client)

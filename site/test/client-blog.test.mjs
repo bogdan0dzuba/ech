@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync, lstatSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseClientConfig, loadClientPosts, publishClientBlog, writeFileAtomic, renderClientBlog } from '../lib/client-blog.mjs';
+import { clientCovers, parseClientConfig, loadClientPosts, publishClientBlog, writeFileAtomic, renderClientBlog } from '../lib/client-blog.mjs';
 import { renderMarkdown, safeUrl } from '../lib/blog.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -131,14 +131,15 @@ test('политика страниц: разрешен только код сч
 });
 
 test('коды подтверждения Вебмастера и Search Console только на главной; мусор отклоняется', () => {
-  const codes = { yandex_verification: 'abc123def456', google_verification: 'G0ogle_verification-code=123456' };
+  const codes = { yandex_verification: 'abc123def456', google_verification: 'G0ogle_verification-code=123456', zen_verification: 'aB3=/+._-:x' };
   const { site } = run({ ...cfgA, ...codes });
   const index = read(site, 'index.html');
   assert.match(index, /<meta name="yandex-verification" content="abc123def456">/);
   assert.match(index, /<meta name="google-site-verification" content="G0ogle_verification-code=123456">/);
+  assert.match(index, /<meta name="zen-verification" content="aB3=\/\+\._-:x">/);
   assert.doesNotMatch(read(site, 'materialy-fasadov', 'index.html'), /-verification/);
   assert.doesNotMatch(read(run({ ...cfgA, yandex_verification: '', google_verification: '' }).site, 'index.html'), /-verification/);
-  for (const bad of [{ yandex_verification: '"><script>' }, { google_verification: 'коротко' }, { yandex_verification: 5 }]) {
+  for (const bad of [{ yandex_verification: '"><script>' }, { google_verification: 'коротко' }, { zen_verification: 'abc"><b>' }, { yandex_verification: 5 }]) {
     assert.throws(() => parseClientConfig({ ...cfgA, approved: {}, ...bad }), /verification/);
   }
 });
@@ -436,4 +437,67 @@ test('safeUrl отвечает как safe_url сервера на общих п
   const { probes } = JSON.parse(readFileSync(join(root, 'test', 'fixtures', 'url-probes.json'), 'utf8'));
   assert.ok(probes.length >= 20);
   for (const [url, ok] of probes) assert.equal(safeUrl(url), ok, JSON.stringify(url));
+});
+
+// ---------- лента Дзена ----------
+async function runDzen(rawCfg, items, out = tmp(), load = undefined) {
+  const cfg = parseClientConfig({ approved: approveAll(items), ...rawCfg });
+  const { posts } = loadClientPosts(exportOf(cfg.clientId, items), cfg);
+  const covers = await clientCovers(cfg, posts, load);
+  publishClientBlog(cfg, posts, { root: out, today: TODAY, cssBase, covers });
+  return { out, site: join(out, 'sites', cfg.clientId) };
+}
+const md = (it) => ({ ...it, markdown: `## Раздел\n\nТекст статьи «${it.slug}».` });
+
+test('Дзен: лента на поддомене клиента, картинки рядом со статьей, страницы под отрасли и статьи без markdown не идут', async () => {
+  const [one, two] = articles;
+  const { site, out } = await runDzen(cfgA, [md(one), two, { ...md(pick('materialy-fasadov')[0]), slug: 'dlya-salonov', segment: 'салоны' }]);
+  const xml = read(site, 'dzen.xml');
+  assert.equal(xml.split('<item>').length - 1, 1);
+  assert.match(xml, new RegExp(`<link>https://blog\\.kuhni-test\\.ru/${one.slug}/</link>`));
+  const png = readFileSync(join(site, one.slug, 'cover.png'));
+  assert.equal(png.subarray(1, 4).toString(), 'PNG');
+  assert.ok(png.readUInt32BE(16) >= 700, 'Дзен просит картинку от 700 пикселей');
+  assert.ok(existsSync(join(site, one.slug, 'scene.png')));
+  assert.ok(!existsSync(join(site, two.slug, 'cover.png')));
+  assert.ok(!read(site, 'sitemap.xml').includes('dzen'));
+  // блог закрыли от поиска: лента и картинки уходят с сайта, статьи остаются
+  await runDzen({ ...cfgA, indexable: false }, [md(one), two], out);
+  assert.ok(!existsSync(join(site, 'dzen.xml')) && !existsSync(join(site, one.slug, 'cover.png')));
+  assert.ok(existsSync(join(site, one.slug, 'index.html')));
+});
+
+test('подписи клиента: на странице подпись сайта, в ленте своя, битая подпись статью не держит', async () => {
+  const [one, two] = articles;
+  const site_ = '<p>Закажите замер на <a href="https://kuhni.ru/a?b=1&amp;c=2">kuhni.ru</a></p>', zen = '<p>Больше советов на сайте</p>';
+  const { site } = await runDzen(cfgA, [{ ...md(one), call: site_, feed_call: zen }, { ...md(two), call: '<p onclick="x">я</p>' }]);
+  const page = read(site, one.slug, 'index.html'), xml = read(site, 'dzen.xml');
+  assert.ok(page.includes(site_) && !page.includes('Больше советов'));
+  assert.ok(xml.includes(zen) && !xml.includes('Закажите замер'));
+  const bare = read(site, two.slug, 'index.html');
+  assert.ok(!bare.includes('onclick') && !bare.includes('<p >'), 'разметка не наша: статья выходит без подписи');
+});
+
+test('Дзен: у закрытого от поиска блога и без рисования картинок ленты нет, блог выходит', async () => {
+  const items = articles.map(md);
+  const broken = () => Promise.reject(new Error('нет модуля'));
+  for (const [cfg, load] of [[{ indexable: false }], [{}, broken]]) {
+    const { site } = await runDzen({ ...cfgA, ...cfg }, items, tmp(), load);
+    assert.ok(!existsSync(join(site, 'dzen.xml')), JSON.stringify(cfg));
+    assert.ok(existsSync(join(site, 'index.html')));
+  }
+});
+
+test('Дзен: заголовок со знаком, которого нет в шрифте обложки: статья в ленте с картинкой без заголовка', async () => {
+  const { site } = await runDzen(cfgA, [md({ ...articles[0], title: 'Кухня 10 м²' })]);
+  assert.match(read(site, 'dzen.xml'), new RegExp(`<enclosure url="https://blog\\.kuhni-test\\.ru/${articles[0].slug}/scene\\.png"`));
+  assert.ok(existsSync(join(site, articles[0].slug, 'scene.png')) && !existsSync(join(site, articles[0].slug, 'cover.png')));
+});
+
+test('Дзен: повторная сборка ничего не меняет, в том числе картинки', async () => {
+  const items = articles.map(md);
+  const { site, out } = await runDzen(cfgA, items);
+  const before = walk(site).map((f) => [f, statSync(f).mtimeMs]);
+  await runDzen(cfgA, items, out);
+  assert.deepEqual(walk(site).map((f) => [f, statSync(f).mtimeMs]), before);
 });

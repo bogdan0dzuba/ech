@@ -261,16 +261,39 @@ class Apply(unittest.TestCase):
         self.assertEqual(self.apply_json(resp(("a-ru", {"brief-public.md": "x\n"})))[0], 0)
         self.assertEqual(sorted(p.name for p in (self.repo / "content/a-ru").iterdir()), ["brief-public.md"])
 
+    def test_last_layer_before_the_repository(self):
+        """Решение 1853: даже если сервер ошибся, в файл фраз не попадет ссылка, домен, число или чужая таблица."""
+        head, ok = cia.PHRASES_HEAD, "замер окон\nseo для магазина\nпресс-форма\n"
+        for good in (head + ok, cia.PHRASES_EMPTY):
+            self.assertTrue(cia.phrases_clean(good), good)
+        for bad in ("shop.ru", "https://shop.ru", "замер 24", "окна\t50", "Иван", "a@b.ru", "@shop", "shop", "", "# x",
+                    "а б в г д е ж", "окна ", "окна\r"):
+            self.assertFalse(cia.phrases_clean(head + ok + bad + "\n"), bad)
+        for bad in (ok, head, head + ok.rstrip("\n"), "", head + ok * 40):
+            self.assertFalse(cia.phrases_clean(bad), bad)
+        self.assertTrue(cia.phrases_clean(head + "а" * 100 + "\n"))
+        self.assertFalse(cia.phrases_clean(head + "а" * 101 + "\n"))
+        name = cia.PHRASES
+        rc, out = self.apply_json(resp(("a-ru", {name: head + ok})))
+        self.assertEqual((rc, (self.repo / "content/a-ru" / name).read_text(encoding="utf-8")), (0, head + ok))
+        rc, out = self.apply_json(resp(("a-ru", {name: head + "shop.ru\n", "brief-public.md": "x\n"})))
+        self.assertEqual(rc, 0)
+        self.assertEqual((self.repo / "content/a-ru" / name).read_text(encoding="utf-8"), cia.PHRASES_EMPTY)
+        self.assertTrue((self.repo / "content/a-ru/brief-public.md").exists())
+        self.assertIn("отклонен последней проверкой, клиентов: 1", out)
+        self.assertNotIn("shop.ru", out)
+
     def test_files_equal_server_constants(self):
         """Имена, отметка и пределы совпадают с серверным модулем (тот же тест в app/tests/test_content_input.py)."""
         src = (HERE.parent / "app" / "echo_api" / "content_input.py").read_text(encoding="utf-8")
-        self.assertIn('FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME, IMPROVE)', src)
+        self.assertIn('FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME, IMPROVE, phrases_export.NAME)', src)
         self.assertIn('IMPROVE = "improve-tasks.json"', src)
         self.assertIn('MARK_PREFIX = "# plan_sha="', src)
         self.assertIn("MAX_LINES = %d" % cia.MAX_MANIFEST_LINES, src)
         self.assertIn('SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")', src)
         self.assertEqual(cia.FILES, ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv",
-                                     "improve-tasks.json"))
+                                     "improve-tasks.json", "topic-phrases.txt"))
+        self.assertIn('NAME = "topic-phrases.txt"', (HERE.parent / "app/echo_api/phrases_export.py").read_text(encoding="utf-8"))
 
 
 import test_check_articles as tca  # noqa: E402  фикстуры настоящих правил статей

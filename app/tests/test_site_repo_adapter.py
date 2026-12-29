@@ -686,10 +686,11 @@ def test_markdown_limit_before_parse(monkeypatch):
         "cyrillic-domains", "nested-headings", "glued", "glued-long", "schemes",
         "quotes", "quotes-in-lists", "deep-quote", "quote-references", "quote-headings"])
 def test_heavy_markdown_rejected_before_parse(monkeypatch, body):
-    from echo_api.publishing import repo_format, repo_reach
+    from echo_api.publishing import md_weight, repo_format, repo_reach
 
-    for name in ("_has_raw_html", "_unsafe_link", "_template_syntax", "_links_size"):
-        monkeypatch.setattr(repo_format, name, lambda *a, **k: pytest.fail("начался разбор"))
+    for module, name in ((repo_format, "_has_raw_html"), (repo_format, "_unsafe_link"),
+                         (repo_format, "_template_syntax"), (md_weight, "_links_size")):
+        monkeypatch.setattr(module, name, lambda *a, **k: pytest.fail("начался разбор"))
     monkeypatch.setattr(repo_format.mdrender, "render_markdown", lambda *a, **k: pytest.fail("начался разбор"))
     with pytest.raises(FormatError, match="too_big"):
         repo_format.markdown_body(body)

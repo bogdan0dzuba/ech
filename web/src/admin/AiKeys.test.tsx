@@ -32,6 +32,7 @@ const checkOk = (k: AiKey): AiKeyCheck => ({ item: { ...k, status: "ok", check_e
 type Mocked = Record<"listAiKeys" | "createAiKey" | "updateAiKey" | "deleteAiKey" | "checkAiKey" | "startLogin" | "me", Mock>;
 function makeApi(over: Record<string, unknown> = {}, items: AiKey[] = [k1], fresh: string | null = FUTURE()): Api & Mocked {
   return {
+    getDraftRewrite: vi.fn().mockResolvedValue({ enabled: true, has_key: true, month_kop: 0, asks: 0, clients: 0, client_cap_kop: 30000, client_asks: 30 }),
     listAiKeys: vi.fn().mockResolvedValue({ items, fresh_until: fresh }),
     createAiKey: vi.fn(),
     updateAiKey: vi.fn(),

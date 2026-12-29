@@ -22,6 +22,48 @@ export const hiddenNumbers = (s: Pick<HealthSource, "reason">): boolean => s.rea
 /** Подпись состояния источника. */
 export const statusLabel = (s: Pick<HealthSource, "status" | "reason">): string => (hiddenNumbers(s) ? "Скрыто" : HEALTH_STATUS[s.status].label);
 
+// За подключение отвечает менеджер. Сохраняем причину без задания клиенту.
+const managedReasons = new Map([
+  ["site_missing", "Адрес сайта не указан."],
+  ["host_not_selected", "Не выбран сайт в Вебмастере."],
+  ["counter_not_selected", "Не выбран счетчик Метрики."],
+  ["sitemap_not_found", "Карта сайта не найдена ни в robots.txt, ни по адресу /sitemap.xml."],
+  ["other_site", "Проверка относится к другому адресу."],
+  ["wm_not_indexed", "По данным Яндекса сайта пока нет в поиске. Для нового сайта это обычно. Проверяем раз в сутки."],
+  ["subject_changed", "Сайт или счетчик изменился. Прежние числа не показываем, новых пока нет."],
+  ["verification_needed", "Права на сайт в Вебмастере не подтверждены."],
+  ["google_not_connected", "Google не подключен. Подключение по желанию."],
+  ["google_scope_not_granted", "Нет доступа к данным этого сервиса Google."],
+  ["verification_failed", "Яндекс не смог подтвердить права на сайт."],
+  ["scopes_missing", "При подключении выданы не все права."],
+  ["refresh_rejected", "Доступ к Яндексу отозван или истек."],
+  ["no_refresh_token", "Доступ к Яндексу перестал работать."],
+  ["token_expiring", "Доступ к Яндексу скоро истечет, и продлить его не удалось."],
+  ["api_rejected", "Метрика или Вебмастер не принимают доступ."],
+  ["google_scopes_missing", "При подключении Google выданы не все права."],
+  ["google_refresh_rejected", "Доступ к Google отозван или истек."],
+  ["google_no_refresh_token", "Доступ к Google перестал работать."],
+  ["google_api_rejected", "Search Console или Google Analytics не принимают доступ."],
+  ["google_unknown", "Подключение Google требует действия."],
+  ["yandex_revoked", "Доступ к Яндексу отозван."],
+  ["ga4_not_selected", "Google Analytics 4 не подключен. Он необязателен."],
+]);
+
+const managedGoogleReasons = new Map([
+  ["scope_missing", "Google не дал доступ к этому сервису при последнем сборе."],
+  ["forbidden", "Google не дал доступ к выбранному сайту или ресурсу."],
+  ["token_rejected", "Google отклонил доступ при последнем сборе."],
+]);
+
+export function managedReasonText(s: HealthSource): string | null {
+  if (!s.reason || s.status === "ok") return null;
+  if (isGoogleSource(s.key)) return managedGoogleReasons.get(s.reason) ?? managedReasons.get(s.reason) ?? null;
+  if (s.reason === "token_rejected") return "Яндекс не принял доступ при сборе.";
+  if (s.reason === "forbidden") return "Нет доступа к источнику, выбранному сайту или счетчику Яндекса.";
+  if (s.reason === "not_found") return "Выбранного сайта или счетчика нет в аккаунте Яндекса.";
+  return managedReasons.get(s.reason) ?? null;
+}
+
 /**
  * Тексты общих кодов сбоя сбора (ERROR_CODES сервера) для источников Google. Коды общие для всех источников, поэтому
  * текст берется по источнику (reasonText): сбой Яндекса не называет Google, сбой Google не называет Яндекс.
@@ -41,7 +83,7 @@ const GOOGLE_REASON: Record<string, string> = {
 };
 
 const REASON: Record<string, string> = {
-  site_missing: "Адрес сайта не указан. Добавьте его на странице «Подключения».",
+  site_missing: "Адрес сайта не указан.",
   not_checked_yet: "Эту проверку еще не запускали.",
   not_collected_yet: "Эти данные еще не собирались: сбор еще не подключен или первый сбор не прошел. Пока чисел нет.",
   first_collect: "Собираем первые числа прямо сейчас, обычно это несколько минут. Обновите страницу чуть позже.",
@@ -54,6 +96,8 @@ const REASON: Record<string, string> = {
   sitemap_send_unknown: "Отправка карты сайта начата, но результат не записан. Он выяснится при следующем сборе, повтор не раньше чем через сутки.",
   sitemap_send_failed: "Яндекс не принял карту сайта. Попробуем снова при следующем сборе, не чаще раза в сутки.",
   sitemap_not_sent_yet: "Карта прочитана, но еще не отправлена в Вебмастер: отправляем при ближайшем сборе, не чаще раза в сутки.",
+  diagnostics_not_checked: "Яндекс еще не проверил сайт. Как только проверит, найденные проблемы появятся здесь. От вас ничего не нужно.",
+  diagnostics_partial: "Яндекс проверил сайт не полностью. Среди проверенного проблем нет, остальное пока неизвестно. От вас ничего не нужно.",
   history_stalled: "Яндекс отвечает, но новых данных в своей истории по сайту не присылает (дата в пояснении ниже). Числа могут не отражать текущее состояние сайта.",
   rate_limited: "Яндекс просит не обращаться слишком часто. Сбор повторится позже; прежние числа показаны с датой.",
   wm_not_loaded: "Яндекс еще собирает данные по сайту: так бывает, если сайт недавно добавлен в Вебмастер. От вас ничего не нужно.",
@@ -73,8 +117,8 @@ const REASON: Record<string, string> = {
   unknown: "Причина неизвестна.",
   other_site: "Проверка относится к другому адресу. Запустите ее заново для текущего сайта.",
   site_unreachable: "Сайт не удалось проверить.",
-  host_not_selected: "Не выбран сайт в Вебмастере. Выберите его на странице «Подключения».",
-  counter_not_selected: "Не выбран счетчик Метрики. Выберите его на странице «Подключения».",
+  host_not_selected: "Не выбран сайт в Вебмастере.",
+  counter_not_selected: "Не выбран счетчик Метрики.",
   host_mismatch: "Выбранный сайт в Вебмастере не совпадает с адресом сайта.",
   verification_needed: "Права на сайт в Вебмастере не подтверждены. Подтвердите их на странице «Подключения».",
   verification_failed: "Яндекс не смог подтвердить права на сайт. Подробности на странице «Подключения».",
@@ -87,7 +131,7 @@ const REASON: Record<string, string> = {
   api_rejected: "Метрика или Вебмастер не принимают доступ. Подключите Яндекс заново.",
   google_not_connected: "Google не подключен. Это по желанию: Search Console подключается в «Подключениях», GA4 необязателен.",
   google_scope_not_granted: "При подключении Google вы не выдали доступ к этому сервису. Как добавить этот доступ, написано на странице «Подключения»: там видно, что выдано сейчас и что изменится после повторного подключения.",
-  gsc_not_selected: "Не выбран сайт в Google Search Console. Выберите его на странице «Подключения».",
+  gsc_not_selected: "Не выбран сайт в Google Search Console.",
   ga4_not_selected: "Google Analytics 4 не подключен. Он необязателен: если счетчик уже стоит на сайте, выберите ресурс в шаге Google.",
   google_scopes_missing: "При подключении Google выданы не все права. Подключите Google заново.",
   google_refresh_rejected: "Доступ к Google отозван или истек. Подключите Google заново.",
@@ -124,7 +168,7 @@ export function reasonByCode(reason: string | null | undefined, key?: string): s
 
 /** Объяснение для источника простыми словами. Незнакомый код не выдумываем: общий текст без кода. */
 export function reasonText(s: Pick<HealthSource, "status" | "reason"> & { key?: string }): string | null {
-  if (s.status === "not_connected") return "Подключите Яндекс на странице «Подключения»: без этого данные Метрики и Вебмастера недоступны.";
+  if (s.status === "not_connected") return "Яндекс не подключен: без него нет данных Метрики и Вебмастера.";
   if (s.status === "ok") return null;
   if (s.status === "stale" && !s.reason) return "Данные давно не обновлялись. Это не значит, что с сайтом что-то не так: новых чисел просто нет.";
   if (!s.reason && s.status !== "error") return null;

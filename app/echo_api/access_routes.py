@@ -16,6 +16,7 @@ from echo_api import (
     access_site,
     access_social,
     access_telegram,
+    account_switch,
     connections,
     first_collect,
     google_oauth,
@@ -28,11 +29,14 @@ from echo_api import (
 from echo_api import access_invites as invites
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, _site, owner, still_owner
+from echo_api.auth_routes import nonce_cookie
 from echo_api.config import get_settings
 from echo_api.database import get_db
-from echo_api.models import AppUser, AuditLog, Membership, Site
+from echo_api.models import AppUser, AuditLog, Client, Membership, Site
+from echo_api.support import ADMIN_ROLES
 
 log = logging.getLogger("echo_api.access")
+ASKER_NAME = 80  # длинное название не вытесняет с экрана телефона слова о том, кто просит доступ
 router = APIRouter()
 router.add_api_route("/access-link", access_page.page, methods=["GET"])
 router.include_router(access_telegram.subrouter)
@@ -292,11 +296,37 @@ def _opened(db, token):
     return data
 
 
+def _plain(value):
+    """Яндекс считает точку, дефис и подчеркивание в логине одним знаком."""
+    return value.strip().lower().replace(".", "-").replace("_", "-")
+
+
+def _asker(db, data):
+    """Кто выпустил ссылку, для страницы клиента. Ссылку выпускает владелец любого проекта, поэтому от имени сотрудника
+    страница говорит, только если он сотрудник и сейчас (`staff`). Иначе название проекта, которое человек пишет сам, и
+    его почта или логин с маской. Аккаунта нет или он отключен: `hint` пуст, кто просит,
+    подтвердить нельзя; без аккаунта название и сверить не с чем, его тоже нет."""
+    user = db.get(AppUser, data["created_by"]) if data["created_by"] else None
+    if user is None:
+        return {"staff": False, "project": None, "hint": None}
+    live = user.disabled_at is None
+    if live and user.platform_role in ADMIN_ROLES:
+        return {"staff": True}
+    project = db.scalar(select(Client.name).where(Client.id == data["client_id"]))
+    # первый проект назван именем, адресом или логином человека: рядом с маской такое название бы ее раскрыло
+    own = (user.display_name, user.yandex_login, user.email, user.yandex_email)
+    if "@" in project or _plain(project) in {_plain(value.partition("@")[0]) for value in own if value}:
+        project = None
+    return {"staff": False, "project": project and project[:ASKER_NAME],
+            "hint": account_switch.account_hint(user) if live else None}
+
+
 def _view(db, token):
     data = _opened(db, token)
     held = service_hold.is_held(db, data["client_id"])  # доступ не сохранится (`_save`): страница ничего не просит
     steps = {p: _step(db, data, p) for p in data["steps"]}
-    return {"domain": data["domain"], "name": invites.readable(data["domain"]), "held": held, **steps,
+    return {"domain": data["domain"], "name": invites.readable(data["domain"]), "held": held,
+            "asker": _asker(db, data), **steps,
             "yandex_extend": access_site.extendable(db, data["client_id"]) and (
                 "ask" in steps["yandex"] or "tried" in steps["yandex"]
                 or access_site.login_helps(db, data["client_id"])),
@@ -345,8 +375,9 @@ def skip(body: Step, db=Depends(get_db)):
     return _view(db, body.token)
 
 
-def _cookie(provider):
-    return "__Host-echo-access-" + provider
+def _cookie(provider, invite_id):
+    """Своя у каждой ссылки: клиент с двумя сайтами входит в двух вкладках, и второй вход не сбивает первый."""
+    return nonce_cookie("__Host-echo-access-" + provider, None if invite_id is None else str(invite_id))
 
 
 @router.post("/access-link/start")
@@ -373,7 +404,7 @@ def start(body: Start, db=Depends(get_db)):
         raise HTTPException(503, "not_configured") from None
     db.commit()
     response = JSONResponse({"url": url})
-    response.set_cookie(_cookie(body.provider), browser, max_age=invites.STATE_TTL,
+    response.set_cookie(_cookie(body.provider, data["id"]), browser, max_age=invites.STATE_TTL,
                         path="/", secure=True, httponly=True, samesite="lax")
     return response
 
@@ -411,12 +442,13 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None, 
     resume(client_id): продолжить настройку сайта после Яндекса. prober: проверка сайта перед выбором ресурса GA4."""
     response = RedirectResponse("/access-link", status_code=303, headers={"Referrer-Policy": "no-referrer"})
     query = request.query_params
-    data = invites.claim(db, query.get("state", ""), provider, request.cookies.get(_cookie(provider), ""))
+    name = _cookie(provider, invites.of_state(db, query.get("state", ""), provider))
+    data = invites.claim(db, query.get("state", ""), provider, request.cookies.get(name, ""))
     db.commit()  # state погашен насовсем; дальше вызовы сервиса, строки базы не держим
     if not data:  # вход устарел или начат в другом браузере: страница объяснит, что ссылка действует и вход повторяют
         response.headers["location"] = "/access-link?login=" + provider
         return response
-    response.delete_cookie(_cookie(provider), secure=True, httponly=True, samesite="lax")
+    response.delete_cookie(name, secure=True, httponly=True, samesite="lax")
     result, reason, code = "failed", None, query.get("code")
     try:
         if "error" in query or not code:

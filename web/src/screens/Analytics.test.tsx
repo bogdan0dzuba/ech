@@ -243,6 +243,19 @@ describe("Аналитика", () => {
     await waitFor(() => expect(val("metrika", "visits")).toBe((c.metrika.site.visits - c.metrika.values.visits).toLocaleString("ru-RU")));
   });
 
+  it("Метрика назвала не все страницы: статьи «не меньше», остальные страницы без числа", async () => {
+    const state = st({});
+    const c = demoContribution(state, "28");
+    const m = { ...c.metrika!, unnamed: { visits: 5, leads: 0 } };
+    show({ state, api: { getArticlesContribution: vi.fn(async () => ({ ...c, metrika: m })) } });
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    await waitFor(() => expect(val("metrika", "visits")).toMatch(/^не меньше \d/));
+    fireEvent.click(screen.getByRole("button", { name: "Остальные страницы" }));
+    await waitFor(() => expect(val("metrika", "visits")).toBe("нет данных"));
+    expect(tile("metrika", "visits")!.textContent).toMatch(/не называет страницы/);
+  });
+
   it("остальные страницы: у Google только переходы (решение 879); статей больше итога сайта = нет данных, не ноль", async () => {
     const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
     const state = st({ google });
@@ -297,7 +310,7 @@ describe("Аналитика", () => {
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
     await waitFor(() => expect(notes()).toMatch(/Яндекс Вебмастер:/));
     expect(notes()).not.toMatch(/пока не собираем/);
-    expect(notes()).toMatch(/Подключите Яндекс/);
+    expect(notes()).toMatch(/Яндекс не подключен/);
     const li = [...document.querySelectorAll('[data-role="source-notes"] li')].find((e) => e.textContent!.startsWith("Яндекс Вебмастер"))!;
     expect(li.querySelector('a[href="/connect"]')).toBeTruthy();
     // сбой фильтра на сервере: status error, reason internal, текста нет

@@ -33,10 +33,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_public_content import PUBLIC_CLIENTS  # noqa: E402  публичные клиенты в ech-content не лежат
 
-FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv", "improve-tasks.json")  # те же имена и порядок, что app/echo_api/content_input.py
+FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv", "improve-tasks.json", "topic-phrases.txt")  # те же имена и порядок, что app/echo_api/content_input.py
 # Запросы Вебмастера коммитятся отдельно и первыми: их отзыв не должен ждать, пока исправят бриф, отклоненный правилами.
 # Задания на заголовки тоже отдельно: они не зависят от брифа, а снятое разрешение должно убрать их сразу.
-ALONE = ("queries-yandex.tsv", "improve-tasks.json")
+ALONE = ("queries-yandex.tsv", "topic-phrases.txt", "improve-tasks.json")
 GROUPS = (*((name,) for name in ALONE), tuple(name for name in FILES if name not in ALONE))
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MARK_PREFIX = "# plan_sha="
@@ -51,6 +51,23 @@ RULES_TIMEOUT = 840  # одна проверка статей, секунд (к�
 RULES_BUDGET = 1080  # на все проверки запуска; клиенты сверх бюджета ждут следующего запуска
 PUSH_ATTEMPTS = 3
 AUTHOR = ("Echo AI content-input", "content-input@users.noreply.github.com")
+
+
+PHRASES = "topic-phrases.txt"
+PHRASES_HEAD = "# topic_phrases=1\n"
+PHRASES_EMPTY = PHRASES_HEAD + "# withdrawn=1\n"
+_PHRASE_WORD = "(?:[а-я]+|api|cms|crm|erp|it|seo|smm)"
+PHRASE_RE = re.compile("%s(?:[ -]%s){0,5}" % (_PHRASE_WORD, _PHRASE_WORD))
+
+
+def phrases_clean(text: str) -> bool:
+    """Последний слой перед записью в репозиторий (решение 1853), от кода сервера не зависит: в файле фраз только русские
+    слова и короткий список сокращений. Ссылка, домен, почта, телефон, число, ник и табличные данные не проходят."""
+    if text == PHRASES_EMPTY:
+        return True
+    lines = text.removeprefix(PHRASES_HEAD).split("\n")
+    return (text.startswith(PHRASES_HEAD) and lines.pop() == "" and 0 < len(lines) <= 100
+            and all(PHRASE_RE.fullmatch(x) and len(x) <= 100 for x in lines))
 
 
 class Refuse(Exception):
@@ -172,8 +189,11 @@ def apply(repo: Path, data, without: frozenset = frozenset()) -> dict:
     items = check_response(data, skipped)
     if git(repo, "status", "--porcelain").stdout.strip():
         raise Refuse("рабочая копия не чистая")
-    res = {"commits": 0, "files_written": 0, "files_same": 0, "skipped_size": len(skipped)}
+    res = {"commits": 0, "files_written": 0, "files_same": 0, "skipped_size": len(skipped), "phrases_refused": 0}
     for slug, files in items:
+        if not phrases_clean(files.get(PHRASES, PHRASES_EMPTY)):
+            files = {**files, PHRASES: PHRASES_EMPTY}  # лишнее не уходит, а прежний список тоже забираем
+            res["phrases_refused"] += 1
         for group in GROUPS:  # порядок фиксирован: одинаковый ответ дает одинаковые коммиты
             paths = []
             for name in group:
@@ -352,6 +372,8 @@ def main(argv=None) -> int:
         res = apply(Path(args.repo), data, frozenset(args.without))
         print("клиентов в ответе: %d; файлов записано: %d; без изменений: %d; коммитов: %d; пропущено по размеру: %d" % (
             len(data["items"]), res["files_written"], res["files_same"], res["commits"], res["skipped_size"]))
+        if res["phrases_refused"]:
+            print("::warning::файл фраз отклонен последней проверкой, клиентов: %d" % res["phrases_refused"])
         print("счетчики сервера: " + ", ".join("%s=%d" % kv for kv in sorted(data["counts"].items())))
         return 0
     except Refuse as exc:

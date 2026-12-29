@@ -819,7 +819,7 @@ describe("«Подключения» глазами сотрудника (Issue 
       const setTelegramAutopost = vi.fn(async (autopost: boolean) => ({ ...tg, autopost })), setVkAutopost = vi.fn(async (autopost: boolean) => ({ ...vk, autopost }));
       await show(mine, "/connect", {
         ...days, siteSummary: vi.fn(async () => row("ok", "run")), getTelegramAccess: vi.fn().mockResolvedValue(tg), getVkAccess: vi.fn().mockResolvedValue(vk), setTelegramAutopost, setVkAutopost,
-        getDzenAccess: vi.fn().mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: "kuhni" }),
+        getDzenAccess: vi.fn().mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: "kuhni", setup: { site: null, via: null, tag: null, tag_seen_at: null, site_confirmed: false, subscribers: null, status: null, status_at: null } }),
       });
       const line = card(id), save = id === "vk" ? setVkAutopost : setTelegramAutopost;
       const toggle = await within(line).findByRole("switch", { name });
@@ -834,6 +834,30 @@ describe("«Подключения» глазами сотрудника (Issue 
       await userEvent.click(within(line).getByRole("switch"));
       await waitFor(() => expect(within(line).getByRole("switch").textContent).toBe("Включено"));
       expect(save.mock.calls[1][0]).toBe(true);
+    });
+
+    it("Дзен принял ленту: пауза Telegram его не касается", async () => {
+      const tg = { status: "active", reason: null, bot: "echo_ai_bot", add_url: "https://t.me/x", channel: "kuhni", channel_title: "Кухни", checked_at: null, autopost: false, autopost_version: "v1", consent_version: "", problem: null, pending: null };
+      await show(mine, "/connect", {
+        ...days, siteSummary: vi.fn(async () => row("ok", "run")), getTelegramAccess: vi.fn().mockResolvedValue(tg),
+        getDzenFeed: vi.fn().mockRejectedValue(new ApiRequestError("busy", 503)),
+        getDzenAccess: vi.fn().mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: "kuhni", setup: { site: "kuhni.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: true, subscribers: 10, status: "accepted", status_at: "2026-12-30T10:00:00Z" } }),
+      });
+      await waitFor(() => expect(card("dzen").querySelector(".badge")!.textContent).toBe("Статьи лентой"));
+      expect(card("telegram").querySelector(".cx-switch")!.textContent).toBe("На паузе");
+    });
+
+    it.each([
+      ["dzen_tag", "Метатег стоит на сайте, нажмите «Проверить» в Студии Дзена"],
+      ["dzen_ready", "Лента готова, можно подать заявку"],
+      ["dzen_down", "Лента на сайте не открывается больше суток"],
+    ])("Дзену нужен шаг клиента (%s): строка говорит, какой", async (ask, text) => {
+      await show(mine, "/connect", {
+        ...days, siteSummary: vi.fn(async () => row("ok", "run")), getDzenFeed: vi.fn().mockRejectedValue(new ApiRequestError("busy", 503)),
+        getDzenAccess: vi.fn().mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: null, setup: { site: "kuhni.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: true, subscribers: 10, status: null, status_at: null, ask } }),
+      });
+      await waitFor(() => expect(card("dzen").querySelector(".badge")!.textContent).toBe("Нужно действие"));
+      expect(card("dzen").querySelector(".cx-note")!.textContent).toBe(text);
     });
 
     it("отказ сервера: выключатель остается как был, причину видно и при свернутой строке; в поддержке выключателя нет", async () => {
@@ -854,9 +878,10 @@ describe("«Подключения» глазами сотрудника (Issue 
 
     it("Дзен: адрес канала сохраняется, строка ведет на канал и не говорит «Подключено»", async () => {
       const url = "https://dzen.ru/kuhni";
-      const saveDzenAccess = vi.fn().mockRejectedValueOnce(new ApiRequestError("bad_url", 422)).mockResolvedValue({ url, telegram: "kuhni" });
-      const removeDzenAccess = vi.fn().mockResolvedValue({ url: null, telegram: "kuhni" });
-      await show(mine, "/connect#dzen", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getDzenAccess: vi.fn().mockResolvedValue({ url: null, telegram: null }), saveDzenAccess, removeDzenAccess });
+      const setup = { site: "blog.kuhni.ru", via: "blog", tag: null, tag_seen_at: null, site_confirmed: false, subscribers: null, status: null, status_at: null };
+      const saveDzenAccess = vi.fn().mockRejectedValueOnce(new ApiRequestError("bad_url", 422)).mockResolvedValue({ url, telegram: "kuhni", setup });
+      const removeDzenAccess = vi.fn().mockResolvedValue({ url: null, telegram: "kuhni", setup });
+      await show(mine, "/connect#dzen", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getDzenAccess: vi.fn().mockResolvedValue({ url: null, telegram: null, setup }), saveDzenAccess, removeDzenAccess });
       const line = card("dzen");
       expect(await within(line).findByText(/Сначала подключите открытый Telegram-канал/)).toBeTruthy();
       expect(line.querySelector(".badge")!.textContent).toBe("Не подключено");

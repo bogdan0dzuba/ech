@@ -13,7 +13,7 @@ import Articles from "./Articles";
 import Published from "./Published";
 import { ArticlesSection } from "./Sections";
 
-vi.mock("./BlogConnect", () => ({ BlogStatusLine: () => <p>Подключить блог</p> }));
+vi.mock("./BlogConnect", () => ({ BlogStatusLine: ({ covered }: { covered?: boolean }) => (covered ? null : <p>Подключить блог</p>) }));
 
 const a = (id: string, status: ArticleSummary["status"], title: string): ArticleSummary => ({ id, slug: id, title, status, publish_at: "2026-11-20T09:00:00Z", updated_at: "2026-11-20T09:00:00Z" });
 
@@ -43,14 +43,14 @@ function show(items: ArticleSummary[], path = "/articles") {
 }
 
 describe("список статей", () => {
-  it("все статьи вышли: вкладка «В работе» не обещает первую статью", async () => {
+  it("все статьи вышли: вкладка «До публикации» не обещает первую статью", async () => {
     show([a("x", "published", "Вышла")]);
-    expect(await screen.findByText("В работе пока нет статей")).toBeTruthy();
+    expect(await screen.findByText("Статей до публикации пока нет")).toBeTruthy();
     expect(screen.getByText(/Вышедшие смотрите во вкладке «Опубликованы»/)).toBeTruthy();
     expect(screen.queryByText(/первая статья/)).toBeNull();
   });
 
-  it("черновики показывают материалы до утверждения и сохраняют адрес возврата", async () => {
+  it("прежняя ссылка на «Черновики» открывает «До публикации» со всеми статусами", async () => {
     show([
       a("d", "draft", "Первый материал"),
       a("r", "in_review", "Второй материал"),
@@ -58,18 +58,13 @@ describe("список статей", () => {
       a("p", "approved", "Утвержденная"),
       a("s", "scheduled", "По расписанию"),
       a("x", "published", "Вышла"),
-    ]);
-    await userEvent.click(await screen.findByRole("tab", { name: "Черновики" }));
-    expect(await screen.findByText("Первый материал")).toBeTruthy();
-    expect(screen.getByText("Второй материал")).toBeTruthy();
-    expect(screen.getByText("Третий материал")).toBeTruthy();
-    expect(screen.queryByText("Утвержденная")).toBeNull();
-    expect(screen.queryByText("По расписанию")).toBeNull();
-    expect(screen.queryByText("Вышла")).toBeNull();
-    expect(screen.getByText("Первый материал").closest("a")?.getAttribute("href")).toBe("/articles/d?section=drafts");
-    await userEvent.click(screen.getByRole("tab", { name: "В работе" }));
+    ], "/articles?section=drafts");
+    expect(await screen.findByText("Второй материал")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "До публикации" }).getAttribute("aria-selected")).toBe("true");
     await userEvent.click(within(await screen.findByRole("group", { name: "Статус статьи" })).getByRole("button", { name: /^Все/ }));
-    expect(await screen.findByText("Утвержденная")).toBeTruthy();
+    for (const title of ["Первый материал", "Второй материал", "Третий материал", "Утвержденная", "По расписанию"]) expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.queryByText("Вышла")).toBeNull();
+    expect(screen.getByText("Первый материал").closest("a")?.getAttribute("href")).toBe("/articles/d");
   });
   it.each([
     { membership_role: "owner" as const },
@@ -143,6 +138,41 @@ describe("список статей", () => {
     expect(screen.queryByText("Ждет вашего решения")).toBeNull();
     expect(setAutoAccept).toHaveBeenLastCalledWith(true);
     expect(await screen.findByRole("button", { name: "Согласовывать статьи самому" })).toBeTruthy();
+  });
+  it.each([
+    ["held", /Работа по сайту остановлена/, "Готова, ждет выпуска"],
+    ["index", /Новые статьи пока не выходят: Google взял/, "Готова, выпуск приостановлен"],
+    ["publisher", /остановлен на нашей стороне/, "Готова, ждет выпуска"],
+    ["merge", /каждая приходит запросом в GitHub/, "Придет запросом в GitHub: 20.11.2026"],
+    ["place", /Подключить блог/, "Готова, ждет выпуска"],
+  ] as const)("выпуск держит %s: одно сообщение и ни одной обещанной даты", async (stopped, text, row) => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, membership_role: "owner",
+    };
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept: vi.fn().mockResolvedValue({ enabled: true, stopped }), listArticles: vi.fn().mockResolvedValue([{ ...a("a", "in_review", "Статья"), auto_accept: true, stopped }]) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.getByText(row)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/выходят на сайт сами|Выйдет/);
+    if (stopped !== "place") expect(screen.queryByText("Подключить блог")).toBeNull();
+    // запрет бывает и при выключенной проверке: сам он тогда не снимется, поэтому ведем туда, где причина и кнопка
+    expect(document.body.textContent).not.toMatch(stopped === "index" ? /ничего не нужно|ждем/i : /^$/);
+    const more = screen.queryByRole("link", { name: "Подробнее" })?.getAttribute("href") ?? null;
+    expect(more).toBe(({ index: "/analytics?tab=pages", merge: "/connect?step=access" } as Record<string, string>)[stopped] ?? null);
+  });
+  it("запрет из-за Google: причина, день проверки и что дальше", async () => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, membership_role: "owner",
+    };
+    const stop = { stopped: "index", stopped_index: { why: "share", checking: true, needs_google: false, starts_itself: false, next_check: "2026-12-30", then_merge: true } };
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept: vi.fn().mockResolvedValue({ enabled: true, ...stop }), listArticles: vi.fn().mockResolvedValue([{ ...a("a", "approved", "Статья"), stopped: "index" }]) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText("Выпуск новых статей приостановлен: по нашим проверкам Google взял в поиск мало страниц сайта. Проверяем раз в день, следующая проверка 30.12.2026. Ограничение действует, пока Google не возьмет больше страниц. Потом каждую статью еще нужно будет принять в GitHub.")).toBeTruthy();
+    expect(screen.getByText("Готова, выпуск приостановлен")).toBeTruthy();
   });
   it("«Согласовать все»: после вопроса, по версии каждой статьи, чувствительные и сбои не прячем", async () => {
     const me: Me = {
@@ -236,6 +266,17 @@ describe("список статей", () => {
     expect(screen.queryByText(/остальные проверьте/)).toBeNull();
     host.unmount();
   });
+  it("«Согласовать все»: статью с новым вариантом текста не трогаем и называем", async () => {
+    const list = [a("one", "in_review", "Первая"), a("two", "in_review", "Вторая")];
+    const decideArticle = vi.fn().mockResolvedValue({}), onDone = vi.fn();
+    const api = { getArticle: vi.fn(async (id: string) => ({ ...list.find((x) => x.id === id)!, content_sha256: "s", site_draft: id === "two" ? { offer: { title: "Прежняя", blocks: [] } } : null })), decideArticle };
+    render(<ApiProvider api={api as unknown as Api}><MemoryRouter><ApproveAll items={list} onDone={onDone} /></MemoryRouter></ApiProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать все (2)" }));
+    expect((await screen.findByText(/выберите, какой оставить/)).textContent).toMatch(/: Вторая\.$/);
+    await userEvent.click(screen.getByRole("button", { name: "Да, согласовать" }));
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith(null));
+    expect(decideArticle.mock.calls.map((c) => c[0])).toEqual(["one"]);
+  });
   it("«Согласовать все»: статьи уже решены в другом окне, список обновляется", async () => {
     const onDone = vi.fn(), one = a("one", "in_review", "Первая");
     const api = { getArticle: vi.fn().mockResolvedValue({ ...one, status: "approved" }) };
@@ -277,7 +318,7 @@ describe("список статей", () => {
     show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья"), a("a3", "rejected", "Отклоненная")]);
     expect(await screen.findByRole("button", { name: "Ждут решения 1" })).toBeTruthy();
     expect(screen.getAllByRole("tablist")).toHaveLength(1);
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["В работе", "Черновики", "Опубликованы"]);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["До публикации", "Опубликованы"]);
     expect(screen.getByRole("button", { name: "Все 2" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Вышедшие|Опубликованы/ })).toBeNull();
     await userEvent.click(within(await screen.findByRole("group", { name: "Статус статьи" })).getByRole("button", { name: /^Сняты/ }));
@@ -306,14 +347,6 @@ describe("список статей", () => {
     expect(screen.getByText("Такой статьи нет")).toBeTruthy();
   });
 
-  it("запрос из «В работе» виден и в «Черновиках» с одной статьей: его можно стереть", async () => {
-    show([a("d", "draft", "Кровля"), a("p", "approved", "Вентиляция")]);
-    await userEvent.type(await screen.findByLabelText("Найти статью по названию"), "вент");
-    await userEvent.click(screen.getByRole("tab", { name: "Черновики" }));
-    expect(await screen.findByText("Измените запрос.")).toBeTruthy();
-    await userEvent.clear(screen.getByLabelText("Найти статью по названию"));
-    expect(screen.getByText("Кровля")).toBeTruthy();
-  });
 
   it("ближайший выход: снятая и отклоненная после тех, что выйдут", async () => {
     show([{ ...a("w", "withdrawn", "Снятая"), publish_at: "2026-10-01T09:00:00Z" }, { ...a("s", "scheduled", "Выйдет"), publish_at: "2027-01-02T09:00:00Z" }]);
@@ -325,7 +358,7 @@ describe("список статей", () => {
     show([a("a2", "in_review", "Ждет решения статья")]);
     await userEvent.click(await screen.findByRole("tab", { name: "Опубликованы" }));
     expect(await screen.findByText("Пока ничего не вышло")).toBeTruthy();
-    await userEvent.click(screen.getByRole("tab", { name: "В работе" }));
+    await userEvent.click(screen.getByRole("tab", { name: "До публикации" }));
     expect(await screen.findByText("Ждет решения статья")).toBeTruthy();
   });
 

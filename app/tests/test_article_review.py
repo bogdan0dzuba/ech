@@ -70,7 +70,7 @@ def pick_goals(db, cid):  # noqa: F811
     return lead_goals.fingerprint([7])
 
 
-def put_days(db, cid, source, first, last, site, pages=None, leads_set=None, skip=()):  # noqa: F811
+def put_days(db, cid, source, first, last, site, pages=None, leads_set=None, skip=(), rest=None):  # noqa: F811
     """Дни вклада статей, как их пишет article_days: site и pages[публикация] это пары чисел за каждый день."""
     known = article_results.site_pages(db, cid)
     names = ("impressions", "clicks") if source == "google_search" else ("visits", "leads")
@@ -82,7 +82,7 @@ def put_days(db, cid, source, first, last, site, pages=None, leads_set=None, ski
         seen = article_contribution.pages_in(known, day)
         db.add(ArticleDay(client_id=cid, source=source, day=day, subject=subject, status="ok", attempted_at=NOW,
                           fetched_at=NOW, pages_fp=article_contribution.fingerprint(seen, source),
-                          articles=len(seen), leads_set=leads_set,
+                          articles=len(seen), leads_set=leads_set, site_visits_rest=rest,
                           **{"site_" + n: v for n, v in zip(names, site, strict=True)}))
         db.flush()
         for pid, values in (pages or {}).items():
@@ -411,6 +411,41 @@ def test_week_is_not_compared_with_the_week_when_articles_started(db, full):  # 
     assert "статьи (Метрика): 70, сравнивать не с чем: первые статьи вышли недавно" in text_of(db, chat)
 
 
+def test_rules_get_no_lower_bound_as_a_number(db, full, old):  # noqa: F811
+    put_days(db, full, "metrika", *AFTER, (20, None), {old: (4, None)})
+    assert inputs(db, full).article(old).goals.entries == 112
+    db.execute(ArticleDay.__table__.update().where(ArticleDay.day == AFTER[1]).values(site_visits_rest=1))
+    db.commit()
+    assert inputs(db, full).article(old).goals is None
+
+
+def test_no_comparison_when_metrika_hid_pages(db, full, old):  # noqa: F811
+    """Числа обеих недель это «не меньше» (Issue #1926): рост между ними ничего не значит, правилам они не идут."""
+    quiet = published(db, full, "tihaya", W0 - 60 * DAY)
+    put_days(db, full, "metrika", W0 - 70 * DAY, W0 - DAY, (100, None), {old: (5, None)})
+    put_days(db, full, "metrika", W0, END, (100, None), {old: (10, None)}, rest=3)
+    chat = tick(db, full)
+    build(full)
+    rows = parts_of(db, full)
+    got, items = rows["articles"].body["contribution"], rows["article_review"].body["items"]
+    assert got["values"]["visits"] == 70 and got["unnamed"]["visits"] == 21
+    assert (got["changes"]["visits"]["now"], got["changes"]["visits"]["before"], got["changes"]["visits"]["reason"]) \
+        == (70, None, "pages_unnamed")
+    week = {i["publication_id"]: (i["week"]["visits"], i["changes"]["visits"]["pct"]) for i in items}
+    assert week == {str(old): (70, None), str(quiet): (None, None)}
+    assert "статьи (Метрика): не меньше 70, часть страниц Метрика не называет" in text_of(db, chat)
+
+
+def test_hidden_pages_last_week_keep_this_week_exact(db, full, old):  # noqa: F811
+    put_days(db, full, "metrika", W0 - 70 * DAY, W0 - DAY, (100, None), {old: (5, None)}, rest=3)
+    put_days(db, full, "metrika", W0, END, (100, None), {old: (10, None)})
+    chat = tick(db, full)
+    build(full)
+    item = parts_of(db, full)["articles"].body["contribution"]["changes"]["visits"]
+    assert (item["now"], item["before"], item["reason"]) == (70, None, "no_data_previous")
+    assert "статьи (Метрика): 70, за прошлую неделю нет данных" in text_of(db, chat)
+
+
 def test_no_percent_when_another_article_came_out_last_week(db, full, old):  # noqa: F811
     added = published(db, full, "novaya", W0 - 3 * DAY)
     put_days(db, full, "metrika", W0 - 7 * DAY, W0 - 4 * DAY, (100, None), {old: (5, None)})
@@ -576,6 +611,43 @@ def test_group_is_raised_by_visits_per_article_not_by_their_number(db, full):  #
     db.commit()
     got = rv.topic_feedback(db, full, TODAY)["clusters"]
     assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Мало"): "leads", st.topic_key("Много"): "below"}
+
+
+def test_hidden_pages_give_no_bad_verdict_and_raise_only_for_sure(db, full):  # noqa: F811
+    """Визиты без названной страницы могли быть на любой статье (Issue #1926): «никого не привели» и «меньше среднего»
+    не говорим, а поднимаем группу, только если она не ниже среднего и вместе с ними."""
+    topic_set(db, full, *[topic("tiho %s" % x, cluster="Тихо") for x in "abc"], topic("gromko a", cluster="Громко"))
+    for x in "abc":
+        published(db, full, "tiho-%s" % x, FIRST90 - 10 * DAY)
+    loud = published(db, full, "gromko-a", FIRST90 - 10 * DAY)
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, None), {})
+    put_days(db, full, "metrika", END, END, (900, None), {loud: (20, None)})
+
+    def verdicts(hidden):
+        db.execute(ArticleDay.__table__.update().where(ArticleDay.day == END).values(site_visits_rest=hidden))
+        db.commit()
+        return {k: v["verdict"] for k, v in rv.topic_feedback(db, full, TODAY)["clusters"].items()}
+
+    quiet, noisy = st.topic_key("Тихо"), st.topic_key("Громко")
+    assert verdicts(0) == {quiet: "silent", noisy: "visits"}
+    assert verdicts(60) == {noisy: "visits"}  # 20 на статью, среднее не выше (20 + 60) / 4
+    assert verdicts(61) == {}
+
+
+def test_hidden_leads_count_in_the_average(db, full):  # noqa: F811
+    """Заявки без названной страницы входят в среднее: за одну заявку против двух скрытых группу не поднимаем."""
+    fp = pick_goals(db, full)
+    topic_set(db, full, topic("odin a", cluster="Один"), topic("dva a", cluster="Два"))
+    one, two = (published(db, full, slug, FIRST90 - 10 * DAY) for slug in ("odin-a", "dva-a"))
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, 0), {}, leads_set=fp)
+    put_days(db, full, "metrika", END, END, (100, 9), {one: (20, 1), two: (20, 0)}, leads_set=fp)
+
+    def verdict(hidden):
+        db.execute(ArticleDay.__table__.update().where(ArticleDay.day == END).values(site_leads_rest=hidden))
+        db.commit()
+        return rv.topic_feedback(db, full, TODAY)["clusters"][st.topic_key("Один")]["verdict"]
+
+    assert (verdict(1), verdict(2)) == ("leads", "visits")  # среднее (1 + 1) / 2 и (1 + 2) / 2
 
 
 def test_new_group_does_not_lose_by_age(db, full):  # noqa: F811

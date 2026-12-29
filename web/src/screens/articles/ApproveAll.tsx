@@ -51,8 +51,9 @@ export function ApproveAll({ items, hidden, onDone }: { items: ArticleSummary[];
     }
   }
 
-  const ready = (list ?? []).filter((a) => !a.sensitive);
-  const sensitive = (list ?? []).filter((a) => a.sensitive);
+  const offers = (list ?? []).filter((a) => a.site_draft?.offer); // два текста на выбор: какой выйдет, решают в статье
+  const ready = (list ?? []).filter((a) => !a.sensitive && !a.site_draft?.offer);
+  const sensitive = (list ?? []).filter((a) => a.sensitive && !a.site_draft?.offer);
   const unmarked = ready.filter((a) => a.topic_unmarked);
 
   async function run() {
@@ -89,6 +90,7 @@ export function ApproveAll({ items, hidden, onDone }: { items: ArticleSummary[];
       {ready.length > 0 && <p className="small">Вы согласуете {plural(ready.length, "статью", "статьи", "статей")}, не открывая. После этого они идут в публикацию.{hidden && " Сюда входят и статьи, которых сейчас нет в списке: их скрыл поиск или статус."}</p>}
       {unmarked.length > 0 && <p className="small">Тема не отмечена, проверьте, нет ли здесь медицины, права, финансов или безопасности: {titles(unmarked)}.</p>}
       {sensitive.length > 0 && <p className="small">Медицина, право, финансы или безопасность, откройте и согласуйте отдельно: {titles(sensitive)}.</p>}
+      {offers.length > 0 && <p className="small">Есть новый вариант текста, откройте и выберите, какой оставить: {titles(offers)}.</p>}
       {list.length === 0 && <p className="small">Статьи уже не ждут решения.</p>}
       {step !== null && <p className="small muted" role="status">Не закрывайте «Статьи», пока идет согласование: после ухода остальные останутся ждать.</p>}
       <div className="row">

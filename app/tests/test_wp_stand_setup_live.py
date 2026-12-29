@@ -18,6 +18,7 @@ import zipfile
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import httpx
 import pytest
@@ -35,12 +36,23 @@ from test_wp_stand_live import (  # noqa: F401
     run_publisher,
 )
 
-from echo_api import improve_wp, page_improve, site_probe
+from echo_api import dzen_feed, dzen_setup, improve_wp, page_improve, site_probe
 from echo_api import site_edit as se
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
-from echo_api.models import AppUser, Article, Membership, PageImprove, PageWatch, PageWatchPage, Site, SiteEdit, now
-from echo_api.publishing import base, live_page
+from echo_api.models import (
+    AppUser,
+    Article,
+    Client,
+    Membership,
+    PageImprove,
+    PageWatch,
+    PageWatchPage,
+    Site,
+    SiteEdit,
+    now,
+)
+from echo_api.publishing import base, live_page, page_call, post_calls
 from echo_api.publishing.wordpress import EditError, WordPressCredentials
 
 pytestmark = pytest.mark.skipif(not LIVE, reason="нужен тестовый WordPress: WP_STAND_LIVE=1")
@@ -138,6 +150,70 @@ def test_form_opened_before_our_write_does_not_erase_it(plugin, pw):  # noqa: F8
         assert a.connect_state() == {"can_write": True, "values": {**FULL, "google_verification": google}}
 
 
+def dzen_form(raw):
+    """Настоящая форма метатега Дзена с проверкой nonce."""
+    return php("$_POST['echo_dzen_tag']=wp_slash(%s);$_REQUEST['echo_ai_connect_dzen_nonce']="
+               "$_POST['echo_ai_connect_dzen_nonce']=wp_create_nonce('echo_ai_connect_dzen');echo_ai_connect_page();"
+               % json.dumps(raw).replace("$", "\\$"))
+
+
+def test_dzen_tag_is_only_on_the_home_page_and_leaves_with_the_plugin(plugin):
+    """Issue #1928: администратор может вставить строку из Студии Дзена и в самом плагине."""
+    save_form(**FULL)
+    line = '<meta name="zen-verification" content="AbC123_-xyz=">'
+    assert "Сохранено" in dzen_form("  <meta name='zen-verification' content='AbC123_-xyz=' /> ")
+    page = home()
+    assert page.count(line) == 1 and page.index(line) < page.index("</head>") and "yandex-verification" in page
+    post = json.loads(php("wp_insert_post(array('post_title'=>'Т0','post_status'=>'publish'));"
+                          "update_option('posts_per_page',1);echo wp_json_encode(get_permalink(wp_insert_post("
+                          "array('post_title'=>'Т','post_status'=>'publish'))));"))
+    try:
+        for url in (post, STAND + "/?paged=2"):  # /page/2/ это тоже is_front_page()
+            r = httpx.get(url, verify=_ctx(), timeout=30, follow_redirects=True)
+            assert r.status_code == 200 and "zen-verification" not in r.text, url
+    finally:
+        php("update_option('posts_per_page',10);")
+    out = dzen_form('<meta name="robots" content="noindex">')
+    assert "Не сохранено" in out and "noindex" not in out and line in home()
+    php("$_POST['echo_ai_connect_dzen_nonce']='x';$_POST['echo_dzen_tag']='';"
+        "add_filter('wp_die_handler',fn()=>function(){exit(0);});echo_ai_connect_page();")
+    assert line in home()  # чужой nonce
+    pages = json.loads(php("$p=fn($t)=>wp_insert_post("
+                           "array('post_title'=>$t,'post_type'=>'page','post_status'=>'publish'));"
+                           "$a=$p('Г');$b=$p('З');update_option('show_on_front','page');update_option('page_on_front',$a);"
+                           "update_option('page_for_posts',$b);echo wp_json_encode(get_permalink($b));"))
+    try:
+        assert line in home() and "zen-verification" not in httpx.get(
+            pages, verify=_ctx(), timeout=30, follow_redirects=True).text
+    finally:
+        php("update_option('show_on_front','posts');")
+    save_form()  # прежняя форма метатег не трогает
+    assert line in home() and "Метатег Дзена убран" in dzen_form("") and "zen-verification" not in home()
+    dzen_form(line)
+    php("deactivate_plugins('echo-ai-connect/echo-ai-connect.php');delete_plugins(['echo-ai-connect/echo-ai-connect.php']);")
+    assert php("var_dump(get_option('echo_ai_connect_dzen_tag'));").strip() == "bool(false)"
+
+
+def test_dzen_tag_from_the_cabinet_needs_the_same_right_as_the_codes(plugin, pw):  # noqa: F811
+    url, line = STAND + "/wp-json/echo-ai-connect/v1/dzen", '<meta name="zen-verification" content="AbC123">'
+
+    def send(tag, user="author_test"):
+        auth = (user, pw[user]) if user else None
+        return httpx.post(url, verify=_ctx(), auth=auth, json={"tag": tag}, timeout=30)
+
+    assert send(line).status_code == 403 and send(line, None).status_code == 401 and line not in home()
+    save_form("author_test")
+    assert send(line).json() == {"tag": line} and line in home()
+    for bad in ('<meta name="robots" content="noindex">', None, ["x"], line + "<script>"):
+        assert send(bad).status_code == 422 and line in home()
+    assert send(line, "editor_test").status_code == 403
+    with adapter(pw, "author_test") as a:  # так его ставит кабинет
+        assert dzen_setup.install(a, "Other123") is None and dzen_setup.line("Other123") in home()
+    with adapter(pw, "editor_test") as e:
+        assert dzen_setup.install(e, "AbC123") == "forbidden" and line not in home()
+    assert send("").json() == {"tag": ""} and "zen-verification" not in home()
+
+
 def test_corrupted_option_never_reaches_the_page(plugin):
     php("update_option('echo_ai_connect',['metrika_id'=>'1);alert(1);//','yandex_verification'=>'\"><script>']);")
     page = home()
@@ -224,6 +300,7 @@ def test_allow_button_creates_an_author_and_returns_only_to_us(plugin):
     assert "/echo-ai-connect/v1/connect" in index["routes"]
     page, done = allow()
     assert "Подключить сайт к Echo AI" in page.text and done.status_code == 303
+    assert "метатег, которым Дзен подтверждает сайт" in page.text and "/dzen.xml" in page.text  # на что соглашаются
     where = urlsplit(done.headers["location"])
     assert where.scheme + "://" + where.netloc + where.path == (
         "https://api.echo-ai.tech/api/connections/wordpress/callback")
@@ -1049,3 +1126,105 @@ def test_article_of_the_publisher_reaches_search_with_its_description(db, plugin
     row = pub(db, aid)
     assert row.status == "published", (row.status, row.last_reason)
     assert shown(int(row.external_id)) == [text]
+
+
+DZEN_POST = """<!-- echo-ai:key --><p>Начало про фасады &amp; кромку. Закажите замер в «Кухнях Ромашке».</p>
+<h2 id="a">Шаги</h2><ul><li>Замерьте <strong>стену</strong>.</li><li>Позвоните нам.</li></ul>
+<table><thead><tr><th>Материал</th><th>Цена</th><th>Срок</th></tr></thead>
+<tbody><tr><td><p>МДФ</p></td><td>низкая</td><td>5 лет</td></tr></tbody></table>
+<p>Смотрите <a class="x" href="/uslugi/" onclick="alert(1)">услуги</a>, <a href="#a">выше</a>,
+<a href="javascript:alert(1)">тут</a> ]]> конец.</p>
+<h2>Заявка</h2><p>Оставьте заявку <a href="https://127.0.0.1:8443/uslugi/">на сайте</a>.</p>
+<script>alert(2)</script><iframe src="https://evil.example"></iframe>"""
+
+
+def test_dzen_feed_has_only_our_published_posts(plugin):
+    """Issue #1928: лента на домене клиента, чужие записи, черновики и записи с паролем в нее не попадают."""
+    make_posts = """
+        update_option('blog_public', '1'); update_option('blogname', 'ООО «Кухни Ромашка»');
+        $u = echo_ai_connect_author();
+        $add = function ($title, $author, $more = array()) {
+            return wp_insert_post(wp_slash($more + array(
+            'post_title' => $title, 'post_name' => 'dz-' . md5($title),
+            'post_status' => 'publish', 'post_author' => $author,
+            'post_excerpt' => 'Кратко < 160',
+            'post_content' => '<p>Текст.</p>'))); };
+        $made = array($add('Наша & первая', $u->ID, array('post_content' => %s)), $add('Наша вторая', $u->ID),
+            $add('Чужая', 1), $add('Черновик', $u->ID, array('post_status' => 'draft')),
+            $add('Пароль', $u->ID, array('post_password' => 'x')),
+            $add('Будущая', $u->ID, array('post_status' => 'future',
+                'post_date' => '2030-01-01 00:00:00',
+                'post_date_gmt' => '2030-01-01 00:00:00')));
+        echo wp_json_encode($made);""" % json.dumps(DZEN_POST, ensure_ascii=False).replace("$", "\\$")
+    assert httpx.get(STAND + "/dzen.xml", verify=_ctx(), timeout=30).status_code == 404  # записей Echo AI еще нет
+    ids = json.loads(php(make_posts))
+    try:
+        for path in ("/dzen.xml", "/?echo_dzen=1"):
+            r = httpx.get(STAND + path, verify=_ctx(), timeout=30)
+            assert r.status_code == 200 and r.headers["content-type"].startswith("application/rss+xml")
+            assert dzen_feed.read(r.text, "127.0.0.1", now()) == {"state": "ok", "items": 2, "recent": 2, "bad": 0}
+        root = ElementTree.fromstring(r.text)
+        assert {i.findtext("title") for i in root.iter("item")} == {"Наша & первая", "Наша вторая"}
+        assert root.findtext("./channel/title") == "Блог ООО «Кухни Ромашка»"
+        first = next(i for i in root.iter("item") if "первая" in i.findtext("title"))
+        assert [c.text for c in first.findall("category")] == ["format-article", "noindex"]
+        assert first.findtext("description") == "Кратко < 160" and first.findtext("link").startswith(STAND + "/")
+        image = first.find("enclosure").get("url")
+        picture = httpx.get(image, verify=_ctx(), timeout=30)
+        assert picture.status_code == 200 and int.from_bytes(picture.content[16:20]) >= 700
+        body = first.findtext("{http://purl.org/rss/1.0/modules/content/}encoded")
+        body = body.split("</figure>\n", 1)[1].split("<p>Источник", 1)[0]
+        assert body.replace(",\n", ", ").replace("\n", "") == (
+            "<p>Начало про фасады &amp; кромку.</p><h2>Шаги</h2><ul><li>Замерьте <b>стену</b>.</li></ul>"
+            "<ul><li><b>МДФ</b>. Цена: низкая; Срок: 5 лет</li></ul>"
+            f'<p>Смотрите <a href="{STAND}/uslugi/">услуги</a>, выше, тут ]]&gt; конец.</p>')
+        closed = Path(PLUGINS) / "closed.php"  # «сайт на ремонте»: закрывает все страницы, значит и ленту
+        closed.write_text("<?php /* Plugin Name: Closed */ add_action('template_redirect', function(){"
+                          "status_header(503);exit;});")
+        try:
+            php("activate_plugin('closed.php');")
+            for path in ("/", "/dzen.xml", "/?echo_dzen=1"):
+                assert httpx.get(STAND + path, verify=_ctx(), timeout=30).status_code == 503
+        finally:
+            php("deactivate_plugins('closed.php');")
+            closed.unlink()
+        php("update_option('blog_public', '0');")
+        assert httpx.get(STAND + "/dzen.xml", verify=_ctx(), timeout=30).status_code == 404
+    finally:
+        php("foreach(%s as $id)wp_delete_post($id,true);update_option('blog_public','0');" % json.dumps(ids))
+
+
+@pytest.mark.parametrize("old_plugin", [False, True])
+def test_signatures_of_the_site_and_dzen_do_not_mix(db, plugin, monkeypatch, old_plugin):
+    """Issue #1954: статья вышла публикатором под ролью «Автор»; на странице подпись сайта, в ленте подпись Дзена."""
+    creds = creds_of(allow()[1])
+    cid = make_client(db, slug="sign-" + uuid.uuid4().hex[:8], site=STAND)
+    wpc.connect(db, wpc.Checker(factory), cid, None, STAND, creds.username, creds.app_password, limit=False)
+    db.get(Client, cid).dzen_url = "https://dzen.ru/kuhni"
+    ours, zen = "Закажите замер & консультацию: 127.0.0.1", 'Больше "советов" -- на kuhni.ru/a_b & рядом'
+    for channel, said in (("site", ours), ("dzen", zen)):
+        post_calls.put(db, cid, None, channel, said, user_id=None, now=now(), every=1)
+    db.commit()
+    monkeypatch.setattr(page_call, "feed", lambda *a: "plugin")  # Дзен принял ленту
+    if old_plugin:
+        main = Path(PLUGINS) / "echo-ai-connect/echo-ai-connect.php"
+        main.write_text(main.read_text().replace("'hides_call' => true,", ""))
+    aid = new_article(db, cid, slug="e2e-" + uuid.uuid4().hex[:10])
+    php("update_option('blog_public','1');")
+    try:
+        run_publisher()
+        db.expire_all()
+        row = pub(db, aid)
+        assert row.status == "published", (row.status, row.last_reason)
+        assert (row.call_text, row.feed_call_text) == (None if old_plugin else ours, zen)
+        page = httpx.get(row.url, verify=_ctx(), timeout=30, follow_redirects=True).text
+        seen = re.sub(r"<!--.*?-->", "", page, flags=re.S)
+        assert ("Закажите замер" in page) is not old_plugin and "советов" not in seen
+        feed = ElementTree.fromstring(httpx.get(STAND + "/dzen.xml", verify=_ctx(), timeout=30).text)
+        [body] = [i.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") for i in feed.iter("item")]
+        assert "Закажите замер" not in body and "echo-podpis" not in body and "echo-dzen" not in body
+        assert ('Больше &quot;советов&quot; — на <a href="https://kuhni.ru/a_b">kuhni.ru/a_b</a> &amp; рядом</p>'
+                in body.split("Источник")[0])
+    finally:
+        php("update_option('blog_public','0');foreach(get_posts(array('author'=>echo_ai_connect_author()->ID,"
+            "'numberposts'=>-1,'post_status'=>'any')) as $p)wp_delete_post($p->ID,true);")

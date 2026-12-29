@@ -51,7 +51,8 @@ CALLS_PER_RUN = 120  # вызовов на источник за прогон: �
 # день Google без строк перечитывается, пока он моложе REFRESH_DAYS на момент чтения: данные дня могут прийти позже
 # (как metric_days.REFRESH_DAYS); нулем он может стать только после чтения не раньше REFRESH_DAYS после самого дня
 REFRESH_DAYS = 7
-_DUE_FIELDS = ("status", "subject", "attempted_at", "fetched_at", "pages_fp", "leads_set", "site_impressions")
+_DUE_FIELDS = ("status", "error", "subject", "attempted_at", "fetched_at", "pages_fp", "leads_set",
+               "site_impressions")
 
 
 def calls_per_day(source: str, pages: list) -> int:
@@ -74,9 +75,8 @@ def span(pages: list, today: date) -> tuple[date, date] | None:
 
 def due(row, subject: str, pages: list, leads_set, at: datetime, source: str) -> bool:
     """Пора ли читать день: не собран, другой объект, другой набор статей к этому дню или целей-заявок. После недавнего
-    сбоя (article_contribution.MIN_GAP) не читаем."""
-    if (row is not None and row.status == "error" and row.subject == subject[:300]
-            and at - row.attempted_at < ac.MIN_GAP):
+    сбоя (article_contribution.cooling) не читаем."""
+    if ac.cooling(row, subject, at, source):
         return False
     if row is None or row.fetched_at is None or row.subject != subject[:300]:
         return True
@@ -105,6 +105,8 @@ def save(db: Session, client_id, source: str, day: date, subject: str, pages: li
     row.pages_fp, row.articles = ac.fingerprint(pages, source), len(pages)
     row.site_impressions, row.site_clicks = site.get("impressions"), site.get("clicks")
     row.site_visits, row.site_leads = site.get("visits"), site.get("leads")
+    rest = got.get("rest") or {}
+    row.site_visits_rest, row.site_leads_rest = rest.get("visits"), rest.get("leads")
     # набор целей, с которым читали (asked_set), даже если заявок нет (цель удалена в счетчике): иначе день не совпадал
     # бы с выбранным набором и перечитывался каждый запуск; заявок у такого дня нет (site_leads NULL)
     row.leads_set = got.get("leads_set") if row.site_leads is not None else asked_set
@@ -129,7 +131,7 @@ def record_failure(db: Session, client_id, source: str, day: date, subject: str,
         db.execute(delete(ArticleDayPage).where(ArticleDayPage.client_id == client_id,
                                                 ArticleDayPage.source == source, ArticleDayPage.day == day))
         for col in ("fetched_at", "pages_fp", "articles", "site_impressions", "site_clicks", "site_visits",
-                    "site_leads", "leads_set"):
+                    "site_leads", "site_visits_rest", "site_leads_rest", "leads_set"):
             setattr(row, col, None)
     row.subject, row.status, row.error, row.attempted_at = subject[:300], "error", code, started
 
@@ -237,6 +239,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                      current_set if source == "metrika" else None)
                 db.commit()
                 counts["day_ok"] += 1
+                counts.update("metrika_day_" + note for note in got.get("notes") or [])
             day -= timedelta(days=1)
     return counts
 
@@ -297,6 +300,10 @@ def _block(source: str, subject: str | None, reason: str | None, pages: list, fi
         if site["leads"] is None or any(good[d].leads_set != leads_set for d in days):
             site["leads"] = values["leads"] = None
             body["leads_reason"] = "not_chosen" if leads_set is None else "no_data"
+        rest = {k: sum(getattr(good[d], "site_%s_rest" % k) or 0 for d in days) for k in keys}
+        hidden = ac.unnamed(rest, site)  # визиты без названной страницы (Issue #1926)
+        values = {k: ac.known(values[k], hidden[k]) for k in keys}
+        body["unnamed"] = hidden  # type: ignore[assignment]
     body.update(status="ok", reason=None, **{"from": first.isoformat(), "to": last.isoformat()},
                 fetched_at=min(good[d].fetched_at for d in days).isoformat(), stale=False,
                 articles=len(ac.pages_in(pages, last)), values=values, site=site,
@@ -352,7 +359,7 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
     body.update(google_search=google, metrika=metrika)
     body["top"] = ac._top(db, client_id, win, g_rows if google["status"] == "ok" else [],
                           m_rows if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None,
-                          site.gsc_site_url if site else None, last)
+                          site.gsc_site_url if site else None, last, metrika.get("unnamed"))
     if google["status"] == "ok" or metrika["status"] == "ok":
         body["status"] = "ok"
     else:

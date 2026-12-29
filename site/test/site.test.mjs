@@ -43,6 +43,11 @@ test('title страниц сайта 50-60 символов, description до 1
   }
 });
 
+test('метатег Дзена стоит один раз и только на главной', () => {
+  assert.equal(read(out, 'index.html').match(/<meta name="zen-verification" content="[A-Za-z0-9]{64}">/g).length, 1);
+  assert.doesNotMatch(read(out, 'kontakty/index.html'), /zen-verification/);
+});
+
 test('нет буквы «ё», JSON-LD разбирается, обязательные типы на месте', () => {
   for (const f of publicHtml) {
     const h = readFileSync(f, 'utf8');
@@ -256,8 +261,8 @@ test('«Читайте также»: на каждую статью ведет �
     for (let i = 0; i < n; i += 1) writeFileSync(join(dir, `0${i}-p${i}.md`), `---\ntitle: "Заголовок статьи номер ${i} нужной длины для проверки правила"\ndescription: "Описание."\ndate: 2026-12-0${i + 1}\nstatus: published\n---\nТекст.\n`);
     const { out: o } = build({}, dir);
     return Array.from({ length: n }, (_, i) => {
-      const nav = read(o, `blog/p${i}/index.html`).match(/<nav aria-labelledby="echo_read_also">[\s\S]*?<\/nav>/)?.[0] ?? '';
-      return [...nav.matchAll(/href="\/blog\/(p\d)\/"/g)].map((m) => m[1]);
+      const nav = read(o, `blog/p${i}/index.html`).match(/<nav aria-labelledby="echo_read_also">[\s\S]*?<\/nav>/)?.[0];
+      return nav && [...nav.matchAll(/href="\/blog\/(p\d)\/"/g)].map((m) => m[1]);
     });
   };
   const seven = posts(7);
@@ -267,7 +272,7 @@ test('«Читайте также»: на каждую статью ведет �
     assert.equal(seven.flat().filter((x) => x === `p${i}`).length, 4);
   });
   assert.deepEqual(posts(2), [['p1'], ['p0']]);
-  assert.deepEqual(posts(1), [[]]); // одна статья: пустого раздела нет
+  assert.deepEqual(posts(1), [undefined]); // одна статья: пустого раздела нет
 });
 
 test('«Читайте также» подбирает по теме, ссылок на каждую статью поровну и в большом блоге', () => {
@@ -435,10 +440,15 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.ok(!/сайт данные не собирает|персональных данных/.test(k.match(/<main id="main">.*<\/main>/s)[0]));
   const priv = read(out, 'politika-konfidencialnosti/index.html');
   assert.match(priv, /Редакция от 29\.12\.2026/);
+  assert.match(priv, /зарубежная нейросеть Claude через сервис RouterAI/); // решение 1936
+  assert.match(priv, /ее рисует зарубежная нейросеть Google Gemini через сервис RouterAI/);
+  assert.match(priv, /перед отправкой нейросетям и в GitHub программа заменяет условными метками или не передает совсем/);
   assert.match(priv, /Яндекс Метрика<\/b> \(с Вебвизором\)/);
   assert.match(priv, /Данные получает Яндекс/);
+  // решение 1853: передача фраз из запросов Вебмастера названа до ее включения
+  assert.match(priv, /общие фразы об услугах, отобранные из поисковых запросов/);
   assert.match(priv, /кроме данных Яндекс Метрики: их хранит Яндекс/);
-  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-28</);
+  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-29</);
   // счетчик отключен: ни политика, ни контакты о Метрике не говорят
   const offDir = build({ METRIKA_ID: 'off' }).out;
   assert.ok(!/Метрик/.test(read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0]));
@@ -520,6 +530,8 @@ test('Политика: раздел о данных Google на двух язы
   assert.match(en, /Since 24 December 2026 we do not request this scope/);
   assert.match(ru, /видит сотрудник Echo AI, который его ведет/);
   assert.match(en, /Echo AI employee who manages your website sees/);
+  assert.match(ru, /а клиент Echo AI из своего кабинета. Тогда числа Google видят он и участники его проекта/);
+  assert.match(en, /but by an Echo AI customer from their dashboard/);
   assert.ok(!/\[|черновик|в разработке|юрист|undefined/i.test(p));
   const legal = readFileSync(join(root, 'pages', 'oferta.md'), 'utf8');
   for (const x of ['Дзюба Богдан Александрович', '780457701365', '325784700177463', 'info@echo-ai.tech']) assert.ok(p.includes(x) && legal.includes(x), x);

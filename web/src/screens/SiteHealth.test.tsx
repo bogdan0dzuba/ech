@@ -5,8 +5,8 @@ import { ApiProvider } from "../api/context";
 import { normalizeSiteHealth } from "../api/client";
 import { ApiRequestError, type Api, type HealthSource, type SiteHealth } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import SiteHealthScreen from "./SiteHealth";
-import { HEALTH_STATUS, itemValue, needsConnectLink, reasonText, setupReason } from "./siteHealthModel";
+import SiteHealthScreen, { SourceCard } from "./SiteHealth";
+import { HEALTH_STATUS, itemValue, managedReasonText, needsConnectLink, reasonText, setupReason } from "./siteHealthModel";
 
 const src = (over: Partial<HealthSource> = {}): HealthSource => ({
   key: "search",
@@ -38,7 +38,89 @@ function show(data: SiteHealth | Error) {
   return getSiteHealth;
 }
 
+function showSession(view: React.ReactNode, role: "member" | "owner", sources: HealthSource[] = []) {
+  const me = { user: { id: "u" }, client: { id: "c" }, platform_role: "client", membership_role: role, decides: true, connections: [], site: { url: "https://example.ru", engine: "other" } };
+  const api = { me: vi.fn().mockResolvedValue(me), getSiteHealth: vi.fn().mockResolvedValue(health(sources)) };
+  const Ready = () => (useSession().state.status === "ready" ? <>{view}</> : null);
+  render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);
+}
+
 describe("Здоровье сайта", () => {
+  it.each([
+    ["verification_needed", "Права на сайт в Вебмастере не подтверждены."],
+    ["google_not_connected", "Google не подключен. Подключение по желанию."],
+    ["google_scope_not_granted", "Нет доступа к данным этого сервиса Google."],
+    ["google_refresh_rejected", "Доступ к Google отозван или истек."],
+    ["group", "Google не подключен"],
+  ])("клиент на сопровождении видит причину и помощь менеджера без задания подключить сервис: %s", async (reason, text) => {
+    const off = gsc({ status: "no_data", reason: "google_not_connected", items: [], observed_at: null, period: null });
+    const sources = reason === "group" ? [off, { ...off, key: "google_traffic", title: "Визиты" }]
+      : [reason === "verification_needed" ? src({ key: "webmaster", reason, status: "action_required", items: [] }) : gsc({ ...off, reason, status: reason === "google_refresh_rejected" ? "action_required" : "no_data" })];
+    showSession(<SiteHealthScreen />, "member", sources);
+    expect(await screen.findByText(/ваш менеджер Echo AI/)).toBeTruthy();
+    expect(document.body.textContent).toContain(text);
+    expect(document.body.textContent).not.toMatch(/«Подключения|Подтвердите их|вы не выдали|Подключите Google/);
+    expect(document.querySelector('a[href^="/connect"]')).toBeNull();
+
+    cleanup();
+    showSession(<SiteHealthScreen />, "owner", sources);
+    expect((await screen.findByText(reason === "group" ? "Подключить" : "Открыть «Подключения»")).getAttribute("href")).toBe("/connect");
+    expect(screen.queryByText(/ваш менеджер Echo AI/)).toBeNull();
+    if (reason === "google_refresh_rejected") expect(document.body.textContent).toContain("Подключите Google заново");
+  });
+
+  it.each([
+    ["google_search", "scope_missing", "Google не дал доступ"],
+    ["google_traffic", "forbidden", "Google не дал доступ"],
+    ["google_search", "token_rejected", "Google отклонил"],
+    ["google_search", "google_unknown", "Подключение Google требует действия"],
+    ["search", "not_found", "нет в аккаунте Яндекса"],
+    ["search", "forbidden", "Нет доступа"],
+    ["search", "token_rejected", "Яндекс не принял"],
+    ["search", "wm_not_indexed", "сайта пока нет в поиске"],
+    ["search", "subject_changed", "Прежние числа не показываем"],
+    ["probe", "other_site", "другому адресу"],
+    ["sitemap", "sitemap_not_found", "Карта сайта не найдена"],
+  ])("у клиента на сопровождении причина и один ответственный: %s %s", async (key, reason, text) => {
+    const status = ["other_site", "subject_changed", "wm_not_indexed"].includes(reason) ? "no_data" : ["sitemap_not_found", "google_unknown"].includes(reason) ? "action_required" : "error";
+    showSession(<SourceCard s={src({ key, reason, status })} />, "member");
+    expect(await screen.findByText(/ваш менеджер Echo AI/)).toBeTruthy();
+    expect(document.body.textContent).toContain(text);
+    expect(document.body.textContent).not.toMatch(/У вашего|Добавьте|Запустите|Подключите|Вы сменили|проверьте/);
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it.each([
+    ["host_not_selected", "Не выбран сайт в Вебмастере."],
+    ["counter_not_selected", "Не выбран счетчик Метрики."],
+  ])("приоритет причины над заданием менеджера, отключенный сайт без заданий: %s", async (reason, text) => {
+    const s = src({ status: "no_data", reason });
+    const lead = { note: "Подтвердите, что доступ дал клиент", label: "Настроить", to: "/connect" };
+    showSession(<SourceCard s={s} lead={lead} />, "member");
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(document.body.textContent).not.toContain(lead.note);
+    cleanup();
+    showSession(<SourceCard s={s} lead={lead} quiet />, "member");
+    await screen.findByRole("article");
+    expect(document.body.textContent).not.toMatch(/менеджер|Не выбран|Подтвердите/);
+  });
+
+  it("клиент на сопровождении без адреса не получает ссылку на его ввод", async () => {
+    const empty = (key: string) => src({ key, status: "no_data", reason: "site_missing", items: [], observed_at: null, period: null });
+    showSession(<SiteHealthScreen />, "member", [empty("probe"), empty("webmaster")]);
+    expect(await screen.findByText(/ваш менеджер Echo AI/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Сначала укажите сайт/);
+    expect(document.querySelector('a[href^="/connect"]')).toBeNull();
+  });
+
+  it("отказ в доступе у клиента на сопровождении не путает Google и Яндекс", () => {
+    const failure = { status: "error" as const, reason: "token_rejected" };
+    expect(managedReasonText(gsc(failure))).toBe("Google отклонил доступ при последнем сборе.");
+    expect(managedReasonText(src(failure))).toBe("Яндекс не принял доступ при сборе.");
+    expect(managedReasonText(gsc({ ...failure, reason: "support_hidden" }))).toBeNull();
+    expect(managedReasonText(src({ ...failure, status: "ok" }))).toBeNull();
+  });
+
   it("у источника есть происхождение, дата и период; ноль показывается нулем, а нет данных словами", async () => {
     show(health([src()]));
     const card = await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
@@ -100,7 +182,7 @@ describe("Здоровье сайта", () => {
   it("нет подключения: объяснение и ссылка на «Подключения»", async () => {
     show(health([src({ status: "not_connected", items: [], observed_at: null, period: null })]));
     const card = await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
-    expect(within(card).getByText(/Подключите Яндекс/)).toBeTruthy();
+    expect(within(card).getByText(/Яндекс не подключен: без него нет данных/)).toBeTruthy();
     expect(within(card).getByRole("link", { name: /Подключения/ }).getAttribute("href")).toBe("/connect");
     expect(within(card).getByText(/Данных пока нет/)).toBeTruthy();
   });
@@ -400,6 +482,8 @@ describe("Подписи здоровья сайта", () => {
       expect(text).toBeTruthy();
       expect(text).not.toContain(reason);
     }
+    expect(reasonText({ status: "no_data", reason: "diagnostics_not_checked" })).toMatch(/^Яндекс еще не проверил сайт/);
+    expect(reasonText({ status: "no_data", reason: "diagnostics_partial" })).toMatch(/не полностью/);
     expect(reasonText({ status: "no_data", reason: "sitemap_permission_missing" })).toMatch(/в Вебмастер не отправляем/);
     expect(needsConnectLink({ status: "action_required", reason: "sitemap_not_found" })).toBe(false);
     expect(needsConnectLink({ status: "action_required", reason: "sitemap_empty" })).toBe(false);

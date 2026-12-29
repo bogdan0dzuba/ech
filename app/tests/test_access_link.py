@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, project_cookie, sign_in
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 from test_person_locks import paused_at
@@ -170,6 +170,16 @@ def give(phone, token, provider="yandex", create=False, **params):
     return seen(phone, token)[provider]
 
 
+@pytest.mark.parametrize("provider", ["yandex", "google"])
+def test_return_removes_its_cookie(web, staff, phone, ya, goo, provider):  # noqa: F811
+    token = issue(web, staff)
+    state = begin(phone, token, provider)["state"][0]
+    name = project_cookie(phone.cookies, f"__Host-echo-access-{provider}")
+    resp = back(phone, state, provider)
+    assert resp.status_code == 303
+    assert any(c.startswith(name + '=""') and "Max-Age=0" in c for c in resp.headers.get_list("set-cookie"))
+
+
 def seen(phone, token):
     resp = phone.post("/access-link/status", headers=H, json={"token": token})
     assert resp.status_code == 200, resp.text
@@ -221,12 +231,69 @@ def failed(reason):
     return {"status": "failed", "reason": reason}
 
 
+# ---- кто просит доступ -----------------------------------------------------------------------------------------------
+
+def person(db, **values):
+    change(db, update(AppUser).values(**values))
+
+
+@pytest.mark.parametrize("role", ["admin", "super_admin"])
+def test_page_calls_the_asker_staff_only_while_he_is(web, staff, phone, db, role):
+    """Роль читается при каждом открытии: после ее снятия или отключения человека страница его сотрудником не зовет."""
+    token = issue(web, staff)
+    person(db, platform_role=role)
+    assert seen(phone, token)["asker"] == {"staff": True}  # ни проекта, ни аккаунта сотрудника клиенту не отдаем
+    person(db, disabled_at=now())
+    assert seen(phone, token)["asker"] == {"staff": False, "project": HOST, "hint": None}
+    person(db, disabled_at=None, platform_role="client")
+    assert seen(phone, token)["asker"]["staff"] is False
+
+
+def test_page_names_the_project_and_masks_the_account(web, staff, phone, db):
+    token, owner = issue(web, staff), "Ivan.Petrov@romashka.ru"
+    login = db.scalar(select(AppUser.yandex_login))
+    person(db, email=owner.lower())
+    named = lambda name: (change(db, update(Client).where(Client.id == cid(staff)).values(name=name)),  # noqa: E731
+                          seen(phone, token)["asker"])[1]
+    hint = "i•••@r•••.ru"
+    assert named("Ромашка") == {"staff": False, "project": "Ромашка", "hint": hint}
+    assert named("Я" * 200)["project"] == "Я" * 80
+    # первый проект назван именем, адресом или логином: такое название раскрыло бы то, что скрывает маска
+    person(db, display_name="Иван Петров", yandex_email="petrov-i@ya.ru")
+    for same in ("Ivan_Petrov", login.upper(), "почта ivan@old.ru", "иван петров", "Petrov.I"):
+        assert named(same) == {"staff": False, "project": None, "hint": hint}, same
+    person(db, disabled_at=now())  # отключенного не называем, но и его адрес названием проекта не выдаем
+    for same in ("ivan.petrov", login, "Иван Петров"):
+        assert named(same) == {"staff": False, "project": None, "hint": None}, same
+
+
+@pytest.mark.parametrize("issuer_is_staff", [True, False])
+def test_page_looks_at_the_one_who_issued_the_link(web, staff, phone, db, issuer_is_staff):
+    """В проекте и сотрудник, и клиент: страница говорит о том, кто выпустил ссылку."""
+    token = issue(web, staff)
+    person(db, platform_role="admin" if issuer_is_staff else "client")
+    other = AppUser(email="other@mail.ru", display_name="Другой",
+                    platform_role="client" if issuer_is_staff else "admin")
+    db.add(other)
+    db.flush()
+    db.add(Membership(user_id=other.id, client_id=cid(staff), role="member"))
+    db.commit()
+    assert seen(phone, token)["asker"]["staff"] is issuer_is_staff
+
+
+def test_page_survives_an_asker_who_is_gone(web, staff, phone, db):
+    token = issue(web, staff)
+    change(db, update(invites._inv).values(created_by=None))
+    assert seen(phone, token)["asker"] == {"staff": False, "project": None, "hint": None}
+
+
 # ---- ссылка ---------------------------------------------------------------------------------------------------------
 
 def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, goo, db):
     token = issue(web, staff)
     assert phone.get("/access-link").status_code == 200
     assert seen(phone, token) == {"domain": HOST, "name": HOST, "held": False,
+                                  "asker": {"staff": False, "project": HOST, "hint": "iv•••"},
                                   "google_available": True, "google_ga4": True, "counter_offered": False,
                                   "google_add": False,
                                   "yandex": {"status": "pending", "reason": None}, "yandex_extend": False,
@@ -326,7 +393,8 @@ def test_state_belongs_to_one_browser_one_service_and_one_return(web, staff, pho
     state = begin(phone, token)["state"][0]
     begin(browser(), token, "google")
     forged = browser()
-    forged.cookies.set("__Host-echo-access-yandex", "другой браузер".encode().hex(), domain="api.echo-ai.tech")
+    forged.cookies.set(project_cookie(phone.cookies, "__Host-echo-access-yandex"), "другой браузер".encode().hex(),
+                       domain="api.echo-ai.tech")
     for other in (web, browser(), forged):
         back(other, state)
     back(phone, state, "google")
@@ -1131,23 +1199,25 @@ def test_step_finished_during_the_request_is_not_a_dead_link(web, staff, phone, 
 
 
 def test_two_projects_in_two_tabs_do_not_mix(web, staff, phone, ya, db):
-    """Один браузер, две ссылки: вход первой вкладки не принимается, но она об этом узнает и повторяет."""
+    """Один браузер, две ссылки: у каждой своя cookie, оба входа принимаются, доступы не путаются (Issue #478)."""
     second = create(web, "second.org")
     one, two = issue(web, staff), issue(web, second, "second.org")
     ya.counters.append({"id": 22, "name": "", "site": "second.org"})
     ya.hosts.append({"host_id": "https:second.org:443", "url": "https://second.org", "verified": True})
     first, other = begin(phone, one)["state"][0], begin(phone, two)["state"][0]
-    assert back(phone, first).headers["location"] == "/access-link?login=yandex"
+    assert back(phone, first).headers["location"] == "/access-link"
+    assert conn(db, second) is None  # возврат первой вкладки дает доступ только своему проекту
     assert back(phone, other).headers["location"] == "/access-link"
-    assert conn(db, staff) is None and conn(db, second).delegated_domain == "second.org"
-    assert give(phone, one) == OK and site(db, staff).metrika_counter_id == 11
+    assert conn(db, staff).delegated_domain != "second.org" and conn(db, second).delegated_domain == "second.org"
+    assert site(db, staff).metrika_counter_id == 11 and site(db, second).metrika_counter_id == 22
 
 
 def test_broken_off_exchange_does_not_wait_for_ever(web, staff, phone, ya, db, monkeypatch):
     token = issue(web, staff)
     state = begin(phone, token)["state"][0]
     with session_factory()() as other:  # сервер упал между погашением входа и ответом Яндекса
-        assert invites.claim(other, state, "yandex", phone.cookies["__Host-echo-access-yandex"])
+        name = project_cookie(phone.cookies, "__Host-echo-access-yandex")
+        assert invites.claim(other, state, "yandex", phone.cookies[name])
         other.commit()
     later(monkeypatch, seconds=601)
     assert seen(phone, token)["yandex"]["reason"] == "expired"

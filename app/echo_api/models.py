@@ -1678,8 +1678,9 @@ GOOGLE_SITE_STATUSES = ("active", "done", "expired")
 
 class GoogleSite(Base):
     """Добавление сайта клиента в Search Console за него (Issue #357, echo_api.google_site): одна строка на сайт, пока
-    подключен тот же Google. conn_version: какое подключение (shown_version), с другим прежние код и подтверждение
-    аккаунта не действуют. tag: значение метатега google-site-verification, на сайте оно публичное."""
+    подключен Google. conn_version: какое подключение (shown_version), с другим подтверждение аккаунта не действует, а
+    код проход спрашивает заново. tag: значение метатега google-site-verification, на сайте оно публичное; блог клиента
+    несет его и после смены подключения (решение 1961)."""
 
     __tablename__ = "google_site"
     __table_args__ = (
@@ -1849,8 +1850,9 @@ class WmSync(Base):
     sitemap_urls: Mapped[int | None] = mapped_column(Integer, nullable=True)
     read_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok или код причины
     read_at: Mapped[datetime | None] = _ts(nullable=True)
-    submit_status: Mapped[str | None] = mapped_column(String(24), nullable=True)  # ok, unknown или код
-    submit_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # хеш карты, принятой Яндексом
+    submit_status: Mapped[str | None] = mapped_column(String(24), nullable=True)  # ok, known, unknown или код
+    # хеш карты, которую Яндекс принял (ok) или уже знал (known)
+    submit_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     submitted_at: Mapped[datetime | None] = _ts(nullable=True)
     attempted_at: Mapped[datetime | None] = _ts(nullable=True)  # последняя попытка отправки: не чаще раза в сутки
     retry_after_at: Mapped[datetime | None] = _ts(nullable=True)  # до этого времени Яндекс просил не обращаться (429)
@@ -1868,7 +1870,7 @@ class WmQuery(Base):
     status: ok (строки есть), empty (Яндекс ответил без запросов: «нет данных», не ноль), error (код в error; прежние
     строки того же сайта и их дата остаются). Запросы, похожие на ПДн (pii.kinds), не сохраняются: считаются в
     dropped_pii. Стирается при отключении Яндекса (connections.revoke), при слиянии аккаунтов (DROP) и с клиентом
-    (каскад). Наружу (ech-content, внешние модели) уходят только запросы двух наших сайтов (queries_export.py)."""
+    (каскад). Наружу (ech-content, внешние модели) уходят только общие фразы после маски (phrases_export.py)."""
 
     __tablename__ = "wm_query"
     __table_args__ = (
@@ -2040,7 +2042,8 @@ CHANNELS = "('site', 'tg', 'max', 'vk', 'ok', 'dzen', 'threads')"
 
 
 class Article(Base):
-    """Статья клиента из main. Текст неизменен для хеша: content_sha256 = sha256 исходного файла."""
+    """Статья клиента из main. content_sha256 это версия: sha256 исходного файла, а если клиент переделал текст, sha256
+    его версии (publishing/rewrite_site.py), и файл назван в source_sha256."""
 
     __tablename__ = "article"
     __table_args__ = (
@@ -2060,6 +2063,8 @@ class Article(Base):
     # импортированных до миграции 0073: заполняется следующим импортом (хеш версии при этом не меняется)
     body_md: Mapped[str] = mapped_column(Text, default="", server_default="")
     content_sha256: Mapped[str] = mapped_column(String(64))
+    # хеш файла, из которого клиент переделал текст (publishing/rewrite_site.py); пусто: клиент статью не менял
+    source_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
@@ -2125,6 +2130,9 @@ class ArticleVariant(Base):
         CheckConstraint("channel IN %s AND channel <> 'site'" % CHANNELS, name="ck_article_variant_channel"),
         CheckConstraint("origin IN ('import', 'auto')", name="ck_article_variant_origin"),
         Index("ix_article_variant_client", "client_id"),
+        ForeignKeyConstraint(["picture_id", "client_id"], ["draft_picture.id", "draft_picture.client_id"],
+                             ondelete="SET NULL (picture_id)", name="fk_article_variant_picture"),
+        Index("ix_article_variant_picture", "picture_id", postgresql_where=text("picture_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2144,6 +2152,10 @@ class ArticleVariant(Base):
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    # клиент менял текст (publishing/rewrite.py): без его «Утвердить» пост не выходит, импорт текст не трогает
+    edited_at: Mapped[datetime | None] = _ts(nullable=True)
+    # картинка поста, которую клиент попросил нарисовать (publishing/pictures.py); пусто: обложка как раньше
+    picture_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -2163,6 +2175,185 @@ class ChannelAutopost(Base):
     target: Mapped[str] = mapped_column(String(255))
     site_url: Mapped[str] = mapped_column(String(255))  # адрес сайта на момент разрешения
     since: Mapped[datetime] = _ts()
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class DraftVersion(Base):
+    """Версия черновика поста по просьбе клиента (publishing/rewrite.py). original: текст до первой просьбы.
+    Строка working заводится до запроса к нейросети и держит наибольшую стоимость, потом в ней настоящая. По cost_kop и
+    day считаются пределы месяца, поэтому неудачные просьбы тоже остаются."""
+
+    __tablename__ = "draft_version"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_draft_version_article"),
+        Index("ix_draft_version_post", "article_id", "channel", "created_at"),
+        Index("ix_draft_version_month", "client_id", "day"),
+        Index("ix_draft_version_working", "created_at", postgresql_where=text("status = 'working'")),
+        CheckConstraint("status IN ('original', 'working', 'done', 'failed')", name="ck_draft_version_status"),
+        CheckConstraint("(body IS NOT NULL) = (status IN ('original', 'done'))", name="ck_draft_version_body"),
+        CheckConstraint("cost_kop >= 0", name="ck_draft_version_cost"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    article_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    channel: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(8))
+    ask: Mapped[str] = mapped_column(Text, default="")
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    cost_kop: Mapped[int] = mapped_column(Integer, default=0)
+    day: Mapped[date] = mapped_column(Date)  # по Москве
+    # предложение клиенту: какой текст был до просьбы (draft_version.id) и в каком состоянии. «Оставить прежний»
+    # возвращает ровно это (rewrite.keep, миграция 0186). Пусто: версию писали до 0186
+    base_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    base_state: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class DraftPicture(Base):
+    """Картинка поста или статьи по описанию клиента; original: прежняя обложка статьи (publishing/pictures.py).
+    Деньги и дни как у draft_version: предел общий."""
+
+    __tablename__ = "draft_picture"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_draft_picture_article"),
+        UniqueConstraint("id", "client_id", name="uq_draft_picture_id_client"),  # опора ключа article_variant
+        Index("ix_draft_picture_post", "article_id", "channel", "created_at"),
+        Index("ix_draft_picture_month", "client_id", "day"),
+        Index("ix_draft_picture_working", "created_at", postgresql_where=text("status = 'working'")),
+        CheckConstraint("status IN ('working', 'done', 'failed', 'original')", name="ck_draft_picture_status"),
+        CheckConstraint("(data IS NOT NULL) = (status IN ('done', 'original')) AND "
+                        "(sha256 IS NOT NULL) = (status IN ('done', 'original'))",
+                        name="ck_draft_picture_data"),
+        CheckConstraint("cost_kop >= 0", name="ck_draft_picture_cost"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    article_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    channel: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(8))
+    ask: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # JPEG 1280 на 720
+    name: Mapped[str | None] = mapped_column(String(70), nullable=True)  # original: имя файла обложки, подпись в ask
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    cost_kop: Mapped[int] = mapped_column(Integer, default=0)
+    day: Mapped[date] = mapped_column(Date)  # по Москве
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class PictureTemplate(Base):
+    """Описание картинки, которое клиент сохранил, чтобы подставлять его к другим постам (publishing/pictures.py)."""
+
+    __tablename__ = "picture_template"
+    __table_args__ = (UniqueConstraint("client_id", "name", name="uq_picture_template_name"),)
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(40))
+    # стиль площадки: им рисуется публикация без своего промпта. Один на площадку, следит pictures.save_prompt
+    for_site: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    for_tg: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class PicturePrompt(Base):
+    """Промпт картинки одной публикации. Стиль хранится текстом: правка или удаление шаблона его не меняет."""
+
+    __tablename__ = "picture_prompt"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_picture_prompt_article"),
+        Index("ix_picture_prompt_client", "client_id"),
+        CheckConstraint("channel IN ('site', 'tg')", name="ck_picture_prompt_channel"),
+        CheckConstraint("style <> '' AND char_length(style) <= 800 AND char_length(scene) <= 800",
+                        name="ck_picture_prompt_text"),
+    )
+    article_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    channel: Mapped[str] = mapped_column(String(8), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    style: Mapped[str] = mapped_column(Text)
+    scene: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class CallTemplate(Base):
+    """Подпись, которую клиент сохранил под именем: у каждого проекта и площадки свои (publishing/post_calls.py)."""
+
+    __tablename__ = "call_template"
+    __table_args__ = (
+        UniqueConstraint("client_id", "channel", "name", name="uq_call_template_name"),
+        CheckConstraint("channel IN ('site', 'dzen', 'tg', 'vk', 'threads')", name="ck_call_template_channel"),
+        CheckConstraint("text <> '' AND char_length(text) <= 200", name="ck_call_template_text"),
+        Index("uq_call_template_rule", "client_id", "channel", unique=True, postgresql_where=text("in_rule")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    channel: Mapped[str] = mapped_column(String(8))
+    name: Mapped[str] = mapped_column(String(45))
+    # эту подпись ставит правило сети; само правило (текст и как часто) это строка post_call без статьи
+    in_rule: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class PostCall(Base):
+    """Призыв клиента в конце поста соцсети или статьи (publishing/post_calls.py, page_call.py). article_id пуст:
+    правило сети, призыв ставится в каждый every-й пост; у строки поста пустой text значит «без призыва»."""
+
+    __tablename__ = "post_call"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_post_call_article"),
+        UniqueConstraint("client_id", "channel", "article_id", name="uq_post_call_post"),
+        Index("uq_post_call_common", "client_id", "channel", unique=True, postgresql_where=text("article_id IS NULL")),
+        CheckConstraint("channel IN ('site', 'dzen', 'tg', 'vk', 'threads')", name="ck_post_call_channel"),
+        CheckConstraint("char_length(text) <= 200 AND (article_id IS NOT NULL OR text <> '')",
+                        name="ck_post_call_text"),
+        CheckConstraint("every IN (1, 3, 5)", name="ck_post_call_every"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    article_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    channel: Mapped[str] = mapped_column(String(8))
+    text: Mapped[str] = mapped_column(Text)
+    every: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class DzenSetup(Base):
+    """Подключение Дзена по шагам (dzen_setup.py, миграция 0183): метатег из Студии, подписчики и ответ Дзена со слов
+    клиента. host: имя сайта, к которому это относится."""
+
+    __tablename__ = "dzen_setup"
+    __table_args__ = (
+        CheckConstraint("feed_status IN ('sent', 'accepted', 'rejected')", name="ck_dzen_setup_feed_status"),
+        CheckConstraint("subscribers >= 0", name="ck_dzen_setup_subscribers"),
+        CheckConstraint("(feed_status IS NULL) = (feed_status_at IS NULL)", name="ck_dzen_setup_feed_status_at"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    tag_code: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    tag_seen_at: Mapped[datetime | None] = _ts(nullable=True)  # последний раз видели метатег на главной
+    site_confirmed_at: Mapped[datetime | None] = _ts(nullable=True)
+    subscribers: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    feed_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    feed_status_at: Mapped[datetime | None] = _ts(nullable=True)
+    # обход dzen_sweep.py (миграция 0189): когда проверяли, когда все условия заявки сошлись, когда лента читалась,
+    # с какого времени не читается и когда о ее сбое сказали команде
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    ready_at: Mapped[datetime | None] = _ts(nullable=True)
+    feed_ok_at: Mapped[datetime | None] = _ts(nullable=True)
+    feed_down_at: Mapped[datetime | None] = _ts(nullable=True)
+    down_told_at: Mapped[datetime | None] = _ts(nullable=True)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -2210,6 +2401,16 @@ class Publication(Base):
     auto_retries_from_unknown: Mapped[int] = mapped_column(SmallInteger, default=0)
     page_checks: Mapped[int] = mapped_column(SmallInteger, default=0)  # неудачных проверок страницы статьи
     reconcile_first: Mapped[bool] = mapped_column(Boolean, default=False)  # перед повтором сверить (решение человека)
+    # призыв клиента, с которым текст последний раз ушел на площадку или выдан человеку (post_calls.py, миграция 0178)
+    call_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # который это пост в сети: пишется при отправке или выдаче, повтор его не меняет (post_calls.number, миграция 0186)
+    post_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # строка сайта: подпись и номер этой статьи в Дзене, который берет ее лентой (page_call.py, миграция 0188)
+    feed_call_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    feed_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # строка сайта: адрес сайта, на который она ушла. Пишет триггер publication_site_url (миграция 0190), код только
+    # читает (site_baseline.py)
+    site_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # строка была в unknown и пост мог выйти: такая строка считается начатой (импорт, удаление, предел), пока сверка
     # не скажет «не найдено» или не выйдет пост
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -2531,8 +2732,13 @@ class BankFeed(Base):
     told: Mapped[str | None] = mapped_column(String(16), nullable=True)  # о какой причине уже сказали в чат
     accounts: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
                                            server_default=sa.text("'[]'"))
-    # какие счета вести: ключи account_key, миграция 0136. NULL: все, и новые тоже
+    # операции каких счетов получать: ключи account_key, миграция 0136. NULL: всех, и новых тоже
     only: Mapped[list | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    # какие счета показывать в «Финансах» и о каких писать в Telegram, миграция 0184. NULL: те же, что в only
+    shown: Mapped[list | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    notify: Mapped[list | None] = mapped_column(
         JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     # «Финансы» (finance.bank_sync, миграция 0132): когда последний раз читали выписку и чем кончилось
     ledger_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -2761,6 +2967,7 @@ class NotifyMessage(Base):
     window_from: Mapped[datetime] = _ts()
     window_to: Mapped[datetime] = _ts()
     text: Mapped[str] = mapped_column(Text)
+    rich: Mapped[str | None] = mapped_column(Text, nullable=True)  # та же сводка таблицами (HTML сообщений Bot API)
     text_sha256: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
@@ -3676,13 +3883,16 @@ class ArticleWindow(Base):
     site_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_visits: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # NULL: цели-заявки не выбраны
+    # из итога: визиты и заявки, страницу которых Метрика не назвала (Issue #1926). NULL: не считалось (Google)
+    site_visits_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_leads_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # lead_goals.fingerprint снимка
 
 
 class ArticleWindowPage(Base):
     """Числа одной статьи в снимке article_window (Issue #604): строка только у статьи с данными; статьи снимка без
-    строки в полном отчете имеют ноль визитов (Метрика) или не показывались (Search Console). Без адресов посетителей
-    и поисковых фраз."""
+    строки имеют ноль визитов (Метрика; при site_visits_rest больше нуля нет данных) или не показывались
+    (Search Console). Без адресов посетителей и поисковых фраз."""
 
     __tablename__ = "article_window_page"
     __table_args__ = (
@@ -3839,11 +4049,15 @@ class ArticleDay(Base):
     site_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_visits: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # из итога: визиты и заявки, страницу которых Метрика не назвала (Issue #1926). NULL: не считалось (Google)
+    site_visits_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_leads_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class ArticleDayPage(Base):
-    """Числа одной статьи за день article_day: строка только у статьи с данными (без строки в полном отчете: ноль)."""
+    """Числа одной статьи за день article_day: строка только у статьи с данными (без строки ноль, а при
+    site_visits_rest больше нуля нет данных)."""
 
     __tablename__ = "article_day_page"
     __table_args__ = (
@@ -3919,14 +4133,15 @@ class PageWatch(Base):
 
 class SearchProblem(Base):
     """Причина, по которой страницы сайта не попадают в поиск (echo_api.search_problems, миграция 0154): строка на
-    причину. engine: google (состояния адресов из page_watch_page, стирается при отключении Google) или yandex (снимок
-    Вебмастера). code: состояние page_watch.BUCKETS, код проблемы Вебмастера или removed:<причина исключения>. subject:
-    сайт Search Console или Вебмастера, к которому относится. pages: страниц сейчас (NULL: сервис числа не дает).
+    причину. engine: google (состояния адресов из page_watch_page, стирается при отключении Google), yandex (снимок
+    Вебмастера) или site (своя проверка страниц, page_check). code: состояние page_watch.BUCKETS, код проблемы
+    Вебмастера, removed:<причина исключения>, sitemap или unreachable. subject: сайт Search Console, Вебмастера или
+    имя сайта, к которому относится. pages: страниц сейчас (NULL: сервис числа не дает).
     resolved_at: данные доказали, что причины больше нет. alerted_*: когда и о скольких страницах сказали команде."""
 
     __tablename__ = "search_problem"
     __table_args__ = (
-        CheckConstraint("engine IN ('google', 'yandex')", name="ck_search_problem_engine"),
+        CheckConstraint("engine IN ('google', 'yandex', 'site')", name="ck_search_problem_engine"),
         CheckConstraint("pages IS NULL OR pages > 0", name="ck_search_problem_pages"),
     )
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
@@ -3939,6 +4154,28 @@ class SearchProblem(Base):
     resolved_at: Mapped[datetime | None] = _ts(nullable=True)
     alerted_at: Mapped[datetime | None] = _ts(nullable=True)
     alerted_pages: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class PageCheck(Base):
+    """Своя суточная проверка страниц карты сайта (echo_api.page_check, миграция 0169): строка на клиента. subject: имя
+    сайта, к которому относится память. run_error: почему прошлый проход прочитал не все. trouble: карты сайта нет или
+    сайт молчит (причиной становится со второго прохода подряд). total, checked: адресов в карте и страниц с ответом в
+    прошлом проходе. cursor: докуда дошел круг по карте. bad: плохие страницы [{url, code, at, known, sure}], не
+    больше page_check.MAX_BAD на причину: at последняя попытка, known когда поломку видели, sure можно сообщать."""
+
+    __tablename__ = "page_check"
+    __table_args__ = (
+        CheckConstraint("trouble IS NULL OR trouble IN ('sitemap', 'unreachable')", name="ck_page_check_trouble"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))
+    run_at: Mapped[datetime] = _ts()
+    run_error: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    trouble: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    checked: Mapped[int] = mapped_column(Integer)
+    cursor: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    bad: Mapped[list] = mapped_column(JSONB)
 
 
 class PageWatchPage(Base):

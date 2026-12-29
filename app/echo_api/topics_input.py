@@ -13,8 +13,8 @@
 (`POST .../strategy-topics`, проверка strategy.validate_topic_set), сервер сверяет brief_sha с текущим брифом.
 
 Чего нет (AGENTS.md, решения 100 п. 7 и 110): чисел и запросов Search Console и GA4, запросов и чисел Яндекса (#679:
-запросы двух наших сайтов идут каналом входа, queries_export.py, у внешних клиентов передача маскированного списка еще
-не включена, #1773), контактов брифа (бриф только из белого списка полей).
+общие фразы после маски идут каналом входа, phrases_export.py, #1773), контактов брифа
+(бриф только из белого списка полей).
 Архив детерминирован: одни данные дают одни байты.
 """
 from sqlalchemy.orm import Session
@@ -111,6 +111,6 @@ def export(db: Session, client: Client, admin_user, brief_sha) -> tuple[bytes, d
         raise TopicsInputError(gen.BRIEF_ERRORS.get(exc.code, exc.code)) from None
     pages = gen.site_pages(db, client.id)
     files = {"brief-public.md": exported["text"].encode("utf-8"),
-             "site-pages.tsv": gen.site_pages_tsv(pages).encode("utf-8")}
+             "site-pages.tsv": gen.site_pages_tsv(pages, brief_mod.client_words(db, client.id)).encode("utf-8")}
     summary = {"brief_sha": exported["full_sha"], "pages": len(pages)}
     return gen.archive(client.slug, files), summary

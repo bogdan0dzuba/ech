@@ -158,7 +158,7 @@ EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 PHONE_RE = re.compile(r"(?<![\w.])(?:\+7|8)[\s\-]*\(?\d{3}\)?[\s\-]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}(?!\d)")
 INN_RE = re.compile(r"\bинн\b[\s:№]*\d{10}(?:\d{2})?\b", re.IGNORECASE)
 SNILS_RE = re.compile(r"\b\d{3}-\d{3}-\d{3}[ -]\d{2}\b")
-PASSPORT_RE = re.compile(r"\bпаспорт\w*[^.\n]{0,20}?\b\d{2}\s?\d{2}\s*(?:№|номер)?\s*\d{6}\b", re.IGNORECASE)
+PASSPORT_RE = re.compile(r"\bпаспорт\w*[^.\n]{0,20}?\b\d{2}\s?\d{2}(?:\s*(?:№|номер))?\s*\d{6}\b", re.IGNORECASE)
 ADDRESS_RE = re.compile(
     r"\b(?:ул\.|улица|пр-т|проспект|пер\.|переулок|шоссе|бульвар|б-р)\s+[А-ЯЁA-Z][\w\-]+[^.\n]{0,25}?,?\s*(?:д\.|дом)\s*\d+",
     re.IGNORECASE,
@@ -1435,6 +1435,15 @@ def value_module():
     return mod
 
 
+@functools.cache
+def weight_module():
+    """Пределы тела markdown сервера (app/echo_api/publishing/md_weight.py): тяжелую статью он не импортирует (Issue #1706)."""
+    spec = importlib.util.spec_from_file_location("echo_md_weight", ROOT / "app" / "echo_api" / "publishing" / "md_weight.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def media_module():
     """Модуль картинок статьи сервера (app/echo_api/publishing/media.py), загруженный по пути файла: одни и те же правила в CI
     и при импорте (Issue #806). Нужны Pillow и markdown-it-py (scripts/requirements-articles.txt)."""
@@ -1543,6 +1552,15 @@ def check_template(doc: Doc, review):
         review("template-text", (f"в тексте есть «{tag}»" if tag else "в тексте есть фигурные скобки {...}") + ": сайт клиента, "
                "куда статьи выходят через репозиторий, такую статью не примет, даже в блоке кода. Уберите скобки или "
                "опишите образец словами")
+
+
+PERSON_LABEL = re.compile(r"\b(?:ИМЯ|ЛИЧНОЕ)\d{1,3}\b")  # как LABEL в app/echo_api/labels.py, тест сверяет
+
+
+def check_labels(doc: Doc, err):
+    """Метка вместо имени человека из брифа или правок клиента: читатель увидел бы «ИМЯ1»."""
+    if found := PERSON_LABEL.search(doc.text):
+        err("person-label", f"в тексте метка «{found[0]}» вместо личных данных: напишите без имени («наш мастер»)")
 
 
 def check_cliches(doc: Doc, review):
@@ -1781,6 +1799,7 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, near: Near, ou
     check_spam(doc, cfg, review)
     check_cliches(doc, review)
     check_template(doc, review)
+    check_labels(doc, err)
 
     # 5. источники
     check_sources(doc, src, cfg, today, c, out, err)
@@ -1833,6 +1852,8 @@ def check_import_fields(doc: Doc, slug: str, today: dt.date, added: bool, err):
         err("slug", f"slug «{slug[:40]}»: латиница в нижнем регистре, цифры и дефисы, не длиннее {MAX_SLUG} (иначе сервер файл не импортирует)")
     if not doc.body.strip():
         err("body", "пустой текст статьи")
+    elif weight_module().too_heavy(doc.body):
+        err("body-heavy", "в тексте слишком много разметки, ссылок или строк: сервер такой файл не импортирует")
     if len(meta.get("title", "")) > MAX_TITLE_IMPORT or len(meta.get("description", "")) > MAX_TITLE_IMPORT:
         err("title", f"title или description длиннее {MAX_TITLE_IMPORT} знаков (сервер файл не импортирует)")
     channels = [x.strip().lower() for x in meta.get("channels", "site").split(",") if x.strip()]
@@ -1950,6 +1971,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, near: Near, out: list):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
 
+    check_labels(doc, err)
     v = cfg["variants"]
     meta, body = doc.meta, doc.body
     m = re.fullmatch(r"(?P<stem>.+)\.(?P<code>[a-z]+)", doc.path.stem)

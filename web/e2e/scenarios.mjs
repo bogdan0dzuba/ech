@@ -466,7 +466,7 @@ export const scenarios = {
     check((await page.getByRole("link", { name: /Как создать и поставить счетчик/ }).count()) === 0, "при сбое Метрики инструкция «создать счетчик» не навязывается");
     check(await page.getByRole("button", { name: "Повторить поиск" }).isVisible(), "есть повтор поиска");
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByText(/Вашего сайта в Вебмастере на этом аккаунте нет/).waitFor();
+    await page.getByText(/Этого сайта в Вебмастере нет\. Добавлять его самому не нужно/).waitFor();
     check(true, "сбой Метрики не прячет Вебмастер");
     check((await page.getByRole("radio").count()) === 0, "сайты другого адреса не предлагаются к выбору");
     await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }).click();
@@ -577,8 +577,9 @@ export const scenarios = {
     await go("/articles?mock_repo=app");
     await page.getByLabel("Статус статьи").waitFor();
     // без автослияния статьи сами не выходят: строка на «Статьях» говорит это (решение 911, пункт 8)
-    await page.locator('[data-blog-status-line="connected"]').waitFor();
-    check(await page.getByText("Подключение работает, но статьи сами пока не выходят.").isVisible(), "на «Статьях» не обещаем выход без автослияния");
+    await page.locator('[data-release-stop="merge"]').waitFor();
+    check((await page.getByText(/выходят на сайт сами|Выйдет:/).count()) === 0, "на «Статьях» не обещаем выход без автослияния");
+    check((await page.locator("[data-blog-status-line]").count()) === 0, "о выходе статей одно сообщение");
   },
 
   // Решение 768, остаток блога на поддомене (случай Лиды): был начат поддомен, потом клиент ответил «в разделе сайта».
@@ -707,11 +708,9 @@ export const scenarios = {
     await page.getByRole("button", { name: "Проверить сайт" }).click();
     await page.getByText(/Определили по коду сайта/).waitFor();
     await page.getByRole("button", { name: "Дальше" }).click();
-    await page.getByText(/Счетчиков на этом Яндекс-аккаунте нет/).waitFor();
-    await page.getByText(/В коде главной страницы счетчик не найден/).waitFor();
-    check(await page.getByText(/так мы его не увидим/).isVisible(), "не найден: честная оговорка про тег-менеджер");
-    check((await page.getByRole("link", { name: "Как создать и поставить счетчик" }).count()) === 1, "нужная инструкция показана один раз");
-    await page.getByRole("link", { name: "Как создать и поставить счетчик" }).click();
+    await page.getByText(/Создавать его самому не нужно: на последнем шаге нажмите «Настроить сайт»/).waitFor();
+    check((await page.getByRole("link", { name: /как создать и поставить счетчик/i }).count()) === 1, "ручная инструкция остается запасной и показана один раз");
+    await page.getByRole("link", { name: "как создать и поставить счетчик самому" }).click();
     await page.getByRole("heading").first().waitFor();
     check(page.url().endsWith("/guides/metrika-create-counter"), "ссылка ведет на инструкцию по созданию счетчика");
     await page.getByText(/подставлено: nocounter\.example/).waitFor();
@@ -741,8 +740,8 @@ export const scenarios = {
     await shot("17-guide-foreign");
     await page.goBack();
     await page.getByRole("button", { name: "Пропустить, подключу позже" }).click();
-    await page.getByText(/Вашего сайта в Вебмастере на этом аккаунте нет/).waitFor();
-    check(await page.getByRole("link", { name: "Как добавить сайт и подтвердить его" }).isVisible(), "Вебмастер: нужная инструкция");
+    await page.getByText(/Этого сайта в Вебмастере нет\. Добавлять его самому не нужно/).waitFor();
+    check((await page.getByRole("link", { name: "Как добавить сайт и подтвердить его" }).count()) === 0, "Вебмастер: добавлять сайт руками не просим");
   },
 
   async connectNoData({ page, check, go, noOverflow, shot, start }) {
@@ -1018,7 +1017,8 @@ export const scenarios = {
     await clientNav(page).getByRole("link", { name: "Статьи" }).click();
     await page.getByRole("link", { name: /Расчет воздухообмена/ }).first().click();
     const news = page.locator('[data-announcement="tg"]');
-    await news.getByText("Выйдет после статьи").click();
+    await page.getByRole("tab", { name: /^Telegram/ }).click();
+    await news.getByText("Выйдет после статьи").waitFor();
     await news.getByText(/Разбираем расчет по шагам/).waitFor();
     await noOverflow("анонс статьи");
     await noYo("анонс статьи");
@@ -1026,6 +1026,7 @@ export const scenarios = {
     await news.getByRole("button", { name: "Не публиковать анонс" }).click();
     await news.getByRole("button", { name: "Да, не публиковать" }).click();
     await news.getByText("Не публикуем").waitFor();
+    await page.getByRole("tab", { name: "Сайт" }).click();
     check(await page.locator(".decision").getByRole("button", { name: "Утвердить" }).isVisible(), "статья по-прежнему ждет решения");
     await clientNav(page).getByRole("link", { name: "Настройки" }).click();
     await row.getByRole("link").click();
@@ -1597,6 +1598,224 @@ export const scenarios = {
     await noYo("доступ запрещен");
   },
 
+  // Просьба Кати 29.12: статью видно и меняют отдельно под каждый канал, картинка по своему описанию с шаблоном, все это прямо в плане месяца
+  async clientDrafts({ page, start, check, noOverflow, noYo, shot }) {
+    const phone = page.viewportSize().width <= 1000;
+    await start("connected", "/strategy?mock_plan=1&mock_posts=all");
+    const list = page.getByRole("list", { name: "План месяца" });
+    const row = list.getByRole("listitem").filter({ hasText: "Расчет воздухообмена склада" });
+    const pane = page.getByTestId("plan-topic");
+    await row.waitFor();
+    check(await row.getByText("Ждет «Утвердить»: Сайт", { exact: true }).isVisible(), "план: видно, что ждет клиента");
+    check(await row.getByText(/Утверждать не нужно: Telegram и Дзен, ВКонтакте, Threads/).isVisible(), "план: остальные каналы выйдут без клиента, Дзен вместе с Telegram");
+    check(await pane.isVisible() === !phone, phone ? "телефон: сначала только список тем" : "компьютер: статья, которая ждет клиента, уже открыта рядом");
+    await noOverflow("план месяца");
+    await shot("1131-plan");
+    await row.getByRole("button").click();
+    const tab = (name) => pane.getByRole("tab", { name });
+    const panel = pane.getByRole("tabpanel");
+    await tab(/^Telegram и Дзен/).waitFor();
+    if (phone) check(!(await list.isVisible()), "телефон: тема открылась вместо списка");
+
+    // текст: переделать только Telegram, полистать версии, утвердить
+    await tab(/^Telegram/).click();
+    await panel.getByLabel("Что изменить?").fill("Короче");
+    await panel.getByRole("button", { name: "Перегенерировать пост" }).click();
+    await panel.getByRole("button", { name: "Применить вариант" }).click();
+    await panel.getByText("Версия 2 из 2").waitFor();
+    await panel.getByRole("button", { name: "Отменить", exact: true }).click();
+    check(await visible(tab(/^Telegram.*ждет «Утвердить»/)), "после правки пост ждет «Утвердить»");
+    await panel.getByRole("button", { name: "Прежняя версия" }).click();
+    await panel.getByText("Версия 1 из 2").waitFor();
+    await panel.getByRole("button", { name: "Следующая версия" }).click();
+    await panel.getByText("Версия 2 из 2").waitFor();
+    await tab(/^ВКонтакте/).click();
+    check(await panel.getByText(/Версия \d/).count() === 0 && !/переписанный по вашей просьбе/.test(await panel.innerText()), "ВКонтакте остался прежним");
+    await tab(/^Telegram/).click();
+    await noOverflow("пост Telegram в плане");
+    await shot("1131-plan-telegram", true);
+
+    // картинка поста: стиль в библиотеку и площадке по умолчанию, сюжет, весь промпт до рисования (#1954)
+    const art = page.getByRole("dialog", { name: "Картинка публикации" });
+    await panel.getByRole("button", { name: "Картинка и шаблон промпта" }).click();
+    await art.getByRole("button", { name: "+ Создать" }).click();
+    await art.getByLabel("Название шаблона").fill("Склад сверху");
+    await art.getByLabel("Стиль и композиция").fill("Склад с вентиляцией, вид сверху");
+    await art.getByLabel("По умолчанию для этой площадки").check();
+    await art.getByLabel("Сюжет только для этой публикации").fill("Две линии воздуховодов");
+    check(/Склад с вентиляцией, вид сверху\nДве линии воздуховодов/.test(await art.getByRole("group", { name: "Итоговый промпт" }).innerText()), "весь промпт виден до рисования");
+    check(await art.evaluate((d) => d.scrollWidth <= d.clientWidth), "окно картинки не шире экрана");
+    await noYo("окно картинки");
+    await shot("1954-picture-prompt", true);
+    await art.getByRole("button", { name: "Сохранить промпт" }).click();
+    await panel.getByText(/сохранен для этой публикации/).waitFor();
+    check(await panel.getByText("Картинка 2 из 2").count() === 0, "сохранение промпта ничего не рисует");
+    await panel.getByRole("button", { name: /^Нарисовать/ }).click();
+    await panel.getByText("Картинка 2 из 2").waitFor();
+    check(await panel.getByText(/^Нарисована по описанию: «Склад с вентиляцией, вид сверху/).isVisible(), "картинка поста нарисована по описанию клиента");
+    await panel.getByRole("button", { name: "Утвердить", exact: true }).click();
+    check(await visible(tab(/^Telegram и Дзен$/)), "после «Утвердить» пометка с вкладки ушла");
+
+    // картинка статьи: тот же шаблон, своя картинка
+    await tab(/^Сайт/).click();
+    await panel.getByRole("button", { name: "Картинка и шаблон промпта" }).click();
+    check(!await art.getByLabel("По умолчанию для этой площадки").isChecked(), "стиль Telegram сайту не достался");
+    await art.getByLabel("Шаблон промпта").selectOption({ label: "Склад сверху" });
+    check(await art.getByLabel("Стиль и композиция").inputValue() === "Склад с вентиляцией, вид сверху", "шаблон из Telegram подставился у статьи");
+    await art.getByRole("button", { name: "Сохранить промпт" }).click();
+    await panel.getByRole("button", { name: /^Нарисовать/ }).click();
+    await panel.getByText("Нарисована по описанию: «Склад с вентиляцией, вид сверху»").waitFor();
+    await shot("1131-plan-site", true);
+    await noYo("план месяца со статьей");
+    await panel.getByRole("button", { name: "Утвердить", exact: true }).click();
+    if (phone) await page.getByRole("button", { name: "← К плану" }).click();
+    check(await visible(row.getByText("Утверждено: Сайт, Telegram и Дзен", { exact: true })), "метки в плане обновились сами");
+    const orig = page.viewportSize();
+    for (const width of [320, 768, 1024, 1280]) {
+      await page.setViewportSize({ width, height: orig.height });
+      await afterResize(page);
+      await noOverflow(`план месяца ${width} px`);
+    }
+    await page.setViewportSize(orig);
+  },
+
+  /** Раздел «Статьи» (#1954): две вкладки, текст любой площадки в один клик, перегенерация, запрет рекламы, подписи. */
+  async articlesPlaces({ page, start, check, noOverflow, noYo, shot }) {
+    await start("connected", "/articles?section=drafts&mock_posts=all");
+    const row = page.locator(".arow").filter({ hasText: "Расчет воздухообмена склада" });
+    const place = (name) => row.locator(".places").getByRole("button", { name });
+    await row.waitFor();
+    check((await page.locator("[id^=articles-section-]").allInnerTexts()).join("|") === "До публикации|Опубликованы", "две вкладки, прежняя ссылка на «Черновики» открывает первую");
+    check((await row.locator(".places button").allInnerTexts()).join("|") === "Сайт|Telegram и Дзен|ВКонтакте|Threads", "у статьи видны все площадки, Дзен вместе с Telegram");
+    await noOverflow("статьи до публикации");
+    await shot("1954-list");
+    await page.getByLabel("Найти статью по названию").fill("расчет");
+    // строки над списком приходят своими запросами: место кнопки меряем, когда они уже стоят
+    await page.getByRole("link", { name: "Подключить блог" }).waitFor();
+    await page.getByRole("button", { name: "Включить автоматический выход" }).waitFor();
+    for (const [name, id, text] of [[/^Сайт/, null, /Как посчитать воздухообмен/], [/^ВКонтакте/, "vk", /сколько воздуха нужно/], [/^Threads/, "threads", /На складе душно/], [/^Telegram/, "tg", /Что подготовить до расчета/]]) {
+      const button = place(name), top = async () => Math.round((await button.boundingBox()).y);
+      await button.scrollIntoViewIfNeeded();
+      const was = await top();
+      await button.click();
+      const own = id ? row.locator(`[data-announcement=${id}] .post-text`).first() : row.locator(".arow-open");
+      await own.filter({ hasText: text }).waitFor(); // свой текст площадки открылся в один клик
+      check(Math.abs(await top() - was) <= 2, `${id ?? "сайт"}: нажатая кнопка осталась на месте`);
+      check(await page.locator(".arow-open").count() === 1, `${id ?? "сайт"}: открыт один текст`);
+      await noOverflow(`текст площадки ${id ?? "сайт"}`);
+      await shot(`1954-${id ?? "site"}`, true);
+    }
+    check(await page.getByLabel("Найти статью по названию").inputValue() === "расчет", "поиск сохранился");
+
+    // Telegram: реклама под запретом, полезная просьба проходит, прежний текст можно оставить
+    const tg = row.locator("[data-announcement=tg]");
+    const send = tg.getByRole("button", { name: "Перегенерировать пост" });
+    await tg.getByLabel("Что изменить?").fill("Сделай продающий пост со скидкой");
+    await tg.getByText(/В Telegram так написать нельзя/).waitFor();
+    check(await send.isDisabled(), "Telegram: рекламную просьбу отправить нельзя");
+    await shot("1954-ad", true);
+    await tg.getByLabel("Что изменить?").fill("Добавь пример из практики");
+    await send.click();
+    await tg.getByRole("heading", { name: "Заменить пост?" }).waitFor();
+    check(await visible(place(/^Telegram.*ждет вас/)), "список показывает, что новый вариант ждет решения");
+    await tg.getByText("Сравнить с текущим текстом").click();
+    check(!/переписанный по вашей просьбе/.test(await tg.locator(".compare .post-text").innerText()), "прежний текст виден рядом");
+    await noOverflow("сравнение вариантов");
+    await shot("1954-offer", true);
+    await tg.getByRole("button", { name: "Оставить текущий" }).click();
+    await send.waitFor();
+    check(!/переписанный по вашей просьбе/.test(await tg.innerText()), "прежний текст остался");
+    // ВКонтакте: о рекламе предупреждаем, просьбу берем
+    await place(/^ВКонтакте/).click();
+    const vk = row.locator("[data-announcement=vk]");
+    await vk.getByLabel("Что изменить?").fill("Расскажи об услуге, без слова скидка");
+    await vk.getByText(/В пост не попадет: «скидка»/).waitFor();
+    await vk.getByRole("button", { name: "Перегенерировать пост" }).click();
+    await vk.getByRole("button", { name: "Применить вариант" }).click();
+    await vk.getByText(/Текст утвержден, пост выйдет сам/).waitFor();
+    await place(/^Telegram/).click();
+    check(!/переписанный по вашей просьбе/.test(await tg.innerText()), "Telegram от правки ВКонтакте не изменился");
+
+    // подпись: правило сети видно в посте, в одном посте ее можно пропустить
+    await page.getByRole("button", { name: "Подписи и призывы" }).click();
+    const box = page.getByRole("dialog", { name: "Подписи и призывы" });
+    check(await box.getByLabel("Площадка").locator("option").first().innerText() === "Сайт", "подпись есть и у сайта");
+    await box.getByLabel("Площадка").selectOption({ label: "Telegram и Дзен" });
+    await box.getByLabel("Название").fill("Вопросы о кухнях на заказ и о сроках в боте");
+    await box.getByLabel("Текст подписи").fill("Скидка в боте @kuhni_bot");
+    await box.getByLabel("Добавлять автоматически").selectOption({ label: "В каждый пост" });
+    await box.getByRole("button", { name: "Сохранить" }).click();
+    await box.getByText(/делают пост рекламой/).waitFor();
+    check(await box.isVisible(), "рекламную подпись не сохранили, окно осталось");
+    await box.getByLabel("Текст подписи").fill("Вопросы можно задать в боте @kuhni_bot");
+    await noOverflow("окно подписей");
+    await shot("1954-signatures");
+    await box.getByRole("button", { name: "Сохранить" }).click();
+    await tg.getByText(/Ставится в каждый пост/).waitFor();
+    await page.getByRole("button", { name: "Подписи и призывы" }).click();
+    await box.getByLabel("Сохраненные подписи").waitFor();
+    check(await box.evaluate((d) => d.scrollWidth <= d.clientWidth), "окно подписей не шире экрана при длинном названии");
+    await box.getByRole("button", { name: "Закрыть" }).click();
+    check((await tg.locator(".post-text").first().innerText()).includes("@kuhni_bot"), "подпись стоит в посте");
+    check(!(await vk.locator(".post-text").first().textContent()).includes("@kuhni_bot"), "ВКонтакте подпись Telegram не получил");
+    await tg.getByRole("button", { name: "Пропустить здесь" }).click();
+    await tg.getByText("В этом посте подпись пропущена").waitFor();
+    check(!(await tg.locator(".post-text").first().innerText()).includes("@kuhni_bot"), "пропущенной подписи в посте нет");
+    await noYo("статьи до публикации");
+    const orig = page.viewportSize();
+    for (const width of [320, 768, 1024, 1280]) {
+      await page.setViewportSize({ width, height: orig.height });
+      await afterResize(page);
+      await noOverflow(`статьи ${width} px`);
+    }
+    await page.setViewportSize(orig);
+  },
+
+  // Подписи сайта и Дзена (#1954): кнопка «Сайт и Дзен», два предпросмотра, у каждой площадки своя подпись и свое правило
+  async pageSigns({ page, start, check, noOverflow, noYo, shot }) {
+    await start("connected", "/articles?mock_posts=all&mock_dzen=feed");
+    const row = page.locator(".arow").filter({ hasText: "Расчет воздухообмена склада" });
+    await row.locator(".places").getByRole("button", { name: /^Сайт и Дзен/ }).click();
+    const seen = row.getByRole("group", { name: "Предпросмотр" });
+    const side = (name) => seen.getByRole("button", { name, exact: true });
+    await seen.waitFor();
+    check(await side("Сайт").getAttribute("aria-pressed") === "true", "сначала открыт сайт");
+    const box = page.getByRole("dialog", { name: "Подписи и призывы" });
+    const sign = async (name, text, every) => {
+      await row.getByRole("group", { name: `Подпись: ${name}` }).getByRole("button", { name: "Настроить подпись" }).click();
+      check(await box.getByLabel("Площадка").locator("option:checked").innerText() === name, `${name}: окно открылось на своей площадке`);
+      await box.getByLabel("Название").fill(name);
+      await box.getByLabel("Текст подписи").fill(text);
+      await box.getByLabel("Добавлять автоматически").selectOption({ label: every });
+      await noOverflow(`подпись: ${name}`);
+      await box.getByRole("button", { name: "Сохранить" }).click();
+      await box.waitFor({ state: "hidden" });
+    };
+    await sign("Сайт", "Закажите расчет на ventprom.example", "В каждую статью");
+    const text = row.getByRole("group", { name: "Текст статьи" });
+    await text.getByText("Закажите расчет на ventprom.example").waitFor();
+    await shot("1954-sign-site", true);
+    await side("Дзен").click();
+    check(await text.getByText("Закажите расчет").count() === 0, "подпись сайта в Дзен не идет");
+    await sign("Дзен", "Больше расчетов на ventprom.example", "В каждую статью");
+    await text.getByText("Больше расчетов на ventprom.example").waitFor();
+    await noOverflow("предпросмотр Дзена");
+    await shot("1954-sign-dzen", true);
+    await row.getByRole("button", { name: "Пропустить здесь" }).click();
+    await row.getByText("В этой статье подпись пропущена").waitFor();
+    check(await text.getByText("Больше расчетов").count() === 0, "в Дзене подпись пропущена");
+    await side("Сайт").click();
+    await text.getByText("Закажите расчет на ventprom.example").waitFor();
+    await noYo("подписи сайта и Дзена");
+    const orig = page.viewportSize();
+    for (const width of [320, 390, 768, 1150]) {
+      await page.setViewportSize({ width, height: orig.height });
+      await afterResize(page);
+      await noOverflow(`подписи сайта и Дзена ${width} px`);
+    }
+    await page.setViewportSize(orig);
+  },
+
   async promotionHold({ page, start, check, noOverflow, shot }) {
     for (const [state, label] of [["paused", "Продвижение приостановлено"], ["scheduled", "Начало работ запланировано"]]) {
       await start("connected", `/articles?mock_promotion=${state}`);
@@ -1660,20 +1879,19 @@ export const scenarios = {
     await page.getByRole("button", { name: /^Telegram \d/ }).click();
     check(await page.getByRole("link", { name: /^Открыть: Telegram/ }).first().isVisible() && await page.getByRole("link", { name: /^Открыть: Сайт/ }).count() === 0, "отбор по площадке оставляет только ее ссылки");
     await noOverflow("опубликованы, отбор по площадке");
-    await page.getByRole("tab", { name: "В работе" }).click();
+    await page.getByRole("tab", { name: "До публикации" }).click();
     await page.getByLabel("Статус статьи").getByRole("button", { name: /Ждут решения/ }).click();
     await page.getByRole("link", { name: /Расчет воздухообмена склада/ }).click();
     await page.getByRole("heading", { name: /Расчет воздухообмена/ }).waitFor();
     await noOverflow("статья");
     await noYo("статья");
     await shot("13-article");
-    await page.getByRole("button", { name: "Попросить правки" }).click();
-    await page.getByRole("button", { name: "Отправить правки" }).click();
-    check(await page.getByText(/Напишите комментарий/).isVisible(), "правки без комментария не уходят");
-    await page.locator("#dec-comment").fill("Добавьте пример расчета для цеха");
-    await page.getByRole("button", { name: "Отправить правки" }).click();
-    await page.getByText("Отправлена на правки").first().waitFor();
-    check(await page.getByText("Добавьте пример расчета для цеха").isVisible(), "комментарий виден");
+    await page.getByLabel("Что изменить?").fill("Добавьте пример расчета для цеха");
+    await page.getByRole("button", { name: "Перегенерировать статью" }).click();
+    await page.getByRole("heading", { name: "Заменить статью?" }).waitFor();
+    check((await page.getByRole("button", { name: "Утвердить" }).count()) === 0, "пока вариант не выбран, решение одно");
+    await page.getByRole("button", { name: "Применить вариант" }).click();
+    await page.getByText("Утверждена", { exact: true }).first().waitFor();
     check((await page.getByRole("button", { name: "Утвердить" }).count()) === 0, "после решения кнопок решения нет");
     await go("/articles");
     await page.getByRole("link", { name: /Как выбрать приточную/ }).click();

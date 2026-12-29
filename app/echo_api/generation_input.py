@@ -29,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import client_slug, page_trials, pii, service_hold, service_package, work_access
+from echo_api import client_slug, labels, page_trials, pii, service_hold, service_package, work_access
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.models import Article, Client
@@ -126,6 +126,7 @@ def _plain(value) -> str | None:
 
 def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
     """(строки плана, пропущенные темы). Строка: словарь колонок plan.tsv без ymyl и ключ темы `key`."""
+    keep = brief_mod.client_words(db, client_id)
     taken = {a for (a,) in db.execute(select(Article.slug).where(Article.client_id == client_id))}
     used: set = set()
     rows, skipped = [], []
@@ -155,6 +156,8 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
             continue
         found = sorted(set(pii.kinds(query, names=False) + pii.kinds(asset, names=False)
                            + pii.kinds(field(card.get("segment")), names=False)))
+        if not found and any(labels.found(x, keep, full=True) for x in (query, asset, field(card.get("segment")))):
+            found = ["имя человека"]
         if found:  # plan.tsv уходит за пределы России, как облачный бриф (решение 87): без ПДн в теме
             skip(card, "в запросе или активе похоже на ПДн (%s): исправьте набор тем" % ", ".join(found), "topic_set")
             continue
@@ -173,7 +176,10 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
             n += 1
             slug = "%s-%d" % (base, n)
         used.add(slug)
-        closest = (_plain(near.get("url")) or _plain(near.get("slug")) or "нет") if near else "нет"
+        near = near or {}
+        # человек или номер в адресе: как в списке страниц (hide_personal). slug бывает последней частью того же адреса
+        closest = next((x for x in (_plain(near.get("url")), _plain(near.get("slug")))
+                        if x and not labels.in_url(x, keep)), "нет")
         segment = field(card.get("segment"))
         rows.append({"key": card["key"], "slug": slug, "primary_query": query, "intent": card["intent"], "asset": asset,
                      "decision": "новая", "closest": closest, "demand": demand_text(card.get("demand")),
@@ -222,12 +228,19 @@ def prepare(db: Session, client: Client) -> dict:
 
 def site_pages(db: Session, client_id) -> list:
     """Свои страницы того же адреса: индекс обхода плана оптимизации и индекс страниц сайта по карте сайта (Issue #624),
-    тот же список, что видит стратегия: [(url, title, h1)]. Нет индекса: пусто."""
+    тот же список, что видит стратегия: [(url, title, h1)]. Нет индекса: пусто. Без страниц, которых на сайте уже нет
+    (решение 1951): индекс отстает на недели, и автор сослался бы на снятую страницу."""
     site = svc.site_of(db, client_id)
     if site is None:
         return []
+    from echo_api import page_check, page_merge  # page_merge тянет репозиторий сайта: импорт на месте
+    from echo_api.publishing.page_links import page_id
+
+    lost = page_merge.missing(db, site.id) | page_check.missing(db, client_id, site)
     out = []
     for p in svc.site_pages(db, client_id, site):
+        if page_id(p["url"]) in lost:
+            continue
         if field(p["url"]) and " " not in field(p["url"]):
             out.append((field(p["url"]), field(p.get("title")), field(p.get("h1"))))
     return out
@@ -245,8 +258,8 @@ def plan_tsv(rows: list, ymyl: dict) -> str:
 HOLD_MARK = "# new_articles=index_share_hold"
 
 
-# у клиента есть канал в Дзене, а Дзен берет посты из его Telegram: автор пишет туда развернутый текст, а не короткий
-# пост (scripts/social_posts.py, тест сверяет строку)
+# у клиента есть канал в Дзене, ленту сайта он еще не принял и берет посты из Telegram клиента: автор пишет туда
+# развернутый текст, а не короткий пост (scripts/social_posts.py, тест сверяет строку)
 LONG_MARK = "# post_long=tg"
 FORMATS_MARK = "# post_formats="  # вывод по откликам соцсетей (post_results), читает scripts/social_posts.py
 
@@ -262,8 +275,23 @@ def formats_line(standings: dict) -> str:
     return FORMATS_MARK + ",".join(said) + "\n" if said else ""
 
 
-def site_pages_tsv(pages: list, hold: bool = False, long_posts: bool = False, standings: dict | None = None,
-                   links_home: bool = False) -> str:
+def hide_personal(pages: list, keep: frozenset[str]) -> list:
+    """Список страниц для авторов: в title и H1 вместо имен людей и контактов метки, спрятать не вышло: пусто. Страница,
+    у которой личные данные в самом адресе, не уходит."""
+    found = labels.Labels()
+
+    def hide(text: str) -> str:
+        try:
+            return found.hide(text, keep=keep)
+        except labels.Leak:
+            return ""
+
+    return [(url, hide(title), hide(h1)) for url, title, h1 in pages if not labels.in_url(url, keep)]
+
+
+def site_pages_tsv(pages: list, keep: frozenset[str], hold: bool = False, long_posts: bool = False,
+                   standings: dict | None = None, links_home: bool = False) -> str:
+    pages = hide_personal(pages, keep)
     if not pages:
         return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
     marks = (HOLD_MARK + "\n" if hold else "") + (LONG_MARK + "\n" if long_posts else "")
@@ -354,7 +382,8 @@ def export(db: Session, client: Client, admin_user, ymyl_given, plan_sha) -> tup
     files = {"brief-public.md": exported["text"].encode("utf-8"),
              "plan.tsv": plan_tsv(prep["rows"], ymyl).encode("utf-8"),
              "site-pages.tsv": site_pages_tsv(
-                 site_pages(db, client.id), links_home=page_trials.running(db, client.id) is not None).encode("utf-8")}
+                 site_pages(db, client.id), brief_mod.client_words(db, client.id),
+                 links_home=page_trials.running(db, client.id) is not None).encode("utf-8")}
     summary = {"version": prep["plan"]["version"], "plan_sha": prep["plan"]["plan_sha"], "topics": len(prep["rows"]),
                "skipped": len(prep["skipped"]), "brief_sha": exported["full_sha"]}
     return archive(client.slug, files), summary

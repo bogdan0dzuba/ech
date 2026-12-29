@@ -14,10 +14,11 @@
   каждому виду, выключатель ECHO_WM_DETAILS=off: события страниц с причиной исключения (events), образцы внешних ссылок
   (links_samples) и число внешних ссылок по дням (links_history); коды проблем диагностики (kind diagnostics) пишет
   источник diagnostics из того же ответа без лишнего вызова. Счетчики details_* без значений и адресов;
-- sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
-  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только с правом webmaster:verify и если клиент,
-  давший доступ по ссылке, не выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту и
-  при запрете после восстановления базы (`restore_guard`) не отправляет;
+- sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если ее нет в списках Вебмастера
+  (такая карта получает итог known) и она изменилась, не отправлялась или прошлая отправка не удалась, не чаще
+  раза в сутки (webmaster_sitemap), только с правом webmaster:verify и если клиент, давший доступ по ссылке, не
+  выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту и при запрете
+  после восстановления базы (`restore_guard`) не отправляет;
 - probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
   (webmaster_probe): статус и код Яндекса по каждому методу в строку итога (p_*), без текстов, адресов и токена;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
@@ -32,7 +33,7 @@
 - сбой одного источника не прячет другие: каждый под своим try, результат записан как error с кодом из закрытого списка;
   общий для клиента сбой (429, отвергнутый токен) останавливает остальные вызовы клиента, прежние числа остаются;
 - нет данных = нет записи: пустой ответ Яндекса ничего не пишет, ноль вместо «нет данных» не ставится;
-- пауза MIN_GAP после сбоя источника не действует, если Яндекс выдал новые токены позже попытки (переподключение или
+- пауза MIN_GAP не действует после нашей ошибки, а после отказа Яндекса, если он выдал новые токены (переподключение или
   плановое обновление токена по сроку);
 - ответ 429: срок из Retry-After или тела хранится в wm_sync.retry_after_at, до него клиента не трогаем;
 - у клиента свой предел времени (collect_budget, Issue #523, решение 124): новое чтение карты, страница выборки
@@ -65,6 +66,7 @@ from echo_api import webmaster_sitemap as sm
 from echo_api import wm_details as wd
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
+from echo_api.collect_run import each_client
 from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync, YandexQaDay
 from echo_api.publishing import restore_guard
 from echo_api.yandex_api import ApiError, host_of
@@ -94,7 +96,8 @@ CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", 
             "not_loaded": "wm_not_loaded", "not_indexed": "wm_not_indexed"}
 # статус отказа отправки Sitemap -> слово для счетчика итога (белый список итога не пропускает цифры)
 HTTP_WORDS = {400: "bad_request", 403: "forbidden", 404: "not_found", 405: "bad_method", 409: "conflict",
-              415: "media_type", 422: "unprocessable"}
+              415: "media_type", 422: "unprocessable", 500: "internal", 502: "bad_gateway", 503: "busy",
+              504: "gateway_timeout"}
 
 
 class Stop(Exception):
@@ -295,6 +298,8 @@ class ClientRun:
             with self.factory() as db:
                 last = db.get(SiteMetric, (self.client_id, source))
                 recent = last is not None and last.subject == self.subject and started - last.attempted_at < MIN_GAP
+                if recent and last.status == "error" and last.error == "error":
+                    recent = False  # наша ошибка (база перезапускалась), Яндекс ни при чем: паузы нет (Issue #1777)
                 if recent and last.status == "error" and self._renewed_after(db, last.attempted_at):
                     recent = False  # после сбоя клиент заново подключил Яндекс: читаем сразу (решение 805, (6))
                     self.counts["renewed"] += 1
@@ -809,38 +814,75 @@ class ClientRun:
                 self.counts["sitemap_" + why] += 1
                 if action != "submit":
                     return
-                if service_hold.is_held(db, self.client_id):  # чтение разрешено и на легкой ступени, запись нет
-                    self.counts["sitemap_hold"] += 1
+                blocked = self._blocked(db)
+                if blocked not in (None, "permission_missing"):  # без права на запись списки прочитать можно
+                    self.counts["sitemap_" + blocked] += 1
                     return
-                if restore_guard.outbound_block(db) is not None:  # база из копии: доступ могли отозвать после нее
-                    self.counts["sitemap_restore_hold"] += 1
-                    return
-                self.token()
-                conn = conns.get(db, self.client_id)
-                # пока шел прогон, Яндекс отключили или подключили другой аккаунт: согласие там уже не к нашему токену
-                if (conn is None or conn.status != "active"
-                        or wq.generation(db, self.client_id) != self._issued):
-                    self.counts["sitemap_connection_changed"] += 1
-                    return
-                if not sm.may_send(conn):
-                    sm.mark_permission_missing(db, row)
-                    self.counts["sitemap_permission_missing"] += 1
+            if self._known(found.url):
+                with self.factory() as db:
+                    sm.finish(db, self.client_id, "known", found.digest)
+                    db.commit()
+                return
+            with self.factory() as db:  # пока читали списки, доступ могли отозвать: проверяем прямо перед записью
+                blocked = self._blocked(db)
+                if blocked is not None:
+                    self.counts["sitemap_" + blocked] += 1
+                    if blocked == "permission_missing":
+                        sm.mark_permission_missing(db, db.get(WmSync, self.client_id))
                     return
                 if not sm.claim(db, self.client_id, at):
                     self.counts["sitemap_daily_limit"] += 1
                     return
-            self._submit(found, why, at)
+            self._submit(found, why)
 
-    def _submit(self, found: sm.Sitemap, why: str, at: datetime) -> None:
+    def _blocked(self, db: Session) -> str | None:
+        """Почему сейчас нельзя писать в Вебмастер клиента (хвост счетчика sitemap_*); None: можно."""
+        if service_hold.is_held(db, self.client_id):  # чтение разрешено и на легкой ступени, запись нет
+            return "hold"
+        if restore_guard.outbound_block(db) is not None:  # база из копии: доступ могли отозвать после нее
+            return "restore_hold"
+        self.token()
+        conn = conns.get(db, self.client_id)
+        # пока шел прогон, Яндекс отключили или подключили другой аккаунт: согласие там уже не к нашему токену
+        if conn is None or conn.status != "active" or wq.generation(db, self.client_id) != self._issued:
+            return "connection_changed"
+        return None if sm.may_send(conn) else "permission_missing"
+
+    def _known(self, url: str) -> bool:
+        """Знает ли Вебмастер эту карту (чтение списков, в аккаунте клиента ничего не меняется). Сбой чтения списка не
+        ответ «нет»: он виден счетчиком, карта отправляется как раньше. 429 и отвергнутый токен останавливают клиента,
+        состояние отправки и суточный предел при этом не трогаются: мы ничего не отправляли."""
+        for tail, name in (("user-added-sitemaps", "added"), ("sitemaps", "found")):
+            self.budget.check()
+            try:
+                if self.api.webmaster_sitemap_listed(self.token(), self.host_id, tail, url):
+                    self.counts["sitemap_known_" + name] += 1
+                    return True
+            except ApiError as e:
+                code = self._refusal(e)
+                self.counts["sitemap_list_" + code] += 1
+                self._reply("sitemap_list", e)
+                if code == "rate_limited":
+                    self._hold(e.retry_after)
+                if code in ("rate_limited", "token_rejected"):
+                    self._stop = code
+                    raise Stop(self._stop) from None
+        return False
+
+    @staticmethod
+    def _refusal(e: ApiError) -> str:
+        """Код сбоя. Яндекс ответил отказом: это не «не отвечает», и ждать его восстановления незачем."""
+        if e.code == "unavailable" and e.status is not None and e.status < 500:
+            return "error"
+        return CODE_MAP.get(e.code, "error")
+
+    def _submit(self, found: sm.Sitemap, why: str) -> None:
         status, wait = "ok", None
         try:
             self.api.webmaster_submit_sitemap(self.token(), self.host_id, found.url)
         except ApiError as e:
-            status = CODE_MAP.get(e.code, "error")
+            status = self._refusal(e)
             wait = e.retry_after if e.code == "rate_limited" else None
-            # Яндекс ответил отказом: это не «не отвечает», и ждать его восстановления незачем
-            if e.code == "unavailable" and e.status is not None and e.status < 500:
-                status = "error"
             self._detail("sitemap_submit_" + status, e)
             self._reply("sitemap_submit", e)
         with self.factory() as db:
@@ -858,8 +900,9 @@ class ClientRun:
             raise Stop(self._stop)
 
     def _reply(self, prefix: str, e: ApiError) -> None:
-        """Чем ответил Яндекс на отправку: счетчики «<префикс>_http_<слово>» и «<префикс>_code_<код ошибки>», без
-        значений и тел ответов. Нет статуса у unavailable: ответа не было (сеть, тайм-аут)."""
+        """Чем ответил Яндекс на отправку или чтение списка карт: счетчики «<префикс>_http_<слово>» и
+        «<префикс>_code_<код ошибки>», без значений и тел ответов. Нет статуса у unavailable: ответа не было
+        (сеть, тайм-аут)."""
         if e.status is not None:
             word = HTTP_WORDS.get(e.status) or {3: "redirect", 5: "server"}.get(e.status // 100, "other")
             self.counts[prefix + "_http_" + word] += 1
@@ -1070,26 +1113,18 @@ def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=Fal
         counts.update(skipped(db, only_slug))
     started = time.monotonic()
     stop_at = deadline if deadline is not None else started + RUN_DEADLINE
-    for n, (client_id, host_id, url) in enumerate(todo):
-        if time.monotonic() > stop_at:
-            counts["not_checked"] = len(todo) - n
-            break
+    where = {client_id: (host_id, url) for client_id, host_id, url in todo}
+
+    def collect(client_id) -> None:
         if service_hold.held_in(factory, client_id, service_hold.FULL):  # полная ступень остановки (#627): сбора нет
             counts["service_hold"] += 1
-            continue
-        try:
-            budget = Budget(CLIENT_LIMIT, hard_stop)
-            ClientRun(factory, gateway, api, fetch, client_id, host_id, url, clock, counts, force, budget).run()
-        except crypto.KeyUnavailable:
-            counts["key_unavailable"] += 1
-            log.error("Ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен")
-            break
-        except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
-            counts["error"] += 1
-            log.error("Вебмастер, клиент %s: ошибка %s", client_id, type(e).__name__)
-        finally:
-            getattr(api, "forget_tokens", lambda: None)()
+            return
+        budget = Budget(CLIENT_LIMIT, hard_stop)
+        ClientRun(factory, gateway, api, fetch, client_id, *where[client_id], clock, counts, force, budget).run()
         counts["clients"] += 1
+
+    each_client(list(where), stop_at, counts, collect, log, "Вебмастер, клиент %(client)s: ошибка %(error)s",
+                "Ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен", (gateway, api), factory=factory)
     return counts
 
 
@@ -1116,7 +1151,8 @@ def failed(counts: Counter) -> bool:
     """Сбой у нас или прогон не дошел до всех клиентов (429, отказ Яндекса и «нужно действие» сбоем не считаются).
     Клиент, не уложившийся в свой предел времени, тоже сбой прогона: у него есть недособранное (Issue #523). Сбой
     записи снимка wm_snapshot (details_store_error) тоже: иначе снимок молча переставал бы обновляться."""
-    return bool(counts["key_unavailable"] or counts["error"] or counts["not_checked"] or counts["client_timeout"]
+    return bool(counts["key_unavailable"] or counts["error"] or counts["client_failed"]
+                or counts["not_collected"] or counts["client_timeout"]
                 or counts["details_store_error"])  # снимок Вебмастера не записался: это наш сбой (приемка PR 1043)
 
 

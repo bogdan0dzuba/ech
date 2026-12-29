@@ -64,6 +64,7 @@ import {
   type TrafficLeads,
   type LeadGoalsList,
   type SiteHealth,
+  type IndexStop,
   type SiteGroup,
   type SiteOff,
   type SiteService,
@@ -110,6 +111,8 @@ import {
   type PackageEvent,
   type PackageView,
   type ServicePlan,
+  type PlanChannel,
+  type PlanChannelState,
   type PlanStage,
   type StrategyPageIndex,
   type StrategyPlanItem,
@@ -137,13 +140,18 @@ import {
   type RepoAccessCheck,
   type RepoFormatProposal,
   type PublishConnection,
+  type ReleaseStop,
   type PublishConnectionCheck,
   type PublishHandoff,
   type RepoAccessInput,
   type TelegramAccess,
   type TelegramConfirm,
   type TelegramPending,
+  type DzenCheck,
+  type DzenSetup,
+  type DzenSteps,
   type DzenAccess,
+  type DzenAvatar, DzenFeed,
   type ThreadsAccess,
   type ThreadsAppState,
   type AiProbeLaunch,
@@ -228,6 +236,8 @@ import {
   type AiKeyList,
   type AiKeyPatch,
   type ArticleDetail,
+  type ChannelSignatures,
+  type DraftRewriteState,
   type ArticleSummary, AutoAccept,
   type ManualState,
   type ManualText,
@@ -259,6 +269,7 @@ import {
   type NotifyBotWebhook,
   type BankCode,
   type BankIncome,
+  type BankPick,
   type TeamAlertChat,
   type TeamAlertCode,
   type NotifyChat,
@@ -430,7 +441,17 @@ export function normalizeProjectList(raw: unknown): ProjectList {
 }
 
 const SITE_GROUPS: SiteGroup[] = ["act", "wait", "run", "stopped"];
+const DZEN_ASKS = ["dzen_tag", "dzen_ready", "dzen_down"] as const;
+const CONNECTION_NOTES = ["no_visits", "stale", "silent", ...DZEN_ASKS] as const;
 const SERVICE_STATES: SiteServiceState[] = ["on", "wait", "act", "off", "unknown"];
+
+const INDEX_WHY: IndexStop["why"][] = ["share", "recent", "both", "low", "unchecked", "stale", "no_data"];
+
+/** Почему держит Google (next.index). Незнакомая причина: поля нет, экран говорит общими словами. */
+function indexStop(raw: unknown): IndexStop | null {
+  const o = asObj(raw ?? {}), why = INDEX_WHY.find((w) => w === o.why);
+  return why ? { why, checking: o.checking === true, needs_google: o.needs_google === true, starts_itself: o.starts_itself === true, next_check: str(o.next_check) || null, then_merge: o.then_merge === true } : null;
+}
 
 /** Сводка по сайтам. Незнакомое состояние сервиса это «нет данных», строка без известной группы не показывается. */
 export function normalizeSites(raw: unknown): SiteSummary[] {
@@ -442,12 +463,12 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
     const r = asObj(row), next = asObj(r.next), services = asObj(r.services), articles = asObj(r.articles);
     const report = r.report ? asObj(r.report) : null;
     const plan = asObj(r.package ?? {}), visits = asObj(r.visits ?? {}), days = num(plan.days_left), seen = num(visits.count);
-    const group = SITE_GROUPS.find((g) => g === r.group);
+    const group = SITE_GROUPS.find((g) => g === r.group), index = indexStop(next.index);
     if (!group || !str(r.id)) return [];
     const state = (key: SiteService) => SERVICE_STATES.find((s) => s === services[key]) ?? "unknown";
     return [{
       id: str(r.id), group,
-      next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null, date: str(next.date) || null },
+      next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null, date: str(next.date) || null, ...(index ? { index } : {}) },
       package: str(plan.title) && str(plan.ends_on) && days !== null
         ? { title: str(plan.title), kind: plan.kind === "trial" || plan.kind === "free" ? plan.kind : "paid", started_on: str(plan.started_on), ends_on: str(plan.ends_on), days_left: days, renew: plan.renew === true, ...(plan.awaits_first_article === true ? { awaits_first_article: true } : {}) }
         : null,
@@ -470,7 +491,7 @@ export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
     return key ? [{
       key, state: SERVICE_STATES.find((s) => s === r.state) ?? "unknown", name: strOrNull(r.name), kind: strOrNull(r.kind),
       checked_at: strOrNull(r.checked_at), checked: r.checked === "data" || r.checked === "access" ? r.checked : null,
-      note: r.note === "no_visits" || r.note === "stale" || r.note === "silent" ? r.note : null, optional: r.optional === true,
+      note: CONNECTION_NOTES.find((n) => n === r.note) ?? null, optional: r.optional === true,
       url: httpUrl(r.url), autopost: typeof r.autopost === "boolean" ? r.autopost : null,
     }] : [];
   });
@@ -2185,7 +2206,7 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
     missed_since: strOrNull(r.missed_since),
     accounts: (Array.isArray(r.accounts) ? r.accounts : []).map((x) => {
       const a = asObj(x);
-      return { key: strOrNull(a.key) ?? "", name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error), picked: a.picked !== false };
+      return { key: strOrNull(a.key) ?? "", name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error), picked: a.picked !== false, shown: (a.shown ?? a.picked) !== false, notify: (a.notify ?? a.picked) !== false };
     }),
     ...(checked ? { checked: { incomes: Number(checked.incomes) || 0, unclear: Number(checked.unclear) || 0, shape: strOrNull(checked.shape) ?? "" } } : {}),
     ...(r.chat_dropped === true ? { chat_dropped: true } : {}),
@@ -2227,7 +2248,47 @@ export function normalizeTeamAlertCode(raw: unknown): TeamAlertCode {
 /** Канал в Дзене: адрес уходит в href, поэтому только https://dzen.ru/. */
 export function normalizeDzen(raw: unknown): DzenAccess {
   const r = asObj(raw);
-  return { url: typeof r.url === "string" && r.url.startsWith("https://dzen.ru/") ? r.url : null, telegram: strOrNull(r.telegram) };
+  return { url: typeof r.url === "string" && r.url.startsWith("https://dzen.ru/") ? r.url : null, telegram: strOrNull(r.telegram), setup: normalizeDzenSetup(r.setup ?? {}), ...(r.check ? { check: normalizeDzenCheck(r.check) } : {}) };
+}
+
+function normalizeDzenSetup(raw: unknown): DzenSetup {
+  const r = asObj(raw);
+  return {
+    site: strOrNull(r.site), via: r.via === "blog" || r.via === "plugin" || r.via === "manual" ? r.via : null,
+    tag: strOrNull(r.tag), tag_seen_at: strOrNull(r.tag_seen_at), site_confirmed: r.site_confirmed === true,
+    subscribers: typeof r.subscribers === "number" ? r.subscribers : null,
+    status: r.status === "sent" || r.status === "accepted" || r.status === "rejected" ? r.status : null, status_at: strOrNull(r.status_at),
+    ask: DZEN_ASKS.find((a) => a === r.ask) ?? null,
+  };
+}
+
+function normalizeDzenCheck(raw: unknown): DzenCheck {
+  const r = asObj(raw);
+  return {
+    found: r.found === "seen" || r.found === "absent" ? r.found : "no_data",
+    problem: r.problem === "no_plugin" || r.problem === "no_access" || r.problem === "paused" || r.problem === "forbidden" || r.problem === "failed" || r.problem === "busy" ? r.problem : null,
+  };
+}
+
+const FEED_STATES: DzenFeed["state"][] = ["ok", "blog_wait", "not_found", "broken", "no_data", "no_site", "cyrillic"];
+/** Лента для Дзена. Незнакомое состояние это «нет данных»: на нем заявку не предлагаем. Адрес уходит в href. */
+export function normalizeDzenFeed(raw: unknown): DzenFeed {
+  const r = asObj(raw), need = asObj(r.need);
+  const n = (v: unknown, other: number) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : other);
+  const state = FEED_STATES.find((s) => s === r.state) ?? "no_data";
+  const feed = typeof r.feed === "string" && r.feed.startsWith("https://") && URL.canParse(r.feed) ? r.feed : null;
+  return {
+    feed, managed: r.managed === true, plugin: r.plugin === true, state, items: n(r.items, 0), recent: n(r.recent, 0), bad: n(r.bad, 0),
+    ready: r.ready === true && state === "ok" && feed !== null,
+    need: { items: n(need.items, 10), recent: n(need.recent, 3), subscribers: n(need.subscribers, 10) },
+  };
+}
+
+/** Чужой адрес вместо картинки на экран не пускаем. */
+export function normalizeDzenAvatar(raw: unknown): DzenAvatar {
+  const r = asObj(raw);
+  if (typeof r.image !== "string" || !r.image.startsWith("data:image/png;base64,")) throw new ApiRequestError("bad_response", 200);
+  return { image: r.image, source: r.source === "site" ? "site" : "letters" };
 }
 
 export function normalizeThreadsApp(raw: unknown): ThreadsAppState {
@@ -2488,6 +2549,7 @@ const nonNeg = (v: unknown): number | null => {
   return n === null || n < 0 ? null : n;
 };
 
+const RELEASE_STOPS: ReleaseStop[] = ["held", "paused", "place", "setup", "index", "publisher", "merge"];
 const QUEUE_STATES = ["scheduled", "awaiting_merge", "in_progress"] as const;
 
 /** Сводка Главной (решение 880). Неизвестное или битое поле это null («нет данных»), а не ноль. */
@@ -2538,7 +2600,7 @@ export function normalizeHomeResults(raw: unknown, period: MetricPeriod): HomeRe
       month,
       package: pl.package === true,
       queue: (Array.isArray(pl.queue) ? pl.queue : []).filter(isRec).flatMap((q) =>
-        typeof q.title === "string" ? [{ title: q.title, state: QUEUE_STATES.find((s) => s === q.state) ?? "in_progress", after: strOrNull(q.after), ...(q.waits_numbers === true ? { waits_numbers: true } : {}) }] : []),
+        typeof q.title === "string" ? [{ title: q.title, state: QUEUE_STATES.find((s) => s === q.state) ?? "in_progress", after: strOrNull(q.after), ...(q.waits_numbers === true ? { waits_numbers: true } : {}), ...(RELEASE_STOPS.includes(q.stopped as ReleaseStop) ? { stopped: q.stopped as ReleaseStop } : {}) }] : []),
       queue_total: nonNeg(pl.queue_total) ?? 0,
       revising: nonNeg(pl.revising) ?? 0,
       edits_waiting: nonNeg(pl.edits_waiting) ?? 0,
@@ -2828,9 +2890,10 @@ export function normalizePageWatch(raw: unknown): PageWatch {
   return {
     enabled: r.enabled,
     starts_itself: r.starts_itself === true,
-    problems: recs(r.problems).filter((p) => (p.engine === "google" || p.engine === "yandex") && str(p.title)).map((p) => ({
+    problems: recs(r.problems).filter((p) => ["google", "yandex", "site"].includes(str(p.engine)) && str(p.title)).map((p) => ({
       engine: p.engine as SearchProblem["engine"], code: str(p.code), title: str(p.title), text: str(p.text), pages: finiteOrNull(p.pages),
       since: strOrNull(p.since), seen: strOrNull(p.seen),
+      links: recs(p.links).map((l) => ({ page: str(l.page), to: (Array.isArray(l.to) ? l.to : []).filter((u): u is string => typeof u === "string") })).filter((l) => l.page && l.to.length),
     })),
     not_ready: strOrNull(r.not_ready),
     run: { at: strOrNull(run.at), status: runStatus, error: strOrNull(run.error) },
@@ -2935,7 +2998,7 @@ export function normalizePageMerge(raw: unknown): PageMergeState {
     items: recs(r.items).filter((i) => httpUrl(i.url) && typeof i.id === "string" && (i.target === null || httpUrl(i.target)) && PAGE_MERGE_STATUSES.includes(i.status as PageMergeStatus)).map((i): PageMergeItem => ({
       id: str(i.id), batch: strOrNull(i.batch), url: str(i.url), title: str(i.title), target: strOrNull(i.target), target_title: strOrNull(i.target_title),
       section: strOrNull(i.section), has_section: i.has_section === true, status: i.status as PageMergeStatus, error: strOrNull(i.error),
-      info: isRec(i.info) ? { words: finiteOrNull(i.info.words) ?? 0, heads: Array.isArray(i.info.heads) ? i.info.heads.filter((h): h is string => typeof h === "string") : [], visited: typeof i.info.visited === "boolean" ? i.info.visited : null, old_redirects: (["yes", "no", "unknown"] as const).find((v) => v === (i.info as Record<string, unknown>).old_redirects) ?? null } : null,
+      info: isRec(i.info) ? { words: finiteOrNull(i.info.words) ?? 0, heads: Array.isArray(i.info.heads) ? i.info.heads.filter((h): h is string => typeof h === "string") : [], visited: typeof i.info.visited === "boolean" ? i.info.visited : null, old_redirects: (["yes", "no", "unknown"] as const).find((v) => v === (i.info as Record<string, unknown>).old_redirects) ?? null, linked_from: finiteOrNull(i.info.linked_from) } : null,
       preview_sha: str(i.preview_sha), expires_at: strOrNull(i.expires_at), approved_at: strOrNull(i.approved_at), verified_at: strOrNull(i.verified_at), can_rollback: i.can_rollback === true,
     })),
     batches: recs(r.batches).filter((b) => typeof b.id === "string" && MERGE_BATCH_STATUSES.includes(b.status as PageMergeBatch["status"])).map((b): PageMergeBatch => ({
@@ -2993,6 +3056,7 @@ function contributionBlock(v: unknown): ContributionBlock | null {
     site: ok ? nonNegMap(v.site) : {},
     share: ok ? shareMap(v.share) : {},
     ...(v.leads_reason === "not_chosen" || v.leads_reason === "no_data" ? { leads_reason: v.leads_reason } : {}),
+    ...(ok && isRec(v.unnamed) ? { unnamed: Object.fromEntries(Object.entries(nonNegMap(v.unnamed)).filter((e): e is [string, number] => e[1] !== null)) } : {}),
     ...(v.days_missing !== undefined ? { days_missing: nonNegOrNull(v.days_missing) } : {}),
     ...(typeof v.zero_days === "number" && Number.isInteger(v.zero_days) && v.zero_days >= 0 ? { zero_days: v.zero_days } : {}),
   };
@@ -3400,6 +3464,14 @@ function pageIndex(raw: unknown): StrategyPageIndex | null {
     lost: count(o.lost), cut: o.cut === true };
 }
 
+const PLAN_CHANNEL: PlanChannelState[] = ["out", "approved", "waits", "auto", "sent", "failed"];
+
+/** Метки каналов: незнакомое состояние пропускаем, а не выдаем за «выйдет само». */
+function planChannels(raw: unknown): PlanChannel[] {
+  return (Array.isArray(raw) ? raw : []).filter((c): c is Record<string, unknown> => !!c && typeof c === "object").filter((c) => str(c.channel) && PLAN_CHANNEL.includes(c.state as PlanChannelState))
+    .map((c) => ({ channel: str(c.channel), state: c.state as PlanChannelState, to_dzen: c.to_dzen === true }));
+}
+
 const PLAN_STAGES: PlanStage[] = ["topic", "queued", "preparing", "review", "revision", "approved", "awaiting", "problem", "published", "rejected", "withdrawn", "page_update"];
 
 /** Плановые даты и этапы тем (приоритет 3 владельца 18.12.2026). Нет блока или он битый: null, экран показывает план без дат («нет данных»).
@@ -3415,7 +3487,7 @@ function planView(raw: unknown): StrategyPlanView | null {
     const i = x as Record<string, unknown>;
     if (!PLAN_STAGES.includes(i.stage as PlanStage) || !str(i.key)) continue;
     const kind = i.date_kind === "plan" || i.date_kind === "article" || i.date_kind === "published" ? i.date_kind : null;
-    items.push({ key: str(i.key), stage: i.stage as PlanStage, date: kind ? strOrNull(i.date) : null, date_kind: kind, late: i.late === true, article_id: strOrNull(i.article_id), url: strOrNull(i.url) });
+    items.push({ key: str(i.key), stage: i.stage as PlanStage, date: kind ? strOrNull(i.date) : null, date_kind: kind, late: i.late === true, article_id: strOrNull(i.article_id), url: strOrNull(i.url), needs_client: i.needs_client === true, title: strOrNull(i.title), channels: planChannels(i.channels) });
   }
   return {
     schedule: {
@@ -3743,6 +3815,8 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
     .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x) && typeof x.query === "string" && num(x.shows) !== null)
     .map((x) => ({ query: x.query as string, shows: num(x.shows) as number, clicks: num(x.clicks), position: num(x.position) }));
   const status = r.status === "ok" || r.status === "empty" || r.status === "error" ? r.status : "no_data";
+  const sent = r.sent && typeof r.sent === "object" && !Array.isArray(r.sent) ? asObj(r.sent) : {};
+  const count = num(sent.count);
   return {
     status,
     reason: strOrNull(r.reason),
@@ -3756,6 +3830,7 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
     enabled: r.enabled === true,
     rows,
     candidates: normalizeWebmasterCandidates(r.candidates),
+    sent: count === null || typeof sent.at !== "string" ? null : { count, at: sent.at },
   };
 }
 
@@ -4673,15 +4748,25 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return { disconnected: r.disconnected === true };
     },
     getVkAccess: async () => normalizeVk(await must<unknown>("GET", "/api/connections/vk")),
+    saveDzenTag: async (tag, site) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen/tag", { tag, site })),
+    checkDzenTag: async () => normalizeDzen(await must<unknown>("POST", "/api/connections/dzen/tag/check")),
+    saveDzenSteps: async (steps: DzenSteps) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen/steps", steps)),
     getDzenAccess: async () => normalizeDzen(await must<unknown>("GET", "/api/connections/dzen")),
     saveDzenAccess: async (url: string) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen", { url })),
     removeDzenAccess: async () => normalizeDzen(await must<unknown>("DELETE", "/api/connections/dzen")),
+    getDzenFeed: async () => normalizeDzenFeed(await must<unknown>("GET", "/api/connections/dzen/feed")),
+    getDzenAvatar: async () => normalizeDzenAvatar(await must<unknown>("GET", "/api/connections/dzen/avatar")),
     getThreadsAccess: async () => normalizeThreads(await must<unknown>("GET", "/api/connections/threads")),
     startThreads: async (consent_version: string) => threadsUrl(await must<unknown>("POST", "/api/connections/threads/start", { consent: true, consent_version })),
     checkThreadsAccess: async () => normalizeThreads(await must<unknown>("POST", "/api/connections/threads/check")),
     setThreadsAutopost: async (enabled: boolean) => normalizeThreads(await must<unknown>("PUT", "/api/connections/threads/autopost", { enabled })),
     disconnectThreads: async (expected) => ({ disconnected: asObj(await must<unknown>("DELETE", ifShown("/api/connections/threads", expected))).disconnected === true }),
     connectVk: async (input: VkConnect) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk", input)),
+    findVkPage: async (address: string) => {
+      const r = asObj(await must<unknown>("POST", "/api/connections/vk/page", { address }));
+      const url = typeof r.url === "string" && /^https:\/\/vk\.ru\/club[0-9]+\?act=tokens$/.test(r.url) ? r.url : null;
+      return { url, problem: url ? null : r.problem === "not_group" || r.problem === "bad_address" ? r.problem : "unknown" };
+    },
     checkVkAccess: async () => normalizeVk(await must<unknown>("POST", "/api/connections/vk/check")),
     setVkAutopost: async (enabled: boolean) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk/autopost", { enabled })),
     disconnectVk: async (expected) => ({ disconnected: asObj(await must<unknown>("DELETE", ifShown("/api/connections/vk", expected))).disconnected === true }),
@@ -4718,6 +4803,25 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
     declineAnnouncement: (id: string, channel: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/decline`),
+    setAnnouncementCall: (id: string, channel: string, body: { text: string; every: boolean; by_rule?: boolean }) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/call`, body),
+    getSignatures: async () => (await must<{ channels: ChannelSignatures[] }>("GET", "/api/signatures")).channels,
+    saveSignature: async (channel: string, body: { id: string | null; name: string; text: string; every: number }) => (await must<{ channels: ChannelSignatures[] }>("PUT", `/api/signatures/${encodeURIComponent(channel)}`, body)).channels,
+    stopSignature: async (channel: string) => (await must<{ channels: ChannelSignatures[] }>("DELETE", `/api/signatures/${encodeURIComponent(channel)}/rule`)).channels,
+    deleteSignature: async (channel: string, id: string) => (await must<{ channels: ChannelSignatures[] }>("DELETE", `/api/signatures/${encodeURIComponent(channel)}/${encodeURIComponent(id)}`)).channels,
+    checkAsk: (id: string, channel: string, ask: string) => must<{ words: string[]; refused: boolean }>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/ask-check`, { ask }),
+    keepDraft: (id: string, channel: string, sha: string) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/keep`, { sha }),
+    rewriteDraft: (id: string, channel: string, ask: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/rewrite`, { ask }),
+    setDraftVersion: (id: string, channel: string, version: string) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/version`, { id: version }),
+    approveDraft: (id: string, channel: string, body: { sha: string; on: boolean }) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/approve`, body),
+    drawPicture: (id: string, channel: string, seen: { style: string; scene: string }) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/picture`, seen),
+    savePicturePrompt: (id: string, channel: string, body: { style: string; scene: string; template: string | null; default: boolean | null }) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/picture-prompt`, body),
+    setPicture: (id: string, channel: string, picture: string | null) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/picture`, { id: picture }),
+    getPostPicture: async (id: string, picture: string) => {
+      const res = await raw("GET", `/api/articles/${encodeURIComponent(id)}/pictures/${encodeURIComponent(picture)}`);
+      return res.blob();
+    },
+    savePictureTemplate: (id: string, body: { name: string; text: string }) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/picture-templates`, body),
+    deletePictureTemplate: (id: string, template: string) => must<ArticleDetail>("DELETE", `/api/articles/${encodeURIComponent(id)}/picture-templates/${encodeURIComponent(template)}`),
     repostAnnouncement: (id: string, channel: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/repost`),
     getManualState: (articleId: string) => must<ManualState>("GET", `/api/articles/${encodeURIComponent(articleId)}/manual`),
     takeManual: async (articleId: string, channel: string) => {
@@ -4770,6 +4874,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setThreadsApp: async (app_id: string, secret: string) => normalizeThreadsApp(await must<unknown>("PUT", "/api/admin/threads-app", { app_id, secret })),
     removeThreadsApp: async () => normalizeThreadsApp(await must<unknown>("DELETE", "/api/admin/threads-app")),
     getEngineState: () => must<EngineState>("GET", "/api/admin/engine"),
+    getDraftRewrite: () => must<DraftRewriteState>("GET", "/api/admin/draft-rewrite"),
+    setDraftRewrite: (enabled: boolean) => must<DraftRewriteState>("PUT", "/api/admin/draft-rewrite", { enabled }),
+    setDraftPictures: (enabled: boolean) => must<DraftRewriteState>("PUT", "/api/admin/draft-rewrite/pictures", { enabled }),
     getVkKey: async () => normalizeVkKey(await must<unknown>("GET", "/api/admin/vk-key")),
     setVkKey: async (key: string) => normalizeVkKey(await must<unknown>("PUT", "/api/admin/vk-key", { key })),
     removeVkKey: async () => normalizeVkKey(await must<unknown>("DELETE", "/api/admin/vk-key")),
@@ -4791,7 +4898,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBankIncome: async () => normalizeBankIncome(await must<unknown>("GET", "/api/admin/bank-income")),
     setBankToken: async (token: string) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/token", { token })),
     setBankShowPayer: async (on: boolean) => normalizeBankIncome(await must<unknown>("PATCH", "/api/admin/bank-income", { show_payer: on })),
-    setBankAccounts: async (keys: string[]) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/accounts", { keys })),
+    setBankAccounts: async ({ keys, show, notify }: BankPick) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/accounts", { keys, show, notify })),
     issueBankCode: async () => normalizeBankCode(await must<unknown>("POST", "/api/admin/bank-income/code")),
     setBankTopic: async (link: string) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/topic", { link })),
     testBankChat: async () => ({ sent: asObj(await must<unknown>("POST", "/api/admin/bank-income/test")).sent === true }),

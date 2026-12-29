@@ -39,14 +39,14 @@ import socket
 import ssl
 import time
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 import httpcore
 import httpx
 
-from . import media, wp_sections
+from . import media, page_call, wp_sections
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -503,6 +503,8 @@ class WordPressAdapter:
             html = media.substitute(article.html, {n: urls[n] for n in inline if n in urls})
             cover = next((i for i in article.images if i.role == media.COVER), None)
             featured = files[cover.name][0] if cover is not None else None
+        call = article.call if article.call and (not article.feed or self._hides_call()) else ""
+        html += page_call.for_wordpress(call, article.feed_call)
         body = {"title": article.title, "slug": article.slug, "status": "publish", "content": marker + "\n" + html}
         if featured is not None:
             body["featured_media"] = featured
@@ -522,7 +524,17 @@ class WordPressAdapter:
             self._verify_images(post, featured, [urls[n] for n in inline if n in urls])
         if article.section_id is not None:
             self._verify_section(post, article.section_id, raw)
-        return post
+        return replace(post, call_dropped=bool(article.call and not call))
+
+    def _hides_call(self) -> bool:
+        """Плагин на сайте уберет подпись сайта из ленты Дзена (с версии 1.8.0). Не ответил, старый, нет его: False."""
+        try:
+            status, _, raw = self._request("GET", CONNECT_ROUTE, api=CONNECT_API, max_body=SMALL_BODY,
+                                           deadline=self._clock() + SECTION_DEADLINE)
+        except Exception:  # noqa: BLE001 - статья важнее подписи: выйдет без нее
+            return False
+        data = _safe_json(raw) if status == 200 else None
+        return isinstance(data, dict) and data.get("plugin") == "echo-ai-connect" and data.get("hides_call") is True
 
     # --- раздел (рубрика) для статей -------------------------------------------------------------------------------
 
@@ -957,6 +969,23 @@ class WordPressAdapter:
         if status == 409:
             raise EditError("conflict")
         return _connect_view(_edit_json(status, raw, write=True), write=True)
+
+    def dzen_tag_write(self, line, deadline=None):
+        """Метатег Дзена на главной через плагин Echo AI (1.7.0). Повтор безопасен: значение одно. Возвращает строку,
+        которую плагин записал. EditError not_found: плагина нет или он старше."""
+        err = None
+        try:
+            deadline = self._clock() + 30 if deadline is None else deadline  # ответа ждет человек у экрана
+            status, _, raw = self._request("POST", "/dzen", api=CONNECT_API, deadline=deadline, max_body=SMALL_BODY,
+                                           payload={"tag": line})
+        except Exception as e:  # без цепочки: в исключении запрос с паролем
+            err = _edit_net_error(e, write=True)
+        if err is not None:
+            raise err
+        data = _edit_json(status, raw, write=True)
+        if not isinstance(data, dict) or not isinstance(data.get("tag"), str):
+            raise EditError("unexpected", sent=True)
+        return data["tag"]
 
     # --- пароль приложения: подтверждение и отзыв (решение 76) ---------------------------------------------------
 

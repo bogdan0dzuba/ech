@@ -15,7 +15,7 @@ from echo_api import crypto, service_hold, shown_version, threads_app
 from echo_api import threads_access as threads
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, current, owner
-from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
+from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.route_tools import reply
@@ -87,15 +87,17 @@ def start(body: StartBody, cur: Current = Depends(owner), db: Session = Depends(
     except y.OAuthError:
         return _error("oauth_failed", 503)
     response = reply({"url": authorize_url(app.app_id, redirect_uri(settings), state)})
-    put_cookie(response, NONCE_COOKIE, nonce, settings, OAUTH_PATH, y.STATE_TTL)
+    put_cookie(response, nonce_cookie(NONCE_COOKIE, str(cur.client.id)), nonce, settings, OAUTH_PATH, y.STATE_TTL)
     return response
 
 
 @router.get(threads_app.CALLBACK)
 def callback(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
              api: ThreadsApi = Depends(get_threads_api)):
+    ref = _peek_ref(request.query_params.get("state", "")) or ""
+    name = nonce_cookie(NONCE_COOKIE, ref.removeprefix(REF_PREFIX).partition("|")[0])
     try:
-        error = _finish(request, db, settings, api)
+        error = _finish(request, request.cookies.get(name, ""), db, settings, api)
     except threads.ConnectError as e:
         db.rollback()
         error = e.code
@@ -106,11 +108,11 @@ def callback(request: Request, db: Session = Depends(get_db), settings: Settings
     url = settings.app_origin + "/connect?" + urlencode({"threads": error or "ok"}) + "#threads"
     response = RedirectResponse(url, status_code=302)
     response.headers["Cache-Control"] = "no-store"
-    response.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
+    response.delete_cookie(name, path=OAUTH_PATH)
     return response
 
 
-def _finish(request: Request, db: Session, settings: Settings, api: ThreadsApi) -> str | None:
+def _finish(request: Request, nonce: str, db: Session, settings: Settings, api: ThreadsApi) -> str | None:
     """Причина отказа или None. Проект берем из state: тот, из которого человек нажал «Подключить»."""
     query = request.query_params
     if query.get("error") == "access_denied":
@@ -126,8 +128,7 @@ def _finish(request: Request, db: Session, settings: Settings, api: ThreadsApi) 
         return "oauth_failed"
     client = membership[0]
     try:
-        checked = y.check_state(y.state_key(), query.get("state", ""), request.cookies.get(NONCE_COOKIE, ""),
-                                str(session.id), svc.DbNonceStore(db))
+        checked = y.check_state(y.state_key(), query.get("state", ""), nonce, str(session.id), svc.DbNonceStore(db))
     except y.OAuthError:
         return "oauth_failed"
     code = query.get("code", "").removesuffix("#_")  # Threads дописывает к адресу «#_», в код он не входит

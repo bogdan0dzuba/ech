@@ -58,6 +58,7 @@ def write_scopes():
 STATISTICS_REF = "wm-stats|"  # режим подписан вместе с проектом и сессией
 STATISTICS_SCOPES = SCOPES  # кнопка статистики Вебмастера (решение 838): теперь тот же набор, что у подключения
 STATE_TTL = 600  # секунд; код авторизации живет 10 минут
+STATE_MAX = 4096  # наш state не длиннее 2 КБ и при самом длинном адресе сайта клиента
 _SENSITIVE_PARAMS = ('code', 'state', 'access_token', 'refresh_token', 'client_secret')  # сравнение без учета регистра
 
 
@@ -92,6 +93,16 @@ def _b64(raw):
 
 def _unb64(text):
     return base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
+
+
+def read_state(state):
+    """Содержимое state без проверки подписи: ее делает check_state. Длиннее STATE_MAX и негодное: ValueError."""
+    if len(state) > STATE_MAX:
+        raise ValueError('state')
+    try:
+        return json.loads(_unb64(state.split('.', 1)[0]))
+    except RecursionError:
+        raise ValueError('state') from None
 
 
 def state_key():
@@ -181,7 +192,7 @@ def check_state(state_key, state, cookie_nonce, session_id, store, now=None):
         body, sig = state.split('.', 1)
         if not hmac.compare_digest(sig, _sign(state_key, body)):
             raise ValueError
-        data = json.loads(_unb64(body))
+        data = read_state(state)
         if now > int(data['e']) or not cookie_nonce or not hmac.compare_digest(str(data['n']), cookie_nonce):
             raise ValueError
         if not hmac.compare_digest(str(data['s']), _session_hash(state_key, session_id)):
@@ -195,7 +206,7 @@ def check_state(state_key, state, cookie_nonce, session_id, store, now=None):
 
 def started_at(state):
     """Когда человек начал подключение. Только после check_state: подпись здесь не проверяется."""
-    data = json.loads(_unb64(state.split('.', 1)[0]))
+    data = read_state(state)
     # state, выданный до решения 1428, хранит только срок с точностью до секунды
     return datetime.fromtimestamp(data['t'] if 't' in data else data['e'] - STATE_TTL, UTC)
 

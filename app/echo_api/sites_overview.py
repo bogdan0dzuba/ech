@@ -33,6 +33,7 @@ from echo_api import (
     client_slug,
     company_profile_service,
     projects,
+    release_stop,
     service_hold,
     service_package,
     site_connections,
@@ -476,6 +477,9 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
             step = {**step, "reason": "google_missing"}
         elif step["code"] == "ok" and cid in unsettled:
             step = {**step, "reason": "google_choice"}
+        if step["code"] == "queue_stopped" and step.get("reason") == "index_share_hold" \
+                and release_stop.reason(db, client, now()) == "index":  # причина и день проверки, как в «Статьях»
+            step = {**step, "index": release_stop.index_detail(db, client, now())}
         if staff and step["code"] == "preparing":
             group, step = _stuck(db, client, info, count, cid in owned) or (group, step)
         renew = not own_limit and _renew(plan)

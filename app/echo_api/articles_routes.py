@@ -3,21 +3,28 @@ ArticleSummary, ArticleDetail и ArticleDecision в web/src/api/types.ts.
 
 Клиент берется из сессии, не из запроса: чужая статья отвечает так же, как несуществующая (404). Читают все участники
 клиента, решение принимает только владелец. Данных, которых нет в базе, не выдумываем: пустая дата публикации = null."""
+import logging
 import re
 import uuid
+from dataclasses import replace
 from html.parser import HTMLParser
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
 from echo_api import (
+    ai_gateway,
     alerts,
+    auth_service,
     client_progress,
+    client_seat,
+    dzen_setup,
     page_watch_gate,
+    release_stop,
     repo_access,
     service_activation,
     service_package,
@@ -27,7 +34,17 @@ from echo_api.api_routes import Current, current, decider, owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
 from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
-from echo_api.publishing import content, crosspost, service_publication
+from echo_api.publishing import (
+    channel_marks,
+    content,
+    crosspost,
+    page_call,
+    pictures,
+    post_calls,
+    rewrite,
+    rewrite_site,
+    service_publication,
+)
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
@@ -35,6 +52,7 @@ from echo_api.publishing.media import SCHEME as MEDIA_SCHEME
 from echo_api.telegram_publisher import OK, REJECTED, UNKNOWN_REPLY
 
 router = APIRouter(prefix="/api/articles")
+log = logging.getLogger("echo_api.articles")
 
 MAX_COMMENT = 2000
 _SPACES = re.compile(r"[\x00-\x20\x7f]")
@@ -280,7 +298,7 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
 
 
 def _summary(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
-             automatic: bool = False, waits_numbers: bool = False) -> dict:
+             automatic: bool = False, waits_numbers: bool = False, stopped: str | None = None) -> dict:
     published = site is not None and site.status == "published" and site.published_at is not None
     when = site.published_at if published else art.publish_after
     status = _status(art, site)
@@ -300,6 +318,9 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None,
         "auto_accept": automatic,
         # дата наступила, но перед первой статьей ждем числа сайта для исходного среза (решение 1313)
         "waits_numbers": waits_numbers,
+        # почему готовая статья сейчас не выйдет сама в назначенный день (release_stop); остальным null
+        "stopped": stopped if (automatic or art.status == "approved") and art.withdrawn_at is None
+        and release_stop.concerns(site) else None,
     }
 
 
@@ -316,11 +337,11 @@ def _media_blocks(art: Article, cover: ArticleMedia | None) -> tuple[list[dict],
 
 def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
             cover: ArticleMedia | None = None, automatic: bool = False, topic: str | None = None,
-            waits_numbers: bool = False) -> dict:
+            waits_numbers: bool = False, stopped: str | None = None) -> dict:
     status = _status(art, site)
     blocks, cover_json = _media_blocks(art, cover)
     return {
-        **_summary(art, site, target, repo, automatic, waits_numbers),
+        **_summary(art, site, target, repo, automatic, waits_numbers, stopped),
         "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
         "blocks": blocks,
         "cover": cover_json,
@@ -358,13 +379,37 @@ def _wait_numbers_ids(db: Session, client: Client, rows, auto: set) -> set:
     return held if held and client_progress.numbers_wait(db, client, t) else set()
 
 
+def _stopped_index(db: Session, client: Client, stopped: str | None) -> dict:
+    return {"stopped_index": release_stop.index_detail(db, client, now())} if stopped == "index" else {}
+
+
+def _to_dzen(db: Session, client: Client, art: Article, site) -> bool:
+    """Дзен возьмет статью лентой, когда она выйдет: то же правило, что у меток (channel_marks). Берет ли он страницы
+    под отрасли, зависит от сайта (dzen_setup.takes)."""
+    waits = site is None or site.status == "pending" and not site.maybe_posted and not site.restore_check
+    return waits and art.withdrawn_at is None and art.status in ("in_review", "approved") \
+        and dzen_setup.takes(db, client)[bool(art.segment)]
+
+
 def _card(db: Session, cur: Current, art: Article) -> dict:
     cid = cur.client.id
     site, automatic = _site_pub(db, art.id), _automatic(db, art)
     waits = bool(_wait_numbers_ids(db, cur.client, [(art, site)], {art.id} if automatic else set()))
-    return {**_detail(art, site, site_target(db, cid), _repo_name(db, cid), _cover(db, art),
-                      automatic, service_publication.topic(db, art), waits),
-            "announcements": crosspost.for_article(db, art, now())}
+    card = _detail(art, site, site_target(db, cid), _repo_name(db, cid), _cover(db, art),
+                   automatic, service_publication.topic(db, art), waits, release_stop.reason(db, cur.client, now()))
+    draft = rewrite_site.card(db, art, now())
+    if draft is not None and draft["offer"] is not None:
+        before = draft["offer"].pop("before")
+        draft["offer"] = {"title": rewrite_site.split(before)[0],
+                          "blocks": blocks_of(rewrite_site.page(db, art, before))}
+    return {**card, **_stopped_index(db, cur.client, card["stopped"]),
+            "site_draft": draft,
+            "site_calls": page_call.view(db, art, site),
+            "site_picture": pictures.site_card(db, art, now()),
+            "to_dzen": _to_dzen(db, cur.client, art, site),
+            "announcements": pictures.attach(db, art, rewrite.attach(
+                db, art, crosspost.for_article(db, art, now()), now()), now()),
+            "picture_templates": pictures.templates(db, cid)}
 
 
 def _article(db: Session, client_id, raw_id: str) -> Article | None:
@@ -389,7 +434,10 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
     # один раз на клиента, и только если есть статья, которой предстоит выйти
     target = site_target(db, cur.client.id) if auto or any(a.status == "approved" for a, _ in rows) else None
     waits = _wait_numbers_ids(db, cur.client, rows, auto)
-    return [_summary(a, p, target, repo, a.id in auto, a.id in waits) for a, p in rows]
+    stopped = release_stop.reason(db, cur.client, now()) if target is not None else None
+    out = [(_summary(a, p, target, repo, a.id in auto, a.id in waits, stopped), a.id) for a, p in rows]
+    marks = channel_marks.of(db, cur.client.id, [i for card, i in out if card["status"] != "published"], auto, now())
+    return [{**card, "channels": marks.get(i, [])} for card, i in out]
 
 
 def _auto_accept(db: Session, client_id) -> dict:
@@ -403,8 +451,10 @@ def _auto_accept(db: Session, client_id) -> dict:
 
 @router.get("/auto-accept")
 def get_auto_accept(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    """Принимаются ли статьи проекта автоматически (решение 1277)."""
-    return _auto_accept(db, cur.client.id)
+    """Принимаются ли статьи проекта автоматически (решение 1277) и что сейчас не дает им выходить (release_stop)."""
+    stopped = release_stop.reason(db, cur.client, now())
+    return {**_auto_accept(db, cur.client.id), "stopped": stopped,
+            **_stopped_index(db, cur.client, stopped)}
 
 
 class AutoAccept(BaseModel):
@@ -459,7 +509,13 @@ def get_media(article_id: str, name: str, cur: Current = Depends(current), db: S
         .order_by(ArticleMedia.role).limit(1))
     if row is None:
         return _error("not_found", 404)
-    return Response(bytes(row.data), media_type=row.mime, headers={
+    return _image(bytes(row.data), row.mime)
+
+
+def _image(data: bytes | None, mime: str) -> Response:
+    if data is None:
+        return _error("not_found", 404)
+    return Response(data, media_type=mime, headers={
         "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
         "Content-Disposition": "inline"})
 
@@ -574,8 +630,322 @@ def repost_announcement(article_id: str, channel: str, cur: Current = Depends(ow
     return _card(db, cur, art)
 
 
+def _may_edit(db: Session, user_id, client_id) -> bool:
+    """Пост меняют ведущий сотрудник и клиент, который вошел в его кабинет (client_seat). Строки человека и клиента
+    держим до конца транзакции."""
+    return auth_service.lock_owner(db, user_id, client_id) or client_seat.may_consent(db, client_id, user_id)
+
+
+def post_editor(cur: Current = Depends(current), db: Session = Depends(get_db)) -> Current:
+    if cur.role != "owner" and not client_seat.decides(db, cur.user, cur.role, cur.client.id):
+        raise HTTPException(403, "owner_only")
+    return cur
+
+
+class CallBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: StrictStr
+    every: StrictBool = False
+    by_rule: StrictBool = False  # убрать свой призыв поста, действует правило сети
+
+
+@router.put("/{article_id}/announcements/{channel}/call")
+def put_call(article_id: str, channel: str, body: CallBody, cur: Current = Depends(post_editor),
+             db: Session = Depends(get_db)):
+    """Призыв клиента в конце поста: этого или всех в этой сети (every). Пустой text убирает его."""
+    _hold_owner(db, cur)
+    art = _article(db, cur.client.id, article_id)
+    if art is None or channel not in (*crosspost.CHANNELS, *page_call.PAGES):
+        return _error("not_found", 404)
+    try:
+        done = crosspost.set_call(db, art, channel, body.text, body.every, user_id=cur.user.id, now=now(),
+                                  by_rule=body.by_rule)
+    except post_calls.CallError as e:
+        db.rollback()
+        return _error(e.code, 400)
+    if not done:
+        db.rollback()
+        return _error("not_decidable", 409)
+    db.commit()
+    return _card(db, cur, art)
+
+
+class RewriteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ask: StrictStr
+
+
+@router.post("/{article_id}/announcements/{channel}/ask-check")
+def check_ask(article_id: str, channel: str, body: RewriteBody, cur: Current = Depends(post_editor),
+              db: Session = Depends(get_db)):
+    """Есть ли в просьбе реклама: {words, refused}. Бесплатно, в журнал и в нейросеть не идет."""
+    art = _article(db, cur.client.id, article_id)
+    if art is None or channel not in DRAFTS:
+        return _error("not_found", 404)
+    known = rewrite.known_text(art, rewrite.kind_of(channel).current(db, art, channel) or "")  # слова темы не реклама
+    words, refused = rewrite.ask_ads(channel, body.ask[:rewrite.MAX_ASK], known)
+    return {"words": words, "refused": refused}
+
+
+def ai_chat():
+    """Запрос к нейросети. Тесты подменяют: настоящий платный."""
+    return ai_gateway.chat
+
+
+def ai_price():
+    """Цена модели по каталогу шлюза. Тесты подменяют."""
+    return ai_gateway.price
+
+
+def _draft_error(db: Session, e: rewrite.RewriteError) -> JSONResponse:
+    db.rollback()
+    return _error(e.code, e.status)
+
+
+DRAFTS = (*crosspost.CHANNELS, rewrite_site.CHANNEL)  # что клиент переделывает: посты и текст статьи на сайте
+
+
+@router.post("/{article_id}/announcements/{channel}/rewrite")
+def rewrite_draft(article_id: str, channel: str, body: RewriteBody, cur: Current = Depends(post_editor),
+                  db: Session = Depends(get_db), chat=Depends(ai_chat), price=Depends(ai_price)):
+    """Переделать черновик поста по просьбе клиента (publishing/rewrite.py). Запрос платный: деньги заняты и записаны до
+    него, сам запрос идет без открытой транзакции. Новая версия ждет «Утвердить»."""
+    client_id, user_id = cur.client.id, cur.user.id
+    if channel not in DRAFTS or _article(db, client_id, article_id) is None:
+        return _error("not_found", 404)
+    try:
+        rewrite.clean_ask(body.ask)  # до обращения к шлюзу
+        if not rewrite.available(db, client_id, now()):
+            raise rewrite.RewriteError("rewrite_off")
+        key = ai_gateway.open_key(db)
+        db.commit()
+        at = price(key)
+        _hold_owner(db, cur)
+        art = _article(db, client_id, article_id)
+        if art is None:
+            db.rollback()
+            return _error("not_found", 404)
+        job = rewrite.start(db, art, channel, body.ask, at, user_id=user_id, now=now())
+        db.commit()
+    except rewrite.RewriteError as e:
+        return _draft_error(db, e)
+    except ai_gateway.Unavailable as e:
+        db.rollback()
+        log.warning("переделка черновика недоступна: %s", e)
+        return _error("rewrite_off", 503)
+    got = rewrite.run(key, job, chat)
+    if got.error == "access":
+        ai_gateway.reject_key(db, key)
+        db.commit()
+    person_first(db, user_id)
+    content.lock_client(db, client_id)
+    art = _article(db, client_id, article_id)
+    if art is None:
+        db.rollback()
+        return _error("not_found", 404)
+    if not _may_edit(db, user_id, client_id):  # проект передали: расход пишем, текст не ставим
+        got = replace(got, body=None, error="not_decidable")
+    failed = rewrite.finish(db, art, job, got, user_id=user_id, now=now())
+    db.commit()
+    if failed is not None:
+        return _error(failed if failed == "not_decidable" else "rewrite_" + failed, 409)
+    return _card(db, cur, art)
+
+
+def ai_picture():
+    """Запрос картинки. Тесты подменяют: настоящий платный."""
+    return ai_gateway.picture
+
+
+def ai_picture_price():
+    return ai_gateway.picture_price
+
+
+class PictureAsk(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ask: StrictStr | None = None  # описание одной строкой: страница, открытая до выката промптов
+    # промпт, который человек видит на экране: другой на сервере, значит 409 prompt_changed, деньги не тратим
+    style: StrictStr = ""
+    scene: StrictStr = ""
+
+
+@router.post("/{article_id}/announcements/{channel}/picture")
+def draw_picture(article_id: str, channel: str, body: PictureAsk, cur: Current = Depends(post_editor),
+                 db: Session = Depends(get_db), draw=Depends(ai_picture), price=Depends(ai_picture_price)):
+    """Нарисовать картинку поста или статьи по описанию клиента (publishing/pictures.py). Порядок как у /rewrite."""
+    client_id, user_id = cur.client.id, cur.user.id
+    if channel not in pictures.CHANNELS or _article(db, client_id, article_id) is None:
+        return _error("not_found", 404)
+    try:
+        wish = pictures.Wish.of(body.style, body.scene) if body.ask is None else pictures.Wish.of(body.ask)
+        rewrite.clean_ask(wish.style, limit=pictures.MAX_PART)
+        if not pictures.available(db, client_id, now()):
+            raise rewrite.RewriteError("rewrite_off")
+        key = ai_gateway.open_key(db)
+        db.commit()
+        at = price(key)
+        _hold_owner(db, cur)
+        art = _article(db, client_id, article_id)
+        if art is None:
+            db.rollback()
+            return _error("not_found", 404)
+        job = pictures.start(db, art, channel, wish, at, saved=body.ask is None, user_id=user_id, now=now())
+        db.commit()
+    except rewrite.RewriteError as e:
+        return _draft_error(db, e)
+    except ai_gateway.Unavailable as e:
+        db.rollback()
+        log.warning("картинка недоступна: %s", e)
+        return _error("rewrite_off", 503)
+    got = pictures.run(key, job, draw)
+    if got[1] == "access":
+        ai_gateway.reject_key(db, key)
+        db.commit()
+    person_first(db, user_id)
+    content.lock_client(db, client_id)
+    art = _article(db, client_id, article_id)
+    if art is None:
+        db.rollback()
+        return _error("not_found", 404)
+    if not _may_edit(db, user_id, client_id):  # проект передали: расход пишем, картинку не ставим
+        got = (None, "not_decidable", got[2])
+    failed = pictures.finish(db, art, job, got, user_id=user_id, now=now())
+    db.commit()
+    if failed is not None:
+        return _error(failed if failed == "not_decidable" else "picture_failed", 409)
+    return _card(db, cur, art)
+
+
+class PromptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    style: StrictStr
+    scene: StrictStr
+    template: StrictStr | None = None  # какой шаблон ставят стилем площадки или снимают
+    default: StrictBool | None = None  # шаблон и для остальных публикаций площадки; null: стиль площадки не трогать
+
+
+@router.put("/{article_id}/announcements/{channel}/picture-prompt")
+def put_picture_prompt(article_id: str, channel: str, body: PromptBody, cur: Current = Depends(post_editor),
+                       db: Session = Depends(get_db)):
+    """Сохранить промпт картинки публикации (pictures.save_prompt). Бесплатно: нейросеть не зовется."""
+    if channel not in pictures.CHANNELS:
+        return _error("not_found", 404)
+    return _change_draft(db, cur, article_id, channel, lambda art: pictures.save_prompt(
+        db, art, channel, body.style, body.scene, body.template, body.default, user_id=cur.user.id, now=now()))
+
+
+class PictureChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: StrictStr | None  # null: картинка, которая была до просьб клиента
+
+
+@router.put("/{article_id}/announcements/{channel}/picture")
+def put_picture(article_id: str, channel: str, body: PictureChoice, cur: Current = Depends(post_editor),
+                db: Session = Depends(get_db)):
+    if channel not in pictures.CHANNELS:
+        return _error("not_found", 404)
+    return _change_draft(db, cur, article_id, channel, lambda art: pictures.choose(
+        db, art, channel, body.id, user_id=cur.user.id, now=now()))
+
+
+@router.get("/{article_id}/pictures/{picture_id}")
+def get_picture(article_id: str, picture_id: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Нарисованная картинка поста или статьи. `original`: обложка поста, которую рисует сервер."""
+    art = _article(db, cur.client.id, article_id)
+    row = pictures.find(db, art, picture_id) if art is not None else None
+    if art is not None and picture_id == "original":
+        return _image(pictures.original(db, art), "image/png")
+    return _image(row.data if row is not None else None, "image/jpeg")
+
+
+class TemplateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr
+    text: StrictStr
+
+
+@router.post("/{article_id}/picture-templates")
+def save_template(article_id: str, body: TemplateBody, cur: Current = Depends(post_editor),
+                  db: Session = Depends(get_db)):
+    """Сохранить описание картинки под именем: оно видно у всех статей проекта. Ответ: карточка."""
+    return _change_draft(db, cur, article_id, rewrite_site.CHANNEL, lambda art: pictures.save_template(
+        db, art.client_id, body.name, body.text, user_id=cur.user.id, now=now()))
+
+
+@router.delete("/{article_id}/picture-templates/{template_id}")
+def delete_template(article_id: str, template_id: str, cur: Current = Depends(post_editor),
+                    db: Session = Depends(get_db)):
+    return _change_draft(db, cur, article_id, rewrite_site.CHANNEL, lambda art: pictures.delete_template(
+        db, art.client_id, template_id, user_id=cur.user.id, now=now()))
+
+
+class VersionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: StrictStr
+
+
+@router.put("/{article_id}/announcements/{channel}/version")
+def put_version(article_id: str, channel: str, body: VersionBody, cur: Current = Depends(post_editor),
+                db: Session = Depends(get_db)):
+    """Вернуть прежнюю версию черновика."""
+    return _change_draft(db, cur, article_id, channel, lambda art: rewrite.choose(
+        db, art, channel, body.id, user_id=cur.user.id, now=now()))
+
+
+class ApproveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sha: StrictStr
+    on: StrictBool = True
+
+
+@router.put("/{article_id}/announcements/{channel}/approve")
+def approve_draft(article_id: str, channel: str, body: ApproveBody, cur: Current = Depends(post_editor),
+                  db: Session = Depends(get_db)):
+    """Утвердить черновик, который менял клиент: без этого он не выйдет. on: false снимает согласие."""
+    if channel == rewrite_site.CHANNEL:  # статью утверждает /decision
+        return _error("not_found", 404)
+    return _change_draft(db, cur, article_id, channel, lambda art: rewrite.approve(
+        db, art, channel, body.sha, body.on, user_id=cur.user.id, now=now()))
+
+
+class KeepBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sha: StrictStr
+
+
+@router.put("/{article_id}/announcements/{channel}/keep")
+def keep_draft(article_id: str, channel: str, body: KeepBody, cur: Current = Depends(post_editor),
+               db: Session = Depends(get_db)):
+    """Отклонить новый вариант: прежний текст возвращается и выходит, как вышел бы до просьбы."""
+    return _change_draft(db, cur, article_id, channel, lambda art: rewrite.keep(
+        db, art, channel, body.sha, user_id=cur.user.id, now=now()))
+
+
+def _hold_owner(db: Session, cur: Current) -> None:
+    """Человек, замок клиента (раньше чтения статьи: импорт и публикатор ждут решения), затем строка клиента."""
+    person_first(db, cur.user.id)
+    content.lock_client(db, cur.client.id)
+    if not _may_edit(db, cur.user.id, cur.client.id):
+        db.rollback()
+        raise HTTPException(403, "owner_only")
+
+
+def _change_draft(db: Session, cur: Current, article_id: str, channel: str, change):
+    _hold_owner(db, cur)
+    art = _article(db, cur.client.id, article_id)
+    if art is None or channel not in DRAFTS:
+        return _error("not_found", 404)
+    try:
+        change(art)
+    except rewrite.RewriteError as e:
+        return _draft_error(db, e)
+    db.commit()
+    return _card(db, cur, art)
+
+
 @router.post("/{article_id}/announcements/{channel}/decline")
-def decline_announcement(article_id: str, channel: str, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+def decline_announcement(article_id: str, channel: str, cur: Current = Depends(post_editor),
+                         db: Session = Depends(get_db)):
     """Не публиковать анонс этой статьи в канале. Доступно и на паузе: действие только убирает отправку."""
     content.lock_client(db, cur.client.id)  # раньше чтения статьи: импорт и публикатор ждут решения
     art = _article(db, cur.client.id, article_id)

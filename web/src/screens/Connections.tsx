@@ -280,7 +280,7 @@ export function Connections() {
       <ChannelRow id="threads" title="Профиль Threads" state={threads} unfold={!staff}>
         <ThreadsAccess key={`threads:${telegramKey}`} onState={setThreads} />
       </ChannelRow>
-      <ChannelRow id="dzen" title="Дзен" note="Берет посты из Telegram-канала, по желанию" state={{ ...dzen, muted: dzen.status === "active" && Boolean(tg.muted) }} unfold={!staff}>
+      <ChannelRow id="dzen" title="Дзен" note="Статьи с сайта или посты из Telegram, по желанию" state={{ ...dzen, muted: dzen.status === "active" && !dzen.feed && Boolean(tg.muted) }} unfold={!staff}>
         <DzenAccess key={`dzen:${telegramKey}`} channel={tg.status === "loading" ? null : `${tg.status}:${tg.name ?? ""}`} onState={setDzen} />
       </ChannelRow>
     </>
@@ -379,6 +379,7 @@ const CHANNEL_MUTED: (typeof CHANNEL_BADGE)["active"] = { label: "На пауз�
 
 /** Перенос в Дзен идет без нас, поэтому «Подключено» здесь не говорим. */
 const DZEN_NAMED: (typeof CHANNEL_BADGE)["active"] = { label: "Адрес указан", state: "connected" };
+const DZEN_FEED: (typeof CHANNEL_BADGE)["active"] = { label: "Статьи лентой", state: "connected" };
 
 /** Канал для анонсов строкой того же списка: карточка раскрывается здесь же и по ссылке `/connect#telegram`. Свернутая остается на странице и знает состояние.
  * Клиенту строка с вопросом или причиной сбоя (alert) открывается сама. */
@@ -393,7 +394,7 @@ function ChannelRow({ id, title, note = "Анонсы статей, по жел�
     if (alert) setOpen(true);
   }, [alert]);
   const off = id === "report-group" && state.status === "none" && state.name !== null;
-  const badge = state.asks ? CHANNEL_BADGE.needs_action : state.muted ? CHANNEL_MUTED : id === "dzen" && state.status === "active" ? DZEN_NAMED : off ? GROUP_OFF : CHANNEL_BADGE[state.status];
+  const badge = state.asks ? CHANNEL_BADGE.needs_action : state.muted ? CHANNEL_MUTED : id === "dzen" && state.status === "active" ? (state.feed ? DZEN_FEED : DZEN_NAMED) : off ? GROUP_OFF : CHANNEL_BADGE[state.status];
   const warn = badge.tone === "warn";
   return (
     <li className={`cx-row${open ? " is-open" : ""}`} data-service={id} data-state={badge.state} hidden={state.hidden}>
@@ -401,7 +402,7 @@ function ChannelRow({ id, title, note = "Анонсы статей, по жел�
         {warn ? BANG : state.status === "active" ? CHECK : null}
       </span>
       <h3 className="cx-name">{title}</h3>
-      <p className="cx-note">{state.asks ? "Нашли канал, ответьте, ваш ли он" : state.name && state.url ? <a href={state.url} target="_blank" rel="noopener noreferrer">{state.name}</a> : state.name ?? note}</p>
+      <p className="cx-note">{state.asks ? state.asks : state.name && state.url ? <a href={state.url} target="_blank" rel="noopener noreferrer">{state.name}</a> : state.name ?? note}</p>
       {state.pause && !state.asks
         ? <button className="cx-switch" role="switch" aria-checked={!state.muted} aria-label={`${title}: анонсы`} aria-disabled={state.pause.busy} onClick={() => state.pause?.set(Boolean(state.muted))}>
           {state.muted ? "На паузе" : "Включено"}

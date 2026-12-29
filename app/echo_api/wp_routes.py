@@ -19,7 +19,7 @@ from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, current, owner
-from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
+from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.publishing import wp_sections
@@ -145,7 +145,8 @@ def authorize(body: AuthorizeBody | None = None, cur: Current = Depends(owner), 
     except BeginError as e:
         return _error(e.code, e.status)
     response = JSONResponse({"authorize_url": address})
-    put_cookie(response, wa.NONCE_COOKIE, nonce, settings, wa.COOKIE_PATH, y.STATE_TTL)
+    name = nonce_cookie(wa.NONCE_COOKIE, str(cur.client.id))
+    put_cookie(response, name, nonce, settings, wa.COOKIE_PATH, y.STATE_TTL)
     return response
 
 
@@ -184,16 +185,16 @@ def begin(db: Session, settings: Settings, checker: wpc.Checker, client_id, url:
     return wa.authorize_url(endpoint, *wa.callback_urls(settings.api_origin, state), state), nonce
 
 
-def _back(settings: Settings, result: str, used: bool = False) -> RedirectResponse:
+def _back(settings: Settings, result: str, used: str | None = None) -> RedirectResponse:
     """Всегда 303 на экран доступа в кабинете с кодом результата (ok, rejected или код ошибки), без строки запроса
-    WordPress: пароль не возвращается и не отражается. used: state принят и израсходован, cookie nonce очищается; чужой
-    запрос с негодным state ее не стирает (иначе он ломал бы подключение, которое идет у клиента)."""
+    WordPress: пароль не возвращается и не отражается. used: имя cookie nonce, когда state принят и израсходован, она
+    очищается; чужой запрос с негодным state ее не стирает (иначе он ломал бы подключение, которое идет у клиента)."""
     response = RedirectResponse(settings.app_origin + "/connect?" + urlencode({"step": "access", "wordpress": result}),
                                 status_code=303)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     if used:
-        response.delete_cookie(wa.NONCE_COOKIE, path=wa.COOKIE_PATH)
+        response.delete_cookie(used, path=wa.COOKIE_PATH)
     return response
 
 
@@ -208,7 +209,7 @@ def callback(request: Request, db: Session = Depends(get_db), settings: Settings
         from echo_api import access_site  # подключение по ссылке клиента; импорт на месте, без цикла
 
         return access_site.callback(request, db, checker, lambda cid: site_setup.resume(db, cid, runner, deps))
-    used = []  # state израсходован (пустой список: нет)
+    used = []  # имя cookie израсходованного state (пустой список: не израсходован)
     try:
         result = _finish(request, db, settings, checker, used)
     except crypto.CryptoError:  # KeyUnavailable тоже: ключа шифрования нет или он не тот
@@ -218,7 +219,7 @@ def callback(request: Request, db: Session = Depends(get_db), settings: Settings
         db.rollback()
         log.error("wordpress callback: сбой %s", type(e).__name__)
         result = "failed"
-    return _back(settings, result, bool(used))
+    return _back(settings, result, used[0] if used else None)
 
 
 def _finish(request: Request, db: Session, settings: Settings, checker: wpc.Checker, used: list) -> str:
@@ -240,14 +241,15 @@ def _finish(request: Request, db: Session, settings: Settings, checker: wpc.Chec
     if role != "owner":
         return "owner_only"
     url, attempt = parsed[1], parsed[2]
+    name = nonce_cookie(wa.NONCE_COOKIE, str(client.id))
     try:
-        ok = y.check_state(y.state_key(), state, request.cookies.get(wa.NONCE_COOKIE, ""), str(sess.id),
+        ok = y.check_state(y.state_key(), state, request.cookies.get(name, ""), str(sess.id),
                            svc.DbNonceStore(db)) == wa.ref(client.id, url, attempt)
     except y.OAuthError:
         ok = False
     if not ok:
         return "state_invalid"
-    used.append(True)
+    used.append(name)
     result = outcome(db, request, client.id, user.id, url, checker, attempt)
     if result != "ok":
         wpc.audit_authorize(db, client.id, user.id, result)

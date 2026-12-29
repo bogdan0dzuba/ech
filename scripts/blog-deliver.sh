@@ -50,7 +50,7 @@ label = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
 host_re = re.compile(label + r"(\." + label + r"){2,}")
 ip_re = re.compile(r"(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}")
 keys = ("client_id", "name", "host", "site_url", "description", "metrika_id", "indexable", "indexnow_key", "approved",
-        "yandex_verification", "google_verification")
+        "yandex_verification", "google_verification", "zen_verification")
 key_re = re.compile(r"[A-Za-z0-9-]{8,128}")
 slugs, hosts, rows, closed = set(), set(), [], 0
 counts = {"ready": 0, "disabled": 0, "not_ready": 0}

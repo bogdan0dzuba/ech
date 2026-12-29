@@ -305,6 +305,10 @@ class Workflow(unittest.TestCase):
         text = (ROOT / ".github/workflows/roadmap.yml").read_text(encoding="utf-8")
         collect = text.split("\n  collect:\n")[1].split("\n  write:\n")[0]
         permissions = collect.split("\n    permissions:\n")[1].split("\n    outputs:\n")[0]
+        # карту будит «Выкат» после каждой проверки main; запуск на push и прерванный сбор только тратили машины
+        self.assertNotIn("\n  push:", text)
+        self.assertIn('workflows: ["Выкат"', text)
+        self.assertIn("\n  cancel-in-progress: false\n", text)
         self.assertIn("issues: read", [line.split("#")[0].strip() for line in permissions.splitlines()])
 
 

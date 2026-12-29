@@ -18,6 +18,7 @@
 - Состояние двигает обход раз в минуту в процессе API (page_edit: ECHO_PAGE_EDIT_SWEEP). Сети под блокировкой нет.
 Журналы без адресов и текстов: действие, количество, номер PR.
 """
+import functools
 import hashlib
 import json
 import logging
@@ -46,6 +47,7 @@ from echo_api.models import (
     PageMergeItem,
     PageTask,
     Publication,
+    SiteIndexPage,
     now,
 )
 from echo_api.page_edit import (
@@ -282,6 +284,7 @@ def propose(db: Session, *, client_id, user_id, rows: list[dict], deps, staff: b
                     out.append({"url": row["url"], "error": None})
                 except _Bad as e:
                     out.append({"url": row["url"], "error": e.code})
+            desk.count_links(ready)
         except PageRepoError as e:
             raise Refused(e.code, 502 if e.transient else 409) from None
         finally:
@@ -311,7 +314,27 @@ class _Facts:
             PageEdit.site_id == site_id, PageEdit.status.in_(("proposed", *pe.ACTIVE)))))
         self.weak, self.targets = _pairs(db, site_id)
         visits = page_watch._visits(db, client_id, site_of(db, client_id))
+        self.db, self.scope = db, (client_id, site_id)
         self.visits, self.missing = {page_id(u): n for u, n in visits["pages"].items()}, visits["missing"]
+
+    @functools.cached_property
+    def linked(self) -> dict[str, set[str]] | None:
+        """Нужны только исходу «убрать»: индекс большого сайта это мегабайты."""
+        return _linked(self.db, *self.scope)
+
+
+def _linked(db: Session, client_id, site_id) -> dict[str, set[str]] | None:
+    """page_id страницы: какие страницы сайта на нее ссылаются, по индексу страниц. Индекс отстает на дни. None: его
+    нет."""
+    rows = db.execute(select(SiteIndexPage.url, SiteIndexPage.final_url, SiteIndexPage.links).where(
+        SiteIndexPage.client_id == client_id, SiteIndexPage.site_id == site_id, SiteIndexPage.kind == "page")).all()
+    ids = {u: page_id(u) for u in {u for *_, links in rows for u in links or () if isinstance(u, str)}}  # меню на всех
+    out: dict[str, set[str]] = {}
+    for url, final, links in rows:
+        me = page_id(final or url)
+        for there in {ids[u] for u in links or () if u in ids}:
+            out.setdefault(there, set()).add(me)
+    return out if rows else None
 
 
 def _pairs(db: Session, site_id) -> tuple[set[str], set[str]]:
@@ -335,6 +358,11 @@ def gone(item: Any = PageMergeItem):
     """Страница физически убрана и не возвращена: ее пачка слита."""
     return and_(item.status.in_(("moving", "failed", "verified", "returning")), item.batch_id.in_(
         select(PageMergeBatch.id).where(PageMergeBatch.merged_at.is_not(None))))
+
+
+def missing(db: Session, site_id) -> set[str]:
+    """page_id страниц, которых на сайте уже нет: убраны движком, с переадресацией или без нее."""
+    return {page_id(u) for u in db.scalars(select(PageMergeItem.url).where(PageMergeItem.site_id == site_id, gone()))}
 
 
 class _Desk:
@@ -416,6 +444,15 @@ class _Desk:
         if there is not None:
             facts.targets.add(there)
         return item
+
+    def count_links(self, items) -> None:
+        """Сколько остающихся страниц ссылается на каждую убираемую. После разбора всего списка: страницы, которые
+        уходят вместе с ней, не в счет, в каком бы порядке их ни дали."""
+        for item in items:
+            if item.target_url is None:
+                linked = self.facts.linked
+                item.info["linked_from"] = None if linked is None else len(
+                    linked.get(page_id(item.url), set()) - self.facts.weak)
 
     def _check_target(self, address: str, target: str, section: str | None, info: dict) -> str:
         if self.rules is None:

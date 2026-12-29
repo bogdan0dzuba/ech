@@ -12,14 +12,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from sqlalchemy import String, and_, case, cast, delete, select, text, update
+from sqlalchemy import String, and_, case, cast, delete, func, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from echo_api import service_hold
-from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, Publication, Site
+from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, DraftVersion, Publication, Site
 from echo_api.models import now as utcnow
 
-from . import prices, restore_guard
+from . import page_call, post_calls, prices, restore_guard
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .marker import ARTICLE_URL_MARK, article_link, channel_key, host_belongs, render_variant, sha256_text
 
@@ -167,6 +168,27 @@ def site_started(db, article_id) -> bool:
     return _started(_pub(db, article_id, "site"))
 
 
+# ссылка статьи на страницу своего сайта, которой нет (решение 1951): статья ждет, затем ее отдают человеку
+DEAD_LINK, DEAD_LINK_STOP = "dead_link", "dead_link_stop"
+
+
+def _link_stands(pub: Publication | None) -> bool:
+    return pub is not None and (pub.last_reason or "").split(": ", 1)[0] in (DEAD_LINK, DEAD_LINK_STOP)
+
+
+def forget_dead_link(pub: Publication | None) -> None:
+    """Файл статьи сменился: прежняя мертвая ссылка его не держит, повтор человеком не нужен. Начатую не трогаем."""
+    if pub is None or _started(pub) or not _link_stands(pub):
+        return
+    pub.status, pub.last_reason, pub.not_before = "pending", "", None
+    pub.page_checks, pub.needs_human, pub.alert_pending = 0, False, False
+
+
+def file_sha(article=Article):
+    """Хеш файла в репозитории. У статьи, которую переделал клиент, свой content_sha256 (rewrite_site.py)."""
+    return func.coalesce(article.source_sha256, article.content_sha256)
+
+
 def out_of_reach(db: Session, client_id, article_id) -> bool:
     """Статью уже не остановить: выход на сайт начат или ее текст выдан человеку для ручной публикации."""
     site = _pub(db, article_id, "site")
@@ -215,8 +237,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         # вышла бы второй записью с тем же текстом; отказ, решает человек (Issue #619)
         twin = db.scalar(select(Article.id).join(Publication, (Publication.article_id == Article.id)
                                                  & (Publication.channel == "site"))
-                         .where(Article.client_id == client_id, Article.content_sha256 == item.content_sha256,
-                                Article.slug != item.slug,
+                         .where(Article.client_id == client_id, Article.slug != item.slug,
+                                file_sha(Article) == item.content_sha256,
                                 Publication.status.in_(STARTED) | Publication.maybe_posted.is_(True)).limit(1))
         if twin is not None:
             return ImportResult("refused", None, "same_text_started")
@@ -243,7 +265,12 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         return ImportResult("created", art.id, refused_channels=refused)
 
     site = _pub(db, art.id, "site")
-    article_changed = art.content_sha256 != item.content_sha256
+    if not _started(site) and _kept_by_client(db, art, item, now):  # статью переделал клиент (rewrite_site.py)
+        return ImportResult("unchanged", art.id, refused_channels=_sync_variants(
+            db, client_id, art, item, now, article_changed=False, need_check=need_check))
+    # цены сменились, и статью клиента сняли: тот же файл приняли заново, его текст и берем, иначе она снималась бы снова
+    article_changed = (art.source_sha256 or art.content_sha256) != item.content_sha256 or (
+        art.source_sha256 is not None and art.withdrawn_at is not None and prices.changed(db, art))
     if article_changed:
         if _started(site):
             _stop_auto_merge(db, client_id, site, now, "article_changed")
@@ -251,7 +278,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         audit(db, client_id, "article_content_changed", role="system", object_id=art.id, now=now,
               old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None,
               merge_sha=item.merge_sha, ymyl=item.ymyl)
-        art.title, art.html, art.content_sha256 = item.title, item.html, item.content_sha256
+        art.title, art.html, art.content_sha256, art.source_sha256 = item.title, item.html, item.content_sha256, None
         art.body_md = item.body_md
         _put_media(db, client_id, art.id, item.media, now)
         art.meta_description, art.segment = item.meta_description, item.segment
@@ -260,7 +287,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
         art.publish_after, art.price_sha = item.publish_after, _price_sha(db, client_id, item)
         art.status, art.updated_at = "in_review", now
-    else:
+        forget_dead_link(site)
+    elif art.source_sha256 is None:
         if art.body_md != item.body_md:
             art.body_md = item.body_md  # статья импортирована до миграции 0073: тот же файл, тот же хеш, текст для каналов дописан
         if _media_differs(db, client_id, art.id, item.media):
@@ -290,6 +318,21 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     if readmitted:
         return ImportResult("readmitted", art.id, "withdrawn")
     return ImportResult("unchanged", art.id)
+
+
+def _kept_by_client(db: Session, art: Article, item, now: datetime) -> bool:
+    """Файл из репозитория не заменяет текст, который переделал клиент. Статью сняли, клиент попросил правки у нас
+    или сменились цены: новую версию берем, прежняя правка клиента устарела (в версиях она остается). То же, когда статья
+    стоит из-за мертвой ссылки: сам клиент ссылку убрать не может (rewrite_site.problems)."""
+    if art.source_sha256 is None or art.withdrawn_at is not None or art.status not in ("in_review", "approved"):
+        return False
+    if art.source_sha256 != item.content_sha256:
+        if prices.changed(db, art) or _link_stands(_pub(db, art.id, "site")):
+            return False
+        art.source_sha256, art.publish_after = item.content_sha256, item.publish_after
+        audit(db, art.client_id, "article_kept_by_client", role="system", object_id=art.id, now=now,
+              new_sha=item.content_sha256, merge_sha=item.merge_sha)
+    return True
 
 
 # событие журнала: категория и коммит версии, принятой раньше, чем журнал стал их хранить (решение 1364)
@@ -453,6 +496,11 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
     for channel, var in current.items():
         pub = _pub(db, art.id, channel)
         started = _started(pub)
+        if var.edited_at is not None:
+            # текст переделал клиент (rewrite.py): файл из репозитория его не заменяет. Статья сменилась: пусть сверит снова
+            if article_changed and not started and var.approved_sha256 is not None:
+                var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
+            continue
         if var.origin == "auto":
             # анонс собрал сервер (crosspost.py), в репозитории статей его нет. Пока он ждет, готовый анонс из репозитория
             # его заменяет, а новый текст статьи снимает; отправленный не меняется, и это не отказ импорта
@@ -517,6 +565,13 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
 
 # ---------- согласование ----------
 
+def settle_offer(db: Session, article_id, channel: str) -> None:
+    """Клиент решил о предложенном варианте (rewrite.offer): снимут согласие потом, прежний текст снова не предлагаем."""
+    db.execute(update(DraftVersion).where(
+        DraftVersion.article_id == article_id, DraftVersion.channel == channel, DraftVersion.base_state.is_not(None))
+        .values(base_state=DraftVersion.base_state.op("||")(cast({"decided": True}, JSONB))))
+
+
 def approve_article(db: Session, client_id, article_id, expected_sha256: str, *, user_id, role: str,
                     now: datetime) -> bool:
     """Согласует ровно ту версию, которую видел человек: expected_sha256 должен совпасть с текущим хешем. Снятую статью
@@ -531,6 +586,7 @@ def approve_article(db: Session, client_id, article_id, expected_sha256: str, *,
                 updated_at=now)
     ).rowcount
     if done:
+        settle_offer(db, article_id, "site")
         audit(db, client_id, "article_approved", role=role, user_id=user_id, object_id=article_id, now=now,
               sha=expected_sha256)
     return bool(done)
@@ -552,7 +608,9 @@ def _decline_article(db: Session, client_id, article_id, expected_sha256, status
         .values(approved_sha256=None, approved_at=None, approved_by=None, status=status,
                 client_comment=comment.strip()[:2000], updated_at=now)
     ).rowcount
-    if done:  # текст комментария в журнал не пишем (без текстов): только длина
+    if done:
+        settle_offer(db, article_id, "site")
+        # текст комментария в журнал не пишем (без текстов): только длина
         audit(db, client_id, action, role=role, user_id=user_id, object_id=article_id, now=now,
               comment_len=len(comment.strip()[:2000]))
     return bool(done)
@@ -849,10 +907,21 @@ def site_ready(db: Session, client_id, art: Article, *, sealing: bool = False) -
         raise ManualError("media_manual_unsupported", "у статьи есть картинки: вручную их не выложить, нужна площадка с картинками")
 
 
-def manual_material(db: Session, client_id, publication_id, *, secret: bytes | None) -> ManualMaterial:
+def _take_baseline(db: Session, client_id, art: Article, now: datetime) -> None:
+    """Срез «до» перед ручным выходом на сайт, если его еще нет. Печать навсегда, поэтому зовется последним."""
+    from echo_api import site_baseline  # внутри функции: site_baseline сам импортирует этот модуль
+
+    if site_baseline.auto_seal(db, client_id, now) == "wait":
+        raise ManualError("baseline_wait", "ждем числа сайта для исходного среза")
+    site_ready(db, client_id, art)
+
+
+def manual_material(db: Session, client_id, publication_id, *, secret: bytes | None,
+                    sealing: bool = False) -> ManualMaterial:
     """Текст для кнопки «Скопировать текст»: ровно тот, что ушел бы автоматически (раздел 14.6). Отказ при паузе клиента
     проверяется здесь, в коде, а не только скрытием кнопки. Строка сайта показывает текст, только если ее взяли на ручную
-    публикацию (`take_manual`): иначе ее заберет публикатор и выйдет дубль."""
+    публикацию (`take_manual`): иначе ее заберет публикатор и выйдет дубль. sealing: как у `site_ready`, нужен строке,
+    взятой до переезда клиента на другой домен (Issue #401)."""
     pub, art = _manual_row(db, client_id, publication_id)
     if pub.mode != "manual":
         raise ManualError("not_manual", "строка публикуется автоматически")
@@ -866,8 +935,11 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
     if pub.channel == "site":
         if not shown:
             prices_ready(db, art)
-        site_ready(db, client_id, art)  # срез, запрет после восстановления, хеш текста: те же условия, что у take
-        return ManualMaterial(pub.id, art.id, "site", art.title, art.meta_description, art.html, art.html_sha256)
+        site_ready(db, client_id, art, sealing=sealing)  # срез, запрет после восстановления, хеш текста: те же условия, что у take
+        # подпись после согласованного текста; sha256 это версия статьи, поэтому без подписи
+        call = pub.call_text if shown else page_call.stamp(db, art, pub)["call_text"]
+        body = art.html + ("\n" + page_call.as_html(call) if call else "")
+        return ManualMaterial(pub.id, art.id, "site", art.title, art.meta_description, body, art.html_sha256)
     var = db.get(ArticleVariant, pub.variant_id)
     site = db.scalar(select(Publication).where(Publication.article_id == pub.article_id, Publication.channel == "site"))
     site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
@@ -884,7 +956,10 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
     if secret is None:
         raise ManualError("secret_missing", "у кабинета нет ECHO_MARKER_SECRET")
     try:
-        body = render_variant(var.body, article_url=site.url, site_url=site_url, key=pub.idempotency_key,
+        # выданный текст мог уже выйти: второй раз и при «Вышло» он тот же, даже если призыв с тех пор сменили
+        call = pub.call_text or "" if shown else post_calls.text_for(db, client_id, art.id, pub.channel, sending=True)
+        template, _fits = post_calls.attach(var.body, call, pub.channel, article_link(site.url, pub.channel, "0" * 24))
+        body = render_variant(template, article_url=site.url, site_url=site_url, key=pub.idempotency_key,
                               channel=pub.channel, secret=secret)
     except ValueError as e:  # VariantError: нет метки или адрес статьи не на сайте клиента
         raise ManualError("variant_invalid", str(e)) from None
@@ -895,6 +970,16 @@ def manual_text(db: Session, client_id, publication_id, *, secret: bytes | None 
     return manual_material(db, client_id, publication_id, secret=secret).body
 
 
+def _remember_call(db: Session, pub: Publication) -> None:
+    """Записать призыв, с которым текст уходит к человеку. После первой выдачи не меняется."""
+    if _shown(db, pub.client_id, pub):
+        return
+    values = page_call.stamp(db, db.get_one(Article, pub.article_id), pub) if pub.channel == "site" else {
+        "call_text": post_calls.text_for(db, pub.client_id, pub.article_id, pub.channel, sending=True) or None,
+        "post_number": post_calls.number(db, pub.client_id, pub.article_id, pub.channel, sending=True)}
+    db.execute(update(Publication).where(Publication.id == pub.id).values(**values))
+
+
 def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: str, now: datetime,
                      secret: bytes | None) -> ManualMaterial:
     """Выдача текста человеку с записью в журнал: после выдачи строку сайта нельзя вернуть автоматике (`release_manual`),
@@ -902,9 +987,12 @@ def show_manual_text(db: Session, client_id, publication_id, *, user_id, role: s
     if role not in ("client", "admin"):
         raise ManualError("forbidden", "копирует человек")
     lock_client(db, client_id)
-    material = manual_material(db, client_id, publication_id, secret=secret)
+    material = manual_material(db, client_id, publication_id, secret=secret, sealing=True)
     pub, art = _manual_row(db, client_id, publication_id)
     prices_ready(db, art if pub.channel == "site" else db.get_one(ArticleVariant, pub.variant_id))  # и повторно не выдаем
+    if pub.channel == "site":
+        _take_baseline(db, client_id, art, now)
+    _remember_call(db, pub)
     audit(db, client_id, "manual_text_shown", role=role, user_id=user_id, object_id=publication_id, now=now,
           channel=material.channel)
     return material
@@ -926,12 +1014,8 @@ def take_manual(db: Session, client_id, publication_id, *, user_id, role: str, n
         return False
     article_ready(art)
     prices_ready(db, art)
-    from echo_api import site_baseline  # внутри функции: site_baseline сам импортирует этот модуль
-
-    site_ready(db, client_id, art, sealing=True)  # срез запечатывается навсегда, поэтому он последний
-    if site_baseline.auto_seal(db, client_id, now) == "wait":
-        raise ManualError("baseline_wait", "ждем числа сайта для исходного среза")
-    site_ready(db, client_id, art)
+    site_ready(db, client_id, art, sealing=True)
+    _take_baseline(db, client_id, art, now)
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.channel == "site", Publication.mode == "auto",
@@ -975,7 +1059,7 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
         raise ManualError("forbidden", "отмечает человек")
     url = clean_manual_url(url)
     lock_client(db, client_id)
-    material = manual_material(db, client_id, publication_id, secret=secret)
+    material = manual_material(db, client_id, publication_id, secret=secret, sealing=True)
     if material.channel == "site":
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
         if not host_belongs(url, site_url):
@@ -984,9 +1068,11 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
             article_link(url, "site", "0" * 24)
         except ValueError:
             raise ManualError("invalid_url", "адрес для анонсов: до 400 знаков, без # и utm_") from None
+        _take_baseline(db, client_id, db.get_one(Article, material.article_id), now)
     elif refused := channel_url_error(material.channel, url):
         raise ManualError(refused, "нужен адрес самой публикации" if refused == "not_material"
                           else "адрес поста не на площадке этого канала")
+    _remember_call(db, _manual_row(db, client_id, publication_id)[0])
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.mode == "manual", Publication.status == "pending")

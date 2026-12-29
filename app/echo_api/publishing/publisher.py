@@ -43,7 +43,7 @@ import uuid
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import and_, case, distinct, func, not_, or_, select, text, update
@@ -65,13 +65,25 @@ from echo_api.models import (
     ArticleVariant,
     Client,
     ClientBlog,
+    DraftPicture,
     Publication,
     PublisherGuard,
     RepoBlobApproval,
     Site,
 )
 
-from . import crosspost, live_page, media, prices, restore_guard, service_publication
+from . import (
+    crosspost,
+    live_page,
+    media,
+    own_links,
+    page_call,
+    pictures,
+    post_calls,
+    prices,
+    restore_guard,
+    service_publication,
+)
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -91,6 +103,8 @@ from .base import (
 )
 from .channels import blog_target
 from .content import (
+    DEAD_LINK,
+    DEAD_LINK_STOP,
     MERGE_STOPPED,
     MERGE_TRIES,
     audit,
@@ -100,16 +114,20 @@ from .content import (
     withdraw_article,
 )
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
-from .marker import VariantError, render_variant, sha256_text
+from .marker import TOKEN_LEN, VariantError, article_link, post_sha, render_variant, sha256_text
 from .mdrender import render_markdown
 from .repo_format import too_heavy
 
 STALE_AFTER = timedelta(minutes=10)
+_WAITS_SINCE = re.compile(DEAD_LINK + r": с (\d{4}-\d\d-\d\d) ")
 _MEDIA_STEM = re.compile(r"([A-Za-z0-9._-]+)\.media/")  # каталог картинок статьи в ссылках markdown (importer)
 RECONCILE_DELAY = timedelta(seconds=RECONCILE_MIN_DELAY)
 RECONCILE_BACKOFF = timedelta(minutes=30)
 PAGE_RETRY = timedelta(hours=1)
 MAX_PAGE_CHECKS = 24  # проверок страницы статьи раз в час днем (publish_pace.send_time) до failed с оповещением
+# ссылка статьи на страницу своего сайта, которой нет (решение 1951): статья ждет, пока страница откроется
+LINK_RETRY = timedelta(hours=3)
+LINK_MAX = timedelta(days=7)  # ждет дольше: failed, решает человек
 MAX_ATTEMPTS = 3          # попыток всего на строку до failed (первая и два повтора после NotSent)
 MAX_AUTO_FROM_UNKNOWN = 1  # автоповторов после сверки not_found на строку; дальше решает человек
 # в пределе считаются попытки за сутки, после которых пост вышел или мог выйти: failed тоже, если строка была в unknown
@@ -182,6 +200,10 @@ AWAITING_ALERTS = {
     "blog_not_live_48h": "статья передана в блог 48 часов назад, страницы на поддомене нет: проверьте доставку блогов",
     "blog_mismatch_48h": "статья передана в блог 48 часов назад, страница открывается, но заголовок или начало текста не "
                          "совпали с нашей статьей: проверьте страницу",
+    DEAD_LINK: "статья ссылается на страницу сайта, которой нет: сама выйдет, когда страница откроется, или исправьте "
+               "ссылку в тексте",
+    DEAD_LINK_STOP: "статья 7 суток ждала страницу сайта, на которую ссылается: исправьте ссылку в тексте или верните "
+                    "страницу и повторите",
     "blog_target_gone": "статья ждала страницы в блоге, но блог выключен, не подтвержден или сменил имя: решите судьбу статьи",
 }  # строки awaiting с открытым PR (предел одновременно открытых)
 BLOG_LATE = ("blog_not_live_48h", "blog_mismatch_48h")  # страница блога не подтверждена за 48 часов
@@ -310,7 +332,7 @@ def _run_lock_held(conn) -> bool:
 class Publisher:
     def __init__(self, sessions, source, notifier=stderr_notifier, *, secret: bytes, clock=utcnow, page_ok=None,
                  max_claims_per_client: int = 10, single_run: bool = True, heartbeat_every: float = HEARTBEAT_EVERY,
-                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN, live_check=None,
+                 max_clients_per_run: int = MAX_CLIENTS_PER_RUN, live_check=None, dead_link=None,
                  run_gap: timedelta | None = restore_guard.RUN_GAP):
         """sessions: фабрика Session; source.get(db, client_id, channel) -> ChannelAdapter | None;
         page_ok(url) -> bool: страница статьи отвечает 200 (раздел 14.6) до публикации варианта в канал;
@@ -326,6 +348,7 @@ class Publisher:
         self._page_ok = page_ok
         self._live = live_check or live_page.check  # (url, title, fragment) -> ok | not_found | not_ready | mismatch
         self._live_injected = live_check is not None  # тесты: подмена проверки и для блога
+        self._dead_link = dead_link or own_links.first_dead  # ([адреса], fetcher_factory, [прежние]) -> адрес, которого нет, или ""
         self._max_claims = max_claims_per_client
         self._single_run = single_run
         self._heartbeat_every = heartbeat_every
@@ -446,7 +469,8 @@ class Publisher:
                      service_publication.candidate(now))),
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
             # анонс без согласования варианта или без разрешения клиента на канал работой не считается
-            or_(Publication.channel == "site", and_(variant_ready, crosspost.may_send(now))),
+            or_(and_(Publication.channel == "site", ~crosspost.rewriting(Publication.article_id, "site", now)),
+                and_(variant_ready, crosspost.may_send(now))),
             # запрет новых статей, пока мало страниц в индексе Google (решение 1344): анонсы вышедших идут
             or_(Publication.channel != "site", not_(page_watch_gate.blocking(Client.id, now))))
         return or_(reconcile, restored, follow, claimable)
@@ -910,6 +934,50 @@ class Publisher:
             return live_page.check(url, fetcher_factory=self._own_blog_fetcher(host)) == live_page.OK
         return bool(self._page_ok(url))
 
+    def _dead_own_link(self, c) -> str:
+        """Страница своего сайта, на которую ведет статья и которой нет (решение 1951), или пусто."""
+        dead = self._ask_own_links(c)
+        if not dead:  # ждать больше нечего: недоставленное оповещение о ссылке стало бы рассказом о сбое, которого не было
+            with self._sessions() as db, db.begin():
+                db.execute(update(Publication).where(
+                    Publication.id == c.publication_id, Publication.attempt_id == c.attempt_id,
+                    Publication.last_reason.startswith(DEAD_LINK + ": ")).values(last_reason="", alert_pending=False))
+        return dead
+
+    def _ask_own_links(self, c) -> str:
+        with self._sessions() as db:
+            site_url = db.scalar(select(Site.url).where(Site.client_id == c.client_id)) or ""
+            target, reason = db.execute(select(Publication.target, Publication.last_reason).where(
+                Publication.id == c.publication_id)).one()
+        waits = _WAITS_SINCE.match(reason or "")
+        blog = self._blog_current(c.client_id, target) if (target or "").startswith("blog:") else ""
+        urls = own_links.of(c.item.body, c.item.slug, site_url, blog)
+        if not urls:
+            return ""
+        before = reason[waits.end():] if waits else ""
+        waiting = [u for u in urls if u == before or (len(reason) == 300 and before and u.startswith(before))]  # обрезан
+        return self._dead_link(urls, self._own_blog_fetcher(blog) if blog else None, waiting)
+
+    def _wait_for_link(self, c: Claimed, dead: str, report: RunReport) -> str:
+        """Запрос на площадку не уходил: строка такая, как до захвата, иначе она занимала бы место в суточном пределе.
+        Разовый 404 бывает во время выкладки сайта, поэтому команде пишем со второй проверки. Срок идет с первой (ее день
+        стоит в причине) и общий на все ссылки статьи: мертвые страницы могут отвечать через раз. Сбрасывает его новый
+        текст (content.forget_dead_link)."""
+        with self._sessions() as db:
+            reason = db.scalar(select(Publication.last_reason).where(Publication.id == c.publication_id)) or ""
+        now = self._clock()
+        before = _WAITS_SINCE.match(reason)
+        since, checks = (before[1], c.page_checks + 1) if before else (_day(now), 1)
+        same = dict(target=c.prev_target, reconcile_after=c.prev_reconcile_after, page_checks=checks,
+                    attempt_started_at=c.prev_attempt_started_at, attempt_sha256=c.prev_attempt_sha256)
+        report.add("dead_link")
+        if date.fromisoformat(_day(now)) - date.fromisoformat(since) >= LINK_MAX:
+            return self._outcome(c, "failed", report, last_reason=("%s: %s" % (DEAD_LINK_STOP, dead))[:300],
+                                 needs_human=True, **same)
+        return self._outcome(c, "pending", report, last_reason=("%s: с %s %s" % (DEAD_LINK, since, dead))[:300],
+                             attempt_id=None, not_before=now + LINK_RETRY, **same,
+                             **(raise_alert(c.attempt_id, now=now) if checks == 2 else {}))
+
     def _follow_blog(self, pub, art, now, report) -> None:
         """Строка блога на поддомене в выгрузке (Issue #620, A12-02): страницу собирает доставка из html этой статьи в базе.
         Живая страница с заголовком и первым абзацем статьи: published с хешем отправленного html. Нет страницы 48 часов:
@@ -1250,6 +1318,8 @@ class Publisher:
                            and_(Publication.channel == "site", Article.status == "in_review",
                                 Article.source == "import", service_publication.candidate(now))),
                        Article.withdrawn_at.is_(None),
+                       # клиент ждет новый текст статьи (rewrite_site.py): прежний не выпускаем
+                       or_(Publication.channel != "site", ~crosspost.rewriting(Publication.article_id, "site", now)),
                        or_(Article.publish_after.is_(None), Article.publish_after <= now))
                 .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at,
                           Publication.channel)
@@ -1355,6 +1425,7 @@ class Publisher:
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
                             attempt_sha256=sha, target=target, reconcile_after=None, needs_human=False,
+                            **self._calls(db, art, pub),
                             merge_tries=case((Publication.merge_tries >= MERGE_STOPPED, Publication.merge_tries),
                                              else_=0), updated_at=now)
                 ).rowcount
@@ -1400,6 +1471,14 @@ class Publisher:
             or_(Publication.status.in_(COUNTED), Publication.maybe_posted),
             Publication.attempt_started_at > since))
 
+    @staticmethod
+    def _calls(db, art, pub) -> dict:
+        """Подпись, с которой текст уходит, и его номер: столбцы строки (post_calls.py, у статьи page_call.py)."""
+        if pub.channel == "site":
+            return page_call.stamp(db, art, pub)
+        return {"call_text": post_calls.text_for(db, art.client_id, art.id, pub.channel, sending=True) or None,
+                "post_number": post_calls.number(db, art.client_id, art.id, pub.channel, sending=True)}
+
     def _build(self, db, client_id, pub, art, var, now):
         """(Outgoing, sha256) или None (вариант ждет статью на сайте) или строка причины failed."""
         published_on = _day(now)
@@ -1410,11 +1489,13 @@ class Publisher:
             if isinstance(images, str):
                 return images
             markdown, md_bad = self._markdown(art, images)
+            calls = self._calls(db, art, pub)
             return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
                             published_on=published_on, content_sha256=art.html_sha256,
                             description=art.meta_description or "", repo_round=pub.repo_round or 0,
                             images=images, markdown=markdown, markdown_mismatch=md_bad,
-                            segment=art.segment), art.html_sha256
+                            segment=art.segment, call=calls["call_text"] or "", feed_call=calls["feed_call_text"] or "",
+                            feed=db.get_one(Client, client_id).dzen_url is not None), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:
             return None
@@ -1424,17 +1505,27 @@ class Publisher:
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
         if sha256_text(var.body) != var.body_sha256:
             return "variant_hash_mismatch"
-        images = ()
-        if pub.channel == "tg":
+        images, cover = (), var.cover or ""
+        if var.picture_id is not None:  # картинка клиента согласована вместе с текстом (pictures.py)
+            picture = db.get(DraftPicture, var.picture_id)
+            if picture is None or picture.data is None or sha256_bytes(picture.data) != picture.sha256 \
+                    or var.content_sha256 != post_sha(var.body_sha256, picture.sha256):
+                return "variant_picture_mismatch"
+            if pub.channel == "tg":
+                images, cover = (pictures.image(picture),), ""
+        elif pub.channel == "tg":
             images = self._images(db, art, cover_only=True)
             if isinstance(images, str):
                 return images
         try:
-            rendered = render_variant(var.body, article_url=site_pub.url, site_url=site_url,
+            link = article_link(site_pub.url, pub.channel, "0" * TOKEN_LEN)
+            call = post_calls.text_for(db, client_id, art.id, pub.channel, sending=True)
+            body, _fits = post_calls.attach(var.body, call, pub.channel, link)
+            rendered = render_variant(body, article_url=site_pub.url, site_url=site_url,
                                       key=pub.idempotency_key, channel=pub.channel, secret=self._secret)
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title,
                             body=rendered, published_on=published_on, article_url=site_pub.url, images=images,
-                            cover=var.cover or "")
+                            cover=cover)
         except (VariantError, ValueError) as e:
             return "variant: " + str(e)[:200]
         return item, sha256_text(rendered)
@@ -1586,6 +1677,15 @@ class Publisher:
                              last_reason="article_page_not_ok")
                 report.add("page_not_ok")
                 return "pending"
+        else:
+            try:
+                dead = self._dead_own_link(c)
+            except Exception as e:  # noqa: BLE001 - сбой самой проверки статью не держит
+                print("link_check_error %s" % type(e).__name__, file=sys.stderr)
+                report.add("link_check_error")
+                dead = ""
+            if dead:
+                return self._wait_for_link(c, dead, report)
         # Повторно после сверки прошлой попытки и проверки страницы, прямо перед отправкой.
         with self._sessions() as db:
             current = self._current(db, c.client_id, c.channel, adapter)
@@ -1664,7 +1764,8 @@ class Publisher:
                                  reconcile_first=False, maybe_posted=True, reconcile_after=self._clock() + FOLLOW_OPEN)
         if _follows(adapter):  # защита по умолчанию: адаптер с follow «вышло» сам не дает
             return self._outcome(c, "unknown", report, last_reason="published_without_awaiting", needs_human=True)
-        return self._outcome(c, "published", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
+        dropped = {"call_text": None} if getattr(post, "call_dropped", False) else {}
+        return self._outcome(c, "published", report, external_id=str(post.external_id)[:255], url=post.url[:1000], **dropped,
                              published_sha256=c.sha256, published_at=self._clock(), last_reason="published",
                              reconcile_first=False)
 
@@ -1770,8 +1871,10 @@ class Publisher:
         fails_in_row = 0
         for (pub_id, client_id, status, reason, channel, client_slug, article_slug, auto_retries, attempt_id, since,
              tries, site_url) in rows:
-            if status == "awaiting" or reason in AWAITING_ALERTS:
-                what = AWAITING_ALERTS.get(reason, "ждет слияния PR в репозитории сайта")
+            code, _, page = (reason or "").partition(": ")  # у dead_link после кода стоит адрес страницы
+            where = ("Страница", page.split(" ")[-1]) if code in (DEAD_LINK, DEAD_LINK_STOP) else ("Причина", reason or "нет данных")
+            if status == "awaiting" or code in AWAITING_ALERTS:
+                what = AWAITING_ALERTS.get(code, "ждет слияния PR в репозитории сайта")
             elif status == "unknown":
                 what = "результат неизвестен, пост мог выйти; повтор только после сверки или решения человека (админка, «Ждет решения»)"
             elif status == "failed":
@@ -1790,7 +1893,7 @@ class Publisher:
             else:
                 what = status
             message = publication_alert(client_id, alert_sites.site_name(site_url, client_slug), article_slug, channel,
-                                        what, ("Причина", reason or "нет данных"))
+                                        what, where)
             now = self._clock()
             if not self._safe_notify(message):
                 fails_in_row += 1

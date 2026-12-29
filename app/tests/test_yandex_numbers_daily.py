@@ -34,6 +34,7 @@ def _patch_entry(monkeypatch, token_counts=None):
     monkeypatch.setattr("echo_api.post_results.run", lambda *a, **k: Counter())  # отклик постов (#1131)
     monkeypatch.setattr("echo_api.page_watch.run", lambda *a, **k: Counter())  # проверка страниц (1344)
     monkeypatch.setattr("echo_api.search_problems.run", lambda *a, **k: Counter())  # причины поиска (355)
+    monkeypatch.setattr("echo_api.page_check.run", lambda *a, **k: Counter())  # своя проверка страниц (1768)
     monkeypatch.setattr("echo_api.fresh_numbers.run", lambda *a, **k: Counter())  # оперативные числа (937)
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
@@ -182,7 +183,7 @@ def test_crash_of_one_yandex_collector_does_not_stop_the_other(monkeypatch):
 def test_collector_failure_counts_reach_exit_code_and_alert(monkeypatch):
     sent = _patch_entry(monkeypatch)
     monkeypatch.setattr(metrika_collect, "run", lambda *a, **k: Counter(ok=1, rate_limited=1, token_rejected=1))
-    monkeypatch.setattr(webmaster_collect, "run", lambda *a, **k: Counter(clients=2, not_checked=1))
+    monkeypatch.setattr(webmaster_collect, "run", lambda *a, **k: Counter(clients=2, not_collected=1))
     assert token_health.main() == 1  # Вебмастер не дошел до всех клиентов
     assert len(sent) == 1 and "Вебмастера" in sent[0]
     sent.clear()
@@ -228,8 +229,9 @@ def test_webmaster_run_stops_taking_clients_after_deadline(monkeypatch):
     monkeypatch.setattr(webmaster_collect, "skipped", lambda db, slug=None: Counter())  # базы нет: отбор подменен
     monkeypatch.setattr(webmaster_collect, "ClientRun", FakeRun)
     monkeypatch.setattr(webmaster_collect.service_hold, "held_in", lambda *a, **k: False)  # базы нет
+    monkeypatch.setattr("echo_api.collect_run.wait_db", lambda *a: False)  # базы нет
     counts = webmaster_collect.run(contextlib.nullcontext, None, None, deadline=0.0)
-    assert seen == [] and counts["not_checked"] == 2 and webmaster_collect.failed(counts)
+    assert seen == [] and counts["not_collected"] == 2 and webmaster_collect.failed(counts)
     counts = webmaster_collect.run(contextlib.nullcontext, None, None)
     assert seen == ["c1", "c2"] and counts["clients"] == 2 and not webmaster_collect.failed(counts)
 

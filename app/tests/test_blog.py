@@ -450,7 +450,7 @@ def test_export_ready_has_only_public_fields(db):
     assert data == {
         "schema": 1, "state": "ready", "client_id": "kuhni", "host": "blog.kuhni.ru", "name": "Кухни «Север»",
         "site_url": "https://kuhni.ru", "description": "О кухнях", "metrika_id": "12345678", "indexable": True,
-        "yandex_verification": "", "google_verification": "",
+        "yandex_verification": "", "google_verification": "", "zen_verification": "",
         "indexnow_key": "", "approved": {"kak-vybrat": db.get(Article, aid).content_sha256}, "ip": IP,
     }
     text_ = json.dumps(data, ensure_ascii=False)
@@ -1174,6 +1174,42 @@ def test_record_missing_for_two_days_is_named_and_button_restarts_checks(web, db
     dns.a, dns.txt = [IP], [txt_of(web)]
     done = web.post("/api/blog/check?pressed=true", headers=H).json()
     assert done["state"] == "ready" and done["record_overdue"] is False and done["opens_https"] is False
+
+
+def test_record_overdue_counts_only_this_clients_records(web, db, gw, dns):
+    """Давняя выдача записей другому клиенту подсказку этому не включает."""
+    ready(web)
+    put(web)
+    dns.a = []
+    web.post("/api/blog/check?pressed=true", headers=H)
+    other = make_ready_blog(db, "okna", "blog.okna.ru", "okna.ru")
+    db.add(AuditLog(client_id=other, actor_role="client", action=b.RECORD_ISSUED[0],
+                    created_at=now() - timedelta(hours=49)))
+    db.commit()
+    assert web.get("/api/blog").json()["record_overdue"] is False
+
+
+def test_opens_https_only_for_this_client_and_blog_address(db):
+    from test_publisher import new_article
+
+    from echo_api.models import Publication
+    from echo_api.publishing.publisher import blog_target, fit_target
+
+    mine = make_ready_blog(db)
+    other = make_ready_blog(db, "okna", "blog.okna.ru", "okna.ru")
+
+    def publish(client_id, slug, host):
+        article = new_article(db, client_id, slug=slug)
+        db.execute(update(Publication).where(Publication.article_id == article, Publication.channel == "site")
+                   .values(status="published", mode="auto", target=fit_target(blog_target(host)), published_at=now()))
+        db.commit()
+
+    publish(other, "chuzhaya", "blog.kuhni.ru")  # чужая проверка того же адреса
+    publish(mine, "prezhniy-adres", "old.kuhni.ru")  # своя, но прежнего адреса блога
+    blog_row = db.scalar(select(ClientBlog).where(ClientBlog.client_id == mine))
+    assert b.opens(db, blog_row) is False
+    publish(mine, "eta", "blog.kuhni.ru")
+    assert b.opens(db, blog_row) is True
 
 
 def test_opens_https_only_after_live_page_of_current_confirmation(db):

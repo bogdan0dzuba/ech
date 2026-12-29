@@ -232,12 +232,13 @@ def site_alerts_silent(monkeypatch):
 def no_sweepers(monkeypatch):
     """Обходы тесты зовут сами. Поток, поднятый запуском службы, жил бы до конца процесса и через минуту писал в базу
     уже другого теста, поэтому запрет действует и там, где `env` не взят."""
-    from echo_api import blog_sweep
+    from echo_api import blog_sweep, dzen_sweep
 
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики и его досылка (Issue #439)
     monkeypatch.setenv("ECHO_SITE_SETUP_SWEEP", "off")  # обход настройки сайтов (Issue #1207)
     monkeypatch.setenv("ECHO_PAGE_EDIT_SWEEP", "off")  # обходы страниц (правка, улучшение, объединение)
     monkeypatch.setattr(blog_sweep, "start_sweeper", lambda *a, **k: False)  # Issue #499
+    monkeypatch.setattr(dzen_sweep, "start_sweeper", lambda *a, **k: False)  # Issue #1928
 
 
 @pytest.fixture
@@ -317,6 +318,18 @@ def web(db, gw):
     # возврат из Google может сам проверить сайт: в тестах наружу не ходим, сайт «не ответил»
     app.dependency_overrides[site_check.get_prober] = lambda: lambda url: {"status": "unavailable", "reason": "тест"}
     return TestClient(app, follow_redirects=False)
+
+
+@pytest.fixture
+def plain_only(monkeypatch):
+    """Очередь сводок и приходы без таблиц: прежние тесты смотрят на простой текст (это и запасной путь, когда
+    Telegram таблицу не принял). Сами таблицы, их отказы и неясные исходы проверяет test_notify_tables.py."""
+    from echo_api import bank_income
+    from echo_api.notify import digest
+
+    original = bank_income.message
+    monkeypatch.setattr(digest, "_rich", lambda *a: "")
+    monkeypatch.setattr(bank_income, "message", lambda *a, **k: str(original(*a, **k)))
 
 
 @pytest.fixture

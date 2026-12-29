@@ -1,3 +1,4 @@
+import { atLeast, hasUnnamed, UNNAMED_WHY } from "../../unnamed";
 import { useState } from "react";
 import "../../styles/analytics.css";
 import { Link } from "react-router-dom";
@@ -15,6 +16,7 @@ import { fmtValue, NO_DATA, WHY_BELOW, periodLabel, periodNotes, periodRange, tr
 import { useSetupWhy, useStopWhy } from "../setupWhy";
 import { needsConnectLink } from "../siteHealthModel";
 import { FreshNow } from "../FreshNow";
+import { ConnectLink } from "../ConnectLink";
 import { WhatChanged } from "../WhatChanged";
 import {
   BASELINE_REASON, baselineRows, chartMarkers, compareLine, contribReason, ENGINE_ROW, saidByTiles, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs, yandexScopeNotes,
@@ -96,7 +98,7 @@ function Notes({ notes: raw }: { notes: SourceNote[] }) {
           {(n.lead || n.connect) && (
             <>
               {" "}
-              <Link to={n.lead?.to ?? "/connect"}>{n.lead?.label ?? "Открыть «Подключения»"}</Link>
+              <ConnectLink lead={n.lead} />
             </>
           )}
         </li>
@@ -411,8 +413,8 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   const lead = useStopWhy("goals", blocked ? t.reason : null);
   const off = useSiteOff();
   if (off && !t.total) return <p className="small">Нет данных.</p>;
-  if (lead) return <p className="small">{sentence(lead.note)} <Link to={lead.to}>{lead.label}</Link></p>;
-  if (blocked && !off) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <Link to="/connect">Открыть «Подключения»</Link></>}</p>;
+  if (lead) return <p className="small">{sentence(lead.note)} <ConnectLink lead={lead} /></p>;
+  if (blocked && !off) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <ConnectLink /></>}</p>;
   // при «Яндекс» и «Google» только строка поиска этой системы (визиты по последнему переходу Метрики, решение 879)
   const engine = system === "all" ? null : ENGINE_ROW[system];
   const total = t.total?.visits ?? null;
@@ -471,19 +473,22 @@ function TopArticles({ system, scope, google, support, contrib }: { system: Syst
       const why = off || !b || b.status === "ok" ? "" : ` ${contribReason(b.reason, src)}`;
       return <p className="small" data-role="unsupported">{system === "google" ? "Чисел Google по статьям нет." : "Чисел Метрики по статьям нет."}{why}</p>;
     }
+    const part = (v: number | null, key: string) => (v === null ? NO_DATA : atLeast(fmtValue(v), c.metrika?.unnamed, key));
     const cols: SortColumn<ContributionTop>[] = [
       { key: "title", label: "Статья", value: (r) => r.title ?? r.url, render: (r) => <a href={r.url} target="_blank" rel="noreferrer">{r.title ?? r.url}</a> },
       { key: "published_on", label: "Вышла", value: (r) => r.published_on || null, render: (r) => (r.published_on ? fmtDate(r.published_on) : NO_DATA), firstDir: "desc" },
     ];
     if (g) cols.push({ key: "impressions", label: "Показы в Google", value: (r) => r.impressions, numeric: true }, { key: "clicks", label: "Переходы из Google", value: (r) => r.clicks, numeric: true });
-    if (m) cols.push({ key: "visits", label: "Визиты из поиска", value: (r) => r.visits, numeric: true, title: "Визиты людей из поиска, вошедших на сайт через статью (Метрика)" }, { key: "leads", label: "Заявки", value: (r) => r.leads, numeric: true });
+    if (m) cols.push({ key: "visits", label: "Визиты из поиска", value: (r) => r.visits, render: (r) => part(r.visits, "visits"), numeric: true, title: "Визиты людей из поиска, вошедших на сайт через статью (Метрика)" }, { key: "leads", label: "Заявки", value: (r) => r.leads, render: (r) => part(r.leads, "leads"), numeric: true });
     const table = <SortTable rows={c.top} columns={cols} rowKey={(r) => r.publication_id} caption="Лучшие статьи Echo AI за период" initial={{ key: m ? "visits" : "clicks", dir: "desc" }} limit={5} empty="Чисел по статьям за этот период еще нет." />;
-    if (scope !== "rest") return table;
+    const hidden = m && hasUnnamed(c.metrika?.unnamed, "visits") ? <p className="small muted" data-role="unnamed-note">{UNNAMED_WHY}, поэтому визитов и заявок у статей может быть больше.</p> : null;
+    if (scope !== "rest") return hidden ? <>{table}{hidden}</> : table;
     // при «Остальных страницах» таблица остается про статьи: своей таблицы у остальных страниц нет, говорим это прямо
     return (
       <>
         <p className="small muted" data-role="scope-note">Здесь только статьи Echo AI: по остальным страницам таблицы пока нет.</p>
         {table}
+        {hidden}
       </>
     );
   })();

@@ -2,6 +2,7 @@
 import hashlib
 import http.client
 import json
+import re
 import socket
 import ssl
 import subprocess
@@ -46,6 +47,9 @@ from echo_api.main import app
 from echo_api.models import AppUser, BankFeed, BankIncomeSeen, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import sender
+
+pytestmark = pytest.mark.usefixtures("plain_only")
+
 
 URL = "/api/admin/bank-income"
 BANK_TOKEN = "t.not-a-real-token_0123456789"
@@ -828,6 +832,53 @@ def test_only_the_picked_account_is_read_and_told(db, tg, bank, feed):
     bank_income.set_accounts(db, feed, keys(db, "1111", "2222"))
     assert picked(db) == ["1111", "2222"] and db.get(BankFeed, "bank").only is None
     assert go(db, tg, bank)["sent"] == 1
+
+
+def flags(db):
+    return {a["last4"]: (a["picked"], a["shown"], a["notify"]) for a in bank_income.view(db)["accounts"]}
+
+
+def test_messages_are_chosen_apart_from_reading_and_reports(db, tg, bank, feed):
+    go(db, tg, bank)
+    both, one = keys(db, "1111", "2222"), keys(db, "2222")
+    bank_income.set_accounts(db, feed, both, show=both, notify=one)
+    assert flags(db) == {"1111": (True, True, False), "2222": (True, True, True)}
+    row = db.get(BankFeed, "bank")
+    assert (row.only, row.shown, row.notify) == (None, None, one)
+    bank.calls.clear()
+    bank.ops[RS], bank.ops[BOX] = [op("a")], [op("b")]
+    assert go(db, tg, bank)["sent"] == 1 and RS not in {q.get("accountNumber") for _, q in bank.calls}
+    bank_income.set_accounts(db, feed, one, show=both, notify=both)  # пишем и о счете, чьи операции не получаем
+    assert flags(db) == {"1111": (False, True, True), "2222": (True, True, True)}
+    assert go(db, tg, bank)["sent"] == 1
+    said = len(texts(tg))
+    bank_income.set_accounts(db, feed, one, notify=[])  # сообщений нет совсем: чат остается, банк не спрашиваем
+    assert flags(db) == {"1111": (False, False, False), "2222": (True, True, False)}
+    bank.ops[BOX].append(op("c"))
+    bank.calls.clear()
+    assert go(db, tg, bank)["sent"] == 0 and len(texts(tg)) == said and bank_income.view(db)["error"] is None
+    assert {q.get("accountNumber") for _, q in bank.calls} == {None} and bank_income.view(db)["linked"]
+
+
+def test_choice_needs_something_to_read_and_to_show(db, bank, feed):
+    both = keys(db, "1111", "2222")
+    for args in (([],), (both, []), (both, ["нет"]), (both, both, ["нет"])):
+        with pytest.raises(bank_income.FeedError, match="bad_accounts"):
+            bank_income.set_accounts(db, feed, *args)
+        db.rollback()
+    assert set(flags(db).values()) == {(True, True, True)}
+
+
+def test_new_token_reads_accounts_chosen_only_for_messages(db, bank, feed):
+    both, one = keys(db, "1111", "2222"), keys(db, "2222")
+    bank_income.set_accounts(db, feed, one, notify=both)
+    bank.ops[RS], bank.ops[BOX] = [op("a")], [op("b")]
+    assert bank_income.set_token(db, feed, BANK_TOKEN, bank)["checked"]["incomes"] == 2
+    assert flags(db) == {"1111": (False, False, True), "2222": (True, True, True)}
+    bank.ops["4" * 20] = []
+    bank.accounts = [{"accountNumber": "4" * 20, "name": "Другая", "currency": "643"}]
+    bank_income.set_token(db, feed, BANK_TOKEN, bank)
+    assert flags(db) == {"4444": (True, True, True)}
 
 
 def test_trouble_with_an_unpicked_account_is_silent_with_the_picked_one_is_not(db, tg, bank, feed):
@@ -1699,3 +1750,46 @@ def test_income_waits_after_restore(db, tg, bank, feed):
     restore_hold(db, None)
     go(db, tg, bank)
     assert len(texts(tg)) == 1
+
+
+@pytest.mark.parametrize("name,shown", [
+    ("ООО Ромашка", True), ('АО "Кухни Плюс"', True), ("Общество с ограниченной ответственностью Кедр", True),
+    ("ИП Иванов Иван Иванович", False), ("Индивидуальный предприниматель Петрова Анна", False), ("Иванов И. И.", False),
+    ("ПЕТРОВА МАРИНА СЕРГЕЕВНА", False), ("Кедр", False), ("КФХ Петров", False),
+    ("АО Т-Банк, Петрова Марина", False), ("Нотариус Банк Ольга", False), ("ИП Кедр, АО Банк", False),
+    ("АО АЛЬФА-БАНК КУЛАКОВ", False), ("ПАО СБЕРБАНК", True)])
+def test_a_person_who_paid_is_not_named_in_telegram(name, shown):
+    """Катя 29.12.2026: личные данные за границу не уходят, Telegram тоже за границей."""
+    assert bank_income.payer_shown(name) == (name if shown else bank_income.HIDDEN)
+
+
+@pytest.mark.parametrize("tail", ["ИП Кедр", "Петрова Марина Сергеевна"])
+def test_a_person_past_the_limit_still_hides_the_payer(tail):
+    """Предел 200 знаков считаем после проверки: человек в конце длинного названия не дает показать его начало."""
+    account = bank_api.Account(RS, "Основной", "643")
+    for back in range(len(tail) + 2):
+        name = "ООО " + ("Ромашка " * 40)[:200 - 4 - back - 1] + " " + tail
+        income = bank_api.Income("a", Decimal(1), None, False, name, "")
+        assert bank_income.message(account, income, True).split("От: ")[1] == bank_income.HIDDEN
+    income = bank_api.Income("a", Decimal(1), None, False, "ООО " + "Ромашка " * 40, "")
+    assert len(bank_income.message(account, income, True).split("От: ")[1]) == 200
+
+
+def test_purpose_in_telegram_has_no_people():
+    assert bank_income.payer_shown("") == bank_income.purpose_shown("") == ""
+    assert bank_income.purpose_shown("Оплата по счету 12 от Петровой Марины, +79001234567") == (
+        "Оплата по счету 12 от ЛИЧНОЕ1, ЛИЧНОЕ2")
+    assert "хабибуллин" not in bank_income.purpose_shown("перевод от хабибуллин и.р.")
+    assert "4276" not in bank_income.purpose_shown("перевод на карту 4276 1234 5678 9014")
+
+
+@pytest.mark.parametrize("value", ["+7 903 123-45-67", "zulfiya.k@example.org", "Кириллова Анна Петровна"])
+def test_cut_purpose_keeps_no_piece_of_personal_data(value):
+    """Предел 400 знаков приходится на каждый знак номера, почты и имени."""
+    account = bank_api.Account(RS, "Основной", "643")
+    for back in range(len(value) + 1):
+        purpose = ("оплата " * 80)[:400 - back - 1] + " " + value + " по счету"
+        income = bank_api.Income("a", Decimal(1), None, False, "", purpose)
+        shown = bank_income.message(account, income, True).split("Назначение: ")[1]
+        assert 390 < len(shown) <= 400
+        assert not re.search(r"\+7|903|zulf|example|Кирил|Анн|Петр", shown), shown[-60:]

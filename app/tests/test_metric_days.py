@@ -406,12 +406,21 @@ def test_days_without_rows_are_checked_once_and_refreshed_only_recent(web, db, c
     assert first[1] == end - timedelta(days=md.REFRESH_DAYS - 1) and first[2] == end
 
 
-def test_service_error_writes_nothing_and_revoked_connection_is_skipped(web, db, client, gw):
+def test_metrika_limit_does_not_cost_the_client_webmaster_days(web, db, client, gw):
+    """Пределы у Метрики и Вебмастера свои (Issue #1777): аккаунт без отчетов не лишает его клиентов чисел поиска."""
     api = FakeYandex()
     api.fail = ya.ApiError("rate_limited")
     counts = run_client(db, client, gw, api)
-    assert counts["error_rate_limited"] == 1 and days_rows(db, client) == {}
-    assert counts["skipped"] == 1  # Вебмастер после общего отказа Яндекса не вызывается
+    assert counts["error_rate_limited"] == counts["ok"] == 1 and counts["skipped"] == 0
+    assert days_rows(db, client) == {} and len(days_rows(db, client, "search")) == md.DEPTH_DAYS
+
+
+def test_service_error_writes_nothing_and_revoked_connection_is_skipped(web, db, client, gw):
+    api = FakeYandex()
+    api.fail = ya.ApiError("token_rejected")
+    counts = run_client(db, client, gw, api)
+    assert days_rows(db, client) == {}
+    assert counts["error_token_rejected"] == counts["skipped"] == 1  # Вебмастер после отказа токена не вызывается
     assert db.get(SiteMetric, (client, "goals")) is None  # экран «Здоровье сайта» заданием не меняется
     api.fail = None
     db.execute(text("UPDATE connection SET status = 'revoked' WHERE provider = 'yandex'"))
@@ -488,6 +497,7 @@ def test_token_health_runs_day_job_and_reports_only_our_failures(monkeypatch):
     monkeypatch.setattr("echo_api.post_results.run", lambda *a, **k: Counter())  # отклик постов (#1131)
     monkeypatch.setattr("echo_api.page_watch.run", lambda *a, **k: Counter())  # проверка страниц (1344)
     monkeypatch.setattr("echo_api.search_problems.run", lambda *a, **k: Counter())  # причины поиска (355)
+    monkeypatch.setattr("echo_api.page_check.run", lambda *a, **k: Counter())  # своя проверка страниц (1768)
     monkeypatch.setattr("echo_api.fresh_numbers.run", lambda *a, **k: Counter())  # оперативные числа (937)
     monkeypatch.setattr(md, "run", lambda *a, **k: order.append("d") or Counter(ok=3, error_rate_limited=1))
     sent = []

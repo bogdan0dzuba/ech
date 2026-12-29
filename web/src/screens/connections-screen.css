@@ -11,6 +11,20 @@
 .tg-steps { margin: 0; padding-left: 20px; display: grid; gap: 14px; }
 .tg-steps .row { margin-top: 8px; }
 .tg-code code { font-size: 15px; overflow-wrap: anywhere; user-select: all; }
+.vk-path { margin: 8px 0 0; font-size: 13px; line-height: 2; }
+.vk-path b { display: inline-block; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
+
+/* Дзен: схема экрана Студии и условия заявки */
+.dz-sketch { margin: 8px 0 0; display: grid; grid-template-columns: minmax(96px, 140px) 1fr; border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; max-width: 560px; font-size: 13px; }
+.dz-side { display: grid; align-content: start; gap: 10px; padding: 12px; background: var(--surface-2); color: var(--muted); }
+.dz-side b, .dz-tabs b { color: var(--accent); }
+.dz-main { display: grid; gap: 10px; padding: 12px; min-width: 0; }
+.dz-main code { padding: 8px; border: 2px solid var(--accent); border-radius: var(--r-sm); overflow-wrap: anywhere; }
+.dz-field { padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r-sm); overflow-wrap: anywhere; }
+.dz-tabs { display: flex; gap: 14px; }
+.dz-sketch figcaption { grid-column: 1 / -1; padding: 8px 12px; border-top: 1px solid var(--line); }
+.dz-ready { list-style: none; padding-left: 0; gap: 8px; }
+.dz-people { max-width: 160px; }
 
 /* Одно дело на сейчас над списком (сотрудник) */
 .cx-now { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }

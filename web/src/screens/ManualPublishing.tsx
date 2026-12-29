@@ -20,7 +20,7 @@ export function safeHttps(url: string | null): string | null {
   }
 }
 
-function Row({ articleId, row, paused, owner, self, reload }: { articleId: string; row: ManualRow; paused: boolean; owner: boolean; self: boolean; reload: () => void }) {
+function Row({ articleId, row, paused, owner, self, stopped, reload }: { articleId: string; row: ManualRow; paused: boolean; owner: boolean; self: boolean; stopped: boolean; reload: () => void }) {
   const api = useApi();
   const name = CHANNEL[row.channel] ?? row.channel;
   const site = row.channel === "site";
@@ -91,13 +91,13 @@ function Row({ articleId, row, paused, owner, self, reload }: { articleId: strin
     <li className="stack" style={{ gap: 8 }}>
       <div className="row" style={{ gap: 8 }}>
         <b>{name}</b>
-        <Badge tone={row.mode === "manual" || (self && site) ? "accent" : undefined}>{row.mode === "manual" ? "Публикуете вы" : self && site ? "Ставите вы" : "Автоматически"}</Badge>
+        <Badge tone={row.mode === "manual" || (self && site) ? "accent" : undefined}>{row.mode === "manual" ? "Публикуете вы" : self && site ? "Ставите вы" : site && stopped ? "Ждет выпуска" : "Автоматически"}</Badge>
       </div>
       {error && <Banner kind="crit">{error}</Banner>}
       {row.mode === "auto" && !site && <p className="small muted">Анонс выйдет сам после статьи на сайте.</p>}
       {row.mode === "auto" && site && (
         <>
-          <p className="small muted">{self ? "Эту статью ставите на сайт вы: мы дадим готовый текст, затем укажите адрес страницы." : "Статья выйдет на сайт автоматически, когда публикация для вашего сайта подключена. Если подключения нет, опубликуйте ее вручную: мы дадим готовый текст."}</p>
+          <p className="small muted">{self ? "Эту статью ставите на сайт вы: мы дадим готовый текст, затем укажите адрес страницы." : stopped ? "Почему статья пока не выходит сама, написано выше. При необходимости опубликуйте ее вручную: мы дадим готовый текст." : "Если блог подключен, статья выйдет сама, делать ничего не нужно. Если нет, опубликуйте ее вручную: мы дадим готовый текст."}</p>
           {owner && !confirm && (
             <div><button className="btn" disabled={busy || !row.can_take || paused} onClick={() => setConfirm(true)}>Опубликовать вручную</button></div>
           )}
@@ -156,7 +156,7 @@ function Row({ articleId, row, paused, owner, self, reload }: { articleId: strin
 }
 
 /** Ручная публикация статьи и ее состояние по сайту и ручным каналам (Issue #317). Условия проверяет сервер, кнопки лишь удобство. */
-export function ManualPublishing({ articleId, onPublished }: { articleId: string; onPublished?: () => void }) {
+export function ManualPublishing({ articleId, stopped = false, onPublished }: { articleId: string; stopped?: boolean; onPublished?: () => void }) {
   const api = useApi();
   const me = useMe();
   const owner = isOwner(me);
@@ -196,7 +196,7 @@ export function ManualPublishing({ articleId, onPublished }: { articleId: string
       <h2 id="man-h">Публикация статьи</h2>
       {state.paused && <Banner kind="warn">Публикации клиента на паузе. Пока пауза не снята, текст не выдается и публикация не отмечается.</Banner>}
       <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: 16 }}>
-        {state.rows.map((r) => <Row key={r.channel} articleId={articleId} row={r} paused={state.paused} owner={owner} self={self} reload={reload} />)}
+        {state.rows.map((r) => <Row key={r.channel} articleId={articleId} row={r} paused={state.paused} owner={owner} self={self} stopped={stopped} reload={reload} />)}
       </ul>
       <p className="hint">Мы показываем только факт выхода и ссылку. Позиции в поиске и рост трафика не обещаем.</p>
     </section>

@@ -202,8 +202,8 @@ class Inputs:
 
     def _goals(self, pid) -> ao.Goals | None:
         block = self.day_blocks["after"]["metrika"]
-        if block["status"] != "ok" or pid in self.shared:
-            return None
+        if block["status"] != "ok" or pid in self.shared or any((block.get("unnamed") or {}).values()):
+            return None  # часть визитов без названной страницы: «не меньше N» правилам не годится (Issue #1926)
         row = self.day_rows["after"].get(("metrika", pid))
         leads = None if block["site"]["leads"] is None else (row.leads if row else 0)
         return ao.Goals(entries=row.visits if row else 0, goal_visits=0 if leads == 0 else None, goal_reaches=leads,
@@ -299,6 +299,15 @@ def _born(db: Session, client_id, pids) -> dict:
                                                                Publication.id.in_(list(pids))))}
 
 
+def _at_least(changes: dict, cur: dict, prev: dict) -> None:
+    """Метрика назвала не все страницы одной из недель (unnamed): сравнения нет. Неполна эта неделя: число «не меньше»,
+    неполна только прошлая: число этой точное, а прошлого нет."""
+    for key, item in changes.items():
+        now_hidden, was_hidden = (bool((b.get("unnamed") or {}).get(key)) for b in (cur, prev))
+        if now_hidden or was_hidden:
+            item.update(before=None, delta=None, pct=None, reason="pages_unnamed" if now_hidden else "no_data_previous")
+
+
 def contribution(ctx, change, google: bool = False) -> dict:
     """Вклад наших статей за неделю отчета и за прошлую неделю одним источником: Метрика (визиты из поиска, начавшиеся
     на статье, и достижения выбранных целей) или Google (показы и клики по адресам статей). change: правило сравнения
@@ -330,6 +339,8 @@ def contribution(ctx, change, google: bool = False) -> dict:
             for item in out["changes"].values():
                 if item["pct"] is not None:
                     item.update(pct=None, reason="articles_added")
+    _at_least(out["changes"], cur, prev)
+    out["unnamed"] = cur.get("unnamed")
     if cur.get("leads_reason"):
         out["leads_reason"] = cur["leads_reason"]
     return out
@@ -370,7 +381,9 @@ def part(ctx, change, google: bool = False) -> dict:
         if block["status"] != "ok" or not counted(pid):
             return None  # дни не собраны или числа по адресу не у этой статьи: не ноль
         row = rows.get(pid)
-        return {k: None if block["site"][k] is None else getattr(row, k) if row else 0 for k in keys}
+        rest = block.get("unnamed") or {}
+        return {k: None if block["site"][k] is None else ac.known(getattr(row, k) if row else 0, rest.get(k))
+                for k in keys}
 
     items = []
     for pid in pids:
@@ -378,10 +391,12 @@ def part(ctx, change, google: bool = False) -> dict:
         card = judge(inp)
         # прошлая неделя только у статьи, которая была на сайте все ее дни: иначе ложный рост
         now_v, was = numbers(pid, weeks[0]), numbers(pid, weeks[1]) if born[pid] <= ctx.prev_start else None
+        moved = None if now_v is None else {k: change(k, now_v[k], (was or {}).get(k)) for k in keys}
+        _at_least(moved or {}, weeks[0][1], weeks[1][1])
         items.append({
             "publication_id": str(pid), "published_on": born[pid].isoformat(), "age_days": inp.age_days,
             "week": now_v, "previous_week": was,
-            "changes": None if now_v is None else {k: change(k, now_v[k], (was or {}).get(k)) for k in keys},
+            "changes": moved,
             **{k: card[k] for k in ("inputs", "status", "status_text", "situation", "reason", "action", "competing",
                                     "basis", "limitations")}})
     for item in items:
@@ -464,6 +479,11 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     period = "Метрика, %s-%s" % tuple(date.fromisoformat(out[k]).strftime("%d.%m.%Y") for k in ("from", "to"))
     with_leads = block["site"]["leads"] is not None
     total = {k: sum(g[k] for g in groups.values()) for k in ("days", "visits", "leads")}
+    # визиты без названной страницы могли быть на любой статье (Issue #1926): среднее берем с ними, а выводов «меньше
+    # среднего» и «никого не привели» тогда нет
+    hidden = block.get("unnamed") or {}
+    for k in ("visits", "leads"):
+        total[k] += hidden.get(k) or 0
 
     def not_below_average(g: dict, what: str) -> bool:
         return g[what] * total["days"] >= total[what] * g["days"]
@@ -474,6 +494,8 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
                                           "сайте срабатывают (%s)" % period)
         elif g["visits"] >= FEEDBACK_VISITS and not_below_average(g, "visits"):
             got = ("visits", VISITS_POINTS, "вышедшие статьи этой группы уже приводят людей из поиска (%s)" % period)
+        elif hidden.get("visits"):
+            continue
         elif g["visits"] >= FEEDBACK_VISITS:  # не поднимает, но важнее вывода по прежним страницам
             got = ("below", 0.0, "вышедшие статьи этой группы приводят людей из поиска, но с учетом возраста статей "
                                  "меньше, чем в среднем по всем группам (%s)" % period)

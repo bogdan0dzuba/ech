@@ -10,6 +10,8 @@ import { join, dirname, resolve } from 'node:path';
 import { esc, html, raw } from './html.mjs';
 import { ARTICLE_BODY_ID, dateRu, sortPosts, validDate } from './blog.mjs';
 import { METRIKA, policy, scriptHashes } from './csp.mjs';
+import { DZEN_ITEMS, clientDzen, dzenFeed, dzenFile } from './dzen.mjs';
+import { postCovers } from './post-covers.mjs';
 
 const OWN_DOMAIN = 'echo-ai.tech';
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -41,7 +43,7 @@ export function parseClientConfig(cfg) {
   const name = typeof cfg.name === 'string' ? cfg.name.trim() : '';
   if (!name || name.length > 80 || /[\u0000-\u001f<>]/.test(name)) throw new Error('name: от 1 до 80 знаков, без управляющих знаков и угловых скобок');
   const host = validateHost(cfg.host);
-  const out = { clientId, name, host, siteUrl: '', description: '', metrikaId: '', indexable: true, accent: '#2146e0', approved: null, indexnowKey: '', yandexVerification: '', googleVerification: '' };
+  const out = { clientId, name, host, siteUrl: '', description: '', metrikaId: '', indexable: true, accent: '#2146e0', approved: null, indexnowKey: '', yandexVerification: '', googleVerification: '', zenVerification: '' };
   if (!cfg.site_url) throw new Error('site_url: нужен адрес сайта клиента, например https://example.ru');
   out.siteUrl = originOf(cfg.site_url, 'site_url');
   // Поддомен блога должен принадлежать домену сайта клиента: чужой домен, корень и домены вида example.msk.ru не проходят.
@@ -58,7 +60,8 @@ export function parseClientConfig(cfg) {
   }
   // Коды подтверждения прав в Вебмастере и Search Console (Issue #499): публичные значения метатегов главной страницы.
   for (const [from, to, shape] of [['yandex_verification', 'yandexVerification', /^[A-Za-z0-9_-]{6,128}$/],
-    ['google_verification', 'googleVerification', /^[A-Za-z0-9_=-]{16,100}$/]]) {
+    ['google_verification', 'googleVerification', /^[A-Za-z0-9_=-]{16,100}$/],
+    ['zen_verification', 'zenVerification', /^[A-Za-z0-9_=+/.:-]{6,200}$/]]) {
     if (cfg[from] == null || cfg[from] === '') continue;
     if (typeof cfg[from] !== 'string' || !shape.test(cfg[from])) throw new Error(`${from}: код подтверждения не того вида`);
     out[to] = cfg[from];
@@ -112,11 +115,17 @@ function postFromItem(it) {
   if (typeof it.html !== 'string' || !it.html.trim() || it.html.length > MAX_HTML) problems.push('html');
   const segment = it.segment === undefined ? '' : headText(it.segment);
   if (badHeadText(segment)) problems.push('segment');
+  // подпись клиента: абзац, собранный сервером (page_call.py), отдельно для страницы и для ленты Дзена
+  const [call, feedCall] = [it.call, it.feed_call].map((c) => {
+    if (typeof c === 'string' && c.length <= 2000 && /^<p>(?:[^<>]|<a href="https?:[^"<>]*">[^<>]*<\/a>)*<\/p>$/.test(c)) return c;
+    if (c) console.warn(`::warning::${it.slug}: подпись не в нашем виде, статья выйдет без нее`); // статья важнее подписи
+    return '';
+  });
   if (problems.length) throw new Error(`неверные поля: ${problems.join(', ')}`);
   const text = it.html.replace(/<[^>]*>/g, ' ');
   return {
     slug: it.slug, title, description: description || title, date: it.date, updated: it.date,
-    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: it.html, segment: segment.charAt(0).toUpperCase() + segment.slice(1),
+    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: call ? `${it.html}\n${call}` : it.html, feedCall, body: typeof it.markdown === 'string' && it.markdown.length <= MAX_HTML ? it.markdown : '', segment: segment.charAt(0).toUpperCase() + segment.slice(1),
     words: text.split(/\s+/).filter(Boolean).length,
   };
 }
@@ -178,7 +187,7 @@ function pagePolicy(cfg) {
 
 // Поисковики ищут метатег только на главной.
 function verification(cfg) {
-  return [['yandex-verification', cfg.yandexVerification], ['google-site-verification', cfg.googleVerification]]
+  return [['yandex-verification', cfg.yandexVerification], ['google-site-verification', cfg.googleVerification], ['zen-verification', cfg.zenVerification]]
     .filter(([, code]) => code).map(([name, code]) => `\n<meta name="${name}" content="${esc(code)}">`).join('');
 }
 
@@ -285,8 +294,18 @@ function css(cfg, base) {
   return base.replace('__ACCENT__', cfg.accent);
 }
 
+// Лента /dzen.xml для канала клиента в Дзене (docs/research/dzen-rss.md): есть у каждого открытого для поиска блога, чтобы
+// к заявке в Дзен она уже была. Страницы под отрасли в нее не идут: это предложения, а не статьи.
+const feedPosts = (cfg, posts) => (cfg.indexable ? posts.filter((p) => p.body && !p.segment).slice(0, DZEN_ITEMS) : []);
+
+/** Картинки статей ленты: путь в каталоге клиента -> байты. У статьи без картинки места в ленте пока нет. */
+export async function clientCovers(cfg, posts, load) {
+  const files = await postCovers(feedPosts(cfg, posts), load, (slug) => `/${slug}`);
+  return new Map([...files].map(([path, png]) => [path.slice(1), png]));
+}
+
 // Набор файлов блога: путь внутри каталога клиента -> содержимое. Путь статьи = slug.
-export function renderClientBlog(cfg, all, { today, cssBase }) {
+export function renderClientBlog(cfg, all, { today, cssBase, covers = new Map() }) {
   const year = today.slice(0, 4);
   const files = new Map();
   // Адрес раздела занят обычной статьей: раздела нет, страницы отраслей стоят в общей ленте.
@@ -308,6 +327,12 @@ export function renderClientBlog(cfg, all, { today, cssBase }) {
   files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
   // Файл ключа IndexNow только у индексируемого блога: закрытому от индексации блогу поисковики не нужны.
   if (cfg.indexnowKey && cfg.indexable) files.set(`${cfg.indexnowKey}.txt`, cfg.indexnowKey);
+  const inFeed = feedPosts(cfg, all).filter((p) => p.image || p.scene);
+  const dzen = inFeed.length ? dzenFile(inFeed, dzenFeed, clientDzen(cfg)) : '';
+  if (dzen) {
+    for (const [path, png] of covers) files.set(path, png);
+    files.set('dzen.xml', dzen);
+  }
   files.set('robots.txt', `User-agent: *\nAllow: /\n${cfg.indexable ? `\nSitemap: ${url(cfg, '/sitemap.xml')}\n` : ''}`);
   return files;
 }
@@ -335,7 +360,7 @@ function assertNoLinksInside(siteDir, rel) {
 // Атомарная запись: временный файл рядом, затем rename. Тот же текст не перезаписывается (повтор безопасен).
 export function writeFileAtomic(path, content) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o755 });
-  if (existsSync(path) && !lstatSync(path).isSymbolicLink() && readFileSync(path, 'utf8') === content) return false;
+  if (existsSync(path) && !lstatSync(path).isSymbolicLink() && readFileSync(path).equals(Buffer.from(content))) return false;
   const tmp = join(dirname(path), `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
   try {
     writeFileSync(tmp, content, { mode: 0o644 });
@@ -354,7 +379,7 @@ function replaceSymlink(link, target) {
 
 // Публикует блог клиента в <root>/sites/<client_id>/, привязывает host через <root>/hosts/<host> -> ../sites/<client_id>.
 // Чужой host не перехватывается; остальные клиенты не затрагиваются.
-export function publishClientBlog(cfg, posts, { root, today, cssBase }) {
+export function publishClientBlog(cfg, posts, { root, today, cssBase, covers }) {
   root = resolve(root);
   const sites = join(root, 'sites');
   const hosts = join(root, 'hosts');
@@ -371,7 +396,7 @@ export function publishClientBlog(cfg, posts, { root, today, cssBase }) {
     if (!st.isSymbolicLink() || readlinkSync(link) !== target) throw new Error(`host ${cfg.host} уже привязан к другому клиенту или занят, остановились`);
   }
 
-  const files = renderClientBlog(cfg, posts, { today, cssBase });
+  const files = renderClientBlog(cfg, posts, { today, cssBase, covers });
   const stateFile = join(state, `${cfg.clientId}.json`);
   let prev = [];
   if (existsSync(stateFile)) {

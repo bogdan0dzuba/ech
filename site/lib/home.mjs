@@ -5,6 +5,7 @@ import { SITE } from '../config.mjs';
 import { html, raw } from './html.mjs';
 import { abs } from './layout.mjs';
 import { howBlock } from './how.mjs';
+import { servicesBlock } from './services.mjs';
 
 function blogTeaser(posts) {
   return html`<ul class="cards">${posts.slice(0, 3).map((p) => html`<li class="card"><a class="card-t" href="/blog/${p.slug}/">${p.title}</a><p class="muted small">${p.description}</p><p class="small faint"><time datetime="${p.date}">${p.dateRu}</time></p></li>`)}</ul>`;
@@ -281,7 +282,7 @@ function heroVisual() {
 </figure></div>`;
 }
 
-export function homePage(posts) {
+export function homePage(posts, services = []) {
   const body = html`
 <section class="hero-home"><div class="wrap hero-grid">
 <p class="pill">SEO и GEO для бизнеса</p>
@@ -340,6 +341,8 @@ ${rolesBlock()}
 ${resultsBlock()}
 <p class="center"><a class="link-arrow" href="/kejs/lida/">Весь кейс с источниками и оговорками</a></p>
 </div></section>
+
+${servicesBlock(services)}
 
 <section id="ceny" class="sec"><div class="wrap">
 <header class="sec-head"><p class="eyebrow">Цены</p><h2>Цену называем после аудита</h2><p class="muted">Стоимость зависит от сайта и каналов. Сначала бесплатный аудит, потом предложение.</p></header>

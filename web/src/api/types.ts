@@ -221,7 +221,8 @@ export type SiteGroup = "act" | "wait" | "run" | "stopped";
 export interface SiteSummary {
   id: string;
   group: SiteGroup;
-  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null };
+  /** index: только при reason index_share_hold, почему выпуск на паузе и когда следующая проверка (как в «Статьях»). */
+  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null; index?: IndexStop };
   /** Тариф без цены. renew: пора договариваться о продлении, считает сервер. null: тариф не назначен. */
   package: { title: string; kind: PackageKind; started_on: string; ends_on: string; days_left: number; renew: boolean; awaits_first_article?: boolean } | null;
   /** Визиты без роботов за последнюю собранную неделю. null: нет данных, а не ноль. */
@@ -244,7 +245,7 @@ export interface SiteConnection {
   /** data: дата сбора чисел, access: дата проверки доступа. */
   checked: "data" | "access" | null;
   /** no_visits: счетчик отвечает, но посещений нет; stale: числа давно не обновлялись. Только у источников Яндекса. */
-  note: "no_visits" | "stale" | "silent" | null;
+  note: "no_visits" | "stale" | "silent" | "dzen_tag" | "dzen_ready" | "dzen_down" | null;
   /** Не подключено, но и не обязательно: второй источник Google уже работает, чаты уведомлений по желанию. */
   optional: boolean;
   /** Публичный адрес, где читают статьи или анонсы. */
@@ -730,12 +731,31 @@ export interface ArticleSummary {
   auto_accept?: boolean;
   /** Дата наступила, но перед первой статьей ждем числа сайта для исходного среза (решение 1313). Нет поля: не ждем. */
   waits_numbers?: boolean;
+  /** Почему готовая статья не выйдет сама в назначенный день. Нет поля: ничего не мешает. */
+  stopped?: ReleaseStop | null;
+  /** Только в карточке статьи и только при stopped: index. */
+  stopped_index?: IndexStop | null;
+  /** Только в списке: где у статьи есть текст и что с ним. Пусто: статья вышла или снята. Нет поля: прежний сервер. */
+  channels?: PlanChannel[];
+}
+/** Что держит выход статей на сайт (app/echo_api/release_stop.py). */
+export type ReleaseStop = "held" | "paused" | "place" | "setup" | "index" | "publisher" | "merge";
+/** Подробность причины index (release_stop.index_detail): почему, идет ли проверка (needs_google: стоит из-за доступа к Google, starts_itself: включится сама ближайшим проходом), день следующей (ГГГГ-ММ-ДД), принимает ли потом запрос человек. */
+export interface IndexStop {
+  why: "share" | "recent" | "both" | "low" | "unchecked" | "stale" | "no_data";
+  checking: boolean;
+  needs_google: boolean;
+  starts_itself: boolean;
+  next_check: string | null;
+  then_merge: boolean;
 }
 /** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. can_enable: включить может владелец проекта. */
 export interface AutoAccept {
   enabled: boolean;
   turned_off: boolean;
   can_enable?: boolean;
+  stopped?: ReleaseStop | null;
+  stopped_index?: IndexStop | null;
 }
 export type ArticleSiteState =
   // held: PR держит запрет новых статей (docs/PAGE-WATCH.md, раздел 3), сольем сами
@@ -771,6 +791,45 @@ export interface ArticleDetail extends ArticleSummary {
   content_sha256: string;
   /** Анонсы статьи в каналах клиента (Issue #1131): что уйдет само, вышло или снято. Нет поля: прежний сервер. */
   announcements?: Announcement[];
+  /** Черновик статьи на сайте, который клиент может переделать. null: статья уже ушла. Нет поля: прежний сервер. */
+  site_draft?: PostDraft | null;
+  /** Картинка статьи по описанию клиента: ее видно на странице и в карточке ссылки у ВКонтакте и Threads. null: статья уже ушла. Нет поля: прежний сервер. */
+  site_picture?: PostPictures | null;
+  /** Дзен принял ленту: статью он берет с сайта, отдельного текста нет. */
+  to_dzen?: boolean;
+  /** Подписи статьи: сайт и, если Дзен берет статьи лентой, Дзен. Нет поля: прежний сервер. */
+  site_calls?: PageCallInfo[];
+  /** Описания картинок, которые клиент сохранил: одни на весь проект. */
+  picture_templates?: PictureTemplate[];
+}
+export interface PictureTemplate { id: string; name: string; text: string }
+/** Картинка поста Telegram или статьи (publishing/pictures.py). current: какая стоит, null: та, что была до просьб. original: ее слова или подпись, null: ее не было. */
+export interface PostPictures {
+  can_draw: boolean;
+  left: number;
+  current: string | null;
+  original: string | null;
+  busy: boolean;
+  versions: { id: string; ask: string }[];
+  /** Промпт публикации. null: не сохраняли, действует стиль площадки default. Нет поля: прежний сервер. */
+  prompt?: { style: string; scene: string } | null;
+  default?: string | null;
+}
+/** text: призыв этого поста; fits false: в пост не поместился, выйдет без него; common: призыв для всех постов сети; last: прошлый призыв, подставить в новый. */
+/** Подпись поста. common и every: правило сети (0: сама не ставится). own: у этого поста свое решение, правило на него не действует.
+ * number: который это пост в сети, по нему считается «каждый третий»; до выхода по плану. Нет every: прежний сервер. */
+export interface AnnouncementCall { text: string; fits: boolean; common: string; last: string; every?: number; own?: boolean; number?: number | null }
+/** Подпись статьи на сайте или в Дзене. open: статья еще не ушла. plugin: ее показывает плагин WordPress, нужна версия 1.8.0. to_dzen: ленту собирает сам сайт, подпись попадет и в Дзен. */
+export interface PageCallInfo extends AnnouncementCall { channel: string; open: boolean; plugin?: boolean; to_dzen?: boolean }
+/** Подпись под именем. */
+export interface Signature { id: string; name: string; text: string }
+/** Подписи одной сети. rule null: сами не ставятся. template null: текст правила под именем не сохранен. on: посты сюда уходят сами. */
+export interface ChannelSignatures {
+  channel: string;
+  on: boolean;
+  to_dzen: boolean;
+  templates: Signature[];
+  rule: { text: string; every: number; template: string | null } | null;
 }
 /** state planned: уйдет после выхода статьи, до этого владелец может его снять. body: текст с меткой {{article_url}}. */
 export interface Announcement {
@@ -784,6 +843,43 @@ export interface Announcement {
   waits_channel: boolean;
   /** Вышедший пост можно удалить и опубликовать заново. */
   can_repost?: boolean;
+  /** Призыв клиента, уже стоит в body. null: поста нет. Нет поля: прежний сервер. */
+  call?: AnnouncementCall | null;
+  /** Длина вместе с подписью и предел сети. null: текста нет. Нет поля: прежний сервер. */
+  size?: { now: number; max: number } | null;
+  /** Дзен повторит этот пост Telegram. */
+  to_dzen?: boolean;
+  /** Черновик, который клиент может переделать. null: пост уже ушел или не выйдет. Нет поля: прежний сервер. */
+  draft?: PostDraft | null;
+  /** Картинка по описанию клиента, только у Telegram. null: у этой сети или уже поздно. Нет поля: прежний сервер. */
+  picture?: PostPictures | null;
+}
+/** Платная переделка черновиков: выключатель и расход месяца (суперадмин). */
+export interface DraftRewriteState {
+  enabled: boolean;
+  has_key: boolean;
+  month_kop: number;
+  asks: number;
+  clients: number;
+  client_cap_kop: number;
+  client_asks: number;
+  /** Картинки по описанию. kop: наибольшая цена одной в день включения. Нет поля: прежний сервер. */
+  pictures?: { enabled: boolean; kop: number | null };
+}
+/** Черновик поста (publishing/rewrite.py). edited: клиент менял текст, без approved пост не выйдет. */
+export interface PostDraft {
+  sha: string | null;
+  edited: boolean;
+  approved: boolean;
+  /** Переделка доступна: есть ключ и обслуживание. */
+  can_rewrite: boolean;
+  /** Осталось просьб в этом месяце. */
+  left: number;
+  busy: boolean;
+  /** По порядку. ask пуст у исходного текста. note: почему приглашение из просьбы не добавлено (коды призыва). */
+  versions: { id: string; ask: string; current: boolean; note: string | null }[];
+  /** Новый вариант, о котором клиент еще не решил, и прежний текст для сравнения: у поста before, у статьи title и blocks. null: решать нечего. Нет поля: прежний сервер. */
+  offer?: { before?: string; title?: string; blocks?: ArticleBlock[] } | null;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
@@ -853,6 +949,8 @@ export interface ArticleVisits {
   to: string;
   status: "ok" | "no_data";
   reason: string | null;
+  /** Визиты, страницу которых Метрика не назвала: больше нуля, и числа статей это «не меньше». */
+  unnamed?: number | null;
   items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
 }
 
@@ -917,6 +1015,8 @@ export interface ArticleCardBlock {
   last_error: string | null;
   /** Метрика: цели-заявки не выбраны (not_chosen) или сменились после снимка (no_data). */
   leads_reason?: "not_chosen" | "no_data";
+  /** Метрика: визиты и заявки, страницу которых она не назвала (см. ContributionBlock). */
+  unnamed?: Record<string, number>;
 }
 export interface ArticleCardPeriod {
   period: "28" | "90" | "start";
@@ -1028,6 +1128,7 @@ export interface ReadingGoalsPeriod {
   visits: number | null;
   leads: number | null;
   leads_reason: "not_chosen" | "no_data" | null;
+  unnamed?: Record<string, number> | null;
 }
 /** GET /api/articles/{id}/reading: как читают статью по закрытым неделям. Цели отдельно: это входы из поиска, не чтение. */
 export interface ArticleReading {
@@ -1240,13 +1341,16 @@ export interface BankIncome {
   ok_at: string | null;
   /** Чат отключен: с какого времени приходы никуда не ушли. null: чат подключен или его еще не было. */
   missed_since: string | null;
-  /** picked: счет ведем (сообщения и «Финансы»). */
-  accounts: { key: string; name: string; last4: string; error: string | null; picked: boolean }[];
+  /** Три независимых выбора. picked: получаем операции, shown: счет виден в «Финансах», notify: бот пишет о приходах. */
+  accounts: { key: string; name: string; last4: string; error: string | null; picked: boolean; shown: boolean; notify: boolean }[];
   /** Только в ответе на сохранение токена: что бот прочитал за неделю. shape: вид непонятого, без значений. */
   checked?: { incomes: number; unclear: number; shape: string };
   /** Только в ответе на сохранение токена: счета другой компании, чат сброшен. */
   chat_dropped?: boolean;
 }
+
+/** Ключи счетов банка: операции каких получать, какие показывать в «Финансах», о каких писать в Telegram. */
+export type BankPick = { keys: string[]; show: string[]; notify: string[] };
 
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
 export type NotifyFrequency = "daily1" | "daily2" | "daily3" | "weekly";
@@ -2144,7 +2248,7 @@ export interface AdminAttentionArticle {
   title: string;
   status: "revision_requested" | "rejected";
   comment: string;
-  /** Виды найденных в комментарии персональных данных (пусто: не найдены). */
+  /** Личные данные в комментарии, которые сервер не смог заменить метками (пусто: все заменены). */
   comment_pii: string[];
   content_sha256: string;
   updated_at: string;
@@ -2839,7 +2943,7 @@ export interface HomeResults {
   planned: {
     month: { from: string; to: string; due: number | null; published: number | null; remaining: number | null } | null;
     package: boolean;
-    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null; waits_numbers?: boolean }[];
+    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null; waits_numbers?: boolean; stopped?: ReleaseStop }[];
     queue_total: number;
     revising: number;
     edits_waiting: number;
@@ -2908,6 +3012,11 @@ export interface ContributionBlock {
   site: Record<string, number | null>;
   share: Record<string, number | null>;
   leads_reason?: "not_chosen" | "no_data";
+  /**
+   * Метрика: сколько визитов и заявок сайта она посчитала, не назвав страницу (страницы, куда вошло мало людей, она
+   * прячет). Больше нуля: число статей это «не меньше», а null значит, что ни одна статья не названа.
+   */
+  unnamed?: Record<string, number>;
   /** Свои даты: сколько дней диапазона еще не собрано (тогда числа нет, неполная сумма не показывается). */
   days_missing?: number | null;
   /** Свои даты, Google: дней без строк у сайта, посчитанных нулем (позже есть окончательные данные). */
@@ -3331,8 +3440,9 @@ export interface PageMergeItem {
   /** Код причины; текст строит экран (pageMerge.ts). */
   error: string | null;
   /** Что теряем, только у ждущих согласия. visited: заходили ли из поиска за 28 дней по Метрике, null: данных нет.
-   *  old_redirects: ведут ли на страницу прежние переадресации, только у исхода «убрать»; unknown: файл не прочитан. */
-  info: { words: number; heads: string[]; visited: boolean | null; old_redirects?: "yes" | "no" | "unknown" | null } | null;
+   *  old_redirects: ведут ли на страницу прежние переадресации, только у исхода «убрать»; unknown: файл не прочитан.
+   *  linked_from: сколько страниц сайта ссылается на нее по индексу страниц, тоже только у исхода «убрать». */
+  info: { words: number; heads: string[]; visited: boolean | null; old_redirects?: "yes" | "no" | "unknown" | null; linked_from?: number | null } | null;
   preview_sha: string;
   expires_at: string | null;
   approved_at: string | null;
@@ -3472,9 +3582,9 @@ export interface PageTaskDone {
   base_to: string | null;
   visits: number | null;
 }
-/** Причина, по которой страницы сайта не попадают в поиск. pages null: сервис числа страниц не дает. */
+/** Причина, по которой страницы сайта не попадают в поиск. site: нашла наша проверка. pages null: числа страниц нет. */
 export interface SearchProblem {
-  engine: "google" | "yandex";
+  engine: "google" | "yandex" | "site";
   code: string;
   title: string;
   text: string;
@@ -3482,6 +3592,8 @@ export interface SearchProblem {
   /** Когда нашли и когда видели последний раз. */
   since: string | null;
   seen: string | null;
+  /** Где стоят мертвые ссылки и куда они ведут, только у dead_link. Нет поля: прежний сервер. */
+  links?: { page: string; to: string[] }[];
 }
 /** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1344). В режиме поддержки 403. */
 export interface PageWatch {
@@ -3764,6 +3876,17 @@ export interface StrategyPlanItem {
   url: string | null;
   /** Готовая статья ждет решения клиента: сама не выйдет. */
   needs_client?: boolean;
+  /** Заголовок статьи этой темы. */
+  title?: string | null;
+  /** Где стоит текст каждого канала. Канала, куда статья не пойдет, здесь нет. */
+  channels?: PlanChannel[];
+}
+/** out вышло, approved текст утвержден (пост клиентом, статья еще и системой), waits ждет «Утвердить», auto утверждать не нужно, sent отправлено и ждем итога, failed не вышло. */
+export type PlanChannelState = "out" | "approved" | "waits" | "auto" | "sent" | "failed";
+export interface PlanChannel {
+  channel: string;
+  state: PlanChannelState;
+  to_dzen: boolean;
 }
 export interface StrategyPlanView {
   /** График: нет данных, пока нет плана или потолка статей в месяц; `basis` approved от даты согласования, preview «если согласовать сегодня». */
@@ -4192,6 +4315,53 @@ export interface DzenAccess {
   url: string | null;
   /** Публичное имя подключенного Telegram-канала без @: из него Дзен берет посты. null: переносить нечего. */
   telegram: string | null;
+  setup: DzenSetup;
+  /** Что показала проверка метатега: только в ответе на сохранение и проверку. */
+  check?: DzenCheck;
+}
+export interface DzenSteps { site: string | null; site_confirmed?: boolean; subscribers?: number; status?: "none" | "sent" | "accepted" | "rejected" }
+/** Шаги подключения. Подтверждение сайта, подписчиков и ответ Дзена называет клиент, Echo AI их не видит. */
+export interface DzenSetup {
+  site: string | null;
+  /** Кто ставит метатег: blog и plugin сами, manual тот, кто ведет сайт. */
+  via: "blog" | "plugin" | "manual" | null;
+  tag: string | null;
+  tag_seen_at: string | null;
+  site_confirmed: boolean;
+  subscribers: number | null;
+  status: "sent" | "accepted" | "rejected" | null;
+  status_at: string | null;
+  /** Что нужно от клиента: нажать «Проверить», подать заявку, починить ленту. */
+  ask?: "dzen_tag" | "dzen_ready" | "dzen_down" | null;
+}
+export interface DzenCheck {
+  found: "seen" | "absent" | "no_data";
+  problem: "no_plugin" | "no_access" | "paused" | "forbidden" | "failed" | "busy" | null;
+}
+/** Картинка канала Дзена (GET /api/connections/dzen/avatar): PNG 600x600 строкой data:. site: значок сайта клиента. */
+export interface DzenAvatar {
+  image: string;
+  source: "site" | "letters";
+}
+/** Лента полных статей для Дзена (GET /api/connections/dzen/feed): то, что сейчас лежит на сайте клиента. */
+export interface DzenFeed {
+  feed: string | null;
+  /** Ленту кладет Echo AI (блог на поддомене). Нет: ее ставит тот, кто ведет сайт. */
+  managed: boolean;
+  /** Ленту отдает плагин Echo AI Connect на сайте клиента. */
+  plugin: boolean;
+  /** no_data: прочитать не вышло. cyrillic: Дзен не берет ленту с кириллического домена. blog_wait: блог еще не подключен. */
+  state: "ok" | "blog_wait" | "not_found" | "broken" | "no_data" | "no_site" | "cyrillic";
+  items: number;
+  recent: number;
+  bad: number;
+  ready: boolean;
+  need: { items: number; recent: number; subscribers: number };
+}
+/** Страница ключей сообщества по его адресу. url нет: номер не узнали, сообщество не нашлось или это не его адрес. */
+export interface VkKeyPage {
+  url: string | null;
+  problem: "bad_address" | "not_group" | "unknown" | null;
 }
 export interface VkConnect {
   key: string;
@@ -4757,11 +4927,19 @@ export interface Api {
   checkThreadsAccess(): Promise<ThreadsAccess>;
   setThreadsAutopost(enabled: boolean): Promise<ThreadsAccess>;
   disconnectThreads(expected?: string | null): Promise<{ disconnected: boolean }>;
+  /** site: сайт на экране. Его сменили, а вкладка старая: сервер откажет (site_changed). */
+  saveDzenTag(tag: string, site: string | null): Promise<DzenAccess>;
+  checkDzenTag(): Promise<DzenAccess>;
+  saveDzenSteps(steps: DzenSteps): Promise<DzenAccess>;
   getDzenAccess(): Promise<DzenAccess>;
   saveDzenAccess(url: string): Promise<DzenAccess>;
   removeDzenAccess(): Promise<DzenAccess>;
+  getDzenFeed(): Promise<DzenFeed>;
+  getDzenAvatar(): Promise<DzenAvatar>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
+  /** POST /api/connections/vk/page (только владелец): номер сообщества по адресу. Ничего не меняет. */
+  findVkPage(address: string): Promise<VkKeyPage>;
   checkVkAccess(): Promise<VkAccess>;
   setVkAutopost(enabled: boolean): Promise<VkAccess>;
   disconnectVk(expected?: string | null): Promise<{ disconnected: boolean }>;
@@ -5116,6 +5294,36 @@ export interface Api {
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/decline (только владелец): анонс этой статьи в канал не уйдет. */
   declineAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{channel}/call (только владелец): призыв в конце поста, этого или всех в сети. Пустой text убирает. */
+  setAnnouncementCall(id: string, channel: string, body: { text: string; every: boolean; by_rule?: boolean }): Promise<ArticleDetail>;
+  /** GET /api/signatures: подписи под именем и правило каждой сети. */
+  getSignatures(): Promise<ChannelSignatures[]>;
+  /** PUT /api/signatures/{channel} (только владелец): сохранить подпись. every 0: ставить вручную, 1, 3, 5: самой в каждый такой пост. */
+  saveSignature(channel: string, body: { id: string | null; name: string; text: string; every: number }): Promise<ChannelSignatures[]>;
+  /** DELETE /api/signatures/{channel}/rule: больше не ставить подпись самой. */
+  stopSignature(channel: string): Promise<ChannelSignatures[]>;
+  deleteSignature(channel: string, id: string): Promise<ChannelSignatures[]>;
+  /** POST /api/articles/{id}/announcements/{channel}/ask-check: слова просьбы, из-за которых пост станет рекламой. refused: в этой сети просьбу не выполним. */
+  checkAsk(id: string, channel: string, ask: string): Promise<{ words: string[]; refused: boolean }>;
+  /** PUT /api/articles/{id}/announcements/{channel}/keep: отклонить новый вариант, прежний текст выходит как раньше. */
+  keepDraft(id: string, channel: string, sha: string): Promise<ArticleDetail>;
+  /** POST /api/articles/{id}/announcements/{channel}/rewrite (только владелец): переделать черновик по просьбе. Ответ до нескольких минут. */
+  rewriteDraft(id: string, channel: string, ask: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{channel}/version (только владелец): вернуть версию черновика. */
+  setDraftVersion(id: string, channel: string, version: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{channel}/approve (только владелец): утвердить измененный черновик или снять согласие. */
+  approveDraft(id: string, channel: string, body: { sha: string; on: boolean }): Promise<ArticleDetail>;
+  /** POST /api/articles/{id}/announcements/{tg или site}/picture: нарисовать картинку по промпту. seen: что видит человек, другой на сервере: 409 prompt_changed. Ответ до нескольких минут. */
+  drawPicture(id: string, channel: string, seen: { style: string; scene: string }): Promise<ArticleDetail>;
+  /** PUT .../picture-prompt: промпт картинки публикации, бесплатно. default: сделать template стилем площадки или снять его, null: стиль площадки не менять. */
+  savePicturePrompt(id: string, channel: string, body: { style: string; scene: string; template: string | null; default: boolean | null }): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{tg или site}/picture: поставить прежнюю картинку. null: ту, что была до просьб. */
+  setPicture(id: string, channel: string, picture: string | null): Promise<ArticleDetail>;
+  /** GET /api/articles/{id}/pictures/{номер или original}: original это обложка поста, которую рисует сервер. */
+  getPostPicture(id: string, picture: string): Promise<Blob>;
+  /** POST /api/articles/{id}/picture-templates: сохранить описание, то же имя заменяет прежнее. */
+  savePictureTemplate(id: string, body: { name: string; text: string }): Promise<ArticleDetail>;
+  deletePictureTemplate(id: string, template: string): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/repost (только владелец): удалить вышедший пост и опубликовать анонс заново. */
   repostAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
@@ -5165,6 +5373,11 @@ export interface Api {
   removeNotifyBot(): Promise<void>;
   /** GET /api/admin/engine: состояние платформы одними счетчиками, только super_admin. */
   getEngineState(): Promise<EngineState>;
+  /** /api/admin/draft-rewrite: переделка черновиков клиентами, только super_admin. */
+  getDraftRewrite(): Promise<DraftRewriteState>;
+  setDraftRewrite(enabled: boolean): Promise<DraftRewriteState>;
+  /** PUT /api/admin/draft-rewrite/pictures: 409 picture_price_unknown, если каталог шлюза не назвал цену. */
+  setDraftPictures(enabled: boolean): Promise<DraftRewriteState>;
   /** /api/admin/vk-key: смотреть может раздел «Ключи ИИ», менять только super_admin. */
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;
@@ -5201,8 +5414,8 @@ export interface Api {
   getBankIncome(): Promise<BankIncome>;
   setBankToken(token: string): Promise<BankIncome>;
   setBankShowPayer(on: boolean): Promise<BankIncome>;
-  /** Какие счета вести: сообщения о приходах и «Финансы». keys: ключи из accounts. */
-  setBankAccounts(keys: string[]): Promise<BankIncome>;
+  /** Три галочки счетов: ключи из accounts. Операции выбор не меняет. */
+  setBankAccounts(pick: BankPick): Promise<BankIncome>;
   issueBankCode(): Promise<BankCode>;
   /** Тема подключенной группы по ссылке из Telegram; пустая строка: общий чат. */
   setBankTopic(link: string): Promise<BankIncome>;
@@ -5711,6 +5924,8 @@ export interface AdminWebmasterQueries {
   enabled: boolean;
   rows: WebmasterQueryRow[];
   candidates: WebmasterCandidates;
+  /** Сколько фраз подготовлено автору тем в последний раз. Только общие фразы без данных клиента. */
+  sent: { count: number; at: string } | null;
 }
 
 export interface AdminStrategyTopics {

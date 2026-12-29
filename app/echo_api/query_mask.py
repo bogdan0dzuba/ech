@@ -1,6 +1,6 @@
 """Маска запросов клиента перед передачей за границу (Issue #1773, docs/STRATEGY.md, раздел 12).
 
-Катя 28.12.2026: запросы сайта внешнего клиента можно отдать автору тем, но данные клиента маскировать. Наружу годится
+Катя 28 и 29.12.2026: запросы сайта можно отдать автору тем, но данные клиента маскировать. Наружу годится
 только общая фраза об услуге. Порядок разрешительный: фраза проходит, если КАЖДОЕ ее слово есть в услугах и тематике
 одобренной анкеты или в списке обычных слов ниже. Лишнее слово не вырезается и не заменяется звездочками: фраза
 отбрасывается целиком. Сомнение решается в пользу отказа, поэтому часть хороших фраз теряется.
@@ -19,7 +19,9 @@
 Пределы: чужое название, которое словарь знает как обычное слово и которое в анкете стоит строчными («ромашка»), и
 фамилия вида «Белых» от обычных слов не отличаются; «мебель садовая» пройдет, если садовая мебель есть в услугах, как и
 улица-существительное не из списков _STREETS и _STREET_PEOPLE («двери на поляны», если поляны есть в услугах).
-Модуль ничего не отправляет и не читает базу: анкету и имена передает queries_export.masked.
+Модуль ничего не отправляет и не читает базу: анкету и имена передает queries_export.masked. После него фразу второй
+раз проверяет phrases_gate. Любая правка этого файла
+заставляет phrases_export собрать списки всех клиентов заново.
 """
 import re
 from collections.abc import Iterable
@@ -33,7 +35,7 @@ from echo_api import strategy as st
 from echo_api.webmaster_queries import looks_personal
 
 MAX_WORDS = 6  # длиннее: чаще вопрос одного человека, чем общая фраза
-MIN_SHOWS = 10  # как у двух наших сайтов (queries_export): редкую фразу мог набрать один человек
+MIN_SHOWS = 10  # редкую фразу мог набрать один человек
 MIN_PHRASES = 3  # меньше: работаем как с сайтом без истории
 MAX_PHRASES = 100
 
@@ -207,6 +209,18 @@ def _lemmas(text: str) -> frozenset:
     return frozenset(x for w in _words(text) for x in look(w).lemmas)
 
 
+@lru_cache(maxsize=20000)
+def numeral(word: str) -> bool:
+    """«Восемь», «пятый»: число словами."""
+    return any(p.tag.POS == "NUMR" or "Anum" in p.tag for p in _morph().parse(word))
+
+
+@lru_cache(maxsize=1)
+def ordinary_sounds() -> frozenset:
+    """Обычные слова грубой записью звуков: домен `magazin` никого не называет."""
+    return frozenset(skeleton(w) for w in _lists()[0])
+
+
 def ordinary(word: str) -> bool:
     exact, lemmas, _ = _lists()
     return word in exact or (look(word).known and bool(look(word).lemmas & lemmas))
@@ -238,7 +252,7 @@ def skeleton(text: str) -> str:
     return _join("".join(_CYR.get(ch, ch) for ch in out))
 
 
-def _readings(name: str) -> set[str]:
+def readings(name: str) -> set[str]:
     """Все прочтения латинского названия, по первым четырем неясным местам. Обычное остается всегда: новое прочтение
     только добавляет запреты."""
     out = {name}
@@ -252,7 +266,7 @@ def _sounds(word: str) -> set[str]:
 
 
 @lru_cache(maxsize=20000)
-def _spoken(word: str) -> frozenset:
+def spoken(word: str) -> frozenset:
     """Запись звуков слова во всех его формах: в домене `domeda` «еда», в запросе «еды»."""
     forms = {skeleton(f.word) for p in _morph().parse(word) for f in p.lexeme} | _sounds(word)
     return frozenset(forms - {""})
@@ -267,7 +281,7 @@ def _links() -> frozenset:
 @lru_cache(maxsize=20000)
 def _linked(word: str) -> tuple[str, ...]:
     """Слово во всех формах, само и после служебного."""
-    return tuple({_join(link + x) for x in _spoken(word) for link in _links()})
+    return tuple({_join(link + x) for x in spoken(word) for link in _links()})
 
 
 def _cuts(name: str) -> set[tuple[str, str]]:
@@ -358,7 +372,7 @@ class Mask:
 
     def _name(self, value: str) -> None:
         words = [w for w in _words(value) if w not in _LEGAL]
-        for name in _readings("".join(words)):
+        for name in readings("".join(words)):
             self.names.add(skeleton(name))
             self.cuts |= _cuts(name)
         if words:
@@ -432,7 +446,7 @@ class Mask:
 
     def _glued(self, first: str, second: str) -> bool:
         """В слитном названии эти слова стоят подряд или одно в начале, другое в конце (`domvkusnoieda`)."""
-        ends, starts = tuple(_spoken(first)), tuple(_spoken(second))
+        ends, starts = tuple(spoken(first)), tuple(spoken(second))
         return any(left.endswith(ends) and right.startswith(_linked(second)) for left, right in self.cuts) \
             or any(name.startswith(ends) and name.endswith(starts) for name in self.names)
 
@@ -440,7 +454,7 @@ class Mask:
         """Название: все его слова или любые два, кроме служебных, в любой форме и порядке, хоть и короткие («Дом чая»).
         То же для слитной записи: `domkuhnikazan`, `podkluch`."""
         content = [w for w in words if w not in query_norm.STOP_WORDS]
-        said, said_content = set().union(*map(_spoken, words)), set().union(*map(_spoken, content))
+        said, said_content = set().union(*map(spoken, words)), set().union(*map(spoken, content))
         if any(all(part & said for part in title) or sum(bool(part & said_content) for part in title) > 1
                for title in self.titles):
             return True

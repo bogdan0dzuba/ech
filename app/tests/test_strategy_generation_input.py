@@ -13,6 +13,8 @@ import sys
 import uuid
 import zipfile
 from datetime import timedelta
+from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -520,6 +522,9 @@ def test_plan_slug_clash_inside_plan_gets_suffix():
         def execute(self, *_):
             return []
 
+        def get(self, *_):  # и анкеты нет
+            return None
+
     cards = [{"key": "k%d" % i, "query": q, "intent": "покупка", "asset": "таблица размеров", "decision": "new",
               "nearest": None, "demand": None} for i, q in enumerate(("шкаф купе", "Шкаф-купе!"))]
     rows, skipped = gen.rows_of(Db(), "cid", cards)
@@ -561,6 +566,9 @@ class FakeDb:
     def execute(self, *_):
         return [(s,) for s in self.taken]
 
+    def get(self, *_):  # анкеты нет
+        return None
+
 
 def card(i, q, decision="new", nearest=None, asset="таблица размеров", demand=None):
     return {"key": "k%d" % i, "query": q, "intent": "покупка", "asset": asset, "decision": decision,
@@ -585,6 +593,39 @@ def test_pii_in_topic_query_or_asset_is_not_exported(web, db, gw, monkeypatch):
     rows, skipped = gen.rows_of(FakeDb(), "cid", [card(0, "iPhone 15 чехол"), card(1, "ГОСТ 12345-67 сталь"),
                                                   card(2, "Петр Первый биография")])
     assert len(rows) == 3 and skipped == []
+    # имя с фамилией строчными, как в запросе поиска
+    rows, skipped = gen.rows_of(FakeDb(), "cid", [card(0, "стоматолог анна смирнова отзывы")])
+    assert rows == [] and "имя человека" in skipped[0]["reason"]
+
+
+@pytest.mark.parametrize("path,left", [
+    ("врачи/анна-петрова", False), (quote("врачи/смирнов-иван"), False), ("contact/+7-903-123-45-67", False),
+    ("a/ivan@example.org", False), ("uslugi/implanty", True), ("product/1234567890", True)])
+def test_address_with_a_person_is_not_the_closest_page(path, left):
+    """Тема, которую человек сделал «новой» при похожей странице: адрес этой страницы уходит автору в plan.tsv."""
+    page = "https://klinika.example/" + path
+    near = {"url": page, "slug": None, "title": "Врач", "kind": "page"}
+    [row] = gen.rows_of(FakeDb(), "cid", [card(1, "имплантация зубов", nearest=near)])[0]
+    assert row["closest"] == (page if left else "нет")
+    [row] = gen.rows_of(FakeDb(), "cid", [card(1, "имплантация зубов", nearest={**near, "slug": "vrach"})])[0]
+    assert row["closest"] == (page if left else "vrach")
+    # slug бывает последней частью того же адреса
+    [row] = gen.rows_of(FakeDb(), "cid", [card(1, "имплантация зубов", nearest={**near, "slug": path})])[0]
+    assert row["closest"] == (page if left else "нет")
+    [row] = gen.rows_of(FakeDb(), "cid", [card(1, "имплантация зубов", nearest={**near, "url": None, "slug": path})])[0]
+    assert row["closest"] == (path if left else "нет")
+
+
+def test_client_name_in_the_address_keeps_the_closest_page():
+    """Имя-марка из названия компании публичное: такая страница остается ближайшей."""
+    class WithBrief(FakeDb):
+        def get(self, *_):
+            return SimpleNamespace(data={"company": "Кухни Мария"})
+
+    page = "https://kuhni.example/кухни-мария"
+    topic = card(1, "кухни на заказ", nearest={"url": page, "slug": None, "title": "О нас", "kind": "page"})
+    assert gen.rows_of(FakeDb(), "cid", [topic])[0][0]["closest"] == "нет"
+    assert gen.rows_of(WithBrief(), "cid", [topic])[0][0]["closest"] == page
 
 
 def test_suffix_slug_does_not_hit_existing_article():

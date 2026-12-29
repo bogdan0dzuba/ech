@@ -44,6 +44,7 @@ def test_parse_list_cleans_bullets_and_limits():
         "Диваны", "Кровати", "Матрасы", "Тумбы", "Шкафы"]
     assert ap.parse_list("а\nbb\n" + "я" * 200, 10) == []  # короткие и длинные (абзац) не элементы
     assert len(ap.parse_list("\n".join("Услуга %d" % i for i in range(30)), 5)) == 5
+    assert ap.parse_list("В первую очередь: Шкафы, Диваны\n- Диваны\n- Тумбы", 9) == ["Шкафы", "Диваны", "Тумбы"]
     assert ap.parse_list(None, 5) == ap.parse_list(7, 5) == []
 
 

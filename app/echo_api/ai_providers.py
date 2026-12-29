@@ -30,6 +30,7 @@ CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 INT_MAX = 2_000_000_000  # предел Integer в колонках токенов и сумм
 SMALL_MAX = 32_000  # предел SmallInteger (число поисковых вызовов)
 KINDS = ("search", "model")
+RUSSIAN = frozenset({"alice", "gigachat"})  # серверы в России; любая другая система считается зарубежной
 
 
 class ProviderError(Exception):
@@ -54,6 +55,7 @@ class Retryable(ProviderError):
     """Отказ стороны поставщика с известной стоимостью (перегрузка, временная ошибка): вопрос можно повторить."""
 
     code = "retryable"
+    status: int | None = None  # код ответа HTTP, если он был
 
 
 class AccessRefused(ProviderError):

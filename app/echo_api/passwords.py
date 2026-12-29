@@ -67,7 +67,7 @@ class RateLimited(RuntimeError):
 
 def available() -> bool:
     """Пароли включены, если есть ключ шифрования (без него хеш нечем закрыть) и ключ HMAC попыток (OAUTH_STATE_KEY).
-    Почту и Postbox проверяет вызывающий (email_routes.email_enabled): без входа по почте пароль не нужен."""
+    Почту и Postbox проверяет вызывающий (email_auth.email_enabled): без входа по почте пароль не нужен."""
     try:
         crypto._key()
     except crypto.KeyUnavailable:

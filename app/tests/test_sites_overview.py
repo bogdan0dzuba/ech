@@ -527,7 +527,7 @@ def test_brief_and_package_steps(web, db, monkeypatch):
     db.add(row)
     db.commit()
     assert step() == "approve_brief"
-    row.data = {**row.data, so.brief_mod.REQUIRED[-1]: "Звоните Ивану Петрову: +7 916 123-45-67"}
+    row.data = {**row.data, so.brief_mod.REQUIRED[-1]: "перевод на карту 4276 1234 5678 9014"}
     db.commit()
     assert step() == "fix_company"
     row.data = {k: "Окна и двери" for k in so.brief_mod.REQUIRED}
@@ -776,6 +776,13 @@ def test_approved_article_that_will_not_go_out_is_not_ok(web, db, monkeypatch):
         monkeypatch.setattr(so.client_progress, "queue_state", lambda *_, s=state: (s, None))
         group, step = row()
         assert (group, step["code"]) == want
+    monkeypatch.setattr(so.client_progress, "queue_state", lambda *_: ("index_share_hold", None))
+    why = {"why": "share", "next_check": "2026-12-30"}
+    monkeypatch.setattr(so.release_stop, "index_detail", lambda *_: why)
+    monkeypatch.setattr(so.release_stop, "reason", lambda *_: "index")
+    assert row()[1] == {"code": "queue_stopped", "who": "team", "reason": "index_share_hold", "index": why}
+    monkeypatch.setattr(so.release_stop, "reason", lambda *_: "merge")  # запрет уже сняли: причину не выдумываем
+    assert "index" not in row()[1]
     publisher("hold")
     assert row() == stopped("run", "restore_hold")
     publisher("on")
@@ -899,9 +906,11 @@ def test_article_for_a_person_is_not_hidden_by_the_queue(web, db, monkeypatch):
     db.query(so.client_progress.Article).filter_by(title="Без строки").delete()
     db.commit()
     monkeypatch.setattr(so.client_progress.site_baseline, "publish_gate", lambda *_: "baseline_missing")
-    for plan in ("manual", "seal", "wait"):  # 1323-С3: взятой статье система срез уже не снимет, что бы ни решил план
-        monkeypatch.setattr(so.client_progress.site_baseline, "auto_plan", lambda *_, p=plan: (p, {}))
-        assert row() == ("act", "queue_stopped", "baseline_missing")
+    # взятой до переезда статье срез снимет выдача текста (Issue #401), без чисел его снимает человек
+    for plan, want in (("seal", "manual_ready"), ("start", "manual_ready"), ("manual", "queue_stopped")):
+        monkeypatch.setattr(so.client_progress.site_baseline, "manual_state", lambda *_, p=plan: p)
+        assert row() == ("act", want, None if want == "manual_ready" else "baseline_missing")
+    monkeypatch.setattr(so.client_progress.site_baseline, "auto_plan", lambda *_: ("wait", {}))
     pubs[0].mode = "auto"  # рядом статья публикатора: причина взятой не теряется, пока он сам не снимет срез
     db.commit()
     assert row() == ("act", "queue_stopped", "baseline_missing")  # ждет чисел для среза

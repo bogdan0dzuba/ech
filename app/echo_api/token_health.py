@@ -37,6 +37,7 @@ Google (Issue #334) идет за Яндексом тем же кодом (Servi
 - обновление refresh-токена идет под блокировкой строки, второй процесс берет уже обновленный токен;
 - два прогона одновременно не идут (pg_try_advisory_lock).
 """
+import contextlib
 import importlib
 import logging
 import pkgutil
@@ -56,7 +57,9 @@ from echo_api import alert_sites, alerts, crypto, service_hold
 from echo_api import connections as conns
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
+from echo_api.account_limit import AccountApi, AccountLimits
 from echo_api.collect_budget import CLIENT_LIMIT
+from echo_api.collect_run import DB_WAIT, wait_db
 from echo_api.models import Connection, now
 
 REFRESH_AHEAD = 30 * 86400  # секунд до конца срока: плановое обновление и оповещение нам, если не продлилось
@@ -424,6 +427,7 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
         if time.monotonic() > deadline:
             counts["not_checked"] = len(ids) - n
             break
+        wait_db(factory, deadline)
         with factory() as db:
             try:
                 result = check_one(db, conn_id, gateway, api)
@@ -669,9 +673,8 @@ def _collect_posts(session_factory, started: float, counts: Counter, deadline: f
     """Задание post_results (Issue #1131). True = сбой. Площадка или Метрика не ответила: не сбой, спросим завтра."""
     from echo_api import post_results
     from echo_api.gateway import YandexGateway
-    from echo_api.yandex_api import YandexApi
 
-    yandex = None if counts["key_unavailable"] else (YandexGateway(), YandexApi())
+    yandex = None if counts["key_unavailable"] else (YandexGateway(), _metrika_api())
     try:
         pcounts = post_results.run(session_factory(), yandex, deadline=_until(started, deadline),
                                    hard_stop=started + HARD_STOP)
@@ -693,6 +696,33 @@ def _day() -> int:
     return datetime.now(UTC).date().toordinal()
 
 
+_limits = AccountLimits()  # паузы аккаунтов Метрики этого запуска, общие для полос (Issue #1777)
+
+
+def _metrika_api() -> AccountApi:
+    """Свой на каждый сборщик: он помнит текущего клиента."""
+    return AccountApi(_limits)
+
+
+def _load_limits(session_factory) -> None:
+    global _limits
+    try:
+        wait_db(session_factory(), time.monotonic() + DB_WAIT)
+        _limits = AccountLimits.load(session_factory())
+    except Exception as e:  # noqa: BLE001 - без номеров аккаунтов пауза остается у каждого клиента своя
+        log.error("Аккаунты Метрики не прочитаны: %s", type(e).__name__)
+        _limits = AccountLimits()
+
+
+def _tell_spent() -> None:
+    accounts, clients = _limits.spent()
+    _line("итог аккаунтов Метрики: " + ("spent=%d, clients=%d" % (accounts, clients) if accounts
+                                       else "исчерпанных нет"))
+    if accounts:
+        alerts.send("Echo AI, исчерпан предел Метрики: аккаунтов %d, клиентов %d. Остальное соберем завтра."
+                    % (accounts, clients))
+
+
 def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     """Сборщики чисел после проверки подключений. True = сбой хотя бы одного.
 
@@ -704,9 +734,12 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     yandex = not counts["key_unavailable"]
     google = yandex and not counts["google_key_unavailable"]
     end = started + METRICS_DEADLINE
+    _load_limits(session_factory)
     lanes = [
-        # скорость сайта (PageSpeed, решение 1016): замер ждет чужой сервис по 10-40 секунд (Issue #1099)
-        [lambda until: _collect_speed(session_factory, started, until)],
+        # скорость сайта (PageSpeed, решение 1016): замер ждет чужой сервис по 10-40 секунд (Issue #1099). Своя
+        # проверка страниц (Issue #1768) в той же полосе: обе открывают сайт клиента, вместе они бы его нагрузили
+        [lambda until: _collect_speed(session_factory, started, until),
+         lambda until: _check_pages(session_factory, started, until)],
         [*([lambda until: _collect_google_site_numbers(session_factory, started, until),
             lambda until: _collect_article_results(session_factory, started, until)] if google else []),
          lambda until: _collect_pages(session_factory, started, counts, until)],
@@ -721,23 +754,28 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     # всегда после них: недельный отчет собирается, как только есть числа дня, и читает собранное Вебмастером
     after = [[], [], [lambda until: _collect_days(session_factory, started, counts, until),
                       lambda until: _collect_fresh(session_factory, started, counts, until)], []]
-    waits = [_alongside(lambda steps=steps, last=last: _lane(steps, last, end))
+    waits = [_alongside(lambda steps=steps, last=last: _lane(steps, last, end, session_factory))
              for steps, last in zip(lanes, after, strict=True)]
     bad = any([wait() for wait in waits])
+    _tell_spent()
     # новые причины поиска последними: по только что собранному Google, Вебмастером и проверкой страниц
     return _search_problems(session_factory, started) or bad
 
 
-def _lane(steps: list, last: list, end: float) -> bool:
+def _lane(steps: list, last: list, end: float, session_factory=None) -> bool:
     """Полоса сборщиков: шаги по очереди до общего срока end. True = сбой хотя бы одного.
 
     Остаток срока делится поровну на оставшиеся шаги, а порядок steps сдвигается каждый день (решение 124): долгий шаг
-    не оставляет следующий без времени, а сэкономленное достается следующим. last: шаги после них, всегда в конце."""
+    не оставляет следующий без времени, а сэкономленное достается следующим. last: шаги после них, всегда в конце.
+    session_factory: перед шагом дождаться базы, если она перезапускается."""
     shift, bad = _day() % max(1, len(steps)), False
     steps = steps[shift:] + steps[:shift] + last
     for n, step in enumerate(steps):
         if _stopping.is_set():
             return True
+        if session_factory is not None:
+            with contextlib.suppress(Exception):  # не дождались: шаг сам скажет об этом
+                wait_db(session_factory(), end)
         at = time.monotonic()
         bad = step(at + max(0.0, end - at) / (len(steps) - n)) or bad
     return bad
@@ -796,6 +834,27 @@ def _collect_pages(session_factory, started: float, counts: Counter, deadline: f
     return False
 
 
+def _check_pages(session_factory, started: float, deadline: float | None = None) -> bool:
+    """Своя проверка страниц карты сайта (page_check, Issue #1768). True = сбой у нас. Молчащий сайт, отказ и нехватка
+    времени не сбой: причина в server-verify, остальные сайты первыми в следующий запуск."""
+    from echo_api import page_check
+
+    try:
+        pcounts = page_check.run(session_factory(), deadline=_until(started, deadline), hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
+        log.error("Своя проверка страниц упала: %s", type(e).__name__)
+        alerts.send("Echo AI, своя проверка страниц сайтов упала (%s): смотрите журнал echo-token-health."
+                    % type(e).__name__)
+        return True
+    _line("итог своей проверки страниц: " + (", ".join("%s=%d" % kv for kv in sorted(pcounts.items()))
+                                             or "нет проектов"))
+    if page_check.failed(pcounts):
+        alerts.send("Echo AI, своя проверка страниц сайтов: %s, смотрите журнал echo-token-health."
+                    % _numbers_problem(pcounts))
+        return True
+    return False
+
+
 def _search_problems(session_factory, started: float) -> bool:
     """Новые причины, по которым страниц нет в поиске: сообщение команде (search_problems). True = сбой."""
     from echo_api import search_problems
@@ -822,11 +881,10 @@ def _collect_fresh(session_factory, started: float, counts: Counter, deadline: f
     from echo_api import fresh_numbers
     from echo_api.gateway import YandexGateway
     from echo_api.google_api import GoogleApi
-    from echo_api.yandex_api import YandexApi
 
     if not fresh_numbers.enabled():
         return False
-    yandex = None if counts["key_unavailable"] else (YandexGateway(), YandexApi())
+    yandex = None if counts["key_unavailable"] else (YandexGateway(), _metrika_api())
     google = None if (counts["key_unavailable"] or counts["google_key_unavailable"]) else (g.GoogleGateway(),
                                                                                           GoogleApi())
     if yandex is None and google is None:
@@ -850,9 +908,8 @@ def _collect_days(session_factory, started: float, counts: Counter, deadline: fl
     from echo_api import metric_days
     from echo_api.gateway import YandexGateway
     from echo_api.google_api import GoogleApi
-    from echo_api.yandex_api import YandexApi
 
-    yandex = None if counts["key_unavailable"] else (YandexGateway(), YandexApi())
+    yandex = None if counts["key_unavailable"] else (YandexGateway(), _metrika_api())
     google = None if (counts["key_unavailable"] or counts["google_key_unavailable"]) else (g.GoogleGateway(),
                                                                                           GoogleApi())
     if yandex is None and google is None:
@@ -879,9 +936,8 @@ def _collect_contribution(session_factory, started: float, counts: Counter, dead
     from echo_api import article_contribution
     from echo_api.gateway import YandexGateway
     from echo_api.google_api import GoogleApi
-    from echo_api.yandex_api import YandexApi
 
-    yandex = None if counts["key_unavailable"] else (YandexGateway(), YandexApi())
+    yandex = None if counts["key_unavailable"] else (YandexGateway(), _metrika_api())
     google = None if (counts["key_unavailable"] or counts["google_key_unavailable"]) else (g.GoogleGateway(),
                                                                                           GoogleApi())
     if yandex is None and google is None:
@@ -906,12 +962,11 @@ def _collect_reading(session_factory, started: float, counts: Counter, deadline:
     недели перечитаются завтра, прежние остаются со своими датами."""
     from echo_api import article_reading
     from echo_api.gateway import YandexGateway
-    from echo_api.yandex_api import YandexApi
 
     if counts["key_unavailable"]:
         return False
     try:
-        rcounts = article_reading.run(session_factory(), (YandexGateway(), YandexApi()),
+        rcounts = article_reading.run(session_factory(), (YandexGateway(), _metrika_api()),
                                       deadline=_until(started, deadline), hard_stop=started + HARD_STOP)
     except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
         log.error("Чтение статей упало: %s", type(e).__name__)
@@ -959,8 +1014,8 @@ def _collect_yandex(name: str, title: str, session_factory, started: float, dead
 
     module = {"metrika": metrika_collect, "webmaster": webmaster_collect}[name]
     try:
-        mcounts = module.run(session_factory(), YandexGateway(), YandexApi(), deadline=deadline,
-                             hard_stop=started + HARD_STOP)
+        mcounts = module.run(session_factory(), YandexGateway(), _metrika_api() if name == "metrika" else YandexApi(),
+                             deadline=deadline, hard_stop=started + HARD_STOP)
     except Exception as e:  # noqa: BLE001 - сбор одного сервиса не должен ронять проверку и другой сбор
         log.error("Сбор чисел %s упал: %s", title, type(e).__name__)
         alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта» упал (%s): смотрите журнал echo-token-health. "

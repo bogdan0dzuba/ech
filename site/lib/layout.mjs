@@ -1,6 +1,7 @@
 import { SITE } from '../config.mjs';
 import { esc, html, raw } from './html.mjs';
 import { industriesMenu } from './industries.mjs';
+import { servicesMenu } from './services.mjs';
 
 const NAV = [
   { href: '/#platforma', label: 'Платформа' },
@@ -76,8 +77,8 @@ export function breadcrumbLd(items) {
 }
 
 // page: { path, title, description, body (Raw), ld: [] , ogType, noindex, breadcrumbs }
-// footer: текстовые страницы (site/pages) со ссылкой в подвале; industries: страницы отраслей, пункты меню «Отрасли»
-export function layout(page, { footer = [], industries = [] } = {}) {
+// footer: текстовые страницы (site/pages) со ссылкой в подвале; industries и services: страницы меню «Отрасли» и «Услуги»
+export function layout(page, { footer = [], industries = [], services = [] } = {}) {
   const canonical = abs(page.path);
   const noindex = page.noindex || !SITE.indexable;
   const graph = [organizationLd(), websiteLd(), ...(page.ld || [])];
@@ -92,7 +93,7 @@ export function layout(page, { footer = [], industries = [] } = {}) {
 <title>${esc(page.title)}</title>
 <meta name="description" content="${esc(page.description)}">
 <link rel="canonical" href="${esc(canonical)}">
-<meta name="robots" content="${noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}">
+<meta name="robots" content="${noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}">${page.path === '/' ? `\n<meta name="zen-verification" content="${esc(SITE.dzenTag)}">` : ''}
 <meta name="theme-color" content="#fbfbfc">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -120,7 +121,7 @@ ${metrikaNoscript()}
 <a class="skip" href="#main">К содержанию</a>
 <header class="top"><div class="wrap"><div class="bar">
 <a class="logo" href="/" aria-label="Echo AI, на главную"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2146e0"/><g transform="translate(4.6 3.4) scale(1.05)" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><circle cx="5" cy="12" r="2.6" fill="#fff" stroke="none"/><path d="M10 6.5a8 8 0 0 1 0 11"/><path d="M15 3.5a12.5 12.5 0 0 1 0 17" opacity=".6"/></g></svg><span>Echo AI</span></a>
-<nav class="nav" aria-label="Основное">${navLinks[0]}${industriesMenu(industries)}${navLinks.slice(1).join('')}</nav>
+<nav class="nav" aria-label="Основное">${navLinks[0]}${servicesMenu(services)}${industriesMenu(industries)}${navLinks.slice(1).join('')}</nav>
 <div class="bar-cta"><a class="link-quiet" href="/kabinet/">Войти</a><a class="btn btn-accent btn-small" href="/#audit">Бесплатный аудит</a></div>
 </div></div></header>
 <main id="main">

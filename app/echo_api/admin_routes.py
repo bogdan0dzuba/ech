@@ -13,15 +13,16 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, account_switch, ai_keys, crypto, hidden_projects, mfa, threads_app, vk_reader
+from echo_api import access, account_switch, ai_gateway, ai_keys, crypto, hidden_projects, mfa, threads_app, vk_reader
 from echo_api import auth_service as svc
 from echo_api import support as support_mod
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.models import AppUser, PlatformSecret
+from echo_api.models import AppUser, PlatformSecret, now
 from echo_api.notify import bot as notify_bot
 from echo_api.notify import team as notify_team
+from echo_api.publishing import pictures, rewrite
 
 ADMIN_ROLES = ("admin", "super_admin")
 
@@ -293,6 +294,52 @@ def run_check(key_id: str, response: Response, admin: Admin = Depends(require_ai
         return _error(response, "not_found", 404)
     return {"item": ai_keys.view(fresh, _names(db, [fresh])),
             "models": result.models[: ai_keys.MODELS_SHOWN] if stored else []}
+
+
+# ---------------------------------------------------------------- переделка черновиков клиентом (publishing/rewrite.py)
+
+class RewriteSwitch(BaseModel):
+    enabled: StrictBool
+
+
+@router.get("/draft-rewrite")
+def rewrite_info(admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
+    """Платная переделка черновиков: включена ли, есть ли ключ RouterAI, расход месяца."""
+    return _rewrite_summary(db)
+
+
+@router.put("/draft-rewrite")
+def rewrite_switch(body: RewriteSwitch, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
+    rewrite.switch(db, admin.user, body.enabled, now())
+    db.commit()
+    return _rewrite_summary(db)
+
+
+def picture_price():
+    """Цена картинки по каталогу шлюза. Тесты подменяют."""
+    return ai_gateway.picture_price
+
+
+@router.put("/draft-rewrite/pictures")
+def picture_switch(body: RewriteSwitch, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
+                   price=Depends(picture_price)):
+    """Картинки по описанию клиента. Включить можно, только когда каталог шлюза назвал цену: ответ ее показывает."""
+    at = None
+    if body.enabled:
+        try:
+            key = ai_gateway.open_key(db)
+            db.commit()
+            at = price(key)
+        except ai_gateway.Unavailable:
+            db.rollback()
+            raise HTTPException(409, "picture_price_unknown") from None
+    pictures.switch(db, admin.user, at, now())
+    db.commit()
+    return _rewrite_summary(db)
+
+
+def _rewrite_summary(db: Session) -> dict:
+    return {**rewrite.summary(db, now()), "pictures": pictures.summary(db)}
 
 
 # ---------------------------------------------------------------- бот уведомлений Telegram (решение 51)

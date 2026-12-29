@@ -91,6 +91,8 @@ const REASON_PREFIX: Record<string, string> = {
   reconcile_first_failing: "сверка перед повтором не удалась",
   restore_reconcile: "сверка после восстановления из копии",
   restore_window: "после восстановления из копии",
+  dead_link: "статья ждет: на сайте нет страницы, на которую она ссылается",
+  dead_link_stop: "статья 7 дней ждала страницу сайта, на которую ссылается, исправьте ссылку или верните страницу и повторите",
   follow_failing: "проверить запрос на изменение сайта не удается",
   ambiguous: "на площадке нашлось несколько похожих записей",
 };
@@ -132,7 +134,7 @@ export const ARTICLE_STATUS: Record<AdminAttentionArticle["status"], { label: st
 
 export const CONFIRM_NOT_PUBLISHED = "Я проверил площадку: статьи там нет. Повтор создаст пост";
 export const CONFIRM_RETRY = "Прошлая попытка могла выйти. Я проверил площадку: поста нет";
-export const PII_NOTE = "В комментарии найдены персональные данные: автору он не выгрузится";
+export const PII_NOTE = "В комментарии есть личные данные, которые не удалось заменить метками: автору он не выгрузится";
 
 /** Адрес для ссылки: только https, иначе null (ничего подозрительного в href не попадает). */
 export function safeHttpsUrl(v: string | null | undefined): string | null {

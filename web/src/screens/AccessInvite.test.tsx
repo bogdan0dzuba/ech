@@ -27,6 +27,8 @@ const draw = (at = "/connect") => render(<MemoryRouter initialEntries={[at]}><Ac
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.me.client.id = "p1";
+  mocks.me.platform_role = "admin";
+  mocks.me.admin_sections = ["clients"];
   mocks.me.membership_role = "owner";
   mocks.me.support = null;
   setActiveProject("p1");
@@ -38,6 +40,14 @@ beforeEach(() => {
 afterEach(() => { cleanup(); setActiveProject(null); vi.useRealTimers(); });
 
 describe("«Запросить доступы» (Issue #1206)", () => {
+  it.each([["client", [], true], ["admin", ["clients"], false], ["admin", [], false], ["super_admin", [], false]])("роль %s, разделы %j: клиент знает, что о нем увидит получатель ссылки", async (role, sections, told) => {
+    mocks.me.platform_role = role;
+    mocks.me.admin_sections = sections;
+    draw();
+    await screen.findByRole("button", { name: "Запросить доступы" });
+    expect(screen.queryByText(/кто просит доступ: ваша почта или логин с маской и название проекта\. Название, которое совпадает с вашим именем или логином либо содержит почту, не покажем/) !== null).toBe(told);
+  });
+
   it("домен берется как есть, опасные адреса не принимаются", () => {
     expect(siteDomain("https://www.example.com/path")).toBe("www.example.com");
     expect(siteDomain("javascript:alert(1)")).toBeNull();

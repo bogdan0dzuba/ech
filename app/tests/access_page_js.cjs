@@ -16,7 +16,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     select() { this.selected = true; }
   }
   const elements = Object.fromEntries(
-    ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done', 'wpoff', 'intro', 'retry'].map(id => [id, new Element()])
+    ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done', 'wpoff', 'intro', 'retry', 'asker'].map(id => [id, new Element()])
   );
   const document = {
     getElementById: id => elements[id],
@@ -63,7 +63,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const step = (status, reason = null) => ({status, reason});
-const status = {domain:'example.org', yandex:step('pending'), google:step('pending'), google_available:true};
+const status = {domain:'example.org', yandex:step('pending'), google:step('pending'), google_available:true, asker:{staff:true}};
 // права Яндекса названы до ухода на его страницу
 const rights = page => {
   const box = page.card(0).children.find(c => c.tag === 'details');
@@ -125,6 +125,34 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.doesNotMatch(adds.text(1), /только читаем/);
   assert.match(adds.text(1), /сами добавим его и подтвердим.*поставьте все галочки/);
   assert.match(adds.text(1), /увидит сотрудник Echo AI.*вы соглашаетесь/);
+  // ссылку выпустил клиент, а не сотрудник: кто просит, видно до карточек, о сотруднике ни слова
+  const askedBy = page => page.elements.asker.children.map(c => c.textContent).join(' | ');
+  assert.equal(adds.elements.asker.hidden, true);
+  const mate = {staff:false, project:'Ромашка', hint:'i•••@m•••.ru'};
+  for (const google_add of [false, true]) {
+    const alien = setup('#secret', {replies: [{...status, google_add, asker:mate}, {...status, held:true, asker:mate}, status]});
+    await settle();
+    assert.equal(alien.elements.asker.hidden, false);
+    // название пишет он сам: наши слова раньше него и отдельной строкой
+    assert.match(askedBy(alien), /^Доступ просит клиент Echo AI, а не наша команда\. \| .*i•••@m•••\.ru \| .*пишет сам клиент: Ромашка \| .*только если знаете/);
+    assert.match(alien.text(1), /видны тому, кто просит доступ, и участникам его проекта.*вы соглашаетесь/);
+    assert.doesNotMatch(askedBy(alien) + alien.text(0) + alien.text(1), /сотрудник/);
+    await alien.back(); await settle(); // работу остановили: кто просит, по-прежнему видно, и строки не двоятся
+    assert.equal(alien.elements.asker.children.length, 4);
+    await alien.back(); await settle(); // роль на сервере стала другой: прежних слов не остается
+    assert.equal(alien.elements.asker.hidden, true);
+    assert.match(alien.text(1), /увидит сотрудник Echo AI/);
+  }
+  for (const asker of [undefined, {staff:'true'}, {staff:false, project:null, hint:null}]) { // неизвестно кто: не сотрудник
+    const vague = setup('#secret', {replies: [{...status, asker}]});
+    await settle();
+    assert.doesNotMatch(askedBy(vague) + vague.text(1), /сотрудник|null|undefined/);
+    assert.equal(vague.elements.asker.hidden, !asker);
+    if (asker) assert.match(askedBy(vague), /^Мы не можем подтвердить, кто просит доступ/);
+  }
+  const gapped = setup('#secret', {replies: [{...status, asker:mate, google:{...step('connected'), gap:['gsc'], gap_skipped:false}}]});
+  await settle();
+  assert.match(gapped.text(1), /видны тому, кто просит доступ/);
   // галочек в окне Google сначала нет: клиенту, который их не поставил, нельзя советовать «оставьте»
   const unticked = setup('#secret', {replies: [{...status, google:{...status.google, status:'failed', reason:'scopes'}}]});
   await settle();
@@ -1002,7 +1030,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     for (const [before, index, label, path, after, words] of [
       [status, 0, 'Пропустить', 'skip', {...status, yandex:step('skipped')}, /Пропущено/],
       [status, 1, 'Пропустить', 'skip', {...status, google:step('skipped')}, /Пропущено/],
-      [{...ready, telegram:tg('none')}, 2, 'Подключить Telegram', 'telegram/code', {...ready, telegram:tg('waiting', {expires_at:'1'})}, /Вернитесь сюда после публикации/],
+      [{...ready, telegram:tg('none')}, 2, 'Подключить Telegram', 'telegram/code', {...ready, telegram:tg('waiting', {expires_at:'1'})}, /Порядок: опубликуйте отдельным постом/],
       [{...ready, telegram:found}, 2, 'Да, разрешить и подключить', 'telegram/confirm', joinedTg, /Канал «Кухни».*подключен/]]) {
       const page = setup('#secret', {replies: [before, lostReply, after]});
       await settle();
@@ -1289,16 +1317,51 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.deepEqual(titles(asks), ['Яндекс', 'Google', 'Соцсети для анонсов', 'Сообщество ВКонтакте']);
   await asks.press(3, 'Разрешить и подключить');
   assert.equal(asks.calls.length, 2); // пустой ключ не отправляем
-  const field = input(asks.card(3)); field.value = ' vk1.key '; field.oninput();
+  const all = e => [e, ...e.children.flatMap(all)];
+  const named = (card, label) => all(card).find(e => e.ariaLabel === label);
+  const field = named(asks.card(3), 'Ключ сообщества ВКонтакте'); field.value = ' vk1.key '; field.oninput();
   assert.equal(field.type, 'password');
   await asks.press(3, 'Разрешить и подключить');
   assert.match(asks.elements.notice.textContent, /нет доступа к стене/);
-  assert.equal(input(asks.card(3)).value, ' vk1.key '); // отказ не стирает введенное
+  assert.equal(named(asks.card(3), 'Ключ сообщества ВКонтакте').value, ' vk1.key '); // отказ не стирает введенное
   await asks.press(3, 'Разрешить и подключить');
   assert.deepEqual(asks.calls[3][1], {token:'secret', key:'vk1.key', consent:true, consent_version:asks.calls[3][1].consent_version});
   assert.match(asks.text(3), /Подключено.*«Кухни»/);
   assert.equal(asks.elements.done.hidden, false);
   assert.ok(!JSON.stringify(asks.storage).includes('vk1.key'));
+  // ссылка на ключи сообщества: номер из адреса сразу, короткое имя спрашиваем у сервера
+  const paste = setup('#secret', {replies: [{...calm, telegram:noTg, social:soc({chosen:['vk']})},
+    {url:'https://vk.ru/club5?act=tokens', problem:null}, {url:null, problem:'not_group'}]});
+  await settle();
+  const linkOf = () => all(paste.card(3)).find(e => e.tag === 'a' && e.textContent === 'Открыть ключи ВКонтакте');
+  const type = text => { const f = named(paste.card(3), 'Ссылка на сообщество ВКонтакте'); f.value = text; f.oninput(); };
+  assert.equal(linkOf(), undefined);
+  for (const [typed, name] of [['vk.ru/club244657570', 'club244657570'], ['m.vk.com/public123', 'club123'],
+    ['123', 'club123'], [' https://www.vk.com/event77 ', 'club77']]) {
+    type(typed);
+    assert.equal(linkOf().href, 'https://vk.ru/' + name + '?act=tokens');
+  }
+  await all(paste.card(3)).find(e => e.textContent === 'Скопировать ссылку').onclick();
+  assert.deepEqual(paste.copied, ['https://vk.ru/club77?act=tokens']);
+  for (const typed of ['vk.com', 'vk.com/id5', 'https://t.me/kanal', 'javascript:alert(1)', 'vk.com.evil.ru/x', '']) {
+    type(typed);
+    assert.equal(linkOf(), undefined, typed);
+  }
+  assert.equal(paste.calls.length, 1); // с номером и с чужим адресом сервер не спрашиваем
+  type('vk.com/kuhni');
+  assert.match(all(paste.card(3)).map(e => e.textContent).join(' '), /Определяем номер сообщества/);
+  await paste.tick();
+  assert.deepEqual(paste.calls[1], ['/access-link/social/vk-page', {token:'secret', address:'kuhni'}]);
+  assert.equal(linkOf().href, 'https://vk.ru/club5?act=tokens');
+  type('vk.com/ivan');
+  await paste.tick();
+  assert.equal(linkOf(), undefined);
+  assert.match(all(paste.card(3)).map(e => e.textContent).join(' '), /Не нашли такое сообщество/);
+  type('vk.com/offline'); // сервер не ответил: угаданной ссылки нет, путь по меню открыт
+  await paste.tick();
+  assert.equal(linkOf(), undefined);
+  assert.match(all(paste.card(3)).map(e => e.textContent).join(' '), /Не смогли узнать номер/);
+  assert.equal(all(paste.card(3)).find(e => e.tag === 'details').open, true);
   // ничего нет: шагов нет, страница закончена, ответ можно изменить
   const nothing = setup('#secret', {replies: [{...calm, telegram:noTg, social:soc()}, {social:soc({chosen:[]})}]});
   await settle();

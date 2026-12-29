@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from echo_api.models import now
 
-from . import covers, media
+from . import covers, media, page_call
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -37,6 +37,7 @@ from .base import (
     Unknown,
 )
 from .github_repo import AWAITING
+from .marker import sha256_text
 
 BLOG_AWAITING = "awaiting"  # то же слово, что github_repo.AWAITING: публикатор переводит строку в awaiting
 
@@ -87,7 +88,8 @@ class WordPressChannel:
         return self._adapter.publish(ArticlePayload(key=item.key, slug=item.slug, title=item.title, html=item.body,
                                                     excerpt=html.escape(item.description.strip(), quote=False),
                                                     images=item.images, markdown=item.markdown,
-                                                    section_id=section_id))
+                                                    section_id=section_id, call=item.call, feed_call=item.feed_call,
+                                                    feed=item.feed))
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         return self._adapter.reconcile(item.key, item.slug, attempt_started_at=attempt_started_at, now=now)
@@ -178,8 +180,12 @@ class TildaChannel:
     def _article(item: Outgoing):
         from echo_api.publishers.base import Article
 
-        return Article(key=item.key, slug=item.slug, title=item.title, html=item.body, published_on=item.published_on,
-                       content_sha256=item.content_sha256)
+        body, sha = item.body, item.content_sha256
+        if item.call and sha256_text(body) == sha:  # согласованный текст цел: Тильда сверяет уже текст с подписью
+            body += "\n" + page_call.as_html(item.call)
+            sha = sha256_text(body)
+        return Article(key=item.key, slug=item.slug, title=item.title, html=body, published_on=item.published_on,
+                       content_sha256=sha)
 
     def publish(self, item: Outgoing) -> Published:
         from echo_api.publishers.base import Status

@@ -217,12 +217,12 @@ export default function AccessInvite({ onlyActive = false, main = false }: { onl
   const me = useMe();
   const domain = siteDomain(me.site?.url);
   if (!isOwner(me) || me.support || !domain) return null;
-  return <InviteCard key={`${me.client.id}|${domain}`} onlyActive={onlyActive} main={main} project={me.client.id} domain={domain} site={me.site!.url} engine={me.site!.engine} sender={senderLine(me)} team={hasSection(me, "clients")} yandexNow={connectionMark(me)}
+  return <InviteCard key={`${me.client.id}|${domain}`} onlyActive={onlyActive} main={main} project={me.client.id} domain={domain} site={me.site!.url} engine={me.site!.engine} sender={senderLine(me)} client={me.platform_role === "client"} team={hasSection(me, "clients")} yandexNow={connectionMark(me)}
     shown={["yandex", "google"].map((p) => me.connections?.some((c) => c.provider === p && c.status === "connected") === true).join("|")} />;
 }
 
 /** shown: что /api/me говорит о Яндексе и Google (подключены ли). */
-function InviteCard({ onlyActive, main, project, domain, site, sender, team, engine, yandexNow, shown }: { onlyActive: boolean; main: boolean; project: string; domain: string; site: string; engine: Engine; sender: string; team: boolean; yandexNow: string; shown: string }) {
+function InviteCard({ onlyActive, main, project, domain, site, sender, client, team, engine, yandexNow, shown }: { onlyActive: boolean; main: boolean; project: string; domain: string; site: string; engine: Engine; sender: string; client: boolean; team: boolean; yandexNow: string; shown: string }) {
   const api = useApi();
   const { refreshQuiet } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
@@ -539,6 +539,7 @@ function InviteCard({ onlyActive, main, project, domain, site, sender, team, eng
   return <section ref={card} id="access-invite" tabIndex={-1} className="card stack" aria-labelledby="access-invite-title">
     <h2 id="access-invite-title">Запросить доступы у клиента</h2>
     <p>Сайт: <strong>{decodeHost(domain)}</strong>.{!data?.active && <> Отправьте клиенту одну ссылку: он подключит {asks.length > 1 ? `${asks.slice(0, -1).join(", ")} и ` : ""}{asks[asks.length - 1]}. Регистрация и пароли не нужны.</>}</p>
+    {client && <p className="small muted" data-asker>На странице по ссылке будет сказано, кто просит доступ: ваша почта или логин с маской и название проекта. Название, которое совпадает с вашим именем или логином либо содержит почту, не покажем.</p>}
     {error && <p role="alert">{error}</p>}
     {readError && <p role="alert">{readError}</p>}
     {notice && <p role="status">{notice}</p>}

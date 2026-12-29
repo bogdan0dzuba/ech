@@ -3,8 +3,9 @@ import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
-from sqlalchemy import and_, delete, func, not_, or_, select
+from sqlalchemy import and_, delete, func, not_, or_, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -21,6 +22,7 @@ from echo_api.models import (
     Client,
     Connection,
     Consent,
+    EmailChallenge,
     Membership,
     OAuthNonce,
     PlatformAuditLog,
@@ -355,6 +357,13 @@ MERGE_RULES = {
     "repo_access": BLOCK,  # зашифрованный токен репозитория сайта и формат статьи (решение 131)
     "repo_blob_approval": BLOCK,  # решения по файлам репозитория статей (решение 895, часть 5а): как repo_access
     "channel_autopost": BLOCK,  # разрешение анонсов в канале (Issue #1131): живет вместе с каналом
+    "post_call": BLOCK,  # призыв клиента в постах соцсетей (Issue #1131): как разрешение анонсов
+    "call_template": BLOCK,  # сохраненные подписи клиента (Issue #1954)
+    "dzen_setup": BLOCK,  # подключение Дзена со слов клиента (Issue #1928)
+    "draft_version": BLOCK,  # версии черновиков по просьбам клиента (Issue #1131)
+    "draft_picture": BLOCK,  # картинки постов по описаниям клиента (Issue #1131)
+    "picture_template": BLOCK,  # сохраненные описания картинок (Issue #1131)
+    "picture_prompt": BLOCK,  # промпты картинок публикаций (Issue #1954)
     "vk_channel": BLOCK,  # зашифрованный ключ сообщества ВКонтакте (Issue #1131)
     "threads_channel": BLOCK,  # зашифрованный токен профиля Threads (Issue #1133)
     "tg_channel": BLOCK,  # канал Telegram клиента для анонсов (Issue #109): владение доказано кодом
@@ -381,6 +390,7 @@ MERGE_RULES = {
     "page_watch_page": BLOCK,
     "page_watch_day": BLOCK,
     "search_problem": DROP,  # соберется заново по снимку Вебмастера и проверке страниц
+    "page_check": DROP,  # память своей проверки страниц: соберется за следующий проход
     "page_trial": BLOCK,
     "page_task": BLOCK,
     # правка страниц (Issue #1359): согласие и правки того сайта, чей репозиторий подключен
@@ -528,6 +538,13 @@ def _move_consents(db: Session, src: AppUser, dst: AppUser):
             db.add(Consent(user_id=dst.id, kind=c.kind, version=c.version, accepted_at=c.accepted_at))
 
 
+def _move_code_counts(db: Session, src: AppUser, dst: AppUser):
+    """Пределы кодов привязки (email_auth) считаются по строкам, а строки ушли бы вместе с аккаунтом: человек тот же,
+    счет остается за ним. Сами коды больше не действуют."""
+    db.execute(update(EmailChallenge).where(EmailChallenge.user_id == src.id)
+               .values(user_id=dst.id, expires_at=func.least(EmailChallenge.expires_at, now())))
+
+
 def _set_identity(user: AppUser, email=None, yandex=None):
     # имя, которое вход по почте взял из адреса (часть до @), следует за адресом: иначе после смены почты или привязки
     # Яндекс ID именем владельца в админке осталась бы часть прежнего адреса (решение 949, client_contacts.name_known)
@@ -544,9 +561,21 @@ def _set_identity(user: AppUser, email=None, yandex=None):
         user.yandex_uid, user.yandex_login = yandex.uid, yandex.login
 
 
-def link_identity(db: Session, current: AppUser, *, email: str | None = None, yandex=None) -> tuple[AppUser, bool]:
+class Linked(NamedTuple):
+    user: AppUser  # аккаунт, с которым дальше работает сессия
+    merged: bool  # было ли слияние
+    added: bool  # у этого аккаунта появился новый или другой способ входа
+
+
+def _note_linked(db: Session, user: AppUser, action: str, **detail):
+    """След нового способа входа, как у отвязки (account_routes): без адреса и логина. Без commit."""
+    db.add(PlatformAuditLog(actor_user_id=user.id, actor_role=user.platform_role, action=action,
+                            object_id=str(user.id), detail=detail or None))
+
+
+def link_identity(db: Session, current: AppUser, *, email: str | None = None, yandex=None) -> Linked:
     """Привязать к вошедшему человеку способ входа, который он только что подтвердил (код из письма или вход в
-    Яндекс в этой же сессии). Вернуть (аккаунт, с которым дальше работает сессия, было ли слияние).
+    Яндекс в этой же сессии). Новый способ входа оставляет запись в журнале платформы в той же транзакции.
 
     Совпадение никогда не угадывается: привязка только после подтверждения. Если способ уже у другого аккаунта, это
     дубль одного человека (он доказал владение обоими): пустой аккаунт удаляется, способ остается у аккаунта с данными.
@@ -556,6 +585,8 @@ def link_identity(db: Session, current: AppUser, *, email: str | None = None, ya
     """
     if (email is None) == (yandex is None):
         raise ValueError("нужен ровно один способ входа")
+    action = "account.email_linked" if email is not None else "account.yandex_linked"
+    current_id = current.id
     for attempt in (1, 2):
         if email is not None:
             other_id = db.scalar(select(AppUser.id).where(AppUser.email == email))
@@ -578,19 +609,28 @@ def link_identity(db: Session, current: AppUser, *, email: str | None = None, ya
                 if yandex is not None and me.yandex_uid not in (None, yandex.uid):
                     db.rollback()
                     raise LinkError("already_linked")
+                # по строке под блокировкой: способ мог добавить соседний запрос, пока мы ее ждали
+                added = me.email != email if email is not None else me.yandex_uid != yandex.uid
+                changed = {"replaced": True} if email is not None and me.email is not None else {}
                 _set_identity(me, email=email, yandex=yandex)
+                if added:
+                    _note_linked(db, me, action, **changed)
                 db.commit()
-                return me, False
+                return Linked(me, False, added)
             if other.disabled_at is not None or "client" != me.platform_role or "client" != other.platform_role:
                 db.rollback()  # отключенный или админ: объединяет поддержка вручную (решение 50)
                 raise LinkError("merge_needs_support")
             if _droppable(db, other) and not (yandex is not None and me.yandex_uid is not None):
                 _move_consents(db, other, me)
+                _move_code_counts(db, other, me)
                 _drop_account(db, other)
+                changed = {"replaced": True} if email is not None and me.email is not None else {}
                 _set_identity(me, email=email, yandex=yandex)
+                _note_linked(db, me, action, merged=True, **changed)
                 keep, dropped = me, other.id
             elif _droppable(db, me):
                 _move_consents(db, me, other)
+                _move_code_counts(db, me, other)
                 _drop_account(db, me)
                 keep, dropped = other, me.id
             else:
@@ -599,7 +639,7 @@ def link_identity(db: Session, current: AppUser, *, email: str | None = None, ya
             keep.last_login_at = now()
             db.commit()
             log.info("Аккаунты объединены: удален %s, остался %s", dropped, keep.id)
-            return keep, True
+            return Linked(keep, True, keep.id == current_id)
         except IntegrityError:
             db.rollback()
             if attempt == 2:

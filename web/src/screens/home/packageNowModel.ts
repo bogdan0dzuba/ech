@@ -1,6 +1,7 @@
 import type { HomeResults, PackageView, PublishConnection, PublishingState } from "../../api/types";
 import { fmtDate, plural } from "../../ui/kit";
-import { NUMBERS_WAIT_NOTE } from "../../ui/status";
+import { NUMBERS_WAIT_NOTE, RELEASE_STOP_NOTE } from "../../ui/status";
+import { atLeast, hasUnnamed } from "../../unnamed";
 import { awaitsText, PACKAGE_REASON_TEXT } from "../packageText";
 
 /**
@@ -36,7 +37,7 @@ export const STOP_TEXT: Record<Stop, string> = {
   format_pending: "Согласованные статьи ждут подтверждения их формата. Чего не хватает, написано на экране «Подключение блога».",
   manual_section: "Статьи в раздел вашего сайта ставите вы сами: автоматически они не выходят.",
   publisher_hold: "Автопубликация остановлена после восстановления базы: статьи сами не выйдут, пока команда Echo AI не снимет запрет. От вас ничего не нужно.",
-  publisher_off: "Публикатор Echo AI сейчас не запускается: статьи сами не выйдут, пока он не заработает. От вас ничего не нужно.",
+  publisher_off: "Автоматическая публикация статей сейчас не работает. Возобновить ее должна команда Echo AI. От вас ничего не нужно.",
   blog_dns: "Блог пока не откроется: мешает запись домена. Что исправить, написано на экране «Подключение блога».",
   blog_address: "Блог пока не откроется: его адрес не готов с нашей стороны. Записи домена менять не нужно.",
 };
@@ -160,10 +161,12 @@ export function nextFact(planned: HomeResults["planned"] | null, today: string, 
   // очередь сервера отсортирована по дате выхода, статьи без даты в конце: берем самую раннюю по дате среди показанных
   const dated = planned.queue.filter((q) => q.state === "scheduled" && q.after).sort((a, b) => (a.after as string).localeCompare(b.after as string));
   const first = dated[0];
+  const held = planned.queue.find((q) => q.stopped)?.stopped;
+  if (held && held !== "merge") return { id: "next", label, value: "Сейчас не выходит", muted: true, note: join(RELEASE_STOP_NOTE[held], caveat) };
   const waits = planned.queue.find((q) => q.waits_numbers);
   if (waits) return { id: "next", label, value: "Ждем числа сайта", note: join(`${waits.title}.`, NUMBERS_WAIT_NOTE, caveat) };
   if (first && first.after) {
-    return { id: "next", label, value: first.after <= today ? "В ближайшее время" : ddmm(first.after), note: caveat ? `${first.title}. ${caveat}` : first.title };
+    return { id: "next", label, value: first.after <= today ? "В ближайшее время" : ddmm(first.after), note: held ? join(`${first.title}.`, RELEASE_STOP_NOTE[held], caveat) : caveat ? `${first.title}. ${caveat}` : first.title };
   }
   return { id: "next", label, value: "Дата пока не назначена", muted: true, note: join(`В очереди ${arts(planned.queue_total)}: готовим к выходу или ждем слияния на сайте.`, caveat) };
 }
@@ -174,8 +177,9 @@ export function resultFact(res: HomeResults | undefined, periodLabel: string, si
   const m = res?.results.articles.metrika;
   const visits = m && m.status === "ok" ? m.values.visits : null;
   if (visits !== null && visits !== undefined) {
-    const w = plural(visits, "визит", "визита", "визитов").replace(/^\d+/, "").trim();
-    return { id: "result", label, value: `${visits.toLocaleString("ru-RU")} ${w} из поиска`, note: `Через статьи Echo AI, период: ${periodLabel.toLowerCase()}. Остальные числа ниже.` };
+    const forms: [string, string, string] = hasUnnamed(m!.unnamed, "visits") ? ["визита", "визитов", "визитов"] : ["визит", "визита", "визитов"];
+    const w = plural(visits, ...forms).replace(/^\d+/, "").trim();
+    return { id: "result", label, value: `${atLeast(visits.toLocaleString("ru-RU"), m!.unnamed, "visits")} ${w} из поиска`, note: `Через статьи Echo AI, период: ${periodLabel.toLowerCase()}. Остальные числа ниже.` };
   }
   return { id: "result", label, value: "Чисел пока нет", muted: true, note: siteOff ? "Сбор чисел на паузе." : "Причина, почему их нет, написана в блоке «Работа и результаты» ниже." };
 }

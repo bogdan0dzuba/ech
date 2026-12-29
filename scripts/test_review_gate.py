@@ -1,6 +1,10 @@
 """Тесты ворот приемки scripts/review_gate.py (Issue #729, решение 165): разбор вердиктов, уровни, подделки, гонки,
 перенос вердиктов при смене номера решения, запись проверки и устройство workflow."""
+import contextlib
+import io
+import os
 import re
+import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -1851,7 +1855,11 @@ class RunTest(unittest.TestCase):
             {"number": 8, "state": "open", "head": {"sha": OLD}, "base": {"ref": "main"}},   # другой head
             {"number": 9, "state": "closed", "head": {"sha": HEAD}, "base": {"ref": "main"}},
             {"number": 10, "state": "open", "head": {"sha": HEAD}, "base": {"ref": "dev"}},
-        ], "/repos/o/r/pulls": [{"number": 3}, {"number": 4}]})
+        ], "/repos/o/r/pulls": [{"number": 3}, {"number": 4}, {"number": 5}, {"number": 6}, {"number": 7}],
+            "/repos/o/r/pulls/3/files": [{"filename": "app/migrations/versions/0190_x.py"}],
+            "/repos/o/r/pulls/4/files": [{"filename": "docs/A.md"}],
+            "/repos/o/r/pulls/5/files": [{"filename": "docs/a.py", "previous_filename": "app/migrations/versions/0189_x.py"}],
+            "/repos/o/r/pulls/6/files": g.ApiError("502"), "/repos/o/r/pulls/7/files": ValueError("обрыв ответа")})
         t = g.target_prs
         self.assertEqual(t(api, "issue_comment", {"issue": {"number": 5, "pull_request": {}}}, "main", ""), [5])
         self.assertEqual(t(api, "issue_comment", {"issue": {"number": 5}}, "main", ""), [])
@@ -1860,10 +1868,37 @@ class RunTest(unittest.TestCase):
         self.assertEqual(t(api, "workflow_run", {"workflow_run": {"head_sha": HEAD, "event": "push"}}, "main", ""), [])
         self.assertEqual(t(api, "workflow_run", {"workflow_run": {"head_sha": "x; rm -rf", "event": "pull_request"}}, "main", ""), [])
         self.assertEqual(t(api, "workflow_dispatch", {}, "main", "12"), [12])
-        self.assertEqual(t(api, "workflow_dispatch", {}, "main", ""), [3, 4])
-        self.assertEqual(t(api, "push", {"ref": "refs/heads/main"}, "main", ""), [3, 4])
+        self.assertEqual(t(api, "workflow_dispatch", {}, "main", ""), [3, 4, 5, 6, 7])
+        # миграция в main: PR без миграции (4) не пересчитывается, непрочитанные (6, 7) пересчитываются
+        found = iter(t(api, "push", {"ref": "refs/heads/main"}, "main", ""))
+        self.assertEqual(next(found), 3)
+        # первый PR с миграцией отдан на расчет раньше, чем прочитаны файлы остальных: защита не ждет чужих сбоев GitHub
+        self.assertNotIn(("GET", "/repos/o/r/pulls/4/files"), api.calls)
+        self.assertEqual(list(found), [5, 6, 7])
         self.assertEqual(t(api, "push", {"ref": "refs/heads/dev"}, "main", ""), [])
         self.assertEqual(t(api, "push", {}, "main", ""), [])
+
+
+class MainTest(unittest.TestCase):
+    def test_exit_code_and_empty_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            event = Path(tmp, "e.json")
+            event.write_text("{}", encoding="utf-8")
+            env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "x", "GITHUB_EVENT_NAME": "push", "GITHUB_EVENT_PATH": str(event)}
+            for numbers, code, line, seen in (([], 0, "Нет PR для расчета", []), ([3, 4], 1, "ok 4", [3, 4]), ([4], 0, "ok 4", [4])):
+                calls, out = [], io.StringIO()
+
+                def one(api, n, branch, reporter, calls=calls):
+                    calls.append(n)
+                    if n == 3:
+                        raise ValueError("сбой")
+                    return "ok %d" % n
+                with self.subTest(numbers), unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(g, "target_prs", return_value=iter(numbers)), \
+                        unittest.mock.patch.object(g, "evaluate_pr", one), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(g.main(), code)
+                    self.assertIn(line, out.getvalue())
+                    self.assertEqual(calls, seen)
+                    self.assertEqual("Нет PR" in out.getvalue(), not numbers)
 
 
 class WorkflowTest(unittest.TestCase):

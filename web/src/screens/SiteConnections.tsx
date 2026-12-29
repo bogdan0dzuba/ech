@@ -4,6 +4,7 @@ import type { SiteConnection, SiteService } from "../api/types";
 import { decodeHost } from "../domain";
 import { errorText } from "../errors";
 import { fmtDate } from "../ui/kit";
+import { DZEN_ASKS } from "./channelState";
 import { SERVICES } from "./siteNext";
 import "./SiteConnections.css";
 
@@ -47,6 +48,7 @@ function short(url: string): string {
 function extra(c: SiteConnection): string {
   if (c.optional && c.state === "off") return "необязательно";
   if (c.note === "silent") return "сообщения не приходят";
+  if (c.note && Object.hasOwn(DZEN_ASKS, c.note)) return DZEN_ASKS[c.note].replace(/^./, (x) => x.toLowerCase());
   if (c.state !== "on" || c.autopost === false) return "";
   if (c.note === "no_visits") return "посещений пока не видно";
   // выпускаются ли статьи сейчас, говорит «Выпуск статей», а не эта строка

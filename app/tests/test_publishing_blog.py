@@ -31,12 +31,13 @@ from test_publishing_wordpress import resolve_public
 
 from echo_api import blog as b
 from echo_api import wp_credentials as wpc
-from echo_api.models import Article, Client, ClientBlog, Publication, Site, WpCredential, now
+from echo_api.models import Article, Client, ClientBlog, DzenSetup, Publication, Site, WpCredential, now
 from echo_api.publishing import content as c
-from echo_api.publishing import live_page
+from echo_api.publishing import live_page, post_calls
 from echo_api.publishing.channels import BlogChannel, WordPressChannel, blog_target
 from echo_api.publishing.live import LiveSource
 from echo_api.publishing.marker import sha256_text
+from echo_api.publishing.mdrender import render_markdown
 from echo_api.publishing.publisher import _day, blog_export_map
 from echo_api.publishing.wordpress import WordPressAdapter
 from echo_api.site_health import MSK
@@ -599,6 +600,29 @@ def test_announce_without_page_check_sends_nothing(db, monkeypatch):
     assert platform.calls == 0 and connected == [] and pub(db, aid, "tg").status == "pending"
 
 
+def test_export_has_both_signatures_apart_from_the_agreed_text(db):
+    """Подпись сайта и подпись Дзена (Issue #1954) едут отдельными полями и после выхода не меняются."""
+    cid = blog_client(db)
+    host = db.scalar(select(ClientBlog.host).where(ClientBlog.client_id == cid))
+    db.execute(update(Client).where(Client.id == cid).values(dzen_url="https://dzen.ru/kuhni"))
+    db.add(DzenSetup(client_id=cid, host=host, feed_status="accepted", feed_status_at=now()))
+    for channel, said in (("site", "Закажите замер на kuhni.ru"), ("dzen", "Больше советов на kuhni.ru")):
+        post_calls.put(db, cid, None, channel, said, user_id=None, now=T0)
+    db.commit()
+    aid = new_article(db, cid)
+    run(db, cid)
+    post_calls.drop(db, cid, None, "site")
+    db.commit()
+    [item] = b.articles(db, "kuhni")[0]["items"]
+    assert item["call"] == '<p>Закажите замер на <a href="https://kuhni.ru">kuhni.ru</a></p>'
+    assert item["feed_call"].startswith("<p>Больше советов") and "Закажите" not in item["html"]
+    assert item["sha256"] == db.get(Article, aid).content_sha256
+    # прежний код записывал подпись, но на страницу не ставил: номера у такой строки нет, и блог ее не показывает
+    db.execute(update(Publication).where(Publication.article_id == aid).values(post_number=None))
+    db.commit()
+    assert b.articles(db, "kuhni")[0]["items"][0]["call"] == ""
+
+
 def test_articles_export_gives_db_html_of_rows_in_the_blog(db):
     """Тексты для доставки (Issue #620): html статьи из базы (тот же, что в карточке), хеш файла, дата по Москве."""
     cid = blog_client(db)
@@ -620,13 +644,31 @@ def test_articles_export_gives_db_html_of_rows_in_the_blog(db):
         published_at=datetime(2026, 12, 24, 21, 5, tzinfo=timezone.utc)))
     db.commit()
     assert b.articles(db, "kuhni")[0]["items"][0]["date"] == "2026-12-25"
-    assert set(item) == {"slug", "title", "description", "date", "html", "sha256", "segment"}
+    assert set(item) == {"slug", "title", "description", "date", "html", "sha256", "segment", "markdown", "call", "feed_call"}
+    assert (item["call"], item["feed_call"]) == ("", "")
+    assert item["markdown"] == ""  # html собран не из markdown: в ленту Дзена такая статья не идет
     assert item["segment"] == ""
     db.execute(update(Article).where(Article.id == aid).values(segment="логистика"))
     db.commit()
     assert b.articles(db, "kuhni")[0]["items"][0]["segment"] == "логистика"
     # карта и тексты из одних строк
     assert {i["slug"]: i["sha256"] for i in data["items"]} == b.export(db, "kuhni")[0]["approved"]
+
+
+def test_articles_export_gives_markdown_only_equal_to_the_agreed_html(db):
+    """Лента Дзена собирается из markdown: отдаем только тот, из которого получен согласованный html (Issue #1928)."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    art = db.get(Article, aid)
+    art.body_md = "## Как выбрать\n\nНачните с замера.\n"
+    art.html = render_markdown(art.body_md)
+    art.html_sha256 = sha256_text(art.html)
+    db.commit()
+    assert b.articles(db, "kuhni")[0]["items"][0]["markdown"] == art.body_md
+    art.body_md += "Дописано мимо согласования.\n"
+    db.commit()
+    assert b.articles(db, "kuhni")[0]["items"][0]["markdown"] == ""
 
 
 def test_day_for_platforms_is_moscow_day():

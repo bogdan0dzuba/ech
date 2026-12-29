@@ -1,22 +1,29 @@
-import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { HealthSource } from "../api/types";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, sentence, useAsync } from "../ui/kit";
 import { errorText } from "../errors";
-import { useMe } from "../auth/session";
+import { isSeat } from "../roles";
+import { useMe, useSessionOptional } from "../auth/session";
 import { NUMBERS_WAIT, numbersWait, yandexState } from "../home";
 import { useLoadable } from "./Connections";
-import { HEALTH_STATUS, hiddenNumbers, isGoogleSource, itemValue, needsConnectLink, needsLook, periodText, reasonText, setupReason, setupText, statusLabel, waitsFirst } from "./siteHealthModel";
+import { HEALTH_STATUS, hiddenNumbers, isGoogleSource, itemValue, managedReasonText, needsConnectLink, needsLook, periodText, reasonText, setupReason, setupText, statusLabel, waitsFirst } from "./siteHealthModel";
 import type { SetupLead } from "../setupLead";
 import { withContact } from "../ui/contact";
+import { ConnectLink } from "./ConnectLink";
 import { useSetupWhy } from "./setupWhy";
 import "./Settings.css";
 
 type Lead = Pick<SetupLead, "note" | "to" | "label"> | null;
 
+function useManagedSite() {
+  const state = useSessionOptional()?.state;
+  return state?.status === "ready" && isSeat(state.me);
+}
+
 /** Что известно об источнике: откуда и за какие даты, причина, числа, ссылка на подключение. */
 function SourceBody({ s, lead, quiet }: { s: HealthSource; lead: Lead; quiet: boolean }) {
-  const why = quiet ? null : lead ? sentence(lead.note) : reasonText(s);
+  const managedReason = useManagedSite() ? managedReasonText(s) : null;
+  const why = quiet ? null : managedReason ?? (lead ? sentence(lead.note) : reasonText(s));
   const period = periodText(s.period);
   return (
     <>
@@ -35,11 +42,9 @@ function SourceBody({ s, lead, quiet }: { s: HealthSource; lead: Lead; quiet: bo
       <p className="small muted">
         Источник: {s.origin || "нет данных"}.{!hiddenNumbers(s) && (s.observed_at ? ` Данные на ${fmtDate(s.observed_at)}${period ? `, ${period}` : ""}.` : " Данных пока нет.")}
       </p>
-      {needsConnectLink(s) && !quiet && (
+      {!quiet && (managedReason || needsConnectLink(s)) && (
         <div>
-          <Link className="btn sm" to={lead?.to ?? "/connect"}>
-            {lead?.label ?? "Открыть «Подключения»"}
-          </Link>
+          <ConnectLink lead={lead} className="btn sm" />
         </div>
       )}
     </>
@@ -85,14 +90,15 @@ const troubleFirst = (list: HealthSource[]) => [...list.filter(needsLook), ...li
 
 /** Источники, которые ждут подключения, одной карточкой вместо одинакового блока на каждый (Issue #569). */
 function SetupCard({ sources, id, title }: { sources: HealthSource[]; id: string; title: string }) {
+  const managed = useManagedSite();
   // Без адреса сайта перечень источников и причин ничего не добавляет: одно действие (Issue #907).
   if (sources.some((s) => s.reason === "site_missing")) {
     return (
       <section className="card stack" aria-labelledby={id} data-group="setup">
         <h2 id={id}>{title}</h2>
-        <p className="small">Сначала укажите сайт.</p>
+        <p className="small">{managed ? "Адрес сайта не указан." : "Сначала укажите сайт."}</p>
         <div>
-          <Link className="btn sm" to="/connect?step=site">Указать сайт</Link>
+          <ConnectLink className="btn sm" lead={{ to: "/connect?step=site", label: "Указать сайт" }} />
         </div>
       </section>
     );
@@ -105,9 +111,7 @@ function SetupCard({ sources, id, title }: { sources: HealthSource[]; id: string
       <p className="small">Причина: {setupText(sources)}.</p>
       <p className="small muted">{sources.map((s) => s.title).join(", ")}.</p>
       <div>
-        <Link className="btn sm" to="/connect">
-          Открыть «Подключения»
-        </Link>
+        <ConnectLink className="btn sm" />
       </div>
     </section>
   );
@@ -173,7 +177,7 @@ export default function SiteHealth() {
                         <h3 id="health-google-setup" className="set-name">Google не подключен</h3>
                         <span className="small muted">Появятся: {googleWaiting.map((s) => s.title).join(", ")}.</span>
                       </span>
-                      <Link className="nowrap" to="/connect">Подключить</Link>
+                      <ConnectLink className="nowrap" lead={{ to: "/connect", label: "Подключить" }} />
                     </div>
                   </section>
                 )}

@@ -4,13 +4,13 @@
 # Команды:
 #   status                   состояние: служба, копии, миграции, имена переменных (значения секретов не печатаются)
 #   api-install SHA          виртуальное окружение из wheelhouse релиза, только wheel с проверкой хэшей, без сети
-#   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo
-#   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
+#   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo; на базе новее кода (откат через миграцию) отказ до копии
+#   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и миграции: база старше кода отказ, новее кода после отката предупреждение)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
 #   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код; при запрете публикатора или чужом опознании базы python дает код 4, Issue #622)
 #   blog-articles SLUG       тексты статей блога одного клиента (html из базы, Issue #620): одна строка JSON не больше 64 МБ; только чтение базы; код 0, 3 (блог не готов: тоже JSON) или отказ
-#   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv, queries-yandex.tsv клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
+#   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv, queries-yandex.tsv, topic-phrases.txt клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   metrika-probe МЕТКА      проба контентной аналитики Метрики на счетчике разрешенного сайта (Issue #857, решение 866; МЕТКА из закрытого списка кода, сейчас lida): только чтение (GET к Метрике, база READ ONLY, токен читается и НЕ обновляется), пробы по одной с ростом состава полей; в канал только строки кодов (статус, закрытый код ошибки, число строк, признаки), без адресов страниц, значений, номеров счетчика и целей; коды 0 (пробы выполнены, исходы в строках), 3 (запуск невозможен, причина в первой строке)
 #   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content (из базы, иначе с диска)
@@ -18,6 +18,7 @@
 #   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
 #   publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО   решение по строке очереди без админки (Issue #621, решение 150): ИСХОД failed (не выйдет) | retry (повтор failed без возможного поста); КТО логин:номер_запуска для журнала сервера; «вышла» и «не вышла» только в админке
 #   weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО   собрать заново уже собранную неделю недельного отчета (Issue #747): НОМЕР клиента из numbers, НЕДЕЛЯ ее понедельник, ПРИЧИНА source_corrected | late_data | bug_fixed, КТО логин:номер_запуска; в Telegram повторно ничего не уходит; коды 0 (built), 1 (не собрана), 2 (отказ)
+#   ai-launch ШАГ САЙТ КТО   ключи ИИ из GitHub Secrets в «Ключи ИИ» и включение платных функций (решение 1988). ШАГ: keys (ключи из stdin, действующие не заменяются), probe (замер одному клиенту, САЙТ это первые 4 знака sha256 адреса), rewrite (переделка постов и картинки), status (ничего не меняет); САЙТ для остальных «-»; наружу только закрытые слова и числа; коды 0, 1 (не все сделано), 2 (отказ)
 #   client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО   удаление данных клиента по одобренной заявке (Issue #627, docs/DATA-DELETION.md, 5.2). Необратимо, только по слову владельца для этой заявки. ШАГ: list (одобренные заявки, КЛИЕНТ и ЗАЯВКА «-») | revoke (отзыв доступов) | dry-run (только счет) | apply | apply-overdue (после 25-го дня) | verify; ЗАЯВКА ее номер из dry-run для apply, иначе «-»; перед apply свежая проверенная копия; КТО логин:номер_запуска
 #   publisher-run            один проход службы публикатора вручную (Result, ExecMainStatus и счетчики прохода «имя число»); таймер не включает; коды 0, 1, 3, «еще идет» выход 0
 #   publisher-enable         включить echo-publisher.timer (решения 74, 98): нужен успешный publisher-run, restore_hold no, нет просроченных оповещений и публикаций «неясно, вышла ли»; коды 0, 1, 3
@@ -27,8 +28,8 @@
 #   gh-app-key               закрытый ключ GitHub App (base64 файла .pem) из stdin прямо в github-app.env (root 0600, Issue #824), минуя secrets.env (Issue #757); значение не печатается
 #   work-access [--details [--limit N] [--offset N]]  сверка допуска, только чтение; подробности только в интерактивном терминале
 #   set-public NAME          несекретная настройка из stdin: выключатели из перечня PUBLIC_SWITCHES (значение проверяется по правилу перечня), а также ECHO_PAID_ACCESS (observe или enforce), ECHO_SALES_WORKSPACE (on или off), ECHO_SIGNUP (allowlist или closed), ECHO_SIGNUP_ALLOWLIST, ECHO_COMPANY_PROFILE (off, all или clients:<id клиента>,...), ECHO_GH_PROTECTED_REPO_IDS (номера репозиториев продукта через запятую); действует после перезапуска служб
-#   unset-public NAME        убрать строку настройки из api-public.env: выключатель из перечня PUBLIC_SWITCHES (кроме тех, что имеют только выключающее значение) или ECHO_SALES_WORKSPACE, если прежнее назначение не включает раздел
-#   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google, результатов статей, сверки репозиториев, скорости PageSpeed, отклика постов, калитки индексации и вклада статей (Issue #454, решение 1021, Issue #38, #875: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до своего TimeoutStartSec, это не ошибка), 1, 3 (запуск невозможен)
+#   unset-public NAME        убрать строку настройки из api-public.env: выключатель из перечня PUBLIC_SWITCHES (кроме ECHO_AI_PROBE_MODE и тех, что имеют только выключающее значение) или ECHO_SALES_WORKSPACE, если прежнее назначение не включает раздел
+#   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google, результатов статей, сверки репозиториев, скорости PageSpeed, отклика постов, калитки индексации, вклада статей, проверки страниц в поиске, своей проверки страниц и причин поиска (Issue #454, решение 1021, Issue #38, #875, #1768: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до своего TimeoutStartSec, это не ошибка), 1, 3 (запуск невозможен)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
@@ -94,12 +95,13 @@ EXT_DISK_RESERVE=2147483648   # импорт ech-content не начинаетс
 # ECHO_CONSENT_VERSION, охрана репозиториев ECHO_GH_GUARDED_*, ECHO_YANDEX_EMAIL (решение 949: после решения владельца),
 # ECHO_TILDA_SERVER (вместе с учеткой, Issue 280) и ECHO_SUPERADMIN_YANDEX_LOGIN.
 # Флаг, включение которого относится к пяти случаям обращения к владельцу (решение 98: расходы, юридическое,
-# необратимое), входит в перечень только с выключающим значением (off или 0) и не снимается. ECHO_INDEXNOW,
+# необратимое), входит в перечень только с выключающим значением (off или 0) и не снимается. Исключение по слову владельца
+# (решение 1946): ECHO_AI_PROBE_MODE=live, без флага суперадмина и лимитов в админке оно ничего не запускает; тоже не снимается. ECHO_INDEXNOW,
 # ECHO_ADMIN_INVITE_MAIL, ECHO_REPORT_MAIL, ECHO_METRIKA_WRITE и ECHO_GOOGLE_SITE_ADD ставятся во включающее значение только
 # после слова владельца (решения 52, 128, 1247 и docs/oauth-google.md, раздел «Добавление сайта за клиента»): координатор ставит со ссылкой на это слово в Issue.
 # BEGIN PUBLIC_SWITCHES
 PUBLIC_SWITCHES='ECHO_ADMIN_INVITE_MAIL on|off
-ECHO_AI_PROBE_MODE off
+ECHO_AI_PROBE_MODE live|off
 ECHO_BLOG_CNAME on|off
 ECHO_CLIENT_DELETE_APPLY 0
 ECHO_EMAIL_LOGIN on|off
@@ -557,7 +559,7 @@ ext_space_check() {  # ext_space_check DIR: место под две копии 
   (( free >= 3 * size + EXT_DISK_RESERVE )) || die "мало места на диске для снимка и базы: свободно $free, нужно $((3 * size + EXT_DISK_RESERVE)) байт"
 }
 content_import_ext() {  # content_import_ext SHA CT
-  local sha=$1 ct=$2 m last cur api vid heads src rc missing summary
+  local sha=$1 ct=$2 m last cur api vid src rc missing summary
   check_sha "$sha"
   [[ "$ct" =~ ^[1-9][0-9]{8,10}$ ]] || die "неверное время коммита (секунды с 1970 года)"
   (( ct <= $(date +%s) + 3600 )) || die "время коммита больше чем на час в будущем"
@@ -572,8 +574,7 @@ content_import_ext() {  # content_import_ext SHA CT
   api=$(release_api "$cur") || exit 1
   vid=$(lock_id "$api") || die "окружение python текущего релиза не определено"
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" refuse
   stale_work_clean   # под общей блокировкой echo-ctl другого импорта сейчас нет: любой echo-content.* остался от прерванного запуска
   ext_space_check "$src"
   work=$(mktemp -d /var/tmp/echo-content.XXXXXX) || die "не удалось создать рабочий каталог"
@@ -725,11 +726,11 @@ sales_workspace_mode() {
   local public=${1:-$ETC/api-public.env}
   public_mode_from_files ECHO_SALES_WORKSPACE "$public" "$ETC/api.env" "$ETC/publisher.env" "$ETC/token.env" "$ETC/database.env"
 }
-wm_queries_export() {  # вывод запросов Вебмастера в ech-content (#679): нет строки: on; любое значение кроме on выключает
+wm_queries_export() {  # вывод запросов Вебмастера в ech-content (#679): нет строки: off (решение 1853); включает только on
   local v
-  [[ -f $ETC/api-public.env ]] || { printf on; return; }
+  [[ -f $ETC/api-public.env ]] || { printf off; return; }
   v=$(sed -n 's/^ECHO_WM_QUERIES_EXPORT=//p' "$ETC/api-public.env" | tail -n 1) || return 1
-  if [[ ${v:-on} == on ]]; then printf on; else printf off; fi
+  if [[ $v == on ]]; then printf on; else printf off; fi
 }
 run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от пользователя echo, пароль базы только в окружении процесса
   local vid=$1 apidir=$2 url; shift 2
@@ -749,14 +750,43 @@ run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от по�
   DATABASE_URL=$url PYTHONPATH=$apidir PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo \
     runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$apidir" "$VENVS/$vid/bin/python" "$@"
 }
+# Откат выката не возвращает базу (решение 21), поэтому прежний код может увидеть ревизию, которой не знает: «база новее кода».
+# migrate в этом случае невозможен, помогает только выкат исправленного коммита (Issue #630, A12-05).
+schema_state() {  # schema_state VENV_ID APIDIR: head | behind (нужен migrate) | newer РЕВИЗИЯ | unknown (подробности в журнале сервера)
+  local out rc=0 lost="Can't locate revision identified by '([0-9A-Za-z_]{1,64})'"
+  out=$(run_py_as_echo "$1" "$2" -m alembic current </dev/null 2>&1) || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    if grep -qE '^[0-9A-Za-z_]+ \(head\)' <<< "$out"; then echo head; else echo behind; fi
+  elif [[ "$out" =~ $lost ]]; then echo "newer ${BASH_REMATCH[1]}"
+  else
+    # не через log(): он пишет и в канал SSH (публичный журнал Actions), а в ошибке драйвера бывает адрес базы
+    sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#g; s/^/alembic current: /' <<< "$out" | tail -n 20 | head -c 4096 >> "$LOG" || true
+    echo unknown
+  fi
+}
+# Что делать на базе новее кода (решение 1960): allow у команд, которые показывают состояние, выполняют решение человека по одной публикации
+# или возвращают API; refuse там, где прежний код испортил бы то, чего не знает: импорт вернул бы текст, переделанный клиентом, удаление
+# пропустило бы новые таблицы, в пересобранном блоге пропали бы страницы, публикатор отправил бы неутвержденный пост.
+schema_gate() {  # schema_gate VENV_ID APIDIR РЕЛИЗ allow|refuse: вернуться, если команду можно выполнять, иначе die
+  local state rev
+  state=$(schema_state "$1" "$2") || state=unknown
+  case "$state" in
+    head) return 0 ;;
+    behind) die "миграции не на head: сначала migrate $3" ;;
+    newer\ *)
+      rev=${state#newer }
+      if [[ "$4" == allow ]]; then log "ВНИМАНИЕ: база новее кода (ревизия $rev неизвестна релизу $3, был откат через миграцию): команда выполняется, нужен выкат исправленного коммита"; return 0; fi
+      die "база новее кода (ревизия $rev неизвестна релизу $3, был откат через миграцию): команда ждет выката исправленного коммита, migrate и возврат базы не нужны" ;;
+    *) die "ревизия базы не определена (база недоступна или сбой alembic, подробности в журнале сервера)" ;;
+  esac
+}
 
 site_py() {  # site_py КОМАНДА: python -m echo_api.site_blog КОМАНДА кодом текущего релиза; stdin из $sl_work/in, stdout в $sl_work/out; печатает код
-  local cur api vid heads rc=0
+  local cur api vid rc=0
   cur=$(current_release)
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" allow
   # круг решения (decide) шлет команде оповещение о новых удержанных файлах (только числа, решение 1006 (4)): ему нужны
   # чат (TELEGRAM_ALERT_CHAT_ID из api.env) и ключ расшифровки токена бота (token.env), как службам API и публикатора
   # (тот же пользователь echo). Значения только в окружении подоболочки, не в аргументах. Нет файлов: без оповещения.
@@ -1113,7 +1143,8 @@ publisher_enable() {  # publisher_enable: включить таймер публ
   now=$(date +%s); age=$(( now - ts ))
   (( age >= -300 && age <= PB_OK_MAXAGE )) || { log "publisher-enable: успешный проход был больше 40 минут назад или время отметки неверно (повторите publisher-run; если прошло больше часа, он включит запрет run_gap: docs/BACKUP.md): таймер не включен"; return 3; }
   [[ "$rel" != unknown && "$rel" == "$(publisher_release)" ]] || { log "publisher-enable: успешный проход был на другом релизе (повторите publisher-run после выката): таймер не включен"; return 3; }
-  q=$(publisher_queue 2>/dev/null) || { log "publisher-enable: сводка publisher-status не собрана: таймер не включен"; return 3; }
+  # refuse: после отката через миграцию прежний код может отправить пост, который клиент изменил и не утвердил (решение 1929, п. 6)
+  q=$(publisher_queue refuse 2>/dev/null) || { log "publisher-enable: сводка publisher-status не собрана или база новее кода (причина строкой выше в журнале сервера): таймер не включен"; return 3; }
   grep -qxF 'restore_hold no' <<< "$q" || { log "publisher-enable: публикатор под запретом после восстановления базы или состояние неизвестно: таймер не включен"; return 3; }
   grep -qxF 'alerts_overdue no' <<< "$q" || { log "publisher-enable: есть недоставленные оповещения старше часа или данных нет: таймер не включен"; return 3; }
   n=$(sed -n 's/^attention_unknown_needs_human \([0-9][0-9]*\)$/\1/p' <<< "$q" | head -1)
@@ -1165,9 +1196,9 @@ token_health_run() {  # token_health_run: разовый запуск служб
     jr=$(journalctl "_SYSTEMD_INVOCATION_ID=$inv" -o cat --no-pager 2>/dev/null || true)
     sum=$(grep -E '^итог: ([a-z_]+=[0-9]+(, [a-z_]+=[0-9]+)*|подключений нет)$' <<< "$jr" | tail -n 1 || true)
     if [[ -n "$sum" ]]; then log "token-health-run: $sum"; else log "token-health-run: строки «итог:» в журнале службы нет"; fi
-    # Строки сборщиков чисел (Метрика, Вебмастер, Google, результаты статей, сверка репозиториев, скорость PageSpeed, отклик постов, вклад статей) и калитки индексации: тот же белый список, только закрытые коды счетчиков и числа
+    # Строки сборщиков чисел (Метрика, Вебмастер, Google, результаты статей, сверка репозиториев, скорость PageSpeed, отклик постов, вклад статей, страницы в поиске, своя проверка страниц, причины поиска, числа дня, оперативные числа, чтение статей, исчерпанные аккаунты Метрики) и калитки индексации: тот же белый список, только закрытые коды счетчиков и числа
     # (rights_*, skip_*, clients и т. п.), без значений, имен, адресов и текстов ошибок. Нет строки: сборщик не запускался или упал.
-    for spec in 'итог metrika (числа)|клиентов нет' 'итог webmaster (числа)|клиентов нет' 'итог Google (числа)|подключений нет' 'итог результатов статей|нет работы' 'итог сверки репозиториев|доступов нет' 'итог PageSpeed (скорость)|клиентов нет' 'итог отклика постов|клиентов нет' 'итог калитки индексации|нет клиентов' 'итог вклада статей|клиентов нет'; do
+    for spec in 'итог metrika (числа)|клиентов нет' 'итог webmaster (числа)|клиентов нет' 'итог Google (числа)|подключений нет' 'итог результатов статей|нет работы' 'итог сверки репозиториев|доступов нет' 'итог PageSpeed (скорость)|клиентов нет' 'итог отклика постов|клиентов нет' 'итог калитки индексации|нет клиентов' 'итог вклада статей|клиентов нет' 'итог проверки страниц|нет проектов' 'итог своей проверки страниц|нет проектов' 'итог причин поиска|нет проектов' 'итог чисел дня|клиентов нет' 'итог оперативных чисел|клиентов нет' 'итог чтения статей|клиентов нет' 'итог аккаунтов Метрики|исчерпанных нет'; do
       label=${spec%%|*}; none=${spec##*|}; line=; bad=0
       while IFS= read -r l; do   # точное начало строки и белый список остатка: строка с меткой в середине или с лишним текстом не проходит
         [[ "$l" == "$label: "* ]] || continue
@@ -1189,7 +1220,7 @@ details_terminal() {
 }
 
 work_access_preview() {
-  local cur api vid heads mode flag=false out key pair pattern details=false limit=50 offset=0
+  local cur api vid mode flag=false out key pair pattern details=false limit=50 offset=0
   local seen_limit=false seen_offset=false line n=0 projects=0 invites=0 uuid reason row_pattern invite_pattern meta
   if [[ $# -gt 0 ]]; then
     [[ $1 == --details ]] || die "work-access: допустим только --details"
@@ -1215,8 +1246,7 @@ work_access_preview() {
   mode=$(paid_access_mode) || die "не удалось определить ECHO_PAID_ACCESS"
   if [[ "$mode" == enforce ]]; then flag=true; fi
   local ro='-c default_transaction_read_only=on'
-  heads=$(PGOPTIONS=$ro run_py_as_echo "$vid" "$api" -m alembic current </dev/null 2>/dev/null) || die "work-access: не удалось проверить миграции"
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  PGOPTIONS=$ro schema_gate "$vid" "$api" "$cur" allow
   # Сначала проверяем весь вывод. Ошибки Python и ID не пишем через log().
   key='allowed|service_hold|missing_project|paid_package_required|not_started|payment_required|ended|unissued'
   pair="\"($key)\": [0-9]{1,10}"
@@ -1260,13 +1290,12 @@ work_access_preview() {
 numbers_summary() {  # numbers_summary: сводка чисел клиентов (Issue #553). Читает базу от пользователя echo в режиме READ ONLY, ничего не меняет.
   # Журнал Actions публичный (Issue #180): в канал SSH уходит только вывод, прошедший белый список знаков (ASCII без «://» и «@»), а ошибки python
   # с redaction адреса базы только в журнал сервера $LOG. Значений метрик, имен, адресов сайтов и логинов в выводе нет по построению (echo_api.numbers_summary).
-  local cur api vid heads rc=0 bad profile
+  local cur api vid rc=0 bad profile
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   # явный выход: функция вызывается в контексте `|| rc=$?`, где errexit подавлен, и отказ release_api внутри $(...) иначе не остановил бы ее
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" allow
   numbers_work=$(mktemp -d /var/tmp/echo-numbers.XXXXXX) || die "numbers: не удалось создать временный каталог"
   [[ -n "$numbers_work" && -d "$numbers_work" && ! -L "$numbers_work" ]] || die "numbers: временный каталог не создан"
   # «О компании» включена выключателем службы API: без него сводка считала бы раздел выключенным у всех (решение 1794, п. 5)
@@ -1286,14 +1315,13 @@ metrika_probe() {  # metrika_probe МЕТКА: проба контентной �
   # Журнал Actions публичный (Issue #180): в канал SSH уходит только вывод, прошедший белый список знаков (ASCII без «://» и «@»); ошибки python
   # с redaction адреса базы только в журнал сервера $LOG. Адресов страниц, значений показателей, номеров счетчика и целей, токена в выводе нет по построению (echo_api.metrika_probe).
   # Отказ запуска (код 3: сайт не из списка, нет счетчика, токен у границы срока и т. п.) печатает одну строку с причиной.
-  local label=$1 cur api vid heads rc=0 bad l
+  local label=$1 cur api vid rc=0 bad l
   [[ "$label" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "metrika-probe: метка сайта: строчные латинские буквы, цифры и «-» (до 32 знаков)"
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   # явный выход: функция вызывается в контексте `|| rc=$?`, где errexit подавлен, и отказ release_api внутри $(...) иначе не остановил бы ее
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" allow
   load_token_env "$ETC/token.env"   # без подоболочки: ошибка разбора останавливает echo-ctl, а не оставляет часть ключей
   mprobe_work=$(mktemp -d /var/tmp/echo-mprobe.XXXXXX) || die "metrika-probe: не удалось создать временный каталог"
   [[ -n "$mprobe_work" && -d "$mprobe_work" && ! -L "$mprobe_work" ]] || die "metrika-probe: временный каталог не создан"
@@ -1311,18 +1339,17 @@ metrika_probe() {  # metrika_probe МЕТКА: проба контентной �
   return "$rc"
 }
 
-publisher_queue() {  # publisher_queue: python -m echo_api.publishing status и attention (Issue #621). Только чтение базы от пользователя echo.
+publisher_queue() {  # publisher_queue [refuse]: python -m echo_api.publishing status и attention (Issue #621). Только чтение базы от пользователя echo.
   # Журнал Actions публичный (Issue #180): наружу только вывод из белого списка знаков (ASCII без «://» и «@»), ошибки python с redaction адреса
   # базы только в журнал сервера $LOG. Адресов, названий клиентов и статей, текстов в выводе нет по построению (__main__.status, attention_cmd).
   # status обязателен (без него нет alerts_pending, проверка A7-02 не идет: отказ); attention необязателен (релиз до PR 688): строка
   # attention_unavailable. Итог оповещений считается здесь: alerts_overdue yes, если недоставленные есть и самое старое старше часа.
-  local cur api vid heads rc=0 bad part al_n al_age
+  local cur api vid rc=0 bad part al_n al_age
   local ro='-c default_transaction_read_only=on'   # только чтение закреплено на уровне базы, как READ ONLY у numbers
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: функция стоит в контексте `|| rc=$?`
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" "${1:-allow}"
   pq_work=$(mktemp -d /var/tmp/echo-pq.XXXXXX) || die "publisher-status: не удалось создать временный каталог"
   [[ -n "$pq_work" && -d "$pq_work" && ! -L "$pq_work" ]] || die "publisher-status: временный каталог не создан"
   for part in status attention; do
@@ -1352,7 +1379,7 @@ publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ �
   # возможного поста (иначе python откажет confirm_required). «Вышла» с адресом и «не вышла» с подтверждением только в админке со свежим входом.
   # КТО: логин GitHub и номер запуска (из launch-api) или имя в консоли, для журнала сервера. Вывод python наружу только из белого списка;
   # полный текст только в файл журнала сервера, не через log(): log() пишет и в stderr, а stderr идет в канал SSH (публичный журнал).
-  local cid=$1 pid=$2 outcome=$3 who=$4 cur api vid heads rc=0 out
+  local cid=$1 pid=$2 outcome=$3 who=$4 cur api vid rc=0 out
   local uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   [[ "$cid" =~ $uuid_re && "$pid" =~ $uuid_re ]] || die "publication-decide: КЛИЕНТ и ПУБЛИКАЦИЯ: UUID строчными"
   [[ "$outcome" == failed || "$outcome" == retry ]] || die "publication-decide: ИСХОД failed или retry («вышла» и «не вышла» только в админке)"
@@ -1360,8 +1387,7 @@ publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ �
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" allow
   local args=(-m echo_api.publishing)
   if [[ "$outcome" == retry ]]; then args+=(retry "$cid" "$pid"); else args+=(decide "$cid" "$pid" "$outcome"); fi
   out=$(run_py_as_echo "$vid" "$api" "${args[@]}" </dev/null 2>&1) || rc=$?
@@ -1375,7 +1401,7 @@ publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ �
 weekly_rebuild() {  # weekly_rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО: собрать заново неделю недельного отчета (Issue #747) кодом текущего релиза
   # Журнал Actions публичный (Issue #180): клиент это его номер из `numbers`, а не slug; причина это код из списка, а не свободный текст.
   # Вывод python только в журнал сервера, наружу одна строка «итог: код» или «отказ: код».
-  local num=$1 week=$2 why=$3 who=$4 text cur api vid heads rc=0 out line l
+  local num=$1 week=$2 why=$3 who=$4 text cur api vid rc=0 out line l
   [[ "$num" =~ ^[1-9][0-9]{0,4}$ ]] || die "weekly-rebuild: НОМЕР: номер клиента из numbers"
   [[ "$week" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || die "weekly-rebuild: НЕДЕЛЯ: понедельник, ГГГГ-ММ-ДД"
   case "$why" in
@@ -1388,8 +1414,7 @@ weekly_rebuild() {  # weekly_rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТ
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" refuse
   # Ключ нужен находкам по запросам: без него пересборка стерла бы прежние. Только в окружении подоболочки, не в аргументах
   load_token_env "$ETC/token.env"
   out=$(for l in "${TENV[@]}"; do export "${l?}"; done; run_py_as_echo "$vid" "$api" -m echo_api.weekly_report rebuild --client-number "$num" --week "$week" --reason "$text ($who)" </dev/null 2>&1) || rc=$?
@@ -1399,11 +1424,39 @@ weekly_rebuild() {  # weekly_rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТ
   return "$rc"
 }
 
+ai_launch() {  # ai_launch ШАГ САЙТ КТО: ключи ИИ из GitHub и включение платных функций кодом текущего релиза (решение 1988)
+  # Ключи идут только через стандартный ввод прямо в python: ни в аргументах, ни в переменных, ни в журнале их нет.
+  # Журнал Actions публичный: наружу только строки «итог:» из закрытых слов и чисел, прочий вывод python не печатается.
+  local step=$1 site=$2 who=$3 cur api vid rc=0 out lines l mode
+  local -a args
+  [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || die "ai-launch: КТО: логин:номер_запуска"
+  case "$step" in
+    probe) [[ "$site" =~ ^[0-9a-f]{4}$ ]] || die "ai-launch: САЙТ: первые 4 знака sha256 адреса сайта"; args=(probe --who "$who" --site "$site") ;;
+    keys|rewrite|status) [[ "$site" == - ]] || die "ai-launch: САЙТ нужен только для probe, иначе «-»"; args=("$step" --who "$who") ;;
+    *) die "ai-launch: ШАГ: keys, probe, rewrite или status" ;;
+  esac
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  schema_gate "$vid" "$api" "$cur" refuse
+  [[ -f $api/echo_api/ai_launch.py ]] || die "ai-launch: текущий релиз не знает этой команды"
+  load_token_env "$ETC/token.env"
+  mode=$(sed -n 's/^ECHO_AI_PROBE_MODE=//p' "$ETC/api-public.env" 2>/dev/null | tail -n 1) || mode=""
+  [[ "$mode" == live ]] || mode=off
+  [[ "$step" == keys ]] || exec </dev/null
+  out=$(for l in "${TENV[@]}"; do export "${l?}"; done; export ECHO_AI_PROBE_MODE=$mode
+    run_py_as_echo "$vid" "$api" -m echo_api.ai_launch "${args[@]}" 2>/dev/null) || rc=$?
+  lines=$(grep -E '^итог: [a-z]{1,12}( [a-z_]{1,16}=[A-Za-z0-9_-]{1,48}){1,14}$' <<< "$out" | head -n 12 || true)
+  while IFS= read -r l; do log "ai-launch $step: ${l:-ответа нет}"; done <<< "$lines"
+  log "ai-launch $step: $who, код $rc"
+  return "$rc"
+}
+
 client_delete() {  # client_delete ШАГ КЛИЕНТ ЗАЯВКА КТО: удаление данных клиента по одобренной заявке (Issue #627, docs/DATA-DELETION.md, 5.2)
   # Необратимо: revoke и apply только по слову владельца для этой заявки. Флаг исполнения живет в окружении одного процесса и только
   # на этих двух шагах, в файлы настроек он не пишется (set-public принимает для него только 0).
   # Журнал Actions публичный: наружу одна строка «итог:» или код отказа, полный ответ python в журнал сервера.
-  local step=$1 cid=$2 req=$3 who=$4 cur api vid heads rc=0 out line l at rcpt uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+  local step=$1 cid=$2 req=$3 who=$4 cur api vid newer rc=0 out line l at rcpt uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
   local -a args vars=()
   [[ "$cid" =~ ^$uuid$ || "$step $cid" == "list -" ]] || die "client-delete: КЛИЕНТ: id клиента, UUID строчными (для list «-»)"
   [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || die "client-delete: КТО: логин:номер_запуска"
@@ -1416,8 +1469,9 @@ client_delete() {  # client_delete ШАГ КЛИЕНТ ЗАЯВКА КТО: уд
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  # прежний код не знает новых таблиц: удаление и проверка пропустили бы их строки, а акт говорил бы о полном удалении
+  if [[ "$step" == list ]]; then newer=allow; else newer=refuse; fi
+  schema_gate "$vid" "$api" "$cur" "$newer"
   case "$step" in
     revoke) args=(revoke "$cid" --request "$req"); load_token_env "$ETC/token.env"; vars=("${TENV[@]}" ECHO_CLIENT_DELETE_APPLY=1) ;;
     apply|apply-overdue)
@@ -1448,7 +1502,7 @@ blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ к
   # одного клиента (Issue #620, python -m echo_api.blog articles). Читает базу от пользователя echo, ничего не меняет.
   # Журнал Actions публичный (решение 83): в канал SSH уходит только JSON выгрузки (его раннер пишет в файл и не печатает) и фиксированные
   # сообщения без имен; ошибки python с redaction адреса базы только в журнал сервера $LOG.
-  local cur api vid heads line rc=0 slug=${1:-} name=blog-export max=8388608
+  local cur api vid line rc=0 slug=${1:-} name=blog-export max=8388608
   local -a py=(-m echo_api.blog export-all)
   if [[ $# -gt 0 ]]; then
     [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "blog-articles: неверное имя клиента"
@@ -1458,8 +1512,7 @@ blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ к
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен, отказ внутри $(...) иначе не остановил бы функцию
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" refuse   # по выгрузке пересобираются публичные блоги клиентов: без новых полей пропали бы страницы
   # blog_work не local: ловушка EXIT ветки case убирает каталог с текстами клиента и при сигнале (Issue #1244)
   # функция вызывается и там, где errexit подавлен (|| rc=$?): без явного отказа пустой $blog_work увел бы запись в корень файловой системы
   blog_work=$(mktemp -d /var/tmp/echo-blog.XXXXXX) || die "$name: не удалось создать временный каталог"
@@ -1486,13 +1539,12 @@ content_input() {  # content_input: вход для тредов в ech-content 
   # Журнал Actions публичный (решение 83): в канал SSH идет только JSON (его раннер пишет в файл и не печатает) и фиксированные сообщения без
   # имен; ошибки python с redaction адреса базы только в журнал сервера $LOG. В отличие от blog_export пишет в базу (журнал выгрузки брифа
   # brief_export и журнал платформы, от пользователя echo): запись идет ДО выдачи файла, повтор той же версии новую строку не пишет.
-  local cur api vid heads line rc=0 tab=$'\t'
-  local line_re="^[a-z0-9][a-z0-9-]{0,63}${tab}((brief-public\\.md|site-pages\\.tsv|queries-yandex\\.tsv|improve-tasks\\.json)${tab}[0-9a-f]{64}|plan\\.tsv${tab}([0-9a-f]{64}|manual))\$"
+  local cur api vid line rc=0 tab=$'\t'
+  local line_re="^[a-z0-9][a-z0-9-]{0,63}${tab}((brief-public\\.md|site-pages\\.tsv|queries-yandex\\.tsv|improve-tasks\\.json|topic-phrases\\.txt)${tab}[0-9a-f]{64}|plan\\.tsv${tab}([0-9a-f]{64}|manual))\$"
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
-  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null </dev/null || true)
-  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  schema_gate "$vid" "$api" "$cur" refuse
   ci_work=$(mktemp -d /var/tmp/echo-cinput.XXXXXX) || die "content-input: не удалось создать временный каталог"
   [[ -n "$ci_work" && -d "$ci_work" && ! -L "$ci_work" ]] || die "content-input: временный каталог не создан"
   # манифест: не больше 512 КиБ и 5000 строк, каждая строка строгого вида; плохая строка отвергает весь манифест (иначе файл показался бы
@@ -1601,7 +1653,10 @@ case "$cmd" in
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
       echo "== миграции (alembic current)"
-      run_py_as_echo "$vid" "$ROOT/releases/$sha/api" -m alembic current 2>&1 | grep -E '^[0-9a-f]+' || echo "нет данных"
+      run_py_as_echo "$vid" "$ROOT/releases/$sha/api" -m alembic current 2>&1 | grep -E '^[0-9a-f]+' || {
+        state=$(schema_state "$vid" "$ROOT/releases/$sha/api") || state=unknown
+        if [[ "$state" == newer\ * ]]; then echo "база новее кода: ревизия ${state#newer } неизвестна релизу (откат через миграцию), нужен выкат исправленного коммита"; else echo "нет данных"; fi
+      }
     fi ;;
   api-install)
     [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
@@ -1633,7 +1688,7 @@ case "$cmd" in
     [[ "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" == "$sha" ]] || die "запускать можно только текущий релиз (deploy-switch status)"
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
     "$BACKUP" gate || die "условия копий не выполнены: запуск запрещен (решение 21)"
-    run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null | grep -q '(head)' || die "миграции не на head: сначала migrate $sha"
+    schema_gate "$vid" "$api" "$sha" allow   # иначе после api-stop вернуть кабинет до исправления нечем
     install -m 0644 -o root -g root /dev/null "$FLAG"
     systemctl restart echo-api.service
     log "api-start $sha: разрешение выдано, служба перезапущена" ;;
@@ -1648,6 +1703,8 @@ case "$cmd" in
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
     [[ -x $BACKUP && -f $ETC/backup.env ]] || die "резервное копирование не настроено: миграции запрещены (решение 21)"
     "$BACKUP" gate || die "нет отметки проверенного восстановления для текущего ключа age: миграции запрещены (решение 21)"
+    state=$(schema_state "$vid" "$api") || state=unknown
+    [[ "$state" != newer\ * ]] || die "migrate $sha: база новее кода (ревизия ${state#newer } этому релизу неизвестна): миграция прежним кодом невозможна, база не менялась, нужен выкат исправленного коммита"
     log "migrate $sha: свежая копия перед миграцией"
     "$BACKUP" run
     "$BACKUP" verify-remote
@@ -1666,8 +1723,7 @@ case "$cmd" in
     # Только текущий релиз: импорт старого релиза вернул бы в базу прежний текст статей и снял согласование новой версии.
     [[ "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" == "$sha" ]] || die "импорт возможен только из текущего релиза (deploy-switch status)"
     [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $sha"
-    heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
-    [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $sha"
+    schema_gate "$vid" "$api" "$sha" refuse
     work=$(mktemp -d /var/tmp/echo-content.XXXXXX); trap 'rm -rf -- "$work"' EXIT
     chmod 711 "$work"   # идентификатор копирования проходит к своему каталогу снимка, но не видит список
     snapshot_content "$ROOT/releases/$sha/content" "$work/content"
@@ -1750,6 +1806,11 @@ case "$cmd" in
     [[ $# -eq 5 ]] || die "нужны НОМЕР НЕДЕЛЯ ПРИЧИНА КТО"
     trap '' PIPE
     rc=0; weekly_rebuild "$2" "$3" "$4" "$5" || rc=$?
+    exit "$rc" ;;
+  ai-launch)
+    [[ $# -eq 4 ]] || die "нужны ШАГ САЙТ КТО"
+    trap '' PIPE
+    rc=0; ai_launch "$2" "$3" "$4" || rc=$?
     exit "$rc" ;;
   client-delete)
     [[ $# -eq 5 ]] || die "нужны ШАГ КЛИЕНТ ЗАЯВКА КТО"
@@ -1882,8 +1943,11 @@ case "$cmd" in
     name=$2
     if [[ "$name" != ECHO_SALES_WORKSPACE ]]; then
       switch_rule "$name" >/dev/null || die "unset-public: только ECHO_SALES_WORKSPACE и выключатели из перечня PUBLIC_SWITCHES"
-      # снятие «выключено» вернуло бы значение из api.env: включение таких флагов не идет через CI (решение 98)
-      case $(switch_rule "$name") in off|0) die "$name: выключающее значение не снимается (включить может только root правкой api-public.env)" ;; esac
+      # снятие «выключено» вернуло бы значение из api.env: такие флаги включают только явным значением, а не снятием (решение 98)
+      case $(switch_rule "$name") in
+        off|0) die "$name: выключающее значение не снимается (включить может только root правкой api-public.env)" ;;
+        "live|off") die "$name не снимается: чтобы выключить, поставьте off" ;;
+      esac
       [[ -e $ETC/api-public.env || -L $ETC/api-public.env ]] || { log "unset-public: $name не задан"; exit 0; }
     fi
     [[ -f $ETC/api-public.env && ! -L $ETC/api-public.env ]] || die "api-public.env не обычный файл"
@@ -2006,5 +2070,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | upkeep-status | upkeep-check | upkeep-run | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО | client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | upkeep-status | upkeep-check | upkeep-run | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО | client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО | ai-launch ШАГ САЙТ КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

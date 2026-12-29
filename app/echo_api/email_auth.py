@@ -5,15 +5,19 @@
 - код вводится в том же браузере, где запрошен (cookie потока), действует 15 минут, один раз, не больше 5 попыток;
 - лимиты частоты считаются по строкам этой таблицы под блокировкой адреса и IP: на пару (адрес, IP) раз в минуту,
   3 за 15 минут, 10 в сутки (бюджет человека); на адрес от всех IP 30 кодов в сутки; на IP (IPv6 по сети /64)
-  20 в час и 60 в сутки; на всю службу 300 отправленных писем с кодом в сутки (квота Postbox; запросы на адреса
-  без допуска, которым письмо не уходит, в него не идут, но ответ при достижении один для всех);
+  20 в час и 60 в сутки; на всю службу 300 отправленных писем с кодом входа в сутки (квота Postbox; запросы на
+  адреса без допуска, которым письмо не уходит, в него не идут, но ответ при достижении один для всех);
+- у привязки почты свои пределы: 5 кодов в час и 10 в сутки на аккаунт, 50 писем в сутки на службу. Письма и неверные
+  попытки привязки не расходуют пределы службы для входа, и наоборот; пределы адреса и IP у них общие. При слиянии
+  аккаунтов счет переходит к оставшемуся (auth_service._move_code_counts);
 - потолок подбора: после 20 неверных попыток на адрес за сутки по всем кодам входа и привязки ввод отвечает
   rate_limited до выхода старых попыток из окна; первая попытка каждого кода идет без потолка (свежий код человека
   работает), так что бюджет подбора не больше 20 + 30 = 50 в сутки (шанс 5 из 100 000). Новый код не гасит
   прежние: чужой запрос не должен ломать код человека;
-- общий потолок подбора на службу: после 100 неверных попыток за сутки по кодам, ушедшим письмом, у каждого кода
+- общий потолок подбора на службу: после 100 неверных попыток входа за сутки по кодам, ушедшим письмом, у каждого кода
   остается одна попытка (та же первая), пока старые не выйдут из окна. Вход при этом не закрывается никому: свежий код
-  с первого раза работает. Подбор по многим адресам сразу: не больше 100 + 300 = 400 попыток в сутки вместо 1500;
+  с первого раза работает. Подбор по многим адресам сразу: не больше 100 + 300 = 400 попыток в сутки вместо 1500.
+  У привязки так же после 50 неверных попыток: не больше 50 + 50 = 100 в сутки;
 - браузер, где уже был вход по этому адресу (cookie доверия, HMAC адреса), не упирается в потолки адреса и службы:
   злоумышленник с нескольких IP не отключает человеку вход по почте; лимиты пары и IP для него те же;
 - ответ на запрос кода не зависит от того, есть ли аккаунт с этим адресом (решает вызывающий код, а письмо уходит
@@ -32,6 +36,8 @@ from sqlalchemy.orm import Session
 
 from echo_api import mail
 from echo_api import yandex_oauth as y
+from echo_api.config import Settings
+from echo_api.db_locks import person_first
 from echo_api.models import EmailChallenge, now
 
 CODE_TTL = timedelta(minutes=15)
@@ -43,8 +49,11 @@ PAIR_LIMITS = ((timedelta(minutes=15), 3), (timedelta(days=1), 10))
 EMAIL_DAY_LIMIT = (timedelta(days=1), 30)
 EMAIL_FAILS_PER_DAY = 20
 SERVICE_FAILS_PER_DAY = 100
+LINK_SERVICE_FAILS_PER_DAY = 50
 IP_LIMITS = ((timedelta(hours=1), 20), (timedelta(days=1), 60))
 SERVICE_DAY_LIMIT = (timedelta(days=1), 300)
+LINK_SERVICE_DAY_LIMIT = (timedelta(days=1), 50)
+LINK_USER_LIMITS = ((timedelta(hours=1), 5), (timedelta(days=1), 10))
 CODE_DIGITS = 6
 
 log = logging.getLogger("echo_api.email_auth")
@@ -84,7 +93,7 @@ def _sha(raw: str) -> bytes:
 
 def _key() -> bytes:
     """Ключ OAUTH_STATE_KEY: без него код из 6 цифр по утекшей базе подбирался бы перебором за секунды. Без ключа вход
-    по почте выключен (email_routes.email_enabled), сюда не доходит."""
+    по почте выключен (email_enabled ниже), сюда не доходит."""
     return y.state_key()
 
 
@@ -152,13 +161,13 @@ def trust_issued(email: str, token: str | None) -> int | None:
     return int(issued)
 
 
-def _fails_wait(db: Session, where, limit: int, current) -> int | None:
+def _fails_wait(db: Session, where: tuple, limit: int, current) -> int | None:
     """Потолок неверных попыток за сутки по кодам входа и привязки, подходящим под where (адрес или вся служба).
     Удачная попытка гасит код и в счет не идет. None: потолок не достигнут; иначе секунды, когда старые неверные
     попытки выйдут из окна суток."""
     rows = db.execute(
         select(EmailChallenge.created_at, EmailChallenge.attempts, EmailChallenge.used_at)
-        .where(where, EmailChallenge.attempts > 0, EmailChallenge.created_at > current - timedelta(days=1))
+        .where(*where, EmailChallenge.attempts > 0, EmailChallenge.created_at > current - timedelta(days=1))
         .order_by(EmailChallenge.created_at)
     ).all()
     fails = [(at, n - (1 if used is not None else 0)) for at, n, used in rows]
@@ -172,11 +181,13 @@ def _fails_wait(db: Session, where, limit: int, current) -> int | None:
     return 86400
 
 
-def _lock(db: Session, email: str, iph: bytes):
-    """Запросы по одному адресу и с одного IP идут по очереди: иначе параллельные запросы прошли бы лимит.
-    Порядок блокировок всегда адрес, затем IP: взаимной блокировки нет."""
+def _lock(db: Session, email: str, iph: bytes, user_id=None):
+    """Запросы по одному адресу, с одного IP и из одного аккаунта идут по очереди: иначе параллельные запросы прошли бы
+    лимит. Порядок блокировок всегда адрес, IP, аккаунт, служба: взаимной блокировки нет."""
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "email_challenge:" + email})
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "email_challenge_ip:" + iph.hex()})
+    if user_id is not None:
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "email_challenge_user:%s" % user_id})
 
 
 def _retry_after(db: Session, where, limits, current) -> int | None:
@@ -200,7 +211,9 @@ def start(db: Session, purpose: str, email: str, ip: str | None, consent_version
     допущен). Потолок службы проверяется для любого адреса (ответ не выдает допуск), а считает только письма."""
     current = now()
     iph = ip_hash(ip)
-    _lock(db, email, iph)
+    _lock(db, email, iph, user_id)
+    if user_id is not None:
+        person_first(db, user_id)  # раньше строк кодов: слияние аккаунтов держит человека и ждет их
     db.execute(delete(EmailChallenge).where(EmailChallenge.created_at < current - KEEP_ROWS))
     pair = (EmailChallenge.email == email, EmailChallenge.ip_hash == iph)
     last = db.scalar(select(func.max(EmailChallenge.created_at)).where(*pair))
@@ -209,6 +222,8 @@ def start(db: Session, purpose: str, email: str, ip: str | None, consent_version
         raise RateLimited((last + RESEND_AFTER - current).total_seconds() + 1)
     is_trusted = trusted(email, trust)
     wait = _retry_after(db, pair, PAIR_LIMITS, current)
+    if wait is None and user_id is not None:
+        wait = _retry_after(db, (EmailChallenge.user_id == user_id,), LINK_USER_LIMITS, current)
     if wait is None and not is_trusted:
         wait = _retry_after(db, (EmailChallenge.email == email,), (EMAIL_DAY_LIMIT,), current)
         if wait is not None:
@@ -217,9 +232,10 @@ def start(db: Session, purpose: str, email: str, ip: str | None, consent_version
         wait = _retry_after(db, (EmailChallenge.ip_hash == iph,), IP_LIMITS, current)
     if wait is None and not is_trusted:
         db.execute(text("SELECT pg_advisory_xact_lock(hashtext('email_challenge_service'))"))
-        wait = _retry_after(db, (EmailChallenge.mailed.is_(True),), (SERVICE_DAY_LIMIT,), current)
+        limit = LINK_SERVICE_DAY_LIMIT if purpose == "link" else SERVICE_DAY_LIMIT
+        wait = _retry_after(db, _service_rows(purpose), (limit,), current)
         if wait is not None:
-            log.error("Потолок кодов службы за сутки: письма с кодами не уходят")
+            log.error("Потолок кодов службы за сутки: письма с кодами не уходят (%s)", purpose)
     if wait is not None:
         db.commit()
         raise RateLimited(wait)
@@ -244,10 +260,16 @@ def start(db: Session, purpose: str, email: str, ip: str | None, consent_version
     return Started(flow, code)
 
 
-def _service_spent(db: Session, current) -> bool:
-    """Общий предел неверных кодов за сутки выбран. Коды без письма (адрес без допуска) в счет не идут: войти по ним
-    нельзя, а чужими адресами предел выбрали бы за всех."""
-    return _fails_wait(db, EmailChallenge.mailed.is_(True), SERVICE_FAILS_PER_DAY, current) is not None
+def _service_rows(purpose: str) -> tuple:
+    """Строки для пределов службы: у входа и привязки они раздельные. Коды без письма (адрес без допуска) в счет не
+    идут: войти по ним нельзя, а чужими адресами предел выбрали бы за всех."""
+    return EmailChallenge.mailed.is_(True), EmailChallenge.purpose == purpose
+
+
+def _service_spent(db: Session, purpose: str, current) -> bool:
+    """Общий предел неверных кодов этого назначения за сутки выбран."""
+    limit = LINK_SERVICE_FAILS_PER_DAY if purpose == "link" else SERVICE_FAILS_PER_DAY
+    return _fails_wait(db, _service_rows(purpose), limit, current) is not None
 
 
 def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trust: str | None = None,
@@ -274,14 +296,14 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
         db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "email_challenge:" + row.email})
         spent = db.scalar(select(EmailChallenge.attempts).where(EmailChallenge.id == row.id))
         if spent:
-            wait = _fails_wait(db, EmailChallenge.email == row.email, EMAIL_FAILS_PER_DAY, current)
+            wait = _fails_wait(db, (EmailChallenge.email == row.email,), EMAIL_FAILS_PER_DAY, current)
             if wait is not None:
                 db.commit()
                 log.warning("Потолок неверных кодов на адрес за сутки: адрес %s", ip_hash(row.email).hex()[:8])
                 raise RateLimited(wait)
             # после блокировки адреса, как в start: порядок блокировок один
             db.execute(text("SELECT pg_advisory_xact_lock(hashtext('email_challenge_service'))"))
-            if _service_spent(db, current):
+            if _service_spent(db, purpose, current):
                 db.commit()
                 log.error("Общий потолок неверных кодов службы за сутки (возможен подбор): у кода одна попытка")
                 raise CodeError("code_expired")
@@ -309,7 +331,7 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
     if not ok:
         left = MAX_ATTEMPTS - attempts
         # общий предел выбран: вторая попытка не проверяется, поэтому и не обещаем ее
-        if left > 0 and not trusted(row.email, trust) and _service_spent(db, current):
+        if left > 0 and not trusted(row.email, trust) and _service_spent(db, purpose, current):
             left = 0
         raise CodeError("bad_code" if left > 0 else "code_expired", left)
     if hold is not None and hold(row.email):
@@ -329,8 +351,23 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
     return row
 
 
+def get_mailer():
+    """Отправщик писем: в тестах подменяется."""
+    return mail.send
+
+
+def email_enabled(settings: Settings) -> bool:
+    if not settings.email_login or not has_key():
+        return False  # без OAUTH_STATE_KEY хеш кода нечем защитить от перебора по утекшей базе
+    try:
+        mail.MailConfig.from_env()
+    except mail.MailDisabled:
+        return False
+    return True
+
+
 def send_notice(sender, template: str, email: str, app_origin: str):
-    """Уведомление без кода (смена почты для входа). Адрес в журнал не пишется."""
+    """Уведомление без кода (способы входа, пароль). Адрес в журнал не пишется."""
     from echo_api import mail_templates
 
     letter = mail_templates.render(template, app_origin)

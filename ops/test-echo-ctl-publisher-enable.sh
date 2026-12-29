@@ -57,7 +57,8 @@ journalctl() {
 }
 QUEUE=$'restore_hold no\nalerts_pending 0 oldest_age_s - max_tries 0\nattention_unknown_needs_human 0\nattention_failed 0\nalerts_overdue no'
 QUEUE_RC=0
-publisher_queue() { printf '%s\n' "$QUEUE"; return "$QUEUE_RC"; }
+# publisher-enable просит refuse: на базе новее кода (откат через миграцию) сводки нет и таймер не включается (Issue 630)
+publisher_queue() { [[ "$*" == refuse ]] || return 1; printf '%s\n' "$QUEUE"; return "$QUEUE_RC"; }
 eval "$FUNC"
 run() { : > "$T/log"; : > "$T/calls"; local rc=0; "$@" || rc=$?; echo "$rc"; }
 

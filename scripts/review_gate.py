@@ -29,6 +29,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 CHECK_NAME = "Приемка"  # контекст статуса коммита; это имя обязательно в ruleset main (источник ACTIONS_APP_ID)
@@ -122,11 +123,12 @@ SCREEN_SENSITIVE = frozenset({
     # старые записи WordPress: разрешение владельца; карточка правки с кнопками согласия и возврата (Issue #1590)
     "oldpostsconsent", "siteeditcard",
     # отказ от анонса статьи до отправки (решение 1288)
-    "announcements",
+    "announcements", "postcall", "draftedit", "postpicture", "signatures", "pictureprompt",
     # сообщество ВКонтакте клиента: ключ сообщества, согласие на публикации и отключение (решение 1286)
     "vkaccess", "threadsaccess",
     # канал клиента в Дзене: адрес со слов владельца (Issue #1131)
     "dzenaccess",
+    "dzensteps",  # метатег на сайт клиента и ответы Дзена о ленте (Issue #1928)
     # план месяца: комментарий к теме и замена темы из резерва (приоритет 3 владельца 18.12.2026)
     "planmonth",
     # способы входа (пароль, отвязка) и сеансы в настройках (решение 900)
@@ -1138,7 +1140,17 @@ def evaluate_pr(api: Api, number: int, default_branch: str, reporter: Reporter) 
         raise
 
 
-def target_prs(api: Api, event_name: str, event: dict, default_branch: str, manual: str) -> list[int]:
+def may_have_migration(api: Api, number: int) -> bool:
+    """Есть ли у PR миграция. Файлы не прочитаны: считаем, что есть, пересчет безопаснее пропуска."""
+    try:
+        files = api.pages("/repos/%s/pulls/%d/files" % (api.repo, number))
+        return any((p or "").startswith("app/migrations/") for f in files
+                   for p in (f.get("filename"), f.get("previous_filename")))
+    except Exception:  # любой сбой чтения одного PR не должен оставить остальные без пересчета
+        return True
+
+
+def target_prs(api: Api, event_name: str, event: dict, default_branch: str, manual: str) -> Iterable[int]:
     if event_name == "issue_comment":
         issue = event.get("issue") or {}
         return [int(issue["number"])] if issue.get("pull_request") is not None else []
@@ -1156,11 +1168,13 @@ def target_prs(api: Api, event_name: str, event: dict, default_branch: str, manu
         return [p["number"] for p in api.pages("/repos/%s/pulls" % api.repo, {"state": "open", "base": default_branch})]
     if event_name == "push":
         # В main влита миграция (фильтр путей в review-gate.yml): у открытых PR с миграцией «Приемка» должна снова ждать
-        # (stale_migrations), иначе автослияние сольет вторую голову alembic (#801, С1). Пересчитываются все открытые PR
-        # в main: расчет PR без миграции дает тот же результат.
+        # (stale_migrations), иначе автослияние сольет вторую голову alembic (#801, С1). PR без миграции не трогаем: итог
+        # тот же, а pending на время расчета снимал автослияние у PR, который GitHub в эту секунду сливал (PR 1989).
         if event.get("ref") != "refs/heads/" + default_branch:
             return []
-        return [p["number"] for p in api.pages("/repos/%s/pulls" % api.repo, {"state": "open", "base": default_branch})]
+        opened = api.pages("/repos/%s/pulls" % api.repo, {"state": "open", "base": default_branch})
+        # по одному: PR с миграцией начинает ждать сразу, как найден, а не после чтения всех остальных
+        return (p["number"] for p in opened if may_have_migration(api, p["number"]))
     return []
 
 
@@ -1177,16 +1191,16 @@ def main() -> int:
         print("вход pr должен быть числом", file=sys.stderr)
         return 1
     numbers = target_prs(api, os.environ["GITHUB_EVENT_NAME"], event, default_branch, manual)
-    if not numbers:
-        print("Нет PR для расчета")
-        return 0
-    failed = 0
+    done = failed = 0
     for n in numbers:
+        done += 1
         try:
             print(evaluate_pr(api, n, default_branch, Reporter(api, run_url)))
         except Exception as e:
             failed += 1
             print("PR %d: сбой расчета: %s: %s" % (n, type(e).__name__, e), file=sys.stderr)
+    if not done:
+        print("Нет PR для расчета")
     return 1 if failed else 0
 
 

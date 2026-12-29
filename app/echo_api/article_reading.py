@@ -390,10 +390,11 @@ _DUE_FIELDS = ("error", "status", "subject", "attempted_at", "fetched_at", "page
 
 def due(row, subject: str, pages: list, at: datetime) -> bool:
     """Пора ли читать неделю: снимка нет, сменились счетчик или набор статей, или группа показателей не прочитана из-за
-    временного отказа (в пределах RETRY_DAYS). После недавней попытки (MIN_GAP) не читаем."""
+    временного отказа (в пределах RETRY_DAYS). После недавней попытки (MIN_GAP) не читаем, кроме двух случаев: наша
+    ошибка (сервис ни при чем) и предел Метрики (его паузу ведет очередь сборщика)."""
     if row is None or row.subject != subject[:300]:
         return True  # другой счетчик читается сразу: прежние недели к нему не относятся
-    if at - row.attempted_at < MIN_GAP:
+    if at - row.attempted_at < MIN_GAP and row.error not in ("error", "rate_limited"):
         return False
     if row.fetched_at is None:
         return True
@@ -585,7 +586,8 @@ def run(factory, yandex=None, deadline: float | None = None, hard_stop: float | 
         counts.update(collect_client(factory, client_id, yandex, Budget(CLIENT_LIMIT, hard_stop)))
 
     each_client(ids, stop_at, counts, collect, log, "чтение статей: клиент упал (%(error)s)",
-                "ключ шифрования токенов недоступен: чтение статей не читалось", yandex)
+                "ключ шифрования токенов недоступен: чтение статей не читалось", yandex,
+                factory=factory, only_metrika=True)
     return counts
 
 
@@ -714,7 +716,8 @@ def _body(items: list, rows: dict, weeks: list, gate: str | None) -> dict:
 def goals(db: Session, client_id, pid, published: date, site: Site | None, pages_all: list) -> dict:
     """Входы из поиска и заявки через статью (#604): визиты людей из поиска, начавшиеся на странице этой статьи, и
     достижения выбранных клиентом целей в них, по периодам снимков article_window. Это не чтение статьи и не заявки,
-    принятые бизнесом. Нет снимка = «нет данных»; статья в полном снимке без строки = ноль визитов, но не статья, чей
+    принятые бизнесом. Нет снимка = «нет данных»; статья в полном снимке без строки = ноль визитов (нет данных, если
+    Метрика назвала не все страницы: unnamed), но не статья, чей
     адрес занят другой публикацией (shared_address): ее визиты посчитаны у той. pages_all: статьи, которые собирает
     снимок."""
     lead_ids = lead_goals.chosen(site) if site is not None else []
@@ -729,7 +732,7 @@ def goals(db: Session, client_id, pid, published: date, site: Site | None, pages
     for period in ac.PERIODS:
         row = wins.get(period)
         item = {"status": "no_data", "reason": "not_collected_yet", "from": None, "to": None, "fetched_at": None,
-                "visits": None, "leads": None, "leads_reason": None}
+                "visits": None, "leads": None, "leads_reason": None, "unnamed": None}
         if row is not None and row.fetched_at is not None and row.subject == counter:
             item.update({"from": row.day_from.isoformat(), "to": row.day_to.isoformat(),
                          "fetched_at": row.fetched_at.isoformat()})
@@ -741,11 +744,15 @@ def goals(db: Session, client_id, pid, published: date, site: Site | None, pages
                 item["reason"] = "not_in_collection"  # дальше потолка статей снимка: ноль ей не приписываем
             else:
                 page = pages.get(period)
-                item.update(status="ok", reason=None, visits=page.visits if page is not None else 0)
+                rest = ac.unnamed({"visits": row.site_visits_rest, "leads": row.site_leads_rest},
+                                  {"visits": row.site_visits, "leads": row.site_leads})
+                item.update(status="ok", reason=None)
+                item["visits"] = ac.known(page.visits if page is not None else 0, rest["visits"])
+                item["unnamed"] = rest  # type: ignore[assignment]
                 if row.site_leads is None or row.leads_set != leads_set:
                     item["leads_reason"] = "not_chosen" if leads_set is None else "no_data"
                 else:
-                    item["leads"] = (page.leads or 0) if page is not None else 0
+                    item["leads"] = ac.known((page.leads or 0) if page is not None else 0, rest["leads"])
         periods[period] = item
     return {"source": ORIGIN, "kind": "search_visits_entering_article", "periods": periods,
             "definition": "Визиты людей из поиска, начавшиеся на странице этой статьи, и достижения выбранных вами "

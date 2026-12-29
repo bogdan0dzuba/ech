@@ -3,6 +3,7 @@
 import hashlib
 import io
 import os
+import zlib
 
 import pytest
 from PIL import Image
@@ -710,3 +711,161 @@ def test_jpeg_tail_and_app_segment_without_gps_are_accepted():
 @pytest.mark.parametrize("alt", ["sch\u200bema", "schema\u00ad.webp", "schema\u3164"])
 def test_alt_equal_to_file_name_with_invisible_character_is_refused(alt):
     assert "повторять имя" in media.check_alt(alt, "schema.webp")
+
+
+# ---------- данные после конца картинки и Raw profile (Issue #822, остаток приемки #1793) ----------
+
+def gps_jpeg() -> bytes:
+    return image_bytes("JPEG", exif=gps_exif())
+
+
+@pytest.mark.parametrize("name,data", [
+    ("a.jpg", image_bytes("JPEG") + gps_jpeg()),
+    ("a.jpg", image_bytes("JPEG", progressive=True) + b"\x00" * 16 + gps_jpeg()),
+    ("a.jpg", image_bytes("JPEG") + b"\x00\x00\x00\x18ftypmp42"),  # видео «живого фото»
+    ("a.png", image_bytes("PNG") + gps_jpeg()),
+    ("a.webp", image_bytes("WEBP") + gps_jpeg()),
+], ids=["jpeg", "progressive", "video", "png", "webp"])
+def test_data_after_the_end_of_picture_is_refused(name, data):
+    with pytest.raises(media.MediaError) as e:
+        media.inspect(name, data)
+    assert e.value.code == "media_tail"
+
+
+def png_chunk(kind: bytes, body: bytes) -> bytes:
+    return len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
+
+
+def png_with(*chunks: bytes) -> bytes:
+    base = image_bytes("PNG")
+    return base[:-12] + b"".join(chunks) + base[-12:]
+
+
+def raw_profile(kind: str, payload: bytes) -> bytes:
+    """Как пишет ImageMagick: имя, длина и шестнадцатеричные строки по 72 знака."""
+    hexed = payload.hex()
+    lines = "\n".join(hexed[i:i + 72] for i in range(0, len(hexed), 72))
+    return ("\n%s\n%8d\n%s\n" % (kind, len(payload), lines)).encode("ascii")
+
+
+GPS_XMP = (XMP % "GPSLatitude").encode()
+EXIF_BYTES = gps_exif().tobytes()
+
+
+@pytest.mark.parametrize("chunk", [
+    png_chunk(b"tEXt", b"Raw profile type xmp\x00" + raw_profile("xmp", GPS_XMP)),
+    png_chunk(b"zTXt", b"Raw profile type xmp\x00\x00" + zlib.compress(raw_profile("xmp", GPS_XMP))),
+    png_chunk(b"iTXt", b"Raw profile type xmp\x00\x01\x00\x00\x00" + zlib.compress(raw_profile("xmp", GPS_XMP))),
+    png_chunk(b"zTXt", b"Raw profile type APP1\x00\x00" + zlib.compress(raw_profile("APP1", EXIF_BYTES))),
+    png_chunk(b"tEXt", b"Raw profile type xmp\x00" + raw_profile("xmp", GPS_XMP))
+    + png_chunk(b"tEXt", b"Raw profile type xmp\x00" + raw_profile("xmp", b"<x/>")),  # повтор ключа прячет первый
+    png_chunk(b"zTXt", b"note\x00\x00" + zlib.compress(GPS_XMP)) + png_chunk(b"tEXt", b"note\x00ok"),
+    png_chunk(b"tEXt", b"Raw profile type exif\x00\nexif\n 4\nzz zz\n"),  # не прочитать: не пропускаем
+], ids=["text", "ztxt", "itxt", "app1-exif", "twice", "twice-plain", "broken"])
+def test_png_raw_profile_gps_is_refused(chunk):
+    with pytest.raises(media.MediaError) as e:
+        media.inspect("a.png", png_with(chunk))
+    assert e.value.code == "media_gps"
+
+
+def exif_segment(exif) -> bytes:
+    blob = exif.tobytes()
+    blob = blob if blob.startswith(b"Exif") else b"Exif\x00\x00" + blob
+    return b"\xff\xe1" + (len(blob) + 2).to_bytes(2, "big") + blob
+
+
+def camera_exif():
+    exif = Image.new("RGB", (8, 8)).getexif()
+    exif[0x0110] = "camera"
+    return exif
+
+
+def test_second_exif_block_with_gps_is_refused():
+    base = image_bytes("JPEG")
+    both = exif_segment(camera_exif()) + exif_segment(gps_exif())
+    for data in (base[:2] + both + base[2:], base[:-2] + exif_segment(gps_exif()) + base[-2:]):
+        with pytest.raises(media.MediaError) as e:
+            media.inspect("a.jpg", data)
+        assert e.value.code == "media_gps"
+
+
+def webp_with_second_exif(exif) -> bytes:
+    """WebP с обычным EXIF и вторым блоком EXIF следом внутри того же контейнера: Pillow читает только первый."""
+    base = image_bytes("WEBP", exif=camera_exif())
+    blob = exif.tobytes()
+    chunk = b"EXIF" + len(blob).to_bytes(4, "little") + blob + b"\x00" * (len(blob) % 2)
+    body = base[8:] + chunk
+    return b"RIFF" + len(body).to_bytes(4, "little") + body
+
+
+@pytest.mark.parametrize("name,data", [
+    ("a.png", png_with(png_chunk(b"eXIf", EXIF_BYTES[6:]), png_chunk(b"eXIf", camera_exif().tobytes()[6:]))),
+    ("a.webp", webp_with_second_exif(gps_exif())),
+], ids=["png", "webp"])
+def test_repeated_exif_block_with_gps_is_refused(name, data):
+    with pytest.raises(media.MediaError) as e:
+        media.inspect(name, data)
+    assert e.value.code == "media_gps"
+
+
+def test_png_text_bomb_and_missing_end_are_refused():
+    bomb = png_chunk(b"zTXt", b"k\x00\x00" + zlib.compress(b"A" * 900_000))
+    for data in (png_with(bomb * 5), image_bytes("PNG")[:-4]):
+        with pytest.raises(media.MediaError) as e:
+            media.inspect("a.png", data)
+        assert e.value.code == "media_format"
+    assert media.inspect("a.png", png_with(bomb))  # обычный крупный текст проходит
+
+
+def app1(payload: bytes) -> bytes:
+    return b"\xff\xe1" + (len(payload) + 2).to_bytes(2, "big") + payload
+
+
+def test_data_inside_the_end_chunk_of_png_is_refused():
+    with pytest.raises(media.MediaError) as e:
+        media.inspect("a.png", image_bytes("PNG")[:-12] + png_chunk(b"IEND", gps_jpeg()))
+    assert e.value.code == "media_format"
+
+
+def test_long_exif_split_into_two_segments_is_accepted():
+    """EXIF длиннее 64 КБ редакторы режут на два APP1: у продолжения нет заголовка TIFF."""
+    base = image_bytes("JPEG")
+    exif = camera_exif()
+    exif[0x010E] = "a" * 70_000
+    blob = exif.tobytes()
+    blob = blob if blob.startswith(b"Exif") else b"Exif\x00\x00" + blob
+    for tail in (blob[60_000:], b"junk"):
+        data = base[:2] + app1(blob[:60_000]) + app1(b"Exif\x00\x00" + tail) + base[2:]
+        assert media.inspect("a.jpg", data).size == len(data)
+
+
+def test_ordinary_pictures_with_metadata_are_accepted():
+    exif = Image.new("RGB", (8, 8)).getexif()
+    exif[0x0110] = "camera"
+    profile = zlib.compress(raw_profile("APP1", exif.tobytes()))
+    rotated = png_with(png_chunk(b"zTXt", b"Raw profile type APP1\x00\x00" + profile),
+                       png_chunk(b"tEXt", b"Comment\x00hello"))
+    for name, data in (("a.png", rotated), ("a.png", image_bytes("PNG") + b"\x00" * 8),
+                       ("a.jpg", image_bytes("JPEG", progressive=True, exif=exif, comment=b"\xff\xd9 note")),
+                       ("a.jpg", image_bytes("JPEG", restart_marker_rows=1)),
+                       ("a.webp", image_bytes("WEBP", exif=exif, xmp=b"<x:xmpmeta/>"))):
+        assert media.inspect(name, data).size == len(data)
+
+
+@pytest.mark.parametrize("body", [
+    "http://a.example/x " * 47_000,  # 0,9 МБ голых адресов
+    "## Заголовок\n\n" * 600,
+    "[а](/b) " * 3000,
+], ids=["addresses", "headings", "links"])
+def test_import_refuses_heavy_body_before_parsing(db, cid, tmp_path, monkeypatch, body):
+    from echo_api.publishing import importer
+
+    def parsed(*a, **kw):
+        raise AssertionError("тяжелое тело разобрано")
+
+    monkeypatch.setattr(importer, "render_markdown", parsed)
+    monkeypatch.setattr(media, "body_images", parsed)
+    write_article(tmp_path, body)
+    [report] = run_import(tmp_path)
+    assert report.status == "error" and report.reason.startswith("body_too_heavy")
+    assert db.scalar(select(Article).where(Article.client_id == cid)) is None

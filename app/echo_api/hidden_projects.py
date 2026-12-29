@@ -134,5 +134,7 @@ def masker(db: Session):
         return lambda text: text
     longest = sorted(names, key=len, reverse=True)
     # папка «shop» не часть чужого адреса shop.com
-    found = re.compile("|".join(rf"(?<![\w-]){re.escape(n)}(?![\w-]|\.\w)" for n in longest), re.I)
-    return lambda text: found.sub(MASK.lower(), text)
+    # ссылка в карточку клиента имени не раскрывает, а папка «admin» или «search» испортила бы ее путь
+    link = r"(https://[\w.-]+/admin/clients/[0-9a-f-]{36}(?:/[a-z]+)?)"
+    found = re.compile("|".join([link, *(rf"(?<![\w-]){re.escape(n)}(?![\w-]|\.\w)" for n in longest)]), re.I)
+    return lambda text: found.sub(lambda m: m[1] or MASK.lower(), text)

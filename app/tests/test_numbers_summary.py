@@ -21,6 +21,7 @@ from echo_api.models import (
     Connection,
     GoogleSite,
     Membership,
+    PageCheck,
     PageTrial,
     PageWatch,
     PageWatchDay,
@@ -33,6 +34,7 @@ from echo_api.models import (
     SiteMetricHistory,
     Strategy,
     TgChannel,
+    WmSnapshot,
     WmSync,
     now,
 )
@@ -719,7 +721,7 @@ def test_page_watch_line_shows_state_and_reasons_of_own_projects_only(db):
     def line():
         return lines_of(summary(db), "page watch:")[0].strip()
 
-    assert line() == "page watch: state=off run=- status=- why=- google=no yandex=no"
+    assert line() == "page watch: state=off run=- status=- why=- google=no yandex=no site=no check=- check_why=-"
     db.add(PageWatch(client_id=client.id, enabled=True, run_at=now(), run_status="partial", run_error="timeout"))
     for engine, code, subject in (("google", "noindex", "sc-domain:lida-ai.ru"),
                                   ("yandex", "removed:LOW_QUALITY", "https:lida-ai.ru:443")):
@@ -727,13 +729,88 @@ def test_page_watch_line_shows_state_and_reasons_of_own_projects_only(db):
                              last_seen=now()))
     db.commit()
     assert line().startswith("page watch: state=on run=2")
-    assert line().endswith("status=partial why=timeout google=yes yandex=removed_low_quality")
+    assert line().endswith("status=partial why=timeout google=yes yandex=removed_low_quality site=no check=- "
+                           "check_why=-")
+    db.add(PageCheck(client_id=client.id, subject="lida-ai.ru", run_at=now(), run_error="sitemap_not_found", checked=1,
+                     bad=[]))
+    db.add(SearchProblem(client_id=client.id, engine="site", code="sitemap", subject="lida-ai.ru", first_seen=now(),
+                         last_seen=now()))
+    db.commit()
+    assert " yandex=removed_low_quality site=sitemap check=2" in line()
+    assert line().endswith(" check_why=sitemap_not_found")
     db.execute(update(Client).where(Client.id == client.id).values(internal=False))
     db.execute(update(PageWatch).values(enabled=False))
     db.add(AuditLog(client_id=client.id, actor_role="client", action="page_watch.settings",
                     detail={"enabled": False, "hold_new": False, "off": True}))
     db.commit()
-    assert "state=by_owner" in line() and line().endswith("google=- yandex=-")
+    assert "state=by_owner" in line() and " google=- yandex=- site=- check=2" in line()
+
+
+def yandex_event(path, event, day, why=None, host="echo-ai.tech", http=None):
+    return {"url": "https://%s%s" % (host, path), "title": NAME, "event_date": day, "last_access": day, "event": event,
+            "excluded_url_status": why, "bad_http_status": http, "target_url": None}
+
+
+def test_yandex_pages_show_dates_of_the_open_site_only(db, monkeypatch):
+    """Адреса страниц печатаются только у нашего публичного сайта."""
+    client = new_client(db)
+    add_site(db, client, url="https://echo-ai.tech/")
+    host = "https:echo-ai.tech:443"
+
+    def setup(internal, url="https://echo-ai.tech/", subject=host):
+        db.execute(update(Client).where(Client.id == client.id).values(internal=internal))
+        db.execute(update(Site).where(Site.client_id == client.id).values(url=url, webmaster_host_id=subject))
+        db.commit()
+
+    def said():
+        return [line.strip() for line in lines_of(summary(db), "yandex page")]
+
+    setup(True)
+    assert said() == ["yandex pages: read=- truncated=- total=0 removed=0"]
+    fresh, copied, dropped, old = (now() - timedelta(days=n) for n in (2, 3, 9, 120))
+
+    def at(moment):  # сводка печатает минуты UTC
+        return "at=%s seen=%s" % ((numbers_summary._moment(moment),) * 2)
+
+    db.add(WmSnapshot(client_id=client.id, kind="events", host_id=host, attempted_at=now(),
+                      fetched_at=datetime(2026, 12, 29, 3, 30, tzinfo=UTC), status="ok", items={"rows": [
+                          yandex_event("/blog/", "APPEARED_IN_SEARCH", fresh.isoformat()),
+                          yandex_event("/", "REMOVED_FROM_SEARCH", dropped.isoformat(), "HOST_ERROR"),
+                          yandex_event("/", "APPEARED_IN_SEARCH", old.isoformat()),
+                          yandex_event("/copy/", "REMOVED_FROM_SEARCH", copied.isoformat(), "NOT_CANONICAL"),
+                          yandex_event("/aZ9-Token/?key=1", "REMOVED_FROM_SEARCH", old.isoformat(), "HTTP_ERROR",
+                                       http=404)]}))
+    db.commit()
+    assert said() == [
+        "yandex pages: read=2026-12-29T03:30Z truncated=no total=4 removed=1",
+        "yandex page: event=removed_from_search why=host_error counted=yes %s http=- path=/" % at(dropped),
+        "yandex page: event=appeared_in_search why=- counted=no %s http=- path=/blog/" % at(fresh),
+        "yandex page: event=removed_from_search why=not_canonical counted=no %s http=- path=/copy/" % at(copied),
+        "yandex page: event=removed_from_search why=http_error counted=no %s http=404 path=other" % at(old)]
+    monkeypatch.setattr(numbers_summary, "YANDEX_PAGES", 1)
+    assert [line.split(" counted=")[0] for line in said()[1:]] == [
+        "yandex page: event=removed_from_search why=host_error"]
+    db.execute(update(WmSnapshot).values(items={"rows": [
+        yandex_event("/a@b/", "APPEARED_IN_SEARCH", fresh.isoformat()),
+        yandex_event("/%D0%B0/" + "я" * 5000, "ODD EVENT", fresh.isoformat(), "Код с пробелом")]}))
+    db.commit()
+    monkeypatch.setattr(numbers_summary, "YANDEX_PAGES", 60)
+    assert sorted(line.split(" at=")[0] + line[-11:] for line in said()[1:]) == [
+        "yandex page: event=appeared_in_search why=- counted=no path=other",
+        "yandex page: event=other why=other counted=no path=other"]
+    db.execute(update(WmSnapshot).values(items={"rows": [
+        {**yandex_event("/", "APPEARED_IN_SEARCH", fresh.isoformat()), "last_access": "0001-01-01T00:00:00+03:00"}]}))
+    db.commit()
+    assert said()[1].endswith(" seen=other http=- path=/")
+    db.execute(update(WmSnapshot).values(items={"rows": [{"url": 7, "event_date": fresh.isoformat()}]}))
+    db.commit()
+    assert re.fullmatch(r"yandex pages: failed \([a-z]+\)", said()[0]) and len(said()) == 1  # остальное цело
+    setup(True, subject="https:other.ru:443")  # снимок прежнего сайта Вебмастера не показываем
+    assert said() == ["yandex pages: read=- truncated=- total=0 removed=0"]
+    setup(False)  # сайт наш, а проект не отмечен внутренним: владение не подтверждено
+    assert said() == []
+    setup(True, url=SECRET_URL)  # свой проект, но сайт другой
+    assert said() == []
 
 
 def test_google_data_line_reads_every_table_that_disconnect_erases(db):

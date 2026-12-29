@@ -417,9 +417,9 @@ def view(blog: ClientBlog | None, site: Site | None) -> dict:
 
 
 def verification_codes(db: Session, client_id, site: Site | None) -> dict:
-    """Коды подтверждения прав для главной страницы блога (Issue #499): те же, что у сайта клиента, только пока они
-    относятся к нынешним адресу и подключению. Значения публичные: на сайте клиента они стоят открыто.
-    Нет кода: пусто."""
+    """Коды подтверждения прав для главной страницы блога (Issue #499): те же, что у сайта клиента. Код Яндекса, пока
+    он относится к нынешним адресу и подключению; когда уходит код Google, решает `google_site.current_tag`. Значения
+    публичные: на сайте клиента они стоят открыто. Нет кода: пусто."""
     from echo_api import connections, google_site, webmaster
     from echo_api.yandex_api import UIN_RE
 
@@ -472,6 +472,7 @@ def blog_title(client: Client) -> str:
 
 def export(db: Session, slug: str) -> tuple[dict, int]:
     """(выгрузка, код выхода). 0: ready или disabled; 3: выгружать нечего (причина в reason). Секретов и ПДн нет."""
+    from echo_api import dzen_setup
     from echo_api.publishing.publisher import blog_export_map
 
     if not _SLUG.match(slug or ""):
@@ -496,6 +497,7 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
         "description": blog.description,
         "metrika_id": "" if blog.metrika_id is None else str(blog.metrika_id),
         **verification_codes(db, client.id, site),
+        "zen_verification": dzen_setup.tag_code(db, client.id, blog.host),
         "indexable": blog.indexable,
         # файл ключа IndexNow кладется в корень только индексируемого блога и только с выданным ключом (Issue #39)
         "indexnow_key": (blog.indexnow_key or "") if blog.indexable else "",
@@ -546,8 +548,9 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
     проверки) с html, чей хеш совпал с хешем при импорте (как перед отправкой у публикатора); несовпавшие
     не выгружаются, их число в `skipped`. Дата статьи: день, когда она вышла, по Москве, как в кабинете; пока живой
     проверки не было, день отправки. День календаря (`date` файла) не годится: статья могла выйти позже него."""
+    from echo_api.publishing import page_call
     from echo_api.publishing.marker import sha256_text
-    from echo_api.publishing.publisher import blog_export_rows
+    from echo_api.publishing.publisher import Publisher, blog_export_rows
 
     data, code = export(db, slug)
     if code != 0 or data.get("state") != "ready":
@@ -561,9 +564,14 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
         if sha256_text(art.html or "") != art.html_sha256:
             skipped += 1  # текст в базе изменен мимо импорта: не согласованная версия, в блог не идет
             continue
-        items.append({"slug": art.slug, "title": art.title, "description": art.meta_description or "",
+        # markdown нужен ленте Дзена (docs/research/dzen-rss.md): только сверенный с согласованным html, иначе пусто
+        items.append({"markdown": Publisher._markdown(art, ())[0], "slug": art.slug,
+                      "title": art.title, "description": art.meta_description or "",
                       "date": _moscow_day(pub.published_at) or _moscow_day(pub.attempt_started_at)
                       or _moscow_day(art.publish_after),
+                      # подписи клиента: первая на странице, вторая только в ленте Дзена (page_call.py)
+                      "call": page_call.as_html(page_call.went(pub)["site"]),
+                      "feed_call": page_call.as_html(pub.feed_call_text),
                       "html": art.html, "sha256": art.content_sha256, "segment": art.segment})
     return {"schema": 1, "state": "ready", "client_id": client.slug, "items": items, "skipped": skipped}, 0
 

@@ -25,7 +25,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import article_contribution as ac
@@ -43,6 +43,7 @@ from echo_api.models import (
     Site,
     now,
 )
+from echo_api.publishing.service_publication import BY_CLIENT
 
 PERIODS = ("28", "90", "start")
 HISTORY_LIMIT = 30
@@ -58,6 +59,12 @@ HISTORY_ACTIONS = {
     "article_rejected": "Статья отклонена",
     "article_withdrawn": "Статья снята с публикации",
     "article_readmitted": "Статья снова допущена после снятия",
+    "draft_rewritten": "Текст статьи переделан по просьбе в кабинете",
+    "draft_version_chosen": "В кабинете выбрали другую версию текста статьи",
+    "draft_kept": "Новый вариант текста отклонен, прежний оставлен",
+    "picture_prompt_saved": "Промпт картинки сохранен в кабинете",
+    "draft_picture_drawn": "Картинка статьи нарисована по описанию в кабинете",
+    "draft_picture_chosen": "В кабинете выбрали другую картинку статьи",
 }
 CHANNEL_TITLE = {"site": "Сайт"}
 
@@ -71,11 +78,19 @@ def _history(db: Session, client_id, article: Article, pubs: list[Publication]) 
     rows = db.scalars(
         select(AuditLog)
         .where(AuditLog.client_id == client_id, AuditLog.object_id == str(article.id),
-               AuditLog.action.in_(tuple(HISTORY_ACTIONS)))
+               AuditLog.action.in_(tuple(HISTORY_ACTIONS)),
+               # переделка поста и промпт его картинки это не события статьи
+               or_(AuditLog.action.not_in((*BY_CLIENT, "picture_prompt_saved")),
+                   AuditLog.detail["channel"].as_string() == "site"))
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(HISTORY_LIMIT)).all()
     items = []
+    out = any(p.channel == "site" and p.status == "published" for p in pubs)
     for r in rows:
         text = HISTORY_ACTIONS[r.action]
+        if r.action == "article_restore_waits" and (r.detail or {}).get("accepted"):
+            if out:  # вышедшую импорт не меняет: новой версии на согласование не будет
+                continue
+            text = "После восстановления данных новую версию статьи утверждаете вы"  # принятая выходит сама
         if r.action == "article_content_changed" and (r.detail or {}).get("approval_reset"):
             text += ", прежнее согласие сброшено"
         items.append({"at": _iso(r.created_at), "kind": r.action,
@@ -135,6 +150,8 @@ def _period(db: Session, client_id, pid, url: str | None, published_on: date | N
                      site={k: None for k in b["site"]}, share={k: None for k in b["share"]})
         blocks[source] = {k: b[k] for k in ("source", "status", "reason", "from", "to", "fetched_at", "stale",
                                            "values", "site", "share", "last_error")}
+        if "unnamed" in b:
+            blocks[source]["unnamed"] = b["unnamed"]
         if "leads_reason" in b:
             blocks[source]["leads_reason"] = b["leads_reason"]
     first = next((b["from"] for b in blocks.values() if b["from"]), None)

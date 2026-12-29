@@ -42,11 +42,15 @@ status: published       # draft не публикуется
 Сборка сама делает пункт меню ссылкой, добавляет страницу в раздел `/otrasli/` и ставит под текстом кнопку проверки сайта и ссылки на соседние отрасли.
 Одна отрасль, одна страница. Какие отрасли брать и как писать: docs/STRATEGY.md, раздел 5а.
 
+Страница услуги это файл с полем `service` (название из `SERVICES` в `lib/services.mjs`) и необязательным `posts` (имена статей блога по теме через запятую).
+Сборка сама ставит ее в меню «Услуги» и в блок на главной, добавляет кнопку проверки сайта, ссылки на соседние услуги и на названные статьи, а под этими статьями ссылку на услугу.
+Одна услуга, одна страница. Нет ни одной страницы услуги: меню и блока тоже нет. Имени статьи, которой на сайте нет, сборка не пугается и ссылку не ставит.
+
 ## Инструкции клиенту «Как подключить сайт»
 `/podklyuchenie/wordpress/`, `/tilda/`, `/drugoy/`: `lib/connect-guide.mjs`, снимки в `assets/podklyuchenie/`, ссылку в сообщение клиенту подставляет кабинет (docs/CABINET.md, «Запросить доступы у клиента»). Поменялась страница клиента `/access-link` или плагин: поправить слова и переснять, `tools/connect-shots.cjs`.
 
 ## Разметка
-JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, ContactPage), Open Graph, canonical, title и description, `robots.txt`, `sitemap.xml`, `llms.txt`.
+JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, ContactPage), Open Graph, canonical, title и description, `robots.txt`, `sitemap.xml`, `llms.txt`. Лента полных статей для Дзена `dzen.xml`: `lib/dzen.mjs`, docs/research/dzen-rss.md.
 
 ## Справочник обновлений площадок: событие это файл
 Раздел `/obnovleniya/` (решение 63): страница раздела, страница каждой площадки с фильтрами (`assets/updates.js`), методика. Данные в `content/echo-ai/updates/` (формат и правила добавления в README.md там же), код в `lib/updates.mjs`. Сборка падает на ошибках формата: неизвестная площадка, тема или статус, источник или ссылка руководства не из разделов первоисточника (`source_prefixes`), будущее окончание, «ё», HTML или ссылки в тексте, дубль id. Черновики (`editorial_status: draft`) и записи с будущей `published_at` не публикуются. Каталог данных можно подменить переменной `UPDATES_DIR` (тесты: `test/fixtures/updates`).

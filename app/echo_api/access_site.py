@@ -36,7 +36,7 @@ from echo_api import (
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
-from echo_api.auth_routes import _peek_ref, put_cookie
+from echo_api.auth_routes import _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import Client, Membership, Site
@@ -441,7 +441,8 @@ def wordpress(body: Folder, db: Session = Depends(get_db), settings: Settings = 
     except BeginError as e:
         return _error(e.code, e.status)
     response = JSONResponse({"url": address, "host": urlsplit(address).hostname})
-    put_cookie(response, wa.LINK_COOKIE, nonce, settings, wa.COOKIE_PATH, y.STATE_TTL)
+    name = nonce_cookie(wa.LINK_COOKIE, str(link["id"]))
+    put_cookie(response, name, nonce, settings, wa.COOKIE_PATH, y.STATE_TTL)
     return response
 
 
@@ -494,21 +495,22 @@ def callback(request: Request, db: Session, checker: wpc.Checker, resume) -> Red
     response = RedirectResponse("/access-link?site=" + result, status_code=303,
                                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     if used:
-        response.delete_cookie(wa.LINK_COOKIE, path=wa.COOKIE_PATH)
+        response.delete_cookie(used[0], path=wa.COOKIE_PATH)
     return response
 
 
 def _finish(request: Request, db: Session, checker: wpc.Checker, used: list, resume) -> str:
     state = request.query_params.get("state", "")
     invite_id, url, attempt = wa.parse_link_ref(_peek_ref(state))
+    name = nonce_cookie(wa.LINK_COOKIE, invite_id)
     try:
-        same = y.check_state(y.state_key(), state, request.cookies.get(wa.LINK_COOKIE, ""), invite_id,
+        same = y.check_state(y.state_key(), state, request.cookies.get(name, ""), invite_id,
                              svc.DbNonceStore(db)) == wa.link_ref(invite_id, url, attempt)
     except y.OAuthError:
         same = False
     if not same:
         return "state_invalid"
-    used.append(True)
+    used.append(name)
     link = invites.lookup_id(db, invite_id)
     if link is None or link["created_by"] is None:
         drop_issued(request, url, checker, invite_id)

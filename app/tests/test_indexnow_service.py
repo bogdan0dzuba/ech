@@ -314,7 +314,7 @@ def test_key_pending_retries_then_succeeds(db):
 
 def publish_next_day(first_at, day):
     # За 16 минут до подтверждения первой статьи могут смениться московские сутки (#2026).
-    # Пропускаем одни сутки, затем каждый раз публикуем в полдень по Москве.
+    # Начинаем со следующего или более позднего московского дня, всегда в полдень.
     start = first_at.astimezone(UTC).replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=day + 1)
     publisher(live(), FakeClock(start)).run_once()
     publisher(live(), FakeClock(start + timedelta(minutes=16)), live_check=Page()).run_once()

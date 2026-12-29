@@ -3,9 +3,11 @@ import { mkdirSync, rmSync, writeFileSync, cpSync, existsSync, readFileSync, rea
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SITE, requireForAudit } from './config.mjs';
+import { html } from './lib/html.mjs';
 import { layout, abs } from './lib/layout.mjs';
 import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
 import { loadTextPages } from './lib/text-pages.mjs';
+import { industriesPage, industryExtra } from './lib/industries.mjs';
 import { loadPosts, blogIndexPage, postPage, readAlso } from './lib/blog.mjs';
 import { connectGuidePages } from './lib/connect-guide.mjs';
 import { loadUpdates, updatesPages } from './lib/updates.mjs';
@@ -27,8 +29,11 @@ const updates = loadUpdates(updatesDir, { today: process.env.BUILD_DATE });
 const updPages = updatesPages(updates);
 
 const textPages = loadTextPages(pagesDir);
+const industries = textPages.filter((p) => p.industry);
+for (const p of industries) p.body = html`${p.body}${industryExtra(p, industries)}`;
+const industriesIndex = industriesPage(industries);
 
-const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, readAlso(posts, i))), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, readAlso(posts, i))), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), industriesIndex, ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
 
 // Текстовая страница не занимает адрес страницы из кода и не ложится поверх файлов сайта
 for (const t of textPages) {
@@ -46,7 +51,7 @@ cpSync(join(root, 'static'), out, { recursive: true });
 for (const p of pages) {
   const file = p.path.endsWith('.html') ? join(out, p.path) : join(out, p.path, 'index.html');
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, layout(p, { footer }));
+  writeFileSync(file, layout(p, { footer, industries }));
 }
 
 for (const [path, png] of covers) writeFileSync(join(out, path), png); // каталог статьи уже создан
@@ -73,7 +78,7 @@ writeFileSync(join(out, 'llms.txt'), `# Echo AI
 - [Кейс lida-ai.ru](${abs('/kejs/lida/')}): собственный сайт основателя, данные на ${SITE.caseDate}, источники и оговорки
 - [Блог](${abs('/blog/')}): статьи о SEO и GEO
 ${updPages.filter((p) => !p.noindex).map((p) => `- [${p.title}](${abs(p.path)}): ${p.description}\n`).join('')}- [Контакты](${abs('/kontakty/')})
-${textPages.map((p) => `- [${p.short}](${abs(p.path)}): ${p.description}\n`).join('')}- [Политика конфиденциальности](${abs('/politika-konfidencialnosti/')})
+${industriesIndex ? `- [Отрасли](${abs(industriesIndex.path)}): ${industriesIndex.description}\n` : ''}${textPages.map((p) => `- [${p.short}](${abs(p.path)}): ${p.description}\n`).join('')}- [Политика конфиденциальности](${abs('/politika-konfidencialnosti/')})
 
 ## Статьи
 ${postLines}

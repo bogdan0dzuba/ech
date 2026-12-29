@@ -69,6 +69,7 @@
 | Посты для соцсетей: правила по сетям, форматы, проверка | [SOCIAL-POSTS.md](SOCIAL-POSTS.md) | правила, решение 1753 |
 | Дзен: порядок проверки переноса постов из Telegram через Синхробота | [research/dzen-sync-check.md](research/dzen-sync-check.md) | инструкция |
 | Публикация в Дзен: есть ли официальный способ, RSS, предложение (17.12, вторичные источники, проверка первоисточника по #137)  | [research/dzen-publication-2026-12.md](research/dzen-publication-2026-12.md) | предложение |
+| Дзен: лента полных статей с сайта, условия Дзена и шаги подключения | [research/dzen-rss.md](research/dzen-rss.md) | действует |
 | Вордстат для набора тем клиента: что есть, официальные пути, цена, план (исследование 16.12, Issue #769) | [research/wordstat-topics-2026-12.md](research/wordstat-topics-2026-12.md) | предложение |
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |
 | Google: подключение Search Console и GA4 клиента (OAuth, не вход) | [oauth-google.md](oauth-google.md) | справка |

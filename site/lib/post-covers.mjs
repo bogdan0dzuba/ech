@@ -18,6 +18,7 @@ export async function postCovers(posts, load = () => import('./cover.mjs')) {
     try {
       const png = cover.coverPng(post);
       files.set(path, png);
+      files.set(`/blog/${post.slug}/scene.png`, cover.coverPng(post, { bare: true })); // в текст статьи для Дзена
       // отпечаток в адресе: соцсети держат картинку по адресу, после смены заголовка возьмут новую
       post.image = { path: `${path}?v=${createHash('sha256').update(png).digest('hex').slice(0, 8)}`, ...cover.COVER };
     } catch (e) {

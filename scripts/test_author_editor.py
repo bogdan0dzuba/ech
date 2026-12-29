@@ -256,7 +256,8 @@ class Facts(unittest.TestCase):
     def rules(self, text):
         doc = ca.Doc(Path("01-a.md"), "01-a.md", *ca.parse_front_matter(article(text, slug="a")), text)
         out = []
-        ca.check_article(doc, ca.Client("primer", None, brief=BRIEF, brief_text=BRIEF), ca.DEFAULTS, ga.today_moscow(), [doc], out)
+        c = ca.Client("primer", None, [doc], brief=BRIEF, brief_text=BRIEF)
+        ca.check_article(doc, c, ca.DEFAULTS, ga.today_moscow(), ca.Near(c, ca.DEFAULTS), out)
         return out
 
     def test_links(self):

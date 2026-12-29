@@ -5,7 +5,9 @@ import io
 import random
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 import check_articles as ca
 
@@ -2701,6 +2703,116 @@ class ArticleMediaChecks(Base):
         (self.r.content / "acme" / "2026-12" / f"{self.STEM}.media" / "schema.png").write_bytes(b"broken")
         f = self.r.run(changed={f"{self.r.content.name}/acme/2026-12/{self.STEM}.media/schema.png"}, repo=self.r.content.parent)
         self.assertEqual(codes(f), ["media-format"])
+
+
+class ManyArticles(Base):
+    """Полная проверка растет вместе с числом статей, а не квадратом (Issue #650): считаем обращения, а не секунды."""
+
+    def fill(self, n, seed=5):
+        """n статей с постами, план и страницы сайта; тексты частью списаны друг у друга, запросы из десятка слов."""
+        rnd = random.Random(seed)
+        vocab = "ремонт ремонта котел котла заем заему кухня кухни окна дверь шкаф смета гарантия цена москва".split()
+        names = [f"s{i}" for i in range(n)]
+        queries = [" ".join(rnd.sample(vocab, rnd.randint(1, 4))) for _ in range(3 * n)]
+        parts = [words(i, 25) for i in range(3)] + [""]
+        for i in range(n):
+            decision = rnd.choice(["новая", "новая", f"обновление {rnd.choice(names)}", "обновление https://acme.example/s1/"])
+            self.r.art(f"{i:02d}-{names[i]}.md", card(primary_query=queries[i], decision=decision),
+                       body=rnd.choice(parts) + "\n\n" + words(100 + i, rnd.choice([0, 8, 60, 150])) + "\n")
+            self.r.write(f"2026-12/channels/{i:02d}-{names[i]}.tg.md", article(
+                {"channel": "tg", "article": f"{i:02d}-{names[i]}", "format": "chek"}, words(i, 40) + " {{article_url}}\n"))
+        self.r.write("plan.tsv", "".join(f"{rnd.choice(names)}\t{q}\n" for q in queries[n:2 * n]))
+        self.r.write("site-pages.tsv", "".join(
+            f"https://acme.example/{name}/\t{q}\t{q} {rnd.choice(vocab)}\n" for name, q in zip(names, queries[2 * n:], strict=True)))
+
+    def pairs(self, c, cfg):
+        """Прямое сравнение каждой статьи с каждой, каждой темой плана и страницей: чем должен кончиться быстрый путь."""
+        out = []
+        texts = {a.rel: ca.shingles(ca.body_without_sources(a.body), 5) for a in c.articles}
+        for a in c.articles:
+            target = a.meta["decision"].removeprefix("обновление ") if a.meta["decision"] != "новая" else None
+            rivals = [(o.meta["primary_query"], {ca.article_slug(o), o.path.stem}) for o in c.articles if o is not a]
+            rivals += [(q, {slug}) for slug, q in c.plan if slug != ca.article_slug(a)]
+            rivals += [(q, {u, u.rstrip("/").rsplit("/", 1)[-1]}) for u, title, h1 in c.site_pages for q in (title, h1)]
+            mine = ca.query_stemset(a.meta["primary_query"], cfg)
+            for q, names in rivals:
+                other = ca.query_stemset(q, cfg)
+                if target not in names and mine and other:
+                    if mine == other:
+                        out.append((a.rel, "query-conflict"))
+                    elif ca.jaccard(mine, other) >= 0.6:
+                        out.append((a.rel, "query-similar"))
+            for o in c.articles:
+                x, y = texts[a.rel], texts[o.rel]
+                if o is not a and target not in (ca.article_slug(o), o.path.stem) and x and y:
+                    sim = len(x & y) / min(len(x), len(y))
+                    out += [(a.rel, "text-duplicate")] * (sim >= 0.25) + [(a.rel, "text-similar")] * (0.1 <= sim < 0.25)
+        return Counter(out)
+
+    def test_same_findings_as_comparing_every_pair(self):
+        met = Counter()
+        for seed in range(6):
+            with self.subTest(seed=seed):
+                self.setUp()
+                self.fill(14, seed)
+                c = ca.load_client(self.r.content / "acme", [])
+                want = self.pairs(c, ca.DEFAULTS)
+                got = Counter((f.file, f.code) for f in self.r.run() if f.code.startswith(("query-", "text-")))
+                self.assertEqual({(ca.rel_path(self.r.content / "acme" / "2026-12" / Path(rel).name), code): n
+                                  for (rel, code), n in want.items()}, dict(got))
+                met.update(code for _, code in want)
+        self.assertEqual(set(met), {"query-conflict", "query-similar", "text-duplicate", "text-similar"})  # случай не пустой
+
+    def test_each_text_and_brief_is_read_once(self):
+        self.fill(12)
+        real, brief = ca.money_values, (self.r.content / "acme" / "brief-public.md").read_text(encoding="utf-8")
+        seen = []
+        with mock.patch.object(ca, "shingles", side_effect=ca.shingles) as cut, \
+                mock.patch.object(ca, "money_values", side_effect=lambda text: seen.append(text) or real(text)):
+            self.r.run()
+        self.assertEqual(cut.call_count, 12)
+        self.assertEqual(sum(brief in text for text in seen), 1)
+
+    def test_unrelated_queries_are_not_compared(self):
+        for i in range(12):
+            self.r.art(f"{i:02d}-s{i}.md", card(primary_query=f"left{i} right{i}"), body=words(i, 80) + "\n")
+        with mock.patch.object(ca, "jaccard", side_effect=ca.jaccard) as same:
+            self.r.run()
+        self.assertEqual(same.call_count, 0)
+
+    def test_text_shared_by_all_articles_counts_for_each_pair(self):
+        """Общий для всех абзац складывается с тем, что две статьи делят только между собой."""
+        common, pair = words(1, 20), words(2, 20)
+        for i in range(5):
+            self.r.art(f"{i:02d}-s{i}.md", card(primary_query=words(500 + i, 3)),
+                       body="\n\n".join([common, pair if i < 2 else words(30 + i, 20), words(60 + i, 80)]) + "\n")
+        f = self.r.run()
+        self.assertEqual([x.file.split("/")[-1] for x in f if x.code == "text-duplicate"], ["00-s0.md", "01-s1.md"])
+        self.assertEqual(sum(x.code == "text-similar" for x in f), 5 * 4 - 2)
+
+    def test_same_slug_in_two_months_conflicts_and_each_post_finds_its_own_article(self):
+        for month in ("2026-11", "2026-12"):
+            self.r.write(f"{month}/01-s.md", article(card(slug="odin", title=f"{month} " + TITLE), GOOD_BODY))
+        self.r.write("2026-12/channels/02-t.tg.md", article({"channel": "tg", "article": "02-t", "format": "chek"}, "{{article_url}}"))
+        self.r.write("2026-11/02-t.md", article(card(primary_query="другое"), "Текст.\n"))
+        f = self.r.run()
+        self.assertEqual(sum(x.code == "query-conflict" for x in f), 2, ca.report(f))
+        self.assertEqual([x.file.split("acme/")[1] for x in f if x.code == "variant-article"], ["2026-12/channels/02-t.tg.md"])
+
+    def test_update_may_name_a_page_or_a_plan_topic(self):
+        self.r.write("site-pages.tsv", "https://acme.example/uslugi/seo/\tДругое\tДругое\n")
+        self.r.write("plan.tsv", "tema\tеще одно\n")
+        for target, known in (("seo", True), ("https://acme.example/uslugi/seo/", True), ("tema", True), ("uslugi", False)):
+            self.r.art(meta=card(decision=f"обновление {target}"))
+            self.assertEqual("update-target" not in codes(self.r.run()), known, target)
+
+    def test_cover_is_compared_with_two_previous_posts(self):
+        scenes = ["lens", "truck", "lock", "lens", "lock"]
+        for i, scene in enumerate(scenes):
+            self.r.art(f"{i:02d}-s{i}.md", card(date=f"2026-12-{10 + i}"))
+            self.r.write(f"2026-12/channels/{i:02d}-s{i}.tg.md", article(
+                {"channel": "tg", "article": f"{i:02d}-s{i}", "format": "chek", "cover": scene, "cover_text": "Кому верить?"}, "{{article_url}}"))
+        self.assertEqual([Path(x.file).name for x in self.r.run() if x.code == "cover-repeat"], ["04-s4.tg.md"])
 
 
 if __name__ == "__main__":

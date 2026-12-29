@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tomllib
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -208,6 +209,24 @@ class Client:
     prices_files: list = field(default_factory=list)
     long_telegram: bool = False  # посты Telegram забирает Дзен: сервер просит развернутые (LONG_MARK)
 
+    # бриф один на все статьи клиента: разбирается один раз, а не для каждой статьи (Issue #650)
+    @functools.cached_property
+    def brief_money(self) -> set:
+        return money_values(self.brief)
+
+    @functools.cached_property
+    def brief_numbers(self) -> set:
+        return numbers_in(self.brief)
+
+    @functools.cached_property
+    def brief_stems(self) -> str:
+        return _stem_line(self.brief_text)
+
+    @functools.cached_property
+    def brief_topics(self) -> set:
+        """Разделы ymyl, к которым относится тематика клиента."""
+        return ymyl_hits(brief_section(self.brief_text, "Тематика", "Услуги и товары", "Компания"))
+
 
 # ---------- разбор ----------
 
@@ -255,8 +274,13 @@ def tokens(s: str) -> list:
     return re.findall(r"[a-zа-я0-9]+(?:-[a-zа-я0-9]+)*", norm_text(s))
 
 
+@functools.lru_cache(maxsize=None)
+def _stem(word: str) -> str:
+    return _stemmer.stemWord(word)  # основа зависит только от слова, а слова в статьях клиента повторяются
+
+
 def stems(words) -> list:
-    return _stemmer.stemWords(list(words))
+    return [_stem(w) for w in words]
 
 
 def query_stemset(query: str, cfg: dict) -> frozenset:
@@ -1461,7 +1485,99 @@ def check_cliches(doc: Doc, review):
         review("cliche", f"штампы: «{'», «'.join(found)}»: перепишите конкретно или уберите")
 
 
-def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, out: list, added: bool = False):
+class Near:
+    """С чем сверять статью клиента: другие его статьи, темы плана, страницы сайта. Готовится один раз на клиента, и статья
+    сравнивается только с теми, с кем у нее есть общая основа запроса или общий кусок текста. Сравнение каждой с каждой
+    росло квадратом числа статей (Issue #650). У остальных сходство ноль, находки у них быть не может."""
+
+    def __init__(self, c: Client, cfg: dict):
+        self.c, self.cfg = c, cfg
+        self.number = {id(a): i for i, a in enumerate(c.articles)}
+
+    @functools.cached_property
+    def _by_path(self) -> dict:
+        return {(a.path.parent, a.path.stem): a for a in self.c.articles}
+
+    def article(self, month: Path, stem: str | None) -> Doc | None:
+        """Статья поста по папке месяца и имени файла."""
+        return self._by_path.get((month, stem))
+
+    @functools.cached_property
+    def _covers(self) -> dict:
+        """{пост: предметы двух обложек перед ним}."""
+        posts = cover_order(self.c)
+        return {id(v): [x.meta["cover"] for x in posts[max(0, i - 2):i]] for i, v in enumerate(posts)}
+
+    def covers_before(self, doc: Doc) -> list:
+        return self._covers[id(doc)]
+
+    @functools.cached_property
+    def names(self) -> set:
+        """Все, на что может указывать «обновление <slug или URL>»."""
+        out = {article_slug(a) for a in self.c.articles} | {a.path.stem for a in self.c.articles} | {s for s, _ in self.c.plan}
+        for url, _, _ in self.c.site_pages:
+            out |= {url, url.rstrip("/").rsplit("/", 1)[-1]}
+        return out
+
+    @functools.cached_property
+    def _queries(self) -> tuple:
+        """Запросы по порядку [(подпись, запрос, основы, имена страницы)] и {основа: номера запросов с ней}. Сначала статьи
+        (номер запроса равен номеру статьи), затем план и страницы сайта."""
+        rows = [(f"статья {a.rel}", a.meta.get("primary_query", ""), (article_slug(a), a.path.stem)) for a in self.c.articles]
+        rows += [(f"тема плана {slug}", query, (slug,)) for slug, query in self.c.plan]
+        for url, title, h1 in self.c.site_pages:
+            names = (url, url.rstrip("/").rsplit("/", 1)[-1])
+            rows += [(f"страница сайта {url} (title)", title, names), (f"страница сайта {url} (H1)", h1, names)]
+        rows = [(label, query, query_stemset(query, self.cfg), names) for label, query, names in rows]
+        where: dict = {}
+        for i, row in enumerate(rows):
+            for s in row[2]:
+                where.setdefault(s, []).append(i)
+        return rows, where
+
+    def queries_like(self, doc: Doc, slug: str, qset: frozenset, update_target: str | None):
+        """(подпись, запрос, основы) чужих запросов, у которых есть общая основа с запросом статьи."""
+        rows, where = self._queries
+        plan = range(len(self.c.articles), len(self.c.articles) + len(self.c.plan))
+        for i in sorted({i for s in qset for i in where.get(s, ())}):
+            label, query, oset, names = rows[i]
+            if i == self.number.get(id(doc)) or (update_target and update_target in names) or (i in plan and names[0] == slug):
+                continue
+            yield label, query, oset
+
+    @functools.cached_property
+    def _texts(self) -> tuple:
+        """Число шинглов каждой статьи и для каждой статьи {статьи с общими шинглами: сколько их}: шинглы с одним и тем же
+        набором статей (общий для всех абзац) сложены вместе."""
+        size = self.cfg["shingles"]["size"]
+        sizes, first, shared = [], {}, {}
+        for i, a in enumerate(self.c.articles):
+            mine = shingles(body_without_sources(a.body), size)
+            sizes.append(len(mine))
+            for s in mine:
+                j = first.setdefault(s, i)
+                if j != i:
+                    shared.setdefault(s, [j]).append(i)
+        groups = [[] for _ in sizes]
+        for group in Counter(map(tuple, shared.values())).items():
+            for i in group[0]:
+                groups[i].append(group)
+        return sizes, groups
+
+    def texts_like(self, doc: Doc, update_target: str | None):
+        """(статья, доля общих шинглов от меньшего текста) для статей, у которых есть общие шинглы с этой."""
+        sizes, groups = self._texts
+        me, common = self.number[id(doc)], Counter()
+        for group, n in groups[me]:
+            for i in group:
+                common[i] += n
+        for i in sorted(common):
+            o = self.c.articles[i]
+            if i != me and not (update_target and update_target in (article_slug(o), o.path.stem)):
+                yield o, common[i] / min(sizes[me], sizes[i])
+
+
+def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, near: Near, out: list, added: bool = False):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
 
@@ -1563,7 +1679,7 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
     # 2. цены
     src = sources_section(body)
     src_good, src_loose = source_parts(body)
-    allowed = c.__dict__.setdefault("_brief_money", money_values(c.brief)) | money_values(src_good)
+    allowed = c.brief_money | money_values(src_good)
     visible = "\n".join([title, meta.get("description", ""), body_without_sources(body), src_loose])
     for val in sorted(money_values(visible) - allowed):
         err("price", f"сумма {val:g} (в любой валюте, цифрами или словами) не найдена в разделе «Цены» брифа и в строках «Источников»")
@@ -1574,48 +1690,16 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
     q = meta.get("primary_query", "")
     if q:
         qset = query_stemset(q, cfg)
-        review_thr = cfg["query"]["similarity_review"]
-        cands = []
-        for o in others:
-            if o is doc:
-                continue
-            oslug = article_slug(o)
-            if update_target and update_target in (oslug, o.path.stem):
-                continue
-            cands.append((f"статья {o.rel}", o.meta.get("primary_query", "")))
-        for pslug, pquery in c.plan:
-            if pslug == slug or (update_target and update_target == pslug):
-                continue
-            cands.append((f"тема плана {pslug}", pquery))
-        for url, ptitle, ph1 in c.site_pages:
-            if update_target and update_target in (url, url.rstrip("/").rsplit("/", 1)[-1]):
-                continue
-            cands.append((f"страница сайта {url} (title)", ptitle))
-            cands.append((f"страница сайта {url} (H1)", ph1))
-        for label, cq in cands:
-            oset = query_stemset(cq, cfg)
-            if not qset or not oset:
-                continue
+        for label, cq, oset in near.queries_like(doc, slug, qset, update_target):
             if qset == oset:
                 err("query-conflict", f"запрос «{q}» совпадает с «{cq}» ({label}): обновление вместо новой страницы или отказ")
-            elif jaccard(qset, oset) >= review_thr:
+            elif jaccard(qset, oset) >= cfg["query"]["similarity_review"]:
                 review("query-similar", f"запрос «{q}» похож на «{cq}» ({label}), сходство основ {jaccard(qset, oset):.2f}")
-    if update_target:
-        known = {article_slug(o) for o in others} | {o.path.stem for o in others} | {s for s, _ in c.plan}
-        known |= {u for u, _, _ in c.site_pages} | {u.rstrip("/").rsplit("/", 1)[-1] for u, _, _ in c.site_pages}
-        if update_target not in known:
-            err("update-target", f"decision: обновление «{update_target}»: такой своей страницы нет среди статей, плана и site-pages.tsv")
+    if update_target and update_target not in near.names:
+        err("update-target", f"decision: обновление «{update_target}»: такой своей страницы нет среди статей, плана и site-pages.tsv")
 
     # 4. сходство текста
-    size = cfg["shingles"]["size"]
-    mine = shingles(body_without_sources(body), size)
-    for o in others:
-        if o is doc or (update_target and update_target in (article_slug(o), o.path.stem)):
-            continue
-        theirs = shingles(body_without_sources(o.body), size)
-        if not mine or not theirs:
-            continue
-        sim = len(mine & theirs) / min(len(mine), len(theirs))
+    for o, sim in near.texts_like(doc, update_target):
         if sim >= cfg["shingles"]["block"]:
             err("text-duplicate", f"текст совпадает с {o.rel} на {sim:.0%} шинглов (порог блока {cfg['shingles']['block']:.0%})")
         elif sim >= cfg["shingles"]["attention"]:
@@ -1641,7 +1725,7 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         err("pii", f"в тексте или front matter найдены персональные данные ({name})")
 
     # список проверяющему
-    known_nums = numbers_in(c.brief) | numbers_in(src_good)
+    known_nums = c.brief_numbers | numbers_in(src_good)
     unknown = numbers_in("\n".join([title, meta.get("description", ""), without_rows(body_without_sources(body)), src_loose])) - known_nums
     if unknown:  # одной строкой: условный расчет дает десятки чисел, а ответ на них один
         where = number_lines(without_rows(doc.text), unknown)
@@ -1697,7 +1781,7 @@ def check_ymyl_source(doc: Doc, c: Client, slug: str, err, review):
         return
     text = " ".join([meta.get("primary_query", ""), meta.get("title", ""), meta.get("description", "")])
     st = set(word_stems(tokens(flat(text))))
-    topic = ymyl_hits(brief_section(c.brief_text, "Тематика", "Услуги и товары", "Компания"))
+    topic = c.brief_topics
     hits = ymyl_hits(text)
     for cat in sorted(topic - hits):  # тему без слов словаря («имплантация цена» у клиники) сверяет проверяющий
         review("ymyl-topic", f"тематика клиента в брифе относится к «{cat}», а в карточке ymyl: нет, хотя слов раздела в запросе, "
@@ -1739,8 +1823,7 @@ def check_claims(doc: Doc, c: Client, visible: str, err, review):
         else:
             review("promise-word", f"«{frag}»: проверить, что это не обещание и не недоказуемое «самый лучший»")
     check_forbidden(visible, c, err, review)
-    brief_stems = c.__dict__.setdefault("_brief_stems", _stem_line(c.brief_text))
-    for kind, frag in invented(visible, brief_stems):
+    for kind, frag in invented(visible, c.brief_stems):
         err("invented-claim", f"{kind}: «{frag}»: отзывы, кейсы, цитаты и «наши клиенты» только из брифа клиента")
     for kind, frag in claim_reviews(visible):
         review("claim", f"{kind}: «{frag}»: источник или «удалить»")
@@ -1789,7 +1872,7 @@ def check_sources(doc, src, cfg, today, c, out, err):
 TOC_LINE = re.compile(r"(?im)(?:^|[.!?])\W*(?:(?:в (?:этой )?статье(?: \w+(?:ем|им|ете))?|из статьи вы узнаете)\s*(?::|\W*$)|содержание\W*$)")
 
 
-def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
+def check_variant(doc: Doc, c: Client, cfg: dict, near: Near, out: list):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
 
@@ -1806,7 +1889,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         err("variant-meta", f"channel «{code}»: нужно одно из {', '.join(sorted(CHANNEL_LIMITS))}")
         return
     month_dir = doc.path.parent.parent
-    art = next((a for a in c.articles if a.path.parent == month_dir and a.path.stem == meta.get("article")), None)
+    art = near.article(month_dir, meta.get("article"))
     if art is None or meta.get("article") != m.group("stem"):
         err("variant-article", f"article «{meta.get('article')}» не указывает на статью этого клиента в {month_dir.name}")
         return
@@ -1887,7 +1970,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         if kind:
             err("promise", f"обещание ({kind}): «{frag}». Позиции, трафик и попадание в ответы нейросетей не обещаем (AGENTS.md)")
     check_forbidden(body, c, err, lambda code, msg: out.append(Finding("review", doc.rel, code, msg)))
-    for kind, frag in invented(body, c.__dict__.setdefault("_brief_stems", _stem_line(c.brief_text))):
+    for kind, frag in invented(body, c.brief_stems):
         err("invented-claim", f"{kind}: «{frag}»: отзывы, кейсы, цитаты и «наши клиенты» только из брифа клиента")
     said, promo = body.replace("**", ""), promo_module()
     sells = code in promo.SELLS  # ВКонтакте и Дзен: услуги компании продаем (docs/SOCIAL-POSTS.md, раздел 1а)
@@ -1923,7 +2006,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     extra = numbers_in(body) - numbers_in(art.body) - numbers_in(art.meta.get("title", ""))
     for n in sorted(extra):
         err("variant-number", f"число {n} есть в варианте, но нет в статье: новый факт сначала в статью")
-    check_cover(doc, c, plain, out)
+    check_cover(doc, c, plain, near, out)
     check_link_schemes(doc, out)
     if re.search(r"ё", doc.text, re.I):
         err("yo", "буква «ё» не используется")
@@ -1937,7 +2020,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
 _DIGIT_WORDS = ("", "од[ин]", "дв[аеу]", "тр[ие]", "четыр", "пят", "шест", "сем[ьи]", "вос[ье]м", "девят")
 
 
-def check_cover(doc: Doc, c: Client, plain: str, out: list):
+def check_cover(doc: Doc, c: Client, plain: str, near: Near, out: list):
     """Обложка поста (docs/SOCIAL-POSTS.md, раздел 9): слова честные и свои. Выполнено ли обещание, решает читающий."""
     def add(level, code, msg):
         out.append(Finding(level, doc.rel, code, msg))
@@ -1974,20 +2057,21 @@ def check_cover(doc: Doc, c: Client, plain: str, out: list):
     mine = set(word_stems(covers.words(norm_text(said)))) - _SERVICE_STEMS
     if mine <= set(word_stems(covers.words(norm_text(first)))):
         add("error", "cover-title", "слова обложки повторяют первую строку поста: нужны другие")
-    if scene in cover_scenes(c, doc)[-2:]:
+    if scene in near.covers_before(doc):
         add("review", "cover-repeat", f"предмет «{scene}» был на одной из двух прошлых обложек: возьмите другой")
     add("review", "cover-promise", f"обложка «{said}»: обещание с нее выполнено в первых абзацах поста?")
 
 
-def cover_scenes(c: Client, before: Doc | None = None) -> list:
-    """Предметы на обложках постов tg клиента по порядку выхода статей; before: только до этого поста."""
+def cover_order(c: Client) -> list:
+    """Посты tg клиента с обложкой по порядку выхода статей."""
     days = {(a.path.parent.name, a.path.stem): a.meta.get("date", "") for a in c.articles}
+    return sorted((v for v in c.variants if v.meta.get("channel") == "tg" and v.meta.get("cover")),
+                  key=lambda v: (days.get((v.path.parent.parent.name, v.path.name.split(".")[0]), ""), v.rel))
 
-    def order(v):
-        return days.get((v.path.parent.parent.name, v.path.name.split(".")[0]), ""), v.rel
 
-    return [v.meta.get("cover") for v in sorted(c.variants, key=order) if v.meta.get("channel") == "tg"
-            and v.meta.get("cover") and (before is None or order(v) < order(before))]
+def cover_scenes(c: Client) -> list:
+    """Предметы на обложках постов tg клиента по порядку выхода статей."""
+    return [v.meta["cover"] for v in cover_order(c)]
 
 
 def _utf16_len(s: str) -> int:
@@ -2085,7 +2169,7 @@ def is_released(doc: Doc, today: dt.date) -> bool:
         return False
 
 
-def recheck_untouched(c: Client, targets_a: set, targets_v: set, inputs: list, cfg: dict, today: dt.date, out: list):
+def recheck_untouched(c: Client, targets_a: set, targets_v: set, inputs: list, cfg: dict, today: dt.date, near: Near, out: list):
     """Перепроверка статей и вариантов, которых PR не менял, после смены входных данных клиента. Блок только по
     зависящим от них правилам (INPUT_CODES). Будущий выпуск блокируется. Выпущенная статья не блокируется (ее новый текст
     сервер не принимает, решение 33; иначе PR с новой ценой нельзя было бы влить): строка в списке проверяющему
@@ -2093,14 +2177,14 @@ def recheck_untouched(c: Client, targets_a: set, targets_v: set, inputs: list, c
     found: list = []
     for a in c.articles:
         if a.rel not in targets_a:
-            check_article(a, c, cfg, today, c.articles, found)
+            check_article(a, c, cfg, today, near, found)
     for v in c.variants:
         if v.rel not in targets_v:
-            check_variant(v, c, cfg, found)
+            check_variant(v, c, cfg, near, found)
     check_missing_variants(c, {a.rel for a in c.articles if a.rel not in targets_a}, found)
     released = {a.rel: is_released(a, today) for a in c.articles}
     for v in c.variants:
-        parent = next((a for a in c.articles if a.path.parent == v.path.parent.parent and a.path.stem == v.meta.get("article")), None)
+        parent = near.article(v.path.parent.parent, v.meta.get("article"))
         released[v.rel] = parent is not None and released[parent.rel]
     for f in found:
         if f.level == "error" and f.code in INPUT_CODES:
@@ -2131,15 +2215,16 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
         return findings
     for cdir in sorted(p for p in content.iterdir() if p.is_dir()):
         c = load_client(cdir, findings, repo)
+        near = Near(c, cfg)
         touched = media_articles(changed) if changed is not None else set()  # изменилась только картинка статьи
         targets_a = {a.rel for a in c.articles if changed is None or a.rel in changed or a.rel in touched}
         targets_v = {v.rel for v in c.variants if changed is None or v.rel in changed}
         for a in c.articles:
             if a.rel in targets_a:
-                check_article(a, c, cfg, today, c.articles, findings, added=bool(added) and a.rel in added)
+                check_article(a, c, cfg, today, near, findings, added=bool(added) and a.rel in added)
         for v in c.variants:
             if v.rel in targets_v:
-                check_variant(v, c, cfg, findings)
+                check_variant(v, c, cfg, near, findings)
         check_duplicate_slugs(c, targets_a, findings)
         check_source_titles(c, added or set(), findings)
         check_orphan_media(c, changed, repo, findings)
@@ -2153,7 +2238,7 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
             findings.append(Finding("review", rel_path(cdir, repo), "inputs-changed",
                                     f"изменились входные данные клиента ({', '.join(Path(x).name for x in inputs)}): "
                                     "перепроверены все статьи и варианты клиента, а не только измененные"))
-            recheck_untouched(c, targets_a, targets_v, inputs, cfg, today, findings)
+            recheck_untouched(c, targets_a, targets_v, inputs, cfg, today, near, findings)
     return findings
 
 

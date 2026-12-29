@@ -12,12 +12,13 @@ from test_search_problems import Box, clone, google_reason, known, opened, own, 
 from test_webmaster_collect import urlset
 
 from echo_api import alerts, site_probe
+from echo_api import audit_crawl as ac
 from echo_api import page_check as pc
 from echo_api import search_problems as sp
 from echo_api import token_health as th
-from echo_api.collect_budget import Budget
+from echo_api.collect_budget import Budget, ClientTimeout
 from echo_api.database import session_factory
-from echo_api.models import Client, PageCheck, SearchProblem, Site, now
+from echo_api.models import Article, Client, PageCheck, Publication, SearchProblem, Site, now
 
 HOST = "example.ru"
 SITE = "https://" + HOST
@@ -295,6 +296,8 @@ def test_closed_only_to_us_is_not_read_and_says_nothing(quiet, db):
 
 # ---------- карта сайта и молчащий сайт ----------
 
+WALL = "<html><head><title>Just a moment...</title></head><body></body></html>"
+
 @pytest.mark.parametrize("sitemap, code", [
     (reply(status=404), "sitemap"), (reply("<urlset></urlset>", content_type="application/xml"), "sitemap"),
     (reply(status=503), "sitemap"),  # сам сайт открывается
@@ -359,9 +362,6 @@ def test_map_lives_on_the_name_without_www(quiet, db):
     db.commit()
     go(Site_("/", "/a/", answers={"/a/": reply(status=404)}))
     assert ours(db, quiet) == {"not_found": 1} and row(db, quiet).total == 2
-
-
-WALL = "<html><head><title>Just a moment...</title></head><body></body></html>"
 
 
 @pytest.mark.parametrize("status", [200, 503])
@@ -869,3 +869,210 @@ def test_runs_beside_the_collectors_after_the_speed_and_before_the_message(monke
     assert th._collect_numbers(session_factory, 1000.0, Counter()) is False
     assert got["deadline"] == 1000.0 + th.METRICS_DEADLINE and got["hard_stop"] == 1000.0 + th.HARD_STOP
     assert got["thread"] != threading.main_thread().ident and order[-1] == "_search_problems"
+
+
+# ---------- ссылки на отсутствующие страницы (решение 1976) ----------
+
+def linked(*hrefs):
+    return reply(HTML.replace("</body>", "".join('<a href="%s">x</a>' % h for h in hrefs) + "</body>") % "")
+
+
+def memory(db, client_id):
+    return {r["url"]: r.get("to") for r in row(db, client_id).bad if r["code"] == "dead_link"}
+
+
+def test_dead_link_on_a_live_page_is_found_shown_and_closed_when_fixed(quiet, web, db):
+    site = Site_("/", "/a/", "/b/", answers={"/a/": linked("/net/", "/est/", "/net/#x", "https://drugoy.ru/net", "/b/"),
+                                             "/net/": reply(status=404)})
+    go(site)
+    assert ours(db, quiet) == {"dead_link": 1}
+    assert memory(db, quiet) == {SITE + "/a/": [SITE + "/net/"]}
+    assert site.pages().count(SITE + "/net/") == 1 and SITE + "/est/" in site.pages()
+    owner = db.scalar(select(Site).where(Site.client_id == quiet))
+    shown = sp.view(db, quiet, owner)
+    assert [p["links"] for p in shown] == [[{"page": SITE + "/a/", "to": [SITE + "/net/"]}]]
+    owner.url = "https://drugoy.ru"
+    assert pc.dead_links(db, quiet, owner) == []
+    db.rollback()
+    site.answers["/net/"] = reply(HTML % "", url=SITE + "/b/", chain=[(301, SITE + "/net/")])
+    go(site)
+    assert ours(db, quiet) == {} and memory(db, quiet) == {}
+
+
+def test_dead_link_is_closed_when_it_is_taken_off_the_page(quiet, db):
+    site = Site_("/", "/a/", answers={"/a/": linked("/net/"), "/net/": reply(status=410)})
+    go(site)
+    assert ours(db, quiet) == {"dead_link": 1}
+    site.answers["/a/"] = linked("/")
+    go(site)
+    assert ours(db, quiet) == {}
+
+
+def test_dead_link_is_closed_by_a_redirect_to_another_site(quiet, db):
+    site = Site_("/", "/a/", answers={"/a/": linked("/net/"), "/net/": reply(status=404)})
+    go(site)
+    site.answers["/net/"] = fail("foreign_host")
+    go(site)
+    assert ours(db, quiet) == {}
+
+
+@pytest.mark.parametrize("answer", [fail("timeout"), reply(status=403), reply(status=500), reply(status=429),
+                                    reply(WALL)])
+def test_silence_neither_opens_nor_closes_a_dead_link(quiet, db, answer):
+    site = Site_("/", "/a/", answers={"/a/": linked("/net/"), "/net/": answer})
+    go(site)
+    assert ours(db, quiet) == {} and row(db, quiet).run_error is None
+    site.answers["/net/"] = reply(status=404)
+    go(site)
+    site.answers["/net/"] = answer
+    go(site)
+    assert ours(db, quiet) == {"dead_link": 1} and row(db, quiet).run_error is None
+
+
+@pytest.mark.parametrize("answer", [fail("timeout"), reply(status=403), reply(status=500)])
+def test_silence_of_a_page_from_the_map_does_not_close_a_dead_link(quiet, db, answer):
+    site = Site_("/", "/a/", "/net/", answers={"/a/": linked("/net"), "/net/": reply(status=404),
+                                               "/net": reply(status=404)})
+    go(site)
+    assert ours(db, quiet) == {"dead_link": 1, "not_found": 1}  # в карте со слешем, в ссылке без
+    site.answers["/net/"] = site.answers["/net"] = answer
+    go(site)
+    assert "dead_link" in ours(db, quiet)
+    site.answers["/net/"] = site.answers["/net"] = reply(HTML % "")
+    go(site)
+    assert ours(db, quiet) == {}
+
+
+def test_time_that_ends_on_pages_does_not_close_a_dead_link(quiet):
+    class Clock(Budget):
+        left_ = 5  # robots.txt, карта, robots.txt, главная и страница со ссылкой
+
+        def check(self):
+            self.left_ -= 1
+            if self.left_ < 0:
+                raise ClientTimeout()
+
+    site = Site_("/", "/a/", "/b/", "/c/", answers={"/a/": linked("/net/"), "/net/": reply(status=404)})
+    known = [{**bad("/a/", "dead_link"), "to": [SITE + "/net/"]}]
+    seen = pc.look(SITE, known, None, Clock(60, None), fetch=site, sleep=lambda s: None)
+    assert seen.error == "timeout" and seen.pages[SITE + "/a/"] == "unknown"
+    assert [r["to"] for r in pc.remember(known, seen, now().isoformat())] == [[SITE + "/net/"]]
+
+
+def test_closed_pages_among_links_do_not_end_the_check(quiet, db):
+    closed = ["/z%d/" % n for n in range(4)]
+    paths = {p: reply(status=403) for p in closed}
+    site = Site_("/", "/a/", answers={"/a/": linked(*closed, "/net/", "/{{id}}/"), "/net/": reply(status=404), **paths})
+    go(site)
+    assert memory(db, quiet) == {SITE + "/a/": [SITE + "/net/"]}
+    assert set(site.pages()[2:]) == {SITE + p for p in (*closed, "/net/")}  # заготовку шаблона не спрашивали
+
+
+@pytest.mark.parametrize(("status", "asked"), [(403, ac.MAX_ERRORS_IN_ROW), (429, 1)])
+def test_site_that_refuses_link_after_link_is_left_alone(quiet, db, status, asked):
+    closed = ["/z%d/" % n for n in range(9)]
+    site = Site_("/", "/a/", answers={"/a/": linked(*closed), **{p: reply(status=status) for p in closed}})
+    go(site)
+    assert len(site.pages()) == 2 + asked
+
+
+def test_link_closed_to_robots_and_a_hidden_mail_are_not_asked(quiet, db):
+    site = Site_("/", "/a/", answers={"/a/": linked("/vhod/", "/cdn-cgi/l/email-protection", "/est/")},
+                 robots="User-agent: *\nDisallow: /vhod/")
+    go(site)
+    assert site.pages()[2:] == [SITE + "/est/"]
+
+
+def test_known_dead_link_to_a_page_of_the_map_is_asked_once_and_not_forgotten(quiet):
+    def seen(*paths, answer):
+        site = Site_("/", "/a/", "/net/", *paths, answers={"/a/": linked("/net/"), "/net/": answer})
+        known = [{**bad("/a/", "dead_link"), "to": [SITE + "/net/"]}]
+        found = pc.look(SITE, known, None, Budget(60, None), fetch=site, sleep=lambda s: None)
+        return found.pages[SITE + "/a/"], site.pages().count(SITE + "/net/")
+
+    big = ["/p%d/" % n for n in range(300)]  # до страницы из карты круг сегодня не дошел
+    for more in ([], big):
+        assert seen(*more, answer=reply(status=404)) == ("dead_link", 1)
+        assert seen(*more, answer=reply(HTML % "")) == ("fine", 1)
+
+
+def test_link_to_a_lost_page_of_the_map_is_seen_without_a_second_request(quiet, db):
+    site = Site_("/", "/a/", "/net/", answers={"/a/": linked("/net/"), "/net/": reply(status=404)})
+    go(site)
+    assert ours(db, quiet) == {"dead_link": 1, "not_found": 1}
+    assert site.pages().count(SITE + "/net/") == 1
+
+
+def test_page_with_its_own_trouble_keeps_that_reason(quiet, db):
+    page = linked("/net/")
+    page.body = page.body.replace(b"</head>", b'<meta name="robots" content="noindex"></head>')
+    go(Site_("/", "/a/", answers={"/a/": page, "/net/": reply(status=404)}))
+    assert ours(db, quiet) == {"noindex": 1}
+
+
+def test_links_are_asked_within_the_limit_and_known_dead_first(quiet):
+    many = ["/n%d/" % n for n in range(pc.LINKS * 3)]
+    site = Site_("/", "/a/", answers={"/a/": linked(*many, "/cdn-cgi/l/email-protection", "/p?x=1"),
+                                      "/n77/": reply(status=404)})
+    known = [{**bad("/a/", "dead_link"), "to": [SITE + "/n77/"]}]
+    seen = pc.look(SITE, known, None, Budget(60, None), fetch=site, sleep=lambda s: None)
+    asked = site.pages()[2:]
+    assert asked[0] == SITE + "/n77/" and seen.dead == {SITE + "/a/": [SITE + "/n77/"]}
+    assert len(asked) == pc.LINKS and not any("cdn-cgi" in u or "?" in u for u in asked)
+
+
+def test_order_of_links_changes_with_the_day(quiet, db, monkeypatch):
+    many = ["/n%d/" % n for n in range(pc.LINKS * 3)]
+    site, seen = Site_("/", "/a/", answers={"/a/": linked(*many)}), set()
+    today = now()
+    for day in range(12):
+        monkeypatch.setattr(pc, "now", lambda day=day: today + timedelta(days=day))
+        pc.run(session_factory(), fetch=site, sleep=lambda s: None)
+        seen |= set(site.pages())
+    assert len(seen) > pc.LINKS * 2.5
+
+
+def test_time_that_ends_on_links_keeps_the_pages(quiet):
+    class Clock(Budget):
+        left_ = 6
+
+        def check(self):
+            self.left_ -= 1
+            if self.left_ < 0:
+                raise ClientTimeout()
+
+    site = Site_("/", "/a/", answers={"/a/": linked("/x/", "/y/", "/z/", "/w/", "/v/")})
+    seen = pc.look(SITE, [], None, Clock(60, None), fetch=site, sleep=lambda s: None)
+    assert seen.error is None and seen.pages == {SITE + "/": "fine", SITE + "/a/": "fine"}
+
+
+def test_fresh_article_is_read_first_when_it_is_in_the_map(quiet, db):
+    paths = ["/p%d/" % n for n in range(200)]
+    alien = Client(name="Сосед", slug="sosed-3")
+    db.add(alien)
+    db.flush()
+    for n, (path, age, status, owner) in enumerate([
+            ("/p150/", 1, "published", quiet), ("/p151", 1, "published", quiet), ("/p152/", 5, "published", quiet),
+            ("/net-v-karte/", 0, "published", quiet), ("/p154/", 1, "failed", quiet),
+            ("/p155/", 1, "published", alien.id)]):
+        art = Article(client_id=owner, slug="s%d" % n, title="T", html="", html_sha256="0" * 64,
+                      content_sha256=str(n) * 64, status="approved", source="import", merge_sha="a" * 40)
+        db.add(art)
+        db.flush()
+        db.add(Publication(client_id=owner, article_id=art.id, channel="site", mode="auto",
+                           idempotency_key="k%d" % n, status=status, url=SITE + path,
+                           published_at=now() - timedelta(days=age)))
+    db.commit()
+    site = Site_("/", *paths)
+    go(site)
+    pages = site.pages()
+    assert {SITE + "/p150/", SITE + "/p151/"} <= set(pages[:5]) and len(pages) == pc.PORTION
+    assert not {SITE + p for p in ("/net-v-karte/", "/p152/", "/p154/", "/p155/")} & set(pages)
+
+
+def test_plan_puts_fresh_pages_next_to_the_home_page():
+    urls = {pc.url_key(u): u for u in (SITE + "/%d" % n for n in range(40))}
+    home = SITE + "/"
+    again, new = pc.plan(urls, home, [bad("/3")], None, [SITE + "/7/", SITE + "/3", home, SITE + "/none", SITE + "/7"])
+    assert again == [home, SITE + "/7", SITE + "/3"] and len(again) + len(new) == pc.PORTION
+    assert not set(again) & set(new)

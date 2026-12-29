@@ -748,8 +748,9 @@ def questions(draft: dict, facts=(), answers: dict | None = None) -> list:
         field = QUESTION_FIELD[qid]
         chosen = set(_answer(answers, qid).get("options") or [])
         options = []
-        listed = [i for i in fields.get(field, []) if not (i.get("hidden") and i.get("origin") == CLIENT)] \
-            if qid == Q_AUDIENCE else []
+        # скрытое заменяет готовый вариант, только если само остается вариантом ответа (ниже)
+        listed = [i for i in fields.get(field, []) if not (i.get("hidden") and (
+            i.get("origin") in (CLIENT, BRIEF) or i.get("status") == NEEDS_INPUT))] if qid == Q_AUDIENCE else []
         fixed = []
         for oid, label in FIXED_OPTIONS.get(qid, ()):
             if not any(_same_as(oid, i.get("text")) for i in listed):

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -290,6 +290,18 @@ describe("Обзор: что будет дальше (Issue 1966)", () => {
   const dated = () => vi.fn().mockResolvedValue(results([{ title: "а", state: "scheduled", after: "2027-01-05" }]));
   const review = { id: "r", title: "На согласовании", status: "in_review", auto_accept: false, publish_target: { ready: true } } as unknown as ArticleSummary;
 
+  it("очередь пуста: дата из согласованного плана, а при остановке выпуска ее нет", async () => {
+    const view = { schedule: { basis: "approved" }, reserve: [], swap: false, items: [{ key: "a", stage: "queued", date: "2027-01-12", date_kind: "plan", late: false, article_id: null, url: null }] };
+    const getStrategy = vi.fn().mockResolvedValue({ auto_approve: true, stale: [], strategy: { approved: true, approved_at: "2026-12-01T00:00:00Z", result: { topics: [{ key: "a" }], month_plan: { status: "ok", reason: null, topics: ["a"] } }, plan: view } });
+    await show({ getHomeResults: vi.fn().mockResolvedValue(results([])), getStrategy });
+    expect((await screen.findByTestId("first-article")).textContent).toContain("12.01");
+    cleanup();
+    await show({ getHomeResults: vi.fn().mockResolvedValue(results([])), getStrategy, getAutoAccept: vi.fn().mockResolvedValue({ enabled: true, turned_off: false, stopped: "index" }) });
+    expect(await screen.findByText("Опубликованных статей пока нет.")).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId("first-article")).toBeNull();
+  });
+
   it("даты нет: строки с датой нет", async () => {
     await show({ getHomeResults: vi.fn().mockResolvedValue(results([])) });
     expect(await screen.findByText("Опубликованных статей пока нет.")).toBeTruthy();
@@ -298,6 +310,10 @@ describe("Обзор: что будет дальше (Issue 1966)", () => {
 
   it.each([
     ["выпуск на паузе", { getPublishing: vi.fn().mockResolvedValue({ paused: { by: "admin" } }) }],
+    ["каждую статью принимает владелец сайта", { getAutoAccept: vi.fn().mockResolvedValue({ enabled: true, turned_off: false, stopped: "merge" }) }],
+    ["выпуск новых статей стоит из-за Google", { getAutoAccept: vi.fn().mockResolvedValue({ enabled: true, turned_off: false, stopped: "index" }) }],
+    ["статьи согласует сам клиент", { getAutoAccept: vi.fn().mockResolvedValue({ enabled: false, turned_off: true, stopped: null }) }],
+    ["причину остановки проверить не удалось", { getAutoAccept: vi.fn().mockRejectedValue(new Error("нет связи")) }],
     ["паузу проверить не удалось", { getPublishing: vi.fn().mockRejectedValue(new Error("нет связи")) }],
     ["от клиента что-то нужно", { getSitePlan: vi.fn().mockResolvedValue(failed) }],
     ["статья ждет решения другого человека", { listArticles: vi.fn().mockResolvedValue([review]), me: vi.fn().mockResolvedValue({ ...me, membership_role: "member" }) }],

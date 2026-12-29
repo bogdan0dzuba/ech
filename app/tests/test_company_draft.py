@@ -647,3 +647,12 @@ def test_hidden_audience_and_the_same_ready_option(hidden, by_client, old_choice
     shown = [("item" if o["id"] == item["id"] else o["id"], o["preselected"])
              for o in q["options"] if o["id"] in (item["id"], "private")]
     assert shown == expected
+
+
+@pytest.mark.parametrize("over", [{"origin": cd.BRIEF}, {"status": cd.NEEDS_INPUT}])
+def test_hidden_audience_that_is_no_option_keeps_the_ready_one(over):
+    data = cd.build([fact("audience", "Физ. лица", ["для них"], status="suggested")], {}, None, {},
+                    version=1, host="h")
+    items(data, "audience")[0].update(hidden=True, **over)
+    q = next(q for q in cd.questions(data, [], {}) if q["id"] == cd.Q_AUDIENCE)
+    assert [o["id"] for o in q["options"]][0] == "private"

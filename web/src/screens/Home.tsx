@@ -320,6 +320,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   }
   // Остановка выпуска и ожидание на нашей стороне не прячутся в раскрытии.
   const pub = useBlock(() => api.getPublishing(), [api], Boolean(me.site) && !support);
+  const auto = useBlock(() => api.getAutoAccept(), [api], Boolean(me.site) && !support);
   const stop = stopReason({ siteOff: false, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : undefined, reasons: undefined });
   const stopNote = stop && ["publishing_paused", "publishing_paused_client", "publisher_hold", "publisher_off"].includes(stop) ? nextFact(null, "", stop).note : null;
   const notes = seat || pending || articles.status === "loading" ? [] : publishNotes(steps, articles);
@@ -328,8 +329,9 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const needFailed = needResolved && (insights.status === "error" || results.status === "error" || (owner && strategy.status === "error") || siteRun.status === "error");
   const needCount = needResolved && !needFailed ? (need ? 1 : 0) + extra.length : null;
   // Что будет дальше, пока не вышла ни одна статья: день из очереди или согласованного плана, только когда от клиента
-  // ничего не нужно и выпуск не стоит.
-  const firstDay = needCount === 0 && !off && !notes.length && articles.status === "ready" && recent.length === 0 && inReview === 0 && pub.status === "ready" && pc.status === "ready"
+  // ничего не нужно и выпуск не стоит. Причины остановки и выключенное автопринятие плана в очереди не видно: берем их
+  // у «Статей»; без ответа даты нет.
+  const firstDay = needCount === 0 && !off && !notes.length && articles.status === "ready" && recent.length === 0 && inReview === 0 && pub.status === "ready" && pc.status === "ready" && auto.status === "ready" && auto.data.enabled && !auto.data.stopped
     ? firstArticleDay(res?.planned ?? null, strategy.status === "ready" ? strategy.data : null, res?.today ?? "", stop)
     : null;
   const summaryLine = (

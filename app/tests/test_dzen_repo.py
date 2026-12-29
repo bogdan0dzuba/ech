@@ -28,7 +28,9 @@ from echo_api.models import (
     now,
 )
 from echo_api.publishing import page_call
+from echo_api.publishing.content import sha256_text
 from echo_api.publishing.github_repo import blob_sha
+from echo_api.publishing.media import SCHEME
 from echo_api.publishing.repo_format import RepoFormat
 
 FILE = "public/dzen.xml"
@@ -419,7 +421,8 @@ def test_a_lost_answer_does_not_open_a_second_request(e, method, rx):
     e.article()
     e.allow()
     e.gh.fail_after = [(method, rx, 502)]
-    e.sweep()
+    row = e.sweep()
+    assert (row.next_at, row.reason) == (e.at + dzen_repo.IDLE, None), "сеть подвела: повтор скоро и без слов об отказе"
     e.gh.fail_after = []
     e.sweep(minutes=30)
     e.sweep(minutes=30)
@@ -542,6 +545,87 @@ def test_switched_off_between_the_checks_and_the_merge(e):
     assert e.gh.prs[2]["state"] == "closed"
 
 
+def once(e, method, tail, act):
+    """Один раз вмешаться перед запросом к GitHub."""
+    done = []
+
+    def look(m, path):
+        if not done and m == method and path.endswith(tail):
+            done.append(path)
+            with dzen_repo.session_factory()() as other:
+                act(other)
+                other.commit()
+    e.gh.on_request = look
+    return done
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_switched_off_before_the_first_write(e, opened):
+    first = e.article()
+    e.article("vtoraya")
+    e.allow()
+    if opened:
+        e.gh.protected = True
+        e.sweep()
+        withdraw(e, first)  # состав сменился: запрос надо дописать
+    e.gh.calls.clear()
+    done = once(e, "GET", "/pulls/%d" % max(e.gh.prs) if opened else "/contents/public",
+                lambda db: dzen_repo.forbid(db, e.cid, None))
+    row = e.sweep(hours=1)
+    assert done and e.gh.writes() == [] and row.status == "off"
+
+
+@pytest.mark.parametrize("change", ["again", "stopped"])
+def test_the_pass_does_not_write_over_a_newer_state(e, change):
+    """Пока шла сеть, разрешение сняли и дали заново или файл остановили: итог старого прохода не о нем."""
+    e.article()
+    e.gh.mergeable = None
+    e.allow()
+    e.sweep()
+    e.gh.mergeable = True
+
+    def act(db):
+        if change == "stopped":
+            db.execute(update(DzenRepoFeed).values(status="stopped", reason="pr_closed"))
+            return
+        dzen_repo.forbid(db, e.cid, None)
+        db.flush()
+        dzen_repo.allow(db, e.cid, e.uid, dzen_repo.place(db, e.cid))
+    done = once(e, "PUT" if change == "stopped" else "GET", "/merge" if change == "stopped" else "/pulls/2/files", act)
+    row = e.sweep(minutes=5)
+    assert done and row.base_blob is None and row.status == ("stopped" if change == "stopped" else "open")
+    assert len(e.gh.merges) == (change == "stopped")
+
+
+def test_the_file_appears_between_our_look_and_our_write(e):
+    e.article()
+    e.allow()
+    done = once(e, "GET", "/contents/public", lambda db: e.gh.foreign_file(FILE, b"<rss/>"))
+    e.deps.state = dzen_feed.NOT_FOUND  # сайт с новым файлом еще не собрался
+    row = e.sweep()
+    assert done and e.gh.prs.keys() == {1} and (row.reason, row.next_at) == (None, e.at + dzen_repo.IDLE)
+    assert e.sweep(minutes=30).reason == "taken" and e.file() == b"<rss/>"
+
+
+@pytest.mark.parametrize("why", ["hold", "network"])
+def test_the_request_is_closed_later_when_it_cannot_be_now(e, monkeypatch, why):
+    e.article()
+    e.gh.protected = True
+    e.allow()
+    e.sweep()
+    dzen_repo.forbid(e.db, e.cid, e.uid)
+    e.db.commit()
+    e.gh.calls.clear()
+    with monkeypatch.context() as m:
+        if why == "hold":
+            m.setattr(service_hold, "service_hold", lambda *a, **kw: "suspended")
+        else:
+            e.gh.fail = [("GET", r"/pulls/2$", 502)]
+        assert e.sweep(minutes=5).mark is not None and e.gh.writes() == []
+    e.gh.fail = []
+    assert e.sweep(hours=1).mark is None and e.gh.prs[2]["state"] == "closed"
+
+
 @pytest.mark.parametrize("what", ["hold", "restore", "channel", "access"])
 def test_nothing_is_written_while_the_project_is_stopped(e, monkeypatch, what):
     e.article()
@@ -597,12 +681,14 @@ def test_the_site_does_not_serve_the_file_for_two_days(e):
 # ---------- состав ----------
 
 def test_what_goes_into_the_feed(e):
-    ids = [e.article("s-%d" % i) for i in range(5)]
+    ids = [e.article("s-%d" % i) for i in range(6)]
     assert e.view()["state"] == "offer"
     e.db.execute(update(Article).where(Article.id == ids[0]).values(withdrawn_at=now()))
     e.db.execute(update(Article).where(Article.id == ids[1]).values(segment="Клиники"))
     e.db.execute(update(Publication).where(Publication.article_id == ids[2]).values(last_reason="owner_edited"))
     e.db.execute(update(Article).where(Article.id == ids[3]).values(html="<p>подменили</p>"))
+    pictures = '<p>Схема.</p><img src="%splan.png" alt="План">' % SCHEME
+    e.db.execute(update(Article).where(Article.id == ids[5]).values(html=pictures, html_sha256=sha256_text(pictures)))
     e.db.execute(update(Publication).where(Publication.article_id == ids[4]).values(
         feed_call_text="Больше на acme.example"))
     e.db.commit()

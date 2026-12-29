@@ -191,14 +191,15 @@ def build(db: Session, client_id, where: Place, *, empty: bool) -> bytes:
     rows = db.execute(
         select(Article, Publication).join(Publication, Publication.article_id == Article.id)
         .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
-               Publication.mode == "auto", Publication.status == "published", Publication.published_at.is_not(None),
+               Publication.mode == "auto", Publication.status == "published",
                Publication.target == fit_target(repo_target(where.repo, where.fmt.dir)))
         .order_by(Publication.published_at, Article.slug)).all()
     items = []
     for n, (art, pub) in enumerate(rows):  # номер считаем и у снятых: картинка вышедшей статьи не меняется
         # страница под отрасль это предложение; с картинками из каталога статьи адрес решает сборка сайта; у вышедшей с
         # правками владельца согласованный текст уже не тот, что на сайте
-        if art.withdrawn_at is None and not art.segment and art.approved_sha256 == art.content_sha256 \
+        if pub.published_at is not None and art.withdrawn_at is None and not art.segment \
+                and art.approved_sha256 == art.content_sha256 \
                 and pub.last_reason not in ("owner_edited", "version_unchecked") and SCHEME not in art.html \
                 and sha256_text(art.html) == art.html_sha256:
             items.append(dzen_text.Item(

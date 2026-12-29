@@ -65,7 +65,7 @@ OUR_ERRORS = frozenset({"bad_id", "bad_counter", "bad_metric", "bad_period", "ba
 # причина отказа отчета для строки итога (Issue #875): «bad_response» один на отказ запроса и на расхождение чисел.
 # Только эти коды и без значений; в базу и на экран идет по-прежнему основной код
 WHY = frozenset({"http_bad_request", "http_other", "shape", "no_totals", "totals_less", "totals_more", "fraction",
-                 "negative", "above_site"})
+                 "negative", "above_site", "goals"})  # goals: непонятен ответ о целях, до отчета
 
 
 class ReportError(RuntimeError):
@@ -202,7 +202,12 @@ def fetch_metrika(api, token: str, counter: int, pages: list, first: date, last:
     count_goals = False
     if ids:
         budget.check()
-        present = {g["id"] for g in api.metrika_goals(token, counter)}
+        try:
+            present = {g["id"] for g in api.metrika_goals(token, counter)}
+        except ya.ApiError as e:
+            if e.code != "bad_response":
+                raise
+            raise ya.ApiError("bad_response", detail="goals") from None
         count_goals = all(i in present for i in ids)
     metrics = ["ym:s:visits"] + (["ym:s:goal%dreaches" % i for i in ids] if count_goals else [])
     keys = by_key(pages)

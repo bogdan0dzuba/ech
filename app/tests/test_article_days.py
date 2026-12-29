@@ -5,11 +5,12 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from test_article_contribution import COUNTER, LAST, SITE, TODAY, FakeGoogle, FakeMetrika, H, setup
 from test_article_results import published
 from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
 
+from echo_api import article_contribution as ac
 from echo_api import article_days as ad
 from echo_api import connections as conns
 from echo_api import lead_goals
@@ -244,6 +245,22 @@ def test_failure_keeps_other_days_and_waits_min_gap(web, db, gw, genv, ggw, fg, 
     collect(cid, gw, fg, fm)
     assert all(call[0] != LAST for call in fm.calls[n:])  # после сбоя день не перечитывается раньше MIN_GAP
     assert view(db, cid, LAST - timedelta(days=1), LAST)["metrika"]["reason"] == "error"
+
+
+def test_refused_day_says_why(web, db, gw, genv, ggw, fg, fm):  # noqa: F811
+    from echo_api import yandex_api as ya
+    cid, a, b = setup(web, db, ggw)
+    fm.rows = [("https://example.ru/blog/a/", 3, {})]
+    fm.totals = [9.0]  # строк меньше итога
+    fm.errors = [ya.ApiError("unavailable")]  # первый день падает без подробности
+    c = collect(cid, gw, fg, fm)
+    assert c["metrika_day_why_totals_less"] >= 1 and c["day_failed_bad_response"] == c["metrika_day_why_totals_less"], c
+    assert not c["google_day_why_totals_less"], c
+    fg.errors = [ac.ReportError("bad_response", "above_site")]
+    db.execute(delete(ArticleDay).where(ArticleDay.client_id == cid))
+    db.commit()
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["google_day_why_above_site"] == 1, c
 
 
 def test_prune_without_articles(web, db, gw, genv, ggw, fg, fm):  # noqa: F811

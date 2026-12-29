@@ -815,7 +815,8 @@ class YandexApi:
         params = {"ids": cid, "dimensions": METRIKA_LANDING_DIMENSION, "metrics": ",".join(metrics),
                   "filters": METRIKA_ORGANIC, "date1": date_from.isoformat(), "date2": date_to.isoformat(),
                   "accuracy": "full", "offset": offset, "limit": METRIKA_LANDING_LIMIT,
-                  # визит без адреса страницы входа тоже строка: иначе сумма строк меньше итога и отчет не принять
+                  # визит без адреса страницы входа тоже строка. Предположение, что без этого сумма строк меньше итога,
+                  # на живом счетчике не проверено (у отчета по ссылающейся странице не сходилось и так, решение 788)
                   "include_undefined": "true",
                   "sort": METRIKA_LANDING_DIMENSION}  # порядок строк между страницами не плавает (Issue #773)
         data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))

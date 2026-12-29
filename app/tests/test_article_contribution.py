@@ -532,6 +532,30 @@ def test_refused_request_says_why_and_unknown_detail_stays_out(web, db, gw, genv
     assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in c), c
 
 
+def test_unclear_goals_answer_is_told_apart_from_the_report(web, db, gw, genv, ggw, fg, fm,  # noqa: F811
+                                                            started_on, monkeypatch):
+    cid, a, b = setup(web, db, ggw)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    lead_goals.save(site, [7])
+    site.lead_goals_counter = COUNTER
+    db.commit()
+
+    def unclear(*args):
+        raise ya.ApiError("bad_response")
+
+    monkeypatch.setattr(fm, "metrika_goals", unclear)
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["metrika_why_goals"] == 2 and c["metrika_failed_bad_response"] == 2 and not fm.calls, c
+
+    def limited(*args):
+        raise ya.ApiError("rate_limited")
+
+    monkeypatch.setattr(fm, "metrika_goals", limited)
+    age_failures(db, cid)
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["metrika_failed_rate_limited"] == 1 and not c["metrika_why_goals"], c  # другой отказ остается собой
+
+
 def test_too_many_report_pages_is_failure(web, db, gw, genv, ggw, fg, fm, started_on, monkeypatch):  # noqa: F811
     cid, a, b = setup(web, db, ggw)
     monkeypatch.setattr(ac, "MAX_REPORT_PAGES", 2)

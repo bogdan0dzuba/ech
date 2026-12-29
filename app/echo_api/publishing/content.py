@@ -167,13 +167,17 @@ def site_started(db, article_id) -> bool:
     return _started(_pub(db, article_id, "site"))
 
 
-# ссылка статьи на страницу своего сайта, которой нет (решение __PR__): статья ждет, затем ее отдают человеку
+# ссылка статьи на страницу своего сайта, которой нет (решение 1951): статья ждет, затем ее отдают человеку
 DEAD_LINK, DEAD_LINK_STOP = "dead_link", "dead_link_stop"
 
 
+def _link_stands(pub: Publication | None) -> bool:
+    return pub is not None and (pub.last_reason or "").split(": ", 1)[0] in (DEAD_LINK, DEAD_LINK_STOP)
+
+
 def forget_dead_link(pub: Publication | None) -> None:
-    """Текст статьи сменился: прежняя мертвая ссылка его не держит, повтор человеком не нужен. Начатую не трогаем."""
-    if pub is None or _started(pub) or (pub.last_reason or "").split(": ", 1)[0] not in (DEAD_LINK, DEAD_LINK_STOP):
+    """Файл статьи сменился: прежняя мертвая ссылка его не держит, повтор человеком не нужен. Начатую не трогаем."""
+    if pub is None or _started(pub) or not _link_stands(pub):
         return
     pub.status, pub.last_reason, pub.not_before = "pending", "", None
     pub.page_checks, pub.needs_human, pub.alert_pending = 0, False, False
@@ -317,11 +321,12 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
 
 def _kept_by_client(db: Session, art: Article, item, now: datetime) -> bool:
     """Файл из репозитория не заменяет текст, который переделал клиент. Статью сняли, клиент попросил правки у нас
-    или сменились цены: новую версию берем, прежняя правка клиента устарела (в версиях она остается)."""
+    или сменились цены: новую версию берем, прежняя правка клиента устарела (в версиях она остается). То же, когда статья
+    стоит из-за мертвой ссылки: сам клиент ссылку убрать не может (rewrite_site.problems)."""
     if art.source_sha256 is None or art.withdrawn_at is not None or art.status not in ("in_review", "approved"):
         return False
     if art.source_sha256 != item.content_sha256:
-        if prices.changed(db, art):
+        if prices.changed(db, art) or _link_stands(_pub(db, art.id, "site")):
             return False
         art.source_sha256, art.publish_after = item.content_sha256, item.publish_after
         audit(db, art.client_id, "article_kept_by_client", role="system", object_id=art.id, now=now,

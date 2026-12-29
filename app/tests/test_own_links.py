@@ -1,4 +1,4 @@
-"""Ссылка статьи на страницу своего сайта, которой нет (решение __PR__): статья не уходит, пока страница не откроется,
+"""Ссылка статьи на страницу своего сайта, которой нет (решение 1951): статья не уходит, пока страница не откроется,
 а в список страниц для автора снятая страница не попадает."""
 import uuid
 from datetime import timedelta
@@ -145,6 +145,7 @@ def test_team_is_told_once_from_the_second_check(db):
         go(s)
     assert len(s.alerts) == 1
     assert "ссылается на страницу сайта, которой нет" in s.alerts[0] and GONE in s.alerts[0]
+    assert "dead_link" not in s.alerts[0]  # человеку адрес страницы, а не код
 
 
 def test_dead_link_ends_with_a_person(db, monkeypatch):
@@ -222,12 +223,39 @@ def test_new_text_does_not_wait_for_the_old_link(db, stopped):
     assert pub(db, s.aid).status == "published"
 
 
-def test_text_rewritten_by_the_client_does_not_wait_either(db):
+def rewritten(db, s):
+    """Клиент переделал текст, ссылка та же: убрать ее ему не дает rewrite_site.problems."""
+    art = db.get(Article, s.aid, populate_existing=True)
+    rewrite_site._put(db, art, "site", "# %s\n\nТекст клиента, [ссылка](%s)" % (art.title, GONE), s.clock())
+    db.commit()
+    approve(db, s.cid, s.aid, now=s.clock())
+
+
+def test_client_edit_with_the_same_link_does_not_restart_the_week(db):
     s = stand(db)
     go(s)
-    rewrite_site._put(db, db.get(Article, s.aid), "site", rewrite_site.text_of(db.get(Article, s.aid)), s.clock())
-    db.commit()
-    assert (pub(db, s.aid).last_reason, pub(db, s.aid).not_before) == ("", None)
+    s.clock.t += timedelta(days=5)
+    rewritten(db, s)
+    go(s)
+    assert pub(db, s.aid).last_reason.startswith(WAITS)
+    s.clock.t += timedelta(days=3)
+    go(s)
+    assert pub(db, s.aid).status == "failed"
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_new_file_frees_the_article_that_the_client_rewrote(db, stopped):
+    s = stand(db)
+    rewritten(db, s)
+    go(s)
+    s.clock.t += timedelta(days=8 if stopped else 1)
+    go(s)
+    assert pub(db, s.aid).status == ("failed" if stopped else "pending")
+    assert imp(db, s.cid, body=LINK % GONE, now=s.clock()).status == "unchanged"  # прежний файл правку не затирает
+    assert imp(db, s.cid, body="Без ссылки", now=s.clock()).status == "updated"
+    approve(db, s.cid, s.aid, now=s.clock())
+    go(s)
+    assert pub(db, s.aid).status == "published"
 
 
 def test_new_text_leaves_other_reasons_alone(db):

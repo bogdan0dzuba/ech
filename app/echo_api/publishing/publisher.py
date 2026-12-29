@@ -113,7 +113,7 @@ RECONCILE_DELAY = timedelta(seconds=RECONCILE_MIN_DELAY)
 RECONCILE_BACKOFF = timedelta(minutes=30)
 PAGE_RETRY = timedelta(hours=1)
 MAX_PAGE_CHECKS = 24  # проверок страницы статьи раз в час днем (publish_pace.send_time) до failed с оповещением
-# ссылка статьи на страницу своего сайта, которой нет (решение __PR__): статья ждет, пока страница откроется
+# ссылка статьи на страницу своего сайта, которой нет (решение 1951): статья ждет, пока страница откроется
 LINK_RETRY = timedelta(hours=3)
 LINK_MAX = timedelta(days=7)  # ждет дольше: failed, решает человек
 MAX_ATTEMPTS = 3          # попыток всего на строку до failed (первая и два повтора после NotSent)
@@ -923,7 +923,7 @@ class Publisher:
         return bool(self._page_ok(url))
 
     def _dead_own_link(self, c) -> str:
-        """Страница своего сайта, на которую ведет статья и которой нет (решение __PR__), или пусто."""
+        """Страница своего сайта, на которую ведет статья и которой нет (решение 1951), или пусто."""
         dead = self._ask_own_links(c)
         if not dead:  # ждать больше нечего: недоставленное оповещение о ссылке стало бы рассказом о сбое, которого не было
             with self._sessions() as db, db.begin():
@@ -1837,7 +1837,8 @@ class Publisher:
         fails_in_row = 0
         for (pub_id, client_id, status, reason, channel, client_slug, article_slug, auto_retries, attempt_id, since,
              tries, site_url) in rows:
-            code = (reason or "").split(": ", 1)[0]  # у dead_link после кода стоит адрес страницы
+            code, _, page = (reason or "").partition(": ")  # у dead_link после кода стоит адрес страницы
+            where = ("Страница", page.split(" ")[-1]) if code in (DEAD_LINK, DEAD_LINK_STOP) else ("Причина", reason or "нет данных")
             if status == "awaiting" or code in AWAITING_ALERTS:
                 what = AWAITING_ALERTS.get(code, "ждет слияния PR в репозитории сайта")
             elif status == "unknown":
@@ -1858,7 +1859,7 @@ class Publisher:
             else:
                 what = status
             message = publication_alert(client_id, alert_sites.site_name(site_url, client_slug), article_slug, channel,
-                                        what, ("Причина", reason or "нет данных"))
+                                        what, where)
             now = self._clock()
             if not self._safe_notify(message):
                 fails_in_row += 1

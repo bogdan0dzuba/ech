@@ -426,7 +426,10 @@ def test_progress_names_whose_turn_the_format_is(web, db, remote, det, monkeypat
     formats: dict = {}  # по этому же словарю строка сайта («Мои сайты», «Клиенты») называет чужой ход
     assert publish_connection.states(db, [client.id], formats=formats) == {client.id: "team_pending"}
     assert formats == ({client.id: wait} if who == "client" else {})
-    assert [s["next"] for s in sites_overview.build(db, db.scalar(select(AppUser)))]
+    facts, plain = [], sites_overview._next
+    monkeypatch.setattr(sites_overview, "_next", lambda f, staff: facts.append(f["format"]) or plain(f, staff))
+    sites_overview.build(db, db.scalar(select(AppUser)))
+    assert facts == [formats.get(client.id)]
     step = seen()
     assert step["who"] == who and stall_words.todo("publish_channel", step["who"], step["code"]) == todo
     assert ("Подтвердите формат статьи" in step["text"]) is (who == "team")

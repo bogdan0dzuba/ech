@@ -63,7 +63,7 @@ export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
           <button type="button" className="btn sm" disabled={stop || at === list.length - 1} aria-label="Следующая картинка" onClick={() => go(1)}>→</button>
         </div>
       )}
-      {site && <p className="small muted">Ее увидят на странице статьи и в карточке ссылки во ВКонтакте и Threads.</p>}
+      {site && <p className="small muted">Ее увидят на странице статьи. ВКонтакте и Threads обычно показывают ее в карточке ссылки, Telegram возьмет ее, если у поста нет своей картинки.</p>}
       {shown && <p className="small muted" style={{ overflowWrap: "anywhere" }}>Описание: «{shown.ask}»</p>}
       {error && <Banner kind="crit">{error}</Banner>}
       {p.can_draw && (p.left === 0 ? <p className="small muted">Просьбы на этот месяц закончились. Новые появятся первого числа.</p> : (

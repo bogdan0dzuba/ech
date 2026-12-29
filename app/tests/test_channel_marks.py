@@ -1,12 +1,15 @@
 """Метки каналов в плане месяца (publishing/channel_marks.py) говорят то же, что карточка статьи."""
+from datetime import timedelta
+
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 from test_article_announcements_api import URL, decline
 from test_draft_rewrite import HEADERS, Chat, approve, ask, sample, var_of  # noqa: F401
+from test_publisher import T0
 from test_rewrite_site import SHORT, site  # noqa: F401
 
-from echo_api.models import Article, ChannelAutopost, Client, Publication, now
-from echo_api.publishing import channel_marks
+from echo_api.models import Article, AuditLog, ChannelAutopost, Client, Publication, now
+from echo_api.publishing import channel_marks, content, crosspost, rewrite
 
 
 def marks(db, client, aid, automatic=False):
@@ -32,18 +35,87 @@ def test_marks_follow_the_client(site, db):  # noqa: F811
     assert marks(db, client, aid)["site"] == "waits"
 
 
-@pytest.mark.parametrize("change,site_state,tg", [
-    ((Article, {"status": "rejected"}), None, None), ((Article, {"status": "revision_requested"}), None, None),
-    ((Article, {"source": "api"}), "waits", None), ((ChannelAutopost, {"enabled": False}), "waits", None),
-    ((ChannelAutopost, {"site_url": "https://staryi.ru"}), "waits", None),
-    ((Client, {"channel_daily_limit": 0}), "waits", None), ((Publication, {"maybe_posted": True}), "sent", "auto"),
-    ((Publication, {"status": "published"}), "out", None), ((Publication, {"status": "failed"}), "failed", None)])
-def test_mark_only_where_the_post_goes(sample, db, change, site_state, tg):  # noqa: F811
-    _, client, aid = sample
-    db.execute(update(change[0]).values(**change[1]))
+def of_card(db, client, aid) -> str | None:
+    """Метка поста Telegram, как ее прочел бы человек в карточке статьи."""
+    art = db.get(Article, aid, populate_existing=True)
+    cards = rewrite.attach(db, art, crosspost.for_article(db, art, now()), now())
+    a = next((x for x in cards if x["channel"] == "tg"), None)
+    if a is None or a["state"] in ("declined", "no_text"):
+        return None
+    if a["state"] == "planned":
+        return "auto" if not a["draft"]["edited"] else "approved" if a["draft"]["approved"] else "waits"
+    return {"published": "out", "failed": "failed"}.get(a["state"], "sent")
+
+
+OUT = {"status": "published", "url": "https://kuhni.ru/a/", "published_at": T0}
+
+
+@pytest.mark.parametrize("change,site_state,tg,mine", [
+    ([], "waits", "auto", "waits"), ([(Article, {"status": "rejected"})], None, None, None),
+    ([(Article, {"status": "revision_requested"})], None, None, None),
+    ([(Article, {"withdrawn_at": T0})], None, None, None), ([(Article, {"source": "api"})], "waits", None, None),
+    ([(ChannelAutopost, {"enabled": False})], "waits", None, None),
+    ([(ChannelAutopost, {"site_url": "https://staryi.ru"})], "waits", None, None),
+    ([(Client, {"channel_daily_limit": 0})], "waits", None, None),
+    ([(Publication, {"maybe_posted": True})], "sent", "auto", "waits"),
+    ([(Publication, {"status": "failed"})], "failed", "auto", "waits"),
+    # статья вышла: пост, который меняли, ждет «Утвердить» без срока, нетронутый живет неделю
+    ([(Publication, OUT)], "out", "auto", "waits"),
+    ([(Publication, {**OUT, "url": "https://chuzhoi.ru/a/"})], "out", None, None),
+    ([(Publication, {**OUT, "published_at": None})], "out", None, "waits"),
+    ([(ChannelAutopost, {"since": T0 - timedelta(days=60)}),
+      (Publication, {**OUT, "published_at": T0 - timedelta(days=20)})], "out", None, "waits")])
+def test_mark_says_what_the_card_says(sample, db, change, site_state, tg, mine):  # noqa: F811
+    web, client, aid = sample
+    limit = client.channel_daily_limit
+    for touched in (False, True):
+        if touched:
+            db.execute(update(Article).values(status="in_review", withdrawn_at=None, source="import"))
+            db.execute(update(ChannelAutopost).values(
+                enabled=True, site_url="https://kuhni.ru", since=now() - timedelta(days=1)))
+            db.execute(update(Client).values(channel_daily_limit=limit))
+            db.execute(update(Publication).values(status="awaiting", maybe_posted=False, url=None, published_at=None))
+            db.execute(update(Publication).values(status="pending"))
+            db.commit()
+            assert ask(web, aid, Chat()).status_code == 200
+        for table, values in change:
+            query = update(table)
+            db.execute((query.where(Publication.channel == "site") if table is Publication else query).values(
+                {k: now() if v is T0 else v for k, v in values.items()}))
+        db.commit()
+        got = marks(db, client, aid)
+        assert (got.get("site"), got.get("tg")) == (site_state, mine if touched else tg)
+        assert of_card(db, client, aid) == got.get("tg")
+
+
+@pytest.mark.parametrize("status,state", [("published", "out"), ("failed", "failed"), ("unknown", "sent")])
+def test_started_post(sample, db, status, state):  # noqa: F811
+    web, client, aid = sample
+    ask(web, aid, Chat())
+    db.execute(update(Publication).where(Publication.channel == "tg").values(status=status))
     db.commit()
-    got = marks(db, client, aid)
-    assert (got.get("site"), got.get("tg")) == (site_state, tg)
+    assert marks(db, client, aid)["tg"] == state == of_card(db, client, aid)
+
+
+def test_post_that_will_not_go_has_no_mark(sample, db):  # noqa: F811
+    web, client, aid = sample
+
+    def log(action, about=aid, channel="tg"):
+        content.audit(db, client.id, action, role="system", object_id=about, now=now(), channel=channel)
+        db.commit()
+        return marks(db, client, aid).get("tg"), of_card(db, client, aid)
+    assert log("announce_skipped", channel="vk") == ("auto", "auto")
+    assert log(content.PUBLISHED_FILE_REMOVED) == (None, None)
+    assert log(content.FILE_RETURNED) == ("auto", "auto")
+    assert log("announce_skipped") == (None, None)  # поста нет, и собрать его не вышло
+    assert ask(web, aid, Chat()).status_code == 409
+    db.query(AuditLog).filter(AuditLog.action == "announce_skipped").delete()
+    db.commit()
+    assert ask(web, aid, Chat()).status_code == 200
+    db.execute(update(Publication).where(Publication.channel == "tg").values(mode="manual"))
+    assert log("announce_skipped") == ("waits", "waits")  # свой пост уже есть
+    pub = db.scalar(select(Publication.id).where(Publication.channel == "tg"))
+    assert log("manual_text_shown", pub) == (None, None)  # текст выдан человеку, он мог его выложить
 
 
 def test_declined_post_has_no_mark(sample, db):  # noqa: F811

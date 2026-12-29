@@ -129,7 +129,7 @@ def progress(db: Session, client_id, cards: list, approved: bool, generation: di
     today = sp.today()
     bases = {gen.translit(c.get("query") or "") for c in (all_cards if all_cards is not None else cards)}
     own = [gen.translit(c.get("query") or "") for c in cards]
-    found = [_match(base, articles, frozenset(bases - {base})) if c.get("decision") == "new" else None
+    found = [_match(base, list(articles), frozenset(bases - {base})) if c.get("decision") == "new" else None
              for c, base in zip(cards, own, strict=True)]
     marks = channel_marks.of(db, client_id, [a.id for a in found if a is not None], automatic, now())
     out = []

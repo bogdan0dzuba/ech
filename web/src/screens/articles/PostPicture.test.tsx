@@ -98,7 +98,7 @@ describe("картинка поста по описанию", () => {
   it("картинка статьи: ставится во вкладке «Сайт», статья ждет «Утвердить», пост Telegram прежний", async () => {
     setup({ channel: "site" });
     const el = await block();
-    expect(within(el).getByText(/в карточке ссылки во ВКонтакте и Threads/)).toBeTruthy();
+    expect(within(el).getByText(/обычно показывают ее в карточке ссылки/)).toBeTruthy();
     await draw(el, "Чертеж склада");
     expect(await within(el).findByAltText("Картинка по описанию: Чертеж склада", {}, { timeout: 3000 })).toBeTruthy();
     expect(screen.getByText(/Статью меняли. Без «Утвердить» она не выйдет/)).toBeTruthy();

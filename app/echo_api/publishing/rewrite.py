@@ -122,7 +122,8 @@ class Kind:
     """Чем отличается черновик поста от статьи на сайте (rewrite_site.py)."""
     planned: Callable  # (db, art, channel, now) -> данные черновика или RewriteError
     current: Callable  # (db, art, channel) -> нынешний текст
-    request: Callable  # (db, art, channel, просьба, текст с метками, данные, бриф, метки) -> (сообщения, наибольшая длина)
+    # (art, channel, просьба, текст, данные, бриф, метки) -> (сообщения, наибольшая длина, черновик с метками) или Leak
+    request: Callable
     check: Callable  # (ответ нейросети, job) -> (текст, приглашение, коды нарушений)
     fits: Callable  # (db, art, channel, текст) -> bool
     put: Callable  # (db, art, channel, текст, now)
@@ -293,16 +294,15 @@ def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.P
     item = kind.planned(db, art, channel, now)
     names = labels.Labels()
     wish, _ = clean_ask(ask, names)
-    spent, asks = admit(db, art.client_id, now)
     body = kind.current(db, art, channel)
     if body is None:
         raise RewriteError("not_decidable")
     company, banned = _brief(db, art.client_id, names)
     try:
-        draft = names.hide(body)
+        messages, longest, draft = kind.request(art, channel, wish, body, item, company, names)
     except labels.Leak:
         raise RewriteError("rewrite_private") from None
-    messages, longest = kind.request(db, art, channel, wish, draft, item, company, names)
+    spent, asks = admit(db, art.client_id, now)
     # второй запрос длиннее первого на прежний ответ и список замечаний
     quote = price.quote(sum(len(m["content"]) for m in messages) + 2 * kind.max_tokens + 2000, kind.max_tokens)
     tries = min(TRIES, (CLIENT_MONTH_KOP - spent) // quote)
@@ -338,40 +338,35 @@ def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
     return Outcome(None, "", error, cost)
 
 
-def _request(db: Session, art: Article, channel: str, wish: str, draft: str, item: dict, company: str,
-             names: labels.Labels) -> tuple[list, int]:
-    size = utf16(names.restore(draft) or draft)
-    longest = LONG_LEN if channel == "tg" and (item["to_dzen"] or size > LIMITS["tg"]) else LIMITS[channel] - 100
+def _request(art: Article, channel: str, wish: str, body: str, item: dict, company: str,
+             names: labels.Labels) -> tuple[list, int, str]:
+    longest = LONG_LEN if channel == "tg" and (item["to_dzen"] or utf16(body) > LIMITS["tg"]) else LIMITS[channel] - 100
+    draft = names.hide(body)
     source = names.hide_lines("Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip()[:14_000]))
-    parts = [source, "Бриф компании:\n" + company if company else "", "Черновик поста:\n" + draft, "Просьба клиента:\n" + wish]
+    parts = [source, "Бриф компании:\n" + company if company else "", "Черновик поста:\n" + draft,
+             "Просьба клиента:\n" + wish]
     return [{"role": "system", "content": _system(channel, longest)},
-            {"role": "user", "content": "\n\n".join(p for p in parts if p)}], longest
+            {"role": "user", "content": "\n\n".join(p for p in parts if p)}], longest, draft
 
 
-def unhide(text: str, job: Job) -> tuple[str | None, str]:
-    """Личные данные возвращаются на место меток уже здесь, на нашем сервере. (текст, "") или (None, что не так)."""
-    if labels.Labels.private(text) - job.allowed:
-        return None, "personal"
-    body = job.names.restore(text)
-    if body is None:
-        return None, "labels"
-    body = body.translate(_YO)
-    # полное имя, телефон или адрес, которых не было в черновике: придуманные или сложенные из двух меток, «ИМЯ1 ИМЯ2»
-    if labels.Labels.found(body.replace(ARTICLE_URL_MARK, " "), job.old + "\n" + job.old.translate(_YO)):
-        return None, "personal"
-    return body, ""
-
-
-def _check(text: str, job: Job) -> tuple[str | None, str, list[str]]:
+def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
+    """(текст, приглашение, нарушения). Личные данные возвращаются на место меток уже здесь, на нашем сервере."""
     body, invite = _parse(text)
     if body is None:
         return None, "", ["format"]
-    body, wrong = unhide(body, job)
+    if too_long(body, job):
+        return None, "", ["length"]
+    if labels.Labels.private(body) - job.allowed:
+        return None, "", ["personal"]
+    body = job.names.restore(body)
     # полное имя, телефон или адрес в приглашении: метку не раскрываем, _invite ее не примет, а сам пост останется
     said = invite if labels.Labels.private(invite) else job.names.restore(invite)
     if body is None or said is None:
-        return None, "", [wrong or "labels"]
-    invite = said.translate(_YO)
+        return None, "", ["labels"]
+    body, invite = body.translate(_YO), said.translate(_YO)
+    # полное имя, телефон или адрес, которых не было в черновике: придуманные или сложенные из двух меток, «ИМЯ1 ИМЯ2»
+    if labels.Labels.found(body.replace(ARTICLE_URL_MARK, " "), job.old):
+        return None, "", ["personal"]
     return body, invite, problems(body, invite, job)
 
 
@@ -464,8 +459,6 @@ def problems(body: str, invite: str, job: Job) -> list[str]:
     """Что в новом тексте не так (коды WORDS). Слова, которые уже были в черновике, не нарушение: их приняли раньше."""
     out = []
     plain = body.replace("**", "")
-    if too_long(body, job):
-        return ["length"]
     rest = body.replace(ARTICLE_URL_MARK, " ")
     if hidden_symbols(body) or _said(_HASHTAG, rest) - _said(_HASHTAG, job.old):
         out.append("format")
@@ -611,7 +604,11 @@ def choose(db: Session, art: Article, channel: str, version_id: str, *, user_id,
           channel=channel)
 
 
-POST = Kind(_planned, lambda db, art, channel: crosspost.draft_body(db, art, channel), _request, _check, _fits, _put, MAX_TOKENS)
+def _current(db: Session, art: Article, channel: str) -> str | None:
+    return crosspost.draft_body(db, art, channel)
+
+
+POST = Kind(_planned, _current, _request, _answer, _fits, _put, MAX_TOKENS)
 KINDS: dict[str, Kind] = {}  # канал -> Kind, если это не пост (rewrite_site.py)
 
 

@@ -2,7 +2,7 @@
 
 Просьбы, деньги и удержание поста общие с переделкой текста (rewrite.py): start до запроса, run без базы, finish после.
 - Картинка меняется вместе с версией поста (marker.post_sha): без «Утвердить» пост не выйдет, текст остается прежним.
-- Картинок две: у поста Telegram (Дзен идет вслед за ним) и у статьи (`site`). ВКонтакте и Threads показывают картинку
+- Картинок две: у поста Telegram (Дзен идет вслед за ним) и у статьи (`site`). ВКонтакте и Threads обычно показывают картинку
   страницы, то есть вторую. Она становится обложкой записи (article_media, роль cover), и статья снова ждет «Утвердить».
 - Статье рисуем, только если она выходит на WordPress: остальные площадки статью с картинкой не примут (publisher.py).
 - Платно: свой выключатель `draft_picture.on`. Включить его можно, только когда каталог шлюза назвал цену картинки.
@@ -145,6 +145,7 @@ def fit(raw: bytes) -> bytes | None:
                 if min(image.size) < MIN_SIDE or image.width * image.height > MAX_PIXELS:
                     return None
                 ready = ImageOps.fit(image.convert("RGB"), SIZE, Picture.Resampling.LANCZOS)
+                ready.info.clear()  # примечание исходного файла Pillow переписал бы в наш
     except (OSError, ValueError, SyntaxError, Picture.DecompressionBombError, Picture.DecompressionBombWarning):
         return None
     if all(ready.getchannel(i).getextrema()[0] == ready.getchannel(i).getextrema()[1] for i in range(3)):
@@ -276,9 +277,10 @@ def find(db: Session, art: Article, picture_id: str, channel: str | None = None)
         wanted = uuid.UUID(picture_id)
     except ValueError:
         return None
-    return db.scalar(select(DraftPicture).where(
+    row = db.scalar(select(DraftPicture).where(
         DraftPicture.id == wanted, DraftPicture.article_id == art.id, DraftPicture.client_id == art.client_id,
-        DraftPicture.channel == channel if channel else True, DraftPicture.status == "done"))
+        DraftPicture.status == "done"))
+    return row if row is None or channel in (None, row.channel) else None
 
 
 def original(db: Session, art: Article) -> bytes | None:

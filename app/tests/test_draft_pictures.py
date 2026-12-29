@@ -255,8 +255,9 @@ def test_metadata_of_the_model_is_dropped():
     img, out = Picture.open(io.BytesIO(drawing())), io.BytesIO()
     exif = Picture.Exif()
     exif[0x010E] = "секрет"
-    img.save(out, "JPEG", exif=exif)
-    assert not Picture.open(io.BytesIO(pictures.fit(out.getvalue()))).getexif()
+    img.save(out, "JPEG", exif=exif, comment="секрет")
+    ready = Picture.open(io.BytesIO(pictures.fit(out.getvalue())))
+    assert not ready.getexif() and "comment" not in ready.info
 
 
 def test_post_sent_while_drawing_keeps_its_picture(post, db):

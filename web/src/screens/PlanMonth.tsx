@@ -265,6 +265,7 @@ export default function PlanMonth({ data, owner, act, busy, held = false, onChan
   const [params, setParams] = useSearchParams();
   const pane = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const first = useRef<string | null>(null); // открытая сама тема остается открытой и после «Утвердить»
   const asked = params.get("topic");
   // на телефоне список закрыт темой: чтение и клавиатура продолжаются с нее, а не с начала страницы
   useEffect(() => { if (asked && list.current && getComputedStyle(list.current).display === "none") pane.current?.focus(); }, [asked]);
@@ -278,8 +279,9 @@ export default function PlanMonth({ data, owner, act, busy, held = false, onChan
   const reserve = (plan?.reserve ?? []).map((k) => byKey.get(k)).filter((t): t is StrategyTopic => !!t);
   const canSwap = owner && !!plan?.swap && reserve.length > 0;
   const chosen = topics.find((t) => t.key === asked);
-  const shown = chosen ?? topics.find((t) => waitsClient(items.get(t.key)) && !t.vetoed_now)
+  const shown = chosen ?? topics.find((t) => t.key === first.current) ?? topics.find((t) => waitsClient(items.get(t.key)) && !t.vetoed_now)
     ?? topics.find((t) => items.get(t.key)?.stage !== "published" && !t.vetoed_now) ?? topics[0];
+  first.current = shown?.key ?? null;
   // первый выбор остается в истории: на телефоне «Назад» возвращает к списку
   const go = (key: string | null) => setParams((p) => {
     if (key) p.set("topic", key); else p.delete("topic");

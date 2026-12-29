@@ -3835,7 +3835,7 @@ export interface StrategyPlanItem {
   /** Где стоит текст каждого канала. Канала, куда статья не пойдет, здесь нет. */
   channels?: PlanChannel[];
 }
-/** out вышло, approved клиент утвердил, waits ждет «Утвердить», auto утверждать не нужно, sent отправлено и ждем итога, failed не вышло. */
+/** out вышло, approved текст утвержден (пост клиентом, статья еще и системой), waits ждет «Утвердить», auto утверждать не нужно, sent отправлено и ждем итога, failed не вышло. */
 export type PlanChannelState = "out" | "approved" | "waits" | "auto" | "sent" | "failed";
 export interface PlanChannel {
   channel: string;

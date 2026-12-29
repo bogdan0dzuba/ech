@@ -336,18 +336,30 @@ describe("план месяца со статьями", () => {
     expect(within(pane).queryByRole("link", { name: "К списку" })).toBeNull(); // заголовок один, у плана
   });
 
-  it("переделали и утвердили пост прямо в плане: метка канала в списке меняется сама", async () => {
-    await demo();
+  it("переделали и утвердили пост прямо в плане: метка меняется сама, открытая тема остается, хотя ждет уже другая", async () => {
+    // клиент ждет и у второй темы, а у первой после «Утвердить» ничего не ждет
+    const api = await demo();
+    const real = api.getStrategy;
+    api.getStrategy = async () => {
+      const s = await real();
+      for (const i of s.strategy!.plan!.items) {
+        i.needs_client = i.key !== first;
+        i.channels = i.channels?.map((c) => i.key === first && c.channel === "site" ? { ...c, state: "approved" } : c);
+      }
+      return s;
+    };
     const pane = screen.getByTestId("plan-topic");
     await userEvent.click(await within(pane).findByRole("tab", { name: /^Telegram/ }));
     const panel = within(pane).getByRole("tabpanel");
     await userEvent.type(within(panel).getByLabelText("Что изменить в тексте"), "Короче");
     await userEvent.click(within(panel).getByRole("button", { name: "Переделать текст" }));
-    await waitFor(() => expect(row(first).textContent).toContain("Ждет «Утвердить»: Сайт, Telegram и Дзен"), { timeout: 3000 });
+    await waitFor(() => expect(row(first).textContent).toContain("Ждет «Утвердить»: Telegram и Дзен"), { timeout: 3000 });
     expect(within(pane).getByRole("tab", { name: /^Telegram/ }).getAttribute("aria-selected")).toBe("true"); // место не потеряно
     await userEvent.click(within(panel).getByRole("button", { name: "Утвердить" }));
-    await waitFor(() => expect(row(first).textContent).toContain("Утверждено: Telegram и Дзен"), { timeout: 3000 });
-    expect(row(first).textContent).toContain("Ждет «Утвердить»: Сайт");
+    await waitFor(() => expect(row(first).textContent).toContain("Утверждено: Сайт, Telegram и Дзен"), { timeout: 3000 });
+    expect(row(first).textContent).not.toContain("Ждет «Утвердить»");
+    expect(within(row(first)).getByRole("button").getAttribute("aria-current")).toBe("true");
+    expect(pane.textContent).toContain("Как посчитать воздухообмен");
   });
 
   it("другая тема: своя статья, канал сброшен, адрес запоминает выбор; на телефоне «К плану» возвращает список", async () => {

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { postPage, readAlso } from '../lib/blog.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtures = join(root, 'test', 'fixtures', 'blog');
@@ -64,6 +65,8 @@ test('сайт открыт для поиска, карта сайта толь�
     for (const u of urls) assert.match(robots(dir, `${u}index.html`), /^index, follow/, u);
     for (const u of ['kabinet/index.html', '404.html']) assert.match(robots(dir, u), /^noindex/, u);
     assert.match(read(dir, 'demo/index.html'), /noindex/);
+    assert.match(read(dir, 'demo/index.html'), /<meta name="description" content="[^"]{50,300}"/);
+    assert.match(read(dir, 'demo/index.html'), /<link rel="canonical" href="https:\/\/echo-ai\.tech\/demo\/"/);
     assert.ok(!urls.includes('kabinet/') && !urls.includes('demo/'));
   }
   const closed = build({ SITE_INDEX: '0' }).out;
@@ -253,8 +256,8 @@ test('«Читайте также»: на каждую статью ведет �
     for (let i = 0; i < n; i += 1) writeFileSync(join(dir, `0${i}-p${i}.md`), `---\ntitle: "Заголовок статьи номер ${i} нужной длины для проверки правила"\ndescription: "Описание."\ndate: 2026-12-0${i + 1}\nstatus: published\n---\nТекст.\n`);
     const { out: o } = build({}, dir);
     return Array.from({ length: n }, (_, i) => {
-      const nav = read(o, `blog/p${i}/index.html`).match(/<nav aria-labelledby="echo_read_also">[\s\S]*?<\/nav>/)?.[0] ?? '';
-      return [...nav.matchAll(/href="\/blog\/(p\d)\/"/g)].map((m) => m[1]);
+      const nav = read(o, `blog/p${i}/index.html`).match(/<nav aria-labelledby="echo_read_also">[\s\S]*?<\/nav>/)?.[0];
+      return nav && [...nav.matchAll(/href="\/blog\/(p\d)\/"/g)].map((m) => m[1]);
     });
   };
   const seven = posts(7);
@@ -264,7 +267,37 @@ test('«Читайте также»: на каждую статью ведет �
     assert.equal(seven.flat().filter((x) => x === `p${i}`).length, 4);
   });
   assert.deepEqual(posts(2), [['p1'], ['p0']]);
-  assert.deepEqual(posts(1), [[]]); // одна статья: пустого раздела нет
+  assert.deepEqual(posts(1), [undefined]); // одна статья: пустого раздела нет
+});
+
+test('«Читайте также» подбирает по теме, ссылок на каждую статью поровну и в большом блоге', () => {
+  const topics = ['робот заходы журнал сервера', 'подрядчик договор приемка работ', 'карта страниц индексация адресов', 'вопросы продавцов покупатель', 'разметка организации поля'];
+  const posts = Array.from({ length: 60 }, (_, i) => ({ slug: `p${i}`, title: `Сайт ${topics[i % 5]}`, description: `Статья ${i}` }));
+  const all = readAlso(posts);
+  let same = 0;
+  const into = Object.fromEntries(posts.map((p) => [p.slug, 0]));
+  all.forEach((to, i) => {
+    assert.equal(new Set(to).size, 4);
+    assert.ok(!to.includes(posts[i]));
+    for (const p of to) { into[p.slug] += 1; same += p.title === posts[i].title; }
+  });
+  assert.ok(same >= 240 * 0.9, `на свою тему ${same} ссылок из 240`); // круг по списку дал бы ноль
+  assert.deepEqual([...new Set(Object.values(into))], [4]);
+  assert.deepEqual(readAlso(posts).flat().map((p) => p.slug), all.flat().map((p) => p.slug)); // сборка повторяется
+  assert.deepEqual(readAlso([]), []);
+});
+
+test('после статьи один следующий шаг: аудит и кейс, без повтора того, что уже есть в тексте', () => {
+  const side = (content) => {
+    const page = String(postPage({ slug: 'a', title: 'А', description: 'Б', date: '2026-12-01', updated: '2026-12-01', dateRu: '', updatedRu: '', words: 1, content }).body);
+    assert.ok(page.indexOf('echo_next_step') === -1 || page.indexOf('echo_next_step') > page.indexOf('echo_article'));
+    return page.match(/<aside[\s\S]*<\/aside>/)?.[0] ?? '';
+  };
+  assert.match(side('<p>Текст</p>'), /href="\/#audit"[\s\S]*href="\/kejs\/lida\/"/);
+  for (const url of ['/#audit', 'https://echo-ai.tech/#audit']) assert.ok(!side(`<a href="${url}">х</a>`).includes('#audit'));
+  for (const url of ['/', 'https://echo-ai.tech/', 'https://echo-ai.tech/kontakty/']) assert.ok(side(`<a href="${url}">х</a>`).includes('#audit'));
+  assert.equal(side('<a href="/#audit">х</a> <a href="https://echo-ai.tech/kejs/lida/">х</a>'), '');
+  assert.match(read(out, 'index.html'), /id="audit"/); // якорь, на который ведет кнопка
 });
 
 test('robots.txt: Sitemap только при открытой индексации', () => {
@@ -401,11 +434,13 @@ test('Вебвизор: ключ отчета аудита не попадает
   const k = read(out, 'kontakty/index.html');
   assert.ok(!/сайт данные не собирает|персональных данных/.test(k.match(/<main id="main">.*<\/main>/s)[0]));
   const priv = read(out, 'politika-konfidencialnosti/index.html');
-  assert.match(priv, /Редакция от 28\.12\.2026/);
+  assert.match(priv, /Редакция от 29\.12\.2026/);
   assert.match(priv, /Яндекс Метрика<\/b> \(с Вебвизором\)/);
   assert.match(priv, /Данные получает Яндекс/);
+  // решение 1853: передача фраз из запросов Вебмастера названа до ее включения
+  assert.match(priv, /общие фразы об услугах, отобранные из поисковых запросов/);
   assert.match(priv, /кроме данных Яндекс Метрики: их хранит Яндекс/);
-  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-28</);
+  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-29</);
   // счетчик отключен: ни политика, ни контакты о Метрике не говорят
   const offDir = build({ METRIKA_ID: 'off' }).out;
   assert.ok(!/Метрик/.test(read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0]));

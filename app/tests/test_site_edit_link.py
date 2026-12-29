@@ -8,6 +8,7 @@ import uuid
 
 import httpx
 import pytest
+from notify_support import restore_hold
 from sqlalchemy import update
 from test_site_edit import SITE, refused
 from test_site_edit_old import OldSite, World
@@ -302,6 +303,20 @@ def test_check_takes_back_a_link_that_the_page_does_not_show(w):
     w.fake.before_link = w.fake.fail_one = None
     edit = w.act(se.start_check, edit)
     assert (edit.status, edit.error, raw(w)) == ("failed", "mismatch", TEXT)
+
+
+def test_check_does_not_remove_a_link_after_database_restore(w):
+    """Запрет включили, пока «Проверить» читала запись: ссылку не трогаем, после снятия проверка доводит дело."""
+    w.fake.link_mode, w.fake.fail_one = "hidden", None
+    edit = offer(w)
+    w.fake.before_link = lambda: setattr(w.fake, "fail_one", 500)
+    edit = w.act(se.approve, edit)
+    w.fake.before_link = w.fake.fail_one = None
+    w.fake.after_read = lambda: restore_hold(w.db)
+    edit = w.act(se.start_check, edit)
+    assert (edit.status, edit.error, raw(w)) == ("unknown", "restore_hold", LINKED)
+    restore_hold(w.db, None)
+    assert w.act(se.start_check, edit).status == "failed" and raw(w) == TEXT
 
 
 def test_place_the_plugin_refused_is_not_offered_again(w):

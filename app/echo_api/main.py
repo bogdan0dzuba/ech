@@ -1,6 +1,7 @@
+import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -33,15 +34,34 @@ from echo_api.routers import routers
 from echo_api.source_limit import RateLimit
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
+SESSIONS_RETRY_FIRST = 5   # секунд до первого повтора загрузки набора сессий, дальше пауза удваивается
+SESSIONS_RETRY_MAX = 60
+
+
+async def _load_known_sessions() -> bool:
+    try:
+        loaded = await run_in_threadpool(load_sessions)
+    except Exception:
+        logging.getLogger("echo_api").warning("набор сессий ограничителя не загружен (база недоступна?)")
+        return False
+    logging.getLogger("echo_api").info("сессий в наборе ограничителя: %d", loaded)
+    return True
+
+
+async def _retry_known_sessions() -> None:
+    delay = SESSIONS_RETRY_FIRST
+    while True:
+        await asyncio.sleep(delay)
+        if await _load_known_sessions():
+            return
+        delay = min(delay * 2, SESSIONS_RETRY_MAX)
+
+
 @asynccontextmanager
 async def lifespan(_app):
     """При запуске набор живых сессий ограничителя заполняется из базы (Issue #715), иначе после каждого выката люди с
-    сессией считались бы анонимными. Сбой базы не останавливает службу: сессии вернутся по первому запросу каждой."""
-    try:
-        loaded = await run_in_threadpool(load_sessions)
-        logging.getLogger("echo_api").info("сессий в наборе ограничителя: %d", loaded)
-    except Exception:
-        logging.getLogger("echo_api").warning("набор сессий ограничителя не загружен (база недоступна?)")
+    сессией считались бы анонимными. Сбой базы не останавливает службу: загрузка повторяется в фоне (Issue #775)."""
+    retry = None if await _load_known_sessions() else asyncio.create_task(_retry_known_sessions())
     # досылка первой диагностики сайта, если автозапуск при сохранении не прошел (решение 958)
     site_plan_service.start_sweeper(get_settings())
     # наблюдение настройки сайта под ключ (Issue #1207): проходы по расписанию из базы
@@ -54,7 +74,13 @@ async def lifespan(_app):
     page_improve.start_sweeper()
     # объединение слабых страниц (этап 3): очередь пачек
     page_merge.start_sweeper()
-    yield
+    try:
+        yield
+    finally:
+        if retry is not None:
+            retry.cancel()
+            with suppress(asyncio.CancelledError):
+                await retry
 
 
 app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

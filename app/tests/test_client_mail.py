@@ -678,6 +678,28 @@ def test_api_says_whether_reports_are_mailed(db, gw, monkeypatch, value, expecte
     assert web_user(gw, "u1", "ivan").get("/api/notify/mail").json()["reports"] is expected
 
 
+@pytest.mark.parametrize("yes", [True, False])
+def test_answer_to_the_question_is_remembered_either_way(db, gw, report_mail, yes):
+    """Вопрос при регистрации: один ответ на оба вида писем, отказ помнится так же, как согласие, и виден в журнале."""
+    web = web_user(gw, "u1", "ivan")
+    user = db.scalar(select(AppUser))
+    user.email = "ivan@example.ru"
+    db.commit()
+    assert web.get("/api/notify/mail").json()["asked"] is False
+    r = web.put("/api/notify/mail", json={"on": yes, "reports_on": yes}, headers=HEADERS)
+    assert r.status_code == 200, r.text
+    assert (r.json()["on"], r.json()["reports_on"], r.json()["asked"]) == (yes, yes, True)
+    assert web.get("/api/notify/mail").json()["asked"] is True
+    db.expire_all()
+    member = db.scalar(select(Membership))
+    assert (member.mail_notify, member.mail_reports) == (yes, yes)
+    assert (member.mail_notify_at is not None, member.mail_reports_at is not None) == (yes, yes)
+    [row] = db.scalars(select(AuditLog).where(AuditLog.action == "notify.mail")).all()
+    assert row.detail["on"] is yes and row.detail["reports_on"] is yes
+    assert web.put("/api/notify/mail", json={"on": yes, "reports_on": yes}, headers=HEADERS).status_code == 200
+    [_] = db.scalars(select(AuditLog).where(AuditLog.action == "notify.mail")).all()  # повтор без новой записи
+
+
 @pytest.mark.parametrize("reason", ["db_identity_changed", "run_gap"])
 def test_letters_wait_after_restore(db, reason):
     """Issue #1635: письмо могло уйти после копии базы. До решения человека стоим, пункт в отправленные не пишем."""
@@ -701,3 +723,77 @@ def test_hold_in_the_middle_of_a_pass_stops_the_next_letter(db):
         restore_hold(db, "manual")
 
     assert go(send)["sent"] == 1 and len(box.sent) == 1
+
+
+@pytest.mark.parametrize("mark", ["mail_notify", "mail_reports"])
+def test_one_earlier_choice_is_enough_not_to_ask(db, gw, mark):
+    """Кто уже выбрал хоть одну отметку в «Уведомлениях», вопроса при регистрации не видит."""
+    web = web_user(gw, "u1", "ivan")
+    setattr(db.scalar(select(Membership)), mark, False)
+    db.commit()
+    assert web.get("/api/notify/mail").json()["asked"] is True
+
+
+# ---- клиент, чей сайт ведет сотрудник (client_seat) ----
+
+def seat_world(db):
+    """Проектом владеет сотрудник, клиент вошел в готовый кабинет и согласился на оба вида писем."""
+    client, staff = world(db, on=False, owner="olga")
+    staff.platform_role, staff.email = "admin", "olga@example.ru"
+    _, person = make_client(db, name="Свой", owner="shop")
+    member = Membership(user_id=person.id, client_id=client.id, role="member")
+    db.add(member)
+    db.commit()
+    subscribe(db, person, client, "shop@example.ru")
+    member.mail_reports, member.mail_reports_at = True, DAY - timedelta(days=1)
+    db.commit()
+    return client, staff, person
+
+
+def test_client_of_a_led_site_gets_letters_about_approval_and_reports(db, report_mail, monkeypatch):
+    client, _, _ = seat_world(db)
+    make_article(db, client, "Как выбрать кухню")
+    db.add(Connection(client_id=client.id, provider="yandex", provider_uid="1", status="needs_action"))
+    db.commit()
+    monkeypatch.setattr(client_mail.strategy_service, "awaits_approval", lambda *_: True)
+    weekly(db, client)
+    box = Box()
+    assert go(box)["sent"] == 1
+    [(to, _, body)] = box.sent
+    assert to == "shop@example.ru" and "Как выбрать кухню" in body and "Готов отчет за неделю" in body
+    assert "Подключение" not in body and "план статей" not in body  # подключениями и планом занят сотрудник
+
+
+@pytest.mark.parametrize("chat_type,mailed", [("private", True), ("supergroup", False)])
+def test_staff_private_chat_does_not_replace_letters_to_the_client(db, report_mail, chat_type, mailed):
+    client, _, _ = seat_world(db)
+    make_article(db, client)
+    weekly(db, client)
+    queued(db, client, make_chat(db, client, chat_type=chat_type, kinds=("awaiting", "weekly_report")), "sent")
+    box = Box()
+    go(box)
+    assert bool(box.sent) is mailed
+    if mailed:
+        assert "ждет согласования" in box.sent[0][2] and "Готов отчет" in box.sent[0][2]
+
+
+def test_plain_member_gets_no_letters_even_with_the_mark(db, report_mail):
+    """Кабинетом владеет сам клиент: участник только читает, письма идут одному владельцу."""
+    client, staff, _ = seat_world(db)
+    staff.platform_role = "client"
+    db.commit()
+    make_article(db, client)
+    weekly(db, client)
+    box = Box()
+    go(box)
+    assert box.sent == []
+
+
+def test_role_change_between_choice_and_sending_stops_the_letter(db):
+    """Список получателей собран, а место клиента за это время закрыли: письмо не уходит."""
+    client, staff, person = seat_world(db)
+    make_article(db, client)
+    staff.platform_role = "client"
+    db.commit()
+    box = Box()
+    assert client_mail._one(session_factory(), box, person.id, client.id, DAY, ORIGIN) is None and box.sent == []

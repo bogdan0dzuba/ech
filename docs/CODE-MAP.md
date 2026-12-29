@@ -10,11 +10,11 @@
 
 Запуск API, настройки, база и модели, шифрование, предел запросов, остановка фоновых процессов клиента.
 
-- Сервер: `__init__` `__main__` `main` `routers` `route_tools` `api_routes` `config` `database` `models` `crypto` `rewrap` `body_limit` `source_limit` `gateway` `service_hold` `backup_check` `assets/`
-- Кабинет: `App*` `main*` `api/` `ui/` `styles*` `admin/v10-business.css` `config*` `errors*` `appVersion*` `VersionWatch*` `change*` `brand*` `saveBlob*` `domain*` `domain/` `generated/` `qr/` `styles/` `test-setup*` `vite-env*`
+- Сервер: `__init__` `__main__` `main` `routers` `route_tools` `api_routes` `config` `database` `models` `crypto` `rewrap` `body_limit` `source_limit` `gateway` `service_hold` `backup_check` `admin_engine_routes` `assets/`
+- Кабинет: `App*` `main*` `api/` `ui/` `styles*` `admin/v10-business.css` `admin/EngineStatus*` `config*` `errors*` `appVersion*` `VersionWatch*` `change*` `brand*` `saveBlob*` `domain*` `domain/` `generated/` `qr/` `styles/` `test-setup*` `vite-env*`
 - Документы: `CABINET.md` `ARCHITECTURE.md` `DATA-INTEGRITY.md` `BACKUP.md` `DESIGN-SYSTEM.md`
-- Тесты сервера: `cd app && pytest -q tests/test_body_*.py tests/test_database_cleanup.py tests/test_db_turn.py tests/test_enc_coverage.py tests/test_health.py tests/test_rate_limit.py tests/test_schema_isolation.py tests/test_migrations_expanding.py tests/test_routers.py tests/test_route_tools.py tests/test_backup_check.py tests/test_stable_text.py tests/test_service_hold*.py`
-- Тесты кабинета: `cd web && npx vitest run src/App src/main src/api/ src/ui/ src/styles src/config src/errors src/appVersion src/VersionWatch src/change src/brand src/saveBlob src/domain src/domain/ src/generated/ src/qr/ src/styles/ src/test-setup src/vite-env`
+- Тесты сервера: `cd app && pytest -q tests/test_body_*.py tests/test_database_cleanup.py tests/test_db_turn.py tests/test_enc_coverage.py tests/test_health.py tests/test_rate_limit.py tests/test_schema_isolation.py tests/test_migrations_expanding.py tests/test_routers.py tests/test_route_tools.py tests/test_backup_check.py tests/test_admin_engine.py tests/test_stable_text.py tests/test_service_hold*.py`
+- Тесты кабинета: `cd web && npx vitest run src/App src/main src/api/ src/ui/ src/styles src/admin/EngineStatus src/config src/errors src/appVersion src/VersionWatch src/change src/brand src/saveBlob src/domain src/domain/ src/generated/ src/qr/ src/styles/ src/test-setup src/vite-env`
 
 ## [Вход и доступ](code-map/access.md)
 
@@ -60,10 +60,10 @@
 
 Проба и диагностика сайта, план оптимизации, безопасная правка, настройка под ключ, блог на поддомене, IndexNow.
 
-- Сервер: `blog*` `domain_info` `domain_names` `improve_text` `improve_wp` `indexnow*` `own_sites` `page_edit*` `page_improve*` `page_merge*` `page_trials` `page_watch*` `learning_cycle` `site_blog` `site_check` `site_connections` `site_diagnostics` `site_edit*` `site_index*` `site_links` `admin_site_links_routes` `admin_page_edit_routes` `admin_site_edit_routes` `admin_page_merge_routes` `site_plan*` `site_probe` `site_setup*` `ai_bots*`
+- Сервер: `blog*` `domain_info` `domain_names` `improve_text` `improve_wp` `indexnow*` `own_sites` `page_edit*` `page_improve*` `page_merge*` `page_check` `page_trials` `page_watch*` `learning_cycle` `site_blog` `site_check` `site_connections` `site_diagnostics` `site_edit*` `site_index*` `site_links` `admin_site_links_routes` `admin_page_edit_routes` `admin_site_edit_routes` `admin_page_merge_routes` `site_plan*` `site_probe` `site_setup*` `ai_bots*`
 - Кабинет: `screens/Blog*` `screens/PageCycle*` `screens/PageEdit*` `pageEdit*` `screens/PageTrial*` `screens/PageWatch*` `screens/QuickSite*` `screens/SiteConnections*` `screens/SiteEdit*` `screens/siteEdit*` `screens/SitePlan*` `screens/sitePlan*` `screens/SiteSetupCard*` `screens/Found*` `screens/FirstDiagnostics*` `blogConnect*` `blogPlace*` `siteSetup*` `setupTasks*` `found*`
 - Документы: `CABINET.md` `PAGE-POLICY.md` `SITE-SETUP.md` `CLIENT-BLOG.md` `CONNECT-BLOG.md` `INDEXNOW.md` `AI-BOTS.md` `PAGE-EDIT.md` `PAGE-IMPROVE.md` `PAGE-TRIALS.md` `LEARNING-CYCLE.md`
-- Тесты сервера: `cd app && pytest -q tests/test_blog*.py tests/test_domain_info.py tests/test_improve_channel.py tests/test_indexnow*.py tests/test_own_sites.py tests/test_page_edit.py tests/test_page_improve*.py tests/test_admin_page_edit.py tests/test_page_file.py tests/test_page_merge.py tests/test_page_merge_files.py tests/test_page_links.py tests/test_page_trials.py tests/test_learning_cycle.py tests/test_page_watch.py tests/test_site_blog.py tests/test_site_check.py tests/test_site_diagnostics.py tests/test_site_domain_lock.py tests/test_site_edit*.py tests/test_site_index.py tests/test_site_links.py tests/test_admin_site_links.py tests/test_site_plan*.py tests/test_site_probe.py tests/test_site_setup*.py tests/test_ai_bots.py`
+- Тесты сервера: `cd app && pytest -q tests/test_blog*.py tests/test_domain_info.py tests/test_improve_channel.py tests/test_indexnow*.py tests/test_own_sites.py tests/test_page_edit.py tests/test_page_improve*.py tests/test_admin_page_edit.py tests/test_page_file.py tests/test_page_merge.py tests/test_page_merge_files.py tests/test_page_links.py tests/test_page_trials.py tests/test_learning_cycle.py tests/test_page_watch.py tests/test_page_check.py tests/test_site_blog.py tests/test_site_check.py tests/test_site_diagnostics.py tests/test_site_domain_lock.py tests/test_site_edit*.py tests/test_site_index.py tests/test_site_links.py tests/test_admin_site_links.py tests/test_site_plan*.py tests/test_site_probe.py tests/test_site_setup*.py tests/test_ai_bots.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/Blog src/screens/PageCycle src/screens/PageEdit src/pageEdit src/screens/PageTrial src/screens/PageWatch src/screens/QuickSite src/screens/SiteConnections src/screens/SiteEdit src/screens/siteEdit src/screens/SitePlan src/screens/sitePlan src/screens/SiteSetupCard src/screens/Found src/screens/FirstDiagnostics src/blogConnect src/blogPlace src/siteSetup src/setupTasks src/found`
 
 ## [Компания и бриф](code-map/company.md)
@@ -90,7 +90,7 @@
 
 Статьи в кабинете, согласование, вклад и чтение статей, улучшения, исполнитель авторских статей.
 
-- Сервер: `articles_routes` `article_*` `page_address` `author_admission` `content_admission` `content_input` `queries_export` `phrases_export`
+- Сервер: `articles_routes` `article_*` `page_address` `author_admission` `content_admission` `content_input` `queries_export` `phrases_export` `release_stop`
 - Кабинет: `screens/Article*` `screens/articles/`
 - Документы: `CABINET.md` `CONTENT-QUALITY.md` `CONTENT-GENERATION.md` `AUTHOR-CYCLE.md` `AUTHOR-RUN.md` `CONTENT-REPO.md` `ARTICLE-MEDIA.md`
 - Тесты сервера: `cd app && pytest -q tests/test_articles_api.py tests/test_article_*.py tests/test_author_*.py tests/test_content_*.py tests/test_delivery_*.py`
@@ -101,10 +101,10 @@
 Выпуск согласованных статей на площадки без дублей и пачек, ручная публикация, анонсы, защита после восстановления базы.
 
 - Сервер: `publishing/` `publishers/` `publishing_routes` `publish_*` `publisher_guard_routes` `admin_publication_routes` `manual_routes` `telegram_publisher` `post_results*`
-- Кабинет: `screens/Publishing*` `screens/ManualPublishing*` `screens/Published*` `admin/Attention*` `admin/attention*`
+- Кабинет: `screens/Publishing*` `screens/ManualPublishing*` `screens/Published*` `admin/ManualMarks*` `admin/Attention*` `admin/attention*`
 - Документы: `CABINET.md` `PUBLISHING.md` `TILDA-PUBLISHER.md` `SITE-REPO.md` `TELEGRAM.md` `SOCIAL-POSTS.md` `WP-STAND.md`
-- Тесты сервера: `cd app && pytest -q tests/test_publisher*.py tests/test_publishing_*.py tests/test_publication_attention.py tests/test_publish_connection.py tests/test_manual_publication.py tests/test_announce.py tests/test_crosspost.py tests/test_live_page_*.py tests/test_tilda_*.py tests/test_telegram_publisher.py tests/test_import_removed_*.py tests/test_topic_sets_delivery.py tests/test_site_repo_*.py tests/test_service_publication.py tests/test_vk_channel.py tests/test_threads_channel.py tests/test_post_results.py`
-- Тесты кабинета: `cd web && npx vitest run src/screens/Publishing src/screens/ManualPublishing src/screens/Published src/admin/Attention src/admin/attention`
+- Тесты сервера: `cd app && pytest -q tests/test_publisher*.py tests/test_publishing_*.py tests/test_publication_attention.py tests/test_publish_connection.py tests/test_manual_publication.py tests/test_article_prices.py tests/test_announce.py tests/test_crosspost.py tests/test_live_page_*.py tests/test_tilda_*.py tests/test_telegram_publisher.py tests/test_import_removed_*.py tests/test_topic_sets_delivery.py tests/test_site_repo_*.py tests/test_service_publication.py tests/test_vk_channel.py tests/test_threads_channel.py tests/test_post_results.py`
+- Тесты кабинета: `cd web && npx vitest run src/screens/Publishing src/screens/ManualPublishing src/screens/Published src/admin/ManualMarks src/admin/Attention src/admin/attention`
 
 ## [Нейросети](code-map/ai.md)
 
@@ -131,10 +131,10 @@
 Недельный и месячный отчет, результаты статей и Echo AI, сводки клиентам в Telegram, оповещения команде.
 
 - Сервер: `notify/` `notify_routes` `alerts` `alert_channel` `job_health` `tg_target` `api_errors` `client_mail` `weekly_*` `monthly_report*` `echo_results*` `site_report` `team_metrics` `search_updates`
-- Кабинет: `screens/MonthlyReport*` `screens/monthlyReport*` `screens/Notify*` `screens/notify*` `screens/SiteReport*` `admin/NotifyBot*` `admin/notifyBot*` `admin/TeamAlert*` `admin/TopicForm*`
+- Кабинет: `screens/MonthlyReport*` `screens/monthlyReport*` `screens/Notify*` `screens/MailQuestion*` `screens/notify*` `screens/SiteReport*` `admin/NotifyBot*` `admin/notifyBot*` `admin/TeamAlert*` `admin/TopicForm*`
 - Документы: `CABINET.md` `WEEKLY-REPORT.md` `MONTHLY-REPORT.md` `TELEGRAM-NOTIFY.md`
 - Тесты сервера: `cd app && pytest -q tests/test_alert_channel.py tests/test_job_health.py tests/test_notify_*.py tests/test_weekly_*.py tests/test_monthly_report.py tests/test_echo_results.py tests/test_site_report.py tests/test_team_metrics.py tests/test_team_alert_chat.py tests/test_client_mail.py`
-- Тесты кабинета: `cd web && npx vitest run src/screens/MonthlyReport src/screens/monthlyReport src/screens/Notify src/screens/notify src/screens/SiteReport src/admin/NotifyBot src/admin/notifyBot src/admin/TeamAlert src/admin/TopicForm`
+- Тесты кабинета: `cd web && npx vitest run src/screens/MonthlyReport src/screens/monthlyReport src/screens/Notify src/screens/MailQuestion src/screens/notify src/screens/SiteReport src/admin/NotifyBot src/admin/notifyBot src/admin/TeamAlert src/admin/TopicForm`
 
 ## [Финансы](code-map/finance.md)
 

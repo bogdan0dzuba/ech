@@ -784,7 +784,7 @@ def _contract(client: GitHubClient, paths: list[str], branch: str, site_url: str
     out.evidence["samples"] = len(samples)
     if names and not samples:
         out.warnings.append("no_frontmatter")
-    missing = sorted({k for _, k in fmt.fields if any(k not in fm for fm in samples)}
+    missing = sorted({k for ours, k in fmt.fields if ours != "segment" and any(k not in fm for fm in samples)}
                      | {k for k, _ in fmt.static if any(k not in fm for fm in samples)})
     if missing:
         # статьи сайта пишут шапку иначе, чем сказано в договоре: сборщик может не увидеть наши поля

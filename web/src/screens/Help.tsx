@@ -2,14 +2,16 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMe } from "../auth/session";
-import { isTeam } from "../roles";
-import { CONTACT_URL } from "../config";
+import { placeOf } from "../lastError";
+import { isTeam, readOnly } from "../roles";
+import { SUPPORT_EMAIL } from "../config";
 import { badgeOf, firstOpenService, publishKind, serviceViews, useSkipped } from "../connections";
 import { setupMatters } from "../setupLead";
 import { attentionFor, buildHelpMessage, nextConnectUrl, resolveTopic, TOPICS, type HelpLink } from "../help";
-import { GUIDE, guideUrl } from "../guides";
+import { guideUrl } from "../guides";
 import { Banner, PageHead, toast } from "../ui/kit";
 import { useLoadable } from "./Connections";
+import { HelpForm, WriteByMail } from "./HelpAsk";
 import { withContact } from "../ui/contact";
 
 /** Ссылка помощи: инструкция или страница кабинета (внутри приложения) либо страница сервиса (новая вкладка, только https). */
@@ -36,6 +38,27 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+/** Отправить отсюда не вышло: то же сообщение с адресом сайта и состоянием подключений, чтобы послать его письмом. */
+function ReadyMessage({ text }: { text: string }) {
+  async function onCopy() {
+    toast((await copyText(text)) ? "Сообщение скопировано. Отправьте его нам на " + SUPPORT_EMAIL + "." : "Не удалось скопировать: выделите текст в окне и скопируйте сами.");
+  }
+  return (
+    <div className="stack">
+      <div className="field">
+        <label htmlFor="help-msg">Готовое сообщение для письма</label>
+        <textarea id="help-msg" className="input help-msg" rows={10} readOnly value={text} />
+      </div>
+      <div className="row">
+        <button type="button" className="btn" onClick={() => void onCopy()}>
+          Скопировать сообщение
+        </button>
+        <WriteByMail />
+      </div>
+    </div>
+  );
+}
+
 export default function Help() {
   const me = useMe();
   const api = useApi();
@@ -53,13 +76,6 @@ export default function Help() {
   const views = serviceViews(me, skipped, extras);
   const [openedAt] = useState(() => new Date());
   const attention = attentionFor(topic, views);
-  const [note, setNote] = useState("");
-  const message = buildHelpMessage({ me, skipped, topic, from, note, extras, now: openedAt });
-
-  async function onCopy() {
-    toast((await copyText(message)) ? "Сообщение скопировано. Отправьте его нам любым способом со страницы контактов." : "Не удалось скопировать: выделите текст в окне и скопируйте сами.");
-  }
-
   const back = from ? `${from.pathname}${from.search}` : "/";
   const nextId = firstOpenService(views);
   const nextUrl = views.find((v) => v.id === nextId)?.lead?.to ?? nextConnectUrl(nextId);
@@ -157,28 +173,7 @@ export default function Help() {
         <h2 id="help-write">
           Написать нам
         </h2>
-        <p className="small">
-          Ниже готовое сообщение: в нем уже есть страница, адрес сайта и состояние подключений.
-        </p>
-        <div className="field">
-          <label htmlFor="help-note">Что не получается</label>
-          <textarea id="help-note" className="input" rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Своими словами: что вы делали и что увидели" />
-        </div>
-        <div className="field">
-          <label htmlFor="help-msg">Сообщение, которое вы отправите</label>
-          <textarea id="help-msg" className="input help-msg" rows={10} readOnly value={message} />
-        </div>
-        <Banner kind="info">
-          Пароли, ключи и коды из писем в сообщение не вставляйте и нам не присылайте: они нам не нужны. Что нельзя передавать, написано в <Link to={guideUrl(GUIDE.neverShare)}>отдельной инструкции</Link>.
-        </Banner>
-        <div className="row">
-          <button className="btn primary" onClick={() => void onCopy()}>
-            Скопировать сообщение
-          </button>
-          <a className="btn" href={CONTACT_URL} target="_blank" rel="noopener noreferrer">
-            Открыть контакты (новая вкладка)
-          </a>
-        </div>
+        {readOnly(me) ? <p className="small muted">Кабинет открыт на просмотр: отправить обращение может только клиент.</p> : <HelpForm topic={topic.id} place={from ? placeOf(from.pathname, from.search) : "/help"} fallback={(note) => <ReadyMessage text={buildHelpMessage({ me, skipped, topic, from, note, extras, now: openedAt })} />} />}
       </section>
 
       <section className="card stack" aria-labelledby="help-all">

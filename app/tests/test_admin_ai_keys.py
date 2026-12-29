@@ -168,6 +168,8 @@ CLIENTS = {("/api/admin/clients", "GET"),
                "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
            # правка старых записей WordPress сотрудником (Issue #1590): раздел «clients»
            ("/api/admin/clients/{client_id}/site-edit", "GET"),
+           ("/api/admin/clients/{client_id}/site-edit/text", "POST"),
+           ("/api/admin/clients/{client_id}/site-edit/{edit_id}/text", "GET"),
            *(("/api/admin/clients/{client_id}/site-edit" + p, "POST") for p in (
                "/proposals", "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
            # подключение Тильды у клиента (Issue #807): раздел «clients»
@@ -215,6 +217,10 @@ CLIENTS = {("/api/admin/clients", "GET"),
            ("/api/admin/publications/files/{file_id}/decision", "POST"),
            ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
            ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST"),
+           # ручные отметки «вышло» и отмена ошибочной (Issue #426, решение 1895), раздел «clients»
+           ("/api/admin/publications/{client_id}/manual", "GET"),
+           ("/api/admin/publications/{client_id}/{publication_id}/undo-published", "POST"),
+           ("/api/admin/publications/{client_id}/{publication_id}/prices-checked", "POST"),
            # аудит сайта потенциального клиента и PDF (решение 1617), раздел «clients»
            ("/api/admin/site-audits", "GET"), ("/api/admin/site-audits", "POST"),
            ("/api/admin/site-audits/{report_id}/pdf", "POST"), ("/api/admin/site-audits/bot", "GET"),
@@ -264,10 +270,12 @@ LEADS = {("/api/admin/audit-leads/{report_id}/proposals", "GET"),
          ("/api/admin/audit-leads/{report_id}/status", "POST"),
          ("/api/admin/audit-leads/{report_id}/erase", "POST"), ("/api/admin/audit-consent", "GET")}
 SUPER_ONLY = {
+    ("/api/admin/engine", "GET"),  # «Состояние движка» (Issue #1100)
     ("/api/admin/clients/{client_id}/hidden", "POST"),  # скрыть проект от остальных администраторов (Issue #1671)
     # лимиты расходов на замеры нейросетей и флаг live: только суперадмин (Issue #661)
     ("/api/admin/ai-probe", "GET"), ("/api/admin/ai-probe/limits", "PUT"), ("/api/admin/ai-probe/live", "PUT"),
     ("/api/admin/ai-probe/launch", "POST"),
+    ("/api/admin/draft-rewrite", "GET"), ("/api/admin/draft-rewrite", "PUT"),
     ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
     ("/api/admin/admins/{user_id}/disable", "POST"), ("/api/admin/admins/{user_id}/enable", "POST"),

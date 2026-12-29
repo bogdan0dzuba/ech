@@ -7,6 +7,7 @@ import { visibleAdminItems } from "../screens/Layout";
 import { InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
+import DraftRewrite from "./DraftRewrite";
 import AiProbe from "./AiProbe";
 import Audit from "./Audit";
 import Organizations from "./Organizations";
@@ -14,6 +15,7 @@ import Profitability from "./Profitability";
 import LeadCredit from "./LeadCredit";
 import ManageSettings from "./ManageSettings";
 import BusinessOverview from "./BusinessOverview";
+import EngineStatus from "./EngineStatus";
 import Clients from "./Clients";
 import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
 import Sales from "./Sales";
@@ -58,7 +60,18 @@ function LeadsRoute() {
 
 function AiKeysRoute() {
   const me = useMe();
-  return <AiKeys canEdit={me.platform_role === "super_admin"} />;
+  const isSuper = me.platform_role === "super_admin";
+  return (
+    <>
+      <AiKeys canEdit={isSuper} />
+      {isSuper && <DraftRewrite />}
+    </>
+  );
+}
+
+/** «Состояние движка»: сводка по всей платформе только суперадмину. */
+function EngineRoute() {
+  return useMe().platform_role === "super_admin" ? <EngineStatus /> : <SuperAdminOnlyNotice />;
 }
 
 /** Telegram-бот входит в раздел «Ключи ИИ» (решение 52): видит открывший раздел, токен меняет только суперадмин. */
@@ -187,6 +200,7 @@ export default function AdminApp() {
       <Route element={<Under to="/admin/settings" label="Настройки" />}>
         <Route path="security" element={<Security />} />
         <Route path="ai-probe" element={<AiProbeRoute />} />
+        <Route path="engine" element={<EngineRoute />} />
         <Route
           element={
             <Gate section="ai_keys">

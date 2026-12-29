@@ -30,7 +30,7 @@ from echo_api.main import app
 from echo_api.models import Article, ArticleVariant, AuditLog, Site
 from echo_api.publishing import content as c
 from echo_api.publishing import restore_guard
-from echo_api.publishing.attention import DecisionError, check_url
+from echo_api.publishing.attention import DecisionError, check_url, decide
 
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
 SITE_URL = "https://kuhni.ru"
@@ -313,6 +313,18 @@ def test_requires_login_and_owner_only_for_changes(owner, db):
     assert pub(db, aid).mode == "auto"
 
 
+def test_undone_mark_is_not_offered_back_to_automation(owner, db):
+    """Отметили «вышло», не открывая текста, и отметку отменили: вернуть строку автоматике кабинет не предлагает."""
+    web, cl = owner
+    aid = api_article(db, cl)
+    assert post(web, aid, "take").json() == {"taken": True}
+    assert post(web, aid, "published", url=ART_URL).json() == {"published": True}
+    c.undo_manual_published(db, cl.id, pub(db, aid).id, reason="не тот адрес", user_id=None, now=T0)
+    db.commit()
+    assert web.get(f"{URL}/{aid}/manual").json()["rows"][0]["can_release"] is False
+    assert post(web, aid, "release").json() == {"error": "text_shown"}
+
+
 def test_manual_cabinet_flow_and_published_list(owner, db):
     web, cl = owner
     aid = api_article(db, cl)
@@ -502,9 +514,10 @@ def test_restore_hold_stops_take_text_and_mark_for_site_and_channels(db):
                                                now=T0, secret=SECRET)):
         with pytest.raises(c.ManualError) as e:
             fn()
-        assert e.value.code == "restore_hold"
+        assert e.value.code in ("restore_hold", "not_pending")
         db.rollback()
-    assert pub(db, aid2).mode == "auto" and pub(db, aid, "dzen").status == "pending"
+    assert pub(db, aid2).mode == "auto"
+    _not_out(db, cid, dz)  # статья вышла до запрета, пост мог выйти вместе с ней: сначала ответ человека (Issue #426)
     _imported_after_hold(db)
     restore_guard.release(db, T0 + timedelta(hours=2), user_id=None, note="проверка по BACKUP.md выполнена",
                           confirmed=True, without_ext=True)  # импорт статей релиза после запрета уже был (Issue #622)
@@ -648,9 +661,10 @@ def test_site_row_taken_before_hold_gets_no_text_and_no_mark_during_hold(db):
                lambda: c.mark_manual_published(db, cid, rid, url=ART_URL, user_id=None, role="client", now=T0)):
         with pytest.raises(c.ManualError) as e:
             fn()
-        assert e.value.code == "restore_hold"
+        assert e.value.code in ("restore_hold", "not_pending")
         db.rollback()
-    assert pub(db, aid).status == "pending" and "manual_text_shown" not in actions(db, cid)
+    assert "manual_text_shown" not in actions(db, cid)
+    _not_out(db, cid, rid)
     _imported_after_hold(db)
     restore_guard.release(db, T0 + timedelta(hours=2), user_id=None, note="проверка по BACKUP.md выполнена",
                           confirmed=True, without_ext=True)  # импорт статей релиза после запрета уже был (Issue #622)
@@ -695,6 +709,11 @@ def test_published_list_marks_blog_rows(owner, db):
     items = web.get("/api/published").json()["items"]
     assert len(items) == 1 and items[0]["blog"] is True and items[0]["manual"] is False
     assert items[0]["url"] == "https://blog.kuhni.ru/kak-vybrat/" and items[0]["host"] == "blog.kuhni.ru"
+
+
+def _not_out(db, cid, pub_id):
+    decide(db, cid, pub_id, "not_published", user_id=None, role="admin", now=T0 + timedelta(hours=1), confirmed=True)
+    db.commit()
 
 
 def _imported_after_hold(db):

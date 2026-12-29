@@ -450,6 +450,13 @@ jobs:
           echo "$out"
           prev=$(printf '%s\n' "$out" | sed -n 's/^current=//p')
           echo "PREV=${prev:-none}" >> "$GITHUB_ENV"
+          # rolledback= сервер печатает, пока на нем стоит релиз, на который ушли ручным откатом (решение 1867)
+          echo "ROLLED_BACK=$(printf '%s\n' "$out" | sed -n 's/^rolledback=//p')" >> "$GITHUB_ENV"
+      - name: Перезапуск после отката (откат остается в силе)
+        # Имя шага читает scripts/deploy_auto_gate.py: такой запуск не считается новым выкатом, иначе перезапуск текущего
+        # релиза снял бы остановку после отката, и автовыкат или повтор старого запуска вернул бы откаченный код
+        if: ${{ env.ROLLED_BACK != '' && env.PREV == env.SHA }}
+        run: echo "::notice::$SHA стоит на сервере после ручного отката. Перезапуск откат не отменяет, автовыкат остается остановленным"
       - name: 'Автовыкат: повторная проверка по факту сервера (стоп-кран, откат, миграции, более новый коммит)'
         id: regate
         if: ${{ github.event_name == 'workflow_run' }}
@@ -457,8 +464,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 scripts/deploy_auto_gate.py --stage deploy --prev "$PREV" "$SHA" | tee "$RUNNER_TEMP/regate.out"
+          python3 scripts/deploy_auto_gate.py --stage deploy --prev "$PREV" --rolledback "$ROLLED_BACK" "$SHA" | tee "$RUNNER_TEMP/regate.out"
           grep -qx 'go=true' "$RUNNER_TEMP/regate.out" || echo "GO=0" >> "$GITHUB_ENV"
+      - name: 'Ручной выкат: после его запуска не было отката'
+        # Повтор (Re-run) старого запуска или запуск, ждавший очереди, пока выполнялся откат, вернул бы откаченный код (#630, #745)
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/deploy_auto_gate.py --stage manual --prev "$PREV" "$SHA"
       - name: Не старее текущего релиза (возврат только входом rollback или revert-коммитом)
         if: ${{ env.GO == '1' }}
         env:
@@ -549,14 +562,14 @@ jobs:
         id: switch
         if: ${{ env.GO == '1' }}
         run: |
-          # Код 10: перезапуск echo-api на новом релизе не удался, сервер сам вернул предыдущий релиз и перезапустил его;
+          # Код 10: echo-api на новом релизе не перезапустился или не ответил своей версией, сервер сам вернул предыдущий релиз;
           # 11: откат не удался; (повтор уже текущего релиза откатывается на previous, поэтому PREV в сообщениях не называется); другое (1, 255): отказ до изменений или обрыв связи. Состояние сверяет следующий шаг по status.
           rc=0
           ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch switch $SHA" || rc=$?
           case "$rc" in
             0) ;;
-            10) echo "::error::Перезапуск echo-api на релизе $SHA не удался: сервер вернул предыдущий релиз и перезапустил его (состояние в следующем шаге)"; exit 10 ;;
-            11) echo "::error::Перезапуск echo-api на релизе $SHA не удался, возврат на предыдущий релиз тоже не удался: нужен человек"; exit 11 ;;
+            10) echo "::error::API на релизе $SHA не поднялся: сервер вернул предыдущий релиз, его API отвечает (состояние в следующем шаге)"; exit 10 ;;
+            11) echo "::error::API на релизе $SHA не поднялся, возврат на предыдущий релиз не удался или невозможен: нужен человек"; exit 11 ;;
             *) echo "::error::deploy-switch switch завершился с кодом $rc: состояние сервера сверяется на следующем шаге"; exit "$rc" ;;
           esac
       - name: Проверка здоровья по HTTPS

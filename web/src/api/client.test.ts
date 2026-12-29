@@ -36,12 +36,12 @@ describe("боевой клиент API", () => {
   });
 
   it("старые записи: разрешение уходит с версией текста и сайтом, действия сотрудника идут на клиента, поля ответа не теряются", async () => {
-    const raw = { available: true, old: { open: true, enabled: true, allowed: true, auto: true }, edits: [{ id: "o 1", publication_id: null, old: true, status: "proposed", before_sha: "s", can_approve: true, field: "link", link: { url: "https://shop.ru/b/", title: "Б", words: "б", before: "а ", after: ".", line: true } }] };
+    const raw = { available: true, old: { open: true, enabled: true, allowed: true, auto: true, text: true }, edits: [{ id: "o 1", publication_id: null, old: true, status: "proposed", before_sha: "s", can_approve: true, field: "link", link: { url: "https://shop.ru/b/", title: "Б", words: "б", before: "а ", after: ".", line: true } }] };
     const f = vi.fn().mockImplementation(async () => json(raw));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
     const got = await api.setOldPosts(true, { version: "v", site: "https://shop.ru" });
     await api.setOldPosts(false);
-    expect(got.old).toEqual({ open: true, enabled: true, allowed: true, auto: true });
+    expect(got.old).toEqual({ open: true, enabled: true, allowed: true, auto: true, text: true });
     expect(got.edits[0]).toMatchObject({ old: true, publication_id: "", can_approve: true, field: "link", link: raw.edits[0].link });
     const own = api.clientOldPosts("c 1");
     await own.getOldPosts();
@@ -58,7 +58,25 @@ describe("боевой клиент API", () => {
       ["POST", `${base}/o%201/rollback`, undefined],
     ]);
     f.mockImplementation(async () => json({ old: { open: 1, enabled: "да" }, edits: [{ id: "x" }] }));
-    expect(await api.getSiteEdit()).toMatchObject({ old: { open: false, enabled: false, allowed: false, auto: false }, edits: [{ old: false, auto: false }] });
+    expect(await api.getSiteEdit()).toMatchObject({ old: { open: false, enabled: false, allowed: false, auto: false, text: false }, edits: [{ old: false, auto: false }] });
+  });
+
+  it("новый текст старой записи: адреса запросов, непонятное в ответе показывается простым текстом", async () => {
+    const f = vi.fn().mockImplementation(async () => json({ url: "https://shop.ru/a/", title: "А", words: 7, draft: "## Т", min: 500, max: 100000, blocks: [{ kind: "h", text: "Т" }, { kind: "script", text: "x" }], inserts: [{ n: 1, what: "видео" }, { n: 2, what: "картинка", must: false }] }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const own = api.clientOldPosts("c 1");
+    expect(await own.readOldPost("https://shop.ru/a/")).toEqual({
+      url: "https://shop.ru/a/", title: "А", words: 7, draft: "## Т", min: 500, max: 100000, inserts: [{ n: 1, what: "видео", must: true }, { n: 2, what: "картинка", must: false }],
+      blocks: [{ kind: "h", text: "Т", n: 0 }, { kind: "p", text: "x", n: 0 }],
+    });
+    f.mockImplementation(async () => json({ before: [{ kind: "insert", text: "видео", n: 2 }], after: "x", dropped: ["картинка", 1] }));
+    const pair = { before: [{ kind: "insert", text: "видео", n: 2 }], after: [], dropped: ["картинка"], moved: [] };
+    expect([await own.oldPostText("o 1"), await api.getSiteEditText("o 1")]).toEqual([pair, pair]);
+    expect(f.mock.calls.map(([url, init]) => [init.method, url, init.body && JSON.parse(init.body)])).toEqual([
+      ["POST", "https://api.test/api/admin/clients/c%201/site-edit/text", { url: "https://shop.ru/a/" }],
+      ["GET", "https://api.test/api/admin/clients/c%201/site-edit/o%201/text", undefined],
+      ["GET", "https://api.test/api/site/edit/o%201/text", undefined],
+    ]);
   });
 
   it("/api/me не отвечает или обрывается на теле: отказ «timeout», а не вечная заставка; свои отказы прежние", async () => {
@@ -587,11 +605,13 @@ describe("Google: клиент API", () => {
   });
 
   it("DELETE: google_revoked только при явном true, иначе совет проверить доступы", async () => {
-    const f = vi.fn().mockResolvedValueOnce(json({ google_revoked: true })).mockResolvedValueOnce(json({ google_revoked: false })).mockResolvedValueOnce(json({}));
+    const f = vi.fn().mockResolvedValueOnce(json({ google_revoked: true })).mockResolvedValueOnce(json({ google_revoked: false })).mockResolvedValueOnce(json({})).mockResolvedValueOnce(json({ google_revoked: false, google_shared: true })).mockResolvedValueOnce(json({ google_shared: "да" }));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
     expect(await api.revokeGoogle()).toEqual({ google_revoked: true });
     expect((f.mock.calls[0] as [string, RequestInit])[1].method).toBe("DELETE");
     expect(await api.revokeGoogle()).toEqual({ google_revoked: false });
+    expect(await api.revokeGoogle()).toEqual({ google_revoked: false });
+    expect(await api.revokeGoogle()).toEqual({ google_revoked: false, google_shared: true });
     expect(await api.revokeGoogle()).toEqual({ google_revoked: false });
   });
 

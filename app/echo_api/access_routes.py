@@ -27,7 +27,7 @@ from echo_api import (
 )
 from echo_api import access_invites as invites
 from echo_api import yandex_oauth as y
-from echo_api.api_routes import Current, _site, owner
+from echo_api.api_routes import Current, _site, owner, still_owner
 from echo_api.config import get_settings
 from echo_api.database import get_db
 from echo_api.models import AppUser, AuditLog, Membership, Site
@@ -68,10 +68,13 @@ class Issue(Seen):
     forget: StrictBool = False
     # блог, имя которого показали у кнопки (`access_site.blog_offer`): запись домена клиент увидит по этой же ссылке
     blog: str | None = Field(default=None, max_length=300)
+    # рядом с блогом сказано, что на нем будет счетчик сайта (`site_setup.allow_blog`)
+    blog_counter: StrictBool = False
 
 
 class Blog(Target):
     blog: str = Field(min_length=1, max_length=300)
+    blog_counter: StrictBool = False
 
 
 class Secret(BaseModel):
@@ -109,11 +112,6 @@ def _target(db, cur, domain=None):
     if not same:
         raise HTTPException(409, "site_changed")
     return own
-
-
-def _lock_actor(db, cur):
-    """Человек блокируется раньше клиента, как в `put_site`, и в том же режиме (db_locks)."""
-    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
 
 
 def _status(db, cur, domain):
@@ -193,7 +191,7 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
         raise HTTPException(409, "service_hold")
     if body.setup is not None and set(body.setup.actions) & set(site_setup.SEPARATE):
         raise HTTPException(422, "bad_action")  # эти действия спрашивают отдельной кнопкой
-    _lock_actor(db, cur)
+    still_owner(db, cur)
     try:
         ident, token = invites.issue(db, cur.client.id, domain, cur.user.id,
                                      ask=("yandex",) if access_site.extendable(db, cur.client.id) else (),
@@ -211,7 +209,7 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
         invites.restart(db, ident)  # это отключение сделано ради новой ссылки, она действует после него
     started = body.setup is not None and _begin_setup(db, cur, body.setup)
     if body.blog:  # не вышло: ссылка все равно нужна, а карточка покажет, что блога нет
-        access_site.begin_blog(db, cur.client, cur.user.id, body.blog)
+        access_site.begin_blog(db, cur.client, cur.user.id, body.blog, body.blog_counter)
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.issue", object_id=str(ident), detail={"forget": body.forget}))
     db.commit()
@@ -224,14 +222,14 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
 def add_blog(body: Blog, cur: Current = Depends(_project), db=Depends(get_db)):
     """Завести предложенный блог, когда ссылка уже выдана: клиент увидит запись домена по ней же."""
     domain = _target(db, cur, body.domain)
-    _lock_actor(db, cur)
-    invites.lock_client(db, cur.client.id)  # до сайта, как в `put_site`: журнал и блог ссылаются на клиента
+    still_owner(db, cur)  # клиент до сайта, как в `put_site`: журнал и блог ссылаются на клиента
     if service_hold.is_held(db, cur.client.id):  # под блокировкой: остановка могла прийти, пока ждали
         db.rollback()
         raise HTTPException(409, "service_hold")
     last = invites.statuses(db, cur.client.id)  # ссылку отозвали в другом окне: записи по ней клиент не увидит
     if (last is None or not last["active"] or last["domain"] != domain
-            or not access_site.begin_blog(db, cur.client, cur.user.id, body.blog)):
+            or not access_site.begin_blog(db, cur.client, cur.user.id, body.blog,
+                                              body.blog_counter)):
         db.rollback()
         raise HTTPException(409, "blog_offer_changed")
     db.commit()
@@ -241,7 +239,7 @@ def add_blog(body: Blog, cur: Current = Depends(_project), db=Depends(get_db)):
 @router.post("/api/access-link/revoke")
 def revoke(body: Seen, cur: Current = Depends(_project), db=Depends(get_db)):
     domain = _target(db, cur, body.domain)
-    _lock_actor(db, cur)
+    still_owner(db, cur)
     try:
         invites.revoke(db, cur.client.id, body.seen())
     except invites.Changed:

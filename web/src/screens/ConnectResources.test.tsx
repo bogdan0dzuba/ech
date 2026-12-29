@@ -138,6 +138,56 @@ describe("шаг «Метрика»: подходящие счетчики", () 
     expect(screen.queryByRole("button", { name: "Заменить на него" })).toBeNull();
   });
 
+  it("счетчик другого адреса с визитами сайта: вопрос без предвыбора, «создайте счетчик» не говорим, сохраняется выбранный", async () => {
+    const mine = counter({ id: "222", name: "Старый", site: "old.example", suggested: false, fits: false, by_data: true });
+    const probe = { url: "https://ventprom.example", checked_at: "2026-12-14T10:00:00Z", status: "ok", reason: null, engine: "wordpress", counters: { status: "not_in_html", ids: [] } } as unknown as SiteProbe;
+    const api = await show(meWith(), "/connect?step=metrika", metrika([mine, foreignCounter]), { getProbe: vi.fn().mockResolvedValue(probe) });
+    const r = (await screen.findByRole("radio", { name: /Старый/ })) as HTMLInputElement;
+    expect(screen.getByText(/Похоже, это счетчик вашего сайта/)).toBeTruthy();
+    expect([r.checked, r.disabled]).toEqual([false, false]);
+    expect(screen.queryByText(/Совпадает с вашим сайтом/)).toBeNull();
+    expect(screen.queryByText(/Как создать|как это сделать|нет счетчика для этого сайта|Подключить другой Яндекс-аккаунт/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Все верно" })).toBeNull();
+    expect((screen.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(r);
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith(expect.objectContaining({ metrika_counter_id: "222" })));
+  });
+
+  it("выбранный по визитам остается выбранным; Метрика о визитах не ответила: «не относится» не говорим", async () => {
+    const saved = (by_data: boolean | null) => counter({ id: "222", name: "Старый", site: "old.example", suggested: false, fits: false, by_data, selected: true });
+    for (const by_data of [true, null]) {
+      await show(meWith({ metrika_counter_id: "222" }), "/connect?step=metrika", metrika([saved(by_data)]));
+      expect(((await screen.findByRole("radio", { name: /Старый/ })) as HTMLInputElement).checked).toBe(true);
+      expect(screen.queryByText(/не относится к вашему сайту|нет счетчика для этого сайта|Подключить другой Яндекс-аккаунт/)).toBeNull();
+      cleanup();
+    }
+  });
+
+  const noCode = (over = {}) => ({ getProbe: vi.fn().mockResolvedValue({ url: "https://ventprom.example", checked_at: "2026-12-14T10:00:00Z", status: "ok", reason: null, engine: "wordpress", counters: { status: "not_in_html", ids: [], ...over } } as unknown as SiteProbe) });
+  const moved = (over: Partial<MetrikaCounter> = {}) => counter({ id: "222", name: "Старый", site: "old.example", suggested: false, fits: false, by_data: true, ...over });
+
+  it("о посещениях не узнали: «счетчика нет» и «создайте» не говорим", async () => {
+    await show(meWith(), "/connect?step=metrika", metrika([moved({ by_data: null })]), noCode());
+    expect(await screen.findByText(/Проверить все счетчики этого Яндекс-аккаунта не удалось/)).toBeTruthy();
+    expect(screen.queryByText(/Как создать|как это сделать|нет счетчика для этого сайта|подходящие к адресу/)).toBeNull();
+  });
+
+  it("счетчик с посещениями сайта занят другим проектом: так и сказано, создать новый не предлагаем", async () => {
+    await show(meWith(), "/connect?step=metrika", metrika([moved({ in_other_project: { name: "Лида" } })]), noCode());
+    expect(await screen.findByText(/занят другим вашим проектом/)).toBeTruthy();
+    expect((screen.getByRole("radio", { name: /Старый/ }) as HTMLInputElement).disabled).toBe(true);
+    expect(screen.queryByText(/Как создать|как это сделать/)).toBeNull();
+  });
+
+  it("раньше выбран чужой, а другой подошел по посещениям; менеджер тегов: противоречий на экране нет", async () => {
+    const old = counter({ id: "333", name: "Чужой сайт", site: "other.example", suggested: false, fits: false, selected: true });
+    await show(meWith({ metrika_counter_id: "333" }), "/connect?step=metrika", metrika([old, moved()]), noCode({ status: "not_determined" }));
+    expect(await screen.findByText(/Ниже есть счетчик с посещениями вашего сайта/)).toBeTruthy();
+    expect(screen.getByText(/Счетчик может стоять через тег-менеджер/).textContent).not.toMatch(/подходящие к адресу/);
+    expect(screen.queryByText(/Подходящего счетчика на аккаунте нет/)).toBeNull();
+  });
+
   it("422 resource_mismatch и 409 resource_in_other_project при сохранении: человеческий текст, дальше не идем", async () => {
     const api = await show(meWith(), "/connect?step=metrika&guided=1", metrika([counter()]), { saveSite: vi.fn().mockRejectedValue(new ApiRequestError("resource_mismatch", 422)) });
     await userEvent.click(await screen.findByRole("button", { name: "Все верно" }));

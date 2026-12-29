@@ -41,7 +41,7 @@
 - строка `cycle auto` (Issue #625): выходят ли статьи внутреннего проекта без согласования (решения 1277 и 1364).
   `mode=on` или `off`, в `hold` причины через запятую: пауза, тариф, адрес и выключенный режим называются вместе,
   лимиты пакета только без них. `ready` статей система вправе принять, когда режим включен и `hold` пуст, `client`
-  ждут человека. `new`: держит ли новые статьи доля страниц в индексе Google (docs/PAGE-WATCH.md, раздел 3): `auto`
+  ждут человека. `new`: держит ли новые статьи запрет проверки страниц Google (docs/PAGE-WATCH.md, раздел 3): `auto`
   остановила система, `owner` владелец проекта, `go` не держит, `-` проверка страниц выключена. Остальные запреты
   публикатора (срез, восстановление базы, допуск, темп и дата выхода) здесь не видны.
   У клиента без отметки «Внутренний проект компании» всегда `external`: журнал запуска публичный, а режим выдал бы
@@ -64,8 +64,9 @@
   они в строке клиента: `selected`). При действующем подключении обе `-`: сколько данных отдал Google, не печатаем
   (решение 110). `baseline` это записанные вручную до Issue #502 строки Google исходного среза, считаются у всех;
 - строка `page watch`: проверка страниц в поиске. `state` on, off или `by_owner` (выключил человек), `run` и `status`
-  время и исход последнего прохода с кодом причины, `google` (yes или no) и `yandex` (коды) открытые причины, по
-  которым страниц нет в поиске (`search_problem`), только у своих проектов;
+  время и исход последнего прохода с кодом причины; `check` и `check_why` то же у своей проверки страниц (page_check,
+  Issue #1768). Открытые причины, по которым страниц нет в поиске (`search_problem`), только у своих проектов:
+  `google` (yes или no), `yandex` и `site` (коды);
 - последняя строка `jobs` (Issue #1635): фоновые работы. `known` сколько работ отметились из скольких, `succeeded`
   сколько хоть раз получились, `failing` какие падают сейчас (`работа/ошибок подряд/класс ошибки`), `silent` какие
   обходы перестали отмечаться.
@@ -121,6 +122,7 @@ from echo_api.models import (
     GoogleSite,
     Membership,
     MonthlyReportPart,
+    PageCheck,
     PageImprove,
     PageTrial,
     PageWatch,
@@ -549,7 +551,7 @@ def _auto(db: Session, client: Client) -> dict:
         watch = db.get(PageWatch, client.id)
         blocked = page_watch_gate.holds(watch, moment)
         new = ("-" if watch is None or not (watch.enabled or blocked) else "go" if not blocked
-               else "auto" if watch.auto_state == "held" else "owner")
+               else "auto" if page_watch_gate.held_by(watch) else "owner")
     except Exception as exc:  # noqa: BLE001 - текст ошибки наружу не идет, только имя класса
         db.rollback()
         return {"error": _code(type(exc).__name__.lower())}
@@ -681,17 +683,22 @@ def _page_watch(db: Session, client: Client, site) -> dict:
         row = db.get(PageWatch, client.id)
         by_hand = page_watch.off_by_hand(db, client.id)
         found = search_problems.view(db, client.id, site)
+        own = db.get(PageCheck, client.id)
     except Exception as exc:  # noqa: BLE001 - строка необязательна; текст ошибки наружу не идет, только имя класса
         db.rollback()
         return {"error": _code(type(exc).__name__.lower())}
-    yandex = [_code(p["code"].lower().replace(":", "_")) for p in found if p["engine"] == "yandex"]
-    google = "yes" if len(yandex) < len(found) else "no"
+    codes: dict[str, list] = {"google": [], "yandex": [], "site": []}
+    for p in found:
+        codes[p["engine"]].append(_code(p["code"].lower().replace(":", "_")))
     return {"state": "on" if row and row.enabled else "by_owner" if by_hand else "off",
             "run": _moment(row.run_at if row else None), "status": (row.run_status if row else None) or "-",
             "why": _code(row.run_error) if row and row.run_error else "-",
             # журнал открытый: что нашли у клиента, видно только в его кабинете
-            "google": google if client.internal else "-",
-            "yandex": (",".join(yandex) or "no") if client.internal else "-"}
+            "google": ("yes" if codes["google"] else "no") if client.internal else "-",
+            "yandex": (",".join(codes["yandex"]) or "no") if client.internal else "-",
+            "site": (",".join(codes["site"]) or "no") if client.internal else "-",
+            "check": _moment(own.run_at if own else None),
+            "check_why": _code(own.run_error) if own and own.run_error else "-"}
 
 
 def _members(db: Session, client_id) -> dict:
@@ -1000,8 +1007,9 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         if pw is not None and "error" in pw:
             lines.append("  page watch: failed (%s)" % pw["error"])
         elif pw is not None:
-            lines.append("  page watch: state=%s run=%s status=%s why=%s google=%s yandex=%s" % (
-                pw["state"], pw["run"], pw["status"], pw["why"], pw["google"], pw["yandex"]))
+            lines.append("  page watch: state=%s run=%s status=%s why=%s google=%s yandex=%s site=%s check=%s "
+                         "check_why=%s" % (pw["state"], pw["run"], pw["status"], pw["why"], pw["google"], pw["yandex"],
+                                           pw["site"], pw["check"], pw["check_why"]))
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic, speed):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

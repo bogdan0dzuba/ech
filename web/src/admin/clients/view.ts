@@ -39,6 +39,7 @@ export const STATE: Record<ClientSourceState, { label: string; tone?: Tone; mark
   problem: { label: "Нужно действие клиента", tone: "crit", mark: "!" },
   error: { label: "Техническая ошибка", tone: "crit", mark: "×" },
   off: { label: "Не подключено", mark: "–" },
+  paused: { label: "Сбор остановлен", mark: "‖" },
 };
 
 /**
@@ -97,6 +98,8 @@ export function sourceAdvice(source: ClientSourceKey, state: ClientSourceState, 
       if (d.reason === "site_missing") return "Сначала клиент добавляет сайт.";
       if (optional) return d.reason === "google_scope_not_granted" ? "Ничего: это право Google клиент не выдал, работа идет без него." : "Ничего: подключается по желанию клиента.";
       return "Клиенту подключить Яндекс в «Подключениях».";
+    case "paused":
+      return "Ничего: сайт отключен, включить его клиент может в «Настройках».";
   }
 }
 
@@ -132,6 +135,7 @@ export const publishLabel = (state: string | null | undefined) => (state ? (PUBL
 /** Что не так с источником: причина с сервера словами. Неизвестная причина показывается кодом, а не выдумкой. */
 const REASON: Record<string, string> = {
   site_missing: "У клиента нет сайта",
+  site_off: "Сайт отключен клиентом",
   not_connected: "Яндекс не подключен",
   google_not_connected: "Google не подключен",
   google_scope_not_granted: "Google подключен без этого права",
@@ -193,6 +197,8 @@ const PUBLISH_FIX: Record<string, string> = {
   blog_address: "Домен блога подтвержден, а его адрес не готов с нашей стороны (наша запись или разрешение на сертификат)",
   repo_needs_action: "Доступ к репозиторию сайта перестал работать",
   wp_needs_attention: "Доступ к WordPress перестал работать",
+  format_confirm: "Формат статей ждет подтверждения владельца кабинета",
+  format_article: "На сайте нет ни одной статьи: адрес статей не проверить",
 };
 export const publishFixText = (code: string | null | undefined): string | null => (code ? (PUBLISH_FIX[code] ?? `Причина: ${code}`) : null);
 
@@ -234,6 +240,10 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
     case "pick_host":
       return { title: "Клиент не выбрал сайт в Вебмастере", hint: "В «Подключениях» нужно выбрать сайт или добавить его в Вебмастер." };
     case "publish_action_required":
+      if (reason === "format_confirm") return who === "team"
+        ? { title: "Подтвердите формат статей", hint: "Предложение готово. Подтвердите его за клиента: «Подключения», «Подключение блога»." }
+        : { title: "Клиенту нужно подтвердить формат статей", hint: "Предложение готово: владелец кабинета подтверждает его на экране «Подключение блога»." };
+      if (reason === "format_article") return { title: "На сайте нужна одна статья", hint: (who === "team" ? "Попросите клиента" : "Клиенту нужно") + " опубликовать на сайте хотя бы одну статью: без нее адрес статей не проверить. Затем репозиторий изучают заново на экране «Подключение блога»." };
       if (who === "team") return { title: "Публикация статей не подключена", hint: "Выберите за клиента, как статьи будут выходить на сайт: «Подключения», «Подключение блога»." };
       return { title: "Публикация статей не подключена", hint: why ?? "Клиенту нужно выбрать, как статьи будут выходить на его сайт." };
     case "publish_developer_pending":
@@ -252,6 +262,8 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
       return { title: "Данные давно не обновлялись", hint: "Проверьте источник ниже: подключение живо, а сбор давно не писал числа. Это на нашей стороне." };
     case "fix_google":
       return { title: "Подключение Google требует действия клиента", hint: (why ?? "Клиент должен подключить Google заново в «Подключениях».") + " Google необязателен для работы." };
+    case "site_off":
+      return { title: "Сайт отключен клиентом", hint: "Чинить ничего не нужно. Включить сайт клиент может в «Настройках»." };
     case "none":
       return { title: "Все в порядке", hint: "Ничего делать не нужно." };
     default:

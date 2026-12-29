@@ -23,6 +23,7 @@ from echo_api import (
     google_oauth,
     lead_goals,
     mfa,
+    owner_guard,
     page_watch_gate,
     projects,
     repo_access,
@@ -46,7 +47,7 @@ from echo_api import brief as brief_svc
 from echo_api import support as support_mod
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
-from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
+from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.db_locks import client_first, person_first
@@ -213,6 +214,8 @@ def current(
             team_project.note_view(db, user, client)
     if request.url.path != "/api/me":  # /api/me грузит и админка (SessionProvider): это не активность в кабинете
         mark_active(db, user.id, client.id)
+    if role == "owner" and request.method not in _READ:
+        owner_guard.watch(db, user.id, client.id)  # после фиксаций выше: сверяется первая фиксация самого маршрута
     if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
     return Current(user, sess, client, role)
@@ -223,6 +226,14 @@ def owner(cur: Current = Depends(current)) -> Current:
     if cur.role != "owner":
         raise HTTPException(403, "owner_only")
     return cur
+
+
+def still_owner(db: Session, cur: Current) -> None:
+    """Проект передали другому сотруднику, пока запрос ждал: прежний владелец ничего не меняет. Человек и клиент под
+    блокировкой до конца транзакции. Вызывать до блокировки остальных строк (порядок в db_locks)."""
+    if not svc.lock_owner(db, cur.user.id, cur.client.id):
+        db.rollback()
+        raise HTTPException(403, "owner_only")
 
 
 def decider(cur: Current = Depends(current), db: Session = Depends(get_db)) -> Current:
@@ -249,6 +260,9 @@ def _site_view(site, db=None):
         "webmaster_host_id": site.webmaster_host_id,
         "gsc_site_url": site.gsc_site_url,  # Google (Issue #332): null = не выбрано
         "ga4_property_id": site.ga4_property_id,
+        # человек сам отказался от GA4 (#1046): кабинет не подставляет ресурс заранее. Поле есть только после отказа
+        **({"ga4_declined": True} if db is not None and site.ga4_property_id is None
+           and resource_match.ga4_declined(db, site.client_id) else {}),
         # цели Метрики, которые клиент считает заявками (Issue #603): только для текущего счетчика; [] = не выбраны
         "lead_goal_ids": [str(i) for i in lead_goals.chosen(site)],
         # где выходят статьи по ответу клиента (решение 768): path, subdomain, none; null = клиент еще не ответил
@@ -337,7 +351,7 @@ def connect_start(cur: Current = Depends(owner), body: YandexConnectBody | None 
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)
     response = JSONResponse({"url": url})
-    put_cookie(response, NONCE_COOKIE, nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
+    put_cookie(response, nonce_cookie(NONCE_COOKIE, str(cur.client.id)), nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
     return response
 
 
@@ -360,6 +374,22 @@ def _host(h):
 
 def _rejected(*parts):
     return any(p.get("error") == "token_rejected" for p in parts)
+
+
+def _by_visits(db, cur, conn, api, token, items):
+    """(адрес сайта, {номер счетчика: да, нет, None нет данных}): чьи визиты начинаются на сайте клиента
+    (resource_match.visits_here). Спрашиваем про выбранный, если он не подходит, а про остальные, только если не
+    подходит ни один. Доступ дан к одному домену: чужие адреса не предлагаем."""
+    site = _site(db, cur.client.id)
+    if site is None or conn.delegated_domain:
+        return None, {}
+    url, saved = site.url, str(site.metrika_counter_id)
+    probe_ids = resource_match.probe_counter_ids(db, cur.client.id, url)
+    ids = [c["id"] for c in items if not resource_match.counter_fits(c, url, probe_ids)]
+    if len(ids) < len(items):
+        ids = [i for i in ids if i == saved]
+    db.rollback()  # на время запросов к Метрике соединение с базой не держим
+    return url, resource_match.by_visits(api, token, sorted(ids, key=lambda i: i != saved), url)
 
 
 @router.post("/connections/yandex/discover")
@@ -401,6 +431,7 @@ def discover(
             webmaster = _discover_part(api.webmaster_hosts, token, _host)
             if _rejected(metrika, webmaster):
                 connections.mark_needs_action(db, conn, "api_rejected", used=used)
+    asked_url, visits = _by_visits(db, cur, conn, api, token, metrika["items"]) if metrika["items"] else (None, {})
     db.refresh(conn)
     if conn.status == "revoked":  # «Отключить» нажато, пока шел запрос: результат по отозванному токену не отдаем
         return JSONResponse({"error": "not_connected"}, status_code=409)
@@ -416,6 +447,8 @@ def discover(
     for c in metrika["items"]:
         c["suggested"] = bool(wanted) and host_of(c["site"]) == wanted
         c["fits"] = resource_match.counter_fits(c, url, probe_ids)
+        # адрес другой, а визиты здешние: кабинет спрашивает человека; null: Метрика о визитах не ответила
+        c["by_data"] = (visits.get(c["id"], False) if not c["fits"] and host_of(asked_url) == wanted else False)
         # занят, только если подходит к сайту того проекта (решение 814); зеркала нужны и для этой сверки
         c["in_other_project"] = resource_match.counter_holder(db, others, c)
         c.pop("mirrors", None)  # зеркала нужны только для сверки, наружу не отдаются
@@ -433,9 +466,10 @@ def discover(
 def _verify_counter(db, cur, gateway, api, counter, url):
     """Счетчик подходит к сайту url, иначе HTTPException. Счетчики берутся с токена клиента (как в discover, права
     не добавляются). 409 not_connected: Яндекс не подключен; 409 resource_unverifiable: списка нет (Яндекс недоступен,
-    токен отвергнут, счетчиков больше предела списка): нет данных для сверки не считается ни «подходит», ни «не
-    подходит», сохраненное значение не трогается; 422 resource_mismatch: счетчика нет у клиента или он другого сайта.
-    Возвращает элемент списка счетчиков (с зеркалами): по нему же сверяется занятость другим проектом."""
+    токен отвергнут, счетчиков больше предела списка) или Метрика не ответила о визитах: нет данных для сверки не
+    считается ни «подходит», ни «не подходит», сохраненное значение не трогается; 422 resource_mismatch: счетчика нет
+    у клиента или он другого сайта. Возвращает элемент списка счетчиков (с зеркалами; by_data, если подошел только по
+    визитам): по нему же сверяется занятость другим проектом."""
     conn = connections.get(db, cur.client.id)
     if conn is None or conn.status == "revoked":
         raise HTTPException(409, "not_connected")
@@ -453,15 +487,24 @@ def _verify_counter(db, cur, gateway, api, counter, url):
                             "resource_unverifiable" if len(items) >= YANDEX_MAX_ITEMS else "resource_mismatch")
     if conn.delegated_domain and not (host_of(found.get("site")) == host_of(url) == conn.delegated_domain):
         raise HTTPException(422, "resource_mismatch")
-    if not resource_match.counter_fits(found, url, resource_match.probe_counter_ids(db, cur.client.id, url)):
+    if resource_match.counter_fits(found, url, resource_match.probe_counter_ids(db, cur.client.id, url)):
+        return found
+    db.rollback()  # на время запроса к Метрике соединение с базой не держим
+    try:
+        ours = resource_match.visits_here(api, token, counter, url)
+    except ApiError:
+        raise HTTPException(409, "resource_unverifiable") from None
+    if not ours:
         raise HTTPException(422, "resource_mismatch")
-    return found
+    return {**found, "by_data": True}
 
 
 @router.delete("/connections/yandex", status_code=204)
 def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db),
                expected: shown_version.Expected = None):
-    """expected: версия подключения с экрана; оно уже другое: 409 connection_changed, ничего не стерто."""
+    """expected: версия подключения с экрана; оно уже другое: 409 connection_changed, ничего не стерто.
+    Проект передали другому, пока запрос ждал: 403 owner_only."""
+    still_owner(db, cur)
     connections.revoke(db, cur.client.id, expected=expected)
     return Response(status_code=204)
 
@@ -614,11 +657,9 @@ def put_site(
     # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило.
     # key_share: чужая запись в журнал со ссылкой на человека не ждет, пока мы ждем клиента (db_locks)
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
-    if projects.site_taken(db, cur.user, url, cur.client.id):
-        db.rollback()
-        raise HTTPException(409, "project_exists")
     # Смена сайта и утверждение брифа используют общую блокировку клиента, в том числе при первом подключении.
     db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update())
+    still_owner(db, cur)
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
@@ -626,6 +667,9 @@ def put_site(
     if body.expected is not None and body.expected.outdated(site):  # изменили, пока ждали Яндекс или блокировку
         db.rollback()
         raise HTTPException(409, "site_changed")
+    if projects.site_taken(db, cur.user, url, cur.client.id):
+        db.rollback()
+        raise HTTPException(409, "project_exists")
     # Повторная проверка под блокировкой закрывает гонку двух первых подключений.
     _check_site_domain(db, cur.client, site, url)
     moved = site is not None and host_of(site.url) != host_of(url)
@@ -694,7 +738,7 @@ def put_site(
         if host_of(site.url) != host_of(url):
             site.ga4_property_id = None
             # доля страниц прежнего сайта не открывает и не держит выпуск (решение 1344)
-            page_watch_gate.forget(db, cur.client.id, auto_state=None)
+            page_watch_gate.forget(db, cur.client.id, auto_state=None, recent_state=None)
     if site.url != url or site.webmaster_host_id != new_host:
         wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
     if host_of(site.url or "") != host_of(url):

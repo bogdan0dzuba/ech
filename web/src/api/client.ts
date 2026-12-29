@@ -9,7 +9,9 @@ import {
   normalizeLedgerPage,
   normalizeOverview,
 } from "./ledger";
+import { here, noteError, refusalIn } from "../lastError";
 import { normalizeAiPanel, normalizeAiProbe } from "./aiProbe";
+import { normalizeWebmasterDetails } from "./webmasterDetails";
 import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
   ANALYSIS_KEYS,
@@ -78,6 +80,9 @@ import {
   type AiBots,
   type AiBotsState,
   type AiResults,
+  type OldText,
+  type OldTextBlock,
+  type OldTextPair,
   type SiteEditField,
   type SiteEditItem,
   type SiteEditProposal,
@@ -132,6 +137,7 @@ import {
   type RepoAccessCheck,
   type RepoFormatProposal,
   type PublishConnection,
+  type ReleaseStop,
   type PublishConnectionCheck,
   type PublishHandoff,
   type RepoAccessInput,
@@ -186,6 +192,7 @@ import {
   type AdminClientList,
   type AdminAttention,
   type AdminAttentionFormat,
+  type AdminOldPrices,
   type AdminAttentionArticle,
   type AdminBlogFile,
   type BlogFileKind,
@@ -193,6 +200,7 @@ import {
   type AdminAttentionPublication,
   type AttentionAction,
   type AttentionChannel,
+  type ManualMark,
   type AttentionOutcome,
   type AttentionPublicationStatus,
   type AdminDeletion,
@@ -221,6 +229,7 @@ import {
   type AiKeyList,
   type AiKeyPatch,
   type ArticleDetail,
+  type DraftRewriteState,
   type ArticleSummary, AutoAccept,
   type ManualState,
   type ManualText,
@@ -248,6 +257,7 @@ import {
   type Me,
   type NotifyBot,
   type VkKeyState,
+  type EngineState,
   type NotifyBotWebhook,
   type BankCode,
   type BankIncome,
@@ -1165,7 +1175,7 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
 
 const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
-const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off"];
+const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off", "paused"];
 /** Подробности значка: неизвестное или пустое = «нет данных» (null), а не выдумка. */
 function sourceDetail(raw: unknown, metrika: boolean): ClientSourceDetail {
   const o = raw && typeof raw === "object" ? asObj(raw) : {};
@@ -1923,6 +1933,7 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
   const r = asObj(raw);
   return {
     id: reqId(r.id),
+    number: str(r.number),
     client_id: strOrNull(r.client_id),
     client_name: strOrNull(r.client_name),
     status: delStatus(r.status),
@@ -1972,6 +1983,15 @@ const ATTENTION_STATUSES: readonly AttentionPublicationStatus[] = ["unknown", "f
 const ATTENTION_ACTIONS: readonly AttentionAction[] = ["published", "not_published", "failed", "retry", "retry_confirmed"];
 
 /** Строка «Ждет решения»: неизвестный канал или статус отбрасывает всю строку, неизвестные действия по одному. */
+export function normalizeManualMarks(raw: unknown): ManualMark[] {
+  const rows = asObj(raw).items;
+  return (Array.isArray(rows) ? rows : []).flatMap((x) => {
+    const r = x && typeof x === "object" ? asObj(x) : {};
+    const channel = ATTENTION_CHANNELS.find((ch) => ch === r.channel);
+    return channel && str(r.id) ? [{ id: str(r.id), title: str(r.title), channel, url: strOrNull(r.url), published_at: strOrNull(r.published_at) }] : [];
+  });
+}
+
 function normalizeAttentionPublication(raw: unknown): AdminAttentionPublication | null {
   if (!raw || typeof raw !== "object") return null;
   const r = asObj(raw);
@@ -2056,9 +2076,29 @@ function normalizeAttentionFormat(raw: unknown): AdminAttentionFormat | null {
   };
 }
 
+function normalizeOldPrices(raw: unknown): AdminOldPrices | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  // отпечаток цен уходит обратно с решением: без него строку не решить
+  if (!str(r.id) || !str(r.client_id) || typeof r.prices !== "string") return null;
+  const texts = (x: unknown) => (Array.isArray(x) ? x.filter((t): t is string => typeof t === "string") : []);
+  return {
+    id: str(r.id),
+    client_id: str(r.client_id),
+    client_name: str(r.client_name),
+    site_url: strOrNull(r.site_url),
+    title: str(r.title),
+    url: strOrNull(r.url),
+    since: strOrNull(r.since),
+    places: texts(r.places),
+    brief_prices: texts(r.brief_prices),
+    prices: r.prices,
+  };
+}
+
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
-  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true, reports_on: r.reports_on === true };
+  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true, reports_on: r.reports_on === true, asked: r.asked !== false };
 }
 
 export function normalizeAdminAttention(raw: unknown): AdminAttention {
@@ -2076,7 +2116,8 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const articles = nonNullRows(r.articles, normalizeAttentionArticle);
   const files = nonNullRows(r.files, normalizeBlogFile);
   const formats = nonNullRows(r.formats, normalizeAttentionFormat);
-  const dropped = [[r.publications, publications], [r.articles, articles], [r.files, files], [r.formats, formats]]
+  const old_prices = nonNullRows(r.old_prices, normalizeOldPrices);
+  const dropped = [[r.publications, publications], [r.articles, articles], [r.files, files], [r.formats, formats], [r.old_prices, old_prices]]
     .some(([from, to]) => from !== undefined && (!Array.isArray(from) || from.length !== (to as unknown[]).length));
   return {
     ...(dropped || !completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files", "formats"])
@@ -2084,6 +2125,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
     publications,
     articles,
     exhausted,
+    old_prices,
     files,
     formats,
     counts: {
@@ -2448,6 +2490,7 @@ const nonNeg = (v: unknown): number | null => {
   return n === null || n < 0 ? null : n;
 };
 
+const RELEASE_STOPS: ReleaseStop[] = ["held", "paused", "place", "setup", "index", "publisher", "merge"];
 const QUEUE_STATES = ["scheduled", "awaiting_merge", "in_progress"] as const;
 
 /** Сводка Главной (решение 880). Неизвестное или битое поле это null («нет данных»), а не ноль. */
@@ -2498,7 +2541,7 @@ export function normalizeHomeResults(raw: unknown, period: MetricPeriod): HomeRe
       month,
       package: pl.package === true,
       queue: (Array.isArray(pl.queue) ? pl.queue : []).filter(isRec).flatMap((q) =>
-        typeof q.title === "string" ? [{ title: q.title, state: QUEUE_STATES.find((s) => s === q.state) ?? "in_progress", after: strOrNull(q.after), ...(q.waits_numbers === true ? { waits_numbers: true } : {}) }] : []),
+        typeof q.title === "string" ? [{ title: q.title, state: QUEUE_STATES.find((s) => s === q.state) ?? "in_progress", after: strOrNull(q.after), ...(q.waits_numbers === true ? { waits_numbers: true } : {}), ...(RELEASE_STOPS.includes(q.stopped as ReleaseStop) ? { stopped: q.stopped as ReleaseStop } : {}) }] : []),
       queue_total: nonNeg(pl.queue_total) ?? 0,
       revising: nonNeg(pl.revising) ?? 0,
       edits_waiting: nonNeg(pl.edits_waiting) ?? 0,
@@ -2788,7 +2831,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
   return {
     enabled: r.enabled,
     starts_itself: r.starts_itself === true,
-    problems: recs(r.problems).filter((p) => (p.engine === "google" || p.engine === "yandex") && str(p.title)).map((p) => ({
+    problems: recs(r.problems).filter((p) => ["google", "yandex", "site"].includes(str(p.engine)) && str(p.title)).map((p) => ({
       engine: p.engine as SearchProblem["engine"], code: str(p.code), title: str(p.title), text: str(p.text), pages: finiteOrNull(p.pages),
       since: strOrNull(p.since), seen: strOrNull(p.seen),
     })),
@@ -2800,7 +2843,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
     yandex_in_search: finiteOrNull(r.yandex_in_search),
     buckets: numMap(r.buckets),
     // запрет неизвестен = считаем, что он действует: обещать выпуск по битому ответу нельзя
-    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
+    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, by: (Array.isArray(r.gate.by) ? r.gate.by : []).filter((x): x is PageWatch["gate"]["by"][number] => x === "share" || x === "recent" || x === "owner"), stuck: finiteOrNull(r.gate.stuck), min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
     numbers: dateRange(r.numbers),
     visits: { search: finiteOrNull(visits.search), previous: finiteOrNull(visits.previous), from: strOrNull(visits.from), to: strOrNull(visits.to) },
     groups: recs(r.groups).filter((g) => TASK_KINDS.includes(g.kind as PageTaskKind)).map((g) => ({
@@ -2953,6 +2996,7 @@ function contributionBlock(v: unknown): ContributionBlock | null {
     site: ok ? nonNegMap(v.site) : {},
     share: ok ? shareMap(v.share) : {},
     ...(v.leads_reason === "not_chosen" || v.leads_reason === "no_data" ? { leads_reason: v.leads_reason } : {}),
+    ...(ok && isRec(v.unnamed) ? { unnamed: Object.fromEntries(Object.entries(nonNegMap(v.unnamed)).filter((e): e is [string, number] => e[1] !== null)) } : {}),
     ...(v.days_missing !== undefined ? { days_missing: nonNegOrNull(v.days_missing) } : {}),
     ...(typeof v.zero_days === "number" && Number.isInteger(v.zero_days) && v.zero_days >= 0 ? { zero_days: v.zero_days } : {}),
   };
@@ -3177,7 +3221,7 @@ export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
     old: o.old === true,
     auto: o.auto === true,
     post_url: str(o.post_url),
-    field: o.field === "excerpt" || o.field === "link" ? (o.field as SiteEditField) : "title",
+    field: o.field === "excerpt" || o.field === "link" || o.field === "text" ? (o.field as SiteEditField) : "title",
     link: link && { url: str(link.url), title: str(link.title), words: str(link.words), before: str(link.before), after: str(link.after), line: link.line === true },
     before: str(o.before),
     after: str(o.after),
@@ -3196,6 +3240,26 @@ export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
   };
 }
 
+const TEXT_KINDS: OldTextBlock["kind"][] = ["h", "p", "li", "quote", "insert", "more"];
+const objects = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.map(asObj) : []);
+const textBlocks = (v: unknown): OldTextBlock[] =>
+  objects(v).map((o) => ({ kind: TEXT_KINDS.includes(o.kind as OldTextBlock["kind"]) ? (o.kind as OldTextBlock["kind"]) : "p", text: str(o.text), n: count(o.n) }));
+const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/** Прежний текст старой записи WordPress (Issue #1590). */
+export function normalizeOldText(raw: unknown): OldText {
+  const o = asObj(raw);
+  return {
+    url: str(o.url), title: str(o.title), words: count(o.words), blocks: textBlocks(o.blocks), draft: str(o.draft), min: count(o.min), max: count(o.max),
+    inserts: objects(o.inserts).map((x) => ({ n: count(x.n), what: str(x.what), must: x.must !== false })),
+  };
+}
+
+export function normalizeOldTextPair(raw: unknown): OldTextPair {
+  const o = asObj(raw);
+  return { before: textBlocks(o.before), after: textBlocks(o.after), dropped: texts(o.dropped), moved: texts(o.moved) };
+}
+
 export function normalizeSiteEdit(raw: unknown): SiteEditState {
   const r = asObj(raw);
   const lim = r.limits && typeof r.limits === "object" && !Array.isArray(r.limits) ? (r.limits as Record<string, unknown>) : {};
@@ -3205,7 +3269,7 @@ export function normalizeSiteEdit(raw: unknown): SiteEditState {
     available: r.available === true,
     reason: strOrNull(r.reason),
     enabled: r.enabled === true,
-    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true },
+    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true, text: old.text === true },
     site_url: strOrNull(r.site_url),
     note: str(r.note),
     limits: { per_day: count(lim.per_day), used_today: count(lim.used_today), title_max: count(lim.title_max), excerpt_max: count(lim.excerpt_max) },
@@ -3477,6 +3541,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
     vetoes: list(r.vetoes).map((v) => ({ key: str(v.key), query: str(v.query), reason: strOrNull(v.reason), rejected_at: strOrNull(v.rejected_at) })),
     stale: strings(r.stale),
     builds_left: count(r.builds_left),
+    demand_shown: r.demand_shown === true,
   };
 }
 
@@ -4093,6 +4158,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     let res: Response;
     refuseLeft(method, path);
     const project = opts.project ?? activeProject();
+    const place = here();
     const refused = blockedWrite(method, path, project);
     if (refused) refuse(refused);
     try {
@@ -4110,6 +4176,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       });
     } catch {
       leftUnsaved(method, path);
+      if (!opts.signal?.aborted && path !== "/api/help") noteError("network", place);
       throw new ApiRequestError("network", 0);
     }
     if (res.status === 401 && opts.allow401) return null;
@@ -4157,10 +4224,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         emitProjectLost();
       }
       if (CHANGED_CODES.has(code)) emitProjectChanged();
+      if (path !== "/api/help") noteError(data.reason ?? data.detail ?? code, place); // отказ самого обращения шагу не причина
       throw new ApiRequestError(code, res.status, data);
     }
     if (res.status === 204) return null;
-    return (await res.json()) as T;
+    const answer = (await res.json()) as T;
+    if (path.startsWith("/api/connections/")) noteError(refusalIn(answer), place);
+    return answer;
   }
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
@@ -4341,6 +4411,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await must("POST", "/auth/logout-browser");
     },
     getDeletionRequest: async () => normalizeDeletionState(await must<unknown>("GET", "/api/me/deletion-request")),
+    sendHelp: async (input) => {
+      const number = asObj(await must<unknown>("POST", "/api/help", input)).number;
+      if (typeof number !== "number") throw new ApiRequestError("bad_response", 0);
+      return { number };
+    },
     requestDeletion: async (confirm: string) => normalizeDeletionState(await must<unknown>("POST", "/api/me/deletion-request", { confirm })),
     withdrawDeletion: async () => normalizeDeletionState(await must<unknown>("DELETE", "/api/me/deletion-request")),
     listAttention: async () => normalizeAdminAttention(await must<unknown>("GET", "/api/admin/publications/attention")),
@@ -4368,6 +4443,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/retry`, confirmed ? { confirmed: true } : {}),
       );
       return { status: str(r.status) };
+    },
+    confirmPrices: async (clientId, publicationId, prices) => {
+      await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/prices-checked`, { prices });
+    },
+    listManualMarks: async (clientId) => normalizeManualMarks(await must<unknown>("GET", `/api/admin/publications/${encodeURIComponent(clientId)}/manual`)),
+    undoManualMark: async (clientId, publicationId, reason) => {
+      const r = asObj(await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/undo-published`, { reason }));
+      return { status: str(r.status), sent_channels: ATTENTION_CHANNELS.filter((ch) => strings(r.sent_channels).includes(ch)) };
     },
     downloadRevisions: async (clientId: string) => (await raw("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/revisions.md`)).blob(),
     listDeletionRequests: async (status?: DeletionStatus) =>
@@ -4405,7 +4488,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     revokeGoogle: async (expected) => {
       // Нет явного true = Google отзыв не подтвердил: клиенту советуем проверить доступы, а не говорим «отозвано».
       const r = asObj(await must<unknown>("DELETE", ifShown("/api/connections/google", expected)));
-      return { google_revoked: r.google_revoked === true };
+      return { google_revoked: r.google_revoked === true, ...(r.google_shared === true ? { google_shared: true } : {}) };
     },
     saveSite: (input: SiteInput) => must<Site>("PUT", "/api/site", input),
     listLeadGoals: async () => normalizeLeadGoals(await must<unknown>("POST", "/api/site/lead-goals/list")),
@@ -4413,8 +4496,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     chooseLeadGoals: (counterId: string, ids: string[]) => must<Site>("PUT", "/api/site/lead-goals", { counter_id: counterId, goal_ids: ids }),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getAccessLink: () => must<AccessLink>("GET", "/api/access-link"),
-    issueAccessLink: (domain, link, forget, setup, blog) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}), ...(blog ? { blog } : {}) }),
-    addAccessBlog: (domain, blog) => must<AccessLink>("POST", "/api/access-link/blog", { domain, blog }),
+    issueAccessLink: (domain, link, forget, setup, blog) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}), ...(blog ? { blog, blog_counter: true } : {}) }),
+    addAccessBlog: (domain, blog) => must<AccessLink>("POST", "/api/access-link/blog", { domain, blog, blog_counter: true }),
     revokeAccessLink: (domain, link) => must<AccessLink>("POST", "/api/access-link/revoke", { domain, ...(link === undefined ? {} : { link }) }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
@@ -4449,6 +4532,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     ...pageEditApi("/api/site/page-edit"),
     ...pageMergeApi("/api/site/page-merge"),
     clientPageMerge: (clientId) => pageMergeApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-merge`),
+    getClientWebmasterDetails: async (clientId) =>
+      normalizeWebmasterDetails(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-details`)),
     clientPageEdit: (clientId) => pageEditApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-edit`),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),
@@ -4541,6 +4626,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         proposeOldPost: async (input) => normalizeSiteEdit(await must<unknown>("POST", `${base}/proposals`, input)),
         actOldPost: async (item, kind) =>
           normalizeSiteEdit(await must<unknown>("POST", `${base}/${encodeURIComponent(item.id)}/${kind}`, kind === "approve" ? { before_sha: item.before_sha } : undefined)),
+        readOldPost: async (url) => normalizeOldText(await must<unknown>("POST", `${base}/text`, { url })),
+        oldPostText: async (id) => normalizeOldTextPair(await must<unknown>("GET", `${base}/${encodeURIComponent(id)}/text`)),
       };
     },
     approveSiteEdit: async (id: string, beforeSha: string) =>
@@ -4548,6 +4635,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     rejectSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/reject`)),
     rollbackSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/rollback`)),
     checkSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/check`)),
+    getSiteEditText: async (id: string) => normalizeOldTextPair(await must<unknown>("GET", `/api/site/edit/${encodeURIComponent(id)}/text`)),
     getPublishConnection: () => must<PublishConnection>("GET", "/api/publish-connection"),
     checkPublishConnection: () => must<PublishConnectionCheck>("POST", "/api/publish-connection/check"),
     setPublishHandoff: (mode: PublishHandoff | null) => must<PublishConnection>("PUT", "/api/publish-connection/handoff", { mode }),
@@ -4637,6 +4725,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
     declineAnnouncement: (id: string, channel: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/decline`),
+    setAnnouncementCall: (id: string, channel: string, body: { text: string; every: boolean }) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/call`, body),
+    rewriteDraft: (id: string, channel: string, ask: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/rewrite`, { ask }),
+    setDraftVersion: (id: string, channel: string, version: string) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/version`, { id: version }),
+    approveDraft: (id: string, channel: string, body: { sha: string; on: boolean }) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/approve`, body),
     repostAnnouncement: (id: string, channel: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/repost`),
     getManualState: (articleId: string) => must<ManualState>("GET", `/api/articles/${encodeURIComponent(articleId)}/manual`),
     takeManual: async (articleId: string, channel: string) => {
@@ -4688,6 +4780,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getThreadsApp: async () => normalizeThreadsApp(await must<unknown>("GET", "/api/admin/threads-app")),
     setThreadsApp: async (app_id: string, secret: string) => normalizeThreadsApp(await must<unknown>("PUT", "/api/admin/threads-app", { app_id, secret })),
     removeThreadsApp: async () => normalizeThreadsApp(await must<unknown>("DELETE", "/api/admin/threads-app")),
+    getEngineState: () => must<EngineState>("GET", "/api/admin/engine"),
+    getDraftRewrite: () => must<DraftRewriteState>("GET", "/api/admin/draft-rewrite"),
+    setDraftRewrite: (enabled: boolean) => must<DraftRewriteState>("PUT", "/api/admin/draft-rewrite", { enabled }),
     getVkKey: async () => normalizeVkKey(await must<unknown>("GET", "/api/admin/vk-key")),
     setVkKey: async (key: string) => normalizeVkKey(await must<unknown>("PUT", "/api/admin/vk-key", { key })),
     removeVkKey: async () => normalizeVkKey(await must<unknown>("DELETE", "/api/admin/vk-key")),

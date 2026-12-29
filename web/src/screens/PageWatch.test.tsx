@@ -64,6 +64,17 @@ describe("Страницы в поиске", () => {
     expect(box()).not.toContain("Google:");
   });
 
+  it("причина нашей проверки подписана своим именем и видна без Google", async () => {
+    show(normalizePageWatch({ ...demoPageWatch(false, undefined), problems: [
+      { engine: "site", code: "noindex", title: "Страница закрыта", text: "Снимите запрет.", pages: 2, since: null, seen: null },
+      { engine: "site", code: "sitemap", title: "Карта сайта не открывается", text: "", pages: null, since: null, seen: null },
+    ] }));
+    await screen.findByText("Что мешает страницам попасть в поиск");
+    const said = document.querySelector('[data-role="search-problems"]')?.textContent ?? "";
+    expect(said).toContain("Наша проверка: Страница закрыта, страниц: 2");
+    expect(said).toContain("Наша проверка: Карта сайта не открывается");
+  });
+
   it("причин нет: заголовка тоже нет; ответ старого сервера без причин читается", async () => {
     const old: Record<string, unknown> = { ...demoPageWatch(true, on) };
     delete old.problems;
@@ -108,11 +119,40 @@ describe("Страницы в поиске", () => {
   it("запрет поставила сама проверка: сказано почему, владелец снимает, снятый назван снятым", async () => {
     const w = demoPageWatch(true, on);
     const released = demoPageWatch(true, { ...on, hold_new: false });
-    const api = show({ ...w, gate: { ...w.gate, auto: "held" } }, "owner", { savePageWatch: vi.fn(async () => ({ ...released, gate: { ...released.gate, auto: "released" } })) });
+    const api = show({ ...w, gate: { ...w.gate, auto: "held", by: ["share"] } }, "owner", { savePageWatch: vi.fn(async () => ({ ...released, gate: { ...released.gate, auto: "released" } })) });
     expect(await screen.findByText(/Echo AI остановил выпуск сам/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Снять запрет новых статей" }));
     await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ hold_new: false }));
     expect(await screen.findByText(/Запрет новых статей сняли вручную/)).toBeTruthy();
+  });
+
+  it("выпуск остановлен по последним статьям: названо это правило, доля страниц рядом только если держит и она", async () => {
+    const w = demoPageWatch(true, on);
+    const gate = { ...w.gate, auto: "held" as const, by: ["recent" as const], stuck: 7 };
+    show({ ...w, gate });
+    const line = await screen.findByText(/Google не взял больше половины из 10 последних статей.*сейчас не взято: 7/);
+    expect(line.textContent).not.toContain("Нужно 60%");
+    document.body.innerHTML = "";
+    show({ ...w, gate: { ...gate, by: ["owner", "recent"], stuck: null } });
+    const both = await screen.findByText(/Google не взял больше половины из 10 последних статей/);
+    expect(both.textContent).toContain("Нужно 60%");
+    expect(both.textContent).not.toContain("сейчас не взято");
+    expect(both.textContent).not.toContain("чиним");
+    document.body.innerHTML = "";
+    show({ ...w, enabled: false, gate });
+    expect((await screen.findByText(/Новые статьи не выходят: Google не взял больше половины/)).textContent).toContain("сам выпуск не возобновится");
+    document.body.innerHTML = "";
+    show({ ...w, enabled: false, starts_itself: true, gate });
+    const soon = await screen.findByText(/Новые статьи не выходят: Google не взял больше половины/);
+    expect(soon.textContent).toContain("когда включится, решим заново");
+    expect(soon.textContent).not.toContain("не возобновится");
+  });
+
+  it("правило последних статей читается из ответа сервера, незнакомое не проходит", () => {
+    const w = demoPageWatch(true, on);
+    const read = (gate: object) => normalizePageWatch({ ...w, gate: { ...w.gate, ...gate } }).gate;
+    expect(read({ by: ["recent", "x"], stuck: 6 })).toMatchObject({ by: ["recent"], stuck: 6 });
+    expect(read({ by: undefined, stuck: undefined })).toMatchObject({ by: [], stuck: null });
   });
 
   it("Google ответил не обо всех адресах: проход не выглядит успешным", async () => {

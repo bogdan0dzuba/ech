@@ -194,7 +194,8 @@ def snapshot(db, cid, source, period, cur, site, leads_set=None, pages=(), first
                          else str(COUNTER), status="ok", attempted_at=now(), fetched_at=now(), day_from=first,
                          day_to=last, pages_fp=ac.fingerprint(ac.pages_in(rows, last)), articles=len(rows),
                          site_impressions=site.get("impressions"), site_clicks=site.get("clicks"),
-                         site_visits=site.get("visits"), site_leads=site.get("leads"), leads_set=leads_set))
+                         site_visits=site.get("visits"), site_leads=site.get("leads"), leads_set=leads_set,
+                         site_visits_rest=site.get("rest")))
     db.flush()
     for pid, vals in pages:
         db.add(ArticleWindowPage(client_id=cid, source=source, period=period, publication_id=pid, **vals))
@@ -230,6 +231,18 @@ def test_scope_goals_uses_organic_visits_key_not_all_visits(web, db, cid):
     assert echo["scope"]["leads_reason"] == "not_chosen"  # цели не выбраны: у заявок нет значения, а не ноль
     rest = periods(web, "goals", "28", scope="rest")
     assert rest["current"]["values"] == {"visits_organic": 310, "leads": None}
+
+
+def test_scope_rest_is_unknown_when_metrika_hid_pages(web, db, cid):
+    """Часть визитов без названной страницы (Issue #1926): они могли быть и на статьях, разность не показываем."""
+    a = published(db, cid, "a", today() - timedelta(days=60), url="https://example.ru/blog/a/")
+    snapshot(db, cid, "metrika", "28", {}, {"visits": 400, "leads": None, "rest": 30},
+             pages=[(a, {"visits": 90, "leads": None})])
+    echo, rest = (periods(web, "goals", "28", scope=s) for s in ("echo", "rest"))
+    assert echo["current"]["values"]["visits_organic"] == 90 and echo["scope"]["unnamed"]["visits_organic"] == 30
+    assert echo["scope"]["unsupported_metrics"] == []
+    assert rest["status"] == "no_data" and rest["current"]["values"]["visits_organic"] is None
+    assert rest["scope"]["unsupported_metrics"] == [{"key": "visits_organic", "reason": "pages_unnamed"}]
 
 
 def test_scope_group_never_returns_whole_site_numbers_when_unsupported(web, db, cid):

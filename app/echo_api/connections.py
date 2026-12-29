@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, page_watch_gate, shown_version
+from echo_api import crypto, owner_guard, page_watch_gate, shown_version
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.models import (
@@ -248,7 +248,7 @@ def refresh(db: Session, conn: Connection, gateway, needed, mark_rejected: bool 
     elif tokens.scope is not None and provider == GOOGLE:
         # Google: рабочее подключение может потерять одно из двух прав (клиент снял его в аккаунте Google)
         conn.scopes = " ".join(sorted(set(tokens.scope.split())))
-    db.commit()
+    owner_guard.commit_anyway(db)  # прежний ключ сервис мог уже погасить: новый нужен проекту и при новом владельце
     return tokens.access_token, blob
 
 
@@ -285,7 +285,7 @@ def mark_needs_action(db: Session, conn: Connection, reason: str = "api_rejected
         .where(Connection.id == conn.id, Connection.status == "active", Connection.access_token_enc == used)
         .values(status="needs_action", reason=reason, updated_at=now())
     )
-    db.commit()
+    owner_guard.commit_anyway(db)
     db.refresh(conn)
     return result.rowcount == 1
 
@@ -366,20 +366,20 @@ def erase_google_data(db: Session, client_id) -> None:
     google_site.forget(db, client_id)  # незаконченное добавление сайта шло с этим доступом (Issue #357)
 
 
-def google_shared(db: Session, client_id, user_id=None, *, any_site: bool = False) -> bool:
+def google_shared(db: Session, client_id, *, any_site: bool = False) -> bool:
     """Может ли разрешение аккаунта Google быть нужно другому проекту. Отзыв любого токена снимает у аккаунта все
     разрешение нашему приложению, и другие сайты этого аккаунта отключились бы. Вызывать до стирания (revoke).
 
     Чей аккаунт, мы не знаем (личность в Google не запрашиваем), поэтому судим по признакам. Лишнее совпадение не
     страшно: у нас доступ стирается в любом случае, а разрешение человек может убрать сам.
     1. Google другого проекта подключал тот же человек (или отправил ссылку: он мог открыть ее сам), или владелец
-       проектов один. user_id: кто подключает сейчас.
+       проектов один.
     2. Сайт тот же или его поддомен (дубль проекта под другим входом). Адрес сайта человек пишет сам, и по ответу он
        узнал бы, что чужой сайт у нас есть. Поэтому считаем, только если Google уже отдавал этому проекту данные всего
        сайта, а не его раздела (на общем хосте разделы у разных людей): тогда права на сайт есть. any_site=True: без
        этого условия и с родительским доменом, когда ответ видим только мы (удаление проекта)."""
     owners = select(Membership.user_id).where(Membership.client_id == client_id, Membership.role == "owner")
-    people = {user_id, *db.scalars(owners), *db.scalars(select(Connection.created_by).where(
+    people = {*db.scalars(owners), *db.scalars(select(Connection.created_by).where(
         Connection.client_id == client_id, Connection.provider == GOOGLE, Connection.status != "revoked"))} - {None}
     others = (Connection.client_id != client_id, Connection.provider == GOOGLE, Connection.status != "revoked")
     owned = select(Membership.client_id).where(Membership.user_id.in_(people), Membership.role == "owner")

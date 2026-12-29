@@ -8,25 +8,27 @@
 России; находки ПДн отсекает attention.revisions_text, но отсутствие находки не доказывает отсутствие ПДн; журнала
 копий brief_export у выгрузки нет, отличие записано в решении 150). Решения меняют
 очередь публикатора клиента. Журнал клиента: publication_resolved и publication_retry (пишет content); журнал платформы:
-publication.decision, publication.retry, publication.revisions_export, без адресов и текстов. Ответы не кэшируются.
+publication.decision, publication.retry, publication.undo_published, publication.prices_checked,
+publication.revisions_export, без адресов и текстов. Ответы не кэшируются.
 """
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import access, client_stall, format_requests, site_blog
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
-from echo_api.models import Client, now
-from echo_api.publishing import attention
+from echo_api.models import Article, Client, Publication, now
+from echo_api.publishing import attention, content, old_prices
 from echo_api.route_tools import NO_STORE, reply
 
 router = APIRouter(prefix="/api/admin/publications", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
+MANUAL_LIMIT = 100
 
 
 def require_clients_fresh(admin: Admin = Depends(require_clients)) -> Admin:
@@ -45,9 +47,12 @@ def _uuid(raw: str):
 @router.get("/attention")
 def attention_list(admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     formats = format_requests.queue(db, attention.MAX_ROWS)
-    counts = {**attention.counts(db), "blog_files": site_blog.pending_count(db), "formats": len(formats)}
+    old = old_prices.outdated(db, now())  # вышли с прежней ценой (Issue #388)
+    counts = {**attention.counts(db), "old_prices": len(old),
+              "blog_files": site_blog.pending_count(db), "formats": len(formats)}
     return reply({"publications": attention.publications(db), "articles": attention.articles(db),
                   "exhausted": attention.exhausted(db),
+                  "old_prices": old_prices.rows(db, old),
                   "formats": formats,  # формат статей ждет команду (Issue #1020)
                   "queue": client_stall.queue(db, now()),  # очередь оператора с возрастом (Issue #626)
                   "files": site_blog.pending_files(db), "counts": counts, "limit": attention.MAX_ROWS})
@@ -63,6 +68,16 @@ class DecisionIn(BaseModel):
 class RetryIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirmed: StrictBool = False
+
+
+class UndoIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: StrictStr = Field(max_length=500)
+
+
+class PricesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    prices: StrictStr = Field(max_length=64)  # отпечаток цен из списка; пусто: цен в брифе нет
 
 
 class FileDecisionIn(BaseModel):
@@ -128,6 +143,56 @@ def retry(client_id: str, publication_id: str, body: RetryIn, admin: Admin = Dep
     access.audit(db, admin.user, "publication.retry", pid, client=str(cid))
     db.commit()
     return reply({"status": status})
+
+
+@router.get("/{client_id}/manual")
+def manual_marks(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Отметки «вышло», которые поставил человек: сотрудник может отменить ошибочную (Issue #426)."""
+    cid = _uuid(client_id)
+    if cid is None or db.get(Client, cid) is None:
+        return reply({"error": "not_found"}, 404)
+    rows = db.execute(
+        select(Publication, Article.title).join(Article, Article.id == Publication.article_id)
+        .where(Publication.client_id == cid, Publication.status == "published",
+               or_(Publication.mode == "manual", Publication.last_reason == content.DECIDED_PUBLISHED))
+        .order_by(Publication.published_at.desc(), Publication.id).limit(MANUAL_LIMIT)).all()
+    return reply({"limit": MANUAL_LIMIT, "items": [
+        {"id": str(p.id), "title": title, "channel": p.channel, "url": p.url,
+         "published_at": p.published_at.isoformat() if p.published_at else None} for p, title in rows]})
+
+
+@router.post("/{client_id}/{publication_id}/undo-published")
+def undo_published(client_id: str, publication_id: str, body: UndoIn, admin: Admin = Depends(require_clients_fresh),
+                   db: Session = Depends(get_db)):
+    """Отменить ошибочную отметку «вышло»: материал снова ждет ручной публикации (`pending`), а решенный в «Ждет
+    решения» снова там (`unknown`). Причина обязательна."""
+    try:
+        cid, pid = _ids(client_id, publication_id)
+        sent = content.undo_manual_published(db, cid, pid, reason=body.reason, user_id=admin.user.id, now=now())
+    except attention.DecisionError as e:
+        return reply({"error": e.code}, e.status)
+    except content.ManualError as e:
+        db.rollback()
+        return reply({"error": e.code}, {"not_found": 404, "reason_required": 400}.get(e.code, 409))
+    status = db.get_one(Publication, pid).status
+    access.audit(db, admin.user, "publication.undo_published", pid, client=str(cid))
+    db.commit()
+    return reply({"status": status, "sent_channels": sent})
+
+
+@router.post("/{client_id}/{publication_id}/prices-checked")
+def prices_checked(client_id: str, publication_id: str, body: PricesIn, admin: Admin = Depends(require_clients_fresh),
+                   db: Session = Depends(get_db)):
+    """Цены на странице вышедшей статьи верны (Issue #388): до следующей смены цен в брифе она не в списке."""
+    try:
+        cid, pid = _ids(client_id, publication_id)
+        old_prices.checked(db, cid, pid, body.prices, user_id=admin.user.id, now=now())
+    except attention.DecisionError as e:
+        db.rollback()
+        return reply({"error": e.code}, e.status)
+    access.audit(db, admin.user, "publication.prices_checked", pid, client=str(cid))
+    db.commit()
+    return reply({"status": "checked"})
 
 
 @router.post("/{client_id}/revisions.md")

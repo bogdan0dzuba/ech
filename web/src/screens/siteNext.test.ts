@@ -17,6 +17,9 @@ describe("следующее действие по сайту", () => {
   it("блог заведен, осталась запись домена: не «некуда публиковать»", () => {
     expect(siteStep(row("publish_action_required", { reason: "dns_pending" }), project, me("admin")).text).toBe("Добавьте запись домена для блога");
     expect(siteStep(row("publish_action_required"), project, me("admin")).text).toBe("Некуда публиковать статьи");
+    // формат ждет клиента (#1802): не «некуда публиковать» и не «проверяем»
+    expect(siteStep(row("publish_action_required", { reason: "format_confirm" }), project, me("admin")).text).toBe("Подтвердите формат статей");
+    expect(siteStep(row("publish_action_required", { reason: "format_article" }), project, me("admin")).text).toBe("Нужна одна статья на сайте");
     expect(siteStep(row("publish_action_required"), project, me("admin")).action?.label).toBe("Подключить блог"); // сайт уже указан (Issue #1778)
   });
 
@@ -211,7 +214,7 @@ describe("готовая статья, которая не выходит", () =
     for (const r of ["publisher_off", "restore_hold"]) expect(siteStep(stopped(r), project, me("admin", ["clients"])).action).toBeUndefined();
   });
   it("запрет по доле страниц в индексе: причина и место видны и клиенту", () => {
-    for (const role of ["client", "admin"] as const) expect(siteStep(stopped("index_share_hold"), project, me(role))).toEqual({ text: "Новые статьи ждут: доля страниц в индексе Google ниже порога или пока неизвестна", action: { label: "Страницы в поиске", to: `/analytics?tab=pages${role === "admin" ? "#team-tools" : ""}` } });
+    for (const role of ["client", "admin"] as const) expect(siteStep(stopped("index_share_hold"), project, me(role))).toEqual({ text: "Новые статьи ждут: Google берет мало страниц или последних статей, или свежей проверки нет", action: { label: "Страницы в поиске", to: `/analytics?tab=pages${role === "admin" ? "#team-tools" : ""}` } });
   });
   it("дата выхода и начало пакета названы днем", () => {
     expect(siteStep(row("scheduled", { date: "2026-12-29" }), project, me("admin")).text).toBe("Следующая статья выйдет 29.12.2026");

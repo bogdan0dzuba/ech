@@ -4,9 +4,11 @@ import { useApi } from "../../api/context";
 import { ApiRequestError, type Announcement, type ArticleDetail } from "../../api/types";
 import { useMe } from "../../auth/session";
 import { errorText } from "../../errors";
-import { isOwner } from "../../roles";
+import { isOwner, isSeat } from "../../roles";
 import { Badge, Banner, toast, type Tone } from "../../ui/kit";
 import { CHANNEL } from "../PublishingCard";
+import { DRAFT_ERROR, DRAFT_FAILED, DraftEdit } from "./DraftEdit";
+import { CALL_ERROR, PostCall } from "./PostCall";
 
 const nameOf = (channel: string) => CHANNEL[channel] ?? channel;
 
@@ -14,6 +16,7 @@ const nameOf = (channel: string) => CHANNEL[channel] ?? channel;
 export function announcementBadge(a: Announcement, articleOut: boolean): { tone?: Tone; label: string } {
   switch (a.state) {
     case "planned": if (a.waits_channel) return { tone: "warn", label: "Ждет канала" };
+      if (a.draft?.edited && !a.draft.approved) return { tone: "warn", label: "Ждет «Утвердить»" };
       return { tone: "accent", label: articleOut ? "Скоро выйдет" : "Выйдет после статьи" };
     case "declined": return { label: "Не публикуем" };
     case "no_text": return { label: "Не выйдет" };
@@ -41,7 +44,7 @@ function postText({ body, channel }: { body: string; channel: string }) {
   return <>{text.slice(0, hidden.index)}<u>{hidden[1]}</u>{text.slice(hidden.index + hidden[0].length)}</>;
 }
 
-/** Анонсы статьи: посмотреть текст и, пока он не ушел, снять. Согласовывать их не нужно (решение 1272). */
+/** Анонсы статьи: посмотреть текст и, пока он не ушел, снять. Согласовывать их не нужно (решение 1272), кроме тех, что клиент менял сам. */
 export function Announcements({ article, onDone, onStale }: { article: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
   const items = article.announcements ?? [];
   if (!items.length) return null;
@@ -59,11 +62,12 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mayEdit = !me.support && (isOwner(me) || isSeat(me)); // сервер решает так же (post_editor)
   const name = nameOf(a.channel);
   const badge = announcementBadge(a, article.status === "published");
   const head = <><span>Анонс: {name}</span><Badge tone={badge.tone}>{badge.label}</Badge></>;
 
-  async function act(run: () => Promise<ArticleDetail>, done: string) {
+  async function act(run: () => Promise<ArticleDetail>, done: string): Promise<boolean> {
     setBusy(true);
     setError(null);
     try {
@@ -71,10 +75,12 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
       toast(done);
       setConfirm(false);
       onDone(next);
+      return true;
     } catch (e) {
       const code = e instanceof ApiRequestError ? e.code : null;
       if (code === "not_decidable" || code === "not_repostable") onStale();
-      else setError((code && REPOST_ERROR[code]) || errorText(e));
+      else setError((code && (REPOST_ERROR[code] ?? CALL_ERROR[code] ?? DRAFT_ERROR[code] ?? (code.startsWith("rewrite_") ? DRAFT_FAILED : undefined))) || errorText(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -96,8 +102,11 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
         {a.cover && <p className="small muted">Слова на картинке поста: «{a.cover}»</p>}
         {a.waits_channel && <p>Канал не принимает посты. <Link to={`/connect#${a.channel === "tg" ? "telegram" : a.channel}`}>Проверить подключение</Link></p>}
         {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
+        {a.to_dzen && a.state === "planned" && <p className="small muted">Дзен повторяет пост из Telegram вместе с призывом. Отдельного текста для Дзена нет.</p>}
         {error && <Banner kind="crit">{error}</Banner>}
-        {a.state === "planned" && isOwner(me) && !me.support && (confirm ? (
+        {mayEdit && !confirm && <DraftEdit article={article} a={a} busy={busy} act={act} />}
+        {mayEdit && !confirm && <PostCall article={article} a={a} busy={busy} act={act} />}
+        {a.state === "planned" && mayEdit && (confirm ? (
           <>
             <p>Не публиковать анонс этой статьи? Вернуть его нельзя. Сама статья выйдет.</p>
             <div className="row">

@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session, aliased, with_loader_criteria
 
 from echo_api.blog import OWN_DOMAIN
 from echo_api.database import Base
-from echo_api.domain_names import display_domain
+from echo_api.domain_names import shown_host
 from echo_api.models import AppUser, AuditReport, Client, PlatformAuditLog, Site
 
 KEY = "hidden_projects"
@@ -124,7 +124,7 @@ def masker(db: Session):
             Client.hidden, Client.slug, Client.name, typed, Site.url).outerjoin(
             Site, Site.client_id == Client.id).execution_options(**SEE)):
         host = re.sub(r"^https?://(www\.)?|[/:?#].*$", "", url or "")
-        forms = {n.casefold() for n in (slug, name, raw, host, host and display_domain(host)) if n and len(n) > 2}
+        forms = {n.casefold() for n in (slug, name, raw, host, host and shown_host(host)) if n and len(n) > 2}
         if hidden:
             names |= forms
         else:
@@ -134,5 +134,7 @@ def masker(db: Session):
         return lambda text: text
     longest = sorted(names, key=len, reverse=True)
     # папка «shop» не часть чужого адреса shop.com
-    found = re.compile("|".join(rf"(?<![\w-]){re.escape(n)}(?![\w-]|\.\w)" for n in longest), re.I)
-    return lambda text: found.sub(MASK.lower(), text)
+    # ссылка в карточку клиента имени не раскрывает, а папка «admin» или «search» испортила бы ее путь
+    link = r"(https://[\w.-]+/admin/clients/[0-9a-f-]{36}(?:/[a-z]+)?)"
+    found = re.compile("|".join([link, *(rf"(?<![\w-]){re.escape(n)}(?![\w-]|\.\w)" for n in longest)]), re.I)
+    return lambda text: found.sub(lambda m: m[1] or MASK.lower(), text)

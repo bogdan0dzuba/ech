@@ -126,7 +126,7 @@ export function parsePostFile(name, text, today) {
     slug, hidden,
     post: hidden ? null : {
       slug, title: meta.title, description: meta.description, date: meta.date, updated: meta.updated || meta.date,
-      dateRu: dateRu(meta.date), updatedRu: dateRu(meta.updated || meta.date), content: renderMarkdown(body), file: name,
+      dateRu: dateRu(meta.date), updatedRu: dateRu(meta.updated || meta.date), content: renderMarkdown(body), body, file: name,
       words: body.replace(/[#>*_|`\-]|\n---+/g, ' ').split(/\s+/).filter(Boolean).length,
     },
   };
@@ -185,10 +185,45 @@ export const ARTICLE_BODY_ID = 'echo_article';
 // начинает новую серию чтения Метрики (дочтения, прокрутка): данные разных версий не смешивать.
 export const ARTICLE_MARKUP_VERSION = 2;
 
-// «Читайте также»: следующие по списку статьи, после последней снова первые. Так на каждую статью ведет поровну ссылок,
-// старые не остаются с одной ссылкой из списка блога: такие страницы Google долго не читает (Issue #355).
+// «Читайте также»: близкие по теме статьи, и при этом на каждую ведет поровну ссылок (Issue #1880): старые не остаются с одной
+// ссылкой из списка блога, такие страницы Google долго не читает (Issue #355). Начинаем с круга «следующие по списку», где
+// поровну уже есть, и меняем две ссылки местами, пока статьи становятся ближе: число ссылок на каждую от обмена не меняется.
 export const READ_ALSO = 4;
-export const readAlso = (posts, i) => Array.from({ length: Math.min(READ_ALSO, posts.length - 1) }, (_, n) => posts[(i + n + 1) % posts.length]);
+const stemSet = (p) => new Set(`${p.title} ${p.description}`.toLowerCase().split(/[^a-zа-я0-9]+/).filter((w) => w.length > 2).map((w) => w.slice(0, 5)));
+export function readAlso(posts) {
+  const n = posts.length;
+  const words = posts.map(stemSet);
+  const seen = new Map();
+  for (const set of words) for (const w of set) seen.set(w, (seen.get(w) || 0) + 1);
+  // общее слово весит тем больше, чем реже оно в блоге: «сайт» есть почти везде и о близости не говорит
+  const near = words.map((a, i) => words.map((b, j) => (i === j ? 0 : [...a].reduce((s, w) => s + (b.has(w) ? Math.log(n / seen.get(w)) : 0), 0))));
+  const size = Math.max(0, Math.min(READ_ALSO, n - 1));
+  const links = posts.map((_, i) => Array.from({ length: size }, (_, k) => (i + k + 1) % n));
+  for (let pass = 0, moved = true; moved && pass < 20; pass += 1) {
+    moved = false;
+    for (let i = 0; i < n; i += 1) for (let j = i + 1; j < n; j += 1) for (let k = 0; k < size; k += 1) for (let l = 0; l < size; l += 1) {
+      const a = links[i][k], b = links[j][l];
+      if (b === i || a === j || links[i].includes(b) || links[j].includes(a)) continue;
+      if (near[i][b] + near[j][a] - near[i][a] - near[j][b] < 1e-9) continue;
+      links[i][k] = b;
+      links[j][l] = a;
+      moved = true;
+    }
+  }
+  return links.map((to, i) => to.sort((a, b) => near[i][b] - near[i][a] || a - b).map((x) => posts[x]));
+}
+
+// Следующий шаг после статьи: аудит и кейс. Стоит вне блока echo_article, поэтому чтение текста по Метрике не меняется.
+// Статья уже ведет туда сама: второй раз не повторяем.
+const AUDIT_LINK = /href="(?:https:\/\/echo-ai\.tech)?\/#audit"/;
+function nextStep(content) {
+  const audit = !AUDIT_LINK.test(content), kase = !content.includes('/kejs/lida/"');
+  if (!audit && !kase) return '';
+  return html`<aside aria-labelledby="echo_next_step"><h2 id="echo_next_step">${audit ? 'Проверьте свой сайт' : 'Как мы измеряем результат'}</h2>
+${audit ? html`<p>Бесплатный аудит покажет, что мешает вашему сайту попасть в ответы поиска и нейросетей.</p>
+<p><a class="btn btn-accent" href="/#audit">Получить бесплатный аудит</a></p>` : ''}
+${kase ? html`<p>Как мы измеряем результат на собственном проекте: <a href="/kejs/lida/">кейс lida-ai.ru с числами и источниками</a>.</p>` : ''}</aside>`;
+}
 
 export function postPage(p, also = []) {
   const url = abs(`/blog/${p.slug}/`);
@@ -198,6 +233,7 @@ export function postPage(p, also = []) {
 <h1>${p.title}</h1>
 <p class="small muted"><time datetime="${p.date}">${p.dateRu}</time>${p.updated !== p.date ? html` · обновлено <time datetime="${p.updated}">${p.updatedRu}</time>` : ''} · Echo AI</p>
 <div id="${ARTICLE_BODY_ID}">${raw(p.content)}</div>
+${nextStep(p.content)}
 ${also.length ? html`<nav aria-labelledby="echo_read_also"><h2 id="echo_read_also">Читайте также</h2>
 <ul>${also.map((x) => html`<li><a href="/blog/${x.slug}/">${x.title}</a></li>`)}</ul></nav>` : ''}
 <hr>

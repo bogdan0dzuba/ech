@@ -14,8 +14,10 @@
    публикатор не захватывает, пока сверка с площадкой по ключу маркера не скажет «не найдено» (тогда пометка снимается)
    или «найдено» (строка становится `published`). Площадка без надежной сверки (Telegram, Тильда), неоднозначный ответ
    или смена площадки: строка уходит в `unknown` с решением человека. Строки `publishing` из копии переводит в
-   `unknown` обычный разбор зависших попыток (их отметка живости старая). Ручные каналы не трогаются: их публикует
-   человек (процедура в BACKUP.md).
+   `unknown` обычный разбор зависших попыток (их отметка живости старая). Строка сайта, у клиента которой площадка не
+   подключена (`no_adapter`), сверить нечем: согласованная и наступившая, она через 6 проходов сверки уходит туда же;
+   анонс канала без площадки так же, если статья уже на сайте.
+   Ручные строки: п. 9.
 3. Новые строки, созданные импортом во время запрета, тоже помечаются (`new_rows_need_check`): статья могла быть
    импортирована и выйти после копии, а затем пропасть вместе с базой; повторный импорт дал бы ей новый ключ.
 4. Снять запрет может только человек (`release`, админка, суперадмин), после проверки по
@@ -47,13 +49,20 @@
 7. Выгрузка блогов (`blog.export_all`, A12-03) при запрете, пропавшей строке или смене опознания отказывает
    (`publish_block`): восстановленная база с меньшим числом блогов иначе сняла бы страницы через час, еще до первого
    запуска публикатора (его таймер может быть выключен). По той же проверке (`outbound_block`, Issue #1635) стоят сводки,
-   отчеты и письма клиентам, приходы на счет, аудиты сотрудникам, настройка сайтов, добавление сайта в Google и
-   отправка карты сайта в Вебмастер.
+   отчеты и письма клиентам, приходы на счет, аудиты сотрудникам, настройка сайтов, правка записей WordPress
+   (site_edit.py), добавление сайта в Google и отправка карты сайта в Вебмастер.
 8. Решения клиентов (решение 1277). Отказ, просьба о правках и согласование после копии пропали вместе с базой, а
    автоматическое принятие выпустило бы отклоненную статью. Поэтому снятие запрета записывает у каждой статьи на
    рассмотрении событие CLIENT_DECIDES: сама она уже не принимается, решает клиент. То же получает статья, которую импорт
    во время запрета не принял и принял позже. Запрет только из-за разрыва по времени (run_gap) остальным событий не дает: чаще
    всего это простой, а после настоящего восстановления BACKUP.md требует ручного запрета.
+9. Ручные строки (Issue #426): отметка «Вышло» после копии пропала, и кабинет предложил бы человеку тот же текст второй
+   раз. Взятая на ручную публикацию строка сайта сразу уходит в `unknown` («Ждет решения»). Пост ручного канала человек
+   мог выложить, только если статья уже была на сайте, поэтому его строка помечается (`restore_check`) и ждет итога по
+   сайту (`settle_manual`): статья вышла до снятия запрета, спрашиваем человека; не вышла, пометка снимается. Блог на
+   поддомене сверкой ничего не доказывает (`BLOG_NOT_CHECKED`): срок статьи наступил, значит тоже спрашиваем. При
+   `run_gap` ручные строки не трогаются по той же причине, что в п. 8. Строку, созданную импортом, помечает и решает
+   сам импорт (`asks_manual`), не дожидаясь прохода публикатора.
 
 Публикатор при запрете не отправляет ничего; сверка (только чтение площадки), разбор зависших и оповещения идут.
 """
@@ -62,9 +71,9 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import and_, delete, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from echo_api.models import (
     Article,
@@ -92,6 +101,8 @@ CLOCK_SKEW = timedelta(minutes=5)  # последний запуск «в буд
 IMPORT_FRESH = timedelta(hours=1)
 REASONS = ("db_identity_changed", "guard_missing", "manual", "run_gap")
 CLIENT_DECIDES = "article_restore_waits"  # событие журнала: статья ждет решения клиента (п. 8)
+ASK_MANUAL = "restore_window: manual"  # причина ручной строки, отданной человеку (п. 9)
+BLOG_NOT_CHECKED = "restore_not_found: blog"  # строка сайта-блога: повтор безопасен, но вышла ли статья, неизвестно
 IMPORT_SOURCES = ("release", "ext")  # content/ релиза (публичные клиенты) и закрытый ech-content (внешние)
 
 
@@ -202,16 +213,97 @@ def _audit_clients(db: Session, client_ids, action: str, now: datetime, **detail
                         detail=detail, created_at=now))
 
 
-def _mark(db: Session, now: datetime, reason: str) -> int:
+def _mark(db: Session, now: datetime, reason: str, since: datetime) -> int:
+    db.execute(update(Publication).where(Publication.restore_check.is_(True), Publication.reconcile_errors > 0)
+               .values(reconcile_errors=0, reconcile_after=None).execution_options(synchronize_session=False))
     rows = db.execute(
         update(Publication)
         .where(Publication.mode == "auto", Publication.status.in_(("pending", "failed")),
                Publication.restore_check.is_(False))
-        .values(restore_check=True, reconcile_after=None, updated_at=now)
+        .values(restore_check=True, reconcile_after=None, reconcile_errors=0, updated_at=now)
         .returning(Publication.client_id)
     ).scalars().all()
     _audit_clients(db, rows, "publication_restore_check", now, reason=reason, rows=len(rows))
+    if reason == "run_gap":  # п. 9
+        return len(rows)
+    marked = len(rows) + _ask_manual(db, now, since, Publication.channel == "site") + _flag_manual(db)
+    settle_manual(db, now)  # материалы статей, вышедших до копии, человек видит в списке еще до снятия запрета
+    return marked
+
+
+# ---------- ручные строки (п. 9) ----------
+
+
+def asks_manual(db: Session) -> bool:
+    """Спрашивать ли человека о ручных строках: последний запрет не `run_gap`. Для импорта, вместе с
+    `new_rows_need_check`: она уже держит строку запрета."""
+    g = _row(db, lock=False)
+    return g is None or g.hold_reason != "run_gap"
+
+
+def _ask_manual(db: Session, now: datetime, since: datetime, *where) -> int:
+    """Ручные строки, материал которых мог выйти без следа в базе: `unknown`, решает человек (attention.decide)."""
+    from .publisher import raise_alert  # внутри функции: publisher сам импортирует этот модуль
+
+    rows = db.execute(
+        update(Publication).where(Publication.mode == "manual", Publication.status == "pending", *where)
+        .values(status="unknown", attempt_id=func.gen_random_uuid(), attempt_started_at=since, attempt_sha256=None,
+                maybe_posted=True, needs_human=True, restore_check=False, reconcile_after=None,
+                last_reason=ASK_MANUAL, updated_at=now, **raise_alert(now=now))
+        .returning(Publication.client_id, Publication.id).execution_options(synchronize_session=False)).all()
+    for client_id, pub_id in rows:
+        db.add(AuditLog(client_id=client_id, actor_user_id=None, actor_role="system", action="publication_unknown",
+                        object_id=str(pub_id), detail={"reason": ASK_MANUAL}, created_at=now))
     return len(rows)
+
+
+def _flag_manual(db: Session, *where) -> int:
+    return len(db.execute(update(Publication).where(
+        Publication.mode == "manual", Publication.status == "pending", Publication.channel != "site",
+        Publication.restore_check.is_(False), *where)
+        .values(restore_check=True).returning(Publication.id).execution_options(synchronize_session=False)).all())
+
+
+def settle_manual(db: Session, now: datetime, client_id=None) -> int:
+    """Помеченные строки ручных каналов по итогу сайта той же статьи. Статья вышла до снятия запрета: пост мог выйти,
+    решает человек. Статья вышла позже или точно не выходила: пометка снимается. Итога по сайту еще нет: строка ждет.
+    Ответ человека «не вышло» по сайту это еще не итог: он мог ошибиться, публикатор перед отправкой ищет пост сам.
+    Анонс, который сервер возьмет себе (`crosspost.prepare`), не трогаем: там своя сверка. Возвращает, сколько строк
+    отдано человеку. Коммит делает вызывающий."""
+    from . import crosspost  # внутри функции: crosspost сам импортирует этот модуль
+
+    db.flush()
+    g = _row(db, lock=False)
+    if g is None:
+        return 0
+    edge = now if g.hold_since is not None else g.released_at
+    if edge is None:  # запрета не было: помеченных строк нет
+        return 0
+    site = aliased(Publication)
+    out_at = func.coalesce(site.attempt_started_at, site.published_at)
+
+    def site_is(*where):
+        return select(site.id).where(site.article_id == Publication.article_id, site.channel == "site",
+                                     *where).correlate(Publication).exists()
+
+    due = or_(Article.publish_after.is_(None), Article.publish_after <= now)
+    blog = site_is(site.status == "pending", site.last_reason == BLOG_NOT_CHECKED,
+                   select(Article.id).where(Article.id == site.article_id, due).correlate(site).exists())
+    answered = and_(site.attempt_started_at.is_not(None), site.attempt_sha256.is_(None))
+    clean = or_(site_is(site.status == "published", out_at > edge),
+                and_(site_is(site.status.in_(("pending", "failed")), site.restore_check.is_(False), ~answered), ~blog))
+    mine = () if client_id is None else (Publication.client_id == client_id,)
+    if g.hold_since is None and g.hold_reason != "run_gap":
+        # строка, созданная импортом после снятия: проходы идут чаще RUN_GAP, иначе запрет включится снова (п. 6)
+        _flag_manual(db, *mine, Publication.last_reason == "", Publication.maybe_posted.is_(False),
+                     Publication.created_at > max(edge, now - RUN_GAP), ~clean)
+    flagged = (*mine, Publication.channel != "site", Publication.restore_check.is_(True))
+    db.execute(update(Publication).where(Publication.mode == "manual", Publication.status == "pending", *flagged, clean)
+               .values(restore_check=False).execution_options(synchronize_session=False))
+    return _ask_manual(db, now, g.window_from or edge - FALLBACK_WINDOW, *flagged,
+                       or_(blog, site_is(site.status == "published", or_(out_at.is_(None), out_at <= edge))),
+                       tuple_(Publication.client_id, Publication.article_id, Publication.channel)
+                       .not_in(crosspost.waiting(now)))
 
 
 def _enter(db: Session, g: PublisherGuard, now: datetime, reason: str, window_from: datetime) -> int:
@@ -223,7 +315,7 @@ def _enter(db: Session, g: PublisherGuard, now: datetime, reason: str, window_fr
     g.alert_pending = True
     g.released_at, g.released_by, g.release_note = None, None, ""
     g.updated_at = now
-    return _mark(db, now, reason)
+    return _mark(db, now, reason, g.window_from)
 
 
 def check(db: Session, now: datetime, *, run_gap: timedelta | None = RUN_GAP) -> GuardState:
@@ -322,7 +414,7 @@ def publish_block(db: Session) -> str | None:
 
 
 def outbound_block(db: Session) -> str | None:
-    """Для сводок, писем и настройки сайтов (Issue #1635): почему наружу сейчас не пишем, или None. То же, что
+    """Для сводок, писем, настройки и правки сайтов (Issue #1635): почему наружу сейчас не пишем, или None. То же, что
     publish_block, но запрет из-за разрыва по времени назван отдельно (`run_gap`): это чаще простой, и неотправленное
     после него ждет, а после восстановления из копии отменяется, потому что могло уйти раньше."""
     reason = publish_block(db)
@@ -367,12 +459,14 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, 
                          " restore-hold, даже если запрет уже действует, затем импорт (docs/BACKUP.md)")
     if g.hold_reason != "run_gap":
         _client_decides(db, now)
+        _flag_manual(db, Publication.created_at >= g.hold_since, Publication.last_reason == "",
+                     Publication.maybe_posted.is_(False))  # созданные импортом за время запрета (п. 9)
     g.hold_since, g.alert_pending = None, False
     g.released_at, g.released_by, g.release_note = now, user_id, note[:300]
     # отсчет разрыва от снятия: человек подтвердил эту базу и это время (С1); опознание уже записано (check, hold)
     g.last_run_at = now
     g.updated_at = now
-    db.flush()
+    settle_manual(db, now)  # в этой же транзакции: после снятия кабинет снова выдает тексты
     return True
 
 

@@ -1016,6 +1016,40 @@ def test_card_opened_by_staff_does_not_block_merge(web, box, db):
     assert r.status_code == 200 and count(db, AppUser) == 1
 
 
+def test_help_request_does_not_block_merge(web, box, db):
+    """Не смог подключиться, написал нам (Issue #560) и вошел другим способом: текст в почте, данных клиента тут нет."""
+    r = _merge_with_other_client(web, box, db, lambda cid: db.add(
+        AuditLog(client_id=cid, actor_role="client", action="help.sent", detail={"step": "yandex", "code": None})))
+    assert r.status_code == 200 and count(db, AppUser) == 1
+
+
+@pytest.mark.parametrize("answer", [True, False])
+@pytest.mark.parametrize("current_is_empty", [True, False])
+def test_answer_about_letters_does_not_block_merge(web, box, db, gw, monkeypatch, answer, current_is_empty):
+    """Вопрос о письмах стоит первым и в пустом дубле (решение 1858): ответ на него не данные клиента.
+    Ответ дубля в основной проект не переходит, там спросят отдельно."""
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "on")
+    empty = web if current_is_empty else TestClient(app, follow_redirects=False)
+    main = TestClient(app, follow_redirects=False) if current_is_empty else web
+    sign_in(main)
+    kept = db.scalar(select(Membership.client_id))
+    db.add(Site(client_id=kept, url="https://ivan.ru", engine="other"))
+    db.commit()
+    email_login(empty, box, "ivan@mail.ru")
+    r = empty.put("/api/notify/mail", json={"on": answer, "reports_on": answer}, headers=H)
+    assert r.status_code == 200 and count(db, AuditLog) == 1
+    if current_is_empty:
+        assert back(link_yandex(web)) == ("/settings", {"linked": "yandex", "merged": "1"})
+    else:
+        age(db, 61)
+        link_email(web, "ivan@mail.ru")
+        assert link_verify(web, box.code("ivan@mail.ru")).json() == {"ok": True, "merged": True}
+    db.expire_all()
+    member = db.scalars(select(Membership)).one()
+    assert member.client_id == kept and member.mail_notify is None and member.mail_reports is None
+    assert count(db, AppUser) == 1
+
+
 @pytest.mark.parametrize("trace", ["support", "actor", "super_actor", "granted", "client_log", None])
 def test_former_staff_account_is_not_dropped_on_merge(web, box, db, trace):
     """Роль сняли, но журналы чужих клиентов ссылаются на человека (Issue #638, A6-08): удаление стерло бы след."""

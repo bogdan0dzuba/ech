@@ -38,11 +38,15 @@ status: published       # draft не публикуется
 Страница из одного текста лежит в `site/pages/<имя>.md` и открывается по адресу `/<имя>/` (сейчас `oferta.md`). Такому PR нужна одна короткая приемка: docs/REVIEW-TIERS.md, раздел 1в; выкладка: docs/SITE-REPO-ISOLATION.md, раздел 3а.
 Поля и запреты проверяет `lib/text-pages.mjs`: образец полей смотреть в `pages/oferta.md`. Нельзя HTML, картинки, заголовок первого уровня, адреса `soglasie` и `politika-konfidencialnosti`. Поле `footer: yes` ставит ссылку в подвал всех страниц.
 
+Страница под отрасль покупателя это такой же файл с полем `industry` (название пункта меню «Отрасли», перечень `INDUSTRIES` в `lib/industries.mjs`).
+Сборка сама делает пункт меню ссылкой, добавляет страницу в раздел `/otrasli/` и ставит под текстом кнопку проверки сайта и ссылки на соседние отрасли.
+Одна отрасль, одна страница. Какие отрасли брать и как писать: docs/STRATEGY.md, раздел 5а.
+
 ## Инструкции клиенту «Как подключить сайт»
 `/podklyuchenie/wordpress/`, `/tilda/`, `/drugoy/`: `lib/connect-guide.mjs`, снимки в `assets/podklyuchenie/`, ссылку в сообщение клиенту подставляет кабинет (docs/CABINET.md, «Запросить доступы у клиента»). Поменялась страница клиента `/access-link` или плагин: поправить слова и переснять, `tools/connect-shots.cjs`.
 
 ## Разметка
-JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, ContactPage), Open Graph, canonical, title и description, `robots.txt`, `sitemap.xml`, `llms.txt`.
+JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, ContactPage), Open Graph, canonical, title и description, `robots.txt`, `sitemap.xml`, `llms.txt`. Лента полных статей для Дзена `dzen.xml`: `lib/dzen.mjs`, docs/research/dzen-rss.md.
 
 ## Справочник обновлений площадок: событие это файл
 Раздел `/obnovleniya/` (решение 63): страница раздела, страница каждой площадки с фильтрами (`assets/updates.js`), методика. Данные в `content/echo-ai/updates/` (формат и правила добавления в README.md там же), код в `lib/updates.mjs`. Сборка падает на ошибках формата: неизвестная площадка, тема или статус, источник или ссылка руководства не из разделов первоисточника (`source_prefixes`), будущее окончание, «ё», HTML или ссылки в тексте, дубль id. Черновики (`editorial_status: draft`) и записи с будущей `published_at` не публикуются. Каталог данных можно подменить переменной `UPDATES_DIR` (тесты: `test/fixtures/updates`).

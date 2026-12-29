@@ -188,6 +188,16 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByRole("link", { name: /Открыть доступы в аккаунте Google/ }).getAttribute("href")).toBe("https://myaccount.google.com/permissions");
   });
 
+  it("google_shared: разрешение оставлено ради другого сайта, убрать его не советуем", async () => {
+    const api = await show(<GoogleCard />, withConn(), { revokeGoogle: vi.fn().mockResolvedValue({ google_revoked: false, google_shared: true }) });
+    api.me.mockResolvedValue({ ...base, connections: [conn({ status: "revoked", scopes: [] })] });
+    await userEvent.click(screen.getByRole("button", { name: "Отключить Google" }));
+    expect(screen.getByText(/может быть нужно другому сайту, оставим его, чтобы тот сайт не отключился/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
+    await screen.findByText(/без него другой сайт мог бы отключиться/);
+    expect(screen.queryByText(/Google не подтвердил|уберите его вручную/)).toBeNull();
+  });
+
   it("503 storage_unavailable при отключении: подключение не менялось, подтверждение остается", async () => {
     await show(<GoogleCard />, withConn(), { revokeGoogle: vi.fn().mockRejectedValue(new ApiRequestError("storage_unavailable", 503)) });
     await userEvent.click(screen.getByRole("button", { name: "Отключить Google" }));
@@ -336,6 +346,58 @@ describe("шаг мастера «Google»", () => {
       api.me.mockResolvedValue(withConn({ updated_at: "2026-12-22T12:00:00Z" }));
       await userEvent.click(screen.getByText("перечитать"));
       await waitFor(() => expect((screen.getByRole("radio", { name: /Ресурс 222/ }) as HTMLInputElement).checked).toBe(false));
+    });
+  });
+
+  describe("GA4 у клиента с уже выбранным Search Console (#1046)", () => {
+    const old = (over: Partial<Me["site"]> = {}) => withConn({}, { google_offered: ["gsc"], site: { ...site, gsc_site_url: "sc-domain:ventprom.example", ...over } });
+    const radio = () => screen.findByRole("radio", { name: /ВентПром, сайт/ }) as Promise<HTMLInputElement>;
+    const none = () => within(document.querySelector("[data-ga4-extra]") as HTMLElement).getByRole("radio", { name: "Не выбирать" }) as HTMLInputElement;
+
+    it("единственный подходящий ресурс отмечен сам и сохраняется кнопкой", async () => {
+      const api = await show(step(), old());
+      expect((await radio()).checked).toBe(true);
+      expect(api.saveGoogleSite).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+      expect(api.saveGoogleSite).toHaveBeenCalledWith(expect.objectContaining({ ga4_property_id: "111" }));
+    });
+
+    it("человек отказывался: ресурс сам не отмечается и не отправляется", async () => {
+      const api = await show(step(), old({ ga4_declined: true }));
+      expect((await radio()).checked).toBe(false);
+      expect(none().checked).toBe(true);
+      await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+      expect(api.saveGoogleSite).not.toHaveBeenCalled();
+    });
+
+    it("«Не выбирать» поверх отмеченного заранее: отказ уходит на сервер", async () => {
+      const api = await show(step(), old());
+      await radio();
+      await userEvent.click(none());
+      await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+      expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), ga4_property_id: null });
+    });
+
+    it("«Не выбирать» без подходящих ресурсов тоже запоминается", async () => {
+      const unread = { ...discover().analytics.items[1] };
+      const api = await show(step(), old(), { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "ok", items: [unread] } })) });
+      await userEvent.click(await screen.findByRole("radio", { name: /Другой/ }));
+      await userEvent.click(none());
+      await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+      expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), ga4_property_id: null });
+    });
+
+    it("«Снять выбор» у сохраненного: после перечитывания ресурс не отмечается снова", async () => {
+      const [fit] = discover().analytics.items;
+      const stale = { ...discover().analytics.items[1], property_id: "333", name: "Чужой", fits: false, streams: [] };
+      const api = await show(step(), old({ ga4_property_id: "333" }), {
+        saveGoogleSite: vi.fn().mockResolvedValue({}),
+        discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "ok", items: [fit, stale] } })),
+      });
+      api.me.mockResolvedValue(old({ ga4_declined: true }));
+      await userEvent.click(await screen.findByRole("button", { name: "Снять выбор" }));
+      await waitFor(() => expect(none().checked).toBe(true));
+      expect((await radio()).checked).toBe(false);
     });
   });
 
@@ -765,7 +827,7 @@ describe("шаг мастера «Google»", () => {
   });
 
   it("ранее выбранный сайт Search Console не относится к сайту: не снимается молча, отмечен, предложена замена", async () => {
-    const me = withConn({}, { site: { ...site, gsc_site_url: "https://old.example/" } });
+    const me = withConn({}, { site: { ...site, gsc_site_url: "https://old.example/", ga4_declined: true } });
     const d = discover({ search_console: { status: "ok", items: [
       { site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: true },
       { site_url: "sc-domain:ventprom.example", permission: "siteOwner", verified: true, suggested: true, fits: true, selected: false },
@@ -779,7 +841,7 @@ describe("шаг мастера «Google»", () => {
   });
 
   it("замена неподходящего выбора на единственный подходящий: по кнопке, сохраняется только после нажатия", async () => {
-    const me = withConn({}, { site: { ...site, gsc_site_url: "https://old.example/" } });
+    const me = withConn({}, { site: { ...site, gsc_site_url: "https://old.example/", ga4_declined: true } });
     const d = discover({ search_console: { status: "ok", items: [
       { site_url: "https://old.example/", permission: "siteOwner", verified: true, suggested: false, fits: false, selected: true },
       { site_url: "sc-domain:ventprom.example", permission: "siteOwner", verified: true, suggested: true, fits: true, selected: false },
@@ -826,7 +888,7 @@ describe("шаг мастера «Google»", () => {
     await userEvent.click(screen.getByRole("radio", { name: /ВентПром, сайт/ }));
     await userEvent.click(ga.getByRole("radio", { name: "Не выбирать" }));
     await userEvent.click(screen.getByRole("button", { name: /Сохранить и дальше|Все верно/ }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: "sc-domain:ventprom.example" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: null }));
   });
 
   it("снять выбор: сохраненный неподходящий сайт снимается явной кнопкой и уходит null", async () => {
@@ -848,8 +910,8 @@ describe("шаг мастера «Google»", () => {
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: null }));
   });
 
-  it("сохранен только Search Console: GA4 заново не предлагается выбранным (снятое не возвращается)", async () => {
-    const api = await show(step(), withConn({}, { site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } }));
+  it("от GA4 отказались: заново не предлагается выбранным (снятое не возвращается)", async () => {
+    const api = await show(step(), withConn({}, { site: { ...site, gsc_site_url: "sc-domain:ventprom.example", ga4_declined: true } }));
     await consent();
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
     expect((screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement).checked).toBe(false);
@@ -995,7 +1057,7 @@ describe("шаг мастера «Google»", () => {
   });
 
   it("сохраненного сайта нет в списке: «Дальше» его не стирает, снять можно только явно", async () => {
-    const me = withConn({}, { site: { ...site, gsc_site_url: "https://gone.example/" } });
+    const me = withConn({}, { site: { ...site, gsc_site_url: "https://gone.example/", ga4_declined: true } });
     const api = await show(step(), me);
     await screen.findByText(/на этом доступе Google такого нет/);
     await userEvent.click(screen.getByRole("button", { name: "Дальше" }));

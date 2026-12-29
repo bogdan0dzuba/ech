@@ -13,6 +13,8 @@
 Действия (поверх существующих функций content, под блокировкой клиента, с записью в журнал клиента: publication_resolved, publication_retry):
 - `unknown`: «вышло» с адресом, «не вышло» с подтверждением (повтор создаст пост), «не выйдет» (failed);
 - `awaiting`: «вышло» с адресом, «не выйдет»;
+- после восстановления базы сюда же приходят строки сайта клиента без площадки и ручные строки (restore_guard, п. 2 и 9):
+  после «не вышло» статью снова можно взять на ручную публикацию;
 - `failed`: «повторить». Если прошлая попытка могла дойти до площадки (`maybe_posted`), повтор только с подтверждением:
   на площадке без автосверки публикатор отправит пост сразу, без поиска прежнего (publisher._publish_claimed).
 
@@ -28,12 +30,12 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import and_, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from echo_api import pii, service_hold, service_package, work_access
 from echo_api.models import Article, ArticleVariant, Client, Publication, ServicePackage, Site
 
-from . import content, crosspost
+from . import content, crosspost, live, restore_guard
 from .marker import article_link, host_belongs
 
 PUB_FILTER = or_(Publication.status.in_(("unknown", "failed")),
@@ -119,7 +121,8 @@ def exhausted(db: Session, limit: int = MAX_ROWS) -> list[dict]:
 
 def articles(db: Session, client_id=None, limit: int = MAX_ROWS) -> list[dict]:
     """Статьи, которые клиент вернул на правки или отклонил. Комментарий клиента адресован нам: показывается целиком."""
-    q = (select(Article, Client.name, Client.slug).join(Client, Client.id == Article.client_id)
+    q = (select(Article, Client.name, Client.slug).options(defer(Article.html), defer(Article.body_md))
+         .join(Client, Client.id == Article.client_id)
          .where(Article.status.in_(ARTICLE_STATUSES), Article.withdrawn_at.is_(None))
          .order_by(Article.updated_at, Article.id).limit(limit))
     if client_id is not None:
@@ -194,6 +197,7 @@ def decide(db: Session, client_id, publication_id, outcome: str, *, user_id, rol
         url = check_url(db, client_id, pub.channel, url)
     if outcome == "not_published" and not confirmed:
         raise DecisionError("confirm_required", 400, "«не вышло» требует подтверждения: повтор создаст пост")
+    lost = _only_lost(db, pub)
     if pub.status == "unknown":
         done = content.resolve_unknown(db, client_id, publication_id, outcome, user_id=user_id, role=role, now=now,
                                        url=url, confirmed=confirmed)
@@ -203,7 +207,11 @@ def decide(db: Session, client_id, publication_id, outcome: str, *, user_id, rol
     if not done:  # строку успел решить другой человек или публикатор между чтением и блокировкой
         raise DecisionError("not_waiting")
     if outcome == "not_published":
+        if lost:
+            _reopen(db, pub)
         _resend(db, pub, user_id, now)
+    if pub.channel == "site":  # посты ручных каналов этой статьи после восстановления ждали итога по сайту
+        restore_guard.settle_manual(db, now, client_id)
     return {"published": "published", "not_published": "pending", "failed": "failed"}[outcome]
 
 
@@ -215,10 +223,31 @@ def retry(db: Session, client_id, publication_id, *, user_id, role: str, now: da
         raise DecisionError("not_waiting")
     if pub.maybe_posted and not confirmed:
         raise DecisionError("confirm_required", 400, "прошлая попытка могла выйти: проверьте площадку")
+    lost = _only_lost(db, pub)
     if not content.retry_failed(db, client_id, publication_id, user_id=user_id, role=role, now=now):
         raise DecisionError("not_waiting")
+    if lost:
+        _reopen(db, pub)
     _resend(db, pub, user_id, now)
     return "pending"
+
+
+def _only_lost(db: Session, pub: Publication) -> bool:
+    """Строку сайта отдали человеку только из-за восстановления базы: окно записано, а версии попытки нет. Номер записи
+    на площадке известен: это может быть открытый PR, и строку сначала сверяет публикатор. Без подключенной площадки
+    сверять некому, остается ручная публикация (Issue #1328)."""
+    if (pub.channel != "site" or not pub.maybe_posted or pub.attempt_started_at is None
+            or pub.attempt_sha256 is not None):
+        return False
+    return not pub.external_id or live.current_target(db, pub.client_id) is None
+
+
+def _reopen(db: Session, pub: Publication) -> None:
+    """Человек проверил: статья не выходила. С прежними признаками ее нельзя взять на ручную публикацию, а у клиента без
+    площадки другого пути нет (Issue #1328). Публикатор перед отправкой площадку все равно сверит (publisher._recheck)."""
+    db.execute(update(Publication).where(Publication.id == pub.id, Publication.client_id == pub.client_id,
+                                         Publication.status == "pending")
+               .values(maybe_posted=False, reconcile_first=False))
 
 
 def _resend(db: Session, pub: Publication, user_id, now: datetime) -> None:

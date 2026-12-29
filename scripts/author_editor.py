@@ -269,7 +269,7 @@ def _author_line(text: str, limit: int = LINE_TO_AUTHOR) -> str:
 
 
 def revision_messages(brief: str, topic, cfg: dict, previous_answer: str, review: Review | None, findings: list, *,
-                      nonce: str | None = None) -> list:
+                      nonce: str | None = None, pages: list = ()) -> list:
     """Задание автору на доработку: исходное задание (messages_for), прежний ответ и замечания. Ответ в том же формате,
     его разбирает generate_articles.parse_answer. review=None: правки только по блокирующим правилам, редактора еще не было.
 
@@ -291,7 +291,7 @@ def revision_messages(brief: str, topic, cfg: dict, previous_answer: str, review
     lines += [f"[{n.code}: {NOTE_CODES[n.code]}] Место: «{_author_line(n.quote, 200)}». Правка: {_author_line(n.fix)}"
               for n in notes if n.code in NOTE_CODES]
     lines = [f"{i}. {s}" for i, s in enumerate(dict.fromkeys(lines), 1)]
-    base = ga.messages_for(brief, topic, cfg)
+    base = ga.messages_for(brief, topic, cfg, pages=pages)
     nonce, data = fence_all([("ПРЕЖНИЙ ОТВЕТ", article_view(previous_answer)), ("ЗАМЕЧАНИЯ", "\n".join(lines))], nonce)
     task = (
         "\n\nЭто доработка: статья по заданию выше уже написана, проверка нашла замечания. " + data_rule(nonce) + "\n\n"
@@ -384,7 +384,9 @@ def _quantities(text: str):
 
 def _address(url: str) -> str:
     url = re.sub(r"^https?://", "", url.strip().lower())
-    return re.sub(r"^www\.", "", url).split("#")[0].rstrip("/.,;:")
+    url = re.sub(r"^www\.", "", url).split("#")[0].rstrip("/.,;:")
+    host = re.match(r"[^/?:]*", url).group(0)
+    return ca.ascii_host(host) + url[len(host):]
 
 
 def facts_check(brief: str, article: str, known_urls: list = ()) -> list:

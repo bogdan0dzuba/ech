@@ -295,6 +295,20 @@ describe("Мои сайты", () => {
     expect(api.listProjects).toHaveBeenCalledTimes(2);
   });
 
+  it("адрес сайта коллеги: решает сервер, чужую карточку не предлагаем (Issue #1316)", async () => {
+    const api = fixture(10, "admin");
+    const led: Project = { ...next, role: "team_viewer", lead: "Анна" };
+    api.listProjects.mockResolvedValue({ projects: [own, led], current: own.id, limit: 10 });
+    api.createProject.mockRejectedValueOnce(new ApiRequestError("project_exists", 409));
+    mount(api);
+    await userEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
+    await userEvent.type(screen.getByLabelText("Адрес сайта"), "new.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("зарезервирован для перехода");
+    expect(api.createProject).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Открыть карточку сайта" })).toBeNull();
+  });
+
   it("переключает выбранный сайт через сессию и сохраняет выбор вкладки", async () => {
     const api = fixture();
     mount(api);
@@ -614,7 +628,7 @@ describe("Мои сайты", () => {
     api.sitesOverview.mockResolvedValueOnce(many.map((p, i) => site(p.id, i < 2 ? "act" : "run", i < 2 ? "ask_access" : "ok")));
     mount(api, "/sites");
     await userEvent.click(await screen.findByRole("button", { name: "Нужно действие 2" }));
-    expect(screen.getAllByRole("article")).toHaveLength(2);
+    expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual(["Сайт site1.ru", "Сайт site2.ru"]);
     expect(screen.queryByRole("button", { name: /Ждем клиента/ })).toBeNull();
     await userEvent.type(screen.getByRole("searchbox", { name: "Найти сайт" }), "ОКНА");
     expect(screen.queryAllByRole("article")).toHaveLength(0);

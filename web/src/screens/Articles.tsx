@@ -2,12 +2,12 @@ import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleStatus, ArticleSummary } from "../api/types";
-import { useSessionOptional } from "../auth/session";
+import { useSessionOptional, useTeam } from "../auth/session";
 import { clientDecides as clientReviews, decides, isSeat } from "../roles";
 import { errorText } from "../errors";
 import { articleSiteNote } from "../repoAccess";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
-import { articleDateCaption, AUTO_ACCEPT_BADGE, needsDecision, releaseStatus, workBadge } from "../ui/status";
+import { articleDateCaption, AUTO_ACCEPT_BADGE, needsDecision, RELEASE_STOP_NOTE, releaseStatus, releaseStopLink, workBadge } from "../ui/status";
 import "../styles/articles.css";
 import { BlogStatusLine } from "./BlogConnect";
 import { byDate, byTitle, FindAndSort, ListTools, PickRow, titleHas } from "./articles/ListTools";
@@ -32,7 +32,7 @@ const SORTS: { id: Sort; label: string }[] = [
 
 const caption = (a: ArticleSummary) =>
   (a.status === "awaiting_merge" || a.status === "awaiting_page" || a.site_state?.kind === "published_note" ? articleSiteNote(a.site_state) : null) ??
-  articleDateCaption(releaseStatus(a), a.publish_at, fmtDate, a.publish_target, a.waits_numbers) ??
+  articleDateCaption(releaseStatus(a), a.publish_at, fmtDate, a.publish_target, a.waits_numbers, a.stopped) ??
   `Обновлена: ${fmtDate(a.updated_at)}`;
 
 const draftStatus = (s: ArticleStatus) => ["draft", "in_review", "revision_requested"].includes(s);
@@ -43,9 +43,10 @@ const draftNote = (s: ArticleStatus) => ({
 } as Partial<Record<ArticleStatus, string>>)[s];
 
 const AUTO_NOTE = "Выйдет сама после автоматической проверки. До выхода ее можно вернуть на правки.";
+const AUTO_STOPPED_NOTE = "Решение не нужно. До выхода статью можно вернуть на правки.";
 
 /** Автоматический выход статей: владелец проекта включает и выключает его сам. */
-function AutoAccept({ on, onChange }: { on: boolean; onChange: () => void }) {
+function AutoAccept({ on, stopped, onChange }: { on: boolean; stopped: boolean; onChange: () => void }) {
   const api = useApi();
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState(false);
@@ -68,7 +69,7 @@ function AutoAccept({ on, onChange }: { on: boolean; onChange: () => void }) {
     <div className="article-ask">
       <p className="small">{on
         ? "Статьи, выход которых еще не начат, будут ждать вашего решения. Включить автоматический выход снова можно здесь же."
-        : "Статьи будут выходить на сайт сами после проверки, до выхода их можно вернуть на правки. Сами начнут выходить и готовые статьи, по которым вы еще не принимали решения. Статьи о медицине, праве, финансах и безопасности и старые статьи без отметки о теме по-прежнему ждут вас. Вернуть согласование можно здесь же."}</p>
+        : `Статьи будут выходить на сайт сами после проверки${stopped ? ", когда уйдет причина, названная выше" : ""}, до выхода их можно вернуть на правки. Сами начнут выходить и готовые статьи, по которым вы еще не принимали решения. Статьи о медицине, праве, финансах и безопасности и старые статьи без отметки о теме по-прежнему ждут вас. Вернуть согласование можно здесь же.`}</p>
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="row">
         <button className="btn primary sm" disabled={busy} onClick={() => void change()}>{on ? "Да, согласовывать самому" : "Да, включить"}</button>
@@ -84,6 +85,7 @@ export default function Articles() {
   const q = useAsync(() => api.listArticles(), [api]);
   const auto = useAsync(() => api.getAutoAccept().catch(() => null), [api]);
   const session = useSessionOptional();
+  const team = useTeam();
   const [params] = useSearchParams();
   const drafts = params.get("section") === "drafts";
   const [filter, setFilter] = useState<Filter | null>(null);
@@ -102,6 +104,10 @@ export default function Articles() {
   const byClient = session?.state.status === "ready" && clientReviews(session.state.me);
   const autoOn = auto.status === "ready" && auto.data?.enabled === true;
   const canEnable = auto.status === "ready" && auto.data?.can_enable === true;
+  const seat = session?.state.status === "ready" && isSeat(session.state.me);
+  // место не готово: об этом говорит строка подключения с кнопкой, второй раз не повторяем
+  const stopped = auto.status === "ready" ? auto.data?.stopped ?? null : null;
+  const stopLink = stopped && releaseStopLink(stopped, team);
   const clientDecides = canEnable || (auto.status === "ready" && auto.data?.turned_off === true);
   const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
@@ -127,17 +133,20 @@ export default function Articles() {
         ? canDecide
           ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения.${clientDecides ? " Без вашего согласия ничего не публикуется." : ""}`
           : `${plural(waiting, "статья", "статьи", "статей")} на согласовании у ${byClient ? "клиента" : "владельца проекта"}.`
+        : stopped ? (stopped === "place" && !seat ? null : RELEASE_STOP_NOTE[stopped])
         : autoOn ? "Статьи выходят на сайт сами после проверки."
         : canDecide ? "Вы утверждаете статью, потом она выходит по расписанию." : "Здесь видны статьи и их статусы.";
   return (
     <>
-      {!hold && !(session?.state.status === "ready" && isSeat(session.state.me)) && <BlogStatusLine />}
+      {!hold && !seat && auto.status !== "loading" && <BlogStatusLine covered={stopped !== null && stopped !== "place"} />}
       <PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} />
       {!drafts && <section className="article-bar" aria-label="Согласование статей">
-        <p>{sub}</p>
+        {sub && <p data-release-stop={!hold && waiting === 0 ? stopped ?? undefined : undefined}>{sub}</p>}
+        {!hold && waiting > 0 && stopped && stopped !== "place" && <p data-release-stop={stopped}>{RELEASE_STOP_NOTE[stopped]}</p>}
+        {!hold && stopLink && canDecide && <Link className="btn sm" to={stopLink}>Подробнее</Link>}
         {canDecide && !hold && <>
           <ApproveAll items={mine} hidden={mine.some((a) => !shown.includes(a))} onDone={(text) => { setProblem(text); q.retry(); }} />
-          {(autoOn || canEnable) && <AutoAccept on={autoOn} onChange={() => { auto.retry(); q.retry(); }} />}
+          {(autoOn || canEnable) && <AutoAccept on={autoOn} stopped={stopped !== null} onChange={() => { auto.retry(); q.retry(); }} />}
         </>}
         {problem && <Banner kind="crit">{problem}</Banner>}
       </section>}
@@ -161,7 +170,7 @@ export default function Articles() {
                     <Link className="wrow-link" to={`/articles/${a.id}${drafts ? "?section=drafts" : ""}`}>
                       <span className="wrow-main">
                         <span className="arow-title">{a.title}</span>
-                        <span className="small muted">{drafts ? (a.auto_accept ? AUTO_NOTE : draftNote(a.status)) : saved?.caption ?? caption(a)}</span>
+                        <span className="small muted">{drafts ? (a.auto_accept ? (a.stopped ? AUTO_STOPPED_NOTE : AUTO_NOTE) : draftNote(a.status)) : saved?.caption ?? caption(a)}</span>
                       </span>
                       {st !== AUTO_ACCEPT_BADGE && <Badge tone={st.tone}>{st.label}</Badge>}
                     </Link>

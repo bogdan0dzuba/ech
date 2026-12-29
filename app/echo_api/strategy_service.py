@@ -213,6 +213,13 @@ def _index_ref(index: dict | None) -> str | None:
     return None if not index else "%s/%s" % (index.get("updated_at"), index.get("finished_at"))
 
 
+def _index_now(db: Session, client_id, site: Site) -> str | None:
+    """Признак версии индекса без чтения страниц и ссылок: сверка идет на каждый запрос экрана (Issue #654)."""
+    row = db.execute(select(SiteIndex.updated_at, SiteIndex.finished_at).where(
+        SiteIndex.client_id == client_id, SiteIndex.site_url == site.url, SiteIndex.site_id == site.id)).first()
+    return None if row is None else _index_ref({"updated_at": _iso(row.updated_at), "finished_at": _iso(row.finished_at)})
+
+
 def site_pages(db: Session, client_id, site: Site) -> list:
     """Свои страницы для выгрузки site-pages.tsv (#514): индекс обхода плана того же адреса и индекс страниц сайта, без
     повторов, по порядку: обход, затем карта сайта. [{"url", "title", "h1"}]."""
@@ -537,7 +544,7 @@ def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, 
     if _plan_row(db, row.client_id, site)["finished_at"] != (at.get("site_plan") or {}).get("at"):
         out.append("plan_changed")
     # версия до индекса страниц и решений человека (Issue #624) их не знала: без индекса и решений она не устарела
-    if _index_ref(page_index(db, row.client_id, site)) != (at.get("page_index") or {}).get("ref"):
+    if _index_now(db, row.client_id, site) != (at.get("page_index") or {}).get("ref"):
         out.append("index_changed")
     if _review_sha(_reviews(db, row.client_id, site)) != (at.get("reviews") or {}).get("ref"):
         out.append("reviews_changed")
@@ -653,7 +660,9 @@ def _claim(db, current, key):
 def view(db: Session, client_id, hide_google: bool = False) -> dict:
     site = site_of(db, client_id)
     out = {"site": site.url if site else None, "strategy": None, "versions": [], "topic_set": None, "vetoes": [],
-           "stale": [], "builds_left": 0, "auto_approve": auto_approves(db, client_id)}
+           "stale": [], "builds_left": 0, "auto_approve": auto_approves(db, client_id),
+           # числа Вордстата в кабинете только у своих проектов; команда видит их у любого клиента в админке, вход генерации
+           "demand_shown": db.scalar(select(Client.internal).where(Client.id == client_id)) is True}
     if site is None:
         return out
     ts = topic_set_of(db, client_id, site)
@@ -674,6 +683,8 @@ def view(db: Session, client_id, hide_google: bool = False) -> dict:
             v = vetoes.get(card.get("key"))
             card["vetoed_now"] = None if v is None else {"reason": v["reason"], "at": v["rejected_at"]}
             card["note"] = notes.get(card.get("key"))  # комментарий клиента без отклонения (миграция 0097)
+        if not out["demand_shown"]:
+            result["topics"] = [st.hide_demand(c) for c in result.get("topics") or []]
         if hide_google:
             result["state"] = [_hide_google(s) for s in result.get("state") or []]
         out["strategy"] = {"version": row.version, "built_at": _iso(row.built_at), "inputs": row.inputs,

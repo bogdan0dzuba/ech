@@ -16,6 +16,7 @@ from echo_api.main import app
 from echo_api.models import AuditLog
 from echo_api.publishing import wp_sections
 from echo_api.publishing.base import NotSent, Outgoing, Rejected, UnknownNeedsHuman
+from echo_api.publishing.channels import WordPressChannel
 from echo_api.publishing.live import LiveSource
 from echo_api.publishing.wordpress import WordPressAdapter
 
@@ -364,3 +365,50 @@ def test_publisher_takes_the_saved_section(web, db, gw, site):
     channel.publish(Outgoing(key="echo-1-1", channel="site", slug="kak-vybrat", title="Т", body="<p>т</p>",
                              published_on="2026-12-23"))
     assert posted(site)[0]["categories"] == [7]
+
+
+# ---- страницы под отрасли (docs/STRATEGY.md, раздел 5а) ------------------------------------------------------------
+
+@pytest.mark.parametrize("items, want", [
+    ([cat(7, "Статьи", "stati", 43), cat(9, "ОТРАСЛИ", "x")], 9),
+    ([cat(9, "Решения", "otrasli")], 9),                                             # по адресу
+    ([cat(8, "Для кого", "dlya-kogo", 5), cat(9, "Отрасли", "otrasli", 0)], None),   # подходят две: не угадываем
+    ([cat(8, "Новости отрасли", "novosti-otrasli", 90)], None),                      # похожее название не берем
+    ([cat(7, "Статьи", "stati", 43)], None),
+    ([], None),
+])
+def test_pick_segment(items, want):
+    assert wp_sections.pick_segment(wp_sections.parse(items)) == want
+
+
+def outgoing(segment):
+    return Outgoing(key=art().key, channel="site", slug="s", title="Т", body="<p>x</p>", published_on="2026-12-29",
+                    segment=segment)
+
+
+@pytest.mark.parametrize("segment, on_site, want", [
+    ("логистика", True, [9]),   # рубрика «Отрасли» есть
+    ("логистика", False, [7]),  # нет: туда же, куда статьи
+    ("", True, [7]),            # обычная статья в «Отрасли» не попадает
+])
+def test_industry_page_goes_to_its_section(segment, on_site, want):
+    fake = FakeWordPress()
+    fake.sections = {**TRENDUM, **({9: ("Отрасли", "otrasli", 0, 0)} if on_site else {})}
+    WordPressChannel(make(fake), "https://client.example", section_id=7).publish(outgoing(segment))
+    assert posted(fake)[0]["categories"] == want
+
+
+def test_industry_page_on_site_without_article_section():
+    fake = FakeWordPress()
+    fake.sections = {1: TRENDUM[1]}
+    WordPressChannel(make(fake), "https://client.example").publish(outgoing("логистика"))
+    assert "categories" not in posted(fake)[0]
+
+
+def test_industry_page_goes_out_when_the_list_is_unreadable(monkeypatch):
+    fake = FakeWordPress()
+    fake.sections = dict(TRENDUM)
+    site = make(fake)
+    monkeypatch.setattr(site, "sections", lambda deadline=None: None)
+    WordPressChannel(site, "https://client.example", section_id=7).publish(outgoing("логистика"))
+    assert posted(fake)[0]["categories"] == [7]

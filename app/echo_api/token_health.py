@@ -52,12 +52,12 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 import echo_api
-from echo_api import alerts, crypto, service_hold
+from echo_api import alert_sites, alerts, crypto, service_hold
 from echo_api import connections as conns
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT
-from echo_api.models import Client, Connection, now
+from echo_api.models import Connection, now
 
 REFRESH_AHEAD = 30 * 86400  # секунд до конца срока: плановое обновление и оповещение нам, если не продлилось
 REFRESH_EVERY = 90 * 86400  # обновлять, если Яндекс не выдавал токены столько времени
@@ -286,14 +286,13 @@ def record(db: Session, conn_id, result: Result):
 def decide(db: Session, conn_id, result: Result):
     """Что сообщить нам: (строка или None, прежний alert_kind, новый alert_kind, checked_at как поколение строки)."""
     row = db.execute(
-        select(Connection.status, Connection.reason, Connection.check_failures, Connection.alert_kind, Client.slug,
+        select(Connection.status, Connection.reason, Connection.check_failures, Connection.alert_kind,
                Connection.checked_at, Connection.provider)
-        .join(Client, Client.id == Connection.client_id)
         .where(Connection.id == conn_id)
     ).one_or_none()
     if row is None:
         return None, None, None, None
-    status, reason, failures, old, slug, gen, provider = row
+    status, reason, failures, old, gen, provider = row
     svc = GOOGLE if provider == conns.GOOGLE else YANDEX
     if status == "revoked":
         new = None
@@ -324,7 +323,7 @@ def decide(db: Session, conn_id, result: Result):
         "unavailable": "проверка не проходит %d раз подряд (%s недоступен или непонятный ответ), статус не меняли"
         % (failures, svc.nominative),
     }[new]
-    return "- %s: %s" % (slug, line), old, new, gen
+    return line, old, new, gen
 
 
 def _settle(db: Session, conn_id, result: Result) -> Result:
@@ -352,7 +351,11 @@ def _note(db: Session, conn_id, result: Result, items: list):
     record(db, conn_id, result)
     line, old, new, gen = decide(db, conn_id, result)
     if line is not None:
-        items.append((line, (conn_id, old, new, gen)))
+        card = None
+        if line:
+            client_id = db.execute(select(Connection.client_id).where(Connection.id == conn_id)).scalar_one()
+            card = alert_sites.Card(client_id, alert_sites.site_names(db, [client_id])[client_id], [(line,)])
+        items.append((card, (conn_id, old, new, gen)))
 
 
 def run(factory, gateway, api, notify=alerts.send, google=None) -> Counter:
@@ -415,7 +418,7 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
         if stopped:
             counts["service_hold"] = stopped
         ids = db.scalars(query.where(service_hold.not_held(Connection.client_id, service_hold.FULL))).all()
-    items = []  # (строка или "" для тихой отметки, (id, прежний, новый))
+    items = []  # (карточка клиента или None для тихой отметки, (id, прежний, новый))
     pending = []  # отказы API: статус ставится после прогона, если отказ не массовый
     for n, conn_id in enumerate(ids):
         if time.monotonic() > deadline:
@@ -470,21 +473,26 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
         head.append("- Google отказывает нашему проекту у %d подключений (API выключен: SERVICE_DISABLED или "
                     "accessNotConfigured): включите Search Console API и Google Analytics Admin API в проекте "
                     "Google Cloud. Статусы клиентов не меняли." % counts["app_unavailable"])
-    body, marks, left = list(head), [], 0  # строки сбоев у нас повторяются каждый прогон, пока сбой есть (решение 45)
-    for line, mark in items:
-        if not line:
+    intro = tuple(line.removeprefix("- ") for line in head[1:])  # сбои у нас повторяются, пока есть (решение 45)
+
+    def build(cards: list, foot: str = ""):
+        return alert_sites.compose(head[0], ("Что случилось",), cards, intro=intro, foot=foot,
+                                   line=lambda row: "- " + row[0])
+
+    cards: list[alert_sites.Card] = []
+    marks, left = [], 0
+    for card, mark in items:
+        if card is None:
             marks.append(mark)  # отметка без сообщения (клиент сам отключил)
-        elif left == 0 and len(body) - len(head) < MAX_LINES and len("\n".join(body + [line])) <= alerts.MAX_TEXT - 40:
-            body.append(line)
+        elif left == 0 and len(cards) < MAX_LINES and len(build(cards + [card])) <= alerts.MAX_TEXT - 60:
+            cards.append(card)
             marks.append(mark)
         else:
             left += 1  # не вошло в сообщение: не отмечаем, попадет в следующий прогон
-    if left:
-        body.append("- и еще %d, придут в следующий прогон" % left)
     sent = True
-    if len(body) > 1:
-        sent = notify("\n".join(body))
-        counts["alerts"] = len(body) - 1
+    if intro or cards or left:
+        sent = notify(build(cards, "И еще %d, придут в следующий прогон" % left if left else ""))
+        counts["alerts"] = len(intro) + len(cards) + bool(left)
     if sent:  # не принято Telegram: отметки не ставим, сбои попадут в следующий прогон
         with factory() as db:
             for mark in marks:
@@ -573,9 +581,9 @@ def _main() -> int:
 
 def _repo_health(session_factory, started: float) -> bool:
     """Суточная проверка доступов к репозиторию сайта, сверка установок приложения GitHub (Issue #824, решение 895
-    (1)) и проверка «дойдет ли правка до сайта» (Issue #1584), echo_api/repo_health.py, до сборщиков чисел: до 5 минут
-    из их общего срока, а последний взятый клиент может добавить до 3. После METRICS_DEADLINE путь правок не
-    проверяем: служба не выходит за TimeoutStartSec. True = сбой."""
+    (1)) и проверка «дойдет ли правка до сайта» (Issue #1584), echo_api/repo_health.py, до сборщиков чисел: до 37
+    минут из их общего срока в 8 часов, а последний взятый клиент может добавить до 3. После METRICS_DEADLINE
+    путь правок не проверяем: служба не выходит за TimeoutStartSec. True = сбой."""
     from echo_api import repo_health
 
     try:
@@ -614,7 +622,7 @@ def _weekly_report(session_factory) -> None:
     echo-notify.timer (откат сводок по runbook), тогда отчет собирается на следующее утро. Первым шагом, а не последним:
     последний шаг под общим пределом сборщиков (METRICS_DEADLINE, решение 124) мог бы не успеть. Идемпотентно: неделю,
     собранную из notify run, второй раз не собирает. Сбой не меняет итог проверки подключений; об ошибке сборки
-    оповещает сам запуск (alert_errors, раз в сутки, со slug и кодом)."""
+    оповещает сам запуск (alert_errors, раз в сутки, с сайтом и кодом)."""
     from echo_api import weekly_report
 
     try:
@@ -697,8 +705,10 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     google = yandex and not counts["google_key_unavailable"]
     end = started + METRICS_DEADLINE
     lanes = [
-        # скорость сайта (PageSpeed, решение 1016): замер ждет чужой сервис по 10-40 секунд (Issue #1099)
-        [lambda until: _collect_speed(session_factory, started, until)],
+        # скорость сайта (PageSpeed, решение 1016): замер ждет чужой сервис по 10-40 секунд (Issue #1099). Своя
+        # проверка страниц (Issue #1768) в той же полосе: обе открывают сайт клиента, вместе они бы его нагрузили
+        [lambda until: _collect_speed(session_factory, started, until),
+         lambda until: _check_pages(session_factory, started, until)],
         [*([lambda until: _collect_google_site_numbers(session_factory, started, until),
             lambda until: _collect_article_results(session_factory, started, until)] if google else []),
          lambda until: _collect_pages(session_factory, started, counts, until)],
@@ -783,6 +793,27 @@ def _collect_pages(session_factory, started: float, counts: Counter, deadline: f
     _line("итог проверки страниц: " + (", ".join("%s=%d" % kv for kv in sorted(pcounts.items())) or "нет проектов"))
     if page_watch.failed(pcounts):
         alerts.send("Echo AI, проверка страниц в поиске: %s, смотрите журнал echo-token-health."
+                    % _numbers_problem(pcounts))
+        return True
+    return False
+
+
+def _check_pages(session_factory, started: float, deadline: float | None = None) -> bool:
+    """Своя проверка страниц карты сайта (page_check, Issue #1768). True = сбой у нас. Молчащий сайт, отказ и нехватка
+    времени не сбой: причина в server-verify, остальные сайты первыми в следующий запуск."""
+    from echo_api import page_check
+
+    try:
+        pcounts = page_check.run(session_factory(), deadline=_until(started, deadline), hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
+        log.error("Своя проверка страниц упала: %s", type(e).__name__)
+        alerts.send("Echo AI, своя проверка страниц сайтов упала (%s): смотрите журнал echo-token-health."
+                    % type(e).__name__)
+        return True
+    _line("итог своей проверки страниц: " + (", ".join("%s=%d" % kv for kv in sorted(pcounts.items()))
+                                             or "нет проектов"))
+    if page_check.failed(pcounts):
+        alerts.send("Echo AI, своя проверка страниц сайтов: %s, смотрите журнал echo-token-health."
                     % _numbers_problem(pcounts))
         return True
     return False

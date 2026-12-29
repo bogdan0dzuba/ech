@@ -30,7 +30,7 @@ export function CompanyProfileAdmin({ id }: { id: string }) {
 
 function View({ d }: { d: AdminCompanyProfile }) {
   const p = d.profile;
-  const dropped = Object.entries(d.dropped).filter(([, n]) => n > 0);
+  const dropped = Object.entries(d.dropped ?? {}).filter(([, n]) => n > 0);
   return (
     <div className="stack cl-tight">
       <p className="small">
@@ -113,7 +113,7 @@ function View({ d }: { d: AdminCompanyProfile }) {
         </details>
       )}
       <p className="small muted">
-        Отброшено при извлечении: {dropped.length ? dropped.map(([k, n]) => `${DROPPED[k] ?? k}: ${n}`).join(", ") : "ничего"}.
+        Отброшено при извлечении: {d.dropped === null ? "нет данных" : dropped.length ? dropped.map(([k, n]) => `${DROPPED[k] ?? k}: ${n}`).join(", ") : "ничего"}.
       </p>
 
       <h3 className="small">Журнал подтверждений</h3>

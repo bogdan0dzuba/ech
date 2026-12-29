@@ -20,13 +20,14 @@ from notify_support import restore_hold
 from sqlalchemy import func, select, text, update
 from test_publisher import make_client
 
-from echo_api import access_site, connections, repo_access, site_check, site_probe
+from echo_api import access_site, connections, job_health, repo_access, site_check, site_probe
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.models import (
     AppUser,
+    AuditLog,
     Client,
     ClientBlog,
     Connection,
@@ -2115,6 +2116,128 @@ def test_empty_blog_without_the_consent_does_not_hold_the_setup(db, world):
     assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done" and "install_blog" in offered(db, cid)
 
 
+def waiting_blog(db, world, done=True):
+    """Настройку запустили, когда блога не было; блог подключили потом, его домен еще не подтвержден."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    if done:
+        world.html_ids, world.html_meta, world.visits = ["555001"], True, {555001: 5}
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world, 2)
+    assert ss.view(db, cid)["status"] == ("done" if done else "active")
+    db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t" * 32))
+    db.commit()
+    return cid, uid
+
+
+@pytest.mark.parametrize("done", [True, False])
+def test_counter_reaches_the_blog_as_soon_as_its_domain_is_confirmed(db, world, done):
+    """Проход 29.12: согласие взяли вместе с блогом, но настройка к тому времени закончилась (или ждала сутки)."""
+    cid, uid = waiting_blog(db, world, done)
+    assert "install_blog" in offered(db, cid)  # спрашиваем сразу, домена не ждем
+    ss.allow_blog(db, cid, uid)
+    db.execute(update(ss.SiteSetup).where(ss.SiteSetup.status == "active").values(
+        next_at=func.now() + timedelta(hours=20), checks=7))
+    db.commit()
+    ss.on_blog_opened(db, cid)  # домен еще не подтвержден
+    db.commit()
+    setup = ss.setup_of(db, cid)
+    assert setup.status == ("done" if done else "active") and setup.consent_actions == ["webmaster_add", "install_blog"]
+    db.execute(update(ClientBlog).values(verified_at=now()))
+    ss.on_blog_opened(db, cid)
+    db.commit()
+    db.expire_all()
+    setup = ss.setup_of(db, cid)
+    assert (setup.status, setup.checks) == ("active", 0) and setup.next_at <= now() < setup.deadline_at
+    go(db, cid, world)
+    assert in_blog(db) == 555001 and ss.view(db, cid)["status"] == ("done" if done else "active")
+    assert "install_blog" not in offered(db, cid)
+    log = db.scalars(select(AuditLog).where(AuditLog.action == "site_setup.allow_blog")).all()
+    assert [(a.actor_user_id, a.detail["actions"]) for a in log] == [(uid, ["webmaster_add", "install_blog"])]
+
+
+@pytest.mark.parametrize("case", ["no_consent", "number_of_a_person"])
+def test_confirmed_domain_does_not_wake_a_finished_setup_in_vain(db, world, case):
+    cid, uid = waiting_blog(db, world)
+    if case == "number_of_a_person":
+        ss.allow_blog(db, cid, uid)
+        db.execute(update(ClientBlog).values(metrika_id=777))
+    db.execute(update(ClientBlog).values(verified_at=now()))
+    ss.on_blog_opened(db, cid)
+    db.commit()
+    assert ss.view(db, cid)["status"] == "done"
+
+
+def test_consent_for_an_open_blog_wakes_the_finished_setup(db, world):
+    """Домен подтвердили раньше, чем разрешили счетчик: просьба на карточке пропадает, значит номер ставим сами."""
+    cid, uid = waiting_blog(db, world)
+    db.execute(update(ClientBlog).values(verified_at=now()))
+    ss.allow_blog(db, cid, uid)
+    db.commit()
+    go(db, cid, world)
+    assert in_blog(db) == 555001 and ss.view(db, cid)["status"] == "done"
+
+
+def test_our_old_number_in_a_returned_blog_is_replaced(db, world):
+    """Блог выключали, счетчик сайта за это время сменили: разрешение уже дано, второй раз не спрашиваем."""
+    cid, uid = waiting_blog(db, world)
+    ss.allow_blog(db, cid, uid)
+    db.execute(update(ClientBlog).values(verified_at=now()))
+    ss.on_blog_opened(db, cid)
+    db.commit()
+    go(db, cid, world)
+    db.execute(update(ClientBlog).values(verified_at=None))
+    choose(db, cid, world, 555002)
+    world.html_ids, world.visits = ["555002"], {555002: 5}
+    go(db, cid, world, 2)
+    assert in_blog(db) == 555001 and ss.view(db, cid)["status"] == "done"
+    db.execute(update(ClientBlog).values(verified_at=now()))
+    ss.on_blog_opened(db, cid)
+    db.commit()
+    go(db, cid, world)
+    assert in_blog(db) == 555002
+
+
+def test_domain_confirmed_while_the_last_pass_is_being_saved_is_not_lost(db, world):
+    """Проход пишет done и еще не сохранил, а домен подтвердился: решаем по свежей строке, иначе номер не встал бы."""
+    cid, uid = waiting_blog(db, world, done=False)
+    ss.allow_blog(db, cid, uid)
+    db.execute(update(ClientBlog).values(verified_at=now()))
+    db.commit()
+    db.execute(update(ss.SiteSetup).values(status="done", next_at=None))  # строка занята, как у конца прохода
+
+    def confirm():
+        with session_factory()() as other:
+            ss.on_blog_opened(other, cid)
+            other.commit()
+
+    worker = threading.Thread(target=confirm)
+    worker.start()
+    with session_factory()() as watch:
+        for _ in range(100):
+            if watch.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                 "AND wait_event_type = 'Lock'")):
+                break
+            watch.rollback()
+            time.sleep(0.05)
+        else:
+            pytest.fail("подтверждение не дождалось строки настройки")
+    db.commit()
+    worker.join(30)
+    db.expire_all()
+    assert ss.setup_of(db, cid).status == "active"
+
+
+@pytest.mark.parametrize("change", [{"status": "off"}, {"consent_source": "link"}, {"host": "drugoi.example"}])
+def test_blog_consent_needs_the_consent_of_the_staff(db, world, change):
+    cid, uid = waiting_blog(db, world)
+    db.execute(update(ss.SiteSetup).values(**change))
+    db.commit()
+    ss.allow_blog(db, cid, uid)
+    db.commit()
+    assert "install_blog" not in db.scalar(select(ss.SiteSetup.consent_actions))
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "site_setup.allow_blog")) == 0
+
+
 def test_blog_difference_is_said_after_what_the_site_needs(db, world):
     cid, uid = restarted(db, world)
     begin(db, cid, uid, ["webmaster_add"])
@@ -2231,3 +2354,23 @@ def test_empty_verification_tag_is_replaced_not_doubled(db, world):
     world.html_meta = "other"  # рядом с пустым поставили второй, Яндекс его не принял
     go(db, cid, world)
     assert next(n for n in ss.setup_of(db, cid).needs if n["code"] == "webmaster_other_code")["empty_tag"] is True
+
+
+@pytest.mark.parametrize("method", ["metrika_counters", "webmaster_hosts"])
+@pytest.mark.parametrize("code, counted", [("unavailable", True), ("rate_limited", True), ("forbidden", False)])
+def test_temporary_yandex_refusal_reaches_job_health(db, world, write_on, monkeypatch, method, code, counted):
+    """Issue #1811: временный отказ Яндекса проход переживает молча, но для `job_health` он не удался."""
+    cid, uid = make(db, world)
+    begin(db, cid, uid)
+    monkeypatch.setattr(ss, "passes", job_health.Passes())
+
+    def refuse(*_a, **_kw):
+        raise ApiError(code)
+
+    monkeypatch.setattr(world, method, refuse)
+    assert go(db, cid, world) == "ok"
+    if counted:
+        with pytest.raises(job_health.AllFailed):
+            ss.passes.take()
+    else:
+        assert ss.passes.take() == 1

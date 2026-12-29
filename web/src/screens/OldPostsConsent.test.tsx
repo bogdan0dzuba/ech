@@ -7,8 +7,8 @@ import { ApiRequestError, type Api, type SiteEditState } from "../api/types";
 import { OLD_POSTS_VERSION } from "../oldPosts";
 import { OldPostsConsent } from "./OldPostsConsent";
 
-const off = { open: true, enabled: false, allowed: false, auto: false };
-const on = { open: true, enabled: true, allowed: true, auto: true };
+const off = { open: true, enabled: false, allowed: false, auto: false, text: false };
+const on = { open: true, enabled: true, allowed: true, auto: true, text: true };
 
 function show(first: SiteEditState, setOldPosts = vi.fn(async (enabled: boolean) => demoOldPosts({ old: enabled ? on : off })), may?: boolean) {
   const getSiteEdit = vi.fn(async () => first);
@@ -34,7 +34,7 @@ describe("Разрешение на старые записи", () => {
     expect(await screen.findByText(/правку старых записей может только клиент/)).toBeTruthy();
     expect(screen.queryByText("Разрешить правку старых записей")).toBeNull();
     cleanup();
-    const { setOldPosts } = show(demoOldPosts({ old: { ...on, auto: false } }), undefined, false);
+    const { setOldPosts } = show(demoOldPosts({ old: { ...on, auto: false, text: false } }), undefined, false);
     fireEvent.click(await screen.findByRole("button", { name: "Выключить правку старых записей" }));
     await waitFor(() => expect(setOldPosts).toHaveBeenCalledWith(false, undefined));
   });
@@ -46,20 +46,21 @@ describe("Разрешение на старые записи", () => {
   });
 
   it("разрешал прежний владелец: новый решает сам", async () => {
-    show(demoOldPosts({ old: { ...on, allowed: false, auto: false } }));
+    show(demoOldPosts({ old: { ...on, allowed: false, auto: false, text: false } }));
     expect(await screen.findByText("Разрешить правку старых записей")).toBeTruthy();
   });
 
-  it("принят прежний текст: правка действует, а на заголовки слабых записей просим новое согласие", async () => {
-    const { setOldPosts } = show(demoOldPosts({ old: { ...on, auto: false } }));
-    expect(await screen.findByText("Разрешите нам улучшать заголовки слабых записей самим.")).toBeTruthy();
+  it("принят прежний текст: правка действует, а на новый текст статей просим новое согласие", async () => {
+    const { setOldPosts } = show(demoOldPosts({ old: { ...on, text: false } }));
+    expect(await screen.findByText(/Разрешите нам переписывать слабые старые статьи/)).toBeTruthy();
+    expect(screen.getByText(/заголовки слабых записей мы улучшаем сами/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Выключить правку старых записей" })).toBeTruthy();
-    expect(document.body.textContent).not.toContain("улучшаем сами");
+    expect(document.body.textContent).not.toContain("он же переписывает");
     fireEvent.click(screen.getByRole("checkbox", { hidden: true }));
-    fireEvent.click(screen.getByText("Разрешить менять заголовки самим"));
+    fireEvent.click(screen.getByText("Разрешить переписывать статьи"));
     await waitFor(() => expect(setOldPosts).toHaveBeenCalledWith(true, { version: OLD_POSTS_VERSION, site: "https://example.ru" }));
-    expect(await screen.findByText(/заголовки слабых записей мы улучшаем сами/)).toBeTruthy();
-    expect(screen.queryByText("Разрешить менять заголовки самим")).toBeNull();
+    expect(await screen.findByText(/он же переписывает слабые статьи/)).toBeTruthy();
+    expect(screen.queryByText("Разрешить переписывать статьи")).toBeNull();
   });
 
   it("отказ сервера виден рядом с кнопкой", async () => {

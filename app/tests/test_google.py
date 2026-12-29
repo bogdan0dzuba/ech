@@ -1215,6 +1215,40 @@ def test_google_state_of_a_foreign_or_forged_site_is_refused(genv, web, db, gw, 
     assert count(db, Client) == 3 and count(db, AppUser) == 2  # ничего не создано
 
 
+def test_connecting_google_to_two_sites_in_two_tabs_finishes_both(genv, web, db, gw, ggw):
+    """Issue #478: у каждого сайта своя cookie, вторая вкладка не сбивает первую."""
+    sign_in(web)
+    first, second = web.get("/api/me").json()["client"]["id"], _new_project(web)
+    states = [state_of(_start_at(web, pid)) for pid in (first, second)]
+    for state in states:
+        r = web.get("/auth/google/callback", params={"code": "c", "state": state})
+        assert query_of(r) == {"connected": ["google"]}
+    assert set(_google_conns(db)) == {first, second}
+    assert not [c.name for c in web.cookies.jar if "nonce" in c.name]
+
+
+def test_google_does_not_accept_the_former_shared_cookie(genv, web, db, gw, ggw):
+    """Решение 1897: номер попытки читается только из cookie своего проекта, прежняя общая ничего не значит."""
+    sign_in(web)
+    state = state_of(start(web))
+    [mine] = [c for c in web.cookies.jar if c.name.startswith("echo_google_nonce_")]
+    web.cookies.delete(mine.name)
+    web.cookies.set("echo_google_nonce", mine.value, path=mine.path)
+    r = web.get("/auth/google/callback", params={"code": "c", "state": state})
+    assert query_of(r)["connect_error"] == ["oauth_failed"] and not _google_conns(db)
+
+
+def test_owner_who_became_a_member_before_google_answered_connects_nothing(genv, web, db, gw, ggw):
+    """Issue #478: «Подключить» нажал владелец, а вернулся из Google уже участник."""
+    sign_in(web)
+    state = state_of(start(web))
+    db.execute(update(Membership).values(role="member"))
+    db.commit()
+    r = web.get("/auth/google/callback", params={"code": "c", "state": state})
+    assert query_of(r) == {"connect_error": ["oauth_failed"], "provider": ["google"]}
+    assert not _google_conns(db)
+
+
 def test_google_start_for_a_site_where_the_person_is_only_a_member_is_refused(genv, web, db, gw, ggw):
     sign_in(web)
     own = web.get("/api/me").json()["client"]["id"]
@@ -1727,6 +1761,7 @@ def test_main_exit_code_counts_google_failures(monkeypatch):
     monkeypatch.setattr("echo_api.post_results.run", lambda *a, **k: Counter())  # отклик постов (#1131)
     monkeypatch.setattr("echo_api.page_watch.run", lambda *a, **k: Counter())  # проверка страниц (1344)
     monkeypatch.setattr("echo_api.search_problems.run", lambda *a, **k: Counter())  # причины поиска (355)
+    monkeypatch.setattr("echo_api.page_check.run", lambda *a, **k: Counter())  # своя проверка страниц (1768)
     monkeypatch.setattr("echo_api.fresh_numbers.run", lambda *a, **k: Counter())  # оперативные числа (937)
     assert token_health.main() == 1
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(google_not_configured=1, ok=2, busy=1))
@@ -1901,7 +1936,8 @@ def test_disconnect_wipes_google_data_of_the_project_only(genv, web, db, gw, ggw
     full = {"tokens": True, "metrics": ["google_search", "google_traffic"], "gsc": "sc-domain:example.ru", "ga4": "111"}
     assert [_google_state(db, c) for c in (first, second, foreign)] == [full, full, full]
     r = web.delete("/api/connections/google", headers={**H, "X-Echo-Project": first})
-    assert r.status_code == 200 and r.json() == {"google_revoked": True}
+    assert r.status_code == 200 and r.json() == {"google_revoked": False, "google_shared": True}
+    assert ggw.revoked == []  # отзыв снял бы разрешение всего аккаунта Google, и второй проект отключился бы
     # в базе нет данных Google этого проекта: токены, числа (включая отметку no_rows), выбор
     assert _google_state(db, first) == {"tokens": False, "metrics": [], "gsc": None, "ga4": None}
     # Яндекс этого проекта не тронут; второй проект того же человека и чужой клиент не тронуты
@@ -1916,9 +1952,131 @@ def test_disconnect_wipes_google_data_of_the_project_only(genv, web, db, gw, ggw
                          .execution_options(populate_existing=True))
         assert conn.status == "active"
     # теперь второй проект: первый остается стертым
-    assert web.delete("/api/connections/google", headers={**H, "X-Echo-Project": second}).status_code == 200
+    # у чужого клиента другой человек и другой сайт: последний проект человека отзывает доступ у Google
+    db.execute(update(Site).where(Site.client_id == uuid.UUID(foreign)).values(url="https://foreign.example"))
+    db.commit()
+    r = web.delete("/api/connections/google", headers={**H, "X-Echo-Project": second})
+    assert r.json() == {"google_revoked": True} and ggw.revoked == [G_REFRESH]
     assert _google_state(db, second)["metrics"] == [] and _google_state(db, foreign) == full
     assert _google_state(db, first) == {"tokens": False, "metrics": [], "gsc": None, "ga4": None}
+
+
+def _at(project):
+    return {**H, "X-Echo-Project": project}
+
+
+def _set(db, model, cid, **values):
+    where = [model.client_id == uuid.UUID(cid)] + ([Connection.provider == "google"] if model is Connection else [])
+    db.execute(update(model).where(*where).values(**values))
+    db.commit()
+
+
+@pytest.mark.parametrize("case, shared", [
+    ("active", True), ("needs_action", True), ("revoked", False), ("other_person", False),
+    ("old_row", True), ("other_owner", True)])
+def test_disconnect_leaves_the_grant_only_while_another_project_uses_it(genv, web, db, gw, ggw, case, shared):
+    """Человек подключил своим Google два сайта. old_row: в строке соседа прежний человек, а владелец тот же.
+    other_owner: сосед уже у другого владельца, но токены в нем все еще этого человека."""
+    first, second, foreign = _two_projects_and_a_stranger(genv, web, db, gw, ggw)
+    _set(db, Site, first, url="https://first.example")
+    petr = db.scalar(select(Connection.created_by).where(Connection.client_id == uuid.UUID(foreign)))
+    if case in ("needs_action", "revoked"):
+        _set(db, Connection, second, status=case)
+    if case in ("old_row", "other_person"):
+        _set(db, Connection, second, created_by=petr)
+    if case in ("other_owner", "other_person"):
+        _set(db, Membership, second, user_id=petr)
+    r = web.delete("/api/connections/google", headers=_at(first))
+    assert r.json() == ({"google_revoked": False, "google_shared": True} if shared else {"google_revoked": True})
+    assert ggw.revoked == ([] if shared else [G_REFRESH])
+    assert _google_state(db, first)["tokens"] is False and _google_state(db, second)["tokens"] is True
+    # повтор после обрыва связи: убрать разрешение, нужное второму сайту, не советуем
+    again = web.delete("/api/connections/google", headers=_at(first)).json()
+    assert again == ({"google_revoked": False, "google_shared": True} if shared else {"google_revoked": False})
+
+
+@pytest.mark.parametrize("case, shared", [
+    ("numbers", True), ("no_rows", True), ("failed_later", True), ("never_read", False), ("other_subject", False),
+    ("not_chosen", False), ("other_site", False), ("neighbour_off", False), ("subdomain", True), ("parent", False),
+    ("part", False)])
+def test_disconnect_of_a_duplicate_under_another_login(genv, web, db, gw, ggw, case, shared):
+    """Тот же сайт под другим входом: разрешение оставляем, только если Google уже отдавал данные сайта этому проекту.
+    Иначе по ответу можно было бы узнать, что чужой сайт у нас есть: адрес сайта и выбор человек пишет сам."""
+    from echo_api.models import SiteMetric
+    from echo_api.site_health import norm_subject
+
+    first, second, foreign = _two_projects_and_a_stranger(genv, web, db, gw, ggw)
+    _set(db, Connection, second, status="revoked")
+    _set(db, Site, foreign, url={"other_site": "https://notexample.ru", "subdomain": "https://blog.example.ru",
+                                 "parent": "https://ru"}.get(case, "https://www.example.ru/blog"))
+    search = SiteMetric.client_id == uuid.UUID(first), SiteMetric.source == "google_search"
+    if case in ("no_rows", "failed_later", "never_read"):
+        db.execute(update(SiteMetric).where(*search).values(
+            status="error", error="no_rows" if case == "no_rows" else "unavailable",
+            **({} if case == "failed_later" else {"period_from": None, "period_to": None})))
+    if case == "other_subject":
+        db.execute(update(SiteMetric).where(*search).values(subject="sc-domain:mine.example"))
+    if case == "part":  # свой раздел на общем хосте подтвердит любой
+        db.execute(update(SiteMetric).where(*search).values(subject=norm_subject("https://example.ru/me/")))
+        _set(db, Site, first, gsc_site_url="https://example.ru/me/")
+    db.commit()
+    if case == "not_chosen":
+        _set(db, Site, first, gsc_site_url=None)
+    if case == "neighbour_off":
+        _set(db, Connection, foreign, status="revoked")
+    assert connections.google_shared(db, uuid.UUID(first), any_site=True) is (
+        case not in ("other_site", "neighbour_off"))  # удаление проекта: ответ видим только мы
+    r = web.delete("/api/connections/google", headers=_at(first))
+    assert r.json() == ({"google_revoked": False, "google_shared": True} if shared else {"google_revoked": True})
+    assert ggw.revoked == ([] if shared else [G_REFRESH])
+    assert _google_state(db, first)["tokens"] is False
+
+
+@pytest.mark.parametrize("case", ["their_member", "our_member", "yandex_by_other", "old_row_off"])
+def test_other_people_of_a_project_do_not_count(genv, web, db, gw, ggw, case):
+    """Участник не держит чужое подключение; Яндекс и отключенный Google другого человека о доступе не говорят."""
+    first, second, foreign = _two_projects_and_a_stranger(genv, web, db, gw, ggw)
+    _set(db, Connection, second, status="revoked")
+    _set(db, Site, foreign, url="https://foreign.example")
+    mine, petr = (db.scalar(select(Connection.created_by).where(
+        Connection.client_id == uuid.UUID(cid), Connection.provider == "google")) for cid in (first, foreign))
+    if case in ("their_member", "our_member"):
+        db.add(Membership(client_id=uuid.UUID(foreign if case == "their_member" else first), role="member",
+                          user_id=mine if case == "their_member" else petr))
+    if case == "yandex_by_other":
+        db.execute(update(Connection).where(Connection.client_id == uuid.UUID(first), Connection.provider == "yandex")
+                   .values(created_by=petr))
+    if case == "old_row_off":
+        db.execute(update(Connection).where(Connection.client_id == uuid.UUID(first), Connection.provider == "google")
+                   .values(created_by=petr, status="revoked"))
+    db.commit()
+    assert db.scalar(select(func.count()).where(Connection.created_by == petr)) >= 1
+    r = web.delete("/api/connections/google", headers=_at(first))
+    assert r.json() == {"google_revoked": case != "old_row_off"}
+
+
+def test_empty_consent_for_a_second_site_does_not_cut_the_first(genv, web, db, gw):
+    """Второй сайт подключают впервые и снимают галочки: отзыв пустого токена погасил бы первый сайт."""
+    real = _real([_reply("a1", "r1", BOTH), _reply("a2", "r2", "openid"), _reply("a3", "r3", "openid")])
+    sign_in(web)
+    first, second = web.get("/api/me").json()["client"]["id"], _new_project(web)
+    web.get("/auth/google/callback", params={"code": "c", "state": state_of(_start_at(web, first))})
+    r = web.get("/auth/google/callback", params={"code": "c", "state": state_of(_start_at(web, second))})
+    assert query_of(r) == {"connect_error": ["scopes_missing"], "provider": ["google"]}
+    assert real.revoked == [] and _google_state(db, first)["tokens"] is True
+    _set(db, Connection, first, status="revoked")  # первый отключен: пустой токен снова отзываем
+    web.get("/auth/google/callback", params={"code": "c", "state": state_of(_start_at(web, second))})
+    assert real.revoked == ["r3"]
+
+
+def test_reconnect_by_another_person_changes_whose_tokens_are_stored(genv, web, db, gw, ggw):
+    """created_by это чьи токены лежат сейчас: по нему решаем, нужен ли доступ другому проекту."""
+    first, _, foreign = _two_projects_and_a_stranger(genv, web, db, gw, ggw)
+    who = select(Connection.created_by).where(Connection.client_id == uuid.UUID(first), Connection.provider == "google")
+    petr = db.scalar(select(Connection.created_by).where(Connection.client_id == uuid.UUID(foreign)))
+    assert db.scalar(who) != petr
+    connections.save_tokens(db, uuid.UUID(first), petr, "", y.Tokens("a", "r", 9999999999, BOTH), provider="google")
+    assert db.scalar(who) == petr
 
 
 def _strategy_state(seen):

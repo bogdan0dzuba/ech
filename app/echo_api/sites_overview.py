@@ -256,7 +256,7 @@ def _queue(db: Session, client, publish: str | None, publisher: str, ours: str) 
         return "run", {"code": "scheduled" if state == "date" else "starts", "who": "none", "date": day.isoformat()}
     if publisher == "hold" or state == "restore_hold":
         return stopped("run", "restore_hold")
-    if state == "index_share_hold":  # снимется само по доле: действия ни от кого не нужно
+    if state == "index_share_hold":  # снимется само: действия ни от кого не нужно
         return stopped("run", state)
     if state in client_progress.QUEUE_STOP:
         return stopped(ours, state)
@@ -301,6 +301,8 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
     publish = facts["publish"]
     if publish in ("action_required", "error"):
         return step("act", "publish_" + publish, "me", reason="dns_pending" if facts.get("dns") else None)
+    if facts.get("format"):  # формат статей ждет не команду (Issue #1802): то же дело, что в карточке
+        return step("act", "publish_action_required", "me", reason="format_" + facts["format"])
     if facts["brief"] == "wait_company":  # сервер изучает сайт: заполнять анкету руками рано
         return step("run", "wait_company", "system")
     if facts["brief"]:
@@ -414,7 +416,8 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
         return []
     staff = user.platform_role != "client"
     dns: set = set()  # блог заведен, осталась запись домена: «некуда публиковать» про такой сайт неправда
-    infos = stage_mod.stages(db, ids, lambda session, some: pc.states(session, some, dns))
+    formats: dict = {}  # формат статей ждет клиента, а не команду
+    infos = stage_mod.stages(db, ids, lambda session, some: pc.states(session, some, dns, formats))
     counts = client_progress.article_counts(db, ids)
     sites = {s.client_id: s for s in db.scalars(sa.select(Site).where(Site.client_id.in_(ids)))}
     packages, visits = client_overview.plans(db, ids), _visits(db, sites, ids)
@@ -439,6 +442,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
         facts = {
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
             "analytics": analytics, "publish": publish, "dns": cid in dns,
+            "format": formats.get(cid),
             "paused": _paused(client, user.id),
             "merge": count["pubs"]["awaiting"] > count["page_wait"] + count["index_wait"],
             "brief": _brief(db, cid, briefs.get(cid), drafts.get(cid)),

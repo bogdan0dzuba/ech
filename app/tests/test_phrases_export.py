@@ -9,6 +9,7 @@ from test_content_input import counts_of, full, item_of, manifest_of, run, sha  
 from test_queries_export import COMMON, OWN, SHOP, block, lose, outside, own, put  # noqa: F401  фикстуры
 from test_strategy_generation_input import load_script
 
+from echo_api import access, content_input
 from echo_api import brief as brief_mod
 from echo_api import phrases_export as pe
 from echo_api import queries_export as qe
@@ -230,6 +231,14 @@ def test_broken_mask_still_takes_back(outside, db, monkeypatch):
     assert given(db, have) == pe.WITHDRAWN
 
 
+def test_phrases_in_a_folder_taken_by_a_new_client_are_emptied(outside, db):
+    """Папка осталась от удаленного клиента, а ее имя занял новый: свои файлы он туда не кладет (решение 1900), но и
+    чужие фразы там не остаются."""
+    out = run(db, "shop-ru\t%s\t%s\n" % (pe.NAME, "a" * 64))
+    assert out["counts"]["folder_taken"] == 1
+    assert item_of(out)["files"] == {pe.NAME: pe.WITHDRAWN}
+
+
 def test_folder_without_a_client_is_emptied(outside, db):
     line = "ushel\t%s\t%s\n"
     out = run(db, line % (pe.NAME, "a" * 64))
@@ -324,6 +333,8 @@ def test_failure_of_the_other_file_does_not_stop_this_one(outside, db, monkeypat
 
 def test_failure_of_one_client_does_not_stop_the_other(outside, db, monkeypatch):
     other = second(db, "https://chuzhoi.example")
+    access.audit(db, None, content_input.EXPORT, other, files=[pe.NAME])  # папка его: канал уже выдавал туда файлы
+    db.commit()
     real = pe.withdrawal
 
     def broken(session, client_id, have):

@@ -49,7 +49,16 @@ from urllib.parse import urlsplit
 from sqlalchemy import and_, case, distinct, func, not_, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import page_watch_gate, publish_pace, service_hold, site_baseline, site_probe, work_access
+from echo_api import (
+    alert_sites,
+    page_watch_gate,
+    publish_pace,
+    service_hold,
+    site_baseline,
+    site_probe,
+    tg_format,
+    work_access,
+)
 from echo_api.models import (
     Article,
     ArticleMedia,
@@ -62,7 +71,7 @@ from echo_api.models import (
     Site,
 )
 
-from . import crosspost, live_page, media, restore_guard, service_publication
+from . import crosspost, live_page, media, post_calls, prices, restore_guard, service_publication
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -81,9 +90,17 @@ from .base import (
     fit_target,
 )
 from .channels import blog_target
-from .content import MERGE_STOPPED, MERGE_TRIES, audit, lock_client, sha256_bytes
+from .content import (
+    MERGE_STOPPED,
+    MERGE_TRIES,
+    audit,
+    lock_client,
+    sha256_bytes,
+    site_started,
+    withdraw_article,
+)
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
-from .marker import VariantError, render_variant, sha256_text
+from .marker import TOKEN_LEN, VariantError, article_link, render_variant, sha256_text
 from .mdrender import render_markdown
 from .repo_format import too_heavy
 
@@ -128,8 +145,11 @@ AUTO_MERGE_AFTER = timedelta(hours=1, minutes=5)
 AUTO_MERGE_REASONS = ("auto_merge_wait", "auto_merge_refused", "auto_merge_edited", "auto_merge_protected",
                       "auto_merge_stopped", "auto_merge_failed")
 INDEX_HOLD = page_watch_gate.HOLD_REASON  # решение 1344: PR ждет доли страниц в индексе
-OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting", INDEX_HOLD) + AUTO_MERGE_REASONS
+PRICE_CHANGED, PRICE_PR = "price_changed", "price_changed_pr"  # Issue #388: в брифе уже другие цены
+OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting", INDEX_HOLD, PRICE_PR) + AUTO_MERGE_REASONS
 AWAITING_ALERTS = {
+    PRICE_CHANGED: "в брифе сменились цены, а в тексте прежние: не вышло, нужна новая версия текста",
+    PRICE_PR: "в брифе сменились цены, а в PR статьи прежние: сами не сольем, попросите владельца сайта закрыть PR",
     "pr_open_7d": "PR со статьей открыт 7 суток, владелец сайта его не слил",
     "pr_open_14d": "PR со статьей не слит 14 суток: публикация остановлена, PR стоит закрыть",
     "pr_closed_unmerged": "владелец сайта закрыл PR без слияния; новый PR только по решению человека",
@@ -190,7 +210,16 @@ def telegram_notifier(message: str) -> bool:
     from echo_api import alerts
     from echo_api.telegram_publisher import redact
 
+    if isinstance(message, tg_format.Alert):  # redact вернул бы обычную строку: таблица и ссылка пропали бы
+        return alerts.send(tg_format.Alert(redact(message), redact(message.rich), message.button)) is True
     return alerts.send(redact(message)) is True
+
+
+def publication_alert(client_id, site: str, article_slug: str, channel: str, what: str, *more: tuple):
+    """Оповещение о статье клиента: сайт, таблица и ссылка в его карточку (alert_sites)."""
+    rows = [("Статья", article_slug), ("Канал", channel), ("Что случилось", what), *more]
+    return alert_sites.compose("Публикация статьи", ("Что", "Сейчас"), [alert_sites.Card(client_id, site, rows)],
+                               line=lambda row: "- %s: %s." % row)
 
 
 def raise_alert(attempt_id=None, *, now: datetime) -> dict:
@@ -256,6 +285,11 @@ def _awaiting(post) -> bool:
 def _blog_row(pub) -> bool:
     """Строка блога на поддомене (назначение `blog:хост`, решение 120): «вышла» дает только живая проверка адреса."""
     return (pub.target or "").startswith("blog:")
+
+
+def _by_page(adapter) -> bool:
+    """Блог на поддомене: внешних записей нет, сверка всегда отвечает «не найдено» (channels.BlogChannel)."""
+    return bool(getattr(adapter, "confirms_by_page", False))
 
 
 def _follows(adapter) -> bool:
@@ -342,6 +376,9 @@ class Publisher:
             adapters = {}
             try:
                 adapters = self._adapters(client_id, channels, report)
+                missing = [ch for ch in channels if ch not in adapters]
+                if missing and self._lock_ok(report):
+                    self.restored_without_adapter(client_id, missing, report)
                 if self._lock_ok(report):  # строки awaiting проверяются и без доступа (только адрес) и при запрете
                     self.follow_client(client_id, adapters, report)
                 if adapters and self._lock_ok(report):
@@ -363,6 +400,7 @@ class Publisher:
                 print("client %s: %s" % (client_id, type(e).__name__), file=sys.stderr, flush=True)
             finally:
                 self._close_all(adapters)
+        self.settle_manual(report)
         self.send_alerts(report)
         return report
 
@@ -639,23 +677,68 @@ class Publisher:
                     self._audit(pub.client_id, "publication_published", pub.id, now, via="restore_reconcile")
             elif result.outcome == NOT_FOUND:
                 ok = self._restore_set(pub, now, restore_check=False, reconcile_errors=0,
-                                       last_reason="restore_not_found")
+                                       last_reason=restore_guard.BLOG_NOT_CHECKED if _by_page(adapter)
+                                       else "restore_not_found")
                 report.add("restore_not_found" if ok else "reconcile_stale_row")
             else:
                 self._restore_to_human(pub, now, since, ("restore_window: " + (result.detail or result.outcome))[:300],
                                        report)
 
+    def restored_without_adapter(self, client_id, channels: list[str], report: RunReport) -> None:
+        """Строка restore_check, а площадки у клиента нет: сверить нечем (Issue #1328). Считается сбоем сверки: доступ
+        могли еще не вернуть после восстановления. Не вернули за MAX_RECONCILE_ERRORS проходов: решает человек. До
+        согласования и до даты статья выйти не могла, анонс канала не мог выйти раньше статьи: такие строки ждут."""
+        now = self._clock()
+        site = aliased(Publication)
+        on_site = select(site.id).where(site.article_id == Publication.article_id, site.channel == "site",
+                                        site.status == "published").correlate(Publication).exists()
+        with self._sessions() as db:
+            window = db.scalar(select(PublisherGuard.window_from).where(PublisherGuard.id == 1))
+            rows = db.scalars(
+                select(Publication).join(Article, Article.id == Publication.article_id)
+                .where(Publication.client_id == client_id, Publication.channel.in_(channels),
+                       or_(Publication.channel == "site", on_site), Publication.mode == "auto",
+                       Publication.status == "pending", Publication.restore_check.is_(True),
+                       or_(Publication.reconcile_after.is_(None), Publication.reconcile_after <= now),
+                       Article.status == "approved", Article.approved_sha256 == Article.content_sha256,
+                       Article.withdrawn_at.is_(None),
+                       or_(Article.publish_after.is_(None), Article.publish_after <= now))).all()
+        for pub in rows:
+            errors = (pub.reconcile_errors or 0) + 1
+            if errors >= MAX_RECONCILE_ERRORS:
+                self._restore_to_human(pub, now, window or now - restore_guard.FALLBACK_WINDOW,
+                                       "restore_window: no_adapter", report)
+            else:
+                self._restore_set(pub, now, reconcile_after=now + RECONCILE_BACKOFF, reconcile_errors=errors,
+                                  last_reason="restore_reconcile: no_adapter")
+                report.add("restore_no_adapter")
+
+    def settle_manual(self, report: RunReport) -> None:
+        """Ручные каналы после восстановления (restore_guard, п. 9): итог по сайту мог появиться в этом проходе."""
+        try:
+            with self._sessions() as db, db.begin():
+                asked = restore_guard.settle_manual(db, self._clock())
+        except Exception as e:  # noqa: BLE001 - сбой не держит оповещения, следующий проход повторит
+            report.add("restore_manual_error:" + type(e).__name__)
+            return
+        if asked:
+            report.add("restore_manual_to_human", asked)
+
     def _restore_set(self, pub, now, **values) -> bool:
         with self._sessions() as db, db.begin():
-            return bool(db.execute(
+            done = bool(db.execute(
                 update(Publication).where(Publication.id == pub.id, Publication.status == "pending",
                                           Publication.restore_check.is_(True))
                 .values(updated_at=now, **values)).rowcount)
+            if done and values.get("restore_check") is False:  # сразу: статья еще может выйти в этом же проходе
+                restore_guard.settle_manual(db, now, pub.client_id)
+            return done
 
     def _restore_to_human(self, pub, now, since, reason, report) -> None:
         """Надежной сверки нет: строка становится unknown (пост мог выйти), решает человек (content.resolve_unknown)."""
         attempt = uuid.uuid4()
         ok = self._restore_set(pub, now, status="unknown", attempt_id=attempt, attempt_started_at=since,
+                               attempt_sha256=None,  # что вышло после копии, неизвестно; по этому признаку _recheck
                                maybe_posted=True, needs_human=True, restore_check=False,
                                reconcile_after=None, last_reason=reason[:300], **raise_alert(attempt, now=now))
         report.add("restore_needs_human" if ok else "reconcile_stale_row")
@@ -911,6 +994,8 @@ class Publisher:
             if (art is None or art.client_id != client_id or art.withdrawn_at is not None or art.status != "approved"
                     or art.approved_sha256 is None or art.approved_sha256 != art.content_sha256):
                 return None
+            if prices.changed(db, art):
+                return None
             if service_publication.service_approved(db, art) and not service_publication.authorized(db, art, now):
                 return None
             if not work_access.allows(db, client_id, "merge"):
@@ -969,6 +1054,29 @@ class Publisher:
             return True, None, {}, None
         return False, "auto_merge_refused", {"merge_tries": tries}, None
 
+    def _price_changed(self, art) -> bool:
+        with self._sessions() as db:
+            return prices.changed(db, art)
+
+    def _stop_old_prices(self, db, client_id, rows, adapters, now, report) -> list:
+        """Наступившие строки, где в тексте прежние цены (Issue #388), в работу не идут: у статьи снимается согласование
+        и она ждет новой версии, пост канала останавливается. Команда узнает из оповещения. Прошлая отправка могла дойти:
+        такую строку сначала сверяем с площадкой, а без сверки ее решает человек."""
+        keep = []
+        for pub, art, var in rows:
+            text = art if pub.channel == "site" else var
+            old = text is not None and prices.changed(db, text)
+            if not old or (_recheck(pub) and adapters[pub.channel].auto_reconcile):
+                keep.append((pub, art, var))
+            elif site_started(db, art.id):
+                self._fail_in_claim(db, pub, now, PRICE_CHANGED, report)
+            elif pub.channel == "site":  # пост еще не вышедшей статьи ждет вместе с ней
+                withdraw_article(db, client_id, art.slug, now=now, reason=PRICE_CHANGED)
+                db.execute(update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
+                           .values(last_reason=PRICE_CHANGED, updated_at=now, **raise_alert(now=now)))
+                report.add(PRICE_CHANGED)
+        return keep
+
     def _follow_one(self, pub, art, adapter, item, now, report) -> None:
         try:
             fr = adapter.follow(item, pub.external_id or "")
@@ -1002,6 +1110,10 @@ class Publisher:
             if age >= PR_OPEN_MAX:  # до автослияния: PR старше 14 суток не сливаем, а останавливаем
                 self._awaiting_to(pub, now, report, "failed", "pr_open_14d", needs_human=True, maybe_posted=True)
                 return
+            if not pub.needs_human and (pub.merge_tries or 0) < MERGE_STOPPED and self._price_changed(art):
+                self._awaiting_to(pub, now, report, "awaiting", PRICE_PR, needs_human=True, merge_tries=MERGE_STOPPED,
+                                  reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0)
+                return
             done, note, extra, until = self._auto_merge(pub, adapter, item, now, report)
             if done:
                 return
@@ -1013,7 +1125,8 @@ class Publisher:
                 if until is not None:  # окно до слияния кончается раньше обычной проверки
                     step = max(min(FOLLOW_OPEN, until - now), timedelta(minutes=1))
                 self._set_awaiting(pub, now, reconcile_after=now + step, reconcile_errors=0,
-                                   last_reason=note or ("pr_open_7d" if pub.needs_human else "awaiting_merge"), **extra)
+                                   last_reason=PRICE_PR if pub.last_reason == PRICE_PR else
+                                   note or ("pr_open_7d" if pub.needs_human else "awaiting_merge"), **extra)
                 report.add("follow_open")
             return
         if not fr.files_ok:  # в слитом PR есть чужие файлы: под видом статьи слито что-то еще, решает человек
@@ -1145,6 +1258,7 @@ class Publisher:
             if rows and not work_access.allows(db, client_id, "publish"):
                 report.add("work_unavailable")
                 return None
+            rows = self._stop_old_prices(db, client_id, rows, adapters, now, report)
             used: dict[str, int] = {}
             site_cap = publish_pace.site_limit(db, client, now) if rows else client.site_daily_limit  # решение 959
             service_enabled = any(pub.channel == "site" for pub, _, _ in rows) and service_publication.enabled(db, client_id, now)
@@ -1235,11 +1349,13 @@ class Publisher:
                     continue
                 attempt_id = uuid.uuid4()
                 prev = (pub.attempt_started_at, pub.attempt_sha256, pub.reconcile_after)
+                recheck = _recheck(pub)  # до записи: она меняет и загруженную строку
                 prev_target = pub.target
                 done = db.execute(
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
                             attempt_sha256=sha, target=target, reconcile_after=None, needs_human=False,
+                            call_text=post_calls.text_for(db, client_id, art.id, pub.channel) or None,
                             merge_tries=case((Publication.merge_tries >= MERGE_STOPPED, Publication.merge_tries),
                                              else_=0), updated_at=now)
                 ).rowcount
@@ -1247,7 +1363,7 @@ class Publisher:
                     continue
                 report.add("claimed")
                 return Claimed(pub.id, client_id, attempt_id, now, pub.attempts, pub.page_checks, pub.channel, item,
-                               sha, pub.reconcile_first, prev[0], prev[1], prev[2], pub.reconcile_errors,
+                               sha, recheck, prev[0], prev[1], prev[2], pub.reconcile_errors,
                                pub.channel == "site" and service_publication.service_approved(db, art),
                                prev_target)
             return None
@@ -1298,7 +1414,8 @@ class Publisher:
             return Outgoing(key=pub.idempotency_key, channel="site", slug=art.slug, title=art.title, body=art.html,
                             published_on=published_on, content_sha256=art.html_sha256,
                             description=art.meta_description or "", repo_round=pub.repo_round or 0,
-                            images=images, markdown=markdown, markdown_mismatch=md_bad), art.html_sha256
+                            images=images, markdown=markdown, markdown_mismatch=md_bad,
+                            segment=art.segment), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:
             return None
@@ -1314,7 +1431,10 @@ class Publisher:
             if isinstance(images, str):
                 return images
         try:
-            rendered = render_variant(var.body, article_url=site_pub.url, site_url=site_url,
+            link = article_link(site_pub.url, pub.channel, "0" * TOKEN_LEN)
+            body, _fits = post_calls.attach(var.body, post_calls.text_for(db, client_id, art.id, pub.channel),
+                                            pub.channel, link)
+            rendered = render_variant(body, article_url=site_pub.url, site_url=site_url,
                                       key=pub.idempotency_key, channel=pub.channel, secret=self._secret)
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title,
                             body=rendered, published_on=published_on, article_url=site_pub.url, images=images,
@@ -1407,11 +1527,13 @@ class Publisher:
         """Человек сказал «не вышло» или повторил вручную после unknown: на площадке с автосверкой сначала сверка.
         Не раньше 10 минут от начала прошлой попытки и от обнаружения обрыва (сайт мог дописывать пост)."""
         started = c.prev_attempt_started_at or c.attempt_started_at
+        # отправки в этой попытке не было: следующая обязана увидеть прежние признаки и снова сверить (_recheck)
+        unsent = {"attempt_started_at": c.prev_attempt_started_at, "attempt_sha256": c.prev_attempt_sha256}
         earliest = max(started + RECONCILE_DELAY, c.prev_reconcile_after or started)
         now = self._clock()
         if now < earliest:
             self._finish(c, status="pending", where_status=("publishing",), attempt_id=None, not_before=earliest,
-                         attempt_started_at=c.prev_attempt_started_at, last_reason="reconcile_first_wait")
+                         last_reason="reconcile_first_wait", **unsent)
             report.add("reconcile_first_wait")
             return "pending"
         try:
@@ -1419,11 +1541,10 @@ class Publisher:
         except Exception as e:  # сбой сверки: ничего не отправляли, вернем в очередь; долго не выходит: человек
             if c.reconcile_errors + 1 >= MAX_RECONCILE_ERRORS:
                 return self._outcome(c, "failed", report, last_reason="reconcile_first_failing: " + _reason(e),
-                                     reconcile_errors=c.reconcile_errors + 1, attempt_started_at=c.prev_attempt_started_at,
-                                     needs_human=True)
+                                     reconcile_errors=c.reconcile_errors + 1, needs_human=True, **unsent)
             self._finish(c, status="pending", where_status=("publishing",), attempt_id=None,
                          not_before=now + RECONCILE_BACKOFF, reconcile_errors=c.reconcile_errors + 1,
-                         attempt_started_at=c.prev_attempt_started_at, last_reason="reconcile_first: " + _reason(e))
+                         last_reason="reconcile_first: " + _reason(e), **unsent)
             report.add("reconcile_first_error")
             return "pending"
         if result.outcome == FOUND and result.post is not None and _awaiting(result.post):
@@ -1473,9 +1594,11 @@ class Publisher:
         with self._sessions() as db:
             current = self._current(db, c.client_id, c.channel, adapter)
             allowed = work_access.allows(db, c.client_id, "publish")
+            old_price = False  # цены сменили, пока шла сверка: строку остановит следующий захват
             if c.channel == "site":
                 pub = db.get(Publication, c.publication_id)
                 art = db.get(Article, pub.article_id) if pub is not None and pub.client_id == c.client_id else None
+                old_price = art is not None and prices.changed(db, art)
                 if c.service_authorized:
                     client = db.get(Client, c.client_id)
                     allowed = (allowed and pub is not None and art is not None and art.client_id == c.client_id
@@ -1491,7 +1614,7 @@ class Publisher:
                 allowed = allowed and self._channel_allowed(db, c, adapter)
         if not current:
             return self._way_changed(c, report)
-        if not allowed:
+        if not allowed or old_price:
             return self._outcome(c, "pending", report, last_reason="work_unavailable", attempt_id=None,
                                  not_before=self._clock() + timedelta(minutes=5))
         try:
@@ -1525,7 +1648,7 @@ class Publisher:
             return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
                                  last_reason="tilda_page_wait", reconcile_first=False, maybe_posted=True,
                                  reconcile_after=self._clock())
-        if _awaiting(post) and getattr(adapter, "confirms_by_page", False):  # блог (Issue #620): в выгрузке, страницы нет
+        if _awaiting(post) and _by_page(adapter):  # блог (Issue #620): в выгрузке, страницы нет
             def still_there(db) -> None:
                 # отправка в блог и есть эта запись: выключение блога ждет ее или уже видно ей
                 db.execute(select(ClientBlog.id).where(ClientBlog.client_id == c.client_id).with_for_update(read=True))
@@ -1549,6 +1672,15 @@ class Publisher:
                              published_sha256=c.sha256, published_at=self._clock(), last_reason="published",
                              reconcile_first=False)
 
+    def _late_alert(self, c: Claimed, url: str):
+        try:
+            with self._sessions() as db:
+                site = alert_sites.site_names(db, [c.client_id])[c.client_id]
+        except Exception:  # noqa: BLE001 - пост уже вышел: сказать о нем важнее, чем назвать сайт
+            site = "сайт не прочитан"
+        return publication_alert(c.client_id, site, c.item.slug, c.channel,
+                                 "пост вышел, но строку уже изменили; проверьте вручную", ("Адрес", url or "нет данных"))
+
     def _channel_allowed(self, db, c: Claimed, adapter) -> bool:
         """Анонс прямо перед отправкой: пока проверяли страницу статьи, клиент мог выключить анонсы, поставить паузу или
         уйти под остановку, а статью могли снять."""
@@ -1560,6 +1692,7 @@ class Publisher:
                 and pub.status == "publishing" and pub.attempt_id == c.attempt_id
                 and art.withdrawn_at is None and var.approved_sha256 == var.content_sha256
                 and service_hold.service_hold(db, c.client_id, self._clock()) is None and not restore_guard.is_held(db)
+                and not prices.changed(db, var)
                 and crosspost.allows(db, pub.id, adapter.target(), self._clock()))
 
     def _outcome(self, c: Claimed, status: str, report: RunReport, **values) -> str:
@@ -1576,8 +1709,7 @@ class Publisher:
         if not ok:
             report.add("late_result_" + status)
             if status == "published":  # итог своей попытки не записался: человек должен знать про пост
-                self._safe_notify("Публикация %s: пост вышел (%s), но строку уже изменили; проверьте вручную"
-                                  % (c.item.key, values.get("url", "")))
+                self._safe_notify(self._late_alert(c, values.get("url", "")))
             return "late"
         report.add(status)
         if status in ("published", "failed", "unknown", "awaiting"):
@@ -1632,15 +1764,16 @@ class Publisher:
             rows = db.execute(
                 select(Publication.id, Publication.client_id, Publication.status, Publication.last_reason,
                        Publication.channel, Client.slug, Article.slug, Publication.auto_retries_from_unknown,
-                       Publication.alert_attempt_id, Publication.alert_since, Publication.alert_tries)
+                       Publication.alert_attempt_id, Publication.alert_since, Publication.alert_tries, Site.url)
                 .join(Client, Client.id == Publication.client_id).join(Article, Article.id == Publication.article_id)
+                .outerjoin(Site, Site.client_id == Publication.client_id)
                 .where(Publication.alert_pending.is_(True)).order_by(Publication.alert_since.nulls_first(),
                                                                      Publication.updated_at)
                 .limit(MAX_ALERTS_PER_RUN)
             ).all()
         fails_in_row = 0
         for (pub_id, client_id, status, reason, channel, client_slug, article_slug, auto_retries, attempt_id, since,
-             tries) in rows:
+             tries, site_url) in rows:
             if status == "awaiting" or reason in AWAITING_ALERTS:
                 what = AWAITING_ALERTS.get(reason, "ждет слияния PR в репозитории сайта")
             elif status == "unknown":
@@ -1660,8 +1793,8 @@ class Publisher:
                 what = "был сбой (unknown), затем пришел итог попытки: пост опубликован; проверьте, что он один"
             else:
                 what = status
-            message = "Публикация %s/%s [%s]: %s. Причина: %s" % (client_slug, article_slug, channel, what,
-                                                                   reason or "нет данных")
+            message = publication_alert(client_id, alert_sites.site_name(site_url, client_slug), article_slug, channel,
+                                        what, ("Причина", reason or "нет данных"))
             now = self._clock()
             if not self._safe_notify(message):
                 fails_in_row += 1
@@ -1712,7 +1845,9 @@ class Publisher:
         if g.hold_reason == "run_gap":  # Issue #622: чаще всего это простой, а не откат; порядок снятия тот же
             message += (" Причина run_gap: последний запуск публикатора был больше часа назад или в будущем. Это откат "
                         "снимка сервера, восстановление поверх той же базы или простой (таймер выключали, API "
-                        "остановлен, база недоступна, сломан релиз). Если это простой, снять по docs/BACKUP.md.")
+                        "остановлен, база недоступна, сломан релиз). Если это простой, снять по docs/BACKUP.md. Пока "
+                        "запрет стоит, вместе со статьями ждут сводки и отчеты клиентам в Telegram, письма клиентам и "
+                        "настройка и правка сайтов.")
         if not self._safe_notify(message):
             report.add("alert_failed")
             print("ALERT_UNDELIVERED publisher_guard hold_since=%s" % g.hold_since.isoformat(), file=sys.stderr, flush=True)
@@ -1721,6 +1856,12 @@ class Publisher:
             db.execute(update(PublisherGuard).where(PublisherGuard.id == 1, PublisherGuard.hold_since == g.hold_since)
                        .values(alert_pending=False))
         report.add("alert_sent")
+
+
+def _recheck(pub: Publication) -> bool:
+    """Перед отправкой сверить площадку. Кроме решения человека это строка, которую отдали ему после восстановления базы:
+    начало окна у нее записано, а отправки отсюда не было (attention._reopen снимает с нее запрет ручной публикации)."""
+    return bool(pub.reconcile_first) or (pub.attempt_started_at is not None and pub.attempt_sha256 is None)
 
 
 def _day(moment: datetime) -> str:

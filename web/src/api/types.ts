@@ -2,6 +2,7 @@ import type { ReceiptAssign, ReceiptAssigned, ReceiptLinked, ReceiptOverlap, Rec
 import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
 import type { ClientAdded, ClientForm, NewClient, StaffName } from "../admin/clientAddTypes";
 import type { NewLead, SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
+import type { WebmasterDetails } from "./webmasterDetails";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
 // Строки, помеченные «ПРЕДЛОЖЕНИЕ», в CABINET.md не описаны: форма ответа выбрана здесь,
@@ -47,6 +48,8 @@ export interface Site {
   /** Выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4 (Issue #332). null = не выбран. */
   gsc_site_url?: string | null;
   ga4_property_id?: string | null;
+  /** Человек сам отказался от GA4 (#1046): ресурс заранее не подставляем. */
+  ga4_declined?: boolean;
   /** Цели Метрики, которые клиент считает заявками (Issue #603), только для выбранного счетчика. Пусто или нет поля = не выбраны. */
   lead_goal_ids?: string[];
   /**
@@ -332,6 +335,8 @@ export interface MetrikaCounter {
   suggested?: boolean;
   /** Подходит к сайту клиента (домен, зеркало или номер в коде главной; Issue #494). false: относится к другому сайту. */
   fits?: boolean;
+  /** Адрес у счетчика другой, но не меньше половины визитов за 28 дней начались на сайте клиента. null: Метрика о визитах не ответила. */
+  by_data?: boolean | null;
   /** Счетчик уже подключен в другом проекте этого же аккаунта. */
   in_other_project?: OtherProject | null;
   /** Это счетчик, уже выбранный в проекте. */
@@ -415,6 +420,8 @@ export interface GoogleSiteInput {
 /** DELETE /api/connections/google. google_revoked false: Google не подтвердил отзыв (проверьте доступы в аккаунте Google). */
 export interface GoogleRevokeResult {
   google_revoked: boolean;
+  /** Отзыв не просили: разрешение аккаунта Google может быть нужно другому сайту. */
+  google_shared?: boolean;
 }
 
 export interface SiteInput {
@@ -723,15 +730,20 @@ export interface ArticleSummary {
   auto_accept?: boolean;
   /** Дата наступила, но перед первой статьей ждем числа сайта для исходного среза (решение 1313). Нет поля: не ждем. */
   waits_numbers?: boolean;
+  /** Почему готовая статья не выйдет сама в назначенный день. Нет поля: ничего не мешает. */
+  stopped?: ReleaseStop | null;
 }
+/** Что держит выход статей на сайт (app/echo_api/release_stop.py). */
+export type ReleaseStop = "held" | "paused" | "place" | "setup" | "index" | "publisher" | "merge";
 /** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. can_enable: включить может владелец проекта. */
 export interface AutoAccept {
   enabled: boolean;
   turned_off: boolean;
   can_enable?: boolean;
+  stopped?: ReleaseStop | null;
 }
 export type ArticleSiteState =
-  // held: PR держит запрет новых статей по доле страниц в индексе (решение 1344), сольем сами
+  // held: PR держит запрет новых статей (docs/PAGE-WATCH.md, раздел 3), сольем сами
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null; held?: boolean }
   // страница не открылась; place: блог на Тильде (по умолчанию) или на поддомене; mismatch: открылась, но текст не тот; stuck: решает команда (Тильда 6 часов, поддомен 48 часов)
   | { kind: "awaiting_page"; place?: "tilda" | "blog"; mismatch: boolean; stuck: boolean }
@@ -765,6 +777,8 @@ export interface ArticleDetail extends ArticleSummary {
   /** Анонсы статьи в каналах клиента (Issue #1131): что уйдет само, вышло или снято. Нет поля: прежний сервер. */
   announcements?: Announcement[];
 }
+/** text: призыв этого поста; fits false: в пост не поместился, выйдет без него; common: призыв для всех постов сети; last: прошлый призыв, подставить в новый. */
+export interface AnnouncementCall { text: string; fits: boolean; common: string; last: string }
 /** state planned: уйдет после выхода статьи, до этого владелец может его снять. body: текст с меткой {{article_url}}. */
 export interface Announcement {
   channel: string;
@@ -777,6 +791,35 @@ export interface Announcement {
   waits_channel: boolean;
   /** Вышедший пост можно удалить и опубликовать заново. */
   can_repost?: boolean;
+  /** Призыв клиента, уже стоит в body. null: поста нет. Нет поля: прежний сервер. */
+  call?: AnnouncementCall | null;
+  /** Дзен повторит этот пост Telegram. */
+  to_dzen?: boolean;
+  /** Черновик, который клиент может переделать. null: пост уже ушел или не выйдет. Нет поля: прежний сервер. */
+  draft?: PostDraft | null;
+}
+/** Платная переделка черновиков: выключатель и расход месяца (суперадмин). */
+export interface DraftRewriteState {
+  enabled: boolean;
+  has_key: boolean;
+  month_kop: number;
+  asks: number;
+  clients: number;
+  client_cap_kop: number;
+  client_asks: number;
+}
+/** Черновик поста (publishing/rewrite.py). edited: клиент менял текст, без approved пост не выйдет. */
+export interface PostDraft {
+  sha: string | null;
+  edited: boolean;
+  approved: boolean;
+  /** Переделка доступна: есть ключ и обслуживание. */
+  can_rewrite: boolean;
+  /** Осталось просьб в этом месяце. */
+  left: number;
+  busy: boolean;
+  /** По порядку. ask пуст у исходного текста. note: почему приглашение из просьбы не добавлено (коды призыва). */
+  versions: { id: string; ask: string; current: boolean; note: string | null }[];
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
@@ -846,6 +889,8 @@ export interface ArticleVisits {
   to: string;
   status: "ok" | "no_data";
   reason: string | null;
+  /** Визиты, страницу которых Метрика не назвала: больше нуля, и числа статей это «не меньше». */
+  unnamed?: number | null;
   items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
 }
 
@@ -910,6 +955,8 @@ export interface ArticleCardBlock {
   last_error: string | null;
   /** Метрика: цели-заявки не выбраны (not_chosen) или сменились после снимка (no_data). */
   leads_reason?: "not_chosen" | "no_data";
+  /** Метрика: визиты и заявки, страницу которых она не назвала (см. ContributionBlock). */
+  unnamed?: Record<string, number>;
 }
 export interface ArticleCardPeriod {
   period: "28" | "90" | "start";
@@ -1021,6 +1068,7 @@ export interface ReadingGoalsPeriod {
   visits: number | null;
   leads: number | null;
   leads_reason: "not_chosen" | "no_data" | null;
+  unnamed?: Record<string, number> | null;
 }
 /** GET /api/articles/{id}/reading: как читают статью по закрытым неделям. Цели отдельно: это входы из поиска, не чтение. */
 export interface ArticleReading {
@@ -1685,6 +1733,8 @@ export interface BlogInput {
   version?: string;
   /** Кнопка «Подключить блог»: ответ «на поддомене» сохраняется вместе с блогом. */
   place?: "subdomain";
+  /** У кнопки сказано, что на блог поставим счетчик Метрики сайта: это согласие настройки сайта. */
+  allow_counter?: true;
   host: string;
   description: string;
   metrika_id: string | null;
@@ -1806,9 +1856,10 @@ export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
 /**
  * Состояние источника (решение 946). ok: данные поступают; stale: давние; waiting: подключено, данные ожидаются; no_visits: подключено,
  * проверка была, визитов за период анализа нет (не сбой); todo: клиент не выбрал счетчик, сайт или ресурс; reauth: нужно заново
- * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено.
+ * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено;
+ * paused: сайт отключил сам клиент, сбор стоит нарочно.
  */
-export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off";
+export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off" | "paused";
 /** Подробности значка источника в списке: причина, дата последней проверки (data: сбор чисел, access: доступ; у Google только доступ, решение 110), у Метрики визиты последних дней. */
 export interface ClientSourceDetail {
   reason: string | null;
@@ -2069,6 +2120,8 @@ export interface AdminDeletion {
   overdue: boolean;
   decided_at: string | null;
   note: string | null;
+  /** Короткий номер заявки: тот же, что в оповещении команде в Telegram. */
+  number: string;
   /** id клиента текстом: остается после удаления клиента, по нему открывается журнал копий брифа. */
   client_ref: string | null;
   /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 87). */
@@ -2176,6 +2229,8 @@ export interface MailNotify {
   reports?: boolean;
   /** Отдельное согласие на письма о готовом отчете (Issue #1461): отметка `on` его не дает. */
   reports_on?: boolean;
+  /** Человек уже выбирал, получать ли письма (или сервер старый): вопрос на «Обзоре» не задаем. */
+  asked?: boolean;
 }
 
 export interface AdminAttentionFormat {
@@ -2189,9 +2244,25 @@ export interface AdminAttentionFormat {
   since: string;
 }
 
+/** Вышедшая статья с прежней ценой: id публикации, места с ценой в тексте, цены брифа сейчас и их отпечаток (prices). */
+export interface AdminOldPrices {
+  id: string;
+  client_id: string;
+  client_name: string;
+  site_url: string | null;
+  title: string;
+  url: string | null;
+  since: string | null;
+  places: string[];
+  brief_prices: string[];
+  prices: string;
+}
+
 export interface AdminAttention {
   counts_incomplete?: true;
   exhausted?: { client_id: string; client_name: string; title: string; slug: string }[];
+  /** Вышли на сайт с ценой, которую клиент потом сменил в брифе (Issue #388). */
+  old_prices?: AdminOldPrices[];
   publications: AdminAttentionPublication[];
   articles: AdminAttentionArticle[];
   /** Файлы блога echo-ai.tech, которые ждут решения (часть 5в). */
@@ -2809,7 +2880,7 @@ export interface HomeResults {
   planned: {
     month: { from: string; to: string; due: number | null; published: number | null; remaining: number | null } | null;
     package: boolean;
-    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null; waits_numbers?: boolean }[];
+    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null; waits_numbers?: boolean; stopped?: ReleaseStop }[];
     queue_total: number;
     revising: number;
     edits_waiting: number;
@@ -2878,6 +2949,11 @@ export interface ContributionBlock {
   site: Record<string, number | null>;
   share: Record<string, number | null>;
   leads_reason?: "not_chosen" | "no_data";
+  /**
+   * Метрика: сколько визитов и заявок сайта она посчитала, не назвав страницу (страницы, куда вошло мало людей, она
+   * прячет). Больше нуля: число статей это «не меньше», а null значит, что ни одна статья не названа.
+   */
+  unnamed?: Record<string, number>;
   /** Свои даты: сколько дней диапазона еще не собрано (тогда числа нет, неполная сумма не показывается). */
   days_missing?: number | null;
   /** Свои даты, Google: дней без строк у сайта, посчитанных нулем (позже есть окончательные данные). */
@@ -3442,9 +3518,9 @@ export interface PageTaskDone {
   base_to: string | null;
   visits: number | null;
 }
-/** Причина, по которой страницы сайта не попадают в поиск. pages null: сервис числа страниц не дает. */
+/** Причина, по которой страницы сайта не попадают в поиск. site: нашла наша проверка. pages null: числа страниц нет. */
 export interface SearchProblem {
-  engine: "google" | "yandex";
+  engine: "google" | "yandex" | "site";
   code: string;
   title: string;
   text: string;
@@ -3468,7 +3544,7 @@ export interface PageWatch {
   yandex_in_search: number | null;
   buckets: Record<string, number | null>;
   /** auto: held (запрет поставила сама проверка), released (владелец его снял), null. */
-  gate: { hold_new: boolean; auto: "held" | "released" | null; min_share: number; blocked: boolean; reason: string | null };
+  gate: { hold_new: boolean; auto: "held" | "released" | null; by: ("share" | "recent" | "owner")[]; stuck: number | null; min_share: number; blocked: boolean; reason: string | null };
   numbers: { from: string; to: string } | null;
   visits: { search: number | null; previous: number | null; from: string | null; to: string | null };
   groups: { kind: PageTaskKind; count: number; rows: PageWatchRow[] }[];
@@ -3584,7 +3660,7 @@ export interface AiBots {
 /**
  * GET /api/site/traffic-sources (Issue #613, решение 149): переходы людей из нейросетей по ссылке из ответа (Метрика, без
  * роботов). Из ответа берем только нужное блоку «Люди из нейросетей». Нет данных = null, не ноль.
- * В режиме поддержки 403 (маршрута нет в списке разрешенных).
+ * Поддержке маршрут открыт (решение 149 п. 7), но блок «Люди из нейросетей» его там пока не запрашивает.
  */
 export type TrafficLeads = "ok" | "not_chosen" | "no_data";
 export interface TrafficAiRow {
@@ -3805,6 +3881,8 @@ export interface StrategyState {
   /** Что изменилось после сборки последней версии (site_changed, topics_changed, vetoes_changed, brief_changed, month_changed, plan_changed). */
   stale: string[];
   builds_left: number;
+  /** Числа Вордстата сервер отдает только своим проектам (решение владельца 28.12.2026). false: спроса в ответе нет, колонку не показываем. */
+  demand_shown?: boolean;
 }
 export interface SitePlanState {
   site: string | null;
@@ -3987,7 +4065,8 @@ export interface AdminCompanyProfile {
   profile: CompanyProfileState;
   runs: AdminCompanyRun[];
   /** Отброшено при извлечении числом по причинам, если сервер отдает (необязательно). */
-  dropped: Record<string, number>;
+  /** null: запуск отброшенное не считал. */
+  dropped: Record<string, number> | null;
   confirms: AdminCompanyConfirm[];
   /** Предложения повторного обхода, ждущие решения клиента. */
   changes: CompanyChange[];
@@ -3995,10 +4074,10 @@ export interface AdminCompanyProfile {
   facts: AdminCompanyFact[];
 }
 
-/** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Наши записи: заголовок и краткое описание. Старые записи сайта: еще и внутренняя ссылка в тексте. */
+/** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Наши записи: заголовок и краткое описание. Старые записи сайта: еще внутренняя ссылка в тексте и новый текст статьи. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
-/** link: внутренняя ссылка в тексте, только у старых записей. */
-export type SiteEditField = "title" | "excerpt" | "link";
+/** link: внутренняя ссылка в тексте, text: новый текст статьи; оба только у старых записей. */
+export type SiteEditField = "title" | "excerpt" | "link" | "text";
 /** Ссылка в тексте записи: куда ведет, на каких словах, и что читатель видит вокруг них. */
 /** line: ссылка встает отдельным абзацем «Читайте также» после абзаца before; иначе ею становятся слова words между before и after. */
 export interface SiteEditLink { url: string; title: string; words: string; before: string; after: string; line: boolean }
@@ -4054,15 +4133,33 @@ export interface SiteEditState {
   posts: SiteEditPost[];
   edits: SiteEditItem[];
   journal: SiteEditEvent[];
-  /** Старые записи сайта. open: их открывает доступ (отметка в плагине); enabled: владелец разрешил; allowed: сотрудник может править сейчас. */
-  old: { open: boolean; enabled: boolean; allowed: boolean; auto: boolean };
+  /** Старые записи сайта. open: их открывает доступ (отметка в плагине); enabled: владелец разрешил; allowed: сотрудник может править сейчас; text: и переписать текст статьи. */
+  old: { open: boolean; enabled: boolean; allowed: boolean; auto: boolean; text: boolean };
 }
+/** Кусок текста записи для показа. insert: видео, форма, скрипт, картинка или таблица с сайта, n: ее номер; more: граница анонса. */
+export interface OldTextBlock { kind: "h" | "p" | "li" | "quote" | "insert" | "more"; text: string; n: number }
+/** Прежний текст записи, с которого сотрудник начинает новый. must: вставка останется обязательно. min и max: знаков в новом тексте. */
+export interface OldText { url: string; title: string; words: number; blocks: OldTextBlock[]; draft: string; inserts: { n: number; what: string; must: boolean }[]; min: number; max: number }
+/** Прежний и новый текст рядом. dropped: картинки и таблицы, которых в новом нет; moved: вставки, которым места не назвали, они в конце. */
+export interface OldTextPair { before: OldTextBlock[]; after: OldTextBlock[]; dropped: string[]; moved: string[] }
 /** Правка старых записей сотрудником: /api/admin/clients/{id}/site-edit, раздел «Клиенты». Разрешение включает только владелец. */
 export interface OldPostsApi {
   getOldPosts(): Promise<SiteEditState>;
-  /** Предпросмотр по адресу записи: сайт только читаем. У поля link value это адрес страницы, куда поставить ссылку. */
+  /** Предпросмотр по адресу записи: сайт только читаем. У поля link value это адрес страницы, куда поставить ссылку, у text новый текст в Markdown. */
   proposeOldPost(input: { url: string; field: SiteEditField; value: string }): Promise<SiteEditState>;
   actOldPost(item: Pick<SiteEditItem, "id" | "before_sha">, kind: "approve" | "reject" | "rollback" | "check"): Promise<SiteEditState>;
+  /** POST .../text: прочитать прежний текст записи. На сайте ничего не меняется. */
+  readOldPost(url: string): Promise<OldText>;
+  /** GET .../{id}/text: прежний и новый текст правки. */
+  oldPostText(id: string): Promise<OldTextPair>;
+}
+/** Отметка «вышло», которую поставил человек в ручной публикации. Раздел «Клиенты». */
+export interface ManualMark {
+  id: string;
+  title: string;
+  channel: AttentionChannel;
+  url: string | null;
+  published_at: string | null;
 }
 export interface SiteEditProposal {
   publication_id: string;
@@ -4568,6 +4665,23 @@ export interface AccessLink {
   url?: string;
 }
 
+/** «Состояние движка» (Issue #1100). Везде счетчики: ни имен, ни адресов, ни id клиентов. */
+export interface EngineState {
+  generated_at: string;
+  clients: { total: number; deleted: number; failed: number };
+  connections: Record<"yandex" | "google", { active: number; needs_action: number; revoked: number; none: number }>;
+  /** Состояние подключения сайта (publish_connection) и no_site. */
+  site: Record<string, number>;
+  channels: Record<string, number>;
+  channels_broken: number;
+  sources: Record<"goals" | "indexing" | "google_search" | "google_traffic" | "speed", Record<string, number>>;
+  publications: { statuses: Record<string, number>; publisher: "on" | "off" | "hold"; restore_check: number; alerts_overdue: number };
+  attention: Record<"unknown" | "unknown_needs_human" | "failed" | "awaiting_needs_human" | "revision_requested" | "rejected", number>;
+  jobs: { total: number; known: number; last_run_at: string | null; failing: (EngineJob & { overdue: boolean })[]; silent: EngineJob[] };
+}
+
+export interface EngineJob { title: string; errors: number; last_ok_at: string | null }
+
 export interface Api {
   /** Клиент API для экрана одного кабинета: когда вкладка покажет другой, новых запросов он не шлет (Issue #1269). */
   forScreen?(view: { client: string; support: boolean }): Api;
@@ -4671,6 +4785,8 @@ export interface Api {
   rollbackSiteEdit(id: string): Promise<SiteEditItem>;
   /** POST /api/site/edit/{id}/check (только владелец): сверить правку с неизвестным исходом. */
   checkSiteEdit(id: string): Promise<SiteEditItem>;
+  /** GET /api/site/edit/{id}/text: прежний и новый текст старой записи, если правка шла на сайт. */
+  getSiteEditText(id: string): Promise<OldTextPair>;
   getTelegramAccess(): Promise<TelegramAccess>;
   /** POST /api/connections/telegram/code (только владелец): одноразовый код для поста в канале, второй раз его не показать. */
   issueTelegramCode(): Promise<TelegramAccess & { code: string }>;
@@ -4791,6 +4907,8 @@ export interface Api {
   logoutBrowser(): Promise<void>;
   /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
   getDeletionRequest(): Promise<DeletionState>;
+  /** «Написать нам»: номер обращения. code: последний отказ кабинета на этом шаге. */
+  sendHelp(input: { step: string; code: string | null; note: string }): Promise<{ number: number }>;
   /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут; у админа с TOTP свежий код). Данные не удаляются. */
   requestDeletion(confirm: string): Promise<DeletionState>;
   /** DELETE /api/me/deletion-request: отозвать заявку до рассмотрения. */
@@ -4813,6 +4931,18 @@ export interface Api {
   decideBlogFile(fileId: string, outcome: BlogFileOutcome, confirmed?: boolean): Promise<{ status: string }>;
   /** POST /api/admin/publications/{clientId}/{publicationId}/retry: повторить попытку. confirmed=true, если прошлая попытка могла выйти (confirm_required). Ошибки как у decision. */
   retryPublication(clientId: string, publicationId: string, confirmed?: boolean): Promise<{ status: string }>;
+  /**
+   * POST /api/admin/publications/{clientId}/{publicationId}/prices-checked: цены на странице вышедшей статьи верны. prices: отпечаток из списка.
+   * Ошибки: not_waiting и prices_changed 409, not_found 404, reauth_required 403.
+   */
+  confirmPrices(clientId: string, publicationId: string, prices: string): Promise<void>;
+  /** GET /api/admin/publications/{clientId}/manual (раздел clients): последние отметки «вышло», поставленные человеком. */
+  listManualMarks(clientId: string): Promise<ManualMark[]>;
+  /**
+   * POST /api/admin/publications/{clientId}/{publicationId}/undo-published: отменить ошибочную отметку, причина обязательна (до 500 знаков).
+   * Ответ: status unknown, если строка вернулась в «Ждет решения», и каналы, куда уже ушли посты со ссылкой на этот адрес. Ошибки: reason_required 400, not_marked 409, not_found 404, reauth_required 403.
+   */
+  undoManualMark(clientId: string, publicationId: string, reason: string): Promise<{ status: string; sent_channels: AttentionChannel[] }>;
   /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин: super_admin_only, reauth_required; 409 service_hold). */
   downloadRevisions(clientId: string): Promise<Blob>;
   /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин; отказ с причиной). Ничего не удаляет. */
@@ -4852,7 +4982,7 @@ export interface Api {
   discoverGoogle(): Promise<GoogleDiscoverResponse>;
   /** PUT /api/site/google (только владелец): выбрать или снять сайт Search Console и ресурс GA4. */
   saveGoogleSite(input: GoogleSiteInput): Promise<Site>;
-  /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google. */
+  /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google, если он не нужен другому сайту. */
   revokeGoogle(expected?: string | null): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
   /** PUT /api/site/blog-place (только владелец): где выходят статьи. url обязателен у path. 422 bad_blog_url, blog_url_other_site, blog_url_needed; 409 no_site. */
@@ -4931,6 +5061,8 @@ export interface Api {
   nudgePageMerge(kind: "resume" | "check"): Promise<PageMergeState>;
   /** То же для сотрудника над сайтом клиента: /api/admin/clients/{id}/page-merge, раздел «Клиенты». */
   clientPageMerge(clientId: string): PageMergeApi;
+  /** Снимки Яндекс Вебмастера клиента (Issue #973). Яндекс при этом не вызывается. */
+  getClientWebmasterDetails(clientId: string): Promise<WebmasterDetails>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */
@@ -4941,7 +5073,7 @@ export interface Api {
   getAiAnswers(key: string): Promise<AiQuestionAnswers>;
   /** GET /api/ai-bots: заходы роботов ИИ на статьи блога на нашем поддомене за 30 дней. В режиме поддержки 403. */
   getAiBots(): Promise<AiBots>;
-  /** GET /api/site/traffic-sources?days=28: переходы людей из нейросетей (группа «нейросети»). В режиме поддержки 403. */
+  /** GET /api/site/traffic-sources?days=28: переходы людей из нейросетей (группа «нейросети»). Блок в поддержке его не запрашивает. */
   getTrafficAi(): Promise<TrafficAi>;
   /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
   getSitePlan(): Promise<SitePlanState>;
@@ -5030,6 +5162,14 @@ export interface Api {
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/decline (только владелец): анонс этой статьи в канал не уйдет. */
   declineAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{channel}/call (только владелец): призыв в конце поста, этого или всех в сети. Пустой text убирает. */
+  setAnnouncementCall(id: string, channel: string, body: { text: string; every: boolean }): Promise<ArticleDetail>;
+  /** POST /api/articles/{id}/announcements/{channel}/rewrite (только владелец): переделать черновик по просьбе. Ответ до нескольких минут. */
+  rewriteDraft(id: string, channel: string, ask: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{channel}/version (только владелец): вернуть версию черновика. */
+  setDraftVersion(id: string, channel: string, version: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{channel}/approve (только владелец): утвердить измененный черновик или снять согласие. */
+  approveDraft(id: string, channel: string, body: { sha: string; on: boolean }): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/repost (только владелец): удалить вышедший пост и опубликовать анонс заново. */
   repostAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
@@ -5077,6 +5217,11 @@ export interface Api {
   setNotifyBotToken(token: string): Promise<NotifyBot>;
   /** DELETE /api/admin/telegram-bot: только super_admin. */
   removeNotifyBot(): Promise<void>;
+  /** GET /api/admin/engine: состояние платформы одними счетчиками, только super_admin. */
+  getEngineState(): Promise<EngineState>;
+  /** /api/admin/draft-rewrite: переделка черновиков клиентами, только super_admin. */
+  getDraftRewrite(): Promise<DraftRewriteState>;
+  setDraftRewrite(enabled: boolean): Promise<DraftRewriteState>;
   /** /api/admin/vk-key: смотреть может раздел «Ключи ИИ», менять только super_admin. */
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;
@@ -5123,7 +5268,7 @@ export interface Api {
   /** GET /api/notify/telegram (владелец клиента). */
   getMailNotify(): Promise<MailNotify>;
   /** Меняется только названное: письма о действии (on) или об отчете (reports_on). */
-  setMailNotify(input: { on: boolean } | { reports_on: boolean }): Promise<MailNotify>;
+  setMailNotify(input: { on?: boolean; reports_on?: boolean }): Promise<MailNotify>;
   notifyOverview(): Promise<NotifyOverview>;
   /** POST /api/notify/telegram/codes: одноразовый код привязки (30 минут). */
   notifyNewCode(purpose: NotifyPurpose): Promise<NotifyCode>;

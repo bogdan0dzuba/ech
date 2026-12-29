@@ -88,7 +88,8 @@ def test_decline_before_anything_is_queued(sample, db):
     web, client, aid = sample
     card = decline(web, aid).json()
     assert card["announcements"] == [{"channel": "tg", "state": "declined", "body": None, "cover": None, "url": None,
-                                      "waits_channel": False, "can_repost": False}]
+                                      "waits_channel": False, "can_repost": False, "call": None, "to_dzen": False,
+                                      "draft": None}]
     assert decline(web, aid).status_code == 200  # повтор нажатия
     assert actions(db, client).count("channel_declined") == 1
     assert db.get(Article, aid, populate_existing=True).status == "in_review"  # статья остается
@@ -143,7 +144,8 @@ def test_article_without_suitable_text_says_so(sample, db):
         meta_description="", body_md="- 1000 руб."), now=T0)
     db.commit()
     assert shown(web, aid) == [{"channel": "tg", "state": "no_text", "body": None, "cover": None, "url": None,
-                                      "waits_channel": False, "can_repost": False}]
+                                      "waits_channel": False, "can_repost": False, "call": None, "to_dzen": False,
+                                      "draft": None}]
     assert decline(web, aid).status_code == 409
 
 
@@ -337,6 +339,15 @@ def test_repost_deletes_the_old_post_and_queues_the_new_look(out, db):
     r = repost(web, aid)  # второе нажатие: уже в очереди, второй раз не удаляем
     assert (r.status_code, r.json(), len(eraser.calls)) == (409, {"error": "not_repostable"}, 1)
     assert "announce_reposted" in actions(db, client)
+
+
+def test_post_with_old_price_is_not_erased(out, db):
+    """Пост автора с прежней ценой публикатор не отправит: старый не удаляем, иначе канал остался бы без поста."""
+    web, client, aid, eraser = out
+    db.execute(update(ArticleVariant).values(origin="import", price_sha="0" * 64))
+    db.commit()
+    assert shown(web, aid)[0]["can_repost"] is False
+    assert (repost(web, aid).status_code, eraser.calls) == (409, [])
 
 
 def test_reposted_goes_out_once_despite_the_daily_limit(out, db):

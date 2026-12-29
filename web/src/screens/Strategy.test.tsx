@@ -61,6 +61,7 @@ const state = (over: Partial<StrategyState> = {}, topics: StrategyTopic[] = [top
   vetoes: [],
   stale: [],
   builds_left: 28,
+  demand_shown: true,
   ...over,
 });
 
@@ -141,10 +142,31 @@ describe("Стратегия продвижения", () => {
     expect(within(row).queryByText("нет данных")).toBeNull();
   });
 
+  it("внешнему клиенту колонки спроса нет: «нет данных» было бы неправдой", async () => {
+    for (const shown of [false, undefined]) {
+      show({ getStrategy: vi.fn().mockResolvedValue({ ...state(), demand_shown: shown }) });
+      await screen.findByRole("table", { name: "План месяца" });
+      const table = document.querySelector('table[aria-label^="Кластер"]') as HTMLElement;
+      expect(within(table).queryByText("Сколько ищут")).toBeNull();
+      expect(table.querySelectorAll("tbody tr:first-child td")).toHaveLength(table.querySelectorAll("thead th").length);
+      cleanup();
+    }
+  });
+
+  it("признак показа спроса берется из ответа сервера, без него спрос не показан", () => {
+    expect([true, false, undefined, "true"].map((v) => normalizeStrategy({ demand_shown: v }).demand_shown)).toEqual([true, false, false, false]);
+  });
+
   it("команда видит «Что сделать на сайте до статей»", async () => {
     show({}, "owner", "admin");
     await screen.findByRole("table", { name: "План месяца" });
     expect((await screen.findByTestId("site-actions")).textContent).toContain("план оптимизации еще не составлялся");
+  });
+
+  it("режим поддержки видит «Что сделать на сайте до статей» (Issue #761)", async () => {
+    show({ me: vi.fn().mockResolvedValue({ ...me("owner", "client"), support: { expires_at: "2027-01-01T00:00:00Z" } }) });
+    await screen.findByRole("table", { name: "План месяца" });
+    expect(await screen.findByTestId("site-actions")).toBeTruthy();
   });
 
   it("заметка плана со строчной (сервер) идет отдельным предложением с заглавной (Issue #696)", async () => {

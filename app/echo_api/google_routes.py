@@ -32,13 +32,14 @@ from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.access_providers import choose_google, exclusive_ga4, restrict_discovery
-from echo_api.api_routes import Current, SiteExpected, _site, _site_view, current, owner
-from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
+from echo_api.api_routes import Current, SiteExpected, _site, _site_view, current, owner, still_owner
+from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.db_locks import client_first
 from echo_api.google_api import GoogleApi, get_google_api
 from echo_api.google_oauth import GoogleGateway, get_google_gateway
-from echo_api.models import AppUser, Site, now
+from echo_api.models import AppUser, AuditLog, Site, now
 from echo_api.yandex_api import host_of
 
 log = logging.getLogger("echo_api.google")
@@ -74,7 +75,7 @@ def start(body: GoogleStartBody | None = None, cur: Current = Depends(owner), db
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)
     response = JSONResponse({"url": url})
-    put_cookie(response, NONCE_COOKIE, nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
+    put_cookie(response, nonce_cookie(NONCE_COOKIE, str(cur.client.id)), nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
     return response
 
 
@@ -104,10 +105,11 @@ def callback(
         return access_routes.callback(
             request, db, "google", gateway, api, collector, collect_deps, prober=prober,
             added=lambda cid, uid: google_site.after_connect(db, cid, uid, add_runner, add_deps))
-    result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway,
+    name = nonce_cookie(NONCE_COOKIE, _peek_project(request.query_params.get("state", "")))
+    result = _finish(request, dict(request.query_params), request.cookies.get(name, ""), db, settings, gateway,
                      api, prober, lambda cid: first_collect.safely(cid, first_collect.GOOGLE, collector, collect_deps),
                      lambda cid, uid: google_site.after_connect(db, cid, uid, add_runner, add_deps))
-    result.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
+    result.delete_cookie(name, path=OAUTH_PATH)
     return result
 
 
@@ -144,7 +146,9 @@ def _finish(request, query, nonce, db, settings, gateway, api, prober, connected
         # у клиента уже есть рабочее подключение: пустое согласие не отзываем у Google, иначе погаснет и прежний доступ
         existing = connections.get(db, client.id, provider=PROVIDER)
         keep = existing is not None and existing.status != "revoked" and existing.access_token_enc is not None
-        tokens = gateway.exchange_code(query["code"], revoke_missing=not keep)
+        # и не отзываем, если этим аккаунтом Google может быть подключен другой проект: погас бы он
+        shared = keep or connections.google_shared(db, client.id)
+        tokens = gateway.exchange_code(query["code"], revoke_missing=not shared)
         if (g.add_enabled() and keep and existing is not None and existing.status == "active"
                 and g.GSC_SCOPE in g.granted_set(existing.scopes)
                 and g.GSC_SCOPE not in g.granted_set(tokens.scope) and "gsc" in g.offered()):
@@ -270,7 +274,8 @@ def discover(
         # на сайте работает код этого ресурса; null: работающего кода GA4 не видно или потоки не читались
         p["on_site"] = (any(st["measurement_id"] in running for st in streams)
                         if running and p["streams"] is not None else None)
-        p["in_other_project"] = resource_match.ga4_holder(db, others, p)  # занят, если подходит сайту того проекта
+        # занят, если подходит сайту того проекта; потоки не читались: решит сохранение, оно читает их точечно (№815)
+        p["in_other_project"] = None if p["fits"] is None else resource_match.ga4_holder(db, others, p)
         p["selected"] = site is not None and p["property_id"] == site.ga4_property_id
     restrict_discovery(conn, url, gsc=gsc, ga4=ga4)
     return {"search_console": gsc, "analytics": ga4}
@@ -342,8 +347,11 @@ def disconnect(
     """Стереть токены у нас и отозвать доступ у Google. google_revoked: false, если Google не подтвердил отзыв
     (сеть, доступ уже отозван): тогда кабинет советует проверить доступы в аккаунте Google. Доступ
     по ссылке: у Google одно разрешение на аккаунт, а на нем могут быть подключены и другие сайты, поэтому стираем
-    только у себя, разрешение в аккаунте Google убирает тот, кто его дал.
-    expected: версия подключения с экрана, оно уже другое: 409 connection_changed, у Google ничего не отзываем."""
+    только у себя, разрешение в аккаунте Google убирает тот, кто его дал. По той же причине не отзываем и обычный
+    доступ, если им может пользоваться другой проект (connections.google_shared): тогда в ответе google_shared: true.
+    expected: версия подключения с экрана, оно уже другое: 409 connection_changed, у Google ничего не отзываем.
+    Проект передали другому, пока запрос ждал: 403 owner_only."""
+    still_owner(db, cur)
     # токен читаем под той же блокировкой, что и стираем: отзываем у Google ровно тот доступ, который отключили
     conn = connections.get(db, cur.client.id, lock=True, provider=PROVIDER)
     shown_version.check(db, conn, expected)
@@ -359,7 +367,12 @@ def disconnect(
                 raise  # без ключа не стираем: иначе отозвать доступ у Google потом будет нечем
             except crypto.CryptoError:
                 secret = None  # нечитаемый токен: у нас все равно стираем
+    # и при повторе после обрыва связи: иначе кабинет посоветовал бы убрать разрешение, нужное другому проекту этого
+    # человека (дубль сайта под другим входом при повторе не узнать: выбор и числа уже стерты)
+    shared = not by_link and connections.google_shared(db, cur.client.id)
     connections.revoke(db, cur.client.id, provider=PROVIDER)
+    if shared:
+        return {"google_revoked": False, "google_shared": True}
     revoked = bool(secret) and gateway.revoke(secret)
     return {"google_revoked": revoked}
 
@@ -466,6 +479,7 @@ def put_site_google(
         found = _verify_property(db, cur, gateway, api, ga4_value, checked_url)
     # блокировки в том же порядке, что в put_site: строка человека, потом строка сайта
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
+    client_first(db, cur.client.id)  # запись о выборе GA4 в журнал ссылается на клиента: берем его до сайта
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
     )
@@ -503,6 +517,10 @@ def put_site_google(
             page_watch_gate.forget(db, cur.client.id)  # состояния страниц относились к прежнему сайту Search Console
         site.gsc_site_url = gsc_value
     if "ga4_property_id" in fields:
+        if ga4_value is None or ga4_changed:  # отказ и выбор человека: снятое им сами не возвращаем (#1046)
+            db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
+                            action=resource_match.GA4_DECLINED if ga4_value is None else resource_match.GA4_CHOSEN,
+                            object_id=str(site.id), detail={}))
         site.ga4_property_id = ga4_value
     site.updated_at = now()
     db.commit()

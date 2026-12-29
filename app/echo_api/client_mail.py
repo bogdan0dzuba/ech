@@ -1,9 +1,10 @@
 """Письмо клиенту без Telegram о том, что по проекту нужно действие (Issue #626, находки A8-04, A9-08).
 
-Кому: владельцу проекта с подтвержденной почтой входа, который сам включил письма в «Уведомлениях»
-(`membership.mail_notify`). О чем: статья или план месяца ждет согласования, подключение требует действия. То, что уже
-приходит в привязанный чат Telegram, письмом не повторяется. Правила отбора статей и подключений те же, что у сводки
-(`notify.digest`).
+Кому: владельцу проекта или клиенту, который вошел в кабинет сотрудника (`client_seat`), с подтвержденной почтой входа,
+если он сам включил письма (`membership.mail_notify`). Клиенту сотрудника о подключениях и плане месяца не пишем: ими
+занят сотрудник. Личный чат Telegram там тоже чат сотрудника, поэтому письма клиенту он не заменяет.
+О чем: статья или план месяца ждет согласования, подключение требует действия. То, что уже приходит в привязанный чат
+Telegram, письмом не повторяется. Правила отбора статей и подключений те же, что у сводки (`notify.digest`).
 
 Готовый отчет (выключатель ECHO_REPORT_MAIL, по умолчанию выключен): только тому, кто отдельно согласился на письма об
 отчете (`membership.mail_reports`, Issue #1461); отметка о письмах о действии этого согласия не дает, и наоборот.
@@ -28,11 +29,12 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, true
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
 
 from echo_api import (
+    client_seat,
     mail,
     mail_templates,
     mail_unsubscribe,
@@ -80,24 +82,29 @@ def available() -> bool:
     return True
 
 
-def covered_by_telegram(db: Session, client_id) -> set[str]:
+def _reaches(seat: bool):
+    """Чат, который видит получатель письма. Личный чат привязывает только владелец: клиент сотрудника его не видит."""
+    return NotifyChat.chat_type != "private" if seat else true()
+
+
+def covered_by_telegram(db: Session, client_id, seat: bool = False) -> set[str]:
     """Виды сообщений, которые клиент уже получает в привязанном чате Telegram."""
     rows = db.scalars(select(NotifyChat.kinds).where(
-        NotifyChat.client_id == client_id, NotifyChat.status == "active", NotifyChat.paused_at.is_(None),
-        NotifyChat.consent_at.is_not(None), sql_text(link.person_allowed())))
+        NotifyChat.client_id == client_id, _reaches(seat), NotifyChat.status == "active",
+        NotifyChat.paused_at.is_(None), NotifyChat.consent_at.is_not(None), sql_text(link.person_allowed())))
     return {kind for kinds in rows for kind in kinds or ()}
 
 
-def items(db: Session, client_id, covered: set[str], moment: datetime) -> list[tuple[str, str]]:
+def items(db: Session, client_id, covered: set[str], moment: datetime, seat: bool = False) -> list[tuple[str, str]]:
     """Пункты письма: (ключ, строка). Ключ не меняется, пока пункт тот же; у статьи в ключе версия текста."""
     out: list[tuple[str, str]] = []
     if "awaiting" not in covered:
-        if strategy_service.awaits_approval(db, client_id):
+        if not seat and strategy_service.awaits_approval(db, client_id):  # план месяца тоже за сотрудником
             out.append(("plan", "Ждет согласования план статей на месяц."))
         for row in digest.awaiting_articles(db, client_id, moment):
             out.append(("article:%s:%s" % (row.id, row.content_sha256),
                         "Статья ждет согласования: «%s»" % digest.clean(row.title, 150)))
-    if "connections" not in covered:
+    if "connections" not in covered and not seat:
         providers = db.scalars(select(Connection.provider).where(
             Connection.client_id == client_id, Connection.status == "needs_action").order_by(Connection.provider))
         for provider in providers:
@@ -107,7 +114,8 @@ def items(db: Session, client_id, covered: set[str], moment: datetime) -> list[t
     return out
 
 
-def report_items(db: Session, client_id, moment: datetime, since: datetime) -> list[tuple[str, str]]:
+def report_items(db: Session, client_id, moment: datetime, since: datetime,
+                 seat: bool = False) -> list[tuple[str, str]]:
     """Пункты о готовых отчетах, собранных после `since` и не раньше REPORT_FRESH назад."""
     today = moment.astimezone(MSK).date()
     since = max(since, moment - REPORT_FRESH)
@@ -115,8 +123,9 @@ def report_items(db: Session, client_id, moment: datetime, since: datetime) -> l
     week = weekly_report.last_complete_week(today)
     # Строка очереди появляется вместе с частями отчета. Нет строки (чат привязан позже) или Telegram не доставил
     # (failed, cancelled): отчет уходит письмом, даже если чат активен
-    in_telegram = db.scalar(select(func.count()).select_from(NotifyReportMessage).where(
-        NotifyReportMessage.client_id == client_id, NotifyReportMessage.period == "week",
+    in_telegram = db.scalar(select(func.count()).select_from(NotifyReportMessage).join(
+        NotifyChat, NotifyChat.id == NotifyReportMessage.chat_id).where(
+        _reaches(seat), NotifyReportMessage.client_id == client_id, NotifyReportMessage.period == "week",
         NotifyReportMessage.week_start == week,
         NotifyReportMessage.status.not_in(("failed", "cancelled"))))
     if not in_telegram and db.scalar(
@@ -171,9 +180,10 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str,
         client_first(db, client_id)  # проверка оплаты ниже возьмет клиента, а смена проекта команды ждет членство с ним
         member = _membership(db, user_id, client_id)
         user = db.get(AppUser, user_id)
-        if (member is None or member.role != "owner" or user is None or not user.email
+        if (member is None or not client_seat.may_consent(db, client_id, user_id) or user is None or not user.email
                 or user.disabled_at is not None):
             return None
+        seat = member.role != "owner"
         actions = member.mail_notify is True
         since = member.mail_reports_at if reports and member.mail_reports is True else None
         if not actions and since is None:
@@ -181,9 +191,9 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str,
         if (service_hold.is_held(db, client_id, service_hold.LIGHT, moment)
                 or restore_guard.outbound_block(db) is not None):
             return None
-        found = items(db, client_id, covered_by_telegram(db, client_id), moment) if actions else []
+        found = items(db, client_id, covered_by_telegram(db, client_id, seat), moment, seat) if actions else []
         if since is not None:
-            found += report_items(db, client_id, moment, since)
+            found += report_items(db, client_id, moment, since, seat)
         keys = {key for key, _ in found}
         known = set(member.mail_sent_keys or ())
         kept = with_reports(known & keys, known)
@@ -250,7 +260,7 @@ def _run(factory, send, moment: datetime, app_origin: str, reports: bool) -> Cou
         targets = db.execute(
             select(Membership.user_id, Membership.client_id)
             .join(AppUser, AppUser.id == Membership.user_id)
-            .where(or_(*chosen), Membership.role == "owner", AppUser.email.is_not(None),
+            .where(or_(*chosen), or_(Membership.role == "owner", client_seat.IS_SEAT), AppUser.email.is_not(None),
                    AppUser.disabled_at.is_(None))
             .order_by(Membership.mail_sent_at.asc().nulls_first(), Membership.client_id, Membership.user_id)).all()
     attempts, started = 0, time.monotonic()

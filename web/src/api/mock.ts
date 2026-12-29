@@ -29,10 +29,11 @@ import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
-import { demoOldPostsApi } from "./mockOldPosts";
+import { demoOldPostsApi, demoOldTexts } from "./mockOldPosts";
 import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
+import { demoWebmasterDetails } from "./mockWebmasterDetails";
 import { demoPostResults } from "./mockPostResults";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
@@ -49,6 +50,7 @@ import {
   type ClientPayment,
   type AdminAttention,
   type AdminAttentionPublication,
+  type AdminOldPrices,
   type AttentionOutcome,
   type BlogFileOutcome,
   type AdminDeletion,
@@ -119,6 +121,7 @@ import {
   type Project,
   type NotifyBot,
   type VkKeyState,
+  type DraftRewriteState,
   type BankIncome,
   type TeamAlertChat,
   type TeamAlertCode,
@@ -185,6 +188,7 @@ import {
   type AuditPage,
   type AuditQuery,
   type AdminClient,
+  type ManualMark,
   type TestTag,
   type AdminClientCard,
   type AdminClientStall,
@@ -205,6 +209,7 @@ import {
   type TotpState,
   type TotpVerifyResult,
   type PublishConnection,
+  type ReleaseStop,
   type PublishConnectionCheck,
   type PublishHandoff,
   type AdminCompanyProfile,
@@ -232,14 +237,19 @@ const demoRepoSuggestion = (): AdminRepoFormatSuggestion => ({
 });
 const demoFormats = (): AdminAttention["formats"] =>
   demoRepoAccess.status === "no_format" ? [{ client_id: "c2", client_name: "Кухни на заказ (демо)", site_url: "https://kitchens.example", reasons: ["unfilled_keys", "no_deploy_workflow"], has_format: true, since: "2026-12-15T10:00:00Z" }] : [];
+let demoHelpNumber = 17;
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] as const;
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] } },
-  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: null, delete_near: false, hold: null },
+  { id: "d1", number: "3f9a1c27", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] } },
+  { id: "d2", number: "b04e7d15", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: null, delete_near: false, hold: null },
 ];
 // «Ждет решения» (Issue #621): вымышленные клиенты, действия только в памяти страницы.
+let demoManualMarks: ManualMark[] = [{ id: "mm1", title: "Как выбрать кухню: таблица размеров", channel: "site", url: "https://example.ru/kak-vybrat-kuhnyu/", published_at: "2026-12-24T09:00:00+00:00" }];
+let demoOldPrices: AdminOldPrices[] = [
+  { id: "op1", client_id: "c2", client_name: "Кухни на заказ (демо)", site_url: "https://kitchens.example", title: "Сколько стоит кухня под ключ: расчет по метражу", url: "https://kitchens.example/blog/skolko-stoit-kuhnya/", since: "2026-12-15T10:00:00Z", places: ["Кухня под ключ стоит от 150 000 рублей."], brief_prices: ["Кухня от 170 000 руб.", "Замер бесплатно"], prices: "e".repeat(64) },
+];
 let demoAttentionPubs: AdminAttentionPublication[] = [
   { id: "p1", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a1", article_slug: "kak-vybrat-stoleshnicu", title: "Как выбрать столешницу для кухни: материалы и цены", channel: "site", status: "unknown", reason: "stale_publishing", needs_human: true, maybe_posted: true, attempts: 2, attempt_started_at: "2026-12-14T09:00:00Z", updated_at: "2026-12-14T09:20:00Z", url: "https://github.com/kitchens-example/site/pull/7", actions: ["published", "not_published", "failed", "retry_confirmed"] },
   { id: "p2", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a2", article_slug: "razmery-kuhonnogo-ugolka", title: "Размеры кухонного уголка: таблица по метражу", channel: "tg", status: "failed", reason: "telegram: пост не принят к отправке: чат не найден", needs_human: true, maybe_posted: false, attempts: 3, attempt_started_at: null, updated_at: "2026-12-15T11:00:00Z", url: null, actions: ["retry", "failed"] },
@@ -302,7 +312,7 @@ const editView = (): SiteEditState => ({
   posts: DEMO_POSTS,
   edits: editItems,
   journal: editJournal,
-  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts },
+  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts, text: oldPosts },
 });
 const editLog = (edit_id: string | null, action: string, outcome = "ok") => {
   editJournal = [{ at: "2026-12-08T12:00:00Z", edit_id, actor: "client", action, outcome }, ...editJournal];
@@ -376,8 +386,8 @@ function setupView(site: Site | null, yandex: boolean, link = false): SiteSetup 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
 /** Режим демо-Google (?mock_google=...): off, on и особые случаи из шапки файла. */
-type GoogleMode = "off" | "on" | "add" | "partial" | "denied" | "failing" | "empty" | "unconfirmed" | "gsc";
-const GOOGLE_MODES: GoogleMode[] = ["off", "on", "add", "partial", "denied", "failing", "empty", "unconfirmed", "gsc"];
+type GoogleMode = "off" | "on" | "add" | "partial" | "denied" | "failing" | "empty" | "unconfirmed" | "shared" | "gsc";
+const GOOGLE_MODES: GoogleMode[] = ["off", "on", "add", "partial", "denied", "failing", "empty", "unconfirmed", "shared", "gsc"];
 
 interface State {
   signedIn: boolean;
@@ -1085,7 +1095,7 @@ function demoStrategy(site: string | null): StrategyState {
   const d = strategyDemo;
   const vetoes = Object.entries(d.vetoes).map(([key, reason]) => ({ key, query: demoTopics().find((t) => t.key === key)?.query ?? key, reason: reason || null, rejected_at: NOW }));
   if (!site || d.version === 0) {
-    return { site, auto_approve: d.auto, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30 };
+    return { site, auto_approve: d.auto, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30, demand_shown: true };
   }
   const topics = demoTopics().map((t) => ({ ...t, vetoed_now: t.key in d.vetoes ? { reason: d.vetoes[t.key] || null, at: NOW } : null, note: t.key in d.notes ? { text: d.notes[t.key], at: NOW } : null }));
   const built = JSON.parse(d.builtVetoes || "{}") as Record<string, string>;
@@ -1131,6 +1141,7 @@ function demoStrategy(site: string | null): StrategyState {
     vetoes,
     stale: JSON.stringify(d.vetoes) !== d.builtVetoes ? ["vetoes_changed"] : [],
     builds_left: 30 - d.version,
+    demand_shown: true,
   };
 }
 
@@ -1584,11 +1595,29 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const threadsNow = () => ({ ...(threadsStates.get(telegramKey()) ?? threadsEmpty()) });
   const telegramKey = () => activeProject() ?? "default";
   const declinedAnnouncements = new Set<string>();
+  type DemoDraft = { list: { id: string; ask: string; extra: string }[]; at: number; approved: boolean };
+  const demoDrafts = new Map<string, DemoDraft>(); // версии черновика поста по статье
+  const postCalls = new Map<string, string>(); // призывы: по статье и общий (ключ "")
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
     if (declinedAnnouncements.has(a.id)) return { ...a, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
-    const on = telegramStates.get(telegramKey())?.autopost && ["in_review", "approved", "scheduled"].includes(a.status);
-    const body = `**${a.title}**\n\nРазбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета\n\n[Читать статью]({{article_url}})`;
-    return { ...a, announcements: on ? [{ channel: "tg", state: "planned", body, url: null, waits_channel: false }] : [] };
+    const on = (telegramStates.get(telegramKey())?.autopost || params.get("mock_posts") === "1") && ["in_review", "approved", "scheduled"].includes(a.status);
+    const dr = demoDrafts.get(a.id);
+    const body = `**${a.title}**\n\n${dr?.list[dr.at].extra ?? ""}Разбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета\n\n[Читать статью]({{article_url}})`;
+    const common = postCalls.get("") ?? "";
+    const text = postCalls.get(a.id) ?? common;
+    const withCall = text ? body.replace("[Читать статью]", `${text}\n\n[Читать статью]`) : body;
+    return { ...a, announcements: on ? [{ channel: "tg", state: "planned", body: withCall, url: null, waits_channel: false, to_dzen: false, call: { text, fits: true, common, last: [...postCalls.values()].filter(Boolean).pop() ?? "" },
+      draft: { sha: dr ? `demo${dr.at}` : null, edited: !!dr, approved: !!dr?.approved, can_rewrite: true, left: 30 - [...demoDrafts.values()].reduce((n, x) => n + x.list.length - 1, 0), busy: false,
+        versions: (dr?.list ?? []).map((v, n) => ({ id: v.id, ask: v.ask, current: n === dr?.at, note: null })) } }] : [] };
+  };
+  const demoDraftArticle = async (id: string, channel: string) => {
+    need();
+    await delay();
+    if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+    const a = state.articles.find((x) => x.id === id);
+    if (!a || channel !== "tg") throw new ApiRequestError("not_found", 404);
+    if (withAnnouncements(a).announcements?.[0]?.state !== "planned") throw new ApiRequestError("not_decidable", 409);
+    return a;
   };
   const handedOver = new Set<string>();
   const accessLinks = new Map<string, import("./types").AccessLink>();
@@ -1599,6 +1628,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   let lastGoogleDiscover = 0;
   let mailOn = false; // письма о действиях (Issue #626): в демо только в памяти
   let mailReportsOn = false; // письма об отчете (Issue #1461)
+  let mailAsked = params.get("mock_mail_ask") !== "1"; // вопрос о письмах на «Обзоре»: в демо только по ?mock_mail_ask=1
   try {
     state = JSON.parse(storage.getItem(KEY) ?? "null") as State;
   } catch {
@@ -1686,6 +1716,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   ];
   let demoThreadsApp: import("./types").ThreadsAppState = { configured: false, app_id: null, updated_at: null, redirect_uri: "https://api.echo-ai.tech/auth/threads/callback" };
   let demoVkKey: VkKeyState = { configured: false, key_hint: "", updated_at: null };
+  const demoRewrite: DraftRewriteState = { enabled: true, has_key: true, month_kop: 41260, asks: 118, clients: 9, client_cap_kop: 30000, client_asks: 30 };
   let demoSiteBot = { linked: false, code_pending: false, bot: "echo_demo_bot" };
   const leadCounts = () => ({
     new: demoLeads.filter((l) => l.status === "new").length,
@@ -2119,6 +2150,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     // что мешает статьям выходить самим и есть ли что проверять (как publish_connection.status на сервере)
     const checkable = Boolean(site) && pc.kind !== "tilda" && ((wpAccess.status !== "not_connected" && wpAccess.status !== "revoked") || repoAccess.status !== "none" || Boolean(blog?.enabled && site?.blog_place !== "path"));
     return { ...pc, publisher: "on", merge: pc.kind === "repo" && repoAccess.status !== "none" ? (repoAccess.auto_merge ? "auto" : "manual") : null, checkable, tilda_ready: false, blog_host: blog?.enabled && blog.verified ? blog.host : null };
+  };
+  // как release_stop.reason на сервере
+  const mockStop = params.get("mock_stop");
+  const releaseStop = (): ReleaseStop | null => {
+    if (mockStop === "index") return "index"; // ?mock_stop=index: запрет новых статей
+    const pc = publishConnection();
+    if (pc.state === "team_pending" && pc.format_wait !== "article" && pc.format_wait !== "confirm") return "setup";
+    if (pc.state !== "connected") return "place";
+    return pc.merge === "manual" ? "merge" : null;
   };
   const publishConnectionCore = (): PublishConnection => {
     const site = state.site;
@@ -2673,6 +2713,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       return demoDeletionState();
     },
+    async sendHelp(): Promise<{ number: number }> {
+      need();
+      await delay(200);
+      if (state.scenario === "failing") throw new ApiRequestError("help_unavailable", 503);
+      return { number: ++demoHelpNumber };
+    },
     async requestDeletion(confirm: string): Promise<DeletionState> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
@@ -2700,6 +2746,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         files: demoBlogFiles,
         formats: demoFormats(),
         exhausted: [],
+        old_prices: demoOldPrices,
         counts: {
           unknown: c("unknown").length,
           unknown_needs_human: c("unknown").filter((p) => p.needs_human).length,
@@ -2740,6 +2787,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (p.actions.includes("retry_confirmed") && !confirmed) throw new ApiRequestError("confirm_required", 400);
       demoAttentionPubs = demoAttentionPubs.filter((x) => x.id !== publicationId);
       return { status: "queued" };
+    },
+    async confirmPrices(_clientId: string, publicationId: string, prices: string) {
+      needFresh();
+      await delay(120);
+      if (!demoOldPrices.some((p) => p.id === publicationId && p.prices === prices)) throw new ApiRequestError("not_waiting", 409);
+      demoOldPrices = demoOldPrices.filter((p) => p.id !== publicationId);
+    },
+    async listManualMarks() {
+      await delay(120);
+      return demoManualMarks;
+    },
+    async undoManualMark(_clientId: string, publicationId: string, reason: string) {
+      needFresh();
+      await delay(120);
+      if (!reason.trim()) throw new ApiRequestError("reason_required", 400);
+      if (!demoManualMarks.some((m) => m.id === publicationId)) throw new ApiRequestError("not_marked", 409);
+      demoManualMarks = demoManualMarks.filter((m) => m.id !== publicationId);
+      return { status: "pending", sent_channels: ["tg" as const] };
     },
     async downloadRevisions(clientId: string): Promise<Blob> {
       needFresh();
@@ -2984,6 +3049,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         if (v !== null && !/^\d{1,20}$/.test(v)) throw new ApiRequestError("bad_property", 422);
         // как сервер: ресурс чужого сайта и ресурс, которого нет на доступе клиента, не сохраняются (resource_mismatch, Issue #494, #704)
         if (v !== null && v !== site.ga4_property_id && !["123456789", "555000222"].includes(v)) throw new ApiRequestError("resource_mismatch", 422);
+        if (v === null || v !== site.ga4_property_id) site.ga4_declined = v === null; // как сервер (#1046)
         site.ga4_property_id = v;
       }
       state.site = site;
@@ -2999,6 +3065,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       // как сервер (Issue #502): выбор сайта Search Console и ресурса GA4 стерт вместе с токенами и числами Google
       if (state.site) state.site = { ...state.site, gsc_site_url: null, ga4_property_id: null };
       save();
+      if (state.googleMode === "shared") return { google_revoked: false, google_shared: true };
       return { google_revoked: was && state.googleMode !== "unconfirmed" };
     },
     async saveSite(input: SiteInput): Promise<Site> {
@@ -3287,6 +3354,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     clientPageEdit: () => clientPages,
     ...demoPageMergeApi(() => repoAccess.status === "active"),
     clientPageMerge: () => clientMerge,
+    getClientWebmasterDetails: async (clientId) => demoWebmasterDetails(clientId),
     async getAiResults(): Promise<AiResults> {
       need();
       await delay(120);
@@ -3692,6 +3760,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       return setEdit(id, { can_check: false });
     },
+    getSiteEditText: async () => demoOldTexts,
     async getRepoAccess(): Promise<RepoAccess> {
       need();
       await delay(100);
@@ -4070,11 +4139,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listArticles() {
       need();
       await delay(200);
-      return state.articles.map(({ blocks: _b, meta_description: _m, client_comment: _c, ...s }) => ({ ...s, ...(demoAutoAccept && s.status === "in_review" ? { auto_accept: true } : {}) }));
+      return state.articles.map(({ blocks: _b, meta_description: _m, client_comment: _c, ...s }) => ({ ...s, ...(demoAutoAccept && s.status === "in_review" ? { auto_accept: true, stopped: releaseStop() } : s.status === "approved" ? { stopped: releaseStop() } : {}) }));
     },
     async getAutoAccept() {
       need();
-      return { enabled: demoAutoAccept, turned_off: !demoAutoAccept, can_enable: !demoAutoAccept }; // в демо режим выключен владельцем: видны все действия
+      return { enabled: demoAutoAccept, turned_off: !demoAutoAccept, can_enable: !demoAutoAccept, stopped: releaseStop() }; // в демо режим выключен владельцем: видны все действия
     },
     async setAutoAccept(on) {
       need();
@@ -4092,6 +4161,43 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay();
       throw new ApiRequestError(state.articles.some((x) => x.id === id) ? "not_repostable" : "not_found", 409);
+    },
+    async setAnnouncementCall(id, channel, { text, every }) { // в демо проверяем только скидку: правила держит сервер
+      need();
+      await delay();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const a = state.articles.find((x) => x.id === id);
+      if (!a || channel !== "tg") throw new ApiRequestError("not_found", 404);
+      if (withAnnouncements(a).announcements?.[0]?.state !== "planned") throw new ApiRequestError("not_decidable", 409);
+      const call = text.trim().replace(/\s+/g, " ");
+      if (/скидк/i.test(call)) throw new ApiRequestError("call_sale", 400);
+      if (!every) postCalls.set(id, call);
+      else if (call) { postCalls.set("", call); postCalls.delete(id); }
+      else postCalls.delete("");
+      return withAnnouncements(a);
+    },
+    async rewriteDraft(id, channel, ask) { // демо не пишет текст, а показывает путь: новая версия с пометкой о просьбе
+      const a = await demoDraftArticle(id, channel);
+      if (/скидк/i.test(ask)) throw new ApiRequestError("rewrite_ad", 409);
+      const dr = demoDrafts.get(id) ?? { list: [{ id: "v0", ask: "", extra: "" }], at: 0, approved: false };
+      dr.list.push({ id: `v${dr.list.length}`, ask, extra: "Здесь будет текст, переписанный по вашей просьбе.\n\n" });
+      demoDrafts.set(id, { ...dr, at: dr.list.length - 1, approved: false });
+      return withAnnouncements(a);
+    },
+    async setDraftVersion(id, channel, version) {
+      const a = await demoDraftArticle(id, channel);
+      const dr = demoDrafts.get(id);
+      const at = dr?.list.findIndex((v) => v.id === version) ?? -1;
+      if (!dr || at < 0) throw new ApiRequestError("not_found", 404);
+      demoDrafts.set(id, { ...dr, at, approved: false });
+      return withAnnouncements(a);
+    },
+    async approveDraft(id, channel, { sha, on }) {
+      const a = await demoDraftArticle(id, channel);
+      const dr = demoDrafts.get(id);
+      if (!dr || sha !== `demo${dr.at}`) throw new ApiRequestError("stale_version", 409);
+      demoDrafts.set(id, { ...dr, approved: on });
+      return withAnnouncements(a);
     },
     async declineAnnouncement(id, channel) {
       need();
@@ -5434,6 +5540,45 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoThreadsApp = { ...demoThreadsApp, configured: false, app_id: null, updated_at: null };
       return { ...demoThreadsApp };
     },
+    async getEngineState() {
+      needSuper();
+      await delay(150);
+      return {
+        generated_at: new Date().toISOString(),
+        clients: { total: 13, deleted: 1, failed: 0 },
+        connections: {
+          yandex: { active: 6, needs_action: 1, revoked: 2, none: 4 },
+          google: { active: 5, needs_action: 0, revoked: 0, none: 8 },
+        },
+        site: { connected: 5, action_required: 3, developer_pending: 1, error: 1, no_site: 3 },
+        channels: { tg: 2, vk: 1, threads: 0 },
+        channels_broken: 0,
+        sources: {
+          goals: { ok: 4, no_data: 4, not_connected: 5 },
+          indexing: { ok: 5, error: 1, no_data: 2, not_connected: 5 },
+          google_search: { ok: 4, no_data: 1, not_connected: 8 },
+          google_traffic: { ok: 2, not_connected: 11 },
+          speed: { ok: 8, no_data: 2, not_connected: 3 },
+        },
+        publications: { statuses: { published: 19, pending: 48 }, publisher: "on" as const, restore_check: 0, alerts_overdue: 0 },
+        attention: { unknown: 0, unknown_needs_human: 0, failed: 1, awaiting_needs_human: 0, revision_requested: 2, rejected: 0 },
+        jobs: {
+          total: 20, known: 20, last_run_at: new Date().toISOString(), silent: [],
+          failing: [{ title: "Операции банка в «Финансах»", errors: 4, overdue: true, last_ok_at: new Date(Date.now() - 8 * 3600_000).toISOString() }],
+        },
+      };
+    },
+    async getDraftRewrite() {
+      needAdmin();
+      await delay(150);
+      return { ...demoRewrite };
+    },
+    async setDraftRewrite(enabled) {
+      needAdmin();
+      await delay(300);
+      demoRewrite.enabled = enabled;
+      return { ...demoRewrite };
+    },
     async getVkKey() {
       needAdmin();
       await delay(150);
@@ -5620,16 +5765,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getMailNotify() {
       need();
-      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (state.scenario === "member" && params.get("mock_seat") !== "1") throw new ApiRequestError("owner_only", 403);
       await delay(100);
-      return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn };
+      return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn, asked: mailAsked };
     },
     async setMailNotify(input) {
       need();
       await delay(150);
-      if ("on" in input) mailOn = input.on;
-      else mailReportsOn = input.reports_on;
-      return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn };
+      if (input.on !== undefined) mailOn = input.on;
+      if (input.reports_on !== undefined) mailReportsOn = input.reports_on;
+      mailAsked = true;
+      return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn, asked: true };
     },
     async notifyOverview(): Promise<NotifyOverview> {
       need();

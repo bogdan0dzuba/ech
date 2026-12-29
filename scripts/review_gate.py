@@ -51,6 +51,10 @@ BOTH = "обе"  # составная роль «документы»+«слом
 LEVELS = ("легкий", "средний", "полный")
 RANK = {name: i for i, name in enumerate(LEVELS)}
 APPROVED, CHANGES, INCOMPLETE = "APPROVED", "CHANGES REQUESTED", "INCOMPLETE"
+# Метки, по которым GitHub не запускает workflow по push (#801): попав в заголовок или текст squash-коммита, они оставили бы
+# main без CI, пересчета ворот и «Выката». skip-checks берется с начала любой строки, а не только из хвоста сообщения:
+# при squash сообщения коммитов склеиваются, и строка может оказаться хвостом.
+SKIP_CI = re.compile(r"\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks:[ \t]*true\b", re.IGNORECASE | re.MULTILINE)
 MAX_CARRY_DEPTH = 4
 MAX_CARRY_FILES = 100
 MAX_SAME_HEADS = 5  # прежних head, чье изменение сверяется с текущим (по три запроса к API на каждый)
@@ -100,6 +104,7 @@ SCREEN_SENSITIVE = frozenset({
     # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2), выбор репозитория приложения GitHub (решение 819), экран «Подключение блога» (docs/CONNECT-BLOG.md), отключение сайта владельцем (решение 917).
     # Полноту списка сверяет тест test_screens_with_mutating_api_are_full по той же логике, что команда §1.
     "repoaccess", "blogplace", "githubappconnect", "blogconnect", "siteoff",
+    "helpask",  # обращение клиента к нам письмом (Issue #560)
     # Telegram-канал клиента: код владения, согласие на публикации и отключение (Refs #817, #1127).
     "telegramaccess",
     # Добавление сайта клиента в Google: подтверждение аккаунта и код подтверждения (Issue #357).
@@ -117,7 +122,7 @@ SCREEN_SENSITIVE = frozenset({
     # старые записи WordPress: разрешение владельца; карточка правки с кнопками согласия и возврата (Issue #1590)
     "oldpostsconsent", "siteeditcard",
     # отказ от анонса статьи до отправки (решение 1288)
-    "announcements",
+    "announcements", "postcall", "draftedit",
     # сообщество ВКонтакте клиента: ключ сообщества, согласие на публикации и отключение (решение 1286)
     "vkaccess", "threadsaccess",
     # канал клиента в Дзене: адрес со слов владельца (Issue #1131)
@@ -126,6 +131,8 @@ SCREEN_SENSITIVE = frozenset({
     "planmonth",
     # способы входа (пароль, отвязка) и сеансы в настройках (решение 900)
     "loginmethodscard", "sessionscard", "startpage",
+    # вопрос о письмах на «Обзоре»: согласие клиента (Issue #626)
+    "mailquestion",
     # «О компании» с автозаполнением: подтверждение пишет анкету, автосохранение черновика (решение 935, пакет П3)
     "companyprofile", "usecompanydraft",
     # смена аккаунта в браузере (docs/ACCOUNT-SWITCH.md): переключение и выход из всех аккаунтов
@@ -480,6 +487,17 @@ def author_sessions(pr: dict, commits: list[dict]) -> set[str]:
     Упоминание чужой сессии в тексте без такой ссылки автором ее не делает."""
     texts = [pr.get("body") or ""] + [((c.get("commit") or {}).get("message") or "") for c in commits]
     return {s.lower() for t in texts for s in SESSION_URL.findall(t)}
+
+
+def skip_ci_places(pr: dict, commits: list[dict]) -> list[str]:
+    """Где стоит метка пропуска CI: заголовок PR и сообщения коммитов (из них GitHub собирает squash-коммит).
+    Описание PR в squash-коммит этого репозитория не входит и не смотрится."""
+    auto = pr.get("auto_merge") or {}  # свой заголовок или текст, заданный при включении автослияния
+    own = "%s\n%s" % (auto.get("commit_title") or "", auto.get("commit_message") or "")
+    places = ["заголовке PR"] if SKIP_CI.search(pr.get("title") or "") else []
+    places += ["тексте автослияния"] if SKIP_CI.search(own) else []
+    return places + ["коммите %s" % c["sha"][:7] for c in commits
+                     if SKIP_CI.search((c.get("commit") or {}).get("message") or "")]
 
 
 # ---------------------------------------------------------------- API
@@ -941,6 +959,11 @@ class Gate:
         negative = [r for r in ROLES if r in roles and roles[r].verdict == CHANGES]
         approved = {r: roles[r] for r in ROLES if r in roles and roles[r].verdict == APPROVED}
         lines.extend(self.notes)
+        skip = skip_ci_places(self.pr, self.commits)
+        if skip:
+            return Result("failure", "метка пропуска CI в %s" % ", ".join(skip[:3]), lines + [
+                "уберите метку из заголовка PR (затем пересчитайте ворота вручную); из сообщения коммита: переписать "
+                "коммит в новой ветке своего PR (REVIEW-TIERS §8)"])
         if negative:
             return Result("failure", "есть CHANGES REQUESTED: роль «%s»" % "», «".join(negative), lines)
         # Codex принимает не больше одной роли: на любом уровне хотя бы одну роль PR целиком смотрела сессия Claude

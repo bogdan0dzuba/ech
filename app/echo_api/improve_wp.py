@@ -228,11 +228,11 @@ def progress(db: Session, row: PageImprove, due: bool, deps: Deps) -> tuple[str,
 
 
 def replaced(db: Session, row: PageImprove) -> bool:
-    """После нас заголовок или описание этой записи меняли через «Править страницы»: числа уже не о нашей правке."""
+    """После нас заголовок, описание или текст записи меняли через «Править страницы»: числа уже не о нашей правке."""
     ours = _edit(db, row)
     return ours is not None and db.scalar(select(SiteEdit.id).where(
         SiteEdit.site_id == ours.site_id, SiteEdit.post_id == ours.post_id,
-        SiteEdit.field.in_(("title", "excerpt")), SiteEdit.applying_at > ours.applying_at,
+        SiteEdit.field.in_(("title", "excerpt", se.TEXT)), SiteEdit.applying_at > ours.applying_at,
         SiteEdit.status.in_(("verified", "rolled_back", "unknown", *se.ACTIVE_STATES))).limit(1)) is not None
 
 
@@ -316,5 +316,5 @@ def lost(db: Session, site_id) -> set:
 
 def clients():
     """Кому открыты старые записи: кнопкой или отметкой в плагине. Можно ли править сейчас, решает require_on."""
-    return select(SiteEditSetting.client_id).where(SiteEditSetting.old_version == se.OLD_VERSION).union(
+    return select(SiteEditSetting.client_id).where(SiteEditSetting.old_version.in_(se.AUTO_VERSIONS)).union(
         select(WpCredential.client_id).where(WpCredential.can_reconcile, WpCredential.status == "active"))

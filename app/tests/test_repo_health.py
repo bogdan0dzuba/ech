@@ -1,5 +1,7 @@
 """Суточная проверка доступов к репозиторию сайта и сверка установок приложения GitHub (Issue #824, решение 895 (1))."""
 import time
+from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select, text
@@ -58,7 +60,10 @@ def test_daily_recheck_flags_guarded_repo_and_tells_team(web, db, fake):  # noqa
     fake.gh.owner_id = OWNER  # репозиторий перенесли в аккаунт под охраной
     assert recheck(fake, notes) == {"needs_action": 1}
     assert app_row(db).status == "needs_action" and app_row(db).reason == "repo_not_allowed"
-    assert len(notes) == 1 and "%s: repo_not_allowed" % slug in notes[0] and "acme-web" not in notes[0]
+    cid = db.scalar(select(Client.id).where(Client.slug == slug))
+    assert len(notes) == 1 and "\nacme.example\n- Доступ не годится: repo_not_allowed.\n" in notes[0]
+    assert "/admin/clients/%s" % cid in notes[0] and "acme-web" not in notes[0]
+    assert "<h4>acme.example</h4><table" in notes[0].rich
     role = db.scalar(select(AuditLog.actor_role).where(AuditLog.action == "repo.check").order_by(AuditLog.id.desc()))
     assert role == "system"
     unlimit(db)
@@ -188,73 +193,80 @@ def test_scan_not_configured_and_list_failure(appenv, monkeypatch):  # noqa: F81
 def test_scan_out_of_time(appenv):  # noqa: F811
     f = FakeApp()
     notes = Notes()
-    counts = scan(f, notes, deadline=-1)
+    day = next(date(2026, 12, d) for d in range(1, 4) if date(2026, 12, d).toordinal() % 3 == INSTALL % 3)
+    counts = repo_health.scan_installations(app_gh.Gateway(transport=f.transport()), -1.0, notes, today=day)
     # Д1 приемки PR 1028: срок кончился раньше окна: сдвиг по дням его не догонит, это сбой с находкой
     assert counts == {"not_checked": 1, "scan_timeout": 1} and repo_health.failed({"app_scan_timeout": 1})
-    assert len(notes) == 1 and "не разобрано установок 1" in notes[0]
-    assert not repo_health.failed({"app_not_checked": 3})  # предел числа установок: окно сдвигается, не сбой
+    assert len(notes) == 1 and "из установок этого дня не разобрано 1" in notes[0]
+    assert not repo_health.failed({"app_not_checked": 3})  # не хватило времени на чужие корзины: не сбой
 
 
 class Many:
-    """Шлюз со многими установками: какие установки разобраны, по чтению состава."""
+    """Шлюз со многими установками на своих часах: `fits` штук помещаются в срок, дальше время кончилось."""
 
-    def __init__(self, n):
-        self.items = [app_gh.Installation(i, 5000 + i, False, False) for i in range(1, n + 1)]
-        self.read = []
+    def __init__(self, ids, fits, monkeypatch):
+        self.ids, self.fits, self.read = list(ids), fits, []
+        monkeypatch.setattr(repo_health, "time", SimpleNamespace(monotonic=lambda: float(len(self.read))))
 
     def installations(self):
-        return list(self.items)
+        return [app_gh.Installation(i, 5000 + i, False, False) for i in self.ids]
 
     def installation_repos(self, iid):
         self.read.append(iid)
         return []
 
-
-def test_installations_by_day_bucket_and_too_many_fails(appenv, monkeypatch):  # noqa: F811
-    """С1 приемки «сломай» PR 1028: сверх предела в прогон берется корзина installation_id % 3 == день % 3, она не
-    зависит от числа установок: каждая разбирается раз в 3 суток и при росте и уходе соседей."""
-    from datetime import date, timedelta
-
-    monkeypatch.setattr(repo_health, "MAX_INSTALLATIONS", 2)
-    day = date(2026, 12, 18)
-    gw = Many(5)  # корзины {3}, {1, 4}, {2, 5}
-    when = {}
-    for k in range(6):
-        if k == 3:
-            gw.items = gw.items[1:] + [app_gh.Installation(9, 5009, False, False)]  # ушла 1, пришла 9
-        gw.read.clear()
+    def night(self, k):
+        self.read.clear()
         notes = Notes()
-        counts = repo_health.scan_installations(gw, time.monotonic() + 60, notes, today=day + timedelta(days=k))
-        assert not repo_health.failed({"app_" + key: v for key, v in counts.items()}) and notes == []
-        assert counts["installations"] + counts["not_checked"] == len(gw.items)
-        for iid in gw.read:
-            when.setdefault(iid, []).append(k)
-    for iid in (2, 3, 4, 5):  # каждая ровно раз в 3 суток, сдвиг состава не мешает
-        assert len(when[iid]) == 2 and when[iid][1] - when[iid][0] == 3
-    assert len(when[9]) == 1
-    gw = Many(2)  # не больше предела: все за прогон, корзин нет
-    assert repo_health.scan_installations(gw, time.monotonic() + 60, Notes(), today=day) == {"installations": 2}
-    gw = Many(7)  # корзина {1, 4, 7} больше предела 2
-    notes = Notes()
-    days = [day + timedelta(days=k) for k in range(3)]
-    bad = [repo_health.scan_installations(gw, time.monotonic() + 60, notes, today=d) for d in days]
-    hit = [c for c in bad if c.get("too_many_installations")]
-    assert len(hit) == 1 and hit[0]["installations"] == 2 and hit[0]["not_checked"] == 5
-    assert repo_health.failed({"app_too_many_installations": 1})
-    assert len(notes) == 1 and "корзине дня 3 установок при пределе 2" in notes[0]
-    assert "Шаг команде" in notes[0] and "Configure" not in notes[0]  # С2: шаг у команды, не у владельца
+        counts = repo_health.scan_installations(self, self.fits - 0.5, notes, today=date(2026, 12, 18) + timedelta(k))
+        assert counts["installations"] == len(self.read) and counts["installations"] + counts["not_checked"] == len(
+            self.ids)
+        return set(self.read), counts, notes
 
 
-def test_scan_timeout_inside_bucket_names_rest_and_goes_to_team(appenv, monkeypatch):  # noqa: F811
-    from datetime import date
+def test_thousand_installations_fit_one_night(appenv, monkeypatch):  # noqa: F811
+    """Issue #1030: предела по числу нет, все установки 1000 клиентов сверяются каждую ночь: пропущенный прогон
+    догоняет следующий."""
+    gw = Many(range(1, 1001), 1000, monkeypatch)
+    seen, counts, notes = gw.night(0)
+    assert len(seen) == 1000 and counts == {"installations": 1000} and notes == []
+    # запас под 1000 клиентов: секунда с небольшим на установку, треть доступов за ночь при 2,7 секунды на доступ
+    assert repo_health.SCAN_LIMIT == 1200 and repo_health.RECHECK_LIMIT == 900
 
-    monkeypatch.setattr(repo_health, "MAX_INSTALLATIONS", 2)
-    gw = Many(5)
-    day = next(date(2026, 12, d) for d in range(1, 4) if date(2026, 12, d).toordinal() % 3 == 1)  # корзина {1, 4}
-    notes = Notes()
-    counts = repo_health.scan_installations(gw, time.monotonic() - 1, notes, today=day)
-    assert counts == {"scan_timeout": 1, "not_checked": 5}
-    assert len(notes) == 1 and "не разобрано установок 2" in notes[0] and "Configure" not in notes[0]
+
+def test_short_of_time_every_installation_still_in_three_days(appenv, monkeypatch):  # noqa: F811
+    """С1 приемки «сломай» PR 1028: времени меньше, чем на все: первой идет корзина дня installation_id % 3, она не
+    зависит от ухода и прихода соседей; остаток времени догоняет вчерашнюю корзину (пропущенный прогон)."""
+    gw = Many([1, 2, 3, 4, 5], 2, monkeypatch)
+    last = {}
+    for k in range(9):
+        if k == 3:
+            gw.ids = [2, 3, 4, 5, 9]
+        seen, counts, notes = gw.night(k)
+        assert notes == [] and "scan_timeout" not in counts
+        for iid in seen:
+            assert k - last.get(iid, k) <= 3
+            last[iid] = k
+    assert all(last[iid] >= 6 for iid in gw.ids)
+    gw = Many(range(1, 31), 20, monkeypatch)  # помещаются две корзины из трех, ночь 1 пропущена
+    today = (date(2026, 12, 18) + timedelta(2)).toordinal() % 3
+    assert gw.night(2)[0] == {i for i in gw.ids if i % 3 in (today, (today - 1) % 3)}  # своя корзина и ночи 1
+
+
+def test_overfull_bucket_alerts_and_rest_is_not_the_same(appenv, monkeypatch):  # noqa: F811
+    """Issue #1030, п. 2: корзина дня не помещается: сбой и оповещение команде, а не одни и те же первые каждый раз."""
+    gw = Many(range(3, 91, 3), 10, monkeypatch)  # все 30 установок в одной корзине
+    mine = [k for k in range(60) if (date(2026, 12, 18) + timedelta(k)).toordinal() % 3 == 0]
+    seen = set()
+    for k in mine:
+        got, counts, notes = gw.night(k)
+        assert counts == {"installations": 10, "not_checked": 20, "scan_timeout": 1}
+        assert repo_health.failed({"app_scan_timeout": 1})
+        assert len(notes) == 1 and "из установок этого дня не разобрано 20" in notes[0]
+        assert "Шаг команде" in notes[0] and "Configure" not in notes[0]  # С2: шаг у команды, не у владельца
+        seen |= got
+    assert seen == set(gw.ids)
+
 
 def test_run_prefixes_scan_counters(web, db, fake):  # noqa: F811
     connected(web, db, fake)
@@ -312,7 +324,7 @@ def test_token_health_main_runs_repo_health_and_reports_failure(monkeypatch, cap
 
     for mod in ("index_gate", "article_contribution", "article_reading", "fresh_numbers", "article_results",
                 "post_results", "google_metrics", "metrika_collect", "webmaster_collect", "metric_days",
-                "search_problems"):
+                "search_problems", "page_check"):
         monkeypatch.setattr("echo_api.%s.run" % mod, lambda *a, **k: Counter())
     monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))

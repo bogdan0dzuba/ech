@@ -1,5 +1,6 @@
 import type { AnalyticsPeriod, ArticlesContribution, ChartMarker, ContributionBlock, MetricBaseline, MetricDaySource, MetricPeriods } from "../../api/types";
 import { deltaView, type DeltaView } from "../../change";
+import { atLeast, hasUnnamed, UNNAMED_WHY } from "../../unnamed";
 import type { DayMarker } from "../../ui/DayChart";
 import { fmtDay, fmtValue, NO_DATA, periodNotes, WHY_BELOW, windowValue, type MetricKind, type System } from "../analyticsModel";
 import { needsConnectLink, reasonByCode } from "../siteHealthModel";
@@ -257,15 +258,17 @@ export function scopeTiles(c: ArticlesContribution, scope: Exclude<Scope, "site"
       const ok = b?.status === "ok";
       const site = ok ? (b!.site[d.key] ?? null) : null;
       const mine = ok ? (b!.values[d.key] ?? null) : null;
+      // Метрика назвала не все страницы: у статей «от N», у остальных страниц разность неизвестна
+      const named = !hasUnnamed(b!.unnamed, d.key);
       // статей больше итога сайта (снимки разных дат, сбой): это не ноль, а нет данных
-      const v = scope === "echo" ? mine : site !== null && mine !== null && site >= mine ? site - mine : null;
+      const v = scope === "echo" ? mine : named && site !== null && mine !== null && site >= mine ? site - mine : null;
       const share = ok ? (b!.share[d.key] ?? null) : null;
       // доля с сервера в процентах с одним знаком: у «остальных» 100 минус доля статей
       const part = share === null || v === null ? null : scope === "echo" ? share : Math.round((100 - share) * 10) / 10;
-      const shareText = part === null || site === null ? null : `${pct(part)} от ${fmtValue(site)} ${d.basis}`;
+      const shareText = part === null || site === null ? null : `${atLeast(pct(part), b!.unnamed, d.key)} от ${fmtValue(site)} ${d.basis}`;
       tiles.push({
-        id: `${src}:${d.key}`, label: d.label[scope], value: fmtValue(v), delta: null, foot: shareText ? `${origin}, ${shareText}` : origin,
-        warn: !ok ? WHY_BELOW : d.key === "leads" && b?.leads_reason ? (b.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : "нет данных") : b?.stale ? "данные устарели" : null,
+        id: `${src}:${d.key}`, label: d.label[scope], value: v === null ? fmtValue(v) : atLeast(fmtValue(v), b!.unnamed, d.key), delta: null, foot: shareText ? `${origin}, ${shareText}` : origin,
+        warn: !ok ? WHY_BELOW : d.key === "leads" && b?.leads_reason ? (b.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : "нет данных") : !named && v === null ? UNNAMED_WHY : b?.stale ? "данные устарели" : null,
         chartable: false, source: src, metric: d.key,
       });
     }

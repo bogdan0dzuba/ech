@@ -5,6 +5,7 @@ echo_api/source_limit.py: ступени и лимиты, источник (IPv4
 import asyncio
 import json
 import logging
+import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -13,8 +14,9 @@ from helpers import ORIGIN, sign_in
 from sqlalchemy import select, update
 
 from echo_api import source_limit as sl
+from echo_api.auth_service import hash_token
 from echo_api.main import app
-from echo_api.models import AppUser, Client
+from echo_api.models import AppUser, Client, UserSession
 from echo_api.source_limit import Counters, RateLimit, Sessions, session_cookie, source_key
 
 
@@ -448,6 +450,136 @@ def test_load_sessions_takes_only_live_sessions_with_their_own_term(client, db):
     assert load_sessions() == 2 and sl.sessions.kind(live) == "admin"
     sl.sessions.clear()
     assert load_sessions(limit=1) == 1  # не больше limit
+
+
+def test_load_sessions_with_a_limit_keeps_the_most_recently_seen(client, db):
+    from echo_api.auth_service import load_sessions
+    moment = datetime.now(timezone.utc)
+    sign_in(client)
+    # вставляем не по порядку, чтобы порядок строк в базе не совпал с порядком по last_seen_at
+    middle, _ = _session_rows(db, seen=moment + timedelta(minutes=2))
+    fresh, _ = _session_rows(db, seen=moment + timedelta(minutes=3))
+    stale, _ = _session_rows(db, seen=moment + timedelta(minutes=1))
+    sl.sessions.clear()
+    assert load_sessions(limit=1) == 1
+    assert [sl.sessions.kind(c) for c in (stale, middle, fresh)] == [None, None, "user"]
+    sl.sessions.clear()
+    cap, sl.sessions.cap = sl.sessions.cap, 3
+    try:
+        assert load_sessions() == 4
+        assert [sl.sessions.kind(c) for c in (stale, middle, fresh)] == ["user", "user", "user"]
+        sl.sessions.mark("new", user_id=None)  # набор полон (вход из sign_in уже вытеснен): уходит давняя
+        assert [sl.sessions.kind(c) for c in (stale, middle, fresh)] == [None, "user", "user"]
+    finally:
+        sl.sessions.cap = cap
+
+
+def test_one_person_keeps_only_their_latest_sessions_in_the_set():
+    clock = Clock()
+    known = Sessions(per_user=3, clock=clock)
+    known.mark("other", user_id=2)
+    for i in range(3):
+        known.mark("s%d" % i, user_id=1)
+    known.mark("s0", user_id=1)  # проверили снова: теперь давняя это s1
+    known.mark("s3", user_id=1)
+    assert [known.kind("s%d" % i) for i in range(4)] == ["user", None, "user", "user"]
+    assert known.kind("other") == "user"
+    for i in range(4):
+        known.mark("nobody%d" % i)  # без человека предел на человека не действует
+    assert [known.kind("nobody%d" % i) for i in range(4)] == ["user"] * 4
+    known.forget_user(1)
+    assert [known.kind("s%d" % i) for i in range(4)] == [None] * 4 and known.kind("other") == "user"
+
+
+def test_load_sessions_takes_at_most_the_latest_per_person(client, db, monkeypatch):
+    from echo_api.auth_service import load_sessions
+    monkeypatch.setattr(sl.sessions, "per_user", 2)
+    moment = datetime.now(timezone.utc)
+    sign_in(client)
+    mine = [_session_rows(db, seen=moment + timedelta(minutes=i))[0] for i in (2, 3, 1)]
+    expired, _ = _session_rows(db, seen=moment + timedelta(minutes=9), expires=moment - timedelta(seconds=5))
+    other = AppUser(email="other@example.com", display_name="Другой", platform_role="client")
+    db.add(other)
+    db.commit()
+    theirs = "theirs"
+    db.add(UserSession(user_id=other.id, token_hash=hash_token(theirs), created_at=moment,
+                       last_seen_at=moment - timedelta(days=1), expires_at=moment + timedelta(days=1)))
+    db.commit()
+    sl.sessions.clear()
+    assert load_sessions() == 3  # две свежие одного и одна другого; просроченная место не занимает
+    assert [sl.sessions.kind(c) for c in mine] == ["user", "user", None]
+    assert sl.sessions.kind(theirs) == "user" and sl.sessions.kind(expired) is None
+
+
+def test_sessions_closed_during_a_load_do_not_come_back_and_fresh_marks_win():
+    known = Sessions(per_user=2)
+    rows = [(Sessions._key(raw), False, uid, 100.0) for raw, uid in (("a", 1), ("b", 2), ("c", 3), ("d", 4), ("e", 4))]
+    with known.loading():
+        known.forget("a")
+        known.forget_user(2)
+        known.forget_hash(Sessions._key("c"))
+        known.mark("f", user_id=4)  # вошел, пока шло чтение базы
+        known.load(rows)
+    assert [known.kind(c) for c in "abcdef"] == [None, None, None, "user", None, "user"]
+    known.forget("d")
+    with known.loading():
+        known.load([(Sessions._key("d"), False, 4, 100.0)])  # прежнее окно загрузки закрыто и забыто
+    assert known.kind("d") == "user"
+
+
+def test_logout_between_the_read_and_the_insert_of_a_load_stays_logged_out(client, db, monkeypatch):
+    from echo_api import auth_service
+    sign_in(client)
+    cookie = client.cookies.get("echo_session")
+    sl.sessions.clear()
+    real = sl.sessions.load
+
+    def logout_first(rows):
+        sl.sessions.forget(cookie)
+        real(rows)
+
+    monkeypatch.setattr(sl.sessions, "load", logout_first)
+    auth_service.load_sessions()
+    assert sl.sessions.kind(cookie) is None
+
+
+def test_lifespan_repeats_the_load_until_the_base_answers(client, db, monkeypatch):
+    from echo_api import auth_service, main
+    sign_in(client)
+    cookie = client.cookies.get("echo_session")
+    sl.sessions.clear()
+    calls, done = [], threading.Event()
+
+    def flaky():
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("база недоступна")
+        loaded = auth_service.load_sessions()
+        done.set()
+        return loaded
+
+    monkeypatch.setattr(main, "load_sessions", flaky)
+    monkeypatch.setattr(main, "SESSIONS_RETRY_FIRST", 0.01)
+    with TestClient(app):
+        assert done.wait(10)
+        assert sl.sessions.kind(cookie) == "user"
+    assert len(calls) == 3
+
+
+def test_stop_of_the_service_cancels_the_waiting_repeat(monkeypatch):
+    from echo_api import main
+
+    def broken():
+        raise RuntimeError("база недоступна")
+
+    monkeypatch.setattr(main, "load_sessions", broken)
+
+    async def run():
+        async with main.lifespan(app):
+            pass
+        return [t.get_coro().__name__ for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+
+    assert "_retry_known_sessions" not in asyncio.run(run())  # повтор не переживает остановку службы
 
 
 def test_flood_of_forged_cookies_costs_no_base_and_keeps_priority_of_a_live_session(client, db, monkeypatch):

@@ -9,7 +9,7 @@
    пропускается), временный сбой GitHub статус не меняет, постоянная причина (отозван ключ, удалено приложение,
    репозиторий перенесен или стал репозиторием продукта Echo AI) переводит доступ в `needs_action`. Без суточной
    проверки это было видно только при проходе публикатора, кнопке или предложении формата. Команде уходит одно
-   оповещение со slug и кодом причины (без имен репозиториев).
+   оповещение с сайтом, кодом причины и ссылкой на клиента (без имен репозиториев).
 2. **Состав установок приложения.** Сервер не может отклонить или изменить установку на GitHub, поэтому раз в сутки
    ключом приложения читает все установки (`GET /app/installations`) и состав каждой (`GET /installation/repositories`,
    ключ только с правом metadata, без содержимого): установка «All repositories» на аккаунте под охраной или
@@ -21,6 +21,7 @@
 
 Итог в строку «итог сверки репозиториев» `echo-ctl token-health-run`: только коды и числа.
 """
+import hashlib
 import logging
 import time
 from collections import Counter
@@ -28,25 +29,24 @@ from datetime import date, timedelta
 
 from sqlalchemy import func, select, true
 
-from echo_api import alerts, crypto, gh_guard, repo_access, repo_reach, service_hold
+from echo_api import alert_sites, alerts, crypto, gh_guard, repo_access, repo_reach, service_hold
 from echo_api import github_app as app_gh
 from echo_api.models import Client, RepoAccess
 
 log = logging.getLogger("echo.repo_health")
 
-# сроки берутся из общего срока сборщиков чисел echo-token-health (METRICS_DEADLINE от начала прогона), поэтому малые
-RECHECK_LIMIT = 120  # секунд на проверку доступов всех клиентов за прогон (одна проверка до 25 секунд)
-SCAN_LIMIT = 60  # секунд на сверку установок
+# сроки берутся из общего срока сборщиков чисел echo-token-health (METRICS_DEADLINE, 8 часов от начала прогона); размер
+# под 1000 клиентов по оценке, без замера на GitHub: установке около секунды, доступу до 2,7 секунды (треть за ночь)
+RECHECK_LIMIT = 900  # секунд на проверку доступов всех клиентов за прогон (одна проверка до 25 секунд)
+SCAN_LIMIT = 1200  # секунд на сверку установок (на одну два обращения к GitHub)
 REACH_LIMIT = 120  # секунд, пока берем новых клиентов на проверку «дойдет ли правка до сайта» (один до 3 минут)
-MAX_INSTALLATIONS = 200  # установок за прогон; больше: корзины по номеру установки, каждая раз в STALE_DAYS суток
 # доступ, не проверенный дольше этого срока (а при росте числа клиентов проверка за прогон идет не по всем: обход по
 # кругу от самых давних), значит, что предела RECHECK_LIMIT не хватает (Issue #1023)
 STALE_DAYS = 3
 # ошибки, после которых прогон считается неудачным (код 1 у echo-token-health). not_checked (не хватило времени
-# прогона) сам по себе не сбой: обход по кругу, сбой это stale (доступ не проверялся дольше STALE_DAYS), корзина дня
-# больше MAX_INSTALLATIONS (too_many_installations) или корзина не успела за SCAN_LIMIT (scan_timeout)
-BAD = ("key_unavailable", "error", "client_failed", "alert_failed", "scan_failed", "stale",
-       "too_many_installations", "scan_timeout")
+# прогона) сам по себе не сбой: обход по кругу, сбой это stale (доступ не проверялся дольше STALE_DAYS) или корзина дня
+# не успела за SCAN_LIMIT (scan_timeout)
+BAD = ("key_unavailable", "error", "client_failed", "alert_failed", "scan_failed", "stale", "scan_timeout")
 
 STEP = ("GitHub, Settings, Applications, Echo-AI-clients, Configure: «Only select repositories» и только репозиторий "
         "статей")
@@ -64,7 +64,7 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
                           .where(RepoAccess.status == "active",
                                  service_hold.not_held(RepoAccess.client_id, service_hold.FULL))
                           .order_by(RepoAccess.checked_at.asc().nulls_first())).all()
-    broken: list[str] = []
+    broken: list[tuple] = []  # (клиент, код причины)
     tried: list = []  # клиенты, которых этот прогон пробовал проверить (в том числе с отказом без отметки времени)
     for n, (client_id, slug) in enumerate(rows):
         if time.monotonic() > deadline:
@@ -78,7 +78,7 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
                 code = {"rate_limited": "recent", "not_connected": "gone", "busy": "busy"}.get(e.code, e.code)
                 counts[code] += 1
                 if code == "reconnect_needed":
-                    broken.append("%s: %s" % (slug, code))
+                    broken.append((client_id, code))
                 continue
             except crypto.KeyUnavailable:
                 counts["key_unavailable"] += 1
@@ -92,12 +92,10 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
                 counts["transient"] += 1
             elif row.status == "needs_action":
                 counts["needs_action"] += 1
-                broken.append("%s: %s" % (slug, row.reason))
+                broken.append((client_id, row.reason))
             else:
                 counts["ok"] += 1
-    if broken and not notify("Echo AI, суточная проверка доступов к репозиторию сайта: доступ не годится у %d "
-                             "клиентов (%s). Клиент видит причину на экране «Подключение блога»; статьи в "
-                             "репозиторий не уходят." % (len(broken), "; ".join(broken[:20]))):
+    if broken and not _tell_broken(factory, notify, broken):
         counts["alert_failed"] += 1
     if counts["not_checked"]:
         with factory() as db:
@@ -117,16 +115,38 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
     return counts
 
 
+def _tell_broken(factory, notify, broken: list[tuple]) -> bool:
+    with factory() as db:
+        sites = alert_sites.site_names(db, [client_id for client_id, _ in broken])
+    cards = [alert_sites.Card(client_id, sites[client_id], [("Доступ не годится", code)])
+             for client_id, code in broken]
+    intro = ("Доступ не годится у %d клиентов. Клиент видит причину на экране «Подключение блога»; статьи в "
+             "репозиторий не уходят." % len(broken),)
+    return all([notify(message) for message in alert_sites.listing(
+        "Echo AI, суточная проверка доступов к репозиторию сайта", ("Что случилось", "Причина"), cards,
+        intro=intro, line=lambda row: "- %s: %s." % row)])
+
+
+def _scan_order(items: list, day: int) -> tuple[list, int]:
+    """Порядок сверки на случай, если времени не хватит на все: первой корзина дня (`installation_id % STALE_DAYS ==
+    номер дня % STALE_DAYS`), за ней вчерашняя (догоняет пропущенный прогон), потом остальные. Корзина установки не
+    зависит от их числа, порядка и ухода соседей. Внутри корзины порядок каждый день другой: если и она не
+    помещается, остаток не один и тот же. Возвращает (порядок, размер корзины дня)."""
+    def key(inst):
+        shuffle = hashlib.sha256(b"%d:%d" % (day, inst.installation_id)).digest()
+        return (day - inst.installation_id) % STALE_DAYS, shuffle
+    return sorted(items, key=key), sum(1 for i in items if (day - i.installation_id) % STALE_DAYS == 0)
+
+
 def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.send,
                        today: date | None = None) -> Counter:
     """Сверка состава установок (п. 2). Счетчики: installations, guarded (на аккаунтах под охраной), whole_guarded
     (там «All repositories»), outside (репозиториев вне правил gh_guard), suspended, gone (удалена во время прогона),
     not_configured (у сервера нет ключа приложения: сверка не нужна), scan_failed, not_checked (не разобраны в этот
-    прогон; не сбой сам по себе), too_many_installations (корзина дня больше MAX_INSTALLATIONS), scan_timeout
-    (SCAN_LIMIT кончился раньше корзины). Установок больше MAX_INSTALLATIONS: в прогон берется корзина дня,
-    `installation_id % STALE_DAYS == номер дня % STALE_DAYS`: корзина установки не зависит от их числа, порядка и
-    ухода соседей, поэтому каждая разбирается раз в STALE_DAYS суток. Две последние находки уходят команде отдельным
-    оповещением (шаг поднять предел), владельцу установки делать нечего."""
+    прогон; не сбой сам по себе), scan_timeout (SCAN_LIMIT кончился раньше корзины дня). Каждый прогон берет все
+    установки; не хватило времени: порядок `_scan_order`, и каждая разбирается не реже раза в STALE_DAYS суток, пока
+    корзина дня успевает. Не успевает: отдельное оповещение команде (шаг поднять предел), владельцу установки делать
+    нечего."""
     counts: Counter = Counter()
     if not app_gh.configured():
         counts["not_configured"] += 1
@@ -142,23 +162,14 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
         return counts
     guarded = gh_guard.guarded_accounts()
     findings: list[str] = []
-    lag: list[str] = []  # отставание самой сверки: шаг у команды, не у владельца установки
-    if len(items) > MAX_INSTALLATIONS:
-        day = (today or date.today()).toordinal() % STALE_DAYS
-        bucket = [i for i in items if i.installation_id % STALE_DAYS == day]
-        counts["not_checked"] += len(items) - len(bucket)  # их корзины в другие сутки
-        items = bucket
-        if len(items) > MAX_INSTALLATIONS:
-            counts["too_many_installations"] += 1
-            counts["not_checked"] += len(items) - MAX_INSTALLATIONS
-            lag.append("в корзине дня %d установок при пределе %d за прогон: поднимите MAX_INSTALLATIONS"
-                       % (len(items), MAX_INSTALLATIONS))
-            items = items[:MAX_INSTALLATIONS]
+    lag = ""  # отставание самой сверки: шаг у команды, не у владельца установки
+    items, due = _scan_order(items, (today or date.today()).toordinal())
     for n, inst in enumerate(items):
         if time.monotonic() > deadline:
-            counts["scan_timeout"] += 1
             counts["not_checked"] += len(items) - n
-            lag.append("не хватило времени (SCAN_LIMIT): не разобрано установок %d" % (len(items) - n))
+            if n < due:
+                counts["scan_timeout"] += 1
+                lag = "не хватило времени (SCAN_LIMIT): из установок этого дня не разобрано %d" % (due - n)
             break
         counts["installations"] += 1
         on_guarded = inst.account_id in guarded
@@ -193,7 +204,7 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
                                "приложения." % ("; ".join(findings[:10]), STEP)):
         counts["alert_failed"] += 1
     if lag and not notify("Echo AI, сверка установок приложения GitHub не успевает: %s. Шаг команде: поднять предел в "
-                          "echo_api/repo_health.py; владельцам установок делать ничего не нужно." % "; ".join(lag)):
+                          "echo_api/repo_health.py; владельцам установок делать ничего не нужно." % lag):
         counts["alert_failed"] += 1
     return counts
 

@@ -38,7 +38,7 @@ const QUEUE_STOP: Record<string, string> = {
   auto_blocked: "Статья принята, но ее выпуск сейчас не разрешен",
   baseline_missing: "Нет исходного среза сайта, без него статья не выйдет",
   baseline_unsealed: "Исходный срез сайта не зафиксирован, без него статья не выйдет",
-  index_share_hold: "Новые статьи ждут: доля страниц в индексе Google ниже порога или пока неизвестна",
+  index_share_hold: "Новые статьи ждут: Google берет мало страниц или последних статей, или свежей проверки нет",
   limit_zero: "Дневной предел публикаций равен нулю",
   work_access: "Публикация остановлена: нет допуска к работе",
   restore_hold: "Статьи готовы, публикации остановлены после восстановления базы",
@@ -126,7 +126,9 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
       ? { text: "Публикации на паузе", action: { label: "Снять паузу", to: "/settings#publishing" } }
       : { text: who === "team" ? "Публикации приостановила команда Echo AI" : "Публикации приостановил другой владелец сайта", action: inAdmin(me, "clients", "Карточка клиента", card) },
     // блог заведен: запись домена видит и клиент по своей ссылке
-    publish_action_required: () => reason === "dns_pending" ? { text: "Добавьте запись домена для блога", action: { label: "Показать запись", to: BLOG } } : ({ text: "Некуда публиковать статьи", action: { label: "Подключить блог", to: BLOG } }),
+    publish_action_required: () => reason === "format_confirm" ? { text: "Подтвердите формат статей", action: { label: "Открыть", to: BLOG } }
+      : reason === "format_article" ? { text: "Нужна одна статья на сайте", action: { label: "Что осталось", to: BLOG } }
+      : reason === "dns_pending" ? { text: "Добавьте запись домена для блога", action: { label: "Показать запись", to: BLOG } } : ({ text: "Некуда публиковать статьи", action: { label: "Подключить блог", to: BLOG } }),
     publish_error: () => ({ text: "Подключение блога нужно исправить", action: { label: "Исправить", to: BLOG } }),
     wait_helper: () => ({ text: "Ждем настройку блога на сайте", action: { label: "Что осталось", to: BLOG } }),
     wait_merge: () => ({ text: staff ? "Статья отправлена, ждем сборку на сайте клиента" : "Статья отправлена на ваш сайт и ждет сборки", action: { label: "Открыть статьи", to: "/articles" } }),

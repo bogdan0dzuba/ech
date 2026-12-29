@@ -46,6 +46,9 @@ const GATE_REASON: Record<string, string> = {
 /** Что значит запрет: одинаково при первом включении и у кнопки, когда проверка уже идет. */
 const HOLD_MEANS = "С запретом статьи стоят и тогда, когда доля неизвестна: до первой полной проверки, без доступа к Google или карте сайта. Оплаченные статьи не сгорают, переносятся на следующий месяц. Снять запрет можно в любой день.";
 
+/** Второе правило системы (docs/PAGE-WATCH.md, раздел 3): последние статьи. Первое, доля страниц, названо рядом. */
+const RECENT_RULE = "Google не взял больше половины из 10 последних статей, вышедших не меньше 14 дней назад";
+
 const watchError = (e: unknown) => (e instanceof ApiRequestError && (e.code === "not_in_queue" ? "Этой страницы уже нет в списке. Обновите экран." : NOT_READY[e.code] ?? TRIAL_ERROR[e.code])) || errorText(e);
 const runError = (code: string, known: boolean) => (code.startsWith("sitemap_") ? `карта сайта не прочиталась${known ? ", список адресов прежний" : ""}` : RUN_ERROR[code] ?? "проверка прервалась, продолжим завтра");
 const path = (url: string) => { try { return decodeURI(url.replace(/^https?:\/\/[^/]+/i, "")) || "/"; } catch { return url; } };
@@ -122,6 +125,8 @@ function Decided({ items, decide }: { items: PageTaskDone[]; decide: ((t: PageTa
   );
 }
 
+const ENGINES: Record<SearchProblem["engine"], string> = { google: "Google", yandex: "Яндекс", site: "Наша проверка" };
+
 /** Причины, по которым страниц нет в поиске: то, о чем Google и Яндекс пишут письма, но найденное раньше письма. */
 export function Problems({ items }: { items: SearchProblem[] }) {
   if (!items.length) return null;
@@ -131,7 +136,7 @@ export function Problems({ items }: { items: SearchProblem[] }) {
       <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
         {items.map((p) => (
           <li key={p.engine + p.code} data-problem={p.code}>
-            <b>{p.engine === "google" ? "Google" : "Яндекс"}: {p.title}</b>{p.pages !== null && `, страниц: ${fmtValue(p.pages)}`}
+            <b>{ENGINES[p.engine]}: {p.title}</b>{p.pages !== null && `, страниц: ${fmtValue(p.pages)}`}
             <div>{p.text}</div>
             {p.since && <div className="muted">Нашли {fmtDate(p.since)}{p.seen && fmtDate(p.seen) !== fmtDate(p.since) && `, данные на ${fmtDate(p.seen)}`}</div>}
           </li>
@@ -174,12 +179,13 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
   const save = (enabled: boolean | undefined, hold_new: boolean) => run(() => api.savePageWatch({ enabled, hold_new }));
   const failure = problem && <p className="small" role="alert">{problem}</p>;
 
+  const recent = w.gate.by.includes("recent");
   if (!w.enabled) {
     return (
       <>
         <Problems items={w.problems} />
         <p className="small">Раз в сутки спрашиваем у Google про каждый адрес карты сайта, есть ли он в поиске, и собираем список страниц, которые стоит переделать, слить или исправить.</p>
-        {w.gate.hold_new && <p className="small" data-role="hold">Новые статьи не выходят: проверка страниц выключена, доля в индексе неизвестна. {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(undefined, false)}>Снять запрет</button>}</p>}
+        {w.gate.hold_new && <p className="small" data-role="hold">Новые статьи не выходят: {recent ? `${RECENT_RULE}. ${w.starts_itself ? "Сейчас проверка страниц выключена: когда включится, решим заново." : "Проверка страниц выключена, поэтому сам выпуск не возобновится."}` : "проверка страниц выключена, доля в индексе неизвестна."} {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(undefined, false)}>Снять запрет</button>}</p>}
         {w.not_ready ? (
           <p className="small">{NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>
         ) : w.starts_itself ? (
@@ -187,7 +193,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
         ) : owner ? (
           <>
             <p className="small muted">Для этого Echo AI будет хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем вместе с проверкой ссылок.</p>
-            <p className="small" data-role="auto-hold">С проверкой Echo AI сам остановит новые статьи, если в индексе Google меньше {w.gate.min_share}% страниц и хотя бы 50 Google не прочитал или не взял. Возобновит тоже сам, когда доля дойдет до {w.gate.min_share}%, а вы можете сделать это в любой день. Галочка ниже строже.</p>
+            <p className="small" data-role="auto-hold">С проверкой Echo AI сам остановит новые статьи, если в индексе Google меньше {w.gate.min_share}% страниц и хотя бы 50 Google не прочитал или не взял, или если {RECENT_RULE}. Возобновит тоже сам, когда доля дойдет до {w.gate.min_share}%, а последние статьи Google возьмет. Вы можете сделать это в любой день. Галочка ниже строже.</p>
             <label className="row small" style={{ gap: 8 }}><input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} />Не выпускать новые статьи, пока в индексе Google меньше {w.gate.min_share}% страниц</label>
             <p className="small muted">{HOLD_MEANS}</p>
             <div><button type="button" className="btn primary" disabled={busy} onClick={() => save(true, hold)}>Включить проверку</button></div>
@@ -217,11 +223,11 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
       <p className="small" data-role="hold">
         {w.gate.hold_new
           ? w.gate.blocked
-            ? <><Badge tone="warn">Новые статьи не выходят</Badge> Нужно {w.gate.min_share}% страниц в индексе Google: {GATE_REASON[w.gate.reason ?? ""] ?? "свежей проверки нет"}. {w.gate.auto === "held" && "Echo AI остановил выпуск сам: Google не читает или не берет уже вышедшие страницы, сначала чиним их. "}Вышедшие статьи и ручная публикация не затронуты.</>
+            ? <><Badge tone="warn">Новые статьи не выходят</Badge> {!(recent && w.gate.by.length === 1) && <>Нужно {w.gate.min_share}% страниц в индексе Google: {GATE_REASON[w.gate.reason ?? ""] ?? "свежей проверки нет"}. </>}{recent && <>Echo AI остановил выпуск сам: {RECENT_RULE}{w.gate.stuck !== null && ` (сейчас не взято: ${fmtValue(w.gate.stuck)})`}. Возобновит, когда вне индекса останется не больше 4 из них. </>}{w.gate.by.includes("share") && "Echo AI остановил выпуск сам: Google не читает или не берет уже вышедшие страницы, сначала чиним их. "}Вышедшие статьи и ручная публикация не затронуты.</>
             : <><Badge tone="ok">Новые статьи выходят</Badge> В индексе Google не меньше {w.gate.min_share}% страниц. Опустится ниже: выпуск остановится сам.</>
           : w.gate.auto === "released"
-            ? <>Запрет новых статей сняли вручную. Сам он вернется, только если доля дойдет до {w.gate.min_share}% и снова опустится.</>
-            : <>Запрета новых статей нет. Поставим его сами, если в индексе Google меньше {w.gate.min_share}% страниц и хотя бы 50 Google не прочитал или не взял.</>}
+            ? <>Запрет новых статей сняли вручную. Сам он вернется, только если Google сначала возьмет достаточно страниц и последних статей, а потом снова перестанет.</>
+            : <>Запрета новых статей нет. Поставим его сами, если в индексе Google меньше {w.gate.min_share}% страниц и хотя бы 50 Google не прочитал или не взял, или если {RECENT_RULE}.</>}
       </p>
       <Problems items={w.problems} />
       {w.cycle && <PageCycleBlock cycle={w.cycle} />}

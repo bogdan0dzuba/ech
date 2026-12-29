@@ -1,57 +1,63 @@
-"""Причины, по которым страницы сайта не попадают в поиск Google и Яндекса: одна память на оба поиска и сообщение
-команде о новой причине (Issue #355, #973).
+"""Причины, по которым страницы сайта не попадают в поиск Google и Яндекса: одна память на оба поиска и нашу проверку и
+сообщение команде о новой причине (Issue #355, #973, #1768).
 
 Писем «новая причина, по которой страницы не индексируются» и сводного отчета об индексировании Search Console API не
 отдает. Те же причины собираем сами и раньше письма:
 - Google: состояние каждого адреса карты сайта (page_watch, URL Inspection). Пишет google_step в той же транзакции,
   что и итог прохода;
 - Яндекс: снимок Вебмастера (wm_snapshot), который сборщик и так обновляет раз в сутки: проблемы сайта (diagnostics) и
-  страницы, исключенные из поиска, с причиной (events). Пишет yandex_step, новых запросов к Яндексу нет.
+  страницы, исключенные из поиска, с причиной (events). Пишет yandex_step, новых запросов к Яндексу нет;
+- наша проверка: порция страниц карты сайта раз в сутки (page_check). Она видит поломку раньше обоих поисков.
 
 Строка search_problem это причина, а не страница. Закрывается, только когда данные доказывают, что ее больше нет:
 все адреса проверены за последние дни (Google) или снимок свежий и полный (Яндекс). Молчание сервиса ничего не
 закрывает. Вернулась позже RETURN: новая причина.
 
 run раз в сутки последним шагом token_health шлет команде одно сообщение на причину; снова, только если страниц стало
-вдвое больше и хотя бы на GROWTH_MIN (у Google от первого числа по всей карте: пока карта проверена не вся, число растет
-само). Сообщение не ушло: повтор в следующий проход. Причину Google называем только у
-своих проектов: Telegram посторонний, а данные Google клиентов политика третьим лицам не отдает
-(site/lib/google-policy.mjs). По клиенту пишем, что в кабинете новая находка, без слов Google. Вид: таблица на каждый
-сайт, под ней ссылка на этого клиента (слова Кати 28.12.2026).
+вдвое больше и хотя бы на GROWTH_MIN (у Google от первого числа по всей карте: пока карта проверена не вся, число
+растет само; у нашей проверки от числа прошлого прохода: она дочитывает карту по частям). Причину Google, о которой уже
+сказала наша проверка, вторым сообщением не повторяем, если страниц не стало заметно больше (_told_by). Сообщение не
+ушло: повтор в следующий проход. Причину Google называем только у своих проектов: Telegram посторонний, а данные Google
+клиентов политика третьим лицам не отдает (site/lib/google-policy.mjs). По клиенту пишем, что в кабинете новая находка,
+без слов Google. Вид: таблица на каждый сайт, под ней ссылка на этого клиента (слова Кати 28.12.2026).
+
+Там же первой строкой говорим, что новые статьи остановлены, потому что Google не берет последние (page_watch_recent):
+один раз на остановку, у клиента без причины.
 """
 import logging
 import time
-import urllib.parse
-import uuid
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from echo_api import (
+    alert_sites,
     alerts,
     client_overview,
     domain_moves,
     hidden_projects,
     page_merge,
+    page_watch_recent,
     service_hold,
     tg_format,
     wm_texts,
 )
+from echo_api.alert_sites import site_name
 from echo_api.collect_run import run_lock
-from echo_api.config import get_settings
-from echo_api.domain_names import display_domain
 from echo_api.models import Client, PageMergeItem, PageWatch, PageWatchPage, SearchProblem, Site, WmSnapshot, now
 from echo_api.publishing.page_links import page_id
 from echo_api.wm_details import when
+from echo_api.yandex_api import host_of
 
 log = logging.getLogger("echo_api.search_problems")
 
 LOCK_KEY = 355_000_973
-GOOGLE, YANDEX = "google", "yandex"
+GOOGLE, YANDEX, SITE = "google", "yandex", "site"
+ENGINE_NAMES = {GOOGLE: "Google", YANDEX: "Яндекс", SITE: "Наша проверка"}
 FRESH = timedelta(days=3)  # снимок Вебмастера суточный; старше: не открывает и не закрывает
 EVENTS_WINDOW = timedelta(days=90)  # исключения старше не показываем: сайт с тех пор мог измениться
 RETURN = timedelta(days=7)  # закрытая причина вернулась раньше: та же, позже: новая
@@ -96,6 +102,13 @@ NEXT = {
     REMOVED + "NO_INDEX": "Если запрет уже снят, ждем повторного обхода. Если стоит на нужной странице, снять",
     REMOVED + "ROBOTS_URL_ERROR": _OPEN_ROBOTS, REMOVED + "ROBOTS_HOST_ERROR": _OPEN_ROBOTS,
 }
+NEXT_SITE = {
+    "noindex": "Снять запрет индексации или убрать адрес из карты сайта",
+    "blocked": "Открыть страницу в robots.txt, проверить ответ сервера",
+    "canonical": "Исправить канонический адрес или убрать страницу из карты сайта",
+    "sitemap": "Добавить карту сайта и указать ее в robots.txt",
+    "unreachable": "Проверить, открывается ли сайт. Если нет, к хостингу",
+}
 MESSAGES_MAX = 3
 
 GOOGLE_TEXTS = {
@@ -116,6 +129,22 @@ GOOGLE_TEXTS = {
                     "сайта. Новая страница может ждать несколько недель."),
     "crawled_not_indexed": ("Google прочитал страницу, но в поиск не взял",
                             "Обычно страница слабая или похожа на другую: ее стоит переделать или объединить."),
+}
+
+SITE_TEXTS = {
+    "noindex": GOOGLE_TEXTS["noindex"],
+    "redirect": GOOGLE_TEXTS["redirect"],
+    "not_found": GOOGLE_TEXTS["not_found"],
+    "blocked": ("Страница закрыта в robots.txt или отвечает ошибкой",
+                "Адрес стоит в карте сайта, но поисковик его не откроет. Проверьте robots.txt и ответ сервера."),
+    "canonical": ("Страница называет главным другой адрес",
+                  "В карте сайта стоит один адрес, а канонический на странице другой. В поиск попадет только главный: "
+                  "исправьте канонический адрес или уберите страницу из карты сайта."),
+    "sitemap": ("Карта сайта не открывается",
+                "По ней поисковики узнают о новых страницах. Добавьте sitemap.xml и укажите его в robots.txt."),
+    "unreachable": ("Сайт не отвечает",
+                    "Два дня подряд сайт или его robots.txt не открылся. Проверьте сайт, домен, сертификат и хостинг: "
+                    "пока он молчит, поисковики убирают страницы."),
 }
 
 
@@ -209,15 +238,16 @@ def _removed(db: Session, site_id, events: WmSnapshot, at: datetime) -> dict:
 
 def words(engine: str, code: str) -> tuple[str, str]:
     """Название причины и что с ней делать."""
-    if engine == GOOGLE:
-        return GOOGLE_TEXTS[code]
+    if engine != YANDEX:
+        return (GOOGLE_TEXTS if engine == GOOGLE else SITE_TEXTS)[code]
     said = wm_texts.reason(code[len(REMOVED):]) if code.startswith(REMOVED) else wm_texts.problem(code)
     return said["title"], said["text"]
 
 
 def _open(db: Session, client_id, site: Site | None) -> list[SearchProblem]:
-    """Открытые причины нынешних сайтов Search Console и Вебмастера."""
-    subject = {GOOGLE: site.gsc_site_url, YANDEX: site.webmaster_host_id} if site is not None else {}
+    """Открытые причины нынешних сайтов Search Console и Вебмастера и нынешнего адреса сайта."""
+    subject = {GOOGLE: site.gsc_site_url, YANDEX: site.webmaster_host_id,
+               SITE: host_of(site.url)} if site is not None else {}
     rows = db.scalars(select(SearchProblem).where(SearchProblem.client_id == client_id,
                                                   SearchProblem.resolved_at.is_(None))).all()
     return sorted((r for r in rows if r.subject == subject.get(r.engine)),
@@ -235,25 +265,39 @@ def view(db: Session, client_id, site: Site | None) -> list[dict]:
 
 # ---------- сообщение команде ----------
 
+def _grown(pages: int, was: int) -> bool:
+    return pages >= was * GROWTH and pages >= was + GROWTH_MIN
+
+
 def due(row: SearchProblem, total: int | None) -> bool:
     """alerted_pages пусто: сравнивать рост пока не с чем (_baseline)."""
     if row.alerted_at is not None:
-        return bool(row.pages and row.alerted_pages and row.pages >= row.alerted_pages * GROWTH
-                    and row.pages >= row.alerted_pages + GROWTH_MIN)
+        return bool(row.pages and row.alerted_pages and _grown(row.pages, row.alerted_pages))
     if row.engine == GOOGLE and row.code in WAITING:
         return (row.pages or 0) >= WAITING_MIN and (row.pages or 0) * WAITING_SHARE >= (total or 0)
     return True
+
+
+def _stopped(internal: bool, stuck: int) -> tuple[str, str, str]:
+    """Строка об остановке выпуска по последним статьям. stuck 0: с тех пор состояния стерли или Google взял часть
+    статей, числа не называем."""
+    if not internal:
+        return "Новые статьи остановлены", NO_COUNT, "Причину видит в кабинете тот, кто ведет сайт"
+    return ("Новые статьи остановлены: Google не взял больше половины из %d последних" % page_watch_recent.ARTICLES,
+            str(stuck) if stuck else NO_COUNT,
+            "Улучшить эти статьи и поставить на них ссылки. Возобновим сами, когда Google их возьмет")
 
 
 def _rows(internal: bool, rows: list) -> list[tuple[str, str, str]]:
     """Строки таблицы: что случилось, сколько страниц, что делать."""
     said = []
     for r in rows:
-        if internal or r.engine == YANDEX:
-            engine = "Google" if r.engine == GOOGLE else "Яндекс"
+        if internal or r.engine != GOOGLE:
+            engine = ENGINE_NAMES[r.engine]
             what, text = words(r.engine, r.code)
+            todo = NEXT_SITE.get(r.code) if r.engine == SITE else None
             said.append((what if what.startswith(engine) else "%s: %s" % (engine, what),
-                         str(r.pages) if r.pages else NO_COUNT, NEXT.get(r.code, text.rstrip("."))))
+                         str(r.pages) if r.pages else NO_COUNT, todo or NEXT.get(r.code, text.rstrip("."))))
     more = len(said) - PROBLEMS_IN_TABLE
     if more > 0:
         said = said[:PROBLEMS_IN_TABLE] + [("И еще причин: %d" % more, NO_COUNT, "Весь список в кабинете")]
@@ -262,61 +306,31 @@ def _rows(internal: bool, rows: list) -> list[tuple[str, str, str]]:
     return said
 
 
-def site_name(url: str | None, slug: str) -> str:
-    """Адрес сайта, как его пишут люди. Названия клиента в Telegram не отдаем (alerts), адреса нет: метка проекта."""
-    try:
-        return display_domain((urllib.parse.urlsplit(url or "").hostname or "").removeprefix("www."))
-    except ValueError:
-        return slug
-
-
-def search_link(client_id) -> str | None:
-    """Адрес раздела «Поиск» в кабинете этого клиента для оповещения команде."""
-    origin = get_settings().app_origin.rstrip("/")
-    return "%s/admin/clients/%s/search" % (origin, client_id) if origin.startswith("https://") else None
-
-
 @dataclass(frozen=True)
-class Found:
-    client_id: uuid.UUID
-    site: str
-    rows: list[tuple[str, str, str]]
-    keys: list[tuple]  # (поиск, код, страниц): что отметить после отправки
-
-    @property
-    def link(self) -> str | None:
-        return search_link(self.client_id)
+class Found(alert_sites.SearchCard):
+    keys: list[tuple] = field(default_factory=list)  # (поиск, код, страниц): что отметить после отправки
+    stopped: bool = False  # в таблице есть строка об остановке выпуска
 
 
 HEAD = "Почему страницы сайтов не попадают в поиск"
 FOOT = "Здесь только новые причины и те, что заметно выросли."
 
 
+def _line(row: tuple) -> str:
+    what, count, todo = row
+    return "- %s%s. %s." % (what, "" if count == NO_COUNT else ", страниц %s" % count, todo)
+
+
 def message(items: list[Found]) -> tg_format.Alert:
     """Таблица на каждый сайт и под ней ссылка в его кабинет."""
-    esc = tg_format.esc
-    plain, rich = [HEAD], ["<h3>%s</h3>" % esc(HEAD)]
-    for x in items:
-        plain += ["", x.site, *("- %s%s. %s." % (what, "" if count == NO_COUNT else ", страниц %s" % count, todo)
-                                for what, count, todo in x.rows)]
-        rich += ["<h4>%s</h4>" % esc(x.site), tg_format.table(["Что случилось", "Страниц", "Что делать"], x.rows)]
-        if x.link is not None:
-            plain.append("Открыть: " + x.link)
-            rich.append('<p><a href="%s">Открыть %s в кабинете</a></p>' % (esc(x.link), esc(x.site)))
-    return tg_format.Alert("\n".join([*plain, "", FOOT]), "".join(rich) + "<footer>%s</footer>" % esc(FOOT))
+    return alert_sites.compose(HEAD, ("Что случилось", "Страниц", "Что делать"), items, foot=FOOT, line=_line)
 
 
 def _batches(items: list[Found]) -> list[list[Found]]:
-    """Сколько проектов войдет в одно сообщение по пределу длины: обрезанная строка считалась бы доставленной."""
-    out: list[list[Found]] = []
-    for item in items:
-        if not out or len(message([*out[-1], item])) > alerts.MAX_TEXT:
-            out.append([])
-        out[-1].append(item)
-    return out
+    return alert_sites.batches(items, message, alerts.MAX_TEXT)
 
 
-def _lock(db: Session, client_id) -> None:
+def lock(db: Session, client_id) -> None:
     """Клиент, затем проверка страниц: тот же порядок, что у page_watch. Отключение Google (page_watch_gate.forget)
     стирает причины под этой же строкой, поэтому ждет, а не встречается с нами на строках причин."""
     db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
@@ -331,34 +345,77 @@ def _whole_map(db: Session, client_id) -> bool:
     return total - known <= max(1, total // 20)
 
 
-def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem]]:
-    """Обновить причины Яндекса клиента; ответ: сколько причин открыто и о каких пора сказать."""
-    _lock(db, client_id)
+def _spoken(db: Session, client_id, site: Site | None, at: datetime) -> dict[str, int]:
+    """{код: страниц}: причины этого сайта, о которых команде уже сказала наша проверка. Закрытую помним RETURN дней:
+    Google еще долго держит в памяти то, что мы увидели исправленным."""
+    if site is None:
+        return {}
+    return {r.code: r.pages or 0 for r in db.scalars(select(SearchProblem).where(
+        SearchProblem.client_id == client_id, SearchProblem.engine == SITE, SearchProblem.subject == host_of(site.url),
+        SearchProblem.alerted_at.is_not(None),
+        or_(SearchProblem.resolved_at.is_(None), SearchProblem.resolved_at >= at - RETURN)))}
+
+
+def _told_by(r: SearchProblem, told: dict[str, int]) -> bool:
+    """Причина Google это та же поломка, что назвала наша проверка. Выбранный Google другой адрес (canonical) с
+    каноническим адресом страницы не одно и то же, а страниц заметно больше: это новость."""
+    return (r.engine == GOOGLE and r.alerted_at is None and r.code in told and r.code != "canonical"
+            and not _grown(r.pages or 0, told[r.code]))
+
+
+def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem], list[SearchProblem], int | None]:
+    """Обновить причины Яндекса клиента; ответ: сколько причин открыто, о каких пора сказать, какие причины Google
+    считаются сказанными вместе с ними (ту же причину называет наша проверка) и, если пора сказать об остановке выпуска
+    по последним статьям, скольких из них Google не взял."""
+    lock(db, client_id)
     yandex_step(db, client_id, at)
     whole = _whole_map(db, client_id)
-    rows = _open(db, client_id, db.scalar(select(Site).where(Site.client_id == client_id)))
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    rows = _open(db, client_id, site)
+    watch = db.get(PageWatch, client_id)
+    spoken = _spoken(db, client_id, site, at)
     for r in rows:
-        if r.alerted_at is not None and r.alerted_pages is None and (whole or r.engine == YANDEX):
-            r.alerted_pages = r.pages  # сказали, когда карта была проверена не вся: рост считаем отсюда
+        if _told_by(r, spoken):
+            r.alerted_at = at
+    new = [r for r in rows if due(r, watch.total if watch is not None else None)]
+    named = {r.code: r.pages or 0 for r in new if r.engine == SITE}
+    twins = [r for r in new if _told_by(r, named)]
+    new = [r for r in new if r not in twins]
+    for r in rows:
+        if r.alerted_at is None or r in new:
+            continue
+        if r.engine == SITE or (r.alerted_pages is None and (whole or r.engine == YANDEX)):
+            # наша проверка дочитывает карту по частям: рост считаем от прошлого прохода. Google сказали, когда карта
+            # была проверена не вся: рост считаем отсюда
+            r.alerted_pages = r.pages
     db.commit()
-    total = db.scalar(select(PageWatch.total).where(PageWatch.client_id == client_id))
-    return len(rows), [r for r in rows if due(r, total)]
+    stopped = watch is not None and watch.recent_state == "held" and watch.recent_alerted_at is None
+    got = page_watch_recent.look(db, client_id, at) if stopped else None
+    return len(rows), new, twins, (got.stuck if got.bad else 0) if got is not None else None
 
 
-def _mark(db: Session, client_id, keys: list, at: datetime) -> None:
-    _lock(db, client_id)
+def _mark(db: Session, client_id, keys: list, stopped: bool, at: datetime) -> None:
+    lock(db, client_id)
     whole = _whole_map(db, client_id)
     for engine, code, pages in keys:
         db.execute(update(SearchProblem).where(
             SearchProblem.client_id == client_id, SearchProblem.engine == engine, SearchProblem.code == code).values(
-            alerted_at=at, alerted_pages=pages if whole or engine == YANDEX else None))
+            alerted_at=at, alerted_pages=pages if whole or engine != GOOGLE else None))
+    if stopped:
+        db.execute(update(PageWatch).where(PageWatch.client_id == client_id, PageWatch.recent_state == "held").values(
+            recent_alerted_at=at))
     db.commit()
+
+
+def silent_ids(db: Session) -> set:
+    """Проекты, о которых команде не пишем: чат общий, а это скрытые, тестовые и убранные в архив."""
+    return client_overview.not_client_ids(db) | hidden_projects.ids(db) | set(domain_moves.unissued_ids(db))
 
 
 def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: bool(alerts.resolve_chat()),
         stop_at: float | None = None) -> Counter:
-    """Обновить причины Яндекса у всех и сообщить команде о новых причинах обоих поисков. stop_at: после этого момента
-    time.monotonic() сообщений не начинаем, их пошлет следующий проход."""
+    """Обновить причины Яндекса у всех и сообщить команде о новых причинах обоих поисков и нашей проверки.
+    stop_at: после этого момента time.monotonic() сообщений не начинаем, их пошлет следующий проход."""
     at = at or now()
     counts: Counter = Counter()
     with run_lock(factory, LOCK_KEY) as got:
@@ -367,8 +424,7 @@ def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: b
         with factory() as db:
             clients = db.execute(select(Client.id, Client.slug, Client.internal, Site.url).outerjoin(
                 Site, Site.client_id == Client.id).order_by(Client.created_at, Client.id)).all()
-            # чат команды общий: скрытые, тестовые и убранные в архив проекты в него не идут
-            silent = client_overview.not_client_ids(db) | hidden_projects.ids(db) | set(domain_moves.unissued_ids(db))
+            silent = silent_ids(db)
             db.rollback()
         found = []
         for cid, slug, internal, url in clients:
@@ -377,11 +433,12 @@ def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: b
                     if service_hold.is_held(db, cid, service_hold.LIGHT):
                         counts["held"] += 1
                         continue
-                    opened, new = _look(db, cid, at)
+                    opened, new, twins, stuck = _look(db, cid, at)
                     counts["open"] += opened
-                    if new and cid not in silent:
-                        found.append(Found(cid, site_name(url, slug), _rows(internal, new),
-                                           [(r.engine, r.code, r.pages) for r in new]))
+                    if (new or stuck is not None) and cid not in silent:
+                        stopped = [_stopped(internal, stuck)] if stuck is not None else []
+                        found.append(Found(cid, site_name(url, slug), stopped + _rows(internal, new),
+                                           [(r.engine, r.code, r.pages) for r in new + twins], bool(stopped)))
             except Exception as e:  # noqa: BLE001 - один клиент не должен остановить остальных
                 log.error("Причины поиска: клиент упал (%s)", type(e).__name__)
                 counts["client_failed"] += 1
@@ -401,7 +458,7 @@ def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: b
             counts["sent"] += len(batch)
             for item in batch:
                 with factory() as db:
-                    _mark(db, item.client_id, item.keys, at)
+                    _mark(db, item.client_id, item.keys, item.stopped, at)
     return counts
 
 

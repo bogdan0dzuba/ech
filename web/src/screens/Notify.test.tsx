@@ -342,6 +342,13 @@ describe("экран «Уведомления»", () => {
     expect(api.notifyOverview).not.toHaveBeenCalled();
   });
 
+  it("клиент, чей сайт ведет сотрудник: только письма, о чатах не спрашиваем", async () => {
+    const api = await show({ getMailNotify: vi.fn().mockResolvedValue({ available: true, address: "a@example.ru", on: true, reports: true, reports_on: true }) }, { ...owner, membership_role: "member", decides: true });
+    expect(await screen.findByLabelText("Присылать на a@example.ru, когда нужно ваше действие")).toBeTruthy();
+    expect(screen.queryByText(/подключение перестало работать|Настраивает владелец|Сводки в Telegram/)).toBeNull();
+    expect(api.notifyOverview).not.toHaveBeenCalled();
+  });
+
   it("сбой загрузки: «Повторить»", async () => {
     const list = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue(overview());
     await show({ notifyOverview: list });

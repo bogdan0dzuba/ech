@@ -178,7 +178,10 @@ class AppUser(Base):
 
 class Membership(Base):
     __tablename__ = "membership"
-    __table_args__ = (CheckConstraint("role IN ('owner', 'member')", name="ck_membership_role"),)
+    __table_args__ = (
+        CheckConstraint("role IN ('owner', 'member')", name="ck_membership_role"),
+        Index("ix_membership_client", "client_id"),
+    )
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
     role: Mapped[str] = mapped_column(String(16))
@@ -816,6 +819,7 @@ class BriefExport(Base):
         CheckConstraint("recipient IN ('ech-content', 'ech')", name="ck_brief_export_recipient"),
         Index("ix_brief_export_client_ref", "client_ref", "exported_at"),
         Index("ix_brief_export_outstanding", "client_ref", postgresql_where=text("copy_deleted_at IS NULL")),
+        Index("ix_brief_export_client", "client_id", postgresql_where=text("client_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
@@ -950,6 +954,9 @@ class CompanyProfileRun(Base):
     pages_read: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     facts_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     extractor_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # причина -> сколько блоков отбросило извлечение (без текста сайта); NULL: запуск не считал (решение 967, п. 13)
+    dropped: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     started_at: Mapped[datetime] = _ts(default=now)
     finished_at: Mapped[datetime | None] = _ts(nullable=True)
 
@@ -1241,8 +1248,8 @@ EDIT_STATUSES = ("proposed", "applying", "verified", "failed", "unknown", "stale
 
 class SiteEdit(Base):
     """Одна правка записи на сайте клиента (Issue #365, решение 109): что было, что станет, кто согласовал, итог.
-    Поля title и excerpt записи WordPress; link: внутренняя ссылка в тексте, только у старой
-    записи. publication_id: запись опубликовали мы; пусто: старая запись сайта, ее правит сотрудник по отдельному
+    Поля title и excerpt записи WordPress; link: внутренняя ссылка в тексте, text: новый текст статьи, оба только у
+    старой записи. publication_id: запись опубликовали мы; пусто: старая запись сайта, ее правит сотрудник по отдельному
     разрешению (Issue #1590). before_* это то, что прочитано с сайта до правки
     (откат пишет его обратно); before_sha связывает согласие клиента с тем состоянием, которое он видел в предпросмотре.
     Одно действие на сайт за раз (частичный уникальный индекс) и одно открытое предложение на запись и поле.
@@ -1256,8 +1263,9 @@ class SiteEdit(Base):
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_site_edit_site"),
         CheckConstraint("status IN %s" % (EDIT_STATUSES,), name="ck_site_edit_status"),
-        CheckConstraint("field IN ('title', 'excerpt', 'link')", name="ck_site_edit_field"),
+        CheckConstraint("field IN ('title', 'excerpt', 'link', 'text')", name="ck_site_edit_field"),
         CheckConstraint("(field = 'link') = (link IS NOT NULL)", name="ck_site_edit_link"),
+        CheckConstraint("(field = 'text') = (body IS NOT NULL)", name="ck_site_edit_body"),
         CheckConstraint("phase IS NULL OR phase IN ('apply', 'rollback')", name="ck_site_edit_phase"),
         Index("ux_site_edit_active", "site_id", unique=True,
               postgresql_where=text("status IN ('applying', 'rolling_back')")),
@@ -1266,6 +1274,7 @@ class SiteEdit(Base):
         Index("ux_site_edit_open_old", "site_id", "post_id", "field", unique=True,
               postgresql_where=text("status = 'proposed' AND publication_id IS NULL")),
         Index("ix_site_edit_site_created", "site_id", "created_at"),
+        Index("ix_site_edit_publication", "publication_id", postgresql_where=text("publication_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -1284,6 +1293,10 @@ class SiteEdit(Base):
     # ссылка: url, title, style, at (байт текста), words, before, after (вокруг слов), before_sha256, after_sha256
     link: Mapped[dict | None] = mapped_column(
         JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    # новый текст: before и after целиком (прежний нужен для возврата), их хеши, parts (что отправить плагину), dropped,
+    # moved. Читается отдельно: в списке правок сотни килобайт текста не нужны
+    body: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True, deferred=True)
     basis: Mapped[str] = mapped_column(String(40), default="manual")  # пункт плана оптимизации или manual
     auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(16), default="proposed")
@@ -1311,6 +1324,8 @@ class SiteEditEvent(Base):
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_site_edit_event_site"),
         Index("ix_site_edit_event_site", "site_id", "id"),
+        Index("ix_site_edit_event_client", "client_id"),
+        Index("ix_site_edit_event_edit", "edit_id", postgresql_where=text("edit_id IS NOT NULL")),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -1376,6 +1391,7 @@ class PageEdit(Base):
               postgresql_where=text("status IN ('proposed', 'opening', 'open')")),
         Index("ix_page_edit_site_created", "site_id", "created_at"),
         Index("ix_page_edit_next", "next_at", postgresql_where=text("next_at IS NOT NULL")),
+        Index("ix_page_edit_rollback_of", "rollback_of", postgresql_where=text("rollback_of IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -1447,6 +1463,9 @@ class PageImprove(Base):
         Index("ux_page_improve_active", "site_id", "url", unique=True,
               postgresql_where=text("status NOT IN ('done', 'stopped')")),
         Index("ix_page_improve_site", "site_id", "asked_at"),
+        Index("ix_page_improve_edit", "edit_id", postgresql_where=text("edit_id IS NOT NULL")),
+        Index("ix_page_improve_back", "back_id", postgresql_where=text("back_id IS NOT NULL")),
+        Index("ix_page_improve_site_edit", "site_edit_id", postgresql_where=text("site_edit_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -1538,6 +1557,8 @@ class PageMergeItem(Base):
         Index("ux_page_merge_item_active", "site_id", "path", unique=True,
               postgresql_where=text("status IN ('proposed', 'queued', 'moving', 'returning')")),
         Index("ix_page_merge_item_site_status", "site_id", "status"),
+        Index("ix_page_merge_item_batch", "batch_id", postgresql_where=text("batch_id IS NOT NULL")),
+        Index("ix_page_merge_item_rollback", "rollback_id", postgresql_where=text("rollback_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2045,6 +2066,8 @@ class Article(Base):
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="in_review")
     brief_sha: Mapped[str] = mapped_column(String(64), default="")
+    # отпечаток цен брифа при приеме статьи (publishing/prices.py, Issue #388); пусто: от цен статья не зависит
+    price_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # коммит main: ech для публичных клиентов, ech-content для внешних (решение 83)
     merge_sha: Mapped[str] = mapped_column(String(40))
@@ -2055,6 +2078,7 @@ class Article(Base):
     withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
     # description из front matter; пусто = нет данных
     meta_description: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    segment: Mapped[str] = mapped_column(String(60), default="", server_default="")  # отрасль; пусто: обычная статья
     client_comment: Mapped[str | None] = mapped_column(Text, nullable=True)  # комментарий клиента к правкам или отказу
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
@@ -2073,6 +2097,7 @@ class ArticleMedia(Base):
         CheckConstraint("mime IN ('image/webp', 'image/jpeg', 'image/png')", name="ck_article_media_mime"),
         CheckConstraint("width BETWEEN 1 AND 4000 AND height BETWEEN 1 AND 4000 AND size BETWEEN 1 AND 1000000",
                         name="ck_article_media_dims"),
+        Index("ix_article_media_client", "client_id"),
     )
     article_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(70), primary_key=True)
@@ -2100,6 +2125,7 @@ class ArticleVariant(Base):
                              name="fk_article_variant_article"),
         CheckConstraint("channel IN %s AND channel <> 'site'" % CHANNELS, name="ck_article_variant_channel"),
         CheckConstraint("origin IN ('import', 'auto')", name="ck_article_variant_origin"),
+        Index("ix_article_variant_client", "client_id"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2114,9 +2140,13 @@ class ArticleVariant(Base):
     format: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # обложка поста «предмет: слова», картинку рисует сервер (publishing/covers.py, миграция 0162)
     cover: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # отпечаток цен брифа при приеме поста, как у статьи (миграция 0170); у собранного сервером пусто: цен в нем нет
+    price_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    # клиент менял текст (publishing/rewrite.py): без его «Утвердить» пост не выходит, импорт текст не трогает
+    edited_at: Mapped[datetime | None] = _ts(nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -2136,6 +2166,60 @@ class ChannelAutopost(Base):
     target: Mapped[str] = mapped_column(String(255))
     site_url: Mapped[str] = mapped_column(String(255))  # адрес сайта на момент разрешения
     since: Mapped[datetime] = _ts()
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class DraftVersion(Base):
+    """Версия черновика поста по просьбе клиента (publishing/rewrite.py). original: текст до первой просьбы.
+    Строка working заводится до запроса к нейросети и держит наибольшую стоимость, потом в ней настоящая. По cost_kop и
+    day считаются пределы месяца, поэтому неудачные просьбы тоже остаются."""
+
+    __tablename__ = "draft_version"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_draft_version_article"),
+        Index("ix_draft_version_post", "article_id", "channel", "created_at"),
+        Index("ix_draft_version_month", "client_id", "day"),
+        Index("ix_draft_version_working", "created_at", postgresql_where=text("status = 'working'")),
+        CheckConstraint("status IN ('original', 'working', 'done', 'failed')", name="ck_draft_version_status"),
+        CheckConstraint("(body IS NOT NULL) = (status IN ('original', 'done'))", name="ck_draft_version_body"),
+        CheckConstraint("cost_kop >= 0", name="ck_draft_version_cost"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    article_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    channel: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(8))
+    ask: Mapped[str] = mapped_column(Text, default="")
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    cost_kop: Mapped[int] = mapped_column(Integer, default=0)
+    day: Mapped[date] = mapped_column(Date)  # по Москве
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
+class PostCall(Base):
+    """Призыв клиента в конце поста соцсети (publishing/post_calls.py). article_id пуст: призыв для всех постов сети;
+    у строки поста пустой text значит «без призыва»."""
+
+    __tablename__ = "post_call"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_post_call_article"),
+        UniqueConstraint("client_id", "channel", "article_id", name="uq_post_call_post"),
+        Index("uq_post_call_common", "client_id", "channel", unique=True, postgresql_where=text("article_id IS NULL")),
+        CheckConstraint("channel IN ('tg', 'vk', 'threads')", name="ck_post_call_channel"),
+        CheckConstraint("char_length(text) <= 200 AND (article_id IS NOT NULL OR text <> '')",
+                        name="ck_post_call_text"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    article_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    channel: Mapped[str] = mapped_column(String(8))
+    text: Mapped[str] = mapped_column(Text)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -2168,6 +2252,7 @@ class Publication(Base):
               postgresql_where=text("status IN ('pending', 'unknown') AND mode = 'auto'")),
         # строки, ждущие слияния PR и выхода страницы (решение 131): их проверяет шаг публикатора follow
         Index("ix_publication_awaiting", "client_id", "channel", postgresql_where=text("status = 'awaiting'")),
+        Index("ix_publication_variant", "variant_id", postgresql_where=text("variant_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2182,6 +2267,8 @@ class Publication(Base):
     auto_retries_from_unknown: Mapped[int] = mapped_column(SmallInteger, default=0)
     page_checks: Mapped[int] = mapped_column(SmallInteger, default=0)  # неудачных проверок страницы статьи
     reconcile_first: Mapped[bool] = mapped_column(Boolean, default=False)  # перед повтором сверить (решение человека)
+    # призыв клиента, с которым текст последний раз ушел на площадку или выдан человеку (post_calls.py, миграция 0178)
+    call_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # строка была в unknown и пост мог выйти: такая строка считается начатой (импорт, удаление, предел), пока сверка
     # не скажет «не найдено» или не выйдет пост
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -2424,7 +2511,10 @@ class PlatformAuditLog(Base):
     действия ничьи; клиент этот журнал не видит. Без значений ключей и ПДн: только имена, хосты и флаги."""
 
     __tablename__ = "platform_audit_log"
-    __table_args__ = (Index("ix_platform_audit_log_at", "created_at"),)
+    __table_args__ = (
+        Index("ix_platform_audit_log_at", "created_at"),
+        Index("ix_platform_audit_log_action", "action", "object_id"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
                                                              nullable=True)
@@ -2721,6 +2811,7 @@ class NotifyMessage(Base):
         UniqueConstraint("chat_id", "slot_at", name="uq_notify_message_slot"),
         CheckConstraint("status IN %s" % NOTIFY_MESSAGE_STATUSES, name="ck_notify_message_status"),
         Index("ix_notify_message_status", "status"),
+        Index("ix_notify_message_client", "client_id"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2729,6 +2820,7 @@ class NotifyMessage(Base):
     window_from: Mapped[datetime] = _ts()
     window_to: Mapped[datetime] = _ts()
     text: Mapped[str] = mapped_column(Text)
+    rich: Mapped[str | None] = mapped_column(Text, nullable=True)  # та же сводка таблицами (HTML сообщений Bot API)
     text_sha256: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
@@ -3127,6 +3219,8 @@ class AiProbeAnswer(Base):
             "AND domain_linked IS NULL AND site_linked IS NULL)", name="ck_ai_probe_answer_empty_flags"),
         CheckConstraint("cost_kop >= 0", name="ck_ai_probe_answer_cost"),
         Index("ix_ai_probe_answer_text", "asked_at", postgresql_where=text("text IS NOT NULL")),
+        Index("ix_ai_probe_answer_client", "client_id"),
+        Index("ix_ai_probe_answer_question", "panel_id", "question_key"),
     )
     run_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     question_key: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -3176,6 +3270,7 @@ class AiProbeSpend(Base):
         CheckConstraint("estimated IS FALSE OR outcome = 'answered'", name="ck_ai_probe_spend_estimated"),
         Index("ix_ai_probe_spend_system_day", "system", "day"),
         Index("ix_ai_probe_spend_client_day", "client_id", "day"),
+        Index("ix_ai_probe_spend_question", "panel_id", "question_key"),
     )
     run_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     question_key: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -3641,13 +3736,16 @@ class ArticleWindow(Base):
     site_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_visits: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # NULL: цели-заявки не выбраны
+    # из итога: визиты и заявки, страницу которых Метрика не назвала (Issue #1926). NULL: не считалось (Google)
+    site_visits_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_leads_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # lead_goals.fingerprint снимка
 
 
 class ArticleWindowPage(Base):
     """Числа одной статьи в снимке article_window (Issue #604): строка только у статьи с данными; статьи снимка без
-    строки в полном отчете имеют ноль визитов (Метрика) или не показывались (Search Console). Без адресов посетителей
-    и поисковых фраз."""
+    строки имеют ноль визитов (Метрика; при site_visits_rest больше нуля нет данных) или не показывались
+    (Search Console). Без адресов посетителей и поисковых фраз."""
 
     __tablename__ = "article_window_page"
     __table_args__ = (
@@ -3804,11 +3902,15 @@ class ArticleDay(Base):
     site_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_visits: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     site_leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # из итога: визиты и заявки, страницу которых Метрика не назвала (Issue #1926). NULL: не считалось (Google)
+    site_visits_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    site_leads_rest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class ArticleDayPage(Base):
-    """Числа одной статьи за день article_day: строка только у статьи с данными (без строки в полном отчете: ноль)."""
+    """Числа одной статьи за день article_day: строка только у статьи с данными (без строки ноль, а при
+    site_visits_rest больше нуля нет данных)."""
 
     __tablename__ = "article_day_page"
     __table_args__ = (
@@ -3840,7 +3942,8 @@ class PageWatch(Base):
     проекта запретил выпускать новые статьи, пока в индексе Google меньше min_share процентов адресов карты; публикатор
     читает hold_new, gate_state и gate_at (page_watch_gate). Отключение Google выключает enabled и стирает числа, но
     hold_new и auto_state остаются: молча открывать выпуск нельзя. auto_state: запрет, который проверка поставила сама
-    (held), или владелец его снял (released); правила в page_watch_gate.decide_auto. released_at: когда запрет в
+    (held), или владелец его снял (released); правила в page_watch_gate.decide_auto. recent_state: то же по последним
+    статьям (page_watch_recent), recent_alerted_at: когда о нем сказали команде. released_at: когда запрет в
     последний раз перестал держать выпуск: от этой даты публикатор считает сроки 7 и 14 суток у PR, которые он сливает
     сам. subject: сайт Search Console последнего прохода.
     run_*: последний проход (ok, partial, error с кодом). total, checked, indexed: адресов в карте, проверено за
@@ -3853,6 +3956,7 @@ class PageWatch(Base):
         CheckConstraint("gate_state IS NULL OR gate_state IN ('open', 'closed')", name="ck_page_watch_gate"),
         CheckConstraint("gate_state IS NULL OR gate_at IS NOT NULL", name="ck_page_watch_gate_at"),
         CheckConstraint("auto_state IS NULL OR auto_state IN ('held', 'released')", name="ck_page_watch_auto"),
+        CheckConstraint("recent_state IS NULL OR recent_state IN ('held', 'released')", name="ck_page_watch_recent"),
     )
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
@@ -3869,6 +3973,8 @@ class PageWatch(Base):
     gate_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
     gate_at: Mapped[datetime | None] = _ts(nullable=True)
     auto_state: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    recent_state: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    recent_alerted_at: Mapped[datetime | None] = _ts(nullable=True)
     released_at: Mapped[datetime | None] = _ts(nullable=True)
     numbers_from: Mapped[date | None] = mapped_column(Date, nullable=True)
     numbers_to: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -3880,14 +3986,15 @@ class PageWatch(Base):
 
 class SearchProblem(Base):
     """Причина, по которой страницы сайта не попадают в поиск (echo_api.search_problems, миграция 0154): строка на
-    причину. engine: google (состояния адресов из page_watch_page, стирается при отключении Google) или yandex (снимок
-    Вебмастера). code: состояние page_watch.BUCKETS, код проблемы Вебмастера или removed:<причина исключения>. subject:
-    сайт Search Console или Вебмастера, к которому относится. pages: страниц сейчас (NULL: сервис числа не дает).
+    причину. engine: google (состояния адресов из page_watch_page, стирается при отключении Google), yandex (снимок
+    Вебмастера) или site (своя проверка страниц, page_check). code: состояние page_watch.BUCKETS, код проблемы
+    Вебмастера, removed:<причина исключения>, sitemap или unreachable. subject: сайт Search Console, Вебмастера или
+    имя сайта, к которому относится. pages: страниц сейчас (NULL: сервис числа не дает).
     resolved_at: данные доказали, что причины больше нет. alerted_*: когда и о скольких страницах сказали команде."""
 
     __tablename__ = "search_problem"
     __table_args__ = (
-        CheckConstraint("engine IN ('google', 'yandex')", name="ck_search_problem_engine"),
+        CheckConstraint("engine IN ('google', 'yandex', 'site')", name="ck_search_problem_engine"),
         CheckConstraint("pages IS NULL OR pages > 0", name="ck_search_problem_pages"),
     )
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
@@ -3900,6 +4007,28 @@ class SearchProblem(Base):
     resolved_at: Mapped[datetime | None] = _ts(nullable=True)
     alerted_at: Mapped[datetime | None] = _ts(nullable=True)
     alerted_pages: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class PageCheck(Base):
+    """Своя суточная проверка страниц карты сайта (echo_api.page_check, миграция 0169): строка на клиента. subject: имя
+    сайта, к которому относится память. run_error: почему прошлый проход прочитал не все. trouble: карты сайта нет или
+    сайт молчит (причиной становится со второго прохода подряд). total, checked: адресов в карте и страниц с ответом в
+    прошлом проходе. cursor: докуда дошел круг по карте. bad: плохие страницы [{url, code, at, known, sure}], не
+    больше page_check.MAX_BAD на причину: at последняя попытка, known когда поломку видели, sure можно сообщать."""
+
+    __tablename__ = "page_check"
+    __table_args__ = (
+        CheckConstraint("trouble IS NULL OR trouble IN ('sitemap', 'unreachable')", name="ck_page_check_trouble"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))
+    run_at: Mapped[datetime] = _ts()
+    run_error: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    trouble: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    checked: Mapped[int] = mapped_column(Integer)
+    cursor: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    bad: Mapped[list] = mapped_column(JSONB)
 
 
 class PageWatchPage(Base):

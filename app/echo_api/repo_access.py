@@ -275,8 +275,9 @@ def _directory(row: RepoAccess | None, repo: str) -> str | None:
 
 
 def _still_owner(db: Session, client_id, user_id) -> None:
-    """Проект передали другому сотруднику, пока GitHub отвечал: доступ прежнего не сохраняется. Клиент взят раньше
-    сайта и без человека: иначе журнал ждал бы его, держа сайт, навстречу сохранению сайта (Issue #1514)."""
+    """Проект передали другому сотруднику, пока запрос ждал GitHub или блокировку: прежний владелец не сохраняет и
+    не отключает доступ. Клиент взят раньше сайта и без человека: иначе журнал ждал бы его, держа сайт, навстречу
+    сохранению сайта (Issue #1514)."""
     if user_id is not None and not svc.lock_owner(db, user_id, client_id):
         db.rollback()
         raise ConnectError("owner_only", 403)
@@ -703,8 +704,10 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | Non
 
 def _revoke(db: Session, client_id, user_id, reason: str,
             expected: str | None = None) -> tuple[bool, str | None, str | None]:
-    """(был ли доступ, токен, способ). «Был ли» решается под блокировкой строки: два отключения подряд дают одно."""
-    hold_place(db, client_id, user_id)
+    """(был ли доступ, токен, способ). «Был ли» решается под блокировкой строки: два отключения подряд дают одно.
+    Проект передали другому, пока запрос ждал: ConnectError owner_only. user_id None: удаление данных, человека нет."""
+    _still_owner(db, client_id, user_id)
+    _hold_site(db, client_id)
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)
     if row is None or row.status == "revoked":
@@ -811,6 +814,19 @@ class Loaded:
     auto_merge: bool = False  # клиент разрешил сливать свои PR статей (действующая версия текста, Issue #755)
     merge_unenforced: bool = False  # согласие разрешает сливать и при защите ветки, которую GitHub не применяет
     installation_id: int | None = None  # доступ через приложение: при отказе GitHub ключи установки стираются из памяти
+
+
+def offered_proposal(row: RepoAccess | None, status: str) -> dict | None:
+    """Предложение, которое сотрудник может взять в форму формата (Issue #1020, #1802). Дается, пока формата нет.
+
+    Подтвержден, но не подходит к сайту (`no_format`): годится лишь изучение позже подтверждения, иначе это
+    то самое предложение, по которому уже подтверждали. status: `state_of`."""
+    if row is None or status != "no_format":
+        return None
+    prop, at = row.format_proposal, row.format_proposed_at
+    if not isinstance(prop, dict) or at is None:
+        return None
+    return prop if row.format_confirmed_at is None or at > row.format_confirmed_at else None
 
 
 def state(db: Session, client_id) -> str:

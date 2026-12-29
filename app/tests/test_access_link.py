@@ -24,6 +24,7 @@ from echo_api import (
     deletion_revoke,
     first_collect,
     projects,
+    resource_match,
     service_hold,
     site_check,
     site_setup,
@@ -1515,6 +1516,21 @@ def test_ga4_by_link_is_the_one_on_the_site(web, staff, phone, goo, db, props, c
     assert status(web, staff)["google_notes"] == {"gsc": None, "ga4": [] if want else sorted(codes)}
 
 
+def test_ga4_by_link_stays_off_after_it_was_removed(web, staff, phone, goo, db):
+    """#1046: GA4 сняли в кабинете, клиент дает доступ по ссылке: Search Console берется, GA4 сам не возвращается."""
+    goo.props = [stream("111", LIVE)]
+    probe(db, staff, ga4=[LIVE])
+    other = db.scalar(select(Client.id).where(Client.id != cid(staff)))
+    for owner_of, action in ((cid(staff), resource_match.GA4_DECLINED), (other, resource_match.GA4_CHOSEN),
+                             (cid(staff), "site.moved")):  # чужой выбор и прочие записи отказ не снимают
+        db.add(AuditLog(client_id=owner_of, actor_role="client", action=action, detail={}))
+        db.flush()
+    db.commit()
+    assert give(phone, issue(web, staff), "google") == OK
+    row = site(db, staff)
+    assert (row.gsc_site_url, row.ga4_property_id) == (DOMAIN, None)
+
+
 def test_sleeping_ga4_code_decides_nothing(web, staff, phone, goo, db):
     goo.props = [stream("111", OLD)]
     probe(db, staff, asleep=True, ga4=[LIVE])
@@ -1851,6 +1867,16 @@ def test_domain_is_locked_while_access_is_given_for_it(web, staff, phone, ya, db
     change(db, update(Site).values(url="https://example.org"))
     assert web.delete("/api/connections/yandex", headers=staff).status_code in (200, 204)
     assert web.put("/api/site", headers=staff, json={"url": "other.org"}).status_code == 200
+
+
+def test_link_access_answer_does_not_mention_other_projects(web, staff, phone, goo, db):
+    """Доступ по ссылке у Google не отзываем никогда: ответ и пояснение прежние, есть ли у сотрудника другие проекты."""
+    assert give(phone, issue(web, staff), "google") == OK
+    other = create(web, "second.example.org")
+    connections.save_tokens(db, cid(other), conn(db, staff, "google").created_by, "",
+                            y.Tokens("a", "r", 9999999999, g.GSC_SCOPE), provider="google")
+    assert web.delete("/api/connections/google", headers=staff).json() == {"google_revoked": False}
+    assert goo.revoked == []
 
 
 def test_disconnect_and_deletion_keep_the_shared_google_grant(web, staff, phone, goo, db):

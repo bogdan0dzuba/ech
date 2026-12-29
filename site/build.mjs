@@ -3,14 +3,17 @@ import { mkdirSync, rmSync, writeFileSync, cpSync, existsSync, readFileSync, rea
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SITE, requireForAudit } from './config.mjs';
+import { html } from './lib/html.mjs';
 import { layout, abs } from './lib/layout.mjs';
 import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
 import { loadTextPages } from './lib/text-pages.mjs';
+import { industriesPage, industryExtra } from './lib/industries.mjs';
 import { loadPosts, blogIndexPage, postPage, readAlso } from './lib/blog.mjs';
 import { connectGuidePages } from './lib/connect-guide.mjs';
 import { loadUpdates, updatesPages } from './lib/updates.mjs';
 import { METRIKA, policy, scriptHashes } from './lib/csp.mjs';
 import { postCovers } from './lib/post-covers.mjs';
+import { dzenFile } from './lib/dzen.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.env.SITE_OUT || join(root, 'dist'));
@@ -27,8 +30,12 @@ const updates = loadUpdates(updatesDir, { today: process.env.BUILD_DATE });
 const updPages = updatesPages(updates);
 
 const textPages = loadTextPages(pagesDir);
+const industries = textPages.filter((p) => p.industry);
+for (const p of industries) p.body = html`${p.body}${industryExtra(p, industries)}`;
+const industriesIndex = industriesPage(industries);
 
-const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, readAlso(posts, i))), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const also = readAlso(posts);
+const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, also[i])), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), industriesIndex, ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
 
 // Текстовая страница не занимает адрес страницы из кода и не ложится поверх файлов сайта
 for (const t of textPages) {
@@ -46,7 +53,7 @@ cpSync(join(root, 'static'), out, { recursive: true });
 for (const p of pages) {
   const file = p.path.endsWith('.html') ? join(out, p.path) : join(out, p.path, 'index.html');
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, layout(p, { footer }));
+  writeFileSync(file, layout(p, { footer, industries }));
 }
 
 for (const [path, png] of covers) writeFileSync(join(out, path), png); // каталог статьи уже создан
@@ -58,6 +65,10 @@ const urls = pages.filter((p) => !p.noindex).map((p) => {
   return `  <url><loc>${abs(p.path)}</loc><lastmod>${post ? post.updated : p.lastmod || lastmod[p.path] || SITE.updated}</lastmod></url>`;
 });
 writeFileSync(join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
+
+// Лента полных статей для Дзена; закрытый от поиска сайт ее не отдает
+const dzen = SITE.indexable && dzenFile(posts);
+if (dzen) writeFileSync(join(out, 'dzen.xml'), dzen);
 
 writeFileSync(join(out, 'robots.txt'), `User-agent: *\nAllow: /\n\n# Роботам нейросетей читать публичные страницы можно.\nUser-agent: GPTBot\nAllow: /\nUser-agent: OAI-SearchBot\nAllow: /\nUser-agent: ChatGPT-User\nAllow: /\nUser-agent: PerplexityBot\nAllow: /\nUser-agent: YandexAdditional\nAllow: /\n${SITE.indexable ? `Sitemap: ${abs('/sitemap.xml')}\n` : '# Индексация закрыта (SITE_INDEX=0), карта сайта не указана\n'}`);
 
@@ -73,7 +84,7 @@ writeFileSync(join(out, 'llms.txt'), `# Echo AI
 - [Кейс lida-ai.ru](${abs('/kejs/lida/')}): собственный сайт основателя, данные на ${SITE.caseDate}, источники и оговорки
 - [Блог](${abs('/blog/')}): статьи о SEO и GEO
 ${updPages.filter((p) => !p.noindex).map((p) => `- [${p.title}](${abs(p.path)}): ${p.description}\n`).join('')}- [Контакты](${abs('/kontakty/')})
-${textPages.map((p) => `- [${p.short}](${abs(p.path)}): ${p.description}\n`).join('')}- [Политика конфиденциальности](${abs('/politika-konfidencialnosti/')})
+${industriesIndex ? `- [Отрасли](${abs(industriesIndex.path)}): ${industriesIndex.description}\n` : ''}${textPages.map((p) => `- [${p.short}](${abs(p.path)}): ${p.description}\n`).join('')}- [Политика конфиденциальности](${abs('/politika-konfidencialnosti/')})
 
 ## Статьи
 ${postLines}

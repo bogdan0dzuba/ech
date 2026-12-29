@@ -258,7 +258,9 @@ def test_admin_list_has_no_logins_or_emails(boss, petr, db):
     (item,) = data["items"]
     assert item["status"] == "new" and item["client_id"] == cid(petr) and item["overdue"] is False
     assert item["client_name"] and item["due_on"]
-    assert set(item) == {"id", "client_id", "client_name", "status", "created_at", "due_on", "overdue", "decided_at",
+    assert item["number"] == item["id"][:8]  # тот же номер, что в оповещении команде (#1783)
+    assert set(item) == {"id", "number",
+                         "client_id", "client_name", "status", "created_at", "due_on", "overdue", "decided_at",
                          "note", "client_ref", "brief_copies", "overdue_from", "decision_due_on", "delete_by",
                          "delete_near", "hold",
                          "revoked_at", "revoke_state", "executed_at"}
@@ -268,7 +270,7 @@ def test_admin_list_has_no_logins_or_emails(boss, petr, db):
     # код Яндекса ищем в значениях полей, а не подстрокой по тексту: в метках времени и uuid бывают любые цифры
     assert set(data) == {"counts", "response_working_days", "can_decide", "items"}
     assert "4004" not in str({k: v for k, v in data.items() if k != "items"})
-    time_or_uuid = {"id", "client_id", "client_ref", "created_at", "due_on", "decided_at", "overdue_from",
+    time_or_uuid = {"id", "number", "client_id", "client_ref", "created_at", "due_on", "decided_at", "overdue_from",
                     "decision_due_on", "revoked_at", "executed_at"}
     for field, value in item.items():
         if field not in time_or_uuid:

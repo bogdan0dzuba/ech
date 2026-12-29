@@ -1,8 +1,10 @@
 """Формат статей ждет команду (echo_api.format_requests, Issue #1020): полный путь «предложение, оповещение,
 «Ждет решения», подтверждение». GitHub и сайт поддельные, Telegram не вызывается: notify подменяется списком."""
 import json
+import uuid
 from collections import Counter
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from helpers import ORIGIN
@@ -22,9 +24,20 @@ from test_repo_routes import (  # noqa: F401 - фикстуры поддельн
 )
 from test_strategy_api import client_of, sign_boss
 
-from echo_api import alerts, format_requests, repo_access
+from echo_api import (
+    alert_sites,
+    alerts,
+    client_overview,
+    client_progress,
+    domain_moves,
+    format_requests,
+    publish_connection,
+    repo_access,
+    sites_overview,
+    stall_words,
+)
 from echo_api.database import session_factory
-from echo_api.models import Client, PlatformAuditLog, RepoAccess, Site, now
+from echo_api.models import AppUser, Client, PlatformAuditLog, RepoAccess, Site, now
 from echo_api.notify import sender
 
 LIST = "/api/admin/publications/attention"
@@ -237,6 +250,11 @@ def test_client_confirmed_proposal_is_not_offered_again(web, db, remote, det, bo
     row(db).format_proposed_at = now()  # сотрудник прочитал репозиторий заново
     db.commit()
     assert team.get("/api/admin/clients/%s/repo-access" % cid).json()["proposal"]["format"]
+    # есть что проверить: кнопка в «Ждет решения» это и говорит (#1802), а второго сообщения нет
+    assert team.get(LIST).json()["formats"][0]["has_format"] is True and go(box) == Counter(waiting=1)
+    row(db).format_proposal = {**row(db).format_proposal, "format": None}  # изучили, а формата нет: проверять нечего
+    db.commit()
+    assert team.get(LIST).json()["formats"][0]["has_format"] is False
     assert web.delete("/api/repo-access", headers=H).status_code == 200
     db.expire_all()
     assert go(box) == Counter(waiting=0, done=1)
@@ -306,7 +324,6 @@ def test_words_order_cap_and_unknown_codes():
 
 
 def test_batches_keep_every_line_within_limit():
-    import uuid
     rows = format_requests.words(list(format_requests.WORDS))
     notes = [format_requests.Note(uuid.uuid4(), "site%d.example" % n, rows, "k") for n in range(20)]
     out = format_requests._batches(notes)
@@ -330,3 +347,93 @@ def test_notify_pass_runs_it_and_survives_its_failure(monkeypatch, capsys):
     sender.main()
     got = capsys.readouterr()
     assert "format_error=1" in got.out and "mail_sent=7" in got.out and "секрет" not in got.err
+
+
+@pytest.mark.parametrize("place", ["subdomain", "none"])
+def test_other_answer_about_place_is_not_a_format_question(web, db, remote, det, boss, place):  # noqa: F811
+    """Статьи держит ответ клиента «где выходят статьи», а не формат (#1802): строки и сообщения нет, вопрос не
+    закрыт, и после прежнего ответа второго сообщения о нем нет."""
+    asked(web, db, det)
+    box = Box()
+    assert go(box)["sent"] == 1
+    # кабинет такой ответ при подключенном репозитории не примет: он остается от прежнего выбора
+    db.execute(update(Site).values(blog_place=place, blog_url=None))
+    db.commit()
+    assert web.get("/api/publish-connection").json()["reason"] == "place_conflict"
+    assert go(box) == Counter(waiting=0) and boss().get(LIST).json()["formats"] == []
+    db.execute(update(Site).values(blog_place=None))
+    db.commit()
+    assert go(box) == Counter(waiting=1) and len(box.sent) == 1
+    assert alert_log(db) == [format_requests.ALERT]
+
+
+def test_new_client_with_other_answer_is_not_told_about(web, db, remote, det):  # noqa: F811
+    asked(web, db, det)
+    db.execute(update(Site).values(blog_place="subdomain", blog_url=None))
+    db.commit()
+    box = Box()
+    assert go(box) == Counter(waiting=0) and box.sent == []
+
+
+@pytest.mark.parametrize("why", ["hidden", "unissued"])
+def test_quiet_projects_are_not_sent_to_chat(web, db, remote, det, why):  # noqa: F811
+    cid = asked(web, db, det)
+    if why == "hidden":
+        db.execute(update(Client).values(hidden=True))
+    else:
+        db.add(PlatformAuditLog(actor_role="super_admin", action=domain_moves.PREPARE, object_id=str(cid), detail={}))
+    db.commit()
+    box = Box()
+    assert go(box) == Counter(waiting=1) and box.sent == [] and alert_log(db) == []
+
+
+@pytest.mark.parametrize("origin", ["", "http://app.echo-ai.tech", "javascript:alert(1)"])
+def test_link_only_over_https(monkeypatch, origin):
+    monkeypatch.setattr(alert_sites, "get_settings", lambda: SimpleNamespace(app_origin=origin))
+    note = format_requests.Note(uuid.uuid4(), "acme.example", [format_requests.OTHER], "k")
+    said = format_requests.message([note])
+    assert note.link is None and "Открыть:" not in said and "href" not in said.rich
+
+
+@pytest.mark.parametrize("code", ["source_unknown", "no_title_key", "no_date_key"])
+def test_reason_has_own_words(code):
+    assert format_requests.words([code]) == [format_requests.WORDS[code]]
+
+
+@pytest.mark.parametrize("wait, who, todo", [
+    ("study", "team", "Подтвердить формат статей"),
+    ("confirm", "client", "Подтвердить формат статей"),
+    ("article", "client", "Нужна одна статья на сайте клиента"),
+    ("team", "team", "Подтвердить формат статей"),
+])
+def test_progress_names_whose_turn_the_format_is(web, db, remote, det, monkeypatch, wait, who, todo):  # noqa: F811
+    """«Ход работы», карточка и ежедневный список: за командой только ее ход (#1802). В проекте, который ведет
+    сотрудник, ход клиента делает он."""
+    owner_with_site(web)
+    det["files"](articles=wait != "article", deploy=wait != "team")
+    connect(web)
+    if wait != "study":
+        detect(web, db)
+    assert web.get("/api/publish-connection").json()["format_wait"] == wait
+    client = db.get(Client, client_of(db))
+
+    def seen():
+        step = next(s for s in client_progress.build(db, client)["steps"] if s["key"] == "publish_channel")
+        card = client_overview.card(db, client)["next_publish"]
+        assert card["who"] == step["who"]
+        assert step["code"] == card["code"] + "." + card["reason"]
+        return step
+
+    formats: dict = {}  # по этому же словарю строка сайта («Мои сайты», «Клиенты») называет чужой ход
+    assert publish_connection.states(db, [client.id], formats=formats) == {client.id: "team_pending"}
+    assert formats == ({client.id: wait} if who == "client" else {})
+    facts, plain = [], sites_overview._next
+    monkeypatch.setattr(sites_overview, "_next", lambda f, staff: facts.append(f["format"]) or plain(f, staff))
+    sites_overview.build(db, db.scalar(select(AppUser)))
+    assert facts == [formats.get(client.id)]
+    step = seen()
+    assert step["who"] == who and stall_words.todo("publish_channel", step["who"], step["code"]) == todo
+    assert ("Подтвердите формат статьи" in step["text"]) is (who == "team")
+    monkeypatch.setattr(client_progress, "_staff_runs", lambda *a: True)
+    ours = seen()
+    assert ours["who"] == "team" and (ours["text"] != step["text"]) is (who == "client")

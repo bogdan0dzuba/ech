@@ -4,7 +4,7 @@ import { Link, MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeAdminAttention } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { ApiRequestError, type AdminAttention, type AdminAttentionArticle, type AdminAttentionFormat, type AdminAttentionPublication, type AdminBlogFile, type Api } from "../api/types";
+import { ApiRequestError, type AdminAttention, type AdminAttentionArticle, type AdminAttentionFormat, type AdminAttentionPublication, type AdminBlogFile, type AdminOldPrices, type Api } from "../api/types";
 import * as ledger from "./ledgerModel";
 import Attention from "./Attention";
 import { REAUTH_TEXT } from "./totpModel";
@@ -332,6 +332,51 @@ describe("файлы блога (решение 895, часть 5в)", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Не выпускать" }));
     await userEvent.click(screen.getByRole("button", { name: "Подтвердить: не выпускать" }));
     expect(await screen.findByText("По файлу уже решили: обновите список.")).toBeTruthy();
+  });
+});
+
+describe("прежние цены на сайте (Issue #388)", () => {
+  const old = (over: Partial<AdminOldPrices> = {}): AdminOldPrices => ({
+    id: "op1", client_id: "c1", client_name: "Кухни на заказ", site_url: "https://kitchens.example", title: "Сколько стоит кухня", url: "https://kitchens.example/skolko/", since: "2026-12-15T10:00:00Z",
+    places: ["Кухня стоит от 150 000 рублей."], brief_prices: ["Кухня от 170 000 руб."], prices: "e".repeat(64), ...over,
+  });
+  const withOld = (...rows: AdminOldPrices[]) => ({ ...data([]), old_prices: rows });
+
+  it("показывает место в тексте и цены брифа; «верны» только с галочкой и с тем отпечатком, который видели", async () => {
+    const confirmPrices = vi.fn().mockResolvedValue(undefined);
+    const listAttention = vi.fn().mockResolvedValueOnce(withOld(old())).mockResolvedValue(withOld());
+    show({ listAttention, confirmPrices });
+    expect(await screen.findByText("Кухня стоит от 150 000 рублей.")).toBeTruthy();
+    expect(screen.getByText("Кухня от 170 000 руб.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Открыть страницу/ }).getAttribute("href")).toBe("https://kitchens.example/skolko/");
+    await userEvent.click(screen.getByRole("button", { name: "Цены верны" }));
+    const yes = screen.getByRole("button", { name: "Подтвердить" }) as HTMLButtonElement;
+    expect(yes.disabled).toBe(true);
+    await userEvent.click(screen.getByLabelText("Я открыл страницу: цены на ней верны"));
+    await userEvent.click(yes);
+    expect(confirmPrices).toHaveBeenCalledWith("c1", "op1", "e".repeat(64));
+    await waitFor(() => expect(screen.queryByText("Сколько стоит кухня")).toBeNull());
+  });
+
+  it("пустые списки названы словами, недавняя смена цен: понятный отказ", async () => {
+    show({ confirmPrices: vi.fn().mockRejectedValue(new ApiRequestError("prices_changed", 409)) }, withOld(old({ places: [], brief_prices: [], prices: "" })));
+    expect(await screen.findByText(/Место не нашли/)).toBeTruthy();
+    expect(screen.getByText("Цен в брифе больше нет.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Цены верны" }));
+    await userEvent.click(screen.getByLabelText("Я открыл страницу: цены на ней верны"));
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
+    expect(await screen.findByText(/Цены в брифе снова сменились/)).toBeTruthy();
+  });
+
+  it("ответ сервера: строка без отпечатка не теряется молча", () => {
+    const counts = { unknown: 0, unknown_needs_human: 0, failed: 0, awaiting_needs_human: 0, revision_requested: 0, rejected: 0, blog_files: 0, formats: 0 };
+    const raw = { publications: [], articles: [], files: [], formats: [], exhausted: [], limit: 200, counts };
+    const ok = normalizeAdminAttention({ ...raw, old_prices: [old({ prices: "" })] });
+    expect(ok.old_prices).toEqual([old({ prices: "" })]);
+    expect(ok.counts_incomplete).toBeUndefined();
+    const { prices: _, ...broken } = old();
+    expect(normalizeAdminAttention({ ...raw, old_prices: [broken] }).counts_incomplete).toBe(true);
+    expect(normalizeAdminAttention(raw).old_prices).toEqual([]);
   });
 });
 

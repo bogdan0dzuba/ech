@@ -51,7 +51,7 @@ from sqlalchemy import func, select
 from echo_api.database import session_factory
 from echo_api.models import IndexnowSubmission, Publication
 
-from . import attention, live_page, restore_guard
+from . import attention, live_page, old_prices, restore_guard
 from .live import LiveSource
 from .marker import MarkerSecretMissing, marker_secret_from_env
 from .publisher import Publisher, telegram_notifier, utcnow
@@ -88,6 +88,7 @@ def status() -> int:
         print("indexnow_reserved_over_1h %d" % stuck)
         for name, n in attention.counts(db).items():
             print("attention_%s %d" % (name, n))
+        print("attention_old_prices %d" % len(old_prices.outdated(db)))
     return 0
 
 
@@ -245,12 +246,12 @@ def import_cmd(argv) -> int:
 
 def _totals(counts, reports) -> str:
     """Счетчики итогов и отдельно причины отказа: `file_removed N` (файла статьи в снимке нет, Issue #619) и
-    `brief_stale N` (статья написана по другой версии брифа).
+    `brief_stale N` (статья написана по другой версии брифа или с прежними ценами, `price_changed`).
     Формат «слово число» через запятую читает echo-ctl (content-import-ext), другие слова сюда не добавлять."""
     from .importer import NO_FILE, REMOVED
 
     removed = sum(1 for r in reports if r.path == NO_FILE and r.status in ("withdrawn", "refused"))
-    stale = sum(1 for r in reports if r.status == "refused" and r.reason == "brief_stale")
+    stale = sum(1 for r in reports if r.status == "refused" and r.reason in ("brief_stale", "price_changed"))
     items = sorted(counts.items()) + [(k, n) for k, n in ((REMOVED, removed), ("brief_stale", stale)) if n]
     return ", ".join("%s %d" % kv for kv in items) or "нет файлов"
 

@@ -20,7 +20,8 @@
   `file_removed_from_main`); с начатой и не завершенной публикацией отказ `refused file_removed_article_<статус>` (код
   выхода 3, решает человек); вышедшая остается вышедшей, но первый раз дает отказ `refused
   file_removed_article_published` (код 3, событие в журнале, согласование не начатых вариантов снято), дальше молча
-  (`content._file_removed_published`). Файл тех же байтов под новым slug при начатой или вышедшей статье с этими
+  (`content._file_removed_published`), пока файл не вернут: после возврата удаление или переименование снова дает код 3
+  (`content.files_returned`, Issue #707). Файл тех же байтов под новым slug при начатой или вышедшей статье с этими
   байтами новой статьей не становится (`refused same_text_started`). Переименование (новый slug) поэтому дает новую
   статью на согласование (отклоненный или возвращенный на правки текст система не примет и под новым именем,
   решение 1277), а прежняя, если еще не вышла, снимается: второй публикации нет (кроме принятого риска
@@ -43,10 +44,14 @@
   `skipped brief_stale_unchanged`, согласование и очередь сохраняются; посты для каналов к ней принимаются. Файл другой:
   новый текст не принимается, а
   прежняя версия с не начатой публикацией снимается (как черновик), у начатой останавливается автослияние.
+- Цены (Issue #388, prices.py): статья, в тексте которой названы цены, запоминает цены брифа при приеме. Сменились цены,
+  а файл прежний и публикация не начата: `refused price_changed` (код 3), согласование снято, статья ждет новой версии.
+  В этот же момент без импорта ее останавливает публикатор. Остальные правки брифа принятую статью не трогают.
 - Потолок статей месяца (З4 docs/CLIENT-PIPELINE.md): новая статья (не черновик), которой нет в базе или которая снята,
   принимается, только если в ее месяце (`date`, по Москве) у клиента еще меньше статей, чем `service_package.month_cap`
   (единственный источник потолка: исключение с причиной, иначе тариф, решения 827 и 134). Сверх потолка файл не импортируется, отчет
-  `capped month_cap_exceeded <ГГГГ-ММ> <число>/<потолок> <источник>` (свой статус: в итоге `capped 1` не путается с
+  `capped month_cap_exceeded <ГГГГ-ММ> <число>/<потолок> <источник>` (`override`, `package` или `legacy`: перенесенное
+  миграцией 0077 число; тариф берется действующий на дату статьи или уже начавшийся; свой статус: в итоге `capped 1` не путается с
   `refused 1`, статьей уже в публикации), код выхода 3; файл остается в main и принимается
   при следующем импорте, когда потолок вырос или место освободилось. Уже принятая статья своего месяца потолком не
   отклоняется (правка текста, согласование); перенос ее даты в заполненный месяц это новая статья месяца, а прежняя версия при этом снимается
@@ -74,7 +79,7 @@ from sqlalchemy import func, select
 from echo_api import service_hold, service_package, work_access
 from echo_api.models import Article, BriefExport, Client
 
-from . import covers
+from . import covers, prices
 from . import media as article_media
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .content import (
@@ -84,14 +89,18 @@ from .content import (
     ImportedMedia,
     ImportedVariant,
     ImportResult,
+    files_returned,
     import_article,
     lock_client,
+    note_prices,
+    out_of_reach,
     withdraw_article,
 )
 from .marker import ARTICLE_URL_MARK
 from .mdrender import render_markdown
 
 MAX_FILE = 1_000_000
+MAX_SEGMENT = 60  # столбец article.segment; тот же предел в check_articles
 HOLD_REASON = "service_hold"  # код отчета при остановке клиента (#627): без текста статьи; код выхода не меняет
 # как scripts/check_articles.py: управляющие и скрытые разделители строк (Python splitlines режет по ним, GitHub и blog.mjs нет)
 BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]|\r(?!\n)")  # одиночный CR blog.mjs не принимает
@@ -124,6 +133,7 @@ class ParsedArticle:
     body_md: str = ""
     media: tuple[ImportedMedia, ...] = field(default_factory=tuple)
     ymyl: str = ""
+    segment: str = ""
 
     @property
     def publish_after(self) -> datetime:
@@ -222,6 +232,9 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
         raise ImportFileError("description: пусто или длиннее 300 знаков")
     if re.search(r"[<>]", title + description):  # заголовок уходит площадке как есть: разметка в нем это XSS
         raise ImportFileError("title и description без знаков < и >")
+    segment = meta.get("segment", "").strip()
+    if len(segment) > MAX_SEGMENT or re.search(r"[<>]", segment):  # уходит площадке подписью страницы
+        raise ImportFileError("segment: отрасль до %d знаков без < и >" % MAX_SEGMENT)
     day = _valid_date(meta.get("date", ""))
     status = meta.get("status", "")
     if status not in ("published", "draft"):
@@ -249,7 +262,7 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
                          status=status, channels=channels, brief_sha=meta.get("brief_sha", "").strip()[:64],
                          content_sha256=article_media.content_sha256(hashlib.sha256(raw).hexdigest(), files), html=html,
                          variants=tuple(variants), body_md=body, media=media_rows,
-                         ymyl=meta.get("ymyl", "").strip()[:16])
+                         ymyl=meta.get("ymyl", "").strip()[:16], segment=segment)
 
 
 def _read_media(path: Path, client_root: Path, stem: str, meta: dict, body: str):
@@ -460,14 +473,19 @@ def _stale_brief(db, client_id, parsed: ParsedArticle, *, now: datetime) -> Impo
             return None
 
     # Снятую статью не восстанавливаем: ее вернет только версия по текущему брифу.
-    previous = db.execute(select(Article.id, Article.content_sha256).where(
+    previous = db.scalar(select(Article).where(
         Article.client_id == client_id, Article.slug == parsed.slug, Article.source == "import",
-        Article.withdrawn_at.is_(None))).first()
+        Article.withdrawn_at.is_(None)))
     if previous is None:
         return ImportResult("refused", None, "brief_stale")
     if previous.content_sha256 != parsed.content_sha256:
         withdraw_article(db, client_id, parsed.slug, now=now, reason="brief_stale")
         return ImportResult("refused", previous.id, "brief_stale")
+    if previous.status != "rejected" and prices.changed(db, previous) and not out_of_reach(db, client_id, previous.id):
+        # файл прежний, но в нем цены, которых в брифе больше нет (Issue #388): ждет новой версии
+        withdraw_article(db, client_id, parsed.slug, now=now, reason="price_changed")
+        return ImportResult("refused", previous.id, "price_changed")
+    note_prices(db, client_id, previous, parsed)
     wanted = {v.channel: v.content_sha256 for v in parsed.variants}
     have = dict(db.execute(select(ArticleVariant.channel, ArticleVariant.content_sha256).where(
         ArticleVariant.client_id == client_id, ArticleVariant.article_id == previous.id,
@@ -507,14 +525,26 @@ def _in_month(client_id, year: int, month: int) -> tuple:
             Article.publish_after >= start, Article.publish_after < end)
 
 
+def _cap_for(db, client_id, article_date: date) -> tuple[int | None, str]:
+    """Потолок для статьи с этой датой (`service_package.month_cap`): тариф, который начнется к дате статьи,
+    ограничивает ее, даже если доставка идет раньше начала (Issue #834). Уже начавшийся сегодня тариф, как и прежде,
+    ограничивает статьи с любой датой. Источник `legacy`: в силе перенесенное миграцией 0077 прежнее ручное число, а не
+    исключение с причиной админа."""
+    cap, source = service_package.month_cap(db, client_id, on=max(service_package.today(), article_date))
+    if source == "override" and db.scalar(select(Client.strategy_month_override_legacy)
+                                          .where(Client.id == client_id)):
+        source = "legacy"
+    return cap, source
+
+
 def month_left(db, client_id, year: int, month: int, *, now: datetime) -> int | None:
     """Сколько новых статей с датой в этом месяце сейчас принял бы импорт: те же потолок месяца, прошедший месяц и
     остаток после срока тарифа, что у `month_cap_reason` и `delivery_limit`. None: ограничения нет. Только чтение:
-    место не занимает, поэтому импорт все равно решает сам."""
-    from echo_api.service_package import month_cap
-
+    место не занимает, поэтому импорт все равно решает сам. Даты статьи здесь еще нет: берется меньший из потолков на
+    первый и последний день месяца, поэтому в месяце начала тарифа число не больше того, что примет импорт."""
     left = None
-    cap, _ = month_cap(db, client_id)
+    days = (date(year, month, 1), date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1))
+    cap = min((c for c, _ in (_cap_for(db, client_id, d) for d in days) if c is not None), default=None)
     if cap is not None:
         taken = db.scalar(select(func.count()).select_from(Article).where(*_in_month(client_id, year, month)))
         left = 0 if (year, month) < _month_of(now) else max(0, cap - taken)
@@ -532,9 +562,7 @@ def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0, *
     в обход потолка текущего месяца). Считаются статьи клиента того же месяца (`publish_after` по Москве), кроме снятых и
     этой самой; `extra_new` это поправка пробы (в базе принятых в этом запуске нет, откат). Вызывать после `lock_client`
     в той же транзакции, что и импорт: две параллельные загрузки не пройдут обе на последнее место."""
-    from echo_api.service_package import month_cap
-
-    cap, source = month_cap(db, client_id)
+    cap, source = _cap_for(db, client_id, parsed.date)
     if cap is None:
         return ""
     in_month = _in_month(client_id, parsed.date.year, parsed.date.month)
@@ -590,6 +618,9 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
     # (замена темы, переименование) должна видеть освободившееся место в том же импорте; отчет о снятых идет после файлов.
     removed: list[FileReport] = []
     if root == client_root and root.is_dir():  # полный снимок каталога клиента: статьи без файла снимаются (#619)
+        if not dry_run:
+            with sessions() as db, db.begin():
+                files_returned(db, client_id, set(seen), now)
         if complete:
             freed = []
             removed = _withdraw_removed(sessions, client_id, client_slug, set(seen), dry_run=dry_run, now=now, freed=freed)
@@ -660,7 +691,8 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                                                content_sha256=parsed.content_sha256, merge_sha=merge_sha,
                                                brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
                                                meta_description=parsed.description, publish_after=parsed.publish_after,
-                                               body_md=parsed.body_md, media=parsed.media, ymyl=parsed.ymyl)
+                                               body_md=parsed.body_md, media=parsed.media, ymyl=parsed.ymyl,
+                                               segment=parsed.segment)
                         result = import_article(db, client_id, item, now=now)
                 if dry_run:
                     # поправка пробы: статья заняла месяц или освободила прежний (в базе откат, следующие файлы этого не

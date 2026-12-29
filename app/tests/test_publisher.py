@@ -331,6 +331,18 @@ def test_new_hash_refused_when_publication_started(db, status):
     assert art.content_sha256 == sha("kak-vybrat" + "v1") and art.status == "approved"
 
 
+@pytest.mark.parametrize("segment", ["", "логистика"])
+def test_site_gets_the_industry_of_the_article(db, segment):
+    cid = make_client(db)
+    aid = new_article(db, cid)
+    db.execute(update(Article).where(Article.id == aid).values(segment=segment))
+    db.commit()
+    plat = Platform()
+    ch = FakeChannel(plat)
+    publisher(Source(site=ch), FakeClock()).run_once()
+    assert [i.segment for i in ch.items] == [segment]
+
+
 def test_published_version_hash_is_recorded(db):
     cid = make_client(db)
     aid = new_article(db, cid)
@@ -804,7 +816,8 @@ def test_alert_failure_keeps_state_and_is_resent_once(db):
     publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
     publisher(Source(site=FakeChannel(plat)), clock, alerts).run_once()
     assert len(alerts) == 1 and not pub(db, aid).alert_pending
-    assert "kuhni/kak-vybrat" in alerts[0] and "<p>" not in alerts[0]
+    assert "\nkuhni.ru\n- Статья: kak-vybrat.\n" in alerts[0] and "<p>" not in alerts[0]
+    assert alerts[0].endswith("/admin/clients/%s" % cid) and "<h4>kuhni.ru</h4><table" in alerts[0].rich
 
 
 # ---------- каналы (решение 42) ----------

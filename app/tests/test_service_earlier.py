@@ -68,7 +68,7 @@ def test_earlier_project_starts_with_mode_on(db):
 def test_client_turns_mode_off_and_on_himself(owner, db):
     web, client = owner
     aid = add_article(db, client)
-    assert web.get(URL).json() == ON
+    assert web.get(URL).json() == {**ON, "stopped": "place"}
     assert web.get("/api/articles").json()[0]["auto_accept"] is True
     assert put(web, False).json() == OFF and put(web, False).json() == OFF
     assert web.get("/api/articles").json()[0]["auto_accept"] is False
@@ -159,7 +159,7 @@ def test_row_of_replaced_package_stays_on(owner, db):
     db.commit()
     make_pkg(db, client, START, apm=30, term=1)
     pay(db, client)
-    assert web.get(URL).json() == ON
+    assert web.get(URL).json() == {**ON, "stopped": "place"}
     assert service_publication.automatic_ids(db, client.id, T0) == {aid}
 
 

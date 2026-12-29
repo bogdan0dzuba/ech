@@ -198,6 +198,11 @@ def _publish_channel(has_site: bool, publish: dict | None) -> dict:
         "blog_address": "Домен блога подтвержден, но блог пока не откроется: адрес не готов с нашей стороны.",
         "dns_pending": "Блог заведен, ждем запись домена: ее добавляет тот, кто управляет доменом клиента.",
         "no_access": "Доступа к сайту для публикации нет: его дает клиент («Подключение блога»).",
+        "format_confirm": "Доступ к репозиторию есть. Формат статьи подтверждает владелец кабинета на экране "
+                          "«Подключение блога».",
+        "format_article": "Доступ к репозиторию есть, но на сайте нет ни одной статьи: пока клиент не опубликует хотя "
+                          "бы одну, адрес статей не проверить. После нее репозиторий изучают заново "
+                          "(«Подключение блога»).",
     }.get(nxt.get("reason") or "", text)
     code = nxt["code"] + ("." + nxt["reason"] if nxt.get("reason") else "")
     return _step("publish_channel", False, code, nxt["who"], text)
@@ -254,13 +259,13 @@ def _strategy(steps: dict) -> dict:
 
 def article_counts(db: Session, client_ids) -> dict:
     """{client_id: {"articles": {статус: число}, "pubs": {статус: число}}} по каналу site, без снятых статей. Пакетно:
-    два запроса на любое число клиентов и проверка режима у тех, у кого есть статьи на
-    рассмотрении. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
+    три запроса на любое число клиентов и проверка режима (около трех запросов) у тех, у кого есть статьи, которые
+    режим вправе принять. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
     ids = list(client_ids)
     out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0, "index_wait": 0}
            for cid in ids}
     page = and_(Publication.status == "awaiting", or_(*(Publication.target.startswith(p) for p in PAGE_WAIT_PREFIXES)))
-    # PR держим мы сами: запрет новых статей по доле страниц в индексе (решение 1344)
+    # PR держим мы сами: запрет новых статей (page_watch_gate)
     held = and_(Publication.status == "awaiting", func.coalesce(Publication.last_reason, "") == "index_share_hold")
     held = held.label("held")
     page = func.coalesce(page, False).label("page")  # ждет страницу (Тильда, блог на поддомене), а не слияния у клиента
@@ -271,11 +276,12 @@ def article_counts(db: Session, client_ids) -> dict:
             .where(Article.client_id.in_(ids), Article.withdrawn_at.is_(None))
             .group_by(Article.client_id, Article.status)):
         out[cid]["articles"][status] = n
-    for cid in ids:  # только у кого есть статьи на рассмотрении: режим и оплата считаются по каждому проекту
-        a = out[cid]["articles"]
-        auto = len(service_publication.automatic_ids(db, cid, now())) if a["in_review"] else 0
-        if auto:
-            a["automatic"], a["in_review"] = auto, a["in_review"] - auto
+    review = [cid for cid in ids if out[cid]["articles"]["in_review"]]
+    # режим и оплата считаются по каждому проекту, но только там, где принимать есть что
+    for cid, ready in (service_publication.acceptable_by_client(db, review) if review else {}).items():
+        if service_publication.releases(db, cid, now()):
+            a = out[cid]["articles"]
+            a["automatic"], a["in_review"] = len(ready), a["in_review"] - len(ready)
             out[cid]["articles"] = +a  # без нулей: сводка печатает каждый статус
     for cid, status, human, waits, stands, n in db.execute(
             select(Publication.client_id, Publication.status, Publication.needs_human, page, held, func.count())
@@ -299,7 +305,7 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     ("", None): брать нечего (нет согласованной или допустимой к автосогласованию статьи). ("go", None): возьмет.
     ("date", когда): дата по календарю впереди. ("starts", день): оплаченный пакет еще не начался. Остальное без
     человека не выйдет: "manual" (взята на ручную публикацию), "restore_hold", "work_access", "limit_zero",
-    "auto_blocked", "index_share_hold" (решение 1344: снимется само по доле страниц), "baseline_missing",
+    "auto_blocked", "index_share_hold" (docs/PAGE-WATCH.md, раздел 3: снимется само), "baseline_missing",
     "baseline_unsealed". "restore_check": все наступившие строки помечены после восстановления базы, публикатор сначала
     сверяет, не вышли ли они, и до этого не отправляет (решение 86).
     ("baseline_wait", None): первая статья ждет чисел для среза (site_baseline.auto_plan). Паузу клиента и
@@ -427,9 +433,9 @@ QUEUE_STOP = {
     "limit_zero": ("limit_zero", "Дневной предел публикаций на сайт равен нулю: статьи не выходят."),
     "auto_blocked": ("auto_publish_blocked", "Статью приняла система, но выпуск сейчас не разрешен: проверьте, "
                                              "включена ли автопубликация, пакет, допуск к работе и адрес сайта."),
-    "index_share_hold": ("index_share_hold", "Новые статьи стоят: доля страниц сайта в индексе Google ниже порога или "
-                                             "пока неизвестна. Запрет поставила проверка страниц или владелец "
-                                             "проекта, причина в "
+    "index_share_hold": ("index_share_hold", "Новые статьи стоят: Google берет мало страниц сайта или последних "
+                                             "статей, или свежей проверки нет. Запрет поставила проверка страниц или "
+                                             "владелец проекта, причина в "
                                              "«Аналитика», «Страницы и статьи»."),
     "baseline_missing": ("baseline_missing", "Исходный срез сайта система снять не смогла: снимите его кнопкой "
                                              "«Срез», без него первая статья не выйдет."),
@@ -506,7 +512,7 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
         return _step("published", False, "restore_check", "system",
                      "После восстановления базы сервер сверяет, не вышла ли статья раньше: до этого он ее не "
                      "отправляет.")
-    if state == "index_share_hold":  # запрет снимется сам по доле: не застой
+    if state == "index_share_hold":  # запрет снимется сам: не застой
         return _step("published", False, state, None, QUEUE_STOP[state][1])
     if state:
         code, text = QUEUE_STOP[state]
@@ -572,6 +578,11 @@ STAFF_DOES = {
                                  "или в карточке клиента.",
     ("publish_channel", "publish_action_required.place_unknown"): "Не выбрано, как статьи будут выходить на "
                                                                  "сайт: «Подключения», «Подключение блога».",
+    ("publish_channel", "publish_action_required.format_confirm"): "Формат статьи ждет подтверждения: подтвердите "
+                                                                  "его за клиента («Подключение блога»).",
+    ("publish_channel", "publish_action_required.format_article"): "На сайте нет ни одной статьи, адрес статей не "
+                                                                  "проверить: попросите клиента опубликовать одну и "
+                                                                  "изучите репозиторий заново («Подключение блога»).",
 }
 # черновик «О компании» с сайта ждет человека: слова общие, а в проекте сотрудника проверяет и подтверждает он
 STAFF_DRAFT = ("draft_ready", "draft_gaps", "draft_unread")
@@ -673,9 +684,8 @@ def _handoff(db: Session, client: Client, ymyl: dict, plan_topics: list) -> dict
     handed = svc.plan_handed_at(db, client.id, plan["plan_sha"]) if plan["status"] == "ok" else None
     if handed is None:
         return _step("handoff", False, "awaiting_delivery", "system",
-                     "План готов. Ждем подтверждения передачи. Если оно не приходит, проверьте канал входа и не лежит "
-                     "ли в ech-content ручной plan.tsv без отметки: такой файл не перезаписывается и не "
-                     "подтверждается.")
+                     "План готов, передаем его в подготовку статей. Это идет само. Если через сутки ничего не "
+                     "изменилось, напишите техническому администратору: передачу нужно проверить.")
     return _step("handoff", True, "ok", text="План передан в подготовку статей.", at=handed)
 
 

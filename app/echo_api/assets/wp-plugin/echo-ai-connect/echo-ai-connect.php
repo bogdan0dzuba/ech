@@ -3,7 +3,7 @@
  * Plugin Name: Echo AI Connect
  * Plugin URI: https://echo-ai.tech/
  * Description: Подключает сайт к Echo AI: по кнопке администратора создает отдельного пользователя с ролью «Автор», ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google, добавляет описание для поиска к записям Echo AI, если его на странице нет. Исправлять старые записи сайта разрешает только отдельная отметка администратора. Произвольный код не принимает.
- * Version: 1.5.0
+ * Version: 1.6.0
  * Requires at least: 5.6
  * Requires PHP: 7.2
  * Author: Echo AI
@@ -18,6 +18,8 @@ const ECHO_AI_CONNECT_OPTION = 'echo_ai_connect';
 const ECHO_AI_CONNECT_USER = 'echo_ai_connect_user';
 const ECHO_AI_CONNECT_MARK = 'echo_ai_connect_created'; // отметка пользователя, которого создал плагин
 const ECHO_AI_CONNECT_OLD = 'edit_others_posts'; // право из отметки «Разрешить исправлять старые записи», его дает только администратор
+const ECHO_AI_CONNECT_REWRITE = 'echo_ai_connect_rewrite'; // отметку поставили, когда в ней уже говорилось о новом тексте статьи
+const ECHO_AI_CONNECT_WAS = '_echo_ai_connect_was'; // у записи: хеш и дата текста, который заменил плагин
 // Доступ отправляется только сюда: адрес из запроса не берется
 const ECHO_AI_CONNECT_RETURN = 'https://api.echo-ai.tech/api/connections/wordpress/callback';
 const ECHO_AI_CONNECT_APP = '6c1f0a52-8d3e-4b7a-9e24-5a1c7d93b0f8';
@@ -122,8 +124,10 @@ function echo_ai_connect_set_old($allowed) {
     foreach (echo_ai_connect_marked() as $user) {
         if ($allowed && $user->ID === $allowed->ID) {
             $user->add_cap(ECHO_AI_CONNECT_OLD);
+            update_user_meta($user->ID, ECHO_AI_CONNECT_REWRITE, '1');
         } else {
             $user->remove_cap(ECHO_AI_CONNECT_OLD);
+            delete_user_meta($user->ID, ECHO_AI_CONNECT_REWRITE);
         }
     }
 }
@@ -176,8 +180,8 @@ function echo_ai_connect_no_trash($empty, $sent) {
  * WordPress при любом сохранении заново чистит всю запись: правка одного заголовка вырезала бы из текста iframe, script,
  * form и часть оформления. Поэтому текстовое поле, которое наш пользователь не менял, остается таким, как в базе. То же с
  * прежней версией (revision), которую WordPress сохраняет следом за правкой: по ней клиент возвращается назад.
- * Дата изменения записи тоже прежняя, если текст тот же или в нем только наша ссылка: по ней сайт показывает посетителю и
- * поиску «обновлено», а статья не обновилась. Сама версия датирована временем правки.
+ * Дата изменения записи тоже прежняя, если текст тот же, в нем только наша ссылка или мы вернули прежний текст: по ней
+ * сайт показывает посетителю и поиску «обновлено», а статья не обновилась. Сама версия датирована временем правки.
  */
 function echo_ai_connect_unchanged($data, $raw) {
     $id = empty($raw['ID']) ? 0 : (int) $raw['ID'];
@@ -186,25 +190,27 @@ function echo_ai_connect_unchanged($data, $raw) {
     }
     $was = $id && echo_ai_connect_is_marked(get_current_user_id()) ? get_post($id, ARRAY_A) : null;
     if ($was && $was['post_type'] === 'post') {
-        $same = false;
+        $date = null;
         foreach (array('post_title', 'post_excerpt', 'post_content', 'post_content_filtered') as $key) {
             if (isset($raw[$key]) && wp_unslash($raw[$key]) === $was[$key]) {
                 $data[$key] = wp_slash($was[$key]);
             }
         }
-        // Текст, который собрал сам плагин: прежний и одна ссылка (echo_ai_connect_link_save)
-        if (isset($raw['post_content']) && wp_unslash($raw['post_content']) === echo_ai_connect_link_text($id)) {
+        // Текст, который собрал сам плагин: ссылка (echo_ai_connect_link_save) или новый текст (echo_ai_connect_text_save)
+        $ready = echo_ai_connect_ready($id);
+        if ($ready && isset($raw['post_content']) && wp_unslash($raw['post_content']) === $ready['text']) {
             $data['post_content'] = $raw['post_content'];
-            $same = true;
+            $date = $ready['date'];
         }
         if ($data['post_type'] === 'revision') { // иначе WordPress возьмет дату записи, а она осталась прежней
             $data['post_date'] = $data['post_modified'] = current_time('mysql');
             $data['post_date_gmt'] = $data['post_modified_gmt'] = current_time('mysql', 1);
         } elseif ($was['post_status'] === 'publish' && $data['post_status'] === 'publish'
             && $data['post_name'] === $was['post_name'] && $data['post_date'] === $was['post_date']
-            && ($same || wp_unslash($data['post_content']) === $was['post_content'])) {
-            $data['post_modified'] = $was['post_modified'];
-            $data['post_modified_gmt'] = $was['post_modified_gmt'];
+            && ($date || wp_unslash($data['post_content']) === $was['post_content'])) {
+            $date = $date ? $date : $was;
+            $data['post_modified'] = $date['post_modified'];
+            $data['post_modified_gmt'] = $date['post_modified_gmt'];
         }
     }
     return $data;
@@ -232,17 +238,42 @@ function echo_ai_connect_keep($data, $sent, $raw = array()) {
 }
 add_filter('wp_insert_post_data', 'echo_ai_connect_keep', PHP_INT_MAX, 3);
 
+/** Текст, который собрал плагин, и дата изменения записи с ним (null: новая). Только его WordPress сохранит без чистки. */
+function echo_ai_connect_ready($id, $text = null, $date = null) {
+    static $ready = array();
+    if ($text !== null) {
+        $ready[$id] = array('text' => $text, 'date' => $date);
+    }
+    return isset($ready[$id]) ? $ready[$id] : null;
+}
+
+/** Записать собранный текст. Ошибка WordPress или null. */
+function echo_ai_connect_write($id, $text, $date) {
+    echo_ai_connect_ready($id, $text, $date);
+    remove_action('publish_post', '_publish_post_hook', 5); // уведомление о ссылке (pingback) стало бы комментарием у другой записи
+    $saved = wp_update_post(wp_slash(array('ID' => $id, 'post_content' => $text)), true);
+    return is_wp_error($saved) ? new WP_Error('echo_ai_connect_not_saved', 'Not saved', array('status' => 500)) : null;
+}
+
+/** Хеши текста «до» и «после» из просьбы или null. */
+function echo_ai_connect_hashes($ask) {
+    $hashes = array();
+    foreach (array('before', 'after') as $key) {
+        if (!isset($ask[$key]) || !is_string($ask[$key]) || !preg_match('/\A[0-9a-f]{64}\z/', $ask[$key])) {
+            return null;
+        }
+        $hashes[] = $ask[$key];
+    }
+    return $hashes;
+}
+
 /**
  * Одна внутренняя ссылка в тексте записи. Текст целиком плагин не принимает: сервер называет место, слова и адрес
  * страницы этого же сайта, а ссылку вставляет и убирает сам плагин. Остальной текст остается прежним до байта, поэтому
  * чистить его незачем. Хеши текста до и после обязательны: запись успели изменить, значит, ничего не пишем.
  */
-function echo_ai_connect_link_text($id, $text = null) {
-    static $texts = array();
-    if ($text !== null) {
-        $texts[$id] = $text;
-    }
-    return isset($texts[$id]) ? $texts[$id] : null;
+function echo_ai_connect_same_date($post) {
+    return array('post_modified' => $post->post_modified, 'post_modified_gmt' => $post->post_modified_gmt);
 }
 
 /** Вставки array(место в байтах, текст) для ссылки или null, если просьба не того вида. $text: текст записи сейчас. */
@@ -285,7 +316,7 @@ function echo_ai_connect_link_place($text, $at) {
     if ($rest === null || preg_match('~<(?:[a-z/!?]|\z)|\[[^\]]*\z~i', $rest) || !is_int(preg_match_all($marks, $before, $found, PREG_SET_ORDER))) {
         return false;
     }
-    $open = array('a' => 0, 'button' => 0);
+    $open = array('a' => 0, 'button' => 0, 'form' => 0);
     foreach ($found as $mark) {
         $name = isset($mark[2]) ? strtolower($mark[2]) : '';
         $close = substr($mark[0], 0, 2) === '</';
@@ -351,6 +382,7 @@ function echo_ai_connect_link_reply($id) {
         'post' => $id,
         'content_sha256' => hash('sha256', $post ? $post->post_content : ''),
         'builder' => echo_ai_connect_builder($id),
+        'rewrite' => echo_ai_connect_text_on(), // администратор разрешил и новый текст статьи
     ));
     $response->header('Cache-Control', 'no-store');
     return $response;
@@ -368,16 +400,14 @@ function echo_ai_connect_link_save($request) {
     $id = absint($request['post']);
     $ask = $request->get_json_params();
     $undo = isset($ask['undo']) && $ask['undo'] === true;
-    $hashes = array();
-    foreach (array('before', 'after') as $key) {
-        if (!isset($ask[$key]) || !is_string($ask[$key]) || !preg_match('/\A[0-9a-f]{64}\z/', $ask[$key])) {
-            return new WP_Error('echo_ai_connect_bad_link', 'Bad link', array('status' => 422));
-        }
-        $hashes[] = $ask[$key];
+    $hashes = echo_ai_connect_hashes($ask);
+    if ($hashes === null) {
+        return new WP_Error('echo_ai_connect_bad_link', 'Bad link', array('status' => 422));
     }
     list($from, $to) = $undo ? array_reverse($hashes) : $hashes;
     clean_post_cache($id); // сверяем с базой, а не с кешем объектов
-    $now = get_post($id)->post_content;
+    $post = get_post($id);
+    $now = $post->post_content;
     if (hash('sha256', $now) !== $from) {
         return new WP_Error('echo_ai_connect_changed', 'Changed', array('status' => 409));
     }
@@ -385,11 +415,134 @@ function echo_ai_connect_link_save($request) {
     if ($new === null || hash('sha256', $new) !== $to || (!$undo && echo_ai_connect_builder($id))) {
         return new WP_Error('echo_ai_connect_bad_link', 'Bad link', array('status' => 422));
     }
-    echo_ai_connect_link_text($id, $new);
-    remove_action('publish_post', '_publish_post_hook', 5); // уведомление о ссылке (pingback) стало бы комментарием у другой записи
-    $saved = wp_update_post(wp_slash(array('ID' => $id, 'post_content' => $new)), true);
-    if (is_wp_error($saved)) {
-        return new WP_Error('echo_ai_connect_not_saved', 'Not saved', array('status' => 500));
+    $failed = echo_ai_connect_write($id, $new, echo_ai_connect_same_date($post));
+    return $failed ? $failed : echo_ai_connect_link_reply($id);
+}
+
+/**
+ * Новый текст записи по тому же адресу. Сервер присылает куски по порядку: новый текст, который WordPress и так разрешил бы
+ * «Автору», и места видео, форм и скриптов в прежнем тексте. Их плагин берет из записи сам, каждое один раз: в присланном
+ * тексте ничего такого быть не может, поэтому добавить свой скрипт, подменить или потерять чужой нельзя. Прежний текст сервер возвращает целиком, и плагин примет только тот, который сам заменил.
+ */
+
+/** Что в тексте нельзя потерять: видео (и адрес отдельной строкой, из него WordPress делает плеер), формы, скрипты, шорткоды. Список по порядку букв или null, если разобрать не вышло. */
+function echo_ai_connect_rich($text) {
+    $found = preg_match_all('~<(?:script|style|iframe|object|embed|video|audio|form|input|select|textarea|button|canvas|svg|noscript|template)(?=[\s/>])'
+        . '|\[/?(?!(?:caption|wp_caption|gallery)\b)(?:_|\d+-?)?[a-z][\w-]*'
+        . '|(?:^[ \t]*|<p(?:\s[^<>]*)?>\s*)https?://[^\s<>"]+(?=\s*</p>|[ \t\r]*$)~im', $text, $marks);
+    if (!is_int($found)) {
+        return null;
+    }
+    $marks = array_map('strtolower', $marks[0]);
+    sort($marks, SORT_STRING);
+    return $marks;
+}
+
+/**
+ * Ни одна граница кусков ($borders) не стоит внутри парного шорткода: иначе между его частями встал бы другой текст.
+ * Одиночный перед таким же парным тоже открыт: WordPress отдаст ему все до ближайшего конца.
+ */
+function echo_ai_connect_text_whole($text, $borders) {
+    if (!is_int(preg_match_all('~\[(/?)((?:_|\d+-?)?[a-z][\w-]*)~i', $text, $codes, PREG_SET_ORDER | PREG_OFFSET_CAPTURE))) {
+        return false;
+    }
+    foreach ($borders as $at) {
+        $open = array();
+        foreach ($codes as $code) {
+            $name = strtolower($code[2][0]);
+            $close = $code[1][0] === '/';
+            $depth = isset($open[$name]) ? $open[$name] : 0;
+            if ($code[0][1] < $at) {
+                $open[$name] = max(0, $depth + ($close ? -1 : 1));
+            } elseif ($close && $depth > 0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/** Текст из кусков или null: просьба не подходит к этому тексту. */
+function echo_ai_connect_text_build($parts, $text) {
+    if (!is_array($parts) || !$parts || count($parts) > 500) {
+        return null;
+    }
+    $new = '';
+    $taken = array();
+    $marks = array();
+    $borders = array();
+    foreach ($parts as $part) {
+        $borders[] = strlen($new);
+        if (isset($part['text'])) {
+            // <title> kses пропускает, а все, что за ним, браузер покажет буквами
+            if (!is_string($part['text']) || wp_kses_post($part['text']) !== $part['text'] || echo_ai_connect_rich($part['text']) !== array()
+                || stripos($part['text'], '<title') !== false) {
+                return null;
+            }
+            $new .= $part['text'];
+            continue;
+        }
+        if (!isset($part['at'], $part['len']) || !is_int($part['at']) || !is_int($part['len']) || $part['at'] < 0
+            || $part['len'] < 1 || $part['len'] > strlen($text) - $part['at']
+            || !echo_ai_connect_link_place($text, $part['at']) || !echo_ai_connect_link_place($text, $part['at'] + $part['len'])) {
+            return null;
+        }
+        foreach ($taken as $other) { // дважды одно и то же не берем: вместо второго пропало бы другое
+            if ($part['at'] < $other[1] && $other[0] < $part['at'] + $part['len']) {
+                return null;
+            }
+        }
+        $taken[] = array($part['at'], $part['at'] + $part['len']);
+        $piece = substr($text, $part['at'], $part['len']);
+        $marks = array_merge($marks, (array) echo_ai_connect_rich($piece));
+        $new .= $piece;
+    }
+    sort($marks, SORT_STRING);
+    // все живое пришло из записи целыми кусками: на стыке двух кусков ничего нового не сложилось
+    return echo_ai_connect_rich($text) === $marks && echo_ai_connect_rich($new) === $marks
+        && echo_ai_connect_text_whole($text, array_column($taken, 1)) && echo_ai_connect_text_whole($new, $borders) ? $new : null;
+}
+
+function echo_ai_connect_text_on() {
+    return get_user_meta(get_current_user_id(), ECHO_AI_CONNECT_REWRITE, true) === '1';
+}
+
+function echo_ai_connect_text_save($request) {
+    $id = absint($request['post']);
+    $ask = $request->get_json_params();
+    $hashes = echo_ai_connect_hashes($ask);
+    $bad = new WP_Error('echo_ai_connect_bad_text', 'Bad text', array('status' => 422));
+    if ($hashes === null) {
+        return $bad;
+    }
+    clean_post_cache($id); // сверяем с базой, а не с кешем объектов
+    $post = get_post($id);
+    if (hash('sha256', $post->post_content) !== $hashes[0]) {
+        return new WP_Error('echo_ai_connect_changed', 'Changed', array('status' => 409));
+    }
+    $was = null;
+    if (isset($ask['was'])) { // вернуть прежний текст: он наш и на сайте стоит именно то, чем мы его заменили
+        foreach (get_post_meta($id, ECHO_AI_CONNECT_WAS) as $item) {
+            $was = is_array($item) && isset($item['sha']) && $item['sha'] === $hashes[1]
+                && isset($item['after']) && $item['after'] === $hashes[0] ? $item : $was;
+        }
+        $new = $was && is_string($ask['was']) ? $ask['was'] : null;
+    } else {
+        $new = echo_ai_connect_builder($id) ? null : echo_ai_connect_text_build(isset($ask['parts']) ? $ask['parts'] : null, $post->post_content);
+    }
+    if ($new === null || hash('sha256', $new) !== $hashes[1]) {
+        return $bad;
+    }
+    if (!$was) {
+        wp_save_post_revision($id); // прежний текст остается и в версиях записи, если они на сайте включены
+        add_post_meta($id, ECHO_AI_CONNECT_WAS, array('sha' => $hashes[0], 'after' => $hashes[1]) + echo_ai_connect_same_date($post));
+    }
+    $failed = echo_ai_connect_write($id, $new, $was);
+    if ($failed) {
+        return $failed;
+    }
+    if ($was) {
+        delete_post_meta($id, ECHO_AI_CONNECT_WAS, $was);
     }
     return echo_ai_connect_link_reply($id);
 }
@@ -486,7 +639,7 @@ function echo_ai_connect_describe($page, $text, $whole) {
 function echo_ai_connect_reply($status = 200, $extra = array()) {
     $data = array(
         'plugin' => 'echo-ai-connect',
-        'version' => '1.5.0',
+        'version' => '1.6.0',
         'can_write' => echo_ai_connect_can_write(),
         'keeps_text' => echo_ai_connect_is_marked(get_current_user_id()), // правка заголовка не портит текст записи (echo_ai_connect_unchanged)
         'values' => echo_ai_connect_values(),
@@ -502,7 +655,7 @@ add_action('rest_api_init', function () {
         'methods' => 'GET',
         'permission_callback' => '__return_true',
         'callback' => function () {
-            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.5.0'));
+            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.6.0'));
         },
     ));
     register_rest_route('echo-ai-connect/v1', '/link/(?P<post>\d+)', array(
@@ -518,6 +671,13 @@ add_action('rest_api_init', function () {
             'permission_callback' => 'echo_ai_connect_link_allowed',
             'callback' => 'echo_ai_connect_link_save',
         ),
+    ));
+    register_rest_route('echo-ai-connect/v1', '/text/(?P<post>\d+)', array(
+        'methods' => 'POST',
+        'permission_callback' => function ($request) {
+            return echo_ai_connect_link_allowed($request) && echo_ai_connect_text_on();
+        },
+        'callback' => 'echo_ai_connect_text_save',
     ));
     register_rest_route('echo-ai-connect/v1', '/settings', array(
         array(
@@ -655,7 +815,7 @@ function echo_ai_connect_ticked() {
 /** Отметка «старые записи»: одна и та же в окне «Разрешить» и на странице настроек. */
 function echo_ai_connect_old_box($checked) {
     printf('<p><label><input type="checkbox" name="echo_old_posts" value="1" autocomplete="off"%s> <strong>Разрешить Echo AI исправлять старые записи сайта</strong></label></p>', $checked ? ' checked' : '');
-    echo '<p class="description">Пользователь «Echo AI» сможет менять опубликованные записи, которые создали другие: например, заголовок, описание, ссылки. Удалять их и снимать с публикации, менять страницы, чужие черновики и комментарии он не сможет. Передумаете: снимите отметку в «Настройки», «Echo AI Connect».</p>';
+    echo '<p class="description">Пользователь «Echo AI» сможет менять опубликованные записи, которые создали другие: заголовок, описание, ссылки, а слабую статью переписать по тому же адресу. Видео, формы и скрипты в ней останутся, прежний текст мы сохраняем и можем вернуть. Удалять их и снимать с публикации, менять страницы, чужие черновики и комментарии он не сможет. Передумаете: снимите отметку в «Настройки», «Echo AI Connect».</p>';
 }
 
 function echo_ai_connect_allow_form($state) {
@@ -686,6 +846,9 @@ function echo_ai_connect_old_form($user, $ours) {
     wp_nonce_field('echo_ai_connect_old', 'echo_ai_connect_old_nonce');
     if ($ours) {
         echo_ai_connect_old_box(echo_ai_connect_old($user));
+        if (echo_ai_connect_old($user) && get_user_meta($user->ID, ECHO_AI_CONNECT_REWRITE, true) !== '1') {
+            echo '<p>Отметку поставили до того, как мы научились переписывать статьи. Чтобы разрешить и это, нажмите «Сохранить отметку».</p>';
+        }
     } else {
         echo '<p>Права пользователя «Echo AI» на сайте изменили. Старые записи для него все еще открыты, здесь их можно только закрыть.</p>';
     }

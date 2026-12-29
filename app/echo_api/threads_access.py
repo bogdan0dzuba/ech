@@ -229,8 +229,11 @@ def set_autopost(db: Session, client_id, user_id, on: bool) -> ThreadsChannelAcc
 
 def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None) -> bool:
     """Стереть токен у нас. True, если доступ был. Разрешение приложению владелец снимает в настройках Threads.
-    expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
+    expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто.
+    user_id None: удаление данных клиента (deletion_revoke), владелец не нужен."""
     crosspost.lock_change(db, [client_id], user_id)
+    if user_id is not None:
+        _still_owner(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)
     had = row is not None and row.status != "revoked"

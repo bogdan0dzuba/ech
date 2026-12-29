@@ -140,6 +140,11 @@ class Tasks(unittest.TestCase):
                 self.put("site-pages.tsv", pages)
             self.assertEqual({t["channel"]: t["length"] for t in self.tasks()}, {"tg": tg, "vk": [200, 1500]}, pages)
 
+    def test_task_says_where_the_post_sells(self):
+        self.brief("tg, vk")
+        self.art("01-a")
+        self.assertEqual({t["channel"]: t["sells"] for t in self.tasks()}, {"tg": False, "vk": True})
+
     def test_mark_is_the_one_the_server_writes(self):
         src = (Path(__file__).parent.parent / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
         self.assertIn(f'LONG_MARK = "{sp.LONG_MARK}"', src)

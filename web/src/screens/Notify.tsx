@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { MailNotify, NotifyChat, NotifyChatPatch, NotifyCode, NotifyFrequency, NotifyKind, NotifyOverview, NotifyPurpose } from "../api/types";
-import { isOwner } from "../roles";
+import { isOwner, isSeat } from "../roles";
 import { useMe } from "../auth/session";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
@@ -369,6 +369,13 @@ function LinkCard({
 
 export default function Notify() {
   const me = useMe();
+  if (isSeat(me))
+    return (
+      <div className="set">
+        <PageHead title="Уведомления" />
+        <MailRow seat />
+      </div>
+    );
   return <ProjectNotify key={JSON.stringify([me.user.id, me.client.id, isOwner(me)])} owner={isOwner(me)} />;
 }
 
@@ -478,7 +485,7 @@ function ProjectNotify({ owner }: { owner: boolean }) {
 /** Письма о том, что по проекту нужно действие (Issue #626), и о готовом отчете: у них отдельное согласие (Issue #1461),
  * его отметка видна, пока сервер шлет такие письма или она уже стоит. Нет отправки на сервере: блока нет, но включивший письма
  * видит отметку и может их отключить. */
-function MailRow() {
+function MailRow({ seat = false }: { seat?: boolean }) {
   const api = useApi();
   const [state, setState] = useState<MailNotify | "error" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -522,14 +529,14 @@ function MailRow() {
               <input type="checkbox" checked={state.on} disabled={busy} onChange={(e) => void change({ on: e.target.checked })} />
               <span>Присылать на {state.address}, когда нужно ваше действие</span>
             </label>
-            <p className="small muted">Статья ждет согласования или подключение перестало работать.</p>
+            <p className="small muted">{seat ? "Статья ждет согласования." : "Статья ждет согласования или подключение перестало работать."}</p>
             {(state.reports || state.reports_on) && (
               <>
                 <label className="check-row">
                   <input type="checkbox" checked={state.reports_on === true} disabled={busy} onChange={(e) => void change({ reports_on: e.target.checked })} />
                   <span>Присылать на {state.address}, когда готов отчет за неделю или месяц</span>
                 </label>
-                <p className="small muted">{state.reports ? "Недельный отчет, который ушел в Telegram этого проекта, письмом не повторяем." : "Сейчас такие письма не отправляются."}</p>
+                <p className="small muted">{state.reports ? `Недельный отчет, который ушел в ${seat ? "группу Telegram" : "Telegram"} этого проекта, письмом не повторяем.` : "Сейчас такие письма не отправляются."}</p>
               </>
             )}
             <p className="small muted">Не чаще письма в день.</p>

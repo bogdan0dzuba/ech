@@ -144,6 +144,8 @@ def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[
         return CONTACT + str(contacts.index(value) + 1) + match.group(0)[len(value):]
 
     parts = labels.EMAIL.split(text)  # почта на нечетных местах: ее прячет names целиком, это не адрес сайта
+    if any(pii.has_email(part) for part in parts[::2]):  # после замены адресов на КОНТАКТ ее уже не узнать
+        raise RewriteError("ask_personal", 400)
     for rule in (post_calls._ADDRESS, post_calls._MENTION):
         parts[::2] = [rule.sub(keep, part) for part in parts[::2]]
     try:
@@ -319,8 +321,7 @@ def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
     body, invite = _parse(text)
     if body is None:
         return None, "", ["format"]
-    # до restore: в отправленном тексте личных данных не было, любое имя с фамилией или телефон нейросеть придумала
-    if labels.Labels.private(body) - job.allowed or labels.Labels.found(body.replace(ARTICLE_URL_MARK, " ")):
+    if labels.Labels.private(body) - job.allowed:
         return None, "", ["personal"]
     body = job.names.restore(body)
     # полное имя, телефон или адрес в приглашении: метку не раскрываем, _invite ее не примет, а сам пост останется
@@ -328,6 +329,9 @@ def _answer(text: str, job: Job) -> tuple[str | None, str, list[str]]:
     if body is None or said is None:
         return None, "", ["labels"]
     body, invite = body.translate(_YO), said.translate(_YO)
+    # полное имя, телефон или адрес, которых не было в черновике: придуманные или сложенные из двух меток, «ИМЯ1 ИМЯ2»
+    if labels.Labels.found(body.replace(ARTICLE_URL_MARK, " "), job.old):
+        return None, "", ["personal"]
     return body, invite, problems(body, invite, job)
 
 
@@ -440,11 +444,11 @@ def _fits(db: Session, art: Article, channel: str, body: str) -> bool:
 
 def _invite(db: Session, art: Article, channel: str, invite: str, ask: str, *, user_id, now: datetime) -> str | None:
     """Приглашение из просьбы становится призывом этого поста. Не подходит: код причины, сам текст остается."""
+    if labels.Labels.private(invite) or labels.Labels.found(invite):  # до контактов: бот клиента личным не считается
+        return "call_personal"
     contacts = clean_ask(ask)[1]
     text = re.sub(CONTACT + r"(\d{1,2})", lambda m: contacts[int(m[1]) - 1] if 0 < int(m[1]) <= len(contacts) else m[0],
                   invite)
-    if labels.Labels.private(text):
-        return "call_personal"
     if _CONTACT.search(text):
         return "call_link"
     site = db.scalar(select(Site.url).where(Site.client_id == art.client_id)) or ""

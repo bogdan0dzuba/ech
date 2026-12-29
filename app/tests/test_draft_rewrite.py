@@ -285,10 +285,13 @@ def test_bad_invite_is_named_and_the_text_stays(sample, db, invite, note):
     assert db.scalar(select(func.count()).select_from(PostCall)) == 0
 
 
-@pytest.mark.parametrize("invite", ["Напишите ЛИЧНОЕ1 в бот КОНТАКТ1", "Мы на ЛИЧНОЕ2, вопросы в КОНТАКТ1"])
+@pytest.mark.parametrize("invite", [
+    "Напишите ЛИЧНОЕ1 в бот КОНТАКТ1", "Мы на ЛИЧНОЕ2, вопросы в КОНТАКТ1", "Спросите Ивана Петрова в боте КОНТАКТ1",
+    "Мы на ул. Советская, д. 15, пишите в КОНТАКТ1", "Вам ответит ИМЯ1 ИМЯ2 в боте КОНТАКТ1"])
 def test_full_name_and_address_do_not_get_into_the_call(sample, db, invite):
     web, _, aid = sample
-    said = "Пригласите написать менеджеру Ивану Петрову в бот @kuhni_bot, мы на ул. Советская, 15"
+    said = "Пригласите написать менеджеру Ивану Петрову в бот @kuhni_bot, мы на ул. Советская, 15. " \
+        "Подпишите: Марина. Фамилия Петрова"
     [a] = ask(web, aid, Chat(answer(invite=invite)), said).json()["announcements"]
     assert a["body"] == GOOD and a["draft"]["versions"][-1]["note"] == "call_personal"
     assert db.scalar(select(func.count()).select_from(PostCall)) == 0
@@ -300,6 +303,7 @@ def test_full_name_and_address_do_not_get_into_the_call(sample, db, invite):
 @pytest.mark.parametrize("text,code", [
     ("  ", "ask_empty"), ("...", "ask_empty"), ("а" * 601, "ask_long"), ("Короче\x00", "ask_symbols"),
     ("Короче \ud800", "ask_symbols"), ("Пишите: ivan собака kuhni точка ru", "ask_personal"),
+    ("Почта ivanpetrov at mail.ru", "ask_personal"),
     ("Спросите Mаpину", "ask_personal")])
 def test_bad_ask_costs_nothing(sample, db, text, code):
     web, _, aid = sample
@@ -399,6 +403,47 @@ def test_full_name_of_the_draft_stays_and_a_new_one_is_refused(sample, db, monke
     assert ask(web, aid, chat).json() == {"error": "rewrite_personal"} and "Петров" not in json.dumps(chat.asked)
     assert ask(web, aid, Chat(answer(GOOD + " Коротко: советует ЛИЧНОЕ1."))).status_code == 200
     assert "советует Иван Петров." in var_of(db, aid).body
+
+
+@pytest.mark.parametrize("said", ["ivan.petrov @ mail.ru", "ivanpetrov [at] mail.ru", "ivanpetrov(собака)mail.ru",
+                                  "ivanpetrov собака mail.ru"])
+def test_mail_written_against_spam_does_not_leave(sample, db, said):
+    web, _, aid = sample
+    chat = Chat()
+    ask(web, aid, chat, "Почта %s, сделайте короче" % said)
+    assert "Почта ЛИЧНОЕ1, сделайте короче" in chat.asked[0][1]["content"]
+
+
+def test_name_of_the_ask_can_stand_in_the_call(sample, db):
+    web, _, aid = sample
+    said = "Подпишите: Марина, пригласите в бот @kuhni_bot"
+    [a] = ask(web, aid, Chat(answer(invite="ИМЯ1 ответит в боте КОНТАКТ1")), said).json()["announcements"]
+    assert a["call"]["text"] == "Марина ответит в боте @kuhni_bot"
+
+
+def test_number_of_a_label_is_not_a_fact(sample, db):
+    web, _, aid = sample
+    names = ("Марина", "Иван", "Ольга", "Анна", "Борис", "Инна", "Глеб", "Лариса", "Нина")
+    n = next(n for n in range(2, 10) if str(n) not in rewrite._NUMBER.findall(BODY + GOOD))
+    chat = Chat(answer(GOOD + " Таких кухонь %d." % n))
+    assert ask(web, aid, chat, "Подпишите: " + ", ".join(names[:n])).json() == {"error": "rewrite_number"}
+
+
+def test_two_labels_do_not_make_a_full_name_in_the_post(sample, db):
+    web, _, aid = sample
+    chat = Chat(answer(GOOD + " Советует ИМЯ1 ИМЯ2."))
+    assert ask(web, aid, chat, "Подпишите: Марина. Фамилия Петрова").json() == {"error": "rewrite_personal"}
+
+
+def test_latin_names_and_nicks_are_hidden_everywhere(sample, db, monkeypatch):
+    web, _, aid = sample
+    db.execute(update(Article).values(body_md=BODY + "\n\nДизайнер John Smith, телеграм john_smith."))
+    db.commit()
+    monkeypatch.setattr(crosspost, "draft_body", lambda *a: GOOD + " Советует Maria Petrova.")
+    chat = Chat()
+    ask(web, aid, chat)
+    sent = json.dumps(chat.asked, ensure_ascii=False)
+    assert sent and not any(x in sent for x in ("Maria", "Petrova", "John", "Smith", "john_smith"))
 
 
 def test_names_in_the_ask_are_found_in_small_letters():

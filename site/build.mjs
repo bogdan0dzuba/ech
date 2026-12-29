@@ -27,8 +27,9 @@ const updates = loadUpdates(updatesDir, { today: process.env.BUILD_DATE });
 const updPages = updatesPages(updates);
 
 const textPages = loadTextPages(pagesDir);
+const also = readAlso(posts);
 
-const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, readAlso(posts, i))), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, also[i])), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
 
 // Текстовая страница не занимает адрес страницы из кода и не ложится поверх файлов сайта
 for (const t of textPages) {

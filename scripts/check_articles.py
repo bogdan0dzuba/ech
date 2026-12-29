@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tomllib
 import unicodedata
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -59,6 +60,7 @@ CHANNEL_MIN = 200
 # дословно стоящих в статье
 LONG_POST = (1800, 2900)
 LONG_COPY = 0.3
+LINKS_HOME_MARK = "# links=home"  # как app/echo_api/generation_input.LINKS_HOME_MARK (тест test_check_articles сверяет)
 LONG_MARK = "# post_long=tg"  # как app/echo_api/generation_input.LONG_MARK (тест test_social_posts сверяет)
 # граница предложений в заголовке: дальше с большой буквы, и перед ней не сокращение («г. Москва») и не номер пункта
 _SENTENCE_END = re.compile(r"[.!?…][»\"]?\s+(?=[«\"(]*[A-ZА-Я])")
@@ -200,6 +202,7 @@ class Client:
     extra_briefs: list = field(default_factory=list)  # brief*.md, кроме brief-public.md
     prices_files: list = field(default_factory=list)
     long_telegram: bool = False  # посты Telegram забирает Дзен: сервер просит развернутые (LONG_MARK)
+    links_home: bool = False  # на сайте идет проверка ссылок: новые ссылки только на главную (LINKS_HOME_MARK)
 
 
 # ---------- разбор ----------
@@ -1016,6 +1019,7 @@ def load_client(cdir: Path, errors: list, repo: Path | None = None) -> Client:
     if sp.exists():
         for line in sp.read_text(encoding="utf-8").splitlines():
             c.long_telegram = c.long_telegram or line == LONG_MARK
+            c.links_home = c.links_home or line == LINKS_HOME_MARK
             if line.strip() and not line.startswith("#"):
                 parts = (line.split("\t") + ["", ""])[:3]
                 c.site_pages.append(tuple(x.strip() for x in parts))
@@ -1105,6 +1109,37 @@ def link_targets(text: str) -> list:
         for m in rx.finditer(text):
             out.append(next(g for g in m.groups() if g is not None) if any(g is not None for g in m.groups()) else "")
     return out
+
+
+def page_key(url: str) -> str:
+    """Адрес страницы для сравнения: без схемы, www, метки, параметров и косой черты на конце; %-коды раскрыты."""
+    url = re.sub(r"^https?://(?:www\.)?", "", re.split(r"[?#]", url.strip(), maxsplit=1)[0], flags=re.I)
+    host, _, path = url.partition("/")
+    return host.lower() + ("/" + urllib.parse.unquote(path)).rstrip("/")
+
+
+def check_own_links(doc: "Doc", c: "Client", own: str | None, review):
+    """Ссылки статьи на страницы ее же сайта (Issue #1880): хотя бы одна есть, адрес из списка страниц, во время проверки
+    ссылок только главная. Список страниц отстает от сайта, поэтому все это замечания проверяющему, а не блок."""
+    if not own or not c.site_pages:
+        return
+    known, found = {page_key(u) for u, _, _ in c.site_pages}, False
+    for target in dict.fromkeys(t.strip() for t in link_targets(body_without_sources(doc.body))):
+        if re.match(r"/(?!/)", target):
+            review("own-link-relative", f"ссылка «{target[:80]}» без имени сайта: блог бывает на другом адресе, нужен полный адрес страницы")
+            found = True
+            continue
+        m = re.match(r"https?://([^/:?#\s]+)", target, re.I)
+        host = m.group(1).lower() if m else ""
+        if host != own and not host.endswith("." + own):
+            continue
+        found = True
+        if c.links_home and "/" in page_key(target):
+            review("own-link-trial", f"ссылка на {target[:120]}: на сайте идет проверка ссылок (docs/PAGE-TRIALS.md), пока ссылаемся только на главную")
+        elif page_key(target) not in known:
+            review("own-link-unknown", f"страницы {target[:120]} нет в списке страниц сайта: ссылка может вести в никуда")
+    if not found:
+        review("own-link-none", "нет ни одной ссылки на страницы этого сайта: читателю некуда идти за услугой")
 
 
 def link_scheme(target: str) -> str | None:
@@ -1485,6 +1520,7 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         for m in re.finditer(phrase, norm_text(body)):
             review("no-source-phrase", f"фраза «{m.group(0)}» без источника")
     own = brief_domain(c.brief)
+    check_own_links(doc, c, own, review)
     for m in URL_RE.finditer(body_without_sources(body)):
         host = re.sub(r"^https?://([^/:?#]+).*", r"\1", m.group(0)).lower()
         if not own or not (host == own or host.endswith("." + own)):

@@ -251,17 +251,23 @@ LONG_MARK = "# post_long=tg"
 FORMATS_MARK = "# post_formats="  # вывод по откликам соцсетей (post_results), читает scripts/social_posts.py
 
 
+# на сайте идет проверка ссылок (page_trials): новая статья ссылается только на главную, иначе ссылку получила бы и
+# контрольная группа. Адресов групп здесь нет: это страницы, которые не прочитал Google, а его данные автору не отдаем
+LINKS_HOME_MARK = "# links=home"
+
+
 def formats_line(standings: dict) -> str:
     """Одна строка «сеть:формат:слово» через запятую, без чисел; вывода нет, нет и строки."""
     said = ["%s:%s:%s" % (net, kind, word) for net, kinds in standings.items() for kind, word in kinds.items()]
     return FORMATS_MARK + ",".join(said) + "\n" if said else ""
 
 
-def site_pages_tsv(pages: list, hold: bool = False, long_posts: bool = False, standings: dict | None = None) -> str:
+def site_pages_tsv(pages: list, hold: bool = False, long_posts: bool = False, standings: dict | None = None,
+                   links_home: bool = False) -> str:
     if not pages:
         return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
     marks = (HOLD_MARK + "\n" if hold else "") + (LONG_MARK + "\n" if long_posts else "")
-    marks += formats_line(standings or {})
+    marks += formats_line(standings or {}) + (LINKS_HOME_MARK + "\n" if links_home else "")
     return marks + "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
 
 

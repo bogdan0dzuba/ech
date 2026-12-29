@@ -353,7 +353,8 @@ def next_article_move(work: dict, inp: Input, topic: ga.Topic, cfg: dict, evalua
     stop = guard_steps(work)
     if stop:
         return stop
-    first = ga.messages_for(inp.brief, topic, cfg)
+    pages = ga.link_pages(inp.cdir, topic, inp.brief, cfg)
+    first = ga.messages_for(inp.brief, topic, cfg, pages=pages)
     call = Call("author", first, AUTHOR_MAX_TOKENS, 0.5, LOW_REASONING)
     raw, article, findings, review, revisions, bad = None, None, [], None, 0, 0
     for step in answers(work, "author", "revision", "editor"):
@@ -399,8 +400,8 @@ def next_article_move(work: dict, inp: Input, topic: ga.Topic, cfg: dict, evalua
             return Done(reason="editor_blocked:" + codes)
         if revisions >= MAX_REVISIONS:
             return Done(reason=("editor:" if review else "rule:") + codes)
-        call = Call("revision", ae.revision_messages(inp.brief, topic, cfg, raw, review, findings), AUTHOR_MAX_TOKENS,
-                    0.3, LOW_REASONING)
+        call = Call("revision", ae.revision_messages(inp.brief, topic, cfg, raw, review, findings, pages=pages),
+                    AUTHOR_MAX_TOKENS, 0.3, LOW_REASONING)
     return within_steps(work, call)
 
 

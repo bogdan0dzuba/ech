@@ -683,6 +683,7 @@ def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
                 count(WeeklyReportPart, WeeklyReportPart.google),
                 count(MonthlyReportPart, MonthlyReportPart.google),
                 count(WeeklySignal, WeeklySignal.google),
+                count(SearchSplit, SearchSplit.system == conns.GOOGLE),
                 # проверка страниц (page_watch_gate.forget): сама строка page_watch остается, считаются ее итоги
                 count(PageWatchPage), count(PageWatchDay), count(PageTrial),
                 count(SearchProblem, SearchProblem.engine == "google"),

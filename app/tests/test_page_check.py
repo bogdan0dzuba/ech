@@ -12,6 +12,7 @@ from test_search_problems import Box, clone, google_reason, known, opened, own, 
 from test_webmaster_collect import urlset
 
 from echo_api import alerts, site_probe
+from echo_api import audit_crawl as ac
 from echo_api import page_check as pc
 from echo_api import search_problems as sp
 from echo_api import token_health as th
@@ -956,6 +957,35 @@ def test_closed_pages_among_links_do_not_end_the_check(quiet, db):
     site = Site_("/", "/a/", answers={"/a/": linked(*closed, "/net/", "/{{id}}/"), "/net/": reply(status=404), **paths})
     go(site)
     assert memory(db, quiet) == {SITE + "/a/": [SITE + "/net/"]}
+    assert set(site.pages()[2:]) == {SITE + p for p in (*closed, "/net/")}  # заготовку шаблона не спрашивали
+
+
+@pytest.mark.parametrize(("status", "asked"), [(403, ac.MAX_ERRORS_IN_ROW), (429, 1)])
+def test_site_that_refuses_link_after_link_is_left_alone(quiet, db, status, asked):
+    closed = ["/z%d/" % n for n in range(9)]
+    site = Site_("/", "/a/", answers={"/a/": linked(*closed), **{p: reply(status=status) for p in closed}})
+    go(site)
+    assert len(site.pages()) == 2 + asked
+
+
+def test_link_closed_to_robots_and_a_hidden_mail_are_not_asked(quiet, db):
+    site = Site_("/", "/a/", answers={"/a/": linked("/vhod/", "/cdn-cgi/l/email-protection", "/est/")},
+                 robots="User-agent: *\nDisallow: /vhod/")
+    go(site)
+    assert site.pages()[2:] == [SITE + "/est/"]
+
+
+def test_known_dead_link_to_a_page_of_the_map_is_asked_once_and_not_forgotten(quiet):
+    def seen(*paths, answer):
+        site = Site_("/", "/a/", "/net/", *paths, answers={"/a/": linked("/net/"), "/net/": answer})
+        known = [{**bad("/a/", "dead_link"), "to": [SITE + "/net/"]}]
+        found = pc.look(SITE, known, None, Budget(60, None), fetch=site, sleep=lambda s: None)
+        return found.pages[SITE + "/a/"], site.pages().count(SITE + "/net/")
+
+    big = ["/p%d/" % n for n in range(300)]  # до страницы из карты круг сегодня не дошел
+    for more in ([], big):
+        assert seen(*more, answer=reply(status=404)) == ("dead_link", 1)
+        assert seen(*more, answer=reply(HTML % "")) == ("fine", 1)
 
 
 def test_link_to_a_lost_page_of_the_map_is_seen_without_a_second_request(quiet, db):
@@ -1010,20 +1040,22 @@ def test_time_that_ends_on_links_keeps_the_pages(quiet):
 
 def test_fresh_article_is_read_first_when_it_is_in_the_map(quiet, db):
     paths = ["/p%d/" % n for n in range(200)]
-    for n, (path, age) in enumerate([("/p150/", 1), ("/p151", 1), ("/p152/", 5), ("/net-v-karte/", 0)]):
+    for n, (path, age, status) in enumerate([
+            ("/p150/", 1, "published"), ("/p151", 1, "published"), ("/p152/", 5, "published"),
+            ("/net-v-karte/", 0, "published"), ("/p154/", 1, "failed")]):
         art = Article(client_id=quiet, slug="s%d" % n, title="T", html="", html_sha256="0" * 64,
                       content_sha256=str(n) * 64, status="approved", source="import", merge_sha="a" * 40)
         db.add(art)
         db.flush()
         db.add(Publication(client_id=quiet, article_id=art.id, channel="site", mode="auto",
-                           idempotency_key="k%d" % n, status="published", url=SITE + path,
+                           idempotency_key="k%d" % n, status=status, url=SITE + path,
                            published_at=now() - timedelta(days=age)))
     db.commit()
     site = Site_("/", *paths)
     go(site)
     pages = site.pages()
     assert {SITE + "/p150/", SITE + "/p151/"} <= set(pages[:5]) and len(pages) == pc.PORTION
-    assert SITE + "/net-v-karte/" not in pages
+    assert not {SITE + p for p in ("/net-v-karte/", "/p152/", "/p154/")} & set(pages)
 
 
 def test_plan_puts_fresh_pages_next_to_the_home_page():

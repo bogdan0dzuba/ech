@@ -109,6 +109,9 @@ describe("Аналитика", () => {
     const base = () => screen.queryByRole("region", { name: "Сравнение с исходным срезом" });
     await waitFor(() => expect(base()?.querySelector('[data-baseline="search"] [data-metric="clicks"]')).toBeTruthy());
     expect(base()!.textContent).toMatch(/в среднем за месяц/);
+    expect(base()!.textContent).toMatch(/до нашей первой статьи на сайте/);
+    // без раскрытия «?»: изменение это наблюдение, а не доказанный результат нашей работы
+    expect(base()!.textContent).toMatch(/изменение могло случиться и по другим причинам/);
     expect(base()!.querySelector('[data-baseline="search"] [data-metric="clicks"]')!.textContent).toMatch(/→/);
     fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
     await waitFor(() => expect(base()).toBeNull());

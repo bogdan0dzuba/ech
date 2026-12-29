@@ -392,6 +392,9 @@ class OwnLinks(Base):
         self.assertEqual(ca.brief_domain("domain: йод.рф".replace("й", "и\u0306")), ca.ascii_host("йод.рф"))
         long = "".join(chr(0x4E00 + i) for i in range(20000))  # не имя: возвращается как есть и сразу
         self.assertEqual(ca.ascii_host(long), long)
+        many = "а." * 200 + "рф"  # метки короткие, но все имя длиннее 253 знаков
+        self.assertEqual(ca.ascii_host(many), many)
+        self.assertEqual(ca.ascii_host("Окна.РФ."), puny)  # точка конца предложения после адреса
         for domain in (puny, cyr):
             for listed in (puny, cyr):
                 brief = BRIEF.replace("acme.example", domain)

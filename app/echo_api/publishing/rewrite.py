@@ -90,7 +90,7 @@ _SIZE = re.compile(r"(?<![\w+)/@.=-])(\d{2,3})-(\d{2,3})-(\d{2,3})(?![\d-])")
 _SIZE_WORD = re.compile(r"(?i)\b(?:размер|габарит)\w*:?[ \t]{1,2}\Z")
 # «см» единица, только если на нем мысль кончается: «см. сайт», «см Сайт», «см. 2 этаж» это «смотри»
 _SIZE_UNIT = re.compile(r"[ \t]*(?:мм\b|см(?=[ \t]*(?:[,;)]|\.?\s*\Z)))")
-_NOT_SIZE = re.compile(r"(?i)тел|моб|звон|номер|набер|ватсап|вотсап|whats|вайбер|viber|телег|связ|контакт|факс"
+_NOT_SIZE = re.compile(r"(?i)тел|тлф|\bт\.|набир|диспетч|\bд\.\s?р|моб|звон|номер|набер|ватсап|вотсап|whats|вайбер|viber|телег|связ|контакт|факс"
                        r"|пиш|запис|родил|рожд|снилс|паспорт|инн|карт|сч[её]т|\d[\W_]*\Z")
 _HASHTAG = re.compile(r"(?<![\w/&])#\w+")
 NETS = {"tg": "Telegram", "vk": "ВКонтакте", "threads": "Threads"}
@@ -149,7 +149,7 @@ class Outcome:
 def _size(m: re.Match) -> str:
     """«120-60-75 см» и «размер 120-60-75» пишем через знак умножения, иначе число спрячется и в пост не попадет.
     Рядом слово о телефоне или дате, другая цифра, похоже на дату: не трогаем, число станет меткой."""
-    before = m.string[max(0, m.start() - 60):m.start()]
+    before = m.string[max(0, m.start() - 160):m.start()]
     named = _SIZE_WORD.search(before) or _SIZE_UNIT.match(m.string, m.end())
     if not named or _NOT_SIZE.search(before) or int(m[2]) <= 12 and min(int(m[1]), int(m[3])) <= 31:
         return m[0]
@@ -180,9 +180,11 @@ def clean_ask(text: str, names: labels.Labels | None = None) -> tuple[str, list[
         raise RewriteError("ask_personal", 400)
     for rule in (post_calls._ADDRESS, post_calls._MENTION):
         parts[::2] = [rule.sub(keep, part) for part in parts[::2]]
-    parts[::2] = [_SIZE.sub(_size, part) for part in parts[::2]]
+    text = "".join(parts)  # размер ищем в целой просьбе: слово о телефоне или продолжение фразы может стоять за почтой
+    mails = [m.span() for m in labels.EMAIL.finditer(text)]
+    text = _SIZE.sub(lambda m: m[0] if any(a <= m.start() < b for a, b in mails) else _size(m), text)
     try:
-        return (names or labels.Labels()).hide("".join(parts), ask=True), contacts
+        return (names or labels.Labels()).hide(text, ask=True), contacts
     except labels.Leak:
         raise RewriteError("ask_personal", 400) from None
 

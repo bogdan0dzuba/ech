@@ -79,7 +79,8 @@ export function coverLines(title) {
   throw new Error(`картинка статьи: заголовок «${title}» не помещается`);
 }
 
-export function coverPng({ title, slug }) {
+// bare: только предмет посередине, без заголовка. Такая картинка стоит в тексте статьи в Дзене, где заголовок уже над ней.
+export function coverPng({ title, slug }, { bare = false } = {}) {
   const n = number(slug);
   const names = Object.keys(BOOK.palettes).sort();
   const colors = { ...BOOK.common, ...BOOK.palettes[names[n % names.length]] };
@@ -90,9 +91,9 @@ export function coverPng({ title, slug }) {
     `<rect y="470" width="1280" height="250" fill="${colors.bg2}"/>`,
   ][Math.floor(n / 31) % 3];
   const scene = BOOK.scenes[coverScene(title, slug)].svg.join('').replace(/\{(\w+)\}/g, (_, c) => colors[c]);
-  const { size, lines } = coverLines(title);
+  const { size, lines } = bare ? { size: 0, lines: [] } : coverLines(title);
   const top = (VIEW.height - lines.length * size * LINE) / 2;
   const text = lines.map((l, i) => `<text x="${right ? 56 : 676}" y="${(top + (i + 0.5) * size * LINE + size * 0.35).toFixed(1)}" font-family="Manrope" font-size="${size}" fill="${l.bright ? colors.accent : colors.ink}">${esc(l.text)}</text>`).join('');
-  const image = svg(`<rect width="1280" height="720" fill="${colors.bg}"/>${back}<g transform="translate(${right ? 650 : 40} 70)" stroke-linecap="round" stroke-linejoin="round">${scene}</g>${text}`);
+  const image = svg(`<rect width="1280" height="720" fill="${colors.bg}"/>${back}<g transform="translate(${bare ? 345 : right ? 650 : 40} 70)" stroke-linecap="round" stroke-linejoin="round">${scene}</g>${text}`);
   return new Resvg(image, { font: FONT, fitTo: { mode: 'width', value: COVER.width } }).render().asPng();
 }

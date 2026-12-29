@@ -38,6 +38,7 @@ ABROAD = {
 # кто собирает тексты клиента для зарубежной нейросети или GitHub: модуль обязан прятать людей метками
 WITH_LABELS = ("brief.py", "generation_input.py", "page_improve.py", "ai_probe_runner.py", "bank_income.py",
                "publishing/attention.py", "publishing/rewrite.py")
+PHRASES = "phrases_export.py"  # общие фразы из поиска: фраза с человеком не уходит совсем (query_mask, решение 1853)
 # кто зовет платную нейросеть; articles_routes передает ее в rewrite, сам текста не шлет
 GATEWAY = {"publishing/rewrite.py", "articles_routes.py"}
 
@@ -81,5 +82,6 @@ def _imports(tree) -> set[str]:
 def test_texts_of_clients_for_abroad_use_labels():
     trees = dict(_trees())
     assert [name for name in WITH_LABELS if "labels" not in _imports(trees[name])] == []
+    assert "query_mask" in _imports(trees[PHRASES])
     callers = {name for name, tree in trees.items() if "ai_gateway" in _imports(tree)}
     assert callers == GATEWAY, "новый вызов нейросети: спрячьте людей метками labels.py и впишите модуль в оба списка"

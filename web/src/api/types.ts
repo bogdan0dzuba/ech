@@ -5768,6 +5768,8 @@ export interface AdminWebmasterQueries {
   enabled: boolean;
   rows: WebmasterQueryRow[];
   candidates: WebmasterCandidates;
+  /** Сколько фраз подготовлено автору тем в последний раз. Только общие фразы без данных клиента. */
+  sent: { count: number; at: string } | null;
 }
 
 export interface AdminStrategyTopics {

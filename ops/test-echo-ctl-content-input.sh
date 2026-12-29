@@ -68,11 +68,13 @@ printf 'shop-ru%squeries-yandex.tsv%s%s\n' "$TAB" "$TAB" "$H64" > "$T/mq"
 try ci < "$T/mq"; [[ $rc -eq 0 ]] || fail "queries-yandex.tsv отвергнут: rc=$rc"
 printf 'shop-ru%simprove-tasks.json%s%s\n' "$TAB" "$TAB" "$H64" > "$T/mq"
 try ci < "$T/mq"; [[ $rc -eq 0 ]] || fail "improve-tasks.json отвергнут: rc=$rc"
-# 1б. выключатель выгрузки: нет строки on, последняя строка решает, любое чужое значение выключает
+printf 'shop-ru%stopic-phrases.txt%s%s\n' "$TAB" "$TAB" "$H64" > "$T/mq"
+try ci < "$T/mq"; [[ $rc -eq 0 ]] || fail "topic-phrases.txt отвергнут: rc=$rc"
+# 1б. выключатель выгрузки: нет строки off (решение 1853), последняя строка решает, включает только on
 eval "$(sed -n '/^wm_queries_export() {/,/^}/p' "$here/echo-ctl")"
 ETC=$T/etc; mkdir -p "$ETC"
-[[ "$(wm_queries_export)" == on ]] || fail "без файла настроек выгрузка должна быть включена"
-for pair in 'X=1:on' 'ECHO_WM_QUERIES_EXPORT=on:on' 'ECHO_WM_QUERIES_EXPORT=off:off' 'ECHO_WM_QUERIES_EXPORT=OFF:off' 'ECHO_WM_QUERIES=0:on'; do
+[[ "$(wm_queries_export)" == off ]] || fail "без файла настроек выгрузка должна быть выключена"
+for pair in 'X=1:off' 'ECHO_WM_QUERIES_EXPORT=on:on' 'ECHO_WM_QUERIES_EXPORT=off:off' 'ECHO_WM_QUERIES_EXPORT=OFF:off' 'ECHO_WM_QUERIES=1:off'; do
   printf '%s\n' "${pair%:*}" > "$ETC/api-public.env"
   [[ "$(wm_queries_export)" == "${pair##*:}" ]] || fail "выключатель выгрузки: $pair"
 done
@@ -98,6 +100,7 @@ bad "чужое имя файла" "shop\tprices.md\t$H64\n"
 bad "manual у брифа" "shop\tbrief-public.md\tmanual\n"
 bad "manual у заданий" "shop\timprove-tasks.json\tmanual\n"
 bad "manual у запросов" "shop\tqueries-yandex.tsv\tmanual\n"
+bad "manual у фраз" "shop\ttopic-phrases.txt\tmanual\n"
 bad "заглавный hex" "shop\tbrief-public.md\t$(printf 'A%.0s' {1..64})\n"
 bad "короткий hex" "shop\tbrief-public.md\tabc\n"
 bad "нет перевода строки в конце" "shop\tbrief-public.md\t$H64"

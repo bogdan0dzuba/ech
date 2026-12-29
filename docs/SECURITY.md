@@ -48,7 +48,7 @@
 | Сервер и чужие адреса | наружу только на публичные адреса, ответ ограничен по размеру и времени | `site_probe.py`, `publishing/wordpress.py` | `test_site_probe.py`, `test_publishing_wordpress.py` |
 | Публикация | хеш согласованного равен хешу выходящего, один захват, неизвестный исход не повторяется | `publishing/` | `test_publisher.py`, `test_publisher_restore.py`, `test_repo_auto_merge.py` (слияние PR статьи) |
 | Репозиторий сайта | репозитории продукта не привязываются | `gh_guard.py`, `github_app.py` | `test_gh_guard.py`, `test_github_app.py` |
-| Персональные данные и модель | имена людей и контакты клиентов за границу не уходят, вместо них метки `ИМЯ1` и `ЛИЧНОЕ1` (решение 1937); из анкеты уходит только облачный бриф после одобрения владельца; что уходит еще, ниже | `labels.py`, `pii.py`, `brief.py`, `content_input.py`, `generation_input.py`, `publishing/attention.py`, `queries_export.py` | `test_abroad.py`, `test_labels.py`, `test_brief_public.py`, `test_brief_export.py`, `test_content_input.py`, `test_strategy_generation_input.py`, `test_publication_attention.py`, `test_queries_export.py` |
+| Персональные данные и модель | имена людей и контакты клиентов за границу не уходят, вместо них метки `ИМЯ1` и `ЛИЧНОЕ1` (решение 1937); из анкеты уходит только облачный бриф после одобрения владельца; что уходит еще, ниже | `labels.py`, `pii.py`, `brief.py`, `content_input.py`, `generation_input.py`, `publishing/attention.py`, `queries_export.py`, `phrases_export.py` | `test_abroad.py`, `test_labels.py`, `test_brief_public.py`, `test_brief_export.py`, `test_content_input.py`, `test_strategy_generation_input.py`, `test_publication_attention.py`, `test_queries_export.py`, `test_phrases_export.py` |
 | Код и сервер | сервер меняют только workflow из main после обязательных проверок и приемок | `.github/workflows/`, `ops/` | «Приемка», `bootstrap`, `test_check_workflow_secrets.py` |
 
 Что уходит авторам статей (модели и закрытый GitHub за границей) помимо брифа (решение 1937):
@@ -56,7 +56,7 @@
 - план тем: тема с именем и фамилией или контактом в план не идет;
 - страницы сайта клиента: в заголовках метки, страница с контактом или именем кириллицей в адресе не уходит;
 - абзацы вышедших страниц для новых заголовков: абзац с человеком или контактом выбрасывается (docs/PAGE-IMPROVE.md);
-- запросы Вебмастера: только lida-ai.ru и echo-ai.tech, после повторного поиска персональных данных (решение 1470). Для внешних клиентов готова маска (`query_mask.py`, `test_query_mask.py`), передача не включена (решение 1806).
+- запросы Вебмастера: только общие фразы об услугах, у всех клиентов через три слоя: маска (`query_mask.py`), проверка готовой фразы на ссылки, домены и названия всех клиентов (`phrases_gate.py`), проверка на раннере перед записью (`content_input_apply.py`). Тесты: `test_query_mask.py`, `test_phrases_export.py`, `test_content_input_apply.py`. Включает только `ECHO_WM_QUERIES_EXPORT=on` (решение 1853).
 
 Метки этих файлов обратно не подставляются: соответствие метки и человека не хранится нигде. Статью или пост с меткой проверка не принимает (`person-label`, docs/CONTENT-QUALITY.md).
 Название компании, конкуренты, города и известные словарю марки остаются: без них статью не написать.

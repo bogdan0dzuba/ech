@@ -220,12 +220,13 @@ def yandex_step(db: Session, client_id, at: datetime) -> None:
     sync(db, client_id, YANDEX, host, found, gone, at)
 
 
-def _removed(db: Session, site_id, events: WmSnapshot, at: datetime) -> dict:
-    """{код: страниц}, исключенных из поиска и не вернувшихся. Страницы, которые убрали мы сами, не в счет."""
+def last_events(db: Session, site_id, events: WmSnapshot, at: datetime) -> list[tuple[dict, str | None]]:
+    """[(последнее событие страницы, причина исключения)], новые первыми. Причины нет: страница в поиске, исключена
+    намеренно (ее заменила другая, убрали мы сами) или исключение старше EVENTS_WINDOW."""
     ours = {page_id(url) for url in db.scalars(select(PageMergeItem.url).where(
         PageMergeItem.site_id == site_id, page_merge.gone()))}
     seen: set[str] = set()
-    out: Counter = Counter()
+    out = []
     rows = [r for r in (events.items or {}).get("rows") or [] if r.get("event_date")]
     for row in sorted(rows, key=lambda r: when(r["event_date"]), reverse=True):
         key = page_id(row["url"])
@@ -233,10 +234,15 @@ def _removed(db: Session, site_id, events: WmSnapshot, at: datetime) -> dict:
             continue  # решает последнее событие страницы: могла вернуться
         seen.add(key)
         why = row.get("excluded_url_status") or "OTHER"
-        if (row.get("event") == "REMOVED_FROM_SEARCH" and why not in BY_DESIGN and key not in ours
-                and when(row["event_date"]) >= at - EVENTS_WINDOW):
-            out[REMOVED + why] += 1
-    return dict(out)
+        bad = (row.get("event") == "REMOVED_FROM_SEARCH" and why not in BY_DESIGN and key not in ours
+               and when(row["event_date"]) >= at - EVENTS_WINDOW)
+        out.append((row, why if bad else None))
+    return out
+
+
+def _removed(db: Session, site_id, events: WmSnapshot, at: datetime) -> dict:
+    """{код: страниц}, исключенных из поиска и не вернувшихся. Страницы, которые убрали мы сами, не в счет."""
+    return dict(Counter(REMOVED + why for _, why in last_events(db, site_id, events, at) if why))
 
 
 # ---------- показ ----------

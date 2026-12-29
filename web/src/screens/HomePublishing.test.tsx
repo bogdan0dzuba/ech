@@ -185,7 +185,10 @@ describe("«Обзор» и публикация (Issue #568)", () => {
       listArticles: vi.fn().mockResolvedValue([]),
     }), "home");
     const note = await screen.findByTestId("home-publish-notes");
-    await waitFor(() => expect(note.textContent).toContain("статьи сами не выйдут"));
+    const reason = publisher === "off" ? "Автоматическая публикация статей сейчас не работает" : "Автопубликация остановлена после восстановления базы";
+    await waitFor(() => expect(note.textContent).toContain(reason));
+    expect(note.textContent).toContain("От вас ничего не нужно");
+    expect(note.textContent).not.toContain("Публикатор Echo AI");
     expect(note.textContent).not.toContain("еще настраиваем мы");
   });
 

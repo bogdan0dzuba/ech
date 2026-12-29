@@ -337,6 +337,11 @@ def gone(item: Any = PageMergeItem):
         select(PageMergeBatch.id).where(PageMergeBatch.merged_at.is_not(None))))
 
 
+def missing(db: Session, site_id) -> set[str]:
+    """page_id страниц, которых на сайте уже нет: убраны движком, с переадресацией или без нее."""
+    return {page_id(u) for u in db.scalars(select(PageMergeItem.url).where(PageMergeItem.site_id == site_id, gone()))}
+
+
 class _Desk:
     """Одно чтение репозитория на весь запрос предложений."""
 

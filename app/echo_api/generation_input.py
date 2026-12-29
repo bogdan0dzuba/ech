@@ -225,12 +225,19 @@ def prepare(db: Session, client: Client) -> dict:
 
 def site_pages(db: Session, client_id) -> list:
     """Свои страницы того же адреса: индекс обхода плана оптимизации и индекс страниц сайта по карте сайта (Issue #624),
-    тот же список, что видит стратегия: [(url, title, h1)]. Нет индекса: пусто."""
+    тот же список, что видит стратегия: [(url, title, h1)]. Нет индекса: пусто. Без страниц, которых на сайте уже нет
+    (решение 1951): индекс отстает на недели, и автор сослался бы на снятую страницу."""
     site = svc.site_of(db, client_id)
     if site is None:
         return []
+    from echo_api import page_check, page_merge  # page_merge тянет репозиторий сайта: импорт на месте
+    from echo_api.publishing.page_links import page_id
+
+    lost = page_merge.missing(db, site.id) | page_check.missing(db, client_id, site)
     out = []
     for p in svc.site_pages(db, client_id, site):
+        if page_id(p["url"]) in lost:
+            continue
         if field(p["url"]) and " " not in field(p["url"]):
             out.append((field(p["url"]), field(p.get("title")), field(p.get("h1"))))
     return out

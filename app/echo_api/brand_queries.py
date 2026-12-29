@@ -44,7 +44,9 @@ _BORROWED = frozenset(
 _CALLED = re.compile(r"\b(?:ООО|ОАО|ЗАО|ПАО|АО|ИП|АНО|[Кк]омпани[яиюей]+)\s*[«\"“„]([^«»\"“”„\n]{2,80})[»\"”“]")
 
 
-_ADDRESS = re.compile(r"[^\s«»\"(]+\.(?:[a-z]{2,}|рф|рус)(?:[/:]\S*)?", re.I)  # «М.Видео» и «Дом.ру» это названия
+# «М.Видео» и «Дом.ру» это названия
+_ADDRESS = re.compile(r"[^\s«»\"(]+\.(?:[a-z]{2,}|xn--[a-z0-9-]+|рф|рус|онлайн|сайт|москва|дети|орг|бел)(?![^\W_])"
+                      r"(?:[/:][^\s)]*)?", re.I)
 
 
 def _words(text: str | None) -> list[str]:
@@ -125,10 +127,13 @@ class Brand:
         self.phrases: list[list[frozenset[str]]] = []  # названия из нескольких слов: каждое слово во всех формах
         self.alone: set[str] = set()  # фамилия из названия: называет компанию сама
         self.lemmas: set[str] = set()  # фамилия и название из одного слова в начальной форме
-        address = _ADDRESS.fullmatch(title) is not None
+        # зоны нет в списке, но это адрес самого сайта. «Вастэко (vasteco.ru)»: название без адреса
+        here = [] if " " in title else phrases_gate._labels(title)
+        address = _ADDRESS.fullmatch(title) is not None or bool(here) and any(
+            here == phrases_gate._labels(x) for x in addresses)
         signed_up = title.casefold() in {(x or "").strip().casefold() for x in people}
         about = str(brief.get("company") or "")
-        called = [title] if title and not address and not signed_up else []
+        called = [_ADDRESS.sub(" ", title)] if title and not address and not signed_up else []
         # домен не поможет, если саму компанию зовут обычными словами: «улыбка отзывы» ушло бы к услугам
         known = [self._add(_words(name), title=True) for name in (*called, *_CALLED.findall(about))]
         for site in (*addresses, title if address else None):

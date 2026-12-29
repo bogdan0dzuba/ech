@@ -84,6 +84,15 @@ ABOUT = {"company": "Вастэко, вывоз мусора"}
     ("https://www.vasteco.ru/", None, ABOUT, (), None),
     ("vst-trade.ru", "https://vst-trade.ru", {"company": "Компания «Вастэко» вывозит мусор"}, (), None),
     ("vst-trade.ru", "https://vst-trade.ru", {"company": "Компания «Улыбка»"}, (), "no_name"),
+    # зоны нет в списке, адрес записан punycode или стоит рядом с названием
+    ("вастэко.онлайн", "https://xn--80adzqng1f.xn--80asehdb", ABOUT, (), None),
+    ("улыбка.онлайн", "https://xn--80ab1ac3bxc.xn--80asehdb", {"company": "Улыбка, стоматология"}, (), "no_title"),
+    ("xn--80ab1ac3bxc.xn--p1ai", "https://xn--80ab1ac3bxc.xn--p1ai", {}, (), "no_title"),
+    ("Улыбка (smile-dent.ru)", "https://smile-dent.ru", {}, (), "no_name"),
+    ("вастеко.онлайн", "https://vst-trade.ru", {"company": "Сайт вастеко.онлайн"}, (), "no_title"),  # сайт переехал
+    ("Улыбка (https://smile-dent.ru/a)", "https://smile-dent.ru", {}, (), "no_name"),
+    ("вастеко.рест", "https://вастеко.рест", {}, (), "no_title"),  # зоны нет в списке
+    ("Вастэко (vst-trade.ru)", "https://vst-trade.ru", {}, (), None),
     # проект назван при регистрации: почта или имя человека
     ("marketing", "https://vasteco.ru", {}, ("marketing",), "no_title"),
     ("marketing", "https://vasteco.ru", ABOUT, ("Marketing",), None),

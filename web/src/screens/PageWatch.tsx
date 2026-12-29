@@ -138,6 +138,7 @@ export function Problems({ items }: { items: SearchProblem[] }) {
           <li key={p.engine + p.code} data-problem={p.code}>
             <b>{ENGINES[p.engine]}: {p.title}</b>{p.pages !== null && `, страниц: ${fmtValue(p.pages)}`}
             <div>{p.text}</div>
+            {!!p.links?.length && <details><summary>Где стоят ссылки ({fmtValue(p.links.length)})</summary><ul style={{ margin: 0, paddingLeft: 18 }}>{p.links.map((l) => <li key={l.page} style={{ overflowWrap: "anywhere" }}><a href={l.page} target="_blank" rel="noopener noreferrer">{l.page}</a> ведет на {l.to.join(", ")}</li>)}</ul></details>}
             {p.since && <div className="muted">Нашли {fmtDate(p.since)}{p.seen && fmtDate(p.seen) !== fmtDate(p.since) && `, данные на ${fmtDate(p.seen)}`}</div>}
           </li>
         ))}

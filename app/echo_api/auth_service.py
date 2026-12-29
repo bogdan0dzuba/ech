@@ -3,6 +3,7 @@ import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from sqlalchemy import and_, delete, func, not_, or_, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -559,9 +560,21 @@ def _set_identity(user: AppUser, email=None, yandex=None):
         user.yandex_uid, user.yandex_login = yandex.uid, yandex.login
 
 
-def link_identity(db: Session, current: AppUser, *, email: str | None = None, yandex=None) -> tuple[AppUser, bool]:
+class Linked(NamedTuple):
+    user: AppUser  # аккаунт, с которым дальше работает сессия
+    merged: bool  # было ли слияние
+    added: bool  # у этого аккаунта появился новый или другой способ входа
+
+
+def _note_linked(db: Session, user: AppUser, action: str, **detail):
+    """След нового способа входа, как у отвязки (account_routes): без адреса и логина. Без commit."""
+    db.add(PlatformAuditLog(actor_user_id=user.id, actor_role=user.platform_role, action=action,
+                            object_id=str(user.id), detail=detail or None))
+
+
+def link_identity(db: Session, current: AppUser, *, email: str | None = None, yandex=None) -> Linked:
     """Привязать к вошедшему человеку способ входа, который он только что подтвердил (код из письма или вход в
-    Яндекс в этой же сессии). Вернуть (аккаунт, с которым дальше работает сессия, было ли слияние).
+    Яндекс в этой же сессии). Новый способ входа оставляет запись в журнале платформы в той же транзакции.
 
     Совпадение никогда не угадывается: привязка только после подтверждения. Если способ уже у другого аккаунта, это
     дубль одного человека (он доказал владение обоими): пустой аккаунт удаляется, способ остается у аккаунта с данными.
@@ -571,6 +584,8 @@ def link_identity(db: Session, current: AppUser, *, email: str | None = None, ya
     """
     if (email is None) == (yandex is None):
         raise ValueError("нужен ровно один способ входа")
+    action = "account.email_linked" if email is not None else "account.yandex_linked"
+    current_id = current.id
     for attempt in (1, 2):
         if email is not None:
             other_id = db.scalar(select(AppUser.id).where(AppUser.email == email))
@@ -593,9 +608,14 @@ def link_identity(db: Session, current: AppUser, *, email: str | None = None, ya
                 if yandex is not None and me.yandex_uid not in (None, yandex.uid):
                     db.rollback()
                     raise LinkError("already_linked")
+                # по строке под блокировкой: способ мог добавить соседний запрос, пока мы ее ждали
+                added = me.email != email if email is not None else me.yandex_uid != yandex.uid
+                changed = {"replaced": True} if email is not None and me.email is not None else {}
                 _set_identity(me, email=email, yandex=yandex)
+                if added:
+                    _note_linked(db, me, action, **changed)
                 db.commit()
-                return me, False
+                return Linked(me, False, added)
             if other.disabled_at is not None or "client" != me.platform_role or "client" != other.platform_role:
                 db.rollback()  # отключенный или админ: объединяет поддержка вручную (решение 50)
                 raise LinkError("merge_needs_support")
@@ -603,7 +623,9 @@ def link_identity(db: Session, current: AppUser, *, email: str | None = None, ya
                 _move_consents(db, other, me)
                 _move_code_counts(db, other, me)
                 _drop_account(db, other)
+                changed = {"replaced": True} if email is not None and me.email is not None else {}
                 _set_identity(me, email=email, yandex=yandex)
+                _note_linked(db, me, action, merged=True, **changed)
                 keep, dropped = me, other.id
             elif _droppable(db, me):
                 _move_consents(db, me, other)
@@ -616,7 +638,7 @@ def link_identity(db: Session, current: AppUser, *, email: str | None = None, ya
             keep.last_login_at = now()
             db.commit()
             log.info("Аккаунты объединены: удален %s, остался %s", dropped, keep.id)
-            return keep, True
+            return Linked(keep, True, keep.id == current_id)
         except IntegrityError:
             db.rollback()
             if attempt == 2:

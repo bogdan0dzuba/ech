@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import mail
 from echo_api import yandex_oauth as y
+from echo_api.config import Settings
 from echo_api.db_locks import person_first
 from echo_api.models import EmailChallenge, now
 
@@ -92,7 +93,7 @@ def _sha(raw: str) -> bytes:
 
 def _key() -> bytes:
     """Ключ OAUTH_STATE_KEY: без него код из 6 цифр по утекшей базе подбирался бы перебором за секунды. Без ключа вход
-    по почте выключен (email_routes.email_enabled), сюда не доходит."""
+    по почте выключен (email_enabled ниже), сюда не доходит."""
     return y.state_key()
 
 
@@ -350,8 +351,23 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
     return row
 
 
+def get_mailer():
+    """Отправщик писем: в тестах подменяется."""
+    return mail.send
+
+
+def email_enabled(settings: Settings) -> bool:
+    if not settings.email_login or not has_key():
+        return False  # без OAUTH_STATE_KEY хеш кода нечем защитить от перебора по утекшей базе
+    try:
+        mail.MailConfig.from_env()
+    except mail.MailDisabled:
+        return False
+    return True
+
+
 def send_notice(sender, template: str, email: str, app_origin: str):
-    """Уведомление без кода (смена почты для входа). Адрес в журнал не пишется."""
+    """Уведомление без кода (способы входа, пароль). Адрес в журнал не пишется."""
     from echo_api import mail_templates
 
     letter = mail_templates.render(template, app_origin)

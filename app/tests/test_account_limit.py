@@ -1,4 +1,5 @@
 """Предел Метрики на аккаунт и перезапуск базы посреди сбора (Issue #1777): очередь клиентов не сгорает."""
+import importlib
 import logging
 import threading
 from collections import Counter
@@ -13,7 +14,16 @@ from test_yandex_numbers_daily import _patch_entry
 
 from echo_api import account_limit as al
 from echo_api import article_contribution as ac
-from echo_api import article_days, article_reading, collect_run, metrika_collect, token_health
+from echo_api import (
+    article_days,
+    article_reading,
+    collect_run,
+    database,
+    metrika_collect,
+    pagespeed_collect,
+    token_health,
+    webmaster_collect,
+)
 from echo_api.collect_run import each_client, run_lock, wait_db
 from echo_api.database import lost_connection, session_factory
 from echo_api.models import Connection
@@ -149,6 +159,17 @@ def test_named_time_is_kept_and_a_long_one_ends_the_day(clock):
     assert limits.left(1) == al.SPENT and limits.spent() == (1, 5)
     limits.refused(9, 86400)  # подключили посреди запуска: номера аккаунта еще нет
     assert limits.spent() == (2, 6)
+
+
+def test_late_answer_from_another_lane_does_not_restart_the_count(clock):
+    """Отчет, начатый до отказа, пришел во время паузы: полчаса без отчетов считаются от первого отказа."""
+    limits = al.AccountLimits(ONE)
+    limits.refused(1, None)
+    clock.sleep(5)
+    limits.answered(2)
+    clock.sleep(al.GIVE_UP - 5)
+    limits.refused(3, None)
+    assert limits.left(1) == al.SPENT
 
 
 @pytest.mark.parametrize("only_metrika", [True, False])
@@ -351,3 +372,63 @@ def test_loss_is_seen_only_by_its_own_thread(db):
     thread.start()
     thread.join()
     assert seen == [False] and lost_connection() and not lost_connection()
+
+
+def test_refused_connection_is_a_loss_and_a_replaced_one_is_not(db, monkeypatch):
+    lost_connection()
+    with monkeypatch.context() as patch:
+        patch.setenv("DATABASE_URL", "postgresql+psycopg://echo@127.0.0.1:1/echo")
+        with pytest.raises(OperationalError):
+            database.get_engine().connect()
+    assert lost_connection()
+    engine = database.get_engine()
+    with engine.connect() as conn:
+        pid = conn.scalar(text("SELECT pg_backend_pid()"))
+    db.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
+    db.commit()
+    with engine.connect() as conn:  # пул заметил обрыв сам и взял новое: работа не пострадала
+        assert conn.scalar(text("SELECT pg_backend_pid()")) != pid
+    engine.dispose()
+    assert not lost_connection()
+
+
+@pytest.mark.parametrize("name,given,only_metrika", [
+    ("metrika_collect", 2, True), ("article_reading", 1, True), ("webmaster_collect", 2, False),
+    ("metric_days", 0, False), ("fresh_numbers", 0, False), ("article_contribution", 0, False),
+    ("post_results", 0, False), ("google_metrics", 2, False), ("article_results", 2, False), ("page_watch", 2, False),
+    ("page_check", 0, False)])
+def test_every_collector_survives_a_restart(db, monkeypatch, name, given, only_metrika):
+    """Сборщик отдает проходу базу; клиентов без запросов на завтра оставляют только те, кому кроме Метрики читать
+    нечего."""
+    module, got = importlib.import_module("echo_api." + name), []
+    monkeypatch.setattr("echo_api.google_oauth.configured", lambda: True)
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "on")
+    monkeypatch.setattr(module, "each_client", lambda *a, **k: got.append(k))
+    factory = session_factory()
+    module.run(factory, *[None] * given)
+    assert got[0]["factory"] is factory and got[0].get("only_metrika", False) is only_metrika
+
+
+def test_speed_and_lanes_wait_for_the_database_too(db, monkeypatch):
+    waited = []
+    monkeypatch.setattr(pagespeed_collect, "wait_db", lambda factory, stop_at: waited.append("speed"))
+    monkeypatch.setattr(pagespeed_collect, "eligible", lambda *a: [1, 2])
+    monkeypatch.setattr(pagespeed_collect, "collect_one", lambda *a: waited.append("client") or {})
+    pagespeed_collect.run(session_factory(), object(), workers=1)
+    assert waited == ["speed", "client"] * 2
+    waited.clear()
+
+    def gone(factory, stop_at):
+        waited.append((factory, stop_at))
+        raise OperationalError("SELECT 1", {}, Exception("down"))
+
+    monkeypatch.setattr(token_health, "wait_db", gone)
+    end = token_health.time.monotonic() + 60
+    assert not token_health._lane([lambda until: waited.append("step")], [], end, lambda: "factory")
+    assert waited == [("factory", end), "step"]  # не дождались: шаг идет и сам сообщает о сбое
+
+
+def test_client_that_failed_after_all_is_reported():
+    """Сбой клиента у Метрики и Вебмастера теперь приходит из общего прохода: код выхода и оповещение прежние."""
+    assert metrika_collect.failed(Counter(client_failed=1)) and webmaster_collect.failed(Counter(client_failed=1))
+    assert not metrika_collect.failed(Counter(ok=1, account_limit=5, rate_limited=1))

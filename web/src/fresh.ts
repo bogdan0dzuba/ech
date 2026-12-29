@@ -111,18 +111,18 @@ export function freshReason(s: FreshSource): string | null {
         ? `Вебмастер отдает поиск с задержкой. Последний день с данными: ${dayText(s.latest_settled_day)}.`
         : "Вебмастер отдает поиск с задержкой. Данных пока нет.";
     case "counter_not_selected":
-      return "Счетчик Метрики не выбран: выберите его на странице «Подключения».";
+      return "Счетчик Метрики не выбран.";
     case "host_not_selected":
-      return "Сайт в Вебмастере не выбран: выберите его на странице «Подключения».";
+      return "Сайт в Вебмастере не выбран.";
     case "site_missing":
-      return "Сайт еще не указан: укажите его на странице «Подключения».";
+      return "Адрес сайта еще не указан.";
     case "support_hidden":
       return GOOGLE_HIDDEN;
     default:
       break;
   }
   if (s.status === "not_connected") return "Яндекс не подключен.";
-  if (s.status === "action_required") return "Подключение требует действия: подключите сервис заново на странице «Подключения».";
+  if (s.status === "action_required") return "Доступ к сервису перестал работать, его нужно подключить заново.";
   if (s.status === "error") return `Свежие числа получить не удалось: ${freshErrorText(s.reason)}. Попробуем снова при следующем открытии кабинета.`;
   return "Свежих чисел пока нет.";
 }

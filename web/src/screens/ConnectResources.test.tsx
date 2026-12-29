@@ -408,7 +408,7 @@ describe("счетчик и сайт ведет «Настройка сайта�
     cleanup();
     await start("/connect?step=done&guided=1");
     expect((await screen.findByRole("link", { name: "Настроить сайт" })).getAttribute("href")).toBe("/connect#site-setup");
-    expect(await screen.findByText(/Метрику и Вебмастер подключать руками не нужно/)).toBeTruthy();
+    expect(await screen.findByText(/^Метрика и Вебмастер: нажмите «Настроить сайт» и дайте разрешение\. Что сможем, подключим сами, а если понадобится ваш шаг/)).toBeTruthy();
   });
 
   it("настройка не запущена, шаг открыт отдельно: кнопка ведет к ней", async () => {
@@ -434,9 +434,15 @@ describe("счетчик и сайт ведет «Настройка сайта�
     expect(screen.queryByRole("link", { name: "Настроить сайт" })).toBeNull();
   });
 
+  it.each([["занят другим проектом", busy], ["в неполном списке", many]])("последний шаг, счетчик %s: сделать все за человека не обещаем", async (_name, d) => {
+    await start("/connect?step=done&guided=1", {}, d);
+    expect(await screen.findByText(/^Метрика и Вебмастер: нажмите «Настроить сайт».*если понадобится ваш шаг, напишем какой\.$/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/руками не нужно|остальное сделаем мы/);
+  });
+
   it("последний шаг: чужой счетчик на сайте, обещаем только Вебмастер", async () => {
     await start("/connect?step=done&guided=1", { getProbe: vi.fn().mockResolvedValue({ ...clean, counters: { status: "found", ids: ["99900001"] } }) });
-    expect(await screen.findByText(/^Вебмастер подключать руками не нужно/)).toBeTruthy();
+    expect(await screen.findByText(/^Вебмастер: нажмите «Настроить сайт»/)).toBeTruthy();
   });
 
   it("Яндекс проверяет права, а список уже «подтвержден»: рядом не стоят, пока настройка идет или загружается (№1206, замечание 56)", async () => {

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from echo_api import brief, labels, page_improve
 from echo_api import generation_input as gen
-from echo_api import labels, page_improve
 from echo_api import page_edit as pe
 from echo_api.labels import Labels, Leak
 
@@ -340,7 +340,7 @@ def test_towns_and_plain_words_stay(text):
 def test_client_town_that_looks_like_a_surname_stays(town):
     """Проход глазами клиента 29.12: в «Регионах» брифа вместо города автор видел «ИМЯ1»."""
     towns = f"Екатеринбург, {town}; Москва"
-    assert Labels().hide(towns, keep=labels.public_words("Окна", towns)) == towns
+    assert Labels().hide(towns, keep=labels.public_words("Окна", towns), towns=True) == towns
 
 
 @pytest.mark.parametrize("text,hidden", [
@@ -357,9 +357,21 @@ def test_town_in_the_list_does_not_open_a_person(text, hidden):
     assert Labels().hide(text, keep=keep) == hidden
 
 
+@pytest.mark.parametrize("facts,hidden", [
+    ("Спасибо за окна!\nБерезовский", "Спасибо за окна!\nИМЯ1"), ("Наши врачи:\nБерезовский", "Наши врачи:\nИМЯ1"),
+    ("Березовский", "ИМЯ1")])
+def test_town_stays_only_in_the_field_of_towns(facts, hidden):
+    """Подпись под отзывом совпала с единственным городом компании: в остальных полях и текстах это фамилия."""
+    data = {"company": "Окна", "services": "Окна", "regions": "Березовский", "facts": facts}
+    fields = brief.hidden_fields(data)
+    assert (fields["regions"], fields["facts"]) == ("Березовский", hidden)
+    assert Labels().hide(facts, keep=brief.public_words(data)) == hidden
+    assert Labels().hide(facts, keep=brief.public_words(data), ask=True) == hidden
+
+
 def test_person_inside_the_list_of_towns_is_hidden():
     towns = "Березовский, Иван Березовский"
-    assert Labels().hide(towns, keep=labels.public_words("Окна", towns)) == "ИМЯ1, ЛИЧНОЕ1"
+    assert Labels().hide(towns, keep=labels.public_words("Окна", towns), towns=True) == "ИМЯ1, ЛИЧНОЕ1"
 
 
 @pytest.mark.parametrize("company,town,who", [

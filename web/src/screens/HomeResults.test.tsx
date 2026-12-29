@@ -693,7 +693,7 @@ describe("«Обзор» с Google, пока счетчик заводит на�
 
   it("настройки нет: слова прежние", async () => {
     await show(me, { getMetricPeriods: noGoogle, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(null) });
-    await waitFor(() => expect(numbers()).toMatch(/Не выбран счетчик Метрики\. Выберите его/));
+    await waitFor(() => expect(numbers()).toMatch(/Не выбран счетчик Метрики\./));
     expect(numbers()).not.toContain("создадим сами");
     expect(screen.getByTestId("v10-chart").textContent).toContain("Выберите другой период");
   });

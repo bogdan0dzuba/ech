@@ -1047,7 +1047,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <li>{publishing}</li>
               <li>Соцсети для анонсов: <Link to="/connect#telegram">подключить Telegram, ВКонтакте или Дзен</Link></li>
             </ul>
-            {toStart && <p className="small" style={{ margin: 0 }}>{[startCounter && "Метрику", startHost && "Вебмастер"].filter(Boolean).join(" и ")} подключать руками не нужно: нажмите «Настроить сайт» и дайте разрешение.</p>}
+            {toStart && <p className="small" style={{ margin: 0 }}>{[startCounter && "Метрика", startHost && "Вебмастер"].filter(Boolean).join(" и ")}: нажмите «Настроить сайт» и дайте разрешение. Что сможем, подключим сами, а если понадобится ваш шаг, напишем какой.</p>}
             <div className="row">
               {toStart && <Link className="btn primary" to={toStart.to}>{toStart.label}</Link>}
               {!company.confirmed && (

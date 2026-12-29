@@ -26,10 +26,10 @@ const REASON: Record<string, string> = {
 };
 const STATUS: Record<PageTaskStatus, string> = { in_work: "В работе", done: "Сделано", dismissed: "Не нужно" };
 export const NOT_READY: Record<string, string> = {
-  not_connected: "Подключите Google Search Console, чтобы видеть, какие страницы есть в поиске.",
+  not_connected: "Google Search Console не подключен: без него не видно, какие страницы есть в поиске.",
   action_required: "Google просит подключить доступ заново.",
-  no_permission: "Нет доступа к Search Console: подключите Google заново и разрешите чтение.",
-  no_site: "Выберите сайт Search Console.",
+  no_permission: "Нет доступа к Search Console: Google нужно подключить заново и разрешить чтение.",
+  no_site: "Сайт Search Console не выбран.",
 };
 const RUN_ERROR: Record<string, string> = {
   timeout: "не хватило времени, остальные адреса проверим завтра", daily_limit: "проверили предел Google за сутки, остальные завтра",

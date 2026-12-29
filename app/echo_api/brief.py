@@ -328,13 +328,13 @@ def client_words(db: Session, client_id) -> frozenset[str]:
 
 
 @lru_cache(maxsize=64)
-def _hidden(values: tuple[str, ...], keep: frozenset[str]) -> tuple[str | tuple[str, ...], ...]:
+def _hidden(values: tuple[tuple[str, str], ...], keep: frozenset[str]) -> tuple[str | tuple[str, ...], ...]:
     """Поля анкеты с метками вместо личных данных, номера меток общие. Спрятать не вышло: виды находок."""
     found = labels.Labels()
     out: list[str | tuple[str, ...]] = []
-    for value in values:
+    for key, value in values:
         try:
-            out.append(found.hide(value, keep=keep))
+            out.append(found.hide(value, keep=keep, towns=key == "regions"))
         except labels.Leak as e:
             out.append(tuple(e.kinds))
     return tuple(out)
@@ -342,7 +342,7 @@ def _hidden(values: tuple[str, ...], keep: frozenset[str]) -> tuple[str | tuple[
 
 def hidden_fields(data: dict) -> dict[str, str | tuple[str, ...]]:
     keys = [key for key, _ in PUBLIC_SECTIONS]
-    values = tuple(pii.strip_invisible((data.get(key) or "").strip()) for key in keys)
+    values = tuple((key, pii.strip_invisible((data.get(key) or "").strip())) for key in keys)
     return dict(zip(keys, _hidden(values, public_words(data)), strict=True))
 
 

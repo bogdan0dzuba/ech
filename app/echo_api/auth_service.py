@@ -4,7 +4,7 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, delete, not_, or_, select
+from sqlalchemy import and_, delete, func, not_, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -464,8 +464,8 @@ def _droppable(db: Session, user: AppUser) -> bool:
     """Аккаунт можно удалить при слиянии: обычный клиент, не бывший сотрудник, не отключен, один клиент,
     где он единственный владелец, и у клиента нет ничего, что MERGE_RULES помечает как BLOCK (сайт, бриф, статьи,
     чат Telegram, отчет аудита, заявка на удаление, журнал выгрузки облачного брифа, блог, журнал действий
-    кроме ответа на вопрос о письмах, входы поддержки), статуса и записей finance (оплаты, метки операций,
-    подсказки плательщика).
+    кроме ответа на вопрос о письмах и просьбы о помощи, входы поддержки), статуса и записей finance (оплаты, метки
+    операций, подсказки плательщика).
     Подключение Яндекса и проба сайта удаляются вместе с клиентом: их восстанавливает одна кнопка «Подключить»."""
     if user.platform_role != "client" or user.disabled_at is not None or _was_staff(db, user.id):
         return False
@@ -490,8 +490,9 @@ def _droppable(db: Session, user: AppUser) -> bool:
     for name, rule in MERGE_RULES.items():
         if rule != BLOCK:
             continue
-        # ответ на вопрос о письмах (решение 1858) дают на первом экране пустого аккаунта: это не данные
-        if db.scalar(select(client_rows(name, cid, skip=("notify.mail",)))):
+        # ответ на вопрос о письмах (решение 1858) дают на первом экране пустого аккаунта: это не данные. Просьба о
+        # помощи тоже: само обращение в почте команды, а просит чаще всего тот, кто не смог подключиться
+        if db.scalar(select(client_rows(name, cid, skip=("notify.mail", "help.sent")))):
             return False
     # доступ Google последним: у клиента с сайтом строку подключения держит сборщик чисел и ждет клиента, до нее не
     # доходим (Issue #1514). Каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие
@@ -678,23 +679,32 @@ def user_for_session(db: Session, raw: str | None, settings: Settings):
 
 
 def load_sessions(limit: int = KNOWN_MAX) -> int:
-    """Занести в набор `source_limit.sessions` все живые сессии (при запуске службы; Issue #715): не просроченные, не
-    старше абсолютного срока, у не отключенных людей. Берутся самые свежие по последнему запросу, не больше limit.
-    Возвращает число записей. Ничего не продлевает и не удаляет."""
-    current = now()
-    with session_factory()() as db:
-        rows = db.execute(
-            select(UserSession.token_hash, UserSession.expires_at, UserSession.created_at, UserSession.user_id,
-                   AppUser.platform_role)
-            .join(AppUser, AppUser.id == UserSession.user_id)
-            .where(UserSession.expires_at > current,
-                   UserSession.created_at > current - timedelta(days=ABSOLUTE_SESSION_DAYS),
-                   AppUser.disabled_at.is_(None))
-            .order_by(UserSession.last_seen_at.desc()).limit(limit)).all()
-    for token_hash, expires_at, created_at, user_id, role in reversed(rows):  # самые свежие в конец набора
-        left = min(_aware(expires_at), _aware(created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS)) - current
-        known_sessions.mark_hash(bytes(token_hash), admin=role in ("admin", "super_admin"), user_id=user_id,
-                                 ttl=max(1.0, left.total_seconds()))
+    """Занести в набор `source_limit.sessions` все живые сессии (при запуске службы и повторно, пока база не ответит;
+    Issue #715, #775): не просроченные, не старше абсолютного срока, у не отключенных людей. У одного человека не больше
+    `per_user` самых свежих по последнему запросу, всего не больше limit самых свежих. Возвращает число прочитанных
+    записей. Ничего не продлевает и не удаляет."""
+    with known_sessions.loading():  # до чтения: выход во время загрузки не должен вернуться в набор
+        current = now()
+        with session_factory()() as db:
+            live = (
+                select(UserSession.token_hash, UserSession.expires_at, UserSession.created_at, UserSession.user_id,
+                       UserSession.last_seen_at, AppUser.platform_role,
+                       func.row_number().over(partition_by=UserSession.user_id,
+                                              order_by=UserSession.last_seen_at.desc()).label("place"))
+                .join(AppUser, AppUser.id == UserSession.user_id)
+                .where(UserSession.expires_at > current,
+                       UserSession.created_at > current - timedelta(days=ABSOLUTE_SESSION_DAYS),
+                       AppUser.disabled_at.is_(None))
+                .subquery())
+            rows = db.execute(
+                select(live).where(live.c.place <= known_sessions.per_user)
+                .order_by(live.c.last_seen_at.desc()).limit(limit)).all()
+        loaded = []
+        for row in rows:
+            end = min(_aware(row.expires_at), _aware(row.created_at) + timedelta(days=ABSOLUTE_SESSION_DAYS))
+            loaded.append((bytes(row.token_hash), row.platform_role in ("admin", "super_admin"), row.user_id,
+                           max(1.0, (end - current).total_seconds())))
+        known_sessions.load(loaded)
     return len(rows)
 
 

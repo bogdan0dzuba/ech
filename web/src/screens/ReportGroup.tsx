@@ -27,7 +27,6 @@ export function ReportGroup({ onState }: { onState?: (s: ChannelState) => void }
           {status === "active" ? "Подключена" : status === "needs_action" ? "Нужно действие" : name ? "Отчеты выключены" : "Не подключена"}
         </Badge>}
       </div>
-      <p className="muted">Бот сам присылает в группу отчеты по этому сайту: за неделю и за месяц. Группа для каждого сайта своя.</p>
       <SiteReport projectId={me.client.id} host={me.site!.url} owner groupsOnly onSetup={() => navigate("/notifications")} onState={tell} />
     </section>
   );

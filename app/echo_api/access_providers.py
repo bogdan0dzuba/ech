@@ -184,6 +184,11 @@ def _choice(name, values, found, installed):
     return values[0] if len(values) == 1 else None
 
 
+def _declined(db, client_id, name):
+    """От этого ресурса человек отказался сам: пока только GA4 (он по желанию, решение 802)."""
+    return name == "ga4_property_id" and match.ga4_declined(db, client_id)
+
+
 def _proven(db, found, site, values, chosen=True):
     """Аккаунт имеет отношение к самому сайту. Адрес счетчика и потока GA4 владелец аккаунта пишет сам, поэтому они
     ничего не доказывают. Доказывают права на сайт (Вебмастер, Search Console), ресурс, код которого стоит на сайте,
@@ -270,7 +275,7 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
     probed = match.probe_counter_ids if provider == "yandex" else match.probe_ga4_ids
     installed = probed(db, client_id, site.url, running=True)
     for name, fits in values.items():
-        if fits and getattr(site, name) is None:
+        if fits and getattr(site, name) is None and not _declined(db, client_id, name):
             value = _choice(name, fits, found, installed)
             if value is None:
                 continue
@@ -342,7 +347,7 @@ def choose_google(db, client_id, user_id, tokens, api, used, prober):
         return
     installed = match.probe_ga4_ids(db, client_id, url, running=True)
     for name, fits in _candidates(db, found, client_id, user, url).items():
-        if getattr(site, name) is not None:
+        if getattr(site, name) is not None or _declined(db, client_id, name):
             continue
         if (value := _choice(name, fits, found, installed)) is not None:
             setattr(site, name, value)

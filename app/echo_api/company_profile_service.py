@@ -338,14 +338,14 @@ def after_crawl(client_id, run_id, probe, crawl, tools=None) -> None:
         paths = {c.get("path") for c in captures if isinstance(c.get("path"), str)}
         with session_factory()() as db:
             store_result(db, client_id, run_id, list(result.get("facts") or []), status, reason, pages_read,
-                         len(captures), paths)
+                         len(captures), paths, result.get("dropped"))
     except Exception:  # noqa: BLE001 - причину наружу не отдаем, в журнал только тип
         log.warning("«О компании»: извлечение не записано (%s)", type(sys.exc_info()[1]).__name__)
         finish(run_id, "failed", "internal")
 
 
 def store_result(db: Session, client_id, run_id, facts: list, status: str, reason: str | None, pages_read: int,
-                 pages_planned: int, paths: set) -> None:
+                 pages_planned: int, paths: set, dropped: dict | None = None) -> None:
     """Записать факты запуска, удалить старые запуски сверх KEEP_RUNS и наложить факты на черновик (или создать
     предложения) одной транзакцией. Черновик блокируется FOR UPDATE: с правкой клиента это последовательно."""
     run = db.get(CompanyProfileRun, run_id)
@@ -368,6 +368,7 @@ def store_result(db: Session, client_id, run_id, facts: list, status: str, reaso
     run.status, run.reason, run.finished_at = status, reason, now()
     run.pages_read, run.pages_planned, run.facts_count = pages_read, pages_planned, len(stored)
     run.extractor_version = _extractor_version()
+    run.dropped = _counts(dropped)
     old = db.scalars(select(CompanyProfileRun.id).where(CompanyProfileRun.client_id == client_id,
                                                         CompanyProfileRun.host == run.host)
                      .order_by(CompanyProfileRun.started_at.desc(), CompanyProfileRun.id.desc())
@@ -376,6 +377,13 @@ def store_result(db: Session, client_id, run_id, facts: list, status: str, reaso
         db.execute(delete(CompanyProfileRun).where(CompanyProfileRun.id.in_(old)))
     merge_facts(db, client_id, run, stored, paths)
     db.commit()
+
+
+def _counts(dropped) -> dict | None:
+    """Только известные причины и числа: текст сайта в эту колонку не попадает."""
+    if not isinstance(dropped, dict):
+        return None
+    return {k: v for k, v in dropped.items() if k in ("pii", "injection", "long") and type(v) is int and v >= 0}
 
 
 def _extractor_version() -> int:
@@ -494,7 +502,8 @@ def view(db: Session, client_id, *, admin: bool = False) -> dict:
     for field in cd.PROFILE_FIELDS:
         items = [cd.public_item(i) for i in data.get("fields", {}).get(field, []) if cd.visible(i)]
         fields.append({"id": field, "required": field in cd.REQUIRED, "collapsed": field in cd.COLLAPSED,
-                       "items": items, "empty_text": None if items else cd.EMPTY.get(status, cd.NOT_FILLED)})
+                       "items": items, "empty_text": None if items else cd.ANSWERED if rendered[field]
+                       else cd.EMPTY.get(status, cd.NOT_FILLED)})
     pending = db.scalar(select(func.count()).select_from(CompanyProfileChange).where(
         CompanyProfileChange.client_id == client_id, CompanyProfileChange.status == "pending")) or 0
     unconfirmed = any(cd.visible(i) and i.get("status") != cd.CONFIRMED
@@ -532,7 +541,7 @@ def admin_view(db: Session, client_id, host: str) -> dict:
                           .order_by(CompanyProfileConfirm.confirmed_at.desc()).limit(20)).all()
     changes = db.scalars(select(CompanyProfileChange).where(CompanyProfileChange.client_id == client_id)
                          .order_by(CompanyProfileChange.created_at.desc()).limit(50)).all()
-    return {
+    out = {
         "runs": [{"id": str(r.id), "host": r.host, "trigger": r.trigger, "status": _effective_status(r),
                   "reason": r.reason, "reason_text": _reason_text(r, _effective_status(r)), "pages_read": r.pages_read,
                   "pages_planned": r.pages_planned, "facts": r.facts_count, "extractor_version": r.extractor_version,
@@ -545,6 +554,9 @@ def admin_view(db: Session, client_id, host: str) -> dict:
         "changes": [_change_view(c) | {"status": c.status, "decided_at": _iso(c.decided_at)} for c in changes],
         "brief_public": brief_mod.public_state(db, client_id),
     }
+    if last is not None and last.dropped is not None:  # нет подсчета не значит ноль
+        out["dropped"] = last.dropped
+    return out
 
 
 def _change_view(c: CompanyProfileChange) -> dict:

@@ -249,6 +249,9 @@ def _site_view(site, db=None):
         "webmaster_host_id": site.webmaster_host_id,
         "gsc_site_url": site.gsc_site_url,  # Google (Issue #332): null = не выбрано
         "ga4_property_id": site.ga4_property_id,
+        # человек сам отказался от GA4 (#1046): кабинет не подставляет ресурс заранее. Поле есть только после отказа
+        **({"ga4_declined": True} if db is not None and site.ga4_property_id is None
+           and resource_match.ga4_declined(db, site.client_id) else {}),
         # цели Метрики, которые клиент считает заявками (Issue #603): только для текущего счетчика; [] = не выбраны
         "lead_goal_ids": [str(i) for i in lead_goals.chosen(site)],
         # где выходят статьи по ответу клиента (решение 768): path, subdomain, none; null = клиент еще не ответил

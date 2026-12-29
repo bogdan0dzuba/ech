@@ -1,3 +1,6 @@
+import { HelpAsk } from "./HelpAsk";
+import { resolveTopic } from "../help";
+import { noteError, placeOf } from "../lastError";
 import { SiteConnections } from "./SiteConnections";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -313,6 +316,7 @@ function ConnectRoute() {
     const provider = returnProvider(params);
     if (!provider) return;
     const err = params.get("connect_error");
+    if (err) noteError(err);
     const where = wizard ? "wizard" : "list";
     if (params.get("connected") === "1") setNotice(yandexReturnNotice(me, where));
     else if (params.get("connected") === "google") setNotice(googleReturnText(me, where));
@@ -329,6 +333,7 @@ function ConnectRoute() {
     <>
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <Connections />
+      <HelpAsk topic="connect" place="/connect" />
     </>
   );
 }
@@ -1034,6 +1039,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             </div>
           </section>
         )}
+        <HelpAsk topic={resolveTopic(new URLSearchParams({ from: placeOf("/connect", `?step=${step}`) }), me.site?.engine, me.site?.blog_place, me.site?.repo_kept).topic.id} place={placeOf("/connect", `?step=${step}`)} />
       </div>
     </>
   );

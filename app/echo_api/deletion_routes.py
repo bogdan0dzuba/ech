@@ -205,7 +205,8 @@ def admin_view(row: DeletionRequest, client_name: str | None, today: date, copie
     hold = None
     if active:
         hold = processes(reason_for(client_status, [(row.status, row.created_at)], at, site_off=site_off))
-    return {"id": str(row.id), "client_id": str(row.client_id) if row.client_id else None, "client_name": client_name,
+    return {"id": str(row.id), "number": deletion_alerts.number(row),
+            "client_id": str(row.client_id) if row.client_id else None, "client_name": client_name,
             "client_ref": row.client_ref, "status": row.status, "created_at": row.created_at.isoformat(),
             "due_on": due_on(row.created_at).isoformat(), "overdue": overdue(row, today),
             "overdue_from": (due_on(row.created_at) + timedelta(days=1)).isoformat() if row.status == "new" else None,

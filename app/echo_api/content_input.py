@@ -50,7 +50,16 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug, page_improve, page_watch_gate, post_results, queries_export, strategy_next
+from echo_api import (
+    access,
+    client_slug,
+    page_improve,
+    page_trials,
+    page_watch_gate,
+    post_results,
+    queries_export,
+    strategy_next,
+)
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
@@ -212,7 +221,8 @@ def _pages_text(db: Session, client: Client, pages: list) -> str:
     long_posts = client.dzen_url is not None and crosspost.enabled(db, client.id, "tg")
     at = now()
     hold = page_watch_gate.blocked(db, client.id, at)
-    return gen.site_pages_tsv(pages, hold, long_posts, post_results.standings(db, client.id, at))
+    return gen.site_pages_tsv(pages, hold, long_posts, post_results.standings(db, client.id, at),
+                             page_trials.running(db, client.id) is not None)
 
 
 def _size(text: str) -> int:

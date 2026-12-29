@@ -57,6 +57,7 @@ MAX_OWN = 1000  # свой ответ на вопрос
 MAX_CHOICE = 60  # вариантов в одном выборе
 NOT_FOUND = "Не нашли на сайте"
 NOT_FILLED = "Пока не заполнено"
+ANSWERED = "Ответ дан ниже, в блоке «Несколько вопросов»"  # значений у поля нет, а в бриф ответ попадает (`render`)
 # «Не нашли» говорим, только когда сайт прочитан (Issue #1778, п. 5): до этого на нем еще ничего не искали
 EMPTY = {"done": NOT_FOUND, "partial": NOT_FOUND, "queued": "Ищем на сайте", "running": "Ищем на сайте",
          "unavailable": "Сайт не прочитан", "failed": "Сайт не прочитан"}
@@ -294,7 +295,7 @@ def _brief_item(field, value, version) -> dict:
 
 
 def start(brief_data: dict, host: str, origin: str, version: int) -> dict:
-    """Черновик без фактов: прежняя анкета одним элементом на поле, «Подтверждено вами» (раздел 5.4, без разбора на
+    """Черновик без фактов: прежняя анкета одним элементом на поле, «Подтверждено» (раздел 5.4, без разбора на
     части: подтвержденный текст не переписывается)."""
     data = {"host": host or "", "origin": origin or "", "fields": {f: [] for f in PROFILE_FIELDS}, "unseen": []}
     for field in PROFILE_FIELDS:
@@ -441,7 +442,7 @@ def diff(confirmed: dict, facts, pages_read, *, fields=None, rejected=frozenset(
                 continue
             if item.get("key") in new_keys or (item.get("group") and item["group"] in new_groups):
                 continue
-            out.append({"field": field, "action": "remove", "item_id": item["id"], "old_text": basis_of(item),
+            out.append({"field": field, "action": "remove", "item_id": item["id"], "old_text": item["text"],
                         "new_text": None, "sources": item.get("sources") or []})
     result, sigs = [], set()
     for change in out:
@@ -566,7 +567,8 @@ def accept(data: dict, current: dict, changes, *, version: int, origin: str = ""
       подтвержденное значение, элемент черновика получает принятое (неподтвержденная правка клиента заменяется тем, что
       он принял);
     - цели в анкете нет (стиль из свернутого блока, цена с противоречием, свой неподтвержденный ввод): замена
-      дописывает новое значение, удаление анкету не меняет;
+      дописывает новое значение, удаление анкету не меняет. Но если прежний текст предложения в анкете уже есть
+      (вписан в другой вкладке), замена заменяет его;
     - цели нет и в черновике: ищется прежний текст предложения, принятое значение входит в черновик новым элементом.
     Основание предложения (`old_text`, см. basis_of) не совпадает с нынешним основанием цели (`outdated`) или
     подтвержденного значения в анкете уже нет: StaleChange(id предложения). Возвращает (data, {поле: текст})."""
@@ -582,6 +584,10 @@ def accept(data: dict, current: dict, changes, *, version: int, origin: str = ""
             raise StaleChange(c.get("id"))  # основание предложения не то, на котором оно строилось
         old = confirmed_text(target) if target is not None else c.get("old_text")
         new = c.get("new_text") or ""
+        was = c.get("old_text") or ""
+        if (old is None and c["action"] == "replace" and "\n" not in was  # блок из строк искался бы внутри чужих
+                and in_text(field, text_, was) and not in_text(field, text_, new)):
+            old = was  # связи с целью нет, а тот же текст в анкете есть: замена, а не второе значение
         try:
             if c["action"] == "add":
                 texts[field] = change_text(field, text_, "add", None, new, origin)

@@ -6,6 +6,7 @@ import { ApiProvider } from "../api/context";
 import { demoEdit, demoPageEdit, demoReadPage } from "../api/mockPageEdit";
 import { demoPageMerge } from "../api/mockPageMerge";
 import { demoOldPosts } from "../api/mockOldPosts";
+import { demoWebmasterDetails } from "../api/mockWebmasterDetails";
 import type { Api, PageEditState } from "../api/types";
 import ClientPagesPanel from "./ClientPages";
 
@@ -22,7 +23,7 @@ function show(first: PageEditState) {
   const own = { getPageEdit: vi.fn(), approvePageEdit: vi.fn(), setPageEditPermission: vi.fn() };
   const clientPageEdit = vi.fn(() => pages);
   const clientPageMerge = vi.fn(() => ({ getPageMerge: vi.fn(async () => demoPageMerge({ available: false, items: [] })) }));
-  render(<MemoryRouter><ApiProvider api={{ ...own, clientPageEdit, clientPageMerge, clientOldPosts: () => ({ getOldPosts: async () => demoOldPosts({ reason: "not_wordpress" }) }) } as unknown as Api}><ClientPagesPanel clientId="c1" name="Кухни" onClose={() => {}} /></ApiProvider></MemoryRouter>);
+  render(<MemoryRouter><ApiProvider api={{ ...own, clientPageEdit, clientPageMerge, getClientWebmasterDetails: async () => demoWebmasterDetails("без-данных"), clientOldPosts: () => ({ getOldPosts: async () => demoOldPosts({ reason: "not_wordpress" }) }) } as unknown as Api}><ClientPagesPanel clientId="c1" name="Кухни" onClose={() => {}} /></ApiProvider></MemoryRouter>);
   return { pages, own, clientPageEdit };
 }
 

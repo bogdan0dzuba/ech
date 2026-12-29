@@ -15,7 +15,7 @@ RUSSIA = {"business.tbank.ru", "postbox.cloud.yandex.net", "api-metrika.yandex.n
 LINKS = {"beget.com", "claude.com", "developers.cloudflare.com", "developers.google.com", "docs.selectel.ru",
          "duckduckgo.com", "dzen.ru", "github.com", "help.reg.ru", "index.commoncrawl.org", "mc.yandex.ru",
          "mistral.ai", "openai.com", "schema.org", "search.developer.apple.com", "t.me", "threads.com",
-         "timeweb.com", "vk.com", "www.bing.com", "www.perplexity.com", "www.threads.com", "www.yandex.ru",
+         "timeweb.com", "vk.com", "vk.ru", "www.bing.com", "www.perplexity.com", "www.threads.com", "www.yandex.ru",
          "accounts.google.com", "api.w.org", "letsencrypt.org", "threads.net", "www.threads.net"}
 ABROAD = {
     ("api.telegram.org", "notify/bot.py"): "адрес сайта вместо имени клиента, имена в приходах скрыты (bank_income)",

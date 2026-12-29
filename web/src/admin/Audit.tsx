@@ -185,6 +185,23 @@ export const ACTION_LABEL: Record<string, string> = {
   "finance.export": "Выгружены операции",
   "finance.label": "Размечены операции",
   "bank_feed.remove": "Приходы на счет отключены, токен банка стерт",
+  "bank_feed.topic": "Изменена тема чата приходов",
+  "team_alert.topic": "Изменена тема чата оповещений",
+  "admin.invite_mail_result": "Результат письма с приглашением админу",
+  "client.invite_mail": "Отправка письма с приглашением клиенту",
+  "client.invite_mail_result": "Результат письма с приглашением клиенту",
+  "client.slug_released": "Освобожден короткий адрес удаленного клиента",
+  "content_input.phrases": "Автору переданы поисковые фразы клиента",
+  "content_input.queries": "Автору переданы запросы из Вебмастера",
+  "content_input.plan_seen": "План статей передан автору",
+  "content_input.plan_missing": "Отметка о передаче плана статей снята",
+  "service.activation": "Изменена автопубликация по тарифу",
+  "draft_picture.switch": "Переключены картинки к черновикам клиента",
+  "draft_rewrite.switch": "Переключена переделка черновиков клиентом",
+  "threads_app.set": "Сохранено приложение Threads",
+  "threads_app.remove": "Удалено приложение Threads",
+  "deletion.approved": "Заявка на удаление одобрена",
+  "deletion.declined": "Заявка на удаление отклонена",
 };
 
 const GROUPS = [
@@ -217,7 +234,8 @@ const DETAIL_LABEL: Record<string, string> = {
   mail_status: "письмо", mail_attempted: "отправляли письмо", accounts: "счетов", picked: "выбрано", shown: "в отчетах", notify: "пишем в Telegram", on: "включено", test: "тестовый", internal: "наш сайт",
   entered_before: "была внесена вручную", other_project_confirmed: "похожая оплата другого сайта подтверждена", transaction_id: "номер операции",
   rows: "строк", rows_new: "новых строк", rows_removed: "удалено строк", errors: "ошибок", count: "количество", company: "компания", site: "сайт", plan: "тариф",
-  key_changed: "ключ заменен", is_primary: "основной", was_primary: "был основным", bot: "бот", ok: "успешно", version: "версия", package: "номер тарифа", outcome: "решение", decision: "решение", min_share: "нужная доля в поиске",
+  key_changed: "ключ заменен", topic: "в теме группы", chat_type: "вид чата", other_company: "счет другой компании", kop: "цена, коп.", name: "название", model: "модель", host: "адрес",
+  field: "что меняли", basis: "основание", post_id: "номер страницы", auto: "без человека", by_client: "сделал клиент", client_approves: "клиент согласует статьи", kind: "вид", pr: "запрос на изменение", limit: "предел в сутки", listed: "в списке", sha: "отпечаток", is_primary: "основной", was_primary: "был основным", bot: "бот", ok: "успешно", version: "версия", package: "номер тарифа", outcome: "решение", decision: "решение", min_share: "нужная доля в поиске",
   client: "номер клиента", client_id: "номер клиента", user_id: "номер человека", seat: "готовый кабинет", topics: "тем", files: "файлы", articles_per_month: "статей в месяц", system: "нейросеть", direction: "куда изменен", route: "страница", enabled: "включено", webhook_deleted: "связь с Telegram снята",
 };
 const SECTION_VALUE: Record<string, string> = {
@@ -233,14 +251,39 @@ const DETAIL_VALUE: Record<string, Record<string, string>> = {
   "admin.invite_cancel": { role_changed: "сменилась роль пригласившего" },
 };
 
-/** Действия с множеством шагов: раздел словами, шаг как в журнале. */
+const MAIL_VALUE: Record<string, string> = {
+  accepted: "принято почтой к отправке", rejected: "почта отказала", unknown: "неизвестно, ушло ли", disabled: "отправка писем выключена",
+  inactive: "приглашение уже не действует",
+};
+const METHOD_VALUE: Record<string, string> = { totp: "приложение для кодов", recovery: "код восстановления" };
+/** Значения, понятные по названию поля, у какого бы действия оно ни было. */
+const KEY_VALUE: Record<string, Record<string, string>> = {
+  mail_status: MAIL_VALUE,
+  field: { title: "заголовок", excerpt: "краткое описание", link: "ссылка в тексте", text: "текст страницы" },
+  basis: { manual: "вручную", title_missing: "не было заголовка", title_length: "длина заголовка", title_duplicate: "повтор заголовка", description_missing: "не было описания", description_length: "длина описания" },
+  method: METHOD_VALUE,
+  chat_type: { private: "личный", group: "группа", supergroup: "группа", channel: "канал" },
+  fields: { name: "название", model: "модель", base_url: "адрес", key: "ключ", is_primary: "основной" },
+  reason: { login_closed: "клиенту закрыт вход", previous_deleted: "прежний основной удален", staff: "отклонил сотрудник", client: "отклонил клиент", withdrawn: "сервис отозвал сам" },
+};
+
+/** Действия с множеством шагов: раздел словами и шаг словами. */
 const ACTION_GROUP: Record<string, string> = {
   page_edit: "Правка страницы", site_edit: "Безопасная правка", page_merge: "Объединение страниц", deletion: "Заявка на удаление", support: "Просмотр кабинета клиента",
 };
+const STEP_LABEL: Record<string, string> = {
+  proposed: "предложена", approved: "одобрена", rejected: "отклонена", rollback: "возвращено прежнее", resumed: "очередь продолжена",
+  limit: "достигнут суточный предел", rollback_start: "начат возврат прежнего", check_start: "начата проверка",
+};
+const DELETION_ALERT: Record<string, string> = {
+  submitted: "новая заявка", no_decision: "нет решения 14 дней", overdue: "срок прошел", deadline_near: "срок близко",
+};
 export function actionText(action: string): string {
   if (Object.prototype.hasOwnProperty.call(ACTION_LABEL, action)) return ACTION_LABEL[action];
-  const [group, step] = action.split(".");
-  return step && Object.prototype.hasOwnProperty.call(ACTION_GROUP, group) ? `${ACTION_GROUP[group]}: ${step}` : action;
+  const [group, step, kind] = action.split(".");
+  if (group === "deletion" && (step === "alert" || step === "alert_failed") && kind)
+    return `Оповещение по заявке на удаление ${step === "alert" ? "отправлено" : "не отправлено"}: ${DELETION_ALERT[kind] ?? kind}`;
+  return step && Object.prototype.hasOwnProperty.call(ACTION_GROUP, group) ? `${ACTION_GROUP[group]}: ${STEP_LABEL[step] ?? step}` : action;
 }
 
 export function detailText(d: AuditEntry["detail"], action = ""): string {
@@ -252,12 +295,13 @@ export function detailText(d: AuditEntry["detail"], action = ""): string {
   const labels: Record<string, string> = { cancel_reason: "Причина отмены" };
   if (action.startsWith("domain_move.")) labels.reason = "Причина перехода";
   const known = DETAIL_VALUE[action] ?? {};
-  const safe = (v: AuditValue) => action === "client.status" && v === null ? "статус не задан" : typeof v === "string" && Object.prototype.hasOwnProperty.call(known, v) ? known[v] : typeof v === "string" && /^[a-f0-9]{32,}$/i.test(v) ? "" : showValue(v);
+  const own = (map: Record<string, string> | undefined, v: AuditValue) => typeof v === "string" && map && Object.prototype.hasOwnProperty.call(map, v) ? map[v] : null;
+  const safe = (v: AuditValue, k = "") => action === "client.status" && v === null ? "статус не задан" : own(known, v) ?? own(KEY_VALUE[k], v) ?? (typeof v === "string" && /^[a-f0-9]{32,}$/i.test(v) ? "" : showValue(v));
   const parts = Object.entries(d)
     .filter(([k]) => !/(^|_)(hash|digest|stamp|sha1|sha256|sha512)(_|$)/i.test(k))
     .map(([k, v]) => {
-      const value = typeof v === "string" && Object.prototype.hasOwnProperty.call(labels, k) ? reasons[v] ?? safe(v)
-        : Array.isArray(v) ? v.map(safe).filter(Boolean).join(", ") || "пусто" : safe(v);
+      const value = typeof v === "string" && Object.prototype.hasOwnProperty.call(labels, k) ? reasons[v] ?? safe(v, k)
+        : Array.isArray(v) ? v.map((x) => safe(x, k)).filter(Boolean).join(", ") || "пусто" : safe(v, k);
       return value ? `${labels[k] ?? DETAIL_LABEL[k] ?? k}: ${value}` : "";
     }).filter(Boolean);
   return parts.length ? parts.join("; ") : "нет данных";

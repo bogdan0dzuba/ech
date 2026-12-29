@@ -105,6 +105,9 @@ describe("демо-API Google", () => {
     const u = (await open("&mock_google=unconfirmed")).api;
     await u.startGoogleConnect();
     expect(await u.revokeGoogle()).toEqual({ google_revoked: false });
+    const s = (await open("&mock_google=shared")).api;
+    await s.startGoogleConnect();
+    expect(await s.revokeGoogle()).toEqual({ google_revoked: false, google_shared: true });
   });
 
   it("expired: нужно действие, поиск просит подключить заново; failing и empty: сбой одного сервиса и пустые списки", async () => {

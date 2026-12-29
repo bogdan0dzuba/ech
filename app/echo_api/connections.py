@@ -366,20 +366,20 @@ def erase_google_data(db: Session, client_id) -> None:
     google_site.forget(db, client_id)  # незаконченное добавление сайта шло с этим доступом (Issue #357)
 
 
-def google_shared(db: Session, client_id, user_id=None, *, any_site: bool = False) -> bool:
+def google_shared(db: Session, client_id, *, any_site: bool = False) -> bool:
     """Может ли разрешение аккаунта Google быть нужно другому проекту. Отзыв любого токена снимает у аккаунта все
     разрешение нашему приложению, и другие сайты этого аккаунта отключились бы. Вызывать до стирания (revoke).
 
     Чей аккаунт, мы не знаем (личность в Google не запрашиваем), поэтому судим по признакам. Лишнее совпадение не
     страшно: у нас доступ стирается в любом случае, а разрешение человек может убрать сам.
     1. Google другого проекта подключал тот же человек (или отправил ссылку: он мог открыть ее сам), или владелец
-       проектов один. user_id: кто подключает сейчас.
+       проектов один.
     2. Сайт тот же или его поддомен (дубль проекта под другим входом). Адрес сайта человек пишет сам, и по ответу он
        узнал бы, что чужой сайт у нас есть. Поэтому считаем, только если Google уже отдавал этому проекту данные всего
        сайта, а не его раздела (на общем хосте разделы у разных людей): тогда права на сайт есть. any_site=True: без
        этого условия и с родительским доменом, когда ответ видим только мы (удаление проекта)."""
     owners = select(Membership.user_id).where(Membership.client_id == client_id, Membership.role == "owner")
-    people = {user_id, *db.scalars(owners), *db.scalars(select(Connection.created_by).where(
+    people = {*db.scalars(owners), *db.scalars(select(Connection.created_by).where(
         Connection.client_id == client_id, Connection.provider == GOOGLE, Connection.status != "revoked"))} - {None}
     others = (Connection.client_id != client_id, Connection.provider == GOOGLE, Connection.status != "revoked")
     owned = select(Membership.client_id).where(Membership.user_id.in_(people), Membership.role == "owner")

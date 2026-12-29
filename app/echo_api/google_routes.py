@@ -144,7 +144,9 @@ def _finish(request, query, nonce, db, settings, gateway, api, prober, connected
         # у клиента уже есть рабочее подключение: пустое согласие не отзываем у Google, иначе погаснет и прежний доступ
         existing = connections.get(db, client.id, provider=PROVIDER)
         keep = existing is not None and existing.status != "revoked" and existing.access_token_enc is not None
-        tokens = gateway.exchange_code(query["code"], revoke_missing=not keep)
+        # и не отзываем, если этим аккаунтом Google может быть подключен другой проект: погас бы он
+        shared = keep or connections.google_shared(db, client.id)
+        tokens = gateway.exchange_code(query["code"], revoke_missing=not shared)
         if (g.add_enabled() and keep and existing is not None and existing.status == "active"
                 and g.GSC_SCOPE in g.granted_set(existing.scopes)
                 and g.GSC_SCOPE not in g.granted_set(tokens.scope) and "gsc" in g.offered()):
@@ -342,7 +344,8 @@ def disconnect(
     """Стереть токены у нас и отозвать доступ у Google. google_revoked: false, если Google не подтвердил отзыв
     (сеть, доступ уже отозван): тогда кабинет советует проверить доступы в аккаунте Google. Доступ
     по ссылке: у Google одно разрешение на аккаунт, а на нем могут быть подключены и другие сайты, поэтому стираем
-    только у себя, разрешение в аккаунте Google убирает тот, кто его дал.
+    только у себя, разрешение в аккаунте Google убирает тот, кто его дал. По той же причине не отзываем и обычный
+    доступ, если им может пользоваться другой проект (connections.google_shared): тогда в ответе google_shared: true.
     expected: версия подключения с экрана, оно уже другое: 409 connection_changed, у Google ничего не отзываем."""
     # токен читаем под той же блокировкой, что и стираем: отзываем у Google ровно тот доступ, который отключили
     conn = connections.get(db, cur.client.id, lock=True, provider=PROVIDER)
@@ -359,7 +362,12 @@ def disconnect(
                 raise  # без ключа не стираем: иначе отозвать доступ у Google потом будет нечем
             except crypto.CryptoError:
                 secret = None  # нечитаемый токен: у нас все равно стираем
+    # и при повторе после обрыва связи: иначе кабинет посоветовал бы убрать разрешение, нужное другому проекту этого
+    # человека (дубль сайта под другим входом при повторе не узнать: выбор и числа уже стерты)
+    shared = not by_link and connections.google_shared(db, cur.client.id)
     connections.revoke(db, cur.client.id, provider=PROVIDER)
+    if shared:
+        return {"google_revoked": False, "google_shared": True}
     revoked = bool(secret) and gateway.revoke(secret)
     return {"google_revoked": revoked}
 

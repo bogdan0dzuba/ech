@@ -10,7 +10,7 @@ import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import { expectedGoogle, isConnectionChanged, isSiteChanged } from "../expectedSite";
 import type { GoogleOffers } from "../google";
-import { asksAdd, losesGa4, mayAdd, GA4_ABOUT, GA4_LOST_NOTE, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, googleTitle, gscLabel, showsGa4, warnsUnverified } from "../google";
+import { asksAdd, losesGa4, mayAdd, GA4_ABOUT, GA4_LOST_NOTE, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_SHARED, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, googleTitle, gscLabel, showsGa4, warnsUnverified } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
@@ -141,7 +141,7 @@ export function GoogleCard() {
       const r = await api.revokeGoogle(g?.version);
       // Токены уже стерты: итог показываем сразу, даже если перечитать состояние не получится.
       setConfirm(false);
-      setUnconfirmed(r.google_revoked ? null : g?.delegated ? GOOGLE_REVOKE_LINK : GOOGLE_REVOKE_UNCONFIRMED);
+      setUnconfirmed(r.google_revoked ? null : g?.delegated ? GOOGLE_REVOKE_LINK : r.google_shared ? GOOGLE_REVOKE_SHARED : GOOGLE_REVOKE_UNCONFIRMED);
       if (r.google_revoked) toast(GOOGLE_REVOKE_OK);
     } catch (e) {
       setError(googleErrorText(e));

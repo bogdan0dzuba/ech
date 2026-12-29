@@ -4403,7 +4403,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     revokeGoogle: async (expected) => {
       // Нет явного true = Google отзыв не подтвердил: клиенту советуем проверить доступы, а не говорим «отозвано».
       const r = asObj(await must<unknown>("DELETE", ifShown("/api/connections/google", expected)));
-      return { google_revoked: r.google_revoked === true };
+      return { google_revoked: r.google_revoked === true, ...(r.google_shared === true ? { google_shared: true } : {}) };
     },
     saveSite: (input: SiteInput) => must<Site>("PUT", "/api/site", input),
     listLeadGoals: async () => normalizeLeadGoals(await must<unknown>("POST", "/api/site/lead-goals/list")),

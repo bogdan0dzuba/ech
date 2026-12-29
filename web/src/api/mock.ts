@@ -376,8 +376,8 @@ function setupView(site: Site | null, yandex: boolean, link = false): SiteSetup 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
 /** Режим демо-Google (?mock_google=...): off, on и особые случаи из шапки файла. */
-type GoogleMode = "off" | "on" | "add" | "partial" | "denied" | "failing" | "empty" | "unconfirmed" | "gsc";
-const GOOGLE_MODES: GoogleMode[] = ["off", "on", "add", "partial", "denied", "failing", "empty", "unconfirmed", "gsc"];
+type GoogleMode = "off" | "on" | "add" | "partial" | "denied" | "failing" | "empty" | "unconfirmed" | "shared" | "gsc";
+const GOOGLE_MODES: GoogleMode[] = ["off", "on", "add", "partial", "denied", "failing", "empty", "unconfirmed", "shared", "gsc"];
 
 interface State {
   signedIn: boolean;
@@ -2999,6 +2999,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       // как сервер (Issue #502): выбор сайта Search Console и ресурса GA4 стерт вместе с токенами и числами Google
       if (state.site) state.site = { ...state.site, gsc_site_url: null, ga4_property_id: null };
       save();
+      if (state.googleMode === "shared") return { google_revoked: false, google_shared: true };
       return { google_revoked: was && state.googleMode !== "unconfirmed" };
     },
     async saveSite(input: SiteInput): Promise<Site> {

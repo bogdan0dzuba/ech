@@ -365,6 +365,14 @@ describe("Набор тем стратегии (админка)", () => {
       expect(await screen.findByText(/список почти полный, новые темы разрешены: прочитано 13 из 13, на прочитанных страницах видны не все ссылки/)).toBeTruthy();
     });
 
+    it("на телефоне строки темы складываются в карточки с подписями, кнопки не уезжают за край (Issue #836)", async () => {
+      open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ review })) });
+      await screen.findByText("чистка дымохода");
+      const row = document.querySelector('[data-review-topic="k1"]')!;
+      expect(row.closest(".table-wrap.cards-sm table.t.t-cards")).toBeTruthy();
+      expect([...row.querySelectorAll("td")].map((td) => td.getAttribute("data-label"))).toEqual(["Тема", "Почему система не решила", "Решение"]);
+    });
+
     it("показывает полноту списка страниц и ставит «новая» только теме «нужна проверка»", async () => {
       const api = open({
         getClientStrategyTopics: vi.fn().mockResolvedValue(view({ review })),

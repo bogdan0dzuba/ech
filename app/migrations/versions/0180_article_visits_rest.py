@@ -4,7 +4,7 @@
 такие отчеты не принимал, и числа Метрики по статьям снова не обновляются.
 
 Revision ID: 0180
-Revises: 0178
+Revises: 0177
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0180'
-down_revision: Union[str, Sequence[str], None] = '0178'
+down_revision: Union[str, Sequence[str], None] = '0177'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -37,6 +37,7 @@ from echo_api.publishing import live_page
 from echo_api.publishing.channels import BlogChannel, WordPressChannel, blog_target
 from echo_api.publishing.live import LiveSource
 from echo_api.publishing.marker import sha256_text
+from echo_api.publishing.mdrender import render_markdown
 from echo_api.publishing.publisher import _day, blog_export_map
 from echo_api.publishing.wordpress import WordPressAdapter
 from echo_api.site_health import MSK
@@ -620,13 +621,30 @@ def test_articles_export_gives_db_html_of_rows_in_the_blog(db):
         published_at=datetime(2026, 12, 24, 21, 5, tzinfo=timezone.utc)))
     db.commit()
     assert b.articles(db, "kuhni")[0]["items"][0]["date"] == "2026-12-25"
-    assert set(item) == {"slug", "title", "description", "date", "html", "sha256", "segment"}
+    assert set(item) == {"slug", "title", "description", "date", "html", "sha256", "segment", "markdown"}
+    assert item["markdown"] == ""  # html собран не из markdown: в ленту Дзена такая статья не идет
     assert item["segment"] == ""
     db.execute(update(Article).where(Article.id == aid).values(segment="логистика"))
     db.commit()
     assert b.articles(db, "kuhni")[0]["items"][0]["segment"] == "логистика"
     # карта и тексты из одних строк
     assert {i["slug"]: i["sha256"] for i in data["items"]} == b.export(db, "kuhni")[0]["approved"]
+
+
+def test_articles_export_gives_markdown_only_equal_to_the_agreed_html(db):
+    """Лента Дзена собирается из markdown: отдаем только тот, из которого получен согласованный html (Issue #1928)."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    art = db.get(Article, aid)
+    art.body_md = "## Как выбрать\n\nНачните с замера.\n"
+    art.html = render_markdown(art.body_md)
+    art.html_sha256 = sha256_text(art.html)
+    db.commit()
+    assert b.articles(db, "kuhni")[0]["items"][0]["markdown"] == art.body_md
+    art.body_md += "Дописано мимо согласования.\n"
+    db.commit()
+    assert b.articles(db, "kuhni")[0]["items"][0]["markdown"] == ""
 
 
 def test_day_for_platforms_is_moscow_day():

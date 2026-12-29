@@ -11,7 +11,8 @@
                   status, то есть по факту сервера; еще пропуск, если в main есть более новый проверенный коммит с
                   путями релиза (его ожидающий запуск выкатит вершину, решение 932 (4)). Повтор закрывает гонки: откат, ручной выкат или стоп-кран между
                   заданиями, перезапуск упавших заданий со старым go=true.
-Запуск: python3 scripts/deploy_auto_gate.py --stage pick|verify|deploy [--prev SHA] SHA. Нужны gh и GH_TOKEN
+Запуск: python3 scripts/deploy_auto_gate.py --stage pick|verify|deploy [--prev SHA] SHA. Четвертый вызов,
+--stage manual, только у ручного выката перед переключением: он останавливается, если после его запуска был откат. Нужны gh и GH_TOKEN
 (contents, checks, actions и issues: read), GITHUB_REPOSITORY; GITHUB_RUN_ID исключает свой запуск из поиска отката.
 
 Итог verify и deploy (go=... в GITHUB_OUTPUT, причина в GITHUB_STEP_SUMMARY и в аннотации):
@@ -162,16 +163,33 @@ def check_freeze(api, repo):
                    % (items[0].get("number"), FREEZE_LABEL))
 
 
-def last_server_action(api, repo, own_run):
-    """Последнее действие на сервере по запускам «Выкат»: ('deploy'|'rollback', номер запуска) или (None, None)."""
-    runs = []
-    for page in range(1, RUNS_LOOKBACK // RUNS_PAGE + 1):
-        got = api("repos/%s/actions/workflows/deploy.yml/runs?per_page=%d&page=%d" % (repo, RUNS_PAGE, page)).get(
-            "workflow_runs") or []
-        runs.extend(got)
-        if len(got) < RUNS_PAGE:
-            break
-    for run in runs:  # от новых к старым
+def started(run):
+    """Начало последней попытки запуска. При повторе (Re-run) created_at остается прежним, run_started_at новое."""
+    return run.get("run_started_at") or run.get("created_at") or ""
+
+
+def deploy_runs(api, repo):
+    """Запуски «Выкат» на main от новых к старым по началу последней попытки (#745 С-Ж1).
+
+    Ручные запуски читаются еще и отдельным списком: откат бывает только ручным, повторить его можно 30 дней, а в общий
+    список за эти дни его вытеснят автозапуски (300 запусков это около 6 дней)."""
+    runs = {}
+    for query, pages in (("", RUNS_LOOKBACK // RUNS_PAGE), ("&event=workflow_dispatch", 1)):
+        for page in range(1, pages + 1):
+            got = api("repos/%s/actions/workflows/deploy.yml/runs?branch=main%s&per_page=%d&page=%d" % (
+                repo, query, RUNS_PAGE, page)).get("workflow_runs") or []
+            for run in got:
+                runs.setdefault(run.get("id"), run)
+            if len(got) < RUNS_PAGE:
+                break
+    return sorted(runs.values(), key=started, reverse=True)
+
+
+def last_server_action(api, repo, own_run, waiting=True):
+    """Последнее действие на сервере по запускам «Выкат»: ('deploy'|'rollback', запуск) или (None, None).
+
+    waiting=False: незаконченный откат не считается (он ждет в очереди за нами и отменит именно наш выкат)."""
+    for run in deploy_runs(api, repo):
         if run.get("conclusion") == "skipped":
             continue  # все задания пропущены (CI из форка, отмененный CI): на сервере ничего не делалось
         rid = run.get("id")
@@ -179,34 +197,54 @@ def last_server_action(api, repo, own_run):
             continue
         jobs = api("repos/%s/actions/runs/%s/jobs?per_page=50" % (repo, rid)).get("jobs") or []
         for job in jobs:
-            if job.get("name") == ROLLBACK_JOB and job.get("conclusion") != "skipped":
+            if job.get("name") == ROLLBACK_JOB and job.get("conclusion") != "skipped" and (waiting or job.get("conclusion")):
                 # идет, ждет очереди или закончился как угодно, кроме пропуска: откат мог произойти
-                return "rollback", rid
+                return "rollback", run
         for job in jobs:
             # Выкат засчитывается, если шаг «Переключить релиз» прошел, а задание закончилось успешно или еще идет
             # (проверка здоровья, журнал после переключения): идущий ручной выкат, уже переключивший релиз, и есть тот,
             # кого надо назвать при «уже на сервере» (приемка PR 797, С1). Задание с failure не засчитывается: после
-            # сбоя deploy-recover вернул прежний релиз. Перезапуск (re-run) старого запуска стоит в списке по времени
-            # создания и может оказаться ниже более нового выката: тогда назван будет тот (известное ограничение).
+            # сбоя сервер или deploy-recover вернул прежний релиз. Такой автоматический возврат откатом не считается:
+            # следующее слияние выкатывается, потому что исправление приходит им же (решение __PR__, #745 С-Ж4).
             if job.get("name") == DEPLOY_JOB and job.get("conclusion") in ("success", None):
                 for st in job.get("steps") or []:
                     if st.get("name") == SWITCH_STEP and st.get("conclusion") == "success":
-                        return "deploy", rid
+                        return "deploy", run
     return None, None
 
 
 def check_rollback(api, repo, own_run):
     try:
-        kind, rid = last_server_action(api, repo, own_run)
+        kind, run = last_server_action(api, repo, own_run)
     except Exception as e:  # noqa: BLE001
         raise Stop("false", 1, "не удалось прочитать прошлые запуски «Выкат»: %s" % e)
     if kind == "rollback":
         raise Stop("false", 1, "последним на сервере был ручной откат (запуск %s). Автовыкат вернул бы откаченный код: "
                    "сначала revert-коммит в main, затем ручной выкат полным SHA revert-коммита (или более нового) "
-                   "с прошедшим CI main" % rid)
+                   "с прошедшим CI main" % run.get("id"))
     if kind is None:
         raise Stop("false", 1, "среди %d последних запусков «Выкат» нет ни выката, ни отката" % RUNS_LOOKBACK)
-    return rid
+    return run.get("id")
+
+
+def check_manual(sha, prev, api, repo, own_run):
+    """Ручной выкат идет, только если его запустили после последнего отката (#630, #745).
+
+    Повтор (Re-run) старого запуска и запуск, вставший в очередь до отката, вернули бы откаченный код: человек, который их
+    запускал, об откате не знал. Новый ручной запуск после отката не ограничен."""
+    if sha == prev:
+        return "%s уже на сервере: повтор только перезапускает его" % sha
+    try:
+        kind, run = last_server_action(api, repo, own_run, waiting=False)
+        if kind != "rollback":
+            return "последним на сервере был не откат"
+        own = api("repos/%s/actions/runs/%s" % (repo, own_run)).get("created_at") or ""
+    except Exception as e:  # noqa: BLE001
+        raise Stop("false", 1, "не удалось узнать, был ли откат после запуска этого выката: %s" % e)
+    if not own or not started(run) or own <= started(run):
+        raise Stop("false", 1, "этот выкат запущен до ручного отката (запуск %s) и вернул бы откаченный код. Если версия "
+                   "выбрана уже после отката, запустите «Выкат» заново, а не повтором старого запуска" % run.get("id"))
+    return "запущен после отката (запуск %s)" % run.get("id")
 
 
 def compare(api, repo, a, b):
@@ -467,7 +505,7 @@ def pick(tip, prev, api, repo, limit=PICK_LIMIT):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("sha")
-    ap.add_argument("--stage", choices=("pick", "verify", "deploy"), required=True)
+    ap.add_argument("--stage", choices=("pick", "verify", "deploy", "manual"), required=True)
     ap.add_argument("--prev", default=None, help="текущий релиз; без него читается BASE_URL/version.txt")
     a = ap.parse_args(argv)
     repo = os.environ.get("GITHUB_REPOSITORY", "")
@@ -502,8 +540,17 @@ def main(argv=None):
                     f.write("Автовыкат (pick): %s\n" % text)
             print("sha=%s" % sha)
             return 0
+        if a.stage == "manual":
+            print("Ручной выкат: " + check_manual(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", "")))
+            return 0
         text = decide(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", ""), a.stage)
     except Stop as s:
+        if a.stage == "manual":
+            print("::error title=Ручной выкат остановлен::%s" % s.msg)
+            if summary:
+                with open(summary, "a", encoding="utf-8") as f:
+                    f.write("### Ручной выкат остановлен: %s\n" % s.msg)
+            return 1
         if s.code:
             # после шага 3 #931 у промежуточных коммитов main нет своего CI: SHA называем только при остановке по
             # ручным путям (коммит проверен и выкатывается как есть); иначе общий текст (после отката нужен revert)

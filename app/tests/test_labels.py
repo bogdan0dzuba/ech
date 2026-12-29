@@ -537,6 +537,17 @@ def test_next_line_after_a_name_in_a_draft(text, hidden, ask):
     assert Labels().hide(text, ask=ask) == hidden
 
 
+@pytest.mark.parametrize("who", ["Анны К.", "Ольги П.", "Петровой Е. А.", "Иванова И. П."])
+@pytest.mark.parametrize("ask", ["Уберите цены", "Сделайте короче", "Пишите проще"])
+def test_request_on_the_line_after_initials_stays(who, ask):
+    assert Labels().hide(f"Добавьте отзыв {who}\n{ask}", ask=True) == f"Добавьте отзыв ЛИЧНОЕ1\n{ask}"
+
+
+@pytest.mark.parametrize("text", ["Яр Анна Ивановна", "Анна Яр", "Еж Анна"])
+def test_last_name_of_two_letters_beside_a_name(text):
+    assert Labels().hide(text, keep=KEEP) == "ЛИЧНОЕ1"
+
+
 def test_company_named_with_a_noun_keeps_its_name():
     text = "Клиника Белка Анна Ивановна"
     assert Labels().hide(text, keep=labels.public_words("Клиника Белка")) == "Клиника Белка ЛИЧНОЕ1"

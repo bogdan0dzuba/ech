@@ -567,8 +567,8 @@ def _articles_yandex(ctx: Ctx) -> dict:
     статей, вышедших до конца недели (по Москве), not_covered: из них не участвовавших в чтении хотя бы одного дня недели (сумма без них, #863)."""
     from echo_api import article_results
 
-    final = article_results.final_days()
-    if final is None:
+    final = article_results.final_days(ctx.db)
+    if final is None or not article_results.search_was_read(ctx.db, ctx.client_id):
         return {"status": "no_data", "reason": "monitoring_not_enabled"}
     qa = {r.day: r for r in ctx.db.scalars(select(YandexQaDay).where(
         YandexQaDay.client_id == ctx.client_id, YandexQaDay.day >= ctx.week, YandexQaDay.day <= ctx.end))}

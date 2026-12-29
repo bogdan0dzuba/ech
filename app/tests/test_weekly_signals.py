@@ -466,6 +466,50 @@ def test_week_coverage_counts_only_articles_published_by_the_end_of_the_week(db,
     assert (body["articles"], body["not_covered"]) == (2, 1)
 
 
+def test_window_ends_on_the_last_final_day(db, full, monkeypatch):
+    """Воскресенье к среде отчета еще не окончательное (Issue #2069): окно сдвигается к последнему окончательному дню,
+    в числа и в возраст статьи входят только его дни."""
+    monkeypatch.setattr(wsig, "SITE_SHOWS_MIN", 0, raising=False)
+    final_window(db, full, monkeypatch, first=date(2026, 11, 24), last=date(2026, 12, 21))
+    for i in range(6):  # 22-27 декабря прочитаны, но не окончательно
+        db.add(YandexQaDay(client_id=full, day=date(2026, 12, 22) + timedelta(days=i), subject=HOST, read_at=NOW,
+                           read_age=3, impressions=900, clicks=1))
+    db.commit()
+    old = add_published(db, full, "old", date(2026, 10, 1))
+    cover(db, full, first=date(2026, 11, 24))
+    db.execute(ArticleSearchDay.__table__.update().where(
+        ArticleSearchDay.publication_id == old, ArticleSearchDay.day == date(2026, 12, 23)).values(impressions=700))
+    db.commit()
+    build(full)
+    row, = rows_of(db, full, rule="no_impressions")
+    period = json.loads(json.dumps(row.evidence, default=str))
+    assert "2026-11-24" in json.dumps(period) and "2026-12-21" in json.dumps(period)
+    assert "2026-12-27" not in json.dumps(period)
+
+
+@pytest.mark.parametrize("shift, reason", [(7, None), (8, "days_not_final")])
+def test_window_older_than_a_week_is_not_this_weeks_news(db, full, monkeypatch, shift, reason):
+    last = date(2026, 12, 27) - timedelta(days=shift)
+    final_window(db, full, monkeypatch, first=last - timedelta(days=30), last=last)
+    add_published(db, full, "old", date(2026, 9, 1))
+    cover(db, full, first=last - timedelta(days=30), last=last)
+    build(full)
+    assert record(db, full, "no_impressions", "yandex").get("reason") == reason
+
+
+def test_window_days_of_a_previous_site_are_not_counted(db, full, monkeypatch):
+    """Дни, прочитанные у другого сайта Вебмастера, окна не закрывают: сайт сменили, числа не его."""
+    final_window(db, full, monkeypatch)
+    add_published(db, full, "old", date(2026, 10, 1))
+    cover(db, full)
+    db.execute(YandexQaDay.__table__.update().where(YandexQaDay.day == date(2026, 12, 5)).values(
+        subject="https:other.example:443"))
+    db.commit()
+    build(full)
+    assert rows_of(db, full, rule="no_impressions") == []
+    assert record(db, full, "no_impressions", "yandex")["reason"] == "days_not_final"
+
+
 def test_window_with_one_unread_day_is_not_counted_not_zero(db, full, monkeypatch):
     final_window(db, full, monkeypatch)
     db.execute(text("DELETE FROM yandex_qa_day WHERE day = '2026-12-10'"))  # день не прочитан: строки статьи нет не ноль

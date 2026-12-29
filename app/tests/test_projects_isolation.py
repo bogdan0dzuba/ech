@@ -321,6 +321,7 @@ ISOLATION = {
     "article_result": ROUTE + " (результаты вышедшей статьи, Issue #453); запись: " + WORKER,
     "article_search_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет видит только итог в article_result",
     "yandex_qa_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет не читает",
+    "yandex_qa_run": WORKER + " (сборщик Вебмастера, Issue #2069); порог общий, чисел клиента нет",
     # калитка индексации (Issue #609): только админка и суточный расчет, кабинету клиента не отдается
     "page_watch": ROUTE + " (site/page-watch); запись: " + WORKER,
     "page_watch_page": ROUTE + " (site/page-watch); запись: " + WORKER,

@@ -34,6 +34,7 @@ from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import delete, func, insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
@@ -55,6 +56,7 @@ from echo_api.models import (
     Publication,
     Site,
     YandexQaDay,
+    YandexQaRun,
     now,
 )
 from echo_api.page_address import in_section
@@ -80,11 +82,17 @@ QA_HISTORY_DAYS = 14  # Яндекс отдает две недели: день 
 # Дни старше не нужны ни одному отрезку и удаляются. Дольше всех нужны недельному разбору статей (article_review): два
 # окна по 28 дней до воскресенья, отчет собирается по пятницу (5 дней), остальное запас на пропущенные запуски
 QA_RETAIN_DAYS = 70
-# Порог окончательности дня (дней от сегодня, UTC): день засчитывается в отрезок, только если последнее полное чтение
-# было в этом возрасте или старше. None = не установлен: отрезки Яндекса не пишутся. Задается PR после живой проверки
-# (docs/research/yandex-query-analytics-2026-12.md, раздел 6: максимум пересмотра за 7 прогонов плюс 1 день, когда
-# есть 7 дней с ненулевыми показами сайта). 14 и больше не принимается: окончательного дня в двух неделях нет.
-FINAL_DAYS: int | None = None
+# Порог окончательности дня (дней от сегодня, UTC): день засчитывается, только если последнее полное чтение было в этом
+# возрасте или старше. Сервер меряет его сам (measured_final): наибольший возраст пересмотра за FINAL_RUNS дней чтений
+# плюс 1 день (docs/research/yandex-query-analytics-2026-12.md, раздел 6, Issue #2069).
+FINAL_RUNS = 7  # последних дней с полным измерением, по которым ставится порог
+FINAL_RUN_DAYS = 7  # чтение меряет, если в нем столько дней с показами сравнили со вчерашним чтением
+FINAL_DAYS_ASSUMED = 8  # предположение, пока измерений меньше FINAL_RUNS: видели пересмотр 5 дней, плюс запас
+FINAL_DAYS_MIN = 3  # меньше не ставим, даже если пересмотров не видели: столько же ждут числа сайта
+FINAL_DAYS: int | None = None  # порог вручную вместо измерения (14 и больше выключает выводы по Яндексу)
+# недельный отчет ждет воскресенья 3-5 дней, а день Яндекса окончателен позже: окна Яндекса в разборе статей и сигналах
+# могут кончаться раньше остальных, но не больше чем на столько дней
+QA_SHIFT_MAX = 7
 QA_FLAG = "ECHO_YANDEX_ARTICLE_SEARCH"  # выключатель чтения мониторинга запросов; по умолчанию выключено
 # сбой, общий для клиента: остальные страницы клиента в этот прогон не читаем
 CLIENT_WIDE = frozenset({"rate_limited", "quota_exceeded", "forbidden", "scope_missing", "app_unavailable",
@@ -158,12 +166,51 @@ def yandex_enabled() -> bool:
     return os.getenv(QA_FLAG, "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def final_days() -> int | None:
-    """Порог окончательности дня или None, если он не установлен или не годится (14 и больше, не целое)."""
-    value = FINAL_DAYS
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value < QA_HISTORY_DAYS:
-        return None
-    return value
+def measured_final(db: Session) -> dict:
+    """Порог окончательности дня и на чем он стоит: {"days", "basis": manual | measured | assumed, "runs": дней с
+    измерением, "revised_runs", "revised_days", "max_age"}. days None: порога нет, окончательного дня в двух неделях
+    Яндекса не бывает (14 и больше) или ручное значение не годится.
+
+    Порог один на всех клиентов, единственный запрос этого модуля без client_id: он говорит, как Яндекс досчитывает
+    дни, а не о сайте. Из строк берутся только возраст пересмотра и число дней, чисел и адресов клиентов в них нет.
+    Пересмотр у любого клиента порог поднимает сразу; опускает его только полное измерение (FINAL_RUNS дней)."""
+    measuring = list(db.scalars(select(YandexQaRun.read_day).where(YandexQaRun.checked_days >= FINAL_RUN_DAYS)
+                                .group_by(YandexQaRun.read_day).order_by(YandexQaRun.read_day.desc())
+                                .limit(FINAL_RUNS)))
+    enough = len(measuring) == FINAL_RUNS
+    seen = select(func.count(func.distinct(YandexQaRun.read_day)), func.coalesce(func.sum(YandexQaRun.revised_days), 0),
+                  func.max(YandexQaRun.revised_age)).where(YandexQaRun.revised_days > 0)
+    if enough:  # меньше измерений: смотрим все сохраненные пересмотры
+        seen = seen.where(YandexQaRun.read_day >= measuring[-1])
+    runs, days, age = db.execute(seen).one()
+    value = max(FINAL_DAYS_MIN if enough else FINAL_DAYS_ASSUMED, 0 if age is None else age + 1)
+    basis = "measured" if enough else "assumed"
+    if FINAL_DAYS is not None:
+        value, basis = FINAL_DAYS, "manual"
+    good = isinstance(value, int) and not isinstance(value, bool) and 1 <= value < QA_HISTORY_DAYS
+    return {"days": value if good else None, "basis": basis, "runs": len(measuring), "revised_runs": runs,
+            "revised_days": int(days), "max_age": age}
+
+
+def final_days(db: Session) -> int | None:
+    """Порог окончательности дня (measured_final) или None: отрезки и выводы по Яндексу не считаются."""
+    return measured_final(db)["days"]
+
+
+def search_was_read(db: Session, client_id) -> bool:
+    """Есть ли у клиента хоть один прочитанный день Яндекса: нет, значит, сбор у него еще не шел (а не «досчитывает»)."""
+    return db.scalar(select(YandexQaDay.day).where(YandexQaDay.client_id == client_id).limit(1)) is not None
+
+
+def _note_run(db: Session, client_id, read_day: date, checked: int, revised: int, age: int | None) -> None:
+    """Запомнить, что показало чтение о пересмотре прошлых дней (YandexQaRun). Повторное чтение того же дня строку
+    дополняет: измерение остается, если оно было хотя бы в одном из них."""
+    row = pg_insert(YandexQaRun).values(client_id=client_id, read_day=read_day, checked_days=checked,
+                                        revised_days=revised, revised_age=age)
+    db.execute(row.on_conflict_do_update(index_elements=["client_id", "read_day"], set_={
+        "checked_days": func.greatest(YandexQaRun.checked_days, row.excluded.checked_days),
+        "revised_days": func.greatest(YandexQaRun.revised_days, row.excluded.revised_days),
+        "revised_age": func.greatest(YandexQaRun.revised_age, row.excluded.revised_age)}))
 
 
 def _merge_days(target: dict, days: dict) -> None:
@@ -201,7 +248,8 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
     считаются, прежние полные суммы дня остаются, а новый день получает суммы NULL (С8: иначе следующее чтение
     засчитало бы ложный пересмотр по заниженным суммам). Левее самого старого дня ответа (или при пустом ответе)
     день, у которого в базе были показы, не перезаписывается нулями (qa_kept_days, С9: окно Яндекса может быть
-    короче 14 дней). Возвращает (публичные счетчики, подробности): публичные только исходы и возрасты
+    короче 14 дней). О пересмотрах остается строка YandexQaRun без чисел сайта: по ней сервер ставит порог
+    окончательности (measured_final). Возвращает (публичные счетчики, подробности): публичные только исходы и возрасты
     (решение 133: число клиентов и исходов), подробности (сколько адресов и статей нашлось) только для закрытого
     журнала службы. Фиксирует транзакцию."""
     counts, detail = Counter(), Counter()
@@ -240,6 +288,8 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
     existing = {r.day: r for r in db.scalars(select(YandexQaDay).where(
         YandexQaDay.client_id == client_id, YandexQaDay.day.in_(window)).with_for_update())}
     write = []
+    checked = revised = 0  # дней с показами, сравненных со вчерашним чтением; из всех сравненных изменились
+    revised_age = None
     for day in window:
         row = existing.get(day)
         if row is not None and row.read_at > read_at:
@@ -252,9 +302,13 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
             continue
         age = (read_day - day).days
         shows, clicks = totals[day]
-        if not bad and same and row.impressions is not None and (row.impressions, row.clicks) != (shows, clicks):
-            counts["qa_revised_days"] += 1
-            counts["qa_revised_max_age"] = max(counts["qa_revised_max_age"], age)
+        if not bad and same and row.impressions is not None:
+            checked += age - row.read_age == 1 and bool(row.impressions or shows)
+            if (row.impressions, row.clicks) != (shows, clicks):
+                counts["qa_revised_days"] += 1
+                counts["qa_revised_max_age"] = max(counts["qa_revised_max_age"], age)
+                # после пропуска чтений день мог измениться в любой из пропущенных дней: доказан только первый
+                revised, revised_age = revised + 1, max(revised_age or 0, min(age, row.read_age + 1))
         if row is None:
             row = YandexQaDay(client_id=client_id, day=day)
             db.add(row)
@@ -279,7 +333,10 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
                                "position": slot["position"], "read_at": read_at})
         if values:
             db.execute(insert(ArticleSearchDay), values)
+    if not bad:
+        _note_run(db, client_id, read_day, checked, revised, revised_age)
     old = read_day - timedelta(days=QA_RETAIN_DAYS)
+    db.execute(delete(YandexQaRun).where(YandexQaRun.client_id == client_id, YandexQaRun.read_day < old))
     db.execute(delete(ArticleSearchDay).where(ArticleSearchDay.client_id == client_id, ArticleSearchDay.day < old))
     db.execute(delete(YandexQaDay).where(YandexQaDay.client_id == client_id, YandexQaDay.day < old))
     db.commit()
@@ -332,9 +389,9 @@ def _yandex_window(db: Session, client_id, pid, subject: str, span_days: tuple[d
 
 def close_spans(db: Session, client_id, subject: str, host: str, today: date) -> Counter:
     """Записать отрезки after7 и after28 Яндекса, которые уже решены (ok, no_rows или gap), один раз: решенный отрезок
-    того же сайта не пересчитывается. Порог не установлен: ничего не пишется (qa_threshold_unset). Фиксирует."""
+    того же сайта не пересчитывается. Порога нет: ничего не пишется (qa_threshold_unset). Фиксирует."""
     counts = Counter()
-    limit = final_days()
+    limit = final_days(db)
     if limit is None:
         counts["qa_threshold_unset"] += 1
         return counts
@@ -609,9 +666,9 @@ def _window(row: ArticleResult | None, subject: str | None, span_days: tuple[dat
     return base | {"status": "pending", "ready_on": None}
 
 
-def _yandex_state(site, yandex) -> str:
-    """Можно ли показывать отрезки Яндекса: ok или причина (not_collected: сбор выключен; threshold_unset: порог
-    окончательности дня не установлен; not_connected, action_required, no_site)."""
+def _yandex_state(site, yandex, limit: int | None) -> str:
+    """Можно ли показывать отрезки Яндекса: ok или причина (not_collected: сбор выключен; threshold_unset: порога
+    окончательности дня нет; not_connected, action_required, no_site)."""
     if yandex is None or yandex.status == "revoked":
         return "not_connected"
     if yandex.status != "active":
@@ -620,13 +677,13 @@ def _yandex_state(site, yandex) -> str:
         return "no_site"
     if not yandex_enabled():
         return "not_collected"
-    if final_days() is None:
+    if limit is None:
         return "threshold_unset"
     return "ok"
 
 
 def _yandex_view(row: ArticleResult | None, subject: str | None, span_days: tuple[date, date], early: bool,
-                 reason: str | None) -> dict:
+                 reason: str | None, limit: int | None) -> dict:
     """Отрезок Яндекса для экрана. Статусы: too_early, unavailable (reason), ok, no_rows (Яндекс не прислал адрес ни за
     один день отрезка), gap (день отрезка не прочитан окончательным, дочитать нельзя: «нет данных»), pending."""
     start, end = span_days
@@ -644,7 +701,6 @@ def _yandex_view(row: ArticleResult | None, subject: str | None, span_days: tupl
         if row.status == "no_rows":
             return base | {"status": "no_rows", "fetched_at": row.fetched_at.isoformat()}
         return base | {"status": "gap", "fetched_at": row.fetched_at.isoformat()}
-    limit = final_days()
     return base | {"status": "pending", "ready_on": (end + timedelta(days=limit)).isoformat() if limit else None}
 
 
@@ -657,7 +713,8 @@ def build_view(db: Session, client_id, today: date | None = None, hide_google: b
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     gconn = conns.get(db, client_id, provider=conns.GOOGLE)
     yandex = conns.get(db, client_id)
-    ystate = _yandex_state(site, yandex)
+    limit = final_days(db)
+    ystate = _yandex_state(site, yandex, limit)
     ysubject = sh.norm_subject(site.webmaster_host_id) if site is not None and site.webmaster_host_id else None
     yhost = ga.host_of(wm.origin_of(site.webmaster_host_id) or "") if ysubject else None
     subject = site.gsc_site_url if site is not None else None
@@ -708,7 +765,8 @@ def build_view(db: Session, client_id, today: date | None = None, hide_google: b
         yreason = None if ystate == "ok" else ystate
         if yreason is None and ga.host_of(url) != yhost:
             yreason = "other_site"  # адрес статьи не на сайте Вебмастера: данных Вебмастера по нему нет
-        ywindows = {span: _yandex_view(rows.get((pid, SOURCE_YANDEX, span)), ysubject, win[span], early, yreason)
+        ywindows = {span: _yandex_view(rows.get((pid, SOURCE_YANDEX, span)), ysubject, win[span], early, yreason,
+                                       limit)
                     for span in YANDEX_SPANS}
         items.append({"publication_id": str(pid), "article_id": str(article_of[pid]), "url": url,
                       "published_on": day.isoformat(), "age_days": age, "too_early": early, "indexing": index,

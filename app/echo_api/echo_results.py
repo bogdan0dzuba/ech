@@ -217,7 +217,7 @@ def _yandex_clicks(db: Session, client_id, site: Site | None, pages: list, span)
     gate = _yandex_gate(site, conns.get(db, client_id))
     if gate is None and not article_results.yandex_enabled():
         gate = "not_collected"
-    limit = article_results.final_days()
+    limit = article_results.final_days(db)
     if gate is None and limit is None:
         gate = "threshold_unset"
     if gate is None and not pages:

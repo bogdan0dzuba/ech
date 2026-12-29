@@ -9,13 +9,14 @@ import pytest
 from helpers import ORIGIN
 from notify_support import make_published
 from sqlalchemy import select, text
+from test_metrika_collect import make_client
 from test_webmaster_collect import HOST, SITE, FakeSite, FakeWm, setup_client
 
 from echo_api import article_results as ar
 from echo_api import webmaster_collect as wc
 from echo_api.collect_budget import ClientTimeout
 from echo_api.database import session_factory
-from echo_api.models import ArticleResult, ArticleSearchDay, Client, Publication, YandexQaDay, now
+from echo_api.models import ArticleResult, ArticleSearchDay, Client, Publication, YandexQaDay, YandexQaRun, now
 from echo_api.yandex_api import QA_PAGE, ApiError, YandexApi, _qa_row
 
 H = {"Origin": ORIGIN}
@@ -363,18 +364,109 @@ def test_older_read_does_not_overwrite_newer(web, db, gw):
     assert {r.impressions for r in db.scalars(select(YandexQaDay))} == {10, 0}  # 99 из старого чтения нет
 
 
-def test_threshold_unset_writes_no_spans(web, db, gw):
+def test_threshold_unset_writes_no_spans(web, db, gw, monkeypatch):
+    monkeypatch.setattr(ar, "FINAL_DAYS", 14)  # окончательного дня в двух неделях Яндекса нет
     cid, _ = setup_client(web, db, gw)
     published(db, cid, "Наша", date(2026, 12, 1), SITE + "/a")
-    assert ar.FINAL_DAYS is None
     assert close(db, cid, date(2026, 12, 30))["qa_threshold_unset"] == 1
     assert db.scalars(select(ArticleResult)).first() is None
 
 
 @pytest.mark.parametrize("value", [0, 14, 20, True, "4"])
-def test_threshold_out_of_range_counts_as_unset(monkeypatch, value):
+def test_threshold_out_of_range_counts_as_unset(db, monkeypatch, value):
     monkeypatch.setattr(ar, "FINAL_DAYS", value)
-    assert ar.final_days() is None
+    assert ar.final_days(db) is None and ar.measured_final(db)["basis"] == "manual"
+
+
+# ---- порог окончательности меряет сервер (Issue #2069) ---------------------------------------------------------------
+
+
+def measured(db):
+    db.expire_all()
+    db.rollback()
+    got = ar.measured_final(db)
+    return got["days"], got["basis"], got["runs"], got["max_age"]
+
+
+def read_daily(db, cid, reads, first=READ, revise=None, shows=10, values=None):
+    """Чтения сайта в дни first + n без пересмотров; revise {номер чтения: возраст дня}: этот день изменился. values:
+    показы по дням, чтобы продолжить прежние чтения."""
+    values = {} if values is None else values
+    for n in reads:
+        at = first + timedelta(days=n)
+        window = [at.date() - timedelta(days=i) for i in range(14)]
+        for day in window:
+            values.setdefault(day, shows)
+        if n in (revise or {}):
+            values[at.date() - timedelta(days=revise[n])] += 1
+        record(db, cid, listing({SITE + "/x": {d.isoformat(): {"impressions": values[d], "clicks": 0, "position": 5.0}
+                                               for d in window}}), at)
+    return values
+
+
+def test_threshold_is_assumed_until_seven_measuring_reads(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    assert measured(db) == (8, "assumed", 0, None)
+    seen = read_daily(db, cid, range(7))  # первое чтение сравнивать не с чем: измерений шесть
+    assert measured(db) == (8, "assumed", 6, None)
+    read_daily(db, cid, [7], values=seen)
+    assert measured(db) == (3, "measured", 7, None)  # пересмотров нет: порог не ниже ожидания чисел сайта
+
+
+def test_revised_old_day_moves_the_threshold_and_leaves_with_its_read(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    seen = read_daily(db, cid, range(3), revise={2: 9})
+    assert measured(db) == (10, "assumed", 2, 9)  # до полного измерения пересмотр порог только поднимает
+    read_daily(db, cid, range(3, 9), revise={7: 5}, values=seen)
+    assert measured(db) == (10, "measured", 7, 9)
+    read_daily(db, cid, [9], values=seen)
+    assert measured(db) == (6, "measured", 7, 5)  # пересмотр старше семи последних измерений больше не действует
+    run = db.get(YandexQaRun, (cid, READ.date() + timedelta(days=7)))
+    assert (run.checked_days, run.revised_days, run.revised_age) == (13, 1, 5)
+
+
+def test_missed_reads_do_not_measure_and_do_not_age_the_revision(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    read_daily(db, cid, (0, 1, 2, 8), revise={8: 8})
+    # чтения 0-2 и 8: последнее видит дни через шесть суток после прежнего. Измененный день был прочитан в возрасте 2
+    # (чтение 2), сейчас ему 8: доказано только то, что в возрасте 2 число не было окончательным
+    assert measured(db) == (8, "assumed", 2, 3)
+    run = db.get(YandexQaRun, (cid, READ.date() + timedelta(days=8)))
+    assert (run.checked_days, run.revised_days, run.revised_age) == (0, 1, 3)
+    record(db, cid, listing({SITE + "/x": days(date(2026, 12, 15), date(2026, 12, 28))}),
+           READ + timedelta(days=8, hours=7))  # второе чтение за день измерением не становится
+    assert measured(db)[2] == 2
+
+
+def test_site_without_enough_shown_days_does_not_measure(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    read_daily(db, cid, range(9), shows=0)
+    assert measured(db) == (8, "assumed", 0, None)
+
+
+def test_bad_row_and_incomplete_reads_leave_no_measurement(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    read_daily(db, cid, [0])
+    record(db, cid, listing({SITE + "/x": days(date(2026, 12, 8), date(2026, 12, 21))}, bad=[SITE + "/y"]),
+           READ + timedelta(days=1))
+    record(db, cid, listing({}, complete=False), READ + timedelta(days=2))
+    assert [r.read_day for r in db.scalars(select(YandexQaRun))] == [READ.date()]
+
+
+def test_revision_seen_by_another_client_moves_only_the_common_threshold(web, db, gw):
+    """Порог общий: он о том, как Яндекс досчитывает дни. Дни и статьи второго клиента при этом не читаются."""
+    cid, _ = setup_client(web, db, gw)
+    other = make_client(db)
+    read_daily(db, other, range(9), revise={4: 11})
+    assert measured(db) == (12, "measured", 7, 11)
+    assert not ar.search_was_read(db, cid) and ar.search_was_read(db, other)  # новый клиент: сбор еще не шел
+    assert db.scalars(select(YandexQaRun).where(YandexQaRun.client_id == cid)).first() is None
+
+
+def test_old_measurements_are_cleaned(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    read_daily(db, cid, [-ar.QA_RETAIN_DAYS - 1, 0])
+    assert [r.read_day for r in db.scalars(select(YandexQaRun))] == [READ.date()]
 
 
 def test_after7_ok_when_every_day_was_read_at_final_age(web, db, gw, monkeypatch):
@@ -552,7 +644,7 @@ def test_flag_on_reads_records_and_prints_only_counters(web, db, gw, monkeypatch
     api = QaWm(listing({SITE + "/a": days(today - timedelta(days=13), today - timedelta(days=4))}))
     counts = run(gw, api)
     assert api.names().count("qa") == 1 and counts["qa_ok"] == 1 and counts["qa_days_written"] == 14
-    assert counts["qa_threshold_unset"] == 1
+    assert "qa_threshold_unset" not in counts  # порог есть и до первого полного измерения
     # Д3 приемки PR 690: величины сайта клиента в публичную строку итога не идут (решение 133)
     assert not set(counts) & {"qa_count", "qa_rows", "qa_unique", "qa_pages", "qa_dupes", "qa_articles",
                               "qa_matched", "qa_nonzero_days", "qa_newest_nonzero_age"}
@@ -616,6 +708,8 @@ def test_view_says_why_yandex_numbers_are_missing(web, db, gw, monkeypatch):
     assert set(win) == {"after7", "after28"}
     assert win["after7"]["status"] == "unavailable" and win["after7"]["reason"] == "not_collected"
     monkeypatch.setenv(ar.QA_FLAG, "on")
+    assert web.get("/api/published/results", headers=H).json()["yandex"] == "ok"
+    monkeypatch.setattr(ar, "FINAL_DAYS", 14)
     assert web.get("/api/published/results", headers=H).json()["yandex"] == "threshold_unset"
 
 

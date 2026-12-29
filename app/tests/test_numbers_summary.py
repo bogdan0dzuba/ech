@@ -326,6 +326,28 @@ def test_session_is_pinned_to_one_read_only_connection_and_pool_stays_clean(db, 
     assert db.scalar(select(Client.name)) == NAME  # данные не изменились
 
 
+def test_final_day_of_yandex_is_named_without_numbers(db, monkeypatch):
+    """Порог окончательности дня Яндекса и замер (Issue #2069): возрасты и число дней, без показов и кликов."""
+    line, = lines_of(summary(db), "yandex final day:")
+    assert line == ("yandex final day: qa_threshold_unset=0 days=8 basis=assumed runs=0/7 revised_runs=0 "
+                    "revised_days=0 oldest=-")
+    client = new_client(db)
+    for i in range(7):
+        db.add(YandexQaRun(client_id=client, read_day=now().date() - timedelta(days=i), checked_days=9,
+                           revised_days=2 if i == 3 else 0, revised_age=5 if i == 3 else None))
+    db.commit()
+    line, = lines_of(summary(db), "yandex final day:")
+    assert "days=6 basis=measured runs=7/7 revised_runs=1 revised_days=2 oldest=5" in line and len(line) <= 300
+    monkeypatch.setattr(numbers_summary.article_results, "FINAL_DAYS", 14)
+    assert "qa_threshold_unset=1 days=- basis=manual" in summary(db)
+
+    def broken(_db):
+        raise RuntimeError("секрет")
+    monkeypatch.setattr(numbers_summary.article_results, "measured_final", broken)
+    out = summary(db)
+    assert "yandex final day: failed (runtimeerror)" in out and "client 1 internal=" in out and "секрет" not in out
+
+
 def test_main_prints_summary_and_rejects_arguments(db, monkeypatch, capsys):
     full_lida(db)
     assert numbers_summary.main([]) == 0

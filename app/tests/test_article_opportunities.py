@@ -264,6 +264,46 @@ def test_ctr_drop_without_update_stays_a_title_question():
 
 # ---------- 6. мало данных ----------
 
+def latest(shows, clicks, pos, site=5000, complete=True, before=None, **kw):
+    """Только последнее окно: прежнего нет, как у статьи моложе двух окон."""
+    return Search("yandex", before, win(shows, clicks, pos, complete, first=START + timedelta(days=28)),
+                  reason=None if before else "window_missing", site_shows_after=site, **kw)
+
+
+@pytest.mark.parametrize("search, expected", [
+    (latest(0, 0, None), ("technical", "not_shown", None, "check_technical")),
+    (latest(0, 0, None, site=ao.SITE_SHOWS_MIN), ("technical", "not_shown", None, "check_technical")),
+    (latest(0, 0, None, site=ao.SITE_SHOWS_MIN - 1), ("no_data", None, "window_missing", None)),
+    (latest(0, 0, None, site=None), ("no_data", None, "window_missing", None)),  # показы сайта неизвестны
+    (latest(0, 0, None, complete=False), ("no_data", None, "window_missing", None)),
+    (latest(200, 0, 10.0), ("recommendation", "shown_not_opened", None, "retitle")),
+    (latest(199, 0, 10.0), ("no_data", None, "window_missing", None)),
+    (latest(200, 0, 10.1), ("no_data", None, "window_missing", None)),  # дальше первой страницы: дело в месте
+    (latest(200, 0, None), ("no_data", None, "window_missing", None)),
+    (latest(200, 1, 5.0), ("no_data", None, "window_missing", None)),  # один клик из 200: до 2,8 процента, не доказано
+    (latest(600, 5, 5.0), ("recommendation", "shown_not_opened", None, "retitle")),
+    (latest(5, 9, 5.0), ("no_data", None, "window_missing", None)),  # невозможные числа выводом не становятся
+])
+def test_one_window_not_shown_and_shown_not_opened(search, expected):
+    card = decide(search=(search,))
+    assert key(card) == expected
+    if card["situation"]:
+        assert card["basis"][0]["after"]["impressions"] == search.after.segments[0].impressions
+        assert card["competing"]["code"] == card["situation"]
+    assert decide(search=(search,), age_days=20)["reason"]["code"] == "too_young"
+
+
+def test_enough_goal_visits_win_over_rarely_opened():
+    goals = Goals(entries=300, goal_visits=ao.GOALS_ENOUGH, goal_reaches=9, goal_checked=True)
+    card = decide(search=(latest(600, 0, 5.0),), goals=goals, reading=Reading(400, 80, 30))
+    assert card["situation"] == "low_read_leads_ok"
+
+
+def test_ctr_drop_is_named_before_rarely_opened_and_google_without_site_shows_is_not_judged():
+    assert decide(search=(pair(after=(1000, 5, 3.0), site_shows_after=5000),))["situation"] == "ctr_drop"
+    assert decide(search=(pair("google", before=(0, 0, None), after=(0, 0, None)),))["status"] == "no_data"
+
+
 def test_little_data_and_age():
     assert key(decide(search=(pair(before=(60, 3, 9.0), after=(70, 1, 9.2)),))) == \
         ("observe", "little_data", "small_sample", None)

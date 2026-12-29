@@ -273,7 +273,7 @@ def client_overview_card(client_id: str, admin: Admin = Depends(require_clients)
     data["row"]["summary"] = _summaries(db, admin.user, [client.id], roles).get(str(client.id))
     asks = _asks(db, [client.id] if _asked(data["row"]) else [])
     data["row"]["asks"] = None if asks is None else asks.get(client.id, [])
-    data["facts"] = None if client.site_off_at is not None else _facts(db, client.id)
+    data["facts"] = _facts(db, client.id) if client.site_off_at is None and _asked(data["row"]) else None
     data["can_rename_slug"] = admin.user.platform_role == "super_admin"
     data["login"] = client_seat.state(db, client, admin.user, settings)  # вход клиента в кабинет сотрудника
     return data

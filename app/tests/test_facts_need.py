@@ -1,5 +1,6 @@
 """Хватит ли фактов клиента на оплаченные статьи (facts_need): счет, сверка с правилом набора, вопросы, повтор."""
 import random
+import time
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
@@ -39,7 +40,7 @@ def facts_of(**data):
 
 POOL = ["Замер занимает два рабочих дня.", "Замер занимает два рабочих дня.", "замер занимает два рабочих",
         "Гарантия пять лет.",
-        "Гарантия пять лет на петли и фасады.", "Да, бесплатно.", "Сколько длится монтаж кухни? Обычно 2 дня.", 
+        "Гарантия пять лет на петли и фасады.", "Да, бесплатно.", "Сколько длится монтаж кухни? Обычно 2 дня.",
         "Обычно 2 дня.",
         "Монтаж платный? Да.", "Не обещать скидку на фасады.", "Доставка 1 500 руб за рейс.", "Доставка 11 500 "
                                                                                               "руб за рейс.",
@@ -79,8 +80,8 @@ def test_questions_start_with_what_is_missing():
     told = dict(services="1. Кухни на заказ;\n2) 3D-печать, быстро", price_note="Кухни от 100 000 руб за комплект",
                 facts="Гарантия на все пять лет")
     asked = facts_need.questions(facts_of(**told), 30)
-    assert asked[0].startswith("Кухни на заказ: сколько времени") and asked[1].startswith("3D-печать: "
-                                                                                          "расскажите один случай")
+    assert asked[0].startswith("Кухни на заказ: сколько времени") and asked[1].startswith(
+        "3D-печать: расскажите один случай")
     # цена кухонь известна, цена печати нет; гарантия сказана обо всех услугах сразу
     assert any(q.startswith("3D-печать: от какой суммы") for q in asked)
     assert not any("гарантию" in q or q.startswith("Кухни на заказ: от какой") for q in asked)
@@ -95,8 +96,8 @@ def test_questions_are_few_and_different(data, need, count):
 
 
 def test_everything_told_asks_for_more():
-    data = {"services": "Кухни", "price_note": "Кухни от 100 000 руб за комплект", "experience": "Поставили "
-                                                                                                 "остров без вытяжки.",
+    data = {"services": "Кухни", "price_note": "Кухни от 100 000 руб за комплект",
+            "experience": "Поставили остров без вытяжки.",
             "facts": "Срок изготовления 30 дней. Гарантия на петли пять лет.\nНужен ли замер? Да, он бесплатный"}
     asked = facts_need.questions(facts_of(**data), 30)
     assert "Кухни: расскажите еще один случай" in asked[2] and "что входит в цену" in asked[0]
@@ -113,6 +114,47 @@ def test_names_and_long_text_do_not_reach_the_questions():
     text = brief.hidden_fields(data)["services"]
     assert isinstance(text, str) and labels.LABEL.search(text)
     assert all(q.startswith("Кухни: ") for q in facts_need.questions(facts_of(**data), 30))
+
+
+@pytest.mark.parametrize(("services", "names"), [
+    # первую строку пишет сама «О компании»: главные услуги спрашиваем первыми
+    ("В первую очередь: Шкафы, Столы\n- Кухни на заказ\n- шкафы", ["Шкафы", "Столы", "Кухни на заказ"]),
+    ("Кухни от 100 000 руб\nСтолы — от 20 000 ₽\nСтулья 5 тыс. руб\nПолки, до 2 м", [
+        "Кухни", "Столы", "Стулья", "Полки"]),
+    ("**Кухни**\n### Шкафы!\n| Столы | 100 |\n1) Полки: дуб\n- [Двери](адрес)", [
+        "Кухни", "Шкафы", "Столы", "Полки", "Двери"]),
+    ("Наши услуги:\nhttps://x.example/uslugi\nНе делаем: ремонт"
+     "\nСрок 30 дней\nЦена договорная\nГарантия год\nКухни", ["Кухни"]),
+    ("Мы занимаемся ремонтом квартир, работаем с 2011 года, делаем проекты", []),
+    ("Кухни на заказ. Шкафы-купе. столы", ["Кухни на заказ", "Шкафы-купе", "Столы"]),
+    ("кухни, шкафы; столы", ["Кухни", "Шкафы", "Столы"]),
+    ("3D-печать\nЮридические услуги\nГарантийный ремонт\nБезналичный расчет\n12 34\n - \n", [
+        "3D-печать", "Юридические услуги", "Гарантийный ремонт", "Безналичный расчет"]),
+])
+def test_only_names_of_services_reach_the_questions(services, names):
+    assert facts_need._service_names(services) == names
+
+
+def test_huge_services_do_not_hang():
+    began = time.monotonic()
+    assert facts_need._service_names("1 " * 50_000 + "\n" + " " * 100_000 + "от 1" * 20_000 + "\nКухни") == ["Кухни"]
+    assert time.monotonic() - began < 2
+
+
+@pytest.mark.parametrize(("fact", "kinds"), [
+    ("Часто приезжаем на объект сами", set()), ("Приезжаем на замер за два часа", {"term"}),
+    ("Работаем с мебелью из материал и металл", set()), ("Все мебели и детали наши строители собирают сами", set()),
+    ("Кухни от 100 000 ₽ за комплект", {"price"}), ("Помогли семье и переделали угол кухни", {"case"}),
+    ("Нужен ли замер? Да, он всегда бесплатный", {"faq"})])
+def test_kind_of_a_fact_is_not_guessed_by_a_part_of_a_word(fact, kinds):
+    known = facts_need._known(facts_of(facts=fact).text)
+    assert {k for k, x in known.items() if x} == kinds
+
+
+def test_price_told_in_the_prices_needs_a_number():
+    first = [facts_need.questions(facts_of(services="Кухни", price_note=x), 30)[0] for x in (
+        "Кухни от 90 тысяч за комплект", "Кухни считаем по проекту заказчика")]
+    assert "от какой суммы" not in first[0] and "от какой суммы" in first[1]
 
 
 # ---------- клиент ----------
@@ -295,3 +337,14 @@ def test_switched_off_site_has_no_line(web, db, paid):
     db.execute(update(Client).where(Client.id == paid).values(site_off_at=now()))
     db.commit()
     assert web.get("/api/admin/clients/%s/overview" % paid).json()["facts"] is None
+
+
+def test_no_line_when_there_is_nobody_to_ask(web, db, paid):
+    address = "/api/admin/clients/%s/overview" % paid
+    assert web.get(address).json()["facts"]["enough"] == 11
+    db.execute(update(Client).where(Client.id == paid).values(status="suspended"))
+    db.commit()
+    assert web.get(address).json()["facts"] is None
+    db.execute(update(Client).where(Client.id == paid).values(status="active", internal=True))
+    db.commit()
+    assert web.get(address).json()["facts"] is None

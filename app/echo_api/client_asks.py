@@ -235,9 +235,11 @@ def waits_answer(db: Session, client_id, asks: list[Ask], at: datetime) -> bool:
 
 def facts_line(db: Session, client_id, at: datetime | None = None) -> dict | None:
     """Строка карточки для сотрудника: на сколько статей хватит фактов и что спросить. None: хватает, анкету еще не
-    подтвердили или тарифа нет. asked_at: клиента уже спросили, ждем ответа."""
+    подтвердили, тарифа нет или клиент остановлен (ему не пишем). asked_at: клиента уже спросили, ждем ответа."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
-    facts = facts_need.confirmed(db, {client_id: site}).get(client_id) if site is not None else None
+    if site is None or service_hold.is_held(db, client_id):
+        return None
+    facts = facts_need.confirmed(db, {client_id: site}).get(client_id)
     need = facts_need.short(db, client_id, facts) if facts is not None else None
     if facts is None or need is None:
         return None

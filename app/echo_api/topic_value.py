@@ -83,8 +83,8 @@ def facts(brief: str) -> list:
     lines += [(re.sub(r"^\s*\d+[.)]", "", x), True) for x in section(brief, *NUMBERS_ONLY)]
     parts = [(s, number) for x, number in lines
              for s in re.split(r"(?<=[.!])(?<!\bг\.)(?<!\bул\.)\s+(?=[«\"]?[A-ZА-Я])", x)]
-    parts = [(s, s.rsplit("?", 1)[-1], number) for s, number in parts]
-    return [(norm(s), norm(x)) for s, x, number in parts
+    pairs = [(s, s.rsplit("?", 1)[-1], number) for s, number in parts]
+    return [(norm(s), norm(x)) for s, x, number in pairs
             if norm(x) and not LIMIT.match(x) and (not number or re.search(r"\b\d", x))]
 
 
@@ -113,7 +113,9 @@ def capacity(brief: str) -> int:
 def problems(assets: list, brief: str) -> list:
     """[(номер темы с нуля, текст)]: темы, которые в новый набор не берем."""
     known = facts(brief)
-    bad, used, general = [], [], 0
+    bad: list = []
+    used: list = []
+    general = 0
     for i, asset in enumerate(assets):
         kind, quote, rest = split(asset)
         words, key = norm(quote), norm(quote.rsplit("?", 1)[-1])
@@ -124,7 +126,7 @@ def problems(assets: list, brief: str) -> list:
             why = "после источника не сказано, что будет в статье"
         elif kind == GENERAL:
             general += 1
-            why = general > GENERAL_MAX and (
+            why = "" if general <= GENERAL_MAX else (
                 "общих тем больше %d: нужны сведения компании, а не еще один шаблон" % GENERAL_MAX)
         elif len(words.split()) < MIN_WORDS:
             why = "нет слов брифа в кавычках «» (не меньше %d слов подряд)" % MIN_WORDS
@@ -138,7 +140,7 @@ def problems(assets: list, brief: str) -> list:
         elif sum(bool(lines & seen) for seen in used) >= QUOTE_TOPICS:
             why = "на одно и то же предложение брифа больше %d тем" % QUOTE_TOPICS
         else:
-            why = None
+            why = ""
             used.append(lines)
         if why:
             bad.append((i, why))

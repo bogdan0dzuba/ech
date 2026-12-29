@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import brief, labels, service_package, strategy_next
 from echo_api import topic_value as tv
+from echo_api.company_draft import PRIORITY_PREFIX
 from echo_api.models import (
     Brief,
     CompanyProfileChange,
@@ -100,10 +101,29 @@ def has_tariff(db: Session, client_id) -> bool:
 
 # ---------- вопросы ----------
 
-_BULLET = re.compile(r"^\s*(?:[-*•·]+|\d{1,2}[.)])\s*")
-_NAME_END = re.compile(r"[;:]|,\s|\s[—–-]\s|\.(?:\s|$)|\(")
+_BULLET = re.compile(r"^\s*(?:[-*•·#>|_]+|\d{1,2}[.)])\s*")
+_NAME_END = re.compile(r"[;:|!?*_]|,\s|\s[—–-]\s|\.(?:\s|$)|\(")
+_PRICE_TAIL = re.compile(r"\s*(?:\b(?:от|до|за|по|цена|стоимость)\s+)*\b\d[\d\s.,]*(?:(?:тыс|млн)\w*\.?\s*)?(?:р\b|руб|₽).*"
+                         r"|\s*\b(?:от|до|за|по)\s+\d.*", re.IGNORECASE)
+# строка говорит об услугах, но сама не услуга: заголовок, отказ, условие, рассказ о себе
+_NOT_NAME = re.compile(r"\s*(?:(?:(?:наши|основные|все|другие|дополнительные)\s+)?услуги(?:\s+компании)?\s*[:.]?\s*$"
+                       r"|(?:не|нет|без|кроме|мы|наш\w*|вы|ваш\w*|срок\w*|цен[аы]\w*|стоимость|оплата"
+                       r"|скидк\w*|гаранти[яиюй]|прочее"
+                       r"|также|есть|работа(?:ем|ю)|дела(?:ем|ю)|занима(?:емся|юсь)|оказыва(?:ем|ю)|предлага(?:ем|ю)"
+                       r"|выполня(?:ем|ю)|произвожу|производим|прода(?:ем|ю)|помога(?:ем|ю)|изготавлива(?:ем|ю))\b"
+                       r"|.*(?:https?:|www\.|@))", re.IGNORECASE)
 _MONEY = re.compile(r"\d(?:[\d.,]*)(?: (?:тыс|млн)\w*)? (?:р|руб\w*)\b")
-_TERM = re.compile(r"\b(?:дн(?:я|ей|и|ю|ем)|день|сут(?:ок|ки)|час\w{0,2}|недел\w+|месяц\w*)\b")
+_TERM = re.compile(r"\b(?:дн(?:я|ей|и|ю|ем)|день|сут(?:ок|ки)|час(?:а|ов|ы)?|недел\w+|месяц\w*)\b")
+# «что сделали» узнается по окончанию, и под него подходят обычные слова: здесь из-за них пропал бы вопрос о случае
+_NOUN = re.compile(r"(?:материал|персонал|метал|отдел|раздел|предел|филиал|канал|портал|журнал|терминал|капитал"
+                   r"|потенциал|сигнал)\w*"
+                   r"|(?:стек|мас|теп|чис|крес|зерка|одея|нача|прави)ло|шко?а?ла|сила|(?:мебе|моде|дета|неде|пане|це|зем|отрас|кров"
+                   r"|торгов|ста|эма|кабе|до)ли|(?!хо)\w+(?:и|а|я)тели")
+
+
+def _told_case(fact: str) -> bool:
+    return any(not _NOUN.fullmatch(m.group()) for m in tv.DONE.finditer(fact))
+
 
 # вид сведения: о чем спросить и как, если такое сведение уже есть, а нужно еще
 KINDS = {
@@ -121,22 +141,34 @@ KINDS = {
 
 
 def _service_names(text: str) -> list[str]:
-    """Названия услуг: по строкам, а у текста одной строкой через запятую. С меткой вместо имени не берем."""
-    lines = [x for x in text.splitlines() if x.strip()]
-    parts = lines if len(lines) > 1 else re.split(r"[;,]\s+", text)
-    names = [_NAME_END.split(_BULLET.sub("", x), maxsplit=1)[0].strip(" \t«»\"'") for x in parts]
-    return list(dict.fromkeys(x[0].upper() + x[1:] for x in names
-                              if 3 <= len(x) <= SERVICE_MAX and not labels.LABEL.search(x)))
+    """Названия услуг: по строкам, а у текста одной строкой по знакам. Главные услуги (их строку пишет «О компании»)
+    первыми. Строки, которые сами не услуга, и метки вместо имени не берем: вопрос тогда задается без услуги."""
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    first = [x for x in lines if x.startswith(PRIORITY_PREFIX)]
+    lines = [x for x in lines if x not in first]
+    parts = [y for x in first for y in x.removeprefix(PRIORITY_PREFIX).split(",")]
+    parts += lines if len(lines) > 1 else [y for x in lines for y in re.split(r"[;,.]\s+", x)]
+    out: dict[str, str] = {}
+    for part in parts:
+        part = " ".join(part.replace("**", "").split())[:300]  # абзац целиком разбирать незачем
+        part = _BULLET.sub("", _BULLET.sub("", part))
+        if _NOT_NAME.match(part):
+            continue
+        name = _NAME_END.split(_PRICE_TAIL.sub("", part), maxsplit=1)[0].strip(" «»\"'.,-—–[]")
+        if 3 <= len(name) <= SERVICE_MAX and re.search(r"[^\W\d_]{3}", name) and not labels.LABEL.search(name):
+            out.setdefault(name.casefold(), name[0].upper() + name[1:])
+    return list(out.values())
 
 
 def _known(text: str) -> dict[str, list[frozenset]]:
     """{вид сведения: [слова каждого такого сведения брифа]}."""
+    text = text.replace("₽", " руб ")  # norm оставляет одни слова, и знак рубля пропал бы
     prices = {tv.norm(x) for x in tv.section(text, "Цены") if re.search(r"\d", x)}
     out: dict[str, list[frozenset]] = {kind: [] for kind in KINDS}
     for sentence, fact in tv.facts(text):
         guarantee = "гаранти" in fact
         kinds = {"price": _MONEY.search(fact) or any(sentence in x for x in prices) and re.search(r"\d", fact),
-                 "term": not guarantee and _TERM.search(fact), "case": tv.DONE.search(fact), "guarantee": guarantee,
+                 "term": not guarantee and _TERM.search(fact), "case": _told_case(fact), "guarantee": guarantee,
                  "faq": sentence != fact}
         for kind, yes in kinds.items():
             if yes:

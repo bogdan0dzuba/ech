@@ -156,7 +156,8 @@ def uncovered(db: Session, client_id) -> int:
     site = svc.site_of(db, client_id)
     ts = svc.topic_set_of(db, client_id, site) if left > 0 and site is not None else None
     if site is not None and ts is not None and ts.site_url == site.url and ts.brief_sha == svc.cloud_brief_sha(db, client_id):
-        closed = have.known | set(svc._vetoes(db, client_id, site))
+        # план до замера спроса заменят новым, и темы прежнего новый взять может: они свободны
+        closed = (frozenset() if have.outdated else have.known) | set(svc._vetoes(db, client_id, site))
         closed |= {k for k, r in svc._reviews(db, client_id, site).items() if r["decision"] == "refuse"}
         left -= len(writable(db, client_id, ts) - closed)
     return max(0, min(cap, left))

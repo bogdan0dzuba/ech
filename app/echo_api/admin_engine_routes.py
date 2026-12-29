@@ -8,6 +8,7 @@
 """
 import logging
 from collections import Counter
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
@@ -28,6 +29,16 @@ router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_super)])
 # основные источники групп строки `totals` в `echo-ctl numbers`, без Google
 SOURCES = ("goals", "indexing", "speed")
 PROVIDERS = (conns.PROVIDER, conns.GOOGLE)
+ALERTS_LATE = timedelta(hours=1)  # тот же порог, что `alerts_overdue` в `echo-ctl publisher-status`
+
+
+def _site_state(state: dict) -> str:
+    """`team_pending` с форматом, который подтверждает или дополняет клиент, это ход клиента, а не наш."""
+    if state["reason"] == "no_site":
+        return "no_site"
+    if state["state"] == "team_pending" and state.get("format_wait") in ("confirm", "article"):
+        return "action_required"
+    return state["state"]
 
 
 def _clients(db: Session, ids: list) -> dict:
@@ -35,7 +46,7 @@ def _clients(db: Session, ids: list) -> dict:
     sources: dict[str, Counter[str]] = {key: Counter() for key in SOURCES}
     publish: Counter[str] = Counter()
     channels: Counter[str] = Counter()
-    failed = 0
+    broken = failed = 0
     for client_id in ids:
         try:
             with db.begin_nested():
@@ -48,12 +59,13 @@ def _clients(db: Session, ids: list) -> dict:
             continue
         for key in SOURCES:
             sources[key][built.get(key, "no_data")] += 1
-        publish["no_site" if state["reason"] == "no_site" else state["state"]] += 1
+        publish[_site_state(state)] += 1
         for item in on:
             name, value = item.split("=", 1)
-            if value.endswith("/on") and value.startswith("active"):
+            if value == "active/on":
                 channels[name] += 1
-    return {"sources": sources, "publish": publish, "channels": channels, "failed": failed}
+            broken += value.startswith("needs_action/")
+    return {"sources": sources, "publish": publish, "channels": channels, "broken": broken, "failed": failed}
 
 
 def _connections(db: Session, total: int) -> dict:
@@ -72,12 +84,14 @@ def _connections(db: Session, total: int) -> dict:
 def _publications(db: Session) -> dict:
     """Те же запросы, что `python -m echo_api.publishing status` (это сверяет тест)."""
     statuses = dict(db.execute(select(Publication.status, func.count()).group_by(Publication.status)).all())
-    pending_alerts = db.scalar(select(func.count()).select_from(Publication).where(Publication.alert_pending.is_(True)))
+    late_alerts = db.scalar(select(func.count()).select_from(Publication).where(
+        Publication.alert_pending.is_(True),
+        func.coalesce(Publication.alert_since, Publication.updated_at) < now() - ALERTS_LATE))
     return {
         "statuses": statuses,
         "publisher": publish_connection.publisher_state(db),
         "restore_check": sum(restore_guard.counts(db)["restore_check"].values()),
-        "alerts_pending": pending_alerts,
+        "alerts_overdue": late_alerts,
     }
 
 
@@ -89,7 +103,10 @@ def _jobs(db: Session) -> dict:
         return {"title": job_health.JOBS[row.job].title, "errors": row.errors,
                 "last_ok_at": row.last_ok_at.isoformat() if row.last_ok_at else None}
 
+    # прогон `echo-notify`: обходы внутри API отмечаются сами и его остановку скрыли бы
+    runs = [r.last_run_at for r in rows if not job_health.JOBS[r.job].sweep]
     return {"total": len(job_health.JOBS), "known": len(rows),
+            "last_run_at": max(runs).isoformat() if runs else None,
             "failing": [{**view(r), "overdue": job_health.overdue(r, moment)} for r in failing],
             "silent": [view(r) for r in silent]}
 
@@ -106,6 +123,7 @@ def overview(db: Session) -> dict:
         "connections": _connections(db, len(ids)),
         "site": dict(per_client["publish"]),
         "channels": {name: per_client["channels"][name] for name in ("tg", "vk", "threads")},
+        "channels_broken": per_client["broken"],
         "sources": {key: dict(per_client["sources"][key]) for key in SOURCES},
         "publications": _publications(db),
         "attention": attention.counts(db),

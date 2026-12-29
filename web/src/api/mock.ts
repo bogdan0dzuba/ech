@@ -5448,15 +5448,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         },
         site: { connected: 5, action_required: 3, developer_pending: 1, error: 1, no_site: 3 },
         channels: { tg: 2, vk: 1, threads: 0 },
+        channels_broken: 0,
         sources: {
           goals: { ok: 4, no_data: 4, not_connected: 5 },
           indexing: { ok: 5, error: 1, no_data: 2, not_connected: 5 },
           speed: { ok: 8, no_data: 2, not_connected: 3 },
         },
-        publications: { statuses: { published: 19, pending: 48 }, publisher: "on" as const, restore_check: 0, alerts_pending: 0 },
+        publications: { statuses: { published: 19, pending: 48 }, publisher: "on" as const, restore_check: 0, alerts_overdue: 0 },
         attention: { unknown: 0, unknown_needs_human: 0, failed: 1, awaiting_needs_human: 0, revision_requested: 2, rejected: 0 },
         jobs: {
-          total: 20, known: 20, silent: [],
+          total: 20, known: 20, last_run_at: new Date().toISOString(), silent: [],
           failing: [{ title: "Операции банка в «Финансах»", errors: 4, overdue: true, last_ok_at: new Date(Date.now() - 8 * 3600_000).toISOString() }],
         },
       };

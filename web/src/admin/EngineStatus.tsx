@@ -8,7 +8,7 @@ import { fmtDateTime } from "./aiKeysModel";
 
 const PROVIDERS = { yandex: "Яндекс", google: "Google" } as const;
 const SITE = [
-  ["connected", "статьи выходят на сайт сами"],
+  ["connected", "подключен"],
   ["action_required", "ждем действия клиента"],
   ["developer_pending", "ждем разработчика клиента"],
   ["team_pending", "ход за нами"],
@@ -47,6 +47,12 @@ function listed(counts: Record<string, number>, names: readonly (readonly [strin
 
 interface Todo { text: string; n?: number; to?: string }
 
+/** Прогон фоновых работ идет раз в 5 минут: час без отметок значит, что он стоит. */
+function quiet(s: EngineState): boolean {
+  const last = Date.parse(s.jobs.last_run_at ?? "");
+  return !(Date.parse(s.generated_at) - last < 3600_000);
+}
+
 /** Все, что само не разрешится: по строке на причину, с переходом туда, где это решают. */
 function todos(s: EngineState): Todo[] {
   const clients = "/admin/clients";
@@ -64,13 +70,19 @@ function todos(s: EngineState): Todo[] {
     a.revision_requested > 0 && { text: "Клиент просит доработать статью", n: a.revision_requested, to: decisions },
     a.rejected > 0 && { text: "Клиент отклонил статью", n: a.rejected, to: decisions },
     p.restore_check > 0 && { text: "Публикации ждут сверки после восстановления базы", n: p.restore_check },
-    p.alerts_pending > 0 && { text: "Оповещения о публикациях не доставлены", n: p.alerts_pending },
+    p.alerts_overdue > 0 && { text: "Оповещения о публикациях не доставлены больше часа", n: p.alerts_overdue },
     ...Object.entries(PROVIDERS).map(([code, name]) => {
       const n = s.connections[code as keyof typeof PROVIDERS].needs_action;
       return n > 0 && { text: `Нужно переподключить ${name}`, n, to: clients };
     }),
+    s.channels_broken > 0 && { text: "Нужно переподключить канал анонсов", n: s.channels_broken, to: clients },
+    ...SOURCES.map(([code, name]) => {
+      const n = (s.sources[code].error ?? 0) + (s.sources[code].stale ?? 0);
+      return n > 0 && { text: `${name}: сбор со сбоем или числа устарели`, n, to: clients };
+    }),
     (s.site.error ?? 0) > 0 && { text: "Сломалось подключение сайта", n: s.site.error, to: clients },
     (s.site.team_pending ?? 0) > 0 && { text: "Подключение сайта ждет нас", n: s.site.team_pending, to: clients },
+    quiet(s) && { text: "Фоновые работы давно не отмечались" },
     stuck > 0 && { text: "Фоновые работы долго не удаются, подробности ниже", n: stuck },
     s.clients.failed > 0 && { text: "Клиентов не удалось посчитать", n: s.clients.failed },
   ];
@@ -139,8 +151,9 @@ function State({ s }: { s: EngineState }) {
       </Card>
       <Card title="Фоновые работы">
         <p>
-          Отчитались {s.jobs.known} из {s.jobs.total}.{" "}
-          {s.jobs.failing.length + s.jobs.silent.length === 0 ? "Сбоев нет." : ""}
+          Отчитались {s.jobs.known} из {s.jobs.total}. Последний прогон: {s.jobs.last_run_at ? fmtDateTime(s.jobs.last_run_at) : "не было"}.{" "}
+          {s.jobs.failing.length + s.jobs.silent.length === 0 && s.jobs.known > 0 && !quiet(s)
+            && (s.jobs.known < s.jobs.total ? "У отчитавшихся сбоев нет." : "Сбоев нет.")}
         </p>
         {s.jobs.failing.length + s.jobs.silent.length > 0 && (
           <Rows rows={[

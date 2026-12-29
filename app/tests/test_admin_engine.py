@@ -4,10 +4,10 @@ import re
 from datetime import timedelta
 
 from helpers import sign_in
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from echo_api import job_health, numbers_summary
-from echo_api.admin_engine_routes import overview
+from echo_api.admin_engine_routes import _site_state, overview
 from echo_api.models import AppUser, Article, Client, Connection, JobHealth, Publication, Site, TgChannel, now
 from echo_api.publishing import crosspost
 from echo_api.publishing.__main__ import status as publisher_status
@@ -62,7 +62,7 @@ def test_counts_and_nothing_about_a_client(db):
                                      "google": {"active": 0, "needs_action": 1, "revoked": 0, "none": 1}}
     assert set(result["sources"]) == {"goals", "indexing", "speed"}  # Google не считаем (решение 110)
     assert result["publications"]["statuses"] == {"published": 1, "pending": 1, "failed": 1, "unknown": 1}
-    assert result["publications"]["alerts_pending"] == 1
+    assert result["publications"]["alerts_overdue"] == 0  # только что: таймер еще доставит
     assert result["attention"]["failed"] == 1 and result["attention"]["unknown_needs_human"] == 1
     assert result["jobs"]["known"] == 2
     assert result["jobs"]["failing"] == [
@@ -96,7 +96,6 @@ def test_numbers_match_server_verify(db, capsys):
     for state, n in result["publications"]["statuses"].items():
         assert "%s %d" % (state, n) in printed
     assert "restore_check %d" % result["publications"]["restore_check"] in printed
-    assert any(line.startswith("alerts_pending %d " % result["publications"]["alerts_pending"]) for line in printed)
     for name, n in result["attention"].items():
         assert "attention_%s %d" % (name, n) in printed
 
@@ -142,10 +141,54 @@ def test_broken_client_does_not_break_the_screen(db, monkeypatch):
     assert "секретный" not in json.dumps(result, ensure_ascii=False)
 
 
-def test_job_failing_past_its_limit_is_overdue(db):
-    for hours in (5, 4, 0):
+def test_job_failing_past_its_limit_is_overdue_even_without_fresh_errors(db):
+    for hours in (13, 12, 8):
         job_health.failed("client_mail", "TimeoutError", now() - timedelta(hours=hours))
     assert [j["overdue"] for j in overview(db)["jobs"]["failing"]] == [True]
+
+
+def test_two_old_errors_are_not_overdue(db):
+    for hours in (13, 8):
+        job_health.failed("client_mail", "TimeoutError", now() - timedelta(hours=hours))
+    assert [j["overdue"] for j in overview(db)["jobs"]["failing"]] == [False]
+
+
+def test_job_the_team_was_told_about_is_overdue(db):
+    job_health.failed("client_mail", "TimeoutError")
+    db.get(JobHealth, "client_mail").alerted_at = now()
+    db.commit()
+    assert [j["overdue"] for j in overview(db)["jobs"]["failing"]] == [True]
+
+
+def test_last_notify_run_ignores_api_sweeps(db):
+    assert overview(db)["jobs"]["last_run_at"] is None
+    old = now() - timedelta(days=2)
+    job_health.ok("tariff", old)
+    job_health.watch("page_edit", True)
+    assert overview(db)["jobs"]["last_run_at"].startswith(old.strftime("%Y-%m-%dT%H:%M"))
+
+
+def test_alert_undelivered_for_an_hour_is_counted(db):
+    _seed(db)
+    db.execute(update(Publication).where(Publication.alert_pending.is_(True))
+               .values(alert_since=now() - timedelta(hours=2)))
+    db.commit()
+    assert overview(db)["publications"]["alerts_overdue"] == 1
+
+
+def test_format_the_client_confirms_is_the_clients_move():
+    state = {"state": "team_pending", "reason": "format_pending", "format_wait": "confirm"}
+    assert _site_state(state) == "action_required"
+    assert _site_state({**state, "format_wait": "study"}) == "team_pending"
+    assert _site_state({"state": "action_required", "reason": "no_site"}) == "no_site"
+
+
+def test_broken_announcement_channel_is_counted(db):
+    a, _ = _seed(db)
+    db.add(TgChannel(client_id=a.id, status="needs_action", chat_id="-1001", chat_title="Канал", created_at=now(),
+                     updated_at=now()))
+    db.commit()
+    assert overview(db)["channels_broken"] == 1
 
 
 def test_silent_sweep_is_listed_once(db):

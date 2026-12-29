@@ -251,8 +251,10 @@ def summary(db, moment: datetime) -> str:
 
 
 def overdue(row: JobHealth, moment: datetime) -> bool:
-    """Падает дольше своего срока: о такой работе `report` пишет команде."""
-    return _state(row, moment) == "late"
+    """Команде об этом сбое уже сказано, или он длится дольше срока работы. Свежесть ошибки, в отличие от `_state`,
+    не нужна: без удачного прохода работа не починена."""
+    return row.alerted_at is not None or (row.failing_since is not None and row.errors >= ENOUGH
+                                          and moment - row.failing_since >= JOBS[row.job].limit)
 
 
 def report(factory, notify=None, now: Optional[datetime] = None, ready=None) -> int:

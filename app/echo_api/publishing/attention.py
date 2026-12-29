@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import and_, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from echo_api import pii, service_hold, service_package, work_access
 from echo_api.models import Article, ArticleVariant, Client, Publication, ServicePackage, Site
@@ -121,7 +121,8 @@ def exhausted(db: Session, limit: int = MAX_ROWS) -> list[dict]:
 
 def articles(db: Session, client_id=None, limit: int = MAX_ROWS) -> list[dict]:
     """Статьи, которые клиент вернул на правки или отклонил. Комментарий клиента адресован нам: показывается целиком."""
-    q = (select(Article, Client.name, Client.slug).join(Client, Client.id == Article.client_id)
+    q = (select(Article, Client.name, Client.slug).options(defer(Article.html), defer(Article.body_md))
+         .join(Client, Client.id == Article.client_id)
          .where(Article.status.in_(ARTICLE_STATUSES), Article.withdrawn_at.is_(None))
          .order_by(Article.updated_at, Article.id).limit(limit))
     if client_id is not None:

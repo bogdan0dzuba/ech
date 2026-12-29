@@ -259,8 +259,8 @@ def _strategy(steps: dict) -> dict:
 
 def article_counts(db: Session, client_ids) -> dict:
     """{client_id: {"articles": {статус: число}, "pubs": {статус: число}}} по каналу site, без снятых статей. Пакетно:
-    два запроса на любое число клиентов и проверка режима у тех, у кого есть статьи на
-    рассмотрении. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
+    три запроса на любое число клиентов и проверка режима (около трех запросов) у тех, у кого есть статьи, которые
+    режим вправе принять. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
     ids = list(client_ids)
     out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0, "index_wait": 0}
            for cid in ids}
@@ -276,11 +276,12 @@ def article_counts(db: Session, client_ids) -> dict:
             .where(Article.client_id.in_(ids), Article.withdrawn_at.is_(None))
             .group_by(Article.client_id, Article.status)):
         out[cid]["articles"][status] = n
-    for cid in ids:  # только у кого есть статьи на рассмотрении: режим и оплата считаются по каждому проекту
-        a = out[cid]["articles"]
-        auto = len(service_publication.automatic_ids(db, cid, now())) if a["in_review"] else 0
-        if auto:
-            a["automatic"], a["in_review"] = auto, a["in_review"] - auto
+    review = [cid for cid in ids if out[cid]["articles"]["in_review"]]
+    # режим и оплата считаются по каждому проекту, но только там, где принимать есть что
+    for cid, ready in (service_publication.acceptable_by_client(db, review) if review else {}).items():
+        if service_publication.releases(db, cid, now()):
+            a = out[cid]["articles"]
+            a["automatic"], a["in_review"] = len(ready), a["in_review"] - len(ready)
             out[cid]["articles"] = +a  # без нулей: сводка печатает каждый статус
     for cid, status, human, waits, stands, n in db.execute(
             select(Publication.client_id, Publication.status, Publication.needs_human, page, held, func.count())

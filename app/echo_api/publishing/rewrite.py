@@ -96,6 +96,10 @@ _MARK_NAME = ARTICLE_URL_MARK.strip("{}")
 _BENT_MARK = re.compile(r"(?:\{+\s*)?\b" + _MARK_NAME + r"\b(?:\s*\}+)?", re.I)  # {article_url}, {{ article_url }}: метка с лишним или потерянным знаком
 _BENT_LINK = re.compile(r"\[\**([^\]\[\n*]+)\**\]\s?\(\s?" + re.escape(ARTICLE_URL_MARK) + r"\s?\)")  # [**слова**] (метка)
 _BARE_LINK = re.compile(r"(?m)^([^\]\[\n*]{0,80}?)[ \t]*[:—–-]?[ \t]*" + re.escape(ARTICLE_URL_MARK) + r"[ \t]*$")  # «Читать статью: метка»
+# остатки метки, которую нейросеть написала другими словами: «[Читать](url)», «{{ссылка}}». В посте им не место
+_SCRAP = re.compile(r"\]\s?\(|\{\{|\}\}")
+_BRACKETS = re.compile(r"\[[^\]\n]*\](?:\s?\([^)\n]*\))?|\{+[^}\n]*\}+")
+_LINK_LINE = re.compile(r"(?:чита(?:ть|йте)|подробн|стать[яюие]|ссылк|url\b|link\b)", re.I)
 # robots.txt и sitemap.xml это имена файлов: соцсети не делают из них ссылку
 _FILE = re.compile(r"[\w.-]+\.(?:txt|xml|html?|json|css|csv|pdf|docx?|xlsx?)", re.I)
 _BRIEF = (("company", "Компания"), ("services", "Услуги и товары"), ("facts", "Факты и ограничения"),
@@ -489,7 +493,10 @@ def relink(body: str, job: Job) -> str:
     hidden = _HIDDEN.search(line)
     own = hidden[0] if hidden else line
     if ARTICLE_URL_MARK not in body:
-        return (body + "\n\n" + own).strip()
+        text, last = _tail(body, _HIDDEN.sub(lambda m: m[1], line).replace(ARTICLE_URL_MARK, ""))
+        if addresses(last, job.old) or _said(_BRACKETS, text) - _said(_BRACKETS, job.old):
+            return body  # где была ссылка, не понять: пусть нейросеть исправит сама
+        return (text + "\n\n" + own).strip()
     if job.channel != "tg":
         return body
     body = _BENT_LINK.sub(lambda m: "[%s](%s)" % (m[1], ARTICLE_URL_MARK), body)
@@ -499,6 +506,17 @@ def relink(body: str, job: Job) -> str:
     if not links:
         body = _BARE_LINK.sub(lambda m: "[%s](%s)" % (m[1], ARTICLE_URL_MARK) if m[1].strip() else own, body, count=1)
     return body
+
+
+def _tail(body: str, words: str) -> tuple[str, str]:
+    """(текст без последней строки, последняя строка), если строка только звала читать статью. Иначе (весь текст, "")."""
+    text, _, last = body.rstrip().rpartition("\n")
+    plain = re.sub(r"[^\w\s]+", " ", last).strip()
+    words = re.sub(r"[^\w\s]+", " ", words).strip()
+    calls = _LINK_LINE.match(plain) or words and plain.lower().startswith(words.lower())
+    if text.strip() and calls and len(last) <= 100 and not re.search(r"[.!?…]\s*$", last):
+        return text.rstrip(), last
+    return body, ""
 
 
 def addresses(rest: str, old: str) -> set[str]:
@@ -585,7 +603,9 @@ def problems(body: str, invite: str, job: Job) -> list[str]:
     hidden = bool(_HIDDEN.search(body))
     if addresses(rest, job.old) or "@" in rest:
         out.append("address")
-    if body.count(ARTICLE_URL_MARK) != 1 or _CONTACT.search(body) \
+    scrap = _SCRAP.search(_HIDDEN.sub(" ", body).replace(ARTICLE_URL_MARK, " ")) and not _SCRAP.search(
+        _HIDDEN.sub(" ", job.old).replace(ARTICLE_URL_MARK, " "))
+    if body.count(ARTICLE_URL_MARK) != 1 or scrap or _CONTACT.search(body) \
             or (job.channel == "tg") != hidden or (job.channel != "tg" and ("**" in body or "](" in body)):
         out.append("link")
     if not MIN_LEN <= post_len(body) <= job.longest:

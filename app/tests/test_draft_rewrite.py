@@ -377,6 +377,42 @@ def test_lost_link_in_a_network_without_markup():
     assert twice[2] == ["link"]  # где лишняя, сервер не знает
 
 
+SCRAPS = ["[Читать статью](url)", "[Читать статью](ссылка)", "[Читать статью]()", "[Читать статью]",
+          "[Читать статью]({{ссылка на статью}})", "Читать статью: {{url}}", "Читать статью: [ссылка]",
+          "Читать статью: url", "Читать статью:", "Читать статью", "{{ARTICLE_LINK}}", "[Подробнее](url)"]
+
+
+@pytest.mark.parametrize("channel,good", [("tg", GOOD), ("vk", VK_GOOD)])
+@pytest.mark.parametrize("scrap", SCRAPS)
+def test_piece_of_a_spoiled_link_does_not_stay_in_the_post(channel, good, scrap):
+    line = good.splitlines()[-1]
+    job = replace(JOB, channel=channel, old=good.replace("Где ошибаются", "Черновик"))
+    body, _, found = rewrite._answer(answer(good.replace(line, scrap)), job)
+    assert found == ["link"] if scrap == "{{ARTICLE_LINK}}" else (found, body) == ([], good)
+    # посреди текста сервер ничего не вырезает: исправит нейросеть
+    middle = good.replace(line, "").replace("\n\n", "\n\n%s\n\n" % scrap, 1).strip()
+    assert ("link" in rewrite._answer(answer(middle), job)[2]) == any(c in scrap for c in "[{")
+
+
+@pytest.mark.parametrize("last,ok", [("С уважением, [Имя]", False), ("Статья поможет выбрать шкаф.", True),
+                                     ("Тема письма: замер", True), ("Стать увереннее", True),
+                                     ("[Читать](https://evil.ru)", False)])
+def test_only_the_line_about_the_article_is_dropped(last, ok):
+    body, _, found = rewrite._answer(answer(GOOD.replace("[Читать статью](%s)" % MARK, last)), JOB)
+    assert last in body and ((found == [] and body.endswith("\n\n[Читать](%s)" % MARK)) if ok else found)
+
+
+def test_only_the_link_is_taken_from_a_line_of_the_draft():
+    job = replace(JOB, old=JOB.old.replace("[Читать](%s)" % MARK, "Все размеры: [таблица](%s), там же ошибки" % MARK))
+    body, _, found = rewrite._answer(answer(GOOD.replace("\n\n[Читать статью](%s)" % MARK, "")), job)
+    assert found == [] and body.endswith("\n\n[таблица](%s)" % MARK)
+
+
+@pytest.mark.parametrize("scrap", ["[Читать статью](url)", "{{ссылка}}"])
+def test_piece_of_a_link_next_to_the_right_one_is_refused(scrap):
+    assert rewrite._answer(answer(GOOD.replace("Проверьте это", scrap + " Проверьте это", 1)), JOB)[2] == ["link"]
+
+
 def test_foreign_link_instead_of_the_article_is_refused(sample, db):
     web, _, aid = sample
     chat = Chat(answer(GOOD.replace(MARK, "https://evil.ru")))

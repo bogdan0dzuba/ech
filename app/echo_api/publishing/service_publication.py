@@ -52,11 +52,20 @@ def acceptable():
     sensitive = select(AuditLog.id).where(
         log, AuditLog.actor_role == "system", AuditLog.action.in_(content.VERSION_EVENTS),
         AuditLog.detail["ymyl"].as_string().not_in(("", "нет")))
+    # снятие из-за сменившихся цен (Issue #388) это не решение о статье: цены вернули, импорт принял ее снова, и система
+    # принимает ее снова. Сняли и по другой причине: дальше решает клиент
+    later = aliased(AuditLog)
+    withdrawn = select(later.id).where(later.client_id == AuditLog.client_id, later.object_id == AuditLog.object_id,
+                                       later.id > AuditLog.id, later.action == "article_withdrawn")
+    by_price = later.detail["reason"].as_string() == "price_changed"
+    only_price = and_(withdrawn.where(by_price).correlate(AuditLog).exists(),
+                      ~withdrawn.where(~by_price).correlate(AuditLog).exists())
     # согласие человека: дальше решает он. Принятое системой повторно не принимаем, только новый текст
     decided = select(AuditLog.id).where(log, or_(
         AuditLog.action.in_(DECIDED),
         and_(AuditLog.action == "article_approved", AuditLog.actor_role != "system"),
-        and_(AuditLog.action == ACTION, AuditLog.detail["sha"].as_string() == Article.content_sha256)))
+        and_(AuditLog.action == ACTION, AuditLog.detail["sha"].as_string() == Article.content_sha256,
+             ~only_price)))
     # тот же текст под прежним именем файла клиент уже отклонил, вернул на правки или после восстановления базы не решил
     twin = aliased(Article)
     waits = select(AuditLog.id).where(AuditLog.client_id == twin.client_id, AuditLog.object_id == cast(twin.id, String),

@@ -7,6 +7,7 @@
 import io
 import re
 
+import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
@@ -508,3 +509,106 @@ def test_undo_only_own_manual_mark(db, web, monkeypatch):
     assert a.get(f"/api/admin/publications/{other}/manual").json()["items"] == []
     assert a.get("/api/admin/publications/x/manual").status_code == 404
     assert pub(db, aid).status == "published" and pub(db, auto).status == "published"
+
+
+def decided(db, status="unknown", channel="site"):
+    """«Вышла», отмеченная в «Ждет решения»."""
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    p = pub(db, aid, channel)
+    p.status, p.needs_human, p.maybe_posted, p.attempts, p.attempt_started_at = status, True, True, 1, T0
+    db.commit()
+    link = "https://kuhni.ru/oshibka/" if channel == "site" else "https://t.me/kuhni/7"
+    attention.decide(db, cid, p.id, "published", url=link, user_id=None, role="admin", now=T0)
+    db.commit()
+    return cid, aid, p.id
+
+
+@pytest.mark.parametrize("status,channel", [("unknown", "site"), ("awaiting", "site"), ("unknown", "tg")])
+def test_undo_published_decision_returns_to_attention(db, web, monkeypatch, status, channel):
+    cid, aid, rid = decided(db, status, channel)
+    assert pub(db, aid, channel).status == "published"
+    a = admin(web, monkeypatch)
+    assert [i["id"] for i in a.get(f"/api/admin/publications/{cid}/manual").json()["items"]] == [str(rid)]
+    r = a.post(url(cid, rid, "undo-published"), json={"reason": "не та статья"}, headers=H)
+    assert (r.status_code, r.json()) == (200, {"status": "unknown", "sent_channels": []})
+    db.expire_all()
+    p = pub(db, aid, channel)
+    assert (p.status, p.mode, p.last_reason) == ("unknown", "auto", "human:published_undone")
+    assert (p.url, p.published_at, p.published_sha256, p.needs_human, p.maybe_posted) == (None, None, None, True, True)
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "decision_published_undone"))
+    assert (log.actor_role, log.object_id, log.detail["channel"], log.detail["reason"]) == (
+        "admin", str(rid), channel, "не та статья")
+    waiting = a.get("/api/admin/publications/attention").json()["publications"]
+    assert [(i["id"], "published" in i["actions"]) for i in waiting] == [(str(rid), True)]
+    assert a.get(f"/api/admin/publications/{cid}/manual").json()["items"] == []
+    # публикатор сам ее не отправляет и не «находит», пока не решит человек; второй раз отменять нечего
+    plat, clock = Platform(), FakeClock()
+    clock.advance(days=2)
+    publisher(Source(**{channel: FakeChannel(plat, channel=channel)}), clock).run_once()
+    assert plat.calls == 0 and pub(db, aid, channel).status == "unknown"
+    r = a.post(url(cid, rid, "undo-published"), json={"reason": "еще раз"}, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "not_marked")
+
+
+def test_published_by_service_is_not_undone(db, web, monkeypatch):
+    """Статью, вышедшую через сервис, отменой не вернуть, даже если раньше ее решал человек."""
+    cid, aid, rid = decided(db)
+    pub(db, aid).last_reason = ""
+    db.commit()
+    r = admin(web, monkeypatch).post(url(cid, rid, "undo-published"), json={"reason": "ошибка"}, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "not_marked")
+
+
+# ---------- вышедшие статьи с прежней ценой (Issue #388) ----------
+
+def test_old_prices_listed_and_checked(db, web, monkeypatch, capsys):
+    from test_article_prices import NEW, out, save
+
+    cid, aid, pid = out(db)
+    other = make_client(db, slug="sosed", site="https://sosed.ru")
+    save(db, cid, NEW)
+    a = admin(web, monkeypatch)
+
+    def listing():
+        d = a.get("/api/admin/publications/attention").json()
+        assert d["counts"]["old_prices"] == len(d["old_prices"])
+        return d["old_prices"]
+
+    row, = listing()
+    assert (row["id"], row["client_id"], row["brief_prices"]) == (str(pid), str(cid), [NEW])
+    assert cli.main(["status"]) == 0 and "attention_old_prices 1" in capsys.readouterr().out
+    path = url(cid, pid, "prices-checked")
+    good = {"prices": row["prices"]}
+    for body in ({}, {"prices": None}, {"prices": "x" * 65}, {**good, "extra": 1}):
+        assert a.post(path, json=body, headers=H).status_code == 422
+    for client_id, p, code in ((other, pid, 404), ("x", pid, 404), (cid, "x", 404)):
+        assert a.post(url(client_id, p, "prices-checked"), json=good, headers=H).status_code == code
+    r = a.post(path, json={"prices": "0" * 64}, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "prices_changed")
+    assert len(listing()) == 1  # отказ отметку не ставит
+    r = a.post(path, json=good, headers=H)
+    assert (r.status_code, r.json()) == (200, {"status": "checked"})
+    assert listing() == []
+    log = db.scalar(select(PlatformAuditLog).where(PlatformAuditLog.action == "publication.prices_checked"))
+    assert log.object_id == str(pid) and log.detail == {"client": str(cid)}
+    r = a.post(path, json=good, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "not_waiting")
+
+
+@pytest.mark.parametrize("external_id,manual", [("17", False), ("", True)])
+def test_undone_pr_row_after_restore_is_not_given_to_human(db, external_id, manual):
+    """Строка PR после восстановления базы (версии попытки нет): отметку отменили и решили «не вышла». PR мог остаться
+    открытым, поэтому на ручную публикацию строка не идет, публикатор сначала сверит. Без PR все как раньше."""
+    cid = make_client(db)
+    p = pub(db, new_article(db, cid))
+    p.status, p.needs_human, p.maybe_posted, p.attempt_started_at = "unknown", True, True, T0
+    p.external_id, p.attempt_sha256 = external_id, None
+    db.commit()
+    who = dict(user_id=None, now=T0)
+    attention.decide(db, cid, p.id, "published", url="https://kuhni.ru/a/", role="admin", **who)
+    c.undo_manual_published(db, cid, p.id, reason="ошибка", **who)
+    attention.decide(db, cid, p.id, "not_published", confirmed=True, role="admin", **who)
+    db.commit()
+    p = db.get(Publication, p.id, populate_existing=True)
+    assert (p.status, p.maybe_posted, p.reconcile_first) == ("pending", not manual, not manual)

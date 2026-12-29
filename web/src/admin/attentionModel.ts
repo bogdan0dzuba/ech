@@ -80,6 +80,7 @@ export const REASON_TEXT: Record<string, string> = {
   "human:manual": "клиент ставит статью сам",
   "human:manual_released": "ручная публикация отменена",
   "human:manual_taken": "статью забрали на ручную публикацию",
+  "human:published_undone": "отметку «вышла» отменили: проверьте, где статья",
   "human:manual_undone": "отметку «вышла» отменили",
 };
 
@@ -192,6 +193,16 @@ export const CONFIRM_BLOG_DELETE = "Статью удалили намеренн
 export const NO_HISTORY_NOTE = "Ссылки на текст нет: хранилище статей клиента отключено";
 export const CONFIRM_BLOG_REJECT = "На сайт это не выйдет, и спрашивать больше не будем. Если текст поправят, он появится здесь снова.";
 
+export const OLD_PRICES_NOTE =
+  "Клиент сменил цены в брифе, а на сайте статья с прежними. Сами мы текст на сайте не меняем: поправьте цену на странице или попросите об этом клиента.";
+export const CONFIRM_OLD_PRICES = "Я открыл страницу: цены на ней верны";
+
+export function oldPricesErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError && e.code === "not_waiting") return "Эту статью уже проверили: обновите список.";
+  if (e instanceof ApiRequestError && e.code === "prices_changed") return "Цены в брифе снова сменились. Обновите список и сверьте страницу заново.";
+  return attentionErrorText(e);
+}
+
 export function blogFileErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
     switch (e.code) {
@@ -209,8 +220,8 @@ export function blogFileErrorText(e: unknown): string {
 }
 
 /** Сколько строк ждут решения. cut: список сервера обрезан пределом, точного числа нет. */
-export function attentionCount({ publications, articles, files, formats, exhausted = [], limit }: AdminAttention): { count: number; cut: boolean } {
-  const lists = [publications, articles, files, formats, exhausted];
+export function attentionCount({ publications, articles, files, formats, exhausted = [], old_prices = [], limit }: AdminAttention): { count: number; cut: boolean } {
+  const lists = [publications, articles, files, formats, exhausted, old_prices];
   return { count: lists.reduce((n, rows) => n + rows.length, 0), cut: lists.some((rows) => rows.length >= limit) };
 }
 

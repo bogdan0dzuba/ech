@@ -1,8 +1,9 @@
 """Статья с прежней ценой сама не выходит (Issue #388, prices.py). Настоящий PostgreSQL, площадка поддельная."""
+import threading
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import event, select, text, update
 from test_manual_publication import take
 from test_publisher import (
     T0,
@@ -24,10 +25,11 @@ from test_repo_auto_merge import opened
 from test_site_repo_publisher import row
 
 from echo_api import articles_routes, brief
+from echo_api.database import session_factory
 from echo_api.models import Article, ArticleVariant, AuditLog, Brief, Client, Publication
 from echo_api.publishing import __main__ as cli
+from echo_api.publishing import attention, old_prices, prices
 from echo_api.publishing import content as c
-from echo_api.publishing import prices
 from echo_api.publishing import publisher as P
 
 OLD, NEW = "Кухня от 150 000 руб.", "Кухня от 170 000 руб."
@@ -591,6 +593,40 @@ def test_price_returned_brings_article_back(db, tmp_path):
     assert go(FakeClock(NOW + timedelta(days=30)))[0].calls == 1
 
 
+@pytest.mark.parametrize("how,calls", [
+    (("price",), 1), (("draft",), 0), (("draft", "back", "price"), 0), (("price", "draft"), 0),
+    (("price", "file_removed"), 0), (("price", "back", "price"), 1)])
+def test_auto_accepted_article_goes_out_after_price_returned(db, monkeypatch, how, calls):
+    """Статью приняла система, но сайт не ответил; цены сменились и вернулись: после импорта система принимает ее снова.
+    Снятую и по другой причине она сама не возвращает, в каком бы порядке это ни случилось."""
+    from test_service_publication import activate
+
+    cid = make_client(db)
+    activate(db, monkeypatch, cid)
+    save(db, cid, OLD)
+    aid = imp(db, cid).article_id
+    clock = FakeClock()
+    assert go(clock, plat=Platform(script=["notsent"]))[0].calls == 1
+    assert state(db, aid) == WAITING
+    clock.advance(hours=2)
+    for step in (*how, "back"):
+        if step == "price":
+            save(db, cid, NEW)
+            assert go(clock)[0].calls == 0 and state(db, aid) == STOPPED
+        elif step == "back":
+            save(db, cid, OLD)
+            assert imp(db, cid, now=clock()).status == "readmitted"
+        else:
+            c.withdraw_article(db, cid, "kak-vybrat", now=clock(), reason=step)
+            c.withdraw_article(db, cid, "kak-vybrat", now=clock(), reason=step)  # каждый импорт событие не повторяет
+            db.commit()
+            log = db.scalars(select(AuditLog.detail["reason"].as_string())
+                             .where(AuditLog.action == "article_withdrawn").order_by(AuditLog.id.desc())).all()
+            assert log[0] == c.WITHDRAW_REASONS[step] and log.count(log[0]) == 1
+    clock.advance(hours=24)
+    assert go(clock)[0].calls == calls
+
+
 @pytest.mark.parametrize("status", ["published", "awaiting", "unknown"])
 def test_import_does_not_touch_started_article(db, tmp_path, status):
     cid = imported(db, tmp_path)
@@ -604,7 +640,7 @@ def test_import_does_not_touch_started_article(db, tmp_path, status):
 
 
 def test_articles_accepted_before_migration_keep_going(db, tmp_path):
-    """После миграции отпечатка нет: ждущая статья выходит, ближайший импорт ставит цены этого дня, вышедшая прежняя."""
+    """После миграции отпечатка нет: ждущая статья выходит, ближайший импорт ставит цены этого дня ей и вышедшей."""
     cid = imported(db, tmp_path)
     write(tmp_path, name="02-vyshla.md", brief_sha=save(db, cid, OLD), body="Шкаф стоит 90 000 рублей.\n",
           title="Сколько стоит шкаф: таблица и расчет")
@@ -615,7 +651,7 @@ def test_articles_accepted_before_migration_keep_going(db, tmp_path):
     db.commit()
     save(db, cid, NEW)  # цена сменилась раньше, чем статья получила отпечаток
     assert outcome(tmp_path) == [("skipped", "brief_stale_unchanged")] * 2
-    assert art(db).price_sha == prices.price_sha({"price_note": NEW}) and art(db, "vyshla").price_sha is None
+    assert art(db).price_sha == art(db, "vyshla").price_sha == prices.price_sha({"price_note": NEW})
     assert state(db, art(db).id) == WAITING
     assert go(FakeClock(NOW + timedelta(days=30)))[0].calls == 1
 
@@ -732,3 +768,228 @@ def test_paused_client_is_not_touched(db):
     assert state(db, aid) == WAITING
     assert db.scalar(select(Publication.last_reason)) == ""
     assert db.scalar(text("SELECT count(*) FROM audit_log WHERE action = 'article_withdrawn'")) == 0
+
+
+# ---------- вышедшие статьи с прежней ценой ----------
+
+def out(db, slug="kuhni", site="https://kuhni.ru", body=TEXT, **kw):
+    """Вышедшая статья клиента с ценой OLD: клиент, статья, строка публикации."""
+    cid = make_client(db, slug=slug, site=site)
+    save(db, cid, OLD)
+    aid = ready(db, cid, body=body, **kw)
+    p = pub(db, aid)
+    p.status, p.url, p.published_at = "published", site + "/kak-vybrat/", T0
+    db.commit()
+    return cid, aid, p.id
+
+
+def listed(db):
+    db.expire_all()
+    return old_prices.rows(db, old_prices.outdated(db, T0))
+
+
+def test_published_article_with_old_price_is_listed(db):
+    cid, aid, pid = out(db)
+    ready(db, cid, slug="zhdet")  # ждет выхода: ее остановит публикатор, в списке ее нет
+    assert listed(db) == [] and old_prices.queue(db, T0) == []
+    save(db, cid, NEW + "\n\nЗамер бесплатно")
+    row, = listed(db)
+    assert {k: row[k] for k in ("id", "client_id", "site_url", "title", "url", "places", "brief_prices")} == {
+        "id": str(pid), "client_id": str(cid), "site_url": "https://kuhni.ru", "title": "Как выбрать кухню",
+        "url": "https://kuhni.ru/kak-vybrat/", "places": [TEXT], "brief_prices": [NEW, "Замер бесплатно"]}
+    line, = old_prices.queue(db, T0)
+    assert (line["client_id"], line["articles"]) == (cid, 1)
+    assert row["since"] == line["since"].isoformat()
+    assert go()[0].calls == 0  # на сайт не пишем: ждущую публикатор снял, вышедшую не трогает
+    assert db.get(Article, aid, populate_existing=True).html == "<p>%s</p>" % TEXT
+    save(db, cid, OLD)  # цены вернули
+    assert listed(db) == []
+
+
+@pytest.mark.parametrize("break_it", [
+    lambda db, cid, p: setattr(p, "status", "failed"),
+    lambda db, cid, p: db.execute(update(Article).values(price_sha=None)),
+    lambda db, cid, p: setattr(db.get(Client, cid), "status", "suspended"),
+])
+def test_what_is_not_listed(db, break_it):
+    cid, aid, pid = out(db)
+    save(db, cid, NEW)
+    assert len(listed(db)) == 1
+    break_it(db, cid, db.get(Publication, pid))
+    db.commit()
+    assert listed(db) == []
+
+
+def test_other_brief_edit_and_article_without_price_are_not_listed(db):
+    cid, _, _ = out(db, body="Как выбрать фасады кухни.")
+    save(db, cid, NEW)
+    assert listed(db) == []
+    other, _, _ = out(db, slug="sosed", site="https://sosed.ru")
+    save(db, other, OLD, usp="Делаем за неделю")
+    assert listed(db) == []
+
+
+def test_all_prices_removed_from_brief(db):
+    cid, _, pid = out(db)
+    save(db, cid, "")
+    row, = listed(db)
+    assert (row["prices"], row["brief_prices"], row["places"]) == ("", [], [TEXT])
+    old_prices.checked(db, cid, pid, "", user_id=None, now=T0)
+    db.commit()
+    assert listed(db) == []
+    save(db, cid, OLD)  # цены вписали снова, а со страницы их убрали
+    assert len(listed(db)) == 1
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_post_with_old_price_is_stopped_even_after_page_check(db, check):
+    """«Цены верны» говорит о странице. Пост пишут из слов прежнего файла статьи: он по-прежнему не уходит."""
+    cid, aid, pid = out(db)
+    consent(db, cid)
+    save(db, cid, NEW)
+    if check:
+        old_prices.checked(db, cid, pid, listed(db)[0]["prices"], user_id=None, now=T0)
+        db.commit()
+    imp(db, cid, variants=(variant("tg", body="Кухня от 150 000 руб. {{article_url}}"),))
+    plat, clock = Platform(), FakeClock()
+    for _ in range(2):
+        go(clock, plat=plat, tg=FakeChannel(plat, channel="tg"))
+        clock.advance(hours=1)
+    assert plat.calls == 0 and pub(db, aid, "tg").last_reason.startswith("price_changed")
+
+
+def test_check_of_previous_release_does_not_count(db):
+    """Отметку «вышло» отменили, статья вышла снова с тем же текстом: страница новая, прошлая проверка не о ней."""
+    cid, _, pid = out(db)
+    save(db, cid, NEW)
+    old_prices.checked(db, cid, pid, listed(db)[0]["prices"], user_id=None, now=T0)
+    db.get(Publication, pid).published_at = T0 + timedelta(days=1)
+    db.commit()
+    assert len(listed(db)) == 1
+
+
+def test_queries_do_not_grow_with_clients(db):
+    def queries():
+        seen = []
+        event.listen(db.get_bind(), "before_cursor_execute", hook := lambda *a: seen.append(a[2]))
+        try:
+            old_prices.rows(db, old_prices.outdated(db, T0))
+            old_prices.queue(db, T0)
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", hook)
+        return len(seen)
+
+    counts = []
+    for i in range(3):
+        cid, _, _ = out(db, slug="k%d" % i, site="https://k%d.ru" % i)
+        save(db, cid, NEW)
+        db.expire_all()
+        counts.append(queries())
+    assert counts[0] == counts[2]
+
+
+def test_rows_are_per_client_and_limited(db):
+    one, _, first = out(db)
+    two, _, second = out(db, slug="sosed", site="https://sosed.ru")
+    save(db, one, NEW)
+    db.execute(update(Brief).where(Brief.client_id == one).values(updated_at=T0))
+    save(db, two, "Шкаф 90 000 руб.")
+    db.execute(update(Brief).where(Brief.client_id == two).values(updated_at=T0 - timedelta(days=3)))
+    db.commit()
+    assert [(r["client_id"], r["brief_prices"]) for r in listed(db)] == [
+        (str(two), ["Шкаф 90 000 руб."]), (str(one), [NEW])]  # давняя правка первой
+    assert [r["id"] for r in old_prices.rows(db, old_prices.outdated(db, T0), limit=1)] == [str(second)]
+    with pytest.raises(attention.DecisionError) as e:
+        old_prices.checked(db, two, first, "", user_id=None, now=T0)
+    assert (e.value.code, e.value.status) == ("not_found", 404)
+
+
+def test_checked_article_returns_only_after_next_change(db):
+    cid, aid, pid = out(db)
+    old = prices.price_sha({"price_note": OLD})
+
+    def check(seen):
+        try:
+            old_prices.checked(db, cid, pid, seen, user_id=None, now=T0)
+            db.commit()
+            return "ok"
+        except attention.DecisionError as e:
+            db.rollback()
+            return e.code
+
+    assert check(old) == "not_waiting"
+    save(db, cid, NEW)
+    seen = listed(db)[0]["prices"]
+    save(db, cid, "Кухня от 190 000 руб.")  # клиент сменил цены, пока сотрудник смотрел страницу
+    assert check(seen) == "prices_changed" and len(listed(db)) == 1
+    save(db, cid, NEW)
+    assert check(seen) == "ok" and listed(db) == []
+    assert check(seen) == "not_waiting"
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "article_prices_checked"))
+    assert (log.client_id, log.actor_role, log.object_id, log.detail) == (
+        cid, "admin", str(aid), {"old": old, "new": seen})
+    save(db, cid, OLD)  # страницу уже поправили под новую цену: возврат прежней это новая смена
+    assert len(listed(db)) == 1
+
+
+@pytest.mark.parametrize("text,found", [
+    ("<h2>Цены</h2><p>Фасад &nbsp;&mdash; <b>от 150&nbsp;000</b> руб.</p><p>Просто текст.</p>",
+     ["Фасад \u2014 от 150 000 руб."]),
+    ("<table><tr><td>Кухня</td><td>170 000 руб.</td></tr><tr><td>Остров</td><td>80 000 руб.</td></tr></table>",
+     ["Остров 80 000 руб.", "Кухня 170 000 руб."]),  # сначала число, которого в брифе нет
+    ("<p>Стоимость 1000 руб.</p>" * 2 + "".join("<p>Вариант %d: %d000 руб.</p>" % (i, i) for i in range(2, 9)),
+     ["Стоимость 1000 руб.", "Вариант 3: 3000 руб.", "Вариант 4: 4000 руб."]),
+    ("<p>" + "а" * 400 + " 150 000 руб.</p>", ["а" * 300 + "..."]),
+    ("", []),
+])
+def test_places(text, found):
+    art_row = Article(title="Как выбрать кухню", meta_description=None, html=text)
+    assert old_prices.places(art_row, {"price_note": NEW}) == found
+
+
+def test_two_people_check_at_once(db):
+    """Двое нажали «Цены верны» разом: второй ждет первого и видит, что решать уже нечего."""
+    cid, _, pid = out(db)
+    save(db, cid, NEW)
+    seen = listed(db)[0]["prices"]
+    got = []
+
+    def second():
+        with session_factory()() as other:
+            try:
+                old_prices.checked(other, cid, pid, seen, user_id=None, now=T0)
+                other.commit()
+                got.append("ok")
+            except attention.DecisionError as e:
+                got.append(e.code)
+
+    old_prices.checked(db, cid, pid, seen, user_id=None, now=T0)
+    t = threading.Thread(target=second)
+    t.start()
+    t.join(0.5)
+    assert got == []
+    db.commit()
+    t.join(10)
+    assert got == ["not_waiting"]
+
+
+def test_withdrawal_before_system_acceptance_does_not_matter(db, monkeypatch):
+    """Черновик сняли и вернули еще до принятия: система его приняла, и после возврата цен примет снова."""
+    from test_service_publication import activate
+
+    cid = make_client(db)
+    activate(db, monkeypatch, cid)
+    save(db, cid, OLD)
+    imp(db, cid)
+    c.withdraw_article(db, cid, "kak-vybrat", now=T0)
+    db.commit()
+    imp(db, cid)
+    clock = FakeClock()
+    assert go(clock, plat=Platform(script=["notsent"]))[0].calls == 1
+    clock.advance(hours=2)
+    save(db, cid, NEW)
+    assert go(clock)[0].calls == 0
+    save(db, cid, OLD)
+    assert imp(db, cid, now=clock()).status == "readmitted"
+    clock.advance(hours=24)
+    assert go(clock)[0].calls == 1

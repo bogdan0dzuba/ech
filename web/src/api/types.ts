@@ -2201,9 +2201,25 @@ export interface AdminAttentionFormat {
   since: string;
 }
 
+/** Вышедшая статья с прежней ценой: id публикации, места с ценой в тексте, цены брифа сейчас и их отпечаток (prices). */
+export interface AdminOldPrices {
+  id: string;
+  client_id: string;
+  client_name: string;
+  site_url: string | null;
+  title: string;
+  url: string | null;
+  since: string | null;
+  places: string[];
+  brief_prices: string[];
+  prices: string;
+}
+
 export interface AdminAttention {
   counts_incomplete?: true;
   exhausted?: { client_id: string; client_name: string; title: string; slug: string }[];
+  /** Вышли на сайт с ценой, которую клиент потом сменил в брифе (Issue #388). */
+  old_prices?: AdminOldPrices[];
   publications: AdminAttentionPublication[];
   articles: AdminAttentionArticle[];
   /** Файлы блога echo-ai.tech, которые ждут решения (часть 5в). */
@@ -4855,13 +4871,18 @@ export interface Api {
   decideBlogFile(fileId: string, outcome: BlogFileOutcome, confirmed?: boolean): Promise<{ status: string }>;
   /** POST /api/admin/publications/{clientId}/{publicationId}/retry: повторить попытку. confirmed=true, если прошлая попытка могла выйти (confirm_required). Ошибки как у decision. */
   retryPublication(clientId: string, publicationId: string, confirmed?: boolean): Promise<{ status: string }>;
-  /** GET /api/admin/publications/{clientId}/manual (раздел clients): последние отметки «вышло», поставленные вручную. */
+  /**
+   * POST /api/admin/publications/{clientId}/{publicationId}/prices-checked: цены на странице вышедшей статьи верны. prices: отпечаток из списка.
+   * Ошибки: not_waiting и prices_changed 409, not_found 404, reauth_required 403.
+   */
+  confirmPrices(clientId: string, publicationId: string, prices: string): Promise<void>;
+  /** GET /api/admin/publications/{clientId}/manual (раздел clients): последние отметки «вышло», поставленные человеком. */
   listManualMarks(clientId: string): Promise<ManualMark[]>;
   /**
    * POST /api/admin/publications/{clientId}/{publicationId}/undo-published: отменить ошибочную отметку, причина обязательна (до 500 знаков).
-   * Ответ: каналы, куда уже ушли посты со ссылкой на этот адрес. Ошибки: reason_required 400, not_marked 409, not_found 404, reauth_required 403.
+   * Ответ: status unknown, если строка вернулась в «Ждет решения», и каналы, куда уже ушли посты со ссылкой на этот адрес. Ошибки: reason_required 400, not_marked 409, not_found 404, reauth_required 403.
    */
-  undoManualMark(clientId: string, publicationId: string, reason: string): Promise<{ sent_channels: AttentionChannel[] }>;
+  undoManualMark(clientId: string, publicationId: string, reason: string): Promise<{ status: string; sent_channels: AttentionChannel[] }>;
   /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин: super_admin_only, reauth_required; 409 service_hold). */
   downloadRevisions(clientId: string): Promise<Blob>;
   /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин; отказ с причиной). Ничего не удаляет. */

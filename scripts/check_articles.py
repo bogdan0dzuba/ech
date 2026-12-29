@@ -33,6 +33,7 @@ import hashlib
 import html
 import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
@@ -1488,7 +1489,7 @@ def check_cliches(doc: Doc, review):
 class Near:
     """С чем сверять статью клиента: другие его статьи, темы плана, страницы сайта. Готовится один раз на клиента, и статья
     сравнивается только с теми, с кем у нее есть общая основа запроса или общий кусок текста. Сравнение каждой с каждой
-    росло квадратом числа статей (Issue #650). У остальных сходство ноль, находки у них быть не может."""
+    росло квадратом числа статей (Issue #650). У остальных сходство ноль: при порогах больше нуля находки у них быть не может."""
 
     def __init__(self, c: Client, cfg: dict):
         self.c, self.cfg = c, cfg
@@ -1536,10 +1537,14 @@ class Near:
         return rows, where
 
     def queries_like(self, doc: Doc, slug: str, qset: frozenset, update_target: str | None):
-        """(подпись, запрос, основы) чужих запросов, у которых есть общая основа с запросом статьи."""
+        """(подпись, запрос, основы) чужих запросов, которые могут дотянуть до порога сходства. Для этого общими должны быть
+        не меньше need основ, значит хотя бы одна из len - need + 1 самых редких: слово, которое стоит во всех запросах
+        клиента («кухня»), не заставляет сверять каждый с каждым."""
         rows, where = self._queries
         plan = range(len(self.c.articles), len(self.c.articles) + len(self.c.plan))
-        for i in sorted({i for s in qset for i in where.get(s, ())}):
+        need = math.ceil(min(self.cfg["query"]["similarity_review"], 1) * len(qset) - 1e-9)
+        rare = sorted(qset, key=lambda s: (len(where.get(s, ())), s))[:len(qset) - need + 1]
+        for i in sorted({i for s in rare for i in where.get(s, ())}):
             label, query, oset, names = rows[i]
             if i == self.number.get(id(doc)) or (update_target and update_target in names) or (i in plan and names[0] == slug):
                 continue
@@ -1547,8 +1552,8 @@ class Near:
 
     @functools.cached_property
     def _texts(self) -> tuple:
-        """Число шинглов каждой статьи и для каждой статьи {статьи с общими шинглами: сколько их}: шинглы с одним и тем же
-        набором статей (общий для всех абзац) сложены вместе."""
+        """Число шинглов каждой статьи и для каждой статьи группы (номера статей, сколько шинглов есть ровно у них всех):
+        общий для всех абзац это одна группа, а не сотня шинглов."""
         size = self.cfg["shingles"]["size"]
         sizes, first, shared = [], {}, {}
         for i, a in enumerate(self.c.articles):

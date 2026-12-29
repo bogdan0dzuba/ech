@@ -459,7 +459,7 @@ def test_pass_without_reading_does_not_make_strategy_stale(web, db, gw, monkeypa
 
 
 def test_stale_check_sees_new_index_without_reading_pages(web, db, gw, monkeypatch, tools):
-    """Сверка идет на каждый запрос стратегии: версия индекса берется из одной строки, без ссылок страниц (Issue #654)."""
+    """Сверка идет на каждый запрос стратегии: версия индекса из одной строки, без ссылок (Issue #654)."""
     tools(big_site(n=150))
     cid = setup(web, db, gw)
     run_plan(web, db)

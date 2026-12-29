@@ -2773,12 +2773,26 @@ class ManyArticles(Base):
         self.assertEqual(cut.call_count, 12)
         self.assertEqual(sum(brief in text for text in seen), 1)
 
-    def test_unrelated_queries_are_not_compared(self):
+    def test_queries_with_one_common_word_are_not_compared(self):
         for i in range(12):
-            self.r.art(f"{i:02d}-s{i}.md", card(primary_query=f"left{i} right{i}"), body=words(i, 80) + "\n")
+            self.r.art(f"{i:02d}-s{i}.md", card(primary_query=f"кухня left{i} right{i}"), body=words(i, 80) + "\n")
         with mock.patch.object(ca, "jaccard", side_effect=ca.jaccard) as same:
             self.r.run()
         self.assertEqual(same.call_count, 0)
+
+    def test_any_similarity_threshold_finds_the_same_pairs(self):
+        """Отбор по редким основам не теряет пару ни при каком пороге, и ровно на пороге тоже."""
+        self.fill(14)
+        c = ca.load_client(self.r.content / "acme", [])
+        for thr in [n / d for d in range(1, 8) for n in range(1, d + 1)] + [0.6, 0.7, 1.5]:
+            near = ca.Near(c, {**ca.DEFAULTS, "query": {**ca.DEFAULTS["query"], "similarity_review": thr}})
+            rows = near._queries[0]
+            for a in c.articles:
+                mine = ca.query_stemset(a.meta["primary_query"], ca.DEFAULTS)
+                want = [r[1] for r in rows[:14] if r[2] and (r[2] == mine or ca.jaccard(mine, r[2]) >= thr) and a.path.stem not in r[3]]
+                got = [q for label, q, o in near.queries_like(a, "", mine, None)
+                       if label.startswith("статья") and (o == mine or ca.jaccard(mine, o) >= thr)]
+                self.assertEqual(got, want, (thr, a.rel))
 
     def test_text_shared_by_all_articles_counts_for_each_pair(self):
         """Общий для всех абзац складывается с тем, что две статьи делят только между собой."""

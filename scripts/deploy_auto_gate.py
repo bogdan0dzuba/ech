@@ -95,6 +95,8 @@ RUNS_LOOKBACK = 300
 RUNS_PAGE = 100
 DEPLOY_JOB = "Выкат на сервер"
 SWITCH_STEP = "Переключить релиз"
+# Этот шаг проходит, только если перезапускается релиз, на который ушли ручным откатом (сервер печатает rolledback=)
+RESTART_STEP = "Перезапуск после отката (откат остается в силе)"
 ROLLBACK_JOB = "Ручной откат"
 
 
@@ -172,7 +174,7 @@ def deploy_runs(api, repo):
     Ручные запуски читаются еще и отдельным списком: откат бывает только ручным, повторить его можно 30 дней, а в общий
     список за эти дни его вытеснят автозапуски (300 запусков это около 6 дней)."""
     runs = {}
-    for query, pages in (("", RUNS_LOOKBACK // RUNS_PAGE), ("&event=workflow_dispatch", 1)):
+    for query, pages in (("", RUNS_LOOKBACK // RUNS_PAGE), ("&event=workflow_dispatch", RUNS_LOOKBACK // RUNS_PAGE)):
         for page in range(1, pages + 1):
             got = api("repos/%s/actions/workflows/deploy.yml/runs?branch=main%s&per_page=%d&page=%d" % (
                 repo, query, RUNS_PAGE, page)).get("workflow_runs") or []
@@ -196,9 +198,9 @@ def server_action(jobs):
         # сбоя сервер или deploy-recover вернул прежний релиз. Такой автоматический возврат откатом не считается:
         # следующее слияние выкатывается, потому что исправление приходит им же (решение 1867, #745 С-Ж4).
         if job.get("name") == DEPLOY_JOB and job.get("conclusion") in ("success", None):
-            for st in job.get("steps") or []:
-                if st.get("name") == SWITCH_STEP and st.get("conclusion") == "success":
-                    return "deploy", job.get("started_at") or ""
+            passed = {st.get("name") for st in job.get("steps") or [] if st.get("conclusion") == "success"}
+            if SWITCH_STEP in passed and RESTART_STEP not in passed:
+                return "deploy", job.get("started_at") or ""
     return None
 
 
@@ -365,11 +367,17 @@ def manual_changes(api, repo, sha, files, ops_tries=1):
     return manual, sorted(additive), sorted(ops)
 
 
-def decide(sha, prev, api, repo, own_run, stage):
+def decide(sha, prev, api, repo, own_run, stage, rolledback=""):
     if not SHA_RE.match(sha or ""):
         raise Stop("false", 1, "нужен полный sha, получено '%s'" % sha)
     check_freeze(api, repo)
     last_run = check_rollback(api, repo, own_run)
+    if rolledback:
+        # Сервер знает об откате, даже если по запускам его не видно: перезапуск текущего релиза повтором запуска, созданного
+        # до решения 1867 (в нем нет шага RESTART_STEP), выглядит обычным выкатом
+        raise Stop("false", 1, "на сервере стоит релиз, на который ушли ручным откатом. Автовыкат вернул бы откаченный код: "
+                   "сначала revert-коммит в main, затем ручной выкат полным SHA revert-коммита (или более нового) "
+                   "с прошедшим CI main")
     if not prev:
         raise Stop("false", 1, "не удалось прочитать текущий релиз")
     if not SHA_RE.match(prev):
@@ -523,6 +531,7 @@ def main(argv=None):
     ap.add_argument("sha")
     ap.add_argument("--stage", choices=("pick", "verify", "deploy", "manual"), required=True)
     ap.add_argument("--prev", default=None, help="текущий релиз; без него читается BASE_URL/version.txt")
+    ap.add_argument("--rolledback", default="", help="строка rolledback= из deploy-switch status (только --stage deploy)")
     a = ap.parse_args(argv)
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     out_file, summary = os.environ.get("GITHUB_OUTPUT"), os.environ.get("GITHUB_STEP_SUMMARY")
@@ -559,7 +568,7 @@ def main(argv=None):
         if a.stage == "manual":
             print("Ручной выкат: " + check_manual(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", "")))
             return 0
-        text = decide(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", ""), a.stage)
+        text = decide(a.sha, prev, gh_api, repo, os.environ.get("GITHUB_RUN_ID", ""), a.stage, a.rolledback)
     except Stop as s:
         if a.stage == "manual":
             print("::error title=Ручной выкат остановлен::%s" % s.msg)

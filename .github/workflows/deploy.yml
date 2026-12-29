@@ -450,6 +450,13 @@ jobs:
           echo "$out"
           prev=$(printf '%s\n' "$out" | sed -n 's/^current=//p')
           echo "PREV=${prev:-none}" >> "$GITHUB_ENV"
+          # rolledback= сервер печатает, пока на нем стоит релиз, на который ушли ручным откатом (решение 1867)
+          echo "ROLLED_BACK=$(printf '%s\n' "$out" | sed -n 's/^rolledback=//p')" >> "$GITHUB_ENV"
+      - name: Перезапуск после отката (откат остается в силе)
+        # Имя шага читает scripts/deploy_auto_gate.py: такой запуск не считается новым выкатом, иначе перезапуск текущего
+        # релиза снял бы остановку после отката, и автовыкат или повтор старого запуска вернул бы откаченный код
+        if: ${{ env.ROLLED_BACK != '' && env.PREV == env.SHA }}
+        run: echo "::notice::$SHA стоит на сервере после ручного отката. Перезапуск откат не отменяет, автовыкат остается остановленным"
       - name: 'Автовыкат: повторная проверка по факту сервера (стоп-кран, откат, миграции, более новый коммит)'
         id: regate
         if: ${{ github.event_name == 'workflow_run' }}
@@ -457,7 +464,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 scripts/deploy_auto_gate.py --stage deploy --prev "$PREV" "$SHA" | tee "$RUNNER_TEMP/regate.out"
+          python3 scripts/deploy_auto_gate.py --stage deploy --prev "$PREV" --rolledback "$ROLLED_BACK" "$SHA" | tee "$RUNNER_TEMP/regate.out"
           grep -qx 'go=true' "$RUNNER_TEMP/regate.out" || echo "GO=0" >> "$GITHUB_ENV"
       - name: 'Ручной выкат: после его запуска не было отката'
         # Повтор (Re-run) старого запуска или запуск, ждавший очереди, пока выполнялся откат, вернул бы откаченный код (#630, #745)

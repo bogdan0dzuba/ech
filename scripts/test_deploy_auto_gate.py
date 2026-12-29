@@ -44,6 +44,12 @@ def job(name, conclusion, switch=None):
     return j
 
 
+def restarted(conclusion="success"):
+    jobs = [job(g.DEPLOY_JOB, conclusion, switch="success"), job(g.ROLLBACK_JOB, "skipped")]
+    jobs[0]["steps"].insert(0, {"name": g.RESTART_STEP, "conclusion": "success"})
+    return jobs
+
+
 def deployed():
     return [job("Коммит из main с зелеными проверками", "success"), job("Сборка", "success"),
             job(g.DEPLOY_JOB, "success", switch="success"), job(g.ROLLBACK_JOB, "skipped")]
@@ -239,6 +245,25 @@ class GateTests(unittest.TestCase):
         self.assertManual(self.manual())
         self.api.own_created = "2026-12-20T10:00:01Z"
         self.api.runs[0] = (12, rolled_back())  # время отката не прочитано
+        self.assertManual(self.manual())
+
+    def test_restart_after_rollback_keeps_rollback_in_force(self):
+        """Перезапуск релиза, на который откатились, не выкат: иначе следующий выкат вернул бы откаченный код."""
+        self.api.own_created = "2026-12-20T09:00:00Z"
+        for c in ("success", None):
+            self.put_runs((13, restarted(c), "2026-12-20T11:00:00Z", "2026-12-20T11:05:00Z"),
+                          (12, rolled_back(), "2026-12-20T10:00:00Z", "2026-12-20T10:01:00Z"),
+                          (10, deployed(), "2026-12-20T08:00:00Z", "2026-12-20T08:05:00Z"))
+            self.assertManual(self.decide(), "откат (запуск 12)")
+            self.assertManual(self.decide(stage="deploy"), "откат (запуск 12)")
+            self.assertManual(self.manual(), "до начала ручного отката (запуск 12)")
+        self.api.runs[0][1][0]["steps"][0]["conclusion"] = "skipped"  # обычный выкат: шаг есть, но пропущен
+        self.assertGo(self.decide())
+        self.assertGo(self.manual())
+
+    def test_manual_deploy_in_same_second_as_rollback_stops(self):
+        self.api.own_created = "2026-12-20T10:00:00Z"
+        self.put_runs((12, rolled_back(), "2026-12-20T10:00:00Z", "2026-12-20T10:01:00Z"))
         self.assertManual(self.manual())
 
     def test_manual_deploy_other_cases(self):
@@ -969,6 +994,14 @@ class CliTests(unittest.TestCase):
             self.assertNotIn(B, out)
             self.assertIn("ref = полный SHA коммита main с прошедшим CI main", out)
 
+    def test_server_mark_stops_auto_even_if_last_run_is_deploy(self):
+        rc, go, out = self.run_gate("--stage", "deploy", "--prev", A, "--rolledback", "", B)
+        self.assertEqual((rc, go), (0, "true"), out)
+        rc, go, out = self.run_gate("--stage", "deploy", "--prev", A, "--rolledback", C, B)
+        self.assertEqual((rc, go), (1, "false"), out)
+        self.assertIn("ушли ручным откатом", out)
+        self.assertNotIn(B, out)
+
     def test_manual_stage_cli(self):
         self.put("runs_10_jobs", {"jobs": [dict(j, started_at="2026-12-20T10:00:00Z") for j in rolled_back()]})
         # поддельный gh ищет подстроку по порядку имен: «runs_10_jobs» раньше «runs_999»
@@ -1316,7 +1349,7 @@ class WorkflowTests(unittest.TestCase):
         ids = [s.get("id") or s.get("name") for s in st]
         regate = step(self.jobs, "deploy", lambda s: s.get("id") == "regate")
         self.assertEqual(regate["if"].replace(" ", ""), "${{github.event_name=='workflow_run'}}")
-        self.assertIn('--stage deploy --prev "$PREV" "$SHA"', regate["run"])
+        self.assertIn('--stage deploy --prev "$PREV" --rolledback "$ROLLED_BACK" "$SHA"', regate["run"])
         self.assertIn('echo "GO=0"', regate["run"])
         self.assertIn("set -euo pipefail", regate["run"])
         self.assertGreater(ids.index("regate"), ids.index("Состояние до выката"))
@@ -1387,6 +1420,26 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.jobs["deploy"]["name"], g.DEPLOY_JOB)
         self.assertEqual(self.jobs["rollback"]["name"], g.ROLLBACK_JOB)
         self.assertEqual(step(self.jobs, "deploy", lambda s: s.get("id") == "switch")["name"], g.SWITCH_STEP)
+
+    def test_restart_after_rollback_is_marked(self):
+        """Настоящий скрипт шага «Состояние до выката»: откаченный релиз доходит до ворот и до шага отметки."""
+        mark = step(self.jobs, "deploy", lambda s: s.get("name") == g.RESTART_STEP)
+        self.assertEqual(mark["if"], "${{ env.ROLLED_BACK != '' && env.PREV == env.SHA }}")
+        names = [s.get("name") for s in self.jobs["deploy"]["steps"]]
+        self.assertEqual(names.index(g.RESTART_STEP), names.index("Состояние до выката") + 1)
+        run = step(self.jobs, "deploy", lambda s: s.get("name") == "Состояние до выката")["run"]
+        for status, want in (("current=%s\nprevious=%s\nrolledback=%s" % (A, B, B), B),
+                             ("current=%s\nprevious=%s" % (A, B), ""),
+                             ("current=%s\nprevious=%s\nrolledback=%s" % (B, C, C), C),
+                             ("current=\nprevious=", "")):
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, "ssh").write_text("#!/bin/sh\nprintf '%s\\n' \"$STATUS\"\n")
+                Path(d, "ssh").chmod(0o755)
+                env = {"PATH": d + ":" + os.environ["PATH"], "GITHUB_ENV": d + "/env", "SHA": A, "SSH_OPTS": "", "STATUS": status}
+                subprocess.run(["bash", "-e", "-c", run], env=env, check=True, capture_output=True)
+                out = Path(d, "env").read_text()
+            self.assertEqual(re.findall("^ROLLED_BACK=(.*)$", out, re.M), [want], status)
+            self.assertEqual(re.findall("^PREV=(.*)$", out, re.M), [status[8:].split("\n")[0] or "none"], status)
 
     def test_live_checks_only_after_switch(self):
         lc = self.jobs["live-checks"]

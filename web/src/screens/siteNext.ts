@@ -1,13 +1,17 @@
 // Что делать дальше по каждому сайту: тексты и адреса для сводки «Мои сайты» (Issue #1316).
 // Решение принимает сервер (app/echo_api/sites_overview.py), здесь только слова и место, где это делается.
 import { ACCESS_INVITE_PATH } from "../accessLink";
-import type { Me, Project, SiteService, SiteServiceState, SiteSummary } from "../api/types";
+import type { IndexStop, Me, Project, SiteService, SiteServiceState, SiteSummary } from "../api/types";
 import { canSetPlan, hasSection } from "../roles";
 import { setupLine, SITE_SETUP_PATH } from "../siteSetup";
 import { fmtDate, plural } from "../ui/kit";
+import { releaseStopText } from "../ui/status";
 
 export interface SiteStep {
   text: string;
+  /** Для блока «Дальше» и верха «Подключений»: свой заголовок и подробность под строкой (пауза выпуска). */
+  title?: string;
+  note?: string;
   /** Одна кнопка к нужному месту. `account`: экран управления, а не кабинет сайта, переключать сайт не нужно. */
   /** `plan`: дело решает окно тарифа; в «Моих сайтах» оно открывается под строкой, из других мест ведем в карточку. */
   action?: { label: string; to: string; account?: boolean; plan?: boolean };
@@ -53,6 +57,30 @@ const PREPARE_STUCK: Record<string, string> = {
   folder: "Папке статей клиента нужно имя, его задает суперадмин",
   error: "План статей не собрался, нужна помощь разработчика",
 };
+/** Почему Google держит выпуск, коротко (release_stop.index_detail). */
+const INDEX_SHORT: Record<IndexStop["why"], string> = {
+  share: "в поиске Google мало страниц сайта",
+  low: "в поиске Google мало страниц сайта",
+  recent: "Google не берет в поиск последние статьи",
+  both: "в поиске Google мало страниц и последних статей",
+  unchecked: "в Google проверены не все страницы",
+  stale: "нет свежей проверки страниц в Google",
+  no_data: "страницы еще не проверены в Google",
+};
+
+/** Пауза выпуска из-за Google: статьи готовы, а выпуск стоит. Кто делает следующий шаг и когда проверка: releaseStopText. */
+function indexStep(index: IndexStop | undefined, staff: boolean): SiteStep {
+  const pages = { label: "Страницы в поиске", to: staff ? "/analytics?tab=pages#team-tools" : "/analytics?tab=pages" };
+  if (!index || !INDEX_SHORT[index.why]) return { text: QUEUE_STOP.index_share_hold, action: pages };
+  const own = index.checking || index.starts_itself;
+  return {
+    title: own ? "Статьи готовы, выпуск на паузе. От вас ничего не нужно" : "Статьи готовы, выпуск на паузе",
+    text: `Выпуск на паузе: ${INDEX_SHORT[index.why]}`,
+    note: releaseStopText("index", index, fmtDate),
+    action: index.needs_google ? { label: "Подключить Google", to: "/connect?step=google" } : pages,
+  };
+}
+
 /** Остановки на сервере: карточка клиента их не снимает, вести туда незачем. */
 const SERVER_STOP = ["restore_hold", "publisher_off"];
 
@@ -156,7 +184,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     renew_package: () => tariffStep(me, (site.package?.days_left ?? 1) > 0 ? "Тариф скоро закончится" : "Тариф закончился", "Продлить", card),
     manual_ready: () => ({ text: "Статья готова, ее нужно выложить на сайт", action: { label: "Открыть статьи", to: "/articles" } }),
     // запрет включил владелец проекта или сама проверка (решения 1344, 1546): причина и доля видны ему самому
-    queue_stopped: () => reason === "index_share_hold" ? { text: QUEUE_STOP[reason], action: { label: "Страницы в поиске", to: staff ? "/analytics?tab=pages#team-tools" : "/analytics?tab=pages" } } : ({
+    queue_stopped: () => reason === "index_share_hold" ? indexStep(site.next.index, staff) : ({
       text: staff ? (reason && QUEUE_STOP[reason]) || "Согласованная статья не выходит" : "Публикация статьи задержалась, напишите нам",
       action: reason && SERVER_STOP.includes(reason) ? undefined : inAdmin(me, "clients", "Разобрать", card),
     }),
@@ -182,7 +210,9 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
   const broken = code === "managed" ? undefined : brokenService(site); // клиенту чинить нечего: сайт ведет сотрудник (Issue #1671)
   const step: SiteStep = broken ? { text: `${broken.name}: нужно действие${code === "ok" ? "" : `. ${usual.text}`}`, action: { label: "Проверить", to: broken.to } } : usual;
   // Менять подключения может только владелец проекта: участнику остается текст. Согласует тот, кого назвал сервер.
-  return project.role === "owner" || (code === "review_articles" && who === "me") || step.action?.account ? step : { text: step.text };
+  if (project.role === "owner" || (code === "review_articles" && who === "me") || step.action?.account) return step;
+  const { action, other, ...words } = step;
+  return words;
 }
 
 /** Тариф строкой: название и до какого дня. `warn`: пора продлевать или уже закончился. */

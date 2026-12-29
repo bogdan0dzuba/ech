@@ -87,13 +87,24 @@ _WORD_SURNAMES = frozenset(
     "журавель карась щука ерш сом шевчук писарь дьяк гайдук чумак казак козак лось бобер барсук соболь хорек сыч "
     "грач галка синица снегирь кузин родин кулаков мещеряков".split())
 # после этих слов идет человек: «мастер Мельник», «подпишите: Ян», «от имени света»
-_CUE = re.compile(
-    rf"(?i)\b(?:{pii._ROLES}|автор\w*|мастер\w*|директор\w*|менеджер\w*|дизайнер\w*|замерщик\w*|эксперт\w*"
+_CUE_WORDS = (
+    rf"\b(?:{pii._ROLES}|автор\w*|мастер\w*|директор\w*|менеджер\w*|дизайнер\w*|замерщик\w*|эксперт\w*"
     r"|специалист\w*|клиент(?:ка|ки|ке|ку|а|у|ом)?|хозя\w+|коллег\w+|подпи[сш]\w+|зовут|имени|спрос\w+"
-    r"|спрашивайте|позвон\w+|звоните|обращайтесь|передайте)[ \t]*[:,\-–—]?[ \t]*[«\"*]*"
+    r"|спрашивайте|позвон\w+|звоните|обращайтесь|передайте)")
+_CUE = re.compile(
+    rf"(?i){_CUE_WORDS}[ \t]*[:,\-–—]?[ \t]*[«\"*]*"
     r"(?:(?:от|у|к|имени|как|нашего|наш|наша)[ \t]+)?$")
 _NOT_NOUN = ("VERB", "INFN", "GRND", "ADVB", "PREP", "CONJ", "PRCL", "NPRO", "PRED", "NUMR", "COMP", "PRTS", "ADJS")
 
+# города, которые словарь знает фамилией или именем. Составное название это город в любом тексте, а отдельные его слова
+# («Матвеев», «Ола») и одиночное название («Березовский») нет: одиночное остается только в самом поле «Регионы»
+_TOWN_LONG = re.compile(
+    r"(?i)(?<![\w-])(?:йошкар-ола|нарьян-мар|тарко-сале|сергиев\s+посад|павловский\s+посад|великие\s+луки"
+    r"|матвеев\s+курган|нижний\s+ломов)(?![\w-])")
+_TOWN_ONE = re.compile(
+    r"(?im)(?:(?<=[,;(/])|^|(?<=\s[-–—и]\s)|(?<=ая область:)|(?<=ий край:))"
+    r"\s*(?:[-–—•*]\s*|\d+[.)]\s*)?(?:г\.\s*|г\s+|город\s+)?"
+    r"(бер[её]зовский|кропоткин)(?=[\s.]*(?:$|[,;)(/]|\s[-–—и]\s))")
 # режим keep. Марки и блюда, которые словарь принимает за имена и фамилии: в анкете они остаются
 _BRANDS = frozenset(
     "лада веста октавия рено логан мазда порше камри хендай хундай скания никон сони занусси индезит кнауф петрович "
@@ -112,12 +123,15 @@ _SOLE = re.compile(r"(?<!\w)ИП(?!\w)|(?i:\bпредпринимател)")  # 
 _OV = re.compile(r"..(?:[оеё]в|[иы]н)(?:а|ой|у|ым|е|ы|ых|ыми)?$")
 _SHORT_SURNAMES = frozenset("ли пак ким цой хан тен юн".split())
 _SURNAME_END = re.compile(r"...(?:[оеё]в|[иы]н|[сц]к(?:ий|ой)|(?:[оеё]в|[иы]н|[сц]к)(?:а|ая|ой|у|ую|ым|ого|ому|им|е))$")
-_JOB = re.compile(
-    r"(?i)\b(?:косметолог|парикмахер|массажист|логопед|нян|репетитор|адвокат|юрист|нотариус|риелтор|повар|фотограф"
+_JOB_WORDS = (
+    r"\b(?:косметолог|парикмахер|массажист|логопед|нян|репетитор|адвокат|юрист|нотариус|риелтор|повар|фотограф"
     r"|визажист|стилист|барбер|тренер|преподавател|педагог|учител|психолог|бухгалтер|сотрудни|администратор"
-    r"|основател|ип|предпринимател)\w*[ \t]+$"
+    r"|основател|ип|предпринимател)\w*")
+_JOB = re.compile(
+    rf"(?i){_JOB_WORDS}[ \t]+$"
     r"|(?i:\b(?:врач|доктор|директор|менеджер|хирург|стоматолог|терапевт|ортодонт)(?:а|у|ом|ем|е))[ \t]+$"
     r"|(?i:\b(?:хирург|стоматолог|терапевт|ортодонт))[ \t]+$")  # не «стоматологии Подольска»
+_WORKER = re.compile(rf"(?i){_CUE_WORDS}|{_JOB_WORDS}|\b(?:хирург|стоматолог|терапевт|ортодонт|стаж)")
 _URL_PHONE = re.compile(
     r"(?<!\d)(?:\+7[ \-()]*(?:\d[ \-()]*){9}\d|[78][ \-(]+\d{3}[ \-)]+\d{3}[ \-]?\d\d[ \-]?\d\d)(?!\d)")
 # «- Катя, стаж 5 лет»: пункт списка людей
@@ -241,6 +255,15 @@ def _surname(word: str) -> bool:
     return low in _WORD_SURNAMES or not _WORD_SURNAMES.isdisjoint(_lemmas(low)) or surnames >= 0.3 or not known
 
 
+def _towns(text: str, listed: bool) -> list[tuple[int, int]]:
+    """Где в тексте город, который словарь принял бы за человека. listed: сам текст это список городов компании.
+    Назван работник («Екатеринбург, директор: Березовский»): одиночное название в этом списке может быть фамилией."""
+    out = [m.span() for m in _TOWN_LONG.finditer(text)]
+    if listed and not _WORKER.search(text):
+        out += [m.span(1) for m in _TOWN_ONE.finditer(text)]
+    return out
+
+
 def public_words(brands: str, towns: str = "") -> frozenset[str]:
     """Слова, которые в файле для авторов остаются: названия (brands) и города (towns). Имя с фамилией названием не
     считается: «ИП Иванов Иван» и «Чуйков Владимир» это человек."""
@@ -328,8 +351,9 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
         or does and _ends_surname(word) and _tag(low, "inan") < 0.5)
 
 
-def _people(text: str, keep: frozenset[str]) -> list[tuple[int, int, str]]:
-    words = list(_WORD.finditer(text))
+def _people(text: str, keep: frozenset[str], listed: bool = False) -> list[tuple[int, int, str]]:
+    towns = {m.start() for a, b in _towns(text, listed) for m in _WORD.finditer(text, a, b)}
+    words = [m for m in _WORD.finditer(text) if m.start() not in towns]
     out = [(m.start(), m.end(), NAME) for m in words if _is_person(text, m, keep)]
     for a, b in zip(words, words[1:]):  # «Анна Мельник» и «иванов иван» прячем, даже если «Анна» это название компании
         if _NEAR.fullmatch(text, a.end(), b.start()) and _pair(a[0], b[0]) and (
@@ -411,7 +435,7 @@ def _beside(text: str, start: int, end: int, ask: bool) -> tuple[int, int]:
 
 
 def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
-           keep: frozenset[str] | None = None) -> list[tuple[int, int, str]]:
+           keep: frozenset[str] | None = None, towns: bool = False) -> list[tuple[int, int, str]]:
     """seen: слова уже спрятанных имен, с заглавной прячем их везде («Директор Мельник. Мельник просит»)."""
     text = text.translate(_SPACES)
     found = [(m.start(), m.end(), OTHER) for m in EMAIL.finditer(text)]
@@ -425,7 +449,7 @@ def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
     found += [(m.start(), m.end(), OTHER) for rx in own for m in rx.finditer(text)]
     found += [(m.start(1), m.end(1), OTHER) for m in _PHONE_SHORT.finditer(text)]
     if names and keep is not None:
-        found += _people(text, keep)
+        found += _people(text, keep, towns)
     if names and (keep is None or ask):
         found += [(*_beside(text, m.start(), m.end(), ask), NAME)
                   for m in _WORD.finditer(text) if _is_name(text, m, ask)
@@ -499,15 +523,17 @@ class Labels:
             self._label[value], self._value[label] = label, value
         return self._label[value]
 
-    def hide(self, text: str, *, ask: bool = False, names: bool = True, keep: frozenset[str] | None = None) -> str:
+    def hide(self, text: str, *, ask: bool = False, names: bool = True, keep: frozenset[str] | None = None,
+             towns: bool = False) -> str:
         """Текст с метками или Leak. ask: просьба клиента, ее пишут наспех, поэтому имена ищем и среди строчных.
         names=False: поле с названиями («Салон Анна»), имена из словаря не прячем, как у pii.kinds.
-        keep: метка обратно не вернется, прячем только людей, а эти слова (public_words), марки и города остаются."""
+        keep: метка обратно не вернется, прячем только людей, а эти слова (public_words), марки и города остаются.
+        towns: сам текст это поле «Регионы», одиночный «Березовский» в нем город."""
         source = text
         if keep is not None:
             text = _plain(text)
         parts, at = [], 0
-        for start, end, kind in _spans(text, ask, names, self._seen, keep):
+        for start, end, kind in _spans(text, ask, names, self._seen, keep, towns):
             parts += [text[at:start], self._put(text[start:end], kind)]
             at = end
         hidden = "".join(parts) + text[at:]

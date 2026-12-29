@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { FreshNumbers, FreshSource } from "../api/types";
 import { errorText } from "../errors";
 import { dayText, dayValue, FRESH_ROWS, freshFoot, freshHint, freshNeedsConnect, freshReason, shownSources, weekValue } from "../fresh";
 import { Hint } from "../ui/Hint";
 import { ErrorState, LoadingBlock, sentence } from "../ui/kit";
+import { ConnectLink } from "./ConnectLink";
 import { type SetupWhy, useSetupWhy } from "./setupWhy";
 
 /** Сколько раз переспрашивать, пока сервер обновляет числа в фоне, и с каким шагом. */
@@ -121,7 +121,7 @@ function FreshSourceBlock({ s, today, lead }: { s: FreshSource; today: string; l
           {(lead || freshNeedsConnect(s)) && (
             <>
               {" "}
-              <Link to={lead?.to ?? "/connect"}>{lead?.label ?? "Открыть «Подключения»"}</Link>
+              <ConnectLink lead={lead} />
             </>
           )}
         </p>

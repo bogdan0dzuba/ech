@@ -693,7 +693,7 @@ describe("«Обзор» с Google, пока счетчик заводит на�
 
   it("настройки нет: слова прежние", async () => {
     await show(me, { getMetricPeriods: noGoogle, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(null) });
-    await waitFor(() => expect(numbers()).toMatch(/Не выбран счетчик Метрики\. Выберите его/));
+    await waitFor(() => expect(numbers()).toMatch(/Не выбран счетчик Метрики\./));
     expect(numbers()).not.toContain("создадим сами");
     expect(screen.getByTestId("v10-chart").textContent).toContain("Выберите другой период");
   });
@@ -736,7 +736,7 @@ describe("«Обзор» с Google, пока счетчик заводит на�
       await waitFor(() => expect(labels()).toContain("Показы в Google"));
       const notes = document.querySelectorAll("[data-note]");
       expect(notes).toHaveLength(1);
-      expect(notes[0].textContent).toBe("Подключите Яндекс на странице «Подключения»: без этого данные Метрики и Вебмастера недоступны. Открыть");
+      expect(notes[0].textContent).toBe("Яндекс не подключен: без него нет данных Метрики и Вебмастера. Подключения");
       expect(notes[0].querySelector("a")?.getAttribute("href")).toBe("/connect");
     });
 

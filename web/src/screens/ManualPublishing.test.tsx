@@ -122,7 +122,7 @@ describe("ручная публикация статьи", () => {
 
   it("участник видит состояние, но не кнопки действий", async () => {
     show("member", { getManualState: vi.fn().mockResolvedValue(st([row()])) });
-    expect(await screen.findByText(/Статья выйдет на сайт автоматически/)).toBeTruthy();
+    expect(await screen.findByText(/Если блог подключен, статья выйдет сама/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Опубликовать вручную" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Скопировать текст" })).toBeNull();
   });

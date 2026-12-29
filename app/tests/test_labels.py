@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from echo_api import brief, labels, page_improve
 from echo_api import generation_input as gen
-from echo_api import labels, page_improve
 from echo_api import page_edit as pe
 from echo_api.labels import Labels, Leak
 
@@ -334,6 +334,59 @@ def test_surname_after_a_job_or_before_a_verb_is_hidden(text, hidden):
 ])
 def test_towns_and_plain_words_stay(text):
     assert Labels().hide(text, keep=KEEP) == text
+
+
+@pytest.mark.parametrize("town", [
+    "Березовский", "Йошкар-Ола", "Сергиев Посад", "Великие Луки", "Нарьян-Мар", "г. Берёзовский", "город Кропоткин",
+    "г.Нижний Ломов", "ВЕЛИКИЕ ЛУКИ", "Березовский (Свердловская область)", "Казань и Березовский",
+    "Березовский — Екатеринбург", "\n- Березовский\n2. Сергиев Посад",
+    "Свердловская область: Березовский", "Краснодарский край: Кропоткин, Тихорецк"])
+def test_client_town_that_looks_like_a_surname_stays(town):
+    """Проход глазами клиента 29.12: в «Регионах» брифа вместо города автор видел «ИМЯ1»."""
+    towns = f"Екатеринбург, {town}; Москва"
+    assert Labels().hide(towns, keep=labels.public_words("Окна", towns), towns=True) == towns
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Работает Иван Березовский", "Работает ЛИЧНОЕ1"), ("Мастер Березовский", "Мастер ИМЯ1"),
+    ("Мастер И. П. Березовский", "Мастер ЛИЧНОЕ1"), ("Березовский, стаж 5 лет", "ИМЯ1, стаж 5 лет"),
+    ("Мастера: Петров, Березовский", "Мастера: ИМЯ1, ИМЯ2"),
+    ("Мастер Лука", "Мастер ИМЯ1"), ("Мастер Ола", "Мастер ИМЯ1"),
+    ("Замеры ведет Матвеев", "Замеры ведет ИМЯ1"), ("Отзыв собирает Павловская", "Отзыв собирает ИМЯ1"),
+    ("Отвечает Сергиев", "Отвечает ИМЯ1"), ("Работаем в городе Сергиев Посад", "Работаем в городе Сергиев Посад"),
+    ("Вчера Кропоткин прислал фото", "Вчера ИМЯ1 прислал фото")])
+def test_town_in_the_list_does_not_open_a_person(text, hidden):
+    towns = "Березовский, Кропоткин, Йошкар-Ола\nВеликие Луки, Матвеев Курган, Павловский Посад, Сергиев Посад"
+    keep = labels.public_words("Окна", towns)
+    assert Labels().hide(text, keep=keep) == hidden
+
+
+@pytest.mark.parametrize("facts,hidden", [
+    ("Спасибо за окна!\nБерезовский", "Спасибо за окна!\nИМЯ1"), ("Наши врачи:\nБерезовский", "Наши врачи:\nИМЯ1"),
+    ("Березовский", "ИМЯ1")])
+def test_town_stays_only_in_the_field_of_towns(facts, hidden):
+    """Подпись под отзывом совпала с единственным городом компании: в остальных полях и текстах это фамилия."""
+    data = {"company": "Окна", "services": "Окна", "regions": "Березовский", "facts": facts}
+    fields = brief.hidden_fields(data)
+    assert (fields["regions"], fields["facts"]) == ("Березовский", hidden)
+    assert Labels().hide(facts, keep=brief.public_words(data)) == hidden
+    assert Labels().hide(facts, keep=brief.public_words(data), ask=True) == hidden
+
+
+@pytest.mark.parametrize("towns", [
+    "Екатеринбург, директор — Березовский", "Екатеринбург, мастер, Березовский", "Екатеринбург, звоните - Кропоткин",
+    "Менеджер по Уралу - Березовский", "Менеджер по Уралу: Березовский", "Мастер\nБерезовский", "Кропоткин, директор",
+    "Екатеринбург, Березовский, стаж 5 лет", "Юрист, Свердловская область: Березовский",
+    "Екатеринбург, хирург, Березовский"])
+def test_worker_among_the_towns_is_hidden(towns):
+    """Вторая приемка PR 1970: рядом с работником «Березовский» может быть фамилией, даже в поле «Регионы»."""
+    hidden = Labels().hide(towns, keep=labels.public_words("Окна", towns), towns=True)
+    assert "Березовский" not in hidden and "Кропоткин" not in hidden, hidden
+
+
+def test_person_inside_the_list_of_towns_is_hidden():
+    towns = "Березовский, Иван Березовский"
+    assert Labels().hide(towns, keep=labels.public_words("Окна", towns), towns=True) == "ИМЯ1, ЛИЧНОЕ1"
 
 
 @pytest.mark.parametrize("text,hidden", [

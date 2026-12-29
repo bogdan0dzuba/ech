@@ -578,7 +578,7 @@ def test_erase_client_data_removes_report_parts(db, full):
 # ---- общие части не несут следов Google (решение 110, правило частей Google) ------------------------------------------
 
 def general_text(rows):
-    return json.dumps([(r.body, r.data_as_of.isoformat() if r.data_as_of else None) for r in rows.values()
+    return json.dumps([(r.body, r.data_as_of.isoformat() if r.data_as_of else None) for _, r in sorted(rows.items())
                        if not r.google], default=str)
 
 

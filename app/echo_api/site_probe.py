@@ -64,6 +64,10 @@ DNS_MISSING = 'Сайт с таким адресом не найден (пров
 NO_HTTPS = 'На сайте не работает защищенное соединение (https)'
 
 
+# страница ответила переходом, за которым мы не пошли
+MOVED = frozenset({"foreign_host", "blocked_redirect", "bad_redirect", "too_many_redirects"})
+
+
 class ProbeError(Exception):
     """Запрос не выполнен. code: короткий код причины, message: текст для человека."""
 

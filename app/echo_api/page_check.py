@@ -3,10 +3,13 @@
 Google и Яндекс замечают noindex, 404 или запрет в robots.txt только при следующем заходе на страницу, это дни. Мы раз
 в сутки сами читаем карту сайта и PORTION ее страниц обычным запросом, как посетитель:
 1. главную;
-2. страницы, которые прошлый раз были плохими (до AGAIN, давно не читанные первыми): иначе исправленное не закрыть;
+2. статьи, вышедшие за FRESH_FOR (до FRESH), и страницы, которые прошлый раз были плохими (до AGAIN вместе, давно не
+   читанные первыми): иначе исправленное не закрыть;
 3. остальные по кругу, вразброс по разделам: общая поломка видна уже на них, а вся карта проходится за
    «адресов / десять» дней.
 Вторые и третьи через одного: старые поломки не заслоняют новых.
+Затем до LINKS адресов своего сайта, на которые эти страницы ведут и которых нет в карте: 404 или 410 значит, что на
+странице мертвая ссылка (решение 1976).
 Нагрузка на сайт: один запрос за раз с паузой, robots.txt и Crawl-delay соблюдаем. Чтение останавливают 429, отказ 403
 главной, пять отказов или пять сбоев подряд (site_index.Reader).
 
@@ -35,7 +38,7 @@ from echo_api import search_problems, service_hold, site_index, site_probe
 from echo_api import webmaster_sitemap as sm
 from echo_api.collect_budget import SITEMAP_LIMIT, Budget, ClientTimeout
 from echo_api.collect_run import each_client, run_lock
-from echo_api.models import Client, PageCheck, Site, now
+from echo_api.models import Client, PageCheck, Publication, Site, now
 from echo_api.publishing.page_links import page_id
 from echo_api.webmaster_collect import url_key
 from echo_api.yandex_api import host_of
@@ -51,9 +54,11 @@ MAX_URL = 1000
 CHECK_LIMIT = 3 * 60  # секунд на сайт
 RUN_DEADLINE = 30 * 60
 MIN_GAP = timedelta(hours=16)  # второй проход за день не «второй день подряд» и лишняя нагрузка на сайт
-PAGE_CODES = ("noindex", "redirect", "not_found", "blocked", "canonical")
+PAGE_CODES = ("noindex", "redirect", "not_found", "blocked", "canonical", "dead_link")
+LINKS = 30  # адресов, на которые ведут прочитанные страницы и которых нет в карте сайта, за проход
+MAX_TO = 5  # мертвых ссылок одной страницы в памяти
+FRESH, FRESH_FOR = 5, timedelta(days=2)  # недавно вышедших статей читаем вне круга: повторная проверка после выхода
 FINE, DOWN, UNKNOWN = "fine", "down", "unknown"
-_MOVED = frozenset({"foreign_host", "blocked_redirect", "bad_redirect", "too_many_redirects"})
 _SILENT = frozenset({"dns", "connection", "timeout", "tls"})
 # от имени кого спрашиваем robots.txt: сначала точное имя робота, затем общее имя сервиса
 SEARCH_BOTS = (("googlebot",), ("yandexbot", "yandex"))
@@ -89,7 +94,7 @@ def _exact(url: str) -> tuple:
 def judge(url: str, answer) -> str:
     """Ответ сайта (site_probe.Response или ProbeError) в одно из PAGE_CODES, FINE, DOWN или UNKNOWN."""
     if isinstance(answer, site_probe.ProbeError):
-        return "redirect" if answer.code in _MOVED else DOWN if answer.code in _SILENT else UNKNOWN
+        return "redirect" if answer.code in site_probe.MOVED else DOWN if answer.code in _SILENT else UNKNOWN
     if answer.status in (403, 429):
         return UNKNOWN
     if answer.status in (404, 410):
@@ -130,16 +135,19 @@ class Seen(NamedTuple):
     trouble: str | None
     alive: bool
     answered: bool
+    dead: dict = {}  # {страница: [мертвые ссылки]}
 
 
 def _order(url: str) -> str:
     return hashlib.sha256(repr(url_key(url)).encode()).hexdigest()[:16]
 
 
-def plan(urls: dict, home: str, bad: list[dict], cursor: str | None) -> tuple[list[str], list[str]]:
-    """(главная и прежние плохие, новые по кругу после cursor), вместе не больше PORTION адресов. Новых не хватило:
-    место занимают остальные плохие."""
+def plan(urls: dict, home: str, bad: list[dict], cursor: str | None, fresh=()) -> tuple[list[str], list[str]]:
+    """(главная, недавно вышедшие статьи и прежние плохие, новые по кругу после cursor), вместе не больше PORTION
+    адресов. Новых не хватило: место занимают остальные плохие."""
     again = [r["url"] for r in sorted(bad, key=lambda r: r["at"]) if r["url"] != home]
+    just = [u for u in dict.fromkeys(urls.get(url_key(f)) for f in fresh) if u and u != home and u not in again][:FRESH]
+    again = just + again
     known = {url_key(u) for u in [home, *again]}
     rest = sorted((_order(u), u) for k, u in urls.items() if k not in known)
     after = [u for o, u in rest if o > (cursor or "")]
@@ -241,11 +249,70 @@ class _Net:
         return got
 
 
-def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fetch=None, sleep=time.sleep) -> Seen:
-    """Прочитать карту сайта и порцию страниц. Базы здесь нет."""
+def _dead_links(reader, net: _Net, listed: dict, bad: list[dict], pages: dict, links: dict) -> dict:
+    """{страница: [ссылки на отсутствующие страницы]} и отметка в pages. Адреса карты сайта проверяет сам круг, здесь
+    остальные и прежние мертвые. Прежние первыми, затем вразброс по дням, иначе меню сайта каждый день занимало бы все
+    места. Прежняя мертвая ссылка без ответа ничего не закрывает: страница остается под вопросом."""
+    known = {r["url"]: {url_key(u) for u in r.get("to") or ()} for r in bad if r["code"] == "dead_link"}
+    before = {k for page in links for k in known.get(page, ())}
+    gone = {url_key(u) for u, said in pages.items() if said == "not_found"}
+    alive = {url_key(u) for u, said in pages.items() if said not in ("not_found", UNKNOWN, DOWN)}
+    day = now().date().isoformat()
+    ours: dict[tuple[str, str], str] = {}
+    for url in (u for found in links.values() for u in found if _worth(u)):
+        k = url_key(url)
+        if k not in gone and k not in alive and (k in before or k not in listed):
+            ours.setdefault(k, url)
+    order = sorted(ours, key=lambda k: (k not in before, hashlib.sha256((day + ours[k]).encode()).hexdigest()))
+    refused = 0
+    try:
+        for k in order[:LINKS]:
+            if reader.stop:
+                break
+            if not reader.rules.allowed(ac._target(ours[k])):
+                continue
+            net.last = None
+            reader.read(ours[k])
+            status = getattr(net.last, "status", None)
+            if getattr(net.last, "code", None) in site_probe.MOVED:
+                alive.add(k)  # ведет на другой сайт: страница не пропала
+            refused = refused + 1 if status == 403 else 0
+            if refused and refused < ac.MAX_ERRORS_IN_ROW:
+                reader.stop = None  # закрыта эта страница (вход, админка), а не весь сайт
+            if status in (404, 410):
+                gone.add(k)
+            elif status is not None and status < 400 and not _wall(net.last):
+                alive.add(k)
+    except ClientTimeout:  # сами страницы уже прочитаны
+        pass
+    dead = {}
+    for page, found in links.items():
+        if pages[page] != FINE:
+            continue
+        keys = {url_key(u): u for u in found}
+        to = [u for k, u in keys.items() if k in gone and _worth(u)]
+        if to:
+            pages[page], dead[page] = "dead_link", to[:MAX_TO]
+        elif any(k in keys and k not in alive for k in known.get(page, ())):
+            pages[page] = UNKNOWN
+    return dead
+
+
+def _worth(url: str) -> bool:
+    """Не адрес страницы: почта, которую прячет Cloudflare (без браузера это 404), и заготовка шаблона {{id}}."""
+    path = ac._target(url)
+    return not path.startswith("/cdn-cgi/") and "{" not in urllib.parse.unquote(path)
+
+
+def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fetch=None, sleep=time.sleep,
+         fresh=()) -> Seen:
+    """Прочитать карту сайта и порцию страниц. Базы здесь нет. fresh: адреса недавно вышедших статей."""
     scheme, host = site_probe.parse_url(site_url)[:2]
     net = _Net(fetch, host, budget, sleep)
     pages: dict[str, str] = {}
+    links: dict[str, list] = {}
+    dead: dict[str, list] = {}
+    listed: dict = {}
     urls, map_error, error, home = None, None, None, "%s://%s/" % (scheme, host)
     reader = site_index.Reader(net.page, scheme, host, sleep)
     try:
@@ -258,14 +325,14 @@ def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fet
         home = listed.get(url_key(home), "%s://%s/" % (scheme, host))
         if reader.open():
             refused = 0
-            again, new = plan(listed, home, still(bad, urls, home), cursor)
+            again, new = plan(listed, home, still(bad, urls, home), cursor, fresh)
             for url in _mixed(again, new):
                 if shut(reader.rules, url):
                     said = "blocked"
                 elif not reader.rules.allowed(ac._target(url)):
                     said = UNKNOWN  # закрыто только нам
                 else:
-                    reader.read(url)
+                    links[url] = reader.read(url).get("links") or []
                     said = judge(url, net.last)
                     refused = refused + 1 if getattr(net.last, "status", None) == 403 else 0
                     if refused and pages.get(home, UNKNOWN) != UNKNOWN and refused < ac.MAX_ERRORS_IN_ROW:
@@ -280,6 +347,8 @@ def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fet
         error = reader.stop
     except ClientTimeout:
         error = "timeout"
+    if links:  # и когда время вышло на страницах: прочитанная без проверки ссылок не значит исправленная
+        dead = _dead_links(reader, net, listed, bad, pages, links)
     said = pages.get(home, UNKNOWN)
     if net.wall:
         trouble = None
@@ -290,7 +359,7 @@ def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fet
     else:
         trouble = None
     return Seen(pages, urls, home, cursor, "sitemap_" + map_error if map_error else error, trouble,
-                net.alive or net.foreign, net.answered)
+                net.alive or net.foreign, net.answered, dead)
 
 
 # ---------- память ----------
@@ -313,6 +382,8 @@ def remember(bad: list[dict], seen: Seen, at: str) -> list[dict]:
             code = "blocked" if said == DOWN else said
             if row or url == seen.home or sum(r["code"] == code for r in rows.values()) < MAX_BAD:
                 rows[url] = {"url": url, "code": code, "at": at, "known": at, "sure": said != DOWN or row is not None}
+                if code == "dead_link":
+                    rows[url]["to"] = seen.dead.get(url, [])
     return list(rows.values())
 
 
@@ -322,6 +393,14 @@ def missing(db: Session, client_id, site: Site) -> set[str]:
     if row is None or row.subject != host_of(site.url):
         return set()
     return {page_id(r["url"]) for r in row.bad if r["code"] == "not_found"}
+
+
+def dead_links(db: Session, client_id, site: Site) -> list[dict]:
+    """Где стоят мертвые ссылки: [{"page", "to": [адреса]}]."""
+    row = db.get(PageCheck, client_id)
+    if row is None or row.subject != host_of(site.url):
+        return []
+    return [{"page": r["url"], "to": r["to"]} for r in row.bad if r["code"] == "dead_link" and r.get("to")]
 
 
 def _save(db: Session, client_id, site_url: str, before: PageCheck | None, seen: Seen) -> bool:
@@ -363,6 +442,10 @@ def collect_one(factory, client_id, budget: Budget, fetch=None, sleep=time.sleep
             return Counter(held=1)
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id))
         before = db.get(PageCheck, client_id)
+        fresh = list(db.scalars(select(Publication.url).where(
+            Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published",
+            Publication.url.is_not(None), Publication.published_at > now() - FRESH_FOR)
+            .order_by(Publication.published_at.desc()).limit(FRESH)))
         db.expunge_all()
         db.rollback()
     if not site_url:
@@ -370,7 +453,8 @@ def collect_one(factory, client_id, budget: Budget, fetch=None, sleep=time.sleep
     if before is not None and before.subject != host_of(site_url):
         before = None  # память о прежнем сайте
     try:
-        seen = look(site_url, before.bad if before else [], before.cursor if before else None, budget, fetch, sleep)
+        seen = look(site_url, before.bad if before else [], before.cursor if before else None, budget, fetch, sleep,
+                    fresh)
     except site_probe.ProbeError:  # такой адрес сайта не открыть
         return Counter(skipped=1)
     with factory() as db:

@@ -790,3 +790,34 @@ describe("начатый блог на поддомене: запись доме
     expect(screen.queryByRole("button", { name: "Подключить блог на поддомене" })).toBeNull();
   });
 });
+
+describe("проход глазами клиента 29.12", () => {
+  it("«Не знаю», на чем сайт: предлагаем блог на поддомене, движок не выдумываем", async () => {
+    const saveSite = vi.fn();
+    const saveBlog = vi.fn().mockResolvedValue(blogView({ configured: true, enabled: true, state: "unverified", host: "blog.ventprom.example" }));
+    await show(meWith("unknown", null), "/connect?step=access&guided=1", { saveSite, saveBlog });
+    await userEvent.click(await screen.findByRole("button", { name: "Не знаю" }));
+    expect(await screen.findByText(/Блог будет на поддомене/)).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить блог" }));
+    await waitFor(() => expect(saveBlog).toHaveBeenCalledWith(expect.objectContaining({ host: "blog.ventprom.example", place: "subdomain" })));
+    expect(saveSite).not.toHaveBeenCalled();
+  });
+
+  it("на адресе платформы поддомена нет: «Не знаю» не предлагаем", async () => {
+    const me = meWith("unknown", null);
+    await show({ ...me, site: { ...me.site!, url: "https://ventprom.github.io" } }, "/connect?step=access&guided=1");
+    expect(await screen.findByRole("button", { name: "WordPress" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Не знаю" })).toBeNull();
+  });
+
+  it.each([pc(), pc({ kind: "repo", state: "team_pending", reason: "format_pending", fix: null, format_wait: "article" }), pc({ fix: "blog_dns", reason: "blog_dns" })])("клиенту, чей сайт ведет сотрудник, не пишем «требуется ваше действие» (%#)", async (now) => {
+    function Blog() {
+      return useSession().state.status === "ready" ? <BlogConnect /> : null;
+    }
+    const seat: Me = { ...meWith("wordpress"), membership_role: "member", decides: true };
+    const api = { me: vi.fn(async () => seat), getProbe: vi.fn().mockResolvedValue(null), getPublishConnection: vi.fn().mockResolvedValue(now), getSiteEdit: vi.fn().mockResolvedValue({ old: { open: false } }), getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }), getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }), getBlog: vi.fn().mockResolvedValue(blogView()) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Blog /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText("Блог подключает и настраивает ваш менеджер Echo AI, от вас ничего не нужно.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Требуется ваше действие|Нажмите кнопку|Опубликуйте одну|владелец кабинета/);
+  });
+});

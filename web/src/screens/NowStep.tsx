@@ -8,7 +8,7 @@ export function NowStep({ next }: { next: Extract<NextStep, { status: "ready" }>
     <section className="card cx-now" aria-labelledby="now-h" data-next-step={next.code}>
       <div className="stack" style={{ gap: 4 }}>
         <h2 id="now-h" className="small muted">{stepTitle(next)}</h2>
-        <p className="cx-now-text">{step.text}</p>
+        <p className="cx-now-text">{step.note ?? step.text}</p>
       </div>
       {step.action && (
         <Link className={mine ? "btn primary" : "btn"} to={step.action.to}>

@@ -23,6 +23,9 @@ describe("шаг «Моих сайтов» на «Обзоре» (№1206, за�
     expect(needFromNext({ status: "off" })).toBeUndefined();
     expect(calmText(next(null, false))).toBe("Сейчас от вас ничего не нужно. Не заполнены сведения о компании.");
     expect([calmText(next(null)), calmText({ status: "off" })]).toEqual([null, null]);
+    const paused = next(null, false);
+    if (paused.status === "ready") paused.step = { text: "Выпуск на паузе: мало страниц", title: "Статьи готовы, выпуск на паузе", note: "Проверяем раз в день." };
+    expect(calmText(paused)).toBe("Статьи готовы, выпуск на паузе. Проверяем раз в день.");
   });
 });
 

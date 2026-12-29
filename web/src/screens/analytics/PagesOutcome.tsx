@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { PageEditItem, PageEditState, PageTaskDone, PageTaskKind, PageWatch } from "../../api/types";
 import { useSessionOptional, useSiteOff } from "../../auth/session";
@@ -9,6 +8,7 @@ import { ErrorState, fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
 import { PageEditOffer } from "../PageEditConsent";
 import { NOT_READY, Problems } from "../PageWatch";
 import { fmtValue } from "../analyticsModel";
+import { ConnectLink } from "../ConnectLink";
 import { ImprovedPages } from "./ImprovedPages";
 
 const DONE: Record<PageTaskKind, string> = {
@@ -145,7 +145,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
       {!off && w.enabled && !google && !w.not_ready && <p className="small muted">Сколько страниц сайта есть в Google, покажем после первой проверки.</p>}
       {!off && w.enabled && w.not_ready && (
         <p className="small" role="status" data-role="not-ready">
-          Проверка страниц стоит{google && ", числа прежние"}. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link>
+          Проверка страниц стоит{google && ", числа прежние"}. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <ConnectLink />
         </p>
       )}
       <Problems items={problems} />

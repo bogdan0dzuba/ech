@@ -574,7 +574,7 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
     # нулевой день: визитов нет; без роботов тоже ноль, если отчет с фильтром пришел; заявки ноль при посчитанных целях
     zero = {"visits": 0, "visits_no_robots": 0 if humans_ok else None, "leads": 0 if count_goals else None,
             "leads_set": fp if count_goals else None}
-    return _proven_zeros(zero_gaps(out, zero, known), zeros_from)
+    return _proven_zeros(zero_gaps(out, zero, known), zeros_from, last)
 
 
 def _search_days(api, token: str, host_id: str, first: date, last: date, budget: Budget,
@@ -639,21 +639,28 @@ def _google_days(api, source: str, token: str, subject: str, first: date, last: 
     return zero_gaps(days, ZERO[source], known)
 
 
-def _proven_zeros(days: dict, zeros_from: date) -> dict:
-    """Ноль заявок раньше zeros_from и раньше первой заявки в ответе это «нет данных»: цели тогда могло еще не быть."""
+def _proven_zeros(days: dict, zeros_from: date, last: date) -> dict:
+    """Ноль заявок раньше zeros_from и раньше первой заявки в ответе это «нет данных»: цели тогда могло еще не быть.
+    У последнего дня чтения last остается отпечаток набора: отметка, что в эту ночь цели в счетчике были."""
     start = min([zeros_from] + [d for d, v in days.items() if v is not None and v["leads"]])
-    return {d: {**v, "leads": None, "leads_set": None} if v is not None and d < start else v for d, v in days.items()}
+    return {d: {**v, "leads": None, "leads_set": v["leads_set"] if d == last else None}
+            if v is not None and d < start else v for d, v in days.items()}
 
 
 def leads_since(db: Session, client_id, subject: str, fp: int | None, auto: bool, today: date) -> date:
-    """С какого дня ноль заявок по нынешнему набору целей измерен: первый день, где заявки уже записаны (набор брал
-    сервер: по любому его набору), или день первой заявки в разрезах Метрики за полгода (site_traffic_day, их сбор идет
-    раньше). Ничего нет: последний день чтения, цель в счетчике видим сегодня. День без визитов ничего не доказывает."""
-    last = today - timedelta(days=DAY_SOURCES["goals"])
-    found = [last]
-    for d, row in day_rows(db, client_id, "goals", subject, last - timedelta(days=DEPTH_DAYS - 1), last).items():
+    """С какого дня ноль заявок по нынешнему набору целей измерен. Самое раннее из: день, где заявки уже записаны; ночь,
+    когда цели впервые увидели (`_proven_zeros`: ее отметка стоит у дня на DAY_SOURCES раньше); день первой заявки в
+    разрезах Метрики за полгода (site_traffic_day, их сбор идет раньше); сегодня. Набор брал сервер: годятся записи по
+    любому его набору. День без визитов ничего не доказывает."""
+    lag = timedelta(days=DAY_SOURCES["goals"])
+    found = [today]
+    for d, row in day_rows(db, client_id, "goals", subject, today - timedelta(days=DEPTH_DAYS) - lag, today).items():
         data = _data(row)
-        if data.get("visits") and data.get("leads") is not None and (auto or data.get("leads_set") == fp):
+        if data.get("leads_set") is None or not (auto or data["leads_set"] == fp):
+            continue
+        if _leads(data) is None:
+            found.append(d + lag)
+        elif data.get("visits"):
             found.append(d)
     lead = first_lead(db, client_id, subject, fp)
     return min(found + ([lead] if lead is not None else []))
@@ -726,19 +733,27 @@ def _data(row: SiteMetricHistory) -> dict:
     return row.data if isinstance(row.data, dict) else {}
 
 
+def _leads(data: dict) -> int | None:
+    """Записанное число заявок; испорченное вручную это «нет»."""
+    value = data.get("leads")
+    return value if isinstance(value, int) else None
+
+
 def _without_leads(row: SiteMetricHistory) -> bool:
     """Визиты дня записаны, а заявок нет: цели тогда еще не выбрали или Метрика их числа не дала."""
-    return _data(row).get("visits") is not None and _data(row).get("leads") is None
+    return _data(row).get("visits") is not None and _leads(_data(row)) is None
 
 
 def _keep_leads(old: dict, new: dict | None, auto: bool) -> dict | None:
     """Числа дня new без потери записанных заявок (Issue #2086): прежние остаются, если новых нет или сервер сменил
     набор, а по новому вышло меньше. Человек сменил набор: действует число по его выбору."""
-    if new is None or old.get("leads") is None:
+    if new is None:
         return new
-    value = new.get("leads")
-    if value is None or (auto and old.get("leads_set") != new.get("leads_set") and value < old["leads"]):
-        return {**new, "leads": old["leads"], "leads_set": old.get("leads_set")}
+    before, value = _leads(old), new.get("leads")
+    if before is None:  # заявок не было и нет: отметка «цели видели» (_proven_zeros) остается
+        return new if value is not None or new.get("leads_set") else {**new, "leads_set": old.get("leads_set")}
+    if value is None or (auto and old.get("leads_set") != new.get("leads_set") and value < before):
+        return {**new, "leads": before, "leads_set": old.get("leads_set")}
     return new
 
 
@@ -754,7 +769,7 @@ def fill_leads(factory, client_id, subject: str, lead_ids, yandex, tokens: dict,
     first = last - timedelta(days=LEADS_BACK_DAYS - 1)
 
     def wanted(row) -> bool:
-        return _without_leads(row) or (auto and _data(row).get("leads") is not None
+        return _without_leads(row) or (auto and _leads(_data(row)) is not None
                                        and _data(row).get("leads_set") != fp)
 
     with factory() as db:
@@ -784,7 +799,7 @@ def fill_leads(factory, client_id, subject: str, lead_ids, yandex, tokens: dict,
             if not wanted(row):  # пока читали, заявки записал другой прогон
                 continue
             value = 0 if not row.data.get("visits") else leads.get(row.day)
-            if value is None or value < (row.data.get("leads") or 0):  # записанное число не теряем
+            if value is None or value < (_leads(row.data) or 0):  # записанное число не теряем
                 continue
             row.data = {**row.data, **sh._clean("goals", {"leads": value, "leads_set": fp})}
             filled += 1

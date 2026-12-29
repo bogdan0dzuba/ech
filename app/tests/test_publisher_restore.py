@@ -424,13 +424,14 @@ def test_failed_rows_marked_and_checked_after_human_retry(db):
     assert plat.count() == 1 and plat.calls == 0 and pub(db, aid).status == "published"
 
 
-def test_manual_rows_untouched_and_import_during_hold_marks_new_rows(db):
+def test_import_during_hold_marks_new_rows(db):
     cid = make_client(db)
     r = imp(db, cid, slug="a1", variants=[variant("vk")])
     clock = FakeClock()
     rg.hold(db, clock(), window_from=clock() - timedelta(hours=1))
     db.commit()
-    assert pub(db, r.article_id).restore_check and not pub(db, r.article_id, "vk").restore_check  # vk ручной
+    # vk ручной: ждет итога по сайту (test_restore_manual_rows.py)
+    assert pub(db, r.article_id).restore_check and pub(db, r.article_id, "vk").restore_check
     r2 = imp(db, cid, slug="a2", variants=[variant("tg")])
     assert pub(db, r2.article_id).restore_check and pub(db, r2.article_id, "tg").restore_check
     imported(db, clock())  # снятие только после полного импорта обоих источников (Issue #622)

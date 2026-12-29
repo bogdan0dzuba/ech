@@ -928,7 +928,7 @@ def test_two_links_in_two_tabs_keep_their_returns_and_lists(web, owner, phone, f
 
 
 @pytest.mark.parametrize("moment", ["1e17", "1e400", '"x"', "[]"])
-def test_unreadable_attempt_cookie_is_an_ordinary_refusal(phone, moment):
+def test_unreadable_attempt_cookie_is_an_ordinary_refusal(phone, moment):  # noqa: F811
     kept = base64.urlsafe_b64encode(b'{"t":%s}' % moment.encode()).decode().rstrip("=") + ".x"
     phone.cookies.set(ag.COOKIE + "_" + "a" * 32, "n~" + kept)
     r = phone.get("/auth/github/callback", params={"code": "c"})

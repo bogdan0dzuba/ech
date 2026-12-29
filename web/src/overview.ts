@@ -145,7 +145,9 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
   const base = step(pick((x) => !x.optional && TRACK[x.id] === "base" && x.state === "todo"));
   if (base) return base;
   const noNumbers = !steps.some((x) => TRACK[x.id] === "analytics" && x.state === "done");
-  const analytics = noNumbers ? step(pick((x) => TRACK[x.id] === "analytics" && x.state === "todo")) : null;
+  // Google по желанию (решение 110): в «Нужно от вас» он не просится, его шаг виден в «Запуске» и «Подключениях».
+  const asked = (x: SetupStep) => !(x.optional && (x.id === "search_console" || x.id === "ga4"));
+  const analytics = noNumbers ? step(pick((x) => TRACK[x.id] === "analytics" && x.state === "todo" && asked(x))) : null;
   if (analytics) return analytics;
   const todo = step(pick((x) => !x.optional && x.state === "todo"));
   if (todo) return todo;
@@ -156,7 +158,7 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
   if (skippedPublishing) return skippedPublishing;
   const unknown = step(pick((x) => !x.optional && x.state === "unknown" && Boolean(STEP_LINKS[x.id])));
   if (unknown) return unknown;
-  return step(pick((x) => Boolean(x.optional) && x.state === "todo"));
+  return step(pick((x) => Boolean(x.optional) && x.state === "todo" && asked(x)));
 }
 
 /** Статьи ждут решения этого человека. Клиенту в кабинете, который ведет сотрудник, больше ничего делать не нужно (Issue #1671). */

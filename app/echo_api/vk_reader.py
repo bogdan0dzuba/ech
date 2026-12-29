@@ -153,6 +153,26 @@ def _wall(key: str, number: int, whose: str, today: date, since: date, zone, tra
     return "ok", days, total <= len(items) or sum(d <= since for d in days) > pinned
 
 
+def community(key: str, name: str, transport=None, until: float | None = None) -> tuple[str, dict]:
+    """("ok", открытое сообщество) или (статус activity, что о нем известно). Спрашиваем раньше стены: пустая стена
+    человека не должна стать «сообществом без записей»."""
+    club = re.fullmatch(r"(?:club|public|event)(\d+)", name)
+    ask = {"group_id": club[1] if club else name, "fields": "members_count"}
+    found, code = _call(key, "groups.getById", ask, transport, until)
+    if code is None and not (isinstance(found, dict) and isinstance(found.get("groups"), list)):
+        return "no_data", {}
+    if code is not None or not found["groups"]:
+        said = "no_key" if code in BAD_KEY else "not_group" if code in (None, 100, 113, 125) else "no_data"
+        return said, {"code": code}
+    group = found["groups"][0]
+    number = group.get("id") if isinstance(group, dict) else None
+    if type(number) is not int or number <= 0:
+        return "no_data", {}
+    if group.get("deactivated") or group.get("is_closed"):
+        return "deleted" if group.get("deactivated") else "closed", {"name": name}
+    return "ok", group
+
+
 def activity(name: str, today: date, window: int, zone, until: float | None = None, transport=None) -> dict:
     """status: no_key (ключа нет или он отозван), not_group (человек или такого адреса нет), deleted,
     closed (записи закрыты), no_data (не ответил), ok.
@@ -165,21 +185,10 @@ def activity(name: str, today: date, window: int, zone, until: float | None = No
         key = None
     if key is None:
         return {"status": "no_key"}
-    club = re.fullmatch(r"(?:club|public|event)(\d+)", name)
-    # сначала спрашиваем, сообщество ли это: пустая стена человека не должна стать «сообществом без записей»
-    ask = {"group_id": club[1] if club else name, "fields": "members_count"}
-    found, code = _call(key, "groups.getById", ask, transport, until)
-    if code is None and not (isinstance(found, dict) and isinstance(found.get("groups"), list)):
-        return {"status": "no_data"}
-    if code is not None or not found["groups"]:
-        said = "no_key" if code in BAD_KEY else "not_group" if code in (None, 100, 113, 125) else "no_data"
-        return {"status": said, "code": code}
-    group = found["groups"][0]
-    number = group.get("id") if isinstance(group, dict) else None
-    if type(number) is not int or number <= 0:
-        return {"status": "no_data"}
-    if group.get("deactivated") or group.get("is_closed"):
-        return {"status": "deleted" if group.get("deactivated") else "closed", "name": name}
+    status, group = community(key, name, transport, until)
+    if status != "ok":
+        return {"status": status, **group}
+    number = group["id"]
     since, members = today - timedelta(days=window), group.get("members_count")
     said, days, whole = _wall(key, number, "owner", today, since, zone, transport, until)
     if said != "ok":

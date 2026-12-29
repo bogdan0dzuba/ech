@@ -966,6 +966,52 @@ def test_blog_is_added_to_the_issued_link(web, tilda, phone, db, dns):  # noqa: 
     assert db.scalar(text("SELECT verify_token FROM client_blog")) == token
 
 
+def test_blog_brings_the_counter_consent_only_with_its_words(web, tilda, db, dns, queue):  # noqa: F811
+    """Проход 29.12: у кнопок с блогом сказано про счетчик на нем, это и есть согласие. Старая вкладка слов не показала:
+    признака нет, действия нет. Действует только поверх согласия, с которым запустили настройку."""
+    actions = lambda: db.scalar(select(SiteSetup.consent_actions).where(SiteSetup.client_id == cid(tilda))  # noqa: E731
+                                .execution_options(populate_existing=True))
+    setup = {"version": site_setup.CONSENT_VERSION, "actions": ["webmaster_add"]}
+
+    def again():
+        change(db, text("DELETE FROM client_blog"))
+        change(db, text("DELETE FROM site_setup"))
+        change(db, text("UPDATE site SET blog_place = NULL"))
+        unlimit(db)
+
+    link = lambda **kw: web.post("/api/access-link", headers=tilda, json={"domain": WP_HOST, **kw})  # noqa: E731
+    for flag, want in (({"blog_counter": True}, ["webmaster_add", "install_blog"]), ({}, ["webmaster_add"])):
+        again()
+        assert link(setup=setup, blog=BLOG, **flag).json()["blog"]["status"] == "pending"
+        assert actions() == want
+        again()
+        assert link(setup=setup).status_code == 200
+        added = web.post("/api/access-link/blog", headers=tilda, json={"domain": WP_HOST, "blog": BLOG, **flag})
+        assert added.status_code == 200 and actions() == want
+        again()
+        assert link(setup=setup).status_code == 200
+        allow = {"allow_counter": True} if flag else {}
+        saved = web.put("/api/blog", headers=tilda, json={"host": "blog", "place": "subdomain", **allow})
+        assert saved.status_code == 200 and actions() == want
+    again()
+    assert link(blog=BLOG, blog_counter=True).status_code == 200 and actions() is None  # настройку не запускали
+    refused = web.put("/api/blog", headers=tilda, json={"host": "blog", "allow_counter": "yes"})
+    assert refused.status_code == 422
+
+
+def test_confirmed_blog_domain_wakes_the_setup(web, tilda, db, dns, queue):  # noqa: F811
+    """Кнопка «Проверить запись» подтвердила домен: настройка идет ближайшим обходом, а не через сутки."""
+    setup_state(db, tilda, consent_actions=["webmaster_add"], next_at=None, status="done")
+    saved = web.put("/api/blog", headers=tilda, json={"host": "blog", "place": "subdomain", "allow_counter": True})
+    record = saved.json()["records"]["txt"]
+    status_now = lambda: db.scalar(select(SiteSetup.status).execution_options(populate_existing=True))  # noqa: E731
+    assert status_now() == "done"
+    dns.txt = [record["value"]]
+    assert web.post("/api/blog/check", headers=tilda).json()["ownership"]["verified"] is True
+    db.rollback()
+    assert status_now() == "active"
+
+
 def test_blog_waits_for_the_client_row_before_the_site(web, tilda, db, dns, monkeypatch):  # noqa: F811
     """Порядок как у `put_site`: человек, клиент, сайт. Клиент занят: строка сайта свободна, взаимной блокировки нет.
     Работу остановили, пока ждали: блога нет."""

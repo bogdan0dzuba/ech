@@ -342,6 +342,10 @@ function crumbs(items) {
   return html`<nav class="crumbs" aria-label="Хлебные крошки">${items.map((it, i) => (i < items.length - 1 ? html`<a href="${it.path}">${it.name}</a> / ` : html`${it.name}`))}</nav>`;
 }
 
+// Одно или два события не дают странице площадки своего содержания: описание, совет и что измерять уже есть на главной
+// раздела, своего остаются служебные поля. Такую в поиск не отдаем (Issue #2006), третье событие открывает ее само.
+export const INDEX_MIN_EVENTS = 3;
+
 export function platformPage(p, data) {
   const t = data.taxonomy;
   const recs = data.records.filter((r) => r.platform === p.id);
@@ -378,6 +382,7 @@ ${others.length ? html`<p>Другие площадки: ${others.map((x, i) => 
   const url = abs(platformPath(p));
   return {
     path: platformPath(p), title: p.title, description: p.description, body, nav: BASE, lastmod: lastmodOf(recs), scripts: ['/updates.js'],
+    noindex: recs.length < INDEX_MIN_EVENTS,
     breadcrumbs: bc,
     ld: [{ '@type': 'CollectionPage', '@id': url + '#page', url, name: p.heading, description: p.description, inLanguage: 'ru', isPartOf: { '@id': abs('/#site') }, about: { '@type': 'Thing', name: p.name }, dateModified: lastmodOf(recs), publisher: { '@id': abs('/#org') } }],
   };

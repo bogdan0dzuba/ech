@@ -3163,6 +3163,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         gsc_site_url: sameHost ? (state.site?.gsc_site_url ?? null) : null,
         ga4_property_id: sameHost ? (state.site?.ga4_property_id ?? null) : null,
         lead_goal_ids: sameCounter ? (state.site?.lead_goal_ids ?? []) : [],
+        lead_goals_state: sameCounter ? (state.site?.lead_goals_state ?? null) : null,
         // как сервер (решение 768): ответ «где выходят статьи» относится к сайту, другой домен спрашивает заново
         blog_place: sameHost ? (state.site?.blog_place ?? null) : null,
         blog_url: sameHost ? (state.site?.blog_url ?? null) : null,
@@ -3222,7 +3223,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       if (!state.site?.metrika_counter_id) throw new ApiRequestError("counter_not_selected", 409);
       if (state.site.metrika_counter_id !== counterId) throw new ApiRequestError("site_changed", 409);
-      state.site = { ...state.site, lead_goal_ids: [...ids] };
+      state.site = { ...state.site, lead_goal_ids: [...ids], lead_goals_state: ids.length ? "human" : "declined" };
       save();
       return state.site;
     },

@@ -7,9 +7,17 @@ import { leadGoalsErrorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, toast } from "../ui/kit";
 
+/** Почему числа заявок нет: сервер смотрел цели счетчика или человек сам их снял. */
+const WHY_EMPTY: Record<string, string> = {
+  declined: "Цели сняты вручную, поэтому число заявок не показываем.",
+  no_goals: "В счетчике Метрики нет целей, поэтому число заявок не показываем. Когда появится цель «отправка формы», «переход в мессенджер» или «звонок», возьмем ее сами.",
+  unclear: "В счетчике Метрики есть цели, но по ним нельзя однозначно сказать, что человек обратился. Если нужная цель есть, отметьте ее вручную.",
+};
+
 /**
  * Заявки на сайте: какие цели Метрики считать заявками (Issue #603). Пока ничего не отмечено, кабинет пишет «цели заявок не
- * выбраны», а не сумму всех целей и не ноль. Список целей запрашивается у Яндекса по кнопке, не при открытии страницы.
+ * выбраны», а не сумму всех целей и не ноль. Человек целей не выбирал: однозначные берет сервер, здесь это сказано
+ * (Issue #2005). Список целей запрашивается у Яндекса по кнопке, не при открытии страницы.
  * Меняет выбор только владелец; смена счетчика в «Подключениях» сбрасывает выбор.
  */
 export function LeadGoalsCard() {
@@ -19,6 +27,7 @@ export function LeadGoalsCard() {
   const owner = isOwner(me);
   const site = me.site;
   const saved = site?.lead_goal_ids ?? [];
+  const auto = saved.length > 0 && site?.lead_goals_state === "auto";
   const [list, setList] = useState<LeadGoalsList | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -85,13 +94,14 @@ export function LeadGoalsCard() {
     <section className="card stack" aria-labelledby="lead-h">
       <div className="panel-title">
         <h2 id="lead-h">Заявки на сайте</h2>
-        <Badge tone={saved.length ? "ok" : undefined}>{saved.length ? `Целей отмечено: ${saved.length}` : "Цели не выбраны"}</Badge>
+        <Badge tone={saved.length ? "ok" : undefined}>{auto ? `Выбрано автоматически: ${saved.length}` : saved.length ? `Целей отмечено: ${saved.length}` : "Цели не выбраны"}</Badge>
       </div>
       <p className="small muted">
-        Заявка: человек оставил контакт или оформил заказ. Обычно это цели «отправка формы», «заказ звонка», «оформление заказа». Клик по номеру, прокрутку и просмотр страниц не отмечайте.
+        Заявка: человек обратился к вам. Обычно это цели «отправка формы», «переход в мессенджер», «звонок», «оформление заказа». Клик по номеру, прокрутку и просмотр страниц не отмечайте.
       </p>
       <p className="small muted">Одно действие отмечайте одной целью, иначе заявка посчитается дважды.</p>
-      {saved.length === 0 && !list && <p className="small">Пока цели не выбраны, число заявок не показываем. Статьям это не мешает.</p>}
+      {auto && !list && <p className="small">Эти цели мы взяли сами: они однозначно говорят об обращении. Сохраните свой выбор, и мы его больше не меняем.</p>}
+      {saved.length === 0 && !list && <p className="small">{WHY_EMPTY[site.lead_goals_state ?? ""] ?? "Пока цели не выбраны, число заявок не показываем."} Статьям это не мешает.</p>}
       {error && <Banner kind="crit">{error}</Banner>}
       {!owner && <Banner kind="info">Цели заявок выбирает только владелец клиента.</Banner>}
       {owner && !list && (

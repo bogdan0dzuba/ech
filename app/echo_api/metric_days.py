@@ -11,7 +11,9 @@
   у каждого источника с числами по дням (DAY_SOURCES) смотрит, каких дней за DEPTH_DAYS не хватает (и не пусты ли
   последние REFRESH_DAYS дней), и если не хватает, одним запросом с разрезом по дням читает диапазон. Первое заполнение
   нового объекта (подключение, смена счетчика, сайта или ресурса) это догрузка: origin backfilled; дни новее последнего
-  известного дня этого объекта: observed. Наблюденное догрузка не затирает никогда (условие в самом INSERT).
+  известного дня этого объекта: observed. Наблюденное догрузка не затирает никогда (условие в самом INSERT);
+- то же задание дочитывает заявки (fill_leads, Issue #2005): цели-заявки выбрали позже, чем собрали дни. За последние
+  LEADS_BACK_DAYS дней заполняется только пустое поле заявок, остальные числа дня и записанные заявки не меняются.
 
 Правила (AGENTS.md, «Честность»; решения 110, 136):
 - день, за который сервис строки не прислал (Google и Метрика так отдают и день без показов или визитов, и день без
@@ -73,6 +75,7 @@ NO_ROWS = frozenset(sh.NO_ROWS_REASON.values())  # причины «сервис
 PERIODS = {"28": 28, "90": 90}
 DEPTH_DAYS = 180  # глубина догрузки: период 90 дней и прежний такой же для сравнения
 REFRESH_DAYS = 7  # пустые последние дни перечитываются (данные дня могут прийти позже)
+LEADS_BACK_DAYS = 14  # дочитывание заявок: неделя отчета в среду и прошлая, с которой она сравнивается
 DAYS_MAX = 400  # дней в одном запросе (google_api.DAILY_MAX_ROWS, yandex_api.METRIKA_DAILY_LIMIT)
 MONTH_DAYS = 30  # «средний месяц» периода «с начала»
 START_MIN_DAYS = 28  # «с начала» считается, когда с даты начала есть не меньше 28 дней чисел
@@ -684,6 +687,47 @@ def _still_same(db: Session, client_id, source: str, subject: str) -> bool:
     return site is not None and sh.subject_of(source, site) == sh.norm_subject(subject)
 
 
+def _without_leads(row: SiteMetricHistory) -> bool:
+    """Визиты дня записаны, а заявок нет: цели тогда еще не выбрали или Метрика их числа не дала."""
+    return isinstance(row.data, dict) and row.data.get("visits") is not None and row.data.get("leads") is None
+
+
+def fill_leads(factory, client_id, subject: str, lead_ids, yandex, tokens: dict, budget: Budget, today: date) -> int:
+    """Дочитать заявки дням, где их нет, а цели уже выбраны (Issue #2005). Возвращает число заполненных дней.
+    Записывается только пустое поле заявок с отпечатком набора: визиты, происхождение и время чтения дня прежние, уже
+    записанные заявки (и по другому набору целей) не меняются. День без визитов это ноль заявок, если за другие дни
+    Метрика заявки по этим целям посчитала."""
+    fp = lead_goals.fingerprint(list(lead_ids))
+    last = today - timedelta(days=DAY_SOURCES["goals"])
+    first = last - timedelta(days=LEADS_BACK_DAYS - 1)
+    with factory() as db:
+        gaps = [d for d, r in day_rows(db, client_id, "goals", subject, first, last).items() if _without_leads(r)]
+        db.rollback()
+    if not gaps:
+        return 0
+    got = _fetch(factory, client_id, "goals", subject, min(gaps), max(gaps), yandex, None, tokens, lead_ids, budget)
+    leads = {d: v["leads"] for d, v in got.items() if v is not None and v["leads"] is not None}
+    if not leads:
+        return 0
+    filled = 0
+    with factory() as db:
+        if not _still_same(db, client_id, "goals", subject):
+            db.rollback()
+            return 0
+        rows = db.scalars(select(SiteMetricHistory).where(
+            SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == "goals",
+            SiteMetricHistory.subject == subject, SiteMetricHistory.grain == GRAIN,
+            SiteMetricHistory.day.in_(gaps)).order_by(SiteMetricHistory.day).with_for_update())
+        for row in rows:
+            value = 0 if not row.data.get("visits") else leads.get(row.day)
+            if value is None or not _without_leads(row):  # пока читали, заявки записал другой прогон
+                continue
+            row.data = {**row.data, **sh._clean("goals", {"leads": value, "leads_set": fp})}
+            filled += 1
+        db.commit()
+    return filled
+
+
 def collect_client(factory, client_id, yandex, google, budget: Budget, today: date | None = None) -> Counter:
     """Один клиент: каждый источник своим try. Ничего не пишет в site_metric (экран «Здоровье сайта» этим заданием не
     меняется). Возвращает счетчики исходов без данных клиента."""
@@ -709,7 +753,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
             lead_ids = lead_goals.chosen(site) if site is not None else []
             db.rollback()
         tokens = {}
-        yandex_stopped = False
+        yandex_stopped, failed_sources = False, set()
         for source, (first, last, newest, observed, numbered) in ranges.items():
             subject = todo[source]
             is_google = source in GOOGLE_DAY
@@ -730,6 +774,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 break
             except (ya.ApiError, ga.ApiError) as e:
                 counts["error_" + (e.code if isinstance(e.code, str) and len(e.code) < 30 else "error")] += 1
+                failed_sources.add(source)
                 if not is_google and e.code == "token_rejected":
                     yandex_stopped = True  # токен общий; пределы у Метрики и Вебмастера свои (Issue #1777)
                 if source == "search" and e.code == "rate_limited":
@@ -771,6 +816,22 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                     db.rollback()
                     counts["rejected"] += 1
                     log.warning("числа дня: источник %s отклонен (%s)", source, e)
+        # Метрика сегодня отказала: за заявками прошлых дней тоже не идем
+        if lead_ids and "goals" in todo and yandex is not None and not yandex_stopped and "goals" not in failed_sources:
+            try:
+                counts["leads_filled"] += fill_leads(factory, client_id, sh.norm_subject(todo["goals"]), lead_ids,
+                                                     yandex, tokens, budget, today)
+            except ClientTimeout:
+                counts["client_timeout"] += 1
+            except ya.ApiError as e:
+                counts["error_" + e.code] += 1
+            except crypto.KeyUnavailable:
+                raise
+            except (y.OAuthError, conns.TemporaryError, crypto.CryptoError) as e:
+                counts["skipped_" + type(e).__name__] += 1
+            except Exception as e:  # noqa: BLE001 - дни уже записаны, заявки дочитает следующий запуск
+                log.error("числа дня: заявки прошлых дней не дочитаны (%s)", type(e).__name__)
+                counts["error"] += 1
     return counts
 
 

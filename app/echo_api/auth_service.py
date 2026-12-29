@@ -31,6 +31,7 @@ from echo_api.models import (
     now,
 )
 from echo_api.name_chars import has_format_char
+from echo_api.session_cookie import TOKEN_BYTES
 from echo_api.source_limit import KNOWN_MAX
 from echo_api.source_limit import sessions as known_sessions
 
@@ -668,7 +669,7 @@ def create_session(db: Session, user: AppUser, settings: Settings, method: str |
     """method: yandex, email, password, merge (слияние выдало новый сеанс); device: device_label(User-Agent)."""
     person_first(db, user.id)  # раньше чужих строк чистки: снятие роли держит человека и ждет его сеансы (Issue #1514)
     db.execute(delete(UserSession).where(UserSession.expires_at < now()))  # чистка брошенных сессий
-    raw = secrets.token_urlsafe(32)
+    raw = secrets.token_urlsafe(TOKEN_BYTES)  # длиннее прежних 43 знаков: по прежнему имени cookie не примется
     db.add(
         UserSession(
             user_id=user.id,

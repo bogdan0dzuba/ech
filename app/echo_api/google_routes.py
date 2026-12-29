@@ -24,6 +24,7 @@ from echo_api import (
     google_site,
     page_watch_gate,
     resource_match,
+    session_cookie,
     shown_version,
     site_check,
     site_setup,
@@ -33,7 +34,7 @@ from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.access_providers import choose_google, exclusive_ga4, restrict_discovery
 from echo_api.api_routes import Current, SiteExpected, _site, _site_view, current, owner, still_owner
-from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, nonce_cookie, put_cookie
+from echo_api.auth_routes import _peek_ref, nonce_cookie, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.db_locks import client_first
@@ -128,7 +129,7 @@ def _finish(request, query, nonce, db, settings, gateway, api, prober, connected
     connected(client_id): после сохранения токенов (первый сбор того, что уже выбрано, first_collect)."""
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
-    found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
+    found = svc.user_for_session(db, session_cookie.token(request.scope, settings), settings)
     if found is None:
         return _back(settings, "session_expired")
     user, sess, _ = found

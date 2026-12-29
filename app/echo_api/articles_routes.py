@@ -376,6 +376,7 @@ def _card(db: Session, cur: Current, art: Article) -> dict:
                       automatic, service_publication.topic(db, art), waits,
                       release_stop.reason(db, cur.client, now())),
             "site_draft": rewrite_site.card(db, art, now()),
+            "site_picture": pictures.site_card(db, art, now()),
             "announcements": pictures.attach(db, art, rewrite.attach(
                 db, art, crosspost.for_article(db, art, now()), now()), now()),
             "picture_templates": pictures.templates(db, cid)}
@@ -715,9 +716,9 @@ def ai_picture_price():
 @router.post("/{article_id}/announcements/{channel}/picture")
 def draw_picture(article_id: str, channel: str, body: RewriteBody, cur: Current = Depends(post_editor),
                  db: Session = Depends(get_db), draw=Depends(ai_picture), price=Depends(ai_picture_price)):
-    """Нарисовать картинку поста по описанию клиента (publishing/pictures.py). Порядок как у /rewrite."""
+    """Нарисовать картинку поста или статьи по описанию клиента (publishing/pictures.py). Порядок как у /rewrite."""
     client_id, user_id = cur.client.id, cur.user.id
-    if channel != pictures.CHANNEL or _article(db, client_id, article_id) is None:
+    if channel not in pictures.CHANNELS or _article(db, client_id, article_id) is None:
         return _error("not_found", 404)
     try:
         rewrite.clean_ask(body.ask)
@@ -731,7 +732,7 @@ def draw_picture(article_id: str, channel: str, body: RewriteBody, cur: Current 
         if art is None:
             db.rollback()
             return _error("not_found", 404)
-        job = pictures.start(db, art, body.ask, at, user_id=user_id, now=now())
+        job = pictures.start(db, art, channel, body.ask, at, user_id=user_id, now=now())
         db.commit()
     except rewrite.RewriteError as e:
         return _draft_error(db, e)
@@ -760,25 +761,26 @@ def draw_picture(article_id: str, channel: str, body: RewriteBody, cur: Current 
 
 class PictureChoice(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    id: StrictStr | None  # null: прежняя обложка
+    id: StrictStr | None  # null: картинка, которая была до просьб клиента
 
 
 @router.put("/{article_id}/announcements/{channel}/picture")
 def put_picture(article_id: str, channel: str, body: PictureChoice, cur: Current = Depends(post_editor),
                 db: Session = Depends(get_db)):
-    if channel != pictures.CHANNEL:
+    if channel not in pictures.CHANNELS:
         return _error("not_found", 404)
     return _change_draft(db, cur, article_id, channel, lambda art: pictures.choose(
-        db, art, body.id, user_id=cur.user.id, now=now()))
+        db, art, channel, body.id, user_id=cur.user.id, now=now()))
 
 
 @router.get("/{article_id}/pictures/{picture_id}")
-def get_picture(article_id: str, picture_id: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
-    """Нарисованная картинка поста. `original`: обложка, которую рисует сервер."""
+def get_picture(article_id: str, picture_id: str, channel: str = pictures.POST, cur: Current = Depends(current),
+                db: Session = Depends(get_db)):
+    """Нарисованная картинка. `original`: та, что стояла до просьб клиента у поста или статьи (channel)."""
     art = _article(db, cur.client.id, article_id)
     row = pictures.find(db, art, picture_id) if art is not None else None
-    if art is not None and picture_id == "original":
-        return _image(pictures.original(db, art), "image/png")
+    if art is not None and picture_id == "original" and channel in pictures.CHANNELS:
+        return _image(*(pictures.original(db, art, channel) or (None, "")))
     return _image(row.data if row is not None else None, "image/jpeg")
 
 
@@ -792,14 +794,14 @@ class TemplateBody(BaseModel):
 def save_template(article_id: str, body: TemplateBody, cur: Current = Depends(post_editor),
                   db: Session = Depends(get_db)):
     """Сохранить описание картинки под именем: оно видно у всех статей проекта. Ответ: карточка."""
-    return _change_draft(db, cur, article_id, pictures.CHANNEL, lambda art: pictures.save_template(
+    return _change_draft(db, cur, article_id, rewrite_site.CHANNEL, lambda art: pictures.save_template(
         db, art.client_id, body.name, body.text, user_id=cur.user.id, now=now()))
 
 
 @router.delete("/{article_id}/picture-templates/{template_id}")
 def delete_template(article_id: str, template_id: str, cur: Current = Depends(post_editor),
                     db: Session = Depends(get_db)):
-    return _change_draft(db, cur, article_id, pictures.CHANNEL, lambda art: pictures.delete_template(
+    return _change_draft(db, cur, article_id, rewrite_site.CHANNEL, lambda art: pictures.delete_template(
         db, art.client_id, template_id, user_id=cur.user.id, now=now()))
 
 

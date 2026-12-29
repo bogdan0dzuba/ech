@@ -778,11 +778,13 @@ export interface ArticleDetail extends ArticleSummary {
   announcements?: Announcement[];
   /** Черновик статьи на сайте, который клиент может переделать. null: статья уже ушла. Нет поля: прежний сервер. */
   site_draft?: PostDraft | null;
+  /** Картинка статьи по описанию клиента: ее видно на странице и в карточке ссылки у ВКонтакте и Threads. null: статья уже ушла. Нет поля: прежний сервер. */
+  site_picture?: PostPictures | null;
   /** Описания картинок, которые клиент сохранил: одни на весь проект. */
   picture_templates?: PictureTemplate[];
 }
 export interface PictureTemplate { id: string; name: string; text: string }
-/** Картинка поста Telegram (publishing/pictures.py). current: какая стоит, null: прежняя обложка. original: слова на ней, null: ее не было. */
+/** Картинка поста Telegram или статьи (publishing/pictures.py). current: какая стоит, null: та, что была до просьб. original: ее слова или подпись, null: ее не было. */
 export interface PostPictures {
   can_draw: boolean;
   left: number;
@@ -5188,12 +5190,12 @@ export interface Api {
   setDraftVersion(id: string, channel: string, version: string): Promise<ArticleDetail>;
   /** PUT /api/articles/{id}/announcements/{channel}/approve (только владелец): утвердить измененный черновик или снять согласие. */
   approveDraft(id: string, channel: string, body: { sha: string; on: boolean }): Promise<ArticleDetail>;
-  /** POST /api/articles/{id}/announcements/tg/picture: нарисовать картинку поста по описанию. Ответ до нескольких минут. */
-  drawPicture(id: string, ask: string): Promise<ArticleDetail>;
-  /** PUT /api/articles/{id}/announcements/tg/picture: поставить прежнюю картинку. null: обложка, которая была до нее. */
-  setPicture(id: string, picture: string | null): Promise<ArticleDetail>;
-  /** GET /api/articles/{id}/pictures/{номер или original}. */
-  getPostPicture(id: string, picture: string): Promise<Blob>;
+  /** POST /api/articles/{id}/announcements/{tg или site}/picture: нарисовать картинку по описанию. Ответ до нескольких минут. */
+  drawPicture(id: string, channel: string, ask: string): Promise<ArticleDetail>;
+  /** PUT /api/articles/{id}/announcements/{tg или site}/picture: поставить прежнюю картинку. null: ту, что была до просьб. */
+  setPicture(id: string, channel: string, picture: string | null): Promise<ArticleDetail>;
+  /** GET /api/articles/{id}/pictures/{номер или original}?channel=. */
+  getPostPicture(id: string, channel: string, picture: string): Promise<Blob>;
   /** POST /api/articles/{id}/picture-templates: сохранить описание, то же имя заменяет прежнее. */
   savePictureTemplate(id: string, body: { name: string; text: string }): Promise<ArticleDetail>;
   deletePictureTemplate(id: string, template: string): Promise<ArticleDetail>;

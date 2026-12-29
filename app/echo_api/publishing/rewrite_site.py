@@ -171,14 +171,21 @@ def _fits(db: Session, art: Article, channel: str, text: str) -> bool:
 
 def _put(db: Session, art: Article, channel: str, text: str, now: datetime) -> None:
     title, body = split(text)
-    art.source_sha256 = art.source_sha256 or art.content_sha256
-    art.content_sha256 = sha256_text("client\n" + str(art.id) + "\n" + text)
     html = _render(db, art, body)
     if html is None:
         raise rewrite.RewriteError("rewrite_article_link")
     art.title, art.body_md, art.html, art.html_sha256 = title, body, html, sha256_text(html)
     fresh = prices.sha_for(db, art.client_id, title, art.meta_description or "", body)
     art.price_sha = art.price_sha if fresh is not None and art.price_sha is not None else fresh
+    reseal(db, art, now)
+
+
+def reseal(db: Session, art: Article, now: datetime) -> None:
+    """Клиент сменил текст или обложку: это другая версия статьи, она ждет его «Утвердить»."""
+    cover = db.scalar(select(ArticleMedia.sha256).where(
+        ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id, ArticleMedia.role == media.COVER))
+    art.source_sha256 = art.source_sha256 or art.content_sha256
+    art.content_sha256 = sha256_text("\n".join(["client", str(art.id), text_of(art), "cover " + cover if cover else ""]))
     art.approved_sha256, art.approved_at, art.approved_by = None, None, None
     art.status, art.client_comment, art.updated_at = "in_review", None, now
     db.flush()

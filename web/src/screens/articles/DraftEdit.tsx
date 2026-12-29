@@ -107,14 +107,14 @@ export function DraftEdit({ articleId, channel, d, auto = true, busy, act }: {
       {d.edited && !d.approved && (
         <Banner kind="warn">
           <div className="stack">
-            <span>{site ? "Текст меняли. Без «Утвердить» статья не выйдет." : "Этот пост меняли. Без «Утвердить» он не выйдет."}</span>
+            <span>{site ? "Статью меняли. Без «Утвердить» она не выйдет." : "Этот пост меняли. Без «Утвердить» он не выйдет."}</span>
             {!site && <div className="row"><button type="button" className="btn primary" disabled={busy || wait || !d.sha} onClick={() => void act(() => api.approveDraft(articleId, channel, { sha: d.sha ?? "", on: true }), "Утверждено")}>Утвердить</button></div>}
           </div>
         </Banner>
       )}
       {d.approved && (
         <div className="row">
-          <span>Текст утвержден, {it} выйдет {site ? "сама" : "сам"}.</span>
+          <span>{site ? "Статья утверждена и" : "Текст утвержден, пост"} выйдет {site ? "сама" : "сам"}.</span>
           {!site && <button type="button" className="btn ghost" disabled={busy} onClick={() => void act(() => api.approveDraft(articleId, channel, { sha: d.sha ?? "", on: false }), "Пост подождет вас")}>Отменить</button>}
         </div>
       )}

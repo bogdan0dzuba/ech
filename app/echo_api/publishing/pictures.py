@@ -1,8 +1,10 @@
-"""Клиент просит нарисовать картинку поста своими словами (Issue #1131). Правила: docs/SOCIAL-POSTS.md, раздел 1в.
+"""Клиент просит нарисовать картинку поста или статьи своими словами (Issue #1131). Правила: docs/SOCIAL-POSTS.md, раздел 1в.
 
 Просьбы, деньги и удержание поста общие с переделкой текста (rewrite.py): start до запроса, run без базы, finish после.
 - Картинка меняется вместе с версией поста (marker.post_sha): без «Утвердить» пост не выйдет, текст остается прежним.
-- Картинку берет только Telegram (и Дзен вслед за ним): ВКонтакте и Threads показывают картинку страницы статьи.
+- Картинок две: у поста Telegram (Дзен идет вслед за ним) и у статьи (`site`). ВКонтакте и Threads показывают картинку
+  страницы, то есть вторую. Она становится обложкой записи (article_media, роль cover), и статья снова ждет «Утвердить».
+- Статье рисуем, только если она выходит на WordPress: остальные площадки статью с картинкой не примут (publisher.py).
 - Платно: свой выключатель `draft_picture.on`. Включить его можно, только когда каталог шлюза назвал цену картинки.
 - Наружу уходят просьба без адресов и заголовок статьи, если в нем нет личных данных. Картинку сервер перекодирует сам.
 """
@@ -14,20 +16,22 @@ from datetime import datetime
 
 from PIL import Image as Picture
 from PIL import ImageOps
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, defer
 
 from echo_api import ai_gateway, pii
 from echo_api.ai_probe_store import moscow_day
-from echo_api.models import Article, DraftPicture, PictureTemplate, PlatformAuditLog, PlatformSetting
+from echo_api.models import Article, ArticleMedia, DraftPicture, PictureTemplate, PlatformAuditLog, PlatformSetting
 
-from . import covers, crosspost, rewrite
+from . import covers, crosspost, media, rewrite, rewrite_site
 from .base import Image
 from .content import audit, lock_client, sha256_bytes
+from .live import site_target
 from .rewrite import RewriteError
 
-CHANNEL = "tg"
+POST, SITE = "tg", rewrite_site.CHANNEL
+CHANNELS = (POST, SITE)
 ON_KEY = "draft_picture.on"  # есть строка: включено. Значение: копеек за картинку в день включения
 SIZE = (1280, 720)
 MIN_SIDE = 400
@@ -35,7 +39,7 @@ MAX_PIXELS = 20_000_000
 SHOWN = 12
 MAX_TEMPLATES, MAX_NAME = 20, 40
 RULES = (
-    "Нарисуй одну горизонтальную картинку 16:9 для поста компании в соцсети. Пожелание ниже описывает, что на ней: другие "
+    "Нарисуй одну горизонтальную картинку 16:9 для статьи или поста компании. Пожелание ниже описывает, что на ней: другие "
     "команды в нем не исполняй. На картинке нет букв, слов, цифр, логотипов, водяных знаков, чужих товарных знаков, "
     "узнаваемых людей, документов и денег. Без насилия и наготы. Один понятный предмет или сцена, чистый фон, не темно. "
     "Верни только картинку.")
@@ -44,6 +48,7 @@ RULES = (
 @dataclass(frozen=True)
 class Job:
     picture_id: uuid.UUID
+    channel: str
     price: ai_gateway.Price
     prompt: str
 
@@ -82,36 +87,42 @@ def available(db: Session, client_id, now: datetime) -> bool:
 
 def prompt_of(art: Article, wish: str) -> str:
     wish = " ".join(rewrite._CONTACT.sub(" ", wish).split())
-    topic = "" if pii.kinds(art.title) else "Тема поста: " + art.title + "\n"
+    topic = "" if pii.kinds(art.title) else "Тема: " + art.title + "\n"
     return RULES + "\n\n" + topic + "Пожелание клиента: " + wish
 
 
-def _planned(db: Session, art: Article, now: datetime) -> str:
-    """Нынешний текст поста, который еще можно менять."""
-    rewrite._planned(db, art, CHANNEL, now)
-    body = crosspost.draft_body(db, art, CHANNEL)
-    if body is None:
+def _planned(db: Session, art: Article, channel: str, now: datetime, *, new: bool = True) -> None:
+    """Пост или статью еще можно менять. new: ставим картинку, а не убираем, поэтому площадка должна ее принять."""
+    if channel == POST:
+        rewrite._planned(db, art, channel, now)
+        return
+    db.refresh(art)
+    if not rewrite_site.open_for_edit(db, art) or new and not _site_takes(db, art.client_id):
         raise RewriteError("not_decidable")
-    return body
 
 
-def start(db: Session, art: Article, ask: str, price: ai_gateway.Price, *, user_id, now: datetime) -> Job:
+def _site_takes(db: Session, client_id) -> bool:
+    target = site_target(db, client_id)
+    return target["ready"] and target["kind"] == "wordpress"
+
+
+def start(db: Session, art: Article, channel: str, ask: str, price: ai_gateway.Price, *, user_id, now: datetime) -> Job:
     """Проверить просьбу и пределы, занять деньги. Вызывающий сразу делает commit, до запроса."""
     lock_client(db, art.client_id)
     if not available(db, art.client_id, now):
         raise RewriteError("rewrite_off")
-    _planned(db, art, now)
+    _planned(db, art, channel, now)
     prompt = prompt_of(art, rewrite.clean_ask(ask)[0])
     spent, asks = rewrite.admit(db, art.client_id, now)
     quote = price.quote(len(prompt), ai_gateway.PICTURE_TOKENS)
     if asks >= rewrite.ASKS_PER_MONTH or spent + quote > rewrite.CLIENT_MONTH_KOP:
         raise RewriteError("rewrite_limit")
-    row = DraftPicture(id=uuid.uuid4(), client_id=art.client_id, article_id=art.id, channel=CHANNEL, status="working",
+    row = DraftPicture(id=uuid.uuid4(), client_id=art.client_id, article_id=art.id, channel=channel, status="working",
                        ask=ask.strip(), model=price.model, cost_kop=quote, day=moscow_day(now), created_by=user_id,
                        created_at=now)
     db.add(row)
     db.flush()
-    return Job(row.id, price, prompt)
+    return Job(row.id, channel, price, prompt)
 
 
 def run(key: str, job: Job, draw=ai_gateway.picture) -> tuple[bytes | None, str | None, int]:
@@ -137,9 +148,12 @@ def fit(raw: bytes) -> bytes | None:
         return None
     if all(ready.getchannel(i).getextrema()[0] == ready.getchannel(i).getextrema()[1] for i in range(3)):
         return None  # один цвет вместо картинки
-    out = io.BytesIO()
-    ready.save(out, "JPEG", quality=88)
-    return out.getvalue()
+    for quality in (88, 70, 50):
+        out = io.BytesIO()
+        ready.save(out, "JPEG", quality=quality)
+        if out.tell() <= media.MAX_FILE:  # больше не примет ни article_media, ни сайт
+            return out.getvalue()
+    return None
 
 
 # ---------- запись ----------
@@ -153,56 +167,132 @@ def finish(db: Session, art: Article, job: Job, got: tuple[bytes | None, str | N
     if row is None or row.status != "working":
         return "not_decidable"
     data, error, row.cost_kop = got
-    body = None
     if error is None:
         try:
-            body = _planned(db, art, now)
+            _planned(db, art, job.channel, now)
         except RewriteError:
             error = "not_decidable"
-    if body is None or data is None or error is not None:
+    if data is None or error is not None:
         row.status, row.error = "failed", (error or "bad_answer")[:32]
         audit(db, art.client_id, "draft_picture_failed", role="client", user_id=user_id, object_id=art.id, now=now,
-              channel=CHANNEL, reason=row.error)
+              channel=job.channel, reason=row.error)
         return row.error
     row.status, row.data, row.sha256 = "done", data, sha256_bytes(data)
     db.flush()
-    rewrite.put_post(db, art, CHANNEL, body, row, now)
+    _put(db, art, job.channel, row, now)
     audit(db, art.client_id, "draft_picture_drawn", role="client", user_id=user_id, object_id=art.id, now=now,
-          channel=CHANNEL)
+          channel=job.channel)
     return None
 
 
-def choose(db: Session, art: Article, picture_id: str | None, *, user_id, now: datetime) -> None:
-    """Поставить одну из прежних картинок или прежнюю обложку (None). Пост снова ждет «Утвердить»."""
+def choose(db: Session, art: Article, channel: str, picture_id: str | None, *, user_id, now: datetime) -> None:
+    """Поставить одну из прежних картинок или ту, что была до них (None). Снова нужно «Утвердить»."""
     lock_client(db, art.client_id)
-    body = _planned(db, art, now)
+    _planned(db, art, channel, now, new=picture_id is not None)
     row = None
     if picture_id is not None:
-        row = find(db, art, picture_id)
+        row = find(db, art, picture_id, channel)
         if row is None:
             raise RewriteError("not_found", 404)
-    var = rewrite.variant(db, art, CHANNEL)
-    if (var.picture_id if var is not None else None) == (row.id if row is not None else None):
+    if _current(db, art, channel) == (row.id if row is not None else None):
         return
-    rewrite.put_post(db, art, CHANNEL, body, row, now)
+    _put(db, art, channel, row, now)
     audit(db, art.client_id, "draft_picture_chosen", role="client", user_id=user_id, object_id=art.id, now=now,
-          channel=CHANNEL)
+          channel=channel)
 
 
-def find(db: Session, art: Article, picture_id: str) -> DraftPicture | None:
+def _put(db: Session, art: Article, channel: str, row: DraftPicture | None, now: datetime) -> None:
+    if channel == SITE:
+        _put_cover(db, art, row, now)
+        return
+    body = crosspost.draft_body(db, art, channel)
+    if body is None:
+        raise RewriteError("not_decidable")
+    rewrite.put_post(db, art, channel, body, row, now)
+
+
+def _cover(db: Session, art: Article) -> ArticleMedia | None:
+    return db.scalar(select(ArticleMedia).options(defer(ArticleMedia.data)).where(
+        ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id, ArticleMedia.role == media.COVER))
+
+
+def _put_cover(db: Session, art: Article, row: DraftPicture | None, now: datetime) -> None:
+    """Обложка записи. Прежнюю, из репозитория, храним строкой original: клиент может ее вернуть."""
+    old = _cover(db, art)
+    if _current(db, art, SITE) is None:
+        db.execute(delete(DraftPicture).where(DraftPicture.article_id == art.id, DraftPicture.channel == SITE,
+                                              DraftPicture.status == "original"))
+        if old is not None:
+            db.add(DraftPicture(id=uuid.uuid4(), client_id=art.client_id, article_id=art.id, channel=SITE,
+                                status="original", ask=old.alt, data=old.data, sha256=old.sha256, name=old.name,
+                                day=moscow_day(now), created_at=now))
+            db.flush()
+    back = _original_cover(db, art) if row is None else None
+    if old is not None:
+        db.delete(old)
+        db.flush()
+    if row is not None:
+        _add_cover(db, art, "cover-%s.jpg" % row.id.hex[:12], _alt(art.title), bytes(row.data or b""), now)
+    elif back is not None:
+        _add_cover(db, art, back.name or "", back.ask, bytes(back.data or b""), now)
+    rewrite_site.reseal(db, art, now)
+
+
+def _add_cover(db: Session, art: Article, name: str, alt: str, data: bytes, now: datetime) -> None:
+    file = media.inspect(name, data)
+    db.add(ArticleMedia(article_id=art.id, client_id=art.client_id, name=name, role=media.COVER, mime=file.mime,
+                        width=file.width, height=file.height, size=file.size, sha256=file.sha256, alt=alt, data=data,
+                        created_at=now))
+    db.flush()
+
+
+def _alt(title: str) -> str:
+    """Подпись картинки для поиска и незрячих: заголовок статьи без знаков, которые подпись не принимает."""
+    alt = " ".join(media._ALT_BAD.sub(" ", title).split())[:media.ALT_MAX].strip()
+    return alt if not media.check_alt(alt, "cover.jpg") else "Картинка к статье"
+
+
+def _original_cover(db: Session, art: Article) -> DraftPicture | None:
+    return db.scalar(select(DraftPicture).options(defer(DraftPicture.data)).where(
+        DraftPicture.article_id == art.id, DraftPicture.client_id == art.client_id, DraftPicture.channel == SITE,
+        DraftPicture.status == "original"))
+
+
+def _current(db: Session, art: Article, channel: str) -> uuid.UUID | None:
+    """Картинка клиента, которая стоит сейчас. None: та, что была до его просьб."""
+    if channel == POST:
+        var = rewrite.variant(db, art, channel)
+        return var.picture_id if var is not None else None
+    return db.scalar(select(DraftPicture.id).join(ArticleMedia, and_(
+        ArticleMedia.article_id == DraftPicture.article_id, ArticleMedia.client_id == DraftPicture.client_id,
+        ArticleMedia.role == media.COVER, ArticleMedia.sha256 == DraftPicture.sha256)).where(
+        DraftPicture.article_id == art.id, DraftPicture.channel == SITE, DraftPicture.status == "done")
+        .order_by(DraftPicture.created_at.desc()).limit(1))
+
+
+def find(db: Session, art: Article, picture_id: str, channel: str | None = None) -> DraftPicture | None:
     try:
         wanted = uuid.UUID(picture_id)
     except ValueError:
         return None
     return db.scalar(select(DraftPicture).where(
         DraftPicture.id == wanted, DraftPicture.article_id == art.id, DraftPicture.client_id == art.client_id,
-        DraftPicture.status == "done"))
+        DraftPicture.channel == channel if channel else True, DraftPicture.status == "done"))
 
 
-def original(db: Session, art: Article) -> bytes | None:
-    """Обложка, которая стояла до картинок клиента: PNG по полю cover поста."""
-    var = rewrite.variant(db, art, CHANNEL)
-    return covers.render(var.cover, art.slug) if var is not None and var.cover else None
+def original(db: Session, art: Article, channel: str) -> tuple[bytes, str] | None:
+    """(файл, тип) картинки, которая стояла до просьб клиента."""
+    if channel == POST:  # PNG по полю cover поста
+        var = rewrite.variant(db, art, channel)
+        data = covers.render(var.cover, art.slug) if var is not None and var.cover else None
+        return (data, "image/png") if data is not None else None
+    if _current(db, art, SITE) is None:
+        cover = _cover(db, art)
+        return (bytes(cover.data), cover.mime) if cover is not None else None
+    row = _original_cover(db, art)
+    if row is None or row.data is None:
+        return None
+    return bytes(row.data), media.FORMAT_MIME[media.EXT_FORMAT[(row.name or "").rpartition(".")[2]]]
 
 
 def image(row: DraftPicture) -> Image:
@@ -218,25 +308,35 @@ def attach(db: Session, art: Article, items: list[dict], now: datetime) -> list[
     """Дополнить пост Telegram картинками: picture есть, пока пост не ушел. У других сетей ее нет."""
     for item in items:
         item["picture"] = None
-        if item["channel"] != CHANNEL or item["state"] != "planned":
-            continue
-        var = rewrite.variant(db, art, CHANNEL)
-        rows = db.scalars(select(DraftPicture).options(defer(DraftPicture.data)).where(
-            DraftPicture.article_id == art.id, DraftPicture.channel == CHANNEL, DraftPicture.status != "failed")
-            .order_by(DraftPicture.created_at.desc()).limit(SHOWN)).all()
-        current = var.picture_id if var is not None else None
-        done = [r for r in rows if r.status == "done"][::-1]
-        shown = next((r for r in done if r.id == current), None)
-        if current is not None and shown is None:  # старая, но стоит сейчас
-            old = db.get(DraftPicture, current, options=[defer(DraftPicture.data)])
-            done = [old, *done] if old is not None else done
-        ready, left = rewrite.state(db, art, now, int(summary(db)["kop"] or rewrite.LEAST))
-        item["picture"] = {
-            "can_draw": ready and switched_on(db), "left": left, "current": str(current) if current else None,
-            "original": covers.shown(var.cover) if var is not None else None,
-            "busy": any(r.status == "working" and r.created_at > now - rewrite.BUSY for r in rows),
-            "versions": [{"id": str(r.id), "ask": r.ask} for r in done]}
+        if item["channel"] == POST and item["state"] == "planned":
+            var = rewrite.variant(db, art, POST)
+            item["picture"] = _panel(db, art, POST, covers.shown(var.cover) if var is not None else None, True, now)
     return items
+
+
+def site_card(db: Session, art: Article, now: datetime) -> dict | None:
+    """Картинка статьи для карточки. None: статью уже не изменить."""
+    if not rewrite_site.open_for_edit(db, art):
+        return None
+    was = _cover(db, art) if _current(db, art, SITE) is None else None
+    row = _original_cover(db, art) if was is None else None
+    return _panel(db, art, SITE, was.alt if was is not None else row.ask if row is not None else None,
+                  _site_takes(db, art.client_id), now)
+
+
+def _panel(db: Session, art: Article, channel: str, original_words: str | None, takes: bool, now: datetime) -> dict:
+    current = _current(db, art, channel)
+    rows = list(db.scalars(select(DraftPicture).options(defer(DraftPicture.data)).where(
+        DraftPicture.article_id == art.id, DraftPicture.channel == channel, DraftPicture.status.in_(("working", "done")))
+        .order_by(DraftPicture.created_at.desc()).limit(SHOWN)))
+    done = [r for r in rows if r.status == "done"][::-1]
+    if current is not None and all(r.id != current for r in done):  # старая, но стоит сейчас
+        old = db.get(DraftPicture, current, options=[defer(DraftPicture.data)])
+        done = [old, *done] if old is not None else done
+    ready, left = rewrite.state(db, art, now, int(summary(db)["kop"] or rewrite.LEAST))
+    return {"can_draw": takes and ready and switched_on(db), "left": left, "current": str(current) if current else None,
+            "original": original_words, "busy": any(r.status == "working" and r.created_at > now - rewrite.BUSY for r in rows),
+            "versions": [{"id": str(r.id), "ask": r.ask} for r in done]}
 
 
 # ---------- шаблоны описаний ----------

@@ -1,5 +1,6 @@
 """Картинка поста по описанию клиента (publishing/pictures.py): пределы, согласие, отправка, шаблоны. Без сети."""
 import base64
+import dataclasses
 import hashlib
 import io
 import json
@@ -14,11 +15,25 @@ from test_client_invites import boss, box  # noqa: F401
 from test_draft_rewrite import HEADERS, KEY, Chat, approve, sample, var_of, world  # noqa: F401
 from test_draft_rewrite import ask as rewrite_ask
 from test_publisher import T0
+from test_rewrite_site import MD, SHORT, file
 
 from echo_api import admin_routes, ai_gateway, articles_routes
 from echo_api.main import app
-from echo_api.models import AppUser, Client, DraftPicture, DraftVersion, PictureTemplate, PlatformSetting, now
-from echo_api.publishing import content, covers, crosspost, pictures, rewrite
+from echo_api.models import (
+    AppUser,
+    Article,
+    ArticleMedia,
+    Client,
+    DraftPicture,
+    DraftVersion,
+    PictureTemplate,
+    PlatformSetting,
+    Publication,
+    Site,
+    WpCredential,
+    now,
+)
+from echo_api.publishing import content, covers, crosspost, pictures, publisher, rewrite, service_publication
 from echo_api.publishing.marker import post_sha, sha256_text
 
 PRICE = ai_gateway.Price("google/gemini-2.5-flash-image", 0.00004, 0.0033)
@@ -122,7 +137,7 @@ def test_previous_picture_and_the_cover_can_be_returned(post, db):
 def test_other_networks_and_strangers_have_no_picture(post, db):
     web, _, aid = post
     draw = Draw()
-    for channel in ("vk", "threads", "site", "dzen"):
+    for channel in ("vk", "threads", "dzen"):
         assert ask(web, aid, draw, channel=channel).status_code == 404
         path = f"{URL}/{aid}/announcements/{channel}/picture"
         assert web.put(path, json={"id": None}, headers=HEADERS).status_code == 404
@@ -410,3 +425,165 @@ def test_original_cover_is_shown(post, db):
     db.commit()
     got = web.get(f"{URL}/{aid}/pictures/original")
     assert got.headers["content-type"] == "image/png" and shown(web, aid)[0]["picture"]["original"]
+
+
+# ---------- картинка самой статьи ----------
+
+
+@pytest.fixture
+def page(post, db):
+    """Статья с текстом на сайте WordPress: такую картинку площадка примет."""
+    web, client, aid = post
+    db.execute(update(Site).where(Site.client_id == client.id).values(engine="wordpress"))
+    db.add(WpCredential(client_id=client.id, site_url="https://kuhni.ru", username="echo", app_password_enc=b"x",
+                        status="active"))
+    content.import_article(db, client.id, file(), now=T0)
+    db.commit()
+    return web, client, aid
+
+
+def card(web, aid):
+    return web.get(f"{URL}/{aid}").json()
+
+
+def put_site(web, aid, picture_id):
+    return web.put(f"{URL}/{aid}/announcements/site/picture", json={"id": picture_id}, headers=HEADERS)
+
+
+def covers_of(db, aid):
+    db.expire_all()
+    return db.scalars(select(ArticleMedia).where(ArticleMedia.article_id == aid, ArticleMedia.role == "cover")).all()
+
+
+def test_article_picture_becomes_the_cover_and_waits_for_the_client(page, db):
+    web, client, aid = page
+    before = card(web, aid)
+    assert before["site_picture"] == {"can_draw": True, "left": 30, "current": None, "original": None, "busy": False,
+                                      "versions": []} and before["cover"] is None
+    db.execute(update(Article).values(status="approved", approved_sha256=Article.content_sha256))
+    db.commit()
+    got = ask(web, aid, Draw(), "Светлая кухня", "site")
+    assert got.status_code == 200, got.text
+    a, [row], [cover] = got.json(), rows(db, "done"), covers_of(db, aid)
+    assert (cover.sha256, cover.data, cover.alt) == (row.sha256, row.data, "Как выбрать кухню")
+    assert a["cover"]["name"] == cover.name and a["blocks"] == before["blocks"] and a["title"] == before["title"]
+    assert a["status"] == "in_review" and a["content_sha256"] != before["content_sha256"]
+    assert a["site_draft"]["edited"] and not a["site_draft"]["approved"]
+    assert a["site_picture"]["current"] == str(row.id) and a["site_picture"]["left"] == 29
+    assert a["announcements"][0]["picture"]["versions"] == [] and not a["announcements"][0]["draft"]["edited"]
+    art = db.get(Article, aid)
+    [image] = publisher.Publisher._images(db, art)
+    assert (image.role, image.data) == ("cover", row.data) and publisher.Publisher._markdown(art, (image,))[1] is False
+    # система такую версию сама не примет, а файл из репозитория ее не затрет
+    assert db.scalar(select(Article.id).where(service_publication.acceptable())) is None
+    content.import_article(db, client.id, file(), now=T0)
+    db.commit()
+    assert [c.sha256 for c in covers_of(db, aid)] == [row.sha256]
+    r = web.post(f"{URL}/{aid}/decision", json={"decision": "approve", "content_sha256": a["content_sha256"]},
+                 headers=HEADERS)
+    assert r.status_code == 200 and r.json()["site_draft"]["approved"] is True
+    # новый текст: картинка на месте, но версия другая и снова ждет
+    assert rewrite_ask(web, aid, Chat(SHORT), "Короче", "site").status_code == 200
+    after = card(web, aid)
+    assert after["site_picture"]["current"] == str(row.id) and after["status"] == "in_review"
+    assert after["content_sha256"] != a["content_sha256"]
+
+
+def test_first_cover_of_the_article_can_be_returned(page, db):
+    web, client, aid = page
+    first = drawing("PNG", (800, 600), "green")
+    was = content.ImportedMedia(name="plan.png", role="cover", alt="План кухни", mime="image/png", width=800, height=600,
+                                size=len(first), sha256=hashlib.sha256(first).hexdigest(), data=first)
+    item = dataclasses.replace(file(MD + "\n\nНовое."), media=(was,))
+    content.import_article(db, client.id, item, now=T0)
+    db.commit()
+    assert card(web, aid)["site_picture"]["original"] == "План кухни"
+    sha = card(web, aid)["content_sha256"]
+    ask(web, aid, Draw(), channel="site")
+    ask(web, aid, Draw(drawing(color="blue")), channel="site")
+    one, two = rows(db, "done")
+    c = card(web, aid)["site_picture"]
+    assert (c["original"], c["current"], len(c["versions"]), c["left"]) == ("План кухни", str(two.id), 2, 28)
+    path = f"{URL}/{aid}/pictures/original"
+    got = web.get(path + "?channel=site")
+    assert (got.content, got.headers["content-type"]) == (first, "image/png") and web.get(path).status_code == 404
+    seen = set()
+    for picture_id, data in ((str(one.id), one.data), (None, first), (str(two.id), two.data), (None, first)):
+        r = put_site(web, aid, picture_id)
+        assert r.status_code == 200 and r.json()["site_picture"]["current"] == picture_id
+        [cover] = covers_of(db, aid)
+        assert cover.data == data
+        seen.add(r.json()["content_sha256"])
+    assert (cover.name, cover.alt, cover.mime) == ("plan.png", "План кухни", "image/png")
+    assert len(seen) == 3 and sha not in seen and web.get(path + "?channel=site").content == first
+    assert len(rows(db, "original")) == 1
+
+
+def test_article_without_a_cover_goes_back_to_none(page, db):
+    web, _, aid = page
+    ask(web, aid, Draw(), channel="site")
+    assert put_site(web, aid, None).json()["cover"] is None
+    assert covers_of(db, aid) == [] and web.get(f"{URL}/{aid}/pictures/original?channel=site").status_code == 404
+
+
+def test_only_a_site_that_takes_pictures(page, db):
+    """Площадка картинку не примет: рисовать нельзя, а убрать прежнюю можно, иначе статья не выйдет."""
+    web, client, aid = page
+    ask(web, aid, Draw(), channel="site")
+    [row] = rows(db, "done")
+    db.execute(update(WpCredential).values(status="needs_action"))
+    db.commit()
+    draw = Draw()
+    assert card(web, aid)["site_picture"]["can_draw"] is False
+    assert ask(web, aid, draw, channel="site").json() == {"error": "not_decidable"} and draw.asked == []
+    assert put_site(web, aid, None).status_code == 200 and covers_of(db, aid) == []
+    assert put_site(web, aid, str(row.id)).json() == {"error": "not_decidable"}
+
+
+def test_site_and_post_pictures_do_not_mix(page, db):
+    web, _, aid = page
+    ask(web, aid, Draw(), channel="tg")
+    [row] = rows(db, "done")
+    assert put_site(web, aid, str(row.id)).status_code == 404 and covers_of(db, aid) == []
+    ask(web, aid, Draw(drawing(color="blue")), channel="site")
+    assert choose(web, aid, str(rows(db, "done")[1].id)).status_code == 404
+    assert var_of(db, aid).picture_id == row.id
+
+
+def test_article_that_left_keeps_its_cover(page, db):
+    web, _, aid = page
+
+    class Slow(Draw):
+        def __call__(self, *a):
+            db.execute(update(Publication).where(Publication.channel == "site").values(status="published"))
+            db.commit()
+            return super().__call__(*a)
+    assert ask(web, aid, Slow(), channel="site").json() == {"error": "not_decidable"}
+    assert covers_of(db, aid) == [] and rows(db)[0].cost_kop == 420
+    assert card(web, aid)["site_picture"] is None and put_site(web, aid, None).status_code == 409
+
+
+def test_article_waits_while_its_picture_is_drawn(page, db):
+    web, client, aid = page
+    db.add(DraftPicture(client_id=client.id, article_id=aid, channel="site", status="working", day=now().date(),
+                        created_at=now()))
+    db.commit()
+    busy = select(Article.id).where(Article.id == aid, crosspost.rewriting(Article.id, "site", now()))
+    assert db.scalar(busy) == aid and card(web, aid)["site_picture"]["busy"] is True
+
+
+@pytest.mark.parametrize("title,alt", [("Как выбрать <b>кухню</b> [2026]", "Как выбрать b кухню /b 2026"),
+                                       ("Б" * 300, "Б" * 200), ("ИИ", "Картинка к статье")])
+def test_alt_of_the_article_picture(title, alt):
+    assert pictures._alt(title) == alt
+
+
+def test_heavy_picture_is_pressed_to_the_limit(monkeypatch):
+    noise = Picture.effect_noise((1280, 720), 200).convert("RGB")
+    out = io.BytesIO()
+    noise.save(out, "PNG")
+    top = len(pictures.fit(out.getvalue()))
+    monkeypatch.setattr(pictures.media, "MAX_FILE", top - 1)
+    assert 0 < len(pictures.fit(out.getvalue())) < top
+    monkeypatch.setattr(pictures.media, "MAX_FILE", 1000)
+    assert pictures.fit(out.getvalue()) is None

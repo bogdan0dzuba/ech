@@ -1596,17 +1596,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const declinedAnnouncements = new Set<string>();
   type DemoDraft = { list: { id: string; ask: string; extra: string }[]; at: number; approved: boolean };
   const demoDrafts = new Map<string, DemoDraft>(); // версии черновика: ключ «статья/канал»
-  const demoPictures = new Map<string, { list: { id: string; ask: string }[]; current: string | null }>(); // картинки поста по статье
+  const demoPictures = new Map<string, { list: { id: string; ask: string }[]; current: string | null }>(); // картинки: ключ «статья/канал»
   const demoTemplates: import("./types").PictureTemplate[] = [{ id: "t1", name: "Светлый фон, один предмет", text: "Один предмет крупно на светлом фоне, без людей" }];
   const demoLeft = () => 30 - [...demoDrafts.values()].reduce((n, x) => n + x.list.length - 1, 0) - [...demoPictures.values()].reduce((n, x) => n + x.list.length, 0);
-  const demoPicture = (id: string): import("./types").PostPictures => ({ can_draw: true, left: demoLeft(), current: demoPictures.get(id)?.current ?? null, original: "Расчет воздухообмена", busy: false, versions: demoPictures.get(id)?.list ?? [] });
-  /** Картинка поста сменилась: пост снова ждет «Утвердить». */
-  const demoRepaint = (a: import("./types").ArticleDetail, current: string | null) => {
-    const p = demoPictures.get(a.id);
+  const demoPicture = (key: string, original: string | null): import("./types").PostPictures => ({ can_draw: true, left: demoLeft(), current: demoPictures.get(key)?.current ?? null, original, busy: false, versions: demoPictures.get(key)?.list ?? [] });
+  /** Картинка сменилась: пост или статья снова ждет «Утвердить». */
+  const demoRepaint = (a: import("./types").ArticleDetail, channel: string, current: string | null) => {
+    const key = `${a.id}/${channel}`, p = demoPictures.get(key);
     if (p) p.current = current;
-    const key = `${a.id}/tg`;
-    demoDrafts.set(key, { ...(demoDrafts.get(key) ?? { list: [{ id: "v0", ask: "", extra: "" }], at: 0 }), approved: false });
-    return withAnnouncements(a);
+    const dr = demoDrafts.get(key) ?? { list: [{ id: "v0", ask: "", extra: "" }], at: 0, approved: false };
+    return demoShow(a, channel, dr, dr.at);
   };
   const demoDraft = (id: string, channel: string): import("./types").PostDraft => {
     const dr = demoDrafts.get(`${id}/${channel}`);
@@ -1617,7 +1616,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
     const open = ["in_review", "approved", "scheduled"].includes(a.status);
     const extra = demoDrafts.get(`${a.id}/site`);
-    const card = { ...a, picture_templates: [...demoTemplates], blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra && a.status !== "in_review" } : null };
+    const card = { ...a, picture_templates: [...demoTemplates], blocks: extra?.at ? [{ type: "p" as const, text: extra.list[extra.at].extra.trim() }, ...a.blocks] : a.blocks, site_draft: open ? { ...demoDraft(a.id, "site"), approved: !!extra && a.status !== "in_review" } : null, site_picture: open ? demoPicture(`${a.id}/site`, a.cover?.alt ?? null) : null };
     if (declinedAnnouncements.has(a.id)) return { ...card, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
     const all = params.get("mock_posts") === "all"; // все сети сразу: вкладки каналов в карточке статьи
     if (!open || !(telegramStates.get(telegramKey())?.autopost || params.get("mock_posts") === "1" || all)) return { ...card, announcements: [] };
@@ -1627,7 +1626,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const tg = channel === "tg", dr = demoDrafts.get(`${a.id}/${channel}`), link = tg ? "[Читать статью]({{article_url}})" : "Читать статью: {{article_url}}";
       const lead = tg ? `**${a.title}**` : channel === "vk" ? "Мы начинаем с одного вопроса: сколько воздуха нужно на самом деле" : "На складе душно? Проверьте расчет, а не мощность";
       const text = `${lead}\n\n${dr?.list[dr.at].extra ?? ""}Разбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.${tg ? "\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета" : ""}`;
-      return { channel, state: "planned" as const, body: [text, tg ? call.text : "", link].filter(Boolean).join("\n\n"), url: null, waits_channel: false, to_dzen: all && tg, call: tg ? call : { text: "", fits: true, common: "", last: "" }, draft: demoDraft(a.id, channel), picture: tg ? demoPicture(a.id) : null, cover: tg && !demoPictures.get(a.id)?.current ? "Расчет воздухообмена" : null };
+      return { channel, state: "planned" as const, body: [text, tg ? call.text : "", link].filter(Boolean).join("\n\n"), url: null, waits_channel: false, to_dzen: all && tg, call: tg ? call : { text: "", fits: true, common: "", last: "" }, draft: demoDraft(a.id, channel), picture: tg ? demoPicture(`${a.id}/tg`, "Расчет воздухообмена") : null, cover: tg && !demoPictures.get(`${a.id}/tg`)?.current ? "Расчет воздухообмена" : null };
     }) };
   };
   const demoDraftArticle = async (id: string, channel: string) => {
@@ -4225,37 +4224,37 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoDrafts.set(key, { ...dr, approved: on });
       return withAnnouncements(a);
     },
-    async drawPicture(id, ask) { // демо не рисует: цвет картинки зависит от описания
-      const a = await demoDraftArticle(id, "tg");
+    async drawPicture(id, channel, ask) { // демо не рисует: цвет картинки зависит от описания
+      const a = await demoDraftArticle(id, channel);
       if (/\d{6}|@/.test(ask)) throw new ApiRequestError("ask_personal", 400);
-      const p = demoPictures.get(id) ?? { list: [], current: null };
+      const key = `${id}/${channel}`, p = demoPictures.get(key) ?? { list: [], current: null };
       const made = `p${p.list.length + 1}`;
       p.list = [...p.list, { id: made, ask }];
-      demoPictures.set(id, p);
-      return demoRepaint(a, made);
+      demoPictures.set(key, p);
+      return demoRepaint(a, channel, made);
     },
-    async setPicture(id, picture) {
-      const a = await demoDraftArticle(id, "tg");
-      if (picture !== null && !demoPictures.get(id)?.list.some((x) => x.id === picture)) throw new ApiRequestError("not_found", 404);
-      return demoRepaint(a, picture);
+    async setPicture(id, channel, picture) {
+      const a = await demoDraftArticle(id, channel);
+      if (picture !== null && !demoPictures.get(`${id}/${channel}`)?.list.some((x) => x.id === picture)) throw new ApiRequestError("not_found", 404);
+      return demoRepaint(a, channel, picture);
     },
-    async getPostPicture(id, picture) {
+    async getPostPicture(id, channel, picture) {
       need();
       await delay(100);
-      const n = picture === "original" ? 0 : demoPictures.get(id)?.list.findIndex((x) => x.id === picture) ?? -1;
+      const n = picture === "original" ? 0 : demoPictures.get(`${id}/${channel}`)?.list.findIndex((x) => x.id === picture) ?? -1;
       if (n < 0) throw new ApiRequestError("not_found", 404);
       const fill = picture === "original" ? "#12355b" : ["#ffd9c7", "#cfe6d8", "#dcd6f3"][n % 3];
       return new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="${fill}"/><circle cx="640" cy="360" r="220" fill="#2451dc"/></svg>`], { type: "image/svg+xml" });
     },
     async savePictureTemplate(id, { name, text }) {
-      const a = await demoDraftArticle(id, "tg");
+      const a = await demoDraftArticle(id, "site");
       if (!name.trim()) throw new ApiRequestError("template_name", 400);
       const old = demoTemplates.find((t) => t.name === name.trim());
       if (old) old.text = text; else demoTemplates.push({ id: `t${demoTemplates.length + 1}-${Date.now()}`, name: name.trim(), text });
       return withAnnouncements(a);
     },
     async deletePictureTemplate(id, template) {
-      const a = await demoDraftArticle(id, "tg");
+      const a = await demoDraftArticle(id, "site");
       const at = demoTemplates.findIndex((t) => t.id === template);
       if (at >= 0) demoTemplates.splice(at, 1);
       return withAnnouncements(a);

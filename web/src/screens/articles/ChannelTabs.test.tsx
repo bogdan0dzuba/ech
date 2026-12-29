@@ -71,7 +71,7 @@ describe("каналы статьи", () => {
     expect(within(site).getAllByRole("button", { name: "Утвердить" })).toHaveLength(1);
     expect((await open(/^Telegram/)).textContent).not.toMatch(REWRITTEN);
     await userEvent.click(within(await open(/^Сайт/)).getByRole("button", { name: "Утвердить" }));
-    await within(site).findByText(/Текст утвержден, статья выйдет сама/, {}, { timeout: 3000 });
+    await within(site).findByText(/Статья утверждена и выйдет сама/, {}, { timeout: 3000 });
     expect(decide).toHaveBeenCalledWith("a1", { decision: "approve", content_sha256: "demo-a1-site-1" });
     expect((await tab(/^Сайт/)).textContent).toBe("Сайт");
   });

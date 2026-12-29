@@ -2206,7 +2206,7 @@ class DraftVersion(Base):
 
 
 class DraftPicture(Base):
-    """Картинка поста по описанию клиента (publishing/pictures.py). Деньги и дни как у draft_version: предел общий."""
+    """Картинка поста или статьи по описанию клиента; original: прежняя обложка статьи (publishing/pictures.py). Деньги и дни как у draft_version: предел общий."""
 
     __tablename__ = "draft_picture"
     __table_args__ = (
@@ -2215,8 +2215,8 @@ class DraftPicture(Base):
         Index("ix_draft_picture_post", "article_id", "channel", "created_at"),
         Index("ix_draft_picture_month", "client_id", "day"),
         Index("ix_draft_picture_working", "created_at", postgresql_where=text("status = 'working'")),
-        CheckConstraint("status IN ('working', 'done', 'failed')", name="ck_draft_picture_status"),
-        CheckConstraint("(data IS NOT NULL) = (status = 'done') AND (sha256 IS NOT NULL) = (status = 'done')",
+        CheckConstraint("status IN ('working', 'done', 'failed', 'original')", name="ck_draft_picture_status"),
+        CheckConstraint("(data IS NOT NULL) = (status IN ('done', 'original')) AND (sha256 IS NOT NULL) = (status IN ('done', 'original'))",
                         name="ck_draft_picture_data"),
         CheckConstraint("cost_kop >= 0", name="ck_draft_picture_cost"),
     )
@@ -2227,6 +2227,7 @@ class DraftPicture(Base):
     status: Mapped[str] = mapped_column(String(8))
     ask: Mapped[str] = mapped_column(Text, default="")
     data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # JPEG 1280 на 720
+    name: Mapped[str | None] = mapped_column(String(70), nullable=True)  # original: имя файла обложки, подпись в ask
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(String(32), nullable=True)
     model: Mapped[str | None] = mapped_column(String(100), nullable=True)

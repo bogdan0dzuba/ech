@@ -13,15 +13,16 @@ import { ManualPublishing } from "./ManualPublishing";
 import { channelTab, editsDrafts, PostPanel } from "./articles/Announcements";
 import { ArticleImage } from "./articles/ArticleImage";
 import { DraftEdit, SITE_ERROR, useDraftAct } from "./articles/DraftEdit";
+import { drawsPicture, PostPicture } from "./articles/PostPicture";
 import { heldArticle } from "./articles/heldArticle";
 import { promotionHold } from "./home/PromotionHome";
 import { withContact } from "../ui/contact";
 import { ScrollTabs } from "../ui/ScrollTabs";
 
-function Body({ a }: { a: ArticleDetail }) {
+function Body({ a, cover }: { a: ArticleDetail; cover: boolean }) {
   return (
     <div className="article">
-      {a.cover && (
+      {cover && a.cover && (
         <figure className="article-cover" style={{ margin: "0 0 16px" }}>
           <ArticleImage id={a.id} name={a.cover.name} alt={a.cover.alt} width={a.cover.width} height={a.cover.height} />
           <figcaption className="small">Обложка записи: {a.cover.alt}</figcaption>
@@ -149,7 +150,7 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
 function SiteDraft({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
   const { busy, error, act } = useDraftAct(SITE_ERROR, onDone, onStale);
   const d = a.site_draft;
-  if (!d || (!d.can_rewrite && !d.versions.length)) return null;
+  if (!d || (!d.can_rewrite && !d.versions.length && !d.edited)) return null;
   return (
     <section className="card stack" aria-label="Текст на сайте">
       {error && <Banner kind="crit">{error}</Banner>}
@@ -196,6 +197,9 @@ export default function ArticleView() {
   // Все вкладки остаются на странице: недописанная просьба не пропадает при переходе в другой канал.
   const panel = (channel: string) => posts.length ? { role: "tabpanel", id: `ch-panel-${channel}`, "aria-labelledby": `ch-${channel}`, hidden: tab !== channel } : {};
   const reload = (text: string) => { setNoticeFor({ id, text }); setOverride(null); q.retry(); };
+  const siteGone = () => reload("Статья уже выходит или вышла. Мы обновили данные.");
+  // обложку показывает блок «Картинка», второй раз в тексте она не нужна
+  const picture = !saved && editsDrafts(me) && drawsPicture(a.site_picture) ? a.site_picture : null;
   return (
     <>
       <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}>{st !== AUTO_ACCEPT_BADGE && <Badge tone={st.tone}>{st.label}</Badge>}<span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target, a.waits_numbers, a.stopped) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
@@ -268,11 +272,12 @@ export default function ArticleView() {
       )}
       <div className="stack" {...panel("site")}>
         {a.client_comment && <Banner kind="info"><b>{decides(me) ? "Ваш комментарий" : "Комментарий клиента"}:</b> {a.client_comment}</Banner>}
+        {picture && <div className="card"><PostPicture key={`pic-${a.id}`} article={a} channel="site" p={picture} locked={false} onDone={setOverride} onStale={siteGone} /></div>}
         <section className="card">
           {isTeam(me) && <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>}
-          <Body a={a} />
+          <Body a={a} cover={!picture} />
         </section>
-        {!saved && editsDrafts(me) && <SiteDraft key={`site-${a.id}`} a={a} onDone={setOverride} onStale={() => reload("Статья уже выходит или вышла. Мы обновили данные.")} />}
+        {!saved && editsDrafts(me) && <SiteDraft key={`site-${a.id}`} a={a} onDone={setOverride} onStale={siteGone} />}
         {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} stopped={Boolean(a.stopped)} onPublished={q.retry} />}
         {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={reload} onHold={() => {
           setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });

@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { useApi } from "../../api/context";
-import type { Announcement, ArticleDetail } from "../../api/types";
+import type { ArticleDetail, PostPictures } from "../../api/types";
 import { Banner } from "../../ui/kit";
 import { ArticleImage } from "./ArticleImage";
 import { useDraftAct } from "./DraftEdit";
@@ -17,10 +17,13 @@ export const PICTURE_ERROR: Record<string, string> = {
   template_limit: "Сохранено 20 шаблонов, это предел. Удалите ненужный.",
 };
 
-/** Картинка поста: какая уйдет, нарисовать другую своими словами, вернуть прежнюю, сохранить описание шаблоном.
- * Новая картинка ждет «Утвердить» вместе с текстом поста. */
-export function PostPicture({ article, a, locked, onDone, onStale }: {
-  article: ArticleDetail; a: Announcement; locked: boolean; onDone: (a: ArticleDetail) => void; onStale: () => void;
+/** Есть ли что показать: рисовать можно или клиент уже рисовал. */
+export const drawsPicture = (p: PostPictures | null | undefined): p is PostPictures => !!p && (p.can_draw || p.versions.length > 0);
+
+/** Картинка поста или статьи (channel site): какая уйдет, нарисовать другую своими словами, вернуть прежнюю, сохранить
+ * описание шаблоном. Новая картинка ждет «Утвердить» вместе с текстом. */
+export function PostPicture({ article, channel, p, locked, onDone, onStale }: {
+  article: ArticleDetail; channel: string; p: PostPictures; locked: boolean; onDone: (a: ArticleDetail) => void; onStale: () => void;
 }) {
   const api = useApi();
   const id = useId();
@@ -28,31 +31,29 @@ export function PostPicture({ article, a, locked, onDone, onStale }: {
   const [ask, setAsk] = useState("");
   const [drawing, setDrawing] = useState(false);
   const [name, setName] = useState<string | null>(null);
-  const p = a.picture;
-  if (!p) return a.channel === "tg" || a.picture === undefined ? null : <p className="small muted">Картинку сеть возьмет со страницы статьи.</p>;
-  if (!p.can_draw && !p.versions.length && !p.original) return null;
+  const site = channel === "site";
   const list: (string | null)[] = [null, ...p.versions.map((v) => v.id)];
   const at = Math.max(0, list.indexOf(p.current));
   const shown = p.versions.find((v) => v.id === p.current);
   const wait = drawing || p.busy;
   const stop = busy || locked || wait;
   const templates = article.picture_templates ?? [];
-  const go = (step: number) => void act(() => api.setPicture(article.id, list[at + step]), "Показываем другую картинку");
+  const go = (step: number) => void act(() => api.setPicture(article.id, channel, list[at + step]), "Показываем другую картинку");
   async function draw() {
     setDrawing(true);
-    await act(() => api.drawPicture(article.id, ask.trim()), "Готово, посмотрите картинку");
+    await act(() => api.drawPicture(article.id, channel, ask.trim()), "Готово, посмотрите картинку");
     setDrawing(false);
   }
   async function save() {
     if (await act(() => api.savePictureTemplate(article.id, { name: name ?? "", text: ask.trim() }), "Шаблон сохранен")) setName(null);
   }
   return (
-    <section className="stack" aria-labelledby={`${id}-h`} data-picture={a.channel}>
+    <section className="stack" aria-labelledby={`${id}-h`} data-picture={channel}>
       <h3 id={`${id}-h`}>Картинка</h3>
       <div style={{ maxWidth: 520 }}>
-        {shown ? <ArticleImage key={shown.id} post id={article.id} name={shown.id} alt={`Картинка по описанию: ${shown.ask}`} width={1280} height={720} />
-          : p.original ? <ArticleImage key="original" post id={article.id} name="original" alt={`Обложка со словами: ${p.original}`} width={1280} height={720} />
-            : <p className="small muted">Своей картинки у поста нет.</p>}
+        {shown ? <ArticleImage key={shown.id} post={channel} id={article.id} name={shown.id} alt={`Картинка по описанию: ${shown.ask}`} width={1280} height={720} />
+          : p.original ? <ArticleImage key="original" post={channel} id={article.id} name="original" alt={site ? p.original : `Обложка со словами: ${p.original}`} width={1280} height={720} />
+            : <p className="small muted">{site ? "Картинки у статьи пока нет." : "Своей картинки у поста нет."}</p>}
       </div>
       {list.length > 1 && (
         <div className="row">
@@ -61,6 +62,7 @@ export function PostPicture({ article, a, locked, onDone, onStale }: {
           <button type="button" className="btn sm" disabled={stop || at === list.length - 1} aria-label="Следующая картинка" onClick={() => go(1)}>→</button>
         </div>
       )}
+      {site && <p className="small muted">Ее увидят на странице статьи и в карточке ссылки во ВКонтакте и Threads.</p>}
       {shown && <p className="small muted" style={{ overflowWrap: "anywhere" }}>Описание: «{shown.ask}»</p>}
       {error && <Banner kind="crit">{error}</Banner>}
       {p.can_draw && (p.left === 0 ? <p className="small muted">Просьбы на этот месяц закончились. Новые появятся первого числа.</p> : (

@@ -4726,10 +4726,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     rewriteDraft: (id: string, channel: string, ask: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/rewrite`, { ask }),
     setDraftVersion: (id: string, channel: string, version: string) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/version`, { id: version }),
     approveDraft: (id: string, channel: string, body: { sha: string; on: boolean }) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/approve`, body),
-    drawPicture: (id: string, ask: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/tg/picture`, { ask }),
-    setPicture: (id: string, picture: string | null) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/tg/picture`, { id: picture }),
-    getPostPicture: async (id: string, picture: string) => {
-      const res = await raw("GET", `/api/articles/${encodeURIComponent(id)}/pictures/${encodeURIComponent(picture)}`);
+    drawPicture: (id: string, channel: string, ask: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/picture`, { ask }),
+    setPicture: (id: string, channel: string, picture: string | null) => must<ArticleDetail>("PUT", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/picture`, { id: picture }),
+    getPostPicture: async (id: string, channel: string, picture: string) => {
+      const res = await raw("GET", `/api/articles/${encodeURIComponent(id)}/pictures/${encodeURIComponent(picture)}?channel=${encodeURIComponent(channel)}`);
       return res.blob();
     },
     savePictureTemplate: (id: string, body: { name: string; text: string }) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/picture-templates`, body),

@@ -91,7 +91,28 @@ describe("картинка поста по описанию", () => {
   it("у ВКонтакте своей картинки нет, и об этом сказано", async () => {
     setup({ channel: "vk" });
     const panel = await screen.findByRole("tabpanel");
-    expect(within(panel).getByText("Картинку сеть возьмет со страницы статьи.")).toBeTruthy();
+    expect(within(panel).getByText("Картинку сеть возьмет со страницы статьи. Поменять ее можно во вкладке «Сайт».")).toBeTruthy();
     expect(within(panel).queryByLabelText("Что нарисовать")).toBeNull();
+  });
+
+  it("картинка статьи: ставится во вкладке «Сайт», статья ждет «Утвердить», пост Telegram прежний", async () => {
+    setup({ channel: "site" });
+    const el = await block();
+    expect(within(el).getByText(/в карточке ссылки во ВКонтакте и Threads/)).toBeTruthy();
+    await draw(el, "Чертеж склада");
+    expect(await within(el).findByAltText("Картинка по описанию: Чертеж склада", {}, { timeout: 3000 })).toBeTruthy();
+    expect(screen.getByText(/Статью меняли. Без «Утвердить» она не выйдет/)).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Сайт/ }).textContent).toContain("ждет «Утвердить»");
+    expect(screen.getByRole("tab", { name: /Telegram/ }).textContent).not.toContain("ждет");
+    expect(screen.queryByText(/^Обложка записи/)).toBeNull();
+  });
+
+  it("площадка картинок не принимает: блока нет, соседним сетям «Сайт» не советуем", async () => {
+    const off = (a: ArticleDetail): ArticleDetail => ({ ...a, site_picture: a.site_picture && { ...a.site_picture, can_draw: false } });
+    setup({ channel: "site", wrap: (api) => ({ getArticle: async (id) => off(await api.getArticle(id)) }) });
+    await screen.findByRole("tab", { name: /Сайт/ });
+    expect(screen.queryByRole("region", { name: "Картинка" })).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "ВКонтакте" }));
+    expect(screen.getByText("Картинку сеть возьмет со страницы статьи.")).toBeTruthy();
   });
 });

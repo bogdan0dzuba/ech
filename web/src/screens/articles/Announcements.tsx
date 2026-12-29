@@ -8,7 +8,7 @@ import { Badge, Banner, type Tone } from "../../ui/kit";
 import { CHANNEL } from "../PublishingCard";
 import { DraftEdit, useDraftAct } from "./DraftEdit";
 import { PostCall } from "./PostCall";
-import { PostPicture } from "./PostPicture";
+import { drawsPicture, PostPicture } from "./PostPicture";
 
 const nameOf = (channel: string) => CHANNEL[channel] ?? channel;
 
@@ -81,7 +81,8 @@ export function PostPanel({ article, a, onDone, onStale }: { article: ArticleDet
       {a.to_dzen && a.state === "planned" && <p className="small muted">Дзен повторит этот пост вместе с призывом. Изменится пост, изменится и текст в Дзене.</p>}
       {error && <Banner kind="crit">{error}</Banner>}
       {mayEdit && !confirm && a.draft && a.state === "planned" && <DraftEdit articleId={article.id} channel={a.channel} d={a.draft} busy={busy} act={act} />}
-      {mayEdit && !confirm && a.state === "planned" && <PostPicture key={a.channel} article={article} a={a} locked={busy} onDone={onDone} onStale={onStale} />}
+      {mayEdit && !confirm && a.state === "planned" && a.channel !== "tg" && a.picture === null && <p className="small muted">Картинку сеть возьмет со страницы статьи.{drawsPicture(article.site_picture) ? " Поменять ее можно во вкладке «Сайт»." : ""}</p>}
+      {mayEdit && !confirm && a.picture && (a.picture.original || drawsPicture(a.picture)) && <PostPicture article={article} channel={a.channel} p={a.picture} locked={busy} onDone={onDone} onStale={onStale} />}
       {mayEdit && !confirm && <PostCall article={article} a={a} busy={busy} act={act} />}
       {a.state === "planned" && mayEdit && (confirm ? (
         <>

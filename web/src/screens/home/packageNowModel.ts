@@ -1,6 +1,6 @@
 import type { HomeResults, PackageView, PublishConnection, PublishingState } from "../../api/types";
 import { fmtDate, plural } from "../../ui/kit";
-import { NUMBERS_WAIT_NOTE } from "../../ui/status";
+import { NUMBERS_WAIT_NOTE, RELEASE_STOP_NOTE } from "../../ui/status";
 import { awaitsText, PACKAGE_REASON_TEXT } from "../packageText";
 
 /**
@@ -160,10 +160,12 @@ export function nextFact(planned: HomeResults["planned"] | null, today: string, 
   // очередь сервера отсортирована по дате выхода, статьи без даты в конце: берем самую раннюю по дате среди показанных
   const dated = planned.queue.filter((q) => q.state === "scheduled" && q.after).sort((a, b) => (a.after as string).localeCompare(b.after as string));
   const first = dated[0];
+  const held = planned.queue.find((q) => q.stopped)?.stopped;
+  if (held && held !== "merge") return { id: "next", label, value: "Сейчас не выходит", muted: true, note: join(RELEASE_STOP_NOTE[held], caveat) };
   const waits = planned.queue.find((q) => q.waits_numbers);
   if (waits) return { id: "next", label, value: "Ждем числа сайта", note: join(`${waits.title}.`, NUMBERS_WAIT_NOTE, caveat) };
   if (first && first.after) {
-    return { id: "next", label, value: first.after <= today ? "В ближайшее время" : ddmm(first.after), note: caveat ? `${first.title}. ${caveat}` : first.title };
+    return { id: "next", label, value: first.after <= today ? "В ближайшее время" : ddmm(first.after), note: held ? join(`${first.title}.`, RELEASE_STOP_NOTE[held], caveat) : caveat ? `${first.title}. ${caveat}` : first.title };
   }
   return { id: "next", label, value: "Дата пока не назначена", muted: true, note: join(`В очереди ${arts(planned.queue_total)}: готовим к выходу или ждем слияния на сайте.`, caveat) };
 }

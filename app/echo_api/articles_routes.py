@@ -23,6 +23,7 @@ from echo_api import (
     client_progress,
     client_seat,
     page_watch_gate,
+    release_stop,
     repo_access,
     service_activation,
     service_package,
@@ -286,7 +287,7 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
 
 
 def _summary(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
-             automatic: bool = False, waits_numbers: bool = False) -> dict:
+             automatic: bool = False, waits_numbers: bool = False, stopped: str | None = None) -> dict:
     published = site is not None and site.status == "published" and site.published_at is not None
     when = site.published_at if published else art.publish_after
     status = _status(art, site)
@@ -306,6 +307,9 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None,
         "auto_accept": automatic,
         # дата наступила, но перед первой статьей ждем числа сайта для исходного среза (решение 1313)
         "waits_numbers": waits_numbers,
+        # почему готовая статья сейчас не выйдет сама в назначенный день (release_stop); остальным null
+        "stopped": stopped if (automatic or art.status == "approved") and art.withdrawn_at is None
+        and release_stop.concerns(site) else None,
     }
 
 
@@ -322,11 +326,11 @@ def _media_blocks(art: Article, cover: ArticleMedia | None) -> tuple[list[dict],
 
 def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
             cover: ArticleMedia | None = None, automatic: bool = False, topic: str | None = None,
-            waits_numbers: bool = False) -> dict:
+            waits_numbers: bool = False, stopped: str | None = None) -> dict:
     status = _status(art, site)
     blocks, cover_json = _media_blocks(art, cover)
     return {
-        **_summary(art, site, target, repo, automatic, waits_numbers),
+        **_summary(art, site, target, repo, automatic, waits_numbers, stopped),
         "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
         "blocks": blocks,
         "cover": cover_json,
@@ -369,7 +373,8 @@ def _card(db: Session, cur: Current, art: Article) -> dict:
     site, automatic = _site_pub(db, art.id), _automatic(db, art)
     waits = bool(_wait_numbers_ids(db, cur.client, [(art, site)], {art.id} if automatic else set()))
     return {**_detail(art, site, site_target(db, cid), _repo_name(db, cid), _cover(db, art),
-                      automatic, service_publication.topic(db, art), waits),
+                      automatic, service_publication.topic(db, art), waits,
+                      release_stop.reason(db, cur.client, now())),
             "announcements": rewrite.attach(db, art, crosspost.for_article(db, art, now()), now())}
 
 
@@ -395,7 +400,8 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
     # один раз на клиента, и только если есть статья, которой предстоит выйти
     target = site_target(db, cur.client.id) if auto or any(a.status == "approved" for a, _ in rows) else None
     waits = _wait_numbers_ids(db, cur.client, rows, auto)
-    return [_summary(a, p, target, repo, a.id in auto, a.id in waits) for a, p in rows]
+    stopped = release_stop.reason(db, cur.client, now()) if target is not None else None
+    return [_summary(a, p, target, repo, a.id in auto, a.id in waits, stopped) for a, p in rows]
 
 
 def _auto_accept(db: Session, client_id) -> dict:
@@ -409,8 +415,8 @@ def _auto_accept(db: Session, client_id) -> dict:
 
 @router.get("/auto-accept")
 def get_auto_accept(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    """Принимаются ли статьи проекта автоматически (решение 1277)."""
-    return _auto_accept(db, cur.client.id)
+    """Принимаются ли статьи проекта автоматически (решение 1277) и что сейчас не дает им выходить (release_stop)."""
+    return {**_auto_accept(db, cur.client.id), "stopped": release_stop.reason(db, cur.client, now())}
 
 
 class AutoAccept(BaseModel):

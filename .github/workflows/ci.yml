@@ -65,7 +65,7 @@ jobs:
         env:
           ECHO_TEST_FULL_REPORT: ${{ runner.temp }}/full/full.json
         run: |
-          python -m pip install -q --require-hashes -r requirements.lock
+          python -m pip install -q --require-hashes -r requirements.lock -r requirements-test.lock
           mkdir -p "$(dirname "$ECHO_TEST_FULL_REPORT")"
           set -o pipefail
           pytest -q --collect-only | tail -40  # при ошибке сбора видно файл и причину
@@ -251,7 +251,7 @@ jobs:
             [ "$got" = "off off off" ] || { docker logs test-db; return 1; }
           }
           age_tool() { sudo apt-get update -qq; sudo apt-get install -y -qq age; }
-          packages() { python -m pip install --require-hashes -r requirements.lock; }
+          packages() { python -m pip install --require-hashes -r requirements.lock -r requirements-test.lock; }
           names=(base age_tool packages); pids=()
           for n in "${names[@]}"; do "$n" > "$RUNNER_TEMP/$n.log" 2>&1 & pids+=($!); done
           bad=0
@@ -522,7 +522,7 @@ jobs:
           python-version: '3.14'
       - name: Установить зависимости
         run: |
-          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install --require-hashes -r requirements.lock -r requirements-test.lock
           python -m pip install --require-hashes -r requirements-tilda.lock
       - name: Браузерные тесты Тильды
         env:

@@ -33,7 +33,7 @@ import migration_gate
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "echo-dev"
-LOCKS = ("app/requirements.lock", "app/requirements-types.lock", "scripts/requirements-articles.txt")
+LOCKS = ("app/requirements.lock", "app/requirements-test.lock", "app/requirements-types.lock", "scripts/requirements-articles.txt")
 WEB_CONFIG = re.compile(r"^web/([^/]+\.(json|ts|mjs|html)|src/test-setup\.ts|scripts/.+)$")
 # тесты python, а в scripts/ еще bash и node
 TEST = re.compile(r"^(app/tests/test_[^/]+\.py|scripts/(.+/)?(test_[^/]+\.py|test-[^/]+\.sh|[^/]+\.test\.mjs))$")

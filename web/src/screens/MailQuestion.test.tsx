@@ -76,6 +76,7 @@ describe("MailQuestion", () => {
     ["сотрудник", { ...base, platform_role: "admin" }],
     ["не владелец проекта", { ...base, membership_role: "member" }],
     ["кабинет открыт на просмотр", { ...base, view_only: true }],
+    ["режим поддержки", { ...base, support: { expires_at: "2026-12-29T12:00:00Z" } }],
     ["почты входа нет", { ...base, user: { ...base.user, email: null } }],
   ])("не спрашиваем и не запрашиваем: %s", async (_, me) => {
     const api = await show(me, fresh);

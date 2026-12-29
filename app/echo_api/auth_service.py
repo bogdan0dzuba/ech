@@ -448,21 +448,24 @@ def _was_staff(db: Session, user_id) -> bool:
         select(AuditLog.id).where(AuditLog.actor_user_id == user_id, AuditLog.actor_role == "admin").exists()))))
 
 
-def client_rows(name: str, client_id):
+def client_rows(name: str, client_id, *, skip: tuple[str, ...] = ()):
     """Есть ли у клиента строки таблицы из MERGE_RULES. Запись о просмотре сотрудником (support.view с team) не в счет:
-    ее оставляет открытая карточка, своих данных у клиента от этого не появилось. Вход поддержки в счет идет."""
+    ее оставляет открытая карточка, своих данных у клиента от этого не появилось. Вход поддержки в счет идет.
+    skip: действия журнала, которые вызывающий тоже не считает данными."""
     table = Base.metadata.tables[name]
     rows = select(table.c.client_id).where(table.c.client_id == client_id)
     if name == "audit_log":
         rows = rows.where(not_(and_(table.c.action == "support.view", table.c.detail["team"].as_boolean().is_(True))))
+        rows = rows.where(table.c.action.not_in(skip))
     return rows.exists()
 
 
 def _droppable(db: Session, user: AppUser) -> bool:
     """Аккаунт можно удалить при слиянии: обычный клиент, не бывший сотрудник, не отключен, один клиент,
     где он единственный владелец, и у клиента нет ничего, что MERGE_RULES помечает как BLOCK (сайт, бриф, статьи,
-    чат Telegram, отчет аудита, заявка на удаление, журнал выгрузки облачного брифа, блог, журнал действий,
-    входы поддержки), статуса и записей finance (оплаты, метки операций, подсказки плательщика).
+    чат Telegram, отчет аудита, заявка на удаление, журнал выгрузки облачного брифа, блог, журнал действий
+    кроме ответа на вопрос о письмах, входы поддержки), статуса и записей finance (оплаты, метки операций,
+    подсказки плательщика).
     Подключение Яндекса и проба сайта удаляются вместе с клиентом: их восстанавливает одна кнопка «Подключить»."""
     if user.platform_role != "client" or user.disabled_at is not None or _was_staff(db, user.id):
         return False
@@ -487,7 +490,8 @@ def _droppable(db: Session, user: AppUser) -> bool:
     for name, rule in MERGE_RULES.items():
         if rule != BLOCK:
             continue
-        if db.scalar(select(client_rows(name, cid))):
+        # ответ на вопрос о письмах (решение 1858) дают на первом экране пустого аккаунта: это не данные
+        if db.scalar(select(client_rows(name, cid, skip=("notify.mail",)))):
             return False
     # доступ Google последним: у клиента с сайтом строку подключения держит сборщик чисел и ждет клиента, до нее не
     # доходим (Issue #1514). Каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие

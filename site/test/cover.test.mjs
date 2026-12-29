@@ -55,6 +55,10 @@ test('нет модуля рисования или заголовок не по
   assert.deepEqual([...(await postCovers(both)).keys()], ['/blog/horoshaya/cover.png', '/blog/horoshaya/scene.png']);
   assert.deepEqual(both.map((p) => p.image?.path), [undefined, both[1].image.path]);
   assert.match(both[1].image.path, /^\/blog\/horoshaya\/cover\.png\?v=/);
+  const lib = await import('../lib/cover.mjs');
+  const half = [posts()[1]];
+  await postCovers(half, async () => ({ ...lib, coverPng: (p, o) => { if (o?.bare) throw new Error('нет предмета'); return lib.coverPng(p); } }));
+  assert.ok(half[0].image && !half[0].scene, 'сбой картинки для Дзена не отнимает обложку у страницы');
   const none = posts();
   assert.equal((await postCovers(none, () => Promise.reject(new Error('нет модуля')))).size, 0);
   assert.ok(none.every((p) => !p.image));

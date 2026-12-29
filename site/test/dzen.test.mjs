@@ -5,12 +5,12 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DZEN_ITEMS, dzenFeed, dzenHtml } from '../lib/dzen.mjs';
+import { DZEN_ITEMS, dzenFeed, dzenFile, dzenHtml, withoutPitch } from '../lib/dzen.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const post = (extra = {}) => ({
   slug: 'primer', title: 'Аудит & проверка', description: 'Кратко < 160', date: '2026-12-29', body: 'Текст статьи.',
-  image: { path: '/blog/primer/cover.png?v=12345678' }, ...extra,
+  image: { path: '/blog/primer/cover.png?v=12345678' }, scene: '/blog/primer/scene.png', ...extra,
 });
 
 test('лента: адрес, постоянный guid, дата по Москве, обложка, статья закрыта от поиска, черновиком не помечена', () => {
@@ -78,8 +78,23 @@ test('приглашение к себе в Дзен не идет, совет �
   assert.equal(dzenHtml('## Раздел\n\n### Подраздел\n\nТекст.').match(/<h\d>/g).length, 2);
   for (const text of ['Первую проверку можно [заказать без оплаты](/#audit).', '## Закажите аудит у Echo AI', '| Шаг | Что |\n|---|---|\n| 1 | Закажите аудит Echo AI |',
     'Свяжитесь с Echo AI.', 'Напишите нам.', 'Скидка в Echo AI до пятницы.']) assert.equal(dzenHtml(text).trim(), '', text);
+  for (const link of ['https://echo-ai.tech/blog/tseli/', '/blog/tseli/', 'https://echo-ai.tech/podklyuchenie/drugoy/']) {
+    const p = dzenHtml(`Начните с целей: порядок в [статье](${link}). Затем сверьте отчет.`);
+    assert.match(p, /^<p>Начните с целей.*сверьте отчет\.<\/p>\n$/s, link);
+    assert.equal(dzenHtml(`1. Получите доступ, шаги в [инструкции](${link}).\n2. Поставьте цель.`).split('<li>').length, 3, link);
+  }
+  for (const text of ['Оставьте заявку [на сайте](https://echo-ai.tech/kontakty/).', 'Оставьте заявку [на сайте](/).', 'Закажите аудит у [Echo AI](https://echo-ai.tech/).',
+    'Проверка [здесь](/?utm=1#audit).', 'Звоните: +7 900 000-00-00.']) assert.equal(dzenHtml(text).trim(), '', text);
+  assert.equal(withoutPitch('Польза. <b>Важно. Закажите аудит Echo AI.</b> Еще.'), '', 'незакрытое выделение в ленту не идет');
   const advice = 'Закажите выгрузку журнала у хостинга. Напишите владельцу сайта. В вашем отчете начните с заявок. Удалите страницы со старыми скидками. Замените «обратитесь к нам» на предмет работы.';
   assert.equal(dzenHtml(advice).trim(), `<p>${advice}</p>`);
+});
+
+test('сбой ленты не останавливает сборку: пустой текст и предупреждение', () => {
+  assert.equal(dzenFile([post()], () => { throw new Error('поломка'); }), '');
+  assert.match(dzenFile([post()]), /<item>/);
+  assert.match(readFileSync(join(root, 'build.mjs'), 'utf8'), /dzenFile\(posts\)/);
+  assert.match(dzenFeed([post({ scene: undefined })]), /<figure><img src="https:\/\/echo-ai\.tech\/blog\/primer\/cover\.png">/);
 });
 
 test('сборка кладет dzen.xml рядом с картой сайта; закрытый от поиска сайт ленту не отдает', () => {

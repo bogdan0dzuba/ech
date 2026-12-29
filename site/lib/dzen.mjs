@@ -13,11 +13,14 @@ const UTM = 'utm_source=dzen&utm_medium=social&utm_campaign=echo';
 // Приглашение к себе («закажите аудит у Echo AI») в соцсети могут счесть рекламой без пометки (решение 1875, п. 4): на сайте
 // предложение остается, в Дзен не идет. Ссылка на форму аудита это приглашение при любых словах. Рассказ об услуге и совет
 // читателю («закажите выгрузку у хостинга») не трогаем.
-const FORM = /\/#audit/i;
+// Наш адрес внутри ссылки именем не считаем: «начните с целей, порядок в [статье](https://echo-ai.tech/blog/...)» это совет.
+// Главная и контакты рядом с призывом это уже приглашение.
+const FORM = /#audit(?![\w-])/i;
+const OUR_DOOR = /href="https:\/\/echo-ai\.tech\/?(?:kontakty\/?)?(?:[?#][^"]*)?"/i;
 const CALL = /(?<![а-я])(?:закажите|заказывайте|запишитесь|зарегистрируйтесь|оставьте|отправьте|получите|обратитесь|обращайтесь|напишите|пишите|позвоните|звоните|свяжитесь|попробуйте|подключите|подключитесь|начните|воспользуйтесь|приходите)(?![а-я])|скидк|промокод|распродаж/i;
 const OURS = /echo[ -]?ai/i;
-const TO_US = /(?<![а-я«])(?:напишите|пишите|позвоните|звоните|обратитесь|обращайтесь|приходите)\s+(?:к\s+)?нам(?![а-я])|(?<![а-я«])свяжитесь\s+с\s+нами/i;
-const isPitch = (h) => FORM.test(h) || TO_US.test(h) || (CALL.test(h) && OURS.test(h));
+const TO_US = /(?<![а-я«])(?:напишите|пишите|позвоните|звоните|обратитесь|обращайтесь|приходите)\s+(?:к\s+)?нам(?![а-я])|(?<![а-я«])свяжитесь\s+с\s+нами|(?<![а-я«])(?:по)?звоните[^.!?]{0,20}\+?[78][\s(-]*\d{3}/i;
+const isPitch = (h) => FORM.test(h) || TO_US.test(h) || (CALL.test(h) && (OURS.test(plain(h)) || OUR_DOOR.test(h)));
 const balanced = (h) => ['a', 'b', 'i', 's'].every((t) => h.split(`<${t}>`).length + h.split(`<${t} `).length - 1 === h.split(`</${t}>`).length);
 export function withoutPitch(h) {
   const said = h.split(/(?<=[.!?])\s+(?=(?:<[^>]+>)?[«А-ЯA-Z])/);
@@ -117,7 +120,7 @@ const pubDate = (iso) => `${new Date(`${iso}T00:00:00Z`).toUTCString().slice(0, 
 function item(p) {
   const url = abs(`/blog/${p.slug}/`);
   const cover = abs(p.image.path.split('?')[0]); // с заголовком, для карточки в ленте; в тексте та же картинка без него
-  const body = `<figure><img src="${url}scene.png"></figure>\n${dzenHtml(p.body)}<p>Источник: <a href="${url}?${esc(UTM)}">блог ${esc(SITE.name)}</a></p>`;
+  const body = `<figure><img src="${p.scene ? abs(p.scene) : cover}"></figure>\n${dzenHtml(p.body)}<p>Источник: <a href="${url}?${esc(UTM)}">блог ${esc(SITE.name)}</a></p>`;
   return `<item>
 <title>${esc(clean(p.title))}</title>
 <link>${url}</link>
@@ -146,4 +149,14 @@ ${items.slice(0, DZEN_ITEMS).map(item).join('\n')}
 </channel>
 </rss>
 `;
+}
+
+// Сбой ленты не держит выход статей на сайте: вместо текста пустая строка и предупреждение в журнале
+export function dzenFile(posts, make = dzenFeed) {
+  try {
+    return make(posts);
+  } catch (e) {
+    console.log(`::warning::лента Дзена не собрана: ${String(e.message).split('\n')[0]}`);
+    return '';
+  }
 }

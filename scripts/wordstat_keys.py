@@ -145,11 +145,20 @@ def fresh(cdir: Path, today: dt.date) -> bool:
     return path is not None and (today - dt.date.fromisoformat(SNAP_RE.fullmatch(path.name).group(1))).days < FRESH_DAYS
 
 
+def measured_recently(cdir: Path, today: dt.date) -> bool:
+    """Замер был меньше FRESH_DAYS дней назад, даже без единого числа: за него уже заплачено."""
+    names = [SNAP_RE.fullmatch(p.name).group(1) for p in snapshots(cdir)]
+    return bool(names) and (today - dt.date.fromisoformat(names[-1])).days < FRESH_DAYS
+
+
 def order_mode(cdir: Path, today: dt.date) -> str:
     """Что делать запуску очереди перед набором тем: order (заказать замер), fresh (темы по готовому снимку), no."""
-    if allowed(cdir.parent.parent).get(cdir.name) not in ("auto", "*"):
+    mode = allowed(cdir.parent.parent).get(cdir.name)
+    if mode not in ("auto", "*"):
         return "no"
-    return "fresh" if fresh(cdir, today) else "order"
+    if fresh(cdir, today):
+        return "fresh"
+    return "no" if mode == "*" and measured_recently(cdir, today) else "order"
 
 
 def _seeds_file(cdir: Path) -> bytes | None:
@@ -167,7 +176,7 @@ def build_request(repo: Path, today: dt.date) -> tuple[dict, dict]:
     клиенты без единого снимка: новому клиенту темы нужнее. Клиент по общей строке платит не чаще раза в FRESH_DAYS дней,
     что бы ни лежало в файле фраз: предел месяца общий, один клиент не должен забрать его у остальных.
     Файл фраз, по которому снимок уже есть, второй раз не оплачивается никогда: иначе `once` стал бы регулярным замером."""
-    items, counts = [], {"done": 0, "no_seeds": 0, "bad_seeds": 0, "waiting": 0, "fresh": 0}
+    items, counts = [], {"done": 0, "no_seeds": 0, "bad_seeds": 0, "waiting": 0, "recent": 0}
     left = RUN_SEEDS
     modes = allowed(repo)
     for slug in sorted(modes, key=lambda s: (bool(snapshots(repo / "content" / s)), s)):
@@ -187,8 +196,8 @@ def build_request(repo: Path, today: dt.date) -> tuple[dict, dict]:
         if any(read_snapshot(p)[0].get("seeds_sha") == sha for p in snapshots(cdir)):
             counts["done"] += 1
             continue
-        if modes[slug] == "*" and fresh(cdir, today):
-            counts["fresh"] += 1
+        if modes[slug] == "*" and measured_recently(cdir, today):
+            counts["recent"] += 1
             continue
         if len(seeds) > left:
             counts["waiting"] += 1  # следующий запуск: предел фраз на запуск
@@ -451,9 +460,9 @@ def main(argv=None) -> int:
             body, counts = build_request(args.repo, dt.datetime.now(dt.timezone.utc).date())
             args.out.write_text(json.dumps(body), encoding="utf-8")
             print("клиентов к замеру %d, фраз %d; уже замерены %d, фраз нет %d, фразы с ошибкой %d, ждут запуска %d, "
-                  "снимок свежий %d" % (
+                  "замерены недавно %d" % (
                 len(body["items"]), sum(len(i["seeds"]) for i in body["items"]), counts["done"], counts["no_seeds"],
-                counts["bad_seeds"], counts["waiting"], counts["fresh"]))
+                counts["bad_seeds"], counts["waiting"], counts["recent"]))
         elif args.cmd == "deliver":
             data = json.loads(args.json.read_text(encoding="utf-8"))
             counts = deliver(args.repo, data, dt.datetime.now(dt.timezone.utc).date())

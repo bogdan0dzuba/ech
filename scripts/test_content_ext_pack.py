@@ -134,6 +134,12 @@ class Pack(unittest.TestCase):
                 write(self.root, "content/kuhni/brief-public.md", brief)
                 self.assertIn(f"тем с числом спроса {n} из 2", self.packed("--demand")[1])
 
+    def test_numbers_go_only_to_a_release_that_hides_them_from_the_client(self):
+        """Признак, который ищет доставка, есть в коде сервера: переименование молча оставило бы наборы без чисел."""
+        mark = "def hide_demand"
+        self.assertIn(f"grep -q '{mark}' /opt/echo/current/api/echo_api/strategy.py", WORKFLOW.read_text(encoding="utf-8"))
+        self.assertIn(mark + "(", (REPO / "app/echo_api/strategy.py").read_text(encoding="utf-8"))
+
     def test_number_written_by_the_author_never_leaves(self):
         """Число модели не доходит до сервера ни с замером, ни без него, ни до выката нового сервера."""
         for listed in ("kuhni auto\n", "", "не по формату !\n"):

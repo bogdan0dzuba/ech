@@ -188,10 +188,11 @@ jobs:
           [[ "$ct" =~ ^[1-9][0-9]{8,10}$ ]] || { echo "::error::время коммита не определено"; exit 1; }
           echo "ct=$ct" >> "$GITHUB_OUTPUT"
           # Число спроса в темы ставит упаковка (#769, W2). Релиз без этого правила отверг бы весь набор (demand_from_model),
-          # поэтому сначала спрашиваем код текущего релиза: до выката и после отката наборы идут без чисел.
+          # поэтому сначала спрашиваем код текущего релиза: до выката и после отката наборы идут без чисел. Признак hide_demand
+          # новее приема чисел: релиз без него показал бы их внешнему клиенту (#1773).
           demand=()
-          if ssh $SSH_OPTS echo "grep -q 'measured: bool = False' /opt/echo/current/api/echo_api/strategy.py" 2>/dev/null; then demand=(--demand);
-          else echo "::notice::сервер не подтвердил, что принимает число спроса: наборы тем идут без чисел (вернет следующий коммит или reimport)"; fi
+          if ssh $SSH_OPTS echo "grep -q 'def hide_demand' /opt/echo/current/api/echo_api/strategy.py" 2>/dev/null; then demand=(--demand);
+          else echo "::notice::сервер не подтвердил, что принимает число спроса и скрывает его от внешнего клиента: наборы тем идут без чисел (вернет следующий коммит или reimport)"; fi
           # Новые заголовки вышедших страниц (docs/PAGE-IMPROVE.md): прежний echo-ctl отверг бы снимок целиком, прежний релиз их не читает.
           improve=()
           if ssh $SSH_OPTS echo "grep -qF 'improve/' /opt/echo/bin/echo-ctl && test -f /opt/echo/current/api/echo_api/publishing/improve_answers.py" 2>/dev/null; then improve=(--improve);

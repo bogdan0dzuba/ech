@@ -156,17 +156,22 @@ class SharedLineTests(Base):
             self.write(f"content/{slug}/wordstat/seeds.txt", "# region=Москва\nдругая фраза\n# замер=2026-12-23\n")
         day27, day28 = TODAY + dt.timedelta(days=27), TODAY + dt.timedelta(days=28)
         self.assertEqual((self.slugs(day27), self.mode("new", day27)), (["client-a"], "fresh"))
-        self.assertEqual(wk.build_request(self.repo, day27)[1]["fresh"], 1)
+        self.assertEqual(wk.build_request(self.repo, day27)[1]["recent"], 1)
         self.assertEqual((self.slugs(day28), self.mode("new", day28)), (["client-a", "new"], "order"))
+        self.write("content/new/wordstat/%s.tsv" % day28, "# seeds_sha=0\ntop\tа\t1\n")  # срок считается от последнего снимка
+        self.assertEqual(self.slugs(day28 + dt.timedelta(days=1)), ["client-a"])
 
-    def test_empty_snapshot_does_not_hold_the_client(self):
-        data = answer("new", ["база компаний", "поиск клиентов"], top=())
-        for a in data["items"][0]["answers"]:
-            a.update(total=None, similar=[])
-        wk.apply(self.repo, data, TODAY)
-        self.assertEqual((self.mode("new"), self.slugs()), ("order", ["client-a"]))  # прежний файл фраз уже оплачен
-        self.write("content/new/wordstat/seeds.txt", "другая фраза\n")
-        self.assertEqual(self.slugs(), ["new", "client-a"][::-1])
+    def test_empty_snapshot_is_paid_too(self):
+        """Яндекс не вернул чисел: темы по брифу, а новый файл фраз раньше срока оплачивает только клиент со своей строкой."""
+        for slug in ("new", "client-a"):
+            data = answer(slug, ["база компаний", "поиск клиентов"], top=())
+            for a in data["items"][0]["answers"]:
+                a.update(total=None, similar=[])
+            wk.apply(self.repo, data, TODAY)
+            self.write(f"content/{slug}/wordstat/seeds.txt", "другая фраза\n")
+        self.assertEqual((self.mode("new"), self.mode("client-a"), self.slugs()), ("no", "order", ["client-a"]))
+        later = TODAY + dt.timedelta(days=28)
+        self.assertEqual((self.mode("new", later), self.slugs(later)), ("order", ["client-a", "new"]))
 
     def test_client_without_snapshot_goes_first(self):
         self.write("content/client-a/wordstat/2026-01-01.tsv", "# seeds_sha=0\ntop\tа\t1\n")

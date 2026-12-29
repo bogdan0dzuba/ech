@@ -4,19 +4,20 @@ import "../../styles/analytics.css";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, ContributionTop, DateRange, MetricPeriods, TrafficSources } from "../../api/types";
-import { useSiteOff } from "../../auth/session";
+import { useSessionOptional, useSiteOff } from "../../auth/session";
+import { isSeat } from "../../roles";
 import { deltaView } from "../../change";
 import { errorText } from "../../errors";
 import { DayChart } from "../../ui/DayChart";
 import { Hint, Section } from "../../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../../ui/KpiTile";
-import { ErrorState, fmtDate, LoadingBlock, sentence, useAsync, type Async } from "../../ui/kit";
+import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync, type Async } from "../../ui/kit";
 import { SortTable, type SortColumn } from "../../ui/SortTable";
 import { fmtValue, NO_DATA, WHY_BELOW, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analyticsModel";
 import { useSetupWhy, useStopWhy } from "../setupWhy";
 import { needsConnectLink } from "../siteHealthModel";
 import { FreshNow } from "../FreshNow";
-import { ConnectLink } from "../ConnectLink";
+import { ConnectLink, useSeatText } from "../ConnectLink";
 import { WhatChanged } from "../WhatChanged";
 import {
   BASELINE_REASON, baselineRows, chartMarkers, compareLine, contribReason, ENGINE_ROW, saidByTiles, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs, yandexScopeNotes,
@@ -56,6 +57,22 @@ export function Overview({ period, range, system, scope, google, support, noGoog
   const sources = <SourcesMini period={period} range={r ?? null} system={system} scope={scope} openTab={openTab} />;
   const markers = marks.status === "ready" ? marks.data : null;
   const off = useSiteOff();
+  const session = useSessionOptional();
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const seat = me !== null && isSeat(me);
+  const own = useSeatText();
+  // Ни один источник не отдает ни чисел, ни дней ряда, а причина у всех одна: говорим ее один раз сверху, а не в каждом
+  // блоке. Так у кабинета, который ведет сотрудник, и пока не указан сам сайт. Разные причины показываем по отдельности.
+  const asked = [search, goals, ...(google.gsc ? [gsearch] : []), ...(google.ga4 ? [gtraffic] : [])];
+  const closed = asked.flatMap((st) => (st.status === "ready" && st.data && st.data.status !== "ok" && !st.data.days?.some((d) => d.state === "ok") && !["history_short", "incomplete_period"].includes(st.data.reason ?? "") ? [st.data] : []));
+  const said = [...new Set(closed.map((p) => periodNotes(p).blocked))];
+  if (scope === "site" && !off && closed.length === asked.length && said.length === 1 && said[0] && (seat || closed.every((p) => p.reason === "site_missing"))) {
+    return (
+      <EmptyState title="Чисел пока нет" action={<ConnectLink className="btn sm" />}>
+        {sentence(own(said[0]))}
+      </EmptyState>
+    );
+  }
   return (
     <div className="stack-lg">
       {scope === "site" ? (
@@ -80,9 +97,11 @@ export function Overview({ period, range, system, scope, google, support, noGoog
 }
 
 function Notes({ notes: raw }: { notes: SourceNote[] }) {
+  const own = useSeatText();
   // одинаковая причина у нескольких источников одной строкой: «Поиск Яндекса, Яндекс Метрика: адрес сайта не указан»
   const notes: SourceNote[] = [];
-  for (const n of raw) {
+  for (const note of raw) {
+    const n = { ...note, text: own(note.text) };
     const same = notes.find((x) => x.text === n.text);
     if (same) {
       same.source = `${same.source}, ${n.source}`;
@@ -412,9 +431,10 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   const blocked = trafficBlocked(t);
   const lead = useStopWhy("goals", blocked ? t.reason : null);
   const off = useSiteOff();
+  const own = useSeatText();
   if (off && !t.total) return <p className="small">Нет данных.</p>;
-  if (lead) return <p className="small">{sentence(lead.note)} <ConnectLink lead={lead} /></p>;
-  if (blocked && !off) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <ConnectLink /></>}</p>;
+  if (lead) return <p className="small">{sentence(own(lead.note))} <ConnectLink lead={lead} /></p>;
+  if (blocked && !off) return <p className="small">{own(blocked)}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <ConnectLink /></>}</p>;
   // при «Яндекс» и «Google» только строка поиска этой системы (визиты по последнему переходу Метрики, решение 879)
   const engine = system === "all" ? null : ENGINE_ROW[system];
   const total = t.total?.visits ?? null;
@@ -450,12 +470,13 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
 
 function TopArticles({ system, scope, google, support, contrib }: { system: System; scope: Scope; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
   const off = useSiteOff();
+  const own = useSeatText();
   const body = (() => {
     if (contrib.status === "loading") return <LoadingBlock rows={4} label="Загружаем статьи" />;
     if (contrib.status === "error") return <ErrorState title="Не удалось загрузить статьи" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
     const c = contrib.data;
     if (!c) return null;
-    if (c.status !== "ok") return <p className="small">{off ? "Нет данных." : contribReason(c.reason)}</p>;
+    if (c.status !== "ok") return <p className="small">{off ? "Нет данных." : own(contribReason(c.reason))}</p>;
     const g = !support && google.gsc && system !== "yandex" && c.google_search?.status === "ok";
     // визиты и заявки Метрики через статьи по системам не делятся (все поисковые системы вместе): только при «Все системы»
     const m = system === "all" && c.metrika?.status === "ok";
@@ -470,7 +491,7 @@ function TopArticles({ system, scope, google, support, contrib }: { system: Syst
       }
       const src = system === "google" ? "google_search" : "metrika";
       const b = c[src];
-      const why = off || !b || b.status === "ok" ? "" : ` ${contribReason(b.reason, src)}`;
+      const why = off || !b || b.status === "ok" ? "" : ` ${own(contribReason(b.reason, src))}`;
       return <p className="small" data-role="unsupported">{system === "google" ? "Чисел Google по статьям нет." : "Чисел Метрики по статьям нет."}{why}</p>;
     }
     const part = (v: number | null, key: string) => (v === null ? NO_DATA : atLeast(fmtValue(v), c.metrika?.unnamed, key));

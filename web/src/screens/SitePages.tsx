@@ -8,7 +8,7 @@ import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync } fro
 import { fmtChange, fmtValue, periodRange } from "./analyticsModel";
 import { useStopWhy } from "./setupWhy";
 import { needsConnectLink } from "./siteHealthModel";
-import { ConnectLink } from "./ConnectLink";
+import { ConnectLink, useSeatText } from "./ConnectLink";
 import { collectedWeek, pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePagesModel";
 
 const FIRST_ROWS = 50;
@@ -60,11 +60,12 @@ export function SitePagesBody({ p, asked }: { p: SitePages; asked?: DateRange })
   const blocked = pagesBlocked(p);
   const lead = useStopWhy("goals", blocked ? p.reason : null);
   const off = useSiteOff();
+  const own = useSeatText();
   if (blocked && off) return <EmptyState title="Нет данных о страницах сайта" />;
   if (blocked) {
     return (
       <EmptyState title="Нет данных о страницах сайта" action={lead || needsConnectLink({ status: p.status, reason: p.reason }) ? <ConnectLink lead={lead} className="btn sm" /> : undefined}>
-        {lead ? sentence(lead.note) : blocked}
+        {own(lead ? sentence(lead.note) : blocked)}
       </EmptyState>
     );
   }

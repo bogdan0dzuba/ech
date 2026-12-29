@@ -34,7 +34,7 @@ def make_plan(web, db, gw, monkeypatch, cap=2, queries=QUERIES):
     cid = client_of(db)
     setup_site(web, db)
     boss = sign_boss(gw, monkeypatch)
-    body = topics_body(db, cid, *[t(q, demand=3000 - 100 * i) for i, q in enumerate(queries)])
+    body = topics_body(db, cid, *[t(q, demand=300 - 10 * i) for i, q in enumerate(queries)])
     assert admin_import(boss, cid, body).status_code == 201
     url = "/api/admin/clients/%s/strategy-month" % cid
     assert boss.put(url, json={"month_articles": cap, "reason": "по договору"}, headers=H).status_code == 200

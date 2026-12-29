@@ -34,7 +34,8 @@ run_py_as_echo() {  # run_py_as_echo VID API args...
         two) printf '{"a":1}\n{"b":2}\n' ;;
         text) echo 'Traceback (most recent call last)' ;;
         empty) : ;;
-        big) printf '{"x":"%s"}\n' "$(head -c 9000000 /dev/zero | tr '\0' a)" ;;
+        nine) printf '{"x":"%s"}\n' "$(head -c 9000000 /dev/zero | tr '\0' a)" ;;
+        big) printf '{"x":"%s"}\n' "$(head -c 68000000 /dev/zero | tr '\0' a)" ;;
       esac ;;
     "-m echo_api.blog articles "*)
       case "$MODE" in
@@ -92,7 +93,7 @@ mv "$VENVS/vid" "$VENVS/vid.off"; try blog_export; [[ $rc -ne 0 && ! -s "$T/o" ]
 rm "$ROOT/current"; try blog_export; [[ $rc -ne 0 && ! -s "$T/o" ]] || fail "нет текущего релиза: принято"
 # 8. временные каталоги не остаются
 [[ "$(find /var/tmp -maxdepth 1 -name 'echo-blog.*' 2>/dev/null | wc -l)" == "$tmp_before" ]] || fail "остался временный каталог в /var/tmp"
-# 8а. blog-articles SLUG: модуль статей одного клиента; код 3 (блог не готов) отдается вместе с JSON; предел 64 МБ, не 8
+# 8а. blog-articles SLUG: модуль статей одного клиента; код 3 (блог не готов) отдается вместе с JSON; предел у обеих выгрузок 64 МБ
 ln -sfn "$ROOT/releases/$SHA" "$ROOT/current"   # п. 7 убрал текущий релиз
 : > "$T/calls"; MODE=ok
 out=$(blog_export kuhni) || fail "статьи: код $?"
@@ -104,6 +105,7 @@ MODE=three; try blog_export kuhni
 MODE=old; try blog_export kuhni
 [[ $rc -eq 3 && "$(cat "$T/o")" == '{"reason":"release","schema":1,"state":"not_ready"}' ]] || fail "статьи: код 2 старого релиза не стал кодом 3 (rc=$rc)"
 MODE=nine; try blog_export kuhni; [[ $rc -eq 0 && -s "$T/o" ]] || fail "статьи: 9 МБ не приняты (предел у статей 64 МБ)"
+MODE=nine; try blog_export; [[ $rc -eq 0 && -s "$T/o" ]] || fail "выгрузка всех клиентов: 9 МБ не приняты (на 1000 клиентов карты занимают больше 6 МБ)"
 for m in crash two huge; do
   MODE=$m; : > "$LOG"; try blog_export kuhni
   [[ $rc -ne 0 && $rc -ne 3 && ! -s "$T/o" ]] || fail "статьи: режим $m принят (rc=$rc)"

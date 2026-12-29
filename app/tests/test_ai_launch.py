@@ -17,7 +17,16 @@ from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_live as live
 from echo_api import ai_probe_store as store
 from echo_api.database import session_factory
-from echo_api.models import AuditLog, Brief, Client, CompanyProfileDraft, PlatformAuditLog, PlatformSecret, Site
+from echo_api.models import (
+    AuditLog,
+    Brief,
+    Client,
+    CompanyProfileDraft,
+    PlatformAuditLog,
+    PlatformSecret,
+    PlatformSetting,
+    Site,
+)
 from echo_api.publishing import pictures, rewrite
 
 WHO = "octocat:123"
@@ -360,6 +369,36 @@ def test_rewrite_and_pictures_switch_on_once(ready, db, capsys):
     db.rollback()
     assert ai_launch.rewriting(factory, WHO, price)
     assert "rewrite=kept pictures=on" in capsys.readouterr().out and pictures.switched_on(db)
+
+
+def test_each_stop_switches_off_only_its_own(ready, db, capsys):
+    def state():
+        db.expire_all()
+        return lim.live_flag(db), rewrite.switched_on(db), pictures.switched_on(db)
+
+    assert put_keys() and run(capsys, "probe", "--site", SHOP)[0] == 0
+    price = ai_gateway.Price("m", 0.00001, 0.0001)
+    assert ai_launch.rewriting(session_factory(), WHO, price=lambda _key: price)
+    assert state() == (True, True, True)
+    capsys.readouterr()
+    for step, name, after in (("stop-pictures", "pictures", (True, True, False)),
+                              ("stop-probe", "probe", (False, True, False)),
+                              ("stop-rewrite", "rewrite", (False, False, False))):
+        for word in ("off", "kept_off"):
+            assert run(capsys, step) == (0, "итог: stop %s=%s\n" % (name, word))
+            assert state() == after
+        notes = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "ai_launch.run",
+                                                          PlatformAuditLog.object_id == step)).all()
+        assert [n.detail for n in notes] == [{"run": WHO}]
+    assert panels.approved(db, ready) is not None and lim.chosen(db)[1] == 1  # выбор и вопросы остались
+    assert "probe=on" in run(capsys, "probe", "--site", SHOP)[1]
+
+
+def test_a_refused_stop_keeps_the_output_shape(web, db, capsys):
+    db.add(PlatformSetting(key=lim.LIVE_KEY, value="on"))
+    db.commit()
+    assert run(capsys, "stop-probe") == (2, "итог: stop refused=no_super_admin\n")
+    assert run(capsys, "stop-probe", "--site", SHOP) == (2, "итог: stop refused=bad_arguments\n")
 
 
 def test_status_changes_nothing(ready, db, capsys):

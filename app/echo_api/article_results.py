@@ -306,7 +306,7 @@ def record_search(db: Session, client_id, subject: str, host: str, got: dict, re
             continue
         age = (read_day - day).days
         shows, clicks = totals[day]
-        if not bad and same and row.impressions is not None:
+        if not bad and row is not None and same and row.impressions is not None:
             # возраст, в котором прочитаны суммы дня в базе
             known = None if summed is None else min(row.read_age, (summed - day).days)
             checked += known is not None and age - known == 1 and bool(row.impressions or shows)

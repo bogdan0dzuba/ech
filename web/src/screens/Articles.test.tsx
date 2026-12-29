@@ -82,11 +82,21 @@ describe("список статей", () => {
     if (role.membership_role === "owner") {
       expect(await screen.findByText(/вашего решения\./)).toBeTruthy();
       expect(screen.getByText("Ждет вашего решения")).toBeTruthy();
+      expect(screen.queryByText("Тексты, подписи и картинки меняет владелец проекта.")).toBeNull();
     } else {
+      expect(screen.getByText("Тексты, подписи и картинки меняет владелец проекта.")).toBeTruthy();
       expect(await screen.findByText(/на согласовании у владельца проекта/)).toBeTruthy();
       expect(document.body.textContent).not.toMatch(/вашего решения|Ваше решение/i);
       expect(screen.getByText("На согласовании", { selector: ".badge" })).toBeTruthy();
     }
+  });
+  it("набранный поиск на месте после перехода на соседнюю вкладку и обратно", async () => {
+    show([a("a", "in_review", "Обычная статья"), a("c", "in_review", "Вторая статья"), a("b", "published", "Вышедшая статья"), a("d", "published", "Еще вышедшая")]);
+    await userEvent.type(await screen.findByLabelText("Найти статью по названию"), "обычн");
+    await userEvent.click(screen.getByRole("tab", { name: "Опубликованы" }));
+    expect((await screen.findByLabelText<HTMLInputElement>("Найти статью по названию")).value).toBe("");
+    await userEvent.click(screen.getByRole("tab", { name: "До публикации" }));
+    expect((await screen.findByLabelText<HTMLInputElement>("Найти статью по названию")).value).toBe("обычн");
   });
   it.each(["owner", "member"] as const)("автоматическое принятие, роль %s: решение не просим, владелец может взять его на себя", async (role) => {
     const me: Me = {

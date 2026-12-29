@@ -7,6 +7,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
+from urllib.parse import parse_qsl
 
 import httpx
 import pytest
@@ -189,6 +190,15 @@ def test_vk_numbers(monkeypatch):
     for error, code in ((5, "no_key"), (15, "closed"), (1, "no_data")):
         refused = httpx.MockTransport(lambda _r, e=error: httpx.Response(200, json={"error": {"error_code": e}}))
         assert vk_reader.post_numbers(77, [5], refused) == code
+    asked = []
+
+    def own_wall(request):
+        asked.append(dict(parse_qsl(request.content.decode())) | dict(request.url.params))
+        return httpx.Response(200, json={"response": {"count": 0, "items": []}})
+
+    # записи посетителей на стене вытеснили бы наши из последних PAGE
+    assert vk_reader.post_numbers(77, [5], httpx.MockTransport(own_wall)) == {5: "not_found"}
+    assert (asked[0]["owner_id"], asked[0]["filter"]) == ("-77", "owner")
     empty = httpx.MockTransport(lambda _r: httpx.Response(200, json={"response": []}))
     assert vk_reader.post_numbers(77, [5], empty) == "no_data"
     monkeypatch.setattr(vk_reader, "_saved_key", lambda: None)
@@ -335,6 +345,21 @@ def test_post_replaced_during_the_read_gets_nothing(db, gw):
     def vk(_group, _ids):
         with session_factory()() as s:
             s.get(Publication, pid).external_id = "6"
+            s.commit()
+        return {5: {"views": 90, "reactions": 3, "comments": 2, "reposts": 1}}
+
+    collect(cid, gw, vk=vk)
+    assert stat(db, pid) is None
+
+
+def test_post_withdrawn_during_the_read_gets_nothing(db, gw):
+    """Номер поста остался прежним, но пост уже не вышедший."""
+    cid = make_client(db)
+    pid = post(db, cid, net="vk", number="5")
+
+    def vk(_group, _ids):
+        with session_factory()() as s:
+            s.get(Publication, pid).status = "failed"
             s.commit()
         return {5: {"views": 90, "reactions": 3, "comments": 2, "reposts": 1}}
 
@@ -567,6 +592,15 @@ def test_view_shows_posts_and_averages(db, gw):
     assert next(f for f in tg["formats"] if f["format"] == "chek") == {
         "format": "chek", "state": "test", "posts": 2, "views": 50.0, "visits": 20.5}
     assert tg["posts"][1]["visits"] in (20, 21) and tg["posts"][1]["visits_waiting"] is False
+
+
+def test_channel_name_of_another_client_is_not_used(db, gw):
+    """Тот же канал подключен у чужого проекта: ссылку с его именем клиент не видит."""
+    cid, stranger = make_client(db), make_client(db)
+    db.add(TgChannel(client_id=stranger, chat_id=CHAT, chat_username="chuzhoy", status="active"))
+    db.commit()
+    post(db, cid)
+    assert "chuzhoy" not in json.dumps(pr.view(db, cid, OUT + 8 * DAY), ensure_ascii=False, default=str)
 
 
 def test_visits_are_early_until_metrika_settles(db, gw):

@@ -445,7 +445,7 @@ def test_export_ready_has_only_public_fields(db):
     new_article(db, cid, slug="drugaya", body="x", publish_after=now() + timedelta(days=5))  # не вышла
     publisher(Source(site=BlogChannel("blog.kuhni.ru")), FakeClock(now())).run_once()
     data, code = b.export(db, "kuhni")
-    assert code == 0
+    assert code == 0 and len(data.pop("data")) == 64  # подпись статей: test_publishing_blog.py
     from echo_api.models import Article
     assert data == {
         "schema": 1, "state": "ready", "client_id": "kuhni", "host": "blog.kuhni.ru", "name": "Кухни «Север»",
@@ -1231,3 +1231,31 @@ def test_opens_https_only_after_live_page_of_current_confirmation(db):
     row(db).verified_at = now() + timedelta(minutes=1)  # домен подтвержден заново: прежняя проверка не в счет
     db.commit()
     assert b.card(db, row(db), site)["opens_https"] is False
+
+
+def test_sweep_limits_attempts_to_ten_even_if_one_blog_fails(db, dns, monkeypatch):
+    """Сбой первой проверки не прерывает проход, одиннадцатый сайт ждет своей очереди (#499)."""
+    from echo_api import blog_sweep as sweep
+
+    at = now()
+    clients = []
+    for i in range(11):
+        client = Client(name=f"Проект {i}", slug=f"project-{i}")
+        db.add(client)
+        db.flush()
+        clients.append(client.id)
+        db.add(Site(client_id=client.id, url=f"https://project{i}.example"))
+        db.add(ClientBlog(client_id=client.id, host=f"blog.project{i}.example", enabled=True,
+                          verify_token=uuid.uuid4().hex, description="", dns_checked_at=at - timedelta(days=12 - i)))
+    db.commit()
+    asked = []
+
+    def check(session, cid, actor, resolver, blog_row, site):
+        asked.append(cid)
+        if cid == clients[0]:
+            raise RuntimeError("сбой проверки")
+        return {"ran": True}
+
+    monkeypatch.setattr(sweep.publish_connection, "check_blog", check)
+    assert sweep.sweep_once(resolver=dns, now=at) == 9
+    assert asked == clients[:10]

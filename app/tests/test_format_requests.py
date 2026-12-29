@@ -30,11 +30,13 @@ from echo_api import (
     client_progress,
     domain_moves,
     format_requests,
+    publish_connection,
     repo_access,
+    sites_overview,
     stall_words,
 )
 from echo_api.database import session_factory
-from echo_api.models import Client, PlatformAuditLog, RepoAccess, Site, now
+from echo_api.models import AppUser, Client, PlatformAuditLog, RepoAccess, Site, now
 from echo_api.notify import sender
 
 LIST = "/api/admin/publications/attention"
@@ -249,6 +251,9 @@ def test_client_confirmed_proposal_is_not_offered_again(web, db, remote, det, bo
     assert team.get("/api/admin/clients/%s/repo-access" % cid).json()["proposal"]["format"]
     # есть что проверить: кнопка в «Ждет решения» это и говорит (#1802), а второго сообщения нет
     assert team.get(LIST).json()["formats"][0]["has_format"] is True and go(box) == Counter(waiting=1)
+    row(db).format_proposal = {**row(db).format_proposal, "format": None}  # изучили, а формата нет: проверять нечего
+    db.commit()
+    assert team.get(LIST).json()["formats"][0]["has_format"] is False
     assert web.delete("/api/repo-access", headers=H).status_code == 200
     db.expire_all()
     assert go(box) == Counter(waiting=0, done=1)
@@ -397,7 +402,7 @@ def test_reason_has_own_words(code):
 @pytest.mark.parametrize("wait, who, todo", [
     ("study", "team", "Подтвердить формат статей"),
     ("confirm", "client", "Подтвердить формат статей"),
-    ("article", "client", "Опубликовать на сайте одну статью"),
+    ("article", "client", "Нужна одна статья на сайте клиента"),
     ("team", "team", "Подтвердить формат статей"),
 ])
 def test_progress_names_whose_turn_the_format_is(web, db, remote, det, monkeypatch, wait, who, todo):  # noqa: F811
@@ -418,6 +423,10 @@ def test_progress_names_whose_turn_the_format_is(web, db, remote, det, monkeypat
         assert step["code"] == card["code"] + "." + card["reason"]
         return step
 
+    formats: dict = {}  # по этому же словарю строка сайта («Мои сайты», «Клиенты») называет чужой ход
+    assert publish_connection.states(db, [client.id], formats=formats) == {client.id: "team_pending"}
+    assert formats == ({client.id: wait} if who == "client" else {})
+    assert [s["next"] for s in sites_overview.build(db, db.scalar(select(AppUser)))]
     step = seen()
     assert step["who"] == who and stall_words.todo("publish_channel", step["who"], step["code"]) == todo
     assert ("Подтвердите формат статьи" in step["text"]) is (who == "team")

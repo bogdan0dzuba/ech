@@ -146,10 +146,11 @@ def _merge(db: Session, client_id, kind: str | None) -> str | None:
     return "auto" if repo_access.auto_merge_on(row) else "manual"
 
 
-def states(db: Session, client_ids, dns: set | None = None) -> dict:
+def states(db: Session, client_ids, dns: set | None = None, formats: dict | None = None) -> dict:
     """{client_id: state} списком: то же правило `status`, но строки всех клиентов прочитаны заранее, поэтому число
     запросов от числа клиентов не зависит. Сбой у одного клиента не роняет остальных: у него None. dns: сюда кладем
-    клиентов, у которых блог заведен и осталась запись домена."""
+    клиентов, у которых блог заведен и осталась запись домена. formats: {client_id: confirm|article}, где формат статей
+    ждет клиента, хотя состояние team_pending (Issue #1802)."""
     out, publisher = {}, publisher_state(db)
     with client_rows.reading(db, client_ids, Site, WpCredential, RepoAccess, ClientBlog):
         for cid in client_ids:
@@ -158,6 +159,8 @@ def states(db: Session, client_ids, dns: set | None = None) -> dict:
                 out[cid] = got["state"]
                 if dns is not None and got["fix"] == "dns_pending":
                     dns.add(cid)
+                if formats is not None and got["format_wait"] in ("confirm", "article"):
+                    formats[cid] = got["format_wait"]
             except Exception:  # noqa: BLE001 - одна строка списка не должна ронять остальные
                 db.rollback()
                 out[cid] = None

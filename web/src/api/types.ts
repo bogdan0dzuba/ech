@@ -737,10 +737,11 @@ export interface ArticleSummary {
 }
 /** Что держит выход статей на сайт (app/echo_api/release_stop.py). */
 export type ReleaseStop = "held" | "paused" | "place" | "setup" | "index" | "publisher" | "merge";
-/** Подробность причины index (release_stop.index_detail): почему, идет ли проверка, день следующей (ГГГГ-ММ-ДД), принимает ли потом запрос человек. */
+/** Подробность причины index (release_stop.index_detail): почему, идет ли проверка (needs_google: стоит из-за доступа к Google), день следующей (ГГГГ-ММ-ДД), принимает ли потом запрос человек. */
 export interface IndexStop {
   why: "share" | "recent" | "both" | "low" | "unchecked" | "stale" | "no_data";
   checking: boolean;
+  needs_google: boolean;
   next_check: string | null;
   then_merge: boolean;
 }

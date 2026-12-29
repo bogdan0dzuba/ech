@@ -43,11 +43,12 @@ def index_detail(db: Session, client: Client, now: datetime) -> dict:
     why: share (Google взял мало страниц), recent (не берет последние статьи), both; запрет одного владельца проекта:
     low (страниц мало), unchecked (проверены не все), stale (свежей проверки нет), no_data (проверки не было).
     checking: проверка включена и Google доступен: только тогда ограничение может сняться само.
+    needs_google: проверка не идет, потому что нет доступа к Google или не выбран сайт Search Console.
     next_check: день ближайшего прохода по Москве; None: проверка не идет или прошлый проход пропущен, даты не знаем.
     then_merge: и без ограничения запрос каждой статьи в репозитории принимает человек."""
     row = db.get(PageWatch, client.id, populate_existing=True)
     if row is None:  # запрет сняли между двумя чтениями
-        return {"why": "stale", "checking": False, "next_check": None, "then_merge": False}
+        return {"why": "stale", "checking": False, "needs_google": False, "next_check": None, "then_merge": False}
     by = page_watch_gate.held_by(row)
     if by:
         why = "both" if len(by) > 1 else by[0]
@@ -58,9 +59,11 @@ def index_detail(db: Session, client: Client, now: datetime) -> dict:
     else:
         why = row.gate_reason if row.gate_reason in ("low", "unchecked") else "stale"
     site = db.scalar(select(Site).where(Site.client_id == client.id))
-    checking = row.enabled and sh.gsc_closed(site, conns.get(db, client.id, provider=conns.GOOGLE)) is None
+    needs_google = sh.gsc_closed(site, conns.get(db, client.id, provider=conns.GOOGLE)) is not None
+    checking = row.enabled and not needs_google
     day = _next_pass(row.run_at, now) if checking else None
-    return {"why": why, "checking": checking, "next_check": day.isoformat() if day else None,
+    return {"why": why, "checking": checking, "needs_google": needs_google,
+            "next_check": day.isoformat() if day else None,
             "then_merge": publish_connection.status(db, client.id)["merge"] == "manual"}
 
 

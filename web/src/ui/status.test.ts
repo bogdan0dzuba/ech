@@ -172,16 +172,17 @@ describe("ответ «где выходят статьи» и площадка 
 });
 
 describe("releaseStopText: причина остановки из-за Google", () => {
-  const text = (over: object, one = false) => releaseStopText("index", { why: "share", checking: true, next_check: null, then_merge: false, ...over }, (x) => x, one);
+  const text = (over: object, one = false) => releaseStopText("index", { why: "share", checking: true, needs_google: false, next_check: null, then_merge: false, ...over }, (x) => x, one);
   it("без известного дня и ручного приема о них молчит", () => {
-    expect(text({}, true)).toBe("Статья готова, но ее выпуск приостановлен: Google взял в поиск мало страниц сайта. Проверяем раз в день. Ограничение снимется, когда Google возьмет больше страниц.");
+    expect(text({}, true)).toBe("Статья готова, но ее выпуск приостановлен: по последней проверке Google взял в поиск мало страниц сайта. Проверяем раз в день. Ограничение действует, пока Google не возьмет больше страниц.");
   });
   it("проверка не идет: не обещаем ни дня, ни снятия", () => {
     const t = text({ checking: false, then_merge: true });
-    expect(t).toMatch(/само ограничение не снимется/);
+    expect(t).toMatch(/выключена.*Возобновить выпуск может владелец проекта/);
     expect(t).not.toMatch(/Проверяем|возьмет|GitHub/);
+    expect(text({ checking: false, needs_google: true })).toMatch(/нет доступа к Google и выбранного сайта\.$/);
   });
-  it.each([["recent", /последних статей\. Проверяем.*больше последних статей/], ["both", /мало страниц сайта и не взял/], ["low", /мало страниц/], ["unchecked", /еще не все.*достаточно страниц/], ["stale", /нет свежей/], ["no_data", /еще не проверены/]])("%s: своя причина", (why, re) => expect(text({ why })).toMatch(re));
+  it.each([["recent", /последних статей\. Проверяем.*больше последних статей/], ["both", /мало страниц сайта и не взял/], ["low", /мало страниц/], ["unchecked", /еще не все.*страниц в поиске достаточно/], ["stale", /нет свежей/], ["no_data", /еще не проверены/]])("%s: своя причина", (why, re) => expect(text({ why })).toMatch(re));
   it("старый ответ или незнакомая причина: прежняя общая фраза", () => {
     for (const x of [undefined, null, { why: "new", checking: true, next_check: null, then_merge: false }]) expect(releaseStopText("index", x as never, (d) => d)).toMatch(/^Новые статьи пока не выходят/);
     expect(releaseStopText("paused", null, (d) => d)).toMatch(/на паузе/);

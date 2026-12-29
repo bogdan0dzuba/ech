@@ -8,11 +8,12 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d); readonly T; chmod 755 "$T"
 fail() { echo "ПРОВАЛ: $*" >&2; [[ ! -s "$T/out" ]] || tail -n 25 "$T/out" >&2; exit 1; }
 pgq() { runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d "${2:-postgres}" -c "$1"; }
+shm=/dev/shm/echo-age-key.test-$$   # приманки для уборки ключа age (раздел 3б)
 trap 'rm -rf -- "${T:?}"' EXIT
 [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='echo' OR datname LIKE 'echo\_%'")" ]] || fail "базы echo* уже есть: нужен чистый PostgreSQL"
 made_role=0
 drop_dbs() { local d; for d in $(pgq "SELECT datname FROM pg_database WHERE datname='echo' OR datname LIKE 'echo\_%'"); do runuser -u postgres -- dropdb --if-exists --force "$d" >/dev/null 2>&1 || true; done; }
-trap 'drop_dbs; [[ $made_role == 0 ]] || pgq "DROP ROLE IF EXISTS echo_app" >/dev/null 2>&1 || true; rm -rf -- "${T:?}"' EXIT
+trap 'drop_dbs; [[ $made_role == 0 ]] || pgq "DROP ROLE IF EXISTS echo_app" >/dev/null 2>&1 || true; rm -rf -- "${T:?}" "$shm".*' EXIT
 if [[ -z "$(pgq "SELECT 1 FROM pg_roles WHERE rolname='echo_app'")" ]]; then pgq "CREATE ROLE echo_app NOLOGIN"; made_role=1; fi
 
 # --- заглушки ---
@@ -30,6 +31,7 @@ cat > "$T/bin/systemctl" <<SHIM
 #!/bin/bash
 echo "\$*" >> "$T/systemctl.log"
 case "\$*" in
+  "stop echo-api.service") $real_runuser -u postgres -- psql -X -qAt -d postgres -c "SELECT count(*) FROM pg_database WHERE datname='echo_restored'" > "$T/stop-state" ;;
   *"enable --now echo-backup.timer"*) touch "$T/timer" ;;
   *"disable --now echo-backup.timer"*) rm -f "$T/timer" ;;
   "is-active -q echo-api.service") [[ -e "$T/api-active" ]]; exit ;;
@@ -48,11 +50,19 @@ exit 0
 SHIM
 cat > "$T/bin/curl" <<SHIM
 #!/bin/bash
-[[ "\$*" == *127.0.0.1:8000/health* ]] && exit 0
+if [[ "\$*" == *127.0.0.1:8000/health* ]]; then
+  # api-dead: не отвечает; api-dead-after: не отвечает, когда прежний ключ уже убран; health-slow: отвечает не с первого раза
+  [[ ! -e "$T/api-dead" ]] || exit 22
+  if [[ -e "$T/api-dead-after" ]] && ! grep -q '^TOKEN_ENC_KEY_PREV=' "$T/srv/etc/echo/token.env"; then exit 22; fi
+  if [[ -s "$T/health-slow" ]]; then n=\$(cat "$T/health-slow"); if (( n > 1 )); then echo \$((n-1)) > "$T/health-slow"; else rm -f "$T/health-slow"; fi; exit 22; fi
+  exit 0
+fi
 printf 'HTTP/1.1 403 Forbidden\r\nDate: %s\r\n\r\n' "\$(LC_ALL=C /usr/bin/date -u '+%a, %d %b %Y %H:%M:%S GMT')"
 SHIM
 cat > "$T/bin/rclone" <<SHIM
 #!/bin/bash
+[[ ! -e "$T/copy-fail" || "\$*" != *eb:backups/echo/sets/set-* || "\$1" != copyto ]] || exit 1
+[[ ! -e "$T/selftest-fail" || "\$*" != *eb:backups/echo/selftest/* || "\$1" != copyto ]] || exit 1
 a=(); for x in "\$@"; do [[ "\$x" == eb:* ]] && { b=\${x#eb:}; x="$T/remote/\$b"; }; a+=("\$x"); done
 exec /usr/bin/rclone "\${a[@]}"
 SHIM
@@ -88,6 +98,13 @@ q() { runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d "\$db" -c "\$1";
 case "\$*" in
   "-m echo_api.backup_check")
     [[ ! -e "$T/schema-bad" ]] || { echo "ИТОГ: нет данных: проверка не выполнена (ProgrammingError), это не значит, что токены нечитаемы"; exit 3; }
+    # прежний ключ уже убран (в token.env только новый): поле, записанное прежним ключом, или сама проверка не выполняется
+    if [[ -z "\${TOKEN_ENC_KEY_PREV:-}" && -s "$T/stale-write" && "\$TOKEN_ENC_KEY" != "\$(cat "$T/stale-write")" ]]; then
+      q "INSERT INTO enc VALUES ('\$(cat "$T/stale-write")')"
+    fi
+    if [[ -z "\${TOKEN_ENC_KEY_PREV:-}" && -s "$T/check-broken" && "\$TOKEN_ENC_KEY" != "\$(cat "$T/check-broken")" ]]; then
+      echo "ИТОГ: нет данных: проверка не выполнена (OperationalError)"; exit 3
+    fi
     n=\$(q "SELECT count(*) FROM enc") || exit 3; bad=\$(q "SELECT count(*) FROM enc WHERE k NOT IN ('\$TOKEN_ENC_KEY','\${TOKEN_ENC_KEY_PREV:-}')")
     (( n > 0 )) || { echo "yandex: проверено 0, нечитаемых 0"; echo "ИТОГ: нет данных: в базе нет зашифрованных значений, расшифровку проверить нечем"; exit 3; }
     echo "yandex: проверено \$n, нечитаемых \$bad"; (( bad == 0 )) ;;
@@ -104,7 +121,8 @@ SHIM
 chmod 755 "$T/python"
 new_server() {  # пустой сервер после bootstrap; прежний отложен в сторону
   if [[ -d "$T/srv" ]]; then mv "$T/srv" "$(mktemp -d "$T/lost.XXXXXX")/srv"; fi
-  rm -f "$T/timer" "$T/api-active" "$T/api-token" "$T/oldjob" "$T/hold" "$T/schema-bad" "$T/rewrap-fail" "$T/late-write"
+  rm -f "$T/timer" "$T/api-active" "$T/api-token" "$T/oldjob" "$T/hold" "$T/schema-bad" "$T/rewrap-fail" "$T/late-write" \
+    "$T/stop-state" "$T/copy-fail" "$T/api-dead" "$T/api-dead-after" "$T/health-slow" "$T/stale-write" "$T/check-broken" "$T/selftest-fail"
   mkdir -p "$T/srv/etc/echo" "$T/srv/opt/echo/bin" "$T/srv/lib/echo/clients" "$T/srv/bk/echo" "$T/srv/run/echo" "$T/srv/units" "$T/srv/sudoers.d"
   printf 'DATABASE_URL=postgresql+psycopg://echo_app:%064d@127.0.0.1:5432/echo\n' 0 > "$T/srv/etc/echo/database.env"
   cp "$here/deploy-switch" "$T/srv/opt/echo/bin/deploy-switch"; chmod 755 "$T/srv/opt/echo/bin/deploy-switch"
@@ -180,8 +198,46 @@ refuse 'идет восстановление сервера' "" --rotate-token-
 refuse 'нечего заканчивать' "" --restore-finish
 snap | cmp -s - "$T/remote.before" || fail "отказы изменили хранилище"
 
+# --- 3б. запуск по ошибке на настроенном сервере не ломает его настройки, пока копия не восстановлена; ключ age после SIGKILL убирается ---
+own_rec=$(age-keygen -y "$T/other")
+printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_S3_ENDPOINT=https://s3.test.invalid\nBACKUP_S3_BUCKET=own\nBACKUP_S3_KEY_ID=keyid1234\nBACKUP_S3_SECRET=secret-value-1\n' "$own_rec" > "$E/backup.env"
+printf 'TOKEN_ENC_KEY=%s\n' "$(newkey)" > "$E/token.env"; chmod 600 "$E/backup.env"; chmod 640 "$E/token.env"
+printf 'ECHO_MARKER_SECRET=%s\n' "$(newkey)" > "$E/publisher.env"   # секрет этого сервера, не из копии
+echo "подтверждение этого сервера" > "$T/srv/bk/echo/key-confirmed"; echo "проверка этого сервера" > "$T/srv/bk/echo/restore-verified"
+own=(etc/echo/backup.env etc/echo/token.env etc/echo/publisher.env bk/echo/key-confirmed bk/echo/restore-verified)
+(cd "$T/srv" && sha256sum "${own[@]}") > "$T/own.before"
+own_same() { (cd "$T/srv" && sha256sum -c --quiet "$T/own.before") >/dev/null 2>&1 || fail "отказ --restore изменил настройки этого сервера ($1)"; }
+echo "ключ прерванного запуска" > "$shm.left"; echo "чужая цель" > "$T/sentinel"; ln -s "$T/sentinel" "$shm.link"
+echo "чужой файл" > "$shm.foreign"; chown 65534 "$shm.foreign"
+refuse 'без прежнего приватного ключа age' "$S3\n" --restore
+[[ ! -e "$shm.left" ]] || fail "ключ age от убитого запуска не убран"
+[[ -L "$shm.link" && "$(cat "$T/sentinel")" == "чужая цель" && "$(cat "$shm.foreign")" == "чужой файл" ]] || fail "уборка тронула ссылку или чужой файл"
+rm -f "$shm".*
+own_same "нет ключа age"
+refuse 'без прежнего TOKEN_ENC_KEY восстановление не идет' "$S3$agekey\n\n" --restore; own_same "нет TOKEN_ENC_KEY"
+refuse 'не подходит к комплекту' "$S3$(grep '^AGE-SECRET' "$T/other")\n$oldtok\n\n" --restore; own_same "чужой ключ age"
+# часы: новейшая метка из будущего не восстанавливается без явного выбора
+: > "$T/remote/backups/echo/sets/set-29991231T000000Z.manifest"
+refuse 'новейшая метка из будущего' "$S3$agekey\n" --restore; own_same "метка из будущего"
+rm "$T/remote/backups/echo/sets/set-29991231T000000Z.manifest"
+snap | cmp -s - "$T/remote.before" || fail "отказы изменили хранилище"
+cp "$E/backup.env" "$T/own.backup"; cp "$E/token.env" "$T/own.token"; cp "$E/publisher.env" "$T/own.publisher"
+deferred() {  # прежние настройки и чужой publisher.env этого сервера отложены, а не стерты
+  local f old
+  for f in backup.env:backup token.env:token publisher.env:publisher; do
+    old=("$E/${f%:*}".before-restore-*); cmp -s "${old[0]}" "$T/own.${f#*:}" || fail "прежний ${f%:*} этого сервера не отложен ($1)"
+  done
+}
+# копия восстановлена, а проверка копий не прошла: прежние настройки уже отложены вместе с подтверждением ключа
+touch "$T/selftest-fail"; refuse 'проверка копий на новом сервере не прошла' "$S3$agekey\n$oldtok\n\n" --restore; rm "$T/selftest-fail"
+deferred "сбой selftest"
+[[ ! -e "$E/backup.env" && ! -e "$E/token.env" && ! -e "$T/srv/bk/echo/key-confirmed" ]] || fail "после сбоя selftest остались прежние настройки или подтверждение ключа"
+runuser -u postgres -- dropdb echo_restored; rm -rf -- "$T/srv/bk/echo-restored-files"; rm -f "$E"/*.before-restore-*
+cp -p "$T/own.backup" "$E/backup.env"; cp -p "$T/own.token" "$E/token.env"; cp -p "$T/own.publisher" "$E/publisher.env"
+
 # --- 3а. сумма комплекта не сошлась с журналом GitHub (Issue #410): другой комплект не подменяется молча, напечатанная уборка позволяет его взять ---
 printf '%b' "$S3$agekey\n$oldtok\n\n\n" | setup --restore --set "${sets[1]}" || fail "--restore --set"
+deferred "успешное восстановление"
 grep -q "комплект ${sets[1]}: manifest_sha256=$(sha256sum "$T/remote/backups/echo/sets/set-${sets[1]}.manifest" | cut -d' ' -f1);" "$T/out" || fail "--restore не показал сумму манифеста для сверки"
 n410=$(pgq "SELECT count(*) FROM client" echo_restored)
 refuse "уже восстановлен другой комплект: ${sets[1]}" "" --restore --set "${sets[0]}"
@@ -225,7 +281,11 @@ printf '%b' "$oldtok\n\n\n" | setup --restore || fail "возврат верно
 [[ -z "$(tok_of TOKEN_ENC_KEY_PREV)" ]] || fail "второй ключ остался"
 pgq "CREATE TABLE stray(id int)" echo; refuse 'появились таблицы' "" --restore-finish; pgq "DROP TABLE stray" echo
 [[ "$(pgq "SELECT count(*) FROM pg_database WHERE datname='echo_restored'")" == 1 && ! -e "$T/timer" ]] || fail "отказ завершения что-то переключил"
-printf 'продолжить\n' | setup --restore-finish || fail "--restore-finish с полем, испорченным до аварии"
+touch "$T/copy-fail"; refuse 'копия не прошла' 'продолжить\n' --restore-finish
+[[ ! -e "$T/timer" && -f "$E/restore-pending" && "$(nsets)" == 2 ]] || fail "таймер копий включен раньше первой копии или снят маркер"
+[[ "$(cat "$T/stop-state" 2>/dev/null)" == 1 ]] || fail "API не остановлен до переключения баз"
+rm "$T/copy-fail"
+setup --restore-finish </dev/null || fail "--restore-finish после сбоя копии"
 [[ "$(pgq "SELECT count(*) FROM client" echo)" == 3 && "$(pgq "SELECT count(*) FROM pg_database WHERE datname LIKE 'echo\_empty\_%'")" == 1 ]] || fail "базы не переключены"
 [[ "$(cat "$T/srv/lib/echo/clients/c1/a.txt")" == "файл клиента" && "$(cat "$T/srv/lib/echo/admin/finance/s.csv")" == "выписка" ]] || fail "файлы не перенесены"
 s=${sets[0]}; [[ "$(cat "$T/hold")" == "echo ${s:0:4}-${s:4:2}-${s:6:2}T${s:9:2}:${s:11:2}:${s:13:2}+00:00" ]] || fail "запрет публикатора не с времени комплекта: $(cat "$T/hold")"
@@ -260,6 +320,42 @@ cmp -s "$T/api-token" "$E/token.env" || fail "API не перезапущен с
 grep -q 'ВНИМАНИЕ: 1 из ' "$T/out" || fail "нет предупреждения о полях, нечитаемых до смены"
 [[ "$(stat -c %a "$E/token.env")" == 640 ]] || fail "права token.env"
 
+# --- 6а. рубежи смены ключа (Issue #1349) ---
+cur=$newtok
+rotate_from() {  # rotate_from: то же, что rotate, но прежний ключ это cur
+  start "$cur\n" --rotate-token-key; key_shown 'НОВЫЙ TOKEN_ENC_KEY'; [[ -z "$shown" ]] || printf '%s\n' "$shown" >&7; finish
+}
+# token.env изменился, пока человек отвечал на вопросы: сменен сам ключ или появился второй
+for change in "TOKEN_ENC_KEY=$(newkey)\n" "TOKEN_ENC_KEY=$cur\nTOKEN_ENC_KEY_PREV=$(newkey)\n"; do
+  start "$cur\n" --rotate-token-key; key_shown 'НОВЫЙ TOKEN_ENC_KEY'
+  printf '%b' "$change" > "$E/token.env"; cp "$E/token.env" "$T/token.changed"
+  printf '%s\n' "$shown" >&7; finish && fail "смена ключа по изменившемуся token.env принята"
+  grep -q 'изменился во время смены' "$T/out" || fail "нет отказа на изменившийся token.env"
+  cmp -s "$E/token.env" "$T/token.changed" || fail "отказ переписал token.env"
+  printf 'TOKEN_ENC_KEY=%s\n' "$cur" > "$E/token.env"
+done
+# после удаления прежнего ключа читается не все (запись прежним ключом) или проверка не выполнена: прежний ключ возвращается
+for broken in stale-write check-broken; do
+  printf '%s' "$cur" > "$T/$broken"
+  rotate_from && fail "прежний ключ убран, хотя без него читается не все ($broken)"
+  grep -q 'прежний ключ возвращен' "$T/out" || fail "нет сообщения о возврате прежнего ключа ($broken)"
+  [[ "$(tok_of TOKEN_ENC_KEY)" != "$cur" && "$(tok_of TOKEN_ENC_KEY_PREV)" == "$cur" ]] || fail "прежний ключ не возвращен ($broken)"
+  cmp -s "$T/api-token" "$E/token.env" || fail "API не перезапущен с обоими ключами ($broken)"
+  rm "$T/$broken"; cur=$(tok_of TOKEN_ENC_KEY)
+  setup --rotate-token-key </dev/null || fail "продолжение после возврата ключа ($broken)"
+  [[ -z "$(tok_of TOKEN_ENC_KEY_PREV)" ]] || fail "прежний ключ остался после продолжения ($broken)"
+done
+# API не отвечает после перезапуска: смена останавливается с обоими ключами; отвечающий не с первого раза дожидаются
+touch "$T/api-dead"; rotate_from && fail "смена ключа при молчащем API"
+grep -q 'API не ответил после перезапуска. Действуют оба ключа' "$T/out" || fail "нет отказа на молчащий API"
+[[ "$(tok_of TOKEN_ENC_KEY_PREV)" == "$cur" ]] || fail "прежний ключ убран при молчащем API"
+rm "$T/api-dead"; cur=$(tok_of TOKEN_ENC_KEY); echo 3 > "$T/health-slow"
+setup --rotate-token-key </dev/null || fail "API, ответивший с четвертого раза, принят за молчащий"
+[[ ! -e "$T/health-slow" && -z "$(tok_of TOKEN_ENC_KEY_PREV)" ]] || fail "ответа API не дожидались"
+touch "$T/api-dead-after"; rotate_from && fail "молчащий после смены API не замечен"
+grep -q 'ключ уже сменен, проверьте службу' "$T/out" || fail "нет отказа на молчащий после смены API"
+rm "$T/api-dead-after"
+
 # --- 7. прежний ключ потерян навсегда: новый только по явному подтверждению, завершение идет с предупреждением ---
 new_server
 start "$S3$agekey\nключа нет\n" --restore --set "${sets[1]}" --token-key-lost
@@ -268,9 +364,13 @@ key_shown 'НОВЫЙ TOKEN_ENC_KEY'; printf '%s\n\n' "$shown" >&7; finish || fa
 deploy; setup --restore-finish </dev/null || fail "--restore-finish при потерянном ключе"
 grep -q 'прежний ключ потерян, не читаются 3 из 3' "$T/out" || fail "нет предупреждения о нечитаемых полях"
 
-# --- 8. обычная первая настройка на пустом бакете работает, как раньше ---
+# --- 8. обычная первая настройка на пустом бакете работает, как раньше; без первой копии таймера нет ---
 new_server; mv "$T/remote/backups" "$T/remote.old"
-start "$S3"; key_shown 'ПРИВАТНЫЙ КЛЮЧ AGE'; printf '%s\n' "$shown" >&7
-key_shown 'TOKEN_ENC_KEY'; printf '%s\n\n' "$shown" >&7; finish || fail "первая настройка"
+touch "$T/copy-fail"
+start "$S3"; key_shown 'ПРИВАТНЫЙ КЛЮЧ AGE'; printf '%s\n' "$shown" >&7; finish && fail "первая настройка без копии принята"
+grep -q 'первая копия не прошла' "$T/out" || fail "нет отказа первой копии"
+[[ ! -e "$T/timer" ]] || fail "таймер копий включен раньше первой копии"
+rm "$T/copy-fail"
+start ""; key_shown 'TOKEN_ENC_KEY'; printf '%s\n\n' "$shown" >&7; finish || fail "первая настройка"
 [[ -e "$T/timer" && "$(tok_of TOKEN_ENC_KEY)" == "$shown" && "$(nsets)" == 1 ]] || fail "первая настройка: таймер, ключ или копия"
 echo "launch-setup: все проверки прошли"

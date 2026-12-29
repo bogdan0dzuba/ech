@@ -175,7 +175,7 @@ it("чужая строка: понятный отказ, поле остает�
 
 it("клиент вернулся: сохраненный метатег проверяем сами и один раз", async () => {
   render(withFeed({}, { ...NONE, tag: LINE }));
-  expect(await screen.findByText(/появится в течение часа/)).toBeTruthy();
+  expect(await screen.findByText(/появится в течение часа, а если в блоге еще нет статей, то вместе с первой/)).toBeTruthy();
   await waitFor(() => expect(api!.checkDzenTag).toHaveBeenCalledTimes(1));
   await userEvent.click(screen.getByRole("button", { name: "Проверить сайт" }));
   await waitFor(() => expect(api!.checkDzenTag).toHaveBeenCalledTimes(2));

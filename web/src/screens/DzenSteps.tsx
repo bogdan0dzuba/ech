@@ -103,7 +103,7 @@ function TagState({ setup, check }: { setup: DzenSetup; check: DzenCheck | null 
   if (check?.problem === "busy" || check?.problem === "paused") return <Banner kind="warn">Метатег сохранен, но поставить его сейчас не вышло: {check.problem === "busy" ? "идет другая проверка" : "запись на сайты временно остановлена"}. Нажмите «Проверить сайт» позже.</Banner>;
   if (check?.problem) return <Banner kind="warn">Метатег сохранен, но сайт не ответил. Нажмите «Проверить сайт» через несколько минут.</Banner>;
   if (check?.found === "no_data") return <Banner kind="warn">Метатег сохранен. Прочитать главную страницу сайта не вышло, проверьте позже.</Banner>;
-  if (setup.via === "blog") return <Banner kind="info">Метатег сохранен. На сайте он появится в течение часа, вернитесь и нажмите «Проверить сайт». В Дзене пока ничего не нажимайте.</Banner>;
+  if (setup.via === "blog") return <Banner kind="info">Метатег сохранен. На сайте он появится в течение часа, а если в блоге еще нет статей, то вместе с первой. Вернитесь и нажмите «Проверить сайт». В Дзене пока ничего не нажимайте.</Banner>;
   if (setup.via === "plugin" && check) return <Banner kind="warn">Метатег записан на сайт, но на главной его пока не видно. Очистите кеш сайта и нажмите «Проверить сайт».</Banner>;
   if (!check) return <Banner kind="info">Метатег сохранен. Нажмите «Проверить сайт».</Banner>;
   return <Banner kind="info">Метатег сохранен. На сайте его пока нет.</Banner>;
@@ -171,7 +171,7 @@ export function DzenApply({ setup, feed, owner, busy, act, telegram }: Props & {
     <div className="row">{button("Лента больше не работает", "none", "ghost")}</div>
   </>;
   if (setup.status === "sent") return <>
-    <Banner kind="info">Лента на проверке у Дзена с {fmtDate(setup.status_at)}. Ответ придет в Студию, отметьте его здесь.</Banner>
+    <Banner kind="info">Лента на проверке у Дзена, отмечено {fmtDate(setup.status_at)}. Ответ придет в Студию, отметьте его здесь.</Banner>
     {telegram && <p className="small">До ответа перенос из Telegram не трогайте. Дзен принял ленту: сразу отключите перенос и нажмите «Дзен принял ленту». <StopSync /></p>}
     <div className="row">{button("Дзен принял ленту", "accepted", "primary")}{button("Дзен отказал", "rejected")}{button("Заявку не отправляли", "none", "ghost")}</div>
   </>;

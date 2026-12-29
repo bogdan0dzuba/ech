@@ -34,7 +34,7 @@ from math import log, sqrt
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 10
+EXTRACTOR_VERSION = 11
 
 MAX_FACTS = 300
 MAX_SERVICES = 30

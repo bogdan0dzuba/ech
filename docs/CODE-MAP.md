@@ -70,7 +70,7 @@
 
 Бриф клиента, «О компании» с автозаполнением с сайта, анализ бизнеса и сайта, проверка персональных данных.
 
-- Сервер: `brief` `company_*` `client_analysis*` `page_capture` `pii`
+- Сервер: `brief` `company_*` `client_analysis*` `page_capture` `pii` `labels`
 - Кабинет: `screens/Brief*` `screens/brief*` `screens/Company*` `screens/companyProfile/` `screens/AnalysisSteps*` `analysis.*` `brief*` `companyForm*` `connectPrompts*` `admin/Brief*`
 - Документы: `CABINET.md` `COMPANY-PROFILE.md` `ONBOARDING.md`
 - Тесты сервера: `cd app && pytest -q tests/test_brief*.py tests/test_company_*.py tests/test_eval_company_profile.py tests/test_client_analysis.py`

@@ -2,7 +2,6 @@
 import importlib
 import logging
 import threading
-import time
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -232,7 +231,7 @@ def test_repeat_asks_only_for_what_is_missing(clock):
     assert len(asked) == 8
 
 
-def test_new_refusal_on_the_repeat_does_not_spoil_recorded_numbers(db, gw, monkeypatch):
+def test_new_refusal_on_the_repeat_does_not_spoil_recorded_numbers(db, gw, clock):
     """Настоящий сборщик: итоги записаны, отказ на разрезах; на повторе Метрика отказывает уже во всем. Итоги клиента
     остаются удачными, а не превращаются в сбой."""
     world, stats = World(), []
@@ -246,9 +245,8 @@ def test_new_refusal_on_the_repeat_does_not_spoil_recorded_numbers(db, gw, monke
                 raise ApiError("rate_limited", None)
         return world.request(method, url, headers, body)
 
-    monkeypatch.setattr(collect_run, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: None))
-    monkeypatch.setattr(al, "PAUSE", 0.01)
-    counts = metrika_collect.run(session_factory(), gw, al.AccountApi(al.AccountLimits(), request=request))
+    counts = metrika_collect.run(session_factory(), gw, al.AccountApi(al.AccountLimits(), request=request),
+                                 deadline=clock.at + 3600)
     state = row(db, cid)
     assert (state.status, state.error, state.data["visits"]) == ("ok", None, 5)
     assert counts["sources_rate_limited"] == 1 and counts["account_limit"] == 1 and not counts["rate_limited"]
@@ -369,7 +367,7 @@ def test_team_hears_once_that_the_account_is_spent(monkeypatch):
     assert token_health.main() == 0  # предел Метрики не сбой службы
     assert len(seen) == 6 and all(one is limits for one in seen)  # пауза общая у всех полос
     assert webmaster == [False]  # у Вебмастера свой предел, паузы Метрики его не держат
-    assert len(sent) == 1 and "Аккаунтов: 1, клиентов на них: 7" in sent[0]
+    assert len(sent) == 1 and "аккаунтов 1, клиентов 7" in sent[0]
 
 
 # ---- перезапуск базы посреди сбора ----
@@ -401,16 +399,16 @@ def test_client_caught_by_a_database_restart_is_taken_again(db, swallowed):
     assert tried == [1, 2, 2, 3] and counts == Counter(ok=3)
 
 
-def test_deadline_before_the_repeat_keeps_the_failure(db):
+def test_deadline_before_the_repeat_keeps_the_failure(db, clock):
     """База оборвалась на клиенте, и тут же вышел срок: сбой остается в итоге, предел аккаунта ни при чем."""
-    factory, counts, stop_at = session_factory(), Counter(), time.monotonic() + 1
+    factory, counts = session_factory(), Counter()
 
     def collect(client_id):
-        time.sleep(1.1)
+        clock.sleep(2)
         with factory() as session:
             kill_own(session)
 
-    each_client([1, 2], stop_at, counts, collect, log, "упал", factory=factory)
+    each_client([1, 2], clock.at + 1, counts, collect, log, "упал", factory=factory)
     assert counts == Counter(client_failed=1, not_collected=1)
 
 

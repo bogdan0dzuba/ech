@@ -719,9 +719,8 @@ def _tell_spent() -> None:
     _line("итог аккаунтов Метрики: " + ("spent=%d, clients=%d" % (accounts, clients) if accounts
                                        else "исчерпанных нет"))
     if accounts:
-        alerts.send("Echo AI, Метрика перестала отдавать отчеты: исчерпан предел запросов на один аккаунт Яндекса. "
-                    "Аккаунтов: %d, клиентов на них: %d. Часть чисел придет в следующий запуск, прежние остаются со "
-                    "своей датой. Если повторяется, подключите часть клиентов другим аккаунтом." % (accounts, clients))
+        alerts.send("Echo AI, исчерпан предел Метрики: аккаунтов %d, клиентов %d. Остальное соберем завтра."
+                    % (accounts, clients))
 
 
 def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:

@@ -270,6 +270,13 @@ class Queue(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(Q.main(["--take", "сломай", "--session", ONE, "--wait", wait]), code)
 
+    def test_empty_answer_names_unread_pr(self):
+        w, out = World().add(1), io.StringIO()
+        del w.prs[1]["files"]
+        with mock.patch.object(Q.snapshot, "ReadOnlyApi", return_value=snap.ReadOnlyApi(REPO, w)), contextlib.redirect_stdout(out):
+            self.assertEqual(Q.main(["--take", "сломай", "--session", ONE, "--not-full"]), 0)
+        self.assertIn("#1 не прочитан", out.getvalue())
+
     def test_late_comment_list_does_not_scatter_claims(self):
         w = World().add(1).add(2)
         w.lag = True

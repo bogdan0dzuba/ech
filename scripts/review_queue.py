@@ -265,7 +265,7 @@ def main(argv=None) -> int:
                 print(render(items, now()))
                 return 0
             if args.not_full:
-                items = [i for i in items if i.level in ("легкий", "средний")]
+                items = [i for i in items if i.level in ("легкий", "средний") or i.error]
             got = take(api, items, args.take, args.session, now)
         except (gate.ApiError, subprocess.SubprocessError) as exc:  # разовый сбой ожидание не прерывает
             failed = str(exc)[:200]
@@ -277,6 +277,9 @@ def main(argv=None) -> int:
         return 2
     if not got:
         print("Свободных PR для роли «%s» нет." % args.take)
+        for i in items:
+            if i.error:
+                print("#%d %s: проверьте вручную" % (i.number, i.error))
         return 0
     if got.level == "средний" and got.need == ["документы"] and not got.by_role:
         print("Средний уровень: одна приемка на обе роли, вердикт с ролью «документы»+«сломай» (REVIEW-TIERS §1а)")

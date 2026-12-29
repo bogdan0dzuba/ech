@@ -2058,7 +2058,7 @@ function normalizeAttentionFormat(raw: unknown): AdminAttentionFormat | null {
 
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
-  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true, reports_on: r.reports_on === true };
+  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true, reports_on: r.reports_on === true, asked: r.asked !== false };
 }
 
 export function normalizeAdminAttention(raw: unknown): AdminAttention {

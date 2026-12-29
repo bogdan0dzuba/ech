@@ -21,6 +21,7 @@ import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics, { midSentence, siteGaveUp } from "./FirstDiagnostics";
 import { EmailNudge } from "./EmailNudge";
+import { MailQuestion } from "./MailQuestion";
 import { BlockError, useBlock } from "./home/block";
 import { nextFact, stopReason } from "./home/packageNowModel";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
@@ -415,6 +416,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <EmailNudge />
       <div className={`stack-lg home${v10 ? " v10-home" : ""}`}>
+        <MailQuestion />
         {firstSite && (
           <section className="card stack" aria-label="Подключение сайта">
             <h2>Подключите сайт</h2>

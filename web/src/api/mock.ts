@@ -1599,6 +1599,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   let lastGoogleDiscover = 0;
   let mailOn = false; // письма о действиях (Issue #626): в демо только в памяти
   let mailReportsOn = false; // письма об отчете (Issue #1461)
+  let mailAsked = params.get("mock_mail_ask") !== "1"; // вопрос о письмах на «Обзоре»: в демо только по ?mock_mail_ask=1
   try {
     state = JSON.parse(storage.getItem(KEY) ?? "null") as State;
   } catch {
@@ -5623,14 +5624,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay(100);
-      return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn };
+      return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn, asked: mailAsked };
     },
     async setMailNotify(input) {
       need();
       await delay(150);
-      if ("on" in input) mailOn = input.on;
-      else mailReportsOn = input.reports_on;
-      return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn };
+      if (input.on !== undefined) mailOn = input.on;
+      if (input.reports_on !== undefined) mailReportsOn = input.reports_on;
+      mailAsked = true;
+      return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn, asked: true };
     },
     async notifyOverview(): Promise<NotifyOverview> {
       need();

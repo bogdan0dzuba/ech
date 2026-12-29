@@ -2178,6 +2178,8 @@ export interface MailNotify {
   reports?: boolean;
   /** Отдельное согласие на письма о готовом отчете (Issue #1461): отметка `on` его не дает. */
   reports_on?: boolean;
+  /** Человек уже выбирал, получать ли письма (или сервер старый): вопрос на «Обзоре» не задаем. */
+  asked?: boolean;
 }
 
 export interface AdminAttentionFormat {
@@ -5127,7 +5129,7 @@ export interface Api {
   /** GET /api/notify/telegram (владелец клиента). */
   getMailNotify(): Promise<MailNotify>;
   /** Меняется только названное: письма о действии (on) или об отчете (reports_on). */
-  setMailNotify(input: { on: boolean } | { reports_on: boolean }): Promise<MailNotify>;
+  setMailNotify(input: { on?: boolean; reports_on?: boolean }): Promise<MailNotify>;
   notifyOverview(): Promise<NotifyOverview>;
   /** POST /api/notify/telegram/codes: одноразовый код привязки (30 минут). */
   notifyNewCode(purpose: NotifyPurpose): Promise<NotifyCode>;

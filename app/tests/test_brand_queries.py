@@ -90,6 +90,7 @@ ABOUT = {"company": "Вастэко, вывоз мусора"}
     ("xn--80ab1ac3bxc.xn--p1ai", "https://xn--80ab1ac3bxc.xn--p1ai", {}, (), "no_title"),
     ("Улыбка (smile-dent.ru)", "https://smile-dent.ru", {}, (), "no_name"),
     ("вастеко.онлайн", "https://vst-trade.ru", {"company": "Сайт вастеко.онлайн"}, (), "no_title"),  # сайт переехал
+    ("xn--80adzqng1f.xn--80asehdb", "https://vst-trade.ru", {}, (), "no_title"),
     ("Улыбка (https://smile-dent.ru/a)", "https://smile-dent.ru", {}, (), "no_name"),
     ("вастеко.рест", "https://вастеко.рест", {}, (), "no_title"),  # зоны нет в списке
     ("Вастэко (vst-trade.ru)", "https://vst-trade.ru", {}, (), None),

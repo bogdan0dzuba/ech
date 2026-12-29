@@ -317,6 +317,19 @@ def test_happy_path_run_costs_by_attempt_and_gives_a_conclusion(db, ready):
     assert notes.items == []
 
 
+@pytest.mark.parametrize("system, asked", [("perplexity", 15), ("alice", 20), ("gigachat", 20), ("new_one", 15)])
+def test_questions_with_a_persons_name_do_not_leave_russia(db, ready, system, asked):
+    """Панель с названием ИП утвердили с ответом по передаче за границу: зарубежной системе такие вопросы не уходят."""
+    _, cid = ready
+    run = st.create_run(db, cid, system=system, kind="search", route="fake", planned_for=DAY, mode="fake")
+    for q in rn.svc.questions_of(db, run.panel_id):
+        if q.kind == "branded":
+            q.text = "%s: что известно об ИП Иванов Иван?" % q.question_key
+    db.commit()
+    got = rn.questions_of(db, run)
+    assert len(got) == asked and any("Иванов" in q.text for q in got) == (asked == 20)
+
+
 def test_cost_not_reported_by_the_system_is_an_estimate_with_a_mark(db, ready):
     boss, cid = ready
     provider = FakeProvider(price_kop=100, report_cost=False)

@@ -40,12 +40,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import access, ai_probe_live, alerts, service_hold, tg_format, work_access
+from echo_api import ai_panel as ap
 from echo_api import ai_panel_service as svc
 from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_store as st
 from echo_api.ai_panel import PanelError
 from echo_api.ai_providers import (
     REGISTRY,
+    RUSSIAN,
     AccessRefused,
     LiveDisabled,
     NotSent,
@@ -115,9 +117,11 @@ def _alert_share(db: Session, notify, run_mode: str) -> None:
 
 
 def questions_of(db: Session, run: AiProbeRun) -> list[Question]:
+    """Вопрос с именем человека (название ИП) зарубежной системе не уходит, даже если панель с ним утвердили."""
     panel = db.get(AiPanel, run.panel_id)
     return [Question(key=q.question_key, text=q.text, kind=q.kind, locale=panel.locale, region=panel.region)
-            for q in svc.questions_of(db, run.panel_id)]
+            for q in svc.questions_of(db, run.panel_id)
+            if run.system in RUSSIAN or not ap.pii_problem(q.text)]
 
 
 def _can_repeat(db: Session, run: AiProbeRun, need: int, cap: int) -> bool:

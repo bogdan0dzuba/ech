@@ -10,6 +10,7 @@ import {
   normalizeOverview,
 } from "./ledger";
 import { normalizeAiPanel, normalizeAiProbe } from "./aiProbe";
+import { normalizeWebmasterDetails } from "./webmasterDetails";
 import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
   ANALYSIS_KEYS,
@@ -4448,6 +4449,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     ...pageEditApi("/api/site/page-edit"),
     ...pageMergeApi("/api/site/page-merge"),
     clientPageMerge: (clientId) => pageMergeApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-merge`),
+    getClientWebmasterDetails: async (clientId) =>
+      normalizeWebmasterDetails(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-details`)),
     clientPageEdit: (clientId) => pageEditApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-edit`),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),

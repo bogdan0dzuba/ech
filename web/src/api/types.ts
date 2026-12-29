@@ -2,6 +2,7 @@ import type { ReceiptAssign, ReceiptAssigned, ReceiptLinked, ReceiptOverlap, Rec
 import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
 import type { ClientAdded, ClientForm, NewClient, StaffName } from "../admin/clientAddTypes";
 import type { NewLead, SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
+import type { WebmasterDetails } from "./webmasterDetails";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
 // Строки, помеченные «ПРЕДЛОЖЕНИЕ», в CABINET.md не описаны: форма ответа выбрана здесь,
@@ -4939,6 +4940,8 @@ export interface Api {
   nudgePageMerge(kind: "resume" | "check"): Promise<PageMergeState>;
   /** То же для сотрудника над сайтом клиента: /api/admin/clients/{id}/page-merge, раздел «Клиенты». */
   clientPageMerge(clientId: string): PageMergeApi;
+  /** Снимки Яндекс Вебмастера клиента (Issue #973). Яндекс при этом не вызывается. */
+  getClientWebmasterDetails(clientId: string): Promise<WebmasterDetails>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */

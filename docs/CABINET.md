@@ -2378,12 +2378,12 @@ GA4: текущий день;
   Что делает: подробности Яндекс Вебмастера клиента (Issue #973): `{host_id (нынешний сайт Вебмастера клиента), kinds: {diagnostics, events, links_samples, links_history}}`, у каждого вида `{status ok, error или no_data, reason, attempted_at, fetched_at, error, api_count, truncated, stale, stale_reason (other_host: снимок относится не к нынешнему сайту, old: старше 7 дней), snapshot_host_id, items}`;
   нет строки это `no_data` с причиной (не ноль и не пустой список);
   при ошибке показываются прежние данные с датой и кодом сбоя.
-  `diagnostics`: только проблемы PRESENT и UNDEFINED по важности из ответа Яндекса (FATAL, CRITICAL, POSSIBLE_PROBLEM, RECOMMENDATION, иное в конце) с текстом простыми словами (`known false` у кода без описания);
+  `diagnostics` (рядом `checked`: сколько проблем Яндекс проверил, и `unknown_state`: сколько с незнакомым состоянием): только проблемы PRESENT и UNDEFINED по важности из ответа Яндекса (FATAL, CRITICAL, POSSIBLE_PROBLEM, RECOMMENDATION, иное в конце) с текстом простыми словами (`known false` у кода без описания);
   `events`: строки с `reason` {code, title, text, known, may_be_intentional};
   `links_samples`: строки и сводка `domains` (число образцов на домен источника, топ-20, `own_count` истинно: это наш подсчет по образцам, не данные Яндекса).
   Яндекс не вызывается.
   Раздел «clients», только чтение, `no-store`, режим «поддержка» 403 `support_mode`, чужой клиент 404;
-  экрана кабинета нет.
+  экран есть только в админке (карточка клиента, «Что Яндекс пишет о сайте»), в кабинете клиента нет.
 - **GET, POST /api/admin/clients/{id}/baseline; PUT .../baseline/control; POST .../baseline/items, .../baseline/capture, .../baseline/seal**
   Что делает: Исходный срез показателей сайта (решение 85, Issue #377), только админ с открытым разделом «clients» (super_admin всегда), клиент не видит.
   GET: `state` (none, draft, sealed), `gate` (null или `baseline_missing`, `baseline_unsealed`: публикация на сайт без печати не идет), `changed`, `first_change_at`, `late` (печать позже первой публикации: срез не «до»), `missing` (источники без наблюдения), `all_unavailable`, `other_site_baselines` (срезы прежних адресов: история, текущий не открывают), действующие `items[]`.

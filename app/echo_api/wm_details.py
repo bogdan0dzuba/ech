@@ -195,12 +195,17 @@ def _severity_rank(severity) -> int:
 def problems_view(items) -> dict:
     """Проблемы диагностики для админки: только PRESENT и UNDEFINED, по важности из ответа Яндекса (FATAL, CRITICAL,
     POSSIBLE_PROBLEM, RECOMMENDATION, иное в конце), внутри важности по коду. К каждой тексту wm_texts простыми
-    словами (неизвестный код: «описания у нас пока нет»). Важность берется из ответа, не из словаря."""
-    rows = [r for r in (items or {}).get("problems") or [] if isinstance(r, dict) and r.get("state") in SHOWN_STATES]
+    словами (неизвестный код: «описания у нас пока нет»). Важность берется из ответа, не из словаря. checked: сколько
+    проблем Яндекс проверил (PRESENT и ABSENT); unknown_state: у скольких состояние нам незнакомо (в списке их нет).
+    Без этих чисел пустой список нельзя отличить от «ничего не проверено»."""
+    every = [r for r in (items or {}).get("problems") or [] if isinstance(r, dict)]
+    rows = [r for r in every if r.get("state") in SHOWN_STATES]
     rows.sort(key=lambda r: (_severity_rank(r.get("severity")), r.get("code") or ""))
     shown = [{**r, **wm_texts.problem(r["code"])} for r in rows]
     by_severity = Counter(r.get("severity") or "UNKNOWN" for r in rows if r["state"] == "PRESENT")
-    return {"problems": shown, "present": dict(by_severity), "bad_codes": (items or {}).get("bad_codes") or 0}
+    return {"problems": shown, "present": dict(by_severity), "bad_codes": (items or {}).get("bad_codes") or 0,
+            "checked": sum(r.get("state") in ("PRESENT", "ABSENT") for r in every),
+            "unknown_state": sum(r.get("state") not in ("PRESENT", "ABSENT", "UNDEFINED") for r in every)}
 
 
 def events_view(items) -> dict:

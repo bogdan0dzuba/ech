@@ -111,6 +111,6 @@ def export(db: Session, client: Client, admin_user, brief_sha) -> tuple[bytes, d
         raise TopicsInputError(gen.BRIEF_ERRORS.get(exc.code, exc.code)) from None
     pages = gen.site_pages(db, client.id)
     files = {"brief-public.md": exported["text"].encode("utf-8"),
-             "site-pages.tsv": gen.site_pages_tsv(pages).encode("utf-8")}
+             "site-pages.tsv": gen.site_pages_tsv(pages, brief_mod.client_words(db, client.id)).encode("utf-8")}
     summary = {"brief_sha": exported["full_sha"], "pages": len(pages)}
     return gen.archive(client.slug, files), summary

@@ -20,7 +20,7 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, query_mask
+from echo_api import access, labels, query_mask
 from echo_api import brief as brief_mod
 from echo_api import site_health as sh
 from echo_api import webmaster_queries as wq
@@ -60,12 +60,13 @@ def _number(value, form: str) -> str:
     return "нет данных" if value is None else form % value
 
 
-def _text(row) -> tuple[str, int]:
+def _text(row, keep: frozenset[str]) -> tuple[str, int]:
     lines = []
     for r in row.rows or []:
         query = r["query"]
         # «#» в начале строки файла это комментарий
-        if r["shows"] < MIN_SHOWS or query.startswith("#") or wq.looks_personal(query):
+        if r["shows"] < MIN_SHOWS or query.startswith("#") or wq.looks_personal(query) \
+                or labels.found(query, keep):
             continue
         lines.append("%s\t%d\t%s\t%s" % (query, r["shows"], _number(r.get("clicks"), "%d"),
                                          _number(r.get("position"), "%.1f")))
@@ -126,7 +127,7 @@ def pending(db: Session, client_id, have: str | None) -> str | None:
     host = _ours(db, client_id)
     if host is None or row is None:
         return withdrawal(db, client_id, have)
-    text, count = _text(row)
+    text, count = _text(row, brief_mod.client_words(db, client_id))
     last = _last(db, client_id)
     detail = (last.detail or {}) if last is not None else {}
     if have == _sha(text) or (have not in (None, _sha(WITHDRAWN)) and have == detail.get("sha")

@@ -2175,7 +2175,7 @@ export interface AdminAttentionArticle {
   title: string;
   status: "revision_requested" | "rejected";
   comment: string;
-  /** Виды найденных в комментарии персональных данных (пусто: не найдены). */
+  /** Личные данные в комментарии, которые сервер не смог заменить метками (пусто: все заменены). */
   comment_pii: string[];
   content_sha256: string;
   updated_at: string;

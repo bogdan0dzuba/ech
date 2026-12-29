@@ -1,9 +1,13 @@
 """Метки вместо личных данных (labels.py): что прячется, что возвращается, что не отправляется."""
+import re
 import time
+from pathlib import Path
 
 import pytest
 
-from echo_api import labels
+from echo_api import generation_input as gen
+from echo_api import labels, page_improve
+from echo_api import page_edit as pe
 from echo_api.labels import Labels, Leak
 
 
@@ -84,3 +88,65 @@ def test_long_text_is_fast(text):
     start = time.monotonic()
     Labels().hide_lines(text)
     assert time.monotonic() - start < 5
+
+
+KEEP = labels.public_words("Салон Анна\nКафе Максим, Ромашка", "Москва, Владимир")
+
+
+@pytest.mark.parametrize("text,hidden", [
+    ("Мастер Марина делает маникюр", "Мастер ИМЯ1 делает маникюр"),
+    ("Ольга отвечает на звонки", "ИМЯ1 отвечает на звонки"),
+    ("Наш врач Хабибуллин Ильдар", "Наш врач ЛИЧНОЕ1"), ("иванов иван ведет прием", "ЛИЧНОЕ1 ведет прием"),
+    ("Спросите Петрова", "Спросите ИМЯ1"), ("Салон Анна, мастер Анна Петрова", "Салон Анна, мастер ЛИЧНОЕ1"),
+    ("Почта a.b@mail.ru", "Почта ЛИЧНОЕ1"), ("Звонить МАРИНЕ", "Звонить ИМЯ1"),
+    ("Наш мастер Мариночка", "Наш мастер ИМЯ1"), ("Мари\u0301на ждет", "ИМЯ1 ждет"),
+    ("Ждет Андреи\u0306", "Ждет ИМЯ1"), ("<b>Марина</b>", "<b>ИМЯ1</b>"), ("Иван\nПетров", "ИМЯ1\nИМЯ2")])
+def test_file_for_authors_has_no_people(text, hidden):
+    """keep: метка обратно не вернется, прячем людей, а не марки и города."""
+    assert Labels().hide(text, keep=KEEP) == hidden and labels.found(text, KEEP)
+
+
+@pytest.mark.parametrize("text", [
+    "Салон Анна в городе Владимир", "Котлы Бакси, Вайлант и Рехау в Химках", "Окна для Лада Веста, Шкода Октавия",
+    "Роза чайная. Вера в результат", "Яндекс Директ и Битрикс24", "ОКВЭД и ИНН компании", "Кафе Максим и Ромашка",
+    "Клиники в Санкт-Петербурге, Сочи, Набережных Челнах", "Ответы Алисы", "анти-скользящие покрытия"])
+def test_file_for_authors_keeps_brands_and_towns(text):
+    assert Labels().hide(text, keep=KEEP) == text and not labels.found(text, KEEP)
+
+
+@pytest.mark.parametrize("name", ["ИП Иванов Иван", "Чуйков Владимир", "Мария Орлова"])
+def test_a_person_is_not_a_company_name(name):
+    assert labels.public_words(name) == labels.public_words("")
+
+
+def test_leak_names_only_the_kinds():
+    with pytest.raises(Leak) as e:
+        Labels().hide("перевод на карту 4276 1234 5678 9014", keep=KEEP)
+    assert e.value.kinds == ["банковская карта"] and "4276" not in str(e.value)
+    assert labels.found("перевод на карту 4276 1234 5678 9014", KEEP)
+
+
+def test_article_checker_knows_the_same_labels():
+    """Метка в готовой статье это брак: проверка статей узнает ее по тому же правилу."""
+    path = Path(__file__).resolve().parents[2] / "scripts/check_articles.py"
+    if not path.exists():
+        pytest.skip("нет каталога scripts (сборка только приложения)")
+    theirs = re.search(r'PERSON_LABEL = re\.compile\(r"(.+?)"\)', path.read_text(encoding="utf-8"))
+    for text in ("ИМЯ1", "ждет ЛИЧНОЕ12.", "ИМЯ", "ИМЯ1234", "имя1", "Салон ИМЯ 1"):
+        assert bool(re.search(theirs[1], text)) == bool(labels.LABEL.search(text)), text
+
+
+def test_page_list_for_authors_has_no_people():
+    pages = [("https://a.ru/master", "Мастер Марина", "Ольга отвечает"), ("https://a.ru/k", "Кухни", "Кухни на заказ"),
+             ("https://a.ru/%2B79001234567", "Телефон", ""), ("https://a.ru/c", "карта 4276 1234 5678 9014", "Оплата")]
+    assert gen.hide_personal(pages, KEEP) == [
+        ("https://a.ru/master", "Мастер ИМЯ1", "ИМЯ2 отвечает"), ("https://a.ru/k", "Кухни", "Кухни на заказ"),
+        ("https://a.ru/c", "", "Оплата")]
+    assert "Марина" not in gen.site_pages_tsv(pages, KEEP)
+
+
+def test_page_with_a_person_gets_no_new_title():
+    text = "Кухни на заказ" + pe.PARAGRAPH + "Мастер Марина делает замер" + pe.PARAGRAPH + "Доставка по Москве"
+    assert page_improve.no_personal("Кухни", None, text, KEEP) == "Кухни на заказ" + pe.PARAGRAPH + "Доставка по Москве"
+    assert page_improve.no_personal("Мастер Марина", None, text, KEEP) is None
+    assert page_improve.no_personal("Кухни", "Звоните +79001234567", text, KEEP) is None

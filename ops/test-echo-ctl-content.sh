@@ -121,7 +121,17 @@ content_resolves || fail "content_resolves отвергает свободный
 ( as_content() { [[ $2 == -u ]] && echo "$CONTENT_ID" || echo 1500; }; content_resolves ) && fail "content_resolves принял чужой gid"
 ( as_content() { return 1; }; content_resolves ) && fail "content_resolves принял отказ id"
 ( as_content() { echo 1500; }; content_id >/dev/null 2>&1 ) && fail "content_id принял идентификатор, который разрешается в чужой uid"
-sed -n '/идентификатор копирования content: /p' "$here/echo-ctl" | grep -q 'content_resolves' || fail "status не учитывает разрешение идентификатора потребителем"
+# status целиком строкой: «свободен», только когда номер не занят, диапазоны чисты и потребитель разрешает его в себя (Issue 345, п. 3)
+IDLINE=$(sed -n '/идентификатор копирования content: /p' "$here/echo-ctl")
+idstate() { eval "$IDLINE"; }
+[[ "$(idstate)" == *"$CONTENT_ID (свободен)" ]] || fail "status: свободный идентификатор показан как $(idstate)"
+[[ "$( content_resolves() { return 1; }; idstate )" == *"(ЗАНЯТ)" ]] || fail "status не учитывает разрешение идентификатора потребителем"
+[[ "$( id_taken() { return 0; }; idstate )" == *"(ЗАНЯТ)" ]] || fail "status не учитывает занятый номер"
+[[ "$( subid_files_only() { return 1; }; idstate )" == *"(ЗАНЯТ)" ]] || fail "status не учитывает источник диапазонов"
+for f in SUBUID_FILE SUBGID_FILE; do
+  printf 'user:%s:1\n' "$CONTENT_ID" > "$T/idrange"
+  [[ "$( eval "$f=\$T/idrange"; idstate )" == *"(ЗАНЯТ)" ]] || fail "status не учитывает диапазон $f"
+done
 # отметка
 [[ -z "$(marker_sha)" ]] || fail "отметка есть до первого импорта"
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
@@ -210,9 +220,16 @@ inj() {  # inj КОМАНДА: подставить отказ вместо ко
   rm -rf "${T:?}/$n" "${T:?}/$n.hold"
 }
 for c in chown chmod mkdir mv rm; do inj "$c"; done
-# chown отдает рабочий каталог не тому владельцу (имя «58420» в NSS): снимок отвергнут
-( chown() { command chown nobody "${@: -1}"; command chmod 0777 "${@: -1}"; }; snapshot_content "$T/good/content" "$T/out-inj-owner" ) >/dev/null 2>&1 && fail "снимок принят при рабочем каталоге не того владельца"
-rm -rf "$T/out-inj-owner.hold"
+# Права новой копии ставит chmod, который запускает сам find: функция chmod его не подменяет, поэтому отказ дает подставная find (Issue 345, п. 1)
+( find() { [[ " $* " != *" -exec chmod "* ]] || return 1; command find "$@"; }; snapshot_content "$T/good/content" "$T/out-inj-find" ) >/dev/null 2>&1 && fail "снимок принят при отказе chmod внутри find"
+[[ -d $T/out-inj-find.hold/r && ! -e $T/out-inj-find ]] || fail "отказ chmod внутри find: проба не дошла до новой копии или снимок появился"
+rm -rf "$T/out-inj-find" "$T/out-inj-find.hold"
+# chown отдает рабочий каталог не тому владельцу (имя «58420» в NSS): снимок отвергнут, если чужие и uid, и gid, и только один из них (Issue 345, п. 4)
+for own in nobody "0:$CONTENT_ID" "$CONTENT_ID:0"; do
+  ( chown() { command chown "$own" "${@: -1}"; command chmod 0777 "${@: -1}"; }; snapshot_content "$T/good/content" "$T/out-inj-owner" ) >/dev/null 2>"$T/err" && fail "снимок принят при рабочем каталоге не того владельца ($own)"
+  grep -q 'получил не того владельца' "$T/err" || fail "владелец $own отвергнут не проверкой владельца: $(cat "$T/err")"
+  rm -rf "$T/out-inj-owner" "$T/out-inj-owner.hold"
+done
 # отметка: каждый шаг с отказом, временного файла не остается
 for c in install mktemp printf chmod mv; do
   rm -f "$STATE"/.marker.* "$STATE/content-imported"
@@ -220,6 +237,9 @@ for c in install mktemp printf chmod mv; do
   [[ -z "$(find "$STATE" -name '.marker.*' 2>/dev/null)" ]] || fail "при отказе команды $c остался временный файл отметки"
 done
 rm -f "$STATE/content-imported"
+# Запись строки во временный файл: подставная printf выше ломает раньше путь отметки (marker_file), здесь отказывает только она (Issue 345, п. 2)
+( printf() { [[ "$1" != sha=* ]] || { builtin printf 'sha=обрывок'; return 1; }; builtin printf "$@"; }; marker_write "$A" ) >/dev/null 2>&1 && fail "marker_write вернул успех при отказе записи"
+[[ ! -e $STATE/content-imported && -z "$(find "$STATE" -name '.marker.*')" ]] || fail "при отказе записи осталась отметка или временный файл"
 # run_py_as_echo: отказ db_url не должен запускать python с пустым DATABASE_URL даже там, где errexit подавлен
 mkdir -p "$T/etc"; printf 'мусор\n' > "$T/etc/database.env"; rm -f "$T/runuser-called"
 # shellcheck disable=SC2034  # ETC и VENVS читает run_py_as_echo, вынутая из echo-ctl

@@ -8,7 +8,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 LOG=$T/ctl.log
 eval "$(grep -E '^(log|die)\(\) \{' "$here/echo-ctl")"
-eval "$(sed -n '/^client_delete() {/,/^}/p; /^load_token_env() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^schema_state() {/,/^}/p; /^schema_gate() {/,/^}/p; /^client_delete() {/,/^}/p; /^load_token_env() {/,/^}/p' "$here/echo-ctl")"
 KEY=$(printf 'k%.0s' {1..43}); RCPT=age1$(printf 'q%.0s' {1..58})
 ETC=$T/etc; mkdir "$ETC"; PREV=$(printf 'p%.0s' {1..43}); printf 'TOKEN_ENC_KEY=%s\nTOKEN_ENC_KEY_PREV=%s\n' "$KEY" "$PREV" > "$ETC/token.env"; printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_S3_SECRET=s3cret\n' "$RCPT" > "$ETC/backup.env"
 [[ "$(type -t log)$(type -t die)$(type -t client_delete)" == functionfunctionfunction ]] || fail "функции не найдены в echo-ctl"

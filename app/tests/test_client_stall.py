@@ -3,7 +3,7 @@ Telegram не вызывается: notify подменяется списком
 import dataclasses
 import uuid
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from helpers import sign_in
@@ -566,30 +566,57 @@ def test_daily_summary_once_a_day_in_moscow_hours(web, db, gw, monkeypatch):
     slug = db.scalar(select(Client.slug).where(Client.id == cid))
     go(Box(), T0)  # 15:00 по Москве
     box = Box()
-    daily(box, datetime(2026, 12, 19, 6, 59, tzinfo=UTC))  # 09:59 по Москве
-    daily(box, datetime(2026, 12, 19, 17, 0, tzinfo=UTC))  # 20:00
+    daily(box, datetime(2026, 12, 21, 6, 59, tzinfo=UTC))  # 09:59 по Москве
+    daily(box, datetime(2026, 12, 21, 17, 0, tzinfo=UTC))  # 20:00
     assert box.sent == []
-    daily(box, datetime(2026, 12, 19, 7, 0, tzinfo=UTC))
-    daily(box, datetime(2026, 12, 19, 12, 0, tzinfo=UTC))
+    daily(box, datetime(2026, 12, 21, 7, 0, tzinfo=UTC))
+    daily(box, datetime(2026, 12, 21, 12, 0, tzinfo=UTC))
     assert len(box.sent) == 1
     message = box.sent[0]
-    assert message.startswith("Клиенты: кому напомнить и что сделать нам")
+    assert message.startswith("Ждет вас\n")
     assert slug in message and "Секретная" not in message
     name = slug + ", сайт не добавлен: "
-    assert "Напомнить клиенту: 1\n- %sдобавить сайт, заполнить анкету о компании. Ждем: меньше дня." % name in message
-    assert "Сделать нам: 1\n- %sназначить тариф. Стоит: меньше дня." % name in message
-    daily(box, datetime(2026, 12, 20, 7, 0, tzinfo=UTC))
-    assert len(box.sent) == 2
+    assert "\n- %sназначить тариф. Напомнить: добавить сайт, заполнить анкету о компании." % name in message
+
+
+def morning(day, month=12, year=2026):
+    return datetime(year, month, day, 7, 0, tzinfo=UTC)  # 10:00 по Москве
+
+
+def test_daily_summary_repeats_on_working_days_until_the_step_moves(web, db, gw, monkeypatch):
+    new_client(web, db)
+    go(Box(), T0)
+    box = Box()
+    for day in (18, 19, 20):  # пятница, суббота, воскресенье
+        daily(box, morning(day))
+    assert len(box.sent) == 1
+    assert daily(box, morning(19)) == Counter({"skipped_rest": 1})
+    daily(box, morning(21))
+    daily(box, morning(22))
+    assert len(box.sent) == 3 and box.sent[2] == box.sent[1]  # повтор через день, пока шаг стоит
+    for key in client_stall.open_stalls(db):
+        client_stall._log(db, client_stall.CLEARED, key[0], morning(22), step=key[1])
+    db.commit()
+    daily(box, morning(23))
+    assert len(box.sent) == 3  # шаг сдвинулся: тишина
+
+
+@pytest.mark.parametrize("day, month, year, rest", [
+    (31, 12, 2026, False), (1, 1, 2027, True), (8, 1, 2027, True), (11, 1, 2027, False), (23, 2, 2027, True),
+    (8, 3, 2027, True), (3, 5, 2027, False), (4, 11, 2027, True), (25, 12, 2027, True)])
+def test_workday(day, month, year, rest):
+    assert client_stall.workday(date(year, month, day)) is not rest
 
 
 def test_daily_summary_skips_stops_without_anyone_to_act(web, db, gw, monkeypatch):
     cid = new_client(web, db)
-    moment = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
+    moment = datetime(2026, 12, 18, 8, 0, tzinfo=UTC)
     client_stall._log(db, client_stall.SEEN, cid, T0, step="published", code="index_share_hold", who=None, text="Ждем.")
+    client_stall._log(db, client_stall.SEEN, cid, T0, step="data", code="wait_first_data", who="system", text="Ждем.")
     db.commit()
     box = Box()
     daily(box, moment)
-    assert len(client_stall.queue(db, moment)) == 1 and box.sent == []
+    assert len(client_stall.queue(db, moment)) == 2 and box.sent == []
 
 
 def test_daily_summary_marks_only_clients_without_site(web, db, gw, monkeypatch):
@@ -599,7 +626,7 @@ def test_daily_summary_marks_only_clients_without_site(web, db, gw, monkeypatch)
     db.add(Site(client_id=with_site, url="https://example.test/", engine="unknown"))
     db.commit()
     box = Box()
-    daily(box, datetime(2026, 12, 19, 8, 0, tzinfo=UTC))
+    daily(box, datetime(2026, 12, 18, 8, 0, tzinfo=UTC))
     slugs = dict(db.execute(select(Client.id, Client.slug).where(Client.id.in_([with_site, other]))).all())
     assert slugs[other] + ", сайт не добавлен" in box.sent[0]
     assert "\n- example.test: " in box.sent[0] and "example.test, сайт" not in box.sent[0]
@@ -608,10 +635,10 @@ def test_daily_summary_marks_only_clients_without_site(web, db, gw, monkeypatch)
 
 def test_daily_summary_empty_queue_or_no_chat_is_silent(web, db, gw, monkeypatch):
     box = Box()
-    daily(box, datetime(2026, 12, 19, 8, 0, tzinfo=UTC))
+    daily(box, datetime(2026, 12, 18, 8, 0, tzinfo=UTC))
     new_client(web, db)
     go(Box(), T0)
-    daily(box, datetime(2026, 12, 19, 8, 0, tzinfo=UTC), chat=False)
+    daily(box, datetime(2026, 12, 18, 8, 0, tzinfo=UTC), chat=False)
     assert box.sent == []
 
 
@@ -654,7 +681,7 @@ def test_failed_daily_summary_does_not_silence_stall_alerts(web, db, gw, monkeyp
     def down(text):
         raise RuntimeError("секрет")
 
-    at = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
+    at = datetime(2026, 12, 18, 8, 0, tzinfo=UTC)
     assert daily(down, at) == {"not_sent": 1}
     assert daily(Box(), at + timedelta(hours=1)) == Counter()  # повтор не раньше чем через RETRY_FAILED
     box = Box()
@@ -695,15 +722,15 @@ def test_old_prices_are_in_queue_and_daily_summary(db):
     save(db, cid, NEW)
     db.execute(update(Brief).where(Brief.client_id == cid).values(updated_at=T0))
     db.commit()
-    moment = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
+    moment = datetime(2026, 12, 21, 8, 0, tzinfo=UTC)
     line, = client_stall.queue(db, moment)
     assert (line["client_id"], line["step"], line["who"], line["since"], line["hours"]) == (
-        str(cid), "old_prices", "team", T0.isoformat(), 20)
+        str(cid), "old_prices", "team", T0.isoformat(), 68)
     assert line["title"] == "Поправить цены в вышедших статьях: 2" and "Ждет решения" in line["text"]
     box = Box()
     daily(box, moment)
     message, = box.sent
-    assert "Сделать нам: 1\n" in message and "оправить цены в вышедших статьях: 2" in message
+    assert "- " in message and "оправить цены в вышедших статьях: 2" in message
     db.execute(update(Client).where(Client.id == cid).values(test=True))
     db.commit()
     assert client_stall.queue(db, moment) == []
@@ -713,7 +740,7 @@ def test_old_prices_of_hidden_project_do_not_reach_team_chat(db):
     """Скрытый проект (решение 1687): в общий чат ни строки, ни ссылки, соседняя работа уходит; в списке он остается."""
     from test_article_prices import NEW, out, save
 
-    moment = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
+    moment = datetime(2026, 12, 21, 8, 0, tzinfo=UTC)
     secret, _, _ = out(db)
     save(db, secret, NEW)
     db.execute(update(Client).where(Client.id == secret).values(hidden=True))
@@ -725,4 +752,4 @@ def test_old_prices_of_hidden_project_do_not_reach_team_chat(db):
     save(db, seen, NEW)
     daily(box, moment)
     message, = box.sent
-    assert "Сделать нам: 1" in message and str(seen) in message and str(secret) not in message
+    assert message.count("\n- ") == 1 and str(seen) in message and str(secret) not in message

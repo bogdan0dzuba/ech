@@ -128,6 +128,12 @@ class Pack(unittest.TestCase):
         self.assertNotIn("кухн", out)
         self.assertNotIn("kuhni", out)
 
+    def test_stopped_client_keeps_the_numbers_already_paid(self):
+        self.topic_set(listed="* auto\n")
+        write(self.root, "content/kuhni/brief-public.md", "Бриф\n")
+        write(self.root, "content/kuhni/improve-tasks.json", '{"schema": 1, "tasks": [], "service_off": true}')
+        self.assertIn("тем с числом спроса 1 из 2", self.packed("--demand")[1])
+
     def test_shared_line_gives_numbers_to_every_client_with_a_brief(self):
         for listed, brief, n in (("* auto\n", "Бриф\n", 1), ("* auto\n", "", 0), ("* auto\nkuhni off\n", "Бриф\n", 0)):
             with self.subTest(listed=listed, brief=brief):

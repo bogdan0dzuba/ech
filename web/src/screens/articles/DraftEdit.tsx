@@ -61,6 +61,7 @@ function useAskCheck(articleId: string, channel: string, ask: string) {
   const [found, setFound] = useState<{ ask: string; words: string[]; refused: boolean } | null>(null);
   const text = ask.trim();
   useEffect(() => {
+    if (!text) setFound(null); // поле очистили: прежний запрет к новому тексту не относится
     if (channel === "site" || !text) return;
     let live = true;
     const timer = setTimeout(() => {
@@ -112,6 +113,8 @@ export function DraftEdit({ articleId, channel, d, auto = true, busy, act, apply
   const shown = d.versions[at];
   const wait = writing || d.busy;
   const ad = useAskCheck(articleId, channel, ask);
+  // просьбу изменили после запрета, а ответ по новому тексту еще не пришел: кнопку не открываем
+  const checking = !!ad?.refused && ad.ask !== ask.trim();
   const go = (step: number) => void act(() => api.setDraftVersion(articleId, channel, d.versions[at + step].id), "Показываем другую версию");
   async function send() {
     setWriting(true);
@@ -133,8 +136,9 @@ export function DraftEdit({ articleId, channel, d, auto = true, busy, act, apply
         ? <>В {channelName(channel)} так написать нельзя: это реклама, а она здесь нарушает закон. Уберите из просьбы: {ad.words.map((w) => `«${w}»`).join(", ")}. Полезный пост напишем.</>
         : <>В пост не попадет: {ad.words.map((w) => `«${w}»`).join(", ")}. С такими словами он станет рекламой, а ее нужно маркировать. Остальное сделаем.</>}</Banner>}
       <div className="row">
-        <button className="btn primary" disabled={busy || wait || !ask.trim() || (ad?.refused && ad.ask === ask.trim())}>{wait ? "Переписываем…" : `Перегенерировать ${site ? "статью" : "пост"}`}</button>
-        {wait && <span className="small muted" role="status">Обычно это до минуты, иногда несколько минут.{d.busy && !writing ? " Обновите страницу чуть позже." : ""}</span>}
+        <button className="btn primary" disabled={busy || wait || !ask.trim() || ad?.refused}>{wait ? "Переписываем…" : `Перегенерировать ${site ? "статью" : "пост"}`}</button>
+        {checking && !wait && <span className="small muted" role="status">Проверяем просьбу…</span>}
+        {wait && <span className="small muted" role="status">Обычно это до минуты, иногда несколько минут.{d.busy && !writing ? " Карточка обновится сама." : ""}</span>}
       </div>
       <p id={`${id}-hint`} className="small muted">{site ? "Изменится только статья на сайте. Посты останутся прежними." : "Изменится только этот пост, остальные тексты останутся прежними."} Текст пишет зарубежная нейросеть: имена, телефоны и почту мы прячем за метками, но лучше их не писать. Осталось просьб в этом месяце: {d.left}</p>
     </form>
@@ -146,7 +150,7 @@ export function DraftEdit({ articleId, channel, d, auto = true, busy, act, apply
         <div className="stack" role="group" aria-label="Новый вариант">
           <h3>Заменить {site ? "статью" : "пост"}?</h3>
           {shown?.ask && <p className="small muted" style={{ overflowWrap: "anywhere" }}>Просьба: «{shown.ask}»</p>}
-          <p className="small muted">Пока вы не решили, {site ? "статья" : "пост"} не выйдет.</p>
+          <p className="small muted">Пока вы не решили, {site ? "статья" : "пост"} не выйдет.{apply && ` «Применить вариант» сразу утверждает ${site ? "статью" : "пост"}: второго подтверждения не будет.`}</p>
           <div className="row">
             {apply && <button type="button" className="btn primary" disabled={busy || wait || !d.sha} onClick={() => void act(apply, "Новый вариант применен")}>Применить вариант</button>}
             <button type="button" className="btn" disabled={busy || wait || !d.sha} onClick={() => void act(() => api.keepDraft(articleId, channel, d.sha ?? ""), "Оставили прежний текст")}>Оставить текущий</button>

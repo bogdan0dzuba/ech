@@ -14,7 +14,9 @@
   topic-phrases.txt  общие фразы об услугах (phrases_export, #1773): без чисел, дат, ссылок и названий, два слоя защиты
   queries-yandex.tsv  запросы с числами больше не передаются (решение 1853): лежащий файл заменяется пустым
   improve-tasks.json  вышедшие страницы, которым нужен новый заголовок (page_improve.tasks, docs/PAGE-IMPROVE.md):
-                   только с разрешения владельца на правку страниц, без чисел поиска; ответы идут обратно доставкой
+                   только с разрешения владельца на правку страниц, без чисел поиска; ответы идут обратно доставкой.
+                   У клиента, которого не обслуживаем (остановка, заявка на удаление, нет права на работу), здесь же
+                   «service_off»: очередь статей и замер Вордстата его пропускают (#1856). Снова обслуживаем: снимается
   plan.tsv         темы согласованного плана (generation_input.prepare), с отметкой `# plan_sha=<хеш плана>`
 
 Что решает человек и что не меняется:
@@ -64,7 +66,9 @@ from echo_api import (
     phrases_export,
     post_results,
     queries_export,
+    service_hold,
     strategy_next,
+    work_access,
 )
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
@@ -218,11 +222,21 @@ def _searches(db: Session, client_id, have: dict, counts: Counter, step: str) ->
     return files
 
 
-def improve_text(tasks: list[dict]) -> str:
-    return json.dumps({"schema": SCHEMA, "tasks": tasks}, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+def improve_text(tasks: list[dict], off: bool = False) -> str:
+    """off: клиента не обслуживаем (scripts/wordstat_keys.service_off). Признак лежит в этом файле, потому что его уже
+    знают echo-ctl и раннер, а прежний релиз после отката сам заменит его обычным пустым списком."""
+    body = {"schema": SCHEMA, "tasks": tasks} | ({"service_off": True} if off else {})
+    return json.dumps(body, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
 
 
-def _improve(db: Session, client_id, have: str | None, counts: Counter, served: bool = True) -> str | None:
+def _off(db: Session, client_id) -> bool:
+    """Набор тем и статьи этого клиента сервер не примет. Отказы без сайта или имени папки сюда не входят."""
+    return (service_hold.service_hold(db, client_id) is not None or brief_mod.deletion_pending(db, client_id)
+            or not work_access.allows(db, client_id, "topics"))
+
+
+def _improve(db: Session, client_id, have: str | None, counts: Counter, served: bool = True,
+             off: bool = False) -> str | None:
     """Страницы, которым нужен новый заголовок. Нет заданий, сняли разрешение или клиента не обслуживаем: файл, который
     уже лежит, заменяется пустым списком. Сбой остальному входу не мешает: в журнале только тип ошибки."""
     try:
@@ -231,9 +245,10 @@ def _improve(db: Session, client_id, have: str | None, counts: Counter, served: 
     except Exception as exc:  # noqa: BLE001 - см. выше
         log.warning("задания на заголовки не подготовлены (%s)", type(exc).__name__)
         counts["improve_error"] += 1
-        return None
-    text = improve_text(tasks)
-    return None if have == sha256(text) or (have is None and not tasks) else text
+        # пометка остановки у вернувшегося клиента не ждет, пока задания соберутся
+        return improve_text([]) if have == sha256(improve_text([], off=True)) else None
+    text = improve_text(tasks, off)
+    return None if have == sha256(text) or (have is None and not tasks and not off) else text
 
 
 def _pages_text(db: Session, client: Client, pages: list) -> str:
@@ -388,8 +403,11 @@ def build(db: Session, manifest: dict) -> dict:
             continue
         files = _searches(db, client.id, manifest[client.slug], counts, "withdrawal")
         # Заголовки вышедших страниц от брифа не зависят: пустеют у остановленного клиента, а не у ждущего одобрения.
-        if manifest[client.slug].get(IMPROVE) and (client.id in stopped or total < MAX_TOTAL_BYTES):
-            improve = _improve(db, client.id, manifest[client.slug][IMPROVE], counts, served=client.id not in stopped)
+        # Признак остановки кладется и туда, где файла еще не было (#1856).
+        off = client.id in stopped and _off(db, client.id)
+        have_improve = manifest[client.slug].get(IMPROVE)
+        if (off or have_improve) and (client.id in stopped or total < MAX_TOTAL_BYTES):
+            improve = _improve(db, client.id, have_improve, counts, served=client.id not in stopped, off=off)
             if improve is not None:
                 files[IMPROVE] = improve
                 total += _size(improve)

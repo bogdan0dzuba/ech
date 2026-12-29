@@ -48,6 +48,8 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
   const [usual, setUsual] = useState(!!first && p.default === first.id);
   const [touched, setTouched] = useState(false); // галочку нажимали: только тогда стиль площадки меняется
   const [wrong, setWrong] = useState<string | null>(null);
+  const started = useRef({ name: "", style: "" }); // новый шаблон, который начали и еще не сохранили
+  const typed = useRef(false); // поля трогали руками: текст удаленного шаблона не считаем начатым новым
   const saved = own.find((t) => t.id === pick);
   const at = saved || READY.some((t) => t.id === pick) ? pick : NEW; // шаблон могли удалить в другом окне
   const current = own.find((t) => t.id === p.default);
@@ -58,9 +60,11 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
   }, []);
   function choose(to: string) {
     const t = [...own, ...READY].find((x) => x.id === to);
+    if (pick === NEW && typed.current) started.current = { name, style };
+    typed.current = false;
     setPick(to);
-    setName(t && !own.includes(t) ? t.name : "");
-    setStyle(t?.text ?? "");
+    setName(t ? (own.includes(t) ? "" : t.name) : started.current.name);
+    setStyle(t?.text ?? started.current.style);
     setUsual(!!t && p.default === t.id);
     setTouched(false);
     setWrong(null);
@@ -78,7 +82,7 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
       to = next.picture_templates?.find((t) => t.name === title)?.id ?? null;
       return next;
     }, "Шаблон сохранен");
-    if (to) { setPick(to); setName(""); if (usual) setTouched(true); } // прежний стиль площадки могли удалить: галочка теперь о новом
+    if (to) { if (pick === NEW) started.current = { name: "", style: "" }; setPick(to); setName(""); if (usual) setTouched(true); } // прежний стиль площадки могли удалить: галочка теперь о новом
     return to;
   }
   async function save(e: FormEvent) {
@@ -108,18 +112,18 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
               {at === NEW && <option value={NEW}>{p.prompt && style === p.prompt.style ? "Стиль этой публикации" : "Новый шаблон"}</option>}
             </select>
             <button type="button" className="btn" disabled={busy} onClick={() => choose(NEW)}>+ Создать</button>
-            {saved && <button type="button" className="btn ghost" disabled={busy} onClick={() => void act(() => api.deletePictureTemplate(article.id, saved.id), "Шаблон удален").then((ok) => { if (ok) { setPick(NEW); setUsual(false); setTouched(false); } })}>Удалить</button>}
+            {saved && <button type="button" className="btn ghost" disabled={busy} onClick={() => void act(() => api.deletePictureTemplate(article.id, saved.id), "Шаблон удален").then((ok) => { if (ok) { setPick(NEW); typed.current = false; setUsual(false); setTouched(false); } })}>Удалить</button>}
           </div>
         </div>
         {!saved && (
           <div className="field">
             <label htmlFor={`${id}-name`}>Название шаблона</label>
-            <input ref={nameBox} id={`${id}-name`} className="input" maxLength={40} value={name} disabled={busy} placeholder="Нужно, чтобы сохранить шаблон" onChange={(e) => setName(e.target.value)} />
+            <input ref={nameBox} id={`${id}-name`} className="input" maxLength={40} value={name} disabled={busy} placeholder="Нужно, чтобы сохранить шаблон" onChange={(e) => { typed.current = true; setName(e.target.value); }} />
           </div>
         )}
         <div className="field">
           <label htmlFor={`${id}-style`}>Стиль и композиция</label>
-          <textarea id={`${id}-style`} className="input" rows={3} maxLength={800} value={style} disabled={busy} placeholder="Например: плоская иллюстрация, один предмет, светлый фон" onChange={(e) => setStyle(e.target.value)} />
+          <textarea id={`${id}-style`} className="input" rows={3} maxLength={800} value={style} disabled={busy} placeholder="Например: плоская иллюстрация, один предмет, светлый фон" onChange={(e) => { typed.current = true; setStyle(e.target.value); }} />
           <div className="row"><button type="button" className="btn sm" disabled={busy || !style.trim() || saved?.text === style.trim()} onClick={() => void keep()}>Сохранить шаблон</button></div>
         </div>
         <label className="row"><input type="checkbox" checked={usual} disabled={busy} onChange={(e) => { setUsual(e.target.checked); setTouched(true); }} /> <span>По умолчанию для этой площадки</span></label>
@@ -136,7 +140,7 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
           <span className="small muted">Мы сами добавим общие правила: горизонтальная картинка, одна понятная сцена, без букв, цифр, логотипов, узнаваемых людей, денег, документов и насилия. Имена, телефоны, почту и адреса сайтов мы прячем, но лучше их не писать.</span>
         </div>
         {alert && <Banner kind="crit">{alert}</Banner>}
-        <div className="row">
+        <div className="row sign-actions">
           <button className="btn primary" disabled={busy || !style.trim()}>Сохранить промпт</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>Отмена</button>
         </div>

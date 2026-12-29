@@ -21,6 +21,8 @@ _BY_CODE = {
     ("data", "check_counter"): "Проверить счетчик Метрики на сайте",
     ("data", "site_setup"): "Закончить настройку сайта",
     ("site_study", "no_pages"): "Дочитать страницы сайта",
+    ("site_study", "plan_failed_address"): "Проверить адрес сайта",
+    ("company", "draft_unread_address"): "Проверить адрес сайта",
     ("company", "draft_ready"): "Подтвердить сведения о компании",
     ("company", "draft_gaps"): "Дополнить и подтвердить сведения о компании",
     ("company", "draft_pending"): "Дождаться, пока соберутся сведения о компании с сайта",

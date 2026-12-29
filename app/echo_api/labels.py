@@ -70,6 +70,7 @@ _NICK = re.compile(  # «телеграм marina_shop», «вк id12345»; «Tel
     r"((?:[a-z]|(?=[A-Za-z.]*[\d_])[A-Z])[A-Za-z0-9_.]{2,}[A-Za-z0-9_])(?![\w/])|(?<![\w.@/])(@[A-Za-z]\w{3,31})")
 _START = re.compile(r"(?:^|[.!?…:;\n|>#*•«\"(\[]|[-–—][ \t])[ \t*_«\"(\[]*$")  # перед словом начало фразы или пункта
 _NEAR = re.compile(r"[ \t]+(?:[А-ЯЁ]\.[ \t]*){0,2}|-")  # между словами одного имени
+_BREAK = re.compile(r"(?=(?<!\w)([А-ЯЁ][а-яё]+)[ \t]*\r?\n[ \t]*([А-ЯЁ][а-яё]+)(?!\w))")  # «Ольга\nМельник»
 # словарь знает имена Пол, Пола, Тема, Август, а в статьях это обычные слова
 _NOT_NAME = frozenset(
     "анти пол пола полу полом поле полы полов полам полами полах поля полю полем полей полями полям "
@@ -428,7 +429,10 @@ def _spans(text: str, ask: bool, names: bool, seen: set[str] | None = None,
         found += [(*_beside(text, m.start(), m.end(), ask), NAME)
                   for m in _WORD.finditer(text) if _is_name(text, m, ask)
                   and (keep is None or m[0][0].islower() and not _kept(m[0], keep))]
-    if names:
+    if names:  # фамилия, похожая на обычное слово, на новой строке после спрятанного имени (#800)
+        ends = {end for _, end, kind in found if kind == NAME}
+        found += [(*m.span(2), NAME) for m in _BREAK.finditer(text)
+                  if m.end(1) in ends and _clear_name(m[1]) and m[2].lower() in _WORD_SURNAMES]
         if seen is not None:
             seen |= {w[0].lower() for a, b, kind in found if kind == NAME for w in _WORD.finditer(text, a, b)
                      if len(w[0]) > 3 and w[0][0].isupper() and (keep is None or not _kept(w[0], keep))}

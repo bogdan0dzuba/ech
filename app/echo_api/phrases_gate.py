@@ -6,7 +6,7 @@
 - только русские слова и короткий список сокращений: ссылке, почте, домену, цифре и нику в ней нечем стоять;
 - нет слов, которыми адрес диктуют («точка ру», «собака»), и двух чисел словами подряд («восемь девятьсот»);
 - нет названия, домена и slug НИ ОДНОГО клиента сервиса, а не только того, чьи это запросы: слитно, раздельно, в любой
-  форме слова, латиницей и в другом порядке слов;
+  форме слова, латиницей, со служебными словами между частями и без них, а название до TURNED слов и в другом порядке;
 - нет персональных данных при повторном поиске и нет слова, которое словарь считает именем, местом или маркой
   либо не знает.
 Сомнение решается отказом: фраза отбрасывается целиком. Третий слой стоит на раннере перед записью в репозиторий
@@ -14,6 +14,7 @@
 
 Пределы: название или домен из одного обычного слова («Магазин», `magazin`) не ищется, оно никого не называет; одно
 слово из названия в несколько слов чужого клиента проходит («добрый» при «Добрый доктор»), своего ловит первый слой;
+название, разбитое значимым словом, тоже проходит («мир красивых дверей» при «Мир дверей»);
 марку, которую словарь знает как обычное слово, отличить нельзя.
 """
 import re
@@ -31,6 +32,7 @@ from echo_api.webmaster_queries import looks_personal
 MAX_WORDS = 6
 MAX_CHARS = 100  # как phrases_clean на раннере: там длинная фраза оставила бы пустым весь файл
 TURNED = 4  # названия до стольких слов ищутся в любом порядке
+NUMBERS = frozenset("ноль нуль тысяча миллион миллиард".split())  # числа, которые словарь считает существительными
 LATIN = frozenset("api cms crm erp it seo smm".split())
 SPELLED = frozenset("ру рф ком орг инфо точка тчк собака слеш слэш дефис хттп ввв".split())
 SHAPE = re.compile(r"(?:[а-я]+|%s)(?:[ -](?:[а-я]+|%s))*" % (("|".join(sorted(LATIN)),) * 2))
@@ -62,7 +64,9 @@ def names(db: Session) -> frozenset[str]:
         words = [w for w in re.findall(r"[^\W\d_]+", query_norm.norm_text(name or "")) if w not in LEGAL]
         if client_slug.RANDOM_RE.fullmatch(slug):  # случайное имя папки никого не называет
             slug = ""
-        orders = permutations(words) if len(words) <= TURNED else [words]
+        content = _content(words)
+        parts = [words, content] if 1 < len(content) < len(words) else [words]
+        orders = [x for part in parts for x in (permutations(part) if len(part) <= TURNED else [part])]
         for text in (*map("".join, orders), slug, *_labels(url), *_labels(host)):
             letters = re.sub(r"[^а-яa-z]", "", query_norm.norm_text(text or ""))
             if len(letters) >= MIN_NAME and not query_mask.ordinary(letters):
@@ -70,9 +74,13 @@ def names(db: Session) -> frozenset[str]:
     return frozenset(x for x in out if len(x) >= MIN_NAME - 1) - query_mask.ordinary_sounds()
 
 
+def _content(words: list[str]) -> list[str]:
+    return [w for w in words if w not in query_norm.STOP_WORDS]
+
+
 @lru_cache(maxsize=2)
 def _starts(known: frozenset[str]) -> frozenset[str]:
-    return frozenset(name[:n] for name in known for n in range(1, len(name) + 1))
+    return frozenset(name[:n] for name in known for n in range(len(name) + 1))
 
 
 def _called(words: list[str], known: frozenset[str]) -> bool:
@@ -81,10 +89,16 @@ def _called(words: list[str], known: frozenset[str]) -> bool:
     for i in range(len(words)):
         heads = {""}
         for n, word in enumerate(words[i:], i + 1):
-            heads = {head + x for head in heads for x in query_mask.spoken(word)} & starts
-            if heads & known or query_mask.skeleton("".join(words[i:n])) in known:
+            # на стыке звуки сливаются, как в самом названии: «вкус» и «сыров» это `vkusirov`
+            said = {query_mask._join(head + x) for head in heads for x in query_mask.spoken(word)}
+            if said & known or query_mask.skeleton("".join(words[i:n])) in known:
                 return True
+            heads = {x for x in said if x in starts or (x[-1] == "i" and x[:-1] in starts)}  # «и» уйдет перед гласной
     return False
+
+
+def _number(word: str) -> bool:
+    return query_mask.numeral(word) or bool(query_mask.look(word).lemmas & NUMBERS)
 
 
 def _plain(word: str) -> bool:
@@ -96,8 +110,9 @@ def clean(phrase: str, known: frozenset[str]) -> bool:
     words = re.split(r"[ -]", phrase)
     return bool(SHAPE.fullmatch(phrase)) and len(words) <= MAX_WORDS and len(phrase) <= MAX_CHARS \
         and not SPELLED & set(words) \
-        and not any(query_mask.numeral(a) and query_mask.numeral(b) for a, b in pairwise(words)) \
-        and all(map(_plain, words)) and not looks_personal(phrase) and not _called(words, known)
+        and not any(_number(a) and _number(b) for a, b in pairwise(words)) \
+        and all(map(_plain, words)) and not looks_personal(phrase) \
+        and not _called(words, known) and not _called(_content(words), known)
 
 
 def through(db: Session, phrases: Iterable[str]) -> list[str]:

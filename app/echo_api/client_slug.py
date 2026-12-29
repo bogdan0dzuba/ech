@@ -234,10 +234,11 @@ def auto_assign(db: Session, client_id, url: str | None = None, taken=frozenset(
 def move_from_folder(db: Session, client_id, taken) -> str | None:
     """Имя назначено раньше выдачи (сохранение сайта, создание проекта), а папка с ним в ech-content чужая (#1893):
     дать следующее свободное. Только если нынешнее имя назначил сервер и к нему ничего не привязано: имя, выбранное
-    человеком, без него не меняется. Правила, журнал и коммит те же, что у auto_assign."""
+    человеком, без него не меняется. Привязки (`blocker`) сверяет rename. Правила, журнал и
+    коммит те же, что у auto_assign."""
     client = db.scalar(select(Client).where(Client.id == client_id).with_for_update()
                        .execution_options(populate_existing=True))
-    if client is None or blocker(db, client) is not None:
+    if client is None:
         return None
     last = db.scalar(select(PlatformAuditLog.detail).where(
         PlatformAuditLog.action == "client.slug", PlatformAuditLog.object_id == str(client.id))

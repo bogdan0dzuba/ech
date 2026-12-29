@@ -287,6 +287,7 @@ def build(db: Session, manifest: dict) -> dict:
                 db.commit()
                 counts["folder_taken"] += 1
                 continue
+        folder = client.slug  # сверенное имя: сбой ниже (rollback) перечитал бы клиента уже с новым
         pages = gen.site_pages(db, client.id)
         if not pages:
             counts["no_pages"] += 1  # бриф за пределы России не уходит, пока темам не с чем сравнивать
@@ -301,7 +302,7 @@ def build(db: Session, manifest: dict) -> dict:
             counts["plan_approved"] += 1
         if step.why is not None:
             counts["no_draft_" + step.why] += 1
-        have = manifest.get(client.slug, {})
+        have = manifest.get(folder, {})
         full_sha = view["brief"]["full_sha"]
         files: dict = {}
         pages_text = _pages_text(db, client, pages)
@@ -315,6 +316,11 @@ def build(db: Session, manifest: dict) -> dict:
         except brief_mod.BriefError:  # изменился между просмотром и выгрузкой (гонка) или закрыт заявкой
             db.rollback()
             counts["blocked"] += 1  # причина в публичный журнал не идет: тот же счетчик, что у отказа выше
+            continue
+        db.refresh(client)  # выгрузка брифа держит строку клиента: дальше имя уже не сменить
+        if client.slug != folder:
+            db.rollback()  # имя сменили, пока готовили файлы: папку нового имени еще не сверяли, до следующего запуска
+            counts["blocked"] += 1
             continue
         if exported["journaled"]:
             access.audit(db, None, "brief.export", client.id, sha=full_sha, recipient=RECIPIENT,

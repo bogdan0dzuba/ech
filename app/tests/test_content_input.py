@@ -652,6 +652,29 @@ def test_other_clients_exports_do_not_make_folder_own(web, db, gw, monkeypatch):
     assert [i["slug"] for i in run(db, FOREIGN)["items"]] == ["shop-2"]
 
 
+@pytest.mark.parametrize("failed", [False, True])
+def test_rename_during_delivery_waits_for_next_run(web, db, gw, monkeypatch, failed):
+    """Имя сменили, пока собирался план: ни файлов, ни записей под ним, папку нового имени сверит следующий запуск."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    real = ci._next_plan  # noqa: SLF001
+
+    def raced(session, client_id):
+        with session_factory()() as other:
+            ci.client_slug.rename(other, cid, "victim")
+            other.commit()
+        if failed:
+            session.rollback()  # сбой сборки плана: объекты сессии перечитываются
+        return real(session, client_id)
+
+    with monkeypatch.context() as m:
+        m.setattr(ci, "_next_plan", raced)
+        out = run(db)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+    assert db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == ci.EXPORT)) is None
+    assert item_of(run(db, FOREIGN.replace("shop", "victim")), "victim") is None
+    assert item_of(run(db), "victim")
+
+
 @pytest.mark.parametrize("code", ["not_approved_brief", "service_hold"])
 def test_skipped_client_does_not_write_to_foreign_folder(web, db, gw, monkeypatch, code):
     """Второй проход (обновление страниц, отзыв запросов и заданий) в чужую папку тоже не пишет, а в свою пишет."""

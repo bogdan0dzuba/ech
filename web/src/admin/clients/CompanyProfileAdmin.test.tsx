@@ -66,6 +66,7 @@ describe("разбор ответа админки (решение 967): пол�
     expect(d.facts[0].quotes).toEqual(["монтаж вентиляции", "под ключ"]);
     expect(d.confirms[0]).toEqual({ confirmed_at: "2026-12-18T11:00:00Z", fields: ["services"], brief_sha_before: null, brief_sha_after: "abc" });
     expect(d.changes.map((c) => c.id)).toEqual(["c1"]);
-    expect(d.dropped).toEqual({});
+    expect(d.dropped).toBeNull();
+    expect(normalizeAdminCompanyProfile({ ...raw, admin: { dropped: { pii: 2 } } }).dropped).toEqual({ pii: 2 });
   });
 });

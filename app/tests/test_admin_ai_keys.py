@@ -264,6 +264,7 @@ LEADS = {("/api/admin/audit-leads/{report_id}/proposals", "GET"),
          ("/api/admin/audit-leads/{report_id}/status", "POST"),
          ("/api/admin/audit-leads/{report_id}/erase", "POST"), ("/api/admin/audit-consent", "GET")}
 SUPER_ONLY = {
+    ("/api/admin/engine", "GET"),  # «Состояние движка» (Issue #1100)
     ("/api/admin/clients/{client_id}/hidden", "POST"),  # скрыть проект от остальных администраторов (Issue #1671)
     # лимиты расходов на замеры нейросетей и флаг live: только суперадмин (Issue #661)
     ("/api/admin/ai-probe", "GET"), ("/api/admin/ai-probe/limits", "PUT"), ("/api/admin/ai-probe/live", "PUT"),

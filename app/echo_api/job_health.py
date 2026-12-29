@@ -231,17 +231,30 @@ def message(rows: list[tuple[JobHealth, str]]) -> str:
 SUMMARY_MAX = 300  # предел строки в ops/echo-ctl
 
 
+def current(db, moment: datetime) -> tuple[list[JobHealth], list[JobHealth], list[JobHealth]]:
+    """Все отмеченные работы, молчащие и падающие сейчас. Общее для строки `jobs` и «Состояния движка»."""
+    rows = [row for row in db.scalars(select(JobHealth).order_by(JobHealth.job)) if row.job in JOBS]
+    silent = [row for row in rows if _state(row, moment) == "silent"]
+    return rows, silent, [row for row in rows if row.errors and row not in silent]
+
+
 def summary(db, moment: datetime) -> str:
     """Строка `jobs` для `echo-ctl numbers`: журнал запуска публичный, поэтому только коды работ и классы ошибок. Сбоев
     столько, что строка не помещается: остаются одни коды работ, их хватает (проверено на всех сразу)."""
-    rows = [row for row in db.scalars(select(JobHealth).order_by(JobHealth.job)) if row.job in JOBS]
-    silent = [row.job for row in rows if _state(row, moment) == "silent"]
-    failing = [row for row in rows if row.errors and row.job not in silent]
+    rows, silent_rows, failing = current(db, moment)
+    silent = [row.job for row in silent_rows]
     full, short = ["jobs: known=%d/%d succeeded=%d failing=%s silent=%s" % (
         len(rows), len(JOBS), sum(row.last_ok_at is not None for row in rows), ",".join(names) or "-",
         ",".join(silent) or "-") for names in (["%s/%d/%s" % (row.job, row.errors, row.error) for row in failing],
                                               [row.job for row in failing])]
     return full if len(full) <= SUMMARY_MAX else short
+
+
+def overdue(row: JobHealth, moment: datetime) -> bool:
+    """Команде об этом сбое уже сказано, или он длится дольше срока работы. Свежесть ошибки, в отличие от `_state`,
+    не нужна: без удачного прохода работа не починена."""
+    return row.alerted_at is not None or (row.failing_since is not None and row.errors >= ENOUGH
+                                          and moment - row.failing_since >= JOBS[row.job].limit)
 
 
 def report(factory, notify=None, now: Optional[datetime] = None, ready=None) -> int:

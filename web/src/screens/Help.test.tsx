@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Connection, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { CONTACT_URL } from "../config";
+import { ApiRequestError } from "../api/types";
+import { SUPPORT_EMAIL } from "../config";
 import { TOPICS } from "../help";
 import { ToastHost } from "../ui/kit";
 import Help from "./Help";
@@ -59,6 +60,14 @@ function show(me: Me, path: string, tree: "help" | "layout" = "help", over: Reco
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** Готовое сообщение видно только после неудачной отправки. */
+const refused = () => ({ sendHelp: vi.fn().mockRejectedValue(new ApiRequestError("help_unavailable", 503)) });
+async function readyMessage(note = "вопрос") {
+  await userEvent.type(await screen.findByLabelText("Что не получается"), note);
+  await userEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  return (await screen.findByLabelText("Готовое сообщение для письма")) as HTMLTextAreaElement;
+}
+
 it("счетчик ведет «Настройка сайта»: «Дальше» помощи зовет к ее карточке, а не к выбору счетчика (Issue #1206)", async () => {
   const setup = { site: base.site!.url, status: "active", held: false, yandex: true, steps: {}, values: {}, needs: [{ code: "check_account" }], consent: { actions: ["counter_create"], source: "owner" } };
   show({ ...base, connections: [{ provider: "yandex", status: "connected", scopes: ["metrika:write"], updated_at: null, delegated: true }] }, "/help/metrika", "help", { getSiteSetup: vi.fn().mockResolvedValue(setup) });
@@ -98,46 +107,53 @@ describe("Страница «Помощь»", () => {
   });
 
   it("Тильда на шаге «Доступ»: помощь про блог, без «ограниченного доступа» и строки «Доступ к сайту» (Issue #567)", async () => {
-    show(base, "/help?from=%2Fconnect%3Fstep%3Daccess");
+    show(base, "/help?from=%2Fconnect%3Fstep%3Daccess", "help", refused());
     await screen.findByRole("heading", { name: "Блог на адресе вашего сайта" });
     expect(screen.queryByText(/Дайте нам ограниченный доступ/)).toBeNull();
     expect(screen.queryByRole("heading", { name: "Подключение блога WordPress" })).toBeNull();
-    const msg = screen.getByLabelText("Сообщение, которое вы отправите") as HTMLTextAreaElement;
+    const msg = await readyMessage();
     expect(msg.value).toContain("Где я: Блог на адресе вашего сайта");
     expect(screen.getByRole("link", { name: /Открыть «Подключение блога»/ }).getAttribute("href")).toBe("/connect?step=access&guided=1");
   });
 
-  it("готовое сообщение обновляется от пояснения клиента и копируется по кнопке", async () => {
+  it("обращение уходит из кабинета с шагом, в ответ номер и куда ответим", async () => {
+    const sendHelp = vi.fn().mockResolvedValue({ number: 42 });
+    show({ ...base, user: { ...base.user, email: "ivan@example.com" } }, "/help?from=%2Fconnect%3Fstep%3Dmetrika", "help", { sendHelp });
+    await userEvent.type(await screen.findByLabelText("Что не получается"), "Нет счетчика");
+    expect(screen.queryByLabelText("Готовое сообщение для письма")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Отправить" }));
+    expect((await screen.findByRole("status")).textContent).toContain("Обращение № 42 получено. Ответим в течение рабочего дня на ivan@example.com.");
+    expect(sendHelp).toHaveBeenCalledExactlyOnceWith({ step: "metrika", code: null, note: "Нет счетчика" });
+  });
+
+  it("не отправилось: текст остается, готовое сообщение копируется и есть почта", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-    show({ ...base, site: { ...base.site!, engine: "wordpress" as const } }, "/help?from=%2Fconnect%3Fstep%3Daccess");
+    show({ ...base, site: { ...base.site!, engine: "wordpress" as const } }, "/help?from=%2Fconnect%3Fstep%3Daccess", "help", refused());
     await screen.findByRole("heading", { name: "Подключение блога WordPress" });
-    const msg = screen.getByLabelText("Сообщение, которое вы отправите") as HTMLTextAreaElement;
+    const msg = await readyMessage("Не открывается инструкция");
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    expect(screen.getByRole("alert").textContent).toContain(SUPPORT_EMAIL);
+    expect(screen.getByRole("link", { name: /Написать на/ }).getAttribute("href")).toBe(`mailto:${SUPPORT_EMAIL}`);
+    expect((screen.getByLabelText("Что не получается") as HTMLTextAreaElement).value).toBe("Не открывается инструкция");
     expect(msg.readOnly).toBe(true);
-    expect(msg.value).toContain("Сайт: https://ventprom.example");
-    expect(msg.value).toContain("Движок: WordPress");
-    expect(msg.value).toContain("Где я: Подключение блога WordPress (/connect?step=access)");
-    await userEvent.type(screen.getByLabelText("Что не получается"), "Не открывается инструкция");
-    expect(msg.value).toContain("Что не получается: Не открывается инструкция");
+    for (const part of ["Сайт: https://ventprom.example", "Движок: WordPress", "Где я: Подключение блога WordPress (/connect?step=access)", "Что не получается: Не открывается инструкция"]) expect(msg.value).toContain(part);
     await userEvent.click(screen.getByRole("button", { name: "Скопировать сообщение" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-    expect(writeText.mock.calls[0][0]).toBe(msg.value);
+    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(msg.value));
     expect(msg.value).not.toContain('"c1"');
   });
 
   it("если браузер не дал скопировать, говорит честно", async () => {
+    show(base, "/help?topic=site", "help", refused());
+    await readyMessage();
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
-    show(base, "/help?topic=site");
-    await userEvent.click(await screen.findByRole("button", { name: "Скопировать сообщение" }));
+    await userEvent.click(screen.getByRole("button", { name: "Скопировать сообщение" }));
     expect(await screen.findByText(/Не удалось скопировать/)).toBeTruthy();
   });
 
-  it("контакты открываются в новой вкладке, пароли в сообщение не просятся", async () => {
-    show(base, "/help?topic=google");
-    const c = await screen.findByRole("link", { name: /Открыть контакты/ });
-    expect(c.getAttribute("href")).toBe(CONTACT_URL);
-    expect(c.getAttribute("rel")).toContain("noopener");
-    expect(screen.getByText(/Пароли, ключи и коды из писем в сообщение не вставляйте/)).toBeTruthy();
+  it("чужой кабинет на просмотр: писать от имени клиента нельзя", async () => {
+    show({ ...base, view_only: true }, "/help?topic=google");
+    expect(await screen.findByText(/отправить обращение может только клиент/)).toBeTruthy();
+    expect(screen.queryByLabelText("Что не получается")).toBeNull();
   });
 
   it("список других подсказок не включает текущую и сохраняет откуда пришли", async () => {
@@ -150,10 +166,10 @@ describe("Страница «Помощь»", () => {
 });
 
 describe("Поле пояснения", () => {
-  it("длина ограничена 1000 знаками", async () => {
+  it("длина ограничена 2000 знаков, как на сервере", async () => {
     show(base, "/help?topic=site");
     const note = (await screen.findByLabelText("Что не получается")) as HTMLTextAreaElement;
-    expect(note.maxLength).toBe(1000);
+    expect(note.maxLength).toBe(2000);
   });
   it("тема блога ведет на шаг «Как будут выходить статьи», где карточка блога (Issue #567)", async () => {
     show(base, "/help?topic=blog");
@@ -166,23 +182,23 @@ describe("Поле пояснения", () => {
 describe("Состояние доступа к сайту и блога в помощи", () => {
   const wp = { ...base, site: { ...base.site!, engine: "wordpress" as const } };
   it("доступ WordPress «нужно действие» попадает в «Сейчас у вас» и в сообщение, «Загружаем» не остается", async () => {
-    show(wp, "/help?topic=access", "help", { getWordPressAccess: vi.fn().mockResolvedValue({ status: "action_required" }) });
+    show(wp, "/help?topic=access", "help", { getWordPressAccess: vi.fn().mockResolvedValue({ status: "action_required" }), ...refused() });
     const label = await screen.findByText(/Сейчас у вас:/);
     expect(label.parentElement?.textContent).toMatch(/Подключение блога: нужно действие/);
-    const msg = screen.getByLabelText("Сообщение, которое вы отправите") as HTMLTextAreaElement;
+    const msg = await readyMessage();
     expect(msg.value).toContain("Подключение блога: Нужно действие");
     expect(msg.value).not.toContain("Загружаем");
     expect(msg.value).toMatch(/Время: \d{4}-\d{2}-\d{2}T/);
   });
   it("не удалось получить состояние: «нет данных», а не «загружаем» и не «не подключено»", async () => {
-    show(wp, "/help?topic=access", "help", { getWordPressAccess: vi.fn().mockRejectedValue(new Error("x")) });
-    const msg = (await screen.findByLabelText("Сообщение, которое вы отправите")) as HTMLTextAreaElement;
+    show(wp, "/help?topic=access", "help", { getWordPressAccess: vi.fn().mockRejectedValue(new Error("x")), ...refused() });
+    const msg = await readyMessage();
     await waitFor(() => expect(msg.value).toContain("Подключение блога: Нет данных"));
     expect(msg.value).not.toContain("Загружаем");
   });
   it("блог у сайта не на WordPress: состояние берется у сервера", async () => {
-    show(base, "/help?topic=blog", "help", { getBlog: vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example" }) });
-    const msg = (await screen.findByLabelText("Сообщение, которое вы отправите")) as HTMLTextAreaElement;
+    show(base, "/help?topic=blog", "help", { getBlog: vi.fn().mockResolvedValue({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example" }), ...refused() });
+    const msg = await readyMessage();
     await waitFor(() => expect(msg.value).toContain("Блог на поддомене: Подключено"));
     expect(msg.value).not.toContain("Загружаем");
   });

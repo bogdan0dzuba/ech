@@ -86,11 +86,14 @@ _LINK = re.compile(r"https?://[A-Za-z0-9.:-]+/[A-Za-z0-9/_.?=&%-]{1,400}")
 
 
 def build(config: MailConfig, to: str, subject: str, text: str, html: str | None = None,
-          unsubscribe: str | None = None) -> EmailMessage:
+          unsubscribe: str | None = None, reply_to: str | None = None) -> EmailMessage:
     """html: тот же текст с оформлением. unsubscribe: ссылка отписки в один шаг (RFC 8058), только у писем, от которых
-    можно отказаться; у кодов входа, писем о безопасности и приглашений ее нет."""
+    можно отказаться; у кодов входа, писем о безопасности и приглашений ее нет. reply_to: кому уйдет ответ, если не
+    команде (обращение клиента приходит нам, отвечаем мы ему)."""
     if not valid_address(to):
         raise MailError("Неверный адрес получателя")
+    if reply_to is not None and not valid_address(reply_to):
+        raise MailError("Неверный адрес для ответа")
     if not subject or len(subject) > 200 or "\n" in subject or "\r" in subject:
         raise MailError("Неверная тема письма")
     if not text or len(text) > 20000:
@@ -102,7 +105,7 @@ def build(config: MailConfig, to: str, subject: str, text: str, html: str | None
     msg = EmailMessage(policy=POLICY)
     msg["From"] = formataddr((SENDER_NAME, config.sender))
     msg["To"] = to
-    msg["Reply-To"] = SUPPORT
+    msg["Reply-To"] = reply_to or SUPPORT
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=False)
     msg["Message-ID"] = make_msgid(domain=config.sender.rsplit("@", 1)[1])
@@ -117,14 +120,14 @@ def build(config: MailConfig, to: str, subject: str, text: str, html: str | None
 
 
 def send(to: str, subject: str, text: str, config: MailConfig | None = None, smtp_class=smtplib.SMTP, *,
-         html: str | None = None, unsubscribe: str | None = None) -> None:
+         html: str | None = None, unsubscribe: str | None = None, reply_to: str | None = None) -> None:
     """Отправить одно письмо. Ошибки сети и отказ сервера: MailError без адреса и без ответа сервера целиком.
 
     Если MailError брошен, письмо могло не уйти; повторять вслепую можно только при отказе до отправки
     (ключ, адрес отправителя или получателя). Сбой при закрытии соединения после приема письма не считается ошибкой.
     """
     config = config or MailConfig.from_env()
-    msg = build(config, to, subject, text, html, unsubscribe)
+    msg = build(config, to, subject, text, html, unsubscribe, reply_to)
     handed = False  # письмо начали передавать: с этого места сбой не говорит, ушло ли оно
     try:
         smtp = smtp_class(HOST, PORT, timeout=TIMEOUT)

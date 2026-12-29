@@ -119,6 +119,17 @@ describe("возврат на шаг мастера (Issue #577)", () => {
     expect(await screen.findByText(/Вы не дали доступ в Google/)).toBeTruthy();
   });
 
+  it("после отказа можно написать нам с того же шага: уходят шаг и код отказа (Issue #560)", async () => {
+    Object.assign(window.location, { pathname: "/connect", search: "?step=google&guided=1" }); // MemoryRouter адрес окна не меняет
+    const sendHelp = vi.fn().mockResolvedValue({ number: 12 });
+    await show(meWith({}, { google_available: true }), "/connect?step=google&guided=1&connect_error=denied&provider=google", { sendHelp });
+    await userEvent.click(await screen.findByRole("button", { name: "Написать нам" }));
+    await userEvent.type(screen.getByLabelText("Что не получается"), "не дает войти");
+    await userEvent.click(screen.getByRole("button", { name: "Отправить" }));
+    expect(await screen.findByText("Обращение № 12 получено.")).toBeTruthy();
+    expect(sendHelp).toHaveBeenCalledExactlyOnceWith({ step: "google", code: "denied", note: "не дает войти" });
+  });
+
   it("шаг не запомнен или запомнен для другого поставщика: остается «Обзор» со старой плашкой", async () => {
     rememberReturn("google", "/connect?step=google&guided=1"); // а вернулись из Яндекса
     await show(meWith(), "/?connected=1");

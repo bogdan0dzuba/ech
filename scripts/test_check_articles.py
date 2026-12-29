@@ -294,9 +294,14 @@ class TextSimilarity(Base):
         self.assertNotIn("text-duplicate", codes(f))
         self.assertNotIn("text-similar", codes(f, "review"))
 
+    def test_third_of_another_article_blocks(self):
+        base = GOOD_BODY.split(" ")
+        f = self._two(" ".join(base[: int(len(base) * 0.4)]) + " " + words(44, 90))
+        self.assertIn("text-duplicate", codes(f))
+
     def test_between_thresholds_goes_to_review(self):
         base = GOOD_BODY.split(" ")
-        part = " ".join(base[: int(len(base) * 0.35)]) + " " + words(44, 90)
+        part = " ".join(base[: int(len(base) * 0.18)]) + " " + words(44, 110)
         f = self._two(part)
         self.assertNotIn("text-duplicate", codes(f))
         self.assertIn("text-similar", codes(f, "review"))
@@ -348,7 +353,7 @@ class Review(Base):
         self.assertFalse([x for x in self.r.run() if x.code == "number" and ("46" in x.message or " 32 " in x.message)])
 
     def test_link_phrases_review_only(self):
-        self.r.art(body=GOOD_BODY + "\nИсследования показывают рост. Эксперты считают иначе. Статистика есть.\n")
+        self.r.art(body=GOOD_BODY + "\nИсследования показывают рост. Эксперты считают иначе. По статистике спрос растет.\n")
         f = self.r.run()
         self.assertEqual(codes(f), [])
         self.assertEqual(codes(f, "review").count("no-source-phrase"), 3)
@@ -611,6 +616,7 @@ class Variants(Base):
         self.r.art(meta=card(channels="site, tg"))
         self.assertIn("cover-words", codes(self.cover("lens", "Гарантия навсегда?")))
         self.assertIn("cover-words", codes(self.cover("lens", "Аудит за 500 рублей")))
+        self.assertNotIn("cover-words", codes(self.cover("lens", "Кому верить?")))
         self.assertIn("cover-maybe", codes(self.cover("lens", "Бесплатно или дешевле?"), "review"))
         self.assertIn("cover-maybe", codes(self.cover("lens", "Acme или сами?"), "review"))
         self.assertNotIn("cover-maybe", codes(self.cover("lens", "Кому верить?"), "review"))
@@ -649,7 +655,8 @@ class Variants(Base):
         for net, blocked in (("vk", False), ("dzen", False), ("tg", True), ("max", True), ("ok", True)):
             post = self.variant(VARIANT_TG + "\nНаш сервис сделает это за вас. Acme готовит план работ.\n", channel=net)
             found = self.r.run()
-            self.assertEqual("variant-ad" in codes(found), blocked, net)
+            ads = {c for c in codes(found) if c in ("variant-ad", "variant-call", "variant-buy")}
+            self.assertEqual(ads, {"variant-ad"} if blocked else set(), net)  # ни под каким кодом
             self.assertEqual("variant-brand" in codes(found, "review"), blocked, net)
             self.assertNotIn("variant-offer", codes(found, "review"), net)
             post.unlink()
@@ -661,6 +668,11 @@ class Variants(Base):
             self.variant(VARIANT_TG + "\n" + line + "\n", channel="vk")
             self.assertIn(code, codes(self.r.run(), level), line)
 
+    def test_letter_sample_in_vk_may_ask_to_write(self):
+        for kind, blocked in (("chek", True), ("primer", False)):
+            self.variant(VARIANT_TG + "\nНапишите нам о сроках.\n", channel="vk", kind=kind)
+            self.assertEqual("variant-call" in codes(self.r.run()), blocked, kind)
+
     def test_vk_number_still_comes_from_the_article_not_from_the_brief(self):
         self.variant(VARIANT_TG + "\nНаш сервис: рост показов 46.\n", channel="vk")  # 46 есть только в брифе
         self.assertIn("variant-number", codes(self.r.run()))
@@ -668,8 +680,12 @@ class Variants(Base):
     def test_vk_soft_calls_and_comparisons_go_to_the_reader(self):
         for line, code in (("Начните с аудита в Acme.", "call-maybe"), ("Приходите к нам в салон.", "call-maybe"),
                            ("Напишите нашему менеджеру.", "call-maybe"), ("Напишите в Acme.", "call-maybe"),
-                           ("Сделаем замер в подарок.", "call-maybe"), ("Мы дешевле.", "boast"), ("Мы № 1 в городе.", "boast"),
-                           ("Мы лучше всех.", "boast"), ("Проверьте договор. Acme готовит план.", None), ("Ошибки на сайте Acme находит на аудите.", None)):
+                           ("Сделаем замер в подарок.", "call-maybe"), ("Познакомьтесь с нашим сервисом.", "call-maybe"),
+                           ("Отправьте план Acme.", "call-maybe"), ("Напиши нам.", "call-maybe"), ("Приходи к нам.", "call-maybe"),
+                           ("Записаться на аудит можно у нас.", "call-maybe"), ("Мы единственные, кто это делает.", "boast"),
+                           ("Мы лучше остальных.", "boast"), ("Мы дешевле.", "boast"), ("Мы № 1 в городе.", "boast"),
+                           ("Мы лучше всех.", "boast"), ("Проверьте договор. Acme готовит план.", None), ("Ошибки на сайте Acme находит на аудите.", None),
+                           ("Напиши намного короче: единственный H1 на странице читают лучше других. Acme готовит план.", None)):
             self.variant(VARIANT_TG + "\n" + line + "\n", channel="vk")
             found = {c[8:] for c in codes(self.r.run(), "review")} & {"call-maybe", "boast"}
             self.assertEqual(found, {code} if code else set(), line)
@@ -857,8 +873,9 @@ class YmylSpecialist(Base):
 class Config(Base):
     def test_custom_thresholds_from_toml(self):
         cfg = ca.load_config(Path(__file__).resolve().parent.parent / "content" / "quality.toml")
-        self.assertEqual(cfg["shingles"]["attention"], 0.25)
-        self.assertEqual(cfg["shingles"]["block"], 0.5)
+        self.assertEqual(cfg["shingles"]["attention"], 0.1)
+        self.assertEqual(cfg["shingles"]["block"], 0.25)
+        self.assertEqual(cfg["shingles"], ca.DEFAULTS["shingles"])
         self.assertEqual(cfg["sources"]["max_age_days"], 180)
 
     def test_real_repo_content_passes_or_is_empty(self):
@@ -2046,8 +2063,8 @@ class ReviewRound(ContentBase):
         self.assertIn("claim", codes(self.r.run(), "review"))
 
     def test_generic_word_is_not_a_banned_phrase(self):
-        self.assertEqual(ca.banned_phrases("## Запретные слова и обещания\n\nНе использовать слово «лучший».")[0], ["лучший"])
-        self.assertEqual(ca.banned_phrases("## Запретные слова и обещания\n\nНе пишите «дешево» и не обещайте скидки.")[0],
+        self.assertEqual(ca.ban_rules("## Запретные слова и обещания\n\nНе использовать слово «лучший».")[0], ["лучший"])
+        self.assertEqual(ca.ban_rules("## Запретные слова и обещания\n\nНе пишите «дешево» и не обещайте скидки.")[0],
                          ["дешево", "скидки"])
         brief = BRIEF + "\n## Запретные слова и обещания\n\nНе использовать слово «лучший».\n"
         self.assertNotIn("forbidden-phrase", self.check("Это слово встречается в тексте.", brief=brief))
@@ -2179,7 +2196,7 @@ class ReviewRound2(ContentBase):
             self.assertLess(time.time() - t, 2.0)
 
     def test_generic_head_keeps_the_promise_phrase(self):
-        self.assertEqual(ca.banned_phrases("## Запретные слова и обещания\n\nНе использовать обещания позиций и трафика.")[0],
+        self.assertEqual(ca.ban_rules("## Запретные слова и обещания\n\nНе использовать обещания позиций и трафика.")[0],
                          ["обещания позиций и трафика"])
         brief = BRIEF + "\n## Запретные слова и обещания\n\nЗапрещено: обещания результата.\n"
         self.assertNotIn("forbidden-phrase", self.check("Трафик сайта зависит от спроса в нише, результат ремонта виден сразу.", brief=brief))
@@ -2241,7 +2258,7 @@ class ReviewRound3(ContentBase):
         for brief, want in (("Не обещать позиции и трафик.", ["позиции и трафик"]),
                             ("Не обещайте рост трафика и заявок.", ["рост трафика и заявок"]),
                             ("Не обещать: топ, первое место", ["топ", "первое место"])):
-            self.assertEqual(ca.banned_phrases("## Запретные слова и обещания\n\n" + brief)[0], want, brief)
+            self.assertEqual(ca.ban_rules("## Запретные слова и обещания\n\n" + brief)[0], want, brief)
 
 
 class ReviewRound4(ContentBase):
@@ -2284,9 +2301,9 @@ class ReviewRound4(ContentBase):
                 self.assertFalse({"promise", "invented-claim"} & set(got), got)
 
     def test_banned_not_split_by_second_instruction(self):
-        got = ca.banned_phrases("## Запретные слова и обещания\n\nНе обещать сроки и не писать про конкурентов.")[0]
-        self.assertIn("сроки", got)
-        self.assertEqual(ca.banned_phrases("## Запретные слова и обещания\n\nНельзя обещать позиции и трафик.")[0], ["позиции и трафик"])
+        got = ca.ban_rules("## Запретные слова и обещания\n\nНе обещать сроки и не писать про конкурентов.")
+        self.assertEqual(got, ([], ["конкурентов", "сроки"], ["Не обещать сроки и не писать про конкурентов."]))
+        self.assertEqual(ca.ban_rules("## Запретные слова и обещания\n\nНельзя обещать позиции и трафик.")[0], ["позиции и трафик"])
 
 
 class ReviewRound5(ContentBase):
@@ -2361,7 +2378,7 @@ class Hostile(ContentBase):
             list(ca.promises(text))
             list(ca.invented(text, " а "))
             list(ca.claim_reviews(text))
-            ca.banned_phrases("## Запретные слова и обещания\n\n" + text)
+            ca.ban_rules("## Запретные слова и обещания\n\n" + text)
 
     def test_docs_name_every_new_code(self):
         doc = (Path(__file__).resolve().parents[1] / "docs/CONTENT-QUALITY.md")
@@ -2369,11 +2386,218 @@ class Hostile(ContentBase):
             self.skipTest("нет docs")
         text = doc.read_text(encoding="utf-8")
         for code in ("promise", "forbidden-phrase", "invented-claim", "ymyl-plan", "ymyl-topic", "date", "status", "slug",
-                     "date-past", "prices-file", "file-size", "promise-word", "forbidden-unparsed",
+                     "date-past", "prices-file", "file-size", "promise-word", "forbidden-unparsed", "service-source",
                      "media-name", "media-format", "media-size", "media-dimensions", "media-gps", "media-animated",
                      "media-count", "media-total", "media-dir", "media-ref", "media-missing", "media-alt",
                      "media-cover", "media-unused", "media-orphan", "media-tool"):
             self.assertIn(f"`{code}`", text, code)
+
+
+class Calibration(ContentBase):
+    """Замер на проверенных статьях (Issue #97): что шумело и что проходило мимо."""
+
+    BAN = BRIEF + "\n## Запретные слова и обещания\n\n"
+
+    def review(self, extra, brief=None):
+        self.check(extra, brief=brief)
+        return [f for f in self.r.run() if f.level == "review"]
+
+    def test_plain_lines_are_phrases(self):
+        brief = self.BAN + "Самая низкая цена.\nНе имеет аналогов.\n100% результат\nВолшебный\nЛучший в г. Москва\n"
+        self.assertEqual(ca.ban_rules(brief), (
+            ["Самая низкая цена", "Не имеет аналогов", "100% результат", "Волшебный", "Лучший в г. Москва"], [], []))
+        for text in ("У нас самые низкие цены.", "Метод не имеет аналогов.", "Дадим 100 % результат.", "Волшебная плитка."):
+            with self.subTest(text):
+                self.assertIn("forbidden-phrase", self.check(text, brief=brief))
+        for text in ("Поиск нашел 100 результатов.", "Аналогов у плитки много."):
+            with self.subTest(text):
+                self.assertNotIn("forbidden-phrase", self.check(text, brief=brief))
+        self.assertNotIn("forbidden-unparsed", codes(self.r.run(), "review"))
+
+    def test_brief_buttons_do_not_ban_common_words(self):
+        """Подписи кнопок анкеты кабинета (company_draft.FIXED_OPTIONS): слова «цена» и «срок» есть в любой статье."""
+        source = (Path(__file__).resolve().parents[1] / "app/echo_api/company_draft.py").read_text(encoding="utf-8")
+        for label in ("Не называть цены", "Не обещать сроки"):
+            self.assertIn(f'"{label}"', source)
+            with self.subTest(label):
+                text = "Сравните цены и сроки трех подрядчиков. Мы не обещаем сроки. Подрядчик обещает сроки: проверьте. Обещаем ли мы сроки?"
+                self.assertNotIn("forbidden-phrase", self.check(text, brief=self.BAN + label + "\n"))
+                self.assertTrue(any(f.code == "forbidden-unparsed" and label in f.message for f in self.r.run()))
+        for text in ("Мы гарантируем сроки.", "Обещаем точный срок работ.", "Работаем в гарантированные сроки.", "Даем гарантию на сроки."):
+            with self.subTest(text):
+                self.assertIn("forbidden-phrase", self.check(text, brief=self.BAN + "Не обещать сроки\n"))
+
+    def test_orders_to_the_author_are_not_phrases(self):
+        orders = ["Писать на вы", "Указывать только проверенное", "Просьба не хвалить", "Только факты", "Цены, сроки", "Цена"]
+        self.assertEqual(ca.ban_rules(self.BAN + "\n".join(orders)), ([], [], orders))
+        phrases = ["Вылечить навсегда", "Просто дешево", "Мы лучшие"]
+        self.assertEqual(ca.ban_rules(self.BAN + "\n".join(phrases)), (phrases, [], []))
+        long = "Мы самая честная компания в этом городе"
+        self.assertEqual(ca.ban_rules(self.BAN + long), ([], [], [long]))
+        both = "Не писать «дешево» и не обещать сроки"
+        self.assertEqual(ca.ban_rules(self.BAN + both), (["дешево"], ["сроки"], [both]))
+        self.assertEqual(ca.ban_rules(self.BAN + "Запрещено обещать излечение."), (["излечение"], [], []))
+
+    def test_promise_must_be_about_the_topic(self):
+        """Приемка PR 1872: гарантия на работы рядом со словом «срок» или «цена» это не обещание срока и цены."""
+        topics = ["сроки", "цены"]
+        for text in ("Даем гарантию на монтаж: срок гарантии записан в договоре.", "Мы даем гарантию на работы, а цену называем после замера.",
+                     "Гарантируем чистоту после работ; сроки зависят от объема.", "Мы гарантируем сохранность вещей, какой бы ни была цена услуги.",
+                     "Обещаем вернуть деньги при срыве срока.", "Даем гарантию на срок 12 месяцев.", "Гарантируем чистоту, цена зависит от объема.",
+                     "Срок называет мастер, а чистоту гарантируем.", "За эту цену мы гарантируем чистоту.", "По цене договора гарантируем чистоту.", "Гарантируем ли мы сроки?",
+                     "Не гарантируем сроки.", "Мы не обещаем сроки и цены."):
+            with self.subTest(text):
+                self.assertEqual(list(ca.banned_promises(text, topics)), [])
+        for text, want in (("Гарантируем соблюдение сроков.", ["сроки"]), ("Гарантируем сдать кухню точно в срок.", ["сроки"]),
+                           ("Гарантируем качество, сроки и чистоту.", ["сроки"]), ("Обещаем, что цена не вырастет.", ["цены"]),
+                           ("Сроки мы гарантируем.", ["сроки"]), ("Даем гарантию на сроки и цены.", ["сроки", "цены"]),
+                           ("Не обещаем скидок, но гарантируем сроки.", ["сроки"]), ("Даем гарантию на работы и обещаем цену ниже.", ["цены"]),
+                           ("Мы гарантируем вам, что сроки будут соблюдены.", ["сроки"]), ("Гарантируем: срок не сдвинется.", ["сроки"]),
+                           ("Срок гарантирован.", ["сроки"]), ("Сроки гарантированы.", ["сроки"]),
+                           ("Кухня в гарантированный срок.", ["сроки"])):
+            with self.subTest(text):
+                self.assertEqual(list(ca.banned_promises(text, topics)), want)
+
+    def test_quoted_common_word_is_still_banned(self):
+        for line in ("Не использовать слово «цена»", "Не использовать слово цена", "«цена»"):
+            with self.subTest(line):
+                self.assertIn("forbidden-phrase", self.check("Узнайте цены.", brief=self.BAN + line + "\n"))
+
+    def test_unparsed_line_is_shown_next_to_parsed(self):
+        """Раньше одна разобранная фраза скрывала от проверяющего остальные указания раздела."""
+        found = [f.message for f in self.review("Текст.", brief=self.BAN + "«дешево»\nДешево, быстро, качественно\n"
+                                                                          "- не сравнивать нас с другими компаниями города\n")
+                 if f.code == "forbidden-unparsed"]
+        self.assertEqual(len(found), 1)
+        self.assertIn("Дешево, быстро, качественно", found[0])
+        self.assertIn("не сравнивать нас", found[0])
+        self.assertNotIn("«дешево»", found[0])
+
+    def test_post_and_cover_follow_the_same_rule(self):
+        self.r.client("acme", self.BAN + "Не обещать сроки\n")
+        self.r.art(meta=card(channels="site, tg"))
+        self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\ncover: lens\n"
+                     "cover_text: Гарантируем сроки\n---\nГарантируем сроки работ. {{article_url}}\n")
+        found = [f for f in self.r.run() if f.file.endswith(".tg.md")]
+        self.assertTrue({"forbidden-phrase", "cover-words"} <= set(codes(found)), found)
+        self.assertIn("forbidden-unparsed", codes(found, "review"))
+
+    def test_description_of_a_ban_goes_to_a_person_too(self):
+        for line in ("Обещания по срокам", "Сравнения с конкурентами", "Цены не называть", "дешевый и бесплатный", "Обещать излечение"):
+            self.assertEqual(ca.ban_rules(self.BAN + line), ([line], [], [line]))
+        self.assertEqual(ca.ban_rules(self.BAN + "Слово цена"), (["цена"], [], []))
+        self.assertEqual(ca.ban_rules(self.BAN + "Не писать: гарантия, качество"), (["гарантия", "качество"], [], []))
+        self.assertEqual(ca.ban_rules(self.BAN + "Не писать цены"), ([], ["цены"], ["Не писать цены"]))
+
+    def test_ban_edges(self):
+        rules = lambda text: ca.ban_rules(self.BAN + text)
+        self.assertEqual(rules("Не употреблять слово цены"), (["цены"], [], []))
+        self.assertEqual(rules("Не упоминать срок"), ([], ["срок"], ["Не упоминать срок"]))
+        self.assertEqual(rules("Не писать я, фразы"), ([], [], ["Не писать я, фразы"]))
+        self.assertEqual(rules("«сроки»\nНе обещать сроки"), (["сроки"], [], ["Не обещать сроки"]))
+        self.assertEqual(rules("Самый «лучший» выбор"), (["лучший"], [], ["Самый «лучший» выбор"]))
+        line = "Не использовать обещания роста и сроков"
+        self.assertEqual(rules(line), (["обещания роста и сроков"], [], [line]))
+        many = [f"Не хвалить нас способом {i}" for i in range(12)]
+        for n, tail in ((12, " и еще 2"), (10, "»")):
+            shown = [f.message for f in self.review("Текст.", brief=self.BAN + "\n".join(many[:n])) if f.code == "forbidden-unparsed"]
+            self.assertTrue(shown[0].endswith(tail), shown)
+
+    def test_no_ban_is_lost_silently(self):
+        """Приемка PR 1872: каждое слово раздела доходит до фразы, темы или строки человеку, в любом сочетании."""
+        starts = ["Не обещать", "Не писать", "Запрещено обещать", "Нельзя", "Избегать", "Не использовать слова:", "Не называть", "-", "1.", "Просим без", ""]
+        bans = ["сроки", "гарантия", "полное излечение", "быстрый результат", "доход", "без боли", "клиентам скидку 50%", "только хорошие отзывы",
+                "«ИИ»", "«№1»", "«1С»", "яд", "дешево", "про конкурентов", "слово лучший", "обещания позиций и трафика", "не хвалить себя"]
+        joins = [", ", " и ", " или ", " и не ", "; ", ". ", ": ", " "]
+        rnd = random.Random(1872)
+        for _ in range(3000):
+            text = rnd.choice(starts) + " " + "".join(rnd.choice(bans) + rnd.choice(joins) for _ in range(rnd.randint(1, 4)))
+            phrases, topics, manual = ca.ban_rules(self.BAN + text)
+            kept = {x for some in (*phrases, *topics, *manual) for x in ca.phrase_stems(some)}
+            self.assertLessEqual(set(ca.phrase_stems(text)) - ca._ORDER_STEMS - {"1"}, kept, text)
+
+    def test_short_and_joined_bans(self):
+        for line, text in (("Не использовать «топ», «№1»", "Мы № 1 в городе."), ("Не использовать «ИИ», «нейросеть»", "Пишет ИИ."),
+                           ("Не называть «1С», «Битрикс»", "Настроим 1С."), ("Нельзя писать «яд»", "Это яд."),
+                           ("Запрещено обещать полное излечение и быстрый результат", "Быстрый результат за неделю."),
+                           ("Не обещать без боли, без операции, полное излечение", "Лечение без боли."),
+                           ("Не обещать клиентам скидку 50%, полное излечение", "Клиентам скидка 50%."),
+                           ("Запрещено обещать первое место и «топ»", "Ваш сайт займет первое место.")):
+            with self.subTest(line):
+                self.assertIn("forbidden-phrase", self.check(text, brief=self.BAN + line))
+        self.assertNotIn("forbidden-phrase", self.check("Шаг 1 из трех.", brief=self.BAN + "Не использовать «№1»"))
+        self.assertNotIn("forbidden-phrase", self.check("Писать можно и так.", brief=self.BAN + "Нельзя писать «яд»"))
+        for line in ("Не обещать доход и отсутствие риска", "Запрещено обещать доход и отсутствие риска", "Просим без слова «лучший»"):
+            self.assertEqual(ca.ban_rules(self.BAN + line)[2], [line])
+
+    def test_rows_edges(self):
+        self.assertEqual(ca.without_rows("Шаг 12 и строка 3."), "Шаг 12 и строка 3.")  # таблицы нет
+        table = "| 1 | а |\n| б | в |\n| 2 | г |\nТекст\n| 1 | д |\n| 40 | ж |"  # вторая таблица считается с начала
+        self.assertEqual(ca.without_rows(table), "|  | а |\n| б | в |\n|  | г |\nТекст\n|  | д |\n| 40 | ж |")
+        title = "Сколько стоит продвижение сайта: из чего цена и как считать"
+        self.check("Текст.", meta=card(title=title))
+        self.assertNotIn("number", codes(self.r.run(), "review"))  # чисел нет, строки тоже
+        self.assertEqual(sorted(["дата:2026-12-01", "160", "9.5"], key=ca._num_key), ["9.5", "160", "дата:2026-12-01"])
+
+    def test_answer_no_bans_nothing(self):
+        for line in ("Нет", "Нет.", "ничего", "Пока нет", "Не знаю"):
+            self.assertEqual(ca.ban_rules(self.BAN + line), ([], [], []), line)
+
+    def test_report_name_is_not_a_reference(self):
+        for text in ("Откройте отчет «Статистика запросов».", "По умолчанию статистика учитывает роботов.",
+                     "Это наблюдение, а не статистика: ответ меняется."):
+            with self.subTest(text):
+                self.assertNotIn("no-source-phrase", [f.code for f in self.review(text)])
+        for text in ("По статистике спрос растет.", "По данным мировой статистики спрос растет.", "Статистика показывает рост.",
+                     "Согласно официальной статистике спрос растет.", "По нашей внутренней статистике спрос растет.",
+                     "Как показывает статистика, спрос растет."):
+            with self.subTest(text):
+                self.assertIn("no-source-phrase", [f.code for f in self.review(text)])
+
+    def test_numbers_are_one_line_with_places(self):
+        rows = "| № | Шаг |\n|---|---|\n" + "".join(f"| {i} | шаг |\n" for i in range(1, 13))
+        said = " ".join(f.message for f in self.review(rows + "\nСравните строки 11 и 12.") if f.code == "number")
+        self.assertNotRegex(said, r"\b1[12]\b")
+        found = [f.message for f in self.review("| Писем | Ответов |\n|---|---|\n| 160 | много |\n") if f.code == "number"]
+        shown = " ".join(f.message for f in self.review(rows + "\nГарантия 12 лет, опыт 11 лет.") if f.code == "number")
+        self.assertIn("11 (строка", shown)  # числа рядом с таблицей остаются числами
+        self.assertIn("12 (строка", shown)
+        self.assertEqual(ca.without_rows("| 160 | много |\n| 45 | мало |"), "| 160 | много |\n| 45 | мало |")
+        self.assertIn("160 (строка", found[0])  # первый столбец не по порядку: это сведения, а не номер строки
+        found = [f.message for f in self.review("Из 160 писем ответили 45.\n\nЕще 12 писем вернулись.") if f.code == "number"]
+        self.assertEqual(len(found), 1)
+        self.assertNotIn("и еще", found[0])
+        line = 1 + next(i for i, x in enumerate((self.r.content / "acme/2026-12/01-seo-price.md").read_text().splitlines()) if "160" in x)
+        for want in (f"12 (строка {line + 2})", f"45 (строка {line})", f"160 (строка {line})"):
+            self.assertIn(want, found[0])
+
+    def test_long_list_of_numbers_is_cut(self):
+        text = "Ряд " + " ".join(str(i) for i in range(3000, 3000 + ca.MAX_NUMBERS + 50)) + "."
+        found = [f.message for f in self.review(text) if f.code == "number"]
+        self.assertEqual(found[0].count("(строка"), ca.MAX_NUMBERS)
+        self.assertIn(" и еще 51.", found[0])  # 50 и год из title
+
+    def test_refusal_to_guarantee_is_not_a_promise(self):
+        for text in ("Место в выдаче гарантировать нельзя.", "Гарантировать, что сервис назовет компанию, невозможно."):
+            with self.subTest(text):
+                self.assertNotIn("promise-word", [f.code for f in self.review(text)])
+        for text in ("Гарантировать место можно.", "Гарантировать легко, но отказаться нельзя.", "Первое место в выдаче нельзя купить.",
+                     "Готовы гарантировать рост продаж, отказать нельзя."):
+            with self.subTest(text):
+                self.assertIn("promise-word", [f.code for f in self.review(text)])
+
+    def test_services_without_sources(self):
+        lines = [f"Отчет {i} в Яндекс Вебмастере показывает страницы." for i in range(3)]
+        self.assertNotIn("service-source", [f.code for f in self.review("\n\n".join(lines[:2]))])
+        text = "\n\n".join(lines)
+        self.assertIn("service-source", [f.code for f in self.review(text)])
+        self.assertIn("service-source", [f.code for f in self.review(text + "\n\n## Источники, которые стоит проверить\n\nТекст.")])
+        src = "\n\n## Источники\n- [Справка](https://yandex.ru/support), проверено 01.12.2026"
+        self.assertNotIn("service-source", [f.code for f in self.review(text + src)])
+
+    def test_example_address_is_not_an_external_link(self):
+        self.assertNotIn("external-link", [f.code for f in self.review("Строка https://example.com/sitemap.xml в файле.")])
+        self.assertIn("external-link", [f.code for f in self.review("Адрес https://example.com.ru/a в тексте.")])
 
 
 class ArticleMediaChecks(Base):

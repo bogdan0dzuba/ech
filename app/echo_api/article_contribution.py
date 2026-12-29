@@ -420,14 +420,14 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
     if "google_search" in todo:
         todo[GENAI] = todo["google_search"]
     tokens: dict = {}
-    refused = False  # Google отказал в общем для клиента: об ответах ИИ его уже не спрашиваем
+    refused = None  # общий отказ Google (код) в числах поиска: об ответах ИИ не спрашиваем, отказ записываем и там
     for source, subject in todo.items():
         service = google if source in GOOGLE_SOURCES else yandex
         # исходы еще и по источникам: в общем «ok» не видно, читался ли Google (Issue #875). «ok» значит «запрос прошел
         # и снимок записан», а не «у статей есть числа»: значения Google в журнал не идут (решение 110). Строку итога
         # печатает echo-ctl token-health-run, ее белый список пропускает строчные латинские буквы и подчеркивания
         mine = COUNTED[source]
-        if service is None or (source == GENAI and refused):
+        if service is None:
             counts["skipped"] += 1
             continue
         for period in ("28",) if source == GENAI else PERIODS:
@@ -452,6 +452,11 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 counts["client_timeout"] += 1
                 return counts
             started = now()
+            if source == GENAI and refused:
+                counts[mine + "refused"] += 1
+                if refused in CODES:
+                    _failure(factory, client_id, source, period, subject, refused, started)
+                continue
             try:
                 got = _fetch(factory, client_id, source, subject, win, first, last, service, tokens, lead_ids,
                              budget)
@@ -466,7 +471,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                     counts[mine + "why_" + why] += 1
                 _failure(factory, client_id, source, period, subject, code, started)
                 if code in ("rate_limited", "quota_exceeded", "token_rejected", "forbidden", "scope_missing"):
-                    refused = refused or source == "google_search"
+                    refused = code if source == "google_search" else refused
                     break  # общий для клиента отказ: остальные периоды этого источника не читаем
                 continue
             except crypto.KeyUnavailable:
@@ -474,7 +479,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
             except (y.OAuthError, conns.TemporaryError, crypto.CryptoError) as e:
                 counts["skipped_" + type(e).__name__.lower()] += 1
                 counts[mine + "skipped_" + type(e).__name__.lower()] += 1
-                refused = refused or source == "google_search"
+                refused = "skipped" if source == "google_search" else refused  # доступа нет: и другим отметки нет
                 break
             except Exception as e:  # noqa: BLE001 - один период не отменяет остальные; значения не пишем
                 log.error("вклад статей: %s/%s упал (%s)", source, period, type(e).__name__)

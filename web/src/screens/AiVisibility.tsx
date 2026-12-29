@@ -40,6 +40,7 @@ function GoogleGenai({ support }: { support: boolean }) {
   const res = useAsync(() => api.getSiteHealth(), [api]);
   const genai = res.status === "ready" ? res.data.sources.find((s) => s.key === "google_genai") : undefined;
   const quiet = genai && setupReason(genai) === "google_not_connected";
+  const none = genai && genai.reason === "google_no_rows" && genai.items.length === 0; // Google ответил, показов у сайта нет
   if (res.status === "ready" && !genai) return null;
   return (
     <section className="card stack" aria-labelledby="ai-search">
@@ -49,7 +50,9 @@ function GoogleGenai({ support }: { support: boolean }) {
       {res.status === "ready" && (
         <>
           {/* пустое место без чисел занимает строку, а не карточку */}
-          {genai && !quiet ? <SourceCard s={genai} /> : (
+          {genai && !quiet && !none && <SourceCard s={genai} />}
+          {none && <p className="small muted" data-source="google_genai">Показов в ответах ИИ Google пока не видно. Проверяем раз в сутки.</p>}
+          {quiet && (
             <ul className="ai-lines">
               <li data-source="google_genai">
                 <b>Google, генеративный поиск</b>

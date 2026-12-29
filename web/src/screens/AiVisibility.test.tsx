@@ -192,6 +192,15 @@ describe("Нейросети: экран", () => {
       expect(screen.queryByRole("heading", { name: "Статьи в ответах ИИ Google" })).toBeNull();
     });
 
+    it("у Google нет строк по всему сайту: одна согласованная фраза, без «это не ноль» рядом", async () => {
+      setup("connected", google(async () => ({ ...ok(0), articles: 3 }), { status: "no_data", reason: "google_no_rows", items: [] }));
+      const b = await block();
+      expect(screen.getByText("Показов в ответах ИИ Google пока не видно. Проверяем раз в сутки.")).toBeTruthy();
+      expect(b.textContent).toContain("Google пока не показывал ваши статьи");
+      expect(document.body.textContent).not.toMatch(/Это не ноль/);
+      expect(screen.queryByRole("link", { name: "Подключить" })).toBeNull();
+    });
+
     it("режим поддержки статей не спрашивает", async () => {
       const get = vi.fn(async () => ok(1));
       setup("connected", (api) => ({ ...google(get)(api), me: async () => ({ ...(await api.me())!, support: { client_id: "c", name: "Клиент" } as never }) }));
@@ -203,11 +212,11 @@ describe("Нейросети: экран", () => {
       expect(articlesAiText(ok(1))).toContain("1 из 1 статьи.");
       expect(articlesAiText({ ...ok(0), articles: 1, from: null })).toContain("За 28 дней Google пока не показывал ваши статьи в ответах ИИ. Мы проверили 1 статью,");
       expect(articlesAiText(none({ status: "error", reason: "error", last_error: "unavailable" }))).toMatch(/не отдал числа/);
-      expect(articlesAiText(none({ reason: "not_collected_yet" }))).toMatch(/после первого сбора/);
+      expect(articlesAiText(none({ reason: "not_collected_yet" }))).toMatch(/после следующего сбора/);
       expect(articlesAiText(none({ reason: "other_site" }))).toMatch(/не на том сайте/);
       for (const reason of ["no_articles", "not_connected", "forbidden", null]) expect(articlesAiText(none({ reason }))).toBeNull();
       expect(articlesAiNote(ok(1))).toBeNull();
-      expect(articlesAiNote({ ...ok(1), stale: true })).toBe("Числа давно не обновлялись.");
+      expect(articlesAiNote({ ...ok(1), stale: true })).toBe("Числа могли устареть, обновим их сами.");
       expect(articlesAiNote({ ...ok(1), stale: true, last_error: "unavailable" })).toMatch(/Последнее обновление не удалось/);
       expect(articlesAiNote(none({ status: "error", last_error: "unavailable" }))).toBeNull();
     });

@@ -29,22 +29,19 @@ def view(db: Session, client_id, hide_google: bool = False, today: date | None =
     pages = article_results.site_pages(db, client_id)
     win = ac.pages_in(pages, today - timedelta(days=ac.LAG_DAYS))
     reason = ac.google_closed(site, conns.get(db, client_id, provider=conns.GOOGLE), win)
-    if reason is None and not win:
-        reason = "no_articles"
+    if reason is not None or site is None or not win:
+        return dict(body, reason=reason or "no_articles")
+    subject = site.gsc_site_url or ""
     row = db.get(ArticleWindow, (client_id, ac.GENAI, PERIOD))
-    if reason is None and (row is None or row.subject != site.gsc_site_url[:300]):
-        reason = "not_collected_yet"
-    if reason is not None:
-        return dict(body, reason=reason)
+    if row is None or row.subject != subject[:300]:
+        return dict(body, reason="not_collected_yet")
     if row.status == "error":
         body["last_error"] = row.error
-    if row.fetched_at is None:
+    if row.fetched_at is None or row.day_from is None or row.day_to is None:
         return dict(body, status="error", reason="error")
+    then = ac.pages_in(pages, row.day_to)
     shared = ac.shared_addresses(pages, row.day_to)  # числа такого адреса записаны другой статье
-    ours = {pid: (url, day) for pid, url, day in ac.pages_in(pages, row.day_to)
-            if pid not in shared and ac.in_property(site.gsc_site_url, url)}
-    if not ours:
-        return dict(body, reason="not_collected_yet")  # снимок старше всех нынешних статей: он не о них
+    ours = {pid: (url, day) for pid, url, day in then if pid not in shared and ac.in_property(subject, url)}
     rows = db.execute(select(ArticleWindowPage, Article.title).join(
         Publication, Publication.id == ArticleWindowPage.publication_id).join(
         Article, Article.id == Publication.article_id).where(
@@ -52,9 +49,13 @@ def view(db: Session, client_id, hide_google: bool = False, today: date | None =
         ArticleWindowPage.period == PERIOD)).all()
     shown = sorted((r for r in rows if r[0].publication_id in ours),
                    key=lambda r: (-r[0].impressions, -r[0].clicks, str(r[0].publication_id)))
+    # список статей с тех пор другой (сменился адрес, статью вернули): о новых адресах Google не спрашивали
+    changed = row.pages_fp != ac.fingerprint(then, ac.GENAI)
+    if not ours or changed and not shown:
+        return dict(body, reason="not_collected_yet")
+    old = (today - row.fetched_at.date()).days > ac.FRESH_DAYS
     return dict(body, status="ok", **{"from": row.day_from.isoformat(), "to": row.day_to.isoformat()},
-                fetched_at=row.fetched_at.isoformat(), stale=(today - row.fetched_at.date()).days > ac.FRESH_DAYS,
-                articles=len(ours), shown=len(shown),
+                fetched_at=row.fetched_at.isoformat(), stale=old or changed, articles=len(ours), shown=len(shown),
                 items=[{"publication_id": str(p.publication_id), "title": title, "url": ours[p.publication_id][0],
                         "published_on": ours[p.publication_id][1].isoformat(), "impressions": p.impressions,
                         "clicks": p.clicks} for p, title in shown])

@@ -589,7 +589,7 @@ def test_google_rate_limit_stops_google_periods_metrika_goes_on(web, db, gw, gen
     assert view(db, cid)["google_search"]["status"] == "error"
     # сразу повтор: после сбоя MIN_GAP не бьем в тот же отказ
     c = collect(cid, gw, fg, fm, ggw=ggw)
-    assert c["fresh"] == 3
+    assert c["fresh"] == 4 and c["genai_last_failed"] == 1  # отказ записан и у ответов ИИ
     assert c["google_last_failed"] == 1 and c["metrika_fresh"] == 2, c  # сбой не выдается за свежий снимок
 
 

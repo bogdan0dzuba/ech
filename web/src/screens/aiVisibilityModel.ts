@@ -183,7 +183,7 @@ export function articlesAiText(d: ArticlesAi): string | null {
     return `За 28 дней${days} Google пока не показывал ваши статьи в ответах ИИ. Мы проверили ${plural(d.articles, "статью", "статьи", "статей")}, числа обновляем сами.`;
   }
   if (d.status === "error") return "Google не отдал числа по статьям. Попробуем снова сами, делать ничего не нужно.";
-  if (d.reason === "not_collected_yet") return "Числа по статьям появятся после первого сбора, он идет раз в сутки.";
+  if (d.reason === "not_collected_yet") return "Числа по статьям появятся после следующего сбора, он идет раз в сутки.";
   if (d.reason === "other_site") return "Статьи выходят не на том сайте, который выбран в Search Console, поэтому Google не скажет, показывал ли он их.";
   return null;
 }
@@ -192,5 +192,5 @@ export function articlesAiText(d: ArticlesAi): string | null {
 export function articlesAiNote(d: ArticlesAi): string | null {
   if (d.status !== "ok") return null;
   if (d.last_error) return "Последнее обновление не удалось, показаны прежние числа.";
-  return d.stale ? "Числа давно не обновлялись." : null;
+  return d.stale ? "Числа могли устареть, обновим их сами." : null;
 }

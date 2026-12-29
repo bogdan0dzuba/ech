@@ -23,7 +23,7 @@ from echo_api import article_ai
 from echo_api import article_contribution as ac
 from echo_api import connections as conns
 from echo_api import google_api as ga
-from echo_api.models import ArticleWindow, ArticleWindowPage, Publication, Site
+from echo_api.models import ArticleWindow, ArticleWindowPage, Connection, Publication, Site
 
 A, B = "https://example.ru/blog/a/", "https://example.ru/blog/b/"
 EMPTY = {"status": "no_data", "from": None, "to": None, "fetched_at": None, "stale": None, "articles": None,
@@ -70,6 +70,7 @@ def test_shown_articles_are_listed_and_do_not_mix_with_search(web, db, gw, genv,
     cid, a, b = setup(web, db, ggw)
     published(db, cid, "c", TODAY - timedelta(days=30), url="https://example.ru/blog/c/")
     published(db, cid, "new", TODAY - timedelta(days=1), url="https://example.ru/blog/new/")  # вышла после периода
+    published(db, cid, "off", TODAY - timedelta(days=30), url="https://other.example/blog/")  # Google о ней не скажет
     fg.pages = {A: (300, 12)}
     fg.ai = {A: (4, 1), "https://www.example.ru/blog/a/?srsltid=x": (3, 0), B: (90, 0),
              "https://example.ru/price/": (500, 9)}
@@ -82,6 +83,7 @@ def test_shown_articles_are_listed_and_do_not_mix_with_search(web, db, gw, genv,
         (str(b), B, 90, 0), (str(a), A, 7, 1)]
     assert all(i["title"] for i in body["items"])
     assert body["items"][1]["published_on"] == (TODAY - timedelta(days=60)).isoformat()
+    assert sum(c[0] == "site" for c in fg.calls) == 2  # итог сайта читаем только для поиска: 28 и 90 дней
     assert len(calls(fg)) == 1 and calls(fg)[0][1:3] == (body["from"], body["to"])  # один период, один запрос
     assert contribution(db, cid)["google_search"]["values"] == {"impressions": 300, "clicks": 12}
 
@@ -122,8 +124,61 @@ def test_shared_refusal_of_search_stops_the_second_question(web, db, gw, genv, g
     cid, a, b = setup(web, db, ggw)
     fg.errors = [ga.ApiError("rate_limited")]
     c = collect(cid, gw, fg, fm, ggw=ggw)
-    assert c["google_failed_rate_limited"] == 1 and not calls(fg) and not c["genai_ok"], c
-    assert ai(db, cid)["reason"] == "not_collected_yet"
+    assert c["google_failed_rate_limited"] == 1 and c["genai_refused"] == 1 and not calls(fg), c
+    assert ai(db, cid) == dict(EMPTY, status="error", reason="error", last_error="rate_limited")  # сбор был, отказан
+    assert not ac.failed(c)
+
+
+def test_no_token_asks_nothing_and_leaves_no_mark(web, db, gw, genv, ggw, fg, fm, started_on, monkeypatch):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+
+    def refused(*args, **kwargs):
+        raise conns.TemporaryError("временный отказ")
+
+    monkeypatch.setattr(ac, "client_token", refused)
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["genai_refused"] == 1 and not fg.calls, c
+    assert ai(db, cid) == dict(EMPTY, reason="not_collected_yet")
+
+
+def test_withdrawn_article_leaves_the_list(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fg.ai = {A: (4, 1), B: (2, 0)}
+    collect(cid, gw, fg, fm, ggw=ggw)
+    db.get(Publication, a).url = None
+    db.commit()
+    body = ai(db, cid)
+    assert ([i["publication_id"] for i in body["items"]], body["articles"], body["stale"]) == ([str(b)], 1, True)
+
+
+def test_numbers_are_read_with_google_access(web, db, gw, genv, ggw, fg, fm, started_on, monkeypatch):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    asked, real = [], ac._fetch
+
+    def spy(factory, client_id, source, subject, *rest):
+        monkeypatch.setattr(ac, "client_token", lambda f, c, provider, *x, **k: asked.append((source, provider)) or "t")
+        return real(factory, client_id, source, subject, *rest)
+
+    monkeypatch.setattr(ac, "_fetch", spy)
+    collect(cid, gw, fg, fm, ggw=ggw)
+    assert set(asked) == {("google_search", conns.GOOGLE), (ac.GENAI, conns.GOOGLE), ("metrika", conns.PROVIDER)}
+
+
+def test_changed_articles_are_not_reported_as_never_shown(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    """О новом адресе Google не спрашивали: «пока не показывал» было бы неправдой."""
+    cid, a, b = setup(web, db, ggw)
+    fg.ai = {A: (4, 1)}
+    collect(cid, gw, fg, fm, ggw=ggw)
+    db.get(Publication, b).url = "https://example.ru/blog/b-new/"
+    db.commit()
+    body = ai(db, cid)
+    assert (body["status"], body["shown"], body["stale"]) == ("ok", 1, True)
+    fg.ai = {}
+    collect(cid, gw, fg, fm, ggw=ggw)
+    assert (ai(db, cid)["shown"], ai(db, cid)["stale"]) == (0, False)  # перечитано: теперь это ответ Google
+    db.get(Publication, a).url = "https://example.ru/blog/a-new/"
+    db.commit()
+    assert ai(db, cid) == dict(EMPTY, reason="not_collected_yet")
 
 
 def test_old_snapshot_is_stale_and_not_about_new_articles(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
@@ -192,6 +247,12 @@ def test_route_and_isolation(web, db, gw, genv, ggw, fg, fm, started_on, monkeyp
     other = make_client(db, n=9, counter=555, url="https://example.ru", gsc_site_url=SITE)
     published(db, other, "a2", TODAY - timedelta(days=60), url=A)
     assert ai(db, other) == dict(EMPTY, reason="not_connected")
+    own = db.scalar(select(Connection).where(Connection.client_id == cid, Connection.provider == conns.GOOGLE))
+    db.add(Connection(client_id=other, provider=conns.GOOGLE, provider_uid="g-other", status="active",
+                      scopes=own.scopes))
+    db.scalar(select(Site).where(Site.client_id == other)).gsc_site_url = "sc-domain:second.example"
+    db.commit()
+    assert ai(db, other) == dict(EMPTY, reason="other_site")  # сайт берется свой, а не первого клиента
     db.add(ArticleWindow(client_id=other, source=ac.GENAI, period="28", subject=SITE, status="ok",
                          day_from=LAST - timedelta(days=27), day_to=LAST, pages_fp="x", articles=1,
                          attempted_at=ac.now(), fetched_at=ac.now()))

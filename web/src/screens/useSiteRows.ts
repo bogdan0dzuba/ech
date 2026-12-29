@@ -5,16 +5,16 @@ import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { useTrackMoves, watchMoves } from "./lastMove";
 
-/** Под строкой сайта раскрыто одно: отчет, подключения, тариф; только в «Клиентах»: что отправить клиенту, метка с архивом, пауза, передача сотруднику. */
-export type RowPanel = "report" | "links" | "plan" | "asks" | "marks" | "pause" | "handoff";
+/** Под строкой сайта раскрыто одно: отчет, подключения, тариф; только в «Клиентах»: что отправить клиенту, санкции Google, метка с архивом, пауза, передача сотруднику. */
+export type RowPanel = "report" | "links" | "plan" | "asks" | "google" | "marks" | "pause" | "handoff";
 export interface OpenPanel { id: string; what: RowPanel }
 
-/** Общее поведение строк сайтов («Мои сайты» и «Клиенты»): что раскрыто под строкой и переход в кабинет сайта. */
-export function useSiteRows() {
+/** Общее поведение строк сайтов («Мои сайты» и «Клиенты»): что раскрыто под строкой и переход в кабинет сайта. first: что раскрыто сразу. */
+export function useSiteRows(first: OpenPanel | null = null) {
   const me = useMe();
   const { switchProject } = useSession();
   const navigate = useNavigate();
-  const [open, setOpen] = useState<OpenPanel | null>(null);
+  const [open, setOpen] = useState<OpenPanel | null>(first);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useTrackMoves();

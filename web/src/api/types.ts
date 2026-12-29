@@ -1913,6 +1913,11 @@ export interface ClientAsks {
   bot: boolean;
   groups: ClientAsksGroup[];
 }
+/** Проверка санкций Google человеком (GET /api/admin/clients/{id}/google-check). links null: сайт в Search Console не выбран. */
+export interface GoogleCheck {
+  links: { actions: string; security: string } | null;
+  last: { at: string; result: "clean" | "found"; note: string } | null;
+}
 /**
  * absent: в кабинете нет людей; no_email: владелец есть, почту не указал; pending: адрес введен, код из письма не введен;
  * yandex_only: подтвержденной кодом почты нет, есть адрес из Яндекс ID; verified: почта подтверждена кодом.
@@ -5502,6 +5507,9 @@ export interface Api {
   getClientAsks(clientId: string): Promise<ClientAsks>;
   clientAsksPdf(clientId: string, codes: string[], version: string): Promise<Blob>;
   sendClientAsks(clientId: string, chatId: string, codes: string[], version: string): Promise<{ result: "sent" | "unknown" }>;
+  getGoogleCheck(clientId: string): Promise<GoogleCheck>;
+  /** Отметка сотрудника. note: что написал Google, только у found. paused_now: запись поставила паузу публикаций. */
+  markGoogleCheck(clientId: string, result: "clean" | "found", note?: string): Promise<GoogleCheck & { paused_now: boolean }>;
   /** Пригласить клиента в его готовый кабинет; у кого аккаунт уже есть, получает сайт сразу. */
   openClientLogin(clientId: string, email: string): Promise<ClientLogin>;
   closeClientLogin(clientId: string, userId: string): Promise<ClientLogin>;

@@ -196,6 +196,7 @@ import {
   type AdminClientStall,
   type ClientAsk,
   type ClientAsks,
+  type GoogleCheck,
   type ClientContacts,
   type ClientProgress,
   type ClientProgressStep,
@@ -1935,6 +1936,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     ],
   };
   const demoAsksSent: Record<string, string> = {};
+  const demoGoogle: Record<string, GoogleCheck["last"]> = {};
+  const demoGoogleCheck = (id: string): GoogleCheck => {
+    const c = demoClient(id);
+    if (!c) throw new ApiRequestError("not_found", 404);
+    const report = (name: string) => `https://search.google.com/search-console/${name}?resource_id=${encodeURIComponent(`sc-domain:${new URL(c.site_url ?? "https://example").hostname}`)}`;
+    return { links: c.site_url ? { actions: report("manual-actions"), security: report("security-issues") } : null, last: demoGoogle[id] ?? null };
+  };
   const demoAsks = (id: string): ClientAsk[] => (DEMO_ASKS[id] ?? []).map((a) => { const at = demoAsksSent[`${id}:${a.code}`]; return { ...a, sent_at: at ?? null, confirmed: !!at, recent: !!at }; });
   const demoAsksRow = (id: string) => demoAsks(id).filter((a) => !a.sent_at).map(({ code, title }) => ({ code, title }));
   const demoStaff: StaffName[] = [{ id: "demo", name: "Вы (демо)" }, ...Object.entries(DEMO_STAFF).filter(([id]) => id !== "demo").map(([id, name]) => ({ id, name }))];
@@ -5463,6 +5471,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         version: "demo", items: demoAsks(clientId), nothing: "ok", can_send: true, bot: true,
         groups: DEMO_ASKS[clientId] ? [{ id: `${clientId}-chat`, title: "Клиент и Echo AI", state: "active" }] : [],
       };
+    },
+    async getGoogleCheck(clientId: string): Promise<GoogleCheck> {
+      await delay(120);
+      needAdmin();
+      return demoGoogleCheck(clientId);
+    },
+    async markGoogleCheck(clientId: string, result: "clean" | "found", note = ""): Promise<GoogleCheck & { paused_now: boolean }> {
+      await delay(120);
+      needAdmin();
+      if (result === "found" && !note.trim()) throw new ApiRequestError("reason_required", 400);
+      demoGoogle[clientId] = { at: new Date().toISOString(), result, note: note.trim() };
+      return { ...demoGoogleCheck(clientId), paused_now: result === "found" };
     },
     async clientAsksPdf(): Promise<Blob> {
       await delay(120);

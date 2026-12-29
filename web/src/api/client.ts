@@ -280,6 +280,7 @@ import {
   type NotifyOverview,
   type AdminClientStall,
   type ClientAsks,
+  type GoogleCheck,
   type ClientsView,
   type TestTag,
   type MailNotify,
@@ -1245,6 +1246,17 @@ function normalizeStalls(raw: unknown): AdminClientStall[] {
     const r = asObj(x), who = STALL_WHO.find((w) => w === r.who);
     return str(r.step) && str(r.title) && who ? [{ step: str(r.step), title: str(r.title), text: str(r.text), who, hours: countOr0(r.hours) }] : [];
   });
+}
+
+/** Ссылки открываются в новой вкладке: берем только адреса Search Console и только обе сразу. */
+export function normalizeGoogleCheck(raw: unknown): GoogleCheck {
+  const r = asObj(raw), links = asObj(r.links ?? {}), last = asObj(r.last ?? {});
+  const report = (v: unknown) => (typeof v === "string" && v.startsWith("https://search.google.com/search-console/") ? v : null);
+  const actions = report(links.actions), security = report(links.security), at = str(last.at);
+  return {
+    links: actions && security ? { actions, security } : null,
+    last: at && (last.result === "clean" || last.result === "found") ? { at, result: last.result, note: str(last.note) } : null,
+  };
 }
 
 export function normalizeClientAsks(raw: unknown): ClientAsks {
@@ -5109,6 +5121,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
+    getGoogleCheck: async (id) => normalizeGoogleCheck(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/google-check`)),
+    markGoogleCheck: async (id, result, note = "") => {
+      const r = await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/google-check`, { result, note });
+      return { ...normalizeGoogleCheck(r), paused_now: asObj(r).paused_now === true };
+    },
     clientAsksPdf: async (id, codes, version) => {
       const q = new URLSearchParams({ version });
       for (const code of codes) q.append("codes", code);

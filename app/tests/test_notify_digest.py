@@ -20,6 +20,8 @@ from echo_api.notify import digest
 from echo_api.notify.sender import Runner
 from echo_api.telegram_publisher import tg_len
 
+pytestmark = pytest.mark.usefixtures("plain_only")
+
 
 def at(day, hour, minute=0):
     """Время по Москве (UTC+3, без перехода на летнее время) -> UTC."""

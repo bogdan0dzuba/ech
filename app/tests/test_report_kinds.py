@@ -16,7 +16,7 @@ from echo_api.database import session_factory
 from echo_api.models import AuditLog, Client, Membership, NotifyChat, NotifyReportMessage
 from echo_api.notify import link
 from echo_api.notify import report as nr
-from echo_api.notify.sender import Runner
+from echo_api.notify.sender import REPORTS, Runner
 
 H = {"Origin": ORIGIN}
 MONTH = link.MONTH_KIND
@@ -131,7 +131,9 @@ def test_only_the_refused_report_returns_to_the_queue(db, full, tgw):  # noqa: F
     built(full)
     db.execute(update(NotifyReportMessage).values(status="sending", attempts=1))
     db.commit()
-    assert Runner(session_factory())._requeue_as_text(rows(db, chat)[0].id)
+    runner = Runner(session_factory())
+    runner._queue = REPORTS  # таблицы теперь есть и у сводок: строка возвращается в свою очередь
+    assert runner._requeue_as_text(rows(db, chat)[0].id)
     (back,), (still,) = rows(db, chat), rows(db, other)
     assert (back.status, back.rich, still.status, bool(still.rich)) == ("pending", None, "sending", True)
 

@@ -368,7 +368,7 @@ class Runner:
 
     def _requeue_as_text(self, message_id) -> bool:
         """Таблица точно не вышла: строка снова ждет отправки, уже без таблицы. Попытка та же самая."""
-        model = NotifyReportMessage
+        model = self._queue.model
         with self._sessions() as db, db.begin():
             return bool(db.execute(update(model).where(model.id == message_id, model.status == "sending")
                                    .values(status="pending", rich=None, error="table_refused",

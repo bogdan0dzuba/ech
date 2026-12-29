@@ -55,11 +55,11 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from urllib.parse import urlencode
 
+from echo_api import session_cookie
 from echo_api.config import get_settings
 
 log = logging.getLogger("echo_api.source_limit")
 
-SESSION_COOKIE = "echo_session"  # то же имя, что auth_routes.SESSION_COOKIE (модуль не импортируется: цикл)
 WINDOW = 60
 LIMIT_ANON_OPEN = 120
 LIMIT_ANON = 300
@@ -232,19 +232,8 @@ class Sessions:
 sessions = Sessions()
 
 
-def session_cookie(scope) -> str | None:
-    """Значение cookie сессии из заголовков запроса (без разбора остальных cookie)."""
-    for name, value in scope.get("headers", ()):
-        if name == b"cookie":
-            for part in value.decode("latin-1").split(";"):
-                key, _, val = part.strip().partition("=")
-                if key == SESSION_COOKIE:
-                    return val
-    return None
-
-
 def session_kind(scope) -> str | None:
-    return sessions.kind(session_cookie(scope))
+    return sessions.kind(session_cookie.any_name(scope))
 
 
 class Counters:

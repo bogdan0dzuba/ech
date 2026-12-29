@@ -2,12 +2,12 @@
 
 Аккаунты не объединяются и не связываются: каждый вход по-прежнему дает свою серверную сессию (`user_session`) со своим
 сроком, своим окном свежего входа и своим вторым фактором. Новое только одно: браузер хранит сессии других аккаунтов,
-в которые в нем входили, в cookie `echo_accounts` (httponly, путь `/auth`, те же флаги, что у `echo_session`).
+в которые в нем входили, в cookie `echo_accounts` (httponly, путь `/auth`, те же флаги, что у cookie сеанса).
 На сервере ничего нового не хранится: нет таблицы «аккаунты браузера», нет связи между людьми, миграции нет.
 
 Правила:
-- в cookie только токены сессий (как в `echo_session`), до `MAX_OTHER` штук, без адресов и имен;
-- сессия попадает туда только из `echo_session` этого же браузера при входе в другой аккаунт или при смене аккаунта;
+- в cookie только токены сессий (как в cookie сеанса, session_cookie), до `MAX_OTHER` штук, без адресов и имен;
+- сессия попадает туда только из cookie сеанса этого же браузера при входе в другой аккаунт или при смене аккаунта;
 - одна сессия на человека: прежняя сессия того же человека в этом браузере закрывается на сервере;
 - смена аккаунта ничего не продлевает и не освежает: срок, `created_at` и `mfa_at` целевой сессии не меняются, поэтому
   смена своих способов входа и приложения требует свежего входа именно этого аккаунта;
@@ -15,7 +15,7 @@
   стираются: ни поддержка, ни проект не переходят в другой аккаунт;
 - список аккаунтов для экрана читается только из cookie этого браузера, адреса и логины в нем замаскированы.
 
-Модуль не импортирует auth_routes (цикл импорта): имена cookie здесь свои и совпадают с auth_routes, support, projects.
+Модуль не импортирует auth_routes (цикл импорта): имена cookie здесь свои и совпадают с support, projects.
 """
 import hashlib
 import logging
@@ -27,12 +27,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
+from echo_api import session_cookie
 from echo_api.config import Settings
 from echo_api.models import AppUser, PlatformAuditLog, UserSession, now
 
 log = logging.getLogger("echo_api.auth")
 
-SESSION_COOKIE = "echo_session"  # то же имя, что auth_routes.SESSION_COOKIE
 SUPPORT_COOKIE = "echo_support"  # support.COOKIE
 PROJECT_COOKIE = "echo_project"  # projects.COOKIE
 WALLET_COOKIE = "echo_accounts"
@@ -142,12 +142,12 @@ def _arrange(db: Session, active_user_id, candidates: list[str]) -> tuple[list[s
 
 def after_login(request: Request, response: Response, db: Session, user: AppUser, new_raw: str,
                 settings: Settings) -> None:
-    """Вызывается после удачного входа, когда новая сессия уже выдана (cookie echo_session ставит вызывающий).
+    """Вызывается после удачного входа, когда новая сессия уже выдана (cookie сеанса ставит вызывающий).
 
     Прежняя сессия этого браузера другого человека уходит в cookie echo_accounts: так вход в еще один аккаунт не
     выкидывает из первого. Прежняя сессия того же человека закрывается (повторный вход заменяет ее). Если сменился
     человек, его режим поддержки закрывается и выбор проекта стирается."""
-    old_raw = request.cookies.get(SESSION_COOKIE)
+    old_raw = session_cookie.token(request.scope, settings)
     old = peek(db, old_raw) if old_raw and old_raw != new_raw else None
     candidates = ([old_raw] if old is not None else []) + [t for t in parse(request.cookies.get(WALLET_COOKIE))
                                                           if t != new_raw]
@@ -188,10 +188,10 @@ def _view(user: AppUser, sess: UserSession, raw: str, is_current: bool) -> dict:
             "method": sess.method, "current": is_current}
 
 
-def listing(request: Request, db: Session) -> tuple[list[dict], list[str], bool]:
+def listing(request: Request, db: Session, settings: Settings) -> tuple[list[dict], list[str], bool]:
     """Аккаунты браузера: текущий первым, затем остальные по свежести. Возвращает (записи, токены для cookie, нужно ли
     переписать cookie). Только чтение базы."""
-    active_raw = request.cookies.get(SESSION_COOKIE)
+    active_raw = session_cookie.token(request.scope, settings)
     active = peek(db, active_raw)
     wallet = parse(request.cookies.get(WALLET_COOKIE))
     items: list[dict] = []
@@ -218,7 +218,7 @@ def switch(request: Request, response: Response, db: Session, key: str, settings
     wallet = parse(request.cookies.get(WALLET_COOKIE))
     target_raw = next((t for t in wallet if key_of(t) == key), None) if valid_key(key) else None
     target = peek(db, target_raw) if target_raw else None
-    active_raw = request.cookies.get(SESSION_COOKIE)
+    active_raw = session_cookie.token(request.scope, settings)
     active = peek(db, active_raw) if active_raw != target_raw else None
     if target is None:
         keep, _ = _arrange(db, active[0].id if active else None, [t for t in wallet if t != target_raw])
@@ -239,18 +239,19 @@ def switch(request: Request, response: Response, db: Session, key: str, settings
     db.commit()
     for tok in close:
         svc.end_session(db, tok)
-    _put(response, SESSION_COOKIE, target_raw, settings, "/", svc.seconds_left(sess))
+    session_cookie.put_session(response, target_raw, settings, svc.seconds_left(sess))
     _write_wallet(response, keep, settings)
     _forget_context(response)
     log.info("Смена аккаунта в браузере")
     return user
 
 
-def logout_browser(request: Request, response: Response, db: Session) -> int:
+def logout_browser(request: Request, response: Response, db: Session, settings: Settings) -> int:
     """Выйти из всех аккаунтов этого браузера (общий компьютер): закрыть на сервере текущую сессию и все сессии из
     echo_accounts, закрыть режим поддержки, стереть cookie. Сеансы этих людей на других устройствах не трогаются
     (для этого «Выйти на всех устройствах»). Возвращает число закрытых сессий."""
-    tokens = [t for t in [request.cookies.get(SESSION_COOKIE)] if t] + parse(request.cookies.get(WALLET_COOKIE))
+    active_raw = session_cookie.token(request.scope, settings)
+    tokens = [t for t in [active_raw] if t] + parse(request.cookies.get(WALLET_COOKIE))
     ended = 0
     for tok in dict.fromkeys(tokens):
         found = peek(db, tok)
@@ -259,7 +260,7 @@ def logout_browser(request: Request, response: Response, db: Session) -> int:
             db.commit()
             ended += 1
         svc.end_session(db, tok)
-    response.delete_cookie(SESSION_COOKIE, path="/")
+    session_cookie.drop_session(response, settings)
     response.delete_cookie(WALLET_COOKIE, path=WALLET_PATH)
     _forget_context(response)
     return ended

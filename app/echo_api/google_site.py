@@ -142,14 +142,17 @@ def _doubted(db: Session, conn) -> bool:
 
 
 def current_tag(db: Session, client_id, site_url: str) -> str:
-    """Значение метатега google-site-verification для нынешних сайта и подключения Google (его же берет блог клиента,
-    Issue #499). Пусто: кода нет, подключение другое или доступ не разрешает подтверждать сайт."""
+    """Значение метатега google-site-verification для нынешнего сайта (его же берет блог клиента, Issue #499).
+
+    Уходит с отключением Google (решение 1793), а не с истекшим или повторным входом: подтверждение сайта в Google
+    держится, пока метатег на месте. Код незаконченного добавления относится только к тому подключению, с которым
+    получен: новое начинает заново. Пусто: кода нет, Google отключен, сайт другой."""
     host = host_of(site_url)
-    conn = connections.get(db, client_id, provider=connections.GOOGLE)
-    if not host or not _allowed(conn, host):
+    version = shown_version.of(connections.get(db, client_id, provider=connections.GOOGLE))  # None: отключен
+    row = _row(db, client_id) if version else None
+    if row is None or row.host != host or (row.status != "done" and row.conn_version != version):
         return ""
-    row = _current(db, client_id, conn, host)
-    return row.tag if row is not None and row.tag and TAG_RE.fullmatch(row.tag) else ""
+    return row.tag if row.tag and TAG_RE.fullmatch(row.tag) else ""
 
 
 # ---------- запуск ----------
@@ -181,8 +184,12 @@ def arm(db: Session, client_id, user_id) -> bool:
         row = GoogleSite(site_id=site.id, client_id=client_id, host=host, conn_version=version)
         db.add(row)
     if row.host != host or row.conn_version != version:
+        # код незаконченного добавления заново; подтвержденный остается на блоге (решение 1793), пока проход не получит
+        # свой: без property_url он код спросит заново
+        if row.host != host or (row.status != "done" and row.property_url is not None):
+            row.tag = None
         row.host, row.conn_version, row.account_checked = host, version, False
-        row.property_url, row.url_seen, row.tag = None, False, None
+        row.property_url, row.url_seen = None, False
         row.lease_token = row.lease_until = None  # идущий проход начат с другим доступом: его код сюда не относится
     row.status, row.need, row.checks = "active", None, 0
     row.started_by, row.next_at, row.deadline_at, row.updated_at = user_id, moment, moment + DEADLINE, moment

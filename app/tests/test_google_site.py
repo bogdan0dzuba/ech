@@ -19,6 +19,7 @@ from test_site_setup import make as make_project
 
 from echo_api import (
     access_site,
+    blog,
     connections,
     google_routes,
     google_site,
@@ -189,8 +190,119 @@ def test_new_wordpress_site_is_verified_added_and_chosen(db, world):
     # тот же код несет главная страница блога клиента (Issue #499), пока подключение и адрес те же
     assert google_site.current_tag(db, client, "https://client.example") == TAG
     assert google_site.current_tag(db, client, "https://drugoy.example") == ""
+
+
+def expire(db, client):
+    """Вход Google истек: так подключение помечает обновление токена."""
+    conn = connections.get(db, client, provider="google")
+    assert connections.mark_needs_action(db, conn, "refresh_rejected", used=conn.access_token_enc)
+
+
+def blog_tag(db, client):
+    """Код, который уйдет на главную блога клиента (выгрузка `blog-export`)."""
+    return blog.verification_codes(db, client, db.scalar(select(Site).where(Site.client_id == client))
+                                   )["google_verification"]
+
+
+def login_again(db, client, user, scope=READ):
+    """Повторный вход в кабинете: сайт уже выбран, поэтому прав добавлять сайт не просят."""
+    connections.save_tokens(db, client, user, "", y.Tokens("g-again", "r", 9999999999, scope), provider="google")
+    google_site.after_connect(db, client, user, Now())
+
+
+def test_blog_keeps_the_code_until_google_is_disconnected(db, world):
+    """Решение 1793: истекший вход и повторный вход код не убирают, убирает только отключение (Issue #499)."""
+    client, user = make(db, world)
+    plugin(db, world, client, user)
+    google_site.arm(db, client, user)
+    assert google_site.run(client, world) == "done"
+    expire(db, client)
+    assert blog_tag(db, client) == TAG
+    login_again(db, client, user)
+    assert blog_tag(db, client) == TAG
+    assert google_site.current_tag(db, client, "https://drugoy.example") == ""
+    connections.revoke(db, client, "google")
+    assert blog_tag(db, client) == ""
+    login_again(db, client, user)
+    assert blog_tag(db, client) == ""  # после отключения прежний код не возвращается
+
+
+def test_verified_code_survives_a_new_add_until_it_gets_its_own(db, world):
+    """Выбор сайта сняли, потом вход истек и Google подключили снова с правом добавлять: код с блога не уходит."""
+    client, user = make(db, world)
+    plugin(db, world, client, user)
+    google_site.arm(db, client, user)
+    assert google_site.run(client, world) == "done"
+    db.execute(update(Site).where(Site.client_id == client).values(gsc_site_url=None))
+    expire(db, client)
+    connections.save_tokens(db, client, user, "", y.Tokens("g-2", "r", 9999999999, WRITE), provider="google")
+    assert google_site.arm(db, client, user) and blog_tag(db, client) == TAG
+    assert google_site.run(client, world) == "done"  # сайт в аккаунте есть: проход кода не спрашивает
+    assert chosen(db, client) is not None
+    assert blog_tag(db, client) == TAG
+    world.sites, world.log = [], []  # другой аккаунт: сайта в нем нет
+    db.execute(update(Site).where(Site.client_id == client).values(gsc_site_url=None))
+    db.commit()
+    for token in ("g-3", "g-4"):  # подключили дважды, а проход еще не прошел
+        connections.save_tokens(db, client, user, "", y.Tokens(token, "r", 9999999999, WRITE), provider="google")
+        assert google_site.arm(db, client, user) and blog_tag(db, client) == TAG
+    google_site.run(client, world)
+    assert "token" in world.log  # старый код не берется за свой: спрошен заново
+
+
+def test_new_add_for_another_address_does_not_carry_the_code(db, world):
+    """Строка прежнего сайта осталась: ее код к новому адресу не относится."""
+    client, user = make(db, world)
+    plugin(db, world, client, user)
+    google_site.arm(db, client, user)
+    assert google_site.run(client, world) == "done"
+    db.execute(update(Site).where(Site.client_id == client).values(url="https://drugoy.example", gsc_site_url=None))
+    db.commit()
+    assert google_site.arm(db, client, user)
+    assert row(db, client).tag is None and google_site.current_tag(db, client, "https://drugoy.example") == ""
+
+
+def test_disconnected_google_gives_no_code_even_if_the_row_is_left(db, world):
+    client, user = make(db, world)
+    plugin(db, world, client, user)
+    google_site.arm(db, client, user)
+    google_site.run(client, world)
+    db.execute(update(Connection).where(Connection.client_id == client, Connection.provider == "google")
+               .values(status="revoked"))
+    db.commit()
+    assert blog_tag(db, client) == ""
+
+
+def test_unfinished_code_survives_expired_login_but_not_a_new_one(db, world):
+    """Код еще не подтвержден: он относится к подключению, с которым получен."""
+    client, user = make(db, world, engine="tilda")
+    world.engine = "tilda"
+    google_site.arm(db, client, user)
+    assert google_site.run(client, world) == "install_code"
+    assert blog_tag(db, client) == TAG
+    expire(db, client)
+    assert blog_tag(db, client) == TAG
     connections.save_tokens(db, client, user, "", y.Tokens("другой", "r", 9999999999, WRITE), provider="google")
-    assert google_site.current_tag(db, client, "https://client.example") == ""
+    assert blog_tag(db, client) == ""
+
+
+def test_no_code_when_the_site_was_already_in_the_account_or_is_malformed(db, world):
+    """Сайт уже подтвержден в аккаунте: кода мы не получали. Негодное значение из базы на блог не идет."""
+    client, user = make(db, world)
+    world.sites = ["sc-domain:client.example"]
+    google_site.arm(db, client, user)
+    assert google_site.run(client, world) == "done"
+    assert row(db, client).tag is None and blog_tag(db, client) == ""
+    db.execute(update(GoogleSite).where(GoogleSite.client_id == client).values(tag='"><script>'))
+    db.commit()
+    assert blog_tag(db, client) == ""
+
+
+def test_no_code_without_the_right_to_add_the_site(db, world):
+    client, user = make(db, world, scope=READ)
+    assert not google_site.arm(db, client, user)
+    assert google_site.run(client, world) == "skipped"
+    assert blog_tag(db, client) == ""
 
 
 @pytest.mark.parametrize("engine", ["tilda", "bitrix", "other", "unknown"])

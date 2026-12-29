@@ -683,9 +683,8 @@ def _handoff(db: Session, client: Client, ymyl: dict, plan_topics: list) -> dict
     handed = svc.plan_handed_at(db, client.id, plan["plan_sha"]) if plan["status"] == "ok" else None
     if handed is None:
         return _step("handoff", False, "awaiting_delivery", "system",
-                     "План готов. Ждем подтверждения передачи. Если оно не приходит, проверьте канал входа и не лежит "
-                     "ли в ech-content ручной plan.tsv без отметки: такой файл не перезаписывается и не "
-                     "подтверждается.")
+                     "План готов, передаем его в подготовку статей. Это идет само. Если через сутки ничего не "
+                     "изменилось, напишите техническому администратору: передачу нужно проверить.")
     return _step("handoff", True, "ok", text="План передан в подготовку статей.", at=handed)
 
 

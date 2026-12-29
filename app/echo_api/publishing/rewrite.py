@@ -419,6 +419,20 @@ def known_text(art: Article, body: str) -> str:
     return "\n".join([art.title, art.body_md or "", body])
 
 
+def _sizes(reply: str, body: str | None, job: Job) -> str:
+    """« 22/0»: сколько знаков в посте и сколько из них написала нейросеть, ссылку мог поставить сервер (relink)."""
+    own = _parse(reply)[0] if job.channel in LIMITS else None
+    return "" if own is None or body is None else " %d/%d" % (post_len(body), post_len(own))
+
+
+def tries(db: Session, limit: int = 3) -> list[dict]:
+    """Последние просьбы всех клиентов без имен и текста: сеть, итог и коды отклоненных попыток из журнала."""
+    rows = db.execute(select(AuditLog.action, AuditLog.detail).where(
+        AuditLog.action.in_(("draft_rewritten", "draft_rewrite_failed"))).order_by(AuditLog.id.desc()).limit(limit))
+    return [{"channel": d.get("channel"), "result": "done" if action == "draft_rewritten" else d.get("reason"),
+             "tried": d.get("tried") or []} for action, d in rows]
+
+
 def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
     """Запрос к нейросети и проверка ответа. Без базы. Неподходящий ответ исправляется, пока есть попытки."""
     messages, cost, error = list(job.messages), 0, "format"
@@ -433,7 +447,7 @@ def run(key: str, job: Job, chat=ai_gateway.chat) -> Outcome:
         if not found:
             return Outcome(body, invite, None, cost, tuple(tried))
         error = found[0]
-        tried.append("+".join(found) + (" %d" % post_len(body) if "length" in found and body is not None else ""))
+        tried.append("+".join(found) + _sizes(reply.text, body, job))
         words = dict(WORDS)
         if "ad" in found and (named := ad_words(reply.text, job)):
             words["ad"] += " Уберите или замените: %s." % ", ".join("«%s»" % w for w in named)

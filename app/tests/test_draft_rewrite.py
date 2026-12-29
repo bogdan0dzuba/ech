@@ -26,6 +26,7 @@ from echo_api.models import (
     AppUser,
     Article,
     ArticleVariant,
+    AuditLog,
     Brief,
     Client,
     DraftVersion,
@@ -35,7 +36,7 @@ from echo_api.models import (
     Site,
     now,
 )
-from echo_api.publishing import content, crosspost, marker, prices, rewrite, vk_channel
+from echo_api.publishing import content, crosspost, marker, prices, promo, rewrite, vk_channel
 
 MARK = "{{article_url}}"
 KEY = "sk-" + "test" * 8  # не настоящий ключ
@@ -396,7 +397,7 @@ def leaves(body, channel):
     ("tg", "«{{article_url}}", True), ("tg", "\"{{article_url}}", True), ("tg", "👉 {{article_url}}", False),
     ("tg", "- {{article_url}}", True), ("tg", "[👉]({{article_url}})", False),
     ("tg", "[article_url](article_url)", False),
-    ("tg", "**Читать статью: [тут]({{article_url}})**", False), ("tg", "[Читать статью]({{article_url}})", True),
+    ("tg", "**Читать статью: [тут]({{article_url}})**", True), ("tg", "[Читать статью]({{article_url}})", True),
     ("vk", "Читать статью: {article_url}", True), ("vk", "{article_url}/", False), ("vk", "www.{article_url}", False),
     ("vk", "Читать статью: ({{article_url}})", True), ("vk", "Читать статью: {{article_url}}", True)])
 def test_accepted_post_passes_the_check_before_sending(channel, last, ok):
@@ -407,6 +408,85 @@ def test_accepted_post_passes_the_check_before_sending(channel, last, ok):
     assert (found == []) == ok, (found, body)
     if ok:
         assert leaves(body, channel), body
+
+
+@pytest.mark.parametrize("change", [
+    lambda t: t + "**", lambda t: t.replace("Проверьте", "**Проверьте", 1),
+    lambda t: t.replace("Проверьте", "****Проверьте", 1),
+    lambda t: t.replace("шкафов**\n\nВысоту", "шкафов\n\nВысоту**", 1),
+    lambda t: t.replace("Проверьте", "** **Проверьте", 1),
+    lambda t: t.replace("\n\n", "\u2028", 1)])
+def test_markup_telegram_refuses_does_not_cost_a_try(change):
+    text = change(GOOD)
+    assert text != GOOD
+    body, _, found = rewrite._answer(answer(text), JOB)
+    assert found == [] and leaves(body, "tg") and body.replace("**", "").split() == GOOD.replace("**", "").split()
+
+
+@pytest.mark.parametrize("channel", ["tg", "vk"])
+@pytest.mark.parametrize("bent", ["%s**1", "%s**1**", "**%s**1", "%s****1"])
+def test_markup_inside_a_label_does_not_open_a_name(channel, bent):
+    names = labels.Labels()
+    assert names.hide("Упомяните анна мороз", ask=True) == "Упомяните %s1" % labels.OTHER
+    good = GOOD if channel == "tg" else VK_GOOD
+    job = replace(JOB, channel=channel, old=good.replace("Где ошибаются", "Черновик"), names=names)
+    text = good.replace("\n\n", "\n\nОб этом говорит " + bent % labels.OTHER + ". ", 1)
+    assert rewrite._answer(answer(text), job)[2] in (["personal"], ["labels"])
+
+
+def test_good_markup_stays():
+    text = GOOD.replace("Проверьте это", "**Проверьте** это", 1)
+    assert rewrite._answer(answer(text), JOB)[0] == text
+
+
+def test_last_word_is_the_check_before_sending(monkeypatch):
+    def refuse(text, link):
+        raise telegram_publisher.PostError("новое правило отправки")
+    monkeypatch.setattr(rewrite, "article_post", refuse)
+    assert rewrite._answer(answer(GOOD), JOB)[2] == ["format"]
+
+
+def test_retry_names_the_words_that_made_an_ad(sample, db):
+    web, _, aid = sample
+    bad = GOOD.replace("Проверьте это", "Замер бесплатный, позвоните. Проверьте это", 1)
+    chat = Chat(answer(bad), answer(GOOD))
+    assert ask(web, aid, chat).status_code == 200
+    assert "Уберите или замените: «бесплатный», «позвоните»." in chat.asked[1][-1]["content"]
+    said = db.scalars(select(AuditLog.detail).where(AuditLog.action == "draft_rewritten")).one()
+    assert said["tried"] == ["ad"]
+
+
+def test_gateway_failure_ends_the_list_of_tries():
+    got = rewrite.run(KEY, JOB, Chat("не json", ai_gateway.Failed("no_answer", 5)))
+    assert got.tried == ("format", "no_answer") and got.error == "no_answer"
+
+
+def test_company_name_makes_an_ad_where_selling_is_not_allowed():
+    text = GOOD.replace("Проверьте", "Так делают в Ventprom. Проверьте", 1)
+    job = replace(JOB, brand=promo.brand_of("https://ventprom.ru"))
+    assert rewrite._answer(answer(text), job)[2] == ["ad"] and rewrite.ad_words(answer(text), job) == ["ventprom"]
+    vk = VK_GOOD.replace("Проверьте", "Так делают в Ventprom. Проверьте", 1)
+    assert rewrite._answer(answer(vk), replace(job, channel="vk", old="Черновик " + VK_GOOD))[2] == []
+
+
+def test_words_of_the_draft_are_not_named():
+    job = replace(JOB, old=GOOD.replace("Проверьте", "Замер бесплатный. Проверьте", 1))
+    text = GOOD.replace("Проверьте", "Замер бесплатный, купите. Проверьте", 1)
+    assert rewrite.ad_words(answer(text), job) == ["купите"] and rewrite.ad_words("не json", job) == []
+
+
+def test_markup_leaves_a_network_without_it():
+    job = replace(JOB, channel="vk", old=VK_GOOD)
+    body, _, found = rewrite._answer(answer(VK_GOOD.replace("Где ошибаются", "**Где** ошибаются")), job)
+    assert found == ["same"] and body == VK_GOOD
+
+
+def test_every_refused_try_is_in_the_log(sample, db):
+    web, _, aid = sample
+    short = "**Коротко**\n\n[Читать статью](%s)" % MARK
+    assert ask(web, aid, Chat("не json", answer(short))).json() == {"error": "rewrite_length"}
+    said = db.scalars(select(AuditLog.detail).where(AuditLog.action == "draft_rewrite_failed")).one()
+    assert said["reason"] == "length" and said["tried"] == ["format", "length %d" % rewrite.post_len(short)]
 
 
 def test_shortest_post_is_measured_like_before_sending():
@@ -800,7 +880,7 @@ def test_last_month_and_other_projects_do_not_count(sample, db):
 def test_near_the_limit_only_one_try_is_paid(sample, db):
     web, client, aid = sample
     art = db.get(Article, aid)
-    job = rewrite.start(db, art, "tg", "Короче", PRICE, user_id=None, now=now())
+    job = rewrite.start(db, art, "tg", "Сделайте короче", PRICE, user_id=None, now=now())  # та же просьба, что ниже
     quote = rows(db)[0].cost_kop // 2
     db.rollback()
     assert job.tries == 2

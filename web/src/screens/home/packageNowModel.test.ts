@@ -142,7 +142,7 @@ describe("Главная: пакет и ход работы", () => {
     expect(nextFact(p, "2026-12-18", hold).value).toBe("Сейчас не выходит");
     const off = stopReason({ ...none, connection: { state: "connected" as const, publisher: "off" as const } });
     expect(off).toBe("publisher_off");
-    expect(nextFact(p, "2026-12-18", off).note).toContain("не запускается");
+    expect(nextFact(p, "2026-12-18", off).note).toContain("Автоматическая публикация статей сейчас не работает");
     // у старого сервера поля publisher нет: не останавливаем
     expect(stopReason({ ...none, connection: { state: "connected" as const } })).toBeNull();
     expect(stopReason({ ...none, siteOff: true })).toBe("site_off");

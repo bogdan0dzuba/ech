@@ -63,7 +63,7 @@ export function FindAndSort<T extends string>({ query, onQuery, sort, sorts, onS
 
 /** Поиск по вкладке «Статей»: ушли на соседнюю и вернулись, набранное на месте. Память своя у сеанса и проекта. */
 const typed = new WeakMap<Api, Map<string, string>>();
-export function useKeptQuery(tab: "work" | "published"): [string, (v: string) => void] {
+export function useKeptQuery(tab: "work" | "published" | "analytics"): [string, (v: string) => void] {
   const api = useApi();
   const session = useSessionOptional()?.state;
   const key = `${session?.status === "ready" ? session.me.client.id : ""}:${tab}`;

@@ -47,7 +47,7 @@ function NumCell({ c, label, pos, wide }: { c: Cell; label: string; pos?: boolea
 }
 
 /** Список без шапки: его же показывает вкладка «Страницы и статьи» в Аналитике. */
-export function PublishedList() {
+export function PublishedList({ tab = "published" }: { tab?: "published" | "analytics" }) {
   const off = useSiteOff();
   const api = useApi();
   const q = useAsync(() => api.listPublished(), [api]);
@@ -56,7 +56,7 @@ export function PublishedList() {
   const [span, setSpan] = useState<Span>("after28");
   const [sort, setSort] = useState<SortKey>("new");
   const [picked, setChannel] = useState("all");
-  const [query, setQuery] = useKeptQuery("published");
+  const [query, setQuery] = useKeptQuery(tab);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [visitsEnabled, setVisitsEnabled] = useState(false);

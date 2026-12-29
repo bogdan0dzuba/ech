@@ -218,13 +218,16 @@ export function ArticleCard({ id, embedded = false, channel, stamp = 0, onChange
   const { refreshQuiet } = useSession();
   const q = useAsync(() => api.getArticle(id), [api, id]);
   const [override, setShown] = useState<ArticleDetail | null>(null);
-  const setOverride = (next: ArticleDetail | null) => { setShown(next); onChange?.(); };
+  const answers = useRef(0); // сколько раз клиент получил ответ на свое действие
+  const setOverride = (next: ArticleDetail | null) => { answers.current += 1; setShown(next); onChange?.(); };
   // перечитать тихо: недописанная просьба остается в поле
   const reread = () => { api.getArticle(id).then(setOverride, () => undefined); };
   // просьба начата до перезагрузки или в другом окне: пока сервер пишет или рисует, перечитываем сами; список трогаем,
   // только когда все готово
   useReadAgain(working(override && override.id === id ? override : q.status === "ready" ? q.data : null), () => {
-    api.getArticle(id).then((next) => (working(next) ? setShown : setOverride)(next), () => undefined);
+    const before = answers.current;
+    // пока читали, клиент что-то решил: прочитанное старше его ответа, не подменяем
+    api.getArticle(id).then((next) => { if (answers.current === before) (working(next) ? setShown : setOverride)(next); }, () => undefined);
   });
   const seen = useRef(stamp);
   useEffect(() => {

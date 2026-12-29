@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
+from echo_api import ai_answer as aa
 from echo_api import ai_panel as ap
 from echo_api import ai_panel_service as svc
 from echo_api.models import (
@@ -54,6 +55,48 @@ def test_parse_competitors_names_and_domains():
         ("Лотос", ("Лотос",), ("lotos.ru",)), ("Гвоздика", ("Гвоздика",), ()), ("tulip.ru", (), ("tulip.ru",))]
     many = ap.parse_competitors("\n".join("Фирма%02d компания" % i for i in range(30)))
     assert len(many) == ap.MAX_COMPETITORS
+
+
+@pytest.mark.parametrize("item, want", [
+    ("Лотос https://vk.com/lotos", ("Лотос", ())),
+    ("Лотос (vk.com/lotos)", ("Лотос", ())),
+    ("Лотос: www.instagram.com/lotos?igsh=1", ("Лотос", ())),
+    ("Гвоздика https://yandex.ru/maps/org/gvozdika/1", ("Гвоздика", ())),
+    ("Гвоздика https://yandex.ru:443/maps/org/gvozdika/1", ("Гвоздика", ())),
+    ("Гвоздика https://yandex.ru/maps/?ll=49.1,55.7&text=" + "я" * 200, ("Гвоздика", ())),  # длиннее предела элемента
+    ("Гвоздика https://maps.app.goo.gl/AbC", ("Гвоздика", ())),
+    ("Рынок market.yandex.ru", ("Рынок", ())),  # раздел портала: его домен был бы всем yandex.ru
+    ("Тюльпан 2gis.ru/kazan/firm/7", ("Тюльпан", ())),
+    ("Лотос https://vk.com/lotos мебель", ("Лотос мебель", ())),
+    ("Лотос-https://vk.com/lotos", ("Лотос", ())),
+    ("ВКонтакте vk.com", ("ВКонтакте", ())),
+    ("Лотос vk.com/lotos lotos.ru", ("Лотос", ("lotos.ru",))),  # свой сайт рядом со страницей остается
+    ("Лотос lotos.ru/katalog", ("Лотос", ("lotos.ru",))),
+    ("Лотос lotosvk.com", ("Лотос", ("lotosvk.com",))),
+    ("Авито https://www.avito.ru/", ("Авито", ("avito.ru",))),  # сама площадка тоже бывает конкурентом
+])
+def test_parse_competitors_does_not_take_a_platform_for_the_competitor_site(item, want):
+    assert [(c.label, c.domains) for c in ap.parse_competitors(item)] == [want]
+
+
+def test_parse_competitors_platform_links_keep_neighbours_and_skip_nameless():
+    got = ap.parse_competitors("https://vk.com/lotos\nЛотос (vk.com/a), Гвоздика (2gis.ru/firm/1);Тюльпан ok.ru/t;"
+                               "tulip.ru\n- t.me/x")
+    assert [(c.label, c.domains) for c in got] == [
+        ("Лотос", ()), ("Гвоздика", ()), ("Тюльпан", ()), ("tulip.ru", ("tulip.ru",))]
+    got = ap.parse_competitors("Лотос  https://vk.com/lotos Гвоздика  Тюльпан")
+    assert [c.label for c in got] == ["Лотос", "Гвоздика", "Тюльпан"]
+    assert ap.parse_competitors(None) == ap.parse_competitors(7) == []
+
+
+def test_foreign_page_on_a_platform_is_not_a_mention_of_the_competitor():
+    comps = ap.parse_competitors("Лотос https://vk.com/lotos\nГвоздика https://yandex.ru/maps/org/gvozdika/1\n"
+                                 "Тюльпан https://2gis.ru/kazan/firm/7\nПион pion.ru")
+    urls = ["https://vk.com/other", "https://yandex.ru/maps/org/other/2", "https://2gis.ru/kazan/firm/9"]
+    got = aa.analyze("Смотрите список ниже.", urls, domains=["shop.ru"], competitors=comps)
+    assert got["competitors"] == [] and {r["class"] for r in got["links"]} == {"other"}
+    got = aa.analyze("Советую «Лотос».", [*urls, "https://pion.ru/ceny"], domains=["shop.ru"], competitors=comps)
+    assert got["competitors"] == [{"label": "Лотос", "via": ["name"]}, {"label": "Пион", "via": ["link"]}]
 
 
 def test_generate_fifteen_general_and_five_branded_without_the_brand_in_general():

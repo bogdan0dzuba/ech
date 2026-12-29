@@ -112,11 +112,30 @@ def parse_list(text, limit: int, maxlen: int = 80) -> list[str]:
 _DOMAIN_TOKEN = re.compile(r"(?i)(?:https?://)?(?:www\.)?([\w-]+(?:\.[\w-]+)+)(?:/\S*)?")
 
 
+# ссылка внутри свободного текста: путь до пробела или «;», начало только с границы слова (время линейное)
+_LINK = re.compile(r"(?i)(?<![ \t])([ \t]*)(?:(?<![\w.-])|(?=https?://))(?:https?://)?((?:[\w-]+\.)+[\w-]+)(?::\d+)?"
+                   r"([/?#][^\s;]*)?")
+
+
+def _drop_platform_pages(text: str) -> str:
+    """Текст без ссылок на страницы компаний в соцсетях, на картах и в справочниках. Домен такой ссылки принадлежит
+    площадке: с ним любая ссылка на ВКонтакте или Яндекс Карты в ответе считалась бы ссылкой на конкурента."""
+    def cut(m):
+        gap, host, rest = m.group(1), m.group(2), m.group(3) or ""
+        path = rest.rstrip(")]»\"',.")
+        if not dn.is_page_on_platform(host, path):
+            return m.group(0)
+        return (gap if len(gap) > 1 else "") + rest[len(path):]  # два пробела разделяют элементы (_SPLIT): не склеить
+    return _LINK.sub(cut, text)
+
+
 def parse_competitors(text) -> list[aa.Competitor]:
     """Конкуренты из поля брифа: на элемент название и/или домен («Лотос (lotos.ru)», «lotos.ru»,
-    «Лотос»); не больше 10. Метка для показа: название или домен.
-    Элемент без названия и домена пропускается."""
+    «Лотос»); не больше 10. Метка для показа: название или домен. От ссылки на страницу в соцсети, на картах или в
+    справочнике остается только название. Элемент без названия и домена пропускается."""
     out = []
+    if isinstance(text, str):
+        text = _drop_platform_pages(text)
     for item in parse_list(text, MAX_COMPETITORS * 2, 120):
         domains, names = [], []
         m = _DOMAIN_TOKEN.search(item)

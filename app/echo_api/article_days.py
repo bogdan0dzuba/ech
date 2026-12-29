@@ -211,6 +211,8 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
             except (ga.ApiError, ya.ApiError, ac.ReportError) as e:
                 code = ac._code(e)
                 counts["error" if code == "error" else "day_failed_" + code] += 1
+                if (why := getattr(e, "detail", None)) in ac.WHY:
+                    counts[("google" if source == "google_search" else "metrika") + "_day_why_" + why] += 1
                 _failure(factory, client_id, source, day, subject, code, started)
                 if code in ("rate_limited", "quota_exceeded", "token_rejected", "forbidden", "scope_missing"):
                     break  # общий для клиента отказ: остальные дни этого источника не читаем

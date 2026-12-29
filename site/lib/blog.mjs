@@ -126,7 +126,7 @@ export function parsePostFile(name, text, today) {
     slug, hidden,
     post: hidden ? null : {
       slug, title: meta.title, description: meta.description, date: meta.date, updated: meta.updated || meta.date,
-      dateRu: dateRu(meta.date), updatedRu: dateRu(meta.updated || meta.date), content: renderMarkdown(body), file: name,
+      dateRu: dateRu(meta.date), updatedRu: dateRu(meta.updated || meta.date), content: renderMarkdown(body), body, file: name,
       words: body.replace(/[#>*_|`\-]|\n---+/g, ' ').split(/\s+/).filter(Boolean).length,
     },
   };

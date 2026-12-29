@@ -1,5 +1,6 @@
 """«Написать нам» из кабинета (echo_api.help_requests, Issue #560): письмо команде, номер клиенту, уведомление без слов
 клиента, пределы, изоляция. Почта и Telegram подменяются списками."""
+import dataclasses
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +14,8 @@ from sqlalchemy.exc import OperationalError
 from test_blog import second_client
 from test_strategy_api import client_of, sign_boss
 
-from echo_api import help_requests, mail
+from echo_api import alert_sites, help_requests, mail
+from echo_api.config import get_settings
 from echo_api.email_routes import get_mailer
 from echo_api.main import app
 from echo_api.models import AppUser, AuditLog, Site, now
@@ -217,3 +219,12 @@ def test_steps_are_topics_of_the_cabinet():
 def test_cabinet_names_the_same_mailbox():
     source = (Path(__file__).parents[2] / "web/src/config.ts").read_text()
     assert 'SUPPORT_EMAIL = "%s"' % mail.SUPPORT in source
+
+
+def test_team_notice_opens_the_client_card(monkeypatch):
+    changed = dataclasses.replace(get_settings(), app_origin="https://app.example.test")
+    monkeypatch.setattr(alert_sites, "get_settings", lambda: changed)
+    said = help_requests.notice(7, "a.ru", "metrika", "1")
+    link = "https://app.example.test/admin/clients/1"
+    assert said.endswith("\nОткрыть: " + link)
+    assert '<p><a href="%s">Открыть a.ru в кабинете</a></p><footer>' % link in said.rich

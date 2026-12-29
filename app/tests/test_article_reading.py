@@ -763,6 +763,7 @@ def test_token_health_runs_reading_and_alerts_only_on_our_failure(monkeypatch):
     monkeypatch.setattr(ar, "run", lambda *a, **k: order.append("r") or Counter(ok=2, failed_rate_limited=1))
     monkeypatch.setattr("echo_api.post_results.run", lambda *a, **k: order.append("p") or Counter())  # #1131
     monkeypatch.setattr("echo_api.search_problems.run", lambda *a, **k: Counter())  # причины поиска (355)
+    monkeypatch.setattr("echo_api.page_check.run", lambda *a, **k: Counter())  # своя проверка страниц (1768)
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
     assert token_health.main() == 0 and sorted(order) == list("acdfgmprw") and sent == []  # лимит сервиса не сбой

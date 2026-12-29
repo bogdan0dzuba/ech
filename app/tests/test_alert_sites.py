@@ -73,6 +73,18 @@ def test_hidden_project_keeps_its_name_out_of_the_chat(db):
     assert "secret-shop" not in said and "/admin/clients/%s" % cid in said  # ссылку откроет только суперадмин
 
 
+@pytest.mark.parametrize("slug", ["admin", "clients", "search"])
+def test_hidden_project_named_like_a_part_of_the_link_does_not_break_it(db, slug):
+    cid = make_client(db, slug=slug, site="https://secret-shop.ru")
+    db.get(Client, cid).hidden = True
+    db.commit()
+    link = "https://app.example.ru/admin/clients/%s/search" % cid
+    with session_factory()() as other:
+        change = hidden_projects.masker(other)
+    assert change('<a href="%s">secret-shop.ru</a> %s' % (link, slug)) == (
+        '<a href="%s">скрытый проект</a> скрытый проект' % link)
+
+
 def test_stall_and_report_messages_name_the_site(db):
     cid = make_client(db, slug=CODE, site="https://kuhni.ru")
     item = {"client_id": cid, "slug": CODE, "site": "kuhni.ru", "title": "Шаг", "who": "team", "text": "Причина.",

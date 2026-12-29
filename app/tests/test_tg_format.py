@@ -150,8 +150,8 @@ def test_every_step_has_action_words():
 
 
 def test_stall_message_escapes_server_words():
-    message = client_stall.message([{"client_id": "1", "slug": "a", "site": "a.ru", "title": "Шаг", "who": "team",
-                                     "age": timedelta(hours=30), "text": "<b>x&y</b>"}], 2)
+    message = client_stall.message([{"client_id": "1", "slug": "a", "site": "a.ru", "title": "<b>x&y</b>",
+                                     "who": "team", "age": timedelta(hours=30), "text": "Причина"}], 2)
     assert "&lt;b&gt;x&amp;y&lt;/b&gt;" in message.rich and "<b>x&y</b>" in message
 
 

@@ -46,7 +46,7 @@ status: published       # draft не публикуется
 `/podklyuchenie/wordpress/`, `/tilda/`, `/drugoy/`: `lib/connect-guide.mjs`, снимки в `assets/podklyuchenie/`, ссылку в сообщение клиенту подставляет кабинет (docs/CABINET.md, «Запросить доступы у клиента»). Поменялась страница клиента `/access-link` или плагин: поправить слова и переснять, `tools/connect-shots.cjs`.
 
 ## Разметка
-JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, ContactPage), Open Graph, canonical, title и description, `robots.txt`, `sitemap.xml`, `llms.txt`.
+JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, ContactPage), Open Graph, canonical, title и description, `robots.txt`, `sitemap.xml`, `llms.txt`. Лента полных статей для Дзена `dzen.xml`: `lib/dzen.mjs`, docs/research/dzen-rss.md.
 
 ## Справочник обновлений площадок: событие это файл
 Раздел `/obnovleniya/` (решение 63): страница раздела, страница каждой площадки с фильтрами (`assets/updates.js`), методика. Данные в `content/echo-ai/updates/` (формат и правила добавления в README.md там же), код в `lib/updates.mjs`. Сборка падает на ошибках формата: неизвестная площадка, тема или статус, источник или ссылка руководства не из разделов первоисточника (`source_prefixes`), будущее окончание, «ё», HTML или ссылки в тексте, дубль id. Черновики (`editorial_status: draft`) и записи с будущей `published_at` не публикуются. Каталог данных можно подменить переменной `UPDATES_DIR` (тесты: `test/fixtures/updates`).

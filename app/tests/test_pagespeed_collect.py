@@ -649,6 +649,7 @@ def test_slow_speed_does_not_hold_the_numbers(monkeypatch):
 
     for name in names:
         monkeypatch.setattr(token_health, name, functools.partial(step, name=name))
+    monkeypatch.setattr(token_health, "_check_pages", lambda *args: False)
     monkeypatch.setattr(token_health, "_search_problems", lambda *args: False)
     assert token_health._collect_numbers(None, 0.0, Counter()) is True
     assert order[-1] == "speed" and "_collect_reading" in order

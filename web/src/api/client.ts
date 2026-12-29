@@ -2242,7 +2242,7 @@ export function normalizeDzenFeed(raw: unknown): DzenFeed {
   const state = FEED_STATES.find((s) => s === r.state) ?? "no_data";
   const feed = typeof r.feed === "string" && r.feed.startsWith("https://") && URL.canParse(r.feed) ? r.feed : null;
   return {
-    feed, managed: r.managed === true, state, items: n(r.items, 0), recent: n(r.recent, 0), bad: n(r.bad, 0),
+    feed, managed: r.managed === true, plugin: r.plugin === true, state, items: n(r.items, 0), recent: n(r.recent, 0), bad: n(r.bad, 0),
     ready: r.ready === true && state === "ok" && feed !== null,
     need: { items: n(need.items, 10), recent: n(need.recent, 3), subscribers: n(need.subscribers, 10) },
   };

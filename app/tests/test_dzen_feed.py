@@ -5,12 +5,12 @@ from email.utils import format_datetime
 
 import pytest
 from helpers import sign_in
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from echo_api import dzen_feed as f
 from echo_api import dzen_routes, site_probe
 from echo_api.main import app
-from echo_api.models import Client, ClientBlog, Membership, Site, now
+from echo_api.models import Client, ClientBlog, Membership, Site, WpCredential, now
 
 URL = "/api/connections/dzen/feed"
 HOST = "blog.kuhni.ru"
@@ -133,13 +133,46 @@ def test_route_reads_the_site_and_then_the_blog(web, db, client_id):
     site(db, client_id)
     r = web.get(URL)
     assert (r.status_code, r.headers["cache-control"]) == (200, "no-store")
-    assert r.json() == {"feed": "https://www.kuhni.ru/dzen.xml", "managed": False, "ready": True, **full,
-                        "need": {"items": 10, "recent": 3, "subscribers": 10}}
+    assert r.json() == {"feed": "https://www.kuhni.ru/dzen.xml", "managed": False, "plugin": False, "ready": True,
+                        **full, "need": {"items": 10, "recent": 3, "subscribers": 10}}
     db.add(ClientBlog(client_id=client_id, host=HOST, verify_token="a" * 32, verified_at=now(), enabled=True,
                       description=""))
     db.commit()
     assert web.get(URL).json()["managed"] is True
     assert asked == ["https://www.kuhni.ru/dzen.xml", f"https://{HOST}/dzen.xml"]
+
+
+def test_wordpress_plugin_has_a_spare_address(web, db, client_id):
+    """Сервер сайта не отдал /dzen.xml в WordPress: лента плагина открывается по второму адресу."""
+    site(db, client_id)
+    db.execute(update(Site).where(Site.client_id == client_id).values(engine="wordpress"))
+    db.commit()
+    full = {"state": "ok", "items": 10, "recent": 3, "bad": 0}
+    main, spare = "https://www.kuhni.ru/dzen.xml", "https://www.kuhni.ru/?echo_dzen=1"
+    answers = {main: {**full, "state": "not_found"}, spare: full}
+    app.dependency_overrides[dzen_routes.get_reader] = lambda: answers.__getitem__
+    r = web.get(URL).json()
+    assert (r["feed"], r["plugin"], r["managed"], r["ready"]) == (spare, True, False, True)
+    answers[main] = {**full, "state": "broken"}
+    assert web.get(URL).json()["feed"] == spare
+    answers[main] = {**full, "state": "no_data"}  # сайт молчит: второй раз его не ждем
+    assert (web.get(URL).json()["feed"], web.get(URL).json()["state"]) == (main, "no_data")
+    answers[main], answers[spare] = {**full, "state": "not_found"}, {**full, "state": "not_found", "items": 0}
+    r = web.get(URL).json()
+    assert (r["feed"], r["state"], r["ready"]) == (main, "not_found", False)
+
+
+@pytest.mark.parametrize(("where", "feed_url"), [
+    ("https://www.kuhni.ru/blog", "https://www.kuhni.ru/blog/dzen.xml"), ("https://staryi.example/blog", "https://www.kuhni.ru/dzen.xml")])
+def test_wordpress_in_a_folder(web, db, client_id, where, feed_url):
+    """Лента лежит там, где стоит WordPress; доступ к прежнему сайту адрес не меняет."""
+    site(db, client_id)
+    db.execute(update(Site).where(Site.client_id == client_id).values(engine="wordpress"))
+    db.add(WpCredential(client_id=client_id, status="active", site_url=where, username="echo-ai",
+                        app_password_enc=b"x"))
+    db.commit()
+    asked = reads({"state": "ok", "items": 1, "recent": 1, "bad": 0})
+    assert web.get(URL).json()["feed"] == feed_url and asked == [feed_url]
 
 
 def test_route_waits_for_a_blog_that_is_not_connected(web, db, client_id):

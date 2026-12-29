@@ -5051,9 +5051,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminRepoAccess(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access`)),
     suggestClientRepoFormat: async (clientId: string) =>
       normalizeRepoFormatSuggestion(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format/suggest`)),
-    setClientRepoFormat: async (clientId: string, format: AdminRepoFormat, repo?: string | null) =>
+    setClientRepoFormat: async (clientId: string, format: AdminRepoFormat, repo?: string | null, htmlChecked = false) =>
       normalizeAdminRepoAccess(
-        await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format`, repo ? { format, repo } : { format }),
+        await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access/format`, { format, ...(repo ? { repo } : {}), ...(htmlChecked ? { html_checked: true } : {}) }),
       ),
     importClientStrategyTopics: async (clientId: string, body: unknown) =>
       normalizeAdminStrategyTopics(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`, body)),

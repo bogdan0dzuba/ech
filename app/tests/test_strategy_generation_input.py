@@ -13,6 +13,7 @@ import sys
 import uuid
 import zipfile
 from datetime import timedelta
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -594,6 +595,19 @@ def test_pii_in_topic_query_or_asset_is_not_exported(web, db, gw, monkeypatch):
     # имя с фамилией строчными, как в запросе поиска
     rows, skipped = gen.rows_of(FakeDb(), "cid", [card(0, "стоматолог анна смирнова отзывы")])
     assert rows == [] and "имя человека" in skipped[0]["reason"]
+
+
+@pytest.mark.parametrize("path,left", [
+    ("врачи/анна-петрова", False), (quote("врачи/смирнов-иван"), False), ("contact/+7-903-123-45-67", False),
+    ("a/ivan@example.org", False), ("uslugi/implanty", True), ("product/1234567890", True)])
+def test_address_with_a_person_is_not_the_closest_page(path, left):
+    """Тема, которую человек сделал «новой» при похожей странице: адрес этой страницы уходит автору в plan.tsv."""
+    page = "https://klinika.example/" + path
+    near = {"url": page, "slug": None, "title": "Врач", "kind": "page"}
+    [row] = gen.rows_of(FakeDb(), "cid", [card(1, "имплантация зубов", nearest=near)])[0]
+    assert row["closest"] == (page if left else "нет")
+    [row] = gen.rows_of(FakeDb(), "cid", [card(1, "имплантация зубов", nearest={**near, "slug": "vrach"})])[0]
+    assert row["closest"] == (page if left else "vrach")
 
 
 def test_suffix_slug_does_not_hit_existing_article():

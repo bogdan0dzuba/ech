@@ -2,6 +2,7 @@
 import hashlib
 import http.client
 import json
+import re
 import socket
 import ssl
 import subprocess
@@ -1721,3 +1722,15 @@ def test_purpose_in_telegram_has_no_people():
         "Оплата по счету 12 от ЛИЧНОЕ1, ЛИЧНОЕ2")
     assert "хабибуллин" not in bank_income.purpose_shown("перевод от хабибуллин и.р.")
     assert "4276" not in bank_income.purpose_shown("перевод на карту 4276 1234 5678 9014")
+
+
+@pytest.mark.parametrize("value", ["+7 903 123-45-67", "zulfiya.k@example.org", "Кириллова Анна Петровна"])
+def test_cut_purpose_keeps_no_piece_of_personal_data(value):
+    """Предел 400 знаков приходится на каждый знак номера, почты и имени."""
+    account = bank_api.Account(RS, "Основной", "643")
+    for back in range(len(value) + 1):
+        purpose = ("оплата " * 80)[:400 - back - 1] + " " + value + " по счету"
+        income = bank_api.Income("a", Decimal(1), None, False, "", purpose)
+        shown = bank_income.message(account, income, True).split("Назначение: ")[1]
+        assert 390 < len(shown) <= 400
+        assert not re.search(r"\+7|903|zulf|example|Кирил|Анн|Петр", shown), shown[-60:]

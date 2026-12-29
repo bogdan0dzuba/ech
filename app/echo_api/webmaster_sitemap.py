@@ -9,6 +9,7 @@ unreadable, а не срез). XML-парсера нет (как в audit_crawl)
 Что «карта изменилась»: хеш отсортированного списка адресов (не тела: дата изменения и порядок не важны). Решение об
 отправке (decide): только если карту еще не отправляли, она изменилась или прошлая отправка кончилась ошибкой или
 неизвестным исходом, и прошло не меньше суток с прошлой попытки на клиента; по таймеру без причины не отправляется.
+Карту, которая уже есть в списках Вебмастера (хоть и с новым составом адресов), сборщик не отправляет: итог known.
 Попытка занимается условным UPDATE до вызова Яндекса (claim), поэтому «не чаще раза в сутки» держит база, а не
 память процесса. Состояние в таблице wm_sync (по клиенту); токенов и ответов Яндекса там нет.
 """
@@ -257,9 +258,9 @@ def decide(row: WmSync, found: Sitemap, at: datetime) -> tuple[str, str]:
     daily_limit."""
     if row.retry_after_at is not None and at < row.retry_after_at:
         return "skip", "rate_limit_wait"
-    if row.submit_hash == found.digest and row.submit_status in ("ok", "permission_missing"):
+    if row.submit_hash == found.digest and row.submit_status in ("ok", "known", "permission_missing"):
         return "skip", "unchanged"  # permission_missing при том же хеше: карту Яндекс уже принял, право потом отозвали
-    if row.submit_status not in (None, "ok", "permission_missing"):
+    if row.submit_status not in (None, "ok", "known", "permission_missing"):
         why = "retry"
     elif row.submit_hash is None:
         why = "first"
@@ -291,10 +292,13 @@ def claim(db: Session, client_id, at: datetime) -> bool:
 
 
 def finish(db: Session, client_id, status: str, digest: str | None = None, at: datetime | None = None) -> None:
-    """Итог попытки: ok (digest принят Яндексом) или код сбоя. Только строка, занятая claim."""
+    """Итог попытки: ok (digest принят Яндексом), known (Вебмастер уже знает эту карту, отправлять не нужно) или код
+    сбоя. У known дата прежней отправки, если она была, остается. known пишется и без claim: это не попытка."""
     values = {"submit_status": status, "updated_at": now()}
+    if status in ("ok", "known"):
+        values.update(submit_hash=digest)
     if status == "ok":
-        values.update(submit_hash=digest, submitted_at=at or now())
+        values.update(submitted_at=at or now())
     db.execute(update(WmSync).where(WmSync.client_id == client_id).values(**values))
 
 

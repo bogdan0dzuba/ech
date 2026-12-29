@@ -36,6 +36,7 @@ MIN_POSTS = 10  # по меньшему числу записей обычную
 HIT, MIN_VIEWS = 2, 500  # в крошечном канале и десятикратный рост ни о чем не говорит
 TOP_SOURCE, TOP = 6, 40  # записей от канала и от клиента: один удачливый канал не должен занять весь список
 TITLE, REST = 160, 240  # знаков первой строки и начала остального текста
+SPARE = 100  # столько знаков за обрезом видит поиск людей: на границе остались бы фамилия без имени и часть телефона
 TEXT = 5000  # дальше запись не читаем: у ВКонтакте бывает и 16 тысяч знаков
 TG_PAGES, VK_PAGES = 6, 2  # на странице Telegram около 20 записей, у ВКонтакте 100
 SOURCE_BUDGET, RUN_BUDGET = 40.0, 900.0  # секунд на канал и на запуск
@@ -49,10 +50,10 @@ _PAID = re.compile(r"\berid\b|рекламодател|на правах рек�
 _CONTEST = re.compile(r"розыгрыш|разыгр|гивэвей|\bgiveaway\b|\bвыиграй"
                       r"|\b(?:наш|услови|итог|участ|победител|объявля)\w*\s+(?:\w+\s+){0,2}"
                       r"конкурс(?:а|е|у|ы|ом|ов)?\b", re.I)
-# разметка ВКонтакте: [id1|Имя] и @id1 (Имя) это страница человека, [club1|Название] и [https://a.ru|текст] ссылки
-_PERSON = re.compile(r"\[id\d+\|[^\[\]\n]{0,300}\]|[@*]?\bid\d+\b(?:[ \t]*\([^()\n]{1,100}\))?")
+# разметка ВКонтакте: [id1|Имя], [id1:bp-1_2|Имя] и @id1 (Имя) это страница человека, [club1|Название] и [https://a.ru|текст] ссылки
+_PERSON = re.compile(r"\[id\d+[^|\[\]\n]{0,60}\|[^\[\]\n]{0,300}\]|[@*]?\bid\d+\b(?:[ \t]*\([^()\n]{1,100}\))?")
 _LINKED = re.compile(r"\[[^\[\]|\n]{1,300}\|([^\[\]\n]{0,300})\]")
-_ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+|(?<!\w)@\w+|\b[\w.-]+\.(?:рф|сайт|онлайн|москва)\b\S*"
+_ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+|(?<!\w)@\w+(?:\.\w+)*|\b[\w.-]+\.(?:рф|сайт|онлайн|москва)\b\S*"
                       r"|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?!js\b)[a-z]{2,24}\b\S*", re.I)
 _ITEM = re.compile(r"^[ \t]*(?:[-–—•▪◾▫✅✔➡👉🔹🔸📌*]|\d{1,2}[.)])", re.M)
 _WORD = re.compile(r"[а-яёa-z]{3}", re.I)
@@ -193,10 +194,14 @@ def read_telegram(name: str, since: date, fetch: Callable[[str], str], until: fl
 # ---------- ВКонтакте ----------
 
 def _vk_post(raw: dict) -> Post:
+    """Запись стены. Номер или просмотры не числа: ValueError, канал получает no_data, остальные идут дальше."""
+    views = (raw.get("views") or {}).get("count")
+    if type(raw["id"]) is not int or raw["id"] <= 0 or views is not None and (type(views) is not int or views < 0):
+        raise ValueError("странная запись")
     text = str(raw.get("text") or "")
     kinds = {x["type"] for x in raw.get("attachments") or ()}
     return Post(raw["id"], datetime.fromtimestamp(raw["date"], UTC).astimezone(MSK).date(),
-                (raw.get("views") or {}).get("count"), text[:TEXT],
+                views, text[:TEXT],
                 frozenset(kinds & {"photo", "video", "poll"}), bool(raw.get("copy_history")),
                 bool(raw.get("marked_as_ads") or _PAID.search(text)))
 
@@ -279,11 +284,13 @@ def said(text: str) -> tuple[str, str] | None:
     if not lines:
         return None
     try:  # одним текстом: имя в конце первой строки, а фамилия в начале второй
-        hidden = labels.Labels().hide(_cut(lines[0], TITLE) + "\n" + _cut(" ".join(lines[1:]), REST), keep=frozenset())
+        hidden = labels.Labels().hide(_cut(lines[0], TITLE + SPARE) + "\n" + _cut(" ".join(lines[1:]), REST + SPARE),
+                                      keep=frozenset())
     except labels.Leak:
         return None
     title, _, rest = hidden.partition("\n")
-    return _cut(title, TITLE), _cut(rest, REST)  # еще раз: метка бывает длиннее имени
+    title = _cut(title, TITLE)
+    return (title, _cut(rest, REST)) if _WORD.search(title) else None  # строка из одного слова длиннее предела
 
 
 def client(sources: list[tuple[str, str]], today: date, read: Callable[[str, str, date], Source],

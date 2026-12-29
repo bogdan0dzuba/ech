@@ -69,7 +69,7 @@ export default function VkKey({ canEdit }: { canEdit: boolean }) {
         <Badge tone={state.configured ? "ok" : undefined}>{state.configured ? "Подключен" : "Не подключен"}</Badge>
       </div>
       <p className="small muted" style={{ margin: 0 }}>
-        Нужен аудиту для продаж: с ним в отчете видно, сколько записей вышло в сообществе клиента за месяц. Только чтение. В готовых отчетах нажмите «Проверить заново». Еще с ним кабинет собирает просмотры и отклик на посты клиентов.
+        Нужен аудиту для продаж: с ним в отчете видно, сколько записей вышло в сообществе клиента за месяц. Только чтение. В готовых отчетах нажмите «Проверить заново». Еще с ним кабинет собирает просмотры и отклик на посты клиентов и узнает, какие записи в сообществах их ниши набирают больше обычного.
       </p>
       {state.configured && <p className="small" style={{ margin: 0 }}><span className="mono">{state.key_hint}</span>, сохранен {fmtDateTime(state.updated_at)}</p>}
       {canEdit && reauth && <TotpReauth text={REAUTH_TEXT} onDone={() => { setReauth(false); setError(null); }} />}

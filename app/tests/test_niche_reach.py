@@ -276,6 +276,7 @@ def test_words_leave_without_people_links_and_nicks():
 
 @pytest.mark.parametrize("text, want", [
     ("Спросили [id229404|Мельник] о котле", "Спросили о котле"), ("@id229404 (Мельник) ответил", "ответил"),
+    ("[id5:bp-1_2|Мельник], котел шумит", ", котел шумит"), ("Пишет @ivan.petrov о котле", "Пишет о котле"),
     ("В [club12|Котлы и печи] обзор", "В Котлы и печи обзор"), ("[https://vk.com/id5|Иван] о котле", "ИМЯ1 о котле"),
     ("[idea.ru|Идеи] для кухни", "Идеи для кухни"), ("В телеграм marina_shop про котлы", "В про котлы"),
     ("Инстаграм reels для салона", "Инстаграм reels для салона"), ("Магазин kotly.shop открылся", "Магазин открылся"),
@@ -296,6 +297,14 @@ def test_long_words_are_cut():
         names = "Оля и Аня рассказали " + "слово " * 40
         title, rest = nr.said(names[:size] + "\n" + names + names[:size])
         assert len(title) <= nr.TITLE + 1 and len(rest) <= nr.REST + 1, size
+
+
+def test_people_on_the_edge_are_hidden_before_the_cut():
+    for size in range(nr.TITLE - 30, nr.TITLE + 1):
+        start = ("слово " * 40)[:size].rstrip() + " "
+        said = " ".join(nr.said(start + "Анна Мельник, +7 916 123-45-67\n" + "дальше " * 20 + start + "Анна Мельник"))
+        assert "Мельник" not in said and "+7" not in said and "Анна" not in said, size
+    assert nr.said("а" * (nr.TITLE + nr.SPARE + 5)) is None  # одно слово длиннее предела: показывать нечего
 
 
 def test_text_that_cannot_be_cleaned_does_not_leave(monkeypatch):
@@ -387,7 +396,8 @@ def test_build_without_the_key_still_reads_telegram(monkeypatch):
     assert nr._key() is None
 
 
-@pytest.mark.parametrize("odd", [{"date": 10**18}, {"date": -10**14}, {"date": None}, {"attachments": 5}, {"views": 5}])
+@pytest.mark.parametrize("odd", [{"date": 10**18}, {"date": -10**14}, {"date": None}, {"attachments": 5}, {"views": 5},
+                                 {"views": {"count": "много"}}, {"views": {"count": -1}}, {"id": None}, {"id": 0}])
 def test_strange_answer_of_one_channel_does_not_stop_the_others(odd):
     fetch, _ = site(message(1))
     items = [("a", [("vk", "kotly"), ("telegram", "lead")])]

@@ -178,7 +178,10 @@ class AppUser(Base):
 
 class Membership(Base):
     __tablename__ = "membership"
-    __table_args__ = (CheckConstraint("role IN ('owner', 'member')", name="ck_membership_role"),)
+    __table_args__ = (
+        CheckConstraint("role IN ('owner', 'member')", name="ck_membership_role"),
+        Index("ix_membership_client", "client_id"),
+    )
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
     role: Mapped[str] = mapped_column(String(16))
@@ -816,6 +819,7 @@ class BriefExport(Base):
         CheckConstraint("recipient IN ('ech-content', 'ech')", name="ck_brief_export_recipient"),
         Index("ix_brief_export_client_ref", "client_ref", "exported_at"),
         Index("ix_brief_export_outstanding", "client_ref", postgresql_where=text("copy_deleted_at IS NULL")),
+        Index("ix_brief_export_client", "client_id", postgresql_where=text("client_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client.id", ondelete="SET NULL"), nullable=True)
@@ -1270,6 +1274,7 @@ class SiteEdit(Base):
         Index("ux_site_edit_open_old", "site_id", "post_id", "field", unique=True,
               postgresql_where=text("status = 'proposed' AND publication_id IS NULL")),
         Index("ix_site_edit_site_created", "site_id", "created_at"),
+        Index("ix_site_edit_publication", "publication_id", postgresql_where=text("publication_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -1319,6 +1324,8 @@ class SiteEditEvent(Base):
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_site_edit_event_site"),
         Index("ix_site_edit_event_site", "site_id", "id"),
+        Index("ix_site_edit_event_client", "client_id"),
+        Index("ix_site_edit_event_edit", "edit_id", postgresql_where=text("edit_id IS NOT NULL")),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -1384,6 +1391,7 @@ class PageEdit(Base):
               postgresql_where=text("status IN ('proposed', 'opening', 'open')")),
         Index("ix_page_edit_site_created", "site_id", "created_at"),
         Index("ix_page_edit_next", "next_at", postgresql_where=text("next_at IS NOT NULL")),
+        Index("ix_page_edit_rollback_of", "rollback_of", postgresql_where=text("rollback_of IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -1455,6 +1463,9 @@ class PageImprove(Base):
         Index("ux_page_improve_active", "site_id", "url", unique=True,
               postgresql_where=text("status NOT IN ('done', 'stopped')")),
         Index("ix_page_improve_site", "site_id", "asked_at"),
+        Index("ix_page_improve_edit", "edit_id", postgresql_where=text("edit_id IS NOT NULL")),
+        Index("ix_page_improve_back", "back_id", postgresql_where=text("back_id IS NOT NULL")),
+        Index("ix_page_improve_site_edit", "site_edit_id", postgresql_where=text("site_edit_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -1546,6 +1557,8 @@ class PageMergeItem(Base):
         Index("ux_page_merge_item_active", "site_id", "path", unique=True,
               postgresql_where=text("status IN ('proposed', 'queued', 'moving', 'returning')")),
         Index("ix_page_merge_item_site_status", "site_id", "status"),
+        Index("ix_page_merge_item_batch", "batch_id", postgresql_where=text("batch_id IS NOT NULL")),
+        Index("ix_page_merge_item_rollback", "rollback_id", postgresql_where=text("rollback_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2083,6 +2096,7 @@ class ArticleMedia(Base):
         CheckConstraint("mime IN ('image/webp', 'image/jpeg', 'image/png')", name="ck_article_media_mime"),
         CheckConstraint("width BETWEEN 1 AND 4000 AND height BETWEEN 1 AND 4000 AND size BETWEEN 1 AND 1000000",
                         name="ck_article_media_dims"),
+        Index("ix_article_media_client", "client_id"),
     )
     article_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(70), primary_key=True)
@@ -2110,6 +2124,7 @@ class ArticleVariant(Base):
                              name="fk_article_variant_article"),
         CheckConstraint("channel IN %s AND channel <> 'site'" % CHANNELS, name="ck_article_variant_channel"),
         CheckConstraint("origin IN ('import', 'auto')", name="ck_article_variant_origin"),
+        Index("ix_article_variant_client", "client_id"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2180,6 +2195,7 @@ class Publication(Base):
               postgresql_where=text("status IN ('pending', 'unknown') AND mode = 'auto'")),
         # строки, ждущие слияния PR и выхода страницы (решение 131): их проверяет шаг публикатора follow
         Index("ix_publication_awaiting", "client_id", "channel", postgresql_where=text("status = 'awaiting'")),
+        Index("ix_publication_variant", "variant_id", postgresql_where=text("variant_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -2436,7 +2452,10 @@ class PlatformAuditLog(Base):
     действия ничьи; клиент этот журнал не видит. Без значений ключей и ПДн: только имена, хосты и флаги."""
 
     __tablename__ = "platform_audit_log"
-    __table_args__ = (Index("ix_platform_audit_log_at", "created_at"),)
+    __table_args__ = (
+        Index("ix_platform_audit_log_at", "created_at"),
+        Index("ix_platform_audit_log_action", "action", "object_id"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
                                                              nullable=True)
@@ -2733,6 +2752,7 @@ class NotifyMessage(Base):
         UniqueConstraint("chat_id", "slot_at", name="uq_notify_message_slot"),
         CheckConstraint("status IN %s" % NOTIFY_MESSAGE_STATUSES, name="ck_notify_message_status"),
         Index("ix_notify_message_status", "status"),
+        Index("ix_notify_message_client", "client_id"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -3139,6 +3159,8 @@ class AiProbeAnswer(Base):
             "AND domain_linked IS NULL AND site_linked IS NULL)", name="ck_ai_probe_answer_empty_flags"),
         CheckConstraint("cost_kop >= 0", name="ck_ai_probe_answer_cost"),
         Index("ix_ai_probe_answer_text", "asked_at", postgresql_where=text("text IS NOT NULL")),
+        Index("ix_ai_probe_answer_client", "client_id"),
+        Index("ix_ai_probe_answer_question", "panel_id", "question_key"),
     )
     run_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     question_key: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -3188,6 +3210,7 @@ class AiProbeSpend(Base):
         CheckConstraint("estimated IS FALSE OR outcome = 'answered'", name="ck_ai_probe_spend_estimated"),
         Index("ix_ai_probe_spend_system_day", "system", "day"),
         Index("ix_ai_probe_spend_client_day", "client_id", "day"),
+        Index("ix_ai_probe_spend_question", "panel_id", "question_key"),
     )
     run_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     question_key: Mapped[str] = mapped_column(String(32), primary_key=True)

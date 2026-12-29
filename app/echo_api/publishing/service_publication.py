@@ -109,14 +109,21 @@ def client_can_enable(db, client_id, now: datetime) -> bool:
             and site_target(db, client_id)["reason"] != "manual_section")
 
 
-def acceptable_ids(db, client_id) -> set:
-    """Статьи на рассмотрении, которые режим вправе принять, включен он или нет. Уже вышедшие и начатые (найдены сверкой
-    после восстановления базы) сюда не входят."""
+def acceptable_by_client(db, client_ids) -> dict:
+    """{клиент: статьи на рассмотрении, которые режим вправе принять, включен он или нет} одним запросом. Уже вышедшие
+    и начатые (найдены сверкой после восстановления базы) сюда не входят, клиентов без таких статей в ответе нет."""
     begun = select(Publication.id).where(
         Publication.article_id == Article.id, Publication.channel == "site",
         Publication.status.in_(content.STARTED) | Publication.maybe_posted.is_(True))
-    return set(db.scalars(select(Article.id).where(Article.client_id == client_id, acceptable(),
-                                                   ~begun.correlate(Article).exists())))
+    out: dict = {}
+    for cid, aid in db.execute(select(Article.client_id, Article.id).where(
+            Article.client_id.in_(list(client_ids)), acceptable(), ~begun.correlate(Article).exists())):
+        out.setdefault(cid, set()).add(aid)
+    return out
+
+
+def acceptable_ids(db, client_id) -> set:
+    return acceptable_by_client(db, [client_id]).get(client_id, set())
 
 
 def automatic_ids(db, client_id, now: datetime) -> set:

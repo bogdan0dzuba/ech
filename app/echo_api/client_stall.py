@@ -92,13 +92,19 @@ def _aware(value: datetime) -> datetime:
 
 def open_stalls(db: Session, client_ids=None) -> dict[tuple[str, str], dict]:
     """{(client_id, step): {code, who, since, alerted}} для шагов, у которых последний `seen` не закрыт `cleared`.
-    Один запрос по журналу (только действия состояния застоя), порядок по id: последнее событие решает."""
-    query = select(PlatformAuditLog.action, PlatformAuditLog.object_id, PlatformAuditLog.detail,
-                   PlatformAuditLog.created_at).where(PlatformAuditLog.action.in_(STATE_ACTIONS))
+    Один запрос по журналу (только действия состояния застоя), порядок по id: последнее событие решает. События до
+    последнего `cleared` шага отсеивает база: журнал за годы работы сюда не читается."""
+    key_of = (PlatformAuditLog.object_id, PlatformAuditLog.detail["step"].as_string())
+    query = select(PlatformAuditLog.id, PlatformAuditLog.action, PlatformAuditLog.object_id, PlatformAuditLog.detail,
+                   PlatformAuditLog.created_at, func.max(PlatformAuditLog.id).filter(PlatformAuditLog.action == CLEARED)
+                   .over(partition_by=key_of).label("cleared")).where(PlatformAuditLog.action.in_(STATE_ACTIONS))
     if client_ids is not None:
         query = query.where(PlatformAuditLog.object_id.in_([str(c) for c in client_ids]))
+    e = query.subquery()
     out: dict[tuple[str, str], dict] = {}
-    for action, obj, detail, at in db.execute(query.order_by(PlatformAuditLog.id)):
+    for action, obj, detail, at in db.execute(
+            select(e.c.action, e.c.object_id, e.c.detail, e.c.created_at)
+            .where(e.c.id > func.coalesce(e.c.cleared, 0)).order_by(e.c.id)):
         step = (detail or {}).get("step")
         if not step:
             continue
@@ -106,8 +112,6 @@ def open_stalls(db: Session, client_ids=None) -> dict[tuple[str, str], dict]:
         if action == SEEN:
             out[key] = {"code": detail.get("code"), "who": detail.get("who"), "text": detail.get("text", ""),
                         "since": _aware(at), "alerted": False}
-        elif action == CLEARED:
-            out.pop(key, None)
         elif action == NOTE:
             if key in out:
                 out[key].update(code=detail.get("code"), text=detail.get("text", ""))

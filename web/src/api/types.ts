@@ -2015,7 +2015,11 @@ export interface AdminClientCard {
   duplicates?: AdminClientDup[];
   /** Ход работы от сайта до вышедших статей и что мешает дальше (client_progress, поручение 18.12). null: не прочитался. */
   progress: ClientProgress | null;
+  /** Фактов о компании не хватит на оплаченные статьи (Issue #2080). null: хватает, считать рано или не прочиталось. */
+  facts?: ClientFactsNeed | null;
 }
+/** wait: клиента пока не спрашиваем: finds находки с сайта ждут сотрудника, site сайт еще не прочитан. asked_at: спросили, ждем ответа. */
+export interface ClientFactsNeed { enough: number; need: number; wait: "finds" | "site" | null; questions: string[]; asked_at: string | null }
 /** own: клиент сам владеет кабинетом; joined: вошел в кабинет сотрудника; invited и expired: приглашение; none: входа нет. */
 export type ClientLogin =
   | { status: "own" }

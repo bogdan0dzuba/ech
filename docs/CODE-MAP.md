@@ -30,10 +30,10 @@
 
 Проекты человека, карточка клиента в админке, приглашения, тариф и пакет, ход работы, отключение сайта, удаление данных.
 
-- Сервер: `projects*` `project_handoff_routes` `client_asks*` `client_contacts` `client_delete` `client_invite*` `client_overview` `client_progress` `client_rows` `client_slug` `client_stage` `client_stall` `stall_words` `clients_routes` `deletion_*` `domain_move*` `hidden_projects` `package_routes` `service_activation*` `service_package` `sales*` `proposal*` `site_off*` `sites_overview` `team_project`
+- Сервер: `projects*` `project_handoff_routes` `client_asks*` `client_contacts` `client_delete` `client_invite*` `client_overview` `client_progress` `client_rows` `client_slug` `client_stage` `client_stall` `stall_words` `clients_routes` `deletion_*` `domain_move*` `facts_need` `hidden_projects` `package_routes` `service_activation*` `service_package` `sales*` `proposal*` `site_off*` `sites_overview` `team_project`
 - Кабинет: `screens/Project*` `screens/Package*` `screens/packageText*` `screens/Deletion*` `screens/deletion*` `screens/MySites*` `screens/Team*` `screens/Settings*` `screens/SettingRows*` `screens/Layout*` `screens/Sections*` `screens/AdminNav*` `screens/SiteOff*` `screens/Help*` `help*` `admin/Client*` `admin/client*` `admin/clients/` `admin/Deletion*` `admin/deletion*` `admin/DomainMove*` `admin/Service*` `admin/SlugCell*` `admin/ManageSettings*`
 - Документы: `CABINET.md` `HELP.md` `PROJECTS.md` `SERVICE-CABINET.md` `SITE-SERVICE.md` `TEAM.md` `DATA-DELETION.md` `CLIENT-PIPELINE.md` `INTERNAL-CLIENTS.md`
-- Тесты сервера: `cd app && pytest -q tests/test_projects*.py tests/test_project_handoff.py tests/test_client_*.py tests/test_admin_client*.py tests/test_admin_pause.py tests/test_deletion_*.py tests/test_domain_move.py tests/test_hidden_projects.py tests/test_service_activation.py tests/test_service_default.py tests/test_service_earlier.py tests/test_service_journey.py tests/test_service_package.py tests/test_sales_workspace.py tests/test_proposals.py tests/test_site_off.py tests/test_sites_overview.py tests/test_team_project.py tests/test_merge_rules.py tests/test_turnkey_journey.py tests/test_cabinet_integration.py tests/test_rev427_break.py tests/test_month_override.py`
+- Тесты сервера: `cd app && pytest -q tests/test_projects*.py tests/test_project_handoff.py tests/test_client_*.py tests/test_admin_client*.py tests/test_admin_pause.py tests/test_deletion_*.py tests/test_domain_move.py tests/test_facts_need.py tests/test_hidden_projects.py tests/test_service_activation.py tests/test_service_default.py tests/test_service_earlier.py tests/test_service_journey.py tests/test_service_package.py tests/test_sales_workspace.py tests/test_proposals.py tests/test_site_off.py tests/test_sites_overview.py tests/test_team_project.py tests/test_merge_rules.py tests/test_turnkey_journey.py tests/test_cabinet_integration.py tests/test_rev427_break.py tests/test_month_override.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/Project src/screens/Package src/screens/packageText src/screens/Deletion src/screens/deletion src/screens/MySites src/screens/Team src/screens/Settings src/screens/SettingRows src/screens/Layout src/screens/Sections src/screens/AdminNav src/screens/SiteOff src/screens/Help src/help src/admin/Client src/admin/client src/admin/clients/ src/admin/Deletion src/admin/deletion src/admin/DomainMove src/admin/Service src/admin/SlugCell src/admin/ManageSettings`
 
 ## [Подключения](code-map/connections.md)
@@ -90,7 +90,7 @@
 
 Статьи в кабинете, согласование, вклад и чтение статей, улучшения, исполнитель авторских статей.
 
-- Сервер: `articles_routes` `article_*` `page_address` `author_admission` `content_admission` `content_input` `queries_export` `phrases_export` `phrases_gate` `release_stop`
+- Сервер: `articles_routes` `article_*` `page_address` `author_admission` `content_admission` `content_input` `queries_export` `phrases_export` `phrases_gate` `release_stop` `topic_value`
 - Кабинет: `screens/Article*` `screens/articles/`
 - Документы: `CABINET.md` `CONTENT-QUALITY.md` `CONTENT-GENERATION.md` `AUTHOR-CYCLE.md` `AUTHOR-RUN.md` `CONTENT-REPO.md` `ARTICLE-MEDIA.md`
 - Тесты сервера: `cd app && pytest -q tests/test_articles_api.py tests/test_article_*.py tests/test_author_*.py tests/test_content_*.py tests/test_delivery_*.py`

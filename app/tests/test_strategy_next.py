@@ -29,6 +29,7 @@ from echo_api.models import (
     Brief,
     Client,
     Membership,
+    ServicePackage,
     SiteIndex,
     SiteIndexPage,
     SitePlan,
@@ -1319,3 +1320,24 @@ def test_first_plan_on_the_whole_set_does_not_ask_for_a_new_one_at_once(web, db,
     write(db, cid, planned(row))
     got = step(db, cid)
     assert (got["done"], got["code"]) == (False, "no_new_topics")  # план написан: теперь набор действительно нужен
+
+
+def test_uncovered_counts_only_what_a_new_set_must_give(auto, db):
+    """Тем в наборе пять, в плане три: из семи оплаченных статей следующему набору остаются две (#2080)."""
+    cid, row = auto
+    assert strategy_next.uncovered(db, cid) == 0  # тарифа нет
+    pkg = ServicePackage(client_id=cid, plan_title="Месяц", articles_per_month=7, term_months=1,
+                         started_on=date(2026, 11, 20))
+    db.add(pkg)
+    db.commit()
+    assert strategy_next.uncovered(db, cid) == 2
+    free = next(q for q in QUERIES if q not in fresh(row))
+    write(db, cid, fresh(row)[:1])
+    write(db, cid, fresh(row)[1:2], published=False)
+    assert strategy_next.uncovered(db, cid) == 2  # написанная статья больше не тема плана: дважды не вычитается
+    db.add(StrategyTopicVeto(client_id=cid, site_id=row.site_id, topic_key=svc.st.topic_key(free), query=free, reason=""))
+    db.commit()
+    assert strategy_next.uncovered(db, cid) == 3
+    pkg.articles_per_month = 30  # потолок месяца три: больше набор давать не обязан
+    db.commit()
+    assert strategy_next.uncovered(db, cid) == 3

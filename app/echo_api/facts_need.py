@@ -1,0 +1,166 @@
+"""Хватит ли сведений о компании на оплаченные статьи и о чем спросить клиента (Issue #2080, docs/ADMIN.md, 4б-3).
+
+Новая тема проходит, только если называет факт из брифа (topic_value, решение 1836), поэтому набор тем не бывает
+больше `topic_value.capacity`. Считаем заранее по тому же тексту, что уходит автору, и сравниваем с тем, сколько
+статей набор должен дать. По одному брифу набор обновляется не чаще раза в 28 дней (docs/CONTENT-QUEUE-RUN.md),
+значит, ему хватает статей на месяц, а под конец оплаченного срока остатка. Темы согласованного плана и свободные темы
+действующего набора уже есть.
+
+Вопросы собираются по услугам клиента из готовых фраз, без нейросети. Сайты и сеть не опрашиваются.
+"""
+import math
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from functools import cached_property
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from echo_api import brief, labels, service_package, strategy_next
+from echo_api import topic_value as tv
+from echo_api.models import (
+    Brief,
+    CompanyProfileChange,
+    CompanyProfileDraft,
+    CompanyProfileRun,
+    StrategyTopicSet,
+)
+from echo_api.strategy import stemset
+from echo_api.yandex_api import host_of
+
+RULES = 10  # версия правил сайта, с которой читаются примеры работ и вопросы (решение 1845)
+QUESTIONS_MAX, QUESTIONS_MIN = 5, 3  # одного вопроса мало: на него может не быть ответа
+SERVICE_MAX = 80  # длиннее это абзац, а не название услуги
+# почему клиента пока не спрашиваем: находки с сайта ждут сотрудника, сайт еще не прочитан
+FINDS, SITE = "finds", "site"
+
+
+@dataclass(frozen=True)
+class Facts:
+    text: str  # облачный бриф: его же получает автор
+    services: str  # услуги в том виде, в каком они уходят наружу
+    own: bool  # опыт или факты в анкете есть
+    wait: str | None
+
+    @cached_property
+    def have(self) -> int:
+        return len(tv.usable(self.text))
+
+    @cached_property
+    def enough(self) -> int:
+        return tv.capacity(self.text)
+
+
+def confirmed(db: Session, sites: dict) -> dict:
+    """{клиент: Facts} у подтвердивших «О компании»: до этого анкета не заполнена, и считать по ней рано."""
+    ids = list(sites)
+    rows = db.execute(select(Brief.client_id, Brief.data, CompanyProfileDraft.host).join(
+        CompanyProfileDraft, CompanyProfileDraft.client_id == Brief.client_id).where(
+        Brief.client_id.in_(ids), CompanyProfileDraft.confirmed_at.is_not(None))).all()
+    read = set(db.scalars(select(CompanyProfileRun.client_id).join(
+        CompanyProfileDraft, (CompanyProfileDraft.client_id == CompanyProfileRun.client_id)
+        & (CompanyProfileDraft.host == CompanyProfileRun.host)).where(
+        CompanyProfileRun.client_id.in_(ids), CompanyProfileRun.status.in_(("done", "partial")),
+        CompanyProfileRun.extractor_version >= RULES)))
+    finds = set(db.scalars(select(CompanyProfileChange.client_id).where(
+        CompanyProfileChange.client_id.in_(ids), CompanyProfileChange.field.in_(brief.OWN_FACTS),
+        CompanyProfileChange.status == "pending")))
+    out = {}
+    for cid, data, host in rows:
+        own = brief.has_own_facts(data)
+        # анкету без опыта и фактов новые правила перечитывают с сайта сами (company_profile_service._rules_grew), ждем
+        # их
+        wait = SITE if host != host_of(sites[cid].url) or not (own or cid in read) else FINDS if cid in finds else None
+        services = brief.hidden_fields(data)["services"]
+        out[cid] = Facts(brief.public_text(data), services if isinstance(services, str) else "", own, wait)
+    return out
+
+
+def last_sets(db: Session, ids: list) -> dict[object, datetime]:
+    """{клиент: когда загружен последний набор тем}."""
+    T = StrategyTopicSet
+    rows = db.execute(select(T.client_id, func.max(T.imported_at)).where(T.client_id.in_(ids)).group_by(T.client_id))
+    return {cid: at for cid, at in rows}
+
+
+def short(db: Session, client_id, facts: Facts) -> int | None:
+    """Сколько статей нужно от следующего набора, если фактов на них не хватит. None: хватает, набор пока не нужен
+    или тарифа нет."""
+    # больше месяца набору не нужно: дальше не считаем
+    if (service_package.month_cap(db, client_id)[0] or 0) <= facts.enough:
+        return None
+    need = strategy_next.uncovered(db, client_id)
+    return need if need > facts.enough else None
+
+
+def has_tariff(db: Session, client_id) -> bool:
+    return bool(service_package.open_package(db, client_id) and service_package.month_cap(db, client_id)[0])
+
+
+# ---------- вопросы ----------
+
+_BULLET = re.compile(r"^\s*(?:[-*•·]+|\d{1,2}[.)])\s*")
+_NAME_END = re.compile(r"[;:]|,\s|\s[—–-]\s|\.(?:\s|$)|\(")
+_MONEY = re.compile(r"\d(?:[\d.,]*)(?: (?:тыс|млн)\w*)? (?:р|руб\w*)\b")
+_TERM = re.compile(r"\b(?:дн(?:я|ей|и|ю|ем)|день|сут(?:ок|ки)|час\w{0,2}|недел\w+|месяц\w*)\b")
+
+# вид сведения: о чем спросить и как, если такое сведение уже есть, а нужно еще
+KINDS = {
+    "price": ("от какой суммы начинается цена и от чего она зависит?",
+              "что входит в цену, а за что доплачивают отдельно?"),
+    "term": ("сколько времени проходит от заявки до готового результата?",
+             "что чаще всего задерживает работу и на сколько?"),
+    "case": ("расскажите один случай из работы. С чем к вам пришли и что вы сделали?",
+             "расскажите еще один случай из работы. С чем к вам пришли и что вы сделали?"),
+    "guarantee": ("какую гарантию вы даете и что она покрывает?",
+                  "что вы делаете, если клиенту не понравился результат?"),
+    "faq": ("о чем чаще всего спрашивают до покупки и что вы отвечаете?",
+            "о чем еще часто спрашивают и что вы отвечаете?"),
+}
+
+
+def _service_names(text: str) -> list[str]:
+    """Названия услуг: по строкам, а у текста одной строкой через запятую. С меткой вместо имени не берем."""
+    lines = [x for x in text.splitlines() if x.strip()]
+    parts = lines if len(lines) > 1 else re.split(r"[;,]\s+", text)
+    names = [_NAME_END.split(_BULLET.sub("", x), maxsplit=1)[0].strip(" \t«»\"'") for x in parts]
+    return list(dict.fromkeys(x[0].upper() + x[1:] for x in names
+                              if 3 <= len(x) <= SERVICE_MAX and not labels.LABEL.search(x)))
+
+
+def _known(text: str) -> dict[str, list[frozenset]]:
+    """{вид сведения: [слова каждого такого сведения брифа]}."""
+    prices = {tv.norm(x) for x in tv.section(text, "Цены") if re.search(r"\d", x)}
+    out: dict[str, list[frozenset]] = {kind: [] for kind in KINDS}
+    for sentence, fact in tv.facts(text):
+        guarantee = "гаранти" in fact
+        kinds = {"price": _MONEY.search(fact) or any(sentence in x for x in prices) and re.search(r"\d", fact),
+                 "term": not guarantee and _TERM.search(fact), "case": tv.DONE.search(fact), "guarantee": guarantee,
+                 "faq": sentence != fact}
+        for kind, yes in kinds.items():
+            if yes:
+                out[kind].append(stemset(sentence))
+    return out
+
+
+def questions(facts: Facts, need: int | None = None) -> tuple[str, ...]:
+    """До пяти вопросов: сначала виды сведений, которых в брифе нет совсем, потом услуги, о которых этого не сказано,
+    потом то же подробнее. Услуги чередуются, чтобы не спрашивать все об одной."""
+    lack = QUESTIONS_MAX if need is None else math.ceil((need - facts.enough) / tv.QUOTE_TOPICS)
+    known, names = _known(facts.text), _service_names(facts.services) or [""]
+    words = {name: stemset(name) for name in names}
+    every = frozenset().union(*words.values())
+
+    def told(kind: str, name: str) -> bool:
+        """О виде сведения сказано у этой услуги или сразу обо всех: ни одна услуга не названа."""
+        return any(x & words[name] or not x & every for x in known[kind])
+
+    kinds = list(KINDS)
+    pairs = [(kind, names[(i + turn) % len(names)]) for turn in range(len(names)) for i, kind in enumerate(kinds)]
+    absent = [(kind, names[i % len(names)]) for i, kind in enumerate(k for k in kinds if not known[k])]
+    rest = sorted((p for p in pairs if not told(*p)), key=lambda p: not known[p[0]])
+    order = [(k, n, 0) for k, n in [*absent, *rest]] + [(k, n, 1) for k, n in pairs]
+    asked = dict.fromkeys(("%s: %s" % (name, KINDS[kind][more])) if name else KINDS[kind][more][0].upper()
+                          + KINDS[kind][more][1:] for kind, name, more in order)
+    return tuple(asked)[:min(QUESTIONS_MAX, max(QUESTIONS_MIN, lack))]

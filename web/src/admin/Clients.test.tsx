@@ -1289,6 +1289,24 @@ describe("Клиенты: действия в карточке", () => {
     expect(stopped.queryByRole("button")).toBeNull();
   });
 
+  it("фактов не хватит на оплаченные статьи: строка с числами, вопросы и что делать дальше", async () => {
+    const facts = { enough: 11, need: 30, wait: null, asked_at: null, questions: ["Кухни: сколько времени проходит от заявки до готового результата?"] };
+    const line = "Фактов хватит на 11 статей из 30. Что спросить";
+    for (const [over, next] of [[{}, /уйдут клиенту кнопкой/], [{ asked_at: "2026-12-29T09:00:00Z" }, /спросили 29.12.2026, ждем ответа/], [{ wait: "finds" }, /разберите найденное/], [{ wait: "site" }, /Сначала прочитаем сайт/]] as const) {
+      const { unmount } = openCard(row(), {}, { facts: { ...facts, ...over } });
+      expect(await screen.findByText(line)).toBeTruthy();
+      expect(screen.getByText(facts.questions[0])).toBeTruthy();
+      expect(screen.getByText(next)).toBeTruthy();
+      unmount();
+    }
+    const { unmount } = openCard(row(), {}, { facts: { ...facts, enough: 23 } });
+    expect(await screen.findByText(/хватит на 23 статьи из 30/)).toBeTruthy();
+    unmount();
+    openCard(row(), {}, { facts: null });
+    await screen.findByRole("region", { name: "Что мешает" });
+    expect(screen.queryByText(/Фактов хватит/)).toBeNull();
+  });
+
   it("сводка не прочиталась: готовность аналитики и публикации стоит сверху, а не пропадает", async () => {
     openCard(row());
     const now = within(await screen.findByRole("region", { name: "Что мешает" }));

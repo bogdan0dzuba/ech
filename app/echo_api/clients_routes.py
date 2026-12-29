@@ -189,6 +189,16 @@ def _asks(db: Session, ids: list) -> dict | None:
         return None
 
 
+def _facts(db: Session, client_id) -> dict | None:
+    """Хватит ли сведений о компании на статьи (client_asks). Сбой карточку не роняет: строки просто нет."""
+    try:
+        with db.begin_nested():
+            return client_asks.facts_line(db, client_id)
+    except Exception as exc:  # noqa: BLE001 - в журнале только тип ошибки
+        log.warning("запас фактов клиента не посчитан (%s)", type(exc).__name__)
+        return None
+
+
 @router.get("/clients")
 def clients_list(
     limit: int = Query(100, ge=1, le=200),
@@ -263,6 +273,7 @@ def client_overview_card(client_id: str, admin: Admin = Depends(require_clients)
     data["row"]["summary"] = _summaries(db, admin.user, [client.id], roles).get(str(client.id))
     asks = _asks(db, [client.id] if _asked(data["row"]) else [])
     data["row"]["asks"] = None if asks is None else asks.get(client.id, [])
+    data["facts"] = None if client.site_off_at is not None else _facts(db, client.id)
     data["can_rename_slug"] = admin.user.platform_role == "super_admin"
     data["login"] = client_seat.state(db, client, admin.user, settings)  # вход клиента в кабинет сотрудника
     return data

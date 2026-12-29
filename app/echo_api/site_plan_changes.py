@@ -14,6 +14,7 @@
 """
 MAX_ADDRS = 300  # адресов одного вида проверки в срезе
 MAX_KEYS = 3000  # всего ключей в срезе; больше: срез помечен capped, сравнение «нет данных»
+RULES = 2  # номер правил проверки: поднять, когда та же страница стала оцениваться иначе. Срезы разных правил не сравниваются
 MAX_SHOWN = 50  # строк «исправлено» и «новое» в ответе (остальные считаются числом)
 
 
@@ -32,7 +33,7 @@ def snapshot(items, coverage, checked_at, site_url, known=(), read=()):
     if total > MAX_KEYS:
         capped = True
     checked = sorted(c["id"] for c in coverage if c.get("status") in ("ok", "problem"))
-    return {"at": checked_at, "site_url": site_url, "items": out if not capped else {}, "checked": checked, "capped": capped,
+    return {"at": checked_at, "site_url": site_url, "rules": RULES, "items": out if not capped else {}, "checked": checked, "capped": capped,
             "known": known if not capped else [], "read": read if not capped else []}
 
 
@@ -40,6 +41,8 @@ def compare(old, new):
     """Что изменилось между прежним и новым полным срезом."""
     if old.get("capped") or new.get("capped"):
         return {"status": "no_data", "reason": "Находок слишком много для точного сравнения прогонов", "since": old.get("at")}
+    if old.get("rules") != new.get("rules"):
+        return {"status": "no_data", "reason": "Проверка стала точнее: сравнение появится после следующей", "since": old.get("at")}
     comparable = set(old.get("checked") or []) & set(new.get("checked") or [])
     fixed, fresh, remaining, unread = [], [], 0, 0
     old_known, old_read = set(old.get("known") or []), set(old.get("read") or [])

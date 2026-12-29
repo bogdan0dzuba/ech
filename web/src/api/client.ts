@@ -3477,6 +3477,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
     vetoes: list(r.vetoes).map((v) => ({ key: str(v.key), query: str(v.query), reason: strOrNull(v.reason), rejected_at: strOrNull(v.rejected_at) })),
     stale: strings(r.stale),
     builds_left: count(r.builds_left),
+    demand_shown: r.demand_shown === true,
   };
 }
 

@@ -51,6 +51,7 @@ _SEGMENT_COMMON = query_norm.query_stemset(
 _PAGE_URL = re.compile(r"https?://[^\s<>\"|\\]{3,}")
 HIGH, MEDIUM = 4.0, 2.0
 MAX_SITE_ACTIONS = 10
+DEMAND_REASON = "спрос"  # с этого слова начинается причина приоритета о спросе (_points), ее же убирает hide_demand
 NOTE = ("Стратегия собрана правилами из анкеты, данных подключенных сервисов, плана оптимизации и набора тем. Она не обещает "
         "ни позиций, ни трафика, ни попадания в ответы нейросетей. Где данных нет, так и написано.")
 
@@ -232,6 +233,13 @@ def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: 
 def without_demand(clean: dict) -> dict:
     """Проверенный набор без чисел спроса: по нему узнается тот же набор до и после замера Вордстата."""
     return {**clean, "topics": [{**t, "demand": None} for t in clean["topics"]]}
+
+
+def hide_demand(card: dict) -> dict:
+    """Карточка темы для кабинета внешнего клиента (решение владельца 28.12.2026, #1773): без числа Вордстата, запроса и
+    снимка, без причины приоритета с этим числом и без пояснения автора набора (свободный текст, экран его не показывает)."""
+    return {**card, "demand": None, "reason_external": None,
+            "reasons": [r for r in card.get("reasons") or [] if not str(r).startswith(DEMAND_REASON)]}
 
 
 def has_demand(topics) -> bool:
@@ -502,12 +510,12 @@ def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: 
     d = topic.get("demand")
     if d is not None:
         score += 1 + math.log10(d["count"] + 1)
-        reasons.append("спрос %s в месяц%s (%s, %s%s, снято %s)" % (
-            "{:,}".format(d["count"]).replace(",", " "),
+        reasons.append("%s %s в месяц%s (%s, %s%s, снято %s)" % (
+            DEMAND_REASON, "{:,}".format(d["count"]).replace(",", " "),
             " по запросу «%s»" % d["phrase"] if d.get("phrase") else "", DEMAND_SOURCES[d["source"]], d["month"],
             ", " + d["region"] if d.get("region") else "", d["checked_at"]))
     else:
-        reasons.append("спрос: нет данных")
+        reasons.append("%s: нет данных" % DEMAND_REASON)
     score += INTENT_POINTS[topic["intent"]]
     reasons.append("намерение: %s" % INTENTS[topic["intent"]].lower())
     if services and topic["_stems"] & services:

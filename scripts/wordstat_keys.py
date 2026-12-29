@@ -2,7 +2,8 @@
 """Ключи клиента из Яндекс Вордстата: фразы на вход, снимок частот на выход, подбор ключей к теме (Issue #769).
 
 В закрытом репозитории содержимого:
-  wordstat-clients.txt                     кому разрешен замер: строка `<slug> once` или `<slug> auto` (docs/CONTENT-REPO.md, 6б)
+  wordstat-clients.txt                     кому разрешен замер: строка `<slug> once`, `<slug> auto` или `<slug> off`, общая
+                                           строка `* auto` для всех остальных клиентов с брифом (docs/CONTENT-REPO.md, 6б)
   content/<slug>/wordstat/seeds.txt        фразы, до 30: по одной на строку, регион строкой `# region=Россия`. Файл это
                                            заказ одного замера; те же фразы снова: строка `# замер=ГГГГ-ММ-ДД`
   content/<slug>/wordstat/<дата>[-N].tsv   снимок: до 300 запросов Яндекса на каждую фразу с числом показов за 30 дней
@@ -11,6 +12,7 @@
   request --repo R --out F   собрать запрос серверу по клиентам, чей файл фраз еще не замерен
   deliver --repo R --json F  записать снимки, по коммиту на клиента, и отправить в main
 Действия треда (печатают запросы клиента, поэтому только в сессии с закрытым репозиторием):
+  mode    --dir content/<slug>              заказывать ли замер перед набором тем: order, fresh (снимок свежий) или no
   check   --dir content/<slug>              проверить seeds.txt до коммита
   top     --dir content/<slug> [--min N]    частые запросы без словоформ и повторов: из них выбирают темы
   related --dir content/<slug> --query Q    запросы, близкие к теме
@@ -42,6 +44,7 @@ RUN_SEEDS = 60  # на запуск, как KEYS_MAX_SEEDS в api/seo/integratio
 MAX_WORDS = 7  # длиннее Вордстат не принимает
 MAX_FILE = 900_000  # байтов в снимке; что не влезло, отбрасывается с самых редких запросов
 KEYS_PER_TOPIC = 8
+FRESH_DAYS = 28  # снимок моложе: новый замер не нужен, а клиенту по общей строке и не разрешен
 AUTHOR = ("Echo AI wordstat-keys", "wordstat-keys@users.noreply.github.com")
 
 
@@ -49,8 +52,15 @@ class Refuse(Exception):
     """Отказ с фиксированным текстом: он попадает в публичный журнал, поэтому без имен, путей и фраз."""
 
 
+def _measurable(cdir: Path) -> bool:
+    """Папка клиента, которого берет общая строка: есть непустой бриф, это не ссылка и не публичный каталог."""
+    brief = cdir / "brief-public.md"
+    return bool(SLUG_RE.fullmatch(cdir.name)) and cdir.name not in PUBLIC_CLIENTS and not cdir.is_symlink() \
+        and not brief.is_symlink() and brief.is_file() and brief.stat().st_size > 0
+
+
 def allowed(repo: Path) -> dict:
-    """{slug: режим} из wordstat-clients.txt. Нет файла: замер никому не разрешен."""
+    """{slug: режим} из wordstat-clients.txt: once и auto по своей строке, `*` по общей. Нет файла: замер никому не разрешен."""
     path = repo / "wordstat-clients.txt"
     if path.is_symlink() or not path.is_file():
         return {}
@@ -59,10 +69,16 @@ def allowed(repo: Path) -> dict:
         if not line.strip() or line.startswith("#"):
             continue
         slug, _, mode = line.strip().partition(" ")
-        if not SLUG_RE.fullmatch(slug) or mode not in ("once", "auto") or slug in out or slug in PUBLIC_CLIENTS:
+        known = mode == "auto" if slug == "*" else SLUG_RE.fullmatch(slug) and mode in ("once", "auto", "off")
+        if not known or slug in out or slug in PUBLIC_CLIENTS:
             raise Refuse("wordstat-clients.txt не по формату")
         out[slug] = mode
-    return out
+    content = repo / "content"
+    if out.pop("*", None) and content.is_dir() and not content.is_symlink():
+        for cdir in content.iterdir():
+            if cdir.name not in out and _measurable(cdir):
+                out[cdir.name] = "*"
+    return {slug: mode for slug, mode in out.items() if mode != "off"}
 
 
 def parse_seeds(text: str) -> tuple[str, list[str], list[str]]:
@@ -123,6 +139,28 @@ def read_snapshot(path: Path) -> tuple[dict, list[tuple[str, str, int]]]:
     return head, rows
 
 
+def fresh(cdir: Path, today: dt.date) -> bool:
+    """Есть снимок с запросами моложе FRESH_DAYS дней. Пустой снимок не в счет: по нему темы не выбрать."""
+    path = last_snapshot(cdir)[0]
+    return path is not None and (today - dt.date.fromisoformat(SNAP_RE.fullmatch(path.name).group(1))).days < FRESH_DAYS
+
+
+def measured_recently(cdir: Path, today: dt.date) -> bool:
+    """Замер был меньше FRESH_DAYS дней назад, даже без единого числа: за него уже заплачено."""
+    names = [SNAP_RE.fullmatch(p.name).group(1) for p in snapshots(cdir)]
+    return bool(names) and (today - dt.date.fromisoformat(names[-1])).days < FRESH_DAYS
+
+
+def order_mode(cdir: Path, today: dt.date) -> str:
+    """Что делать запуску очереди перед набором тем: order (заказать замер), fresh (темы по готовому снимку), no."""
+    mode = allowed(cdir.parent.parent).get(cdir.name)
+    if mode not in ("auto", "*"):
+        return "no"
+    if fresh(cdir, today):
+        return "fresh"
+    return "no" if mode == "*" and measured_recently(cdir, today) else "order"
+
+
 def _seeds_file(cdir: Path) -> bytes | None:
     path = cdir / "wordstat" / "seeds.txt"
     if cdir.is_symlink() or path.parent.is_symlink() or path.is_symlink() or not path.is_file():
@@ -133,12 +171,15 @@ def _seeds_file(cdir: Path) -> bytes | None:
     return data
 
 
-def build_request(repo: Path) -> tuple[dict, dict]:
-    """Запрос серверу и счетчики. Клиент с ошибкой в файле фраз пропускается, остальных не останавливает.
+def build_request(repo: Path, today: dt.date) -> tuple[dict, dict]:
+    """Запрос серверу и счетчики. Клиент с ошибкой в файле фраз пропускается, остальных не останавливает. Первыми идут
+    клиенты без единого снимка: новому клиенту темы нужнее. Клиент по общей строке платит не чаще раза в FRESH_DAYS дней,
+    что бы ни лежало в файле фраз: предел месяца общий, один клиент не должен забрать его у остальных.
     Файл фраз, по которому снимок уже есть, второй раз не оплачивается никогда: иначе `once` стал бы регулярным замером."""
-    items, counts = [], {"done": 0, "no_seeds": 0, "bad_seeds": 0, "waiting": 0}
+    items, counts = [], {"done": 0, "no_seeds": 0, "bad_seeds": 0, "waiting": 0, "recent": 0}
     left = RUN_SEEDS
-    for slug in sorted(allowed(repo)):
+    modes = allowed(repo)
+    for slug in sorted(modes, key=lambda s: (bool(snapshots(repo / "content" / s)), s)):
         cdir = repo / "content" / slug
         data = _seeds_file(cdir)
         if data is None:
@@ -154,6 +195,9 @@ def build_request(repo: Path) -> tuple[dict, dict]:
         sha = hashlib.sha256(data).hexdigest()
         if any(read_snapshot(p)[0].get("seeds_sha") == sha for p in snapshots(cdir)):
             counts["done"] += 1
+            continue
+        if modes[slug] == "*" and measured_recently(cdir, today):
+            counts["recent"] += 1
             continue
         if len(seeds) > left:
             counts["waiting"] += 1  # следующий запуск: предел фраз на запуск
@@ -402,7 +446,7 @@ def main(argv=None) -> int:
             p.add_argument("--out", required=True, type=Path)
         if name == "deliver":
             p.add_argument("--json", required=True, type=Path)
-    for name in ("check", "top", "related", "site"):
+    for name in ("mode", "check", "top", "related", "site"):
         p = sub.add_parser(name)
         p.add_argument("--dir", required=True, type=Path)
         if name == "top":
@@ -413,17 +457,20 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "request":
-            body, counts = build_request(args.repo)
+            body, counts = build_request(args.repo, dt.datetime.now(dt.timezone.utc).date())
             args.out.write_text(json.dumps(body), encoding="utf-8")
-            print("клиентов к замеру %d, фраз %d; уже замерены %d, фраз нет %d, фразы с ошибкой %d, ждут запуска %d" % (
+            print("клиентов к замеру %d, фраз %d; уже замерены %d, фраз нет %d, фразы с ошибкой %d, ждут запуска %d, "
+                  "замерены недавно %d" % (
                 len(body["items"]), sum(len(i["seeds"]) for i in body["items"]), counts["done"], counts["no_seeds"],
-                counts["bad_seeds"], counts["waiting"]))
+                counts["bad_seeds"], counts["waiting"], counts["recent"]))
         elif args.cmd == "deliver":
             data = json.loads(args.json.read_text(encoding="utf-8"))
             counts = deliver(args.repo, data, dt.datetime.now(dt.timezone.utc).date())
             print("снимков записано %d, из них без чисел %d; пропущено, фразы изменились %d; сервер: %s" % (
                 counts["written"], counts["empty"], counts["changed"],
                 ", ".join("%s=%d" % kv for kv in sorted(data["counts"].items()))))
+        elif args.cmd == "mode":
+            print(order_mode(args.dir, dt.datetime.now(dt.timezone.utc).date()))
         elif args.cmd == "site":
             fetched, period, found = site_queries(args.dir, dt.datetime.now(dt.timezone.utc).date())
             print(f"Яндекс Вебмастер, снимок {fetched}, сайт не на первой странице, период показов {period}")

@@ -3805,6 +3805,8 @@ export interface StrategyState {
   /** Что изменилось после сборки последней версии (site_changed, topics_changed, vetoes_changed, brief_changed, month_changed, plan_changed). */
   stale: string[];
   builds_left: number;
+  /** Числа Вордстата сервер отдает только своим проектам (решение владельца 28.12.2026). false: спроса в ответе нет, колонку не показываем. */
+  demand_shown?: boolean;
 }
 export interface SitePlanState {
   site: string | null;

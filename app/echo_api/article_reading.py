@@ -393,7 +393,7 @@ def due(row, subject: str, pages: list, at: datetime) -> bool:
     временного отказа (в пределах RETRY_DAYS). После недавней попытки (MIN_GAP) не читаем."""
     if row is None or row.subject != subject[:300]:
         return True  # другой счетчик читается сразу: прежние недели к нему не относятся
-    if at - row.attempted_at < MIN_GAP:
+    if at - row.attempted_at < MIN_GAP and row.error != "rate_limited":  # паузу по пределу ведет очередь сборщика
         return False
     if row.fetched_at is None:
         return True
@@ -585,7 +585,8 @@ def run(factory, yandex=None, deadline: float | None = None, hard_stop: float | 
         counts.update(collect_client(factory, client_id, yandex, Budget(CLIENT_LIMIT, hard_stop)))
 
     each_client(ids, stop_at, counts, collect, log, "чтение статей: клиент упал (%(error)s)",
-                "ключ шифрования токенов недоступен: чтение статей не читалось", yandex)
+                "ключ шифрования токенов недоступен: чтение статей не читалось", yandex,
+                factory=factory, only_metrika=True)
     return counts
 
 

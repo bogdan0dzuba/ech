@@ -408,10 +408,10 @@ def test_days_without_rows_are_checked_once_and_refreshed_only_recent(web, db, c
 
 def test_service_error_writes_nothing_and_revoked_connection_is_skipped(web, db, client, gw):
     api = FakeYandex()
-    api.fail = ya.ApiError("rate_limited")
+    api.fail = ya.ApiError("token_rejected")
     counts = run_client(db, client, gw, api)
-    assert counts["error_rate_limited"] == 1 and days_rows(db, client) == {}
-    assert counts["skipped"] == 1  # Вебмастер после общего отказа Яндекса не вызывается
+    assert days_rows(db, client) == {}
+    assert counts["error_token_rejected"] == counts["skipped"] == 1  # Вебмастер после отказа токена не вызывается
     assert db.get(SiteMetric, (client, "goals")) is None  # экран «Здоровье сайта» заданием не меняется
     api.fail = None
     db.execute(text("UPDATE connection SET status = 'revoked' WHERE provider = 'yandex'"))

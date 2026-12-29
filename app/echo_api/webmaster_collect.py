@@ -65,6 +65,7 @@ from echo_api import webmaster_sitemap as sm
 from echo_api import wm_details as wd
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
+from echo_api.collect_run import each_client
 from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync, YandexQaDay
 from echo_api.publishing import restore_guard
 from echo_api.yandex_api import ApiError, host_of
@@ -1070,26 +1071,18 @@ def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=Fal
         counts.update(skipped(db, only_slug))
     started = time.monotonic()
     stop_at = deadline if deadline is not None else started + RUN_DEADLINE
-    for n, (client_id, host_id, url) in enumerate(todo):
-        if time.monotonic() > stop_at:
-            counts["not_checked"] = len(todo) - n
-            break
+    where = {client_id: (host_id, url) for client_id, host_id, url in todo}
+
+    def collect(client_id) -> None:
         if service_hold.held_in(factory, client_id, service_hold.FULL):  # полная ступень остановки (#627): сбора нет
             counts["service_hold"] += 1
-            continue
-        try:
-            budget = Budget(CLIENT_LIMIT, hard_stop)
-            ClientRun(factory, gateway, api, fetch, client_id, host_id, url, clock, counts, force, budget).run()
-        except crypto.KeyUnavailable:
-            counts["key_unavailable"] += 1
-            log.error("Ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен")
-            break
-        except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
-            counts["error"] += 1
-            log.error("Вебмастер, клиент %s: ошибка %s", client_id, type(e).__name__)
-        finally:
-            getattr(api, "forget_tokens", lambda: None)()
+            return
+        budget = Budget(CLIENT_LIMIT, hard_stop)
+        ClientRun(factory, gateway, api, fetch, client_id, *where[client_id], clock, counts, force, budget).run()
         counts["clients"] += 1
+
+    each_client(list(where), stop_at, counts, collect, log, "Вебмастер, клиент %(client)s: ошибка %(error)s",
+                "Ключ шифрования токенов недоступен (TOKEN_ENC_KEY): сбор остановлен", (gateway, api), factory=factory)
     return counts
 
 
@@ -1116,7 +1109,8 @@ def failed(counts: Counter) -> bool:
     """Сбой у нас или прогон не дошел до всех клиентов (429, отказ Яндекса и «нужно действие» сбоем не считаются).
     Клиент, не уложившийся в свой предел времени, тоже сбой прогона: у него есть недособранное (Issue #523). Сбой
     записи снимка wm_snapshot (details_store_error) тоже: иначе снимок молча переставал бы обновляться."""
-    return bool(counts["key_unavailable"] or counts["error"] or counts["not_checked"] or counts["client_timeout"]
+    return bool(counts["key_unavailable"] or counts["error"] or counts["client_failed"]
+                or counts["not_collected"] or counts["client_timeout"]
                 or counts["details_store_error"])  # снимок Вебмастера не записался: это наш сбой (приемка PR 1043)
 
 

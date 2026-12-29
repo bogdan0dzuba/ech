@@ -990,6 +990,145 @@ def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin, monke
     assert (edit.status, text_of(post), php(row)) == ("rolled_back", WEAK, whole)
 
 
+class Visitor:
+    """Что видит посетитель стенда (live_page): защита от SSRF адрес 127.0.0.1 не пускает."""
+
+    def __init__(self, hosts=()):
+        pass
+
+    def get(self, address, limit, follow=True):
+        r = httpx.get(address, verify=_ctx(), follow_redirects=follow, timeout=30)
+        return SimpleNamespace(status=r.status_code, url=str(r.url), text=r.text, headers=list(r.headers.items()))
+
+
+@pytest.fixture
+def open_to_search():
+    """Стенд закрыт от поиска, а на закрытую страницу мы не ведем."""
+    php("update_option('blog_public','1');")
+    yield
+    php("update_option('blog_public','0');")
+
+
+def test_similar_old_post_leads_to_the_strong_one_and_trash_gives_it_back(db, plugin, open_to_search, monkeypatch):
+    """Этапы 5 и 6 Issue #1590 целиком: адрес ведет на другую статью, корзина с возвратом, до байта прежнее."""
+    monkeypatch.setattr(se, "MAX_PROPOSALS_PER_HOUR", 99)
+    monkeypatch.setattr(se, "MAX_PER_DAY", 99)
+    mark = uuid.uuid4().hex[:8]
+    weak, strong, third = (made_by_admin(post_status="publish", post_name=n + mark, post_title=t, post_excerpt="Кратко",
+                                         post_date="2024-03-0%d 10:00:00" % (i + 1)) for i, (n, t) in enumerate((
+                                             ("slab-", "Слабая & старая"), ("silna-", "Сильная"), ("tret-", "Третья"))))
+    text = ('<h2>Цены</h2><p>Кухни &amp; шкафы.</p><iframe src="https://video.example/1"></iframe>'
+            '<script>var a = 1;</script>')
+    put(weak, text)
+    comment = int(php("echo wp_insert_comment(array('comment_post_ID'=>%d,'comment_content'=>'Отзыв',"
+                      "'comment_approved'=>1));" % weak))
+    row = "echo md5(serialize((array)get_post(%d)).get_comment(%d)->comment_approved);" % (weak, comment)
+    whole = php(row)
+    url, goal, other = (php("echo get_permalink(%d);" % p) for p in (weak, strong, third))
+    cid = make_client(db, slug="ret-" + mark, site=STAND)
+    owner = AppUser(yandex_uid="o" + mark, yandex_login="o", display_name="В")
+    staff = AppUser(yandex_uid="s" + mark, yandex_login="s", display_name="С", platform_role="admin")
+    db.add_all([owner, staff])
+    db.flush()
+    db.add(Membership(user_id=owner.id, client_id=cid, role="owner"))
+    db.commit()
+    creds = creds_of(allow(old=True)[1])
+    wpc.connect(db, wpc.Checker(factory), cid, None, STAND, creds.username, creds.app_password, limit=False)
+    editor = se.Editor(factory, Visitor)
+
+    def site():
+        return db.scalar(select(Site).where(Site.client_id == cid))
+
+    def propose(address=url, field="merge", value=goal):
+        return se.propose(db, client_id=cid, site=site(), user_id=staff.id, url=address, field=field, value=value,
+                          editor=editor)
+
+    def act(fn, edit, **kw):
+        fn(db, client_id=cid, site=site(), user_id=staff.id, edit_id=edit.id, staff=True, runner=se.InlineRunner(),
+           editor=editor, **({"sha": edit.before_sha} if fn is se.approve else {}), **kw)
+        db.expire_all()
+        return db.get(SiteEdit, edit.id)
+
+    def code(call, *args, **kw):
+        with pytest.raises(se.Refused) as e:
+            call(*args, **kw)
+        db.rollback()
+        return e.value.code
+
+    def visit(address, **kw):
+        return httpx.get(address, verify=_ctx(), timeout=30, **kw)
+
+    def raw(do, post=weak, **ask):
+        ask = {"do": do, "content": hashlib.sha256(text_of(post).encode()).hexdigest(), **ask}
+        return httpx.post(STAND + "/wp-json/echo-ai-connect/v1/retire/%d" % post, json=ask, verify=_ctx(), timeout=30,
+                          auth=(creds.username, creds.app_password))
+
+    assert wpc.get(db, cid).can_retire is True
+    edit = propose()
+    assert (edit.before_value, edit.after_value) == ("Статья «Слабая & старая», слов: 3", "Адрес ведет на «Сильная»")
+    assert edit.retire["headings"] == ["Цены"] and visit(url).status_code == 200 and php(row) == whole
+    edit = act(se.approve, edit)
+    assert (edit.status, edit.error) == ("verified", None)
+    gone = visit(url + "?utm_source=vk&x=1")
+    assert (gone.status_code, gone.headers["location"]) == (301, goal + "?utm_source=vk")
+    assert visit(url).headers["location"] == goal and "max-age=3600" in visit(url).headers["cache-control"]
+    assert "Сильная" in visit(url, follow_redirects=True).text and php(row) == whole
+    # статья осталась в базе, но в списках сайта ее нет; администратор видит, куда она ведет
+    for page in ("/?s=" + "Слабая", "/feed/", "/wp-sitemap-posts-post-1.xml"):
+        assert "slab-" + mark not in visit(STAND + page).text, page
+    assert "silna-" + mark in visit(STAND + "/wp-sitemap-posts-post-1.xml").text
+    assert "Сильная" in php("echo implode(' ',apply_filters('display_post_states',array(),get_post(%d)));" % weak)
+    # цепочек нет ни в одну сторону, ушедшую не правим
+    assert code(propose) == "retired" and code(propose, field="title", value="Новый") == "retired"
+    assert code(propose, goal, value=other) == "is_target"
+    assert code(propose, goal, field="trash", value="") == "is_target"
+    assert code(propose, other, value=url) == "target_retired"
+    assert raw("move", to=third).status_code == 409 and raw("move", strong, to=third).status_code == 422
+    assert raw("trash").status_code == 409 and raw("trash", strong).status_code == 422
+    # цель закрыли: читатель видит прежнюю статью, а не форму пароля
+    php("wp_update_post(array('ID'=>%d,'post_password'=>'x'));" % strong)
+    assert visit(url).status_code == 200
+    php("wp_update_post(array('ID'=>%d,'post_password'=>''));" % strong)
+    assert visit(url).status_code == 301
+    edit = act(se.start_rollback, edit)
+    assert (edit.status, edit.error, visit(url).status_code, php(row)) == ("rolled_back", None, 200, whole)
+    assert "slab-" + mark in visit(STAND + "/wp-sitemap-posts-post-1.xml").text
+
+    # этап 6: корзина
+    edit = propose(field="trash", value="")
+    assert code(act, se.approve, edit) == "confirm_needed" and visit(url).status_code == 200
+    edit = act(se.approve, edit, confirm=True)
+    assert (edit.status, edit.error, visit(url).status_code) == ("verified", None, 404)
+    assert php("echo get_post(%d)->post_status;" % weak) == "trash" and text_of(weak) == text
+    php("global $wpdb;$wpdb->query(\"UPDATE $wpdb->postmeta SET meta_value=1 WHERE meta_key='_wp_trash_meta_time'\");"
+        "wp_scheduled_delete();")  # ежедневная уборка WordPress удаляет из корзины насовсем: нашу статью не трогает
+    assert php("echo get_post(%d)->post_status;" % weak) == "trash"
+    # прежний адрес заняли: возвращать под другим не станем
+    thief = made_by_admin(post_status="publish", post_name="slab-" + mark)
+    edit = act(se.start_rollback, edit)
+    assert (edit.status, edit.error) == ("verified", "address_taken")
+    php("wp_delete_post(%d,true);" % thief)
+    monkeypatch.setattr(se, "MAX_ROLLBACKS_PER_EDIT", 9)
+    edit = act(se.start_rollback, edit)
+    assert (edit.status, edit.error, visit(url).status_code, php(row)) == ("rolled_back", None, 200, whole)
+    assert php("echo count(get_post_meta(%d,'_echo_ai_connect_trashed'));" % weak) == "0"
+
+    # в корзину убрал человек: достать ее нельзя, как и убрать обычными путями
+    php("wp_trash_post(%d);" % weak)
+    assert raw("trash", undo=True).status_code == 403
+    php("wp_untrash_post(%d);wp_publish_post(%d);" % (weak, weak))
+    assert rest(creds, "DELETE", "/posts/%d" % weak).status_code == 403
+    assert rest(creds, "POST", "/posts/%d" % weak, json={"status": "trash"}).status_code in (200, 400, 403)
+    assert php("echo get_post(%d)->post_status;" % weak) == "publish"
+    ours = int(php(OURS + "echo wp_insert_post(array('post_title'=>'Echo','post_content'=>'x','post_status'=>'publish',"
+                          "'post_author'=>$u->ID));"))
+    assert raw("trash", ours).status_code == 403 and raw("move", ours, to=strong).status_code == 403
+    php("foreach(echo_ai_connect_marked() as $u)$u->remove_cap('echo_ai_connect_retire');")  # отметка прежнего плагина
+    assert raw("trash").status_code == 403 and raw("move", to=strong).status_code == 403
+    with factory(creds) as a:
+        assert a.check_access().can_retire is False and a.retire_state(weak) is None
+
+
 def test_weak_post_is_improved_without_a_person_and_brought_back(db, plugin, monkeypatch):
     """Issue #1605: от задания до нового `<title>` на настоящей странице, потом числа хуже и возврат. Текст прежний."""
     monkeypatch.setattr(page_improve, "TEXT_MIN", 50)
@@ -1012,13 +1151,8 @@ def test_weak_post_is_improved_without_a_person_and_brought_back(db, plugin, mon
     se.set_old_permission(db, client_id=cid, site=site, user_id=owner.id, on=True,
                           version=se.OLD_VERSION, seen=site.url)
 
-    class Visitor:
-        def get(self, address, limit):
-            r = httpx.get(address, verify=_ctx(), follow_redirects=True)
-            return SimpleNamespace(status=r.status_code, url=str(r.url), text=r.text, headers=())
-
     deps = improve_wp.Deps(se.Editor(factory), se.InlineRunner(),
-                           lambda address: live_page.head(address, fetcher_factory=lambda hosts: Visitor()))
+                           lambda address: live_page.head(address, fetcher_factory=Visitor))
 
     def numbers(shows, clicks, since):
         first = (now() - timedelta(days=since)).date()

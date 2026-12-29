@@ -56,6 +56,7 @@ function get_user_meta($id, $k = '') {
     return $k === 'echo_ai_connect_rewrite' ? $GLOBALS['meta'][$id] ?? '' : ($id === 7 ? '1' : ''); }
 function update_user_meta($id, $k, $v) { $GLOBALS['meta'][$id] = $v; }
 function delete_user_meta($id, $k) { unset($GLOBALS['meta'][$id]); }
+function get_post_meta($id, $k) { return $GLOBALS['kept'][$id] ?? ''; }
 function get_current_user_id() { return $GLOBALS['me'] ?? 7; }
 function get_userdata($id) { return $id === 7 ? $GLOBALS['user'] : null; }
 function get_role() { return $GLOBALS['role']; }
@@ -262,7 +263,7 @@ def test_page_without_our_place_is_not_touched():
 
 # ---------- отметка «старые записи» (Issue #1590) ----------
 
-AUTHOR, OLD = {"author": True}, {"author": True, "edit_others_posts": True}
+AUTHOR, OLD = {"author": True}, {"author": True, "edit_others_posts": True, "echo_ai_connect_retire": True}
 BOX = re.compile(r'<input type="checkbox" name="echo_old_posts" value="1" autocomplete="off"( checked)?>')
 STATE = "s" * 60
 
@@ -291,11 +292,13 @@ def test_only_the_tick_opens_old_posts_and_pressing_without_it_closes_them():
 
 
 def test_rewriting_needs_the_tick_set_when_it_already_spoke_of_a_new_text():
-    """Отметку прежнего плагина ставили под другими словами: статью по ней не переписываем, пока не сохранят заново."""
+    """Отметку прежнего плагина ставили под другими словами: статью по ней не переписываем и не убираем."""
+    before = {k: v for k, v in OLD.items() if k != "echo_ai_connect_retire"}
     nonce, hint = {"echo_ai_connect_old_nonce": "x"}, "нажмите «Сохранить отметку»"
-    assert hint in php(caps=OLD)["html"] and hint not in php(caps=AUTHOR)["html"]
+    assert hint in php(caps=before, meta={"7": "1"})["html"] and hint not in php(caps=AUTHOR)["html"]
     assert hint not in php(caps=OLD, meta={"7": "1"})["html"]
-    assert php(caps=OLD, post={**nonce, "echo_old_posts": "1"})["meta"] == {"7": "1"}
+    assert php(caps=before, post={**nonce, "echo_old_posts": "1"})["caps"] == OLD
+    assert php(caps=before, post={**nonce, "echo_old_posts": "1"})["meta"] == {"7": "1"}
     assert php(hook="admin_post_echo_ai_connect_allow", caps=AUTHOR,
                post={"echo_state": STATE, "echo_old_posts": "1"})["meta"] == {"7": "1"}
     for closed in ({"post": nonce}, {"hook": "off"},

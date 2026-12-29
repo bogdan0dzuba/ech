@@ -161,8 +161,8 @@ def test_consent_text_is_pinned():
     src = (Path(__file__).resolve().parents[2] / "web/src/oldPosts.ts").read_text(encoding="utf-8")
     block = src.split("// old-posts-text:begin\n")[1].split("// old-posts-text:end")[0]
     assert '"%s"' % se.OLD_VERSION in block
-    assert (se.OLD_VERSION, hashlib.sha256(block.encode()).hexdigest()) == ("2026-12-29.1",
-        "2623cc8e7e9657af8d5334ad4101fc42c1678d723e6b62bd5f12c2645441719f")
+    assert (se.OLD_VERSION, hashlib.sha256(block.encode()).hexdigest()) == ("2026-12-30.1",
+        "2fa00f1147f36318ffd4a80ffa7ecf827ea25ba575e6b0950fc75f065c0a8196")
 
 
 def test_without_the_new_permission_nothing_is_offered_and_the_site_is_not_asked(db, fake):
@@ -170,7 +170,8 @@ def test_without_the_new_permission_nothing_is_offered_and_the_site_is_not_asked
     enable(db, w.cid)  # прежнее разрешение чужих записей не открывает
     fake.requests.clear()
     assert refused(w.propose) == "permission_off" and fake.requests == []
-    assert w.view()["old"] == {"open": True, "enabled": False, "allowed": False, "auto": False, "text": False, "version": se.OLD_VERSION}
+    assert w.view()["old"] == {"open": True, "enabled": False, "allowed": False, "auto": False, "text": False,
+                               "retire": "permission_off", "current": False, "version": se.OLD_VERSION}
 
 
 def test_new_permission_does_not_open_our_posts_for_the_client(db, fake, w):
@@ -613,7 +614,8 @@ def _routes(web, db, gw, fake):
     assert (r.status_code, r.json()) == (409, {"error": "permission_off"})
     ok = web.put("/api/site/edit/old-posts", json=ON, headers=H)
     assert ok.status_code == 200 and ok.json()["old"] == {
-        "open": True, "enabled": True, "allowed": True, "auto": True, "text": True, "version": se.OLD_VERSION}
+        "open": True, "enabled": True, "allowed": True, "auto": True, "text": True,
+        "retire": "retire_tick", "current": True, "version": se.OLD_VERSION}
     assert staff.post(base + "/proposals", json=offer).status_code == 403  # без Origin
     seen = staff.post(base + "/proposals", json=offer, headers=H).json()
     edit = seen["edits"][0]

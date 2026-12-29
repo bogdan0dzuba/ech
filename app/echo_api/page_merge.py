@@ -349,9 +349,12 @@ def _pairs(db: Session, site_id) -> tuple[set[str], set[str]]:
 
 
 def leaving(db: Session, site_id) -> set[str]:
-    """page_id страниц, которые убраны или ждут этого, вместе с теми, куда ведут их переадресации."""
-    weak, targets = _pairs(db, site_id)
-    return weak | targets
+    """page_id страниц, которые убраны или ждут этого, вместе с теми, куда ведут их переадресации. Старые статьи
+    WordPress, которые убрали через site_retire, здесь же."""
+    from echo_api import site_retire  # site_retire -> page_merge: импорт на месте, без цикла
+
+    (weak, targets), (old, goals) = _pairs(db, site_id), site_retire.pairs(db, site_id)
+    return weak | targets | old | goals
 
 
 def gone(item: Any = PageMergeItem):
@@ -362,7 +365,10 @@ def gone(item: Any = PageMergeItem):
 
 def missing(db: Session, site_id) -> set[str]:
     """page_id страниц, которых на сайте уже нет: убраны движком, с переадресацией или без нее."""
-    return {page_id(u) for u in db.scalars(select(PageMergeItem.url).where(PageMergeItem.site_id == site_id, gone()))}
+    from echo_api import site_retire
+
+    return {page_id(u) for u in db.scalars(select(PageMergeItem.url).where(PageMergeItem.site_id == site_id, gone()))
+            } | site_retire.pairs(db, site_id)[0]
 
 
 class _Desk:

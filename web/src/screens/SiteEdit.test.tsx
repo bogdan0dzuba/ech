@@ -15,6 +15,7 @@ const edit = (over: Partial<SiteEditItem> = {}): SiteEditItem => ({
   old: false,
   auto: false,
   link: null,
+  retire: null,
   post_url: "https://shop.ru/kak-vybrat/",
   field: "title",
   before: "Кухни",
@@ -43,7 +44,7 @@ const state = (over: Partial<SiteEditState> = {}): SiteEditState => ({
   posts: [{ publication_id: "p1", post_id: 10, url: "https://shop.ru/kak-vybrat/", article_title: "Как выбрать кухню" }],
   edits: [],
   journal: [],
-  old: { open: false, enabled: false, allowed: false, auto: false, text: false },
+  old: { open: false, enabled: false, allowed: false, auto: false, text: false, retire: "permission_off", current: false },
   ...over,
 });
 const me = (role: "owner" | "member"): Me => ({
@@ -74,7 +75,7 @@ describe("Безопасная правка", () => {
   it("старую запись правит сотрудник: владелец видит ее отдельно и может вернуть прежнее", async () => {
     const rollbackSiteEdit = vi.fn().mockResolvedValue({});
     const old = edit({ old: true, publication_id: "", status: "verified", can_approve: false, can_reject: false, can_rollback: true });
-    show({ getSiteEdit: vi.fn().mockResolvedValue(state({ enabled: false, edits: [old], old: { open: true, enabled: true, allowed: true, auto: true, text: true } })), rollbackSiteEdit });
+    show({ getSiteEdit: vi.fn().mockResolvedValue(state({ enabled: false, edits: [old], old: { open: true, enabled: true, allowed: true, auto: true, text: true, retire: null, current: true } })), rollbackSiteEdit });
     expect(await screen.findByText("Заголовок записи, старая запись сайта")).toBeTruthy();
     expect(screen.getByText(/Старые записи сайта правит сотрудник Echo AI/)).toBeTruthy();
     // правки без согласия на каждую разрешены отдельно: обещать обратное нельзя
@@ -240,6 +241,9 @@ describe("Разбор ответа и тексты", () => {
     expect(editReason({ status: "verified", error: "changed_since", field: "link" })).toContain("сначала верните ее");
     expect(editReason({ status: "unknown", error: "diverged", field: "link" })).toContain("Текст записи");
     expect(editReason({ status: "verified", error: "no_access", field: "link" })).toBe(editReason({ status: "verified", error: "no_access" }));
+    expect(editReason({ status: "stale", error: "changed_on_site", field: "merge" })).toContain("мы ее не трогали");
+    expect(editReason({ status: "failed", error: "target_noindex", field: "merge" })).toBe("Страница, куда поведет адрес, закрыта от поиска (noindex): поиск потерял бы обе. Возьмите другую. Ничего не записано.");
+    expect(editReason({ status: "unknown", error: "live_wait", field: "trash" })).toContain("через 3 минуты");
     expect(editReason({ status: "failed", error: "write_forbidden" })).toContain("Сайт не ответил или отказал");
     expect(editReason({ status: "failed", error: "x".repeat(100) })?.length).toBeLessThan(70);
   });

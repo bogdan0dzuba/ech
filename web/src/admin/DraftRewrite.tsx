@@ -61,7 +61,7 @@ export default function DraftRewrite() {
       <div className="row"><button type="button" className="btn sm" disabled={busy} onClick={() => void toggle(!state.enabled)}>{state.enabled ? "Выключить у всех" : "Включить"}</button></div>
       {state.pictures && (
         <div className="stack">
-          <p style={{ margin: 0 }}>Картинки постов по описанию клиента: {state.pictures.enabled ? `включены, одна до ${rub(state.pictures.kop ?? 0)}` : "выключены"}. Деньги и просьбы в том же пределе, работают вместе с переделкой.</p>
+          <p style={{ margin: 0 }}>Картинки постов и статей по описанию клиента (рисует Google Gemini): {state.pictures.enabled ? `включены, одна до ${rub(state.pictures.kop ?? 0)}` : "выключены"}. Деньги и просьбы в том же пределе, работают вместе с переделкой.</p>
           <div className="row"><button type="button" className="btn sm" disabled={busy || (!state.pictures.enabled && !state.has_key)} onClick={() => void toggle(!state.pictures!.enabled, true)}>{state.pictures.enabled ? "Выключить картинки" : "Узнать цену и включить картинки"}</button></div>
         </div>
       )}

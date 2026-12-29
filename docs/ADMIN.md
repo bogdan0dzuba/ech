@@ -1592,6 +1592,7 @@ Slug клиента это имя его папки статей `content/<slug>
   `GET /api/admin/draft-rewrite`: `{enabled, has_key, month_kop, asks, clients, client_cap_kop, client_asks, pictures: {enabled, kop}}`;
   `PUT {enabled}` требует недавнего подтверждения входа. `has_key: false`: нет рабочего ключа RouterAI, у клиентов поля просьбы нет.
   `PUT .../pictures {enabled}`: картинки постов и статей по описанию (решение 1942), выключены отдельно;
+  рисует Google Gemini через RouterAI (`PICTURE_MODELS`): не включать, пока Катя не согласовала модель и в политике нет фразы о картинках (описание и заголовок уходят в Google);
   409 `picture_price_unknown`, если каталог шлюза не назвал цену.
   `kop`: наибольшая цена одной в день включения.
   Выключение не трогает готовые версии и «Утвердить», начатый запрос доходит до конца

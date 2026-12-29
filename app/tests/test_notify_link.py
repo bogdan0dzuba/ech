@@ -27,7 +27,7 @@ from sqlalchemy import func, select, text
 from echo_api import telegram_publisher as tp
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AuditLog, NotifyChat, NotifyLinkCode, NotifyMessage, NotifyTgUpdate, now
+from echo_api.models import AuditLog, NotifyChat, NotifyLinkCode, NotifyMessage, NotifyTgUpdate, Site, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import link, profile, webhook
 from echo_api.notify.link import CODE_RE, code_hash
@@ -61,11 +61,11 @@ def say(response):
 
 
 def test_private_start_links_chat_and_replies_in_webhook_body(web, db, bot):
-    client, user = make_client(db, "Кухни Иван")
+    client, user = make_client(db, "Кухни на заказ")
     code = issue(db, client, user)
     assert CODE_RE.fullmatch(code) and len(code) == 22
     body = say(post_update(web, private_msg(1, "/start " + code, chat_id=555)))
-    assert body == {"method": "sendMessage", "chat_id": 555, "text": TEXT_LINKED % "Кухни Иван"}
+    assert body == {"method": "sendMessage", "chat_id": 555, "text": TEXT_LINKED % "Кухни на заказ"}
     (chat,) = chats(db)
     assert (chat.client_id, chat.tg_chat_id, chat.chat_type, chat.status, chat.title) == (client.id, 555, "private",
                                                                                           "active", None)
@@ -74,6 +74,19 @@ def test_private_start_links_chat_and_replies_in_webhook_body(web, db, bot):
     assert row.used_at is not None and row.used_chat == chat.id
     actions = [a.action for a in db.scalars(select(AuditLog).order_by(AuditLog.id))]
     assert actions == ["notify.code", "notify.link"]
+
+
+@pytest.mark.parametrize("name, site, shown", [
+    ("ИП Иванов Иван", None, "без названия"), ("ИП Иванов Иван", "https://kuhni.ru/", "kuhni.ru"),
+    ("Кухни", "https://www.kuhni.ru", "www.kuhni.ru"), ("Кухни", None, "Кухни")])
+def test_a_persons_name_does_not_go_to_telegram(web, db, bot, name, site, shown):
+    client, user = make_client(db, name)
+    if site:
+        db.add(Site(client_id=client.id, url=site))
+        db.commit()
+    code = issue(db, client, user)
+    assert say(post_update(web, private_msg(1, "/start " + code, chat_id=555)))["text"] == TEXT_LINKED % shown
+    assert "«%s»" % shown in say(post_update(web, private_msg(2, "/status", chat_id=555)))["text"]
 
 
 def test_code_is_stored_only_as_sha256_and_expires_in_30_minutes(db, bot):
@@ -251,16 +264,16 @@ def test_relink_after_stop_returns_active_and_keeps_settings(web, db, bot):
 
 
 def test_status_command(web, db, bot):
-    client, _ = make_client(db, "Кухни Иван")
+    client, _ = make_client(db, "Кухни на заказ")
     make_chat(db, client, 555, kinds=("published",), frequency="daily3", paused=True)
     text_ = say(post_update(web, private_msg(1, "/status", chat_id=555)))["text"]
-    assert "«Кухни Иван»: три раза в день, активна, на паузе" in text_
+    assert "«Кухни на заказ»: три раза в день, активна, на паузе" in text_
     assert say(post_update(web, private_msg(2, "/status", chat_id=999)))["text"] == webhook.TEXT_NOTHING
     assert say(post_update(web, group_msg(3, "/status@%s" % BOT, chat_id=-5))) == {"ok": True}  # группа без привязки
 
 
 def test_status_does_not_name_clients_when_login_is_disabled(web, db, bot):
-    client, user = make_client(db, "Кухни Иван")
+    client, user = make_client(db, "Кухни на заказ")
     make_chat(db, client, 555, kinds=("published",)).linked_by = user.id
     user.disabled_at = now()
     db.commit()

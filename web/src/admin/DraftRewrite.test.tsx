@@ -44,7 +44,7 @@ describe("переделка черновиков клиентами в адми
     open({ getDraftRewrite: vi.fn().mockResolvedValue(off), setDraftPictures, setDraftRewrite });
     fireEvent.click(await screen.findByText("Узнать цену и включить картинки"));
     expect(await screen.findByText(/не назвал цену картинки/)).toBeTruthy();
-    expect(screen.getByText(/Картинки постов по описанию клиента: выключены/)).toBeTruthy();
+    expect(screen.getByText(/Картинки постов и статей по описанию клиента \(рисует Google Gemini\): выключены/)).toBeTruthy();
     fireEvent.click(screen.getByText("Узнать цену и включить картинки"));
     expect(await screen.findByText(/включены, одна до 7 руб\./)).toBeTruthy();
     expect(setDraftPictures).toHaveBeenCalledWith(true);

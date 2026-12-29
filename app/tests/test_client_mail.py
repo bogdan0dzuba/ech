@@ -48,7 +48,7 @@ def subscribe(db, user, client, email="owner@example.ru"):
     return member
 
 
-def world(db, on=True, name="Кухни Иван", owner="ivan", email="owner@example.ru"):
+def world(db, on=True, name="Кухни на заказ", owner="ivan", email="owner@example.ru"):
     client, user = make_client(db, name=name, owner=owner)
     if on:
         subscribe(db, user, client, email)
@@ -62,7 +62,7 @@ def test_article_awaiting_approval_without_telegram_gives_letter(db):
     assert go(box)["sent"] == 1
     to, subject, body = box.sent[0]
     assert to == "owner@example.ru" and subject == "Echo AI: нужно ваше действие"
-    assert "Статья ждет согласования: «Как выбрать кухню»" in body and "Проект «Кухни Иван»" in body
+    assert "Статья ждет согласования: «Как выбрать кухню»" in body and "Проект «Кухни на заказ»" in body
     assert ORIGIN in body and "Уведомления" in body
 
 

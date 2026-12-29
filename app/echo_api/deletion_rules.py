@@ -133,7 +133,7 @@ DELETION_RULES: dict[str, Rule] = {
     "channel_autopost": Rule(DELETE, "Г", "разрешения автоматических анонсов в каналах"),
     "post_call": Rule(DELETE, "Г", "призывы клиента в постах соцсетей"),
     "draft_version": Rule(DELETE, "Г", "просьбы клиента к черновикам постов и их версии"),
-    "draft_picture": Rule(DELETE, "Г", "картинки постов по описаниям клиента"),
+    "draft_picture": Rule(DELETE, "Г", "картинки постов и статей по описаниям клиента"),
     "picture_template": Rule(DELETE, "Г", "описания картинок, которые клиент сохранил"),
     "notify_chat": Rule(DELETE, "Г", "чаты Telegram"),
     "notify_link_code": Rule(DELETE, "Г", "коды привязки чатов"),

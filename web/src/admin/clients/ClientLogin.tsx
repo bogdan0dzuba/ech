@@ -38,7 +38,9 @@ const resent = (inv: ClientInvite): Login =>
 export default function ClientLogin({ id, site, first, contact, onChanged }: { id: string; site: string; first: Login; /** контактная почта из карточки: второй раз ее не набирают */ contact?: string | null; onChanged: () => void }) {
   const api = useApi();
   const [login, setLogin] = useState(first);
-  const [email, setEmail] = useState(contact ?? "");
+  // пока поле не трогали, в нем контакт из карточки: исправили контакт, исправился и адрес приглашения
+  const [typed, setEmail] = useState<string | null>(null);
+  const email = typed ?? contact ?? "";
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

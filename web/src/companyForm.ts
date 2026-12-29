@@ -133,7 +133,7 @@ const isSensitiveField = (id: string) => (SENSITIVE_FIELDS as readonly string[])
  */
 export function applyOp(state: CompanyProfileState, op: CompanyDraftOp): CompanyProfileState {
   const next = applyRaw(state, op);
-  return next === state ? state : afterOp(next);
+  return next === state ? state : afterOp(state, next);
 }
 
 /** Слова сервера (company_draft.ANSWERED): значений у поля нет, а ответ на вопрос о нем дан и попадет в бриф. */
@@ -151,14 +151,17 @@ export function answerOf(state: CompanyProfileState, field: string): string {
 }
 
 /** Правка на экране меняет и слова пустых полей, и список обязательного: сервер пришлет их только при перечитывании. */
-function afterOp(state: CompanyProfileState): CompanyProfileState {
+function afterOp(before: CompanyProfileState, state: CompanyProfileState): CompanyProfileState {
   const fields = state.fields.map((f) => {
     if (f.items.length > 0) return f;
     if (answerOf(state, f.id)) return f.empty_text === ANSWERED ? f : { ...f, empty_text: ANSWERED };
     return f.empty_text === ANSWERED ? { ...f, empty_text: null } : f;
   });
-  const has = (id: string) => fields.some((f) => f.id === id && (f.items.length ? f.items.some((i) => i.status !== "needs_input" && i.text.trim()) : f.empty_text === ANSWERED));
-  return { ...state, fields, required_missing: state.required_missing.filter((id) => !has(id)) };
+  const has = (f: CompanyField) => (f.items.length ? f.items.some((i) => i.status !== "needs_input" && i.text.trim()) : f.empty_text === ANSWERED);
+  // напоминание уходит, когда поле заполнили, и возвращается, когда эта же правка его опустошила
+  const had = new Set(before.fields.filter(has).map((f) => f.id));
+  const missing = fields.filter((f) => !has(f) && (state.required_missing.includes(f.id) || (f.required && had.has(f.id)))).map((f) => f.id);
+  return { ...state, fields, required_missing: missing };
 }
 
 function applyRaw(state: CompanyProfileState, op: CompanyDraftOp): CompanyProfileState {

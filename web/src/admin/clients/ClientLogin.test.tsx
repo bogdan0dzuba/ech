@@ -16,8 +16,9 @@ function show(first: Login, over: Record<string, unknown> = {}, contact?: string
     resendClientInvite: vi.fn().mockResolvedValue(normalizeClientInvite({ id: "g1", email: "shop@mail.ru", status: "invited", expires_at: "2027-01-20T10:00:00Z", mail_status: "accepted", can_resend: false, resend_after: null })),
     cancelClientInvite: vi.fn().mockResolvedValue(undefined), changed: vi.fn(), ...over,
   };
-  render(<ApiProvider api={api as unknown as Api}><ClientLogin id="c1" site="shop.ru" first={first} contact={contact} onChanged={api.changed} /></ApiProvider>);
-  return api;
+  const card = (mail?: string) => <ApiProvider api={api as unknown as Api}><ClientLogin id="c1" site="shop.ru" first={first} contact={mail} onChanged={api.changed} /></ApiProvider>;
+  const { rerender } = render(card(contact));
+  return { ...api, newContact: (mail: string) => rerender(card(mail)) };
 }
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
 const invite = async (email: string) => { await userEvent.type(screen.getByLabelText("Почта клиента"), email); await userEvent.click(button("Пригласить в кабинет")); };
@@ -40,6 +41,17 @@ describe("Вход клиента в карточке (Issue #1671)", () => {
     expect(api.openClientLogin).not.toHaveBeenCalled();
     await userEvent.click(button("Пригласить в кабинет"));
     expect(api.openClientLogin).toHaveBeenCalledWith("c1", "shop@mail.ru");
+  });
+
+  it("контакт исправили: приглашение идет на новый адрес; набранный руками адрес не затирается", async () => {
+    const api = show(none, {}, "oshibka@mail.ru");
+    api.newContact("verno@mail.ru");
+    expect((screen.getByLabelText("Почта клиента") as HTMLInputElement).value).toBe("verno@mail.ru");
+    await userEvent.clear(screen.getByLabelText("Почта клиента"));
+    await userEvent.type(screen.getByLabelText("Почта клиента"), "svoy@mail.ru");
+    api.newContact("drugoy@mail.ru");
+    await userEvent.click(button("Пригласить в кабинет"));
+    expect(api.openClientLogin).toHaveBeenCalledWith("c1", "svoy@mail.ru");
   });
 
   it("аккаунт с этим адресом уже есть: кабинет открыт сразу, без письма", async () => {

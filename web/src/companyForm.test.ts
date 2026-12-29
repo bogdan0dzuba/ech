@@ -74,6 +74,7 @@ describe("операции черновика на экране (раздел 8.
     const none = { ...s, fields: [regions([])], questions: [q()], required_missing: ["regions"] };
     const all = applyOp(none, { op: "choose", field: "q_regions", value: "russia" });
     expect([all.required_missing, all.fields[0].empty_text]).toEqual([[], ANSWERED]);
+    expect(applyOp(all, { op: "choose", field: "q_regions", value: "" }).required_missing).toEqual(["regions"]);
     const own = applyOp(none, { op: "set_text", field: "q_regions", value: "Урал" });
     expect([own.required_missing, own.fields[0].empty_text]).toEqual([["regions"], "Не нашли на сайте"]);
     expect(applyOp(none, { op: "add", field: "regions", item_id: "n", value: "Томск" }).required_missing).toEqual([]);

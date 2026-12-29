@@ -206,6 +206,15 @@ def test_title_repeats_only_between_pages_of_their_own():
     assert "title_duplicate" in found([pg(1, title=same, canonical="http://[bad"), pg(2, title=same)])
 
 
+def test_closed_pages_and_copies_by_header_are_not_judged():
+    short = pg(1, noindex=True, title="Чай", description="Чай")
+    assert not {"title_length", "description_length"} & set(found([pg(0), short]))
+    copy = pg(1, title=pg(0)["title"], canonical=None, canonical_header="https://shop.ru/")
+    assert "title_duplicate" not in found([pg(0), copy]) and "title_duplicate" in found([pg(0), dict(copy, canonical_header=None)])
+    pages = [pg(0, h1=1, h2=1), pg(1, h1=1, h2=0), pg(2, h1=0, h2=1), pg(3, h1=0, h2=0)]
+    assert "1 из 4" in str(site(crawl=crawl_of(pages))["geo_structure"])
+
+
 def test_several_h1_is_only_a_hint():
     assert found([pg(0, h1=3)])["h1_multiple"]["severity"] == "info"
     assert site(crawl=crawl_of([pg(0, h1=3), pg(1, h1=2)]))["geo_structure"]["status"] == "ok"
@@ -421,14 +430,15 @@ def test_page_with_an_id_in_the_query_may_not_point_to_the_home_page():
     assert report(pages)[0]["canonical_other"]["pages"] == ["/?page_id=2 → /"]
 
 
+@pytest.mark.parametrize("delay", [80000, 15])
 @pytest.mark.parametrize("home", [html("Главная"), html("Главная", ["/a"]), (200, "%PDF", "application/pdf")])
-def test_huge_crawl_delay_never_puts_the_queue_to_sleep(home):
+def test_huge_crawl_delay_never_puts_the_queue_to_sleep(home, delay):
     naps, calls = [], []
 
     def fetch(url, _limit):
         calls.append(url)
         if url.endswith("/robots.txt"):
-            return sp.Response(url, 200, [], b"User-agent: *\nCrawl-delay: 80000\n", False, [], 1)
+            return sp.Response(url, 200, [], b"User-agent: *\nCrawl-delay: %d\n" % delay, False, [], 1)
         body, kind = (home[1], home[2]) if isinstance(home, tuple) else (home, "text/html")
         if url.endswith("/sitemap.xml"):
             body, kind = "<urlset><url><loc>%s/b</loc></url></urlset>" % HOST, "text/xml"
@@ -448,7 +458,7 @@ def test_bad_certificate_does_not_stop_the_crawl_over_http():
         calls.append(url)
         if not url.startswith("http://"):
             raise sp.ProbeError("tls", "x")
-        kind, body = "text/html", html("Главная", [HOST + "/a", plain + "/c"])
+        kind, body = "text/html", html("Главная", [HOST + "/a", plain + "/c", "/price.pdf"])
         if url.endswith("/sitemap.xml"):
             kind, body = "text/xml", "<urlset><url><loc>%s/b</loc></url></urlset>" % HOST
         return sp.Response(url, 404 if url.endswith(".txt") else 200, [("content-type", kind)], body.encode(), False, [], 1)

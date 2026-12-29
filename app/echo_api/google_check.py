@@ -125,7 +125,8 @@ def due(db: Session, moment: datetime) -> list[Row]:
     ids = [cid for cid, _, _ in rows]
     known = marks(db, ids)
     asked = dict(db.execute(select(PlatformAuditLog.object_id, func.max(PlatformAuditLog.created_at)).where(
-        PlatformAuditLog.action == ASKED, PlatformAuditLog.created_at >= since).group_by(PlatformAuditLog.object_id)).all())
+        PlatformAuditLog.action == ASKED, PlatformAuditLog.created_at >= since).group_by(
+        PlatformAuditLog.object_id)).all())
     moved = dict(db.execute(select(AuditLog.client_id, func.max(AuditLog.created_at)).where(
         AuditLog.action == MOVED, AuditLog.client_id.in_(ids)).group_by(AuditLog.client_id)).all())
 

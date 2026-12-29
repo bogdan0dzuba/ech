@@ -143,6 +143,18 @@ class SharedLineTests(Base):
         self.assertEqual([self.mode(s) for s in ("client-a", "new", "stopped", "nobrief", "empty")],
                          ["order", "order", "no", "no", "no"])
 
+    def test_stopped_client_is_not_measured_until_resumed(self):
+        """Пометка сервера сильнее и своей строки, и общей (#1856)."""
+        flag = {"schema": 1, "tasks": [], "service_off": True}
+        for slug in ("client-a", "new"):
+            self.write(f"content/{slug}/improve-tasks.json", json.dumps(flag))
+        self.assertEqual((self.slugs(), self.mode("client-a"), self.mode("new")), ([], "no", "no"))
+        # уже оплаченные числа доставка наборов тем не снимает
+        self.assertEqual(sorted(wk.allowed(self.repo, served_only=False)), ["client-a", "new"])
+        for slug in ("client-a", "new"):
+            self.write(f"content/{slug}/improve-tasks.json", json.dumps({"schema": 1, "tasks": []}))
+        self.assertEqual((self.slugs(), self.mode("new")), (["client-a", "new"], "order"))
+
     def test_without_shared_line_nothing_changes_for_others(self):
         self.write("wordstat-clients.txt", "client-a auto\nnew once\n")
         self.assertEqual((wk.allowed(self.repo), self.mode("new")), ({"client-a": "auto", "new": "once"}, "no"))

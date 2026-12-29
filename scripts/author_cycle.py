@@ -493,6 +493,8 @@ class Cycle:
 
     def pick(self, client: str) -> tuple[dict, Input]:
         """Незаконченная работа клиента или новая. Refusal: работы сейчас нет, код в сообщении."""
+        if ga.wk.service_off(self.repo / "content" / client):
+            raise Refusal("service_off")  # до разбора работ: оплаченная ждет возвращения, а не закрывается (#1856)
         now, inp = self._now(), read_input(self.repo, client, self._now())
         works = self.state.works(client)
         for w in [w for w in works if w["phase"] == "open"]:

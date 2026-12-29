@@ -632,6 +632,19 @@ class Admission(Base):
         self.assertEqual(self.reasons()["shop-a", "skipped"], "server:service_hold")
         self.assertEqual((self.code, self.articles()), (0, ["content/shop-b/2026-12/01-pervaya.md"]))
 
+    def test_stopped_client_keeps_paid_work_until_resumed(self):
+        self.run_once(GOOD, http(502), clients=["shop-a"])  # автор оплачен, редактор не ответил
+        flag = self.seed / "content/shop-a/improve-tasks.json"
+        flag.write_text(json.dumps({"schema": 1, "tasks": [], "service_off": True}), encoding="utf-8")
+        self.commit("остановка")
+        self.run_once(clients=["shop-a"])
+        self.assertEqual((self.model.calls, self.reasons()["shop-a", "skipped"], self.works()[0]["phase"]),
+                         ([], "service_off", "open"))
+        flag.write_text(json.dumps({"schema": 1, "tasks": []}), encoding="utf-8")
+        self.commit("вернулся")
+        self.run_once(PASS, clients=["shop-a"])
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-pervaya.md"])
+
     def test_topic_rejected_after_plan_gives_way_to_next(self):
         self.answer = lambda body: ("no_topic", None) if body["topics"] == ["pervaya"] else ("ok", None)
         self.run_once(GOOD, PASS, clients=["shop-a"])

@@ -43,7 +43,7 @@ from echo_api import (
     work_access,
 )
 from echo_api.database import session_factory
-from echo_api.models import Article, Publication, Site, SitePlan
+from echo_api.models import Article, Publication, Site, SitePlan, SiteProbe
 from echo_api.yandex_api import host_of
 
 log = logging.getLogger("echo_api.site_plan")
@@ -375,6 +375,20 @@ def interrupted_plan(url: str, tries: int) -> dict:
 def failed_result(result) -> bool:
     """Проверка закончилась «нет данных». Метка обрывов (interrupted) сюда не входит: у нее свой предел."""
     return isinstance(result, dict) and result.get("status") == "no_data" and interrupted(result) == 0
+
+
+def address_missing(db: Session, row: SitePlan | None, site: Site | None) -> bool:
+    """Проверка нынешнего адреса не нашла такого сайта (имя не находится). Тогда нужен верный адрес, его знает клиент.
+    Сайт с тех пор открылся нашей пробой: адрес верный, даже если проверку заново еще не запускали."""
+    if row is None or site is None or row.site_url != site.url:
+        return False
+    own = own_result(row.result, site.url)
+    if not (failed_result(own) and str(own.get("reason") or "").startswith(site_probe.DNS_MISSING)):
+        return False
+    later = db.execute(select(SiteProbe.host, SiteProbe.result).where(
+        SiteProbe.client_id == row.client_id, SiteProbe.result_at > (row.finished_at or row.started_at)))
+    return not any((result or {}).get("status") == "ok" and host_of(host) == host_of(site.url)
+                   for host, result in later)
 
 
 def retries(result) -> int:

@@ -1,5 +1,6 @@
 """Оповещение команды о застое в ходе работы клиента (echo_api.client_stall, поручение 18.12, направление 6).
 Telegram не вызывается: notify подменяется списком."""
+import dataclasses
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -10,7 +11,8 @@ from sqlalchemy import delete, func, select, text, update
 from test_strategy_api import client_of, sign_boss
 from test_strategy_generation_input import H
 
-from echo_api import alerts, client_overview, client_stall, domain_moves
+from echo_api import alert_sites, alerts, client_overview, client_stall, domain_moves
+from echo_api.config import get_settings
 from echo_api.database import session_factory
 from echo_api.models import Brief, Client, PlatformAuditLog, Site, TeamAlertChat
 from echo_api.notify import sender
@@ -64,13 +66,14 @@ def test_team_after_24h_client_after_72h_once_per_reason(web, db, gw, monkeypatc
     go(box, T0 + timedelta(hours=25))  # пакет за командой: порог 24 часа; сайт и анкета за клиентом еще ждут
     assert len(box.sent) == 1
     text = box.sent[0]
-    assert slug in text and "«Назначить тариф», за Echo AI, 25 ч" in text and "Нет тарифа" in text
-    assert "«Добавить сайт»" not in text and "Секретная" not in text and "@" not in text
+    assert "Сделать нам\n- %s: " % slug in text and "назначить тариф" in text
+    assert "Нет тарифа" not in text and "добавить сайт" not in text  # без объяснений и без дел не по порогу
+    assert "Секретная" not in text and "@" not in text
     go(box, T0 + timedelta(hours=30))
     assert len(box.sent) == 1  # одна причина: одно сообщение
     go(box, T0 + timedelta(hours=73))
-    assert len(box.sent) == 2 and "«Добавить сайт», ждем клиента, 3 дн." in box.sent[1]
-    assert "«Назначить тариф»" not in box.sent[1]
+    assert len(box.sent) == 2 and "Напомнить клиенту\n- %s: " % slug in box.sent[1]
+    assert "добавить сайт" in box.sent[1] and "назначить тариф" not in box.sent[1]
     go(box, T0 + timedelta(days=10))
     assert len(box.sent) == 2
 
@@ -188,7 +191,7 @@ def test_who_change_restarts_clock_code_change_does_not(web, db, gw, monkeypatch
     state["code"] = "b"  # тот же исполнитель, другой код: отсчет идет (Н1)
     go(box, T0 + timedelta(hours=12))
     go(box, T0 + timedelta(hours=24))
-    assert len(box.sent) == 1 and "Причина b" in box.sent[0]
+    assert len(box.sent) == 1 and "Сделать нам\n- " in box.sent[0] and ": назначить тариф." in box.sent[0]
     other = Box()
     fake_clients(db, 1)
     for k in ("code", "who"):
@@ -303,18 +306,20 @@ def test_new_reason_after_alert_is_reported_again(web, db, gw, monkeypatch):
     go(box, T0 + timedelta(hours=49))
     assert len(box.sent) == 1
     go(box, T0 + timedelta(hours=50))
-    assert len(box.sent) == 2 and "Причина review_left" in box.sent[1]
+    assert len(box.sent) == 2 and ": подготовить стратегию." in box.sent[1]
     go(box, T0 + timedelta(hours=100))
     assert len(box.sent) == 2
 
 
-def test_days_line_has_single_period(web, db, gw, monkeypatch):
+def test_stall_line_is_two_words(web, db, gw, monkeypatch):
     fake_clients(db, 1)
     fake_progress(monkeypatch, lambda c: [("package", "none", "team")])
     box = Box()
     go(box, T0)
     go(box, T0 + timedelta(days=3))
-    assert "3 дн. Причина none" in box.sent[0] and ".." not in box.sent[0]
+    cid, slug = db.execute(select(Client.id, Client.slug)).one()
+    link = client_stall.alert_sites.client_link(cid)
+    assert box.sent[0] == "Что доделать по клиентам\n\nСделать нам\n- %s: назначить тариф.\nОткрыть: %s" % (slug, link)
 
 
 def test_unissued_domain_card_is_silent(web, db, gw, monkeypatch):
@@ -398,7 +403,8 @@ def test_constant_progress_failure_is_one_alert_after_24h(web, db, gw, monkeypat
     go(box, T0 + timedelta(hours=23))
     assert box.sent == []
     go(box, T0 + timedelta(hours=24))
-    assert len(box.sent) == 1 and "«Починить расчет хода работы», за Echo AI, 24 ч." in box.sent[0]
+    assert len(box.sent) == 1 and "Сделать нам\n- " in box.sent[0]
+    assert ": починить расчет хода работы." in box.sent[0]
     assert "секрет" not in box.sent[0]
     go(box, T0 + timedelta(hours=100))
     assert len(box.sent) == 1  # одна причина: одно сообщение
@@ -430,10 +436,11 @@ def test_progress_failure_keeps_open_stalls(web, db, gw, monkeypatch):
     assert (client_stall.CLEARED, "company") not in actions(db, first)  # шаг неизвестен, а не сдвинулся
     go(box, T0 + timedelta(hours=73))  # порог клиента прошел, но шаг при сбое не присылается
     assert len(box.sent) == 1
-    assert "«Заполнить анкету о компании»" not in box.sent[0] and "Починить расчет хода работы" in box.sent[0]
+    assert "анкету о компании" not in box.sent[0] and "починить расчет хода работы" in box.sent[0]
     broken.clear()
     go(box, T0 + timedelta(hours=74))
-    assert "«Заполнить анкету о компании», ждем клиента, 3 дн." in box.sent[-1]  # отсчет шага не сброшен сбоем
+    assert "Напомнить клиенту\n- " in box.sent[-1]  # отсчет шага не сброшен сбоем
+    assert "заполнить анкету о компании" in box.sent[-1]
 
 
 def test_system_threshold_is_24_hours(web, db, gw, monkeypatch):
@@ -444,7 +451,7 @@ def test_system_threshold_is_24_hours(web, db, gw, monkeypatch):
     go(box, T0 + timedelta(hours=23, minutes=59))
     assert box.sent == []
     go(box, T0 + timedelta(hours=24))
-    assert len(box.sent) == 1 and "ждем сервер" in box.sent[0]
+    assert len(box.sent) == 1 and "Доделывает сервер\n- " in box.sent[0]
 
 
 def test_oldest_stall_comes_first(web, db, gw, monkeypatch):
@@ -656,3 +663,21 @@ def test_failed_daily_summary_does_not_silence_stall_alerts(web, db, gw, monkeyp
     box = Box()
     daily(box, at + client_stall.RETRY_FAILED + timedelta(minutes=1))
     assert len(box.sent) == 1
+
+
+def test_stall_message_is_a_table_with_client_links(monkeypatch):
+    changed = dataclasses.replace(get_settings(), app_origin="https://app.example.test")
+    monkeypatch.setattr(alert_sites, "get_settings", lambda: changed)
+    items = [{"client_id": "1", "slug": "a", "site": "a.ru", "title": "Назначить тариф", "who": "team"},
+             {"client_id": "1", "slug": "a", "site": "a.ru", "title": "Подключить Яндекс", "who": "team"},
+             {"client_id": "2", "slug": "b", "site": "b.ru", "title": "Добавить сайт", "who": "client"}]
+    said = client_stall.message(items, 3)
+    link = "https://app.example.test/admin/clients/"
+    assert said.split("\n") == [
+        "Что доделать по клиентам", "",
+        "Напомнить клиенту", "- b.ru: добавить сайт.", "Открыть: " + link + "2", "",
+        "Сделать нам", "- a.ru: назначить тариф, подключить Яндекс.", "Открыть: " + link + "1", "",
+        client_stall.MORE % 3]
+    assert said.rich.count("<table") == 2 and "<td>a.ru</td><td>Назначить тариф, подключить Яндекс</td>" in said.rich
+    assert '<p>Открыть: <a href="%s1">a.ru</a></p>' % link in said.rich
+    assert said.button == ("Открыть клиентов", "/admin/clients")

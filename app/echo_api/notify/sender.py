@@ -61,7 +61,7 @@ PENDING_MAX_AGE = timedelta(hours=24)  # старая неотправленна
 class Queue:
     """Очередь отправки: таблица и условие на виды чата. Строки двух очередей имеют одни и те же поля отправки
     (status, attempts, not_before, send_started_at, tg_message_id, error, text), отличается ключ строки."""
-    model: type
+    model: type[NotifyMessage] | type[NotifyReportMessage]
     table: str
     kinds_sql: str  # условие на c.kinds: чат согласился на этот вид сообщений
     extra_sql: str = ""  # дополнительное условие взятия на строку m (срок годности)
@@ -299,8 +299,9 @@ class Runner:
         model = self._queue.model
         # отчет с недавним 429 идет после остальных, среди таких сначала те, кого спрашивали реже: чат с собственным
         # пределом не держит очередь каждый прогон
-        order = ((NotifyReportMessage.error.is_not_distinct_from("rate_limited"),
-                  NotifyReportMessage.attempts, model.created_at) if self._queue is REPORTS else (model.slot_at,))
+        report = NotifyReportMessage
+        order = ((report.error.is_not_distinct_from("rate_limited"), report.attempts, report.created_at)
+                 if self._queue is REPORTS else (NotifyMessage.slot_at,))
         with self._sessions() as db:
             return list(db.execute(
                 select(model.id, model.chat_id, NotifyChat.tg_chat_id)

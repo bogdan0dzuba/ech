@@ -20,7 +20,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, mail, tg_format
+from echo_api import alert_sites, alerts, mail, tg_format
 from echo_api.api_routes import Current, current
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -98,13 +98,15 @@ def letter(number: int, cur: Current, site: Site | None, step: str, code: str | 
     return "Обращение № %d: %s, %s" % (number, where[:100], STEPS[step]), body, reply
 
 
-def notice(number: int, where: str, step: str) -> tg_format.Alert:
+def notice(number: int, where: str, step: str, client_id) -> tg_format.Alert:
     title, foot = "Клиент просит помощи", "Прочитайте и ответьте в почте %s." % mail.SUPPORT
     rows = [("Сайт", where), ("Шаг", STEPS[step]), ("Обращение", "№ %d" % number)]
-    return tg_format.Alert(
-        "Echo AI: %s. %s. %s" % (title.lower(), "; ".join("%s: %s" % r for r in rows), foot),
-        "<h3>%s</h3>%s<footer>%s</footer>" % (tg_format.esc(title), tg_format.table(["Что", "Значение"], rows),
-                                              tg_format.esc(foot)))
+    plain = "Echo AI: %s. %s. %s" % (title.lower(), "; ".join("%s: %s" % r for r in rows), foot)
+    rich = "<h3>%s</h3>%s" % (tg_format.esc(title), tg_format.table(["Что", "Значение"], rows))
+    if link := alert_sites.client_link(client_id):
+        plain += "\nОткрыть: " + link
+        rich += "<p>%s</p>" % alert_sites.anchor(link, alert_sites.OPEN % where)
+    return tg_format.Alert(plain, rich + "<footer>%s</footer>" % tg_format.esc(foot))
 
 
 @router.post("/api/help", status_code=201)
@@ -140,5 +142,5 @@ def send_help(body: HelpInput, cur: Current = Depends(current), db: Session = De
     except SQLAlchemyError as e:  # письмо уже у команды: человеку говорим правду, теряется только строка журнала
         db.rollback()
         log.error("Обращение %d ушло письмом, но в журнал не записано: %s", number, type(e).__name__)
-    alerts.send_async(notice(number, where, body.step))
+    alerts.send_async(notice(number, where, body.step, client_id))
     return {"number": number}

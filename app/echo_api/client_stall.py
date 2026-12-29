@@ -77,7 +77,7 @@ DIGEST_CLIENTS = 10  # строк в каждой части сводки
 MSK = ZoneInfo("Europe/Moscow")
 
 LOCK_KEY = 1257_001  # pg_try_advisory_lock: ручной запуск и таймер не шлют одно сообщение дважды (Н2)
-WHO_TEXT = {"client": "ждем клиента", "team": "за Echo AI", "system": "ждем сервер"}
+WHO_TEXT = {"client": "ждем клиента", "team": "за Echo AI", "system": "ждем сервер"}  # кто действует
 PROGRESS_FAILED = "progress_failed"  # ход работы не посчитался: не шаг из `progress.STEPS`
 PROGRESS_FAILED_TEXT = ("Расчет падает с ошибкой, в карточке вместо хода работы «нет данных»: смотрите журнал службы "
                         "echo-notify.")
@@ -204,14 +204,8 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
     return counts, due
 
 
-HEAD = "Застой в работе с клиентами"
-FOOT = "Подробности: карточка клиента, раздел «Что мешает». Одно сообщение на причину."
+HEAD = "Что доделать по клиентам"
 MORE = "И еще застоев: %d (придут следующим сообщением)."
-
-
-def _row(x: dict) -> tuple:
-    return ("«%s»" % x["title"], "%s, %s" % (WHO_TEXT.get(x["who"], x["who"]), _days(x["age"]).rstrip(".")),
-            x["text"])
 
 
 def _by_client(items: list[dict]) -> dict[str, list[dict]]:
@@ -222,12 +216,40 @@ def _by_client(items: list[dict]) -> dict[str, list[dict]]:
     return out
 
 
+def _part(lines: list, rich: list, title: str, columns: list, entries: list[tuple]) -> None:
+    """Часть сообщения: таблица «клиент, дело» и под ней ссылки в карточки. entries: (подпись сайта, сайт для ссылки,
+    client_id, ячейки после клиента, строка простого текста)."""
+    rows, links = [], []
+    for label, site, client_id, cells, line in entries:
+        lines.append(line)
+        rows.append([label, *cells])
+        link = alert_sites.client_link(client_id)
+        if link is not None:
+            lines.append("Открыть: " + link)
+            links.append(alert_sites.anchor(link, site))
+    rich.append("<h4>%s</h4>%s" % (title, tg_format.table(columns, rows)))
+    if links:
+        rich.append("<p>Открыть: %s</p>" % ", ".join(links))
+
+
 def message(items: list[dict], more: int) -> str:
-    cards = [alert_sites.Card(lines[0]["client_id"], lines[0]["site"], [_row(x) for x in lines])
-             for lines in _by_client(items).values()]
-    return alert_sites.compose(HEAD, ("Что мешает", "Кто и сколько", "Подробности"), cards,
-                               foot=(MORE % more + " " if more else "") + FOOT,
-                               line=lambda row: "- %s, %s. %s" % row, button=("Открыть клиентов", "/admin/clients"))
+    """Пара слов на клиента и ссылка (слова Кати и Дарины 29.12.2026): что сделать, без объяснений причины. Части по
+    тому, кто действует; причина и срок остаются в карточке клиента."""
+    lines, rich = [HEAD], ["<h3>%s</h3>" % HEAD]
+    for who, title, column, _age in DIGEST_PARTS:
+        groups = _by_client([x for x in items if x["who"] == who]).values()
+        entries = []
+        for group in groups:
+            site, tasks = group[0]["site"], _tasks(group)
+            entries.append((site, site, group[0]["client_id"], (tasks,),
+                            "- %s: %s." % (site, tasks[0].lower() + tasks[1:])))
+        if entries:
+            lines += ["", title]
+            _part(lines, rich, title, ["Клиент", column], entries)
+    if more:
+        lines += ["", MORE % more]
+        rich.append("<p>%s</p>" % (MORE % more))
+    return tg_format.Alert("\n".join(lines), "".join(rich), ("Открыть клиентов", "/admin/clients"))
 
 
 def pack(due: list[dict], limit: int | None = None) -> tuple[list[dict], int]:
@@ -371,21 +393,15 @@ def _digest(items: list[dict], no_site: frozenset, limit: int) -> tg_format.Aler
         if not groups:
             continue
         lines += ["", "%s: %d" % (title, len(groups))]
-        rows, links = [], []
+        entries = []
         for group in groups[:limit]:
             client_id = group[0]["client_id"]
             site = alert_sites.site_name(group[0].get("site_url"), group[0]["slug"])
             label = site + (", сайт не добавлен" if client_id in no_site else "")
             tasks, wait = _tasks(group), _whole_days(max(x["hours"] for x in group))
-            lines.append("- %s: %s. %s: %s." % (label, tasks[0].lower() + tasks[1:], age, wait))
-            rows.append([label, tasks, wait])
-            link = alert_sites.client_link(client_id)
-            if link is not None:
-                lines.append("Открыть: " + link)
-                links.append(alert_sites.anchor(link, site))
-        rich.append("<h4>%s: %d</h4>%s" % (title, len(groups), tg_format.table(["Клиент", column, age], rows)))
-        if links:
-            rich.append("<p>Открыть: %s</p>" % ", ".join(links))
+            entries.append((label, site, client_id, (tasks, wait),
+                            "- %s: %s. %s: %s." % (label, tasks[0].lower() + tasks[1:], age, wait)))
+        _part(lines, rich, "%s: %d" % (title, len(groups)), ["Клиент", column, age], entries)
         if len(groups) > limit:
             rest = "И еще клиентов: %d." % (len(groups) - limit)
             lines.append(rest)

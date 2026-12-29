@@ -24,6 +24,8 @@
 - строка `publish`: подключение автоматической публикации так, как его видит клиент (движок сайта, ответ «где выходят
   статьи», состояние, вид канала, причина, доступ к репозиторию, подтвержден ли формат статьи); только короткие коды,
   адресов нет;
+- строка `search split` (Issue #2055): собраны ли переходы по названию компании, по системам и периодам: `ok` или
+  код причины (`few_data`, `no_name`, `empty`), `-` еще не собирали; без значений;
 - строки `fresh <источник>` (решение 937): оперативные числа последних 7 дней: статус, причина, дней с числами из 7,
   есть ли числа сегодня (yes/no), когда обновлено; без значений;
 - строка `channels` (Issue #1131): каналы анонсов `tg` и `vk` как `подключение/анонсы` (`active/on`: разрешение на
@@ -136,6 +138,7 @@ from echo_api.models import (
     PageWatchDay,
     PageWatchPage,
     SearchProblem,
+    SearchSplit,
     Site,
     SiteBaselineItem,
     SiteMetric,
@@ -445,6 +448,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm, why) for k in keys]))
     out["report"] = _report(db, client.id)
     out["month_report"] = _month_report(db, client.id)
+    out["search_split"] = _search_split(db, client.id)
     out["publish"] = _publish(db, client.id, site)
     out["channels"] = _channels(db, client.id)
     out["members"] = _members(db, client.id)
@@ -896,6 +900,15 @@ def _report(db: Session, client_id) -> dict:
 MONTH_STATES = frozenset({"collecting", "delayed", "held", "later", "no_data"})
 
 
+def _search_split(db: Session, client_id) -> str:
+    """Переходы по названию компании отдельно (Issue #2055): собрано ли, по системам и периодам; без чисел."""
+    from echo_api import search_split as split
+    rows = db.scalars(select(SearchSplit).where(SearchSplit.client_id == client_id)
+                      .order_by(SearchSplit.system.desc(), SearchSplit.span.desc()))
+    return " ".join("%s.%s=%s" % (_code(r.system), "last28" if r.span == split.LAST else _date(r.span + "-01")[:7],
+                                  _code(r.reason or r.status)) for r in rows) or "-"
+
+
 def _month_report(db: Session, client_id) -> dict:
     """Месячный отчет (Issue #1315): последний собранный месяц и ближайший ожидаемый, только коды и даты."""
     from echo_api import monthly_report
@@ -991,6 +1004,7 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         r = v["report"]
         lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s" % (
             r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"]))
+        lines.append("  search split: " + v["search_split"])
         mr = v["month_report"]
         lines.append("  month report: last=%s status=%s built=%s next=%s next_status=%s" % (
             mr["last"], mr["state"], mr["built"], mr["next"], mr["next_state"]))

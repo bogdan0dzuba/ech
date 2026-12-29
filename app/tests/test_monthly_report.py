@@ -745,3 +745,5 @@ def test_report_carries_transitions_by_company_name_apart(db, google):
     assert (got["yandex"]["other_clicks"], got["google"]["other_clicks"]) == (7, 2)
     assert got["yandex"]["brand_growth_only"] is False  # сравнить не с чем
     assert mr.month_view(db, google, JAN, hide_google=True)["search_split"]["google"] is None
+    lines = numbers_summary.render(numbers_summary.collect(db), datetime(2027, 2, 3, tzinfo=UTC))
+    assert "  search split: yandex.2027-01=ok google.2027-01=ok" in lines  # без чисел

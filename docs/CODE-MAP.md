@@ -40,10 +40,10 @@
 
 Доступы клиента к Яндексу, Google, WordPress, репозиторию сайта, Telegram, ВКонтакте и Тильде.
 
-- Сервер: `connections` `yandex_oauth` `yandex_api` `google_oauth` `google_api` `google_routes` `github_app*` `github_oidc` `gh_guard` `repo_*` `admin_repo_routes` `admin_tilda_routes` `tg_*` `vk_*` `threads_*` `dzen_routes` `webmaster` `webmaster_routes` `resource_match` `token_health` `wp_*` `shown_version` `attempts`
+- Сервер: `connections` `yandex_oauth` `yandex_api` `google_oauth` `google_api` `google_routes` `github_app*` `github_oidc` `gh_guard` `repo_*` `admin_repo_routes` `admin_tilda_routes` `tg_*` `vk_*` `threads_*` `dzen_*` `webmaster` `webmaster_routes` `resource_match` `token_health` `wp_*` `shown_version` `attempts`
 - Кабинет: `screens/Connect*` `screens/connections-screen*` `screens/Github*` `screens/GoogleAccess*` `screens/GoogleSetup*` `screens/ProviderGuide*` `screens/ReconnectBanner*` `screens/RepoAccess*` `screens/ResourceParts*` `screens/TelegramAccess*` `screens/VkAccess*` `screens/ThreadsAccess*` `threadsChannel*` `screens/DzenAccess*` `screens/WebmasterVerify*` `screens/WordPressAccess*` `screens/WordPressSection*` `screens/SetupSteps*` `screens/DnsRecordCard*` `screens/CopyForAi*` `screens/Guide*` `screens/Handoff*` `connectReturn*` `connections*` `expectedSite*` `discoverCache*` `dnsGuide*` `google*` `providers*` `resources*` `repoAccess*` `tgChannel*` `vkChannel*` `wizard*` `setup.*` `guides*` `guides/` `admin/RepoFormat*` `admin/repoFormat*`
 - Документы: `CABINET.md` `oauth-google.md` `oauth-yandex.md` `GITHUB-APP.md` `SITE-REPO.md` `TELEGRAM.md` `VK.md` `THREADS.md` `SEO-INTEGRATIONS.md` `CONNECT-AUTO.md` `CONNECT-HANDOFF.md`
-- Тесты сервера: `cd app && pytest -q tests/test_attempts.py tests/test_connections.py tests/test_google.py tests/test_google_scopes.py tests/test_google_whitelist.py tests/test_github_app.py tests/test_gh_guard.py tests/test_repo_*.py tests/test_tg_channel.py tests/test_vk_access.py tests/test_threads_access.py tests/test_dzen.py tests/test_webmaster.py tests/test_webmaster_rights.py tests/test_resource_match.py tests/test_token_health.py tests/test_wp_*.py tests/test_yandex_oauth.py`
+- Тесты сервера: `cd app && pytest -q tests/test_attempts.py tests/test_connections.py tests/test_google.py tests/test_google_scopes.py tests/test_google_whitelist.py tests/test_github_app.py tests/test_gh_guard.py tests/test_repo_*.py tests/test_tg_channel.py tests/test_vk_access.py tests/test_threads_access.py tests/test_dzen*.py tests/test_webmaster.py tests/test_webmaster_rights.py tests/test_resource_match.py tests/test_token_health.py tests/test_wp_*.py tests/test_yandex_oauth.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/Connect src/screens/connections-screen src/screens/Github src/screens/GoogleAccess src/screens/GoogleSetup src/screens/ProviderGuide src/screens/ReconnectBanner src/screens/RepoAccess src/screens/ResourceParts src/screens/TelegramAccess src/screens/VkAccess src/screens/ThreadsAccess src/threadsChannel src/screens/DzenAccess src/screens/WebmasterVerify src/screens/WordPressAccess src/screens/WordPressSection src/screens/SetupSteps src/screens/DnsRecordCard src/screens/CopyForAi src/screens/Guide src/screens/Handoff src/connectReturn src/connections src/expectedSite src/discoverCache src/dnsGuide src/google src/providers src/resources src/repoAccess src/tgChannel src/vkChannel src/wizard src/setup. src/guides src/guides/ src/admin/RepoFormat src/admin/repoFormat`
 
 ## [Числа и сборщики](code-map/numbers.md)
@@ -90,7 +90,7 @@
 
 Статьи в кабинете, согласование, вклад и чтение статей, улучшения, исполнитель авторских статей.
 
-- Сервер: `articles_routes` `article_*` `page_address` `author_admission` `content_admission` `content_input` `queries_export` `release_stop`
+- Сервер: `articles_routes` `article_*` `page_address` `author_admission` `content_admission` `content_input` `queries_export` `phrases_export` `phrases_gate` `release_stop`
 - Кабинет: `screens/Article*` `screens/articles/`
 - Документы: `CABINET.md` `CONTENT-QUALITY.md` `CONTENT-GENERATION.md` `AUTHOR-CYCLE.md` `AUTHOR-RUN.md` `CONTENT-REPO.md` `ARTICLE-MEDIA.md`
 - Тесты сервера: `cd app && pytest -q tests/test_articles_api.py tests/test_article_*.py tests/test_author_*.py tests/test_content_*.py tests/test_delivery_*.py`

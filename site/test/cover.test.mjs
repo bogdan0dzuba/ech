@@ -52,7 +52,7 @@ test('заголовок помещается целиком и крупно, в
 test('нет модуля рисования или заголовок не помещается: статья с общей картинкой, соседние со своей', async () => {
   const posts = () => [{ slug: 'plohaya', title: 'а'.repeat(60) }, { slug: 'horoshaya', title: 'Как перенести сайт на новый домен' }];
   const both = posts();
-  assert.deepEqual([...(await postCovers(both)).keys()], ['/blog/horoshaya/cover.png', '/blog/horoshaya/scene.png']);
+  assert.deepEqual([...(await postCovers(both)).keys()], ['/blog/plohaya/scene.png', '/blog/horoshaya/scene.png', '/blog/horoshaya/cover.png']);
   assert.deepEqual(both.map((p) => p.image?.path), [undefined, both[1].image.path]);
   assert.match(both[1].image.path, /^\/blog\/horoshaya\/cover\.png\?v=/);
   const lib = await import('../lib/cover.mjs');

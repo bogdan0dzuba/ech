@@ -10,6 +10,8 @@ import { join, dirname, resolve } from 'node:path';
 import { esc, html, raw } from './html.mjs';
 import { ARTICLE_BODY_ID, dateRu, sortPosts, validDate } from './blog.mjs';
 import { METRIKA, policy, scriptHashes } from './csp.mjs';
+import { DZEN_ITEMS, clientDzen, dzenFeed, dzenFile } from './dzen.mjs';
+import { postCovers } from './post-covers.mjs';
 
 const OWN_DOMAIN = 'echo-ai.tech';
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -116,7 +118,7 @@ function postFromItem(it) {
   const text = it.html.replace(/<[^>]*>/g, ' ');
   return {
     slug: it.slug, title, description: description || title, date: it.date, updated: it.date,
-    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: it.html, segment: segment.charAt(0).toUpperCase() + segment.slice(1),
+    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: it.html, body: typeof it.markdown === 'string' && it.markdown.length <= MAX_HTML ? it.markdown : '', segment: segment.charAt(0).toUpperCase() + segment.slice(1),
     words: text.split(/\s+/).filter(Boolean).length,
   };
 }
@@ -285,8 +287,18 @@ function css(cfg, base) {
   return base.replace('__ACCENT__', cfg.accent);
 }
 
+// Лента /dzen.xml для канала клиента в Дзене (docs/research/dzen-rss.md): есть у каждого открытого для поиска блога, чтобы
+// к заявке в Дзен она уже была. Страницы под отрасли в нее не идут: это предложения, а не статьи.
+const feedPosts = (cfg, posts) => (cfg.indexable ? posts.filter((p) => p.body && !p.segment).slice(0, DZEN_ITEMS) : []);
+
+/** Картинки статей ленты: путь в каталоге клиента -> байты. У статьи без картинки места в ленте пока нет. */
+export async function clientCovers(cfg, posts, load) {
+  const files = await postCovers(feedPosts(cfg, posts), load, (slug) => `/${slug}`);
+  return new Map([...files].map(([path, png]) => [path.slice(1), png]));
+}
+
 // Набор файлов блога: путь внутри каталога клиента -> содержимое. Путь статьи = slug.
-export function renderClientBlog(cfg, all, { today, cssBase }) {
+export function renderClientBlog(cfg, all, { today, cssBase, covers = new Map() }) {
   const year = today.slice(0, 4);
   const files = new Map();
   // Адрес раздела занят обычной статьей: раздела нет, страницы отраслей стоят в общей ленте.
@@ -308,6 +320,12 @@ export function renderClientBlog(cfg, all, { today, cssBase }) {
   files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
   // Файл ключа IndexNow только у индексируемого блога: закрытому от индексации блогу поисковики не нужны.
   if (cfg.indexnowKey && cfg.indexable) files.set(`${cfg.indexnowKey}.txt`, cfg.indexnowKey);
+  const inFeed = feedPosts(cfg, all).filter((p) => p.image || p.scene);
+  const dzen = inFeed.length ? dzenFile(inFeed, dzenFeed, clientDzen(cfg)) : '';
+  if (dzen) {
+    for (const [path, png] of covers) files.set(path, png);
+    files.set('dzen.xml', dzen);
+  }
   files.set('robots.txt', `User-agent: *\nAllow: /\n${cfg.indexable ? `\nSitemap: ${url(cfg, '/sitemap.xml')}\n` : ''}`);
   return files;
 }
@@ -335,7 +353,7 @@ function assertNoLinksInside(siteDir, rel) {
 // Атомарная запись: временный файл рядом, затем rename. Тот же текст не перезаписывается (повтор безопасен).
 export function writeFileAtomic(path, content) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o755 });
-  if (existsSync(path) && !lstatSync(path).isSymbolicLink() && readFileSync(path, 'utf8') === content) return false;
+  if (existsSync(path) && !lstatSync(path).isSymbolicLink() && readFileSync(path).equals(Buffer.from(content))) return false;
   const tmp = join(dirname(path), `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
   try {
     writeFileSync(tmp, content, { mode: 0o644 });
@@ -354,7 +372,7 @@ function replaceSymlink(link, target) {
 
 // Публикует блог клиента в <root>/sites/<client_id>/, привязывает host через <root>/hosts/<host> -> ../sites/<client_id>.
 // Чужой host не перехватывается; остальные клиенты не затрагиваются.
-export function publishClientBlog(cfg, posts, { root, today, cssBase }) {
+export function publishClientBlog(cfg, posts, { root, today, cssBase, covers }) {
   root = resolve(root);
   const sites = join(root, 'sites');
   const hosts = join(root, 'hosts');
@@ -371,7 +389,7 @@ export function publishClientBlog(cfg, posts, { root, today, cssBase }) {
     if (!st.isSymbolicLink() || readlinkSync(link) !== target) throw new Error(`host ${cfg.host} уже привязан к другому клиенту или занят, остановились`);
   }
 
-  const files = renderClientBlog(cfg, posts, { today, cssBase });
+  const files = renderClientBlog(cfg, posts, { today, cssBase, covers });
   const stateFile = join(state, `${cfg.clientId}.json`);
   let prev = [];
   if (existsSync(stateFile)) {

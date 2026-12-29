@@ -960,6 +960,7 @@ let strategyDemo: { auto: boolean; version: number; approvedVersion: number | nu
 
 // демо: выдуманные запросы, не данные клиента (Issue #679)
 const demoWebmasterQueries: AdminWebmasterQueries = {
+  sent: { count: 12, at: "2026-12-16T06:10:00Z" },
   status: "ok",
   reason: null,
   reason_text: null,
@@ -4032,6 +4033,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       dzenUrls.delete(telegramKey());
       return dzenView();
+    },
+    async getDzenFeed() {
+      need();
+      if (state.scenario === "failing") throw new ApiRequestError("busy", 503);
+      return { feed: "https://blog.example.ru/dzen.xml", managed: true, state: "ok", items: 4, recent: 4, bad: 0, ready: false, need: { items: 10, recent: 3, subscribers: 10 } };
     },
     async connectVk(input) {
       need();

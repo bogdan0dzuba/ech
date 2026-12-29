@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseClientConfig, loadClientPosts, publishClientBlog } from './lib/client-blog.mjs';
+import { clientCovers, parseClientConfig, loadClientPosts, publishClientBlog } from './lib/client-blog.mjs';
 import { moscowToday, validDate } from './lib/blog.mjs';
 
 // Каталоги и файлы должны читаться Caddy (другой пользователь): права не зависят от umask запускающего.
@@ -37,7 +37,7 @@ try {
   try { data = JSON.parse(readFileSync(a.posts, 'utf8')); } catch (e) { throw new Error(`статьи не прочитаны: ${e.message}`); }
   const { posts, skipped, broken } = loadClientPosts(data, cfg);
   const cssBase = readFileSync(join(root, 'client-assets', 'blog.css'), 'utf8');
-  const r = publishClientBlog(cfg, posts, { root: a.out, today, cssBase });
+  const r = publishClientBlog(cfg, posts, { root: a.out, today, cssBase, covers: await clientCovers(cfg, posts) });
   for (const s of skipped) console.log(`пропущена ${s.slug}: ${s.reason}`);
   for (const s of broken) console.log(`неисправна ${s.slug}: ${s.reason}`);
   console.log(`Блог ${cfg.host} (клиент ${cfg.clientId}): статей ${posts.length}, неисправных ${broken.length}, записано файлов ${r.written}, без изменений ${r.unchanged}, удалено ${r.removed}`);

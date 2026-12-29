@@ -147,6 +147,7 @@ import {
   type TelegramConfirm,
   type TelegramPending,
   type DzenAccess,
+  type DzenFeed,
   type ThreadsAccess,
   type ThreadsAppState,
   type AiProbeLaunch,
@@ -2234,6 +2235,20 @@ export function normalizeDzen(raw: unknown): DzenAccess {
   return { url: typeof r.url === "string" && r.url.startsWith("https://dzen.ru/") ? r.url : null, telegram: strOrNull(r.telegram) };
 }
 
+const FEED_STATES: DzenFeed["state"][] = ["ok", "blog_wait", "not_found", "broken", "no_data", "no_site", "cyrillic"];
+/** Лента для Дзена. Незнакомое состояние это «нет данных»: на нем заявку не предлагаем. Адрес уходит в href. */
+export function normalizeDzenFeed(raw: unknown): DzenFeed {
+  const r = asObj(raw), need = asObj(r.need);
+  const n = (v: unknown, other: number) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : other);
+  const state = FEED_STATES.find((s) => s === r.state) ?? "no_data";
+  const feed = typeof r.feed === "string" && r.feed.startsWith("https://") && URL.canParse(r.feed) ? r.feed : null;
+  return {
+    feed, managed: r.managed === true, state, items: n(r.items, 0), recent: n(r.recent, 0), bad: n(r.bad, 0),
+    ready: r.ready === true && state === "ok" && feed !== null,
+    need: { items: n(need.items, 10), recent: n(need.recent, 3), subscribers: n(need.subscribers, 10) },
+  };
+}
+
 export function normalizeThreadsApp(raw: unknown): ThreadsAppState {
   const r = asObj(raw);
   return { configured: r.configured === true, app_id: strOrNull(r.app_id), updated_at: strOrNull(r.updated_at), redirect_uri: str(r.redirect_uri) };
@@ -3757,6 +3772,8 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
     .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x) && typeof x.query === "string" && num(x.shows) !== null)
     .map((x) => ({ query: x.query as string, shows: num(x.shows) as number, clicks: num(x.clicks), position: num(x.position) }));
   const status = r.status === "ok" || r.status === "empty" || r.status === "error" ? r.status : "no_data";
+  const sent = r.sent && typeof r.sent === "object" && !Array.isArray(r.sent) ? asObj(r.sent) : {};
+  const count = num(sent.count);
   return {
     status,
     reason: strOrNull(r.reason),
@@ -3770,6 +3787,7 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
     enabled: r.enabled === true,
     rows,
     candidates: normalizeWebmasterCandidates(r.candidates),
+    sent: count === null || typeof sent.at !== "string" ? null : { count, at: sent.at },
   };
 }
 
@@ -4690,6 +4708,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getDzenAccess: async () => normalizeDzen(await must<unknown>("GET", "/api/connections/dzen")),
     saveDzenAccess: async (url: string) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen", { url })),
     removeDzenAccess: async () => normalizeDzen(await must<unknown>("DELETE", "/api/connections/dzen")),
+    getDzenFeed: async () => normalizeDzenFeed(await must<unknown>("GET", "/api/connections/dzen/feed")),
     getThreadsAccess: async () => normalizeThreads(await must<unknown>("GET", "/api/connections/threads")),
     startThreads: async (consent_version: string) => threadsUrl(await must<unknown>("POST", "/api/connections/threads/start", { consent: true, consent_version })),
     checkThreadsAccess: async () => normalizeThreads(await must<unknown>("POST", "/api/connections/threads/check")),

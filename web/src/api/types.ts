@@ -4270,6 +4270,19 @@ export interface DzenAccess {
   /** Публичное имя подключенного Telegram-канала без @: из него Дзен берет посты. null: переносить нечего. */
   telegram: string | null;
 }
+/** Лента полных статей для Дзена (GET /api/connections/dzen/feed): то, что сейчас лежит на сайте клиента. */
+export interface DzenFeed {
+  feed: string | null;
+  /** Ленту кладет Echo AI (блог на поддомене). Нет: ее ставит тот, кто ведет сайт. */
+  managed: boolean;
+  /** no_data: прочитать не вышло. cyrillic: Дзен не берет ленту с кириллического домена. blog_wait: блог еще не подключен. */
+  state: "ok" | "blog_wait" | "not_found" | "broken" | "no_data" | "no_site" | "cyrillic";
+  items: number;
+  recent: number;
+  bad: number;
+  ready: boolean;
+  need: { items: number; recent: number; subscribers: number };
+}
 export interface VkConnect {
   key: string;
   consent: boolean;
@@ -4837,6 +4850,7 @@ export interface Api {
   getDzenAccess(): Promise<DzenAccess>;
   saveDzenAccess(url: string): Promise<DzenAccess>;
   removeDzenAccess(): Promise<DzenAccess>;
+  getDzenFeed(): Promise<DzenFeed>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
   checkVkAccess(): Promise<VkAccess>;
@@ -5810,6 +5824,8 @@ export interface AdminWebmasterQueries {
   enabled: boolean;
   rows: WebmasterQueryRow[];
   candidates: WebmasterCandidates;
+  /** Сколько фраз подготовлено автору тем в последний раз. Только общие фразы без данных клиента. */
+  sent: { count: number; at: string } | null;
 }
 
 export interface AdminStrategyTopics {

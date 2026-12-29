@@ -2217,7 +2217,8 @@ GA4: текущий день;
   Согласование `{version, plan_sha}`: 409 `stale`, `empty_plan`, `already_approved`.
   По умолчанию план согласует система (решение 1267, docs/STRATEGY.md, «Кто согласует план»);
   `approval-mode` `{auto}` передает согласование владельцу проекта или обратно, повтор того же режима журнал не пополняет.
-  Ответ `{site, strategy, versions[], topic_set, vetoes[], stale[], builds_left, auto_approve}`;
+  Ответ `{site, strategy, versions[], topic_set, vetoes[], stale[], builds_left, auto_approve, demand_shown}`;
+  `demand_shown: false` у внешнего клиента: чисел Вордстата и причин с ними в ответе нет, колонка «Сколько ищут» скрыта (решение __PR__);
   `strategy.approved_by_system` отмечает версию, которую согласовала система;
   у согласованной версии в `strategy.generation` состояние `waiting` (нет подтверждения передачи плана) или `handed` с датой последнего подтверждения `handed_at` (решение 1256).
   У несогласованной версии, при смене сайта или брифа, отсутствии доступных тем, остановке работы, заявке на удаление или у собственного клиента Echo AI состояние null.

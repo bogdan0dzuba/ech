@@ -1,16 +1,24 @@
 """Ключи клиента из Вордстата (Issue #769): запрос, снимок, отбор ключей к теме. Без сети."""
 import datetime as dt
+import hashlib
 import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import content_ext_pack as pack
+import content_queue as cq
 import generate_articles as ga
 import wordstat_keys as wk
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / d) for d in ("api", "app")]
+from echo_api import strategy as st  # noqa: E402
+from seo import integrations_check as ic  # noqa: E402
 
 TODAY = dt.date(2026, 12, 22)
 SEEDS = "# region=Москва\nбаза компаний\nпоиск клиентов\n"
@@ -54,8 +62,8 @@ class Base(unittest.TestCase):
 
 
 class RequestTests(Base):
-    def request(self):
-        return wk.build_request(self.repo)
+    def request(self, today=TODAY):
+        return wk.build_request(self.repo, today)
 
     def test_only_allowed_clients_with_good_seeds(self):
         self.write("content/client-c/wordstat/seeds.txt", SEEDS)  # нет в списке разрешенных
@@ -86,7 +94,8 @@ class RequestTests(Base):
         seeds.unlink()
         seeds.symlink_to(self.root / "s.txt")
         self.assertEqual(self.request()[0]["items"], [])
-        for bad in (sorted(wk.PUBLIC_CLIENTS)[0] + " auto\n", "client-a always\n", "client-a once\nclient-a auto\n", "Client once\n"):
+        for bad in (sorted(wk.PUBLIC_CLIENTS)[0] + " auto\n", "client-a always\n", "client-a once\nclient-a auto\n", "Client once\n",
+                    "* once\n", "* off\n", "*\n", "* auto\n* auto\n"):
             self.write("wordstat-clients.txt", bad)
             with self.assertRaises(wk.Refuse):
                 self.request()
@@ -104,6 +113,164 @@ class RequestTests(Base):
                      "".join(f"фраза {n}\n" for n in range(31))):
             self.assertTrue(wk.parse_seeds(text)[2], text)
         self.assertEqual(wk.parse_seeds("  Учет  Ёлок \nc++ для бизнес-задач 1.5\n"), ("Россия", ["учет елок", "c++ для бизнес-задач 1.5"], []))
+
+
+class SharedLineTests(Base):
+    """Общая строка `* auto` (#1773): новый клиент попадает в замер сам."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("wordstat-clients.txt", "client-a auto\n* auto\nstopped off\n")
+        for slug in ("client-a", "new", "stopped"):
+            self.write(f"content/{slug}/brief-public.md", "Бриф\n")
+            self.write(f"content/{slug}/wordstat/seeds.txt", SEEDS)
+
+    def slugs(self, today=TODAY):
+        return [i["slug"] for i in wk.build_request(self.repo, today)[0]["items"]]
+
+    def mode(self, slug, today=TODAY):
+        return wk.order_mode(self.repo / "content" / slug, today)
+
+    def test_new_client_needs_no_line_of_its_own(self):
+        public = sorted(wk.PUBLIC_CLIENTS)[0]
+        for slug, brief in (("empty", ""), (public, "Бриф\n"), ("Bad_Name", "Бриф\n")):
+            self.write(f"content/{slug}/brief-public.md", brief)
+            self.write(f"content/{slug}/wordstat/seeds.txt", SEEDS)
+        self.write("content/nobrief/wordstat/seeds.txt", SEEDS)
+        (self.repo / "content/link").symlink_to(self.repo / "content/new")
+        self.assertEqual(wk.allowed(self.repo), {"client-a": "auto", "new": "*"})
+        self.assertEqual(self.slugs(), ["client-a", "new"])
+        self.assertEqual([self.mode(s) for s in ("client-a", "new", "stopped", "nobrief", "empty")],
+                         ["order", "order", "no", "no", "no"])
+
+    def test_without_shared_line_nothing_changes_for_others(self):
+        self.write("wordstat-clients.txt", "client-a auto\nnew once\n")
+        self.assertEqual((wk.allowed(self.repo), self.mode("new")), ({"client-a": "auto", "new": "once"}, "no"))
+        (self.repo / "wordstat-clients.txt").unlink()
+        self.assertEqual((wk.allowed(self.repo), self.mode("new")), ({}, "no"))
+
+    def test_shared_client_pays_once_in_four_weeks_whatever_the_seeds(self):
+        """Новый файл фраз или строка `# замер=` не обходят предел: деньги месяца общие. Своя строка снимает его."""
+        for slug in ("new", "client-a"):
+            wk.apply(self.repo, answer(slug, ["база компаний", "поиск клиентов"]), TODAY)
+            self.write(f"content/{slug}/wordstat/seeds.txt", "# region=Москва\nдругая фраза\n# замер=2026-12-23\n")
+        day27, day28 = TODAY + dt.timedelta(days=27), TODAY + dt.timedelta(days=28)
+        self.assertEqual((self.slugs(day27), self.mode("new", day27)), (["client-a"], "fresh"))
+        self.assertEqual(wk.build_request(self.repo, day27)[1]["fresh"], 1)
+        self.assertEqual((self.slugs(day28), self.mode("new", day28)), (["client-a", "new"], "order"))
+
+    def test_empty_snapshot_does_not_hold_the_client(self):
+        data = answer("new", ["база компаний", "поиск клиентов"], top=())
+        for a in data["items"][0]["answers"]:
+            a.update(total=None, similar=[])
+        wk.apply(self.repo, data, TODAY)
+        self.assertEqual((self.mode("new"), self.slugs()), ("order", ["client-a"]))  # прежний файл фраз уже оплачен
+        self.write("content/new/wordstat/seeds.txt", "другая фраза\n")
+        self.assertEqual(self.slugs(), ["new", "client-a"][::-1])
+
+    def test_client_without_snapshot_goes_first(self):
+        self.write("content/client-a/wordstat/2026-01-01.tsv", "# seeds_sha=0\ntop\tа\t1\n")
+        for slug in ("client-a", "new"):
+            self.write(f"content/{slug}/wordstat/seeds.txt", "".join(f"фраза {n}\n" for n in range(30)))
+        with mock.patch.object(wk, "RUN_SEEDS", 30):
+            self.assertEqual(self.slugs(), ["new"])
+
+    def test_client_removed_during_the_measurement_gets_no_snapshot(self):
+        self.commit()
+        self.git("rm", "-rq", "content/new")
+        self.commit()
+        self.assertEqual(wk.apply(self.repo, answer("new", ["база компаний", "поиск клиентов"]), TODAY)["written"], 0)
+        self.assertFalse((self.repo / "content/new").exists())
+
+    def test_command_prints_one_word(self):
+        for slug, word in (("new", "order"), ("stopped", "no")):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(wk.main(["mode", "--dir", str(self.repo / "content" / slug)]), 0)
+            self.assertEqual(out.getvalue(), word + "\n")
+
+
+class StandTests(Base):
+    """Новый клиент от брифа до набора тем с числом спроса, без строки со своим именем (#1773). Код настоящий: очередь, запрос,
+    замер на сервере с журналом расходов, запись снимка, проверка набора, упаковка доставки. Поддельный только ответ Яндекса."""
+
+    def measure(self, cap=None):
+        """Работа wordstat-keys.yml: request, замер, deliver. Возвращает ответ сервера."""
+        request, reply = self.root / "request.json", self.root / "answer.json"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(wk.main(["request", "--repo", str(self.repo), "--out", str(request)]), 0)
+        now = [dt.datetime.now(dt.timezone.utc).replace(day=10, hour=1)]
+
+        def client(ledger, folder, key):
+            def clock():
+                now[0] += dt.timedelta(seconds=13)
+                return now[0]
+
+            def yandex(url, params, _key):
+                self.asked.append(params["phrase"])
+                return {"totalCount": "50", "results": [{"phrase": params["phrase"] + " цена", "count": "40"}]}
+            return real(ledger, folder, key, transport=yandex, clock=clock)
+
+        real, out = ic.wordstat.WordstatClient, io.StringIO()
+        with mock.patch.object(ic, "STATE", self.root / "state"), mock.patch.object(ic.time, "sleep"), \
+                mock.patch.object(ic, "secret", return_value="fake"), mock.patch.object(ic.wordstat, "WordstatClient", client), \
+                mock.patch.object(ic.spend_guard, "RUB_CAP_MILLI", cap or ic.spend_guard.RUB_CAP_MILLI), \
+                mock.patch.object(ic.sys, "stdin", mock.Mock(buffer=io.BytesIO(request.read_bytes()))), redirect_stdout(out):
+            self.assertEqual(ic.main(["wordstat-keys"]), 0)
+        reply.write_text(out.getvalue(), encoding="utf-8")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(wk.main(["deliver", "--repo", str(self.repo), "--json", str(reply)]), 0)
+        return json.loads(out.getvalue())
+
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+        self.today = dt.datetime.now(dt.timezone.utc).date()
+        self.git("rm", "-rq", "content")
+        self.write("wordstat-clients.txt", "* auto\n")
+        brief = "# Бриф\n\nУслуги и товары: ремонт кофемашин, аренда кофемашин.\n"
+        self.sha = hashlib.sha256(brief.encode()).hexdigest()
+        for slug, pages in (("young", ""), ("old", "https://old.example/remont\tРемонт\tРемонт кофемашин\n")):
+            self.write(f"content/{slug}/brief-public.md", brief)
+            self.write(f"content/{slug}/site-pages.tsv", pages)
+        self.commit()
+
+    def seeds(self, slug, *phrases):
+        cdir = self.repo / "content" / slug
+        self.assertEqual(wk.order_mode(cdir, self.today), "order")
+        self.write(f"content/{slug}/wordstat/seeds.txt", "\n".join(phrases) + "\n")
+        self.commit()
+
+    def topic_set(self, slug):
+        """Набор по снимку, если он есть: проверка набора и упаковка доставки. Возвращает числа спроса."""
+        body = {"source": "model", "generator": "стенд", "brief_sha": self.sha, "topics": [
+            {"cluster": "Ремонт кофемашин", "query": q, "intent": "покупка", "asset": "цены из брифа: таблица ремонта кофемашин",
+             "reason": "услуга из брифа"} for q in (f"ремонт кофемашин {slug}", "аренда кофемашин: что проверить")]}
+        rel = f"content/{slug}/topics/{self.today}.json"
+        self.write(rel, json.dumps(body, ensure_ascii=False))
+        st.validate_topic_set(body, self.today)
+        data, _, total = pack.topic_set_bytes(self.repo, rel, pack.measured_slugs(self.repo))
+        self.assertEqual(total, 2)
+        return [(t.get("demand") or {}).get("count") for t in json.loads(data)["topics"]]
+
+    def test_both_kinds_of_sites_reach_the_topic_set(self):
+        with mock.patch.object(cq, "want_research", return_value=False):  # разбор чужих материалов идет раньше и сам по себе
+            queue = cq.build(self.repo, [])
+        self.assertEqual({c["slug"]: c["action"] for c in queue["clients"]}, {"old": "topics", "young": "topics"})
+        for n, slug in enumerate(("young", "old"), 1):
+            self.seeds(slug, f"ремонт кофемашин {slug}", "аренда кофемашин")
+            counts = self.measure()["counts"]
+            # общая фраза второго клиента уже оплачена; расход накапливается и виден в сводке запуска
+            self.assertEqual((counts["paid"], counts["spent_kopecks"]), ((2, 4), (1, 6))[n - 1])
+            self.assertEqual(wk.order_mode(self.repo / "content" / slug, self.today), "fresh")
+            self.assertEqual(self.topic_set(slug), [50, 50])
+
+    def test_spent_month_leaves_topics_without_numbers_and_the_order_stands(self):
+        self.seeds("young", "ремонт кофемашин young", "аренда кофемашин")
+        data = self.measure(cap=20)
+        self.assertEqual((len(self.asked), data["stop"], data["items"]), (1, "Исчерпан общий бюджет месяца", []))
+        self.assertEqual(self.topic_set("young"), [None, None])  # темы по анкете
+        self.assertIsNone(self.measure()["stop"])  # деньги появились: тот же заказ дозамерен, оплаченное не платим снова
+        self.assertEqual((len(self.asked), self.topic_set("young")), (2, [50, 50]))
 
 
 class ApplyTests(Base):
@@ -162,7 +329,7 @@ class ApplyTests(Base):
         for a in empty["items"][0]["answers"]:
             a.update(total=None, similar=[])
         self.assertEqual(self.apply(empty), {"written": 1, "changed": 0, "empty": 1})
-        self.assertEqual(wk.build_request(self.repo)[1]["done"], 1)
+        self.assertEqual(wk.build_request(self.repo, TODAY)[1]["done"], 1)
         self.assertEqual(len(wk.client_rows(self.repo / self.CDIR)[1]), 4)
 
     def test_control_characters_and_phones_do_not_reach_snapshot(self):

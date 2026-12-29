@@ -127,6 +127,13 @@ class Pack(unittest.TestCase):
         self.assertNotIn("кухн", out)
         self.assertNotIn("kuhni", out)
 
+    def test_shared_line_gives_numbers_to_every_client_with_a_brief(self):
+        for listed, brief, n in (("* auto\n", "Бриф\n", 1), ("* auto\n", "", 0), ("* auto\nkuhni off\n", "Бриф\n", 0)):
+            with self.subTest(listed=listed, brief=brief):
+                self.topic_set(listed=listed)
+                write(self.root, "content/kuhni/brief-public.md", brief)
+                self.assertIn(f"тем с числом спроса {n} из 2", self.packed("--demand")[1])
+
     def test_number_written_by_the_author_never_leaves(self):
         """Число модели не доходит до сервера ни с замером, ни без него, ни до выката нового сервера."""
         for listed in ("kuhni auto\n", "", "не по формату !\n"):

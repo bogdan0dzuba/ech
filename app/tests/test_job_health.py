@@ -614,12 +614,12 @@ def test_start_follows_the_switch(db, monkeypatch, module, jobs, switch):
 # ---- строка для проверки на сервере ----
 
 def test_numbers_line_shows_the_state(db):
-    assert numbers_summary.run()[-1] == "jobs: known=0/%d succeeded=0 failing=- silent=-" % len(job_health.JOBS)
+    assert numbers_summary.run()[-1] == "jobs: known=0/%d succeeded=0 failing=- silent=-" % job_health.TOTAL
     job_health.ok("stall")
     job_health.failed("blog", "all:OSError")
     job_health.ok("site_plan", datetime.now(UTC) - 4 * HOUR)
     assert numbers_summary.run()[-1] == (
-        "jobs: known=3/%d succeeded=2 failing=blog/1/all:OSError silent=site_plan" % len(job_health.JOBS))
+        "jobs: known=3/%d succeeded=2 failing=blog/1/all:OSError silent=site_plan" % job_health.TOTAL)
 
 
 @pytest.mark.parametrize("at", [START, START + 30 * HOUR])

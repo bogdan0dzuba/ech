@@ -914,6 +914,7 @@ describe("Клиенты: карточка", () => {
     openCard(row, {}, { owner: { ...row.owner, yandex_login: "someone", disabled: false, last_login_at: null, last_activity_at: null } });
     expect(await screen.findByText(/\(из команды Echo AI\)/)).toBeTruthy();
     expect(screen.queryByText(/Почты владельца нет/)).toBeNull();
+    expect(screen.queryByText("Почта владельца")).toBeNull();
     expect(screen.queryByText("Готовый текст для клиента")).toBeNull();
   });
 

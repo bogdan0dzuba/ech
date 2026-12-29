@@ -459,7 +459,8 @@ class RepoChannel:
             raise Rejected("repo: markdown_hash_mismatch")
         try:
             data = self._fmt.render(slug=item.slug, title=item.title, description=item.description,
-                                    when=_day(item.published_on), html=item.body, markdown=item.markdown)
+                                    when=_day(item.published_on), html=item.body, markdown=item.markdown,
+                                    segment=item.segment)
         except FormatError as e:
             raise Rejected("repo: " + e.code) from None
         mark = mark_for(self._secret, item.key, item.repo_round)

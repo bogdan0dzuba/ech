@@ -233,6 +233,7 @@ const demoRepoSuggestion = (): AdminRepoFormatSuggestion => ({
 });
 const demoFormats = (): AdminAttention["formats"] =>
   demoRepoAccess.status === "no_format" ? [{ client_id: "c2", client_name: "Кухни на заказ (демо)", site_url: "https://kitchens.example", reasons: ["unfilled_keys", "no_deploy_workflow"], has_format: true, since: "2026-12-15T10:00:00Z" }] : [];
+let demoHelpNumber = 17;
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] as const;
@@ -2674,6 +2675,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(100);
       return demoDeletionState();
+    },
+    async sendHelp(): Promise<{ number: number }> {
+      need();
+      await delay(200);
+      if (state.scenario === "failing") throw new ApiRequestError("help_unavailable", 503);
+      return { number: ++demoHelpNumber };
     },
     async requestDeletion(confirm: string): Promise<DeletionState> {
       need();
@@ -5438,6 +5445,34 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       demoThreadsApp = { ...demoThreadsApp, configured: false, app_id: null, updated_at: null };
       return { ...demoThreadsApp };
+    },
+    async getEngineState() {
+      needSuper();
+      await delay(150);
+      return {
+        generated_at: new Date().toISOString(),
+        clients: { total: 13, deleted: 1, failed: 0 },
+        connections: {
+          yandex: { active: 6, needs_action: 1, revoked: 2, none: 4 },
+          google: { active: 5, needs_action: 0, revoked: 0, none: 8 },
+        },
+        site: { connected: 5, action_required: 3, developer_pending: 1, error: 1, no_site: 3 },
+        channels: { tg: 2, vk: 1, threads: 0 },
+        channels_broken: 0,
+        sources: {
+          goals: { ok: 4, no_data: 4, not_connected: 5 },
+          indexing: { ok: 5, error: 1, no_data: 2, not_connected: 5 },
+          google_search: { ok: 4, no_data: 1, not_connected: 8 },
+          google_traffic: { ok: 2, not_connected: 11 },
+          speed: { ok: 8, no_data: 2, not_connected: 3 },
+        },
+        publications: { statuses: { published: 19, pending: 48 }, publisher: "on" as const, restore_check: 0, alerts_overdue: 0 },
+        attention: { unknown: 0, unknown_needs_human: 0, failed: 1, awaiting_needs_human: 0, revision_requested: 2, rejected: 0 },
+        jobs: {
+          total: 20, known: 20, last_run_at: new Date().toISOString(), silent: [],
+          failing: [{ title: "Операции банка в «Финансах»", errors: 4, overdue: true, last_ok_at: new Date(Date.now() - 8 * 3600_000).toISOString() }],
+        },
+      };
     },
     async getVkKey() {
       needAdmin();

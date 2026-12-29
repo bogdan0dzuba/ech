@@ -37,12 +37,45 @@ STABLE = re.compile(r"^\d+(\.\d+)*(\.post(\d+))?$")
 LOCK_LINE = re.compile(r"^(\s*(#.*)?|[A-Za-z0-9_.-]+(\[[^\]]*\])?==[^\s;\\]+( ;[^\\-]*)? \\|\s+--hash=sha256:[0-9a-f]{64}( \\)?)$")
 HASH = re.compile(r"sha256:(\S+)")
 HOST = "https://registry.npmjs.org/"
+# образы CI, закрепленные по дайджесту (#749, scripts/check_workflow_secrets.py, п. 7)
+IMAGE = re.compile(r"(mirror\.gcr\.io/(library/[\w.-]+):([\w.-]+))@sha256:[0-9a-f]{64}")
+INDEX = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
 
 
 @lru_cache(maxsize=None)
 def fetch(url):
     with urllib.request.urlopen(url, timeout=60) as r:
         return json.load(r)
+
+
+def image_digest(name, tag):
+    req = urllib.request.Request(f"https://mirror.gcr.io/v2/{name}/manifests/{tag}", method="HEAD", headers={"Accept": INDEX})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        found = r.headers["Docker-Content-Digest"] or ""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", found):
+        sys.exit(f"зеркало не назвало дайджест {name}:{tag}")
+    return found
+
+
+def update_images(root=ROOT, digest=image_digest):
+    """Переписать дайджесты образов в workflow на те, что метка дает на зеркале сейчас. Срока 14 дней нет: у метки нет
+    истории выпусков, образы официальные, те же метки до #749 брались вовсе без закрепления."""
+    seen, changed = {}, []
+    for path in sorted((root / ".github" / "workflows").glob("*.yml")):
+        def fresh(m):
+            if m[1] not in seen:
+                seen[m[1]] = digest(m[2], m[3])
+            return f"{m[1]}@{seen[m[1]]}"
+        old = path.read_text(encoding="utf-8")
+        new = IMAGE.sub(fresh, old)
+        if new != old:
+            path.write_text(new, encoding="utf-8")
+            changed.append(path.name)
+    if not seen:
+        sys.exit("в workflow нет образов с дайджестом: проверьте IMAGE")
+    print("образы:", ", ".join(sorted(seen)))
+    print("изменены:", ", ".join(changed) or "нет")
+    return changed
 
 
 def key(version):
@@ -317,17 +350,19 @@ def check(cutoff, now):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("action", choices=("report", "web", "python", "major", "check"))
+    p.add_argument("action", choices=("report", "web", "python", "major", "check", "images"))
     p.add_argument("names", nargs="*", help="major: web или site, затем пакеты; web и python: только эти пакеты")
     p.add_argument("--now", action="append", default=[], metavar="ИМЯ", help="взять без ожидания 14 дней (исправление уязвимости)")
     o = p.parse_args(argv)
     if o.action == "major" and (len(o.names) < 2 or o.names[0] not in NPM_DIRS):
         p.error("нужно: major web ПАКЕТ...")
-    if o.action in ("report", "check") and o.names:
+    if o.action in ("report", "check", "images") and o.names:
         p.error(f"{o.action} пакетов не принимает")
     cutoff = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=DAYS)
     if o.action == "report":
         report(cutoff)
+    elif o.action == "images":
+        update_images()
     elif o.action == "web":
         update_web(cutoff, o.now, o.names)
     elif o.action == "python":

@@ -122,6 +122,13 @@ class Facts(unittest.TestCase):
             self.assertIn("не распознано", lines[1])
             self.assertTrue(lines[2].startswith("uncovered"))
 
+    def test_section_about_sources_is_not_the_list_of_sources(self):
+        """Раздел «Источники, которые ...» посреди статьи раньше обрывал разбор: ошибку в нем автор не проверял (Issue #97)."""
+        article = ARTICLE.replace("Настройку учета", "## Источники, которые можно проверить\n\nВ Google отчет виден всем.\n\nНастройку учета")
+        self.assertIn("В Google отчет виден всем.", [s for _n, s in af.sentences(article)])
+        self.assertEqual(self.codes(article=article), ["uncovered"])
+        self.assertEqual(af.source_urls(article), {URL})
+
     def test_code_and_sources_are_not_sentences(self):
         article = ARTICLE.replace("## Источники", "```\nGoogle\n```\n\n## Источники")
         self.assertEqual(self.codes(article=article), [])

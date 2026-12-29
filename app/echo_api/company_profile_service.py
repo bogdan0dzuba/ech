@@ -502,7 +502,8 @@ def view(db: Session, client_id, *, admin: bool = False) -> dict:
     for field in cd.PROFILE_FIELDS:
         items = [cd.public_item(i) for i in data.get("fields", {}).get(field, []) if cd.visible(i)]
         fields.append({"id": field, "required": field in cd.REQUIRED, "collapsed": field in cd.COLLAPSED,
-                       "items": items, "empty_text": None if items else cd.EMPTY.get(status, cd.NOT_FILLED)})
+                       "items": items, "empty_text": None if items else cd.ANSWERED if rendered[field]
+                       else cd.EMPTY.get(status, cd.NOT_FILLED)})
     pending = db.scalar(select(func.count()).select_from(CompanyProfileChange).where(
         CompanyProfileChange.client_id == client_id, CompanyProfileChange.status == "pending")) or 0
     unconfirmed = any(cd.visible(i) and i.get("status") != cd.CONFIRMED

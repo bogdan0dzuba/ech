@@ -75,3 +75,51 @@ test('ссылка вместо файла, каталог и занятый а�
   }
   assert.deepEqual(loadTextPages(join(dir, 'net')), []);
 });
+
+const clinic = { industry: 'Медицина и клиники', short: 'Клиники', heading: 'Продвижение сайта клиники' };
+const shop = { industry: 'Интернет-магазины', short: 'Магазины', heading: 'Продвижение интернет-магазина', updated: '2026-12-25' };
+
+test('страница отрасли: пункт меню, раздел «Отрасли», соседние отрасли и проверка сайта', () => {
+  const read = build({ 'klinika.md': md(clinic), 'magazin.md': md(shop), 'dostavka.md': md() });
+  const h = read('klinika/index.html');
+  assert.match(h, /<a href="\/">Главная<\/a> \/ <a href="\/otrasli\/">Отрасли<\/a> \/ Клиники/);
+  const own = h.slice(h.indexOf('<main'), h.indexOf('</main>'));
+  assert.match(own, /href="\/#audit"/);
+  assert.match(own, /<a href="\/magazin\/">Интернет-магазины<\/a>/);
+  assert.ok(!own.includes('href="/klinika/"'), 'страница не ссылается сама на себя');
+  assert.match(h, /"audienceType":"Медицина и клиники"/);
+  assert.match(h, /"name":"Отрасли","item":"https:\/\/echo-ai\.tech\/otrasli\/"/);
+  const menu = read('index.html');
+  assert.match(menu, /<li><a href="\/klinika\/">Медицина и клиники<\/a><\/li>/);
+  assert.match(menu, /<li>Логистика<\/li>/);
+  assert.match(menu, /<a href="\/otrasli\/">Все отрасли<\/a>/);
+  const hub = read('otrasli/index.html');
+  const list = hub.slice(hub.indexOf('<main'), hub.indexOf('</main>'));
+  assert.match(list, /<h2>Услуги<\/h2>.*klinika.*<h2>Торговля и город<\/h2>.*magazin/s);
+  assert.ok(!list.includes('Дом и стройка') && !list.includes('/dostavka/'));
+  assert.match(read('sitemap.xml'), /\/otrasli\/<\/loc><lastmod>2026-12-25</);
+  assert.match(read('llms.txt'), /\[Отрасли\]\(https:\/\/echo-ai\.tech\/otrasli\/\)/);
+  // обычная текстовая страница прежняя
+  const plain = read('dostavka/index.html');
+  assert.ok(!plain.slice(plain.indexOf('<main'), plain.indexOf('</main>')).includes('/otrasli/'));
+  assert.ok(!plain.includes('dostavka/#service'));
+  // отрасль пока одна: блока соседних нет
+  assert.ok(!build({ 'klinika.md': md(clinic) })('klinika/index.html').includes('Другие отрасли'));
+});
+
+test('страниц отраслей нет: раздела нет, пункты меню остаются словами', () => {
+  const read = build({ 'dostavka.md': md() });
+  assert.throws(() => read('otrasli/index.html'), /ENOENT/);
+  assert.match(read('index.html'), /<li>Медицина и клиники<\/li>/);
+  assert.ok(!read('index.html').includes('/otrasli/') && !read('sitemap.xml').includes('/otrasli/'));
+});
+
+test('отрасль только из меню и одна страница на отрасль', () => {
+  bad(/industry: одно из/, { industry: 'Стоматологии' });
+  bad(/industry: одно из/, { industry: '' });
+  bad(/footer: страница отрасли/, { ...clinic, footer: 'yes' });
+  const dir = mkdtempSync(join(tmpdir(), 'echo-pages-'));
+  writeFileSync(join(dir, 'a.md'), md(clinic)); writeFileSync(join(dir, 'b.md'), md(clinic));
+  assert.throws(() => loadTextPages(dir), /у отрасли «Медицина и клиники» две страницы/);
+  assert.throws(() => build({ 'otrasli.md': md(), 'klinika.md': md(clinic) }), /уже занят/);
+});

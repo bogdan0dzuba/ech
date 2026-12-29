@@ -237,7 +237,7 @@ jobs:
           PGPASSWORD: echo_ci_test_only
         run: |
           base() {
-            image=mirror.gcr.io/library/postgres:18
+            image=mirror.gcr.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
             # разовый сбой зеркала не должен красить backend: до трех попыток, как делал сам GitHub для services
             for _ in 1 2 3; do docker pull -q "$image" && break; sleep 5; done
             docker run -d --name test-db -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql:rw \

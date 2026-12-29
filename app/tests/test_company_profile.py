@@ -368,6 +368,20 @@ def test_unavailable_site_and_script_site(web, gw, db, tools, monkeypatch):
         assert {f["empty_text"] for f in get(web)["fields"] if not f["items"]} == {words}, status
 
 
+def test_answered_question_is_not_called_missing(web, gw, db, tools, monkeypatch):
+    """Проход 29.12: цель выбрали в «Нескольких вопросах», а у ее поля стояло «Не нашли на сайте»."""
+    sign_in(web)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + cid_of(web))
+    save_site(web)
+    words = lambda s: {f["id"]: f["empty_text"] for f in s["fields"]}  # noqa: E731
+    before = get(web)
+    assert words(before)["goal"] == words(before)["banned_words"] == "Не нашли на сайте"
+    assert patch(web, before["version"], [{"op": "choose", "field": "q_goal", "value": "leads"}]).status_code == 200
+    after = words(get(web))
+    assert after["goal"] == "Ответ дан ниже, в блоке «Несколько вопросов»"
+    assert after["banned_words"] == "Не нашли на сайте"
+
+
 def test_existing_client_start_then_exists(web, gw, db, tools, monkeypatch):
     sign_in(web)
     save_site(web)  # сайт сохранен до включения: запуска извлечения нет

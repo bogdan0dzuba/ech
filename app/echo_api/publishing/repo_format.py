@@ -23,7 +23,8 @@ NEIGHBORS = ("{slug}.md", "{slug}.mdx", "{slug}/index.md", "{slug}/index.mdx")
 # (echo-ai.tech site/build.mjs, Python-сборщик Лиды): первая часть формата решения 809 (5), записанного там как
 # generator markdown; только тело markdown (сырой HTML такой сборщик может экранировать), без HTML и {{ {% {#.
 GENERATORS = ("astro", "custom")
-OUR_FIELDS = ("title", "description", "date", "updated", "slug")
+# segment: отрасль покупателя у страницы под отрасль, по ней сайт клиента собирает свой раздел «Отрасли»
+OUR_FIELDS = ("title", "description", "date", "updated", "slug", "segment")
 DATE_FORMATS = ("date", "datetime")
 BODIES = ("html", "markdown")  # markdown: текст статьи как в файле контента (article.body_md), решение 895
 PRE_RE = re.compile(r"(<pre\b.*?</pre>)", re.S | re.I)
@@ -154,20 +155,21 @@ class RepoFormat:
         return self.url.replace("{slug}", slug)
 
     # ---------- файл ----------
-    def render(self, *, slug: str, title: str, description: str, when: datetime, html: str, markdown: str = "") -> bytes:
+    def render(self, *, slug: str, title: str, description: str, when: datetime, html: str, markdown: str = "",
+               segment: str = "") -> bytes:
         """Файл статьи. Ошибка (FormatError) до любого запроса к репозиторию, если файл получился бы испорченным."""
-        if _bad_chars(title) or _bad_chars(description):
+        if any(_bad_chars(x) for x in (title, description, segment)):
             raise FormatError("bad_text")
-        if self.body == "markdown" and (_template_syntax(title) or _template_syntax(description)):
+        if self.body == "markdown" and any(_template_syntax(x) for x in (title, description, segment)):
             raise FormatError("template_syntax")
         moment = when.astimezone(UTC)
         stamp = moment.date().isoformat() if self.date_format == "date" else moment.strftime("%Y-%m-%dT%H:%M:%SZ")
         values = {"title": title.strip(), "description": description.strip(), "date": stamp, "updated": stamp,
-                  "slug": slug}
+                  "slug": slug, "segment": segment.strip()}
         lines = ["---"]
         for ours, key in self.fields:
-            if ours == "description" and not values["description"]:
-                continue  # пустое описание не пишем: «нет данных», а не пустая строка в разметке сайта
+            if ours in ("description", "segment") and not values[ours]:
+                continue  # пустое не пишем: «нет данных», а не пустая строка в разметке сайта
             lines.append("%s: %s" % (key, _yaml_str(values[ours])))
         for key, value in self.static:
             lines.append("%s: %s" % (key, _yaml_scalar(value)))

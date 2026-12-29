@@ -127,7 +127,68 @@ describe("«О компании»: экран и шаг мастера (реше
     await userEvent.click(screen.getByRole("button", { name: "Подтвердить изменения" }));
     await waitFor(() => expect(confirms).toHaveLength(1));
     expect(confirms[0].seen).toContain("topic");
-    expect(await screen.findByText("Сведения о компании подтверждены. Проверьте текст для ИИ-автора и подтвердите его отдельно.")).toBeTruthy();
+    expect(await screen.findByText(/^Сведения о компании подтверждены\./)).toBeTruthy();
+  });
+
+  const waiting = {
+    text: "# Бриф", sha: "abc123def456", full_sha: "a".repeat(64), findings: [], missing: [], ready: true, approved: false,
+    approved_at: null, exported_sha: null, exported_at: null, deletion_pending: false, schema_version: 2, path: null,
+  };
+  it("«Дополнительно» не смотрели, бриф ждет: итог зовет к брифу кнопкой; бриф подтвержден: шага уже нет", async () => {
+    setup("ready", { wrap: () => ({ getBriefPublic: vi.fn().mockResolvedValue(waiting), approveBriefPublic: vi.fn().mockResolvedValue({ ...waiting, approved: true }) }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Подтвердить изменения" }));
+    const go = await screen.findByRole("button", { name: "Перейти к брифу" }, SLOW);
+    expect(go.closest(".banner")!.textContent).toMatch(/^Подтверждено\. Не просмотрено: Дополнительно\. Остался один шаг: прочитайте бриф для ИИ-автора и подтвердите его\./);
+    await userEvent.click(go);
+    expect(document.activeElement?.id).toBe("company-brief");
+    await userEvent.click(screen.getByRole("button", { name: "Прочитать и подтвердить" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить бриф для ИИ" }));
+    await waitFor(() => expect(screen.queryByText(/Остался один шаг/)).toBeNull());
+  });
+
+  it("новая правка после подтверждения: прежний итог и зов к брифу убраны", async () => {
+    setup("ready", { wrap: () => ({ getBriefPublic: vi.fn().mockResolvedValue(waiting) }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Подтвердить изменения" }));
+    await screen.findByRole("button", { name: "Перейти к брифу" }, SLOW);
+    await userEvent.click(within(screen.getByRole("list", { name: "Услуги и товары" })).getByRole("button", { name: "Убрать: Расчет воздухообмена" }));
+    await screen.findByText("Изменения сохранены", undefined, SLOW);
+    expect(screen.queryByRole("button", { name: "Перейти к брифу" })).toBeNull();
+  });
+
+  it("сотрудник без права согласия: бриф подтвердит владелец, себя он в этой фразе не видит", async () => {
+    setup("ready", { wrap: (api) => ({ me: async () => ({ ...(await api.me())!, membership_role: "member" as MembershipRole }), getBriefPublic: vi.fn().mockResolvedValue({ ...waiting, ready: false, missing: ["services"] }) }) });
+    expect(await screen.findByText(/После этого бриф подтвердит владелец проекта\.$/)).toBeTruthy();
+  });
+
+  it("проверка сайта закончилась: «Начали проверку» уходит, остается итог", async () => {
+    let done = false, refreshed = false;
+    setup("ready", { wrap: (api) => ({
+      refreshCompanyProfile: vi.fn().mockResolvedValue({ status: "started" }),
+      getCompanyProfile: async () => {
+        const s = await api.getCompanyProfile();
+        return refreshed && !done ? { ...s, analysis: { ...s.analysis, status: "running" as const } } : s;
+      },
+    }) });
+    await screen.findByText(/^Готово: нашли/);
+    refreshed = true;
+    await userEvent.click(screen.getByRole("button", { name: "Заполнить с сайта" }));
+    expect(await screen.findByText(/^Начали проверку сайта/)).toBeTruthy();
+    done = true;
+    await waitFor(() => expect(screen.queryByText(/^Начали проверку сайта/)).toBeNull(), { timeout: 9000 });
+    expect(screen.getByText(/^Готово: нашли/)).toBeTruthy();
+  }, 12000);
+
+  it("бриф еще не готов: последним шагом его не называем", async () => {
+    setup("ready", { wrap: () => ({ getBriefPublic: vi.fn().mockResolvedValue({ ...waiting, ready: false, missing: ["services"] }) }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Подтвердить изменения" }));
+    expect(await screen.findByText(/^Подтверждено\./, undefined, SLOW)).toBeTruthy();
+    expect(screen.queryByText(/Остался один шаг/)).toBeNull();
+  });
+
+  it("сведения уже нашли на сайте: карточка брифа просит проверить их, а не заполнить", async () => {
+    setup("ready", { wrap: () => ({ getBriefPublic: vi.fn().mockResolvedValue({ ...waiting, ready: false, missing: ["company", "services"] }) }) });
+    expect(await screen.findByText(/^Сначала проверьте сведения ниже и нажмите «Подтвердить изменения»/)).toBeTruthy();
+    expect(screen.queryByText(/заполните/)).toBeNull();
   });
 
   it("409 у автосохранения: черновик перечитан, свои операции наложены и отправлены снова, клиент конфликта не видит", async () => {

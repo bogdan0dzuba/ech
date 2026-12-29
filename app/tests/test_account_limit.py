@@ -2,6 +2,7 @@
 import importlib
 import logging
 import threading
+import time
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from echo_api import (
     database,
     metrika_collect,
     pagespeed_collect,
+    repo_reach,
     token_health,
     webmaster_collect,
 )
@@ -85,8 +87,8 @@ def passing(clock, metrika, ids, accounts=ONE, reports=2, seconds=8 * 3600, only
         clock.sleep(1)
         counts["google"] += 1
         try:
-            for _ in range(reports):
-                api._metrika_read(str(accounts.get(client_id, client_id)), REPORT)
+            for n in range(reports):
+                api._metrika_read(str(accounts.get(client_id, client_id)), REPORT + str(n))
         except ApiError as e:
             counts[e.code] += 1
             return
@@ -193,14 +195,111 @@ def test_client_too_big_for_one_window_does_not_stop_the_others(clock):
     def collect(client_id):
         tried.append(client_id)
         try:
-            for _ in range(9 if client_id == 1 else 1):
-                api._metrika_read("a", REPORT)
+            for n in range(9 if client_id == 1 else 1):
+                api._metrika_read("a", REPORT + str(n))
         except ApiError:
             return
         counts["ok"] += 1
 
     each_client([1, 2, 3], clock.at + 8 * 3600, counts, collect, log, "упал", yandex=(None, api))
     assert tried == [1, 1, 2, 3] and counts["ok"] == 2 and counts["account_limit"] == 1
+
+
+def test_repeat_asks_only_for_what_is_missing(clock):
+    """Полученное до отказа повтор не спрашивает: предел тратится на недостающее. Чужому клиенту ответы не отдаются."""
+    limits, asked = al.AccountLimits(ONE), []
+    metrika = Metrika(clock)
+    api = al.AccountApi(limits, request=lambda m, url, h, body=None: asked.append((api.client_id, url)) or metrika(
+        m, url, h))
+    counts = Counter()
+
+    def collect(client_id):
+        for n in range(3):
+            try:
+                api._metrika_read("a", REPORT + str(n))
+            except ApiError as e:
+                counts[e.code] += 1
+                return
+        counts["ok"] += 1
+
+    each_client([1, 2], clock.at + 3600, counts, collect, log, "упал", yandex=(None, api))
+    assert asked == [(1, REPORT + "0"), (1, REPORT + "1"), (1, REPORT + "2"), (2, REPORT + "0"), (2, REPORT + "1"),
+                     (2, REPORT + "1"), (2, REPORT + "2")]
+    assert counts["ok"] == 2 and not counts["rate_limited"]
+    api.begin(2)  # следующий проход читает заново
+    clock.sleep(301)
+    api._metrika_read("a", REPORT + "0")
+    assert len(asked) == 8
+
+
+def test_new_refusal_on_the_repeat_does_not_spoil_recorded_numbers(db, gw, monkeypatch):
+    """Настоящий сборщик: итоги записаны, отказ на разрезах; на повторе Метрика отказывает уже во всем. Итоги клиента
+    остаются удачными, а не превращаются в сбой."""
+    world, stats = World(), []
+    cid = make_client(db, 1, "TOKEN-1", 101)
+    world.add(101, "TOKEN-1", visits=5)
+
+    def request(method, url, headers, body=None):
+        if url.startswith(METRIKA_STAT):
+            stats.append(url)
+            if len(stats) > 2:  # итог и итог без роботов прошли
+                raise ApiError("rate_limited", None)
+        return world.request(method, url, headers, body)
+
+    monkeypatch.setattr(collect_run, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: None))
+    monkeypatch.setattr(al, "PAUSE", 0.01)
+    counts = metrika_collect.run(session_factory(), gw, al.AccountApi(al.AccountLimits(), request=request))
+    state = row(db, cid)
+    assert (state.status, state.error, state.data["visits"]) == ("ok", None, 5)
+    assert counts["sources_rate_limited"] == 1 and counts["account_limit"] == 1 and not counts["rate_limited"]
+    assert len(set(stats)) == len(stats) - 1  # второй раз спросили только то, в чем отказали
+
+
+def twice(clock, first, second, seconds=3600, ids=(1,)):
+    """Клиент 1 получает отказ Метрики на первой попытке; исходы попыток first и second."""
+    limits, counts, tries = al.AccountLimits(ONE), Counter(), []
+    api = al.AccountApi(limits, request=Metrika(clock, day=0))
+
+    def collect(client_id):
+        tries.append(client_id)
+        if client_id != 1:
+            clock.sleep(1000)
+            counts["ok"] += 1
+            return
+        counts.update(first if tries.count(1) == 1 else second)
+        if tries.count(1) == 1:
+            with pytest.raises(ApiError):
+                api._metrika_read("a", REPORT)
+
+    each_client(list(ids), clock.at + seconds, counts, collect, log, "упал", yandex=(None, api))
+    del counts["account_wait_seconds"]
+    return counts, tries
+
+
+def test_repeat_keeps_our_error_and_counts_a_source_once(clock):
+    """Повтор читает только недостающее: сбой другого источника не исчезает из итога, удача не считается дважды."""
+    counts, tries = twice(clock, {"error": 20, "google_ok": 2, "ok": 2, "days": 3, "error_rate_limited": 1},
+                          {"google_last_failed": 1, "ok": 3, "days": 1})
+    assert tries == [1, 1] and counts == Counter(error=20, google_ok=2, ok=3, days=3, google_last_failed=1)
+    assert ac.failed(counts)
+
+
+def test_client_waiting_for_the_repeat_is_counted_once_at_the_deadline(clock):
+    """Срок вышел, пока клиент ждал паузу: он уже в итоге и недобором (это код сбоя) не становится."""
+    counts, tries = twice(clock, {"rate_limited": 1}, {}, seconds=900, ids=(1, 9, 10))
+    assert tries == [1, 9] and counts == Counter(rate_limited=1, account_limit=1, ok=1, not_collected=1)
+
+
+def test_spent_account_does_not_hide_other_sources_left_unread(clock):
+    """Срок вышел у сборщика, где Метрика не единственный источник: нетронутые клиенты это недобор, хоть аккаунт и
+    исчерпан."""
+    limits = al.AccountLimits(ONE)
+    limits.refused(1, 86400)
+    for only_metrika, left in ((False, Counter(not_collected=3)), (True, Counter(account_limit=2, not_collected=1))):
+        counts = Counter()
+        each_client([1, 2, 9], clock.at - 1, counts, None, log, "упал",
+                    yandex=(None, al.AccountApi(limits, request=None)), only_metrika=only_metrika)
+        assert counts == left
 
 
 def test_accounts_are_read_from_active_yandex_connections(db):
@@ -235,6 +334,7 @@ def test_metrika_run_keeps_the_queue_of_a_spent_account(db, gw):
 
 
 @pytest.mark.parametrize("source,error,again", [("metrika", "rate_limited", True), ("metrika", "unavailable", False),
+                                                ("metrika", "error", True), ("google_search", "error", True),
                                                 ("google_search", "rate_limited", False)])
 def test_refused_period_is_read_again_after_the_pause_not_in_six_hours(source, error, again):
     at = datetime(2026, 12, 29, 9, tzinfo=UTC)
@@ -251,6 +351,7 @@ def test_team_hears_once_that_the_account_is_spent(monkeypatch):
     sent = _patch_entry(monkeypatch)
     limits = al.AccountLimits({n: "agency" for n in range(7)})
     monkeypatch.setattr(al.AccountLimits, "load", lambda factory: limits)
+    monkeypatch.setattr(token_health, "wait_db", lambda factory, stop_at: False)
     seen = []
 
     def run(factory, yandex=None, *a, **k):
@@ -300,6 +401,19 @@ def test_client_caught_by_a_database_restart_is_taken_again(db, swallowed):
     assert tried == [1, 2, 2, 3] and counts == Counter(ok=3)
 
 
+def test_deadline_before_the_repeat_keeps_the_failure(db):
+    """База оборвалась на клиенте, и тут же вышел срок: сбой остается в итоге, предел аккаунта ни при чем."""
+    factory, counts, stop_at = session_factory(), Counter(), time.monotonic() + 1
+
+    def collect(client_id):
+        time.sleep(1.1)
+        with factory() as session:
+            kill_own(session)
+
+    each_client([1, 2], stop_at, counts, collect, log, "упал", factory=factory)
+    assert counts == Counter(client_failed=1, not_collected=1)
+
+
 def test_client_that_always_breaks_the_connection_is_repeated_once(db):
     factory, tried, counts = session_factory(), [], Counter()
 
@@ -310,6 +424,24 @@ def test_client_that_always_breaks_the_connection_is_repeated_once(db):
 
     each_client([1, 2], float("inf"), counts, collect, log, "упал (%(error)s)", factory=factory)
     assert tried == [1, 1, 2, 2] and counts == Counter(client_failed=2)
+
+
+def test_message_to_people_is_not_repeated(db, monkeypatch):
+    """Проверка репозитория пишет команде: после обрыва базы клиент не берется еще раз, иначе сообщений было бы два."""
+    factory, tried = session_factory(), []
+
+    def collect(client_id):
+        tried.append(client_id)
+        with factory() as session:
+            kill_own(session)
+
+    counts = Counter()
+    each_client([1, 2], float("inf"), counts, collect, log, "упал", factory=factory, repeat=False)
+    assert tried == [1, 2] and counts == Counter(client_failed=2)
+    got = []
+    monkeypatch.setattr(repo_reach, "each_client", lambda *a, **k: got.append(k))
+    repo_reach.run_all(float("inf"))
+    assert got[0]["repeat"] is False and got[0]["factory"] is not None
 
 
 class Down:
@@ -426,6 +558,21 @@ def test_speed_and_lanes_wait_for_the_database_too(db, monkeypatch):
     end = token_health.time.monotonic() + 60
     assert not token_health._lane([lambda until: waited.append("step")], [], end, lambda: "factory")
     assert waited == [("factory", end), "step"]  # не дождались: шаг идет и сам сообщает о сбое
+
+
+def test_accounts_and_token_checks_wait_for_the_database(db, monkeypatch):
+    """База перезапускается в самом начале запуска: номера аккаунтов все равно прочитаны, подключения проверены."""
+    client = make_client(db, 1, "TOKEN-1", 101)
+    db.query(Connection).filter(Connection.client_id == client).update({"provider_uid": "agency"})
+    db.commit()
+    events = []
+    monkeypatch.setattr(token_health, "wait_db", lambda factory, stop_at: events.append("wait"))
+    token_health._load_limits(session_factory)
+    assert events == ["wait"] and token_health._limits._accounts == {client: "agency"}
+    monkeypatch.setattr(token_health, "check_one", lambda *a: events.append("check") or token_health.Result("ok"))
+    token_health._run(session_factory(), token_health.YANDEX, None, None, None, token_health.time.monotonic() + 60)
+    assert events == ["wait", "wait", "check"]
+    monkeypatch.setattr(token_health, "_limits", al.AccountLimits())
 
 
 def test_client_that_failed_after_all_is_reported():

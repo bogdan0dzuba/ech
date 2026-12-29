@@ -390,10 +390,11 @@ _DUE_FIELDS = ("error", "status", "subject", "attempted_at", "fetched_at", "page
 
 def due(row, subject: str, pages: list, at: datetime) -> bool:
     """Пора ли читать неделю: снимка нет, сменились счетчик или набор статей, или группа показателей не прочитана из-за
-    временного отказа (в пределах RETRY_DAYS). После недавней попытки (MIN_GAP) не читаем."""
+    временного отказа (в пределах RETRY_DAYS). После недавней попытки (MIN_GAP) не читаем, кроме двух случаев: наша
+    ошибка (сервис ни при чем) и предел Метрики (его паузу ведет очередь сборщика)."""
     if row is None or row.subject != subject[:300]:
         return True  # другой счетчик читается сразу: прежние недели к нему не относятся
-    if at - row.attempted_at < MIN_GAP and row.error != "rate_limited":  # паузу по пределу ведет очередь сборщика
+    if at - row.attempted_at < MIN_GAP and row.error not in ("error", "rate_limited"):
         return False
     if row.fetched_at is None:
         return True

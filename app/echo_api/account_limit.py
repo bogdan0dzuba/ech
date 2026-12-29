@@ -71,16 +71,25 @@ class AccountLimits:
 
 
 class AccountApi(YandexApi):
-    """YandexApi одного сборщика. begin(client_id) перед каждым клиентом; limited: клиент получил отказ по пределу."""
+    """YandexApi одного сборщика. begin(client_id) перед каждым клиентом; limited: клиент получил отказ по пределу.
+    keep(): клиент будет взят еще раз, и полученные ответы Метрики повтор получит отсюда. Так повтор тратит предел
+    только на недостающее, а новый отказ не портит то, что уже записано."""
 
     def __init__(self, limits: AccountLimits, **kwargs):
         super().__init__(**kwargs)
         self.limits, self.client_id, self.limited = limits, None, False
+        self._got: dict = {}  # адрес -> ответ, у нынешнего клиента
+        self._kept: dict = {}  # клиент -> его ответы до повтора
 
     def begin(self, client_id) -> None:
-        self.client_id, self.limited = client_id, False
+        self.client_id, self.limited, self._got = client_id, False, self._kept.pop(client_id, {})
+
+    def keep(self) -> None:
+        self._kept[self.client_id] = self._got
 
     def _metrika_read(self, token, url):
+        if url in self._got:
+            return self._got[url]
         left = self.limits.left(self.client_id)
         if left:
             self.limited = True
@@ -94,4 +103,5 @@ class AccountApi(YandexApi):
             raise
         if url.startswith(METRIKA_STAT):  # у счетчика и целей свой предел: их ответ не значит, что отчеты снова идут
             self.limits.answered(self.client_id)
+        self._got[url] = data
         return data

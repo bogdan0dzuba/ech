@@ -363,10 +363,11 @@ _DUE_FIELDS = ("status", "error", "subject", "attempted_at", "fetched_at", "day_
 
 
 def cooling(row, subject: str, at: datetime, source: str) -> bool:
-    """Недавний сбой того же объекта (MIN_GAP): не перечитываем. Отказ Метрики по пределу не в счет: его паузу ведет
-    очередь сборщика (account_limit)."""
+    """Недавний сбой того же объекта (MIN_GAP): не перечитываем. Не в счет наша ошибка (база перезапускалась: сервис ни
+    при чем) и отказ Метрики по пределу: его паузу ведет очередь сборщика (account_limit)."""
     return (row is not None and row.status == "error" and row.subject == subject[:300]
-            and at - row.attempted_at < MIN_GAP and not (source == "metrika" and row.error == "rate_limited"))
+            and at - row.attempted_at < MIN_GAP and row.error != "error"
+            and not (source == "metrika" and row.error == "rate_limited"))
 
 
 def due(row, subject: str, pages: list, first: date, last: date, leads_set, at: datetime,

@@ -2,6 +2,7 @@
 
 Новый сборщик берет их отсюда, а не заводит свою копию. Предел времени одного клиента: collect_budget.
 """
+import re
 import time
 from collections import Counter
 from contextlib import contextmanager
@@ -49,7 +50,7 @@ def day_turn(ids: list, day: int) -> list:
 
 def wait_db(factory, stop_at: float) -> bool:
     """Дождаться базы. Истина: пришлось ждать. Не вернулась за DB_WAIT или до stop_at: ошибка базы, проход кончается,
-    а нетронутые клиенты остаются первыми на завтра."""
+    нетронутые клиенты идут в следующем запуске."""
     give_up, waited = min(stop_at, time.monotonic() + DB_WAIT), False
     while True:
         try:
@@ -63,8 +64,19 @@ def wait_db(factory, stop_at: float) -> bool:
             time.sleep(DB_POLL)
 
 
+def _add_first(counts: Counter, first: Counter, second: Counter, lost: bool) -> None:
+    """Дополнить итог повтора исходами первой попытки. Повтор читает только недостающее, поэтому удачи и наши ошибки
+    первой попытки остаются в итоге; исход, прочитанный оба раза, считается один раз. Уходит то, ради чего повторяли:
+    отказ по пределу, а при потере базы (lost) и сбои, которые она вызвала (их сборщики перечитывают)."""
+    for key, n in first.items():
+        if "rate_limited" in key or lost and re.search("error|failed", key):
+            continue
+        if n > second[key]:
+            counts[key] += n - second[key]
+
+
 def each_client(ids: list, stop_at: float, counts: Counter, collect, log, failed: str, no_key: str | None = None,
-                yandex=None, *, factory=None, only_metrika: bool = False) -> None:
+                yandex=None, *, factory=None, only_metrika: bool = False, repeat: bool = True) -> None:
     """collect(client_id) по очереди; свои итоги collect складывает в counts сам.
 
     stop_at: после этого момента time.monotonic() новых клиентов не начинаем, остаток в not_collected. Сбой одного
@@ -74,17 +86,18 @@ def each_client(ids: list, stop_at: float, counts: Counter, collect, log, failed
     yandex: пара (gateway, api); токены клиента в api забываются после каждого клиента.
 
     factory: проход переживает перезапуск базы. Перед каждым клиентом база проверяется (wait_db), а клиент, на котором
-    она пропала, берется еще раз.
+    она пропала, берется еще раз. repeat=False: не берется (сборщик пишет людям, повтор прислал бы второе сообщение).
 
     Предел Метрики на аккаунт (api это account_limit.AccountApi, Issue #1777). Клиенты аккаунта на паузе ждут, очередь
     идет дальше по остальным; получивший отказ берется еще раз после паузы. Когда ждать нечего (аккаунт исчерпан или
     пауза дольше срока), only_metrika=True оставляет клиентов нетронутыми на завтра, иначе collect идет без запросов к
     Метрике: остальные источники клиента от нее не зависят. В итоге account_limit (сколько клиентов без чисел Метрики
-    из-за предела) и account_wait_seconds. Повтор у клиента один на проход, исходы первой попытки он заменяет."""
+    из-за предела) и account_wait_seconds. Повтор у клиента один на проход (исходы складывает _add_first); уже
+    полученные ответы Метрики повтор берет из памяти api и второй раз не спрашивает."""
     api: Any = yandex[1] if yandex is not None else None
     limits: AccountLimits | None = getattr(api, "limits", None)
     left = list(ids)
-    first_try: dict[Any, Counter] = {}  # клиент -> исходы первой попытки, он взят повторно
+    first_try: dict[Any, tuple[Counter, bool]] = {}  # ждет повтора: исходы первой попытки, терялась ли в ней база
 
     def hopeless(wait: float) -> bool:
         return wait == SPENT or time.monotonic() + wait > stop_at
@@ -101,26 +114,36 @@ def each_client(ids: list, stop_at: float, counts: Counter, collect, log, failed
             waits.append(wait)
         return None, min(waits)
 
+    def leave() -> None:
+        """Остаток очереди в итог. Ждавший повтора уже в нем: добавляется только, что чисел Метрики он не дождался."""
+        for client_id in left:
+            if client_id in first_try:
+                if not first_try[client_id][1]:
+                    counts["account_limit"] += 1
+            elif only_metrika and limits is not None and limits.left(client_id) == SPENT:
+                counts["account_limit"] += 1
+            else:
+                counts["not_collected"] += 1
+
     while left:
         if time.monotonic() > stop_at:
-            counts["not_collected"] += len(left)
+            leave()
             break
         if factory is not None:
             wait_db(factory, stop_at)
         place, wait = turn()
         if place is None:
             if limits is not None and hopeless(wait):  # до срока никого не дождаться
-                spent = sum(limits.left(c) == SPENT for c in left)
-                counts.update({k: n for k, n in (("account_limit", spent), ("not_collected", len(left) - spent)) if n})
+                leave()
                 break
             nap = min(wait, LIMIT_POLL)
             counts["account_wait_seconds"] += round(nap)
             time.sleep(nap)
             continue
         client_id = left.pop(place)
-        repeated = client_id in first_try
-        if repeated:
-            counts -= first_try[client_id]
+        first, first_lost = first_try.pop(client_id, (None, False))
+        if first is not None:
+            counts -= first
         before = counts.copy()
         database.lost_connection()  # потеря до этого клиента к нему не относится
         if limits is not None:
@@ -138,14 +161,20 @@ def each_client(ids: list, stop_at: float, counts: Counter, collect, log, failed
         finally:
             if api is not None:
                 getattr(api, "forget_tokens", lambda: None)()
-        again = factory is not None and database.lost_connection()
-        if limits is not None and api.limited:
-            again = again or not hopeless(limits.left(client_id))
-            if repeated or not again:
-                counts["account_limit"] += 1
-        if again and not repeated:
-            first_try[client_id] = counts - before
+        lost = factory is not None and database.lost_connection()
+        limited = limits is not None and api.limited
+        later = limits is not None and api.limited and not hopeless(limits.left(client_id))
+        again = repeat and first is None and (lost or later)
+        if again:
+            first_try[client_id] = counts - before, lost
             left.insert(0, client_id)
+            if limits is not None:
+                api.keep()
+            continue
+        if limited:
+            counts["account_limit"] += 1
+        if first is not None:
+            _add_first(counts, first, counts - before, first_lost)
 
 
 def client_token(factory, client_id, provider: str, gateway, tokens: dict, budget, fresh: bool = False) -> str:

@@ -269,5 +269,5 @@ def run_all(deadline: float, deps: Deps | None = None, notify=alerts.send) -> Co
         counts[run_one(client_id, deps, notify)] += 1
 
     each_client(ids, deadline, counts, one, log, "проверка пути правок клиента %(client)s упала: %(error)s",
-                factory=deps.factory())
+                factory=deps.factory(), repeat=False)
     return counts

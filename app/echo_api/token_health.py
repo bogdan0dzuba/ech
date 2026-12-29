@@ -59,7 +59,7 @@ from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.account_limit import AccountApi, AccountLimits
 from echo_api.collect_budget import CLIENT_LIMIT
-from echo_api.collect_run import wait_db
+from echo_api.collect_run import DB_WAIT, wait_db
 from echo_api.models import Connection, now
 
 REFRESH_AHEAD = 30 * 86400  # секунд до конца срока: плановое обновление и оповещение нам, если не продлилось
@@ -427,6 +427,7 @@ def _run(factory, svc: Service, gateway, api, notify, deadline) -> Counter:
         if time.monotonic() > deadline:
             counts["not_checked"] = len(ids) - n
             break
+        wait_db(factory, deadline)
         with factory() as db:
             try:
                 result = check_one(db, conn_id, gateway, api)
@@ -706,6 +707,7 @@ def _metrika_api() -> AccountApi:
 def _load_limits(session_factory) -> None:
     global _limits
     try:
+        wait_db(session_factory(), time.monotonic() + DB_WAIT)
         _limits = AccountLimits.load(session_factory())
     except Exception as e:  # noqa: BLE001 - без номеров аккаунтов пауза остается у каждого клиента своя
         log.error("Аккаунты Метрики не прочитаны: %s", type(e).__name__)
@@ -714,8 +716,9 @@ def _load_limits(session_factory) -> None:
 
 def _tell_spent() -> None:
     accounts, clients = _limits.spent()
+    _line("итог аккаунтов Метрики: " + ("spent=%d, clients=%d" % (accounts, clients) if accounts
+                                       else "исчерпанных нет"))
     if accounts:
-        _line("итог аккаунтов Метрики: spent=%d, clients=%d" % (accounts, clients))
         alerts.send("Echo AI, Метрика перестала отдавать отчеты: исчерпан предел запросов на один аккаунт Яндекса. "
                     "Аккаунтов: %d, клиентов на них: %d. Часть чисел придет в следующий запуск, прежние остаются со "
                     "своей датой. Если повторяется, подключите часть клиентов другим аккаунтом." % (accounts, clients))

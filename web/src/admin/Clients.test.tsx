@@ -2,6 +2,7 @@ import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
+import { normalizeAiPlaces } from "../api/aiInsights";
 import { ApiProvider } from "../api/context";
 import { normalizeAdminClients, normalizeClientCard } from "../api/client";
 import { onProjectChanged } from "../api/events";
@@ -1262,6 +1263,20 @@ describe("Клиенты: действия в карточке", () => {
     openCard(row({ site_url: null }), { me });
     expect(await screen.findByText("Войти как поддержка")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Открыть кабинет" })).toBeNull();
+  });
+
+  it("«Где появиться»: без адреса сайта кнопки нет; проект назван адресом: в письме автору сайт не повторяется", async () => {
+    const answer = normalizeAiPlaces({ panel_version: null, runs: [], ok_answers: 0, by_class: { own: { answers: 0 } }, domains: [], total_domains: 0 }, { items: [], competitors_listed: 0 }, null);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { unmount } = openCard(row({ site_url: null }));
+    await screen.findByRole("button", { name: /^Метка и архив/ });
+    expect(screen.queryByRole("button", { name: /^Где появиться/ })).toBeNull();
+    unmount();
+    openCard(row({ name: "lotos.ru", site_url: "https://lotos.ru" }), { getAiPlaces: vi.fn().mockResolvedValue(answer) });
+    fireEvent.click(await screen.findByRole("button", { name: /^Где появиться/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Скопировать письмо автору" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Наш сайт lotos.ru")));
   });
 
   it("ссылка из оповещения о поиске открывает страницы этого сайта в кабинете один раз; чужой или закрытый кабинет: остается карточка", async () => {

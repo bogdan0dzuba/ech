@@ -12,7 +12,7 @@
 
 ## 2. Четыре наблюдения
 
-Админка, раздел «clients», только чтение, `Cache-Control: no-store`: `GET /api/admin/clients/{id}/ai-insights/{gaps|sources|order|compare}`; параметры `mode` (`live|fake`), `days`; у `compare` еще `system`, `kind` (`search|model`), `days` (по умолчанию 30). Клиентских маршрутов нет.
+Админка, раздел «clients», только чтение, `Cache-Control: no-store`: `GET /api/admin/clients/{id}/ai-insights/{gaps|sources|order|compare}`; параметры `mode` (`live|fake`), `days`; у `compare` еще `system`, `kind` (`search|model`), `days` (по умолчанию 30). Клиентских маршрутов нет. Рядом маршрут `services` без параметров: услуги клиента, их страницы и цены на его сайте, к замерам не относится (docs/ADMIN.md, 2д).
 
 | Что | Правило | Что в выдаче |
 |---|---|---|

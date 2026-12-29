@@ -252,12 +252,29 @@ def test_page_names_the_project_and_masks_the_account(web, staff, phone, db):
     person(db, display_name="Иван Петров", yandex_email="petrov-i@ya.ru")
     for same in ("Ivan_Petrov", login.upper(), "почта ivan@old.ru", "иван петров", "Petrov.I"):
         assert named(same) == {"staff": False, "project": None, "hint": hint}, same
+    person(db, disabled_at=now())  # отключенного не называем, но и его адрес названием проекта не выдаем
+    for same in ("ivan.petrov", login, "Иван Петров"):
+        assert named(same) == {"staff": False, "project": None, "hint": None}, same
+
+
+@pytest.mark.parametrize("issuer_is_staff", [True, False])
+def test_page_looks_at_the_one_who_issued_the_link(web, staff, phone, db, issuer_is_staff):
+    """В проекте и сотрудник, и клиент: страница говорит о том, кто выпустил ссылку."""
+    token = issue(web, staff)
+    person(db, platform_role="admin" if issuer_is_staff else "client")
+    other = AppUser(email="other@mail.ru", display_name="Другой",
+                    platform_role="client" if issuer_is_staff else "admin")
+    db.add(other)
+    db.flush()
+    db.add(Membership(user_id=other.id, client_id=cid(staff), role="member"))
+    db.commit()
+    assert seen(phone, token)["asker"]["staff"] is issuer_is_staff
 
 
 def test_page_survives_an_asker_who_is_gone(web, staff, phone, db):
     token = issue(web, staff)
     change(db, update(invites._inv).values(created_by=None))
-    assert seen(phone, token)["asker"] == {"staff": False, "project": HOST, "hint": None}
+    assert seen(phone, token)["asker"] == {"staff": False, "project": None, "hint": None}
 
 
 # ---- ссылка ---------------------------------------------------------------------------------------------------------

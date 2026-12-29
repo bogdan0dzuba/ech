@@ -1,4 +1,4 @@
-import type { HomeResults, PackageView, PublishConnection, PublishingState } from "../../api/types";
+import type { HomeResults, PackageView, PublishConnection, PublishingState, StrategyState } from "../../api/types";
 import { fmtDate, plural } from "../../ui/kit";
 import { NUMBERS_WAIT_NOTE, RELEASE_STOP_NOTE } from "../../ui/status";
 import { atLeast, hasUnnamed } from "../../unnamed";
@@ -169,6 +169,27 @@ export function nextFact(planned: HomeResults["planned"] | null, today: string, 
     return { id: "next", label, value: first.after <= today ? "В ближайшее время" : ddmm(first.after), note: held ? join(`${first.title}.`, RELEASE_STOP_NOTE[held], caveat) : caveat ? `${first.title}. ${caveat}` : first.title };
   }
   return { id: "next", label, value: "Дата пока не назначена", muted: true, note: join(`В очереди ${arts(planned.queue_total)}: готовим к выходу или ждем слияния на сайте.`, caveat) };
+}
+
+/**
+ * День первой статьи для «Обзора», пока не вышла ни одна: из очереди выпуска, а без нее из согласованного плана тем.
+ * Только будущий день и только когда расписанию можно верить: выпуск не стоит, ничего не просрочено и не ждет клиента,
+ * план не устарел по брифу или адресу (по такому не пишут, strategy_service.approved_plan). Иначе null.
+ */
+export function firstArticleDay(planned: HomeResults["planned"] | null, state: Pick<StrategyState, "strategy" | "stale"> | null, today: string, stop: Stop | null): string | null {
+  if (stop || !planned || !planned.package) return null;
+  if (planned.queue.some((q) => q.stopped || q.waits_numbers || q.state === "awaiting_merge")) return null;
+  // ближайший день, только если он еще впереди: прошедший или сегодняшний не заменяем следующим, чтобы не прятать задержку
+  const soonest = (days: (string | null)[]) => {
+    const first = days.filter((d): d is string => Boolean(d)).sort()[0];
+    return first && first > today ? ddmm(first) : null;
+  };
+  if (planned.queue_total > 0) return soonest(planned.queue.filter((q) => q.state === "scheduled").map((q) => q.after));
+  const view = state?.strategy?.approved ? state.strategy.plan : null;
+  if (!view || view.schedule.basis !== "approved" || state!.stale.some((x) => x === "brief_changed" || x === "site_changed")) return null;
+  const items = view.items.filter((i) => !["rejected", "withdrawn", "page_update"].includes(i.stage));
+  if (items.some((i) => i.late || i.needs_client)) return null;
+  return soonest(items.map((i) => i.date));
 }
 
 /** «Результат»: визиты из поиска через статьи за выбранный период; нет числа: причина в блоке результатов ниже. */

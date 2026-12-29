@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createMockApi } from "../api/mock";
-import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp, type Me, type MembershipRole } from "../api/types";
+import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp, type CompanyProfileState, type Me, type MembershipRole } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import CompanyProfileScreen, { canWriteCompany, CompanyStep } from "./CompanyProfile";
 
@@ -105,6 +105,7 @@ describe("«О компании»: экран и шаг мастера (реше
     const { confirms, patches, onNext } = setup("ready", { wizard: true });
     await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" });
     const list = screen.getByRole("list", { name: "Услуги и товары" });
+    await userEvent.click(within(list).getByRole("button", { name: "Изменить: Расчет воздухообмена" }));
     await userEvent.click(within(list).getByRole("button", { name: "Убрать: Расчет воздухообмена" }));
     await userEvent.click(screen.getByRole("button", { name: "Подтвердить и продолжить" }));
     const submit = await screen.findByRole("button", { name: "Подтвердить бриф для ИИ" }, SLOW);
@@ -118,6 +119,47 @@ describe("«О компании»: экран и шаг мастера (реше
     expect(confirms[0].seen).toContain("company");
     expect(confirms[0].seen).toContain("q_goal");
     expect(confirms[0].seen).not.toContain("topic");
+  });
+
+  it("строка списка короткая: порядок, «убрать», пометка и «Откуда» раскрываются по «Изменить»", async () => {
+    setup("ready", { wizard: true });
+    await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" });
+    const rows = within(screen.getByRole("list", { name: "Услуги и товары" }));
+    expect(rows.queryByRole("button", { name: /^(Убрать|Выше|Ниже)/ })).toBeNull();
+    expect(rows.queryByRole("button", { name: "Откуда" })).toBeNull();
+    const more = rows.getByRole("button", { name: "Изменить: Расчет воздухообмена" });
+    await userEvent.click(more);
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(rows.getAllByRole("button", { name: /^(Убрать|Выше|Ниже)/ })).toHaveLength(3);
+    expect(rows.getByRole("button", { name: "Откуда" })).toBeTruthy();
+    expect(rows.getByText("Предложено системой")).toBeTruthy();
+  });
+
+  it("догадку системы видно в свернутой строке", async () => {
+    setup("ready", { wizard: true });
+    await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" });
+    const row = screen.getByRole("button", { name: "Изменить: Расчет воздухообмена" }).closest("li")!;
+    expect(within(row).getByText("предложено")).toBeTruthy();
+  });
+
+  it("длинный набор регионов свернут; отмеченный не пропадает после снятия отметки", async () => {
+    const towns = (last: boolean) => Array.from({ length: 9 }, (_, n) => ({ id: `t${n}`, label: `Город ${n + 1}`, preselected: last && n === 8 }));
+    const withTowns = (s: CompanyProfileState, last: boolean) => ({ ...s, questions: s.questions.map((q) => (q.id === "q_regions" ? { ...q, options: towns(last) } : q)) });
+    setup("ready", {
+      wizard: true,
+      wrap: (api) => ({
+        getCompanyProfile: async () => withTowns(await api.getCompanyProfile(), true),
+        patchCompanyDraft: async (version: number) => ({ version: version + 1, saved_at: "2026-12-29T10:00:00Z" }),
+      }),
+    });
+    const group = () => within(screen.getAllByRole("group", { name: "Какие регионы важнее всего?" }).at(-1)!);
+    await screen.findAllByRole("group", { name: "Какие регионы важнее всего?" }, SLOW);
+    expect(group().queryByRole("button", { name: "Город 7" })).toBeNull();
+    expect(group().getByRole("button", { name: "Еще 2" })).toBeTruthy();
+    await userEvent.click(group().getByRole("button", { name: "Город 9" }));
+    await waitFor(() => expect(group().getByRole("button", { name: "Город 9" }).getAttribute("aria-pressed")).toBe("false"), SLOW);
+    await userEvent.click(group().getByRole("button", { name: "Еще 2" }));
+    expect(group().getByRole("button", { name: "Город 7" })).toBeTruthy();
   });
 
   it("раскрытое «Дополнительно» входит в подтверждение", async () => {
@@ -151,7 +193,9 @@ describe("«О компании»: экран и шаг мастера (реше
     setup("ready", { wrap: () => ({ getBriefPublic: vi.fn().mockResolvedValue(waiting) }) });
     await userEvent.click(await screen.findByRole("button", { name: "Подтвердить изменения" }));
     await screen.findByRole("button", { name: "Перейти к брифу" }, SLOW);
-    await userEvent.click(within(screen.getByRole("list", { name: "Услуги и товары" })).getByRole("button", { name: "Убрать: Расчет воздухообмена" }));
+    const rows = within(screen.getByRole("list", { name: "Услуги и товары" }));
+    await userEvent.click(rows.getByRole("button", { name: "Изменить: Расчет воздухообмена" }));
+    await userEvent.click(rows.getByRole("button", { name: "Убрать: Расчет воздухообмена" }));
     await screen.findByText("Изменения сохранены", undefined, SLOW);
     expect(screen.queryByRole("button", { name: "Перейти к брифу" })).toBeNull();
   });
@@ -287,6 +331,7 @@ describe("«О компании»: экран и шаг мастера (реше
     const consent = screen.getByRole("button", { name: "Подтвердить бриф для ИИ" }) as HTMLButtonElement;
     expect(consent.disabled).toBe(false);
     const list = screen.getByRole("list", { name: "Услуги и товары" });
+    await userEvent.click(within(list).getByRole("button", { name: "Изменить: Расчет воздухообмена" }));
     await userEvent.click(within(list).getByRole("button", { name: "Убрать: Расчет воздухообмена" }));
     expect(screen.getByText("Есть несохраненные правки. Проверить бриф можно после сохранения.")).toBeTruthy();
     expect(consent.isConnected).toBe(true);

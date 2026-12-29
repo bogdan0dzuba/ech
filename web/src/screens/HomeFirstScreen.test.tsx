@@ -56,6 +56,8 @@ async function show(over: Record<string, unknown> = {}) {
 const more = () => document.querySelector('[data-testid="home-more"]') as HTMLElement;
 const outside = (el: Element) => !more().contains(el);
 
+const failed = { site: "https://ventprom.example", running: false, started_at: null, finished_at: null, plan: { status: "no_data", reason: "Сайт не ответил вовремя", items: [], coverage: [] }, outdated: false, retry_after: 0, waiting: false, retry_at: null };
+
 describe("Обзор: первый экран без раскрытия", () => {
   it("пауза выпуска видна сразу", async () => {
     await show({ getPublishing: vi.fn().mockResolvedValue({ paused: { by: "admin" } }) });
@@ -64,7 +66,6 @@ describe("Обзор: первый экран без раскрытия", () => 
     expect(outside(note)).toBe(true);
   });
 
-  const failed = { site: "https://ventprom.example", running: false, started_at: null, finished_at: null, plan: { status: "no_data", reason: "Сайт не ответил вовремя", items: [], coverage: [] }, outdated: false, retry_after: 0, waiting: false, retry_at: null };
   const siteLine = () => document.querySelector('[data-need-extra="site_check"]');
 
   it("сайт не открылся и сервер больше не повторит: причина и проверка в «Нужно от вас» (№1206, замечание 33)", async () => {
@@ -272,5 +273,38 @@ describe("Обзор: числа есть", () => {
     }));
     await show({ getMetricPeriods, getHomeResults: vi.fn().mockResolvedValue(emptyHomeResults("28")) });
     await waitFor(() => expect(more().contains(screen.getByRole("region", { name: "Сейчас на сайте" }))).toBe(true));
+  });
+});
+
+describe("Обзор: что будет дальше (Issue 1966)", () => {
+  const results = (queue: { title: string; state: "scheduled"; after: string }[]) => {
+    const r = emptyHomeResults("28");
+    return { ...r, today: "2026-12-29", planned: { ...r.planned, package: true, queue, queue_total: queue.length } };
+  };
+
+  it("ничего не вышло, дата есть: говорим, когда выйдет первая статья", async () => {
+    await show({ getHomeResults: vi.fn().mockResolvedValue(results([{ title: "а", state: "scheduled", after: "2027-01-05" }])) });
+    expect((await screen.findByTestId("first-article")).textContent).toBe("Первая статья выйдет 05.01, делать ничего не нужно.");
+  });
+
+  const dated = () => vi.fn().mockResolvedValue(results([{ title: "а", state: "scheduled", after: "2027-01-05" }]));
+  const review = { id: "r", title: "На согласовании", status: "in_review", auto_accept: false, publish_target: { ready: true } } as unknown as ArticleSummary;
+
+  it("даты нет: строки с датой нет", async () => {
+    await show({ getHomeResults: vi.fn().mockResolvedValue(results([])) });
+    expect(await screen.findByText("Опубликованных статей пока нет.")).toBeTruthy();
+    expect(screen.queryByTestId("first-article")).toBeNull();
+  });
+
+  it.each([
+    ["выпуск на паузе", { getPublishing: vi.fn().mockResolvedValue({ paused: { by: "admin" } }) }],
+    ["паузу проверить не удалось", { getPublishing: vi.fn().mockRejectedValue(new Error("нет связи")) }],
+    ["от клиента что-то нужно", { getSitePlan: vi.fn().mockResolvedValue(failed) }],
+    ["статья ждет решения другого человека", { listArticles: vi.fn().mockResolvedValue([review]), me: vi.fn().mockResolvedValue({ ...me, membership_role: "member" }) }],
+  ])("дата в очереди есть, но %s: строки с датой нет", async (_name, over) => {
+    await show({ getHomeResults: dated(), ...over });
+    expect(await screen.findByText("Опубликованных статей пока нет.")).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId("first-article")).toBeNull();
   });
 });

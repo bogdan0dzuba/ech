@@ -73,6 +73,7 @@ client-delete apply $CID $REQ $W|refuse
 client-delete apply-overdue $CID $REQ $W|refuse
 weekly-rebuild 1 2026-12-21 late_data $W|refuse
 ai-launch status - $W|refuse
+ai-launch stop-pictures - $W|allow
 content-input|refuse
 content-import $R|refuse
 content-import-ext $X $CT|refuse"

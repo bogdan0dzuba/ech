@@ -6,6 +6,7 @@ import type { BlogPlace, Engine } from "./api/types";
 import { ENGINE_LABEL, GUIDE } from "./guides";
 import { badgeOf, publishKind, serviceViews, type Extras, type ServiceId, type ServiceView } from "./connections";
 import { GOOGLE_PERMISSIONS_URL } from "./google";
+import { placeOf } from "./lastError";
 import type { Me } from "./api/types";
 
 export type TopicId =
@@ -443,7 +444,7 @@ export const TOPICS: readonly HelpTopic[] = [
       { q: "Код не подходит или устарел", a: "Нажмите «Получить новый код» и отправьте его боту сразу." },
       { q: "Написано, что бот не подключен", a: "Бот пока не работает у нас. Сводки не отправляются, мы сообщим, когда он заработает." },
       { q: "Нужны анонсы статей в вашем канале", a: "Это отдельное подключение: «Подключения», «Telegram-канал» или «Сообщество ВКонтакте». Текст анонса виден под статьей, там же его можно снять до отправки, а вышедший в Telegram опубликовать заново." },
-      { q: "Бот пишет, что группа занята другим сайтом", a: "Недельный отчет видят все участники группы, поэтому у каждого сайта своя группа. Создайте отдельную и получите новую ссылку: «Подключения», «Группа Telegram для отчета», «Подключить группу»." },
+      { q: "Бот пишет, что группа занята другим сайтом", a: "Недельный отчет видят все участники группы, поэтому у каждого сайта своя группа. Создайте отдельную и получите новую ссылку: «Подключения», «Группа Telegram для отчета», «Подключить группу» (или «Подключить другую группу»)." },
       { q: "Привязано максимальное число чатов", a: "Отвяжите ненужный чат, затем привяжите новый." },
     ],
     next: "Сводки приходят в привязанный чат, отвязать его можно в любой момент.",
@@ -584,8 +585,7 @@ export function buildHelpMessage(args: { me: Me; skipped: ReadonlySet<ServiceId>
   const site = me.site;
   const account = me.user.email ?? me.user.yandex_login ?? "не указан";
   // В сообщение идет только путь и шаг: остальные параметры адреса (возвраты со служб) нам не нужны.
-  const step = from ? new URLSearchParams(from.search).get("step") : null;
-  const where = from ? `${from.pathname}${step && /^[a-z]{1,20}$/.test(step) ? `?step=${step}` : ""}` : "страница помощи";
+  const where = from ? placeOf(from.pathname, from.search) : "страница помощи";
   const lines = [
     "Здравствуйте! Нужна помощь в кабинете Echo AI.",
     "",

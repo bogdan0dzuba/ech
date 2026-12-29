@@ -37,6 +37,8 @@ _BY_CODE = {
     ("publish_channel", "publish_error.engine_changed"): "Уточнить, на чем сделан сайт",
     ("publish_channel", "publish_developer_pending"): "Закончить подключение публикации у помощника",
     ("publish_channel", "publish_action_required.place_unknown"): "Выбрать, где выходят статьи",
+    ("publish_channel", "publish_action_required.format_confirm"): "Подтвердить формат статей",
+    ("publish_channel", "publish_action_required.format_article"): "Нужна одна статья на сайте клиента",
     ("publish_channel", "publish_team_pending.format_pending"): "Подтвердить формат статей",
     ("published", "paused_client"): "Снять паузу публикаций",
     ("published", "paused_admin"): "Снять паузу публикаций",

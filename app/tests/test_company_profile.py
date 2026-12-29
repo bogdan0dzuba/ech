@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, count, sign_in
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from test_company_draft import FACTS, fact
 from test_person_locks import act, meet
 from test_site_plan_api import FakeTools, expire, save_site
@@ -43,6 +43,7 @@ class ProfileTools(FakeTools):
         self.facts = copy.deepcopy(FACTS)
         self.paths = ["/", "/o-kompanii", "/uslugi", "/ceny", "/kontakty"]
         self.profile_calls, self.extract_error, self.script_site = 0, None, False
+        self.dropped = {"pii": 2, "injection": 0, "long": 1, "note": "текст сайта"}
 
     def crawl(self, result, profile=False):
         out = super().crawl(result)
@@ -55,7 +56,7 @@ class ProfileTools(FakeTools):
         if self.extract_error:
             raise self.extract_error
         assert [c["path"] for c in captures] == self.paths
-        return {"facts": copy.deepcopy(self.facts), "script_site": self.script_site, "dropped": {}}
+        return {"facts": copy.deepcopy(self.facts), "script_site": self.script_site, "dropped": self.dropped}
 
 
 @pytest.fixture
@@ -367,6 +368,20 @@ def test_unavailable_site_and_script_site(web, gw, db, tools, monkeypatch):
         assert {f["empty_text"] for f in get(web)["fields"] if not f["items"]} == {words}, status
 
 
+def test_answered_question_is_not_called_missing(web, gw, db, tools, monkeypatch):
+    """Проход 29.12: цель выбрали в «Нескольких вопросах», а у ее поля стояло «Не нашли на сайте»."""
+    sign_in(web)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + cid_of(web))
+    save_site(web)
+    words = lambda s: {f["id"]: f["empty_text"] for f in s["fields"]}  # noqa: E731
+    before = get(web)
+    assert words(before)["goal"] == words(before)["banned_words"] == "Не нашли на сайте"
+    assert patch(web, before["version"], [{"op": "choose", "field": "q_goal", "value": "leads"}]).status_code == 200
+    after = words(get(web))
+    assert after["goal"] == "Ответ дан ниже, в блоке «Несколько вопросов»"
+    assert after["banned_words"] == "Не нашли на сайте"
+
+
 def test_existing_client_start_then_exists(web, gw, db, tools, monkeypatch):
     sign_in(web)
     save_site(web)  # сайт сохранен до включения: запуска извлечения нет
@@ -424,6 +439,11 @@ def test_admin_sees_runs_and_facts(web, gw, db, tools, monkeypatch):
     body = r.json()
     assert body["enabled"] and body["admin"]["runs"][0]["status"] == "done"
     assert len(body["admin"]["facts"]) == 10 and "brief_public" in body["admin"]
+    assert body["admin"]["dropped"] == {"pii": 2, "injection": 0, "long": 1}  # только известные причины и числа
+    db.execute(update(CompanyProfileRun).values(dropped=None))  # запуск до миграции 0175: не считали
+    db.commit()
+    body = web.get("/api/admin/clients/%s/company-profile" % cid, headers=H).json()
+    assert "dropped" not in body["admin"]
     assert web.get("/api/admin/clients/%s/company-profile" % uuid.uuid4(), headers=H).status_code == 404
     assert petr.get("/api/admin/clients/%s/company-profile" % cid, headers=H).status_code in (401, 403)
 
@@ -862,3 +882,9 @@ def test_confirming_the_profile_and_joining_the_accounts(owner, db, tools):
     saved, joined = meet(db, lambda: confirm(owner, state["version"], state["version"]),
                          r"FROM company_profile_draft .*FOR UPDATE$", act(db, join))
     assert (saved.status_code, joined) == (200, cid), saved.text
+
+
+def test_dropped_keeps_only_known_reasons_and_counts():
+    assert cps._counts({"pii": 1, "long": "3", "injection": -1, "note": 5}) == {"pii": 1}
+    assert cps._counts(None) is None
+    assert cps._counts(["pii"]) is None

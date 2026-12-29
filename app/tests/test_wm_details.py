@@ -973,3 +973,11 @@ def test_snapshot_store_error_fails_the_run_and_names_itself_in_the_alert_c3(web
     assert wc.failed(counts) is True  # снимок перестал обновляться: это наш сбой, код выхода 1 и оповещение
     assert "подробности Вебмастера не записались" in token_health._numbers_problem(counts)
     assert wc.failed(Counter({"details_ok": 3})) is False
+
+
+def test_view_checked_and_unknown_state():
+    """Пустой список проблем не значит «проблем нет»: отдаются число проверенных и незнакомых состояний."""
+    rows = [{"code": c, "severity": "FATAL", "state": s}
+            for c, s in (("A", None), ("B", "ABSENT"), ("C", "PRESENT"), ("D", "UNDEFINED"))]
+    got = wd.problems_view({"problems": rows})
+    assert (got["checked"], got["unknown_state"]) == (2, 1) and [r["code"] for r in got["problems"]] == ["C", "D"]

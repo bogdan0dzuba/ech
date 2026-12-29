@@ -244,8 +244,14 @@ def build(db: Session, manifest: dict) -> dict:
             continue
         # Случайный slug заменяется читаемым ДО выдачи (решение 825), как в выгрузках админки: папка клиента в
         # ech-content и путь в журнале брифа берутся из slug, а после первой выдачи он уже не меняется.
-        if client_slug.auto_assign(db, client.id):
-            db.commit()
+        # Имя из манифеста занято: такая папка в ech-content может остаться без клиента на сервере. Коммит и без
+        # переименования: auto_assign блокирует строку клиента, а ветки с `continue` ниже ее не отпустили бы.
+        client_slug.auto_assign(db, client.id, taken=manifest.keys())
+        db.commit()
+        db.refresh(client)  # сессия не сбрасывает объекты на коммите, а имя мог сменить параллельный запрос
+        if client_slug.RANDOM_RE.fullmatch(client.slug) and client_slug.blocker(db, client) is None:
+            counts["blocked"] += 1  # имя не назначилось после просмотра: первая выдача закрепила бы c-xxxxxxxx
+            continue
         pages = gen.site_pages(db, client.id)
         if not pages:
             counts["no_pages"] += 1  # бриф за пределы России не уходит, пока темам не с чем сравнивать

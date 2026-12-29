@@ -15,7 +15,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SSH_BIN=${SSH_BIN:-ssh}
 CHECK_HEALTH=${CHECK_HEALTH:-$here/check-health.sh}
 CHECK_API=${CHECK_API:-$here/check-api.sh}
-STATUS_RETRIES=${STATUS_RETRIES:-6}
+# status ждет блокировку deploy-switch до 60 с, а переключение с возвратом держит ее до 8 минут (два перезапуска по 180 с и
+# два ожидания ответа API по 60 с): 8 попыток это около 9 минут
+STATUS_RETRIES=${STATUS_RETRIES:-8}
 STATUS_DELAY=${STATUS_DELAY:-10}
 SWITCH=/opt/echo/bin/deploy-switch
 read -r -a SSH_ARGS <<< "${SSH_OPTS:-}"
@@ -24,12 +26,13 @@ summary() { if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$*" >> "
 err() { echo "::error::$*"; summary "### Нужен человек: $*"; }
 remote() { "$SSH_BIN" "${SSH_ARGS[@]}" echo "$1"; }
 
-CUR=""; PRV=""
-read_status() {  # CUR и PRV из deploy-switch status; потеря связи повторяется, пустой ответ без current= не принимается
+CUR=""; PRV=""; RBK=""
+read_status() {  # CUR, PRV и RBK (откаченный релиз, если previous указывает на него; прежний deploy-switch строку не печатает) из deploy-switch status; потеря связи повторяется, пустой ответ без current= не принимается
   local i out
   for ((i = 1; i <= STATUS_RETRIES; i++)); do
     if out=$(remote "sudo -n $SWITCH status" 2>/dev/null) && grep -q '^current=' <<< "$out" && grep -q '^previous=' <<< "$out"; then
       CUR=$(sed -n 's/^current=//p' <<< "$out" | head -n 1); PRV=$(sed -n 's/^previous=//p' <<< "$out" | head -n 1)
+      RBK=$(sed -n 's/^rolledback=//p' <<< "$out" | head -n 1)
       return 0
     fi
     echo "состояние сервера не получено (попытка $i/$STATUS_RETRIES)"
@@ -102,6 +105,8 @@ manual_rollback() {
   local want=$PRV
   [[ -n "$want" ]] || { err "предыдущего релиза нет, откатывать некуда"; return 1; }
   [[ "$want" != "$CUR" ]] || { err "previous совпадает с текущим релизом $CUR, откатывать некуда"; return 1; }
+  # Повтор отката: previous это релиз, с которого уже ушли (Issue 630), второй откат вернул бы его
+  [[ "$want" != "$RBK" ]] || { err "с релиза $want уже ушли откатом, на сервере $CUR; повторный откат вернул бы откаченный код и не выполнен. Другая версия: revert-коммит в main и выкат его полным SHA"; return 1; }
   local before=$CUR rc=0
   remote "sudo -n $SWITCH rollback" || rc=$?
   read_status || { err "после отката нет связи с сервером: состояние неизвестно"; return 1; }
@@ -116,6 +121,20 @@ manual_rollback() {
   local what="сайт и API подтверждены версией"
   [[ "$req" == 1 ]] || what="сайт подтвержден версией, API не обязателен (не был включен)"
   summary "### Ручной откат: $before -> $CUR, $what"
+}
+
+# База при откате не возвращается (решение 21). Если откат прошел через миграцию, прежний код не знает новую ревизию: сайт, API
+# и таймеры работают (миграции только расширяющие), а команды echo-ctl с проверкой вершины отказывают (Issue 630, A12-05).
+# Здесь только предупреждение: иначе отказ импорта статей через час выглядит отдельной поломкой. Итог отката не меняет.
+schema_note() {
+  local st mig
+  remote 'test -x /opt/echo/bin/echo-ctl' || return 0
+  st=$(remote 'sudo -n /opt/echo/bin/echo-ctl status') || return 0
+  grep -q 'флаг-запуска=есть' <<< "$st" || return 0
+  mig=$(sed -n '/^== миграции/{n;p;q;}' <<< "$st")
+  [[ -n "$mig" && "$mig" != *'(head)'* ]] || return 0
+  echo "::warning::код на сервере не узнает ревизию базы: похоже, откат прошел через миграцию. Импорт статей и другие команды echo-ctl с проверкой миграций будут отказывать, пока не выкачен исправленный коммит. Базу назад не возвращать"
+  summary "### База новее кода: импорт статей и команды echo-ctl с проверкой миграций будут отказывать до выката исправленного коммита (ops/README.md). Базу назад не возвращать"
 }
 
 # Страницы echo-ai.tech (решение 895, часть 5а) идут из /opt/echo/site-live, а не из current: после любого исхода сверки
@@ -136,8 +155,8 @@ site_follow() {
 case "${1:-}" in
   after-failure)
     shift; rc=0; after_failure "$@" || rc=$?
-    (( rc == 2 )) || site_follow   # 2: неверные аргументы, к серверу не обращались
+    (( rc == 2 )) || { site_follow; schema_note; }   # 2: неверные аргументы, к серверу не обращались
     exit "$rc" ;;
-  manual-rollback) rc=0; manual_rollback || rc=$?; site_follow; exit "$rc" ;;
+  manual-rollback) rc=0; manual_rollback || rc=$?; site_follow; schema_note; exit "$rc" ;;
   *) echo "команды: after-failure <sha> <prev|none> <0|1> | manual-rollback" >&2; exit 2 ;;
 esac

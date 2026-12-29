@@ -9,7 +9,8 @@ mkdir -p "$T/releases" "$T/run" "$T/bin"
 sed -e "s#^ROOT=/opt/echo#ROOT=$T#" -e "s#^LOGDIR=/var/log/echo#LOGDIR=$T/log#" \
     -e "s#install -d -m 0750 -o root -g root#install -d -m 0750#" \
     -e "s#^LOCKDIR=.*#LOCKDIR=$T/run#" -e "s#install -d -m 0700 -o root -g root#install -d -m 0700#" \
-    -e "s#^SYSTEMCTL=.*#SYSTEMCTL=$T/systemctl#" -e "s#^RESTART_TIMEOUT=[0-9]*#RESTART_TIMEOUT=5#" "$here/deploy-switch" > "$T/ds"
+    -e "s#^SYSTEMCTL=.*#SYSTEMCTL=$T/systemctl#" -e "s#^RESTART_TIMEOUT=[0-9]*#RESTART_TIMEOUT=5#" \
+    -e "s#^API_FLAG=.*#API_FLAG=$T/no-api#" "$here/deploy-switch" > "$T/ds"
 chmod +x "$T/ds"
 cat > "$T/systemctl" <<STUB
 #!/usr/bin/env bash
@@ -61,7 +62,7 @@ for id in $A $B $C; do mkdir -p "$T/releases/$id/site"; echo "$id" > "$T/release
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 cur() { basename "$(readlink "$T/current" 2>/dev/null)" 2>/dev/null || true; }
 prev() { cat "$T/previous" 2>/dev/null || true; }
-reset() { rm -rf "$T/follow" "$T/follow-rc" "$T/summary" "$T/status-empty" "$T/misroute" "$T/ctl-down" "$T/current" "$T/previous" "$T/apiver" "$T/bad" "$T/health-bad" "$T/down" "$T/drop-after" "$T/ssh.log" "$T/log"; touch "$T/unit"; rm -f "$T/ctl"; }
+reset() { rm -rf "$T/rolled-back" "$T/follow" "$T/follow-rc" "$T/summary" "$T/status-empty" "$T/misroute" "$T/ctl-down" "$T/current" "$T/previous" "$T/apiver" "$T/bad" "$T/health-bad" "$T/down" "$T/drop-after" "$T/ssh.log" "$T/log"; touch "$T/unit"; rm -f "$T/ctl"; }
 sw() { "$T/ds" switch "$1" 2>/dev/null; }
 rec() {  # rec <аргументы deploy-recover.sh>: код выхода в $rc, вывод в $T/out
   rc=0
@@ -234,5 +235,22 @@ reset; rec after-failure zz none 0
 reset; sw "$A"; sw "$B"
 rec manual-rollback
 [[ $rc == 0 && "$(cat "$T/follow" 2>/dev/null)" == "follow $A" ]] || { cat "$T/out"; fail "19е: ручной откат без follow (rc=$rc)"; }
+
+# 20. повтор ручного отката (Re-run красного запуска, второе нажатие): откаченный релиз не возвращается (Issue 630)
+rm -f "$T/ssh.log"; rec manual-rollback
+[[ $rc == 1 && $(cur) == "$A" && $(rollbacks) == 0 ]] && grep -q "повторный откат вернул бы откаченный код" "$T/out" || { cat "$T/out"; fail "20: rc=$rc current=$(cur)"; }
+# 20б. автоматический откат, затем ручной: сбойный релиз не возвращается
+reset; sw "$A"; sw "$B"; echo "$B" > "$T/health-bad"; rec after-failure "$B" "$A" 1; [[ $rc == 0 ]] || fail "20б: rc=$rc"
+rec manual-rollback; [[ $rc == 1 && $(cur) == "$A" ]] || fail "20б: rc=$rc current=$(cur)"
+
+# 21. откат прошел через миграцию (Issue 630, A12-05): предупреждение, итог отката не меняется
+ctl() { printf 'флаг-запуска=есть\n== миграции (alembic current)\n%s\n' "$1" > "$T/ctl"; }
+note() { grep -q "База новее кода" "$T/summary" 2>/dev/null; }
+reset; sw "$A"; sw "$B"; echo "$B" > "$T/health-bad"; ctl "нет данных"
+rec after-failure "$B" "$A" 1; [[ $rc == 0 ]] && note && grep -q "::warning::код на сервере не узнает ревизию базы" "$T/out" || { cat "$T/out"; fail "21: rc=$rc"; }
+reset; sw "$A"; sw "$B"; ctl "нет данных"; rec manual-rollback; [[ $rc == 0 ]] && note || { cat "$T/out"; fail "21: ручной откат rc=$rc"; }
+# 21б. ревизия на вершине или API не включен: предупреждения нет
+reset; sw "$A"; sw "$B"; ctl "0168 (head)"; rec manual-rollback; [[ $rc == 0 ]] && ! note || fail "21б: rc=$rc"
+reset; sw "$A"; sw "$B"; rec manual-rollback; [[ $rc == 0 ]] && ! note || fail "21б: без echo-ctl rc=$rc"
 
 echo "deploy-recover: все проверки прошли"

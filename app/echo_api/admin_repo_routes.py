@@ -37,12 +37,10 @@ def _view(db: Session, cid) -> dict:
     body = repo_access.view(row, repo_access.state(db, cid), repo_access.consent_version(db, cid))
     body.pop("token_mask", None)
     body.pop("expires_at", None)
-    # предложение целиком, в том же виде, что ответ suggest: сотрудник берет его в форму (Issue #1020). Только пока
-    # формат не подтвержден; предложение, по которому клиент подтвердил сам, для неподходящего формата не годится
+    # предложение целиком, в том же виде, что ответ suggest: сотрудник берет его в форму (Issue #1020)
     seen, body["proposal"] = body.get("proposal"), None
-    prop, at = (row.format_proposal, row.format_proposed_at) if row is not None else (None, None)
-    if (row is not None and seen and prop and at and body["status"] == "no_format"
-            and (row.format_confirmed_at is None or at > row.format_confirmed_at)):
+    prop = repo_access.offered_proposal(row, body["status"])
+    if prop is not None and seen:
         body["proposal"] = {**{k: prop.get(k) for k in ("repo", "format", "warnings", "evidence")},
                             "proposed_at": seen["proposed_at"], "stale": seen["stale"]}
     return body

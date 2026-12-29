@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useId, useMemo, useRef, useState,
 import { useApi } from "../api/context";
 import { ApiRequestError, type CompanyChange, type CompanyField, type CompanyItem, type CompanyProfileState, type CompanyQuestion, type CompanySource, type Me, type MembershipRole } from "../api/types";
 import { useMe } from "../auth/session";
-import { analysisLine, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, hasSource, isListField, layout, markOf, newItemId, PRIORITY_TOP, seenFields, sensitiveLines, valueLimit } from "../companyForm";
+import { analysisLine, answerOf, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, hasSource, isListField, layout, markOf, newItemId, PRIORITY_TOP, seenFields, sensitiveLines, valueLimit } from "../companyForm";
 import { errorText } from "../errors";
 import { Section } from "../ui/Hint";
 import { Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
@@ -485,10 +485,11 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   const [extraOpen, setExtraOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const confirming = useRef(false);
-  const [outcome, setOutcome] = useState<{ tone: "info" | "warn" | "crit"; text: string } | null>(null);
+  const [outcome, setOutcome] = useState<{ tone: "info" | "warn" | "crit"; text: string; saved?: "last" | "more" } | null>(null);
   const [changed, setChanged] = useState<{ field: string; brief_value: string; draft_value: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
+  const [briefWaits, setBriefWaits] = useState(false);
   const [review, setReview] = useState(false);
   const [approving, setApproving] = useState(false);
   const [showChanges, setShowChanges] = useState(false);
@@ -533,7 +534,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
         else setOutcome({ tone: "warn", text: "Появились новые правки. Проверьте их перед продолжением." });
         return;
       }
-      setOutcome({ tone: left ? "warn" : "info", text: left ? `Подтверждено. ${left}.` : "Сведения о компании подтверждены. Проверьте текст для ИИ-автора и подтвердите его отдельно." });
+      setOutcome({ tone: left ? "warn" : "info", text: left ? `Подтверждено. ${left}.` : "Сведения о компании подтверждены.", saved: res.result.left.length ? "more" : "last" });
     } else if (res.kind === "conflict") setOutcome({ tone: "warn", text: "С сайта пришли новые сведения: проверьте. Новое отмечено словом «Новое», затем подтвердите еще раз." });
     else if (res.kind === "field_changed") setChanged(res);
     else setOutcome({ tone: "crit", text: res.text });
@@ -554,6 +555,24 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
       setBusy(false);
     }
   }
+
+  function toBrief() {
+    const el = document.getElementById("company-brief");
+    el?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+    el?.focus({ preventScroll: true });
+  }
+
+  // правка после подтверждения: прежний итог и зов к брифу относились не к ней
+  useEffect(() => {
+    if (dirtyNow) setOutcome((o) => (o?.saved ? null : o));
+  }, [dirtyNow]);
+
+  // «Начали проверку, новое придет предложениями» верно, пока проверка идет: рядом с ее итогом строка лишняя
+  const wasRunning = useRef(status.running);
+  useEffect(() => {
+    if (wasRunning.current && !status.running) setRefreshNote(null);
+    wasRunning.current = status.running;
+  }, [status.running]);
 
   async function refresh() {
     setRefreshNote(null);
@@ -590,8 +609,8 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
           <p className="cp-lead">{LEAD}.</p>
           <p className="small muted">{WHY}.</p>
         </> : <>
-          <div id="company-brief" tabIndex={-1}>
-            <BriefPublicCard compact key={me.client.id} version={version} dirty={dirtyNow || busy} onBusy={setApproving} />
+          <div id="company-brief" className="page-anchor" tabIndex={-1}>
+            <BriefPublicCard compact key={me.client.id} version={version} dirty={dirtyNow || busy} onBusy={setApproving} unfilled={readOnly ? undefined : missing} onOffer={setBriefWaits} />
           </div>
         </>}
         {/* смотрящему чужой кабинет ход изучения ни к чему; неполноту сведений говорим ему одной строкой */}
@@ -659,7 +678,13 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
 
       <div className="cp-foot" ref={outcomeRef} tabIndex={-1}>
         {changed && <FieldChanged c={changed} busy={busy} onPick={(k) => void pick(k)} />}
-        {outcome && <Banner kind={outcome.tone}>{outcome.text}</Banner>}
+        {outcome && (
+          <Banner kind={outcome.tone}>
+            {outcome.text}
+            {/* бриф подтверждают отдельной кнопкой вверху длинной страницы: зовем туда, пока он этого ждет */}
+            {outcome.saved && briefWaits && <> {outcome.saved === "last" ? "Остался один шаг: прочитайте" : "Прочитайте"} бриф для ИИ-автора и подтвердите его. <button type="button" className="cp-link" onClick={toBrief}>Перейти к брифу</button></>}
+          </Banner>
+        )}
         {draft.saveError && <Banner kind="crit">{draft.saveError}</Banner>}
         {missing.length > 0 && <p className="small muted">Не заполнено обязательное: {missing.map(fieldLabel).join(", ")}.</p>}
         {extraUnseen && !outcome && <p className="small muted">Не просмотрено: Дополнительно. Без просмотра эти поля не подтверждаются.</p>}
@@ -702,7 +727,7 @@ function CompanySummary({ view, readOnly, onOpen, more }: { view: CompanyProfile
     <div className="set set-long">
       <Group title="Сведения для статей">
         {view.fields.map((f) => {
-          const text = f.items.map((i) => i.text).join(", ");
+          const text = f.items.map((i) => i.text).join(", ") || answerOf(view, f.id);
           return (
             <Row key={f.id} id={`company-${f.id}`} title={fieldLabel(f.id)} value={text ? <span className={text.length > LONG_VALUE ? "set-clip set-clip-1" : undefined}>{text}</span> : "Не заполнено"}>
               {text.length > LONG_VALUE && <p className="small">{text}</p>}

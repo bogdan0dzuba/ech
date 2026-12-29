@@ -227,7 +227,7 @@ class LevelTest(unittest.TestCase):
         names = "|".join(sorted(methods))
         call = re.compile(r"\b(" + names + r")\(|\bapi\??\.(" + names + r")\b")
         screens = [p for p in sorted((ROOT / "web" / "src").rglob("*"))
-                   if p.suffix in (".ts", ".tsx") and ".test." not in p.name and p.name != "client.ts"
+                   if p.suffix in (".ts", ".tsx") and ".test." not in p.name and p != ROOT / "web" / "src" / "api" / "client.ts"
                    and call.search(p.read_text(encoding="utf-8"))]
         self.assertGreater(len(screens), 20)
         for p in screens:
@@ -697,6 +697,38 @@ class EvaluateTest(unittest.TestCase):
         res = self.ev(self.both(s2=S1))
         self.assertIn("двух разных сессий", res.title)
         self.assertIn(HEAD[:7], res.title)
+
+
+class SkipCiTest(unittest.TestCase):
+    """#801: метка пропуска CI в заголовке PR или сообщении коммита не пускает слияние даже с набранной приемкой."""
+    MARKS = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]", "[Skip CI]")
+
+    def ev(self, title="Правка", message="x"):
+        commits = [{"sha": HEAD, "commit": {"message": "%s\n\nClaude-Session: https://claude.ai/code/%s" % (message, AUTHOR)}}]
+        both = [verdict_comment(1, "документы", session=S1), verdict_comment(2, "сломай", session=S2)]
+        return gate(both, pr=dict(pr_data(), title=title), commits=commits).evaluate()
+
+    def test_marks_in_title_and_commits_block(self):
+        for mark in self.MARKS:
+            for res, where in ((self.ev(title="Правка " + mark), "заголовке PR"),
+                               (self.ev(message="Правка\n\nтекст " + mark), "коммите " + HEAD[:7])):
+                self.assertEqual(res.state, "failure", (mark, where))
+                self.assertIn(where, res.title)
+        for trailer in ("skip-checks: true", "skip-checks:true", "Skip-Checks: True"):
+            self.assertEqual(self.ev(message="Правка\n\n\n" + trailer).state, "failure", trailer)
+
+    def test_marks_in_auto_merge_text_block(self):
+        for auto in ({"commit_title": "Правка [skip ci]", "commit_message": ""}, {"commit_title": None, "commit_message": "[no ci]"}):
+            pr = dict(pr_data(), title="Правка", auto_merge=auto)
+            res = gate([verdict_comment(1, "документы", session=S1), verdict_comment(2, "сломай", session=S2)], pr=pr).evaluate()
+            self.assertEqual(res.state, "failure", auto)
+            self.assertIn("тексте автослияния", res.title)
+
+    def test_similar_text_passes(self):
+        for text in ("skip ci без скобок", "[skip-ci]", "пишем про skip-checks: true в середине строки",
+                     "skip-checks: false", "[ci]"):
+            self.assertEqual(self.ev(title=text).state, "success", text)
+            self.assertEqual(self.ev(message=text).state, "success", text)
 
 
 class CarryTest(unittest.TestCase):

@@ -18,6 +18,9 @@
 6. сторонний код в `uses` закреплен: действие только из ACTION_OWNERS и по полному SHA коммита (40 знаков), а не по метке
    вроде v4, которую владелец действия или взломщик может переставить на другой код. Из своего разрешены только workflow
    (`./.github/workflows/...`): их проверяет этот же скрипт, а составное действие `./...` могло бы вызвать чужое.
+7. образ с зеркала Docker Hub (`mirror.gcr.io/...`) и образы `services` и `container` названы с меткой и дайджестом
+   (`имя:метка@sha256:...`), у одной метки во всех workflow один дайджест (#749). Обновляет `scripts/update_deps.py images`.
+Без аргумента п. 6 проверяется и у шаблонов workflow закрытых репозиториев (TEMPLATES, #617).
 Запуск: python3 -I scripts/check_workflow_secrets.py [каталог workflow]. Код 0: нарушений нет, 1: есть.
 """
 from __future__ import annotations
@@ -48,6 +51,55 @@ NEED_OK = re.compile(r"(?<![!\w.])needs\s*\.\s*([A-Za-z_][\w-]*)\s*\.\s*result\s
 ACTION_OWNERS = {"actions"}
 LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[\w-]+\.ya?ml")
 PINNED = re.compile(r"([A-Za-z0-9-]+)/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}")
+# шаблоны, копии которых работают в ech-content и echo-ai-blog: там те же секреты и то же право записи
+TEMPLATES = ("scripts/content-repo/*.yml", "scripts/site-live/*.yml")
+IMAGE = re.compile(r"mirror\.gcr\.io/[^\s\"';|&()<>]*")
+PINNED_IMAGE = re.compile(r"(?P<name>[\w./-]+:[\w.-]+)@(?P<digest>sha256:[0-9a-f]{64})")
+
+
+def _images(doc: dict) -> set[str]:
+    found = {m for s in _strings(doc) for m in IMAGE.findall(s)}
+    for job in (doc.get("jobs") or {}).values():
+        if not isinstance(job, dict):
+            continue
+        services = job.get("services")
+        for box in [job.get("container"), *(services.values() if isinstance(services, dict) else [])]:
+            image = box.get("image") if isinstance(box, dict) else box
+            if isinstance(image, str):
+                found.add(image)
+    return found
+
+
+def check_images(files: list[Path]) -> list[str]:
+    errors, digests = [], {}
+    for path in files:
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError:
+            continue  # об этом уже сказал check_workflow
+        if not isinstance(doc, dict) or not isinstance(doc.get("jobs") or {}, dict):
+            continue
+        for image in sorted(_images(doc)):
+            m = PINNED_IMAGE.fullmatch(image)
+            if not m:
+                errors.append(f"{path.name}: образ {image!r}: нужны метка и дайджест, имя:метка@sha256:<64 знака>")
+            elif digests.setdefault(m["name"], m["digest"]) != m["digest"]:
+                errors.append(f"{path.name}: у образа {m['name']} разные дайджесты в workflow")
+    return errors
+
+
+def check_template(path: Path) -> list[str]:
+    """П. 6 для шаблона: все `uses` на любой глубине."""
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError:
+        return [f"{path.name}: не разбирается как YAML"]
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    if not isinstance(jobs, dict):
+        return [f"{path.name}: не похож на workflow"]
+    refs = [x["uses"] for job in jobs.values() if isinstance(job, dict)
+            for x in [job, *(job.get("steps") or [])] if isinstance(x, dict) and "uses" in x]
+    return [f"шаблон {path.name}: uses {ref!r}: {why}" for ref in refs if (why := _uses_error(ref))]
 
 
 def _uses_error(ref) -> str | None:
@@ -199,7 +251,13 @@ def main(argv: list[str]) -> int:
     if not files:
         print(f"нет workflow в {root}", file=sys.stderr)
         return 1
-    errors = [e for f in files for e in check_workflow(f)]
+    errors = [e for f in files for e in check_workflow(f)] + check_images(files)
+    if len(argv) <= 1:
+        for pattern in TEMPLATES:
+            found = sorted(Path().glob(pattern))
+            if not found:
+                errors.append(f"нет шаблонов {pattern}: перенесли их, поправьте TEMPLATES")
+            errors += [e for f in found for e in check_template(f)]
     for e in errors:
         print(e)
     if not errors:

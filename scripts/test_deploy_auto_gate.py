@@ -44,6 +44,12 @@ def job(name, conclusion, switch=None):
     return j
 
 
+def restarted(conclusion="success"):
+    jobs = [job(g.DEPLOY_JOB, conclusion, switch="success"), job(g.ROLLBACK_JOB, "skipped")]
+    jobs[0]["steps"].insert(0, {"name": g.RESTART_STEP, "conclusion": "success"})
+    return jobs
+
+
 def deployed():
     return [job("Коммит из main с зелеными проверками", "success"), job("Сборка", "success"),
             job(g.DEPLOY_JOB, "success", switch="success"), job(g.ROLLBACK_JOB, "skipped")]
@@ -63,6 +69,9 @@ class FakeApi:
     def __init__(self):
         self.freeze = []
         self.runs = [(10, deployed())]  # (id, jobs) от новых к старым
+        self.times = {}  # номер запуска -> updated_at
+        self.old = set()  # запуски, которых нет в общем списке (вытеснены), а есть только среди ручных
+        self.own_created = ""
         self.cmp = {}
         self.fail = set()
         self.calls = []
@@ -91,7 +100,14 @@ class FakeApi:
         if path.startswith("repos/%s/issues?labels=deploy-freeze" % REPO):
             return self.freeze
         if path.startswith("repos/%s/actions/workflows/deploy.yml/runs" % REPO):
-            return {"workflow_runs": [{"id": rid} for rid, _ in self.runs]}
+            assert "branch=main" in path, path
+            times = self.times
+            runs = [dict({"id": rid}, **times.get(rid, {})) for rid, _ in self.runs]
+            if "event=workflow_dispatch" not in path:
+                runs = [r for r in runs if r["id"] not in self.old]
+            return {"workflow_runs": runs}
+        if path == "repos/%s/actions/runs/999" % REPO:
+            return {"id": 999, "created_at": self.own_created}
         if path.startswith("repos/%s/actions/runs/" % REPO):
             rid = int(path.split("/")[5])
             return {"jobs": dict(self.runs)[rid]}
@@ -139,6 +155,7 @@ class GateTests(unittest.TestCase):
     def test_freeze_label_stops(self):
         self.api.freeze = [{"number": 801}]
         self.assertManual(self.decide(), "#801")
+        self.assertIn("&state=open&", [c for c in self.api.calls if "deploy-freeze" in c][0])  # закрытая Issue не держит
 
     def test_freeze_api_failure_stops(self):
         self.api.fail.add("issues?labels")
@@ -156,6 +173,106 @@ class GateTests(unittest.TestCase):
     def test_deploy_after_rollback_resumes(self):
         self.api.runs = [(13, deployed()), (12, rolled_back()), (10, deployed())]
         self.assertGo(self.decide())
+
+    def put_runs(self, *runs):
+        """(номер, задания, время задания на сервере, время последнего изменения запуска) в любом порядке."""
+        self.api.runs = [(rid, [dict(j, started_at=at) for j in jobs]) for rid, jobs, at, _ in runs]
+        self.api.times = {rid: {"updated_at": upd} for rid, _, _, upd in runs}
+
+    def test_rerun_of_old_rollback_is_the_last_action(self):
+        """#745 С-Ж1: повтор старого отката стоит в списке GitHub ниже более нового выката (created_at прежнее)."""
+        self.put_runs((13, deployed(), "2026-12-20T10:00", "2026-12-20T10:05"),
+                      (12, rolled_back(), "2026-12-21T10:00", "2026-12-21T10:01"))
+        self.assertManual(self.decide(), "откат (запуск 12)")
+        self.put_runs((13, deployed(), "2026-12-20T10:00", "2026-12-20T10:05"),
+                      (12, rolled_back(), "2026-12-19T10:00", "2026-12-19T10:01"))  # без повтора: последним был выкат
+        self.assertGo(self.decide())
+
+    def test_rerun_of_other_jobs_does_not_move_the_action(self):
+        """Повтор упавших живых проверок старого выката: GitHub переносит прошедший выкат с прежним временем."""
+        self.put_runs((10, deployed(), "2026-12-20T10:00", "2026-12-20T13:00"),
+                      (12, rolled_back(), "2026-12-20T11:00", "2026-12-20T11:01"))
+        self.assertManual(self.decide(), "откат (запуск 12)")
+        self.put_runs((12, rolled_back(), "2026-12-20T10:00", "2026-12-20T13:00"),  # наоборот: повтор хвоста старого отката
+                      (13, deployed(), "2026-12-20T11:00", "2026-12-20T11:05"))
+        self.assertGo(self.decide())
+
+    def test_latest_action_wins_in_any_list_order(self):
+        old = (11, deployed(), "2026-12-19T10:00", "2026-12-19T10:05")
+        self.put_runs((13, deployed(), "2026-12-20T10:00", "2026-12-20T10:05"), old,
+                      (12, rolled_back(), "2026-12-21T10:00", "2026-12-21T10:01"))
+        self.assertManual(self.decide(), "откат (запуск 12)")
+        # у обоих запусков потом повторяли хвост: решает время действия, а не порядок изменения
+        self.put_runs((12, rolled_back(), "2026-12-20T11:00", "2026-12-20T14:00"),
+                      (13, deployed(), "2026-12-20T10:00", "2026-12-20T13:00"))
+        self.assertManual(self.decide(), "откат (запуск 12)")
+        # откат ждет очереди: его started_at раньше идущего выката, но выполнится он после
+        self.put_runs((13, deployed(), "2026-12-20T11:00", "2026-12-20T11:05"),
+                      (12, rolled_back(None), "2026-12-20T10:00", "2026-12-20T12:00"))
+        self.assertManual(self.decide(), "откат (запуск 12)")
+
+    def test_search_stops_at_runs_older_than_found_action(self):
+        self.put_runs((13, deployed(), "2026-12-20T11:00", "2026-12-20T11:05"),
+                      (12, rolled_back(), "2026-12-20T10:00", "2026-12-20T10:01"))
+        self.assertGo(self.decide())
+        self.assertFalse([c for c in self.api.calls if "/runs/12/jobs" in c])
+
+    def test_rerun_of_rollback_beyond_common_list_is_seen(self):
+        """Повтор отката, которого среди 300 последних запусков уже нет: он виден в списке ручных запусков."""
+        self.put_runs((13, deployed(), "2026-12-20T10:00", "2026-12-20T10:05"),
+                      (12, rolled_back(), "2026-12-21T10:00", "2026-12-21T10:01"))
+        self.api.old = {12}
+        self.assertManual(self.decide(), "откат (запуск 12)")
+
+    def manual(self, sha=B, prev=A):
+        try:
+            return ("true", 0, g.check_manual(sha, prev, self.api, REPO, "999"))
+        except g.Stop as s:
+            return (s.go, s.code, s.msg)
+
+    def test_manual_deploy_requested_before_rollback_stops(self):
+        """Повтор старого ручного выката (или ждавший очереди) после отката вернул бы откаченный код (#630)."""
+        self.api.own_created = "2026-12-20T09:59:59Z"
+        for c in ("success", "failure", "cancelled", None):  # откат мог произойти; None: ждет очереди или идет
+            self.put_runs((12, rolled_back(c), "2026-12-20T10:00:00Z", "2026-12-20T10:01:00Z"),
+                          (10, deployed(), "2026-12-20T08:00:00Z", "2026-12-20T08:05:00Z"))
+            self.assertManual(self.manual(), "до начала ручного отката (запуск 12)")
+        self.api.runs[0] = (12, [dict(j, started_at="2026-12-20T10:00:00Z") for j in rolled_back()])
+        self.assertManual(self.manual())
+        self.api.own_created = "2026-12-20T10:00:01Z"  # человек запустил выкат уже после отката
+        self.assertGo(self.manual())
+        self.api.own_created = ""
+        self.assertManual(self.manual())
+        self.api.own_created = "2026-12-20T10:00:01Z"
+        self.api.runs[0] = (12, rolled_back())  # время отката не прочитано
+        self.assertManual(self.manual())
+
+    def test_restart_after_rollback_keeps_rollback_in_force(self):
+        """Перезапуск релиза, на который откатились, не выкат: иначе следующий выкат вернул бы откаченный код."""
+        self.api.own_created = "2026-12-20T09:00:00Z"
+        for c in ("success", None):
+            self.put_runs((13, restarted(c), "2026-12-20T11:00:00Z", "2026-12-20T11:05:00Z"),
+                          (12, rolled_back(), "2026-12-20T10:00:00Z", "2026-12-20T10:01:00Z"),
+                          (10, deployed(), "2026-12-20T08:00:00Z", "2026-12-20T08:05:00Z"))
+            self.assertManual(self.decide(), "откат (запуск 12)")
+            self.assertManual(self.decide(stage="deploy"), "откат (запуск 12)")
+            self.assertManual(self.manual(), "до начала ручного отката (запуск 12)")
+        self.api.runs[0][1][0]["steps"][0]["conclusion"] = "skipped"  # обычный выкат: шаг есть, но пропущен
+        self.assertGo(self.decide())
+        self.assertGo(self.manual())
+
+    def test_manual_deploy_in_same_second_as_rollback_stops(self):
+        self.api.own_created = "2026-12-20T10:00:00Z"
+        self.put_runs((12, rolled_back(), "2026-12-20T10:00:00Z", "2026-12-20T10:01:00Z"))
+        self.assertManual(self.manual())
+
+    def test_manual_deploy_other_cases(self):
+        self.api.own_created = "2026-12-20T09:00:00Z"
+        self.assertGo(self.manual())  # последним был выкат
+        self.put_runs((12, rolled_back(), "2026-12-20T10:00:00Z", "2026-12-20T10:01:00Z"))
+        self.assertGo(self.manual(sha=A))  # тот же релиз: перезапуск
+        self.api.fail.add("deploy.yml/runs")
+        self.assertManual(self.manual(), "не удалось узнать")
 
     def test_runs_without_switch_are_skipped_when_searching(self):
         # красные verify, выкат без переключения (GO=0) и упавший выкат не перекрывают более старый откат
@@ -494,7 +611,7 @@ class DeployStageNewerTests(unittest.TestCase):
 
     def setUp(self):
         self.api = PickApi([C, B, A])
-        self.api.runs_deploy = [(10, deployed())]
+        self.newer_status = "ahead"
 
     def call(self, path):
         if "deploy-freeze" in path:
@@ -506,7 +623,7 @@ class DeployStageNewerTests(unittest.TestCase):
         if "/compare/%s...%s" % (A, B) in path:
             return {"status": "ahead", "files": [{"filename": "web/src/App.tsx"}]}
         if "/compare/%s...%s" % (B, C) in path:
-            return {"status": "ahead", "files": self.newer_files}
+            return {"status": self.newer_status, "files": self.newer_files}
         return self.api(path)
 
     def decide(self, stage="deploy"):
@@ -526,6 +643,25 @@ class DeployStageNewerTests(unittest.TestCase):
         self.api.green = {C}
         self.newer_files = [{"filename": "docs/STATUS.md"}]
         self.assertEqual(self.decide()[:2], ("true", 0))
+
+    def test_newer_diverged_or_incomplete_list_skips(self):
+        # #745 С-Ж5: список файлов неполный или история расходится, значит считаем, что пути релиза менялись
+        self.api.green = {C}
+        docs = [{"filename": "docs/%d.md" % i} for i in range(g.MAX_FILES)]
+        self.newer_files = docs[:-1]
+        self.assertEqual(self.decide()[:2], ("true", 0))
+        self.newer_files = docs
+        self.assertEqual(self.decide()[:2], ("false", 0))
+        self.newer_files, self.newer_status = docs[:1], "diverged"
+        self.assertEqual(self.decide()[:2], ("false", 0))
+
+    def test_newer_with_skip_ci_does_not_skip(self):
+        """#745 С-Ж2: у коммита с [skip ci] запуска CI нет, выкат его не ждет, иначе не выкатился бы никто."""
+        self.api.runs[C] = []
+        self.newer_files = [{"filename": "web/src/Page.tsx"}]
+        self.assertEqual(self.decide()[:2], ("true", 0))
+        self.api.green = {B}
+        self.assertEqual(g.pick(C, A, self.api, REPO), (B, [C]))
 
     def test_newer_not_green_goes(self):
         self.newer_files = [{"filename": "web/src/Page.tsx"}]
@@ -857,6 +993,25 @@ class CliTests(unittest.TestCase):
             self.assertIn("ручной откат", out)
             self.assertNotIn(B, out)
             self.assertIn("ref = полный SHA коммита main с прошедшим CI main", out)
+
+    def test_server_mark_stops_auto_even_if_last_run_is_deploy(self):
+        rc, go, out = self.run_gate("--stage", "deploy", "--prev", A, "--rolledback", "", B)
+        self.assertEqual((rc, go), (0, "true"), out)
+        rc, go, out = self.run_gate("--stage", "deploy", "--prev", A, "--rolledback", C, B)
+        self.assertEqual((rc, go), (1, "false"), out)
+        self.assertIn("ушли ручным откатом", out)
+        self.assertNotIn(B, out)
+
+    def test_manual_stage_cli(self):
+        self.put("runs_10_jobs", {"jobs": [dict(j, started_at="2026-12-20T10:00:00Z") for j in rolled_back()]})
+        # поддельный gh ищет подстроку по порядку имен: «runs_10_jobs» раньше «runs_999»
+        self.put("deploy.yml_runs", {"workflow_runs": [{"id": 10}]})
+        for created, code in (("2026-12-20T09:00:00Z", 1), ("2026-12-20T11:00:00Z", 0)):
+            self.put("runs_999", {"id": 999, "created_at": created})
+            rc, go, out = self.run_gate("--stage", "manual", "--prev", A, B)
+            self.assertEqual((rc, go), (code, None), out)
+            self.assertEqual("::error title=Ручной выкат остановлен::" in out, bool(code), out)
+        self.assertIn("Ручной выкат остановлен", self.summary.read_text())
 
     def test_skip_is_green_notice(self):
         rc, go, out = self.run_gate("--stage", "deploy", "--prev", B, B)
@@ -1194,7 +1349,7 @@ class WorkflowTests(unittest.TestCase):
         ids = [s.get("id") or s.get("name") for s in st]
         regate = step(self.jobs, "deploy", lambda s: s.get("id") == "regate")
         self.assertEqual(regate["if"].replace(" ", ""), "${{github.event_name=='workflow_run'}}")
-        self.assertIn('--stage deploy --prev "$PREV" "$SHA"', regate["run"])
+        self.assertIn('--stage deploy --prev "$PREV" --rolledback "$ROLLED_BACK" "$SHA"', regate["run"])
         self.assertIn('echo "GO=0"', regate["run"])
         self.assertIn("set -euo pipefail", regate["run"])
         self.assertGreater(ids.index("regate"), ids.index("Состояние до выката"))
@@ -1232,6 +1387,28 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('[ "${GO:-1}" = 1 ] || res="skipped"', j["run"])
         self.assertIn("result=$res", j["run"])
 
+    def test_regate_accepts_only_exact_go(self):
+        """#745 С-Ж5: grep без -x принял бы строку, где go=true только часть."""
+        run = step(self.jobs, "deploy", lambda s: s.get("id") == "regate")["run"]
+        self.assertIn("""grep -qx 'go=true' "$RUNNER_TEMP/regate.out" || echo "GO=0" >> "$GITHUB_ENV\"""", run)
+
+    def test_manual_deploy_checks_rollback_before_server_changes(self):
+        st = self.jobs["deploy"]["steps"]
+        i = [n for n, s in enumerate(st) if "--stage manual" in s.get("run", "")]
+        self.assertEqual(len(i), 1)
+        s = st[i[0]]
+        self.assertEqual(s["if"].replace(" ", ""), "${{github.event_name=='workflow_dispatch'}}")
+        self.assertIn('--stage manual --prev "$PREV" "$SHA"', s["run"])
+        self.assertNotIn("||", s["run"])
+        self.assertFalse(s.get("continue-on-error"))
+        names = [x.get("name") for x in st]
+        self.assertGreater(i[0], names.index("Состояние до выката"))
+        self.assertLess(i[0], names.index("Загрузить релиз (новый каталог, готовый релиз не меняется)"))
+
+    def test_recover_runs_after_failure_or_cancel(self):
+        s = step(self.jobs, "deploy", lambda s: "deploy-recover.sh after-failure" in s.get("run", ""))
+        self.assertEqual(s["if"], "${{ (failure() || cancelled()) && steps.switch.outcome != 'skipped' }}")
+
     def test_queue_keeps_every_waiting_run(self):
         for name in ("deploy", "rollback"):
             c = self.jobs[name]["concurrency"]
@@ -1243,6 +1420,26 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.jobs["deploy"]["name"], g.DEPLOY_JOB)
         self.assertEqual(self.jobs["rollback"]["name"], g.ROLLBACK_JOB)
         self.assertEqual(step(self.jobs, "deploy", lambda s: s.get("id") == "switch")["name"], g.SWITCH_STEP)
+
+    def test_restart_after_rollback_is_marked(self):
+        """Настоящий скрипт шага «Состояние до выката»: откаченный релиз доходит до ворот и до шага отметки."""
+        mark = step(self.jobs, "deploy", lambda s: s.get("name") == g.RESTART_STEP)
+        self.assertEqual(mark["if"], "${{ env.ROLLED_BACK != '' && env.PREV == env.SHA }}")
+        names = [s.get("name") for s in self.jobs["deploy"]["steps"]]
+        self.assertEqual(names.index(g.RESTART_STEP), names.index("Состояние до выката") + 1)
+        run = step(self.jobs, "deploy", lambda s: s.get("name") == "Состояние до выката")["run"]
+        for status, want in (("current=%s\nprevious=%s\nrolledback=%s" % (A, B, B), B),
+                             ("current=%s\nprevious=%s" % (A, B), ""),
+                             ("current=%s\nprevious=%s\nrolledback=%s" % (B, C, C), C),
+                             ("current=\nprevious=", "")):
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, "ssh").write_text("#!/bin/sh\nprintf '%s\\n' \"$STATUS\"\n")
+                Path(d, "ssh").chmod(0o755)
+                env = {"PATH": d + ":" + os.environ["PATH"], "GITHUB_ENV": d + "/env", "SHA": A, "SSH_OPTS": "", "STATUS": status}
+                subprocess.run(["bash", "-e", "-c", run], env=env, check=True, capture_output=True)
+                out = Path(d, "env").read_text()
+            self.assertEqual(re.findall("^ROLLED_BACK=(.*)$", out, re.M), [want], status)
+            self.assertEqual(re.findall("^PREV=(.*)$", out, re.M), [status[8:].split("\n")[0] or "none"], status)
 
     def test_live_checks_only_after_switch(self):
         lc = self.jobs["live-checks"]

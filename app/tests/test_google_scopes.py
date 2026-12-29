@@ -4,13 +4,17 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from helpers import ORIGIN, sign_in, state_of
+from sqlalchemy import select
 from test_google import BOTH, G_ACCESS, FakeGoogle, FakeGoogleApi, gconn, put_site
+from test_person_locks import act, meet
 
 from echo_api import google_oauth as g
+from echo_api import site_setup
 from echo_api import yandex_oauth as y
 from echo_api.google_api import get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
+from echo_api.models import AppUser, Client
 
 H = {"Origin": ORIGIN}
 ENV = g.SCOPES_ENV
@@ -218,6 +222,54 @@ def test_old_ga4_client_keeps_working_after_switch_to_gsc(genv, web, db, gw, ggw
     me = web.get("/api/me").json()
     assert me["google_offered"] == ["gsc"]
     assert me["google_capabilities"]["ga4_read"] is True and me["google_capabilities"]["gsc_read"] is True
+
+
+def test_removed_ga4_is_remembered_and_not_chosen_again(genv, web, db, gw, ggw, gapi):
+    """#1046: отказ человека помнится, стирание системой им не считается, новый выбор отказ снимает."""
+    sign_in(web)
+    put_site(web)
+    gapi.props = gapi.props[:1]  # все потоки прочитаны и подходит один: сервер берет его сам
+    connect(web)
+
+    def site():
+        return web.get("/api/me").json()["site"]
+
+    def declined():
+        return site().get("ga4_declined", False)
+
+    def choose(value):
+        assert web.put("/api/site/google", json={"ga4_property_id": value}, headers=H).status_code == 200
+
+    assert site()["ga4_property_id"] == "111" and declined() is False  # взято само (решение 1322)
+    assert web.delete("/api/connections/google", headers=H).status_code == 200  # стерла система, не человек
+    connect(web)
+    assert site()["ga4_property_id"] == "111" and declined() is False
+
+    choose(None)
+    assert site()["ga4_property_id"] is None and declined() is True
+    connect(web)  # после нового согласия снятое не возвращается, Search Console берется как раньше
+    assert site()["ga4_property_id"] is None and site()["gsc_site_url"] is not None
+
+    choose("111")
+    assert declined() is False
+    assert web.delete("/api/connections/google", headers=H).status_code == 200
+    connect(web)
+    assert site()["ga4_property_id"] == "111"
+
+
+def test_removing_ga4_meets_site_setup_without_deadlock(genv, web, db, gw, ggw, gapi):
+    """Запись отказа ссылается на клиента: клиент берется до сайта, иначе встречный запуск настройки дает 500."""
+    sign_in(web)
+    put_site(web)
+    connect(web)
+    cid, uid = db.scalar(select(Client.id)), db.scalar(select(AppUser.id))
+
+    def setup(s):
+        site_setup.start(s, cid, user_id=uid, actions=["webmaster_add"], version=site_setup.CONSENT_VERSION)
+
+    _, saved = meet(db, act(db, setup), r"FROM site .*FOR UPDATE$",
+                    lambda: web.put("/api/site/google", json={"ga4_property_id": None}, headers=H))
+    assert saved.status_code == 200, saved.text
 
 
 # ---- флаги возможностей ---------------------------------------------------------------------------

@@ -215,6 +215,9 @@ CLIENTS = {("/api/admin/clients", "GET"),
            ("/api/admin/publications/files/{file_id}/decision", "POST"),
            ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
            ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST"),
+           # ручные отметки «вышло» и отмена ошибочной (Issue #426, решение 1895), раздел «clients»
+           ("/api/admin/publications/{client_id}/manual", "GET"),
+           ("/api/admin/publications/{client_id}/{publication_id}/undo-published", "POST"),
            # аудит сайта потенциального клиента и PDF (решение 1617), раздел «clients»
            ("/api/admin/site-audits", "GET"), ("/api/admin/site-audits", "POST"),
            ("/api/admin/site-audits/{report_id}/pdf", "POST"), ("/api/admin/site-audits/bot", "GET"),

@@ -121,6 +121,7 @@ def test_deletion_alert_is_a_table_with_the_old_text():
         assert said.startswith("Echo AI:") and "12345678" in said
         assert "<table" in said.rich and "<td>12345678</td>" in said.rich
         assert said.button == ("Открыть заявки", "/admin/clients#deletion")
+        assert ("<td>Остановлено</td>" in said.rich) == (kind in ("submitted", "overdue"))
 
 
 def test_api_error_alert_is_a_table(monkeypatch):

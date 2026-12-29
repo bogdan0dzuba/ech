@@ -27,7 +27,6 @@ from echo_api.database import get_db
 from echo_api.db_locks import client_first, person_first
 from echo_api.email_routes import get_mailer
 from echo_api.models import AuditLog, Site, now
-from echo_api.search_problems import site_name
 
 log = logging.getLogger("echo_api.help_requests")
 router = APIRouter()
@@ -84,7 +83,7 @@ def letter(number: int, cur: Current, site: Site | None, step: str, code: str | 
     """(тема, текст, кому ответить). Слова клиента последними: что бы он ни написал, данные сверху наши."""
     user, email = cur.user, cur.user.email or cur.user.yandex_email
     reply = email if mail.valid_address(email) else None
-    where = site_name(site.url if site else None, cur.client.slug)
+    where = alert_sites.site_name(site.url if site else None, cur.client.slug)
     facts = [
         ("Сайт", "%s, %s" % (site.url, ENGINES.get(site.engine, "система не определена")) if site else "еще не указан"),
         ("Шаг", STEPS[step]), ("Последняя ошибка", code or "кабинет не передал"),
@@ -126,7 +125,7 @@ def send_help(body: HelpInput, cur: Current = Depends(current), db: Session = De
     number = db.scalar(text("SELECT nextval(pg_get_serial_sequence('audit_log', 'id')::regclass)"))
     client_id, user_id = cur.client.id, cur.user.id
     site = db.scalar(select(Site).where(Site.client_id == client_id))
-    where = site_name(site.url if site else None, cur.client.slug)
+    where = alert_sites.site_name(site.url if site else None, cur.client.slug)
     subject, body_text, reply = letter(number, cur, site, body.step, code, note, settings.app_origin)
     try:
         sender(mail.SUPPORT, subject, body_text, reply_to=reply)

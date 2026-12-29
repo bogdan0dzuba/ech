@@ -20,6 +20,8 @@ function Ready({ children }: { children: React.ReactNode }) {
 const Where = () => <output data-testid="where">{useLocation().search}</output>;
 
 function setup({ query = "mock=connected&mock_posts=all", path = "/articles/a1", wrap = (api: Api): Partial<Api> => api }: { query?: string; path?: string; wrap?: (api: Api) => Partial<Api> } = {}) {
+  URL.createObjectURL = vi.fn(() => "blob:x"); // картинка поста: jsdom ее не читает
+  URL.revokeObjectURL = vi.fn();
   const base = createMockApi(memoryStorage(), `?${query}&mock_login=1`);
   const api: Api = { ...base, ...wrap(base) };
   render(<ApiProvider api={api}><SessionProvider><Ready><MemoryRouter initialEntries={[path]}><Where /><Routes><Route path="/articles/:id" element={<ArticleView />} /></Routes></MemoryRouter></Ready></SessionProvider></ApiProvider>);

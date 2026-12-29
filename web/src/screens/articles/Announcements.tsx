@@ -8,6 +8,7 @@ import { Badge, Banner, type Tone } from "../../ui/kit";
 import { CHANNEL } from "../PublishingCard";
 import { DraftEdit, useDraftAct } from "./DraftEdit";
 import { PostCall } from "./PostCall";
+import { PostPicture } from "./PostPicture";
 
 const nameOf = (channel: string) => CHANNEL[channel] ?? channel;
 
@@ -74,12 +75,13 @@ export function PostPanel({ article, a, onDone, onStale }: { article: ArticleDet
     <section className="card stack" data-announcement={a.channel} aria-label={`Пост: ${name}`}>
       {head}
       <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{postText({ body: a.body, channel: a.channel })}</p>
-      {a.cover && <p className="small muted">Слова на картинке поста: «{a.cover}»</p>}
+      {a.cover && !(mayEdit && a.picture) && <p className="small muted">Слова на картинке поста: «{a.cover}»</p>}
       {a.waits_channel && <p>Канал не принимает посты. <Link to={`/connect#${a.channel === "tg" ? "telegram" : a.channel}`}>Проверить подключение</Link></p>}
       {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
       {a.to_dzen && a.state === "planned" && <p className="small muted">Дзен повторит этот пост вместе с призывом. Изменится пост, изменится и текст в Дзене.</p>}
       {error && <Banner kind="crit">{error}</Banner>}
       {mayEdit && !confirm && a.draft && a.state === "planned" && <DraftEdit articleId={article.id} channel={a.channel} d={a.draft} busy={busy} act={act} />}
+      {mayEdit && !confirm && a.state === "planned" && <PostPicture key={a.channel} article={article} a={a} locked={busy} onDone={onDone} onStale={onStale} />}
       {mayEdit && !confirm && <PostCall article={article} a={a} busy={busy} act={act} />}
       {a.state === "planned" && mayEdit && (confirm ? (
         <>

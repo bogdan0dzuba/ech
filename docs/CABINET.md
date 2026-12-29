@@ -2557,6 +2557,7 @@ GA4: текущий день;
   POST /api/articles/{id}/announcements/{канал}/decline и /repost;
   PUT .../call `{text, every}`;
   POST .../rewrite `{ask}`;
+  POST .../picture `{ask}`, PUT .../picture `{id}`;
   PUT .../version `{id}`;
   PUT .../approve `{sha, on}`**
   Что делает: анонсы статьи в каналах, где они уходят сами (решения 1272 и 1288): `[{channel, state, body, cover, url, waits_channel, can_repost, call, to_dzen, draft}]`.
@@ -2585,6 +2586,10 @@ GA4: текущий день;
   409, новый текст нарушил правило дважды: `rewrite_ad`, `rewrite_price`, `rewrite_number`, `rewrite_promise`, `rewrite_banned`, `rewrite_personal`, `rewrite_length`, `rewrite_link`, `rewrite_same`, `rewrite_format`;
   503: `rewrite_off` (нет цены модели в каталоге шлюза), `rewrite_queue` (много запросов сразу).
   PUT .../version `{id}` возвращает прежнюю версию (404 `not_found`). PUT .../approve `{sha, on}` утверждает версию `draft.sha` или снимает согласие (409 `stale_version`: текст уже другой)
+  `picture` у поста Telegram, который еще не ушел: `{can_draw, left, current, original, busy, versions: [{id, ask}]}` (решение __PR__, SOCIAL-POSTS.md, раздел 1в), у других сетей `null`.
+  POST .../announcements/tg/picture `{ask}` рисует по описанию (отказы как у /rewrite, неудача 409 `picture_failed`), PUT того же адреса `{id}` ставит прежнюю картинку, `id: null` прежнюю обложку. Другой канал: 404.
+  Файл: GET /api/articles/{id}/pictures/{номер}, `original` это обложка сервера.
+  `picture_templates` `[{id, name, text}]`: описания картинок проекта. POST /api/articles/{id}/picture-templates `{name, text}` (400 `template_name`, 409 `template_limit`), DELETE .../picture-templates/{номер}. Все отвечают карточкой статьи.
   `site_draft`: черновик текста статьи на сайте (решение 1933, SOCIAL-POSTS.md, раздел 1в), вид как у `draft`, `null`, когда статья ушла, снята или отклонена.
   Меняют его те же /rewrite и /version с каналом `site`, /approve для него отвечает 404: статью утверждает обычное решение, в нем `content_sha256` новой версии.
   Своих отказов два: `rewrite_long` (статья длиннее 40 000 знаков), `rewrite_article_link` (новый текст меняет картинки или добавляет адрес, которого в статье не было).

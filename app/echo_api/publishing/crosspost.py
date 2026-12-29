@@ -25,6 +25,7 @@ from echo_api.models import (
     AuditLog,
     ChannelAutopost,
     Client,
+    DraftPicture,
     DraftVersion,
     Publication,
     PublisherGuard,
@@ -174,10 +175,9 @@ def expire(db: Session, now: datetime) -> int:
 
 
 def rewriting(article_id, channel, now: datetime):
-    """Пост сейчас переделывают по просьбе клиента (rewrite.py): прежний текст не отправляем."""
-    return select(DraftVersion.id).where(
-        DraftVersion.article_id == article_id, DraftVersion.channel == channel, DraftVersion.status == "working",
-        DraftVersion.created_at > now - REWRITE_BUSY).exists()
+    """Пост или его картинку сейчас переделывают по просьбе клиента (rewrite.py, pictures.py): прежний не отправляем."""
+    return or_(*(select(t.id).where(t.article_id == article_id, t.channel == channel, t.status == "working",
+                                    t.created_at > now - REWRITE_BUSY).exists() for t in (DraftVersion, DraftPicture)))
 
 
 def may_send(now: datetime):
@@ -474,7 +474,7 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
             body, call = _with_call(db, art, body, channel, pub if state in ("publishing", "published", "unknown") else None)
         out.append({"channel": channel, "state": state, "body": body, "url": url, "call": call,
                     "to_dzen": channel == "tg" and copied and body is not None,
-                    "cover": covers.shown(var.cover) if var is not None and body else None,
+                    "cover": covers.shown(var.cover) if var is not None and body and var.picture_id is None else None,
                     "can_repost": pub is not None and state == "published" and _repostable(db, art, pub, channel, now),
                     "waits_channel": state == "planned" and _broken(db, art.client_id, channel)})
     return out

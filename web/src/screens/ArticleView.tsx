@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe, useSession } from "../auth/session";
@@ -11,39 +11,12 @@ import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, RELEASE_STOP_NOTE, releaseStatus, releaseStopLink, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { channelTab, editsDrafts, PostPanel } from "./articles/Announcements";
+import { ArticleImage } from "./articles/ArticleImage";
 import { DraftEdit, SITE_ERROR, useDraftAct } from "./articles/DraftEdit";
 import { heldArticle } from "./articles/heldArticle";
 import { promotionHold } from "./home/PromotionHome";
 import { withContact } from "../ui/contact";
 import { ScrollTabs } from "../ui/ScrollTabs";
-
-/** Картинка статьи из нашей базы. Запрос идет с выбранным проектом вкладки, поэтому файл берется как Blob, а не адресом img. */
-function ArticleImage({ id, name, alt, width, height }: { id: string; name: string; alt: string; width: number; height: number }) {
-  const api = useApi();
-  const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    let made: string | null = null;
-    setUrl(null);
-    setFailed(false);
-    api.getArticleMedia(id, name).then(
-      (blob) => {
-        if (!alive) return;
-        made = URL.createObjectURL(blob);
-        setUrl(made);
-      },
-      () => alive && setFailed(true),
-    );
-    return () => {
-      alive = false;
-      if (made) URL.revokeObjectURL(made);
-    };
-  }, [api, id, name]);
-  if (failed) return <p className="hint">Картинка не загрузилась. Подпись: {alt}</p>;
-  if (!url) return <div className="hint" role="img" aria-label={alt} style={{ minHeight: 48 }}>Загружаем картинку…</div>;
-  return <img src={url} alt={alt} width={width || undefined} height={height || undefined} loading="lazy" style={{ maxWidth: "100%", height: "auto" }} />;
-}
 
 function Body({ a }: { a: ArticleDetail }) {
   return (

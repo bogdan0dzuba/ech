@@ -842,8 +842,9 @@ NEW_GROUPS = ("Поисковое продвижение (SEO)", "Подгото
 
 @pytest.mark.parametrize("old_name, now_name", [
     ("Поисковые продвижения SEO", NEW_GROUPS[0]),  # то же имя в другой форме
-    ("Экспертная статья", NEW_GROUPS[1]),  # прежнее внутри нового
-    ("Анализ поискового спроса и конкурентов по отраслям", NEW_GROUPS[2]),  # новое внутри прежнего
+    ("Статьи", NEW_GROUPS[1]),  # прежнее внутри нового
+    ("Подготовка экспертных статей для сайтов производителей мебели", NEW_GROUPS[1]),  # новое внутри прежнего
+    ("Анализ поискового спроса конкурентов отрасли", NEW_GROUPS[2]),  # не вложены, но общих слов большинство
     ("Продвижение на картах и в соцсетях", None),  # внутри него две новые группы
     ("Продвижение", None),  # похожи сразу три
     ("Публикация материалов", None),
@@ -870,7 +871,7 @@ def test_similar_words_without_nesting_are_a_pair_too():
 
 def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
     other = make_client(db, n=2, counter=COUNTER)
-    topic_set(db, full, topic("statya a", cluster="Экспертные статьи"))
+    topic_set(db, full, topic("statya a", cluster="Экспертные статьи"), "не тема", {"cluster": "Без запроса"})
     topic_set(db, other, topic("statya b", cluster="Подготовка экспертных статей"))
     site = db.scalar(select(Site).where(Site.client_id == full))
     assert rv.topics_by_slug(db, full, site) == {

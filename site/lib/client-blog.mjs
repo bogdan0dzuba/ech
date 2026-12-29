@@ -270,7 +270,7 @@ function postPage(cfg, p, year) {
     body: html`<article class="wrap prose">
 <nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Блог</a>${p.segment ? html` / <a href="${SEGMENTS}">Отрасли</a>` : ''}</nav>
 <h1>${p.title}</h1>
-<p class="small muted"><time datetime="${p.date}">${p.dateRu}</time>${p.updated !== p.date ? html` · обновлено <time datetime="${p.updated}">${p.updatedRu}</time>` : ''}</p>
+<p class="small muted"><time datetime="${p.date}">${p.dateRu}</time>${p.updated !== p.date ? html` · обновлено <time datetime="${p.updated}">${p.updatedRu}</time>` : ''} · ${cfg.name}</p>
 <div id="${ARTICLE_BODY_ID}">${raw(p.content)}</div>
 <hr>
 <p class="small muted"><a href="/">Все статьи блога</a></p>

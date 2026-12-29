@@ -126,6 +126,7 @@ class PlanTests(unittest.TestCase):
     def test_by_area(self):
         self.assertEqual(self.names("docs/STATUS.md"), ["документы"])
         self.assertEqual(self.names("app/migrations/versions/1.py"), ["ruff", "миграции вверх и вниз"])
+        self.assertEqual(self.names("app/requirements-test.lock"), ["ruff", "типы"])
         self.assertEqual(self.names("web/src/main.tsx"), ["кабинет: типы", "кабинет: связанные тесты"])
         self.assertEqual(self.names("web/package.json", "web/src/main.tsx"), ["кабинет: типы", "кабинет: все тесты"])
         self.assertEqual(self.names("site/lib/x.mjs"), ["сайт"])
@@ -624,6 +625,19 @@ class UpdateDepsTests(unittest.TestCase):
             self.assertEqual((changed, again, asked), (["a.yml", "b.yml"], [], [("library/caddy", "2")]))
             self.assertEqual((wf / "b.yml").read_text(encoding="utf-8"), text.replace(old, new))
 
+    def test_foundation_names_newer_branches(self):
+        tags = {"postgres": ["9.6", "18", "18.7", "19", "19.0", "20beta1", "latest"], "python": ["3.9", "3.14.9", "3.15.2", "3", "3.16-rc"],
+                "ubuntu": ["8", "24.04", "26.04", "26.10", "27.04", "resolute"]}
+        with tempfile.TemporaryDirectory() as d:
+            wf = Path(d) / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            digest = "@sha256:" + "a" * 64
+            (wf / "a.yml").write_text(f"mirror.gcr.io/library/postgres:18{digest}\n  python-version: '3.14'\n", encoding="utf-8")
+            (wf / "b.yml").write_text(f"mirror.gcr.io/library/ubuntu:24.04{digest}\n  python-version: '3.14'\n", encoding="utf-8")
+            with mock.patch.object(ud, "fetch", lambda url: {"tags": tags[url.split("/")[5]]}):
+                self.assertEqual(ud.foundation(Path(d)),
+                                 [("postgres", "18", "19"), ("python", "3.14", "3.15"), ("ubuntu", "24.04", "26.04")])
+
     def test_problems(self):
         times = self.times(v1_0_0=90, v1_1_0=14, v1_2_0=13)
         def bad(before, after, now=()):
@@ -667,7 +681,7 @@ class UpdateDepsTests(unittest.TestCase):
                **dict.fromkeys(ud.PY_LOCKS, self.PY)}
         if inner != "1.0.0":  # в базе прямой пакет новее, а старая копия лежит глубже
             old["web/package-lock.json"] = lock(self.entry(inner))
-        names = {"lock": ud.LOCK, "types": ud.TYPES, "tilda": ud.PY_LOCKS[2], "articles": ud.ARTICLES,
+        names = {"lock": ud.LOCK, "test": ud.TEST, "types": ud.TYPES, "tilda": "app/requirements-tilda.lock", "articles": ud.ARTICLES,
                  "site": "site/package-lock.json", "shrinkwrap": "web/npm-shrinkwrap.json"}
         head = {**old, "web/package-lock.json": lock(npm or self.entry("1.0.0"), deep),
                 **{names[k]: lock(v) if k == "site" else v for k, v in files.items()}}
@@ -722,10 +736,15 @@ class UpdateDepsTests(unittest.TestCase):
             self.refused("посторонняя строка", lock=self.PY + line + "\n")
         self.refused("без хеша", lock="p==1.1 \\\n")
         self.refused("записан дважды", lock=self.PY + self.PY.replace("p==", "P=="))
-        for name in ("lock", "types", "tilda", "articles"):  # проверяется каждый файл
+        for name in ("lock", "test", "types", "tilda", "articles"):  # проверяется каждый файл
             self.refused("хеш не тот", **{name: pin("1.0", "d")})
         self.refused("понизилась", types=pin("0.9", "c"))
         self.refused("хеш не тот", types=pin("1.1", "a"))  # версия новая, а хеш остался от прежней
+
+    def test_new_lock_file_has_no_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(ud, "ROOT", make_repo(tmp, {ud.LOCK: self.PY})):
+                self.assertEqual((ud.base(ud.LOCK), ud.base(ud.TEST)), (self.PY, ""))
 
     def test_fresh_file_in_an_old_python_release(self):
         added = self.PY.rstrip("\n") + " \\\n    --hash=sha256:" + "e" * 64 + "\n"

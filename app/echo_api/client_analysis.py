@@ -220,7 +220,9 @@ def _candidates(db: Session, cid, now: datetime) -> tuple[bool, list]:
 
 
 def _competitors_stage(db: Session, cid, row: Brief | None, now: datetime, keep: dict | None = None) -> dict:
-    listed = ai_panel.parse_competitors((row.data or {}).get("competitors") if row else None)
+    text = (row.data or {}).get("competitors") if row else None
+    # одни ссылки на страницы в соцсетях без названий: искать в ответах нечего, но конкурентов человек указал
+    listed = ai_panel.parse_competitors(text) or ai_panel.parse_list(text, ai_panel.MAX_COMPETITORS, 300)
     probed, candidates = _candidates(db, cid, now)
     if keep is not None:
         keep[cid] = candidates

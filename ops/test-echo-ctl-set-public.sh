@@ -385,7 +385,7 @@ done
   fail "порядок файлов публикатора изменился"
 
 # Прогоняем настоящий запускатель с заменой процессов. Нет доступа к базе, sudo и службам.
-for fn in wm_queries_export run_py_as_echo details_terminal work_access_preview; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
+for fn in wm_queries_export run_py_as_echo schema_state schema_gate details_terminal work_access_preview; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
 PREVIEW=$(sed -n '/^  work-access)$/,/^    shift; work_access_preview /p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
 [[ -n "$PREVIEW" ]] || fail "нет команды сверки"
 preview() { ( set -- work-access "$@"; eval "$PREVIEW" ) 2>&1; }

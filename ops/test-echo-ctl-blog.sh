@@ -10,7 +10,7 @@ fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 die() { echo "die: $*" >&2; exit 1; }
 LOG=$T/ctl.log
 log() { echo "log: $*" >> "$T/log"; }
-eval "$(sed -n '/^blog_export() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^schema_state() {/,/^}/p; /^schema_gate() {/,/^}/p; /^blog_export() {/,/^}/p' "$here/echo-ctl")"
 [[ "$(type -t blog_export)" == function ]] || fail "функция blog_export не найдена в echo-ctl"
 
 SHA=$(printf 'a%.0s' {1..40})

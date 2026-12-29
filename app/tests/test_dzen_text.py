@@ -12,7 +12,8 @@ from echo_api.publishing import dzen_text
 from echo_api.publishing.dzen_text import Item, Voice, body, feed
 from echo_api.publishing.mdrender import render_markdown
 
-SHARED = json.loads((Path(__file__).resolve().parents[2] / "site/test/dzen-cases.json").read_text())
+REPO_DIR = Path(__file__).resolve().parents[2]
+SHARED = json.loads((REPO_DIR / "site/test/dzen-cases.json").read_text())
 BLOG = Voice(SHARED["site"]["name"], SHARED["site"]["siteUrl"], "https://%s/" % SHARED["site"]["host"])
 AT = datetime(2026, 12, 29, 22, 30, tzinfo=UTC)
 ROOT = Voice("Кухни Ромашка", "https://kuhni-test.ru", "https://kuhni-test.ru/")
@@ -80,3 +81,12 @@ def test_nothing_to_show(items):
 
 def test_a_short_name_is_not_searched_in_the_text():
     assert body("<p>Начните с ИП.</p>", Voice("ИП АБ", "https://kuhni-test.ru", "https://kuhni-test.ru/blog/"))
+
+
+@pytest.mark.parametrize(("ours", "name"), [("_CALL", "CALL"), ("_TO_US", "TO_US"), ("_SELL", "SELL")])
+def test_the_words_of_a_pitch_are_the_same_as_in_the_blog_feed(ours, name):
+    """Слово добавили в dzen.mjs, а здесь забыли: общие примеры этого не увидят."""
+    blog = (REPO_DIR / "site/lib/dzen.mjs").read_text(encoding="utf-8")
+    theirs = re.search(r"^const %s = /(.+)/i;$" % name, blog, re.M)
+    mine = getattr(dzen_text, ours).pattern
+    assert theirs and theirs.group(1).replace(r"\d", "[0-9]") == mine.replace(r"\d", "[0-9]")

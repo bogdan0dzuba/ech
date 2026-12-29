@@ -575,7 +575,16 @@ def test_switched_off_before_the_first_write(e, opened):
     assert done and e.gh.writes() == [] and row.status == "off"
 
 
-@pytest.mark.parametrize("change", ["again", "stopped"])
+def test_the_project_was_stopped_just_before_the_first_write(e, monkeypatch):
+    e.article()
+    e.allow()
+    done = once(e, "GET", "/contents/public",
+                lambda db: monkeypatch.setattr(service_hold, "service_hold", lambda *a, **kw: "suspended"))
+    row = e.sweep()
+    assert done and e.gh.writes() == [] and row.mark is None
+
+
+@pytest.mark.parametrize("change", ["again", "merged", "stopped"])
 def test_the_pass_does_not_write_over_a_newer_state(e, change):
     """Пока шла сеть, разрешение сняли и дали заново или файл остановили: итог старого прохода не о нем."""
     e.article()
@@ -591,10 +600,13 @@ def test_the_pass_does_not_write_over_a_newer_state(e, change):
         dzen_repo.forbid(db, e.cid, None)
         db.flush()
         dzen_repo.allow(db, e.cid, e.uid, dzen_repo.place(db, e.cid))
-    done = once(e, "PUT" if change == "stopped" else "GET", "/merge" if change == "stopped" else "/pulls/2/files", act)
+    late = change != "again"
+    done = once(e, "PUT" if late else "GET", "/merge" if late else "/pulls/2/files", act)
     row = e.sweep(minutes=5)
     assert done and row.base_blob is None and row.status == ("stopped" if change == "stopped" else "open")
-    assert len(e.gh.merges) == (change == "stopped")
+    assert len(e.gh.merges) == late
+    if change != "stopped":
+        assert e.sweep(minutes=5).base_blob == blob_sha(e.file()), "следующий проход видит, что запрос слит"
 
 
 def test_the_file_appears_between_our_look_and_our_write(e):

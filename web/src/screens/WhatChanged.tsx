@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import { useSiteOff, useTeam } from "../auth/session";
+import { useSeat, useSiteOff, useTeam } from "../auth/session";
 import type { AnalyticsPeriod, DateRange, InsightChange, Insights } from "../api/types";
 import { errorText } from "../errors";
 import { Hint } from "../ui/Hint";
@@ -145,6 +145,7 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
 export function WhatChanged({ period, range, system }: { period: AnalyticsPeriod; range?: DateRange | null; system: System }) {
   const api = useApi();
   const team = useTeam();
+  const seat = useSeat(); // пункты «от вас» (цели, переподключение) доступны только владельцу (Issue #2009)
   const off = useSiteOff();
   // свои даты (решение 879): диапазон уходит в запрос, ключ дат в зависимостях, чтобы смена дат перезапрашивала
   const r = period === "custom" && range ? range : undefined;
@@ -156,7 +157,7 @@ export function WhatChanged({ period, range, system }: { period: AnalyticsPeriod
       {q.status === "error" && <ErrorState title="Не удалось загрузить выводы" hint={errorText(q.error)} onRetry={q.retry} />}
       {q.status === "ready" && (
         <>
-          <WhatChangedBody data={forSystem(q.data, system)} team={team} />
+          <WhatChangedBody data={forSystem(seat ? { ...q.data, actions: q.data.actions.filter((a) => a.kind !== "client") } : q.data, system)} team={team} />
           <p className="small muted wc-foot">Сравнение {q.data.caption}. <Hint label="О выводах">Только наблюдения по числам: причины не угадываем, позиции и трафик не обещаем.</Hint></p>
         </>
       )}

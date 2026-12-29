@@ -244,14 +244,14 @@ function BaselineBlock({ defs, states }: { defs: TileDef[]; states: Record<SiteS
     <Section
       title="С момента подключения"
       label="Сравнение с исходным срезом"
-      aside={<Hint>Числа до начала работы сохранены заранее. Нынешние приведены к такому же среднему месяцу (30 дней). Изменение само по себе не доказывает, что причина в нашей работе.</Hint>}
+      aside={<Hint>Числа сняты и сохранены до нашей первой статьи на сайте. Нынешние приведены к такому же среднему месяцу (30 дней). Изменение само по себе не доказывает, что причина в нашей работе.</Hint>}
     >
       <div className="an-base-pair">
       {groups.map(({ s, b, rows }) =>
         rows.length ? (
           <div key={s} className="stack" style={{ gap: 4 }} data-baseline={s}>
             <p className="small muted">
-              {SOURCE_TITLE[s]}: в среднем за месяц{b!.from && b!.to ? `, сравниваем с ${periodRange({ from: b!.from, to: b!.to }, fmtDate)}, до начала работы` : ", сравниваем со временем до начала работы"}
+              {SOURCE_TITLE[s]}: в среднем за месяц{b!.from && b!.to ? `, сравниваем с ${periodRange({ from: b!.from, to: b!.to }, fmtDate)}, до нашей первой статьи на сайте` : ", сравниваем со временем до нашей первой статьи на сайте"}
             </p>
             <ul className="an-base">
               {rows.map((r) => {

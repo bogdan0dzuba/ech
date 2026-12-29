@@ -143,8 +143,8 @@ function TopicTable({ topics, owner, act, label, compact = false, pages, demand 
   );
 }
 
-function Body({ data, owner, team, act, busy, held, onChange }: {
-  data: StrategyState; owner: boolean; team: boolean; act: Act; busy: boolean; held: boolean; onChange: () => void;
+function Body({ data, owner, seat, team, act, busy, held, onChange }: {
+  data: StrategyState; owner: boolean; seat: boolean; team: boolean; act: Act; busy: boolean; held: boolean; onChange: () => void;
 }) {
   const api = useApi();
   const s = data.strategy;
@@ -168,7 +168,7 @@ function Body({ data, owner, team, act, busy, held, onChange }: {
         <Banner kind="warn">
           <span data-testid="brief-empty">
             Анкета не заполнена: цели, регионы, аудитория, услуги и конкуренты пустые, без них темы статей подобрать не на что.{" "}
-            {owner ? <Link to="/brief">Заполнить анкету в «Настройках», вкладка «О компании»</Link> : "Анкету заполняет владелец проекта."}
+            {owner || seat ? <Link to="/brief">Заполнить анкету в «Настройках», вкладка «О компании»</Link> : "Анкету заполняет владелец проекта."}
           </span>
         </Banner>
       )}
@@ -372,7 +372,7 @@ export default function Strategy() {
               }[hold]
               : data.auto_approve ? `Соберем ее сами, когда будут готовы темы.${owner && team ? " Можно не ждать и нажать «Собрать стратегию»." : ""}` : owner && "Нажмите «Собрать стратегию»."}</EmptyState>
           )}
-          <Body data={data} owner={owner && !hold} held={!!hold} team={team} act={act} busy={busy} onChange={refresh} />
+          <Body data={data} owner={owner && !hold} seat={seat} held={!!hold} team={team} act={act} busy={busy} onChange={refresh} />
           {data.site !== null && owner && !hold && data.auto_approve !== undefined && (
             <label className="card check-row">
               <input type="checkbox" checked={data.auto_approve} disabled={busy} onChange={(e) => {

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
-import { isOwner, isSeat, readOnly } from "../roles";
+import { isOwner, isSeat, onlySeat, readOnly } from "../roles";
 import type { DeletionStatus } from "../api/types";
 import { DELETION_STATUS } from "./deletion";
 import { useMe, useSession } from "../auth/session";
@@ -150,7 +150,7 @@ export default function Settings() {
             <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
           </dl>
         </Row>
-        {!foreign && !seat && <Row id="my-sites" title="Мои сайты"><MySites /></Row>}
+        {!foreign && !onlySeat(me, me.projects ?? []) && <Row id="my-sites" title="Мои сайты"><MySites /></Row>}
         <Row id="package" title="Тариф и статьи" value={pack}><PackageCard onSummary={setPack} /></Row>
       </Group>
 

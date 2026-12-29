@@ -243,14 +243,27 @@ describe("stageView: кто может нажать кнопку (Issue #2009, #
     expect(stageView(built(false), { seat: false, owner: false, team: false }).state).toBe("waiting");
   });
   it("приглашенному клиенту ни одного «Нужно ваше действие» и ни одной ссылки на чужой шаг", () => {
-    for (const reason of ["no_site", "brief_empty", "company_draft_ready", "wm_not_connected", "sources_none", "competitors_none", "strategy_not_built"]) {
-      const v = stageView(stage({ state: "action", reason, detail: { auto: false } }), seat);
+    for (const [key, reason] of [["site", "no_site"], ["demand", "wm_not_connected"], ["sources", "sources_none"], ["directions", "strategy_not_built"]] as const) {
+      const v = stageView(stage({ key, state: "action", reason, detail: { auto: false } }), seat);
       expect([v.state, v.link], reason).toEqual(["waiting", false]);
       expect(v.note, reason).toMatch(/менеджер Echo AI/);
     }
     expect(stageView(stage({ state: "failed", reason: "plan_failed" }), seat).state).toBe("waiting");
     expect(stageView(stage({ state: "partial", reason: "sources_partial" }), seat).note).toMatch(/менеджер Echo AI/);
     expect(stageView(stage({ state: "done", reason: null }), seat).note).toBeNull();
+  });
+  it("сведения о компании приглашенный клиент может дополнить: по желанию и со ссылкой", () => {
+    for (const [key, reason] of [["company", "brief_empty"], ["company", "company_draft_ready"], ["competitors", "competitors_none"]] as const) {
+      const v = stageView(stage({ key, state: "action", reason }), seat);
+      expect([v.state, v.badge.label, v.note, v.link], reason).toEqual(["action", "По желанию", null, true]);
+    }
+  });
+  it("без автосогласования не обещаем собрать или обновить стратегию самим", () => {
+    const member = { seat: false, owner: false, team: false };
+    expect(stageView(built(false), member).note).toBe("Стратегию соберет владелец проекта.");
+    expect(stageView(built(false, "partial", "strategy_stale"), member).note).toBe("Стратегию обновит владелец проекта.");
+    expect(stageView(built(false, "partial", "strategy_stale"), seat).note).toMatch(/менеджер Echo AI/);
+    expect(stageView(built(true, "partial", "strategy_stale"), seat).note).toMatch(/обновим ее сами/);
   });
   it("конкуренты по желанию, а не действие", () => {
     for (const reason of ["competitors_none", "ai_probe_off"]) {

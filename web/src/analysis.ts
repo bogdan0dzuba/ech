@@ -137,13 +137,18 @@ export function stageView(s: AnalysisStage, who: { seat: boolean; owner: boolean
   const plain: StageView = { state, badge: { label: STATE_LABEL[state], tone: STATE_TONE[state] }, note: null, link: true };
   const waits = (note: string, next: AnalysisStageState = state): StageView => ({ state: next, badge: { label: STATE_LABEL[next], tone: STATE_TONE[next] }, note, link: false });
   const calm = state === "action" || state === "failed" ? "waiting" : state;
-  if (s.reason === "strategy_not_built" && !(who.owner && (who.team || s.detail.auto !== true)))
-    return waits(who.seat ? SEAT_STAGE : "Темы готовы: стратегию соберем сами, от вас ничего не нужно.", calm);
-  if (s.reason === "strategy_stale" && !(who.owner && (who.team || s.detail.auto !== true)))
-    return waits("После сборки стратегии изменились данные: обновим ее сами.");
-  if (who.seat && (state === "action" || state === "failed" || PARTIAL_ASKS.includes(s.reason ?? ""))) return waits(SEAT_STAGE, calm);
-  // конкуренты не обязательны: без них работа идет
-  if (state === "action" && (s.reason === "competitors_none" || s.reason === "ai_probe_off"))
+  const stale = s.reason === "strategy_stale";
+  const auto = s.detail.auto === true;
+  if ((stale || s.reason === "strategy_not_built") && !(who.owner && (who.team || !auto))) {
+    // сама стратегия пересобирается только при автосогласовании: без него не обещаем
+    const note = who.seat && !(stale && auto) ? SEAT_STAGE
+      : !auto ? `Стратегию ${stale ? "обновит" : "соберет"} владелец проекта.`
+      : stale ? "После сборки стратегии изменились данные: обновим ее сами." : "Темы готовы: стратегию соберем сами, от вас ничего не нужно.";
+    return waits(note, stale ? state : calm);
+  }
+  // конкуренты не обязательны: без них работа идет; сведения о компании приглашенный клиент может дополнить, но не обязан
+  if (state === "action" && (s.reason === "competitors_none" || s.reason === "ai_probe_off" || (who.seat && (s.key === "company" || s.key === "competitors"))))
     return { ...plain, badge: { label: "По желанию", tone: undefined } };
+  if (who.seat && (state === "action" || state === "failed" || PARTIAL_ASKS.includes(s.reason ?? ""))) return waits(SEAT_STAGE, calm);
   return plain;
 }

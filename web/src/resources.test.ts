@@ -74,6 +74,18 @@ describe("splitResources", () => {
     expect(r.hidden).toEqual([]);
   });
   it("пустой ответ", () => {
-    expect(splitResources([])).toEqual({ list: [], pickable: [], hidden: [], stale: [], tryable: [], sole: null });
+    expect(splitResources([])).toEqual({ list: [], pickable: [], hidden: [], stale: [], tryable: [], asked: [], sole: null });
+  });
+  it("по визитам: выбирается только человеком, занятый другим проектом нет, без ответа Метрики не «чужой»", () => {
+    const r = splitResources([
+      { id: "v", fits: false, by_data: true },
+      { id: "busy", fits: false, by_data: true, in_other_project: { name: "Лида" } },
+      { id: "silent", fits: false, by_data: null },
+      { id: "no", fits: false, by_data: false },
+    ]);
+    const ids = (xs: { id: string }[]) => xs.map((x) => x.id);
+    expect([ids(r.asked), ids(r.pickable), ids(r.list), ids(r.hidden), r.sole]).toEqual([["v"], ["v"], ["busy"], ["silent", "no"], null]);
+    expect(resourceKind({ fits: false, by_data: null })).toBe("unchecked");
+    expect(ids(splitResources([{ id: "v", fits: false, by_data: true, selected: true }]).stale)).toEqual([]);
   });
 });

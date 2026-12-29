@@ -274,7 +274,8 @@ def discover(
         # на сайте работает код этого ресурса; null: работающего кода GA4 не видно или потоки не читались
         p["on_site"] = (any(st["measurement_id"] in running for st in streams)
                         if running and p["streams"] is not None else None)
-        p["in_other_project"] = resource_match.ga4_holder(db, others, p)  # занят, если подходит сайту того проекта
+        # занят, если подходит сайту того проекта; потоки не читались: решит сохранение, оно читает их точечно (№815)
+        p["in_other_project"] = None if p["fits"] is None else resource_match.ga4_holder(db, others, p)
         p["selected"] = site is not None and p["property_id"] == site.ga4_property_id
     restrict_discovery(conn, url, gsc=gsc, ga4=ga4)
     return {"search_console": gsc, "analytics": ga4}

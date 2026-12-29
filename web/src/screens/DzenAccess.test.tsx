@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api, Me } from "../api/types";
+import { normalizeDzenFeed } from "../api/client";
+import type { Api, DzenFeed, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { DzenAccess } from "./DzenAccess";
 
@@ -93,4 +94,72 @@ it("Telegram подключили, пока шло сохранение: отк�
   await act(async () => { settle!.ok({ url: "https://dzen.ru/kuhni", telegram: "kuhni" }); });
   expect(field.value).toBe("https://dzen.ru/kuhni");
   expect(screen.getByRole("link", { name: "@novyj" })).toBeTruthy();
+});
+
+const FEED: DzenFeed = { feed: "https://blog.kuhni.ru/dzen.xml", managed: true, state: "ok", items: 10, recent: 3, bad: 0, ready: true, need: { items: 10, recent: 3, subscribers: 10 } };
+const withFeed = (over: Partial<DzenFeed>) => {
+  const view = tree("active:kuhni", vi.fn().mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: "kuhni" }));
+  api!.getDzenFeed = vi.fn().mockResolvedValue({ ...FEED, ...over });
+  return view;
+};
+const APPLY = /вставьте адрес ленты/;
+
+it("лента готова: шаги заявки, предупреждение об отказе, перенос из Telegram свернут", async () => {
+  const { container } = render(withFeed({}));
+  expect(await screen.findByText(APPLY)).toBeTruthy();
+  expect(screen.getByText(/нет ли в них призывов купить, скидок и акций/).textContent).toMatch(/сначала напишите нам, заявку не подавайте/);
+  expect(screen.getByText(/после отказа новую заявку Дзен примет только через 6 месяцев/)).toBeTruthy();
+  expect(container.querySelector("[data-dzen-telegram]")!.hasAttribute("open")).toBe(false);
+});
+
+it.each<[string, Partial<DzenFeed>, RegExp]>([
+  ["статей мало", { items: 4, ready: false }, /Статей в ленте: 4, нужно 10/],
+  ["статьи с ошибкой", { bad: 2, ready: false }, /С ошибкой: 2, нужно 0/],
+  ["сайт не ответил", { state: "no_data", ready: false }, /неизвестно/],
+  ["ленты в блоге еще нет", { state: "not_found", ready: false }, /кладет ее в блог сам/],
+  ["кириллический адрес", { state: "cyrillic", ready: false }, /кириллическом адресе/],
+  ["блог не подключен", { state: "blog_wait", ready: false }, /закончите подключение блога/],
+  ["сайта нет", { state: "no_site", feed: null, ready: false }, /Сначала укажите сайт/],
+])("%s: заявку не предлагаем, перенос из Telegram открыт", async (_, over, text) => {
+  const { container } = render(withFeed(over));
+  expect(await screen.findByText(text)).toBeTruthy();
+  expect(screen.queryByText(APPLY)).toBeNull();
+  expect(container.querySelector("[data-dzen-telegram]")!.hasAttribute("open")).toBe(true);
+});
+
+it("свой сайт без ленты: готовое задание с адресом ленты этого сайта", async () => {
+  render(withFeed({ state: "not_found", managed: false, feed: "https://kuhni.ru/dzen.xml", ready: false }));
+  await screen.findByRole("button", { name: "Скопировать задание" });
+  expect(document.querySelector("[data-ai-task] pre")!.textContent).toContain("https://kuhni.ru/dzen.xml");
+});
+
+it("канал не назван: сайт не проверяем", async () => {
+  const view = tree("active:kuhni", vi.fn().mockResolvedValue({ url: null, telegram: "kuhni" }));
+  api!.getDzenFeed = vi.fn();
+  render(view);
+  expect(await screen.findByText(/Укажите адрес канала/)).toBeTruthy();
+  expect(api!.getDzenFeed).not.toHaveBeenCalled();
+});
+
+it("адрес канала убрали: перенос из Telegram снова открыт", async () => {
+  const { container } = render(withFeed({}));
+  api!.removeDzenAccess = vi.fn().mockResolvedValue({ url: null, telegram: "kuhni" });
+  await screen.findByText(APPLY);
+  await userEvent.click(screen.getByRole("button", { name: "Убрать адрес" }));
+  await waitFor(() => expect(container.querySelector("[data-dzen-telegram]")!.hasAttribute("open")).toBe(true));
+  expect(screen.queryByText(APPLY)).toBeNull();
+});
+
+it("проверка не удалась: можно повторить", async () => {
+  const view = withFeed({});
+  vi.mocked(api!.getDzenFeed).mockRejectedValueOnce(new Error("сбой"));
+  render(view);
+  await userEvent.click(await screen.findByRole("button", { name: "Проверить еще раз" }));
+  expect(await screen.findByText(APPLY)).toBeTruthy();
+});
+
+it("ответ сервера: незнакомое состояние и чужая схема адреса готовности не дают", () => {
+  expect(normalizeDzenFeed({ ...FEED, state: "new" })).toMatchObject({ state: "no_data", ready: false });
+  expect(normalizeDzenFeed({ ...FEED, feed: "javascript:alert(1)" })).toMatchObject({ feed: null, ready: false });
+  expect(normalizeDzenFeed(FEED)).toEqual(FEED);
 });

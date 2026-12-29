@@ -1,18 +1,21 @@
 """Канал клиента в Дзене (Issue #1131, docs/research/dzen-sync-check.md): /api/connections/dzen.
 
-Дзен забирает посты из Telegram-канала сам, через своего бота. Echo AI хранит только адрес канала, который назвал
-владелец проекта: в Дзен не обращается, работает ли перенос, не знает и в ответе этого не утверждает.
+Дзен забирает посты из Telegram-канала сам, через своего бота, или полные статьи лентой с сайта (`dzen_feed`). Echo AI
+хранит только адрес канала, который назвал владелец проекта: в Дзен не обращается, работает ли перенос и принята ли
+лента, не знает и в ответе этого не утверждает.
 """
 import re
+import threading
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import service_hold, tg_channel
+from echo_api import dzen_feed, service_hold, tg_channel
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import AuditLog, Client
@@ -58,6 +61,31 @@ class DzenBody(BaseModel):
 @router.get("")
 def get_dzen(cur: Current = Depends(current), db: Session = Depends(get_db)):
     return reply(_view(db, cur.client.id))
+
+
+_slots = threading.BoundedSemaphore(4)  # чтений чужих сайтов сразу: сайт может отвечать долго
+
+
+def get_reader():
+    return dzen_feed.check
+
+
+@router.get("/feed")
+def get_feed(cur: Current = Depends(current), db: Session = Depends(get_db), reader=Depends(get_reader)):
+    """Лента полных статей: где лежит и выполнены ли условия Дзена. Читает сайт клиента, поэтому отдельно от адреса."""
+    url, managed, wait = dzen_feed.place(db, cur.client.id)
+    out = {"feed": url, "managed": managed, "need": {"items": dzen_feed.NEED_ITEMS, "recent": dzen_feed.NEED_RECENT,
+                                                     "subscribers": dzen_feed.NEED_SUBSCRIBERS}}
+    if wait:
+        return reply({**out, "state": dzen_feed.BLOG_WAIT, **dzen_feed.NOTHING, "ready": False})
+    if not _slots.acquire(blocking=False):
+        return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "10"})
+    try:
+        db.rollback()  # соединение с базой не держим, пока отвечает чужой сайт
+        found = reader(url)
+    finally:
+        _slots.release()
+    return reply({**out, **found, "ready": dzen_feed.ready(found)})
 
 
 def _save(db: Session, cur: Current, url: str | None) -> None:

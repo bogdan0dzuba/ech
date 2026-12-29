@@ -25,7 +25,7 @@ from test_draft_rewrite import (  # noqa: F401
 from test_publisher import T0, consent, variant
 from test_rewrite_site import MD, SHORT, art_of, card, file, reply, site  # noqa: F401
 
-from echo_api.models import AppUser, Article, AuditLog, DraftVersion, now
+from echo_api.models import AppUser, Article, ArticleVariant, AuditLog, DraftVersion, now
 from echo_api.publishing import (
     content,
     crosspost,
@@ -397,6 +397,48 @@ def test_approved_post_returns_approved_only_when_nothing_changed(sample, db, mo
     assert keep(web, aid, draft(web, aid)["sha"]).status_code == 200
     var = var_of(db, aid)
     assert var.body == GOOD and (var.approved_sha256 == var.content_sha256) is (change is None)
+
+
+def test_consent_given_after_the_restore_stays(sample, db):  # noqa: F811
+    """Базу восстановили давно, пост клиент согласовал уже после этого: «Оставить текущий» лишнего нажатия не просит."""
+    web, client, aid = sample
+    content.audit(db, client.id, restore_guard.CLIENT_DECIDES, role="system", object_id=aid, now=now())
+    db.commit()
+    ask(web, aid, Chat())
+    approve(web, aid, draft(web, aid)["sha"])
+    ask(web, aid, Chat(answer(BETTER)))
+    assert keep(web, aid, draft(web, aid)["sha"]).status_code == 200
+    var = var_of(db, aid)
+    assert var.body == GOOD and var.approved_sha256 == var.content_sha256
+
+
+@pytest.mark.parametrize("restored", [True, False])
+def test_article_approved_after_the_restore_stays_approved(site, db, restored):  # noqa: F811
+    web, client, aid = site
+    if restored:
+        content.audit(db, client.id, restore_guard.CLIENT_DECIDES, role="system", object_id=aid, now=now())
+        db.commit()
+    assert decide(web, aid, art_of(db, aid).content_sha256).status_code == 200
+    got = ask(web, aid, Chat(SHORT), channel="site").json()
+    keep(web, aid, got["site_draft"]["sha"], "site")
+    assert art_of(db, aid).status == "approved"
+
+
+@pytest.mark.parametrize("change", ["off_and_on", None])
+def test_agreed_author_post_keeps_its_approval(sample, db, change):  # noqa: F811
+    """Пост автора клиент утвердил, не меняя: после «Оставить текущий» он снова утвержден, если канал не трогали."""
+    web, client, aid = sample
+    content.import_article(db, client.id, packet(variants=[variant("tg", GOOD.replace("Где", "Там, где"))]), now=T0)
+    db.execute(update(ArticleVariant).values(approved_sha256=ArticleVariant.content_sha256, approved_at=now()))
+    db.commit()
+    ask(web, aid, Chat())
+    if change:
+        crosspost.revoke(db, client.id, "tg", user_id=None, now=now())
+        consent(db, client.id, "-100123", now=now())
+        db.commit()
+    assert keep(web, aid, draft(web, aid)["sha"]).status_code == 200
+    var = var_of(db, aid)
+    assert var.edited_at is None and (var.approved_sha256 == var.content_sha256) is (change is None)
 
 
 # ---------- реклама в просьбе ----------

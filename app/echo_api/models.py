@@ -2256,8 +2256,31 @@ class PictureTemplate(Base):
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(40))
+    # стиль площадки: им рисуется публикация без своего промпта. Один на площадку, следит pictures.save_prompt
+    for_site: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    for_tg: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _ts(default=now)
+
+
+class PicturePrompt(Base):
+    """Промпт картинки одной публикации. Стиль хранится текстом: правка или удаление шаблона его не меняет."""
+
+    __tablename__ = "picture_prompt"
+    __table_args__ = (
+        ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
+                             name="fk_picture_prompt_article"),
+        Index("ix_picture_prompt_client", "client_id"),
+        CheckConstraint("channel IN ('site', 'tg')", name="ck_picture_prompt_channel"),
+        CheckConstraint("style <> '' AND char_length(style) <= 800 AND char_length(scene) <= 800",
+                        name="ck_picture_prompt_text"),
+    )
+    article_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    channel: Mapped[str] = mapped_column(String(8), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    style: Mapped[str] = mapped_column(Text)
+    scene: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = _ts(default=now)
 
 
 class CallTemplate(Base):

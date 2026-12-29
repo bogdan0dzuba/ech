@@ -807,6 +807,9 @@ export interface PostPictures {
   original: string | null;
   busy: boolean;
   versions: { id: string; ask: string }[];
+  /** Промпт публикации. null: не сохраняли, действует стиль площадки default. Нет поля: прежний сервер. */
+  prompt?: { style: string; scene: string } | null;
+  default?: string | null;
 }
 /** text: призыв этого поста; fits false: в пост не поместился, выйдет без него; common: призыв для всех постов сети; last: прошлый призыв, подставить в новый. */
 /** Подпись поста. common и every: правило сети (0: сама не ставится). own: у этого поста свое решение, правило на него не действует.
@@ -5302,8 +5305,10 @@ export interface Api {
   setDraftVersion(id: string, channel: string, version: string): Promise<ArticleDetail>;
   /** PUT /api/articles/{id}/announcements/{channel}/approve (только владелец): утвердить измененный черновик или снять согласие. */
   approveDraft(id: string, channel: string, body: { sha: string; on: boolean }): Promise<ArticleDetail>;
-  /** POST /api/articles/{id}/announcements/{tg или site}/picture: нарисовать картинку по описанию. Ответ до нескольких минут. */
-  drawPicture(id: string, channel: string, ask: string): Promise<ArticleDetail>;
+  /** POST /api/articles/{id}/announcements/{tg или site}/picture: нарисовать картинку по промпту. seen: что видит человек, другой на сервере: 409 prompt_changed. Ответ до нескольких минут. */
+  drawPicture(id: string, channel: string, seen: { style: string; scene: string }): Promise<ArticleDetail>;
+  /** PUT .../picture-prompt: промпт картинки публикации, бесплатно. default: сделать template стилем площадки или снять его, null: стиль площадки не менять. */
+  savePicturePrompt(id: string, channel: string, body: { style: string; scene: string; template: string | null; default: boolean | null }): Promise<ArticleDetail>;
   /** PUT /api/articles/{id}/announcements/{tg или site}/picture: поставить прежнюю картинку. null: ту, что была до просьб. */
   setPicture(id: string, channel: string, picture: string | null): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/pictures/{номер или original}: original это обложка поста, которую рисует сервер. */

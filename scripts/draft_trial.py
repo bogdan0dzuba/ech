@@ -85,7 +85,7 @@ def trial(key: str, out: Path, say, post=post_json, fetcher=None) -> bool:
         say("Каталог RouterAI не назвал модель или цену: %s. Запросов не было." % e)
         return False
     job = text_job(text)
-    prompt = pictures.prompt_of(SimpleNamespace(title=TITLE), PICTURE)
+    prompt = pictures.prompt_of(SimpleNamespace(title=TITLE), pictures.Wish(PICTURE))
     chars = sum(len(m["content"]) for m in job.messages) + 2 * job.max_tokens + 2000
     post_most = text.quote(chars, job.max_tokens) * job.tries
     picture_most = image.quote(len(prompt), ai_gateway.PICTURE_TOKENS)

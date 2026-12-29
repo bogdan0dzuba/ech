@@ -122,7 +122,7 @@ SCREEN_SENSITIVE = frozenset({
     # старые записи WordPress: разрешение владельца; карточка правки с кнопками согласия и возврата (Issue #1590)
     "oldpostsconsent", "siteeditcard",
     # отказ от анонса статьи до отправки (решение 1288)
-    "announcements", "postcall", "draftedit", "postpicture", "signatures",
+    "announcements", "postcall", "draftedit", "postpicture", "signatures", "pictureprompt",
     # сообщество ВКонтакте клиента: ключ сообщества, согласие на публикации и отключение (решение 1286)
     "vkaccess", "threadsaccess",
     # канал клиента в Дзене: адрес со слов владельца (Issue #1131)

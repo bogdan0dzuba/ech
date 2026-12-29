@@ -99,25 +99,29 @@ def test_marks_on_different_days_still_make_one_message(db):
     assert go(box, msk(1, month=3, year=2027)) == Counter(sent=5) and len(box.sent) == 2
 
 
-def moved(db, cid, at):
-    db.add(AuditLog(client_id=cid, actor_role="client", action="site.moved", object_id="1", detail={}, created_at=at))
+def moved(db, cid, at, action="site.moved"):
+    db.add(AuditLog(client_id=cid, actor_role="client", action=action, object_id="1", detail={}, created_at=at))
     db.commit()
 
 
 def test_new_site_is_checked_anew(db):
     """Проверен был прежний сайт: о новом просим снова, старая отметка к нему не относится."""
     was_marked, was_asked, neighbour = client(db), client(db, "mebel.ru"), client(db, "sosed.ru")
+    waits = client(db, "zhdet.ru")
     marked(db, was_marked, msk(29))
     marked(db, neighbour, msk(29))
-    assert go(Box(), msk(29, hour=12)) == Counter(sent=1) and asked(db) == [str(was_asked)]
+    assert go(Box(), msk(29, hour=12)) == Counter(sent=2) and asked(db) == [str(was_asked), str(waits)]
     for cid in (was_marked, was_asked):
         moved(db, cid, msk(29, hour=15))
+    for cid in (neighbour, waits):  # другие дела клиента проверку не отменяют
+        moved(db, cid, msk(29, hour=15), "publishing_paused")
     with session_factory()() as s:
         assert set(google_check.marks(s, [was_marked, neighbour])) == {neighbour}
         assert google_check.view(s, was_marked)["last"] is None
     box = Box()
     assert go(box) == Counter(sent=2)
-    assert "- shop.ru. Прошлая проверка: еще не было." in box.sent[0] and "sosed.ru" not in box.sent[0]
+    assert "- shop.ru. Прошлая проверка: еще не было." in box.sent[0]
+    assert "sosed.ru" not in box.sent[0] and "zhdet.ru" not in box.sent[0]
     assert go(box, WED + timedelta(minutes=5)) == Counter()
     marked(db, was_marked, WED + timedelta(hours=1))
     with session_factory()() as s:

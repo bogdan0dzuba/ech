@@ -1199,6 +1199,10 @@ def test_old_html_proposal_is_studied_again(web, db, remote, det):
     bad = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
     assert bad.status_code == 409 and bad.json() == {"error": "proposal_changed"}
     assert row(db).format_confirmed_at is None
+    r = row(db)  # предложение для команды от этого не устаревает: его тело проверит сотрудник
+    r.format_proposal = dict(r.format_proposal, confidence="team", reasons=["contract_html_unverified"])
+    db.commit()
+    assert web.get(URL).json()["proposal"]["stale"] is False
     fresh = detect(web, db).json()["proposal"]
     assert fresh["body"] == "markdown" and fresh["stale"] is False
     assert web.post(URL + "/format/confirm", json={"proposal": fresh["hash"]}, headers=H).status_code == 200

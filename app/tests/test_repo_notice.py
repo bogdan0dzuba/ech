@@ -13,7 +13,7 @@ from test_github_app import start as app_start
 from test_repo_routes import TOKEN, URL, H, connect, owner_with_site, remote, unlimit  # noqa: F401
 
 from echo_api import alerts, mail, repo_access, repo_notice
-from echo_api.models import AppUser, AuditLog, Membership, now
+from echo_api.models import AppUser, AuditLog, Client, Membership, now
 
 MERGE = URL + "/auto-merge"
 
@@ -76,6 +76,7 @@ def test_auto_merge_is_told_only_when_it_turns_on(web, db, remote, team, mails):
     assert len(mails) == len(team) == 1
     turn(web, True)
     turn(web, False)
+    turn(web, False)
     assert len(mails) == len(team) == 1
     assert web.put(MERGE, json={"enabled": True, "consent_version": "old"}, headers=H).status_code == 409
     assert len(mails) == len(team) == 1
@@ -98,6 +99,28 @@ def test_repeats_do_not_eat_the_mail_limit(web, db, remote, team, mails):  # noq
     db.commit()
     unlimit(db)
     assert connect(web).status_code == 200 and len(mails) == len(team) == repo_notice.DAY_LIMIT + 1
+
+
+def test_only_real_events_of_this_project_count(web, db, remote, team, mails):  # noqa: F811
+    owner_with_site(web)
+    mails.address()
+    connect(web)
+    other = Client(name="Чужой", slug="other")
+    db.add(other)
+    db.flush()
+    for _ in range(repo_notice.DAY_LIMIT + 1):
+        turn(web, True)  # уже включено: новое согласие, а не событие
+        db.add(AuditLog(client_id=other.id, actor_role="client", action="repo.connect", detail={}))
+    db.commit()
+    unlimit(db)
+    assert connect(web).status_code == 200 and len(mails) == len(team) == 2
+
+
+def test_without_mail_settings_only_the_team_hears(web, db, remote, team, mails, monkeypatch):  # noqa: F811
+    owner_with_site(web)
+    mails.address()
+    monkeypatch.delenv("POSTBOX_KEY_ID")
+    assert connect(web).status_code == 200 and mails == [] and len(team) == 1
 
 
 def test_no_address_or_broken_mail_does_not_break_the_connection(web, db, remote, team, mails):  # noqa: F811

@@ -221,12 +221,51 @@ def failed(reason):
     return {"status": "failed", "reason": reason}
 
 
+# ---- кто просит доступ -----------------------------------------------------------------------------------------------
+
+def person(db, **values):
+    change(db, update(AppUser).values(**values))
+
+
+@pytest.mark.parametrize("role", ["admin", "super_admin"])
+def test_page_calls_the_asker_staff_only_while_he_is(web, staff, phone, db, role):
+    """Роль читается при каждом открытии: после ее снятия или отключения человека страница его сотрудником не зовет."""
+    token = issue(web, staff)
+    person(db, platform_role=role)
+    assert seen(phone, token)["asker"] == {"staff": True}  # ни проекта, ни аккаунта сотрудника клиенту не отдаем
+    person(db, disabled_at=now())
+    assert seen(phone, token)["asker"]["staff"] is False
+    person(db, disabled_at=None, platform_role="client")
+    assert seen(phone, token)["asker"]["staff"] is False
+
+
+def test_page_names_the_project_and_masks_the_account(web, staff, phone, db):
+    token, owner = issue(web, staff), "Ivan.Petrov@romashka.ru"
+    login = db.scalar(select(AppUser.yandex_login))
+    person(db, email=owner.lower())
+    named = lambda name: (change(db, update(Client).where(Client.id == cid(staff)).values(name=name)),  # noqa: E731
+                          seen(phone, token)["asker"])[1]
+    hint = "i•••@r•••.ru"
+    assert named("Ромашка") == {"staff": False, "project": "Ромашка", "hint": hint}
+    assert named("Я" * 200)["project"] == "Я" * 80
+    # первый проект называется по адресу или логину: такое название раскрыло бы то, что скрывает маска
+    for same in ("Ivan.Petrov", login.upper(), "почта " + owner):
+        assert named(same) == {"staff": False, "project": None, "hint": hint}, same
+
+
+def test_page_survives_an_asker_who_is_gone(web, staff, phone, db):
+    token = issue(web, staff)
+    change(db, update(invites._inv).values(created_by=None))
+    assert seen(phone, token)["asker"] == {"staff": False, "project": HOST, "hint": None}
+
+
 # ---- ссылка ---------------------------------------------------------------------------------------------------------
 
 def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, goo, db):
     token = issue(web, staff)
     assert phone.get("/access-link").status_code == 200
     assert seen(phone, token) == {"domain": HOST, "name": HOST, "held": False,
+                                  "asker": {"staff": False, "project": HOST, "hint": "iv•••"},
                                   "google_available": True, "google_ga4": True, "counter_offered": False,
                                   "google_add": False,
                                   "yandex": {"status": "pending", "reason": None}, "yandex_extend": False,

@@ -527,6 +527,8 @@ test('Политика: раздел о данных Google на двух язы
   assert.match(en, /Since 24 December 2026 we do not request this scope/);
   assert.match(ru, /видит сотрудник Echo AI, который его ведет/);
   assert.match(en, /Echo AI employee who manages your website sees/);
+  assert.match(ru, /а клиент Echo AI из своего кабинета. Тогда числа Google видят он и участники его проекта/);
+  assert.match(en, /but by an Echo AI customer from their dashboard/);
   assert.ok(!/\[|черновик|в разработке|юрист|undefined/i.test(p));
   const legal = readFileSync(join(root, 'pages', 'oferta.md'), 'utf8');
   for (const x of ['Дзюба Богдан Александрович', '780457701365', '325784700177463', 'info@echo-ai.tech']) assert.ok(p.includes(x) && legal.includes(x), x);

@@ -63,6 +63,7 @@ a { color: #2358b8 }
 <button id="retry" hidden>Повторить</button>
 <section id="content" hidden>
 <p>Сайт: <strong id="domain"></strong></p>
+<div id="asker" class="card" hidden></div>
 <p id="intro">Подтвердите доступ, остальное мы настроим сами. Регистрация в Echo AI не нужна.
 Мы берем данные только этого сайта. Ваши пароли нам не передаются.</p>
 <p id="inapp" class="card" hidden>Вы открыли ссылку внутри приложения. Google там не дает войти: откройте страницу в
@@ -93,8 +94,12 @@ a { color: #2358b8 }
  const inApp = Boolean(window.TelegramWebviewProxy || window.TelegramWebview ||
    /; wv|Telegram|Instagram|FBAN|FBAV/.test(navigator.userAgent));
  const notice = message => { by('notice').textContent = message; by('notice').hidden = !message; };
- // согласие на просмотр сотрудником: его требует Google, политика (site/lib/google-policy.mjs) ссылается на эти слова
- const googleSeen = 'Числа Google увидит сотрудник Echo AI, который ведет ваш сайт: подключая, вы соглашаетесь.';
+ // кто просит доступ (`_asker` в access_routes). О сотруднике говорим, только если это подтвердил сервер
+ let staff = false;
+ // согласие на просмотр: его требует Google, политика (site/lib/google-policy.mjs) ссылается на эти слова
+ const googleSeen = () => (staff ? 'Числа Google увидит сотрудник Echo AI, который ведет ваш сайт'
+   : 'Числа Google будут видны тому, кто просит доступ, и участникам его проекта в Echo AI') +
+   ': подключая, вы соглашаетесь.';
  // Analytics называем, только если Google о нем спросит (ECHO_GOOGLE_SCOPES)
  const googleWhat = () => 'Search Console показывает, как сайт виден в поиске Google и каких страниц там нет' +
    (ga4 ? ', Analytics считает посещения. ' : '. ');
@@ -102,7 +107,7 @@ a { color: #2358b8 }
    yandex: {name:'Яндекс', host:'oauth.yandex.ru', about:'Метрика считает, сколько людей зашло на ' +
      'сайт. Вебмастер показывает, как сайт виден в поиске Яндекса.'},
    google: {name:'Google', host:'accounts.google.com', get about() { return googleWhat() + 'Мы только читаем. ' +
-     'Если сайта там нет или вы об этом не слышали, пропустите этот шаг. ' + googleSeen; }}
+     'Если сайта там нет или вы об этом не слышали, пропустите этот шаг. ' + googleSeen(); }}
  };
  const addText = 'Если этого сайта в вашем Search Console нет, мы сами добавим его и подтвердим, что он ваш: на ' +
    'WordPress можем поставить код подтверждения через плагин. Другие сайты и настройки мы не меняем. На странице ' +
@@ -110,7 +115,7 @@ a { color: #2358b8 }
  // отказ от добавления сайта: Google просит только чтение, как у второй кнопки Яндекса
  const googleReadOnly = card => { if (addSite) add(card, 'button', 'Только чтение, ничего не добавлять', 'secondary')
    .onclick = () => connect('google', false); };
- const googleAbout = () => googleWhat() + addText + ' Нет аккаунта Google: пропустите этот шаг. ' + googleSeen;
+ const googleAbout = () => googleWhat() + addText + ' Нет аккаунта Google: пропустите этот шаг. ' + googleSeen();
  const unverified = 'Яндекс может предупредить, что сервис еще не верифицирован: эту проверку мы пока не прошли. ' +
    'Продолжайте, только если знаете того, кто прислал ссылку.';
  const labels = {connected:'Подключено', skipped:'Пропущено', failed:'Не подключилось',
@@ -702,6 +707,16 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
      'действует или есть вопросы, напишите тому, кто ее прислал.';
    by('done').hidden = false; by('content').hidden = false; notice('');
  }
+ // Название проекта человек пишет сам, поэтому наши слова идут первыми и отдельными строками
+ function showAsker(asker) {
+   const box = by('asker'); box.replaceChildren(); box.hidden = staff || !asker;
+   if (box.hidden) return;
+   add(box, 'p', 'Доступ просит клиент Echo AI, а не наша команда.', 'status');
+   if (asker.hint) add(box, 'p', 'Его аккаунт: ' + asker.hint);
+   if (asker.project) add(box, 'p', 'Название его проекта, он пишет его сам: ' + asker.project);
+   add(box, 'p', 'Продолжайте, только если знаете этого человека и он отвечает за этот сайт: доступ получит ' +
+     'его проект. Сомневаетесь: ничего не подключайте и закройте страницу.');
+ }
  function show(data) {
    const tg = data.telegram || {};
    // код погашен или перевыпущен в другом месте: откуда бы ни пришло состояние, прежний код с экрана убираем
@@ -711,6 +726,7 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
    if (codeGone) tgCode = '';
    last = data; by('retry').hidden = true;
    by('domain').textContent = data.name || data.domain;
+   staff = Boolean(data.asker && data.asker.staff === true); showAsker(data.asker);
    counter = data.counter_offered === true; addSite = data.google_add === true;
    ga4 = data.google_ga4 === true;
    const cards = by('cards'); cards.replaceChildren(); by('inapp').hidden = true;
@@ -747,7 +763,7 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
          const names = gap.map(name => rightNames[name]).join(' и ');
          if (gapSkipped) {
            add(card, 'p', 'Без ' + names + ': этот доступ вы пропустили.');
-           add(card, 'p', googleSeen);
+           add(card, 'p', googleSeen());
            if (addSite) add(card, 'p', addText);
            add(card, 'button', 'Дать доступ', 'secondary').onclick = () => connect(id, addSite);
            googleReadOnly(card);
@@ -758,7 +774,7 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
               'Google, что и в первый раз.' : reasons[reason]);
            add(card, 'p', 'Не дан доступ: ' + names + '. На странице Google поставьте все галочки. То, что уже ' +
              'подключено, продолжит работать. Если вы этим не пользуетесь, пропустите.');
-           add(card, 'p', googleSeen);
+           add(card, 'p', googleSeen());
            if (addSite) add(card, 'p', addText);
            add(card, 'button', 'Дать недостающий доступ').onclick = () => connect(id, addSite);
            googleReadOnly(card);

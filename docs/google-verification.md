@@ -151,6 +151,7 @@ Echo AI requests a META verification token, places it on the customer's website 
 | В нейросети не уходят, на выбор тем не влияют | `generation_input.py`; `page_improve.tasks` отдает тексты страниц подряд, без чисел и выбора; `article_review.topic_feedback` и `page_feedback` считают только по Метрике |
 | Чисел и состояний страниц клиента из Google в Telegram нет: команде пишем только, что в кабинете новая находка. О своем сайте (внутренний проект) причину и число страниц называем | `notify/report.py`, `search_problems.py` |
 | Ведущий сотрудник видит числа, если доступ дан по ссылке | владелец такого проекта сотрудник; слова согласия `googleSeen` в `access_page.py` |
+| Ссылку прислал клиент, а не сотрудник: числа видят он и участники его проекта, страница говорит, кто просит доступ | `_asker` в `access_routes.py`, `showAsker` и `googleSeen` в `access_page.py` (решение [__PR__](decisions/__PR__.md)) |
 | Поддержка и другие администраторы чисел не видят | решения 110, 1404, 1442, 1666, `Current.outsider`, `hide_google_numbers`. Сайт компании (внутренний проект) ведут сами администраторы как участники, там числа видны |
 | Отключение стирает данные сразу; у Google доступ не отзываем, если он дан по ссылке или Google подключен у другого сайта | `connections.revoke`, `connections.google_shared`, `erase_google_data` (вместе с числами в версиях стратегии, `strategy_service.erase_google`), `google_routes.py` |
 | Копии до 56 дней | docs/BACKUP.md, «Хранение» |

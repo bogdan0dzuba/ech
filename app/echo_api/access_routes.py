@@ -16,6 +16,7 @@ from echo_api import (
     access_site,
     access_social,
     access_telegram,
+    account_switch,
     connections,
     first_collect,
     google_oauth,
@@ -31,9 +32,11 @@ from echo_api.api_routes import Current, _site, owner, still_owner
 from echo_api.auth_routes import nonce_cookie
 from echo_api.config import get_settings
 from echo_api.database import get_db
-from echo_api.models import AppUser, AuditLog, Membership, Site
+from echo_api.models import AppUser, AuditLog, Client, Membership, Site
+from echo_api.support import ADMIN_ROLES
 
 log = logging.getLogger("echo_api.access")
+ASKER_NAME = 80  # длинное название не вытесняет с экрана телефона слова о том, кто просит доступ
 router = APIRouter()
 router.add_api_route("/access-link", access_page.page, methods=["GET"])
 router.include_router(access_telegram.subrouter)
@@ -293,11 +296,28 @@ def _opened(db, token):
     return data
 
 
+def _asker(db, data):
+    """Кто выпустил ссылку, для страницы клиента. Ссылку выпускает владелец любого проекта, поэтому от имени сотрудника
+    страница говорит, только если он сотрудник и сейчас (`staff`). Иначе название проекта, которое человек пишет сам, и
+    его почта или логин с маской; чего не знаем или что повторяет адрес, того нет."""
+    user = db.get(AppUser, data["created_by"]) if data["created_by"] else None
+    if user is not None and user.disabled_at is None and user.platform_role in ADMIN_ROLES:
+        return {"staff": True}
+    project = db.scalar(select(Client.name).where(Client.id == data["client_id"]))
+    if user is not None:  # имя первого проекта берется из адреса или логина: рядом с маской оно бы ее раскрыло
+        name, email, login = project.lower(), user.email or "", (user.yandex_login or "").lower()
+        if name in (email.partition("@")[0], login) or (email and email in name):
+            project = None
+    return {"staff": False, "project": project and project[:ASKER_NAME],
+            "hint": account_switch.account_hint(user) if user is not None else None}
+
+
 def _view(db, token):
     data = _opened(db, token)
     held = service_hold.is_held(db, data["client_id"])  # доступ не сохранится (`_save`): страница ничего не просит
     steps = {p: _step(db, data, p) for p in data["steps"]}
-    return {"domain": data["domain"], "name": invites.readable(data["domain"]), "held": held, **steps,
+    return {"domain": data["domain"], "name": invites.readable(data["domain"]), "held": held,
+            "asker": _asker(db, data), **steps,
             "yandex_extend": access_site.extendable(db, data["client_id"]) and (
                 "ask" in steps["yandex"] or "tried" in steps["yandex"]
                 or access_site.login_helps(db, data["client_id"])),

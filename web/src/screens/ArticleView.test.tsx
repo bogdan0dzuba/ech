@@ -65,12 +65,22 @@ describe("статья на утверждение", () => {
     expect(screen.queryAllByText(/без вашего решения статья не выйдет/)).toHaveLength(sensitive ? 1 : 0);
   });
 
+  /** Просьбы к нейросети кончились: остается просьба к нам. */
+  const noAsks = (api: Api, extra = {}): Api => ({ ...api, getArticle: async (id) => { const a = await api.getArticle(id); return { ...a, ...extra, site_draft: a.site_draft && { ...a.site_draft, left: 0 } }; } });
+
+  it.each([true, false])("статья выйдет сама (%s): правим текст на месте, «Попросить правки» второй раз не предлагаем", async (auto_accept) => {
+    setup((api) => ({ ...api, getArticle: async (id) => ({ ...(await api.getArticle(id)), auto_accept }) }));
+    expect(await screen.findByRole("button", { name: "Перегенерировать статью" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Попросить правки" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Утвердить" }) === null).toBe(auto_accept);
+  });
+
   it("статья выйдет сама: утверждать не просим, правки отправить можно", async () => {
-    setup((api) => ({ ...api, getArticle: async (id) => ({ ...(await api.getArticle(id)), auto_accept: true }) }));
+    setup((api) => noAsks(api, { auto_accept: true }));
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
     expect(screen.queryByRole("button", { name: "Утвердить" })).toBeNull();
     expect(screen.getByRole("button", { name: "Попросить правки" })).toBeTruthy();
-    expect(screen.getByText("Утверждать не нужно. Правки отправьте до выхода.")).toBeTruthy();
+    expect(screen.getByText("Утверждать не нужно. Решите до выхода.")).toBeTruthy();
   });
 
   it.each(["connected", "staff"])("«Описание для поиска» только у команды: %s", async (scenario) => {
@@ -80,7 +90,7 @@ describe("статья на утверждение", () => {
   });
 
   it("правки без комментария не отправляются", async () => {
-    setup();
+    setup(noAsks);
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
     await userEvent.click(screen.getByRole("button", { name: "Попросить правки" }));
     await userEvent.click(screen.getByRole("button", { name: "Отправить правки" }));

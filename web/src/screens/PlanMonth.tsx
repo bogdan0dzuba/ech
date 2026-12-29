@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import type { PlanChannel, PlanChannelState, StrategyPlanItem, StrategyState, StrategyTopic } from "../api/types";
 import { Badge, fmtDate } from "../ui/kit";
 import { ArticleCard } from "./ArticleView";
-import { channelLabel } from "./articles/Announcements";
+import { channelLabel } from "./articles/channelLabel";
 import { safeHttps } from "./ManualPublishing";
 import { dateCaption, NOTE_MAX, scheduleText, stageText } from "./planMonthModel";
 import { DECISION, topicsByKey } from "./strategyModel";

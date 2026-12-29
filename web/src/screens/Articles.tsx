@@ -1,7 +1,7 @@
-import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { ArticleStatus, ArticleSummary } from "../api/types";
+import type { ArticleSummary, PlanChannel } from "../api/types";
 import { useSessionOptional, useTeam } from "../auth/session";
 import { clientDecides as clientReviews, decides, isSeat } from "../roles";
 import { errorText } from "../errors";
@@ -12,7 +12,11 @@ import "../styles/articles.css";
 import { BlogStatusLine } from "./BlogConnect";
 import { byDate, byTitle, FindAndSort, ListTools, PickRow, titleHas } from "./articles/ListTools";
 import { ApproveAll } from "./articles/ApproveAll";
+import { editsDrafts } from "./articles/Announcements";
+import { channelLabel } from "./articles/channelLabel";
 import { heldArticle } from "./articles/heldArticle";
+import { SignatureDialog } from "./articles/Signatures";
+import { ArticleCard } from "./ArticleView";
 import { promotionHold } from "./home/PromotionHome";
 
 type Filter = "review" | "work" | "inactive" | "all";
@@ -35,15 +39,19 @@ const caption = (a: ArticleSummary) =>
   articleDateCaption(releaseStatus(a), a.publish_at, fmtDate, a.publish_target, a.waits_numbers, a.stopped) ??
   `Обновлена: ${fmtDate(a.updated_at)}`;
 
-const draftStatus = (s: ArticleStatus) => ["draft", "in_review", "revision_requested"].includes(s);
-const draftNote = (s: ArticleStatus) => ({
-  draft: "Материал еще не передан на согласование.",
-  in_review: "Текст на согласовании у владельца проекта.",
-  revision_requested: "По статье запрошены правки.",
-} as Partial<Record<ArticleStatus, string>>)[s];
-
-const AUTO_NOTE = "Выйдет сама после автоматической проверки. До выхода ее можно вернуть на правки.";
-const AUTO_STOPPED_NOTE = "Решение не нужно. До выхода статью можно вернуть на правки.";
+/** Площадки статьи: текст любой открывается в один клик на месте. */
+function Places({ a, list, open, onOpen }: { a: ArticleSummary; list: PlanChannel[]; open: string | null; onOpen: (channel: string, button: HTMLElement) => void }) {
+  if (!list.length) return null;
+  return (
+    <div className="places" role="group" aria-label={`Площадки: ${a.title}`}>
+      {list.map((c) => (
+        <button key={c.channel} type="button" className="btn sm" aria-expanded={open === c.channel} aria-controls={open === c.channel ? `open-${a.id}` : undefined} onClick={(e) => onOpen(c.channel, e.currentTarget)}>
+          {channelLabel(c)}{c.channel !== "site" && c.state === "waits" && <span className="place-wait">ждет вас</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** Автоматический выход статей: владелец проекта включает и выключает его сам. */
 function AutoAccept({ on, stopped, onChange }: { on: boolean; stopped: boolean; onChange: () => void }) {
@@ -86,17 +94,33 @@ export default function Articles() {
   const auto = useAsync(() => api.getAutoAccept().catch(() => null), [api]);
   const session = useSessionOptional();
   const team = useTeam();
-  const [params] = useSearchParams();
-  const drafts = params.get("section") === "drafts";
   const [filter, setFilter] = useState<Filter | null>(null);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<Sort>("updated");
   const [problem, setProblem] = useState<string | null>(null); // живет здесь: на время загрузки списка кнопка исчезает
+  const [open, setOpen] = useState<{ id: string; channel: string } | null>(null);
+  const [signs, setSigns] = useState(false);
+  const [signed, setSigned] = useState(0); // подписи сменили: открытая статья читается заново
+  const [fresh, setFresh] = useState<{ from: ArticleSummary[]; items: ArticleSummary[] } | null>(null);
+  // Открыли другую статью, выше закрылась прежняя: нажатая кнопка остается на том же месте экрана.
+  const held = useRef<{ button: HTMLElement; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const h = held.current;
+    held.current = null;
+    const shift = h?.button.isConnected ? h.button.getBoundingClientRect().top - h.top : 0;
+    if (shift) window.scrollBy(0, shift);
+  }, [open]);
 
-  if (q.status === "loading") return (<><PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} /><LoadingBlock rows={5} label="Загружаем статьи" /></>);
-  if (q.status === "error") return (<><PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} /><ErrorState title="Не удалось загрузить статьи" hint={errorText(q.error)} onRetry={q.retry} /></>);
+  if (q.status === "loading") return (<><PageHead title="Статьи до публикации" /><LoadingBlock rows={5} label="Загружаем статьи" /></>);
+  if (q.status === "error") return (<><PageHead title="Статьи до публикации" /><ErrorState title="Не удалось загрузить статьи" hint={errorText(q.error)} onRetry={q.retry} /></>);
 
-  const items = q.data.filter((a) => a.status !== "published");
+  const listed = q.data;
+  // статью изменили в открытой строке: метки обновляем, не закрывая ее и не теряя место в списке
+  const refresh = () => {
+    const place = new Map(listed.map((a, i) => [a.id, i]));
+    api.listArticles().then((next) => setFresh({ from: listed, items: [...next].sort((a, b) => (place.get(a.id) ?? -1) - (place.get(b.id) ?? -1)) }), () => undefined);
+  };
+  const items = (fresh?.from === listed ? fresh.items : listed).filter((a) => a.status !== "published" || a.id === open?.id);
   const mine = items.filter(needsDecision);
   const waiting = mine.length;
   const hold = session?.state.status === "ready" ? promotionHold(session.state.me) : null;
@@ -109,14 +133,14 @@ export default function Articles() {
   const stopped = auto.status === "ready" ? auto.data?.stopped ?? null : null;
   const stopText = stopped && releaseStopText(stopped, auto.status === "ready" ? auto.data?.stopped_index : null, fmtDate);
   const stopLink = stopped && releaseStopLink(stopped, team);
+  const maySign = !hold && session?.state.status === "ready" && editsDrafts(session.state.me);
   const clientDecides = canEnable || (auto.status === "ready" && auto.data?.turned_off === true);
   const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
-  const pool = drafts ? items.filter((a) => draftStatus(a.status)) : items;
-  const found = pool.filter((a) => titleHas(a.title, query));
-  const shown = found.filter((a) => drafts || f.match(a));
+  const found = items.filter((a) => titleHas(a.title, query));
+  const shown = found.filter((a) => f.match(a) || a.id === open?.id); // решение по открытой статье не прячет ее из-под рук
   // Пустые отборы не показываем. Остался один вид статей: выбирать не из чего.
-  const picks = FILTERS.filter((x) => x.id === "all" || x.id === selected || pool.some(x.match))
+  const picks = FILTERS.filter((x) => x.id === "all" || x.id === selected || items.some(x.match))
     .map((x) => ({ id: x.id, label: hold && x.id === "review" ? "На согласовании" : x.label, count: found.filter((a) => x.match(a)).length }));
   if (sort === "title") shown.sort(byTitle);
   // Снятая и отклоненная не выйдут: они после тех, у кого выход впереди.
@@ -140,8 +164,8 @@ export default function Articles() {
   return (
     <>
       {!hold && !seat && auto.status !== "loading" && <BlogStatusLine covered={stopped !== null && stopped !== "place"} />}
-      <PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} />
-      {!drafts && <section className="article-bar" aria-label="Согласование статей">
+      <PageHead title="Статьи до публикации" />
+      <section className="article-bar" aria-label="Согласование статей">
         {sub && <p data-release-stop={!hold && waiting === 0 ? stopped ?? undefined : undefined}>{sub}</p>}
         {!hold && waiting > 0 && stopped && stopped !== "place" && <p data-release-stop={stopped}>{stopText}</p>}
         {!hold && stopLink && canDecide && <Link className="btn sm" to={stopLink}>Подробнее</Link>}
@@ -150,14 +174,17 @@ export default function Articles() {
           {(autoOn || canEnable) && <AutoAccept on={autoOn} stopped={stopped !== null} onChange={() => { auto.retry(); q.retry(); }} />}
         </>}
         {problem && <Banner kind="crit">{problem}</Banner>}
-      </section>}
-      {pool.length > 0 && <ListTools>
-        {(pool.length > 1 || query) && <FindAndSort query={query} onQuery={setQuery} sort={sort} sorts={SORTS} onSort={setSort} />}
-        {!drafts && picks.length > 2 && <PickRow label="Статус статьи" value={selected} onChange={setFilter} options={picks} />}
+      </section>
+      {(items.length > 0 || maySign) && <ListTools>
+        <div className="find-signs">
+          {(items.length > 1 || query) && <FindAndSort query={query} onQuery={setQuery} sort={sort} sorts={SORTS} onSort={setSort} />}
+          {maySign && <button type="button" className="btn" onClick={() => setSigns(true)}>Подписи и призывы</button>}
+        </div>
+        {picks.length > 2 && <PickRow label="Статус статьи" value={selected} onChange={setFilter} options={picks} />}
       </ListTools>}
       {shown.length === 0 ? (
-        <EmptyState title={query.trim() && pool.length ? "Такой статьи нет" : drafts ? "Доступных черновиков пока нет" : items.length === 0 ? "В работе пока нет статей" : "Нет статей с таким статусом"}>
-          {query.trim() && pool.length ? drafts ? "Измените запрос." : "Измените запрос или выберите другой статус." : drafts ? "Утвержденные материалы доступны во вкладке «В работе»." : items.length === 0 ? !hold && "Новые статьи появятся здесь до выхода. Вышедшие смотрите во вкладке «Опубликованы»." : "Выберите другой статус."}
+        <EmptyState title={query.trim() && items.length ? "Такой статьи нет" : items.length === 0 ? "Статей до публикации пока нет" : "Нет статей с таким статусом"}>
+          {query.trim() && items.length ? "Измените запрос или выберите другой статус." : items.length === 0 ? !hold && "Новые статьи появятся здесь до выхода. Вышедшие смотрите во вкладке «Опубликованы»." : "Выберите другой статус."}
         </EmptyState>
       ) : (
         <section className="alist article-work-list" aria-label="Статьи">
@@ -165,23 +192,30 @@ export default function Articles() {
             {shown.map((a) => {
               const saved = hold ? heldArticle(a) : null;
               const st = saved?.badge ?? (!canDecide && needsDecision(a) ? heldArticle(a).badge : workBadge(a));
+              const at = open?.id === a.id ? open.channel : null;
               return (
-                <li key={a.id} className="arow">
+                <li key={a.id} className="arow" data-open={at !== null}>
                   <div className="wrow">
-                    <Link className="wrow-link" to={`/articles/${a.id}${drafts ? "?section=drafts" : ""}`}>
+                    <Link className="wrow-link" to={`/articles/${a.id}`}>
                       <span className="wrow-main">
                         <span className="arow-title">{a.title}</span>
-                        <span className="small muted">{drafts ? (a.auto_accept ? (a.stopped ? AUTO_STOPPED_NOTE : AUTO_NOTE) : draftNote(a.status)) : saved?.caption ?? caption(a)}</span>
+                        <span className="small muted">{saved?.caption ?? caption(a)}</span>
                       </span>
                       {st !== AUTO_ACCEPT_BADGE && <Badge tone={st.tone}>{st.label}</Badge>}
                     </Link>
+                    <Places a={a} open={at} list={(a.channels ?? []).filter((c) => !hold || c.channel === "site")} onOpen={(channel, button) => {
+                      held.current = { button, top: button.getBoundingClientRect().top };
+                      setOpen(at === channel ? null : { id: a.id, channel });
+                    }} />
                   </div>
+                  {at && <div className="arow-open" id={`open-${a.id}`}><ArticleCard id={a.id} channel={at} stamp={signed} embedded onChange={refresh} /></div>}
                 </li>
               );
             })}
           </ul>
         </section>
       )}
+      {signs && <SignatureDialog onClose={() => setSigns(false)} onSaved={() => setSigned((n) => n + 1)} />}
     </>
   );
 }

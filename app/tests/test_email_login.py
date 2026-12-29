@@ -5,6 +5,7 @@
 слияние удаляет только пустой обычный аккаунт; super_admin и аккаунты с данными не удаляются никогда.
 """
 import threading
+import time
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
@@ -15,6 +16,7 @@ from sqlalchemy import delete, select, update
 
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
+from echo_api import mail
 from echo_api import yandex_oauth as y
 from echo_api.config import OFFER_CONSENT_VERSION
 from echo_api.config import get_settings as settings
@@ -532,6 +534,125 @@ def test_email_user_links_yandex_then_yandex_login_enters_same_account(web, box,
     web.cookies.clear()
     sign_in(web)
     assert count(db, AppUser) == 1 and web.get("/api/me").json()["user"]["email"] == "anna@mail.ru"
+
+
+def linked_log(db):
+    db.expire_all()
+    return [(x.action, x.object_id, x.detail or {}) for x in
+            db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.like("account.%linked"))
+                       .order_by(PlatformAuditLog.id))]
+
+
+def test_new_login_method_leaves_record_and_letter(web, box, db, gw):
+    """Новый вход в аккаунт виден: одна запись без адреса и логина, письмо на почту аккаунта, сеансы не закрыты."""
+    email_login(web, box)
+    uid = str(db.scalar(select(AppUser.id)))
+    before, sessions = len(box.sent), count(db, UserSession)
+    link_yandex(web)
+    assert linked_log(db) == [("account.yandex_linked", uid, {})]
+    assert [(to, subject) for to, subject, _ in box.sent[before:]] == [
+        ("anna@mail.ru", "Добавлен вход в Echo AI через Яндекс ID")]
+    assert "ivan" not in box.sent[-1][2] and count(db, UserSession) == sessions
+
+
+def test_failed_letter_and_disabled_mail_do_not_break_linking(web, box, db, gw, monkeypatch):
+    email_login(web, box)
+    box.fail = mail.MailError("нет связи")
+    assert back(link_yandex(web)) == ("/settings", {"linked": "yandex"})
+    assert db.scalar(select(AppUser.yandex_uid)) == "1001"
+    db.execute(update(AppUser).values(yandex_uid=None, yandex_login=None))
+    db.commit()
+    box.fail = None
+    sent = len(box.sent)
+    monkeypatch.setenv("ECHO_EMAIL_LOGIN", "off")
+    assert back(link_yandex(web)) == ("/settings", {"linked": "yandex"})
+    assert len(box.sent) == sent and len(linked_log(db)) == 2
+
+
+def test_refused_link_leaves_no_record_and_no_letter(web, box, db, gw):
+    email_login(web, box)
+    q = parse_qs(urlparse(web.post("/api/account/yandex/link", headers=H).json()["url"]).query)
+    sent = len(box.sent)
+    r = web.get("/auth/yandex/callback", params={"error": "access_denied", "state": q["state"][0]})
+    assert back(r)[1] == {"link_error": "denied"} and linked_log(db) == [] and len(box.sent) == sent
+
+
+def test_same_method_confirmed_twice_is_recorded_once(web, box, db, gw):
+    """Две вкладки подтвердили один и тот же способ: второй раз ничего не добавилось."""
+    email_login(web, box)
+    user = db.scalar(select(AppUser))
+    before = len(box.sent)
+    link_yandex(web)
+    again = svc.link_identity(db, user, yandex=y.YandexUser("1001", "ivan", "Иван"))
+    assert (again.merged, again.added) == (False, False)
+    assert len(linked_log(db)) == 1 and len(box.sent) == before + 1
+
+
+def test_added_and_replaced_email_are_recorded_without_address(web, box, db, gw):
+    sign_in(web)
+    uid = str(db.scalar(select(AppUser.id)))
+    for address in ("ivan@mail.ru", "new@mail.ru"):
+        assert link_email(web, address).status_code == 200
+        assert link_verify(web, box.code(address)).json() == {"ok": True, "merged": False}
+    assert linked_log(db) == [("account.email_linked", uid, {}), ("account.email_linked", uid, {"replaced": True})]
+    assert box.sent[-1][:2] == ("ivan@mail.ru", "Почта для входа в Echo AI изменена")
+
+
+@pytest.mark.parametrize("kind", ["yandex", "email"])
+def test_parallel_confirmations_are_recorded_once(web, box, db, gw, kind):
+    """Два подтверждения одного способа разом: второе ждет первое и видит, что способ уже есть."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_service_default import waiting_for_lock
+
+    uid = people(db, 1)[0]
+    if kind == "yandex":
+        db.execute(update(AppUser).values(yandex_uid=None, yandex_login=None, email="anna@mail.ru"))
+        db.commit()
+    method = {"yandex": y.YandexUser("1001", "ivan", "Иван")} if kind == "yandex" else {"email": "new@mail.ru"}
+
+    def link():
+        with session_factory()() as own:
+            return svc.link_identity(own, own.get(AppUser, uid), **method).added
+
+    with session_factory()() as holder, ThreadPoolExecutor(2) as pool:
+        holder.execute(select(AppUser.id).where(AppUser.id == uid).with_for_update())
+        jobs = [pool.submit(link), pool.submit(link)]
+        waited = waiting_for_lock(db)
+        time.sleep(0.3)  # второй запрос тоже успевает найти, что способ пока ничей
+        holder.commit()
+        assert waited and sorted(job.result(20) for job in jobs) == [False, True]
+    assert [(action, detail) for action, _, detail in linked_log(db)] == [("account.%s_linked" % kind, {})]
+
+
+def test_merge_that_replaces_email_is_recorded(web, box, db):
+    email_login(TestClient(app, follow_redirects=False, client=("10.27.0.1", 1)), box, "dup@mail.ru")
+    age(db, 61)
+    email_login(web, box)
+    assert link_email(web, "dup@mail.ru").status_code == 200
+    assert link_verify(web, box.code("dup@mail.ru")).json() == {"ok": True, "merged": True}
+    assert [(action, detail) for action, _, detail in linked_log(db)] == [
+        ("account.email_linked", {"merged": True, "replaced": True})]
+
+
+@pytest.mark.parametrize("stays", ["current", "other"])
+def test_merge_records_method_only_where_it_was_added(web, box, db, gw, stays):
+    """Остался текущий аккаунт: у него новый вход, запись и письмо. Остался другой: способ у него уже был."""
+    dup = TestClient(app, follow_redirects=False)
+    sign_in(dup)
+    if stays == "other":
+        db.add(Site(client_id=db.scalar(select(Membership.client_id)), url="https://d.ru", engine="other"))
+        db.execute(update(AppUser).values(email="ivan@mail.ru"))  # и письмо слать есть куда, но не о чем
+        db.commit()
+    email_login(web, box)
+    mine = str(db.scalar(select(AppUser.id).where(AppUser.email == "anna@mail.ru")))
+    before = len(box.sent)
+    assert back(link_yandex(web))[1] == {"linked": "yandex", "merged": "1"}
+    if stays == "current":
+        assert linked_log(db) == [("account.yandex_linked", mine, {"merged": True})]
+        assert [to for to, _, _ in box.sent[before:]] == ["anna@mail.ru"]
+    else:
+        assert linked_log(db) == [] and len(box.sent) == before
 
 
 def test_link_yandex_absorbs_empty_yandex_duplicate(web, box, db, gw):

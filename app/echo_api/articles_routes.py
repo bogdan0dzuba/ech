@@ -34,7 +34,16 @@ from echo_api.api_routes import Current, current, decider, owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
 from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
-from echo_api.publishing import content, crosspost, pictures, post_calls, rewrite, rewrite_site, service_publication
+from echo_api.publishing import (
+    channel_marks,
+    content,
+    crosspost,
+    pictures,
+    post_calls,
+    rewrite,
+    rewrite_site,
+    service_publication,
+)
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
@@ -387,8 +396,13 @@ def _card(db: Session, cur: Current, art: Article) -> dict:
     waits = bool(_wait_numbers_ids(db, cur.client, [(art, site)], {art.id} if automatic else set()))
     card = _detail(art, site, site_target(db, cid), _repo_name(db, cid), _cover(db, art),
                    automatic, service_publication.topic(db, art), waits, release_stop.reason(db, cur.client, now()))
+    draft = rewrite_site.card(db, art, now())
+    if draft is not None and draft["offer"] is not None:
+        before = draft["offer"].pop("before")
+        draft["offer"] = {"title": rewrite_site.split(before)[0],
+                          "blocks": blocks_of(rewrite_site.page(db, art, before))}
     return {**card, **_stopped_index(db, cur.client, card["stopped"]),
-            "site_draft": rewrite_site.card(db, art, now()),
+            "site_draft": draft,
             "site_picture": pictures.site_card(db, art, now()),
             "to_dzen": _to_dzen(db, cur.client, art, site),
             "announcements": pictures.attach(db, art, rewrite.attach(
@@ -419,7 +433,9 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
     target = site_target(db, cur.client.id) if auto or any(a.status == "approved" for a, _ in rows) else None
     waits = _wait_numbers_ids(db, cur.client, rows, auto)
     stopped = release_stop.reason(db, cur.client, now()) if target is not None else None
-    return [_summary(a, p, target, repo, a.id in auto, a.id in waits, stopped) for a, p in rows]
+    out = [(_summary(a, p, target, repo, a.id in auto, a.id in waits, stopped), a.id) for a, p in rows]
+    marks = channel_marks.of(db, cur.client.id, [i for card, i in out if card["status"] != "published"], auto, now())
+    return [{**card, "channels": marks.get(i, [])} for card, i in out]
 
 
 def _auto_accept(db: Session, client_id) -> dict:
@@ -628,6 +644,7 @@ class CallBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: StrictStr
     every: StrictBool = False
+    by_rule: StrictBool = False  # убрать свой призыв поста, действует правило сети
 
 
 @router.put("/{article_id}/announcements/{channel}/call")
@@ -639,7 +656,8 @@ def put_call(article_id: str, channel: str, body: CallBody, cur: Current = Depen
     if art is None or channel not in crosspost.CHANNELS:
         return _error("not_found", 404)
     try:
-        done = crosspost.set_call(db, art, channel, body.text, body.every, user_id=cur.user.id, now=now())
+        done = crosspost.set_call(db, art, channel, body.text, body.every, user_id=cur.user.id, now=now(),
+                                  by_rule=body.by_rule)
     except post_calls.CallError as e:
         db.rollback()
         return _error(e.code, 400)
@@ -653,6 +671,18 @@ def put_call(article_id: str, channel: str, body: CallBody, cur: Current = Depen
 class RewriteBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ask: StrictStr
+
+
+@router.post("/{article_id}/announcements/{channel}/ask-check")
+def check_ask(article_id: str, channel: str, body: RewriteBody, cur: Current = Depends(post_editor),
+              db: Session = Depends(get_db)):
+    """Есть ли в просьбе реклама: {words, refused}. Бесплатно, в журнал и в нейросеть не идет."""
+    art = _article(db, cur.client.id, article_id)
+    if art is None or channel not in DRAFTS:
+        return _error("not_found", 404)
+    known = rewrite.known_text(art, rewrite.kind_of(channel).current(db, art, channel) or "")  # слова темы не реклама
+    words, refused = rewrite.ask_ads(channel, body.ask[:rewrite.MAX_ASK], known)
+    return {"words": words, "refused": refused}
 
 
 def ai_chat():
@@ -847,6 +877,19 @@ def approve_draft(article_id: str, channel: str, body: ApproveBody, cur: Current
         return _error("not_found", 404)
     return _change_draft(db, cur, article_id, channel, lambda art: rewrite.approve(
         db, art, channel, body.sha, body.on, user_id=cur.user.id, now=now()))
+
+
+class KeepBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sha: StrictStr
+
+
+@router.put("/{article_id}/announcements/{channel}/keep")
+def keep_draft(article_id: str, channel: str, body: KeepBody, cur: Current = Depends(post_editor),
+               db: Session = Depends(get_db)):
+    """Отклонить новый вариант: прежний текст возвращается и выходит, как вышел бы до просьбы."""
+    return _change_draft(db, cur, article_id, channel, lambda art: rewrite.keep(
+        db, art, channel, body.sha, user_id=cur.user.id, now=now()))
 
 
 def _hold_owner(db: Session, cur: Current) -> None:

@@ -3,8 +3,8 @@
 
 Только добавляющая: новые колонки пустые, прежний код о них не знает.
 
-Revision ID: 0185
-Revises: 0184
+Revision ID: 0189
+Revises: 0186
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -12,8 +12,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0185'
-down_revision: Union[str, Sequence[str], None] = '0184'
+revision: str = '0189'
+down_revision: Union[str, Sequence[str], None] = '0186'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

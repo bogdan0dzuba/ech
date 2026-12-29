@@ -221,7 +221,8 @@ export type SiteGroup = "act" | "wait" | "run" | "stopped";
 export interface SiteSummary {
   id: string;
   group: SiteGroup;
-  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null };
+  /** index: только при reason index_share_hold, почему выпуск на паузе и когда следующая проверка (как в «Статьях»). */
+  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null; index?: IndexStop };
   /** Тариф без цены. renew: пора договариваться о продлении, считает сервер. null: тариф не назначен. */
   package: { title: string; kind: PackageKind; started_on: string; ends_on: string; days_left: number; renew: boolean; awaits_first_article?: boolean } | null;
   /** Визиты без роботов за последнюю собранную неделю. null: нет данных, а не ноль. */
@@ -734,6 +735,8 @@ export interface ArticleSummary {
   stopped?: ReleaseStop | null;
   /** Только в карточке статьи и только при stopped: index. */
   stopped_index?: IndexStop | null;
+  /** Только в списке: где у статьи есть текст и что с ним. Пусто: статья вышла или снята. Нет поля: прежний сервер. */
+  channels?: PlanChannel[];
 }
 /** Что держит выход статей на сайт (app/echo_api/release_stop.py). */
 export type ReleaseStop = "held" | "paused" | "place" | "setup" | "index" | "publisher" | "merge";
@@ -808,7 +811,19 @@ export interface PostPictures {
   versions: { id: string; ask: string }[];
 }
 /** text: призыв этого поста; fits false: в пост не поместился, выйдет без него; common: призыв для всех постов сети; last: прошлый призыв, подставить в новый. */
-export interface AnnouncementCall { text: string; fits: boolean; common: string; last: string }
+/** Подпись поста. common и every: правило сети (0: сама не ставится). own: у этого поста свое решение, правило на него не действует.
+ * number: который это пост в сети, по нему считается «каждый третий»; до выхода по плану. Нет every: прежний сервер. */
+export interface AnnouncementCall { text: string; fits: boolean; common: string; last: string; every?: number; own?: boolean; number?: number | null }
+/** Подпись под именем. */
+export interface Signature { id: string; name: string; text: string }
+/** Подписи одной сети. rule null: сами не ставятся. template null: текст правила под именем не сохранен. on: посты сюда уходят сами. */
+export interface ChannelSignatures {
+  channel: string;
+  on: boolean;
+  to_dzen: boolean;
+  templates: Signature[];
+  rule: { text: string; every: number; template: string | null } | null;
+}
 /** state planned: уйдет после выхода статьи, до этого владелец может его снять. body: текст с меткой {{article_url}}. */
 export interface Announcement {
   channel: string;
@@ -823,6 +838,8 @@ export interface Announcement {
   can_repost?: boolean;
   /** Призыв клиента, уже стоит в body. null: поста нет. Нет поля: прежний сервер. */
   call?: AnnouncementCall | null;
+  /** Длина вместе с подписью и предел сети. null: текста нет. Нет поля: прежний сервер. */
+  size?: { now: number; max: number } | null;
   /** Дзен повторит этот пост Telegram. */
   to_dzen?: boolean;
   /** Черновик, который клиент может переделать. null: пост уже ушел или не выйдет. Нет поля: прежний сервер. */
@@ -854,6 +871,8 @@ export interface PostDraft {
   busy: boolean;
   /** По порядку. ask пуст у исходного текста. note: почему приглашение из просьбы не добавлено (коды призыва). */
   versions: { id: string; ask: string; current: boolean; note: string | null }[];
+  /** Новый вариант, о котором клиент еще не решил, и прежний текст для сравнения: у поста before, у статьи title и blocks. null: решать нечего. Нет поля: прежний сервер. */
+  offer?: { before?: string; title?: string; blocks?: ArticleBlock[] } | null;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
@@ -3414,8 +3433,9 @@ export interface PageMergeItem {
   /** Код причины; текст строит экран (pageMerge.ts). */
   error: string | null;
   /** Что теряем, только у ждущих согласия. visited: заходили ли из поиска за 28 дней по Метрике, null: данных нет.
-   *  old_redirects: ведут ли на страницу прежние переадресации, только у исхода «убрать»; unknown: файл не прочитан. */
-  info: { words: number; heads: string[]; visited: boolean | null; old_redirects?: "yes" | "no" | "unknown" | null } | null;
+   *  old_redirects: ведут ли на страницу прежние переадресации, только у исхода «убрать»; unknown: файл не прочитан.
+   *  linked_from: сколько страниц сайта ссылается на нее по индексу страниц, тоже только у исхода «убрать». */
+  info: { words: number; heads: string[]; visited: boolean | null; old_redirects?: "yes" | "no" | "unknown" | null; linked_from?: number | null } | null;
   preview_sha: string;
   expires_at: string | null;
   approved_at: string | null;
@@ -3565,6 +3585,8 @@ export interface SearchProblem {
   /** Когда нашли и когда видели последний раз. */
   since: string | null;
   seen: string | null;
+  /** Где стоят мертвые ссылки и куда они ведут, только у dead_link. Нет поля: прежний сервер. */
+  links?: { page: string; to: string[] }[];
 }
 /** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1344). В режиме поддержки 403. */
 export interface PageWatch {
@@ -4329,6 +4351,11 @@ export interface DzenFeed {
   ready: boolean;
   need: { items: number; recent: number; subscribers: number };
 }
+/** Страница ключей сообщества по его адресу. url нет: номер не узнали, сообщество не нашлось или это не его адрес. */
+export interface VkKeyPage {
+  url: string | null;
+  problem: "bad_address" | "not_group" | "unknown" | null;
+}
 export interface VkConnect {
   key: string;
   consent: boolean;
@@ -4904,6 +4931,8 @@ export interface Api {
   getDzenAvatar(): Promise<DzenAvatar>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
+  /** POST /api/connections/vk/page (только владелец): номер сообщества по адресу. Ничего не меняет. */
+  findVkPage(address: string): Promise<VkKeyPage>;
   checkVkAccess(): Promise<VkAccess>;
   setVkAutopost(enabled: boolean): Promise<VkAccess>;
   disconnectVk(expected?: string | null): Promise<{ disconnected: boolean }>;
@@ -5259,7 +5288,18 @@ export interface Api {
   /** POST /api/articles/{id}/announcements/{channel}/decline (только владелец): анонс этой статьи в канал не уйдет. */
   declineAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** PUT /api/articles/{id}/announcements/{channel}/call (только владелец): призыв в конце поста, этого или всех в сети. Пустой text убирает. */
-  setAnnouncementCall(id: string, channel: string, body: { text: string; every: boolean }): Promise<ArticleDetail>;
+  setAnnouncementCall(id: string, channel: string, body: { text: string; every: boolean; by_rule?: boolean }): Promise<ArticleDetail>;
+  /** GET /api/signatures: подписи под именем и правило каждой сети. */
+  getSignatures(): Promise<ChannelSignatures[]>;
+  /** PUT /api/signatures/{channel} (только владелец): сохранить подпись. every 0: ставить вручную, 1, 3, 5: самой в каждый такой пост. */
+  saveSignature(channel: string, body: { id: string | null; name: string; text: string; every: number }): Promise<ChannelSignatures[]>;
+  /** DELETE /api/signatures/{channel}/rule: больше не ставить подпись самой. */
+  stopSignature(channel: string): Promise<ChannelSignatures[]>;
+  deleteSignature(channel: string, id: string): Promise<ChannelSignatures[]>;
+  /** POST /api/articles/{id}/announcements/{channel}/ask-check: слова просьбы, из-за которых пост станет рекламой. refused: в этой сети просьбу не выполним. */
+  checkAsk(id: string, channel: string, ask: string): Promise<{ words: string[]; refused: boolean }>;
+  /** PUT /api/articles/{id}/announcements/{channel}/keep: отклонить новый вариант, прежний текст выходит как раньше. */
+  keepDraft(id: string, channel: string, sha: string): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/rewrite (только владелец): переделать черновик по просьбе. Ответ до нескольких минут. */
   rewriteDraft(id: string, channel: string, ask: string): Promise<ArticleDetail>;
   /** PUT /api/articles/{id}/announcements/{channel}/version (только владелец): вернуть версию черновика. */

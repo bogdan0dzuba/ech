@@ -100,7 +100,7 @@ describe("Здоровье сайта", () => {
   it("нет подключения: объяснение и ссылка на «Подключения»", async () => {
     show(health([src({ status: "not_connected", items: [], observed_at: null, period: null })]));
     const card = await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
-    expect(within(card).getByText(/Подключите Яндекс/)).toBeTruthy();
+    expect(within(card).getByText(/Яндекс не подключен: без него нет данных/)).toBeTruthy();
     expect(within(card).getByRole("link", { name: /Подключения/ }).getAttribute("href")).toBe("/connect");
     expect(within(card).getByText(/Данных пока нет/)).toBeTruthy();
   });

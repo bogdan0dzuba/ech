@@ -106,6 +106,7 @@ NEXT_SITE = {
     "noindex": "Снять запрет индексации или убрать адрес из карты сайта",
     "blocked": "Открыть страницу в robots.txt, проверить ответ сервера",
     "canonical": "Исправить канонический адрес или убрать страницу из карты сайта",
+    "dead_link": "Исправить ссылку или поставить переадресацию. Адреса в кабинете, «Страницы в поиске»",
     "sitemap": "Добавить карту сайта и указать ее в robots.txt",
     "unreachable": "Проверить, открывается ли сайт. Если нет, к хостингу",
 }
@@ -140,6 +141,9 @@ SITE_TEXTS = {
     "canonical": ("Страница называет главным другой адрес",
                   "В карте сайта стоит один адрес, а канонический на странице другой. В поиск попадет только главный: "
                   "исправьте канонический адрес или уберите страницу из карты сайта."),
+    "dead_link": ("На страницах сайта есть ссылки на отсутствующие страницы",
+                  "Посетитель и поисковик попадают на ошибку 404. Исправьте ссылку, верните страницу или поставьте "
+                  "переадресацию на близкую по теме."),
     "sitemap": ("Карта сайта не открывается",
                 "По ней поисковики узнают о новых страницах. Добавьте sitemap.xml и укажите его в robots.txt."),
     "unreachable": ("Сайт не отвечает",
@@ -258,10 +262,13 @@ def _open(db: Session, client_id, site: Site | None) -> list[SearchProblem]:
 
 
 def view(db: Session, client_id, site: Site | None) -> list[dict]:
+    from echo_api import page_check  # модули ссылаются друг на друга
+
     out = []
     for r in _open(db, client_id, site):
         title, text = words(r.engine, r.code)
-        out.append({"engine": r.engine, "code": r.code, "title": title, "text": text, "pages": r.pages,
+        dead = page_check.dead_links(db, client_id, site) if site and (r.engine, r.code) == (SITE, "dead_link") else []
+        out.append({"links": dead, "engine": r.engine, "code": r.code, "title": title, "text": text, "pages": r.pages,
                     "since": r.first_seen.isoformat(), "seen": r.last_seen.isoformat()})
     return out
 

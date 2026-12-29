@@ -30,9 +30,9 @@ function setup({ query = "mock=connected&mock_posts=all", path = "/articles/a1",
 const tab = (name: RegExp) => screen.findByRole("tab", { name });
 const open = async (name: RegExp) => { await userEvent.click(await tab(name)); return screen.getByRole("tabpanel"); };
 const ask = async (panel: HTMLElement, text: string) => {
-  await userEvent.type(within(panel).getByLabelText("Что изменить в тексте"), text);
-  await userEvent.click(within(panel).getByRole("button", { name: "Переделать текст" }));
-  await within(panel).findByText("Версия 2 из 2", {}, { timeout: 3000 });
+  await userEvent.type(within(panel).getByLabelText("Что изменить?"), text);
+  await userEvent.click(within(panel).getByRole("button", { name: /^Перегенерировать/ }));
+  await within(panel).findByRole("group", { name: "Новый вариант" }, { timeout: 3000 });
 };
 const PLACE: PublishTarget = { ready: true, kind: "wordpress", reason: null };
 const DRAFT: PostDraft = { sha: "s", edited: false, approved: false, can_rewrite: true, left: 30, busy: false, versions: [] };
@@ -74,26 +74,47 @@ describe("каналы статьи", () => {
     }
   });
 
-  it("изменили статью: ждет «Утвердить», посты прежние, решение уходит с новой версией", async () => {
+  it("изменили статью: ждет решения, посты прежние, решение уходит с новой версией", async () => {
     const api = setup();
     const decide = vi.spyOn(api, "decideArticle");
     const site = await open(/^Сайт/);
     await ask(site, "Добавьте пример");
     expect(site.textContent).toMatch(REWRITTEN);
-    expect(site.textContent).toContain("Без «Утвердить» она не выйдет");
-    expect(within(site).getAllByRole("button", { name: "Утвердить" })).toHaveLength(1);
+    expect(site.textContent).toContain("Пока вы не решили, статья не выйдет.");
+    expect(within(site).queryByRole("button", { name: "Утвердить" })).toBeNull(); // решение одно: вариант
     expect((await open(/^Telegram/)).textContent).not.toMatch(REWRITTEN);
-    await userEvent.click(within(await open(/^Сайт/)).getByRole("button", { name: "Утвердить" }));
+    await userEvent.click(within(await open(/^Сайт/)).getByRole("button", { name: "Применить вариант" }));
     await within(site).findByText(/Статья утверждена и выйдет сама/, {}, { timeout: 3000 });
     expect(decide).toHaveBeenCalledWith("a1", { decision: "approve", content_sha256: "demo-a1-site-1" });
     expect((await tab(/^Сайт/)).textContent).toBe("Сайт");
   });
 
+  it("новый вариант статьи не понравился: прежний текст и прежнее решение на месте", async () => {
+    setup();
+    const site = await open(/^Сайт/);
+    await ask(site, "Добавьте пример");
+    await userEvent.click(within(site).getByRole("button", { name: "Оставить текущий" }));
+    await within(site).findByRole("button", { name: "Утвердить" }, { timeout: 3000 });
+    expect(site.textContent).not.toMatch(REWRITTEN);
+    expect(within(site).queryByRole("group", { name: "Новый вариант" })).toBeNull();
+  });
+
+  it("новый вариант есть, а статья не нужна: отклонить можно", async () => {
+    const api = setup();
+    const decide = vi.spyOn(api, "decideArticle");
+    const site = await open(/^Сайт/);
+    await ask(site, "Добавьте пример");
+    await userEvent.click(within(site).getByRole("button", { name: "Отклонить" }));
+    await userEvent.type(within(site).getByLabelText("Почему отклоняете"), "Не наша тема");
+    await userEvent.click(within(site).getByRole("button", { name: "Отклонить статью" }));
+    expect(decide).toHaveBeenCalledWith("a1", { decision: "reject", comment: "Не наша тема", content_sha256: "demo-a1-site-1" });
+  });
+
   it("недописанная просьба не пропадает при переходе в другой канал", async () => {
     setup();
-    await userEvent.type(within(await open(/^Telegram/)).getByLabelText("Что изменить в тексте"), "Напишите про");
-    expect((within(await open(/^ВКонтакте/)).getByLabelText("Что изменить в тексте") as HTMLTextAreaElement).value).toBe("");
-    expect((within(await open(/^Telegram/)).getByLabelText("Что изменить в тексте") as HTMLTextAreaElement).value).toBe("Напишите про");
+    await userEvent.type(within(await open(/^Telegram/)).getByLabelText("Что изменить?"), "Напишите про");
+    expect((within(await open(/^ВКонтакте/)).getByLabelText("Что изменить?") as HTMLTextAreaElement).value).toBe("");
+    expect((within(await open(/^Telegram/)).getByLabelText("Что изменить?") as HTMLTextAreaElement).value).toBe("Напишите про");
   });
 
   it("ссылка на канал открывает его, незнакомый канал открывает сайт, раздел списка сохраняется", async () => {
@@ -109,8 +130,8 @@ describe("каналы статьи", () => {
   it.each([["rewrite_ad"], ["rewrite_article_link"], ["rewrite_long"], ["rewrite_private"]])("отказ %s у статьи объясняется про статью", async (code) => {
     setup({ wrap: () => ({ rewriteDraft: vi.fn().mockRejectedValue(new ApiRequestError(code, 409)) }) });
     const site = await open(/^Сайт/);
-    await userEvent.type(within(site).getByLabelText("Что изменить в тексте"), "Хвалите нас");
-    await userEvent.click(within(site).getByRole("button", { name: "Переделать текст" }));
+    await userEvent.type(within(site).getByLabelText("Что изменить?"), "Хвалите нас");
+    await userEvent.click(within(site).getByRole("button", { name: /^Перегенерировать/ }));
     expect((await within(site).findByRole("alert")).textContent).toContain(SITE_ERROR[code]);
     expect(site.textContent).toContain("Как посчитать воздухообмен");
   });
@@ -118,8 +139,8 @@ describe("каналы статьи", () => {
   it("статья ушла, пока писали просьбу: загружаем свежие данные", async () => {
     setup({ wrap: () => ({ rewriteDraft: vi.fn().mockRejectedValue(new ApiRequestError("not_decidable", 409)) }) });
     const site = await open(/^Сайт/);
-    await userEvent.type(within(site).getByLabelText("Что изменить в тексте"), "Короче");
-    await userEvent.click(within(site).getByRole("button", { name: "Переделать текст" }));
+    await userEvent.type(within(site).getByLabelText("Что изменить?"), "Короче");
+    await userEvent.click(within(site).getByRole("button", { name: /^Перегенерировать/ }));
     expect(await screen.findByText(/Статья уже выходит или вышла/)).toBeTruthy();
   });
 
@@ -127,7 +148,7 @@ describe("каналы статьи", () => {
 
   it("постов нет: вкладок нет, статью переделать можно", async () => {
     setup(only({ announcements: [] }));
-    expect(await screen.findByLabelText("Что изменить в тексте")).toBeTruthy();
+    expect(await screen.findByLabelText("Что изменить?")).toBeTruthy();
     expect(screen.queryByRole("tab")).toBeNull();
     expect(screen.queryByRole("tabpanel")).toBeNull();
   });
@@ -137,7 +158,7 @@ describe("каналы статьи", () => {
     expect(await screen.findByText("Если все нравится, ничего делать не нужно: статья выйдет сама.")).toBeTruthy();
     cleanup();
     setup(only({ auto_accept: false }));
-    await screen.findByLabelText("Что изменить в тексте");
+    await screen.findByLabelText("Что изменить?");
     expect(screen.queryByText(/ничего делать не нужно/)).toBeNull();
   });
 
@@ -149,7 +170,7 @@ describe("каналы статьи", () => {
   ])("%s: не обещаем, что статья выйдет сама", async (_, patch) => {
     for (const approved of [false, true]) {
       setup(only({ status: "approved", ...patch, site_draft: { ...DRAFT, edited: approved, approved } }));
-      expect(await screen.findByLabelText("Что изменить в тексте")).toBeTruthy();
+      expect(await screen.findByLabelText("Что изменить?")).toBeTruthy();
       expect(screen.queryByText(/выйдет сама/)).toBeNull();
       expect(screen.queryByText("Статья утверждена.") !== null).toBe(approved);
       cleanup();
@@ -159,14 +180,14 @@ describe("каналы статьи", () => {
   it.each([[null], [undefined]])("статья вышла или сервер прежний (%s): переделки статьи нет", async (site_draft) => {
     setup(only({ site_draft }));
     await screen.findByRole("button", { name: "Утвердить" });
-    expect(screen.queryByLabelText("Что изменить в тексте")).toBeNull();
+    expect(screen.queryByLabelText("Что изменить?")).toBeNull();
   });
 
   it("клиент в кабинете сотрудника меняет статью, сторонний участник только читает", async () => {
     setup({ query: "mock=member&mock_seat=1&mock_posts=all" });
-    expect(within(await open(/^Сайт/)).getByLabelText("Что изменить в тексте")).toBeTruthy();
+    expect(within(await open(/^Сайт/)).getByLabelText("Что изменить?")).toBeTruthy();
     cleanup();
     setup({ query: "mock=member&mock_posts=all" });
-    for (const name of [/^Сайт/, /^Telegram/]) expect(within(await open(name)).queryByLabelText("Что изменить в тексте")).toBeNull();
+    for (const name of [/^Сайт/, /^Telegram/]) expect(within(await open(name)).queryByLabelText("Что изменить?")).toBeNull();
   });
 });

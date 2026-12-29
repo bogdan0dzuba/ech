@@ -785,6 +785,9 @@ class Delivery(Base):
         task = self.model.calls[1]["messages"][1]["content"]
         self.assertIn("[other-client-text] Похоже на чужую статью", task)
         self.assertIn("Перед заказом кухни проверьте размеры стен", task)
+        # цитата ровно та строка, что совпала, а не соседняя (#1569)
+        own = next(line for line in GOOD("кухня на заказ").split("\n\n", 1)[1].splitlines() if line.strip())
+        self.assertIn(f"Совпавшие места: «{own.strip()[:80]}»", task)
         self.assertNotIn("shop-b", task)
         self.assertNotIn("Соседняя статья", task)
 

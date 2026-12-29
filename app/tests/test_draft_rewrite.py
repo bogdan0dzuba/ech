@@ -112,7 +112,7 @@ def test_new_version_waits_for_approval_and_old_one_can_be_returned(sample, db):
     web, client, aid = sample
     before = shown(web, aid)[0]
     assert before["draft"] == {"sha": None, "edited": False, "approved": False, "can_rewrite": True, "left": 30,
-                               "busy": False, "versions": []}
+                               "busy": False, "offer": None, "versions": []}
     got = ask(web, aid, Chat())
     assert got.status_code == 200, got.text
     [a] = got.json()["announcements"]
@@ -413,7 +413,7 @@ def test_cut_text_keeps_no_piece_of_personal_data(sample, db, value):
 
 def _article_text(db, sample, text, names):
     art = Article(title="Окна", body_md=text)
-    item = {"to_dzen": False}
+    item = {"to_dzen": False, "room": 0}
     [_, asked], *_ = rewrite._request(art, "vk", "короче", "Черновик", item, "", names)
     return asked["content"].split("\n\nЧерновик поста:")[0]
 
@@ -551,7 +551,7 @@ def test_bad_answer_is_corrected_once_then_refused(sample, db):
     assert rows(db, "done")[0].cost_kop == 600
     body = var_of(db, aid).body
     chat = Chat(answer(GOOD + " Скидка!"))
-    got = ask(web, aid, chat, "Добавьте скидку")
+    got = ask(web, aid, chat, "Сделайте поживее")
     assert (got.status_code, got.json()) == (409, {"error": "rewrite_ad"}) and len(chat.asked) == 2
     assert var_of(db, aid).body == body and rows(db, "failed")[0].cost_kop == 600
     assert shown(web, aid)[0]["draft"]["left"] == 29  # неудача просьбу не тратит, а деньги считает
@@ -586,7 +586,7 @@ def test_two_requests_at_once_are_counted_one_by_one(sample, db, monkeypatch, sa
     db.commit()
     monkeypatch.setattr(rewrite, "AT_ONCE", 1)
     monkeypatch.setattr(rewrite, "available", lambda *a: True)
-    monkeypatch.setattr(rewrite, "POST", replace(rewrite.POST, planned=lambda *a: {"to_dzen": False},
+    monkeypatch.setattr(rewrite, "POST", replace(rewrite.POST, planned=lambda *a: {"to_dzen": False, "room": 0},
                                                  current=lambda *a: GOOD))
     rewrite.start(db, db.get(Article, aid), "tg", "Короче", PRICE, user_id=None, now=now())
     with Session(db.get_bind()) as late:

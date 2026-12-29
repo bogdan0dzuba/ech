@@ -1678,8 +1678,9 @@ GOOGLE_SITE_STATUSES = ("active", "done", "expired")
 
 class GoogleSite(Base):
     """Добавление сайта клиента в Search Console за него (Issue #357, echo_api.google_site): одна строка на сайт, пока
-    подключен тот же Google. conn_version: какое подключение (shown_version), с другим прежние код и подтверждение
-    аккаунта не действуют. tag: значение метатега google-site-verification, на сайте оно публичное."""
+    подключен Google. conn_version: какое подключение (shown_version), с другим подтверждение аккаунта не действует, а
+    код проход спрашивает заново. tag: значение метатега google-site-verification, на сайте оно публичное; блог клиента
+    несет его и после смены подключения (решение 1961)."""
 
     __tablename__ = "google_site"
     __table_args__ = (
@@ -2204,6 +2205,10 @@ class DraftVersion(Base):
     model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     cost_kop: Mapped[int] = mapped_column(Integer, default=0)
     day: Mapped[date] = mapped_column(Date)  # по Москве
+    # предложение клиенту: какой текст был до просьбы (draft_version.id) и в каком состоянии. «Оставить прежний»
+    # возвращает ровно это (rewrite.keep, миграция 0186). Пусто: версию писали до 0186
+    base_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    base_state: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
 
@@ -2255,9 +2260,29 @@ class PictureTemplate(Base):
     created_at: Mapped[datetime] = _ts(default=now)
 
 
+class CallTemplate(Base):
+    """Подпись, которую клиент сохранил под именем: у каждого проекта и площадки свои (publishing/post_calls.py)."""
+
+    __tablename__ = "call_template"
+    __table_args__ = (
+        UniqueConstraint("client_id", "channel", "name", name="uq_call_template_name"),
+        CheckConstraint("channel IN ('site', 'dzen', 'tg', 'vk', 'threads')", name="ck_call_template_channel"),
+        CheckConstraint("text <> '' AND char_length(text) <= 200", name="ck_call_template_text"),
+        Index("uq_call_template_rule", "client_id", "channel", unique=True, postgresql_where=text("in_rule")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    channel: Mapped[str] = mapped_column(String(8))
+    name: Mapped[str] = mapped_column(String(45))
+    # эту подпись ставит правило сети; само правило (текст и как часто) это строка post_call без статьи
+    in_rule: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
 class PostCall(Base):
-    """Призыв клиента в конце поста соцсети (publishing/post_calls.py). article_id пуст: призыв для всех постов сети;
-    у строки поста пустой text значит «без призыва»."""
+    """Призыв клиента в конце поста соцсети (publishing/post_calls.py). article_id пуст: правило сети, призыв ставится в
+    каждый every-й пост; у строки поста пустой text значит «без призыва»."""
 
     __tablename__ = "post_call"
     __table_args__ = (
@@ -2268,12 +2293,14 @@ class PostCall(Base):
         CheckConstraint("channel IN ('tg', 'vk', 'threads')", name="ck_post_call_channel"),
         CheckConstraint("char_length(text) <= 200 AND (article_id IS NOT NULL OR text <> '')",
                         name="ck_post_call_text"),
+        CheckConstraint("every IN (1, 3, 5)", name="ck_post_call_every"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     article_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
     channel: Mapped[str] = mapped_column(String(8))
     text: Mapped[str] = mapped_column(Text)
+    every: Mapped[int] = mapped_column(SmallInteger, default=1, server_default="1")
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
 
@@ -2296,7 +2323,7 @@ class DzenSetup(Base):
     subscribers: Mapped[int | None] = mapped_column(Integer, nullable=True)
     feed_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     feed_status_at: Mapped[datetime | None] = _ts(nullable=True)
-    # обход dzen_sweep.py (миграция 0185): когда проверяли, когда все условия заявки сошлись, когда лента читалась,
+    # обход dzen_sweep.py (миграция 0189): когда проверяли, когда все условия заявки сошлись, когда лента читалась,
     # с какого времени не читается и когда о ее сбое сказали команде
     checked_at: Mapped[datetime | None] = _ts(nullable=True)
     ready_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -2352,6 +2379,8 @@ class Publication(Base):
     reconcile_first: Mapped[bool] = mapped_column(Boolean, default=False)  # перед повтором сверить (решение человека)
     # призыв клиента, с которым текст последний раз ушел на площадку или выдан человеку (post_calls.py, миграция 0178)
     call_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # который это пост в сети: пишется при отправке или выдаче, повтор его не меняет (post_calls.number, миграция 0186)
+    post_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # строка была в unknown и пост мог выйти: такая строка считается начатой (импорт, удаление, предел), пока сверка
     # не скажет «не найдено» или не выйдет пост
     maybe_posted: Mapped[bool] = mapped_column(Boolean, default=False)

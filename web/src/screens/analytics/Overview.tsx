@@ -16,6 +16,7 @@ import { fmtValue, NO_DATA, WHY_BELOW, periodLabel, periodNotes, periodRange, tr
 import { useSetupWhy, useStopWhy } from "../setupWhy";
 import { needsConnectLink } from "../siteHealthModel";
 import { FreshNow } from "../FreshNow";
+import { ConnectLink } from "../ConnectLink";
 import { WhatChanged } from "../WhatChanged";
 import {
   BASELINE_REASON, baselineRows, chartMarkers, compareLine, contribReason, ENGINE_ROW, saidByTiles, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs, yandexScopeNotes,
@@ -97,7 +98,7 @@ function Notes({ notes: raw }: { notes: SourceNote[] }) {
           {(n.lead || n.connect) && (
             <>
               {" "}
-              <Link to={n.lead?.to ?? "/connect"}>{n.lead?.label ?? "Открыть «Подключения»"}</Link>
+              <ConnectLink lead={n.lead} />
             </>
           )}
         </li>
@@ -412,8 +413,8 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   const lead = useStopWhy("goals", blocked ? t.reason : null);
   const off = useSiteOff();
   if (off && !t.total) return <p className="small">Нет данных.</p>;
-  if (lead) return <p className="small">{sentence(lead.note)} <Link to={lead.to}>{lead.label}</Link></p>;
-  if (blocked && !off) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <Link to="/connect">Открыть «Подключения»</Link></>}</p>;
+  if (lead) return <p className="small">{sentence(lead.note)} <ConnectLink lead={lead} /></p>;
+  if (blocked && !off) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <ConnectLink /></>}</p>;
   // при «Яндекс» и «Google» только строка поиска этой системы (визиты по последнему переходу Метрики, решение 879)
   const engine = system === "all" ? null : ENGINE_ROW[system];
   const total = t.total?.visits ?? null;

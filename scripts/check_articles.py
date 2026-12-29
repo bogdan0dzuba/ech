@@ -454,9 +454,12 @@ def _stem_line(text: str) -> str:
     return " " + " ".join(phrase_stems(text)) + " "
 
 
+_NUMBER_SIGN = re.compile(r"№|(?<!\w)n[oо](?=\s*\d)", re.IGNORECASE)  # flat превращает «№» в «No», а «o» бывает и русской
+
+
 def phrase_stems(text: str) -> list:
-    """Основы слов фразы. «%» это слово: запрет «100% результат» не находит «100 результатов»."""
-    return word_stems(tokens(flat(text).replace("%", " процент ")))
+    """Основы слов фразы. «%» и «№» это слова: запрет «100% результат» не находит «100 результатов», а «№1» любую единицу."""
+    return word_stems(tokens(_NUMBER_SIGN.sub(" номер ", flat(text)).replace("%", " процент ")))
 
 
 def phrase_in(stem_line: str, phrase: str) -> bool:
@@ -869,7 +872,8 @@ _NOT_LIST = re.compile(
     r"использовать|упоминать))?(?!\s+обещать)|избегать|избегайте)\s*:?\s+([^.\n«»\"“”]{3,120})")
 # «не обещать позиции и трафик»: что именно запрещено, одной фразой (по «и» не режется: «трафик» отдельно запретным словом не стал бы)
 _NOT_PROMISE = re.compile(r"(?i)(?:не|нельзя|запрещено)\s+(?:обещать|обещайте)\s*:?\s+([^.\n«»\"“”]{3,120})")
-_GENERIC_HEAD = re.compile(r"(?i)^(?:(?:слов|фраз|выражени|термин|формулировк|оборот)\w*\s+)+")
+_GENERIC_HEAD = re.compile(r"(?i)^(?:(?:слов|фраз|выражени|термин|формулировк|оборот)\w*(?:\s*:)?\s+)+")
+_BARE_VERB = re.compile(r"(?i)^(?:писать|использовать|употреблять|упоминать|называть|говорить|обещать)$")  # «нельзя писать «дешево»»
 _GENERIC_ONLY = re.compile(r"(?i)^(?:слов|фраз|выражени|термин|формулировк|обещани|оборот)\w*$")
 
 
@@ -892,6 +896,13 @@ _ORDER = re.compile(r"(?i)^(?:(?:не|нельзя|запрещено|избег
                     r"(?:упомина|указыва|использу|называ|обраща|проверя|соблюда|согласовыва|добавля|дава)йте|говор(?:ить|ите))(?!\w))")
 _NOT_IS = re.compile(r"(?i)^не\s+\w+(?:ет|ит|ют|ят|ут|ат)(?!\w)")  # «не имеет аналогов»: фраза, а не указание
 _ABOUT = re.compile(r"(?i)^(?:про|о|об|обо)\s+")
+_EDGE_AND = re.compile(r"(?i)^(?:и|или)\s+|\s+(?:и|или)$")  # «первое место и «топ»»: союз перед кавычками не часть фразы
+_SECOND = re.compile(r"(?i)^(?:писать|использовать|употреблять|говорить|упоминать|называть|обещать|пишите|используйте|употребляйте|говорите|"
+                     r"упоминайте|называйте|обещайте)(?!\w)")
+_ORDER_STEMS = frozenset(stems(
+    "не нельзя запрещено избегать избегайте и или писать пишите использовать используйте употреблять употребляйте говорить говорите упоминать "
+    "упоминайте называть называйте обещать обещайте следует надо стоит про о об обо слово слова фраза фразу фразы выражение выражения термин "
+    "термины формулировка формулировки оборот обороты".split()))
 _WE_PROMISE = re.compile(r"(?<!\w)(?:гарантиру(?:ем|ю)|обеща(?:ем|ю)|обязу(?:емся|юсь)|да(?:ем|дим)\s+гаранти[юи])(?!\w)")
 
 
@@ -911,31 +922,39 @@ def ban_rules(brief_text: str):
             if _NOTHING.match(whole):  # «Нет» в ответе анкеты: запретов нет, а не запрет слова «нет»
                 continue
             found = [m.group(1).strip() for m in _QUOTED.finditer(item)]
-            soft = []
+            soft, plain, loose = [], [], False
             for m in _NOT_LIST.finditer(item):
                 seg = m.group(1)  # (обещания без разбиения по «и» ниже)
                 # «обещания позиций и трафика» это одна фраза: по «и» не режется (иначе «трафика» стало бы запретным словом)
                 pieces = [seg] if re.match(r"(?i)\s*обещани", seg) else re.split(r",|;|\bи\b|\bи не\b|\bили\b", seg)
+                loose = loose or (pieces == [seg] and bool(re.search(r"\s(?:и|или)\s+\w", seg)))
                 for part in pieces:
                     word = _GENERIC_HEAD.sub("", part.strip())  # «слово «лучший»»: родовое слово не запретная фраза
                     about = _ABOUT.sub("", word)  # «не писать про конкурентов»: о чем не писать, а не запретная фраза
                     itself = word != part.strip() or (word.lower() in _TOPIC_WORDS and _WORD_VERB.match(m.group(0)))
                     topic = about != word or (not itself and _is_topic(word))
-                    (soft if topic else found).append(re.sub(r"(?i)^не\s+", "", about))
+                    (soft if topic else plain).append(re.sub(r"(?i)^не\s+", "", about))
             for m in _NOT_PROMISE.finditer(item):
                 for part in re.split(r",|;|\bи\s+не\b|\bили\s+не\b", m.group(1)):
-                    part = re.sub(r"(?i)^не\s+", "", _GENERIC_HEAD.sub("", part.strip()))
-                    if _ORDER.match(part):  # «и не писать про ...»: второе указание разобрано выше
+                    part = re.sub(r"(?i)^не\s+", "", _EDGE_AND.sub("", _GENERIC_HEAD.sub("", _EDGE_AND.sub("", part.strip()))))
+                    if _SECOND.match(part):  # «и не писать про ...»: второе указание разобрано выше
                         continue
-                    (soft if _is_topic(part) else found).append(part)
-            found, soft = ([x for x in some if len(x) >= 3 and not _GENERIC_ONLY.match(x)] for some in (found, soft))
-            loose = False
+                    (soft if _is_topic(part) else plain).append(part)
+                    # «полное излечение и быстрый результат»: одной фразой по частям не ловится, поэтому строку видит и человек.
+                    # После «запрещено» второй член перечня из двух слов и больше запрещен и сам
+                    several = re.split(r"\s+(?:и|или)\s+", part)
+                    if m.group(0).lower().startswith("запрещено"):
+                        plain += [x for x in several[1:] if len(x.split()) > 1]
+                    loose = loose or len(several) > 1 or bool(_ORDER.match(part))
+            plain, soft = ([x for x in some if len(x) >= 3 and not _GENERIC_ONLY.match(x) and not _BARE_VERB.match(x)] for some in (plain, soft))
+            found += plain  # в кавычках годится любая длина: «ИИ», «№1»
             if (not found and not soft and (not _ORDER.match(item) or _NOT_IS.match(item))
                     and len(whole.split()) <= 5 and not re.search(r"[,:]", whole) and not _is_topic(whole)):
                 found, loose = [_GENERIC_HEAD.sub("", whole)], bool(_ABOUT_BAN.search(whole))
             phrases += found
             topics += soft
-            if soft or loose or not found:
+            lost = set(phrase_stems(item)) - _ORDER_STEMS - {x for some in (*found, *soft) for x in phrase_stems(some)}
+            if soft or loose or lost or not found:  # lost: слова строки, не попавшие ни в один запрет
                 manual.append(item)
     phrases = list(dict.fromkeys(phrases))
     return phrases, [x for x in dict.fromkeys(topics) if x not in phrases], list(dict.fromkeys(manual))
@@ -954,7 +973,7 @@ _TERM_OF = re.compile(r"^\s*на\s+срок(?!\w)|(?<!\w)срок\w*\s+(?:гар
 
 def promised(sent: str, start: int, end: int) -> list:
     """Куски предложения с тем, что обещано: дополнение глагола, остальные члены перечня, «сроки гарантируем»."""
-    rest = re.sub(r"^\s*,\s*что(?!\w)", " ", _WE_PROMISE.split(sent[end:end + 300], maxsplit=1)[0])  # второе обещание считается само
+    rest = re.sub(r"^\s*(?:\w+\s*)?(?::|,\s*что(?!\w))", " ", _WE_PROMISE.split(sent[end:end + 300], maxsplit=1)[0])  # второе обещание считается само
     stop = _PROMISE_STOP.search(rest)
     first, *more = re.split(r",", rest[:stop.start()] if stop else rest)
     out = [_TERM_OF.sub(" ", first)]
@@ -978,7 +997,7 @@ def banned_promises(text: str, topics: list):
             said = [_stem_line(x) for m in _WE_PROMISE.finditer(sent) if "?" not in sent and not cl.negated(m.start())
                     for x in promised(sent, m.start(), m.end())]
             stem_line = _stem_line(sent)
-            for topic in [t for t in left if phrase_in(stem_line, f"гарантированный {t}") or any(phrase_in(x, t) for x in said)]:
+            for topic in [t for t in left if phrase_in(stem_line, f"гарантированный {t}") or phrase_in(stem_line, f"{t} гарантирован") or any(phrase_in(x, t) for x in said)]:
                 left.remove(topic)
                 yield topic
 

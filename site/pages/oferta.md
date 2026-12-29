@@ -40,11 +40,12 @@ footer: yes
 2.9. Заказчик управляет публикацией в личном кабинете отдельно для сайта и для каждого подключенного в кабинете канала. До выхода материала он может:
 
 - посмотреть статью, вернуть ее на правки или отклонить;
-- посмотреть текст поста в канале и снять этот пост;
+- посмотреть пост в канале и снять его;
+- попросить нейросеть переделать текст статьи или поста, а где это доступно, и картинку, в пределах, действующих в личном кабинете. Каждый канал меняется отдельно, прежний вариант можно вернуть;
 - выключить посты в одном канале или поставить на паузу все публикации;
 - включить согласование каждой статьи: тогда она выходит только после того, как Заказчик ее утвердит.
 
-Если в кабинете доступны другие способы изменить или утвердить материал, Заказчик может пользоваться и ими. Канал в Дзене, который повторяет посты Telegram-канала, управляется вместе с ним. Материал, который Заказчик не остановил до выхода, считается согласованным.
+Материал, который Заказчик изменил, выходит только после того, как он его утвердит. Канал в Дзене получает статьи с сайта или посты из Telegram-канала, поэтому отдельно от них не меняется. Материал, который Заказчик не менял и не остановил до выхода, считается согласованным.
 
 ## 3. Подключение
 
@@ -144,7 +145,7 @@ This summary was updated on 29 December 2026 for reference and does not change t
 
 - **Who we are.** Echo AI is a search promotion service for businesses. It is operated by individual entrepreneur Bogdan Dziuba (Дзюба Богдан Александрович), Russia, INN 780457701365, OGRNIP 325784700177463.
 - **Agreement.** The website, number of articles, term and price are stated in the invoice. Paying the invoice means accepting these terms. The service term starts on the day the first article is published on the customer's website, unless the invoice states another date. There is no automatic renewal.
-- **Service.** We plan topics, prepare articles with the help of AI, check them, publish them on the customer's website and show results in the dashboard. Automatic publishing is on by default: by accepting these terms the customer agrees that articles and posts are published without separate approval. Before publication the customer can return or reject an article, cancel a post, switch off a channel, pause everything or require approval of every article. Material not stopped before publication is considered approved. We also improve pages already published on the customer's website, within the permission given when the website is connected; the customer can switch this off. Articles on medicine, law, finance and safety are published only after the customer approves them.
+- **Service.** We plan topics, prepare articles with the help of AI, check them, publish them on the customer's website and show results in the dashboard. Automatic publishing is on by default: by accepting these terms the customer agrees that articles and posts are published without separate approval. Before publication the customer can return, reject or have AI rewrite an article or a post (changed material is published only after the customer approves it), cancel a post, switch off a channel, pause everything or require approval of every article. Material not stopped before publication is considered approved. We also improve pages already published on the customer's website, within the permission given when the website is connected; the customer can switch this off. Articles on medicine, law, finance and safety are published only after the customer approves them.
 - **Social media.** Channels and communities belong to the customer. Posts are the customer's own news and useful materials. We do not place or order paid advertising there. If the customer adds prices, discounts or calls to buy, or pays to promote a post, the customer is the advertiser and is responsible for ad labelling. Publishing in Threads (owned by Meta, designated as extremist and banned in Russia) and connecting Google Analytics are not part of the service.
 - **Connected accounts.** The customer connects accounts such as Google Search Console and can revoke access at any time. We use the access only to provide the service. How we handle Google data is described in the [Privacy Policy](/politika-konfidencialnosti/#google-user-data).
 - **Employee access.** Echo AI employees may open the customer's dashboard to set it up and help.

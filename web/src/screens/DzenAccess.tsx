@@ -5,6 +5,7 @@ import type { DzenAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
 import { Banner } from "../ui/kit";
+import { DzenFeed } from "./DzenFeed";
 import { type ChannelState, useChannelState } from "./channelState";
 import { useHashAnchor } from "../ui/useHashAnchor";
 
@@ -21,7 +22,7 @@ const dzenError = (e: unknown) => {
 const BOT = "https://t.me/zen_sync_bot";
 const out = { target: "_blank", rel: "noopener noreferrer" };
 
-/** Дзен забирает посты из Telegram-канала сам. Здесь адрес канала и шаги: идет ли перенос, Echo AI не видит. */
+/** Дзен берет полные статьи лентой с сайта (DzenFeed), а пока ее не принял, посты из Telegram. Идет ли перенос, Echo AI не видит. */
 export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelState) => void; channel?: string | null } = {}) {
   const api = useApi();
   const me = useMe();
@@ -32,6 +33,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [url, setUrl] = useState("");
+  const [ready, setReady] = useState(false); // лента с сайта готова к заявке: перенос из Telegram уходит на второй план
   const alive = useRef(false);
   const root = useRef<HTMLElement>(null);
   useHashAnchor("#dzen", root, !loading);
@@ -95,7 +97,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
   const save = (e: FormEvent) => {
     e.preventDefault();
     if (!url.trim()) return setError(ERRORS.bad_url);
-    void act(() => api.saveDzenAccess(url.trim()), "Адрес сохранен. Проверьте, что шаги ниже пройдены.");
+    void act(() => api.saveDzenAccess(url.trim()), "Адрес сохранен.");
   };
 
   useChannelState(onState, data ? (data.url ? "active" : "none") : null, loading, false, data?.url ? data.url.replace("https://", "") : null, { url: data?.url });
@@ -106,8 +108,6 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
       {notice && <Banner kind="info">{notice}</Banner>}
       {!loading && !data && <div className="row"><button className="btn" onClick={() => void load()}>Повторить</button></div>}
       {data && <>
-        <p className="small muted">Дзен сам забирает посты из вашего Telegram-канала через своего бота. Echo AI этой связи не видит: проверьте в Дзене, что пост появился. Отдельной паузы здесь нет: выключите анонсы в строке Telegram, и в Дзен они тоже не попадут. Ваши собственные посты канала Дзен продолжит забирать. Остановить перенос целиком можно у его бота: команда <code>/changemode</code>, ручной режим.</p>
-        {!data.telegram && <Banner kind="warn">Сначала подключите открытый Telegram-канал: Дзен берет посты оттуда.</Banner>}
         {owner ? <form className="stack" onSubmit={save}>
           <label htmlFor="dzen-url">Адрес канала в Дзене</label>
           <input id="dzen-url" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={500} placeholder="https://dzen.ru/…" value={url} disabled={busy} onChange={(e) => setUrl(e.target.value)} />
@@ -116,13 +116,21 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
             {data.url && <button className="btn ghost" type="button" disabled={busy} onClick={() => void act(() => api.removeDzenAccess(), "Адрес убран. Перенос постов отключают в самом Дзене.")}>Убрать адрес</button>}
           </div>
         </form> : <p className="small muted">Каналом управляет владелец проекта.</p>}
-        <ol className="tg-steps">
-          <li>В Студии Дзена откройте «Настройки», «Кросспостинг», «Telegram» и скопируйте код.</li>
-          <li>Отправьте код боту <a href={BOT} {...out}>@zen_sync_bot</a>.</li>
-          <li>Добавьте этого бота администратором канала{data.telegram ? <> <a href={`https://t.me/${data.telegram}`} {...out}>@{data.telegram}</a></> : ""}. Права ему не нужны.</li>
-          <li>Отправьте боту <code>/sync</code> и ссылку на Telegram-канал.</li>
-          <li>Выберите автоматический режим командой <code>/changemode</code>: тогда в Дзен попадут все новые посты канала.</li>
-        </ol>
+        {data.url ? <DzenFeed key={data.url} onReady={setReady} /> : <p className="small muted">Укажите адрес канала, и мы проверим, готов ли сайт отдавать в Дзен полные статьи.</p>}
+        <details open={!ready} data-dzen-telegram>
+          <summary>{ready ? "Пока лента не принята: посты из Telegram" : "Посты из Telegram"}</summary>
+          <div className="stack">
+            <p className="small muted">Пока Дзен не принял ленту с сайта, он может забирать посты из вашего Telegram-канала через своего бота. Echo AI этой связи не видит: проверьте в Дзене, что пост появился. Отдельной паузы здесь нет: выключите анонсы в строке Telegram, и в Дзен они тоже не попадут. Ваши собственные посты канала Дзен продолжит забирать. Остановить перенос целиком можно у его бота: команда <code>/changemode</code>, ручной режим.</p>
+            {!data.telegram && <Banner kind="warn">Сначала подключите открытый Telegram-канал: Дзен берет посты оттуда.</Banner>}
+            <ol className="tg-steps">
+              <li>В Студии Дзена откройте «Настройки», «Кросспостинг», «Telegram» и скопируйте код.</li>
+              <li>Отправьте код боту <a href={BOT} {...out}>@zen_sync_bot</a>.</li>
+              <li>Добавьте этого бота администратором канала{data.telegram ? <> <a href={`https://t.me/${data.telegram}`} {...out}>@{data.telegram}</a></> : ""}. Права ему не нужны.</li>
+              <li>Отправьте боту <code>/sync</code> и ссылку на Telegram-канал.</li>
+              <li>Выберите автоматический режим командой <code>/changemode</code>: тогда в Дзен попадут все новые посты канала.</li>
+            </ol>
+          </div>
+        </details>
       </>}
     </section>
   );

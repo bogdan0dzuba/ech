@@ -10,7 +10,8 @@
                    HOLD_MARK, пока новые статьи стоят по индексу Google (page_watch_gate): новое не пишется;
                    следом LONG_MARK, если назван канал в Дзене и включены анонсы в Telegram: пост туда развернутый
                    следом FORMATS_MARK, какие форматы постов для соцсетей брать чаще и реже (post_results), без чисел
-  queries-yandex.tsv  запросы Яндекс Вебмастера, только у двух наших сайтов (queries_export, #679)
+  topic-phrases.txt  общие фразы об услугах (phrases_export, #1773): без чисел, дат, ссылок и названий, два слоя защиты
+  queries-yandex.tsv  запросы с числами больше не передаются (решение 1853): лежащий файл заменяется пустым
   improve-tasks.json  вышедшие страницы, которым нужен новый заголовок (page_improve.tasks, docs/PAGE-IMPROVE.md):
                    только с разрешения владельца на правку страниц, без чисел поиска; ответы идут обратно доставкой
   plan.tsv         темы согласованного плана (generation_input.prepare), с отметкой `# plan_sha=<хеш плана>`
@@ -58,6 +59,7 @@ from echo_api import (
     page_improve,
     page_trials,
     page_watch_gate,
+    phrases_export,
     post_results,
     queries_export,
     strategy_next,
@@ -76,7 +78,9 @@ RECIPIENT = gen.RECIPIENT  # ech-content
 EXPORT = "content_input.export"  # журнал платформы: канал выдал файлы клиента
 FOLDER_TAKEN = "content_input.folder_taken"  # журнал платформы: папка с именем клиента чужая, выдачи нет
 IMPROVE = "improve-tasks.json"
-FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME, IMPROVE)
+FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME, IMPROVE, phrases_export.NAME)
+# запросы Вебмастера: только общие фразы после маски; прежний файл с числами лишь забирается
+SEARCHES = ((queries_export, "queries_error"), (phrases_export, "phrases_error"))
 BRIEF_WAIT = ("no_brief", "incomplete", "pii_found", "not_approved_brief")  # коды topics_input._brief_block
 MANUAL = "manual"
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # как CLIENT_RE в scripts/check_content_range.py
@@ -192,15 +196,24 @@ def _next_plan(db: Session, client_id) -> strategy_next.Step:
         return strategy_next.Step(why="error")
 
 
-def _queries(db: Session, client_id, have: str | None, counts: Counter, decide) -> str | None:
-    """Сбой в запросах Вебмастера не останавливает бриф, страницы и план: в журнале только тип ошибки."""
-    try:
-        with db.begin_nested():
-            return decide(db, client_id, have)
-    except Exception as exc:  # noqa: BLE001 - см. выше
-        log.warning("запросы Вебмастера не подготовлены (%s)", type(exc).__name__)
-        counts["queries_error"] += 1
-        return None
+def _searches(db: Session, client_id, have: dict, counts: Counter, step: str) -> dict:
+    """{файл: текст} по запросам Вебмастера; step: pending или withdrawal. Сбой не останавливает ни бриф, страницы и
+    план, ни других клиентов: в журнале только тип ошибки. Не собрали новый файл: прежний все равно проверяется на
+    отзыв."""
+    files = {}
+    for module, code in SEARCHES:
+        for name in dict.fromkeys((step, "withdrawal")):
+            try:
+                with db.begin_nested():
+                    text = getattr(module, name)(db, client_id, have.get(module.NAME))
+            except Exception as exc:  # noqa: BLE001 - см. выше
+                log.warning("запросы Вебмастера не подготовлены (%s, %s)", module.NAME, type(exc).__name__)
+                counts[code] += 1
+                continue
+            if text is not None:
+                files[module.NAME] = text
+            break
+    return files
 
 
 def improve_text(tasks: list[dict]) -> str:
@@ -345,10 +358,8 @@ def build(db: Session, manifest: dict) -> dict:
             files["site-pages.tsv"] = pages_text
         if plan is not None:
             files["plan.tsv"] = plan
-        queries = _queries(db, client.id, have.get(queries_export.NAME), counts, queries_export.pending)
+        files |= _searches(db, client.id, have, counts, "pending")
         served.add(client.id)
-        if queries is not None:
-            files[queries_export.NAME] = queries
         improve = _improve(db, client.id, have.get(IMPROVE), counts)
         if improve is not None:
             files[IMPROVE] = improve
@@ -356,7 +367,7 @@ def build(db: Session, manifest: dict) -> dict:
             access.audit(db, None, EXPORT, client.id, files=sorted(files))
         # Передачу плана подтверждают план и бриф, лежащие в ech-content; новый список страниц, запросы и
         # задания на заголовки ее не отменяют.
-        _record_transfer(db, client.id, None if set(files) - {"site-pages.tsv", queries_export.NAME, IMPROVE} else seen)
+        _record_transfer(db, client.id, None if {"brief-public.md", "plan.tsv"} & set(files) else seen)
         db.commit()
         if files:
             items.append({"slug": client.slug, "files": files})
@@ -371,9 +382,7 @@ def build(db: Session, manifest: dict) -> dict:
     for client in db.scalars(select(Client).where(Client.slug.in_(manifest)).order_by(Client.slug)).all():
         if client.id in served or _foreign(db, client, manifest):
             continue
-        have = manifest[client.slug].get(queries_export.NAME)
-        gone = _queries(db, client.id, have, counts, queries_export.withdrawal)
-        files = {} if gone is None else {queries_export.NAME: gone}
+        files = _searches(db, client.id, manifest[client.slug], counts, "withdrawal")
         # Заголовки вышедших страниц от брифа не зависят: пустеют у остановленного клиента, а не у ждущего одобрения.
         if manifest[client.slug].get(IMPROVE) and (client.id in stopped or total < MAX_TOTAL_BYTES):
             improve = _improve(db, client.id, manifest[client.slug][IMPROVE], counts, served=client.id not in stopped)
@@ -395,6 +404,14 @@ def build(db: Session, manifest: dict) -> dict:
             counts["items"] += 1
             for name in files:
                 counts["file_" + name.split(".")[0].replace("-", "_")] += 1
+    # Клиента в базе уже нет, а отзыв до папки не доехал; имя папки мог занять новый клиент (`_foreign`).
+    owners = db.scalars(select(Client).where(Client.slug.in_(manifest))).all()
+    gone = set(manifest) - {c.slug for c in owners if not _foreign(db, c, manifest)}
+    for slug in sorted(gone):
+        if manifest[slug].get(phrases_export.NAME, phrases_export.EMPTY) != phrases_export.EMPTY:
+            items.append({"slug": slug, "files": {phrases_export.NAME: phrases_export.WITHDRAWN}})
+            counts["items"] += 1
+            counts["file_topic_phrases"] += 1
     return {"schema": SCHEMA, "items": items, "counts": dict(sorted(counts.items()))}
 
 

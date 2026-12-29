@@ -26,7 +26,7 @@ export function googlePolicy(email) {
 <h3>Что мы читаем</h3>
 <ul class="check">
 <li>Список сайтов Search Console с вашими правами на них, список аккаунтов и ресурсов Google Analytics 4 с названиями, адреса и номера их потоков данных. По ним находим ваш сайт. Сами списки не сохраняем.</li>
-<li>По выбранному сайту: показы, клики, долю кликов и среднюю позицию в поиске Google, показы и клики в ответах нейросетей Google. По сайту в целом, по дням и по страницам статей, вышедших через Echo AI. Показы и клики сайта берем и отдельно по запросам с названием вашей компании и без него: так их делит сам Google, текстов запросов в ответе нет.</li>
+<li>По выбранному сайту: показы, клики, долю кликов и среднюю позицию в поиске Google, показы и клики в ответах нейросетей Google. По сайту в целом, по дням и по страницам статей, вышедших через Echo AI.</li>
 <li>По выбранному ресурсу Google Analytics 4: число сеансов и пользователей, в целом и по дням.</li>
 <li>По страницам сайта: состояние каждого адреса карты сайта и последних статей блога на вашем поддомене в индексе Google, дату последнего обхода, адрес, который Google считает главным, показы, клики и позицию. Это проверка страниц, раз в сутки. Она включена у всех, кто подключил Google и у кого выбран сайт. Выключить ее можно в кабинете («Аналитика», «Страницы и статьи») или письмом нам.</li>
 </ul>
@@ -82,7 +82,7 @@ export function googlePolicy(email) {
 <h3>What we read</h3>
 <ul class="check">
 <li>The list of your Search Console sites with your permission level, and the list of your Google Analytics 4 accounts and properties with their names and the addresses and IDs of their data streams. We use them to find your website. We do not store the lists.</li>
-<li>For the selected site: impressions, clicks, click-through rate and average position in Google Search, and impressions and clicks in Google's AI answers. For the whole site, by day, and for the pages of articles published through Echo AI. We also read the site's impressions and clicks split into queries with and without your company name: Google makes this split itself, and the response contains no query text.</li>
+<li>For the selected site: impressions, clicks, click-through rate and average position in Google Search, and impressions and clicks in Google's AI answers. For the whole site, by day, and for the pages of articles published through Echo AI.</li>
 <li>For the selected Google Analytics 4 property: the number of sessions and users, in total and by day.</li>
 <li>For the pages of the website: the Google index status of each address in the sitemap and of the latest articles of the blog on your subdomain, the date of the last crawl, the address Google treats as canonical, and the impressions, clicks and position. This is the page check, once a day. It is on for everyone who connected Google and has a site selected. You can turn it off in the dashboard («Аналитика», «Страницы и статьи») or by writing to us.</li>
 </ul>

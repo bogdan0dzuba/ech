@@ -3183,7 +3183,6 @@ export interface MonthSearchUpdate {
   end_date: string | null;
   link: string;
 }
-/** Сохраненный отчет одного месяца (Issue #1315, docs/MONTHLY-REPORT.md). */
 /** Переходы из поиска одной системы: по названию компании (brand) и по остальным запросам (other). null = неизвестно, не ноль. */
 export interface SearchSplitPart {
   status: "ok" | "no_data";
@@ -3202,6 +3201,7 @@ export interface SearchSplit {
   google: SearchSplitPart | null;
 }
 
+/** Сохраненный отчет одного месяца (Issue #1315, docs/MONTHLY-REPORT.md). */
 export interface MonthlyReport {
   /** ГГГГ-ММ. */
   month: string;

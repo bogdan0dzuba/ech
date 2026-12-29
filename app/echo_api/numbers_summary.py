@@ -933,8 +933,10 @@ MONTH_STATES = frozenset({"collecting", "delayed", "held", "later", "no_data"})
 def _search_split(db: Session, client_id) -> str:
     """Переходы по названию компании отдельно (Issue #2055): собрано ли, по системам и периодам; без чисел."""
     from echo_api import search_split as split
-    rows = db.scalars(select(SearchSplit).where(SearchSplit.client_id == client_id)
-                      .order_by(SearchSplit.system.desc(), SearchSplit.span.desc()))
+    every = db.scalars(select(SearchSplit).where(SearchSplit.client_id == client_id)
+                       .order_by(SearchSplit.system.desc(), SearchSplit.span.desc())).all()
+    recent = sorted({r.span for r in every if r.span != split.LAST})[-2:]  # все месяцы за три года в строку не влезут
+    rows = [r for r in every if r.span == split.LAST or r.span in recent]
     return " ".join("%s.%s=%s" % (_code(r.system), "last28" if r.span == split.LAST else _date(r.span + "-01")[:7],
                                   _code(r.reason or r.status)) for r in rows) or "-"
 

@@ -8,7 +8,8 @@
 Сомнение решается в пользу услуги: лишний запрос «по названию» спрятал бы работу статей. Поэтому название, которое
 целиком из слов словаря и в котором есть услуга, место или обычное слово («Окна Казань», «Мастер окон»), и название из
 одного слова словаря («Улыбка», «Ортодонт») правила не дают, и числа нет. Исключение: «Стоматология Улыбка», такая пара
-подряд бывает только названием. Текст запроса отсюда никуда не уходит.
+подряд бывает только названием. Необычный домен таким компаниям не помогает: ищут их и по названию. Текст запроса
+отсюда никуда не уходит.
 """
 import re
 from collections.abc import Iterable
@@ -115,8 +116,9 @@ class Brand:
         self.alone: set[str] = set()  # фамилия из названия: называет компанию сама
         self.lemmas: set[str] = set()  # фамилия и название из одного слова в начальной форме
         address = title and " " not in title.strip() and "." in title  # проект назван адресом сайта
-        for name in (None if address else title, *_CALLED.findall(str(brief.get("company") or ""))):
-            self._add(_words(name), title=True)
+        called = [_words(x) for x in (None if address else title, *_CALLED.findall(str(brief.get("company") or "")))]
+        # домен не поможет, если саму компанию зовут обычными словами: «улыбка отзывы» ушло бы к услугам
+        self.clear = all([self._add(name, title=True) for name in called if set(name) - phrases_gate.LEGAL])
         for site in (*addresses, title if address else None):
             for label in phrases_gate._labels(site):
                 self._add(_words(label), title=False)
@@ -143,10 +145,11 @@ class Brand:
                 ends |= {j for j in range(i + 3, len(sound) + 1) if sound[i:j] in self.sounds}
         return len(sound) in ends
 
-    def _add(self, words: list[str], *, title: bool) -> None:
+    def _add(self, words: list[str], *, title: bool) -> bool:
+        """Запомнить название. False: по запросам его не отличить."""
         words = [w for w in words if w not in phrases_gate.LEGAL]
         if not words or len(words) > MAX_NAME or sum(map(len, words)) > MAX_LETTERS:
-            return
+            return False
         plain = [self._plain(w) for w in words]
         if title:
             for word in words:
@@ -158,15 +161,17 @@ class Brand:
         beside = title and len(words) > 1 and not all(plain) and all(
             _any(w, _nominative) and not _any(w, _place) and w not in query_norm.STOP_WORDS for w in words)
         if listed and (any(plain) or len(words) == 1) and not beside:
-            return
-        self.names |= {x for x in islice(_said("".join(words)), MAX_READINGS) if len(x) >= MIN_SOUNDS}
+            return False
+        for spelled in {"".join(words), "".join("ии" if w == "ai" else w for w in words)}:  # «эхо ии»
+            self.names |= {x for x in islice(_said(spelled), MAX_READINGS) if len(x) >= MIN_SOUNDS}
         if len(words) == 1:
             self.lemmas.add(words[0])
         elif title and not beside:
             self.phrases.append([spoken(w) | _said(w) for w in words])
+        return True
 
     def __bool__(self) -> bool:
-        return bool(self.names | self.alone)
+        return self.clear and bool(self.names)
 
     def _single(self, word: str) -> bool:
         """Название одним словом. В другой форме: «соколовым», но «лиды» могут быть заявками, а не «Лидой», а «мая»

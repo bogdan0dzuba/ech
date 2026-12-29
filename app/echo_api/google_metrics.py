@@ -253,7 +253,7 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None, bud
                 db.rollback()
                 log.error("Google: сбор %s упал (%s)", source, type(e).__name__)
                 counts["error"] += 1
-    if "google_search" in todo and (known := state.get("token")):
+    if split.GOOGLE and "google_search" in todo and (known := state.get("token")):
         _split(factory, client_id, api, known, todo["google_search"], today, budget, counts)
     return counts
 

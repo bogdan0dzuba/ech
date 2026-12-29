@@ -6,7 +6,7 @@ import { ApiProvider } from "../../api/context";
 import { createMockApi } from "../../api/mock";
 import { ApiRequestError, type Announcement, type Api, type PostDraft } from "../../api/types";
 import { SessionProvider, useSession } from "../../auth/session";
-import ArticleView from "../ArticleView";
+import ArticleView, { ArticleCard } from "../ArticleView";
 import { adError, DRAFT_ERROR, DRAFT_FAILED, DraftEdit } from "./DraftEdit";
 
 function memoryStorage(): Storage {
@@ -166,6 +166,40 @@ describe("переделка черновика поста клиентом", ()
     await waitFor(() => expect(reread).toHaveBeenCalledTimes(1));
     expect((screen.getByLabelText("Что изменить?") as HTMLTextAreaElement).value).toBe("Короче");
   });
+
+  it.each([["пост", { draft: { ...none, busy: true } }], ["картинка", { draft: none, picture: { can_draw: true, left: 3, busy: true, current: null, original: null, prompt: null, versions: [] } }]])(
+    "просьба начата до перезагрузки (%s): карточка перечитывает себя сама, пока сервер работает", async (_, busy) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+      try {
+        const base = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+        let shown = post({}, busy as Partial<Announcement>);
+        const getArticle = vi.fn(async (id: string) => ({ ...(await base.getArticle(id)), announcements: [shown] }));
+        const onChange = vi.fn();
+        render(<ApiProvider api={{ ...base, getArticle }}><SessionProvider><Ready><MemoryRouter><ArticleCard id="a1" embedded channel="tg" onChange={onChange} /></MemoryRouter></Ready></SessionProvider></ApiProvider>);
+        await screen.findByText(/Карточка обновится сама/);
+        const read = () => getArticle.mock.calls.length;
+        let was = read();
+        await vi.advanceTimersByTimeAsync(11_000);
+        expect(read() - was).toBe(2);
+        expect(onChange).not.toHaveBeenCalled(); // список не перечитываем, пока ничего не готово
+        hidden.mockReturnValue("hidden");
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(read() - was).toBe(2);
+        hidden.mockReturnValue("visible");
+        shown = post({});
+        await vi.advanceTimersByTimeAsync(5_000);
+        await waitFor(() => expect(screen.queryByText(/Карточка обновится сама/)).toBeNull());
+        expect(onChange).toHaveBeenCalledTimes(1);
+        was = read();
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(read()).toBe(was);
+      } finally {
+        cleanup();
+        hidden.mockRestore();
+        vi.useRealTimers();
+      }
+    });
 
   it("незнакомый сбой не показывает код", async () => {
     setup(post({}), new ApiRequestError("rewrite_something", 502));

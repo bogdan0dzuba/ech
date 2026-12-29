@@ -134,7 +134,7 @@ export function DraftEdit({ articleId, channel, d, auto = true, busy, act, apply
         : <>В пост не попадет: {ad.words.map((w) => `«${w}»`).join(", ")}. С такими словами он станет рекламой, а ее нужно маркировать. Остальное сделаем.</>}</Banner>}
       <div className="row">
         <button className="btn primary" disabled={busy || wait || !ask.trim() || (ad?.refused && ad.ask === ask.trim())}>{wait ? "Переписываем…" : `Перегенерировать ${site ? "статью" : "пост"}`}</button>
-        {wait && <span className="small muted" role="status">Обычно это до минуты, иногда несколько минут.{d.busy && !writing ? " Обновите страницу чуть позже." : ""}</span>}
+        {wait && <span className="small muted" role="status">Обычно это до минуты, иногда несколько минут.{d.busy && !writing ? " Карточка обновится сама." : ""}</span>}
       </div>
       <p id={`${id}-hint`} className="small muted">{site ? "Изменится только статья на сайте. Посты останутся прежними." : "Изменится только этот пост, остальные тексты останутся прежними."} Текст пишет зарубежная нейросеть: имена, телефоны и почту мы прячем за метками, но лучше их не писать. Осталось просьб в этом месяце: {d.left}</p>
     </form>

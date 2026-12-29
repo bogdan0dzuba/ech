@@ -188,6 +188,25 @@ export default function ArticleView() {
   return <ArticleCard id={id} />;
 }
 
+/** Сервер еще переделывает текст или рисует картинку этой статьи: сайт, посты. */
+const working = (a: ArticleDetail | null | undefined) => !!a && (!!a.site_draft?.busy || !!a.site_picture?.busy || !!a.announcements?.some((p) => p.draft?.busy || p.picture?.busy));
+
+/** Свернутую вкладку не дергаем. Перечитываем не дольше 6 минут: сервер сам снимает «выполняется» через 5. */
+function useReadAgain(waiting: boolean, read: () => void) {
+  const latest = useRef(read);
+  latest.current = read;
+  useEffect(() => {
+    if (!waiting) return;
+    let left = 72;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      latest.current();
+      if (--left === 0) clearInterval(timer);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [waiting]);
+}
+
 /** Статья по каналам: отдельной страницей, внутри плана месяца или строки списка (embedded: заголовок и дату показывает сам
  * экран). channel: канал выбрали снаружи, вкладок нет. onChange: клиент что-то изменил, экран перечитывает метки каналов.
  * stamp: снаружи сменили подписи, статью нужно перечитать. */
@@ -202,6 +221,11 @@ export function ArticleCard({ id, embedded = false, channel, stamp = 0, onChange
   const setOverride = (next: ArticleDetail | null) => { setShown(next); onChange?.(); };
   // перечитать тихо: недописанная просьба остается в поле
   const reread = () => { api.getArticle(id).then(setOverride, () => undefined); };
+  // просьба начата до перезагрузки или в другом окне: пока сервер пишет или рисует, перечитываем сами; список трогаем,
+  // только когда все готово
+  useReadAgain(working(override && override.id === id ? override : q.status === "ready" ? q.data : null), () => {
+    api.getArticle(id).then((next) => (working(next) ? setShown : setOverride)(next), () => undefined);
+  });
   const seen = useRef(stamp);
   useEffect(() => {
     if (seen.current === stamp) return;

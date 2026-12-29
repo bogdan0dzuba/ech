@@ -20,6 +20,8 @@
 
 .cl-back { font-size: 14px; justify-self: start; }
 .cl-problems { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 14px; }
+/* Причину паузы и запись Google пишет человек: длинное слово не растягивает карточку */
+.cl-card { overflow-wrap: anywhere; }
 .cl-quote { margin: 0; padding: 10px 14px; border-left: 3px solid var(--line); background: var(--surface-2); border-radius: var(--r-sm); font-size: 14px; overflow-wrap: anywhere; }
 
 .cl-sources { list-style: none; margin: 0; padding: 0; display: grid; }

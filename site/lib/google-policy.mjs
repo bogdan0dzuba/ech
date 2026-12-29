@@ -44,6 +44,7 @@ export function googlePolicy(email) {
 <ul class="check">
 <li>Участники вашего проекта в кабинете.</li>
 <li>Если вы дали доступ по ссылке от нашего сотрудника, числа Google по вашему сайту видит сотрудник Echo AI, который его ведет. Об этом сказано у кнопки, и, нажимая ее, вы на это соглашаетесь. Если вы подключились раньше и этих слов не видели, вы можете возразить письмом или отключить Google. Если сайт начнет вести другой сотрудник, их будет видеть он.</li>
+<li>Ссылку может прислать не наш сотрудник, а клиент Echo AI из своего кабинета. Тогда числа Google видят он и участники его проекта. На странице по ссылке об этом сказано у кнопки, и там видно, кто просит доступ.</li>
 <li>Если правка страниц сайта включена, наш сотрудник видит, какие страницы отобраны для ссылок, есть ли названная им страница в Google, участвует ли она в проверке ссылок, и какие страницы Echo AI изменил сам.</li>
 <li>Остальные сотрудники видят только состояние подключения, выданные права, выбранные сайт и ресурс, число подсказок по данным Google без самих данных, то, что на страницах сайта нашлась новая проблема, без ее описания, и то, что выпуск статей остановлен из-за того, что Google берет мало страниц или последних статей.</li>
 </ul>
@@ -99,6 +100,7 @@ export function googlePolicy(email) {
 <ul class="check">
 <li>Members of your project in the dashboard.</li>
 <li>If you gave access through a link from our employee, the Echo AI employee who manages your website sees its Google numbers. The text next to the button says so, and by pressing it you agree. If you connected earlier and did not see this text, you can object by email or disconnect Google. If another employee takes over your website, they will see them.</li>
+<li>The link may be sent not by our employee but by an Echo AI customer from their dashboard. In that case the customer and the members of their project see the Google numbers. The page behind the link says so next to the button and shows who is asking for access.</li>
 <li>If editing of your website pages is turned on, our employee sees which pages were selected for links, whether a page they name is in Google, whether it takes part in a link check, and which pages Echo AI changed on its own.</li>
 <li>Other employees see only the connection state, the granted scopes, the selected site and property, the number of suggestions based on Google data without the data itself, the fact that a new problem was found on the website pages, without its description, and the fact that publishing is paused because Google takes few pages or few of the latest articles.</li>
 </ul>

@@ -167,20 +167,24 @@ def _mask_domain(domain: str) -> str:
     return (name[:1] + "•••" + dot + zone) if name else "•••"
 
 
-def _view(user: AppUser, sess: UserSession, raw: str, is_current: bool) -> dict:
-    """Запись списка без адресов и логинов целиком: имя (если это не часть адреса), подсказка с маской, роль, способ."""
-    hint = None
-    name = (user.display_name or "").strip() or None
+def account_hint(user: AppUser) -> str | None:
+    """Почта или логин с маской: свой аккаунт человек узнает, чужому адрес не раскрываем."""
     if user.email:
         local, _, domain = user.email.partition("@")
-        hint = (local[:1] + "•••@" + _mask_domain(domain)) if local else None
-        if name and name.lower() == local.lower():
+        return (local[:1] + "•••@" + _mask_domain(domain)) if local else None
+    return user.yandex_login[:2] + "•••" if user.yandex_login else None
+
+
+def _view(user: AppUser, sess: UserSession, raw: str, is_current: bool) -> dict:
+    """Запись списка без адресов и логинов целиком: имя (если это не часть адреса), подсказка с маской, роль, способ."""
+    name = (user.display_name or "").strip() or None
+    if user.email:
+        if name and name.lower() == user.email.partition("@")[0].lower():
             name = None  # имя по умолчанию это часть адреса до @: целиком не показываем
     elif user.yandex_login:
-        hint = user.yandex_login[:2] + "•••"
         if name and name.lower() == user.yandex_login.lower():
             name = None
-    return {"key": key_of(raw), "name": name, "hint": hint, "role": user.platform_role,
+    return {"key": key_of(raw), "name": name, "hint": account_hint(user), "role": user.platform_role,
             "method": sess.method, "current": is_current}
 
 

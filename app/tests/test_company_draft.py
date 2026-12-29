@@ -168,6 +168,16 @@ def test_full_list_of_answers_is_no_reason_to_remove_one():
     assert [c["action"] for c in cd.diff(data, answers(names[:7]), {"/faq"})] == ["add", "remove", "remove"]
 
 
+def test_diff_does_not_offer_to_remove_a_value_the_client_edited():
+    """Основание удаления всегда равно тексту элемента: правка клиента снимает и «с сайта», и «подтверждено»."""
+    data = confirmed(cd.build([fact("services", "Монтаж", path="/uslugi")], {}, None, {}, version=1, host="h"))
+    item = items(data, "services")[0]
+    assert [c["old_text"] for c in cd.diff(data, [], {"/uslugi"}) if c["field"] == "services"] == ["Монтаж"]
+    data, _a, _b = cd.apply_ops(data, {}, {}, [{"op": "set_text", "field": "services", "item_id": item["id"],
+                                                "value": "Монтаж под ключ"}])
+    assert not [c for c in cd.diff(data, [], {"/uslugi"}) if c["field"] == "services"]
+
+
 def test_diff_skips_text_already_in_old_brief():
     data = cd.build([], {"services": "Монтаж приточной вентиляции, обслуживание"}, None, {}, version=1, host="h")
     got = cd.diff(data, [fact("services", "Монтаж приточной вентиляции")], {"/"})
@@ -458,6 +468,9 @@ STATES = [
     ("добавление при правке клиента рядом", "services",
      [_it("a", "Монтаж"), _it("b", "Сервис и ремонт", "suggested", "client", ctext="Обслуживание")],
      "- Монтаж\n- Обслуживание", ("add", None, None), "- Монтаж\n- Обслуживание\n- Чистка"),
+    # проба 18 приемки PR 967: цену не подтверждали, а тот же текст вписали в анкету в другой вкладке
+    ("найдено и тот же текст уже в анкете", "price_note", [_it("p", PRICE_OLD, "found", ctext=None)], PRICE_OLD,
+     ("replace", "p", PRICE_OLD), PRICE_NEW),
 ]
 STALE = "change_stale"
 STATES += [
@@ -570,3 +583,11 @@ def test_in_text_for_single_field_is_whole_value():
     assert not cd.in_text("company", "Монтаж вентиляции", "Монтаж")
     assert cd.in_text("regions", "Тула, Москва, Московская область", "Москва, Московская область")
     assert not cd.in_text("price_note", "Чистка: от 900 руб", "Монтаж: от 7 500 руб")
+
+
+def test_removal_of_unconfirmed_value_leaves_brief_even_if_text_is_there():
+    """Только замена подбирает тот же текст в анкете; удаление неподтвержденного анкету не меняет."""
+    data = {"fields": {"regions": [_it("r", "Пермь", "found", ctext=None)]}}
+    _out, texts = cd.accept(data, {"regions": "Пермь"}, [{"id": "c", "field": "regions", "action": "remove",
+                                                         "item_id": "r", "old_text": "Пермь"}], version=2)
+    assert texts["regions"] == "Пермь"

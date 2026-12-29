@@ -3993,7 +3993,8 @@ export interface AdminCompanyProfile {
   profile: CompanyProfileState;
   runs: AdminCompanyRun[];
   /** Отброшено при извлечении числом по причинам, если сервер отдает (необязательно). */
-  dropped: Record<string, number>;
+  /** null: запуск отброшенное не считал. */
+  dropped: Record<string, number> | null;
   confirms: AdminCompanyConfirm[];
   /** Предложения повторного обхода, ждущие решения клиента. */
   changes: CompanyChange[];

@@ -441,7 +441,7 @@ def diff(confirmed: dict, facts, pages_read, *, fields=None, rejected=frozenset(
                 continue
             if item.get("key") in new_keys or (item.get("group") and item["group"] in new_groups):
                 continue
-            out.append({"field": field, "action": "remove", "item_id": item["id"], "old_text": basis_of(item),
+            out.append({"field": field, "action": "remove", "item_id": item["id"], "old_text": item["text"],
                         "new_text": None, "sources": item.get("sources") or []})
     result, sigs = [], set()
     for change in out:
@@ -566,7 +566,8 @@ def accept(data: dict, current: dict, changes, *, version: int, origin: str = ""
       подтвержденное значение, элемент черновика получает принятое (неподтвержденная правка клиента заменяется тем, что
       он принял);
     - цели в анкете нет (стиль из свернутого блока, цена с противоречием, свой неподтвержденный ввод): замена
-      дописывает новое значение, удаление анкету не меняет;
+      дописывает новое значение, удаление анкету не меняет. Но если прежний текст предложения в анкете уже есть
+      (вписан в другой вкладке), замена заменяет его;
     - цели нет и в черновике: ищется прежний текст предложения, принятое значение входит в черновик новым элементом.
     Основание предложения (`old_text`, см. basis_of) не совпадает с нынешним основанием цели (`outdated`) или
     подтвержденного значения в анкете уже нет: StaleChange(id предложения). Возвращает (data, {поле: текст})."""
@@ -582,6 +583,8 @@ def accept(data: dict, current: dict, changes, *, version: int, origin: str = ""
             raise StaleChange(c.get("id"))  # основание предложения не то, на котором оно строилось
         old = confirmed_text(target) if target is not None else c.get("old_text")
         new = c.get("new_text") or ""
+        if old is None and c["action"] == "replace" and in_text(field, text_, c.get("old_text")):
+            old = c["old_text"]  # связи с целью нет, а тот же текст в анкете есть: замена, а не второе значение
         try:
             if c["action"] == "add":
                 texts[field] = change_text(field, text_, "add", None, new, origin)

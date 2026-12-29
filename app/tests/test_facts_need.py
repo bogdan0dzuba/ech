@@ -155,7 +155,8 @@ def test_price_told_in_the_prices_needs_a_number():
     first = [facts_need.questions(facts_of(services="Кухни", price_note=x), 30)[0] for x in (
         "Кухни от 90 тысяч за комплект", "Кухни считаем по проекту заказчика")]
     assert "от какой суммы" not in first[0] and "от какой суммы" in first[1]
-    asked = facts_need.questions(facts_of(services="Кухни\nСтолы", price_note="Кухни от 90 тысяч. Столы по проекту"), 30)
+    two = facts_of(services="Кухни\nСтолы", price_note="Кухни от 90 тысяч. Столы по проекту")
+    asked = facts_need.questions(two, 30)
     assert "Столы: от какой суммы начинается цена и от чего она зависит?" in asked
 
 

@@ -280,13 +280,13 @@ class Runner:
             start = digest.window_start(db, chat, slot)
             if start is None:
                 return
-            body = digest.build(db, chat.client_id, chat.kinds, start, slot)
-            empty = body is None
-            body = body or ""
+            said = digest.build(db, chat.client_id, chat.kinds, start, slot)
+            empty = said is None
+            body, rich = ("", None) if said is None else (str(said), said.rich)
             made = db.execute(
                 pg_insert(NotifyMessage).values(
                     id=uuid.uuid4(), client_id=chat.client_id, chat_id=chat.id, slot_at=slot, window_from=start,
-                    window_to=slot, text=body, text_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+                    window_to=slot, text=body, rich=rich, text_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
                     status="skipped" if empty else "pending", attempts=0, created_at=self._clock())
                 .on_conflict_do_nothing(constraint="uq_notify_message_slot")
                 .returning(NotifyMessage.id)).first()
@@ -323,8 +323,8 @@ class Runner:
                 "FROM notify_chat c "
                 "WHERE m.id = :id AND m.status = 'pending' AND (m.not_before IS NULL OR m.not_before <= :now) "
                 "AND c.id = m.chat_id AND %s %s "
-                "RETURNING m.text, c.tg_chat_id, m.attempts, c.chat_type, c.tg_thread_id, %s AS rich"
-                % (q.table, allowed, q.extra_sql, "m.rich" if q is REPORTS else "NULL")),
+                "RETURNING m.text, c.tg_chat_id, m.attempts, c.chat_type, c.tg_thread_id, m.rich"
+                % (q.table, allowed, q.extra_sql)),
                 {"id": message_id, "now": moment}).first()
             if row is not None:
                 return row.text, row.tg_chat_id, row.attempts, row.chat_type, row.tg_thread_id, row.rich

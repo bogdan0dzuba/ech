@@ -33,6 +33,11 @@ def table(head: list, rows: list) -> str:
     return "<table bordered striped>%s%s</table>" % (row(head, "th"), "".join(row(r) for r in rows))
 
 
+def card(plain: str, head: str, rows: list, button: Optional[tuple] = None) -> Alert:
+    """Заголовок и таблица «что: значение»; plain это тот же смысл текстом, без разметки."""
+    return Alert(plain, "<h3>%s</h3>%s" % (esc(head), table(["Что", "Значение"], rows)), button)
+
+
 def keyboard(button: Optional[tuple]) -> Optional[dict]:
     """(подпись, путь в кабинете) -> inline-клавиатура. Без https-адреса кабинета кнопки нет: Telegram ее не примет."""
     if button is None:

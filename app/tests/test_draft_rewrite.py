@@ -18,7 +18,7 @@ from test_client_seat import hire, listed, olga, pair  # noqa: F401
 from test_crosspost import CHAT, World, article
 from test_publisher import T0, consent, variant
 
-from echo_api import ai_gateway, ai_keys, articles_routes, brief, labels
+from echo_api import ai_gateway, ai_keys, articles_routes, brief, labels, telegram_publisher
 from echo_api.ai_probe_live import _bad
 from echo_api.ai_providers import AccessRefused, NotSent, Retryable, SentNoAnswer
 from echo_api.main import app
@@ -35,7 +35,7 @@ from echo_api.models import (
     Site,
     now,
 )
-from echo_api.publishing import content, crosspost, prices, rewrite
+from echo_api.publishing import content, crosspost, marker, prices, rewrite, vk_channel
 
 MARK = "{{article_url}}"
 KEY = "sk-" + "test" * 8  # не настоящий ключ
@@ -322,17 +322,17 @@ JOB = rewrite.Job(None, "tg", PRICE, [], 2, "**Черновик**\n\nТекст.
 
 @pytest.mark.parametrize("change,code", [
     (lambda t: t, None), (lambda t: t + "\n\nСтавим за 60 дней", None),
-    (lambda t: t.replace(MARK, "https://evil.ru"), "link"), (lambda t: t + " " + MARK, "link"),
-    (lambda t: t + " Подробнее на чужие.москва/x", "link"),
-    (lambda t: t + " Пишите @kuhni", "link"), (lambda t: t + " Пишите КОНТАКТ1", "link"),
-    (lambda t: t + " Смотрите evil.ru", "link"), (lambda t: "[Читать](%s)" % MARK, "length"),
+    (lambda t: t.replace(MARK, "https://evil.ru"), "address"), (lambda t: t + " " + MARK, "link"),
+    (lambda t: t + " Подробнее на чужие.москва/x", "address"),
+    (lambda t: t + " Пишите @kuhni", "address"), (lambda t: t + " Пишите КОНТАКТ1", "link"),
+    (lambda t: t + " Смотрите evil.ru", "address"), (lambda t: "[Читать](%s)" % MARK, "length"),
     (lambda t: t.replace(FACT, FACT * 9), "length"), (lambda t: t + " Наша компания поможет.", "ad"),
     (lambda t: t + " Скидка до пятницы.", "ad"), (lambda t: t + " Закажите кухню.", "ad"),
     (lambda t: t + " Цена 60 руб.", "price"), (lambda t: t + " Прослужит 25 лет.", "number"),
     (lambda t: t + " Гарантируем результат.", "promise"), (lambda t: t + " Не берите дешевый пластик.", "banned"),
     (lambda t: t + " Это топ.", "banned"), (lambda t: t + " Поставьте стоп на дверь.", None),
     (lambda t: t + " Фасад надежнее.", "banned"), (lambda t: t + " #кухни", "format"),
-    (lambda t: t + " Откройте tg://resolve?domain=x", "link"), (lambda t: t + " Смотрите http://1.2.3.4", "link"),
+    (lambda t: t + " Откройте tg://resolve?domain=x", "address"), (lambda t: t + " Смотрите http://1.2.3.4", "address"),
     (lambda t: t + " Купи кухню.", "ad"), (lambda t: t + " Скидочка внутри.", "ad"),
     (lambda t: t + " Дарим подарок.", "ad"),
     (lambda t: t + " Оформите заказ.", "ad"), (lambda t: t + " Успей до пятницы.", "ad"),
@@ -342,6 +342,152 @@ JOB = rewrite.Job(None, "tg", PRICE, [], 2, "**Черновик**\n\nТекст.
 def test_answer_is_checked(change, code):
     got = rewrite.problems(change(GOOD), "", JOB)
     assert (code in got) if code else got == []
+
+
+@pytest.mark.parametrize("words,ok", [
+    ("Проверьте файл robots.txt и sitemap.xml.", True), ("Ресурс example.com охватывает все.", False),
+    ("Откройте evil.ru/robots.txt.", False), ("Откройте https://robots.txt.", False),
+    ("Сохраните отчет.pdf.", True), ("Файл robots.txt.ru.", False)])
+def test_file_name_is_not_an_address(words, ok):
+    text = GOOD.replace("Проверьте это", words + " Проверьте это", 1)
+    assert rewrite.problems(text, "", JOB) == ([] if ok else ["address"])
+
+
+@pytest.mark.parametrize("change,want", [
+    (lambda t: t.replace("[Читать статью](%s)" % MARK, "").strip(), "[Читать](%s)" % MARK),  # ссылка черновика
+    (lambda t: t.replace(MARK, "{article_url}"), "[Читать статью](%s)" % MARK),
+    (lambda t: t.replace(MARK, "{{ article_url }}"), "[Читать статью](%s)" % MARK),
+    (lambda t: t.replace(MARK, "{{ARTICLE_URL}}"), "[Читать статью](%s)" % MARK),
+    (lambda t: t.replace("[Читать статью]", "[**Читать статью**]"), "[Читать статью](%s)" % MARK),
+    (lambda t: t.replace("[Читать статью](", "[Читать статью] ("), "[Читать статью](%s)" % MARK),
+    (lambda t: t.replace("[Читать статью](%s)" % MARK, "Читать статью: " + MARK), "[Читать статью](%s)" % MARK),
+    (lambda t: t.replace("[Читать статью](%s)" % MARK, MARK), "[Читать](%s)" % MARK)])
+def test_lost_or_bent_link_is_put_back_by_the_server(change, want):
+    body, _, found = rewrite._answer(answer(change(GOOD)), JOB)
+    assert found == [] and body.count(MARK) == 1 and body.endswith("\n\n" + want)
+    assert "article_url" not in body.replace(MARK, "").lower()
+
+
+@pytest.mark.parametrize("change", [
+    lambda t, line: t + "\n\n" + line, lambda t, line: t.replace("\n\n", "\n\n%s\n\n" % line, 1),
+    lambda t, line: t.replace("\n\n", "\n\nПодробнее тут: %s\n\n" % line, 1), lambda t, line: t + " " + line,
+    lambda t, line: t.replace(line, "Читать статью:\n" + MARK),
+    lambda t, line: (t + "\n\n" + line).replace("Читать статью", "Смотреть разбор")])
+def test_repeated_call_does_not_stay_without_its_link(change):
+    assert rewrite._answer(answer(change(GOOD, GOOD.splitlines()[-1])), JOB)[2] == ["link"]
+
+
+def leaves(body, channel):
+    """Уйдет ли пост: те же проверки ссылки, что у адаптеров перед отправкой."""
+    link = "https://kuhni.ru/blog/shkafy?utm_content=" + "0" * 24
+    text = body.replace(MARK, link)
+    if channel == "tg":
+        try:
+            telegram_publisher.article_post(text, link)
+        except telegram_publisher.PostError:
+            return False
+        return True
+    text = vk_channel.plain_text(text)
+    return text.count(link) == 1 and len(re.findall(marker.LINK_START + re.escape(link) + marker.LINK_END, text)) == 1
+
+
+@pytest.mark.parametrize("channel,last,ok", [
+    ("tg", "**[Читать статью]({{article_url}})**", True), ("tg", "**[Читать статью]({article_url})**", True),
+    ("tg", "«{{article_url}}", True), ("tg", "\"{{article_url}}", True), ("tg", "👉 {{article_url}}", False),
+    ("tg", "- {{article_url}}", True), ("tg", "[👉]({{article_url}})", False),
+    ("tg", "[article_url](article_url)", False),
+    ("tg", "**Читать статью: [тут]({{article_url}})**", False), ("tg", "[Читать статью]({{article_url}})", True),
+    ("vk", "Читать статью: {article_url}", True), ("vk", "{article_url}/", False), ("vk", "www.{article_url}", False),
+    ("vk", "Читать статью: ({{article_url}})", True), ("vk", "Читать статью: {{article_url}}", True)])
+def test_accepted_post_passes_the_check_before_sending(channel, last, ok):
+    good = GOOD if channel == "tg" else VK_GOOD
+    job = replace(JOB, channel=channel, old=good.replace("Где ошибаются", "Черновик"))
+    body, _, found = rewrite._answer(answer(good.replace(good.splitlines()[-1], last)), job)
+    assert leaves(good, channel)
+    assert (found == []) == ok, (found, body)
+    if ok:
+        assert leaves(body, channel), body
+
+
+def test_shortest_post_is_measured_like_before_sending():
+    tail = "\n\n[Читать статью](%s)" % MARK
+    job = replace(JOB, old="Черновик" + tail)
+    for size in range(180, 190):
+        body = "а" * size + tail
+        assert ("length" in rewrite.problems(body, "", job)) != leaves(body, "tg"), size
+
+
+def test_lost_link_in_a_network_without_markup():
+    job = replace(JOB, channel="vk", old=VK_GOOD)
+    body, _, found = rewrite._answer(answer(VK_GOOD.replace("Читать статью: " + MARK, "Проверьте.")), job)
+    assert found == [] and body.endswith("Проверьте.\n\nЧитать статью: " + MARK)
+    twice = rewrite._answer(answer(VK_GOOD + "\n" + MARK), job)
+    assert twice[2] == ["link"]  # где лишняя, сервер не знает
+
+
+SCRAPS = ["[Читать статью](url)", "[Читать статью](ссылка)", "[Читать статью]()", "[Читать статью]",
+          "[Читать статью]({{ссылка на статью}})", "Читать статью: {{url}}", "Читать статью: [ссылка]",
+          "Читать статью: url", "Читать статью: url.", "Читать статью:", "Читать статью", "{{ARTICLE_LINK}}",
+          "[Подробнее](url)", "Полный разбор: url", "Полная статья: url", "Источник: url", "Полный разбор: <ссылка>",
+          "Полный разбор: article-url", "Источник: ссылка", "Полный разбор:", "Читать статью: url\n\nСохраните пост.",
+          "Читать статью:\nurl", "Читать статью: [article_url]", "Читать статью: (article_url)", "Разбор: $article_url",
+          "Читать статью: %article_url%", "Читать статью: <article_url>", "Полный разбор: ${article_url}",
+          "Полный разбор: article", "Полный разбор: адрес статьи", "Полный разбор: kuhnya.html",
+          "Полный разбор: /blog/x", "Полный разбор: …"]
+UNCLEAR = SCRAPS[SCRAPS.index("{{ARTICLE_LINK}}"):]
+UNCLEAR.remove("[Подробнее](url)")
+
+
+@pytest.mark.parametrize("channel,good", [("tg", GOOD), ("vk", VK_GOOD)])
+@pytest.mark.parametrize("scrap", SCRAPS)
+def test_piece_of_a_spoiled_link_does_not_stay_in_the_post(channel, good, scrap):
+    line = good.splitlines()[-1]
+    job = replace(JOB, channel=channel, old=good.replace("Где ошибаются", "Черновик"))
+    body, _, found = rewrite._answer(answer(good.replace(line, scrap)), job)
+    # свои слова ссылки сервер знает по черновику, «Подробнее» и «Читать статью» знает всегда
+    assert found == ["link"] if scrap in UNCLEAR else (found, body) == ([], good)
+    # посреди текста сервер ничего не вырезает: исправит нейросеть
+    middle = good.replace(line, "").replace("\n\n", "\n\n%s\n\n" % scrap, 1).strip()
+    if not scrap.startswith("Полный разбор:") or "url" in scrap:  # двоеточие в середине обычно: «Что проверить:»
+        assert "link" in rewrite._answer(answer(middle), job)[2]
+
+
+KEPT = ["- план кухни\n- подробный чертеж с розетками", "Подробности замера: высота от столешницы",
+        "Статья расходов, о которой забывают: доставка", "Читайте паспорт техники до замера: там указана высота",
+        "Статья поможет выбрать шкаф.", "Стать увереннее", "Подробнее о размерах спросите замерщика"]
+
+
+@pytest.mark.parametrize("channel,good", [("tg", GOOD), ("vk", VK_GOOD)])
+@pytest.mark.parametrize("last", KEPT)
+def test_words_of_the_post_are_never_dropped(channel, good, last):
+    line = good.splitlines()[-1]
+    job = replace(JOB, channel=channel, old=good + "\n\nЕще.")
+    body, _, found = rewrite._answer(answer(good.replace(line, last)), job)
+    assert found == [] and body == good.replace(line, last + "\n\n" + line)
+
+
+@pytest.mark.parametrize("last,code", [("С уважением, [Имя]", "link"), ("[Читать](https://evil.ru)", "address")])
+def test_unclear_place_of_the_link_goes_back(last, code):
+    body, _, found = rewrite._answer(answer(GOOD.replace("[Читать статью](%s)" % MARK, last)), JOB)
+    assert last in body and code in found
+
+
+def test_only_the_link_is_taken_from_a_line_of_the_draft():
+    job = replace(JOB, old=JOB.old.replace("[Читать](%s)" % MARK, "Все размеры: [таблица](%s), там же ошибки" % MARK))
+    body, _, found = rewrite._answer(answer(GOOD.replace("\n\n[Читать статью](%s)" % MARK, "")), job)
+    assert found == [] and body.endswith("\n\n[таблица](%s)" % MARK)
+
+
+@pytest.mark.parametrize("scrap", ["[Читать статью](url)", "{{ссылка}}", "article_url"])
+def test_piece_of_a_link_next_to_the_right_one_is_refused(scrap):
+    assert rewrite._answer(answer(GOOD.replace("Проверьте это", scrap + " Проверьте это", 1)), JOB)[2] == ["link"]
+
+
+def test_foreign_link_instead_of_the_article_is_refused(sample, db):
+    web, _, aid = sample
+    chat = Chat(answer(GOOD.replace(MARK, "https://evil.ru")))
+    assert ask(web, aid, chat).json() == {"error": "rewrite_address"} and len(chat.asked) == 2
+    assert rewrite.WORDS["address"] in chat.asked[1][-1]["content"]
 
 
 @pytest.mark.parametrize("words", ["Проверьте контакты розетки.", "Читайте нас ВКонтакте.",

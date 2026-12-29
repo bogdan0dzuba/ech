@@ -1116,3 +1116,29 @@ def test_client_site_trouble_is_not_a_google_failure(db, world, monkeypatch):
     monkeypatch.setattr(WordPressAdapter, "connect_write", lambda self, have, want: {"values": have})
     assert google_site.run(client, world) == "later"
     assert google_site.passes.take() == 0
+
+
+def test_stopped_setup_releases_lease_after_login_without_write_access(db, world):
+    client, user = confirmed(db, world)
+    assert new_login(db, client, user)
+    db.execute(update(GoogleSite).where(GoogleSite.client_id == client).values(
+        lease_token=uuid.uuid4(), lease_until=now() + timedelta(minutes=5)))
+    db.commit()
+    assert not new_login(db, client, user, scope=READ)
+    stopped = row(db, client)
+    assert (stopped.status, stopped.next_at, stopped.lease_token, stopped.lease_until) == ("expired", None, None, None)
+    assert blog_tag(db, client) == TAG
+
+
+def test_old_address_without_code_still_requests_it_when_site_is_down(db, world):
+    client, user = make(db, world, engine="tilda")
+    world.engine = "tilda"
+    world.probe = lambda url: {"status": "unavailable"}
+    assert google_site.arm(db, client, user)
+    db.execute(update(GoogleSite).where(GoogleSite.client_id == client).values(
+        property_url="https://client.example/", url_seen=False, tag=None))
+    db.commit()
+    assert google_site.run(client, world) == "install_code"
+    assert world.writes == ["token", "verify"]
+    saved = row(db, client)
+    assert not saved.url_seen and saved.tag == TAG

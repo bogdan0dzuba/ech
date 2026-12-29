@@ -35,7 +35,7 @@ class FakeGoogle:
 
     def __init__(self):
         self.site = {"impressions": 1000, "clicks": 50}
-        self.pages = {}
+        self.pages, self.ai = {}, {}  # поиск и ответы ИИ (scope=generativeAi)
         self.calls, self.errors = [], []
 
     def _fail(self):
@@ -47,11 +47,11 @@ class FakeGoogle:
         self._fail()
         return self.site
 
-    def gsc_pages(self, token, site_url, patterns, start, end):
-        self.calls.append(("pages", start, end, len(patterns)))
+    def gsc_pages(self, token, site_url, patterns, start, end, generative=False):
+        self.calls.append(("ai" if generative else "pages", start, end, len(patterns)))
         self._fail()
         asked = re.compile("|".join(patterns))  # как Search Console: только строки, подходящие под фильтр
-        return [(url, s, c) for url, (s, c) in self.pages.items() if asked.search(url)]
+        return [(url, s, c) for url, (s, c) in (self.ai if generative else self.pages).items() if asked.search(url)]
 
 
 class FakeMetrika:
@@ -339,7 +339,7 @@ def test_collects_three_periods_with_site_totals_and_only_our_pages(web, db, gw,
     fm.rows = [("https://example.ru/blog/a/?utm_source=x", 30, {7: 2}), ("https://example.ru/blog/a", 5, {}),
                ("https://example.ru/price/", 101, {7: 9})]
     c = collect(cid, gw, fg, fm, ggw=ggw)
-    assert c["ok"] == 6, c  # два источника, три периода
+    assert c["ok"] == 7 and c["genai_ok"] == 1, c  # два источника по три периода и ответы ИИ за 28 дней
     assert c["google_ok"] == 3 and c["metrika_ok"] == 3, c  # по источникам: видно, что читался Google (Issue #875)
     body = view(db, cid)
     g, m = body["google_search"], body["metrika"]
@@ -357,7 +357,7 @@ def test_collects_three_periods_with_site_totals_and_only_our_pages(web, db, gw,
     # второй прогон в тот же день: все снимки свежие, вызовов нет
     n, k = len(fg.calls), len(fm.calls)
     again = collect(cid, gw, fg, fm, ggw=ggw)
-    assert again["fresh"] == 6 and (len(fg.calls), len(fm.calls)) == (n, k)
+    assert again["fresh"] == 7 and (len(fg.calls), len(fm.calls)) == (n, k)
     assert again["google_fresh"] == 3 and again["metrika_fresh"] == 3, again
 
 
@@ -380,7 +380,7 @@ def test_google_row_repeated_in_two_parts_is_counted_once(web, db, gw, genv, ggw
     for n in (12, 13):
         published(db, cid, "p%d" % n, TODAY - timedelta(days=60), url="https://example.ru/?p=%d" % n)
     monkeypatch.setattr(ga, "PAGES_PER_CALL", 1)
-    fg.gsc_pages = lambda *a: [("https://example.ru/?p=12", 10, 1), ("https://example.ru/?p=13", 20, 2)]
+    fg.gsc_pages = lambda *a, **k: [("https://example.ru/?p=12", 10, 1), ("https://example.ru/?p=13", 20, 2)]
     collect(cid, gw, fg, fm, ggw=ggw)
     assert view(db, cid)["google_search"]["values"] == {"impressions": 30, "clicks": 3}
 
@@ -493,9 +493,9 @@ def test_new_article_or_next_day_rebuilds_snapshot(web, db, gw, genv, ggw, fg, f
     published(db, cid, "c", TODAY - timedelta(days=5), url="https://example.ru/blog/c/")
     assert view(db, cid)["metrika"]["stale"] is True  # набор статей другой: снимок помечен
     c = collect(cid, gw, fg, fm, ggw=ggw)
-    assert c["ok"] == 4 and view(db, cid)["metrika"]["articles"] == 3
+    assert c["ok"] == 5 and view(db, cid)["metrika"]["articles"] == 3
     c = collect(cid, gw, fg, fm, today=TODAY + timedelta(days=1), ggw=ggw)
-    assert c["ok"] == 4  # следующий день: периоды сдвинулись
+    assert c["ok"] == 5  # следующий день: периоды сдвинулись
 
 
 def test_incomplete_metrika_report_is_failure_and_keeps_previous_snapshot(web, db, gw, genv, ggw, fg, fm,  # noqa: F811

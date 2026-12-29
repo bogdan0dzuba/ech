@@ -336,6 +336,8 @@ import {
   type MetricWindow,
   type TrafficLine,
   type TrafficSources,
+  type ArticleAiItem,
+  type ArticlesAi,
   type ArticlesContribution,
   type ContributionBlock,
   type PageGroup,
@@ -3123,6 +3125,33 @@ export function normalizeArticlesContribution(raw: unknown, period: AnalyticsPer
   };
 }
 
+/** Статьи в ответах ИИ Google (Issue #2036). ok без счета статей или без строк списка = нет данных, а не «не показывал». */
+export function normalizeArticlesAi(raw: unknown): ArticlesAi {
+  const r = asObj(raw);
+  const count = (x: unknown) => (typeof x === "number" && Number.isInteger(x) && x >= 0 ? x : null);
+  const items = (Array.isArray(r.items) ? r.items.filter(isRec) : []).flatMap((i): ArticleAiItem[] => {
+    const impressions = count(i.impressions);
+    const clicks = count(i.clicks);
+    if (typeof i.publication_id !== "string" || typeof i.url !== "string" || impressions === null || clicks === null) return [];
+    return [{ publication_id: i.publication_id, title: strOrNull(i.title), url: i.url, published_on: isoDay(i.published_on), impressions, clicks }];
+  });
+  const articles = count(r.articles);
+  const shown = count(r.shown);
+  const ok = r.status === "ok" && articles !== null && articles > 0 && shown !== null && shown <= articles && shown === items.length;
+  return {
+    status: ok ? "ok" : r.status === "error" ? "error" : "no_data",
+    reason: strOrNull(r.reason),
+    from: isoDay(r.from),
+    to: isoDay(r.to),
+    fetched_at: strOrNull(r.fetched_at),
+    stale: r.stale === true ? true : r.stale === false ? false : null,
+    articles: ok ? articles : null,
+    shown: ok ? shown : null,
+    items: ok ? items : [],
+    last_error: strOrNull(r.last_error),
+  };
+}
+
 export function normalizeTrafficSources(raw: unknown, days: 28 | 90): TrafficSources {
   const r = asObj(raw);
   if (!Array.isArray(r.rows)) throw new ApiRequestError("bad_response", 502);
@@ -4627,6 +4656,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     getArticlesContribution: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?${periodQuery({}, period, range)}`), period),
+    getArticlesAi: async () => normalizeArticlesAi(await must<unknown>("GET", "/api/site/articles-ai")),
     getArticleVisits: (period) => must("GET", `/api/site/article-visits?period=${period}`),
     getSitePages: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeSitePages(await must<unknown>("GET", `/api/site/pages?${periodQuery({}, period, range)}`), period),

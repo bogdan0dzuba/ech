@@ -3064,6 +3064,33 @@ export interface ArticlesContribution {
   top: ContributionTop[];
 }
 
+/**
+ * Статьи в ответах ИИ Google (GET /api/site/articles-ai, Issue #2036): что Google показал в AI Overviews и AI Mode за 28
+ * дней. С числами поиска и замером нейросетей не складывается. Числа только у ok; shown 0 это ответ Google, а не сбой.
+ */
+export interface ArticleAiItem {
+  publication_id: string;
+  title: string | null;
+  url: string;
+  published_on: string | null;
+  impressions: number;
+  clicks: number;
+}
+export interface ArticlesAi {
+  status: "ok" | "no_data" | "error";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  fetched_at: string | null;
+  stale: boolean | null;
+  /** Статей, о которых Google мог сказать; null = нет данных. */
+  articles: number | null;
+  shown: number | null;
+  items: ArticleAiItem[];
+  /** Код сбоя последней попытки: показаны прежние числа. */
+  last_error: string | null;
+}
+
 /** День ряда графика. ok: числа дня (ноль это ноль сервиса); empty: сервис строки не прислал; missing: не собирали. У empty и missing values = null. */
 /**
  * Оперативные числа (GET /api/site/health/fresh, решение 937): сегодня, вчера и последние 7 дней по каждому источнику,
@@ -5190,6 +5217,7 @@ export interface Api {
   getTrafficSources(days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }): Promise<TrafficSources>;
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
+  getArticlesAi(): Promise<ArticlesAi>;
   getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: AnalyticsPeriod, range?: DateRange): Promise<SitePages>;
   /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1344). */

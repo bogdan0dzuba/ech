@@ -1,4 +1,5 @@
-import type { AiAnswerFlags, AiBots, AiBotsState, AiQuestionRow, AiResults, AiRunRow, AiSystemRow, TrafficAi } from "../api/types";
+import type { AiAnswerFlags, AiBots, AiBotsState, AiQuestionRow, AiResults, AiRunRow, AiSystemRow, ArticlesAi, TrafficAi } from "../api/types";
+import { fmtDate, plural } from "../ui/kit";
 import { reasonText } from "./siteHealthModel";
 
 /**
@@ -169,4 +170,27 @@ export function trafficReasonText(t: Pick<TrafficAi, "status" | "reason">): stri
   if (t.reason === "incomplete_window") return "За часть периода данные еще не собраны, поэтому числа не показываем: неполная сумма была бы неверной.";
   if (t.reason === "no_visits_in_window") return "За период Метрика не насчитала ни одного визита на сайт. Проверьте, что счетчик стоит на сайте.";
   return reasonText({ status: t.status, reason: t.reason, key: "goals" });
+}
+
+/**
+ * Статьи в ответах ИИ Google (Issue #2036): одна фраза над таблицей. null: сказать нечего (статей еще нет) или причину уже
+ * назвала карточка источника (Google не подключен, сайт не выбран, нет доступа).
+ */
+export function articlesAiText(d: ArticlesAi): string | null {
+  if (d.status === "ok" && d.articles !== null && d.shown !== null) {
+    const days = d.from && d.to ? ` (${fmtDate(d.from)} - ${fmtDate(d.to)})` : "";
+    if (d.shown > 0) return `За 28 дней${days} Google показал в ответах ИИ ${d.shown} из ${plural(d.articles, "статьи", "статей", "статей")}.`;
+    return `За 28 дней${days} Google пока не показывал ваши статьи в ответах ИИ. Мы проверили ${plural(d.articles, "статью", "статьи", "статей")}, числа обновляем сами.`;
+  }
+  if (d.status === "error") return "Google не отдал числа по статьям. Попробуем снова сами, делать ничего не нужно.";
+  if (d.reason === "not_collected_yet") return "Числа по статьям появятся после первого сбора, он идет раз в сутки.";
+  if (d.reason === "other_site") return "Статьи выходят не на том сайте, который выбран в Search Console, поэтому Google не скажет, показывал ли он их.";
+  return null;
+}
+
+/** Оговорка под фразой: числа старые. Обе причины сразу не пишем, важнее сбой. */
+export function articlesAiNote(d: ArticlesAi): string | null {
+  if (d.status !== "ok") return null;
+  if (d.last_error) return "Последнее обновление не удалось, показаны прежние числа.";
+  return d.stale ? "Числа давно не обновлялись." : null;
 }

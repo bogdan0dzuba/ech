@@ -355,8 +355,14 @@ def test_plugin_counts_each_insert_by_itself():
              {"text": '[3d-flip-book id="1"]', "parts": [{"text": "<p>Без книги.</p>"}]}]
     pair = "[raw_js]" + "x" + "[/raw_js]"
     cases += [{"text": pair, "parts": [{"at": 0, "len": 8}, {"text": "evil"}, {"at": 9, "len": 9}]},  # свое между частями чужого
-              {"text": pair, "parts": [{"at": 0, "len": 9}, {"at": 9, "len": 9}]}]
-    assert plugin([{"text": pair + "[raw_js]", "parts": [{"at": 18, "len": 8}, {"at": 0, "len": 18}]}]) == ["[raw_js]" + pair]
+              {"text": pair, "parts": [{"at": 0, "len": 9}, {"at": 9, "len": 9}]},
+              {"text": pair, "parts": [{"at": 9, "len": 9}, {"at": 0, "len": 9}]},
+              {"text": "[raw_js]" + pair, "parts": [{"at": 0, "len": 8}, {"text": "evil"}, {"at": 8, "len": 18}]}]  # и одиночный перед парой
+    cases += [{"text": pair + "[raw_js]", "parts": [{"at": 18, "len": 8}, {"text": "evil"}, {"at": 0, "len": 18}]},  # и переставленный
+              {"text": '<script>s = "[/raw_js]";</script>' + pair,
+               "parts": [{"at": 0, "len": 33}, {"at": 33, "len": 8}, {"text": "evil"}, {"at": 42, "len": 9}]}]
+    twice = [{"at": 18, "len": 18}, {"text": "<p>Свой.</p>"}, {"at": 0, "len": 18}]
+    assert plugin([{"text": pair + pair.replace("x", "y"), "parts": twice}]) == [pair.replace("x", "y") + "<p>Свой.</p>" + pair]
     code, tail = "[form id=1]", '<script>s = "[/b]";</script>'  # похоже на конец шорткода, а начала нет: это не пара
     assert plugin([{"text": code + tail, "parts": [{"at": 0, "len": 11}, {"at": 11, "len": len(tail)}]}]) == [code + tail]
     good = {"text": a + b, "parts": [{"at": len(a), "len": len(b)}, {"at": 0, "len": len(a)}]}  # другой порядок можно

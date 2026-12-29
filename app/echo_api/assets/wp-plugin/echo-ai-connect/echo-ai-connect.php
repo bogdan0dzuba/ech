@@ -438,19 +438,28 @@ function echo_ai_connect_rich($text) {
     return $marks;
 }
 
-/** Кусок кончается не внутри парного шорткода ($codes: все шорткоды текста по порядку): иначе между его частями встал бы другой текст. */
-function echo_ai_connect_text_whole($codes, $at) {
-    $before = array();
-    $first = array();
-    foreach ($codes as $code) {
-        $name = strtolower($code[2][0]);
-        if ($code[0][1] < $at) {
-            $before[$name] = true;
-        } elseif (!isset($first[$name])) {
-            $first[$name] = $code[1][0] === '/';
+/**
+ * Ни одна граница кусков ($borders) не стоит внутри парного шорткода: иначе между его частями встал бы другой текст.
+ * Одиночный перед таким же парным тоже открыт: WordPress отдаст ему все до ближайшего конца.
+ */
+function echo_ai_connect_text_whole($text, $borders) {
+    if (!is_int(preg_match_all('~\[(/?)((?:_|\d+-?)?[a-z][\w-]*)~i', $text, $codes, PREG_SET_ORDER | PREG_OFFSET_CAPTURE))) {
+        return false;
+    }
+    foreach ($borders as $at) {
+        $open = array();
+        foreach ($codes as $code) {
+            $name = strtolower($code[2][0]);
+            $close = $code[1][0] === '/';
+            $depth = isset($open[$name]) ? $open[$name] : 0;
+            if ($code[0][1] < $at) {
+                $open[$name] = max(0, $depth + ($close ? -1 : 1));
+            } elseif ($close && $depth > 0) {
+                return false;
+            }
         }
     }
-    return !array_filter(array_intersect_key($first, $before));
+    return true;
 }
 
 /** Текст из кусков или null: просьба не подходит к этому тексту. */
@@ -461,10 +470,9 @@ function echo_ai_connect_text_build($parts, $text) {
     $new = '';
     $taken = array();
     $marks = array();
-    if (!is_int(preg_match_all('~\[(/?)((?:_|\d+-?)?[a-z][\w-]*)~i', $text, $codes, PREG_SET_ORDER | PREG_OFFSET_CAPTURE))) {
-        return null;
-    }
+    $borders = array();
     foreach ($parts as $part) {
+        $borders[] = strlen($new);
         if (isset($part['text'])) {
             // <title> kses пропускает, а все, что за ним, браузер покажет буквами
             if (!is_string($part['text']) || wp_kses_post($part['text']) !== $part['text'] || echo_ai_connect_rich($part['text']) !== array()
@@ -476,8 +484,7 @@ function echo_ai_connect_text_build($parts, $text) {
         }
         if (!isset($part['at'], $part['len']) || !is_int($part['at']) || !is_int($part['len']) || $part['at'] < 0
             || $part['len'] < 1 || $part['len'] > strlen($text) - $part['at']
-            || !echo_ai_connect_link_place($text, $part['at']) || !echo_ai_connect_link_place($text, $part['at'] + $part['len'])
-            || !echo_ai_connect_text_whole($codes, $part['at'] + $part['len'])) {
+            || !echo_ai_connect_link_place($text, $part['at']) || !echo_ai_connect_link_place($text, $part['at'] + $part['len'])) {
             return null;
         }
         foreach ($taken as $other) { // дважды одно и то же не берем: вместо второго пропало бы другое
@@ -492,7 +499,8 @@ function echo_ai_connect_text_build($parts, $text) {
     }
     sort($marks, SORT_STRING);
     // все живое пришло из записи целыми кусками: на стыке двух кусков ничего нового не сложилось
-    return echo_ai_connect_rich($text) === $marks && echo_ai_connect_rich($new) === $marks ? $new : null;
+    return echo_ai_connect_rich($text) === $marks && echo_ai_connect_rich($new) === $marks
+        && echo_ai_connect_text_whole($text, array_column($taken, 1)) && echo_ai_connect_text_whole($new, $borders) ? $new : null;
 }
 
 function echo_ai_connect_text_on() {

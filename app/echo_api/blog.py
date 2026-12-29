@@ -417,9 +417,9 @@ def view(blog: ClientBlog | None, site: Site | None) -> dict:
 
 
 def verification_codes(db: Session, client_id, site: Site | None) -> dict:
-    """Коды подтверждения прав для главной страницы блога (Issue #499): те же, что у сайта клиента, только пока они
-    относятся к нынешним адресу и подключению. Значения публичные: на сайте клиента они стоят открыто.
-    Нет кода: пусто."""
+    """Коды подтверждения прав для главной страницы блога (Issue #499): те же, что у сайта клиента. Код Яндекса, пока
+    он относится к нынешним адресу и подключению; когда уходит код Google, решает `google_site.current_tag`. Значения
+    публичные: на сайте клиента они стоят открыто. Нет кода: пусто."""
     from echo_api import connections, google_site, webmaster
     from echo_api.yandex_api import UIN_RE
 

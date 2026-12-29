@@ -227,36 +227,95 @@ def test_blog_keeps_the_code_until_google_is_disconnected(db, world):
     assert blog_tag(db, client) == ""  # после отключения прежний код не возвращается
 
 
-def test_verified_code_survives_a_new_add_until_it_gets_its_own(db, world):
-    """Выбор сайта сняли, потом вход истек и Google подключили снова с правом добавлять: код с блога не уходит."""
+def confirmed(db, world):
+    """Код подтвержден, потом выбор сайта сняли и в новом аккаунте сайта нет."""
     client, user = make(db, world)
     plugin(db, world, client, user)
     google_site.arm(db, client, user)
     assert google_site.run(client, world) == "done"
-    db.execute(update(Site).where(Site.client_id == client).values(gsc_site_url=None))
-    expire(db, client)
-    connections.save_tokens(db, client, user, "", y.Tokens("g-2", "r", 9999999999, WRITE), provider="google")
-    assert google_site.arm(db, client, user) and blog_tag(db, client) == TAG
-    assert google_site.run(client, world) == "done"  # сайт в аккаунте есть: проход кода не спрашивает
-    assert chosen(db, client) is not None
-    assert blog_tag(db, client) == TAG
-    world.sites, world.log = [], []  # другой аккаунт: сайта в нем нет
+    world.sites, world.log = [], []
     db.execute(update(Site).where(Site.client_id == client).values(gsc_site_url=None))
     db.commit()
-    for token in ("g-3", "g-4"):  # подключили дважды, а проход еще не прошел
-        connections.save_tokens(db, client, user, "", y.Tokens(token, "r", 9999999999, WRITE), provider="google")
-        assert google_site.arm(db, client, user) and blog_tag(db, client) == TAG
+    return client, user
+
+
+def new_login(db, client, user, scope=WRITE):
+    connections.save_tokens(db, client, user, "", y.Tokens(uuid.uuid4().hex, "r", 9999999999, scope),
+                            provider="google")
+    return google_site.arm(db, client, user)
+
+
+@pytest.mark.parametrize("why", ["unavailable", "scope_missing", "app_unavailable", "rejected"])
+def test_verified_code_stays_while_google_refuses_the_new_one(db, world, why):
+    client, user = confirmed(db, world)
+    assert new_login(db, client, user) and blog_tag(db, client) == TAG
+    world.fail["token"] = (ApiError(why), False)
     google_site.run(client, world)
-    assert "token" in world.log  # старый код не берется за свой: спрошен заново
+    assert world.log == ["list", "token"] and blog_tag(db, client) == TAG
+    world.log = []
+    db.execute(update(GoogleSite).values(lease_until=None))
+    db.commit()
+    google_site.run(client, world)
+    assert "token" in world.log  # прежний код за свой не берется и после отказа
+
+
+def test_new_code_replaces_the_verified_one(db, world):
+    client, user = confirmed(db, world)
+    new_login(db, client, user)
+    other = TAG[::-1]
+    world.gsc_verify_token = lambda token, url: other
+    google_site.run(client, world)
+    assert blog_tag(db, client) == other
+
+
+def test_verified_code_stays_after_a_login_without_the_right_to_add(db, world):
+    """Новое добавление не прошло: вход без права, в том числе после ручного выбора сайта или через 30 дней."""
+    client, user = confirmed(db, world)
+    assert new_login(db, client, user) and new_login(db, client, user)
+    assert not new_login(db, client, user, scope=READ) and blog_tag(db, client) == TAG
+    assert row(db, client).next_at is None and google_site.view(db, client)["status"] != "active"
+    assert new_login(db, client, user)
+    db.execute(update(Site).where(Site.client_id == client).values(gsc_site_url="https://client.example/"))
+    db.commit()
+    assert not new_login(db, client, user) and blog_tag(db, client) == TAG
+    db.execute(update(Site).where(Site.client_id == client).values(gsc_site_url=None))
+    db.commit()
+    assert new_login(db, client, user)
+    db.execute(update(GoogleSite).values(deadline_at=now() - timedelta(days=1)))
+    db.commit()
+    google_site.run(client, world)
+    assert row(db, client).status == "expired"
+    assert not new_login(db, client, user, scope=READ) and blog_tag(db, client) == TAG
+    connections.revoke(db, client, "google")
+    assert blog_tag(db, client) == ""
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_row_with_an_address_and_no_code_asks_for_one(db, world, seen):
+    """Такие строки остались от прежнего порядка записи: адрес есть, а кода Google тогда не дал."""
+    client, user = make(db, world, engine="tilda")
+    world.engine = "tilda"
+    google_site.arm(db, client, user)
+    db.execute(update(GoogleSite).values(property_url="https://client.example/", url_seen=seen, tag=None))
+    db.commit()
+    assert google_site.run(client, world) == "install_code" and row(db, client).tag == TAG
+
+
+def test_address_guessed_from_the_project_is_marked_seen_later_with_the_same_code(db, world):
+    client, user = make(db, world, engine="tilda")
+    world.engine = "tilda"
+    google_site.arm(db, client, user)
+    assert google_site.run(client, world) == "install_code"
+    db.execute(update(GoogleSite).values(url_seen=False, lease_until=None))
+    db.commit()
+    assert google_site.run(client, world) == "install_code"
+    assert row(db, client).url_seen and world.writes.count("token") == 1
 
 
 def test_new_add_for_another_address_does_not_carry_the_code(db, world):
     """Строка прежнего сайта осталась: ее код к новому адресу не относится."""
-    client, user = make(db, world)
-    plugin(db, world, client, user)
-    google_site.arm(db, client, user)
-    assert google_site.run(client, world) == "done"
-    db.execute(update(Site).where(Site.client_id == client).values(url="https://drugoy.example", gsc_site_url=None))
+    client, user = confirmed(db, world)
+    db.execute(update(Site).where(Site.client_id == client).values(url="https://drugoy.example"))
     db.commit()
     assert google_site.arm(db, client, user)
     assert row(db, client).tag is None and google_site.current_tag(db, client, "https://drugoy.example") == ""
@@ -273,8 +332,7 @@ def test_disconnected_google_gives_no_code_even_if_the_row_is_left(db, world):
     assert blog_tag(db, client) == ""
 
 
-def test_unfinished_code_survives_expired_login_but_not_a_new_one(db, world):
-    """Код еще не подтвержден: он относится к подключению, с которым получен."""
+def test_unfinished_code_stays_on_the_blog_until_google_is_disconnected(db, world):
     client, user = make(db, world, engine="tilda")
     world.engine = "tilda"
     google_site.arm(db, client, user)
@@ -282,7 +340,8 @@ def test_unfinished_code_survives_expired_login_but_not_a_new_one(db, world):
     assert blog_tag(db, client) == TAG
     expire(db, client)
     assert blog_tag(db, client) == TAG
-    connections.save_tokens(db, client, user, "", y.Tokens("другой", "r", 9999999999, WRITE), provider="google")
+    assert not new_login(db, client, user, scope=READ) and blog_tag(db, client) == TAG
+    connections.revoke(db, client, "google")
     assert blog_tag(db, client) == ""
 
 
@@ -635,7 +694,8 @@ def test_code_of_the_previous_account_never_reaches_the_new_connection(db, world
     world.hook[step] = swap
     assert google_site.run(client, world) == ("install_code" if step == "verify" else "stopped")
     fresh = row(db, client)
-    assert (fresh.tag, fresh.property_url, fresh.need, fresh.lease_token) == (None, None, None, None)
+    # код в строке несет блог, проход нового подключения за свой его не берет: property_url пуст, код спросит заново
+    assert (fresh.property_url, fresh.need, fresh.lease_token) == (None, None, None)
     asked = world.writes.count("token")
     assert google_site.run(client, world) == "install_code" and world.writes.count("token") == asked + 1
 

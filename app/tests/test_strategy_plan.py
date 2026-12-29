@@ -240,6 +240,10 @@ def test_stage_follows_article_from_topic_to_published_page(web, db, gw, monkeyp
     assert r.json()["strategy"]["plan"]["schedule"]["basis"] == "approved"
     client = db.get(Client, cid)
     slug = gen.translit(cards[plan[0]]["query"])
+    stranger = make_client(db, "Чужой", "stranger")[0]
+    make_article(db, stranger, title="Чужая", status="in_review", slug=slug)
+    [mine, _] = web.get("/api/strategy").json()["strategy"]["plan"]["items"]
+    assert (mine["stage"], mine["article_id"], mine["title"], mine["channels"]) == ("queued", None, None, [])
     art = make_article(db, client, title="Кухонный уголок", status="in_review", slug=slug)
 
     def stage(key=plan[0]):

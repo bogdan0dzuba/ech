@@ -4,6 +4,7 @@
 Сайт поддельный, база настоящая. Код плагина (retire.php) и весь путь на настоящем WordPress проверяет
 test_wp_stand_setup_live.py; общие правила правки старых записей: test_site_edit_old.py."""
 import json
+from datetime import timedelta
 from urllib.parse import urlsplit
 
 import httpx
@@ -19,13 +20,13 @@ from test_site_edit import PLAIN, SITE, actions, later, refused
 from test_site_edit_link import LinkSite, sha, trial
 from test_site_edit_old import NEW, World
 
-from echo_api import improve_wp, page_merge, site_probe
+from echo_api import echo_results, improve_wp, page_merge, site_probe
 from echo_api import site_edit as se
 from echo_api import site_retire as sr
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AppUser, PageImprove, SiteEdit, SiteEditSetting, WpCredential
+from echo_api.models import AppUser, PageImprove, SiteEdit, SiteEditSetting, WpCredential, now
 from echo_api.publishing.page_links import page_id
 from echo_api.publishing.wordpress import EditError, WordPressAdapter
 
@@ -225,6 +226,15 @@ def test_page_can_be_the_strong_one_and_nothing_is_asked_between_the_check_and_t
     assert w.act(se.approve, edit).status == "verified" and w.fake.moved == {w.post["id"]: 501}
     assert [(r.method, r.url.path.rsplit("/", 2)[-2]) for r in w.fake.requests] == [
         ("GET", "retire"), ("GET", "posts"), ("POST", "retire"), ("GET", "retire"), ("GET", "posts")]
+
+
+def test_client_is_not_told_that_the_article_that_left_was_improved(db, w):
+    w.done(url=STRONG, field="title", value=NEW)
+    w.done(field="merge")
+    span = (now().date() - timedelta(days=1), now().date() + timedelta(days=1))
+    assert echo_results._improved(db, w.cid, w.site, span)["total"] == 1
+    items, total = echo_results._done(db, w.cid, w.site, {}, span)
+    assert sorted(i["field"] for i in items) == ["merge", "title"] and total == 2
 
 
 # ---------- разрешение ----------
@@ -437,6 +447,47 @@ def test_old_page_in_the_cache_waits_and_then_everything_returns(db, w, field):
 
 
 @FIELDS
+@pytest.mark.parametrize("answer", [(403, ()), (503, ()), (None, ())])
+def test_site_that_stopped_answering_the_visitor_gets_everything_back(db, w, field, answer):
+    """Иначе статья осталась бы убранной без кнопки возврата: он есть только у проверенной правки."""
+    edit = w.propose(field=field)
+    w.fake.before_put = lambda: w.fake.cached.update({w.url: answer})
+    edit = w.act(se.approve, edit)
+    assert (edit.status, edit.error) == ("unknown", "live_wait") and gone(w, field)
+    later(db)
+    edit = w.act(se.start_check, edit)
+    assert (edit.status, edit.error) == ("failed", "not_checked") and here(w)
+
+
+@FIELDS
+@pytest.mark.parametrize("answer,code", [((403, ()), "page_not_ready"), ((None, ()), "page_not_ready"), ((404, ()), "page_not_shown"),
+                                         ((301, (("location", SITE + "/drugoe/"),)), "page_not_shown")])
+def test_article_the_visitor_cannot_open_now_is_left_alone(w, field, answer, code):
+    ready = w.propose(field=field)
+    w.fake.cached[w.url] = answer
+    assert refused(w.propose, field=field) == code
+    edit = w.act(se.approve, ready)
+    assert (edit.status, edit.error) == ("failed", code) and here(w) and w.fake.puts == []
+
+
+@FIELDS
+def test_plugin_said_done_but_the_reading_is_from_a_cache(db, w, field):
+    edit, real = w.propose(field=field), RetireSite.state
+    old = real(w.fake, w.post, w.strong["id"])
+
+    class Cached(RetireSite):
+        def __call__(self, request):
+            answer = super().__call__(request)
+            return httpx.Response(200, json=old) if "/retire/" in request.url.path and request.method == "GET" else answer
+    w.fake.__class__ = Cached
+    edit = w.act(se.approve, edit)
+    assert (edit.status, edit.error) == ("unknown", "read_stale") and gone(w, field)
+    assert sr.pairs(db, w.site.id)[0] == {page_id(w.url)}
+    w.fake.__class__ = RetireSite
+    assert w.act(se.start_check, edit).status == "verified" and w.act(se.start_rollback, edit).status == "rolled_back"
+
+
+@FIELDS
 def test_cache_that_renewed_itself_makes_it_done(db, w, field):
     w.fake.cached[w.url] = (200, ())
     edit = w.act(se.approve, w.propose(field=field))
@@ -449,22 +500,21 @@ def test_cache_that_renewed_itself_makes_it_done(db, w, field):
     ((200, ()), "live_wait"), ((503, ()), "live_wait"), ((None, ()), "live_wait")])
 def test_trashed_article_is_gone_even_if_the_site_offers_a_similar_page(w, answer, code):
     """Похожую страницу по пропавшему адресу предлагает сам WordPress: статьи там все равно нет."""
-    w.fake.cached[w.url] = answer
-    edit = w.act(se.approve, w.propose(field="trash"))
+    edit = w.propose(field="trash")
+    w.fake.before_put = lambda: w.fake.cached.update({w.url: answer})
+    edit = w.act(se.approve, edit)
     assert (edit.status, edit.error) == ("unknown" if code else "verified", code)
 
 
-@pytest.mark.parametrize("answer", [(302, (("location", STRONG),)), (301, (("location", SITE + "/drugoe/"),)), (404, ()), (None, ())])
+@pytest.mark.parametrize("answer", [(302, (("location", STRONG),)), (301, (("location", SITE + "/drugoe/"),)), (404, ())])
 def test_redirect_must_be_permanent_and_lead_where_agreed(db, w, answer):
-    w.fake.cached[w.url] = answer
-    edit = w.act(se.approve, w.propose())
+    edit = w.propose()
+    w.fake.before_put = lambda: w.fake.cached.update({w.url: answer})
+    edit = w.act(se.approve, edit)
     assert (edit.status, edit.error) == ("unknown", "live_wait")
     later(db)
     edit = w.act(se.start_check, edit)
-    if answer[0] is None:  # сайт не отвечает: это не повод возвращать
-        assert (edit.status, edit.error) == ("unknown", "live_wait") and gone(w)
-    else:
-        assert (edit.status, edit.error) == ("failed", "not_seen") and here(w)
+    assert (edit.status, edit.error) == ("failed", "not_seen") and here(w)
 
 
 def test_article_spoiled_on_the_way_gets_its_address_back(db, w):

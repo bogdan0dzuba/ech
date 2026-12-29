@@ -355,6 +355,7 @@ export function compareSplit(part: number | null | undefined, whole: number | nu
 }
 
 const FIELD_TEXT: Record<string, string> = { title: "заголовок", excerpt: "описание" };
+const LEFT_TEXT: Record<string, string> = { merge: "Похожая статья объединена: ее адрес ведет на другую", trash: "Ненужная статья убрана в корзину сайта" };
 const CHANNEL_TEXT: Record<string, string> = { tg: "Telegram", vk: "ВКонтакте", ok: "Одноклассники", max: "MAX", dzen: "Дзен", threads: "Threads" };
 
 /** Строка «Выполнено» простыми словами. */
@@ -364,6 +365,7 @@ export function doneText(d: HomeDone): { text: string; title?: string | null; hr
     const where = d.channels.includes("site") ? (other.length ? `на сайте и в ${other.join(", ")}` : "на сайте") : other.length ? `в ${other.join(", ")}` : "";
     return { text: `Вышла статья ${where}`.trim(), title: d.title, href: d.url };
   }
+  if (d.kind === "improved" && LEFT_TEXT[d.field]) return { text: LEFT_TEXT[d.field], title: d.title };
   if (d.kind === "improved") return { text: `Улучшен ${FIELD_TEXT[d.field] ?? "текст"} статьи`, title: d.title };
   return { text: `Согласован план тем, версия ${d.version}` };
 }

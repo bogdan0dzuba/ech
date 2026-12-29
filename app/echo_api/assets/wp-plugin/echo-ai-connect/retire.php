@@ -36,7 +36,8 @@ function echo_ai_connect_goal($to) {
         return '';
     }
     $url = get_permalink($post);
-    return is_string($url) && strpos($url, home_url('/')) === 0 ? $url : '';
+    // узел, а не начало адреса: плагины перевода дописывают язык к адресу главной
+    return is_string($url) && wp_parse_url($url, PHP_URL_HOST) === wp_parse_url(home_url('/'), PHP_URL_HOST) ? $url : '';
 }
 
 /**
@@ -113,6 +114,23 @@ add_action('untrashed_post', function ($id) {
     delete_post_meta($id, ECHO_AI_CONNECT_TRASHED);
 });
 
+/** Статьи больше нет: пара не должна держать сильную статью занятой. */
+add_action('deleted_post', function ($id) {
+    $moved = echo_ai_connect_moved();
+    if (isset($moved[$id])) {
+        unset($moved[$id]);
+        echo_ai_connect_moved_save($moved);
+    }
+});
+
+/**
+ * По этой дате WordPress через месяц удалил бы запись из корзины насовсем. Не даем ей появиться, а не стираем потом: чужой
+ * плагин может оборвать запрос сразу после корзины.
+ */
+add_filter('add_post_metadata', function ($done, $id, $key) {
+    return $key === '_wp_trash_meta_time' && echo_ai_connect_retiring() === (int) $id ? true : $done;
+}, PHP_INT_MAX, 3);
+
 /** Запись, которую плагин прямо сейчас убирает в корзину или достает: остальные запреты для «Echo AI» действуют. */
 function echo_ai_connect_retiring($id = null) {
     static $now = 0;
@@ -138,8 +156,8 @@ function echo_ai_connect_retire_allowed($request) {
 /** Прежний адрес записи из корзины свободен: иначе WordPress вернул бы ее с другим. */
 function echo_ai_connect_free($post) {
     $slug = get_post_meta($post->ID, '_wp_desired_post_slug', true);
-    return is_string($slug) && $slug !== ''
-        && wp_unique_post_slug($slug, $post->ID, 'publish', $post->post_type, $post->post_parent) === $slug;
+    $slug = is_string($slug) && $slug !== '' ? $slug : $post->post_name; // адрес и раньше кончался на __trashed: WordPress его не менял
+    return wp_unique_post_slug($slug, $post->ID, 'publish', $post->post_type, $post->post_parent) === $slug;
 }
 
 function echo_ai_connect_retire_reply($id, $to = 0) {
@@ -208,11 +226,15 @@ function echo_ai_connect_retire_save($request) {
         remove_action('publish_post', '_publish_post_hook', 5); // уведомления о ссылках уже уходили, когда статья вышла
         add_filter('wp_untrash_post_status', 'echo_ai_connect_publish', PHP_INT_MAX);
         $done = wp_untrash_post($id);
+        if ($done && !empty($kept['sticky'])) {
+            stick_post($id);
+        }
         remove_filter('wp_untrash_post_status', 'echo_ai_connect_publish', PHP_INT_MAX);
     } else {
-        update_post_meta($id, ECHO_AI_CONNECT_TRASHED, echo_ai_connect_same_date($post));
+        delete_post_meta($id, '_wp_trash_meta_time'); // могла остаться от прежней корзины
+        // закрепление на главной WordPress в корзине снимает и сам не возвращает
+        update_post_meta($id, ECHO_AI_CONNECT_TRASHED, echo_ai_connect_same_date($post) + array('sticky' => is_sticky($id)));
         $done = wp_trash_post($id);
-        delete_post_meta($id, '_wp_trash_meta_time'); // по этой дате WordPress через месяц удалил бы запись насовсем
     }
     echo_ai_connect_retiring(0);
     clean_post_cache($id);

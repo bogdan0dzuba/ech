@@ -1095,13 +1095,15 @@ def test_similar_old_post_leads_to_the_strong_one_and_trash_gives_it_back(db, pl
     assert "slab-" + mark in visit(STAND + "/wp-sitemap-posts-post-1.xml").text
 
     # этап 6: корзина
+    php("stick_post(%d);" % weak)
     edit = propose(field="trash", value="")
     assert code(act, se.approve, edit) == "confirm_needed" and visit(url).status_code == 200
     edit = act(se.approve, edit, confirm=True)
     assert (edit.status, edit.error, visit(url).status_code) == ("verified", None, 404)
     assert php("echo get_post(%d)->post_status;" % weak) == "trash" and text_of(weak) == text
-    php("global $wpdb;$wpdb->query(\"UPDATE $wpdb->postmeta SET meta_value=1 WHERE meta_key='_wp_trash_meta_time'\");"
-        "wp_scheduled_delete();")  # ежедневная уборка WordPress удаляет из корзины насовсем: нашу статью не трогает
+    clean = ("global $wpdb;$wpdb->query(\"UPDATE $wpdb->postmeta SET meta_value=1 "
+             "WHERE meta_key='_wp_trash_meta_time'\");wp_scheduled_delete();")
+    php(clean)  # ежедневная уборка WordPress удаляет из корзины насовсем: нашу статью не трогает
     assert php("echo get_post(%d)->post_status;" % weak) == "trash"
     # прежний адрес заняли: возвращать под другим не станем
     thief = made_by_admin(post_status="publish", post_name="slab-" + mark)
@@ -1111,7 +1113,25 @@ def test_similar_old_post_leads_to_the_strong_one_and_trash_gives_it_back(db, pl
     monkeypatch.setattr(se, "MAX_ROLLBACKS_PER_EDIT", 9)
     edit = act(se.start_rollback, edit)
     assert (edit.status, edit.error, visit(url).status_code, php(row)) == ("rolled_back", None, 200, whole)
-    assert php("echo count(get_post_meta(%d,'_echo_ai_connect_trashed'));" % weak) == "0"
+    assert php("echo count(get_post_meta(%d,'_echo_ai_connect_trashed')),(int)is_sticky(%d);" % (weak, weak)) == "01"
+
+    # запрос оборвался сразу после корзины: даты удаления все равно нет
+    php("file_put_contents(WPMU_PLUGIN_DIR.'/echo-break.php',"
+        "'<?php add_action(\"trashed_post\",function(){exit(1);});');")
+    try:
+        assert raw("trash").text == ""
+    finally:
+        php("unlink(WPMU_PLUGIN_DIR.'/echo-break.php');")
+    php(clean)
+    assert php("echo get_post(%d)->post_status;" % weak) == "trash" and raw("trash", undo=True).status_code == 200
+    assert php(row) == whole
+    # адрес, который и до корзины кончался на __trashed, WordPress не меняет: статья возвращается
+    php("wp_update_post(array('ID'=>%d,'post_name'=>'x-%s__trashed'));" % (third, mark))
+    assert raw("trash", third).json()["free"] is True and raw("trash", third, undo=True).json()["status"] == "publish"
+    # статью удалил сам клиент: сильная снова свободна
+    assert raw("move", third, to=strong).status_code == 200 and raw("trash", strong).status_code == 422
+    php("wp_delete_post(%d,true);" % third)
+    assert raw("trash", strong).status_code == 200 and raw("trash", strong, undo=True).status_code == 200
 
     # в корзину убрал человек: достать ее нельзя, как и убрать обычными путями
     php("wp_trash_post(%d);" % weak)

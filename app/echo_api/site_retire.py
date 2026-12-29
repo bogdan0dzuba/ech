@@ -9,7 +9,7 @@
   разрешения в кабинете, если владелец решал там. Нет: к сайту ни одного запроса (off_code).
 - Корзине мало согласия: сотрудник отдельно подтверждает, что адрес будет отвечать ошибкой (approve, confirm).
 - «Выполнено» значит, что адрес проверен как посетителем: ведет куда надо или статьи по нему нет. Показывает прежнюю
-  страницу (кеш, другой плагин): ждем, а через SETTLE кнопка «Проверить» все возвращает.
+  страницу (кеш, другой плагин) или не отвечает: ждем, а через SETTLE кнопка «Проверить» все возвращает.
 - Цепочек нет: статья, на которую уже ведут другие, никуда не уходит, и целью ушедшая не бывает.
 """
 import html
@@ -98,6 +98,7 @@ def propose(db: Session, *, client_id, site: Site, user_id, url, field: str, val
             st, goal = se._read(db, client_id, editor, read)
         finally:
             read_id = se._note_read(db, client_id, site.id)
+        _shown(editor, st.link)
         if goal["url"]:
             _open_page(editor, goal["url"])
     retire = {**goal, **_facts(db, client_id, site, st)}
@@ -146,6 +147,13 @@ def _ready(adapter, post_id: int, field: str, goal: dict, content: str | None = 
         raise se.Refused("text_unclear")
 
 
+def _shown(editor, url: str) -> None:
+    """Статья сейчас открывается нам как посетителю: иначе после записи не узнаем, ушла ли она."""
+    live = editor.moved(url, None)
+    if live not in ("still_there", "soft_redirect"):
+        raise se.Refused("page_not_ready" if live == live_page.NOT_READY else "page_not_shown")
+
+
 def _open_page(editor, url: str) -> None:
     """На сильную страницу можно вести читателя и поиск: она открывается и от поиска не закрыта."""
     head = editor.head(url)
@@ -189,10 +197,10 @@ def _here(state: dict) -> bool:
     return state["status"] == "publish" and not state["to"]
 
 
-def _put(adapter, edit: SiteEdit, back: bool = False) -> None:
-    adapter.put_retire(edit.post_id, "move" if edit.field == se.MERGE else "trash", to=_deal(edit)["to"], undo=back,
-                       content=None if back else (edit.snapshot or {}).get("content_sha256"),
-                       deadline=adapter.deadline_in(se.CALL_DEADLINE))
+def _put(adapter, edit: SiteEdit, back: bool = False) -> dict:
+    return adapter.put_retire(edit.post_id, "move" if edit.field == se.MERGE else "trash", to=_deal(edit)["to"],
+                              undo=back, content=None if back else (edit.snapshot or {}).get("content_sha256"),
+                              deadline=adapter.deadline_in(se.CALL_DEADLINE))
 
 
 def _state(adapter, edit: SiteEdit) -> dict | None:
@@ -204,6 +212,7 @@ def apply(db: Session, edit: SiteEdit, adapter, editor) -> None:
         return se._finish(db, edit.id, "applying", status, code, outcome, action)
 
     try:
+        _shown(editor, edit.post_url)
         if _deal(edit)["url"]:  # согласие ждет до трех суток: сильную страницу за это время могли закрыть
             _open_page(editor, _deal(edit)["url"])
         _ready(adapter, edit.post_id, edit.field, _deal(edit))
@@ -224,20 +233,22 @@ def apply(db: Session, edit: SiteEdit, adapter, editor) -> None:
         return stop("failed", "trial_running")
     if not se.note_write(db, edit, se._snapshot(st)):
         return db.rollback()
-    lost = None
+    lost, done = None, False
     try:
-        _put(adapter, edit)
+        done = _left(edit, _put(adapter, edit))
     except EditError as e:
         if e.code == "conflict":
             return stop("stale", "changed_on_site", action="write")
         if not e.sent:
             return stop("failed", "write_" + e.code, "error", "write")
         lost = e.code
-    _settle(db, edit, adapter, editor, "applying", lost)
+    _settle(db, edit, adapter, editor, "applying", lost, done)
 
 
-def _settle(db: Session, edit: SiteEdit, adapter, editor, expect: str, lost: str | None = None) -> None:
-    """Что стало с сайтом после записи. expect: applying сразу после нее, rolling_back по кнопке «Проверить»."""
+def _settle(db: Session, edit: SiteEdit, adapter, editor, expect: str, lost: str | None = None,
+            done: bool = False) -> None:
+    """Что стало с сайтом после записи. expect: applying сразу после нее, rolling_back по кнопке «Проверить».
+    done: плагин ответил, что статья ушла; чтение, которое этого не видит, пришло из кеша."""
     action = "verify" if expect == "applying" else "check"
 
     def end(status, code, outcome="error", **values):
@@ -251,6 +262,8 @@ def _settle(db: Session, edit: SiteEdit, adapter, editor, expect: str, lost: str
         if not _left(edit, state):
             if not _here(state):
                 return end("unknown", "diverged", "refused")
+            if done:
+                return end("unknown", "read_stale")
             if early and (lost or expect != "applying"):  # запрос мог дойти и лечь на сайт позже нашего чтения
                 unsure = "reply_unconfirmed" if lost == "no_reply" else "reply_error"
                 return end("unknown", unsure if lost else "too_early")
@@ -265,11 +278,11 @@ def _settle(db: Session, edit: SiteEdit, adapter, editor, expect: str, lost: str
     # корзина: WordPress и плагины SEO сами ведут пропавший адрес на похожую страницу, статьи по нему все равно нет
     if live == live_page.OK or edit.field == se.TRASH and live in ("wrong_target", "not_permanent"):
         return end("verified", lost and "reply_lost", "ok", verified_at=now())
-    if early or live == live_page.NOT_READY:
+    if early:
         return end("unknown", "live_wait")
     if se._restored(db):
         return end("unknown", "restore_hold", "refused")
-    _undo(db, edit, adapter, expect, "not_seen")
+    _undo(db, edit, adapter, expect, "not_checked" if live == live_page.NOT_READY else "not_seen")
 
 
 def _same_post(snap: dict | None, st: PostState) -> bool:

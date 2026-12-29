@@ -18,6 +18,9 @@ run раз в сутки последним шагом token_health шлет к�
 своих проектов: Telegram посторонний, а данные Google клиентов политика третьим лицам не отдает
 (site/lib/google-policy.mjs). По клиенту пишем, что в кабинете новая находка, без слов Google. Вид: таблица на каждый
 сайт, под ней ссылка на этого клиента (слова Кати 28.12.2026).
+
+Там же первой строкой говорим, что новые статьи остановлены, потому что Google не берет последние (page_watch_recent):
+один раз на остановку, у клиента без причины.
 """
 import logging
 import time
@@ -37,6 +40,7 @@ from echo_api import (
     domain_moves,
     hidden_projects,
     page_merge,
+    page_watch_recent,
     service_hold,
     tg_format,
     wm_texts,
@@ -245,6 +249,16 @@ def due(row: SearchProblem, total: int | None) -> bool:
     return True
 
 
+def _stopped(internal: bool, stuck: int) -> tuple[str, str, str]:
+    """Строка об остановке выпуска по последним статьям. stuck 0: с тех пор состояния стерли или Google взял часть
+    статей, числа не называем."""
+    if not internal:
+        return "Новые статьи остановлены", NO_COUNT, "Причину видит в кабинете тот, кто ведет сайт"
+    return ("Новые статьи остановлены: Google не взял больше половины из %d последних" % page_watch_recent.ARTICLES,
+            str(stuck) if stuck else NO_COUNT,
+            "Улучшить эти статьи и поставить на них ссылки. Возобновим сами, когда Google их возьмет")
+
+
 def _rows(internal: bool, rows: list) -> list[tuple[str, str, str]]:
     """Строки таблицы: что случилось, сколько страниц, что делать."""
     said = []
@@ -282,6 +296,7 @@ class Found:
     site: str
     rows: list[tuple[str, str, str]]
     keys: list[tuple]  # (поиск, код, страниц): что отметить после отправки
+    stopped: bool = False  # в таблице есть строка об остановке выпуска
 
     @property
     def link(self) -> str | None:
@@ -331,8 +346,9 @@ def _whole_map(db: Session, client_id) -> bool:
     return total - known <= max(1, total // 20)
 
 
-def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem]]:
-    """Обновить причины Яндекса клиента; ответ: сколько причин открыто и о каких пора сказать."""
+def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem], int | None]:
+    """Обновить причины Яндекса клиента; ответ: сколько причин открыто, о каких пора сказать и, если пора сказать об
+    остановке выпуска по последним статьям, скольких из них Google не взял."""
     _lock(db, client_id)
     yandex_step(db, client_id, at)
     whole = _whole_map(db, client_id)
@@ -341,17 +357,23 @@ def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem
         if r.alerted_at is not None and r.alerted_pages is None and (whole or r.engine == YANDEX):
             r.alerted_pages = r.pages  # сказали, когда карта была проверена не вся: рост считаем отсюда
     db.commit()
-    total = db.scalar(select(PageWatch.total).where(PageWatch.client_id == client_id))
-    return len(rows), [r for r in rows if due(r, total)]
+    watch = db.get(PageWatch, client_id)
+    stopped = watch is not None and watch.recent_state == "held" and watch.recent_alerted_at is None
+    got = page_watch_recent.look(db, client_id, at) if stopped else None
+    return (len(rows), [r for r in rows if due(r, watch.total if watch is not None else None)],
+            (got.stuck if got.bad else 0) if got is not None else None)
 
 
-def _mark(db: Session, client_id, keys: list, at: datetime) -> None:
+def _mark(db: Session, client_id, keys: list, stopped: bool, at: datetime) -> None:
     _lock(db, client_id)
     whole = _whole_map(db, client_id)
     for engine, code, pages in keys:
         db.execute(update(SearchProblem).where(
             SearchProblem.client_id == client_id, SearchProblem.engine == engine, SearchProblem.code == code).values(
             alerted_at=at, alerted_pages=pages if whole or engine == YANDEX else None))
+    if stopped:
+        db.execute(update(PageWatch).where(PageWatch.client_id == client_id, PageWatch.recent_state == "held").values(
+            recent_alerted_at=at))
     db.commit()
 
 
@@ -377,11 +399,12 @@ def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: b
                     if service_hold.is_held(db, cid, service_hold.LIGHT):
                         counts["held"] += 1
                         continue
-                    opened, new = _look(db, cid, at)
+                    opened, new, stuck = _look(db, cid, at)
                     counts["open"] += opened
-                    if new and cid not in silent:
-                        found.append(Found(cid, site_name(url, slug), _rows(internal, new),
-                                           [(r.engine, r.code, r.pages) for r in new]))
+                    if (new or stuck is not None) and cid not in silent:
+                        stopped = [_stopped(internal, stuck)] if stuck is not None else []
+                        found.append(Found(cid, site_name(url, slug), stopped + _rows(internal, new),
+                                           [(r.engine, r.code, r.pages) for r in new], bool(stopped)))
             except Exception as e:  # noqa: BLE001 - один клиент не должен остановить остальных
                 log.error("Причины поиска: клиент упал (%s)", type(e).__name__)
                 counts["client_failed"] += 1
@@ -401,7 +424,7 @@ def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: b
             counts["sent"] += len(batch)
             for item in batch:
                 with factory() as db:
-                    _mark(db, item.client_id, item.keys, at)
+                    _mark(db, item.client_id, item.keys, item.stopped, at)
     return counts
 
 

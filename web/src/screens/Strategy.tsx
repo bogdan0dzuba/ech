@@ -33,7 +33,7 @@ type PagesState = { status: string; checked: number };
 /** compact: таблица плана месяца для владельца бизнеса (тема, польза, что предлагаем). Полная карточка темы в «Все темы по группам».
  * pages: состояние списка страниц сайта (r.pages). Без полного списка «не нашли» было бы догадкой: «нет данных» (E2E #558).
  * Не передано: «нет данных» (отказ в безопасную сторону). */
-function TopicRow({ t, owner, act, compact = false, pages }: { t: StrategyTopic; owner: boolean; act: Act; compact?: boolean; pages?: PagesState }) {
+function TopicRow({ t, owner, act, compact = false, pages, demand = false }: { t: StrategyTopic; owner: boolean; act: Act; compact?: boolean; pages?: PagesState; demand?: boolean }) {
   const api = useApi();
   const p = PRIORITY[t.priority];
   const d = DECISION[t.decision];
@@ -63,7 +63,7 @@ function TopicRow({ t, owner, act, compact = false, pages }: { t: StrategyTopic;
         )}
       </td>
       )}
-      {!compact && (
+      {!compact && demand && (
       <td className="small">
         <Demand t={t} />
       </td>
@@ -118,7 +118,7 @@ function TopicRow({ t, owner, act, compact = false, pages }: { t: StrategyTopic;
   );
 }
 
-function TopicTable({ topics, owner, act, label, compact = false, pages }: { topics: StrategyTopic[]; owner: boolean; act: Act; label: string; compact?: boolean; pages?: PagesState }) {
+function TopicTable({ topics, owner, act, label, compact = false, pages, demand }: { topics: StrategyTopic[]; owner: boolean; act: Act; label: string; compact?: boolean; pages?: PagesState; demand?: boolean }) {
   return (
     <div className="table-wrap">
       <table className="t" aria-label={label}>
@@ -127,7 +127,7 @@ function TopicTable({ topics, owner, act, label, compact = false, pages }: { top
             <th>Что ищут люди и зачем</th>
             <th>Чем статья будет полезна</th>
             {!compact && <th>Похожая страница на вашем сайте</th>}
-            {!compact && <th>Сколько ищут</th>}
+            {!compact && demand && <th>Сколько ищут</th>}
             <th>Что предлагаем</th>
             {!compact && <th>Насколько важно и почему</th>}
             <th />
@@ -135,7 +135,7 @@ function TopicTable({ topics, owner, act, label, compact = false, pages }: { top
         </thead>
         <tbody>
           {topics.map((t) => (
-            <TopicRow key={`${t.key} ${t.query}`} t={t} owner={owner} act={act} compact={compact} pages={pages} />
+            <TopicRow key={`${t.key} ${t.query}`} t={t} owner={owner} act={act} compact={compact} pages={pages} demand={demand} />
           ))}
         </tbody>
       </table>
@@ -269,7 +269,7 @@ function Body({ data, owner, team, act, busy, held }: {
                 <strong>{c.name}</strong> {c.priority ? <Badge tone={PRIORITY[c.priority].tone}>{PRIORITY[c.priority].label}</Badge> : null}{" "}
                 <span className="muted">{c.reason}</span>
               </p>
-              <TopicTable topics={r.topics.filter((t) => t.cluster === c.name)} owner={owner} act={act} label={`Кластер ${c.name}`} pages={r.pages} />
+              <TopicTable topics={r.topics.filter((t) => t.cluster === c.name)} owner={owner} act={act} label={`Кластер ${c.name}`} pages={r.pages} demand={data.demand_shown} />
             </div>
           ))}
           <p className="small muted">

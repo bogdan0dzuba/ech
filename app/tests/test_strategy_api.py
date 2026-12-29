@@ -16,6 +16,7 @@ from echo_api.main import app
 from echo_api.models import (
     AppUser,
     AuditLog,
+    Client,
     Membership,
     PlatformAuditLog,
     Site,
@@ -438,6 +439,50 @@ def test_support_reads_strategy_only(web, db, gw, monkeypatch):
     assert r.status_code == 200, r.text
     assert b.get("/api/strategy").status_code == 200
     assert b.post("/api/strategy", headers=H).status_code == 403
+
+
+def test_wordstat_number_is_not_sent_to_external_client(web, db, gw, monkeypatch):
+    """Решение владельца 28.12.2026 (#1773): числа Вордстата внешний клиент не получает ни в одном ответе кабинета, а
+    команда видит их во входе генерации. У своего проекта (Лида, Echo AI) все как раньше."""
+    sign_in(web)
+    cid = setup_site(web, db)
+    b = sign_boss(gw, monkeypatch)
+    url = "/api/admin/clients/%s" % cid
+    first = t("кухонный уголок", demand=73519)
+    first["demand"]["phrase"] = "угловой диванчик"
+    first["reason"] = "в месяц ищут 73519"
+    assert admin_import(b, cid, topics_body(db, cid, first, t("шкаф купе на заказ", asset="калькулятор"))).status_code == 201
+    b.put(url + "/strategy-month", json={"month_articles": 2, "reason": "по договору"}, headers=H)
+
+    def clean(r):
+        assert r.status_code in (200, 201), r.text
+        body = r.json()
+        assert body["demand_shown"] is False
+        for word in ("73519", "73 519", "Вордстат", "wordstat", "угловой диванчик", "спрос"):
+            assert word not in r.text, word
+        cards = body["strategy"]["result"]["topics"]
+        assert len(cards) == 2 and all(c["demand"] is None and c["reasons"] for c in cards)  # остальные причины на месте
+        return body["strategy"]
+
+    s = clean(web.post("/api/strategy", headers=H))
+    assert next(c for c in s["result"]["topics"] if c["query"] == "кухонный уголок")["priority"] == "high"  # спрос учтен
+    key = s["result"]["topics"][0]["key"]
+    clean(web.post("/api/strategy/topics/note", json={"key": key, "text": "важно"}, headers=H))
+    clean(web.post("/api/strategy/topics/reject", json={"key": key}, headers=H))
+    clean(web.post("/api/strategy/topics/restore", json={"key": key}, headers=H))
+    clean(web.post("/api/strategy/approve", json={"version": 1, "plan_sha": s["plan_sha"]}, headers=H))
+    clean(web.put("/api/strategy/approval-mode", json={"auto": True}, headers=H))
+    clean(web.get("/api/strategy"))
+    saved = db.scalar(select(Strategy.result).where(Strategy.client_id == cid))
+    assert "73519" in str(saved)  # в базе число есть: порядок тем считается по нему
+    assert "73519, Вордстат" in b.get(url + "/generation-input").text
+
+    db.get(Client, cid).internal = True
+    db.commit()
+    body = web.get("/api/strategy").json()
+    card = next(c for c in body["strategy"]["result"]["topics"] if c["query"] == "кухонный уголок")
+    assert body["demand_shown"] is True and card["demand"]["count"] == 73519
+    assert card["reasons"][0].startswith("спрос 73 519 в месяц по запросу «угловой диванчик» (Яндекс Вордстат")
 
 
 def test_health_of_previous_address_is_dropped(web, db, gw, monkeypatch):

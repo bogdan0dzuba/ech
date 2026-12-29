@@ -4,9 +4,10 @@
 hold_new: включает и снимает владелец проекта. Новая статья выходит только при свежем итоге «открыто»: доля адресов
 карты сайта в индексе не ниже порога. Нет итога, итог старше GATE_FRESH или данные стерты: выпуска нет, потому что доля
 неизвестна.
-auto_state: ставит и снимает сама проверка (decide_auto). «held» только когда затор доказан, неизвестная доля
-выпуск не останавливает. Поставленный запрет держит, пока доля не дойдет до порога или владелец его не снимет
-(«released»): молчание Google и отключение проверки его не открывают.
+auto_state и recent_state: ставит и снимает сама проверка по двум правилам, доле страниц (decide_auto) и последним
+статьям (page_watch_recent). «held» только когда затор доказан, неизвестность выпуск не останавливает. Поставленный
+запрет держит, пока его правило не отпустит или владелец не снимет («released»): молчание Google и отключение проверки
+его не открывают. Стоят оба: выпуск идет, когда отпустили оба.
 Ручную публикацию и уже вышедшие статьи запрет не трогает."""
 from datetime import datetime, timedelta
 
@@ -25,7 +26,7 @@ def forget(db: Session, client_id, **values) -> None:
     """Стереть собранное проверкой страниц (без commit): адреса, историю, числа, проверки приемов
     (page_trials), причины Google (search_problem), числа и выводы улучшения страниц (page_improve) и итог запрета.
     Зовут при отключении Google, выключении проверки, смене адреса сайта и сайта Search Console: доля прежнего сайта не
-    открывает выпуск новому. Согласие (enabled) и запреты (hold_new, auto_state) меняет только вызывающий через values.
+    открывает выпуск новому. Согласие (enabled) и запреты (hold_new, *_state) меняет только вызывающий через values.
     Строка клиента блокируется первой, как у сборщиков (page_watch._write, record_yandex): иначе они держат ее и ждут
     адрес, а мы держим адрес и ждем ее."""
     db.execute(select(PageWatch.client_id).where(PageWatch.client_id == client_id).with_for_update())
@@ -62,11 +63,19 @@ def decide_auto(row: PageWatch, buckets) -> bool:
     return False
 
 
+def held_by(row: PageWatch) -> list[str]:
+    """Правила самой проверки, запрет которых сейчас стоит: share (доля страниц), recent (последние статьи)."""
+    return [name for name, state in (("share", row.auto_state), ("recent", row.recent_state)) if state == "held"]
+
+
 def holds(row: PageWatch | None, now: datetime) -> bool:
     if row is None:
         return False
-    if row.auto_state == "held":
-        return True
+    return bool(held_by(row)) or owner_holds(row, now)
+
+
+def owner_holds(row: PageWatch, now: datetime) -> bool:
+    """Держит ли выпуск запрет владельца проекта: он строже, неизвестная доля тоже держит."""
     if not row.hold_new:
         return False
     return row.gate_state != "open" or row.gate_at is None or row.gate_at < now - GATE_FRESH
@@ -84,7 +93,7 @@ def blocking(column, now: datetime):
     """То же условием SQL (EXISTS) для выбора клиентов публикатором. column: столбец с id клиента."""
     return select(PageWatch.client_id).where(
         PageWatch.client_id == column,
-        or_(PageWatch.auto_state == "held",
+        or_(PageWatch.auto_state == "held", PageWatch.recent_state == "held",
             and_(PageWatch.hold_new.is_(True),
                  or_(PageWatch.gate_state.is_(None), PageWatch.gate_state != "open", PageWatch.gate_at.is_(None),
                      PageWatch.gate_at < now - GATE_FRESH)))).exists()

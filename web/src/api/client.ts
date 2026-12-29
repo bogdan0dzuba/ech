@@ -2800,7 +2800,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
     yandex_in_search: finiteOrNull(r.yandex_in_search),
     buckets: numMap(r.buckets),
     // запрет неизвестен = считаем, что он действует: обещать выпуск по битому ответу нельзя
-    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
+    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, by: (Array.isArray(r.gate.by) ? r.gate.by : []).filter((x): x is PageWatch["gate"]["by"][number] => x === "share" || x === "recent" || x === "owner"), stuck: finiteOrNull(r.gate.stuck), min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
     numbers: dateRange(r.numbers),
     visits: { search: finiteOrNull(visits.search), previous: finiteOrNull(visits.previous), from: strOrNull(visits.from), to: strOrNull(visits.to) },
     groups: recs(r.groups).filter((g) => TASK_KINDS.includes(g.kind as PageTaskKind)).map((g) => ({
@@ -3477,6 +3477,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
     vetoes: list(r.vetoes).map((v) => ({ key: str(v.key), query: str(v.query), reason: strOrNull(v.reason), rejected_at: strOrNull(v.rejected_at) })),
     stale: strings(r.stale),
     builds_left: count(r.builds_left),
+    demand_shown: r.demand_shown === true,
   };
 }
 

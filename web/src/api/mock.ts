@@ -1084,7 +1084,7 @@ function demoStrategy(site: string | null): StrategyState {
   const d = strategyDemo;
   const vetoes = Object.entries(d.vetoes).map(([key, reason]) => ({ key, query: demoTopics().find((t) => t.key === key)?.query ?? key, reason: reason || null, rejected_at: NOW }));
   if (!site || d.version === 0) {
-    return { site, auto_approve: d.auto, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30 };
+    return { site, auto_approve: d.auto, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30, demand_shown: true };
   }
   const topics = demoTopics().map((t) => ({ ...t, vetoed_now: t.key in d.vetoes ? { reason: d.vetoes[t.key] || null, at: NOW } : null, note: t.key in d.notes ? { text: d.notes[t.key], at: NOW } : null }));
   const built = JSON.parse(d.builtVetoes || "{}") as Record<string, string>;
@@ -1130,6 +1130,7 @@ function demoStrategy(site: string | null): StrategyState {
     vetoes,
     stale: JSON.stringify(d.vetoes) !== d.builtVetoes ? ["vetoes_changed"] : [],
     builds_left: 30 - d.version,
+    demand_shown: true,
   };
 }
 

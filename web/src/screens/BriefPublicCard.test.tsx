@@ -242,9 +242,12 @@ describe("панель владельца: просмотр и одобрени�
   it("версия сменилась, пока текст открыт: новую нужно прочитать заново", async () => {
     const next = { ...base, text: "## Компания\nНовый текст", full_sha: "b".repeat(64) };
     const approveClientBriefPublic = vi.fn().mockRejectedValue(new ApiRequestError("stale", 409));
-    open({ getClientBriefPublic: vi.fn().mockResolvedValueOnce(base).mockResolvedValue(next), approveClientBriefPublic });
+    const getClientBriefPublic = vi.fn().mockResolvedValueOnce(base).mockResolvedValue(next);
+    open({ getClientBriefPublic, approveClientBriefPublic });
     await read();
     fireEvent.click(screen.getByRole("button", { name: "Одобрить" }));
+    // сначала перечитывание: иначе можно успеть нажать кнопку на прежнем виде до заставки загрузки
+    await waitFor(() => expect(getClientBriefPublic).toHaveBeenCalledTimes(2));
     await read();
     expect(screen.getByText(/Новый текст/)).toBeTruthy();
     expect(approveClientBriefPublic).toHaveBeenCalledTimes(1);

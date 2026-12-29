@@ -61,6 +61,7 @@ const state = (over: Partial<StrategyState> = {}, topics: StrategyTopic[] = [top
   vetoes: [],
   stale: [],
   builds_left: 28,
+  demand_shown: true,
   ...over,
 });
 
@@ -139,6 +140,21 @@ describe("Стратегия продвижения", () => {
     expect(row.textContent).toContain("880");
     expect(row.textContent).toContain("по запросу «калькулятор котла»");
     expect(within(row).queryByText("нет данных")).toBeNull();
+  });
+
+  it("внешнему клиенту колонки спроса нет: «нет данных» было бы неправдой", async () => {
+    for (const shown of [false, undefined]) {
+      show({ getStrategy: vi.fn().mockResolvedValue({ ...state(), demand_shown: shown }) });
+      await screen.findByRole("table", { name: "План месяца" });
+      const table = document.querySelector('table[aria-label^="Кластер"]') as HTMLElement;
+      expect(within(table).queryByText("Сколько ищут")).toBeNull();
+      expect(table.querySelectorAll("tbody tr:first-child td")).toHaveLength(table.querySelectorAll("thead th").length);
+      cleanup();
+    }
+  });
+
+  it("признак показа спроса берется из ответа сервера, без него спрос не показан", () => {
+    expect([true, false, undefined, "true"].map((v) => normalizeStrategy({ demand_shown: v }).demand_shown)).toEqual([true, false, false, false]);
   });
 
   it("команда видит «Что сделать на сайте до статей»", async () => {

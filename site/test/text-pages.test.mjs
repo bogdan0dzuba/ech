@@ -15,10 +15,10 @@ const base = {
 };
 const md = (over = {}, body = '## Сроки\n\nТекст.\n') => `---\n${Object.entries({ ...base, ...over }).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: "${v}"`).join('\n')}\n---\n${body}`;
 const bad = (re, over, body, name = 'dostavka.md') => assert.throws(() => parseTextPage(name, md(over, body)), re);
-function build(files) {
+function build(files, blog) {
   const dir = mkdtempSync(join(tmpdir(), 'echo-pages-')); const out = mkdtempSync(join(tmpdir(), 'echo-out-'));
   for (const [f, t] of Object.entries(files)) writeFileSync(join(dir, f), t);
-  execFileSync('node', [join(root, 'build.mjs')], { stdio: 'pipe', env: { PATH: process.env.PATH, SITE_OUT: out, PAGES_DIR: dir, BLOG_DIR: join(dir, 'net') } });
+  execFileSync('node', [join(root, 'build.mjs')], { stdio: 'pipe', env: { PATH: process.env.PATH, SITE_OUT: out, PAGES_DIR: dir, BLOG_DIR: blog || join(dir, 'net') } });
   return (p) => readFileSync(join(out, p), 'utf8');
 }
 
@@ -122,4 +122,46 @@ test('отрасль только из меню и одна страница н�
   writeFileSync(join(dir, 'a.md'), md(clinic)); writeFileSync(join(dir, 'b.md'), md(clinic));
   assert.throws(() => loadTextPages(dir), /у отрасли «Медицина и клиники» две страницы/);
   assert.throws(() => build({ 'otrasli.md': md(), 'klinika.md': md(clinic) }), /уже занят/);
+});
+
+const seo = { service: 'SEO под ключ', short: 'SEO под ключ', heading: 'SEO под ключ', posts: 'primer-stati, net-takoy' };
+const texts = { service: 'Статьи для сайта', short: 'Статьи', heading: 'Статьи для сайта', updated: '2026-12-30' };
+
+test('страница услуги: меню, блок главной, статьи блога в обе стороны, другие услуги', () => {
+  const blog = join(root, 'test', 'fixtures', 'blog');
+  const read = build({ 'stati.md': md(texts), 'seo.md': md(seo), 'klinika.md': md(clinic) }, blog);
+  const main = (p) => { const h = read(p); return h.slice(h.indexOf('<main'), h.indexOf('</main>')); };
+  // меню на каждой странице, порядок по перечню, а не по имени файла
+  for (const p of ['index.html', 'klinika/index.html', 'blog/primer-stati/index.html']) assert.match(read(p), /<summary>Услуги<\/summary>.*href="\/seo\/".*href="\/stati\/".*<summary>Отрасли<\/summary>/s);
+  const home = main('index.html');
+  assert.match(home, /id="uslugi".*href="\/seo\/">SEO под ключ<.*href="\/stati\/">Статьи для сайта<.*id="ceny"/s);
+  assert.ok(!home.includes('Аудит сайта</a>'), 'услуги без страницы нет в блоке');
+  const own = main('seo/index.html');
+  assert.match(own, /href="\/#audit"/);
+  assert.match(own, /Почитайте перед решением.*href="\/blog\/primer-stati\/"/s);
+  assert.ok(!own.includes('net-takoy') && !own.includes('href="/seo/"'), 'нет ссылок на статью, которой нет, и на саму себя');
+  assert.match(own, /Другие услуги.*href="\/stati\/"/s);
+  assert.ok(!main('stati/index.html').includes('Почитайте перед решением'));
+  assert.match(read('seo/index.html'), /"serviceType":"SEO под ключ"/);
+  assert.ok(!read('seo/index.html').includes('BusinessAudience'));
+  assert.match(main('blog/primer-stati/index.html'), /Услуга Echo AI по этой теме: <a href="\/seo\/">SEO под ключ<\/a>\./);
+  assert.match(read('sitemap.xml'), /<loc>https:\/\/echo-ai\.tech\/<\/loc><lastmod>2026-12-30</);
+});
+
+test('страниц услуг нет: ни меню, ни блока, ни строки под статьей', () => {
+  const read = build({ 'dostavka.md': md() }, join(root, 'test', 'fixtures', 'blog'));
+  for (const p of ['index.html', 'blog/primer-stati/index.html']) assert.ok(!/<summary>Услуги<|id="uslugi"|Услуга Echo AI/.test(read(p)), p);
+});
+
+test('поля услуги проверяются, одна страница на услугу', () => {
+  bad(/service: одно из/, { service: 'Реклама' });
+  bad(/service: одно из/, { service: '' });
+  bad(/без industry и footer/, { ...seo, industry: 'Логистика' });
+  bad(/без industry и footer/, { ...seo, footer: 'yes' });
+  bad(/posts: только у страницы услуги/, { posts: 'primer-stati' });
+  bad(/posts: имена статей/, { ...seo, posts: 'a, ../b' });
+  bad(/posts: имена статей/, { ...seo, posts: '' });
+  const dir = mkdtempSync(join(tmpdir(), 'echo-pages-'));
+  writeFileSync(join(dir, 'a.md'), md(seo)); writeFileSync(join(dir, 'b.md'), md(seo));
+  assert.throws(() => loadTextPages(dir), /у услуги «SEO под ключ» две страницы/);
 });

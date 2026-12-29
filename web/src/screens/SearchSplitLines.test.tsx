@@ -31,7 +31,7 @@ describe("Искали услугу или вашу компанию", () => {
   it("Яндекс и Google отдельно, рост по названию компании назван, даты общие", () => {
     render(<SearchSplitLines split={{ yandex: part({ brand_growth_only: true }), google: part({ status: "no_data", reason: "few_data" }) }} />);
     expect(row("yandex")).toContain(GROWTH_NOTE);
-    expect(row("google")).toContain("показов пока мало");
+    expect(row("google")).toContain("Google не делит запросы этого сайта");
     expect(document.querySelector(".an-foot")?.textContent).toBe("04.01.2027 - 31.01.2027");
   });
 
@@ -39,12 +39,6 @@ describe("Искали услугу или вашу компанию", () => {
     render(<SearchSplitLines split={{ yandex: part(), google: part({ period: { from: "2027-01-02", to: "2027-01-29" } }) }} />);
     expect(document.querySelector(".an-foot")).toBeNull();
     expect(row("google")).toContain("02.01.2027 - 29.01.2027");
-  });
-
-  it("в месячном отчете остаток считается от переходов месяца", () => {
-    render(<SearchSplitLines split={{ yandex: part({ total_clicks: null }), google: null }} totals={{ yandex: 100, google: null }} />);
-    expect(row("yandex")).toContain("Еще 48 переходов");
-    expect(document.querySelector(".an-foot")).toBeNull();
   });
 
   it("нечего показать или не загрузилось: блока нет; выбранная система одна", async () => {

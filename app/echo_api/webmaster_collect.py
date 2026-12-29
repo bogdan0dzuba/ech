@@ -697,7 +697,9 @@ class ClientRun:
             self.counts["queries_" + outcome] += 1
             if outcome in ("ok", "empty"):
                 named = (wq._day(got_rows.get("date_from")), wq._day(got_rows.get("date_to")))
-                self._split(split.LAST, period if named == (None, None) else named, got_rows["rows"])
+                if named == (None, None):  # пусто за все окна: так и пишем про первое из них
+                    named = period if got_rows["rows"] else (begin, end)
+                self._split(split.LAST, named, got_rows["rows"])
                 self._split_months(started.date())
 
     def _split(self, span: str, period: tuple, rows: list) -> None:
@@ -705,8 +707,10 @@ class ClientRun:
         Сбой счета не трогает ни снимок запросов, ни остальные шаги."""
         try:
             with self.factory() as db:
-                refused = wq._writable(db, self.client_id, self._issued)
-                outcome = refused or split.put_yandex(db, self.client_id, span, self.host_id, period, rows)
+                numbers, reason = split.measure(db, self.client_id, rows)
+            with self.factory() as db:
+                outcome = wq._writable(db, self.client_id, self._issued) or split.put_yandex(
+                    db, self.client_id, span, self.host_id, period, numbers, reason)
                 db.commit()
             self.counts["split_" + outcome] += 1
         except Exception as e:  # noqa: BLE001 - текст ошибки мог бы назвать запрос: только ее класс
@@ -715,21 +719,29 @@ class ClientRun:
 
     def _split_months(self, today: date) -> None:
         """То же за закончившиеся месяцы, которых еще нет: по одному чтению на месяц."""
-        with self.factory() as db:
-            due = split.months_due(db, self.client_id, "yandex", self.host_id, today)
-        for span, (first, last) in due:
-            self.budget.check()
-            try:
+        try:
+            with self.factory() as db:
+                due = split.months_due(db, self.client_id, "yandex", today)
+            for span, (first, last) in due:
+                self.budget.check()
                 got = self.api.webmaster_popular_queries(self.token(), self.host_id, first, last)
-            except ApiError as e:
-                self.counts["split_api_error"] += 1
-                if e.code == "rate_limited":
-                    self._hold(e.retry_after)
-                if e.code in ("rate_limited", "token_rejected"):
-                    self._stop = e.code
-                    raise Stop(self._stop) from None
-                return
-            self._split(span, (first, last), got["rows"])
+                named = (wq._day(got.get("date_from")), wq._day(got.get("date_to")))
+                if named not in ((None, None), (first, last)):  # Яндекс ответил за другие дни: это не числа месяца
+                    self.counts["split_other_days"] += 1
+                    continue
+                self._split(span, (first, last), got["rows"])
+        except ApiError as e:
+            self.counts["split_api_error"] += 1
+            if e.code == "rate_limited":
+                self._hold(e.retry_after)
+            if e.code in ("rate_limited", "token_rejected"):
+                self._stop = e.code
+                raise Stop(self._stop) from None
+        except (Stop, crypto.KeyUnavailable, ClientTimeout):
+            raise
+        except Exception as e:  # noqa: BLE001 - дополнение не роняет остальные шаги клиента
+            log.error("Вебмастер, запросы по названию за месяц: ошибка %s", type(e).__name__)
+            self.counts["split_failed"] += 1
 
     def _queries_error(self, code: str, started: datetime) -> None:
         with self.factory() as db:

@@ -454,4 +454,15 @@ def month_view(db: Session, client_id, month: date, hide_google: bool = False) -
              else {"status": r.status, "body": r.body} for name, r in sorted(rows.items())}
     return {"month": month.isoformat()[:7], "built_at": head.built_at.isoformat(), "late": head.late,
             "data_as_of": head.data_as_of and head.data_as_of.isoformat(), "rules_version": head.rules_version,
-            "parts": parts, "search_split": search_split.view(db, client_id, month, hide_google)}
+            "parts": parts, "search_split": search_split.month_view(
+                db, client_id, month, (head.body or {}).get("site"), _search_clicks(rows), hide_google)}
+
+
+def _search_clicks(rows: dict) -> dict:
+    """Все переходы из поиска за месяц и за прошлый, как они стоят в отчете: {"yandex": (число, число), ...}."""
+    out = {}
+    for system, part, key in (("yandex", "summary_yandex", "search"), ("google", "summary_google", "google_search")):
+        row = rows.get(part)
+        item = next((s for s in ((row.body if row else None) or {}).get("sources", []) if s.get("key") == key), {})
+        out[system] = tuple(((item.get(k) or {}).get("values") or {}).get("clicks") for k in ("current", "previous"))
+    return out

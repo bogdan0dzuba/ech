@@ -264,7 +264,7 @@ def _split(factory, client_id, api, token: str, subject: str, today: date, budge
     Дополнение к числам выше: сбой их не трогает и повторится в следующий прогон."""
     try:
         with factory() as db:
-            due = split.months_due(db, client_id, "google", subject, today)
+            due = split.months_due(db, client_id, "google", today)
         for span, (first, last) in [(split.LAST, _period("google_search", today)), *due]:
             if budget is not None and budget.expired():
                 counts["split_timeout"] += 1
@@ -280,6 +280,8 @@ def _split(factory, client_id, api, token: str, subject: str, today: date, budge
             with factory() as db:
                 if not guard(db, client_id, "google_search", subject):
                     return
+                if got is None and split.known(db, client_id, "google", span, subject):
+                    continue  # разовый отказ прежних чисел не стирает: устареют сами
                 counts["split_" + split.put_google(db, client_id, span, subject, (first, last), got)] += 1
                 db.commit()
     except Exception as e:  # noqa: BLE001 - дополнение не роняет сбор; значения в журнал не пишем

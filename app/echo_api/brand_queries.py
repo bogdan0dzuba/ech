@@ -1,29 +1,41 @@
 """Есть ли в запросе название компании (Issue #2055, docs/SEARCH-SPLIT.md). Правило для Яндекса: он запросы не делит.
 
 Как называют клиента: название проекта, домены сайта, название в кавычках после «ООО» или «компания» из анкеты. Запрос
-про компанию, если в нем есть такое название: слитно, раздельно, в любой форме слова, русскими буквами или латиницей,
-с одной ошибкой в длинном названии. Город, услуга и обычные слова сами по себе компанию не называют, поэтому «Окна
-Казань» отделить нельзя: правила нет, и числа нет.
+про компанию, если в нем есть такое название целиком: слитно или раздельно, русскими буквами или латиницей, с одной
+ошибкой в длинном названии; название из анкеты и проекта еще и в другой форме («доброго доктора»). Из части названия
+компанию называет только фамилия: «соколов стоматолог» при «Клиника доктора Соколова».
 
-Пределы: название из одного словарного слова («Улыбка») узнается, только когда рядом лишь слова услуги, места или
-обычные («улыбка стоматология», но не «голливудская улыбка»); одно слово из словарного названия («добрый» при «Добрый
-доктор») и ошибка в коротком названии не узнаются. Текст запроса отсюда никуда не уходит.
+Сомнение решается в пользу услуги: лишний запрос «по названию» спрятал бы работу статей. Поэтому название, которое
+целиком из слов словаря и в котором есть услуга, место или обычное слово («Окна Казань», «Мастер окон»), и название из
+одного слова словаря («Улыбка», «Ортодонт») правила не дают, и числа нет. Исключение: «Стоматология Улыбка», такая пара
+подряд бывает только названием. Текст запроса отсюда никуда не уходит.
 """
 import re
 from collections.abc import Iterable
-from itertools import permutations, product
+from itertools import islice, product
 
 from echo_api import phrases_gate, query_norm
-from echo_api.query_mask import _join, _morph, look, ordinary, ordinary_sounds, readings, skeleton, spoken
+from echo_api.query_mask import _PROPER, _morph, look, ordinary, ordinary_sounds, readings, skeleton, spoken
 
-MIN_ALONE = 4  # букв в слове, которое называет компанию само
+MIN_ALONE = 4  # букв в фамилии, которая называет компанию сама
 MIN_SOUNDS = 3
 MAX_NAME = 6  # слов в названии
+MAX_SPLIT = 3  # на столько слов могли разбить название из одного
 MIN_TYPO = 6  # звуков в названии, где допускаем одну ошибку
+MAX_LETTERS = 40  # длиннее не название
+MAX_QUERY = 200  # как у снимка запросов (webmaster_queries): длиннее не разбираем
+MAX_READINGS = 200  # прочтений одного слова латиницей
 _WORD = re.compile(r"[^\W\d_]+")
 _GEO = frozenset(query_norm.stems(query_norm.norm_text(w) for w in query_norm.GEO_WORDS))
 _COMMON = phrases_gate.LATIN | phrases_gate.LEGAL | phrases_gate.TECHNICAL | frozenset(
     "ai pro group company studio ru com net org рф ру ком компания фирма группа официальный сайт".split())
+# услуги, которых нет в словаре форм: без списка они сошли бы за название
+_BORROWED = frozenset(
+    "автомойка автосервис автошкола автоэлектрик барбершоп бьюти вейп веломастерская видеонаблюдение груминг детейлинг "
+    "детокс зоомагазин имплантация йога каршеринг кейтеринг кератин клининг коворкинг коучинг косметолог ламинирование "
+    "лизинг логопед маникюр массаж мануальщик микроблейдинг нейминг ортодонт остеопат педикюр пилатес пирсинг подолог "
+    "пескоструй психолог риелтор риэлтор ритейл роллы сантехник секонд септик скрининг суши тату тендер тонировка "
+    "трихолог хостел шаурма шиномонтаж шугаринг шоурум эвакуатор эпиляция".split())
 _CALLED = re.compile(r"\b(?:ООО|ОАО|ЗАО|ПАО|АО|ИП|АНО|[Кк]омпани[яиюей]+)\s*[«\"“„]([^«»\"“”„\n]{2,80})[»\"”“]")
 
 
@@ -48,6 +60,42 @@ def _said(name: str) -> set[str]:
     return {skeleton(x) for form in forms for x in readings(form)} - {""}
 
 
+_LATIN = (("shch", "щ"), ("sch", "щ"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"), ("ch", "ч"), ("sh", "ш"), ("yu", "ю"),
+          ("ju", "ю"), ("ya", "я"), ("ja", "я"), ("yo", "е"), ("ck", "к"), ("y", "ыйи"), ("i", "ий"), ("e", "еэ"), ("c", "цк"),
+          ("j", "йж"), ("h", "х"), ("w", "в"), ("x", "х"), ("q", "к"),
+          *zip("abvgdzklmnoprstuf", "абвгдзклмнопрстуф", strict=True))
+
+
+def _cyrillic(word: str) -> set[str]:
+    """Как латинское слово написали бы по-русски: `ortodont` это «ортодонт»."""
+    options, i = [], 0
+    while i < len(word):
+        sound, letters = next(((a, b) for a, b in _LATIN if word.startswith(a, i)), (word[i], word[i]))
+        options.append(letters)
+        i += len(sound)
+    return {"".join(x) for x in islice(product(*options), MAX_READINGS)}
+
+
+def _place(word: str) -> bool:
+    tags = [p.tag for p in _morph().parse(word)]  # «Лида» еще и город, но прежде всего имя
+    town = any("Geox" in t for t in tags) and not any("Name" in t for t in tags)
+    return town or query_norm.stems([word])[0] in _GEO
+
+
+def _common(word: str) -> bool:
+    """Слово словаря, а не имя и не марка. «Роман» и «Роза» тоже: в запросе это чаще не человек."""
+    return look(word).known or (_morph().word_is_known(word) and any(
+        p.normal_form == word and not _PROPER & set(p.tag.grammemes) for p in _morph().parse(word)))
+
+
+def _nominative(word: str) -> bool:
+    return any({"NOUN", "nomn"} <= set(p.tag.grammemes) for p in _morph().parse(word))
+
+
+def _any(word: str, check) -> bool:
+    return any(check(x) for x in ({word} | _cyrillic(word) if re.fullmatch("[a-z]+", word) else {word}))
+
+
 def _base(word: str) -> frozenset[str]:
     """Начальные формы слова названия. Написано начальной формой («Лида»): другие разборы («лид») не в счет."""
     lemmas = look(word).lemmas
@@ -56,17 +104,6 @@ def _base(word: str) -> frozenset[str]:
 
 def _surname(word: str) -> frozenset[str]:
     return frozenset(query_norm.norm_text(p.normal_form) for p in _morph().parse(word) if "Surn" in p.tag)
-
-
-def _joined(words: list[str], known: frozenset[str]) -> bool:
-    """Все эти слова вместе, каждое в любой форме, звучат как название."""
-    if skeleton("".join(words)) in known:
-        return True
-    heads = {""}
-    for word in words:
-        heads = {_join(head + x) for head in heads for x in spoken(word)}
-        heads = {h for h in heads if any(name.startswith(h.rstrip("i")) for name in known)}
-    return bool(heads & known)
 
 
 class Brand:
@@ -78,20 +115,29 @@ class Brand:
         self.service = frozenset(x for w in _words(text) if w not in query_norm.STOP_WORDS for x in look(w).lemmas)
         self.sounds = ordinary_sounds() | {s for x in self.service for s in spoken(x)} \
             | {skeleton(w) for w in (*query_norm.GEO_WORDS, *_COMMON)}
+        self._seen: dict[str, bool] = {}
         self.names: set[str] = set()  # названия целиком грубой записью звуков
-        self.alone: set[str] = set()  # слово названия, которого нет в словаре: называет компанию само («соколов»)
-        self.lemmas: set[str] = set()  # как это слово и название из одного слова пишутся в начальной форме
+        self.phrases: list[list[frozenset[str]]] = []  # названия из нескольких слов: каждое слово во всех формах
+        self.alone: set[str] = set()  # фамилия из названия: называет компанию сама
+        self.lemmas: set[str] = set()  # фамилия и название из одного слова в начальной форме
         address = title and " " not in title.strip() and "." in title  # проект назван адресом сайта
         for name in (None if address else title, *_CALLED.findall(str(brief.get("company") or ""))):
-            self._add(_words(name), alone=True)
+            self._add(_words(name), title=True)
         for site in (*addresses, title if address else None):
             for label in phrases_gate._labels(site):
-                self._add(_words(label), alone=False)
+                self._add(_words(label), title=False)
 
     def _plain(self, word: str) -> bool:
+        if word not in self._seen:
+            self._seen[word] = self._is_plain(word)
+        return self._seen[word]
+
+    def _is_plain(self, word: str) -> bool:
         """Слово услуги, места или обычное: компанию не называет."""
-        if word in _COMMON or word in query_norm.STOP_WORDS or ordinary(word) or look(word).lemmas & self.service \
-                or query_norm.stems([word])[0] in _GEO:
+        if word in _COMMON or word in query_norm.STOP_WORDS:
+            return True
+        if _any(word, lambda x: ordinary(x) or x in _BORROWED or _place(x) or look(x).from_place
+                or bool(look(x).lemmas & self.service)):
             return True
         return re.fullmatch("[a-z]+", word) is not None and any(self._made(x) for x in _said(word))
 
@@ -103,56 +149,57 @@ class Brand:
                 ends |= {j for j in range(i + 3, len(sound) + 1) if sound[i:j] in self.sounds}
         return len(sound) in ends
 
-    def _add(self, words: list[str], *, alone: bool) -> None:
+    def _add(self, words: list[str], *, title: bool) -> None:
         words = [w for w in words if w not in phrases_gate.LEGAL]
-        own = [w for w in words if not self._plain(w) and not look(w).from_place]  # «Казанские окна»
-        if not own:
+        if not words or len(words) > MAX_NAME or sum(map(len, words)) > MAX_LETTERS:
             return
+        plain = [self._plain(w) for w in words]
+        if title:
+            for word in words:
+                if len(word) >= MIN_ALONE and _morph().word_is_known(word) and not _common(word) and _surname(word):
+                    self.alone |= _said(word)
+                    self.lemmas |= _surname(word)
+        listed = all(p or _any(w, _common) for w, p in zip(words, plain, strict=True))
+        # «Барбершоп Бритва»: два существительных в именительном падеже так подряд пишут только в названии
+        beside = title and len(words) > 1 and not all(plain) and all(
+            _any(w, _nominative) and not _any(w, _place) for w in words)
+        if listed and (any(plain) or len(words) == 1) and not beside:
+            return
+        self.names |= {x for x in islice(_said("".join(words)), MAX_READINGS) if len(x) >= MIN_SOUNDS}
         if len(words) == 1:
             self.lemmas |= _base(words[0])
-        content = [w for w in words if w not in query_norm.STOP_WORDS]
-        for part in (words, content):
-            for order in permutations(part) if len(part) <= phrases_gate.TURNED else [part]:
-                self.names |= {x for x in _said("".join(order)) if len(x) >= MIN_SOUNDS}
-        for word in own:
-            if alone and not look(word).known and len(word) >= MIN_ALONE:
-                self.alone |= _said(word)
-                self.lemmas |= _base(word)
+        elif title and not any(plain):
+            self.phrases.append([spoken(w) | _said(w) for w in words])
 
     def __bool__(self) -> bool:
-        return bool(self.names)
+        return bool(self.names | self.alone)
 
-    def _single(self, word: str, rest: list[str]) -> bool:
-        """Название одним словом. Словарное слово («улыбка») это компания, только если рядом нет чужих слов."""
-        said = spoken(word)
-        if look(word).known:
-            return bool(said & self.names) and all(self._plain(w) for w in rest)
-        if skeleton(word) in self.names | self.alone:
+    def _single(self, word: str) -> bool:
+        """Название одним словом. В другой форме: «соколовым», но «лиды» могут быть заявками, а не «Лидой», а «мая»
+        месяцем, а не «Майей»: сомнение это не компания."""
+        said = self.names | self.alone
+        if not look(word).known and skeleton(word) in said:
             return True
-        # в другой форме: «соколовым», но «лиды» могут быть заявками, а не «Лидой»: сомнение это не компания
-        return bool(said & (self.names | self.alone)) and (look(word).lemmas <= self.lemmas
-                                                           or bool(_surname(word) & self.lemmas))
+        return bool(spoken(word) & said) and (look(word).lemmas <= self.lemmas or bool(_surname(word) & self.lemmas))
 
-    def _typo(self, words: list[str]) -> bool:
-        for i, n in product(range(len(words)), range(1, 4)):
-            part = words[i:i + n]
-            if len(part) < n or all(self._plain(w) or look(w).known for w in part):
-                continue  # все слова правильные: это другое слово, а не ошибка
-            said = skeleton("".join(part))
-            if any(len(name) >= MIN_TYPO and _near(said, name) for name in self.names):
-                return True
-        return False
+    def _whole(self, words: list[str]) -> bool:
+        """Несколько слов подряд вместе и есть название."""
+        if skeleton("".join(words)) in self.names:
+            return True
+        return any(len(name) == len(words) and all(spoken(w) & forms for w, forms in zip(words, name, strict=True))
+                   for name in self.phrases)
+
+    def _typo(self, part: list[str]) -> bool:
+        if all(self._plain(w) or look(w).known for w in part):
+            return False  # все слова правильные: это другое слово, а не ошибка
+        said = skeleton("".join(part))
+        return any(len(name) >= MIN_TYPO and _near(said, name) for name in self.names)
 
     def named(self, query: str) -> bool:
-        if not self.names:
+        if not self or len(query) > MAX_QUERY:
             return False
         words = _words(query)
-        content = [w for w in words if w not in query_norm.STOP_WORDS]
-        if any(self._single(w, content[:i] + content[i + 1:]) for i, w in enumerate(content)):
-            return True
-        known = frozenset(self.names)
-        for text in (words, content):
-            for i in range(len(text) - 1):  # от двух слов подряд: одно слово решает _single
-                if any(_joined(text[i:j], known) for j in range(i + 2, min(len(text), i + MAX_NAME) + 1)):
-                    return True
-        return self._typo(content)
+        longest = max(MAX_SPLIT, *map(len, self.phrases)) if self.phrases else MAX_SPLIT
+        parts = [words[i:i + n] for n in range(2, longest + 1) for i in range(len(words) - n + 1)]
+        short = [[w] for w in words] + [p for p in parts if len(p) <= MAX_SPLIT]
+        return any(map(self._single, words)) or any(map(self._whole, parts)) or any(map(self._typo, short))

@@ -71,7 +71,7 @@ def get_site_health_periods(source: str, period: str = "28", scope: str = "all",
 
 @router.get("/health/search-split")
 def get_search_split(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    """Переходы из поиска по названию компании и без него за последние 28 дней (Issue #2055)."""
+    """Переходы из поиска по названию компании и без него за последнее собранное окно, до 28 дней (Issue #2055)."""
     return search_split.view(db, cur.client.id, hide_google=cur.outsider)
 
 

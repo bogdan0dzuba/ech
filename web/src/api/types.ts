@@ -5219,7 +5219,7 @@ export interface Api {
   clientPageMerge(clientId: string): PageMergeApi;
   /** Снимки Яндекс Вебмастера клиента (Issue #973). Яндекс при этом не вызывается. */
   getClientWebmasterDetails(clientId: string): Promise<WebmasterDetails>;
-  /** GET /api/site/health/search-split: переходы по названию компании отдельно, последние 28 дней (Issue #2055). */
+  /** GET /api/site/health/search-split: переходы по названию компании отдельно, последнее собранное окно (Issue #2055). */
   getSearchSplit(): Promise<SearchSplit>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;

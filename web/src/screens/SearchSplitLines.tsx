@@ -8,7 +8,7 @@ import { GROWTH_NOTE, splitText } from "./searchSplitModel";
 const NAMES = { yandex: "Яндекс", google: "Google" } as const;
 
 /** Искали услугу или саму компанию: по строке на систему, вместе не складываем. Сказать нечего: блока нет. */
-export function SearchSplitLines({ split, totals, systems = ["yandex", "google"] }: { split: SearchSplit; totals?: { yandex: number | null; google: number | null }; systems?: (keyof typeof NAMES)[] }) {
+export function SearchSplitLines({ split, systems = ["yandex", "google"] }: { split: SearchSplit; systems?: (keyof typeof NAMES)[] }) {
   const rows = systems.flatMap((key) => { const part = split[key]; return part ? [{ key, part }] : []; });
   if (!rows.length) return null;
   const days = rows.map(({ part }) => (part.period ? periodRange(part.period, fmtDate) : ""));
@@ -17,23 +17,23 @@ export function SearchSplitLines({ split, totals, systems = ["yandex", "google"]
     <Section
       title="Искали услугу или вашу компанию"
       className="an-split"
-      aside={<Hint>Переходы из поиска на весь сайт. По запросам об услугах приходят новые люди, по названию компании те, кто уже знает о вас. Яндекс таких чисел не дает: мы ищем название компании и адрес сайта в запросах сами. Google делит запросы сам.</Hint>}
+      aside={<Hint>Переходы из поиска на весь сайт. По названию компании ищут те, кто уже знает о вас, поэтому эти переходы стоят отдельно от остальных. Яндекс таких чисел не дает: мы ищем название компании и адрес сайта в запросах сами. Google делит запросы сам.</Hint>}
     >
       <ul className="an-notes">
         {rows.map(({ key, part }, i) => (
           <li key={key} data-split={key}>
-            <strong>{NAMES[key]}:</strong> {splitText(key, part, totals ? totals[key] : part.total_clicks)}
+            <strong>{NAMES[key]}:</strong> {splitText(key, part)}
             {part.brand_growth_only && <> {GROWTH_NOTE}</>}
-            {!totals && !same && days[i] && <span className="muted"> {days[i]}</span>}
+            {!same && days[i] && <span className="muted"> {days[i]}</span>}
           </li>
         ))}
       </ul>
-      {!totals && same && days[0] && <p className="small muted an-foot">{days[0]}</p>}
+      {same && days[0] && <p className="small muted an-foot">{days[0]}</p>}
     </Section>
   );
 }
 
-/** «Аналитика»: последние 28 дней. Дополнение к плиткам: пока грузится или не загрузилось, экран полон и без него. */
+/** «Аналитика»: последнее собранное окно, до 28 дней. Дополнение к плиткам: пока грузится или не загрузилось, экран полон и без него. */
 export function SearchSplitNow({ system }: { system: System }) {
   const api = useApi();
   const q = useAsync(() => api.getSearchSplit(), [api]);

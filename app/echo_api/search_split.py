@@ -9,6 +9,7 @@
 больше не меняется). Яндекс и Google не складываются. Пишется под замком строки подключения своей системы, поэтому
 после отключения число не появится (стирают webmaster_queries.erase и connections.erase_google_data).
 """
+import re
 from datetime import date, timedelta
 
 from sqlalchemy import delete, select
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
 from echo_api import connections as conns
+from echo_api import domain_names as names
 from echo_api import insights
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
@@ -69,14 +71,28 @@ def _put(db: Session, client_id, system: str, span: str, subject: str, period: t
                                              SearchSplit.span != LAST, SearchSplit.span < old))
 
 
-def put_yandex(db: Session, client_id, span: str, host_id: str, period: tuple, rows: list) -> str:
-    """Посчитать и записать. Возвращает исход для строки итога сбора: ok, empty, no_name или no_period."""
+def measure(db: Session, client_id, rows: list) -> tuple[dict | None, str]:
+    """Строки ответа Яндекса -> числа или причина, по которой их нет. Считается до замка подключения: разбор сотен
+    запросов не должен держать «Отключить»."""
+    if not rows:
+        return None, "empty"
+    rule = brand(db, client_id)
+    return (count(rows, rule), "ok") if rule else (None, "no_name")
+
+
+def put_yandex(db: Session, client_id, span: str, host_id: str, period: tuple, numbers: dict | None,
+               reason: str) -> str:
+    """Записать итог measure. Возвращает исход для строки итога сбора: ok, empty, no_name или no_period."""
     if None in period:
         return "no_period"
-    rule = brand(db, client_id) if rows else None
-    reason = "empty" if rule is None else None if rule else "no_name"
-    _put(db, client_id, "yandex", span, host_id, period, count(rows, rule) if rule else None, reason)
-    return reason or "ok"
+    _put(db, client_id, "yandex", span, host_id, period, numbers, reason)
+    return reason
+
+
+def known(db: Session, client_id, system: str, span: str, subject: str) -> bool:
+    """Числа за этот период уже есть."""
+    row = db.get(SearchSplit, (client_id, system, span))
+    return row is not None and row.status == "ok" and row.subject == sh.norm_subject(subject)
 
 
 def put_google(db: Session, client_id, span: str, site_url: str, period: tuple, got: dict | None) -> str:
@@ -91,9 +107,9 @@ def put_google(db: Session, client_id, span: str, site_url: str, period: tuple, 
     return "ok" if numbers else "few_data"
 
 
-def months_due(db: Session, client_id, system: str, subject: str, today: date) -> list[tuple[str, tuple[date, date]]]:
-    """Какие месяцы пора собрать: последний закончившийся и тот, с которым его сравнивают. Удачный не перечитываем,
-    неудачный повторяем раз в сутки до RETRY_DAYS после конца месяца."""
+def months_due(db: Session, client_id, system: str, today: date) -> list[tuple[str, tuple[date, date]]]:
+    """Какие месяцы пора собрать: последний закончившийся и тот, с которым его сравнивают. Удачный не перечитываем, даже
+    если сайт сменился: отчет того месяца уже собран. Неудачный повторяем раз в сутки до RETRY_DAYS после конца."""
     have = {r.span: r for r in db.scalars(select(SearchSplit).where(
         SearchSplit.client_id == client_id, SearchSplit.system == system, SearchSplit.span != LAST))}
     out = []
@@ -103,8 +119,7 @@ def months_due(db: Session, client_id, system: str, subject: str, today: date) -
         row = have.get(first.isoformat()[:7])
         if first < SINCE or (today - last).days < LAG_DAYS:
             continue
-        if row is not None and row.subject == sh.norm_subject(subject) and (
-                row.status == "ok" or (today - last).days > RETRY_DAYS):
+        if row is not None and (row.status == "ok" or (today - last).days > RETRY_DAYS):
             continue
         out.append((first.isoformat()[:7], (first, last)))
     return out
@@ -123,43 +138,70 @@ def _total(db: Session, client_id, row: SearchSplit) -> int | None:
     return m.data.get("clicks")
 
 
-def brand_growth_only(row: SearchSplit, before: SearchSplit | None) -> bool:
-    """Переходов стало заметно больше, а по запросам без названия компании заметного роста нет."""
+def brand_growth_only(row: SearchSplit, before: SearchSplit | None, total: int | None, total_was: int | None) -> bool:
+    """Переходов за месяц стало заметно больше, и все прибавившиеся по названию компании: остальных, вместе с теми, о
+    которых система промолчала, не прибавилось. Чего-то не знаем: вывода нет."""
     if before is None or before.subject != row.subject:
         return False
-    brand_now, other_now, brand_was, other_was = (
-        row.brand_clicks, row.other_clicks, before.brand_clicks, before.other_clicks)
-    if brand_now is None or other_now is None or brand_was is None or other_was is None:
+    brand_was, brand_now = before.brand_clicks, row.brand_clicks
+    if brand_now is None or brand_was is None or total is None or total_was is None:
         return False
     # в месяцах разное число дней: прошлый приводим к длине этого
     scale = ((row.period_to - row.period_from).days + 1) / ((before.period_to - before.period_from).days + 1)
-    total, was, was_other = brand_now + other_now, (brand_was + other_was) * scale, other_was * scale
-    if was < insights.MIN_BASE["clicks"] or total <= was or not insights.notable(total, was):
-        return False
-    return other_now <= was_other or (was_other > 0 and not insights.notable(other_now, was_other))
+    was = total_was * scale
+    return was >= insights.MIN_BASE["clicks"] and total > was and insights.notable(total, was) \
+        and total - brand_now <= (total_was - brand_was) * scale
 
 
-def view(db: Session, client_id, month: date | None = None, hide_google: bool = False) -> dict:
-    """{"yandex": ..., "google": ...}: числа за последнее окно или за месяц. None: показать нечего (система не
-    подключена, еще не собирали, сайт сменился). hide_google: режим «поддержка» (решение 110)."""
-    spans = [LAST] if month is None else [month.isoformat()[:7], pkgs.add_months(month, -1).isoformat()[:7]]
-    rows = {(r.system, r.span): r for r in db.scalars(select(SearchSplit).where(
+def _domain(address: str | None) -> str | None:
+    """Домен из адреса сайта и из записи объекта: `https:x.ru:443`, `sc-domain:x.ru`, `https://x.ru/`."""
+    host = re.sub(r"^(sc-domain:|https?:(//)?)", "", (address or "").strip().lower())
+    try:
+        return names.registrable_domain(names.ascii_domain(re.split(r"[/:?#]", host)[0]))
+    except ValueError:
+        return None
+
+
+def _show(row: SearchSplit, total: int | None, growth: bool) -> dict:
+    return {"status": row.status, "reason": row.reason, "from": row.period_from.isoformat(),
+            "to": row.period_to.isoformat(), **{f: getattr(row, f) for f in FIELDS}, "total_clicks": total,
+            "brand_growth_only": growth}
+
+
+def _rows(db: Session, client_id, spans: list[str]) -> dict:
+    return {(r.system, r.span): r for r in db.scalars(select(SearchSplit).where(
         SearchSplit.client_id == client_id, SearchSplit.span.in_(spans)))}
+
+
+def view(db: Session, client_id, hide_google: bool = False) -> dict:
+    """{"yandex": ..., "google": ...} за последнее собранное окно. None: показать нечего (система не подключена, еще не
+    собирали, сайт сменился). hide_google: режим «поддержка» (решение 110)."""
+    rows = _rows(db, client_id, [LAST])
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     out: dict = {"yandex": None, "google": None}
     for system in out:
-        row = rows.get((system, spans[0]))
-        if row is None or (system == "google" and hide_google):
+        row = rows.get((system, LAST))
+        if row is None or site is None or (system == "google" and hide_google):
             continue
-        if month is None:
-            conn = conns.get(db, client_id, provider=system)
-            subject = sh.subject_of(SOURCE[system], site) if site is not None else None
-            if conn is None or conn.status != "active" or subject != row.subject \
-                    or (now() - row.fetched_at).days >= STALE_DAYS:
-                continue
-        out[system] = {"status": row.status, "reason": row.reason, "from": row.period_from.isoformat(),
-                       "to": row.period_to.isoformat(), **{f: getattr(row, f) for f in FIELDS},
-                       "total_clicks": _total(db, client_id, row) if month is None else None,
-                       "brand_growth_only": month is not None
-                       and brand_growth_only(row, rows.get((system, spans[1])))}
+        conn = conns.get(db, client_id, provider=system)
+        if conn is not None and conn.status == "active" and sh.subject_of(SOURCE[system], site) == row.subject \
+                and (now() - row.fetched_at).days < STALE_DAYS:
+            out[system] = _show(row, _total(db, client_id, row), False)
+    return out
+
+
+def month_view(db: Session, client_id, month: date, site_url: str | None, totals: dict,
+               hide_google: bool = False) -> dict:
+    """То же за месяц отчета. site_url: сайт, про который отчет собран; числа другого сайта в него не попадают.
+    totals: {"yandex": (все переходы месяца, прошлого месяца), ...} из частей отчета."""
+    spans = [month.isoformat()[:7], pkgs.add_months(month, -1).isoformat()[:7]]
+    rows = _rows(db, client_id, spans)
+    out: dict = {"yandex": None, "google": None}
+    for system in out:
+        row = rows.get((system, spans[0]))
+        if row is None or (system == "google" and hide_google) or _domain(row.subject) is None \
+                or _domain(row.subject) != _domain(site_url):
+            continue
+        total, total_was = totals.get(system, (None, None))
+        out[system] = _show(row, total, brand_growth_only(row, rows.get((system, spans[1])), total, total_was))
     return out

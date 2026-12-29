@@ -216,16 +216,18 @@ export function readAlso(posts) {
 // Следующий шаг после статьи: аудит и кейс. Стоит вне блока echo_article, поэтому чтение текста по Метрике не меняется.
 // Статья уже ведет туда сама: второй раз не повторяем.
 const AUDIT_LINK = /href="(?:https:\/\/echo-ai\.tech)?\/#audit"/;
-function nextStep(content) {
+// services: услуги, которые назвали статью своей (поле posts страницы услуги)
+function nextStep(content, services = []) {
   const audit = !AUDIT_LINK.test(content), kase = !content.includes('/kejs/lida/"');
-  if (!audit && !kase) return '';
-  return html`<aside aria-labelledby="echo_next_step"><h2 id="echo_next_step">${audit ? 'Проверьте свой сайт' : 'Как мы измеряем результат'}</h2>
+  if (!audit && !kase && !services.length) return '';
+  return html`<aside aria-labelledby="echo_next_step"><h2 id="echo_next_step">${audit ? 'Проверьте свой сайт' : kase ? 'Как мы измеряем результат' : 'Можем сделать за вас'}</h2>
 ${audit ? html`<p>Бесплатный аудит покажет, что мешает вашему сайту попасть в ответы поиска и нейросетей.</p>
 <p><a class="btn btn-accent" href="/#audit">Получить бесплатный аудит</a></p>` : ''}
-${kase ? html`<p>Как мы измеряем результат на собственном проекте: <a href="/kejs/lida/">кейс lida-ai.ru с числами и источниками</a>.</p>` : ''}</aside>`;
+${kase ? html`<p>Как мы измеряем результат на собственном проекте: <a href="/kejs/lida/">кейс lida-ai.ru с числами и источниками</a>.</p>` : ''}
+${services.length ? html`<p>${services.length > 1 ? 'Услуги' : 'Услуга'} Echo AI по этой теме: ${services.map((x, i) => html`${i ? ', ' : ''}<a href="${x.page.path}">${x.name}</a>`)}.</p>` : ''}</aside>`;
 }
 
-export function postPage(p, also = []) {
+export function postPage(p, also = [], services = []) {
   const url = abs(`/blog/${p.slug}/`);
   const bodyUrl = `${url}#${ARTICLE_BODY_ID}`;
   const body = html`<article class="wrap prose">
@@ -233,7 +235,7 @@ export function postPage(p, also = []) {
 <h1>${p.title}</h1>
 <p class="small muted"><time datetime="${p.date}">${p.dateRu}</time>${p.updated !== p.date ? html` · обновлено <time datetime="${p.updated}">${p.updatedRu}</time>` : ''} · Echo AI</p>
 <div id="${ARTICLE_BODY_ID}">${raw(p.content)}</div>
-${nextStep(p.content)}
+${nextStep(p.content, services)}
 ${also.length ? html`<nav aria-labelledby="echo_read_also"><h2 id="echo_read_also">Читайте также</h2>
 <ul>${also.map((x) => html`<li><a href="/blog/${x.slug}/">${x.title}</a></li>`)}</ul></nav>` : ''}
 <hr>

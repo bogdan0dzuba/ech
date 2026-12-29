@@ -77,6 +77,10 @@ class Parse(unittest.TestCase):
             self.assertIn(rf.NO_RULE, text)
         self.assertNotIn("ВНИМАНИЕ", rf.marks_text(rf.parse_comment("07: search_rule google-2026-12-spam"))[0])
 
+    def test_other_refusals_do_not_mention_rules(self):
+        text = "\n".join(rf.topic_text("razmery", [rf.Attempt("b", "s", A, False, ["fact_wrong"])], True))
+        self.assertNotIn(rf.NO_RULE, text)
+
     def test_record_without_advice_gives_no_rule_text(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(rf, "RECORDS", Path(d)):
             (Path(d) / "google").mkdir()

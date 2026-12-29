@@ -276,6 +276,7 @@ SUPER_ONLY = {
     ("/api/admin/ai-probe", "GET"), ("/api/admin/ai-probe/limits", "PUT"), ("/api/admin/ai-probe/live", "PUT"),
     ("/api/admin/ai-probe/launch", "POST"),
     ("/api/admin/draft-rewrite", "GET"), ("/api/admin/draft-rewrite", "PUT"),
+    ("/api/admin/draft-rewrite/pictures", "PUT"),
     ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
     ("/api/admin/admins/{user_id}/disable", "POST"), ("/api/admin/admins/{user_id}/enable", "POST"),

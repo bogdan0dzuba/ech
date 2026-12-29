@@ -110,11 +110,12 @@ _NAMED_AFTER = re.compile(
 _SOLE = re.compile(r"(?<!\w)ИП(?!\w)|(?i:\bпредпринимател)")  # «ИП Петров»: Петров это человек, а не марка
 _OV = re.compile(r"..(?:[оеё]в|[иы]н)(?:а|ой|у|ым|е|ы|ых|ыми)?$")
 _SHORT_SURNAMES = frozenset("ли пак ким цой хан тен юн".split())
-_SURNAME_END = re.compile(r"...(?:[оеё]в|[иы]н|[сц]к(?:ий|ой)|(?:[оеё]в|[иы]н|[сц]к)(?:а|ая|ой|у|ую|ым|ого|ому|им))$")
+_SURNAME_END = re.compile(r"...(?:[оеё]в|[иы]н|[сц]к(?:ий|ой)|(?:[оеё]в|[иы]н|[сц]к)(?:а|ая|ой|у|ую|ым|ого|ому|им|е))$")
 _JOB = re.compile(
     r"(?i)\b(?:косметолог|парикмахер|массажист|логопед|нян|репетитор|адвокат|юрист|нотариус|риелтор|повар|фотограф"
     r"|визажист|стилист|барбер|тренер|преподавател|педагог|учител|психолог|бухгалтер|сотрудни|администратор"
-    r"|основател|ип|предпринимател)\w*[ \t]+$")
+    r"|основател|ип|предпринимател)\w*[ \t]+$"
+    r"|(?i:\b(?:врач|доктор|директор|менеджер)(?:а|у|ом|ем|е))[ \t]+$")
 _URL_PHONE = re.compile(
     r"(?<!\d)(?:\+7[ \-()]*(?:\d[ \-()]*){9}\d|[78][ \-(]+\d{3}[ \-)]+\d{3}[ \-]?\d\d[ \-]?\d\d)(?!\d)")
 # «- Катя, стаж 5 лет»: пункт списка людей
@@ -303,8 +304,12 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
     if word[0].islower():
         return known and names >= 0.8 and not _kept(word, keep)
     if _CUE.search(before) or _JOB.search(before):  # «мастер Анна» в «Салоне Анна» это человек
+        # «врач Кириллова», «менеджеру Осташкову», но «мастера Саратова» и «сотрудники Тамбова» это город
+        role = _WORD.findall(before)[-1].lower()
+        many = sum(p.score for p in _morph().parse(role) if {"NOUN", "plur"} in p.tag and "Fixd" not in p.tag) >= 0.3
         return low in _SHORT_SURNAMES or len(word) > 2 and (
-            names >= 0.02 or _maybe_surname(word) or _surname(word) and (known or not _kept(word, keep)))
+            names >= 0.02 or _maybe_surname(word) or not many and _ends_surname(word)
+            or _surname(word) and (known or not _kept(word, keep)))
     if len(word) < 3 or low in ("марка", "марки", "марку") or _NAMED_AFTER.search(before):  # «Марка Villeroy Boch»
         return False
     after = _NEXT.match(text, at.end())

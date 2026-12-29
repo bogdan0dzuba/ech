@@ -290,8 +290,8 @@ def test_bad_invite_is_named_and_the_text_stays(sample, db, invite, note):
 
 @pytest.mark.parametrize("text,code", [
     ("  ", "ask_empty"), ("...", "ask_empty"), ("а" * 601, "ask_long"), ("Короче\x00", "ask_symbols"),
-    ("Короче \ud800", "ask_symbols"), ("Добавьте телефон +7 900 123-45-67", "ask_personal"),
-    ("Пишите на ivan@kuhni.ru", "ask_personal"), ("Упомяните, что мастер Иван Петров", "ask_personal")])
+    ("Короче \ud800", "ask_symbols"), ("Пишите: ivan собака kuhni точка ru", "ask_personal"),
+    ("Спросите Mаpину", "ask_personal")])
 def test_bad_ask_costs_nothing(sample, db, text, code):
     web, _, aid = sample
     chat = Chat()
@@ -334,6 +334,54 @@ def test_answer_is_checked(change, code):
                                    "Подойдет контактная сварка."])
 def test_ordinary_words_are_not_the_contact_mark(words):
     assert rewrite.problems(GOOD.replace("Проверьте это", words + " Проверьте это", 1), "", JOB) == []
+
+
+# ---------- личные данные за границу не уходят ----------
+
+
+def test_personal_data_of_the_ask_goes_as_labels_and_comes_back(sample, db):
+    web, _, aid = sample
+    chat = Chat(answer(GOOD + " Замеры ведет ИМЯ1."))
+    said = "Напишите, что замеры ведет Марина, ее телефон +7 900 123-45-67, почта m@kuhni.ru, директор Иван Петров"
+    got = ask(web, aid, chat, said)
+    assert got.status_code == 200, got.text
+    sent = json.dumps(chat.asked, ensure_ascii=False)
+    assert [x for x in ("Марин", "123-45", "m@kuhni", "Иван", "Петров") if x in sent] == []
+    assert "замеры ведет ИМЯ1, ее телефон ЛИЧНОЕ1, почта ЛИЧНОЕ2" in chat.asked[0][1]["content"]
+    assert "Замеры ведет Марина." in var_of(db, aid).body and rows(db, "done")[0].ask == said  # просьба хранится у нас
+
+
+@pytest.mark.parametrize("extra,code", [(" Звоните: ЛИЧНОЕ1", "personal"), (" Ждет ИМЯ7.", "labels"),
+                                        (" Ждет Имя1.", "labels"), (" Ждет ИМЯ 1.", "labels")])
+def test_labels_in_the_answer_are_checked(sample, db, extra, code):
+    web, _, aid = sample
+    body = var_of(db, aid)
+    chat = Chat(answer(GOOD + extra))
+    assert ask(web, aid, chat, "Марина, +7 900 123-45-67, просит короче").json() == {"error": "rewrite_" + code}
+    assert len(chat.asked) == 2 and "Марина" not in json.dumps(chat.asked, ensure_ascii=False)
+    after = var_of(db, aid)
+    assert (after and after.body) == (body and body.body)
+
+
+def test_names_of_the_article_the_draft_and_the_brief_are_hidden(sample, db, monkeypatch):
+    web, client, aid = sample
+    reviewed(db, client.id, {**BRIEF, "facts": "Замеры ведет Зульфия"})
+    body = BODY + "\n\nСоветы дал мастер Ильдар Хабибуллин."
+    db.execute(update(Article).values(title="Кухня с Мариной", body_md=body))
+    db.commit()
+    monkeypatch.setattr(crosspost, "draft_body", lambda *a: GOOD + " Советует Гульнара.")
+    chat = Chat(answer(GOOD + " Советует ИМЯ1, коротко."))
+    ask(web, aid, chat)
+    sent = json.dumps(chat.asked, ensure_ascii=False)
+    assert "Советует ИМЯ" in sent and "Замеры ведет ИМЯ" in sent
+    assert not any(x in sent for x in ("Зульфи", "Марин", "Ильдар", "Хабибуллин", "Гульнар"))
+
+
+def test_draft_that_cannot_be_hidden_is_not_sent(sample, db, monkeypatch):
+    web, _, aid = sample
+    monkeypatch.setattr(crosspost, "draft_body", lambda *a: GOOD + " Mаpина ждет")  # буквы двух алфавитов
+    chat = Chat()
+    assert ask(web, aid, chat).json() == {"error": "rewrite_private"} and chat.asked == [] and rows(db) == []
 
 
 def test_letter_yo_is_replaced():

@@ -961,6 +961,27 @@ describe("Аналитика в режиме поддержки", () => {
     expect(pages).toHaveBeenCalled(); // страницы сайта это числа Метрики: поддержке видны (решение 872)
   });
 
+  it("Google не предлагается и не подключен: строки про скрытые числа нет", async () => {
+    const who = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "c", name: "ВентПром", slug: "v" }, platform_role: "admin", connections: [],
+      support: { expires_at: new Date(Date.now() + 600_000).toISOString() },
+    } as unknown as Me;
+    const state = st();
+    const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(async (d, o) => demoTrafficSources(state, d, o)) };
+    render(
+      <MemoryRouter initialEntries={["/analytics?tab=sources"]}>
+        <ApiProvider api={api as unknown as Api}>
+          <SessionProvider>
+            <WhenReady />
+          </SessionProvider>
+        </ApiProvider>
+      </MemoryRouter>,
+    );
+    await screen.findByRole("columnheader", { name: "Источник" });
+    expect(screen.queryByText("Числа Google в режиме поддержки скрыты.")).toBeNull();
+  });
+
   it.each([false, true])("обзор: адреса Google не запрашиваются (решение 110), Яндекс виден; чужой кабинет на чтение: %s", async (viewOnly) => {
     const who = {
       user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -1003,6 +1024,7 @@ describe("Аналитика в режиме поддержки", () => {
     expect(screen.getByText("Числа Google видит только тот, кто ведет сайт.")).toBeTruthy();
     // строка про поддержку только в поддержке: в чужом кабинете на чтение ее нет
     expect(screen.queryByText("Числа Google в режиме поддержки скрыты.") === null).toBe(viewOnly);
+    expect(api.getTrafficSources).toHaveBeenCalled(); // «Откуда пришли» открыто и поддержке (Issue #761)
     expect(screen.getByRole("button", { name: "Материалы Echo AI" }).getAttribute("aria-disabled") === "true").toBe(!viewOnly);
     expect(api.getMetricHistory.mock.calls.map((c) => c[0]).filter((k) => String(k).startsWith("google"))).toEqual([]);
   });

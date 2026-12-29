@@ -79,6 +79,7 @@ function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "ow
   const api = {
     me: vi.fn().mockResolvedValue(me(role, platform)),
     getStrategy: vi.fn().mockResolvedValue(state()),
+    getArticle: vi.fn(() => new Promise(() => undefined)), // саму статью проверяют тесты карточки
     buildStrategy: vi.fn().mockResolvedValue(state()),
     rejectStrategyTopic: vi.fn().mockResolvedValue(state()),
     restoreStrategyTopic: vi.fn().mockResolvedValue(state()),
@@ -100,13 +101,12 @@ function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "ow
 describe("Стратегия продвижения", () => {
   it("нет данных у источников и спроса показывается словами, не нулем", async () => {
     show({}, "owner", "admin");
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     const search = document.querySelector('[data-source="search"]') as HTMLElement;
     expect(search.textContent).toContain("нет данных: данные еще не собирались");
     expect((document.querySelector('[data-source="gsc"]') as HTMLElement).textContent).toContain("не подключено");
     // План месяца короткий (тема, польза, что предлагаем); спрос и своя страница в полной таблице группы.
-    const plan = screen.getByRole("table", { name: "План месяца" });
-    expect(within(plan).queryByRole("columnheader", { name: "Сколько ищут" })).toBeNull();
+    expect(screen.getByTestId("month-plan").textContent).not.toContain("Сколько ищут");
     const row = document.querySelector('table[aria-label^="Кластер"] [data-topic="калькулятор котл"]') as HTMLElement;
     expect(within(row).getByText("нет данных")).toBeTruthy();
     expect(within(row).queryByText(/^0/)).toBeNull();
@@ -115,7 +115,7 @@ describe("Стратегия продвижения", () => {
 
   it("клиенту только план: цели, состояние источников и дела на сайте видит команда", async () => {
     show();
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     for (const id of ["goals", "site-actions"]) expect(screen.queryByTestId(id)).toBeNull();
     expect(document.querySelector("[data-source]")).toBeNull();
   });
@@ -123,7 +123,7 @@ describe("Стратегия продвижения", () => {
   it("дубль с тем же ключом не подменяет тему плана и не теряется в полном списке", async () => {
     const twin = topic({ query: "калькулятор котлов", decision: "refuse", decision_reason: "дубль темы" });
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, [topic(), twin])) }, "owner", "admin");
-    const plan = within(await screen.findByRole("table", { name: "План месяца" }));
+    const plan = within(await screen.findByRole("list", { name: "План месяца" }));
     expect(plan.getByText("калькулятор мощности котла")).toBeTruthy();
     expect(plan.queryByText("калькулятор котлов")).toBeNull();
     const all = document.querySelector('table[aria-label^="Кластер"]') as HTMLElement;
@@ -135,7 +135,7 @@ describe("Стратегия продвижения", () => {
     const topic = s.strategy!.result.topics.find((t) => t.key === "калькулятор котл")!;
     topic.demand = { count: 880, month: "2026-11", region: "Челябинск", checked_at: "2026-12-09", source: "wordstat", phrase: "калькулятор котла" };
     show({ getStrategy: vi.fn().mockResolvedValue(s) });
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     const row = document.querySelector('table[aria-label^="Кластер"] [data-topic="калькулятор котл"]') as HTMLElement;
     expect(row.textContent).toContain("880");
     expect(row.textContent).toContain("по запросу «калькулятор котла»");
@@ -145,7 +145,7 @@ describe("Стратегия продвижения", () => {
   it("внешнему клиенту колонки спроса нет: «нет данных» было бы неправдой", async () => {
     for (const shown of [false, undefined]) {
       show({ getStrategy: vi.fn().mockResolvedValue({ ...state(), demand_shown: shown }) });
-      await screen.findByRole("table", { name: "План месяца" });
+      await screen.findByRole("list", { name: "План месяца" });
       const table = document.querySelector('table[aria-label^="Кластер"]') as HTMLElement;
       expect(within(table).queryByText("Сколько ищут")).toBeNull();
       expect(table.querySelectorAll("tbody tr:first-child td")).toHaveLength(table.querySelectorAll("thead th").length);
@@ -159,13 +159,13 @@ describe("Стратегия продвижения", () => {
 
   it("команда видит «Что сделать на сайте до статей»", async () => {
     show({}, "owner", "admin");
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     expect((await screen.findByTestId("site-actions")).textContent).toContain("план оптимизации еще не составлялся");
   });
 
   it("режим поддержки видит «Что сделать на сайте до статей» (Issue #761)", async () => {
     show({ me: vi.fn().mockResolvedValue({ ...me("owner", "client"), support: { expires_at: "2027-01-01T00:00:00Z" } }) });
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     expect(await screen.findByTestId("site-actions")).toBeTruthy();
   });
 
@@ -180,8 +180,7 @@ describe("Стратегия продвижения", () => {
   it("короткий план: страница не по https названа текстом, без ссылки", async () => {
     const upd = topic({ key: "диван", query: "диваны", decision: "update", decision_reason: "есть своя страница", nearest: { url: "http://shop.ru/a", slug: null, title: "Диваны", kind: "page" } });
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, [upd], ["диван"])) });
-    const table = await screen.findByRole("table", { name: "План месяца" });
-    const row = table.querySelector('[data-topic="диван"]') as HTMLElement;
+    const row = await screen.findByTestId("plan-topic");
     expect(within(row).getByText("Диваны")).toBeTruthy();
     expect(within(row).queryByRole("link")).toBeNull();
   });
@@ -189,9 +188,9 @@ describe("Стратегия продвижения", () => {
   it("тема со своей страницей: «Обновить свою страницу» и адрес страницы", async () => {
     const upd = topic({ key: "диван", query: "диваны", decision: "update", decision_reason: "есть своя страница", nearest: { url: "https://shop.ru/a", slug: null, title: "Диваны", kind: "page" } });
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, [upd], ["диван"])) });
-    const table = await screen.findByRole("table", { name: "План месяца" });
-    const row = table.querySelector('[data-topic="диван"]') as HTMLElement;
-    expect(row.dataset.decision).toBe("update");
+    const list = await screen.findByRole("list", { name: "План месяца" });
+    expect((list.querySelector('[data-topic="диван"]') as HTMLElement).dataset.decision).toBe("update");
+    const row = screen.getByTestId("plan-topic");
     expect(within(row).getByText("Обновить свою страницу")).toBeTruthy();
     // В коротком плане страница названа ссылкой в «Что предлагаем»: правку своей страницы не согласуют вслепую.
     const link = within(row).getByRole("link", { name: "Диваны" }) as HTMLAnchorElement;
@@ -204,8 +203,7 @@ describe("Стратегия продвижения", () => {
 
   it("владелец отклоняет тему и согласует план; участник не видит кнопок", async () => {
     const api = show();
-    const table = await screen.findByRole("table", { name: "План месяца" });
-    await userEvent.click(within(table).getByRole("button", { name: "Отклонить" }));
+    await userEvent.click(within(await screen.findByTestId("plan-topic")).getByRole("button", { name: "Отклонить тему" }));
     expect(api.rejectStrategyTopic).toHaveBeenCalledWith("калькулятор котл", "");
     await userEvent.click(screen.getByRole("button", { name: "Согласовать план месяца" }));
     expect(api.approveStrategy).toHaveBeenCalledWith(2, "abc");
@@ -317,7 +315,7 @@ describe("Стратегия продвижения", () => {
 
   it("участник только читает", async () => {
     show({}, "member");
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     await waitFor(() => expect(screen.getByText(/может только владелец проекта/)).toBeTruthy());
     expect(screen.queryByRole("button", { name: "Отклонить" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
@@ -335,8 +333,8 @@ describe("Стратегия продвижения", () => {
       me: vi.fn().mockResolvedValue({ ...owner, projects: [{ id: "c", name: "Магазин", slug: "m", current: true, role: "owner", site_url: null, promotion }] }),
       getStrategy: vi.fn().mockResolvedValue(saved),
     });
-    await screen.findByRole("table", { name: "План месяца" });
-    expect(screen.getByText("Статья на согласовании")).toBeTruthy();
+    await screen.findByRole("list", { name: "План месяца" });
+    expect(screen.getAllByText("Статья на согласовании")).toHaveLength(2); // в списке и у открытой темы
     expect(screen.getByRole("link", { name: "Открыть статью" }).getAttribute("href")).toBe("/articles/a1");
     expect(document.body.textContent).not.toMatch(/Соберите стратегию|Согласуйте план кнопкой|Лишнюю тему уберите|вашего решения|согласовать план сегодня/);
     expect(screen.queryByRole("button", { name: /Собрать стратегию|Собрать заново/ })).toBeNull();
@@ -386,7 +384,7 @@ describe("Стратегия продвижения", () => {
     const st = state();
     st.strategy!.result.goals = { goal: { label: "Цель продвижения", value: "Заявки на котлы", reason: null }, regions: { label: "Регионы", value: null, reason: "в анкете не заполнено" } };
     show({ getStrategy: vi.fn().mockResolvedValue(st) });
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     expect(screen.queryByTestId("brief-empty")).toBeNull();
   });
 
@@ -410,7 +408,7 @@ describe("Стратегия продвижения", () => {
 
   it("не показывает обещаний позиций и трафика", async () => {
     show();
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     const text = (document.body.textContent ?? "").toLowerCase();
     expect(text).not.toMatch(/гарантир|топ-?\d|рост трафика на/);
   });
@@ -465,7 +463,7 @@ describe("похожая страница без находки (E2E #558)", () 
     const s = state();
     s.strategy!.result.pages = pages;
     show({ getStrategy: vi.fn().mockResolvedValue(s) });
-    await screen.findByRole("table", { name: "План месяца" });
+    await screen.findByRole("list", { name: "План месяца" });
     const row = document.querySelector('table[aria-label^="Кластер"] [data-topic="калькулятор котл"]') as HTMLElement;
     return row.querySelectorAll("td")[2].textContent;
   };

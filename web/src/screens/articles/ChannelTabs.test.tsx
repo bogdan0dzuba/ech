@@ -20,6 +20,8 @@ function Ready({ children }: { children: React.ReactNode }) {
 const Where = () => <output data-testid="where">{useLocation().search}</output>;
 
 function setup({ query = "mock=connected&mock_posts=all", path = "/articles/a1", wrap = (api: Api): Partial<Api> => api }: { query?: string; path?: string; wrap?: (api: Api) => Partial<Api> } = {}) {
+  URL.createObjectURL = vi.fn(() => "blob:x"); // картинка поста: jsdom ее не читает
+  URL.revokeObjectURL = vi.fn();
   const base = createMockApi(memoryStorage(), `?${query}&mock_login=1`);
   const api: Api = { ...base, ...wrap(base) };
   render(<ApiProvider api={api}><SessionProvider><Ready><MemoryRouter initialEntries={[path]}><Where /><Routes><Route path="/articles/:id" element={<ArticleView />} /></Routes></MemoryRouter></Ready></SessionProvider></ApiProvider>);
@@ -67,11 +69,11 @@ describe("каналы статьи", () => {
     const site = await open(/^Сайт/);
     await ask(site, "Добавьте пример");
     expect(site.textContent).toMatch(REWRITTEN);
-    expect(site.textContent).toContain("Без «Утвердить» статья не выйдет");
+    expect(site.textContent).toContain("Без «Утвердить» она не выйдет");
     expect(within(site).getAllByRole("button", { name: "Утвердить" })).toHaveLength(1);
     expect((await open(/^Telegram/)).textContent).not.toMatch(REWRITTEN);
     await userEvent.click(within(await open(/^Сайт/)).getByRole("button", { name: "Утвердить" }));
-    await within(site).findByText(/Текст утвержден, статья выйдет сама/, {}, { timeout: 3000 });
+    await within(site).findByText(/Статья утверждена и выйдет сама/, {}, { timeout: 3000 });
     expect(decide).toHaveBeenCalledWith("a1", { decision: "approve", content_sha256: "demo-a1-site-1" });
     expect((await tab(/^Сайт/)).textContent).toBe("Сайт");
   });
@@ -137,8 +139,8 @@ describe("каналы статьи", () => {
     for (const approved of [false, true]) {
       setup(only({ status: "approved", ...patch, site_draft: { ...DRAFT, edited: approved, approved } }));
       expect(await screen.findByLabelText("Что изменить в тексте")).toBeTruthy();
-      expect(screen.queryByText(/статья выйдет сама/)).toBeNull();
-      expect(screen.queryByText("Текст утвержден.") !== null).toBe(approved);
+      expect(screen.queryByText(/выйдет сама/)).toBeNull();
+      expect(screen.queryByText("Статья утверждена.") !== null).toBe(approved);
       cleanup();
     }
   });

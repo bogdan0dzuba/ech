@@ -35,7 +35,7 @@ function checkPost(page, content) {
   const [before, after] = page.split(wrapped);
   assert.match(before, /<h1>/, 'заголовок страницы до блока');
   assert.match(before, /<time datetime=/, 'дата до блока');
-  assert.match(after, /^\s*<hr>/, 'подвал статьи после блока');
+  assert.match(after, /^\s*(?:<aside [\s\S]*?<\/aside>\s*)?<hr>/, 'после блока следующий шаг и подвал');
   assert.match(after, /<\/article>/);
 }
 

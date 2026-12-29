@@ -14,6 +14,7 @@ import pathlib
 import subprocess
 import sys
 import zipfile
+from datetime import UTC, datetime
 
 import pytest
 from helpers import ORIGIN, stable_text
@@ -25,11 +26,13 @@ from echo_api import brief as brief_mod
 from echo_api import content_input as ci
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
+from echo_api.database import session_factory
 from echo_api.models import (
     Brief,
     BriefExport,
     Client,
     DeletionRequest,
+    PageTrial,
     PageWatch,
     PlatformAuditLog,
     SitePlan,
@@ -327,6 +330,26 @@ def test_dzen_client_gets_long_post_mark(full, db):
     assert item_of(run(db))["files"]["site-pages.tsv"] == gen.HOLD_MARK + "\n" + plain
 
 
+def test_link_trial_mark_names_no_pages(full, db):
+    """Идет проверка ссылок: автор ссылается только на главную. Адреса групп это данные Google, в файл они не идут."""
+    first = item_of(run(db))
+    trial = PageTrial(client_id=full[1], kind="links", status="running", started_at=now(), apply_until=now(),
+                      pages=[{"url": "https://shop.ru/unread", "arm": "control", "pair": 0, "read": None}])
+    db.add(trial)
+    db.commit()
+    boss, url = full[0], "/api/admin/clients/%s/generation-input" % full[1]
+    view = boss.get(url).json()
+    r = boss.post(url, json={"ymyl": {x["key"]: "нет" for x in view["topics"]}, "plan_sha": view["plan_sha"]},
+                  headers=H)
+    by_hand = zipfile.ZipFile(io.BytesIO(r.content)).read("content/shop-ru/site-pages.tsv").decode("utf-8")
+    assert by_hand.startswith(gen.LINKS_HOME_MARK + "\n")  # ручная выгрузка говорит то же
+    changed = item_of(run(db, manifest_of(first)))["files"]
+    assert changed == {"site-pages.tsv": gen.LINKS_HOME_MARK + "\n" + first["files"]["site-pages.tsv"]}
+    trial.status, trial.finished_at = "stopped", now()
+    db.commit()
+    assert item_of(run(db))["files"]["site-pages.tsv"] == first["files"]["site-pages.tsv"]
+
+
 def test_index_hold_does_not_wait_for_brief_approval(full, db):
     """Бриф меняют, прежний план лежит в ech-content: отметка о запрете и ее снятие доходят, бриф не выдается."""
     first = item_of(run(db))
@@ -530,6 +553,182 @@ def test_random_slug_is_replaced_by_readable_one_before_first_delivery(web, db, 
     assert run(db, manifest_of(out["items"][0]))["items"] == []
 
 
+def test_name_lost_between_preview_and_assign_gives_nothing(web, db, gw, monkeypatch):
+    """Приемка PR 829, Ж1: просмотр видел свободное имя, а назначить его не вышло: под c-xxxxxxxx не выдаем."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    monkeypatch.setattr(ci.client_slug, "auto_assign", lambda *a, **k: None)
+    out = run(db)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+
+
+def test_name_assigned_by_parallel_request_is_used(full, db, monkeypatch):
+    """Параллельный запрос назначил имя и выгрузил бриф: канал отдает файлы под новым именем, а не под старым."""
+    boss, cid = full
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    real = ci.client_slug.auto_assign
+
+    def raced(session, client_id, **kw):
+        if client_id == cid:
+            with session_factory()() as other:
+                real(other, cid)
+                brief_mod.export_public(other, cid, svc.cloud_brief_sha(other, cid), None, ci.RECIPIENT)
+                other.commit()
+        return real(session, client_id, **kw)
+
+    monkeypatch.setattr(ci.client_slug, "auto_assign", raced)
+    with session_factory()() as session:
+        out = ci.build(session, {})
+    assert [i["slug"] for i in out["items"]] == ["shop"]
+
+
+def test_folder_already_in_ech_content_is_not_taken_over(web, db, gw, monkeypatch):
+    """Приемка PR 829, Ж2: папка content/shop лежит без клиента на сервере: имя shop не назначается поверх нее."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    out = run(db, "shop\tbrief-public.md\t%s\n" % ("a" * 64))
+    assert [i["slug"] for i in out["items"]] == ["shop-2"]
+    assert db.get(Client, cid).slug == "shop-2"
+    assert run(db, manifest_of(out["items"][0]) + "shop\tbrief-public.md\t%s\n" % ("a" * 64))["items"] == []
+
+
+def test_all_names_taken_by_folders_gives_nothing(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    taken = "".join("%s\tbrief-public.md\t%s\n" % (n, "a" * 64) for n in ci.client_slug.candidates("shop"))
+    out = run(db, taken)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+    assert db.get(Client, cid).slug == "c-0000abcd"
+
+
+FOREIGN = "shop\tbrief-public.md\t%s\nshop\tsite-pages.tsv\t%s\n" % ("a" * 64, "b" * 64)
+
+
+def taken_events(db):
+    db.expire_all()
+    return [e.detail for e in db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == ci.FOLDER_TAKEN))]
+
+
+def test_name_from_site_save_moves_off_foreign_folder(web, db, gw, monkeypatch):
+    """#1893: имя shop назначено при сохранении сайта, а content/shop лежит от другого: канал берет следующее имя."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    assert db.get(Client, cid).slug == "shop"
+    out = run(db, FOREIGN)
+    assert [i["slug"] for i in out["items"]] == ["shop-2"] and db.get(Client, cid).slug == "shop-2"
+    assert "folder_taken" not in out["counts"] and taken_events(db) == []
+    assert db.scalar(select(BriefExport.path)) == "content/shop-2/brief-public.md"
+    assert run(db, FOREIGN + manifest_of(out["items"][0]))["items"] == []
+
+
+@pytest.mark.parametrize("why", ["by_hand", "admin_export", "all_taken", "plan_only"])
+def test_foreign_folder_without_new_name_gives_nothing(web, db, gw, monkeypatch, why):
+    """Имя выбрал человек, к имени привязана выгрузка архива или свободных имен нет: выдачи нет, причина в журнале."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    have = FOREIGN
+    if why == "all_taken":
+        have = "".join("%s\tbrief-public.md\t%s\n" % (n, "a" * 64) for n in ci.client_slug.candidates("shop"))
+    elif why == "admin_export":  # архив скачали, но в папке лежит не он
+        brief_mod.export_public(db, cid, svc.cloud_brief_sha(db, cid), None, ci.RECIPIENT)
+        db.commit()
+    else:
+        db.execute(text("UPDATE platform_audit_log SET detail = detail || '{\"source\": \"admin\"}'"
+                        " WHERE action = 'client.slug'"))
+        db.commit()
+        if why == "plan_only":
+            have = "shop\tplan.tsv\tmanual\n"
+    before = journal(db)
+    for _ in range(2):
+        out = run(db, have)
+        assert out["items"] == [] and out["counts"]["folder_taken"] == 1
+    assert db.get(Client, cid).slug == "shop" and journal(db) == before
+    assert taken_events(db) == [{"slug": "shop"}]
+    assert run(db)["items"][0]["slug"] == "shop"  # чужую папку убрали: выдача идет
+
+
+def test_folder_with_clients_own_brief_is_his(web, db, gw, monkeypatch):
+    """Архив из админки положил в ech-content человек: бриф в папке из журнала этого клиента, канал продолжает."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    sha_ = svc.cloud_brief_sha(db, cid)
+    brief_mod.export_public(db, cid, sha_, None, ci.RECIPIENT)
+    db.commit()
+    out = run(db, "shop\tbrief-public.md\t%s\n" % sha_)
+    assert sorted(item_of(out, "shop")["files"]) == ["plan.tsv", "site-pages.tsv"]
+
+
+def test_other_clients_exports_do_not_make_folder_own(web, db, gw, monkeypatch):
+    """Выдача и бриф другого клиента папку этому клиенту не открывают."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    other = Client(name="Другой", slug="other-ru")
+    db.add(other)
+    db.flush()
+    ci.access.audit(db, None, ci.EXPORT, other.id, files=["brief-public.md"])
+    db.add(BriefExport(client_id=other.id, client_ref=str(other.id), sha="a" * 64, schema_version=1, fields=[],
+                       recipient=ci.RECIPIENT, path="content/shop/brief-public.md", approved_at=datetime.now(UTC),
+                       exported_at=datetime.now(UTC)))
+    db.commit()
+    assert [i["slug"] for i in run(db, FOREIGN)["items"]] == ["shop-2"]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_rename_during_delivery_waits_for_next_run(web, db, gw, monkeypatch, failed):
+    """Имя сменили, пока собирался план: ни файлов, ни записей под ним, папку нового имени сверит следующий запуск."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    real = ci._next_plan  # noqa: SLF001
+
+    def raced(session, client_id):
+        with session_factory()() as other:
+            ci.client_slug.rename(other, cid, "victim")
+            other.commit()
+        if failed:
+            session.rollback()  # сбой сборки плана: объекты сессии перечитываются
+        return real(session, client_id)
+
+    with monkeypatch.context() as m:
+        m.setattr(ci, "_next_plan", raced)
+        out = run(db)
+    assert out["items"] == [] and blocked_n(out) == 1 and journal(db) == 0
+    assert db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == ci.EXPORT)) is None
+    assert item_of(run(db, FOREIGN.replace("shop", "victim")), "victim") is None
+    assert item_of(run(db), "victim")
+
+
+@pytest.mark.parametrize("code", ["not_approved_brief", "service_hold"])
+def test_skipped_client_does_not_write_to_foreign_folder(web, db, gw, monkeypatch, code):
+    """Второй проход (обновление страниц, отзыв запросов и заданий) в чужую папку тоже не пишет, а в свою пишет."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    monkeypatch.setattr(ci.tin, "preview", lambda db, client: {"blocked": {"code": code}})
+    have = FOREIGN + "shop\tqueries-yandex.tsv\t%s\nshop\timprove-tasks.json\t%s\n" % ("c" * 64, "d" * 64)
+    assert run(db, have)["items"] == []
+    ci.access.audit(db, None, ci.EXPORT, cid, files=["site-pages.tsv"])
+    db.commit()
+    assert item_of(run(db, have), "shop")
+
+
+@pytest.mark.parametrize("why", ["bound", "no_pages"])
+def test_slug_check_does_not_keep_client_row_locked(web, db, gw, monkeypatch, why):
+    """Приемка PR 829, Н1: случайный slug с привязкой или без страниц не держит FOR UPDATE до следующего клиента."""
+    boss, cid = ready(web, db, gw, monkeypatch, rename=None)
+    assert item_of(run(db), "shop")
+    db.execute(text("UPDATE client SET slug = 'c-0000abcd' WHERE id = :i"), {"i": cid})
+    db.commit()
+    real, seen = ci.gen.site_pages, []
+
+    def pages(session, client_id):
+        with session.get_bind().connect() as other:
+            other.execute(text("SELECT id FROM client WHERE id = :i FOR UPDATE NOWAIT"), {"i": client_id})
+            other.rollback()
+        seen.append(client_id)
+        return real(session, client_id) if why == "bound" else []
+
+    monkeypatch.setattr(ci.gen, "site_pages", pages)
+    run(db)
+    assert cid in seen
+
+
 def test_random_slug_with_bindings_is_not_renamed_and_delivered_under_it(web, db, gw, monkeypatch):
     """Случайный slug с привязкой (журнал брифа с его путем) остается папкой клиента: имя уже не меняется."""
     boss, cid = ready(web, db, gw, monkeypatch, rename=None)
@@ -539,7 +738,8 @@ def test_random_slug_with_bindings_is_not_renamed_and_delivered_under_it(web, db
     out = run(db)  # журнал брифа уже есть: blocker, auto_assign ничего не меняет
     db.expire_all()
     assert db.get(Client, cid).slug == "c-0000abcd"
-    assert out["items"] == [] or out["items"][0]["slug"] == "c-0000abcd"
+    assert [i["slug"] for i in out["items"]] == ["c-0000abcd"]
+    assert sorted(out["items"][0]["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"]
 
 
 def test_public_client_echo_ai_gives_nothing(full, db, monkeypatch):

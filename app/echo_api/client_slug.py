@@ -212,11 +212,12 @@ def needs_manual(db: Session, client: Client) -> bool:
             and auto_candidate(db, client) is None)
 
 
-def auto_assign(db: Session, client_id, url: str | None = None) -> str | None:
+def auto_assign(db: Session, client_id, url: str | None = None, taken=frozenset()) -> str | None:
     """Заменить случайный slug читаемым из адреса сайта (решение 825). Только пока slug случайный и к нему ничего не
     привязано (те же правила `blocker`, `check_format`, занятость и журнал прежних имен, что у ручного переименования);
     ни одно имя не подошло: slug остается случайным, отказа нет. Пишет журнал платформы (`client.slug`, source auto:
     по нему `_was_used_by_other` не отдаст имя другому клиенту); журнал клиента не пишется (это не его действие).
+    `taken`: имена, занятые вне базы (папки, которые уже лежат в ech-content; знает только канал входа).
     Возвращает новый slug или None. Коммит делает вызывающий; сбой внутри не портит его транзакцию (точка
     сохранения)."""
     # читаемый slug: без блокировки строки клиента (сохранение сайта не ждет чужих вставок со ссылкой на клиента)
@@ -227,13 +228,35 @@ def auto_assign(db: Session, client_id, url: str | None = None) -> str | None:
                        .execution_options(populate_existing=True))
     if client is None or not RANDOM_RE.fullmatch(client.slug) or blocker(db, client) is not None:
         return None
+    return _name_from_site(db, client, url, taken)
+
+
+def move_from_folder(db: Session, client_id, taken) -> str | None:
+    """Имя назначено раньше выдачи (сохранение сайта, создание проекта), а папка с ним в ech-content чужая (#1893):
+    дать следующее свободное. Только если нынешнее имя назначил сервер и к нему ничего не привязано: имя, выбранное
+    человеком, без него не меняется. Привязки (`blocker`) сверяет rename. Правила, журнал и
+    коммит те же, что у auto_assign."""
+    client = db.scalar(select(Client).where(Client.id == client_id).with_for_update()
+                       .execution_options(populate_existing=True))
+    if client is None:
+        return None
+    last = db.scalar(select(PlatformAuditLog.detail).where(
+        PlatformAuditLog.action == "client.slug", PlatformAuditLog.object_id == str(client.id))
+        .order_by(PlatformAuditLog.id.desc()).limit(1)) or {}
+    if last.get("source") != "auto" or last.get("new") != client.slug:
+        return None
+    return _name_from_site(db, client, None, taken)
+
+
+def _name_from_site(db: Session, client: Client, url: str | None, taken) -> str | None:
+    """Первое свободное имя из адреса сайта; строку клиента уже заблокировал и проверил вызывающий."""
     if url is None:
         url = db.scalar(select(Site.url).where(Site.client_id == client.id))
     base = base_from_url(url)
     if base is None:
         return None
     for slug in candidates(base):
-        if not _free(db, client.id, slug):
+        if slug in taken or not _free(db, client.id, slug):
             continue
         try:
             with db.begin_nested():

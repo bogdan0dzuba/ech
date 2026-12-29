@@ -9,7 +9,9 @@ import {
   normalizeLedgerPage,
   normalizeOverview,
 } from "./ledger";
+import { here, noteError, refusalIn } from "../lastError";
 import { normalizeAiPanel, normalizeAiProbe } from "./aiProbe";
+import { normalizeWebmasterDetails } from "./webmasterDetails";
 import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
   ANALYSIS_KEYS,
@@ -193,6 +195,7 @@ import {
   type AdminAttentionPublication,
   type AttentionAction,
   type AttentionChannel,
+  type ManualMark,
   type AttentionOutcome,
   type AttentionPublicationStatus,
   type AdminDeletion,
@@ -248,6 +251,7 @@ import {
   type Me,
   type NotifyBot,
   type VkKeyState,
+  type EngineState,
   type NotifyBotWebhook,
   type BankCode,
   type BankIncome,
@@ -1165,7 +1169,7 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
 
 const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
-const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off"];
+const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off", "paused"];
 /** Подробности значка: неизвестное или пустое = «нет данных» (null), а не выдумка. */
 function sourceDetail(raw: unknown, metrika: boolean): ClientSourceDetail {
   const o = raw && typeof raw === "object" ? asObj(raw) : {};
@@ -1923,6 +1927,7 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
   const r = asObj(raw);
   return {
     id: reqId(r.id),
+    number: str(r.number),
     client_id: strOrNull(r.client_id),
     client_name: strOrNull(r.client_name),
     status: delStatus(r.status),
@@ -1972,6 +1977,15 @@ const ATTENTION_STATUSES: readonly AttentionPublicationStatus[] = ["unknown", "f
 const ATTENTION_ACTIONS: readonly AttentionAction[] = ["published", "not_published", "failed", "retry", "retry_confirmed"];
 
 /** Строка «Ждет решения»: неизвестный канал или статус отбрасывает всю строку, неизвестные действия по одному. */
+export function normalizeManualMarks(raw: unknown): ManualMark[] {
+  const rows = asObj(raw).items;
+  return (Array.isArray(rows) ? rows : []).flatMap((x) => {
+    const r = x && typeof x === "object" ? asObj(x) : {};
+    const channel = ATTENTION_CHANNELS.find((ch) => ch === r.channel);
+    return channel && str(r.id) ? [{ id: str(r.id), title: str(r.title), channel, url: strOrNull(r.url), published_at: strOrNull(r.published_at) }] : [];
+  });
+}
+
 function normalizeAttentionPublication(raw: unknown): AdminAttentionPublication | null {
   if (!raw || typeof raw !== "object") return null;
   const r = asObj(raw);
@@ -4091,6 +4105,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     let res: Response;
     refuseLeft(method, path);
     const project = opts.project ?? activeProject();
+    const place = here();
     const refused = blockedWrite(method, path, project);
     if (refused) refuse(refused);
     try {
@@ -4108,6 +4123,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       });
     } catch {
       leftUnsaved(method, path);
+      if (!opts.signal?.aborted && path !== "/api/help") noteError("network", place);
       throw new ApiRequestError("network", 0);
     }
     if (res.status === 401 && opts.allow401) return null;
@@ -4155,10 +4171,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         emitProjectLost();
       }
       if (CHANGED_CODES.has(code)) emitProjectChanged();
+      if (path !== "/api/help") noteError(data.reason ?? data.detail ?? code, place); // отказ самого обращения шагу не причина
       throw new ApiRequestError(code, res.status, data);
     }
     if (res.status === 204) return null;
-    return (await res.json()) as T;
+    const answer = (await res.json()) as T;
+    if (path.startsWith("/api/connections/")) noteError(refusalIn(answer), place);
+    return answer;
   }
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
@@ -4339,6 +4358,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await must("POST", "/auth/logout-browser");
     },
     getDeletionRequest: async () => normalizeDeletionState(await must<unknown>("GET", "/api/me/deletion-request")),
+    sendHelp: async (input) => {
+      const number = asObj(await must<unknown>("POST", "/api/help", input)).number;
+      if (typeof number !== "number") throw new ApiRequestError("bad_response", 0);
+      return { number };
+    },
     requestDeletion: async (confirm: string) => normalizeDeletionState(await must<unknown>("POST", "/api/me/deletion-request", { confirm })),
     withdrawDeletion: async () => normalizeDeletionState(await must<unknown>("DELETE", "/api/me/deletion-request")),
     listAttention: async () => normalizeAdminAttention(await must<unknown>("GET", "/api/admin/publications/attention")),
@@ -4366,6 +4390,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/retry`, confirmed ? { confirmed: true } : {}),
       );
       return { status: str(r.status) };
+    },
+    listManualMarks: async (clientId) => normalizeManualMarks(await must<unknown>("GET", `/api/admin/publications/${encodeURIComponent(clientId)}/manual`)),
+    undoManualMark: async (clientId, publicationId, reason) => {
+      const r = asObj(await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/undo-published`, { reason }));
+      return { sent_channels: ATTENTION_CHANNELS.filter((ch) => strings(r.sent_channels).includes(ch)) };
     },
     downloadRevisions: async (clientId: string) => (await raw("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/revisions.md`)).blob(),
     listDeletionRequests: async (status?: DeletionStatus) =>
@@ -4411,8 +4440,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     chooseLeadGoals: (counterId: string, ids: string[]) => must<Site>("PUT", "/api/site/lead-goals", { counter_id: counterId, goal_ids: ids }),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getAccessLink: () => must<AccessLink>("GET", "/api/access-link"),
-    issueAccessLink: (domain, link, forget, setup, blog) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}), ...(blog ? { blog } : {}) }),
-    addAccessBlog: (domain, blog) => must<AccessLink>("POST", "/api/access-link/blog", { domain, blog }),
+    issueAccessLink: (domain, link, forget, setup, blog) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}), ...(blog ? { blog, blog_counter: true } : {}) }),
+    addAccessBlog: (domain, blog) => must<AccessLink>("POST", "/api/access-link/blog", { domain, blog, blog_counter: true }),
     revokeAccessLink: (domain, link) => must<AccessLink>("POST", "/api/access-link/revoke", { domain, ...(link === undefined ? {} : { link }) }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
@@ -4447,6 +4476,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     ...pageEditApi("/api/site/page-edit"),
     ...pageMergeApi("/api/site/page-merge"),
     clientPageMerge: (clientId) => pageMergeApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-merge`),
+    getClientWebmasterDetails: async (clientId) =>
+      normalizeWebmasterDetails(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-details`)),
     clientPageEdit: (clientId) => pageEditApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-edit`),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),
@@ -4686,6 +4717,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getThreadsApp: async () => normalizeThreadsApp(await must<unknown>("GET", "/api/admin/threads-app")),
     setThreadsApp: async (app_id: string, secret: string) => normalizeThreadsApp(await must<unknown>("PUT", "/api/admin/threads-app", { app_id, secret })),
     removeThreadsApp: async () => normalizeThreadsApp(await must<unknown>("DELETE", "/api/admin/threads-app")),
+    getEngineState: () => must<EngineState>("GET", "/api/admin/engine"),
     getVkKey: async () => normalizeVkKey(await must<unknown>("GET", "/api/admin/vk-key")),
     setVkKey: async (key: string) => normalizeVkKey(await must<unknown>("PUT", "/api/admin/vk-key", { key })),
     removeVkKey: async () => normalizeVkKey(await must<unknown>("DELETE", "/api/admin/vk-key")),

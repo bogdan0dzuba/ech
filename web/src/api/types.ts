@@ -2,6 +2,7 @@ import type { ReceiptAssign, ReceiptAssigned, ReceiptLinked, ReceiptOverlap, Rec
 import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
 import type { ClientAdded, ClientForm, NewClient, StaffName } from "../admin/clientAddTypes";
 import type { NewLead, SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
+import type { WebmasterDetails } from "./webmasterDetails";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
 // Строки, помеченные «ПРЕДЛОЖЕНИЕ», в CABINET.md не описаны: форма ответа выбрана здесь,
@@ -47,6 +48,8 @@ export interface Site {
   /** Выбранный сайт Search Console (sc-domain:имя или адрес-префикс) и ресурс GA4 (Issue #332). null = не выбран. */
   gsc_site_url?: string | null;
   ga4_property_id?: string | null;
+  /** Человек сам отказался от GA4 (#1046): ресурс заранее не подставляем. */
+  ga4_declined?: boolean;
   /** Цели Метрики, которые клиент считает заявками (Issue #603), только для выбранного счетчика. Пусто или нет поля = не выбраны. */
   lead_goal_ids?: string[];
   /**
@@ -1687,6 +1690,8 @@ export interface BlogInput {
   version?: string;
   /** Кнопка «Подключить блог»: ответ «на поддомене» сохраняется вместе с блогом. */
   place?: "subdomain";
+  /** У кнопки сказано, что на блог поставим счетчик Метрики сайта: это согласие настройки сайта. */
+  allow_counter?: true;
   host: string;
   description: string;
   metrika_id: string | null;
@@ -1808,9 +1813,10 @@ export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
 /**
  * Состояние источника (решение 946). ok: данные поступают; stale: давние; waiting: подключено, данные ожидаются; no_visits: подключено,
  * проверка была, визитов за период анализа нет (не сбой); todo: клиент не выбрал счетчик, сайт или ресурс; reauth: нужно заново
- * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено.
+ * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено;
+ * paused: сайт отключил сам клиент, сбор стоит нарочно.
  */
-export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off";
+export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off" | "paused";
 /** Подробности значка источника в списке: причина, дата последней проверки (data: сбор чисел, access: доступ; у Google только доступ, решение 110), у Метрики визиты последних дней. */
 export interface ClientSourceDetail {
   reason: string | null;
@@ -2071,6 +2077,8 @@ export interface AdminDeletion {
   overdue: boolean;
   decided_at: string | null;
   note: string | null;
+  /** Короткий номер заявки: тот же, что в оповещении команде в Telegram. */
+  number: string;
   /** id клиента текстом: остается после удаления клиента, по нему открывается журнал копий брифа. */
   client_ref: string | null;
   /** Копии облачного брифа вне России, не отмеченные удаленными у получателя (журнал выгрузки, решение 87). */
@@ -3993,7 +4001,8 @@ export interface AdminCompanyProfile {
   profile: CompanyProfileState;
   runs: AdminCompanyRun[];
   /** Отброшено при извлечении числом по причинам, если сервер отдает (необязательно). */
-  dropped: Record<string, number>;
+  /** null: запуск отброшенное не считал. */
+  dropped: Record<string, number> | null;
   confirms: AdminCompanyConfirm[];
   /** Предложения повторного обхода, ждущие решения клиента. */
   changes: CompanyChange[];
@@ -4069,6 +4078,14 @@ export interface OldPostsApi {
   /** Предпросмотр по адресу записи: сайт только читаем. У поля link value это адрес страницы, куда поставить ссылку. */
   proposeOldPost(input: { url: string; field: SiteEditField; value: string }): Promise<SiteEditState>;
   actOldPost(item: Pick<SiteEditItem, "id" | "before_sha">, kind: "approve" | "reject" | "rollback" | "check"): Promise<SiteEditState>;
+}
+/** Отметка «вышло», которую поставил человек в ручной публикации. Раздел «Клиенты». */
+export interface ManualMark {
+  id: string;
+  title: string;
+  channel: AttentionChannel;
+  url: string | null;
+  published_at: string | null;
 }
 export interface SiteEditProposal {
   publication_id: string;
@@ -4574,6 +4591,23 @@ export interface AccessLink {
   url?: string;
 }
 
+/** «Состояние движка» (Issue #1100). Везде счетчики: ни имен, ни адресов, ни id клиентов. */
+export interface EngineState {
+  generated_at: string;
+  clients: { total: number; deleted: number; failed: number };
+  connections: Record<"yandex" | "google", { active: number; needs_action: number; revoked: number; none: number }>;
+  /** Состояние подключения сайта (publish_connection) и no_site. */
+  site: Record<string, number>;
+  channels: Record<string, number>;
+  channels_broken: number;
+  sources: Record<"goals" | "indexing" | "google_search" | "google_traffic" | "speed", Record<string, number>>;
+  publications: { statuses: Record<string, number>; publisher: "on" | "off" | "hold"; restore_check: number; alerts_overdue: number };
+  attention: Record<"unknown" | "unknown_needs_human" | "failed" | "awaiting_needs_human" | "revision_requested" | "rejected", number>;
+  jobs: { total: number; known: number; last_run_at: string | null; failing: (EngineJob & { overdue: boolean })[]; silent: EngineJob[] };
+}
+
+export interface EngineJob { title: string; errors: number; last_ok_at: string | null }
+
 export interface Api {
   /** Клиент API для экрана одного кабинета: когда вкладка покажет другой, новых запросов он не шлет (Issue #1269). */
   forScreen?(view: { client: string; support: boolean }): Api;
@@ -4797,6 +4831,8 @@ export interface Api {
   logoutBrowser(): Promise<void>;
   /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
   getDeletionRequest(): Promise<DeletionState>;
+  /** «Написать нам»: номер обращения. code: последний отказ кабинета на этом шаге. */
+  sendHelp(input: { step: string; code: string | null; note: string }): Promise<{ number: number }>;
   /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут; у админа с TOTP свежий код). Данные не удаляются. */
   requestDeletion(confirm: string): Promise<DeletionState>;
   /** DELETE /api/me/deletion-request: отозвать заявку до рассмотрения. */
@@ -4819,6 +4855,13 @@ export interface Api {
   decideBlogFile(fileId: string, outcome: BlogFileOutcome, confirmed?: boolean): Promise<{ status: string }>;
   /** POST /api/admin/publications/{clientId}/{publicationId}/retry: повторить попытку. confirmed=true, если прошлая попытка могла выйти (confirm_required). Ошибки как у decision. */
   retryPublication(clientId: string, publicationId: string, confirmed?: boolean): Promise<{ status: string }>;
+  /** GET /api/admin/publications/{clientId}/manual (раздел clients): последние отметки «вышло», поставленные вручную. */
+  listManualMarks(clientId: string): Promise<ManualMark[]>;
+  /**
+   * POST /api/admin/publications/{clientId}/{publicationId}/undo-published: отменить ошибочную отметку, причина обязательна (до 500 знаков).
+   * Ответ: каналы, куда уже ушли посты со ссылкой на этот адрес. Ошибки: reason_required 400, not_marked 409, not_found 404, reauth_required 403.
+   */
+  undoManualMark(clientId: string, publicationId: string, reason: string): Promise<{ sent_channels: AttentionChannel[] }>;
   /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин: super_admin_only, reauth_required; 409 service_hold). */
   downloadRevisions(clientId: string): Promise<Blob>;
   /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин; отказ с причиной). Ничего не удаляет. */
@@ -4937,6 +4980,8 @@ export interface Api {
   nudgePageMerge(kind: "resume" | "check"): Promise<PageMergeState>;
   /** То же для сотрудника над сайтом клиента: /api/admin/clients/{id}/page-merge, раздел «Клиенты». */
   clientPageMerge(clientId: string): PageMergeApi;
+  /** Снимки Яндекс Вебмастера клиента (Issue #973). Яндекс при этом не вызывается. */
+  getClientWebmasterDetails(clientId: string): Promise<WebmasterDetails>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */
@@ -5083,6 +5128,8 @@ export interface Api {
   setNotifyBotToken(token: string): Promise<NotifyBot>;
   /** DELETE /api/admin/telegram-bot: только super_admin. */
   removeNotifyBot(): Promise<void>;
+  /** GET /api/admin/engine: состояние платформы одними счетчиками, только super_admin. */
+  getEngineState(): Promise<EngineState>;
   /** /api/admin/vk-key: смотреть может раздел «Ключи ИИ», менять только super_admin. */
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;

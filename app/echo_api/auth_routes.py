@@ -1,5 +1,6 @@
 """Маршруты входа через Яндекс ID. Это переходы браузера: ошибки возвращаются редиректом с ?auth_error=<код>."""
 import secrets
+import uuid
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -52,6 +53,15 @@ def put_cookie(response: Response, name, value, settings: Settings, path="/", ma
     response.set_cookie(
         name, value, max_age=max_age, path=path, httponly=True, secure=settings.cookie_secure, samesite="lax"
     )
+
+
+def nonce_cookie(base: str, project: str | None) -> str:
+    """Имя cookie для подключения из проекта: свое у каждого, поэтому «Подключить» в другой вкладке не сбивает первую
+    (Issue #478). project приходит и из непроверенного state: это только имя, сам nonce сверяет check_state."""
+    try:
+        return f"{base}_{uuid.UUID(project or '').hex}"
+    except ValueError:
+        return base
 
 
 class StartBody(BaseModel):
@@ -128,7 +138,10 @@ def callback(
             first_collect.safely(client_id, first_collect.YANDEX, collector, collect_deps)
             resume(client_id)
 
-        result = _finish_connect(request, query, nonce, db, settings, gateway, connected)
+        name = nonce_cookie(NONCE_COOKIE, ref.removeprefix(y.STATISTICS_REF))
+        result = _finish_connect(request, query, request.cookies.get(name, ""), db, settings, gateway, connected)
+        result.delete_cookie(name, path=OAUTH_PATH)  # вход и подключения других проектов идут своим чередом
+        return result
     else:
         result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway,
                                svc.device_label(request.headers.get("user-agent")), request,

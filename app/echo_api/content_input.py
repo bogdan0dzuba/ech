@@ -28,6 +28,8 @@
 - публичный клиент Echo AI, клиент с остановленным обслуживанием, заявкой на удаление, случайным slug без читаемого
   имени из адреса сайта (решение 825), без сайта или без одобренного брифа не выдается (правила
   topics_input.preview: один источник причин);
+- в папку, которая лежит в ech-content и не принадлежит клиенту, ничего не выдается (`_foreign`, #1893): имя, которое
+  назначил сервер, меняется на следующее свободное, иначе клиент пропускается (счетчик `folder_taken`);
 - чисел Search Console и GA4 и контактов брифа в файлах нет (решения 100 и 110): источники те же, что у выгрузок из
   админки.
 
@@ -50,18 +52,29 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug, page_improve, page_watch_gate, post_results, queries_export, strategy_next
+from echo_api import (
+    access,
+    client_slug,
+    page_improve,
+    page_trials,
+    page_watch_gate,
+    post_results,
+    queries_export,
+    strategy_next,
+)
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
-from echo_api.models import Client, now
+from echo_api.models import BriefExport, Client, PlatformAuditLog, now
 from echo_api.publishing import crosspost
 
 log = logging.getLogger("echo_api.content_input")
 
 SCHEMA = 1
 RECIPIENT = gen.RECIPIENT  # ech-content
+EXPORT = "content_input.export"  # журнал платформы: канал выдал файлы клиента
+FOLDER_TAKEN = "content_input.folder_taken"  # журнал платформы: папка с именем клиента чужая, выдачи нет
 IMPROVE = "improve-tasks.json"
 FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME, IMPROVE)
 BRIEF_WAIT = ("no_brief", "incomplete", "pii_found", "not_approved_brief")  # коды topics_input._brief_block
@@ -212,7 +225,30 @@ def _pages_text(db: Session, client: Client, pages: list) -> str:
     long_posts = client.dzen_url is not None and crosspost.enabled(db, client.id, "tg")
     at = now()
     hold = page_watch_gate.blocked(db, client.id, at)
-    return gen.site_pages_tsv(pages, hold, long_posts, post_results.standings(db, client.id, at))
+    return gen.site_pages_tsv(pages, hold, long_posts, post_results.standings(db, client.id, at),
+                             page_trials.running(db, client.id) is not None)
+
+
+def _foreign(db: Session, client: Client, manifest: dict) -> bool:
+    """Папка с именем клиента в ech-content есть, а что она его, не видно (#1893). Своя: канал уже выдавал файлы этого
+    клиента (после выгрузки брифа имя не меняется) или в папке лежит бриф из его журнала выгрузок (архив из админки
+    положил человек). Одной выгрузки архива мало: она папок не видит."""
+    have = manifest.get(client.slug)
+    if have is None or db.scalar(select(PlatformAuditLog.id).where(
+            PlatformAuditLog.action == EXPORT, PlatformAuditLog.object_id == str(client.id)).limit(1)) is not None:
+        return False
+    return db.scalar(select(BriefExport.id).where(
+        BriefExport.client_ref == str(client.id), BriefExport.recipient == RECIPIENT,
+        BriefExport.sha == have.get("brief-public.md")).limit(1)) is None
+
+
+def _folder_taken(db: Session, client: Client) -> None:
+    """Причина для команды в журнале платформы: один раз на имя, а не каждый час."""
+    last = db.scalar(select(PlatformAuditLog.detail).where(
+        PlatformAuditLog.action == FOLDER_TAKEN, PlatformAuditLog.object_id == str(client.id))
+        .order_by(PlatformAuditLog.id.desc()).limit(1)) or {}
+    if last.get("slug") != client.slug:
+        access.audit(db, None, FOLDER_TAKEN, client.id, slug=client.slug)
 
 
 def _size(text: str) -> int:
@@ -244,8 +280,24 @@ def build(db: Session, manifest: dict) -> dict:
             continue
         # Случайный slug заменяется читаемым ДО выдачи (решение 825), как в выгрузках админки: папка клиента в
         # ech-content и путь в журнале брифа берутся из slug, а после первой выдачи он уже не меняется.
-        if client_slug.auto_assign(db, client.id):
+        # Имя из манифеста занято: такая папка в ech-content может остаться без клиента на сервере. Коммит и без
+        # переименования: auto_assign блокирует строку клиента, а ветки с `continue` ниже ее не отпустили бы.
+        client_slug.auto_assign(db, client.id, taken=manifest.keys())
+        db.commit()
+        db.refresh(client)  # сессия не сбрасывает объекты на коммите, а имя мог сменить параллельный запрос
+        if client_slug.RANDOM_RE.fullmatch(client.slug) and client_slug.blocker(db, client) is None:
+            counts["blocked"] += 1  # имя не назначилось после просмотра: первая выдача закрепила бы c-xxxxxxxx
+            continue
+        if _foreign(db, client, manifest):  # имя назначено раньше, при сохранении сайта: папок там не видно
+            client_slug.move_from_folder(db, client.id, manifest.keys())
             db.commit()
+            db.refresh(client)
+            if _foreign(db, client, manifest):
+                _folder_taken(db, client)
+                db.commit()
+                counts["folder_taken"] += 1
+                continue
+        folder = client.slug  # сверенное имя: сбой ниже (rollback) перечитал бы клиента уже с новым
         pages = gen.site_pages(db, client.id)
         if not pages:
             counts["no_pages"] += 1  # бриф за пределы России не уходит, пока темам не с чем сравнивать
@@ -260,7 +312,7 @@ def build(db: Session, manifest: dict) -> dict:
             counts["plan_approved"] += 1
         if step.why is not None:
             counts["no_draft_" + step.why] += 1
-        have = manifest.get(client.slug, {})
+        have = manifest.get(folder, {})
         full_sha = view["brief"]["full_sha"]
         files: dict = {}
         pages_text = _pages_text(db, client, pages)
@@ -274,6 +326,11 @@ def build(db: Session, manifest: dict) -> dict:
         except brief_mod.BriefError:  # изменился между просмотром и выгрузкой (гонка) или закрыт заявкой
             db.rollback()
             counts["blocked"] += 1  # причина в публичный журнал не идет: тот же счетчик, что у отказа выше
+            continue
+        db.refresh(client)  # выгрузка брифа держит строку клиента: дальше имя уже не сменить
+        if client.slug != folder:
+            db.rollback()  # имя сменили, пока готовили файлы: папку нового имени еще не сверяли, до следующего запуска
+            counts["blocked"] += 1
             continue
         if exported["journaled"]:
             access.audit(db, None, "brief.export", client.id, sha=full_sha, recipient=RECIPIENT,
@@ -296,7 +353,7 @@ def build(db: Session, manifest: dict) -> dict:
         if improve is not None:
             files[IMPROVE] = improve
         if files:
-            access.audit(db, None, "content_input.export", client.id, files=sorted(files))
+            access.audit(db, None, EXPORT, client.id, files=sorted(files))
         # Передачу плана подтверждают план и бриф, лежащие в ech-content; новый список страниц, запросы и
         # задания на заголовки ее не отменяют.
         _record_transfer(db, client.id, None if set(files) - {"site-pages.tsv", queries_export.NAME, IMPROVE} else seen)
@@ -312,7 +369,7 @@ def build(db: Session, manifest: dict) -> dict:
     # Отзыв запросов Вебмастера не ждет, пока пропущенного клиента снова начнут обслуживать, а запрет новых статей и
     # его снятие не ждут одобрения брифа.
     for client in db.scalars(select(Client).where(Client.slug.in_(manifest)).order_by(Client.slug)).all():
-        if client.id in served:
+        if client.id in served or _foreign(db, client, manifest):
             continue
         have = manifest[client.slug].get(queries_export.NAME)
         gone = _queries(db, client.id, have, counts, queries_export.withdrawal)
@@ -323,7 +380,7 @@ def build(db: Session, manifest: dict) -> dict:
             if improve is not None:
                 files[IMPROVE] = improve
                 total += _size(improve)
-                access.audit(db, None, "content_input.export", client.id, files=[IMPROVE])
+                access.audit(db, None, EXPORT, client.id, files=[IMPROVE])
         pages = gen.site_pages(db, client.id) if client.id in waiting else []
         old = manifest[client.slug].get("site-pages.tsv")
         if pages and old and total < MAX_TOTAL_BYTES:
@@ -331,7 +388,7 @@ def build(db: Session, manifest: dict) -> dict:
             if sha256(pages_text) != old and _size(pages_text) <= MAX_FILE_BYTES:
                 files["site-pages.tsv"] = pages_text
                 total += _size(pages_text)
-                access.audit(db, None, "content_input.export", client.id, files=["site-pages.tsv"])
+                access.audit(db, None, EXPORT, client.id, files=["site-pages.tsv"])
         db.commit()
         if files:
             items.append({"slug": client.slug, "files": files})

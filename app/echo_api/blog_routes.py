@@ -28,6 +28,7 @@ class BlogBody(BaseModel):
     metrika_id: StrictInt | StrictStr | None = None
     indexable: StrictBool = True
     place: Literal["subdomain"] | None = None  # кнопка «Подключить блог»: она же ответ «на поддомене» (№1206)
+    allow_counter: StrictBool = False  # у кнопки сказано про счетчик на блоге: согласие (`site_setup.allow_blog`)
     version: StrictStr | None = Field(default=None, max_length=32)  # GET version: что показывал экран (решение 1429)
 
 
@@ -62,7 +63,8 @@ def put_blog(body: BlogBody, cur: Current = Depends(owner), db: Session = Depend
     _refuse_on_path(site)
     try:
         blog = blog_mod.save(db, cur.client, site, cur.user.id, host=body.host, description=body.description,
-                             metrika_id=body.metrika_id, indexable=body.indexable, expected=body.version)
+                             metrika_id=body.metrika_id, indexable=body.indexable, expected=body.version,
+                             allow_counter=body.allow_counter)
         db.commit()
     except blog_mod.BlogError as e:
         db.rollback()

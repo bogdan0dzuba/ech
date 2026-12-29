@@ -5,7 +5,7 @@ import threading
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from test_publisher import FakeClock, make_client, new_article, pub, publisher
 from test_publishing_blog import HOST, SITE, blog_client, confirm, live
 
@@ -14,6 +14,7 @@ from echo_api import indexnow_service as ix
 from echo_api.database import session_factory
 from echo_api.indexnow import Change, SiteKey
 from echo_api.models import Article, Client, ClientBlog, IndexnowSubmission, Site, now
+from echo_api.publishing import restore_guard
 from echo_api.site_probe import ProbeError
 
 KEY = "0123456789abcdef0123456789abcdef"
@@ -96,6 +97,42 @@ def test_disabled_by_default_sends_nothing(db, monkeypatch):
     published(db)
     counts, site, sender = run()
     assert dict(counts) == {"disabled": 1} and sender.sent == [] and site.calls == [] and rows(db) == []
+
+
+@pytest.mark.parametrize("why", ["hold", "foreign_db", "no_row"])
+def test_restored_base_sends_nothing_until_human_decides(db, why):
+    """База из копии (Issue #1811): к блогу и поисковику ни одного запроса, в журнале ни одного резерва."""
+    published(db)
+    if why == "hold":
+        restore_guard.hold(db, now(), window_from=now() - timedelta(hours=1))
+    else:
+        db.execute(text("UPDATE publisher_guard SET db_identity = 'copy:1'" if why == "foreign_db"
+                        else "DELETE FROM publisher_guard"))
+    db.commit()
+    counts, site, sender = run()
+    assert dict(counts) == {"restore_hold": 1} and sender.sent == [] and site.calls == [] and rows(db) == []
+    if why == "hold":
+        db.execute(text("UPDATE publisher_guard SET hold_since = NULL"))
+        db.commit()
+        assert run()[0]["sent_received"] == 1
+
+
+def test_hold_enabled_during_pass_stops_the_request(db):
+    published(db)
+    site = Site_()
+
+    def fetcher(host):
+        fetch = site(host)
+
+        def held(url, limit):
+            if url == URL:  # страницу уже проверяем, человек включает запрет
+                restore_guard.hold(db, now(), window_from=now() - timedelta(hours=1))
+                db.commit()
+            return fetch(url, limit)
+        return held
+
+    counts, _, sender = run(site=fetcher)
+    assert counts["held"] == 1 and sender.sent == [] and rows(db) == []
 
 
 def test_awaiting_blog_row_is_not_sent(db):
@@ -556,6 +593,8 @@ def test_publisher_run_includes_indexnow_counters_and_status(db, capsys, monkeyp
     capsys.readouterr()
     assert pm.main(["run"]) == 0
     assert "indexnow_disabled 1" in capsys.readouterr().out
+    db.execute(text("UPDATE publisher_guard SET hold_since = NULL"))  # настоящие часы после поддельных: ложный run_gap
+    db.commit()
     monkeypatch.setenv("ECHO_INDEXNOW", "1")
     run()
     assert pm.main(["status"]) == 0

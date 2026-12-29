@@ -131,7 +131,7 @@ def test_ready_client_moves_from_ymyl_to_articles(web, db, gw, monkeypatch):
     # план согласован и готов к передаче, но файлов в ech-content еще нет: ждем систему
     assert (s["handoff"]["state"], s["handoff"]["who"], s["handoff"]["code"]) == (
         "blocked", "system", "awaiting_delivery")
-    assert "ручной plan.tsv без отметки" in s["handoff"]["text"]
+    assert "Это идет само" in s["handoff"]["text"] and "ech-content" not in s["handoff"]["text"]
     # явная отметка ymyl необязательна и хода работы не меняет
     view = boss.get("/api/admin/clients/%s/strategy-topics" % cid).json()
     for t in view["plan_topics"]:

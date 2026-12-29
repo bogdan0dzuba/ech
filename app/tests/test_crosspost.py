@@ -388,6 +388,10 @@ def test_declined_channel_and_removed_file_give_no_announcement(db):
     db.commit()
     w.run(times=3)
     assert w.tg_row(declined) is None and w.tg_row(removed) is None
+    c.files_returned(db, w.cid, {"snyataya"}, w.clock())  # файл вернули: анонс уходит (Issue #707)
+    db.commit()
+    w.run()
+    assert w.tg_row(declined) is None and w.tg_row(removed) is not None
 
 
 def test_declined_channel_stays_declined_after_import_drops_the_text(db):
@@ -684,6 +688,9 @@ def test_announcement_of_manual_article_after_restore_goes_to_human(db, restored
         restore_guard.hold(db, w.clock(), window_from=T0)
         db.commit()
         w.run()
+        # взятая на ручную публикацию строка ждет ответа человека (Issue #426)
+        attention.decide(db, w.cid, pub(db, aid).id, "not_published", user_id=user, role="admin", now=w.clock(),
+                         confirmed=True)
         release(db, w.clock(), user)
         db.commit()
     w.clock.advance(hours=1)

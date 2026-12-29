@@ -5,6 +5,7 @@ import { ApiRequestError, type WordPressAccess as Access } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { WORDPRESS_SILENT, wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
 import { isConnectionChanged } from "../expectedSite";
+import { noteError } from "../lastError";
 import { decides, isOwner, isTeam } from "../roles";
 import { ConfirmOff } from "../ui/ConfirmOff";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
@@ -132,6 +133,7 @@ export function WordPressAccess({ onChange, said }: { onChange?: () => void; sai
     const code = params.get("wordpress");
     if (code === null) return;
     const r = wordpressReturnText(code);
+    if (!r.ok) noteError(code);
     setReturned(r);
     if (MANUAL_ONLY.has(code)) setFormOpen(true);
     kept.current = { returned: r, formOpen: MANUAL_ONLY.has(code) }; // экран может переставить блок в этом же обновлении

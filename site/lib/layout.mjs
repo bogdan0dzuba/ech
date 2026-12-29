@@ -1,5 +1,6 @@
 import { SITE } from '../config.mjs';
 import { esc, html, raw } from './html.mjs';
+import { industriesMenu } from './industries.mjs';
 
 const NAV = [
   { href: '/#platforma', label: 'Платформа' },
@@ -9,21 +10,6 @@ const NAV = [
   { href: '/blog/', label: 'Блог' },
   { href: '/obnovleniya/', label: 'Обновления' },
 ];
-
-// Меню «Отрасли» в шапке (как у AthenaHQ). Страниц отраслей пока нет: пункты без ссылок, это план разделов.
-const INDUSTRIES = [
-  ['Производство и B2B', ['Оборудование', 'Промышленные услуги', 'Оптовые поставки', 'Логистика']],
-  ['Дом и стройка', ['Ремонт и строительство', 'Мебель и кухни на заказ', 'Окна и двери', 'Инженерные системы']],
-  ['Услуги', ['Юристы и бухгалтерия', 'Медицина и клиники', 'Обучение', 'Услуги для бизнеса']],
-  ['Торговля и город', ['Интернет-магазины', 'Авто и сервис', 'Рестораны и салоны', 'Несколько филиалов']],
-];
-
-function industriesMenu() {
-  const cols = INDUSTRIES.map(([h, items]) => html`<div class="mega-col"><p class="mega-h">${h}</p><ul>${items.map((x) => html`<li>${x}</li>`)}</ul></div>`);
-  return html`<details class="nav-dd"><summary>Отрасли</summary><div class="mega"><div class="mega-grid">${cols}</div>
-<div class="mega-card"><p class="mega-k">Бесплатный аудит</p><p>Покажем, что мешает вашему сайту попасть в ответы поиска и нейросетей.</p><a class="btn btn-accent btn-small" href="/#audit">Получить аудит</a></div>
-<p class="mega-foot">Страницы по отраслям готовим. Медицина, право и финансы только с проверкой специалистом с вашей стороны.</p></div></details>`;
-}
 
 export function abs(path) {
   return SITE.url + path;
@@ -90,8 +76,8 @@ export function breadcrumbLd(items) {
 }
 
 // page: { path, title, description, body (Raw), ld: [] , ogType, noindex, breadcrumbs }
-// footer: текстовые страницы (site/pages) со ссылкой в подвале
-export function layout(page, { footer = [] } = {}) {
+// footer: текстовые страницы (site/pages) со ссылкой в подвале; industries: страницы отраслей, пункты меню «Отрасли»
+export function layout(page, { footer = [], industries = [] } = {}) {
   const canonical = abs(page.path);
   const noindex = page.noindex || !SITE.indexable;
   const graph = [organizationLd(), websiteLd(), ...(page.ld || [])];
@@ -134,7 +120,7 @@ ${metrikaNoscript()}
 <a class="skip" href="#main">К содержанию</a>
 <header class="top"><div class="wrap"><div class="bar">
 <a class="logo" href="/" aria-label="Echo AI, на главную"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2146e0"/><g transform="translate(4.6 3.4) scale(1.05)" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><circle cx="5" cy="12" r="2.6" fill="#fff" stroke="none"/><path d="M10 6.5a8 8 0 0 1 0 11"/><path d="M15 3.5a12.5 12.5 0 0 1 0 17" opacity=".6"/></g></svg><span>Echo AI</span></a>
-<nav class="nav" aria-label="Основное">${navLinks[0]}${industriesMenu()}${navLinks.slice(1).join('')}</nav>
+<nav class="nav" aria-label="Основное">${navLinks[0]}${industriesMenu(industries)}${navLinks.slice(1).join('')}</nav>
 <div class="bar-cta"><a class="link-quiet" href="/kabinet/">Войти</a><a class="btn btn-accent btn-small" href="/#audit">Бесплатный аудит</a></div>
 </div></div></header>
 <main id="main">

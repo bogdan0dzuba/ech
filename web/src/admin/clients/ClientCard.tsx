@@ -172,7 +172,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
           <Contacts c={c} onChanged={onChanged} />
           {c.login && c.login.status !== "own" && <div role="region" aria-label="Вход клиента" className="cl-part">
             <h3>Вход клиента</h3>
-            <ClientLogin key={`${id}|${JSON.stringify(c.login)}`} id={id} site={f.name} first={c.login} onChanged={onLogin} />
+            <ClientLogin key={`${id}|${JSON.stringify(c.login)}`} id={id} site={f.name} first={c.login} contact={c.contacts?.email} onChanged={onLogin} />
           </div>}
         </div>
       </Section>
@@ -185,20 +185,20 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
           <ClientActions row={c.row} canRename={c.can_rename_slug} canSupport={!f.opens} canManageService={canSetPlan(me)} onChanged={onChanged} start={/\/format\/?$/.test(pathname) ? id + key : null}>
             <Part title="Ход работы">
               <Steps p={c.progress} />
-              <p className="small muted"><StageBadge stage={c.stage} ready={c.ready} /> {STAGE[c.stage].hint}.</p>
+              <p className="small muted"><StageBadge stage={c.stage} ready={c.ready} /> {c.row.site_off ? "Работа стоит: сайт отключен клиентом" : STAGE[c.stage].hint}.</p>
             </Part>
             {/* Две готовности раздельно (решение 926): аналитика не ждет блога, неподключенный блог не прячет проблем аналитики. */}
             {f.site && <Part title="Аналитика и публикация">{states}</Part>}
             <Part title="Что подключено" aside={<UpdatedAt sources={c.sources} />}>
               <ul className="cl-sources">
-                {c.sources.map((s) => <SourceRow key={s.key} s={s} />)}
+                {c.sources.map((s) => <SourceRow key={s.key} s={s} siteOff={Boolean(c.row.site_off)} />)}
                 <li className="cl-source">
                   <div className="cl-source-head">
                     <b>Публикация статей</b>
-                    <PublishBadge state={c.publish?.state ?? null} />
+                    {c.row.site_off ? <Badge plain>Остановлена</Badge> : <PublishBadge state={c.publish?.state ?? null} />}
                   </div>
                   <p className="small muted">
-                    {c.publish === null
+                    {c.row.site_off ? "Стоит вместе с сайтом." : c.publish === null
                       ? "Состояние публикации не прочиталось."
                       : publishFixText(c.publish.fix ?? c.publish.reason) ?? publishLabel(c.publish.state).label}
                   </p>
@@ -314,7 +314,8 @@ function Contacts({ c, onChanged }: { c: AdminClientCard; onChanged: () => void 
         <dd>{o ? (o.name ?? <span className="muted">имя не указано</span>) : <span className="muted">владельца нет</span>}{o?.is_staff ? " (из команды Echo AI)" : ""}{o?.disabled ? ", вход отключен" : ""}</dd>
         <dt>Сайт</dt>
         <dd>{c.site ? <a href={c.site.url} target="_blank" rel="noreferrer noopener">{domainOf(c.site.url) ?? c.site.url}</a> : "не указан"}</dd>
-        <dt>Почта владельца</dt>
+        {/* у владельца из команды пустая почта ни о чем не просит: почта клиента стоит ниже */}
+        {!(o?.is_staff && !o.email && !o.yandex_email) && <><dt>Почта владельца</dt>
         <dd>
           {o?.email ? (
             <span className="row">
@@ -325,7 +326,7 @@ function Contacts({ c, onChanged }: { c: AdminClientCard; onChanged: () => void 
           ) : ownerState === "yandex_only" && o?.yandex_email ? <YandexMail mail={o.yandex_email} copied={copied} copy={copy} /> : (
             <span className="muted">{OWNER_STATE[ownerState].label}</span>
           )}
-        </dd>
+        </dd></>}
         <dt>Активность в кабинете</dt>
         <dd>{activityText(o?.last_activity_at, o?.last_login_at)}</dd>
       </dl>
@@ -404,7 +405,7 @@ function UpdatedAt({ sources }: { sources: AdminClientSource[] }) {
   return <span className="small muted">Данные Яндекса обновлены: {last ? fmtDate(last) : "нет данных"}</span>;
 }
 
-function SourceRow({ s }: { s: AdminClientSource }) {
+function SourceRow({ s, siteOff }: { s: AdminClientSource; siteOff: boolean }) {
   const st = sourceLook(s.key, s.state, s);
   const l = sourceLines(s.key, s.state, s);
   const google = s.key === "gsc" || s.key === "ga4";
@@ -416,7 +417,7 @@ function SourceRow({ s }: { s: AdminClientSource }) {
       </div>
       {l.reason && <p className="small muted">{l.reason}</p>}
       <p className="xs muted">{l.checked}</p>
-      {s.state !== "ok" && <p className="small"><span className="muted">Что делать: </span>{l.advice}</p>}
+      {s.state !== "ok" && !(siteOff && s.state === "off") && <p className="small"><span className="muted">Что делать: </span>{l.advice}</p>}
       {s.parts.length > 0 && (
         <ul className="cl-parts">
           {s.parts.map((p) => (

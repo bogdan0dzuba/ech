@@ -495,8 +495,11 @@ def bot_changed(db: Session, user_id=None) -> int:
 
 def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None) -> bool:
     """Стереть подключение у нас. True, если оно было. Бот остается в канале, пока его не уберет клиент.
-    expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
+    expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто.
+    user_id None: удаление данных клиента (deletion_revoke), владелец не нужен."""
     crosspost.lock_change(db, [client_id], user_id)
+    if user_id is not None:
+        _still_owner(db, client_id, user_id)
     _lock_parents(db, [client_id])
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)

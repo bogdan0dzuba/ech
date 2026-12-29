@@ -31,7 +31,7 @@ describe("«Настройки» управления (Issue #1671)", () => {
   it("владелец: аккаунт и вся система, без того, что стоит в «Финансах»", async () => {
     expect(await show(me("super_admin", []))).toEqual([
       ["Мой аккаунт", "/account"], ["Защита входа", "/admin/security"], ["Уведомления", "/notifications"],
-      ["Ключи и боты", "/admin/ai-keys"], ["Замер нейросетей", "/admin/ai-probe"], ["Журнал действий", "/admin/audit"],
+      ["Состояние движка", "/admin/engine"], ["Ключи и боты", "/admin/ai-keys"], ["Замер нейросетей", "/admin/ai-probe"], ["Журнал действий", "/admin/audit"],
       ["Банк", "/admin/telegram-bot#bank"], ["Регистрация", "/admin/team#registration"],
     ]);
   });

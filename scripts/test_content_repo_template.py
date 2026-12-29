@@ -220,7 +220,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 def steps_of(job_text: str) -> dict:
-    """Шаги работы: имя (или uses: без версии, она в ech по SHA, в шаблоне по метке) -> текст шага."""
+    """Шаги работы: имя (или uses: без версии, SHA может разойтись между обновлениями) -> текст шага."""
     out = {}
     for chunk in re.split(r"\n      - ", job_text)[1:]:
         m = re.search(r"(?m)^(?:name|uses): (.+)$", chunk)

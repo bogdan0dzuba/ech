@@ -47,6 +47,7 @@ from echo_api import (
     alerts,
     article_review,
     crypto,
+    job_health,
     lead_goals,
     search_updates,
     service_hold,
@@ -1070,7 +1071,10 @@ def safe_run(factory, notify=alerts.send, alert_errors: bool = False, deadline: 
     """Запуск, который не падает: сбой сборки не должен останавливать сводки Telegram (notify run) и проверку
     подключений (token_health). Любое исключение превращается в счетчик error, класс в журнал."""
     try:
-        return run(factory, notify, alert_errors, deadline)
+        counts = run(factory, notify, alert_errors, deadline)
+        if counts["queue_error"]:  # здесь, а не в прогоне сводок: сборку запускает и token_health
+            job_health.lost("queue_error")
+        return counts
     except Exception as e:  # noqa: BLE001 - база недоступна и т. п.
         log.error("недельный отчет: запуск не удался (%s)", type(e).__name__)
         return Counter({"error": 1})

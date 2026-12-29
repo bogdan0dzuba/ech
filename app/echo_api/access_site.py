@@ -356,7 +356,7 @@ def blog_offer(db: Session, client_id) -> str | None:
     return None if blog.verified_elsewhere(db, host, client_id) else host
 
 
-def begin_blog(db: Session, client: Client, user_id, host: str) -> bool:
+def begin_blog(db: Session, client: Client, user_id, host: str, allow_counter: bool = False) -> bool:
     """Завести блог, который показали у кнопки: ответ «на поддомене» и сам блог одной записью, как `PUT /api/blog`.
     Без commit. False: предложение уже другое или имя занято, ничего не записано, ссылке это не мешает."""
     site = db.scalar(select(Site).where(Site.client_id == client.id).with_for_update()
@@ -365,7 +365,8 @@ def begin_blog(db: Session, client: Client, user_id, host: str) -> bool:
         return False
     try:
         with db.begin_nested():
-            blog.save(db, client, site, user_id, host=host, description="", metrika_id=None, indexable=True)
+            blog.save(db, client, site, user_id, host=host, description="", metrika_id=None, indexable=True,
+                      allow_counter=allow_counter)
             site.blog_place, site.blog_url, site.updated_at = "subdomain", None, blog.now()
     except (blog.BlogError, IntegrityError):
         return False

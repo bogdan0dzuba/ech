@@ -53,7 +53,9 @@ describe("отключение сайта владельцем", () => {
     show([owner, ownerOff], { turnSiteOff });
     await userEvent.click(await screen.findByRole("button", { name: "Отключить сайт" }));
     expect(turnSiteOff).not.toHaveBeenCalled();
-    expect(screen.getByText(/Отключить https:\/\/ventprom.example\?/)).toBeTruthy();
+    const ask = screen.getByText(/Отключить https:\/\/ventprom.example\?/).textContent;
+    // Issue #921: человек до нажатия знает и о том, что останавливается кроме статей и чисел
+    for (const stops of ["вручную", "правки сайта", "замеры в нейросетях", "репозиторий и соцсети"]) expect(ask).toContain(stops);
     await userEvent.click(screen.getByRole("button", { name: "Да, отключить сайт" }));
     expect(turnSiteOff).toHaveBeenCalledTimes(1);
     expect(await screen.findByRole("heading", { name: "Сайт отключен" })).toBeTruthy();

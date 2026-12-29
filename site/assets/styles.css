@@ -38,6 +38,7 @@ backdrop-filter:blur(30px) saturate(180%);-webkit-backdrop-filter:blur(30px) sat
 .mega .btn,.mega .btn:hover{color:#fff}
 .mega-h{font-family:var(--display);font-weight:700;font-size:17px;color:var(--fg);margin:0 0 12px}
 .mega-col ul{list-style:none;padding:0;margin:0;display:grid;gap:10px}.mega-col li{color:var(--muted);font-size:15px}
+.nav .mega-col a{color:var(--fg);text-decoration:none;white-space:normal}.mega-col a:hover{color:var(--accent)}
 .mega-card{background:rgba(255,255,255,.85);padding:28px;display:flex;flex-direction:column;gap:10px;align-items:flex-start}
 .mega-card p{color:var(--muted);font-size:14.5px;margin:0}.mega-k{font-family:var(--display);font-weight:700;color:var(--fg)!important;font-size:17px!important}
 .mega-foot{grid-column:1/-1;margin:0;padding:14px 28px;border-top:1px solid rgba(16,20,30,.06);font-size:13px;color:var(--faint)}
@@ -359,6 +360,8 @@ th{background:var(--alt);font-weight:600}tr:last-child td{border-bottom:0}.num{f
 .prose{padding-top:40px;padding-bottom:72px;max-width:780px}.prose h1{margin-bottom:12px;font-size:clamp(27px,4.6vw,46px)}.prose h2{margin-top:36px;font-size:clamp(22px,3vw,30px)}.prose h3{margin-top:22px}
 .prose img{max-width:100%;height:auto}.prose blockquote{margin:16px 0;padding:4px 16px;border-left:3px solid var(--accent);color:var(--muted)}
 .prose code{background:var(--alt);padding:1px 5px;border-radius:4px;font-size:.92em;overflow-wrap:anywhere}.prose pre{background:var(--alt);padding:14px;border-radius:var(--r);overflow-x:auto}
+.ind-list{list-style:none;padding:0;margin:20px 0;display:grid;gap:14px}.ind-list li{border:1px solid var(--line);border-radius:var(--r-lg);padding:18px 20px;margin:0}.ind-list a{display:block;font-weight:650;font-size:18px;margin-bottom:4px}.ind-list span{color:var(--muted);font-size:15px}
+.ind-cta h2{margin-top:0}
 .crumbs{font-size:14px;color:var(--muted);margin-bottom:14px}hr{border:0;border-top:1px solid var(--line);margin:32px 0 16px}
 
 /* Соцсети и отклик */

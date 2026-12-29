@@ -742,7 +742,124 @@ class Thread(Base):
             res, _, _ = self.run_gen([ok()])
         self.assertTrue(any("не проверяли: Google с 01.10.2026" in n for n in res["notes"]))
 
+    # --- свои страницы и источники (Issue #1880, #1881) ---
+    def pages(self, *rows, head=""):
+        (self.cdir / "site-pages.tsv").write_text(head + "# url\ttitle\th1\n" + "\n".join(rows) + "\n", encoding="utf-8")
+
+    def links(self, brief=BRIEF, **card):
+        topic = ga.load_plan(self.cdir)[0][0]
+        for k, v in card.items():
+            setattr(topic, k, v)
+        return [u.split("example")[1] for u, _ in ga.link_pages(self.cdir, topic, brief, self.cfg())]
+
+    def test_link_pages_near_the_query_then_services_without_service_pages(self):
+        blog = [f"https://k.example/blog/{i}/\tСтатья {i}\tСтатья {i}" for i in range(30)]
+        self.pages(*blog, "https://k.example/politika/\tПолитика\tП", "https://k.example/kabinet/\tКабинет\tК",
+                   "https://k.example/blog/razmery/\tРазмеры кухни\tКухня: размеры", "https://k.example/dostavka/\tДоставка\tДоставка",
+                   "https://k.example/kuhni/\tКухни\tКухни на заказ", "https://k.example/\tГлавная\tГлавная", "javascript:alert(1)\tх\tх")
+        brief = "## Услуги и товары\n\nКухни.\n\n## Цены\n\nДоставка\n"
+        self.assertEqual(self.links(brief), ["/blog/razmery/", "/kuhni/", "/", "/dostavka/"])
+        self.assertNotIn("/blog/razmery/", self.links(brief, decision="обновление razmery"))
+        self.pages("https://k.example/\tГ\tГ", "https://k.example/kuhni/\tК\tК", head=ca.LINKS_HOME_MARK + "\n")
+        self.assertEqual(self.links(brief), ["/"])
+
+    def test_link_list_is_short_and_titles_are_cleaned(self):
+        self.pages(*[f"https://k.example/s{i}/\tКухня размеры <b>{'я' * 300}\t" for i in range(100)])
+        topic = ga.load_plan(self.cdir)[0][0]
+        found = ga.link_pages(self.cdir, topic, BRIEF, self.cfg())
+        self.assertEqual(len(found), ga.LINKS_NEAR + ga.LINKS_MAIN)
+        self.assertTrue(all(len(n) <= 100 and "<" not in n for _, n in found))
+
+    def test_writer_links_and_next_step(self):
+        topic, cfg = ga.load_plan(self.cdir)[0][0], self.cfg()
+        self.assertNotIn("следующий шаг", ga.messages_for("б", topic, cfg, TODAY)[1]["content"])
+        pages = [("https://k.example/", "Главная")]
+        plain = ga.messages_for("б", topic, cfg, TODAY, pages=pages)[1]["content"]
+        self.assertIn("- https://k.example/ | Главная", plain)
+        self.assertIn("названо в разделе брифа «Цель»", plain)
+        brief = "domain: k.example\n\n## Цель\n\nЗаявки: https://evil.example/ и https://k.example/#zamer.\n\n## Тон\n\nhttps://k.example/net\n"
+        self.assertIn("со ссылкой на страницу https://k.example/#zamer:", ga.messages_for(brief, topic, cfg, TODAY, pages=pages)[1]["content"])
+
+    def test_next_step_page_only_from_own_site(self):
+        goal = "\n## Цель\n\nhttps://None/ https://zapis.k.example/forma\n"
+        self.assertEqual(ga.goal_page("domain: k.example\n" + goal), "https://zapis.k.example/forma")
+        self.assertEqual(ga.goal_page("domain: www.k.example\n\n## Цель\n\nhttp://k.example/z\n"), "http://k.example/z")
+        self.assertIsNone(ga.goal_page(goal))  # свой домен неизвестен
+        self.assertIsNone(ga.goal_page("domain: k.example\n"))
+
+    def test_link_trial_keeps_the_next_step_on_the_main_page(self):
+        home = [("https://k.example/", "Главная")]
+        self.assertNotIn("/uslugi", ga.links_task(home, "https://k.example/uslugi/"))
+        self.assertIn("https://k.example/#zamer", ga.links_task(home, "https://k.example/#zamer"))
+        self.assertIn("страницу https://k.example/uslugi/", ga.links_task(home + [("https://k.example/a", "А")], "https://k.example/uslugi/"))
+
+    def test_next_step_address_without_punctuation(self):
+        for text in ("через форму «https://k.example/z»", "https://k.example/z!", "https://k.example/z: пишите", "**https://k.example/z**",
+                     "https://k.example/z…", "„https://k.example/z“", "https://k.example/z?"):
+            self.assertEqual(ga.goal_page(f"domain: k.example\n\n## Цель\n\n{text}\n"), "https://k.example/z", text)
+
+    def test_link_trial_without_main_page_in_list(self):
+        self.pages("https://k.example/kuhni/\tК\tК", head=ca.LINKS_HOME_MARK + "\n")
+        topic = ga.load_plan(self.cdir)[0][0]
+        found = ga.link_pages(self.cdir, topic, BRIEF, self.cfg())
+        self.assertEqual(found, [("https://k.example/", "Главная")])
+        self.assertIn("только на главную, в разделе «Источники» тоже", ga.links_task(found, None))
+        self.assertNotIn("«Источники» тоже", ga.links_task(found + [("https://k.example/a", "А")], None))
+
+    def test_cyrillic_domain_next_step_page_and_main_page(self):
+        for domain in ("окна.рф", "xn--80atjc.xn--p1ai"):
+            for url in ("https://окна.рф/z", "https://zapis.xn--80atjc.xn--p1ai/z"):
+                self.assertEqual(ga.goal_page(f"domain: {domain}\n\n## Цель\n\n{url}\n"), url, domain)
+            self.assertIsNone(ga.goal_page(f"domain: {domain}\n\n## Цель\n\nhttps://дома.рф/z\n"))
+        # первая строка списка это блог на поддомене: главная строится от домена брифа, а не от нее
+        self.pages("https://blog.k.example/post/\tП\tП", head=ca.LINKS_HOME_MARK + "\n")
+        topic = ga.load_plan(self.cdir)[0][0]
+        for domain, home in (("k.example", "https://k.example/"), ("окна.рф", "https://xn--80atjc.xn--p1ai/")):
+            found = ga.link_pages(self.cdir, topic, f"domain: {domain}\n", self.cfg())
+            self.assertEqual(found, [(home, "Главная")])
+
+    def test_service_pages_are_whole_words(self):
+        for p in ("politika", "politika-konfidencialnosti/", "privacy-policy", "public-oferta", "polzovatelskoe-soglashenie/", "vhod.html",
+                  "lichnyj-kabinet/", "account/x", "cart", "tag/a", "blog/page/2", "wp-json", "soglasie-na-obrabotku", "privacy_policy", "personal-data", "auth",
+                  "obrabotka-personalnyh-dannyh", "kabinet", "registratsiya", "soglashenie", "политика-конфиденциальности", "корзина",
+                  "ru/lichnyj-kabinet"):
+            self.assertTrue(ga.SERVICE_PAGE.search("/" + p + "/"), p)
+        for p in ("vhodnye-dveri", "soglasovanie-pereplanirovki", "poiskovoe-prodvizhenie", "search-engine-optimization", "accounting-services",
+                  "cartridges", "policlinika", "politicheskie-tehnologii", "kabinet-stomatologa", "author-tours", "registraciya-ooo", "brachnoe-soglashenie",
+                  "soglashenie-ob-uplate-alimentov", "mirovoe-soglashenie", "uslugi/registratsiya", "mebel/kabinet", "soglasie-na-vyezd-rebenka",
+                  "защита-персонала"):
+            self.assertFalse(ga.SERVICE_PAGE.search("/" + p + "/"), p)
+
+    def test_page_name_is_heading_then_title(self):
+        self.pages("https://k.example/a\tИз заголовка\t", "https://k.example/b\tНет\tИз текста")
+        topic = ga.load_plan(self.cdir)[0][0]
+        self.assertEqual([n for _, n in ga.link_pages(self.cdir, topic, BRIEF, self.cfg())], ["Из заголовка", "Из текста"])
+
+    def test_comparison_by_plan_without_words_in_query(self):
+        topic = ga.load_plan(self.cdir)[0][0]
+        topic.intent = "сравнение"
+        self.assertIn("Это сравнение или выбор", ga.messages_for("б", topic, self.cfg(), TODAY, facts=True)[1]["content"])
+
+    def test_only_the_thread_may_use_sources(self):
+        system, plain = (m["content"] for m in self.prepare()["topics"][0]["messages"])
+        self.assertIn("Нет источника, нет утверждения", system)
+        self.assertNotIn("Источников о рынке у тебя нет", system)
+        self.assertNotIn("Это сравнение или выбор", plain)
+        paid = self.prepare(facts=False)["topics"][0]["messages"][0]["content"]
+        self.assertIn("Источников о рынке у тебя нет", paid)
+        self.assertNotIn("Разрешенные источники фактов", paid)
+        self.plan(["k\tкухня угловая или прямая\t" + CARD])
+        self.assertIn("Это сравнение или выбор", self.prepare()["topics"][0]["messages"][1]["content"])
+        self.assertNotIn("Это сравнение или выбор", self.prepare(facts=False)["topics"][0]["messages"][1]["content"])
+
     # --- prepare ---
+    def test_segment_is_written_to_the_card(self):
+        plan = "kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD
+        for row, want in ((plan, None), (plan + "\t\tгостиницы", "гостиницы")):
+            self.plan([row])
+            meta, _ = ca.parse_front_matter(ga.render(ga.load_plan(self.cdir)[0][0], "Т", "О", "x\n", TODAY, "a" * 12))
+            self.assertEqual(meta.get("segment"), want)
+
     def test_prepare_calls_no_model_no_network_no_key(self):
         with mock.patch.dict("os.environ", {"AI_KEY": ""}), \
                 mock.patch.object(ga, "Router", side_effect=AssertionError("Router")), \
@@ -755,8 +872,11 @@ class Thread(Base):
         self.assertEqual(task["brief_sha"], hashlib.sha256(BRIEF.encode()).hexdigest()[:12])
 
     def test_prepare_task_text_is_the_paid_path_text(self):
-        """Задание треда совпадает с запросом платного пути слово в слово: два пути не расходятся."""
-        task = self.prepare()
+        """Задание треда совпадает с запросом платного пути слово в слово: два пути не расходятся. Одно отличие: модели
+        без сети источники не положены, она бы их придумала."""
+        self.pages("https://k.example/uslugi/\tКухни\tКухни")
+        task = self.prepare(facts=False)
+        self.assertIn("https://k.example/uslugi/ | Кухни", task["topics"][0]["messages"][1]["content"])
         res, router, calls = self.run_gen([ok()])
         sent = calls[-1][2]["messages"]
         self.assertEqual(task["topics"][0]["messages"], sent)
@@ -816,6 +936,13 @@ class Thread(Base):
         self.assertEqual((self.repo / r["files"][0]).read_bytes(), paid)
         self.assertEqual(r["articles"][0]["date"], "2026-12-22")
         self.assertEqual([f for f in r["findings"] if f["level"] == "error"], [])
+
+    def test_ingest_keeps_the_segment(self):
+        self.plan(["kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD + "\t\tгостиницы"])
+        self.prepare()
+        self.answer()
+        meta, _ = ca.parse_front_matter((self.repo / self.ingest()["files"][0]).read_text(encoding="utf-8"))
+        self.assertEqual(meta["segment"], "гостиницы")
 
     def test_ingest_date_and_path_come_from_task(self):
         self.prepare(start=dt.date(2026, 12, 29))
@@ -1212,7 +1339,7 @@ class ExecutorSelection(Base):
         return code, err.getvalue()
 
     def floor(self):
-        return ga.input_token_floor(ga.prepare(self.repo, "c-1a2b3c4d", 1, None)["topics"])
+        return ga.input_token_floor(ga.prepare(self.repo, "c-1a2b3c4d", 1, None, facts=False)["topics"])
 
     def test_router_budget_limits(self):
         b = self.budget()

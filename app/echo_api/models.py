@@ -950,6 +950,9 @@ class CompanyProfileRun(Base):
     pages_read: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     facts_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     extractor_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # причина -> сколько блоков отбросило извлечение (без текста сайта); NULL: запуск не считал (решение 967, п. 13)
+    dropped: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     started_at: Mapped[datetime] = _ts(default=now)
     finished_at: Mapped[datetime | None] = _ts(nullable=True)
 
@@ -2044,6 +2047,8 @@ class Article(Base):
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="in_review")
     brief_sha: Mapped[str] = mapped_column(String(64), default="")
+    # отпечаток цен брифа при приеме статьи (publishing/prices.py, Issue #388); пусто: от цен статья не зависит
+    price_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # коммит main: ech для публичных клиентов, ech-content для внешних (решение 83)
     merge_sha: Mapped[str] = mapped_column(String(40))
@@ -2054,6 +2059,7 @@ class Article(Base):
     withdrawn_at: Mapped[datetime | None] = _ts(nullable=True)
     # description из front matter; пусто = нет данных
     meta_description: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    segment: Mapped[str] = mapped_column(String(60), default="", server_default="")  # отрасль; пусто: обычная статья
     client_comment: Mapped[str | None] = mapped_column(Text, nullable=True)  # комментарий клиента к правкам или отказу
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
@@ -2113,6 +2119,8 @@ class ArticleVariant(Base):
     format: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # обложка поста «предмет: слова», картинку рисует сервер (publishing/covers.py, миграция 0162)
     cover: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # отпечаток цен брифа при приеме поста, как у статьи (миграция 0170); у собранного сервером пусто: цен в нем нет
+    price_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)

@@ -96,7 +96,10 @@ export function DeletionRequests({ onLoaded }: { onLoaded?: (data: AdminDeletion
                 const st = DELETION_STATUS[d.status];
                 return (
                   <tr key={d.id}>
-                    <td className="card-title" data-label="Клиент">{d.client_name ?? "клиента уже нет"}</td>
+                    <td className="card-title" data-label="Клиент">
+                      {d.client_name ?? "клиента уже нет"}
+                      {d.number && <div className="xs muted nowrap">Заявка {d.number}</div>}
+                    </td>
                     <td className="nowrap" data-label="Подана">{fmtDate(d.created_at)}</td>
                     <td className="nowrap" data-label="Срок ответа">
                       {fmtDate(d.due_on)} {d.overdue && <Badge tone="crit">Просрочено</Badge>}

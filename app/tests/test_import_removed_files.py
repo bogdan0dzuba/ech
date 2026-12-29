@@ -10,7 +10,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import func, select, update
-from test_publisher import Alerts, FakeChannel, FakeClock, Platform, Source, approve, make_client, publisher
+from test_publisher import Alerts, FakeChannel, FakeClock, Platform, Source, approve, imp, make_client, publisher
 from test_publishing_import import MERGE, NOW, art, card, export_brief, run_import, write, write_variant
 
 from echo_api.database import session_factory
@@ -166,9 +166,19 @@ def test_published_article_file_removed_resets_unstarted_variant_each_time(db, c
     assert statuses(run_import(tmp_path)) == [("-", "refused", "file_removed_article_published", "kak-vybrat")]
     assert db.scalar(select(ArticleVariant.approved_sha256).execution_options(populate_existing=True)) is None
     assert statuses(run_import(tmp_path)) == []  # сказано один раз
-    approve_tg()  # клиент согласовал анонс снова: импорт снова снимает и снова зовет человека
+    # пока файла нет, анонс снятой темы не согласовать (Issue #707)
+    assert not c.approve_variant(db, cid, a.id, "tg", vsha, user_id=None, role="client", now=LATER)
+    db.commit()
+    # согласие, попавшее в базу другим путем, импорт снова снимает и снова зовет человека
+    db.execute(update(ArticleVariant).values(approved_sha256=vsha))
+    db.commit()
     assert statuses(run_import(tmp_path)) == [("-", "refused", "file_removed_article_published", "kak-vybrat")]
     assert db.scalar(select(ArticleVariant.approved_sha256).execution_options(populate_existing=True)) is None
+    # файл вернули: анонс снова можно согласовать
+    p = write(tmp_path, date="2026-12-01", channels="site, tg")
+    write_variant(p)
+    assert statuses(run_import(tmp_path)) == [("2026-12/01-kak-vybrat.md", "unchanged", "", "kak-vybrat")]
+    approve_tg()
 
 
 def test_renamed_published_file_same_bytes_is_not_a_new_article(db, cid, tmp_path):
@@ -193,6 +203,53 @@ def test_renamed_published_by_slug_field_calls_human(db, cid, tmp_path):
     write(tmp_path, date="2026-12-01", slug="kak-vybrat-kuhnyu")
     got = {r.slug: (r.status, r.reason) for r in run_import(tmp_path)}
     assert got == {"kak-vybrat-kuhnyu": ("created", ""), "kak-vybrat": ("refused", "file_removed_article_published")}
+
+
+def test_returned_file_makes_the_next_rename_call_human_again(db, cid, tmp_path):
+    """Issue #707: удалили, вернули, потом переименовали сменой slug. Возврат молчит, переименование дает отказ."""
+    p = write(tmp_path, date="2026-12-01")
+    write(tmp_path, name="02-drugaya-tema.md", date="2026-12-01", title="Другая тема про кухни: расчет и таблица")
+    run_import(tmp_path)
+    approve(db, cid, art(db).id)
+    assert publish(db).calls == 1
+    said = ("-", "refused", "file_removed_article_published", "kak-vybrat")
+
+    def events():
+        return [a for a in db.scalars(select(AuditLog.action).where(AuditLog.object_id == str(art(db).id))
+                                      .order_by(AuditLog.id)) if "_file_" in a]
+
+    p.unlink()
+    assert said in statuses(run_import(tmp_path))
+    write(tmp_path, date="2026-12-01")
+    run_import(tmp_path, dry_run=True)
+    assert events() == ["article_file_removed_published"]  # проба журнал не меняет
+    for _ in range(2):
+        assert all(r.status == "unchanged" for r in run_import(tmp_path))
+        assert events() == ["article_file_removed_published", "article_file_returned"]
+    write(tmp_path, date="2026-12-01", slug="kak-vybrat-kuhnyu")
+    assert said in statuses(run_import(tmp_path))
+    assert said not in statuses(run_import(tmp_path))
+    assert events() == ["article_file_removed_published", "article_file_returned", "article_file_removed_published"]
+
+
+def test_file_is_gone_until_returned_whatever_else_happens(db, cid, tmp_path):
+    """Возвратом считается только возврат файла, а не любое следующее событие статьи."""
+    first, second = imp(db, cid).article_id, imp(db, cid, slug="drugaya").article_id
+    c.audit(db, cid, c.PUBLISHED_FILE_REMOVED, role="system", object_id=first, now=NOW)
+    c.audit(db, cid, "article_approved", role="client", object_id=first, now=NOW)
+    db.commit()
+    assert c.is_file_gone(db, cid, first) and not c.is_file_gone(db, cid, second)
+
+
+def test_returned_file_is_noted_only_for_its_own_client(db, cid, tmp_path):
+    other = make_client(db, slug="sosed", site="https://sosed.ru")
+    for client_id in (cid, other):
+        a = imp(db, client_id)
+        c.audit(db, client_id, c.PUBLISHED_FILE_REMOVED, role="system", object_id=a.article_id, now=NOW)
+    db.commit()
+    c.files_returned(db, cid, {"kak-vybrat"}, NOW)
+    db.commit()
+    assert db.scalars(select(AuditLog.client_id).where(AuditLog.action == c.FILE_RETURNED)).all() == [cid]
 
 
 def test_public_client_lists_match():

@@ -33,6 +33,7 @@ import { demoOldPostsApi } from "./mockOldPosts";
 import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
+import { demoWebmasterDetails } from "./mockWebmasterDetails";
 import { demoPostResults } from "./mockPostResults";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
@@ -185,6 +186,7 @@ import {
   type AuditPage,
   type AuditQuery,
   type AdminClient,
+  type ManualMark,
   type TestTag,
   type AdminClientCard,
   type AdminClientStall,
@@ -232,14 +234,16 @@ const demoRepoSuggestion = (): AdminRepoFormatSuggestion => ({
 });
 const demoFormats = (): AdminAttention["formats"] =>
   demoRepoAccess.status === "no_format" ? [{ client_id: "c2", client_name: "Кухни на заказ (демо)", site_url: "https://kitchens.example", reasons: ["unfilled_keys", "no_deploy_workflow"], has_format: true, since: "2026-12-15T10:00:00Z" }] : [];
+let demoHelpNumber = 17;
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] as const;
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] } },
-  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: null, delete_near: false, hold: null },
+  { id: "d1", number: "3f9a1c27", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] } },
+  { id: "d2", number: "b04e7d15", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: null, delete_near: false, hold: null },
 ];
 // «Ждет решения» (Issue #621): вымышленные клиенты, действия только в памяти страницы.
+let demoManualMarks: ManualMark[] = [{ id: "mm1", title: "Как выбрать кухню: таблица размеров", channel: "site", url: "https://example.ru/kak-vybrat-kuhnyu/", published_at: "2026-12-24T09:00:00+00:00" }];
 let demoAttentionPubs: AdminAttentionPublication[] = [
   { id: "p1", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a1", article_slug: "kak-vybrat-stoleshnicu", title: "Как выбрать столешницу для кухни: материалы и цены", channel: "site", status: "unknown", reason: "stale_publishing", needs_human: true, maybe_posted: true, attempts: 2, attempt_started_at: "2026-12-14T09:00:00Z", updated_at: "2026-12-14T09:20:00Z", url: "https://github.com/kitchens-example/site/pull/7", actions: ["published", "not_published", "failed", "retry_confirmed"] },
   { id: "p2", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a2", article_slug: "razmery-kuhonnogo-ugolka", title: "Размеры кухонного уголка: таблица по метражу", channel: "tg", status: "failed", reason: "telegram: пост не принят к отправке: чат не найден", needs_human: true, maybe_posted: false, attempts: 3, attempt_started_at: null, updated_at: "2026-12-15T11:00:00Z", url: null, actions: ["retry", "failed"] },
@@ -2674,6 +2678,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       return demoDeletionState();
     },
+    async sendHelp(): Promise<{ number: number }> {
+      need();
+      await delay(200);
+      if (state.scenario === "failing") throw new ApiRequestError("help_unavailable", 503);
+      return { number: ++demoHelpNumber };
+    },
     async requestDeletion(confirm: string): Promise<DeletionState> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
@@ -2741,6 +2751,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (p.actions.includes("retry_confirmed") && !confirmed) throw new ApiRequestError("confirm_required", 400);
       demoAttentionPubs = demoAttentionPubs.filter((x) => x.id !== publicationId);
       return { status: "queued" };
+    },
+    async listManualMarks() {
+      await delay(120);
+      return demoManualMarks;
+    },
+    async undoManualMark(_clientId: string, publicationId: string, reason: string) {
+      needFresh();
+      await delay(120);
+      if (!reason.trim()) throw new ApiRequestError("reason_required", 400);
+      if (!demoManualMarks.some((m) => m.id === publicationId)) throw new ApiRequestError("not_marked", 409);
+      demoManualMarks = demoManualMarks.filter((m) => m.id !== publicationId);
+      return { sent_channels: ["tg" as const] };
     },
     async downloadRevisions(clientId: string): Promise<Blob> {
       needFresh();
@@ -2985,6 +3007,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         if (v !== null && !/^\d{1,20}$/.test(v)) throw new ApiRequestError("bad_property", 422);
         // как сервер: ресурс чужого сайта и ресурс, которого нет на доступе клиента, не сохраняются (resource_mismatch, Issue #494, #704)
         if (v !== null && v !== site.ga4_property_id && !["123456789", "555000222"].includes(v)) throw new ApiRequestError("resource_mismatch", 422);
+        if (v === null || v !== site.ga4_property_id) site.ga4_declined = v === null; // как сервер (#1046)
         site.ga4_property_id = v;
       }
       state.site = site;
@@ -3289,6 +3312,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     clientPageEdit: () => clientPages,
     ...demoPageMergeApi(() => repoAccess.status === "active"),
     clientPageMerge: () => clientMerge,
+    getClientWebmasterDetails: async (clientId) => demoWebmasterDetails(clientId),
     async getAiResults(): Promise<AiResults> {
       need();
       await delay(120);
@@ -5435,6 +5459,34 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       demoThreadsApp = { ...demoThreadsApp, configured: false, app_id: null, updated_at: null };
       return { ...demoThreadsApp };
+    },
+    async getEngineState() {
+      needSuper();
+      await delay(150);
+      return {
+        generated_at: new Date().toISOString(),
+        clients: { total: 13, deleted: 1, failed: 0 },
+        connections: {
+          yandex: { active: 6, needs_action: 1, revoked: 2, none: 4 },
+          google: { active: 5, needs_action: 0, revoked: 0, none: 8 },
+        },
+        site: { connected: 5, action_required: 3, developer_pending: 1, error: 1, no_site: 3 },
+        channels: { tg: 2, vk: 1, threads: 0 },
+        channels_broken: 0,
+        sources: {
+          goals: { ok: 4, no_data: 4, not_connected: 5 },
+          indexing: { ok: 5, error: 1, no_data: 2, not_connected: 5 },
+          google_search: { ok: 4, no_data: 1, not_connected: 8 },
+          google_traffic: { ok: 2, not_connected: 11 },
+          speed: { ok: 8, no_data: 2, not_connected: 3 },
+        },
+        publications: { statuses: { published: 19, pending: 48 }, publisher: "on" as const, restore_check: 0, alerts_overdue: 0 },
+        attention: { unknown: 0, unknown_needs_human: 0, failed: 1, awaiting_needs_human: 0, revision_requested: 2, rejected: 0 },
+        jobs: {
+          total: 20, known: 20, last_run_at: new Date().toISOString(), silent: [],
+          failing: [{ title: "Операции банка в «Финансах»", errors: 4, overdue: true, last_ok_at: new Date(Date.now() - 8 * 3600_000).toISOString() }],
+        },
+      };
     },
     async getVkKey() {
       needAdmin();

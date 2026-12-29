@@ -8,7 +8,8 @@
 России; находки ПДн отсекает attention.revisions_text, но отсутствие находки не доказывает отсутствие ПДн; журнала
 копий brief_export у выгрузки нет, отличие записано в решении 150). Решения меняют
 очередь публикатора клиента. Журнал клиента: publication_resolved и publication_retry (пишет content); журнал платформы:
-publication.decision, publication.retry, publication.revisions_export, без адресов и текстов. Ответы не кэшируются.
+publication.decision, publication.retry, publication.undo_published,
+publication.revisions_export, без адресов и текстов. Ответы не кэшируются.
 """
 import uuid
 
@@ -21,12 +22,13 @@ from sqlalchemy.orm import Session
 from echo_api import access, client_stall, format_requests, site_blog
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
-from echo_api.models import Client, now
-from echo_api.publishing import attention
+from echo_api.models import Article, Client, Publication, now
+from echo_api.publishing import attention, content
 from echo_api.route_tools import NO_STORE, reply
 
 router = APIRouter(prefix="/api/admin/publications", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
+MANUAL_LIMIT = 100
 
 
 def require_clients_fresh(admin: Admin = Depends(require_clients)) -> Admin:
@@ -63,6 +65,11 @@ class DecisionIn(BaseModel):
 class RetryIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirmed: StrictBool = False
+
+
+class UndoIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: StrictStr = Field(max_length=500)
 
 
 class FileDecisionIn(BaseModel):
@@ -128,6 +135,38 @@ def retry(client_id: str, publication_id: str, body: RetryIn, admin: Admin = Dep
     access.audit(db, admin.user, "publication.retry", pid, client=str(cid))
     db.commit()
     return reply({"status": status})
+
+
+@router.get("/{client_id}/manual")
+def manual_marks(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Отметки «вышло», которые поставил человек: сотрудник может отменить ошибочную (Issue #426)."""
+    cid = _uuid(client_id)
+    if cid is None or db.get(Client, cid) is None:
+        return reply({"error": "not_found"}, 404)
+    rows = db.execute(
+        select(Publication, Article.title).join(Article, Article.id == Publication.article_id)
+        .where(Publication.client_id == cid, Publication.mode == "manual", Publication.status == "published")
+        .order_by(Publication.published_at.desc(), Publication.id).limit(MANUAL_LIMIT)).all()
+    return reply({"limit": MANUAL_LIMIT, "items": [
+        {"id": str(p.id), "title": title, "channel": p.channel, "url": p.url,
+         "published_at": p.published_at.isoformat() if p.published_at else None} for p, title in rows]})
+
+
+@router.post("/{client_id}/{publication_id}/undo-published")
+def undo_published(client_id: str, publication_id: str, body: UndoIn, admin: Admin = Depends(require_clients_fresh),
+                   db: Session = Depends(get_db)):
+    """Отменить ошибочную отметку «вышло»: материал снова ждет ручной публикации. Причина обязательна."""
+    try:
+        cid, pid = _ids(client_id, publication_id)
+        sent = content.undo_manual_published(db, cid, pid, reason=body.reason, user_id=admin.user.id, now=now())
+    except attention.DecisionError as e:
+        return reply({"error": e.code}, e.status)
+    except content.ManualError as e:
+        db.rollback()
+        return reply({"error": e.code}, {"not_found": 404, "reason_required": 400}.get(e.code, 409))
+    access.audit(db, admin.user, "publication.undo_published", pid, client=str(cid))
+    db.commit()
+    return reply({"status": "pending", "sent_channels": sent})
 
 
 @router.post("/{client_id}/revisions.md")

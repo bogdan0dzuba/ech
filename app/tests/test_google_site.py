@@ -17,7 +17,16 @@ from test_access_link import H as PHONE
 from test_site_setup import EMPTY, SiteWorld, WordPressAdapter, wp_access
 from test_site_setup import make as make_project
 
-from echo_api import access_site, connections, google_routes, google_site, projects, shown_version, site_setup
+from echo_api import (
+    access_site,
+    connections,
+    google_routes,
+    google_site,
+    job_health,
+    projects,
+    shown_version,
+    site_setup,
+)
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
@@ -909,3 +918,29 @@ def test_setup_task_carries_the_google_code(web, staff, goo, db, monkeypatch):
     for change in ({"channel": "wordpress"}, {"need": "plugin"}, {"tag": None, "need": None}):
         seen.update({"tag": "<meta google>", "need": "install_code", "channel": "tilda", **change})
         assert values()["google_tag"] is None
+
+
+@pytest.mark.parametrize("code, counted", [("unavailable", True), ("rate_limited", True), ("forbidden", False)])
+def test_temporary_google_refusal_reaches_job_health(db, world, monkeypatch, code, counted):
+    """Issue #1811: проход кончался «позже», и сбой Google команда не видела."""
+    monkeypatch.setattr(google_site, "passes", job_health.Passes())
+    client, _user = make(db, world)
+    assert google_site.arm(db, client, _user)
+    world.fail["list"] = (ApiError(code), False)
+    google_site.run(client, world)
+    if counted:
+        with pytest.raises(job_health.AllFailed):
+            google_site.passes.take()
+    else:
+        assert google_site.passes.take() == 1
+
+
+def test_client_site_trouble_is_not_a_google_failure(db, world, monkeypatch):
+    """Запись кода на сайт клиента осталась непонятной: проход кончается «позже», но Google не отказывал."""
+    monkeypatch.setattr(google_site, "passes", job_health.Passes())
+    client, user = make(db, world)
+    plugin(db, world, client, user)
+    assert google_site.arm(db, client, user)
+    monkeypatch.setattr(WordPressAdapter, "connect_write", lambda self, have, want: {"values": have})
+    assert google_site.run(client, world) == "later"
+    assert google_site.passes.take() == 0

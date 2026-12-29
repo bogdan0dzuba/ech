@@ -33,12 +33,15 @@ import hashlib
 import html
 import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import tomllib
 import unicodedata
+import urllib.parse
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,6 +51,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTENT = ROOT / "content"
 
 INTENTS = {"обучение", "сравнение", "покупка", "навигация"}
+MAX_SEGMENT = 60  # как у импорта (publishing/importer.py)
 YMYL = {"нет", "медицина", "право", "финансы", "безопасность"}
 # границы ссылки в анонсе: те же, что у публикатора (app/echo_api/publishing/marker.py, LINK_START и LINK_END)
 VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\}\}(?=[.,;:!?)\]»"'”“’…]*(?:\s|$))""")
@@ -59,6 +63,7 @@ CHANNEL_MIN = 200
 # дословно стоящих в статье
 LONG_POST = (1800, 2900)
 LONG_COPY = 0.3
+LINKS_HOME_MARK = "# links=home"  # как app/echo_api/generation_input.LINKS_HOME_MARK (тест test_check_articles сверяет)
 LONG_MARK = "# post_long=tg"  # как app/echo_api/generation_input.LONG_MARK (тест test_social_posts сверяет)
 # граница предложений в заголовке: дальше с большой буквы, и перед ней не сокращение («г. Москва») и не номер пункта
 _SENTENCE_END = re.compile(r"[.!?…][»\"]?\s+(?=[«\"(]*[A-ZА-Я])")
@@ -82,7 +87,7 @@ STATUSES = {"published", "draft"}
 DEFAULTS = {
     "title": {"min": 50, "max": 60},
     "description": {"max": 160},
-    "shingles": {"size": 5, "attention": 0.25, "block": 0.5},
+    "shingles": {"size": 5, "attention": 0.1, "block": 0.25},
     "query": {"similarity_review": 0.6, "geo_extra": [], "commercial_extra": []},
     "spam": {"share": 0.05, "min_count": 5, "headings": 3},
     "sources": {"max_age_days": 180},
@@ -108,7 +113,10 @@ GEO_WORDS = [
 ]
 
 LINK_PHRASES = [
-    r"по данным исследований", r"исследования показывают", r"эксперты считают", r"статистик\w*",
+    r"по данным исследований", r"исследования показывают", r"эксперты считают",
+    # само слово «статистика» в проверенных статьях всегда было отчетом или его названием (Issue #97)
+    r"(?:по|согласно)\s+(?:\w+\s+){0,2}статистике(?!\w)", r"(?:показывает|говорит)\s+статистика(?!\w)", r"статистика\s+неумолима", r"по\s+данным\s+(?:\w+\s+)?статистики(?!\w)",
+    r"статистика\s+(?:\w+\s+)?(?:показывает|говорит|подтверждает|доказывает|свидетельствует)",
     r"согласно исследованиям", r"ученые доказали",
 ]
 # глагольные формы; существительное «заказ», «заказа» не блок, а список проверяющему
@@ -161,6 +169,9 @@ PII_RULES = [
 ]
 
 URL_RE = re.compile(r"https?://[^\s)\]>]+", re.IGNORECASE)
+SERVICE_LINES = 3  # столько строк о чужих сервисах без «Источников» это повод спросить; одно-два названия бывают просто примером
+MAX_NUMBERS = 100  # чисел в одной строке проверяющему: итог шага и комментарий PR не резиновые
+EXAMPLE_HOST = re.compile(r"(?:^|\.)(?:example\.(?:com|org|net)|example|test|invalid)$")  # адреса для примеров (RFC 2606)
 MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]+)[^)]*\)")
 DATE_RE = re.compile(r"\b(\d{2})\.(\d{2})\.(\d{4})\b")
 CHECKED_RE = re.compile(r"проверено\s+(\d{2})\.(\d{2})\.(\d{4})", re.IGNORECASE)
@@ -196,10 +207,34 @@ class Client:
     plan_ymyl: dict = field(default_factory=dict)  # slug темы -> категория из плана, включая значение по умолчанию
     brief_text: str = ""  # только brief*.md (без файлов цен)
     forbidden: list = field(default_factory=list)  # фразы раздела брифа «Запретные слова и обещания»
-    forbidden_unparsed: bool = False
+    forbidden_topics: list = field(default_factory=list)  # «не обещать сроки»: слово можно, обещание нельзя
+    forbidden_manual: list = field(default_factory=list)  # строки раздела, которые сверяет человек
     extra_briefs: list = field(default_factory=list)  # brief*.md, кроме brief-public.md
     prices_files: list = field(default_factory=list)
     long_telegram: bool = False  # посты Telegram забирает Дзен: сервер просит развернутые (LONG_MARK)
+    links_home: bool = False  # на сайте идет проверка ссылок: новые ссылки только на главную (LINKS_HOME_MARK)
+
+    # бриф один на все статьи клиента: разбирается один раз, а не для каждой статьи (Issue #650)
+    @functools.cached_property
+    def brief_money(self) -> set:
+        return money_values(self.brief)
+
+    @functools.cached_property
+    def brief_numbers(self) -> set:
+        return numbers_in(self.brief)
+
+    @functools.cached_property
+    def brief_stems(self) -> str:
+        return _stem_line(self.brief_text)
+
+    @functools.cached_property
+    def brief_topics(self) -> set:
+        """Разделы ymyl, к которым относится тематика клиента."""
+        return ymyl_hits(brief_section(self.brief_text, "Тематика", "Услуги и товары", "Компания"))
+
+    @functools.cached_property
+    def page_keys(self) -> set:
+        return {page_key(u) for u, _, _ in self.site_pages}
 
 
 # ---------- разбор ----------
@@ -248,8 +283,13 @@ def tokens(s: str) -> list:
     return re.findall(r"[a-zа-я0-9]+(?:-[a-zа-я0-9]+)*", norm_text(s))
 
 
+@functools.lru_cache(maxsize=None)
+def _stem(word: str) -> str:
+    return _stemmer.stemWord(word)  # основа зависит только от слова, а слова в статьях клиента повторяются
+
+
 def stems(words) -> list:
-    return _stemmer.stemWords(list(words))
+    return [_stem(w) for w in words]
 
 
 def query_stemset(query: str, cfg: dict) -> frozenset:
@@ -335,6 +375,42 @@ def numbers_in(text: str) -> set:
     return out
 
 
+_ROW_REF = re.compile(r"(?i)(?<!\w)(?:строк|шаг)\w{0,3}\s+\d{1,3}(?:(?:\s*,\s*|\s*-\s*|\s+и\s+|\s+или\s+)\d{1,3}(?![\d%])(?!\s*\w))*")
+
+
+def without_rows(text: str) -> str:
+    """Текст без номеров строк таблиц (первый столбец 1, 2, 3 подряд) и ссылок на них («строки 11 и 12»). Строк столько же.
+    Убираются только сами ячейки: «гарантия 12 лет» рядом с таблицей из 12 строк остается числом."""
+    out, expect, rows = [], 1, False
+    for line in text.split("\n"):
+        m = re.match(r"(\s*\|\s*)(\d{1,3})(?=\s*\|)", line)
+        if m and int(m.group(2)) == expect:
+            line = m.group(1) + line[m.end():]
+            expect, rows = expect + 1, True
+        elif not line.lstrip().startswith("|"):
+            expect = 1
+        out.append(line)
+    text = "\n".join(out)
+    return _ROW_REF.sub(" ", text) if rows else text
+
+
+def number_lines(text: str, wanted: set) -> dict:
+    """{число: первая строка файла, где оно стоит}. Из карточки только title и description: «12» в date искать незачем."""
+    out, card = {}, text.startswith("---")
+    for i, line in enumerate(text.splitlines(), 1):
+        if card and i > 1 and line.strip() == "---":
+            card = False
+        if card and not line.startswith(("title:", "description:")):
+            continue
+        for n in numbers_in(line) & wanted:
+            out.setdefault(n, i)
+    return out
+
+
+def _num_key(n: str):
+    return (1, 0.0, n) if n.startswith("дата:") else (0, float(n), n)
+
+
 def pii_findings(text: str):
     for name, rx in PII_RULES:
         if rx.search(text):
@@ -408,11 +484,19 @@ def word_stems(words) -> list:
 
 def _stem_line(text: str) -> str:
     """Основы слов через пробел с пробелами по краям: поиск фразы по целым словам и любым окончаниям."""
-    return " " + " ".join(word_stems(tokens(flat(text)))) + " "
+    return " " + " ".join(phrase_stems(text)) + " "
+
+
+_NUMBER_SIGN = re.compile(r"№|(?<!\w)n[oо](?=\s*\d)", re.IGNORECASE)  # flat превращает «№» в «No», а «o» бывает и русской
+
+
+def phrase_stems(text: str) -> list:
+    """Основы слов фразы. «%» и «№» это слова: запрет «100% результат» не находит «100 результатов», а «№1» любую единицу."""
+    return word_stems(tokens(_NUMBER_SIGN.sub(" номер ", flat(text)).replace("%", " процент ")))
 
 
 def phrase_in(stem_line: str, phrase: str) -> bool:
-    ps = word_stems(tokens(flat(phrase)))
+    ps = phrase_stems(phrase)
     return bool(ps) and " " + " ".join(ps) + " " in stem_line
 
 
@@ -688,6 +772,8 @@ PROMISE_WORDS = re.compile(
 # только прямо перед ними, в той же части предложения: «если болит спина, приходите: противопоказаний нет» обещание
 _CONTRA_ASK = re.compile(r"(?<!\w)(?:если|когда|при\s+условии|при\s+отсутствии|убедитесь|убедиться|проверьте|проверит\w*)"
                          r"(?!\w)(?:,\s*что)?[^,.;:–—]*$")
+# «место в выдаче гарантировать нельзя», «гарантировать, что сервис назовет компанию, невозможно»: отказ, а не обещание
+_CANNOT = re.compile(r"(?:[^.!?;:,]{0,120}?|\s*,\s*что\s[^.!?;:,]{0,120},\s*)(?<!\w)(?:нельзя|невозможно)(?!\w)")
 _SENT = re.compile(r"(?<=[.!?…])\s+|\n")
 _SOFT_WRAP = re.compile(r"(?<!\n)\n(?!\s*(?:\n|[-*•+|#>]|\d+[.)]\s))")  # перенос строки внутри абзаца это пробел
 MAX_SENT = 1500  # длиннее режется по пробелу: оговорка и отрицание живут в пределах предложения
@@ -789,6 +875,9 @@ def promises(text: str):
             for m in PROMISE_WORDS.finditer(sent):
                 if "противопоказ" in m.group(0) and _CONTRA_ASK.search(sent[:m.start()]):
                     continue
+                refusal = _CANNOT.match(sent, m.end()) if m.group(0) == "гарантировать" else None
+                if refusal:
+                    continue
                 if not cl.negated(m.start()):
                     found.append((None, m.group(0)[:70]))
             for kind, frag in found:
@@ -812,45 +901,138 @@ _BAN_SECTION = re.compile(r"(?ms)^##[ \t]+Запретные слова и об�
 _QUOTED = re.compile(r"[«\"“„]([^«»\"“”„\n]{2,80})[»\"”“]")
 _NOT_LIST = re.compile(
     r"(?i)(?:не\s+(?:писать|использовать|употреблять|говорить|упоминать|называть|пишите|используйте|"
-    r"употребляйте|говорите|упоминайте|называйте|следует\s+писать|надо\s+писать|стоит\s+писать)|запрещено|нельзя(?:\s+(?:писать|"
+    r"употребляйте|говорите|упоминайте|называйте|следует\s+писать|надо\s+писать|стоит\s+писать)|запрещено(?!\s+обещать)|нельзя(?:\s+(?:писать|"
     r"использовать|упоминать))?(?!\s+обещать)|избегать|избегайте)\s*:?\s+([^.\n«»\"“”]{3,120})")
 # «не обещать позиции и трафик»: что именно запрещено, одной фразой (по «и» не режется: «трафик» отдельно запретным словом не стал бы)
-_NOT_PROMISE = re.compile(r"(?i)(?:не|нельзя)\s+(?:обещать|обещайте)\s*:?\s+([^.\n«»\"“”]{3,120})")
-_GENERIC_HEAD = re.compile(r"(?i)^(?:(?:слов|фраз|выражени|термин|формулировк|оборот)\w*\s+)+")
+_NOT_PROMISE = re.compile(r"(?i)(?:не|нельзя|запрещено)\s+(?:обещать|обещайте)\s*:?\s+([^.\n«»\"“”]{3,120})")
+_GENERIC_HEAD = re.compile(r"(?i)^(?:(?:слов|фраз|выражени|термин|формулировк|оборот)\w*(?:\s*:)?\s+)+")
+_BARE_VERB = re.compile(r"(?i)^(?:писать|использовать|употреблять|упоминать|называть|говорить|обещать)$")  # «нельзя писать «дешево»»
 _GENERIC_ONLY = re.compile(r"(?i)^(?:слов|фраз|выражени|термин|формулировк|обещани|оборот)\w*$")
 
 
-def banned_phrases(brief_text: str):
-    """(фразы, есть_раздел_без_разбора): фразы из раздела «Запретные слова и обещания» облачного брифа: в кавычках,
-    после «не обещать», «не писать», «запрещено», пунктами списка до пяти слов. Раздел с текстом, из которого фраз не
-    вышло, возвращается признаком для списка проверяющему."""
-    phrases, present = [], False
-    for sec in _BAN_SECTION.findall(brief_text):
-        body = sec.strip()
-        if not body:
-            continue
-        present = True
-        phrases += [m.group(1).strip() for m in _QUOTED.finditer(body)]
-        for m in _NOT_LIST.finditer(body):
-            seg = m.group(1)  # (обещания без разбиения по «и» ниже)
-            # «обещания позиций и трафика» это одна фраза: по «и» не режется (иначе «трафика» стало бы запретным словом)
-            pieces = [seg] if re.match(r"(?i)\s*обещани", seg) else re.split(r",|;|\bи\b|\bи не\b|\bили\b", seg)
-            for part in pieces:
-                part = _GENERIC_HEAD.sub("", part.strip())  # «слово «лучший»»: родовое слово не запретная фраза
-                part = re.sub(r"(?i)^не\s+", "", part)
-                if len(part) >= 3 and not _GENERIC_ONLY.match(part):
-                    phrases.append(part)
-        for m in _NOT_PROMISE.finditer(body):
-            for part in re.split(r",|;|\bи\s+не\b|\bили\s+не\b", m.group(1)):
-                part = re.sub(r"(?i)^не\s+", "", _GENERIC_HEAD.sub("", part.strip()))
-                if len(part) >= 3 and not _GENERIC_ONLY.match(part):
-                    phrases.append(part)
-        for line in body.splitlines():
-            item = re.sub(r"^\s*(?:[-*•+–]|\d+[.)])\s+", "", line)
-            if item != line and len(item.split()) <= 5 and not re.match(r"(?i)не\s", item) and not _QUOTED.search(item):
-                phrases.append(item.strip(" .;,"))
-    uniq = list(dict.fromkeys(p for p in phrases if p))
-    return uniq, present and not uniq
+# о чем говорит указание, а не что нельзя написать: «не называть цены» и «не обещать сроки» это кнопки анкеты кабинета, а
+# слова «цена» и «срок» есть почти в любой статье. Одиночное слово из списка запретным не считается, если оно не в кавычках и
+# не названо словом («слово цена»)
+_TOPIC_WORDS = frozenset("цена стоимость тариф срок результат позиция трафик рост заявка продажа клиент покупатель "
+                         "конкурент гарантия качество услуга товар компания сайт".split())
+_TOPIC_STEMS = frozenset(stems(_TOPIC_WORDS))
+# «не писать гарантия» запрещает само слово: глагол о словах и начальная форма; «не писать цены» это тема
+_WORD_VERB = re.compile(r"(?i)^(?:не\s+)?(?:писать|пишите|использ\w+|употребл\w+|избега\w+|запрещено)")
+_NOTHING = re.compile(r"(?i)^(?:пока\s+|таких\s+|запретов\s+)*(?:нет|ничего|никаких|никакие|отсутству\w+|не\s+знаю|без\s+ограничений|не\s+указано)"
+                      r"(?:\s+(?:нет|таких|запретов|ограничений))*$")
+# описание запрета, а не запретные слова: «сравнения с конкурентами», «названия других компаний», «цены не называть»
+_ABOUT_BAN = re.compile(r"(?i)^(?:обещани|сравнени|упоминани|названи|превосходн|критик|оценк|конкурент|отзыв|прогноз|совет|диагноз|обеща(?:ть|ем|йте)(?!\w))"
+                        r"|(?<!\w)не\s+\w+(?:ть|йте|ите)(?!\w)|(?<!\w)(?:и|или)(?!\w)")
+# что автору делать, а не что запрещено писать. Прочий глагол это фраза: «вылечить навсегда»
+_ORDER = re.compile(r"(?i)^(?:(?:не|нельзя|запрещено|избега\w+|без|никаких|только|клиент\w*|прос(?:им|ит|ят|ьба|ьбы)|осторожн\w+|аккуратн\w+|"
+                    r"(?:на)?пи(?:сать|шите)|(?:упомина|указыва|использова|называ|обраща|проверя|соблюда|согласо(?:вы)?ва|добавля|дава)(?:ть(?:ся)?|йтесь)|"
+                    r"(?:упомина|указыва|использу|называ|обраща|проверя|соблюда|согласовыва|добавля|дава)йте|говор(?:ить|ите))(?!\w))")
+_NOT_IS = re.compile(r"(?i)^не\s+\w+(?:ет|ит|ют|ят|ут|ат)(?!\w)")  # «не имеет аналогов»: фраза, а не указание
+_ABOUT = re.compile(r"(?i)^(?:про|о|об|обо)\s+")
+_EDGE_AND = re.compile(r"(?i)^(?:и|или)\s+|\s+(?:и|или)$")  # «первое место и «топ»»: союз перед кавычками не часть фразы
+_SECOND = re.compile(r"(?i)^(?:писать|использовать|употреблять|говорить|упоминать|называть|обещать|пишите|используйте|употребляйте|говорите|"
+                     r"упоминайте|называйте|обещайте)(?!\w)")
+_ORDER_STEMS = frozenset(stems(
+    "не нельзя запрещено избегать избегайте и или писать пишите использовать используйте употреблять употребляйте говорить говорите упоминать "
+    "упоминайте называть называйте обещать обещайте следует надо стоит про о об обо слово слова фраза фразу фразы выражение выражения термин "
+    "термины формулировка формулировки оборот обороты".split()))
+_WE_PROMISE = re.compile(r"(?<!\w)(?:гарантиру(?:ем|ю)|обеща(?:ем|ю)|обязу(?:емся|юсь)|да(?:ем|дим)\s+гаранти[юи])(?!\w)")
+
+
+def ban_rules(brief_text: str):
+    """(фразы, темы, строки человеку) из раздела «Запретные слова и обещания» облачного брифа.
+
+    Фразы: в кавычках, после «не писать», «запрещено», отдельной строкой или пунктом списка до пяти слов (кабинет кладет в раздел
+    по строке на ответ, без маркеров): в статье блок. Строка, похожая на описание запрета («сравнения с конкурентами»), это и фраза, и указание человеку. Темы: общее слово из указания («не обещать сроки», «не называть цены»):
+    блок только там, где статья это обещает. Строки человеку: темы и указания, из которых фразы не вышло."""
+    phrases, topics, manual = [], [], []
+    for line in "\n".join(_BAN_SECTION.findall(brief_text)).splitlines():
+        line = re.sub(r"^\s*(?:[-*•+–]|\d+[.)])\s+", "", line).strip()
+        for item in re.split(r"(?<=\w\w[.;!])\s+", line):  # «г. Москва» не граница
+            if not re.search(r"\w", item):
+                continue
+            whole = item.strip(" .;,!")
+            if _NOTHING.match(whole):  # «Нет» в ответе анкеты: запретов нет, а не запрет слова «нет»
+                continue
+            found = [m.group(1).strip() for m in _QUOTED.finditer(item)]
+            soft, plain, loose = [], [], False
+            for m in _NOT_LIST.finditer(item):
+                seg = m.group(1)  # (обещания без разбиения по «и» ниже)
+                # «обещания позиций и трафика» это одна фраза: по «и» не режется (иначе «трафика» стало бы запретным словом)
+                pieces = [seg] if re.match(r"(?i)\s*обещани", seg) else re.split(r",|;|\bи\b|\bи не\b|\bили\b", seg)
+                loose = loose or (pieces == [seg] and bool(re.search(r"\s(?:и|или)\s+\w", seg)))
+                for part in pieces:
+                    word = _GENERIC_HEAD.sub("", part.strip())  # «слово «лучший»»: родовое слово не запретная фраза
+                    about = _ABOUT.sub("", word)  # «не писать про конкурентов»: о чем не писать, а не запретная фраза
+                    itself = word != part.strip() or (word.lower() in _TOPIC_WORDS and _WORD_VERB.match(m.group(0)))
+                    topic = about != word or (not itself and _is_topic(word))
+                    (soft if topic else plain).append(re.sub(r"(?i)^не\s+", "", about))
+            for m in _NOT_PROMISE.finditer(item):
+                for part in re.split(r",|;|\bи\s+не\b|\bили\s+не\b", m.group(1)):
+                    part = re.sub(r"(?i)^не\s+", "", _EDGE_AND.sub("", _GENERIC_HEAD.sub("", _EDGE_AND.sub("", part.strip()))))
+                    if _SECOND.match(part):  # «и не писать про ...»: второе указание разобрано выше
+                        continue
+                    (soft if _is_topic(part) else plain).append(part)
+                    # «полное излечение и быстрый результат»: одной фразой по частям не ловится, поэтому строку видит и человек.
+                    # После «запрещено» второй член перечня из двух слов и больше запрещен и сам
+                    several = re.split(r"\s+(?:и|или)\s+", part)
+                    if m.group(0).lower().startswith("запрещено"):
+                        plain += [x for x in several[1:] if len(x.split()) > 1]
+                    loose = loose or len(several) > 1 or bool(_ORDER.match(part))
+            plain, soft = ([x for x in some if len(x) >= 3 and not _GENERIC_ONLY.match(x) and not _BARE_VERB.match(x)] for some in (plain, soft))
+            found += plain  # в кавычках годится любая длина: «ИИ», «№1»
+            if (not found and not soft and (not _ORDER.match(item) or _NOT_IS.match(item))
+                    and len(whole.split()) <= 5 and not re.search(r"[,:]", whole) and not _is_topic(whole)):
+                found, loose = [_GENERIC_HEAD.sub("", whole)], bool(_ABOUT_BAN.search(whole))
+            phrases += found
+            topics += soft
+            lost = set(phrase_stems(item)) - _ORDER_STEMS - {x for some in (*found, *soft) for x in phrase_stems(some)}
+            if soft or loose or lost or not found:  # lost: слова строки, не попавшие ни в один запрет
+                manual.append(item)
+    phrases = list(dict.fromkeys(phrases))
+    return phrases, [x for x in dict.fromkeys(topics) if x not in phrases], list(dict.fromkeys(manual))
+
+
+def _is_topic(phrase: str) -> bool:
+    words = phrase_stems(phrase)
+    return len(words) == 1 and words[0] in _TOPIC_STEMS
+
+
+# где кончается обещанное: «гарантируем чистоту; сроки зависят», «возврат денег при срыве срока». Перечень через запятую читается дальше
+_PROMISE_STOP = re.compile(r"[;:()—–]|\s-\s|(?<!\w)(?:а|но|зато|однако|если|когда|хотя|пока|как\w*|котор\w+|при|без|независимо|несмотря|кроме|вне|до|после|"
+                           r"за|перед|ведь|потому|поэтому|чтобы|где)(?!\w)")
+_TERM_OF = re.compile(r"^\s*на\s+срок(?!\w)|(?<!\w)срок\w*\s+(?:гарантии|действия)(?!\w)")  # «даем гарантию на срок 12 месяцев»: длительность
+
+
+def promised(sent: str, start: int, end: int) -> list:
+    """Куски предложения с тем, что обещано: дополнение глагола, остальные члены перечня, «сроки гарантируем»."""
+    rest = re.sub(r"^\s*(?:\w+\s*)?(?::|,\s*что(?!\w))", " ", _WE_PROMISE.split(sent[end:end + 300], maxsplit=1)[0])  # второе обещание считается само
+    stop = _PROMISE_STOP.search(rest)
+    first, *more = re.split(r",", rest[:stop.start()] if stop else rest)
+    out = [_TERM_OF.sub(" ", first)]
+    for piece in more:  # «качество, сроки и чистоту»: в члене перечня одно-два слова, иначе это новая часть предложения
+        if any(len(tokens(x)) > 2 for x in re.split(r"\s+(?:и|или)\s+", piece)):
+            break
+        out.append(piece)
+    before = re.split(r"[,.;:()—–]", sent[max(0, start - 300):start])[-1]
+    if not tokens(first) and len(tokens(before)) <= 3:
+        out.append(before)
+    return out
+
+
+def banned_promises(text: str, topics: list):
+    """Темы, которые статья обещает: «гарантируем срок», «гарантированный срок». Чужие обещания и отрицания не считаются, другое
+    обещание рядом с темой тоже: «даем гарантию на работы, а цену называем после замера»."""
+    left = list(topics)
+    for line in _SENT.split(_SOFT_WRAP.sub(" ", key_text(text))) if left else ():
+        for sent in _chunks(line.strip()):
+            cl = _Clauses(sent)
+            said = [_stem_line(x) for m in _WE_PROMISE.finditer(sent) if "?" not in sent and not cl.negated(m.start())
+                    for x in promised(sent, m.start(), m.end())]
+            stem_line = _stem_line(sent)
+            for topic in [t for t in left if phrase_in(stem_line, f"гарантированный {t}") or phrase_in(stem_line, f"{t} гарантирован") or any(phrase_in(x, t) for x in said)]:
+                left.remove(topic)
+                yield topic
 
 
 # --- выдуманное: отзывы, кейсы, цитаты, «наши клиенты»
@@ -985,7 +1167,7 @@ def load_client(cdir: Path, errors: list, repo: Path | None = None) -> Client:
                     c.extra_briefs.append(p)
             else:
                 c.prices_files.append(p)
-    c.forbidden, c.forbidden_unparsed = banned_phrases(c.brief_text)
+    c.forbidden, c.forbidden_topics, c.forbidden_manual = ban_rules(c.brief_text)
     for month in sorted(d for d in cdir.iterdir() if d.is_dir() and re.fullmatch(r"\d{4}-\d{2}", d.name)):
         for p, bucket in [(f, c.articles) for f in md_files(month)] + [(f, c.variants) for f in md_files(month / "channels")]:
             rel = rel_path(p, repo)
@@ -1016,6 +1198,7 @@ def load_client(cdir: Path, errors: list, repo: Path | None = None) -> Client:
     if sp.exists():
         for line in sp.read_text(encoding="utf-8").splitlines():
             c.long_telegram = c.long_telegram or line == LONG_MARK
+            c.links_home = c.links_home or line == LINKS_HOME_MARK
             if line.strip() and not line.startswith("#"):
                 parts = (line.split("\t") + ["", ""])[:3]
                 c.site_pages.append(tuple(x.strip() for x in parts))
@@ -1026,9 +1209,29 @@ def article_slug(doc: Doc) -> str:
     return doc.meta.get("slug") or re.sub(r"^\d+-", "", doc.path.stem)
 
 
+def ascii_host(host: str) -> str:
+    """Имя сайта для сравнения: строчными, без точки на конце, кириллица в punycode (окна.рф и xn--80atjc.xn--p1ai это
+    один сайт). Кодек тот же, которым кабинет пишет домен в бриф (api_routes.normalize_site_url). Не имя: как есть."""
+    host = host.lower().rstrip(".")
+    # прилипший знак препинания или порт не часть имени: кодек зашил бы его в punycode, и замечание назвало бы адрес,
+    # которого в тексте нет. Длиннее 253 знаков имя не бывает, а на таком мусоре кодек считает минуту
+    if len(host) > 253 or any(ch not in ".-" and unicodedata.category(ch)[0] in "PSZ" for ch in host):
+        return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
+
+
+# кириллические зоны перечислены: иначе «acme.ru.Работаем» или «эл.версия» в строке «Сайт:» читались бы как домен
+_CYR_ZONES = r"(?:рф|рус|москва|дети|сайт|онлайн|орг|ком|бел|қаз|укр|мон|срб)(?![^\W_])"
+
+
 def brief_domain(brief: str) -> str | None:
-    m = re.search(r"(?im)^\s*[-*]?\s*(?:domain|домен|сайт)\s*:\s*(?:https?://)?([a-z0-9.-]+\.[a-z]{2,})", brief)
-    return m.group(1).lower() if m else None
+    """Домен из строки «domain:» брифа, всегда в виде ascii_host: с ним сравнивают имя сайта из ссылки."""
+    m = re.search(r"(?im)^\s*[-*]?\s*(?:domain|домен|сайт)\s*:\s*(?:https?://)?"
+                  r"((?:(?:[^\W_]|-)+\.)+(?:xn--[a-z0-9-]+|[a-z]{2,}|" + _CYR_ZONES + "))", unicodedata.normalize("NFC", brief))
+    return ascii_host(m.group(1)) if m else None
 
 
 SPECIALIST_RE = re.compile(
@@ -1107,6 +1310,43 @@ def link_targets(text: str) -> list:
     return out
 
 
+def page_key(url: str) -> str:
+    """Адрес страницы для сравнения: без схемы, www, метки, параметров и косой черты на конце; %-коды раскрыты."""
+    url = re.sub(r"^https?://(?:www\.)?", "", re.split(r"[?#]", url.strip(), maxsplit=1)[0], flags=re.I)
+    host, _, path = url.partition("/")
+    name, colon, port = host.partition(":")
+    return ascii_host(name) + colon + port + ("/" + urllib.parse.unquote(path)).rstrip("/")
+
+
+def check_own_links(doc: "Doc", c: "Client", own: str | None, review):
+    """Ссылки статьи на страницы ее же сайта (Issue #1880): хотя бы одна есть, адрес из списка страниц, во время проверки
+    ссылок только главная. Список страниц отстает от сайта, поэтому все это замечания проверяющему, а не блок."""
+    if not own or not c.site_pages:
+        return
+    own = own.removeprefix("www.")
+    found = False
+    for target in dict.fromkeys(t.strip() for t in link_targets(body_without_sources(doc.body))):
+        if re.match(r"/(?!/)", target):
+            review("own-link-relative", f"ссылка «{target[:80]}» без имени сайта: блог бывает на другом адресе, нужен полный адрес страницы")
+            found = True
+            continue
+        m = re.match(r"https?://([^/:?#\s]+)", target, re.I)
+        host = ascii_host(m.group(1)) if m else ""
+        if host != own and not host.endswith("." + own):
+            continue
+        found = True
+        if page_key(target) not in c.page_keys and not (c.links_home and "/" in page_key(target)):
+            review("own-link-unknown", f"страницы {target[:120]} нет в списке страниц сайта: ссылка может вести в никуда")
+    if c.links_home:  # «Источники» тоже ссылка: страница из проверки получила бы ее мимо запрета
+        for target in dict.fromkeys(t.strip() for t in link_targets(doc.body)):
+            m = re.match(r"https?://([^/:?#\s]+)", target, re.I)
+            host = ascii_host(m.group(1)) if m else ""
+            if (host == own or host.endswith("." + own)) and "/" in page_key(target):
+                review("own-link-trial", f"ссылка на {target[:120]}: на сайте идет проверка ссылок (docs/PAGE-TRIALS.md), пока ссылаемся только на главную, в «Источниках» тоже")
+    if not found:
+        review("own-link-none", "нет ни одной ссылки на страницы этого сайта: читателю некуда идти за услугой")
+
+
 def link_scheme(target: str) -> str | None:
     """Схема адреса после того, как ее разберет браузер: без пробелов и управляющих символов, с мнимыми сущностями и %-кодами."""
     t = target.strip()
@@ -1172,6 +1412,15 @@ def covers_module():
 def research_module():
     """Сверка с чужими заголовками месячного разбора (app/echo_api/topic_research.py): одна для тем, постов и статей."""
     spec = importlib.util.spec_from_file_location("echo_topic_research", ROOT / "app" / "echo_api" / "topic_research.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@functools.cache
+def facts_module():
+    """Предложения о чужих сервисах (scripts/article_facts.py): один перечень сервисов у автора и у проверки."""
+    spec = importlib.util.spec_from_file_location("echo_article_facts", ROOT / "scripts" / "article_facts.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -1303,7 +1552,103 @@ def check_cliches(doc: Doc, review):
         review("cliche", f"штампы: «{'», «'.join(found)}»: перепишите конкретно или уберите")
 
 
-def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, out: list, added: bool = False):
+class Near:
+    """С чем сверять статью клиента: другие его статьи, темы плана, страницы сайта. Готовится один раз на клиента, и статья
+    сравнивается только с теми, с кем у нее есть общая основа запроса или общий кусок текста. Сравнение каждой с каждой
+    росло квадратом числа статей (Issue #650). У остальных сходство ноль: при порогах больше нуля находки у них быть не может."""
+
+    def __init__(self, c: Client, cfg: dict):
+        self.c, self.cfg = c, cfg
+        self.number = {id(a): i for i, a in enumerate(c.articles)}
+
+    @functools.cached_property
+    def _by_path(self) -> dict:
+        return {(a.path.parent, a.path.stem): a for a in self.c.articles}
+
+    def article(self, month: Path, stem: str | None) -> Doc | None:
+        """Статья поста по папке месяца и имени файла."""
+        return self._by_path.get((month, stem))
+
+    @functools.cached_property
+    def _covers(self) -> dict:
+        """{пост: предметы двух обложек перед ним}."""
+        posts = cover_order(self.c)
+        return {id(v): [x.meta["cover"] for x in posts[max(0, i - 2):i]] for i, v in enumerate(posts)}
+
+    def covers_before(self, doc: Doc) -> list:
+        return self._covers[id(doc)]
+
+    @functools.cached_property
+    def names(self) -> set:
+        """Все, на что может указывать «обновление <slug или URL>»."""
+        out = {article_slug(a) for a in self.c.articles} | {a.path.stem for a in self.c.articles} | {s for s, _ in self.c.plan}
+        for url, _, _ in self.c.site_pages:
+            out |= {url, url.rstrip("/").rsplit("/", 1)[-1]}
+        return out
+
+    @functools.cached_property
+    def _queries(self) -> tuple:
+        """Запросы по порядку [(подпись, запрос, основы, имена страницы)] и {основа: номера запросов с ней}. Сначала статьи
+        (номер запроса равен номеру статьи), затем план и страницы сайта."""
+        rows = [(f"статья {a.rel}", a.meta.get("primary_query", ""), (article_slug(a), a.path.stem)) for a in self.c.articles]
+        rows += [(f"тема плана {slug}", query, (slug,)) for slug, query in self.c.plan]
+        for url, title, h1 in self.c.site_pages:
+            names = (url, url.rstrip("/").rsplit("/", 1)[-1])
+            rows += [(f"страница сайта {url} (title)", title, names), (f"страница сайта {url} (H1)", h1, names)]
+        rows = [(label, query, query_stemset(query, self.cfg), names) for label, query, names in rows]
+        where: dict = {}
+        for i, row in enumerate(rows):
+            for s in row[2]:
+                where.setdefault(s, []).append(i)
+        return rows, where
+
+    def queries_like(self, doc: Doc, slug: str, qset: frozenset, update_target: str | None):
+        """(подпись, запрос, основы) чужих запросов, которые могут дотянуть до порога сходства. Для этого общими должны быть
+        не меньше need основ, значит хотя бы одна из len - need + 1 самых редких: слово, которое стоит во всех запросах
+        клиента («кухня»), не заставляет сверять каждый с каждым."""
+        rows, where = self._queries
+        plan = range(len(self.c.articles), len(self.c.articles) + len(self.c.plan))
+        need = math.ceil(min(self.cfg["query"]["similarity_review"], 1) * len(qset) - 1e-9)
+        rare = sorted(qset, key=lambda s: (len(where.get(s, ())), s))[:len(qset) - need + 1]
+        for i in sorted({i for s in rare for i in where.get(s, ())}):
+            label, query, oset, names = rows[i]
+            if i == self.number.get(id(doc)) or (update_target and update_target in names) or (i in plan and names[0] == slug):
+                continue
+            yield label, query, oset
+
+    @functools.cached_property
+    def _texts(self) -> tuple:
+        """Число шинглов каждой статьи и для каждой статьи группы (номера статей, сколько шинглов есть ровно у них всех):
+        общий для всех абзац это одна группа, а не сотня шинглов."""
+        size = self.cfg["shingles"]["size"]
+        sizes, first, shared = [], {}, {}
+        for i, a in enumerate(self.c.articles):
+            mine = shingles(body_without_sources(a.body), size)
+            sizes.append(len(mine))
+            for s in mine:
+                j = first.setdefault(s, i)
+                if j != i:
+                    shared.setdefault(s, [j]).append(i)
+        groups = [[] for _ in sizes]
+        for group in Counter(map(tuple, shared.values())).items():
+            for i in group[0]:
+                groups[i].append(group)
+        return sizes, groups
+
+    def texts_like(self, doc: Doc, update_target: str | None):
+        """(статья, доля общих шинглов от меньшего текста) для статей, у которых есть общие шинглы с этой."""
+        sizes, groups = self._texts
+        me, common = self.number[id(doc)], Counter()
+        for group, n in groups[me]:
+            for i in group:
+                common[i] += n
+        for i in sorted(common):
+            o = self.c.articles[i]
+            if i != me and not (update_target and update_target in (article_slug(o), o.path.stem)):
+                yield o, common[i] / min(sizes[me], sizes[i])
+
+
+def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, near: Near, out: list, added: bool = False):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
 
@@ -1321,6 +1666,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         err("card-format", f"intent «{meta['intent']}»: нужно одно из {', '.join(sorted(INTENTS))}")
     if meta.get("ymyl") and meta["ymyl"] not in YMYL:
         err("card-format", f"ymyl «{meta['ymyl']}»: нужно одно из {', '.join(sorted(YMYL))}")
+    if len(meta.get("segment", "").strip()) > MAX_SEGMENT or re.search(r"[<>]", meta.get("segment", "")):
+        err("card-format", f"segment: отрасль до {MAX_SEGMENT} знаков без < и >")
     if meta.get("ymyl") in YMYL and meta["ymyl"] != "нет" and brief_specialist(c) is None:
         err("ymyl-specialist",
             f"ymyl «{meta['ymyl']}»: в облачном брифе клиента (content/{c.name}/brief-public.md) нет роли специалиста, "
@@ -1405,7 +1752,7 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
     # 2. цены
     src = sources_section(body)
     src_good, src_loose = source_parts(body)
-    allowed = c.__dict__.setdefault("_brief_money", money_values(c.brief)) | money_values(src_good)
+    allowed = c.brief_money | money_values(src_good)
     visible = "\n".join([title, meta.get("description", ""), body_without_sources(body), src_loose])
     for val in sorted(money_values(visible) - allowed):
         err("price", f"сумма {val:g} (в любой валюте, цифрами или словами) не найдена в разделе «Цены» брифа и в строках «Источников»")
@@ -1416,48 +1763,16 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
     q = meta.get("primary_query", "")
     if q:
         qset = query_stemset(q, cfg)
-        review_thr = cfg["query"]["similarity_review"]
-        cands = []
-        for o in others:
-            if o is doc:
-                continue
-            oslug = article_slug(o)
-            if update_target and update_target in (oslug, o.path.stem):
-                continue
-            cands.append((f"статья {o.rel}", o.meta.get("primary_query", "")))
-        for pslug, pquery in c.plan:
-            if pslug == slug or (update_target and update_target == pslug):
-                continue
-            cands.append((f"тема плана {pslug}", pquery))
-        for url, ptitle, ph1 in c.site_pages:
-            if update_target and update_target in (url, url.rstrip("/").rsplit("/", 1)[-1]):
-                continue
-            cands.append((f"страница сайта {url} (title)", ptitle))
-            cands.append((f"страница сайта {url} (H1)", ph1))
-        for label, cq in cands:
-            oset = query_stemset(cq, cfg)
-            if not qset or not oset:
-                continue
+        for label, cq, oset in near.queries_like(doc, slug, qset, update_target):
             if qset == oset:
                 err("query-conflict", f"запрос «{q}» совпадает с «{cq}» ({label}): обновление вместо новой страницы или отказ")
-            elif jaccard(qset, oset) >= review_thr:
+            elif jaccard(qset, oset) >= cfg["query"]["similarity_review"]:
                 review("query-similar", f"запрос «{q}» похож на «{cq}» ({label}), сходство основ {jaccard(qset, oset):.2f}")
-    if update_target:
-        known = {article_slug(o) for o in others} | {o.path.stem for o in others} | {s for s, _ in c.plan}
-        known |= {u for u, _, _ in c.site_pages} | {u.rstrip("/").rsplit("/", 1)[-1] for u, _, _ in c.site_pages}
-        if update_target not in known:
-            err("update-target", f"decision: обновление «{update_target}»: такой своей страницы нет среди статей, плана и site-pages.tsv")
+    if update_target and update_target not in near.names:
+        err("update-target", f"decision: обновление «{update_target}»: такой своей страницы нет среди статей, плана и site-pages.tsv")
 
     # 4. сходство текста
-    size = cfg["shingles"]["size"]
-    mine = shingles(body_without_sources(body), size)
-    for o in others:
-        if o is doc or (update_target and update_target in (article_slug(o), o.path.stem)):
-            continue
-        theirs = shingles(body_without_sources(o.body), size)
-        if not mine or not theirs:
-            continue
-        sim = len(mine & theirs) / min(len(mine), len(theirs))
+    for o, sim in near.texts_like(doc, update_target):
         if sim >= cfg["shingles"]["block"]:
             err("text-duplicate", f"текст совпадает с {o.rel} на {sim:.0%} шинглов (порог блока {cfg['shingles']['block']:.0%})")
         elif sim >= cfg["shingles"]["attention"]:
@@ -1470,6 +1785,11 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
     # 5. источники
     check_sources(doc, src, cfg, today, c, out, err)
 
+    facts = facts_module()
+    said = sorted({n for n, sent in facts.sentences(doc.text) if facts.SERVICES.search(sent)})
+    if len(said) >= SERVICE_LINES and not src_good:
+        review("service-source", f"о чужих сервисах говорят строки {', '.join(map(str, said))}, а раздела «Источники» с адресами справки нет")
+
     check_link_schemes(doc, out)
     check_media(doc, out)
 
@@ -1478,15 +1798,21 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         err("pii", f"в тексте или front matter найдены персональные данные ({name})")
 
     # список проверяющему
-    known_nums = numbers_in(c.brief) | numbers_in(src_good)
-    for n in sorted(numbers_in("\n".join([title, meta.get("description", ""), body_without_sources(body), src_loose])) - known_nums):
-        review("number", f"число {n} не найдено в брифе и «Источниках»: «из брифа», «есть источник» или «удалить»")
+    known_nums = c.brief_numbers | numbers_in(src_good)
+    unknown = numbers_in("\n".join([title, meta.get("description", ""), without_rows(body_without_sources(body)), src_loose])) - known_nums
+    if unknown:  # одной строкой: условный расчет дает десятки чисел, а ответ на них один
+        where = number_lines(without_rows(doc.text), unknown)
+        review("number", "нет в брифе и «Источниках»: " + ", ".join(f"{n} (строка {where[n]})" if n in where else n for n in sorted(unknown, key=_num_key)[:MAX_NUMBERS])
+               + (f" и еще {len(unknown) - MAX_NUMBERS}" if len(unknown) > MAX_NUMBERS else "") + ". По каждому числу: «из брифа», «есть источник», «условный пример» (так и названо в тексте) или «удалить»")
     for phrase in LINK_PHRASES:
         for m in re.finditer(phrase, norm_text(body)):
             review("no-source-phrase", f"фраза «{m.group(0)}» без источника")
     own = brief_domain(c.brief)
+    check_own_links(doc, c, own, review)
     for m in URL_RE.finditer(body_without_sources(body)):
-        host = re.sub(r"^https?://([^/:?#]+).*", r"\1", m.group(0)).lower()
+        host = ascii_host(re.sub(r"^https?://([^/:?#]+).*", r"\1", m.group(0)))
+        if EXAMPLE_HOST.search(host):
+            continue
         if not own or not (host == own or host.endswith("." + own)):
             review("external-link", f"внешняя ссылка {m.group(0)} вне раздела «Источники»")
 
@@ -1529,7 +1855,7 @@ def check_ymyl_source(doc: Doc, c: Client, slug: str, err, review):
         return
     text = " ".join([meta.get("primary_query", ""), meta.get("title", ""), meta.get("description", "")])
     st = set(word_stems(tokens(flat(text))))
-    topic = ymyl_hits(brief_section(c.brief_text, "Тематика", "Услуги и товары", "Компания"))
+    topic = c.brief_topics
     hits = ymyl_hits(text)
     for cat in sorted(topic - hits):  # тему без слов словаря («имплантация цена» у клиники) сверяет проверяющий
         review("ymyl-topic", f"тематика клиента в брифе относится к «{cat}», а в карточке ymyl: нет, хотя слов раздела в запросе, "
@@ -1545,6 +1871,20 @@ def check_ymyl_source(doc: Doc, c: Client, slug: str, err, review):
                                  "оценить тему самому по брифу, «нет» в плане может быть значением по умолчанию")
 
 
+def check_forbidden(text: str, c: Client, err, review):
+    """Запретные фразы и обещания из брифа: одно правило у статьи и у поста."""
+    stem_line = _stem_line(text)
+    for phrase in c.forbidden:
+        if phrase_in(stem_line, phrase):
+            err("forbidden-phrase", f"фраза «{phrase}» запрещена разделом брифа «Запретные слова и обещания»")
+    for topic in banned_promises(text, c.forbidden_topics):
+        err("forbidden-phrase", f"обещание про «{topic}» запрещено разделом брифа «Запретные слова и обещания»")
+    if c.forbidden_manual:
+        shown = "»; «".join(x[:120] for x in c.forbidden_manual[:10])
+        review("forbidden-unparsed", f"указания брифа из раздела «Запретные слова и обещания» сверить самому: «{shown}»"
+               + (f" и еще {len(c.forbidden_manual) - 10}" if len(c.forbidden_manual) > 10 else ""))
+
+
 def check_claims(doc: Doc, c: Client, visible: str, err, review):
     """Обещания, запретные слова брифа, выдуманные отзывы и кейсы (раздел 4 CONTENT-QUALITY.md, п. 8-10)."""
     seen = set()
@@ -1556,15 +1896,8 @@ def check_claims(doc: Doc, c: Client, visible: str, err, review):
             err("promise", f"обещание ({kind}): «{frag}». Позиции, трафик и попадание в ответы нейросетей не обещаем (AGENTS.md)")
         else:
             review("promise-word", f"«{frag}»: проверить, что это не обещание и не недоказуемое «самый лучший»")
-    stem_line = _stem_line(visible)
-    for phrase in c.forbidden:
-        if phrase_in(stem_line, phrase):
-            err("forbidden-phrase", f"фраза «{phrase}» запрещена разделом брифа «Запретные слова и обещания»")
-    if c.forbidden_unparsed:
-        review("forbidden-unparsed", "раздел брифа «Запретные слова и обещания» не разобран по фразам (нет кавычек и «не писать …»): "
-                                     "сверить текст вручную")
-    brief_stems = c.__dict__.setdefault("_brief_stems", _stem_line(c.brief_text))
-    for kind, frag in invented(visible, brief_stems):
+    check_forbidden(visible, c, err, review)
+    for kind, frag in invented(visible, c.brief_stems):
         err("invented-claim", f"{kind}: «{frag}»: отзывы, кейсы, цитаты и «наши клиенты» только из брифа клиента")
     for kind, frag in claim_reviews(visible):
         review("claim", f"{kind}: «{frag}»: источник или «удалить»")
@@ -1613,7 +1946,7 @@ def check_sources(doc, src, cfg, today, c, out, err):
 TOC_LINE = re.compile(r"(?im)(?:^|[.!?])\W*(?:(?:в (?:этой )?статье(?: \w+(?:ем|им|ете))?|из статьи вы узнаете)\s*(?::|\W*$)|содержание\W*$)")
 
 
-def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
+def check_variant(doc: Doc, c: Client, cfg: dict, near: Near, out: list):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
 
@@ -1630,7 +1963,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         err("variant-meta", f"channel «{code}»: нужно одно из {', '.join(sorted(CHANNEL_LIMITS))}")
         return
     month_dir = doc.path.parent.parent
-    art = next((a for a in c.articles if a.path.parent == month_dir and a.path.stem == meta.get("article")), None)
+    art = near.article(month_dir, meta.get("article"))
     if art is None or meta.get("article") != m.group("stem"):
         err("variant-article", f"article «{meta.get('article')}» не указывает на статью этого клиента в {month_dir.name}")
         return
@@ -1710,24 +2043,35 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     for kind, frag in promises(body):
         if kind:
             err("promise", f"обещание ({kind}): «{frag}». Позиции, трафик и попадание в ответы нейросетей не обещаем (AGENTS.md)")
-    stem_line = _stem_line(body)
-    for phrase in c.forbidden:
-        if phrase_in(stem_line, phrase):
-            err("forbidden-phrase", f"фраза «{phrase}» запрещена разделом брифа «Запретные слова и обещания»")
-    for kind, frag in invented(body, c.__dict__.setdefault("_brief_stems", _stem_line(c.brief_text))):
+    check_forbidden(body, c, err, lambda code, msg: out.append(Finding("review", doc.rel, code, msg)))
+    for kind, frag in invented(body, c.brief_stems):
         err("invented-claim", f"{kind}: «{frag}»: отзывы, кейсы, цитаты и «наши клиенты» только из брифа клиента")
+    said, promo = body.replace("**", ""), promo_module()
+    sells = code in promo.SELLS  # ВКонтакте и Дзен: услуги компании продаем (docs/SOCIAL-POSTS.md, раздел 1а)
     if re.search(BUY_VERBS, norm_text(body)):
         err("variant-buy", "призыв «купить/заказать» в варианте запрещен (раздел 14.3, п. 7)")
     elif re.search(r"\bзаказ\w*", norm_text(body)):
         out.append(Finding("review", doc.rel, "variant-order-noun", "слово «заказ» без глагола: проверить, что это не призыв"))
-    said, promo = body.replace("**", ""), promo_module()
     brand = promo.brand_of(domain or "")
-    ad = promo.AD.search(said)
-    if ad and meta.get("format") != "primer":  # в образце письма «наша компания» это слова читателя
-        err("variant-ad", f"похоже на рекламу: «{ad.group(0)}». Пост только информационный (docs/SOCIAL-POSTS.md, раздел 1а)")
+    ad = (promo.CALL if sells else promo.AD).search(said)
+    named = brand is not None and brand.search(said)
+    if sells:
+        if ad and meta.get("format") != "primer":  # в образце письма «отправьте нам» говорит читатель
+            err("variant-call", f"призыв или скидка: «{ad.group(0)}». Об услуге рассказываем, но не зовем: призыв могут счесть рекламой без маркировки (docs/SOCIAL-POSTS.md, раздел 1а)")
+        about = [s for s in re.split(r"(?<=[.!?…])\s+|\n", said) if promo.SELF.search(s) or (brand is not None and brand.search(s))]
+        calls = [m.group(0) for rule in (promo.CALL, promo.CALL_MAYBE) for m in rule.finditer(said)]
+        calls += [m.group(0) for s in about for m in promo.IMPERATIVE.finditer(s)]
+        for rule, found, what in (("variant-call-maybe", calls, "проверить, что это не призыв к клиенту"),
+                                  ("variant-boast", [m.group(0) for m in promo.BOAST.finditer(said)], "превосходство и сравнение только с доказательством, иначе убрать")):
+            if found:
+                out.append(Finding("review", doc.rel, rule, f"«{'», «'.join(dict.fromkeys(w.lower() for w in found))}»: {what}"))
+        if not about:
+            out.append(Finding("review", doc.rel, "variant-offer", "пост не говорит об услуге компании: в этой сети ее предлагаем (SOCIAL-POSTS.md, раздел 1а)"))
+    elif ad and meta.get("format") != "primer":  # в образце письма «наша компания» это слова читателя
+        err("variant-ad", f"похоже на рекламу: «{ad.group(0)}». В этой сети пост только информационный (docs/SOCIAL-POSTS.md, раздел 1а)")
     elif found := list(dict.fromkeys(m.group(0).lower() for rule in (promo.AD, promo.MAYBE) for m in rule.finditer(said))):
         out.append(Finding("review", doc.rel, "variant-ad-maybe", f"«{'», «'.join(found)}»: проверить, что это не реклама"))
-    if brand is not None and brand.search(said):  # не блок: адрес бывает обычным словом темы и меняется у вышедших постов
+    if named and not sells:  # не блок: адрес бывает обычным словом темы и меняется у вышедших постов
         out.append(Finding("review", doc.rel, "variant-brand", "названа компания клиента: оставить, только если это слово темы, а не она"))
     if any(line.count("**") % 2 or not all(p.strip() for p in line.split("**")[1::2]) for line in body.splitlines()) \
             or re.search("[\t\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", body) \
@@ -1736,7 +2080,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     extra = numbers_in(body) - numbers_in(art.body) - numbers_in(art.meta.get("title", ""))
     for n in sorted(extra):
         err("variant-number", f"число {n} есть в варианте, но нет в статье: новый факт сначала в статью")
-    check_cover(doc, c, plain, out)
+    check_cover(doc, c, plain, near, out)
     check_link_schemes(doc, out)
     if re.search(r"ё", doc.text, re.I):
         err("yo", "буква «ё» не используется")
@@ -1750,7 +2094,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
 _DIGIT_WORDS = ("", "од[ин]", "дв[аеу]", "тр[ие]", "четыр", "пят", "шест", "сем[ьи]", "вос[ье]м", "девят")
 
 
-def check_cover(doc: Doc, c: Client, plain: str, out: list):
+def check_cover(doc: Doc, c: Client, plain: str, near: Near, out: list):
     """Обложка поста (docs/SOCIAL-POSTS.md, раздел 9): слова честные и свои. Выполнено ли обещание, решает читающий."""
     def add(level, code, msg):
         out.append(Finding(level, doc.rel, code, msg))
@@ -1772,7 +2116,7 @@ def check_cover(doc: Doc, c: Client, plain: str, out: list):
     said, first = text.replace("| ", ""), plain.splitlines()[0] if plain else ""
     bad = [covers.bait(said)] + [frag for kind, frag in promises(said) if kind]
     bad += [m.group(0) for rule in (promo_module().AD, re.compile(BUY_VERBS)) if (m := rule.search(norm_text(said)))]
-    bad += [phrase for phrase in c.forbidden if phrase_in(_stem_line(said), phrase)]
+    bad += [phrase for phrase in c.forbidden if phrase_in(_stem_line(said), phrase)] + list(banned_promises(said, c.forbidden_topics))
     if money_values(said) or any(bad):
         add("error", "cover-words", f"на обложке приманка, реклама, цена или обещание: «{next(filter(None, bad), said)}»")
     promo = promo_module()
@@ -1787,20 +2131,21 @@ def check_cover(doc: Doc, c: Client, plain: str, out: list):
     mine = set(word_stems(covers.words(norm_text(said)))) - _SERVICE_STEMS
     if mine <= set(word_stems(covers.words(norm_text(first)))):
         add("error", "cover-title", "слова обложки повторяют первую строку поста: нужны другие")
-    if scene in cover_scenes(c, doc)[-2:]:
+    if scene in near.covers_before(doc):
         add("review", "cover-repeat", f"предмет «{scene}» был на одной из двух прошлых обложек: возьмите другой")
     add("review", "cover-promise", f"обложка «{said}»: обещание с нее выполнено в первых абзацах поста?")
 
 
-def cover_scenes(c: Client, before: Doc | None = None) -> list:
-    """Предметы на обложках постов tg клиента по порядку выхода статей; before: только до этого поста."""
+def cover_order(c: Client) -> list:
+    """Посты tg клиента с обложкой по порядку выхода статей."""
     days = {(a.path.parent.name, a.path.stem): a.meta.get("date", "") for a in c.articles}
+    return sorted((v for v in c.variants if v.meta.get("channel") == "tg" and v.meta.get("cover")),
+                  key=lambda v: (days.get((v.path.parent.parent.name, v.path.name.split(".")[0]), ""), v.rel))
 
-    def order(v):
-        return days.get((v.path.parent.parent.name, v.path.name.split(".")[0]), ""), v.rel
 
-    return [v.meta.get("cover") for v in sorted(c.variants, key=order) if v.meta.get("channel") == "tg"
-            and v.meta.get("cover") and (before is None or order(v) < order(before))]
+def cover_scenes(c: Client) -> list:
+    """Предметы на обложках постов tg клиента по порядку выхода статей."""
+    return [v.meta["cover"] for v in cover_order(c)]
 
 
 def _utf16_len(s: str) -> int:
@@ -1898,7 +2243,7 @@ def is_released(doc: Doc, today: dt.date) -> bool:
         return False
 
 
-def recheck_untouched(c: Client, targets_a: set, targets_v: set, inputs: list, cfg: dict, today: dt.date, out: list):
+def recheck_untouched(c: Client, targets_a: set, targets_v: set, inputs: list, cfg: dict, today: dt.date, near: Near, out: list):
     """Перепроверка статей и вариантов, которых PR не менял, после смены входных данных клиента. Блок только по
     зависящим от них правилам (INPUT_CODES). Будущий выпуск блокируется. Выпущенная статья не блокируется (ее новый текст
     сервер не принимает, решение 33; иначе PR с новой ценой нельзя было бы влить): строка в списке проверяющему
@@ -1906,14 +2251,14 @@ def recheck_untouched(c: Client, targets_a: set, targets_v: set, inputs: list, c
     found: list = []
     for a in c.articles:
         if a.rel not in targets_a:
-            check_article(a, c, cfg, today, c.articles, found)
+            check_article(a, c, cfg, today, near, found)
     for v in c.variants:
         if v.rel not in targets_v:
-            check_variant(v, c, cfg, found)
+            check_variant(v, c, cfg, near, found)
     check_missing_variants(c, {a.rel for a in c.articles if a.rel not in targets_a}, found)
     released = {a.rel: is_released(a, today) for a in c.articles}
     for v in c.variants:
-        parent = next((a for a in c.articles if a.path.parent == v.path.parent.parent and a.path.stem == v.meta.get("article")), None)
+        parent = near.article(v.path.parent.parent, v.meta.get("article"))
         released[v.rel] = parent is not None and released[parent.rel]
     for f in found:
         if f.level == "error" and f.code in INPUT_CODES:
@@ -1944,15 +2289,16 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
         return findings
     for cdir in sorted(p for p in content.iterdir() if p.is_dir()):
         c = load_client(cdir, findings, repo)
+        near = Near(c, cfg)
         touched = media_articles(changed) if changed is not None else set()  # изменилась только картинка статьи
         targets_a = {a.rel for a in c.articles if changed is None or a.rel in changed or a.rel in touched}
         targets_v = {v.rel for v in c.variants if changed is None or v.rel in changed}
         for a in c.articles:
             if a.rel in targets_a:
-                check_article(a, c, cfg, today, c.articles, findings, added=bool(added) and a.rel in added)
+                check_article(a, c, cfg, today, near, findings, added=bool(added) and a.rel in added)
         for v in c.variants:
             if v.rel in targets_v:
-                check_variant(v, c, cfg, findings)
+                check_variant(v, c, cfg, near, findings)
         check_duplicate_slugs(c, targets_a, findings)
         check_source_titles(c, added or set(), findings)
         check_orphan_media(c, changed, repo, findings)
@@ -1966,7 +2312,7 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
             findings.append(Finding("review", rel_path(cdir, repo), "inputs-changed",
                                     f"изменились входные данные клиента ({', '.join(Path(x).name for x in inputs)}): "
                                     "перепроверены все статьи и варианты клиента, а не только измененные"))
-            recheck_untouched(c, targets_a, targets_v, inputs, cfg, today, findings)
+            recheck_untouched(c, targets_a, targets_v, inputs, cfg, today, near, findings)
     return findings
 
 
@@ -2040,7 +2386,7 @@ def report(findings: list) -> str:
         lines.append(f"## Блокирующие нарушения ({len(errors)})")
         lines += [f"- `{f.file}` [{f.code}]: {f.message}" for f in errors]
     if reviews:
-        lines.append(f"## Список проверяющему ({len(reviews)}): ответить по каждой строке «из брифа», «есть источник» или «удалить»")
+        lines.append(f"## Список проверяющему ({len(reviews)}): ответить по каждой строке «из брифа», «есть источник», «условный пример» или «удалить»")
         lines += [f"- `{f.file}` [{f.code}]: {f.message}" for f in reviews]
     if not lines:
         lines.append("Нарушений нет.")

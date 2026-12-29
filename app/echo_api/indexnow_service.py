@@ -15,6 +15,8 @@
   согласована, не снята;
 - страница статьи отвечает 200 по https у самого блога, в ней нет noindex (заголовок и метатег), а файл ключа
   `https://<имя>/<ключ>.txt` отдает ровно ключ;
+- база не восстановлена из копии (`restore_guard.outbound_block`, Issue #1811): журнал и вышедшие статьи в копии устарели,
+  до решения человека не уходит ничего. Проверяется в начале прохода и еще раз при резерве, прямо перед запросом;
 - версия еще не отправлялась: журнал резервирует версию атомарно ДО запроса (повтор того же исхода невозможен).
 
 Независимость: любой сбой здесь не меняет результат публикации; `run_once` не бросает исключений наружу, считает исходы
@@ -36,6 +38,7 @@ from echo_api import service_hold, site_probe
 from echo_api.indexnow import Change, Reservation, SiteKey, post_indexnow, submit
 from echo_api.indexnow import plan as plan_changes
 from echo_api.models import Client, ClientBlog, IndexnowSubmission, Site, now
+from echo_api.publishing import restore_guard
 
 HOST_PAUSE = timedelta(minutes=10)  # рекомендация Яндекса: не чаще раза в 10 минут; держим для всего имени блога
 RETRY_AFTER = {"rate_limited": timedelta(hours=1), "key_pending": timedelta(minutes=15)}
@@ -68,6 +71,8 @@ class DbLedger:
         ticket = secrets.token_hex(8)
         chosen = []
         with self._sf() as db, db.begin():
+            if restore_guard.outbound_block(db) is not None:  # запрет включили во время прохода
+                return None
             db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended("indexnow:" + site.host, 0))))
             last = db.scalar(select(func.max(IndexnowSubmission.reserved_at)).where(
                 IndexnowSubmission.client_id == self._client_id, IndexnowSubmission.host == site.host))
@@ -255,6 +260,9 @@ def run_once(session_factory, *, fetcher=make_fetcher, send=post_indexnow, clock
         return counts
     try:
         with session_factory() as db:
+            if restore_guard.outbound_block(db) is not None:
+                counts["restore_hold"] += 1
+                return counts
             ids = db.scalars(select(ClientBlog.id).where(
                 ClientBlog.enabled.is_(True), ClientBlog.verified_at.is_not(None),
                 ClientBlog.indexable.is_(True)).order_by(ClientBlog.id)).all()

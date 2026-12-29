@@ -232,8 +232,8 @@ def summary(state: dict | None, rows: dict) -> dict | None:
     if not state:
         return None
     urls = list(state.get("urls") or [])
-    listed = {key(u) for u in urls}
-    done = unreadable = lost = outside = 0
+    listed, inside, listed_links = {key(u) for u in urls}, set(urls), True
+    done = unreadable = lost = 0
     home_cut = False
     pages, seen = [], set()
     for url in urls:
@@ -247,7 +247,10 @@ def summary(state: dict | None, rows: dict) -> dict | None:
             lost += int(row.get("lost") or 0)
             # главная; адрес вида «/p?next=/» тоже считается ею, это осторожная сторона
             home_cut = home_cut or (bool(row.get("lost")) and key(url).endswith("/"))
-            outside += sum(1 for u in _links(row) if key(u) not in listed)
+            if listed_links:  # одни и те же ссылки стоят на каждой странице: каждый адрес разбирается один раз
+                new = set(_links(row)) - inside
+                inside |= new
+                listed_links = all(key(u) in listed for u in new)
             address = row.get("final_url") or url
             k = key(address)
             if k not in seen:
@@ -255,7 +258,7 @@ def summary(state: dict | None, rows: dict) -> dict | None:
                 pages.append({"url": address, "title": row.get("title"), "h1": row.get("h1"),
                               "noindex": bool(row.get("noindex"))})
     sitemap = int(state.get("sitemap_count") or 0)
-    cut = bool(state.get("cut")) or outside > 0  # ссылка вне списка: список пополнится только до предела
+    cut = bool(state.get("cut")) or not listed_links  # ссылка вне списка: список пополнится только до предела
     complete = (state.get("sitemap_state") == "complete" and sitemap > 0 and not cut and lost == 0
                 and done == len(urls))
     share = len(urls) // NEAR_SHARE

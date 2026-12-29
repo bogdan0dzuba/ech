@@ -256,7 +256,8 @@ class Facts(unittest.TestCase):
     def rules(self, text):
         doc = ca.Doc(Path("01-a.md"), "01-a.md", *ca.parse_front_matter(article(text, slug="a")), text)
         out = []
-        ca.check_article(doc, ca.Client("primer", None, brief=BRIEF, brief_text=BRIEF), ca.DEFAULTS, ga.today_moscow(), [doc], out)
+        c = ca.Client("primer", None, [doc], brief=BRIEF, brief_text=BRIEF)
+        ca.check_article(doc, c, ca.DEFAULTS, ga.today_moscow(), ca.Near(c, ca.DEFAULTS), out)
         return out
 
     def test_links(self):
@@ -266,6 +267,19 @@ class Facts(unittest.TestCase):
         self.assertEqual(self.check("Смотрите [тут](/ceny/).", known_urls=["https://www.kuhni-primer.ru/ceny"]), [])
         self.assertEqual(self.check("Смотрите [ниже](#zamer), ![план](01-a.media/plan.webp).\n"), [])
         self.assertEqual(ae.facts_check(BRIEF, article("Смотрите [тут](/ceny/).", closest="/ceny")), [])
+
+    def test_links_on_cyrillic_domain(self):
+        for domain in ("окна.рф", "xn--80atjc.xn--p1ai"):
+            brief = BRIEF + f"\ndomain: {domain}\n"
+            brief = brief.replace("kuhni-primer.ru", domain)
+            self.assertEqual(ca.brief_domain(brief), "xn--80atjc.xn--p1ai")
+            for url in ("https://окна.рф", "https://www.xn--80atjc.xn--p1ai/", "https://окна.рф/ceny", "/ceny"):
+                with self.subTest(domain=domain, url=url):
+                    self.assertEqual(ae.facts_check(brief, article(f"Смотрите [тут]({url})."),
+                                                    known_urls=["https://xn--80atjc.xn--p1ai/ceny"]), [])
+            self.assertEqual(ae._address("https://окна.рф?utm=1"), "xn--80atjc.xn--p1ai?utm=1")
+            self.assertEqual(ae._address("https://окна.рф:443/ceny"), "xn--80atjc.xn--p1ai:443/ceny")
+            self.assertEqual(codes(ae.facts_check(brief, article("Смотрите [тут](https://дома.рф/ceny)."))), ["link-unverified"])
 
     def test_invented_source_does_not_legalize_numbers(self):
         """Для check_articles строка «Источников» с любой ссылкой и датой разрешает числа: автор без сети так их и узаконил бы."""

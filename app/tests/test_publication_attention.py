@@ -20,6 +20,7 @@ from test_publisher import (
     new_article,
     pub,
     publisher,
+    variant,
 )
 
 from echo_api import yandex_oauth as y
@@ -31,6 +32,7 @@ from echo_api.publishing import attention
 from echo_api.publishing import content as c
 
 H = {"Origin": ORIGIN}
+T0 = FakeClock()()
 
 
 def admin(web, monkeypatch):
@@ -268,6 +270,9 @@ def test_rights_and_foreign_client(db, web, gw, monkeypatch):
     a.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H)
     assert olga.post(url(cid, p.id, "decision"), json={"outcome": "failed"}, headers=H).json() == {
         "error": "section_closed"}
+    for r in (olga.post(url(cid, p.id, "undo-published"), json={"reason": "ошибка"}, headers=H),
+              olga.get(f"/api/admin/publications/{cid}/manual", headers=H)):
+        assert r.json() == {"error": "section_closed"}
     assert pub(db, aid).status == "unknown"
     assert a.get(f"/api/admin/publications/{cid}/revisions.md", headers=H).status_code == 405
 
@@ -430,3 +435,76 @@ def test_exhausted_balance_visible_without_changing_queue(db, web, monkeypatch):
     assert db.scalar(select(Publication.status).where(Publication.article_id == queued.id)) == "pending"
     monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
     assert a.get(path, headers=H).json()["exhausted"] == []
+
+
+# ---------- отмена ошибочной отметки «вышло» (Issue #426, п. 2) ----------
+
+def marked(db, slug="kuhni", site="https://kuhni.ru", variants=()):
+    cid = make_client(db, slug=slug, site=site)
+    aid = new_article(db, cid, variants=variants)
+    rid = pub(db, aid).id
+    who = dict(user_id=None, role="client", now=T0)
+    c.take_manual(db, cid, rid, **who)
+    c.show_manual_text(db, cid, rid, secret=None, **who)
+    assert c.mark_manual_published(db, cid, rid, url=site + "/oshibka/", **who)
+    db.commit()
+    return cid, aid, rid
+
+
+def test_undo_manual_mark(db, web, monkeypatch):
+    cid, aid, rid = marked(db)
+    a = admin(web, monkeypatch)
+    listed = a.get(f"/api/admin/publications/{cid}/manual").json()["items"]
+    assert [(i["id"], i["channel"], i["url"], i["published_at"]) for i in listed] == [
+        (str(rid), "site", "https://kuhni.ru/oshibka/", T0.isoformat())]
+    for body, code in (({}, 422), ({"reason": " \n "}, 400), ({"reason": "\x00"}, 400),
+                       ({"reason": "x" * 501}, 422), ({"reason": 1}, 422)):
+        assert a.post(url(cid, rid, "undo-published"), json=body, headers=H).status_code == code
+    assert pub(db, aid).status == "published"
+    r = a.post(url(cid, rid, "undo-published"), json={"reason": "  вставили адрес\nдругой\x00 статьи "}, headers=H)
+    assert (r.status_code, r.json()) == (200, {"status": "pending", "sent_channels": []})
+    p = pub(db, aid)
+    assert (p.status, p.mode, p.url, p.published_at, p.published_sha256, p.attempt_started_at, p.last_reason) == (
+        "pending", "manual", None, None, None, None, "human:manual_undone")
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "manual_published_undone"))
+    assert (log.client_id, log.actor_role, log.object_id) == (cid, "admin", str(rid)) and log.actor_user_id is not None
+    assert log.detail == {"channel": "site", "reason": "вставили адрес другой статьи", "url": "https://kuhni.ru/oshibka/",
+                          "published_at": T0.isoformat()}
+    assert "publication.undo_published" in db.scalars(select(PlatformAuditLog.action)).all()
+    assert a.get(f"/api/admin/publications/{cid}/manual").json()["items"] == []
+    # второй раз отменять нечего; отметить верный адрес можно; публикатору строка не достается
+    r = a.post(url(cid, rid, "undo-published"), json={"reason": "еще раз"}, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "not_marked")
+    plat = Platform()
+    publisher(Source(site=FakeChannel(plat)), FakeClock()).run_once()
+    assert plat.calls == 0
+    assert c.mark_manual_published(db, cid, rid, url="https://kuhni.ru/kak-vybrat/", user_id=None, role="client",
+                                   now=T0)
+    db.commit()
+
+
+def test_undo_names_channels_where_posts_went_out(db):
+    cid, aid, rid = marked(db, variants=[variant("tg"), variant("vk")])
+    pub(db, aid, "tg").status = "published"
+    pub(db, new_article(db, cid, slug="drugaya", variants=[variant("vk")]), "vk").status = "published"
+    db.commit()
+    assert c.undo_manual_published(db, cid, rid, reason="ошибка", user_id=None, now=T0) == ["tg"]
+    vk = pub(db, aid, "vk")
+    vk.mode, vk.status, vk.url = "manual", "published", "https://vk.com/wall-1_1"
+    db.flush()
+    assert c.undo_manual_published(db, cid, vk.id, reason="ошибка", user_id=None, now=T0) == []
+
+
+def test_undo_only_own_manual_mark(db, web, monkeypatch):
+    cid, aid, rid = marked(db)
+    other = make_client(db, slug="sosed", site="https://sosed.ru")
+    auto = new_article(db, other)
+    p = pub(db, auto)
+    p.status, p.url = "published", "https://sosed.ru/kak-vybrat/"
+    db.commit()
+    a = admin(web, monkeypatch)
+    for client_id, pid, code in ((other, rid, 404), (other, p.id, 409), ("x", rid, 404), (cid, "x", 404)):
+        assert a.post(url(client_id, pid, "undo-published"), json={"reason": "ошибка"}, headers=H).status_code == code
+    assert a.get(f"/api/admin/publications/{other}/manual").json()["items"] == []
+    assert a.get("/api/admin/publications/x/manual").status_code == 404
+    assert pub(db, aid).status == "published" and pub(db, auto).status == "published"

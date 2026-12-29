@@ -4,15 +4,20 @@
 Только владелец проекта; проект берется из сессии и выбора вкладки, соседние проекты и клиенты не затрагиваются.
 Остановка процессов при site_off проверяется общими тестами остановки (test_service_hold*.py, состояние site_off)."""
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 from helpers import sign_in
 from notify_support import web_user
 from sqlalchemy import select
+from sqlalchemy.orm import Session
+from test_person_locks import until_waits
 from test_projects import H, at, me, new
 
 from echo_api import service_hold as sh
 from echo_api.models import AppUser, AuditLog, Client, Connection, DeletionRequest, Membership
+from echo_api.publishing import content
+from echo_api.yandex_oauth import YandexUser
 
 
 def journal(db, cid):
@@ -105,6 +110,35 @@ def test_accesses_are_kept_and_turning_on_keeps_other_hold_reasons(web, gw, db):
     assert sh.service_hold(db, uuid.UUID(cid)) == "deletion_request"
     after = [(c.id, c.status) for c in db.scalars(select(Connection).where(Connection.client_id == uuid.UUID(cid)))]
     assert after == before
+
+
+def test_support_mode_only_looks(web, gw, db, monkeypatch):
+    """Сотрудник в режиме «поддержка» видит кабинет клиента, но не отключает и не включает его сайт (Issue #921)."""
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    petr = web_user(gw, "2002", "petr")
+    cid = new(petr, name="Петр", site_url="petr.ru")["id"]
+    gw.info = YandexUser("1001", "ivan", "Иван")
+    sign_in(web)
+    r = web.post("/api/support/start", json={"client_id": cid, "reason": "помощь"}, headers=H)
+    assert r.status_code == 200, r.text
+    for path in ("/api/site/off", "/api/site/on"):
+        r = web.post(path, headers=H)
+        assert (r.status_code, r.json()) == (403, {"error": "support_read_only"}), path
+    assert journal(db, cid) == []
+
+
+def test_off_waits_for_the_publication_being_taken(web, gw, db):
+    """Публикатор уже берет статью: ответ «отключен» приходит после него, а следующий захват остановку увидит."""
+    sign_in(web)
+    cid = new(web)["id"]
+    db.rollback()
+    with ThreadPoolExecutor(1) as pool, Session(bind=db.get_bind()) as publisher:
+        content.lock_client(publisher, uuid.UUID(cid))
+        job = pool.submit(web.post, "/api/site/off", headers=at(cid))
+        until_waits(db, job)
+        assert not job.done()
+        publisher.commit()
+        assert job.result(timeout=20).status_code == 200
 
 
 def test_off_needs_same_origin(web, gw, db):

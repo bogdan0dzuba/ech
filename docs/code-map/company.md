@@ -1,7 +1,7 @@
 # Компания и бриф
 
 Назначение: Бриф клиента, «О компании» с автозаполнением с сайта, анализ бизнеса и сайта, проверка персональных данных.
-Сервер: `brief` `company_*` `client_analysis*` `page_capture` `pii`
+Сервер: `brief` `company_*` `client_analysis*` `page_capture` `pii` `labels`
 Кабинет: `screens/Brief*` `screens/brief*` `screens/Company*` `screens/companyProfile/` `screens/AnalysisSteps*` `analysis.*` `brief*` `companyForm*` `connectPrompts*` `admin/Brief*` 
 Документы: `CABINET.md` `COMPANY-PROFILE.md` `ONBOARDING.md`
 Тесты: `test_brief*` `test_company_*` `test_eval_company_profile` `test_client_analysis`

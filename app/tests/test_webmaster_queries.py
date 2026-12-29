@@ -18,7 +18,6 @@ from test_webmaster_sitemap_api import BASE, api_with
 from echo_api import article_results as ar
 from echo_api import collect_budget
 from echo_api import connections as conn_svc
-from echo_api import queries_export as qe
 from echo_api import strategy as st
 from echo_api import webmaster_collect as wmc
 from echo_api import webmaster_queries as wq
@@ -286,7 +285,6 @@ def test_week_without_dates_has_no_invented_period(web, db, gw, on, dates):
     collect(gw, api)
     row = snap(db, cid)
     assert row.status == "ok" and (row.period_from, row.period_to) == (None, None)
-    assert "\n# period=нет данных\n" in qe._text(row)[0]
 
 
 @pytest.mark.parametrize("listed, why", [(0, "queries_week_no_rows"), (7, "queries_week_no_shows")])

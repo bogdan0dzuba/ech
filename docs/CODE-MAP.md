@@ -70,7 +70,7 @@
 
 Бриф клиента, «О компании» с автозаполнением с сайта, анализ бизнеса и сайта, проверка персональных данных.
 
-- Сервер: `brief` `company_*` `client_analysis*` `page_capture` `pii`
+- Сервер: `brief` `company_*` `client_analysis*` `page_capture` `pii` `labels`
 - Кабинет: `screens/Brief*` `screens/brief*` `screens/Company*` `screens/companyProfile/` `screens/AnalysisSteps*` `analysis.*` `brief*` `companyForm*` `connectPrompts*` `admin/Brief*`
 - Документы: `CABINET.md` `COMPANY-PROFILE.md` `ONBOARDING.md`
 - Тесты сервера: `cd app && pytest -q tests/test_brief*.py tests/test_company_*.py tests/test_eval_company_profile.py tests/test_client_analysis.py`
@@ -90,7 +90,7 @@
 
 Статьи в кабинете, согласование, вклад и чтение статей, улучшения, исполнитель авторских статей.
 
-- Сервер: `articles_routes` `article_*` `page_address` `author_admission` `content_admission` `content_input` `queries_export` `release_stop`
+- Сервер: `articles_routes` `article_*` `page_address` `author_admission` `content_admission` `content_input` `queries_export` `phrases_export` `phrases_gate` `release_stop`
 - Кабинет: `screens/Article*` `screens/articles/`
 - Документы: `CABINET.md` `CONTENT-QUALITY.md` `CONTENT-GENERATION.md` `AUTHOR-CYCLE.md` `AUTHOR-RUN.md` `CONTENT-REPO.md` `ARTICLE-MEDIA.md`
 - Тесты сервера: `cd app && pytest -q tests/test_articles_api.py tests/test_article_*.py tests/test_author_*.py tests/test_content_*.py tests/test_delivery_*.py`

@@ -38,7 +38,7 @@ backdrop-filter:blur(30px) saturate(180%);-webkit-backdrop-filter:blur(30px) sat
 .mega .btn,.mega .btn:hover{color:#fff}
 .mega-h{font-family:var(--display);font-weight:700;font-size:17px;color:var(--fg);margin:0 0 12px}
 .mega-col ul{list-style:none;padding:0;margin:0;display:grid;gap:10px}.mega-col li{color:var(--muted);font-size:15px}
-.mega-col a{color:var(--fg);text-decoration:none}.mega-col a:hover{color:var(--accent)}
+.nav .mega-col a{color:var(--fg);text-decoration:none;white-space:normal}.mega-col a:hover{color:var(--accent)}
 .mega-card{background:rgba(255,255,255,.85);padding:28px;display:flex;flex-direction:column;gap:10px;align-items:flex-start}
 .mega-card p{color:var(--muted);font-size:14.5px;margin:0}.mega-k{font-family:var(--display);font-weight:700;color:var(--fg)!important;font-size:17px!important}
 .mega-foot{grid-column:1/-1;margin:0;padding:14px 28px;border-top:1px solid rgba(16,20,30,.06);font-size:13px;color:var(--faint)}

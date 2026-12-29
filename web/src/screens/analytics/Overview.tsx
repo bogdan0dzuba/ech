@@ -1,3 +1,4 @@
+import { hasUnnamed, UNNAMED_WHY } from "../../unnamed";
 import { useState } from "react";
 import "../../styles/analytics.css";
 import { Link } from "react-router-dom";
@@ -478,12 +479,14 @@ function TopArticles({ system, scope, google, support, contrib }: { system: Syst
     if (g) cols.push({ key: "impressions", label: "Показы в Google", value: (r) => r.impressions, numeric: true }, { key: "clicks", label: "Переходы из Google", value: (r) => r.clicks, numeric: true });
     if (m) cols.push({ key: "visits", label: "Визиты из поиска", value: (r) => r.visits, numeric: true, title: "Визиты людей из поиска, вошедших на сайт через статью (Метрика)" }, { key: "leads", label: "Заявки", value: (r) => r.leads, numeric: true });
     const table = <SortTable rows={c.top} columns={cols} rowKey={(r) => r.publication_id} caption="Лучшие статьи Echo AI за период" initial={{ key: m ? "visits" : "clicks", dir: "desc" }} limit={5} empty="Чисел по статьям за этот период еще нет." />;
-    if (scope !== "rest") return table;
+    const hidden = m && hasUnnamed(c.metrika?.unnamed, "visits") ? <p className="small muted" data-role="unnamed-note">{UNNAMED_WHY}, поэтому визитов и заявок у статей может быть больше.</p> : null;
+    if (scope !== "rest") return hidden ? <>{table}{hidden}</> : table;
     // при «Остальных страницах» таблица остается про статьи: своей таблицы у остальных страниц нет, говорим это прямо
     return (
       <>
         <p className="small muted" data-role="scope-note">Здесь только статьи Echo AI: по остальным страницам таблицы пока нет.</p>
         {table}
+        {hidden}
       </>
     );
   })();

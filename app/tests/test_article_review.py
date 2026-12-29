@@ -70,7 +70,7 @@ def pick_goals(db, cid):  # noqa: F811
     return lead_goals.fingerprint([7])
 
 
-def put_days(db, cid, source, first, last, site, pages=None, leads_set=None, skip=()):  # noqa: F811
+def put_days(db, cid, source, first, last, site, pages=None, leads_set=None, skip=(), rest=None):  # noqa: F811
     """Дни вклада статей, как их пишет article_days: site и pages[публикация] это пары чисел за каждый день."""
     known = article_results.site_pages(db, cid)
     names = ("impressions", "clicks") if source == "google_search" else ("visits", "leads")
@@ -82,7 +82,7 @@ def put_days(db, cid, source, first, last, site, pages=None, leads_set=None, ski
         seen = article_contribution.pages_in(known, day)
         db.add(ArticleDay(client_id=cid, source=source, day=day, subject=subject, status="ok", attempted_at=NOW,
                           fetched_at=NOW, pages_fp=article_contribution.fingerprint(seen, source),
-                          articles=len(seen), leads_set=leads_set,
+                          articles=len(seen), leads_set=leads_set, site_visits_rest=rest,
                           **{"site_" + n: v for n, v in zip(names, site, strict=True)}))
         db.flush()
         for pid, values in (pages or {}).items():
@@ -409,6 +409,23 @@ def test_week_is_not_compared_with_the_week_when_articles_started(db, full):  # 
     assert (got["changes"]["visits"]["pct"], got["changes"]["visits"]["reason"]) == (None, "articles_started")
     assert (item["previous_week"], item["changes"]["visits"]["pct"]) == (None, None)
     assert "статьи (Метрика): 70, сравнивать не с чем: первые статьи вышли недавно" in text_of(db, chat)
+
+
+def test_no_comparison_when_metrika_hid_pages(db, full, old):  # noqa: F811
+    """Числа обеих недель это «не меньше» (Issue #1926): рост между ними ничего не значит, правилам они не идут."""
+    quiet = published(db, full, "tihaya", W0 - 60 * DAY)
+    put_days(db, full, "metrika", W0 - 70 * DAY, W0 - DAY, (100, None), {old: (5, None)})
+    put_days(db, full, "metrika", W0, END, (100, None), {old: (10, None)}, rest=3)
+    chat = tick(db, full)
+    build(full)
+    rows = parts_of(db, full)
+    got, items = rows["articles"].body["contribution"], rows["article_review"].body["items"]
+    assert got["values"]["visits"] == 70 and got["unnamed"]["visits"] == 21
+    assert (got["changes"]["visits"]["now"], got["changes"]["visits"]["before"], got["changes"]["visits"]["reason"]) \
+        == (70, None, "pages_unnamed")
+    week = {i["publication_id"]: (i["week"]["visits"], i["changes"]["visits"]["pct"]) for i in items}
+    assert week == {str(old): (70, None), str(quiet): (None, None)}
+    assert "статьи (Метрика): не меньше 70, часть страниц Метрика не называет" in text_of(db, chat)
 
 
 def test_no_percent_when_another_article_came_out_last_week(db, full, old):  # noqa: F811

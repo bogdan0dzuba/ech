@@ -107,11 +107,17 @@ def _why(source: dict) -> str:
     return " (%s)" % ": ".join(said) if said else ""
 
 
+# Метрика прячет адреса страниц, куда вошло мало людей: число статей это нижняя граница (Issue #1926)
+UNNAMED = "часть страниц Метрика не называет, поэтому с прошлой неделей не сравниваем"
+
+
 def _change(item: Optional[dict]) -> str:
     """Число недели и сравнение с прошлой по правилам чтения (процент только при достаточной основе)."""
     if not item or item.get("now") is None:
-        return ""
+        return "%s, %s" % (UNAVAILABLE, UNNAMED) if (item or {}).get("reason") == "pages_unnamed" else ""
     now, before = _num(item["now"]), item.get("before")
+    if item.get("reason") == "pages_unnamed":
+        return "не меньше %s, %s" % (now, UNNAMED)
     if item.get("pct") is not None:
         return "%s, было %s, %s" % (now, _num(before), _pct(item["pct"]))
     reason = item.get("reason")
@@ -244,10 +250,13 @@ ARTICLE_VISITS = "Визиты на наши статьи"
 def _cells(label: str, item: Optional[dict], value=None) -> Row:
     """То же правило сравнения, что у `_change`, по ячейкам."""
     if not item or item.get("now") is None:
-        return Row(label, UNAVAILABLE if value is None else _num(value))
+        return Row(label, UNAVAILABLE if value is None else _num(value),
+                   note=UNNAMED if (item or {}).get("reason") == "pages_unnamed" else "")
     now, before, reason = _num(item["now"]), item.get("before"), item.get("reason")
     if item.get("pct") is not None:
         return Row(label, now, _num(before), _pct(item["pct"]))
+    if reason == "pages_unnamed":
+        return Row(label, "не меньше %s" % now, note=UNNAMED)
     if reason == "articles_started":
         return Row(label, now, note="сравнивать не с чем, первые статьи вышли недавно")
     if before is None or reason in ("no_data_previous", "no_data_week", "no_data_month", "leads_not_comparable"):

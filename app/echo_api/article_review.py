@@ -202,8 +202,8 @@ class Inputs:
 
     def _goals(self, pid) -> ao.Goals | None:
         block = self.day_blocks["after"]["metrika"]
-        if block["status"] != "ok" or pid in self.shared:
-            return None
+        if block["status"] != "ok" or pid in self.shared or any((block.get("unnamed") or {}).values()):
+            return None  # часть визитов без названной страницы: «не меньше N» правилам не годится (Issue #1926)
         row = self.day_rows["after"].get(("metrika", pid))
         leads = None if block["site"]["leads"] is None else (row.leads if row else 0)
         return ao.Goals(entries=row.visits if row else 0, goal_visits=0 if leads == 0 else None, goal_reaches=leads,
@@ -299,6 +299,13 @@ def _born(db: Session, client_id, pids) -> dict:
                                                                Publication.id.in_(list(pids))))}
 
 
+def _at_least(changes: dict, *blocks) -> None:
+    """Метрика назвала не все страницы хотя бы одной из недель (unnamed): числа «не меньше», не сравниваются."""
+    for key, item in changes.items():
+        if any((b.get("unnamed") or {}).get(key) for b in blocks):
+            item.update(before=None, delta=None, pct=None, reason="pages_unnamed")
+
+
 def contribution(ctx, change, google: bool = False) -> dict:
     """Вклад наших статей за неделю отчета и за прошлую неделю одним источником: Метрика (визиты из поиска, начавшиеся
     на статье, и достижения выбранных целей) или Google (показы и клики по адресам статей). change: правило сравнения
@@ -330,6 +337,8 @@ def contribution(ctx, change, google: bool = False) -> dict:
             for item in out["changes"].values():
                 if item["pct"] is not None:
                     item.update(pct=None, reason="articles_added")
+    _at_least(out["changes"], cur, prev)
+    out["unnamed"] = cur.get("unnamed")
     if cur.get("leads_reason"):
         out["leads_reason"] = cur["leads_reason"]
     return out
@@ -370,7 +379,9 @@ def part(ctx, change, google: bool = False) -> dict:
         if block["status"] != "ok" or not counted(pid):
             return None  # дни не собраны или числа по адресу не у этой статьи: не ноль
         row = rows.get(pid)
-        return {k: None if block["site"][k] is None else getattr(row, k) if row else 0 for k in keys}
+        rest = block.get("unnamed") or {}
+        return {k: None if block["site"][k] is None else ac.known(getattr(row, k) if row else 0, rest.get(k))
+                for k in keys}
 
     items = []
     for pid in pids:
@@ -378,10 +389,12 @@ def part(ctx, change, google: bool = False) -> dict:
         card = judge(inp)
         # прошлая неделя только у статьи, которая была на сайте все ее дни: иначе ложный рост
         now_v, was = numbers(pid, weeks[0]), numbers(pid, weeks[1]) if born[pid] <= ctx.prev_start else None
+        moved = None if now_v is None else {k: change(k, now_v[k], (was or {}).get(k)) for k in keys}
+        _at_least(moved or {}, weeks[0][1], weeks[1][1])
         items.append({
             "publication_id": str(pid), "published_on": born[pid].isoformat(), "age_days": inp.age_days,
             "week": now_v, "previous_week": was,
-            "changes": None if now_v is None else {k: change(k, now_v[k], (was or {}).get(k)) for k in keys},
+            "changes": moved,
             **{k: card[k] for k in ("inputs", "status", "status_text", "situation", "reason", "action", "competing",
                                     "basis", "limitations")}})
     for item in items:

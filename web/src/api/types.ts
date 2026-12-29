@@ -859,6 +859,8 @@ export interface ArticleVisits {
   to: string;
   status: "ok" | "no_data";
   reason: string | null;
+  /** Визиты, страницу которых Метрика не назвала: больше нуля, и числа статей это «не меньше». */
+  unnamed?: number | null;
   items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
 }
 
@@ -923,6 +925,8 @@ export interface ArticleCardBlock {
   last_error: string | null;
   /** Метрика: цели-заявки не выбраны (not_chosen) или сменились после снимка (no_data). */
   leads_reason?: "not_chosen" | "no_data";
+  /** Метрика: визиты и заявки, страницу которых она не назвала (см. ContributionBlock). */
+  unnamed?: Record<string, number>;
 }
 export interface ArticleCardPeriod {
   period: "28" | "90" | "start";
@@ -1034,6 +1038,7 @@ export interface ReadingGoalsPeriod {
   visits: number | null;
   leads: number | null;
   leads_reason: "not_chosen" | "no_data" | null;
+  unnamed?: Record<string, number> | null;
 }
 /** GET /api/articles/{id}/reading: как читают статью по закрытым неделям. Цели отдельно: это входы из поиска, не чтение. */
 export interface ArticleReading {
@@ -2914,6 +2919,11 @@ export interface ContributionBlock {
   site: Record<string, number | null>;
   share: Record<string, number | null>;
   leads_reason?: "not_chosen" | "no_data";
+  /**
+   * Метрика: сколько визитов и заявок сайта она посчитала, не назвав страницу (страницы, куда вошло мало людей, она
+   * прячет). Больше нуля: число статей это «не меньше», а null значит, что ни одна статья не названа.
+   */
+  unnamed?: Record<string, number>;
   /** Свои даты: сколько дней диапазона еще не собрано (тогда числа нет, неполная сумма не показывается). */
   days_missing?: number | null;
   /** Свои даты, Google: дней без строк у сайта, посчитанных нулем (позже есть окончательные данные). */

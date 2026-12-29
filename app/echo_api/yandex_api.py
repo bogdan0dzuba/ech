@@ -55,6 +55,9 @@ METRIKA_DIM_MAX = 2048  # длиннее значение группировки
 # счетчике НЕ проверены: отказ Метрики придет кодом ошибки, чисел тогда нет
 METRIKA_ORGANIC = METRIKA_NO_ROBOTS + " AND ym:s:lastTrafficSource=='organic'"
 METRIKA_LANDING_DIMENSION = "ym:s:startURL"
+# та же страница входа без параметров запроса: Яндекс дописывает к каждому переходу свою метку (ysclid), и с полным
+# адресом почти каждый визит это отдельная строка, а строки по малому числу людей Метрика не отдает
+METRIKA_LANDING_PATH = "ym:s:startURLDomain,ym:s:startURLPath"
 METRIKA_LANDING_LIMIT = 10_000  # строк на страницу отчета
 METRIKA_URL_MAX = 2048  # длиннее адрес страницы входа обрезается
 # чтение статей (Issue #858, решение по PR): контентная аналитика Метрики по адресу материала. Имена по справочнику
@@ -792,12 +795,14 @@ class YandexApi:
         return {"days": days, "sampled": data.get("sampled") is True}
 
     # ---- Вебмастер: Sitemap и диагностика (Issue #36, решение 117) ----------------------------------------
-    def metrika_landing(self, token, counter_id, metrics, date_from, date_to, offset=1):
+    def metrika_landing(self, token, counter_id, metrics, date_from, date_to, offset=1, full_url=False):
         """Визиты людей из поиска по странице входа за date_from..date_to (вклад статей, Issue #604): GET /stat/v1/data
-        с единственной группировкой METRIKA_LANDING_DIMENSION и единственным фильтром METRIKA_ORGANIC (другие не
-        принимаются: поисковых фраз и данных посетителей не читаем). metrics как у metrika_totals; offset с 1.
-        Возвращает {"rows": [(адрес страницы входа или None, [числа])], "total_rows", "totals", "sampled"}. Строка с
-        другим числом показателей или число вне границ это bad_response: частичного отчета не отдаем."""
+        с группировкой METRIKA_LANDING_PATH (full_url: METRIKA_LANDING_DIMENSION, адрес с параметрами) и единственным
+        фильтром METRIKA_ORGANIC (другие не принимаются: поисковых фраз и данных посетителей не читаем). metrics как у
+        metrika_totals; offset с 1. Возвращает {"rows": [(адрес страницы входа или None, [числа])], "total_rows",
+        "totals", "sampled", "withheld"}. withheld: признак contains_sensitive_data, Метрика вправе не показать строки
+        по малому числу людей (адреса страниц входа из их числа), в totals такие визиты есть. Строка с другим числом
+        показателей или число вне границ это bad_response."""
         try:
             cid = _positive_id(counter_id)
         except ValueError:
@@ -812,13 +817,12 @@ class YandexApi:
             raise ApiError("bad_period")
         if isinstance(offset, bool) or not isinstance(offset, int) or not 1 <= offset <= 10**9:
             raise ApiError("bad_page")
-        params = {"ids": cid, "dimensions": METRIKA_LANDING_DIMENSION, "metrics": ",".join(metrics),
+        dimensions = METRIKA_LANDING_DIMENSION if full_url else METRIKA_LANDING_PATH
+        params = {"ids": cid, "dimensions": dimensions, "metrics": ",".join(metrics),
                   "filters": METRIKA_ORGANIC, "date1": date_from.isoformat(), "date2": date_to.isoformat(),
                   "accuracy": "full", "offset": offset, "limit": METRIKA_LANDING_LIMIT,
-                  # визит без адреса страницы входа тоже строка. Предположение, что без этого сумма строк меньше итога,
-                  # на живом счетчике не проверено (у отчета по ссылающейся странице не сходилось и так, решение 788)
-                  "include_undefined": "true",
-                  "sort": METRIKA_LANDING_DIMENSION}  # порядок строк между страницами не плавает (Issue #773)
+                  "include_undefined": "true",  # визит без адреса страницы входа тоже строка
+                  "sort": dimensions}  # порядок строк между страницами не плавает (Issue #773)
         data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
 
         def numbers(values):
@@ -842,15 +846,18 @@ class YandexApi:
             rows = []
             for r in raw:
                 dims = r["dimensions"]
-                if not isinstance(dims, list) or len(dims) != 1 or not isinstance(dims[0], dict):
+                if not isinstance(dims, list) or len(dims) != (1 if full_url else 2):
                     raise TypeError("dimensions")
-                url = dims[0].get("name") or dims[0].get("id")
-                if url is not None and not isinstance(url, str):
+                names = [d.get("name") or d.get("id") for d in dims]
+                if any(n is not None and not isinstance(n, str) for n in names):
                     raise TypeError("url")
+                url = None if None in names or not names[0] else names[0] if full_url else \
+                    "https://%s/%s" % (names[0], names[1].lstrip("/"))
                 rows.append((None if url is None else url[:METRIKA_URL_MAX], numbers(r["metrics"])))
         except (KeyError, TypeError, ValueError, AttributeError):
             raise ApiError("bad_response", detail="shape") from None
-        return {"rows": rows, "total_rows": total, "totals": totals, "sampled": data.get("sampled") is True}
+        return {"rows": rows, "total_rows": total, "totals": totals, "sampled": data.get("sampled") is True,
+                "withheld": data.get("contains_sensitive_data") is True}
 
     def metrika_counter_settings(self, token, counter_id):
         """GET /management/v1/counter/{id} без дополнительных полей: часовой пояс счетчика и признак «контентная

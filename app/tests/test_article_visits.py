@@ -80,3 +80,17 @@ def test_article_whose_address_is_taken_has_no_number(monkeypatch):
         SimpleNamespace(source="metrika", publication_id=2, visits=51)])
     items = routes.get_article_visits("28", client, connection())["items"]
     assert [row["visits"] for row in items] == [None, None, 0]
+
+
+def test_unnamed_pages_are_not_zero(monkeypatch):
+    """Метрика назвала не все страницы (Issue #1926): у статьи без визитов нет данных, у другой число «не меньше»."""
+    client = SimpleNamespace(client=SimpleNamespace(id=42), support=None)
+    monkeypatch.setattr(routes.analytics_scope, "today_msk", lambda: date(2026, 12, 19))
+    monkeypatch.setattr(routes.article_days, "view", lambda db, cid, first, last, hide_google: {
+        "metrika": {"status": "ok", "to": last.isoformat(), "site": {"visits": 10}, "unnamed": {"visits": 5}}})
+    monkeypatch.setattr(routes.article_results, "site_pages", lambda *a: [
+        (1, "https://example.test/a", date(2026, 1, 1)), (2, "https://example.test/b", date(2026, 1, 1))])
+    monkeypatch.setattr(routes.article_days, "_page_sums", lambda *a: [
+        SimpleNamespace(source="metrika", publication_id=1, visits=4)])
+    result = routes.get_article_visits("28", client, connection())
+    assert result["unnamed"] == 5 and [row["visits"] for row in result["items"]] == [4, None]

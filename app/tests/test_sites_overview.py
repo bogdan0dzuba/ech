@@ -653,6 +653,7 @@ def test_article_facts_come_from_database(web, db, monkeypatch):
     assert row()["group"] == "run" and row()["next"]["code"] == "publish_problem"
     db.add(VkChannelAccess(client_id=cid, status="needs_action", group_id=77, token_enc=b"x"))
     db.commit()
+    assert (row()["services"]["vk"], row()["services"]["threads"]) == ("act", "off")
     db.add(ThreadsChannelAccess(client_id=cid, status="needs_action", reason="token_invalid", user_id="7",
                                 username="one", token_enc=b"x", refreshed_at=now(), expires_at=now()))
     db.commit()

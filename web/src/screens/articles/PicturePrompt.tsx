@@ -48,6 +48,7 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
   const [usual, setUsual] = useState(!!first && p.default === first.id);
   const [touched, setTouched] = useState(false); // галочку нажимали: только тогда стиль площадки меняется
   const [wrong, setWrong] = useState<string | null>(null);
+  const started = useRef({ name: "", style: "" }); // новый шаблон, который начали и еще не сохранили
   const saved = own.find((t) => t.id === pick);
   const at = saved || READY.some((t) => t.id === pick) ? pick : NEW; // шаблон могли удалить в другом окне
   const current = own.find((t) => t.id === p.default);
@@ -58,9 +59,10 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
   }, []);
   function choose(to: string) {
     const t = [...own, ...READY].find((x) => x.id === to);
+    if (at === NEW) started.current = { name, style };
     setPick(to);
-    setName(t && !own.includes(t) ? t.name : "");
-    setStyle(t?.text ?? "");
+    setName(t ? (own.includes(t) ? "" : t.name) : started.current.name);
+    setStyle(t?.text ?? started.current.style);
     setUsual(!!t && p.default === t.id);
     setTouched(false);
     setWrong(null);
@@ -78,7 +80,7 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
       to = next.picture_templates?.find((t) => t.name === title)?.id ?? null;
       return next;
     }, "Шаблон сохранен");
-    if (to) { setPick(to); setName(""); if (usual) setTouched(true); } // прежний стиль площадки могли удалить: галочка теперь о новом
+    if (to) { if (!saved) started.current = { name: "", style: "" }; setPick(to); setName(""); if (usual) setTouched(true); } // прежний стиль площадки могли удалить: галочка теперь о новом
     return to;
   }
   async function save(e: FormEvent) {
@@ -136,7 +138,7 @@ export function PicturePromptDialog({ article, channel, p, onClose, onDone, onSt
           <span className="small muted">Мы сами добавим общие правила: горизонтальная картинка, одна понятная сцена, без букв, цифр, логотипов, узнаваемых людей, денег, документов и насилия. Имена, телефоны, почту и адреса сайтов мы прячем, но лучше их не писать.</span>
         </div>
         {alert && <Banner kind="crit">{alert}</Banner>}
-        <div className="row">
+        <div className="row sign-actions">
           <button className="btn primary" disabled={busy || !style.trim()}>Сохранить промпт</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>Отмена</button>
         </div>

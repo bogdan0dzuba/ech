@@ -57,6 +57,7 @@ describe("переделка черновика поста клиентом", ()
     expect(calls.rewriteDraft).toHaveBeenCalledWith("a1", "tg", "Короче");
     await within(b).findByRole("heading", { name: "Заменить пост?" });
     expect(b.textContent).toContain("Пока вы не решили, пост не выйдет.");
+    expect(b.textContent).toContain("«Применить вариант» сразу утверждает пост: второго подтверждения не будет.");
     expect(b.textContent).toContain("Новый текст.");
     expect(within(b).getByText("Сравнить с текущим текстом").closest("details")?.textContent).toContain("Прежний текст.");
     expect(within(b).queryByText(/^Версия/)).toBeNull();
@@ -107,6 +108,19 @@ describe("переделка черновика поста клиентом", ()
     expect(button(b, "Перегенерировать пост").disabled).toBe(false);
     await waitFor(() => expect(calls.checkAsk).toHaveBeenLastCalledWith("a1", "tg", "Добавь пример"));
     expect(within(b).queryByRole("alert")).toBeNull();
+    expect(calls.rewriteDraft).not.toHaveBeenCalled();
+  });
+
+  it("дописали к запрещенной просьбе: пока новый текст проверяют, отправить нельзя", async () => {
+    const calls = setup(post({}), undefined, undefined, { words: ["продающий"], refused: true });
+    const b = await block();
+    await userEvent.type(field(b), "Сделай продающий текст");
+    await within(b).findByRole("alert");
+    calls.checkAsk.mockReturnValue(new Promise(() => {}));
+    await userEvent.type(field(b), " и купите");
+    expect(button(b, "Перегенерировать пост").disabled).toBe(true);
+    expect(b.textContent).toContain("Проверяем просьбу…");
+    await userEvent.click(button(b, "Перегенерировать пост"));
     expect(calls.rewriteDraft).not.toHaveBeenCalled();
   });
 

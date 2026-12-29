@@ -132,6 +132,22 @@ describe("картинка поста по описанию", () => {
     expect(value(box, "Стиль и композиция")).toBe("Чертеж");
   });
 
+  it("начатый шаблон не пропадает, пока смотрят готовый", async () => {
+    setup();
+    const box = await write(await block(), "Светлый фон");
+    await userEvent.click(within(box).getByRole("button", { name: "+ Создать" }));
+    await userEvent.type(within(box).getByLabelText("Название шаблона"), "Синий чертеж");
+    await userEvent.type(within(box).getByLabelText("Стиль и композиция"), "Чертеж");
+    await userEvent.selectOptions(pick(box), "ready-photo");
+    await userEvent.click(within(box).getByRole("button", { name: "+ Создать" }));
+    expect(value(box, "Название шаблона")).toBe("Синий чертеж");
+    expect(value(box, "Стиль и композиция")).toBe("Чертеж");
+    await userEvent.click(within(box).getByRole("button", { name: "Сохранить шаблон" }));
+    await vi.waitFor(() => expect(pick(box).selectedOptions[0].textContent).toBe("Синий чертеж"));
+    await userEvent.click(within(box).getByRole("button", { name: "+ Создать" }));
+    expect(value(box, "Стиль и композиция")).toBe("");
+  });
+
   it("отказ сервера виден в окне, текст остается", async () => {
     setup();
     const box = await write(await block(), "Чертеж", "https://kuhni.ru");

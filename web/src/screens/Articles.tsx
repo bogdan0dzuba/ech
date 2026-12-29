@@ -10,7 +10,7 @@ import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead,
 import { articleDateCaption, AUTO_ACCEPT_BADGE, needsDecision, releaseStatus, releaseStopLink, releaseStopText, workBadge } from "../ui/status";
 import "../styles/articles.css";
 import { BlogStatusLine } from "./BlogConnect";
-import { byDate, byTitle, FindAndSort, ListTools, PickRow, titleHas } from "./articles/ListTools";
+import { byDate, byTitle, FindAndSort, ListTools, PickRow, titleHas, useKeptQuery } from "./articles/ListTools";
 import { ApproveAll } from "./articles/ApproveAll";
 import { editsDrafts } from "./articles/Announcements";
 import { channelLabel } from "./articles/channelLabel";
@@ -95,7 +95,7 @@ export default function Articles() {
   const session = useSessionOptional();
   const team = useTeam();
   const [filter, setFilter] = useState<Filter | null>(null);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useKeptQuery("work");
   const [sort, setSort] = useState<Sort>("updated");
   const [problem, setProblem] = useState<string | null>(null); // живет здесь: на время загрузки списка кнопка исчезает
   const [open, setOpen] = useState<{ id: string; channel: string } | null>(null);
@@ -134,6 +134,7 @@ export default function Articles() {
   const stopText = stopped && releaseStopText(stopped, auto.status === "ready" ? auto.data?.stopped_index : null, fmtDate);
   const stopLink = stopped && releaseStopLink(stopped, team);
   const maySign = !hold && session?.state.status === "ready" && editsDrafts(session.state.me);
+  const readsOnly = session?.state.status === "ready" && !editsDrafts(session.state.me);
   const clientDecides = canEnable || (auto.status === "ready" && auto.data?.turned_off === true);
   const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
@@ -173,6 +174,7 @@ export default function Articles() {
           <ApproveAll items={mine} hidden={mine.some((a) => !shown.includes(a))} onDone={(text) => { setProblem(text); q.retry(); }} />
           {(autoOn || canEnable) && <AutoAccept on={autoOn} stopped={stopped !== null} onChange={() => { auto.retry(); q.retry(); }} />}
         </>}
+        {!hold && readsOnly && items.length > 0 && <p className="small muted">Тексты, подписи и картинки меняет владелец проекта.</p>}
         {problem && <Banner kind="crit">{problem}</Banner>}
       </section>
       {(items.length > 0 || maySign) && <ListTools>

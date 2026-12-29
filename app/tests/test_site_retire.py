@@ -345,6 +345,25 @@ def test_no_chains_and_no_edits_of_the_one_that_left(db, w):
     assert refused(w.propose, url=third["link"], field="link", value=w.url) == "target_retired"
 
 
+@pytest.mark.parametrize("field", ["merge", "trash"])
+def test_what_waited_for_consent_does_not_point_at_the_one_that_left(w, field):
+    """Ссылку предложили, пока статья была на месте, а согласовали, когда ее уже убрали."""
+    third = w.fake.add_old("tretya", content="<p>Читайте статью об этом на сайте.</p>")
+    link = w.propose(url=third["link"], field="merge", value=w.url)
+    title = w.propose(field="title")
+    left = w.done(field=field)
+    puts = len(w.fake.puts)
+    with pytest.raises(se.Refused) as e:
+        w.act(se.approve, link)
+    assert e.value.code == "target_retired" and w.fresh(link).status == "proposed" and len(w.fake.puts) == puts
+    if field == "merge":
+        with pytest.raises(se.Refused) as e:
+            w.act(se.approve, title)
+        assert e.value.code == "retired" and len(w.fake.puts) == puts
+    w.act(se.start_rollback, left)
+    assert w.act(se.approve, link).status == "verified"  # статья вернулась: предложение снова годится
+
+
 def test_article_moved_without_us_is_not_touched(w):
     """В нашей базе следа нет (восстановили из копии), а на сайте адрес уже ведет."""
     w.fake.moved = {w.post["id"]: w.strong["id"]}

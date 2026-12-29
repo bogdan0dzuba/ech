@@ -757,6 +757,20 @@ def _retired(db: Session, site_id, post_id: int) -> bool:
                                                SiteEdit.status.in_(("verified", "unknown"))).limit(1)) is not None
 
 
+def _still_there(db: Session, edit: SiteEdit, goal: str | None) -> None:
+    """Пока предложение ждало согласия, саму статью или цель ссылки могли объединить с другой или убрать в корзину.
+    Ушедшее раньше предложения не смотрим: предпросмотр читал сайт, статью мог вернуть сам владелец."""
+    from echo_api import site_retire  # site_retire -> site_edit: импорт на месте, без цикла
+
+    if _retired(db, edit.site_id, edit.post_id):
+        raise Refused("retired")
+    left = db.scalars(select(SiteEdit.post_url).where(
+        SiteEdit.site_id == edit.site_id, SiteEdit.field.in_(RETIRE), SiteEdit.status.in_(site_retire.GONE),
+        SiteEdit.applying_at > edit.created_at))
+    if goal and page_links.page_id(goal) in {page_links.page_id(url) for url in left}:
+        raise Refused("target_retired")
+
+
 def find_target(adapter, target: str, slug: str) -> tuple[str, str, bool, int]:
     """Опубликованная запись или страница этого сайта с адресом target: (адрес, заголовок, под паролем, номер)."""
     until = adapter.deadline_in(CALL_DEADLINE)
@@ -1146,6 +1160,7 @@ def _claim_apply(db: Session, client_id, site: Site, user_id, edit_id, sha, staf
             goal = (edit.link or edit.retire or {}).get("url")
             for url in (edit.post_url, *([goal] if goal else [])):
                 _not_control(db, client_id, url)
+            _still_there(db, edit, goal)
         except Refused:
             db.rollback()
             raise

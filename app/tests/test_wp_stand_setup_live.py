@@ -1073,6 +1073,14 @@ def test_similar_old_post_leads_to_the_strong_one_and_trash_gives_it_back(db, pl
     assert (gone.status_code, gone.headers["location"]) == (301, goal + "?utm_source=vk")
     assert visit(url).headers["location"] == goal and "max-age=3600" in visit(url).headers["cache-control"]
     assert "Сильная" in visit(url, follow_redirects=True).text and php(row) == whole
+    # переход отменил другой плагин: открылась сама статья, и срок хранения переадресации к ней не пристал
+    php("wp_mkdir_p(WPMU_PLUGIN_DIR);file_put_contents(WPMU_PLUGIN_DIR.'/echo-stay.php',"
+        "'<?php add_filter(\"wp_redirect\",\"__return_false\");');")
+    try:
+        stays = visit(url)
+        assert stays.status_code == 200 and "max-age" not in stays.headers.get("cache-control", "")
+    finally:
+        php("unlink(WPMU_PLUGIN_DIR.'/echo-stay.php');")
     # статья осталась в базе, но в списках сайта ее нет; администратор видит, куда она ведет
     for page in ("/?s=" + "Слабая", "/feed/", "/wp-sitemap-posts-post-1.xml"):
         assert "slab-" + mark not in visit(STAND + page).text, page

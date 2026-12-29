@@ -64,7 +64,12 @@ function echo_ai_connect_move() {
     if ($marks) {
         $url .= (strpos($url, '?') === false ? '?' : '&') . http_build_query($marks, '', '&', PHP_QUERY_RFC3986);
     }
-    header('Cache-Control: max-age=3600'); // иначе браузер помнит 301 бессрочно, и возврат статьи посетитель не увидит
+    // Иначе браузер помнит 301 бессрочно, и возврат статьи посетитель не увидит. Ставим, когда WordPress уже точно
+    // переводит: отменил переход другой плагин, и откроется сама статья со своим сроком хранения.
+    add_filter('x_redirect_by', function ($by) {
+        header('Cache-Control: max-age=3600');
+        return $by;
+    });
     if (wp_redirect($url, 301, 'Echo AI Connect')) {
         exit;
     }

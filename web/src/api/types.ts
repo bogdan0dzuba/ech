@@ -3188,6 +3188,25 @@ export interface MonthSearchUpdate {
   end_date: string | null;
   link: string;
 }
+/** Одна из лучших статей месяца; clicks (Google) только в списке, собранном вместе с Google. */
+export interface MonthTopArticle {
+  title: string | null;
+  url: string;
+  published_on: string | null;
+  visits: number | null;
+  leads: number | null;
+  clicks: number | null;
+}
+/** Замер ответов одной нейросети, законченный в этом месяце. named null: вывода нет, причина в note. */
+export interface MonthAiSystem {
+  system: string;
+  kind: AiSystemRow["kind"];
+  measured_on: string;
+  named: number | null;
+  answered: number;
+  total: number;
+  note: AiRunNote | null;
+}
 /** Сохраненный отчет одного месяца (Issue #1315, docs/MONTHLY-REPORT.md). */
 export interface MonthlyReport {
   /** ГГГГ-ММ. */
@@ -3222,6 +3241,13 @@ export interface MonthlyReport {
     leads: "ok" | "not_chosen" | "no_data" | null;
     previous_reason: string | null;
   };
+  /**
+   * Что пришло через страницы наших статей (Issue #2081). null: отчет собран до появления этой части. google null: часть
+   * стерта отключением Google или скрыта от поддержки. top: до трех статей, порядок с Google, если его числа есть.
+   */
+  articles: { metrika: ContributionBlock; google: ContributionBlock | null; top: MonthTopArticle[] } | null;
+  /** Ответы нейросетей; null: отчет собран до появления этой части или она закрыта режиму поддержки, пустой список: замера в этом месяце не было. */
+  ai_answers: MonthAiSystem[] | null;
   notes: string[];
   updates: MonthSearchUpdate[];
 }

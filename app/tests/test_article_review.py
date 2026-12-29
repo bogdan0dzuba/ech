@@ -411,6 +411,14 @@ def test_week_is_not_compared_with_the_week_when_articles_started(db, full):  # 
     assert "статьи (Метрика): 70, сравнивать не с чем: первые статьи вышли недавно" in text_of(db, chat)
 
 
+def test_rules_get_no_lower_bound_as_a_number(db, full, old):  # noqa: F811
+    put_days(db, full, "metrika", *AFTER, (20, None), {old: (4, None)})
+    assert inputs(db, full).article(old).goals.entries == 112
+    db.execute(ArticleDay.__table__.update().where(ArticleDay.day == AFTER[1]).values(site_visits_rest=1))
+    db.commit()
+    assert inputs(db, full).article(old).goals is None
+
+
 def test_no_comparison_when_metrika_hid_pages(db, full, old):  # noqa: F811
     """Числа обеих недель это «не меньше» (Issue #1926): рост между ними ничего не значит, правилам они не идут."""
     quiet = published(db, full, "tihaya", W0 - 60 * DAY)
@@ -624,6 +632,22 @@ def test_hidden_pages_give_no_bad_verdict_and_raise_only_for_sure(db, full):  # 
     assert verdicts(0) == {quiet: "silent", noisy: "visits"}
     assert verdicts(60) == {noisy: "visits"}  # 20 на статью, среднее не выше (20 + 60) / 4
     assert verdicts(61) == {}
+
+
+def test_hidden_leads_count_in_the_average(db, full):  # noqa: F811
+    """Заявки без названной страницы входят в среднее: за одну заявку против двух скрытых группу не поднимаем."""
+    fp = pick_goals(db, full)
+    topic_set(db, full, topic("odin a", cluster="Один"), topic("dva a", cluster="Два"))
+    one, two = (published(db, full, slug, FIRST90 - 10 * DAY) for slug in ("odin-a", "dva-a"))
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, 0), {}, leads_set=fp)
+    put_days(db, full, "metrika", END, END, (100, 9), {one: (20, 1), two: (20, 0)}, leads_set=fp)
+
+    def verdict(hidden):
+        db.execute(ArticleDay.__table__.update().where(ArticleDay.day == END).values(site_leads_rest=hidden))
+        db.commit()
+        return rv.topic_feedback(db, full, TODAY)["clusters"][st.topic_key("Один")]["verdict"]
+
+    assert (verdict(1), verdict(2)) == ("leads", "visits")  # среднее (1 + 1) / 2 и (1 + 2) / 2
 
 
 def test_new_group_does_not_lose_by_age(db, full):  # noqa: F811

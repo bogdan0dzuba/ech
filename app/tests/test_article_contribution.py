@@ -14,14 +14,14 @@ from test_article_results import published
 from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
 from test_google_metrics import world as gworld
 
+from echo_api import article_card, article_reading, article_results, lead_goals, metric_days, page_address
 from echo_api import article_contribution as ac
-from echo_api import article_results, lead_goals, metric_days, page_address
 from echo_api import connections as conns
 from echo_api import google_api as ga
 from echo_api import yandex_api as ya
 from echo_api.collect_budget import Budget
 from echo_api.database import session_factory
-from echo_api.models import ArticleWindow, ArticleWindowPage, Site
+from echo_api.models import ArticleWindow, ArticleWindowPage, Publication, Site
 
 TODAY = date(2026, 12, 15)
 LAST = TODAY - timedelta(days=ac.LAG_DAYS)
@@ -813,8 +813,45 @@ def test_unnamed_leads_are_kept_apart_from_visits(web, db, gw, genv, ggw, fg, fm
     assert m["values"] == {"visits": 12, "leads": 0} and m["unnamed"] == {"visits": 8, "leads": 0}  # заявок не было
     fm.totals = [20.0, 2.0]
     collect(cid, gw, fg, fm, today=TODAY + timedelta(days=1), ggw=ggw)
-    m = view(db, cid)["metrika"]
+    body = view(db, cid)
+    m = body["metrika"]
     assert m["values"] == {"visits": 12, "leads": None} and m["unnamed"]["leads"] == 2
+    assert [(t["visits"], t["leads"]) for t in body["top"] if t["publication_id"] == str(a)] == [(12, None)]
+    # карточка статьи и «Чтение»: остаток виден экрану, а ноль при нем неизвестен
+    block = article_card.build(db, cid, db.get(Publication, a).article_id, hide_google=False,
+                               today=TODAY)["periods"]["28"]["metrika"]
+    assert block["unnamed"] == {"visits": 8, "leads": 2}
+    pages = [(a, "https://example.ru/blog/a/", TODAY - timedelta(days=60)),
+             (b, "https://example.ru/blog/b/", TODAY - timedelta(days=10))]
+    db.refresh(site)
+    got = {pid: article_reading.goals(db, cid, pid, day, site, pages)["periods"]["28"] for pid, _url, day in pages}
+    assert {pid: (p["status"], p["visits"], p["leads"], p["unnamed"]) for pid, p in got.items()} == {
+        a: ("ok", 12, None, {"visits": 8, "leads": 2}), b: ("ok", None, None, {"visits": 8, "leads": 2})}
+
+
+def test_hiding_named_on_the_first_report_page_is_not_lost():
+    """Признак скрытия стоит на первой странице отчета, на последней его нет: это скрытие, а не обрыв."""
+    fm, day = FakeMetrika(), date(2026, 12, 1)
+    fm.page_size, fm.totals, fm.total_rows = 1, [40.0], 3
+    fm.rows = [("https://example.ru/blog/a/", 12, {}), ("https://example.ru/", 20, {})]
+    real = fm.metrika_landing
+    fm.metrika_landing = lambda *a, **kw: dict(real(*a, **kw), withheld=len(fm.calls) == 1)
+    got = ac.fetch_metrika(fm, "t", 1, [("pid", "https://example.ru/blog/a/", day)], day, day, [], ac.Budget(60, None))
+    assert got["rest"]["visits"] == 8 and "unnamed_withheld" in got["notes"]
+
+
+def test_failure_of_another_counter_erases_the_old_remainder(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, b = setup(web, db, ggw)
+    fm.rows, fm.totals = [("https://example.ru/blog/a/", 12, {})], [20.0]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    row = db.scalar(select(ArticleWindow).where(ArticleWindow.client_id == cid, ArticleWindow.source == "metrika",
+                                                ArticleWindow.period == "28"))
+    assert row.site_visits_rest == 8
+    row.site_leads_rest = 2
+    ac.record_failure(db, cid, "metrika", "28", "555", "unavailable", row.attempted_at)
+    db.commit()
+    db.expire_all()
+    assert (row.site_visits, row.site_visits_rest, row.site_leads_rest) == (None, None, None)
 
 
 def test_article_with_query_address_asks_for_full_url():

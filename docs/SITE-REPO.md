@@ -55,7 +55,7 @@ Issue #589 (Г1, Г2), прогон Лиды #454, решение 131. Уточ�
 | `dir` | `src/content/blog` | 1-6 частей `[A-Za-z0-9_-][A-Za-z0-9._-]*`, без `..`, не внутри `.github`, `.git`, `node_modules` |
 | `file` | `{slug}.md` | `{slug}.md` или `{slug}/index.md`; `.mdx` до этапа 4 запрещен |
 | `url` | `https://lida-ai.ru/blog/{slug}/` | https, тот же хост, что у сайта клиента в кабинете (`same_site`), `{slug}` ровно один раз и целой частью пути; перепроверяется при каждой публикации и проверке ожидающих (сменили адрес сайта: `needs_action`) |
-| `fields` | `{"title": "title", "description": "description", "date": "pubDate"}` | наше поле -> ключ frontmatter; поля: `title`, `description`, `date`, `updated`, `slug`; ключи `[A-Za-z_][A-Za-z0-9_]{0,39}` |
+| `fields` | `{"title": "title", "description": "description", "date": "pubDate"}` | наше поле -> ключ frontmatter; поля: `title`, `description`, `date`, `updated`, `slug`, `segment` (отрасль покупателя, пишется только у страниц под отрасли, docs/STRATEGY.md, 5а); ключи `[A-Za-z_][A-Za-z0-9_]{0,39}` |
 | `date_format` | `date` | `date` (ГГГГ-ММ-ДД) или `datetime` (ISO 8601 UTC) |
 | `static` | `{"draft": false}` | постоянные поля: строка до 200 знаков, целое, true/false; не больше 10; не пересекаются с `fields` |
 | `body` | `html` | `html` (тело HTML внутри `.md`) или `markdown` (текст статьи как в файле контента, `article.body_md`; решение 895, часть 2); у `custom` только `markdown` |

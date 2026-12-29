@@ -45,7 +45,7 @@ export const HOW_STAGES = [
     screen: `<div class="hw-ui-h"><b>Согласование</b><span>шаг 3 из 4</span></div>
 <div class="hw-pipe"><i class="done"></i><i class="done"></i><i class="now"></i><i></i></div>
 <div class="hw-doc"><p class="hw-doc-k">Статья · вентиляция</p><p class="hw-doc-t">Воздухообмен на складе: таблица и пример</p>
-<ul class="hw-chk"><li>Факты из брифа</li><li>Цены из файла цен</li><li>Без повторов</li></ul>
+<ul class="hw-chk"><li>Факты из брифа</li><li>Цены из анкеты</li><li>Без повторов</li></ul>
 <p class="hw-act"><b class="a-ok">Принять</b><b>Правки</b><b>Отклонить</b></p></div>
 <p class="hw-ui-f"><span>Затем</span><em class="st st-ok">анонс в Telegram</em></p>`,
   },

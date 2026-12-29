@@ -107,6 +107,11 @@ class ArticleCard(Base):
         c = codes(self.r.run())
         self.assertGreaterEqual(c.count("card-format"), 5)
 
+    def test_segment_is_optional_and_short(self):
+        for value, want in (("логистика", []), ("я" * 60, []), ("я" * 61, ["card-format"]), ("<b>", ["card-format"])):
+            self.r.art(meta=card(segment=value))
+            self.assertEqual(codes(self.r.run()), want, value)
+
     def test_demand_with_wordstat_ok(self):
         self.r.art(meta=card(demand="1 200, Вордстат, Россия, 30 дней, 09.12.2026"))
         self.assertEqual(codes(self.r.run()), [])

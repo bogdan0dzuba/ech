@@ -3,7 +3,7 @@ import { normalizeHomeResults } from "../../api/client";
 import { queueText } from "../../home";
 import { emptyHomeResults } from "../homeStubs";
 import type { HomeResults, PackageView } from "../../api/types";
-import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, STOP_TEXT, stopReason } from "./packageNowModel";
+import { approveFact, doneFact, firstArticleDay, nextFact, nowFact, planFact, resultFact, STOP_TEXT, stopReason } from "./packageNowModel";
 
 const month = (over: Partial<PackageView["months"][number]> = {}) => ({ n: 1, from: "2026-12-04", to: "2027-01-03", state: "current" as const, paid: 4, carried_in: 0, due: 4, prepared: 3, approved: 3, published: 2, shortfall: 2, carried_out: null, ...over });
 const view = (over: Partial<PackageView> = {}): PackageView => ({
@@ -164,4 +164,39 @@ describe("Главная: пакет и ход работы", () => {
       const res = { results: { articles: { metrika: { status: "ok", values: { visits }, unnamed: { visits: 8, leads: 0 } } } } } as unknown as HomeResults;
       expect(resultFact(res, "28 дней").value).toBe(text);
     });
+});
+
+describe("«Обзор»: когда выйдет первая статья", () => {
+  const item = (date: string | null, stage = "writing", over: Record<string, unknown> = {}) => ({ key: date ?? "-", stage, date, date_kind: "plan" as const, late: false, article_id: null, title: null, url: null, ...over }) as never;
+  const plan = (items: never[], basis: "approved" | "preview" = "approved", approved = true, stale: string[] = []) =>
+    ({ stale, strategy: { approved, plan: { schedule: { basis }, items, reserve: [], swap: false } } }) as never;
+  const q = (after: string | null, over: Record<string, unknown> = {}) => ({ title: "а", state: "scheduled" as const, after, ...over });
+  const day = (p: Parameters<typeof firstArticleDay>[0], state: Parameters<typeof firstArticleDay>[1], stop: Parameters<typeof firstArticleDay>[3] = null) => firstArticleDay(p, state, "2026-12-29", stop);
+  const ok = () => plan([item("2027-01-05")]);
+
+  it("из очереди выпуска, иначе из согласованного плана; отклоненные и снятые темы и правки страниц не в счет", () => {
+    expect(day(planned({ queue: [q("2027-01-05")], queue_total: 1 }), null)).toBe("05.01");
+    const items = [item("2027-01-12"), item("2027-01-05"), item("2026-12-02", "rejected"), item("2026-12-03", "withdrawn"), item("2027-01-02", "page_update")];
+    expect(day(planned(), plan(items))).toBe("05.01");
+    expect(day(planned(), plan([item("2027-01-05")], "approved", true, ["topics_changed"]))).toBe("05.01");
+  });
+
+  it.each([
+    ["без плана", planned(), null, null],
+    ["расписание только предварительное", planned(), plan([item("2027-01-05")], "preview"), null],
+    ["план не согласован", planned(), plan([item("2027-01-05")], "approved", false), null],
+    ["после согласования изменился бриф", planned(), plan([item("2027-01-05")], "approved", true, ["brief_changed"]), null],
+    ["после согласования изменился адрес", planned(), plan([item("2027-01-05")], "approved", true, ["site_changed"]), null],
+    ["тема просрочена", planned(), plan([item("2026-12-10", "queued", { late: true }), item("2027-01-05")]), null],
+    ["тема на сегодня", planned(), plan([item("2026-12-29"), item("2027-01-05")]), null],
+    ["статья ждет решения клиента", planned(), plan([item("2027-01-05", "review", { needs_client: true })]), null],
+    ["нет пакета", planned({ package: false }), ok(), null],
+    ["выпуск стоит", planned(), ok(), "publisher_off" as const],
+    ["в очереди статья на сегодня", planned({ queue: [q("2026-12-29"), q("2027-01-05")], queue_total: 2 }), ok(), null],
+    ["выпуск остановлен у статьи", planned({ queue: [q("2027-01-05", { stopped: "index" })], queue_total: 1 }), ok(), null],
+    ["ждем числа сайта", planned({ queue: [q("2027-01-05", { waits_numbers: true })], queue_total: 1 }), ok(), null],
+    ["ждет слияния", planned({ queue: [q("2027-01-05"), q(null, { state: "awaiting_merge" })], queue_total: 2 }), ok(), null],
+  ])("даты нет: %s", (_name, p, state, stop) => {
+    expect(day(p, state, stop)).toBeNull();
+  });
 });

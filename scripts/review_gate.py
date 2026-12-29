@@ -491,7 +491,10 @@ def author_sessions(pr: dict, commits: list[dict]) -> set[str]:
 def skip_ci_places(pr: dict, commits: list[dict]) -> list[str]:
     """Где стоит метка пропуска CI: заголовок PR и сообщения коммитов (из них GitHub собирает squash-коммит).
     Описание PR в squash-коммит этого репозитория не входит и не смотрится."""
+    auto = pr.get("auto_merge") or {}  # свой заголовок или текст, заданный при включении автослияния
+    own = "%s\n%s" % (auto.get("commit_title") or "", auto.get("commit_message") or "")
     places = ["заголовке PR"] if SKIP_CI.search(pr.get("title") or "") else []
+    places += ["тексте автослияния"] if SKIP_CI.search(own) else []
     return places + ["коммите %s" % c["sha"][:7] for c in commits
                      if SKIP_CI.search((c.get("commit") or {}).get("message") or "")]
 

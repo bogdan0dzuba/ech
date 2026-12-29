@@ -717,6 +717,13 @@ class SkipCiTest(unittest.TestCase):
         for trailer in ("skip-checks: true", "skip-checks:true", "Skip-Checks: True"):
             self.assertEqual(self.ev(message="Правка\n\n\n" + trailer).state, "failure", trailer)
 
+    def test_marks_in_auto_merge_text_block(self):
+        for auto in ({"commit_title": "Правка [skip ci]", "commit_message": ""}, {"commit_title": None, "commit_message": "[no ci]"}):
+            pr = dict(pr_data(), title="Правка", auto_merge=auto)
+            res = gate([verdict_comment(1, "документы", session=S1), verdict_comment(2, "сломай", session=S2)], pr=pr).evaluate()
+            self.assertEqual(res.state, "failure", auto)
+            self.assertIn("тексте автослияния", res.title)
+
     def test_similar_text_passes(self):
         for text in ("skip ci без скобок", "[skip-ci]", "пишем про skip-checks: true в середине строки",
                      "skip-checks: false", "[ci]"):

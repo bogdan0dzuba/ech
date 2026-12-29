@@ -277,6 +277,8 @@ class Facts(unittest.TestCase):
                 with self.subTest(domain=domain, url=url):
                     self.assertEqual(ae.facts_check(brief, article(f"Смотрите [тут]({url})."),
                                                     known_urls=["https://xn--80atjc.xn--p1ai/ceny"]), [])
+            self.assertEqual(ae._address("https://окна.рф?utm=1"), "xn--80atjc.xn--p1ai?utm=1")
+            self.assertEqual(ae._address("https://окна.рф:443/ceny"), "xn--80atjc.xn--p1ai:443/ceny")
             self.assertEqual(codes(ae.facts_check(brief, article("Смотрите [тут](https://дома.рф/ceny)."))), ["link-unverified"])
 
     def test_invented_source_does_not_legalize_numbers(self):

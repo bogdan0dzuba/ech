@@ -395,6 +395,14 @@ class OwnLinks(Base):
         many = "а." * 200 + "рф"  # метки короткие, но все имя длиннее 253 знаков
         self.assertEqual(ca.ascii_host(many), many)
         self.assertEqual(ca.ascii_host("Окна.РФ."), puny)  # точка конца предложения после адреса
+        self.assertEqual(ca.ascii_host("acme.ru»"), "acme.ru»")  # знак не часть имени и в punycode не уходит
+        self.assertEqual(ca.page_key("https://окна.рф:443/ceny"), puny + ":443/ceny")
+        # латинский домен читается как раньше: кириллица после точки это не зона
+        for line, domain in (("Сайт: acme.ru.Работаем с 2010", "acme.ru"), ("Сайт: acme.ru.Сайтов два", "acme.ru"),
+                             ("Сайт: эл.версия каталога\ndomain: acme.ru", "acme.ru"), ("Сайт: в.разработке", None),
+                             ("Сайт: пример.онлайн.", ca.ascii_host("пример.онлайн"))):
+            with self.subTest(line=line):
+                self.assertEqual(ca.brief_domain(line), domain)
         for domain in (puny, cyr):
             for listed in (puny, cyr):
                 brief = BRIEF.replace("acme.example", domain)

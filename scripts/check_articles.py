@@ -1213,7 +1213,9 @@ def ascii_host(host: str) -> str:
     """Имя сайта для сравнения: строчными, без точки на конце, кириллица в punycode (окна.рф и xn--80atjc.xn--p1ai это
     один сайт). Кодек тот же, которым кабинет пишет домен в бриф (api_routes.normalize_site_url). Не имя: как есть."""
     host = host.lower().rstrip(".")
-    if len(host) > 253:  # длиннее имя не бывает, а кодек idna на таком мусоре считает минуту
+    # прилипший знак препинания или порт не часть имени: кодек зашил бы его в punycode, и замечание назвало бы адрес,
+    # которого в тексте нет. Длиннее 253 знаков имя не бывает, а на таком мусоре кодек считает минуту
+    if len(host) > 253 or any(ch not in ".-" and unicodedata.category(ch)[0] in "PSZ" for ch in host):
         return host
     try:
         return host.encode("idna").decode("ascii")
@@ -1221,10 +1223,14 @@ def ascii_host(host: str) -> str:
         return host
 
 
+# кириллические зоны перечислены: иначе «acme.ru.Работаем» или «эл.версия» в строке «Сайт:» читались бы как домен
+_CYR_ZONES = r"(?:рф|рус|москва|дети|сайт|онлайн|орг|ком|бел|қаз|укр|мон|срб)(?![^\W_])"
+
+
 def brief_domain(brief: str) -> str | None:
     """Домен из строки «domain:» брифа, всегда в виде ascii_host: с ним сравнивают имя сайта из ссылки."""
     m = re.search(r"(?im)^\s*[-*]?\s*(?:domain|домен|сайт)\s*:\s*(?:https?://)?"
-                  r"((?:(?:[^\W_]|-)+\.)+(?:xn--[a-z0-9-]+|[^\W\d_]{2,}))", unicodedata.normalize("NFC", brief))
+                  r"((?:(?:[^\W_]|-)+\.)+(?:xn--[a-z0-9-]+|[a-z]{2,}|" + _CYR_ZONES + "))", unicodedata.normalize("NFC", brief))
     return ascii_host(m.group(1)) if m else None
 
 
@@ -1308,7 +1314,8 @@ def page_key(url: str) -> str:
     """Адрес страницы для сравнения: без схемы, www, метки, параметров и косой черты на конце; %-коды раскрыты."""
     url = re.sub(r"^https?://(?:www\.)?", "", re.split(r"[?#]", url.strip(), maxsplit=1)[0], flags=re.I)
     host, _, path = url.partition("/")
-    return ascii_host(host) + ("/" + urllib.parse.unquote(path)).rstrip("/")
+    name, colon, port = host.partition(":")
+    return ascii_host(name) + colon + port + ("/" + urllib.parse.unquote(path)).rstrip("/")
 
 
 def check_own_links(doc: "Doc", c: "Client", own: str | None, review):

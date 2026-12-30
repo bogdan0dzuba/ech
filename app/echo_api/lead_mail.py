@@ -238,22 +238,21 @@ def _to_stop(db: Session, item: AuditMail) -> tuple[list[uuid.UUID], bool]:
     return ids, True
 
 
-def _stop(db: Session, ids: list[uuid.UUID], actor: AppUser | None, via: str) -> int:
+def _stop(db: Session, ids: list[uuid.UUID]) -> list[uuid.UUID]:
+    """Выключить согласия, вернуть номера заявок, где это изменило дело. Запись в журнал и commit за вызывающим."""
     # блокировка в порядке id: две отписки одной почты не ждут друг друга
     rows = db.scalars(select(AuditMail).where(AuditMail.id.in_(ids)).order_by(AuditMail.id).with_for_update()
                       .execution_options(populate_existing=True)).all()
-    done = 0
-    for row in rows:
-        if news_state(row) != "off":
-            row.stopped_at = func.now()
-            access.audit(db, actor, "audit_mail.stop", row.report_id, via=via)
-            done += 1
-    return done
+    changed = [row for row in rows if news_state(row) != "off"]
+    for row in changed:
+        row.stopped_at = func.now()
+    return [row.report_id for row in changed]
 
 
 def stop_by_staff(db: Session, actor: AppUser, value: str) -> dict:
     """Человек отказался от советов и предложений письмом на info@: выключить согласия этой почты во всех заявках,
-    в том числе еще не подтвержденные. Заявки остаются. unreadable: сколько адресов не расшифровалось."""
+    в том числе еще не подтвержденные. Заявки остаются. unreadable: сколько адресов не расшифровалось. В журнале одна
+    запись без номеров заявок, как у удаления по контакту: среди них могут быть заявки скрытого проекта."""
     from echo_api.audit_leads import LeadError  # локально: он зовет этот модуль
 
     wanted = normalize_email(value)
@@ -268,7 +267,8 @@ def stop_by_staff(db: Session, actor: AppUser, value: str) -> dict:
             raise LeadError("key_unavailable", 503) from None
         except crypto.CryptoError:
             unreadable += 1
-    stopped = _stop(db, ids, actor, "staff")
+    stopped = len(_stop(db, ids))
+    access.audit(db, actor, "audit_mail.stop_by_staff", "", count=stopped, unreadable=unreadable)
     db.commit()
     return {"stopped": stopped, "unreadable": unreadable}
 
@@ -318,6 +318,7 @@ def stop(t: str = "", db: Session = Depends(get_db)) -> HTMLResponse:
     if item is None:
         return page(*ONLY_THIS)
     ids, whole = _to_stop(db, item)
-    _stop(db, ids, None, "letter")
+    for report_id in _stop(db, ids):
+        access.audit(db, None, "audit_mail.stop", report_id, via="letter")
     db.commit()
     return page(*(STOPPED if whole else ONLY_THIS))

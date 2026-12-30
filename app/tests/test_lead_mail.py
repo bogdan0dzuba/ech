@@ -299,8 +299,10 @@ def test_staff_stops_letters_and_keeps_the_leads(boss, pub, db, box):  # noqa: F
     assert sorted(x["mail"]["news"] for x in boss.get("/api/admin/audit-leads").json()["items"]) == [
         "none", "off", "off", "on"]
     assert stop_mail(boss, ADDRESS).json() == {"stopped": 0, "unreadable": 0}  # повтор безвреден
-    entries = [e for e in log_rows(db, "audit_mail") if e.action == "audit_mail.stop"]
-    assert [e.detail for e in entries] == [{"via": "staff"}] * 2 and all(e.actor_user_id for e in entries)
+    entries = [e for e in log_rows(db, "audit_mail") if e.action != "audit_mail.confirm"]
+    assert [(e.action, e.object_id, e.detail) for e in entries] == [
+        ("audit_mail.stop_by_staff", "", {"count": n, "unreadable": 0}) for n in (2, 0)]
+    assert all(e.actor_user_id for e in entries)
     assert "pochta" not in str([(e.object_id, e.detail) for e in log_rows(db)]).lower()
 
 

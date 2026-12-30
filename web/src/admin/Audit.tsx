@@ -53,7 +53,8 @@ export const ACTION_LABEL: Record<string, string> = {
   "audit_lead.erase_by_contact": "Удалены заявки аудита по контакту (отзыв согласия)",
   "audit_lead.expire": "Заявки аудита удалены по сроку хранения",
   "audit_mail.confirm": "Человек подтвердил письма с советами и предложениями",
-  "audit_mail.stop": "Письма с советами и предложениями выключены",
+  "audit_mail.stop": "Человек отписался от советов и предложений",
+  "audit_mail.stop_by_staff": "Почта отписана от советов и предложений по просьбе человека",
   "audit_consent.set": "Включен сбор контактов аудита",
   "audit_consent.off": "Выключен сбор контактов аудита",
   "ai_probe.work_unavailable": "Замер прерван из-за остановки работ",
@@ -225,6 +226,7 @@ const GROUPS = [
   { id: "site_audit", label: "Аудит для продаж" },
   { id: "audit_lead", label: "Заявки аудита" },
   { id: "audit_consent", label: "Согласие на сбор контактов" },
+  { id: "audit_mail", label: "Письма по заявкам" },
   { id: "ai_probe", label: "Замеры нейросетей" },
   { id: "team_project", label: "Общий сайт команды" },
   { id: "domain_move", label: "Переходы на другой домен" },
@@ -259,7 +261,7 @@ const DETAIL_VALUE: Record<string, Record<string, string>> = {
   "client.status": { trial: "пробный", suspended: "приостановлен", closed: "закрыт", deleted: "удален", active: "работает" },
   "signup.mode": { closed: "закрыта", allowlist: "по списку", open: "открыта всем", interface: "выбран в кабинете", server: "настройки сервера" },
   "client.google_check": { clean: "пусто", found: "есть запись" },
-  "audit_lead.status": LEAD_VALUE,
+  "audit_lead.status": LEAD_VALUE, "audit_mail.stop": { letter: "ссылка в письме" },
   "admin.invite_cancel": { role_changed: "сменилась роль пригласившего" },
 };
 

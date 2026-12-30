@@ -1,7 +1,7 @@
 // Сбор контактов и отзыв согласия: общая часть «Продаж» и прежнего списка заявок.
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
-import type { AuditConsent, LeadContactKind, LeadErase, LeadMailStop } from "../api/types";
+import { ApiRequestError, type AuditConsent, type LeadContactKind, type LeadErase, type LeadMailStop } from "../api/types";
 import { Badge, Banner } from "../ui/kit";
 import { fmtDateTime, isReauth } from "./aiKeysModel";
 import { CONSENT_VERSION_RE, leadErrorText, todayIso } from "./leadsModel";
@@ -20,10 +20,13 @@ export function eraseText(r: LeadErase, limit: number): string {
 export function stopMailText(r: LeadMailStop): string {
   const parts = [r.stopped > 0
     ? "Готово: советы и предложения на эту почту больше не придут. Заявки остались."
-    : "Эта почта на советы и предложения сейчас не подписана, выключать нечего."];
+    : "Подписки с такой почтой не нашли, выключать нечего."];
   if (r.unreadable > 0) parts.push(`Не удалось проверить заявок: ${r.unreadable} (почта не расшифровалась). Сообщите разработчику.`);
   return parts.join(" ");
 }
+
+const stopErrorText = (e: unknown) =>
+  e instanceof ApiRequestError && e.code === "bad_contact" ? "Проверьте почту: нужен адрес вида имя@сайт.ru." : leadErrorText(e);
 
 function useActivePanel() {
   const active = useRef(false);
@@ -281,7 +284,7 @@ function StopMail({ onDone, onRejected }: { onDone: (message: string) => void; o
           </div>
           <button className="btn" type="submit" disabled={busy || !email.trim()}>Отписать</button>
         </form>
-        {error !== null && <Banner kind="crit">{leadErrorText(error)}</Banner>}
+        {error !== null && <Banner kind="crit">{stopErrorText(error)}</Banner>}
       </div>
     </details>
   );

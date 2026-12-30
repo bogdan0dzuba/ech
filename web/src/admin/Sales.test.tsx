@@ -601,7 +601,7 @@ describe("«Продажи»: отписка по письму человека"
     fireEvent.click(screen.getByText("Отписка от писем"));
     type("Почта человека", " a@b ");
     fireEvent.click(button("Отписать"));
-    expect(await screen.findByText(/или почту/)).toBeTruthy();
+    expect(await screen.findByText(/нужен адрес вида/)).toBeTruthy();
     expect((screen.getByLabelText("Почта человека") as HTMLInputElement).value).toBe(" a@b ");
     type("Почта человека", "ivan@example.ru");
     fireEvent.click(button("Отписать"));
@@ -609,7 +609,7 @@ describe("«Продажи»: отписка по письму человека"
     expect(stop).toHaveBeenLastCalledWith("ivan@example.ru");
     type("Почта человека", "ivan@example.ru");
     fireEvent.click(button("Отписать"));
-    expect(await screen.findByText(/выключать нечего.*Не удалось проверить заявок: 1/)).toBeTruthy();
+    expect(await screen.findByText(/не нашли, выключать нечего.*Не удалось проверить заявок: 1/)).toBeTruthy();
   });
 });
 

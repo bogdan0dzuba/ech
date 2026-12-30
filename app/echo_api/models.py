@@ -4278,7 +4278,9 @@ class PageCheck(Base):
     сайта, к которому относится память. run_error: почему прошлый проход прочитал не все. trouble: карты сайта нет или
     сайт молчит (причиной становится со второго прохода подряд). total, checked: адресов в карте и страниц с ответом в
     прошлом проходе. cursor: докуда дошел круг по карте. bad: плохие страницы [{url, code, at, known, sure}], не
-    больше page_check.MAX_BAD на причину: at последняя попытка, known когда поломку видели, sure можно сообщать."""
+    больше page_check.MAX_BAD на причину: at последняя попытка, known когда поломку видели, sure можно сообщать.
+    blog_host: блог клиента на поддомене, ссылку на который искали на главной (NULL: блога нет); blog_linked: нашли ли
+    ее (NULL: не знаем). Миграция 0200."""
 
     __tablename__ = "page_check"
     __table_args__ = (
@@ -4293,6 +4295,8 @@ class PageCheck(Base):
     checked: Mapped[int] = mapped_column(Integer)
     cursor: Mapped[str | None] = mapped_column(String(16), nullable=True)
     bad: Mapped[list] = mapped_column(JSONB)
+    blog_host: Mapped[str | None] = mapped_column(String(253), nullable=True)
+    blog_linked: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
 
 class PageWatchPage(Base):

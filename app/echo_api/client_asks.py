@@ -5,9 +5,9 @@
 страниц, слабые тексты, отправку карты сайта в Вебмастер и все, что делает движок, сюда не добавлять.
 
 Данные только сохраненные: причины Яндекса (search_problem), его советы о регионе и справочнике (wm_snapshot), чтение
-карты сайта (wm_sync), запись домена блога, анкета и «О компании». Сайты и Яндекс здесь не опрашиваются. Причин и чисел
-Google нет ни на экране, ни в тексте: Telegram посторонний, а сотруднику без доступа к кабинету клиента их не показываем
-(решение 110).
+карты сайта (wm_sync), запись домена блога, ссылка на него с главной (page_check), анкета и «О компании». Сайты и Яндекс
+здесь не опрашиваются. Причин и чисел Google нет ни на экране, ни в тексте: Telegram посторонний, а сотруднику без
+доступа к кабинету клиента их не показываем (решение 110).
 """
 import hashlib
 from collections import defaultdict
@@ -21,6 +21,8 @@ from sqlalchemy.orm import Session
 from echo_api import (
     access_site,
     audit_pdf,
+    blog_link,
+    client_rows,
     domain_names,
     facts_need,
     search_problems,
@@ -33,12 +35,15 @@ from echo_api.models import (
     AuditLog,
     ClientBlog,
     NotifyChat,
+    PageCheck,
+    RepoAccess,
     SearchProblem,
     Site,
     SitePlan,
     SiteProbe,
     WmSnapshot,
     WmSync,
+    WpCredential,
     now,
 )
 from echo_api.yandex_api import host_of
@@ -47,7 +52,7 @@ FRESH = timedelta(days=7)  # старше: могли уже исправить,
 OPENED = timedelta(days=3)  # столько верим своей проверке «сайт открывается»
 AGAIN = timedelta(days=7)  # отправили и не исправлено: через столько снова подсвечиваем
 UNSURE = timedelta(days=1)  # Telegram отправку не подтвердил: сообщение могло и не дойти, напоминаем раньше
-ONCE = ("card", "region", "reviews")  # не поломка, а просьба: повторяем не раньше REMEMBER
+ONCE = ("card", "region", "reviews", "blog_link")  # не поломка, а просьба: повторяем не раньше REMEMBER
 FACTS = "facts"  # не поломка, а вопросы: снова только после ответа клиента или нового набора тем (_answered)
 GROUPS = ("group", "supergroup")
 SEND, RESULT = "notify.ask_send", "notify.ask_result"
@@ -62,7 +67,7 @@ YANDEX = {
 # советы Яндекса, а не помехи поиску: в search_problem и сообщения о непопадании в поиск не идут, читаем из снимка
 CARD, REGION = "NOT_IN_SPRAV", "NO_REGIONS"
 ORDER = ("address", "domain", "unavailable", "ssl", "threats", "robots", "sitemap", "sitemap_errors", "pages",
-         "dns", "slow", "card", "region", "facts", "reviews")
+         "dns", "blog_link", "slow", "card", "region", "facts", "reviews")
 DOWN = ("domain", "unavailable")  # сайт не открывается: сначала это, остальное потом
 
 
@@ -225,6 +230,37 @@ def _dns(data: dict) -> Ask | None:
                None)
 
 
+def _blog_link(engine: str, site: str, host: str) -> Ask:
+    """Ссылка «Блог» на сайте: правка меню, до него у нас доступа нет."""
+    address = "https://%s" % domain_names.shown_host(host)
+    title, why = "На сайте нет ссылки на ваш блог", (
+        "Ваши статьи выходят на %s, а на главной странице сайта мы не нашли туда ссылки. По ней блог находят и "
+        "посетители, и поисковики." % address)
+    last = "Место в меню не нашлось? Подойдет и ссылка внизу главной страницы. Уже стоит? Напишите нам."
+    if engine == "tilda":
+        return Ask("blog_link", title, why, (
+            "Войдите в Тильду и откройте страницу, на которой стоит меню сайта (шапка).",
+            "У блока с меню нажмите «Контент» и добавьте пункт «Блог» со ссылкой %s" % address,
+            "Сохраните и опубликуйте все страницы сайта.", last))
+    text = ("Здравствуйте! Добавьте, пожалуйста, в меню сайта %s пункт «Блог» с обычной ссылкой на %s (без nofollow). "
+            "Если в меню нет места, подойдет ссылка внизу главной страницы." % (site, address))
+    if engine == "bitrix":
+        return Ask("blog_link", title, why, (
+            "Войдите на сайт администратором и включите «Режим правки».",
+            "Наведите мышь на меню, откройте правку его пунктов и добавьте пункт «Блог» со ссылкой %s" % address,
+            last, "Не получается? Перешлите текст ниже тому, кто ведет сайт."), text)
+    return Ask("blog_link", title, why, ("Перешлите текст ниже тому, кто делал или ведет сайт.", last), text)
+
+
+def _no_blog_link(db: Session, sites: dict, at: datetime) -> dict:
+    """{клиент: имя блога}, на который главная не ведет: свежая проверка нынешнего сайта и нынешнего блога."""
+    rows = db.execute(select(PageCheck.client_id, PageCheck.subject, PageCheck.blog_host).where(
+        PageCheck.client_id.in_(list(sites)), PageCheck.blog_linked.is_(False), PageCheck.run_at >= at - FRESH)).all()
+    hosts = {cid: host for cid, subject, host in rows if subject == host_of(sites[cid].url)}
+    with client_rows.reading(db, hosts, Site, WpCredential, RepoAccess, ClientBlog):
+        return {cid: host for cid, host in hosts.items() if blog_link.open_host(db, cid) == host}
+
+
 def _sent(db: Session, ids: list, moment: datetime) -> dict:
     """{клиент: {код: Sent}}. Без отказов: их можно сразу повторить. Вопросы о фактах помним без срока: они ждут
     ответа."""
@@ -305,8 +341,8 @@ def _advice(items: dict | None) -> set:
 
 
 def found(db: Session, ids: list, at: datetime | None = None, quiet=lambda *_: False) -> dict:
-    """{клиент: [просьбы по важности]}. Число запросов от числа клиентов не зависит, кроме блогов без записи домена и
-    клиентов, которым не хватает фактов (_facts_asks, quiet)."""
+    """{клиент: [просьбы по важности]}. Число запросов от числа клиентов не зависит, кроме блогов без записи домена или
+    ссылки с сайта и клиентов, которым не хватает фактов (_facts_asks, quiet)."""
     at = at or now()
     sites = {s.client_id: s for s in db.scalars(select(Site).where(
         Site.client_id.in_(ids), service_hold.not_held(Site.client_id, now=at)))}
@@ -357,6 +393,7 @@ def found(db: Session, ids: list, at: datetime | None = None, quiet=lambda *_: F
     blogs = set(db.scalars(select(ClientBlog.client_id).where(
         ClientBlog.client_id.in_(list(sites)), ClientBlog.enabled,
         or_(ClientBlog.verified_at.is_(None), ClientBlog.dns_status.is_distinct_from("ok")))))
+    unlinked = _no_blog_link(db, sites, at)
     for cid, site in sites.items():
         name = site_name(site)
         if "robots" in codes[cid] and site.engine == "tilda":  # шаги те же, и карта появится сама
@@ -366,6 +403,8 @@ def found(db: Session, ids: list, at: datetime | None = None, quiet=lambda *_: F
             asks[FACTS] = facts[cid]
         if cid in blogs and (data := access_site._dns(db, cid, {})) is not None:
             asks["dns"] = _dns(data)
+        if cid in unlinked and cid not in blogs:  # сначала запись домена: без нее ссылка никуда не приведет
+            asks["blog_link"] = _blog_link(site.engine, name, unlinked[cid])
         out[cid] = [asks[c] for c in ORDER if asks.get(c) is not None]
     return out
 

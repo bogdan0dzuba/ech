@@ -6,6 +6,8 @@
 - metrika: визиты людей из поиска (последний переход organic, без роботов), вошедших на сайт через страницу статьи
   (страница входа: имя сайта и путь, полный адрес только при адресах с параметром), и заявки в этих визитах
   (достижения целей-заявок, lead_goals.chosen).
+Те же адреса в ответах ИИ Google (google_genai, scope=generativeAi, Issue #2036) снимаются тем же сбором, только за 28
+дней и без итога сайта; отдает их echo_api.article_ai, в числа этого блока они не входят.
 Визиты на другие страницы, реклама, прямые заходы и ссылки нашими не считаются. Показов и кликов Яндекса по адресу
 статьи здесь нет: их дает #608 (мониторинг запросов Вебмастера, флаг выключен), до него «нет данных».
 
@@ -54,6 +56,9 @@ from echo_api.page_address import google_regex, in_section, url_key
 log = logging.getLogger("echo_api.article_contribution")
 
 SOURCES = ("google_search", "metrika")
+GENAI = "google_genai"  # статьи в ответах ИИ Google: отдельный снимок, с источниками вклада не складывается
+GOOGLE_SOURCES = ("google_search", GENAI)
+COUNTED = {"google_search": "google_", GENAI: "genai_", "metrika": "metrika_"}  # начало имени счетчика в итоге
 PERIODS = ("28", "90", "start")
 LAG_DAYS = 3  # последний день периода: как у чисел одного дня (metric_days.DAY_SOURCES)
 GSC_MAX_DAYS = 16 * 30  # Search Console хранит около 16 месяцев: «с начала» длиннее не читается
@@ -100,7 +105,7 @@ GOOGLE_MATCH = "url_key"
 def fingerprint(pages: list, source: str = "metrika") -> str:
     """Отпечаток набора статей снимка: другой набор (у Google и другое правило сопоставления) значит «перечитать»."""
     raw = "\n".join(sorted("%s %s" % (pid, url) for pid, url, _ in pages))
-    if source == "google_search":
+    if source in GOOGLE_SOURCES:
         raw = GOOGLE_MATCH + "\n" + raw
     return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -159,13 +164,15 @@ def bounds(period: str, today: date, start: date | None) -> tuple[date, date] | 
 
 # ---------- чтение сервисов ----------
 
-def fetch_google(api, token: str, subject: str, pages: list, first: date, last: date, budget: Budget) -> dict:
+def fetch_google(api, token: str, subject: str, pages: list, first: date, last: date, budget: Budget,
+                 generative: bool = False) -> dict:
     """Итог сайта по страницам и числа статей за first..last. {"site": {...} или None, "pages": {публикация:
-    (показы, клики)}}. Строка Google относится к статье по тому же ключу url_key, что у Метрики. Адрес, который не
-    сводится к шаблону страницы, пропускается (нет данных по нему)."""
+    (показы, клики)}}. generative: числа из ответов ИИ, итог сайта для них не читается (None). Строка Google
+    относится к статье по тому же ключу url_key, что у Метрики. Адрес, который не сводится к шаблону страницы,
+    пропускается (нет данных по нему)."""
     a, b = first.isoformat(), last.isoformat()
     budget.check()
-    site = api.gsc_site_by_page(token, subject, a, b)
+    site = None if generative else api.gsc_site_by_page(token, subject, a, b)
     keys, patterns = by_key(pages), []
     for pid, url, _ in pages:
         if in_property(subject, url):
@@ -173,7 +180,7 @@ def fetch_google(api, token: str, subject: str, pages: list, first: date, last: 
     asked, out, seen = {pid for pid, _ in patterns}, {}, set()
     for chunk in ga.page_chunks(patterns):
         budget.check()
-        for page, shows, clicks in api.gsc_pages(token, subject, [p for _, p in chunk], a, b):
+        for page, shows, clicks in api.gsc_pages(token, subject, [p for _, p in chunk], a, b, generative=generative):
             pid = keys.get(url_key(page))
             if pid not in asked or page in seen:
                 continue  # адрес не наш (фильтр шире ключа) или уже пришел в другой части списка
@@ -280,8 +287,8 @@ def _row(db: Session, client_id, source: str, period: str) -> ArticleWindow | No
 
 def _still_same(db: Session, client_id, source: str, subject: str) -> bool:
     """Перед записью: подключение не отозвано и объект тот же (строка подключения блокируется до конца транзакции)."""
-    if source == "google_search":
-        return gm.guard(db, client_id, "google_search", subject)
+    if source in GOOGLE_SOURCES:
+        return gm.guard(db, client_id, source, subject)
     conn = conns.get(db, client_id, lock=True)
     if conn is None or conn.status != "active":
         db.rollback()
@@ -313,7 +320,7 @@ def save(db: Session, client_id, source: str, period: str, subject: str, pages: 
                                                ArticleWindowPage.source == source,
                                                ArticleWindowPage.period == period))
     for pid, values in got["pages"].items():
-        if source == "google_search":
+        if source in GOOGLE_SOURCES:
             item = {"impressions": values[0], "clicks": values[1]}
         else:
             item = {"visits": values[0], "leads": values[1]}
@@ -410,17 +417,20 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
     if not todo or not pages:
         counts["nothing_to_do"] += 1
         return counts
-    tokens = {}
+    if "google_search" in todo:
+        todo[GENAI] = todo["google_search"]
+    tokens: dict = {}
+    refused = None  # общий отказ Google (код) в числах поиска: об ответах ИИ не спрашиваем, отказ записываем и там
     for source, subject in todo.items():
-        service = google if source == "google_search" else yandex
+        service = google if source in GOOGLE_SOURCES else yandex
         # исходы еще и по источникам: в общем «ok» не видно, читался ли Google (Issue #875). «ok» значит «запрос прошел
         # и снимок записан», а не «у статей есть числа»: значения Google в журнал не идут (решение 110). Строку итога
         # печатает echo-ctl token-health-run, ее белый список пропускает строчные латинские буквы и подчеркивания
-        mine = ("google" if source == "google_search" else "metrika") + "_"
+        mine = COUNTED[source]
         if service is None:
             counts["skipped"] += 1
             continue
-        for period in PERIODS:
+        for period in ("28",) if source == GENAI else PERIODS:
             span = bounds(period, today, start)
             if isinstance(span, str):
                 counts["period_" + span] += 1
@@ -442,6 +452,11 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 counts["client_timeout"] += 1
                 return counts
             started = now()
+            if source == GENAI and refused:
+                counts[mine + "refused"] += 1
+                if refused in CODES:
+                    _failure(factory, client_id, source, period, subject, refused, started)
+                continue
             try:
                 got = _fetch(factory, client_id, source, subject, win, first, last, service, tokens, lead_ids,
                              budget)
@@ -456,6 +471,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                     counts[mine + "why_" + why] += 1
                 _failure(factory, client_id, source, period, subject, code, started)
                 if code in ("rate_limited", "quota_exceeded", "token_rejected", "forbidden", "scope_missing"):
+                    refused = code if source == "google_search" else refused
                     break  # общий для клиента отказ: остальные периоды этого источника не читаем
                 continue
             except crypto.KeyUnavailable:
@@ -463,6 +479,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
             except (y.OAuthError, conns.TemporaryError, crypto.CryptoError) as e:
                 counts["skipped_" + type(e).__name__.lower()] += 1
                 counts[mine + "skipped_" + type(e).__name__.lower()] += 1
+                refused = "skipped" if source == "google_search" else refused  # доступа нет: и другим отметки нет
                 break
             except Exception as e:  # noqa: BLE001 - один период не отменяет остальные; значения не пишем
                 log.error("вклад статей: %s/%s упал (%s)", source, period, type(e).__name__)
@@ -494,17 +511,18 @@ def _failure(factory, client_id, source, period, subject, code, started) -> None
 
 
 def _fetch(factory, client_id, source, subject, pages, first, last, service, tokens, lead_ids, budget) -> dict:
-    provider = conns.GOOGLE if source == "google_search" else conns.PROVIDER
+    provider = conns.GOOGLE if source in GOOGLE_SOURCES else conns.PROVIDER
     gateway, api = service
     token = partial(client_token, factory, client_id, provider, gateway, tokens, budget)
 
-    if source == "google_search":
+    if source in GOOGLE_SOURCES:
+        ai = source == GENAI
         try:
-            return fetch_google(api, token(), subject, pages, first, last, budget)
+            return fetch_google(api, token(), subject, pages, first, last, budget, ai)
         except ga.ApiError as e:
             if e.code != "token_rejected":
                 raise
-            return fetch_google(api, token(fresh=True), subject, pages, first, last, budget)
+            return fetch_google(api, token(fresh=True), subject, pages, first, last, budget, ai)
     return fetch_metrika(api, token(), int(subject), pages, first, last, lead_ids, budget)
 
 

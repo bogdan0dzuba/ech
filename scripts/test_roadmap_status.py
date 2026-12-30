@@ -3,10 +3,12 @@
 import copy
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import urllib.error
 from pathlib import Path
 
@@ -479,7 +481,11 @@ class FakeGH:
             raise urllib.error.HTTPError(path, 404, "not found", None, None)
         raise AssertionError(path)
 
-    def pages(self, path, limit=10):
+    def pages(self, path, limit=10, first=1):
+        if path == R.PULLS and len(self.pulls) >= 100:  # длинный список отдается по страницам, как настоящий
+            got = self.pulls[(first - 1) * 100:(first - 1 + limit) * 100]
+            self.calls += [f"{path}#{first + i}" for i in range(-(-len(got) // 100) or 1)]
+            return got
         self.calls.append(path)
         if path.startswith("pulls/") and path.endswith("/files"):
             return [{"filename": f} for f in getattr(self, "files", {}).get(int(path.split("/")[1]), [])]
@@ -540,6 +546,71 @@ class Collect(unittest.TestCase):
         self.assertEqual(s["prs"]["77"]["state"], "merged")
         self.assertNotIn("78", s["prs"])
         self.assertIn("pulls/78", gh.calls)
+
+    def old_pulls(self, total):
+        return [pr(n, "Карта: B1.2", state="closed", merged_at="2026-12-14T00:00:00Z", sha=SHA_A) for n in range(total, 0, -1)]
+
+    def test_old_listed_prs_are_found_by_pages_not_one_by_one(self):
+        """30.12.2026: 261 PR по одному на каждую сводку съели общий запас запросов, ворота приемки встали."""
+        s, gh = self.run_collect(self.old_pulls(1350), items=[item("B1.1", prs=list(range(200, 351))), item("B1.2")])
+        self.assertEqual([c for c in gh.calls if c.startswith("pulls/")], [])
+        self.assertEqual([c for c in gh.calls if "#" in c], [f"{R.PULLS}#{i}" for i in range(1, 13)])  # 1350..351, 350..151
+        self.assertEqual({s["prs"][str(n)]["merge_sha"] for n in range(200, 351)}, {SHA_A})
+        # найденные так PR остаются только ссылками items.json: разметка «Карта:» и список влитых по ним не расширяются
+        self.assertNotIn("199", s["prs"])
+        self.assertEqual(min(s["marked"]["B1.2"]), 351)
+        self.assertNotIn("merged_at", s["prs"]["350"])
+
+    def test_search_stops_at_the_end_of_the_list(self):
+        s, gh = self.run_collect(self.old_pulls(1050), items=[item("B1.1", prs=[7, 5000])])
+        self.assertEqual(len([c for c in gh.calls if "#" in c]), 11)
+        self.assertEqual([c for c in gh.calls if c.startswith("pulls/")], ["pulls/5000"])  # такого PR в списке нет
+        self.assertIn("7", s["prs"])
+        self.assertNotIn("5000", s["prs"])
+
+    def test_no_extra_pages_without_need(self):
+        lists = lambda gh: [c for c in gh.calls if c.startswith(R.PULLS)]  # noqa: E731
+        _, gh = self.run_collect(self.old_pulls(1350), items=[item("B1.1", prs=[1000]), item("B1.2")])
+        self.assertEqual(len(lists(gh)), 10)  # все PR уже в списке
+        _, gh = self.run_collect(self.old_pulls(150), items=[item("B1.1", prs=[5000]), item("B1.2")])
+        self.assertEqual(len(lists(gh)), 2)  # список кончился раньше, дальше искать негде
+        with unittest.mock.patch.object(R, "MAX_PULL_PAGES", 11):
+            _, gh = self.run_collect(self.old_pulls(1350), items=[item("B1.1", prs=[5]), item("B1.2")])
+        self.assertEqual(len(lists(gh)), 11)
+
+    def test_files_of_a_merge_come_from_local_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*a):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a],
+                                      cwd=tmp, check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            Path(tmp, "a.py").write_text("x = 1\n" * 30, encoding="utf-8")
+            git("add", "."), git("commit", "-qm", "1")
+            root = git("rev-parse", "HEAD")
+            Path(tmp, "app").mkdir()
+            git("mv", "a.py", "app/b.py")
+            Path(tmp, "файл с пробелом.md").write_text("т", encoding="utf-8")
+            git("add", "."), git("commit", "-qm", "2")
+            sha, here = git("rev-parse", "HEAD"), os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assertEqual(sorted(R.git_changed_files(sha)), ["app/b.py", "файл с пробелом.md"])  # новое имя, как в API
+                self.assertIsNone(R.git_changed_files(root))  # родителя нет: спросить GitHub
+                self.assertIsNone(R.git_changed_files("f" * 40))
+                self.assertIsNone(R.git_changed_files("--output=x"))
+                self.assertIsNone(R.git_changed_files(None))
+            finally:
+                os.chdir(here)
+
+    def test_local_files_spare_the_request(self):
+        man = {"level": "verified", "evidence": "запуск", "sha": SHA_A}
+        gh = FakeGH([pr(331, state="closed", merged_at="2026-12-14T13:00:00Z", sha=SHA_B)])
+        gh.commit_dates = {SHA_A: "2026-12-14T08:00:00Z"}
+        with unittest.mock.patch.object(R, "fetch_health", lambda url: None), \
+                unittest.mock.patch.object(R, "git_changed_files", lambda sha: ["docs/X.md", "app/x.py"] if sha == SHA_B else None):
+            s = R.collect(data(item("B1.1", manual=man)), gh, None, "x")
+        self.assertEqual(s["unmapped"], [{"number": 331, "merged_at": "2026-12-14T13:00:00Z", "areas": ["app/"]}])
+        self.assertNotIn("pulls/331/files", gh.calls)
 
     def test_unmapped_code_merge_after_verification_is_listed(self):
         man = {"level": "verified", "evidence": "запуск", "sha": SHA_A}

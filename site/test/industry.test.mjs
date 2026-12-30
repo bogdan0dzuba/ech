@@ -116,6 +116,9 @@ test('вид блока выбирает содержание, текст вок
   const h = String(landing(page('Логистика', TEXT), []).body);
   for (const x of ['Снабженец', 'Вывод', 'на проверке', 'Пишем', 'Кого выбрать рядом?', 'Человек на вопросы']) assert.ok(h.includes(x), x);
   assert.match(h, /ваши-рейсы\.ru\/partii/); // «страниц» в заголовке раздела: карточки с адресами
+  assert.match(h, /<td data-h="[^"]+">Снабженец<\/td>/); // подпись столбца: на телефоне шапки таблицы нет
+  assert.match(h, /<small>Зачем: Приемка<\/small>/);
+  assert.match(h, /Пример, данные условные/); // решение 2100, п. 4
   assert.match(h, /i-state-ok">вышла.*i-state-wait">на проверке/s);
   // обычный абзац с выделением остается текстом, одинаковые заголовки получают разные адреса
   const plain = parseSections('## Раз\n\n**Важно.** Один абзац.\n\n## Раз\n\nДва.\n').sections;
@@ -132,6 +135,8 @@ test('текст, который не ложится в блок, остаетс
   for (const [what, md] of Object.entries(body)) assert.ok(String(landing(page('Логистика', `## Раздел\n\n${md}\n`), []).body).includes('МЕТКА'), what);
   assert.equal(parseSections('## Р\n\n- **Если у вас продукт,** ищут задачу.\n- **Если студия,** ищут подрядчика.\n').sections[0].kind, 'check');
   assert.deepEqual(parseSections('## Audit\n\nа\n\n## Lead\n\nб\n\n## Main\n\nв\n').sections.map((s) => s.id), ['audit-2-2', 'lead-2', 'main-2']);
+  // адреса полей формы и окна заявки заняты: раздел с таким именем их не перехватит
+  for (const id of ['lead-contact', 'lead-mail', 'audit-url']) assert.equal(parseSections(`## ${id}\n\nа\n`).sections[0].id, `${id}-2`);
 });
 
 test('опасного из текста в блоках нет', () => {

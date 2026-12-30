@@ -28,6 +28,7 @@ from echo_api.models import (
     ArticleDayPage,
     Client,
     MonthlyReportPart,
+    SearchSplit,
     Site,
     SiteTrafficDay,
     StrategyTopicSet,
@@ -744,6 +745,22 @@ def test_report_lost_on_the_way_to_the_queue_is_counted(db, full, monkeypatch):
     monkeypatch.setattr(mr.wr.notify_report, "enqueue", broken)
     found = run()
     assert found["built"] >= 1 and found["queue_error"] >= 1
+
+
+def test_report_carries_transitions_by_company_name_apart(db, google):
+    assert mr.build_month(session_factory(), google, JAN, READY) == "built"
+    for system, other in (("yandex", 7), ("google", 2)):
+        db.add(SearchSplit(client_id=google, system=system, span="2027-01",
+                           subject=HOST if system == "yandex" else GSC, status="ok", brand_shows=9, brand_clicks=5,
+                           other_shows=90, other_clicks=other, period_from=JAN, period_to=D1, fetched_at=FIRST_SEEN))
+    db.commit()
+    got = mr.month_view(db, google, JAN)["search_split"]
+    assert (got["yandex"]["other_clicks"], got["google"]["other_clicks"]) == (7, 2)
+    assert got["google"]["total_clicks"] == 77 * 31 and got["yandex"]["total_clicks"] == SEARCH["clicks"] * 31
+    assert mr._search_clicks(parts(db, google))["google"] == (77 * 31, 77 * 31)  # прошлый месяц для вывода о росте
+    assert mr.month_view(db, google, JAN, hide_google=True)["search_split"]["google"] is None
+    lines = numbers_summary.render(numbers_summary.collect(db), datetime(2027, 2, 3, tzinfo=UTC))
+    assert "  search split: yandex.2027-01=ok google.2027-01=ok" in lines  # без чисел
 
 
 # ---- что сделали статьи и что ответили нейросети (Issue #2081) ----------------------------------------------------

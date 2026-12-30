@@ -55,7 +55,7 @@ export interface Site {
   lead_goal_ids?: string[];
   /**
    * Кто выбрал цели или почему их нет (Issue #2005). human: человек. auto: сервер взял однозначные. declined: человек намеренно оставил пусто.
-   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет. null или нет поля: сервер их еще не смотрел.
+   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет или их больше предела. null или нет поля: сервер их еще не смотрел.
    */
   lead_goals_state?: "human" | "auto" | "declined" | "no_goals" | "unclear" | null;
   /**
@@ -960,6 +960,16 @@ export interface ArticleVisits {
   items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
 }
 
+/** GET /api/published/works (Issue #2070): какие статьи клиента люди чаще находят в поиске, виды словами: «статьи с ценами». early:
+    статей, которые были в поиске три месяца, меньше need; quiet: статей хватает, а людей на них мало или статьи одного вида. */
+export interface ArticleWorks {
+  status: "ok" | "early" | "quiet" | "no_data";
+  articles: number;
+  need: number;
+  more: string[];
+  less: string[];
+}
+
 /** GET /api/published/results (Issue #453): результаты по вышедшим на сайт статьям. Эффект статье не приписывается. */
 export type ResultSpan = "before7" | "after7" | "before28" | "after28";
 export interface ResultWindow {
@@ -1151,10 +1161,6 @@ export interface ArticleReading {
   window: ReadingWindow;
   goals: { source: string; kind: string; definition: string; periods: Partial<Record<"28" | "90" | "start", ReadingGoalsPeriod>> } | null;
   min_base: number;
-}
-
-export interface ApiError {
-  error: string;
 }
 
 /** Админка: ключи ИИ (docs/ADMIN.md, серверная часть пишется параллельно). Сам ключ сервер не возвращает никогда: только маску key_hint. */
@@ -1766,7 +1772,7 @@ export interface WebmasterStatus {
 
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
 export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
-/** cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
+/** Коды неполадок адреса блога. Полноту подсказок сервера (access_site.DNS_FIX) сверяет с этим списком app/tests/test_access_site.py. cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
 export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks" | "caa_critical" | "cname_target_missing" | "cname_target_wrong" | "target_caa_blocks";
 export interface BlogRecord {
   type: string;
@@ -3068,6 +3074,33 @@ export interface ArticlesContribution {
   top: ContributionTop[];
 }
 
+/**
+ * Статьи в ответах ИИ Google (GET /api/site/articles-ai, Issue #2036): что Google показал в AI Overviews и AI Mode за 28
+ * дней. С числами поиска и замером нейросетей не складывается. Числа только у ok; shown 0 это ответ Google, а не сбой.
+ */
+export interface ArticleAiItem {
+  publication_id: string;
+  title: string | null;
+  url: string;
+  published_on: string | null;
+  impressions: number;
+  clicks: number;
+}
+export interface ArticlesAi {
+  status: "ok" | "no_data" | "error";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  fetched_at: string | null;
+  stale: boolean | null;
+  /** Статей, о которых Google мог сказать; null = нет данных. */
+  articles: number | null;
+  shown: number | null;
+  items: ArticleAiItem[];
+  /** Код сбоя последней попытки: показаны прежние числа. */
+  last_error: string | null;
+}
+
 /** День ряда графика. ok: числа дня (ноль это ноль сервиса); empty: сервис строки не прислал; missing: не собирали. У empty и missing values = null. */
 /**
  * Оперативные числа (GET /api/site/health/fresh, решение 937): сегодня, вчера и последние 7 дней по каждому источнику,
@@ -3197,6 +3230,24 @@ export interface MonthSearchUpdate {
   end_date: string | null;
   link: string;
 }
+/** Переходы из поиска одной системы: по названию компании (brand) и по остальным запросам (other). null = неизвестно, не ноль. */
+export interface SearchSplitPart {
+  status: "ok" | "no_data";
+  /** few_data: Google не делит запросы этого сайта; no_name: название из обычных слов; no_title: названия не знаем; empty: запросов нет. */
+  reason: string | null;
+  period: DateRange | null;
+  brand_clicks: number | null;
+  other_clicks: number | null;
+  /** Все переходы сайта за те же дни; null: сравнить не с чем. */
+  total_clicks: number | null;
+  /** За месяц прибавились только переходы по названию компании. */
+  brand_growth_only: boolean;
+}
+export interface SearchSplit {
+  yandex: SearchSplitPart | null;
+  google: SearchSplitPart | null;
+}
+
 /** Одна из лучших статей месяца; clicks (Google) только в списке, собранном вместе с Google. */
 export interface MonthTopArticle {
   title: string | null;
@@ -3259,6 +3310,7 @@ export interface MonthlyReport {
   ai_answers: MonthAiSystem[] | null;
   notes: string[];
   updates: MonthSearchUpdate[];
+  search_split: SearchSplit;
 }
 export interface MonthlyReports {
   months: { month: string; built_at: string; late: boolean }[];
@@ -5200,6 +5252,7 @@ export interface Api {
   getTrafficSources(days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }): Promise<TrafficSources>;
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
+  getArticlesAi(): Promise<ArticlesAi>;
   getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: AnalyticsPeriod, range?: DateRange): Promise<SitePages>;
   /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1344). */
@@ -5248,6 +5301,8 @@ export interface Api {
   clientPageMerge(clientId: string): PageMergeApi;
   /** Снимки Яндекс Вебмастера клиента (Issue #973). Яндекс при этом не вызывается. */
   getClientWebmasterDetails(clientId: string): Promise<WebmasterDetails>;
+  /** GET /api/site/health/search-split: переходы по названию компании отдельно, последнее собранное окно (Issue #2055). */
+  getSearchSplit(): Promise<SearchSplit>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */
@@ -5393,6 +5448,7 @@ export interface Api {
   listPublished(): Promise<PublishedList>;
   /** Результаты по вышедшим статьям: индексация, показы и клики до и после выхода (Issue #453). */
   listPublishedResults(): Promise<PublishedResults>;
+  getArticleWorks(): Promise<ArticleWorks>;
   getPostResults(): Promise<PostResults>;
   /** GET /api/articles/{id}/card: карточка статьи по запросу (показы, переходы, цели, история, рекомендации). 404 not_found: чужая и несуществующая одинаково. */
   getArticleCard(id: string): Promise<ArticleCard>;

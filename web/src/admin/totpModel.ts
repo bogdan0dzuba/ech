@@ -4,7 +4,6 @@ import { plural } from "../ui/kit";
 
 // Второй фактор входа админа (Issue #64, docs/ADMIN.md правило 5). Тексты без буквы «ё» и без кодов сервера.
 
-export const SETUP_TITLE = "Подключите приложение для кодов";
 export const SETUP_WHY = "Второй фактор добровольный, но рекомендуем его включить: кроме Яндекс ID или почты при входе понадобится код из приложения на телефоне. Подойдет Яндекс Ключ, Google Authenticator, 1Password или другое приложение с кодами TOTP.";
 export const SETUP_LATE = "Подключить приложение можно только в первые 10 минут после входа. Войдите заново и сразу вернитесь сюда.";
 export const OFF_TEXT = "Не подключено. Вход без кода: второй фактор добровольный.";
@@ -61,5 +60,3 @@ export function totpErrorText(e: unknown, context: "setup" | "change" = "setup")
   }
   return errorText(e);
 }
-
-export const isTotpGate = (e: unknown) => e instanceof ApiRequestError && (e.code === "totp_required" || e.code === "totp_setup_required");

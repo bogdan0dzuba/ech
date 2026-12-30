@@ -13,6 +13,7 @@ import { DeltaChip, KpiRow, KpiTile } from "../ui/KpiTile";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
 import { fmtValue, periodRange } from "./analyticsModel";
 import { aiLine, articlesView, capital, isMonthKey, lineDelta, materialRows, monthBlock, monthLabel, monthReason, monthScale, nextText, topNumbers } from "./monthlyReportModel";
+import { SearchSplitLines } from "./SearchSplitLines";
 import { withContact } from "../ui/contact";
 
 const LIST = "/analytics?tab=months";
@@ -64,6 +65,7 @@ export default function MonthlyReportPage() {
         <Materials r={r} />
         <Articles r={r} />
         <Numbers r={r} />
+        <SearchSplitLines split={r.search_split} />
         <Traffic r={r} />
         <AiAnswers r={r} />
         <Notes r={r} />

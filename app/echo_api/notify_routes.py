@@ -29,7 +29,6 @@ router = APIRouter(prefix="/api/notify/telegram")
 FREQUENCIES = tuple(SLOTS)
 KINDS = DIGEST_KINDS + link.REPORT_KINDS  # виды сообщений: сводки и отчеты (по умолчанию ничего не выбрано)
 UNAVAILABLE_KINDS = ("positions",)  # нет сборщика позиций: галочку выбрать нельзя (нет данных, а не ноль)
-BLOCKED_STATES = ("blocked",)
 
 
 class CodeIn(BaseModel):

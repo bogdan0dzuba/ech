@@ -475,6 +475,14 @@ def parsed(*goals):
     ([goal(20, "form", source="user", conditions=[("form", "f1")]), goal(21, "form", source="user")], [21]),
     ([goal(26, "conditional_call", "Целевой звонок")], [26]),
     ([goal(20, "form", status="Archived"), goal(22, "messenger")], [22]),
+    # цель с несколькими условиями это одна цель; те же условия в другом порядке это то же действие
+    ([goal(22, "messenger", conditions=[("messenger", "whatsapp"), ("messenger", "telegram")], source="user"),
+      goal(24, "messenger", conditions=[("messenger", "telegram"), ("messenger", "whatsapp")], source="user")], [22]),
+    ([goal(20, "form", source="user", conditions=[("form", "f1"), ("form", "f2")]),
+      goal(21, "form", source="user", conditions=[("form", "f3")])], [20, 21]),
+    # «любой мессенджер» среди нескольких условий охватывает остальные цели
+    ([goal(22, "messenger", conditions=[("messenger", "telegram")], source="user"),
+      goal(24, "messenger", conditions=[("messenger", "viber"), *ANY_MESSENGER], source="user")], [24]),
 ])
 def test_server_picks_one_goal_per_action(goals, want):
     assert lead_goals.pick(parsed(*CLICKS, *goals)) == (want, None)

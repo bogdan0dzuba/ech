@@ -300,7 +300,7 @@ def moved(url: str, target: str | None, *, fetcher_factory=None) -> str:
         return OK if response.status in (301, 308) else "not_permanent"
     if response.status != 200:
         return NOT_READY
-    return "soft_redirect" if re.search(r"<meta[^>]+http-equiv=.?refresh", response.text, re.I) else "still_there"
+    return "soft_redirect" if re.search(r"<meta[^<>]+http-equiv=.?refresh", response.text, re.I) else "still_there"
 
 
 def _rules(value: str):

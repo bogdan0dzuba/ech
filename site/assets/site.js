@@ -274,6 +274,27 @@
       one.appendChild(el('b', '', t.problems + ' ' + plural(t.problems, 'проблема найдена', 'проблемы найдены', 'проблем найдено')));
       rep.appendChild(one);
     }
+    // Публикации: вывод виден всем, таблицу площадок сервер отдает только после контакта.
+    var pub = d.publications;
+    if (pub && pub.title) {
+      section(rep, 'Публикации', '');
+      var said = el('div', 'arep-pub');
+      said.appendChild(el('b', '', pub.title));
+      said.appendChild(el('p', '', pub.text || ''));
+      if (full && pub.places && pub.places.length) {
+        var tb = el('table'), hr = el('tr');
+        ['Площадка', 'Сейчас за 30 дней', 'Добавим за 30 дней'].forEach(function (name) { var th = el('th', '', name); th.setAttribute('scope', 'col'); hr.appendChild(th); });
+        tb.appendChild(hr);
+        pub.places.forEach(function (x) {
+          var tr = el('tr');
+          [x.name, x.now, x.add].forEach(function (v) { tr.appendChild(el('td', '', v || '')); });
+          tb.appendChild(tr);
+        });
+        said.appendChild(tb);
+        if (pub.note) said.appendChild(el('p', '', pub.note));
+      }
+      rep.appendChild(said);
+    }
     var hiddenChecks = 0;
     if (part) {
       var groups = t.groups || {};
@@ -518,7 +539,7 @@
       if (res.status !== 200) { state.say(errText(res, state.mail), 'err'); state.done(); return; }
       applyReport(state, res.body);
       if (res.body.status === 'queued' || res.body.status === 'running') {
-        if (Date.now() - started > 150000) { state.say('Сайт проверяется дольше обычного. Обновите страницу через минуту, отчет сохранится.', 'info'); state.done(); return; }
+        if (Date.now() - started > 240000) { state.say('Сайт проверяется дольше обычного. Обновите страницу через минуту, отчет сохранится.', 'info'); state.done(); return; }
         setTimeout(function () { poll(state, started); }, Math.min(Math.max(+res.body.poll_after_ms || 1500, 500), 5000));
       } else { state.say('', ''); state.done(); }
     }).catch(function () { if (state === active) { state.say('Нет связи с сервером. Попробуйте позже.', 'err'); state.done(); } });

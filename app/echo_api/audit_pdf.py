@@ -1,7 +1,7 @@
 """PDF отчета бесплатного аудита (reportlab, шрифт DejaVu Sans лежит в репозитории: у сервера шрифтов нет).
 
-Закрытый отчет: три проверки, итоги и пометка, что остальное открывается после заявки. Открытый: все проверки
-с пояснением и советом. Тексты из пробы экранируются: PDF строится из разметки Paragraph, а адрес сайта вводит посетитель.
+Закрытый отчет: три проверки, вывод о публикациях, итоги и пометка, что остальное открывается после заявки. Полный отчет о
+сайте, который открылся, собирает audit_visitor_pdf; здесь остается полный отчет о сайте с ошибкой или защитой от роботов. Тексты из пробы экранируются: PDF строится из разметки Paragraph, а адрес сайта вводит посетитель.
 """
 import io
 import pathlib
@@ -16,7 +16,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer
 
-from echo_api import audit_activity
+from echo_api import audit_activity, audit_publications, audit_visitor_pdf
 
 FONTS = pathlib.Path(__file__).parent / "assets" / "fonts"
 LABELS = {"ok": "В порядке", "problem": "Проблема", "no_data": "Нет данных"}
@@ -52,9 +52,12 @@ SEV = {"error": "ошибка", "warning": "предупреждение", "info
 
 
 def render(host: str, checked_at: str | None, site_status: str | None, data: dict, full: bool,
-           summary: dict | None = None, pages: dict | None = None) -> bytes:
+           summary: dict | None = None, pages: dict | None = None, activity: dict | None = None) -> bytes:
     """data: audit_checks.preview(...) или audit_checks.full(...); summary и pages: сводка и страницы контракта v2 (их
-    видимость уже решена вызывающим: открытая часть без адресов страниц и советов). Возвращает байты PDF."""
+    видимость уже решена вызывающим: открытая часть без адресов страниц и советов); activity: публикации компании
+    (audit_activity), в открытой части виден только вывод о них. Возвращает байты PDF."""
+    if full and site_status == "ok" and summary:
+        return audit_visitor_pdf.render(host, checked_at, data, summary, pages, activity)
     _fonts()
     h1 = ParagraphStyle("h1", fontName="Echo-Bold", fontSize=18, leading=22, spaceAfter=4)
     meta = ParagraphStyle("meta", fontName="Echo", fontSize=9, leading=12, textColor=colors.HexColor("#555555"))
@@ -81,6 +84,9 @@ def render(host: str, checked_at: str | None, site_status: str | None, data: dic
         ct = summary.get("counts") or {}
         story.append(Paragraph(_t("Ошибок: %s, предупреждений: %s. %s." % (ct.get("errors", "нет данных"), ct.get("warnings", "нет данных"),
                                                                            summary.get("note") or "")), small))
+    said = audit_publications.brief(activity, full)
+    if said:
+        story += [Paragraph(_t("Публикации: %s" % said["title"][:1].lower() + said["title"][1:]), title), Paragraph(_t(said["text"]), body)]
     for c in data["checks"]:
         story.append(Paragraph("%s: <font color='%s'>%s</font>" % (_t(c["title"]), COLORS[c["status"]], LABELS[c["status"]]), title))
         story.append(Paragraph(_t(c["summary"]), body))

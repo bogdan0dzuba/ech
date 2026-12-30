@@ -13,7 +13,7 @@ export function auditForm(id, { button = SITE.auditApi ? 'Проверить с�
 <input id="${id}-url" data-f="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" required placeholder="${hint}">
 <button class="btn btn-accent btn-lg" type="submit">${button}</button>
 </div>
-<p class="audit-note small">${SITE.auditApi ? 'Диагностика SEO и GEO: сводка за 5-10 секунд, страницы сайта до полутора минут. Регистрация не нужна.' : 'Откроется письмо с адресом сайта. Отправьте его: проверим сайт и ответим письмом. Регистрация не нужна.'}</p>
+<p class="audit-note small">${SITE.auditApi ? 'Диагностика SEO и GEO: сводка за 5-10 секунд, страницы сайта до двух минут. Регистрация не нужна.' : 'Откроется письмо с адресом сайта. Отправьте его: проверим сайт и ответим письмом. Регистрация не нужна.'}</p>
 <p class="audit-msg" role="status" aria-live="polite"></p>
 <div class="audit-out" hidden></div>
 </form>`;

@@ -1510,6 +1510,34 @@ class PageImprove(Base):
     next_at: Mapped[datetime | None] = _ts(nullable=True)  # раньше этого времени шаг не повторяем
 
 
+class PageLift(Base):
+    """Ссылка, поставленная на страницу с мест 11-30, и что она дала (Issue #2054, echo_api.page_lift, миграция 0199).
+    Строка на правку и поисковик. base: место, показы и клики за 28 дней до ссылки и места страниц сравнения; after: то
+    же после нее; result пуст, пока ждем чисел. Строки Google удаляются при его отключении (page_watch_gate.forget)."""
+
+    __tablename__ = "page_lift"
+    __table_args__ = (
+        ForeignKeyConstraint(["edit_id", "client_id"], ["page_edit.id", "page_edit.client_id"], ondelete="CASCADE",
+                             name="fk_page_lift_edit"),
+        CheckConstraint("engine IN ('google', 'yandex')", name="ck_page_lift_engine"),
+        CheckConstraint("result IS NULL OR result IN ('better', 'worse', 'same', 'unknown')",
+                        name="ck_page_lift_result"),
+        CheckConstraint("(result IS NULL) = (ended_at IS NULL)", name="ck_page_lift_ended"),
+        Index("ix_page_lift_client", "client_id"),
+    )
+    edit_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    engine: Mapped[str] = mapped_column(String(8), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    url: Mapped[str] = mapped_column(String(500))  # страница, на которую ведет ссылка
+    placed_at: Mapped[datetime] = _ts()
+    base: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    after: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    result: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    ended_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 MERGE_ITEM_STATUSES = ("proposed", "queued", "moving", "verified", "returning", "rolled_back", "rejected", "expired",
                        "stale", "failed", "closed")
 MERGE_BATCH_STATUSES = ("opening", "open", "merged", "verified", "stale", "failed", "closed", "diverged")

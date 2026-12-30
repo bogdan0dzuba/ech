@@ -103,6 +103,7 @@ DELETION_RULES: dict[str, Rule] = {
     "page_edit_setting": Rule(DELETE, "Б", "разрешение на правку вышедших страниц"),
     "page_edit": Rule(DELETE, "Б", "правки заголовков и описаний страниц и ссылки в тексте: было, стало, запрос"),
     "page_improve": Rule(DELETE, "Б", "улучшение страниц без человека: тексты, числа до и после, итог"),
+    "page_lift": Rule(DELETE, "Б", "ссылки на страницы с мест 11-30: место, показы и клики до и после, итог"),
     "page_merge_batch": Rule(DELETE, "Б", "пачки объединения страниц: файлы, запрос в репозиторий сайта, итог"),
     "page_merge_item": Rule(DELETE, "Б", "объединение страниц: какая страница убрана, куда ведет, текст раздела"),
     # контрольные вопросы к нейросетям (Issue #658): панель, замеры, ответы, расходы клиента. Перед удалением суммы
@@ -215,7 +216,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "company_profile_change", "company_profile_confirm",
     "connection", "index_gate", "page_watch", "page_watch_page", "page_watch_day", "page_trial", "page_task",
     "search_problem", "page_check",
-    "page_merge_item", "page_merge_batch", "page_improve", "page_edit", "page_edit_setting",
+    "page_merge_item", "page_merge_batch", "page_improve", "page_lift", "page_edit", "page_edit_setting",
     "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "repo_blob_approval",
     "access_invite_provider", "access_invite", "service_activation", "service_package_event",

@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import access, audit_checks, audit_leads, audit_pdf, audit_service
+from echo_api import access, audit_checks, audit_leads, audit_pdf, audit_publications, audit_service
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super, require_super_fresh
 from echo_api.audit_leads import LeadError
 from echo_api.config import Settings, get_settings
@@ -117,7 +117,7 @@ def lead_pdf(report_id: str, body: LeadActionIn | None = None,
     content = audit_pdf.render(
         audit_service.display_domain(row.host), audit_service._iso(row.checked_at), row.site_status,
         audit_checks.full(row.result), full=True, summary=audit_checks.summary(row.result, True),
-        pages=audit_checks.pages(row.result, True),
+        pages=audit_checks.pages(row.result, True), activity=audit_publications.seen(row.result, row.site_status),
     )
     access.audit(db, admin.user, "audit_lead.pdf", row.id)
     db.commit()

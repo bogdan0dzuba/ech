@@ -5166,6 +5166,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, { ...input, expected_lead_at: expectedLeadAt })),
     eraseAuditLeadsByContact: async (kind: LeadContactKind, value: string, receivedOn?: string) =>
       normalizeLeadErase(await must<unknown>("POST", "/api/admin/audit-leads/erase-by-contact", { kind, value, ...(receivedOn ? { received_on: receivedOn } : {}) })),
+    stopAuditLeadMail: async (email: string) => {
+      const r = asObj(await must<unknown>("POST", "/api/admin/audit-leads/stop-mail", { email }));
+      return { stopped: countOr0(r.stopped), unreadable: countOr0(r.unreadable) };
+    },
     getAuditConsent: async () => normalizeAuditConsent(await must<unknown>("GET", "/api/admin/audit-consent")),
     setAuditConsent: async (version: string, confirmed: string[]) => normalizeAuditConsent(await must<unknown>("PUT", "/api/admin/audit-consent", { version, confirmed })),
     disableAuditConsent: async () => normalizeAuditConsent(await must<unknown>("POST", "/api/admin/audit-consent/off")),

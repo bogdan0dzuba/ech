@@ -58,7 +58,7 @@ export function leadErrorText(e: unknown): string {
       case "bad_date":
         return "Дата получения отзыва не может быть в будущем или старше года.";
       case "bad_contact":
-        return "Контакт не похож на Telegram (@имя) или телефон (+7...).";
+        return "Контакт не похож на имя в Telegram (@имя), телефон (+7...) или почту.";
       case "key_unavailable":
         return "На сервере не настроен ключ шифрования: контакты читать нельзя. Напишите разработчику.";
       case "contact_unreadable":

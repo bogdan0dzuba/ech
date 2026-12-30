@@ -1732,6 +1732,11 @@ export interface LeadErase {
   /** Прошло больше 10 рабочих дней с получения отзыва. */
   overdue: boolean;
 }
+/** Отписка по письму человека: сколько согласий на письма выключено, заявки остаются. */
+export interface LeadMailStop {
+  stopped: number;
+  unreadable: number;
+}
 export interface LeadEraseInput {
   reason?: "revocation" | "other";
   /** ГГГГ-ММ-ДД: когда пришел отзыв. Пусто = сегодня. */
@@ -5647,6 +5652,8 @@ export interface Api {
   eraseAuditLead(id: string, input: LeadEraseInput, expectedLeadAt: string): Promise<LeadErase>;
   /** POST /api/admin/audit-leads/erase-by-contact: удалить все заявки человека по его контакту. */
   eraseAuditLeadsByContact(kind: LeadContactKind, value: string, receivedOn?: string): Promise<LeadErase>;
+  /** POST /api/admin/audit-leads/stop-mail: не слать на эту почту советы и предложения, заявки не трогать. */
+  stopAuditLeadMail(email: string): Promise<LeadMailStop>;
   /** GET /api/admin/audit-consent: версия согласия, при которой сбор контактов включен, и чего не хватает. */
   getAuditConsent(): Promise<AuditConsent>;
   /** PUT /api/admin/audit-consent (только super_admin): включить сбор для версии согласия. */

@@ -52,6 +52,8 @@ export const ACTION_LABEL: Record<string, string> = {
   "audit_lead.erase": "Удалена заявка аудита",
   "audit_lead.erase_by_contact": "Удалены заявки аудита по контакту (отзыв согласия)",
   "audit_lead.expire": "Заявки аудита удалены по сроку хранения",
+  "audit_mail.confirm": "Человек подтвердил письма с советами и предложениями",
+  "audit_mail.stop": "Письма с советами и предложениями выключены",
   "audit_consent.set": "Включен сбор контактов аудита",
   "audit_consent.off": "Выключен сбор контактов аудита",
   "ai_probe.work_unavailable": "Замер прерван из-за остановки работ",

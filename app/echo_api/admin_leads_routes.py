@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import access, audit_checks, audit_leads, audit_pdf, audit_publications, audit_service
+from echo_api import access, audit_checks, audit_leads, audit_pdf, audit_publications, audit_service, lead_mail
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super, require_super_fresh
 from echo_api.audit_leads import LeadError
 from echo_api.config import Settings, get_settings
@@ -44,6 +44,10 @@ class EraseByContactIn(BaseModel):
     kind: StrictStr = Field(max_length=16)
     value: StrictStr = Field(max_length=254)
     received_on: date | None = None
+
+
+class StopMailIn(BaseModel):
+    email: StrictStr = Field(max_length=254)
 
 
 class ConsentIn(BaseModel):
@@ -83,6 +87,14 @@ def leads_erase_by_contact(body: EraseByContactIn, admin: Admin = Depends(requir
                            db: Session = Depends(get_db)):
     try:
         return reply(audit_leads.erase_by_contact(db, admin.user, body.kind, body.value, body.received_on))
+    except LeadError as exc:
+        return fail(exc)
+
+
+@router.post("/audit-leads/stop-mail")
+def leads_stop_mail(body: StopMailIn, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    try:
+        return reply(lead_mail.stop_by_staff(db, admin.user, body.email))
     except LeadError as exc:
         return fail(exc)
 

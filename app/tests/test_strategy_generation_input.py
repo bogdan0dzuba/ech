@@ -24,8 +24,9 @@ from sqlalchemy import select, text
 from test_strategy_api import admin_import, client_of, setup_site, sign_boss, t, topics_body
 
 from echo_api import brief as brief_mod
-from echo_api import client_slug
+from echo_api import client_slug, strategy_next
 from echo_api import generation_input as gen
+from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
@@ -165,6 +166,24 @@ def test_segment_reaches_the_writer_task(web, db, gw, monkeypatch, tmp_path):
     asked = {x.query: ga.writer_messages("бриф", x, 40, 60, 160)[1]["content"] for x in topics}
     assert "для одной отрасли" in asked["кухонный уголок для гостиницы"] and "гостиницы. Читатель" in asked["кухонный уголок для гостиницы"]
     assert "отрасл" not in asked["обеденный стол раздвижной"]
+
+
+def test_service_reaches_the_writer_task(web, db, gw, monkeypatch, tmp_path):
+    """Страница услуги доходит до автора своим заданием, а не заданием статьи или отрасли."""
+    boss, cid = ready(web, db, gw, monkeypatch,
+                      t("кухонный уголок на заказ", asset="цены и сроки из брифа", intent="покупка", service="Кухонные уголки"),
+                      t("обеденный стол раздвижной", asset="таблица размеров стола"))
+    cdir, files = unpack(tmp_path, export(boss, cid))
+    ga = load_script("generate_articles")
+    topics, notes = ga.load_plan(cdir)
+    assert notes == [] and {x.query: (x.service, x.segment, x.date) for x in topics} == {
+        "кухонный уголок на заказ": ("Кухонные уголки", "", None), "обеденный стол раздвижной": ("", "", None)}
+    lines = files["content/shop-ru/plan.tsv"].decode().splitlines()
+    assert sorted(len(x.split("\t")) for x in lines if not x.startswith("#")) == [8, 11]
+    asked = {x.query: ga.writer_messages("бриф", x, 40, 60, 160)[1]["content"] for x in topics}
+    page, article = asked["кухонный уголок на заказ"], asked["обеденный стол раздвижной"]
+    assert "Кухонные уголки. Читатель уже решил" in page and page.endswith("Напиши страницу.") and "отрасл" not in page
+    assert "страница услуги" not in article and article.endswith("Напиши статью.")
 
 
 def test_site_pages_and_plan_read_by_check_articles(web, db, gw, monkeypatch, tmp_path):
@@ -589,6 +608,15 @@ def test_pii_in_topic_query_or_asset_is_not_exported(web, db, gw, monkeypatch):
         assert leaked not in blob
     dirty = {**card(0, "кухни для гостиницы"), "segment": "гостиницы ivan@example.org"}
     assert gen.rows_of(FakeDb(), "cid", [dirty])[0] == []
+    dirty = {**card(0, "кухни на заказ"), "service": "Кухни ivan@example.org"}
+    assert gen.rows_of(FakeDb(), "cid", [dirty])[0] == []
+    # такая тема не занимает и места в плане: иначе цикл ждал бы статьи, которой не будет
+    topics = SimpleNamespace(topics=[{"query": "кухни на заказ", "asset": "цены и сроки", "intent": "покупка", "service": "Кухни ivan@example.org"},
+                                     {"query": "шкафы", "asset": "цены и сроки"}])
+    assert strategy_next.writable(FakeDb(), "cid", topics) == {st.topic_key("шкафы")}
+    # «ё» в карточке остановила бы статью на проверке, а карточку автор не правит
+    row = gen.rows_of(FakeDb(), "cid", [{**card(0, "кухни на заказ"), "service": "Расчёт \"кухни\"\tЁлка"}])[0][0]
+    assert row["service"] == "Расчет кухни Елка"
     # обычные запросы с именем, цифрами и маркой находок не дают
     rows, skipped = gen.rows_of(FakeDb(), "cid", [card(0, "iPhone 15 чехол"), card(1, "ГОСТ 12345-67 сталь"),
                                                   card(2, "Петр Первый биография")])

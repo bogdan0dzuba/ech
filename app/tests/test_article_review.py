@@ -720,7 +720,8 @@ def test_silent_needs_a_counter_that_sees_articles_there(db, full, seen_host, ti
 def test_topics_of_the_former_site_are_not_used(db, full, old):  # noqa: F811
     topic_set(db, full, topic("remont kotla", cluster="Ремонт"))
     site = db.scalar(select(Site).where(Site.client_id == full))
-    assert rv.topics_by_publication(db, full, site) == {old: {"cluster": "Ремонт", "intent": "обучение"}}
+    assert rv.topics_by_publication(db, full, site) == {
+        old: {"cluster": "Ремонт", "intent": "обучение", "query": "remont kotla"}}
     assert rv.topics_by_publication(db, full, Site(id=uuid.uuid4(), client_id=full)) == {}
 
 
@@ -899,7 +900,8 @@ def test_topic_of_two_sets_belongs_to_its_newest_group(db, full):  # noqa: F811
     db.commit()
     topic_set(db, full, topic("remont a", cluster="Котлы"), topic("remont b", cluster="Насосы"))
     site = db.scalar(select(Site).where(Site.client_id == full))
-    assert rv.topics_by_slug(db, full, site)["remont-a"] == {"cluster": "Котлы", "intent": "обучение"}
+    assert rv.topics_by_slug(db, full, site)["remont-a"] == {
+        "cluster": "Котлы", "intent": "обучение", "query": "remont a"}
 
 
 def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
@@ -908,7 +910,7 @@ def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
     topic_set(db, other, topic("statya b", cluster="Подготовка экспертных статей"))
     site = db.scalar(select(Site).where(Site.client_id == full))
     assert rv.topics_by_slug(db, full, site) == {
-        "statya-a": {"cluster": "Экспертные статьи", "intent": "обучение"}}
+        "statya-a": {"cluster": "Экспертные статьи", "intent": "обучение", "query": "statya a"}}
 
 
 def test_renamed_group_raises_its_new_topics(db, full, monkeypatch):  # noqa: F811

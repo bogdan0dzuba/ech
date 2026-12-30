@@ -41,7 +41,7 @@ PLAN_COLS = ("slug", "primary_query", "intent", "asset", "decision", "closest", 
 SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")  # как в scripts/generate_articles.py и publishing/base.py
 MAX_SLUG = 150
 TRANSLIT_MAX = 60
-ASSET_MIN = 10  # generate_articles.load_plan: «asset не описан»
+ASSET_MIN = st.ASSET_MIN
 _BAD = re.compile(r"[\x00-\x1f\x7f<>\"]")
 _SPACES = re.compile(r"\s+")
 _FIXED_DATE = (1980, 1, 1, 0, 0, 0)
@@ -155,12 +155,15 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
         if not query:
             skip(card, "пустой запрос", "topic_set")
             continue
+        # название из брифа с «ё» не прошла бы проверка статей: она смотрит и карточку, а карточку автор не правит
+        segment, service = (field(card.get(k)).replace("ё", "е").replace("Ё", "Е") for k in ("segment", "service"))
         found = sorted(set(pii.kinds(query, names=False) + pii.kinds(asset, names=False)
-                           + pii.kinds(field(card.get("segment")), names=False)))
-        if not found and any(labels.found(x, keep, full=True) for x in (query, asset, field(card.get("segment")))):
+                           + pii.kinds(segment, names=False) + pii.kinds(service, names=False)))
+        if not found and any(labels.found(x, keep, full=True) for x in (query, asset, segment, service)):
             found = ["имя человека"]
         if found:  # plan.tsv уходит за пределы России, как облачный бриф (решение 87): без ПДн в теме
-            skip(card, "в запросе или активе похоже на ПДн (%s): исправьте набор тем" % ", ".join(found), "topic_set")
+            skip(card, "в запросе, активе, отрасли или услуге похоже на ПДн (%s): исправьте набор тем"
+                 % ", ".join(found), "topic_set")
             continue
         if len(asset) < ASSET_MIN:
             skip(card, "актив короче %d знаков: опишите его при следующей загрузке набора тем" % ASSET_MIN, "topic_set")
@@ -181,10 +184,9 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
         # человек или номер в адресе: как в списке страниц (hide_personal). slug бывает последней частью того же адреса
         closest = next((x for x in (_plain(near.get("url")), _plain(near.get("slug")))
                         if x and not labels.in_url(x, keep)), "нет")
-        segment = field(card.get("segment"))
         rows.append({"key": card["key"], "slug": slug, "primary_query": query, "intent": card["intent"], "asset": asset,
                      "decision": "новая", "closest": closest, "demand": demand_text(card.get("demand")),
-                     **({"segment": segment} if segment else {})})
+                     **({"segment": segment} if segment else {}), **({"service": service} if service else {})})
     return rows, skipped
 
 
@@ -249,9 +251,14 @@ def site_pages(db: Session, client_id) -> list:
 
 def plan_tsv(rows: list, ymyl: dict) -> str:
     head = "# " + "\t".join(PLAN_COLS)
-    # отрасль идет десятой колонкой после пустой date: генератор прежней версии читает строку как раньше
+    # отрасль идет десятой колонкой после пустой date, услуга одиннадцатой: прежний генератор читает строку как раньше
+    def extra(r):
+        if r.get("service"):
+            return ["", r.get("segment", ""), r["service"]]
+        return ["", r["segment"]] if r.get("segment") else []
+
     body = ["\t".join([r["slug"], r["primary_query"], r["intent"], r["asset"], r["decision"], r["closest"], r["demand"],
-                       ymyl[r["key"]], *(["", r["segment"]] if r.get("segment") else [])]) for r in rows]
+                       ymyl[r["key"]], *extra(r)]) for r in rows]
     return "\n".join([head, *body]) + "\n"
 
 

@@ -95,6 +95,26 @@ class Check(unittest.TestCase):
             errors, _, _ = cts.check(body(t), BRIEF, list(PAGES), False, [], rows)
             self.assertIn("segment", [f for _, f, _ in errors], t)
 
+    def test_service_is_named_as_in_the_brief(self):
+        brief = "# Облачный бриф\n\n## Услуги и товары\n\n1. Диваны на заказ.\n2. Ремонт мебели (выезд).\n".encode()
+
+        def run(*topics):
+            raw = body(*topics, sha=hashlib.sha256(brief).hexdigest())
+            errors, notes, clean = self.run_check(raw, brief=brief)
+            return [(n, f) for n, f, _ in errors], [(n, f) for n, f, _ in notes + cts.no_services(clean, brief)]
+
+        self.assertEqual(run(topic("ремонт мебели цена", service="Ремонт мебели (выезд)")), ([], []))
+        self.assertEqual(run(topic("ремонт мебели цена", service="ремонт мебели")), ([], []))
+        for name in ("Ремонт кресел", "емонт мебели", "Мебель Ремонт"):
+            self.assertEqual(run(topic("ремонт мебели цена", service=name))[0], [(1, "service")], name)
+        self.assertEqual(run(topic("ремонт мебели цена")), ([], [(None, "service")]))  # напоминание, а не отказ
+        # статья о той же услуге странице не мешает, а своя страница услуги видна и по названию
+        self.assertEqual(run(topic("ремонт мебели цена", service="ремонт мебели"), topic("ремонт мебели на дому"))[1], [])
+        self.assertEqual(run(topic("оттоманки цена", service="Диваны"))[1], [(1, "service")])
+        clean = self.run_check(body(topic("кухонный уголок")))[2]
+        self.assertEqual(cts.no_services(clean, BRIEF), [])  # раздела услуг в брифе нет: напоминать не о чем
+        self.assertEqual(cts.no_services(clean, None), [])
+
     def test_segment_note_when_brief_is_about_the_same_ymyl(self):
         brief = "# Облачный бриф\n\n## Услуги и товары\n\nМебель для клиник\n".encode()
         raw = body(topic("мебель для клиник", segment="клиники"), sha=hashlib.sha256(brief).hexdigest())

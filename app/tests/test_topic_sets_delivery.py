@@ -245,6 +245,9 @@ def test_pii_in_query_or_asset_is_refused(db, tmp_path):
     mail = topic("кухни для кафе ivan example com", segment="кафе ivan@example.com")  # в запросе не адрес
     put(tmp_path, "kuhni", "2026-12-17.json", body_of(db, cid, mail))
     assert run(tmp_path)[0].reason == "pii:0:segment"
+    mail = topic("кухни на заказ цена", intent="покупка", service="Кухни ivan@example.com")
+    put(tmp_path, "kuhni", "2026-12-17.json", body_of(db, cid, mail))
+    assert run(tmp_path)[0].reason == "pii:0:service"
     phone = topic("как выбрать кухню", asset="мой телефон +7 916 123-45-67")
     put(tmp_path, "kuhni", "2026-12-18.json", body_of(db, cid, phone))
     assert run(tmp_path)[0].reason == "pii:0:query"

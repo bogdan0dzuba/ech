@@ -10,7 +10,7 @@ import urllib.parse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import ai_launch, audit_activity, query_norm
+from echo_api import ai_launch, article_review, audit_activity, query_norm
 from echo_api import company_profile_service as profiles
 from echo_api import strategy as st
 from echo_api import strategy_service as plans
@@ -58,7 +58,9 @@ def _path(url: str) -> str:
     return "/" + urllib.parse.unquote(path).strip("/").lower()
 
 
-def _is_service_page(page: dict) -> bool:
+def is_service_page(page: dict) -> bool:
+    """Страница сайта, где услугу заказывают: не статья, пример работы, вопрос или отзыв.
+    Этот же признак у движка (`strategy`)."""
     path = _path(page["url"])
     if (page["kind"] != "page" or audit_activity.BLOG.search(path) or _DATED.search(path)
             or _ARTICLE.search(page["title"])):
@@ -126,7 +128,11 @@ def view(db: Session, client_id) -> dict:
     listed, out["pages"], _, why = st._own_pages(plans._plan_row(db, client_id, site), plans._articles(db, client_id),
                                                  plans.page_index(db, client_id, site))
     out["why"] = why if out["pages"] == "partial" else None
-    pages = [p for p in listed if p["url"] and _is_service_page(p)]
+    pages = [p for p in listed if p["url"] and is_service_page(p)]
+    # наша страница услуги (docs/STRATEGY.md, раздел 5б) лежит среди статей: ее узнаем по теме набора, а не по адресу
+    ours = article_review.topics_by_slug(db, client_id, site)
+    pages += [{**p, "key": st.stemset(ours[p["slug"]]["service"])} for p in listed
+              if p["url"] and ours.get(p["slug"], {}).get("service")]
     prices, out["prices_on"] = _prices(db, client_id, site)
     for name in found:
         stems = st.stemset(name)

@@ -415,7 +415,8 @@ def part(ctx, change, google: bool = False) -> dict:
 # ---------- обратная связь в выбор тем ----------
 
 def topics_by_slug(db: Session, client_id, site: Site) -> dict:
-    """{slug: {"cluster", "intent"}}: темы всех недавних наборов этого сайта, новые наборы первыми. Выгрузка дает автору
+    """{slug: {"cluster", "intent", "query"}, у страницы услуги еще "service"}:
+    темы всех недавних наборов этого сайта, новые наборы первыми. Выгрузка дает автору
     slug из запроса темы (generation_input.translit), поэтому по нему статья узнает свою тему и после смены набора.
     Группа названа именем из новейшего набора (topic_groups): по нему балл темы находит вывод о прежних статьях."""
     from echo_api.generation_input import translit  # модули ссылаются друг на друга
@@ -430,7 +431,8 @@ def topics_by_slug(db: Session, client_id, site: Site) -> dict:
     for t in (t for rows in sets for t in rows):
         slug = translit(t["query"]) if isinstance(t.get("query"), str) else ""
         if slug and slug not in by_slug:
-            by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent")}
+            by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent"), "query": t["query"],
+                             **({"service": t["service"]} if t.get("service") else {})}
     return by_slug
 
 

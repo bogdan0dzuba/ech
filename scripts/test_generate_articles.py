@@ -879,6 +879,13 @@ class Thread(Base):
             meta, _ = ca.parse_front_matter(ga.render(ga.load_plan(self.cdir)[0][0], "Т", "О", "x\n", TODAY, "a" * 12))
             self.assertEqual(meta.get("segment"), want)
 
+    def test_service_is_written_to_the_card_and_kept_by_ingest(self):
+        self.plan(["kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD + "\t\t\tКухни на заказ"])
+        self.assertIn("Это страница услуги", self.prepare()["topics"][0]["messages"][1]["content"])
+        self.answer()
+        meta, _ = ca.parse_front_matter((self.repo / self.ingest()["files"][0]).read_text(encoding="utf-8"))
+        self.assertEqual((meta["service"], meta.get("segment")), ("Кухни на заказ", None))
+
     def test_prepare_calls_no_model_no_network_no_key(self):
         with mock.patch.dict("os.environ", {"AI_KEY": ""}), \
                 mock.patch.object(ga, "Router", side_effect=AssertionError("Router")), \

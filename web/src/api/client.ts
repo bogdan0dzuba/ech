@@ -184,6 +184,7 @@ import {
   type AdminClient,
   type AdminClientCard,
   type AdminClientPlan,
+  type ClientFactsNeed,
   type ClientProgress,
   type ClientProgressState,
   type ClientProgressWho,
@@ -336,6 +337,8 @@ import {
   type MetricWindow,
   type TrafficLine,
   type TrafficSources,
+  type ArticleAiItem,
+  type ArticlesAi,
   type ArticlesContribution,
   type ContributionBlock,
   type PageGroup,
@@ -1415,11 +1418,21 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
     contacts: normalizeContacts(r.contacts),
     duplicates: (Array.isArray(r.duplicates) ? r.duplicates : []).map(normalizeClientDup),
     progress: normalizeClientProgress(r.progress),
+    facts: normalizeFactsNeed(r.facts),
   };
 }
 
 const PROGRESS_STATES: ClientProgressState[] = ["done", "blocked", "wait"];
 const PROGRESS_WHO: ClientProgressWho[] = ["client", "team", "system"];
+
+/** Фактов не хватит на оплаченные статьи. Хватает, нет поля или сбой расчета: null, строки в карточке нет. */
+function normalizeFactsNeed(raw: unknown): ClientFactsNeed | null {
+  if (!raw || typeof raw !== "object") return null;
+  const f = asObj(raw);
+  if (countOr0(f.need) === 0 || !Array.isArray(f.questions)) return null;
+  return { enough: countOr0(f.enough), need: countOr0(f.need), wait: f.wait === "finds" || f.wait === "site" ? f.wait : null,
+    questions: f.questions.filter((q): q is string => typeof q === "string"), asked_at: strOrNull(f.asked_at) };
+}
 
 /** Ход работы клиента. Нет поля (старый ответ) или сбой расчета: null, экран пишет «нет данных». */
 export function normalizeClientProgress(raw: unknown): ClientProgress | null {
@@ -1829,6 +1842,7 @@ export function normalizeWordPress(raw: unknown): WordPressAccess {
     site_url: strOrNull(r.site_url),
     username: strOrNull(r.username),
     can_reconcile: r.can_reconcile === true,
+    can_retire: r.can_retire === true,
     app_password_confirmed: r.app_password_confirmed === true,
     reason: strOrNull(r.reason),
     checked_at: strOrNull(r.checked_at),
@@ -3125,6 +3139,33 @@ export function normalizeArticlesContribution(raw: unknown, period: AnalyticsPer
   };
 }
 
+/** Статьи в ответах ИИ Google (Issue #2036). ok без счета статей или без строк списка = нет данных, а не «не показывал». */
+export function normalizeArticlesAi(raw: unknown): ArticlesAi {
+  const r = asObj(raw);
+  const count = (x: unknown) => (typeof x === "number" && Number.isInteger(x) && x >= 0 ? x : null);
+  const items = (Array.isArray(r.items) ? r.items.filter(isRec) : []).flatMap((i): ArticleAiItem[] => {
+    const impressions = count(i.impressions);
+    const clicks = count(i.clicks);
+    if (typeof i.publication_id !== "string" || typeof i.url !== "string" || impressions === null || clicks === null) return [];
+    return [{ publication_id: i.publication_id, title: strOrNull(i.title), url: i.url, published_on: isoDay(i.published_on), impressions, clicks }];
+  });
+  const articles = count(r.articles);
+  const shown = count(r.shown);
+  const ok = r.status === "ok" && articles !== null && articles > 0 && shown !== null && shown <= articles && shown === items.length;
+  return {
+    status: ok ? "ok" : r.status === "error" ? "error" : "no_data",
+    reason: strOrNull(r.reason),
+    from: isoDay(r.from),
+    to: isoDay(r.to),
+    fetched_at: strOrNull(r.fetched_at),
+    stale: r.stale === true ? true : r.stale === false ? false : null,
+    articles: ok ? articles : null,
+    shown: ok ? shown : null,
+    items: ok ? items : [],
+    last_error: strOrNull(r.last_error),
+  };
+}
+
 export function normalizeTrafficSources(raw: unknown, days: 28 | 90): TrafficSources {
   const r = asObj(raw);
   if (!Array.isArray(r.rows)) throw new ApiRequestError("bad_response", 502);
@@ -3311,18 +3352,23 @@ export function normalizeAiAnswers(raw: unknown): AiQuestionAnswers {
 
 const SITE_EDIT_STATUSES: SiteEditStatus[] = ["proposed", "applying", "verified", "failed", "unknown", "stale", "rolling_back", "rolled_back", "rejected", "expired"];
 
+const EDIT_FIELDS: SiteEditField[] = ["title", "excerpt", "link", "text", "merge", "trash"];
+const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
 /** Одна правка. Неизвестное состояние читается как «unknown» (нужна проверка), кнопки без явного true выключены. */
 export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
   const o = asObj(raw);
   const link = o.link && typeof o.link === "object" ? asObj(o.link) : null;
+  const retire = o.retire && typeof o.retire === "object" ? asObj(o.retire) : null;
   return {
     id: str(o.id),
     publication_id: str(o.publication_id),
     old: o.old === true,
     auto: o.auto === true,
     post_url: str(o.post_url),
-    field: o.field === "excerpt" || o.field === "link" || o.field === "text" ? (o.field as SiteEditField) : "title",
+    field: EDIT_FIELDS.includes(o.field as SiteEditField) ? (o.field as SiteEditField) : "title",
     link: link && { url: str(link.url), title: str(link.title), words: str(link.words), before: str(link.before), after: str(link.after), line: link.line === true },
+    retire: retire && { url: str(retire.url), title: str(retire.title), words: count(retire.words), headings: texts(retire.headings), linked: numOrNull(retire.linked), visits: numOrNull(retire.visits) },
     before: str(o.before),
     after: str(o.after),
     basis: str(o.basis),
@@ -3369,7 +3415,7 @@ export function normalizeSiteEdit(raw: unknown): SiteEditState {
     available: r.available === true,
     reason: strOrNull(r.reason),
     enabled: r.enabled === true,
-    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true, text: old.text === true },
+    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true, text: old.text === true, retire: old.retire === null ? null : str(old.retire) || "retire_tick", current: old.current === true },
     site_url: strOrNull(r.site_url),
     note: str(r.note),
     limits: { per_day: count(lim.per_day), used_today: count(lim.used_today), title_max: count(lim.title_max), excerpt_max: count(lim.excerpt_max) },
@@ -4629,6 +4675,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     getArticlesContribution: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?${periodQuery({}, period, range)}`), period),
+    getArticlesAi: async () => normalizeArticlesAi(await must<unknown>("GET", "/api/site/articles-ai")),
     getArticleVisits: (period) => must("GET", `/api/site/article-visits?period=${period}`),
     getSitePages: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeSitePages(await must<unknown>("GET", `/api/site/pages?${periodQuery({}, period, range)}`), period),
@@ -4732,8 +4779,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return {
         getOldPosts: async () => normalizeSiteEdit(await must<unknown>("GET", base)),
         proposeOldPost: async (input) => normalizeSiteEdit(await must<unknown>("POST", `${base}/proposals`, input)),
-        actOldPost: async (item, kind) =>
-          normalizeSiteEdit(await must<unknown>("POST", `${base}/${encodeURIComponent(item.id)}/${kind}`, kind === "approve" ? { before_sha: item.before_sha } : undefined)),
+        actOldPost: async (item, kind, confirm) =>
+          normalizeSiteEdit(await must<unknown>("POST", `${base}/${encodeURIComponent(item.id)}/${kind}`, kind === "approve" ? { before_sha: item.before_sha, ...(confirm ? { confirm } : {}) } : undefined)),
         readOldPost: async (url) => normalizeOldText(await must<unknown>("POST", `${base}/text`, { url })),
         oldPostText: async (id) => normalizeOldTextPair(await must<unknown>("GET", `${base}/${encodeURIComponent(id)}/text`)),
       };
@@ -5149,8 +5196,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     getAiPlaces: async (id) => {
-      const [sources, gaps] = await Promise.all([must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/sources`), must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/gaps`)]);
-      return normalizeAiPlaces(sources, gaps);
+      const read = (what: string) => must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/${what}`);
+      return normalizeAiPlaces(...await Promise.all([read("sources"), read("gaps"), read("services").catch(() => null)]));
     },
     getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
     getGoogleCheck: async (id) => normalizeGoogleCheck(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/google-check`)),

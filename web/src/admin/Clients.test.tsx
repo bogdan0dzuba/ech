@@ -2,6 +2,7 @@ import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
+import { normalizeAiPlaces } from "../api/aiInsights";
 import { ApiProvider } from "../api/context";
 import { normalizeAdminClients, normalizeClientCard } from "../api/client";
 import { onProjectChanged } from "../api/events";
@@ -1264,6 +1265,20 @@ describe("Клиенты: действия в карточке", () => {
     expect(screen.queryByRole("button", { name: "Открыть кабинет" })).toBeNull();
   });
 
+  it("«Где появиться»: без адреса сайта кнопки нет; проект назван адресом: в письме автору сайт не повторяется", async () => {
+    const answer = normalizeAiPlaces({ panel_version: null, runs: [], ok_answers: 0, by_class: { own: { answers: 0 } }, domains: [], total_domains: 0 }, { items: [], competitors_listed: 0 }, null);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { unmount } = openCard(row({ site_url: null }));
+    await screen.findByRole("button", { name: /^Метка и архив/ });
+    expect(screen.queryByRole("button", { name: /^Где появиться/ })).toBeNull();
+    unmount();
+    openCard(row({ name: "lotos.ru", site_url: "https://lotos.ru" }), { getAiPlaces: vi.fn().mockResolvedValue(answer) });
+    fireEvent.click(await screen.findByRole("button", { name: /^Где появиться/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Скопировать письмо автору" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Наш сайт lotos.ru")));
+  });
+
   it("ссылка из оповещения о поиске открывает страницы этого сайта в кабинете один раз; чужой или закрытый кабинет: остается карточка", async () => {
     const selectProject = vi.fn().mockResolvedValue(project("7"));
     const me = vi.fn().mockResolvedValue({ ...helper, projects: [project("7")] });
@@ -1315,6 +1330,24 @@ describe("Клиенты: действия в карточке", () => {
     const stopped = within(await screen.findByRole("region", { name: "Что мешает" }));
     expect(stopped.getByText("Работы приостановлены")).toBeTruthy();
     expect(stopped.queryByRole("button")).toBeNull();
+  });
+
+  it("фактов не хватит на оплаченные статьи: строка с числами, вопросы и что делать дальше", async () => {
+    const facts = { enough: 11, need: 30, wait: null, asked_at: null, questions: ["Кухни: сколько времени проходит от заявки до готового результата?"] };
+    const line = "Фактов хватит на 11 статей из 30. Что спросить";
+    for (const [over, next] of [[{}, /уйдут клиенту кнопкой/], [{ asked_at: "2026-12-29T09:00:00Z" }, /спросили 29.12.2026, ждем ответа/], [{ wait: "finds" }, /разберите найденное/], [{ wait: "site" }, /Сначала прочитаем сайт/]] as const) {
+      const { unmount } = openCard(row(), {}, { facts: { ...facts, ...over } });
+      expect(await screen.findByText(line)).toBeTruthy();
+      expect(screen.getByText(facts.questions[0])).toBeTruthy();
+      expect(screen.getByText(next)).toBeTruthy();
+      unmount();
+    }
+    const { unmount } = openCard(row(), {}, { facts: { ...facts, enough: 23 } });
+    expect(await screen.findByText(/хватит на 23 статьи из 30/)).toBeTruthy();
+    unmount();
+    openCard(row(), {}, { facts: null });
+    await screen.findByRole("region", { name: "Что мешает" });
+    expect(screen.queryByText(/Фактов хватит/)).toBeNull();
   });
 
   it("сводка не прочиталась: готовность аналитики и публикации стоит сверху, а не пропадает", async () => {

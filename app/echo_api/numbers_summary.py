@@ -674,7 +674,7 @@ def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
                 count(SiteMetric, SiteMetric.source.in_(conns.GOOGLE_METRIC_SOURCES)),
                 count(SiteMetricHistory, SiteMetricHistory.source.in_(conns.GOOGLE_METRIC_SOURCES)),
                 count(ArticleResult, ArticleResult.source == "google_search"),
-                count(ArticleWindow, ArticleWindow.source == "google_search"),
+                count(ArticleWindow, ArticleWindow.source.in_(("google_search", "google_genai"))),
                 count(ArticleDay, ArticleDay.source == "google_search"),
                 count(WeeklyReportPart, WeeklyReportPart.google),
                 count(MonthlyReportPart, MonthlyReportPart.google),

@@ -770,6 +770,8 @@ class WpCredential(Base):
     app_password_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     app_password_uuid: Mapped[str | None] = mapped_column(String(36), nullable=True)  # подтвержден WordPress
     can_reconcile: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # отметка плагина 1.9.0 разрешает объединять старые статьи и убирать их в корзину (site_retire)
+    can_retire: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(16))
     reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
@@ -1252,9 +1254,10 @@ EDIT_STATUSES = ("proposed", "applying", "verified", "failed", "unknown", "stale
 
 class SiteEdit(Base):
     """Одна правка записи на сайте клиента (Issue #365, решение 109): что было, что станет, кто согласовал, итог.
-    Поля title и excerpt записи WordPress; link: внутренняя ссылка в тексте, text: новый текст статьи, оба только у
-    старой записи. publication_id: запись опубликовали мы; пусто: старая запись сайта, ее правит сотрудник по отдельному
-    разрешению (Issue #1590). before_* это то, что прочитано с сайта до правки
+    Поля title и excerpt записи WordPress; только у старой записи: link (внутренняя ссылка в тексте), text (новый
+    текст статьи), merge (адрес ведет на другую статью) и trash (запись в корзине). publication_id: запись
+    опубликовали мы; пусто: старая запись сайта, ее правит сотрудник по отдельному разрешению (Issue #1590).
+    before_* это то, что прочитано с сайта до правки
     (откат пишет его обратно); before_sha связывает согласие клиента с тем состоянием, которое он видел в предпросмотре.
     Одно действие на сайт за раз (частичный уникальный индекс) и одно открытое предложение на запись и поле.
     auto: заголовок меняет page_improve без человека, согласием служит разрешение владельца (site_edit.auto_allowed)."""
@@ -1267,9 +1270,10 @@ class SiteEdit(Base):
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_site_edit_site"),
         CheckConstraint("status IN %s" % (EDIT_STATUSES,), name="ck_site_edit_status"),
-        CheckConstraint("field IN ('title', 'excerpt', 'link', 'text')", name="ck_site_edit_field"),
+        CheckConstraint("field IN ('title', 'excerpt', 'link', 'text', 'merge', 'trash')", name="ck_site_edit_field"),
         CheckConstraint("(field = 'link') = (link IS NOT NULL)", name="ck_site_edit_link"),
         CheckConstraint("(field = 'text') = (body IS NOT NULL)", name="ck_site_edit_body"),
+        CheckConstraint("(field IN ('merge', 'trash')) = (retire IS NOT NULL)", name="ck_site_edit_retire"),
         CheckConstraint("phase IS NULL OR phase IN ('apply', 'rollback')", name="ck_site_edit_phase"),
         Index("ux_site_edit_active", "site_id", unique=True,
               postgresql_where=text("status IN ('applying', 'rolling_back')")),
@@ -1301,6 +1305,10 @@ class SiteEdit(Base):
     # moved. Читается отдельно: в списке правок сотни килобайт текста не нужны
     body: Mapped[dict | None] = mapped_column(
         JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True, deferred=True)
+    # статья уходит (site_retire): to, url и title записи, куда поведет адрес (у корзины 0 и пусто), и что сотрудник
+    # видел об уходящей: words, headings, visits (из поиска за 28 дней), linked (сколько страниц на нее ссылаются)
+    retire: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     basis: Mapped[str] = mapped_column(String(40), default="manual")  # пункт плана оптимизации или manual
     auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(16), default="proposed")
@@ -3858,7 +3866,8 @@ class ArticleWindow(Base):
     «Статьи Echo AI» блока результатов: сумма по адресам наших вышедших статей и итог сайта на той же основе (доля).
 
     source: google_search (показы и клики Search Console по страницам, сайт aggregationType byPage) или metrika
-    (визиты людей из поиска без роботов по странице входа и заявки этих визитов; сайт = все такие визиты). period:
+    (визиты людей из поиска без роботов по странице входа и заявки этих визитов; сайт = все такие визиты) или
+    google_genai (те же страницы в ответах ИИ Google, только 28 дней и без итога сайта, Issue #2036). period:
     28, 90 дней или start (с даты начала работы, metric_days.start_date). Числа и day_from..day_to это последний
     удачный сбор (снимок целиком, частичных сумм нет); status и error это последняя попытка: при сбое прежний снимок
     остается со своими датами. pages_fp: отпечаток набора статей снимка (вышла новая или снята: снимок пересобирается).
@@ -3867,7 +3876,7 @@ class ArticleWindow(Base):
 
     __tablename__ = "article_window"
     __table_args__ = (
-        CheckConstraint("source IN ('google_search', 'metrika')", name="ck_article_window_source"),
+        CheckConstraint("source IN ('google_search', 'metrika', 'google_genai')", name="ck_article_window_source"),
         CheckConstraint("period IN ('28', '90', 'start')", name="ck_article_window_period"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_article_window_status"),
         CheckConstraint("(status = 'ok') = (error IS NULL)", name="ck_article_window_error"),

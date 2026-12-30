@@ -36,7 +36,7 @@ import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoWebmasterDetails } from "./mockWebmasterDetails";
 import { demoPostResults } from "./mockPostResults";
-import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
+import { demoArticlesAi, demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
 import { demoHomeResults } from "./mockHome";
 import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
@@ -275,7 +275,7 @@ const publishingView = (): PublishingState => ({
   limits: { site_per_day: 2, channel_per_day: 1 },
   channels: [{ channel: "site", counts: { published: 1, pending: 2 } }],
 });
-const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
+const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, can_retire: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 /** Демо: раздел «Статьи» нашли сами. */
 const WP_SECTIONS: Pick<WordPressAccess, "section" | "sections"> = {
@@ -317,7 +317,7 @@ const editView = (): SiteEditState => ({
   posts: DEMO_POSTS,
   edits: editItems,
   journal: editJournal,
-  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts, text: oldPosts },
+  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts, text: oldPosts, retire: oldPosts ? null : "permission_off", current: oldPosts },
 });
 const editLog = (edit_id: string | null, action: string, outcome = "ok") => {
   editJournal = [{ at: "2026-12-08T12:00:00Z", edit_id, actor: "client", action, outcome }, ...editJournal];
@@ -1080,7 +1080,7 @@ function demoTopics(): StrategyTopic[] {
     base({ key: "обслуживан приточн установк", query: "обслуживание приточной установки", asset: "чек-лист сезонного обслуживания" }),
     base({ key: "монтаж приточн вентиляц", query: "монтаж приточной вентиляции", intent: "покупка", intent_text: "Купить или заказать", asset: "таблица сроков монтажа", decision: "update",
       decision_reason: "есть своя страница под этот запрос: обновить ее, а не делать новую", nearest: { url: "https://ventprom.example/montazh", slug: null, title: "Монтаж вентиляции", kind: "page" } }),
-    base({ key: "вентиляц цех", query: "вентиляция цеха", decision: "refuse", decision_reason: "нет своего актива (таблица, расчет, шаблон): тест допуска", priority: "low" }),
+    base({ key: "вентиляц цех", query: "вентиляция цеха", decision: "refuse", decision_reason: "не будем писать: пока нечем сделать статью полезнее других (нет таблицы, расчета или образца)", priority: "low" }),
   ];
 }
 
@@ -3376,6 +3376,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       return demoContribution({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
+    async getArticlesAi() {
+      need();
+      await delay(120);
+      return demoArticlesAi({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google });
+    },
     async getArticleVisits(period) {
       need();
       return { period, from: "", to: "", status: "no_data", reason: "not_collected_yet", items: [] };
@@ -3781,6 +3786,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         post_url: DEMO_POSTS[0].url,
         field: input.field,
         link: null,
+        retire: null,
         before: input.field === "title" ? "Кухни" : "",
         after: input.value.trim(),
         basis: "manual",
@@ -4161,6 +4167,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         site_url: state.site.url.replace(/\/+$/, "") + path,
         username: user,
         can_reconcile: user.toLowerCase().includes("editor"),
+        can_retire: user.toLowerCase().includes("editor"),
         app_password_confirmed: true,
         reason: null,
         checked_at: new Date().toISOString(),
@@ -4181,6 +4188,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         site_url: state.site.url.replace(/\/+$/, "") + path,
         username: "echo-ai",
         can_reconcile: false,
+        can_retire: false,
         app_password_confirmed: true,
         reason: null,
         checked_at: new Date().toISOString(),
@@ -5544,6 +5552,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           history_days: x.id === "c1" ? 90 : 88, articles: 0, published: 0, brief: x.id === "c1", site_off: false,
         })),
         progress: demoProgress(c.site_url !== null, c.stage === "analytics_connected"),
+        facts: c.id !== "c2" ? null : { enough: 14, need: 30, wait: null, asked_at: null, questions: ["Монтаж вентиляции: расскажите один случай из работы. С чем к вам пришли и что вы сделали?", "Чистка воздуховодов: какую гарантию вы даете и что она покрывает?", "Проектирование: о чем чаще всего спрашивают до покупки и что вы отвечаете?"] },
       };
     },
     async openClientLogin(clientId, email) {

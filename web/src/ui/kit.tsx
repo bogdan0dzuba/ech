@@ -1,6 +1,4 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
-import { BRAND } from "../brand";
 import { withContact } from "./contact";
 
 export type Tone = "ok" | "warn" | "crit" | "accent";
@@ -50,15 +48,6 @@ export function LogoMark() {
       <path d="M10 6.5a8 8 0 0 1 0 11" fill="none" stroke="var(--logo-a, var(--accent))" strokeWidth="2.2" strokeLinecap="round" />
       <path d="M15 3.5a12.5 12.5 0 0 1 0 17" fill="none" stroke="var(--logo-b, var(--fg))" strokeWidth="2.2" strokeLinecap="round" opacity=".55" />
     </svg>
-  );
-}
-
-export function Logo({ to = "/" }: { to?: string }) {
-  return (
-    <Link to={to} className="logo" aria-label={`${BRAND}, на главную`}>
-      <LogoMark />
-      {BRAND}
-    </Link>
   );
 }
 

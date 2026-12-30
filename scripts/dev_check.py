@@ -40,9 +40,27 @@ TEST = re.compile(r"^(app/tests/test_[^/]+\.py|scripts/(.+/)?(test_[^/]+\.py|tes
 LIMIT = 900
 CONTRACT = "кабинет и API"
 SHM_MIN = 2 << 30
-STOP = threading.Event()  # прервали: новые команды не запускать, идущие завершить
 # от них зависят все тесты сервера: отбор заведомо неполный
 SHARED = re.compile(r"^app/(tests/(conftest|helpers)\.py|[^/]+)$")
+
+
+class Stop:
+    """Флаг «прервали»: новые команды не запускать, идущие завершить. Не threading.Event: внутри него замок, сигнал может
+    застать поток, который этот замок уже держит, и проверка с ее базой зависала навсегда."""
+    raised = False
+
+    def set(self):
+        self.raised = True
+
+    def is_set(self):
+        return self.raised
+
+    def wait(self, seconds):
+        time.sleep(seconds)
+        return self.raised
+
+
+STOP = Stop()
 
 
 def git(*args, root=ROOT):
@@ -224,8 +242,10 @@ def plan(changed, files, graph=None):
 
 
 def catch_signals():
-    """Ctrl+C, SIGTERM и SIGHUP: выход с уборкой баз, копий и дочерних процессов."""
+    """Ctrl+C, SIGTERM и SIGHUP: выход с уборкой баз, копий и дочерних процессов. Повторный сигнал уборку не обрывает."""
     def leave(number, _):
+        if STOP.is_set():
+            return
         STOP.set()
         sys.exit(128 + number)
 

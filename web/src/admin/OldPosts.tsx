@@ -80,6 +80,8 @@ function Body({ first, own, guard }: { guard: ProposalGuard; first: SiteEditStat
   const lack = missing(s);
   const writing = field === "text";
   const linking = field === "link";
+  const retiring = field === "merge" || field === "trash";
+  const goes = linking || field === "merge"; // вместо текста нужен адрес страницы
   const max = field === "title" ? s.limits.title_max : s.limits.excerpt_max;
   return (
     <>
@@ -87,7 +89,7 @@ function Body({ first, own, guard }: { guard: ProposalGuard; first: SiteEditStat
         <form className="card stack" onSubmit={(e) => {
           e.preventDefault();
           if (writing && !old) { void read(); return; }
-          void run(() => own.proposeOldPost({ url, field, value: writing ? draft : value })).then((ok) => { if (ok && writing) setShown(draft); else if (ok && !linking) setValue(""); });
+          void run(() => own.proposeOldPost({ url, field, value: writing ? draft : value })).then((ok) => { if (ok && writing) setShown(draft); else if (ok && !goes) setValue(""); });
         }}>
           <label className="stack small">
             Адрес записи
@@ -95,17 +97,31 @@ function Body({ first, own, guard }: { guard: ProposalGuard; first: SiteEditStat
           </label>
           <label className="stack small">
             Что менять
-            <select className="input" value={field} onChange={(e) => { const next = e.target.value as SiteEditField; if ((next === "link") !== linking) setValue(""); setField(next); }}>
+            <select className="input" value={field} onChange={(e) => { const next = e.target.value as SiteEditField; if ((next === "link" || next === "merge") !== goes) setValue(""); setField(next); }}>
               <option value="title">{FIELD.title}</option>
               <option value="excerpt">{FIELD.excerpt}</option>
               <option value="link">{FIELD.link}</option>
               <option value="text">{FIELD.text}</option>
+              <option value="merge">{FIELD.merge}</option>
+              <option value="trash">{FIELD.trash}</option>
             </select>
           </label>
           {writing ? (
             !s.old.text ? <p className="small" role="status">{editErrorText(new ApiRequestError("text_permission", 409))}</p>
               : old ? <OldPostDraft old={old} value={draft} onChange={setDraft} />
                 : <p className="small muted">Сначала прочитаем статью. Адрес, дата выхода и ссылки на нее останутся, видео, формы и скрипты тоже.</p>
+          ) : retiring && s.old.retire ? (
+            <p className="small" role="status">{editErrorText(new ApiRequestError(s.old.retire, 409))}</p>
+          ) : field === "trash" ? (
+            <p className="small muted">Крайний случай: по адресу статьи будет ошибка. Есть близкая по теме страница: лучше объединить. Статья слабая, но нужная: перепишите ее.</p>
+          ) : field === "merge" ? (
+            <>
+              <label className="stack small">
+                Куда поведет адрес: сильная статья или страница этого же сайта
+                <input className="input" value={value} maxLength={1000} inputMode="url" autoComplete="off" onChange={(e) => setValue(e.target.value)} />
+              </label>
+              <p className="small muted">Прочитайте обе статьи. Полезное из слабой сначала перенесите в сильную: посетитель слабую больше не увидит.</p>
+            </>
           ) : linking ? (
             <label className="stack small">
               Куда ведет ссылка: адрес страницы этого же сайта
@@ -119,7 +135,7 @@ function Body({ first, own, guard }: { guard: ProposalGuard; first: SiteEditStat
           )}
           {linking && <p className="small muted">Место в тексте подберем сами. Не подошло: отклоните и нажмите «Показать предпросмотр» еще раз, предложим другое.</p>}
           <div className="row">
-            <button className="btn primary" type="submit" disabled={busy || !url.trim() || (writing ? !s.old.text || (old !== null && !draft.trim()) : !value.trim())}>{busy ? "Читаем сайт…" : writing && !old ? "Прочитать статью" : "Показать предпросмотр"}</button>
+            <button className="btn primary" type="submit" disabled={busy || !url.trim() || (writing ? !s.old.text || (old !== null && !draft.trim()) : retiring && s.old.retire ? true : field !== "trash" && !value.trim())}>{busy ? "Читаем сайт…" : writing && !old ? "Прочитать статью" : "Показать предпросмотр"}</button>
             <span className="small muted">Сайт только прочитаем. За сутки правок: {s.limits.used_today} из {s.limits.per_day}.</span>
           </div>
         </form>
@@ -127,7 +143,7 @@ function Body({ first, own, guard }: { guard: ProposalGuard; first: SiteEditStat
       {problem && <Banner kind="crit">{problem}</Banner>}
       {working && <Banner kind="info">Идет работа на сайте. Страница обновится сама.</Banner>}
       <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>
-        {s.edits.map((e) => <EditCard key={e.id} item={e} owner enabled={s.old.allowed} busy={busy} readText={own.oldPostText} onAct={(kind: EditAct, item) => void run(() => own.actOldPost(item, kind))} />)}
+        {s.edits.map((e) => <EditCard key={e.id} item={e} owner enabled={s.old.allowed} busy={busy} readText={own.oldPostText} onAct={(kind: EditAct, item, confirm) => void run(() => (confirm ? own.actOldPost(item, kind, true) : own.actOldPost(item, kind)))} />)}
       </ul>
       {s.edits.some((e) => e.status === "verified") && <p className="small muted">Посетители увидят новое не сразу, если на сайте включен кеш страниц. Краткое описание показывает не каждая тема сайта.</p>}
     </>

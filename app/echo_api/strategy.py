@@ -17,7 +17,7 @@ import re
 import unicodedata
 from datetime import UTC, date, datetime
 
-from echo_api import query_norm
+from echo_api import query_norm, topic_research
 
 VERSION = 1
 # намерения как в карточке статьи (CONTENT-QUALITY.md, scripts/check_articles.py INTENTS)
@@ -36,6 +36,10 @@ INTENT_POINTS = {"сравнение": 1.0, "покупка": 1.0, "обучен
 # находят, на первую страницу быстро не выйдет. Порог предварительный: сверить по вышедшим статьям 20.01.2027
 REACH = 300
 WIDE_REASON = "широкий запрос: быстро выйти по нему на первую страницу трудно, поэтому приоритет снижен"
+# О том же пишут каналы ниши, и такие записи набрали в разы больше обычного (отметка разбора, docs/NICHE-REACH.md): балл
+# полный, если каналов несколько, один канал бывает случайностью. Чисел в причине нет: ее видит клиент
+NICHE_POINTS = 1.0
+NICHE_REASON = "в каналах вашей ниши есть записи на эту тему, у которых просмотров заметно больше обычного"
 # намерения, при которых совпадение со страницей сайта (не статьей) значит «обновить ее»; у остальных страница могла
 # быть страницей услуги под другое намерение: «нужна проверка» (приемка схемы, З2)
 PAGE_UPDATE_INTENTS = frozenset(("покупка", "навигация"))
@@ -520,10 +524,14 @@ def site_reach(health: dict | None) -> int:
 
 def _demand_points(topic: dict, reach: int, yandex: dict | None) -> tuple[float, bool]:
     """Вклад спроса темы в балл и широкий ли запрос. До порога больше спрос, выше тема; за порогом вклад убывает так же,
-    как рос, но не ниже 1: тема выходит позже, а не пропадает. Сайт уже на первой странице Яндекса: запрос ему по силам."""
+    как рос, но не ниже 1: тема выходит позже, а не пропадает. Сайт уже на первой странице Яндекса: запрос ему по силам.
+    За порогом вклад не растет и не убывает у двух видов тем: записи о том же в каналах ниши набрали больше обычного
+    (просмотры дадут и посты) и страница под отрасль (их мало, и пишем мы их под частые запросы)."""
     count = topic["demand"]["count"]
     if count <= reach or _first_page(yandex):
         return 1 + math.log10(count + 1), False
+    if topic.get("segment") or topic_research.reach(topic.get("reason")):
+        return 1 + math.log10(reach + 1), False
     return max(1.0, 1 + math.log10(reach + 1) - math.log10(count / reach)), True
 
 
@@ -547,6 +555,10 @@ def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: 
     if services and topic["_stems"] & services:
         score += 1
         reasons.append("связана с услугами из анкеты")
+    niche = topic_research.reach(topic.get("reason"))
+    if niche:
+        score += NICHE_POINTS if niche[0] > 1 else NICHE_POINTS / 2
+        reasons.append(NICHE_REASON)
     if yandex is not None and yandex.get("shows"):
         # сайт уже показывается по этому запросу (популярные запросы Вебмастера, Issue #679, решение 153 предв.):
         # спрос подтвержден данными самого клиента; один балл, как связь с услугами, если сайт еще не на первой
@@ -585,7 +597,7 @@ def _decide(card: dict, stems: frozenset, segment: frozenset, pages: list, page_
             card["nearest"]["noindex"] = True
         what = "статья" if match["kind"] == "article" else "страница"
         if not card["asset"]:
-            card["decision"], card["decision_reason"] = "refuse", "есть своя %s под этот запрос, а своего актива у темы нет" % what
+            card["decision"], card["decision_reason"] = "refuse", "есть своя %s под этот запрос, а сделать новую статью полезнее пока нечем" % what
         elif match["kind"] == "page" and card["intent"] not in PAGE_UPDATE_INTENTS:
             card["decision"] = "check"
             card["decision_reason"] = ("похожая страница сайта есть, но у нее может быть другое намерение (например, "
@@ -593,7 +605,7 @@ def _decide(card: dict, stems: frozenset, segment: frozenset, pages: list, page_
         else:
             card["decision"], card["decision_reason"] = "update", "есть своя %s под этот запрос: обновить ее, а не делать новую" % what
     elif not card["asset"]:
-        card["decision"], card["decision_reason"] = "refuse", "нет своего актива (таблица, расчет, шаблон): тест допуска"
+        card["decision"], card["decision_reason"] = "refuse", "не будем писать: пока нечем сделать статью полезнее других (нет таблицы, расчета или образца)"
     elif page_status == "none":
         card["decision"], card["decision_reason"] = "check", "нет списка страниц сайта: дубли со своими страницами проверить нельзя"
     elif page_status == "partial":

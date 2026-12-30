@@ -1,7 +1,7 @@
 // Логика мастера подключения (Issue #110): что показать клиенту по результату пробы сайта и списку на его аккаунте.
 // Чистые функции без экрана, чтобы каждый случай проверялся тестом. Правило честности: нет данных = «нет данных»,
 // а не «счетчика нет».
-import type { DiscoverResponse, Engine, MetrikaCounter, SiteProbe, SourceResult, WebmasterHost } from "./api/types";
+import type { Engine, MetrikaCounter, SiteProbe, SourceResult, WebmasterHost } from "./api/types";
 import { GUIDE } from "./guides";
 
 /** Имя сайта для сравнения: без схемы, www и пути; кириллический домен приводится к punycode (окна.рф = xn--80atjc.xn--p1ai). */
@@ -102,6 +102,3 @@ export function webmasterVerdict(account: SourceResult<WebmasterHost> | null, si
 
 /** Инструкция Вебмастера нужна, если сайт не добавлен или права не подтверждены. */
 export const webmasterGuide = (v: WebmasterVerdict) => (v.kind === "unverified" || v.kind === "absent" ? GUIDE.webmasterVerify : null);
-
-export const metrikaOf = (d: DiscoverResponse | null) => d?.metrika ?? null;
-export const webmasterOf = (d: DiscoverResponse | null) => d?.webmaster ?? null;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../../api/context";
-import type { AdminClientCard, AdminClientSource, ClientProgress, ClientProgressStep } from "../../api/types";
+import type { AdminClientCard, AdminClientSource, ClientFactsNeed, ClientProgress, ClientProgressStep } from "../../api/types";
 import { siteOverviewPath, useMe } from "../../auth/session";
 import { canSetPlan, hasSection } from "../../roles";
 import { StepActions } from "../../screens/SiteRow";
@@ -9,7 +9,7 @@ import { type SiteRows, useSiteRows } from "../../screens/useSiteRows";
 import { withContact } from "../../ui/contact";
 import { Section } from "../../ui/Hint";
 import { SiteTags } from "../../ui/SiteTags";
-import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../../ui/kit";
+import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeysModel";
 import BriefPublicPanel from "../BriefPublic";
@@ -164,6 +164,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
             </ul>
           )}
           <Blockers p={c.progress} trouble={trouble} />
+          {c.facts && !c.row.site_off && <FactsNeed f={c.facts} />}
           {(c.duplicates?.length ?? 0) > 0 && <><h3>Возможный дубль</h3><Duplicates c={c} /></>}
         </div>
       </Section>
@@ -219,6 +220,21 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
 
 function Part({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
   return <div className="cl-part stack" role="region" aria-label={title}><div className="row-between"><h3>{title}</h3>{aside}</div>{children}</div>;
+}
+
+/** На сколько статей хватит сведений о компании и что спросить у клиента (Issue #2080). */
+function FactsNeed({ f }: { f: ClientFactsNeed }) {
+  const next = f.wait === "finds" ? "Сначала разберите найденное на сайте в «О компании»: там могут быть ответы."
+    : f.wait === "site" ? "Сначала прочитаем сайт: там могут быть ответы."
+    : f.asked_at ? `Клиента спросили ${fmtDate(f.asked_at)}, ждем ответа. Ответ впишите в «О компании».`
+    : "Вопросы уйдут клиенту кнопкой «Что отправить клиенту». Ответ впишите в «О компании».";
+  return (
+    <details className="cl-more">
+      <summary>Фактов хватит на {plural(f.enough, "статью", "статьи", "статей")} из {f.need}. Что спросить</summary>
+      <ul>{f.questions.map((q) => <li key={q}>{q}</li>)}</ul>
+      <p className="small muted">{next}</p>
+    </details>
+  );
 }
 
 /** Что мешает сейчас и кто действует (client_progress). Слова и порядок дает сервер. Первый шаг подробно, остальные раскрываются. */

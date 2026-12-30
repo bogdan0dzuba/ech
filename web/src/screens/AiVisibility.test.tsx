@@ -2,13 +2,13 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { normalizeAiAnswers, normalizeAiBots, normalizeAiResults, normalizeTrafficAi } from "../api/client";
+import { normalizeAiAnswers, normalizeAiBots, normalizeAiResults, normalizeArticlesAi, normalizeTrafficAi } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { createMockApi } from "../api/mock";
-import type { AiBots, AiResults, AiRunRow, Api, TrafficAi } from "../api/types";
+import type { AiBots, AiResults, AiRunRow, Api, ArticlesAi, TrafficAi } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import AiVisibility from "./AiVisibility";
-import { botsTotals, flagText, headlines, hitsText, missing, modelText, notNamed, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
+import { articlesAiNote, articlesAiText, botsTotals, flagText, headlines, hitsText, missing, modelText, notNamed, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
 
 function memoryStorage(): Storage {
   const m = new Map<string, string>();
@@ -137,6 +137,103 @@ describe("Нейросети: экран", () => {
       expect(document.querySelector('.ai-lines [data-source="google_genai"]')).toBeNull();
       unmount();
     }
+  });
+
+  describe("статьи в ответах ИИ Google (Issue #2036)", () => {
+    const row = (n: number, over: object = {}) => ({ publication_id: `p${n}`, title: `Статья ${n}`, url: `https://e.ru/${n}`, published_on: "2026-11-01", impressions: 2000 - n, clicks: n, ...over });
+    const ok = (n: number, articles = n): ArticlesAi => ({ status: "ok", reason: null, from: "2026-11-15", to: "2026-12-12", fetched_at: "2026-12-15T03:00:00Z", stale: false, articles, shown: n, items: Array.from({ length: n }, (_, i) => row(i + 1)), last_error: null });
+    const none = (over: Partial<ArticlesAi>): ArticlesAi => ({ ...ok(0), status: "no_data", from: null, to: null, fetched_at: null, stale: null, articles: null, shown: null, ...over });
+    const google = (get: Api["getArticlesAi"], over: object = { status: "ok", reason: null }) => (api: Api): Api => ({ ...api, getArticlesAi: get, getSiteHealth: async () => {
+      const h = await api.getSiteHealth();
+      return { ...h, sources: h.sources.map((s) => (s.key === "google_genai" ? { ...s, ...over } : s)) };
+    } });
+    const block = async () => (await screen.findByRole("heading", { name: "Статьи в ответах ИИ Google" })).closest("[data-block]") as HTMLElement;
+
+    it("сколько показано из скольких, первые десять сразу, остальные раскрываются, опасный адрес не ссылка", async () => {
+      const d = ok(12, 21);
+      d.items[1] = row(2, { url: "javascript:alert(1)", title: null });
+      setup("connected", google(async () => d));
+      const b = await block();
+      expect(b.textContent).toContain("За 28 дней (15.11.2026 - 12.12.2026) Google показал в ответах ИИ 12 из 21 статьи.");
+      const [first, rest] = within(b).getAllByRole("table", { hidden: true });
+      expect(within(first).getAllByRole("row", { hidden: true })).toHaveLength(11);
+      expect(within(rest).getAllByRole("row", { hidden: true })).toHaveLength(3);
+      expect(within(b).getByText("Остальные статьи: 2").closest("details")!.open).toBe(false);
+      const link = within(b).getByRole("link", { name: "Статья 1" });
+      expect(link.getAttribute("href")).toBe("https://e.ru/1");
+      expect(link.closest("tr")!.textContent!.replace(/\s/g, " ")).toBe("Статья 11 9991");
+      expect(within(b).getByText("javascript:alert(1)").tagName).toBe("TD");
+    });
+
+    it("десять статей: раскрывать нечего", async () => {
+      setup("connected", google(async () => ok(10)));
+      expect(within(await block()).queryByText(/Остальные статьи/)).toBeNull();
+    });
+
+    it("ноль показов это ответ, таблицы нет; сбой загрузки можно повторить", async () => {
+      const get = vi.fn().mockRejectedValueOnce(new Error("x")).mockResolvedValue({ ...ok(0), articles: 3 });
+      setup("connected", google(get));
+      await screen.findByText("Не удалось загрузить статьи");
+      await userEvent.click(screen.getByRole("button", { name: /Повторить|Попробовать/ }));
+      const b = await block();
+      expect(b.textContent).toContain("пока не показывал ваши статьи в ответах ИИ. Мы проверили 3 статьи");
+      expect(within(b).queryByRole("table")).toBeNull();
+    });
+
+    it("Google не подключен или закрыт: запроса или второго объяснения нет", async () => {
+      const get = vi.fn(async () => none({ reason: "gsc_not_selected" }));
+      const { unmount } = setup("connected", google(get, { status: "no_data", reason: "google_not_connected", items: [] }));
+      await screen.findByText("Google, генеративный поиск");
+      expect(get).not.toHaveBeenCalled();
+      unmount();
+      setup("connected", google(get, { status: "no_data", reason: "gsc_not_selected", items: [] }));
+      await waitFor(() => expect(get).toHaveBeenCalled());
+      await screen.findByRole("article", { name: "Показы и клики в генеративном поиске Google" });
+      expect(screen.queryByRole("heading", { name: "Статьи в ответах ИИ Google" })).toBeNull();
+    });
+
+    it("у Google нет строк по всему сайту: одна согласованная фраза, без «это не ноль» рядом", async () => {
+      setup("connected", google(async () => ({ ...ok(0), articles: 3 }), { status: "no_data", reason: "google_no_rows", items: [] }));
+      const b = await block();
+      expect(screen.getByText("Показов в ответах ИИ Google пока не видно. Проверяем раз в сутки.")).toBeTruthy();
+      expect(b.textContent).toContain("Google пока не показывал ваши статьи");
+      expect(document.body.textContent).not.toMatch(/Это не ноль/);
+      expect(screen.queryByRole("link", { name: "Подключить" })).toBeNull();
+    });
+
+    it("режим поддержки статей не спрашивает", async () => {
+      const get = vi.fn(async () => ok(1));
+      setup("connected", (api) => ({ ...google(get)(api), me: async () => ({ ...(await api.me())!, support: { client_id: "c", name: "Клиент" } as never }) }));
+      await screen.findByRole("article", { name: "Показы и клики в генеративном поиске Google" });
+      expect(get).not.toHaveBeenCalled();
+    });
+
+    it("фразы к причинам и оговорки", () => {
+      expect(articlesAiText(ok(1))).toContain("1 из 1 статьи.");
+      expect(articlesAiText({ ...ok(0), articles: 1, from: null })).toContain("За 28 дней Google пока не показывал ваши статьи в ответах ИИ. Мы проверили 1 статью,");
+      expect(articlesAiText(none({ status: "error", reason: "error", last_error: "unavailable" }))).toMatch(/не отдал числа/);
+      for (const last_error of ["forbidden", "scope_missing", "token_rejected"]) expect(articlesAiText(none({ status: "error", reason: "error", last_error }))).toBeNull();
+      expect(articlesAiText(none({ reason: "not_collected_yet" }))).toMatch(/после следующего сбора/);
+      expect(articlesAiText(none({ reason: "other_site" }))).toMatch(/не на том сайте/);
+      for (const reason of ["no_articles", "not_connected", "forbidden", null]) expect(articlesAiText(none({ reason }))).toBeNull();
+      expect(articlesAiNote(ok(1))).toBeNull();
+      expect(articlesAiNote({ ...ok(1), stale: true })).toBe("Числа могли устареть, обновим их сами.");
+      expect(articlesAiNote({ ...ok(1), stale: true, last_error: "unavailable" })).toMatch(/Последнее обновление не удалось/);
+      expect(articlesAiNote(none({ status: "error", last_error: "unavailable" }))).toBeNull();
+    });
+
+    it("разбор ответа: непонятные числа это «нет данных», а не «Google не показывал»", () => {
+      const good = ok(2, 3);
+      expect(normalizeArticlesAi(good)).toEqual(good);
+      const empty = none({ from: good.from, to: good.to, fetched_at: good.fetched_at, stale: false });
+      expect(normalizeArticlesAi({ ...good, items: [row(1)] })).toEqual(empty); // строк меньше, чем заявлено
+      expect(normalizeArticlesAi({ ...good, items: [row(1), row(2, { clicks: -1 })] })).toEqual(empty);
+      expect(normalizeArticlesAi({ ...good, articles: 1 })).toEqual(empty);
+      expect(normalizeArticlesAi({ ...good, shown: 0, items: [], articles: 0 })).toEqual(empty);
+      expect(normalizeArticlesAi({ ...good, articles: null })).toEqual(empty);
+      expect(normalizeArticlesAi({ status: "weird" }).status).toBe("no_data");
+      expect(normalizeArticlesAi({ status: "error", reason: "error", last_error: "x" })).toMatchObject({ status: "error", last_error: "x", items: [] });
+    });
   });
 
   it("вопросы не составлены: одна фраза, без нулей", async () => {
@@ -439,6 +536,14 @@ describe("Нейросети: люди из нейросетей", () => {
     const people = await section("Люди из нейросетей");
     expect(await within(people).findByText(/не насчитала ни одного визита/)).toBeTruthy();
     expect(within(people).queryByText(/по ссылке не было/)).toBeNull();
+  });
+
+  it("приглашенному клиенту про цели заявок без ссылки на «Настройки»: этой строки у него нет", async () => {
+    const data = withTraffic({ leads: "not_chosen", leads_text: "Цели заявок не выбраны", total: { key: "ai", label: "Нейросети", visits: 37, leads: null, previous: null }, previous_period: null, systems: [{ key: "chatgpt", label: "ChatGPT", visits: 37, leads: null, previous: null }] });
+    setup("connected", (api) => ({ ...data(api), me: async () => ({ ...(await api.me())!, platform_role: "client", membership_role: "member", decides: true }) }));
+    const people = await section("Люди из нейросетей");
+    expect(await within(people).findByText(/^Цели заявок не выбраны\./)).toBeTruthy();
+    expect(within(people).queryByRole("link", { name: "«Настройках»" })).toBeNull();
   });
 
   it("цели заявок не выбраны: заявок нет данных, столбца нет", async () => {

@@ -585,7 +585,7 @@ def _decide(card: dict, stems: frozenset, segment: frozenset, pages: list, page_
             card["nearest"]["noindex"] = True
         what = "статья" if match["kind"] == "article" else "страница"
         if not card["asset"]:
-            card["decision"], card["decision_reason"] = "refuse", "есть своя %s под этот запрос, а своего актива у темы нет" % what
+            card["decision"], card["decision_reason"] = "refuse", "есть своя %s под этот запрос, а сделать новую статью полезнее пока нечем" % what
         elif match["kind"] == "page" and card["intent"] not in PAGE_UPDATE_INTENTS:
             card["decision"] = "check"
             card["decision_reason"] = ("похожая страница сайта есть, но у нее может быть другое намерение (например, "
@@ -593,7 +593,7 @@ def _decide(card: dict, stems: frozenset, segment: frozenset, pages: list, page_
         else:
             card["decision"], card["decision_reason"] = "update", "есть своя %s под этот запрос: обновить ее, а не делать новую" % what
     elif not card["asset"]:
-        card["decision"], card["decision_reason"] = "refuse", "нет своего актива (таблица, расчет, шаблон): тест допуска"
+        card["decision"], card["decision_reason"] = "refuse", "не будем писать: пока нечем сделать статью полезнее других (нет таблицы, расчета или образца)"
     elif page_status == "none":
         card["decision"], card["decision_reason"] = "check", "нет списка страниц сайта: дубли со своими страницами проверить нельзя"
     elif page_status == "partial":

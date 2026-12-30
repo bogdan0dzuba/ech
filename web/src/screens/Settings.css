@@ -69,6 +69,13 @@ details.set-row[open] > .set-head::after { transform: rotate(45deg); }
 @media (max-width: 700px) {
   .settings-kinds, .settings-dl > div { grid-template-columns: 1fr; }
   .set .set-row > .set-head { gap: 12px; }
+  /* название не рвется посреди слова (Issue #2012): переносится длинная метка состояния */
+  .set .set-row > .set-head { grid-template-columns: minmax(min-content, 1fr) minmax(0, auto) 16px; }
+  .set .set-plain > .set-head { grid-template-columns: minmax(min-content, 1fr) minmax(0, auto); }
+  .set .set-plain > .health-off { grid-template-columns: minmax(0, 1fr) auto; }
+  .set-name { overflow-wrap: break-word; }
+  .set-value .badge { white-space: normal; height: auto; min-height: 24px; }
+  .set-value .badge::before { flex: none; }
   /* сводка сведений: длинное значение под названием */
   .set-long .set-row > .set-head { grid-template-columns: minmax(0, 1fr) 16px; gap: 2px 12px; }
   .set-long .set-value { grid-row: 2; justify-self: start; text-align: left; }

@@ -415,3 +415,21 @@ describe("настройки: подсказка про Google при отказ
     expect(screen.getByRole("heading", { name: "Google: Search Console и GA4" })).toBeTruthy();
   });
 });
+
+describe("настройки приглашенного клиента (Issue #2009)", () => {
+  const seat: Me = { ...emailUser, membership_role: "member", decides: true, site: { url: "https://example.ru", engine: "wordpress" } as Me["site"] };
+
+  it("видит свое и одну строку про менеджера, чужих блоков нет", async () => {
+    await show(seat);
+    expect(screen.getByTestId("seat-settings").textContent).toMatch(/ведет ваш менеджер Echo AI/);
+    for (const id of ["login-methods", "sessions", "package", "telegram"]) expect(document.querySelector(`[data-setting="${id}"]`), id).toBeTruthy();
+    for (const id of ["my-sites", "blog-connect", "publishing", "connections", "lead-goals", "site-off", "danger"]) expect(document.querySelector(`[data-setting="${id}"]`), id).toBeNull();
+    expect(screen.queryByText(/только владелец|Попросите его/)).toBeNull();
+  });
+  it("владелец видит все прежние блоки и не видит строку про менеджера", async () => {
+    const none = () => new Promise(() => undefined);
+    await show({ ...seat, membership_role: "owner", decides: true }, "/settings", { getProbe: none, getPublishConnection: none, getRepoAccess: none, getWordPressAccess: none, getBlog: none });
+    expect(screen.queryByTestId("seat-settings")).toBeNull();
+    for (const id of ["my-sites", "publishing", "connections", "lead-goals", "danger"]) expect(document.querySelector(`[data-setting="${id}"]`), id).toBeTruthy();
+  });
+});

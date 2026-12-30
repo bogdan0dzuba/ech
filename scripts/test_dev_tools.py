@@ -239,6 +239,26 @@ class PlanTests(unittest.TestCase):
                 stat = Path("/proc", pid.read_text().strip(), "stat")
                 self.assertTrue(not stat.exists() or " Z " in stat.read_text())
 
+    def test_second_signal_neither_hangs_nor_breaks_cleanup(self):
+        """Второй сигнал застает поток на любой строке внутри самого флага, третий уборку: выход один, уборка доведена."""
+        code = ("import dev_check as d, signal, sys\n"
+                "again = lambda: signal.raise_signal(signal.SIGTERM)\n"
+                "left = [int(sys.argv[1])]\n"
+                "def inside(frame, event, _):\n"
+                "    if frame.f_code.co_name == 'set' and event == 'line':\n"
+                "        left[0] -= 1\n"
+                "        if not left[0]:\n"
+                "            try: again()\n"
+                "            except SystemExit: pass\n"
+                "    return inside\n"
+                "d.catch_signals(); sys.settrace(inside)\n"
+                "try: again()\n"
+                "finally: sys.settrace(None); again(); print('clean')\n")
+        for line in "123":
+            with self.subTest(line=line):
+                done = subprocess.run([sys.executable, "-c", code, line], cwd=dc.ROOT / "scripts", capture_output=True, text=True, timeout=10)
+                self.assertEqual((done.returncode, done.stdout), (128 + signal.SIGTERM, "clean\n"), done.stderr)
+
     def test_abandoned_databases(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name in (f"echo-dev-db.{os.getpid()}.a", "echo-dev-db.99999999.b", "echo-dev-db.old", "other.99999999.c"):

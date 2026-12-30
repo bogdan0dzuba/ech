@@ -195,9 +195,27 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
   .cards-sm .t-cards td.card-title { grid-column: 1 / -1; font-size: 16px; font-weight: 600; }
   .cards-sm .t-cards td.card-title::before { content: none; }
   .cards-sm .t-cards td.wide { grid-column: 1 / -1; }
+  .cards-sm .t-cards th.an-group { display: block; grid-column: 1 / -1; padding: 0; white-space: normal; }
+  /* числа в карточке стоят под подписью слева; короткие поля идут по два в ряд и на телефоне (Issue #2012) */
+  .cards-sm table.t.t-cards td.r { text-align: left; }
+  .cards-sm .t-cards .delta { white-space: normal; }
+  .cards-sm .t-cards.dense tr { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
   .cards-sm .t-cards td:empty { display: none; }
   .cards-sm .t-cards .stack { justify-items: start; }
   .cards-sm .t-cards .stack input { justify-self: stretch; }
+}
+
+/* Таблица в инструкции: текст переносится по словам, на телефоне помещается без листания */
+table.t.md-table th { white-space: normal; }
+table.t.md-table :is(th, td) { padding: 9px 10px; overflow-wrap: break-word; }
+@media (max-width: 520px) {
+  table.t.md-table, table.t.md-table :is(tbody, tr, td) { display: block; }
+  .md-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  table.t.md-table tr { padding: 10px 14px; border-top: 1px solid var(--line); }
+  table.t.md-table tbody tr:first-child { border-top: 0; }
+  table.t.md-table td { border: 0; padding: 2px 0; }
+  table.t.md-table td:first-child { font-weight: 600; }
+  .md-table td:not(:first-child)::before { content: attr(data-label) ": "; color: var(--muted); }
 }
 
 /* Tabs и сегменты */
@@ -620,7 +638,6 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 @media (max-width: 520px) {
   .an-tilegrid { grid-template-columns: minmax(0, 1fr); }
   .an-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .an-table { min-width: 520px; }
 }
 .chart { position: relative; overflow: hidden; }
 

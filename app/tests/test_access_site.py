@@ -930,6 +930,16 @@ def test_blog_for_tilda_starts_with_the_link(web, tilda, phone, db, dns):  # noq
     assert status(web, tilda)["blog"]["status"] == "done"
 
 
+def test_blog_of_a_cyrillic_site_is_named_in_letters(web, staff, db, dns):  # noqa: F811
+    host = "xn--80atjc.xn--p1ai"
+    headers = create(web, "окна.рф")
+    engine(db, headers, "tilda")
+    probe(db, headers, host)
+    names = {"host": "blog." + host, "name": "blog.окна.рф"}
+    assert status(web, headers)["blog"] == {"status": "offer", **names}
+    assert ask(web, headers, "blog." + host, host)["blog"] == {"status": "pending", **names}
+
+
 @pytest.mark.parametrize("problem", sorted(access_site.DNS_FIX))
 def test_staff_sees_a_broken_record_as_fix(web, tilda, phone, db, dns, problem):  # noqa: F811
     url = ask(web, tilda, BLOG)["url"]

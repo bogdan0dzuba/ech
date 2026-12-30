@@ -11,6 +11,8 @@
                    следом LONG_MARK, если назван канал в Дзене, ленту сайта он еще не принял и включены анонсы в
                    Telegram: пост туда развернутый
                    следом FORMATS_MARK, какие форматы постов для соцсетей брать чаще и реже (post_results), без чисел
+                   последними FOUND_MARK, страницы, которые люди уже находят в поиске (article_review.found_pages):
+                   только адреса из этого же списка, без чисел, меняются раз в неделю
   topic-phrases.txt  общие фразы об услугах (phrases_export, #1773): без чисел, дат, ссылок и названий, два слоя защиты
   queries-yandex.tsv  запросы с числами больше не передаются (решение 1853): лежащий файл заменяется пустым
   improve-tasks.json  вышедшие страницы, которым нужен новый заголовок (page_improve.tasks, docs/PAGE-IMPROVE.md):
@@ -58,6 +60,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    article_review,
     client_slug,
     dzen_setup,
     page_improve,
@@ -251,14 +254,26 @@ def _improve(db: Session, client_id, have: str | None, counts: Counter, served: 
     return None if have == sha256(text) or (have is None and not tasks and not off) else text
 
 
-def _pages_text(db: Session, client: Client, pages: list) -> str:
+def _found(db: Session, client_id, at, counts: Counter) -> list[str]:
+    """Сбой остальному входу не мешает: список страниц уйдет без этих отметок, в журнале только тип ошибки."""
+    try:
+        with db.begin_nested():
+            return article_review.found_pages(db, client_id, post_results.monday(at).date())
+    except Exception as exc:  # noqa: BLE001 - см. выше
+        log.warning("страницы из поиска не подготовлены (%s)", type(exc).__name__)
+        counts["found_error"] += 1
+        return []
+
+
+def _pages_text(db: Session, client: Client, pages: list, counts: Counter) -> str:
     # Дзен повторяет посты Telegram, пока не принял ленту статей
     long_posts = (client.dzen_url is not None and crosspost.enabled(db, client.id, "tg")
                   and not dzen_setup.accepted(db, client))
     at = now()
     hold = page_watch_gate.blocked(db, client.id, at)
     return gen.site_pages_tsv(pages, brief_mod.client_words(db, client.id), hold, long_posts,
-                             post_results.standings(db, client.id, at), page_trials.running(db, client.id) is not None)
+                             post_results.standings(db, client.id, at), page_trials.running(db, client.id) is not None,
+                             _found(db, client.id, at, counts))
 
 
 def _foreign(db: Session, client: Client, manifest: dict) -> bool:
@@ -347,7 +362,7 @@ def build(db: Session, manifest: dict) -> dict:
         have = manifest.get(folder, {})
         full_sha = view["brief"]["full_sha"]
         files: dict = {}
-        pages_text = _pages_text(db, client, pages)
+        pages_text = _pages_text(db, client, pages, counts)
         plan, seen = _plan_file(db, client, full_sha, have.get("plan.tsv"), counts,
                                 have.get("brief-public.md") != full_sha)
         if _size(pages_text) > MAX_FILE_BYTES or (plan is not None and _size(plan) > MAX_FILE_BYTES):
@@ -415,7 +430,7 @@ def build(db: Session, manifest: dict) -> dict:
         pages = gen.site_pages(db, client.id) if client.id in waiting else []
         old = manifest[client.slug].get("site-pages.tsv")
         if pages and old and total < MAX_TOTAL_BYTES:
-            pages_text = _pages_text(db, client, pages)
+            pages_text = _pages_text(db, client, pages, counts)
             if sha256(pages_text) != old and _size(pages_text) <= MAX_FILE_BYTES:
                 files["site-pages.tsv"] = pages_text
                 total += _size(pages_text)

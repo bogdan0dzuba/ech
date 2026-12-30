@@ -2281,6 +2281,35 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Добавить бота" }).waitFor();
   },
 
+  async adminSendingHold({ page, check, go, noOverflow, noYo, shot }) {
+    // Issue #2126: запрет отправки после простоя виден суперадмину и снимается кнопкой, но не без записи и загрузки статей
+    const block = page.getByRole("region", { name: "Отправка остановлена" });
+    const release = block.getByRole("button", { name: "Снять запрет" });
+    await go("/admin/engine?mock=admin&mock_login=1&mock_hold=db_identity_changed&mock_hold_imports=no");
+    await release.waitFor();
+    check(await release.isDisabled(), "без загрузки статей кнопка закрыта");
+    check(await block.getByText("нужно повторить").count() === 2, "названы обе недостающие загрузки");
+    await noOverflow("запрет без загрузки статей");
+    await shot("engine-hold-imports");
+    await go("/admin/engine?mock=admin&mock_login=1&mock_hold=run_gap");
+    await release.click();
+    check(await visible(block.getByText(/Запишите, что проверено/)), "без записи запрет не снимается");
+    await block.getByLabel("Что проверено").fill("сервер перезагружали, копию не восстанавливали");
+    await release.click();
+    check(await visible(block.getByText(/Поставьте отметку/)), "без отметки запрет не снимается");
+    await noOverflow("запрет отправки");
+    await noYo("запрет отправки");
+    await shot("engine-hold");
+    await block.getByLabel(/Это был простой/).check();
+    await release.click();
+    await block.waitFor({ state: "detached" });
+    await page.getByRole("region", { name: "Требует человека" }).waitFor();
+    check(await page.getByText(/Отправка остановлена/).count() === 0, "после снятия экран о запрете не говорит");
+    await go("/admin/engine?mock=staff&mock_login=1&mock_hold=run_gap");
+    await page.getByText(/суперадмин/i).first().waitFor();
+    check(await block.count() === 0, "сотрудник без прав суперадмина блока не видит");
+  },
+
   async adminNotifyBotReauth({ page, check, go, start, noYo, shot }) {
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/telegram-bot");

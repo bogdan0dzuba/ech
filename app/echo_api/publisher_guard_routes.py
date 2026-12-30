@@ -5,7 +5,8 @@
 проверено. Все изменения пишутся в platform_audit_log (без ПДн). Пометки строк на сверку снятие не снимает.
 Снятие отказывает, пока после включения запрета (и не раньше часа до снятия) не было полного импорта статей
 обоих источников (Issue #622, решение 1259): состояние показывает последние импорты и чего не хватает
-(`imports`, `missing_imports`).
+(`imports`, `missing_imports`). Экран: «Состояние движка», блок «Отправка остановлена» (web/src/admin/SendingHold.tsx);
+отказ несет `code`, по нему экран подбирает текст.
 """
 from datetime import datetime
 
@@ -65,7 +66,7 @@ def guard_hold(body: HoldIn, admin: Admin = Depends(require_super_fresh), db: Se
         marked = restore_guard.hold(db, now(), window_from=body.window_from)
     except restore_guard.GuardError as e:
         db.rollback()
-        return JSONResponse({"error": "bad_request", "detail": str(e)}, status_code=400)
+        return JSONResponse({"error": "bad_request", "detail": str(e), "code": e.code}, status_code=400)
     access.audit(db, admin.user, "publisher_hold", "publisher_guard", marked=marked)
     db.commit()
     return _view(db)
@@ -85,7 +86,7 @@ def guard_release(body: ReleaseIn, admin: Admin = Depends(require_super_fresh), 
                                      without_ext=body.without_ext)
     except restore_guard.GuardError as e:
         db.rollback()
-        return JSONResponse({"error": "bad_request", "detail": str(e)}, status_code=400)
+        return JSONResponse({"error": "bad_request", "detail": str(e), "code": e.code}, status_code=400)
     if not done:
         db.rollback()
         return JSONResponse({"error": "not_held"}, status_code=409)

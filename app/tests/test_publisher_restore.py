@@ -36,12 +36,13 @@ from test_publisher import (
 
 from echo_api.database import session_factory
 from echo_api.models import AuditLog, Publication, PublisherGuard
+from echo_api.publish_pace import MSK
 from echo_api.publishing import __main__ as cli
 from echo_api.publishing import content as c
 from echo_api.publishing import publisher as pubmod
 from echo_api.publishing import restore_guard as rg
 from echo_api.publishing.base import fit_target
-from echo_api.publishing.publisher import MAX_RECONCILE_ERRORS, Publisher, utcnow
+from echo_api.publishing.publisher import HOLD_REASONS, MAX_RECONCILE_ERRORS, Publisher, utcnow
 
 
 def guard(db) -> PublisherGuard:
@@ -114,7 +115,7 @@ def test_t4_restored_pending_is_reconciled_not_republished(db):
     assert g.hold_since == clock() and g.hold_reason == "db_identity_changed"
     assert g.window_from == T0 - timedelta(hours=1), "окно начинается с последнего запуска, записанного в копии"
     assert g.db_identity == rg.db_identity(db) and not g.alert_pending
-    assert any("отправка запрещена" in a for a in alerts) and any("сверка нашла пост" in a for a in alerts)
+    assert any("Отправка запрещена" in a for a in alerts) and any("сверка нашла пост" in a for a in alerts)
 
     # запрет держится до решения человека; после снятия второго поста тоже нет
     clock.advance(hours=1)
@@ -262,7 +263,7 @@ def test_identity_change_holds_marks_queue_and_sends_nothing(db):
     # сверка рано (окно моложе 10 минут нет: окно с T0-3ч), обе не найдены: пометка снята, но отправки нет
     assert rep.counts["restore_not_found"] == 2 and plat.calls == 0 and rep.counts["claimed"] == 0
     assert pub(db, a1).status == "pending" and not pub(db, a1).restore_check
-    assert [a for a in alerts if "отправка запрещена" in a] and len(alerts) == 1
+    assert [a for a in alerts if "Отправка запрещена" in a] and len(alerts) == 1
     publisher(site(plat), clock, alerts).run_once()
     assert plat.calls == 0 and len(alerts) == 1, "оповещение о запрете один раз"
     rows = db.scalars(select(AuditLog.action).where(AuditLog.action == "publication_restore_check")).all()
@@ -507,11 +508,14 @@ def test_admin_routes(db, web, gw, monkeypatch):
     assert r.status_code == 200 and r.json()["held"] is True and r.json()["hold_reason"] == "manual"
     assert r.json()["missing_imports"] == ["release", "ext"] and r.json()["imports"] == {"release": None, "ext": None}
     r = web.post("/api/admin/publisher/guard/release", json={"note": "проверено", "confirmed": False}, headers=h)
-    assert r.status_code == 400
+    assert r.status_code == 400 and r.json()["code"] == "not_confirmed"
+    r = web.post("/api/admin/publisher/guard/release", json={"note": "\u200b проверка \u200b", "confirmed": True},
+                 headers=h)
+    assert r.status_code == 400 and r.json()["code"] == "note_short"
     # без импорта после включения запрета снять нельзя (Issue #622); без ech-content только явно и если его импортов нет
     r = web.post("/api/admin/publisher/guard/release", json={"note": "посты за окно проверены", "confirmed": True},
                  headers=h)
-    assert r.status_code == 400 and "импорт" in r.json()["detail"]
+    assert r.status_code == 400 and "импорт" in r.json()["detail"] and r.json()["code"] == "import_needed"
     hold_since = guard(db).hold_since
     imported(db, hold_since, ("release",))
     r = web.get("/api/admin/publisher/guard", headers=h)
@@ -756,7 +760,11 @@ def test_a5_03_run_gap_holds_like_restore(db, capsys):
     assert cli.main(["status"]) == 0
     out = capsys.readouterr().out
     assert "restore_hold yes reason=run_gap" in out and "restore_missing_imports release,ext" in out
-    assert any("Причина run_gap" in a and "простой" in a for a in alerts), "оповещение объясняет причину"
+    held = next(a for a in alerts if "Отправка запрещена" in a)
+    assert "простой" in held and "письма клиентам" in held and "Состояние движка" in held
+    assert held.button[1] == "/admin/engine", "кнопка ведет на экран, где запрет снимают (Issue #2126)"
+    assert "<table" in held.rich and last.astimezone(MSK).strftime("%d.%m.%Y %H:%M МСК") in held
+    assert set(HOLD_REASONS) == set(rg.REASONS), "у каждой причины свои слова"
 
 
 def test_a5_03_last_run_in_future_holds_with_fallback_window(db):
@@ -868,8 +876,9 @@ def test_c3_copy_during_hold_release_before_first_run_is_refused(db):
     """Таймер выключен (как сейчас на сервере): человек снимает запрет из копии раньше первого запуска публикатора.
     Снятие отказывает (база не опознана); ручной restore-hold переносит начало запрета и требует нового импорта."""
     cid, plat, clock, run = _copy_taken_during_hold(db)
-    with pytest.raises(rg.GuardError, match="восстановлена или перенесена"):
+    with pytest.raises(rg.GuardError, match="восстановлена или перенесена") as refused:
         rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    assert refused.value.code == "base_changed"
     db.rollback()
     assert rg.publish_block(db) == "restore_hold"
     rg.hold(db, clock(), window_from=clock() - timedelta(hours=30))

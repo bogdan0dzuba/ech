@@ -1044,7 +1044,7 @@ GA4 дополнительный: доступ к нему просится вм
   `ai_bot_collector`: одна строка (id=1) состояния службы `echo-ai-bots`: started_at, flushed_at, ranges (по источникам: коды ошибок и число сетей), received, dropped, unknown_host.
   Устройство: docs/AI-BOTS.md
 - **article_window, article_window_page (Issue #604, решение 864, миграция 0080)**
-  Снимки вклада статей за период (28, 90 дней, с начала работы): строка на клиента, источник (`google_search`, `metrika`) и период;
+  Снимки вклада статей за период (28, 90 дней, с начала работы): строка на клиента, источник (`google_search`, `metrika`, с миграции 0197 `google_genai`: ответы ИИ Google, только 28 дней и без итога сайта, Issue #2036) и период;
   объект (сайт Search Console или счетчик), статус и код последней попытки, даты и время последнего удачного снимка, отпечаток набора статей, итог сайта на той же основе (показы, клики или визиты из поиска, заявки), отпечаток набора целей.
   `site_visits_rest`, `site_leads_rest` (миграция 0180, решение 1930): сколько из итога Метрика посчитала, не назвав страницу;
   больше нуля, и статья без строки это «нет данных», а не ноль;
@@ -2013,7 +2013,7 @@ GA4: текущий день;
 - **DELETE /api/connections/google, `?expected=`**
   Что делает: сверить версию (409 `connection_changed`), стереть токены Google у нас и отозвать доступ у Google (доступ, который клиент дал по ссылке, решение 1241, только стирается у нас: `google_revoked: false`, разрешение убирает тот, кто его дал);
   если разрешение аккаунта Google может быть нужно другому проекту (`connections.google_shared`, решение 1854), у Google не отзываем: `google_revoked: false` и `google_shared: true`;
-  в той же транзакции стираются данные Google проекта: `site_metric` источников `google_search`, `google_genai` и `google_traffic` (с отметками `no_rows`) и их история по дням `site_metric_history` (Issue #602), снимки вклада статей `article_window` источника `google_search` со строками статей (Issue #604), `site.gsc_site_url`, `site.ga4_property_id` (Issue #502;
+  в той же транзакции стираются данные Google проекта: `site_metric` источников `google_search`, `google_genai` и `google_traffic` (с отметками `no_rows`) и их история по дням `site_metric_history` (Issue #602), снимки вклада статей `article_window` источников `google_search` и `google_genai` со строками статей (Issue #604), `site.gsc_site_url`, `site.ga4_property_id` (Issue #502;
   Яндекс, другие проекты и исходный срез не затронуты;
   стирается и при повторном отключении, и без подключения);
   экран подтверждения в «Настройках» перечисляет, что удалится;
@@ -2988,6 +2988,14 @@ GA4: текущий день;
   Поддержка видит без чисел Google (решение 110);
   422 при другом `period`
   PR: Issue #604
+- **GET /api/site/articles-ai**
+  Что делает: какие вышедшие статьи Google показал в ответах ИИ за 28 дней (Issue #2036, docs/AI-VISIBILITY.md, раздел 2): только чтение, сервисы не вызываются.
+  Ответ: `status` (ok, no_data, error), `reason` (`no_articles`, `not_collected_yet`, `other_site`, `support_hidden` и причины закрытого доступа к Google), `from`, `to`, `fetched_at`, `stale` (старше 3 дней или набор статей уже другой;
+  без показов тогда `not_collected_yet`), `articles` (о скольких статьях Google мог сказать), `shown` (сколько показал;
+  0 это ответ, а не сбой), `last_error` (прежние числа, последняя попытка не удалась);
+  `items[]` по убыванию показов: `publication_id`, `title`, `url`, `published_on`, `impressions`, `clicks`.
+  Режиму поддержки маршрут закрыт (403), сотруднику на просмотре числа скрыты (`support_hidden`).
+  PR: Issue #2036
 - **GET /api/site/articles/{publication_id}/reading?weeks=1..12**
   Что делает: чтение одной статьи читателями (Issue #858, решение 886): только чтение, сервисы не вызываются.
   Ответ: `status` (ok, no_data), `reason` (`not_published`, `not_connected`, `no_counter`, `action_required`, `too_early`, `not_collected_yet`, `content_off`, `no_rows`, `error`, `inconsistent`, `markup_changed`, `shared_address`), `boundary_confirmed` (false: граница текста статьи в разметке еще не подтверждена в отладчике Метрики), `min_base` (30), `weeks[]` по возрастанию: `week_start`, `week_end`, `state` (ok, not_in_report, no_rows, not_collected, error, inconsistent, markup_changed, shared_address: числа недели у другой статьи с тем же адресом), `first_week`, `markup`, `tz`, `views`, `full_scroll`, `full_read`, `seconds`, `users`, `recirculated` (null = нет данных, не ноль), `time_state`, `recirc_state`, `shares` и `recirculation` с подписью основания (`label`, `basis`, `base`, `percent`, `reason`: no_data, zero, small_base);
@@ -3204,7 +3212,8 @@ GA4: текущий день;
   Ошибки `{error}`: `not_open` 403, `no_site` 409, `key_format`, `key_invalid`, `not_community_key`, `no_wall_right`, `group_taken` 409, `network` 502, `busy` 503, `rate_limited` 429, `consent_required`, `consent_outdated` 409, `not_connected` 409, `service_hold` 409
 - **GET, PUT, DELETE /api/connections/wordpress, POST /api/connections/wordpress/check**
   Что делает: доступ к сайту на WordPress (решение 76): GET статус (`can_reconcile`: есть право на чужие записи, `edit_others_posts`;
-  от него зависят сверка публикаций и строка «Старые записи сайта» в карточке, ее видит только команда, решение 1593; `can_retire`: отметку сохранили в плагине 1.9.0, решение 2057) `{status, site_url, username, can_reconcile, can_retire, app_password_confirmed, reason, checked_at, updated_at}` без пароля (любой участник, режим «поддержка»);
+  от него зависят сверка публикаций и строка «Старые записи сайта» в карточке, ее видит только команда, решение 1593;
+  `can_retire`: отметку сохранили в плагине 1.9.0, решение 2057) `{status, site_url, username, can_reconcile, can_retire, app_password_confirmed, reason, checked_at, updated_at}` без пароля (любой участник, режим «поддержка»);
   PUT `{username, app_password, path}` проверяет на сайте и сохраняет (только владелец;
   422 код проблемы, 409 no_site, site_changed или superseded (пока шла проверка, доступ заменили, отключили или меняли адрес сайта, решение 1432), 429 rate_limited, 503 busy: у клиента одна проверка сразу, на процесс 4, каждая не дольше 25 секунд, решение 1797);
   check повторная проверка, более поздний итог более ранняя не затирает, временный сбой сайта статус не меняет и назван в поле `problem`;

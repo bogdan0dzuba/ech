@@ -463,7 +463,7 @@ class GoogleApi:
         searchAnalytics.query с параметром scope=generativeAi (Google добавил его 9.12.2026, права те же
         webmasters.readonly). Без разрезов: одна строка итога. Средней позиции и разреза по запросам в этом режиме нет.
         Это отдельный замер, с общими показателями поиска (gsc_totals) он не складывается. Формат ответа взят из
-        сообщений об обновлении и НЕ проверен на живом аккаунте: если в строке есть позиция, значит параметр не
+        документации Google (searchanalytics.query, 9.12.2026): если в строке есть позиция, значит параметр не
         подействовал и пришли общие числа: они под видом генеративных не принимаются (ApiError unavailable).
         Нет строк = None («нет данных»), в ноль не превращается."""
         if not valid_site_url(site_url):
@@ -543,8 +543,7 @@ class GoogleApi:
 
     def gsc_generative_daily(self, token, site_url, start, end):
         """То же по генеративному поиску (scope=generativeAi, как gsc_generative_totals): показы, клики и CTR по дням,
-        позиции нет; строка с позицией значит, что параметр не подействовал (ApiError unavailable). Разрез по дате в
-        этом режиме по документации НЕ проверен: отказ Google приходит кодом ошибки, чисел тогда нет."""
+        позиции нет; строка с позицией значит, что параметр не подействовал (ApiError unavailable)."""
         return self._gsc_daily(token, site_url, start, end, generative=True)
 
     def gsc_site_by_page(self, token, site_url, start, end):
@@ -567,12 +566,13 @@ class GoogleApi:
             raise ApiError("unavailable")
         return out
 
-    def gsc_pages(self, token, site_url, patterns, start, end):
+    def gsc_pages(self, token, site_url, patterns, start, end, generative=False):
         """Показы и клики страниц за start..end: разрез dimensions=["page"] с фильтром по регулярному выражению из
         шаблонов page_address.google_regex (вклад статей, Issue #604). Только адреса страниц, поисковых фраз нет.
         Возвращает [(адрес, показы, клики)]; страницы без показов Google не присылает. Шаблонов не больше
         PAGES_PER_CALL, выражение не длиннее PAGES_REGEX_MAX (page_chunks); ответ в PAGES_MAX_ROWS строк мог быть
-        обрезан и не принимается (too_many_rows)."""
+        обрезан и не принимается (too_many_rows). generative: то же по ответам ИИ (scope=generativeAi, Issue #2036);
+        позиция в строке значит, что пришли общие числа поиска, и ответ не принимается (unavailable)."""
         if not valid_site_url(site_url):
             raise ApiError("bad_id")
         if (not isinstance(patterns, list | tuple) or not 1 <= len(patterns) <= PAGES_PER_CALL
@@ -585,6 +585,8 @@ class GoogleApi:
         body = {"startDate": start, "endDate": end, "dataState": "final", "dimensions": ["page"],
                 "rowLimit": PAGES_MAX_ROWS, "dimensionFilterGroups": [{"groupType": "and", "filters": [
                     {"dimension": "page", "operator": "includingRegex", "expression": expression}]}]}
+        if generative:
+            body["scope"] = GENERATIVE_SCOPE
         data = self.request("POST", url, self._auth(token), body)
         rows = data.get("rows") or []
         if not isinstance(rows, list):
@@ -596,7 +598,8 @@ class GoogleApi:
             for r in rows:
                 page = r["keys"][0]
                 shows, clicks = int(r["impressions"]), int(r["clicks"])
-                if not isinstance(page, str) or shows < 0 or clicks < 0:
+                if (not isinstance(page, str) or shows < 0 or clicks < 0
+                        or generative and r.get("position") is not None):
                     raise ApiError("unavailable")
                 out.append((page, shows, clicks))
         except (KeyError, TypeError, ValueError, IndexError, OverflowError):

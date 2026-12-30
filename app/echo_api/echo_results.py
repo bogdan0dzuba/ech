@@ -215,7 +215,7 @@ def _yandex_clicks(db: Session, client_id, site: Site | None, pages: list, span)
             "days_total": None, "from": None, "to": None,
             "source": article_results.ORIGIN[article_results.SOURCE_YANDEX]}
     gate = _yandex_gate(site, conns.get(db, client_id))
-    if gate is None and not article_results.yandex_enabled():
+    if gate is None and not (article_results.yandex_enabled() and article_results.search_was_read(db, client_id)):
         gate = "not_collected"
     limit = article_results.final_days(db)
     if gate is None and limit is None:

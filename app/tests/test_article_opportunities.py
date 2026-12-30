@@ -308,6 +308,9 @@ def test_drop_without_update_keeps_its_answer():
 def test_ctr_drop_is_named_before_rarely_opened_and_google_without_site_shows_is_not_judged():
     assert decide(search=(pair(after=(1000, 5, 3.0), site_shows_after=5000),))["situation"] == "ctr_drop"
     assert decide(search=(pair("google", before=(0, 0, None), after=(0, 0, None)),))["status"] == "no_data"
+    # и с позицией: тексты правил 7 и 8 говорят о Яндексе
+    google = pair("google", before=(600, 3, 5.0), after=(600, 3, 5.0), site_shows_after=9000)
+    assert decide(search=(google,))["situation"] is None
 
 
 def test_little_data_and_age():

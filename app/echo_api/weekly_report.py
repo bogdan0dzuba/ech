@@ -470,6 +470,17 @@ def part_header(ctx: Ctx, google: bool) -> dict:
     return {"status": "ok" if sources else "no_data", "body": body}
 
 
+def _zero_leads_proven(ctx: Ctx, days: dict, lead: date | None, first: date, last: date, fp: int) -> bool:
+    """Ноль заявок периода измерен: у каждого дня с визитами заявки посчитаны (набор сервера: и по прежнему его набору)
+    или первая заявка lead в разрезах была до периода, а дни старше 14 просто не дочитывались. Иначе цели тогда могло
+    еще не быть (metric_days.leads_since)."""
+    if lead is not None and lead <= first:
+        return True
+    auto = lead_goals.state(ctx.site) == lead_goals.AUTO
+    data = [r.data for d, r in days.items() if first <= d <= last and isinstance(r.data, dict) and r.data.get("visits")]
+    return all(v.get("leads") is not None and (auto or v.get("leads_set") == fp) for v in data)
+
+
 def _traffic_numbers(ctx: Ctx) -> dict:
     """Визиты и заявки по группам источника за неделю и прошлую неделю (site_traffic_day, решение 149)."""
     closed = ctx.gate("goals")
@@ -499,8 +510,18 @@ def _traffic_numbers(ctx: Ctx) -> dict:
         prev, out["previous_reason"] = None, "before_first_visit"
     elif prev is None:
         out["previous_reason"] = "no_previous_week"
-    if fp is not None and not cur["leads_ok"]:
-        out["leads"] = "no_data"
+    if fp is not None:
+        # ноль заявок показываем и сравниваем, только если цель тогда уже считала (Issue #2086); настоящие заявки всегда
+        days = md.day_rows(ctx.db, ctx.client_id, "goals", str(subject), ctx.prev_start, ctx.end)
+        lead = md.first_lead(ctx.db, ctx.client_id, str(subject), fp)
+        if prev is not None and not prev["cells"].get("total", (0, 0))[1] \
+                and not _zero_leads_proven(ctx, days, lead, ctx.prev_start, ctx.prev_end, fp):
+            prev = dict(prev, leads_ok=False)
+        if not cur["cells"].get("total", (0, 0))[1] \
+                and not _zero_leads_proven(ctx, days, lead, ctx.week, ctx.end, fp):
+            cur = dict(cur, leads_ok=False)
+        if not cur["leads_ok"]:
+            out["leads"] = "no_data"
 
     def line(key: str, label: str) -> dict:
         visits, leads = cur["cells"].get(key, (0, 0 if cur["leads_ok"] else None))

@@ -1,0 +1,23 @@
+/* Промышленные услуги: предупредительный плакат на крючке, график остановочного ремонта, сигнальная лента */
+.ind-promserv{--i-top:#1f3346;--accent:#c84400;--accent-2:#a43700;--i-tint:#f0f3f5;--i-deep:#1f3346;--i-line:#cdd7de;--i-soft:#c3d2de;--i-focus:rgba(255,107,26,.4);--i-r:4px;--i-font:"Ind Oswald","Oswald","Arial Narrow",var(--display);--i-w:600;--i-ls:-.005em;--ps-o:#ff6b1a;
+--i-mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M12.5 2.5a5 5 0 0 0-6 6L1.8 13.2a2.4 2.4 0 0 0 0 3.4l1.6 1.6a2.4 2.4 0 0 0 3.4 0l4.7-4.7a5 5 0 0 0 6-6l-3.2 3.2-3.8-1.2-1.2-3.8z'/%3E%3C/svg%3E")}
+.ind-promserv .ih{color:#fff;padding-bottom:112px}.ind-promserv .ih .crumbs,.ind-promserv .ih .crumbs a,.ind-promserv .ih .lead,.ind-promserv .ih .audit-note,.ind-promserv .ih figcaption{color:var(--i-soft)}
+.ind-promserv .ih .audit-row{border:0;border-radius:6px}.ind-promserv .btn{border-radius:4px}
+.ind-promserv .ih::after,.ind-promserv .i-strip::after{content:"";position:absolute;left:0;right:0;bottom:0;height:22px;background:repeating-linear-gradient(135deg,var(--ps-o) 0 26px,#fff 26px 52px)}
+.ind-promserv h1{font-size:clamp(38px,5.4vw,68px)}
+.ind-promserv .ih .ih-grid{align-items:start}
+.ps-tag{position:absolute;right:10px;top:-6px;z-index:2;width:176px;text-align:center;background:#fff;color:#c4161c;border-radius:12px;padding:30px 12px 18px;border:7px solid #c4161c;outline:3px solid #fff;font:600 27px/1.1 var(--i-font);transform-origin:50% -30px;transform:rotate(5deg);animation:ps-swing 2.6s ease-out 1}
+.ps-tag b,.ps-tag span{display:block;font-weight:600}.ps-tag span{font-size:20px;margin-top:6px}
+.ps-hook{position:absolute;left:50%;top:-58px;width:52px;margin-left:-26px;fill:none;stroke:#b9c6d0;stroke-width:5;stroke-linecap:round}
+@keyframes ps-swing{0%{transform:rotate(-16deg)}30%{transform:rotate(15deg)}55%{transform:rotate(-2deg)}78%{transform:rotate(8deg)}100%{transform:rotate(5deg)}}
+.ps-board{background:#fff;color:var(--fg);border-radius:6px;padding:26px 28px 22px;margin-top:34px;box-shadow:0 24px 50px rgba(0,0,0,.32)}
+.ps-ask{font:600 23px/1.25 var(--i-font);margin:0 0 24px;max-width:300px}
+.ps-gantt p{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(5,minmax(0,1fr));align-items:center;margin:0;min-height:42px;border-top:1px solid var(--i-line);font-size:14.5px;background:linear-gradient(90deg,var(--i-line) 1px,transparent 1px) right/calc(100%*.1538) 100% repeat-x}
+.ps-gantt b{font-weight:600;background:#fff;height:100%;display:flex;align-items:center;padding-right:8px;line-height:1.25}
+.ps-days{border:0!important;min-height:30px!important;background:none!important;color:var(--muted)}.ps-days i{font-style:normal;text-align:center}
+.ps-bar{height:20px;background:var(--ps-o);border-radius:3px}.ps-gantt p:nth-child(3) .ps-bar{background:#c4161c}
+.ps-board ul{list-style:none;margin:18px 0 0;padding:16px 0 0;border-top:3px solid #1f3346;display:grid;gap:8px;font-size:15px}
+.ps-board li{padding-left:28px;position:relative}.ps-board li::before{content:"";position:absolute;left:0;top:3px;width:17px;height:17px;background:var(--accent);-webkit-mask:var(--i-mark) center/contain no-repeat;mask:var(--i-mark) center/contain no-repeat}
+.ind-promserv .i-strip{padding-bottom:66px}.ind-promserv .i-strip .btn,.ind-promserv .i-final .btn-accent{background:var(--ps-o);border-color:var(--ps-o);color:#1d1206}.ind-promserv .i-strip .btn:hover,.ind-promserv .i-final .btn-accent:hover{background:#ff8542}
+.ind-promserv .i-steps li::before{border-radius:4px}.ind-promserv .i-sheet th{background:#1f3346;color:#fff}
+@media(max-width:700px){.ps-tag{width:132px;font-size:20px;right:0;top:4px;border-width:5px;padding:24px 8px 12px}.ps-tag span{font-size:15px}.ps-board{padding:20px 18px}.ps-ask{font-size:20px;max-width:180px;min-height:108px}.ps-gantt p{grid-template-columns:minmax(0,2fr) repeat(5,minmax(0,1fr));font-size:13px;background-size:calc(100%/7) 100%}}

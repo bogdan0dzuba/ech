@@ -1,6 +1,6 @@
 """Замер серверных тестов: покрытие по каждому тесту и кандидаты на объединение (Issue #1352, задача Т1).
 
-Тесты и код не меняет. Нужны зависимости app/requirements.lock, pytest-cov и одноразовая база PostgreSQL.
+Тесты и код не меняет. Нужны зависимости app/requirements.lock и requirements-test.lock, pytest-cov и одноразовая база PostgreSQL.
 
     export DATABASE_URL=postgresql+psycopg://echo@127.0.0.1:55432/echo ECHO_TESTS_ALLOW_TRUNCATE=1
     (cd app && alembic upgrade head)

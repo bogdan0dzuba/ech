@@ -29,14 +29,15 @@ GOOD = [topic("высота нижних модулей кухни"), topic("к�
 
 class Topics(unittest.TestCase):
     def verify(self, data, articles=()):
-        body = json.dumps(data, ensure_ascii=False).encode()
-        return cts.check(body, RAW, at.pages_of(PAGES), articles=list(articles))
+        body, pages = json.dumps(data, ensure_ascii=False).encode(), at.pages_of(PAGES)
+        errors, notes, clean = cts.check(body, RAW, pages, articles=list(articles))
+        return errors + cts.returns(body, clean, pages, [])[0], notes, clean
 
     def test_set_passes_real_check(self):
         data = at.build_set(reply(*GOOD), RAW, "google/gemini-3.8-flash", pages_tsv=PAGES, have_titles=TITLES)
         self.assertEqual(set(data), {"source", "generator", "brief_sha", "topics"})
         self.assertEqual((data["source"], data["brief_sha"]), ("model", hashlib.sha256(RAW).hexdigest()))
-        self.assertTrue(all(set(t) == set(at.TOPIC_FIELDS) for t in data["topics"]))
+        self.assertTrue(all(set(t) == {*at.TOPIC_FIELDS, "pages"} for t in data["topics"]))
         errors, notes, clean = self.verify(data, [("2026-12/01-a.md", TITLES[0])])
         self.assertEqual((errors, notes, len(clean["topics"])), ([], [], 3))
         self.assertEqual(at.build_set("```json\n" + reply(*GOOD) + "\n```", RAW, "м")["topics"], data["topics"])
@@ -54,6 +55,7 @@ class Topics(unittest.TestCase):
             "нет кластера": topic("ручки для фасадов", cluster=" "),
             "поле длиннее допустимого": topic("ручки для фасадов", reason="а" * 301),
             "обещание результата": topic("ручки для фасадов", reason="выведем сайт в топ"),
+            "подборка компаний": topic("лучшие производители кухонь"),
         }
         for reason, bad in cases.items():
             with self.subTest(reason=reason):
@@ -61,6 +63,8 @@ class Topics(unittest.TestCase):
                 self.assertEqual([t["query"] for t in kept], [GOOD[0]["query"], GOOD[1]["query"]])
                 self.assertEqual([r for _, r in dropped], [reason])
         self.assertEqual(at.filter_topics([GOOD[0]], have_queries=["высота нижних модулей"])[0], [])
+        self.assertEqual(at.filter_topics([topic("ручки для фасадов", asset="рейтинг магазинов фурнитуры")])[1],
+                         [("ручки для фасадов", "подборка компаний")])
 
     def test_home_listing_services_does_not_drop_their_topics(self):
         """Главная перечисляет услуги: как и на сервере, это еще не страница каждой из них."""
@@ -102,10 +106,10 @@ class Topics(unittest.TestCase):
 
     def test_pages_come_only_from_the_list(self):
         url = "https://kuhni-primer.ru/shkafy"
-        for raw, want in (([1, 1], [url]), ([2, 0, -1, True, "1", url], None), ("1", None), ([], None), (None, None)):
+        for raw, want in (([1, 1], [url]), ([2, 0, -1, True, "1", url], []), ("1", []), ([], []), (None, [])):
             with self.subTest(raw=raw):
                 data = at.build_set(reply(topic("высота нижних модулей кухни", pages=raw)), RAW, "м", pages_tsv=PAGES)
-                self.assertEqual(data["topics"][0].get("pages"), want)
+                self.assertEqual(data["topics"][0]["pages"], want)  # пустой список: ответ «таких страниц нет»
                 self.assertEqual(self.verify(data)[:2], ([], []))
         linked = at.build_set(reply(topic("высота нижних модулей кухни", pages=[1])), RAW, "м", pages_tsv=PAGES)
         self.assertEqual(at.merge_sets([linked], pages_tsv=PAGES, brief=BRIEF)["topics"][0]["pages"], [url])
@@ -116,17 +120,17 @@ class Topics(unittest.TestCase):
 
         def got(numbers, linked=True):
             text = reply(topic("высота нижних модулей кухни", pages=numbers))
-            return at.build_set(text, RAW, "м", pages_tsv="\n".join(rows), linked=linked)["topics"][0].get("pages")
+            return at.build_set(text, RAW, "м", pages_tsv="\n".join(rows), linked=linked)["topics"][0]["pages"]
         self.assertEqual(got([2, 3]), ["https://a.ru/3"])
         self.assertEqual(len(got([3, 4, 5, 6, 7, 8])), at.st.MAX_TOPIC_PAGES)
-        self.assertIsNone(got([at.MAX_LISTED + 1]))
-        self.assertIsNone(got([3], linked=False))  # список страниц сменился после ответа модели
+        self.assertEqual(got([at.MAX_LISTED + 1]), [])
+        self.assertEqual(got([3], linked=False), [])  # список страниц сменился после ответа модели
 
     def test_long_addresses_do_not_cost_the_set(self):
         many = [topic("слово%s" % chr(1072 + i), pages=["https://a.ru/" + "x" * 280]) for i in range(5)]
         with unittest.mock.patch.object(at.st, "MAX_BYTES", 1800):
             data = at._envelope(many, "a" * 64, "м")
-        self.assertEqual((len(data["topics"]), "pages" in data["topics"][0]), (5, False))
+        self.assertEqual((len(data["topics"]), data["topics"][0]["pages"]), (5, []))
 
     def test_topic_without_source_of_value_is_dropped(self):
         raw = RAW + "\n## Опыт компании\n\nСобрали 30 кухонь без верхних шкафов\n".encode()

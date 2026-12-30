@@ -465,8 +465,11 @@ def rarely_opened(clicks: int, shows: int) -> bool:
 
 def _latest(s: Search) -> dict | None:
     """Ситуации 7 и 8: вывод по одному последнему окну. Прежнее окно не нужно (статья моложе двух окон, сбор начат
-    недавно), нужен каждый день последнего."""
-    if s.after is None or not s.after.complete or not s.after.segments or any(map(_bad_segment, s.after.segments)):
+    недавно), нужен каждый день последнего. Только Яндекс: показов сайта за то же окно по Google правила не
+    получают."""
+    if s.system != "yandex" or s.after is None or not s.after.complete or not s.after.segments:
+        return None
+    if any(map(_bad_segment, s.after.segments)):
         return None
     now = _sum(s.after)
     basis = {"system": s.system, "kind": "search_window", "after": now}

@@ -20,6 +20,7 @@
 """
 import re
 import unicodedata
+from collections import Counter
 from functools import lru_cache
 from urllib.parse import urlsplit
 
@@ -32,19 +33,20 @@ LABEL = re.compile(rf"\b({NAME}|{OTHER})(\d{{1,3}})\b")
 _LIKE = re.compile(rf"(?i:(?<![а-яё])(?:{NAME}|{OTHER})[ \t_\-№#]*\d)"
                    rf"|(?<![А-ЯЁа-яё])(?:{NAME}|{OTHER})(?![А-ЯЁа-яё])")
 # и так, как ее пишут от спама: «ivan @ mail.ru», «ivan [at] mail.ru», «ivan собака mail.ru»
-# группа одна: split оставляет почту в списке
-EMAIL = re.compile(r"([\w.+-]{1,64}(?:[ \t]{0,2}@[ \t]{0,2}"
+# группа одна: split оставляет почту в списке. «{1,64}+» назад не отдает: дальше все равно нужен знак не из этого набора
+EMAIL = re.compile(r"([\w.+-]{1,64}+(?:[ \t]{0,2}@[ \t]{0,2}"
                    r"|[ \t]{0,2}[(\[{<][ \t]?(?i:at|собака)[ \t]?[)\]}>][ \t]{0,2}"
                    r"|[ \t]{1,2}(?i:собака)[ \t]{1,2})[\w-]{1,63}(?:\.[\w-]{1,63}){1,6})")
 # «ул.\u00a0Ленина, 5»: неразрывный и узкий пробел для правил обычный, длина текста та же
 _SPACES = dict.fromkeys((0xA0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000), " ")
 _WORD = re.compile(r"[А-ЯЁа-яё]{2,}")
 _CAPS = re.compile(r"\b[А-ЯЁ]{3,}\b")
-_TAIL, _HEAD = re.compile(r"\w*\Z"), re.compile(r"\w*")  # метка не должна слипнуться с соседней буквой или цифрой
+# метка не должна слипнуться с соседней буквой или цифрой
+_TAIL, _HEAD = re.compile(r"(?<!\w)\w*+\Z"), re.compile(r"\w*")
 _LETTERS = re.compile(r"[А-ЯЁа-яё]+")
 # «John Smith», «J. Smith»; марка из двух слов тоже прячется и вернется на место, известные сервисы не прячем
-_LATIN = re.compile(r"\b(?:[A-Z]\.[ \t]?)*[A-Z][a-z]+(?:[ \t]+(?:[A-Z]\.|[A-Z][A-Za-z'’\-]*[a-z]))+"
-                    r"|\b(?:[A-Z]\.[ \t]?)+[A-Z][a-z]+")
+_LATIN = re.compile(r"\b(?:[A-Z]\.[ \t]?){0,9}[A-Z][a-z]+(?:[ \t]+(?:[A-Z]\.|[A-Z][A-Za-z'’\-]*[a-z]))+"
+                    r"|\b(?:[A-Z]\.[ \t]?){1,9}[A-Z][a-z]+")
 _SERVICES = frozenset(
     "google yandex telegram threads instagram facebook whatsapp youtube microsoft windows apple android wordpress "
     "tilda bitrix search core page business open chat claude gemini perplexity deep featured rich schema tag looker "
@@ -61,13 +63,14 @@ _LATIN_FIRST = (
     "|sofia|sofya|tatiana|tatyana|yulia|julia|yana|ildar|rustam|gulnara|zulfiya|aigul|john|james|robert|william|david|thomas"
     "|peter|paul|george|mary|sarah|emma|kate|jane|alice|steve|kevin")
 _LATIN_NAME = re.compile(
-    rf"(?<![\w./@\-])(?:[A-Z][A-Za-z'’\-]+[ \t]+)?(?i:{_LATIN_FIRST})(?![\w/@\-]|\.\w)"
+    rf"(?<![\w./@\-])(?:[A-Z][A-Za-z'’\-]{{1,40}}+[ \t]+)?(?i:{_LATIN_FIRST})(?![\w/@\-]|\.\w)"
     r"(?:(?:[ \t]+[A-Z]\.)?(?:[ \t]+[A-Z][A-Za-z'’\-]+){1,2}"
     r"|[ \t]+[a-z]{2,}(?:ov|ova|ev|eva|in|ina|sky|skiy|skaya|ko|uk|yuk|yan|ich|son|th|es)\b)?")
 _NICK = re.compile(  # «телеграм marina_shop», «вк id12345»; «Telegram Ads» с заглавной не ник
-    r"(?i:\b(?:телеграм\w*|телег[аеу]|telegram|тг|tg|инстаграм\w*|инст[аеу]|instagram|вк|вконтакте|vk|ватсап\w*"
-    r"|вотсап\w*|whatsapp|viber|вайбер\w*|скайп\w*|skype|ник|аккаунт\w*|профиль))[ \t]*+(?:[:\-–—][ \t]*+)?"
-    r"((?:[a-z]|(?=[A-Za-z.]*[\d_])[A-Z])[A-Za-z0-9_.]{2,}[A-Za-z0-9_])(?![\w/])|(?<![\w.@/])(@[A-Za-z]\w{3,31})")
+    # после «телеграм» слово целиком («*+»), а слитный ник («телеграмmarina_shop») только в его первых 40 знаках
+    r"(?i:\b(?:(?:телеграм|инстаграм|ватсап|вотсап|вайбер|скайп|аккаунт)(?:\w*+|\w{0,40})|телег[аеу]|telegram|тг|tg|инст[аеу]"
+    r"|instagram|вк|вконтакте|vk|whatsapp|viber|skype|ник|профиль))[ \t]*+(?:[:\-–—][ \t]*+)?"
+    r"((?:[a-z]|[A-Z](?=[A-Za-z.]{0,40}+[\d_]))[A-Za-z0-9_.]{2,}[A-Za-z0-9_])(?![\w/])|(?<![\w.@/])(@[A-Za-z]\w{3,31})")
 _START = re.compile(r"(?:^|[.!?…:;\n|>#*•«\"(\[]|[-–—][ \t])[ \t*_«\"(\[]*$")  # перед словом начало фразы или пункта
 _NEAR = re.compile(r"[ \t]+(?:[А-ЯЁ]\.[ \t]*){0,2}|-")  # между словами одного имени
 _BREAK = re.compile(r"(?=(?<!\w)([А-ЯЁ][а-яё]+)[ \t]*\r?\n[ \t]*([А-ЯЁ][а-яё]+)(?!\w))")  # «Ольга\nМельник»
@@ -165,7 +168,7 @@ _DIGITS_ASK = re.compile(r"(?<![\d-])\d{2,3}-\d{2}-\d{2}(?![\d-])"
                          r"|(?<!\d)(?:\d{9,}|\d{2} ?\d{2} \d{6})(?!\d)")
 # короткий номер только после слова о телефоне; цена («звоните, от 15 000 руб.») не номер
 _PHONE_SHORT = re.compile(
-    r"(?i)\b(?:тел|моб|телефон\w*|мобильн\w+|номер\w*|\w*звон\w+|наб[ие]р\w+|whats\w+|вотсап\w*|ватсап\w*)\b"
+    r"(?i)\b(?:тел|моб|телефон\w*|мобильн\w+|номер\w*|(?>\w*?звон)\w++|наб[ие]р\w+|whats\w+|вотсап\w*|ватсап\w*)\b"
     rf"[^\d\n]{{0,20}}(\d(?:{_GAP}\d){{4,8}})(?!{_GAP}\d)(?!\s*(?:руб|₽|р\.|тыс|%|м\b|м²|кв))")
 # знак «+» после «*»: пробелы назад не отдаем, иначе время растет как квадрат их числа
 _HOUSE = (
@@ -188,7 +191,7 @@ _ADDRESS = re.compile(rf"\b(?i:{_STREET})[ \t]*(?:им(?:\.|ени)[ \t]*)?{_TIT
                       rf"{_HOUSE}")
 _ADDRESS_ASK = re.compile(  # в просьбе и строчными: «ул ленина 5»
     r"(?i)\b(?:ул|улиц[аеуы]|пр-т|проспект[аеу]?|пер|переул(?:ок|ка|ке)|наб|мкр|б-р|бульвар[аеу]?)\b\.?[ \t]*"
-    rf"[а-яё\-]{{3,}}(?:[ \t]+[а-яё\-]{{3,}})?{_HOUSE}")
+    rf"[а-яё\-]{{3,40}}(?:[ \t]+[а-яё\-]{{3,40}})?{_HOUSE}")
 
 
 class Leak(ValueError):
@@ -313,14 +316,18 @@ def _ends_surname(word: str) -> bool:
         _tag(word.lower(), "Geox") > 0 or _maybe_surname(word))
 
 
+@lru_cache(maxsize=20000)
+def _thing(word: str) -> bool:
+    return any(p.score >= 0.3 for p in _morph().parse(word) if {"masc", "nomn", "inan"} in p.tag)
+
+
 def _beside_name(word: str) -> bool:
     """Рядом с явным именем фамилия и та, что словарь считает городом или словом: «Кириллова», «Кулаков», «Пак»."""
     low = word.lower()
     if _maybe_surname(word) or _ends_surname(word):
         return True
-    thing = max((p.score for p in _morph().parse(low) if {"masc", "nomn", "inan"} in p.tag), default=0)
     return word[0].isupper() and low not in _NOT_NAME and (
-        low in _SHORT_SURNAMES or bool(_OV.search(low)) and thing < 0.3 and _tag(low, "ADJF") < 0.5)
+        low in _SHORT_SURNAMES or bool(_OV.search(low)) and not _thing(low) and _tag(low, "ADJF") < 0.5)
 
 
 def _pair(a: str, b: str) -> bool:
@@ -341,6 +348,12 @@ def _kept(word: str, keep: frozenset[str]) -> bool:
         _tag(word.lower(), "Geox") >= 0.3 and lemmas.isdisjoint(_ALSO_NAMES))
 
 
+@lru_cache(maxsize=2000)
+def _many(role: str) -> bool:
+    """«мастера», «сотрудники»: должность названа во множественном числе."""
+    return sum(p.score for p in _morph().parse(role) if {"NOUN", "plur"} in p.tag and "Fixd" not in p.tag) >= 0.3
+
+
 def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
     """Режим keep: прячем того, кто похож на человека, марки, города и названия остаются."""
     word, low = at[0], at[0].lower()
@@ -351,9 +364,8 @@ def _is_person(text: str, at: re.Match, keep: frozenset[str]) -> bool:
     if _CUE.search(before) or _JOB.search(before):  # «мастер Анна» в «Салоне Анна» это человек
         # «врач Кириллова», «менеджеру Осташкову», но «мастера Саратова» и «сотрудники Тамбова» это город
         role = _WORD.findall(before)[-1].lower()
-        many = sum(p.score for p in _morph().parse(role) if {"NOUN", "plur"} in p.tag and "Fixd" not in p.tag) >= 0.3
         return low in _SHORT_SURNAMES or len(word) > 2 and (
-            names >= 0.02 or _maybe_surname(word) or not many and _ends_surname(word)
+            names >= 0.02 or _maybe_surname(word) or not _many(role) and _ends_surname(word)
             or _surname(word) and (known or not _kept(word, keep)))
     if len(word) < 3 or low in ("марка", "марки", "марку") or _NAMED_AFTER.search(before):  # «Марка Villeroy Boch»
         return False
@@ -656,6 +668,7 @@ class Labels:
     def __init__(self) -> None:
         self._label: dict[str, str] = {}
         self._value: dict[str, str] = {}
+        self._last: Counter[str] = Counter()  # номер последней метки каждого вида
         self._seen: set[str] = set()
         self._like: set[str] = set()  # «имя 1» обычными словами в исходном тексте: это не испорченная метка
 
@@ -669,7 +682,8 @@ class Labels:
 
     def _put(self, value: str, kind: str) -> str:
         if value not in self._label:
-            label = kind + str(sum(x.startswith(kind) for x in self._value) + 1)
+            self._last[kind] += 1
+            label = f"{kind}{self._last[kind]}"
             self._label[value], self._value[label] = label, value
         return self._label[value]
 

@@ -151,6 +151,7 @@ export function ThreadsAccess({ onState }: { onState?: (s: ChannelState) => void
         </p>}
         {data.reason && data.reason !== "client" && <Banner kind={data.status === "needs_action" ? "warn" : "info"}>
           {threadsReason(data.reason) ?? "Проверьте подключение профиля."}
+          {live && !canStart && " Сейчас подключает команда Echo AI: напишите нам."}
         </Banner>}
         {live && (owner
           ? <label className="check-row tg-auto">

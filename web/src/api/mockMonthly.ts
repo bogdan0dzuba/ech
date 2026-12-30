@@ -26,6 +26,10 @@ const change = (now: number | null, before: number | null, reason: string | null
 });
 
 const SITE = "https://ventprom.example";
+const TOP = [
+  { title: "Сколько стоит обслуживание приточной установки", url: `${SITE}/blog/obsluzhivanie/`, published_on: "2027-01-20", leads: 2, visits: 17, clicks: 6 },
+  { title: "Как выбрать вентиляцию для производственного цеха", url: `${SITE}/blog/ventilyaciya-ceha/`, published_on: "2027-01-13", leads: 1, visits: 29, clicks: 13 },
+];
 
 export function demoMonthlyReport(st: MockAnalyticsState, month: string): MonthlyReport | null {
   if (!demoMonthlyReports(st).months.some((m) => m.month === month)) return null;
@@ -65,6 +69,32 @@ export function demoMonthlyReport(st: MockAnalyticsState, month: string): Monthl
           site_total: first ? 0 : 2, date_unknown: 0,
           package: first ? null : { started_on: "2027-01-11", ends_on: "2027-04-10", articles: 24, published: 2 },
           research: first ? null : { materials: 12, topics: ["Приточная или вытяжная вентиляция: что нужно цеху", "Почему вентиляция шумит и кто это исправляет"] },
+        },
+      },
+      articles: first
+        ? { status: "no_data", body: { reason: "no_articles", from: null, to: null, values: null, site: null, share: null, top: [] } }
+        : {
+            status: "ok",
+            body: {
+              reason: null, from: "2027-01-13", to: "2027-01-31",
+              values: { visits: 46, leads: 3 }, site: { visits: 402, leads: 9 }, share: { visits: 11.4, leads: 33.3 }, unnamed: { visits: 21, leads: 0 },
+              top: TOP.map(({ clicks: _, ...a }) => a),
+            },
+          },
+      articles_google: first || !google
+        ? { status: "no_data", body: { reason: first ? "no_articles" : "not_connected", from: null, to: null, values: null, site: null, share: null, top: [] } }
+        : {
+            status: "ok",
+            body: { reason: null, from: "2027-01-13", to: "2027-01-31", values: { impressions: 640, clicks: 19 }, site: { impressions: 2300, clicks: 91 }, share: { impressions: 27.8, clicks: 20.9 }, top: TOP },
+          },
+      ai_answers: {
+        status: first ? "no_data" : "ok",
+        body: {
+          systems: first ? [] : [
+            { system: "alice", kind: "search", measured_on: "2027-01-18", named: 4, answered: 15, total: 15, note: null },
+            { system: "chatgpt", kind: "search", measured_on: "2027-01-18", named: 0, answered: 14, total: 15, note: null },
+            { system: "perplexity", kind: "search", measured_on: "2027-01-18", named: null, answered: 7, total: 15, note: "small_sample" },
+          ],
         },
       },
       summary_yandex: {
@@ -116,6 +146,7 @@ export function demoMonthlyReport(st: MockAnalyticsState, month: string): Monthl
           notes: [
             { code: "whole_site", text: "Показы, клики и визиты посчитаны по всему сайту, не только по материалам Echo AI. Сравнение с прошлым месяцем без контрольной группы: оно не доказывает, что причина изменения в нашей работе." },
             { code: "metrika", text: "Визиты и заявки посчитаны Яндекс Метрикой без роботов. Заявка относится к источнику того визита, в котором она оставлена." },
+            ...(first ? [] : [{ code: "articles", text: "В части «Что сделали наши статьи» только страницы наших статей. Эти числа уже входят в числа всего сайта, складывать их не нужно." }]),
             ...(first ? [] : [{ code: "updates", text: "В этом месяце были обновления поиска (список ниже)." }]),
           ],
           updates: { status: "ok", events: first ? [] : [{ id: "demo-update", platform: "google", title: "Пример обновления поиска", event_date: "2027-01-15", end_date: "2027-01-22", importance: "major", status: "completed", link: "/obnovleniya/google/#demo-update" }] },

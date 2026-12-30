@@ -3796,7 +3796,8 @@ class WeeklyReportPart(Base):
 class MonthlyReportPart(Base):
     """Часть месячного отчета клиенту (Issue #1315, docs/MONTHLY-REPORT.md, миграция 0110): сохраненный снимок одного
     календарного месяца (по Москве) одного проекта. Строка на клиента, месяц и часть: header, materials (вышедшие
-    материалы), summary_yandex, traffic, notes и части Google summary_google, notes_google.
+    материалы), summary_yandex, traffic, notes, articles (вклад статей), ai_answers (замеры нейросетей) и части Google
+    summary_google, notes_google, articles_google.
 
     Числа считает ядро недельного отчета (echo_api.weekly_report), правила те же, что у WeeklyReportPart: части Google
     отдельными строками с google = true (стирает connections.erase_google_data, поддержка не видит, решение 110), после

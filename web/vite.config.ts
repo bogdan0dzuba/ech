@@ -36,9 +36,17 @@ export default defineConfig({
     cssCodeSplit: false,
     cssMinify: "esbuild",
     target: ["chrome107", "edge107", "firefox104", "safari16"],
-    // React и маршруты меняются редко: отдельный файл остается в браузере после выката, заново качается только код кабинета.
     rolldownOptions: {
-      output: { codeSplitting: { groups: [{ name: "vendor", test: /node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/ }] } },
+      output: {
+        codeSplitting: {
+          groups: [
+            // Стили своей группой: порядок правил тогда ровно как в styles/all.ts и не зависит от того, как сборщик нарезал код (сверка в scripts/check-bundle.mjs).
+            { name: "styles", test: /\.css$/ },
+            // React и маршруты меняются редко: отдельный файл остается в браузере после выката, заново качается только код кабинета.
+            { name: "vendor", test: /node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/ },
+          ],
+        },
+      },
     },
   },
   server: { port: 5174, host: "127.0.0.1" },

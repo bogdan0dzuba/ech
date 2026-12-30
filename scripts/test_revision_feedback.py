@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import revision_feedback as rf
 
@@ -54,6 +55,38 @@ class Parse(unittest.TestCase):
     def test_two_lines_about_one_article_are_joined(self):
         self.assertEqual(self.one("07: fact_wrong; строки 5\n07: calc_error, пункт 1; строки 5, 9"),
                          (False, ["fact_wrong", "calc_error"], [1], [5, 9]))
+
+    def test_search_rule_keeps_the_record_id(self):
+        line = "07: search_rule google-2026-12-spam, пункт 4; строки 5, 9"
+        self.assertEqual(self.one(line), (False, ["search_rule", "google-2026-12-spam"], [4], [5, 9]))
+        self.assertEqual(rf.marks_text(rf.parse_comment(line)), ["07: search_rule, google-2026-12-spam, пункт 4; строки 5, 9"])
+        self.assertEqual(self.one("07: fact_wrong google-2026-12-spam")[1], ["fact_wrong"])  # id без кода не берется
+
+    def test_named_rule_reaches_the_author_as_text_from_the_directory(self):
+        tries = [rf.Attempt("b", "s", A, False, ["search_rule", "google-2026-12-spam", "google-net-takogo"])]
+        text = "\n".join(rf.topic_text("razmery", tries, True))
+        self.assertIn("- search_rule: ", text)
+        self.assertIn("- правило google-2026-12-spam: Одна статья закрывает вопрос целиком", text)
+        self.assertNotIn("google-net-takogo", text)
+
+    def test_search_rule_without_a_known_id_is_not_silent(self):
+        self.assertEqual(self.one("07: search_rule Google-2026-12-spam")[1], ["search_rule", "google-2026-12-spam"])
+        for line, extra in (("07: search_rule", []), ("07: search_rule google-2026-12", ["google-2026-12"])):
+            self.assertIn("ВНИМАНИЕ", rf.marks_text(rf.parse_comment(line))[0], line)
+            text = "\n".join(rf.topic_text("razmery", [rf.Attempt("b", "s", A, False, ["search_rule", *extra])], True))
+            self.assertIn(rf.NO_RULE, text)
+        self.assertNotIn("ВНИМАНИЕ", rf.marks_text(rf.parse_comment("07: search_rule google-2026-12-spam"))[0])
+
+    def test_other_refusals_do_not_mention_rules(self):
+        text = "\n".join(rf.topic_text("razmery", [rf.Attempt("b", "s", A, False, ["fact_wrong"])], True))
+        self.assertNotIn(rf.NO_RULE, text)
+
+    def test_record_without_advice_gives_no_rule_text(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rf, "RECORDS", Path(d)):
+            (Path(d) / "google").mkdir()
+            for i, advice in enumerate(("null", '""', '"  "', "5")):
+                (Path(d) / "google" / f"google-{i}.json").write_text(f'{{"article_advice": {advice}}}', encoding="utf-8")
+            self.assertEqual(rf.rule_lines([f"google-{i}" for i in range(5)]), [])
 
     def test_word_ymyl_is_not_a_code(self):
         self.assertEqual(self.one("07: fact_wrong; ymyl: нет")[1], ["fact_wrong"])

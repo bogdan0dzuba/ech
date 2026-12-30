@@ -78,6 +78,7 @@ describe("разбор ответа журнала", () => {
       "content_input.phrases", "content_input.queries", "content_input.plan_seen", "content_input.plan_missing", "service.activation",
       "draft_picture.switch", "draft_rewrite.switch", "threads_app.set", "threads_app.remove", "deletion.approved", "deletion.declined",
       "baseline.create", "baseline.control", "baseline.item", "baseline.capture", "baseline.seal", "deletion.alert.submitted", "deletion.alert_failed.overdue", "page_edit.proposed", "page_merge.resumed", "site_edit.rollback_start",
+      "client.google_check", "client.google_check_asked", "client.google_check_failed",
     ];
     for (const action of actions) expect(actionText(action), action).not.toMatch(/[a-z]+[._][a-z]+/);
     expect(detailText({ mail_status: "accepted" }, "client.invite_mail")).toBe("письмо: принято почтой к отправке");
@@ -85,6 +86,7 @@ describe("разбор ответа журнала", () => {
     expect(detailText({ fields: ["model", "base_url"] }, "ai_key.update")).toBe("поля: модель, адрес");
     expect(detailText({ method: "totp" }, "admin.totp_disable")).toBe("способ: приложение для кодов");
     expect(detailText({ reason: "revocation", how: "wiped", working_days: 2, overdue: false }, "audit_lead.erase")).toBe("причина: отзыв согласия; как: стерта только заявка; рабочих дней: 2; срок пропущен: нет");
+    expect(detailText({ result: "found" }, "client.google_check")).toBe("итог: есть запись");
     expect(detailText({ field: "title", basis: "title_length" }, "site_edit.proposed")).toBe("что меняли: заголовок; основание: длина заголовка");
   });
 

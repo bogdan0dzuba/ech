@@ -5,7 +5,7 @@
 Откат миграции: колонки удаляются, проверка соберет их заново.
 
 Revision ID: 0200
-Revises: 0199
+Revises: 0193
 Create Date: 2026-12-30
 """
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0200'
-down_revision: Union[str, Sequence[str], None] = '0199'
+down_revision: Union[str, Sequence[str], None] = '0193'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

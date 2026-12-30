@@ -957,7 +957,7 @@ GA4 дополнительный: доступ к нему просится вм
   отчет «имя сайта и путь страницы входа без параметров запроса (`ym:s:startURLDomain`, `ym:s:startURLPath`) x источник визита» без роботов, строки по убыванию визитов, принимается без выборки, сумма строк не больше итога;
   до 5 страниц по 10 тысяч строк недостача до итога это визиты без адреса входа (`no_page`), больше: остаток одним числом `cut`;
   при сбое прежний снимок остается со своими датами.
-  У строки `90` в data еще `closed`: окно для выводов о статьях (решение __PR__), тот же отчет раз в месяц за 90 дней, которые кончаются за 10 дней до первого числа;
+  У строки `90` в data еще `closed`: окно для выводов о статьях (решение 2160), тот же отчет раз в месяц за 90 дней, которые кончаются за 10 дней до первого числа;
   до 500 страниц `[ключ, визиты из поиска]` по убыванию визитов из поиска, свои даты, счетчик и отпечаток имен сайта; сбой снимка его не стирает.
   Читает `GET /api/site/pages?period=28|90|start` (кто видит, решает `site_health.gate` источника `goals`;
   поддержке открыт, это числа Метрики).
@@ -3025,11 +3025,11 @@ GA4: текущий день;
   только чтение, все участники клиента
   PR: 2
 - **GET /api/published/works**
-  Что делает: какие статьи этого клиента люди чаще находят в поиске (решение __PR__, docs/STRATEGY.md, раздел 5): `{status, articles, need, more, less}`;
+  Что делает: какие статьи этого клиента люди чаще находят в поиске (решение 2160, docs/STRATEGY.md, раздел 5): `{status, articles, need, more, less}`;
   `status`: `ok`, `early` (статей старше трех месяцев меньше `need`), `quiet` (статей хватает, но людей из поиска на них мало или статьи одного вида), `no_data`;
   в `more` и `less` слова для клиента, чисел Google нет;
   только чтение, все участники клиента
-  PR: __PR__
+  PR: 2160
 - **GET /api/site/post-results**
   Что делает: отклик на посты в соцсетях и какой формат берем чаще (Issue #1131, решение 1759, docs/SOCIAL-POSTS.md, раздел 8): `{channels: [{channel, basis, formats: [{format, state, posts, views, visits}], posts: [{title, url, day, format, views, reactions, comments, reposts, visits, waiting, visits_waiting}]}], age_days, min_posts, next}`;
   `basis`: `visits`, `views` или null (сравнивать рано), `state`: `more`, `test`, `less`;
@@ -3213,7 +3213,8 @@ GA4: текущий день;
   Ошибки `{error}`: `not_open` 403, `no_site` 409, `key_format`, `key_invalid`, `not_community_key`, `no_wall_right`, `group_taken` 409, `network` 502, `busy` 503, `rate_limited` 429, `consent_required`, `consent_outdated` 409, `not_connected` 409, `service_hold` 409
 - **GET, PUT, DELETE /api/connections/wordpress, POST /api/connections/wordpress/check**
   Что делает: доступ к сайту на WordPress (решение 76): GET статус (`can_reconcile`: есть право на чужие записи, `edit_others_posts`;
-  от него зависят сверка публикаций и строка «Старые записи сайта» в карточке, ее видит только команда, решение 1593; `can_retire`: отметку сохранили в плагине 1.9.0, решение 2057) `{status, site_url, username, can_reconcile, can_retire, app_password_confirmed, reason, checked_at, updated_at}` без пароля (любой участник, режим «поддержка»);
+  от него зависят сверка публикаций и строка «Старые записи сайта» в карточке, ее видит только команда, решение 1593;
+  `can_retire`: отметку сохранили в плагине 1.9.0, решение 2057) `{status, site_url, username, can_reconcile, can_retire, app_password_confirmed, reason, checked_at, updated_at}` без пароля (любой участник, режим «поддержка»);
   PUT `{username, app_password, path}` проверяет на сайте и сохраняет (только владелец;
   422 код проблемы, 409 no_site, site_changed или superseded (пока шла проверка, доступ заменили, отключили или меняли адрес сайта, решение 1432), 429 rate_limited, 503 busy: у клиента одна проверка сразу, на процесс 4, каждая не дольше 25 секунд, решение 1797);
   check повторная проверка, более поздний итог более ранняя не затирает, временный сбой сайта статус не меняет и назван в поле `problem`;

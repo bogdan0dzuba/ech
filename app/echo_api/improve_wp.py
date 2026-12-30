@@ -228,11 +228,12 @@ def progress(db: Session, row: PageImprove, due: bool, deps: Deps) -> tuple[str,
 
 
 def replaced(db: Session, row: PageImprove) -> bool:
-    """После нас заголовок, описание или текст записи меняли через «Править страницы»: числа уже не о нашей правке."""
+    """После нас заголовок, описание или текст записи меняли через «Править страницы» или саму статью убрали: числа уже
+    не о нашей правке."""
     ours = _edit(db, row)
     return ours is not None and db.scalar(select(SiteEdit.id).where(
         SiteEdit.site_id == ours.site_id, SiteEdit.post_id == ours.post_id,
-        SiteEdit.field.in_(("title", "excerpt", se.TEXT)), SiteEdit.applying_at > ours.applying_at,
+        SiteEdit.field.in_(("title", "excerpt", se.TEXT, *se.RETIRE)), SiteEdit.applying_at > ours.applying_at,
         SiteEdit.status.in_(("verified", "rolled_back", "unknown", *se.ACTIVE_STATES))).limit(1)) is not None
 
 
@@ -286,9 +287,9 @@ def give_back(db: Session, row: PageImprove, due: bool, deps: Deps) -> str:
 def touched(db: Session, site_id, since: datetime) -> set[str]:
     """Записи, которые меняли на сайте после since или меняют сейчас, и страницы, на которые поставили ссылку."""
     out: set[str] = set()
-    for url, link in db.execute(select(SiteEdit.post_url, SiteEdit.link).where(
+    for url, link in db.execute(select(SiteEdit.post_url, func.coalesce(SiteEdit.link, SiteEdit.retire)).where(
             SiteEdit.site_id == site_id, or_(SiteEdit.applying_at > since, SiteEdit.status.in_(se.ACTIVE_STATES)))):
-        out |= {page_id(url), *((page_id(link["url"]),) if link else ())}
+        out |= {page_id(url), *((page_id(link["url"]),) if link and link["url"] else ())}
     return out
 
 

@@ -275,7 +275,7 @@ const publishingView = (): PublishingState => ({
   limits: { site_per_day: 2, channel_per_day: 1 },
   channels: [{ channel: "site", counts: { published: 1, pending: 2 } }],
 });
-const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
+const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, can_retire: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 /** Демо: раздел «Статьи» нашли сами. */
 const WP_SECTIONS: Pick<WordPressAccess, "section" | "sections"> = {
@@ -317,7 +317,7 @@ const editView = (): SiteEditState => ({
   posts: DEMO_POSTS,
   edits: editItems,
   journal: editJournal,
-  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts, text: oldPosts },
+  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts, text: oldPosts, retire: oldPosts ? null : "permission_off", current: oldPosts },
 });
 const editLog = (edit_id: string | null, action: string, outcome = "ok") => {
   editJournal = [{ at: "2026-12-08T12:00:00Z", edit_id, actor: "client", action, outcome }, ...editJournal];
@@ -3786,6 +3786,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         post_url: DEMO_POSTS[0].url,
         field: input.field,
         link: null,
+        retire: null,
         before: input.field === "title" ? "Кухни" : "",
         after: input.value.trim(),
         basis: "manual",
@@ -4166,6 +4167,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         site_url: state.site.url.replace(/\/+$/, "") + path,
         username: user,
         can_reconcile: user.toLowerCase().includes("editor"),
+        can_retire: user.toLowerCase().includes("editor"),
         app_password_confirmed: true,
         reason: null,
         checked_at: new Date().toISOString(),
@@ -4186,6 +4188,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         site_url: state.site.url.replace(/\/+$/, "") + path,
         username: "echo-ai",
         can_reconcile: false,
+        can_retire: false,
         app_password_confirmed: true,
         reason: null,
         checked_at: new Date().toISOString(),

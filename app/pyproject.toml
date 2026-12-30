@@ -28,6 +28,7 @@ ignore = ["B007", "B008", "B017", "B905", "DTZ001", "DTZ007", "DTZ011", "PLE2502
 "tests/test_audit_*.py" = ["E501"]
 "tests/test_wp_text.py" = ["E501"]  # разметка записей WordPress (Issue #1590): длинные строки HTML
 "tests/test_site_edit_text.py" = ["E501"]
+"tests/test_site_retire.py" = ["E501"]
 # план оптимизации сайта клиента (Issue #364): длинные русские тексты пунктов и пояснений
 "echo_api/site_plan*.py" = ["E501"]
 "echo_api/site_links.py" = ["E501"]  # входящие ссылки сайта (Issue #971): длинные русские строки

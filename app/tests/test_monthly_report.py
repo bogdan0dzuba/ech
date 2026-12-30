@@ -1045,6 +1045,9 @@ def test_report_tells_disabled_measurement_from_a_month_without_one(web, db, gw,
         db.flush()
         assert not ai_results.running(db, cid), key
         db.rollback()
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")  # пакет не оплачен: служба такого клиента не спрашивает
+    assert not ai_results.running(db, cid)
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
     monkeypatch.setenv("ECHO_AI_PROBE_MODE", "off")
     assert not ai_results.running(db, cid)
     monkeypatch.setenv("ECHO_AI_PROBE_MODE", "live")

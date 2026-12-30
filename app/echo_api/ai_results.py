@@ -21,6 +21,7 @@ from echo_api import ai_panel_service as svc
 from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_runner as runner
 from echo_api import ai_probe_store as st
+from echo_api import work_access
 from echo_api.ai_panel import PanelError
 from echo_api.models import AiPanel, AiProbeAnswer, AiProbeRun
 
@@ -56,8 +57,10 @@ def _on(db: Session) -> bool:
 
 
 def running(db: Session, client_id) -> bool:
-    """Замер у клиента сейчас включен: разрешен на сервере и суперадмином, нейросети выбраны, вопросы утверждены."""
-    return _on(db) and bool(lim.chosen(db)[0]) and svc.approved(db, client_id) is not None
+    """Замер у клиента сейчас включен: разрешен на сервере и суперадмином, нейросети выбраны, вопросы утверждены,
+    работы по проекту разрешены (условия `ai_probe_runner.plan`)."""
+    return _on(db) and bool(lim.chosen(db)[0]) and svc.approved(db, client_id) is not None \
+        and work_access.allows(db, client_id, "probe")
 
 
 def _next_slot(db: Session, runs: list[AiProbeRun], today: date) -> str | None:

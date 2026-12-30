@@ -286,7 +286,7 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     pagedays= сколько дней подряд собрано, считая от последнего; pagedaysum= ok (визиты дней за окно 28 дней равны
     снимку), near (разница до 2 процентов: поздние поправки Метрики старше недели входят только в снимок), differ,
     nocmp (дни окна собраны не все). pagefound= сколько страниц люди находят в поиске в окне для выводов
-    (решение __PR__, визитов не меньше article_review.FOUND_VISITS): 0, 1-9, 10-99, 100+; - окна нет."""
+    (решение 2160, визитов не меньше article_review.FOUND_VISITS): 0, 1-9, 10-99, 100+; - окна нет."""
     out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-", "pagenp": "-", "pageoth": "-",
            "pageseg": "-", "pageblogby": "-", "pagerows": "-", "pvrows": "-", "pvblog": "-", "pvseg": "-",
            "pagedays": "-", "pagedaysum": "-", "pagefound": "-"}

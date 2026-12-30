@@ -5544,6 +5544,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           history_days: x.id === "c1" ? 90 : 88, articles: 0, published: 0, brief: x.id === "c1", site_off: false,
         })),
         progress: demoProgress(c.site_url !== null, c.stage === "analytics_connected"),
+        facts: c.id !== "c2" ? null : { enough: 14, need: 30, wait: null, asked_at: null, questions: ["Монтаж вентиляции: расскажите один случай из работы. С чем к вам пришли и что вы сделали?", "Чистка воздуховодов: какую гарантию вы даете и что она покрывает?", "Проектирование: о чем чаще всего спрашивают до покупки и что вы отвечаете?"] },
       };
     },
     async openClientLogin(clientId, email) {

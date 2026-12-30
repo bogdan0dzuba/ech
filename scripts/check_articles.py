@@ -1428,8 +1428,8 @@ def facts_module():
 
 @functools.cache
 def value_module():
-    """Источник ценности темы в начале asset (scripts/topic_value.py): одно правило у набора тем, автора и проверки."""
-    spec = importlib.util.spec_from_file_location("echo_topic_value", ROOT / "scripts" / "topic_value.py")
+    """Источник ценности темы в начале asset (app/echo_api/topic_value.py): одно правило у набора тем, автора, проверки и сервера."""
+    spec = importlib.util.spec_from_file_location("echo_topic_value", ROOT / "app" / "echo_api" / "topic_value.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

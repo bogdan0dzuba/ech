@@ -184,6 +184,7 @@ import {
   type AdminClient,
   type AdminClientCard,
   type AdminClientPlan,
+  type ClientFactsNeed,
   type ClientProgress,
   type ClientProgressState,
   type ClientProgressWho,
@@ -1413,11 +1414,21 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
     contacts: normalizeContacts(r.contacts),
     duplicates: (Array.isArray(r.duplicates) ? r.duplicates : []).map(normalizeClientDup),
     progress: normalizeClientProgress(r.progress),
+    facts: normalizeFactsNeed(r.facts),
   };
 }
 
 const PROGRESS_STATES: ClientProgressState[] = ["done", "blocked", "wait"];
 const PROGRESS_WHO: ClientProgressWho[] = ["client", "team", "system"];
+
+/** Фактов не хватит на оплаченные статьи. Хватает, нет поля или сбой расчета: null, строки в карточке нет. */
+function normalizeFactsNeed(raw: unknown): ClientFactsNeed | null {
+  if (!raw || typeof raw !== "object") return null;
+  const f = asObj(raw);
+  if (countOr0(f.need) === 0 || !Array.isArray(f.questions)) return null;
+  return { enough: countOr0(f.enough), need: countOr0(f.need), wait: f.wait === "finds" || f.wait === "site" ? f.wait : null,
+    questions: f.questions.filter((q): q is string => typeof q === "string"), asked_at: strOrNull(f.asked_at) };
+}
 
 /** Ход работы клиента. Нет поля (старый ответ) или сбой расчета: null, экран пишет «нет данных». */
 export function normalizeClientProgress(raw: unknown): ClientProgress | null {

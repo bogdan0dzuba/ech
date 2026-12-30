@@ -65,6 +65,7 @@ ASK = ("С каких исправлений вы бы начали и поче�
        "Можно ли проверить, советуют ли нас нейросети?", "Сколько это стоит и что нужно от нас?")
 CASE = (("1 → 32", "Страниц в поиске Яндекса", "07.10 и 02.12.2026, Яндекс Вебмастер"),  # те же числа, что в кейсе на сайте (site/lib/home.mjs)
         ("2 806 → 4 109", "Показов в Google за 28 дней", "Рост 46 %, 05.11-02.12.2026, Search Console"))
+OURS = ("План материалов", "Как мы поможем", "Следующий шаг")
 _registered = False
 
 
@@ -284,18 +285,55 @@ def _frame(host: str, day: str):
     return draw
 
 
+def document(title: str, host: str, day: str, sections: list, source: str, ours: tuple) -> bytes:
+    """Разделы (название, содержимое) с шапкой, номерами и подписью об источнике. ours: наши предложения, источника у них нет."""
+    story: list = []
+    for n, (name, body) in enumerate(sections, 1):
+        story += [*([PageBreak()] if n > 1 else []), Paragraph("%02d  /  %s" % (n, _t(name.upper())), LABEL), *body]
+        if name not in ours:
+            story += [Spacer(1, 10), Paragraph(_t(source), SMALL)]
+    out = io.BytesIO()
+    doc = BaseDocTemplate(out, pagesize=A4, title=title, author="Echo AI")
+    frame = Frame(MARGIN, FOOT + 5 * mm, WIDTH, A4[1] - BAND - FOOT - 14 * mm, leftPadding=0, rightPadding=0,
+                  topPadding=0, bottomPadding=0)
+    doc.addPageTemplates([PageTemplate(frames=[frame], onPage=_frame(host, day))])
+    doc.build(story, canvasmaker=_Numbered)
+    return out.getvalue()
+
+
 def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: dict | None, topics: list | None = None) -> bytes:
     """data, summary, pages: audit_checks.full, summary и pages с полным доступом. topics: пары (вопрос покупателя,
     материал), если их подготовил человек; без них раздела нет. Возвращает байты PDF."""
+    parts = [*sections(host, checked_at, data, summary, pages, topics), ("Следующий шаг", _next())]
+    return document("Диагностика сайта %s" % host, host, _day(checked_at), parts, source_line(checked_at), OURS)
+
+
+def _next() -> list:
+    return [
+        Paragraph("Обсудим, с чего начать именно вам?", H1),
+        Paragraph("Напишите тому, кто прислал вам этот отчет: вам покажут, как это работает, и ответят на вопросы.", LEAD),
+        _box([Paragraph("О чем удобно спросить", H2), *[Paragraph("%d. %s" % (n, _t(q)), BODY) for n, q in enumerate(ASK, 1)]]),
+        Spacer(1, 14), Paragraph("Сначала проверили на собственном сайте", H2),
+        Paragraph("lida-ai.ru, проект основателя Echo AI, запущен в октябре 2026 года. За два месяца там вышло 394 статьи. У клиента "
+                  "темп другой: не больше одной в день. Большинство статей в поиск Яндекса еще не попало.", BODY), Spacer(1, 10), _cards(CASE), Spacer(1, 4),
+        Paragraph("Сравнения с таким же сайтом без нашей работы не было, поэтому не утверждаем, что рост вызван ею. Мест, трафика "
+                  "и упоминаний не обещаем: они зависят не только от нас. Обещаем понятный процесс и честный замер.", SMALL)]
+
+
+def source_line(checked_at: str | None) -> str:
+    return "Источник: проверка сервером Echo AI, %s. Открыты только публичные страницы и служебные файлы сайта." % _day(checked_at)
+
+
+def sections(host: str, checked_at: str | None, data: dict, summary: dict, pages: dict | None, topics: list | None = None,
+             examples: int = MAX_URLS) -> list:
+    """Разделы (название, содержимое): из них же собран отчет посетителя (audit_visitor_pdf). examples: адресов на находку."""
     _fonts()
-    day = _day(checked_at)
     checks = data["checks"]
     issues = (pages or {}).get("issues") or []
     checked = (pages or {}).get("checked") or 0
     counts = summary.get("counts") or {}
     scores = summary.get("scores") or {}
-    source = "Источник: проверка сервером Echo AI, %s. Открыты только публичные страницы и служебные файлы сайта." % day
-    sections: list[tuple[str, list]] = []
+    out: list[tuple[str, list]] = []
 
     def score(key):
         value = (scores.get(key) or {}).get("value")
@@ -325,7 +363,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
     body.append(_box([Paragraph("Что предлагает Echo AI", H2), Paragraph(
         "Работать над тем, чтобы на вопросы ваших покупателей отвечали вы: в Яндексе и Google, в российских и мировых нейросетях. "
         "Как именно, показано в конце отчета.", BODY)]))
-    sections.append(("Главный вывод", body))
+    out.append(("Главный вывод", body))
 
     # 2 и 3. Проверки сайта и готовность к нейросетям
     def check_rows(group):
@@ -333,7 +371,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
                 for c in checks if c.get("group") == group]
 
     def to_fix(group):
-        out = []
+        boxes = []
         for c in sorted(checks, key=lambda c: RANK.get(c.get("severity") or "info", 3)):
             if c.get("group") == group and c["status"] == "problem":
                 block = [Paragraph(_t(c["summary"]), CARD_T)]
@@ -341,8 +379,8 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
                     block.append(Paragraph(_t(c["detail"]), CELL))
                 if c.get("fix"):
                     block += [Spacer(1, 3), Paragraph("<b>Что сделать:</b> %s" % _t(c["fix"]), CELL)]
-                out += [Spacer(1, 9), _box(block)]
-        return out
+                boxes += [Spacer(1, 9), _box(block)]
+        return boxes
 
     def title(group, bad, unknown, minor, good, blind):
         found = {c.get("severity") for c in checks if c.get("group") == group and c["status"] == "problem"}
@@ -351,7 +389,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
         return unknown if blind else minor if found else good
 
     blind_site = any(c["id"] in KEY_CHECKS and c["status"] == "no_data" for c in checks)
-    sections.append(("Сайт в поиске", [
+    out.append(("Сайт в поиске", [
         Paragraph(title("site", "Поиску мешают настройки сайта", "Проверить удалось не все настройки",
                         "Настройки сайта можно улучшить", "Настройки сайта поиску не мешают", blind_site), H1),
         Paragraph("Может ли робот открыть сайт, прочитать его и найти все страницы.", LEAD),
@@ -360,7 +398,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
     if geo:
         unrated = (scores.get("geo") or {}).get("value") is None  # данных мало для оценки
         blind_geo = unrated or any(c["id"] in KEY_GEO and c["status"] == "no_data" for c in checks)
-        sections.append(("Нейросети", [
+        out.append(("Нейросети", [
             Paragraph(title("geo", "Нейросетям трудно прочитать сайт", "Проверить готовность к нейросетям не удалось" if unrated else "Готовность к нейросетям проверена не полностью",
                             "Нейросети читают сайт, есть что улучшить", "Нейросети могут прочитать сайт", blind_geo), H1),
             Paragraph("Нейросети с поиском отвечают по страницам, которые смогли открыть и понять. Проверяем это условие.", LEAD),
@@ -384,8 +422,8 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
             block.append(Paragraph(note, CELL))
             urls = i.get("pages") or []
             if urls:
-                more = " и еще %d" % (i["count"] - MAX_URLS) if i["count"] > MAX_URLS else ""
-                block.append(Paragraph("Например: %s%s" % ("; ".join(_t(u if len(u) <= MAX_URL else u[:MAX_URL] + "…") for u in map(unquote, urls[:MAX_URLS])), more), SMALL))
+                more = " и еще %d" % (i["count"] - examples) if i["count"] > examples else ""
+                block.append(Paragraph("Например: %s%s" % ("; ".join(_t(u if len(u) <= MAX_URL else u[:MAX_URL] + "…") for u in map(unquote, urls[:examples])), more), SMALL))
             rows += [KeepTogether([*block, Spacer(1, 12)])]
         partial = bool((pages or {}).get("partial"))
         lead = "Проверили %d %s%s." % (
@@ -394,48 +432,25 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
             lead += " Полоса показывает, на какой доле страниц есть проблема."
         if partial:
             lead += " Обход остановлен раньше конца: остальные страницы не проверялись."
-        sections.append(("Страницы сайта", [
+        out.append(("Страницы сайта", [
             Paragraph("Что поправить на страницах" if any(not audit_pages.is_notice(i) for i in issues) else "Страницы проверены не полностью" if partial
                       else "На проверенных страницах замечаний нет", H1),
             Paragraph(_t(lead), LEAD), *rows]))
 
     # 5. Материалы, если их подготовил человек
     if topics:
-        sections.append(("План материалов", [
+        out.append(("План материалов", [
             Paragraph("Какие материалы мы предлагаем подготовить", H1),
             Paragraph("Каждый материал отвечает на вопрос, который покупатель задает до покупки. Темы предварительные: перед "
                       "работой проверим спрос и то, что уже есть на сайте.", LEAD),
             _table(("Что хочет узнать клиент", "Что подготовит Echo AI"),
                    [[Paragraph(_t(q), CELL), Paragraph(_t(a), CELL)] for q, a in topics], (0.42, 0.58))]))
 
-    # 6 и 7. Предложение и приглашение к разговору: только то, что обещают сайт и оферта
-    sections.append(("Как мы поможем", [
+    # 6. Предложение: только то, что обещают сайт и оферта
+    out.append(("Как мы поможем", [
         Paragraph("Как мы поможем, шаг за шагом", H1),
         Paragraph("Ведем продвижение под ключ. От вас нужны доступы и ответы о ваших услугах и ценах.", LEAD),
         _three(WHERE), Spacer(1, 12),
         _table(("Шаг", "Что делаем и что вы получаете"),
                [[Paragraph("%d. %s" % (n, _t(a)), CELL_B), Paragraph(_t(b), CELL)] for n, (a, b) in enumerate(STEPS, 1)], (0.27, 0.73))]))
-    sections.append(("Следующий шаг", [
-        Paragraph("Обсудим, с чего начать именно вам?", H1),
-        Paragraph("Напишите тому, кто прислал вам этот отчет: вам покажут, как это работает, и ответят на вопросы.", LEAD),
-        _box([Paragraph("О чем удобно спросить", H2), *[Paragraph("%d. %s" % (n, _t(q)), BODY) for n, q in enumerate(ASK, 1)]]),
-        Spacer(1, 14), Paragraph("Сначала проверили на собственном сайте", H2),
-        Paragraph("lida-ai.ru, проект основателя Echo AI, запущен в октябре 2026 года. За два месяца там вышло 394 статьи. У клиента "
-                  "темп другой: не больше одной в день. Большинство статей в поиск Яндекса еще не попало.", BODY), Spacer(1, 10), _cards(CASE), Spacer(1, 4),
-        Paragraph("Сравнения с таким же сайтом без нашей работы не было, поэтому не утверждаем, что рост вызван ею. Мест, трафика "
-                  "и упоминаний не обещаем: они зависят не только от нас. Обещаем понятный процесс и честный замер.", SMALL)]))
-
-    story: list = []
-    for n, (name, body) in enumerate(sections, 1):
-        if n > 1:
-            story.append(PageBreak())
-        story += [Paragraph("%02d  /  %s" % (n, _t(name.upper())), LABEL), *body]
-        if name not in ("План материалов", "Как мы поможем", "Следующий шаг"):  # это наши предложения, а не данные проверки
-            story += [Spacer(1, 10), Paragraph(_t(source), SMALL)]
-    out = io.BytesIO()
-    doc = BaseDocTemplate(out, pagesize=A4, title="Диагностика сайта %s" % host, author="Echo AI")
-    frame = Frame(MARGIN, FOOT + 5 * mm, WIDTH, A4[1] - BAND - FOOT - 14 * mm, leftPadding=0, rightPadding=0,
-                  topPadding=0, bottomPadding=0)
-    doc.addPageTemplates([PageTemplate(frames=[frame], onPage=_frame(host, day))])
-    doc.build(story, canvasmaker=_Numbered)
-    return out.getvalue()
+    return out

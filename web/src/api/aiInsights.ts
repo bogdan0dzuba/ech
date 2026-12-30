@@ -2,6 +2,7 @@
  * Где появиться, чтобы нейросети назвали клиента (Issue #2063): на какие сайты ссылаются ответы и где названы конкуренты,
  * а клиента нет. Сервер: app/echo_api/ai_insights.py, `sources` и `gaps` последнего замера. Замера нет это «нет данных».
  * Услуги клиента, их страницы и цены (Issue #2065) от замера не зависят: app/echo_api/service_pages.py.
+ * Там же признак, что сайт не открывается из-за границы (Issue #2064): app/echo_api/foreign_access.py.
  */
 import { ApiRequestError } from "./types";
 
@@ -38,9 +39,20 @@ export interface ServicePages {
   prices_on: string | null;
 }
 
+/** Главная не открывается у Google с такого-то дня. Подозрение, что сайт закрыт для зарубежных адресов (Issue #2064). */
+export interface Abroad {
+  since: string;
+  /** В скольких днях замера с тех пор. */
+  days: number;
+  /** Когда после этого сайт открыл наш робот. null: еще не открывали. */
+  opened_on: string | null;
+}
+
 export interface AiPlaces {
   /** null: сервер не ответил, остальной экран от этого не зависит. */
   services: ServicePages | null;
+  /** null: признаков нет или проверить не по чему. */
+  abroad: Abroad | null;
   /** Вопросы клиента утверждены; нет: спрашивать нейросети было не о чем. */
   approved: boolean;
   /** Последний замер каждой нейросети по нынешним вопросам. Пусто: полных ответов на них нет, прежние замеры могли быть. */
@@ -100,10 +112,17 @@ function servicePages(raw: unknown): ServicePages {
   };
 }
 
+function abroadOf(raw: unknown): Abroad | null {
+  if (raw === null || raw === undefined) return null;
+  const a = obj(raw);
+  return { since: text(a.since), days: count(a.days), opened_on: typeof a.opened_on === "string" ? a.opened_on : null };
+}
+
 export function normalizeAiPlaces(sources: unknown, gaps: unknown, services: unknown): AiPlaces {
   const s = obj(sources), g = obj(gaps);
   return {
     services: services === null ? null : servicePages(services),
+    abroad: services === null ? null : abroadOf(obj(services).abroad),
     approved: s.panel_version !== null,
     asked: objs(s.runs).map((r) => ({ system: text(r.system), kind: kind(r.kind), measured_on: text(r.measured_on) })),
     answers: count(s.ok_answers),

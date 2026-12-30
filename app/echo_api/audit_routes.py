@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from echo_api import audit_pdf, audit_service
+from echo_api import audit_pdf, audit_publications, audit_service
 from echo_api.audit_service import AuditError, Prober
 from echo_api.config import get_settings
 from echo_api.database import get_db
@@ -137,7 +137,8 @@ def pdf(key: str, request: Request, db: Session = Depends(get_db), scope: audit_
     data = audit_service.audit_checks.full(row.result) if unlocked else audit_service.audit_checks.preview(row.result)
     ac = audit_service.audit_checks
     content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at), row.site_status, data,
-                               unlocked, summary=ac.summary(row.result, unlocked), pages=ac.pages(row.result, unlocked))
+                               unlocked, summary=ac.summary(row.result, unlocked), pages=ac.pages(row.result, unlocked),
+                               activity=audit_publications.seen(row.result, row.site_status))
     name = "echo-ai-audit-%s.pdf" % row.host
     return Response(content, media_type="application/pdf",
                     headers={**HEADERS, "Content-Disposition": 'attachment; filename="%s"' % name})

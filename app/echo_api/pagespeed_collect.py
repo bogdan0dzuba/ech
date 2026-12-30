@@ -20,6 +20,7 @@ https://github.com/every-app/open-seo/blob/90ec204eea64ac7ee6347f01ddd50f3c8edbd
   данные из loadingExperience ответа (отдельный API CrUX не вызывается; нет полевых данных = NULL, «нет данных») и
   провалившиеся аудиты Lighthouse с важностью critical, warning или info (lighthouse_audits). Сырой ответ не хранится.
   Замер с ошибкой пишется строкой status=error с кодом из site_health.ERROR_CODES, числа в ноль не превращаются.
+  Страница не открылась у самого Google: код UNREACHABLE.
 
 Правила (решение 78, AGENTS.md «Честность»):
 - один прогон клиента и источника за раз: pg_try_advisory_lock на пару клиент и источник; занятая пара пропускается
@@ -116,6 +117,10 @@ LH_CODES = frozenset({"NO_FCP", "NO_LCP", "NOT_HTML", "PAGE_HUNG", "DNS_FAILURE"
                       "ERRORED_DOCUMENT_REQUEST", "INSECURE_DOCUMENT_REQUEST", "CHROME_INTERSTITIAL_ERROR",
                       "PROTOCOL_TIMEOUT", "NO_NAVSTART", "NO_SPEEDLINE_FRAMES", "TARGET_CRASHED"})
 _LH_CODE = re.compile(r"[A-Z]+(?:_[A-Z]+)+")
+# страница не открылась у Google: соединение не вышло или сайт ответил отказом. В строке замера это отдельный код, чтобы
+# заметить сайт, закрытый для зарубежных адресов (foreign_access); в site_metric идет прежний bad_response
+UNREACHABLE = "page_unreachable"
+_UNREACHABLE = frozenset({"lh_failed_document_request", "lh_errored_document_request"})
 
 
 class PsiError(RuntimeError):
@@ -352,7 +357,8 @@ class PsiApi:
         if status != 200:
             raw = raw[:64 * 1024]
             code = error_code(status, raw)
-            raise PsiError(code, status, _http_detail(raw) if code == "bad_response" else None)
+            detail = _http_detail(raw)
+            raise PsiError(code, status, detail if code == "bad_response" or detail in _UNREACHABLE else None)
         if len(raw) > MAX_BODY:
             raise PsiError("bad_response", status, "too_big")
         try:
@@ -566,8 +572,9 @@ def collect_one(factory, client_id, api, budget: Budget | None = None, force: bo
                 try:
                     fields = parse(api.run(url, strategy))
                 except PsiError as e:
+                    code = UNREACHABLE if e.detail in _UNREACHABLE else e.code if e.code in sh.ERROR_CODES else "error"
                     with factory() as db:
-                        _store(db, client_id, url, strategy, at, None, e.code if e.code in sh.ERROR_CODES else "error")
+                        _store(db, client_id, url, strategy, at, None, code)
                     counts["measure_error"] += 1
                     counts["error_" + (e.code if e.code in sh.ERROR_CODES else "error")] += 1
                     if e.detail:

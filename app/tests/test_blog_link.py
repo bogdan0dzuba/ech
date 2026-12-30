@@ -8,7 +8,7 @@ from test_page_check import HTML, WALL, Site_, fail, go, linked, reply
 from test_publisher import new_article
 
 from echo_api import blog_link, client_asks, page_check
-from echo_api.collect_budget import Budget
+from echo_api.collect_budget import Budget, ClientTimeout
 from echo_api.models import Client, ClientBlog, PageCheck, Publication, Site, now
 from echo_api.publishing.publisher import blog_target, fit_target
 
@@ -50,6 +50,10 @@ def asks(db, cid, at=None):
     return [a for a in client_asks.found(db, [cid], at)[cid] if a.code == "blog_link"]
 
 
+LINK = '<a href="/uslugi/">x</a>'
+MENU_PAGE = HTML.replace("</body>", LINK + "</body>") % ""
+
+
 # ---------- четыре случая задачи ----------
 
 def test_missing_link_is_asked_and_the_ask_goes_away_when_it_appears(db, cid):
@@ -71,6 +75,8 @@ def test_missing_link_is_asked_and_the_ask_goes_away_when_it_appears(db, cid):
     reply(HTML.replace("</body>", '<a href="/a/">x</a><button data-to="https://%s/">Блог</button></body>' % BLOG) % ""),
     reply(HTML.replace("</body>", '<a href="/a/">x</a><script>go("//%s")</script></body>' % BLOG.upper()) % ""),
     reply("X", content_type="application/pdf"),
+    reply(MENU_PAGE, status=404), reply(MENU_PAGE, status=202), reply(WALL.replace("</body>", LINK + "</body>") + LINK),
+    reply('<html><body><div id="root"></div><noscript>%s</noscript><script src="/app.js"></script></body></html>' % LINK),
 ])
 def test_doubt_is_unknown_and_asks_nothing(db, cid, home):
     go(web_site(linked(*MENU)))
@@ -111,8 +117,9 @@ def test_cyrillic_name_is_found_in_both_writings():
         page = linked(*MENU, href)
         page.url = home
         assert blog_link.judge(page, host, "xn--80atjc.xn--p1ai")[0] is want, href
-    page = reply(HTML.replace("</body>", '<a href="/a/">x</a><b>blog.окна.рф</b></body>') % "", url=home)
-    assert blog_link.judge(page, host, "xn--80atjc.xn--p1ai")[0] is None
+    for name in ("blog.окна.рф", host):
+        page = reply(HTML.replace("</body>", '<a href="/a/">x</a><b>%s</b></body>' % name) % "", url=home)
+        assert blog_link.judge(page, host, "xn--80atjc.xn--p1ai")[0] is None
 
 
 def test_base_of_the_page_is_used():
@@ -124,11 +131,40 @@ def test_base_of_the_page_is_used():
 @pytest.mark.parametrize(("section", "want"), [
     (fail("foreign_host"), None),  # /blog/ переадресует на другой сайт: скорее всего, на блог
     (fail("timeout"), None), (linked("https://%s/" % BLOG), None),
-    (linked("/uslugi/"), False), (reply(status=404), False)])
+    (reply(status=403), None), (reply(status=503), None), (reply(status=429), None), (reply(status=401), None),
+    (linked("/uslugi/"), False), (reply(status=404), False), (reply(status=410), False)])
 def test_own_blog_section_may_lead_to_the_blog(db, cid, section, want):
     site = web_site(linked(*MENU, "/blog/statya-1/", "/blog/"), **{"/blog/": section})
     go(site)
     assert state(db, cid) == (BLOG, want) and "https://%s/blog/" % SITE in site.asked
+
+
+@pytest.mark.parametrize(("href", "want"), [
+    ("https://clck.example/abc", (None, [])), ("/go/?id=5", (None, [])), ("javascript:go()", (None, [])),
+    ("/company/blog/", (False, ["https://%s/company/blog/" % SITE])), ("#blog", (False, []))])
+def test_menu_item_named_blog_with_another_address(href, want):
+    page = reply(MENU_PAGE.replace("</body>", '<a href="%s"> <b>Блог</b> </a></body>' % href), url="https://%s/" % SITE)
+    assert blog_link.judge(page, BLOG, SITE) == want
+
+
+def test_limit_of_a_section_stops_the_reading(db, cid):
+    site = web_site(linked(*MENU, "/blog/"), **{"/blog/": reply(status=429)})
+    go(site)
+    assert site.pages()[-1] == "https://%s/blog/" % SITE and db.get(PageCheck, cid).run_error == "limited"
+
+
+def test_time_that_ends_on_a_section_does_not_break_the_run():
+    class Clock(Budget):
+        left_ = 4  # robots.txt, карта, robots.txt и главная
+
+        def check(self):
+            self.left_ -= 1
+            if self.left_ < 0:
+                raise ClientTimeout()
+
+    site = web_site(linked(*MENU, "/blog/"))
+    seen = page_check.look("https://" + SITE, [], None, Clock(60, None), fetch=site, sleep=lambda s: None, blog=BLOG)
+    assert seen.error == "timeout" and seen.linked is None and seen.pages == {"https://%s/" % SITE: "fine"}
 
 
 def test_section_closed_by_robots_is_not_read(db, cid):
@@ -227,6 +263,7 @@ def test_steps_follow_the_engine_and_name_the_blog(db, cid):
         assert "https://" + BLOG in text and len(text) < 1500
     assert any("Опубликуйте" in s or "опубликуйте" in s for s in said["tilda"].steps) and said["tilda"].forward is None
     assert any("Режим правки" in s for s in said["bitrix"].steps) and SITE in said["bitrix"].forward
+    assert said["other"].steps != said["bitrix"].steps
     assert said["other"] == said["unknown"] == said["static"] and "nofollow" in said["other"].forward
 
 
@@ -257,3 +294,26 @@ def test_stopped_client_is_not_asked(db, cid):
     db.execute(update(Client).where(Client.id == cid).values(status="suspended"))
     db.commit()
     assert asks(db, cid) == []
+
+
+def test_list_reads_the_tables_once_for_all_clients(db, cid):
+    from sqlalchemy import event
+
+    def count(ids):
+        seen = []
+        listen = lambda *a: seen.append(1)  # noqa: E731
+        event.listen(db.get_bind(), "before_cursor_execute", listen)
+        try:
+            assert all([a.code for a in v] == ["blog_link"] for v in client_asks.found(db, ids).values())
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", listen)
+        return len(seen)
+
+    ids = [cid] + [client(db, "k%d" % n, "k%d.example" % n, "blog.k%d.example" % n) for n in range(4)]
+    for one, name in zip(ids, [SITE] + ["k%d.example" % n for n in range(4)]):
+        db.add(PageCheck(client_id=one, subject=name, run_at=now(), checked=1, bad=[], blog_host="blog." + name,
+                         blog_linked=False))
+    db.commit()
+    db.expire_all()
+    first = count(ids[:1])
+    assert count(ids) - first <= 2 * 4  # на клиента: открывалась ли страница и подключена ли Тильда

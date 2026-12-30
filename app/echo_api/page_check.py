@@ -308,7 +308,8 @@ def _dead_links(reader, net: _Net, listed: dict, bad: list[dict], pages: dict, l
 
 
 def _linked(reader, net: _Net, answer, blog: str, host: str) -> bool | None:
-    """Ведет ли главная на блог. Ссылки нет, а у сайта есть свой раздел «Блог»: смотрим, не уводит ли он на блог."""
+    """Ведет ли главная на блог. Ссылки нет, а у сайта есть свой раздел «Блог»: смотрим, не уводит ли он на блог.
+    Раздел не ответил, отказал или уводит на другой сайт: не знаем."""
     linked, sections = blog_link.judge(answer, blog, host)
     for url in sections:
         if not reader.rules.allowed(ac._target(url)):
@@ -316,10 +317,12 @@ def _linked(reader, net: _Net, answer, blog: str, host: str) -> bool | None:
         reader.sleep(reader.pause)
         try:
             section = net.page(url, ac.PAGE_LIMIT)
-        except site_probe.ProbeError:  # увел на другой сайт или не ответил
+        except (site_probe.ProbeError, ClientTimeout):  # время вышло: проход дальше остановится сам
             return None
-        if section.status == 200 and blog_link.judge(section, blog, host)[0] is not False:
-            return None  # на блог ведет сам раздел
+        if section.status == 429:
+            reader.stop = "limited"
+        if section.status not in (404, 410) and blog_link.judge(section, blog, host)[0] is not False:
+            return None
     return linked
 
 

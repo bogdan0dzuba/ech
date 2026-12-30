@@ -22,6 +22,7 @@ from echo_api import (
     access_site,
     audit_pdf,
     blog_link,
+    client_rows,
     domain_names,
     facts_need,
     search_problems,
@@ -35,12 +36,14 @@ from echo_api.models import (
     ClientBlog,
     NotifyChat,
     PageCheck,
+    RepoAccess,
     SearchProblem,
     Site,
     SitePlan,
     SiteProbe,
     WmSnapshot,
     WmSync,
+    WpCredential,
     now,
 )
 from echo_api.yandex_api import host_of
@@ -253,8 +256,9 @@ def _no_blog_link(db: Session, sites: dict, at: datetime) -> dict:
     """{клиент: имя блога}, на который главная не ведет: свежая проверка нынешнего сайта и нынешнего блога."""
     rows = db.execute(select(PageCheck.client_id, PageCheck.subject, PageCheck.blog_host).where(
         PageCheck.client_id.in_(list(sites)), PageCheck.blog_linked.is_(False), PageCheck.run_at >= at - FRESH)).all()
-    return {cid: host for cid, subject, host in rows
-            if subject == host_of(sites[cid].url) and blog_link.open_host(db, cid) == host}
+    hosts = {cid: host for cid, subject, host in rows if subject == host_of(sites[cid].url)}
+    with client_rows.reading(db, hosts, Site, WpCredential, RepoAccess, ClientBlog):
+        return {cid: host for cid, host in hosts.items() if blog_link.open_host(db, cid) == host}
 
 
 def _sent(db: Session, ids: list, moment: datetime) -> dict:

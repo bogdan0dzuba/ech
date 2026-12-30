@@ -604,10 +604,10 @@ class GitHub:
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.load(r)
 
-    def pages(self, path: str, limit: int = 10) -> list:
+    def pages(self, path: str, limit: int = 10, first: int = 1) -> list:
         out: list = []
         sep = "&" if "?" in path else "?"
-        for page in range(1, limit + 1):
+        for page in range(first, first + limit):
             chunk = self.get(f"{path}{sep}per_page=100&page={page}")
             out.extend(chunk)
             if len(chunk) < 100:
@@ -636,11 +636,16 @@ def git_is_ancestor(a: str, b: str) -> bool | None:
     return None  # коммита нет в локальной истории
 
 
+PULLS = "pulls?state=all&sort=created&direction=desc"
+LISTED_PAGES = 10  # столько страниц по 100 PR читается всегда; дальше только поиск PR из items.json
+MAX_PULL_PAGES = 100
+
+
 def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -> dict:
     snap: dict = {"generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
     snap["main_sha"] = gh.get("branches/main")["commit"]["sha"]
     item_ids = {it["id"] for it in all_items(data)}
-    pulls = gh.pages("pulls?state=all&sort=created&direction=desc")
+    pulls = gh.pages(PULLS, limit=LISTED_PAGES)
     prs: dict = {}
     marked: dict[str, list[int]] = {}
     own_repo = gh.repo.lower()
@@ -663,13 +668,23 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
             for iid in re.split(r"\s*,\s*", m.group(1).strip()):
                 if iid in item_ids and p["number"] not in marked.setdefault(iid, []):
                     marked[iid].append(p["number"])
-    # явно указанные в items.json PR, не попавшие в постраничный список, запрашиваются по номеру
+    # Явно указанные в items.json PR, не попавшие в список, ищутся на его следующих страницах: по 100 за запрос, а не по
+    # одному (30.12.2026: 261 запрос на каждую сводку). Чего нет и там, запрашивается по номеру.
+    want = {n for it in all_items(data) for n in it.get("prs", []) if str(n) not in prs}
+    older: dict = {}
+    page = LISTED_PAGES
+    while len(pulls) >= LISTED_PAGES * 100 and want - set(older) and page < MAX_PULL_PAGES:
+        page += 1
+        chunk = gh.pages(PULLS, limit=1, first=page)
+        older.update({p["number"]: p for p in chunk})
+        if len(chunk) < 100:
+            break
     for it in all_items(data):
         for n in it.get("prs", []):
             if str(n) in prs:
                 continue
             try:
-                p = gh.get(f"pulls/{n}")
+                p = older.get(n) or gh.get(f"pulls/{n}")
             except urllib.error.HTTPError:
                 continue  # нет такого PR: derive понизит пункт и покажет предупреждение
             base = ((p.get("base") or {}).get("ref") or "")
@@ -800,18 +815,33 @@ def unmapped_merges(data: dict, gh: GitHub, prs: dict, marked: dict) -> list[dic
         # PR из форка тоже показывается: его разметку «Карта:» не принимаем, а код в main он меняет
         if p["state"] != "merged" or int(n) in linked or not p.get("merged_at") or p["merged_at"] <= since:
             continue
-        try:
-            files = gh.pages(f"pulls/{n}/files", limit=30)  # предел API 3000 файлов
-        except urllib.error.HTTPError:
-            out.append({"number": int(n), "merged_at": p["merged_at"], "areas": ["нет данных"]})
-            continue
-        code = [f.get("filename", "") for f in files if not _is_doc(f.get("filename", ""))]
+        names = git_changed_files(p.get("merge_sha"))
+        if names is None:
+            try:
+                names = [f.get("filename", "") for f in gh.pages(f"pulls/{n}/files", limit=30)]  # предел API 3000 файлов
+            except urllib.error.HTTPError:
+                out.append({"number": int(n), "merged_at": p["merged_at"], "areas": ["нет данных"]})
+                continue
+        code = [f for f in names if not _is_doc(f)]
         if code:
             areas = sorted({c.split("/")[0] + ("/" if "/" in c else "") for c in code})
             out.append({"number": int(n), "merged_at": p["merged_at"], "areas": areas})
     out.sort(key=lambda x: x["number"])
     # неизвестная дата не скрывает найденное по остальным, но и не выдается за «нет»
     return out + [{"unknown_sha": sha} for sha in unknown]
+
+
+def git_changed_files(sha: str | None) -> list[str] | None:
+    """Файлы, которые влитый PR изменил в main (против первого родителя; у переименованного новое имя, как в API).
+    None: коммита или его родителя нет в локальной истории."""
+    if not sha or not HEX40.match(sha):
+        return None
+    try:
+        r = subprocess.run(["git", "diff", "--name-only", "-z", "-M", f"{sha}^1", sha, "--"], capture_output=True, text=True,
+                           timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return [f for f in r.stdout.split("\0") if f] if r.returncode == 0 else None
 
 
 def git_commit_time(sha: str) -> int | None:
@@ -900,7 +930,10 @@ def main(argv: list[str] | None = None) -> int:
             snap = json.load(f)
     else:
         token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-        snap = collect(data, GitHub(args.repo, token), args.deployed_sha, args.health_url)
+        gh = GitHub(args.repo, token)
+        snap = collect(data, gh, args.deployed_sha, args.health_url)
+        # запас запросов у всех workflow репозитория общий: 30.12.2026 сводка съела его, и ворота приемки с выкатом встали
+        print(f"Запросов к GitHub: {gh.calls}", file=sys.stderr)
     if args.save_snapshot:
         with open(args.save_snapshot, "w", encoding="utf-8") as f:
             json.dump(snap, f, ensure_ascii=False, indent=1, sort_keys=True)

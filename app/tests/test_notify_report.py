@@ -147,6 +147,10 @@ def test_rebuild_refreshes_only_the_text_that_still_waits(db, full):
     db.execute(text("UPDATE notify_report_message SET status = 'sent' WHERE chat_id = :c"), {"c": gone.id})
     db.execute(text("UPDATE site_metric_history SET data = jsonb_set(data, '{impressions}', '300') "
                     "WHERE source = 'search' AND day = '2026-12-27'"))
+    other = make_client(db, 7)  # чужой проект и месячный отчет с той же датой тоже ждут отправки
+    for client, chat, period in ((other, tick(db, other, 1003), "week"), (full, waits, "month")):
+        db.add(NotifyReportMessage(client_id=client, chat_id=chat.id, period=period, week_start=W0, text="чужое",
+                                   text_sha256="0" * 64, expires_at=NOW + timedelta(hours=48)))
     db.commit()
     old = {m.id: (m.text, m.rich, m.text_sha256) for m in rows(db)}
     wr.rebuild(session_factory(), client_row(db, full).slug, W0, "проба", today=date(2026, 12, 30))

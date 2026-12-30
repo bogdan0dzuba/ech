@@ -1838,6 +1838,7 @@ export function normalizeWordPress(raw: unknown): WordPressAccess {
     site_url: strOrNull(r.site_url),
     username: strOrNull(r.username),
     can_reconcile: r.can_reconcile === true,
+    can_retire: r.can_retire === true,
     app_password_confirmed: r.app_password_confirmed === true,
     reason: strOrNull(r.reason),
     checked_at: strOrNull(r.checked_at),
@@ -3320,18 +3321,23 @@ export function normalizeAiAnswers(raw: unknown): AiQuestionAnswers {
 
 const SITE_EDIT_STATUSES: SiteEditStatus[] = ["proposed", "applying", "verified", "failed", "unknown", "stale", "rolling_back", "rolled_back", "rejected", "expired"];
 
+const EDIT_FIELDS: SiteEditField[] = ["title", "excerpt", "link", "text", "merge", "trash"];
+const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
 /** Одна правка. Неизвестное состояние читается как «unknown» (нужна проверка), кнопки без явного true выключены. */
 export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
   const o = asObj(raw);
   const link = o.link && typeof o.link === "object" ? asObj(o.link) : null;
+  const retire = o.retire && typeof o.retire === "object" ? asObj(o.retire) : null;
   return {
     id: str(o.id),
     publication_id: str(o.publication_id),
     old: o.old === true,
     auto: o.auto === true,
     post_url: str(o.post_url),
-    field: o.field === "excerpt" || o.field === "link" || o.field === "text" ? (o.field as SiteEditField) : "title",
+    field: EDIT_FIELDS.includes(o.field as SiteEditField) ? (o.field as SiteEditField) : "title",
     link: link && { url: str(link.url), title: str(link.title), words: str(link.words), before: str(link.before), after: str(link.after), line: link.line === true },
+    retire: retire && { url: str(retire.url), title: str(retire.title), words: count(retire.words), headings: texts(retire.headings), linked: numOrNull(retire.linked), visits: numOrNull(retire.visits) },
     before: str(o.before),
     after: str(o.after),
     basis: str(o.basis),
@@ -3378,7 +3384,7 @@ export function normalizeSiteEdit(raw: unknown): SiteEditState {
     available: r.available === true,
     reason: strOrNull(r.reason),
     enabled: r.enabled === true,
-    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true, text: old.text === true },
+    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true, text: old.text === true, retire: old.retire === null ? null : str(old.retire) || "retire_tick", current: old.current === true },
     site_url: strOrNull(r.site_url),
     note: str(r.note),
     limits: { per_day: count(lim.per_day), used_today: count(lim.used_today), title_max: count(lim.title_max), excerpt_max: count(lim.excerpt_max) },
@@ -4741,8 +4747,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return {
         getOldPosts: async () => normalizeSiteEdit(await must<unknown>("GET", base)),
         proposeOldPost: async (input) => normalizeSiteEdit(await must<unknown>("POST", `${base}/proposals`, input)),
-        actOldPost: async (item, kind) =>
-          normalizeSiteEdit(await must<unknown>("POST", `${base}/${encodeURIComponent(item.id)}/${kind}`, kind === "approve" ? { before_sha: item.before_sha } : undefined)),
+        actOldPost: async (item, kind, confirm) =>
+          normalizeSiteEdit(await must<unknown>("POST", `${base}/${encodeURIComponent(item.id)}/${kind}`, kind === "approve" ? { before_sha: item.before_sha, ...(confirm ? { confirm } : {}) } : undefined)),
         readOldPost: async (url) => normalizeOldText(await must<unknown>("POST", `${base}/text`, { url })),
         oldPostText: async (id) => normalizeOldTextPair(await must<unknown>("GET", `${base}/${encodeURIComponent(id)}/text`)),
       };

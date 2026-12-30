@@ -112,6 +112,8 @@ def test_group_of_nine_is_not_a_group_in_any_month():
     """Девять статей без признака, а не с ним: тоже мало. Месяц, где темы ни у одной статьи не нашли, не мешает."""
     rows = [article(1, 4, "Цены на окна")] * 10 + [article(1, 0)] * 9
     assert at.compare(rows) is None
+    slow, quick = [article(1, 0, "Цены на окна")] * 20, [article(1, 4)] * 10
+    assert at.compare(slow + quick) == {"more": [], "less": ["price"]} and at.compare(slow + quick[1:]) is None
     told = [article(1, 4, intent="сравнение")] * 10 + [article(1, 0, intent="обучение")] * 10
     assert at.compare(told + [article(2, 0)] * 5) == {"more": ["compare"], "less": ["learn"]}
 

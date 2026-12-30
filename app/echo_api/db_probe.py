@@ -53,7 +53,11 @@ class DbProbe:
                 done = self._done = threading.Event()
                 self._started = now
                 # daemon: зависшая проверка не держит остановку службы
-                threading.Thread(target=self._run, args=(done,), name="db-probe", daemon=True).start()
+                try:
+                    threading.Thread(target=self._run, args=(done,), name="db-probe", daemon=True).start()
+                except RuntimeError:  # нет ресурсов на поток: ответ «down», а не вечная проверка
+                    self._state, self._ended = "down", now
+                    done.set()
             left = self._started + WAIT - now
         return self._state if done.wait(max(0.0, left)) else "down"
 

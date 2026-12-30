@@ -830,7 +830,7 @@ GA4 дополнительный: доступ к нему просится вм
   Все три пусты: человек не решал, действует отметка в плагине;
   `none` в old_version: то же после смены доступа;
   версии нет, а old_at есть: человек выключил (решение [1639](decisions/1639.md)).
-  `site_edit`: одна правка заголовка, краткого описания или (только у старой записи) внутренней ссылки в тексте либо всего текста записи WordPress, опубликованной нами или старой (у старой publication_id пуст): client_id и site_id (составной ключ на `site(id, client_id)`), publication_id, post_id, post_url, field (title, excerpt, link, text), link (только у ссылки: url, title, style, at, words, before, after и хеши текста записи до и после;
+  `site_edit`: одна правка заголовка, краткого описания или (только у старой записи) внутренней ссылки в тексте либо всего текста записи WordPress, а также уход старой статьи с сайта (объединить с другой, убрать в корзину), опубликованной нами или старой (у старой publication_id пуст): client_id и site_id (составной ключ на `site(id, client_id)`), publication_id, post_id, post_url, field (title, excerpt, link, text, merge, trash), retire (JSONB, миграция 0192, только у merge и trash: to и url цели, у корзины пусто, title, words, headings, linked, visits), link (только у ссылки: url, title, style, at, words, before, after и хеши текста записи до и после;
   сам текст не храним), body (только у нового текста: прежний и новый текст записи целиком, куски для плагина, что убрано и что встало в конец;
   читается отдельно, в списках его нет), before_value и after_value (было и станет), before_modified (метка записи в предпросмотре), before_sha (что видел согласующий), before_state (хеш всей прочитанной записи: правка в ту же секунду видна), snapshot (состояние записи до правки: статус, slug, адрес, хеш тела, рубрики, второе поле), basis (пункт плана или manual), status (proposed, applying, verified, failed, unknown, stale, rolling_back, rolled_back, rejected, expired), phase, error (короткий код), кто предложил и согласовал, времена.
   auto: заголовок изменил Echo AI сам, по разрешению владельца (docs/PAGE-IMPROVE.md, раздел 2а).
@@ -1084,7 +1084,7 @@ GA4 дополнительный: доступ к нему просится вм
   каскад по клиенту проходит
   Issue #377
 - **wp_credential (решение 76, миграция 0025)**
-  id, client_id NOT NULL (уникален), site_url (https://хост[/подкаталог]), username, app_password_enc (AES-256-GCM, AAD клиент + `wordpress` + адрес + логин), app_password_uuid, can_reconcile, status (active, needs_action, revoked), reason, checked_at, last_check_at (раз в 10 секунд), attempt_seq, changed_seq, checked_seq (номера попыток, решение 1432, миграция 0118: последняя выданная, последнее сохранение или отключение, последний итог проверки), revoked_at;
+  id, client_id NOT NULL (уникален), site_url (https://хост[/подкаталог]), username, app_password_enc (AES-256-GCM, AAD клиент + `wordpress` + адрес + логин), app_password_uuid, can_reconcile, can_retire (миграция 0192: отметка плагина 1.9.0 со словами об объединении и корзине), status (active, needs_action, revoked), reason, checked_at, last_check_at (раз в 10 секунд), attempt_seq, changed_seq, checked_seq (номера попыток, решение 1432, миграция 0118: последняя выданная, последнее сохранение или отключение, последний итог проверки), revoked_at;
   у revoked пароль, логин и адрес пустые (ограничение в базе);
   раздел для статей (решение 1486, миграция 0120): section_id, section_name, section_source (`auto` искали сами, `manual` выбрал человек, NULL не выбирали: рубрика по умолчанию), sections (JSON `[{id, name, count}]`, до 300 разделов с последней проверки);
   отключение и смена сайта их стирают
@@ -2459,8 +2459,10 @@ GA4: текущий день;
   409 `restore_hold` у proposals, approve, rollback и check: база восстановлена из копии и запрет еще не снят (docs/BACKUP.md, решение 1916), к сайту не обращаемся;
   запрет включили, пока действие ждало очереди или читало запись: записи на сайт нет, код `restore_hold` стоит в `error` правки (проверка при этом дочитывает запись и отвечает как обычно, только ссылку не убирает).
   Смена сайта через `PUT /api/site` (другой хост или не WordPress) выключает разрешение и отклоняет открытые предложения (`site_changed`).
-  Блок `old {open, enabled, allowed, auto, text, version}` в GET: старые записи (решение 1598).
-  open: доступ к WordPress их открывает (отметка в плагине), enabled: разрешение дано, allowed: дал его нынешний владелец, приняв нынешний или прежний (`2026-12-24.2`, `2026-12-24.3`) текст, auto: принят нынешний или `2026-12-24.3`, заголовки слабых записей Echo AI меняет сам (решение 1631), text: новый текст статьи владелец разрешил (принят нынешний текст `2026-12-29.1` или действует одна отметка в плагине).
+  Блок `old {open, enabled, allowed, auto, text, retire, current, version}` в GET: старые записи (решение 1598).
+  open: доступ к WordPress их открывает (отметка в плагине), enabled: разрешение дано, allowed: дал его нынешний владелец, приняв нынешний или прежний (`2026-12-24.2`, `2026-12-24.3`, `2026-12-29.1`) текст, auto: принят любой из них, кроме `2026-12-24.2`, заголовки слабых записей Echo AI меняет сам (решение 1631), text: новый текст статьи владелец разрешил (принят нынешний текст или `2026-12-29.1`, или действует одна отметка в плагине).
+  retire: почему нельзя объединить или убрать статью (`no_access`, `permission_off`, `retire_permission`, `retire_tick`;
+  null: можно), current: принят нынешний текст `2026-12-30.1` или действует одна отметка.
   В `edits` у таких правок `auto: true`: видны после записи на сайт, согласовать и отклонить их нельзя, вернуть можно.
   Поддержке (решение 110) `auto` всегда `false`, а в `journal` нет строк о предложении, согласии, начале возврата и смене разрешения.
   В `edits` последние 200 правок.
@@ -2490,6 +2492,12 @@ GA4: текущий день;
   Оба текста до согласия: GET `/api/admin/clients/{id}/site-edit/{edit}/text`, договор как у владельца.
   Отказы текста: 422 `draft_short`, `draft_long`, `draft_images`, `draft_link`, `insert_place`, `insert_unknown`;
   409 `text_permission` (владелец не принял новый текст разрешения), `text_off` (отметку в плагине не сохраняли после обновления), `text_plugin_old` (плагин старше 1.6.0), `text_in_blocks`, `no_text`, `builder`, `text_not_used`, `text_unclear`, `unclear_body`, `too_big`.
+  `field: "merge"`: value это адрес сильной статьи или страницы этого же сайта; `field: "trash"`: value пусто (решение 2057, docs/PAGE-EDIT.md, раздел 3а).
+  В `edits` у них поле `retire {url, title, words, headings, linked, visits}`: куда поведет адрес (у корзины пусто) и что теряем;
+  `linked` и `visits` null, если данных нет, `visits` видит только сотрудник;
+  у остальных правок `retire: null`.
+  Согласие на корзину: approve с `confirm: true`, иначе 422 `confirm_needed`.
+  Отказы: 409 `retire_permission` (владелец не принял текст `2026-12-30.1`), `retire_tick` (отметку в плагине не сохраняли в версии 1.9.0), `retire_plugin_old`, `retired` (адрес уже ведет на другую), `is_target` (на нее ведут другие), `no_trash`, `target_retired` (цель объединена с другой или убрана, в том числе пока предложение ждало согласия), `target_not_ready`, `target_closed`, `target_noindex`, `trial_running`, `page_not_ready` (сайт не открывает нам саму статью), `page_not_shown` (по ее адресу посетитель видит не ее) и отказы цели, как у ссылки.
   409 `trial_control`: старая запись или цель ссылки в контрольной группе идущей проверки ссылок (docs/PAGE-TRIALS.md), действует и для заголовка с описанием.
   Отказы по адресу: 422 `bad_url`, остальные 409: `foreign_site`, `query_address` (параметры, кроме меток рекламы), `our_post` (выпустил Echo AI, согласует владелец), `not_a_post`, `post_not_found`, `ambiguous`, `other_project` (запись другого клиента Echo AI), `no_right` (нет отметки в плагине), `protected`, `not_published`, `plugin_needed` (плагина нет: WordPress вырезал бы из текста видео и скрипты), `has_markup` (в прежнем значении поля есть `<`: вернуть его WordPress не даст).
   Пределы и остальные отказы как у `/api/site/edit`; удачный ответ всегда 200, запись идет в потоке, экран опрашивает GET.
@@ -3205,7 +3213,7 @@ GA4: текущий день;
   Ошибки `{error}`: `not_open` 403, `no_site` 409, `key_format`, `key_invalid`, `not_community_key`, `no_wall_right`, `group_taken` 409, `network` 502, `busy` 503, `rate_limited` 429, `consent_required`, `consent_outdated` 409, `not_connected` 409, `service_hold` 409
 - **GET, PUT, DELETE /api/connections/wordpress, POST /api/connections/wordpress/check**
   Что делает: доступ к сайту на WordPress (решение 76): GET статус (`can_reconcile`: есть право на чужие записи, `edit_others_posts`;
-  от него зависят сверка публикаций и строка «Старые записи сайта» в карточке, ее видит только команда, решение 1593) `{status, site_url, username, can_reconcile, app_password_confirmed, reason, checked_at, updated_at}` без пароля (любой участник, режим «поддержка»);
+  от него зависят сверка публикаций и строка «Старые записи сайта» в карточке, ее видит только команда, решение 1593; `can_retire`: отметку сохранили в плагине 1.9.0, решение 2057) `{status, site_url, username, can_reconcile, can_retire, app_password_confirmed, reason, checked_at, updated_at}` без пароля (любой участник, режим «поддержка»);
   PUT `{username, app_password, path}` проверяет на сайте и сохраняет (только владелец;
   422 код проблемы, 409 no_site, site_changed или superseded (пока шла проверка, доступ заменили, отключили или меняли адрес сайта, решение 1432), 429 rate_limited, 503 busy: у клиента одна проверка сразу, на процесс 4, каждая не дольше 25 секунд, решение 1797);
   check повторная проверка, более поздний итог более ранняя не затирает, временный сбой сайта статус не меняет и назван в поле `problem`;

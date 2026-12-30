@@ -41,13 +41,13 @@ const CHANGED = new Set(["superseded", "site_changed", "not_connected", "owner_o
 const isChanged = (err: unknown) => err instanceof ApiRequestError && CHANGED.has(err.code);
 
 /** Можно ли исправлять записи, которые создали не мы (Issue #1590). Видит только команда: клиенту заданий не показываем. */
-function OldPosts({ open, owner, plugin }: { open: boolean; owner: boolean; plugin: string }) {
-  if (open) return <p className="small muted">Старые записи сайта открыты для правки.</p>;
+function OldPosts({ open, all, owner, plugin }: { open: boolean; all: boolean; owner: boolean; plugin: string }) {
+  if (all) return <p className="small muted">Старые записи сайта открыты для правки.</p>;
   // проверка и отключение доступа только у владельца проекта
   const [press, off] = owner ? ["Вы нажимаете", "отключите доступ"] : ["Владелец проекта нажимает", "владелец проекта отключает доступ"];
   return (
     <details className="small">
-      <summary>Старые записи сайта закрыты для правки. Как открыть</summary>
+      <summary>{open ? "Старые записи открыты, но объединять похожие статьи плагин еще не разрешает. Как разрешить" : "Старые записи сайта закрыты для правки. Как открыть"}</summary>
       <ol>
         <li>Администратор сайта ставит <a href={plugin}>новую версию плагина Echo AI Connect</a> поверх прежней: «Плагины», «Добавить», «Загрузить плагин».</li>
         <li>В админке сайта открывает «Настройки», «Echo AI Connect», ставит отметку «Разрешить Echo AI исправлять старые записи сайта» и нажимает «Сохранить отметку».</li>
@@ -281,7 +281,7 @@ export function WordPressAccess({ onChange, said }: { onChange?: () => void; sai
                 : "Права Автора: публикация есть, после сбоя связи спорные случаи проверяет человек."}
             </p>
           )}
-          {data.status === "connected" && isTeam(me) && <OldPosts open={data.can_reconcile} owner={owner} plugin={api.sitePluginUrl()} />}
+          {data.status === "connected" && isTeam(me) && <OldPosts open={data.can_reconcile} all={data.can_retire} owner={owner} plugin={api.sitePluginUrl()} />}
           {data.status === "connected" && owner && !me.support && <OldPostsConsent key={`${data.username} ${data.site_url} ${data.can_reconcile}`} may={decides(me)} />}
 
           {data.status === "action_required" && (

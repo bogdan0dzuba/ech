@@ -6,8 +6,10 @@
 
 check: код 0, если файл можно слить. Проверяется то, что видно без сети: схема, площадка по адресу, дата не старше
 FRESH_DAYS дней и строка, где она видна, число просмотров только вместе со строкой выдачи, где оно стоит, углы своими
-словами: без чисел, адресов и чужого заголовка. Верно ли прочитана выдача, скрипт не знает. Замечания: «место: код», текстов в выводе нет.
-show: углы последнего разбора для автора тем и постов. Чужих заголовков и адресов в выводе нет: автору они не нужны.
+словами: без чисел, адресов и чужого заголовка, ссылки углов на записи свежего замера ниши (scripts/niche_reach.py).
+Верно ли прочитана выдача, скрипт не знает. Замечания: «место: код», текстов в выводе нет.
+show: углы последнего разбора для автора тем и постов, самые подтвержденные просмотрами первыми, и готовая отметка для
+поля reason. Чужих заголовков и адресов в выводе нет: автору они не нужны.
 Сеть, база и модели не вызываются. Зависимость: snowballstemmer (scripts/requirements-articles.txt).
 """
 import argparse
@@ -15,6 +17,7 @@ import json
 import re
 import sys
 import unicodedata
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,7 +26,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from echo_api import pii  # noqa: E402
 from echo_api import topic_research as tr  # noqa: E402
 
+import niche_reach as nr  # noqa: E402
 import topic_value as tv  # noqa: E402
+import wordstat_keys as wk  # noqa: E402
 
 FOLDER = "research"
 FILE_RE = re.compile(r"research/(20\d\d-(?:0[1-9]|1[0-2]))\.json")
@@ -32,13 +37,14 @@ APPROACHES = ("сравнение", "цена", "ошибка", "опыт", "и�
 NO_VIEWS = "нет данных"
 FRESH_DAYS = 180  # поиск показывает немного совсем новых страниц, а старше полугода материал уже не «свежий»
 USE_DAYS = 62  # разбор старше двух месяцев авторам не отдается
-MAX_MATERIALS, MAX_ANGLES = 15, 8
+MAX_MATERIALS, MAX_ANGLES = 15, 15
 MIN_MATERIALS, MIN_ANGLES = 10, 5  # меньше допустимо: нашлось сколько нашлось
+PER_ANGLE = 3  # тем с отметкой одного угла: угол это один вопрос, а отметка поднимает тему в плане статей
 MAX_TEXT = 200
 MAX_BYTES = 64 * 1024
-FILE_KEYS = {"schema", "date", "generator", "materials", "angles"}
+FILE_KEYS = {"schema", "date", "generator", "materials", "angles"}  # схема 2 еще с reach: имя снимка замера ниши или null
 MATERIAL_KEYS = {"url", "platform", "date", "date_seen", "title", "approach", "views", "views_seen", "gap"}
-ANGLE_KEYS = {"question", "approach", "gap", "from"}
+ANGLE_KEYS = {"question", "approach", "gap", "from", "query", "reach"}
 MARKED = re.compile(r"Разбор\s*20\d\d")  # автор хотел поставить отметку: дальше она обязана быть верной
 # числа, которые фактом не бывают: год, номер закона, часть названия («1С», «Битрикс24»), «24/7»
 _PLAIN = re.compile(r"\b(?:20\d\d(?= год)|\d{1,3}-ФЗ|24/7|1С|[23]D|B2[BC]|[A-Za-zА-Яа-яЁё]{3,}\d{1,3})\b", re.I)
@@ -53,7 +59,8 @@ def _load(path: Path) -> dict:
     if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
         raise ValueError("нет файла")
     body = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(body, dict) or set(body) != FILE_KEYS or body["schema"] != 1 or not isinstance(body["generator"], str) \
+    if not isinstance(body, dict) or type(body.get("schema")) is not int or not isinstance(body.get("generator"), str) \
+            or set(body) != {1: FILE_KEYS, 2: FILE_KEYS | {"reach"}}.get(body["schema"]) \
             or not all(isinstance(body[k], list) and all(isinstance(x, dict) for x in body[k]) for k in ("materials", "angles")):
         raise ValueError("не та схема")
     return body
@@ -68,8 +75,9 @@ def files(cdir: Path) -> list:
 
 
 def titles(cdir: Path) -> list:
-    """Чужие заголовки всех разборов. Испорченный файл пропускается: о нем скажет check."""
-    out = []
+    """Чужие заголовки всех разборов и первые строки записей из замеров ниши. Испорченный файл пропускается: о нем
+    скажет check."""
+    out = nr.titles(cdir)
     for path in files(cdir):
         try:
             out += [m["title"] for m in _load(path)["materials"] if isinstance(m.get("title"), str)]
@@ -163,14 +171,20 @@ def _material(m: dict, day: date, foreign: list) -> str | None:
     return _text(m["title"]) or _own(m["gap"], foreign)
 
 
-def _angle(a: dict, count: int, foreign: list) -> str | None:
+def _numbers(value, count: int) -> bool:
+    return isinstance(value, list) and all(type(n) is int and 1 <= n <= count for n in value) and len(set(value)) == len(value)
+
+
+def _angle(a: dict, materials: int, posts: int, foreign: list) -> str | None:
     if set(a) != ANGLE_KEYS:
         return "bad_fields"
     if a["approach"] not in APPROACHES:
         return "bad_approach"
-    source = a["from"]
-    if not isinstance(source, list) or not source or not all(type(n) is int and 1 <= n <= count for n in source):
+    if not _numbers(a["from"], materials) or not _numbers(a["reach"], posts) or not a["from"] + a["reach"]:
         return "bad_source"
+    # фраза уходит в Вордстат как есть: одна строка его вида
+    if _text(a["query"]) or wk.parse_seeds(a["query"])[2] or tr.copied(a["query"], foreign):
+        return "bad_query"
     return _own(a["question"], foreign) or _own(a["gap"], foreign)
 
 
@@ -187,15 +201,42 @@ def check(cdir: Path, rel: str, today: date | None = None) -> list:
     day = _day(body["date"])
     if day is None or not today - timedelta(days=2) <= day <= today + timedelta(days=1) or body["date"][:7] != m.group(1):
         return [(rel, "bad_date")]
+    if body["schema"] != 2:
+        return [(rel, "old_schema")]
+    snapshot = nr.latest(cdir, day)
+    if body["reach"] != (snapshot[0] if snapshot else None):
+        return [(rel, "bad_reach")]  # свежий замер есть, а разбор его не видел, или наоборот
+    posts = snapshot[1]["posts"] if snapshot else []
     materials, angles = body["materials"], body["angles"]
-    if len(materials) > MAX_MATERIALS or len(angles) > MAX_ANGLES or bool(materials) != bool(angles):
+    if len(materials) > MAX_MATERIALS or len(angles) > MAX_ANGLES or materials and not angles:
         return [(rel, "bad_count")]  # «не нашли» это оба списка пустые
-    foreign = [x["title"] for x in materials if isinstance(x.get("title"), str)]
+    foreign = [x["title"] for x in materials if isinstance(x.get("title"), str)] + [p["title"] for p in posts]
     bad = [(f"материал {i}", code) for i, x in enumerate(materials, 1) if (code := _material(x, day, foreign))]
     # у Telegram в выдаче страница канала, а не поста: один адрес с разными заголовками это разные материалы
     keys = [(str(x.get("url")).split("?")[0].rstrip("/"), x.get("title")) for x in materials]
     bad += [(f"материал {i}", "repeated") for i, k in enumerate(keys, 1) if k in keys[:i - 1]]
-    return bad + [(f"угол {i}", code) for i, a in enumerate(angles, 1) if (code := _angle(a, len(materials), foreign))]
+    return bad + [(f"угол {i}", code) for i, a in enumerate(angles, 1) if (code := _angle(a, len(materials), len(posts), foreign))]
+
+
+def made(month: str, materials: int, angle: int, channels: int = 0, times: int = 0) -> str:
+    """Отметка темы, которую понимают tr.mark и tr.reach."""
+    word = {1: "", 2: "а", 3: "а", 4: "а"}.get(materials % 10 if materials // 10 != 1 else 0, "ов")
+    more = ", каналов %d, до %d %s больше обычного" % (
+        channels, times, "раза" if times % 10 == 1 and times % 100 != 11 else "раз") if channels else ""
+    return "Разбор %s (%d материал%s, угол %d%s): " % (month, materials, word, angle, more)
+
+
+def marks(cdir: Path, month: str, body: dict) -> list:
+    """Отметка каждого угла: сколько чужих материалов и записей посмотрели, а если на вопрос указали записи замера, еще в
+    скольких каналах и до скольких раз больше обычного они набрали. Снимка уже нет: отметка без этих чисел."""
+    posts = nr.posts(cdir, body.get("reach"))
+    reach = [a["reach"] if _numbers(a.get("reach"), len(posts)) else [] for a in body["angles"]]
+    seen = len(body["materials"]) + len({n for numbers in reach for n in numbers})
+    out = []
+    for i, numbers in enumerate(reach, 1):
+        mine = [posts[n - 1] for n in numbers]
+        out.append(made(month, seen, i, len({(p["platform"], p["name"]) for p in mine}), max((p["times"] for p in mine), default=0)))
+    return out
 
 
 def check_topics(cdir: Path, topics: list, today: date | None = None, asked=lambda query: False) -> tuple[list, list]:
@@ -205,7 +246,8 @@ def check_topics(cdir: Path, topics: list, today: date | None = None, asked=lamb
     foreign = titles(cdir)
     fresh = latest(cdir, today or datetime.now(UTC).date())
     month, body = fresh if fresh else (None, {"materials": [], "angles": []})
-    marked = 0
+    known = [(tr.mark(m), tr.reach(m)) for m in marks(cdir, month, body)]
+    taken: Counter = Counter()
     for i, t in enumerate(topics, 1):
         for name in ("query", "asset"):
             if name == "query" and asked(t["query"]):
@@ -214,13 +256,14 @@ def check_topics(cdir: Path, topics: list, today: date | None = None, asked=lamb
             if tr.copied(tv.split(t[name])[2] if name == "asset" else t[name], foreign, t["query"] if name == "asset" else ""):
                 errors.append((i, name, "повторяет заголовок чужого материала из разбора: сказать своими словами"))
         if MARKED.match(t["reason"]):
-            got = tr.mark(t["reason"])
-            if got is None or got[:2] != (month, len(body["materials"])) or not 1 <= got[2] <= len(body["angles"]):
-                errors.append((i, "reason", "отметка разбора не та: нужно «Разбор ГГГГ-ММ (N материалов, угол K): ...» "
-                                            "по последнему файлу research/"))
-            else:
-                marked += 1
-    if body["angles"] and not marked:
+            mark = tr.mark(t["reason"])
+            if (mark, tr.reach(t["reason"])) not in known:
+                errors.append((i, "reason", "отметка разбора не та: взять строку mark своего угла из check_research.py show"))
+                continue
+            taken[mark] += 1
+            if taken[mark] > PER_ANGLE:
+                errors.append((i, "reason", f"отметка этого угла уже стоит у {PER_ANGLE} тем: угол это один вопрос, здесь ее убрать"))
+    if body["angles"] and not taken:
         notes.append((None, None, "есть свежий разбор материалов, а ни одной темы из него нет"))
     return errors, notes
 
@@ -230,8 +273,10 @@ def show(cdir: Path, today: date) -> dict:
     if fresh is None:
         return {"month": None, "materials": 0, "angles": []}
     month, body = fresh
+    found = [{"mark": mark, **{k: a.get(k) for k in ("question", "approach", "gap", "query")}}
+             for mark, a in zip(marks(cdir, month, body), body["angles"])]
     return {"month": month, "materials": len(body["materials"]),
-            "angles": [{"n": i, **{k: a.get(k) for k in ("question", "approach", "gap")}} for i, a in enumerate(body["angles"], 1)]}
+            "angles": sorted(found, key=lambda a: tr.reach(a["mark"]) or (0, 0), reverse=True)}
 
 
 def main(argv=None) -> int:
@@ -250,7 +295,8 @@ def main(argv=None) -> int:
         body = _load(a.dir / a.file)
         found, angles = len(body["materials"]), len(body["angles"])
         few = " (меньше обычного)" if found < MIN_MATERIALS or angles < MIN_ANGLES else ""
-        print("материалов: %d, углов: %d%s" % (found, angles, few))
+        print("материалов: %d, углов: %d, из них с записями замера: %d%s" % (
+            found, angles, sum(bool(a["reach"]) for a in body["angles"]), few))
     print("замечаний: %d" % len(bad))
     return 1 if bad else 0
 

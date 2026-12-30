@@ -18,7 +18,7 @@ const owner: Me = {
   site: { url: "https://a.ru", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null },
 };
 const member: Me = { ...owner, membership_role: "member" };
-const empty: Access = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
+const empty: Access = { status: "not_connected", site_url: null, username: null, can_reconcile: false, can_retire: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 const connected: Access = { ...empty, status: "connected", site_url: "https://a.ru", username: "echo-ai", app_password_confirmed: true, checked_at: "2026-12-14T10:00:00Z" };
 
 function Ready() {
@@ -142,7 +142,7 @@ describe("доступ к WordPress в кабинете", () => {
   });
 
   it("старые записи: команда видит, открыты ли они и как открыть, клиент не видит ничего", async () => {
-    const get = (can_reconcile: boolean) => ({ getWordPressAccess: vi.fn().mockResolvedValue({ ...connected, can_reconcile }) });
+    const get = (can_reconcile: boolean, can_retire = can_reconcile) => ({ getWordPressAccess: vi.fn().mockResolvedValue({ ...connected, can_reconcile, can_retire }) });
     await show(owner, get(false));
     await screen.findByText(/Права Автора: публикация есть/);
     expect(screen.queryByText(/Старые записи/)).toBeNull();
@@ -158,6 +158,9 @@ describe("доступ к WordPress в кабинете", () => {
     cleanup();
     await show({ ...owner, platform_role: "admin" }, get(true));
     await screen.findByText("Старые записи сайта открыты для правки.");
+    cleanup();
+    await show({ ...owner, platform_role: "admin" }, get(true, false)); // отметку поставили с прежним плагином
+    await screen.findByText(/объединять похожие статьи плагин еще не разрешает/);
     cleanup();
     await show({ ...owner, platform_role: "admin" }, { getWordPressAccess: vi.fn().mockResolvedValue({ ...connected, status: "action_required", reason: "credentials" }) });
     await screen.findByText("Нужно действие");

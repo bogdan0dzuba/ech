@@ -243,7 +243,8 @@ def test_plugin_archive_is_open_and_the_same_for_everyone(web, db, world):
     web.post("/api/site/setup", json=START, headers=H)
     r = TestClient(app).get("/api/public/echo-ai-connect.zip")
     assert r.status_code == 200 and r.headers["content-type"] == "application/zip" and r.content == ss.plugin_zip()
-    files = [*(f"dzen-{n}.png" for n in range(1, 13)), "dzen.php", "echo-ai-connect.php", "readme.txt", "uninstall.php"]
+    files = [*(f"dzen-{n}.png" for n in range(1, 13)), "dzen.php", "echo-ai-connect.php", "readme.txt", "retire.php",
+             "uninstall.php"]
     with zipfile.ZipFile(io.BytesIO(r.content)) as z:
         assert sorted(z.namelist()) == sorted("echo-ai-connect/" + n for n in files)
         text = "".join(z.read(n).decode() for n in z.namelist() if not n.endswith(".png"))

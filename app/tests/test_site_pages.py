@@ -557,10 +557,11 @@ def test_closed_window_keeps_pages_found_in_search_first(db, gw, world, monkeypa
 
 def test_failed_closed_window_leaves_snapshots_and_the_former_window(db, gw, world, monkeypatch):
     cid = setup_client(db, world)
-    real = sp.fetch
+    real, ready = sp.fetch, []
 
     def fetch(api, token, counter, first, last, *a, **kw):
         if (first, last) == sp.closed_window(last_day()):
+            ready.append(db.scalar(select(func.count()).select_from(SitePageDay)))
             raise sp.SourceError("sampled")
         return real(api, token, counter, first, last, *a, **kw)
 
@@ -569,7 +570,7 @@ def test_failed_closed_window_leaves_snapshots_and_the_former_window(db, gw, wor
     assert collect(gw, world, cid, notes=notes) == "ok" and notes == {"pages_bad_response": 1}
     row = db.get(SitePageWindow, (cid, "90"))
     assert (row.status, row.error, "closed" in row.data) == ("ok", None, False)
-    assert db.scalar(select(func.count()).select_from(SitePageDay)) == spd.BACKFILL_DAYS  # дни сбой не остановил
+    assert ready == [spd.BACKFILL_DAYS]  # дни собраны раньше длинного отчета
     former = {"from": "2026-01-01", "to": last_day().isoformat(), "basis": "b", "rows": [["site1.example.ru/a", 5]]}
     row.data = {**row.data, "closed": former}
     db.commit()

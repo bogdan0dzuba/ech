@@ -57,6 +57,7 @@ def test_answer_is_kept_then_asked_again(monkeypatch):
 def test_silent_database_is_one_probe_and_bounded_wait(monkeypatch):
     """База приняла соединение и молчит: ответ не позже WAIT, сколько бы запросов ни пришло, проверка идет одна."""
     monkeypatch.setattr(db_probe, "WAIT", 0.3)
+    monkeypatch.setattr(db_probe, "KEEP", 0.0)  # и без запаса по сроку новая проверка ждет конца прежней
     hang, asked, states = threading.Event(), [], []
 
     def silent():
@@ -79,3 +80,34 @@ def test_silent_database_is_one_probe_and_bounded_wait(monkeypatch):
     hang.set()
     probe._done.wait(5)
     assert probe.state() == "ok"  # база ответила: проверка не осталась висеть навсегда
+
+
+def test_database_that_goes_silent_after_ok_is_down(monkeypatch):
+    monkeypatch.setattr(db_probe, "WAIT", 0.2)
+    monkeypatch.setattr(db_probe, "KEEP", 0.0)
+    probe, hang = DbProbe(lambda: None), threading.Event()
+    assert probe.state() == "ok"
+    probe._ask = lambda: hang.wait(10)
+    assert probe.state() == "down"  # прежнее «ok» не выдается за ответ зависшей базы
+    hang.set()
+
+
+def test_thread_that_did_not_start_is_not_forever(monkeypatch):
+    monkeypatch.setattr(db_probe, "KEEP", 0.0)
+
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    probe = DbProbe(lambda: None)
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", refuse)
+        assert probe.state() == "down"
+    assert probe.state() == "ok"
+
+
+def test_probe_has_its_own_short_connection():
+    """Общий пул бывает занят работой: проверка идет мимо него и ждет соединения не дольше ответа."""
+    engine = db_probe._engine()
+    assert engine.pool.__class__.__name__ == "NullPool"
+    with engine.connect() as conn:
+        assert conn.connection.dbapi_connection.info.get_parameters()["connect_timeout"] == "2"

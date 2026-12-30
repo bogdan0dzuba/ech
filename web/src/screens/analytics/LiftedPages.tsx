@@ -12,6 +12,9 @@ const UNKNOWN: Record<string, string> = {
   changed_too: "за это время меняли и саму страницу, что помогло, не понять",
 };
 
+/** Место сдвинулось, а сервер ссылке этого не приписал: говорить «не изменилось» нельзя. */
+const shifted = (p: LiftedPage) => p.result === "same" && p.reason !== null && !!p.before && !!p.after && p.before.position !== null && p.after.position !== null && p.before.position !== p.after.position;
+
 /** Что стало с местом страницы после ссылки: словами, без вывода, которого числа не доказывают. */
 export function liftText(p: LiftedPage): string {
   const engine = p.engine === "google" ? "Google" : "Яндекс";
@@ -20,8 +23,17 @@ export function liftText(p: LiftedPage): string {
   const was = p.before?.position ?? null, now = p.after?.position ?? null;
   const places = was !== null && now !== null ? `, среднее место было ${fmtValue(was, "dec")}, стало ${fmtValue(now, "dec")}` : "";
   if (p.result === "better") return `${engine}: ${now !== null && now <= 10 ? "вышла на первую страницу" : "стала ближе к первой странице"}${places}${p.reason === "no_control" ? ". Похожих страниц для сравнения не было, поэтому это наблюдение" : ""}`;
-  return `${engine}: ${p.result === "worse" ? "опустилась" : "место заметно не изменилось"}${places}`;
+  if (p.result === "worse") return `${engine}: опустилась${places}`;
+  if (!shifted(p)) return `${engine}: место заметно не изменилось${places}`;
+  const up = now! < was!;
+  const why = p.reason === "clicks" ? `но кликов стало ${up ? "меньше" : "больше"}` : "но сдвинулись и похожие страницы без ссылок";
+  return `${engine}: стала ${up ? "выше" : "ниже"}${places}, ${why}, поэтому со ссылкой это не связываем`;
 }
+
+const outcome = (items: LiftedPage[]) =>
+  items.some(shifted) ? "места изменились, но со ссылками мы это не связываем, причины ниже"
+    : items.some((p) => p.result === "same" || p.result === "worse") ? "места заметно не выросли"
+      : "сравнить места не вышло, причины ниже";
 
 /** Страницы, которые до первой страницы поиска не дотягивали (Issue #2054): скольким помогли и что с остальными. */
 export function LiftedPages() {
@@ -35,8 +47,8 @@ export function LiftedPages() {
     <div className="stack" data-role="lifted">
       <p>
         {raised > 0 && <><b>Стали ближе к первой странице поиска: {plural(raised, "страница", "страницы", "страниц")}.</b>{" "}</>}
-        {waiting > 0 && <>Поднимаем к первой странице поиска: {plural(waiting, "страница", "страницы", "страниц")}. Поставили на них ссылки, места сравним через пять недель.</>}
-        {!raised && !waiting && `Ставили ссылки на страницы, которым не хватало немного до первой страницы поиска: ${items.some((p) => p.result === "same" || p.result === "worse") ? "места заметно не выросли" : "сравнить места не вышло, причины ниже"}.`}
+        {waiting > 0 && <>Поднимаем к первой странице поиска: {plural(waiting, "страница", "страницы", "страниц")}. Поставили на них ссылки, места сравним примерно через шесть недель.</>}
+        {!raised && !waiting && `Ставили ссылки на страницы со второй и третьей страницы поиска: ${outcome(items)}.`}
       </p>
       <details>
         <summary>Что с каждой страницей</summary>

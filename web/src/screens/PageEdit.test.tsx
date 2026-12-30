@@ -59,7 +59,7 @@ describe("Правка страниц", () => {
     const near = demoPageLift({ total: 11, pages: Array.from({ length: 11 }, (_, i) => ({ ...base, url: `${base.url}${i}/` })) }), autoPageLink = vi.fn(async () => demoPageEdit({ edits: [proposed] }));
     show(demoPageEdit({ edits: [] }), "owner", { getPageLift: vi.fn(async () => near), autoPageLink });
     const box = await waitFor(() => { const el = document.querySelector('[data-role="near-pages"]'); if (!el) throw new Error("нет"); return el as HTMLElement; });
-    expect(box.textContent).toContain("До первой страницы поиска не хватает немного: 11 страниц.");
+    expect(box.textContent).toContain("На второй и третьей странице поиска: 11 страниц.");
     fireEvent.click(within(box).getByRole("button", { name: "Подобрать ссылки (10)" }));
     await waitFor(() => expect(autoPageLink).toHaveBeenCalledWith(near.pages[0].url));
     expect((within(box).getByRole("button", { name: "Подбираем, список ниже" }) as HTMLButtonElement).disabled).toBe(true);
@@ -71,7 +71,7 @@ describe("Правка страниц", () => {
     const box = await waitFor(() => { const el = document.querySelector('[data-role="near-pages"]'); if (!el) throw new Error("нет"); return el; });
     expect(box.textContent).toContain("Поможет ссылка: 12 страниц.");
     expect(box.textContent).toContain("Первые 2");
-    expect(box.textContent).not.toContain("До первой страницы");
+    expect(box.textContent).not.toContain("третьей странице");
     unmount();
     const off = show(demoPageEdit({ enabled: false, staff: false, edits: [] }), "owner", { getPageLift: vi.fn(async () => demoPageLift()) });
     await screen.findByText("Правка страниц");

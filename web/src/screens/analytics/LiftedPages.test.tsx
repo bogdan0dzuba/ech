@@ -28,6 +28,10 @@ describe("Страницы, которые подняли в поиске (Issue
     show(demoPageLift({ raised: 0, waiting: 0, items: [row({ result: "same" })] }));
     expect((await block()).textContent).toContain("места заметно не выросли");
     document.body.innerHTML = "";
+    show(demoPageLift({ raised: 0, waiting: 0, items: [row({ result: "same", reason: "with_others" })] }));
+    expect((await block()).textContent).toContain("места изменились, но со ссылками мы это не связываем, причины ниже.");
+    expect(document.body.textContent).not.toContain("не изменилось");
+    document.body.innerHTML = "";
     show(demoPageLift({ raised: 0, waiting: 0, items: [row({ result: "unknown", reason: "no_numbers" })] }));
     expect((await block()).textContent).toMatch(/сравнить места не вышло, причины ниже\..*поиск не прислал чисел/);
     document.body.innerHTML = "";
@@ -42,6 +46,9 @@ describe("Страницы, которые подняли в поиске (Issue
     [row({ after: { ...better.after!, position: 10.1 } }), "Яндекс: стала ближе к первой странице, среднее место было 17,8, стало 10,1"],
     [row({ reason: "no_control" }), "Яндекс: вышла на первую страницу, среднее место было 17,8, стало 8,6. Похожих страниц для сравнения не было, поэтому это наблюдение"],
     [row({ result: "worse", after: { ...better.after!, position: 25 } }), "Яндекс: опустилась, среднее место было 17,8, стало 25"],
+    [row({ result: "same", reason: "with_others", before: { ...better.before!, position: 18 }, after: { ...better.after!, position: 9 } }), "Яндекс: стала выше, среднее место было 18, стало 9, но сдвинулись и похожие страницы без ссылок, поэтому со ссылкой это не связываем"],
+    [row({ result: "same", reason: "clicks", before: { ...better.before!, position: 18 }, after: { ...better.after!, position: 9 } }), "Яндекс: стала выше, среднее место было 18, стало 9, но кликов стало меньше, поэтому со ссылкой это не связываем"],
+    [row({ result: "same", reason: "clicks", before: { ...better.before!, position: 18 }, after: { ...better.after!, position: 24 } }), "Яндекс: стала ниже, среднее место было 18, стало 24, но кликов стало больше, поэтому со ссылкой это не связываем"],
     [row({ result: "same", after: null }), "Яндекс: место заметно не изменилось"],
     [row({ result: "unknown", reason: "changed_too" }), "Яндекс: за это время меняли и саму страницу, что помогло, не понять"],
     [row({ result: "unknown", reason: "x" }), "Яндекс: сравнить не вышло"],

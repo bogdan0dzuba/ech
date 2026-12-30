@@ -294,11 +294,15 @@ def base(position=18.0, clicks=1, peers=(20.0, 20.0, 20.0)):
 @pytest.mark.parametrize("was, now_, result", [
     (base(), base(16.0), ("better", None)),
     (base(), base(16.1), ("same", None)),
-    (base(), base(16.0, peers=(18.0, 18.0, 18.0)), ("same", None)),  # поднялись все страницы сайта
+    (base(), base(16.0, peers=(18.0, 18.0, 18.0)), ("same", "with_others")),  # поднялись все страницы сайта
     (base(), base(16.0, peers=(18.0,)), ("better", "no_control")),
-    (base(clicks=5), base(9.0, clicks=4), ("same", None)),  # место выше, а кликов меньше
+    (base(clicks=5), base(9.0, clicks=4), ("same", "clicks")),  # место выше, а кликов меньше
+    (base(), base(9.0, clicks=5, peers=(11.0, 11.0, 11.0)), ("same", "with_others")),
+    (base(), base(20.0, peers=(22.0, 22.0, 22.0)), ("same", "with_others")),
+    (base(), base(20.0, peers=(28.0, 28.0, 28.0)), ("same", "with_others")),  # опустилась, но меньше похожих
+    (base(clicks=5), base(16.1, clicks=0), ("same", None)),
     (base(), base(20.0, clicks=1), ("worse", None)),
-    (base(), base(20.0, clicks=2), ("same", None)),
+    (base(), base(20.0, clicks=2), ("same", "clicks")),
     (base(), base(18.0, peers=(25.0, 25.0, 25.0)), ("same", None)),  # сама страница не поднялась
     (base(), base(18.0, clicks=0, peers=(15.0, 15.0, 15.0)), ("same", None)),
     (base(), {**base(9.0), "shows": 19}, ("unknown", "few_shows")),

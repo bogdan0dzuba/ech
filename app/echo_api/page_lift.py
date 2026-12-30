@@ -1,7 +1,7 @@
 """Страницы почти на первой странице поиска (Issue #2054, решение 2164, docs/PAGE-LIFT.md).
 
 Страницу на местах 11-30 поиск уже выбрал, а люди до нее не долистывают. Поднять ее дешевле, чем написать новую:
-ставим на нее ссылку с близкой по теме страницы этого же сайта и через пять недель смотрим, помогло ли.
+ставим на нее ссылку с близкой по теме страницы этого же сайта и примерно через шесть недель смотрим, помогло ли.
 
 - near: какие страницы ждут ссылки. Google по числам проверки страниц (page_watch), Яндекс по нашим статьям
   (ArticleSearchDay), отдельно. Саму ссылку подбирает page_edit.auto_link, согласует человек, как и раньше.
@@ -127,17 +127,20 @@ def near(db: Session, client_id, site: Site | None) -> list[dict]:
 
 def judge(base: dict, after: dict) -> tuple[str, str | None]:
     """(итог, причина). Место сравниваем за вычетом того, на сколько сдвинулись такие же страницы без ссылки: поиск
-    меняет места и сам. better и worse только при сдвиге от MOVED мест и если клики не говорят обратного."""
+    меняет места и сам. better и worse только при сдвиге от MOVED мест и если клики не говорят обратного. Страница
+    сдвинулась, а ссылке это не приписать: same с причиной with_others (похожие сдвинулись так же) или clicks."""
     if after["shows"] < MIN_SHOWS or after["position"] is None:
         return "unknown", "few_shows"
     others = [was - after["peers"][key] for key, was in base["peers"].items() if key in after["peers"]]
     drift = statistics.median(others) if len(others) >= PEERS_MIN else None
-    moved = base["position"] - after["position"] - (drift or 0.0)
-    if moved >= MOVED and after["position"] < base["position"] and after["clicks"] >= base["clicks"]:
-        return "better", None if drift is not None else "no_control"
-    if moved <= -MOVED and after["position"] > base["position"] and after["clicks"] <= base["clicks"]:
-        return "worse", None if drift is not None else "no_control"
-    return "same", None
+    up, clicks = base["position"] - after["position"], after["clicks"] - base["clicks"]
+    beyond = up - (drift or 0.0)
+    for result, sign in (("better", 1), ("worse", -1)):
+        if beyond * sign >= MOVED and up * sign > 0 and clicks * sign >= 0:
+            return result, None if drift is not None else "no_control"
+    if abs(up) < MOVED:
+        return "same", None
+    return "same", "clicks" if beyond * up > 0 and abs(beyond) >= MOVED else "with_others"
 
 
 def _places(pages: dict[str, dict], keys) -> dict[str, float]:

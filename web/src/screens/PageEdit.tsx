@@ -134,7 +134,7 @@ function NearPages({ staff, picking, onLinks }: { staff: boolean; picking: boole
   const next = pages.slice(asked, asked + PICK);
   return (
     <div className="card stack" data-role="near-pages">
-      <p className="small"><b>{staff ? "Поможет ссылка" : "До первой страницы поиска не хватает немного"}: {plural(total, "страница", "страницы", "страниц")}.</b> Поставим на них ссылки с близких по теме страниц этого же сайта. Через пять недель сравним места в поиске.</p>
+      <p className="small"><b>{staff ? "Поможет ссылка" : "На второй и третьей странице поиска"}: {plural(total, "страница", "страницы", "страниц")}.</b> Поставим на них ссылки с близких по теме страниц этого же сайта. Примерно через шесть недель сравним места в поиске.</p>
       <details>
         <summary className="small">{total > pages.length ? `Первые ${pages.length}` : "Какие страницы"}</summary>
         <ul className="small" style={{ margin: "8px 0 0", paddingLeft: 18 }}>{pages.map((p) => <li key={p.url} style={{ overflowWrap: "anywhere" }}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.title ?? p.url}</a></li>)}</ul>

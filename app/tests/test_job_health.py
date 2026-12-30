@@ -637,8 +637,11 @@ def test_numbers_line_always_fits_the_server_filter(db, at):
 # Чего в перечне echo-ctl нет намеренно. Причины: комментарий у PUBLIC_SWITCHES.
 OWN_CHECK = {"ECHO_PAID_ACCESS", "ECHO_SALES_WORKSPACE", "ECHO_SIGNUP", "ECHO_SIGNUP_ALLOWLIST", "ECHO_COMPANY_PROFILE",
              "ECHO_GH_PROTECTED_REPO_IDS"}  # set-public ставит их со своей проверкой
+# ECHO_TILDA_MCP: прототип канала Тильды (Issue #2073) ни к одной службе не подключен, включать на сервере нечего;
+# в PUBLIC_SWITCHES его переносит PR, который подключает канал к публикатору
 OWNER_ONLY = {"ECHO_BLOG_IP", "ECHO_DNS_RESOLVERS", "ECHO_CONSENT_VERSION", "ECHO_GH_GUARDED_ACCOUNTS",
-              "ECHO_GH_GUARDED_REPO_IDS", "ECHO_YANDEX_EMAIL", "ECHO_TILDA_SERVER", "ECHO_SUPERADMIN_YANDEX_LOGIN"}
+              "ECHO_GH_GUARDED_REPO_IDS", "ECHO_YANDEX_EMAIL", "ECHO_TILDA_SERVER", "ECHO_SUPERADMIN_YANDEX_LOGIN",
+              "ECHO_TILDA_MCP"}
 NOT_SWITCHES = {  # адреса, пути, секреты и сведения о выпуске: задает установка сервера или сам запуск команды
     "ECHO_AGE_BIN", "ECHO_AI_BOTS_LISTEN", "ECHO_AI_BOTS_RELEASE", "ECHO_AI_BOTS_STATE", "ECHO_ALERT_CHANNEL",
     "ECHO_API_ORIGIN", "ECHO_APP_ORIGIN", "ECHO_AUDIT_CONSENT_VERSION", "ECHO_AUDIT_ORIGINS", "ECHO_COOKIE_SECURE",

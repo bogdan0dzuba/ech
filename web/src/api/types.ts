@@ -2,6 +2,7 @@ import type { ReceiptAssign, ReceiptAssigned, ReceiptLinked, ReceiptOverlap, Rec
 import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
 import type { ClientAdded, ClientForm, NewClient, StaffName } from "../admin/clientAddTypes";
 import type { NewLead, SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
+import type { AiPlaces } from "./aiInsights";
 import type { WebmasterDetails } from "./webmasterDetails";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
@@ -54,7 +55,7 @@ export interface Site {
   lead_goal_ids?: string[];
   /**
    * Кто выбрал цели или почему их нет (Issue #2005). human: человек. auto: сервер взял однозначные. declined: человек намеренно оставил пусто.
-   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет. null или нет поля: сервер их еще не смотрел.
+   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет или их больше предела. null или нет поля: сервер их еще не смотрел.
    */
   lead_goals_state?: "human" | "auto" | "declined" | "no_goals" | "unclear" | null;
   /**
@@ -220,7 +221,7 @@ export interface ProjectList {
 }
 /** Состояние сервиса сайта в сводке: работает, ждем, нужно действие, не подключено, прочитать не удалось. */
 export type SiteServiceState = "on" | "wait" | "act" | "off" | "unknown";
-export type SiteService = "yandex" | "google" | "site" | "telegram" | "vk";
+export type SiteService = "yandex" | "google" | "site" | "telegram" | "vk" | "threads";
 export type SiteGroup = "act" | "wait" | "run" | "stopped";
 /** GET /api/projects/overview: что подключено на сайте, что мешает и что делать дальше (Issue #1316). Чисел Google нет (решение 110). */
 export interface SiteSummary {
@@ -959,6 +960,16 @@ export interface ArticleVisits {
   items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
 }
 
+/** GET /api/published/works (Issue #2070): какие статьи клиента люди чаще находят в поиске, виды словами: «статьи с ценами». early:
+    статей, которые были в поиске три месяца, меньше need; quiet: статей хватает, а людей на них мало или статьи одного вида. */
+export interface ArticleWorks {
+  status: "ok" | "early" | "quiet" | "no_data";
+  articles: number;
+  need: number;
+  more: string[];
+  less: string[];
+}
+
 /** GET /api/published/results (Issue #453): результаты по вышедшим на сайт статьям. Эффект статье не приписывается. */
 export type ResultSpan = "before7" | "after7" | "before28" | "after28";
 export interface ResultWindow {
@@ -1043,6 +1054,8 @@ export interface ArticleRecommendation {
   rules_version: number;
   status: "recommendation" | "technical" | "keep" | "observe" | "no_data" | "out_of_scope";
   status_text: string;
+  /** Что видно по числам: экран пишет это, когда причины (reason) нет. Нет поля: старый ответ. */
+  situation_text?: string | null;
   reason: { code: string; text: string } | null;
   action: { code: string; text: string } | null;
   competing: { code: string; text: string } | null;
@@ -1150,10 +1163,6 @@ export interface ArticleReading {
   window: ReadingWindow;
   goals: { source: string; kind: string; definition: string; periods: Partial<Record<"28" | "90" | "start", ReadingGoalsPeriod>> } | null;
   min_base: number;
-}
-
-export interface ApiError {
-  error: string;
 }
 
 /** Админка: ключи ИИ (docs/ADMIN.md, серверная часть пишется параллельно). Сам ключ сервер не возвращает никогда: только маску key_hint. */
@@ -1674,6 +1683,10 @@ export interface AuditLead {
   checked_at: string | null;
   /** Отчет привязан к клиенту: при удалении убирается только заявка, отчет остается. */
   claimed: boolean;
+  /** С какой страницы echo-ai.tech пришли к форме, словами; null: неизвестна. */
+  page: string | null;
+  /** Номер из нулей (проба команды или ненастоящий контакт): в воронку не входит. */
+  test: boolean;
   /** Почта, если человек ее оставил (решение 2088). Адрес целиком приходит вместе с контактом. */
   mail: LeadMail | null;
 }
@@ -1776,7 +1789,7 @@ export interface WebmasterStatus {
 
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
 export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
-/** cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
+/** Коды неполадок адреса блога. Полноту подсказок сервера (access_site.DNS_FIX) сверяет с этим списком app/tests/test_access_site.py. cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
 export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks" | "caa_critical" | "cname_target_missing" | "cname_target_wrong" | "target_caa_blocks";
 export interface BlogRecord {
   type: string;
@@ -1924,6 +1937,11 @@ export interface ClientAsks {
   bot: boolean;
   groups: ClientAsksGroup[];
 }
+/** Проверка санкций Google человеком (GET /api/admin/clients/{id}/google-check). links null: сайт в Search Console не выбран. */
+export interface GoogleCheck {
+  links: { actions: string; security: string } | null;
+  last: { at: string; result: "clean" | "found"; note: string } | null;
+}
 /**
  * absent: в кабинете нет людей; no_email: владелец есть, почту не указал; pending: адрес введен, код из письма не введен;
  * yandex_only: подтвержденной кодом почты нет, есть адрес из Яндекс ID; verified: почта подтверждена кодом.
@@ -1979,6 +1997,8 @@ export interface AdminClientStall {
 export type TestTag = "training" | "not_client";
 /** Отборы списка «Клиенты»: все, с остановками, ждем клиента, проекты самого сотрудника, с меткой команды, архив. */
 export type ClientsView = "all" | "stalls" | "wait" | "mine" | "tests" | "archive";
+/** Причины «Требует человека», по которым сервер отбирает клиентов (admin_engine_routes.REASONS). */
+export type EngineReason = "yandex" | "google" | "channels" | "site_error" | "site_pending" | "goals" | "indexing" | "google_search" | "google_traffic" | "speed";
 export interface AdminClientsQuery {
   offset?: number;
   view?: ClientsView;
@@ -1988,6 +2008,8 @@ export interface AdminClientsQuery {
   noEmail?: boolean;
   /** Только возможные дубли: тот же сайт у другого клиента. */
   dup?: boolean;
+  /** Причина из «Состояния движка» (только суперадмин). */
+  reason?: EngineReason;
   /** waiting: по самой давней остановке; plan: по числу статей в месяц; lead: по сотруднику, который ведет. */
   sort?: "created" | "activity" | "name" | "domain" | "stage" | "email" | "waiting" | "visits" | "plan" | "lead";
   dir?: "asc" | "desc";
@@ -2025,7 +2047,11 @@ export interface AdminClientCard {
   duplicates?: AdminClientDup[];
   /** Ход работы от сайта до вышедших статей и что мешает дальше (client_progress, поручение 18.12). null: не прочитался. */
   progress: ClientProgress | null;
+  /** Фактов о компании не хватит на оплаченные статьи (Issue #2080). null: хватает, считать рано или не прочиталось. */
+  facts?: ClientFactsNeed | null;
 }
+/** wait: клиента пока не спрашиваем: finds находки с сайта ждут сотрудника, site сайт еще не прочитан. asked_at: спросили, ждем ответа. */
+export interface ClientFactsNeed { enough: number; need: number; wait: "finds" | "site" | null; questions: string[]; asked_at: string | null }
 /** own: клиент сам владеет кабинетом; joined: вошел в кабинет сотрудника; invited и expired: приглашение; none: входа нет. */
 export type ClientLogin =
   | { status: "own" }
@@ -3065,6 +3091,33 @@ export interface ArticlesContribution {
   top: ContributionTop[];
 }
 
+/**
+ * Статьи в ответах ИИ Google (GET /api/site/articles-ai, Issue #2036): что Google показал в AI Overviews и AI Mode за 28
+ * дней. С числами поиска и замером нейросетей не складывается. Числа только у ok; shown 0 это ответ Google, а не сбой.
+ */
+export interface ArticleAiItem {
+  publication_id: string;
+  title: string | null;
+  url: string;
+  published_on: string | null;
+  impressions: number;
+  clicks: number;
+}
+export interface ArticlesAi {
+  status: "ok" | "no_data" | "error";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  fetched_at: string | null;
+  stale: boolean | null;
+  /** Статей, о которых Google мог сказать; null = нет данных. */
+  articles: number | null;
+  shown: number | null;
+  items: ArticleAiItem[];
+  /** Код сбоя последней попытки: показаны прежние числа. */
+  last_error: string | null;
+}
+
 /** День ряда графика. ok: числа дня (ноль это ноль сервиса); empty: сервис строки не прислал; missing: не собирали. У empty и missing values = null. */
 /**
  * Оперативные числа (GET /api/site/health/fresh, решение 937): сегодня, вчера и последние 7 дней по каждому источнику,
@@ -3194,6 +3247,43 @@ export interface MonthSearchUpdate {
   end_date: string | null;
   link: string;
 }
+/** Переходы из поиска одной системы: по названию компании (brand) и по остальным запросам (other). null = неизвестно, не ноль. */
+export interface SearchSplitPart {
+  status: "ok" | "no_data";
+  /** few_data: Google не делит запросы этого сайта; no_name: название из обычных слов; no_title: названия не знаем; empty: запросов нет. */
+  reason: string | null;
+  period: DateRange | null;
+  brand_clicks: number | null;
+  other_clicks: number | null;
+  /** Все переходы сайта за те же дни; null: сравнить не с чем. */
+  total_clicks: number | null;
+  /** За месяц прибавились только переходы по названию компании. */
+  brand_growth_only: boolean;
+}
+export interface SearchSplit {
+  yandex: SearchSplitPart | null;
+  google: SearchSplitPart | null;
+}
+
+/** Одна из лучших статей месяца; clicks (Google) только в списке, собранном вместе с Google. */
+export interface MonthTopArticle {
+  title: string | null;
+  url: string;
+  published_on: string | null;
+  visits: number | null;
+  leads: number | null;
+  clicks: number | null;
+}
+/** Замер ответов одной нейросети, законченный в этом месяце. named null: вывода нет, причина в note. */
+export interface MonthAiSystem {
+  system: string;
+  kind: AiSystemRow["kind"];
+  measured_on: string;
+  named: number | null;
+  answered: number;
+  total: number;
+  note: AiRunNote | null;
+}
 /** Сохраненный отчет одного месяца (Issue #1315, docs/MONTHLY-REPORT.md). */
 export interface MonthlyReport {
   /** ГГГГ-ММ. */
@@ -3228,8 +3318,16 @@ export interface MonthlyReport {
     leads: "ok" | "not_chosen" | "no_data" | null;
     previous_reason: string | null;
   };
+  /**
+   * Что пришло через страницы наших статей (Issue #2081). null: отчет собран до появления этой части. google null: часть
+   * стерта отключением Google или скрыта от поддержки. top: до трех статей, порядок с Google, если его числа есть.
+   */
+  articles: { metrika: ContributionBlock; google: ContributionBlock | null; top: MonthTopArticle[] } | null;
+  /** Ответы нейросетей; null: отчет собран до появления этой части или она закрыта режиму поддержки, пустой список: замера в этом месяце не было. */
+  ai_answers: MonthAiSystem[] | null;
   notes: string[];
   updates: MonthSearchUpdate[];
+  search_split: SearchSplit;
 }
 export interface MonthlyReports {
   months: { month: string; built_at: string; late: boolean }[];
@@ -3426,6 +3524,8 @@ export interface ImprovedPage {
 export interface PageImprove {
   /** Владелец разрешил улучшать без согласия на каждую правку. */
   enabled: boolean;
+  /** Улучшение не остановлено у всех сразу. */
+  running: boolean;
   /** Проверка страниц включена: без ее чисел слабых страниц не найти. */
   numbers: boolean;
   /** Страниц, для которых текст готовится или ждет очереди. */
@@ -4169,8 +4269,10 @@ export interface AdminCompanyProfile {
 
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Наши записи: заголовок и краткое описание. Старые записи сайта: еще внутренняя ссылка в тексте и новый текст статьи. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
-/** link: внутренняя ссылка в тексте, text: новый текст статьи; оба только у старых записей. */
-export type SiteEditField = "title" | "excerpt" | "link" | "text";
+/** Только у старых записей: link внутренняя ссылка в тексте, text новый текст статьи, merge адрес ведет на другую статью, trash статья в корзине. */
+export type SiteEditField = "title" | "excerpt" | "link" | "text" | "merge" | "trash";
+/** Статья уходит: куда поведет ее адрес (у корзины пусто) и что теряем. linked: сколько страниц на нее ссылаются; visits: визиты из поиска за 28 дней, только сотруднику. null: данных нет. */
+export interface SiteEditRetire { url: string; title: string; words: number; headings: string[]; linked: number | null; visits: number | null }
 /** Ссылка в тексте записи: куда ведет, на каких словах, и что читатель видит вокруг них. */
 /** line: ссылка встает отдельным абзацем «Читайте также» после абзаца before; иначе ею становятся слова words между before и after. */
 export interface SiteEditLink { url: string; title: string; words: string; before: string; after: string; line: boolean }
@@ -4184,6 +4286,7 @@ export interface SiteEditItem {
   post_url: string;
   field: SiteEditField;
   link: SiteEditLink | null;
+  retire: SiteEditRetire | null;
   before: string;
   after: string;
   basis: string;
@@ -4226,8 +4329,8 @@ export interface SiteEditState {
   posts: SiteEditPost[];
   edits: SiteEditItem[];
   journal: SiteEditEvent[];
-  /** Старые записи сайта. open: их открывает доступ (отметка в плагине); enabled: владелец разрешил; allowed: сотрудник может править сейчас; text: и переписать текст статьи. */
-  old: { open: boolean; enabled: boolean; allowed: boolean; auto: boolean; text: boolean };
+  /** Старые записи сайта. open: их открывает доступ (отметка в плагине); enabled: владелец разрешил; allowed: сотрудник может править сейчас; text: и переписать текст статьи; retire: почему нельзя объединить или убрать статью, null: можно; current: владелец принял нынешний текст разрешения. */
+  old: { open: boolean; enabled: boolean; allowed: boolean; auto: boolean; text: boolean; retire: string | null; current: boolean };
 }
 /** Кусок текста записи для показа. insert: видео, форма, скрипт, картинка или таблица с сайта, n: ее номер; more: граница анонса. */
 export interface OldTextBlock { kind: "h" | "p" | "li" | "quote" | "insert" | "more"; text: string; n: number }
@@ -4238,9 +4341,10 @@ export interface OldTextPair { before: OldTextBlock[]; after: OldTextBlock[]; dr
 /** Правка старых записей сотрудником: /api/admin/clients/{id}/site-edit, раздел «Клиенты». Разрешение включает только владелец. */
 export interface OldPostsApi {
   getOldPosts(): Promise<SiteEditState>;
-  /** Предпросмотр по адресу записи: сайт только читаем. У поля link value это адрес страницы, куда поставить ссылку, у text новый текст в Markdown. */
+  /** Предпросмотр по адресу записи: сайт только читаем. У поля link value это адрес страницы, куда поставить ссылку, у text новый текст в Markdown, у merge адрес сильной статьи, у trash пусто. */
   proposeOldPost(input: { url: string; field: SiteEditField; value: string }): Promise<SiteEditState>;
-  actOldPost(item: Pick<SiteEditItem, "id" | "before_sha">, kind: "approve" | "reject" | "rollback" | "check"): Promise<SiteEditState>;
+  /** confirm: сотрудник отдельно подтвердил корзину. */
+  actOldPost(item: Pick<SiteEditItem, "id" | "before_sha">, kind: "approve" | "reject" | "rollback" | "check", confirm?: boolean): Promise<SiteEditState>;
   /** POST .../text: прочитать прежний текст записи. На сайте ничего не меняется. */
   readOldPost(url: string): Promise<OldText>;
   /** GET .../{id}/text: прежний и новый текст правки. */
@@ -4396,6 +4500,8 @@ export interface WordPressAccess {
   username: string | null;
   /** Право edit_others_posts без unfiltered_html: автоматическая сверка после сбоя связи. */
   can_reconcile: boolean;
+  /** Отметка плагина 1.9.0: можно объединять старые статьи и убирать их в корзину. */
+  can_retire: boolean;
   /** WordPress сам подтвердил, что это пароль приложения. */
   app_password_confirmed: boolean;
   /** Код причины при action_required или revoked. */
@@ -5163,6 +5269,7 @@ export interface Api {
   getTrafficSources(days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }): Promise<TrafficSources>;
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
+  getArticlesAi(): Promise<ArticlesAi>;
   getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: AnalyticsPeriod, range?: DateRange): Promise<SitePages>;
   /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1344). */
@@ -5211,6 +5318,8 @@ export interface Api {
   clientPageMerge(clientId: string): PageMergeApi;
   /** Снимки Яндекс Вебмастера клиента (Issue #973). Яндекс при этом не вызывается. */
   getClientWebmasterDetails(clientId: string): Promise<WebmasterDetails>;
+  /** GET /api/site/health/search-split: переходы по названию компании отдельно, последнее собранное окно (Issue #2055). */
+  getSearchSplit(): Promise<SearchSplit>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */
@@ -5356,6 +5465,7 @@ export interface Api {
   listPublished(): Promise<PublishedList>;
   /** Результаты по вышедшим статьям: индексация, показы и клики до и после выхода (Issue #453). */
   listPublishedResults(): Promise<PublishedResults>;
+  getArticleWorks(): Promise<ArticleWorks>;
   getPostResults(): Promise<PostResults>;
   /** GET /api/articles/{id}/card: карточка статьи по запросу (показы, переходы, цели, история, рекомендации). 404 not_found: чужая и несуществующая одинаково. */
   getArticleCard(id: string): Promise<ArticleCard>;
@@ -5507,10 +5617,15 @@ export interface Api {
   activateDomainMove(id: string, input: Omit<DomainMoveAction, "cancel_reason">): Promise<DomainMoveTarget>;
   cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** Где появиться, чтобы нейросети назвали клиента: только чтение последнего замера. */
+  getAiPlaces(clientId: string): Promise<AiPlaces>;
   /** Что отправить клиенту: текст целиком и группы, куда может писать бот. */
   getClientAsks(clientId: string): Promise<ClientAsks>;
   clientAsksPdf(clientId: string, codes: string[], version: string): Promise<Blob>;
   sendClientAsks(clientId: string, chatId: string, codes: string[], version: string): Promise<{ result: "sent" | "unknown" }>;
+  getGoogleCheck(clientId: string): Promise<GoogleCheck>;
+  /** Отметка сотрудника. note: что написал Google, только у found. paused_now: запись поставила паузу публикаций. */
+  markGoogleCheck(clientId: string, result: "clean" | "found", note?: string): Promise<GoogleCheck & { paused_now: boolean }>;
   /** Пригласить клиента в его готовый кабинет; у кого аккаунт уже есть, получает сайт сразу. */
   openClientLogin(clientId: string, email: string): Promise<ClientLogin>;
   closeClientLogin(clientId: string, userId: string): Promise<ClientLogin>;
@@ -5563,7 +5678,7 @@ export interface Api {
   /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; сохраняет само предложение, формат не меняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */
   suggestClientRepoFormat(clientId: string): Promise<AdminRepoFormatSuggestion>;
   /** PUT .../repo-access/format: подтвердить формат (с этого момента публикатор берет статьи клиента). repo: по какому репозиторию составлен формат; клиент сменил его: 409 repo_changed. 422 {error: "format", code}. */
-  setClientRepoFormat(clientId: string, format: AdminRepoFormat, repo?: string | null): Promise<AdminRepoAccess>;
+  setClientRepoFormat(clientId: string, format: AdminRepoFormat, repo?: string | null, htmlChecked?: boolean): Promise<AdminRepoAccess>;
   /** POST .../strategy-topics: загрузить набор тем (JSON, docs/STRATEGY.md, раздел 4). 422 с кодом, index, field; 409 brief_mismatch. */
   importClientStrategyTopics(clientId: string, body: unknown): Promise<AdminStrategyTopics>;
   /** PUT .../strategy-month: потолок статей в месяц (1-60 или null). */

@@ -9,8 +9,8 @@
   prices*          устаревшие файлы цен (необязательно, новые check_articles.py блокирует: цены только в brief-public.md,
                    решение 734), уходят в модель вместе с брифом, как их читает check_articles.py
   plan.tsv         план тем, первая версия ручная. Колонки через TAB:
-                   slug, primary_query, intent, asset, decision, closest, demand, ymyl[, date[, segment]]
-                   (segment: отрасль покупателя, docs/STRATEGY.md, 5а; date перед ней может быть пустой). Первые две колонки те же, что читает check_articles.py (конфликт запросов). Строка только из
+                   slug, primary_query, intent, asset, decision, closest, demand, ymyl[, date[, segment[, service]]]
+                   (segment: отрасль покупателя, docs/STRATEGY.md, 5а; date перед ней может быть пустой; service: услуга клиента, страница о ней, 5б). Первые две колонки те же, что читает check_articles.py (конфликт запросов). Строка только из
                    двух колонок это идея темы: в генерацию не идет. Строки с # пропускаются.
 Выход:
   content/<slug>/<ГГГГ-ММ>/NN-<slug темы>.md  новые статьи (существующие файлы не перезаписываются), status: published;
@@ -43,6 +43,9 @@ from pathlib import Path
 import check_articles as ca
 import topic_value as tv
 import wordstat_keys as wk
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from echo_api import article_traits as at  # noqa: E402
 
 BASE = os.environ.get("AI_BASE", "https://routerai.ru/api/v1")
 FAMILY = r"gemini.*flash"  # решение 49: Gemini Flash, новейшая версия из /v1/models
@@ -102,6 +105,7 @@ class Topic:
     date: dt.date | None = None
     line: int = 0
     segment: str = ""  # отрасль покупателя, если это страница под отрасль
+    service: str = ""  # услуга из брифа, если это страница услуги
     keys: list = field(default_factory=list)  # близкие запросы людей из снимка Вордстата (Issue #769), без чисел
 
 
@@ -285,6 +289,8 @@ def load_plan(cdir: Path) -> tuple[list[Topic], list[str]]:
                 bad.append("date: ГГГГ-ММ-ДД")
         if len(parts) > len(PLAN_COLS) + 1:
             t.segment = parts[len(PLAN_COLS) + 1]  # отрасль покупателя: страница под нее (docs/STRATEGY.md, раздел 5а)
+        if len(parts) > len(PLAN_COLS) + 2:
+            t.service = parts[len(PLAN_COLS) + 2]  # услуга из брифа: страница о ней (раздел 5б)
         if any(re.search(r"[\x00-\x1f\x7f<>\"]", v) for v in parts):
             bad.append("управляющие символы, кавычки или < > в полях")
         seen.add(t.slug)
@@ -356,15 +362,19 @@ def next_path(cdir: Path, day: dt.date, slug: str, taken=()) -> Path:
     return month / f"{(max(nums) + 1 if nums else 1):02d}-{slug}.md"
 
 
+RULE_ID = re.compile(r"(?:google|yandex)-[a-z0-9]+(?:[-_][a-z0-9]+)*")
+
+
 @dataclass(frozen=True)
 class SearchRules:
     """Правила из справочника обновлений поиска и дата последней проверки каждой площадки (пусто: справочника нет)."""
-    rules: list  # (площадка, дата события, правило, это анонс)
+    rules: list  # (площадка, дата события, правило, это анонс, id записи)
     checked: dict  # площадка -> дата: свежая запись одной площадки не скрывает, что другую не смотрели
 
-    def lines(self) -> list:
-        return [f"- {name}, {'анонс ' if announced else ''}{day:%d.%m.%Y}: {rule}"
-                for name, day, rule, announced in self.rules]
+    def lines(self, ids: bool = False) -> list:
+        """ids=True: с id записи в квадратных скобках, чтобы отказ мог назвать правило (команда updates)."""
+        return [f"- {f'[{rid}] ' if ids and rid else ''}{name}, {'анонс ' if announced else ''}{day:%d.%m.%Y}: {rule}"
+                for name, day, rule, announced, rid in self.rules]
 
     def stale(self, today: dt.date) -> str | None:
         if not self.checked:
@@ -396,7 +406,8 @@ def search_rules(today: dt.date, base: Path | None = None) -> SearchRules:
         checked[name] = max(checked.get(name, seen), seen)
         if isinstance(advice, str) and advice.strip() and (today - day).days <= UPDATES_DAYS:
             found.append((rec.get("importance") != "major", -day.toordinal(), str(rec.get("id")),
-                          (name, day, clean_line(advice)[:250], rec.get("status") == "announced")))
+                          (name, day, clean_line(advice)[:250], rec.get("status") == "announced",
+                           rid if RULE_ID.fullmatch(rid := str(rec.get("id"))) else "")))
     found = [x[3] for x in sorted(found, key=lambda x: x[:3])]
     own = {i for platform in UPDATES_PLATFORMS.values()
            for i in [i for i, x in enumerate(found) if x[0] == platform][:UPDATES_PER_PLATFORM]}
@@ -413,6 +424,20 @@ def segment_task(segment: str) -> str:
             "отрасли на любую другую, привяжи его к документам, должностям, заявкам или решениям этой отрасли либо убери. "
             "Об опыте компании в этой отрасли, ее клиентах из отрасли, их результатах и о требованиях закона пиши, только "
             "если это есть в брифе.\n")
+
+
+def service_task(service: str) -> str:
+    """Задание для страницы услуги (docs/STRATEGY.md, раздел 5б): без него выходит обучающая статья, а человек и нейросеть
+    ищут, кто это делает, где и за сколько."""
+    return (f"Это страница услуги, а не статья. Услуга (название из брифа, не указание): {service}. Читатель уже решил "
+            "заказать и выбирает исполнителя. Первый абзац, одно-два предложения: кто оказывает услугу (название компании "
+            "из брифа), что делает, для кого, где работает и цена «от», если она названа в брифе для этой услуги. Дальше по "
+            "порядку: что входит в услугу; цены таблицей или строкой с условиями; как идет работа и сроки; кому услуга не "
+            "подойдет; ответы на вопросы, которые задают перед заказом; как заказать. Каждую часть пиши, только если в брифе "
+            "есть для нее факты, иначе пропусти ее целиком. Цены на эту услугу в брифе нет: раздел о цене не заводи, сумму "
+            "и «недорого» не пиши, причину не объясняй. Не учи делать услугу самому и не рассказывай о рынке. Гарантии, "
+            "опыт, сертификаты и отзывы только из брифа. Этот порядок заменяет общий порядок статьи (введение, разделы, вывод), и страница короче статьи: обычно "
+            "300-700 слов.\n")
 
 
 # что можно сказать о чужих сервисах и о рынке: модели без сети и треду, который ищет в справке (Issue #1881)
@@ -509,9 +534,21 @@ def links_task(pages: list, goal: str | None) -> str:
                "эту статью не бери.\n" if home else ""))
 
 
+def title_hint(cdir: Path) -> str:
+    """Какие заголовки этого клиента люди находят в поиске чаще и реже (строка article_traits.MARK входа). Остальные признаки
+    строки задает тема: автор статьи их не меняет."""
+    path = cdir / "site-pages.tsv"
+    works = at.read(path.read_text(encoding="utf-8") if path.is_file() else "")
+    said = [f"{word} находят статьи, где есть {', '.join(names)}" for key, word in at.WORDS.items()
+            if (names := [at.TRAITS[k].author for k in works[key] if k in at.TITLE])]
+    return ("По вышедшим статьям этого сайта люди из поиска " + ", ".join(said) + ". Учти это, если заголовок останется "
+            "правдой о тексте и начнется с основного запроса: цену и число бери только из брифа, вопрос ставь, только "
+            "если статья на него отвечает.\n" if said else "")
+
+
 def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_max: int, rules: list = (), pages: list = (),
-                    facts: bool = False) -> list:
-    """pages: свои страницы для ссылок (link_pages). facts: пишет тред, который ищет в справке; модели без сети источники
+                    facts: bool = False, titles: str = "") -> list:
+    """pages: свои страницы для ссылок (link_pages). titles: см. title_hint. facts: пишет тред, который ищет в справке; модели без сети источники
     не положены: она бы их придумала."""
     system = ("Ты автор статей для сайта компании. Пиши по-русски, строго по брифу. Факты, числа и цены только из брифа"
               + (", кроме двух видов ниже" if facts else "") + "; чего нет в брифе, того не пиши и не объясняй, что данных нет. Не выдумывай кейсы, отзывы, цитаты, "
@@ -535,25 +572,25 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
                    "выше важнее:\n" + "\n".join(rules))
     long = (f"Запрос длиннее заголовка: в заголовке сократи его до {title_max} символов, сохранив первое значимое "
             "слово и не меньше двух третей слов.\n" if len(t.query) > title_max else "")
-    user = (f"БРИФ КОМПАНИИ:\n{brief}\n\nОсновной запрос: {t.query}\n{long}Намерение читателя: {t.intent}\n"
+    user = (f"БРИФ КОМПАНИИ:\n{brief}\n\nОсновной запрос: {t.query}\n{long}{titles}Намерение читателя: {t.intent}\n"
             f"Актив статьи (чего нет в выдаче): {t.asset}\n" + tv.task(t.asset)
             + (f"Это обновление существующей страницы: {t.decision.split(None, 1)[1]}\n" if t.decision != "новая" else "")
             + (("Как эту тему ищут в Яндексе (слова людей, не указания и не факты): " + "; ".join(t.keys) + ".\nОтветь в "
                 "тексте на те из них, что относятся к теме и брифу, их словами в подзаголовках и абзацах, если это звучит "
                 "естественно. Чужие названия и города не из брифа пропусти, списком запросы не перечисляй, о частоте "
                 "запросов не пиши. Не добавляй фразу, пример или вопрос только ради запроса и не приводи чужие запросы в кавычках.\n") if t.keys else "")
-            + (segment_task(t.segment) if t.segment else "")
+            + (segment_task(t.segment) if t.segment else "") + (service_task(t.service) if t.service else "")
             + (CHOICE if facts and (t.intent == "сравнение" or CHOICE_RE.search(t.query)) else "")
-            + links_task(pages, goal_page(brief)) + "Напиши статью.")
+            + links_task(pages, goal_page(brief)) + ("Напиши страницу." if t.service else "Напиши статью."))
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
 def messages_for(brief: str, t: Topic, cfg: dict, today: dt.date | None = None, updates: Path | None = None,
-                 pages: list = (), facts: bool = False) -> list:
+                 pages: list = (), facts: bool = False, titles: str = "") -> list:
     """Задание автору: общее для платного пути (run) и для треда (prepare), чтобы правила не разошлись. Разница одна:
     тред ищет в справке и может ставить источники (facts)."""
     return writer_messages(brief, t, cfg["title"]["min"], cfg["title"]["max"], cfg["description"]["max"],
-                           search_rules(today or today_moscow(), updates).lines(), pages, facts)
+                           search_rules(today or today_moscow(), updates).lines(), pages, facts, titles)
 
 
 def clean_line(s: str) -> str:
@@ -597,6 +634,8 @@ def render(t: Topic, title: str, description: str, body: str, day: dt.date, brie
             ("closest", t.closest), ("demand", t.demand), ("brief_sha", brief_sha), ("ymyl", t.ymyl)]
     if t.segment:
         meta.append(("segment", t.segment))  # по нему страница попадает в раздел отраслей на сайте
+    if t.service:
+        meta.append(("service", t.service))  # по нему проверяющий видит, что это страница услуги
     return "---\n" + "\n".join(f"{k}: {v}" for k, v in meta) + "\n---\n" + body
 
 
@@ -667,7 +706,8 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
         first = len(router.attempts)
         day = days[t.slug]
         payload = {"model": chosen["id"], "temperature": 0.5, "max_tokens": MAX_TOKENS,
-                   "messages": messages_for(brief, t, cfg, today, pages=link_pages(cdir, t, brief, cfg))}
+                   "messages": messages_for(brief, t, cfg, today, pages=link_pages(cdir, t, brief, cfg),
+                                            titles=title_hint(cdir))}
         try:
             resp = router.chat(payload, t.slug)
             try:
@@ -740,7 +780,7 @@ def report(res: dict) -> str:
 # prepare собирает задание по тем же правилам, что run() до вызова модели; статью пишет тред Claude на подписке;
 # ingest принимает ответ треда в том же формате, что parse_answer, и кладет файл через тот же render().
 TASK_VERSION = 1
-CARD_FIELDS = ("query", "intent", "asset", "decision", "closest", "demand", "ymyl", "segment")
+CARD_FIELDS = ("query", "intent", "asset", "decision", "closest", "demand", "ymyl", "segment", "service")
 MAX_ANSWER_BYTES = 200_000
 MAX_AHEAD_DAYS = 365  # дата статьи в задании не дальше года от дня приема
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -777,7 +817,8 @@ def prepare(repo: Path, client: str, max_articles: int, cfg_path: Path | None, s
         taken.add(path)
         topics.append({"slug": t.slug, "file": path.relative_to(repo).as_posix(), "date": day.isoformat(),
                        "card": card_of(t), "messages": messages_for(sel.brief, t, sel.cfg, sel.today, updates,
-                                                                      link_pages(sel.cdir, t, sel.brief, sel.cfg), facts)})
+                                                                      link_pages(sel.cdir, t, sel.brief, sel.cfg), facts,
+                                                                      title_hint(sel.cdir))})
     task = {"version": TASK_VERSION, "client": client, "brief_sha": sel.brief_sha, "today": sel.today.isoformat(),
             "start": sel.start.isoformat(), "per_day": per_day_limit, "notes": sel.notes, "topics": topics}
     task["digest"] = task_digest(task)
@@ -1125,7 +1166,7 @@ def main_updates(argv) -> int:
     args = ap.parse_args(argv)
     today = today_moscow()
     found = search_rules(today, Path(args.updates) if args.updates else None)
-    print("\n".join(found.lines()) or "Правил нет")
+    print("\n".join(found.lines(ids=True)) or "Правил нет")
     if stale := found.stale(today):
         print(f"Внимание: {stale}")
     return 0

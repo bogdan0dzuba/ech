@@ -91,4 +91,8 @@ export function requireForAudit() {
   if (SITE.auditConsentVersion && SITE.auditConsentVersion < '2026-12-30') {
     throw new Error('SITE.auditConsentVersion: текст согласия должен называть имя в Telegram и почту, версия от 2026-12-30 или новее');
   }
+  // с этой версии сервер хранит в заявке страницу, с которой пришли к форме (audit_source.PAGE_SINCE)
+  if (SITE.auditConsentVersion >= '2026-12-31' && !/[Сс]траниц[ау][^<]*запустил/.test(SITE.auditConsent)) {
+    throw new Error('SITE.auditConsent: с версии 2026-12-31 текст согласия должен называть страницу, с которой запустили проверку');
+  }
 }

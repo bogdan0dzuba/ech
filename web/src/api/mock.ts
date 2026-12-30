@@ -30,13 +30,14 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi, demoOldTexts } from "./mockOldPosts";
+import { demoAiPlaces } from "./mockAiInsights";
 import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoWebmasterDetails } from "./mockWebmasterDetails";
 import { demoPostResults } from "./mockPostResults";
-import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
-import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
+import { demoArticlesAi, demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
+import { demoMonthlyReport, demoMonthlyReports, demoSearchSplit } from "./mockMonthly";
 import { demoHomeResults } from "./mockHome";
 import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -197,6 +198,7 @@ import {
   type AdminClientStall,
   type ClientAsk,
   type ClientAsks,
+  type GoogleCheck,
   type ClientContacts,
   type ClientProgress,
   type ClientProgressStep,
@@ -227,7 +229,7 @@ let siteOff: SiteOff = null; // отключение сайта владельц
 // Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
 const DEMO_REPO_FORMAT: AdminRepoFormat = {
   generator: "astro", dir: "src/content/blog", file: "{slug}.md", url: "https://example.com/blog/{slug}/",
-  fields: { title: "title", description: "description", date: "pubDate" }, date_format: "date", static: { draft: false }, body: "html",
+  fields: { title: "title", description: "description", date: "pubDate" }, date_format: "date", static: { draft: false }, body: "markdown",
 };
 let demoRepoAccess: AdminRepoAccess = { status: "no_format", reason: null, repo: "example/site", checked_at: null, format: null, proposal: null };
 const demoRepoSuggestion = (): AdminRepoFormatSuggestion => ({
@@ -274,7 +276,7 @@ const publishingView = (): PublishingState => ({
   limits: { site_per_day: 2, channel_per_day: 1 },
   channels: [{ channel: "site", counts: { published: 1, pending: 2 } }],
 });
-const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
+const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, can_retire: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 /** Демо: раздел «Статьи» нашли сами. */
 const WP_SECTIONS: Pick<WordPressAccess, "section" | "sections"> = {
@@ -316,7 +318,7 @@ const editView = (): SiteEditState => ({
   posts: DEMO_POSTS,
   edits: editItems,
   journal: editJournal,
-  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts, text: oldPosts },
+  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts, text: oldPosts, retire: oldPosts ? null : "permission_off", current: oldPosts },
 });
 const editLog = (edit_id: string | null, action: string, outcome = "ok") => {
   editJournal = [{ at: "2026-12-08T12:00:00Z", edit_id, actor: "client", action, outcome }, ...editJournal];
@@ -347,7 +349,7 @@ let setupDemo: SetupDemo = { status: "off", actions: [], checks: 0, journal: [] 
 const SETUP_VERSION = "demo.1";
 const SETUP_TEXT: Record<string, string> = {
   counter_create: "Создать счетчик Метрики в подключенном аккаунте Яндекса, если подходящего нет. Вебвизор будет выключен.",
-  webmaster_add: "Добавить сайт в Вебмастер подключенного аккаунта Яндекса, подтвердить права на него и отправлять туда карту сайта.",
+  webmaster_add: "Добавить сайт в Вебмастер подключенного аккаунта Яндекса, подтвердить права на него, отправлять туда карту сайта и просить Яндекс зайти на новые и исправленные страницы.",
   install_wordpress: "Передать номер счетчика и код подтверждения плагину Echo AI на вашем WordPress.",
 };
 const setupOp = (action: string, status: SiteSetupOp["status"], resource: string | null = null): SiteSetupOp => ({
@@ -656,7 +658,7 @@ function mockAuditReport(unlocked: boolean): AuditReportDetail {
     },
     progress: null,
     preview: unlocked ? null : { checks: teaser, totals: { ...totals, shown: 3, hidden: 1 } },
-    full: unlocked ? { checks: AUDIT_CHECKS, pending: [{ id: "ai_mentions", title: "Упоминают ли ваш сайт нейросети" }], totals } : null,
+    full: unlocked ? { checks: AUDIT_CHECKS, pending: [], totals } : null,
   };
 }
 /** Карточка статьи для демо (GET /api/articles/{id}/card). Числа демонстрационные: в боевой сборке mock не подключается. */
@@ -1079,7 +1081,7 @@ function demoTopics(): StrategyTopic[] {
     base({ key: "обслуживан приточн установк", query: "обслуживание приточной установки", asset: "чек-лист сезонного обслуживания" }),
     base({ key: "монтаж приточн вентиляц", query: "монтаж приточной вентиляции", intent: "покупка", intent_text: "Купить или заказать", asset: "таблица сроков монтажа", decision: "update",
       decision_reason: "есть своя страница под этот запрос: обновить ее, а не делать новую", nearest: { url: "https://ventprom.example/montazh", slug: null, title: "Монтаж вентиляции", kind: "page" } }),
-    base({ key: "вентиляц цех", query: "вентиляция цеха", decision: "refuse", decision_reason: "нет своего актива (таблица, расчет, шаблон): тест допуска", priority: "low" }),
+    base({ key: "вентиляц цех", query: "вентиляция цеха", decision: "refuse", decision_reason: "не будем писать: пока нечем сделать статью полезнее других (нет таблицы, расчета или образца)", priority: "low" }),
   ];
 }
 
@@ -1540,7 +1542,7 @@ function demoSite(group: SiteGroup, code: string, yandex: SiteServiceState, goog
     group,
     next: { code, who: group === "wait" ? "client" : code === "ok" ? "none" : "me", reason: null, count, date: null },
     package: null, visits: null, report: { auto: false, sent_at: null, problem: null },
-    services: { yandex, google, site, telegram: group === "run" ? "on" : "off", vk: "off" },
+    services: { yandex, google, site, telegram: group === "run" ? "on" : "off", vk: "off", threads: "off" },
     articles: { published: code === "ok" ? 4 : 0, in_review: count ?? 0 },
   };
 }
@@ -1771,10 +1773,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   // Заявки бесплатного аудита (Issue #202): демо-данные только в памяти страницы, настоящих контактов здесь нет.
   const demoLeads: (AuditLead & { value: string; email?: string })[] = [
-    { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-10T09:15:00Z", claimed: false, mail: { masked: "de***@pochta.example", report: "sent", news: "on" }, value: "@demo_contact", email: "demo@pochta.example" },
-    { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-08T13:50:00Z", claimed: false, mail: null, value: "+79990000000" },
-    { id: "l3", domain: "parket.example", lead_at: "2026-12-07T10:00:00Z", expires_at: "2027-12-07T10:00:00Z", status: "in_work", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "unavailable", can_recheck: true, checked_at: "2026-12-07T10:02:00Z", claimed: false, mail: null, value: "@demo_parket" },
-    { id: "l4", domain: "klen.example", lead_at: "2026-12-04T11:00:00Z", expires_at: "2027-12-04T11:00:00Z", status: "done", contact_kind: "phone", contact_masked: "+7********03", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-04T11:05:00Z", claimed: false, mail: null, value: "+79990000003" },
+    { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-10T09:15:00Z", claimed: false, page: "Продвижение B2B", test: false, mail: { masked: "de***@pochta.example", report: "sent", news: "on" }, value: "@demo_contact", email: "demo@pochta.example" },
+    { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-08T13:50:00Z", claimed: false, page: "Главная страница", test: false, mail: null, value: "+79990000000" },
+    { id: "l3", domain: "parket.example", lead_at: "2026-12-07T10:00:00Z", expires_at: "2027-12-07T10:00:00Z", status: "in_work", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "unavailable", can_recheck: true, checked_at: "2026-12-07T10:02:00Z", claimed: false, page: null, test: false, mail: null, value: "@demo_parket" },
+    { id: "l4", domain: "klen.example", lead_at: "2026-12-04T11:00:00Z", expires_at: "2027-12-04T11:00:00Z", status: "done", contact_kind: "phone", contact_masked: "+7********03", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-04T11:05:00Z", claimed: false, page: null, test: false, mail: null, value: "+79990000003" },
   ];
   // Аудит для продаж: проверка в демо «идет» до второго обновления списка, файла в демо нет.
   const demoSiteAudits: SiteAudit[] = [
@@ -1936,6 +1938,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     ],
   };
   const demoAsksSent: Record<string, string> = {};
+  const demoGoogle: Record<string, GoogleCheck["last"]> = {};
+  const demoGoogleCheck = (id: string): GoogleCheck => {
+    const c = demoClient(id);
+    if (!c) throw new ApiRequestError("not_found", 404);
+    const report = (name: string) => `https://search.google.com/search-console/${name}?resource_id=${encodeURIComponent(`sc-domain:${new URL(c.site_url ?? "https://example").hostname}`)}`;
+    return { links: c.site_url ? { actions: report("manual-actions"), security: report("security-issues") } : null, last: demoGoogle[id] ?? null };
+  };
   const demoAsks = (id: string): ClientAsk[] => (DEMO_ASKS[id] ?? []).map((a) => { const at = demoAsksSent[`${id}:${a.code}`]; return { ...a, sent_at: at ?? null, confirmed: !!at, recent: !!at }; });
   const demoAsksRow = (id: string) => demoAsks(id).filter((a) => !a.sent_at).map(({ code, title }) => ({ code, title }));
   const demoStaff: StaffName[] = [{ id: "demo", name: "Вы (демо)" }, ...Object.entries(DEMO_STAFF).filter(([id]) => id !== "demo").map(([id, name]) => ({ id, name }))];
@@ -3368,9 +3377,19 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       return demoContribution({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
+    async getArticlesAi() {
+      need();
+      await delay(120);
+      return demoArticlesAi({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google });
+    },
     async getArticleVisits(period) {
       need();
       return { period, from: "", to: "", status: "no_data", reason: "not_collected_yet", items: [] };
+    },
+    async getSearchSplit() {
+      need();
+      await delay(120);
+      return demoSearchSplit({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google });
     },
     async listMonthlyReports() {
       need();
@@ -3398,7 +3417,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       const on = state.google?.status === "connected" && state.pageWatch?.enabled !== false && repoAccess.status === "active";
-      return on ? demoPageImprove() : { enabled: false, numbers: false, preparing: 0, personal: 0, counts: { total: 0, better: 0, returned: 0, waiting: 0 }, items: [] };
+      return on ? demoPageImprove() : { enabled: false, running: true, numbers: false, preparing: 0, personal: 0, counts: { total: 0, better: 0, returned: 0, waiting: 0 }, items: [] };
     },
     async savePageWatch(input) {
       need();
@@ -3773,6 +3792,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         post_url: DEMO_POSTS[0].url,
         field: input.field,
         link: null,
+        retire: null,
         before: input.field === "title" ? "Кухни" : "",
         after: input.value.trim(),
         basis: "manual",
@@ -4153,6 +4173,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         site_url: state.site.url.replace(/\/+$/, "") + path,
         username: user,
         can_reconcile: user.toLowerCase().includes("editor"),
+        can_retire: user.toLowerCase().includes("editor"),
         app_password_confirmed: true,
         reason: null,
         checked_at: new Date().toISOString(),
@@ -4173,6 +4194,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         site_url: state.site.url.replace(/\/+$/, "") + path,
         username: "echo-ai",
         can_reconcile: false,
+        can_retire: false,
         app_password_confirmed: true,
         reason: null,
         checked_at: new Date().toISOString(),
@@ -4540,6 +4562,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(150);
       return buildPublishedResults();
+    },
+    async getArticleWorks() {
+      need();
+      await delay(120);
+      if (state.scenario === "fresh" || state.scenario === "empty") return { status: "no_data", articles: 0, need: 20, more: [], less: [] };
+      return { status: "ok", articles: 64, need: 20, more: ["статьи с ценами"], less: ["статьи на общие темы"] };
     },
     async getArticleCard(id: string): Promise<ArticleCard> {
       need();
@@ -5000,7 +5028,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         page: { items: items.map(publicLead), next_before: null, counts: { new: count("new"), in_work: count("in_work"), done: count("done"), total: items.length },
           retention_days: 365, revoke_working_days: 10 },
         site: { days: 28, runs: 14, checked: 9, shown: 8, leads: 3, without: [
-          { domain: "primer-okna.ru", at: `${DEMO_TODAY}T09:20:00+03:00`, shown: true },
+          { domain: "primer-okna.ru", at: `${DEMO_TODAY}T09:20:00+03:00`, shown: true, page: "Продвижение B2B" },
           { domain: "primer-mebel.ru", at: `${DEMO_TODAY}T08:05:00+03:00`, shown: false }] } });
     },
     async getSale(id) { return demoSaleView(id); },
@@ -5028,7 +5056,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const at = new Date().toISOString(), id = `l${++demoSaleSeq}`;
       const lead = { id, domain, lead_at: at, expires_at: "2027-12-11T09:00:00Z", status: "in_work" as const, contact_kind: input.contact_kind,
         contact_masked: input.contact_kind === "phone" ? "+7********00" : "@de***", contact_readable: true, consent_version: "manual",
-        report_status: "queued", site_status: null, can_recheck: false, checked_at: null, claimed: false, mail: null, value: input.contact };
+        report_status: "queued", site_status: null, can_recheck: false, checked_at: null, claimed: false, page: null, test: false, mail: null, value: input.contact };
       demoLeads.unshift(lead);
       pushSale(id, "start", { source: input.source, owner_id: "demo" });
       window.setTimeout(() => Object.assign(lead, { report_status: "done", site_status: "ok", checked_at: new Date().toISOString() }), 3000);
@@ -5393,7 +5421,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length, dup: hit.filter((c) => (c.duplicates?.length ?? 0) > 0).length,
         views: { all: found.length, mine: mine.length, stalls: stalls.length, wait: wait.length, tests: tests.length, archive: archive.length } };
       for (const c of hit) counts[c.stage] += 1;
-      const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email) && (!query.dup || (c.duplicates?.length ?? 0) > 0));
+      const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email) && (!query.dup || (c.duplicates?.length ?? 0) > 0)
+        // демо не считает причины движка: показывает клиентов, которым нужно внимание
+        && (!query.reason || Boolean(c.problem)));
       const key = (c: (typeof all)[number]): string | null => (query.sort === "name" ? c.name.toLowerCase() : query.sort === "email" ? (c.owner?.email ?? null) : query.sort === "activity" ? c.last_activity_at
         : query.sort === "waiting" ? (c.stalls?.length ? String(100_000 - c.stalls[0].hours) : null) : query.sort === "domain" ? c.site_url : query.sort === "visits" ? (c.summary?.visits ? String(c.summary.visits.count).padStart(9, "0") : null)
         : query.sort === "plan" ? (c.plan?.title ?? null) : query.sort === "lead" ? ((c.owner?.is_staff && c.owner.name) || null) : c.created_at);
@@ -5453,6 +5483,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       moveTarget = null;
       return old;
     },
+    async getAiPlaces(clientId: string) {
+      await delay(120);
+      needAdmin();
+      return demoAiPlaces(clientId);
+    },
     async getClientAsks(clientId: string): Promise<ClientAsks> {
       await delay(120);
       needAdmin();
@@ -5464,6 +5499,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         version: "demo", items: demoAsks(clientId), nothing: "ok", can_send: true, bot: true,
         groups: DEMO_ASKS[clientId] ? [{ id: `${clientId}-chat`, title: "Клиент и Echo AI", state: "active" }] : [],
       };
+    },
+    async getGoogleCheck(clientId: string): Promise<GoogleCheck> {
+      await delay(120);
+      needAdmin();
+      return demoGoogleCheck(clientId);
+    },
+    async markGoogleCheck(clientId: string, result: "clean" | "found", note = ""): Promise<GoogleCheck & { paused_now: boolean }> {
+      await delay(120);
+      needAdmin();
+      if (result === "found" && !note.trim()) throw new ApiRequestError("reason_required", 400);
+      demoGoogle[clientId] = { at: new Date().toISOString(), result, note: note.trim() };
+      return { ...demoGoogleCheck(clientId), paused_now: result === "found" };
     },
     async clientAsksPdf(): Promise<Blob> {
       await delay(120);
@@ -5517,6 +5564,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           history_days: x.id === "c1" ? 90 : 88, articles: 0, published: 0, brief: x.id === "c1", site_off: false,
         })),
         progress: demoProgress(c.site_url !== null, c.stage === "analytics_connected"),
+        facts: c.id !== "c2" ? null : { enough: 14, need: 30, wait: null, asked_at: null, questions: ["Монтаж вентиляции: расскажите один случай из работы. С чем к вам пришли и что вы сделали?", "Чистка воздуховодов: какую гарантию вы даете и что она покрывает?", "Проектирование: о чем чаще всего спрашивают до покупки и что вы отвечаете?"] },
       };
     },
     async openClientLogin(clientId, email) {

@@ -78,6 +78,26 @@ def _latest(db: Session, client_id, panel: AiPanel) -> list[AiProbeRun]:
     return sorted(out.values(), key=lambda r: (r.system, r.kind))
 
 
+def of_period(db: Session, client_id, first: date, last: date) -> list[dict]:
+    """Замеры, законченные за first..last (дни по Москве), для месячного отчета: по каждой системе последний замер с
+    выводом, а без него последний с причиной note. named: в скольких из answered полных ответов о нише назвали компанию
+    или ее сайт; без вывода None. Вопросы, тексты и чужие названия не отдаются."""
+    out: dict = {}
+    for run in _runs(db, client_id):  # по возрастанию даты: остается последний
+        day = measured_on(run)
+        if not first.isoformat() <= day <= last.isoformat():
+            continue
+        s, prev = st.summary(db, run), out.get((run.system, run.kind))
+        if prev is not None and prev["named"] is not None and not s["conclusion"]:
+            continue
+        # доля округлена до сотых: обратный счет точен, пока ответов меньше ста (в панели их до 20)
+        named = round(s["mention_share"] * s["general_answered"]) if s["conclusion"] else None
+        out[(run.system, run.kind)] = {"system": run.system, "kind": run.kind, "measured_on": day, "named": named,
+                                       "answered": s["general_answered"], "total": s["general_total"],
+                                       "note": s.get("note")}
+    return [out[key] for key in sorted(out)]
+
+
 def _mentioned(a: AiProbeAnswer):
     """Название или домен в ответе: True, False или None («нет данных»: ответа нет или он оборван без находки)."""
     if a.status not in ("ok", "partial"):

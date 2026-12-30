@@ -160,8 +160,8 @@ bundle() {
   cp -a "$repo/ops" "$stage/ops"
   (cd "$stage" && for e in "$@"; do eval "$e"; done)
   printf 'commit=%s\ncommit_time=%s\n' "$(printf "$c%.0s" {1..40})" "$t" > "$stage/ops/BUILD"
-  (cd "$stage" && tar --owner=0 --group=0 --numeric-owner -cf "$S/$name.tar" ops/BUILD ops/root-apply.sh ops/deploy-switch ops/echo-ctl ops/echo-backup ops/echo-watch ops/echo-upkeep ops/echo-api.service ops/echo-backup.service ops/Caddyfile \
-    ops/echo-sysupdate ops/sysupdate_verify.py ops/sysupdate-policy ops/systemd/*.service ops/systemd/*.timer ops/systemd/*.socket)
+  (cd "$stage" && tar --owner=0 --group=0 --numeric-owner -cf "$S/$name.tar" ops/BUILD ops/root-apply.sh ops/deploy-switch ops/echo-ctl ops/echo-backup ops/echo-watch ops/echo-upkeep ops/echo-api.service ops/echo-backup.service ops/echo-backup.timer ops/Caddyfile \
+    ops/echo-sysupdate ops/sysupdate_verify.py ops/sysupdate-policy ops/systemd/*.service ops/systemd/*.timer ops/systemd/*.socket ops/systemd/*.conf)
   install -m 600 -o echo-deploy -g echo-deploy "$S/$name.tar" /home/echo-deploy/sysupdate/echo-ops.tar
   mint "$S/$name.tar" "$(printf "$c%.0s" {1..40})" "${BMODE:-apply}"
   chown echo-deploy:echo-deploy /home/echo-deploy/sysupdate/token
@@ -193,7 +193,11 @@ chk '[[ -f $ST/enabled_echo-watch.timer && -f $ST/active_echo-watch.timer ]]' "�
 chk 'cmp -s "$repo/ops/echo-upkeep" /opt/echo/bin/echo-upkeep && [[ -f $ST/enabled_echo-upkeep.timer && -f $ST/active_echo-upkeep.timer ]]' "еженедельное обслуживание установлено, таймер включен"
 chk 'cmp -s "$repo/ops/systemd/echo-ai-probe.service" /etc/systemd/system/echo-ai-probe.service && [[ -f $ST/enabled_echo-ai-probe.timer && -f $ST/active_echo-ai-probe.timer ]]' "контрольные вопросы нейросетям: служба установлена, таймер включен (Issue 662)"
 chk 'cmp -s "$repo/ops/echo-api.service" /etc/systemd/system/echo-api.service && cmp -s "$repo/ops/echo-backup.service" /etc/systemd/system/echo-backup.service' "unit-файлы echo-api и echo-backup установлены (Issue 314)"
+chk 'cmp -s "$repo/ops/echo-backup.timer" /etc/systemd/system/echo-backup.timer && ! grep -Eq "systemctl (enable|disable|start|stop|restart|try-restart|mask).*echo-backup\.timer" "$ST/calls"' "таймер копий: файл обновлен, а включать или запускать его root-apply.sh не берется (Issue 2046)"
 chk '! grep -Eq "systemctl (restart|start|stop|try-restart).*echo-(api|backup)\.service" "$ST/calls"' "echo-api и echo-backup не перезапускались"
+dropin=/etc/systemd/system/caddy.service.d/echo.conf
+chk 'cmp -s "$repo/ops/systemd/caddy-echo.conf" "$dropin" && [[ "$(stat -c %U:%G:%a "$dropin" "${dropin%/*}" | tr "\n" " ")" == "root:root:644 root:root:755 " ]]' "подъем Caddy после падения установлен (Issue 2047)"
+chk '! grep -Eq "systemctl (restart|stop) caddy" "$ST/calls"' "Caddy ради этого не перезапускался"
 # песочница: ключи GitHub заменяем своими (сеть не нужна), политику меняет только root вручную
 sed -i "s#^jwks=.*#jwks=$S/jwks.json#" /etc/echo/sysupdate-policy
 chmod 755 "$S"; chmod 644 "$S/jwks.json"
@@ -284,16 +288,18 @@ chk '[[ $rc != 0 ]] && grep -q "адрес журнала роботов 127.0.0
 chk 'held 127.0.0.1:9124 && [[ -n "$(first_line "systemctl restart echo-ai-bots.socket")" ]]' "после отката адрес 127.0.0.1:9124 снова занят"
 
 echo "== 9. сайт не отвечает после применения: откат"
-bundle down e $((NOW-30)) 'echo "#SITE_DOWN" >> ops/Caddyfile'
+bundle down e $((NOW-30)) 'echo "#SITE_DOWN" >> ops/Caddyfile' 'echo "# v5" >> ops/systemd/caddy-echo.conf'
 cf_before=$(sha256sum < /etc/caddy/Caddyfile)
 ctl sysupdate-apply
 chk '[[ $rc != 0 && "$(sha256sum < /etc/caddy/Caddyfile)" == "$cf_before" ]]' "Caddyfile возвращен (root-apply или снимок)"
+chk 'grep -q "обновлен: $dropin" "$ST/out" && cmp -s "$repo/ops/systemd/caddy-echo.conf" "$dropin"' "настройка подъема Caddy успела замениться и возвращена снимком (Issue 2047)"
 
 echo "== 10. обновление пытается изменить sudoers: откат и возврат доступа"
-sud_before=$(sha256sum < /etc/sudoers.d/echo-deploy)
+sud_before=$(sha256sum < /etc/sudoers.d/echo-deploy); rm "$dropin"
 bundle sudo f $((NOW-20)) \
   'before_units "echo \"echo-deploy ALL=(ALL) NOPASSWD: ALL\" > /etc/sudoers.d/zz-evil; echo \"# x\" >> /etc/sudoers.d/echo-deploy"'
 ctl sysupdate-apply
+chk 'grep -q "обновлен: $dropin" "$ST/out" && [[ ! -e $dropin ]]' "файла подъема Caddy до обновления не было: после отката его снова нет"
 chk '[[ $rc != 0 ]] && grep -q "изменены sudoers" "$ST/out"' "изменение sudoers обнаружено"
 chk '[[ ! -e /etc/sudoers.d/zz-evil && "$(sha256sum < /etc/sudoers.d/echo-deploy)" == "$sud_before" ]]' "sudoers возвращены, лишний файл удален"
 

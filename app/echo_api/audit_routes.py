@@ -22,6 +22,7 @@ HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Con
 
 class CreateBody(BaseModel):
     url: str = Field(max_length=300)
+    page: object = None  # путь страницы с формой; негодное значение не мешает проверке (audit_source.clean)
 
 
 class Contact(BaseModel):
@@ -84,7 +85,7 @@ def create(body: CreateBody, request: Request, db: Session = Depends(get_db),
     if not origin_ok(request):
         return reply({"error": "forbidden_origin"}, 403)
     try:
-        row = audit_service.create(db, body.url, client_ip(request), prober, runner)
+        row = audit_service.create(db, body.url, client_ip(request), prober, runner, body.page)
     except AuditError as exc:
         return error(exc)
     return reply(audit_service.view(row, db, get_settings()), 200 if row.status == "done" else 202)

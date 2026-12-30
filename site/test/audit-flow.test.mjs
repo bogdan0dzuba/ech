@@ -118,9 +118,9 @@ function visit(initial = report(), { serverApi = api, consent = consentVersion }
       getItem: (name) => storage.get(name), setItem: (name, value) => storage.set(name, value),
       removeItem: (name) => storage.delete(name),
     },
-    URL: {
-      createObjectURL(blob) { const href = 'blob:audit-test-' + files.size; files.set(href, blob); return href; },
-      revokeObjectURL(href) { files.delete(href); },
+    URL: class extends URL {
+      static createObjectURL(blob) { const href = 'blob:audit-test-' + files.size; files.set(href, blob); return href; }
+      static revokeObjectURL(href) { files.delete(href); }
     },
     setTimeout() { return 1; }, clearTimeout() {},
     setInterval(callback) { interval = callback; },
@@ -181,6 +181,25 @@ async function openForm(browser) {
   await flush();
   assert.equal(browser.dialog.open, true);
 }
+
+test('с адресом сайта уходит страница, с которой пришли к форме: только путь и только свой сайт', async () => {
+  const own = 'https://echo-ai.tech';
+  for (const [pathname, referrer, page] of [
+    ['/', own + '/prodvizhenie-b2b/?utm_source=x#top', '/prodvizhenie-b2b/'],
+    ['/', '', '/'],
+    ['/', 'https://yandex.ru/search/?text=x', '/'],
+    ['/', 'https://echo-ai.tech.evil.ru/x/', '/'],
+    ['/seo-pod-klyuch/', own + '/blog/x/', '/seo-pod-klyuch/'], // форма стоит на самой странице
+  ]) {
+    const browser = visit();
+    Object.assign(browser.location, { origin: own, pathname, search: '?utm_source=y' });
+    browser.document.referrer = referrer;
+    browser.start();
+    await flush();
+    const sent = JSON.parse(browser.requests.find((r) => r.path === '/public/audit').body);
+    assert.deepEqual([Object.keys(sent), sent.page], [['url', 'page'], page], pathname + ' ' + referrer);
+  }
+});
 
 test('предварительный и полный файлы запрашиваются отдельно и скачиваются без ключа в ссылке', async () => {
   const browser = visit();

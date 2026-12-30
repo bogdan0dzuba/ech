@@ -87,7 +87,10 @@ def _result_rows(row: AuditReport) -> list[list[str]]:
 def message(row: AuditReport, asks: bool = True) -> tg_format.Alert:
     """asks: форма сейчас спрашивает контакт. Если сбор выключен, человек оставить его не мог."""
     kind = CONTACT[row.contact_kind] if row.contact_kind else None
-    title = "Новая заявка с сайта" if kind else "Новая диагностика на сайте"
+    if row.is_test:
+        kind, title = "пробный номер", "Пробная заявка с сайта"
+    else:
+        title = "Новая заявка с сайта" if kind else "Новая диагностика на сайте"
     rows = [["Сайт", site_name(row.host)], ["Контакт", kind or ("пока не оставили" if asks else "форма пока не спрашивает")],
             *_result_rows(row)]
     button = ("Открыть заявку", "/admin/leads?lead=%s" % row.id) if kind else ("Открыть «Продажи»", "/admin/leads")

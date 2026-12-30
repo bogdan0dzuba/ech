@@ -1,6 +1,8 @@
+import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
+import { normalizeAiPlaces } from "../api/aiInsights";
 import { ApiProvider } from "../api/context";
 import { normalizeAdminClients, normalizeClientCard } from "../api/client";
 import { onProjectChanged } from "../api/events";
@@ -164,6 +166,33 @@ describe("Клиенты: список", () => {
     expect(box.queryByRole("button", { name: "Запросить доступы" })).toBeNull();
     expect(box.queryByRole("button", { name: /^Кабинет/ })).toBeNull();
     expect(box.queryByRole("button", { name: /^Подключения/ })).toBeNull();
+  });
+
+  it("отбор из «Состояния движка»: причина названа, уходит на сервер и снимается кнопкой «Сбросить»", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1", { name: "Вентпром", site_url: "https://vent.ru/" })]));
+    mount({ me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }), listClients }, "/admin/clients?reason=google");
+    await line("vent.ru");
+    expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ reason: "google" }));
+    expect(screen.getByText(/^Нужно переподключить Google\./)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+    await waitFor(() => expect(listClients.mock.lastCall![0]).not.toHaveProperty("reason"));
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
+  });
+
+  it("отбор по причине подсказывает про архивные проекты и открывает их", async () => {
+    const found = list([item("1", { site_url: "https://vent.ru/" })]);
+    const listClients = vi.fn().mockResolvedValue({ ...found, counts: { ...found.counts, views: { ...found.counts.views, archive: 2 } } });
+    mount({ me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }), listClients }, "/admin/clients?reason=yandex");
+    await line("vent.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Еще в архиве: 2" }));
+    await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ reason: "yandex", view: "archive" })));
+  });
+
+  it.each([["/admin/clients?reason=google", "admin"], ["/admin/clients?reason=чужое", "super_admin"]])("отбор %s для роли %s не действует", async (path, role) => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1", { site_url: "https://vent.ru/" })]));
+    mount({ me: vi.fn().mockResolvedValue({ ...helper, platform_role: role }), listClients }, path);
+    await line("vent.ru");
+    expect(listClients.mock.lastCall![0]).not.toHaveProperty("reason");
   });
 
   it("свой сайт ведут прямо из строки: шаг, кабинет, отчет и группа Telegram, подключения", async () => {
@@ -1236,6 +1265,20 @@ describe("Клиенты: действия в карточке", () => {
     expect(screen.queryByRole("button", { name: "Открыть кабинет" })).toBeNull();
   });
 
+  it("«Где появиться»: без адреса сайта кнопки нет; проект назван адресом: в письме автору сайт не повторяется", async () => {
+    const answer = normalizeAiPlaces({ panel_version: null, runs: [], ok_answers: 0, by_class: { own: { answers: 0 } }, domains: [], total_domains: 0 }, { items: [], competitors_listed: 0 }, null);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { unmount } = openCard(row({ site_url: null }));
+    await screen.findByRole("button", { name: /^Метка и архив/ });
+    expect(screen.queryByRole("button", { name: /^Где появиться/ })).toBeNull();
+    unmount();
+    openCard(row({ name: "lotos.ru", site_url: "https://lotos.ru" }), { getAiPlaces: vi.fn().mockResolvedValue(answer) });
+    fireEvent.click(await screen.findByRole("button", { name: /^Где появиться/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Скопировать письмо автору" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Наш сайт lotos.ru")));
+  });
+
   it("ссылка из оповещения о поиске открывает страницы этого сайта в кабинете один раз; чужой или закрытый кабинет: остается карточка", async () => {
     const selectProject = vi.fn().mockResolvedValue(project("7"));
     const me = vi.fn().mockResolvedValue({ ...helper, projects: [project("7")] });
@@ -1287,6 +1330,24 @@ describe("Клиенты: действия в карточке", () => {
     const stopped = within(await screen.findByRole("region", { name: "Что мешает" }));
     expect(stopped.getByText("Работы приостановлены")).toBeTruthy();
     expect(stopped.queryByRole("button")).toBeNull();
+  });
+
+  it("фактов не хватит на оплаченные статьи: строка с числами, вопросы и что делать дальше", async () => {
+    const facts = { enough: 11, need: 30, wait: null, asked_at: null, questions: ["Кухни: сколько времени проходит от заявки до готового результата?"] };
+    const line = "Фактов хватит на 11 статей из 30. Что спросить";
+    for (const [over, next] of [[{}, /уйдут клиенту кнопкой/], [{ asked_at: "2026-12-29T09:00:00Z" }, /спросили 29.12.2026, ждем ответа/], [{ wait: "finds" }, /разберите найденное/], [{ wait: "site" }, /Сначала прочитаем сайт/]] as const) {
+      const { unmount } = openCard(row(), {}, { facts: { ...facts, ...over } });
+      expect(await screen.findByText(line)).toBeTruthy();
+      expect(screen.getByText(facts.questions[0])).toBeTruthy();
+      expect(screen.getByText(next)).toBeTruthy();
+      unmount();
+    }
+    const { unmount } = openCard(row(), {}, { facts: { ...facts, enough: 23 } });
+    expect(await screen.findByText(/хватит на 23 статьи из 30/)).toBeTruthy();
+    unmount();
+    openCard(row(), {}, { facts: null });
+    await screen.findByRole("region", { name: "Что мешает" });
+    expect(screen.queryByText(/Фактов хватит/)).toBeNull();
   });
 
   it("сводка не прочиталась: готовность аналитики и публикации стоит сверху, а не пропадает", async () => {
@@ -1817,6 +1878,15 @@ describe("Клиенты: отборы одного списка", () => {
     expect(box.getByText("Отчет: последняя отправка не прошла")).toBeTruthy();
   });
 
+  it("сломанный профиль Threads виден в строке, неподключенный не упоминается", async () => {
+    const services = (threads: string) => ({ yandex: "on", google: "on", site: "on", telegram: "on", vk: "on", threads });
+    open("/admin/clients", { listClients: vi.fn().mockResolvedValue(list([
+      item("1", { site_url: "https://one.example", summary: summary("1", { group: "act", next: { code: "ask_access" }, services: services("act") }) }),
+      item("2", { site_url: "https://two.example", summary: summary("2", { group: "act", next: { code: "ask_access" }, services: services("off") }) })])) });
+    expect((await line("one.example")).getByText("Threads: нужно действие")).toBeTruthy();
+    expect((await line("two.example")).queryByText(/Threads/)).toBeNull();
+  });
+
   it("сбой Яндекса или публикации назван, если шаг говорит о другом, и не повторяет сам шаг", async () => {
     const services = { yandex: "act", google: "unknown", site: "act", telegram: "off", vk: "off" };
     open("/admin/clients", { listClients: vi.fn().mockResolvedValue(list([
@@ -2069,5 +2139,117 @@ describe("Что отправить клиенту", () => {
     const d = asks() as Parameters<typeof asksText>[0];
     expect(asksText(d, [d.items[1]])).toBe("Нужна помощь\nСами не можем:\n\nПросьба slow\nЗачем slow\n1. Шаг slow\nТекст для пересылки:\nПерешлите это\n\nОтветьте здесь");
     expect(["05:59", "06:00", "16:59", "17:00"].map((t) => lateInMoscow(new Date(`2026-12-28T${t}:00Z`)))).toEqual([true, false, false, true]);
+  });
+});
+
+describe("Санкции Google (Issue #2037)", () => {
+  const links = { actions: "https://search.google.com/search-console/manual-actions?resource_id=sc-domain%3Aa.ru", security: "https://search.google.com/search-console/security-issues?resource_id=sc-domain%3Aa.ru" };
+  const row = (over = {}) => item("1", { site_url: "https://a.ru", ...over });
+  const show = async (check: Record<string, unknown>, extra: Record<string, unknown> = {}, over = {}) => {
+    const api = { getClientOverview: vi.fn().mockResolvedValue(card(row(over))), getGoogleCheck: vi.fn().mockResolvedValue({ links, last: null, ...check }), markGoogleCheck: vi.fn(), ...extra };
+    mount(api, "/admin/clients/1/google");
+    return { api, panel: within(await screen.findByRole("region", { name: "Санкции Google a.ru" })) };
+  };
+  const typed = async (panel: Awaited<ReturnType<typeof show>>["panel"], text: string) => {
+    fireEvent.click(await panel.findByRole("button", { name: "Есть запись" }));
+    fireEvent.change(panel.getByRole("textbox", { name: "Что написал Google" }), { target: { value: text } });
+    return panel.getByRole("button", { name: "Сохранить и поставить паузу" }) as HTMLButtonElement;
+  };
+
+  it("ссылка из просьбы команде открывает проверку сразу; оба отчета в новой вкладке; закрытая кнопкой не возвращается", async () => {
+    const { api, panel } = await show({});
+    for (const [name, href] of [["Меры, принятые вручную", links.actions], ["Проблемы безопасности", links.security]]) {
+      const a = await panel.findByRole("link", { name });
+      expect([a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")]).toEqual([href, "_blank", "noreferrer noopener"]);
+    }
+    expect(panel.getByText("Еще не проверяли.")).toBeTruthy();
+    expect(api.getGoogleCheck).toHaveBeenCalledExactlyOnceWith("1");
+    fireEvent.click(panel.getByRole("button", { name: "Закрыть" }));
+    expect(screen.queryByRole("region", { name: "Санкции Google a.ru" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Санкции Google a.ru" }));
+    expect(screen.getByRole("region", { name: "Санкции Google a.ru" })).toBeTruthy();
+  });
+
+  it("обычная карточка открывается без проверки, у клиента без сайта ее нет", async () => {
+    openCard(row());
+    expect((await screen.findByRole("button", { name: "Санкции Google a.ru" })).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("region", { name: "Санкции Google a.ru" })).toBeNull();
+    cleanup();
+    const getGoogleCheck = vi.fn();
+    mount({ getClientOverview: vi.fn().mockResolvedValue(card(row({ site_url: null }))), getGoogleCheck }, "/admin/clients/1/google");
+    await screen.findByRole("region", { name: "Действия" });
+    expect(screen.queryByRole("button", { name: /^Санкции Google/ })).toBeNull();
+    expect(getGoogleCheck).not.toHaveBeenCalled();
+  });
+
+  it("«Пусто»: отметка без текста, карточка не перечитывается, о паузе сказано", async () => {
+    const markGoogleCheck = vi.fn().mockResolvedValue({ links, last: { at: "2026-12-30T08:00:00Z", result: "clean", note: "" }, paused_now: false });
+    const { api, panel } = await show({ last: { at: "2026-11-02T08:00:00Z", result: "found", note: "Скрытый текст" } }, { markGoogleCheck });
+    expect(await panel.findByText("Скрытый текст")).toBeTruthy();
+    fireEvent.click(panel.getByRole("button", { name: "Пусто" }));
+    expect((await panel.findByRole("status")).textContent).toBe("Отмечено. Паузу публикаций это не снимает.");
+    expect(markGoogleCheck).toHaveBeenCalledExactlyOnceWith("1", "clean", "");
+    expect(panel.getByText(/Прошлая проверка: 30\.12\.2026/).textContent).toContain("Пусто");
+    expect(panel.queryByText("Скрытый текст")).toBeNull();
+    expect(api.getClientOverview).toHaveBeenCalledTimes(1);
+  });
+
+  it("«Есть запись»: без текста не сохранить, до нажатия сказано о паузе и о клиенте; после карточка перечитана, проверка открыта", async () => {
+    const last = { at: "2026-12-30T08:00:00Z", result: "found", note: "Спам" };
+    const markGoogleCheck = vi.fn().mockResolvedValue({ links, last, paused_now: true });
+    const { api, panel } = await show({}, { markGoogleCheck });
+    const save = await typed(panel, "  ");
+    expect(save.disabled).toBe(true);
+    expect(panel.getByText("Публикации встанут на паузу, этот текст клиент увидит как причину.")).toBeTruthy();
+    fireEvent.change(panel.getByRole("textbox"), { target: { value: "Спам" } });
+    api.getGoogleCheck.mockResolvedValue({ links, last });
+    fireEvent.click(save);
+    await waitFor(() => expect(api.getClientOverview).toHaveBeenCalledTimes(2));
+    expect(markGoogleCheck).toHaveBeenCalledExactlyOnceWith("1", "found", "Спам");
+    expect(await within(await screen.findByRole("region", { name: "Санкции Google a.ru" })).findByText("Спам")).toBeTruthy();
+  });
+
+  it("команда уже поставила паузу: карточка перечитана и показывает ее; «Отмена» ничего не отправляет", async () => {
+    const markGoogleCheck = vi.fn().mockResolvedValue({ links, last: { at: "2026-12-30T08:00:00Z", result: "found", note: "Спам" }, paused_now: false });
+    const { api, panel } = await show({}, { markGoogleCheck });
+    await typed(panel, "Спам");
+    fireEvent.click(panel.getByRole("button", { name: "Отмена" }));
+    expect(panel.queryByRole("textbox")).toBeNull();
+    expect(markGoogleCheck).not.toHaveBeenCalled();
+    fireEvent.click(await typed(panel, "Спам"));
+    await waitFor(() => expect(api.getClientOverview).toHaveBeenCalledTimes(2));
+    expect(markGoogleCheck).toHaveBeenCalledExactlyOnceWith("1", "found", "Спам");
+  });
+
+  it("в списке строка остается на месте: сказано, чья пауза стоит", async () => {
+    for (const [paused_now, said] of [[true, "Записано, публикации на паузе."], [false, "Записано. Публикации на паузе, которую команда поставила раньше: причина прежняя."]]) {
+      const listClients = vi.fn().mockResolvedValue(list([row()]));
+      mount({ listClients, getGoogleCheck: vi.fn().mockResolvedValue({ links, last: null }), markGoogleCheck: vi.fn().mockResolvedValue({ links, last: { at: "2026-12-30T08:00:00Z", result: "found", note: "Спам" }, paused_now }) });
+      if (!screen.queryByRole("button", { name: "Санкции Google a.ru" })) fireEvent.click(await screen.findByRole("button", { name: /^Еще/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Санкции Google a.ru" }));
+      const panel = within(screen.getByRole("region", { name: "Санкции Google a.ru" }));
+      fireEvent.click(await typed(panel, "Спам"));
+      expect((await panel.findByRole("status")).textContent).toBe(said);
+      await waitFor(() => expect(listClients).toHaveBeenCalledTimes(2));
+      cleanup();
+    }
+  });
+
+  it("отказ сервера: набранное не стерто, ложной отметки нет", async () => {
+    const { panel } = await show({}, { markGoogleCheck: vi.fn().mockRejectedValue(new ApiRequestError("server_error", 500)) });
+    fireEvent.click(await typed(panel, "Спам"));
+    expect(await panel.findByRole("alert")).toBeTruthy();
+    expect((panel.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Спам");
+    expect(panel.getByText("Еще не проверяли.")).toBeTruthy();
+    expect(panel.queryByRole("status")).toBeNull();
+  });
+
+  it("сайт в Search Console не выбран: ссылок нет, просят снимки у клиента, отметить можно; сбой загрузки повторяется", async () => {
+    const getGoogleCheck = vi.fn().mockRejectedValueOnce(new ApiRequestError("server_error", 500)).mockResolvedValue({ links: null, last: null });
+    const { panel } = await show({}, { getGoogleCheck });
+    fireEvent.click(await panel.findByRole("button", { name: "Повторить" }));
+    expect(await panel.findByText(/^Сайт в Search Console не выбран\. Попросите у клиента снимки/)).toBeTruthy();
+    expect(panel.queryByRole("link")).toBeNull();
+    expect((panel.getByRole("button", { name: "Пусто" }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

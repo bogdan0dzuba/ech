@@ -256,15 +256,19 @@ class RepositoryTest(unittest.TestCase):
         for name in ("mypy.ini", ".mypy.ini", "setup.cfg"):
             self.assertFalse((ROOT / "app" / name).exists(), name)
 
-    def test_types_lock_agrees_with_app_lock(self):
+    def test_check_tools_stay_off_the_server(self):
+        """На сервер едет только requirements.lock (deploy.yml): общие пакеты трех файлов одной версии, инструменты проверок в него не входят."""
         def pins(name):
             lines = (ROOT / "app" / name).read_text(encoding="utf-8").splitlines()
             return dict(s.split()[0].split("==") for s in lines if "==" in s and s[:1].isalnum())
 
-        app, types = pins("requirements.lock"), pins("requirements-types.lock")
-        self.assertIn("mypy", types)
-        self.assertNotIn("mypy", app)  # на сервер не ставится
-        self.assertEqual({k: v for k, v in types.items() if k in app and app[k] != v}, {})
+        app = pins("requirements.lock")
+        for name, tools in (("requirements-types.lock", {"mypy"}), ("requirements-test.lock", {"pytest", "pytest-xdist", "ruff"})):
+            with self.subTest(name):
+                extra = pins(name)
+                self.assertLessEqual(tools, extra.keys())
+                self.assertFalse(tools & app.keys())
+                self.assertEqual({k: v for k, v in extra.items() if k in app and app[k] != v}, {})
 
 
 if __name__ == "__main__":

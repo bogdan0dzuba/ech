@@ -237,6 +237,16 @@ def test_competitors_from_brief_or_ai_answers(db):
     assert s["state"] == "done" and s["detail"] == {"brief": 2, "candidates": 1}
 
 
+def test_competitors_given_only_as_social_pages_are_not_called_missing(db):
+    """Поле просит адреса: одни ссылки на ВКонтакте без названий это заполненное поле, а не «Конкуренты не указаны»."""
+    c = new_client(db)
+    add_site(db, c)
+    db.add(Brief(client_id=c.id, data={"competitors": "https://vk.com/lotos\nhttps://yandex.ru/maps/org/pion/1"}))
+    db.commit()
+    s = one(db, c.id)["competitors"]
+    assert (s["state"], s["detail"]["brief"]) == ("done", 2)
+
+
 def test_one_broken_stage_does_not_hide_others(db, monkeypatch):
     c = new_client(db)
     add_site(db, c)
@@ -335,7 +345,7 @@ def test_directions_follow_topic_set_and_strategy(web, db, gw, monkeypatch):
     r = admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"), t("шкаф купе на заказ", asset="калькулятор")))
     assert r.status_code == 201, r.text
     d = one(db, cid)["directions"]
-    assert d == {"state": "action", "reason": "strategy_not_built", "at": None, "detail": {"topics": 2}}
+    assert d == {"state": "action", "reason": "strategy_not_built", "at": None, "detail": {"topics": 2, "auto": True}}
     assert web.post("/api/strategy", headers=H).status_code in (200, 201)
     d = one(db, cid)["directions"]
     assert d["state"] == "done" and d["detail"]["topics"] == 2 and d["at"]

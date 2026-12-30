@@ -45,6 +45,7 @@ echo "ctl: $*" >> "$STUB_LOG"
 echo "ctl-stderr-says: $2" >&2   # stderr echo-ctl (строки журнала) в журнал доставки попасть не должен
 if [[ -n "${STUB_CTL_RC:-}" ]]; then echo '{"schema":1,"state":"not_ready","reason":"disabled"}'; exit "$STUB_CTL_RC"; fi
 [[ -f "$ARTS_DIR/$2.json" ]] || { echo '{"schema":1,"state":"not_ready","reason":"no_blog"}'; exit 3; }
+sleep "${STUB_CTL_SLEEP:-0}"
 cat "$ARTS_DIR/$2.json"
 STUB
 chmod +x "$T"/bin/*
@@ -80,7 +81,7 @@ reset_blogs() { rm -rf "$B"; mkdir -p "$B"; chmod 2755 "$B"; : > "$T/log"; }
 mkexport() {
   local f=$1; shift
   python3 -I - "$f" "$@" <<'PY'
-import json, os, sys
+import hashlib, json, os, sys
 path, specs = sys.argv[1], sys.argv[2:]
 items = []
 for spec in specs:
@@ -89,6 +90,10 @@ for spec in specs:
     if state == "ready":
         it.update({"name": "Кухни Тест", "site_url": "https://kuhni.ru", "description": "Статьи о кухнях", "metrika_id": "12345678",
                    "indexable": True, "indexnow_key": os.environ.get("IX_KEY", ""), "approved": json.loads(rest[0]) if rest else {}, "ip": "159.194.252.11"})
+        # подпись статей считает база; здесь это сумма заготовленной выгрузки текстов. NO_SIGN=1: прежний релиз без подписи
+        arts = "%s/%s.json" % (os.environ["ARTS_DIR"], slug)
+        if not os.environ.get("NO_SIGN"):
+            it["data"] = hashlib.sha256(open(arts, "rb").read() if os.path.isfile(arts) else b"").hexdigest()
     if state == "not_ready":
         it["reason"] = "not_verified"
     items.append(it)
@@ -126,17 +131,17 @@ grep -q 'Первый абзац примера статьи' "$B/sites/kuhni/pr
 grep -q 'клиент 1: выложено, статей 1, адрес отвечает' "$T/out" || fail "нет строки о доставке"
 grep -q 'Итого: выложено 1,' "$T/out" || fail "нет итога"
 
-# 2. Повтор: без изменений, архив повторно не грузится; снятая статья исчезает с сервера
-: > "$T/log"; deliver; [[ $rc -eq 0 ]] && grep -q 'без изменений, статей 1' "$T/out" || { cat "$T/out"; fail "повтор должен быть без изменений"; }
-grep -q 'cat > ' "$T/log" && fail "повтор загрузил архив еще раз"
+# 2. Повтор: без изменений, ни DNS, ни тексты, ни архив не запрашиваются; снятая статья исчезает с сервера
+: > "$T/log"; deliver; [[ $rc -eq 0 ]] && grep -q 'Очередь: собрать 0, без изменений 1' "$T/out" && grep -q 'Итого: выложено 0, без изменений 1,' "$T/out" || { cat "$T/out"; fail "повтор должен быть без изменений"; }
+grep -qE 'cat > |^ctl:|^dnscheck:|^curl:' "$T/log" && fail "повтор собирал неизменный блог"
 no_leaks
-mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')"; deliver
+mkarts kuhni; mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')"; deliver
 # статей не осталось у уже выложенного блога: старые страницы не остаются (Issue #39 хвост, решение 128), имя и каталог на месте
 [[ $rc -eq 0 ]] && grep -q 'статей не осталось, выложена пустая страница' "$T/out" || { cat "$T/out"; fail "пустая карта: пустая страница не выложена"; }
 [[ ! -e "$B/sites/kuhni/primer-stati" && -s "$B/sites/kuhni/index.html" && -L "$B/hosts/blog.kuhni.ru" && -f "$B/.delivered/kuhni" ]] || fail "пустая карта: старые страницы остались или блог снят"
 grep -q 'primer-stati' "$B/sites/kuhni/sitemap.xml" && fail "снятая статья осталась в sitemap.xml после пустой карты"
 no_leaks
-deliver; [[ $rc -eq 0 ]] && grep -q 'без изменений, статей 0' "$T/out" || { cat "$T/out"; fail "повтор с пустой картой должен быть без изменений"; }
+deliver; [[ $rc -eq 0 ]] && grep -q 'Очередь: собрать 0, без изменений 1' "$T/out" || { cat "$T/out"; fail "повтор с пустой картой должен быть без изменений"; }
 mkarts kuhni "primer-stati:$sha" "vtoraya:$sha"
 mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"vtoraya\": \"$sha\"}")"; deliver
 [[ $rc -eq 0 && -s "$B/sites/kuhni/vtoraya/index.html" ]] || fail "вторая статья не выложена"
@@ -216,7 +221,7 @@ grep -q 'DNS не готов 1' "$T/out" || fail "плохой DNS не посч
 STUB_DNS_RC=3 deliver; [[ $rc -eq 0 && ! -e "$B/sites/kuhni" ]] && grep -q 'нет данных DNS 1' "$T/out" || fail "нет данных DNS: имя привязано или не посчитано"
 no_leaks
 deliver; [[ $rc -eq 0 ]] || fail "доставка после DNS"
-STUB_DNS_RC=1 deliver; [[ $rc -eq 0 && -L "$B/hosts/blog.kuhni.ru" && -s "$B/sites/kuhni/index.html" ]] || fail "сбой DNS снял работающий блог"
+rm "$B/.sources/kuhni"; STUB_DNS_RC=1 deliver; [[ $rc -eq 0 && -L "$B/hosts/blog.kuhni.ru" && -s "$B/sites/kuhni/index.html" ]] || fail "сбой DNS снял работающий блог"
 
 # 5. Смена имени: старая привязка снимается
 reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "первая доставка"
@@ -232,7 +237,7 @@ mkexport "$EXPORT" "not_ready:kuhni:blog.tretye.kuhni.ru"; deliver
 reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед выключением"
 mkdir -p "$B/sites/chuzhoj" "$B/sites/ruchnoj"; ln -s ../sites/chuzhoj "$B/hosts/blog.chuzhoj.ru"; echo ruka > "$B/sites/ruchnoj/index.html"
 mkexport "$EXPORT" "disabled:kuhni:blog.kuhni.ru"; deliver
-[[ $rc -eq 0 && ! -e "$B/sites/kuhni" && ! -L "$B/hosts/blog.kuhni.ru" && ! -e "$B/.delivered/kuhni" ]] || { cat "$T/out"; fail "выключенный блог не снят"; }
+[[ $rc -eq 0 && ! -e "$B/sites/kuhni" && ! -L "$B/hosts/blog.kuhni.ru" && ! -e "$B/.delivered/kuhni" && ! -e "$B/.sources/kuhni" ]] || { cat "$T/out"; fail "выключенный блог не снят"; }
 [[ -L "$B/hosts/blog.chuzhoj.ru" && -d "$B/sites/chuzhoj" && "$(cat "$B/sites/ruchnoj/index.html")" == ruka ]] || fail "снятие затронуло то, что доставка не создавала"
 no_leaks
 reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед удалением клиента"
@@ -257,6 +262,8 @@ python3 -I -c "import json;json.dump({'schema':2,'items':['x']},open('$EXPORT','
 echo '{' > "$EXPORT"; bad "не JSON"
 mkexport "$EXPORT" "$(ready)"
 python3 -I -c "import json;d=json.load(open('$EXPORT'));d['items'][0]['ip']='1.2.3;4';json.dump(d,open('$EXPORT','w'))"; bad "неверный адрес сервера"
+mkexport "$EXPORT" "$(ready)"
+python3 -I -c "import json;d=json.load(open('$EXPORT'));d['items'][0]['data']='x y';json.dump(d,open('$EXPORT','w'))"; bad "неверная подпись статей"
 
 # 8. Повреждение при загрузке: сервер отказывает, ничего не меняется
 reset_blogs; mkexport "$EXPORT" "$(ready)"; STUB_CORRUPT=1 deliver
@@ -279,15 +286,16 @@ reset_blogs; STUB_CURL=fail deliver
 no_leaks
 
 # 11. Блог перестал быть готовым между выгрузками (echo-ctl blog-articles код 3): не выкладываем, не ошибка, лишнее снимаем.
+# Память о сборке здесь убирается, чтобы блог встал в очередь: неизменный доставка пропускает (раздел 15).
 # Сбой echo-ctl и обрыв канала: ошибка (код 1), прежний блог остается
 reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver; [[ $rc -eq 0 ]] || fail "доставка перед проверкой «блог не готов»"
 mkexport "$EXPORT" "$(ready)" "disabled:vtoroj:blog.vtoroj.ru"
-STUB_CTL_RC=3 deliver; [[ $rc -eq 0 ]] && grep -q 'тексты не готовы на сервере 1' "$T/out" && [[ -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "код 3: нет сообщения или блог снят"; }
+rm "$B/.sources/kuhni"; STUB_CTL_RC=3 deliver; [[ $rc -eq 0 ]] && grep -q 'тексты не готовы на сервере 1' "$T/out" && [[ -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "код 3: нет сообщения или блог снят"; }
 no_leaks
 mkexport "$EXPORT" "$(ready kuhni2 blog.kuhni2.ru)"; deliver
 [[ $rc -eq 0 ]] && grep -q 'выгрузка текстов на сервере не готова' "$T/out" && [[ ! -e "$B/hosts/blog.kuhni.ru" && ! -e "$B/sites/kuhni" ]] || { cat "$T/out"; fail "нет выгрузки клиента: нет сообщения или лишнее не снято"; }
 reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver
-STUB_CTL_RC=1 deliver; [[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'статьи с сервера не получены' "$T/out" || { cat "$T/out"; fail "сбой echo-ctl принят за порядок"; }
+rm "$B/.sources/kuhni"; STUB_CTL_RC=1 deliver; [[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" ]] && grep -q 'статьи с сервера не получены' "$T/out" || { cat "$T/out"; fail "сбой echo-ctl принят за порядок"; }
 STUB_SSH_DOWN=1 deliver; [[ $rc -eq 1 && -s "$B/sites/kuhni/primer-stati/index.html" ]] || fail "обрыв чтения статей принят за порядок"
 no_leaks
 
@@ -334,6 +342,101 @@ BLOG_RECONCILE_FORCE=1 deliver
 [[ $rc -eq 0 && ! -e "$B/sites/kuhni/primer-stati" && ! -e "$B/sites/stroi/primer-stati" && -s "$B/sites/tri/primer-stati/index.html" ]] || { cat "$T/out"; fail "ручной запуск не выложил пустые страницы"; }
 mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')" "$(ready stroi blog.stroi.kuhni.ru)" "$(ready tri blog.tri.kuhni.ru)"; deliver   # один из трех пустеет сам
 [[ $rc -eq 0 && -s "$B/sites/stroi/primer-stati/index.html" ]] || fail "один пустой блог из трех задержан зря"
+
+# 15. Доставка приращениями (Issue #634): что собирается заново, а что пропускается
+queue() { grep -q "Очередь: собрать $1, без изменений $2\$" "$T/out" || { cat "$T/out"; fail "$3: очередь не «собрать $1, без изменений $2»"; }; no_leaks; }
+two() { mkexport "$EXPORT" "$(ready)" "$(ready stroi blog.stroi.kuhni.ru)"; }
+reset_blogs; two; deliver; queue 2 0 "первая доставка"; deliver; queue 0 2 "повтор"
+# 15а. Сменились тексты одного клиента: собирается он один, правка на месте
+mkarts kuhni "primer-stati:$sha:Новый заголовок примера статьи для проверки доставки"; two; : > "$T/log"; deliver; queue 1 1 "правка статьи"
+grep -q 'Новый заголовок' "$B/sites/kuhni/primer-stati/index.html" || fail "правка статьи не доехала"
+[[ "$(grep -c '^ctl:' "$T/log")" == 1 ]] || fail "тексты неизменного блога запрошены"
+mkarts kuhni "primer-stati:$sha"; two; deliver; deliver; queue 0 2 "возврат текста"
+# 15б. Сменились настройки блога (ключ IndexNow): собираются все, у кого они сменились
+IX_KEY=$IX two; deliver; queue 2 0 "смена настроек"; [[ -f "$B/sites/stroi/$IX.txt" ]] || fail "новый ключ не доехал"; two; deliver
+# 15в. Каталог, привязка, метка или память о сборке пропали или чужие: блог собирается заново
+rm -rf "$B/sites/kuhni"; deliver; queue 1 1 "нет каталога"; [[ -s "$B/sites/kuhni/index.html" ]] || fail "каталог не восстановлен"
+rm "$B/hosts/blog.kuhni.ru"; deliver; queue 1 1 "нет привязки"; [[ -L "$B/hosts/blog.kuhni.ru" ]] || fail "привязка не восстановлена"
+rm "$B/.sources/kuhni"; deliver; queue 1 1 "нет памяти о сборке"; grep -q 'клиент 1: без изменений, статей 1' "$T/out" || fail "без памяти архив загружен еще раз"
+echo x > "$B/.delivered/kuhni"; deliver; queue 1 1 "чужая метка"; deliver; queue 0 2 "после восстановления"
+# 15г. Сменился генератор: пересобираются все; раз в сутки каждый блог собирается, даже если ничего не менялось
+R=$T/repo; mkdir -p "$R/scripts" "$R/app"; cp -R "$repo/site" "$R/site"; cp "$here/blog-deliver.sh" "$R/scripts/"
+export REPO_ROOT=$R; deliver; queue 0 2 "та же копия генератора"
+echo '/* правка */' >> "$R/site/client-assets/blog.css"; deliver; queue 2 0 "смена генератора"; deliver; queue 0 2 "после смены генератора"
+export REPO_ROOT=$repo; deliver
+now=$(date +%s); seen=0
+for h in 0 4 8 12 16 20; do BLOG_NOW=$((now+86400*3+h*3600)) deliver; n=$(sed -nE 's/^Очередь: собрать ([0-9]+),.*/\1/p' "$T/out"); seen=$((seen+n)); done
+[[ $seen -ge 2 && $seen -le 4 ]] || fail "за сутки блоги собраны $seen раз вместо одного-двух на каждый"
+# 15д. Все файлы, которые читает генератор, входят в отпечаток
+python3 -I - "$repo" "$here/blog-deliver.sh" <<'PY' || fail "генератор берет файл, которого нет в отпечатке (GENERATOR в blog-deliver.sh)"
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1]).resolve()
+listed = re.search(r"^GENERATOR=\(([^)]*)\)", open(sys.argv[2], encoding="utf-8").read(), re.M).group(1).split()
+todo, seen = [root / "site/client-blog.mjs"], set()
+while todo:
+    f = todo.pop()
+    if f in seen:
+        continue
+    seen.add(f)
+    todo += [(f.parent / m).resolve() for m in re.findall(r"""(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]""", f.read_text(encoding="utf-8"))]
+missing = [str(f.relative_to(root)) for f in seen if not any(f.is_relative_to(root / one) for one in listed)]
+sys.exit("нет в отпечатке: %s" % missing if missing or len(seen) < 5 else 0)
+PY
+# 15е. Прежний релиз без подписи статей: блог собирается каждый раз, как раньше, архив второй раз не грузится
+NO_SIGN=1 two; deliver; queue 2 0 "без подписи"; : > "$T/log"; deliver; queue 2 0 "без подписи, повтор"
+grep -q 'cat > ' "$T/log" && fail "без подписи неизменный архив загружен еще раз"
+# 15ж. Собрано не все или адрес не ответил: блог не считается готовым и собирается снова, запуск опять красный
+reset_blogs; mkarts kuhni "primer-stati:$sha" "slomana:$sha:-"
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"slomana\": \"$sha\"}")"; deliver; deliver
+[[ $rc -eq 1 ]] || fail "неисправная статья замолчала на втором запуске"; queue 1 0 "неисправная статья"
+reset_blogs; mkarts kuhni "primer-stati:$sha" "vtoraya:$sha"   # вторая статья сменилась между выгрузками: сборка неполная
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru "{\"primer-stati\": \"$sha\", \"vtoraya\": \"$other_sha\"}")"; deliver; deliver; queue 1 0 "пропущенная статья"
+reset_blogs; mkarts kuhni "primer-stati:$sha"; deliver; deliver; queue 1 0 "статьи карты нет в текстах"
+reset_blogs; mkexport "$EXPORT" "$(ready)"; STUB_CURL=fail deliver; deliver; queue 1 0 "адрес не отвечал"
+[[ $rc -eq 0 ]] || fail "повтор после сбоя адреса"; deliver; queue 0 1 "адрес ответил"
+# 15з. Срок запуска вышел: начатый блог доделан, остальные отложены с предупреждением, запуск не красный; следующий доделывает
+reset_blogs; mkexport "$EXPORT" "$(ready)" "$(ready stroi blog.stroi.kuhni.ru)" "$(ready tri blog.tri.kuhni.ru)"
+BLOG_BUDGET=2 STUB_CTL_SLEEP=2 deliver
+[[ $rc -eq 0 && "$(find "$B/hosts" -type l | wc -l)" == 1 ]] && grep -q '^::warning::Блогов отложено до следующего запуска: 2 ' "$T/out" && grep -q 'отложено по сроку 2,' "$T/out" || { cat "$T/out"; fail "срок запуска не соблюден (код $rc)"; }
+no_leaks; deliver; queue 2 1 "после срока"; [[ $rc -eq 0 && "$(find "$B/hosts" -type l | wc -l)" == 3 ]] || fail "отложенные блоги не доделаны"
+# Срок вышел, а опустели почти все: предохранитель считает всю выгрузку, а не пройденную часть
+mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')" "$(ready stroi blog.stroi.kuhni.ru '{}')" "$(ready tri blog.tri.kuhni.ru)"
+BLOG_BUDGET=0 deliver; deliver; [[ -s "$B/sites/kuhni/primer-stati/index.html" && -s "$B/sites/stroi/primer-stati/index.html" ]] || fail "предохранитель пустых обойден сроком"
+# Опустевшие давно блоги плановую пересборку не держат: данные у них прежние
+mkarts kuhni; mkarts stroi; mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')" "$(ready stroi blog.stroi.kuhni.ru '{}')" "$(ready tri blog.tri.kuhni.ru)"
+BLOG_RECONCILE_FORCE=1 deliver; BLOG_NOW=$((now+86400*20)) deliver; queue 3 0 "плановая пересборка"
+grep -q 'отложено пустых 0,' "$T/out" || { cat "$T/out"; fail "плановая пересборка пустых блогов задержана"; }
+# Но в счет предохранителя они идут: иначе блоги пустели бы понемногу, запуск за запуском
+mkarts tri; mkexport "$EXPORT" "$(ready kuhni blog.kuhni.ru '{}')" "$(ready stroi blog.stroi.kuhni.ru '{}')" "$(ready tri blog.tri.kuhni.ru '{}')"
+BLOG_NOW=$((now+86400*20)) deliver; queue 1 2 "последний блог опустел"
+[[ $rc -eq 0 && -s "$B/sites/tri/primer-stati/index.html" ]] && grep -q 'отложено пустых 1,' "$T/out" || { cat "$T/out"; fail "предохранитель пустых обойден по частям"; }
+for c in kuhni stroi tri; do mkarts "$c" "primer-stati:$sha"; done
+BLOG_BUDGET=x deliver; [[ $rc -ne 0 ]] || fail "нечисловой срок принят"
+# 15и. Новые и измененные блоги идут раньше плановой пересборки
+reset_blogs; two; deliver; mkarts stroi "primer-stati:$sha:Свежий заголовок примера статьи для проверки очереди"; two
+for _ in 1 2 3 4 5; do
+  BLOG_NOW=$((now+86400*9)) deliver; [[ "$(grep -m1 -oE '^клиент [0-9]+' "$T/out")" == 'клиент 2' ]] || { cat "$T/out"; fail "пересборка обогнала измененный блог"; }
+  sed -i 's/^[0-9a-f]*/0/' "$B/.sources/stroi"; sed -i -E 's/^([0-9a-f]+) [0-9a-f]+/\1 0/' "$B/.sources/kuhni"
+done
+mkarts stroi "primer-stati:$sha"
+# 15к. Список по многим клиентам: снятие лишнего и план не упираются в предел аргумента ssh; обрезанный список сервер не принимает
+reset_blogs; mkexport "$EXPORT" "$(ready)"; deliver
+python3 -I - "$EXPORT" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+one = d["items"][0]
+d["items"] += [{**one, "client_id": "novyj-klient-s-dlinnym-imenem-%d" % n, "host": "blog.novyj-klient-s-dlinnym-imenem-%d.kuhni.ru" % n, "approved": {}} for n in range(2500)]
+json.dump(d, open(sys.argv[1], "w"))
+PY
+BLOG_BUDGET=0 deliver; [[ $rc -eq 0 ]] && grep -q 'снято: привязок 0, каталогов 0' "$T/out" || { cat "$T/out" | tail -5; fail "2501 блог не принят (код $rc)"; }
+queue 2500 1 "2501 блог"
+awk "/^REMOTE=/{f=1;next} /^REMOTE_EOF\$/{f=0} f" "$here/blog-deliver.sh" > "$T/remote.sh"
+for tail in 'kuhni:blog.kuhni.ru' $'kuhni:blog.kuhni.ru\nkuhni2:blog.ku' $'kuhni:blog.kuhni.ru\nkuhni2:blog.kuhni2.ru\nконец-спи'; do
+for act in "reconcile 1 2" "plan 2"; do
+  # shellcheck disable=SC2086  # действие и аргументы разбиваются на слова
+  { cat "$T/remote.sh"; echo "$tail"; } | bash -s -- "$B" $act > "$T/out" && fail "обрезанный список принят: $act"
+  grep -q 'список-не-целиком' "$T/out" && [[ -L "$B/hosts/blog.kuhni.ru" ]] || { cat "$T/out"; fail "обрезанный список: нет отказа или блог снят"; }
+done; done
 
 # 14в. Сервер еще не готов (нет каталога блогов), готовых блогов нет: не ошибка
 rm -rf "$B"; : > "$T/log"; mkexport "$EXPORT" "disabled:kuhni:blog.kuhni.ru"; deliver

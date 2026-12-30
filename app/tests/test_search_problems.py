@@ -25,6 +25,7 @@ from echo_api.models import (
     PageWatchPage,
     SearchProblem,
     Site,
+    SiteEdit,
     WmSnapshot,
     now,
 )
@@ -288,6 +289,19 @@ def test_pages_we_removed_ourselves_are_not_a_problem(own, db):
     snap(db, own, "events", {"rows": [out("/ours", "HTTP_ERROR"), out("/theirs/", "HTTP_ERROR")]})
     scan()
     assert opened(db, own) == {("yandex", "removed:HTTP_ERROR"): 1}
+
+
+def test_old_wordpress_posts_we_retired_are_not_a_problem(own, db):
+    site_id = db.scalar(select(Site.id).where(Site.client_id == own))
+    states = {"/trash/": "verified", "/back/": "rolled_back", "/asked/": "proposed"}
+    for i, (path, status) in enumerate(states.items()):
+        db.add(SiteEdit(client_id=own, site_id=site_id, post_id=i + 1, post_url=SITE + path, field="trash",
+                        before_value="Было", after_value="", before_modified="", before_sha="0" * 64, retire={},
+                        status=status, expires_at=now()))
+    db.commit()
+    snap(db, own, "events", {"rows": [out(path, "HTTP_ERROR") for path in states]})
+    scan()
+    assert opened(db, own) == {("yandex", "removed:HTTP_ERROR"): 2}  # вернули или еще не убрали: это беда сайта
 
 
 def test_other_webmaster_site_starts_over(own, web, db):

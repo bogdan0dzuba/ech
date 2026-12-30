@@ -29,10 +29,6 @@ from echo_api.models import (
     SiteMetricHistory,
 )
 
-SORTS = ("created", "activity", "name", "domain", "stage", "email", "waiting")
-VIEWS = ("all", "mine", "stalls")
-_SEARCH_MAX = 100
-
 
 def login_methods(user: AppUser) -> list[str]:
     """Способы входа человека: yandex (Яндекс ID), email (почта и одноразовый код). Новые способы (постоянный пароль и
@@ -348,7 +344,8 @@ def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool
                sort: str = "created", desc: bool = True, dup: bool = False,
                skip: Set[uuid.UUID] = frozenset(), view: str = "all", mine: Set[uuid.UUID] = frozenset(),
                stalls: dict[uuid.UUID, list[dict]] | None = None,
-               visits: Callable[[list[uuid.UUID]], dict[uuid.UUID, int]] | None = None) -> tuple[list[dict], dict]:
+               visits: Callable[[list[uuid.UUID]], dict[uuid.UUID, int]] | None = None,
+               only: Set[uuid.UUID] | None = None) -> tuple[list[dict], dict]:
     """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики.
     view: «Все», «Мои» (`mine`: проекты, где сотрудник состоит), «Что стоит» (`stalls`: остановки по клиентам),
     «Ждем клиента» (`wait`: те из них, где действует клиент), «Тесты» (`tests`: с меткой команды) или
@@ -358,6 +355,8 @@ def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool
     читаются одним проходом: число запросов от числа клиентов не зависит (publish_connection.states, решение 1263)."""
     stalls = stalls or {}
     found, archived = _matching(db, q), archived_ids(db)
+    if only is not None:  # отбор по причине: и строки, и числа на вкладках только по этим клиентам
+        found = [r for r in found if r[0] in only]
     test = set(db.scalars(select(Client.id).where(Client.test.is_(True))))
     base = [r for r in found if r[0] not in skip and r[0] not in archived]
     by_view = {"all": base, "mine": [r for r in base if r[0] in mine], "stalls": [r for r in base if r[0] in stalls],

@@ -1,31 +1,12 @@
 import { describe, expect, it } from "vitest";
 import updates from "../generated/search-updates.json";
 import type { PublishedResultItem, ResultWindow } from "../api/types";
-import { fmtDate } from "../ui/kit";
 // @ts-expect-error скрипт сборки на JavaScript, без описания типов
 import { forEveryone } from "../../scripts/gen-search-updates.mjs";
-import { googleHadImpressions, updatesDuring, windowText } from "./results";
+import { updatesDuring } from "./results";
 
 const w = (status: ResultWindow["status"], extra: Partial<ResultWindow> = {}): ResultWindow => ({
   status, from: "2026-11-20", to: "2026-11-26", impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Google Search Console", ...extra,
-});
-
-describe("результаты статьи: подписи", () => {
-  it("ноль показов это число, а нет данных это слова", () => {
-    expect(windowText(w("ok", { impressions: 0, clicks: 0, ctr: 0, position: null }), fmtDate)).toBe("показы 0 · клики 0 · доля кликов 0,00% · средняя позиция нет данных");
-    expect(windowText(w("no_rows"), fmtDate)).toBe("Google не вернул данных за этот период");
-    expect(windowText(w("too_early"), fmtDate)).toBe("Рано судить");
-    expect(windowText(w("pending", { ready_on: "2026-12-21" }), fmtDate)).toContain("21.12.2026");
-    expect(windowText(w("unavailable", { reason: "no_site" }), fmtDate)).toBe("Не выбран сайт Search Console");
-    expect(windowText(w("unavailable", { reason: "unknown_code" }), fmtDate)).toBe("Нет данных");
-  });
-
-  it("Google «получал показы» только по числам больше нуля, не по статусу", () => {
-    const item = (win: ResultWindow) => ({ windows: { before7: win, after7: win, before28: win, after28: win } }) as unknown as PublishedResultItem;
-    expect(googleHadImpressions(item(w("ok", { impressions: 3 })))).toBe(true);
-    expect(googleHadImpressions(item(w("ok", { impressions: 0 })))).toBe(false);
-    expect(googleHadImpressions(item(w("no_rows")))).toBe(false);
-  });
 });
 
 describe("обновления поиска из справочника", () => {

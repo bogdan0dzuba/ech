@@ -11,6 +11,7 @@ TOKEN='1234567890:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 
 sed -e "s#^export LC_ALL=C.UTF-8 PATH=.*#export LC_ALL=C.UTF-8 PATH=$T/stubs:/usr/bin:/bin#" \
     -e "s#^CHANNEL=.*#CHANNEL=$T/channel.env#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^RUN_STATE=.*#RUN_STATE=$T/mem#" -e "s#^MEMINFO=.*#MEMINFO=$T/meminfo#" -e "s#^API_FLAG=.*#API_FLAG=$T/api-enabled#" \
+    -e "s#^API_TRY_DELAY=.*#API_TRY_DELAY=0#" -e "s#^HEAL_WAIT=.*#HEAL_WAIT=1#" -e "s#^SWITCH_LOCK=.*#SWITCH_LOCK=$T/switch.lock#" -e "s#^SYSUPDATE_LOCK=.*#SYSUPDATE_LOCK=$T/sysupdate.lock#" \
     -e "s#^TOKEN_ENV=.*#TOKEN_ENV=$T/token.env#" -e "s#^BACKUP_CONF=.*#BACKUP_CONF=$T/backup.env#" -e "s#^BACKUP_OK=.*#BACKUP_OK=$T/last-ok#" \
     -e "s#^UPKEEP_OK=.*#UPKEEP_OK=$T/upkeep-ok#" -e "s#^UPKEEP_LOCK=.*#UPKEEP_LOCK=$T/upkeep.lock#" -e "s#^UPKEEP_TIMER=.*#UPKEEP_TIMER=$T/upkeep.timer#" -e "s#^UPKEEP_OFF=.*#UPKEEP_OFF=$T/upkeep.off#" \
     "$here/echo-watch" > "$T/echo-watch"
@@ -20,6 +21,11 @@ grep -q "^CHANNEL=$T/channel.env" "$T/echo-watch" && grep -q "PATH=$T/stubs" "$T
 cat > "$T/stubs/runuser" <<EOF
 #!/bin/bash
 [[ -e $T/down/db ]] && { echo "could not connect" >&2; exit 2; }
+# psql-*: событие, пока сторож ждал ответа API. Первый вопрос к базе в проходе это ее проверка, второй уже перед перезапуском
+echo x >> $T/psqln; (( \$(wc -l < $T/psqln) >= 2 )) || { echo 1; exit; }
+[[ -e $T/down/psql-revives-api ]] && rm -f $T/down/api
+for f in sysupdate upkeep; do [[ ! -e $T/down/psql-locks-\$f ]] || { rm $T/down/psql-locks-\$f; setsid flock $T/\$f.lock sleep 2 > /dev/null 2>&1 9<&- & sleep 0.3; }; done
+[[ -e $T/down/psql-stops-api ]] && rm -f $T/api-enabled
 echo 1
 EOF
 cat > "$T/stubs/systemctl" <<EOF
@@ -27,10 +33,17 @@ cat > "$T/stubs/systemctl" <<EOF
 args=(); for a in "\$@"; do [[ \$a == --quiet ]] || args+=("\$a"); done
 verb=\${args[0]}; unit=\${args[1]}
 case "\$verb" in
-  show) u=\${args[\$((\${#args[@]} - 1))]}
-        if [[ -e $T/down/failed-\$u ]]; then echo failed; elif [[ -e $T/down/running-\$u ]]; then echo activating; else echo inactive; fi ;;
-  is-enabled) [[ \$unit == *.timer ]] ;;
+  show) [[ " \$* " != *" NRestarts "* ]] || { cat $T/nrestarts; exit; }
+        u=\${args[\$((\${#args[@]} - 1))]}
+        if [[ -e $T/down/failed-\$u ]]; then echo failed; elif [[ \$u == echo-api.service && ! -e $T/down/stopped-\$u ]]; then echo active; elif [[ -e $T/down/running-\$u ]]; then echo activating; else echo inactive; fi ;;
+  is-enabled) [[ ! -e $T/down/timer-off ]] || { echo disabled; exit 1; }
+              [[ " \$* " == *" --quiet "* ]] || echo enabled; [[ \$unit == *.timer ]] ;;
   is-active) [[ ! -e $T/down/stopped-\$unit ]] ;;
+  reset-failed) echo "reset-failed \$unit" >> $T/heals ;;
+  restart) echo "restart \$unit" >> $T/heals
+           flock -n $T/switch.lock true && echo "блокировка выката не взята" >> $T/heals
+           if [[ -e $T/down/switch-after ]]; then setsid flock $T/switch.lock sleep 4 > /dev/null 2>&1 8<&- 9<&- & sleep 0.3; fi
+           if [[ -e $T/down/healable ]]; then rm -f $T/down/api $T/down/failed-echo-api.service; fi ;;
   *) echo "неожиданно: \$*" >> $T/unexpected ;;
 esac
 EOF
@@ -41,11 +54,16 @@ if [[ " \$* " == *" -K - "* ]]; then
   cfg=\$(cat)
   [[ -e $T/down/telegram ]] && exit 7
   [[ -e $T/down/reject ]] && { echo '{"ok":false,"error_code":401}'; exit 0; }
+  [[ \$cfg == */getChat* ]] && { echo "\$cfg" >> $T/getchat; [[ -e $T/down/nochat ]] && echo '{"ok":false}' || echo '{"ok":true}'; exit 0; }
   n=\$(ls $T/sent | wc -l); printf '%s\n' "\$cfg" > $T/sent/\$(printf '%03d' \$n)
   echo '{"ok":true}'
 else
-  [[ -e $T/down/api ]] && { printf 000; exit 7; }
-  printf 200
+  echo x >> $T/asked
+  [[ -e $T/down/api-until ]] && (( \$(wc -l < $T/asked) >= \$(cat $T/down/api-until) )) && rm -f $T/down/api $T/down/api-until
+  [[ -e $T/down/api ]] && { [[ " \$* " != *" -w "* ]] || printf 000; exit 7; }
+  if [[ " \$* " == *" -w "* ]]; then printf 200
+  elif [[ -e $T/down/api-old ]]; then echo '{"status":"ok","version":"x"}'
+  elif [[ -e $T/down/api-db ]]; then echo '{"status":"ok","version":"x","db":"down"}'; else echo '{"status":"ok","version":"x","db":"ok"}'; fi
 fi
 EOF
 printf '#!/bin/bash\n[[ ! -e %s/down/hold ]] || echo caddy; echo cloud-init\n' "$T" > "$T/stubs/apt-mark"
@@ -67,13 +85,13 @@ chmod +x "$T/stubs"/*
 
 fails=0
 chk() { if eval "$1"; then echo "  ok: $2"; else echo "  ПРОВАЛ: $2"; fails=$((fails+1)); echo "--- вывод:"; cat "$T/out"; fi; }
-run() { bash "$T/echo-watch" run > "$T/out" 2>&1; }
+run() { : > "$T/psqln"; bash "$T/echo-watch" run > "$T/out" 2>&1; }
 count() { ls "$T/sent" | wc -l; }
 last() { cat "$T/sent/$(ls "$T/sent" | tail -n 1)"; }
 channel() { printf 'TOKEN=%s\nCHAT=-1001234567890\n' "$TOKEN" > "$T/channel.env"; }
 cert() { /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days "$2" -subj "/CN=$1" -keyout /dev/null -out "$T/certs/$1" 2>/dev/null; }  # cert ИМЯ ДНЕЙ
 mem() { printf 'MemTotal: 1000 kB\nMemFree: 1 kB\nMemAvailable: %s kB\n' "$1" > "$T/meminfo"; }
-reset() { echo 25% > "$T/disk"; echo 3% > "$T/inodes"; mem 800; rm -rf "$T/state" "$T/mem" "$T/down" "$T/sent"; mkdir -p "$T/state" "$T/down" "$T/sent"; : > "$T/curl.args"; channel; }
+reset() { echo 0 > "$T/nrestarts"; echo 25% > "$T/disk"; echo 3% > "$T/inodes"; mem 800; rm -rf "$T/state" "$T/mem" "$T/down" "$T/sent"; mkdir -p "$T/state" "$T/down" "$T/sent"; : > "$T/curl.args"; : > "$T/heals"; : > "$T/asked"; : > "$T/switch.lock"; : > "$T/getchat"; channel; }
 age() {  # age КЛЮЧ СЕКУНДЫ: будто все, что записано о беде, случилось раньше
   local f=$T/mem/$1 a b c d; read -r a b c d < "$f"
   (( a == 0 )) || a=$((a - $2)); (( b == 0 )) || b=$((b - $2)); (( d == 0 )) || d=$((d - $2)); echo "$a $b $c $d" > "$f"
@@ -122,11 +140,98 @@ chk '[[ $(count) == 2 ]] && grep -rq "API кабинета не отвечает
 reset; rm "$T/api-enabled"; : > "$T/down/api"; run
 chk '[[ $(count) == 0 && ! -e $T/mem/api ]]' "API выключен намеренно (нет api-enabled): не проверяется"
 : > "$T/api-enabled"
+
+echo "== API молчит: сторож перезапускает его сам, не чаще раза в час"
+healed() { grep -cx "restart echo-api.service" "$T/heals" || true; }
+reset; : > "$T/down/api"; : > "$T/down/healable"; run
+chk '[[ "$(cat "$T/heals")" == "reset-failed echo-api.service"$'"'\n'"'"restart echo-api.service" ]]' "зависший: снят предел запусков и перезапущен под блокировкой выката"
+chk '[[ $(count) == 1 && ! -e $T/mem/api ]] && last | grep -q "сторож перезапустил его, снова работает"' "одно сообщение, что поднялся"
+chk '[[ $(wc -l < "$T/asked") -ge 5 ]]' "до перезапуска четыре ответа подряд не получено"
+: > "$T/down/api"; run; chk '[[ $(healed) == 1 && $(count) == 1 ]]' "снова замолчал в тот же час: второго перезапуска нет"
+rm -r "$T/mem"; run; chk '[[ $(healed) == 2 ]]' "после перезагрузки (память пуста) перезапуск снова возможен"
+echo $(( $(date +%s) - 3500 )) > "$T/mem/api-heal"; : > "$T/down/api"; run; chk '[[ $(healed) == 2 ]]' "58 минут: еще рано"
+echo $(( $(date +%s) - 3700 )) > "$T/mem/api-heal"; run; chk '[[ $(healed) == 3 ]]' "больше часа: перезапуск"
+reset; : > "$T/down/failed-echo-api.service"; : > "$T/down/api"; : > "$T/down/healable"; run
+chk '[[ $(healed) == 1 ]] && grep -rq "снова работает" "$T/sent"' "упавший до предела тоже поднимается"
+reset; : > "$T/down/api"; run
+chk '[[ $(healed) == 1 && $(count) == 1 ]] && last | grep -q "API кабинета не отвечает"' "перезапуск не помог: команда узнает сразу, без девяти минут ожидания"
+run; chk '[[ $(healed) == 1 && $(count) == 1 ]]' "и без повторов"
+reset; : > "$T/down/api"; echo 3 > "$T/down/api-until"; run
+chk '[[ $(healed) == 0 && $(count) == 0 ]]' "ответил с третьего раза: занят, а не завис"
+reset; : > "$T/down/api"; : > "$T/down/stopped-echo-api.service"; run
+chk '[[ $(healed) == 0 && ! -e $T/mem/api-heal ]]' "остановлен человеком: не запускаем"
+reset; : > "$T/down/api"; : > "$T/down/db"; run
+chk '[[ $(healed) == 0 ]]' "лежит база: перезапуск не поможет"
+reset; : > "$T/down/api"; exec 5> "$T/switch.lock"; flock 5; run; exec 5>&-
+chk '[[ $(healed) == 0 && ! -e $T/mem/api-heal ]] && grep -q "идет выкат" "$T/out"' "идет выкат: не вмешиваемся"
+for f in sysupdate upkeep; do
+  reset; : > "$T/down/api"; : > "$T/$f.lock"; : > "$T/down/psql-locks-$f"; run; rm "$T/$f.lock"
+  chk '[[ $(healed) == 0 ]] && grep -q "идет обновление: не перезапускаю" "$T/out"' "обновление ($f) началось, пока сторож ждал ответа: не вмешиваемся"
+done
+reset; : > "$T/down/api"; : > "$T/down/psql-revives-api"; run
+chk '[[ $(healed) == 0 && $(count) == 0 ]]' "ожил перед самым перезапуском (выкат закончился): здоровый не перезапускаем"
+reset; : > "$T/down/api"; : > "$T/down/psql-stops-api"; run; : > "$T/api-enabled"
+chk '[[ $(healed) == 0 && $(count) == 0 ]]' "остановлен командой api-stop, пока сторож ждал: не запускаем и не тревожим"
+reset; : > "$T/down/api"; : > "$T/down/switch-after"; run
+chk '[[ $(healed) == 1 && $(count) == 0 ]]' "сразу после перезапуска начался выкат: ответа ждет он, тревоги нет"
+sleep 3; reset; : > "$T/down/api"
+rm "$T/switch.lock"; run; chk '[[ $(healed) == 1 ]]' "файла блокировки нет (после перезагрузки не выкатывали): перезапуск"
+reset; mkdir -p "$T/mem/api-heal" "$T/state/api-heal"; : > "$T/down/api"; run
+chk '[[ $(healed) == 0 ]] && grep -q "отметку не записать" "$T/out"' "отметку не записать: иначе перезапуск был бы каждый проход"
+reset; rm "$T/api-enabled"; : > "$T/down/api"; run; : > "$T/api-enabled"
+chk '[[ $(healed) == 0 ]]' "API выключен намеренно: не трогаем"
+
+echo "== Caddy падает и поднимается сам: команда об этом знает"
+reset; run; echo 2 > "$T/nrestarts"; run
+chk '[[ $(count) == 1 ]] && last | grep -q "Caddy (сайты и HTTPS) падал и поднялся сам"' "счетчик подъемов вырос: сообщено сразу"
+run; chk '[[ $(count) == 1 && $(cut -d" " -f2 "$T/state/last-pass") == 0 ]]' "больше не падал: повтора нет, беда закрыта"
+echo 0 > "$T/nrestarts"; run; echo 1 > "$T/nrestarts"; age caddy_falls 90000; run
+chk '[[ $(count) == 2 ]]' "ручной запуск обнулил счетчик: порядок, новое падение видно"
+reset; echo 5 > "$T/nrestarts"; run; age caddy_falls 90000; echo 1 > "$T/nrestarts"; run
+chk '[[ $(count) == 2 ]]' "ручной запуск, и до прохода снова упал: счетчик меньше прежнего, но падение видно"
+reset; run; : > "$T/down/stopped-caddy.service"; echo 90 > "$T/nrestarts"; run
+chk '[[ $(count) == 0 ]]' "падает по кругу и сейчас лежит: «поднялся сам» не пишем, о простое скажет своя проверка"
+rm "$T/down/stopped-caddy.service"; run; chk '[[ $(cat "$T/sent"/* | grep -c "падал и поднялся сам") == 1 ]]' "поднялся: теперь сообщено о падениях"
+reset; : > "$T/nrestarts"; run; chk '[[ $(count) == 0 && ! -e $T/mem/caddy_falls ]]' "счетчик не прочитан: молчим"
+
+echo "== кабинет не видит базу, хотя база отвечает"
+reset; : > "$T/down/api-db"; run; chk '[[ $(count) == 0 ]]' "одним проходом: еще не сообщаем"
+age api_db 600; run; chk '[[ $(count) == 1 && $(healed) == 0 ]] && last | grep -q "не видит базу, хотя база отвечает"' "держится: сообщено, без перезапуска"
+: > "$T/down/db"; : > "$T/down/api-db"; reset; : > "$T/down/api-db"; : > "$T/down/db"; run; age db 600; run
+chk '[[ $(count) == 1 && ! -e $T/mem/api_db ]] && last | grep -q "база PostgreSQL не отвечает"' "лежит сама база: одно сообщение, не два"
+reset; : > "$T/down/api-old"; run; chk '[[ ! -e $T/mem/api_db ]]' "ответ прежнего релиза без поля db: порядок"
+
+echo "== итог прохода для внешней проверки"
+pass() { cat "$T/state/last-pass"; }
+reset; run; now=$(date +%s)
+chk '[[ "$(pass)" =~ ^([0-9]+)\ 0\ 0\ ([0-9]+)$ ]] && (( now - BASH_REMATCH[1] < 5 && now - BASH_REMATCH[2] < 5 ))' "порядок: бед нет, все ушло, Telegram подтвердил чат"
+chk 'grep -q "bot$TOKEN/getChat" "$T/getchat" && grep -q "chat_id=-1001234567890" "$T/getchat" && [[ $(count) == 0 ]] && ! grep -q "$TOKEN" "$T/curl.args"' "чат проверен без сообщения, токен не в аргументах"
+sure=$(pass | cut -d" " -f4); sleep 1; : > "$T/down/nochat"; : > "$T/down/failed-echo-notify.service"; run
+chk '[[ "$(pass)" == *" 1 0 $sure" ]] && grep -q "не подтвердил" "$T/out"' "чат пропал: время прежнего подтверждения не двигается, беда посчитана"
+reset; : > "$T/down/telegram"; : > "$T/down/failed-echo-notify.service"; run
+chk '[[ "$(pass)" == *" 1 1 0" ]]' "Telegram недоступен: сообщение не ушло, подтверждения не было"
+rm "$T/down/telegram"; run; chk '[[ "$(pass)" == *" 1 0 "[1-9]* ]]' "Telegram вернулся: все ушло"
+# тот же путь, что у внешней проверки: echo-ctl status -> redact-status.sh -> check_backup_status.py
+ctl=$(sed -n '/^    echo "== сторож"$/,/^    echo "timer: /p' "$here/echo-ctl")
+outside() { ( PATH=$T/stubs:$PATH; WATCH_LAST=$T/state/last-pass; eval "$ctl" ) | bash "$here/redact-status.sh" | python3 -I -c '
+import sys, time; sys.path.insert(0, sys.argv[1]); import check_backup_status as c
+print("\n".join(c.watch(c.parse(sys.stdin.read(), "сторож"), int(time.time()))))' "$here/../scripts"; }
+chk '[[ "$(outside)" == "ok: сторож сервера: проход 0 мин назад"$'"'\n'"'"заметка: сторож сервера: сейчас держится бед: 1"* ]]' "снаружи: сторож ходит, беда одна, о ней сообщено"
+: > "$T/down/telegram"; rm -r "$T/mem" "$T/state"/unit_*; run; chk '[[ "$(outside)" == *"СБОЙ: сторож сервера: не ушло сообщений в Telegram: 1"* ]]' "снаружи: сообщение не ушло"
+echo "$(( $(date +%s) - 7200 )) 0 0 0" > "$T/state/last-pass"; chk '[[ "$(outside)" == "СБОЙ: сторож сервера молчит: последний проход 120 мин назад" ]]' "снаружи: сторож остановился"
+echo 'мусор $(id)' > "$T/state/last-pass"; chk '[[ "$(outside)" == "СБОЙ: сторож сервера: записи о проходе нет" ]]' "снаружи: испорченная запись не печатается"
+: > "$T/down/timer-off"; chk '[[ "$(outside)" == "заметка: сторож сервера выключен намеренно"* ]]' "снаружи: выключен намеренно, это не сбой"
+reset; : > "$T/down/db"; run; chk '[[ "$(pass)" == *" 0 0 "* ]]' "беда еще не подтверждена временем: не считается"
+reset; : > "$T/upkeep.lock"; exec 5> "$T/upkeep.lock"; flock 5; run; exec 5>&-; rm "$T/upkeep.lock"
+chk '[[ ! -e $T/state/last-pass ]]' "проход пропущен из-за обновления: отметки нет, зависшее обновление будет видно"
+reset; mkdir "$T/state/last-pass.tmp"; run; chk '[[ ! -e $T/state/last-pass ]] && grep -q "итог прохода не записан" "$T/out"' "диск полон: запись останется старой"
+
+echo "== ключ и копия"
 reset; : > "$T/token.env"; run
 chk '[[ $(count) == 1 ]] && last | grep -q "token.env"' "пустой файл ключа"
 echo 'TOKEN_ENC_KEY=x' > "$T/token.env"
-reset; echo "$(( $(date +%s) - 40 * 3600 )) db=x" > "$T/last-ok"; run
-chk '[[ $(count) == 1 ]] && last | grep -q "резервной копии за последние 36 часов"' "старая копия"
+reset; echo "$(( $(date +%s) - 9 * 3600 )) db=x" > "$T/last-ok"; run
+chk '[[ $(count) == 1 ]] && last | grep -q "резервной копии за последние 8 часов"' "старая копия"
 reset; rm "$T/last-ok"; run
 chk '[[ $(count) == 1 ]]' "нет отметки копии"
 reset; rm "$T/backup.env"; run; chk '[[ $(count) == 0 ]]' "копии не настроены: тишина"
@@ -160,7 +265,7 @@ chk '[[ $(count) == 4 ]] && grep -rq "прошло: место на диске" 
 reset; echo 80% > "$T/inodes"; run; age disk_low 600; run
 chk '[[ $(count) == 1 ]] && last | grep -q "место на диске кончается"' "кончаются inode при свободном месте: сообщено"
 reset; echo 100% > "$T/disk"; : > "$T/down/df"; run
-chk '[[ $(count) == 0 ]] && grep -q "место на диске не прочитано" "$T/out"' "df не ответил: пишем в журнал, не выдумываем"
+chk '[[ $(count) == 0 && ! -e $T/mem/disk_low && ! -e $T/mem/disk_full ]] && grep -q "место на диске не прочитано" "$T/out"' "df не ответил: пишем в журнал, не выдумываем"
 
 reset; echo 96% > "$T/disk"; run; run
 chk '[[ $(count) == 1 && ! -e $T/mem/disk_low ]]' "сразу 96%: одно письмо, без второго о 80%"
@@ -188,7 +293,7 @@ mem 99; run; chk '[[ $(count) == 0 ]]' "9% одним проходом: еще �
 age memory 600; run
 chk '[[ $(count) == 1 ]] && last | grep -q "мало свободной памяти: доступно меньше 10%"' "9% держится: сообщено"
 reset; echo мусор > "$T/meminfo"; run
-chk '[[ $(count) == 0 ]] && grep -q "память не прочитана" "$T/out"' "не прочитано: только журнал"
+chk '[[ $(count) == 0 && ! -e $T/mem/memory ]] && grep -q "память не прочитана" "$T/out"' "не прочитано: только журнал"
 
 echo "== сертификаты: меньше 14 дней"
 reset; cert app.echo-ai.tech 15; run; chk '[[ $(count) == 0 && ! -e $T/mem/cert ]]' "15 дней: тишина"
@@ -197,8 +302,9 @@ rm "$T/certs/api.echo-ai.tech"; age cert 600; run
 chk '[[ $(count) == 1 ]] && last | grep -q "сертификат HTTPS не продлен.*(app.echo-ai.tech, api.echo-ai.tech)"' "13 дней и сертификата нет: одно сообщение с обоими адресами"
 cert app.echo-ai.tech 60; cert api.echo-ai.tech 60; run; age cert 2000; run
 chk '[[ $(count) == 2 ]] && last | grep -q "прошло: сертификат HTTPS не продлен\""' "продлены: прошло"
-reset; : > "$T/down/stopped-caddy.service"; run
+reset; mv "$T/certs/app.echo-ai.tech" "$T/app.cert"; : > "$T/down/stopped-caddy.service"; run
 chk '[[ ! -e $T/mem/cert ]]' "Caddy стоит: о сертификатах не гадаем"
+mv "$T/app.cert" "$T/certs/app.echo-ai.tech"
 cert app.echo-ai.tech 60; cert api.echo-ai.tech 60
 chk 'diff <(sed -nE "s/^([a-z.-]*echo-ai\.tech) \{\$/\1/p" "$here/Caddyfile" | sort) <(sed -n "s/^CERT_DOMAINS=\"\(.*\)\"\$/\1/p" "$here/echo-watch" | tr " " "\n" | sort)' "проверяются все наши адреса из Caddyfile"
 
@@ -233,7 +339,7 @@ rm "$T/channel.env"
 echo "== только известная команда"
 rc=0; bash "$T/echo-watch" nonsense > "$T/out" 2>&1 || rc=$?
 chk '[[ $rc == 2 ]]' "неизвестная команда отвергнута"
-chk '[[ ! -e $T/unexpected ]]' "сторож только читает состояние служб"
+chk '[[ ! -e $T/unexpected ]]' "кроме перезапуска echo-api сторож только читает состояние служб"
 
 (( fails == 0 )) || { echo "test-echo-watch: провалов $fails"; exit 1; }
 echo "test-echo-watch: все проверки прошли"

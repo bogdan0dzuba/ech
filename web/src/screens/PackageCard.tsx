@@ -8,8 +8,8 @@ import { awaitsText, carryText, countText, MONTH_STATE_TEXT, PACKAGE_REASON_TEXT
 /** Месяцы пакета таблицей: оплачено, перенесено, подготовлено, согласовано, вышло. Общая для кабинета и админки. */
 export function PackageMonths({ view }: { view: PackageView }) {
   return (
-    <div className="table-wrap">
-      <table className="t" aria-label="Пакет по месяцам">
+    <div className="table-wrap cards-sm">
+      <table className="t t-cards dense" aria-label="Пакет по месяцам">
         <thead>
           <tr>
             <th>Месяц</th>
@@ -24,18 +24,17 @@ export function PackageMonths({ view }: { view: PackageView }) {
         <tbody>
           {view.months.map((m) => (
             <tr key={m.n}>
-              <td>{m.n}</td>
-              <td>
+              <td className="card-title">Месяц {m.n}</td>
+              <td data-label="Период">
                 {fmtDate(m.from)} – {fmtDate(m.to)}
               </td>
-              <td>
-                {countText(m.due)}
-                {m.state === "future" && <span className="small muted"> ({m.paid} оплачено, перенос пока неизвестен)</span>}
+              <td data-label="К выпуску">
+                {m.state === "future" && m.due === null ? `${m.paid} по тарифу` : countText(m.due)}
               </td>
-              <td>{countText(m.prepared)}</td>
-              <td>{countText(m.approved)}</td>
-              <td>{countText(m.published)}</td>
-              <td>
+              <td data-label="Подготовлено">{countText(m.prepared)}</td>
+              <td data-label="Согласовано">{countText(m.approved)}</td>
+              <td data-label="Вышло">{countText(m.published)}</td>
+              <td data-label="Состояние">
                 {MONTH_STATE_TEXT[m.state]}
                 {carryText(m) && <span className="small muted"> · {carryText(m)}</span>}
               </td>

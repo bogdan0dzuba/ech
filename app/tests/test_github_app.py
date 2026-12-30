@@ -488,7 +488,7 @@ def test_publisher_gets_write_token_and_removed_app_needs_action(web, db, fake):
     owner_with_site(web)
     back(callback(web, start(web)))
     cid = db.scalar(select(Client.id))
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     loaded = repo_access.load(db, cid)
     assert loaded.token.startswith("ghs_") and fake.token_requests[-1][1]["permissions"] == app_gh.WRITE
     app_gh.get_gateway().forget(INSTALL)
@@ -505,7 +505,7 @@ def test_publisher_refusal_forgets_installation_token(web, db, fake):
     owner_with_site(web)
     back(callback(web, start(web)))
     cid = db.scalar(select(Client.id))
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     channel = LiveSource(marker_secret=b"m" * 32, github_transport=fake.transport()).get(db, cid, "site")
     used = app_gh.get_gateway().installation_token(INSTALL, REPO_ID, write=True)
     channel._on_access("forbidden")  # адаптер получил 403 этим ключом
@@ -537,7 +537,7 @@ def test_switching_from_token_to_app_keeps_auto_merge_choice_and_format(web, db,
                            "consent_version": repo_access.CONSENT_VERSION}, headers=H)
     assert r.status_code == 200, r.text
     cid = db.scalar(select(Client.id))
-    repo_access.set_format(db, cid, FORMAT, None)
+    repo_access.set_format(db, cid, FORMAT, None, html_checked=True)
     assert repo_access.auto_merge_on(row(db))
     if not was_on:
         repo_access.set_auto_merge(db, cid, None, False)

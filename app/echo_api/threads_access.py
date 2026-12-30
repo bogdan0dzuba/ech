@@ -104,6 +104,34 @@ def _release_stale(db: Session, client_id, profile_id: str) -> None:
         crosspost.revoke(db, other.client_id, CHANNEL, user_id=None, now=now(), role="system")
 
 
+def _verdict(api: ThreadsApi, client_id, uid: str | None, blob: bytes) -> tuple[str | None, str | None]:
+    """Действует ли токен: (причина или None, имя профиля). "network": понятного ответа нет."""
+    try:
+        profile = api.profile(crypto.decrypt(blob, client_id, PROVIDER, _field(uid)))
+    except crypto.KeyUnavailable:
+        raise
+    except crypto.CryptoError:
+        return "token_invalid", None
+    except ThreadsError as e:
+        return "token_invalid" if e.code == "dead" else "network", None
+    return (None, profile.username) if profile.user_id == uid else ("token_invalid", None)
+
+
+def _check_holder(db: Session, api: ThreadsApi, client_id, uid: str) -> None:
+    """Профиль числится за другим клиентом. Его доступ могли отозвать, а мы узнали бы об этом только через сутки:
+    проверяем, прежде чем отказать тому, кто вошел в профиль. Сбой сети ничего не меняет. Вызывать без блокировок."""
+    holder = db.scalar(select(ThreadsChannelAccess).where(
+        ThreadsChannelAccess.user_id == uid, ThreadsChannelAccess.client_id != client_id,
+        ThreadsChannelAccess.status == "active"))
+    if holder is None:
+        return
+    holder_id, blob = holder.client_id, cast(bytes, holder.token_enc)
+    db.commit()  # запрос идет без открытой транзакции
+    problem, _name = _verdict(api, holder_id, uid, blob)
+    if problem is not None:
+        mark_problem(db, holder_id, blob, problem)
+
+
 def connect(db: Session, api: ThreadsApi, app: threads_app.App, client_id, user_id, code: str,
             redirect_uri: str, consent_version: str) -> ThreadsChannelAccess:
     """Код согласия Threads: токен, профиль, разрешение на анонсы. Отказ ничего не меняет.
@@ -116,6 +144,7 @@ def connect(db: Session, api: ThreadsApi, app: threads_app.App, client_id, user_
     except ThreadsError as e:
         raise ConnectError("network" if e.code == "network" else "refused") from None
     uid = profile.user_id
+    _check_holder(db, api, client_id, uid)
     holders = db.scalars(select(ThreadsChannelAccess.client_id).where(ThreadsChannelAccess.user_id == uid)).all()
     crosspost.lock_change(db, [client_id, *holders], user_id)
     _still_owner(db, client_id, user_id)
@@ -171,25 +200,15 @@ def verify(db: Session, api: ThreadsApi, row: ThreadsChannelAccess) -> str | Non
     """Спросить Threads, действует ли сохраненный токен, и записать итог. Возвращает причину или None; "network":
     понятного ответа нет, статус прежний."""
     used, blob, uid, client_id = row.id, cast(bytes, row.token_enc), row.user_id, row.client_id
+    before = row.username
     db.commit()  # запрос идет без открытой транзакции
-    name, problem = row.username, None
-    try:
-        profile = api.profile(crypto.decrypt(blob, client_id, PROVIDER, _field(uid)))
-        if profile.user_id != uid:
-            problem = "token_invalid"
-        else:
-            name = profile.username
-    except crypto.KeyUnavailable:
-        raise
-    except crypto.CryptoError:
-        problem = "token_invalid"
-    except ThreadsError as e:
-        problem = "token_invalid" if e.code == "dead" else "network"
+    problem, name = _verdict(api, client_id, uid, blob)
     if problem == "token_invalid":
         mark_problem(db, client_id, blob, problem)
     # пока шла проверка, доступ могли заменить или отключить: тогда итог не о нем
     same = (ThreadsChannelAccess.id == used, ThreadsChannelAccess.token_enc == blob)
-    db.execute(update(ThreadsChannelAccess).where(*same).values(checked_at=now(), updated_at=now(), username=name))
+    db.execute(update(ThreadsChannelAccess).where(*same).values(checked_at=now(), updated_at=now(),
+                                                                username=name or before))
     if problem is None:  # право публикации этим запросом не видно: отказ по нему снимает только новое подключение
         db.execute(update(ThreadsChannelAccess).where(*same, ThreadsChannelAccess.reason == "token_invalid")
                    .values(status="active", reason=None))

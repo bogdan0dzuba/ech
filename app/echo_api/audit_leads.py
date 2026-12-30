@@ -19,7 +19,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api import access, crypto, hidden_projects, lead_mail
+from echo_api import access, audit_source, crypto, hidden_projects, lead_mail
 from echo_api.config import Settings
 from echo_api.domain_names import shown_host
 from echo_api.email_auth import normalize_email
@@ -69,7 +69,8 @@ def purge_expired(db: Session, days: int = RETENTION_DAYS) -> int:
     done = db.execute(
         update(AuditReport)
         .where(AuditReport.lead_at.is_not(None), AuditReport.lead_at < cutoff)
-        .values(contact_kind=None, contact_enc=None, consent_version=None, lead_at=None, lead_status=None)
+        .values(contact_kind=None, contact_enc=None, consent_version=None, lead_at=None, lead_status=None,
+                page=None, is_test=False)
     ).rowcount
     if done:
         _log(db, None, "audit_lead.expire", "", count=done, retention_days=int(days))
@@ -144,6 +145,8 @@ def lead_view(row: AuditReport, mail: AuditMail | None = None) -> dict:
         "checked_at": row.checked_at.isoformat() if row.checked_at else None,
         "claimed": row.client_id is not None,
         "mail": lead_mail.view(mail) if readable else None,
+        "page": audit_source.name(row.page) if audit_source.kept(row.consent_version) else None,
+        "test": row.is_test,
     }
 
 
@@ -296,7 +299,8 @@ def _erase_row(db: Session, row: AuditReport) -> str:
     if row.client_id is None:
         db.execute(delete(AuditReport).where(AuditReport.id == row.id))
         return "deleted"
-    row.contact_kind = row.contact_enc = row.consent_version = row.lead_at = row.lead_status = None
+    row.contact_kind = row.contact_enc = row.consent_version = row.lead_at = row.lead_status = row.page = None
+    row.is_test = False
     return "wiped"
 
 

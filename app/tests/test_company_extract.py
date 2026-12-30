@@ -1100,3 +1100,13 @@ def test_price_under_article_like_heading_is_kept():
 def test_service_named_by_the_site_in_ld_is_kept():
     res = _services_page('<script type="application/ld+json">{"@type": "Service", "name": "Советы стилиста"}</script>')
     assert "Советы стилиста" in [f["value"] for f in res["facts"] if f["field"] == "services"]
+
+
+def test_line_break_divides_words():
+    """«Кухни<br>на заказ» частый заголовок: без пробела услуга называлась бы «Кухнина заказ»."""
+    page = _page("/", "<nav><a href='/k/'>Кухни<br>угловые</a> <a href='/s/'><span>Шкафы</span><span>купе</span></a>"
+                      "</nav><h1>Кухни<br>на заказ</h1><p>Есть рассрочка.<br/>Но не всем<br>, а своим.</p>")
+    assert [h["text"] for h in page["headings"]] == ["Кухни на заказ"]
+    assert [b["text"] for b in page["blocks"]] == ["Есть рассрочка. Но не всем, а своим."]
+    assert [n["text"] for n in page["nav"]] == ["Кухни угловые", "Шкафы купе"]
+    assert [b["text"] for b in _page("/", "<pre>Монтаж<br>Замер</pre>")["blocks"]] == ["Монтаж", "Замер"]

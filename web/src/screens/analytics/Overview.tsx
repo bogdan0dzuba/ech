@@ -4,18 +4,20 @@ import "../../styles/analytics.css";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, ContributionTop, DateRange, MetricPeriods, TrafficSources } from "../../api/types";
-import { useSiteOff } from "../../auth/session";
+import { useSessionOptional, useSiteOff } from "../../auth/session";
+import { isSeat } from "../../roles";
 import { deltaView } from "../../change";
 import { errorText } from "../../errors";
 import { DayChart } from "../../ui/DayChart";
 import { Hint, Section } from "../../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../../ui/KpiTile";
-import { ErrorState, fmtDate, LoadingBlock, sentence, useAsync, type Async } from "../../ui/kit";
+import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync, type Async } from "../../ui/kit";
 import { SortTable, type SortColumn } from "../../ui/SortTable";
 import { fmtValue, NO_DATA, WHY_BELOW, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analyticsModel";
 import { useSetupWhy, useStopWhy } from "../setupWhy";
 import { needsConnectLink } from "../siteHealthModel";
 import { FreshNow } from "../FreshNow";
+import { SearchSplitNow } from "../SearchSplitLines";
 import { ConnectLink, useSeatText } from "../ConnectLink";
 import { WhatChanged } from "../WhatChanged";
 import {
@@ -56,6 +58,22 @@ export function Overview({ period, range, system, scope, google, support, noGoog
   const sources = <SourcesMini period={period} range={r ?? null} system={system} scope={scope} openTab={openTab} />;
   const markers = marks.status === "ready" ? marks.data : null;
   const off = useSiteOff();
+  const session = useSessionOptional();
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const seat = me !== null && isSeat(me);
+  const own = useSeatText();
+  // Ни один источник не отдает ни чисел, ни дней ряда, а причина у всех одна: говорим ее один раз сверху, а не в каждом
+  // блоке. Так у кабинета, который ведет сотрудник, и пока не указан сам сайт. Разные причины показываем по отдельности.
+  const asked = [search, goals, ...(google.gsc ? [gsearch] : []), ...(google.ga4 ? [gtraffic] : [])];
+  const closed = asked.flatMap((st) => (st.status === "ready" && st.data && st.data.status !== "ok" && !st.data.days?.some((d) => d.state === "ok") && !["history_short", "incomplete_period"].includes(st.data.reason ?? "") ? [st.data] : []));
+  const said = [...new Set(closed.map((p) => periodNotes(p).blocked))];
+  if (scope === "site" && !off && closed.length === asked.length && said.length === 1 && said[0] && (seat || closed.every((p) => p.reason === "site_missing"))) {
+    return (
+      <EmptyState title="Чисел пока нет" action={<ConnectLink className="btn sm" />}>
+        {sentence(own(said[0]))}
+      </EmptyState>
+    );
+  }
   return (
     <div className="stack-lg">
       {scope === "site" ? (
@@ -69,6 +87,7 @@ export function Overview({ period, range, system, scope, google, support, noGoog
       ) : (
         <WhatChanged period={period} range={range} system={noGoogle ? "yandex" : system} />
       )}
+      {scope === "site" && <SearchSplitNow system={system} />}
       {scope === "site" && !off && (
         <Section title="Сейчас на сайте">
           <FreshNow system={system} google={google} />
@@ -246,14 +265,14 @@ function BaselineBlock({ defs, states }: { defs: TileDef[]; states: Record<SiteS
     <Section
       title="С момента подключения"
       label="Сравнение с исходным срезом"
-      aside={<Hint>Исходный срез сделан до начала работы. Числа периода приведены к среднему месяцу (30 дней), как срез. Без контрольной группы: изменение не доказывает, что причина в нашей работе.</Hint>}
+      aside={<Hint>Числа сняты и сохранены до нашей первой статьи на сайте. Нынешние приведены к такому же среднему месяцу (30 дней).</Hint>}
     >
       <div className="an-base-pair">
       {groups.map(({ s, b, rows }) =>
         rows.length ? (
           <div key={s} className="stack" style={{ gap: 4 }} data-baseline={s}>
             <p className="small muted">
-              {SOURCE_TITLE[s]}: в среднем за месяц{b!.from && b!.to ? `, срез ${periodRange({ from: b!.from, to: b!.to }, fmtDate)}` : ""}, без контрольного сравнения
+              {SOURCE_TITLE[s]}: в среднем за месяц{b!.from && b!.to ? `, сравниваем с ${periodRange({ from: b!.from, to: b!.to }, fmtDate)}, до нашей первой статьи на сайте` : ", сравниваем со временем до нашей первой статьи на сайте"}
             </p>
             <ul className="an-base">
               {rows.map((r) => {
@@ -281,6 +300,8 @@ function BaselineBlock({ defs, states }: { defs: TileDef[]; states: Record<SiteS
         ),
       )}
       </div>
+      {/* оговорка видна без «?»: изменение рядом с «до нашей первой статьи» не должно читаться как наш результат (решение 134) */}
+      <p className="small muted">Это наблюдение: изменение могло случиться и по другим причинам.</p>
     </Section>
   );
 }

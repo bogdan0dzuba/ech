@@ -160,6 +160,13 @@ def test_second_layer_failure_gives_nothing(outside, db, monkeypatch):
     assert pe.NAME not in item_of(out)["files"] and out["counts"]["phrases_error"] == 1
 
 
+def test_too_long_brief_costs_only_the_phrases(outside, db, monkeypatch):
+    monkeypatch.setattr(pe.qe.query_mask, "SECONDS", -1)
+    out = run(db)
+    assert {"brief-public.md", "site-pages.tsv"} <= set(item_of(out)["files"]) and pe.NAME not in item_of(out)["files"]
+    assert out["counts"]["phrases_error"] == 1
+
+
 def test_pause_and_refresh(outside, db):
     have = manifest_of(item_of(run(db)))
     put(db, outside, host=SHOP, rows=rows(*COMMON, "замер"))

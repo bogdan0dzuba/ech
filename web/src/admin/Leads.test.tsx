@@ -27,6 +27,8 @@ const lead = (id: string, over: Partial<AuditLead> = {}): AuditLead => ({
   checked_at: "2026-12-10T09:15:00Z",
   claimed: false,
   mail: null,
+  page: null,
+  test: false,
   ...over,
 });
 const counts = { new: 1, in_work: 0, done: 0, total: 1 };

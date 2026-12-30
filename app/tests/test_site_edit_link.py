@@ -33,7 +33,7 @@ class LinkSite(OldSite):
 
     def __init__(self):
         super().__init__()
-        self.pages = [{"link": TARGET, "slug": "dostavka", "title": {"rendered": "Доставка &#8212; сборка кухни"}}]
+        self.pages = [{"id": 501, "link": TARGET, "slug": "dostavka", "title": {"rendered": "Доставка &#8212; сборка кухни"}}]
         self.link_code = None   # ответ маршрута ссылки вместо обычного
         self.builder = False
         self.before_link = None  # что сделать на сайте прямо перед записью ссылки
@@ -47,11 +47,11 @@ class LinkSite(OldSite):
 
     def __call__(self, request):
         path, q = request.url.path, dict(request.url.params)
-        if q.get("_fields") == "link,title,content.protected":
+        if q.get("_fields") == "id,link,title,content.protected":
             self.requests.append(request)
             rows = self.pages if path.endswith("/pages") else [
-                {"link": p["link"], "slug": p["slug"], "title": {"rendered": p["title"]["raw"]}} for p in self.posts if p["status"] == "publish"]
-            return httpx.Response(200, json=[{k: r[k] for k in ("link", "title", "content") if k in r} for r in rows if r["slug"] == q["slug"]])
+                {"id": p["id"], "link": p["link"], "slug": p["slug"], "title": {"rendered": p["title"]["raw"]}} for p in self.posts if p["status"] == "publish"]
+            return httpx.Response(200, json=[{k: r[k] for k in ("id", "link", "title", "content") if k in r} for r in rows if r["slug"] == q["slug"]])
         if "/echo-ai-connect/v1/link/" not in path:
             return super().__call__(request)
         self.requests.append(request)
@@ -143,7 +143,7 @@ def test_rejected_place_is_not_offered_again(w):
         w.act(se.reject, edit)
     assert [s for s, _, _ in seen] == ["wrap", "wrap", "html", "html"] and len(set(seen)) == 4
     assert refused(offer, w) == "no_more_places" and raw(w) == TEXT
-    w.fake.pages.append({"link": SITE + "/kuhni/", "slug": "kuhni", "title": {"rendered": "Сборка кухни"}})
+    w.fake.pages.append({"id": 502, "link": SITE + "/kuhni/", "slug": "kuhni", "title": {"rendered": "Сборка кухни"}})
     assert offer(w, SITE + "/kuhni/").status == "proposed"  # отказ относился к другой ссылке
 
 
@@ -367,12 +367,13 @@ def test_foreign_answer_is_not_taken_for_the_plugin(w, answer):
     assert (edit.status, edit.error) == (("failed", "write_network") if answer is None else ("unknown", "reply_error"))
 
 
-@pytest.mark.parametrize("answer", [{}, [1], [{"link": 1, "title": {"rendered": "x"}}], [{"link": TARGET, "title": "x"}], None])
+@pytest.mark.parametrize("answer", [{}, [1], [{"id": 1, "link": 1, "title": {"rendered": "x"}}], [{"id": 1, "link": TARGET, "title": "x"}],
+                                    [{"id": True, "link": TARGET, "title": {"rendered": "x"}}], None])
 def test_foreign_list_of_pages_is_refused(w, answer):
     real = LinkSite.__call__
 
     def reply(self, r):
-        if r.url.params.get("_fields") != "link,title,content.protected":
+        if r.url.params.get("_fields") != "id,link,title,content.protected":
             return real(self, r)
         if answer is None:
             raise httpx.ConnectError("boom")

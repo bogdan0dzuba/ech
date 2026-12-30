@@ -24,6 +24,7 @@
 заставляет phrases_export собрать списки всех клиентов заново.
 """
 import re
+import time
 from collections.abc import Iterable
 from functools import lru_cache
 from typing import NamedTuple
@@ -144,7 +145,7 @@ _FROM_PLACE = re.compile(r"[а-я]+(?:ск|цк)(?:ий|ой)")  # «зелен�
 _ACTION = re.compile(r"[а-я]{3,}(?:ние|тие|ция|сия|ство|вка|аж)")  # «тонировка», «остекление»: не марка и не фамилия
 _WORD = re.compile(r"[^\W\d_]+")
 _QUOTED = re.compile(r"[«\"“„‘'`]([^«»\"“”„‘’'`\n]{1,100})[»\"”“’'`]")
-_ITEM = re.compile(r"[^\w\n«\"“„]*(?:\d{1,2}[.)])?[^\w\n«\"“„]*")  # от начала строки до слова только маркер списка
+_ITEM = re.compile(r"[^\w\n«\"“„]*+(?:\d{1,2}[.)])?[^\w\n«\"“„]*+")  # от начала строки до слова только маркер списка
 # слово короче четырех букв с точкой и эти пять это сокращения, фразу они не кончают
 _SENTENCE = re.compile(r"(?:(?!проф|просп|респ|корп|акад)\b[а-яё]{4,}[)»\"”]?[.!?]|;)\s*$", re.IGNORECASE)
 # после слова номер дома: «победы, 5», «победы, дом №5», «победы 5 вход со двора», но не «охрана труда, 40 часов»
@@ -168,9 +169,27 @@ class Word(NamedTuple):
     adjective: bool
 
 
+LONGEST = 40  # букв: обычных слов длиннее нет
+NAME_WORDS = 10  # слов в названии: длиннее это обычный текст прописными, а не марка
+SECONDS = 20  # времени процессора на правила одного клиента и столько же на его фразы: обычно меньше секунды
+NAME_CUT = 100  # знаков по обе стороны разреза: слово с разреза длиннее не бывает
+
+
+class _Dictionary(pymorphy3.MorphAnalyzer):
+    """Словарь, который помнит разборы: остаток слова после приставки он иначе разбирал бы заново. Слово длиннее LONGEST
+    разбирает по его концу: там окончание."""
+
+    def __init__(self):
+        super().__init__()
+        self._seen = lru_cache(maxsize=5000)(super().parse)
+
+    def parse(self, word: str) -> list:
+        return self._seen(word[-LONGEST:])
+
+
 @lru_cache(maxsize=1)
-def _morph() -> pymorphy3.MorphAnalyzer:
-    return pymorphy3.MorphAnalyzer()  # словарь около 25 МБ в памяти: грузится при первой маске, а не при старте службы
+def _morph() -> _Dictionary:
+    return _Dictionary()  # около 25 МБ в памяти: грузится при первой маске, а не при старте службы
 
 
 @lru_cache(maxsize=20000)
@@ -286,7 +305,7 @@ def _linked(word: str) -> tuple[str, ...]:
 
 def _cuts(name: str) -> set[tuple[str, str]]:
     """Слитное название, разрезанное в каждом месте: звуки на стыке слов не сливаются («remont|studia», «чай|узи»)."""
-    return {(skeleton(name[:i]), skeleton(name[i:])) for i in range(2, len(name) - 1)}
+    return {(skeleton(name[max(0, i - NAME_CUT):i]), skeleton(name[i:i + NAME_CUT])) for i in range(2, len(name) - 1)}
 
 
 @lru_cache(maxsize=20000)
@@ -350,10 +369,24 @@ def _nouns(word: str) -> frozenset:
     return frozenset(f for f in _forms(word, "ADJF") if f[0] != "acc" or not word.endswith("ого"))
 
 
+class TooLong(Exception):
+    """Анкета разбирается дольше SECONDS: фраз у этого клиента нет, остальные не ждут."""
+
+
+def _until() -> float:
+    return time.thread_time() + SECONDS
+
+
+def _check(until: float) -> None:
+    if time.thread_time() > until:
+        raise TooLong
+
+
 class Mask:
     """Правила одного клиента. brief: поля одобренной анкеты; identity: название, slug, домены и контакт клиента."""
 
     def __init__(self, brief: dict, identity: Iterable[str]):
+        self.until = _until()
         self.lemmas: set[str] = set()  # слова услуг
         self.denied: set[str] = set()  # слова названий
         self.names: set[str] = set()  # названия целиком, слитной записью
@@ -373,6 +406,7 @@ class Mask:
     def _name(self, value: str) -> None:
         words = [w for w in _words(value) if w not in _LEGAL]
         for name in readings("".join(words)):
+            _check(self.until)
             self.names.add(skeleton(name))
             self.cuts |= _cuts(name)
         if words:
@@ -397,7 +431,7 @@ class Mask:
         street = 0  # сколько следующих слов еще могут быть адресом
         for i, (word, at, end) in enumerate(found):
             lower, seen, gap = word == word.lower(), look(low[i]), gaps[i]
-            run = [] if lower else [*(run if gap == " " else []), word]
+            run = [] if lower else [*(run[1 - NAME_WORDS:] if gap == " " else []), word]
             if len(run) > 1:
                 self._name(" ".join(run))
             sentence = _SENTENCE.search(text[max(0, at - 20):at]) is not None
@@ -533,9 +567,11 @@ class Mask:
 def select(mask: Mask, rows: Iterable[dict]) -> list[str]:
     """Общие фразы из снимка Вебмастера по алфавиту. Тема, по которой сайт хоть одной словоформой уже на первой
     странице, не берется: новая статья спорила бы со своей страницей (как wordstat_keys.py site). Меньше MIN_PHRASES
-    фраз: пусто. Строка не разобралась или проверка сломалась: эта фраза не уходит."""
+    фраз: пусто. Строка не разобралась или проверка сломалась: эта фраза не уходит. Дольше SECONDS: TooLong."""
     groups: dict[str, dict] = {}
+    until = _until()
     for row in rows:
+        _check(until)
         try:
             phrase, shows, position = row["query"], row["shows"], row.get("position")
             group = groups.setdefault(st.topic_key(phrase), {"first": False, "best": None})

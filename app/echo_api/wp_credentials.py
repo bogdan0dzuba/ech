@@ -96,6 +96,7 @@ class CheckResult:
     """Итог проверки доступа на сайте. problem None: доступ годится."""
     problem: str | None
     can_reconcile: bool = False
+    can_retire: bool = False
     app_password_uuid: str | None = None
     sections: list | None = None  # разделы сайта (wp_sections.parse); None: не прочитали, доступ все равно годится
 
@@ -178,7 +179,8 @@ class Checker:
             if kind == "not_app_password":
                 return CheckResult("not_app_password")
             sections = adapter.sections(deadline=deadline)
-        return CheckResult(None, can_reconcile=report.can_reconcile, app_password_uuid=uuid, sections=sections)
+        return CheckResult(None, can_reconcile=report.can_reconcile, can_retire=report.can_retire,
+                           app_password_uuid=uuid, sections=sections)
 
     def find_authorize(self, client_id, site_url: str, plugin: bool = False) -> tuple[str | None, str | None]:
         """Адрес страницы «Разрешить» на сайте клиента без пароля: (адрес или None, problem). Busy, если места нет.
@@ -396,7 +398,7 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     row.site_url, row.username = site_url, username
     row.app_password_enc = _encrypt(client_id, site_url, username, password)
     row.app_password_uuid = result.app_password_uuid
-    row.can_reconcile = result.can_reconcile
+    row.can_reconcile, row.can_retire = result.can_reconcile, result.can_retire
     row.status, row.reason = "active", None
     row.created_by = user_id
     row.created_at = row.updated_at = row.checked_at = now()
@@ -523,7 +525,7 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
     db.refresh(row, with_for_update=True)  # пока шла проверка, настройка могла снять доступ (`mark_lost`)
     values: dict[str, Any] = {"checked_at": now(), "updated_at": now()}
     if result.problem is None:
-        values.update(status="active", reason=None, can_reconcile=result.can_reconcile,
+        values.update(status="active", reason=None, can_reconcile=result.can_reconcile, can_retire=result.can_retire,
                       **_section_values(row, result.sections, fresh=False))
         if result.app_password_uuid:
             values["app_password_uuid"] = result.app_password_uuid
@@ -623,7 +625,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client", expected: st
     uuid = row.app_password_uuid
     db.execute(update(WpCredential).where(WpCredential.id == row.id).values(
         status="revoked", reason=reason, site_url=None, username=None, app_password_enc=None,
-        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now(), **NO_SECTION,
+        app_password_uuid=None, can_reconcile=False, can_retire=False, revoked_at=now(), updated_at=now(), **NO_SECTION,
         **attempts.changed(WpCredential)))
     _audit(db, client_id, user_id, "wordpress.disconnect", reason=reason)
     site_edit.on_access_changed(db, client_id, user_id, "access_changed")
@@ -644,7 +646,7 @@ def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
         return False
     db.execute(update(WpCredential).where(WpCredential.id == row.id).values(
         status="revoked", reason="site_changed", site_url=None, username=None, app_password_enc=None,
-        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now(), **NO_SECTION,
+        app_password_uuid=None, can_reconcile=False, can_retire=False, revoked_at=now(), updated_at=now(), **NO_SECTION,
         **attempts.changed(WpCredential)))
     _audit(db, client_id, user_id, "wordpress.disconnect", reason="site_changed")
     return True
@@ -680,6 +682,7 @@ def view(row: WpCredential | None) -> dict:
     """Форма как WordPressAccess в web/src/api/types.ts. Пароля и его шифртекста нет."""
     if row is None or (row.status == "revoked" and row.revoked_at is None):
         return {"status": "not_connected", "site_url": None, "username": None, "can_reconcile": False,
+                "can_retire": False,
                 "app_password_confirmed": False, "reason": None, "checked_at": None, "updated_at": None,
                 "section": {"source": None, "id": None, "name": None}, "sections": None}
     return {
@@ -688,6 +691,7 @@ def view(row: WpCredential | None) -> dict:
         "site_url": row.site_url,
         "username": row.username,
         "can_reconcile": bool(row.can_reconcile) and row.status != "revoked",
+        "can_retire": bool(row.can_retire) and row.status != "revoked",
         "app_password_confirmed": row.app_password_uuid is not None,
         "reason": row.reason,
         "checked_at": _iso(row.checked_at),

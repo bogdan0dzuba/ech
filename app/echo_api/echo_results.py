@@ -186,7 +186,8 @@ def _in_search(db: Session, client_id, site: Site | None, pages: list, hide_goog
 
 def _improved(db: Session, client_id, site: Site | None, span) -> dict:
     """Подтвержденные правки страниц сайта (безопасная правка WordPress, решение 109): по странице один раз.
-    Правка выключена или недоступна: причина, а не ноль. Откаченная правка улучшением не считается."""
+    Правка выключена или недоступна: причина, а не ноль. Откаченная правка и ушедшая статья (site_retire) улучшением
+    не считаются."""
     body = {"status": "no_data", "reason": None, "period": None, "total": None}
     if site is None:
         body["reason"] = "site_missing"
@@ -194,7 +195,7 @@ def _improved(db: Session, client_id, site: Site | None, span) -> dict:
     page = func.coalesce(cast(SiteEdit.publication_id, String), SiteEdit.post_url)  # у старой записи публикации нет
     edits = db.execute(select(page, SiteEdit.verified_at)
                        .where(SiteEdit.client_id == client_id, SiteEdit.status == "verified",
-                              SiteEdit.verified_at.is_not(None))).all()
+                              SiteEdit.verified_at.is_not(None), SiteEdit.retire.is_(None))).all()
     setting = db.scalar(select(SiteEditSetting.enabled).where(SiteEditSetting.client_id == client_id,
                                                               SiteEditSetting.site_id == site.id))
     if not edits and not setting:
@@ -215,9 +216,9 @@ def _yandex_clicks(db: Session, client_id, site: Site | None, pages: list, span)
             "days_total": None, "from": None, "to": None,
             "source": article_results.ORIGIN[article_results.SOURCE_YANDEX]}
     gate = _yandex_gate(site, conns.get(db, client_id))
-    if gate is None and not article_results.yandex_enabled():
+    if gate is None and not (article_results.yandex_enabled() and article_results.search_was_read(db, client_id)):
         gate = "not_collected"
-    limit = article_results.final_days()
+    limit = article_results.final_days(db)
     if gate is None and limit is None:
         gate = "threshold_unset"
     if gate is None and not pages:

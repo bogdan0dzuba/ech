@@ -30,7 +30,7 @@ from typing import NamedTuple, Optional
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -54,6 +54,7 @@ WHY = {
     "days_missing": "не хватает данных за дни недели",
     "days_without_numbers": "в некоторых днях нет чисел",
     "no_numbers": "чисел нет",
+    "leads_partial": "посчитаны не за все дни недели",
     "not_connected": "источник не подключен",
     "needs_action": "источник требует действия в кабинете",
     "host_not_selected": "сайт не выбран в кабинете",
@@ -102,6 +103,8 @@ def _why(source: dict) -> str:
     """Слова о том, почему числа нет; «неполно» у источника, который собран не целиком."""
     reason = source.get("reason")
     words = WHY.get(reason) or WHY.get(source.get("status") or "")
+    if reason == "leads_partial":  # визиты той же Метрики полные, слово «неполно» о них было бы неверным
+        return " (%s)" % words
     partial = source.get("status") == "partial" or reason in ("days_missing", "days_without_numbers")
     said = (["неполно"] if partial else []) + ([words] if words else [])
     return " (%s)" % ": ".join(said) if said else ""
@@ -471,3 +474,15 @@ def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime,
         if made is not None:
             counts["queue_skipped" if text is None else "queued"] += 1
     return counts
+
+
+def refresh(db: Session, client_id, week: date, parts: dict, data_as_of: Optional[date] = None) -> int:
+    """Пересборка недели: текст, который еще ждет отправки, заменяется новым; сказать стало нечего: не отправляется.
+    Отправленные и отправляемые строки не трогаются, новых нет. Возвращает число обновленных строк."""
+    text, table = render(parts, week, data_as_of), table_of(parts, week, data_as_of)
+    values = ({"status": "skipped", "error": "no_numbers"} if text is None else
+              {"text": text, "rich": table, "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
+    return len(db.execute(update(NotifyReportMessage).where(
+        NotifyReportMessage.client_id == client_id, NotifyReportMessage.period == "week",
+        NotifyReportMessage.week_start == week, NotifyReportMessage.status == "pending").values(**values)
+        .returning(NotifyReportMessage.id)).all())

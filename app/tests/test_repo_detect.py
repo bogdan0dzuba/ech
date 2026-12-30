@@ -3,6 +3,7 @@
 Поддельный GitHub (httpx.MockTransport) и поддельная живая проверка. Имен репозиториев клиентов здесь нет (решение 83).
 """
 import json
+import time
 
 import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
@@ -10,7 +11,7 @@ from test_admin_ai_keys import admin  # noqa: F401 - фикстура
 
 from echo_api.publishing import live_page, repo_detect
 from echo_api.publishing.github_repo import GitHubClient
-from echo_api.publishing.repo_detect import DetectError, push_workflows, suggest
+from echo_api.publishing.repo_detect import DetectError, _filter_hit, push_workflows, suggest
 from echo_api.publishing.repo_format import RepoFormat
 
 SITE = "https://acme.example"
@@ -67,7 +68,7 @@ def test_astro_blog_format_confirmed_by_live_page():
     assert s.format == {"generator": "astro", "dir": "src/content/blog", "file": "{slug}.md",
                         "url": SITE + "/blog/{slug}/",
                         "fields": {"title": "title", "description": "description", "date": "pubDate"},
-                        "date_format": "date", "static": {"draft": False}, "body": "html"}
+                        "date_format": "date", "static": {"draft": False}, "body": "markdown"}
     assert s.warnings == []
     assert s.evidence["url_confirmed"] is True and s.evidence["deploy_workflows"] == ["deploy.yml"]
     assert s.evidence["dir"] == "src/content/blog" and s.evidence["files"] == {"md": 3}
@@ -240,6 +241,10 @@ def test_push_workflows(text, default, ours):
     ("on:\n  push:\n    branches: ['**']\n    paths: [\n      'src/[a-z]*/**',\n      'astro.config.mjs'\n    ]\n",
      ["w.yml"], ["w.yml"]),
     ("on:\n  push:\n    branches: ['release/[0-9]*',\n      'echo/**']\n", [], ["w.yml"]),
+    # кавычка закрывается на следующей строке, скобка внутри кавычек с `\\"`
+    ("on:\n  push:\n    branches: ['a ]\n      b', main]\n", ["w.yml"], []),
+    ("on:\n  push:\n    branches: [\"a\\\\\", main,\n      'echo/**']\n", ["w.yml"], ["w.yml"]),
+    ("on:\n  push:\n    branches: [\"a\\\"]b\\\"\",\n      main]\n", ["w.yml"], []),
     # список в скобках на строке после ключа
     ("on:\n  push:\n    branches:\n      [main, 'echo/**']\n", ["w.yml"], ["w.yml"]),
     # Н1: push внутри фильтра другого события не событие; ключ в кавычках
@@ -281,6 +286,50 @@ def test_push_workflows_unparsed(text):
     assert unparsed == ["w.yml"]
 
 
+@pytest.mark.parametrize("pattern, value, fits", [
+    ("releases/*", "releases/10", True), ("releases/*", "releases/10/a", False),
+    ("releases/**", "releases/10/a", True), ("**.md", "docs/a.md", True),
+    ("v[0-9]+", "v112", True), ("v[0-9]+", "v", False),
+    ("*-b*", "a-c-b", True), ("***", "a/b", True), ("*/**", "a/b/c", True), ("*/**", "a", False),
+    ("a.c", "abc", False), ("[a-c]x", "bx", True), ("*+", "main", True),
+    ("*main", "main", True), ("*****main", "main", True),
+])
+def test_filter_patterns(pattern, value, fits):
+    assert _filter_hit([pattern], value) is fits
+
+
+@pytest.mark.parametrize("text", [
+    "on:\n  push:\n    branches:\n" + "      - '%s!'\n" % ("**e" * 60) * 1400,
+    "on:\n  push:\n    branches:\n" + "      - '%s'\n" % ("**?" * 60) * 100,
+    "on:\n  push:\n    branches:\n" + "      - '%s'\n" % ("**?" * 6600),
+    "on:\n  push:\n    branches: [\n" + "      '\n" * 30_000,
+    "on:\n  push:\n    branches: [" + '"\\' * 300 + "\n" + "      a\n" * 30_000,
+    "on:\n  push:\n    branches: [" + '"\\' * 100_000 + "\n",
+])
+def test_odd_workflow_does_not_hold_the_server(text):
+    began = time.process_time()
+    push_workflows({"%d.yml" % n: text for n in range(3)}, "b/%s" % ("azертy" * 40), "content/blog/x.md", [])
+    assert time.process_time() - began < 3
+
+
+def test_config_with_many_collections_does_not_hold_the_server():
+    names = ["d%d" % n for n in range(12_000)]
+    config = "\n".join('base: "%s"' % name for name in names)
+    began = time.process_time()
+    found = repo_detect.candidate_dirs(["%s/a.md" % name for name in names], repo_detect.glob_bases(config))
+    assert len(found) == len(names) and time.process_time() - began < 3
+
+
+def test_too_many_filters_go_to_the_admin():
+    """Не угадываем и не молчим: файл попадает в список неразобранных. Обычный большой файл разбираем."""
+    texts = {"many.yml": "on:\n  push:\n    paths:\n" + "".join("      - 'site/part-%d/**'\n" % n for n in range(1500)),
+             "flow.yml": "on:\n  push:\n    paths: [\n%s    ]\n" % ("      'content/**',\n" * 900),
+             "long.yml": "on:\n  push:\n    branches: [main]\njobs:\n" + "  a:\n    runs-on: x\n" * 9000}
+    unparsed = []
+    assert push_workflows(texts, "main", "content/x.md", unparsed) == (["flow.yml", "long.yml"], ["flow.yml"])
+    assert unparsed == ["many.yml"]
+
+
 @pytest.mark.parametrize("workflow", [
     b"on:\n  push:\n    branches: ['**']\n    paths: [\n      'src/[a-z]*/**',\n      'astro.config.mjs'\n    ]\n",
     b"on:\n  push:\n    branches:\n      [main, 'echo/**']\n",
@@ -305,6 +354,10 @@ def test_paths_filters_use_article_path():
     only = {"w.yml": "on:\n  push:\n    branches: [main]\n    paths: ['src/**']\n"}
     assert push_workflows(only, "main", "src/content/blog/echo-probe-slug.md") == (["w.yml"], [])
     assert push_workflows(only, "main", "data/blog/echo-probe-slug.md") == ([], [])
+
+
+def test_deeply_nested_package_json_is_not_astro():
+    assert repo_detect.is_astro("[" * 200_000) is False
 
 
 def test_soft_404_does_not_confirm_url():
@@ -743,9 +796,11 @@ def test_contract_html_body_without_astro_goes_to_team():
              "blog/alpha.md": post}
     s = run(contract_site(ASTRO_HTML, files=files), Live({SITE + "/blog/alpha/"}))
     assert s.format is not None and "contract_html_unverified" in s.warnings
-    files["package.json"] = PKG  # сайт на Astro: html его сборщик принимает как есть
+    assert s.format["body"] == "html"
+    files["package.json"] = PKG  # сайт на Astro: предлагаем markdown, остальное как в договоре
     s = run(contract_site(ASTRO_HTML, files=files), Live({SITE + "/blog/alpha/"}))
-    assert "contract_html_unverified" not in s.warnings and s.warnings == []
+    assert s.warnings == []
+    assert s.format == {**RepoFormat.parse(ASTRO_HTML, SITE).to_json(), "body": "markdown"}
 
 
 def test_contract_industry_field_missing_in_ordinary_articles_is_fine():
@@ -788,3 +843,37 @@ def test_bad_contract_gives_no_format_and_no_fallback(contract, code):
 
 def test_detect_source_marked():
     assert run(site()).evidence["source"] == "detect"
+
+
+def _put(who, cid, **body):
+    from helpers import ORIGIN
+    return who.put("/api/admin/clients/%s/repo-access/format" % cid, headers={"Origin": ORIGIN}, json=body)
+
+
+def test_new_html_body_needs_a_trial_file(admin, db, detector):  # noqa: F811
+    """Issue 896: тело html сайт может показать текстом с тегами; без пробного файла формат с ним не сохраняется."""
+    from sqlalchemy import select
+
+    from echo_api import repo_access
+    from echo_api.models import AuditLog
+    gh = site()
+    detector.update(gh=gh)
+    cid = _client(db, gh)
+    good = run(site()).format
+    html = {**good, "body": "html"}
+    silent = {k: v for k, v in good.items() if k != "body"}  # без поля тело тоже html
+    for fmt in (html, silent):
+        r = _put(admin, cid, format=fmt)
+        assert r.status_code == 422 and r.json() == {"error": "format", "code": "html_unchecked"}
+    assert _put(admin, cid, format=html, html_checked="yes").status_code == 422  # отметка только true или false
+    db.expire_all()
+    assert repo_access.state(db, cid) == "no_format" and repo_access.get(db, cid).format is None
+    ok = _put(admin, cid, format=html, html_checked=True)
+    assert ok.status_code == 200 and ok.json()["status"] == "active" and ok.json()["format"]["body"] == "html"
+    # уже подтвержденное тело html правится без новой отметки, а после перехода на markdown назад снова с отметкой
+    assert _put(admin, cid, format={**html, "static": {"draft": True}}).status_code == 200
+    assert _put(admin, cid, format=good, html_checked=True).status_code == 200
+    assert _put(admin, cid, format=html).json()["code"] == "html_unchecked"
+    log = select(AuditLog).where(AuditLog.client_id == cid, AuditLog.action == "repo.format")
+    marks = [a.detail["html_checked"] for a in db.scalars(log.order_by(AuditLog.created_at))]
+    assert marks == [True, False, False]

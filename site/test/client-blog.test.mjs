@@ -37,6 +37,10 @@ function run(rawCfg, items = articles, out = tmp(), today = TODAY) {
   return { cfg, posts, skipped, broken, res, out, site: join(out, 'sites', cfg.clientId) };
 }
 
+test('длинное название одним словом не уводит телефон в прокрутку вбок', () => {
+  assert.match(cssBase, /\.small \{ overflow-wrap: anywhere; \}|, \.small \{ overflow-wrap: anywhere; \}/);
+});
+
 test('страницы: список, статьи по slug, canonical на поддомен, один h1; в блог идет только выгрузка сервера', () => {
   const { site, posts } = run(cfgA);
   assert.deepEqual(posts.map((p) => p.slug), ['materialy-fasadov', 'kak-vybrat-kuhnyu']);
@@ -50,6 +54,7 @@ test('страницы: список, статьи по slug, canonical на п�
     assert.equal((h.match(/<h1[ >]/g) || []).length, 1);
     assert.match(h, /"@type":"BlogPosting"/);
     assert.match(h, /name="robots" content="index, follow/);
+    assert.match(h, /<h1>[^<]*<\/h1>\n<p class="small muted"><time [^>]*>[^<]*<\/time>[^\n]* · Кухни Тест<\/p>\n<div id=/, 'автор виден читателю: компания');
   }
   assert.ok(!existsSync(join(site, 'chernovik')) && !existsSync(join(site, 'budushchee')));
   assert.match(read(site, 'kak-vybrat-kuhnyu', 'index.html'), /<div class="tablewrap"><table>/);
@@ -464,6 +469,14 @@ test('Дзен: лента на поддомене клиента, картин�
   // блог закрыли от поиска: лента и картинки уходят с сайта, статьи остаются
   await runDzen({ ...cfgA, indexable: false }, [md(one), two], out);
   assert.ok(!existsSync(join(site, 'dzen.xml')) && !existsSync(join(site, one.slug, 'cover.png')));
+  assert.ok(existsSync(join(site, one.slug, 'index.html')));
+});
+
+test('Дзен: страница услуги это предложение, в ленту не идет, а в блоге стоит', async () => {
+  const [one, two] = articles;
+  const { site } = await runDzen(cfgA, [md(two), { ...md(one), service: true }]);
+  const xml = read(site, 'dzen.xml');
+  assert.ok(xml.includes(`/${two.slug}/`) && !xml.includes(`/${one.slug}/`));
   assert.ok(existsSync(join(site, one.slug, 'index.html')));
 });
 

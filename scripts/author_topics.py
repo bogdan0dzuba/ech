@@ -73,6 +73,7 @@ def topic_messages(brief: str, pages_tsv: str, have_titles: list, have_queries: 
 - asset начинается с источника ценности, слова в «» взяты из брифа дословно ({", ".join(tv.FACTS)}; из других разделов только строка с числом), одно предложение брифа не больше чем у {tv.QUOTE_TOPICS} тем: «Данные компании: «слова брифа»; что будет в статье», «Свой расчет: «слова брифа с числом»; что считаем» или «Разбор случая: «слова брифа о том, что сделали»; что из него видно». Своего источника нет: «Общая тема: что будет в статье», таких не больше {tv.GENERAL_MAX}.
 - Одна тема на одно намерение. Не повторяй страницы сайта, написанные статьи и занятые запросы, в том числе другой словоформой, городом, «цена», «стоимость», «купить», «как выбрать в этом году».
 - Темы порции не похожи друг на друга: у каждой свои значимые слова в запросе.
+- Подборку и рейтинг компаний («лучшие агентства», «топ-10 студий») не предлагай: клиент в ней сам участник. Вместо нее «как выбрать».
 - Медицина, право, финансы, безопасность людей: только если в брифе есть строка «Специалист: <роль>».
 - Без обещаний позиций, трафика и результата, без личных имен, телефонов и адресов, без чисел спроса (они тебе неизвестны), без буквы е с двумя точками, без угловых скобок и кавычек внутри значений, кроме «» у слов брифа в asset.
 - Мало фактов в брифе: дай меньше тем, а не общие темы сверх предела.
@@ -129,6 +130,8 @@ def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), hav
             reason = "нет источника ценности"
         elif any(pii.kinds(t[k], names=False) for k in ("query", "asset", "reason", "cluster")):
             reason = "похоже на персональные данные"
+        elif cts.ranking(t["query"]) or cts.ranking(t["asset"]):
+            reason = "подборка компаний"
         elif any(kind for kind, _ in ca.promises(text)):
             reason = "обещание результата"
         elif any(query_norm.jaccard(stems, s) >= query_norm.SIMILARITY for s in taken):
@@ -181,7 +184,9 @@ def _envelope(topics: list, sha: str, generator: str) -> dict:
             clean = st.validate_topic_set({**body, "topics": [{k: t[k] for k in TOPIC_FIELDS} for t in topics]})
     except st.TopicSetError as e:
         raise TopicsError(f"набор не прошел проверку сервера: {e.code}") from None
-    return {**clean, "topics": [{k: v for k, v in t.items() if k != "demand"} for t in clean["topics"]]}
+    # [] пишем и без привязки: набор, где поля pages нет ни у одной темы, check_topic_set не примет
+    return {**clean, "topics": [{**{k: v for k, v in t.items() if k != "demand"}, "pages": t.get("pages", [])}
+                                for t in clean["topics"]]}
 
 
 def build_set(text: str, brief_bytes: bytes, generator: str, *, pages_tsv: str = "", have_titles: list = (),

@@ -168,11 +168,7 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
         if enabled(db, site.id):  # уже разрешено: дату не двигаем, по ней действуют согласия
             db.commit()
             return
-    row = db.get(PageEditSetting, site.id, populate_existing=True)
-    if row is None:
-        row = PageEditSetting(site_id=site.id, client_id=client_id, enabled=False, changed_by=user_id,
-                              version=pe.NO_CHOICE)
-        db.add(row)
+    row = pe.setting(db, site)
     row.merge_version, row.merge_by, row.merge_at = PERMISSION_VERSION if on else None, user_id, now()
     _audit(db, client_id, user_id, "permission", enabled=on, version=row.merge_version)
     # и при включении: согласованное при прежнем разрешении оно не возвращает
@@ -349,9 +345,12 @@ def _pairs(db: Session, site_id) -> tuple[set[str], set[str]]:
 
 
 def leaving(db: Session, site_id) -> set[str]:
-    """page_id страниц, которые убраны или ждут этого, вместе с теми, куда ведут их переадресации."""
-    weak, targets = _pairs(db, site_id)
-    return weak | targets
+    """page_id страниц, которые убраны или ждут этого, вместе с теми, куда ведут их переадресации. Старые статьи
+    WordPress, которые убрали через site_retire, здесь же."""
+    from echo_api import site_retire  # site_retire -> page_merge: импорт на месте, без цикла
+
+    (weak, targets), (old, goals) = _pairs(db, site_id), site_retire.pairs(db, site_id)
+    return weak | targets | old | goals
 
 
 def gone(item: Any = PageMergeItem):
@@ -362,7 +361,10 @@ def gone(item: Any = PageMergeItem):
 
 def missing(db: Session, site_id) -> set[str]:
     """page_id страниц, которых на сайте уже нет: убраны движком, с переадресацией или без нее."""
-    return {page_id(u) for u in db.scalars(select(PageMergeItem.url).where(PageMergeItem.site_id == site_id, gone()))}
+    from echo_api import site_retire
+
+    return {page_id(u) for u in db.scalars(select(PageMergeItem.url).where(PageMergeItem.site_id == site_id, gone()))
+            } | site_retire.pairs(db, site_id)[0]
 
 
 class _Desk:

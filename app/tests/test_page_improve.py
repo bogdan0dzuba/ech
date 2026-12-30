@@ -87,6 +87,7 @@ def numbers(e, url, shows, clicks, position=5.0, since=0):
 @pytest.fixture
 def st(db, monkeypatch):
     monkeypatch.setattr(pi, "READS", 5)  # все страницы раздела за один обход: порядок у каждого сайта свой
+    monkeypatch.setattr(pi, "sweep_enabled", lambda: True)  # поток в тестах не запускаем, а кабинет должен видеть его
     e = make_env(db, data=FILE)
     e.deps = Live(e.gh)
     db.add(PageWatch(client_id=e.cid, enabled=True))
@@ -882,6 +883,36 @@ def test_date_of_the_result_is_promised_only_while_we_wait(st):
     assert got["preparing"] == len(OTHERS) and item["status"] == "watching" and item["due_at"] > item["applied_at"]
 
 
+def test_date_of_the_result_is_not_promised_while_everything_is_off(st, monkeypatch):
+    step(st)
+    answer(st)
+    step(st)
+    step(st)
+    monkeypatch.setattr(pi, "sweep_enabled", lambda: False)
+    got = pi.view(st.db, st.cid)
+    assert (got["enabled"], got["running"], got["items"][0]["due_at"]) == (True, False, None)
+
+
+@pytest.mark.parametrize("days,counted", [(6, False), (7, True)])
+def test_numbers_count_from_the_seventh_day(st, days, counted):
+    moment = now() - timedelta(days=40)
+    st.db.execute(update(PageWatch).values(numbers_from=moment.date() + timedelta(days=days), numbers_to=now().date()))
+    st.db.commit()
+    assert (pi._after(pi._numbers(st.db, st.cid), URL, moment) is not None) is counted
+
+
+def test_repository_that_does_not_answer_is_not_a_reason_to_skip_the_page(st, monkeypatch):
+    """Временный отказ: страницу не запоминаем как негодную, следующий обход просит текст снова."""
+    def busy(*a, **kw):
+        raise pe.Refused("in_progress", 409)
+    with monkeypatch.context() as m:
+        m.setattr(pe, "read_page", busy)
+        step(st)
+    assert st.db.scalar(select(func.count()).select_from(PageImprove)) == 0
+    step(st)
+    assert rows(st)[0].status == "asked"
+
+
 def test_pull_request_does_not_tell_about_the_numbers(st):
     step(st)
     answer(st)
@@ -896,7 +927,7 @@ def test_other_project_is_not_touched(st, db):
     step(st)
     answer(st)
     assert db.scalar(select(func.count()).select_from(Site)) >= 1
-    assert pi.view(db, st.uid) == {"enabled": False, "numbers": False, "preparing": 0, "items": [],
+    assert pi.view(db, st.uid) == {"enabled": False, "running": True, "numbers": False, "preparing": 0, "items": [],
                                    "personal": 0, "wordpress": False,
                                    "counts": {"total": 0, "better": 0, "returned": 0, "waiting": 0}}
     assert pi.tasks(db, st.uid) == []

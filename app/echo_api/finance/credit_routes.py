@@ -58,7 +58,8 @@ def overview(response: Response, db: Session = Depends(get_db)):
                              sales.SalesEvent.client_id, sales.SalesEvent.linked_at)
                       .select_from(AuditReport).outerjoin(sales.SalesEvent, sales.SalesEvent.id == sales._latest_id())
                       .where(*sales._active(), AuditReport.lead_at >= datetime.combine(since, time.min, tzinfo=MSK),
-                             AuditReport.lead_at <= now(), AuditReport.contact_kind == "phone")
+                             AuditReport.lead_at <= now(), AuditReport.contact_kind == "phone",
+                             AuditReport.is_test.is_(False))
                       .order_by(AuditReport.lead_at, AuditReport.id)).all()
     grouped = defaultdict(list)
     for row in rows:
@@ -107,7 +108,8 @@ def assign(body: Assignment, response: Response, admin: Admin = Depends(require_
     if not sales.enabled():
         raise HTTPException(404, "not_found")
     report = db.scalar(select(AuditReport).where(
-        AuditReport.id == body.report_id, AuditReport.contact_kind == "phone", *sales._active()).with_for_update())
+        AuditReport.id == body.report_id, AuditReport.contact_kind == "phone", AuditReport.is_test.is_(False),
+        *sales._active()).with_for_update())
     if not report:
         raise HTTPException(404, "not_found")
     event = db.scalar(select(sales.SalesEvent).where(sales.SalesEvent.report_id == report.id)

@@ -114,6 +114,15 @@ def test_only_site_and_lead_are_needed(olga, db):
     assert card["referred_by"] is None and card["owner"]["is_staff"] is True
 
 
+@pytest.mark.parametrize("host", ["ab--cd.ru", "xn--a.ru", "окна.рф"])
+def test_client_without_a_company_is_named_by_the_site(olga, box, db, host):  # noqa: F811
+    """Клиент и письмо названы буквами. Имя, которое в буквы не переводится, остается как есть: раньше форма отвечала
+    ошибкой сервера."""
+    r = add(olga, db, site=f"https://{host}", contact_email=MAIL, invite=True)
+    assert (r.status_code, r.json().get("name"), r.json().get("mail_status")) == (201, host, "accepted"), r.text
+    assert [to for to, *_ in box.sent] == [MAIL] and host in str(box.sent)
+
+
 def test_everything_from_a_sale_and_a_payment(olga, hire, box, db, plan, money):  # noqa: F811
     hire("petr", sections=("clients",))
     rid, tx = deal(db), came(db, money, PRICE * 3)

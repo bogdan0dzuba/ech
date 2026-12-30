@@ -813,7 +813,7 @@ class OpsAppliedTests(unittest.TestCase):
         self.assertManual("не удалось узнать")
 
     def test_files_sysupdate_does_not_install_are_manual(self):
-        for name in ("sudoers-echo-deploy", "fix-sudoers.sh", "bootstrap.sh", "launch-setup.sh", "sysupdate-policy", "echo-backup.timer", "echo-api.service",
+        for name in ("sudoers-echo-deploy", "fix-sudoers.sh", "bootstrap.sh", "launch-setup.sh", "sysupdate-policy", "echo-api.service",
                      "upload-chunks.sh", "deploy-recover.sh", "check-health.sh", "README.md.sh", "systemd/new.service", "test-x.sh/y", "echo-ctl.bak"):
             self.files[1] = {"filename": "ops/" + name, "status": "modified"}
             self.assertManual("ops/" + name)
@@ -846,6 +846,8 @@ class OpsAppliedTests(unittest.TestCase):
         text = (ROOT / "ops" / "root-apply.sh").read_text(encoding="utf-8")
         units = re.search(r"^units=\((.*)\)$", text, re.M)[1].split()
         self.assertEqual(set(units), set(g.OPS_UNITS))
+        self.assertEqual({f for f in g.OPS_APPLIED if "/systemd/" in f},
+                         {"ops/systemd/" + f for f in units + re.findall(r'^put "\$src/systemd/([\w.-]+)"', text, re.M)})
         beside = set(re.search(r'^for f in (.*); do \[\[ -f "\$src/\$f"', text, re.M)[1].split())
         # политику доверия автоматика не меняет никогда; echo-api.service первым запускает выкат; root-apply.sh исполняется из архива
         self.assertEqual({"ops/" + f for f in beside - {"sysupdate-policy", "echo-api.service"}} | {"ops/root-apply.sh"},

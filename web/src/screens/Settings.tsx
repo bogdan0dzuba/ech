@@ -2,17 +2,19 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
-import { isOwner, readOnly } from "../roles";
+import { isOwner, isSeat, onlySeat, readOnly } from "../roles";
 import type { DeletionStatus } from "../api/types";
 import { DELETION_STATUS } from "./deletion";
 import { useMe, useSession } from "../auth/session";
 import { errorText, linkErrorText } from "../errors";
 import { isConnectionChanged } from "../expectedSite";
+import { threadsHidden } from "../threadsChannel";
 import { vkHidden } from "../vkChannel";
 import { GUIDE, guideUrl } from "../guides";
 import { google, googleVisible } from "../google";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast, useAsync } from "../ui/kit";
+import { withContact } from "../ui/contact";
 import { CONNECTION_STATUS } from "../ui/status";
 import { useAsked } from "../ui/useAsked";
 import { BlogConnect, type BlogStatus } from "./BlogConnect";
@@ -59,6 +61,8 @@ export default function Settings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const owner = isOwner(me);
+  // Кабинет ведет сотрудник (Issue #2009): клиенту только свое, чужих блоков и повторных «только владелец» нет
+  const seat = isSeat(me);
   // группы свернуты: то, что требует внимания, называет сама строка
   const [deletion, setDeletion] = useState<DeletionStatus | "error" | null>(null);
   const [paused, setPaused] = useState<boolean | "error" | null>(null);
@@ -147,17 +151,18 @@ export default function Settings() {
             <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
           </dl>
         </Row>
-        {!foreign && <Row id="my-sites" title="Мои сайты"><MySites /></Row>}
+        {!foreign && !onlySeat(me, me.projects ?? []) && <Row id="my-sites" title="Мои сайты"><MySites /></Row>}
         <Row id="package" title="Тариф и статьи" value={pack}><PackageCard onSummary={setPack} /></Row>
       </Group>
 
       <Group title="Публикации">
         <TelegramRow />
         <VkRow />
-        {me.site && <Row id="blog-connect" title="Подключение блога" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect key={me.site.url} onStatus={setBlog} /></Row>}
-        <Row id="publishing" title="Пауза публикаций" value={paused === null ? null : paused === "error" ? "Нет данных" : paused ? <Badge tone="warn">На паузе</Badge> : "Выключена"}>
+        <ThreadsRow />
+        {!seat && me.site && <Row id="blog-connect" title="Подключение блога" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect key={me.site.url} onStatus={setBlog} /></Row>}
+        {!seat && <Row id="publishing" title="Пауза публикаций" value={paused === null ? null : paused === "error" ? "Нет данных" : paused ? <Badge tone="warn">На паузе</Badge> : "Выключена"}>
           <PublishingCard onPaused={setPaused} />
-        </Row>
+        </Row>}
         {/* разрешение нам править сайт живет в «Настройках» (решение 134, раздел 3); сам экран правок у команды */}
         {me.site?.engine === "wordpress" && (
           <Row id="site-edits" title="Правки записей на сайте">
@@ -174,7 +179,9 @@ export default function Settings() {
         )}
       </Group>
 
-      <Group title="Аналитика">
+      {seat && <p className="small muted" data-testid="seat-settings">{withContact("Подключения и настройки ведет ваш менеджер Echo AI. Если нужно что-то изменить или удалить данные, напишите нам.")}</p>}
+
+      {!seat && <Group title="Аналитика">
         <Row id="connections" title={googleVisible(me) ? "Яндекс и Google" : "Яндекс"} value={services}>
           <section className="card stack" aria-labelledby="ya-h">
             <div className="panel-title">
@@ -219,10 +226,10 @@ export default function Settings() {
           <GoogleCard />
         </Row>
         <Row id="lead-goals" title="Заявки с сайта" value={goals ? `Целей: ${goals}${me.site?.lead_goals_state === "auto" ? ", выбраны автоматически" : ""}` : "Цели не выбраны"}><LeadGoalsCard /></Row>
-      </Group>
+      </Group>}
 
       {/* в чужом кабинете сервер это не отдает и не выполнит */}
-      {!me.view_only && <Group title="Отключение и удаление">
+      {!me.view_only && !seat && <Group title="Отключение и удаление">
         {(me.site || off) && (
           <Row id="site-off" title={off ? "Сайт отключен" : "Отключить сайт"} value={off ? <Badge tone="warn">Отключен {fmtDate(off.at)}</Badge> : null}><SiteOffCard /></Row>
         )}
@@ -299,6 +306,20 @@ function VkRow() {
   const head = <><span className="set-name">Сообщество ВКонтакте</span><span className="set-value">{value}</span></>;
   if (!isOwner(me)) return <div className="set-row set-plain" data-setting="vk"><div className="set-head">{head}</div></div>;
   return <div className="set-row" data-setting="vk"><Link className="set-head" to="/connect#vk">{head}</Link></div>;
+}
+
+/** Профиль Threads: как сообщество ВКонтакте. */
+function ThreadsRow() {
+  const api = useApi();
+  const me = useMe();
+  const q = useAsync(() => api.getThreadsAccess(), [api, me.client.id]);
+  if (q.status === "loading" || threadsHidden(q.status === "ready" ? q.data : null)) return null;
+  const value = q.status === "error" ? "Нет данных"
+    : q.data.status === "active" ? `@${q.data.profile ?? ""}`
+    : q.data.status === "needs_action" ? <Badge tone="warn">Нужно действие</Badge> : "Не подключено";
+  const head = <><span className="set-name">Профиль Threads</span><span className="set-value">{value}</span></>;
+  if (!isOwner(me)) return <div className="set-row set-plain" data-setting="threads"><div className="set-head">{head}</div></div>;
+  return <div className="set-row" data-setting="threads"><Link className="set-head" to="/connect#threads">{head}</Link></div>;
 }
 
 /** Канал подключается в «Подключениях»: здесь только состояние и переход. */

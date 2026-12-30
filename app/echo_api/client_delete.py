@@ -545,7 +545,7 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
         if name == "sales_event" and linked:
             db.execute(update(AuditReport).where(AuditReport.id.in_(linked))
                        .values(contact_kind=None, contact_enc=None, consent_version=None,
-                               lead_at=None, lead_status=None)
+                               lead_at=None, lead_status=None, page=None, is_test=False)
                        .execution_options(synchronize_session=False))
     for name in PERSON_ORDER:
         done[name] = db.execute(delete(_table(name)).where(_person_where(name, ppl, cid))).rowcount

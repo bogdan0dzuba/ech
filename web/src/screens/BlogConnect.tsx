@@ -398,7 +398,8 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       {wpWaits && !wpInPanel && <WordPressAccess said={wpSaid} onChange={wordpressChanged} />}
 
       {/* проверять есть что, только когда доступ сохранен (пункт 5): иначе кнопки нет, а не ответ «проверять нечего» */}
-      {owner && pc?.checkable && (
+      {/* пока ждем запись домена, кнопка проверки одна: «Проверить запись» в раскрытой карточке блога */}
+      {owner && pc?.checkable && !(cardInPanel && pc.fix === "dns_pending" && pc.state !== "developer_pending") && (
         <div className="row">
           <button type="button" className={connected ? "btn" : "btn ghost"} disabled={busy !== null} onClick={() => void check()}>
             {busy === "check" ? "Проверяем…" : "Проверить подключение"}

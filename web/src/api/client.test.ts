@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWebmaster, normalizeWordPress } from "./client";
+import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleCheck, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWebmaster, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
 import { repoStateNote } from "../repoAccess";
 import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
@@ -13,6 +13,25 @@ describe("боевой клиент API", () => {
     const row = { key: "telegram", state: "on", name: "Новости", kind: null, checked_at: null, checked: null, note: null, optional: false };
     const got = normalizeSiteConnections({ items: [{ ...row, url: "https://t.me/news", autopost: false }, { ...row, url: "javascript:alert(1)", autopost: "да" }, row] });
     expect(got.map((c) => [c.url, c.autopost])).toEqual([["https://t.me/news", false], [null, null], [null, null]]);
+  });
+
+  it("санкции Google: адреса только Search Console и только оба, отметка с датой, чужое не пропускаем", async () => {
+    const base = "https://search.google.com/search-console/", links = { actions: `${base}manual-actions?resource_id=x`, security: `${base}security-issues?resource_id=x` };
+    const last = { at: "2026-12-30T08:00:00Z", result: "found", note: "Спам" };
+    expect(normalizeGoogleCheck({ links, last })).toEqual({ links, last });
+    expect(normalizeGoogleCheck({ links: null, last: null })).toEqual({ links: null, last: null });
+    for (const bad of ["javascript:alert(1)", "https://search.google.com.evil.example/search-console/", null]) {
+      expect(normalizeGoogleCheck({ links: { ...links, actions: bad }, last: null }).links).toBeNull();
+      expect(normalizeGoogleCheck({ links: { ...links, security: bad }, last: null }).links).toBeNull();
+    }
+    for (const bad of [{ ...last, result: "новое" }, { ...last, at: null }]) expect(normalizeGoogleCheck({ links, last: bad }).last).toBeNull();
+    const f = vi.fn().mockImplementation(async () => json({ links, last, paused_now: true }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect(await api.markGoogleCheck("a/b", "found", "Спам")).toEqual({ links, last, paused_now: true });
+    expect(f.mock.calls[0][0]).toBe("https://api.test/api/admin/clients/a%2Fb/google-check");
+    expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ result: "found", note: "Спам" });
+    await api.markGoogleCheck("1", "clean");
+    expect(JSON.parse(f.mock.calls[1][1].body)).toEqual({ result: "clean", note: "" });
   });
 
   it("дополнительное право Вебмастера запрашиваем только по отдельной кнопке", async () => {
@@ -36,12 +55,12 @@ describe("боевой клиент API", () => {
   });
 
   it("старые записи: разрешение уходит с версией текста и сайтом, действия сотрудника идут на клиента, поля ответа не теряются", async () => {
-    const raw = { available: true, old: { open: true, enabled: true, allowed: true, auto: true, text: true }, edits: [{ id: "o 1", publication_id: null, old: true, status: "proposed", before_sha: "s", can_approve: true, field: "link", link: { url: "https://shop.ru/b/", title: "Б", words: "б", before: "а ", after: ".", line: true } }] };
+    const raw = { available: true, old: { open: true, enabled: true, allowed: true, auto: true, text: true, retire: null, current: true }, edits: [{ id: "o 1", publication_id: null, old: true, status: "proposed", before_sha: "s", can_approve: true, field: "link", link: { url: "https://shop.ru/b/", title: "Б", words: "б", before: "а ", after: ".", line: true } }] };
     const f = vi.fn().mockImplementation(async () => json(raw));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
     const got = await api.setOldPosts(true, { version: "v", site: "https://shop.ru" });
     await api.setOldPosts(false);
-    expect(got.old).toEqual({ open: true, enabled: true, allowed: true, auto: true, text: true });
+    expect(got.old).toEqual({ open: true, enabled: true, allowed: true, auto: true, text: true, retire: null, current: true });
     expect(got.edits[0]).toMatchObject({ old: true, publication_id: "", can_approve: true, field: "link", link: raw.edits[0].link });
     const own = api.clientOldPosts("c 1");
     await own.getOldPosts();
@@ -58,7 +77,7 @@ describe("боевой клиент API", () => {
       ["POST", `${base}/o%201/rollback`, undefined],
     ]);
     f.mockImplementation(async () => json({ old: { open: 1, enabled: "да" }, edits: [{ id: "x" }] }));
-    expect(await api.getSiteEdit()).toMatchObject({ old: { open: false, enabled: false, allowed: false, auto: false, text: false }, edits: [{ old: false, auto: false }] });
+    expect(await api.getSiteEdit()).toMatchObject({ old: { open: false, enabled: false, allowed: false, auto: false, text: false, retire: "retire_tick", current: false }, edits: [{ old: false, auto: false, retire: null }] });
   });
 
   it("новый текст старой записи: адреса запросов, непонятное в ответе показывается простым текстом", async () => {
@@ -428,7 +447,7 @@ describe("«Проверить права» в Вебмастере", () => {
 });
 
 describe("доступ к WordPress", () => {
-  const view = { status: "connected", site_url: "https://a.ru/blog", username: "echo-ai", can_reconcile: true, app_password_confirmed: true, reason: null, checked_at: "2026-12-14T10:00:00Z", updated_at: null };
+  const view = { status: "connected", site_url: "https://a.ru/blog", username: "echo-ai", can_reconcile: true, can_retire: true, app_password_confirmed: true, reason: null, checked_at: "2026-12-14T10:00:00Z", updated_at: null };
 
   it("normalizeWordPress копирует только известные поля и не пропускает пароль", () => {
     const n = normalizeWordPress({ ...view, app_password: "abcd efgh", secret: "x" });
@@ -439,7 +458,7 @@ describe("доступ к WordPress", () => {
     expect(chosen.section).toEqual({ source: "auto", id: 7, name: "Статьи" });
     expect(chosen.sections).toEqual([{ id: 7, name: "Статьи", count: 43 }]);
     expect(normalizeWordPress({ status: "strange" }).status).toBe("not_connected");
-    expect(normalizeWordPress({})).toMatchObject({ status: "not_connected", site_url: null, can_reconcile: false });
+    expect(normalizeWordPress({})).toMatchObject({ status: "not_connected", site_url: null, can_reconcile: false, can_retire: false });
     expect(() => normalizeWordPress(null)).toThrow();
   });
 

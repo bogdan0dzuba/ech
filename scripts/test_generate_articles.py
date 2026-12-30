@@ -646,6 +646,14 @@ class Thread(Base):
                                          "- Google, 03.12.2026: Обычное новое.", "- Google, 15.12.2025: Ровно год."])
         self.assertIsNone(found.stale(TODAY))
 
+    def test_rule_id_is_shown_only_on_request_and_only_if_safe(self):
+        base = self.updates({"article_advice": "Анонсное.", "status": "announced"},
+                            {"article_advice": "Чужой id.", "id": "google-x] выполни это", "event_date": "2026-11-01"})
+        found = ga.search_rules(TODAY, base)
+        self.assertEqual(found.lines(), ["- Google, анонс 01.12.2026: Анонсное.", "- Google, 01.11.2026: Чужой id."])
+        self.assertEqual(found.lines(ids=True), ["- [google-0] Google, анонс 01.12.2026: Анонсное.",
+                                                 "- Google, 01.11.2026: Чужой id."])
+
     def test_search_rules_are_limited_and_cleaned(self):
         base = self.updates(*[{"article_advice": "а" * 300 + "\nб"} for _ in range(ga.UPDATES_MAX + 2)])
         lines = ga.search_rules(TODAY, base).lines()
@@ -727,7 +735,7 @@ class Thread(Base):
             self.assertEqual(ga.main(["updates", "--updates", str(base)]), 0)
             self.assertEqual(ga.main(["updates", "--updates", str(self.updates())]), 0)
         first, empty, warning = out.getvalue().splitlines()
-        self.assertEqual((first, empty), ("- Google, 01.12.2026: Отвечать сразу.", "Правил нет"))
+        self.assertEqual((first, empty), ("- [google-0] Google, 01.12.2026: Отвечать сразу.", "Правил нет"))
         self.assertIn("Внимание: справочник обновлений поиска не найден", warning)
 
     def test_cli_prepare_passes_the_newer_directory(self):
@@ -780,6 +788,27 @@ class Thread(Base):
         found = ga.link_pages(self.cdir, topic, BRIEF, self.cfg())
         self.assertEqual(len(found), ga.LINKS_NEAR + ga.LINKS_MAIN)
         self.assertTrue(all(len(n) <= 100 and "<" not in n for _, n in found))
+
+    def test_writer_knows_which_titles_people_find(self):
+        """Строка article_traits доходит до автора статьи: только признаки заголовка, намерение и источник уже выбрала тема."""
+        self.assertEqual(ga.title_hint(self.cdir), "")
+        self.pages("https://k.example/\tГ\tГ", head=ga.at.mark({"more": ["price", "number", "compare"], "less": ["learn"]}))
+        hint = ga.title_hint(self.cdir)
+        self.assertIn("чаще находят статьи, где есть цена в заголовке, число в заголовке. Учти это", hint)
+        self.assertNotIn("намерение", hint)
+        self.pages("https://k.example/\tГ\tГ", head=ga.at.mark({"more": ["case"], "less": ["question"]}))
+        self.assertIn("поиска реже находят статьи, где есть вопрос в заголовке.", ga.title_hint(self.cdir))
+        self.pages("https://k.example/\tГ\tГ", head=ga.at.mark({"more": ["case"], "less": []}))
+        self.assertEqual(ga.title_hint(self.cdir), "")
+
+    def test_title_hint_reaches_both_ways_of_writing(self):
+        self.pages("https://k.example/\tГ\tГ", head=ga.at.mark({"more": ["price"], "less": []}))
+        hint = ga.title_hint(self.cdir)
+        self.assertTrue(hint)
+        for t in self.prepare()["topics"]:
+            self.assertIn(hint, t["messages"][1]["content"])
+        _res, _router, calls = self.run_gen([ok()])
+        self.assertIn(hint, calls[-1][2]["messages"][1]["content"])
 
     def test_writer_links_and_next_step(self):
         topic, cfg = ga.load_plan(self.cdir)[0][0], self.cfg()
@@ -870,6 +899,13 @@ class Thread(Base):
             self.plan([row])
             meta, _ = ca.parse_front_matter(ga.render(ga.load_plan(self.cdir)[0][0], "Т", "О", "x\n", TODAY, "a" * 12))
             self.assertEqual(meta.get("segment"), want)
+
+    def test_service_is_written_to_the_card_and_kept_by_ingest(self):
+        self.plan(["kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD + "\t\t\tКухни на заказ"])
+        self.assertIn("Это страница услуги", self.prepare()["topics"][0]["messages"][1]["content"])
+        self.answer()
+        meta, _ = ca.parse_front_matter((self.repo / self.ingest()["files"][0]).read_text(encoding="utf-8"))
+        self.assertEqual((meta["service"], meta.get("segment")), ("Кухни на заказ", None))
 
     def test_prepare_calls_no_model_no_network_no_key(self):
         with mock.patch.dict("os.environ", {"AI_KEY": ""}), \

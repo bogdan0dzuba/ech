@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 from helpers import sign_in, state_of
 from sqlalchemy import select
+from test_article_results import published
 from test_article_search_yandex import listing
 from test_connections import connect_start
 from test_google import connect as google_connect
@@ -250,9 +251,11 @@ def test_webmaster_job_reads_numbers_without_sitemap(web, db, gw, on):
     cid = conn.client_id
     db.add(Site(client_id=cid, url=SITE, engine="wordpress", webmaster_host_id=HOST))  # права еще не проверены
     db.commit()
+    published(db, cid, "a", now().date() - timedelta(days=1))
     api = FakeWm()
     counts = fc.run_client(cid, {"webmaster"}, Deps(gw, api))
     assert counts["webmaster_rights_verified"] == 1 and counts["webmaster_sitemap_later"] == 1
+    assert counts["webmaster_recrawl_later"] == 1 and "recrawl" not in api.names()  # и страниц сайта не читает
     db.expire_all()
     for key in ("indexing", "search", "diagnostics"):
         assert db.get(SiteMetric, (cid, key)).status == "ok", key

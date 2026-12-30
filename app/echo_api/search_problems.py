@@ -48,7 +48,7 @@ from echo_api import (
 )
 from echo_api.alert_sites import site_name
 from echo_api.collect_run import run_lock
-from echo_api.models import Client, PageMergeItem, PageWatch, PageWatchPage, SearchProblem, Site, WmSnapshot, now
+from echo_api.models import Client, PageWatch, PageWatchPage, SearchProblem, Site, WmSnapshot, now
 from echo_api.publishing.page_links import page_id
 from echo_api.wm_details import when
 from echo_api.yandex_api import host_of
@@ -223,8 +223,7 @@ def yandex_step(db: Session, client_id, at: datetime) -> None:
 def last_events(db: Session, site_id, events: WmSnapshot, at: datetime) -> list[tuple[dict, str | None]]:
     """[(последнее событие страницы, причина исключения)], новые первыми. Причины нет: страница в поиске, исключена
     намеренно (ее заменила другая, убрали мы сами) или исключение старше EVENTS_WINDOW."""
-    ours = {page_id(url) for url in db.scalars(select(PageMergeItem.url).where(
-        PageMergeItem.site_id == site_id, page_merge.gone()))}
+    ours = page_merge.missing(db, site_id)
     seen: set[str] = set()
     out = []
     rows = [r for r in (events.items or {}).get("rows") or [] if r.get("event_date")]

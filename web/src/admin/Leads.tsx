@@ -274,6 +274,8 @@ export default function Leads({ siteAudit = false }: { siteAudit?: boolean }) {
       lead: l,
       expired,
       details: <>
+        {l.test && <div><Badge>Тест</Badge></div>}
+        {l.page && <div className="faint small">{l.page}</div>}
         {l.checked_at && <div className="faint small">Проверка {fmtDateTime(l.checked_at)}</div>}
         {l.claimed && <div className="faint small">Отчет в кабинете клиента</div>}
         {l.mail && <div className="faint small">Почта {l.mail.masked ?? "не расшифровалась"}: {MAIL_NEWS_LABEL[l.mail.news]}</div>}

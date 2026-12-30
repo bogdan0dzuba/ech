@@ -1,0 +1,25 @@
+/* Логистика: указатель на трассе, дорога и фура с вопросом заказчика на борту */
+.ind-logist{--i-top:#cfe3ef;--accent:#0b6b3c;--accent-2:#084f2c;--i-tint:#eef2f4;--i-deep:#2c3237;--i-line:#d3dbe0;--i-focus:rgba(11,107,60,.22);--i-r:6px;--i-font:"Ind Oswald","Oswald","Arial Narrow",var(--display);--i-w:600;--i-ls:-.005em;
+--i-mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M3 10h12M10 4l6 6-6 6' fill='none' stroke='%23000' stroke-width='2.8' stroke-linecap='square'/%3E%3C/svg%3E")}
+.ind-logist .ih{background-image:linear-gradient(#cfe3ef,#eaf3f7 62%);padding-bottom:0}
+.ind-logist .ih .ih-grid{align-items:end}.ind-logist .ih .ih-grid>div{padding-bottom:108px;align-self:center}
+.ind-logist h1{font-size:clamp(38px,5.6vw,70px)}
+.lg-sign{list-style:none;margin:0;padding:10px 28px;background:#0b6b3c;color:#fff;border-radius:16px;box-shadow:inset 0 0 0 5px #0b6b3c,inset 0 0 0 8px #fff,0 16px 34px rgba(20,40,50,.22)}
+.lg-sign li{display:grid;grid-template-columns:44px minmax(0,1fr);column-gap:18px;padding:20px 6px}.lg-sign li+li{border-top:3px solid #fff}
+.lg-sign svg{grid-row:1/3;width:44px;height:44px;align-self:center;fill:none;stroke:#fff;stroke-width:6}
+.lg-sign b{font:600 clamp(22px,2.5vw,30px)/1.2 var(--i-font)}.lg-sign span{font-size:16px;color:#d6efe1}
+.lg-posts{height:118px;margin:0 16%;border:solid #8f99a1;border-width:0 12px;box-shadow:none}
+.lg-road{position:relative;height:150px;background:#3b4248;border-top:5px solid #fff}
+.lg-road::before{content:"";position:absolute;left:0;right:0;bottom:34px;height:7px;background:repeating-linear-gradient(90deg,#fff 0 64px,transparent 64px 112px)}
+.lg-truck{position:absolute;left:max(24px,calc(50% - 556px));bottom:62px;width:min(500px,78vw);animation:lg-in 2.6s cubic-bezier(.16,.7,.24,1) 1 both}
+.lg-truck text{font:600 31px var(--i-font);fill:#20262b}
+.lg-wheel{animation:lg-roll 2.6s cubic-bezier(.16,.7,.24,1) 1 both}
+@keyframes lg-in{from{transform:translateX(-120vw)}to{transform:none}}@keyframes lg-roll{from{transform:rotate(-2200deg)}to{transform:none}}
+.lg-cap{position:relative;font-size:13px;color:#fff;margin:-30px auto 0;padding-bottom:8px;text-align:right}
+.ind-logist .i-steps li::before{border-radius:4px}
+.ind-logist .i-steps li:not(:last-child)::after{border-left:4px dashed #b9c4cb;left:17px}
+.ind-logist .i-strip{border-bottom:0;background:#2c3237}.ind-logist .i-strip::after{content:"";position:absolute;left:0;right:0;bottom:0;height:6px;background:repeating-linear-gradient(90deg,#fff 0 64px,transparent 64px 112px)}
+.ind-logist .i-strip .btn,.ind-logist .i-final .btn-accent{background:#12874e;border-color:#12874e}
+.ind-logist .i-sheet{border-width:2px}.ind-logist .i-sheet th{background:#e9eff2;color:var(--fg)}
+@media(max-width:980px){.ind-logist .ih .ih-grid>div{padding-bottom:0}.lg-posts{height:150px}.lg-truck{left:18px}}
+@media(max-width:700px){.lg-sign{padding:8px 20px}.lg-sign li{grid-template-columns:32px minmax(0,1fr);column-gap:14px;padding:15px 4px}.lg-sign svg{width:32px;height:32px}.lg-posts{height:120px}.lg-road{height:172px}.lg-road::before{bottom:56px}.lg-truck{width:86vw;bottom:74px}.lg-cap{margin-top:-50px;line-height:1.5}}

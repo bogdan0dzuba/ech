@@ -110,6 +110,14 @@
     try { var saved = load(); if (saved && saved.key === key) localStorage.removeItem(STORE); } catch (e) { /* нет доступа */ }
   }
 
+  // Откуда пришли к форме: форма на главной, а ведут на нее ссылки с других страниц сайта. Только путь, без параметров.
+  function fromPage() {
+    try {
+      var prev = new URL(document.referrer);
+      if (location.pathname === '/' && prev.origin === location.origin) return prev.pathname;
+    } catch (e) { /* пришли не со страницы */ }
+    return location.pathname;
+  }
   function auditPath(state) { return '/public/audit/' + encodeURIComponent(state.key); }
   function fullReport(data) { return data && data.locked === false && data.full; }
   function acceptsLead(state, data) {
@@ -292,7 +300,7 @@
       section(rep, 'SEO по страницам', pnote);
       var pl = el('ul', 'arep-list');
       (pages.issues || []).forEach(function (is) {
-        var row = checkRow({ title: is.title, status: 'problem', severity: is.severity, summary: full && is.pages && is.pages.length ? is.pages.slice(0, 5).join(', ') + (is.pages.length > 5 ? ' и еще ' + (is.pages.length - 5) : '') : '' }, false,
+        var row = checkRow({ title: is.title, status: 'problem', severity: is.severity, summary: full && is.pages && is.pages.length ? is.pages.slice(0, 5).join('; ') + (is.pages.length > 5 ? ' и еще ' + (is.pages.length - 5) : '') : '', fix: is.fix }, full,
           num(is.count) ? is.count + ' ' + plural(is.count, 'страница', 'страницы', 'страниц') : '');
         pl.appendChild(row);
       });
@@ -557,7 +565,7 @@
       }
       btn.disabled = true;
       say('Запускаем проверку...', '');
-      call(api, 'POST', '/public/audit', { url: value }).then(function (res) {
+      call(api, 'POST', '/public/audit', { url: value, page: fromPage() }).then(function (res) {
         if ((res.status !== 200 && res.status !== 202) || !res.body.key) { say(errText(res, mail), 'err'); btn.disabled = false; return; }
         save(res.body.key, res.body.domain);
         var st = startState(form, res.body.key, res.body.domain);

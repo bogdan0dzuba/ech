@@ -20,7 +20,7 @@ from test_github_app import APP_ID, INSTALL, REPO_ID, appenv, fake  # noqa: F401
 
 from echo_api import access_github as ag
 from echo_api import access_invites as invites
-from echo_api import client_progress, client_stall, repo_access, repo_suggest, service_hold, site_setup
+from echo_api import alerts, client_progress, client_stall, repo_access, repo_suggest, service_hold, site_setup
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AuditLog, Client, Membership, RepoAccess, Site, SiteProbe, now
@@ -45,6 +45,13 @@ class Detector:
         if self.body is None:
             raise DetectError("network")
         return type("S", (), {"to_json": lambda _: dict(self.body)})()
+
+
+@pytest.fixture(autouse=True)
+def team_alerts_silent(monkeypatch):
+    """Оповещение команде уходит из отдельного потока и читает базу само, иногда уже во время следующего теста: проверка
+    «изучение не держит соединение» считала бы его транзакцию. Сами оповещения проверяет test_repo_notice.py."""
+    monkeypatch.setattr(alerts, "send_async", lambda text: None)
 
 
 @pytest.fixture
@@ -150,7 +157,7 @@ def test_staff_learns_the_next_step(web, owner, phone, fake, study, db):  # noqa
                                             "next": "study"}
     fmt = {"generator": "astro", "dir": "src/content/blog", "file": "{slug}.md",
            "url": "https://%s/blog/{slug}/" % SITE,
-           "fields": {"title": "title", "description": "description", "date": "pubDate"}}
+           "fields": {"title": "title", "description": "description", "date": "pubDate"}, "body": "markdown"}
     good = {"source": "detect", "url_confirmed": True, "deploy_workflows": ["deploy.yml"]}
     for warnings, want in (([], "confirm"), (["no_deploy_workflow"], "team")):
         repo_access.store_proposal(db, cid(owner), None, {"repo": REPO, "format": fmt, "warnings": warnings,
@@ -185,6 +192,21 @@ def test_study_after_the_choice_holds_no_connection(web, owner, phone, fake, stu
     study.run = run
     assert choose(phone, token).status_code == 200
     assert held == [0]
+
+
+def test_study_after_the_return_holds_no_connection(web, owner, phone, fake, study, db):  # noqa: F811
+    token = issue(web, owner, SITE)
+    state = go(phone, token)
+    db.rollback()
+    held = []
+
+    def run(*_args, **_kw):
+        with session_factory()() as s:
+            held.append(s.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                      "AND state LIKE 'idle in transaction%'")))
+        raise DetectError("network")
+    study.run = run
+    assert back(phone, state) == "ok" and held == [0]
 
 
 def test_study_leaves_a_confirmed_format(web, owner, phone, fake, study, db):  # noqa: F811

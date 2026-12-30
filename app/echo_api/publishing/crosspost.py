@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import String, and_, cast, delete, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import publish_pace, service_hold, telegram_publisher, work_access
+from echo_api import publish_pace, service_hold, service_topics, telegram_publisher, work_access
 from echo_api.models import (
     AppUser,
     Article,
@@ -61,8 +61,8 @@ BATCH = 200
 
 
 def lock_change(db: Session, client_ids, user_id) -> None:
-    """Перед подключением, отключением канала и переключателем анонсов. Порядок один для всех: человек, замки клиентов
-    (grant и revoke возьмут их же), строка клиента, строка канала. Так же идет согласование статей (articles_routes)."""
+    """Перед подключением и отключением канала или сайта, переключателем анонсов, правкой текста и картинки публикации.
+    Порядок один для всех: человек, замки клиентов (grant и revoke возьмут их же), строка клиента, строка канала."""
     if user_id is not None:
         db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(key_share=True))
     lock_clients(db, client_ids)
@@ -291,6 +291,8 @@ def prepare(db: Session, client_id, article_id, channel: str, now: datetime) -> 
         return "approved"
     site = _site_row(db, article_id)
     try:
+        if service_topics.is_page(db, art):
+            raise announce.NoText("service_page")
         body = compose(art, site.url, _site(db, client_id), channel,
                        post_calls.longest_for(db, client_id, article_id, channel))
     except (announce.NoText, VariantError, telegram_publisher.PostError) as e:
@@ -391,6 +393,8 @@ def _will_go(db: Session, art: Article, pub: Publication | None, var: ArticleVar
     if pub is not None:
         if pub.mode == "manual" and _shown(db, art.client_id, pub):  # текст уже выдан человеку, он мог его выложить
             return False
+    elif service_topics.is_page(db, art):  # рассказ об услуге сам не собирается, пост автора выходит как обычно
+        return False
     if db.scalar(select(Client.channel_daily_limit).where(Client.id == art.client_id)) == 0:
         return False  # предел 0 останавливает канал (publish_pace.channel_limit)
     site = db.scalar(select(Publication).where(Publication.article_id == art.id, Publication.channel == "site"))

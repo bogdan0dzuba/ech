@@ -11,7 +11,7 @@ export const leadAt = "2026-12-10T12:20:00.123456+03:00";
 export const lead = (id: string, over: Partial<AuditLead> = {}): AuditLead => ({
   id, domain: `${id}.example`, lead_at: leadAt, expires_at: new Date(Date.now() + 86_400_000).toISOString(), status: "in_work",
   contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10",
-  report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-10T09:15:00Z", claimed: false, mail: null, ...over,
+  report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-10T09:15:00Z", claimed: false, page: null, test: false, mail: null, ...over,
 });
 export const event = (over: Partial<SaleEvent> = {}): SaleEvent => ({
   revision: "12", kind: "plan", at: "2026-12-10T10:00:00Z", actor_id: "me", owner_id: "me", next_on: null, step: null,

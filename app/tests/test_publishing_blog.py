@@ -4,11 +4,12 @@ Issue #620 (A12-02, решение 1229): итог публикации в бл�
 тексты статей для доставки (`blog.articles`) из базы.
 
 База настоящая (PostgreSQL), WordPress и площадки поддельные, сети нет, настоящие адреса клиентов не используются."""
+import re
 from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 from test_publisher import (
     SECRET,
@@ -644,7 +645,8 @@ def test_articles_export_gives_db_html_of_rows_in_the_blog(db):
         published_at=datetime(2026, 12, 24, 21, 5, tzinfo=timezone.utc)))
     db.commit()
     assert b.articles(db, "kuhni")[0]["items"][0]["date"] == "2026-12-25"
-    assert set(item) == {"slug", "title", "description", "date", "html", "sha256", "segment", "markdown", "call", "feed_call"}
+    assert set(item) == {"slug", "title", "description", "date", "html", "sha256", "segment", "markdown", "call", "feed_call",
+                         "service"}
     assert (item["call"], item["feed_call"]) == ("", "")
     assert item["markdown"] == ""  # html собран не из markdown: в ленту Дзена такая статья не идет
     assert item["segment"] == ""
@@ -943,6 +945,50 @@ def test_longest_blog_host_fits_the_target_field_without_hash(db):
     assert p.status == "awaiting" and p.target == "blog:" + host and len(p.target) <= 255
     assert blog_export_map(db, cid, host) == {"kak-vybrat": db.get(Article, aid).content_sha256}
     assert blog_export_map(db, cid, host[:-1] + "x") == {}
+
+
+# ---------- подпись данных: блог не собирается заново, пока статьи прежние (Issue #634, A10-10) ----------
+
+def _data(db):
+    db.expire_all()
+    return b.export(db, "kuhni")[0]["data"]
+
+
+def test_export_signature_covers_everything_the_pages_are_built_from(db):
+    """Любое поле, которое попадает в выгрузку текстов, меняет подпись; повторный запрос и сосед ее не меняют."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    first = _data(db)
+    assert re.fullmatch("[0-9a-f]{64}", first) and _data(db) == first
+    # поля строк, из которых `articles` собирает элемент; новое поле попадет в подпись само: она считается по всей строке
+    seen = {first}
+    for table, key, column, value in (
+            ("article", "id", "title", "Другой заголовок"), ("article", "id", "html", "<p>Другой текст</p>"),
+            ("article", "id", "html_sha256", "0" * 64), ("article", "id", "body_md", "Другой текст"),
+            ("article", "id", "meta_description", "Другое описание"), ("article", "id", "segment", "med"),
+            ("publication", "article_id", "published_at", now()), ("publication", "article_id", "call_text", "Призыв"),
+            ("publication", "article_id", "feed_call_text", "Призыв для ленты"),
+            ("publication", "article_id", "attempt_started_at", now() - timedelta(days=3))):
+        where = " AND channel = 'site'" if table == "publication" else ""
+        db.execute(text("UPDATE %s SET %s = :v WHERE %s = :id%s" % (table, column, key, where)), {"v": value, "id": aid})
+        got = _data(db)
+        assert got not in seen, column
+        seen.add(got)
+
+
+def test_export_signature_changes_when_the_list_of_articles_changes(db):
+    cid = blog_client(db)
+    new_article(db, cid)
+    run(db, cid)
+    one = _data(db)
+    other = blog_client(db, slug="sosed", site="https://sosed.example", host="blog.sosed.example")
+    new_article(db, other)
+    run(db, other)
+    assert _data(db) == one  # статьи соседа подпись не меняют
+    aid = db.scalar(select(Article.id).where(Article.client_id == cid))
+    db.execute(update(Article).where(Article.id == aid).values(withdrawn_at=now()))
+    assert _data(db) != one and b.export(db, "kuhni")[0]["approved"] == {}
 
 
 # ---------- способ сменился, пока проход уже шел (решение 1429) ----------

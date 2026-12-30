@@ -10,7 +10,8 @@ import httpx
 import pytest
 from helpers import ORIGIN, project_cookie, sign_in
 from notify_support import web_user
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
+from sqlalchemy.orm import Session
 from test_announce import BODY, DESC
 from test_publisher import MERGE, FakeChannel, FakeClock, Platform, approve, pub, publisher, seal_baseline, sha
 
@@ -46,7 +47,7 @@ class FakeMeta:
 
     def __init__(self):
         self.calls, self.token, self.uid, self.name = [], TOKEN, UID, "echo.ai"
-        self.answers, self.hook, self.on_status = {}, None, None
+        self.answers, self.hook, self.on_status, self.dead = {}, None, None, set()
 
     def send(self, method, path, body, headers):
         parts = urlsplit(path)
@@ -62,6 +63,8 @@ class FakeMeta:
             if isinstance(answer, Exception):
                 raise answer
             return answer[0], json.dumps(answer[1]).encode()
+        if name == "me" and headers.get("Authorization") in self.dead:
+            return DEAD[0], json.dumps(DEAD[1]).encode()
         if name == "me":
             return 200, json.dumps({"id": self.uid, "username": self.name}).encode()
         if name == "code":
@@ -296,6 +299,60 @@ def test_profile_belongs_to_one_client(web, db, gw, meta, monkeypatch):
     assert holder in locked[0] and len(locked[0]) == 2  # прежний держатель меняется под своим замком
     assert web.get(URL).json()["reason"] == "profile_released"
     assert [a.enabled for a in db.scalars(select(ChannelAutopost).order_by(ChannelAutopost.since))] == [False, True]
+
+
+@pytest.mark.parametrize("dead", [True, False])
+def test_dead_access_of_another_client_does_not_hold_the_profile(web, db, gw, meta, dead):
+    """Прежний держатель отозвал доступ, а суточной проверки еще не было: профиль свободен сразу."""
+    enter(web, db)
+    connect(web)
+    holder = row(db).client_id
+    other = web_user(gw, "4004", "kirill")
+    sites(db)
+    if dead:
+        meta.dead.add("Bearer " + meta.token)
+    meta.token = "THQ-of-the-new-owner"
+    assert connect(other) == (OK if dead else "profile_taken")
+    db.expire_all()
+    old = threads_access.get(db, holder)
+    assert (old.status, old.reason) == (("revoked", "profile_released") if dead else ("active", None))
+    assert web.get(URL).json()["status"] == ("none" if dead else "active")
+
+
+def test_connection_of_another_profile_does_not_ask_about_strangers(web, db, gw, meta):
+    """Подключение своего профиля чужие доступы не проверяет и не трогает."""
+    enter(web, db)
+    connect(web)
+    other = web_user(gw, "4004", "kirill")
+    sites(db)
+    meta.uid, meta.name = "17841400000000002", "other.name"
+    assert connect(other) == OK
+    assert (web.get(URL).json()["status"], other.get(URL).json()["profile"]) == ("active", "other.name")
+
+
+@pytest.mark.parametrize("answer", ["network", "denied"])
+def test_outage_does_not_take_the_profile_from_its_client(web, db, gw, meta, monkeypatch, answer):
+    enter(web, db)
+    connect(web)
+    other = web_user(gw, "4004", "kirill")
+    sites(db)
+    real, asked, waiting = ThreadsApi.profile, [], []
+
+    def profile(self, token):
+        asked.append(token)
+        if len(asked) == 2:  # первый вопрос о своем новом токене, второй о токене держателя
+            with Session(bind=db.get_bind()) as own:
+                waiting.append(own.scalar(text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND state = 'idle in transaction' AND pid <> pg_backend_pid()")))
+            raise ThreadsError(answer)
+        return real(self, token)
+
+    monkeypatch.setattr(ThreadsApi, "profile", profile)
+    db.rollback()  # своя сессия теста в счет не идет
+    assert connect(other) == "profile_taken" and len(asked) == 2
+    assert waiting == [0]  # пока Threads отвечает, базу никто не держит
+    assert web.get(URL).json()["status"] == "active"
 
 
 # ---------- управление ----------

@@ -6,6 +6,7 @@
 «цены»; отклонение клиента и потолок месяца; план не собирается по набору тем от прежней анкеты.
 """
 import importlib.util
+import math
 import pathlib
 import sys
 import tomllib
@@ -14,6 +15,7 @@ from datetime import date
 import pytest
 from test_site_plan import good_site, plan_of
 
+from echo_api import generation_input as gen
 from echo_api import query_norm
 from echo_api import strategy as st
 
@@ -226,11 +228,11 @@ def test_duplicates_word_forms_city_price_keep_bigger_demand():
 
 def test_asset_test_refuses_topic_without_asset():
     c = card(build(topic("установка бойлера", asset="")), "установка бойлера")
-    assert c["decision"] == "refuse" and "актив" in c["decision_reason"]
+    assert c["decision"] == "refuse" and "нет таблицы, расчета или образца" in c["decision_reason"]
 
 
 def test_priority_reasons_and_plan_cap():
-    r = build(topic("установка бойлера", intent="покупка", asset="калькулятор", demand=demand(5000)),
+    r = build(topic("установка бойлера", intent="покупка", asset="калькулятор", demand=demand(250)),
               topic("замена теплообменника котла", intent="обучение", asset="таблица"),
               topic("промывка системы отопления", intent="навигация", asset="схема"), month=2)
     hi = card(r, "установка бойлера")
@@ -241,6 +243,114 @@ def test_priority_reasons_and_plan_cap():
     assert r["month_plan"]["status"] == "ok" and len(r["month_plan"]["topics"]) == 2
     assert r["month_plan"]["topics"][0] == hi["key"]
     assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("нет тарифа")
+
+
+def visits(yandex=None, google=None):
+    """«Здоровье сайта»: переходы из поиска за 28 дней."""
+    return {"sources": [{"key": key, "status": "ok", "items": [{"key": "impressions", "value": 10**6},
+                                                               {"key": "clicks", "value": clicks}]}
+                        for key, clicks in (("search", yandex), ("google_search", google))]}
+
+
+WIDE, PRECISE = "промывка системы отопления", "замена насоса"
+
+
+@pytest.mark.parametrize(("wide", "health", "first"), [
+    (50_000, None, PRECISE),
+    (st.REACH + 1, None, WIDE),  # чуть шире порога: вклад убывает плавно, а не обрывом
+    (50_000, visits(yandex=60_000), WIDE),  # такие запросы сайту уже по силам
+    (50_000, visits(yandex=st.REACH, google=60_000), PRECISE),  # числа Google порядок тем не меняют (решение 1507)
+])
+def test_wide_query_waits_for_precise_ones(wide, health, first):
+    """#2052: по широкому запросу сайт без посетителей быстро на первую страницу не выйдет."""
+    r = build(topic(WIDE, demand=demand(wide)), topic(PRECISE, demand=demand(40)), month=1, health=health)
+    assert r["month_plan"]["topics"] == [card(r, first)["key"]]
+    big = health is not None and first == WIDE
+    assert (st.WIDE_REASON in card(r, WIDE)["reasons"]) is not big
+    assert st.WIDE_REASON not in card(r, PRECISE)["reasons"]
+
+
+def test_demand_counts_up_to_what_the_site_can_reach():
+    def points(count, reach=st.REACH, yandex=None):
+        return st._demand_points({"demand": {"count": count}}, reach, yandex)
+
+    assert points(0) == (1.0, False) and points(st.REACH) == (pytest.approx(3.4786, abs=1e-4), False)
+    assert points(st.REACH * 10) == (pytest.approx(2.4786, abs=1e-4), True)  # как у запроса с 29 показами
+    assert points(10**8) == (1.0, True)  # выше темы без данных о спросе
+    assert points(3000, reach=3000) == (pytest.approx(4.4773, abs=1e-4), False)
+    # Яндекс уже показывает сайт на первой странице: запрос по силам, и причина этому не противоречит
+    shown = {"shows": 100, "position": st.FIRST_PAGE}
+    assert points(3000, yandex=shown)[1] is False and points(3000, yandex={**shown, "position": 10.1})[1] is True
+
+
+def test_wide_query_is_fine_for_a_site_already_on_the_first_page():
+    def reasons(position):
+        row = {"shows": 40, "clicks": 3, "queries": 1, "position": position}
+        meta = {"period_from": "2026-11-16", "period_to": "2026-12-13", "status": "ok", "count": 1}
+        r = build(topic(WIDE, demand=demand(50_000)), yandex={"keys": {st.topic_key(WIDE): row}, "meta": meta})
+        return " ".join(card(r, WIDE)["reasons"])
+
+    assert "сайт уже на первой странице Яндекса" in reasons(3.0) and st.WIDE_REASON not in reasons(3.0)
+    assert st.WIDE_REASON in reasons(15.0)
+
+
+def test_reach_without_numbers_is_the_minimum():
+    for health in (None, {}, "сбой", {"sources": None}, {"sources": [None, {"key": "search", "items": None}]},
+                   {"sources": [{"key": "search", "items": [None, {"key": "clicks", "value": None}]}]},
+                   visits(yandex=0), visits(yandex="много"), visits(google=10**6)):
+        assert st.site_reach(health) == st.REACH, health
+    assert st.site_reach(visits(yandex=st.REACH + 1)) == st.REACH + 1
+
+
+def marked(channels, times=7):
+    """Тема из месячного разбора: в channels каналах ниши записи о том же набрали до times раз больше обычного."""
+    reach = ", каналов %d, до %d раз больше обычного" % (channels, times) if channels else ""
+    return {"reason": "Разбор 2026-12 (8 материалов, угол 2%s): спрашивают покупатели" % reach}
+
+
+@pytest.mark.parametrize(("channels", "bonus"), [(0, 0), (1, 0.5), (2, 1), (9, 1)])
+def test_topic_people_read_in_the_niche_gets_points(channels, bonus):
+    """#2060: один канал бывает случайностью, поэтому полный балл только за несколько."""
+    def points(**over):
+        return st._points({**topic(PRECISE, **over), "_stems": frozenset()}, frozenset())
+
+    (score, reasons), (plain, usual) = points(**marked(channels)), points()
+    assert score == plain + bonus and reasons == usual + [st.NICHE_REASON] * bool(bonus)
+
+
+def test_topic_people_read_in_the_niche_goes_first():
+    r = build(topic(PRECISE, demand=demand(40)), topic(WIDE, demand=demand(40), **marked(2)), month=1)
+    assert r["month_plan"]["topics"] == [card(r, WIDE)["key"]]
+    hidden = st.hide_demand(card(r, WIDE))["reasons"]  # причину видит и внешний клиент, чисел в ней нет
+    assert st.NICHE_REASON in hidden and not any(c.isdigit() for c in st.NICHE_REASON)
+
+
+def test_wide_query_people_read_in_the_niche_counts_as_reachable():
+    """Просмотры такой теме дают и посты: широкий запрос ее не опускает, но и выше порога не поднимает."""
+    def points(count, channels, reach=st.REACH):
+        return st._demand_points({"demand": {"count": count}, **marked(channels)}, reach, None)
+
+    top = points(st.REACH, 0)
+    assert points(10**6, 1) == points(st.REACH + 1, 2) == top
+    assert points(10**6, 1, reach=3000) == points(3000, 0, reach=3000) != top
+    assert points(10**6, 0)[1] is True and points(40, 2) == points(40, 0)
+    r = build(topic(WIDE, demand=demand(50_000), **marked(1)))
+    assert st.WIDE_REASON not in card(r, WIDE)["reasons"]
+
+
+def test_industry_page_is_not_put_off_for_a_wide_query():
+    """Страниц под отрасль в плане не больше трети, и пишем мы их под частые запросы (решение 1393)."""
+    query = "обслуживание котлов пекарни"
+    r = build(topic(query, segment="пекарни", demand=demand(50_000)), topic(PRECISE, demand=demand(40)), month=1)
+    assert r["month_plan"]["topics"] == [card(r, query)["key"]]
+    assert st.WIDE_REASON not in card(r, query)["reasons"]
+    assert st._demand_points({"demand": {"count": 10**6}, "segment": "пекарни"}, st.REACH, None) == (
+        1 + math.log10(st.REACH + 1), False)
+
+
+def test_wide_reason_is_shown_to_outside_client_without_numbers():
+    hidden = st.hide_demand(card(build(topic(WIDE, demand=demand(50_000))), WIDE))
+    assert st.WIDE_REASON in hidden["reasons"] and not any(c.isdigit() for c in " ".join(hidden["reasons"]))
 
 
 def test_equal_topics_take_turns_between_clusters():
@@ -276,8 +386,8 @@ def test_month_two_prefers_new_article_to_updates_unless_pinned():
     fresh = "промывка системы отопления"
     page = "ремонт котла"
     topics = st.validate_topic_set(body(
-        topic(popular, intent="покупка", demand=demand(5000)),
-        topic(page, intent="покупка", demand=demand(3000)),
+        topic(popular, intent="покупка", demand=demand(250)),
+        topic(page, intent="покупка", demand=demand(150)),
         topic(fresh, asset="схема промывки"),
     ), today=TODAY)
     topics["imported_at"] = "2026-12-15T09:00:00Z"
@@ -401,6 +511,113 @@ def test_segment_pages_take_a_third_of_month_plan_first():
     # других тем нет: план не пустеет
     assert len(build(*segs, month=6)["month_plan"]["topics"]) == 4
     assert len(build(*segs, month=1)["month_plan"]["topics"]) == 1
+
+
+def svc(service, query=None, **over):
+    return topic(query or service, service=service, **{"intent": "покупка", **over})
+
+
+def test_service_field_is_checked():
+    plain, empty = (st.validate_topic_set(body(t), today=TODAY) for t in (topic("x"), topic("x", service="")))
+    assert st.sha(plain) == st.sha(empty)  # хеш прежних наборов не меняется
+    ok = st.validate_topic_set(body(svc("Ремонт котлов", "ремонт котла цена")), today=TODAY)
+    assert ok["topics"][0]["service"] == "Ремонт котлов"
+    for bad in (svc("Ремонт котлов", intent="обучение"),
+                svc("Ремонт котлов", "ремонт котла пекарни", segment="пекарни"),
+                svc("цена")):  # название без значимых слов
+        assert code(body(bad)) == ("bad_service", "service")
+    assert code(body(svc("Ремонт котлов", "ремонт котла"), svc("ремонт котла", "починка котла"))) == ("bad_service", "service")
+    assert code(body(svc("у" * 101))) == ("too_long", "service")
+    names = ["Ремонт котлов", "Монтаж котлов", "Чистка дымохода", "Замена насоса", "Расчет топлива", "Выбор автоматики",
+             "Поставка труб", "Пусконаладка", "Опрессовка"]
+    assert len(names) == st.MAX_SERVICE_PAGES + 1
+    st.validate_topic_set(body(*[svc(n) for n in names[:-1]]), today=TODAY)
+    assert code(body(*[svc(n) for n in names])) == ("too_many_services", "service")
+
+
+def test_service_page_wins_over_article_with_the_same_words():
+    article = topic("ремонт газового котла", intent="обучение", demand=demand(count=9000))
+    page = svc("Ремонт котлов", "ремонт газового котла цена")
+    res = build(article, page)
+    got = card(res, page["query"])
+    assert (got["decision"], got["service"]) == ("new", "Ремонт котлов") and "страница услуги: Ремонт котлов" in got["reasons"]
+    assert card(res, article["query"])["decision"] == "refuse" and "service" not in card(res, article["query"])
+    # та же пара без отметки: остается тема с большим спросом, как раньше
+    res = build(article, topic(page["query"], intent="покупка"))
+    assert card(res, article["query"])["decision"] == "new"
+
+
+def test_service_page_does_not_push_articles_about_the_service_to_a_human():
+    res = build(svc("Ремонт котлов", "ремонт газового котла цена"),
+                topic("как проходит ремонт газового котла", demand=demand()))
+    assert [t["decision"] for t in res["topics"]] == ["new", "new"]
+    # две страницы услуг с почти одним запросом по-прежнему разводит человек, две статьи тоже
+    res = build(svc("Ремонт котлов", "ремонт газового котла"), svc("Котлы", "ремонт газового котла зимой"))
+    assert sorted(t["decision"] for t in res["topics"]) == ["check", "new"]
+    assert sorted(t["decision"] for t in build(topic("ремонт газового котла"), topic("ремонт газового котла зимой"))["topics"]) == ["check", "new"]
+
+
+def test_service_page_without_an_asset_leaves_the_article():
+    article = topic("ремонт газового котла", intent="обучение")
+    for asset in ("", "к" * (st.ASSET_MIN - 1)):
+        res = build(svc("Ремонт котлов", "ремонт газового котла цена", asset=asset), article)
+        assert card(res, article["query"])["decision"] == "new", asset
+    assert st.ASSET_MIN == gen.ASSET_MIN
+
+
+@pytest.mark.parametrize("url,title,query,decision", [
+    ("/implantaciya", "Имплантация зубов", "поставить имплант цена", "update"),  # услуга та же, слова запроса другие
+    ("/implantaciya", "Имплантация зубов", "имплантация зубов цена", "update"),
+    ("/uslugi/implant", "Поставить имплант: цены", "поставить имплант цена", "update"),  # тот же запрос
+    ("/blog/implantaciya", "Имплантация зубов: 5 ошибок", "поставить имплант цена", "new"),  # статья услугу не продает
+    ("/blog/implant", "Поставить имплант", "поставить имплант цена", "update"),  # тот же запрос проверка статей не пропустит
+    ("/brekety", "Брекеты", "поставить имплант цена", "new"),
+])
+def test_own_page_of_the_service_stops_a_second_one(url, title, query, decision):
+    res = build(svc("Имплантация зубов", query),
+                page_index={"complete": True, "pages": [{"url": "https://shop.ru" + url, "title": title}]})
+    assert card(res, query)["decision"] == decision
+
+
+def test_own_article_does_not_replace_the_service_page_but_ours_does():
+    def one(query="поставить имплант цена", asked=None, **article):
+        res = build(svc("Имплантация зубов", query), articles=[{"url": None, "slug": "a", "query": asked, **article}])
+        return res["topics"][0]["decision"]
+
+    assert one("имплантация зубов цена", title="Сколько заживает имплантация зубов") == "new"
+    assert one("имплантация зубов цена", title="Сколько заживает имплант", asked="имплантация зубов") == "update"
+    assert one(title="Готовим к операции", service="Имплантация зубов") == "update"  # написана по прежнему набору
+    assert one(title="Готовим к операции", service="Установка брекетов") == "new"
+
+
+def test_service_changes_plan_sha_only_where_present():
+    q = "ремонт котла цена"
+    with_service, without = build(svc("Ремонт котлов", q)), build(topic(q, intent="покупка"))
+    assert st.plan_sha(with_service) != st.plan_sha(without)
+    card(with_service, q).pop("service")
+    assert st.plan_sha(with_service) == st.plan_sha(without)
+
+
+def test_service_pages_open_the_month_but_take_only_a_third():
+    services = [svc(n) for n in ("Монтаж котлов", "Опрессовка труб", "Поставка радиаторов", "Пусконаладка горелок")]
+    general = [topic(q, demand=demand(count=9000)) for q in ("чистка дымохода", "замена насоса", "расчет топлива", "выбор автоматики")]
+
+    def plan(*topics, month):
+        res = build(*topics, month=month)
+        by_key = {t["key"]: t for t in res["topics"]}
+        return ["service" if by_key[k].get("service") else "segment" if by_key[k].get("segment") else ""
+                for k in res["month_plan"]["topics"]]
+
+    assert plan(*general, *services, month=6) == ["service"] * 2 + [""] * 4
+    assert plan(*general, *services, month=2) == ["service", ""]
+    assert plan(*general, *services, month=8) == ["service"] * 2 + [""] * 4 + ["service"] * 2
+    # лишние ждут и тогда, когда по баллу стояли бы выше статей
+    cards = [{"key": n, "decision": "new", "service": n < 4} for n in range(6)]
+    assert [c["key"] for c in st._spread_pages(cards, 6)] == [0, 1, 4, 5, 2, 3]
+    assert plan(*services, month=6) == ["service"] * 4  # других тем нет: план не пустеет
+    segs = [seg("ремонт котла", n, demand=demand(count=9000)) for n in ("пекарни", "гостиницы", "теплицы")]
+    mixed = plan(*general, *services, *segs, month=6)
+    assert mixed[:2] == ["service"] * 2 and sorted(mixed[2:]) == ["", "", "segment", "segment"]
 
 
 def test_segment_changes_plan_sha_only_where_present():

@@ -3,7 +3,7 @@
 Только добавляющая: новая таблица, прежний код о ней не знает.
 
 Revision ID: 0199
-Revises: 0196
+Revises: 0198
 Create Date: 2026-12-30
 """
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0199'
-down_revision: Union[str, Sequence[str], None] = '0196'
+down_revision: Union[str, Sequence[str], None] = '0198'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

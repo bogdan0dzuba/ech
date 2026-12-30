@@ -110,6 +110,14 @@
     try { var saved = load(); if (saved && saved.key === key) localStorage.removeItem(STORE); } catch (e) { /* нет доступа */ }
   }
 
+  // Откуда пришли к форме: форма на главной, а ведут на нее ссылки с других страниц сайта. Только путь, без параметров.
+  function fromPage() {
+    try {
+      var prev = new URL(document.referrer);
+      if (location.pathname === '/' && prev.origin === location.origin) return prev.pathname;
+    } catch (e) { /* пришли не со страницы */ }
+    return location.pathname;
+  }
   function auditPath(state) { return '/public/audit/' + encodeURIComponent(state.key); }
   function fullReport(data) { return data && data.locked === false && data.full; }
   function acceptsLead(state, data) {
@@ -557,7 +565,7 @@
       }
       btn.disabled = true;
       say('Запускаем проверку...', '');
-      call(api, 'POST', '/public/audit', { url: value }).then(function (res) {
+      call(api, 'POST', '/public/audit', { url: value, page: fromPage() }).then(function (res) {
         if ((res.status !== 200 && res.status !== 202) || !res.body.key) { say(errText(res, mail), 'err'); btn.disabled = false; return; }
         save(res.body.key, res.body.domain);
         var st = startState(form, res.body.key, res.body.domain);

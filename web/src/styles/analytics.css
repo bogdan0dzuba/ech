@@ -5,18 +5,12 @@
 .an-notes { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 .an-notes strong { color: var(--fg); font-weight: 500; }
 .an-foot { margin-top: 8px; }
-.an-bottom { display: grid; gap: 14px; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; }
 .an-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .an-bars li { display: grid; grid-template-columns: 150px minmax(60px, 1fr) 52px 76px; gap: 10px; align-items: center; font-size: 13.5px; }
 .an-bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .an-bar-track { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
 .an-bar { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
 .an-bar-val { text-align: right; min-width: 3ch; }
-.an-range { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
-.an-range label { display: grid; gap: 2px; }
-.an-range input[type="date"] { min-height: 36px; padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--fg); font: inherit; }
-.an-range-err { flex: 1 1 100%; color: var(--crit); margin: 0; }
-@media (max-width: 1100px) { .an-bottom { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 520px) {
   .an-toolbar { gap: 6px; }
   .an-toolbar .seg { width: 100%; }
@@ -53,7 +47,6 @@
 @media (min-width: 761px) {
   .an-page { gap: 10px; }
   .an-toolbar { gap: 8px 16px; }
-  .an-page .an-bottom { gap: 10px; }
   .an-page .an-bars { gap: 6px; }
 }
 

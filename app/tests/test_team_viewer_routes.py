@@ -7,6 +7,7 @@ from sqlalchemy import select
 from test_team_project import boss, login, project, staff, user_id  # noqa: F401
 
 from echo_api import (
+    article_ai,
     article_card,
     article_contribution,
     article_results,
@@ -27,11 +28,12 @@ def test_every_google_route_hides_numbers_from_viewer(boss, db, gw, monkeypatch)
     lead = staff(boss, gw)
     pid = project(lead, "Клиент", "client.example")
     seen = []
-    for module, name in ((article_card, "build"), (article_contribution, "view"), (article_results, "build_view"),
-                         (echo_results, "view"), (monthly_report, "month_view"), (strategy_routes.svc, "view")):
+    for module, name in ((article_ai, "view"), (article_card, "build"), (article_contribution, "view"),
+                         (article_results, "build_view"), (echo_results, "view"),
+                         (monthly_report, "month_view"), (strategy_routes.svc, "view")):
         monkeypatch.setattr(module, name, lambda *a, **k: seen.append(k["hide_google"]) or {})
     paths = (f"/api/articles/{uuid.uuid4()}/card", "/api/site/articles-contribution", "/api/published/results",
-             "/api/home/results", "/api/reports/monthly/2026-11", "/api/strategy")
+             "/api/site/articles-ai", "/api/home/results", "/api/reports/monthly/2026-11", "/api/strategy")
     for who, hidden in ((boss, True), (lead, False)):
         for path in paths:
             seen.clear()

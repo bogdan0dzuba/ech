@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import analytics_scope, article_contribution, article_days, article_results
+from echo_api import analytics_scope, article_ai, article_contribution, article_days, article_results
 from echo_api.api_routes import Current, current
 from echo_api.database import get_db
 from echo_api.models import Publication
@@ -83,3 +83,9 @@ def get_articles_contribution(
         return article_contribution.view(db, cur.client.id, period, hide_google=cur.outsider)
     except (article_contribution.PeriodError, analytics_scope.RangeError) as exc:
         raise HTTPException(422, str(exc)) from None
+
+
+@router.get("/articles-ai")
+def get_articles_ai(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Какие статьи Google показал в ответах ИИ за 28 дней (Issue #2036). Режиму поддержки закрыто."""
+    return article_ai.view(db, cur.client.id, hide_google=cur.outsider)

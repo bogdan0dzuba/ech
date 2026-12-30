@@ -3,7 +3,7 @@
  * (одинаковы при каждой загрузке), чтобы экраны и тесты видели одно и то же. Правила те же, что у сервера: нет данных
  * = null, а не ноль; Google отдельно от Яндекса и только при подключенном Google.
  */
-import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, Connection, ContributionBlock, DateRange, FreshNumbers, FreshSource, InsightChange, Insights, MetricBaseline, MetricDay, MetricDaySource, MetricPeriods, MetricScope, MetricScopeInfo, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
+import type { AnalyticsPeriod, ArticlesAi, ArticlesContribution, ChartMarkers, Connection, ContributionBlock, DateRange, FreshNumbers, FreshSource, InsightChange, Insights, MetricBaseline, MetricDay, MetricDaySource, MetricPeriods, MetricScope, MetricScopeInfo, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
 import type { MockScenario } from "./mock";
 import { ApiRequestError } from "./types";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -451,6 +451,24 @@ export function demoContribution(st: MockAnalyticsState, period: AnalyticsPeriod
     visits: metrika.status === "ok" ? 38 - i * 6 : null, leads: metrika.status === "ok" ? Math.max(0, 3 - i) : null,
   }));
   return { ...body, status: metrika.status === "ok" || google.status === "ok" ? "ok" : "no_data", reason: null, google_search: google, metrika, top };
+}
+
+/** Статьи в ответах ИИ Google (Issue #2036): три статьи из шести показаны. Правила закрытого доступа как у вклада статей. */
+export function demoArticlesAi(st: MockAnalyticsState): ArticlesAi {
+  if (st.support) throw new ApiRequestError("support_forbidden", 403);
+  const body: ArticlesAi = { status: "no_data", reason: null, from: null, to: null, fetched_at: null, stale: null, articles: null, shown: null, items: [], last_error: null };
+  if (!st.site) return { ...body, reason: "site_missing" };
+  const g = st.google;
+  if (!g || g.status !== "connected" || !g.scopes.includes(GSC_SCOPE)) return { ...body, reason: "not_connected" };
+  if (!st.site.gsc_site_url) return { ...body, reason: "gsc_not_selected" };
+  if (st.scenario === "fresh" || st.scenario === "empty") return { ...body, reason: "no_articles" };
+  const last = lastDay();
+  const rows: [string, number, number][] = [["Сколько стоит ремонт кухни под ключ", 96, 3], ["Как выбрать подрядчика: чек-лист", 41, 1], ["Сроки ремонта ванной по этапам", 12, 0]];
+  return {
+    ...body, status: "ok", from: iso(new Date(last.getTime() - 27 * DAY_MS)), to: iso(last), fetched_at: new Date(last.getTime() + DAY_MS).toISOString(), stale: false,
+    articles: 6, shown: rows.length,
+    items: rows.map(([title, impressions, clicks], i) => ({ publication_id: `demo-pub-${i + 1}`, title, url: `https://example.ru/blog/statya-${i + 1}`, published_on: iso(new Date(last.getTime() - (20 + i * 9) * DAY_MS)), impressions, clicks })),
+  };
 }
 
 const INSIGHT_SOURCES: { source: MetricDaySource; system: "yandex" | "google"; metric: string; label: string }[] = [

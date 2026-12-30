@@ -175,7 +175,8 @@ def test_long_row_of_spaces_in_a_field_is_quick():
 
 @pytest.mark.parametrize("text", [
     "ключ=ab+%s", "/ab+cd+%s", "+%s", "до+%s+после", "%s+/x", "я+%s", "Салон %s.",
-    "пароль: " + "a" * 150 + "1", "admin:" + "a" * 150 + "1", "парольный доступ: Qwerty12",
+    "пароль: " + "a" * 150 + "1", "пароль" + "отличного" * 4 + ": Qwerty12",
+    "admin:" + "a" * 150 + "1", "парольный доступ: Qwerty12",
     "x-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.dozjgNryP4J3jVmN", "база my-app+postgresql://user:pw@host",
 ])
 def test_secret_glued_to_other_text_found(text):

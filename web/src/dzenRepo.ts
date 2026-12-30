@@ -32,8 +32,9 @@ const WHY: Record<string, string> = {
   pr_closed: "Запрос с лентой закрыли на GitHub без слияния. Заново без вас не открываем.",
   no_folder: "В репозитории нет папки public, а лента должна лежать в ней. Когда папка появится, разрешите еще раз.",
 };
-/** Что происходит с лентой. Незнакомая причина: общие слова о состоянии. */
-export function dzenRepoSays(repo: DzenRepo): string {
+/** Что происходит с лентой. Незнакомая причина: общие слова о состоянии. seat: клиент, у которого подключениями занят менеджер. */
+export function dzenRepoSays(repo: DzenRepo, seat = false): string {
+  if (seat && repo.reason === "no_access") return "Доступ к репозиторию не работает, лента не обновляется. Его проверит ваш менеджер.";
   if (repo.state === "off") return `Файл ленты ${repo.path} стоит в вашем репозитории, но больше не обновляется. Чтобы новые статьи снова в него попадали, разрешите обновление.`;
   if (repo.reason !== null && Object.hasOwn(WHY, repo.reason)) return WHY[repo.reason];
   if (repo.state === "placed") return "Файл ленты уже в репозитории. Ждем, когда сайт соберется и покажет его.";

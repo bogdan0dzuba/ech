@@ -12,6 +12,7 @@ from fake_github import REPO, TOKEN, FakeGitHub
 from helpers import ORIGIN, sign_in
 from sqlalchemy import delete, select, text, update
 from test_publisher import T0, new_article
+from test_service_topics import SERVICE, topics
 from test_site_repo_publisher import FORMAT, SITE, setup_client
 from test_site_repo_publisher import Env as Articles
 
@@ -633,7 +634,10 @@ def test_the_request_is_closed_later_when_it_cannot_be_now(e, monkeypatch, why):
             m.setattr(service_hold, "service_hold", lambda *a, **kw: "suspended")
         else:
             e.gh.fail = [("GET", r"/pulls/2$", 502 if why == "network" else 422)]
-        assert e.sweep(minutes=5).mark is not None and e.gh.writes() == []
+        row = e.sweep(minutes=5)
+        assert row.mark is not None and e.gh.writes() == []
+        wait = {"hold": dzen_repo.HOUR, "network": dzen_repo.IDLE, "refused": dzen_repo.DAY}[why]
+        assert row.next_at == e.at + wait
     e.gh.fail = []
     assert e.sweep(hours=1).mark is None and e.gh.prs[2]["state"] == "closed"
 
@@ -713,6 +717,23 @@ def test_what_goes_into_the_feed(e):
     assert '<p>Больше на <a href="https://acme.example">acme.example</a></p><p>Источник' in xml
 
 
+def test_a_service_page_is_an_offer_and_stays_out_of_the_feed(e):
+    """Тема с полем service: страница с ценой и призывом заказать, в Дзен она не идет (решение 2159)."""
+    offer = e.article()  # «как выбрать», запрос темы SERVICE
+    e.article("kak-hranit")
+    e.allow()
+    e.sweep()
+    assert set(e.links()) == {SITE + "/blog/kak-vybrat/", SITE + "/blog/kak-hranit/"}, "без набора обе статьи"
+    art = e.db.get(Article, offer)
+    pub = e.db.scalar(select(Publication).where(Publication.article_id == offer))
+    assert page_call._in_feed(e.db, art, pub, "repo")
+    topics(e.db, e.cid, SERVICE, at=art.created_at - timedelta(days=1))
+    e.sweep(hours=7)
+    assert e.links() == [SITE + "/blog/kak-hranit/"]
+    assert not page_call._in_feed(e.db, art, pub, "repo"), "подписи для Дзена у нее нет"
+    assert page_call._in_feed(e.db, art, pub, "plugin"), "плагин признака не видит (Issue #2171)"
+
+
 def test_no_articles_no_file(e):
     e.allow()
     row = e.sweep()
@@ -728,9 +749,9 @@ def test_the_dzen_signature_is_ours_when_dzen_took_the_feed(e):
     assert page_call.feed(e.db, e.cid) == "repo" and not page_call.shared(e.db, e.cid)
     art, pub = e.db.execute(select(Article, Publication).join(
         Publication, Publication.article_id == Article.id)).first()
-    assert page_call._in_feed(art, pub, "repo") and not page_call._in_feed(art, pub, "")
+    assert page_call._in_feed(e.db, art, pub, "repo") and not page_call._in_feed(e.db, art, pub, "")
     art.segment = "Клиники"
-    assert not page_call._in_feed(art, pub, "repo")
+    assert not page_call._in_feed(e.db, art, pub, "repo")
     e.db.rollback()
     dzen_repo.forbid(e.db, e.cid, e.uid)
     e.db.commit()

@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import type { DzenRepo as Repo } from "../api/types";
 import { DZEN_REPO_BUTTON, DZEN_REPO_TITLE, DZEN_REPO_VERSION, dzenRepoSays, dzenRepoTerms } from "../dzenRepo";
-import { clientDecides, decides, isOwner } from "../roles";
+import { clientDecides, decides, isOwner, isSeat } from "../roles";
 import { Banner } from "../ui/kit";
 import type { Act } from "./DzenSteps";
 
@@ -20,11 +20,11 @@ export function DzenRepo({ repo, site, live, busy, act, children }: {
     {off}
   </>;
   if (repo.state === "work" || repo.state === "placed") return <>
-    {live && repo.reason === null ? <p className="small">Ленту обновляет Echo AI: файл {repo.path} в вашем репозитории.</p> : <Banner kind={repo.reason === "no_access" || repo.reason === "not_live" || repo.reason === "paused" ? "warn" : "info"}>{dzenRepoSays(repo)}</Banner>}
+    {live && repo.reason === null ? <p className="small">Ленту обновляет Echo AI: файл {repo.path} в вашем репозитории.</p> : <Banner kind={repo.reason === "no_access" || repo.reason === "not_live" || repo.reason === "paused" ? "warn" : "info"}>{dzenRepoSays(repo, isSeat(me))}</Banner>}
     {off}
   </>;
   return <>
-    {repo.state !== "offer" && <Banner kind="warn">{dzenRepoSays(repo)}</Banner>}
+    {repo.state !== "offer" && <Banner kind="warn">{dzenRepoSays(repo, isSeat(me))}</Banner>}
     <div className="stack" data-dzen-repo>
       <p><b>{DZEN_REPO_TITLE}</b></p>
       <ol className="tg-steps">{dzenRepoTerms(repo.path).map((t) => <li key={t}>{t}</li>)}</ol>

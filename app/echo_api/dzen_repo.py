@@ -37,6 +37,7 @@ from echo_api import (
     page_edit,
     publish_connection,
     repo_access,
+    service_topics,
     tg_format,
 )
 from echo_api.database import session_factory
@@ -203,12 +204,13 @@ def build(db: Session, client_id, where: Place, *, empty: bool) -> bytes:
                Publication.mode == "auto", Publication.status == "published",
                Publication.target == fit_target(repo_target(where.repo, where.fmt.dir)))
         .order_by(Publication.published_at, Article.slug)).all()
+    offers = service_topics.ids(db, client_id, [art for art, _ in rows])
     items = []
     for n, (art, pub) in enumerate(rows):  # номер считаем и у снятых: картинка вышедшей статьи не меняется
-        # страница под отрасль это предложение; с картинками из каталога статьи адрес решает сборка сайта; у вышедшей с
-        # правками владельца согласованный текст уже не тот, что на сайте
+        # страницы под отрасль и услугу это предложения, а не статьи; у статьи с картинками из ее каталога адрес
+        # решает сборка сайта; у вышедшей с правками владельца согласованный текст уже не тот, что на сайте
         if pub.published_at is not None and art.withdrawn_at is None and not art.segment \
-                and art.approved_sha256 == art.content_sha256 \
+                and art.id not in offers and art.approved_sha256 == art.content_sha256 \
                 and pub.last_reason not in ("owner_edited", "version_unchecked") and SCHEME not in art.html \
                 and sha256_text(art.html) == art.html_sha256:
             items.append(dzen_text.Item(

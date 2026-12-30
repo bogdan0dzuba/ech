@@ -158,6 +158,12 @@ describe("разрешения менять сайт", () => {
     expect(await screen.findByRole("button", { name: "Выключить обновление ленты" })).toBeTruthy();
   });
 
+  it("доступ к репозиторию сломан: клиенту говорим про менеджера, строки «Сайт» у него нет", async () => {
+    open("member", "/connect", { getDzenAccess: async () => dzen({ state: "placed", reason: "no_access" }), getDzenFeed: feed("ok") });
+    expect(await screen.findByText(/лента не обновляется\. Его проверит ваш менеджер/)).toBeTruthy();
+    expect(screen.queryByText(/в строке «Сайт»/)).toBeNull();
+  });
+
   it("участнику без права согласовать блока нет", async () => {
     const base = createMockApi(memoryStorage(), "?mock=member&mock_login=1");
     open("member", "/connect", { me: base.me.bind(base) });

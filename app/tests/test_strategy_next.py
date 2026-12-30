@@ -1242,6 +1242,15 @@ def test_steps_and_build_count_with_the_same_numbers(auto, db, monkeypatch):
     assert seen == [health, None, health]
 
 
+def test_next_plan_is_built_without_health(auto, db, monkeypatch):
+    """Ошибка базы в «Здоровье сайта» откатывает только точку сохранения: следующий план собран без его чисел."""
+    cid, row = auto
+    write(db, cid, planned(row))
+    monkeypatch.setattr(svc.site_health, "build", lambda s, *a, **k: s.execute(text("SELECT 1 / 0")))
+    built = strategy_next.run(db, cid).built
+    assert built is not None and {x["name"]: x["status"] for x in built.inputs}["health"] == "no_data"
+
+
 def test_broken_calculation_does_not_hide_the_steps(auto, db, monkeypatch, caplog):
     cid, row = auto
     write(db, cid, planned(row))

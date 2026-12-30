@@ -80,10 +80,10 @@
 
 Набор тем, план месяца и его согласование, калитка выпуска по индексации, вход генерации статей.
 
-- Сервер: `strategy*` `admin_strategy_routes` `topics_input` `generation_input` `query_norm` `topic_research` `topic_groups` `index_gate` `admin_index_gate_routes`
+- Сервер: `strategy*` `admin_strategy_routes` `topics_input` `generation_input` `query_norm` `topic_research` `niche_reach` `topic_groups` `index_gate` `admin_index_gate_routes`
 - Кабинет: `screens/Strategy*` `screens/strategy*` `screens/PlanMonth*` `screens/planMonth*` `admin/Strategy*`
-- Документы: `CABINET.md` `STRATEGY.md` `INDEX-GATE.md` `CONTENT-GENERATION.md` `TOPIC-RESEARCH.md`
-- Тесты сервера: `cd app && pytest -q tests/test_strategy*.py tests/test_index_gate.py tests/test_topic_research.py`
+- Документы: `CABINET.md` `STRATEGY.md` `INDEX-GATE.md` `CONTENT-GENERATION.md` `TOPIC-RESEARCH.md` `NICHE-REACH.md`
+- Тесты сервера: `cd app && pytest -q tests/test_strategy*.py tests/test_index_gate.py tests/test_topic_research.py tests/test_niche_reach.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/Strategy src/screens/strategy src/screens/PlanMonth src/screens/planMonth src/admin/Strategy`
 
 ## [Статьи](code-map/articles.md)

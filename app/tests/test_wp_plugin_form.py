@@ -29,9 +29,10 @@ function register_deactivation_hook($file, $f) { $GLOBALS['hooks']['off'] = $f; 
 class WP_User {
     public $ID = 7;
     public $user_login = 'echo-ai';
+    public $display_name;
     public $caps;
     public $roles;
-    function __construct($caps) { $this->caps = $caps;
+    function __construct($caps) { $this->caps = $caps; $this->display_name = $GLOBALS['in']['name'] ?? 'Echo AI';
         $this->roles = array_filter(array_keys($caps), fn($c) => in_array($c, ['author', 'editor', 'subscriber'])); }
     function has_cap($c) { return !empty($this->caps[$c]); }
     function add_cap($c) { $this->caps[$c] = true; }
@@ -64,6 +65,18 @@ const ARRAY_A = 'ARRAY_A';
 function get_post($p, $as = '') { $row = $GLOBALS['posts'][$p] ?? null;
     return $row && $as === '' ? (object) ($row + array('post_password' => '')) : $row; }
 function wp_slash($v) { return addslashes($v); }
+function wp_specialchars_decode($v) { return htmlspecialchars_decode($v, ENT_QUOTES); }
+function sanitize_text_field($v) { return trim(strip_tags($v)); }
+function wp_parse_url($u, $part) { return parse_url($u, $part); }
+function home_url() { return 'https://site.example'; }
+function username_exists() { return false; }
+function is_wp_error($v) { return $v === null; }
+$GLOBALS['made'] = array();
+// косую черту снимает, как WordPress; отдает номер пользователя
+function wp_update_user($d) {
+    $GLOBALS['made'][] = array('display_name' => stripslashes($d['display_name'])) + $d; return 7;
+}
+function wp_insert_user($d) { wp_update_user($d); $GLOBALS['user'] = new WP_User(array('author' => true)); return 7; }
 function get_comment($c) { return $c === 90 ? (object) array('comment_post_ID' => 2) : null; }
 function is_multisite() { return false; }
 function wp_is_application_passwords_available() { return true; }
@@ -82,7 +95,7 @@ function plugin_basename($f) { return $f; }
 function get_option($k, $d = false) { return isset($GLOBALS['db'][$k]) ? $GLOBALS['db'][$k] : $d; }
 function update_option($k, $v) { $GLOBALS['db'][$k] = $v; }
 function delete_option($k) { unset($GLOBALS['db'][$k]); }
-function current_user_can() { return true; }
+function current_user_can() { return $GLOBALS['in']['can'] ?? true; }
 function user_can() { return true; }
 function check_admin_referer() {}
 function wp_nonce_field() {}
@@ -132,7 +145,7 @@ if (isset($in['posts'])) {
 $html = ob_get_clean();
 echo json_encode(array('db' => (object) $GLOBALS['db'], 'html' => $html, 'out' => $out,
     'caps' => $GLOBALS['user'] ? $GLOBALS['user']->caps : null,
-    'meta' => (object) $GLOBALS['meta'],
+    'meta' => (object) $GLOBALS['meta'], 'made' => $GLOBALS['made'],
     'other' => $GLOBALS['other'] ? $GLOBALS['other']->caps : null));
 """
 
@@ -259,6 +272,39 @@ def test_theme_that_sends_the_page_in_parts_gets_no_second_description(head):
 
 def test_page_without_our_place_is_not_touched():
     assert php(page="<head></head>")["out"] == "<head></head>"
+
+
+# ---------- кого читатель видит автором (Issue #2075) ----------
+
+@pytest.mark.parametrize("title, seen", [
+    ("Кухни &quot;Вега&quot; &amp; Ко", 'Кухни "Вега" & Ко'), ("  ", "site.example"), ("О\\К", "О\\К"),
+    ("я" * 300, "я" * 100), ("&lt;b&gt;&lt;/b&gt;", "site.example")])
+def test_author_of_the_articles_is_the_company(title, seen):
+    """Читатель видит компанию, администратор в списке пользователей «Echo AI»."""
+    got = php(hook="admin_post_echo_ai_connect_allow", db={"blogname": title}, post={"echo_state": STATE})
+    [user] = got["made"]
+    assert user["display_name"] == seen
+    assert (user["user_login"], user["first_name"], user["role"]) == ("echo-ai", "Echo AI", "author")
+    assert "password=secret" in got["out"]
+
+
+def test_former_name_is_changed_once_and_only_if_nobody_changed_it():
+    named = {"blogname": "Кухни Вега", "echo_ai_connect_named": "1"}
+    got = php(hook="admin_init", caps=AUTHOR, db={"blogname": "О\\К"})
+    assert got["made"] == [{"ID": 7, "display_name": "О\\К", "first_name": "Echo AI"}]
+    assert got["db"] == {**named, "blogname": "О\\К"}
+    assert php(hook="admin_init", caps=AUTHOR, db=named)["made"] == []  # вернули «Echo AI» сами: больше не трогаем
+    got = php(hook="admin_init", caps=AUTHOR, name="Анна, кухни Вега", db={"blogname": "Кухни Вега"})
+    assert got["made"] == [] and got["db"] == named
+    assert php(hook="admin_init", db={"blogname": "Кухни Вега"})["made"] == []  # нашего пользователя еще нет
+    got = php(hook="admin_init", caps=AUTHOR, can=False, db={"blogname": "Кухни Вега"})  # зашел не администратор
+    assert got["made"] == [] and "echo_ai_connect_named" not in got["db"]
+
+
+def test_allow_window_says_whom_readers_will_see():
+    ask = {"get": {"echo_state": STATE}, "db": {"blogname": "Вега &amp; Ко"}}
+    assert "Автором статей читатели увидят: «Вега &amp; Ко»" in php(**ask)["html"]
+    assert "Автором статей читатели увидят: «Анна»" in php(**ask, caps=AUTHOR, name="Анна")["html"]
 
 
 # ---------- отметка «старые записи» (Issue #1590) ----------

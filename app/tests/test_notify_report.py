@@ -1,6 +1,7 @@
 """Недельный отчет в Telegram (Issue #722, B5.9, решение 722, docs/WEEKLY-REPORT.md, раздел 7.2): постановка текста в
 очередь при сборке недели, правила чтения в тексте, отправка в окне 10:00-20:00, срок годности, отмены. Поддельный
 Telegram, настоящих запросов нет."""
+import hashlib
 import json
 from collections import Counter
 from datetime import date, timedelta
@@ -26,7 +27,7 @@ from test_weekly_report import (  # noqa: F401  (фикстуры и помощ�
     seed,
 )
 
-from echo_api import numbers_summary
+from echo_api import lead_goals, numbers_summary
 from echo_api import telegram_publisher as tp
 from echo_api import weekly_report as wr
 from echo_api.database import session_factory
@@ -137,6 +138,50 @@ def test_late_week_and_rebuild_do_not_queue_and_rebuild_does_not_repeat(db, full
     second = tick(db, full, 1002)  # поставил галочку после сборки
     wr.rebuild(session_factory(), client_row(db, full).slug, W_1, "проба", today=date(2026, 12, 30))
     assert [r.id for r in rows(db, first)] == [one.id] and rows(db, second) == []
+
+
+def test_rebuild_refreshes_only_the_text_that_still_waits(db, full):
+    """Число поправили до 10:00: ждущее сообщение уходит с новым числом, отправленное и чужие не меняются."""
+    waits, gone = tick(db, full), tick(db, full, 1002)
+    assert built(full, week=W_1)[0] == built(full)[0] == "built"
+    db.execute(text("UPDATE notify_report_message SET status = 'sent' WHERE chat_id = :c"), {"c": gone.id})
+    db.execute(text("UPDATE site_metric_history SET data = jsonb_set(data, '{impressions}', '300') "
+                    "WHERE source = 'search' AND day = '2026-12-27'"))
+    db.commit()
+    old = {m.id: (m.text, m.rich, m.text_sha256) for m in rows(db)}
+    wr.rebuild(session_factory(), client_row(db, full).slug, W0, "проба", today=date(2026, 12, 30))
+    after = {m.id: m for m in rows(db)}
+    assert after.keys() == old.keys()
+    changed = [m for m in after.values() if (m.text, m.rich, m.text_sha256) != old[m.id]]
+    assert [(m.chat_id, m.week_start, m.status) for m in changed] == [(waits.id, W0, "pending")]
+    assert "Показы в поиске Яндекса: 900" in changed[0].text and "900" in changed[0].rich
+    assert "данные на 27.12.2026" in changed[0].text
+    assert changed[0].text_sha256 == hashlib.sha256(changed[0].text.encode()).hexdigest()
+
+
+def test_rebuild_without_numbers_cancels_the_waiting_text(db, full):
+    chat = tick(db, full)
+    built(full)
+    db.execute(text("DELETE FROM site_metric_history"))
+    db.commit()
+    wr.rebuild(session_factory(), client_row(db, full).slug, W0, "проба", today=date(2026, 12, 30))
+    assert [(m.status, m.error) for m in rows(db, chat)] == [("skipped", "no_numbers")]
+
+
+def test_leads_counted_not_every_day_are_named_plainly(db, cid):
+    """Цель-заявка появилась посреди недели: визиты с числом, у заявок понятная причина, а не «неполно: чисел нет»."""
+    fp = lead_goals.fingerprint([7])
+    db.execute(text("UPDATE site SET lead_goal_ids = '[7]', lead_goals_counter = :c"), {"c": COUNTER})
+    seed(db, cid, "goals", W0, date(2026, 12, 29), lambda i: dict(
+        goals(10), leads=1 if i > 3 else None, leads_set=fp if i > 3 else None))
+    build(cid)
+    parts = {k: {"status": p.status, "body": p.body} for k, p in parts_of(db, cid).items()}
+    said, table = nr.render(parts, W0), nr.table_of(parts, W0)
+    assert "Визиты без роботов (Метрика): 70" in said
+    assert "Заявки по отмеченным целям (Метрика): нет данных (посчитаны не за все дни недели)" in said
+    assert "<p>Заявки: посчитаны не за все дни недели.</p>" in table
+    assert "чисел нет" not in said + table
+    assert numbers_summary._report(db, cid)["why"].split(",")[0] == "goals:no_leads"
 
 
 def test_repeat_enqueue_does_not_duplicate(db, full):

@@ -887,7 +887,8 @@ REPORT_WHY_MAX = 6
 
 def _report_why(db: Session, client_id, got: dict) -> str:
     """Почему недели еще нет или она неполная: отставшие источники или первая неделя нового сайта (`from:дата`), у
-    собранной сбой части (`part:имя`), источник без части дней (`search:incomplete`) или со сбоем в «Здоровье сайта»
+    собранной сбой части (`part:имя`), источник без части дней (`search:incomplete`), без одного из чисел при полных
+    днях (`goals:no_leads`) или со сбоем в «Здоровье сайта»
     (`sitemap:error`). Источники Google одним словом: их состояние поддержке не показываем (решение 110). Только коды,
     не больше REPORT_WHY_MAX: длинную строку echo-ctl не пропустит вместе со всей сводкой."""
     from echo_api import weekly_report as wr
@@ -901,9 +902,14 @@ def _report_why(db: Session, client_id, got: dict) -> str:
         return "from:%s" % first.isoformat() if first is not None and first > week else "-"
     parts = {p.part: p.body or {} for p in db.scalars(select(WeeklyReportPart).where(
         WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == week,
-        WeeklyReportPart.part.in_(("header", "notes"))))}
+        WeeklyReportPart.part.in_(("header", "notes", "summary_yandex"))))}
     why = ["part:%s" % _code(name) for name in parts.get("header", {}).get("failed_parts") or []]
-    why += ["%s:incomplete" % _code(key) for key in parts.get("notes", {}).get("incomplete_sources") or []]
+    built = {s.get("key"): s for s in parts.get("summary_yandex", {}).get("sources") or []}
+    for key in parts.get("notes", {}).get("incomplete_sources") or []:
+        src = built.get(key) or {}
+        lost = ([_code(k) for k, v in src["week"]["values"].items() if v is None]
+                if src.get("status") == "partial" and src.get("reason") in ("no_numbers", "leads_partial") else [])
+        why += ["%s:no_%s" % (_code(key), k) for k in lost] or ["%s:incomplete" % _code(key)]
     why += ["%s:%s" % (_code(s.get("key")), s["status"]) for s in parts.get("header", {}).get("sources") or []
             if s.get("status") in REPORT_WHY]
     more = ["more:%d" % (len(why) - REPORT_WHY_MAX)] if len(why) > REPORT_WHY_MAX else []

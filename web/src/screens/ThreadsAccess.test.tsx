@@ -57,6 +57,10 @@ describe("Профиль Threads", () => {
       expect(screen.queryByText("Профиль Threads")).toBeNull();
       view.unmount();
     }
+    const own = await show(get({ ...connected, status: "needs_action", reason: "token_invalid" }));
+    expect(button("Подключить заново")).toBeTruthy(); // есть кнопка, помощь не зовем
+    expect(screen.queryByText("напишите нам")).toBeNull();
+    own.unmount();
     await show(get({ ...connected, status: "needs_action", reason: "token_invalid", ready: false }));
     expect(row).toMatchObject({ hidden: false, status: "needs_action", name: "@echo.ai", alert: true });
     // кнопки нет, поэтому сказано, к кому идти

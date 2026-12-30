@@ -147,11 +147,3 @@ export function freshHint(s: FreshSource): string | null {
   const tz = s.source.startsWith("google_") ? "Дни Google считаются по его часовому поясу." : "";
   return [settled, tz].filter(Boolean).join(" ") || null;
 }
-
-export function daysWord(n: number): string {
-  const n10 = n % 10;
-  const n100 = n % 100;
-  if (n10 === 1 && n100 !== 11) return "день";
-  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return "дня";
-  return "дней";
-}

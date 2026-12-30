@@ -14,12 +14,13 @@ import pathlib
 import subprocess
 import sys
 import zipfile
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 from helpers import ORIGIN, stable_text
 from sqlalchemy import select, text
 from sqlalchemy.orm.attributes import flag_modified
+from test_article_review import put_closed
 from test_strategy_generation_input import gen_state, load_script, ready
 
 from echo_api import brief as brief_mod
@@ -37,6 +38,7 @@ from echo_api.models import (
     PageTrial,
     PageWatch,
     PlatformAuditLog,
+    Site,
     SitePlan,
     Strategy,
     now,
@@ -312,6 +314,75 @@ def test_post_formats_verdict_reaches_the_author(full, db, monkeypatch):
                         lambda _db, cid, _at: {"tg": {"chek": "more"}} if cid == full[1] else {})
     changed = item_of(run(db, manifest_of(first)))["files"]
     assert changed == {"site-pages.tsv": gen.FORMATS_MARK + "tg:chek:more\n" + first["files"]["site-pages.tsv"]}
+
+
+def test_pages_people_find_are_named_without_numbers(full, db, monkeypatch):
+    """Автор набора тем узнает адреса, а не числа: порядок, состав и день запуска о них не говорят."""
+    cid = full[1]
+    plan = db.scalar(select(SitePlan).where(SitePlan.client_id == cid))
+    listed = ["https://shop.ru/ya", "https://shop.ru/b/", "https://shop.ru/врачи/анна-смирнова"]
+    plan.result = {**plan.result, "pages": [{"url": u, "title": "Т", "h1": ""} for u in listed]}
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.metrika_counter_id = 111
+    db.commit()
+    plain = item_of(run(db))["files"]["site-pages.tsv"]
+    assert "смирнова" not in plain and gen.FOUND_MARK not in plain
+    put_closed(db, cid, ("shop.ru/b", 5), ("shop.ru/ya", 50), ("shop.ru/врачи/анна-смирнова", 90),
+               ("shop.ru/net-v-spiske", 80))
+    marks = "".join(gen.FOUND_MARK + u + "\n" for u in ("https://shop.ru/b/", "https://shop.ru/ya"))
+    monkeypatch.setattr(ci, "now", lambda: datetime(2026, 12, 28, 9, tzinfo=UTC))
+    assert item_of(run(db))["files"]["site-pages.tsv"] == marks + plain
+    monkeypatch.setattr(ci, "now", lambda: datetime(2027, 3, 28, 9, tzinfo=UTC))  # окно давно не обновлялось
+    assert item_of(run(db))["files"]["site-pages.tsv"] == plain
+
+
+def test_kinds_of_articles_people_find_reach_the_author(full, db, monkeypatch):
+    """Автору уходит слово о видах статей; числа вывода остаются на сервере, запрет писать стоит первой строкой."""
+    plain = item_of(run(db))["files"]["site-pages.tsv"]
+    asked = []
+
+    def works(_db, client_id, today):
+        asked.append((client_id, today))
+        return {"status": "ok", "articles": 64, "need": 20, "more": ["price"], "less": ["learn", "general"]}
+
+    monkeypatch.setattr(ci.article_review, "works", works)
+    monkeypatch.setattr(ci, "now", lambda: datetime(2026, 12, 30, 9, tzinfo=UTC))
+    line = "# article_traits=чаще: цена в заголовке; реже: намерение обучение, источник Общая тема\n"
+    assert item_of(run(db))["files"]["site-pages.tsv"] == line + plain
+    assert asked == [(full[1], date(2026, 12, 30))]
+    db.add(PageWatch(client_id=full[1], auto_state="held"))
+    db.commit()
+    assert item_of(run(db))["files"]["site-pages.tsv"] == gen.HOLD_MARK + "\n" + line + plain
+
+
+@pytest.mark.parametrize("read, code", [("found_pages", "found_error"), ("works", "works_error")])
+def test_failed_conclusions_do_not_stop_the_input(full, db, monkeypatch, read, code):
+    first = item_of(run(db))
+
+    monkeypatch.setattr(ci.article_review, read, lambda db_, *_a: db_.execute(text("SELECT 1/0")))
+    out = run(db)
+    assert (item_of(out)["files"], out["counts"][code]) == (first["files"], 1)
+
+
+def test_page_mark_names_one_address_of_the_list():
+    long = "https://shop.ru/" + "kuhni/" * 50 + "a"  # такой адрес поле темы не примет
+    pages = [(u, "", "") for u in ("https://www.shop.ru/b/", "http://shop.ru/a", "https://shop.ru/a?page=2", long,
+                                   "https://shop.ru/i.php?x=1", "https://shop.ru/i.php?x=2", "https://shop.ru/one?x=1",
+                                   "https://shop.ru/%d0%b0", "https://shop.ru/%D0%B0")]
+
+    def marked(pages, *found):
+        lines = gen.site_pages_tsv(pages, frozenset(), found=list(found)).split("\n")
+        return [x.removeprefix(gen.FOUND_MARK) for x in lines if x.startswith(gen.FOUND_MARK)]
+
+    # под «i.php» разные страницы: чьи это визиты, неизвестно
+    assert marked(pages, "shop.ru/one", "shop.ru/i.php", "shop.ru/b", "shop.ru/a", "shop.ru/net", "shop.ru/а",
+                  long.removeprefix("https://")) == [
+        "http://shop.ru/a", "https://shop.ru/%d0%b0", "https://shop.ru/one?x=1", "https://www.shop.ru/b/"]
+    many = [("https://shop.ru/%02d" % i, "", "") for i in range(25)]
+    assert marked(many, *["shop.ru/%02d" % i for i in reversed(range(25))]) == [
+        "https://shop.ru/%02d" % i for i in range(5, 25)]  # двадцать самых заметных, а стоят по алфавиту
+    held = gen.site_pages_tsv(pages, frozenset(), hold=True, found=["shop.ru/a"])
+    assert held.startswith(gen.HOLD_MARK + "\n" + gen.FOUND_MARK)  # запрет очередь ищет только в первой строке
 
 
 def test_dzen_client_gets_long_post_mark(full, db):
@@ -876,6 +947,99 @@ def test_two_clients_files_do_not_mix(web, db, gw, monkeypatch):
     out = run(db)
     assert [i["slug"] for i in out["items"]] == ["shop-ru"]
     assert out["counts"]["blocked"] == 2 and "clients" not in out["counts"]
+
+
+# ---------- сбой у одного клиента ----------
+
+def add_client(db, slug="other-ru"):
+    """Второй клиент, в проходе раньше shop-ru."""
+    row = Client(name="Другой", slug=slug)
+    db.add(row)
+    db.commit()
+    return row.id
+
+
+def fail_for(monkeypatch, owner, name, cid, how=lambda db: 1 / 0):
+    """Вызов owner.name(db, клиент или его номер, ...) у клиента cid падает, у остальных работает."""
+    real = getattr(owner, name)
+
+    def call(db, client, *a, **k):
+        return how(db) if getattr(client, "id", client) == cid else real(db, client, *a, **k)
+
+    monkeypatch.setattr(owner, name, call)
+
+
+@pytest.mark.parametrize("how", [lambda db: 1 / 0, lambda db: db.execute(text("SELECT 1 / 0"))], ids=["code", "sql"])
+def test_failed_client_does_not_stop_the_rest(full, db, monkeypatch, caplog, how):
+    cid = add_client(db)
+    fail_for(monkeypatch, ci.tin, "preview", cid, how)
+    out = run(db)
+    assert sorted(item_of(out)["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"] and journal(db) == 1
+    assert out["counts"]["client_error"] == 1 and ci.COUNT_KEY.fullmatch("client_error")
+    assert str(cid) in caplog.text and "content_input.py:" in caplog.text
+    assert "Другой" not in caplog.text and "SELECT" not in caplog.text
+
+
+def test_failure_before_commit_leaves_no_files_and_no_journal(full, db, monkeypatch):
+    """Упал последний шаг: ни файлов, ни записи о выгрузке брифа; следующий запуск выдает все."""
+    with monkeypatch.context() as m:
+        fail_for(m, ci, "_record_transfer", full[1])
+        out = run(db)
+    assert out["items"] == [] and counts_of(out)["client_error"] == 1 and "items" not in out["counts"]
+    assert journal(db) == 0
+    assert db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == ci.EXPORT)) is None
+    out = run(db)
+    assert item_of(out) and "client_error" not in out["counts"] and journal(db) == 1
+
+
+def test_failed_client_still_gets_old_queries_withdrawn(full, db, monkeypatch):
+    have = manifest_of(item_of(run(db))) + "shop-ru\tqueries-yandex.tsv\t%s\n" % ("c" * 64)
+    fail_for(monkeypatch, ci, "_record_transfer", full[1])
+    out = run(db, have)
+    assert [i["slug"] for i in out["items"]] == ["shop-ru"]
+    assert out["items"][0]["files"] == {"queries-yandex.tsv": ci.queries_export.WITHDRAWN}
+
+
+@pytest.mark.parametrize("state", ["suspended", "deletion"])
+def test_stop_mark_survives_a_failure(full, db, monkeypatch, state):
+    """Проверка клиента упала: лежащая пометка остановки не снимается, иначе очередь статей взяла бы его снова."""
+    have = manifest_of(item_of(run(db)))
+    stop_client(db, full[1], state)
+    have += "shop-ru\t%s\t%s\n" % (ci.IMPROVE, sha(item_of(run(db, have))["files"][ci.IMPROVE]))
+    fail_for(monkeypatch, ci.tin, "preview", full[1])
+    out = run(db, have)
+    assert out["items"] == [] and out["counts"]["client_error"] == 1
+
+
+def test_given_client_is_not_given_again_by_the_second_pass(full, db):
+    have = "shop-ru\tqueries-yandex.tsv\t%s\n" % ("c" * 64)
+    ci.access.audit(db, None, ci.EXPORT, full[1], files=["queries-yandex.tsv"])
+    db.commit()
+    assert [i["slug"] for i in run(db, have)["items"]] == ["shop-ru"]
+
+
+def test_size_of_given_files_counts_towards_the_limit(full, db, monkeypatch):
+    """Предел ответа набран первым клиентом: второй ждет следующего запуска."""
+    monkeypatch.setattr(ci, "MAX_TOTAL_BYTES", 1)
+    late = add_client(db, "zzz-ru")
+    real, real_pages = ci.tin.preview, ci.gen.site_pages
+    first = db.get(Client, full[1])
+    monkeypatch.setattr(ci.tin, "preview", lambda db, client: real(db, first if client.id == late else client))
+    monkeypatch.setattr(ci.gen, "site_pages", lambda db, cid: real_pages(db, full[1] if cid == late else cid))
+    out = run(db)
+    assert [i["slug"] for i in out["items"]] == ["shop-ru"] and out["counts"]["deferred_size"] == 1
+
+
+def test_second_pass_failure_does_not_stop_the_rest_or_look_like_a_deleted_client(full, db, monkeypatch):
+    """Сбой сверки папки: соседу отзыв доезжает, а папка клиента со сбоем не считается брошенной; в счетчике он один."""
+    cid = add_client(db)
+    monkeypatch.setattr(ci.tin, "preview", lambda db, client: {"blocked": {"code": "no_brief"}})
+    ci.access.audit(db, None, ci.EXPORT, full[1], files=["site-pages.tsv"])
+    db.commit()
+    fail_for(monkeypatch, ci, "_foreign", cid)
+    out = run(db, "".join("%s\tqueries-yandex.tsv\t%s\n%s\ttopic-phrases.txt\t%s\n" % (s, "c" * 64, s, "d" * 64)
+                          for s in ("other-ru", "shop-ru")))
+    assert [i["slug"] for i in out["items"]] == ["shop-ru"] and out["counts"]["client_error"] == 1
 
 
 @pytest.mark.parametrize("bad", [

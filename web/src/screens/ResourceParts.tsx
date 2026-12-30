@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Badge, Banner } from "../ui/kit";
+import { Banner } from "../ui/kit";
 import { hideOthersLabel, inOtherProjectNote, OTHERS_NOTE, resourceKind, showOthersLabel, UNCHECKED_NOTE, type ResourceFlags } from "../resources";
 
 /**
@@ -84,8 +84,6 @@ export function StaleChoice({
     </Banner>
   );
 }
-
-export const fitBadge = <Badge tone="ok">Совпадает с вашим сайтом</Badge>;
 
 /**
  * Вошли не в тот аккаунт (Issue #578): подсказка и кнопка подключить другой аккаунт. Логин подключенного аккаунта не показываем:

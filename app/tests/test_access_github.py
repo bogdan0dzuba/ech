@@ -20,7 +20,7 @@ from test_github_app import APP_ID, INSTALL, REPO_ID, appenv, fake  # noqa: F401
 
 from echo_api import access_github as ag
 from echo_api import access_invites as invites
-from echo_api import client_progress, client_stall, repo_access, repo_suggest, service_hold, site_setup
+from echo_api import alerts, client_progress, client_stall, repo_access, repo_suggest, service_hold, site_setup
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AuditLog, Client, Membership, RepoAccess, Site, SiteProbe, now
@@ -45,6 +45,13 @@ class Detector:
         if self.body is None:
             raise DetectError("network")
         return type("S", (), {"to_json": lambda _: dict(self.body)})()
+
+
+@pytest.fixture(autouse=True)
+def team_alerts_silent(monkeypatch):
+    """Оповещение команде уходит из отдельного потока и читает базу само, иногда уже во время следующего теста: проверка
+    «изучение не держит соединение» считала бы его транзакцию. Сами оповещения проверяет test_repo_notice.py."""
+    monkeypatch.setattr(alerts, "send_async", lambda text: None)
 
 
 @pytest.fixture

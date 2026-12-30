@@ -41,7 +41,7 @@
   font-variant-numeric: tabular-nums;
 }
 .business-panel { padding: 18px; }
-.business-panel-head, .business-actions {
+.business-panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -49,7 +49,7 @@
   gap: 8px 14px;
 }
 .business-panel-head h2 { font-size: 19px; margin: 0; }
-.business-panel-head a, .business-actions a { font-size: 14px; }
+.business-panel-head a { font-size: 14px; }
 .business-table { margin-top: 12px; }
 .business-table > div {
   display: flex;
@@ -63,9 +63,7 @@
 .business-table small { display: block; font-size: 13px; line-height: 1.45; margin-top: 3px; }
 .business-table strong { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .business-caption { font-size: 13px; margin: 8px 0 0; }
-.business-actions { margin-top: 10px; }
 .business-receipts { order: 1; }
-.business-attention { order: 2; }
 .business-clients { order: 3; }
 .business-sales { order: 4; }
 .business-sales > button { margin-top: 8px; }

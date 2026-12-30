@@ -24,7 +24,18 @@ from uuid import UUID
 from sqlalchemy import and_, delete, func, null, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import audit_activity, audit_alerts, audit_checks, audit_crawl, audit_leads, crypto, site_probe
+from echo_api import (
+    audit_activity,
+    audit_alerts,
+    audit_checks,
+    audit_crawl,
+    audit_leads,
+    audit_links,
+    audit_source,
+    crypto,
+    site_plan,
+    site_probe,
+)
 from echo_api.config import Settings
 from echo_api.database import session_factory
 from echo_api.db_locks import person_first
@@ -256,7 +267,7 @@ def run_probe(url: str) -> dict:
 
 def run_crawl(result: dict, progress=None, order=None, dates=False) -> dict:
     """Обход страниц того же сайта (audit_crawl): только введенный сайт, потолки и пауза между запросами там."""
-    return audit_crawl.crawl(result, progress=progress, order=order, dates=dates)
+    return audit_crawl.crawl(result, progress=progress, order=order, dates=dates, detail=True, missing=True)
 
 
 def run_staff_crawl(result: dict, progress=None) -> dict:
@@ -368,8 +379,10 @@ def _run_job(report_id, url: str, explicit_scheme: bool, prober: Prober) -> None
             try:
                 result = prober(url)
                 if (not explicit_scheme and isinstance(result, dict) and result.get("status") == "unavailable"
-                        and result.get("reason_code") == "connection" and url.startswith("https://")):
-                    result = prober("http://" + url[len("https://"):])  # сайт без https: смотрим по http
+                        and result.get("reason_code") in ("connection", "tls") and url.startswith("https://")):
+                    plain = prober("http://" + url[len("https://"):])  # сайт без https или с плохим сертификатом: по http
+                    if isinstance(plain, dict) and plain.get("status") != "unavailable":
+                        result = dict(plain, tls=result.get("tls"))
                 checked = _parse_time((result or {}).get("checked_at") if isinstance(result, dict) else None)
                 if crawler is None or not isinstance(result, dict) or result.get("status") != "ok":
                     stored = audit_checks.build(result, crawl=None if crawler is None else crawler(result))
@@ -383,7 +396,8 @@ def _run_job(report_id, url: str, explicit_scheme: bool, prober: Prober) -> None
                     db.commit()
                     host = db.scalar(select(AuditReport.host).where(AuditReport.id == report_id)) or ""
                     crawl = _crawl_pages(report_id, host, result, crawler)
-                    stored = audit_checks.build(result, crawl=crawl)
+                    stored = audit_links.extend(audit_checks.build(result, crawl=crawl), crawl)
+                    stored = site_plan._clean(stored)  # адрес из canonical может нести NUL: JSONB его не примет
                     values = dict(status="done", site_status=stored["site_status"], result=stored,
                                   checked_at=checked, finished_at=func.now(), progress=None)
             except Exception:  # noqa: BLE001 - проба не бросает, но страховка нужна: отчет получает честный сбой
@@ -410,8 +424,9 @@ def _pending(db: Session) -> int:
         AuditReport.created_at > func.now() - text("interval '%d seconds'" % STALE_SECONDS)))
 
 
-def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> AuditReport:
-    """Принять адрес, проверить лимиты и поставить проверку в очередь (или отдать свежую копию того же сайта)."""
+def create(db: Session, raw_url, ip: str | None, prober: Prober, runner, page=None) -> AuditReport:
+    """Принять адрес, проверить лимиты и поставить проверку в очередь (или отдать свежую копию того же сайта).
+    page: путь страницы с формой, как его прислал браузер."""
     url, host, explicit = parse_site(raw_url)
     visitor, network = visitor_subject(ip), network_subject(ip)
     check_hit(db, "create", visitor, LIMIT_CREATE, record=False, scope="visitor")  # дешевый отказ до работы с базой
@@ -424,7 +439,7 @@ def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> Audi
     if network:
         items.append(("network", "create48", network, LIMIT_CREATE_NET))
     fresh = fresh_copy(db, host)
-    row = accept(db, url, host, explicit, fresh, items, prober, runner)
+    row = accept(db, url, host, explicit, fresh, items, prober, runner, page=audit_source.clean(page))
     if fresh is not None:  # готовый результат: проверки, после которой сообщают команде, не будет
         audit_alerts.tell(row.id)
     return row
@@ -694,6 +709,9 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
     locked.contact_kind, locked.consent_version = kind, current
     locked.contact_enc = crypto.encrypt(contact, locked.id, "audit", "contact")
     locked.lead_at, locked.lead_status = func.now(), "new"
+    locked.is_test = contact == audit_source.TEST_CONTACT  # настоящий контакт на месте пробного отметку снимает
+    if not audit_source.kept(current):
+        locked.page = None
     db.commit()
     audit_alerts.tell(locked.id)
     db.refresh(row)

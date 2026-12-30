@@ -219,7 +219,7 @@ def problems(text: str, job: rewrite.Job) -> list[str]:
 def _render(db: Session, art: Article, body: str) -> str | None:
     """html тем же разбором, что у импорта. None: картинки в новом тексте не те, что лежат в базе."""
     dims = {name: (w, h) for name, w, h in db.execute(select(ArticleMedia.name, ArticleMedia.width, ArticleMedia.height)
-            .where(ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id)).tuples()}
+            .where(ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id))}
     stem = _STEM.search(body)
     html = render_markdown(body, stem=stem[1] if stem and dims else None, media=dims or None)
     return html if sorted(media.names_in(html)) == sorted(media.names_in(art.html)) else None

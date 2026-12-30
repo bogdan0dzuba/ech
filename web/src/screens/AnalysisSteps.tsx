@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { stageLink, stageText, STAGE_TITLE, STATE_LABEL, STATE_TONE } from "../analysis";
+import { stageLink, stageText, stageView, STAGE_TITLE } from "../analysis";
 import { useApi } from "../api/context";
 import { useSessionOptional } from "../auth/session";
 import { googleVisible } from "../google";
+import { isOwner, isSeat, isTeam } from "../roles";
 import type { AnalysisStage, AnalysisState } from "../api/types";
 import { Badge, sentence } from "../ui/kit";
 import { withContact } from "../ui/contact";
@@ -41,7 +42,9 @@ export default function AnalysisSteps() {
   const api = useApi();
   const session = useSessionOptional();
   // Google в кабинете не предлагается и не подключен: заголовок этапа его не называет (#783)
-  const noGoogle = session?.state.status === "ready" && !googleVisible(session.state.me);
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const noGoogle = me !== null && !googleVisible(me);
+  const who = { seat: me !== null && isSeat(me), owner: me !== null && isOwner(me) && !me.support, team: me !== null && isTeam(me) };
   const [view, setView] = useState<Load>({ status: "loading" });
   const polls = useRef(0);
 
@@ -91,12 +94,13 @@ export default function AnalysisSteps() {
         <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>
           {data.stages.map((s) => {
             const why = whyOf(s, setupWhy);
-            const link = why ?? stageLink(s);
-            const state = why?.self && s.state === "action" ? "waiting" : s.state;
+            const shown = stageView(s, who, why?.self && s.state === "action" ? "waiting" : s.state);
+            const link = shown.link ? why ?? stageLink(s) : null;
+            const state = shown.state;
             return (
               <li key={s.key} className="row-between" data-stage={s.key} data-state={state}>
                 <p className="small">
-                  <Badge tone={STATE_TONE[state]}>{STATE_LABEL[state]}</Badge> <strong>{noGoogle && s.key === "sources" ? "Данные Яндекса" : STAGE_TITLE[s.key]}.</strong> {withContact(why ? sentence(why.note) : stageText(s))}
+                  <Badge tone={shown.badge.tone}>{shown.badge.label}</Badge> <strong>{noGoogle && s.key === "sources" ? "Данные Яндекса" : STAGE_TITLE[s.key]}.</strong> {withContact(shown.note ?? (why ? sentence(why.note) : stageText(s)))}
                 </p>
                 {link && (
                   <Link className="btn sm" to={link.to}>

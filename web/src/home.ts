@@ -5,7 +5,6 @@ import type { AiResults, HomeDone, HomeResults, Me, MetricPeriod, MetricPeriods,
 import { metrikaLead } from "./setupLead";
 import type { SetupStep } from "./setup";
 import { atLeast, hasUnnamed, UNNAMED_WHY } from "./unnamed";
-import type { ChartPoint } from "./ui/LineChart";
 import { NUMBERS_WAIT_SHORT } from "./ui/status";
 import { reasonText } from "./screens/siteHealthModel";
 import { systemTitle } from "./screens/aiVisibilityModel";
@@ -110,33 +109,11 @@ export function periodReason(p: Pick<MetricPeriods, "status" | "reason" | "sourc
   return { text: long ?? "Нет данных", link };
 }
 
-/**
- * Причина внутри фразы («Google: линии нет, <причина>.»): первая буква строчная, кроме причин, которые начинаются с
- * названия системы или сервиса (Google, Search Console, Яндекс, Вебмастер, Метрика): «google не подключен» неверно (#760).
- */
-export function reasonInline(text: string): string {
-  const t = text.replace(/\.$/, ""); // точку в конце ставит фраза («...Подключения»..» было ошибкой)
-  const first = t.split(/[\s.,:]/, 1)[0];
-  if (/^[A-Z]/.test(first) || /^(Яндекс|Вебмастер|Метрик)/.test(first)) return t;
-  return t.charAt(0).toLowerCase() + t.slice(1);
-}
-
 /** Даты окна коротко: «17.11 – 14.12», год только если окно переходит через год. */
 export function rangeText(from: string, to: string): string {
   const d = (iso: string, year: boolean) => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}${year ? `.${iso.slice(0, 4)}` : ""}` : iso);
   const cross = from.slice(0, 4) !== to.slice(0, 4);
   return `${d(from, cross)} – ${d(to, cross)}`;
-}
-
-// ---------- график ----------
-
-/** Точки одного показателя ряда: день без сбора или битое число = null (линия рвется), не ноль. */
-/** Точки ряда по дням периода (Issue #808): день без чисел (пустой, не собран) = null, а не ноль. */
-export function dayPoints(p: MetricPeriods, key: string): ChartPoint[] {
-  return (p.days ?? []).map((d) => {
-    const v = d.state === "ok" ? d.values?.[key] : null;
-    return { x: d.day, y: typeof v === "number" && Number.isFinite(v) ? v : null };
-  });
 }
 
 // ---------- план ----------
@@ -235,7 +212,7 @@ const REASON_TEXT: Record<string, { text: string; link?: string; linkText?: stri
   not_available: { text: "Для вашего сайта пока недоступно" },
   not_collected: { text: "Яндекс по адресам статей пока не собираем" },
   threshold_unset: { text: "Яндекс по адресам статей пока не собираем" },
-  not_final_yet: { text: "Яндекс окончательно отдает дни через 2 недели" },
+  not_final_yet: { text: "Яндекс еще досчитывает эти дни" },
   error: { text: "Сервис не ответил, повторим ночью" },
 };
 
@@ -342,7 +319,7 @@ export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
       label: "Переходы из Яндекса по статьям",
       value: y.clicks === null ? null : n0(y.clicks),
       foot: `Вебмастер, ${spanText(y.from, y.to)}${y.status === "partial" && y.days !== null && y.days_total !== null ? `, за ${n0(y.days)} из ${n0(y.days_total)} дней` : ""}`,
-      hint: "Переходы из поиска Яндекса по адресам наших статей (клики по Вебмастеру). Дни Яндекс отдает окончательно через две недели, поэтому часть дней может еще не входить.",
+      hint: "Переходы из поиска Яндекса по адресам наших статей (клики по Вебмастеру). Последние дни Яндекс еще досчитывает, поэтому часть дней может не входить.",
     });
   }
   return out;
@@ -355,6 +332,7 @@ export function compareSplit(part: number | null | undefined, whole: number | nu
 }
 
 const FIELD_TEXT: Record<string, string> = { title: "заголовок", excerpt: "описание" };
+const LEFT_TEXT: Record<string, string> = { merge: "Похожая статья объединена: ее адрес ведет на другую", trash: "Ненужная статья убрана в корзину сайта" };
 const CHANNEL_TEXT: Record<string, string> = { tg: "Telegram", vk: "ВКонтакте", ok: "Одноклассники", max: "MAX", dzen: "Дзен", threads: "Threads" };
 
 /** Строка «Выполнено» простыми словами. */
@@ -364,6 +342,7 @@ export function doneText(d: HomeDone): { text: string; title?: string | null; hr
     const where = d.channels.includes("site") ? (other.length ? `на сайте и в ${other.join(", ")}` : "на сайте") : other.length ? `в ${other.join(", ")}` : "";
     return { text: `Вышла статья ${where}`.trim(), title: d.title, href: d.url };
   }
+  if (d.kind === "improved" && LEFT_TEXT[d.field]) return { text: LEFT_TEXT[d.field], title: d.title };
   if (d.kind === "improved") return { text: `Улучшен ${FIELD_TEXT[d.field] ?? "текст"} статьи`, title: d.title };
   return { text: `Согласован план тем, версия ${d.version}` };
 }

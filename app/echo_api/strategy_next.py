@@ -144,6 +144,25 @@ def stock(db: Session, client_id) -> Stock:
     return Stock(known, unwritten, held * MONTH_DAYS > cap * UNWRITTEN_DAYS or ahead * MONTH_DAYS > cap * AHEAD_DAYS, outdated)
 
 
+def uncovered(db: Session, client_id) -> int:
+    """Сколько статей предстоит взять из следующего набора тем: оплаченные без написанных, без стоящих в плане и без свободных
+    тем действующего набора, но не больше месяца (по тому же брифу набор обновляется раз в 28 дней). 0: тарифа нет или все покрыто."""
+    cap = service_package.month_cap(db, client_id)[0]
+    pkg = service_package.open_package(db, client_id)
+    if not cap or pkg is None:
+        return 0
+    have = stock(db, client_id)
+    left = service_package.remaining_of(db, pkg, reserve_queue=True, extra_queued=0 if have.outdated else have.unwritten)
+    site = svc.site_of(db, client_id)
+    ts = svc.topic_set_of(db, client_id, site) if left > 0 and site is not None else None
+    if site is not None and ts is not None and ts.site_url == site.url and ts.brief_sha == svc.cloud_brief_sha(db, client_id):
+        # план до замера спроса заменят новым, и темы прежнего новый взять может: они свободны
+        closed = (frozenset() if have.outdated else have.known) | set(svc._vetoes(db, client_id, site))
+        closed |= {k for k, r in svc._reviews(db, client_id, site).items() if r["decision"] == "refuse"}
+        left -= len(writable(db, client_id, ts) - closed)
+    return max(0, min(cap, left))
+
+
 def _waits_approval(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> bool:
     row = svc.latest(db, client_id, site)
     return row is not None and row.approved_sha is None and not _outdated(db, row, site, ts)
@@ -190,7 +209,8 @@ def writable(db: Session, client_id, ts: StrategyTopicSet) -> frozenset:
     """Темы набора, по которым выгрузка даст автору задание. Остальные (статья уже есть, в том числе отклоненная или
     снятая, короткий актив, ПДн, пустой slug) места в плане не занимают: статьи по ним не будет, и цикл встал бы."""
     cards = [{"key": st.topic_key(t["query"]), "query": t["query"], "asset": t.get("asset"), "intent": t.get("intent"),
-              "demand": t.get("demand"), "segment": t.get("segment"), "decision": "new"}
+              "demand": t.get("demand"), "segment": t.get("segment"), "service": t.get("service"),
+              "decision": "new"}
              for t in ts.topics or [] if isinstance(t, dict) and isinstance(t.get("query"), str)]
     return frozenset(r["key"] for r in gen.rows_of(db, client_id, cards)[0])
 

@@ -52,6 +52,7 @@ CONTENT = ROOT / "content"
 
 INTENTS = {"обучение", "сравнение", "покупка", "навигация"}
 MAX_SEGMENT = 60  # как у импорта (publishing/importer.py)
+MAX_SERVICE = 100  # как у набора тем (strategy.LIMITS)
 YMYL = {"нет", "медицина", "право", "финансы", "безопасность"}
 # границы ссылки в анонсе: те же, что у публикатора (app/echo_api/publishing/marker.py, LINK_START и LINK_END)
 VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\}\}(?=[.,;:!?)\]»"'”“’…]*(?:\s|$))""")
@@ -1428,8 +1429,8 @@ def facts_module():
 
 @functools.cache
 def value_module():
-    """Источник ценности темы в начале asset (scripts/topic_value.py): одно правило у набора тем, автора и проверки."""
-    spec = importlib.util.spec_from_file_location("echo_topic_value", ROOT / "scripts" / "topic_value.py")
+    """Источник ценности темы в начале asset (app/echo_api/topic_value.py): одно правило у набора тем, автора, проверки и сервера."""
+    spec = importlib.util.spec_from_file_location("echo_topic_value", ROOT / "app" / "echo_api" / "topic_value.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -1686,6 +1687,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, near: Near, ou
         err("card-format", f"ymyl «{meta['ymyl']}»: нужно одно из {', '.join(sorted(YMYL))}")
     if len(meta.get("segment", "").strip()) > MAX_SEGMENT or re.search(r"[<>]", meta.get("segment", "")):
         err("card-format", f"segment: отрасль до {MAX_SEGMENT} знаков без < и >")
+    if len(meta.get("service", "").strip()) > MAX_SERVICE or re.search(r"[<>]", meta.get("service", "")):
+        err("card-format", f"service: услуга до {MAX_SERVICE} знаков без < и >")
     if meta.get("ymyl") in YMYL and meta["ymyl"] != "нет" and brief_specialist(c) is None:
         err("ymyl-specialist",
             f"ymyl «{meta['ymyl']}»: в облачном брифе клиента (content/{c.name}/brief-public.md) нет роли специалиста, "
@@ -2343,11 +2346,12 @@ def check_source_titles(c: Client, added: set, out: list):
     (docs/TOPIC-RESEARCH.md). Вышедшее раньше не проверяется: похожий чужой материал мог появиться после нас."""
     docs = [d for d in c.articles + c.variants if d.rel in added]
     foreign = []
-    for path in sorted((c.dir / "research").glob("*.json")) if docs else []:
-        try:
-            foreign += [m["title"] for m in json.loads(path.read_text(encoding="utf-8"))["materials"] if isinstance(m["title"], str)]
-        except (OSError, ValueError, KeyError, TypeError, RecursionError):
-            continue  # испорченный файл разбора статьи не держит: его судит check_research.py
+    for folder, key in (("research", "materials"), ("reach", "posts")):  # разбор и записи замера ниши (docs/NICHE-REACH.md)
+        for path in sorted((c.dir / folder).glob("*.json")) if docs else []:
+            try:
+                foreign += [m["title"] for m in json.loads(path.read_text(encoding="utf-8"))[key] if isinstance(m["title"], str)]
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                continue  # испорченный файл статьи не держит: его судят check_research.py и niche_reach.py
     for doc in docs if foreign else []:
         lines = [x for x in doc.body.splitlines() if x.strip()]
         heads = [doc.meta.get("title", ""), *lines[:1], *(x for x in lines[1:] if x.startswith("#"))]

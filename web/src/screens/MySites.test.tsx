@@ -785,3 +785,22 @@ describe("адрес /sites (Issue #1206)", () => {
     expect(["deletion_request", "deletion_overdue", "publish_problem"].map(to)).toEqual(["/admin/clients#deletion", "/admin/clients#deletion", "/admin/clients#decisions"]);
   });
 });
+
+describe("«Мои сайты» приглашенного клиента (Issue #2011)", () => {
+  const seatMe = (): Me => ({ ...meOf(shared), decides: true });
+  const api = () => ({ ...fixture(), me: vi.fn(async () => seatMe()), listProjects: vi.fn(async () => ({ projects: [{ ...shared, current: true }], current: shared.id, limit: 10 })) });
+
+  it("только свой сайт: без пустой группы, счетчика и «Добавить сайт», даже по адресу ?add=1", async () => {
+    mount(api(), "/sites?add=1");
+    expect(await screen.findByText("shared.ru")).toBeTruthy();
+    expect(screen.queryByText(/Вы владелец|Вы участник|Своих сайтов|Сайтов нет/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Добавить сайт" })).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+  it("клиент со своим проектом, приглашенный еще в один, заводить сайты может", async () => {
+    const two = { ...api(), listProjects: vi.fn(async () => ({ projects: [own, { ...shared, current: true }], current: shared.id, limit: 10 })) };
+    mount(two);
+    expect(await screen.findByText(/Своих сайтов: 1 из 10/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Добавить сайт" })).toBeTruthy();
+  });
+});

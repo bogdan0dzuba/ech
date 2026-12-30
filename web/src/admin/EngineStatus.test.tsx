@@ -51,7 +51,7 @@ describe("«Состояние движка» (Issue #1100)", () => {
     } satisfies EngineState));
     const wait = await card("Требует человека");
     expect(wait.getByRole("link", { name: "Публикация не вышла" }).getAttribute("href")).toBe("/admin/clients#decisions");
-    expect(wait.getByRole("link", { name: "Нужно переподключить Google" }).getAttribute("href")).toBe("/admin/clients");
+    expect(wait.getByRole("link", { name: "Нужно переподключить Google" }).getAttribute("href")).toBe("/admin/clients?reason=google");
     expect(wait.getAllByRole("listitem").map((x) => x.textContent)).toEqual([
       "Публикация остановлена после восстановления базы",
       "Неясно, вышла ли публикация1",

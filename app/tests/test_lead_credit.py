@@ -149,12 +149,15 @@ def test_erasure_includes_unclaimed_report_and_preserves_neighbor(db, world):  #
     r1, r2 = link(db, a), link(db, b)
     for rid in (r1, r2):
         db.add(AuditProposal(audit_report_id=rid, version=1, content={}, source={}, author="Сотрудник"))
+    db.execute(update(AuditReport).where(AuditReport.id.in_((r1, r2))).values(page="/oferta/", is_test=True))
     db.commit()
     result = run_apply(db, world)
     assert result["tables"]["sales_event"] == 1
     assert result["tables"]["audit_proposal"] == 1
     db.expire_all()
     assert db.get(AuditReport, r1).contact_enc is None and db.get(AuditReport, r2).contact_enc is not None
+    left = [(row.page, row.is_test) for row in (db.get(AuditReport, r1), db.get(AuditReport, r2))]
+    assert left == [(None, False), ("/oferta/", True)]
     assert list(db.scalars(select(AuditProposal.audit_report_id))) == [r2]
     assert list(db.scalars(select(SalesEvent.report_id))) == [r2]
 

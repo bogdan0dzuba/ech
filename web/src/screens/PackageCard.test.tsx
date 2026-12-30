@@ -60,8 +60,7 @@ describe("Тариф и статьи в «Настройках»", () => {
     expect(screen.getByText(/переходит на следующий месяц: 2/)).toBeTruthy();
     // у месяца, который не начался, «нет данных», не ноль
     const rows = screen.getAllByRole("row");
-    expect(rows[3].textContent).toMatch(/нет данных.*нет данных.*нет данных.*нет данных/);
-    expect(rows[3].textContent).toMatch(/перенос пока неизвестен/);
+    expect(rows[3].textContent).toMatch(/по тарифу.*нет данных.*нет данных.*нет данных/);
     expect(screen.queryByText(/руб|цена|₽/)).toBeNull();
   });
 

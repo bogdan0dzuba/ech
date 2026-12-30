@@ -321,6 +321,7 @@ ISOLATION = {
     "article_result": ROUTE + " (результаты вышедшей статьи, Issue #453); запись: " + WORKER,
     "article_search_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет видит только итог в article_result",
     "yandex_qa_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет не читает",
+    "yandex_qa_run": WORKER + " (сборщик Вебмастера, Issue #2069); порог общий, чисел клиента нет",
     # калитка индексации (Issue #609): только админка и суточный расчет, кабинету клиента не отдается
     "page_watch": ROUTE + " (site/page-watch); запись: " + WORKER,
     "page_watch_page": ROUTE + " (site/page-watch); запись: " + WORKER,
@@ -363,6 +364,7 @@ ISOLATION = {
     # популярные запросы Вебмастера (Issue #679): пишет сборщик, читают админка и сборка стратегии по client_id
     # подробности Вебмастера (Issue #973): пишет сборщик, читает админка по client_id из пути
     "wm_snapshot": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + " (webmaster-details)",
+    "search_split": WORKER + " (сборщики Google и Вебмастера); чтение: аналитика и месячный отчет по client_id",
     "wm_query": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + ", стратегия по client_id",
     # история чисел по дням (Issue #602): пишет site_health.record из сборщиков, кабинет читает ряд по client_id
     "site_metric_history": ROUTE + " (health/history); запись: " + WORKER,

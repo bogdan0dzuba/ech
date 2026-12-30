@@ -21,6 +21,7 @@ GITHUB_EVENT_PATH, GITHUB_RUN_ID, GITHUB_SERVER_URL; для ручного за�
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -33,6 +34,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 CHECK_NAME = "Приемка"  # контекст статуса коммита; это имя обязательно в ruleset main (источник ACTIONS_APP_ID)
+FAILED = "сбой расчета ворот"  # начало описания статуса при любом сбое (evaluate_pr, missed)
 BEGIN = "пересчет: расчет начат"  # описание статуса pending в начале расчета (Reporter)
 RACE = "гонка расчетов: итог устарел, нужен пересчет (запуск «Ворота приемки» с номером PR)"  # Reporter.finish
 STATUS_DESCRIPTION_MAX = 140  # предел описания статуса коммита в API GitHub
@@ -60,6 +62,9 @@ MAX_CARRY_DEPTH = 4
 MAX_CARRY_FILES = 100
 MAX_SAME_HEADS = 5  # прежних head, чье изменение сверяется с текущим (по три запроса к API на каждый)
 MAX_PAGES = 30
+LIMIT_WAIT = 60  # секунд ожидания на весь расчет, когда GitHub ограничил запросы (задание живет 5 минут)
+SWEEP_WINDOW = 90 * 60  # сколько секунд после сорванного расчета ворота ищут пропущенные PR (missed); запас обновляется раз в час
+STUCK = 10 * 60  # расчет, начатый раньше, уже не идет
 
 SHA = r"[0-9a-fA-F]{40}"
 HEADER = re.compile(
@@ -509,9 +514,32 @@ class ApiError(Exception):
     pass
 
 
+class RateLimited(ApiError):
+    """GitHub ограничил запросы. Запас у всех workflow репозитория общий, его мог съесть и чужой (30.12.2026: сводка
+    дорожной карты)."""
+
+
+def limited(headers, body: str, now: float) -> tuple[float, str] | None:
+    """Сколько секунд ждать и что сказать, если отказ это лимит запросов, иначе None (отказ в правах)."""
+    def number(name: str) -> int | None:
+        value = headers.get(name, "")
+        return int(value) if value.isdigit() else None
+    after, reset = number("Retry-After"), number("X-RateLimit-Reset")
+    if after is not None:
+        wait, what = float(after), "GitHub ограничил частоту запросов"
+    elif number("X-RateLimit-Remaining") == 0 and reset is not None:
+        wait, what = max(0.0, reset - now), "кончился часовой запас запросов GitHub (%s)" % number("X-RateLimit-Limit")
+    elif "rate limit" in body.lower():  # GitHub назвал лимит, но срока не дал: по его правилам ждать не меньше минуты
+        wait, what = 60.0, "GitHub ограничил частоту запросов"
+    else:
+        return None
+    return wait, "%s, ждать до %s МСК, пересчет пройдет сам" % (what, time.strftime("%H:%M", time.gmtime(now + wait + 3 * 3600 + 59)))
+
+
 class Api:
     def __init__(self, token: str, base: str = "https://api.github.com", repo: str = ""):
         self.token, self.base, self.repo = token, base.rstrip("/"), repo
+        self.calls, self.left, self.waited = 0, "неизвестно", 0.0
 
     def request(self, method: str, path: str, params: dict | None = None, body: dict | None = None):
         url = self.base + path + ("?" + urllib.parse.urlencode(params) if params else "")
@@ -523,11 +551,21 @@ class Api:
                 "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "echo-review-gate",
                 **({"Content-Type": "application/json"} if data is not None else {}),
             })
+            self.calls += 1
             try:
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     raw = resp.read()
+                    self.left = "%s из %s" % (resp.headers.get("X-RateLimit-Remaining"), resp.headers.get("X-RateLimit-Limit"))
                     return (json.loads(raw) if raw else None), resp.headers
             except urllib.error.HTTPError as e:
+                limit = limited(e.headers, e.read(2000).decode("utf-8", "replace"), time.time()) if e.code in (403, 429) else None
+                if limit:
+                    wait, last = limit[0] + 1, RateLimited(limit[1])
+                    if self.waited + wait > LIMIT_WAIT:
+                        raise last from None
+                    self.waited += wait
+                    time.sleep(wait)
+                    continue
                 if e.code < 500 and e.code != 429:
                     raise ApiError("%s %s: HTTP %d" % (method, path, e.code)) from None
                 last = ApiError("%s %s: HTTP %d" % (method, path, e.code))
@@ -1019,6 +1057,9 @@ class Reporter:
             "target_url": self.run_url})
         return int(status["id"])
 
+    def post(self, sha: str, res: Result) -> int:
+        return self._post(sha, res.state, res.title)
+
     def begin(self, sha: str) -> int:
         return self._post(sha, "pending", BEGIN)
 
@@ -1048,7 +1089,7 @@ class Reporter:
         расчетов», а не устаревший итог (слияние ждет пересчета; приемка «сломай» PR 853, Ж1)."""
         if self.newer_begin(sha, my_id):
             return False
-        mine = self._post(sha, res.state, res.title)
+        mine = self.post(sha, res)
         later = self._statuses_after(sha, my_id)
         begins = [int(st["id"]) for st in later if st.get("description") == BEGIN and int(st["id"]) < mine]
         if begins and any(min(begins) < int(st["id"]) < mine and st.get("description") != BEGIN for st in later):
@@ -1133,12 +1174,37 @@ def evaluate_pr(api: Api, number: int, default_branch: str, reporter: Reporter) 
             return "PR %d head %s: начат более новый расчет, итог %s не записан\n%s" % (number, head[:7], res.state, details)
         return "PR %d head %s: %s, %s\n%s" % (number, head[:7], res.state, res.title, details)
     except Exception as e:  # любой сбой: красный статус, а не старый зеленый результат
+        res = Result("failure", "%s: %s" % (FAILED, e if isinstance(e, RateLimited) else
+                                            type(e).__name__ + "; повторите запуском «Ворота приемки»"))
         try:
-            reporter.finish(head, my_id, Result("failure", "сбой расчета ворот: %s; повторите запуском «Ворота приемки»"
-                                                % type(e).__name__, []))
+            reporter.finish(head, my_id, res)
+        except RateLimited:  # чтение закрыто, а запись GitHub при этом принимал (30.12.2026): причина видна в самом PR
+            with contextlib.suppress(Exception):
+                reporter.post(head, res)
         except Exception:
             pass
         raise
+
+
+def missed(api: Api, default_branch: str, now: float) -> list[int]:
+    """PR, которым нужен новый расчет после сорванного: их событие уже прошло, и сами они ждали бы вечно. Сорванных
+    запусков ворот за SWEEP_WINDOW нет: один запрос и пустой список. Иначе PR, у которых «Приемка» не записана после
+    последнего сорванного запуска, застряла на начале расчета или записана сбоем."""
+    def stamp(age: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - age))
+    broken = api.get("/repos/%s/actions/workflows/review-gate.yml/runs" % api.repo, {"status": "failure", "per_page": 1})
+    failed = max((r["updated_at"] for r in broken["workflow_runs"]), default="")
+    if failed < stamp(SWEEP_WINDOW):
+        return []
+    out = []
+    for p in api.pages("/repos/%s/pulls" % api.repo, {"state": "open", "base": default_branch}):
+        seen = api.get("/repos/%s/commits/%s/statuses" % (api.repo, p["head"]["sha"]), {"per_page": 100})
+        last = next((s for s in seen if s.get("context") == CHECK_NAME), None)  # от новых к старым
+        text = (last or {}).get("description") or ""
+        if (last is None or last["created_at"] <= failed or text.startswith(FAILED)
+                or text == BEGIN and last["created_at"] < stamp(STUCK)):
+            out.append(p["number"])
+    return out
 
 
 def may_have_migration(api: Api, number: int) -> bool:
@@ -1191,18 +1257,43 @@ def main() -> int:
     if manual.strip() and not manual.strip().isdigit():
         print("вход pr должен быть числом", file=sys.stderr)
         return 1
-    numbers = target_prs(api, os.environ["GITHUB_EVENT_NAME"], event, default_branch, manual)
-    done = failed = 0
-    for n in numbers:
-        done += 1
-        try:
-            print(evaluate_pr(api, n, default_branch, Reporter(api, run_url)))
-        except Exception as e:
-            failed += 1
-            print("PR %d: сбой расчета: %s: %s" % (n, type(e).__name__, e), file=sys.stderr)
+    name = os.environ["GITHUB_EVENT_NAME"]
+    done: list[int] = []
+    failed = 0
+    try:
+        for n in target_prs(api, name, event, default_branch, manual):
+            done.append(n)
+            try:
+                print(evaluate_pr(api, n, default_branch, Reporter(api, run_url)))
+            except Exception as e:
+                failed += 1
+                print("::error::PR %d: сбой расчета: %s: %s" % (n, type(e).__name__, e))
+    except RateLimited as e:
+        print("::error::список PR не прочитан: %s" % e)
+        return 1
     if not done:
         print("Нет PR для расчета")
+    if name == "workflow_run" and not failed:
+        sweep(api, default_branch, run_url, done)
+    print("Запросов к GitHub: %d, осталось до конца часа: %s" % (api.calls, api.left))
     return 1 if failed else 0
+
+
+def sweep(api: Api, default_branch: str, run_url: str, done: list[int]) -> None:
+    """Досчитать пропущенные PR (missed). Сбой здесь запуск не красит: по красному запуску missed ищет пропущенных, и PR,
+    который не считается никогда, гонял бы по кругу все остальные."""
+    try:
+        for n in missed(api, default_branch, time.time()):
+            if n in done:
+                continue
+            try:
+                print("после сорванного расчета: " + evaluate_pr(api, n, default_branch, Reporter(api, run_url)))
+            except RateLimited:
+                raise
+            except Exception as e:
+                print("::warning::PR %d: сбой расчета: %s: %s" % (n, type(e).__name__, e))
+    except Exception as e:
+        print("::warning::пропущенные PR не досчитаны: %s: %s" % (type(e).__name__, e))
 
 
 if __name__ == "__main__":

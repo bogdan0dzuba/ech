@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import type { AiPlaces } from "../../api/aiInsights";
+import type { AiPlaces, ServicePages } from "../../api/aiInsights";
 import { useApi } from "../../api/context";
 import { errorText } from "../../errors";
-import { plural } from "../../ui/kit";
-import { askedText, CARD_TEXT, gapRows, letterText, pageName, placeGroups, type PlaceGroup, type PlaceRow } from "./placesModel";
+import { fmtDate, plural } from "../../ui/kit";
+import { askedText, CARD_TEXT, gapRows, letterText, pageName, placeGroups, priceText, serviceRows, type PlaceGroup, type PlaceRow, type ServiceRow } from "./placesModel";
 import "./ClientPlaces.css";
 
 /** Сразу видно столько строк, остальные по кнопке. */
@@ -35,6 +35,7 @@ export function ClientPlaces({ id, name, company, onClose }: { id: string; /** �
     <section className="site-plan cl-places" aria-label={`Где появиться ${name}`}>
       {!data && !error && <p role="status">Смотрим ответы нейросетей…</p>}
       {data && (data.answers > 0 ? <Measured data={data} card={cardButton} letter={letterButton} /> : <NotMeasured data={data} card={cardButton} letter={letterButton} />)}
+      {data && <Services data={data.services} site={name} copy={(text) => void copy(text)} />}
       {said && <p className="small" role="status">{said}</p>}
       {error && <div className="err" role="alert">{error}</div>}
       <div className="row">
@@ -54,10 +55,32 @@ function NotMeasured({ data, card, letter }: Buttons) {
     <p>{data.approved ? "Полных ответов нейросетей на нынешние вопросы по теме клиента пока нет" : "Вопросы нейросетям для этого клиента еще не утверждены"}, поэтому сайтов по его теме не знаем. Начните с того, что помогает всем:</p>
     <ol className="cl-places-start">
       <li><b>Карточка на Яндекс Картах и в 2ГИС.</b> Услуги с ценами, фото, ссылка на сайт. {card}</li>
-      <li><b>Страница каждой главной услуги.</b> С ценой «от» и городом. Со страницы услуги Алиса называет саму компанию намного чаще, чем со статьи.</li>
+      <li><b>Страница каждой главной услуги.</b> С ценой «от» и городом, список ниже. Со страницы услуги Алиса называет саму компанию намного чаще, чем со статьи.</li>
       <li><b>Чужие подборки по теме клиента.</b> Найдите их в Яндексе и с согласия клиента попросите авторов добавить компанию. {letter}</li>
     </ol>
   </>;
+}
+
+const ServiceName = ({ row }: { row: ServiceRow }) => (row.url ? <><Out url={row.url}>{row.name}</Out> <small className="muted">«{row.title}»</small></> : <b>{row.name}</b>);
+
+/** Есть ли у услуг клиента своя страница с ценой. От замера не зависит: видно и до первого. */
+function Services({ data, site, copy }: { data: ServicePages | null; site: string; copy: (text: string) => void }) {
+  const { todo, ready } = data ? serviceRows(data) : { todo: [], ready: [] }, ask = data && priceText(data, site);
+  return (
+    <section className="cl-places-group">
+      <h3>Страницы услуг на сайте клиента</h3>
+      {!data ? <p className="small muted">Не удалось прочитать. Закройте и откройте экран еще раз.</p>
+        : data.source === "none" ? <p className="small muted">Списка услуг нет ни в анкете, ни на сайте.</p>
+        : data.pages === "none" ? <p className="small muted">Страницы сайта еще не прочитаны, проверить не по чему.</p>
+        : <>
+          <p className="small muted">У главной услуги нужна своя страница: что входит, цена «от», город.{data.source === "site" && " В анкете списка услуг нет, поэтому они взяты с сайта."}{data.why && ` Список страниц неполный: ${data.why}.`}</p>
+          {todo.length > 0 && <Rows rows={todo} keyOf={(r) => r.name}>{(r) => <><ServiceName row={r} />: <small className="muted">{r.what}.</small></>}</Rows>}
+          {ready.length > 0 && <><p className="small">Страница с ценой есть. Если по заголовку это статья, нужна отдельная страница услуги:</p><Rows rows={ready} keyOf={(r) => r.name}>{(r) => <ServiceName row={r} />}</Rows></>}
+          <p className="small muted">{data.prices_on ? `Цены на сайте читали ${fmtDate(data.prices_on)}, не на всех страницах. Перед письмом клиенту откройте страницу и проверьте.` : "Цены на сайте прочитать не удалось или их еще не читали."}</p>
+          {ask && <div className="row"><button type="button" className="btn sm" onClick={() => copy(ask)}>Скопировать просьбу о ценах</button></div>}
+        </>}
+    </section>
+  );
 }
 
 function Measured({ data, card, letter }: Buttons) {

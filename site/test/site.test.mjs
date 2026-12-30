@@ -204,7 +204,7 @@ test('проверка статей: плохой title, ё, дубль slug, h1
 test('внутренние ссылки ведут на существующие страницы', () => {
   for (const f of publicHtml) {
     const h = readFileSync(f, 'utf8');
-    for (const m of h.matchAll(/href="(\/[^"#]*)(#[^"]*)?"/g)) {
+    for (const m of h.matchAll(/href="(\/[^"#?]*)(?:\?v=[0-9a-f]+)?(#[^"]*)?"/g)) {
       const p = m[1];
       const target = p.endsWith('/') ? join(out, p, 'index.html') : join(out, p);
       assert.ok(existsSync(target), `${f}: битая ссылка ${p}`);
@@ -395,6 +395,10 @@ test('с текстом согласия: страница /soglasie/ с title 5
     assert.match(h, /data-consent="2026-12-28"/);
     SITE.auditConsentVersion = '2026-12-27';
     assert.throws(() => requireForAudit(), /имя в Telegram/);
+    SITE.auditConsentVersion = '2026-12-31'; // с этой версии сервер хранит страницу заявки: текст обязан ее назвать
+    assert.throws(() => requireForAudit(), /называть страницу/);
+    SITE.auditConsent = '<p>Страница сайта echo-ai.tech, с которой я запустил проверку.</p>';
+    requireForAudit();
     SITE.auditPrivacy = '';
     assert.throws(() => requireForAudit(), /заполнено не полностью/);
   } finally {
@@ -441,8 +445,8 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.ok(!/\ba\.(href|title|src)\b|setAttribute\('(?!data-act|type)/.test(pdfBlock.replace(/setAttribute\('data-act'[^)]*\)/, '')), 'в блоке кнопки PDF нет атрибутов, куда мог бы попасть адрес');
   assert.match(pdfBlock, /a\.type = 'button'/);
   // поле контакта: оба класса скрытия от Вебвизора (окно выводится только при тексте согласия, поэтому проверяем шаблон)
-  const home = readFileSync(join(root, 'lib', 'home.mjs'), 'utf8');
-  assert.match(home, /class="fld ym-hide-content ym-disable-keys" id="lead-contact"/);
+  const dialog = readFileSync(join(root, 'lib', 'audit-form.mjs'), 'utf8');
+  assert.match(dialog, /class="fld ym-hide-content ym-disable-keys" id="lead-contact"/);
   // страница согласия не индексируется
   const pages = readFileSync(join(root, 'lib', 'pages.mjs'), 'utf8');
   const consent = pages.slice(pages.indexOf('export function consentPage'), pages.indexOf('export function notFoundPage'));
@@ -451,7 +455,7 @@ test('Вебвизор: ключ отчета аудита не попадает
   const k = read(out, 'kontakty/index.html');
   assert.ok(!/сайт данные не собирает|персональных данных/.test(k.match(/<main id="main">.*<\/main>/s)[0]));
   const priv = read(out, 'politika-konfidencialnosti/index.html');
-  assert.match(priv, /Редакция от 29\.12\.2026/);
+  assert.match(priv, /Редакция от 30\.12\.2026/);
   assert.match(priv, /зарубежная нейросеть Claude через сервис RouterAI/); // решение 1936
   assert.match(priv, /ее рисует зарубежная нейросеть Google Gemini через сервис RouterAI/);
   assert.match(priv, /перед отправкой нейросетям и в GitHub программа заменяет условными метками или не передает совсем/);
@@ -459,11 +463,15 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.match(priv, /Данные получает Яндекс/);
   // решение 1853: передача фраз из запросов Вебмастера названа до ее включения
   assert.match(priv, /общие фразы об услугах, отобранные из поисковых запросов/);
+  // #2067: выводы из Метрики клиента названы до того, как автор тем начнет их получать
+  const conclusions = /Если вы подключили Яндекс Метрику, туда же уходят выводы без чисел: какие страницы вашего сайта люди находят в поиске и какие темы, статьи и посты приводят их чаще\./;
+  assert.match(priv, conclusions);
   assert.match(priv, /кроме данных Яндекс Метрики: их хранит Яндекс/);
-  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-29</);
-  // счетчик отключен: ни политика, ни контакты о Метрике не говорят
+  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-30</);
+  // счетчик отключен: ни политика, ни контакты о нем не говорят (у клиентов сервиса Метрика своя)
   const offDir = build({ METRIKA_ID: 'off' }).out;
-  assert.ok(!/Метрик/.test(read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0]));
+  const off = read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0];
+  assert.ok(!/Метрик/.test(off.replace(conclusions, '')));
   assert.ok(!/Метрик/.test(read(offDir, 'kontakty/index.html').match(/<main id="main">.*<\/main>/s)[0]));
 });
 

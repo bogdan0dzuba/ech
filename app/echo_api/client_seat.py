@@ -248,4 +248,4 @@ def site_name(db: Session, grant: AccessGrant) -> str | None:
         return None
     url = db.scalar(select(Site.url).where(Site.client_id == grant.invited_client_id))
     host = urlsplit(url or "").hostname
-    return domain_names.display_domain(host) if host else grant.company
+    return domain_names.shown_host(host) if host else grant.company

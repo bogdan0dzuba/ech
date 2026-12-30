@@ -10,7 +10,7 @@ from datetime import datetime
 from sqlalchemy import String, cast, select
 from sqlalchemy.orm import Session
 
-from echo_api import dzen_setup
+from echo_api import dzen_setup, service_topics
 from echo_api.models import Article, ArticleVariant, AuditLog, ChannelAutopost, Client, Publication, Site
 
 from .content import HANDED, published_file_gone
@@ -33,7 +33,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
     if not ids:
         return {}
     arts = db.execute(select(
-        Article.id, Article.segment, Article.status, Article.withdrawn_at, Article.source, Article.approved_sha256, Article.content_sha256,
+        Article.id, Article.slug, Article.created_at, Article.segment, Article.status, Article.withdrawn_at, Article.source, Article.approved_sha256, Article.content_sha256,
         published_file_gone().label("file_gone")).where(Article.client_id == client_id, Article.id.in_(ids))).all()
     handed = select(AuditLog.id).where(
         AuditLog.client_id == client_id, AuditLog.object_id == cast(Publication.id, String),
@@ -51,7 +51,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
     since = {} if not home or client.channel_daily_limit == 0 else dict(db.execute(
         select(ChannelAutopost.channel, ChannelAutopost.since).where(
             ChannelAutopost.client_id == client_id, ChannelAutopost.enabled.is_(True),
-            ChannelAutopost.site_url == home)).tuples().all())
+            ChannelAutopost.site_url == home)).all())
     closed = {(r.object_id, r.channel, r.action) for r in db.execute(select(
         AuditLog.object_id, AuditLog.action, AuditLog.detail["channel"].as_string().label("channel")).where(
         AuditLog.client_id == client_id, AuditLog.action.in_(("channel_declined", "announce_skipped")),
@@ -60,6 +60,8 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
     def goes(art, channel: str) -> bool:
         """Уйдет ли пост, отправка которого не начата."""
         pub, var, page = pubs.get((art.id, channel)), texts.get((art.id, channel)), pubs.get((art.id, "site"))
+        if var is None and art.id in offers:  # анонс из страницы услуги сервер не собирает
+            return False
         if channel not in since or art.source != "import" or art.withdrawn_at is not None or art.status not in _OPEN \
                 or art.file_gone or (str(art.id), channel, "channel_declined") in closed:
             return False
@@ -75,7 +77,8 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
             return True
         return page.published_at is not None and page.published_at >= max(since[channel], now - WINDOW)
 
-    fed = dzen_setup.takes(db, db.get_one(Client, client_id))  # лентой: (статьи, страницы под отрасли)
+    fed = dzen_setup.takes(db, db.get_one(Client, client_id))  # лентой: (статьи, страницы под отрасли и услуг)
+    offers = service_topics.ids(db, client_id, arts)
     copied = client.dzen_url is not None and not fed[0]  # Дзен повторяет посты Telegram
     out = {}
     for art in arts:
@@ -83,7 +86,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
         if site is None and art.withdrawn_at is None and art.status in _OPEN:
             agreed = art.status == "approved" and art.approved_sha256 == art.content_sha256
             site = "approved" if agreed else "auto" if art.id in automatic else "waits"
-        marks = [{"channel": "site", "state": site, "to_dzen": fed[bool(art.segment)] and site in ("waits", "approved", "auto")}] if site else []
+        marks = [{"channel": "site", "state": site, "to_dzen": fed[bool(art.segment) or art.id in offers] and site in ("waits", "approved", "auto")}] if site else []
         for channel in CHANNELS:
             state = _row(pubs.get((art.id, channel)))
             if state is None and goes(art, channel):

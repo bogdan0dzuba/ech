@@ -572,6 +572,9 @@ WORKS = (
     # формат статей клиента ждет команду (Issue #1020): одно сообщение на предложение
     Work("format_requests", "format_", "формат статей", "echo_api.format_requests:run",
          ("send_failed", "client_failed"), ("sent",), ("no_chat",)),
+    # санкции Google смотрит человек (Issue #2037): раз в месяц просьба команде
+    Work("google_check", "gcheck_", "проверка санкций Google", "echo_api.google_check:run", ("send_failed",), ("sent",),
+         ("no_chat", "skipped_rest"), "DIGEST_HOURS", later=True),
     # письма клиентам без Telegram (Issue #626): после сводок, свой сбой им не мешает и код выхода не меняет
     Work("client_mail", "mail_", "письма клиентам", "echo_api.client_mail:run", ("down", "failed", "unknown"),
          ("sent",), ("mail_off",), "HOURS", later=True),

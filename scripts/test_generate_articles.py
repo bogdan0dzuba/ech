@@ -789,6 +789,27 @@ class Thread(Base):
         self.assertEqual(len(found), ga.LINKS_NEAR + ga.LINKS_MAIN)
         self.assertTrue(all(len(n) <= 100 and "<" not in n for _, n in found))
 
+    def test_writer_knows_which_titles_people_find(self):
+        """Строка article_traits доходит до автора статьи: только признаки заголовка, намерение и источник уже выбрала тема."""
+        self.assertEqual(ga.title_hint(self.cdir), "")
+        self.pages("https://k.example/\tГ\tГ", head=ga.at.mark({"more": ["price", "number", "compare"], "less": ["learn"]}))
+        hint = ga.title_hint(self.cdir)
+        self.assertIn("чаще находят статьи, где есть цена в заголовке, число в заголовке. Учти это", hint)
+        self.assertNotIn("намерение", hint)
+        self.pages("https://k.example/\tГ\tГ", head=ga.at.mark({"more": ["case"], "less": ["question"]}))
+        self.assertIn("поиска реже находят статьи, где есть вопрос в заголовке.", ga.title_hint(self.cdir))
+        self.pages("https://k.example/\tГ\tГ", head=ga.at.mark({"more": ["case"], "less": []}))
+        self.assertEqual(ga.title_hint(self.cdir), "")
+
+    def test_title_hint_reaches_both_ways_of_writing(self):
+        self.pages("https://k.example/\tГ\tГ", head=ga.at.mark({"more": ["price"], "less": []}))
+        hint = ga.title_hint(self.cdir)
+        self.assertTrue(hint)
+        for t in self.prepare()["topics"]:
+            self.assertIn(hint, t["messages"][1]["content"])
+        _res, _router, calls = self.run_gen([ok()])
+        self.assertIn(hint, calls[-1][2]["messages"][1]["content"])
+
     def test_writer_links_and_next_step(self):
         topic, cfg = ga.load_plan(self.cdir)[0][0], self.cfg()
         self.assertNotIn("следующий шаг", ga.messages_for("б", topic, cfg, TODAY)[1]["content"])
@@ -878,6 +899,13 @@ class Thread(Base):
             self.plan([row])
             meta, _ = ca.parse_front_matter(ga.render(ga.load_plan(self.cdir)[0][0], "Т", "О", "x\n", TODAY, "a" * 12))
             self.assertEqual(meta.get("segment"), want)
+
+    def test_service_is_written_to_the_card_and_kept_by_ingest(self):
+        self.plan(["kuhnya-na-zakaz-razmery\tкухня на заказ размеры\t" + CARD + "\t\t\tКухни на заказ"])
+        self.assertIn("Это страница услуги", self.prepare()["topics"][0]["messages"][1]["content"])
+        self.answer()
+        meta, _ = ca.parse_front_matter((self.repo / self.ingest()["files"][0]).read_text(encoding="utf-8"))
+        self.assertEqual((meta["service"], meta.get("segment")), ("Кухни на заказ", None))
 
     def test_prepare_calls_no_model_no_network_no_key(self):
         with mock.patch.dict("os.environ", {"AI_KEY": ""}), \

@@ -1,7 +1,10 @@
 // Тексты и правила отчета за месяц (Issue #1315, docs/MONTHLY-REPORT.md). Без React и без сети.
-import type { DateRange, MonthChange, MonthlyReports, MonthMaterial, MonthSource, MonthTrafficLine } from "../api/types";
+import type { ContributionBlock, DateRange, MonthAiSystem, MonthChange, MonthlyReport, MonthlyReports, MonthMaterial, MonthSource, MonthTopArticle, MonthTrafficLine } from "../api/types";
 import { CHANNEL_LABELS } from "../brief-fields";
 import { deltaView, MIN_POSITION_IMPRESSIONS, NOTABLE_PCT, withinNoise, type DeltaView } from "../change";
+import { atLeast, hasUnnamed, UNNAMED_WHY } from "../unnamed";
+import { noteText, systemTitle } from "./aiVisibilityModel";
+import { contribReason, pct } from "./analytics/overviewModel";
 import { blockedText, fmtValue, type MetricKind } from "./analyticsModel";
 import { reasonByCode } from "./siteHealthModel";
 
@@ -159,7 +162,8 @@ export function monthBlock(sources: MonthSource[], system: "yandex" | "google", 
     if (s.changes.leads?.reason === "leads_not_chosen") {
       notes.push({ source: "Заявки", text: "не выбраны цели Метрики, которые считать заявками. Их выбирают в «Настройках»." });
     }
-    if (s.status !== "ok") {
+    // показов не было весь месяц: источник собран целиком (решение 2152), но пустую позицию все равно объясняем
+    if (s.status !== "ok" || s.values.impressions === 0) {
       // часть чисел есть: говорим только о тех, что на экране пусты
       const empty = mine.filter((d) => (s.values?.[d.key] ?? null) === null);
       if (empty.length === mine.length) notes.push({ source: s.origin, text: sourceReason(s) });
@@ -199,4 +203,69 @@ export function materialRows(items: MonthMaterial[]): MaterialRow[] {
     else rows.push({ title: m.title, places: [place] });
   }
   return rows;
+}
+
+export interface ArticleTile {
+  metric: string;
+  label: string;
+  value: string;
+  foot: string;
+  warn: string | null;
+}
+export interface ArticlesView {
+  tiles: ArticleTile[];
+  notes: string[];
+  /** Первый день чисел, если первая статья вышла не с начала месяца. */
+  from: string | null;
+}
+/** Об этих причинах уже сказала часть «Поиск Google» этого же отчета. */
+const GOOGLE_SAID = new Set(["not_connected", "action_required", "no_permission", "no_site", "site_missing"]);
+
+/** «Что сделали наши статьи»: числа по страницам статей и какая это часть сайта. Нет данных словами, а не нулем. */
+export function articlesView({ metrika: m, google: g }: NonNullable<MonthlyReport["articles"]>, period: DateRange | null): ArticlesView {
+  if (m.reason === "no_articles") return { tiles: [], notes: ["К концу месяца на сайте не нашлось наших статей с известными адресом и датой выхода, поэтому чисел по ним нет."], from: null };
+  const tiles: ArticleTile[] = [];
+  const notes: string[] = [];
+  const say = (origin: string, b: ContributionBlock, src: "metrika" | "google_search") => notes.push(`${origin}: ${monthReasonOf(b.reason) ?? contribReason(b.reason, src)}`);
+  if (m.status === "ok") {
+    const tile = (metric: "visits" | "leads", label: string, basis: string) => {
+      const v = m.values[metric] ?? null, site = m.site[metric] ?? null, share = m.share[metric] ?? null;
+      tiles.push({
+        metric, label, value: v === null ? fmtValue(v) : atLeast(fmtValue(v), m.unnamed, metric),
+        foot: v !== null && share !== null ? `${atLeast(pct(share), m.unnamed, metric)} от ${fmtValue(site)} ${basis}` : "Яндекс Метрика",
+        warn: metric === "leads" && m.leads_reason ? "за часть дней не посчитаны" : null,
+      });
+    };
+    tile("visits", "Визиты из поиска через статьи", "визитов из поиска");
+    // цели не выбраны: об этом говорит часть с визитами и заявками всего сайта
+    if (m.leads_reason !== "not_chosen") tile("leads", "Заявки в этих визитах", "заявок из поиска");
+    if (hasUnnamed(m.unnamed, "visits")) {
+      notes.push((m.values.visits ?? null) === null ? `${UNNAMED_WHY}, и ни одной нашей статьи в этом месяце не назвала. Это не ноль.` : `${UNNAMED_WHY}, поэтому ${hasUnnamed(m.unnamed, "leads") && !m.leads_reason ? "визитов и заявок" : "визитов"} у статей может быть больше.`);
+    }
+  } else say("Яндекс Метрика", m, "metrika");
+  if (g?.status === "ok") {
+    const tile = (metric: "impressions" | "clicks", label: string, basis: string) => {
+      const share = g.share[metric] ?? null;
+      tiles.push({ metric: `google_${metric}`, label, value: fmtValue(g.values[metric] ?? null), foot: share !== null ? `${pct(share)} ${basis}` : "Google Search Console", warn: null });
+    };
+    tile("impressions", "Показы статей в Google", "показов страниц сайта в Google");
+    tile("clicks", "Переходы на статьи из Google", "переходов на страницы сайта из Google");
+  } else if (g && !(g.reason && GOOGLE_SAID.has(g.reason))) say("Google Search Console", g, "google_search");
+  if (tiles.length) notes.push("Показов и переходов Яндекса по отдельным статьям в отчете пока нет.");
+  const start = [m, g].find((b) => b?.status === "ok")?.from ?? null;
+  return { tiles, notes, from: start && period && start > period.from ? start : null };
+}
+const monthReasonOf = (reason: string | null): string | null => (reason && REASON[reason]) || null;
+
+/** Числа лучшей статьи одной строкой: заявки, визиты, переходы из Google. Нет данных не пишем, ноль рядом с числом тоже. */
+export function topNumbers(a: MonthTopArticle, unnamed: ContributionBlock["unnamed"]): string {
+  const part = (v: number | null, label: string, key?: string) => (v ? [`${label}: ${key ? atLeast(fmtValue(v), unnamed, key) : fmtValue(v)}`] : []);
+  return [...part(a.leads, "заявки", "leads"), ...part(a.visits, "визиты из поиска", "visits"), ...part(a.clicks, "переходы из Google")].join(", ");
+}
+
+/** Ответ нейросети одной строкой; вывода нет: причина словами, без доли. */
+export function aiLine(s: MonthAiSystem): { title: string; text: string } {
+  const title = systemTitle(s);
+  if (s.named === null) return { title, text: noteText({ conclusion: false, note: s.note, general_answered: s.answered, general_total: s.total }) ?? "" };
+  return { title, text: s.named ? `Компанию или ее сайт назвали в ${s.named} из ${s.answered} ответов.` : `Ни в одном из ${s.answered} ответов компанию пока не назвали.` };
 }

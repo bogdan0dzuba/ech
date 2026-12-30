@@ -73,6 +73,21 @@ function blocks(tokens: Token[]): ReactNode {
             {(t as Tokens.Code).text}
           </pre>
         );
+      case "table": {
+        const tb = t as Tokens.Table;
+        return (
+          <div key={i} className="table-wrap">
+            <table className="t md-table">
+              <thead>
+                <tr>{tb.header.map((c, j) => <th key={j}>{inline(c.tokens)}</th>)}</tr>
+              </thead>
+              <tbody>
+                {tb.rows.map((r, n) => <tr key={n}>{r.map((c, j) => <td key={j} data-label={tb.header[j]?.text}>{inline(c.tokens)}</td>)}</tr>)}
+              </tbody>
+            </table>
+          </div>
+        );
+      }
       default:
         return <p key={i}>{"raw" in t ? String(t.raw) : ""}</p>;
     }

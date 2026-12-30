@@ -28,6 +28,7 @@ from echo_api import (
     repo_access,
     service_activation,
     service_package,
+    service_topics,
     work_access,
 )
 from echo_api.api_routes import Current, current, decider, owner
@@ -385,10 +386,10 @@ def _stopped_index(db: Session, client: Client, stopped: str | None) -> dict:
 
 def _to_dzen(db: Session, client: Client, art: Article, site) -> bool:
     """Дзен возьмет статью лентой, когда она выйдет: то же правило, что у меток (channel_marks). Берет ли он страницы
-    под отрасли, зависит от сайта (dzen_setup.takes)."""
+    под отрасли и страницы услуг, зависит от сайта (dzen_setup.takes)."""
     waits = site is None or site.status == "pending" and not site.maybe_posted and not site.restore_check
     return waits and art.withdrawn_at is None and art.status in ("in_review", "approved") \
-        and dzen_setup.takes(db, client)[bool(art.segment)]
+        and dzen_setup.takes(db, client)[bool(art.segment) or service_topics.is_page(db, art)]
 
 
 def _card(db: Session, cur: Current, art: Article) -> dict:
@@ -737,8 +738,7 @@ def rewrite_draft(article_id: str, channel: str, body: RewriteBody, cur: Current
     if got.error == "access":
         ai_gateway.reject_key(db, key)
         db.commit()
-    person_first(db, user_id)
-    content.lock_client(db, client_id)
+    crosspost.lock_change(db, [client_id], user_id)
     art = _article(db, client_id, article_id)
     if art is None:
         db.rollback()
@@ -801,8 +801,7 @@ def draw_picture(article_id: str, channel: str, body: PictureAsk, cur: Current =
     if got[1] == "access":
         ai_gateway.reject_key(db, key)
         db.commit()
-    person_first(db, user_id)
-    content.lock_client(db, client_id)
+    crosspost.lock_change(db, [client_id], user_id)
     art = _article(db, client_id, article_id)
     if art is None:
         db.rollback()
@@ -923,8 +922,7 @@ def keep_draft(article_id: str, channel: str, body: KeepBody, cur: Current = Dep
 
 def _hold_owner(db: Session, cur: Current) -> None:
     """Человек, замок клиента (раньше чтения статьи: импорт и публикатор ждут решения), затем строка клиента."""
-    person_first(db, cur.user.id)
-    content.lock_client(db, cur.client.id)
+    crosspost.lock_change(db, [cur.client.id], cur.user.id)
     if not _may_edit(db, cur.user.id, cur.client.id):
         db.rollback()
         raise HTTPException(403, "owner_only")

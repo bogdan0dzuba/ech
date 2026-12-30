@@ -20,7 +20,7 @@ from ipaddress import IPv4Address, ip_address
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import blog_dns, client_rows
+from echo_api import blog_dns, client_rows, service_topics
 from echo_api.models import AuditLog, Client, ClientBlog, Publication, Site, now
 
 # адрес сервера Echo AI (docs/dns-beget.md); ECHO_BLOG_IP заменяет его только другим IPv4
@@ -30,8 +30,6 @@ CHECK_INTERVAL = 10  # секунд между проверками DNS одно
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f<>]")
-
-HOST_ERRORS = ("bad_host", "host_not_subdomain", "host_reserved", "host_taken")
 
 
 class BlogError(Exception):
@@ -558,10 +556,12 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
     if code != 0 or data.get("state") != "ready":
         return {"schema": 1, "state": "not_ready", "reason": data.get("reason") or data.get("state") or "no_blog"}, 3
     client = db.scalar(select(Client).where(Client.slug == slug))
-    rows = blog_export_rows(db, client.id, data["host"])
+    cid = client.id
+    rows = blog_export_rows(db, cid, data["host"])
     if len(rows) > ARTICLES_MAX:
         raise ValueError("статей блога больше %d" % ARTICLES_MAX)
     items, skipped = [], 0
+    offers = service_topics.ids(db, cid, [art for art, _ in rows])
     for art, pub in rows:
         if sha256_text(art.html or "") != art.html_sha256:
             skipped += 1  # текст в базе изменен мимо импорта: не согласованная версия, в блог не идет
@@ -574,7 +574,8 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
                       # подписи клиента: первая на странице, вторая только в ленте Дзена (page_call.py)
                       "call": page_call.as_html(page_call.went(pub)["site"]),
                       "feed_call": page_call.as_html(pub.feed_call_text),
-                      "html": art.html, "sha256": art.content_sha256, "segment": art.segment})
+                      "html": art.html, "sha256": art.content_sha256, "segment": art.segment,
+                      "service": art.id in offers})  # страница услуги: в ленту Дзена не идет
     return {"schema": 1, "state": "ready", "client_id": client.slug, "items": items, "skipped": skipped}, 0
 
 

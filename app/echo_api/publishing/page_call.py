@@ -15,6 +15,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import service_topics
 from echo_api.models import Article, Client, Publication, Site
 
 from . import post_calls
@@ -66,12 +67,13 @@ def _by_plugin(db: Session, client_id) -> bool:
         and publish_connection.status(db, client_id)["kind"] == "wordpress"
 
 
-def _in_feed(art: Article, pub: Publication | None, via: str) -> bool:
-    """Страница под отрасль это предложение: в ленту блога и в файл репозитория она не идет (feedPosts, dzen_repo.build). Статьи,
-    которую вставил человек, в ленте нет: блог и плагин берут только выпущенное Echo AI."""
+def _in_feed(db: Session, art: Article, pub: Publication | None, via: str) -> bool:
+    """Страница под отрасль или услугу это предложение: в ленту блога (site/lib/client-blog.mjs, feedPosts) и в файл
+    репозитория (dzen_repo.build) она не идет. Статьи, которую вставил человек, в ленте нет: ленты берут только
+    выпущенное Echo AI."""
     if pub is not None and pub.mode == "manual":
         return False
-    return via == "plugin" or via in ("blog", "repo") and not art.segment
+    return via == "plugin" or via in ("blog", "repo") and not art.segment and not service_topics.is_page(db, art)
 
 
 def stamp(db: Session, art: Article, pub: Publication) -> dict:
@@ -82,7 +84,7 @@ def stamp(db: Session, art: Article, pub: Publication) -> dict:
     out = {"call_text": post_calls.text_for(db, art.client_id, art.id, SITE, sending=True) or None,
            "post_number": post_calls.number(db, art.client_id, art.id, SITE, sending=True),
            "feed_call_text": None, "feed_number": None}
-    if _in_feed(art, pub, feed(db, art.client_id)):
+    if _in_feed(db, art, pub, feed(db, art.client_id)):
         out["feed_call_text"] = post_calls.text_for(db, art.client_id, art.id, DZEN, sending=True) or None
         out["feed_number"] = post_calls.number(db, art.client_id, art.id, DZEN, sending=True)
     return out
@@ -113,7 +115,7 @@ def view(db: Session, art: Article, pub: Publication | None) -> list[dict]:
     via, plugin, both = feed(db, art.client_id), _by_plugin(db, art.client_id), shared(db, art.client_id)
     out = []
     for channel in PAGES:
-        if channel == DZEN and (not _in_feed(art, pub, via) if sent is None else sent.feed_number is None):
+        if channel == DZEN and (not _in_feed(db, art, pub, via) if sent is None else sent.feed_number is None):
             continue
         rule = post_calls.rule(db, art.client_id, channel)
         text = (post_calls.text_for(db, art.client_id, art.id, channel) if sent is None

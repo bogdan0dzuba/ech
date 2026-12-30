@@ -60,8 +60,6 @@ _CLIENT_CODES = frozenset({"not_found"})
 # Техническая ошибка при прежних числах, полученных не раньше этого срока, считается разовой (приемка PR 946, Н3):
 # значок желтый, «Нужно внимание» не ставится; сбор повторится сам. Дольше: ошибка держится, нужно разобраться.
 ERROR_GRACE = timedelta(hours=36)
-# источник админки -> ключ site_health, по строке которого видны свежесть и сбой
-_METRIC = {"metrika": "goals", "webmaster": "search", "gsc": "google_search", "ga4": "google_traffic"}
 _WM_ROWS = ("indexing", "search", "diagnostics")
 _PUBLISH_READY = ("connected", "manual")  # статьи выходят: сами или клиент ставит их в раздел сайта
 

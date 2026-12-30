@@ -51,10 +51,10 @@ function ChangeCell({ l }: { l: TrafficLine }) {
 function Row({ l, bold, indent }: { l: TrafficLine; bold?: boolean; indent?: boolean }) {
   return (
     <tr data-row={l.key}>
-      <td style={{ fontWeight: bold ? 600 : undefined, paddingLeft: indent ? 28 : undefined }}>{l.label}</td>
-      <td className="r">{fmtValue(l.visits)}</td>
-      <td className="r">{fmtValue(l.leads)}</td>
-      <td><ChangeCell l={l} /></td>
+      <td className="card-title" style={{ fontWeight: bold ? 600 : undefined, paddingLeft: indent ? 28 : undefined }}>{l.label}</td>
+      <td className="r" data-label="Визиты">{fmtValue(l.visits)}</td>
+      <td className="r" data-label="Заявки">{fmtValue(l.leads)}</td>
+      <td className="wide" data-label="Изменение к прошлому периоду"><ChangeCell l={l} /></td>
     </tr>
   );
 }
@@ -101,8 +101,8 @@ function SourcesBody({ t, system }: { t: import("../api/types").TrafficSources; 
           <TrafficWindow traffic={t} />
         </div>
       )}
-      <div className="table-wrap">
-        <table className="t an-table">
+      <div className="table-wrap cards-sm">
+        <table className="t an-table t-cards dense">
           <thead>
             <tr><th>Источник</th><th className="r">Визиты</th><th className="r">Заявки</th><th>Изменение к прошлому периоду</th></tr>
           </thead>

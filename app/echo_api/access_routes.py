@@ -32,6 +32,7 @@ from echo_api.api_routes import Current, _site, owner, still_owner
 from echo_api.auth_routes import nonce_cookie
 from echo_api.config import get_settings
 from echo_api.database import get_db
+from echo_api.domain_names import shown_host
 from echo_api.models import AppUser, AuditLog, Client, Membership, Site
 from echo_api.support import ADMIN_ROLES
 
@@ -325,7 +326,7 @@ def _view(db, token):
     data = _opened(db, token)
     held = service_hold.is_held(db, data["client_id"])  # доступ не сохранится (`_save`): страница ничего не просит
     steps = {p: _step(db, data, p) for p in data["steps"]}
-    return {"domain": data["domain"], "name": invites.readable(data["domain"]), "held": held,
+    return {"domain": data["domain"], "name": shown_host(data["domain"]), "held": held,
             "asker": _asker(db, data), **steps,
             "yandex_extend": access_site.extendable(db, data["client_id"]) and (
                 "ask" in steps["yandex"] or "tried" in steps["yandex"]

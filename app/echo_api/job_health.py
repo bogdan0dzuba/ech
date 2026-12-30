@@ -68,6 +68,7 @@ JOBS = {
     "stall": Job("Поиск застрявших клиентов"),
     "queue": Job("Таблица команде «Ждет вас»"),
     "format_requests": Job("Сообщения о формате статей"),
+    "google_check": Job("Просьба проверить санкции Google"),
     "client_mail": Job("Письма клиентам"),
     "bank_income": Job("Приходы на счет в Telegram"),
     "site_bot": Job("Аудиты сайтов сотрудникам в Telegram"),

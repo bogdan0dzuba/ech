@@ -17,7 +17,7 @@ import re
 import unicodedata
 from datetime import UTC, date, datetime
 
-from echo_api import query_norm
+from echo_api import query_norm, topic_research
 
 VERSION = 1
 # намерения как в карточке статьи (CONTENT-QUALITY.md, scripts/check_articles.py INTENTS)
@@ -36,6 +36,10 @@ INTENT_POINTS = {"сравнение": 1.0, "покупка": 1.0, "обучен
 # находят, на первую страницу быстро не выйдет. Порог предварительный: сверить по вышедшим статьям 20.01.2027
 REACH = 300
 WIDE_REASON = "широкий запрос: быстро выйти по нему на первую страницу трудно, поэтому приоритет снижен"
+# О том же пишут каналы ниши, и такие записи набрали в разы больше обычного (отметка разбора, docs/NICHE-REACH.md): балл
+# полный, если каналов несколько, один канал бывает случайностью. Чисел в причине нет: ее видит клиент
+NICHE_POINTS = 1.0
+NICHE_REASON = "в каналах вашей ниши есть записи на эту тему, у которых просмотров заметно больше обычного"
 # намерения, при которых совпадение со страницей сайта (не статьей) значит «обновить ее»; у остальных страница могла
 # быть страницей услуги под другое намерение: «нужна проверка» (приемка схемы, З2)
 PAGE_UPDATE_INTENTS = frozenset(("покупка", "навигация"))
@@ -43,12 +47,14 @@ DEMAND_SOURCES = {"wordstat": "Яндекс Вордстат"}
 SOURCES = ("model", "manual")
 MAX_TOPICS = 200
 MAX_BYTES = 256 * 1024
-LIMITS = {"cluster": 100, "query": 200, "asset": 300, "reason": 300, "region": 100, "snapshot": 200, "segment": 60}
+LIMITS = {"cluster": 100, "query": 200, "asset": 300, "reason": 300, "region": 100, "snapshot": 200, "segment": 60, "service": 100}
 MAX_DEMAND = 100_000_000
 MAX_TOPIC_PAGES = 5  # своих страниц сайта у одной темы (поле pages)
 MAX_PAGE_URL = 300
 MAX_SEGMENTS = 8  # страниц под отрасль покупателя в одном наборе: много похожих страниц разом поиск не берет (раздел 5а)
-SEGMENT_SHARE = 3  # новые страницы отраслей идут первыми не больше чем на треть плана месяца
+SEGMENT_SHARE = 3  # новые страницы отраслей идут первыми не больше чем на треть плана месяца, страницы услуг тоже
+MAX_SERVICE_PAGES = 8  # страниц услуг клиента в одном наборе (раздел 5б)
+ASSET_MIN = 10  # generate_articles.load_plan: «asset не описан»
 # слова, которые отрасль не называют: по ним одним страницу отрасли не узнать
 _SEGMENT_COMMON = query_norm.query_stemset(
     "компания фирма организация предприятие бизнес отрасль сфера рынок услуга сайт клиент малый средний крупный b2b")
@@ -188,6 +194,21 @@ def _segment(raw, index: int, query: str, taken: set) -> dict:
     return {"segment": value}
 
 
+def _service(raw, index: int, intent: str, segment: dict, taken: set) -> dict:
+    """Необязательное поле темы service: услуга из анкеты, под которую пишется страница услуги, а не статья (раздел 5б).
+    Читатель такой страницы выбирает исполнителя: намерение только «покупка», одна страница на услугу, с отраслью не вместе."""
+    value = _text(raw, "service", index, False)
+    if not value:
+        return {}
+    stems = stemset(value)
+    if intent != "покупка" or segment or not stems or stems in taken:
+        raise TopicSetError("bad_service", index, "service")
+    taken.add(stems)
+    if len(taken) > MAX_SERVICE_PAGES:
+        raise TopicSetError("too_many_services", index, "service")
+    return {"service": value}
+
+
 def close_topics(a: frozenset, a_segment: frozenset, b: frozenset, b_segment: frozenset) -> bool:
     """Два запроса набора близки: одна это статья или две, решает человек. Страницы разных отраслей («продвижение сайта
     клиники» и «продвижение сайта магазина») и общая тема без отрасли это разные страницы, хотя слова почти те же."""
@@ -275,14 +296,16 @@ def validate_topic_set(body, today: date | None = None, measured: bool = False) 
         raise TopicSetError("too_many", None, "topics")
     clean = []
     segments: set = set()
+    services: set = set()
     for i, raw in enumerate(topics):
         if not isinstance(raw, dict) or set(raw) - {"cluster", "query", "intent", "asset", "reason", "demand", "pages",
-                                                     "segment"}:
+                                                     "segment", "service"}:
             raise TopicSetError("bad_topic", i)
         intent = raw.get("intent")
         if intent not in INTENTS:
             raise TopicSetError("bad_intent", i, "intent")
         query = _text(raw.get("query"), "query", i, True)
+        segment = _segment(raw.get("segment"), i, query, segments)
         clean.append({
             "cluster": _text(raw.get("cluster"), "cluster", i, True),
             "query": query,
@@ -291,7 +314,8 @@ def validate_topic_set(body, today: date | None = None, measured: bool = False) 
             "reason": _text(raw.get("reason"), "reason", i, False),
             "demand": _demand(raw.get("demand"), i, today, source, measured),
             **_pages(raw.get("pages"), i),
-            **_segment(raw.get("segment"), i, query, segments),
+            **segment,
+            **_service(raw.get("service"), i, intent, segment, services),
         })
     out = {"source": source, "generator": generator, "brief_sha": brief_sha, "topics": clean}
     if len(canonical(out)) > MAX_BYTES:
@@ -447,6 +471,22 @@ def _nearest(pages: list, stems: frozenset, segment: frozenset, intent: str) -> 
     return max(found, key=rank, default=None)
 
 
+def _service_page(pages: list, stems: frozenset, service: frozenset) -> dict | None:
+    """Своя страница, при которой страница услуги не нужна: страница этой услуги на сайте клиента (тот же признак, что на
+    экране «Где появиться») или та, что уже написал движок. Обычная статья об услуге ее не заменяет (раздел 5б), пока
+    запрос не тот же самый: два одинаковых запроса не пропустит и проверка статей."""
+    from echo_api.service_pages import is_service_page  # модули ссылаются друг на друга
+
+    def own(p: dict) -> bool:
+        if stems in (p["key"], p.get("query")):
+            return True
+        if p["kind"] == "article":
+            return query_norm.jaccard(service, p.get("service") or frozenset()) >= query_norm.SIMILARITY
+        return is_service_page(p) and any(covers(s, frozenset(), p["key"], head=p.get("head")) for s in (stems, service))
+
+    return max(filter(own, pages), key=lambda p: query_norm.jaccard(service, p["key"]), default=None)
+
+
 def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None):
     """Свои страницы для проверки дублей: индекс страниц сайта (карта сайта целиком и дочитывание, Issue #624), индекс
     обхода плана оптимизации того же адреса и статьи клиента. status: ok (список полный: индекс по карте сайта полный
@@ -489,7 +529,8 @@ def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None)
         k = stemset(a.get("title"))
         if k:
             pages.append({"url": a.get("url"), "slug": a.get("slug"), "title": a.get("title"), "key": k,
-                          "kind": "article", "noindex": False})
+                          "kind": "article", "noindex": False, "query": stemset(a.get("query")),
+                          "service": stemset(a.get("service"))})
     return pages, status, checked, why
 
 
@@ -520,10 +561,14 @@ def site_reach(health: dict | None) -> int:
 
 def _demand_points(topic: dict, reach: int, yandex: dict | None) -> tuple[float, bool]:
     """Вклад спроса темы в балл и широкий ли запрос. До порога больше спрос, выше тема; за порогом вклад убывает так же,
-    как рос, но не ниже 1: тема выходит позже, а не пропадает. Сайт уже на первой странице Яндекса: запрос ему по силам."""
+    как рос, но не ниже 1: тема выходит позже, а не пропадает. Сайт уже на первой странице Яндекса: запрос ему по силам.
+    За порогом вклад не растет и не убывает у двух видов тем: записи о том же в каналах ниши набрали больше обычного
+    (просмотры дадут и посты) и страница под отрасль (их мало, и пишем мы их под частые запросы)."""
     count = topic["demand"]["count"]
     if count <= reach or _first_page(yandex):
         return 1 + math.log10(count + 1), False
+    if topic.get("segment") or topic_research.reach(topic.get("reason")):
+        return 1 + math.log10(reach + 1), False
     return max(1.0, 1 + math.log10(reach + 1) - math.log10(count / reach)), True
 
 
@@ -547,6 +592,10 @@ def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: 
     if services and topic["_stems"] & services:
         score += 1
         reasons.append("связана с услугами из анкеты")
+    niche = topic_research.reach(topic.get("reason"))
+    if niche:
+        score += NICHE_POINTS if niche[0] > 1 else NICHE_POINTS / 2
+        reasons.append(NICHE_REASON)
     if yandex is not None and yandex.get("shows"):
         # сайт уже показывается по этому запросу (популярные запросы Вебмастера, Issue #679, решение 153 предв.):
         # спрос подтвержден данными самого клиента; один балл, как связь с услугами, если сайт еще не на первой
@@ -578,14 +627,15 @@ def _decide(card: dict, stems: frozenset, segment: frozenset, pages: list, page_
     slug = translit(card["query"])
     match = next((p for p in pages if slug and p["kind"] == "article" and p["slug"] == slug), None)
     if match is None:
-        match = _nearest(pages, stems, segment, card["intent"])
+        match = (_service_page(pages, stems, stemset(card["service"])) if card.get("service")
+                 else _nearest(pages, stems, segment, card["intent"]))
     if match is not None:
         card["nearest"] = {"url": match["url"], "slug": match["slug"], "title": match["title"], "kind": match["kind"]}
         if match.get("noindex"):
             card["nearest"]["noindex"] = True
         what = "статья" if match["kind"] == "article" else "страница"
         if not card["asset"]:
-            card["decision"], card["decision_reason"] = "refuse", "есть своя %s под этот запрос, а своего актива у темы нет" % what
+            card["decision"], card["decision_reason"] = "refuse", "есть своя %s под этот запрос, а сделать новую статью полезнее пока нечем" % what
         elif match["kind"] == "page" and card["intent"] not in PAGE_UPDATE_INTENTS:
             card["decision"] = "check"
             card["decision_reason"] = ("похожая страница сайта есть, но у нее может быть другое намерение (например, "
@@ -593,7 +643,7 @@ def _decide(card: dict, stems: frozenset, segment: frozenset, pages: list, page_
         else:
             card["decision"], card["decision_reason"] = "update", "есть своя %s под этот запрос: обновить ее, а не делать новую" % what
     elif not card["asset"]:
-        card["decision"], card["decision_reason"] = "refuse", "нет своего актива (таблица, расчет, шаблон): тест допуска"
+        card["decision"], card["decision_reason"] = "refuse", "не будем писать: пока нечем сделать статью полезнее других (нет таблицы, расчета или образца)"
     elif page_status == "none":
         card["decision"], card["decision_reason"] = "check", "нет списка страниц сайта: дубли со своими страницами проверить нельзя"
     elif page_status == "partial":
@@ -664,10 +714,14 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     for p in pages:
         if p["kind"] == "article" and p["slug"] and p["slug"] in by_slug:
             p["segment"] = by_slug[p["slug"]]
-    kept: list = []  # (карточка, основы, основы отрасли) тем с уникальным ключом: близкие запросы
+    kept: list = []  # (карточка, основы, основы отрасли, страница ли услуги) тем с уникальным ключом: близкие запросы
     brief_match = bool(topic_set) and topic_set.get("brief_sha") == brief_sha
-    # дубль оставляет тему с большим спросом: сначала обходим по спросу (нет данных в конце), порядок набора внутри
-    order = sorted(range(len(raw)), key=lambda i: -(raw[i]["demand"]["count"] if raw[i].get("demand") else -1))
+    # дубль оставляет страницу услуги (без годного актива автору она не уйдет и статью не вытесняет), дальше тему с большим
+    # спросом: сначала обходим их (нет данных в конце), порядок набора внутри
+    def turn(t: dict) -> tuple:
+        return service_first(t), -(t["demand"]["count"] if t.get("demand") else -1)
+
+    order = sorted(range(len(raw)), key=lambda i: turn(raw[i]))
     for i in order:
         t = dict(raw[i])
         stems = stemset(t["query"])
@@ -683,9 +737,13 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
         card["yandex"] = None if shown is None else {k: shown.get(k) for k in ("shows", "clicks", "queries", "position")}
         if t.get("segment"):
             card["segment"] = t["segment"]  # только у страниц отраслей: карточки и хеш прежних планов не меняются
+        if t.get("service"):
+            card["service"] = t["service"]
         score, reasons = _points(t, services, shown, y_meta, learned.get(topic_key(t["cluster"])), reach)
         if t.get("segment"):
             reasons.append("отдельная страница для отрасли: %s" % t["segment"])
+        if t.get("service"):
+            reasons.append("страница услуги: %s" % t["service"])
         card["priority"], card["reasons"], card["_score"] = _level(score), reasons, score
         if not key:
             card["decision"], card["decision_reason"] = "refuse", "в запросе нет значимых слов"
@@ -694,7 +752,9 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
             card["decision"], card["decision_reason"] = "refuse", "дубль темы «%s» (словоформа, город или «цена»)" % first["query"]
         else:
             seen[key] = len(topics_out)
-            similar = next((o for o, o_stems, o_segment in kept if close_topics(stems, segment, o_stems, o_segment)), None)
+            page = bool(t.get("service"))  # страница услуги и статья о ней это разные страницы, хотя слова почти те же
+            similar = next((o for o, o_stems, o_segment, o_page in kept
+                            if page == o_page and close_topics(stems, segment, o_stems, o_segment)), None)
             if similar is not None:
                 # как query-similar в проверке статей: близкие запросы разводит человек, а не правило (приемка PR 465)
                 card["decision"] = "check"
@@ -706,7 +766,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                     # странице: страница, вероятно, есть; до решения человека (Issue #624) новая статья не допускается
                     card["decision"] = "check"
                     card["decision_reason"] = FIRST_PAGE_REASON
-            kept.append((card, stems, segment))
+            kept.append((card, stems, segment, page))
         _apply_review(card, reviews.get(key) if key else None)
         veto = vetoes.get(key) if key else None
         if veto is not None:
@@ -733,7 +793,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     # Обновления не идут в генерацию статей. Явные замены клиента учитывает apply_pins ниже.
     admitted.sort(key=lambda c: (c["decision"] != "new", RANK[c["priority"]], -c["_score"],
                                  -(c["demand"]["count"] if c["demand"] else -1), c["query"]))
-    admitted = _spread_segments(_take_turns(admitted, _written(articles), pins or {}), month_articles)
+    admitted = _spread_pages(_take_turns(admitted, _written(articles), pins or {}), month_articles)
     if topic_set is None:
         plan = {"status": "no_data", "reason": "набор тем еще не загружен", "month_articles": month_articles, "topics": []}
     elif not brief_match:
@@ -814,13 +874,22 @@ def _take_turns(cards: list, written: dict, pinned=()) -> list:
     return out + [c for c in cards if c["decision"] != "new"]
 
 
-def _spread_segments(cards: list, cap: int | None) -> list:
-    """Новые страницы отраслей сверх трети плана месяца ждут за остальными новыми статьями: у запроса с отраслью балл
-    высокий, и без этого весь первый месяц ушел бы на похожие страницы. Других тем нет: порядок прежний."""
+def service_first(t: dict) -> int:
+    """Чья очередь у тем с одним запросом: страница услуги, статья, страница услуги без годного актива (ее не напишут)."""
+    return 1 if not t.get("service") else 0 if len(t.get("asset") or "") >= ASSET_MIN else 2
+
+
+def _spread_pages(cards: list, cap: int | None) -> list:
+    """Новые страницы услуг и отраслей в плане месяца, каждые не больше чем на треть. Страницы услуг идут первыми: запрос
+    с ценой ищут реже общего, и по баллу они ждали бы месяцами, а именно их нейросетям не хватает (раздел 5б).
+    У запроса с отраслью балл высокий, эти стоят по баллу. Лишние тех и других ждут за остальными новыми
+    статьями. Других тем нет: порядок прежний."""
     first = max(1, (cap or 0) // SEGMENT_SHARE)
-    over = {id(c) for c in [c for c in cards if c["decision"] == "new" and c.get("segment")][first:]}
     new = [c for c in cards if c["decision"] == "new"]
-    return ([c for c in new if id(c) not in over] + [c for c in new if id(c) in over]
+    services, segments = ([c for c in new if c.get(k)] for k in ("service", "segment"))
+    lead, over = services[:first], {id(c) for c in services[first:] + segments[first:]}
+    rest = [c for c in new if not any(c is x for x in lead)]
+    return (lead + [c for c in rest if id(c) not in over] + [c for c in rest if id(c) in over]
             + [c for c in cards if c["decision"] != "new"])
 
 
@@ -862,7 +931,7 @@ def plan_sha(result: dict) -> str:
     by_key = cards_by_key(result.get("topics") or [])
     plan = result.get("month_plan") or {}
     cards = [{k: by_key[key].get(k) for k in ("key", "cluster", "query", "intent", "asset", "demand", "nearest",
-                                               "decision")} | ({"segment": by_key[key]["segment"]} if by_key[key].get("segment")
-                                                               else {}) for key in plan.get("topics") or [] if key in by_key]
+                                               "decision")}
+             | {k: by_key[key][k] for k in ("segment", "service") if by_key[key].get(k)} for key in plan.get("topics") or [] if key in by_key]
     return sha({"month_articles": plan.get("month_articles"), "cards": cards, "site_url": result.get("site_url"),
                 "brief_sha": result.get("brief_sha")})

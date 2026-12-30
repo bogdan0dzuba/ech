@@ -4,14 +4,16 @@
 Просим только то, чего не можем сами: клиенты не технические, и каждая лишняя просьба хуже ее отсутствия. Повторы
 страниц, слабые тексты, отправку карты сайта в Вебмастер и все, что делает движок, сюда не добавлять.
 
-Данные только сохраненные: причины Яндекса (search_problem), чтение карты сайта (wm_sync), запись домена блога, анкета и
-«О компании». Сайты и Яндекс здесь не опрашиваются. Причин и чисел Google нет ни на экране, ни в тексте: Telegram
-посторонний, а сотруднику без доступа к кабинету клиента их не показываем (решение 110).
+Данные только сохраненные: причины Яндекса (search_problem), его советы о регионе и справочнике (wm_snapshot), чтение
+карты сайта (wm_sync), запись домена блога, анкета и «О компании». Сайты и Яндекс здесь не опрашиваются. Причин и чисел
+Google нет ни на экране, ни в тексте: Telegram посторонний, а сотруднику без доступа к кабинету клиента их не показываем
+(решение 110).
 """
 import hashlib
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -19,22 +21,18 @@ from sqlalchemy.orm import Session
 from echo_api import (
     access_site,
     audit_pdf,
-    brief,
     domain_names,
+    facts_need,
     search_problems,
     service_hold,
     site_plan_service,
     site_probe,
     tg_format,
 )
-from echo_api.access_invites import readable
 from echo_api.models import (
     AuditLog,
-    Brief,
     ClientBlog,
-    CompanyProfileChange,
-    CompanyProfileDraft,
-    CompanyProfileRun,
+    NotifyChat,
     SearchProblem,
     Site,
     SitePlan,
@@ -49,8 +47,9 @@ FRESH = timedelta(days=7)  # старше: могли уже исправить,
 OPENED = timedelta(days=3)  # столько верим своей проверке «сайт открывается»
 AGAIN = timedelta(days=7)  # отправили и не исправлено: через столько снова подсвечиваем
 UNSURE = timedelta(days=1)  # Telegram отправку не подтвердил: сообщение могло и не дойти, напоминаем раньше
-ONCE = ("facts",)  # не поломка, а просьба: повторяем не раньше REMEMBER
-FACTS_RULES = 10  # версия правил сайта, с которой читаются примеры работ и вопросы
+ONCE = ("card", "region", "reviews")  # не поломка, а просьба: повторяем не раньше REMEMBER
+FACTS = "facts"  # не поломка, а вопросы: снова только после ответа клиента или нового набора тем (_answered)
+GROUPS = ("group", "supergroup")
 SEND, RESULT = "notify.ask_send", "notify.ask_result"
 REMEMBER = timedelta(days=90)
 
@@ -60,8 +59,10 @@ YANDEX = {
     "URL_ALERT_5XX": "pages", "SSL_CERTIFICATE_ERROR": "ssl", "THREATS": "threats",
     "DISALLOWED_IN_ROBOTS": "robots", "ERRORS_IN_SITEMAPS": "sitemap_errors", "SLOW_AVG_RESPONSE_TIME": "slow",
 }
+# советы Яндекса, а не помехи поиску: в search_problem и сообщения о непопадании в поиск не идут, читаем из снимка
+CARD, REGION = "NOT_IN_SPRAV", "NO_REGIONS"
 ORDER = ("address", "domain", "unavailable", "ssl", "threats", "robots", "sitemap", "sitemap_errors", "pages",
-         "dns", "slow", "facts")
+         "dns", "slow", "card", "region", "facts", "reviews")
 DOWN = ("domain", "unavailable")  # сайт не открывается: сначала это, остальное потом
 
 
@@ -72,6 +73,13 @@ class Ask:
     why: str
     steps: tuple[str, ...]
     forward: str | None = None  # готовый текст тому, кто это сделает: клиент только пересылает
+    facts: int | None = None  # сколько сведений о компании было, когда спрашивали: по нему видно ответ
+
+
+class Sent(NamedTuple):
+    at: datetime
+    confirmed: bool  # Telegram подтвердил
+    facts: int | None = None
 
 
 HOSTING = "в поддержку, где размещен сайт"
@@ -105,14 +113,33 @@ def _build(code: str, engine: str, site: str) -> Ask | None:
                     "Пришлите нам этот адрес или впишите его сами в кабинете, в разделе «Подключения».", *paid))
     if code in ("domain", "ssl") and domain_names.on_platform(site):
         return None  # адрес конструктора (client.tilda.ws): своего домена и сертификата у клиента нет
-    if code == "facts":
-        return Ask(code, "Факты о вашей работе для статей", "Статья с вашими цифрами и случаями полезнее читателю, чем "
-                   "общие слова, какие есть у всех. Таких фактов о вас у нас пока нет.",
-                   ("Ответьте одним сообщением, своими словами: хватит двух-трех фактов.",
-                    "Подойдет: сколько лет работаете и сколько работ сделали, сколько обычно занимает работа, о чем "
-                    "чаще всего спрашивают и что вы отвечаете.",
-                    "Еще лучше один случай: с чем к вам пришли и что вы сделали.",
-                    "Имена, телефоны и адреса заказчиков не пишите."))
+    if code == "card":
+        return Ask(code, "Компании нет в справочнике Яндекса", "Об этом сообщает сам Яндекс. В справочнике у компании "
+                   "есть карточка с адресом, телефоном и услугами: по ней вас находят на картах и по запросам «рядом», "
+                   "а Алиса может взять из нее ответ. Это бесплатно и займет минут двадцать.",
+                   ("Откройте yandex.ru/sprav и войдите своим Яндекс ID. Найдите свою компанию или нажмите «Добавить "
+                    "организацию».",
+                    "Впишите услуги и цены, хотя бы «от», часы работы, телефон и сайт %s." % site,
+                    "Добавьте несколько своих фотографий и сохраните. Платные услуги покупать не нужно.",
+                    "Яндекс проверит сведения и может попросить подтвердить, что компания ваша.",
+                    "Работаете только через интернет, без адреса и выезда? Тогда карточка по желанию."))
+    if code == "region":
+        return Ask(code, "Яндекс не знает, где вы работаете", "У сайта не указан регион. По нему Яндекс понимает, "
+                   "людям из каких городов вас показывать. Это бесплатно и займет минут пять.",
+                   ("Откройте webmaster.yandex.ru и войдите тем Яндекс ID, к которому подключен сайт.",
+                    "Выберите %s и откройте раздел «Региональность»." % site,
+                    "Укажите свой город или область. Работаете по всей стране: укажите «Россия».",
+                    "Если попросят страницу для подтверждения, дайте ту, где написаны ваш адрес или город: обычно это "
+                    "«Контакты»."))
+    if code == "reviews":
+        return Ask(code, "Попросите заказчиков об отзыве", "Карточка в Яндексе у вас есть. Отзывы в ней читают, когда "
+                   "выбирают, к кому обратиться.",
+                   ("Откройте свою карточку на Яндекс Картах или в 2ГИС, нажмите «Поделиться» и скопируйте ссылку.",
+                    "Вставьте ссылку в текст ниже и отправляйте его каждому заказчику после работы, а не только "
+                    "довольным.",
+                    "Деньги, скидку или подарок за отзыв не предлагайте и сами отзывы не пишите: это запрещено."),
+                   "Спасибо, что выбрали нас! Напишите, пожалуйста, честный отзыв: что понравилось и что стоит "
+                   "исправить. Это пара минут: (вставьте ссылку)")
     if code == "sitemap":
         title = "На сайте нет карты сайта"
         why = "Это список страниц для поисковиков. Без него новые страницы дольше попадают в поиск."
@@ -176,6 +203,14 @@ def _build(code: str, engine: str, site: str) -> Ask | None:
     return None
 
 
+def _facts(facts: facts_need.Facts, need: int | None) -> Ask:
+    return Ask(FACTS, "Факты о вашей работе для статей", "Статья с вашими цифрами и случаями полезнее читателю, "
+               "чем общие слова, какие есть у всех. Таких фактов о вас у нас пока мало. Ответьте одним сообщением "
+               "или голосом своему менеджеру, коротко и своими словами.",
+               (*facts_need.questions(facts, need),
+                "Чего не знаете, пропустите. Имена, телефоны и адреса заказчиков не пишите."), facts=facts.have)
+
+
 def _dns(data: dict) -> Ask | None:
     """Запись домена для блога: те же записи и помехи, что видит клиент на странице по ссылке (access_site)."""
     if data["status"] != "pending":
@@ -191,45 +226,87 @@ def _dns(data: dict) -> Ask | None:
 
 
 def _sent(db: Session, ids: list, moment: datetime) -> dict:
-    """{клиент: {код: (когда, подтвердил ли Telegram)}}. Без отказов: их можно сразу повторить."""
+    """{клиент: {код: Sent}}. Без отказов: их можно сразу повторить. Вопросы о фактах помним без срока: они ждут
+    ответа."""
     rows = db.execute(select(AuditLog.client_id, AuditLog.action, AuditLog.detail, AuditLog.created_at).where(
-        AuditLog.client_id.in_(ids), AuditLog.created_at >= moment - REMEMBER,
-        AuditLog.action.in_((SEND, RESULT))).order_by(AuditLog.created_at, AuditLog.id)).all()
+        AuditLog.client_id.in_(ids), AuditLog.action.in_((SEND, RESULT))).order_by(
+            AuditLog.created_at, AuditLog.id)).all()
     results = {d.get("attempt"): d.get("result") for _, action, d, _ in rows if action == RESULT}
     out: dict = defaultdict(dict)
     for cid, action, detail, at in rows:
         result = results.get(detail.get("attempt"))
         if action == SEND and result != "refused":
-            out[cid].update(dict.fromkeys(detail.get("codes", ()), (at, result == "sent")))
+            out[cid].update({c: Sent(at, result == "sent", detail.get("facts") if c == FACTS else None)
+                             for c in detail.get("codes", ()) if c == FACTS or at >= moment - REMEMBER})
     return out
 
 
-def _recent(code: str, sent: tuple | None, at: datetime) -> bool:
-    """Отправили недавно: не подсвечиваем и в просмотре не отмечаем заранее."""
-    return sent is not None and sent[0] >= at - (UNSURE if not sent[1] else REMEMBER if code in ONCE else AGAIN)
+def _answered(sent: Sent, have: int, last_set: datetime | None) -> bool:
+    """После вопросов сведений стало больше или загружен новый набор тем: можно спросить снова."""
+    return (sent.facts is not None and have > sent.facts) or (last_set is not None and last_set > sent.at)
 
 
-def _no_facts(db: Session, sites: dict) -> set:
-    """«О компании» подтвердили, а опыта и фактов в анкете нет: на сайте не нашлось, знает только клиент. Не подтвердили
-    или есть непринятые находки: сначала дело сотрудника, клиента не трогаем. Сайт читали прежними правилами: сначала
-    он, повтор запускается сам (company_profile_service._rules_grew)."""
-    empty = {cid for cid, data, host in db.execute(select(Brief.client_id, Brief.data, CompanyProfileDraft.host).join(
-        CompanyProfileDraft, CompanyProfileDraft.client_id == Brief.client_id).where(
-        Brief.client_id.in_(list(sites)), CompanyProfileDraft.confirmed_at.is_not(None)))
-        # адрес сменили: сначала читаем новый сайт
-        if not brief.has_own_facts(data) and host == host_of(sites[cid].url)}
-    read = set(db.scalars(select(CompanyProfileRun.client_id).join(
-        CompanyProfileDraft, (CompanyProfileDraft.client_id == CompanyProfileRun.client_id)
-        & (CompanyProfileDraft.host == CompanyProfileRun.host)).where(
-        CompanyProfileRun.client_id.in_(empty), CompanyProfileRun.status.in_(("done", "partial")),
-        CompanyProfileRun.extractor_version >= FACTS_RULES)))
-    return read - set(db.scalars(select(CompanyProfileChange.client_id).where(
-        CompanyProfileChange.client_id.in_(read), CompanyProfileChange.field.in_(brief.OWN_FACTS),
-        CompanyProfileChange.status == "pending")))
+def _recent(code: str, sent: Sent | None, at: datetime, have: int | None = None,
+            last_set: datetime | None = None) -> bool:
+    """Отправили недавно: не подсвечиваем и в просмотре не отмечаем заранее. have: сведений о компании сейчас."""
+    if sent is None:
+        return False
+    if not sent.confirmed:
+        return sent.at >= at - UNSURE
+    if code == FACTS:
+        return not _answered(sent, have or 0, last_set)
+    return sent.at >= at - (REMEMBER if code in ONCE else AGAIN)
 
 
-def found(db: Session, ids: list, at: datetime | None = None) -> dict:
-    """{клиент: [просьбы по важности]}. Число запросов от числа клиентов не зависит, кроме блогов без записи домена."""
+def waits_answer(db: Session, client_id, asks: list[Ask], at: datetime) -> bool:
+    """Вопросы о фактах среди выбранного клиент уже получил и еще не ответил."""
+    ask = next((a for a in asks if a.code == FACTS), None)
+    sent = _sent(db, [client_id], at).get(client_id, {}).get(FACTS) if ask else None
+    return ask is not None and _recent(FACTS, sent, at, ask.facts, facts_need.last_sets(db, [client_id]).get(client_id))
+
+
+def facts_line(db: Session, client_id, at: datetime | None = None) -> dict | None:
+    """Строка карточки для сотрудника: на сколько статей хватит фактов и что спросить. None: хватает, анкету еще не
+    подтвердили, тарифа нет или клиент остановлен (ему не пишем). asked_at: клиента уже спросили, ждем ответа."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if site is None or service_hold.is_held(db, client_id):
+        return None
+    facts = facts_need.confirmed(db, {client_id: site}).get(client_id)
+    need = facts_need.short(db, client_id, facts) if facts is not None else None
+    if facts is None or need is None:
+        return None
+    at = at or now()
+    sent = _sent(db, [client_id], at).get(client_id, {}).get(FACTS)
+    waits = _recent(FACTS, sent, at, facts.have, facts_need.last_sets(db, [client_id]).get(client_id))
+    return {"enough": facts.enough, "need": need, "wait": facts.wait,
+            "questions": list(facts_need.questions(facts, need)), "asked_at": sent.at.isoformat() if waits else None}
+
+
+def _facts_asks(db: Session, sites: dict, quiet) -> dict:
+    """{клиент: просьба}: сведений не хватит на следующий набор тем, а сайт прочитан и находки разобраны. Без тарифа
+    считать не от чего: спрашиваем, только если опыта и фактов в анкете нет совсем. quiet(клиент, число сведений): уже
+    спросили, потребность не считаем (это несколько запросов на клиента)."""
+    out = {}
+    for cid, facts in facts_need.confirmed(db, sites).items():
+        if facts.wait is not None or quiet(cid, facts.have):
+            continue
+        need = facts_need.short(db, cid, facts)
+        if need is not None or not facts.own and not facts_need.has_tariff(db, cid):
+            out[cid] = _facts(facts, need)
+    return out
+
+
+def _advice(items: dict | None) -> set:
+    """Советы Яндекса из снимка Вебмастера. UNDEFINED (сам не знает) не значит ни «нет», ни «есть»; об отзыве просим,
+    только когда Яндекс прямо говорит, что организация в справочнике."""
+    state = {r["code"]: r.get("state") for r in (items or {}).get("problems") or []}
+    out = {ask for code, ask in ((CARD, "card"), (REGION, "region")) if state.get(code) == "PRESENT"}
+    return out | {"reviews"} if state.get(CARD) == "ABSENT" else out
+
+
+def found(db: Session, ids: list, at: datetime | None = None, quiet=lambda *_: False) -> dict:
+    """{клиент: [просьбы по важности]}. Число запросов от числа клиентов не зависит, кроме блогов без записи домена и
+    клиентов, которым не хватает фактов (_facts_asks, quiet)."""
     at = at or now()
     sites = {s.client_id: s for s in db.scalars(select(Site).where(
         Site.client_id.in_(ids), service_hold.not_held(Site.client_id, now=at)))}
@@ -248,9 +325,13 @@ def found(db: Session, ids: list, at: datetime | None = None) -> dict:
             codes[r.client_id].add(code)
             first[r.client_id, code] = max(r.first_seen, first.get((r.client_id, code), r.first_seen))
     # Яндекс молчит о карте, хотя снимок свежий: карта у него есть, пусть мы ее по обычным адресам и не нашли
-    checked = {(c, h) for c, h in db.execute(select(WmSnapshot.client_id, WmSnapshot.host_id).where(
+    checked = {(c, h): items for c, h, items in db.execute(select(
+        WmSnapshot.client_id, WmSnapshot.host_id, WmSnapshot.items).where(
         WmSnapshot.client_id.in_(list(sites)), WmSnapshot.kind == "diagnostics", WmSnapshot.items.is_not(None),
         WmSnapshot.fetched_at >= at - search_problems.FRESH))}
+    for (cid, host), items in checked.items():
+        if host == sites[cid].webmaster_host_id:
+            codes[cid] |= _advice(items)
     for cid, host, status in db.execute(select(WmSync.client_id, WmSync.host_id, WmSync.read_status).where(
             WmSync.client_id.in_(list(sites)), WmSync.updated_at >= at - FRESH)):
         # карту прочитали (ok): клиента не просим, в Вебмастер отправляем сами (webmaster_collect)
@@ -263,6 +344,7 @@ def found(db: Session, ids: list, at: datetime | None = None) -> dict:
             SitePlan.result["reason"].as_string().startswith(site_probe.DNS_MISSING))):
         if "domain" not in codes[row.client_id] and site_plan_service.address_missing(db, row, sites[row.client_id]):
             codes[row.client_id].add("address")
+            codes[row.client_id] -= {"card", "region"}  # в них просим вписать адрес сайта: сначала верный
     # сайт недавно открылся у нас, уже после жалобы Яндекса: скорее всего починили, ждем нового обхода
     for cid, host, result, seen in db.execute(select(
             SiteProbe.client_id, SiteProbe.host, SiteProbe.result, SiteProbe.result_at).where(
@@ -270,8 +352,7 @@ def found(db: Session, ids: list, at: datetime | None = None) -> dict:
             SiteProbe.result_at >= at - OPENED)):
         if (result or {}).get("status") == "ok" and host_of(host) == host_of(sites[cid].url):
             codes[cid] -= {c for c in DOWN if (cid, c) in first and seen > first[cid, c]}
-    for cid in _no_facts(db, sites):
-        codes[cid].add("facts")
+    facts = _facts_asks(db, sites, quiet)
     out: dict = {cid: [] for cid in ids}
     blogs = set(db.scalars(select(ClientBlog.client_id).where(
         ClientBlog.client_id.in_(list(sites)), ClientBlog.enabled,
@@ -281,6 +362,8 @@ def found(db: Session, ids: list, at: datetime | None = None) -> dict:
         if "robots" in codes[cid] and site.engine == "tilda":  # шаги те же, и карта появится сама
             codes[cid].discard("sitemap")
         asks = {c: _build(c, site.engine, name) for c in codes[cid]}
+        if cid in facts:
+            asks[FACTS] = facts[cid]
         if cid in blogs and (data := access_site._dns(db, cid, {})) is not None:
             asks["dns"] = _dns(data)
         out[cid] = [asks[c] for c in ORDER if asks.get(c) is not None]
@@ -288,12 +371,17 @@ def found(db: Session, ids: list, at: datetime | None = None) -> dict:
 
 
 def briefly(db: Session, ids: list, at: datetime | None = None) -> dict:
-    """Для строк списка: что пора отправить, {клиент: [{code, title}]}. Отправленное меньше AGAIN назад не повторяем."""
+    """Для строк списка: что пора отправить, {клиент: [{code, title}]}. Отправленное меньше AGAIN назад не повторяем.
+    Просьба об отзыве, в отличие от остальных, исправленной не бывает: без группы, куда ее отправить, она висела бы
+    всегда."""
     at = at or now()
-    asks = found(db, ids, at)
-    sent = _sent(db, [c for c, x in asks.items() if x], at)
+    sent, sets = _sent(db, ids, at), facts_need.last_sets(db, ids)
+    asks = found(db, ids, at, lambda cid, have: _recent(FACTS, sent.get(cid, {}).get(FACTS), at, have, sets.get(cid)))
+    grouped = set(db.scalars(select(NotifyChat.client_id).where(
+        NotifyChat.client_id.in_(ids), NotifyChat.status != "unlinked", NotifyChat.chat_type.in_(GROUPS))))
     return {cid: [{"code": a.code, "title": a.title} for a in some
-                  if not _recent(a.code, sent.get(cid, {}).get(a.code), at)]
+                  if not _recent(a.code, sent.get(cid, {}).get(a.code), at, a.facts, sets.get(cid))
+                  and (a.code != "reviews" or cid in grouped)]
             for cid, some in asks.items()}
 
 
@@ -319,7 +407,7 @@ def message(site: str, asks: list[Ask]) -> tg_format.Alert:
 
 
 def site_name(site: Site | None) -> str:
-    return readable(host_of(site.url)) if site is not None else ""
+    return domain_names.shown_host(host_of(site.url)) if site is not None else ""
 
 
 def version(site: str, asks: list[Ask]) -> str:
@@ -344,13 +432,13 @@ def view(db: Session, client_id, at: datetime | None = None) -> dict:
     at = at or now()
     asks = found(db, [client_id], at)[client_id]
     site = site_name(db.scalar(select(Site).where(Site.client_id == client_id)))
-    sent = _sent(db, [client_id], at).get(client_id, {})
+    sent, last_set = _sent(db, [client_id], at).get(client_id, {}), facts_need.last_sets(db, [client_id]).get(client_id)
     return {"site": site, "head": HEAD % site, "intro": INTRO, "outro": OUTRO, "version": version(site, asks),
             "nothing": None if asks else _nothing(db, client_id, at),
             "items": [{"code": a.code, "title": a.title, "why": a.why, "steps": list(a.steps), "forward": a.forward,
-                       "sent_at": sent[a.code][0].isoformat() if a.code in sent else None,
-                       "confirmed": a.code in sent and sent[a.code][1],
-                       "recent": _recent(a.code, sent.get(a.code), at)} for a in asks]}
+                       "sent_at": sent[a.code].at.isoformat() if a.code in sent else None,
+                       "confirmed": a.code in sent and sent[a.code].confirmed,
+                       "recent": _recent(a.code, sent.get(a.code), at, a.facts, last_set)} for a in asks]}
 
 
 def _nothing(db: Session, client_id, at: datetime) -> str:

@@ -26,7 +26,10 @@ from echo_api import audit_checks, audit_crawl, audit_pages, site_plan_changes
 VERSION = 1
 MAX_WHERE = 20  # адресов в одном пункте (остальные считаются числом)
 DEEP_CLICKS = 3  # глубже этого числа переходов от главной страница считается далекой
-SITE_CHECKS = ("robots", "https", "sitemap", "noindex", "response", "speed")  # из реестра бесплатного аудита, группа site
+# из реестра бесплатного аудита: группа site и закрыт ли сайт роботам, которые ищут ответы для людей (Issue #2064)
+SITE_CHECKS = ("robots", "https", "sitemap", "noindex", "response", "speed", "geo_ai_bots")
+# у проверки название утверждает, что все в порядке: в списке «Что исправить» оно говорило бы обратное
+PROBLEM_TITLES = {"geo_ai_bots": "Сайт закрыт от нейросетей (robots.txt)"}
 NOTE = ("План составлен по тому, что робот Echo AI увидел на сайте за один обход с нашего сервера. Сайт только читается, "
         "ничего на нем не меняется. План не обещает ни позиций, ни трафика, ни попадания в ответы нейросетей.")
 ADAPTER_NOTE = ("Безопасная правка через адаптер движка (Issue #365) еще не включена: включить ее можно в разделе «Безопасная правка». "
@@ -40,7 +43,7 @@ GROUPS = {"indexing": "Индексация", "metadata": "Заголовки и
 
 # кто может исправить: клиент вручную в админке сайта, разработчик клиента (шаблон, сервер), хостинг (сертификат, сервер)
 FIX_BY = {
-    "robots": ("client", "developer"), "https": ("developer", "hosting"), "sitemap": ("client", "developer"),
+    "robots": ("client", "developer"), "geo_ai_bots": ("client", "developer"), "https": ("developer", "hosting"), "sitemap": ("client", "developer"),
     "noindex": ("client", "developer"), "response": ("developer", "hosting"), "speed": ("developer", "hosting"),
     "page_noindex": ("client", "developer"), "title_missing": ("client",), "title_length": ("client",),
     "title_duplicate": ("client",), "description_missing": ("client",), "description_length": ("client",),
@@ -113,7 +116,7 @@ TITLES = {
     "sitemap_errors": "В карте сайта адреса с ошибкой (4xx, 5xx)",
     "sitemap_noindex": "В карте сайта страницы, закрытые от индексации",
     "sitemap_redirects": "В карте сайта адреса с переадресацией",
-    "not_in_sitemap": "Найденных робота страниц нет в карте сайта",
+    "not_in_sitemap": "Найденных роботом страниц нет в карте сайта",
     "broken_links": "Внутренние ссылки ведут на несуществующие страницы",
     "orphans": "Страницы без входящих ссылок с других страниц сайта",
     "deep_pages": "Страницы глубже %d переходов от главной" % DEEP_CLICKS,
@@ -314,6 +317,9 @@ def _canon_of(p):
     return p.get("canonical") or p.get("canonical_header")
 
 
+_PAGE_ID = re.compile(r"[?&](?:p|id|cat|item|(?:page|post|product)_?id)=", re.I)  # запрос называет саму страницу, а не вид списка
+
+
 def _c_canonical(site, src, engine, out, cover):
     pages = [p for p in site.got if _indexable(p) and _canon_of(p)]
     seen = [p for p in site.got if _has_html(p)]
@@ -342,7 +348,7 @@ def _c_canonical(site, src, engine, out, cover):
         row = "%s → %s" % (_short(p["url"]), target[:120] if foreign else _short(target))
         if t is not None and (not _has_html(t) or t.get("noindex")):
             broken.append(row)
-        else:
+        elif _key(target) != _key(p["url"]).partition("?")[0] or _PAGE_ID.search(p["url"]):  # сортировка и фильтр: так и надо
             other.append(row)
     for cid, rows, sev, group in (("canonical_broken", broken, "error", "indexing"), ("canonical_other", other, "info", "indexing")):
         if rows:
@@ -371,8 +377,9 @@ def _c_redirects(site, src, engine, out, cover):
     chain = ["%s: %d переадресации" % (_short(p.get("requested") or p["url"]), p["redirects"]) for p in have if p["redirects"] >= 2]
     internal = []
     for p in have:
-        if p.get("requested") and site.inbound.get(_key(p["requested"])):
-            n = len(site.inbound[_key(p["requested"])])
+        # ссылка именно на этот адрес: _key не различает http, www и слеш в конце, а переадресация часто только в них
+        n = sum(1 for s in site.inbound.get(_key(p["requested"]), ()) if p["requested"] in s["links"]) if p.get("requested") else 0
+        if n:
             internal.append("%s → %s (ссылок: %d)" % (_short(p["requested"]), _short(p["url"]), n))
     for cid, rows, sev in (("redirect_chain", chain, "warning"), ("internal_redirects", internal, "info")):
         if rows:
@@ -395,7 +402,7 @@ def _c_sitemap(site, src, engine, out, cover):
     errors = [_short(u) for u, p in found if not _has_html(p) and p["status"] >= 400 and not _blocked(p) and p["status"] not in (401, 403, 429)]
     noindex = [_short(u) for u, p in found if _has_html(p) and p.get("noindex")]
     # адрес из карты переадресует (в том числе с http на https или на другой путь): в карте должны стоять конечные адреса
-    redirects = ["%s → %s" % (_short(u), _short(p["url"])) for u, p in found if _has_html(p) and p.get("requested") == u]
+    redirects = ["%s → %s" % (_short(u), _short(p["url"])) for u, p in found if _indexable(p) and p.get("requested") == u]
     if not found:
         for cid in ids[:3]:
             cover.append(_cover(cid, TITLES[cid], "indexing", "no_data", "адреса из карты в обход не попали"))
@@ -412,8 +419,9 @@ def _c_sitemap(site, src, engine, out, cover):
         cover.append(_cover("not_in_sitemap", TITLES["not_in_sitemap"], "indexing", "no_data",
                             "карта сайта прочитана не полностью (много вложенных карт, предел адресов или сбой чтения)"))
         return
-    missing = [_short(p["url"]) for p in site.got if _indexable(p) and not p.get("requested") and _key(p["url"]) not in keys]
-    checked = len([p for p in site.got if _indexable(p)])
+    own = audit_pages.own_pages(site.got)  # копиям с другим основным адресом и листанию списка в карте не место
+    missing = [_short(p["url"]) for p in own if not p.get("requested") and _key(p["url"]) not in keys]
+    checked = len(own)
     if missing:
         note = "" if site.complete else " (обход неполный, найдено среди проверенных страниц)"
         out.append(_item("not_in_sitemap", "indexing", "info", TITLES["not_in_sitemap"],
@@ -492,6 +500,8 @@ def _no_links(site, src, engine, out, cover):
     """Страница без единой внутренней ссылки. Только страницы, прочитанные целиком (ссылки не обрезаны), открытые для
     индексации и не оболочки со скриптом: у оболочки ссылки появляются после запуска скриптов."""
     pool = [p for p in site.got if _indexable(p) and "links" in p and not p.get("js_shell")]
+    if len(site.pages) == 1 and site.crawl.get("found") == 1:
+        pool = []  # сайт из одной страницы: ссылаться не на что
     rows = [_short(p["url"]) for p in pool if not p.get("links_hidden")
             and not [t for t in p["links"] if _key(t) != _key(p["url"])]]
     cid = "no_outgoing_links"
@@ -499,7 +509,7 @@ def _no_links(site, src, engine, out, cover):
         out.append(_item(cid, "links", "warning", TITLES[cid], "%s: %d из %d страниц" % (TITLES[cid], len(rows), len(pool)), rows,
                          len(rows), len(pool), src, engine))
     cover.append(_cover(cid, TITLES[cid], "links", "problem" if rows else ("ok" if pool else "no_data"),
-                        None if pool else "нет страниц, у которых прочитаны все ссылки", src))
+                        None if pool else "на сайте одна страница или ссылки прочитаны не все", src))
 
 
 def _norm_desc(p):
@@ -545,17 +555,7 @@ def _c_content(site, src, engine, out, cover):
     else:
         cover.append(_cover(cid, TITLES[cid], "metadata", "no_data", "обход не передал порядок заголовков"))
 
-    def own(p):
-        c = _canon_of(p)
-        target = _join(p["url"], c) if c else None
-        return 200 <= p["status"] < 300 and not p.get("noindex") and not p.get("js_shell") and (
-            not c or (target is not None and _key(target) == _key(p["url"])))
-
-    pool, once = [], set()
-    for p in html:
-        if own(p) and _key(p["url"]) not in once:  # две записи с одним конечным адресом (ссылка с переадресацией) это одна страница
-            once.add(_key(p["url"]))
-            pool.append(p)
+    pool = [p for p in audit_pages.own_pages(html) if 200 <= p["status"] < 300 and not p.get("js_shell")]
     for cid, fn, label in (("dup_description", _norm_desc, "описание"),
                            ("dup_content", lambda p: p.get("content_hash") if not p.get("truncated") else None, "текст")):
         have = [p for p in pool if fn(p) is not None]
@@ -933,7 +933,7 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None, 
             continue
         if c["status"] == audit_checks.PROBLEM:
             sev = c.get("severity") or audit_pages.severity_of_weight(c.get("weight", 5))
-            items.append(_item(c["id"], "speed" if c["id"] == "speed" else "indexing", sev, c["title"], c["summary"], [], 1, 1,
+            items.append(_item(c["id"], "speed" if c["id"] == "speed" else "indexing", sev, PROBLEM_TITLES.get(c["id"], c["title"]), c["summary"], [], 1, 1,
                                probe_src, engine, why=c.get("detail") or "", fix=c.get("fix") or ""))
         coverage.append(_cover(c["id"], c["title"], "speed" if c["id"] == "speed" else "indexing", c["status"],
                                c["summary"] if c["status"] == audit_checks.NO_DATA else None, probe_src))
@@ -993,7 +993,7 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None, 
     complete_run = status == "ok" and crawl_ok and not partial
     baseline = (site_plan_changes.snapshot(items, coverage, checked_at, site_url, known=[_short(p["url"]) for p in site.pages],
                                            read=[_short(p["url"]) for p in site.got
-                                                 if _has_html(p) and not (p.get("truncated") and not p.get("h1"))])
+                                                 if _indexable(p) and not (p.get("truncated") and not p.get("h1"))])
                 if complete_run else None)
     for it in items:
         it["prompt"] = agent_prompt(it, site_url)

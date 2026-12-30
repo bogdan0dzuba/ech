@@ -131,9 +131,13 @@ def _count(value):
 
 
 def _sitemap_address(value):
-    """Адрес карты сайта для тела запроса: http(s), без логина, пробелов и фрагмента."""
-    if not isinstance(value, str) or not value or len(value) > MAX_SITEMAP_URL or any(c.isspace() or ord(c) < 32
-                                                                                        for c in value):
+    return _page_address(value, MAX_SITEMAP_URL)
+
+
+def _page_address(value, limit=MAX_URL_LEN):
+    """Адрес для тела запроса: http(s), без логина, пробелов и фрагмента."""
+    if not isinstance(value, str) or not value or len(value) > limit or any(c.isspace() or ord(c) < 32
+                                                                            for c in value):
         raise ApiError("bad_url")
     try:
         parts = urllib.parse.urlsplit(value)
@@ -358,12 +362,14 @@ def _http_call(method, url, headers, body=None):
         e.close()
     except (OSError, ValueError, http.client.HTTPException):
         raise ApiError("unavailable") from None
-    if status == 429:
-        raise ApiError("rate_limited", _retry_after(raw, retry_header))
     try:
         parsed = json.loads(raw) if raw else {}
     except ValueError:
         parsed = {}
+    if status == 429:
+        limited = ApiError("rate_limited", _retry_after(raw, retry_header))
+        limited.error_code = _error_code(parsed)  # QUOTA_EXCEEDED: кончился дневной предел одного метода
+        raise limited
     if status >= 500:  # статус в подробности только для пробы методов Вебмастера (webmaster_probe), без тела
         failure = ApiError("unavailable", detail="http_%d" % status if status < 600 else None, status=status)
         failure.error_code = _error_code(parsed)  # код из белого списка: по нему видно, что не так с запросом
@@ -1032,6 +1038,26 @@ class YandexApi:
                 raise ApiError("conflict")
             if status == 400 and code in ("INVALID_URL", "ENTITY_VALIDATION_ERROR"):
                 raise ApiError("bad_url")
+            return self._wm_data(status, data)  # всегда ApiError: 2xx выше
+        except ApiError as e:
+            e.status, e.error_code = status, code
+            raise
+
+    def webmaster_recrawl(self, token, host_id, url):
+        """Попросить робота обойти страницу: POST /v4/user/{user-id}/hosts/{host-id}/recrawl/queue, тело {"url": ...}
+        (Issue #2053). На сайте ничего не меняет, расходует дневной предел сайта. 2xx = просьба принята, в ответе
+        task_id и остаток предела quota_remainder. 409 URL_ALREADY_ADDED = страница уже в очереди. 429 QUOTA_EXCEEDED =
+        дневной предел исчерпан (ApiError rate_limited с этим error_code). Коды по справочнику Яндекса, прочитанному
+        через поиск, живьем не проверены. Возвращает {"already": bool, "left": int или None}."""
+        address = _page_address(url)
+        status, data = self._write_call("POST", self._wm_url(token, host_id, "recrawl/queue"), token, {"url": address})
+        if 200 <= status < 300:
+            left = data.get("quota_remainder")
+            return {"already": False, "left": left if type(left) is int and left >= 0 else None}
+        code = _error_code(data)
+        if status == 409 and code == "URL_ALREADY_ADDED":
+            return {"already": True, "left": None}
+        try:
             return self._wm_data(status, data)  # всегда ApiError: 2xx выше
         except ApiError as e:
             e.status, e.error_code = status, code

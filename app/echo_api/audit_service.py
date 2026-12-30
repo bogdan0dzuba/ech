@@ -6,6 +6,7 @@ echo_api.site_probe (защита от SSRF там: только http/https, п�
 потоков, повторное использование свежей проверки того же сайта, заявка с контактом и согласием.
 Контакты и адреса посетителей в журнал не пишутся; адрес посетителя хранится только как HMAC (audit_hit.subject).
 """
+import functools
 import hashlib
 import hmac
 import ipaddress
@@ -36,6 +37,7 @@ from echo_api import (
     crypto,
     site_plan,
     site_probe,
+    vk_reader,
 )
 from echo_api.config import Settings
 from echo_api.database import session_factory
@@ -56,6 +58,9 @@ LIMIT_CREATE = ((3600, 6), (86400, 20))
 LIMIT_CREATE_NET = ((3600, 30), (86400, 100))  # то же с сети IPv6 /48 (65 536 сетей /64 одного абонента или провайдера)
 LIMIT_HOST = ((3600, 3),)  # настоящих обходов одного домена (регистрируемого, с поддоменами) в час (повтор свежей проверки не считается)
 LIMIT_GLOBAL = ((3600, 600),)  # настоящих обходов всего за час: потолок на случай распределенного перебора
+# Сообществ за сутки по просьбам посетителей: до 5 обращений на проверку, это не больше 4,5 тысячи из 10 в месяц.
+# Остальное клиентам: ключ у всех один (docs/NICHE-REACH.md)
+LIMIT_VK = ((86400, 30),)
 LIMIT_LEAD = ((3600, 10),)
 LIMIT_PDF = ((3600, 30),)
 LIMIT_CLAIM_TOKEN = ((3600, 30),)  # выдача токенов привязки с одного посетителя в час
@@ -266,12 +271,20 @@ def run_probe(url: str) -> dict:
     return site_probe.probe(url, same_site_only=True)
 
 
-def run_crawl(result: dict, progress=None) -> dict:
+def _visitor_vk(*args) -> dict:
+    """ВКонтакте для посетителя: сверх LIMIT_VK не спрашиваем, отчет скажет «проверить не удалось»."""
+    with session_factory()() as db:
+        if hit(db, "vk", "visitors", LIMIT_VK) is not None:
+            return {"status": "no_data"}
+    return vk_reader.activity(*args)
+
+
+def run_crawl(result: dict, progress=None, read_vk=_visitor_vk) -> dict:
     """Обход страниц того же сайта (audit_crawl): только введенный сайт, потолки и пауза между запросами там. Статьи раньше
     в очереди, затем публикации компании (audit_activity). Один обход и для посетителя, и для сотрудника."""
     crawl = audit_crawl.crawl(result, progress=progress, order=audit_activity.blog_first, dates=True, detail=True, missing=True)
     try:
-        crawl["activity"] = audit_activity.collect(crawl)
+        crawl["activity"] = audit_activity.collect(crawl, read_vk=read_vk)
     except Exception:  # noqa: BLE001 - дополнение не должно ронять проверку сайта
         crawl["activity"] = None
     for name in ("unread", "lastmod"):  # до пяти тысяч адресов: в базе они не нужны
@@ -279,6 +292,7 @@ def run_crawl(result: dict, progress=None) -> dict:
     return crawl
 
 
+run_probe.staff_crawl = functools.partial(run_crawl, read_vk=None)  # type: ignore[attr-defined]  # сотрудника LIMIT_VK не касается
 run_probe.crawl = run_crawl  # у подставных проб в тестах атрибута нет: страницы не обходятся, сети нет
 
 

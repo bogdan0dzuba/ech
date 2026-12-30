@@ -45,7 +45,7 @@ class _StaffProber:
 
     def __init__(self, prober):
         self._prober = prober
-        self._crawler = getattr(prober, "crawl", None)
+        self._crawler = getattr(prober, "staff_crawl", None) or getattr(prober, "crawl", None)
         self.crawl = self._crawler and self._staff
 
     def __call__(self, url):

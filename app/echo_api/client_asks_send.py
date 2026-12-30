@@ -59,6 +59,8 @@ def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, codes: list[
         raise SendError("too_long")
     if _already(db, client_id, chat.id, {a.code for a in asks}, moment):
         raise SendError("already_sent")
+    if client_asks.waits_answer(db, client_id, asks, moment):
+        raise SendError("facts_asked")
     row = bot_mod.get_row(db)
     token = bot_mod.open_token(row) if row is not None else None
     if token is None:
@@ -67,8 +69,9 @@ def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, codes: list[
     if not tg_channel._SLOTS.acquire(blocking=False):
         raise SendError("telegram_unavailable")
     try:
+        counted = {"facts": n for a in asks if (n := a.facts) is not None}  # noqa: B035 такая просьба одна
         audit(db, client_id, client_asks.SEND, role="admin", user_id=user_id, object_id=chat_id, now=moment,
-              attempt=attempt, codes=[a.code for a in asks])
+              attempt=attempt, codes=[a.code for a in asks], **counted)
         db.commit()
         reply = alerts._deliver(TelegramApi(TelegramConfig(token), transport), str(tg_chat_id), text, thread)
     finally:

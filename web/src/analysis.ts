@@ -117,3 +117,38 @@ export function stageLink(s: AnalysisStage): { to: string; label: string } | nul
   if (s.reason === "strategy_not_built") return { to: "/strategy", label: "Стратегия" };
   return null;
 }
+
+/** Что показать вместо просьбы. null в полях: как обычно. */
+export interface StageView {
+  state: AnalysisStageState;
+  badge: { label: string; tone: Tone | undefined };
+  /** Свои слова вместо stageText. */
+  note: string | null;
+  link: boolean;
+}
+
+export const SEAT_STAGE = "Этим занимается ваш менеджер Echo AI, от вас ничего не нужно.";
+/** Частичные этапы, чья обычная строка тоже просит что-то сделать. */
+const PARTIAL_ASKS = ["sources_partial", "competitors_candidates"];
+
+/** «Нужно ваше действие» только у того, кто может это сделать (Issue #2009, #2010). seat: приглашенный клиент, кабинет ведет
+ * менеджер. owner: владелец проекта, только он собирает стратегию; team: сотрудник, ему кнопка есть и при автосогласовании. */
+export function stageView(s: AnalysisStage, who: { seat: boolean; owner: boolean; team: boolean }, state: AnalysisStageState = s.state): StageView {
+  const plain: StageView = { state, badge: { label: STATE_LABEL[state], tone: STATE_TONE[state] }, note: null, link: true };
+  const waits = (note: string, next: AnalysisStageState = state): StageView => ({ state: next, badge: { label: STATE_LABEL[next], tone: STATE_TONE[next] }, note, link: false });
+  const calm = state === "action" || state === "failed" ? "waiting" : state;
+  const stale = s.reason === "strategy_stale";
+  const auto = s.detail.auto === true;
+  if ((stale || s.reason === "strategy_not_built") && !(who.owner && (who.team || !auto))) {
+    // сама стратегия пересобирается только при автосогласовании: без него не обещаем
+    const note = who.seat && !(stale && auto) ? SEAT_STAGE
+      : !auto ? `Стратегию ${stale ? "обновит" : "соберет"} владелец проекта.`
+      : stale ? "После сборки стратегии изменились данные: обновим ее сами." : "Темы готовы: стратегию соберем сами, от вас ничего не нужно.";
+    return waits(note, stale ? state : calm);
+  }
+  // конкуренты не обязательны: без них работа идет; сведения о компании приглашенный клиент может дополнить, но не обязан
+  if (state === "action" && (s.reason === "competitors_none" || s.reason === "ai_probe_off" || (who.seat && (s.key === "company" || s.key === "competitors"))))
+    return { ...plain, badge: { label: "По желанию", tone: undefined } };
+  if (who.seat && (state === "action" || state === "failed" || PARTIAL_ASKS.includes(s.reason ?? ""))) return waits(SEAT_STAGE, calm);
+  return plain;
+}

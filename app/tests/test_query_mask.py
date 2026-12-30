@@ -437,6 +437,43 @@ def test_dictionary_remembers_parts_of_words():
     assert time.process_time() - start < 3  # обычно меньше 0,3 с, без памяти от 10 с
 
 
+def test_long_field_in_capitals_is_quick():
+    start = time.process_time()
+    qm.Mask({"services": "Окна Двери Кухни " * 300, "company": "Дом " * 300, "competitors": "ТеплоДом" * 300}, [])
+    assert time.process_time() - start < 8  # обычно около 1 с, без пределов длины больше минуты
+
+
+def test_line_of_dashes_is_quick():
+    start = time.process_time()
+    qm.Mask({"services": "- " * 1250 + "окна двери " * 220}, [])
+    assert time.process_time() - start < 5  # обычно меньше 1 с, раньше от 20 с
+
+
+@pytest.mark.parametrize("field,text", [
+    ("services", "Exclusive Car Service Center "), ("competitors", "acme office xerox "),
+    ("sources", "«Citroen Accent Exprof Cisco» ")])
+def test_too_long_reading_stops_by_itself(monkeypatch, field, text):
+    """Латиницу читают на много ладов: длинный текст марок разбору не по силам, и он сдается, а не держит остальных."""
+    monkeypatch.setattr(qm, "SECONDS", 1)
+    start = time.process_time()
+    with pytest.raises(qm.TooLong):
+        qm.Mask({field: (text * 300)[:5000]}, [])
+    assert time.process_time() - start < 6
+
+
+def test_too_long_choice_stops_by_itself(mask, monkeypatch):
+    monkeypatch.setattr(qm, "SECONDS", -1)
+    with pytest.raises(qm.TooLong):
+        qm.select(mask, GOOD)
+
+
+def test_name_inside_a_long_row_of_capitals_is_still_hidden():
+    """Название из двух слов узнается слитным и на любом месте длинного ряда."""
+    row = " ".join(["Окна", "Двери", "Кухни", "Шкафы"] * 5)
+    mask = qm.Mask({"services": "окна, двери, кухни, шкафы", "competitors": row + " Белая Сова " + row}, [])
+    assert not mask.passes("белаясова") and not mask.passes("окна белаясова")
+
+
 def test_long_word_is_read_by_its_ending():
     assert "ADJF" in qm._morph().parse("сверх" * 8 + "быстрыми")[0].tag
     assert qm._morph().parse("не" * 5000)

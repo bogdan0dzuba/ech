@@ -187,6 +187,11 @@ chk '[[ $(count) == 1 ]] && last | grep -q "Caddy (сайты и HTTPS) пада
 run; chk '[[ $(count) == 1 && $(cut -d" " -f2 "$T/state/last-pass") == 0 ]]' "больше не падал: повтора нет, беда закрыта"
 echo 0 > "$T/nrestarts"; run; echo 1 > "$T/nrestarts"; age caddy_falls 90000; run
 chk '[[ $(count) == 2 ]]' "ручной запуск обнулил счетчик: порядок, новое падение видно"
+reset; echo 5 > "$T/nrestarts"; run; age caddy_falls 90000; echo 1 > "$T/nrestarts"; run
+chk '[[ $(count) == 2 ]]' "ручной запуск, и до прохода снова упал: счетчик меньше прежнего, но падение видно"
+reset; run; : > "$T/down/stopped-caddy.service"; echo 90 > "$T/nrestarts"; run
+chk '[[ $(count) == 0 ]]' "падает по кругу и сейчас лежит: «поднялся сам» не пишем, о простое скажет своя проверка"
+rm "$T/down/stopped-caddy.service"; run; chk '[[ $(cat "$T/sent"/* | grep -c "падал и поднялся сам") == 1 ]]' "поднялся: теперь сообщено о падениях"
 reset; : > "$T/nrestarts"; run; chk '[[ $(count) == 0 && ! -e $T/mem/caddy_falls ]]' "счетчик не прочитан: молчим"
 
 echo "== кабинет не видит базу, хотя база отвечает"

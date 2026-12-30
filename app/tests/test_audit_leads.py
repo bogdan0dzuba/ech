@@ -149,7 +149,8 @@ def test_lead_status_check_rejects_unknown_status(db):
 
 def test_access_matrix(web, db, gw, monkeypatch):
     for method, path in (("get", "/api/admin/audit-leads"), ("get", "/api/admin/audit-consent"),
-                         ("post", "/api/admin/audit-leads/erase-by-contact"), ("put", "/api/admin/audit-consent"),
+                         ("post", "/api/admin/audit-leads/erase-by-contact"),
+                         ("post", "/api/admin/audit-leads/stop-mail"), ("put", "/api/admin/audit-consent"),
                          ("post", "/api/admin/audit-consent/off")):
         assert getattr(web, method)(path, headers=H).status_code == 401
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")

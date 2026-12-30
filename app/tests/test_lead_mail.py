@@ -16,7 +16,7 @@ from sqlalchemy import select, update
 from test_audit_api import Prober, prober, pub, start  # noqa: F401
 from test_audit_leads import H, boss, log_rows  # noqa: F401
 
-from echo_api import audit_leads, lead_mail, mail
+from echo_api import audit_leads, crypto, lead_mail, mail
 from echo_api.models import AuditHit, AuditMail, AuditReport, PlatformSetting
 
 V = lead_mail.MAIL_SINCE
@@ -280,6 +280,45 @@ def test_erase_by_mail_removes_every_lead_of_the_person(boss, pub, db, box):  # 
     assert r.status_code == 200 and r.json()["erased"] == 2
     assert lead_mail.address_of(one(db)) == "other@example.ru"
     assert db.scalars(select(AuditReport.host).where(AuditReport.lead_at.is_not(None))).all() == ["site-2.ru"]
+
+
+def stop_mail(boss, email):  # noqa: F811
+    return boss.post("/api/admin/audit-leads/stop-mail", headers=H, json={"email": email})
+
+
+def test_staff_stops_letters_and_keeps_the_leads(boss, pub, db, box):  # noqa: F811
+    """Отказ письмом на info@: выключены подтвержденная и еще не подтвержденная заявки этой почты, чужая на месте."""
+    for i, address in enumerate((ADDRESS, "other@example.ru", ADDRESS, ADDRESS)):
+        ask(pub, start(pub, "site-%d.ru" % i).json()["key"], address, news=i < 3, phone="+7999000000%d" % i)
+        if i < 2:
+            pub.post("/mail/news/confirm" + links(box)["confirm"])
+    r = stop_mail(boss, " %s " % ADDRESS.upper())
+    assert (r.status_code, r.json()) == (200, {"stopped": 2, "unreadable": 0})
+    db.expire_all()
+    assert [lead_mail.address_of(x) for x in lead_mail.subscribed(db)] == ["other@example.ru"]
+    assert sorted(x["mail"]["news"] for x in boss.get("/api/admin/audit-leads").json()["items"]) == [
+        "none", "off", "off", "on"]
+    assert stop_mail(boss, ADDRESS).json() == {"stopped": 0, "unreadable": 0}  # повтор безвреден
+    entries = [e for e in log_rows(db, "audit_mail") if e.action != "audit_mail.confirm"]
+    assert [(e.action, e.object_id, e.detail) for e in entries] == [
+        ("audit_mail.stop_by_staff", "", {"count": n, "unreadable": 0}) for n in (2, 0)]
+    assert all(e.actor_user_id for e in entries)
+    assert "pochta" not in str([(e.object_id, e.detail) for e in log_rows(db)]).lower()
+
+
+def test_staff_stop_names_what_it_could_not_check(boss, pub, db, box, monkeypatch):  # noqa: F811
+    assert (stop_mail(boss, "@ivan").status_code, stop_mail(boss, "@ivan").json()) == (422, {"error": "bad_contact"})
+    ask(pub, start(pub).json()["key"], news=True)
+    db.execute(update(AuditMail).values(email_enc=b"broken"))
+    db.commit()
+    assert stop_mail(boss, ADDRESS).json() == {"stopped": 0, "unreadable": 1}
+
+    def no_key(item):
+        raise crypto.KeyUnavailable("нет ключа")
+
+    monkeypatch.setattr(lead_mail, "address_of", no_key)
+    r = stop_mail(boss, ADDRESS)
+    assert (r.status_code, r.json()) == (503, {"error": "key_unavailable"})
 
 
 def test_letter_after_the_lead_is_gone_is_not_sent(pub, db, box, monkeypatch):  # noqa: F811

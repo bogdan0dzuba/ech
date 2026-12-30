@@ -31,8 +31,9 @@ from sqlalchemy.orm import Session
 from echo_api import access, crypto, mail, mail_templates, yandex_oauth
 from echo_api.config import get_settings
 from echo_api.database import get_db, session_factory
+from echo_api.email_auth import normalize_email
 from echo_api.mail_unsubscribe import page
-from echo_api.models import AuditMail, AuditReport, now
+from echo_api.models import AppUser, AuditMail, AuditReport, now
 
 MAIL_SINCE = "2026-12-30"  # с какой версии согласия текст называет почту (site/consent.mjs, CONSENT.version)
 NEWS_VERSION = "2026-12-30"  # версия текста согласия на письма (site/consent.mjs, NEWS.version)
@@ -237,6 +238,41 @@ def _to_stop(db: Session, item: AuditMail) -> tuple[list[uuid.UUID], bool]:
     return ids, True
 
 
+def _stop(db: Session, ids: list[uuid.UUID]) -> list[uuid.UUID]:
+    """Выключить согласия, вернуть номера заявок, где это изменило дело. Запись в журнал и commit за вызывающим."""
+    # блокировка в порядке id: две отписки одной почты не ждут друг друга
+    rows = db.scalars(select(AuditMail).where(AuditMail.id.in_(ids)).order_by(AuditMail.id).with_for_update()
+                      .execution_options(populate_existing=True)).all()
+    changed = [row for row in rows if news_state(row) != "off"]
+    for row in changed:
+        row.stopped_at = func.now()
+    return [row.report_id for row in changed]
+
+
+def stop_by_staff(db: Session, actor: AppUser, value: str) -> dict:
+    """Человек отказался от советов и предложений письмом на info@: выключить согласия этой почты во всех заявках,
+    в том числе еще не подтвержденные. Заявки остаются. unreadable: сколько адресов не расшифровалось. В журнале одна
+    запись без номеров заявок, как у удаления по контакту: среди них могут быть заявки скрытого проекта."""
+    from echo_api.audit_leads import LeadError  # локально: он зовет этот модуль
+
+    wanted = normalize_email(value)
+    if wanted is None:
+        raise LeadError("bad_contact", 422)
+    ids, unreadable = [], 0
+    for row in db.scalars(select(AuditMail).where(AuditMail.news_version.is_not(None), AuditMail.stopped_at.is_(None))):
+        try:
+            if address_of(row) == wanted:
+                ids.append(row.id)
+        except crypto.KeyUnavailable:
+            raise LeadError("key_unavailable", 503) from None
+        except crypto.CryptoError:
+            unreadable += 1
+    stopped = len(_stop(db, ids))
+    access.audit(db, actor, "audit_mail.stop_by_staff", "", count=stopped, unreadable=unreadable)
+    db.commit()
+    return {"stopped": stopped, "unreadable": unreadable}
+
+
 @router.get(CONFIRM)
 def confirm_page(t: str = "", db: Session = Depends(get_db)) -> HTMLResponse:
     item = _item(db, t)
@@ -282,12 +318,7 @@ def stop(t: str = "", db: Session = Depends(get_db)) -> HTMLResponse:
     if item is None:
         return page(*ONLY_THIS)
     ids, whole = _to_stop(db, item)
-    # блокировка в порядке id: две отписки одной почты не ждут друг друга
-    rows = db.scalars(select(AuditMail).where(AuditMail.id.in_(ids)).order_by(AuditMail.id).with_for_update()
-                      .execution_options(populate_existing=True)).all()
-    for row in rows:
-        if news_state(row) != "off":
-            row.stopped_at = func.now()
-            access.audit(db, None, "audit_mail.stop", row.report_id, via="letter")
+    for report_id in _stop(db, ids):
+        access.audit(db, None, "audit_mail.stop", report_id, via="letter")
     db.commit()
     return page(*(STOPPED if whole else ONLY_THIS))

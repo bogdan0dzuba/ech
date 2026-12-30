@@ -5146,6 +5146,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       }
       return { erased, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
     },
+    async stopAuditLeadMail(email: string) {
+      needAdmin();
+      await delay(150);
+      const v = email.trim().toLowerCase();
+      if (!/^\S+@\S+\.\S+$/.test(v)) throw new ApiRequestError("bad_contact", 422);
+      const mine = demoLeads.filter((l) => l.email === v && (l.mail?.news === "waiting" || l.mail?.news === "on"));
+      for (const l of mine) if (l.mail) l.mail = { ...l.mail, news: "off" };
+      return { stopped: mine.length, unreadable: 0 };
+    },
     async getAuditConsent() {
       needAdmin();
       await delay(120);

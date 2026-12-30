@@ -52,7 +52,7 @@ function ClosedAbroad({ abroad, site, copy }: { abroad: Abroad; site: string; co
   return (
     <section className="cl-places-group">
       <h3>Похоже, сайт не открывается из-за границы</h3>
-      <p className="small">С {fmtDate(abroad.since)} Google ни разу не смог открыть главную страницу, проверяли {plural(abroad.days, "день", "дня", "дней")}. {abroad.opened_on ? `У нас сайт открылся ${fmtDate(abroad.opened_on)}.` : "Мы сами его с тех пор не проверяли, сначала откройте сайт."} Если хостинг не пускает зарубежные адреса, ChatGPT и Perplexity сайт тоже не прочитают. Это подозрение, точно скажет хостинг.</p>
+      <p className="small">С {fmtDate(abroad.since)} Google ни разу не смог открыть главную страницу, проверяли {plural(abroad.days, "день", "дня", "дней")}. {abroad.opened_on ? `У нас сайт открылся ${fmtDate(abroad.opened_on)}.` : "Сами мы его с тех пор не открывали, сначала проверьте, открывается ли он у вас."} Если хостинг не пускает зарубежные адреса, ChatGPT и Perplexity сайт тоже не прочитают. Это подозрение, точно скажет хостинг.</p>
       <div className="row"><button type="button" className="btn sm" onClick={() => copy(abroadText(site))}>Скопировать вопрос хостингу</button></div>
     </section>
   );

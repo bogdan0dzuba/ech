@@ -286,7 +286,7 @@ describe("Страницы услуг: чего не хватает на сай�
 
   it("сами с тех пор не открывали: так и сказано; признаков нет: блока нет", async () => {
     const { panel } = show(own([], { abroad: { since: "2026-12-26", last: "2026-12-29", days: 3, opened_on: null } }));
-    expect(await panel.findByText(/сами его с тех пор не проверяли, сначала откройте сайт/)).toBeTruthy();
+    expect(await panel.findByText(/Сами мы его с тех пор не открывали, сначала проверьте/)).toBeTruthy();
     expect(own([], { abroad: null }).abroad).toBeNull();
     expect(own([]).abroad).toBeNull();
     expect(normalizeAiPlaces(sources([]), gaps(), null).abroad).toBeNull();

@@ -393,12 +393,13 @@ def _source_summary(ctx: Ctx, key: str) -> dict:
 def _people_from_sources(ctx: Ctx, subject: str, values: dict, first: date, last: date) -> None:
     """У какого-то дня нет визитов без роботов (Метрика не дала отчет с фильтром), а все визиты за период есть: берем
     итог источников визитов, та же Метрика с тем же фильтром роботов, и только если он собран за каждый день и не больше
-    всех визитов. Иначе в отчете рядом стояли бы «нет данных» и число в разделе «Источники»."""
+    всех визитов. Иначе в отчете рядом стояли бы «нет данных» и число в разделе «Источники». Ноль людей при визитах не
+    берем: пустой отчет с фильтром при визитах ничего не доказывает (решение 805)."""
     if values.get("visits_no_robots") is not None or values.get("visits") is None:
         return
     got = ts.window_sums(ts.rows_by_day(ctx.db, ctx.client_id, subject, first, last), first, last, None)
     people = got["cells"].get("total", (None, None))[0] if got is not None else None
-    if people is not None and people <= values["visits"]:
+    if people is not None and people <= values["visits"] and (people or not values["visits"]):
         values["visits_no_robots"] = people
 
 

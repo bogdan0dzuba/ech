@@ -388,7 +388,7 @@ def test_no_position_is_a_gap_only_when_there_were_shows(db, cid, shows, status,
     assert ("search" in parts["notes"].body["incomplete_sources"]) is (status == "partial")
 
 
-@pytest.mark.parametrize("people,skip,shown", [(4, (), 28), (0, (), 0), (11, (), None), (4, ("2026-12-23",), None)])
+@pytest.mark.parametrize("people,skip,shown", [(4, (), 28), (0, (), None), (11, (), None), (4, ("2026-12-23",), None)])
 def test_people_visits_come_from_sources_when_a_day_lacks_them(db, cid, people, skip, shown):
     """Метрика не дала визиты без роботов за один день: число недели из источников визитов (тот же фильтр), если они
     собраны за все дни и не больше всех визитов (10 в день). Прошлая неделя: дни без чисел, сравнения нет."""
@@ -407,6 +407,15 @@ def test_people_visits_come_from_sources_when_a_day_lacks_them(db, cid, people, 
     assert (src["week"]["values"]["visits_no_robots"], got["now"], got["before"]) == (shown, shown, None)
     assert src["status"] == ("ok" if shown is not None else "partial")
     assert ("goals" in parts["notes"].body["incomplete_sources"]) is (shown is None)
+
+
+def test_people_visits_of_the_previous_week_come_from_sources_too(db, cid):
+    seed(db, cid, "goals", W_1, date(2026, 12, 27), lambda i: dict(goals(10), visits_no_robots=None if i == 2 else 4))
+    put_traffic(db, cid, W_1, date(2026, 12, 27), {"direct": 5})
+    build(cid)
+    (src,) = [s for s in parts_of(db, cid)["summary_yandex"].body["sources"] if s["key"] == "goals"]
+    got = src["changes"]["visits_no_robots"]
+    assert (got["now"], got["before"]) == (28, 35)  # у этой недели число свое, у прошлой из источников
 
 
 def test_people_visits_of_the_day_reports_are_kept(db, full):

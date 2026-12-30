@@ -37,7 +37,7 @@ class World:
 
     def __init__(self):
         self.prs, self.posts, self.before_post, self.lag = {}, [], None, False
-        self.reruns, self.rules = [], None
+        self.reruns, self.rules, self.extra = [], None, []
 
     def add(self, number, comments=(), pushed="2026-12-29T11:40:00Z", files=("scripts/x.py",), conclusion="success", **pr):
         self.prs[number] = dict(
@@ -73,7 +73,7 @@ class World:
             state = {p["conclusion"] for p in self.prs.values()}.pop()
             return json.dumps({"check_runs": [] if state == "нет" else [
                 {"id": 10, "name": n, "head_sha": HEAD, "status": "completed" if state else "in_progress", "conclusion": state}
-                for n in Q.REQUIRED] + self.reruns}
+                for n in Q.REQUIRED] + self.reruns + self.extra}
                               if parts[2] == "check-runs" else {"statuses": []})
         if parts[0] in ("pulls", "issues"):
             return json.dumps(self.prs[int(parts[1])][parts[2] if len(parts) > 2 else "pr"])
@@ -263,8 +263,134 @@ class Queue(OwnCache):
         self.assertIn("«сломай»: ждут 4, из них свободны 3; приемщиков нужно 2", text)
         self.assertIn("#2 20 мин, уровень «полный», свободен", text)
 
+    def running(self, *extra):
+        """PR 1: обязательной проверки «новая» еще нет, идет часть другого задания. Так GitHub показывает задание, которое ждет другие."""
+        w = World().add(1)
+        w.rules = ["check", "новая"]
+        w.extra = [{"id": 20 + i, "name": name, "head_sha": HEAD, "status": "completed" if state else "in_progress", "conclusion": state}
+                   for i, (name, state) in enumerate([("backend: часть 1 из 8", None), *extra])]
+        return w
+
+    def test_running_checks_do_not_hold_the_reviewer(self):
+        for name, w in {"все идут": World().add(1, conclusion=None), "часть идет": self.running(),
+                        "часть пропущена": self.running(("backend: типы", "skipped"))}.items():
+            with self.subTest(name):
+                item = w.items()[1]
+                self.assertEqual((item.running, item.waits, item.author), (True, "", ""))
+                text = Q.render([item], NOW)
+                self.assertIn("приемщиков нужно 1", text)
+                self.assertIn("свободен, проверки идут", text)
+                self.assertEqual(w.take("сломай", ONE).number, 1)
+        self.assertNotIn("проверки идут", Q.render(list(World().add(1).items().values()), NOW))
+
+    def test_early_red_or_cancelled_part_holds_the_running_pr(self):
+        for state in ("failure", "timed_out", "cancelled"):
+            with self.subTest(state):
+                w = self.running(("backend: часть 2 из 8", state))
+                self.assertIn("новая", w.items()[1].waits)
+                self.assertIsNone(w.take("сломай", ONE))
+                self.assertEqual(w.posts, [])
+
+    def test_optional_check_does_not_make_the_pr_running(self):
+        w = self.running()
+        w.rules = ["check"]
+        self.assertEqual((w.items()[1].running, w.items()[1].waits), (False, ""))
+
+    def test_red_check_ends_the_waiting_at_once(self):
+        w = World().add(1, conclusion="failure")
+        w.rules = ["check", "новая"]
+        self.assertEqual(Q.checks_line(snap.ReadOnlyApi(REPO, w), 1)[1], False)
+
+    def test_new_head_during_the_claim_drops_it(self):
+        w = World().add(1)
+
+        def push(n):
+            w.prs[n]["pr"]["head"]["sha"] = OLD
+            w.prs[n]["commits"][0]["sha"] = OLD
+        w.before_post = push
+        self.assertIsNone(w.take("сломай", ONE))
+
+    def test_accepted_pr_with_running_checks_needs_no_reviewer(self):
+        w = World().add(1, [verdict(1, "сломай", ONE), verdict(2, "документы", TWO)], conclusion=None)
+        self.assertEqual((w.items()[1].running, w.items()[1].waits[:9]), (False, "проверки:"))
+
+    def test_green_pr_goes_before_older_running_one(self):
+        made = dt.datetime(2026, 12, 29, 11, tzinfo=dt.timezone.utc)
+        old = Q.Item(1, "x", HEAD, "полный", made, ["сломай"], running=True, by_role={"сломай": {ONE.lower()}})
+        new = Q.Item(2, "x", HEAD, "полный", made + dt.timedelta(minutes=30), ["сломай"])
+        with mock.patch.object(Q, "post_claim", side_effect=lambda _, number, body: posts.append(number) or number), \
+                mock.patch.object(Q, "read_item", side_effect=lambda _, number, now: Q.Item(
+                    number, "x", need=["сломай"], comments={number}, claims={"сломай": Q.Claim(number, "сломай", ONE, NOW)})):
+            posts = []
+            self.assertEqual(Q.take(None, [old, new], "сломай", ONE, lambda: NOW).number, 2)
+            self.assertEqual(Q.take(None, [old], "сломай", ONE, lambda: NOW).number, 1)
+        self.assertEqual(posts, [2, 1])
+
+    def test_claimed_pr_stays_while_checks_change_and_goes_back_when_red(self):
+        w = World().add(1, conclusion=None).add(2, conclusion=None)
+        self.assertEqual(w.take("сломай", ONE).number, 1)
+        for state, number in (("нет", 1), ("success", 1), ("failure", None)):  # «нет»: одно задание кончилось, другое не началось
+            with self.subTest(state):
+                for pr in w.prs.values():
+                    pr["conclusion"] = state
+                self.assertEqual(getattr(w.take("сломай", ONE), "number", None), number)
+        self.assertEqual(w.posts, [1])
+
+    def test_claimed_pr_is_dropped_when_checks_are_cancelled(self):
+        w = self.running(("backend: типы", "cancelled"))
+        w.prs[1]["comments"].append(claim(1, "сломай", ONE))
+        self.assertIsNone(w.take("сломай", ONE))
+        w = World().add(1, conclusion=None)
+        w.before_post = lambda n: w.prs[n].update(conclusion="cancelled")
+        self.assertIsNone(w.take("сломай", ONE))
+
+    def test_optional_red_check_does_not_hold_a_green_pr(self):
+        w = World().add(1)
+        w.extra = [{"id": 30, "name": "Проверка документов", "head_sha": HEAD, "status": "completed", "conclusion": "failure"}]
+        self.assertEqual(w.take("сломай", ONE).number, 1)
+        self.assertEqual(w.take("сломай", ONE).number, 1)
+
+    def test_checks_that_stop_during_the_claim_do_not_scatter_claims(self):
+        w = World().add(1, conclusion=None).add(2, conclusion=None)
+        w.before_post = lambda n: [pr.update(conclusion="нет") for pr in w.prs.values()]
+        self.assertEqual(w.take("сломай", ONE).number, 1)
+        self.assertEqual(w.posts, [1])
+
+    def test_checks_command_waits_for_the_end(self):
+        step = Q.WAIT_STEP
+        for states, wait, slept, line in (
+                (["success"], "9", 0, "проверки зеленые"), ([None, "нет", "success"], "9", 2, "проверки зеленые"),
+                ([None, "failure"], "9", 1, "проверки красные: backend"), (["cancelled"], "9", 0, "не закончены: backend"),
+                ([None, "cancelled"], "9", 1, "уже упало или отменено: backend"), ([None] * 9, "4", 2, "не закончены: backend"),
+                ([None], "0", 0, "не закончены: backend")):
+            with self.subTest(states=states, wait=wait):
+                w, out, clock, naps = World().add(1, conclusion=states[0]), io.StringIO(), [0.0], []
+
+                def nap(sec, w=w, clock=clock, naps=naps, states=states):
+                    naps.append(sec)
+                    clock[0] += sec
+                    w.prs[1]["conclusion"] = states[len(naps)]
+                with mock.patch.object(Q.snapshot, "ReadOnlyApi", return_value=snap.ReadOnlyApi(REPO, w)), \
+                        mock.patch.object(Q, "time", mock.Mock(sleep=nap, monotonic=lambda clock=clock: clock[0])), \
+                        contextlib.redirect_stdout(out):
+                    self.assertEqual(Q.main(["--checks", "1", "--wait", wait]), 0)
+                self.assertEqual(naps, [step] * slept)
+                self.assertIn(line, out.getvalue())
+                self.assertEqual("упало" in out.getvalue(), states[-1] in ("cancelled",))
+                self.assertIn("#1 head " + HEAD, out.getvalue())
+                self.assertEqual(w.posts, [])
+
+    def test_reviewer_is_told_that_checks_are_running(self):
+        for state, told in ((None, True), ("нет", True), ("success", False)):
+            with self.subTest(state):
+                w, out = World().add(1, [claim(1, "сломай", ONE)], conclusion=state), io.StringIO()
+                with mock.patch.object(Q.snapshot, "ReadOnlyApi", return_value=snap.ReadOnlyApi(REPO, w)), \
+                        contextlib.redirect_stdout(out), mock.patch.object(Q, "CLAIM_MINUTES", 10 ** 9):
+                    self.assertEqual(Q.main(["--take", "сломай", "--session", ONE]), 0)
+                self.assertEqual("--checks 1 --wait 9" in out.getvalue(), told)
+
     def test_unfinished_checks_wait_without_reviewer(self):
-        for state in (None, "нет", "cancelled"):
+        for state in ("нет", "cancelled"):
             with self.subTest(state):
                 w = World().add(1, conclusion=state)
                 self.assertIn("backend", w.items()[1].waits)

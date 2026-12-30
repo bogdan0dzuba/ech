@@ -95,7 +95,7 @@ def open_tasks(cdir: Path, today: dt.date, ahead: int = AHEAD) -> list:
     sells, services = ca.promo_module().SELLS, service_queries(cdir)
     for day, art in sorted(ready, key=lambda x: (x[0], x[1].rel)):
         month, taken = art.path.parent.name, set()
-        offer = _query(art.meta.get("primary_query")) in services
+        offer = bool(art.meta.get("service")) or _query(art.meta.get("primary_query")) in services
         for net in networks:
             if offer and net not in sells:
                 continue

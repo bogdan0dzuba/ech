@@ -719,8 +719,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     # дубль оставляет страницу услуги (без годного актива автору она не уйдет и статью не вытесняет), дальше тему с большим
     # спросом: сначала обходим их (нет данных в конце), порядок набора внутри
     def turn(t: dict) -> tuple:
-        first = 1 if not t.get("service") else 0 if len(t.get("asset") or "") >= ASSET_MIN else 2
-        return first, -(t["demand"]["count"] if t.get("demand") else -1)
+        return service_first(t), -(t["demand"]["count"] if t.get("demand") else -1)
 
     order = sorted(range(len(raw)), key=lambda i: turn(raw[i]))
     for i in order:
@@ -873,6 +872,11 @@ def _take_turns(cards: list, written: dict, pinned=()) -> list:
             if chosen["key"] not in pinned:
                 count[group[chosen["cluster"]]] = count.get(group[chosen["cluster"]], 0) + 1
     return out + [c for c in cards if c["decision"] != "new"]
+
+
+def service_first(t: dict) -> int:
+    """Чья очередь у тем с одним запросом: страница услуги, статья, страница услуги без годного актива (ее не напишут)."""
+    return 1 if not t.get("service") else 0 if len(t.get("asset") or "") >= ASSET_MIN else 2
 
 
 def _spread_pages(cards: list, cap: int | None) -> list:

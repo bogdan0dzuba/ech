@@ -441,7 +441,7 @@ def topics_by_slug(db: Session, client_id, site: Site) -> dict:
     names = [[t.get("cluster") for t in rows] for rows in sets]
     groups = topic_groups.Groups(names[0] if names else (), names[1:])
     by_slug: dict[str, dict] = {}
-    for t in (t for rows in sets for t in rows):
+    for t in (t for rows in sets for t in sorted(rows, key=st.service_first)):  # дубль в наборе: как решил план
         slug = translit(t["query"]) if isinstance(t.get("query"), str) else ""
         if slug and slug not in by_slug:
             by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent"),

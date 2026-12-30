@@ -14,7 +14,8 @@ from echo_api.models import StrategyTopicSet
 
 def ids(db: Session, client_id, articles) -> frozenset:
     """Номера страниц услуг среди `articles` (нужны id, slug, created_at)."""
-    from echo_api.generation_input import translit  # модули ссылаются друг на друга
+    from echo_api import strategy as st  # модули ссылаются друг на друга
+    from echo_api.generation_input import translit
 
     topics = case((func.jsonb_typeof(StrategyTopicSet.topics) == "array", StrategyTopicSet.topics),
                   else_=cast([], JSONB))
@@ -26,13 +27,14 @@ def ids(db: Session, client_id, articles) -> frozenset:
     wanted = {a.slug for a in articles} & set(slugs.values())
     if not wanted:
         return frozenset()
-    rows = db.execute(select(query, service, StrategyTopicSet.imported_at).select_from(StrategyTopicSet).join(
-        t, true()).where(own, query.in_([q for q, slug in slugs.items() if slug in wanted]))
+    rows = db.execute(select(query, t.c.value, StrategyTopicSet.imported_at, StrategyTopicSet.id).select_from(
+        StrategyTopicSet).join(t, true()).where(own, query.in_([q for q, slug in slugs.items() if slug in wanted]))
         .order_by(StrategyTopicSet.imported_at, StrategyTopicSet.id)).all()
     found = set()
     for a in articles:
-        before = [s for q, s, at in rows if slugs[q] == a.slug and at <= a.created_at]
-        if before and before[-1]:
+        before = [(topic, n) for q, topic, at, n in rows if slugs[q] == a.slug and at <= a.created_at]
+        # запрос стоит в наборе дважды: порядок строк не важен, тему выбирает то же правило, что у плана
+        if before and min((x for x, n in before if n == before[-1][1]), key=st.service_first).get("service"):
             found.add(a.id)
     return frozenset(found)
 

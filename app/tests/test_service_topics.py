@@ -14,7 +14,7 @@ from echo_api.articles_routes import _to_dzen
 from echo_api.models import Article, Client, Site, StrategyTopicSet
 from echo_api.publishing import channel_marks, crosspost, page_call
 
-SERVICE = {"query": "как выбрать", "intent": "покупка", "service": "Кухни на заказ"}
+SERVICE = {"query": "как выбрать", "intent": "покупка", "service": "Кухни на заказ", "asset": "цены и сроки"}
 PLAIN = {"query": "как выбрать", "intent": "выбор"}
 
 
@@ -40,6 +40,10 @@ def is_page(db, aid):
     ([(1, [SERVICE]), (-1, [PLAIN])], True),
     ([(1, [{**SERVICE, "query": "кухни на заказ"}])], False),
     ([(1, [{**PLAIN, "service": ""}])], False),
+    ([(1, [SERVICE, PLAIN])], True),  # дубль внутри набора: план оставляет страницу услуги
+    ([(1, [PLAIN, SERVICE])], True),
+    ([(9, [SERVICE, PLAIN]), (1, [PLAIN])], False),
+    ([(1, [{**SERVICE, "asset": "цены"}, PLAIN])], False),  # без годного актива страницу не пишут, остается статья
 ])
 def test_the_set_before_the_article_decides(db, sets, expected):
     w = World(db)

@@ -345,6 +345,15 @@ def test_readers_see_the_company_and_the_admin_may_rename_it(plugin):
         with factory(creds) as a:
             assert a.check_access().ok
         assert ours()[0] == "Echo AI"  # запросы самого Echo AI имя не меняют
+        # запись не удалась: отметки нет, попробуем снова; вписанное администратором имя не затираем
+        fail = "add_filter('wp_pre_insert_user_data','__return_empty_array');echo_ai_connect_rename();"
+        php("wp_update_user(array('ID'=>echo_ai_connect_ours()->ID,'first_name'=>'Анна'));" + fail)
+        assert ours() == ["Echo AI", "Анна"]
+        assert php("var_dump(get_option('echo_ai_connect_named'));").strip() == "bool(false)"
+        php("echo_ai_connect_rename();")
+        assert ours() == [seen, "Анна"]
+        php("wp_update_user(array('ID'=>echo_ai_connect_ours()->ID,'first_name'=>''));")
+        assert ours(old + "delete_option('echo_ai_connect_named');") == ["Echo AI", ""]
         allow()  # администратор зашел в админку
         assert ours() == first
         assert ours(old)[0] == "Echo AI"

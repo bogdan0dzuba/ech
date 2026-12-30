@@ -72,8 +72,10 @@ function home_url() { return 'https://site.example'; }
 function username_exists() { return false; }
 function is_wp_error($v) { return $v === null; }
 $GLOBALS['made'] = array();
-// косую черту снимает, как WordPress
-function wp_update_user($d) { $GLOBALS['made'][] = array('display_name' => stripslashes($d['display_name'])) + $d; }
+// косую черту снимает, как WordPress; отдает номер пользователя
+function wp_update_user($d) {
+    $GLOBALS['made'][] = array('display_name' => stripslashes($d['display_name'])) + $d; return 7;
+}
 function wp_insert_user($d) { wp_update_user($d); $GLOBALS['user'] = new WP_User(array('author' => true)); return 7; }
 function get_comment($c) { return $c === 90 ? (object) array('comment_post_ID' => 2) : null; }
 function is_multisite() { return false; }

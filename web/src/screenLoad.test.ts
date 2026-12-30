@@ -187,7 +187,7 @@ describe("экраны отдельными файлами", () => {
 
 it("все стили экранов вписаны в общий порядок styles/all.ts", () => {
   const listed = [...src("styles/all.ts").matchAll(/^import "(.+)";$/gm)].map((m) => m[1].split("/").pop());
-  const files = Object.keys(RAW).filter((f) => f.endsWith(".tsx") && !f.startsWith("./admin/") && !f.includes(".test."));
+  const files = Object.keys(RAW).filter((f) => f.endsWith(".tsx") && !f.includes(".test."));
   const used = new Set(files.flatMap((f) => [...RAW[f].matchAll(/^import ".*?([\w-]+\.css)";$/gm)].map((m) => m[1])));
   expect([...used].filter((f) => !listed.includes(f))).toEqual([]);
 });

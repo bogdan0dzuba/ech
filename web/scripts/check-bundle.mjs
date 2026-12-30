@@ -2,7 +2,9 @@
 // Запуск после `npm run build`: node scripts/check-bundle.mjs
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { transformSync } from "esbuild";
 import { scriptHashes } from "../../site/lib/csp.mjs";
+import vite from "../vite.config.ts";
 
 const dir = new URL("../dist/assets/", import.meta.url).pathname;
 // Код админки живет только в чанке AdminApp-*.js: в остальных файлах его быть не должно.
@@ -40,6 +42,19 @@ const note = html.indexOf("Загружаем кабинет");
 if (note < 0 || styles.length !== 1 || styles[0] < note) { console.error("dist/index.html: стили должны быть одним файлом после надписи «Загружаем кабинет» (stylesAfterRoot)"); process.exit(1); }
 const css = readdirSync(dir).filter((x) => x.endsWith(".css"));
 if (css.length !== 1) { console.error(`dist/assets: файлов стилей ${css.length}, нужен один (порядок стилей админки)`); process.exit(1); }
+// Порядок правил: файл сборки обязан быть файлами из src/styles/all.ts подряд. Сборщик, нарезав код иначе, переставлял стили молча, и общий перебил бы экран.
+const styleDir = new URL("../src/styles/", import.meta.url);
+const order = readFileSync(new URL("all.ts", styleDir), "utf8");
+const listed = [...order.matchAll(/^import "(.+)";$/gm)].map((m) => m[1]);
+if (listed.length !== order.match(/^import/gm)?.length) { console.error('src/styles/all.ts: каждая строка импорта должна быть вида import "./файл.css"; без хвоста'); process.exit(1); }
+const wanted = transformSync(listed.map((x) => readFileSync(new URL(x, styleDir), "utf8")).join("\n"), { loader: "css", minify: true, charset: "utf8", target: vite.build.target }).code.trim();
+const built = readFileSync(join(dir, css[0]), "utf8").replace(/\/\*\$vite\$:\d+\*\/\s*$/, "").trim();
+if (built !== wanted) {
+  let at = 0;
+  while (at < wanted.length && wanted[at] === built[at]) at++;
+  console.error(`dist/assets/${css[0]}: порядок или состав стилей не как в src/styles/all.ts, первое отличие: «${built.slice(at, at + 60)}». Новый файл стилей впишите в этот список. Если список верен: @import, @charset, /*! и url() на файл рядом сверка не понимает`);
+  process.exit(1);
+}
 // Политика содержимого страниц (Issue #637): csp.txt разрешает встроенный код именно этой страницы и адрес сервера из этого кода, без них кабинет не откроется.
 const policy = existsSync(join(dir, "../csp.txt")) ? readFileSync(join(dir, "../csp.txt"), "utf8") : "";
 const code = readdirSync(dir).filter((x) => x.endsWith(".js")).map((f) => readFileSync(join(dir, f), "utf8")).join("\n");

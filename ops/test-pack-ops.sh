@@ -14,7 +14,7 @@ git -C "$T/r" -c user.name=t -c user.email=t@example.invalid commit -q -m t
 tar -tf "$T/x.tar" | sort > "$T/in-tar"
 ra=$repo/ops/root-apply.sh
 {
-  grep -oE '"\$src/[A-Za-z0-9_.-]+"' "$ra" | tr -d '"' | sed 's#^\$src/##'
+  grep -oE '"\$src/[A-Za-z0-9_./-]+"' "$ra" | tr -d '"' | sed 's#^\$src/##'
   sed -n 's/^for f in \(.*\); do \[\[ -f "\$src\/\$f".*$/\1/p' "$ra" | tr ' ' '\n'
   sed -n 's/^units=(\(.*\))$/\1/p' "$ra" | tr ' ' '\n' | sed 's#^#systemd/#'
 } | grep -v '^$' | grep -vx 'systemd' | sort -u > "$T/needed"

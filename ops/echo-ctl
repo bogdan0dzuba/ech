@@ -50,6 +50,7 @@ VENVS=$ROOT/venvs
 BACKUP=$ROOT/bin/echo-backup
 BKDIR=/var/backups/echo
 DRILL_LOCK=/run/echo/echo-drill-all.lock
+WATCH_LAST=/var/lib/echo-watch/last-pass   # пишет ops/echo-watch
 FLAG=/var/lib/echo/api-enabled
 UNIT_DIR=/etc/systemd/system
 SYSUPDATE_INPROGRESS=/var/lib/echo-sysupdate/inprogress   # ставит echo-sysupdate на время обновления, которое еще может откатиться
@@ -1645,6 +1646,14 @@ case "$cmd" in
     # временная база проверки существует только пока идет проверка; остаток это копия боевых данных на сервере
     if [[ -n "$(runuser -u postgres -- psql -X -qAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='echo_drill'" 2>/dev/null || true)" ]]; then echo "drill-db: есть"; else echo "drill-db: нет"; fi
     echo "timer: $(systemctl is-active echo-backup.timer 2>&1 || true)"
+    # Итог последнего прохода сторожа (Issue #2048): только числа, журнал запуска публичный. Молчит сторож или Telegram:
+    # это увидит ежедневная внешняя проверка backup-watch.yml
+    echo "== сторож"
+    if [[ -f $WATCH_LAST && "$(<"$WATCH_LAST")" =~ ^([0-9]{1,12})\ ([0-9]{1,4})\ ([0-9]{1,4})\ ([0-9]{1,12})$ ]]; then
+      printf 'last-pass: %s\nopen: %s\nunsent: %s\nchannel-ok: %s\n' "${BASH_REMATCH[@]:1:4}"
+    else echo "last-pass: нет"; fi
+    # выключен намеренно (systemctl disable): молчание тогда не сбой
+    echo "timer: $(systemctl is-enabled echo-watch.timer 2>/dev/null | grep -xE 'enabled|disabled' || echo нет)"
     echo "== релиз и окружение python"
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"

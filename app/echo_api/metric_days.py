@@ -13,7 +13,8 @@
   нового объекта (подключение, смена счетчика, сайта или ресурса) это догрузка: origin backfilled; дни новее последнего
   известного дня этого объекта: observed. Наблюденное догрузка не затирает никогда (условие в самом INSERT);
 - то же задание дочитывает заявки (fill_leads, Issue #2005): цели-заявки выбрали позже, чем собрали дни. За последние
-  LEADS_BACK_DAYS дней заполняется только пустое поле заявок, остальные числа дня и записанные заявки не меняются.
+  LEADS_BACK_DAYS дней заполняется пустое поле заявок; остальные числа дня не меняются. Заявки, записанные по прежнему
+  набору сервера, пересчитываются по нынешнему, только если число не стало меньше (Issue #2086).
 
 Правила (AGENTS.md, «Честность»; решения 110, 136):
 - день, за который сервис строки не прислал (Google и Метрика так отдают и день без показов или визитов, и день без
@@ -29,6 +30,9 @@
 - CTR периода считается из сумм кликов и показов, средняя позиция взвешивается показами (не складываются и не
   усредняются по дням); пользователи GA4 по дням не складываются в пользователей периода: у периода null;
 - заявки периода только если каждый день посчитан по нынешнему набору целей (как site_health.history_values);
+- ноль заявок за прошлый день пишется, только если цель тогда уже считала (`leads_since`): цель, заведенная вручную
+  вчера, за прошлый месяц тоже отдает 0, а это «нет данных» (Issue #2086). У автоцелей Метрики ноль честный: Метрика
+  заводит их сама после первого события;
 - «с начала сотрудничества»: средний месяц (30 дней) с даты начала против исходного среза (нулевая точка, решение 85)
   с пометкой «без контрольного сравнения»; дата начала из открытого пакета услуги (#601), пакета нет: «нет данных»;
 - полная остановка обслуживания клиента (service_hold, #627: одобренная или просроченная заявка на удаление, закрыт,
@@ -45,7 +49,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from functools import partial
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -62,7 +66,7 @@ from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
 from echo_api.collect_run import client_token, day_turn, each_client
-from echo_api.models import Connection, ServicePackage, Site, SiteMetricHistory, WmSync, now
+from echo_api.models import Connection, ServicePackage, Site, SiteMetricHistory, SiteTrafficDay, WmSync, now
 
 log = logging.getLogger("echo_api.metric_days")
 
@@ -519,17 +523,20 @@ ZERO = {
 
 
 def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_ids, budget: Budget,
-                  known: frozenset = frozenset()) -> dict:
+                  known: frozenset = frozenset(), zeros_from: date = date.min) -> dict:
     """Числа Метрики по дням (как metrika_collect.fetch, но с разрезом ym:s:date). {day: числа или None}. День без
-    строки между днями с визитами это ноль визитов (zero_gaps, решение 805)."""
+    строки между днями с визитами это ноль визитов (zero_gaps, решение 805). zeros_from: с какого дня ноль заявок
+    считается измеренным и без заявок в этом ответе (`_proven_zeros`); по умолчанию с любого."""
     ids = lead_goals.normalize(list(lead_ids)) or []
     budget.check()
     api.metrika_counter(token, counter)
     count_goals = False
     if ids:
         budget.check()
-        present = {g["id"] for g in api.metrika_goals(token, counter)}
-        count_goals = all(i in present for i in ids)
+        source = {g["id"]: g.get("source") for g in api.metrika_goals(token, counter)}
+        count_goals = all(i in source for i in ids)
+        if all(source.get(i) == "auto" for i in ids):
+            zeros_from = date.min
     metrics = ["ym:s:visits"] + (["ym:s:goal%dreaches" % i for i in ids] if count_goals else [])
     budget.check()
     got = api.metrika_daily(token, counter, metrics, first, last)
@@ -567,7 +574,7 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
     # нулевой день: визитов нет; без роботов тоже ноль, если отчет с фильтром пришел; заявки ноль при посчитанных целях
     zero = {"visits": 0, "visits_no_robots": 0 if humans_ok else None, "leads": 0 if count_goals else None,
             "leads_set": fp if count_goals else None}
-    return zero_gaps(out, zero, known)
+    return _proven_zeros(zero_gaps(out, zero, known), zeros_from, last)
 
 
 def _search_days(api, token: str, host_id: str, first: date, last: date, budget: Budget,
@@ -632,6 +639,40 @@ def _google_days(api, source: str, token: str, subject: str, first: date, last: 
     return zero_gaps(days, ZERO[source], known)
 
 
+def _proven_zeros(days: dict, zeros_from: date, last: date) -> dict:
+    """Ноль заявок раньше zeros_from и раньше первой заявки в ответе это «нет данных»: цели тогда могло еще не быть.
+    У последнего дня чтения last остается отпечаток набора: отметка, что в эту ночь цели в счетчике были."""
+    start = min([zeros_from] + [d for d, v in days.items() if v is not None and v["leads"]])
+    return {d: {**v, "leads": None, "leads_set": v["leads_set"] if d == last else None}
+            if v is not None and d < start else v for d, v in days.items()}
+
+
+def leads_since(db: Session, client_id, subject: str, fp: int | None, auto: bool, today: date) -> date:
+    """С какого дня ноль заявок по нынешнему набору целей измерен. Самое раннее из: день, где заявки уже записаны; ночь,
+    когда цели впервые увидели (`_proven_zeros`: ее отметка стоит у дня на DAY_SOURCES раньше); день первой заявки в
+    разрезах Метрики за полгода (site_traffic_day, их сбор идет раньше); сегодня. Набор брал сервер: годятся записи по
+    любому его набору. День без визитов ничего не доказывает."""
+    lag = timedelta(days=DAY_SOURCES["goals"])
+    found = [today]
+    for d, row in day_rows(db, client_id, "goals", subject, today - timedelta(days=DEPTH_DAYS) - lag, today).items():
+        data = _data(row)
+        if data.get("leads_set") is None or not (auto or data["leads_set"] == fp):
+            continue
+        if _leads(data) is None:
+            found.append(d + lag)
+        elif data.get("visits"):
+            found.append(d)
+    lead = first_lead(db, client_id, subject, fp)
+    return min(found + ([lead] if lead is not None else []))
+
+
+def first_lead(db: Session, client_id, subject: str, fp: int | None) -> date | None:
+    """День первой заявки по набору целей fp в разрезах Метрики (полгода): с него цель точно считала."""
+    return db.scalar(select(func.min(SiteTrafficDay.day)).where(
+        SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == subject, SiteTrafficDay.bucket == "total",
+        SiteTrafficDay.leads > 0, SiteTrafficDay.leads_set == fp))
+
+
 @contextmanager
 def client_lock(engine, client_id):
     """Блокировка задания на клиента (сессионная, на своем соединении): второй прогон того же клиента пропускается."""
@@ -687,25 +728,58 @@ def _still_same(db: Session, client_id, source: str, subject: str) -> bool:
     return site is not None and sh.subject_of(source, site) == sh.norm_subject(subject)
 
 
+def _data(row: SiteMetricHistory) -> dict:
+    """Числа дня; испорченная вручную строка чисел не дает."""
+    return row.data if isinstance(row.data, dict) else {}
+
+
+def _leads(data: dict) -> int | None:
+    """Записанное число заявок; испорченное вручную это «нет»."""
+    value = data.get("leads")
+    return value if isinstance(value, int) else None
+
+
 def _without_leads(row: SiteMetricHistory) -> bool:
     """Визиты дня записаны, а заявок нет: цели тогда еще не выбрали или Метрика их числа не дала."""
-    return isinstance(row.data, dict) and row.data.get("visits") is not None and row.data.get("leads") is None
+    return _data(row).get("visits") is not None and _leads(_data(row)) is None
 
 
-def fill_leads(factory, client_id, subject: str, lead_ids, yandex, tokens: dict, budget: Budget, today: date) -> int:
+def _keep_leads(old: dict, new: dict | None, auto: bool) -> dict | None:
+    """Числа дня new без потери записанных заявок (Issue #2086): прежние остаются, если новых нет или сервер сменил
+    набор, а по новому вышло меньше. Человек сменил набор: действует число по его выбору."""
+    if new is None:
+        return new
+    before, value = _leads(old), new.get("leads")
+    if before is None:  # заявок не было и нет: отметка «цели видели» (_proven_zeros) остается
+        return new if value is not None or new.get("leads_set") else {**new, "leads_set": old.get("leads_set")}
+    if value is None or (auto and old.get("leads_set") != new.get("leads_set") and value < before):
+        return {**new, "leads": before, "leads_set": old.get("leads_set")}
+    return new
+
+
+def fill_leads(factory, client_id, subject: str, lead_ids, yandex, tokens: dict, budget: Budget, today: date,
+               auto: bool = False) -> int:
     """Дочитать заявки дням, где их нет, а цели уже выбраны (Issue #2005). Возвращает число заполненных дней.
-    Записывается только пустое поле заявок с отпечатком набора: визиты, происхождение и время чтения дня прежние, уже
-    записанные заявки (и по другому набору целей) не меняются. День без визитов это ноль заявок, если за другие дни
-    Метрика заявки по этим целям посчитала."""
+    Пишутся только заявки с отпечатком набора: визиты, происхождение и время чтения дня прежние. auto: набор взял
+    сервер; тогда и дни с заявками по прежнему его набору переходят на нынешний, если число не меньше записанного
+    (Issue #2086): появилась новая автоцель, и без этого неделя отчета осталась бы без заявок. День без визитов это ноль
+    заявок, если за другие дни Метрика заявки по этим целям посчитала."""
     fp = lead_goals.fingerprint(list(lead_ids))
     last = today - timedelta(days=DAY_SOURCES["goals"])
     first = last - timedelta(days=LEADS_BACK_DAYS - 1)
+
+    def wanted(row) -> bool:
+        return _without_leads(row) or (auto and _leads(_data(row)) is not None
+                                       and _data(row).get("leads_set") != fp)
+
     with factory() as db:
-        gaps = [d for d, r in day_rows(db, client_id, "goals", subject, first, last).items() if _without_leads(r)]
+        gaps = [d for d, r in day_rows(db, client_id, "goals", subject, first, last).items() if wanted(r)]
+        since = leads_since(db, client_id, subject, fp, auto, today)
         db.rollback()
     if not gaps:
         return 0
-    got = _fetch(factory, client_id, "goals", subject, min(gaps), max(gaps), yandex, None, tokens, lead_ids, budget)
+    got = _fetch(factory, client_id, "goals", subject, min(gaps), max(gaps), yandex, None, tokens, lead_ids, budget,
+                 zeros_from=since)
     leads = {d: v["leads"] for d, v in got.items() if v is not None and v["leads"] is not None}
     if not leads:
         return 0
@@ -714,13 +788,18 @@ def fill_leads(factory, client_id, subject: str, lead_ids, yandex, tokens: dict,
         if not _still_same(db, client_id, "goals", subject):
             db.rollback()
             return 0
+        site = db.scalar(select(Site).where(Site.client_id == client_id))
+        # пока читали, цели выбрал человек или сервер взял другие: записанные заявки не трогаем
+        auto = auto and lead_goals.fingerprint(lead_goals.chosen(site)) == fp
         rows = db.scalars(select(SiteMetricHistory).where(
             SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == "goals",
             SiteMetricHistory.subject == subject, SiteMetricHistory.grain == GRAIN,
             SiteMetricHistory.day.in_(gaps)).order_by(SiteMetricHistory.day).with_for_update())
         for row in rows:
+            if not wanted(row):  # пока читали, заявки записал другой прогон
+                continue
             value = 0 if not row.data.get("visits") else leads.get(row.day)
-            if value is None or not _without_leads(row):  # пока читали, заявки записал другой прогон
+            if value is None or value < (_leads(row.data) or 0):  # записанное число не теряем
                 continue
             row.data = {**row.data, **sh._clean("goals", {"leads": value, "leads_set": fp})}
             filled += 1
@@ -751,6 +830,11 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                     counts["complete"] += 1
             site = db.scalar(select(Site).where(Site.client_id == client_id))
             lead_ids = lead_goals.chosen(site) if site is not None else []
+            auto = lead_goals.state(site) == lead_goals.AUTO
+            zeros_from = date.min
+            if lead_ids and "goals" in ranges:
+                zeros_from = leads_since(db, client_id, sh.norm_subject(todo["goals"]),
+                                         lead_goals.fingerprint(lead_ids), auto, today)
             db.rollback()
         tokens = {}
         yandex_stopped, failed_sources = False, set()
@@ -768,7 +852,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 break
             try:
                 days = _fetch(factory, client_id, source, subject, first, last, yandex, google, tokens, lead_ids,
-                              budget, numbered)
+                              budget, numbered, zeros_from=zeros_from)
             except ClientTimeout:
                 counts["client_timeout"] += 1
                 break
@@ -802,6 +886,9 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                         counts["empty_response"] += 1
                         continue
                     stamp = now()
+                    if source == "goals" and numbered:
+                        old = day_rows(db, client_id, source, sh.norm_subject(subject), first, last)
+                        days = {d: _keep_leads(_data(old[d]) if d in old else {}, v, auto) for d, v in days.items()}
                     by_origin = {}
                     for d, values in days.items():
                         if values is None and d in numbered:
@@ -820,7 +907,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
         if lead_ids and "goals" in todo and yandex is not None and not yandex_stopped and "goals" not in failed_sources:
             try:
                 counts["leads_filled"] += fill_leads(factory, client_id, sh.norm_subject(todo["goals"]), lead_ids,
-                                                     yandex, tokens, budget, today)
+                                                     yandex, tokens, budget, today, auto)
             except ClientTimeout:
                 counts["client_timeout"] += 1
             except ya.ApiError as e:
@@ -854,7 +941,7 @@ def _webmaster_hold(factory, client_id, subject: str, seconds) -> None:
 
 
 def _fetch(factory, client_id, source, subject, first, last, yandex, google, tokens, lead_ids, budget,
-           known: frozenset = frozenset(), preliminary: bool = False) -> dict:
+           known: frozenset = frozenset(), preliminary: bool = False, zeros_from: date = date.min) -> dict:
     """Числа источника по дням first..last. preliminary: оперативные числа (echo_api.fresh_numbers, решение 937)."""
     is_google = source in GOOGLE_DAY
     provider = conns.GOOGLE if is_google else conns.PROVIDER
@@ -873,7 +960,7 @@ def _fetch(factory, client_id, source, subject, first, last, yandex, google, tok
             return _google_days(api, source, token(fresh=True), subject, first, last, known, fresh=preliminary,
                                 domain=tokens.get("google_domain"))
     if source == "goals":
-        return _metrika_days(api, token(), int(subject), first, last, lead_ids, budget, known)
+        return _metrika_days(api, token(), int(subject), first, last, lead_ids, budget, known, zeros_from)
     return _search_days(api, token(), subject, first, last, budget, known)
 
 

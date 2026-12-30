@@ -52,6 +52,47 @@ class Check(unittest.TestCase):
         code, msgs = C.evaluate(status(), NOW)
         self.assertEqual(code, 0, msgs)
 
+    def guard(self, at=NOW - 300, still=0, unsent=0, chat=NOW - 300, last=None):
+        lines = last or f"last-pass: {at}\nopen: {still}\nunsent: {unsent}\nchannel-ok: {chat}"
+        code, msgs = C.evaluate(status() + "\n== сторож\n" + lines + "\n== дальше\nunsent: 9", NOW)
+        return code, [m for m in msgs if "сторож" in m]
+
+    def test_guard_in_order(self):
+        self.assertEqual(self.guard(), (0, ["ok: сторож сервера: проход 5 мин назад"]))
+        self.assertEqual(self.guard(at=NOW - 45 * 60, chat=NOW - 3 * 3600)[0], 0)  # ровно на пределе
+
+    def test_silent_guard_is_a_failure(self):
+        for kw, word in (({"at": NOW - 45 * 60 - 1}, "молчит"), ({"at": NOW + 601}, "из будущего"),
+                         ({"last": "last-pass: нет"}, "записи о проходе нет"),
+                         ({"last": f"last-pass: {NOW}\nopen: 0"}, "не разобран")):
+            code, msgs = self.guard(**kw)
+            self.assertEqual(code, 1, msgs)
+            self.assertEqual(len(msgs), 1, msgs)
+            self.assertIn(word, msgs[0])
+
+    def test_guard_not_heard_is_a_failure(self):
+        for kw, word in (({"unsent": 2}, "не ушло сообщений в Telegram: 2"), ({"chat": 0}, "ни разу не подтвердил"),
+                         ({"chat": NOW - 3 * 3600 - 1}, "не подтверждает")):
+            code, msgs = self.guard(**kw)
+            self.assertEqual(code, 1, msgs)
+            self.assertIn(word, msgs[-1])
+
+    def test_guard_turned_off_on_purpose_is_a_note(self):
+        code, msgs = self.guard(last=f"last-pass: {NOW - 90000}\nopen: 0\nunsent: 0\nchannel-ok: 0\ntimer: disabled")
+        self.assertEqual(code, 0, msgs)
+        self.assertTrue(len(msgs) == 1 and msgs[0].startswith("заметка: сторож сервера выключен намеренно"), msgs)
+        self.assertEqual(self.guard(last=f"last-pass: {NOW - 90000}\ntimer: enabled")[0], 1)
+
+    def test_open_trouble_already_told_is_not_a_failure(self):
+        code, msgs = self.guard(still=3)
+        self.assertEqual(code, 0, msgs)
+        self.assertIn("держится бед: 3", msgs[-1])
+
+    def test_old_server_without_guard_section(self):
+        code, msgs = C.evaluate(status(), NOW)
+        self.assertEqual(code, 0, msgs)
+        self.assertTrue([m for m in msgs if m.startswith("заметка: ") and "сторож" in m])
+
     def test_no_section_is_no_data_not_ok(self):
         self.assertEqual(C.evaluate("", NOW)[0], 2)
         self.assertEqual(C.evaluate("== служба\necho-api: active=active\n", NOW)[0], 2)

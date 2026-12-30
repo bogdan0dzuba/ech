@@ -15,7 +15,6 @@ from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 
-from echo_api import domain_names
 from echo_api.models import Base, Client, Connection, RepoAccess, Site
 
 _inv = Base.metadata.tables["access_invite"]
@@ -46,14 +45,6 @@ def domain_of(value):
     if not host:
         raise ValueError("Некорректный домен")
     return host.rstrip(".").encode("idna").decode("ascii").lower()
-
-
-def readable(host):
-    """Имя хоста буквами: «xn--…» владелец сайта за свой адрес не примет. Только для показа."""
-    try:
-        return domain_names.display_domain(host)
-    except ValueError:
-        return host
 
 
 def _site_domain(db, client_id):

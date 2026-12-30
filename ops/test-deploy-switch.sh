@@ -30,6 +30,7 @@ STUB
 chmod +x "$T/systemctl"
 # Подмена curl: /health отвечает версией current, если этот релиз не записан в $T/dead (процесс создан, но приложение не
 # поднялось); релиз из $T/slow начинает отвечать с третьего запроса; $T/wrong: ответ чужой версией. Вызовы в $T/curls.
+# Релиз из $T/nodb отвечает, но базы не видит; из $T/latedb видит ее с третьего запроса; $T/olddb: прежний ответ без поля db.
 mkdir -p "$T/bin"
 cat > "$T/bin/curl" <<STUB
 #!/usr/bin/env bash
@@ -39,7 +40,9 @@ echo "\$id" >> "$T/curls"
 grep -qx "\$id" "$T/dead" 2>/dev/null && exit 7
 grep -qx "\$id" "$T/slow" 2>/dev/null && (( \$(grep -cx "\$id" "$T/curls") < 3 )) && exit 7
 [[ ! -s "$T/wrong" ]] || id=\$(cat "$T/wrong")
-printf '{"status":"ok","version":"%s"}' "\$id"
+db=ok; ! grep -qx "\$id" "$T/nodb" 2>/dev/null || db=down
+if grep -qx "\$id" "$T/latedb" 2>/dev/null && (( \$(grep -cx "\$id" "$T/curls") < 3 )); then db=down; fi
+if [[ -e "$T/olddb" ]]; then printf '{"status":"ok","version":"%s"}' "\$id"; else printf '{"status":"ok","version":"%s","db":"%s"}' "\$id" "\$db"; fi
 STUB
 chmod +x "$T/bin/curl"
 sed -i "s#^export LC_ALL=C PATH=#export LC_ALL=C PATH=$T/bin:#" "$T/ds"
@@ -87,7 +90,7 @@ touch "$T/unit"
 prev() { cat "$T/previous" 2>/dev/null || true; }
 restarts() { grep -vx reset "$T/restarts" 2>/dev/null | tr '\n' ' ' | sed 's/ $//' || true; }
 rawcalls() { tr '\n' ' ' < "$T/restarts" 2>/dev/null | sed 's/ $//'; }
-reset() { rm -f "$T/current" "$T/previous" "$T/restarts" "$T/bad" "$T/hang" "$T/rolled-back" "$T/dead" "$T/slow" "$T/wrong" "$T/crash" "$T/curls" "$T/api-enabled"; }
+reset() { rm -f "$T/current" "$T/previous" "$T/restarts" "$T/bad" "$T/hang" "$T/rolled-back" "$T/dead" "$T/slow" "$T/wrong" "$T/crash" "$T/curls" "$T/api-enabled" "$T/nodb" "$T/latedb" "$T/olddb"; }
 rc_of() { local rc=0; "$@" 2>/dev/null || rc=$?; echo "$rc"; }
 
 # 1. нормальное переключение перезапускает API на новом релизе
@@ -207,6 +210,24 @@ two; rm -f "$T/api-enabled"; dead "$C"; rc=$(rc_of "$T/ds" switch "$C"); [[ "$rc
 two; rmdir "$T/releases/$C/api"; dead "$C"; rc=$(rc_of "$T/ds" switch "$C"); mkdir "$T/releases/$C/api"; [[ "$rc" == 0 ]] || fail "15ж: релиз без api: rc=$rc"
 # 15з. ручной откат на релиз, который не отвечает: код 11
 two; dead "$A"; rc=$(rc_of "$T/ds" rollback); [[ "$rc" == 11 && $(cur) == "$A" ]] || fail "15з: rc=$rc"
+
+# --- Issue 2047: релиз отвечает своей версией, но не видит базу ---
+nodb() { printf '%s\n' "$@" > "$T/nodb"; }
+# 17. новый релиз без базы: сервер возвращает прежний, код 10, причина в журнале
+two; nodb "$C"; rc=$(rc_of "$T/ds" switch "$C")
+[[ "$rc" == 10 && $(cur) == "$B" && $(prev) == "$A" && "$(restarts)" == "$C $B" ]] || fail "17: rc=$rc current=$(cur) previous=$(prev)"
+grep -q "echo-api на релизе $C отвечает, но за 2 с не связался с базой" "$T/log/switch.log" || fail "17: в журнале нет причины"
+# 17б. лежит сама база: возврат прежнего релиза это удавшийся откат (10), а не «не удался» (11)
+two; nodb "$B" "$C"; rc=$(rc_of "$T/ds" switch "$C"); [[ "$rc" == 10 && $(cur) == "$B" ]] || fail "17б: rc=$rc current=$(cur)"
+# 17в. ручной откат при лежащей базе выполняется
+two; nodb "$A" "$B"; rc=$(rc_of "$T/ds" rollback); [[ "$rc" == 0 && $(cur) == "$A" ]] || fail "17в: rc=$rc current=$(cur)"
+# 17г. база ответила не сразу: выкат ее дожидается
+two; echo "$C" > "$T/latedb"; rc=$(rc_of "$T/ds" switch "$C")
+[[ "$rc" == 0 && $(cur) == "$C" && $(grep -cx "$C" "$T/curls") == 3 ]] || fail "17г: rc=$rc current=$(cur)"
+# 17д. релиз старше этого ответа (поля db нет) выкатывается, как раньше
+two; : > "$T/olddb"; rc=$(rc_of "$T/ds" switch "$C"); [[ "$rc" == 0 && $(cur) == "$C" ]] || fail "17д: rc=$rc current=$(cur)"
+# 17е. повтор уже текущего релиза без базы: релиз на месте, код 11 (причина не в нем)
+two; nodb "$B"; rc=$(rc_of "$T/ds" switch "$B"); [[ "$rc" == 11 && $(cur) == "$B" ]] || fail "17е: rc=$rc current=$(cur)"
 
 # --- Issue 630: повтор отката не возвращает откаченный релиз ---
 status() { "$T/ds" status | tr '\n' ' '; }

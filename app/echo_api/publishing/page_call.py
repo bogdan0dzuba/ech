@@ -65,11 +65,11 @@ def _by_plugin(db: Session, client_id) -> bool:
 
 
 def _in_feed(db: Session, art: Article, pub: Publication | None, via: str) -> bool:
-    """Страница под отрасль или услугу это предложение: в ленту блога она не идет (site/lib/client-blog.mjs,
-    feedPosts). Статьи, которую вставил человек, в ленте нет: блог и плагин берут только выпущенное Echo AI."""
+    """Страница под отрасль или услугу это предложение: в ленту она не идет (site/lib/client-blog.mjs, feedPosts; для
+    плагина off_feed). Статьи, которую вставил человек, в ленте нет: блог и плагин берут только выпущенное Echo AI."""
     if pub is not None and pub.mode == "manual":
         return False
-    return via == "plugin" or via == "blog" and not art.segment and not service_topics.is_page(db, art)
+    return via in ("plugin", "blog") and not service_topics.is_offer(db, art)
 
 
 def stamp(db: Session, art: Article, pub: Publication) -> dict:
@@ -174,6 +174,12 @@ def as_markdown(call: str | None) -> str:
         return ""
     line = "".join("[%s](%s)" % (_MD.sub(r"\\\1", text), _in_brackets(url)) if url else _MD.sub(r"\\\1", text) for text, url in _parts(call))
     return "\n\n***\n\n" + re.sub(r"^(\d+)([.)])", r"\1\\\2", line) + "\n"  # «1. Закажите» не список
+
+
+def off_feed(body: str) -> str:
+    """Предложение в WordPress: плагин с версии 1.8.0 вырезает из ленты Дзена все между этими комментариями, а запись без
+    текста в ленту не берет. На странице сайта ничего не меняется."""
+    return "<!-- echo-podpis -->%s<!-- /echo-podpis -->" % body
 
 
 def for_wordpress(call: str | None, feed_call: str | None) -> str:

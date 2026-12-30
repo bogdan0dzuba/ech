@@ -89,7 +89,7 @@ class WordPressChannel:
                                                     excerpt=html.escape(item.description.strip(), quote=False),
                                                     images=item.images, markdown=item.markdown,
                                                     section_id=section_id, call=item.call, feed_call=item.feed_call,
-                                                    feed=item.feed))
+                                                    feed=item.feed, offer=bool(item.segment) or item.service))
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         return self._adapter.reconcile(item.key, item.slug, attempt_started_at=attempt_started_at, now=now)

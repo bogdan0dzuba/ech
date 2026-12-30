@@ -56,6 +56,7 @@ from echo_api import (
     page_watch_gate,
     publish_pace,
     service_hold,
+    service_topics,
     site_baseline,
     site_probe,
     tg_format,
@@ -1570,7 +1571,8 @@ class Publisher:
                             published_on=published_on, content_sha256=art.html_sha256,
                             description=art.meta_description or "", repo_round=pub.repo_round or 0,
                             images=images, markdown=markdown, markdown_mismatch=md_bad,
-                            segment=art.segment, call=calls["call_text"] or "", feed_call=calls["feed_call_text"] or "",
+                            segment=art.segment, service=service_topics.is_page(db, art),
+                            call=calls["call_text"] or "", feed_call=calls["feed_call_text"] or "",
                             feed=db.get_one(Client, client_id).dzen_url is not None), art.html_sha256
         if var is None or var.article_id != art.id or var.approved_sha256 is None \
                 or var.approved_sha256 != var.content_sha256:

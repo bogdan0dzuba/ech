@@ -55,7 +55,7 @@ export interface Site {
   lead_goal_ids?: string[];
   /**
    * Кто выбрал цели или почему их нет (Issue #2005). human: человек. auto: сервер взял однозначные. declined: человек намеренно оставил пусто.
-   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет. null или нет поля: сервер их еще не смотрел.
+   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет или их больше предела. null или нет поля: сервер их еще не смотрел.
    */
   lead_goals_state?: "human" | "auto" | "declined" | "no_goals" | "unclear" | null;
   /**

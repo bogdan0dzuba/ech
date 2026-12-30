@@ -357,6 +357,17 @@ def test_client_snapshot():
     assert counts == {"read_ok": 2, "read_few": 1, "read_closed": 1, "without_text": 1, "posts": 7}
 
 
+def test_bought_views_are_neither_a_topic_nor_a_form():
+    posts = [post(n, 100) for n in range(1, 21)] + [post(30, 1500, "Котел шумит?"), post(31, 1501, "Премьера в банке?")]
+    counts = Counter()
+    order = [("telegram", "bank"), ("vk", "club")]  # во ВКонтакте запись разносит лента, предела там нет
+    got = nr.client(order, DAY, lambda *_a: nr.Source("ok", posts, "https://t.me/a/"), counts)
+    assert [(s["posts"], s["hits"]) for s in got["sources"]] == [(21, 1), (22, 2)]
+    assert [(p["platform"], p["title"]) for p in got["posts"]] == [
+        ("vk", "Премьера в банке?"), ("telegram", "Котел шумит?"), ("vk", "Котел шумит?")]
+    assert got["forms"]["telegram"]["hits"] == 1 and counts["bought"] == 1
+
+
 def test_habit_of_one_channel_is_not_a_reason_for_views():
     """Канал, где фото в каждой записи, набирает чаще другого: по общей куче фото казалось бы причиной."""
     def channel(photo, loud):
@@ -378,12 +389,12 @@ def test_one_client_does_not_get_more_than_the_limit():
 
 
 def test_build_without_the_key_still_reads_telegram(monkeypatch):
-    fetch, _ = site("".join(message(n, "100" if n < 20 else "5K") for n in range(1, 22)))
+    fetch, _ = site("".join(message(n, "100" if n < 20 else "1K") for n in range(1, 22)))
     items = [("a", [("vk", "kotly"), ("telegram", "lead")])]
     got = nr.build(items, fetch, lambda: None, today=DAY)
     assert set(got) == {"schema", "items", "counts"} and got["schema"] == 1
     assert got["counts"] == {"clients": 1, "sources": 2, "read_no_key": 1, "read_ok": 1, "posts": 2}
-    assert [p["times"] for p in got["items"][0]["posts"]] == [50, 50] and got["items"][0]["slug"] == "a"
+    assert [p["times"] for p in got["items"][0]["posts"]] == [10, 10] and got["items"][0]["slug"] == "a"
     assert got["items"][0]["date"] == DAY.isoformat()
     days = [datetime.now(nr.MSK).date().isoformat()]
     today = nr.build([("a", [("vk", "kotly")])], fetch, lambda: None)["items"][0]["date"]
@@ -431,7 +442,7 @@ def test_repository_script_and_server_understand_each_other(tmp_path):
     (folder / "sources.txt").write_text("telegram lead\ntelegram gone\nvk kotly\n", encoding="utf-8")
     items = nr.parse(json.dumps(script.build_request(tmp_path)[0]))
     assert items == [("klient", [("telegram", "lead"), ("telegram", "gone"), ("vk", "kotly")])]
-    page = "".join(message(n, "100" if n < 20 else "5K", text="Совет %d " % n + "слово " * 200) for n in range(1, 22))
+    page = "".join(message(n, "100" if n < 20 else "1K", text="Совет %d " % n + "слово " * 200) for n in range(1, 22))
     wall = [record(n, 9000 if n == 30 else 90, text="Окна\nтекут") for n in range(10, 31)]
 
     def fetch(url):

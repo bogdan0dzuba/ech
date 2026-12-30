@@ -19,6 +19,8 @@
   раза в сутки (webmaster_sitemap), только с правом webmaster:verify и если клиент, давший доступ по ссылке, не
   выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту и при запрете
   после восстановления базы (`restore_guard`) не отправляет;
+- recrawl (Issue #2053, решение __PR__): просит Яндекс обойти новую статью клиента и страницу после нашей правки, до
+  webmaster_recrawl.PER_DAY в сутки; права, остановка и запрет те же, что у отправки карты;
 - probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
   (webmaster_probe): статус и код Яндекса по каждому методу в строку итога (p_*), без текстов, адресов и токена;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
@@ -56,18 +58,19 @@ from sqlalchemy.orm import Session
 
 from echo_api import article_results as ar
 from echo_api import connections as conns
-from echo_api import crypto, service_hold
+from echo_api import crypto, service_hold, site_probe
 from echo_api import metric_days as md
 from echo_api import site_health as sh
 from echo_api import webmaster as wm
 from echo_api import webmaster_probe as wp
 from echo_api import webmaster_queries as wq
+from echo_api import webmaster_recrawl as wr
 from echo_api import webmaster_sitemap as sm
 from echo_api import wm_details as wd
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
 from echo_api.collect_run import each_client
-from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync, YandexQaDay
+from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync, YandexQaDay, now
 from echo_api.publishing import restore_guard
 from echo_api.yandex_api import ApiError, host_of
 
@@ -477,11 +480,11 @@ class ClientRun:
             log.error("Вебмастер, страницы в поиске: запись состояния упала (%s)", type(e).__name__)
             self.counts["indexing_pages_error"] += 1
 
-    def _journal(self, action: str, detail: dict, object_id: str = "") -> None:
+    def _journal(self, action: str, detail: dict, object_id: str = "", at: datetime | None = None) -> None:
         """Журнал клиента (роль system): без токенов, адресов и текстов."""
         with self.factory() as db:
             db.add(AuditLog(client_id=self.client_id, actor_user_id=None, actor_role="system", action=action,
-                            object_id=object_id, detail=detail))
+                            object_id=object_id, detail=detail, created_at=at or now()))
             db.commit()
 
     def search(self, started: datetime):
@@ -899,6 +902,93 @@ class ClientRun:
             self._stop = "token_rejected"
             raise Stop(self._stop)
 
+    def recrawl(self) -> None:
+        """Попросить Яндекс обойти новые статьи и страницы после наших правок (webmaster_recrawl). Перед просьбой
+        страницу читаем сами: закрытую, ненайденную или уехавшую роботу не показываем. Шаг необязательный: своя ошибка
+        остальной прогон клиента не портит."""
+        try:
+            self._recrawl()
+        except (Stop, ClientTimeout, ApiError, crypto.KeyUnavailable):
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.error("Вебмастер, просьба обойти страницу: ошибка %s", type(e).__name__)
+            self.counts["recrawl_error"] += 1
+
+    def _recrawl(self) -> None:
+        from echo_api import page_check  # page_check -> webmaster_collect: импорт на месте, без цикла
+
+        with self.lock("recrawl") as got:
+            if not got:
+                self.counts["busy"] += 1
+                return
+            with self.factory() as db:
+                pages, left, refused = wr.wanted(db, self.client_id, self._yandex_host(), self.subject, self.clock())
+                blocked = "refused_wait" if refused else self._blocked(db) if pages else None
+            if blocked is not None:
+                self.counts["recrawl_" + blocked] += 1
+                return
+            rules = None
+            for page in pages[:wr.READS]:
+                if left <= 0:
+                    self.counts["recrawl_daily_limit"] += 1
+                    return
+                if self.budget.expired():  # не успели: остальное завтра, это не сбой прогона
+                    self.counts["recrawl_timeout"] += 1
+                    return
+                if rules is None:
+                    robots = self._open("%s://%s/robots.txt" % site_probe.parse_url(page.url)[:2])
+                    if page_check.judge(page.url, robots) == page_check.DOWN:  # молчит весь сайт: попытку не тратим
+                        self.counts["recrawl_site_down"] += 1
+                        return
+                    rules = page_check.rules_of(robots)
+                if page_check.shut(rules, page.url, (page_check.YANDEX_BOT,)):
+                    self._asked(page, "page_blocked")
+                    continue
+                code = page_check.judge(page.url, self._open(page.url))
+                if code not in (page_check.FINE, page_check.UNKNOWN):  # не пустили нас: о роботе это не говорит
+                    self._asked(page, "page_" + code)
+                    continue
+                with self.factory() as db:  # пока читали страницу, доступ могли отозвать: проверяем прямо перед записью
+                    blocked = self._blocked(db)
+                if blocked is not None:
+                    self.counts["recrawl_" + blocked] += 1
+                    return
+                rest = self._ask(page)
+                left = left - 1 if rest is None else min(left - 1, rest)
+
+    def _open(self, url: str):
+        try:
+            fetch = self.fetch or sm.default_fetch(site_probe.parse_url(url)[1])
+            return fetch(url, site_probe.LIMIT_PAGE)
+        except site_probe.ProbeError as e:
+            return e
+
+    def _ask(self, page) -> int | None:
+        """Одна просьба. Возвращает остаток дневного предела по ответу Яндекса; None: не назван."""
+        try:
+            got = self.api.webmaster_recrawl(self.token(), self.host_id, page.url)
+        except ApiError as e:
+            status = self._refusal(e)
+            self._reply("recrawl", e)
+            if status == "rate_limited":
+                if e.error_code == "QUOTA_EXCEEDED":  # кончились просьбы на сегодня, остальные методы работают
+                    self._asked(page, wr.QUOTA, 0)
+                    return 0
+                self._hold(e.retry_after)
+            if status in ("rate_limited", "token_rejected"):
+                self._stop = status
+                raise Stop(status) from None
+            result = status if status == "forbidden" or not e.error_code else e.error_code.lower()
+            self._asked(page, result)
+            return 0 if result in wr.NO_RIGHT or status == "yandex_unavailable" else None
+        self._asked(page, "known" if got["already"] else "ok", got["left"])
+        return got["left"]
+
+    def _asked(self, page, result: str, left: int | None = None) -> None:
+        detail = {"result": result[:40], "reason": page.why, "site": wr.site_key(self.subject)}
+        self._journal(wr.ACTION, detail if left is None else detail | {"left": left}, page.key, self.clock())
+        self.counts[("recrawl_" + result)[:40]] += 1
+
     def _reply(self, prefix: str, e: ApiError) -> None:
         """Чем ответил Яндекс на отправку или чтение списка карт: счетчики «<префикс>_http_<слово>» и
         «<префикс>_code_<код ошибки>», без значений и тел ответов. Нет статуса у unavailable: ответа не было
@@ -1018,6 +1108,7 @@ class ClientRun:
             if wq.enabled():  # флаг ECHO_WM_QUERIES (Issue #679), с решения 958 включен по умолчанию
                 self.queries()
             self.sitemap()  # запись в Вебмастер последней: чтение важнее
+            self.recrawl()
         if self._forbidden:
             self.probe()
 

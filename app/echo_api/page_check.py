@@ -61,16 +61,23 @@ FRESH, FRESH_FOR = 5, timedelta(days=2)  # недавно вышедших ст�
 FINE, DOWN, UNKNOWN = "fine", "down", "unknown"
 _SILENT = frozenset({"dns", "connection", "timeout", "tls"})
 # от имени кого спрашиваем robots.txt: сначала точное имя робота, затем общее имя сервиса
-SEARCH_BOTS = (("googlebot",), ("yandexbot", "yandex"))
+YANDEX_BOT = ("yandexbot", "yandex")
+SEARCH_BOTS = (("googlebot",), YANDEX_BOT)
 
 
 # ---------- что с одной страницей ----------
 
-def shut(rules: ac.Rules, url: str) -> bool:
-    """robots.txt закрывает адрес роботу Google или Яндекса."""
+def shut(rules: ac.Rules, url: str, bots=SEARCH_BOTS) -> bool:
+    """robots.txt закрывает адрес роботу Google или Яндекса (bots: кого из них спросить)."""
     named = {agent for group in rules.groups for agent in group[0]}
     path = ac._target(url)
-    return any(not rules.allowed(path, next((n for n in names if n in named), names[-1])) for names in SEARCH_BOTS)
+    return any(not rules.allowed(path, next((n for n in names if n in named), names[-1])) for names in bots)
+
+
+def rules_of(answer) -> ac.Rules:
+    """Правила из ответа на /robots.txt. Файла нет или вместо него страница: запретов нет."""
+    ok = isinstance(answer, site_probe.Response) and answer.status == 200 and not _html(answer.text)
+    return ac.Rules(answer.text if ok else "")
 
 
 def _html(text: str) -> bool:

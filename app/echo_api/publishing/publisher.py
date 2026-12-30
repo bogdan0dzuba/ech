@@ -252,6 +252,25 @@ def publication_alert(client_id, site: str, article_slug: str, channel: str, wha
                                line=lambda row: "- %s: %s." % row)
 
 
+HOLD_REASONS = {  # restore_guard.REASONS словами; те же причины экран называет сам (web/src/admin/holdModel.ts)
+    "run_gap": "публикатор не запускался больше часа (простой или откат сервера)",
+    "db_identity_changed": "базу восстановили из копии или перенесли",
+    "guard_missing": "в базе нет записи о публикаторе",
+    "manual": "включил сотрудник",
+}
+
+
+def hold_alert(reason: str, window_from: datetime | None) -> tg_format.Alert:
+    """Запрет отправки (restore_guard): причина, что стоит и кнопка на экран, где его снимают (Issue #2126)."""
+    since = window_from.astimezone(publish_pace.MSK).strftime("%d.%m.%Y %H:%M МСК") if window_from else "нет данных"
+    rows = [("Причина", HOLD_REASONS.get(reason, reason)),
+            ("Стоят", "статьи, отчеты и письма клиентам, настройка и правка сайтов"),
+            ("Проверить посты", "с " + since if window_from else since),
+            ("Снять", "«Настройки», «Состояние движка», только суперадмин")]
+    return tg_format.card("Отправка запрещена. %s." % "; ".join("%s: %s" % row for row in rows), "Отправка запрещена", rows,
+                          ("Проверить и снять", "/admin/engine"))
+
+
 def raise_alert(attempt_id=None, *, now: datetime) -> dict:
     """Значения UPDATE для строки, у которой возникло событие оповещения (unknown, failed, итог сверки).
     Новое событие (флаг был снят) пишет попытку, время и счетчик с нуля. Событие, которое еще не подтверждено, сохраняет
@@ -1996,17 +2015,7 @@ class Publisher:
                                                        PublisherGuard.hold_since.is_not(None)))
         if g is None:
             return
-        message = ("Публикатор: отправка запрещена (%s). Окно, в котором пост мог выйти без следа в базе: с %s. "
-                   "Очередь сверяется с площадками; снять запрет может только человек после проверки по docs/BACKUP.md "
-                   "(раздел «Публикатор после восстановления»)."
-                   % (g.hold_reason, g.window_from.isoformat() if g.window_from else "нет данных"))
-        if g.hold_reason == "run_gap":  # Issue #622: чаще всего это простой, а не откат; порядок снятия тот же
-            message += (" Причина run_gap: последний запуск публикатора был больше часа назад или в будущем. Это откат "
-                        "снимка сервера, восстановление поверх той же базы или простой (таймер выключали, API "
-                        "остановлен, база недоступна, сломан релиз). Если это простой, снять по docs/BACKUP.md. Пока "
-                        "запрет стоит, вместе со статьями ждут сводки и отчеты клиентам в Telegram, письма клиентам и "
-                        "настройка и правка сайтов.")
-        if not self._safe_notify(message):
+        if not self._safe_notify(hold_alert(g.hold_reason, g.window_from)):
             report.add("alert_failed")
             print("ALERT_UNDELIVERED publisher_guard hold_since=%s" % g.hold_since.isoformat(), file=sys.stderr, flush=True)
             return

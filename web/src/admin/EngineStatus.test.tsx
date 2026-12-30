@@ -22,7 +22,7 @@ const calm: EngineState = {
 };
 
 function draw(getEngineState: Api["getEngineState"]) {
-  render(<ApiProvider api={{ getEngineState } as unknown as Api}><MemoryRouter><EngineStatus /></MemoryRouter></ApiProvider>);
+  render(<ApiProvider api={{ getEngineState, getPublisherGuard: async () => ({ held: false }) } as unknown as Api}><MemoryRouter><EngineStatus /></MemoryRouter></ApiProvider>);
 }
 
 const card = async (name: string) => within(await screen.findByRole("region", { name }));
@@ -53,7 +53,7 @@ describe("«Состояние движка» (Issue #1100)", () => {
     expect(wait.getByRole("link", { name: "Публикация не вышла" }).getAttribute("href")).toBe("/admin/clients#decisions");
     expect(wait.getByRole("link", { name: "Нужно переподключить Google" }).getAttribute("href")).toBe("/admin/clients?reason=google");
     expect(wait.getAllByRole("listitem").map((x) => x.textContent)).toEqual([
-      "Публикация остановлена после восстановления базы",
+      "Отправка остановлена, снять запрет можно в блоке выше",
       "Неясно, вышла ли публикация1",
       "Публикация не вышла2",
       "Клиент отклонил статью1",

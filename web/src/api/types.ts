@@ -4899,6 +4899,25 @@ export interface EngineState {
   jobs: { total: number; known: number; last_run_at: string | null; failing: (EngineJob & { overdue: boolean })[]; silent: EngineJob[] };
 }
 
+export type ImportSource = "release" | "ext";
+
+/** Запрет отправки после простоя или восстановления базы (docs/BACKUP.md, app/echo_api/publisher_guard_routes.py). */
+export interface PublisherGuard {
+  held: boolean;
+  /** null при действующем запрете: в базе нет записи публикатора, снимать пока нечего. */
+  hold_since: string | null;
+  hold_reason: string;
+  /** С этого времени пост мог выйти без следа в базе. */
+  window_from: string | null;
+  /** Начало последнего полного импорта статей по источнику; null: импорта в базе нет. */
+  imports: Record<ImportSource, string | null>;
+  /** Без этих импортов сервер запрет не снимет. */
+  missing_imports: ImportSource[];
+  /** Публикаций ждут сверки с площадкой. */
+  restore_check: number;
+  unknown_needs_human: number;
+}
+
 export interface EngineJob { title: string; errors: number; last_ok_at: string | null }
 
 export interface Api {
@@ -5471,6 +5490,10 @@ export interface Api {
   removeNotifyBot(): Promise<void>;
   /** GET /api/admin/engine: состояние платформы одними счетчиками, только super_admin. */
   getEngineState(): Promise<EngineState>;
+  /** GET /api/admin/publisher/guard: действует ли запрет отправки, только super_admin. */
+  getPublisherGuard(): Promise<PublisherGuard>;
+  /** POST .../guard/release: снять запрет. 400: `detail` это код отказа; 409 not_held: уже снят. */
+  releasePublisherGuard(input: { note: string; confirmed: boolean; without_ext: boolean }): Promise<PublisherGuard>;
   /** /api/admin/draft-rewrite: переделка черновиков клиентами, только super_admin. */
   getDraftRewrite(): Promise<DraftRewriteState>;
   setDraftRewrite(enabled: boolean): Promise<DraftRewriteState>;

@@ -1428,8 +1428,8 @@ def facts_module():
 
 @functools.cache
 def value_module():
-    """Источник ценности темы в начале asset (scripts/topic_value.py): одно правило у набора тем, автора и проверки."""
-    spec = importlib.util.spec_from_file_location("echo_topic_value", ROOT / "scripts" / "topic_value.py")
+    """Источник ценности темы в начале asset (app/echo_api/topic_value.py): одно правило у набора тем, автора, проверки и сервера."""
+    spec = importlib.util.spec_from_file_location("echo_topic_value", ROOT / "app" / "echo_api" / "topic_value.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -2343,11 +2343,12 @@ def check_source_titles(c: Client, added: set, out: list):
     (docs/TOPIC-RESEARCH.md). Вышедшее раньше не проверяется: похожий чужой материал мог появиться после нас."""
     docs = [d for d in c.articles + c.variants if d.rel in added]
     foreign = []
-    for path in sorted((c.dir / "research").glob("*.json")) if docs else []:
-        try:
-            foreign += [m["title"] for m in json.loads(path.read_text(encoding="utf-8"))["materials"] if isinstance(m["title"], str)]
-        except (OSError, ValueError, KeyError, TypeError, RecursionError):
-            continue  # испорченный файл разбора статьи не держит: его судит check_research.py
+    for folder, key in (("research", "materials"), ("reach", "posts")):  # разбор и записи замера ниши (docs/NICHE-REACH.md)
+        for path in sorted((c.dir / folder).glob("*.json")) if docs else []:
+            try:
+                foreign += [m["title"] for m in json.loads(path.read_text(encoding="utf-8"))[key] if isinstance(m["title"], str)]
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                continue  # испорченный файл статьи не держит: его судят check_research.py и niche_reach.py
     for doc in docs if foreign else []:
         lines = [x for x in doc.body.splitlines() if x.strip()]
         heads = [doc.meta.get("title", ""), *lines[:1], *(x for x in lines[1:] if x.startswith("#"))]

@@ -1,6 +1,6 @@
 // «Где появиться» (Issue #2063): что делать с сайтами, на которые ссылаются ответы нейросетей. Без React и сети.
 // Чужой сайт программа не читает: по адресу видно только, карта это, площадка для статей или обычная страница.
-import type { AiAsked, AiGap, AiSite } from "../../api/aiInsights";
+import type { AiAsked, AiGap, AiSite, ServicePage, ServicePages } from "../../api/aiInsights";
 import { decodeHost } from "../../domain";
 import { systemTitle } from "../../screens/aiVisibilityModel";
 import { fmtDate } from "../../ui/kit";
@@ -33,9 +33,10 @@ const GROUPS: { kind: Exclude<PlaceKind, "closed">; title: string; what: string 
 export interface PlaceRow { key: string; name: string; answers: number; pages: string[] }
 export interface PlaceGroup { kind: PlaceKind; title: string; what: string; rows: PlaceRow[] }
 
-/** Сайты по делам: одно дело, под ним места. Сайт клиента сюда не входит, о нем говорит строка сверху. */
+/** Сайты по делам: одно дело, под ним места. Сайт клиента сюда не входит, о нем говорит строка сверху; вписанная
+ * в его домены соцсеть остается площадкой: на ней видно и чужое. */
 export function placeGroups(sites: AiSite[]): { groups: PlaceGroup[]; closed: string[] } {
-  const rows = sites.filter((s) => s.owner !== "own").map((s): PlaceRow & { kind: PlaceKind } => {
+  const rows = sites.filter((s) => s.owner !== "own" || known(s.domain)).map((s): PlaceRow & { kind: PlaceKind } => {
     const [, kind, title] = known(s.domain) ?? [], domain = decodeHost(s.domain);
     const row = { key: s.domain, name: title ?? domain, answers: s.answers, pages: s.pages };
     // Площадка раньше конкурента: конкурента могли записать ссылкой на его страницу в картах или соцсети
@@ -76,6 +77,33 @@ export function gapRows(gaps: AiGap[]): GapRow[] {
     rows.set(g.question, row);
   }
   return [...rows.values()];
+}
+
+/** Длинную строку не обрезаем: в обрывке потеряется сумма. */
+const quote = (value: string) => (value.length > 120 ? "" : ` («${value}»)`);
+export interface ServiceRow { name: string; url: string | null; /** Заголовок найденной страницы: по нему видно, что это на самом деле статья. */ title: string | null; what: string }
+/** Услуги, с которыми есть что сделать, и названия тех, где страница и цена на месте. */
+export function serviceRows({ services, prices_on }: ServicePages): { todo: ServiceRow[]; ready: ServiceRow[] } {
+  const what = ({ page, price }: ServicePage) => [
+    !page && "своей страницы не нашли",
+    page?.noindex && "страница закрыта от поиска",
+    price?.sure ? !price.own && `цена есть в другом месте сайта${quote(price.value)}, ${page ? "добавьте ее на эту страницу" : "ее можно взять для новой страницы"}`
+      : prices_on && `цены ${page ? "на странице" : "на сайте"} не увидели${price ? `, есть похожая строка${quote(price.value)}` : ""}`,
+  ].filter(Boolean).join("; ");
+  const rows = services.map((s) => ({ name: s.name, url: s.page?.url ?? null, title: s.page?.title ?? null, what: what(s) }));
+  return { todo: rows.filter((r) => r.what), ready: prices_on ? rows.filter((r) => !r.what) : [] };
+}
+
+/** Просим столько услуг за раз: длинный список клиент откладывает. */
+const ASK_PRICES = 10;
+/** Клиенту: назвать цену «от». Сами цену не придумываем. Просить не о чем: null. */
+export function priceText({ services, prices_on }: ServicePages, site: string): string | null {
+  const names = prices_on ? services.filter((s) => !s.price?.sure).slice(0, ASK_PRICES).map((s) => s.name) : [];
+  return names.length === 0 ? null : `Нужны цены на услуги. Когда у Алисы или в поиске спрашивают «сколько стоит», помогает страница, где цена написана. На сайте ${site} мы не увидели цену ${names.length > 1 ? "этих услуг" : "этой услуги"}. Допишите, пожалуйста, нижнюю границу:
+
+${names.map((n) => `${n}: от ... руб.`).join("\n")}
+
+Точная сумма не нужна. Если назвать цену нельзя, напишите, от чего она зависит. Если услугу больше не оказываете, так и скажите.`;
 }
 
 /** Клиенту: как завести карточку. Сотрудник пересылает как есть. */

@@ -211,6 +211,7 @@ CLIENTS = {("/api/admin/clients", "GET"),
            ("/api/admin/clients/{client_id}/ai-insights/sources", "GET"),
            ("/api/admin/clients/{client_id}/ai-insights/order", "GET"),
            ("/api/admin/clients/{client_id}/ai-insights/compare", "GET"),
+           ("/api/admin/clients/{client_id}/ai-insights/services", "GET"),
            # калитка выпуска по индексации (Issue #609, решение 147), раздел «clients»
            ("/api/admin/clients/{client_id}/index-gate", "GET"),
            ("/api/admin/clients/{client_id}/index-gate", "PUT"),

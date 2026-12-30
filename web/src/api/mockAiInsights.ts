@@ -34,7 +34,19 @@ const VENT = {
   },
 };
 
+const page = (path: string, title: string) => ({ url: `https://ventprom.example${path}`, title, noindex: false });
+const NO_SERVICES = { source: "none", services: [], pages: "none", why: null, prices_on: null };
+const VENT_SERVICES = {
+  source: "brief", pages: "partial", why: "прочитано 40 из 52 адресов карты сайта и ссылок", prices_on: "2026-12-28",
+  services: [
+    { name: "Вентиляция склада", page: page("/ventilyaciya-sklada/", "Вентиляция склада под ключ"), price: { value: "Вентиляция склада: от 180 000 руб.", own: true, sure: true } },
+    { name: "Монтаж вентиляции", page: page("/montazh/", "Монтаж вентиляции"), price: null },
+    { name: "Обслуживание вентиляции", page: null, price: null },
+    { name: "Проектирование вентиляции", page: page("/proekt/", "Проектирование вентиляции"), price: { value: "Проектирование вентиляции: от 25 000 руб.", own: false, sure: true } },
+  ],
+};
+
 export function demoAiPlaces(clientId: string): AiPlaces {
-  const raw = clientId === "c2" ? VENT : NONE;
-  return normalizeAiPlaces(raw.sources, raw.gaps);
+  const [raw, services] = clientId === "c2" ? [VENT, VENT_SERVICES] : [NONE, NO_SERVICES];
+  return normalizeAiPlaces(raw.sources, raw.gaps, services);
 }

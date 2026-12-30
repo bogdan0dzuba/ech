@@ -210,6 +210,18 @@ def test_sources_cap_examples_and_domains_and_skip_unusable_answers(db):
     assert ins.sources(db, cid, today=TODAY, limit=0)["domains"] == []
 
 
+@pytest.mark.parametrize(("url", "place"), [
+    ("https://yandex.com/maps/org/1", "yandex.ru/maps"), ("https://yandex.ru/profile/1", "yandex.ru/maps"),
+    ("https://maps.yandex.ru/1", "yandex.ru/maps"), ("https://yandex.com/q/1", "yandex.ru"),
+    ("https://market.yandex.ru/product/1", "market.yandex.ru"), ("https://yandex.ru/uslugi/1", "uslugi.yandex.ru"),
+    ("https://google.com/maps/place/1", "google.com/maps"), ("https://google.ru/maps/1", "google.com/maps"),
+    ("https://maps.google.com/1", "google.com/maps"), ("https://google.ru/search", "google.com"),
+    ("https://2gis.com/moscow/firm/1", "2gis.ru"), ("https://vk.ru/lotos", "vk.com"),
+    ("https://youtu.be/1", "youtube.com")])
+def test_every_portal_section_and_mirror_has_its_place(url, place):
+    assert ins._place(ins.aa.host_of(url), url) == place
+
+
 def test_portal_sections_are_separate_places_and_mirrors_are_one(db):
     """«Яндекс Карты в N ответах» это счет карт, а не всего yandex.ru; vk.ru и vk.com это одно место."""
     cid, _ = approved_panel(db)
@@ -453,7 +465,7 @@ def test_routes_are_guarded_by_the_admin_section(web, db):
     assert not [p for p in guarded(app) if "/ai-insights/" in p]  # каждый маршрут проверяет админа и раздел
     found = sorted(path for path, _, _ in api_routes(app) if "/ai-insights/" in path)
     prefix = "/api/admin/clients/{client_id}/ai-insights/"
-    assert found == [prefix + n for n in ("compare", "gaps", "order", "sources")]
+    assert found == [prefix + n for n in ("compare", "gaps", "order", "services", "sources")]
 
 
 def test_a_failed_run_does_not_hide_the_previous_measurement(db):

@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { normalizeAiPlaces } from "../../api/aiInsights";
+import { normalizeAiPlaces as normalize } from "../../api/aiInsights";
 import { ApiProvider } from "../../api/context";
 import { ApiRequestError, type Api } from "../../api/types";
 import { ClientPlaces } from "./ClientPlaces";
-import { askedText, CARD_TEXT, letterText, pageName, placeGroups } from "./placesModel";
+import { askedText, CARD_TEXT, letterText, pageName, placeGroups, priceText, serviceRows } from "./placesModel";
 
 // Ответы сервера: app/echo_api/ai_insights.py, sources и gaps
 const run = (system: string, day = "2026-12-30", kind = "search") => ({ system, kind, measured_on: day, status: "done" });
@@ -12,6 +12,11 @@ const site = (domain: string, answers: number, urls: string[], over = {}) => ({ 
 const sources = (domains: unknown[], over = {}) => ({ mode: "live", panel_version: 2, runs: [run("alice"), run("perplexity")], ok_answers: 20, by_class: { own: { domains: 0, answers: 0 } }, total_domains: domains.length, domains, ...over });
 const gap = (question: string, system: string, ...labels: string[]) => ({ question, system, kind: "search", ok_runs: 1, gap_runs: 1, competitors: labels.map((label) => ({ label, runs: 1, via: ["name"] })) });
 const gaps = (items: unknown[] = [], competitors_listed = 2) => ({ items, competitors_listed, ok_answers: 20, gap_answers: items.length });
+// app/echo_api/service_pages.py
+const page = (path: string, noindex = false) => ({ url: `https://shop.ru${path}`, title: "Страница", noindex });
+const service = (name: string, at: unknown = null, price: unknown = null) => ({ name, page: at, price });
+const services = (rows: unknown[] = [], over = {}) => ({ source: "brief", services: rows, pages: "ok", why: null, prices_on: "2026-12-28", ...over });
+const normalizeAiPlaces = (s: unknown, g: unknown, own: unknown = services()) => normalize(s, g, own);
 const sitesOf = (...domains: unknown[]) => normalizeAiPlaces(sources(domains), gaps()).sites;
 
 function show(answer: unknown, props = {}) {
@@ -181,5 +186,92 @@ describe("Где появиться: экран", () => {
     expect(getAiPlaces).toHaveBeenCalledTimes(2);
     fireEvent.click(panel.getByRole("button", { name: "Закрыть" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Где появиться: свои и чужие сайты", () => {
+  it("соцсеть, вписанная в домены клиента, остается площадкой", () => {
+    const { groups } = placeGroups(sitesOf(site("vk.com", 4, ["https://vk.com/shop"], { class: "own" }), site("shop.ru", 3, ["https://shop.ru/"], { class: "own" })));
+    expect(groups.map((g) => [g.kind, g.rows.map((r) => r.name)])).toEqual([["publish", ["ВКонтакте"]]]);
+  });
+
+  it("конкурент, записанный одним доменом, не назван дважды", () => {
+    const { groups } = placeGroups(sitesOf(site("lotos.ru", 1, [], { class: "competitor", competitor: "lotos.ru" }), site("pion.ru", 1, [], { class: "competitor", competitor: "Пион" })));
+    expect(groups[0].rows.map((r) => r.name)).toEqual(["lotos.ru", "Пион, pion.ru"]);
+  });
+});
+
+describe("Страницы услуг: чего не хватает на сайте клиента", () => {
+  const own = (rows: unknown[], over = {}) => normalizeAiPlaces(sources([], { runs: [], ok_answers: 0 }), gaps(), services(rows, over));
+  const price = (value: string, here: boolean, sure = true) => ({ value, own: here, sure });
+  const mixed = [
+    service("Диваны", page("/divany"), price("Диван: от 30 000 руб.", true)),
+    service("Кровати", page("/krovati")),
+    service("Матрасы"),
+    service("Пуфы", page("/pufy", true), price("Пуф: от 4 000 руб.", false)),
+    service("Стулья", page("/stulya"), price("Доставка: 500 руб.", true, false)),
+    service("Кресла", null, price("Кресло: от 9 000 руб.", false)),
+  ];
+
+  it("у каждой услуги свое дело, готовая услуга в список дел не входит", () => {
+    const { todo, ready } = serviceRows(own(mixed).services!);
+    expect(todo.map((r) => [r.name, r.what])).toEqual([
+      ["Кровати", "цены на странице не увидели"],
+      ["Матрасы", "своей страницы не нашли; цены на сайте не увидели"],
+      ["Пуфы", "страница закрыта от поиска; цена есть в другом месте сайта («Пуф: от 4 000 руб.»), добавьте ее на эту страницу"],
+      ["Стулья", "цены на странице не увидели, есть похожая строка («Доставка: 500 руб.»)"],
+      ["Кресла", "своей страницы не нашли; цена есть в другом месте сайта («Кресло: от 9 000 руб.»), ее можно взять для новой страницы"],
+    ]);
+    expect(ready.map((r) => [r.name, r.title])).toEqual([["Диваны", "Страница"]]);
+  });
+
+  it("длинную строку с ценой не показываем обрезанной", () => {
+    const [row] = serviceRows(own([service("Пуфы", page("/pufy"), price("от 4 000 руб. ".repeat(20), false))]).services!).todo;
+    expect(row.what).toBe("цена есть в другом месте сайта, добавьте ее на эту страницу");
+  });
+
+  it("цену просим только там, где ее нет нигде", async () => {
+    const write = clipboard();
+    const { panel } = show(own(mixed));
+    fireEvent.click(await panel.findByRole("button", { name: "Скопировать просьбу о ценах" }));
+    const text = String(write.mock.calls[0][0]);
+    expect(text).toContain("На сайте shop.ru мы не увидели цену этих услуг.");
+    expect(text).toContain("Кровати: от ... руб.\nМатрасы: от ... руб.\nСтулья: от ... руб.\n");
+    expect(text).not.toMatch(/Диваны|Пуфы|Кресла/);
+    expect(panel.getByRole("link", { name: "Кровати" }).getAttribute("href")).toBe("https://shop.ru/krovati");
+    expect(panel.getByRole("link", { name: "Диваны" }).getAttribute("href")).toBe("https://shop.ru/divany");
+    expect(panel.getAllByText("«Страница»").length).toBeGreaterThan(1);
+    expect(panel.getByText(/Цены на сайте читали 28\.12\.2026/)).toBeTruthy();
+  });
+
+  it("в одной просьбе не больше десяти услуг", () => {
+    const many = Array.from({ length: 12 }, (_, i) => service(`Услуга ${i + 1}`));
+    expect(priceText(own(many).services!, "shop.ru")?.match(/от \.\.\. руб\./g)).toHaveLength(10);
+    expect(priceText(own(many.slice(0, 1)).services!, "shop.ru")).toContain("цену этой услуги");
+  });
+
+  it.each([
+    ["услуг не знаем", { source: "none" }, /Списка услуг нет ни в анкете, ни на сайте/],
+    ["страниц не читали", { pages: "none" }, /Страницы сайта еще не прочитаны/],
+  ])("%s: так и сказано, без «не нашли» и без просьбы", async (_, over, words) => {
+    const { panel } = show(own([service("Матрасы")], over));
+    expect(await panel.findByText(words)).toBeTruthy();
+    expect(panel.queryByText(/не нашли;|не увидели/)).toBeNull();
+    expect(panel.queryByRole("button", { name: "Скопировать просьбу о ценах" })).toBeNull();
+  });
+
+  it("услуги не прочитались: остальной экран на месте", async () => {
+    const { panel } = show(normalizeAiPlaces(sources([]), gaps(), null));
+    expect(await panel.findByText(/20 полных ответов/)).toBeTruthy();
+    expect(panel.getByText(/Не удалось прочитать/)).toBeTruthy();
+  });
+
+  it("цен не читали: о них молчим, а о странице говорим", async () => {
+    const { panel } = show(own([service("Матрасы"), service("Диваны", page("/divany"))], { prices_on: null, pages: "partial", why: "прочитано 5 из 90 адресов" , source: "site" }));
+    expect(await panel.findByText("своей страницы не нашли.")).toBeTruthy();
+    expect(panel.getByText(/Цены на сайте прочитать не удалось или их еще не читали/)).toBeTruthy();
+    expect(panel.getByText(/они взяты с сайта\. Список страниц неполный: прочитано 5 из 90 адресов\./)).toBeTruthy();
+    expect(panel.queryByText(/Страница с ценой есть|Диваны/)).toBeNull();
+    expect(panel.queryByRole("button", { name: "Скопировать просьбу о ценах" })).toBeNull();
   });
 });

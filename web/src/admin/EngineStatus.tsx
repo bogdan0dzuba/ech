@@ -70,7 +70,7 @@ function todos(s: EngineState): Todo[] {
     a.awaiting_needs_human > 0 && { text: "Выход не подтверждается", n: a.awaiting_needs_human, to: decisions },
     a.revision_requested > 0 && { text: "Клиент просит доработать статью", n: a.revision_requested, to: decisions },
     a.rejected > 0 && { text: "Клиент отклонил статью", n: a.rejected, to: decisions },
-    p.restore_check > 0 && { text: "Публикации ждут сверки после восстановления базы", n: p.restore_check },
+    p.restore_check > 0 && { text: "Публикации ждут сверки с площадкой", n: p.restore_check },
     p.alerts_overdue > 0 && { text: "Оповещения о публикациях не доставлены больше часа", n: p.alerts_overdue },
     ...(Object.keys(PROVIDERS) as (keyof typeof PROVIDERS)[]).map((code) => {
       const n = s.connections[code].needs_action;

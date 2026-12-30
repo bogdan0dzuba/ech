@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { PublisherGuard } from "../api/types";
@@ -11,6 +11,8 @@ import { ActionError } from "./Totp";
 function Guide({ children }: { children: string }) {
   return <a href={GUIDE_URL} target="_blank" rel="noopener noreferrer">{children}</a>;
 }
+
+const other = (a: PublisherGuard, b: PublisherGuard) => a.hold_since !== b.hold_since || a.hold_reason !== b.hold_reason;
 
 /**
  * «Отправка остановлена» (Issue #2126): запрет публикатора после простоя или восстановления базы и его снятие.
@@ -28,15 +30,19 @@ export default function SendingHold({ version, onReleased }: { version: number; 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const shown = useRef<PublisherGuard | null>(null);
+  // номер последнего обращения: ответ чтения, начатого раньше, экран не меняет
+  const last = useRef(0);
+
   /** Другой запрет, чем был на экране: прежние отметки относились не к нему. */
-  const show = useCallback((next: PublisherGuard, was: PublisherGuard | null) => {
+  const show = useCallback((next: PublisherGuard) => {
+    const was = shown.current;
+    shown.current = next;
     setGuard(next);
-    const changed = was !== null && (next.hold_since !== was.hold_since || next.hold_reason !== was.hold_reason);
-    if (changed) {
+    if (was !== null && other(next, was)) {
       setConfirmed(false);
       setWithoutExt(false);
     }
-    return changed;
   }, []);
 
   const gone = useCallback((text: string) => {
@@ -46,22 +52,23 @@ export default function SendingHold({ version, onReleased }: { version: number; 
     onReleased();
   }, [onReleased]);
 
-  const read = useCallback(async (was: PublisherGuard | null) => {
+  const read = useCallback(async () => {
+    const turn = ++last.current;
     setReading(true);
     setFailed(null);
     try {
       const next = await api.getPublisherGuard();
-      if (!alive.current) return;
-      show(next, was);
+      if (!alive.current || turn !== last.current) return;
+      const was = shown.current;
+      show(next);
       if (was?.held && !next.held) gone("Запрет уже снят");
     } catch (e) {
-      if (alive.current) setFailed(holdErrorText(e));
+      if (alive.current && turn === last.current) setFailed(holdErrorText(e));
     } finally {
-      if (alive.current) setReading(false);
+      if (alive.current && turn === last.current) setReading(false);
     }
   }, [api, alive, show, gone]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- перечитываем по кнопке страницы, а не при каждом ответе
-  useEffect(() => void read(guard), [read, version]);
+  useEffect(() => void read(), [read, version]);
 
   async function release(ev: FormEvent) {
     ev.preventDefault();
@@ -70,25 +77,32 @@ export default function SendingHold({ version, onReleased }: { version: number; 
     setError(wrong);
     if (wrong) return;
     setSaving(true);
+    setReading(false);
+    last.current += 1;
     try {
-      // отметка человека относится к тому запрету, который он видел
+      // отметка человека относится к тому запрету, который был на экране при нажатии (guard), а не к показанному потом
       const now = await api.getPublisherGuard();
       if (!alive.current) return;
-      if (now.held && show(now, guard)) return setError(CHANGED);
+      if (now.held && other(now, guard)) {
+        show(now);
+        return setError(CHANGED);
+      }
       const next = now.held ? await api.releasePublisherGuard({ note: note.trim(), confirmed, without_ext: withoutExt }) : now;
       if (!alive.current) return;
-      show(next, guard);
+      last.current += 1; // чтение, начатое до снятия («Обновить»), прежний запрет не вернет
+      setReading(false);
+      show(next);
       gone(now.held ? "Запрет снят, отправка продолжится" : "Запрет уже снят");
     } catch (e) {
       if (!alive.current) return;
       setError(holdErrorText(e));
-      void read(guard);
+      void read();
     } finally {
       if (alive.current) setSaving(false);
     }
   }
 
-  if (failed && !guard?.held) return <Banner kind="crit">Не удалось узнать, стоит ли отправка: {failed} <button type="button" className="btn sm" disabled={reading} onClick={() => void read(guard)}>Повторить</button></Banner>;
+  if (failed && !guard?.held) return <Banner kind="crit">Не удалось узнать, стоит ли отправка: {failed} <button type="button" className="btn sm" disabled={reading} onClick={() => void read()}>Повторить</button></Banner>;
   if (!guard?.held) return null;
 
   const skipExt = guard.missing_imports.includes("ext") && guard.imports.ext === null;
@@ -107,7 +121,7 @@ export default function SendingHold({ version, onReleased }: { version: number; 
           <dl className="kv">
             <dt>Остановлена</dt><dd>{fmtDateTime(guard.hold_since)}</dd>
             <dt>Посты под вопросом</dt><dd>вышедшие с {fmtDateTime(guard.window_from)}: сервер мог о них забыть</dd>
-            <dt>Ждут сверки</dt><dd>{guard.restore_check}; снятие запрета их не выпускает</dd>
+            <dt>Ждут сверки</dt><dd>{guard.restore_check}; выйдут только после сверки с площадкой</dd>
             {guard.unknown_needs_human > 0 && <><dt>Ждут решения</dt><dd><Link to="/admin/clients#decisions">{guard.unknown_needs_human}</Link></dd></>}
           </dl>
           <h3>1. Проверьте</h3>
@@ -122,7 +136,8 @@ export default function SendingHold({ version, onReleased }: { version: number; 
                 <li key={x}>
                   {how.name}: {guard.missing_imports.includes(x)
                     ? <><b>нужно повторить</b>, <a href={how.url} target="_blank" rel="noopener noreferrer">{how.link}</a> на GitHub, {how.how}</>
-                    : <>загружены {fmtDateTime(guard.imports[x])}</>}
+                    : <>загружены {fmtDateTime(guard.imports[x]?.started_at)}</>}
+                  {(guard.imports[x]?.missing ?? 0) > 0 && <><br /><b>Нет в базе клиентов: {guard.imports[x]?.missing}.</b> После восстановления заведите их заново и повторите загрузку, иначе их статьи не сверятся.</>}
                 </li>
               );
             })}
@@ -134,7 +149,7 @@ export default function SendingHold({ version, onReleased }: { version: number; 
               <span>Доставка статей клиентов на этом сервере не настроена, загружать нечего</span>
             </label>
           )}
-          <div className="row"><button type="button" className="btn sm" disabled={busy} onClick={() => void read(guard)}>{reading ? "Проверяем…" : "Проверить снова"}</button></div>
+          <div className="row"><button type="button" className="btn sm" disabled={busy} onClick={() => { setError(null); void read(); }}>{reading ? "Проверяем…" : "Проверить снова"}</button></div>
           <h3>3. Снимите запрет</h3>
           <form className="stack" onSubmit={(e) => void release(e)} noValidate>
             <div className="field">

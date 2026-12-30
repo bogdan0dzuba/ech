@@ -253,7 +253,7 @@ def publication_alert(client_id, site: str, article_slug: str, channel: str, wha
 
 
 HOLD_REASONS = {  # restore_guard.REASONS словами; те же причины экран называет сам (web/src/admin/holdModel.ts)
-    "run_gap": "публикатор не запускался больше часа (простой или откат сервера)",
+    "run_gap": "публикатор не запускался больше часа или сбились часы сервера (простой или откат)",
     "db_identity_changed": "базу восстановили из копии или перенесли",
     "guard_missing": "в базе нет записи о публикаторе",
     "manual": "включил сотрудник",

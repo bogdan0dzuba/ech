@@ -4909,8 +4909,8 @@ export interface PublisherGuard {
   hold_reason: string;
   /** С этого времени пост мог выйти без следа в базе. */
   window_from: string | null;
-  /** Начало последнего полного импорта статей по источнику; null: импорта в базе нет. */
-  imports: Record<ImportSource, string | null>;
+  /** Последний полный импорт статей по источнику; null: импорта в базе нет. missing: каталогов клиентов, которых нет в базе. */
+  imports: Record<ImportSource, { started_at: string; missing: number } | null>;
   /** Без этих импортов сервер запрет не снимет. */
   missing_imports: ImportSource[];
   /** Публикаций ждут сверки с площадкой. */

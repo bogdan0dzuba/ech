@@ -2100,7 +2100,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   // ?mock_hold=run_gap (или другая причина): отправка стоит; &mock_hold_imports=no: импорта еще не было
   const holdReason = params.get("mock_hold");
   const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
-  const imported = holdReason && params.get("mock_hold_imports") !== "no" ? ago(0.2) : null;
+  const imported = holdReason && params.get("mock_hold_imports") !== "no" ? { started_at: ago(0.2), missing: 0 } : null;
   let demoGuard: PublisherGuard = {
     held: holdReason !== null, hold_since: holdReason ? ago(1) : null, hold_reason: holdReason ?? "", window_from: holdReason ? ago(9) : null,
     imports: { release: imported, ext: imported }, missing_imports: holdReason && !imported ? ["release", "ext"] : [],

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ afterEach(cleanup);
 const T = "2026-12-30T01:00:00+00:00";
 const held: PublisherGuard = {
   held: true, hold_since: T, hold_reason: "run_gap", window_from: "2026-12-29T17:00:00+00:00",
-  imports: { release: T, ext: T }, missing_imports: [], restore_check: 3, unknown_needs_human: 0,
+  imports: { release: { started_at: T, missing: 0 }, ext: { started_at: T, missing: 0 } }, missing_imports: [], restore_check: 3, unknown_needs_human: 0,
 };
 const free: PublisherGuard = { ...held, held: false, hold_since: null, hold_reason: "" };
 const NOTE = "сервер перезагружали, копию не восстанавливали";
@@ -73,7 +73,7 @@ describe("«Отправка остановлена» (Issue #2126)", () => {
   });
 
   it("доставка статей клиентов не настроена: только явной отметкой", async () => {
-    const none: PublisherGuard = { ...held, imports: { release: T, ext: null }, missing_imports: ["ext"] };
+    const none: PublisherGuard = { ...held, imports: { ...held.imports, ext: null }, missing_imports: ["ext"] };
     const { release } = draw(vi.fn().mockResolvedValue(none));
     expect((await button()).disabled).toBe(true);
     await userEvent.click(screen.getByLabelText(/не настроена/));
@@ -91,6 +91,65 @@ describe("«Отправка остановлена» (Issue #2126)", () => {
     expect(await screen.findByText(CHANGED)).toBeTruthy();
     expect(release).not.toHaveBeenCalled();
     expect((screen.getByLabelText(CONFIRM_RESTORED) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("два чтения подряд: отметка, поставленная после первого ответа, ко второму запрету не относится", async () => {
+    const restored: PublisherGuard = { ...held, hold_reason: "manual", hold_since: "2026-12-30T01:30:00+00:00" };
+    const answers: ((g: PublisherGuard) => void)[] = [];
+    const { refresh } = draw(vi.fn(() => new Promise<PublisherGuard>((ok) => { answers.push(ok); })));
+    refresh();
+    await waitFor(() => expect(answers.length).toBe(2));
+    await act(async () => answers[0]!(held));
+    expect(screen.queryByRole("region")).toBeNull();
+    await act(async () => answers[1]!(restored));
+    expect((await screen.findByLabelText(CONFIRM_RESTORED) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("новый запрет показало «Обновить» уже после нажатия: прежняя отметка на него не переходит", async () => {
+    const restored: PublisherGuard = { ...held, hold_reason: "manual", hold_since: "2026-12-30T01:30:00+00:00" };
+    let slow: (g: PublisherGuard) => void = () => {};
+    const get = vi.fn().mockResolvedValueOnce(held).mockImplementationOnce(() => new Promise((ok) => { slow = ok; })).mockResolvedValue(restored);
+    const { release, refresh } = draw(get);
+    await button();
+    await fill();
+    await userEvent.click(await button());
+    refresh();
+    await screen.findByLabelText(CONFIRM_RESTORED);
+    await act(async () => slow(restored));
+    expect(release).not.toHaveBeenCalled();
+    expect(screen.getByText(CHANGED)).toBeTruthy();
+  });
+
+  it("чтение, начатое до снятия, прежний запрет не возвращает", async () => {
+    let late: (g: PublisherGuard) => void = () => {};
+    let done: (g: PublisherGuard) => void = () => {};
+    const get = vi.fn().mockResolvedValueOnce(held).mockResolvedValueOnce(held)
+      .mockImplementationOnce(() => new Promise((ok) => { late = ok; }));
+    const { release, refresh } = draw(get, vi.fn(() => new Promise((ok) => { done = ok; })) as never);
+    await button();
+    await fill();
+    await userEvent.click(await button());
+    await waitFor(() => expect(release).toHaveBeenCalled());
+    refresh();
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    await act(async () => done(free));
+    await act(async () => late(held));
+    expect(screen.queryByRole("region")).toBeNull();
+  });
+
+  it("клиентов из статей нет в базе: сказано до снятия", async () => {
+    draw(vi.fn().mockResolvedValue({ ...held, imports: { ...held.imports, ext: { started_at: T, missing: 2 } } }));
+    expect(await screen.findByText("Нет в базе клиентов: 2.")).toBeTruthy();
+  });
+
+  it("«Проверить снова» убирает прежний отказ", async () => {
+    draw(vi.fn().mockResolvedValue(held), vi.fn().mockRejectedValue(new ApiRequestError("bad_request", 400, { detail: "import_needed" })));
+    await button();
+    await fill();
+    await userEvent.click(await button());
+    await screen.findByText(/Сначала повторите загрузку статей/);
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить снова" }));
+    await waitFor(() => expect(screen.queryByText(/Сначала повторите загрузку статей/)).toBeNull());
   });
 
   it("другой сотрудник уже снял: второго запроса нет", async () => {
@@ -151,13 +210,14 @@ describe("«Отправка остановлена» (Issue #2126)", () => {
 describe("разбор ответа и слова", () => {
   it("ответ сервера", () => {
     expect(normalizePublisherGuard({
-      held: true, hold_since: T, hold_reason: "run_gap", window_from: null, imports: { release: { started_at: T, sha: "a" }, ext: null },
+      held: true, hold_since: T, hold_reason: "run_gap", window_from: null, imports: { release: { started_at: T, sha: "a", missing: 2 }, ext: null },
       missing_imports: ["ext", "новый"], restore_check: { pending: 2, failed: 1 }, unknown_needs_human: 4,
     })).toEqual({
-      held: true, hold_since: T, hold_reason: "run_gap", window_from: null, imports: { release: T, ext: null },
+      held: true, hold_since: T, hold_reason: "run_gap", window_from: null, imports: { release: { started_at: T, missing: 2 }, ext: null },
       missing_imports: ["ext"], restore_check: 3, unknown_needs_human: 4,
     });
     expect(() => normalizePublisherGuard({})).toThrow("bad_response");
+    expect(() => normalizePublisherGuard({ held: true, imports: {}, restore_check: {}, missing_imports: null })).toThrow("bad_response");
     expect(() => normalizePublisherGuard({ held: true })).toThrow("bad_response");
   });
 

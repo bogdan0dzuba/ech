@@ -568,30 +568,6 @@
   "importance": "major"
  },
  {
-  "id": "google-2026-04-back-button",
-  "platform": "google",
-  "title": "Google запретил мешать возврату кнопкой «Назад»",
-  "from": "2026-04-13",
-  "to": "2026-04-13",
-  "importance": "major"
- },
- {
-  "id": "google-2026-05-faq-result",
-  "platform": "google",
-  "title": "Google перестал показывать вопросы и ответы под ссылкой сайта",
-  "from": "2026-05-07",
-  "to": "2026-05-07",
-  "importance": "minor"
- },
- {
-  "id": "google-2026-05-spam-ai-answers",
-  "platform": "google",
-  "title": "Правила Google против спама действуют и для ответов нейросети",
-  "from": "2026-05-15",
-  "to": "2026-05-15",
-  "importance": "major"
- },
- {
   "id": "google-2026-05-core",
   "platform": "google",
   "title": "Майское ключевое обновление Google",
@@ -616,14 +592,6 @@
   "importance": "minor"
  },
  {
-  "id": "google-2026-07-review-reward",
-  "platform": "google",
-  "title": "Google запретил выдуманные отзывы и скрытое вознаграждение за отзыв",
-  "from": "2026-07-24",
-  "to": "2026-07-24",
-  "importance": "minor"
- },
- {
   "id": "google-2026-08-spam",
   "platform": "google",
   "title": "Августовское антиспам-обновление Google",
@@ -638,14 +606,6 @@
   "from": "2026-08-24",
   "to": "2026-08-24",
   "importance": "minor"
- },
- {
-  "id": "google-2026-08-site-reputation",
-  "platform": "google",
-  "title": "Google уточнил, когда чужие тексты на сайте компании это нарушение",
-  "from": "2026-08-28",
-  "to": "2026-08-28",
-  "importance": "major"
  },
  {
   "id": "yandex-2026-09-alice-model",
@@ -709,14 +669,6 @@
   "title": "Google описал идентификацию поискового трафика",
   "from": "2026-11-12",
   "to": "2026-11-12",
-  "importance": "minor"
- },
- {
-  "id": "google-2026-11-16-search-api",
-  "platform": "google",
-  "title": "Google добавил в API Search Console признак запросов по названию бренда",
-  "from": "2026-11-16",
-  "to": "2026-11-16",
   "importance": "minor"
  },
  {

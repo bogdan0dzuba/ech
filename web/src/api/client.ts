@@ -2335,10 +2335,13 @@ export function normalizePublisherGuard(raw: unknown): PublisherGuard {
   const r = asObj(raw);
   if (typeof r.held !== "boolean" || !Array.isArray(r.missing_imports)) throw new ApiRequestError("bad_response", 502);
   const marks = asObj(r.imports);
-  const started = (source: ImportSource) => (isRec(marks[source]) ? strOrNull((marks[source] as Record<string, unknown>).started_at) : null);
+  const mark = (source: ImportSource) => {
+    const m = marks[source];
+    return isRec(m) ? { started_at: str(m.started_at), missing: finiteOrNull(m.missing) ?? 0 } : null;
+  };
   return {
     held: r.held, hold_since: strOrNull(r.hold_since), hold_reason: str(r.hold_reason), window_from: strOrNull(r.window_from),
-    imports: { release: started("release"), ext: started("ext") },
+    imports: { release: mark("release"), ext: mark("ext") },
     missing_imports: (["release", "ext"] as const).filter((x) => (r.missing_imports as unknown[]).includes(x)),
     restore_check: Object.values(asObj(r.restore_check)).reduce<number>((sum, n) => sum + (finiteOrNull(n) ?? 0), 0),
     unknown_needs_human: finiteOrNull(r.unknown_needs_human) ?? 0,

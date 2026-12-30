@@ -4,14 +4,15 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 from test_crosspost import World, article, log
-from test_page_call import World as PageWorld
 from test_page_call import ZEN, accept, rule
+from test_page_call import World as PageWorld
 from test_publisher import T0, pub, variant
 from test_publishing_blog import blog_client, new_article, run
 
 from echo_api import blog, dzen_setup, service_topics
-from echo_api.models import Article, Site, StrategyTopicSet
-from echo_api.publishing import crosspost, page_call
+from echo_api.articles_routes import _to_dzen
+from echo_api.models import Article, Client, Site, StrategyTopicSet
+from echo_api.publishing import channel_marks, crosspost, page_call
 
 SERVICE = {"query": "как выбрать", "intent": "покупка", "service": "Кухни на заказ"}
 PLAIN = {"query": "как выбрать", "intent": "выбор"}
@@ -83,6 +84,7 @@ def test_post_written_by_the_author_still_goes(db):
     topics(db, w.cid, SERVICE)
     aid = article(db, w.cid, variants=[variant("tg", "Пост автора {{article_url}}")])
     assert [a["state"] for a in crosspost.for_article(db, db.get(Article, aid), T0)] == ["planned"]
+    assert [m["channel"] for m in channel_marks.of(db, w.cid, [aid], set(), T0)[aid]] == ["site", "tg"]
     w.run(times=3)
     assert w.tg_platform.calls == 1 and w.tg_row(aid).status == "published"
 
@@ -109,16 +111,11 @@ def test_blog_export_tells_the_site(db):
 
 
 def test_plan_and_card_do_not_promise_dzen(db, monkeypatch):
-    from echo_api.models import Client
-    from echo_api.publishing import channel_marks
-
     w = World(db)
     w.allow()
     monkeypatch.setattr(dzen_setup, "takes", lambda *a: (True, False))
     aid = article(db, w.cid)
     art, client = db.get(Article, aid), db.get(Client, w.cid)
-    from echo_api.articles_routes import _to_dzen
-
     def seen():
         return ([(m["channel"], m["to_dzen"]) for m in channel_marks.of(db, w.cid, [aid], set(), T0)[aid]],
                 _to_dzen(db, client, art, None))

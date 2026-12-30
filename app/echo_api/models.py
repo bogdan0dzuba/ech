@@ -1904,6 +1904,36 @@ class WmQuery(Base):
     attempted_at: Mapped[datetime] = _ts(default=now)  # последняя попытка сбора (удачная или нет)
 
 
+class SearchSplit(Base):
+    """Сколько показов и переходов из поиска пришло по названию компании, а сколько по остальным запросам (Issue #2055,
+    миграция 0196): строка на клиента, систему и период. span: last28 (последнее окно 28 дней, заменяется каждым сбором)
+    или календарный месяц ГГГГ-ММ (для месячного отчета; собранный месяц не меняется). Только четыре числа: текстов
+    запросов здесь нет. Google делит запросы сам, Яндекс считает echo_api.search_split по названию клиента и домену.
+    status no_data: система ответила, но разделить нечего (причина в reason), это не ноль; число None: неизвестно.
+    Стирается при отключении своей системы, при слиянии аккаунтов (DROP) и с клиентом (каскад)."""
+
+    __tablename__ = "search_split"
+    __table_args__ = (
+        CheckConstraint("system IN ('yandex', 'google')", name="ck_search_split_system"),
+        CheckConstraint("status IN ('ok', 'no_data')", name="ck_search_split_status"),
+        CheckConstraint("status = 'ok' OR reason IS NOT NULL", name="ck_search_split_reason"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    system: Mapped[str] = mapped_column(String(8), primary_key=True)
+    span: Mapped[str] = mapped_column(String(8), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))  # сайт Вебмастера или Search Console: сменился, числа не его
+    status: Mapped[str] = mapped_column(String(8))
+    reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    brand_shows: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    brand_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    other_shows: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    other_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    rule: Mapped[str | None] = mapped_column(String(16), nullable=True)  # отпечаток правила Яндекса (Brand.mark)
+    period_from: Mapped[date] = mapped_column(Date)
+    period_to: Mapped[date] = mapped_column(Date)
+    fetched_at: Mapped[datetime] = _ts(default=now)
+
+
 class WmSnapshot(Base):
     """Подробности Яндекс Вебмастера сайта клиента (Issue #973, этап 2, пакет П5 направления OpenSEO): последний снимок
     по виду, строка на (client_id, kind). kind: diagnostics (коды проблем сайта с важностью, состоянием и датой),
@@ -3181,7 +3211,7 @@ class YandexQaDay(Base):
     прочитан целиком (все страницы выдачи по адресам, уникальных адресов столько же, сколько count), сколько дней было
     дню в этом чтении (read_age = дата чтения UTC минус день) и суммы показов и кликов всего сайта за день (по ним
     видно, пересматривает ли Яндекс прошлые дни; адресов здесь нет). День засчитывается в отрезок статьи, только если
-    read_age не меньше порога окончательности (article_results.FINAL_DAYS). Пишет только сборщик Вебмастера."""
+    read_age не меньше порога окончательности (article_results.final_days). Пишет только сборщик Вебмастера."""
 
     __tablename__ = "yandex_qa_day"
     __table_args__ = (
@@ -3197,6 +3227,26 @@ class YandexQaDay(Base):
     # суммы сайта; NULL: день отмечен чтением с неверной чужой строкой, суммы неполные и для пересмотра не годятся
     impressions: Mapped[int | None] = mapped_column(BigInteger)
     clicks: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class YandexQaRun(Base):
+    """Что чтение мониторинга запросов показало о пересмотре прошлых дней (Issue #2069, миграция 0194): строка на
+    клиента и день чтения (UTC). checked_days: дней с показами, сравненных со вчерашним чтением; revised_days: у
+    скольких дней суммы сайта изменились; revised_age: возраст самого старого из них. Показов, кликов и адресов здесь
+    нет. По строкам всех клиентов сервер ставит порог окончательности дня (article_results.measured_final)."""
+
+    __tablename__ = "yandex_qa_run"
+    __table_args__ = (
+        CheckConstraint("checked_days >= 0 AND revised_days >= 0", name="ck_yandex_qa_run_days"),
+        CheckConstraint("revised_age >= 0 AND revised_age < 60", name="ck_yandex_qa_run_age"),
+        CheckConstraint("(revised_days = 0) = (revised_age IS NULL)", name="ck_yandex_qa_run_revised"),
+        Index("ix_yandex_qa_run_read_day", "read_day"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    read_day: Mapped[date] = mapped_column(Date, primary_key=True)
+    checked_days: Mapped[int] = mapped_column(SmallInteger)
+    revised_days: Mapped[int] = mapped_column(SmallInteger)
+    revised_age: Mapped[int | None] = mapped_column(SmallInteger)
 
 
 class ArticleSearchDay(Base):

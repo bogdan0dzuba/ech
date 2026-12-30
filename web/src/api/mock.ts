@@ -37,7 +37,7 @@ import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoWebmasterDetails } from "./mockWebmasterDetails";
 import { demoPostResults } from "./mockPostResults";
 import { demoArticlesAi, demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
-import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
+import { demoMonthlyReport, demoMonthlyReports, demoSearchSplit } from "./mockMonthly";
 import { demoHomeResults } from "./mockHome";
 import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -348,7 +348,7 @@ let setupDemo: SetupDemo = { status: "off", actions: [], checks: 0, journal: [] 
 const SETUP_VERSION = "demo.1";
 const SETUP_TEXT: Record<string, string> = {
   counter_create: "Создать счетчик Метрики в подключенном аккаунте Яндекса, если подходящего нет. Вебвизор будет выключен.",
-  webmaster_add: "Добавить сайт в Вебмастер подключенного аккаунта Яндекса, подтвердить права на него и отправлять туда карту сайта.",
+  webmaster_add: "Добавить сайт в Вебмастер подключенного аккаунта Яндекса, подтвердить права на него, отправлять туда карту сайта и просить Яндекс зайти на новые и исправленные страницы.",
   install_wordpress: "Передать номер счетчика и код подтверждения плагину Echo AI на вашем WordPress.",
 };
 const setupOp = (action: string, status: SiteSetupOp["status"], resource: string | null = null): SiteSetupOp => ({
@@ -3385,6 +3385,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       return { period, from: "", to: "", status: "no_data", reason: "not_collected_yet", items: [] };
     },
+    async getSearchSplit() {
+      need();
+      await delay(120);
+      return demoSearchSplit({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google });
+    },
     async listMonthlyReports() {
       need();
       await delay(120);
@@ -4556,6 +4561,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(150);
       return buildPublishedResults();
+    },
+    async getArticleWorks() {
+      need();
+      await delay(120);
+      if (state.scenario === "fresh" || state.scenario === "empty") return { status: "no_data", articles: 0, need: 20, more: [], less: [] };
+      return { status: "ok", articles: 64, need: 20, more: ["статьи с ценами"], less: ["статьи на общие темы"] };
     },
     async getArticleCard(id: string): Promise<ArticleCard> {
       need();

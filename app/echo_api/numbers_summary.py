@@ -24,6 +24,8 @@
 - строка `publish`: подключение автоматической публикации так, как его видит клиент (движок сайта, ответ «где выходят
   статьи», состояние, вид канала, причина, доступ к репозиторию, подтвержден ли формат статьи); только короткие коды,
   адресов нет;
+- строка `search split` (Issue #2055): собраны ли переходы по названию компании, по системам и периодам: `ok` или
+  код причины (`few_data`, `no_name`, `no_title`, `empty`), `-` еще не собирали; без значений;
 - строки `fresh <источник>` (решение 937): оперативные числа последних 7 дней: статус, причина, дней с числами из 7,
   есть ли числа сегодня (yes/no), когда обновлено; без значений;
 - строка `channels` (Issue #1131): каналы анонсов `tg` и `vk` как `подключение/анонсы` (`active/on`: разрешение на
@@ -89,6 +91,8 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
 from echo_api import (
+    article_results,
+    article_review,
     brief,
     client_analysis,
     company_profile_service,
@@ -99,6 +103,7 @@ from echo_api import (
     repo_access,
     search_problems,
     service_hold,
+    webmaster_recrawl,
     work_access,
 )
 from echo_api import client_progress as progress
@@ -136,6 +141,7 @@ from echo_api.models import (
     PageWatchDay,
     PageWatchPage,
     SearchProblem,
+    SearchSplit,
     Site,
     SiteBaselineItem,
     SiteMetric,
@@ -284,15 +290,19 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     блог на поддомене (раздел статей в корне другого имени) эти признаки не различают. Страницы по дням (Issue #760):
     pagedays= сколько дней подряд собрано, считая от последнего; pagedaysum= ok (визиты дней за окно 28 дней равны
     снимку), near (разница до 2 процентов: поздние поправки Метрики старше недели входят только в снимок), differ,
-    nocmp (дни окна собраны не все)."""
+    nocmp (дни окна собраны не все). pagefound= сколько страниц люди находят в поиске в окне для выводов
+    (решение 2160, визитов не меньше article_review.FOUND_VISITS): 0, 1-9, 10-99, 100+; - окна нет."""
     out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-", "pagenp": "-", "pageoth": "-",
            "pageseg": "-", "pageblogby": "-", "pagerows": "-", "pvrows": "-", "pvblog": "-", "pvseg": "-",
-           "pagedays": "-", "pagedaysum": "-"}
+           "pagedays": "-", "pagedaysum": "-", "pagefound": "-"}
     subject = sh.subject_of("goals", site) if site is not None else None
     win = db.get(SitePageWindow, (client_id, "28"))
     if win is None or subject is None or win.subject != subject:
         return out
     stored = spd.collected(db, client_id, subject)
+    window = sp.closed(db, client_id, subject, now().date())
+    if window is not None:
+        out["pagefound"] = _rows(sum(n >= article_review.FOUND_VISITS for _key, n in window["rows"]))
     out["pagedays"] = str((stored[1] - stored[0]).days + 1) if stored else "0"
     if win.status == "error":
         code, _, detail = (win.error or "error").partition(":")
@@ -310,12 +320,12 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     same = (row is not None and row.period_from is not None and row.period_to is not None
             and row.period_from.astimezone(sh.MSK).date() == win.first_day
             and row.period_to.astimezone(sh.MSK).date() == win.last_day)
-    window = spd.snapshot(db, client_id, subject, win.first_day, win.last_day, None) if win.first_day and win.last_day \
-        else None
-    if window is None or total is None:
+    by_days = spd.snapshot(db, client_id, subject, win.first_day, win.last_day, None) \
+        if win.first_day and win.last_day else None
+    if by_days is None or total is None:
         out["pagedaysum"] = "nocmp"
     else:
-        gap = abs(window.data["cur"]["total"][0] - total)
+        gap = abs(by_days.data["cur"]["total"][0] - total)
         out["pagedaysum"] = "ok" if gap == 0 else "near" if gap * 50 <= total else "differ"
     out["pagesum"] = "nocmp" if humans is None or total is None or not same else (
         "ok" if humans == total else "differ")
@@ -362,7 +372,7 @@ def _share(part: int, whole: int) -> str:
 
 
 # почему у заявок не выбраны цели (lead_goals.state): человек намеренно оставил пусто; целей в счетчике нет; есть, но
-# однозначных нет. Иначе not_checked: сборщик еще не читал цели этого счетчика
+# однозначных нет или их больше предела. Иначе not_checked: сборщик еще не читал цели этого счетчика
 LEADS_WHY = {lead_goals.DECLINED: "by_human", lead_goals.NO_GOALS: "no_goals", lead_goals.UNCLEAR: "unclear"}
 
 
@@ -445,6 +455,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm, why) for k in keys]))
     out["report"] = _report(db, client.id)
     out["month_report"] = _month_report(db, client.id)
+    out["search_split"] = _search_split(db, client.id)
     out["publish"] = _publish(db, client.id, site)
     out["channels"] = _channels(db, client.id)
     out["members"] = _members(db, client.id)
@@ -461,9 +472,18 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["baseline"] = _baseline(db, client.id)
     out["google_data"] = _google_data(db, client.id, google)
     out["page_watch"] = _page_watch(db, client, site)
+    out["recrawl"] = _recrawl(db, client.id)
     if client.internal and out["internal"] == OPEN_SITE:
         out["yandex_pages"] = _yandex_pages(db, client.id, site)
     return out
+
+
+def _recrawl(db: Session, client_id) -> dict | None:
+    try:
+        return webmaster_recrawl.summary(db, client_id)
+    except Exception:  # noqa: BLE001 - строка необязательна: остальная сводка клиента важнее
+        db.rollback()
+        return None
 
 
 def _analysis(db: Session, client_id, internal: bool) -> list[tuple[str, str, str]]:
@@ -679,6 +699,7 @@ def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
                 count(WeeklyReportPart, WeeklyReportPart.google),
                 count(MonthlyReportPart, MonthlyReportPart.google),
                 count(WeeklySignal, WeeklySignal.google),
+                count(SearchSplit, SearchSplit.system == conns.GOOGLE),
                 # проверка страниц (page_watch_gate.forget): сама строка page_watch остается, считаются ее итоги
                 count(PageWatchPage), count(PageWatchDay), count(PageTrial),
                 count(SearchProblem, SearchProblem.engine == "google"),
@@ -887,7 +908,8 @@ REPORT_WHY_MAX = 6
 
 def _report_why(db: Session, client_id, got: dict) -> str:
     """Почему недели еще нет или она неполная: отставшие источники или первая неделя нового сайта (`from:дата`), у
-    собранной сбой части (`part:имя`), источник без части дней (`search:incomplete`) или со сбоем в «Здоровье сайта»
+    собранной сбой части (`part:имя`), источник без части дней (`search:incomplete`), без одного из чисел при полных
+    днях (`goals:no_leads`) или со сбоем в «Здоровье сайта»
     (`sitemap:error`). Источники Google одним словом: их состояние поддержке не показываем (решение 110). Только коды,
     не больше REPORT_WHY_MAX: длинную строку echo-ctl не пропустит вместе со всей сводкой."""
     from echo_api import weekly_report as wr
@@ -901,9 +923,14 @@ def _report_why(db: Session, client_id, got: dict) -> str:
         return "from:%s" % first.isoformat() if first is not None and first > week else "-"
     parts = {p.part: p.body or {} for p in db.scalars(select(WeeklyReportPart).where(
         WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == week,
-        WeeklyReportPart.part.in_(("header", "notes"))))}
+        WeeklyReportPart.part.in_(("header", "notes", "summary_yandex"))))}
     why = ["part:%s" % _code(name) for name in parts.get("header", {}).get("failed_parts") or []]
-    why += ["%s:incomplete" % _code(key) for key in parts.get("notes", {}).get("incomplete_sources") or []]
+    built = {s.get("key"): s for s in parts.get("summary_yandex", {}).get("sources") or []}
+    for key in parts.get("notes", {}).get("incomplete_sources") or []:
+        src = built.get(key) or {}
+        lost = ([_code(k) for k, v in src["week"]["values"].items() if v is None]
+                if src.get("status") == "partial" and src.get("reason") in ("no_numbers", "leads_partial") else [])
+        why += ["%s:no_%s" % (_code(key), k) for k in lost] or ["%s:incomplete" % _code(key)]
     why += ["%s:%s" % (_code(s.get("key")), s["status"]) for s in parts.get("header", {}).get("sources") or []
             if s.get("status") in REPORT_WHY]
     more = ["more:%d" % (len(why) - REPORT_WHY_MAX)] if len(why) > REPORT_WHY_MAX else []
@@ -923,6 +950,17 @@ def _report(db: Session, client_id) -> dict:
 
 
 MONTH_STATES = frozenset({"collecting", "delayed", "held", "later", "no_data"})
+
+
+def _search_split(db: Session, client_id) -> str:
+    """Переходы по названию компании отдельно (Issue #2055): собрано ли, по системам и периодам; без чисел."""
+    from echo_api import search_split as split
+    every = db.scalars(select(SearchSplit).where(SearchSplit.client_id == client_id)
+                       .order_by(SearchSplit.system.desc(), SearchSplit.span.desc())).all()
+    recent = sorted({r.span for r in every if r.span != split.LAST})[-2:]  # все месяцы за три года в строку не влезут
+    rows = [r for r in every if r.span == split.LAST or r.span in recent]
+    return " ".join("%s.%s=%s" % (_code(r.system), "last28" if r.span == split.LAST else _date(r.span + "-01")[:7],
+                                  _code(r.reason or r.status)) for r in rows) or "-"
 
 
 def _month_report(db: Session, client_id) -> dict:
@@ -989,7 +1027,20 @@ def _pages_line(s: dict) -> str:
 
 def _page_days_line(s: dict) -> str:
     """Страницы по дням (Issue #760) своей строкой: в metrika/pages они не помещаются в тот же предел."""
-    return "  metrika/page days: pagedays=%s pagedaysum=%s" % (s.get("pagedays", "-"), s.get("pagedaysum", "-"))
+    return "  metrika/page days: pagedays=%s pagedaysum=%s pagefound=%s" % (
+        s.get("pagedays", "-"), s.get("pagedaysum", "-"), s.get("pagefound", "-"))
+
+
+def final_line(db: Session) -> str:
+    """Порог окончательности дня Яндекса и замер за последние прогоны (Issue #2069): возрасты и число дней."""
+    try:
+        m = article_results.measured_final(db)
+    except Exception as exc:  # noqa: BLE001 - сводка по клиентам важнее одной строки
+        db.rollback()
+        return "yandex final day: failed (%s)" % _code(type(exc).__name__.lower())
+    return ("yandex final day: qa_threshold_unset=%d days=%s basis=%s runs=%d/%d revised_runs=%d revised_days=%d "
+            "oldest=%s" % (m["days"] is None, m["days"] or "-", m["basis"], m["runs"], article_results.FINAL_RUNS,
+                           m["revised_runs"], m["revised_days"], "-" if m["max_age"] is None else m["max_age"]))
 
 
 def render(views: list[dict], moment: datetime) -> list[str]:
@@ -1020,6 +1071,7 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         r = v["report"]
         lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s why=%s" % (
             r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"], r["why"]))
+        lines.append("  search split: " + v["search_split"])
         mr = v["month_report"]
         lines.append("  month report: last=%s status=%s built=%s next=%s next_status=%s" % (
             mr["last"], mr["state"], mr["built"], mr["next"], mr["next_state"]))
@@ -1090,6 +1142,10 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append("  page watch: state=%s run=%s status=%s why=%s google=%s yandex=%s site=%s check=%s "
                          "check_why=%s" % (pw["state"], pw["run"], pw["status"], pw["why"], pw["google"], pw["yandex"],
                                            pw["site"], pw["check"], pw["check_why"]))
+        rec = v.get("recrawl")
+        if rec is not None:  # просьбы Яндексу обойти страницу (Issue #2053): сколько принято и сколько из них в поиске
+            lines.append("  yandex recrawl: accepted=%d in_search=%d refused=%d last=%s at=%s" % (
+                rec["accepted"], rec["in_search"], rec["refused"], _code(rec["last"]), _moment(rec["at"])))
         yp = v.get("yandex_pages")
         if yp is not None and "error" in yp:
             lines.append("  yandex pages: failed (%s)" % yp["error"])
@@ -1141,7 +1197,7 @@ def run(engine=None) -> list[str]:
             try:
                 with Session(bind=conn, expire_on_commit=False) as db:
                     lines = render(collect(db), now())
-                    return [*lines, job_health.summary(db, now())]
+                    return [*lines, final_line(db), job_health.summary(db, now())]
             finally:
                 conn.rollback()
                 conn.execute(text("RESET default_transaction_read_only"))

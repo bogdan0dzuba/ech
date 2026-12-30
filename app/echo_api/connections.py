@@ -21,6 +21,7 @@ from echo_api.models import (
     Connection,
     Membership,
     MonthlyReportPart,
+    SearchSplit,
     Site,
     SiteMetric,
     SiteMetricHistory,
@@ -323,9 +324,8 @@ def report_lock_key(client_id) -> int:
 def erase_google_data(db: Session, client_id) -> None:
     """Стереть данные Google проекта, не фиксируя транзакцию: строки site_metric источников Google (числа и отметки
     проверки no_rows) и их история по дням (site_metric_history, Issue #602), снимки вклада статей Google
-    (article_window, Issue #604) и вклад статей по дням (article_day, остаток Issue 865), выбранный сайт Search
-    Console и ресурс
-    GA4 (Issue #502, решение владельца 15.12.2026).
+    (article_window, Issue #604) и вклад статей по дням (article_day, остаток Issue 865), переходы по названию
+    компании (search_split), выбранный сайт Search Console и ресурс GA4 (Issue #502, решение владельца 15.12.2026).
     Только этот client_id; Яндекс (числа, счетчик, Вебмастер) и исходный срез (решение 85: Google в него вручную не
     пишется) не затрагиваются.
     Сначала сайт, как у передачи проекта: подключения Google может не быть, и общей строки у них нет (Issue #1514).
@@ -354,6 +354,8 @@ def erase_google_data(db: Session, client_id) -> None:
     db.execute(delete(ArticleWindow).where(ArticleWindow.client_id == client_id,
                                            ArticleWindow.source.in_(("google_search", "google_genai"))))
     db.execute(delete(ArticleDay).where(ArticleDay.client_id == client_id, ArticleDay.source == "google_search"))
+    # переходы по названию компании и без него (Issue #2055)
+    db.execute(delete(SearchSplit).where(SearchSplit.client_id == client_id, SearchSplit.system == GOOGLE))
     db.execute(update(Site).where(Site.client_id == client_id).values(gsc_site_url=None, ga4_property_id=None))
     from echo_api import strategy_service  # strategy_service -> connections: импорт на месте, без цикла
 

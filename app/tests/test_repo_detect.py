@@ -3,6 +3,7 @@
 Поддельный GitHub (httpx.MockTransport) и поддельная живая проверка. Имен репозиториев клиентов здесь нет (решение 83).
 """
 import json
+import time
 
 import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
@@ -10,7 +11,7 @@ from test_admin_ai_keys import admin  # noqa: F401 - фикстура
 
 from echo_api.publishing import live_page, repo_detect
 from echo_api.publishing.github_repo import GitHubClient
-from echo_api.publishing.repo_detect import DetectError, push_workflows, suggest
+from echo_api.publishing.repo_detect import DetectError, _filter_hit, push_workflows, suggest
 from echo_api.publishing.repo_format import RepoFormat
 
 SITE = "https://acme.example"
@@ -240,6 +241,10 @@ def test_push_workflows(text, default, ours):
     ("on:\n  push:\n    branches: ['**']\n    paths: [\n      'src/[a-z]*/**',\n      'astro.config.mjs'\n    ]\n",
      ["w.yml"], ["w.yml"]),
     ("on:\n  push:\n    branches: ['release/[0-9]*',\n      'echo/**']\n", [], ["w.yml"]),
+    # кавычка закрывается на следующей строке, скобка внутри кавычек с `\\"`
+    ("on:\n  push:\n    branches: ['a ]\n      b', main]\n", ["w.yml"], []),
+    ("on:\n  push:\n    branches: [\"a\\\\\", main,\n      'echo/**']\n", ["w.yml"], ["w.yml"]),
+    ("on:\n  push:\n    branches: [\"a\\\"]b\\\"\",\n      main]\n", ["w.yml"], []),
     # список в скобках на строке после ключа
     ("on:\n  push:\n    branches:\n      [main, 'echo/**']\n", ["w.yml"], ["w.yml"]),
     # Н1: push внутри фильтра другого события не событие; ключ в кавычках
@@ -281,6 +286,50 @@ def test_push_workflows_unparsed(text):
     assert unparsed == ["w.yml"]
 
 
+@pytest.mark.parametrize("pattern, value, fits", [
+    ("releases/*", "releases/10", True), ("releases/*", "releases/10/a", False),
+    ("releases/**", "releases/10/a", True), ("**.md", "docs/a.md", True),
+    ("v[0-9]+", "v112", True), ("v[0-9]+", "v", False),
+    ("*-b*", "a-c-b", True), ("***", "a/b", True), ("*/**", "a/b/c", True), ("*/**", "a", False),
+    ("a.c", "abc", False), ("[a-c]x", "bx", True), ("*+", "main", True),
+    ("*main", "main", True), ("*****main", "main", True),
+])
+def test_filter_patterns(pattern, value, fits):
+    assert _filter_hit([pattern], value) is fits
+
+
+@pytest.mark.parametrize("text", [
+    "on:\n  push:\n    branches:\n" + "      - '%s!'\n" % ("**e" * 60) * 1400,
+    "on:\n  push:\n    branches:\n" + "      - '%s'\n" % ("**?" * 60) * 100,
+    "on:\n  push:\n    branches:\n" + "      - '%s'\n" % ("**?" * 6600),
+    "on:\n  push:\n    branches: [\n" + "      '\n" * 30_000,
+    "on:\n  push:\n    branches: [" + '"\\' * 300 + "\n" + "      a\n" * 30_000,
+    "on:\n  push:\n    branches: [" + '"\\' * 100_000 + "\n",
+])
+def test_odd_workflow_does_not_hold_the_server(text):
+    began = time.process_time()
+    push_workflows({"%d.yml" % n: text for n in range(3)}, "b/%s" % ("azертy" * 40), "content/blog/x.md", [])
+    assert time.process_time() - began < 3
+
+
+def test_config_with_many_collections_does_not_hold_the_server():
+    names = ["d%d" % n for n in range(12_000)]
+    config = "\n".join('base: "%s"' % name for name in names)
+    began = time.process_time()
+    found = repo_detect.candidate_dirs(["%s/a.md" % name for name in names], repo_detect.glob_bases(config))
+    assert len(found) == len(names) and time.process_time() - began < 3
+
+
+def test_too_many_filters_go_to_the_admin():
+    """Не угадываем и не молчим: файл попадает в список неразобранных. Обычный большой файл разбираем."""
+    texts = {"many.yml": "on:\n  push:\n    paths:\n" + "".join("      - 'site/part-%d/**'\n" % n for n in range(1500)),
+             "flow.yml": "on:\n  push:\n    paths: [\n%s    ]\n" % ("      'content/**',\n" * 900),
+             "long.yml": "on:\n  push:\n    branches: [main]\njobs:\n" + "  a:\n    runs-on: x\n" * 9000}
+    unparsed = []
+    assert push_workflows(texts, "main", "content/x.md", unparsed) == (["flow.yml", "long.yml"], ["flow.yml"])
+    assert unparsed == ["many.yml"]
+
+
 @pytest.mark.parametrize("workflow", [
     b"on:\n  push:\n    branches: ['**']\n    paths: [\n      'src/[a-z]*/**',\n      'astro.config.mjs'\n    ]\n",
     b"on:\n  push:\n    branches:\n      [main, 'echo/**']\n",
@@ -305,6 +354,10 @@ def test_paths_filters_use_article_path():
     only = {"w.yml": "on:\n  push:\n    branches: [main]\n    paths: ['src/**']\n"}
     assert push_workflows(only, "main", "src/content/blog/echo-probe-slug.md") == (["w.yml"], [])
     assert push_workflows(only, "main", "data/blog/echo-probe-slug.md") == ([], [])
+
+
+def test_deeply_nested_package_json_is_not_astro():
+    assert repo_detect.is_astro("[" * 200_000) is False
 
 
 def test_soft_404_does_not_confirm_url():

@@ -404,6 +404,8 @@ def _source_numbers(ctx: Ctx, key: str) -> dict:
     # заявки у клиента без выбранных целей не измерены никогда: это не неполная неделя, а «цели не выбраны»
     not_chosen = key == "goals" and not lead_goals.chosen(ctx.site)
     counted = {k: v for k, v in cur["values"].items() if not (not_chosen and k == "leads")}
+    if counted.get("impressions") == 0:  # показов не было: позиции и доли кликов не существует, это не пропуск
+        counted = {k: v for k, v in counted.items() if k not in ("ctr", "avg_position")}
     whole = all(v is not None for v in counted.values())
     some = any(v is not None for v in counted.values())
     if cur["days_missing"] or cur["days_empty"] or not whole:
@@ -414,6 +416,8 @@ def _source_numbers(ctx: Ctx, key: str) -> dict:
     reason = None
     if status != "ok":
         reason = "days_missing" if cur["days_missing"] else "days_without_numbers" if cur["days_empty"] else "no_numbers"
+        if reason == "no_numbers" and [k for k, v in counted.items() if v is None] == ["leads"]:
+            reason = "leads_partial"  # визиты есть за все дни, заявки посчитаны не за все (цель новая, решение 2131)
     made = changes(cur, prev)
     if not_chosen:
         made["leads"] = {"now": None, "before": None, "delta": None, "pct": None, "reason": "leads_not_chosen"}
@@ -584,12 +588,12 @@ def part_articles(ctx: Ctx) -> dict:
 
 def _articles_yandex(ctx: Ctx) -> dict:
     """Показы и клики Яндекса по адресам наших статей за неделю: только дни, прочитанные не раньше порога
-    окончательности (article_results.final_days); пока порог не задан живой проверкой (#608), чисел нет. articles:
+    окончательности (article_results.final_days); нет чтений или окончательных дней: чисел нет. articles:
     статей, вышедших до конца недели (по Москве), not_covered: из них не участвовавших в чтении хотя бы одного дня недели (сумма без них, #863)."""
     from echo_api import article_results
 
-    final = article_results.final_days()
-    if final is None:
+    final = article_results.final_days(ctx.db)
+    if final is None or not article_results.search_was_read(ctx.db, ctx.client_id):
         return {"status": "no_data", "reason": "monitoring_not_enabled"}
     qa = {r.day: r for r in ctx.db.scalars(select(YandexQaDay).where(
         YandexQaDay.client_id == ctx.client_id, YandexQaDay.day >= ctx.week, YandexQaDay.day <= ctx.end))}
@@ -916,9 +920,10 @@ def build_week(factory, client_id, week: date, late: bool, today: date | None = 
                info: Counter | None = None) -> str:
     """Собрать и сохранить неделю одной транзакцией REPEATABLE READ (части видят один срез данных). Возвращает код:
     built, exists (уже собрана другим запуском), busy (клиента собирает другой запуск), held (остановка обслуживания).
-    replace: пересборка, прежние части недели заменяются целиком и сообщения клиенту не повторяются. info: счетчики
-    постановки текста в очередь Telegram (queued, queue_skipped, queue_expired, queue_error). Текст ставится в очередь
-    только для недели, собранной в свой срок (не `late`) и не пересборкой, той же транзакцией, что части отчета."""
+    replace: пересборка, прежние части недели заменяются целиком, новых сообщений клиенту нет, а еще не отправленный
+    текст недели обновляется (notify.report.refresh). info: счетчики постановки текста в очередь Telegram (queued,
+    queue_skipped, queue_expired, queue_error, queue_refreshed). Текст ставится в очередь только для недели, собранной
+    в свой срок (не `late`) и не пересборкой, той же транзакцией, что части отчета."""
     info = info if info is not None else Counter()
     today = today or _today()
     with factory() as db:
@@ -952,9 +957,11 @@ def build_week(factory, client_id, week: date, late: bool, today: date | None = 
             db.execute(insert(WeeklyReportPart).values(rest_rows))
             if ctx.signal_rows:
                 db.execute(insert(WeeklySignal).values(ctx.signal_rows))
-            if not replace and not late:
-                # «данные на» в тексте: последний день данных общих частей (без Google), а не день сборки
-                as_of = next((r["data_as_of"] for r in rest_rows if not r["google"]), None)
+            # «данные на» в тексте: последний день данных общих частей (без Google), а не день сборки
+            as_of = next((r["data_as_of"] for r in rest_rows if not r["google"]), None)
+            if replace:  # сбой здесь отменяет пересборку: отчет в кабинете и ждущий текст не должны разойтись
+                info["queue_refreshed"] += notify_report.refresh(db, client_id, week, parts, as_of)
+            elif not late:
                 _enqueue_report(db, client_id, week, parts, ctx.built_at, info, as_of)
             _cleanup(db, client_id, today)
             db.commit()
@@ -1191,7 +1198,7 @@ def week_view(db: Session, client_id, week: date, hide_google: bool = False, tea
 
 def rebuild(factory, slug: str, week: date, reason: str, today: date | None = None) -> str:
     """Пересборка недели командой: часть строк заменяется целиком, запись в журнале платформы (slug, неделя, причина),
-    повторного сообщения клиенту нет. Только полная и уже собранная неделя; причина обязательна. Несобранную не строим:
+    повторного сообщения клиенту нет, ждущее отправки уйдет с новыми числами. Только полная и уже собранная неделя; причина обязательна. Несобранную не строим:
     плановая сборка увидела бы готовый отчет и не отправила бы его клиенту в Telegram."""
     today = today or _today()
     reason = " ".join((reason or "").split())

@@ -162,7 +162,8 @@ export function monthBlock(sources: MonthSource[], system: "yandex" | "google", 
     if (s.changes.leads?.reason === "leads_not_chosen") {
       notes.push({ source: "Заявки", text: "не выбраны цели Метрики, которые считать заявками. Их выбирают в «Настройках»." });
     }
-    if (s.status !== "ok") {
+    // показов не было весь месяц: источник собран целиком (решение 2152), но пустую позицию все равно объясняем
+    if (s.status !== "ok" || s.values.impressions === 0) {
       // часть чисел есть: говорим только о тех, что на экране пусты
       const empty = mine.filter((d) => (s.values?.[d.key] ?? null) === null);
       if (empty.length === mine.length) notes.push({ source: s.origin, text: sourceReason(s) });

@@ -312,6 +312,8 @@ import {
   type MonthAiSystem,
   type MonthlyReport,
   type MonthlyReports,
+  type SearchSplit,
+  type SearchSplitPart,
   type MonthSource,
   type MonthTopArticle,
   type MonthTrafficLine,
@@ -2778,6 +2780,22 @@ export function normalizeMonthlyReports(raw: unknown): MonthlyReports {
 }
 const isMonth = (v: unknown): v is string => typeof v === "string" && /^20\d\d-(0[1-9]|1[0-2])$/.test(v);
 
+function searchSplitPart(v: unknown): SearchSplitPart | null {
+  if (!isRec(v) || (v.status !== "ok" && v.status !== "no_data")) return null;
+  return {
+    status: v.status,
+    reason: strOrNull(v.reason),
+    period: dateRange(v),
+    brand_clicks: finiteOrNull(v.brand_clicks),
+    other_clicks: finiteOrNull(v.other_clicks),
+    total_clicks: finiteOrNull(v.total_clicks),
+    brand_growth_only: v.brand_growth_only === true,
+  };
+}
+export function normalizeSearchSplit(raw: unknown): SearchSplit {
+  const r = isRec(raw) ? raw : {};
+  return { yandex: searchSplitPart(r.yandex), google: searchSplitPart(r.google) };
+}
 /** Блок вклада статей из части отчета; части нет или она скрыта от поддержки: null. */
 function monthArticles(parts: Record<string, unknown>, name: string): ContributionBlock | null {
   const p = parts[name];
@@ -2846,6 +2864,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
       id: str(e.id), platform: str(e.platform), title: str(e.title), event_date: str(e.event_date), end_date: strOrNull(e.end_date),
       link: typeof e.link === "string" && /^\/obnovleniya\//.test(e.link) ? e.link : "/obnovleniya/",
     })),
+    search_split: normalizeSearchSplit(r.search_split),
   };
 }
 
@@ -4690,6 +4709,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getClientWebmasterDetails: async (clientId) =>
       normalizeWebmasterDetails(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-details`)),
     clientPageEdit: (clientId) => pageEditApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-edit`),
+    getSearchSplit: async () => normalizeSearchSplit(await must<unknown>("GET", "/api/site/health/search-split")),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
@@ -4924,6 +4944,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     listPublished: () => must<PublishedList>("GET", "/api/published"),
     listPublishedResults: () => must<PublishedResults>("GET", "/api/published/results"),
+    getArticleWorks: () => must("GET", "/api/published/works"),
     getPostResults: () => must<PostResults>("GET", "/api/site/post-results"),
     getArticleCard: (id: string) => must<ArticleCard>("GET", `/api/articles/${encodeURIComponent(id)}/card`),
     getArticleReading: (id: string) => must<ArticleReading>("GET", `/api/articles/${encodeURIComponent(id)}/reading`),

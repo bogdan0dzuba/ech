@@ -55,7 +55,7 @@ export interface Site {
   lead_goal_ids?: string[];
   /**
    * Кто выбрал цели или почему их нет (Issue #2005). human: человек. auto: сервер взял однозначные. declined: человек намеренно оставил пусто.
-   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет. null или нет поля: сервер их еще не смотрел.
+   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет или их больше предела. null или нет поля: сервер их еще не смотрел.
    */
   lead_goals_state?: "human" | "auto" | "declined" | "no_goals" | "unclear" | null;
   /**
@@ -960,6 +960,16 @@ export interface ArticleVisits {
   items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
 }
 
+/** GET /api/published/works (Issue #2070): какие статьи клиента люди чаще находят в поиске, виды словами: «статьи с ценами». early:
+    статей, которые были в поиске три месяца, меньше need; quiet: статей хватает, а людей на них мало или статьи одного вида. */
+export interface ArticleWorks {
+  status: "ok" | "early" | "quiet" | "no_data";
+  articles: number;
+  need: number;
+  more: string[];
+  less: string[];
+}
+
 /** GET /api/published/results (Issue #453): результаты по вышедшим на сайт статьям. Эффект статье не приписывается. */
 export type ResultSpan = "before7" | "after7" | "before28" | "after28";
 export interface ResultWindow {
@@ -1044,6 +1054,8 @@ export interface ArticleRecommendation {
   rules_version: number;
   status: "recommendation" | "technical" | "keep" | "observe" | "no_data" | "out_of_scope";
   status_text: string;
+  /** Что видно по числам: экран пишет это, когда причины (reason) нет. Нет поля: старый ответ. */
+  situation_text?: string | null;
   reason: { code: string; text: string } | null;
   action: { code: string; text: string } | null;
   competing: { code: string; text: string } | null;
@@ -3224,6 +3236,24 @@ export interface MonthSearchUpdate {
   end_date: string | null;
   link: string;
 }
+/** Переходы из поиска одной системы: по названию компании (brand) и по остальным запросам (other). null = неизвестно, не ноль. */
+export interface SearchSplitPart {
+  status: "ok" | "no_data";
+  /** few_data: Google не делит запросы этого сайта; no_name: название из обычных слов; no_title: названия не знаем; empty: запросов нет. */
+  reason: string | null;
+  period: DateRange | null;
+  brand_clicks: number | null;
+  other_clicks: number | null;
+  /** Все переходы сайта за те же дни; null: сравнить не с чем. */
+  total_clicks: number | null;
+  /** За месяц прибавились только переходы по названию компании. */
+  brand_growth_only: boolean;
+}
+export interface SearchSplit {
+  yandex: SearchSplitPart | null;
+  google: SearchSplitPart | null;
+}
+
 /** Одна из лучших статей месяца; clicks (Google) только в списке, собранном вместе с Google. */
 export interface MonthTopArticle {
   title: string | null;
@@ -3286,6 +3316,7 @@ export interface MonthlyReport {
   ai_answers: MonthAiSystem[] | null;
   notes: string[];
   updates: MonthSearchUpdate[];
+  search_split: SearchSplit;
 }
 export interface MonthlyReports {
   months: { month: string; built_at: string; late: boolean }[];
@@ -5276,6 +5307,8 @@ export interface Api {
   clientPageMerge(clientId: string): PageMergeApi;
   /** Снимки Яндекс Вебмастера клиента (Issue #973). Яндекс при этом не вызывается. */
   getClientWebmasterDetails(clientId: string): Promise<WebmasterDetails>;
+  /** GET /api/site/health/search-split: переходы по названию компании отдельно, последнее собранное окно (Issue #2055). */
+  getSearchSplit(): Promise<SearchSplit>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */
@@ -5421,6 +5454,7 @@ export interface Api {
   listPublished(): Promise<PublishedList>;
   /** Результаты по вышедшим статьям: индексация, показы и клики до и после выхода (Issue #453). */
   listPublishedResults(): Promise<PublishedResults>;
+  getArticleWorks(): Promise<ArticleWorks>;
   getPostResults(): Promise<PostResults>;
   /** GET /api/articles/{id}/card: карточка статьи по запросу (показы, переходы, цели, история, рекомендации). 404 not_found: чужая и несуществующая одинаково. */
   getArticleCard(id: string): Promise<ArticleCard>;

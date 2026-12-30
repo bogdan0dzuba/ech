@@ -80,7 +80,7 @@ const STATE = [[/^вышла/, 'ok'], [/^на /, 'wait']];
 const state = (text) => html`<span class="i-state${STATE.filter(([re]) => re.test(String(text))).map(([, c]) => ` i-state-${c}`).join('')}">${text}</span>`;
 const BLOCK = {
   table: (s) => html`${head(s)}<div class="i-sheet"><table><thead><tr>${s.table.head.map((h) => html`<th scope="col">${h}</th>`)}</tr></thead><tbody>${s.table.rows.map((r) => html`<tr>${r.map((c, i) => html`<td data-h="${s.table.names[i]}">${c}</td>`)}</tr>`)}</tbody></table></div>${after(s)}`,
-  plan: (s) => html`${head(s)}<div class="is-main"><div class="i-plan"><p class="i-plan-h"><b>${s.table.names[0]}</b><span>${s.table.names.at(-1)}</span></p><ul>${s.table.rows.map((r) => html`<li><b>${r[0]}</b>${r.slice(1, -1).map((c) => html`<small>${c}</small>`)}${state(r.at(-1))}</li>`)}</ul></div><p class="i-cap">Пример, данные условные</p>${after(s)}</div>`,
+  plan: (s) => html`${head(s)}<div class="is-main"><div class="i-plan"><p class="i-plan-h"><b>${s.table.names[0]}</b><span>${s.table.names.at(-1)}</span></p><ul>${s.table.rows.map((r) => html`<li><b>${r[0]}</b>${r.slice(1, -1).map((c, i) => html`<small>${s.table.names[i + 1]}: ${c}</small>`)}${state(r.at(-1))}</li>`)}</ul></div><p class="i-cap">Пример, данные условные</p>${after(s)}</div>`,
   chat: (s, look) => html`${head(s)}<figure class="is-main i-chat"><p class="i-chat-q">${s.ask}</p><div class="i-chat-a"><i></i><i></i><i></i><p>Источники: <b>${look.site}</b><span>справочник</span><span>карты</span></p></div><figcaption class="i-cap">Иллюстрация. Цель работы: чтобы ваш сайт был среди источников ответа</figcaption></figure>${after(s)}`,
   rows: (s, look) => {
     const pages = /страниц/i.test(String(s.title)); // карточки страниц сайта, у каждой свой адрес

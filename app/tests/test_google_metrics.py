@@ -64,6 +64,13 @@ class FakeApi:
         self.calls = []
         self.gsc, self.ga4, self.gen = dict(GSC), dict(GA4), dict(GEN)
         self.gsc_errors, self.ga4_errors, self.gen_errors = [], [], []
+        self.split, self.split_errors = None, []  # деление по названию компании (#2055): Google его не дал
+
+    def gsc_brand_split(self, token, site_url, start, end):
+        self.calls.append(("split", token, site_url, start, end))
+        if self.split_errors:
+            raise self.split_errors.pop(0)
+        return self.split
 
     def gsc_generative_totals(self, token, site_url, start, end):
         self.calls.append(("gen", token, site_url, start, end))

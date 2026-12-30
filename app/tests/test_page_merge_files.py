@@ -1,5 +1,6 @@
 """Файлы и адреса объединения страниц (docs/PAGE-MERGE.md): переадресации, раздел, ответ убранной страницы."""
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -206,6 +207,12 @@ def test_what_the_old_address_answers(status, location, target, want):
 def test_redirect_inside_the_page_is_not_a_301():
     page = '<meta http-equiv="refresh" content="0; url=/blog/b/">'
     assert live_page.moved(OLD, NEW, fetcher_factory=site(200, text=page)[1]) == "soft_redirect"
+
+
+def test_long_page_is_read_quickly():
+    started = time.process_time()
+    assert live_page.moved(OLD, NEW, fetcher_factory=site(200, text="<meta " * 300_000)[1]) == "still_there"
+    assert time.process_time() - started < 2
 
 
 def test_cyrillic_location_is_read_as_utf8():

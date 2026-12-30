@@ -199,7 +199,7 @@ describe("Что изменилось и что делать", () => {
     const getInsights = vi.fn(async (p: MetricPeriod) => body({ period: p }));
     const api = {
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
-      getFreshNumbers: vi.fn(async () => demoFresh(state)),
+      getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn(async () => demoFresh(state)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
       getArticlesContribution: vi.fn(async (p) => demoContribution(state, p)),

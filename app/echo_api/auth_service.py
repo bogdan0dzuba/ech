@@ -398,6 +398,7 @@ MERGE_RULES = {
     "page_edit_setting": BLOCK,
     "page_edit": BLOCK,
     "page_improve": BLOCK,
+    "page_lift": BLOCK,
     "page_merge_batch": BLOCK,
     "page_merge_item": BLOCK,
     "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)

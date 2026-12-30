@@ -3509,7 +3509,27 @@ export interface PageImprove {
   counts: { total: number; better: number; returned: number; waiting: number };
   items: ImprovedPage[];
 }
-export type PageEditApi = Pick<Api, "getPageEdit" | "setPageEditPermission" | "readPageForEdit" | "proposePageEdit" | "findPageLinks" | "proposePageLink" | "autoPageLink" | "approvePageLinks" | "approvePageEdit" | "actPageEdit">;
+/** Ссылка на страницу с мест 11-30 поиска и что она дала (Issue #2054, docs/PAGE-LIFT.md). */
+export interface LiftedPage {
+  url: string;
+  engine: "google" | "yandex";
+  placed_at: string;
+  due_at: string | null;
+  result: "better" | "worse" | "same" | "unknown" | null;
+  reason: string | null;
+  before: ImproveNumbers | null;
+  after: ImproveNumbers | null;
+}
+export interface PageLift {
+  /** Сколько страниц ждет ссылки; pages это первые из них. */
+  total: number;
+  pages: { url: string; title: string | null }[];
+  /** Дальше только в своем кабинете: сотруднику чисел поиска не показываем. */
+  raised: number;
+  waiting: number;
+  items: LiftedPage[];
+}
+export type PageEditApi = Pick<Api, "getPageLift" | "getPageEdit" | "setPageEditPermission" | "readPageForEdit" | "proposePageEdit" | "findPageLinks" | "proposePageLink" | "autoPageLink" | "approvePageLinks" | "approvePageEdit" | "actPageEdit">;
 /** Слабая страница в списке объединения (Issue #1359, этап 3). moving и returning: ее пачка в работе. */
 export type PageMergeStatus = "proposed" | "queued" | "moving" | "verified" | "returning" | "rolled_back" | "rejected" | "expired" | "stale" | "failed" | "closed";
 /** Строка списка: target null это «убрать из поиска», section это раздел markdown для сильной страницы. */
@@ -5274,6 +5294,8 @@ export interface Api {
   approvePageEdit(id: string, previewSha: string): Promise<PageEditState>;
   /** Те же действия сотрудника над сайтом клиента: /api/admin/clients/{id}/page-edit, раздел «Клиенты». Разрешение включает только владелец. */
   clientPageEdit(clientId: string): PageEditApi;
+  /** GET /api/site/page-lift: каким страницам почти на первой странице поиска нужна ссылка и что дали прежние. */
+  getPageLift(): Promise<PageLift>;
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/site/page-merge: объединение слабых страниц (docs/PAGE-MERGE.md). Ни сайт, ни GitHub не вызываются. */
   getPageMerge(): Promise<PageMergeState>;

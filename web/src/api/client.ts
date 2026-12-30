@@ -356,6 +356,8 @@ import {
   type PageEditPage,
   type PageEditState,
   type PageImprove,
+  type PageLift,
+  type LiftedPage,
   type ImproveNumbers,
   type ImproveStatus,
   type PageEditStatus,
@@ -3054,6 +3056,21 @@ export function normalizePageImprove(raw: unknown): PageImprove {
   };
 }
 
+/** Страницы почти на первой странице поиска. Сотруднику сервер отдает только адреса: остальное пусто. */
+export function normalizePageLift(raw: unknown): PageLift {
+  const r = asObj(raw);
+  if (!Array.isArray(r.pages)) throw new ApiRequestError("bad_response", 502);
+  return {
+    total: nonNegOrNull(r.total) ?? 0, raised: nonNegOrNull(r.raised) ?? 0, waiting: nonNegOrNull(r.waiting) ?? 0,
+    pages: recs(r.pages).filter((p) => httpUrl(p.url)).map((p) => ({ url: str(p.url), title: strOrNull(p.title) })),
+    items: recs(r.items).filter((i) => httpUrl(i.url) && (i.engine === "google" || i.engine === "yandex")).map((i) => ({
+      url: str(i.url), engine: i.engine as LiftedPage["engine"], placed_at: str(i.placed_at), due_at: strOrNull(i.due_at),
+      result: (["better", "worse", "same", "unknown"] as const).find((x) => x === i.result) ?? null, reason: strOrNull(i.reason),
+      before: improveNumbers(i.before), after: improveNumbers(i.after),
+    })),
+  };
+}
+
 const PAGE_MERGE_STATUSES: PageMergeStatus[] = ["proposed", "queued", "moving", "verified", "returning", "rolled_back", "rejected", "expired", "stale", "failed", "closed"];
 const MERGE_BATCH_STATUSES: PageMergeBatch["status"][] = ["opening", "open", "merged", "verified", "stale", "failed", "closed", "diverged"];
 
@@ -4465,7 +4482,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     actPageMerge: async (kind, ids) => normalizePageMerge(await must<unknown>("POST", `${base}/${kind}`, { ids })),
     nudgePageMerge: async (kind) => normalizePageMerge(await must<unknown>("POST", `${base}/${kind}`)),
   });
-  const pageEditApi = (base: string): PageEditApi => ({
+  const pageEditApi = (base: string, lift: string): PageEditApi => ({
+    getPageLift: async () => normalizePageLift(await must<unknown>("GET", lift)),
     getPageEdit: async () => normalizePageEdit(await must<unknown>("GET", base)),
     setPageEditPermission: async (enabled, seen) => normalizePageEdit(await must<unknown>("PUT", `${base}/permission`, { enabled, ...seen })),
     readPageForEdit: async (url) => normalizePageEditPage(await must<unknown>("POST", `${base}/read`, { url })),
@@ -4701,12 +4719,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     decidePage: async (input) => normalizePageWatch(await must<unknown>("POST", "/api/site/page-watch/tasks", input)),
     setPageTrial: async (on) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/trial", { on })),
     getPageImprove: async () => normalizePageImprove(await must<unknown>("GET", "/api/site/page-improve")),
-    ...pageEditApi("/api/site/page-edit"),
+    ...pageEditApi("/api/site/page-edit", "/api/site/page-lift"),
     ...pageMergeApi("/api/site/page-merge"),
     clientPageMerge: (clientId) => pageMergeApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-merge`),
     getClientWebmasterDetails: async (clientId) =>
       normalizeWebmasterDetails(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-details`)),
-    clientPageEdit: (clientId) => pageEditApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-edit`),
+    clientPageEdit: (clientId) => pageEditApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-edit`, `/api/admin/clients/${encodeURIComponent(clientId)}/page-edit/near`),
     getSearchSplit: async () => normalizeSearchSplit(await must<unknown>("GET", "/api/site/health/search-split")),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),

@@ -941,6 +941,11 @@ GA4 дополнительный: доступ к нему просится вм
   Пишет обход `echo_api.page_improve` в процессе API.
   Отключение Google, выключение проверки страниц и смена адреса стирают числа и итог, отключение репозитория или разрешения на старые записи снимает незаконченные тексты.
   При слиянии аккаунтов BLOCK, при удалении данных клиента удаляется
+- **page_lift (Issue #2054, миграция 0199; docs/PAGE-LIFT.md)**
+  Ссылка на страницу с мест 11-30 и что стало потом: правка (page_edit), поисковик (`yandex`, `google`), адрес, когда ссылка появилась, место, показы и клики до и после, места страниц сравнения, итог и причина.
+  Пишет обход `echo_api.page_improve`.
+  Отключение Google, выключение проверки страниц и смена адреса удаляют строки Google.
+  При слиянии аккаунтов BLOCK, при удалении данных клиента удаляется
 - **page_merge_batch, page_merge_item (Issue #1359, миграция 0121; docs/PAGE-MERGE.md)**
   Объединение слабых страниц через репозиторий сайта. page_merge_item: одна убираемая страница (url, slug, repo, path, blob версии файла, заголовок, target_url или пусто, раздел для сильной страницы и вставленный кусок, состояние, причина, кто предложил и согласовал). page_merge_batch: один PR (kind `merge` или `rollback`, файлы с версиями до и после, файл переадресаций, номер PR, состояние, аренда).
   Разрешение владельца: столбцы `merge_*` в page_edit_setting.
@@ -2288,6 +2293,13 @@ GA4: текущий день;
   остановлено: `due_at` пуст), `numbers` (проверка страниц включена), `preparing` (страниц без готовой правки), `personal` (страниц оставили из-за персональных данных в заголовке или описании), `wordpress` (сайт правится через WordPress), `counts` (`total`, `better`, `returned`, `waiting` по всем страницам, в `items` последние 60), `items[]` (`url`, `status`, `wordpress` (запись WordPress: описания нет), заголовок и описание до и после, `applied_at`, `due_at`, `result`, `reason`, `returned`, `before` и `after` с `shows`, `clicks`, `position`, `from`, `to`).
   Google, GitHub и сайт не вызываются
   PR: Issue #1605
+- GET /api/site/page-lift
+  Что делает: страницы с мест 11-30, которым поможет ссылка, и что стало с местом после нее (docs/PAGE-LIFT.md).
+  Читают участники проекта, режим поддержки нет.
+  Ответ: `total` (скольким страницам нужна ссылка), `pages[]` (первые 30: `url`, `title`), `raised` (стали ближе), `waiting` (ждут чисел), `items[]` (последние 30: `url`, `engine`, `placed_at`, `due_at`, `result`, `reason`, `before` и `after`: `shows`, `clicks`, `position`).
+  Сотруднику `GET /api/admin/clients/{id}/page-edit/near`: только `total` и `pages[]`, а без разрешения клиента на правку пусто.
+  Google, GitHub и сайт не вызываются
+  PR: Issue #2054
 - GET /api/site/page-edit, PUT /api/site/page-edit/permission, POST /api/site/page-edit/read, POST /api/site/page-edit/proposals, POST /api/site/page-edit/links, POST /api/site/page-edit/links/proposals, POST /api/site/page-edit/links/auto, POST /api/site/page-edit/links/approve, POST /api/site/page-edit/{id}/approve, /reject, /rollback, /check
   Что делает: правка заголовка, описания и внутренних ссылок вышедших страниц (решения 1367 и 1373, docs/PAGE-EDIT.md).
   GET читают участники проекта и поддержка, сайт и GitHub не вызываются.

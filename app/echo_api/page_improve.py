@@ -824,6 +824,8 @@ def _clients(db: Session) -> list:
 
 
 def sweep_once(deps=None, runner=None, wp: improve_wp.Deps | None = None) -> int:
+    from echo_api import page_lift  # page_lift -> page_improve: импорт на месте
+
     deps = deps or pe.get_deps()
     factory = deps.factory()
     with run_lock(factory, LOCK_KEY) as mine:
@@ -836,6 +838,8 @@ def sweep_once(deps=None, runner=None, wp: improve_wp.Deps | None = None) -> int
             try:
                 with factory() as db:
                     one_site(db, client_id, deps, runner, wp)
+                with factory() as db:
+                    page_lift.step(db, client_id)
             except Exception:  # noqa: BLE001 - сбой одного проекта не останавливает остальных
                 failed, last = failed + 1, type(sys.exc_info()[1]).__name__
                 log.warning("улучшение страниц: обход проекта не выполнен (%s)", last)

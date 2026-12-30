@@ -6,7 +6,7 @@ import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { PAGE_EDIT_STATUS, pageEditBlocked, pageEditBusy, pageEditError, pageEditReason } from "../pageEdit";
 import { clientDecides, decides, isOwner } from "../roles";
-import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
+import { Badge, ErrorState, fmtDate, plural, useAsync } from "../ui/kit";
 import { PageEditConsent, PageEditOffer } from "./PageEditConsent";
 import { LinkForm, LinkPreview } from "./PageLink";
 import { LinkBatch, type LinkBatchRequest } from "./PageLinkBatch";
@@ -118,6 +118,32 @@ function Form({ state, request, served, onDone }: { state: PageEditState; reques
   );
 }
 
+const PICK = 10; // страниц за одно нажатие: столько правок сайт принимает за сутки
+
+/**
+ * Страницы на местах 11-30 (Issue #2054): кнопка подбирает на них ссылки, согласие ниже общим списком.
+ * Сотруднику не говорим, почему страница здесь: место в поиске это числа Google клиента (docs/PAGE-EDIT.md, раздел 4а).
+ */
+function NearPages({ staff, picking, onLinks }: { staff: boolean; picking: boolean; onLinks: (urls: string[]) => void }) {
+  const api = useApi();
+  const [asked, setAsked] = useState(0); // скольким страницам уже подбирали: следующее нажатие берет следующие
+  const q = useAsync(() => api.getPageLift(), [api]);
+  if (q.status === "error") return <p className="small muted">Каким страницам нужна ссылка, не загрузилось: {errorText(q.error)}</p>;
+  if (q.status !== "ready" || !q.data.pages.length) return null;
+  const { total, pages } = q.data;
+  const next = pages.slice(asked, asked + PICK);
+  return (
+    <div className="card stack" data-role="near-pages">
+      <p className="small"><b>{staff ? "Поможет ссылка" : "До первой страницы поиска не хватает немного"}: {plural(total, "страница", "страницы", "страниц")}.</b> Поставим на них ссылки с близких по теме страниц этого же сайта. Через пять недель сравним места в поиске.</p>
+      <details>
+        <summary className="small">{total > pages.length ? `Первые ${pages.length}` : "Какие страницы"}</summary>
+        <ul className="small" style={{ margin: "8px 0 0", paddingLeft: 18 }}>{pages.map((p) => <li key={p.url} style={{ overflowWrap: "anywhere" }}><a href={p.url} target="_blank" rel="noopener noreferrer">{p.title ?? p.url}</a></li>)}</ul>
+      </details>
+      <div><button type="button" className="btn" disabled={picking || !next.length} onClick={() => { setAsked(asked + next.length); onLinks(next.map((p) => p.url)); }}>{picking ? "Подбираем, список ниже" : !next.length ? "Подобрали, список ниже" : `${asked ? "Подобрать следующие" : "Подобрать ссылки"} (${next.length})`}</button></div>
+    </div>
+  );
+}
+
 /**
  * «Правка страниц» (Issue #1359): заголовок, описание и внутренние ссылки вышедших страниц через репозиторий сайта.
  * staff: сотрудник в карточке клиента (ClientPages). Действует, только пока владелец это разрешил; разрешение включает не он.
@@ -150,6 +176,11 @@ function Body({ first, request, batch, staff, onReady }: { staff: boolean; first
   const polls = useRef(0);
   const served = useRef(0);
   const batchServed = useRef(0);
+  // просьбы подобрать ссылки приходят из двух мест: из проверки ссылок (batch) и из списка почти первых страниц
+  const [links, setLinks] = useState<LinkBatchRequest | null>(null);
+  const [picking, setPicking] = useState(false);
+  const pick = (urls: string[]) => setLinks((was) => ({ urls, n: (was?.n ?? 0) + 1 }));
+  useEffect(() => { if (batch) setLinks((was) => ({ urls: batch.urls, n: (was?.n ?? 0) + 1 })); }, [batch]);
 
   const on = staff ? s.staff : s.enabled;
   const stopped = s.reach?.edits === "stopped"; // сайт не показывает правок: новых не предлагаем, вернуть прежнее можно
@@ -200,7 +231,8 @@ function Body({ first, request, batch, staff, onReady }: { staff: boolean; first
       {can && <Form state={s} request={request} served={served} onDone={done} />}
       {can && <LinkForm state={s} request={request} served={served} onDone={done} />}
       {problem && <p className="small" role="alert">{problem}</p>}
-      {can && <LinkBatch state={s} request={batch} served={batchServed} busy={busy} onState={done} onApprove={approveLinks} />}
+      {can && <NearPages staff={staff} picking={picking} onLinks={pick} />}
+      {can && <LinkBatch state={s} request={links} served={batchServed} busy={busy} onState={done} onApprove={approveLinks} onRun={setPicking} />}
       {shown.length > 0 && <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>{shown.map((e) => <EditCard key={e.id} item={e} owner={owner} enabled={on} stopped={stopped} canReturn={owner && (!staff || s.staff)} busy={busy} act={act} />)}</ul>}
       {s.edits.length > shown.length && <div><button type="button" className="btn sm" onClick={() => setAll(true)}>Показать все ({s.edits.length})</button></div>}
       {!staff && owner && s.enabled && (

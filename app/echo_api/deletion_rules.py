@@ -62,6 +62,7 @@ DELETION_RULES: dict[str, Rule] = {
     "search_split": Rule(DELETE, "Д", "переходы из поиска по названию компании и без него (#2055)"),
     "wm_snapshot": Rule(DELETE, "Д", "подробности Яндекс Вебмастера: проблемы сайта, события страниц, ссылки (#973)"),
     "yandex_qa_day": Rule(DELETE, "Д", "дни мониторинга запросов Яндекса клиента (#608)"),
+    "yandex_qa_run": Rule(DELETE, "Д", "пересмотр дней Яндексом по чтениям, без показов и кликов (#2069)"),
     "article_search_day": Rule(DELETE, "Д", "показы и клики Яндекса по адресу статьи по дням (#608)"),
     "site_traffic_day": Rule(DELETE, "Д", "визиты и заявки по источнику визита по дням (#613)"),
     "site_traffic_state": Rule(DELETE, "Д", "состояние сбора визитов по источнику (#613)"),
@@ -229,7 +230,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "strategy_topic_note", "strategy_topic_pin", "strategy_topic_review", "strategy_topic_veto", "strategy_topic_ymyl",
     "support_session", "search_split", "wm_query", "wm_snapshot", "wm_sync",
     "wp_credential",
-    "yandex_qa_day",
+    "yandex_qa_day", "yandex_qa_run",
     "ai_panel_question", "ai_probe_run", "notify_chat", "site_baseline", "site_edit", "strategy_topic_set",
     "ai_panel", "publication", "article_variant", "draft_picture", "article_media", "site", "article",
 )

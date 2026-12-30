@@ -37,6 +37,10 @@ function run(rawCfg, items = articles, out = tmp(), today = TODAY) {
   return { cfg, posts, skipped, broken, res, out, site: join(out, 'sites', cfg.clientId) };
 }
 
+test('длинное название одним словом не уводит телефон в прокрутку вбок', () => {
+  assert.match(cssBase, /\.small \{ overflow-wrap: anywhere; \}|, \.small \{ overflow-wrap: anywhere; \}/);
+});
+
 test('страницы: список, статьи по slug, canonical на поддомен, один h1; в блог идет только выгрузка сервера', () => {
   const { site, posts } = run(cfgA);
   assert.deepEqual(posts.map((p) => p.slug), ['materialy-fasadov', 'kak-vybrat-kuhnyu']);

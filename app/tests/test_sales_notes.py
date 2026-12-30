@@ -389,6 +389,7 @@ def test_site_funnel_counts_sites_not_checks(boss, db):
     check("xn--e1afmkfd.xn--p1ai", 3, site_status="bot_check")
     check("mine.ru", client_id=client.id)
     check("staff.ru", staff_at=now())
+    check("ours.ru", is_test=True)
     check("old.ru", 29)
     check("queue.ru", 0, status="running", site_status="ok")
     assert add(boss, site="gone.ru").status_code == 201

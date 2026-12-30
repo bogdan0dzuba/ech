@@ -390,6 +390,19 @@ def _source_summary(ctx: Ctx, key: str) -> dict:
     return ctx._summaries[key]
 
 
+def _people_from_sources(ctx: Ctx, subject: str, values: dict, first: date, last: date) -> None:
+    """У какого-то дня нет визитов без роботов (Метрика не дала отчет с фильтром), а все визиты за период есть: берем
+    итог источников визитов, та же Метрика с тем же фильтром роботов, и только если он собран за каждый день и не больше
+    всех визитов. Иначе в отчете рядом стояли бы «нет данных» и число в разделе «Источники». Ноль людей при визитах не
+    берем: пустой отчет с фильтром при визитах ничего не доказывает (решение 805)."""
+    if values.get("visits_no_robots") is not None or values.get("visits") is None:
+        return
+    got = ts.window_sums(ts.rows_by_day(ctx.db, ctx.client_id, subject, first, last), first, last, None)
+    people = got["cells"].get("total", (None, None))[0] if got is not None else None
+    if people is not None and people <= values["visits"] and (people or not values["visits"]):
+        values["visits_no_robots"] = people
+
+
 def _source_numbers(ctx: Ctx, key: str) -> dict:
     spec = sh.SOURCES[key]
     base = {"key": key, "title": spec["title"], "origin": spec["origin"]}
@@ -401,6 +414,9 @@ def _source_numbers(ctx: Ctx, key: str) -> dict:
     rows = md.day_rows(ctx.db, ctx.client_id, key, subject, ctx.prev_start, ctx.end)
     cur = md.aggregate(key, rows, ctx.week, ctx.end, ctx.site)
     prev = md.aggregate(key, rows, ctx.prev_start, ctx.prev_end, ctx.site)
+    if key == "goals":
+        for agg, first, last in ((cur, ctx.week, ctx.end), (prev, ctx.prev_start, ctx.prev_end)):
+            _people_from_sources(ctx, str(subject), agg["values"], first, last)
     # заявки у клиента без выбранных целей не измерены никогда: это не неполная неделя, а «цели не выбраны»
     not_chosen = key == "goals" and not lead_goals.chosen(ctx.site)
     counted = {k: v for k, v in cur["values"].items() if not (not_chosen and k == "leads")}
@@ -588,12 +604,12 @@ def part_articles(ctx: Ctx) -> dict:
 
 def _articles_yandex(ctx: Ctx) -> dict:
     """Показы и клики Яндекса по адресам наших статей за неделю: только дни, прочитанные не раньше порога
-    окончательности (article_results.final_days); пока порог не задан живой проверкой (#608), чисел нет. articles:
+    окончательности (article_results.final_days); нет чтений или окончательных дней: чисел нет. articles:
     статей, вышедших до конца недели (по Москве), not_covered: из них не участвовавших в чтении хотя бы одного дня недели (сумма без них, #863)."""
     from echo_api import article_results
 
-    final = article_results.final_days()
-    if final is None:
+    final = article_results.final_days(ctx.db)
+    if final is None or not article_results.search_was_read(ctx.db, ctx.client_id):
         return {"status": "no_data", "reason": "monitoring_not_enabled"}
     qa = {r.day: r for r in ctx.db.scalars(select(YandexQaDay).where(
         YandexQaDay.client_id == ctx.client_id, YandexQaDay.day >= ctx.week, YandexQaDay.day <= ctx.end))}

@@ -258,7 +258,7 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
     статьи: до выхода первой статьи день не наш (state empty, не ноль), окно без наших статей дает no_articles, прежнее
     окно, начатое до первой статьи, не сравнивается. Дни хранятся QA_RETAIN_DAYS: окно старше этого не считается
     (older_than_history). not_covered: статьи, у которых за окончательный день окна нет строки (вне охвата чтения)."""
-    final = article_results.final_days()
+    final = article_results.final_days(db)
     if final is None:
         return _empty(out, "monitoring_not_enabled")
     cur = body.get("current")
@@ -269,6 +269,8 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
         keep = st if st in ("not_connected", "action_required", "error", "pending") else "no_data"
         reason = body.get("reason") or ("not_connected" if st == "not_connected" else "not_collected_yet")
         return _empty(out, reason, keep)
+    if not article_results.search_was_read(db, client_id):
+        return _empty(out, "monitoring_not_enabled")
     first, last = date.fromisoformat(cur["from"]), date.fromisoformat(cur["to"])
     n = (last - first).days + 1
     prev_first = first - timedelta(days=n)

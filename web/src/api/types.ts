@@ -1054,6 +1054,8 @@ export interface ArticleRecommendation {
   rules_version: number;
   status: "recommendation" | "technical" | "keep" | "observe" | "no_data" | "out_of_scope";
   status_text: string;
+  /** Что видно по числам: экран пишет это, когда причины (reason) нет. Нет поля: старый ответ. */
+  situation_text?: string | null;
   reason: { code: string; text: string } | null;
   action: { code: string; text: string } | null;
   competing: { code: string; text: string } | null;
@@ -1681,6 +1683,10 @@ export interface AuditLead {
   checked_at: string | null;
   /** Отчет привязан к клиенту: при удалении убирается только заявка, отчет остается. */
   claimed: boolean;
+  /** С какой страницы echo-ai.tech пришли к форме, словами; null: неизвестна. */
+  page: string | null;
+  /** Номер из нулей (проба команды или ненастоящий контакт): в воронку не входит. */
+  test: boolean;
 }
 export interface AuditLeadCounts {
   new: number;

@@ -385,6 +385,7 @@ MERGE_RULES = {
     "article_result": BLOCK,  # числа по вышедшей статье (Issue #453), как публикация
     "article_search_day": BLOCK,  # показы Яндекса по статье за день (Issue #608), как article_result
     "yandex_qa_day": BLOCK,  # дни мониторинга запросов Вебмастера (Issue #608), как site_metric_history
+    "yandex_qa_run": BLOCK,  # пересмотр дней Яндексом (Issue #2069), как yandex_qa_day
     "index_gate": BLOCK,  # калитка индексации (Issue #609): включил и задал пороги админ, состояние оповещения
     # проверка страниц (решение 1344): настройка владельца проекта, запрет новых статей, история и решения по страницам
     "page_watch": BLOCK,

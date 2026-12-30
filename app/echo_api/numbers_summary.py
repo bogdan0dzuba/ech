@@ -91,6 +91,7 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
 from echo_api import (
+    article_results,
     article_review,
     brief,
     client_analysis,
@@ -1049,6 +1050,18 @@ def _page_days_line(s: dict) -> str:
         s.get("pagedays", "-"), s.get("pagedaysum", "-"), s.get("pagefound", "-"))
 
 
+def final_line(db: Session) -> str:
+    """Порог окончательности дня Яндекса и замер за последние прогоны (Issue #2069): возрасты и число дней."""
+    try:
+        m = article_results.measured_final(db)
+    except Exception as exc:  # noqa: BLE001 - сводка по клиентам важнее одной строки
+        db.rollback()
+        return "yandex final day: failed (%s)" % _code(type(exc).__name__.lower())
+    return ("yandex final day: qa_threshold_unset=%d days=%s basis=%s runs=%d/%d revised_runs=%d revised_days=%d "
+            "oldest=%s" % (m["days"] is None, m["days"] or "-", m["basis"], m["runs"], article_results.FINAL_RUNS,
+                           m["revised_runs"], m["revised_days"], "-" if m["max_age"] is None else m["max_age"]))
+
+
 def render(views: list[dict], moment: datetime) -> list[str]:
     lines = ["numbers: schema=%d generated=%s clients=%d" % (SCHEMA, moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ"),
                                                               len(views))]
@@ -1205,7 +1218,7 @@ def run(engine=None) -> list[str]:
             try:
                 with Session(bind=conn, expire_on_commit=False) as db:
                     lines = render(collect(db), now())
-                    return [*lines, job_health.summary(db, now())]
+                    return [*lines, final_line(db), job_health.summary(db, now())]
             finally:
                 conn.rollback()
                 conn.execute(text("RESET default_transaction_read_only"))

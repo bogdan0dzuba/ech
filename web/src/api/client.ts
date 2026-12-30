@@ -1079,6 +1079,8 @@ export function normalizeAuditLead(raw: unknown): AuditLead {
     can_recheck: r.can_recheck === true,
     checked_at: strOrNull(r.checked_at),
     claimed: r.claimed === true,
+    page: strOrNull(r.page),
+    test: r.test === true,
   };
 }
 function completeCounts(raw: unknown, keys: string[]) {

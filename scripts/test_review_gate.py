@@ -7,6 +7,7 @@ import re
 import tempfile
 import unittest
 import unittest.mock
+import urllib.error
 from pathlib import Path
 
 import yaml
@@ -1377,6 +1378,71 @@ class ApiTest(unittest.TestCase):
         with self.assertRaises(g.ApiError):
             api.pages("/x")
 
+    NOW = 1798590600  # 30.12.2026 03:30:00 МСК
+
+    def ask(self, *answers, method="GET"):
+        """Настоящий Api.request: ответы GitHub по очереди, паузы вместо ожидания записываются."""
+        slept, left = [], list(answers)
+
+        def urlopen(req, timeout):
+            a = left.pop(0)
+            if a == "ok":
+                return Answer()
+            code, headers, body = a
+            raise urllib.error.HTTPError(req.full_url, code, "x", headers, io.BytesIO(body.encode()))
+
+        class Answer(io.BytesIO):
+            headers = {"X-RateLimit-Remaining": "7", "X-RateLimit-Limit": "1000"}
+
+            def __init__(self):
+                super().__init__(b'{"id": 1}')
+        api = g.Api("t", repo="o/r")
+        with unittest.mock.patch.object(g.urllib.request, "urlopen", urlopen), \
+                unittest.mock.patch.object(g.time, "sleep", slept.append), \
+                unittest.mock.patch.object(g.time, "time", lambda: self.NOW):
+            try:
+                got = api.request(method, "/x")[0]
+            except g.ApiError as e:
+                got = e
+        return got, slept, api, len(left)
+
+    def spent(self, seconds, code=403):
+        return code, {"X-RateLimit-Remaining": "0", "X-RateLimit-Limit": "15000", "X-RateLimit-Reset": str(self.NOW + seconds)}, "x"
+
+    def test_spent_hour_is_named_with_the_time_and_not_repeated(self):
+        """30.12.2026: в журнале стояло только «HTTP 403», причину искали по чужим запускам."""
+        for code in (403, 429):
+            got, slept, _, left = self.ask(self.spent(20 * 60, code), "ok")
+            self.assertIsInstance(got, g.RateLimited)
+            self.assertEqual(str(got), "кончился часовой запас запросов GitHub (15000), ждать до 03:50 МСК, пересчет пройдет сам")
+            self.assertEqual((slept, left), ([], 1))
+
+    def test_short_wait_is_waited_once_for_the_whole_run(self):
+        got, slept, api, _ = self.ask(self.spent(30), "ok")
+        self.assertEqual((got, slept, api.left, api.calls), ({"id": 1}, [31], "7 из 1000", 2))
+        got, slept, _, left = self.ask(self.spent(30), self.spent(30), "ok")  # на расчет не больше LIMIT_WAIT
+        self.assertIsInstance(got, g.RateLimited)
+        self.assertEqual((slept, left), ([31], 1))
+        got, slept, _, _ = self.ask(self.spent(-5), "ok", method="POST")  # срок уже прошел
+        self.assertEqual((got, slept), ({"id": 1}, [1]))
+
+    def test_secondary_limit(self):
+        got, slept, _, _ = self.ask((429, {"Retry-After": "20"}, "x"), "ok")
+        self.assertEqual((got, slept), ({"id": 1}, [21]))
+        got, slept, _, _ = self.ask((403, {}, "You have exceeded a secondary rate limit"), "ok")
+        self.assertIsInstance(got, g.RateLimited)
+        self.assertIn("ограничил частоту запросов, ждать до 03:31", str(got))
+        self.assertEqual(slept, [])
+
+    def test_refusal_of_rights_is_not_a_limit(self):
+        got, slept, _, left = self.ask((403, {"X-RateLimit-Remaining": "900", "X-RateLimit-Reset": "1"}, "Resource not accessible"), "ok")
+        self.assertNotIsInstance(got, g.RateLimited)
+        self.assertEqual((str(got), slept, left), ("GET /x: HTTP 403", [], 1))
+        got, _, _, _ = self.ask((403, {"X-RateLimit-Remaining": "0"}, "Resource not accessible"), "ok")  # срока нет, лимит не назван
+        self.assertNotIsInstance(got, g.RateLimited)
+        got, slept, _, _ = self.ask((502, {}, "rate limit"), "ok")  # сбой сервера повторяется как раньше
+        self.assertEqual((got, slept), ({"id": 1}, [1]))
+
     def test_key_pages_for_compare(self):
         api = g.Api("t", repo="o/r")
         api.get = lambda path, params=None: {"files": [1, 2]}
@@ -1879,7 +1945,110 @@ class RunTest(unittest.TestCase):
         self.assertEqual(t(api, "push", {}, "main", ""), [])
 
 
+class SweepTest(unittest.TestCase):
+    """После сорванного расчета (кончился лимит запросов) ворота сами досчитывают пропущенные PR."""
+    NOW = 1798590600
+    LIMIT = g.RateLimited("кончился часовой запас запросов GitHub (15000), ждать до 03:50 МСК, пересчет пройдет сам")
+
+    def at(self, minutes):
+        return g.time.strftime("%Y-%m-%dT%H:%M:%SZ", g.time.gmtime(self.NOW - minutes * 60))
+
+    def api(self, failed, **last):
+        """last: PR -> (минут назад, описание) последнего статуса «Приемка» или None."""
+        pulls = [{"number": int(n[1:]), "head": {"sha": n}} for n in last]
+        said = {"/repos/o/r/commits/%s/statuses" % n: [{"context": "другая", "created_at": self.at(0), "description": g.BEGIN}] + (
+            [{"context": "Приемка", "created_at": self.at(v[0]), "description": v[1]},
+             {"context": "Приемка", "created_at": self.at(500), "description": g.FAILED}] if v else []) for n, v in last.items()}
+        return FakeApi({"/repos/o/r/actions/workflows/review-gate.yml/runs": {
+            "workflow_runs": [{"updated_at": self.at(failed)}] if failed is not None else []}, "/repos/o/r/pulls": pulls, **said})
+
+    def test_quiet_hour_costs_one_request(self):
+        for failed in (None, 91):
+            api = self.api(failed, p1=(300, "ждет приемки"))
+            self.assertEqual(g.missed(api, "main", self.NOW), [])
+            self.assertEqual(len(api.calls), 1)
+
+    def test_only_prs_without_a_fresh_result(self):
+        api = self.api(20, p1=(300, "ждет приемки"), p2=(20, "приемка набрана"), p3=(19, "приемка набрана"), p4=None,
+                       p5=(5, g.FAILED + ": KeyError"), p6=(11, g.BEGIN), p7=(9, g.BEGIN), p8=(9, None))
+        self.assertEqual(g.missed(api, "main", self.NOW), [1, 2, 4, 5, 6])
+
+    def main(self, event_name, missed, one):
+        calls, out = [], io.StringIO()
+
+        def calc(api, n, branch, reporter):
+            calls.append(n)
+            return one(n)
+        with tempfile.TemporaryDirectory() as tmp:
+            event = Path(tmp, "e.json")
+            event.write_text("{}", encoding="utf-8")
+            env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "x", "GITHUB_EVENT_NAME": event_name, "GITHUB_EVENT_PATH": str(event)}
+            with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(g, "target_prs", return_value=[1]), \
+                    unittest.mock.patch.object(g, "missed", missed), unittest.mock.patch.object(g, "evaluate_pr", calc), \
+                    contextlib.redirect_stdout(out):
+                return g.main(), calls, out.getvalue()
+
+    def test_sweep_runs_after_ci_only_and_never_reddens(self):
+        def broken(n):
+            if n == 3:
+                raise ValueError("сбой")
+            return "ok %d" % n
+        self.assertEqual(self.main("workflow_run", lambda *a: [1, 3, 4], broken)[:2], (0, [1, 3, 4]))
+        self.assertEqual(self.main("issue_comment", lambda *a: [3, 4], broken)[:2], (0, [1]))
+
+        def closed(*a):
+            raise g.ApiError("403")
+        code, calls, out = self.main("workflow_run", closed, broken)
+        self.assertEqual((code, calls), (0, [1]))
+        self.assertIn("не досчитаны", out)
+
+    def test_sweep_stops_when_the_limit_is_spent(self):
+        def one(n):
+            if n > 1:
+                raise self.LIMIT
+            return "ok"
+        code, calls, out = self.main("workflow_run", lambda *a: [3, 4], one)
+        self.assertEqual((code, calls), (0, [1, 3]))
+        self.assertIn("ждать до 03:50 МСК", out)
+
+    def test_own_failure_is_red_and_skips_the_sweep(self):
+        def one(n):
+            raise self.LIMIT
+        code, calls, out = self.main("workflow_run", lambda *a: [3], one)
+        self.assertEqual((code, calls), (1, [1]))
+        self.assertIn("::error::PR 1", out)
+
+    def test_limit_is_written_on_the_pr_even_when_reading_is_closed(self):
+        api = RunTest.setup_api(None, [])
+        for path in ("/repos/o/r/pulls/7/files", "/repos/o/r/commits/%s/statuses" % HEAD):
+            api.responses[path] = self.LIMIT
+        with self.assertRaises(g.RateLimited):
+            g.evaluate_pr(api, 7, "main", g.Reporter(api, "u"))
+        last = [c for c in api.calls if c[0] == "POST"][-1][2]
+        self.assertEqual(last["state"], "failure")
+        self.assertEqual(last["description"], "%s: %s" % (g.FAILED, self.LIMIT))
+        self.assertLessEqual(len(last["description"]), g.STATUS_DESCRIPTION_MAX)
+
+    def test_other_failure_names_only_its_type(self):
+        api = RunTest.setup_api(None, [])
+        api.responses["/repos/o/r/pulls/7/files"] = g.ApiError("адрес и подробности")
+        with self.assertRaises(g.ApiError):
+            g.evaluate_pr(api, 7, "main", g.Reporter(api, "u"))
+        last = [c for c in api.calls if c[0] == "POST"][-1][2]
+        self.assertEqual(last["description"], g.FAILED + ": ApiError; повторите запуском «Ворота приемки»")
+
+
 class MainTest(unittest.TestCase):
+    def test_unread_list_of_prs_is_a_plain_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            event, out = Path(tmp, "e.json"), io.StringIO()
+            event.write_text("{}", encoding="utf-8")
+            env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "x", "GITHUB_EVENT_NAME": "workflow_run", "GITHUB_EVENT_PATH": str(event)}
+            with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(g, "target_prs", side_effect=SweepTest.LIMIT), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(g.main(), 1)
+            self.assertIn("::error::список PR не прочитан: кончился часовой запас", out.getvalue())
+
     def test_exit_code_and_empty_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             event = Path(tmp, "e.json")
@@ -1923,7 +2092,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.doc["permissions"], {})
         job = self.doc["jobs"]["gate"]
         self.assertEqual(job["permissions"], {"contents": "read", "pull-requests": "read", "issues": "read", "checks": "write",
-                                            "statuses": "write"})
+                                            "statuses": "write", "actions": "read"})
         for step in job["steps"]:
             if "uses" in step:
                 self.assertEqual(step["with"]["ref"], "${{ github.event.repository.default_branch }}")

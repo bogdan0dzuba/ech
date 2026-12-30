@@ -5158,8 +5158,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     getAiPlaces: async (id) => {
-      const [sources, gaps] = await Promise.all([must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/sources`), must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/gaps`)]);
-      return normalizeAiPlaces(sources, gaps);
+      const read = (what: string) => must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-insights/${what}`);
+      return normalizeAiPlaces(...await Promise.all([read("sources"), read("gaps"), read("services").catch(() => null)]));
     },
     getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
     getGoogleCheck: async (id) => normalizeGoogleCheck(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/google-check`)),

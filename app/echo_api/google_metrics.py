@@ -11,8 +11,8 @@
 
 Правила:
 - токены берутся тем же путем, что у проверки живости (connections.access и connections.refresh, расшифровка и
-  обновление под блокировкой строки); вызовы Google только методы gsc_totals, gsc_generative_totals и ga4_totals
-  (белый список, #434);
+  обновление под блокировкой строки); вызовы Google только методы gsc_totals, gsc_generative_totals,
+  gsc_brand_split и ga4_totals (белый список, #434);
 - права читаются из connection.scopes: нет права на сервис, не выбран сайт или ресурс, нет подключения или оно в
   «нужно действие» это «нет данных», строка site_metric не пишется и ошибкой не считается;
 - нет строк в ответе Google = «нет данных»: ноль не пишется; пишется только отметка проверки (код no_rows, без
@@ -42,6 +42,7 @@ from echo_api import connections as conns
 from echo_api import crypto, service_hold
 from echo_api import google_api as ga
 from echo_api import google_oauth as go
+from echo_api import search_split as split
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget
@@ -252,7 +253,40 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None, bud
                 db.rollback()
                 log.error("Google: сбор %s упал (%s)", source, type(e).__name__)
                 counts["error"] += 1
+    if split.GOOGLE and "google_search" in todo and (known := state.get("token")):
+        _split(factory, client_id, api, known, todo["google_search"], today, budget, counts)
     return counts
+
+
+def _split(factory, client_id, api, token: str, subject: str, today: date, budget: Budget | None,
+           counts: Counter) -> None:
+    """Переходы по названию компании отдельно (search_split, Issue #2055): за то же окно и за закончившиеся месяцы.
+    Дополнение к числам выше: сбой их не трогает и повторится в следующий прогон."""
+    try:
+        with factory() as db:
+            due = split.months_due(db, client_id, "google", today)
+        for span, (first, last) in [(split.LAST, _period("google_search", today)), *due]:
+            if budget is not None and budget.expired():
+                counts["split_timeout"] += 1
+                return
+            try:
+                got = api.gsc_brand_split(token, subject, first.isoformat(), last.isoformat())
+            except ga.ApiError as e:
+                if e.status != 400:
+                    counts["split_error"] += 1
+                    return
+                got = None  # разреза у этого сайта нет
+                counts["split_declined"] += 1
+            with factory() as db:
+                if not guard(db, client_id, "google_search", subject):
+                    return
+                if got is None and split.known(db, client_id, "google", span, subject):
+                    continue  # разовый отказ прежних чисел не стирает: устареют сами
+                counts["split_" + split.put_google(db, client_id, span, subject, (first, last), got)] += 1
+                db.commit()
+    except Exception as e:  # noqa: BLE001 - дополнение не роняет сбор; значения в журнал не пишем
+        log.error("Google: переходы по названию компании: ошибка %s", type(e).__name__)
+        counts["split_failed"] += 1
 
 
 def run(factory, gateway, api, deadline: float | None = None, hard_stop: float | None = None) -> Counter:

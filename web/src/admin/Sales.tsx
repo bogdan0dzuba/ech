@@ -379,7 +379,7 @@ function SiteChecks({ site, today }: { site: SiteFunnel; today: string }) {
           <summary>Без контакта: последние {site.without.length}</summary>
           <ul className="site-checks">
             {site.without.map((s) => (
-              <li key={s.domain}><b>{s.domain}</b><span className="small faint">{whenText(s.at, today)}{!s.shown && ", отчета не увидели"}</span></li>
+              <li key={s.domain}><b>{s.domain}</b><span className="small faint">{whenText(s.at, today)}{!s.shown && ", отчета не увидели"}{s.page && ` · ${s.page}`}</span></li>
             ))}
           </ul>
         </details>
@@ -403,6 +403,8 @@ function LeadLine({ lead, index, board, busy, onOpen, onAdvance, onRejected }: {
       <div className="sale-who">
         <button type="button" id={`lead-open-${lead.id}`} className="lead-link sale-site" onClick={() => onOpen(false)}>{lead.domain}</button>
         <span className="small faint nowrap">{whenText(lead.lead_at, index.today)}</span>
+        {lead.page && <span className="small faint">{lead.page}</span>}
+        {lead.test && <Badge>Тест</Badge>}
       </div>
       <LeadContact lead={lead} onRejected={onRejected} />
       {!board && <div>{lead.status ? <Badge tone={STAGE_TONE[lead.status]}>{STATUS_LABEL[lead.status]}</Badge> : <span className="small faint">нет данных</span>}</div>}

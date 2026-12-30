@@ -9,7 +9,16 @@ from test_ai_panel_api import setup
 from test_strategy_api import sign_boss
 
 from echo_api import service_pages
-from echo_api.models import Article, CompanyProfileFact, CompanyProfileRun, Site, SiteIndex, SiteIndexPage
+from echo_api.models import (
+    Article,
+    CompanyProfileFact,
+    CompanyProfileRun,
+    Publication,
+    Site,
+    SiteIndex,
+    SiteIndexPage,
+    StrategyTopicSet,
+)
 
 SITE = "https://zub.ru"
 READ = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
@@ -178,6 +187,30 @@ def test_our_own_article_is_not_a_service_page(db):
                    html="", html_sha256="0" * 64, content_sha256="0" * 64, merge_sha="0" * 40))
     db.commit()
     assert seen(db, cid)["Имплантация зубов"][0] is None
+
+
+def test_the_service_page_we_wrote_is_its_page_once_it_is_out(db):
+    """Страница услуги выходит среди статей: по теме набора она находится, пока не вышла, адреса у нее нет."""
+    cid = client(db, "Имплантация зубов\nЛечение кариеса")
+    site = site_of(db, cid)
+    db.add(StrategyTopicSet(client_id=cid, site_id=site.id, site_url=site.url, source="model", generator="",
+                            sha256="1" * 64, brief_sha="a" * 64, imported_at=READ, topics=[
+                                {"query": "поставить имплант цена", "intent": "покупка", "cluster": "Импланты",
+                                 "service": "Имплантация зубов"},
+                                {"query": "лечение кариеса", "intent": "обучение", "cluster": "Кариес"}]))
+    made = [Article(client_id=cid, title=title, slug=slug, status="approved", html="", html_sha256="0" * 64,
+                    content_sha256="0" * 64, merge_sha="0" * 40)
+            for title, slug in (("Поставить имплант", "postavit-implant-tsena"),
+                                ("Лечение кариеса", "lechenie-kariesa"))]
+    db.add_all(made)
+    db.commit()
+    assert {k: v[0] for k, v in seen(db, cid).items()} == {"Имплантация зубов": None, "Лечение кариеса": None}
+    for a in made:
+        db.add(Publication(client_id=cid, article_id=a.id, channel="site", target=SITE, status="published",
+                           idempotency_key="k-" + a.slug, url=SITE + "/blog/" + a.slug, published_at=READ))
+    db.commit()
+    assert {k: v[0] for k, v in seen(db, cid).items()} == {
+        "Имплантация зубов": "/blog/postavit-implant-tsena", "Лечение кариеса": None}
 
 
 def test_a_name_without_meaning_is_not_a_service(db):

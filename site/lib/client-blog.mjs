@@ -125,7 +125,7 @@ function postFromItem(it) {
   const text = it.html.replace(/<[^>]*>/g, ' ');
   return {
     slug: it.slug, title, description: description || title, date: it.date, updated: it.date,
-    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: call ? `${it.html}\n${call}` : it.html, feedCall, body: typeof it.markdown === 'string' && it.markdown.length <= MAX_HTML ? it.markdown : '', segment: segment.charAt(0).toUpperCase() + segment.slice(1),
+    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: call ? `${it.html}\n${call}` : it.html, feedCall, body: typeof it.markdown === 'string' && it.markdown.length <= MAX_HTML ? it.markdown : '', segment: segment.charAt(0).toUpperCase() + segment.slice(1), service: it.service === true,
     words: text.split(/\s+/).filter(Boolean).length,
   };
 }
@@ -295,8 +295,8 @@ function css(cfg, base) {
 }
 
 // Лента /dzen.xml для канала клиента в Дзене (docs/research/dzen-rss.md): есть у каждого открытого для поиска блога, чтобы
-// к заявке в Дзен она уже была. Страницы под отрасли в нее не идут: это предложения, а не статьи.
-const feedPosts = (cfg, posts) => (cfg.indexable ? posts.filter((p) => p.body && !p.segment).slice(0, DZEN_ITEMS) : []);
+// к заявке в Дзен она уже была. Страницы под отрасли и страницы услуг в нее не идут: это предложения, а не статьи.
+const feedPosts = (cfg, posts) => (cfg.indexable ? posts.filter((p) => p.body && !p.segment && !p.service).slice(0, DZEN_ITEMS) : []);
 
 /** Картинки статей ленты: путь в каталоге клиента -> байты. У статьи без картинки места в ленте пока нет. */
 export async function clientCovers(cfg, posts, load) {

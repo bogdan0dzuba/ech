@@ -395,6 +395,10 @@ test('с текстом согласия: страница /soglasie/ с title 5
     assert.match(h, /data-consent="2026-12-28"/);
     SITE.auditConsentVersion = '2026-12-27';
     assert.throws(() => requireForAudit(), /имя в Telegram/);
+    SITE.auditConsentVersion = '2026-12-31'; // с этой версии сервер хранит страницу заявки: текст обязан ее назвать
+    assert.throws(() => requireForAudit(), /называть страницу/);
+    SITE.auditConsent = '<p>Страница сайта echo-ai.tech, с которой я запустил проверку.</p>';
+    requireForAudit();
     SITE.auditPrivacy = '';
     assert.throws(() => requireForAudit(), /заполнено не полностью/);
   } finally {

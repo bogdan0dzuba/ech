@@ -160,12 +160,23 @@ describe("«Продажи»: список и доска", () => {
 
   it("воронка с сайта: числа и сайты без контакта; пустая говорит об этом", async () => {
     const site = { days: 28, runs: 14, checked: 9, shown: 8, leads: 3, without: [
-      { domain: "tihij.ru", at: "2026-12-12T09:00:00+03:00", shown: true }, { domain: "zakryt.ru", at: "2026-12-11T09:00:00+03:00", shown: false }] };
+      { domain: "tihij.ru", at: "2026-12-12T09:00:00+03:00", shown: true, page: "Продвижение B2B" }, { domain: "zakryt.ru", at: "2026-12-11T09:00:00+03:00", shown: false }] };
     open({ getSales: vi.fn().mockResolvedValue(index([lead("a")], { site })) });
     const box = (await screen.findByText(/Диагностика на сайте/)).closest("section")!;
     expect([...box.querySelectorAll("dt, dd")].map((e) => e.textContent)).toEqual(
       ["Запустили проверку", "14", "Проверили сайтов", "9", "Увидели отчет", "8", "Оставили контакт", "3"]);
-    expect([...box.querySelectorAll("li")].map((e) => e.textContent)).toEqual(["tihij.ruСегодня", "zakryt.ruВчера, отчета не увидели"]);
+    expect([...box.querySelectorAll("li")].map((e) => e.textContent)).toEqual(["tihij.ruСегодня · Продвижение B2B", "zakryt.ruВчера, отчета не увидели"]);
+  });
+  it("пробная заявка помечена в списке и в карточке, страница названа словами", async () => {
+    await openCard({}, lead("a", { test: true, page: "Продвижение B2B" }));
+    expect(screen.getByText("Тест")).toBeTruthy();
+    expect(screen.getByText(/в воронку не входит/i)).toBeTruthy();
+    expect(screen.getByText(/С сайта .* · Продвижение B2B/)).toBeTruthy();
+  });
+  it("в списке у пробной заявки «Тест», у обычной нет", async () => {
+    open({ getSales: vi.fn().mockResolvedValue(index([lead("a", { test: true, page: "SEO под ключ" }), lead("b")])) });
+    const rows = within(await screen.findByRole("list", { name: "Заявки" })).getAllByRole("listitem");
+    expect(rows.map((row) => [!!within(row).queryByText("Тест"), !!within(row).queryByText("SEO под ключ")])).toEqual([[true, true], [false, false]]);
   });
   it("с сайта никто не проверял: вместо нулей слова", async () => {
     open({ getSales: vi.fn().mockResolvedValue(index([], { site: { days: 28, runs: 0, checked: 0, shown: 0, leads: 0, without: [] } })) });

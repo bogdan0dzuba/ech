@@ -321,6 +321,20 @@ def test_quota_answer_waits_for_tomorrow_and_does_not_stop_the_client(web, db, g
     assert len(asked(api)) == 3
 
 
+def test_used_up_quota_does_not_spend_attempts(web, db, gw):
+    """Клиент сам каждый день выбирает предел: статья без просьбы не остается."""
+    cid, _ = setup_client(web, db, gw)
+    articles(db, cid, "a")
+    api, fetch = FakeWm(), site("a")
+    for i in range(wr.TRIES + 1):
+        limited = ApiError("rate_limited", 3600)
+        limited.error_code = "QUOTA_EXCEEDED"
+        api.fail["recrawl"] = [limited]
+        go(gw, api, fetch, T0 + i * DAY)
+    go(gw, api, fetch, T0 + (wr.TRIES + 1) * DAY)
+    assert notes(db, cid) == [("quota_exceeded", "new")] * (wr.TRIES + 1) + [("ok", "new")]
+
+
 def test_other_limit_pauses_the_client(web, db, gw):
     cid, _ = setup_client(web, db, gw)
     articles(db, cid, "a", "b")

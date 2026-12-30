@@ -4,7 +4,7 @@
 Прежний код о них не знает.
 
 Revision ID: 0198
-Revises: 0197
+Revises: 0194
 Create Date: 2026-12-30
 """
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0198'
-down_revision: Union[str, Sequence[str], None] = '0197'
+down_revision: Union[str, Sequence[str], None] = '0194'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

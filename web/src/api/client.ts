@@ -270,6 +270,8 @@ import {
   type NotifyBot,
   type VkKeyState,
   type EngineState,
+  type ImportSource,
+  type PublisherGuard,
   type NotifyBotWebhook,
   type BankCode,
   type BankIncome,
@@ -2343,6 +2345,24 @@ export function normalizeDzenAvatar(raw: unknown): DzenAvatar {
 export function normalizeThreadsApp(raw: unknown): ThreadsAppState {
   const r = asObj(raw);
   return { configured: r.configured === true, app_id: strOrNull(r.app_id), updated_at: strOrNull(r.updated_at), redirect_uri: str(r.redirect_uri) };
+}
+
+/** Непонятный ответ это сбой, а не «запрета нет»: иначе блок молча пропал бы с экрана. */
+export function normalizePublisherGuard(raw: unknown): PublisherGuard {
+  const r = asObj(raw);
+  if (typeof r.held !== "boolean" || !Array.isArray(r.missing_imports)) throw new ApiRequestError("bad_response", 502);
+  const marks = asObj(r.imports);
+  const mark = (source: ImportSource) => {
+    const m = marks[source];
+    return isRec(m) ? { started_at: str(m.started_at), missing: finiteOrNull(m.missing) ?? 0 } : null;
+  };
+  return {
+    held: r.held, hold_since: strOrNull(r.hold_since), hold_reason: str(r.hold_reason), window_from: strOrNull(r.window_from),
+    imports: { release: mark("release"), ext: mark("ext") },
+    missing_imports: (["release", "ext"] as const).filter((x) => (r.missing_imports as unknown[]).includes(x)),
+    restore_check: Object.values(asObj(r.restore_check)).reduce<number>((sum, n) => sum + (finiteOrNull(n) ?? 0), 0),
+    unknown_needs_human: finiteOrNull(r.unknown_needs_human) ?? 0,
+  };
 }
 
 export function normalizeVkKey(raw: unknown): VkKeyState {
@@ -4997,6 +5017,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setThreadsApp: async (app_id: string, secret: string) => normalizeThreadsApp(await must<unknown>("PUT", "/api/admin/threads-app", { app_id, secret })),
     removeThreadsApp: async () => normalizeThreadsApp(await must<unknown>("DELETE", "/api/admin/threads-app")),
     getEngineState: () => must<EngineState>("GET", "/api/admin/engine"),
+    getPublisherGuard: async () => normalizePublisherGuard(await must<unknown>("GET", "/api/admin/publisher/guard")),
+    releasePublisherGuard: async (input) => normalizePublisherGuard(await must<unknown>("POST", "/api/admin/publisher/guard/release", input)),
     getDraftRewrite: () => must<DraftRewriteState>("GET", "/api/admin/draft-rewrite"),
     setDraftRewrite: (enabled: boolean) => must<DraftRewriteState>("PUT", "/api/admin/draft-rewrite", { enabled }),
     setDraftPictures: (enabled: boolean) => must<DraftRewriteState>("PUT", "/api/admin/draft-rewrite/pictures", { enabled }),

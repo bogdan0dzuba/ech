@@ -219,6 +219,7 @@ import {
   type PublishConnectionCheck,
   type PublishHandoff,
   type AdminCompanyProfile,
+  type PublisherGuard,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
@@ -2096,6 +2097,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       totals: { paid: open.term_months * open.articles_per_month, opening_balance: open.opening_balance, obligation, published: started ? cum : null, published_in_term: started ? cum : null, remaining: started ? Math.max(0, obligation - cum) : null },
       pipeline: started ? { waiting_client: 0, revision: 0, awaiting_site_merge: 0, publish_problem: 0, queued: 1 } : null,
     };
+  };
+  // ?mock_hold=run_gap (или другая причина): отправка стоит; &mock_hold_imports=no: импорта еще не было
+  const holdReason = params.get("mock_hold");
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
+  const imported = holdReason && params.get("mock_hold_imports") !== "no" ? { started_at: ago(0.2), missing: 0 } : null;
+  let demoGuard: PublisherGuard = {
+    held: holdReason !== null, hold_since: holdReason ? ago(1) : null, hold_reason: holdReason ?? "", window_from: holdReason ? ago(9) : null,
+    imports: { release: imported, ext: imported }, missing_imports: holdReason && !imported ? ["release", "ext"] : [],
+    restore_check: holdReason ? 3 : 0, unknown_needs_human: 0,
   };
   const needSuper = () => {
     need();
@@ -5825,13 +5835,29 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           google_traffic: { ok: 2, not_connected: 11 },
           speed: { ok: 8, no_data: 2, not_connected: 3 },
         },
-        publications: { statuses: { published: 19, pending: 48 }, publisher: "on" as const, restore_check: 0, alerts_overdue: 0 },
+        publications: { statuses: { published: 19, pending: 48 }, publisher: demoGuard.held ? "hold" as const : "on" as const, restore_check: demoGuard.restore_check, alerts_overdue: 0 },
         attention: { unknown: 0, unknown_needs_human: 0, failed: 1, awaiting_needs_human: 0, revision_requested: 2, rejected: 0 },
         jobs: {
           total: 20, known: 20, last_run_at: new Date().toISOString(), silent: [],
           failing: [{ title: "Операции банка в «Финансах»", errors: 4, overdue: true, last_ok_at: new Date(Date.now() - 8 * 3600_000).toISOString() }],
         },
       };
+    },
+    async getPublisherGuard() {
+      needSuper();
+      await delay(150);
+      return { ...demoGuard };
+    },
+    async releasePublisherGuard({ note, confirmed, without_ext }) {
+      needFresh();
+      await delay(150);
+      if (!demoGuard.held) throw new ApiRequestError("not_held", 409);
+      if (!confirmed) throw new ApiRequestError("bad_request", 400, { detail: "not_confirmed" });
+      if (note.replace(/\s/g, "").length < 10) throw new ApiRequestError("bad_request", 400, { detail: "note_short" });
+      if (demoGuard.missing_imports.some((x) => !(x === "ext" && without_ext && demoGuard.imports.ext === null)))
+        throw new ApiRequestError("bad_request", 400, { detail: "import_needed" });
+      demoGuard = { ...demoGuard, held: false, hold_since: null, hold_reason: "", missing_imports: [] };
+      return { ...demoGuard };
     },
     async getDraftRewrite() {
       needAdmin();

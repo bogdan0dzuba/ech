@@ -214,7 +214,7 @@ def test_post_without_a_signature_and_odd_comment(note):
 
 def test_offer_is_not_in_the_feed():
     """Страница услуги или отрасли: на сайте целиком, в ленте ее нет, соседняя статья есть."""
-    offer = page_call.off_feed("<p>Кухня от 90 000 руб.</p>") + page_call.for_wordpress("Закажите замер", "")
+    offer = page_call.off_feed("<p>Кухня от 90 000 руб.</p>" + page_call.as_html("Закажите замер"))
     found = run("echo echo_ai_connect_dzen_feed();", posts=[post(ID=1, post_content=offer), post(ID=2)]).stdout
     assert "s-2/" in found and "s-1/" not in found and "90 000" not in found
     assert run("echo echo_ai_connect_dzen_feed();", posts=[post(ID=1, post_content=offer)]).stdout == ""

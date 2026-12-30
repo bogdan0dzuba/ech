@@ -13,6 +13,8 @@ from echo_api import blog, dzen_setup, service_topics
 from echo_api.articles_routes import _to_dzen
 from echo_api.models import Article, Client, Site, StrategyTopicSet
 from echo_api.publishing import channel_marks, crosspost, page_call
+from echo_api.publishing.base import Outgoing
+from echo_api.publishing.channels import WordPressChannel
 
 SERVICE = {"query": "как выбрать", "intent": "покупка", "service": "Кухни на заказ", "asset": "цены и сроки"}
 PLAIN = {"query": "как выбрать", "intent": "выбор"}
@@ -93,16 +95,34 @@ def test_post_written_by_the_author_still_goes(db):
     assert w.tg_platform.calls == 1 and w.tg_row(aid).status == "published"
 
 
-def test_no_signature_for_the_feed(db):
+@pytest.mark.parametrize("via", ["blog", "plugin"])
+@pytest.mark.parametrize("topic", [SERVICE, PLAIN])
+def test_only_an_article_gets_a_signature_for_the_feed(db, monkeypatch, via, topic):
     w = PageWorld(db)
     accept(db, w.cid)
     rule(db, w.cid, "dzen", ZEN)
-    topics(db, w.cid, SERVICE)
+    monkeypatch.setattr(page_call, "feed", lambda *a: via)
+    topics(db, w.cid, topic)
     aid = article(db, w.cid)
     w.run(3, hours=9)
-    row = pub(db, aid, "site")
-    assert row.status == "published" and (row.feed_number, row.feed_call_text) == (None, None)
-    assert [x["channel"] for x in page_call.view(db, db.get(Article, aid), row)] == ["site"]
+    row, offer = pub(db, aid, "site"), topic is SERVICE
+    assert row.status == "published" and (row.feed_number, row.feed_call_text) == ((None, None) if offer else (1, ZEN))
+    assert w.site_items[0].service is offer  # площадка узнает о странице услуги и сама держит ее вне ленты
+    assert [x["channel"] for x in page_call.view(db, db.get(Article, aid), row)] == ["site"] + ["dzen"] * (not offer)
+
+
+@pytest.mark.parametrize("item,offer", [({}, False), ({"service": True}, True), ({"segment": "Клиники"}, True)])
+def test_wordpress_is_told_about_an_offer(item, offer):
+    sent = []
+
+    class Adapter:
+        publish = staticmethod(sent.append)
+        segment_section = staticmethod(lambda: None)
+
+    WordPressChannel(Adapter(), "https://kuhni.ru").publish(
+        Outgoing(key="echo-1-2", channel="site", slug="s", title="Т", body="<p>x</p>", published_on="2026-12-30",
+                 **item))
+    assert [p.offer for p in sent] == [offer]
 
 
 def test_blog_export_tells_the_site(db):

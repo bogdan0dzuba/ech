@@ -332,9 +332,10 @@ def test_wordpress_keeps_an_offer_out_of_dzen():
     wp = FakeWordPress()
     make(wp).publish(replace(payload(), call=OURS, offer=True))
     [post] = wp.posts
-    ref, rest = post["content"]["raw"].split("\n", 1)
-    assert ref.startswith("<!-- ref:") and "<p>Текст</p>" in rest
-    assert re.sub("<!-- echo-podpis -->.*?<!-- /echo-podpis -->", "", rest, flags=re.S).strip() == ""
+    raw = post["content"]["raw"]
+    assert "<p>Текст</p>" in raw and "Закажите замер" in raw
+    left = re.sub("<!-- echo-podpis -->.*?<!-- /echo-podpis -->", "", raw, flags=re.S)
+    assert re.fullmatch("<!-- ref:.{24} -->", left)
 
 
 def test_article_without_signatures_asks_nothing_and_is_the_same(db):

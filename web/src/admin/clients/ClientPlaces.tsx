@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import type { AiPlaces, ServicePages } from "../../api/aiInsights";
+import type { Abroad, AiPlaces, ServicePages } from "../../api/aiInsights";
 import { useApi } from "../../api/context";
 import { errorText } from "../../errors";
 import { fmtDate, plural } from "../../ui/kit";
-import { askedText, CARD_TEXT, gapRows, letterText, pageName, placeGroups, priceText, serviceRows, type PlaceGroup, type PlaceRow, type ServiceRow } from "./placesModel";
+import { abroadText, askedText, CARD_TEXT, gapRows, letterText, pageName, placeGroups, priceText, serviceRows, type PlaceGroup, type PlaceRow, type ServiceRow } from "./placesModel";
 import "./ClientPlaces.css";
 
 /** Сразу видно столько строк, остальные по кнопке. */
@@ -34,6 +34,7 @@ export function ClientPlaces({ id, name, company, onClose }: { id: string; /** �
   return (
     <section className="site-plan cl-places" aria-label={`Где появиться ${name}`}>
       {!data && !error && <p role="status">Смотрим ответы нейросетей…</p>}
+      {data?.abroad && <ClosedAbroad abroad={data.abroad} site={name} copy={(text) => void copy(text)} />}
       {data && (data.answers > 0 ? <Measured data={data} card={cardButton} letter={letterButton} /> : <NotMeasured data={data} card={cardButton} letter={letterButton} />)}
       {data && <Services data={data.services} site={name} copy={(text) => void copy(text)} />}
       {said && <p className="small" role="status">{said}</p>}
@@ -42,6 +43,17 @@ export function ClientPlaces({ id, name, company, onClose }: { id: string; /** �
         {error && <button type="button" className="btn sm" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Повторить</button>}
         <button type="button" className="btn ghost sm" onClick={onClose}>Закрыть</button>
       </div>
+    </section>
+  );
+}
+
+/** Иначе все остальное на экране зря: ChatGPT и Perplexity сайт не прочитают. Подозрение, поэтому сначала проверить. */
+function ClosedAbroad({ abroad, site, copy }: { abroad: Abroad; site: string; copy: (text: string) => void }) {
+  return (
+    <section className="cl-places-group">
+      <h3>Похоже, сайт не открывается из-за границы</h3>
+      <p className="small">С {fmtDate(abroad.since)} Google ни разу не смог открыть главную страницу, проверяли {plural(abroad.days, "день", "дня", "дней")}. {abroad.opened_on ? `У нас сайт открылся ${fmtDate(abroad.opened_on)}.` : "Мы сами его с тех пор не проверяли, сначала откройте сайт."} Если хостинг не пускает зарубежные адреса, ChatGPT и Perplexity сайт тоже не прочитают. Это подозрение, точно скажет хостинг.</p>
+      <div className="row"><button type="button" className="btn sm" onClick={() => copy(abroadText(site))}>Скопировать вопрос хостингу</button></div>
     </section>
   );
 }

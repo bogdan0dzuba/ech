@@ -4,7 +4,7 @@ import { normalizeAiPlaces as normalize } from "../../api/aiInsights";
 import { ApiProvider } from "../../api/context";
 import { ApiRequestError, type Api } from "../../api/types";
 import { ClientPlaces } from "./ClientPlaces";
-import { askedText, CARD_TEXT, letterText, pageName, placeGroups, priceText, serviceRows } from "./placesModel";
+import { abroadText, askedText, CARD_TEXT, letterText, pageName, placeGroups, priceText, serviceRows } from "./placesModel";
 
 // Ответы сервера: app/echo_api/ai_insights.py, sources и gaps
 const run = (system: string, day = "2026-12-30", kind = "search") => ({ system, kind, measured_on: day, status: "done" });
@@ -273,5 +273,22 @@ describe("Страницы услуг: чего не хватает на сай�
     expect(panel.getByText(/они взяты с сайта\. Список страниц неполный: прочитано 5 из 90 адресов\./)).toBeTruthy();
     expect(panel.queryByText(/Страница с ценой есть|Диваны/)).toBeNull();
     expect(panel.queryByRole("button", { name: "Скопировать просьбу о ценах" })).toBeNull();
+  });
+
+  it("сайт не открывается у Google: подозрение, наша проверка и вопрос хостингу", async () => {
+    const writeText = clipboard();
+    const { panel } = show(own([], { abroad: { since: "2026-12-26", last: "2026-12-29", days: 4, opened_on: "2026-12-28" } }));
+    expect(await panel.findByRole("heading", { name: "Похоже, сайт не открывается из-за границы" })).toBeTruthy();
+    expect(panel.getByText(/проверяли 4 дня\. У нас сайт открылся 28.* Это подозрение/)).toBeTruthy();
+    fireEvent.click(panel.getByRole("button", { name: "Скопировать вопрос хостингу" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(abroadText("shop.ru")));
+  });
+
+  it("сами с тех пор не открывали: так и сказано; признаков нет: блока нет", async () => {
+    const { panel } = show(own([], { abroad: { since: "2026-12-26", last: "2026-12-29", days: 3, opened_on: null } }));
+    expect(await panel.findByText(/сами его с тех пор не проверяли, сначала откройте сайт/)).toBeTruthy();
+    expect(own([], { abroad: null }).abroad).toBeNull();
+    expect(own([]).abroad).toBeNull();
+    expect(normalizeAiPlaces(sources([]), gaps(), null).abroad).toBeNull();
   });
 });

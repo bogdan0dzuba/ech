@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type EngineReason, type EngineState } from "../api/types";
@@ -6,6 +6,7 @@ import { ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { SuperAdminOnlyNotice } from "./AdminOnly";
 import { fmtDateTime } from "./aiKeysModel";
 import { PROVIDERS, REASON_TITLE, SOURCES } from "./engineReasons";
+import SendingHold from "./SendingHold";
 
 const SITE = [
   ["connected", "подключен"],
@@ -62,14 +63,14 @@ function todos(s: EngineState): Todo[] {
   // одна свежая ошибка человека не ждет: берем только те, о которых уже пишет и оповещение команде
   const stuck = s.jobs.failing.filter((j) => j.overdue).length + s.jobs.silent.length;
   const rows: (Todo | false)[] = [
-    p.publisher === "hold" && { text: "Публикация остановлена после восстановления базы" },
+    p.publisher === "hold" && { text: "Отправка остановлена, снять запрет можно в блоке выше" },
     p.publisher === "off" && { text: "Публикатор не запускался последнее время" },
     a.unknown_needs_human > 0 && { text: "Неясно, вышла ли публикация", n: a.unknown_needs_human, to: decisions },
     a.failed > 0 && { text: "Публикация не вышла", n: a.failed, to: decisions },
     a.awaiting_needs_human > 0 && { text: "Выход не подтверждается", n: a.awaiting_needs_human, to: decisions },
     a.revision_requested > 0 && { text: "Клиент просит доработать статью", n: a.revision_requested, to: decisions },
     a.rejected > 0 && { text: "Клиент отклонил статью", n: a.rejected, to: decisions },
-    p.restore_check > 0 && { text: "Публикации ждут сверки после восстановления базы", n: p.restore_check },
+    p.restore_check > 0 && { text: "Публикации ждут сверки с площадкой", n: p.restore_check },
     p.alerts_overdue > 0 && { text: "Оповещения о публикациях не доставлены больше часа", n: p.alerts_overdue },
     ...(Object.keys(PROVIDERS) as (keyof typeof PROVIDERS)[]).map((code) => {
       const n = s.connections[code].needs_action;
@@ -171,11 +172,13 @@ function State({ s }: { s: EngineState }) {
 export default function EngineStatus() {
   const api = useApi();
   const q = useAsync(() => api.getEngineState(), [api]);
+  const [asked, setAsked] = useState(0);
   return (
     <div className="stack-lg">
       <PageHead title="Состояние движка">
-        <button type="button" className="btn" onClick={q.retry} disabled={q.status === "loading"}>Обновить</button>
+        <button type="button" className="btn" onClick={() => { setAsked((n) => n + 1); q.retry(); }} disabled={q.status === "loading"}>Обновить</button>
       </PageHead>
+      <SendingHold version={asked} onReleased={q.retry} />
       {q.status === "loading" && <LoadingBlock label="Считаем состояние движка" />}
       {q.status === "error" && (q.error instanceof ApiRequestError && q.error.status === 403
         ? <SuperAdminOnlyNotice />

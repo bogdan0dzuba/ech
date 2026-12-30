@@ -109,7 +109,11 @@ IMPORT_SOURCES = ("release", "ext")  # content/ релиза (публичные
 
 
 class GuardError(Exception):
-    """Неверное действие человека (нет подтверждения, пустая причина)."""
+    """Неверное действие человека (нет подтверждения, пустая причина). code: какой это отказ, для текста на экране."""
+
+    def __init__(self, text: str, code: str = "bad_window"):
+        super().__init__(text)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -445,9 +449,9 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, 
     Отказ, пока после включения запрета не было полного импорта обоих источников (п. 5)."""
     note = (note or "").strip()
     if not confirmed:
-        raise GuardError("снятие запрета требует подтверждения: проверка по docs/BACKUP.md выполнена")
+        raise GuardError("снятие запрета требует подтверждения: проверка по docs/BACKUP.md выполнена", "not_confirmed")
     if _visible(note) < 10:
-        raise GuardError("нужна запись, что проверено (не короче 10 символов)")
+        raise GuardError("нужна запись, что проверено (не короче 10 символов)", "note_short")
     g = _row(db, lock=True)
     if g is None or g.hold_since is None:
         return False
@@ -455,7 +459,7 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, 
         # база не та, где включен запрет: восстановлена из копии, снятой во время запрета (С3). Запрет и отметки
         # импорта в ней из копии; сначала опознать базу заново (запуск публикатора или restore-hold), затем импорт
         raise GuardError("база восстановлена или перенесена после включения запрета: сначала включите запрет заново "
-                         "(restore-hold или запуск публикатора), затем полный импорт (docs/BACKUP.md)")
+                         "(restore-hold или запуск публикатора), затем полный импорт (docs/BACKUP.md)", "base_changed")
     missing = missing_imports(db, g.hold_since, now, without_ext=without_ext)
     if missing:
         names = {"release": "статьи релиза (echo-ctl content-import)", "ext": "ech-content (доставка с reimport)"}
@@ -465,7 +469,7 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, 
                          + ", ".join(names[s] for s in missing) + hint
                          + ". Импорт с кодом 1 не засчитывается: ошибку в его отчете нужно исправить (brief_mismatch:"
                          " снова выгрузить бриф клиента). После восстановления базы или отката снимка диска сначала"
-                         " restore-hold, даже если запрет уже действует, затем импорт (docs/BACKUP.md)")
+                         " restore-hold, даже если запрет уже действует, затем импорт (docs/BACKUP.md)", "import_needed")
     if g.hold_reason != "run_gap":
         _client_decides(db, now)
         _flag_manual(db, Publication.created_at >= g.hold_since, Publication.last_reason == "",

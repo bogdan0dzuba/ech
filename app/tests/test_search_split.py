@@ -390,6 +390,10 @@ def test_old_site_numbers_are_not_shown(google_on, genv, web, db, gw, ggw):  # n
     cid = world(web, db, ggw)
     google_collect(cid, ggw, FakeApi())
     assert split.view(db, cid)["google"]
+    db.execute(text("UPDATE connection SET status = 'needs_action', reason = 'refresh_rejected'"))
+    db.commit()
+    assert split.view(db, cid)["google"] is None  # подключение не работает: окно больше не обновится
+    db.execute(text("UPDATE connection SET status = 'active', reason = NULL"))
     db.execute(text("UPDATE site SET gsc_site_url = 'sc-domain:other.ru'"))
     db.commit()
     assert split.view(db, cid)["google"] is None
@@ -470,7 +474,7 @@ def test_growth_is_not_judged_when_the_name_changed(web, db, gw, was, only):
 
 def test_mark_follows_the_name_not_the_spelling():
     assert Brand("Вастэко").mark() == Brand("ООО «Вастэко»").mark() != Brand("Зубрекс").mark()
-    assert Brand("Стоматология Улыбка").mark() != Brand("Стоматология Дантист").mark()  # только целиком
+    assert Brand("Вастэко Зубрекс").mark() != Brand("Вастэко Ромлекс").mark()
 
 
 @pytest.mark.parametrize("site, shown", [

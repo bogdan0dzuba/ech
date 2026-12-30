@@ -1,17 +1,17 @@
 """Есть ли в запросе название компании (Issue #2055, docs/SEARCH-SPLIT.md). Правило для Яндекса: он запросы не делит.
 
-Как называют клиента: название проекта, домены сайта, название в кавычках после «ООО» или «компания» из анкеты. Запрос
-про компанию, если в нем есть такое название целиком: слитно или раздельно, русскими буквами или латиницей, с одной
-ошибкой в длинном названии; название из анкеты и проекта еще и в другой форме («доброго доктора»). Из части названия
-компанию называет только фамилия: «соколов стоматолог» при «Клиника доктора Соколова».
+Как называют клиента: название проекта, название из анкеты («ООО «Вастэко»», «Клиника «Вастэко»», «ООО Вастэко») и
+домены сайта. Запрос про компанию, если в нем есть такое название целиком: слитно или раздельно, русскими буквами или
+латиницей, с одной ошибкой в длинном названии; название из анкеты и проекта еще и в другой форме («доброго доктора»).
+Ищут обычно без лишних слов, поэтому из «Клиника Вастэко» и «Вастэко Казань» названием служит одно «Вастэко», а из
+«Клиника доктора Соколова» фамилия.
 
-Сомнение решается в пользу услуги: лишний запрос «по названию» спрятал бы работу статей. Поэтому название, которое
-целиком из слов словаря и в котором есть услуга, место или обычное слово («Окна Казань», «Мастер окон»), и название из
-одного слова словаря («Улыбка», «Ортодонт») правила не дают, и числа нет. Исключение: «Стоматология Улыбка», такая пара
-подряд бывает только названием. Необычный домен таким компаниям не помогает: ищут их и по названию. Поэтому и по одному
-домену не делим: он считается названием, только если так же компанию называют анкета или имя проекта. Имя человека или
-часть его почты, ставшие именем проекта при регистрации, названием сами не считаются. Текст запроса отсюда никуда не
-уходит.
+Правило либо узнает компанию так, как ее ищут, либо числа нет. Лишний запрос «по названию» спрятал бы работу статей, а
+пропущенный выдал бы за нее поиск компании. Поэтому нет правила у названия из слов словаря, где есть услуга, место или
+обычное слово («Окна Казань», «Стоматология Улыбка»), и из одного слова словаря («Улыбка», «Ортодонт»), даже когда
+домен необычный. Несколько слов словаря («Добрый доктор») это название, когда так же назван домен. По одному домену тоже не делим: он название, только если так же компанию называют анкета или имя
+проекта. Имя человека или часть его почты, ставшие именем проекта при регистрации, названием сами не считаются.
+Текст запроса отсюда никуда не уходит.
 """
 import hashlib
 import re
@@ -41,11 +41,27 @@ _BORROWED = frozenset(
     "лизинг логопед маникюр массаж мануальщик микроблейдинг нейминг ортодонт остеопат педикюр пилатес пирсинг подолог "
     "пескоструй психолог риелтор риэлтор ритейл роллы сантехник секонд септик скрининг суши тату тендер тонировка "
     "трихолог хостел шаурма шиномонтаж шугаринг шоурум эвакуатор эпиляция".split())
-_CALLED = re.compile(r"\b(?:ООО|ОАО|ЗАО|ПАО|АО|ИП|АНО|[Кк]омпани[яиюей]+)\s*[«\"“„]([^«»\"“”„\n]{2,80})[»\"”“]")
+_QUOTED = r"\s*[«\"“„]([^«»\"“”„\n]{2,80})[»\"”“]"
+_CALLED = re.compile(r"\b(?:ООО|ОАО|ЗАО|ПАО|АО|ИП|АНО|[Кк]омпани[яиюей]+)" + _QUOTED)
+# когда иначе названия нет: «ООО Вастэко» без кавычек и «Клиника «Вастэко»» в начале анкеты
+_CALLED_TOO = (re.compile(r"\b(?:ООО|ОАО|ЗАО|ПАО|АО|АНО)\s+([А-ЯЁA-Z][\w-]*(?: [А-ЯЁA-Z][\w-]*){0,3})"),
+               re.compile(r"\A\W*(?:[\w-]+\s+){0,3}" + _QUOTED))
+_PARTNER = re.compile(r"дилер|дистриб|представит|партн[её]р|поставщик|клиент|франш|продукц", re.I)  # чужая компания
+
+
+def _called(text: str, spare: bool) -> list[str]:
+    """Как компанию называет анкета. «Дилер компании «Торекс»» это название чужой."""
+    for rules in ((_CALLED,), _CALLED_TOO if spare else ()):
+        found = [m[1] for rule in rules for m in rule.finditer(text)
+                 if not _PARTNER.search(re.split(r"[.;\n]", text[:m.start(1)])[-1])]
+        if found:
+            return list(dict.fromkeys(found))
+    return []
+
 
 
 # «М.Видео» и «Дом.ру» это названия
-_ADDRESS = re.compile(r"[^\s«»\"(]+\.(?:[a-z]{2,}|xn--[a-z0-9-]+|рф|рус|онлайн|сайт|москва|дети|орг|бел)(?![^\W_])"
+_ADDRESS = re.compile(r"[^\s«»\"(]+\.(?:xn--[a-z0-9-]+|[a-z]{2,}|рф|рус|онлайн|сайт|москва|дети|орг|бел)(?![^\W_])"
                       r"(?:[/:][^\s)]*)?", re.I)
 
 
@@ -98,10 +114,6 @@ def _common(word: str) -> bool:
         p.normal_form == word and not _PROPER & set(p.tag.grammemes) for p in _morph().parse(word)))
 
 
-def _nominative(word: str) -> bool:
-    return any({"NOUN", "nomn"} <= set(p.tag.grammemes) for p in _morph().parse(word))
-
-
 def _any(word: str, check) -> bool:
     return any(check(x) for x in ({word} | _cyrillic(word) if re.fullmatch("[a-z]+", word) else {word}))
 
@@ -134,11 +146,12 @@ class Brand:
         signed_up = title.casefold() in {(x or "").strip().casefold() for x in people}
         about = str(brief.get("company") or "")
         called = [_ADDRESS.sub(" ", title)] if title and not address and not signed_up else []
-        # домен не поможет, если саму компанию зовут обычными словами: «улыбка отзывы» ушло бы к услугам
-        known = [self._add(_words(name), title=True) for name in (*called, *_CALLED.findall(about))]
         for site in (*addresses, title if address else None):
             for label in phrases_gate._labels(site):
                 self._add(_words(label), title=False)
+        self.sites = frozenset(self.names)
+        # домен не поможет, если саму компанию зовут обычными словами: «улыбка отзывы» ушло бы к услугам
+        known = [self._add(_words(name), title=True) for name in (*called, *_called(about, not called))]
         # smile-dent.ru про «Улыбку» ничего не говорит, а «ВентПром, вентиляция» на ventprom.ru говорит
         said = known or any(self._has(_words(x)) for x in (title if signed_up else "", _ADDRESS.sub(" ", about)))
         self.reason = None if self.names and all(known) and said else "no_name" if known else "no_title"
@@ -177,19 +190,21 @@ class Brand:
                     self.alone |= _said(word)
                     self.lemmas |= _surname(word)
         listed = all(p or _any(w, _common) for w, p in zip(words, plain, strict=True))
-        # «Барбершоп Бритва»: два существительных в именительном падеже так подряд пишут только в названии
-        beside = title and len(words) > 1 and not all(plain) and all(
-            _any(w, _nominative) and not _any(w, _place) and w not in query_norm.STOP_WORDS for w in words)
-        if listed and (any(plain) or len(words) == 1) and not beside:
+        if listed and (any(plain) or len(words) == 1):
             return False
+        own = [w for w, p in zip(words, plain, strict=True) if not p and not _any(w.replace("ch", "h"), _common)]
+        if title and len(words) > 1 and len(own) == 1:  # «Клиника Вастэко», «Вастэко Казань»: ищут просто «вастэко»
+            return len(own[0]) >= MIN_ALONE and self._add(own, title=True)
+        if title and 1 < len(own) < len(words):
+            self._add(own, title=True)
         said = {x for spelled in ("".join(words), "".join("ии" if w == "ai" else w for w in words))  # «эхо ии»
                 for x in islice(_said(spelled), MAX_READINGS) if len(x) >= MIN_SOUNDS}
-        if not said:
-            return False
+        if not said or title and len(words) > 1 and not own and not said & self.sites:
+            return False  # «Добрый доктор» или «Улыбка (тест)»: как его ищут, подскажет только такой же домен
         self.names |= said
         if len(words) == 1:
             self.lemmas.add(words[0])
-        elif title and not beside:
+        elif title:
             self.phrases.append([spoken(w) | _said(w) for w in words])
         return True
 

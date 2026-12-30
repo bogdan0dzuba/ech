@@ -31,6 +31,7 @@ from echo_api import (
     audit_crawl,
     audit_leads,
     audit_links,
+    audit_source,
     crypto,
     site_plan,
     site_probe,
@@ -423,8 +424,9 @@ def _pending(db: Session) -> int:
         AuditReport.created_at > func.now() - text("interval '%d seconds'" % STALE_SECONDS)))
 
 
-def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> AuditReport:
-    """Принять адрес, проверить лимиты и поставить проверку в очередь (или отдать свежую копию того же сайта)."""
+def create(db: Session, raw_url, ip: str | None, prober: Prober, runner, page=None) -> AuditReport:
+    """Принять адрес, проверить лимиты и поставить проверку в очередь (или отдать свежую копию того же сайта).
+    page: путь страницы с формой, как его прислал браузер."""
     url, host, explicit = parse_site(raw_url)
     visitor, network = visitor_subject(ip), network_subject(ip)
     check_hit(db, "create", visitor, LIMIT_CREATE, record=False, scope="visitor")  # дешевый отказ до работы с базой
@@ -437,7 +439,7 @@ def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> Audi
     if network:
         items.append(("network", "create48", network, LIMIT_CREATE_NET))
     fresh = fresh_copy(db, host)
-    row = accept(db, url, host, explicit, fresh, items, prober, runner)
+    row = accept(db, url, host, explicit, fresh, items, prober, runner, page=audit_source.clean(page))
     if fresh is not None:  # готовый результат: проверки, после которой сообщают команде, не будет
         audit_alerts.tell(row.id)
     return row
@@ -707,6 +709,9 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
     locked.contact_kind, locked.consent_version = kind, current
     locked.contact_enc = crypto.encrypt(contact, locked.id, "audit", "contact")
     locked.lead_at, locked.lead_status = func.now(), "new"
+    locked.is_test = contact == audit_source.TEST_CONTACT  # настоящий контакт на месте пробного отметку снимает
+    if not audit_source.kept(current):
+        locked.page = None
     db.commit()
     audit_alerts.tell(locked.id)
     db.refresh(row)

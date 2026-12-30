@@ -17,6 +17,8 @@ const lead: AuditLead = {
   report_status: "done", site_status: "ok", can_recheck: false,
   checked_at: "2026-12-10T09:15:00Z",
   claimed: false,
+  page: null,
+  test: false,
 };
 
 const draft: AuditProposal = {

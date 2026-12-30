@@ -86,7 +86,7 @@ CODES = {
     "no_topics": "в наборе нет тем",
     "too_many": "тем больше %d" % st.MAX_TOPICS,
     "too_large": "набор больше %d КБ" % (st.MAX_BYTES // 1024),
-    "bad_topic": "неверная тема: разрешены только cluster, query, intent, asset, reason, demand, pages, segment",
+    "bad_topic": "неверная тема: разрешены только cluster, query, intent, asset, reason, demand, pages, segment, service",
     "bad_intent": "намерение должно быть одним из: %s" % ", ".join(st.INTENTS),
     "required": "поле обязательно",
     "too_long": "поле длиннее допустимого",
@@ -97,13 +97,16 @@ CODES = {
                       "услуге (по ним сервер узнает, что уже приводит людей); таких страниц нет: поставьте \"pages\": []",
     "bad_segment": "segment: все слова отрасли должны быть в запросе вместе с услугой, одна тема на отрасль",
     "too_many_segments": "страниц под отрасли больше %d: оставить отрасли, которые ищут чаще" % st.MAX_SEGMENTS,
+    "bad_service": "service: только у темы с намерением «покупка» и без segment, одна тема на услугу",
+    "too_many_services": "страниц услуг больше %d: оставить главные услуги" % st.MAX_SERVICE_PAGES,
+    "service_not_in_brief": "service: название услуги дословно из раздела брифа «Услуги и товары»",
     "no_segment_demand": "отрасль без доказанного спроса: такого запроса нет в снимке Вордстата или его ищут реже %d раз в "
                          "месяц (словоформа и порядок слов не важны)" % SEGMENT_SHOWS,
     "demand_from_model": "в наборе от модели спрос не пишется: число из снимка Вордстата ставит доставка",
     "not_model": "набор треда пишется с source: model (manual только для набора сотрудника, флаг --manual)",
     "brief_mismatch": "brief_sha не равен sha256 файла brief-public.md входа: набор сделан не по этому брифу",
     "no_brief": "во входе нет brief-public.md",
-    "pii": "в запросе, активе или отрасли похоже на персональные данные",
+    "pii": "в запросе, активе, отрасли или услуге похоже на персональные данные",
     "bad_json": "файл не разбирается как JSON",
     "ranking": "подборка или рейтинг компаний, где клиент сам участник: возьмите «как выбрать» или сравнение способов "
                "(CONTENT-QUALITY.md, раздел 8)",
@@ -174,6 +177,11 @@ def _home(url: str) -> bool:
     return st.is_home(url) and "?" not in _page(url)
 
 
+def _words(text: str) -> str:
+    """Слова текста через пробел с краями: название услуги ищется в брифе целыми словами, знаки и регистр не важны."""
+    return " %s " % " ".join(ca.tokens(text))
+
+
 def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = False,
           articles: list = (), keys: list = ()) -> tuple[list, list, dict | None]:
     """(ошибки, замечания, чистый набор или None). Ошибка и замечание: (номер темы с 1 или None, поле или None, текст).
@@ -214,9 +222,11 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
         for url in t.get("pages", ()):
             groups.setdefault(_page(url), set()).add(st.topic_key(t["cluster"]))
     brief_ymyl = ca.ymyl_hits(ca.brief_section((brief or b"").decode("utf-8", "replace"), "Тематика", "Услуги и товары", "Компания"))
+    offers = _words(ca.brief_section((brief or b"").decode("utf-8", "replace"), "Услуги и товары"))
     seen, kept = {}, []
     for i, t in enumerate(clean["topics"], 1):
-        for value, name in ((t["query"], "query"), (t["asset"], "query"), (t.get("segment", ""), "segment")):
+        for value, name in ((t["query"], "query"), (t["asset"], "query"), (t.get("segment", ""), "segment"),
+                            (t.get("service", ""), "service")):
             found = sorted(set(pii.kinds(value, names=False)))
             if found:
                 errors.append((i, name, "%s (%s)" % (CODES["pii"], ", ".join(found))))
@@ -224,6 +234,8 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
             found = ranking(t[name])
             if found:  # набор сотрудника решает человек: ему замечание
                 (errors if found == "ranking" and not manual else notes).append((i, name, CODES[found]))
+        if brief is not None and t.get("service") and _words(t["service"]) not in offers:
+            errors.append((i, "service", CODES["service_not_in_brief"]))
         segment = st.segment_stems(t.get("segment"), t["query"])
         if segment:
             shows = t["demand"]["count"] if t["demand"] else wk.asked(t["query"], keys)
@@ -249,12 +261,17 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
             notes.append((i, "query", "повторяет тему %d (словоформа, город или «цена»): сервер оставит одну" % seen[key]))
             continue
         seen[key] = i
-        near = next((n for n, s, o in kept if st.close_topics(stems, segment, s, o)), None)
+        service = st.stemset(t.get("service"))  # страница услуги и статья о ней сервер близкими не считает
+        near = next((n for n, s, o, page in kept if bool(service) == page and st.close_topics(stems, segment, s, o)), None)
         if near is not None:
             notes.append((i, "query", "близка к теме %d: сервер поставит «нужна проверка»" % near))
-        kept.append((i, stems, segment))
-        page = next((u for u, s, head in page_keys if st.covers(stems, segment, s, head=head)), None)
-        if page is not None:
+        kept.append((i, stems, segment, bool(service)))
+        page = next((u for u, s, head in page_keys if st.covers(stems, segment, s, head=head)
+                     or service and st.covers(service, segment, s, head=head)), None)
+        if page is not None and service:
+            notes.append((i, "service", "похожа на свою %s: если это страница услуги, сервер поставит «обновление» и новой "
+                                        "страницы не будет" % page))
+        elif page is not None:
             notes.append((i, "query", "похожа на свою %s: сервер поставит «обновление», «нужна проверка» "
                                       "или отказ, новой статьи не будет" % page))
         if not t["asset"]:
@@ -346,6 +363,15 @@ def returns(body_bytes: bytes, clean: dict, pages: list, former: list, found: li
     return errors, notes
 
 
+def no_services(clean: dict, brief: bytes | None) -> list:
+    """Замечание набору треда: ни одной страницы услуги (docs/STRATEGY.md, раздел 5б)."""
+    offers = ca.brief_section((brief or b"").decode("utf-8", "replace"), "Услуги и товары")
+    if not offers.strip() or any(t.get("service") for t in clean["topics"]):
+        return []
+    return [(None, "service", "в наборе нет ни одной страницы услуги: добавьте темы с полем service для услуг брифа без своей "
+                              "страницы в site-pages.tsv; у всех услуг страницы уже есть: напишите это в описании PR")]
+
+
 def _line(kind: str, item) -> str:
     n, field, text = item
     where = ", ".join(x for x in ("тема %d" % n if n else "", "поле %s" % field if field else "") if x)
@@ -367,7 +393,8 @@ def main(argv=None) -> int:
         names = [list(dict.fromkeys(t["cluster"] for t in topics)) for topics in former]
         more = returns(raw, clean, pages, names, read_found(listed))
         works = at.read(listed.read_text(encoding="utf-8") if listed.is_file() else "")
-        errors, notes = errors + more[0], notes + more[1] + leaning(works, clean["topics"], former[0] if former else [])
+        errors, notes = errors + more[0], notes + more[1] + no_services(clean, brief)
+        notes += leaning(works, clean["topics"], former[0] if former else [])
     if clean is not None:
         keys = wk.client_rows(args.input)[1]
         more = cr.check_topics(args.input, clean["topics"], asked=lambda q: wk.asked(q, keys) is not None)
@@ -382,8 +409,8 @@ def main(argv=None) -> int:
             print("тем, чей запрос есть в снимке Вордстата: %d из %d (им доставка поставит число, если клиент в wordstat-clients.txt)" % (sum(d is not None for d in found), len(found)))
         clusters = sorted({t["cluster"] for t in clean["topics"]})
         intents = {k: sum(1 for t in clean["topics"] if t["intent"] == k) for k in st.INTENTS}
-        print("тем: %d, из них страниц под отрасль: %d, кластеров: %d, намерения: %s" % (
-            len(clean["topics"]), sum("segment" in t for t in clean["topics"]), len(clusters),
+        print("тем: %d, из них страниц под отрасль: %d, страниц услуг: %d, кластеров: %d, намерения: %s" % (
+            len(clean["topics"]), sum("segment" in t for t in clean["topics"]), sum("service" in t for t in clean["topics"]), len(clusters),
                                                        ", ".join("%s %d" % kv for kv in intents.items() if kv[1])))
         print("источник ценности: %s" % ", ".join("%s %d" % (k.lower(), n) for k, n in tv.counts([t["asset"] for t in clean["topics"]]).items()))
     print("итог: %s" % ("ошибки, набор не загружать" if errors else "можно загружать"))

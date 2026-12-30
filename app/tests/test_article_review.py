@@ -806,7 +806,8 @@ def test_topics_of_the_former_site_are_not_used(db, full, old):  # noqa: F811
     topic_set(db, full, topic("remont kotla", cluster="Ремонт"))
     site = db.scalar(select(Site).where(Site.client_id == full))
     assert rv.topics_by_publication(db, full, site) == {
-        old: {"cluster": "Ремонт", "intent": "обучение", "asset": "чек-лист проверки котла"}}
+        old: {"cluster": "Ремонт", "intent": "обучение", "asset": "чек-лист проверки котла",
+              "query": "remont kotla"}}
     assert rv.topics_by_publication(db, full, Site(id=uuid.uuid4(), client_id=full)) == {}
 
 
@@ -1159,7 +1160,16 @@ def test_topic_of_two_sets_belongs_to_its_newest_group(db, full):  # noqa: F811
     topic_set(db, full, topic("remont a", cluster="Котлы", asset="Свой расчет"), topic("remont b", cluster="Насосы"))
     site = db.scalar(select(Site).where(Site.client_id == full))
     assert rv.topics_by_slug(db, full, site)["remont-a"] == {
-        "cluster": "Котлы", "intent": "обучение", "asset": "Свой расчет"}
+        "cluster": "Котлы", "intent": "обучение", "asset": "Свой расчет",
+         "query": "remont a"}
+
+
+def test_same_query_twice_in_a_set_belongs_to_the_service_page(db, full):  # noqa: F811
+    """Как в плане: порядок строк набора не важен."""
+    page = dict(topic("okna", intent="покупка", asset="цены и сроки"), service="Окна")
+    topic_set(db, full, topic("okna"), page)
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    assert rv.topics_by_slug(db, full, site)["okna"]["service"] == "Окна"
 
 
 def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
@@ -1168,7 +1178,8 @@ def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
     topic_set(db, other, topic("statya b", cluster="Подготовка экспертных статей"))
     site = db.scalar(select(Site).where(Site.client_id == full))
     assert rv.topics_by_slug(db, full, site) == {
-        "statya-a": {"cluster": "Экспертные статьи", "intent": "обучение", "asset": "чек-лист проверки котла"}}
+        "statya-a": {"cluster": "Экспертные статьи", "intent": "обучение", "asset": "чек-лист проверки котла",
+                    "query": "statya a"}}
 
 
 def test_renamed_group_raises_its_new_topics(db, full, monkeypatch):  # noqa: F811
@@ -1390,6 +1401,15 @@ def test_works_reads_topic_and_industry_of_the_article(db, full):  # noqa: F811
     put_closed(db, full, *rows)
     assert rv.works(db, full, TODAY) == {"status": "ok", "articles": 20, "need": 20,
                                          "more": ["compare", "calc", "industry"], "less": ["learn", "general"]}
+
+
+def test_works_does_not_count_service_pages(db, full):  # noqa: F811
+    """Страница услуги (STRATEGY, раздел 5б) не статья: с нею вывод «намерение купить» судил бы о них вместе."""
+    put_closed(db, full, *put_articles(db, full, ["Окна"] * 20, [30] * 10 + [0] * 10))
+    topic_set(db, full, *[dict(topic("s %d" % i, intent="покупка"), service="Окна %d" % i) for i in range(5)])
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=900)))
+    db.commit()
+    assert rv.works(db, full, TODAY)["articles"] == 15
 
 
 def test_works_compares_articles_of_one_month(db, full):  # noqa: F811

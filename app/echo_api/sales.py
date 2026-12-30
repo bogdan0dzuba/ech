@@ -24,12 +24,14 @@ from sqlalchemy import (
     func,
     select,
 )
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from echo_api import (
     access,
     audit_leads,
     audit_service,
+    audit_source,
     client_overview,
     crypto,
     domain_moves,
@@ -206,21 +208,27 @@ def _summary(event: SalesEvent) -> dict:
 def site_funnel(db: Session) -> dict:
     """Путь с открытой формы сайта за SITE_DAYS дней, по сайтам, а не по проверкам: один человек проверяет сайт не раз.
     runs: сколько раз проверку запустили, каждое принятое нажатие кнопки это своя строка отчета.
-    without: кто контакт не оставил и отчет в кабинет не забрал, новые сверху."""
+    Пробные заявки команды (is_test) сюда не входят.
+    without: кто контакт не оставил и отчет в кабинет не забрал, новые сверху.
+    page: с какой страницы echo-ai.tech пришли к форме, последняя известная."""
     lead = func.bool_or(AuditReport.contact_kind.is_not(None))
     shown = func.bool_or((AuditReport.status == "done") & (AuditReport.site_status != "unavailable"))
     claimed, at = func.bool_or(AuditReport.client_id.is_not(None)), func.max(AuditReport.created_at)
+    page = func.array_agg(aggregate_order_by(AuditReport.page, AuditReport.created_at.desc())).filter(
+        AuditReport.page.is_not(None))
     since = now() - timedelta(days=SITE_DAYS)
     # внесенную вручную узнаем и по журналу: удаление клиента стирает с отчета все поля заявки
     added = select(PlatformAuditLog.object_id).where(PlatformAuditLog.action == "audit_lead.add",
                                                      PlatformAuditLog.created_at > since)
-    found = db.execute(select(AuditReport.host, shown, lead, claimed, at, func.count()).where(
-        AuditReport.staff_at.is_(None), func.coalesce(AuditReport.consent_version, "") != audit_leads.MANUAL,
+    found = db.execute(select(AuditReport.host, shown, lead, claimed, at, page, func.count()).where(
+        AuditReport.staff_at.is_(None), AuditReport.is_test.is_(False),
+        func.coalesce(AuditReport.consent_version, "") != audit_leads.MANUAL,
         AuditReport.created_at > since, AuditReport.status.in_(("done", "failed")),
         cast(AuditReport.id, String).not_in(added),
     ).group_by(AuditReport.host).order_by(at.desc())).all()
-    quiet = [{"domain": shown_host(host), "at": when.isoformat(), "shown": bool(ok)}
-             for host, ok, left, taken, when, _ in found if not left and not taken]
+    quiet = [{"domain": shown_host(host), "at": when.isoformat(), "shown": bool(ok),
+              "page": audit_source.name(pages[0]) if pages else None}
+             for host, ok, left, taken, when, pages, _ in found if not left and not taken]
     return {"days": SITE_DAYS, "runs": sum(n for *_, n in found), "checked": len(found),
             "shown": sum(bool(ok) for _, ok, *_ in found),
             "leads": sum(left for _, _, left, *_ in found), "without": quiet[:SITE_LIST]}
@@ -497,7 +505,8 @@ def add(db: Session, actor: AppUser, site: str, kind: str, value: str, source: s
         rid = uuid.uuid4()
         access.audit(db, actor, "audit_lead.add", rid, kind=kind, source=source)
         return dict(id=rid, contact_kind=kind, contact_enc=_seal(contact, rid, "contact"),
-                    consent_version=audit_leads.MANUAL, lead_at=now(), lead_status="in_work"), SalesEvent(
+                    consent_version=audit_leads.MANUAL, lead_at=now(), lead_status="in_work",
+                    is_test=contact == audit_source.TEST_CONTACT), SalesEvent(
                         report_id=rid, kind="start", actor_id=actor.id, owner_id=actor.id, source=source)
 
     fields, event = prepare()

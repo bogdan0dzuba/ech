@@ -1,6 +1,6 @@
 # Страницы почти на первой странице поиска
 
-Обновлено: 30.12.2026. Issue #2054, решение __PR__. Код: `app/echo_api/page_lift.py` (отбор, числа до и после, итог), `page_improve_routes.py` и `admin_page_edit_routes.py` (чтение), экраны `web/src/screens/PageEdit.tsx` (`NearPages`) и `web/src/screens/analytics/LiftedPages.tsx`.
+Обновлено: 30.12.2026. Issue #2054, решение 2164. Код: `app/echo_api/page_lift.py` (отбор, числа до и после, итог), `page_improve_routes.py` и `admin_page_edit_routes.py` (чтение), экраны `web/src/screens/PageEdit.tsx` (`NearPages`) и `web/src/screens/analytics/LiftedPages.tsx`.
 
 Страницу на местах 11-30 поиск уже выбрал, но люди до нее не долистывают. Ставим на нее ссылку с близкой по теме страницы этого же сайта и через пять недель смотрим, помогло ли.
 

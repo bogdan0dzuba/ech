@@ -5,7 +5,7 @@ from time import sleep
 
 import pytest
 from helpers import sign_in
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from test_article_results import published
 from test_numbers_summary import lines_of, summary
 from test_page_edit import only_the_button_decides  # noqa: F401
@@ -24,6 +24,7 @@ from echo_api.models import (
     PageLift,
     PageWatch,
     PageWatchPage,
+    RepoAccess,
     Site,
     now,
 )
@@ -386,6 +387,16 @@ def test_yandex_before_ends_with_the_merge(article):
     st.db.commit()
     page_lift.step(st.db, st.cid)
     assert lift(st) is None and lift(st, "yandex").base["to"] == last.isoformat()
+
+
+def test_waiting_link_is_watched_without_the_repository(st):
+    place(st)
+    st.db.execute(delete(RepoAccess).where(RepoAccess.client_id == st.cid))
+    st.db.commit()
+    assert st.cid in page_improve._clients(st.db)
+    st.db.execute(update(PageLift).values(result="same", ended_at=now()))
+    st.db.commit()
+    assert st.cid not in page_improve._clients(st.db)
 
 
 def test_sweep_keeps_the_numbers(st, monkeypatch):

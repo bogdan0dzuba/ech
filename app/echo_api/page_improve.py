@@ -46,6 +46,7 @@ from echo_api.models import (
     AuditLog,
     PageEdit,
     PageImprove,
+    PageLift,
     PageTask,
     PageWatch,
     PageWatchPage,
@@ -820,7 +821,8 @@ def one_site(db: Session, client_id, deps=None, runner=None, wp: improve_wp.Deps
 def _clients(db: Session) -> list:
     allowed = select(RepoAccess.client_id)  # можно ли править, решает one_site: это включает само подключение
     begun = select(PageImprove.client_id).where(PageImprove.status.in_(ACTIVE))
-    return sorted(set(db.scalars(allowed)) | set(db.scalars(improve_wp.clients())) | set(db.scalars(begun)), key=str)
+    lifted = select(PageLift.client_id).where(PageLift.result.is_(None))  # ссылка ждет итога, хоть доступ и сняли
+    return sorted(set().union(*(db.scalars(q) for q in (allowed, lifted, improve_wp.clients(), begun))), key=str)
 
 
 def sweep_once(deps=None, runner=None, wp: improve_wp.Deps | None = None) -> int:

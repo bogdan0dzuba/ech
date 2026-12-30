@@ -320,6 +320,40 @@ def test_allow_button_creates_an_author_and_returns_only_to_us(plugin):
     assert again["user_login"] == got["user_login"] and again["password"] != got["password"]
 
 
+def test_readers_see_the_company_and_the_admin_may_rename_it(plugin):
+    """Автор статьи для читателя это компания (Issue #2075). Прежнюю установку меняем один раз, выбор человека нет."""
+    title, seen = 'Кухни "Вега" & Ко', 'Кухни "Вега" &amp; Ко'
+    was = php("echo get_option('blogname');")
+
+    def ours(change=""):
+        return json.loads(php(change + "$u=get_userdata(echo_ai_connect_ours()->ID);"
+                              "echo wp_json_encode(array($u->display_name,$u->first_name));"))
+    try:
+        php("update_option('blogname','%s');" % title)
+        page, done = allow()
+        assert "читатели увидят: «Кухни &quot;Вега&quot; &amp; Ко»" in page.text and done.status_code == 303
+        first = ours()
+        assert first == [seen, "Echo AI"]
+        creds = creds_of(done)
+        post = rest(creds, "POST", "/posts", json={"title": "Кто автор", "content": "Текст", "status": "publish"})
+        assert post.status_code == 201
+        feed = html.unescape(httpx.get(STAND + "/?feed=rss2", verify=_ctx(), timeout=30).text)
+        assert feed.count("<title>Кто автор</title>") == feed.count("<dc:creator><![CDATA[%s]]>" % title) == 1
+        # прежняя версия плагина: автор «Echo AI», отметки о замене нет
+        old = "wp_update_user(array('ID'=>echo_ai_connect_ours()->ID,'display_name'=>'Echo AI','first_name'=>''));"
+        assert ours(old + "delete_option('echo_ai_connect_named');") == ["Echo AI", ""]
+        with factory(creds) as a:
+            assert a.check_access().ok
+        assert ours()[0] == "Echo AI"  # запросы самого Echo AI имя не меняют
+        allow()  # администратор зашел в админку
+        assert ours() == first
+        assert ours(old)[0] == "Echo AI"
+        page, _ = allow()
+        assert ours()[0] == "Echo AI" and "читатели увидят: «Echo AI»" in page.text  # вернул сам: его выбор
+    finally:
+        php("update_option('blogname','%s');" % was)
+
+
 def test_allow_needs_admin_state_and_untouched_author_role(plugin, pw):  # noqa: F811
     page, done = allow(state="короткая<script>")
     assert done is None and "Подключить сайт к Echo AI" not in page.text and "короткая" not in page.text

@@ -3,7 +3,7 @@
  * Plugin Name: Echo AI Connect
  * Plugin URI: https://echo-ai.tech/
  * Description: Подключает сайт к Echo AI: по кнопке администратора создает отдельного пользователя с ролью «Автор», ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google, добавляет описание для поиска к записям Echo AI, если его на странице нет, и отдает эти записи лентой для Дзена. Исправлять старые записи сайта разрешает только отдельная отметка администратора. Произвольный код не принимает.
- * Version: 1.9.0
+ * Version: 1.10.0
  * Requires at least: 5.6
  * Requires PHP: 7.2
  * Author: Echo AI
@@ -19,6 +19,7 @@ const ECHO_AI_CONNECT_USER = 'echo_ai_connect_user';
 const ECHO_AI_CONNECT_MARK = 'echo_ai_connect_created'; // отметка пользователя, которого создал плагин
 const ECHO_AI_CONNECT_OLD = 'edit_others_posts'; // право из отметки «Разрешить исправлять старые записи», его дает только администратор
 const ECHO_AI_CONNECT_REWRITE = 'echo_ai_connect_rewrite'; // отметку поставили, когда в ней уже говорилось о новом тексте статьи
+const ECHO_AI_CONNECT_NAMED = 'echo_ai_connect_named'; // прежнее имя автора «Echo AI» уже заменили
 const ECHO_AI_CONNECT_WAS = '_echo_ai_connect_was'; // у записи: хеш и дата текста, который заменил плагин
 // Доступ отправляется только сюда: адрес из запроса не берется
 const ECHO_AI_CONNECT_RETURN = 'https://api.echo-ai.tech/api/connections/wordpress/callback';
@@ -95,6 +96,26 @@ function echo_ai_connect_made($user) {
 /** Пользователи, которых создавал плагин: его могли удалить и поставить снова, поэтому ищем по метке, а не по настройке. */
 function echo_ai_connect_marked() {
     return get_users(array('meta_key' => ECHO_AI_CONNECT_MARK, 'meta_value' => '1'));
+}
+
+/** Кого читатель видит автором статей: компанию, которая отвечает за текст, а не сервис, который его готовит. */
+function echo_ai_connect_name() {
+    $name = trim(mb_substr(sanitize_text_field(wp_specialchars_decode(get_option('blogname'), ENT_QUOTES)), 0, 100));
+    return $name !== '' ? $name : (string) wp_parse_url(home_url(), PHP_URL_HOST);
+}
+
+/** Прежние версии ставили автором «Echo AI». Меняем один раз: дальше имя в руках администратора сайта. */
+add_action('admin_init', 'echo_ai_connect_rename');
+function echo_ai_connect_rename() {
+    if (get_option(ECHO_AI_CONNECT_NAMED) || !current_user_can('edit_users')) {
+        return;
+    }
+    foreach (echo_ai_connect_marked() as $user) {
+        if ($user->display_name === 'Echo AI') {
+            wp_update_user(array('ID' => $user->ID, 'display_name' => wp_slash(echo_ai_connect_name()), 'first_name' => 'Echo AI'));
+        }
+    }
+    update_option(ECHO_AI_CONNECT_NAMED, '1');
 }
 
 /** Пользователь «Echo AI», доступом которого пользуется Echo AI, или null. */
@@ -653,7 +674,7 @@ function echo_ai_connect_describe($page, $text, $whole) {
 function echo_ai_connect_reply($status = 200, $extra = array()) {
     $data = array(
         'plugin' => 'echo-ai-connect',
-        'version' => '1.9.0',
+        'version' => '1.10.0',
         'can_write' => echo_ai_connect_can_write(),
         'keeps_text' => echo_ai_connect_is_marked(get_current_user_id()), // правка заголовка не портит текст записи (echo_ai_connect_unchanged)
         'hides_call' => true, // подпись сайта в ленту Дзена не попадает (dzen.php, echo_ai_connect_dzen_html)
@@ -670,7 +691,7 @@ add_action('rest_api_init', function () {
         'methods' => 'GET',
         'permission_callback' => '__return_true',
         'callback' => function () {
-            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.9.0'));
+            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.10.0'));
         },
     ));
     register_rest_route('echo-ai-connect/v1', '/link/(?P<post>\d+)', array(
@@ -770,7 +791,8 @@ function echo_ai_connect_author() {
     $id = wp_insert_user(array(
         'user_login' => $login,
         'user_pass' => wp_generate_password(40), // этим паролем никто не входит, он нигде не показывается
-        'display_name' => 'Echo AI',
+        'display_name' => wp_slash(echo_ai_connect_name()),
+        'first_name' => 'Echo AI', // так его зовут в списке пользователей: читателям это имя не показывается
         'role' => 'author',
     ));
     if (is_wp_error($id)) {
@@ -840,8 +862,11 @@ function echo_ai_connect_allow_form($state) {
         echo '<p>' . esc_html($obstacle) . '</p></div>';
         return;
     }
+    $user = echo_ai_connect_ours(); // подключали раньше: имя мог сменить администратор
+    $name = $user ? $user->display_name : echo_ai_connect_name();
     echo '<p>После нажатия «Разрешить» плагин создаст отдельного пользователя «Echo AI» с ролью «Автор» и передаст Echo AI доступ только к нему. Он сможет:</p>'
         . '<ul class="ul-disc"><li>публиковать и менять свои записи, загружать к ним картинки;</li><li>заполнять три поля ниже: номер счетчика и коды подтверждения;</li><li>ставить и убирать на главной странице метатег, которым Дзен подтверждает сайт.</li></ul>'
+        . '<p>Автором статей читатели увидят: «' . esc_html($name) . '». Другое имя можно выбрать в профиле этого пользователя.</p>'
         . '<p>Записи, которые он опубликует, сайт отдает еще и открытой лентой для Дзена по адресу /dzen.xml. Она включается сама, в Дзен ее отправляете только вы.</p>'
         . '<p>Остальные настройки, плагины и пользователей он менять не сможет, записи других авторов тоже, если вы не поставите отметку ниже. Ваш пароль не передается. Отключить: удалите пользователя «Echo AI», а его записи передайте другому, если хотите их оставить.</p>'
         . '<p>Нажимайте, только если ждали эту ссылку от тех, кто ведет ваш сайт.</p>';

@@ -7,7 +7,7 @@
 заново следующий сбор (месяцы только последние два).
 
 Revision ID: 0196
-Revises: 0191
+Revises: 0192
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0196'
-down_revision: Union[str, Sequence[str], None] = '0191'
+down_revision: Union[str, Sequence[str], None] = '0192'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

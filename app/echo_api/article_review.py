@@ -4,11 +4,12 @@
 их правилам улучшения (article_opportunities.decide) и хранит вывод частью отчета: что изменилось и что менять. Те же
 входы получает карточка статьи (article_card). Выводы по группам тем возвращаются в стратегию (topic_feedback): группа,
 статьи которой приводят людей из поиска, поднимается, группа, чьи статьи три месяца никого не привели, опускается.
+Где Метрика вывода не дала (она скрывает страницы с малым числом людей), группу судят по Яндексу (_yandex_groups).
 Страницы, которые были на сайте до нас, тоже дают вывод (page_feedback), но только в плюс.
 
 Откуда числа (сервисы не вызываются, все прочитали суточные сборщики):
-- Яндекс: article_search_day и yandex_qa_day, только окончательные дни (article_results.final_days; порог не задан:
-  источника нет). Его окна кончаются последним окончательным днем, не раньше чем за YANDEX_SHIFT_MAX дней до остальных;
+- Яндекс: article_search_day и yandex_qa_day, только окончательные дни (article_results.final_days: порог сервер
+  меряет сам). Его окна кончаются последним окончательным днем, не раньше чем за YANDEX_SHIFT_MAX дней до остальных;
 - Google: article_day и article_day_page (показы и клики по адресу за день, позиции там нет);
 - Метрика: те же таблицы, визиты людей из поиска с началом на странице статьи и достижения выбранных целей в них;
 - чтение: article_reading за четыре закрытые недели, только когда граница статьи подтверждена (BOUNDARY_CONFIRMED,
@@ -62,7 +63,7 @@ from echo_api.models import (
 )
 
 WINDOW_DAYS = 28  # длина окна сравнения; два соседних окна
-YANDEX_SHIFT_MAX = 7  # на столько дней раньше могут кончаться окна Яндекса: его дни окончательны позже
+YANDEX_SHIFT_MAX = article_results.QA_SHIFT_MAX  # на столько дней раньше могут кончаться окна Яндекса
 READING_WEEKS = 4  # закрытых недель чтения, столько же дней, сколько в окне
 MAX_ITEMS = 50  # статей в части отчета: сначала те, где есть что делать, затем с большими визитами
 MAX_TOPIC_SETS = 40  # последних наборов тем сайта, по которым статья узнает свою группу и намерение
@@ -127,10 +128,12 @@ class Inputs:
     # ---------- чтение ----------
 
     def _load_yandex(self) -> None:
-        self.final = article_results.final_days()
+        self.final = article_results.final_days(self.db)
         self.host = sh.norm_subject(sh.subject_of("search", self.site) or "") if self.site is not None else ""
         self.qa, self.shown, self.yandex_windows = {}, {}, None
-        if self.final is None or not self.host:
+        # отключенный Яндекс строк не стирает, но судить по ним уже нельзя: экран их тоже не показывает
+        link = conns.get(self.db, self.client_id)
+        if self.final is None or not self.host or link is None or link.status != "active":
             return
         span = (self.before[0] - timedelta(days=YANDEX_SHIFT_MAX), self.last)
         self.qa = {r.day: r for r in self.db.scalars(select(YandexQaDay).where(
@@ -172,12 +175,13 @@ class Inputs:
         if not self.qa:
             return ao.Search("yandex", None, None, reason="not_collected")
         rows = self.shown.get(pid)
-        if not rows:
+        if not rows or pid in self.shared:
             return ao.Search("yandex", None, None, reason="not_in_collection")
         if self.yandex_windows is None:
             return ao.Search("yandex", None, None, reason="window_incomplete")
         first, second = self.yandex_windows
-        if self.pages[pid][1] > first[0]:
+        published = self.pages[pid][1]
+        if published > second[0]:
             return ao.Search("yandex", None, None, reason="window_missing")
 
         def one(span) -> tuple[ao.Window, int | None]:
@@ -193,8 +197,19 @@ class Inputs:
             seg = ao.Segment("all", shows, sum(r.clicks for r in mine), position)
             return ao.Window(*span, whole, (seg,)), None if None in total else sum(total)
 
-        (before, site_before), (after, site_after) = one(first), one(second)
-        return ao.Search("yandex", before, after, site_before, site_after, self.updates["yandex"])
+        after, site_after = one(second)
+        shows = self.site_shows(second)
+        if published > first[0]:  # сравнивать не с чем, но последнее окно целое: «не показывают» и «не открывают»
+            return ao.Search("yandex", None, after, reason="window_missing", site_shows_after=shows)
+        before, site_before = one(first)
+        return ao.Search("yandex", before, after, site_before, site_after, self.updates["yandex"],
+                         site_shows_after=shows)
+
+    def site_shows(self, span) -> int | None:
+        """Показы всего сайта в Яндексе за дни span; день без окончательного числа: None, а не меньшая сумма."""
+        days = [self.qa.get(span[0] + timedelta(days=i)) for i in range((span[1] - span[0]).days + 1)]
+        values = [d.impressions for d in days if d is not None and d.impressions is not None]
+        return sum(values) if len(values) == len(days) else None
 
     def _google(self, pid) -> ao.Search:
         blocks = [self.day_blocks[w]["google_search"] for w in ("before", "after")]
@@ -260,7 +275,8 @@ def judge(inp: ao.ArticleInput) -> dict:
     части или скрыта, а не отсутствует."""
     card = ao.decide(inp)
     seen = card["signals"] or {"search": [], "goals": {"entries_from_search": None}, "reading": {"state": "no_data"}}
-    numbers = (any(s["state"] == "ok" for s in seen["search"]) or seen["goals"]["entries_from_search"] is not None
+    numbers = (card["situation"] in ("not_shown", "shown_not_opened")  # вывод по одному последнему окну
+               or any(s["state"] == "ok" for s in seen["search"]) or seen["goals"]["entries_from_search"] is not None
                or seen["reading"]["state"] == "ok")
     if len(inp.search) < len(ao.SYSTEMS):
         card["limitations"] = [x for x in card["limitations"] if x["code"] != "other_system_no_data"]
@@ -460,8 +476,78 @@ def topics_by_publication(db: Session, client_id, site: Site | None) -> dict:
     return {pid: by_slug[slug] for pid, slug in rows if slug in by_slug}
 
 
+def _yandex_groups(db: Session, client_id, today: date, topics: dict) -> dict | None:
+    """Что показы и клики Яндекса говорят о группах тем за последние WINDOW_DAYS окончательных дней: {"from", "to",
+    "alive": группы, которые открывают или много показывают, "clusters": выводы того же вида, что topic_feedback} или
+    None, если хотя бы одного дня окна нет.
+    Выводы: visits (открывают, на одну статью не меньше среднего) и silent (статей старше FEEDBACK_OLD_DAYS дней не
+    меньше FEEDBACK_MIN_ARTICLES, а показа нет ни у одной статьи группы, хотя сайт в целом Яндекс показывает). Среднее
+    и возраст считаются по статьям, которые были на сайте и участвовали в чтении каждый день окна; любой показ
+    остальных статей группы, молодых и с пропуском дня, silent снимает."""
+    got = Inputs(db, client_id, today - timedelta(days=ac.LAG_DAYS), today, ("yandex",))
+    if got.yandex_windows is None:
+        return None
+    first, last = got.yandex_windows[1]
+    days = [first + timedelta(days=i) for i in range(WINDOW_DAYS)]
+    if any(d not in got.qa for d in days):
+        return None
+    groups: dict[str, dict] = {}
+    for pid, (_url, published) in got.pages.items():
+        key = st.topic_key((topics.get(pid) or {}).get("cluster") or "")
+        if not key:
+            continue
+        rows = got.shown.get(pid) or {}
+        g = groups.setdefault(key, {"articles": 0, "clicks": 0, "old": 0, "any_shows": 0, "any_clicks": 0})
+        g["any_shows"] += sum(rows[d].impressions for d in days if d in rows)
+        g["any_clicks"] += sum(rows[d].clicks for d in days if d in rows)
+        if published > first or pid in got.shared or any(d not in rows for d in days):
+            continue
+        g["articles"] += 1
+        g["clicks"] += sum(rows[d].clicks for d in days)
+        g["old"] += (last - published).days >= FEEDBACK_OLD_DAYS
+    total = {k: sum(g[k] for g in groups.values()) for k in ("articles", "clicks")}
+    site_shows = got.site_shows((first, last))
+    period = "Яндекс Вебмастер, %s-%s" % (first.strftime("%d.%m.%Y"), last.strftime("%d.%m.%Y"))
+    clusters = {}
+    for key, g in groups.items():
+        if g["clicks"] >= FEEDBACK_VISITS and g["clicks"] * total["articles"] >= total["clicks"] * g["articles"]:
+            found = ("visits", VISITS_POINTS, "вышедшие статьи этой группы уже открывают из Яндекса (%s)" % period)
+        elif g["old"] >= FEEDBACK_MIN_ARTICLES and not g["any_shows"] and not g["any_clicks"] and \
+                (site_shows or 0) >= ao.SITE_SHOWS_MIN:
+            found = ("silent", SILENT_POINTS, "вышедшие статьи этой группы Яндекс за четыре недели ни разу не показал, "
+                                              "хотя сайт показывает (%s): тема ниже в очереди" % period)
+        else:
+            continue
+        clusters[key] = dict(zip(("verdict", "points", "reason"), found, strict=True))
+    return {"from": first.isoformat(), "to": last.isoformat(), "clusters": clusters,
+            "alive": {key for key, g in groups.items() if g["any_clicks"] or
+                      ao.rarely_opened(g["any_clicks"], g["any_shows"])}}
+
+
 def topic_feedback(db: Session, client_id, today: date) -> dict:
-    """Что вышедшие статьи говорят о группах тем за FEEDBACK_DAYS дней: {"status", "reason", "from", "to", "clusters":
+    """Что вышедшие статьи говорят о группах тем: визиты из поиска по Метрике (_visit_groups), а где она вывода не дала,
+    показы и клики Яндекса (_yandex_groups). Метрика видит людей из любого поиска, Яндекс только своих, поэтому:
+    - «никого не привели» по Метрике не ставится группе, которую Яндекс открывают или много показывает;
+    - «не показывает» по Яндексу ставится, только если и Метрика полным сбором не видела на статьях группы никого из
+      поиска. Метрики нет или она скрыла часть страниц: группа могла жить на Google, балл не меняется."""
+    topics = topics_by_publication(db, client_id, db.scalar(select(Site).where(Site.client_id == client_id)))
+    out, unvisited = _visit_groups(db, client_id, today, topics)
+    seen = _yandex_groups(db, client_id, today, topics)
+    if seen is None:
+        return out
+    if out["status"] != "ok":
+        out.update(status="ok", reason=None, **{"from": seen["from"], "to": seen["to"]})
+    clusters = {k: c for k, c in out["clusters"].items() if c["verdict"] != "silent" or k not in seen["alive"]}
+    for key, found in seen["clusters"].items():
+        if key not in clusters and (found["verdict"] != "silent" or key in unvisited):
+            clusters[key] = found
+    return dict(out, clusters=clusters)
+
+
+def _visit_groups(db: Session, client_id, today: date, topics: dict) -> tuple[dict, set]:
+    """(ответ topic_feedback по одной Метрике, группы, у которых не меньше FEEDBACK_MIN_ARTICLES старых статей и точно
+    ни одного визита). Что вышедшие статьи говорят о группах тем за FEEDBACK_DAYS дней:
+    {"status", "reason", "from", "to", "clusters":
     {ключ группы: {"verdict", "points", "reason"}}}. verdict: leads (статьи группы привели людей из поиска, и цели на
     сайте сработали), visits (привели людей), silent (не меньше FEEDBACK_MIN_ARTICLES статей старше FEEDBACK_OLD_DAYS
     дней, ни одного визита, а сайт в целом люди из поиска находят). Статья считается молчащей, только если счетчик за
@@ -477,14 +563,12 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     block = view["metrika"] or {"status": "no_data", "reason": view["reason"]}
     if block["status"] != "ok":
         out["reason"] = block["reason"]
-        return out
+        return out, set()
     last = date.fromisoformat(block["to"])
     if (today - last).days > ac.LAG_DAYS + ac.FRESH_DAYS:
         out["reason"] = "stale"
-        return out
+        return out, set()
     out.update(status="ok", **{"from": block["from"], "to": block["to"]})
-    site = db.scalar(select(Site).where(Site.client_id == client_id))
-    topics = topics_by_publication(db, client_id, site)
     rows = {r.publication_id: r for r in db.scalars(select(ArticleWindowPage).where(
         ArticleWindowPage.client_id == client_id, ArticleWindowPage.source == "metrika",
         ArticleWindowPage.period == str(FEEDBACK_DAYS)))}
@@ -533,7 +617,8 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
         else:
             continue
         out["clusters"][key] = dict(zip(("verdict", "points", "reason"), got, strict=True))
-    return out
+    sure = not hidden.get("visits") and not block["stale"]
+    return out, {key for key, g in groups.items() if sure and not g["visits"] and g["old"] >= FEEDBACK_MIN_ARTICLES}
 
 
 def works(db: Session, client_id, today: date) -> dict:

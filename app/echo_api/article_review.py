@@ -558,7 +558,8 @@ def works(db: Session, client_id, today: date) -> dict:
     old, articles = 0, []
     for pid, url, published in pages:
         key = site_pages.page_key(url)
-        if published.isoformat() > window["from"] or pid in shared or key is None or key in mixed or site_pages._hidden(key):
+        if published.isoformat() > window["from"] or pid in shared or key is None or key in mixed \
+                or site_pages._hidden(key):
             continue
         old += 1
         if site_pages.split_key(key)[0] not in hosts:

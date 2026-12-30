@@ -168,8 +168,8 @@ def _recommendation(db: Session, client_id, article: Article, pub_id, age: int |
     if card is None:
         card = dict(ao.decide(ao.ArticleInput(subject=str(article.id), age_days=age,
                                               coverage=ao.Coverage(withdrawn=withdrawn))), inputs="age_only")
-    return {k: card[k] for k in ("inputs", "rules_version", "status", "status_text", "reason", "action", "competing",
-                                 "limitations")}
+    return {k: card[k] for k in ("inputs", "rules_version", "status", "status_text", "situation_text", "reason",
+                                 "action", "competing", "limitations")}
 
 
 def build(db: Session, client_id, article_id: UUID, hide_google: bool = False,

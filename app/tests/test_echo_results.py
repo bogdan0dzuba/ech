@@ -223,6 +223,9 @@ def test_yandex_clicks_off_by_default_then_only_final_days(web, db, genv, ggw, s
     assert view(db, cid)["results"]["yandex"]["reason"] == "not_collected"
     monkeypatch.setenv(ar.QA_FLAG, "1")
     monkeypatch.setattr(ar, "FINAL_DAYS", 4)
+    assert view(db, cid)["results"]["yandex"]["reason"] == "not_collected"  # чтений еще не было: досчитывать нечего
+    db.add(YandexQaDay(client_id=cid, day=TODAY - timedelta(days=1), subject="s", read_age=1, impressions=1, clicks=1))
+    db.commit()
     y = view(db, cid)["results"]["yandex"]
     assert y["reason"] == "not_final_yet" and y["clicks"] is None and y["days_total"] == 28
     last = TODAY - timedelta(days=3)

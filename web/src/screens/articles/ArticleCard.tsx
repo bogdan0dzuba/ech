@@ -276,6 +276,7 @@ function Recommendation({ card }: { card: Card }) {
   return (
     <div className="stack" style={{ gap: 6 }}>
       <div><Badge tone={tone}>{r.status_text}</Badge></div>
+      {!r.reason && r.situation_text ? <p className="small">{r.situation_text}.</p> : null}
       {r.reason ? <p className="small">{r.reason.text.charAt(0).toUpperCase() + r.reason.text.slice(1)}.</p> : null}
       {r.action ? <p className="small"><strong>Что сделать:</strong> {r.action.text}</p> : null}
       {r.competing ? <p className="small muted">Что еще могло повлиять: {r.competing.text}</p> : null}

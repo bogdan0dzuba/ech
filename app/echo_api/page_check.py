@@ -10,6 +10,7 @@ Google и Яндекс замечают noindex, 404 или запрет в robo
 Вторые и третьи через одного: старые поломки не заслоняют новых.
 Затем до LINKS адресов своего сайта, на которые эти страницы ведут и которых нет в карте: 404 или 410 значит, что на
 странице мертвая ссылка (решение 1976).
+Заодно по главной видно, ведет ли сайт на блог клиента на поддомене (blog_link, Issue #2076).
 Нагрузка на сайт: один запрос за раз с паузой, robots.txt и Crawl-delay соблюдаем. Чтение останавливают 429, отказ 403
 главной, пять отказов или пять сбоев подряд (site_index.Reader).
 
@@ -34,7 +35,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import audit_crawl as ac
-from echo_api import search_problems, service_hold, site_index, site_probe
+from echo_api import blog_link, search_problems, service_hold, site_index, site_probe
 from echo_api import webmaster_sitemap as sm
 from echo_api.collect_budget import SITEMAP_LIMIT, Budget, ClientTimeout
 from echo_api.collect_run import each_client, run_lock
@@ -143,6 +144,7 @@ class Seen(NamedTuple):
     alive: bool
     answered: bool
     dead: dict = {}  # {страница: [мертвые ссылки]}
+    linked: bool | None = None  # ведет ли главная на блог клиента; None: не знаем или блога нет
 
 
 def _order(url: str) -> str:
@@ -305,6 +307,22 @@ def _dead_links(reader, net: _Net, listed: dict, bad: list[dict], pages: dict, l
     return dead
 
 
+def _linked(reader, net: _Net, answer, blog: str, host: str) -> bool | None:
+    """Ведет ли главная на блог. Ссылки нет, а у сайта есть свой раздел «Блог»: смотрим, не уводит ли он на блог."""
+    linked, sections = blog_link.judge(answer, blog, host)
+    for url in sections:
+        if not reader.rules.allowed(ac._target(url)):
+            return None
+        reader.sleep(reader.pause)
+        try:
+            section = net.page(url, ac.PAGE_LIMIT)
+        except site_probe.ProbeError:  # увел на другой сайт или не ответил
+            return None
+        if section.status == 200 and blog_link.judge(section, blog, host)[0] is not False:
+            return None  # на блог ведет сам раздел
+    return linked
+
+
 def _worth(url: str) -> bool:
     """Не адрес страницы: почта, которую прячет Cloudflare (без браузера это 404), и заготовка шаблона {{id}}."""
     path = ac._target(url)
@@ -312,14 +330,16 @@ def _worth(url: str) -> bool:
 
 
 def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fetch=None, sleep=time.sleep,
-         fresh=()) -> Seen:
-    """Прочитать карту сайта и порцию страниц. Базы здесь нет. fresh: адреса недавно вышедших статей."""
+         fresh=(), blog: str | None = None) -> Seen:
+    """Прочитать карту сайта и порцию страниц. Базы здесь нет. fresh: адреса недавно вышедших статей. blog: имя блога
+    клиента, ссылку на который ищем на главной."""
     scheme, host = site_probe.parse_url(site_url)[:2]
     net = _Net(fetch, host, budget, sleep)
     pages: dict[str, str] = {}
     links: dict[str, list] = {}
     dead: dict[str, list] = {}
     listed: dict = {}
+    linked = None
     urls, map_error, error, home = None, None, None, "%s://%s/" % (scheme, host)
     reader = site_index.Reader(net.page, scheme, host, sleep)
     try:
@@ -344,6 +364,8 @@ def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fet
                     refused = refused + 1 if getattr(net.last, "status", None) == 403 else 0
                     if refused and pages.get(home, UNKNOWN) != UNKNOWN and refused < ac.MAX_ERRORS_IN_ROW:
                         reader.stop = None  # главную сайт нам отдал: закрыта эта страница, а не мы
+                    if blog and url == home:
+                        linked = _linked(reader, net, net.last, blog, host)
                 if url == home and url_key(home) not in listed and said in ("redirect", "canonical"):
                     said = FINE  # главной нет в карте сайта: ее переадресация карте не противоречит
                 pages[url] = said
@@ -366,7 +388,7 @@ def look(site_url: str, bad: list[dict], cursor: str | None, budget: Budget, fet
     else:
         trouble = None
     return Seen(pages, urls, home, cursor, "sitemap_" + map_error if map_error else error, trouble,
-                net.alive or net.foreign, net.answered, dead)
+                net.alive or net.foreign, net.answered, dead, linked)
 
 
 # ---------- память ----------
@@ -410,7 +432,7 @@ def dead_links(db: Session, client_id, site: Site) -> list[dict]:
     return [{"page": r["url"], "to": r["to"]} for r in row.bad if r["code"] == "dead_link" and r.get("to")]
 
 
-def _save(db: Session, client_id, site_url: str, before: PageCheck | None, seen: Seen) -> bool:
+def _save(db: Session, client_id, site_url: str, before: PageCheck | None, seen: Seen, blog: str | None) -> bool:
     """Записать итог и причины. False: за время чтения сменился адрес сайта или клиент удален."""
     search_problems.lock(db, client_id)
     if db.scalar(select(Site.url).where(Site.client_id == client_id)) != site_url:
@@ -435,6 +457,7 @@ def _save(db: Session, client_id, site_url: str, before: PageCheck | None, seen:
     row.total = len(seen.urls) if seen.urls is not None else None
     row.checked = sum(1 for said in seen.pages.values() if said != UNKNOWN)
     row.bad, row.cursor = bad, seen.cursor
+    row.blog_host, row.blog_linked = blog, seen.linked
     db.flush()
     search_problems.sync(db, client_id, ENGINE, subject, found, gone, at)
     db.commit()
@@ -453,6 +476,7 @@ def collect_one(factory, client_id, budget: Budget, fetch=None, sleep=time.sleep
             Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published",
             Publication.url.is_not(None), Publication.published_at > now() - FRESH_FOR)
             .order_by(Publication.published_at.desc()).limit(FRESH)))
+        blog = blog_link.open_host(db, client_id)
         db.expunge_all()
         db.rollback()
     if not site_url:
@@ -461,13 +485,16 @@ def collect_one(factory, client_id, budget: Budget, fetch=None, sleep=time.sleep
         before = None  # память о прежнем сайте
     try:
         seen = look(site_url, before.bad if before else [], before.cursor if before else None, budget, fetch, sleep,
-                    fresh)
+                    fresh, blog)
     except site_probe.ProbeError:  # такой адрес сайта не открыть
         return Counter(skipped=1)
     with factory() as db:
-        if not _save(db, client_id, site_url, before, seen):
+        if not _save(db, client_id, site_url, before, seen, blog):
             return Counter(skipped=1)
-    return Counter({"pages": len(seen.pages), "stopped_" + seen.error if seen.error else "ok": 1})
+    counts = Counter({"pages": len(seen.pages), "stopped_" + seen.error if seen.error else "ok": 1})
+    if blog:
+        counts["blog_link_" + {True: "yes", False: "no", None: "unknown"}[seen.linked]] = 1
+    return counts
 
 
 def run(factory, fetch=None, deadline: float | None = None, hard_stop: float | None = None,

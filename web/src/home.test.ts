@@ -192,6 +192,8 @@ describe("сводка Главной (решение 880)", () => {
   it("выполнено и дальше простыми словами", () => {
     expect(doneText({ kind: "published", day: "2026-12-10", title: "Т", url: "https://x/", channels: ["site", "tg"] }).text).toBe("Вышла статья на сайте и в Telegram");
     expect(doneText({ kind: "improved", day: "2026-12-10", title: "Т", field: "title" }).text).toBe("Улучшен заголовок статьи");
+    expect(doneText({ kind: "improved", day: "2026-12-10", title: "Т", field: "trash" }).text).toBe("Ненужная статья убрана в корзину сайта");
+    expect(doneText({ kind: "improved", day: "2026-12-10", title: "Т", field: "merge" }).text).toContain("ее адрес ведет на другую");
     expect(doneText({ kind: "plan_approved", day: "2026-12-10", version: 2 }).text).toBe("Согласован план тем, версия 2");
     expect(queueText({ title: "a", state: "scheduled", after: "2026-12-21" })).toBe("выйдет 21.12");
     expect(queueText({ title: "a", state: "scheduled", after: "2026-12-21", stopped: "index" })).toBe("готова, выпуск приостановлен");

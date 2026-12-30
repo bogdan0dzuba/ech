@@ -17,7 +17,7 @@ const owner: Me = {
   site: { url: "https://a.ru", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null },
 };
 const member: Me = { ...owner, membership_role: "member" };
-const empty: Access = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
+const empty: Access = { status: "not_connected", site_url: null, username: null, can_reconcile: false, can_retire: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 const connected: Access = { ...empty, status: "connected", site_url: "https://a.ru", username: "echo-ai", app_password_confirmed: true, checked_at: "2026-12-14T10:00:00Z" };
 
 function Ready() {

@@ -769,6 +769,8 @@ class WpCredential(Base):
     app_password_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     app_password_uuid: Mapped[str | None] = mapped_column(String(36), nullable=True)  # подтвержден WordPress
     can_reconcile: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # отметка плагина 1.9.0 разрешает объединять старые статьи и убирать их в корзину (site_retire)
+    can_retire: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(16))
     reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
@@ -1251,9 +1253,10 @@ EDIT_STATUSES = ("proposed", "applying", "verified", "failed", "unknown", "stale
 
 class SiteEdit(Base):
     """Одна правка записи на сайте клиента (Issue #365, решение 109): что было, что станет, кто согласовал, итог.
-    Поля title и excerpt записи WordPress; link: внутренняя ссылка в тексте, text: новый текст статьи, оба только у
-    старой записи. publication_id: запись опубликовали мы; пусто: старая запись сайта, ее правит сотрудник по отдельному
-    разрешению (Issue #1590). before_* это то, что прочитано с сайта до правки
+    Поля title и excerpt записи WordPress; только у старой записи: link (внутренняя ссылка в тексте), text (новый
+    текст статьи), merge (адрес ведет на другую статью) и trash (запись в корзине). publication_id: запись
+    опубликовали мы; пусто: старая запись сайта, ее правит сотрудник по отдельному разрешению (Issue #1590).
+    before_* это то, что прочитано с сайта до правки
     (откат пишет его обратно); before_sha связывает согласие клиента с тем состоянием, которое он видел в предпросмотре.
     Одно действие на сайт за раз (частичный уникальный индекс) и одно открытое предложение на запись и поле.
     auto: заголовок меняет page_improve без человека, согласием служит разрешение владельца (site_edit.auto_allowed)."""
@@ -1266,9 +1269,10 @@ class SiteEdit(Base):
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_site_edit_site"),
         CheckConstraint("status IN %s" % (EDIT_STATUSES,), name="ck_site_edit_status"),
-        CheckConstraint("field IN ('title', 'excerpt', 'link', 'text')", name="ck_site_edit_field"),
+        CheckConstraint("field IN ('title', 'excerpt', 'link', 'text', 'merge', 'trash')", name="ck_site_edit_field"),
         CheckConstraint("(field = 'link') = (link IS NOT NULL)", name="ck_site_edit_link"),
         CheckConstraint("(field = 'text') = (body IS NOT NULL)", name="ck_site_edit_body"),
+        CheckConstraint("(field IN ('merge', 'trash')) = (retire IS NOT NULL)", name="ck_site_edit_retire"),
         CheckConstraint("phase IS NULL OR phase IN ('apply', 'rollback')", name="ck_site_edit_phase"),
         Index("ux_site_edit_active", "site_id", unique=True,
               postgresql_where=text("status IN ('applying', 'rolling_back')")),
@@ -1300,6 +1304,10 @@ class SiteEdit(Base):
     # moved. Читается отдельно: в списке правок сотни килобайт текста не нужны
     body: Mapped[dict | None] = mapped_column(
         JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True, deferred=True)
+    # статья уходит (site_retire): to, url и title записи, куда поведет адрес (у корзины 0 и пусто), и что сотрудник
+    # видел об уходящей: words, headings, visits (из поиска за 28 дней), linked (сколько страниц на нее ссылаются)
+    retire: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     basis: Mapped[str] = mapped_column(String(40), default="manual")  # пункт плана оптимизации или manual
     auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(16), default="proposed")

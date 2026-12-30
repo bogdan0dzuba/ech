@@ -24,6 +24,10 @@ class OldProposalBody(BaseModel):
     value: str = Field(max_length=110_000)  # новый текст статьи; короткие поля проверяет site_edit
 
 
+class ApproveOldBody(ApproveBody):
+    confirm: bool = False  # отдельное подтверждение: запись уходит в корзину
+
+
 class OldTextBody(BaseModel):
     url: str = Field(max_length=1000)
 
@@ -83,11 +87,11 @@ def site_edit_text(client_id: str, edit_id: str, admin: Admin = Depends(require_
 
 
 @router.post("/{edit_id}/approve")
-def site_edit_approve(client_id: str, edit_id: str, body: ApproveBody, admin: Admin = Depends(require_clients),
+def site_edit_approve(client_id: str, edit_id: str, body: ApproveOldBody, admin: Admin = Depends(require_clients),
                       db: Session = Depends(get_db), editor: se.Editor = Depends(se.get_editor),
                       runner=Depends(se.get_runner)):
     return _run(db, client_id, admin, se.approve, edit_id=edit_id, sha=body.before_sha, editor=editor, runner=runner,
-                staff=True)
+                staff=True, confirm=body.confirm)
 
 
 @router.post("/{edit_id}/reject")

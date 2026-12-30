@@ -278,3 +278,4 @@ def test_route_is_for_staff_only(web, db, gw, monkeypatch):
     r = sign_boss(gw, monkeypatch).get(url)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     assert [s["name"] for s in r.json()["services"]] == ["Диваны на заказ", "Кровати"]
+    assert r.json()["abroad"] is None  # тот же ответ говорит, не закрыт ли сайт для зарубежных адресов (Issue #2064)

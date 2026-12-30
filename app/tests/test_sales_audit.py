@@ -220,20 +220,37 @@ ACTIVITY = {"articles": {"d30": 2, "d90": 5, "last": "2026-12-20", "dated": 9, "
 
 
 def staff_crawl(probe, activity=ACTIVITY):
-    probe.staff_crawl = lambda result, progress=None: {**probe.crawl(result, progress), "activity": activity}
+    probe.crawl = lambda result, progress=None: {**CrawlingProber().crawl(result), "activity": activity}
 
 
-def test_visitor_check_is_not_reused_it_knows_no_publications(boss, db, probe):  # noqa: F811
+def test_fresh_visitor_check_is_enough_for_staff(boss, db, probe):  # noqa: F811
     visitor = TestClient(app, client=("203.0.113.9", 50000))
+    public_start(visitor, "old-site.ru")  # отчет без публикаций сотруднику не годится
+    run(boss, "old-site.ru")
+    assert len(probe.calls) == 2
+    staff_crawl(probe, activity=None)  # публикации собрать не удалось: тоже
+    public_start(visitor, "null-site.ru")
+    run(boss, "null-site.ru")
+    assert len(probe.calls) == 4
+    db.execute(text("DELETE FROM audit_report"))
+    db.commit()
     staff_crawl(probe)
     key = public_start(visitor, "lead-site.ru").json()["key"]
-    run(boss)
-    assert len(probe.calls) == 2 and items(boss)[0]["pdf"] is True
+    db.execute(text("UPDATE audit_report SET finished_at = now() - interval '20 days'"))
+    db.commit()
+    r = run(boss)
+    assert len(probe.calls) == 5 and r.status_code == 200 and r.json()["saved_at"] and items(boss)[0]["pdf"] is True
     assert len(items(boss)) == 1  # отчет посетителя в списке сотрудника не появился
     public, staff = db.scalars(select(AuditReport).order_by(AuditReport.staff_at.is_not(None)))
-    assert "activity" not in public.result and staff.result["activity"] == ACTIVITY
+    assert staff.result["activity"] == ACTIVITY and staff.copied_from == public.id
+    assert staff.finished_at == public.finished_at  # месяц считается от проверки, а не от копии
     seen = visitor.get("/public/audit/" + key)
     assert seen.json()["locked"] is True and "activity" not in seen.text
+    boss.post(API, json={"url": "lead-site.ru", "again": True}, headers=H)
+    assert len(probe.calls) == 6  # просили новую: отчет старше 15 минут не годится
+    public_start(visitor, "fresh-site.ru")
+    run(boss, "other-site.ru")
+    assert len(probe.calls) == 8  # свежий отчет о другом сайте этому не замена
 
 
 def test_client_gets_publications_and_fixes_are_a_separate_file(boss, db, probe, words):  # noqa: F811
@@ -272,7 +289,7 @@ def test_unknown_publications_still_make_a_ready_report(boss, probe, words):  # 
     first = run(boss).json()["id"]
     assert run(boss).json()["id"] == first and len(probe.calls) == 1
     assert boss.post("%s/%s/pdf" % (API, first), headers=H).status_code == 200
-    assert "Ваших публикаций мы не увидели" in words()
+    assert "Публикации посчитать не удалось" in words()
 
 
 def test_visitor_report_is_not_available_here(boss, db, probe):  # noqa: F811

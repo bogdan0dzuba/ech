@@ -341,21 +341,19 @@ def test_vk_goes_to_the_next_link_only_when_the_first_is_not_a_community():
     assert vk({}, {**home, "status": 503}) == {"status": "unread"}
 
 
-def test_staff_crawl_survives_a_failure(monkeypatch):
-    assert sales_audit._StaffProber(audit_service.get_prober())._crawler is audit_service.run_staff_crawl
+def test_crawl_with_publications_survives_a_failure(monkeypatch):
+    assert sales_audit._StaffProber(audit_service.get_prober())._crawler is audit_service.get_prober().staff_crawl
     assert sales_audit._StaffProber(lambda _url: {}).crawl is None  # проба без обхода так и остается без него
     seen = {}
     monkeypatch.setattr(audit_crawl, "crawl", lambda result, **kw: seen.update(kw) or crawled(page(telegram=[])))
-    assert audit_service.run_staff_crawl({})["activity"] == {"articles": None, "telegram": {"status": "none"},
+    assert audit_service.run_crawl({})["activity"] == {"articles": None, "telegram": {"status": "none"},
                                                              "platforms": dict.fromkeys(("vk", "dzen", "threads")),
                                                              "vk": {"status": "unread"}}
     assert seen["order"] is aa.blog_first and seen["dates"] is True
     monkeypatch.setattr(audit_crawl, "crawl", lambda _r, **kw: seen.update(kw) or {**crawled(page()), "unread": [("u", None)], "lastmod": {}})
-    assert not {"unread", "lastmod"} & set(audit_service.run_staff_crawl({}))  # тысячи адресов в базу не кладем
-    monkeypatch.setattr(aa, "collect", lambda _crawl: 1 / 0)
-    assert audit_service.run_staff_crawl({})["activity"] is None
-    audit_service.run_crawl({})
-    assert seen["order"] is None and seen["dates"] is False  # открытая форма обходит как прежде
+    assert not {"unread", "lastmod"} & set(audit_service.run_crawl({}))  # тысячи адресов в базу не кладем
+    monkeypatch.setattr(aa, "collect", lambda _crawl, **_kw: 1 / 0)
+    assert audit_service.run_crawl({})["activity"] is None
 
 
 # ---------------------------------------------------------------- PDF клиенту
@@ -377,7 +375,7 @@ def draw(monkeypatch):
 
     def run(articles=ARTICLES, telegram=CHANNEL, checked=40, counts=None, host="a.ru", platforms=None, vk=None):
         seen.clear()
-        activity = {"articles": articles, "telegram": telegram, **({"platforms": platforms} if platforms else {}), **({"vk": vk} if vk else {})}
+        activity = {"articles": articles, "telegram": telegram, **({"platforms": platforms} if platforms else {}), "vk": vk or {"status": "none"}}
         assert audit_offer_pdf.render(host, "2026-12-24T10:00:00Z", activity, counts or {"errors": 2, "warnings": 3},
                                       checked)[:5] == b"%PDF-"
         out = " ".join(seen)
@@ -399,7 +397,9 @@ def test_offer_compares_now_and_with_us(draw):
     ({"status": "no_data"}, "Telegram не ответил"), ({"status": "unread"}, "проверить не удалось")])
 def test_offer_does_not_call_unknown_a_zero(draw, telegram, words):
     out = draw(None, telegram, checked=0)
-    assert words in out and "Ваших публикаций мы не увидели" in out and "Не удалось узнать" in out
+    lost = telegram["status"] in ("no_data", "unread")
+    head = "Публикации посчитать не удалось" if lost else "Ваших публикаций мы не увидели"
+    assert words in out and head in out and "Не удалось узнать" in out
     assert "Вилку охвата не считаем" in out and "Мы нашли немного" not in out and "проверить не удалось" in out
 
 
@@ -482,3 +482,14 @@ def test_busy_channel_needs_articles(draw, site, whole, channel, vk_posts, busy)
     assert ("свежих статей на сайте нашли мало" in out) is bool(busy) and (busy or "") in out, out
     assert ("Записей во ВКонтакте за 30 дней" in out) is (not channel)
     assert "нашли мало" not in draw(articles=None, telegram=telegram, vk=vk)  # дат нет: не знаем
+
+
+def test_visitors_do_not_spend_the_whole_vk_key(db, monkeypatch):
+    """Ключ один с постами клиентов, а форма открыта всем: сверх предела посетителю ВКонтакте не читаем, сотруднику читаем."""
+    asked = []
+    monkeypatch.setattr(audit_service, "LIMIT_VK", ((86400, 2),))
+    monkeypatch.setattr(audit_service.vk_reader, "activity", lambda *a: asked.append(a[0]) or {"status": "not_group"})
+    monkeypatch.setattr(audit_crawl, "crawl", lambda _r, **_kw: crawled({**page(), "vk": ["shop"]}))
+    got = [audit_service.run_crawl({})["activity"]["vk"]["status"] for _ in range(4)]
+    assert got == ["not_group", "not_group", "no_data", "no_data"] and len(asked) == 2
+    assert audit_service.get_prober().staff_crawl({})["activity"]["vk"]["status"] == "not_group"

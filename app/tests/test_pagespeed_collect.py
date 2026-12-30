@@ -273,6 +273,9 @@ def test_api_errors_are_codes_without_key(conn, code):
     (FakeConn(status=404, raw=b"no"), "http"), (FakeConn(status=429, raw=b"NO_FCP"), None),
     (FakeConn(status=400, raw=b'{"error": {"message": "Lighthouse returned error: ERRORED_DOCUMENT_REQUEST. x"}}'),
      "lh_errored_document_request"),
+    (FakeConn(status=500, raw=b'{"error": {"message": "Lighthouse returned error: FAILED_DOCUMENT_REQUEST. x"}}'),
+     "lh_failed_document_request"),
+    (FakeConn(status=500, raw=b'{"error": {"message": "Lighthouse returned error: NO_FCP. x"}}'), None),
     (FakeConn(status=400, raw=b'{"error": {"message": "Secret.Example SOME_NEW_CODE"}}'), "http"),
 ])
 def test_refusal_reason_is_a_closed_detail(conn, detail):
@@ -875,6 +878,14 @@ def test_runtime_error_response_is_error_and_retried(db):
     assert {(r.status, r.error) for r in runs(db, cid)} == {("error", "bad_response")}
     again = FakeApi()
     assert collect(cid, again)["measured"] == 2  # не успех, поэтому без паузы в неделю
+
+
+def test_page_closed_to_google_has_its_own_code_but_the_metric_keeps_the_old_one(db):
+    """Сайт не открылся у Google (Issue #2064): код виден в замере, а число «Здоровья сайта» объясняется как прежде."""
+    cid = make_client(db)
+    counts = collect(cid, FakeApi(default=pc.PsiError("bad_response", 400, "lh_failed_document_request")))
+    assert {r.error for r in runs(db, cid)} == {pc.UNREACHABLE}
+    assert counts["error_bad_response"] == 2 and metric(db, cid).error == "bad_response"
 
 
 def test_same_url_two_clients_pause_is_per_client(db):

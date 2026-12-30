@@ -39,6 +39,7 @@ BOUGHT = 15  # в Telegram ленты рекомендаций нет: во ст
 TOP_SOURCE, TOP = 6, 40  # записей от канала и от клиента: один удачливый канал не должен занять весь список
 TITLE, REST = 160, 240  # знаков первой строки и начала остального текста
 SPARE = 100  # столько знаков за обрезом видит поиск людей: на границе остались бы фамилия без имени и часть телефона
+EDGE = 5  # слов у края запаса не показываем: он тоже делит имя и телефон, а метки короче имен подтягивают его к показу
 TEXT = 5000  # дальше запись не читаем: у ВКонтакте бывает и 16 тысяч знаков
 TG_PAGES, VK_PAGES = 6, 2  # на странице Telegram около 20 записей, у ВКонтакте 100
 SOURCE_BUDGET, RUN_BUDGET = 40.0, 900.0  # секунд на канал и на запуск
@@ -277,6 +278,13 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rpartition(" ")[0].rstrip(" ,.:;–—-") + "…"
 
 
+def _shown(raw: str, hidden: str, limit: int) -> str:
+    """Начало скрытого текста. Текст длиннее запаса: слова у края запаса не показываем."""
+    if len(raw) > limit + SPARE:
+        hidden = " ".join(hidden.split(" ")[:-EDGE]) + "…"
+    return _cut(hidden, limit)
+
+
 def said(text: str) -> tuple[str, str] | None:
     """Первая строка и начало остального без людей, адресов и ников. None: слов нет или человека скрыть не удалось."""
     clean = _ADDRESS.sub(" ", _LINKED.sub(r"\1", _PERSON.sub(" ", text)))
@@ -286,14 +294,14 @@ def said(text: str) -> tuple[str, str] | None:
     lines = [x for x in (" ".join(line.split()) for line in clean.splitlines()) if _WORD.search(x)]
     if not lines:
         return None
+    first, other = lines[0], " ".join(lines[1:])
     try:  # одним текстом: имя в конце первой строки, а фамилия в начале второй
-        hidden = labels.Labels().hide(_cut(lines[0], TITLE + SPARE) + "\n" + _cut(" ".join(lines[1:]), REST + SPARE),
-                                      keep=frozenset())
+        hidden = labels.Labels().hide(_cut(first, TITLE + SPARE) + "\n" + _cut(other, REST + SPARE), keep=frozenset())
     except labels.Leak:
         return None
     title, _, rest = hidden.partition("\n")
-    title = _cut(title, TITLE)
-    return (title, _cut(rest, REST)) if _WORD.search(title) else None  # строка из одного слова длиннее предела
+    title = _shown(first, title, TITLE)
+    return (title, _shown(other, rest, REST)) if _WORD.search(title) else None  # строка из одного слова длиннее предела
 
 
 def client(sources: list[tuple[str, str]], today: date, read: Callable[[str, str, date], Source],

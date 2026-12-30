@@ -119,7 +119,9 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout "$DIR/tls/key.pem" -o
   -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" -addext "basicConstraints=critical,CA:TRUE" \
   -addext "keyUsage=critical,digitalSignature,keyCertSign" -addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1
 umask 022
-setsid -f php -S 127.0.0.1:8088 -t "$DIR/www" "$HERE/router.php" >"$DIR/php.log" 2>&1 </dev/null
+# revalidate_freq=0: тесты правят плагин на ходу, а PHP по умолчанию до 2 секунд отдает прежний файл из кеша.
+# Параметр стоит после адреса: stop_stand ищет процесс по строке «php -S 127.0.0.1:8088»
+setsid -f php -S 127.0.0.1:8088 -d opcache.revalidate_freq=0 -t "$DIR/www" "$HERE/router.php" >"$DIR/php.log" 2>&1 </dev/null
 setsid -f python3 "$HERE/tls_front.py" "$DIR/tls/cert.pem" "$DIR/tls/key.pem" >"$DIR/tls.log" 2>&1 </dev/null
 for _ in $(seq 1 15); do curl -fsS -m 3 http://127.0.0.1:8088/wp-json/ >/dev/null 2>&1 && break; sleep 1; done
 for _ in $(seq 1 10); do curl -fsS -m 3 --cacert "$DIR/tls/cert.pem" https://127.0.0.1:8443/wp-json/ >/dev/null 2>&1 && break; sleep 1; done

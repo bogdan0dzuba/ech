@@ -3,7 +3,7 @@ import { Link, MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../../api/context";
 import { createMockApi } from "../../api/mock";
-import { demoPageEdit, demoPageImprove } from "../../api/mockPageEdit";
+import { demoPageEdit, demoPageLift, demoPageImprove } from "../../api/mockPageEdit";
 import { demoPageWatch } from "../../api/mockPageWatch";
 import type { Api, Me, PageEditItem, PageTaskDone, PageWatch } from "../../api/types";
 import { SessionProvider, useSession } from "../../auth/session";
@@ -26,7 +26,7 @@ function show(watch: PageWatch, who: Partial<Me> = {}, over: Partial<Api> = {}, 
   const base = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
   const api: Api = {
     ...base, me: async () => ({ ...(await base.me())!, ...who }), getPageWatch: vi.fn(async () => watch),
-    getPageEdit: vi.fn(async () => demoPageEdit({ edits: [] })), savePageWatch: vi.fn(async (i) => demoPageWatch(true, { ...i, decided: [] })), ...over,
+    getPageLift: vi.fn(async () => demoPageLift({ pages: [], items: [] })), getPageEdit: vi.fn(async () => demoPageEdit({ edits: [] })), savePageWatch: vi.fn(async (i) => demoPageWatch(true, { ...i, decided: [] })), ...over,
   };
   render(<MemoryRouter initialEntries={[path]}><ApiProvider api={api}><SessionProvider><Ready /></SessionProvider><Link to="/analytics?tab=pages#team-tools">проверка якоря</Link></ApiProvider></MemoryRouter>);
   return api;

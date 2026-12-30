@@ -65,6 +65,7 @@ def test_report_letter_opens_the_full_pdf(pub, db, box, caplog):  # noqa: F811
     (to, subject, text, html), = box.sent
     assert to == ADDRESS.lower() and "отчет о сайте" in subject and "/mail/news" not in text + html
     path = re.search(r"https?://[^/]+(/public/audit/\S+)", text).group(1)
+    assert path.endswith("/pdf?scope=full")
     pdf = pub.get(path)
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
     item = one(db)
@@ -225,6 +226,38 @@ def test_one_address_gets_three_letters_a_day(pub, db, box, monkeypatch):  # noq
         assert ask(pub, start(pub, "site-%d.ru" % i).json()["key"], phone="+7999000000%d" % i).status_code == 200
     assert len(box.sent) == 3
     assert sorted(x.state for x in db.scalars(select(AuditMail))) == ["limited", "sent", "sent", "sent"]
+
+
+def test_all_letters_together_stay_within_the_free_quota(pub, db, box, monkeypatch):  # noqa: F811
+    assert max(n for period, n in lead_mail.LIMIT_ALL if period == 86400) * 31 <= 1300
+    monkeypatch.setattr(lead_mail, "LIMIT_ALL", ((86400, 1),))
+    for i in range(2):
+        ask(pub, start(pub, "site-%d.ru" % i).json()["key"], "a%d@example.ru" % i, phone="+7999000000%d" % i)
+    assert len(box.sent) == 1 and sorted(x.state for x in db.scalars(select(AuditMail))) == ["limited", "sent"]
+
+
+def test_repeat_with_mail_added_sends_the_promised_letter(pub, db, box):  # noqa: F811
+    key = start(pub).json()["key"]
+    ask(pub, key, None)
+    at = db.scalar(select(AuditReport.lead_at))
+    assert ask(pub, key).status_code == 200 and len(box.sent) == 1
+    assert ask(pub, key).status_code == 200 and len(box.sent) == 1  # то же самое второй раз
+    assert ask(pub, key, None).status_code == 200 and lead_mail.address_of(one(db)) == ADDRESS.lower()
+    assert ask(pub, key, news=True).status_code == 200 and lead_mail.news_state(one(db)) == "waiting"
+    old = "/mail/news/confirm" + links(box)["confirm"]
+    assert ask(pub, key, "new@example.ru", news=True).status_code == 200
+    assert pub.post(old).status_code == 404 and lead_mail.address_of(one(db)) == "new@example.ru"
+    db.expire_all()
+    assert len(box.sent) == 3 and db.scalar(select(AuditReport.lead_at)) == at  # срок хранения не сдвинулся
+
+
+def test_subscription_ends_with_the_storage_term(pub, db, box, monkeypatch):  # noqa: F811
+    ask(pub, start(pub).json()["key"], news=True)
+    url = "/mail/news/confirm" + links(box)["confirm"]
+    pub.post(url)
+    assert len(lead_mail.subscribed(db)) == 1
+    monkeypatch.setattr(audit_leads, "KEEP", timedelta(0))  # срок вышел, а очистка еще не прошла
+    assert lead_mail.subscribed(db) == [] and pub.post(url).status_code == 404
 
 
 def test_staff_sees_the_mask_and_reveals_the_address(boss, pub, db, box):  # noqa: F811

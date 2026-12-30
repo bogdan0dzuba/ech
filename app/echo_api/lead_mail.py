@@ -25,7 +25,7 @@ from html import escape
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import HTMLResponse
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from echo_api import access, crypto, mail, mail_templates, yandex_oauth
@@ -37,7 +37,7 @@ from echo_api.models import AuditMail, AuditReport, now
 MAIL_SINCE = "2026-12-30"  # с какой версии согласия текст называет почту (site/consent.mjs, CONSENT.version)
 NEWS_VERSION = "2026-12-30"  # версия текста согласия на письма (site/consent.mjs, NEWS.version)
 LIMIT_TO = ((86400, 3),)  # писем с отчетом на один адрес в сутки: чужой ящик формой не завалить
-LIMIT_ALL = ((3600, 60), (86400, 200))  # всего с сайта: у Postbox бесплатно 2000 писем в месяц
+LIMIT_ALL = ((3600, 20), (86400, 40))  # всего с сайта: до 1240 в месяц, остальное из 2000 бесплатных кодам входа
 CONFIRM, STOP = "/mail/news/confirm", "/mail/news/stop"
 MAC_BYTES = 16
 router = APIRouter()
@@ -53,6 +53,7 @@ def named_in(version: str | None) -> bool:
 
 def attach(db: Session, row: AuditReport, address: str, news: bool) -> uuid.UUID:
     """Записать почту в новую заявку. Вызывает submit_lead под блокировкой отчета, commit за ним."""
+    db.execute(delete(AuditMail).where(AuditMail.report_id == row.id))
     item = AuditMail(id=uuid.uuid4(), report_id=row.id, state="unknown", news_version=NEWS_VERSION if news else None)
     item.email_enc = crypto.encrypt(address, item.id, "audit", "email")
     db.add(item)
@@ -61,6 +62,18 @@ def attach(db: Session, row: AuditReport, address: str, news: bool) -> uuid.UUID
 
 def of(db: Session, report_id) -> AuditMail | None:
     return db.scalar(select(AuditMail).where(AuditMail.report_id == report_id))
+
+
+def known(db: Session, report_id, address: str, news: bool) -> bool:
+    """Повтор заявки ничего не добавляет: эта почта уже записана, а согласие на письма не просят или оно уже есть."""
+    item = of(db, report_id)
+    try:
+        return (item is not None and address_of(item) == address
+                and (not news or news_state(item) in ("waiting", "on")))
+    except crypto.KeyUnavailable:
+        raise
+    except crypto.CryptoError:
+        return False
 
 
 def address_of(item: AuditMail) -> str:

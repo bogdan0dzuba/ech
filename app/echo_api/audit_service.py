@@ -738,6 +738,14 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
         except crypto.CryptoError:
             same = False  # прежний контакт нечитаем (ключ сменили без перешифровки): новый его заменяет
         if same:
+            # второй раз из другой вкладки или после потерянного ответа, но уже с почтой: сайт обещает письмо
+            if to is None or lead_mail.known(db, locked.id, to, news):
+                return
+            locked.consent_version = current
+            added = lead_mail.attach(db, locked, to, news)
+            db.commit()
+            lead_mail.send_async(added, row.key)  # type: ignore[attr-defined]
+            db.refresh(row)
             return
         if locked.lead_status != "new":
             raise AuditError("already_processed", 409)

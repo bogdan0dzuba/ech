@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Оценка раздела «== копии» из вывода `echo-ctl status` (stdin). Только стандартная библиотека.
+"""Оценка разделов «== копии» и «== сторож» из вывода `echo-ctl status` (stdin). Только стандартная библиотека.
 
 Используется сценарием backup-watch.yml и руками: `echo-ctl status | python3 -I scripts/check_backup_status.py`.
 Код выхода: 0 все проверки прошли; 1 есть сбой; 2 нет данных (раздела «копии» нет, вывод пуст или не тот).
@@ -12,14 +12,16 @@ import time
 
 MAX_AGE_H = 8  # копия каждые 3 часа; тот же предел в echo-backup, echo-watch и server-verify
 DRILL_MAX_DAYS = 9  # проверка восстановления боевой копии идет раз в неделю (backup-drill.yml): неделя и два дня запаса
+WATCH_MAX_MIN = 45  # сторож ходит раз в 10 минут, один проход не дольше 15 (echo-watch.service)
+CHANNEL_MAX_H = 3  # Telegram спрашивается каждый проход: один сбой связи не тревога
 
 
-def parse(text):
-    """Раздел «== копии»: строки `имя: значение` до следующего «== »."""
+def parse(text, section="копии"):
+    """Раздел «== <section>»: строки `имя: значение` до следующего «== »."""
     out, inside = {}, False
     for line in text.splitlines():
         if line.startswith("== "):
-            inside = line.startswith("== копии")
+            inside = line.startswith("== " + section)
             continue
         if not inside:
             continue
@@ -123,14 +125,49 @@ def evaluate(text, now=None):
         else:
             lvl = {"partial": "частичная", "none": "нет", "nodata": "нет данных"}.get(m.group(1) if m else "", "нет данных")
             msgs.append(f"заметка: полной защиты от удаления нет (уровень: {lvl}), решение 22")
+    for m in watch(parse(text, "сторож"), now):
+        if m.startswith("СБОЙ: "):
+            bad += 1
+        msgs.append(m)
     return (1 if bad else (2 if nodata else 0)), msgs
+
+
+def watch(d, now):
+    """Сторож сервера (Issue #2048): ходит ли он и доходят ли его сообщения. Другого канала, кроме Telegram, у него нет."""
+    if not d:
+        return ["заметка: на сервере echo-ctl без раздела «сторож»"]
+    if d.get("timer") == "disabled":
+        return ["заметка: сторож сервера выключен намеренно: о сбоях сервера команде никто не пишет"]
+    at = epoch(d.get("last-pass"))
+    if at is None:
+        return ["СБОЙ: сторож сервера: записи о проходе нет"]
+    if now - at > WATCH_MAX_MIN * 60:
+        return [f"СБОЙ: сторож сервера молчит: последний проход {(now - at) // 60} мин назад"]
+    if at > now + 600:
+        return ["СБОЙ: сторож сервера: отметка прохода из будущего"]
+    def count(name):
+        return int(d[name]) if re.match(r"^\d{1,4}$", d.get(name) or "") else None
+    out = [f"ok: сторож сервера: проход {(now - at) // 60} мин назад"]
+    unsent, still = count("unsent"), count("open")
+    if unsent is None or still is None:
+        return ["СБОЙ: сторож сервера: итог прохода не разобран"]
+    if unsent:
+        out.append(f"СБОЙ: сторож сервера: не ушло сообщений в Telegram: {unsent}, команда о беде не знает")
+    if still:
+        out.append(f"заметка: сторож сервера: сейчас держится бед: {still}, подробности в чате команды")
+    sure = epoch(d.get("channel-ok"))
+    if sure is None:
+        out.append("СБОЙ: сторож сервера: Telegram ни разу не подтвердил бота и чат оповещений")
+    elif now - sure > CHANNEL_MAX_H * 3600:
+        out.append(f"СБОЙ: сторож сервера: Telegram не подтверждает бота и чат оповещений {(now - sure) // 3600} ч")
+    return out
 
 
 def main():
     code, msgs = evaluate(sys.stdin.read())
     for m in msgs:
         print(m)
-    print({0: "ИТОГ: копирование в порядке", 1: "ИТОГ: есть сбой копирования", 2: "ИТОГ: нет данных"}[code])
+    print({0: "ИТОГ: все в порядке", 1: "ИТОГ: есть сбой", 2: "ИТОГ: нет данных"}[code])
     return code
 
 

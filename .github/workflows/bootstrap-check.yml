@@ -203,6 +203,15 @@ jobs:
             runuser -u echo-deploy -- sudo -n /opt/echo/bin/deploy-switch rollback
             test ! -e /opt/echo/current
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+            # упавший Caddy поднимается сам, остановленный намеренно остается остановленным (Issue 2047); файл ставит root-apply.sh
+            install -D -m 0644 /work/ops/systemd/caddy-echo.conf /etc/systemd/system/caddy.service.d/echo.conf
+            systemctl daemon-reload
+            test "$(systemctl show -p Restart --value caddy)" = on-failure
+            pid=$(systemctl show -p MainPID --value caddy)
+            systemctl kill -s KILL caddy
+            timeout 30 bash -c "until systemctl is-active --quiet caddy && test \"\$(systemctl show -p MainPID --value caddy)\" != $pid; do sleep 1; done"
+            systemctl stop caddy; sleep 7; denied systemctl is-active --quiet caddy
+            systemctl start caddy
             # sudo-rs (Ubuntu 26.04) и классический sudo: оба должны пускать switch/rollback/status и больше ничего
             apt-get install -y --no-install-recommends sudo-rs
             rs=$(command -v sudo-rs || echo /usr/lib/cargo/bin/sudo)

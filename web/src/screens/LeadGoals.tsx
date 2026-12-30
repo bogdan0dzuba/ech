@@ -32,9 +32,9 @@ export function LeadGoalsCard() {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Пустой список это отказ: сервер цели сам больше не возьмет. Без прежнего выбора снимать нечего (Issue #2086). Прежний
-  // выбор смотрим и в прочитанном списке: сервер мог взять цели уже после открытия страницы.
-  const hadChoice = saved.length > 0 || (list !== null && (list.missing.length > 0 || list.goals.some((g) => g.chosen)));
+  // Пустой список это отказ: сервер цели сам больше не возьмет. Без прежнего выбора снимать нечего (Issue #2086). Выбор
+  // смотрим только в прочитанном списке: после открытия страницы сервер мог взять цели, а смена счетчика сбросить их.
+  const hadChoice = list !== null && (list.missing.length > 0 || list.goals.some((g) => g.chosen));
 
   if (!site || !site.metrika_counter_id) {
     // карточку не прячем: иначе непонятно, где выбираются цели и чего не хватает

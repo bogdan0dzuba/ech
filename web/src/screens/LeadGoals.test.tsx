@@ -109,7 +109,7 @@ describe("заявки на сайте: выбор целей Метрики", (
   });
 
   it.each([
-    ["выбор виден в кабинете", ["1"], LIST],
+    ["цель отмечена в списке", ["1"], { ...LIST, goals: [{ ...LIST.goals[0]!, chosen: true }] }],
     ["цель пропала из счетчика", ["9"], { ...LIST, goals: [], missing: ["9"] }],
     ["сервер взял цели после открытия страницы", [], { ...LIST, goals: [{ ...LIST.goals[0]!, chosen: true }] }],
   ])("выбор был (%s): его можно снять пустым списком", async (_, ids, list) => {
@@ -119,6 +119,17 @@ describe("заявки на сайте: выбор целей Метрики", (
     for (const box of screen.queryAllByRole("checkbox")) if ((box as HTMLInputElement).checked) await user.click(box);
     await user.click(await screen.findByRole("button", { name: "Снять выбор" }));
     await waitFor(() => expect(api.chooseLeadGoals).toHaveBeenCalledWith("777", []));
+  });
+
+  it("выбор в кабинете устарел (сменили счетчик): в новом списке выбора нет, отказ не записать", async () => {
+    const user = userEvent.setup();
+    const api = show({ ...base, site: { ...base.site!, lead_goal_ids: ["1"] } }, { listLeadGoals: vi.fn().mockResolvedValue({ ...LIST, counter_id: "888" }) });
+    await user.click(await screen.findByRole("button", { name: "Изменить цели" }));
+    const save = await screen.findByRole("button", { name: "Сохранить выбор" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Снять выбор" })).toBeNull();
+    await user.click(save);
+    expect(api.chooseLeadGoals).not.toHaveBeenCalled();
   });
 
   it("предел выбора: лишняя цель не отмечается", async () => {

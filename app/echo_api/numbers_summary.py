@@ -362,7 +362,7 @@ def _share(part: int, whole: int) -> str:
 
 
 # почему у заявок не выбраны цели (lead_goals.state): человек намеренно оставил пусто; целей в счетчике нет; есть, но
-# однозначных нет. Иначе not_checked: сборщик еще не читал цели этого счетчика
+# однозначных нет или их больше предела. Иначе not_checked: сборщик еще не читал цели этого счетчика
 LEADS_WHY = {lead_goals.DECLINED: "by_human", lead_goals.NO_GOALS: "no_goals", lead_goals.UNCLEAR: "unclear"}
 
 

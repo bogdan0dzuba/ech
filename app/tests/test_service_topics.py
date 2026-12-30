@@ -1,0 +1,130 @@
+"""Страница услуги это предложение (Issue #2065): в ленту Дзена блога не идет, анонс сервер из нее не собирает."""
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+from test_crosspost import World, article, log
+from test_page_call import World as PageWorld
+from test_page_call import ZEN, accept, rule
+from test_publisher import T0, pub, variant
+from test_publishing_blog import blog_client, new_article, run
+
+from echo_api import blog, dzen_setup, service_topics
+from echo_api.models import Article, Site, StrategyTopicSet
+from echo_api.publishing import crosspost, page_call
+
+SERVICE = {"query": "как выбрать", "intent": "покупка", "service": "Кухни на заказ"}
+PLAIN = {"query": "как выбрать", "intent": "выбор"}
+
+
+def topics(db, cid, *rows, at=T0 - timedelta(days=1)):
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    db.add(StrategyTopicSet(client_id=cid, site_id=site.id, site_url=site.url, source="model", sha256="a" * 64,
+                            brief_sha="b" * 64, topics=list(rows), imported_at=at))
+    db.commit()
+
+
+def is_page(db, aid):
+    db.expire_all()
+    return service_topics.is_page(db, db.get(Article, aid))
+
+
+@pytest.mark.parametrize("sets,expected", [
+    ([(1, [SERVICE])], True),
+    ([(1, [PLAIN])], False),
+    ([], False),
+    ([(9, [SERVICE]), (1, [PLAIN])], False),  # статья написана по последнему набору до нее
+    ([(9, [PLAIN]), (1, [SERVICE])], True),
+    ([(1, [PLAIN]), (-1, [SERVICE])], False),  # тот же запрос отдали услуге уже после выхода статьи
+    ([(1, [SERVICE]), (-1, [PLAIN])], True),
+    ([(1, [{**SERVICE, "query": "кухни на заказ"}])], False),
+    ([(1, [{**PLAIN, "service": ""}])], False),
+])
+def test_the_set_before_the_article_decides(db, sets, expected):
+    w = World(db)
+    aid = article(db, w.cid)
+    for ago, rows in sets:
+        topics(db, w.cid, *rows, at=T0 - timedelta(days=ago))
+    assert is_page(db, aid) is expected
+
+
+def test_forty_later_sets_do_not_bring_the_page_back(db):
+    w = World(db)
+    topics(db, w.cid, SERVICE)
+    aid = article(db, w.cid)
+    for n in range(45):
+        topics(db, w.cid, {"query": "другое %d" % n}, at=T0 + timedelta(days=n))
+    assert is_page(db, aid)
+
+
+def test_another_client_does_not_matter(db):
+    w = World(db)
+    other = World(db, slug="other")
+    topics(db, other.cid, SERVICE)
+    assert not is_page(db, article(db, w.cid))
+
+
+def test_server_makes_no_announcement_of_a_service(db):
+    w = World(db)
+    w.allow()
+    topics(db, w.cid, SERVICE)
+    aid = article(db, w.cid)
+    art = db.get(Article, aid)
+    assert crosspost.for_article(db, art, T0) == []  # в карточке поста нет, а не «не выйдет: мало текста»
+    assert crosspost.draft_body(db, art, "tg") is not None  # человек по-прежнему может взять текст сам
+    w.run(times=6)
+    assert w.site.calls == 1 and w.tg_platform.calls == 0 and w.tg_row(aid) is None
+    assert log(db, "announce_skipped") == 1  # решено один раз, в очереди страница не стоит
+
+
+def test_post_written_by_the_author_still_goes(db):
+    w = World(db)
+    w.allow()
+    topics(db, w.cid, SERVICE)
+    aid = article(db, w.cid, variants=[variant("tg", "Пост автора {{article_url}}")])
+    assert [a["state"] for a in crosspost.for_article(db, db.get(Article, aid), T0)] == ["planned"]
+    w.run(times=3)
+    assert w.tg_platform.calls == 1 and w.tg_row(aid).status == "published"
+
+
+def test_no_signature_for_the_feed(db):
+    w = PageWorld(db)
+    accept(db, w.cid)
+    rule(db, w.cid, "dzen", ZEN)
+    topics(db, w.cid, SERVICE)
+    aid = article(db, w.cid)
+    w.run(3, hours=9)
+    row = pub(db, aid, "site")
+    assert row.status == "published" and (row.feed_number, row.feed_call_text) == (None, None)
+    assert [x["channel"] for x in page_call.view(db, db.get(Article, aid), row)] == ["site"]
+
+
+def test_blog_export_tells_the_site(db):
+    cid = blog_client(db)
+    new_article(db, cid)
+    run(db, cid)
+    assert blog.articles(db, "kuhni")[0]["items"][0]["service"] is False
+    topics(db, cid, SERVICE)
+    assert blog.articles(db, "kuhni")[0]["items"][0]["service"] is True
+
+
+def test_plan_and_card_do_not_promise_dzen(db, monkeypatch):
+    from echo_api.models import Client
+    from echo_api.publishing import channel_marks
+
+    w = World(db)
+    w.allow()
+    monkeypatch.setattr(dzen_setup, "takes", lambda *a: (True, False))
+    aid = article(db, w.cid)
+    art, client = db.get(Article, aid), db.get(Client, w.cid)
+    from echo_api.articles_routes import _to_dzen
+
+    def seen():
+        return ([(m["channel"], m["to_dzen"]) for m in channel_marks.of(db, w.cid, [aid], set(), T0)[aid]],
+                _to_dzen(db, client, art, None))
+
+    assert seen() == ([("site", True), ("tg", False)], True)
+    topics(db, w.cid, SERVICE)
+    assert seen() == ([("site", False)], False)
+    monkeypatch.setattr(dzen_setup, "takes", lambda *a: (True, True))  # плагин WordPress отдает и предложения
+    assert seen() == ([("site", True)], True)

@@ -468,6 +468,14 @@ test('Дзен: лента на поддомене клиента, картин�
   assert.ok(existsSync(join(site, one.slug, 'index.html')));
 });
 
+test('Дзен: страница услуги это предложение, в ленту не идет, а в блоге стоит', async () => {
+  const [one, two] = articles;
+  const { site } = await runDzen(cfgA, [md(two), { ...md(one), service: true }]);
+  const xml = read(site, 'dzen.xml');
+  assert.ok(xml.includes(`/${two.slug}/`) && !xml.includes(`/${one.slug}/`));
+  assert.ok(existsSync(join(site, one.slug, 'index.html')));
+});
+
 test('подписи клиента: на странице подпись сайта, в ленте своя, битая подпись статью не держит', async () => {
   const [one, two] = articles;
   const site_ = '<p>Закажите замер на <a href="https://kuhni.ru/a?b=1&amp;c=2">kuhni.ru</a></p>', zen = '<p>Больше советов на сайте</p>';

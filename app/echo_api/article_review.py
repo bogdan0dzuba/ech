@@ -43,6 +43,7 @@ from echo_api import (
     article_traits,
     page_address,
     search_updates,
+    service_topics,
     site_pages,
     topic_groups,
 )
@@ -443,9 +444,9 @@ def part(ctx, change, google: bool = False) -> dict:
 # ---------- обратная связь в выбор тем ----------
 
 def topics_by_slug(db: Session, client_id, site: Site) -> dict:
-    """{slug: {"cluster", "intent", "asset"}}: темы всех недавних наборов этого сайта, новые наборы первыми. Выгрузка
-    дает автору slug из запроса темы (generation_input.translit), поэтому по нему статья узнает свою тему и после смены
-    набора.
+    """{slug: {"cluster", "intent", "asset", "query"}, у страницы услуги еще "service"}: темы всех недавних наборов
+    этого сайта, новые наборы первыми. Выгрузка дает автору slug из запроса темы (generation_input.translit), поэтому
+    по нему статья узнает свою тему и после смены набора.
     Группа названа именем из новейшего набора (topic_groups): по нему балл темы находит вывод о прежних статьях."""
     from echo_api.generation_input import translit  # модули ссылаются друг на друга
 
@@ -456,11 +457,12 @@ def topics_by_slug(db: Session, client_id, site: Site) -> dict:
     names = [[t.get("cluster") for t in rows] for rows in sets]
     groups = topic_groups.Groups(names[0] if names else (), names[1:])
     by_slug: dict[str, dict] = {}
-    for t in (t for rows in sets for t in rows):
+    for t in (t for rows in sets for t in sorted(rows, key=st.service_first)):  # дубль в наборе: как решил план
         slug = translit(t["query"]) if isinstance(t.get("query"), str) else ""
         if slug and slug not in by_slug:
             by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent"),
-                             "asset": t.get("asset")}
+                             "asset": t.get("asset"), "query": t["query"],
+                             **({"service": t["service"]} if t.get("service") else {})}
     return by_slug
 
 
@@ -624,7 +626,8 @@ def works(db: Session, client_id, today: date) -> dict:
     {"status", "articles", "need", "more", "less"}. Сравниваются статьи, вышедшие не позже первого дня окна. "no_data":
     окна нет; "early": таких статей меньше need; "quiet": статей хватает, но людей из поиска на них мало или статьи
     одного вида, сравнивать нечего; "ok": хоть один признак сравнили, а вывод может быть и пустым. Меняется раз в месяц,
-    вместе с окном. Заголовок тот, с которым статья вышла."""
+    вместе с окном. Заголовок тот, с которым статья вышла.
+    Страница услуги не статья (service_topics), ее не сравниваем."""
     need = 2 * article_traits.MIN_ARTICLES
     out = {"status": "no_data", "articles": 0, "need": need, "more": [], "less": []}
     site, window = _closed(db, client_id, today)
@@ -633,9 +636,12 @@ def works(db: Session, client_id, today: date) -> dict:
     visits = {key: n for key, n in window["rows"] if n >= WORKS_VISITS}
     hosts = {site_pages.split_key(key)[0] for key, _n in window["rows"]}
     topics = topics_by_publication(db, client_id, site)
-    named = {pid: (title, segment) for pid, title, segment in db.execute(
-        select(Publication.id, Article.title, Article.segment).join(Article, Article.id == Publication.article_id)
-        .where(Publication.client_id == client_id, Publication.channel == "site"))}
+    rows = db.execute(select(Publication.id.label("pid"), Article.id, Article.title, Article.segment, Article.slug,
+                             Article.created_at).join(Article, Article.id == Publication.article_id)
+                      .where(Publication.client_id == client_id, Publication.channel == "site")).all()
+    named = {r.pid: (r.title, r.segment) for r in rows}
+    offers = service_topics.ids(db, client_id, rows)
+    services = {r.pid for r in rows if r.id in offers}
     pages = article_results.site_pages(db, client_id, limit=None)  # все: старые статьи и есть предмет сравнения
     shared = ac.shared_addresses(pages, date.fromisoformat(window["to"]))
     # страницы, которые отличаются одним параметром («/news/?ID=5»): в отчете их визиты вместе или без него
@@ -643,7 +649,7 @@ def works(db: Session, client_id, today: date) -> dict:
     old, articles = 0, []
     for pid, url, published in pages:
         key = site_pages.page_key(url)
-        if published.isoformat() > window["from"] or pid in shared or key is None or key in mixed \
+        if published.isoformat() > window["from"] or pid in shared or pid in services or key is None or key in mixed \
                 or site_pages._hidden(key):
             continue
         old += 1

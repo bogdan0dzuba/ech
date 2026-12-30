@@ -645,7 +645,8 @@ def test_articles_export_gives_db_html_of_rows_in_the_blog(db):
         published_at=datetime(2026, 12, 24, 21, 5, tzinfo=timezone.utc)))
     db.commit()
     assert b.articles(db, "kuhni")[0]["items"][0]["date"] == "2026-12-25"
-    assert set(item) == {"slug", "title", "description", "date", "html", "sha256", "segment", "markdown", "call", "feed_call"}
+    assert set(item) == {"slug", "title", "description", "date", "html", "sha256", "segment", "markdown", "call", "feed_call",
+                         "service"}
     assert (item["call"], item["feed_call"]) == ("", "")
     assert item["markdown"] == ""  # html собран не из markdown: в ленту Дзена такая статья не идет
     assert item["segment"] == ""

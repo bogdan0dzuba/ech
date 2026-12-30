@@ -316,7 +316,7 @@ def import_delivered_topic_set(db: Session, client_id, body, *, merge_sha: str) 
     if clean["source"] != "model":
         raise StrategyError("not_model", 422, field="source")
     for i, topic in enumerate(clean["topics"]):
-        for fields, name in ((("query", "asset"), "query"), (("segment",), "segment")):
+        for fields, name in ((("query", "asset"), "query"), (("segment",), "segment"), (("service",), "service")):
             if any(pii.kinds(topic.get(k) or "", names=False) for k in fields):
                 raise StrategyError("pii", 422, index=i, field=name)
     site = _site_required(db, client_id)
@@ -407,7 +407,8 @@ def calculate(db: Session, client_id, site: Site, ts: StrategyTopicSet | None, *
     feedback = article_review.topic_feedback(db, client_id, now().date())
     page_feedback = article_review.page_feedback(db, client_id, ts.topics if ts is not None else [])
     by_slug = article_review.topics_by_slug(db, client_id, site)  # группа статьи, написанной и по прежнему набору тем
-    articles = [{**a, "cluster": (by_slug.get(a["slug"]) or {}).get("cluster")} for a in _articles(db, client_id)]
+    articles = [{**a, **{k: (by_slug.get(a["slug"]) or {}).get(k) for k in ("cluster", "service", "query")}}
+                for a in _articles(db, client_id)]
     result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
                       articles=articles, vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),

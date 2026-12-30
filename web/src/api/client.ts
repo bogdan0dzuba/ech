@@ -2844,6 +2844,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
   const google = parts.summary_google;
   const leads = tr.leads;
   const metrikaArticles = monthArticles(parts, "articles"), googleArticles = monthArticles(parts, "articles_google");
+  const aiEnabled = partBody(parts, "ai_answers").enabled;
   return {
     month: r.month,
     built_at: str(r.built_at),
@@ -2879,6 +2880,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
       top: monthTop(partBody(parts, googleArticles?.status === "ok" ? "articles_google" : "articles").top),
     },
     ai_answers: isRec(parts.ai_answers) && isRec(parts.ai_answers.body) ? monthAi(partBody(parts, "ai_answers").systems) : null,
+    ai_enabled: typeof aiEnabled === "boolean" ? aiEnabled : null,
     notes: [...recs(notes.notes), ...recs(partBody(parts, "notes_google").notes)].map((n) => str(n.text)).filter(Boolean),
     updates: recs(isRec(notes.updates) ? notes.updates.events : null).filter((e) => typeof e.id === "string").map((e) => ({
       id: str(e.id), platform: str(e.platform), title: str(e.title), event_date: str(e.event_date), end_date: strOrNull(e.end_date),

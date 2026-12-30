@@ -3314,6 +3314,8 @@ export interface MonthlyReport {
   articles: { metrika: ContributionBlock; google: ContributionBlock | null; top: MonthTopArticle[] } | null;
   /** Ответы нейросетей; null: отчет собран до появления этой части или она закрыта режиму поддержки, пустой список: замера в этом месяце не было. */
   ai_answers: MonthAiSystem[] | null;
+  /** Был ли замер включен у клиента в день сборки отчета; null: отчет собран раньше, чем это стали записывать. */
+  ai_enabled: boolean | null;
   notes: string[];
   updates: MonthSearchUpdate[];
   search_split: SearchSplit;

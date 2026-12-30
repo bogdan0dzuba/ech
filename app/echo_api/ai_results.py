@@ -51,10 +51,19 @@ def measured_on(run: AiProbeRun) -> str:
     return (st.moscow_day(run.finished_at) if run.finished_at else run.planned_for).isoformat()
 
 
+def _on(db: Session) -> bool:
+    return lim.mode() == "live" and lim.live_flag(db)
+
+
+def running(db: Session, client_id) -> bool:
+    """Замер у клиента сейчас включен: разрешен на сервере и суперадмином, нейросети выбраны, вопросы утверждены."""
+    return _on(db) and bool(lim.chosen(db)[0]) and svc.approved(db, client_id) is not None
+
+
 def _next_slot(db: Session, runs: list[AiProbeRun], today: date) -> str | None:
     """Не раньше какой даты следующий замер: ближайший срок (`ai_probe_runner.next_day`) среди выбранных систем. Замер
     выключен или срок прошел, а замера нет: None, дату, которую никто не выполнит, не обещаем."""
-    if lim.mode() != "live" or not lim.live_flag(db):
+    if not _on(db):
         return None
     systems, per_month = lim.chosen(db)
     last = {(r.system, r.kind): r for r in runs if r.system in systems}  # runs от старых к новым

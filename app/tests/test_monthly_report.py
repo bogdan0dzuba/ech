@@ -17,6 +17,7 @@ from test_support_mode import setup_two
 from test_weekly_report import COUNTER, HOST, SEARCH, goals, put_traffic, seed
 from test_weekly_report_api import connect_google
 
+from echo_api import ai_probe_limits as lim
 from echo_api import ai_results, article_results, numbers_summary, token_health
 from echo_api import article_contribution as ac
 from echo_api import connections as conns
@@ -28,6 +29,7 @@ from echo_api.models import (
     ArticleDayPage,
     Client,
     MonthlyReportPart,
+    PlatformSetting,
     SearchSplit,
     Site,
     SiteTrafficDay,
@@ -964,7 +966,8 @@ def test_without_articles_and_measurements_reasons_are_named_and_the_rest_is_who
     rows = parts(db, full)
     for name in ("articles", "articles_google"):
         assert rows[name].status == "no_data" and rows[name].body["reason"] == "no_articles"
-    assert rows["ai_answers"].status == "no_data" and rows["ai_answers"].body == {"systems": []}
+    assert rows["ai_answers"].status == "no_data" and rows["ai_answers"].body == {
+        "systems": [], "enabled": False}
     assert source(rows, "summary_yandex", "search")["current"]["values"]["clicks"] == 310
 
 
@@ -1005,7 +1008,7 @@ def test_ai_answers_of_the_month(web, db, gw, monkeypatch):
     published(db, cid, "a", date(2027, 1, 10))
     assert mr.build_month(session_factory(), cid, JAN, READY) == "built"
     part = parts(db, cid)["ai_answers"]
-    assert part.status == "ok" and part.body == {"systems": got}
+    assert part.status == "ok" and part.body == {"systems": got, "enabled": False}
     raw = json.dumps(part.body, ensure_ascii=False)
     assert "диван" not in raw and "lotos" not in raw  # ни вопросов, ни чужих сайтов
     finished(db, good, date(2026, 12, 30))
@@ -1026,6 +1029,34 @@ def test_of_two_measurements_without_conclusion_the_last_is_named(web, db, gw, m
     assert [(s["named"], s["answered"]) for s in ai_results.of_period(db, cid, JAN, D1)] == [(None, 7)]
 
 
+def test_report_tells_disabled_measurement_from_a_month_without_one(web, db, gw, monkeypatch):
+    """Отчет не меняется, поэтому причину пустой части он запоминает в день сборки (Issue #1315)."""
+    cid, _ = approve(web, db, gw, monkeypatch)
+    other = make_client(db, 2)  # вопросов нет: замер у него не включен, хотя у соседа идет
+    for c in (cid, other):
+        published(db, c, "a", date(2027, 1, 10))
+    monkeypatch.setenv("ECHO_AI_PROBE_MODE", "live")
+    settings = {lim.LIVE_KEY: "on", lim.SYSTEMS_KEY: "alice"}
+    db.add_all(PlatformSetting(key=k, value=v) for k, v in settings.items())
+    db.commit()
+    assert ai_results.running(db, cid) and not ai_results.running(db, other)
+    for key, off in ((lim.LIVE_KEY, "off"), (lim.SYSTEMS_KEY, "")):
+        db.get(PlatformSetting, key).value = off
+        db.flush()
+        assert not ai_results.running(db, cid), key
+        db.rollback()
+    monkeypatch.setenv("ECHO_AI_PROBE_MODE", "off")
+    assert not ai_results.running(db, cid)
+    monkeypatch.setenv("ECHO_AI_PROBE_MODE", "live")
+    for c, enabled in ((cid, True), (other, False)):
+        assert mr.build_month(session_factory(), c, JAN, READY) == "built"
+        part = parts(db, c)["ai_answers"]
+        assert (part.status, part.body) == ("no_data", {"systems": [], "enabled": enabled})
+    db.get(PlatformSetting, lim.LIVE_KEY).value = "off"
+    db.commit()
+    assert mr.month_view(db, cid, JAN)["parts"]["ai_answers"]["body"]["enabled"] is True  # готовый отчет не меняется
+
+
 def test_articles_and_answers_of_another_client_are_not_mixed(web, db, gw, monkeypatch, full):
     a = article(db, full, "a", date(2026, 12, 20))
     article_days(db, full, "metrika", JAN, D1, {a: (2, 0)})
@@ -1038,7 +1069,8 @@ def test_articles_and_answers_of_another_client_are_not_mixed(web, db, gw, monke
     assert mr.build_month(f, full, JAN, READY) == mr.build_month(f, other, JAN, READY) == "built"
     assert parts(db, full)["articles"].body["values"]["visits"] == 62
     assert parts(db, other)["articles"].body["values"]["visits"] == 217
-    assert parts(db, full)["ai_answers"].body == parts(db, other)["ai_answers"].body == {"systems": []}
+    assert parts(db, full)["ai_answers"].body == parts(db, other)["ai_answers"].body == {
+        "systems": [], "enabled": False}
 
 
 def test_report_saved_before_the_new_parts_opens_as_before(db, full):

@@ -402,6 +402,19 @@ def missing(db: Session, client_id, site: Site) -> set[str]:
     return {page_id(r["url"]) for r in row.bad if r["code"] == "not_found"}
 
 
+def opened(db: Session, client_id, site: Site) -> tuple[datetime, bool | None] | None:
+    """Последний проход по нынешнему адресу сайта: когда и открылся ли нам сайт. None вместо ответа: не поняли (отказ
+    403, защита от роботов, не хватило времени)."""
+    row = db.get(PageCheck, client_id)
+    if row is None or row.subject != host_of(site.url):
+        return None
+    home = (row.subject, "/")
+    if row.trouble == "unreachable" or any(
+            r["code"] in ("blocked", "not_found") and url_key(r["url"]) == home for r in row.bad):
+        return row.run_at, False
+    return row.run_at, True if row.checked else None
+
+
 def dead_links(db: Session, client_id, site: Site) -> list[dict]:
     """Где стоят мертвые ссылки: [{"page", "to": [адреса]}]."""
     row = db.get(PageCheck, client_id)

@@ -1840,7 +1840,8 @@ class SiteSpeedRun(Base):
     все замеры с провалившимися аудитами Lighthouse и полевыми данными.
 
     status ok: числа из ответа PSI; нет числа в ответе = NULL («нет данных», не ноль). status error: замер не
-    удался, error это код из site_health.ERROR_CODES, чисел и аудитов нет. field: полевые данные из loadingExperience
+    удался, error это код из site_health.ERROR_CODES или pagespeed_collect.UNREACHABLE (страница не открылась у самого
+    Google), чисел и аудитов нет. field: полевые данные из loadingExperience
     ответа (отдельный API CrUX не вызывается), NULL = у адреса полевых данных нет. audits: список провалившихся
     аудитов Lighthouse (id, title, score, savings_ms, savings_bytes, severity critical, warning или info). Сырой ответ
     PSI не хранится (как у других источников), только разобранные поля. Токенов и ключа здесь нет."""

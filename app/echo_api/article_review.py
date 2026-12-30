@@ -428,9 +428,9 @@ def part(ctx, change, google: bool = False) -> dict:
 # ---------- обратная связь в выбор тем ----------
 
 def topics_by_slug(db: Session, client_id, site: Site) -> dict:
-    """{slug: {"cluster", "intent", "asset", "query"}, у страницы услуги еще "service"}: темы всех недавних наборов этого
-    сайта, новые наборы первыми. Выгрузка дает автору slug из запроса темы (generation_input.translit), поэтому по нему
-    статья узнает свою тему и после смены набора.
+    """{slug: {"cluster", "intent", "asset", "query"}, у страницы услуги еще "service"}: темы всех недавних наборов
+    этого сайта, новые наборы первыми. Выгрузка дает автору slug из запроса темы (generation_input.translit), поэтому
+    по нему статья узнает свою тему и после смены набора.
     Группа названа именем из новейшего набора (topic_groups): по нему балл темы находит вывод о прежних статьях."""
     from echo_api.generation_input import translit  # модули ссылаются друг на друга
 
@@ -541,7 +541,8 @@ def works(db: Session, client_id, today: date) -> dict:
     {"status", "articles", "need", "more", "less"}. Сравниваются статьи, вышедшие не позже первого дня окна. "no_data":
     окна нет; "early": таких статей меньше need; "quiet": статей хватает, но людей из поиска на них мало или статьи
     одного вида, сравнивать нечего; "ok": хоть один признак сравнили, а вывод может быть и пустым. Меняется раз в месяц,
-    вместе с окном. Заголовок тот, с которым статья вышла. Страница услуги не статья (service_topics), ее не сравниваем."""
+    вместе с окном. Заголовок тот, с которым статья вышла.
+    Страница услуги не статья (service_topics), ее не сравниваем."""
     need = 2 * article_traits.MIN_ARTICLES
     out = {"status": "no_data", "articles": 0, "need": need, "more": [], "less": []}
     site, window = _closed(db, client_id, today)

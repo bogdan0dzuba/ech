@@ -757,7 +757,7 @@ def test_topics_of_the_former_site_are_not_used(db, full, old):  # noqa: F811
     site = db.scalar(select(Site).where(Site.client_id == full))
     assert rv.topics_by_publication(db, full, site) == {
         old: {"cluster": "Ремонт", "intent": "обучение", "asset": "чек-лист проверки котла",
-         "query": "remont kotla"}}
+              "query": "remont kotla"}}
     assert rv.topics_by_publication(db, full, Site(id=uuid.uuid4(), client_id=full)) == {}
 
 
@@ -969,7 +969,7 @@ def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
     site = db.scalar(select(Site).where(Site.client_id == full))
     assert rv.topics_by_slug(db, full, site) == {
         "statya-a": {"cluster": "Экспертные статьи", "intent": "обучение", "asset": "чек-лист проверки котла",
-         "query": "statya a"}}
+                    "query": "statya a"}}
 
 
 def test_renamed_group_raises_its_new_topics(db, full, monkeypatch):  # noqa: F811

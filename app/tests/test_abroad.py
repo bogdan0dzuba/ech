@@ -33,6 +33,9 @@ ABROAD = {
     ("www.googleapis.com", "google_api.py"): "читаем числа поиска, шлем адрес сайта",
     ("www.googleapis.com", "google_oauth.py"): "вход клиента в его аккаунт Google",
     ("oauth2.googleapis.com", "google_oauth.py"): "вход клиента в его аккаунт Google",
+    # прототип, ни к чему не подключен (Issue #2073); где стоят серверы Тильды, не проверено, поэтому считаем заграницей
+    ("tilda.cc", "publishing/tilda_mcp.py"): "статья, которую видят все на сайте клиента, и ключ этого сайта",
+    ("tilda.kz", "publishing/tilda_mcp.py"): "статья, которую видят все на сайте клиента, и ключ этого сайта",
     ("routerai.ru", "ai_gateway.py"): "текст с метками (publishing/rewrite.py, publishing/pictures.py)",
     ("routerai.ru", "ai_probe_live.py"): "вопрос с именем человека зарубежной модели не отдаем (ai_probe_runner)",
 }

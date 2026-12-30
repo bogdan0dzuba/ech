@@ -14,12 +14,13 @@ import pathlib
 import subprocess
 import sys
 import zipfile
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from helpers import ORIGIN, stable_text
 from sqlalchemy import select, text
 from sqlalchemy.orm.attributes import flag_modified
+from test_article_review import put_page_days
 from test_strategy_generation_input import gen_state, load_script, ready
 
 from echo_api import brief as brief_mod
@@ -37,6 +38,7 @@ from echo_api.models import (
     PageTrial,
     PageWatch,
     PlatformAuditLog,
+    Site,
     SitePlan,
     Strategy,
     now,
@@ -312,6 +314,57 @@ def test_post_formats_verdict_reaches_the_author(full, db, monkeypatch):
                         lambda _db, cid, _at: {"tg": {"chek": "more"}} if cid == full[1] else {})
     changed = item_of(run(db, manifest_of(first)))["files"]
     assert changed == {"site-pages.tsv": gen.FORMATS_MARK + "tg:chek:more\n" + first["files"]["site-pages.tsv"]}
+
+
+def test_pages_people_find_are_named_without_numbers(full, db, monkeypatch):
+    """Автор набора тем узнает адреса, а не числа: порядок, состав и день запуска о них не говорят."""
+    cid = full[1]
+    plan = db.scalar(select(SitePlan).where(SitePlan.client_id == cid))
+    listed = ["https://shop.ru/ya", "https://shop.ru/b/", "https://shop.ru/врачи/анна-смирнова"]
+    plan.result = {**plan.result, "pages": [{"url": u, "title": "Т", "h1": ""} for u in listed]}
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.metrika_counter_id = 111
+    db.commit()
+    plain = item_of(run(db))["files"]["site-pages.tsv"]
+    assert "смирнова" not in plain and gen.FOUND_MARK not in plain
+    monday = datetime(2026, 12, 28, 9, tzinfo=UTC)
+    put_page_days(db, cid, ("shop.ru/b", 7, 5), ("shop.ru/ya", 70, 50), ("shop.ru/врачи/анна-смирнова", 90, 90),
+                  ("shop.ru/net-v-spiske", 80, 80))
+    marks = "".join(gen.FOUND_MARK + u + "\n" for u in ("https://shop.ru/b/", "https://shop.ru/ya"))
+    for day in range(7):
+        monkeypatch.setattr(ci, "now", lambda d=day: monday + timedelta(days=d))
+        assert item_of(run(db))["files"]["site-pages.tsv"] == marks + plain
+    monkeypatch.setattr(ci, "now", lambda: monday + timedelta(days=7))  # дни следующей недели еще не собраны
+    assert item_of(run(db))["files"]["site-pages.tsv"] == plain
+
+
+def test_failed_page_marks_do_not_stop_the_input(full, db, monkeypatch):
+    first = item_of(run(db))
+
+    monkeypatch.setattr(ci.article_review, "found_pages", lambda db_, *_a: db_.execute(text("SELECT 1/0")))
+    out = run(db)
+    assert (item_of(out)["files"], out["counts"]["found_error"]) == (first["files"], 1)
+
+
+def test_page_mark_names_one_address_of_the_list():
+    long = "https://shop.ru/" + "kuhni/" * 50 + "a"  # такой адрес поле темы не примет
+    pages = [(u, "", "") for u in ("https://www.shop.ru/b/", "http://shop.ru/a", "https://shop.ru/a?page=2", long,
+                                   "https://shop.ru/i.php?x=1", "https://shop.ru/i.php?x=2", "https://shop.ru/one?x=1",
+                                   "https://shop.ru/%d0%b0", "https://shop.ru/%D0%B0")]
+
+    def marked(pages, *found):
+        lines = gen.site_pages_tsv(pages, frozenset(), found=list(found)).split("\n")
+        return [x.removeprefix(gen.FOUND_MARK) for x in lines if x.startswith(gen.FOUND_MARK)]
+
+    # под «i.php» разные страницы: чьи это визиты, неизвестно
+    assert marked(pages, "shop.ru/one", "shop.ru/i.php", "shop.ru/b", "shop.ru/a", "shop.ru/net", "shop.ru/а",
+                  long.removeprefix("https://")) == [
+        "http://shop.ru/a", "https://shop.ru/%d0%b0", "https://shop.ru/one?x=1", "https://www.shop.ru/b/"]
+    many = [("https://shop.ru/%02d" % i, "", "") for i in range(25)]
+    assert marked(many, *["shop.ru/%02d" % i for i in reversed(range(25))]) == [
+        "https://shop.ru/%02d" % i for i in range(5, 25)]  # двадцать самых заметных, а стоят по алфавиту
+    held = gen.site_pages_tsv(pages, frozenset(), hold=True, found=["shop.ru/a"])
+    assert held.startswith(gen.HOLD_MARK + "\n" + gen.FOUND_MARK)  # запрет очередь ищет только в первой строке
 
 
 def test_dzen_client_gets_long_post_mark(full, db):

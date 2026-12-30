@@ -1,5 +1,6 @@
 """Числа одного дня, догрузка и периоды 28, 90 дней и «с начала» (Issue #643, решение 148).
 Внешние сервисы не вызываются: API Яндекса и Google подменены, разбор ответов проверяется на подставленных телах."""
+import json
 from collections import Counter
 from datetime import date, datetime, time, timedelta
 from urllib.parse import parse_qs, urlsplit
@@ -599,6 +600,310 @@ def test_leads_written_by_another_run_meanwhile_are_kept(web, db, client, gw):
     api.metrika_goals = goals
     assert run_client(db, client, gw, api, day=t)["leads_filled"] == md.LEADS_BACK_DAYS - 1
     assert days_rows(db, client)[end].data == {"visits": 11, "leads": 9, "leads_set": 1}
+
+
+class DatedYandex(FakeYandex):
+    """Метрика с целями goals: {номер: (источник, {день: заявок})}; день без заявок отдает 0, как настоящая Метрика и за
+    дни, когда цели еще не было."""
+
+    def __init__(self, goals):
+        super().__init__()
+        self.goals = goals
+
+    def metrika_goals(self, token, counter):
+        return [{"id": g, "source": source} for g, (source, _) in self.goals.items()]
+
+    def metrika_daily(self, token, counter, metrics, first, last, filters=None):
+        self.calls.append(("daily", first, last, filters))
+        ids = [int(m.removeprefix("ym:s:goal").removesuffix("reaches")) for m in metrics[1:]]
+        days = [first + timedelta(days=i) for i in range((last - first).days + 1)]
+        return {"days": {d.isoformat(): [10] + [self.goals[i][1].get(d, 0) for i in ids] for d in days},
+                "sampled": False}
+
+
+def auto_goals(db, ids):
+    """Набор целей взял сервер."""
+    from echo_api import lead_goals
+    db.execute(text("UPDATE site SET lead_goal_ids = :i, lead_goals_counter = :c, lead_goals_auto = :a"),
+               {"i": json.dumps(ids), "c": COUNTER, "a": str(lead_goals.fingerprint(ids))})
+    db.commit()
+
+
+def hole(db, day):
+    """Пустой день в хвосте: обычный сбор перечитает его вместе с соседними днями."""
+    db.execute(update(SiteMetricHistory).where(SiteMetricHistory.day == day, SiteMetricHistory.source == "goals")
+               .values(data={}))
+    db.commit()
+
+
+def leads_of(db, cid, end, n=md.LEADS_BACK_DAYS):
+    """Заявки последних n дней до end по порядку."""
+    rows = days_rows(db, cid)
+    return [rows[end - timedelta(days=i)].data["leads"] for i in reversed(range(n))]
+
+
+@pytest.mark.parametrize("reread", [False, True])
+def test_zero_leads_before_the_goal_could_count_are_no_data(web, db, client, gw, reread):
+    """Цель завели вручную: за прошлые дни Метрика отдает 0, но это «нет данных». Ноль измерен с дня, когда цель
+    увидели: 3 дня до него Метрика тоже отдает нулем. Перечитали день с отметкой: она остается."""
+    t = today() - timedelta(days=5)
+    end = t - timedelta(days=3)
+    run_client(db, client, gw, FakeYandex(), day=t)
+    auto_goals(db, [7])
+    api = DatedYandex({7: ("user", {})})
+    hole(db, end)  # человек или сервер выбрали цель до ночного чтения: день end читается уже с ней
+    run_client(db, client, gw, api, day=t)
+    assert leads_of(db, client, end) == [None] * 14
+    if reread:
+        hole(db, end - timedelta(days=2))
+    for i in range(1, 6):
+        run_client(db, client, gw, api, day=t + timedelta(days=i))
+        zeros = max(0, i - 2)
+        assert leads_of(db, client, end + timedelta(days=i)) == [None] * (14 - zeros) + [0] * zeros
+
+
+@pytest.mark.parametrize("weekday", range(7))
+def test_report_never_grows_from_the_week_the_goal_appeared(web, db, client, gw, weekday):
+    """Цель создали в любой день недели W: в отчетах за W и W+1 нет ни ложного нуля, ни роста с него (Issue #2086)."""
+    from echo_api import weekly_report as wr
+    monday = today() - timedelta(days=today().weekday() + 21)
+    born = monday + timedelta(days=weekday)
+    run_client(db, client, gw, FakeYandex(), day=born - timedelta(days=1))
+    choose_goal(db)
+    after = {monday + timedelta(days=7 + i): 2 for i in range(7)}
+    api = DatedYandex({7: ("user", after)})
+    reports = {}
+    for i in range(weekday, 17):
+        night = monday + timedelta(days=i)
+        run_client(db, client, gw, api, day=night)
+        if i in (9, 16):  # среды после W и W+1
+            db.expire_all()
+            week = monday + timedelta(days=0 if i == 9 else 7)
+            changes = wr._source_numbers(wr.Ctx(db, client, week, night, now(), False), "goals")["changes"]["leads"]
+            reports[i] = (changes["now"], changes["before"])
+            db.rollback()
+    # цель создали в понедельник до ночного чтения: вся неделя W уже с ней, ноль честный
+    assert reports == {9: (0 if weekday == 0 else None, None), 16: (14, 0 if weekday == 0 else None)}
+
+
+def test_spoiled_leads_do_not_stop_the_client(web, db, client, gw):
+    t = today()
+    end = t - timedelta(days=3)
+    auto_goals(db, [7])
+    api = DatedYandex({7: ("auto", {end: 2})})
+    run_client(db, client, gw, api, day=t)
+    for day, holed in ((end, True), (end - timedelta(days=1), False)):
+        db.execute(update(SiteMetricHistory).where(SiteMetricHistory.day == day, SiteMetricHistory.source == "goals")
+                   .values(data={"visits": 3, "leads": "x", "leads_set": 1}))
+        db.commit()
+        if holed:
+            hole(db, end - timedelta(days=2))
+        assert run_client(db, client, gw, api, day=t)["error"] == 0
+    assert leads_of(db, client, end, 2) == [0, 2]
+
+
+def test_zero_leads_after_the_first_lead_are_measured(web, db, client, gw):
+    t = today()
+    end = t - timedelta(days=3)
+    run_client(db, client, gw, FakeYandex(), day=t)
+    choose_goal(db)
+    run_client(db, client, gw, DatedYandex({7: ("user", {end - timedelta(days=4): 9})}), day=t)
+    assert leads_of(db, client, end) == [None] * 9 + [9, 0, 0, 0, 0]
+
+
+@pytest.mark.parametrize("case", ["auto", "old_lead", "other_set", "other_counter", "other_client", "empty_lead"])
+def test_quiet_two_weeks_are_zero_only_when_the_goal_is_known_to_be_older(web, db, client, gw, case):
+    """Автоцель Метрики или заявка по этому же набору раньше в разрезах: ноль честный. Чужой набор, прежний счетчик и
+    день без заявок ничего не доказывают."""
+    from echo_api import lead_goals
+    from echo_api.models import SiteTrafficDay
+    t = today()
+    end = t - timedelta(days=3)
+    run_client(db, client, gw, FakeYandex(), day=t)
+    choose_goal(db)
+    if case != "auto":
+        from test_metrika_collect import make_client
+        fp = lead_goals.fingerprint([8] if case == "other_set" else [7])
+        owner = make_client(db, 7, "TOKEN-O", COUNTER) if case == "other_client" else client
+        db.add(SiteTrafficDay(client_id=owner, subject="555" if case == "other_counter" else str(COUNTER),
+                              day=end - timedelta(days=60), bucket="total", system="", visits=5,
+                              leads=0 if case == "empty_lead" else 1, leads_set=fp, fetched_at=now()))
+        db.commit()
+    run_client(db, client, gw, DatedYandex({7: ("auto" if case == "auto" else "user", {})}), day=t)
+    assert leads_of(db, client, end) == ([0] * 14 if case in ("auto", "old_lead") else [None] * 14)
+
+
+def test_set_with_one_goal_made_by_hand_is_not_auto(web, db, client, gw):
+    t = today()
+    run_client(db, client, gw, FakeYandex(), day=t)
+    choose_goal(db, "[7, 8]")
+    run_client(db, client, gw, DatedYandex({7: ("auto", {}), 8: ("user", {})}), day=t)
+    assert leads_of(db, client, t - timedelta(days=3)) == [None] * 14
+
+
+def test_quiet_days_without_visits_do_not_prove_the_goal(web, db, client, gw):
+    """День без визитов это ноль заявок, но цель он не подтверждает: до первой заявки дальше «нет данных»."""
+    t = today() - timedelta(days=5)
+    end = t - timedelta(days=3)
+    run_client(db, client, gw, FakeYandex(), day=t)
+    quiet = end - timedelta(days=7)
+    db.execute(update(SiteMetricHistory).where(SiteMetricHistory.day == quiet, SiteMetricHistory.source == "goals")
+               .values(data={"visits": 0, "visits_no_robots": 0, "leads": None, "leads_set": None}))
+    db.commit()
+    choose_goal(db)
+    api = DatedYandex({7: ("user", {end - timedelta(days=2): 4})})
+    for i in range(6):
+        run_client(db, client, gw, api, day=t + timedelta(days=i))
+    assert leads_of(db, client, end) == [None] * 6 + [0] + [None] * 4 + [4, 0, 0]
+
+
+def test_first_backfill_does_not_write_zero_leads_for_half_a_year(web, db, client, gw):
+    """Новый клиент, цель заведена вручную: первая же догрузка за полгода."""
+    t = today()
+    end = t - timedelta(days=3)
+    choose_goal(db)
+    run_client(db, client, gw, DatedYandex({7: ("user", {end - timedelta(days=30): 1})}), day=t)
+    got = leads_of(db, client, end, md.DEPTH_DAYS)
+    assert got == [None] * (md.DEPTH_DAYS - 31) + [1] + [0] * 30
+
+
+def test_new_auto_goal_does_not_hide_leads(web, db, client, gw):
+    """К форме добавился мессенджер: дни прежнего набора сервера переходят на новый, заявки видны."""
+    from test_metrika_collect import make_client
+
+    from echo_api import lead_goals
+    t = today()
+    end = t - timedelta(days=3)
+    form = {end - timedelta(days=i): 2 for i in range(20)}
+    auto_goals(db, [7])
+    run_client(db, client, gw, DatedYandex({7: ("auto", form)}), day=t)
+    before = {d: (r.origin, r.fetched_at) for d, r in days_rows(db, client).items()}
+    auto_goals(db, [7, 8])
+    db.execute(update(SiteMetricHistory).where(SiteMetricHistory.day == end - timedelta(days=16),
+                                               SiteMetricHistory.source == "goals").values(data=[1]))
+    db.commit()
+    other = make_client(db, 7, "TOKEN-O", COUNTER)  # соседний клиент со своим набором ни на что не влияет
+    db.execute(text("UPDATE site SET lead_goal_ids = '[9]' WHERE client_id = :c"), {"c": other})
+    db.execute(text("UPDATE site SET lead_goal_ids = lead_goal_ids WHERE client_id = :c"), {"c": client})
+    db.commit()
+    api = DatedYandex({7: ("auto", form), 8: ("auto", {end: 3})})
+    assert run_client(db, client, gw, api, day=t)["leads_filled"] == 14
+    assert leads_of(db, client, end) == [2] * 13 + [5]
+    rows = days_rows(db, client)
+    fp = lead_goals.fingerprint([7, 8])
+    recent = [end - timedelta(days=i) for i in range(14)]
+    assert {rows[d].data["leads_set"] for d in recent} == {fp}
+    assert rows[end - timedelta(days=14)].data["leads_set"] == lead_goals.fingerprint([7])  # глубже не пересчитываем
+    assert {d: (r.origin, r.fetched_at) for d, r in rows.items()} == before
+    assert {rows[d].data["visits"] for d in recent} == {10}
+    api.calls.clear()
+    assert run_client(db, client, gw, api, day=t)["leads_filled"] == 0 and api.calls == []
+
+
+def test_new_hand_made_goal_keeps_measured_zeros_of_the_previous_set(web, db, client, gw):
+    from echo_api import lead_goals
+    t = today()
+    end = t - timedelta(days=3)
+    auto_goals(db, [7])
+    run_client(db, client, gw, DatedYandex({7: ("auto", {})}), day=t)
+    auto_goals(db, [7, 8])
+    run_client(db, client, gw, DatedYandex({7: ("auto", {}), 8: ("user", {end: 4})}), day=t)
+    assert leads_of(db, client, end) == [0] * 13 + [4]
+    rows = days_rows(db, client)  # и кабинет их показывает: дни переведены на нынешний набор
+    assert {rows[end - timedelta(days=i)].data["leads_set"] for i in range(14)} == {lead_goals.fingerprint([7, 8])}
+
+
+@pytest.mark.parametrize("ids,auto,leads", [([7], False, 0), ([8], False, None), ([7, 8], True, 0)])
+def test_days_missed_after_the_goal_was_counted_are_zero(web, db, client, gw, ids, auto, leads):
+    """Сбор пропустил ночи: цель уже считала (тот же выбор человека или прежний набор сервера), значит ноль измерен."""
+    t = today() - timedelta(days=4)
+    end = t - timedelta(days=3)
+    api = DatedYandex({7: ("user", {end: 1}), 8: ("user", {})})
+    (auto_goals if auto else choose_goal)(db, [7] if auto else "[7]")
+    run_client(db, client, gw, api, day=t)
+    (auto_goals if auto else choose_goal)(db, ids if auto else json.dumps(ids))
+    api.goals = {g: (source, {}) for g, (source, _) in api.goals.items()}
+    run_client(db, client, gw, api, day=t + timedelta(days=4))
+    assert leads_of(db, client, end + timedelta(days=4), 4) == [leads] * 4
+
+
+@pytest.mark.parametrize("ids,value,want", [([7], 1, 1), ([8], 5, 5), ([8], 6, 6), ([8], 4, 5)])
+def test_usual_reread_takes_the_new_number_unless_the_server_set_lost_leads(web, db, client, gw, ids, value, want):
+    """Обычный сбор перечитал день с 5 заявками. Тот же набор: Метрика уточнила число, оно новое. Другой набор сервера:
+    новое, если не меньше. День старше 14: дочитывание заявок его не касается."""
+    from echo_api import lead_goals
+    t = today()
+    end = t - timedelta(days=20)
+    auto_goals(db, [7])
+    run_client(db, client, gw, DatedYandex({7: ("auto", {end: 5})}), day=t)
+    hole(db, end - timedelta(days=2))
+    auto_goals(db, ids)
+    api = DatedYandex({ids[0]: ("auto", {end: value})})
+    counts = run_client(db, client, gw, api, day=t)
+    kept = days_rows(db, client)[end].data
+    assert counts["error"] == 0
+    assert (kept["leads"], kept["leads_set"]) == (want, lead_goals.fingerprint([7] if value == 4 else ids))
+
+
+def test_day_with_leads_absent_from_the_answer_is_kept(web, db, client, gw):
+    t = today()
+    end = t - timedelta(days=3)
+    choose_goal(db)
+    run_client(db, client, gw, DatedYandex({7: ("auto", {end: 5})}), day=t)
+    gone = end - timedelta(days=2)
+    hole(db, gone)
+    counts = run_client(db, client, gw, GoalsYandex(days={(end - timedelta(days=1)).isoformat(): 10}), day=t)
+    assert counts["error"] == 0 and days_rows(db, client)[end].data["leads"] == 5
+
+
+@pytest.mark.parametrize("value", [None, 0, 4])
+def test_recorded_leads_are_never_lowered_or_emptied(web, db, client, gw, value):
+    """Новый набор сервера дает за записанный день меньше или ничего: прежние 5 заявок остаются в базе."""
+    from echo_api import lead_goals
+    t = today()
+    end = t - timedelta(days=3)
+    auto_goals(db, [7])
+    run_client(db, client, gw, DatedYandex({7: ("auto", {end: 5})}), day=t)
+    auto_goals(db, [8])
+    hole(db, end - timedelta(days=2))  # и при обычном сборе прежнее число не теряется
+    run_client(db, client, gw, DatedYandex({8: ("auto", {end: value})}), day=t)
+    kept = days_rows(db, client)[end].data
+    assert (kept["leads"], kept["leads_set"]) == (5, lead_goals.fingerprint([7]))
+
+
+def test_days_of_another_set_are_not_recounted_after_human_choice(web, db, client, gw):
+    """Выбор человека: дни прежнего набора не пересчитываются; и когда он успел, пока шло чтение."""
+    from echo_api import lead_goals
+    t = today()
+    end = t - timedelta(days=3)
+    choose_goal(db)
+    run_client(db, client, gw, DatedYandex({7: ("auto", {end: 2})}), day=t)
+    choose_goal(db, "[7, 8]")
+    api = DatedYandex({7: ("auto", {end: 2}), 8: ("auto", {end: 3})})
+    assert run_client(db, client, gw, api, day=t)["leads_filled"] == 0 and api.calls == []
+    auto_goals(db, [7, 8])
+    real = api.metrika_goals
+
+    def goals(token, counter):
+        db.execute(text("UPDATE site SET lead_goal_ids = '[8]', lead_goals_auto = NULL"))
+        db.commit()
+        return real(token, counter)
+
+    api.metrika_goals = goals
+    assert run_client(db, client, gw, api, day=t)["leads_filled"] == 0
+    assert days_rows(db, client)[end].data["leads_set"] == lead_goals.fingerprint([7])
+
+
+def test_human_choice_replaces_leads_in_the_usual_reread(web, db, client, gw):
+    """Обычный сбор перечитал день: действует число по выбору человека, даже если оно меньше."""
+    t = today()
+    end = t - timedelta(days=3)
+    choose_goal(db)
+    run_client(db, client, gw, DatedYandex({7: ("auto", {end: 5})}), day=t)
+    hole(db, end - timedelta(days=2))
+    choose_goal(db, "[8]")
+    run_client(db, client, gw, DatedYandex({8: ("auto", {end: 1})}), day=t)
+    assert days_rows(db, client)[end].data["leads"] == 1
 
 
 def test_metrika_limit_does_not_cost_the_client_webmaster_days(web, db, client, gw):

@@ -1,4 +1,5 @@
-"""Правила улучшения статей и карточка редактора, версия 1 (Issue #859, план #856, исследование 18.12, раздел 8).
+"""Правила улучшения статей и карточка редактора, версия 2 (Issue #859, план #856, исследование 18.12, раздел 8).
+Версия 2 (Issue #2069): две ситуации по одному последнему окну, «не показывают» и «показывают, но не открывают».
 
 Что решает. По числам одной вышедшей статьи выбрать одно: одна правка с основанием и конкурирующим объяснением,
 «оставить как есть» с причиной, «наблюдение продолжается», «нет данных» или «вне охвата». Детерминированные правила без
@@ -20,7 +21,7 @@
   содержанию, один переход к услуге, проверка техники, исправление измерения или формы), и только при надежных данных;
 - быстрый полезный ответ (ответ в начале статьи) при редком дочтении сохраняется как есть.
 
-Пороги версии 1 предварительные (выбраны до реальных данных, решение в docs/decisions/ этого PR): их меняет PR с новой
+Пороги предварительные (выбраны до реальных данных, решение в docs/decisions/ этого PR): их меняет PR с новой
 RULES_VERSION после двух полных периодов реальных данных, не правка числа по результату.
 """
 from dataclasses import dataclass, field
@@ -29,7 +30,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from math import isfinite, sqrt
 from statistics import NormalDist
 
-RULES_VERSION = 1
+RULES_VERSION = 2
 SYSTEMS = ("yandex", "google")
 MIN_AGE_DAYS = 28  # раньше судить рано: статья не прошла полного окна
 CTR_MIN_IMPRESSIONS = 200  # показов системы в каждом окне: меньше это малая выборка
@@ -47,6 +48,9 @@ READ_LOW = 15.0  # дочтений от всех просмотров, проц
 READ_GOOD = 30.0  # дочтений от всех просмотров, процентов: не ниже это «читают хорошо»
 GOALS_ENOUGH = 5  # визитов с целью за окно: «заявок достаточно» для правила о редком дочтении
 ENTRIES_MIN = 100  # входов из поиска за окно: меньше нельзя судить об отсутствии целевых визитов
+RARE_CTR = 2.0  # доля кликов, процентов: если и верхняя граница ниже, статью почти не открывают
+RARE_POSITION = 10.0  # средняя позиция до первой страницы включительно: дальше не открывают из-за места, не заголовка
+SITE_SHOWS_MIN = 200  # показов всего сайта за окно: меньше, и дело не в статье, а в сайте
 COMMERCIAL = frozenset(("покупка", "сравнение"))  # intent карточки статьи (docs/CONTENT-QUALITY.md, раздел 3)
 INFORMATIONAL = frozenset(("обучение", "навигация"))
 
@@ -64,6 +68,8 @@ SITUATIONS = {
     "quick_answer": "Короткая статья сразу отвечает",
     "reads_no_leads": "Читают, но целевых визитов нет",
     "drop_after_update": "Падение после обновления поиска",
+    "not_shown": "Яндекс не показывает статью",
+    "shown_not_opened": "Яндекс показывает статью, но ее почти не открывают",
     "little_data": "Мало данных",
 }
 ACTIONS = {
@@ -86,6 +92,10 @@ COMPETING = {
                          "адреса или редизайн, а не обновление поиска",
     "low_read_leads_ok": "Ответ или форма стоят в начале, путь короткий, таблица с ценами видна сразу, внизу длинный "
                          "подвал: редкое дочтение не означает плохой текст",
+    "not_shown": "Страницы может не быть в поиске, запрос могут почти не спрашивать, или поиск выбирает другую "
+                 "страницу сайта. Сначала проверить, что страница в поиске",
+    "shown_not_opened": "Показы могли идти по чужому для статьи запросу, ответ мог быть виден прямо в выдаче. До "
+                        "правки сверить запросы и нынешний вид выдачи",
     "quick_answer": "Выход сразу после ответа мог означать и неудовлетворенность, но малое время и одиночный просмотр "
                     "сами по себе задачи не создают",
 }
@@ -193,6 +203,7 @@ class Search:
     site_clicks_after: int | None = None
     updates: tuple[Update, ...] | None = ()
     reason: str | None = None  # источник закрыт: код причины («not_collected» и т. п.)
+    site_shows_after: int | None = None  # показы всего сайта за окно after; None: нет данных, «не показывают» не решить
 
 
 @dataclass(frozen=True)
@@ -447,6 +458,31 @@ def _ctr(s: Search) -> dict:
             "merged": merged}
 
 
+def rarely_opened(clicks: int, shows: int) -> bool:
+    """Показов достаточно, а открывают меньше RARE_CTR процентов даже по верхней границе доли."""
+    return shows >= CTR_MIN_IMPRESSIONS and wilson(clicks, shows)[1] * 100 < RARE_CTR
+
+
+def _latest(s: Search) -> dict | None:
+    """Ситуации 7 и 8: вывод по одному последнему окну. Прежнее окно не нужно (статья моложе двух окон, сбор начат
+    недавно), нужен каждый день последнего. Только Яндекс: показов сайта за то же окно по Google правила не
+    получают."""
+    if s.system != "yandex" or s.after is None or not s.after.complete or not s.after.segments:
+        return None
+    if any(map(_bad_segment, s.after.segments)):
+        return None
+    now = _sum(s.after)
+    basis = {"system": s.system, "kind": "search_window", "after": now}
+    if now["impressions"] == 0:
+        if s.site_shows_after is None or s.site_shows_after < SITE_SHOWS_MIN:
+            return None  # сайт почти не показывают весь: дело не в статье
+        return {"situation": "not_shown", "basis": basis}
+    if now["position"] is not None and now["position"] <= RARE_POSITION and \
+            rarely_opened(now["clicks"], now["impressions"]):
+        return {"situation": "shown_not_opened", "basis": basis}
+    return None
+
+
 def _overlapping(s: Search) -> list:
     first, last = s.before.first, s.after.last
     return [u for u in s.updates or () if u.event_date <= last and (u.end_date or u.event_date) >= first]
@@ -507,8 +543,8 @@ def _card(inp: ArticleInput, status: str, *, situation=None, reason=None, action
 def decide(inp: ArticleInput) -> dict:
     """Карточка редактора одной статьи. Порядок: охват -> измерение -> возраст -> падение после обновления (5) ->
     доля кликов (1) -> читают без целевых визитов (4) -> редкое дочтение при целевых визитах (2) -> быстрый ответ (3)
-    -> мало данных (6) -> нет данных -> оснований нет. Первое сработавшее правило решает: одна карточка, одно
-    решение."""
+    -> падение без обновления -> не показывают (7) -> показывают, но не открывают (8) -> мало данных (6) -> нет данных
+    -> оснований нет. Первое сработавшее правило решает: одна карточка, одно решение."""
     cov = inp.coverage
     if cov.withdrawn:
         return _card(inp, "out_of_scope", reason="withdrawn")
@@ -614,6 +650,15 @@ def decide(inp: ArticleInput) -> dict:
     if unexplained:
         return card("observe", reason="drop_no_update", basis=[unexplained[0]["numbers"]], limitations=limitations)
 
+    # 7 и 8. одно последнее окно: поиск статью не показывает или показывает, а люди не открывают
+    latest = [x for s in search if not s["error"] for x in [_latest(by_system[s["system"]])] if x is not None]
+    for situation, status, action in (("not_shown", "technical", "check_technical"),
+                                      ("shown_not_opened", "recommendation", "retitle")):
+        found = [x["basis"] for x in latest if x["situation"] == situation]
+        if found:
+            return card(status, situation=situation, action=action, basis=found, competing=situation,
+                        limitations=limitations)
+
     # 6. мало данных: есть надежный источник, но объема не хватает ни для одного правила
     small = [res for _s, res in ctr_misses if res["reason"] == "small_sample"]
     if (reading["ok"] and not read_ok) or (small and len(small) == len(ctr_misses) and not read_ok):
@@ -658,6 +703,11 @@ EXAMPLES = (
      ArticleInput("example-update", 200, search=(_pair("google", (2000, 120, 5.0), (1900, 60, 7.5),
                                                          site_clicks_before=3000, site_clicks_after=2900,
                                                          updates=(EXAMPLE_UPDATE,)),))),
+    ("not_shown", "Яндекс месяц не показывает статью, а сайт показывает",
+     ArticleInput("example-hidden", 90, search=(_pair("yandex", (0, 0, None), (0, 0, None), site_shows_after=5000),))),
+    ("shown_not_opened", "Яндекс показывает на первой странице, но не открывают",
+     ArticleInput("example-unopened", 90, search=(_pair("yandex", (600, 2, 6.0), (600, 2, 6.0),
+                                                        site_shows_after=5000),))),
     ("little_data", "Мало данных",
      ArticleInput("example-small", 45, search=(_pair("yandex", (60, 3, 9.0), (70, 1, 9.2)),),
                   reading=Reading(30, 10, 4, 1200))),

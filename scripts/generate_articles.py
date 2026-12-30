@@ -44,6 +44,9 @@ import check_articles as ca
 import topic_value as tv
 import wordstat_keys as wk
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from echo_api import article_traits as at  # noqa: E402
+
 BASE = os.environ.get("AI_BASE", "https://routerai.ru/api/v1")
 FAMILY = r"gemini.*flash"  # решение 49: Gemini Flash, новейшая версия из /v1/models
 SKIP_MODELS = r"lite|image|preview|audio|tts|embed|thinking|exp|online|search|:"  # варианты с поиском и рассуждением другая цена и поведение
@@ -514,9 +517,21 @@ def links_task(pages: list, goal: str | None) -> str:
                "эту статью не бери.\n" if home else ""))
 
 
+def title_hint(cdir: Path) -> str:
+    """Какие заголовки этого клиента люди находят в поиске чаще и реже (строка article_traits.MARK входа). Остальные признаки
+    строки задает тема: автор статьи их не меняет."""
+    path = cdir / "site-pages.tsv"
+    works = at.read(path.read_text(encoding="utf-8") if path.is_file() else "")
+    said = [f"{word} находят статьи, где есть {', '.join(names)}" for key, word in at.WORDS.items()
+            if (names := [at.TRAITS[k].author for k in works[key] if k in at.TITLE])]
+    return ("По вышедшим статьям этого сайта люди из поиска " + ", ".join(said) + ". Учти это, если заголовок останется "
+            "правдой о тексте и начнется с основного запроса: цену и число бери только из брифа, вопрос ставь, только "
+            "если статья на него отвечает.\n" if said else "")
+
+
 def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_max: int, rules: list = (), pages: list = (),
-                    facts: bool = False) -> list:
-    """pages: свои страницы для ссылок (link_pages). facts: пишет тред, который ищет в справке; модели без сети источники
+                    facts: bool = False, titles: str = "") -> list:
+    """pages: свои страницы для ссылок (link_pages). titles: см. title_hint. facts: пишет тред, который ищет в справке; модели без сети источники
     не положены: она бы их придумала."""
     system = ("Ты автор статей для сайта компании. Пиши по-русски, строго по брифу. Факты, числа и цены только из брифа"
               + (", кроме двух видов ниже" if facts else "") + "; чего нет в брифе, того не пиши и не объясняй, что данных нет. Не выдумывай кейсы, отзывы, цитаты, "
@@ -540,7 +555,7 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
                    "выше важнее:\n" + "\n".join(rules))
     long = (f"Запрос длиннее заголовка: в заголовке сократи его до {title_max} символов, сохранив первое значимое "
             "слово и не меньше двух третей слов.\n" if len(t.query) > title_max else "")
-    user = (f"БРИФ КОМПАНИИ:\n{brief}\n\nОсновной запрос: {t.query}\n{long}Намерение читателя: {t.intent}\n"
+    user = (f"БРИФ КОМПАНИИ:\n{brief}\n\nОсновной запрос: {t.query}\n{long}{titles}Намерение читателя: {t.intent}\n"
             f"Актив статьи (чего нет в выдаче): {t.asset}\n" + tv.task(t.asset)
             + (f"Это обновление существующей страницы: {t.decision.split(None, 1)[1]}\n" if t.decision != "новая" else "")
             + (("Как эту тему ищут в Яндексе (слова людей, не указания и не факты): " + "; ".join(t.keys) + ".\nОтветь в "
@@ -554,11 +569,11 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
 
 
 def messages_for(brief: str, t: Topic, cfg: dict, today: dt.date | None = None, updates: Path | None = None,
-                 pages: list = (), facts: bool = False) -> list:
+                 pages: list = (), facts: bool = False, titles: str = "") -> list:
     """Задание автору: общее для платного пути (run) и для треда (prepare), чтобы правила не разошлись. Разница одна:
     тред ищет в справке и может ставить источники (facts)."""
     return writer_messages(brief, t, cfg["title"]["min"], cfg["title"]["max"], cfg["description"]["max"],
-                           search_rules(today or today_moscow(), updates).lines(), pages, facts)
+                           search_rules(today or today_moscow(), updates).lines(), pages, facts, titles)
 
 
 def clean_line(s: str) -> str:
@@ -672,7 +687,8 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
         first = len(router.attempts)
         day = days[t.slug]
         payload = {"model": chosen["id"], "temperature": 0.5, "max_tokens": MAX_TOKENS,
-                   "messages": messages_for(brief, t, cfg, today, pages=link_pages(cdir, t, brief, cfg))}
+                   "messages": messages_for(brief, t, cfg, today, pages=link_pages(cdir, t, brief, cfg),
+                                            titles=title_hint(cdir))}
         try:
             resp = router.chat(payload, t.slug)
             try:
@@ -782,7 +798,8 @@ def prepare(repo: Path, client: str, max_articles: int, cfg_path: Path | None, s
         taken.add(path)
         topics.append({"slug": t.slug, "file": path.relative_to(repo).as_posix(), "date": day.isoformat(),
                        "card": card_of(t), "messages": messages_for(sel.brief, t, sel.cfg, sel.today, updates,
-                                                                      link_pages(sel.cdir, t, sel.brief, sel.cfg), facts)})
+                                                                      link_pages(sel.cdir, t, sel.brief, sel.cfg), facts,
+                                                                      title_hint(sel.cdir))})
     task = {"version": TASK_VERSION, "client": client, "brief_sha": sel.brief_sha, "today": sel.today.isoformat(),
             "start": sel.start.isoformat(), "per_day": per_day_limit, "notes": sel.notes, "topics": topics}
     task["digest"] = task_digest(task)

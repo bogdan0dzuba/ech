@@ -91,6 +91,8 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
 from echo_api import (
+    article_results,
+    article_review,
     brief,
     client_analysis,
     company_profile_service,
@@ -288,15 +290,19 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     блог на поддомене (раздел статей в корне другого имени) эти признаки не различают. Страницы по дням (Issue #760):
     pagedays= сколько дней подряд собрано, считая от последнего; pagedaysum= ok (визиты дней за окно 28 дней равны
     снимку), near (разница до 2 процентов: поздние поправки Метрики старше недели входят только в снимок), differ,
-    nocmp (дни окна собраны не все)."""
+    nocmp (дни окна собраны не все). pagefound= сколько страниц люди находят в поиске в окне для выводов
+    (решение 2160, визитов не меньше article_review.FOUND_VISITS): 0, 1-9, 10-99, 100+; - окна нет."""
     out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-", "pagenp": "-", "pageoth": "-",
            "pageseg": "-", "pageblogby": "-", "pagerows": "-", "pvrows": "-", "pvblog": "-", "pvseg": "-",
-           "pagedays": "-", "pagedaysum": "-"}
+           "pagedays": "-", "pagedaysum": "-", "pagefound": "-"}
     subject = sh.subject_of("goals", site) if site is not None else None
     win = db.get(SitePageWindow, (client_id, "28"))
     if win is None or subject is None or win.subject != subject:
         return out
     stored = spd.collected(db, client_id, subject)
+    window = sp.closed(db, client_id, subject, now().date())
+    if window is not None:
+        out["pagefound"] = _rows(sum(n >= article_review.FOUND_VISITS for _key, n in window["rows"]))
     out["pagedays"] = str((stored[1] - stored[0]).days + 1) if stored else "0"
     if win.status == "error":
         code, _, detail = (win.error or "error").partition(":")
@@ -314,12 +320,12 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     same = (row is not None and row.period_from is not None and row.period_to is not None
             and row.period_from.astimezone(sh.MSK).date() == win.first_day
             and row.period_to.astimezone(sh.MSK).date() == win.last_day)
-    window = spd.snapshot(db, client_id, subject, win.first_day, win.last_day, None) if win.first_day and win.last_day \
-        else None
-    if window is None or total is None:
+    by_days = spd.snapshot(db, client_id, subject, win.first_day, win.last_day, None) \
+        if win.first_day and win.last_day else None
+    if by_days is None or total is None:
         out["pagedaysum"] = "nocmp"
     else:
-        gap = abs(window.data["cur"]["total"][0] - total)
+        gap = abs(by_days.data["cur"]["total"][0] - total)
         out["pagedaysum"] = "ok" if gap == 0 else "near" if gap * 50 <= total else "differ"
     out["pagesum"] = "nocmp" if humans is None or total is None or not same else (
         "ok" if humans == total else "differ")
@@ -1021,7 +1027,20 @@ def _pages_line(s: dict) -> str:
 
 def _page_days_line(s: dict) -> str:
     """Страницы по дням (Issue #760) своей строкой: в metrika/pages они не помещаются в тот же предел."""
-    return "  metrika/page days: pagedays=%s pagedaysum=%s" % (s.get("pagedays", "-"), s.get("pagedaysum", "-"))
+    return "  metrika/page days: pagedays=%s pagedaysum=%s pagefound=%s" % (
+        s.get("pagedays", "-"), s.get("pagedaysum", "-"), s.get("pagefound", "-"))
+
+
+def final_line(db: Session) -> str:
+    """Порог окончательности дня Яндекса и замер за последние прогоны (Issue #2069): возрасты и число дней."""
+    try:
+        m = article_results.measured_final(db)
+    except Exception as exc:  # noqa: BLE001 - сводка по клиентам важнее одной строки
+        db.rollback()
+        return "yandex final day: failed (%s)" % _code(type(exc).__name__.lower())
+    return ("yandex final day: qa_threshold_unset=%d days=%s basis=%s runs=%d/%d revised_runs=%d revised_days=%d "
+            "oldest=%s" % (m["days"] is None, m["days"] or "-", m["basis"], m["runs"], article_results.FINAL_RUNS,
+                           m["revised_runs"], m["revised_days"], "-" if m["max_age"] is None else m["max_age"]))
 
 
 def render(views: list[dict], moment: datetime) -> list[str]:
@@ -1178,7 +1197,7 @@ def run(engine=None) -> list[str]:
             try:
                 with Session(bind=conn, expire_on_commit=False) as db:
                     lines = render(collect(db), now())
-                    return [*lines, job_health.summary(db, now())]
+                    return [*lines, final_line(db), job_health.summary(db, now())]
             finally:
                 conn.rollback()
                 conn.execute(text("RESET default_transaction_read_only"))

@@ -960,6 +960,16 @@ export interface ArticleVisits {
   items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
 }
 
+/** GET /api/published/works (Issue #2070): какие статьи клиента люди чаще находят в поиске, виды словами: «статьи с ценами». early:
+    статей, которые были в поиске три месяца, меньше need; quiet: статей хватает, а людей на них мало или статьи одного вида. */
+export interface ArticleWorks {
+  status: "ok" | "early" | "quiet" | "no_data";
+  articles: number;
+  need: number;
+  more: string[];
+  less: string[];
+}
+
 /** GET /api/published/results (Issue #453): результаты по вышедшим на сайт статьям. Эффект статье не приписывается. */
 export type ResultSpan = "before7" | "after7" | "before28" | "after28";
 export interface ResultWindow {
@@ -1044,6 +1054,8 @@ export interface ArticleRecommendation {
   rules_version: number;
   status: "recommendation" | "technical" | "keep" | "observe" | "no_data" | "out_of_scope";
   status_text: string;
+  /** Что видно по числам: экран пишет это, когда причины (reason) нет. Нет поля: старый ответ. */
+  situation_text?: string | null;
   reason: { code: string; text: string } | null;
   action: { code: string; text: string } | null;
   competing: { code: string; text: string } | null;
@@ -5457,6 +5469,7 @@ export interface Api {
   listPublished(): Promise<PublishedList>;
   /** Результаты по вышедшим статьям: индексация, показы и клики до и после выхода (Issue #453). */
   listPublishedResults(): Promise<PublishedResults>;
+  getArticleWorks(): Promise<ArticleWorks>;
   getPostResults(): Promise<PostResults>;
   /** GET /api/articles/{id}/card: карточка статьи по запросу (показы, переходы, цели, история, рекомендации). 404 not_found: чужая и несуществующая одинаково. */
   getArticleCard(id: string): Promise<ArticleCard>;

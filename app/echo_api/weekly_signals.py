@@ -102,7 +102,7 @@ REASONS = {
     "days_incomplete": "у недели или прошлой недели не хватает дней: числа нет",
     "small_base": "прошлая неделя меньше порога малой выборки: процентов и сигнала нет",
     "monitoring_not_enabled": "мониторинг запросов Яндекса по адресам еще не включен",
-    "days_not_final": "не все 28 дней окна прочитаны окончательно: сигнал был бы по неполным числам",
+    "days_not_final": "Яндекс еще не досчитал все 28 дней окна: сигнал был бы по неполным числам",
     "snapshot_not_for_week": "снимок запросов Яндекса не относится к концу этой недели",
     "key_unavailable": "ключ платформы недоступен: находки по запросам не считаются",
     "google_window_not_collected": "страницы и запросы Google еще не собираются (снимки вклада статей и Search Console "
@@ -451,30 +451,37 @@ def rule_site_drop(ctx, out: dict) -> None:
 # ---------- окно 28 дней: страницы наших статей и запросы Яндекса ----------
 
 def _article_window(ctx) -> dict:
-    """Показы, клики и позиция Яндекса по адресам наших статей за 28 дней по воскресенье. {"reason": код} если окно
-    считать нельзя; иначе {"pages": {publication_id: {...}}, "covered": {publication_id: дней со строкой},
+    """Показы, клики и позиция Яндекса по адресам наших статей за 28 дней по последний окончательный день, не раньше чем
+    за article_results.QA_SHIFT_MAX дней до воскресенья: отчет собирается раньше, чем оно станет окончательным.
+    {"reason": код} если окно считать нельзя; иначе {"pages": {publication_id: {...}}, "covered": {publication_id: дней со строкой},
     "known": [(id, день выхода)]}. Окно годится, только если каждый из 28 дней прочитан целиком и окончательно
     (article_results.final_days). Статья со строкой не за каждый день окна в чтениях участвовала не всегда (вне охвата:
     другой сайт, нет адреса, правило судит по ней не может), см. _article_rules."""
     closed = ctx.gate("search")
     if closed is not None:
         return {"reason": _closed_reason(closed)}
-    final = article_results.final_days()
-    if final is None:
+    final = article_results.final_days(ctx.db)
+    if final is None or not article_results.search_was_read(ctx.db, ctx.client_id):
         return {"reason": "monitoring_not_enabled"}
     known, unknown = _published_known(ctx)
     if not known and not unknown:
         return {"reason": "no_articles"}
-    first = ctx.end - timedelta(days=WINDOW_DAYS - 1)
-    qa = {r.day: r.read_age for r in ctx.db.scalars(select(YandexQaDay).where(
-        YandexQaDay.client_id == ctx.client_id, YandexQaDay.day >= first, YandexQaDay.day <= ctx.end))}
-    if any(first + timedelta(days=i) not in qa or qa[first + timedelta(days=i)] < final for i in range(WINDOW_DAYS)):
+    earliest = ctx.end - timedelta(days=article_results.QA_SHIFT_MAX)
+    host = sh.norm_subject(sh.subject_of("search", ctx.site) or "")
+    ready = {day for day, subject in ctx.db.execute(select(YandexQaDay.day, YandexQaDay.subject).where(
+        YandexQaDay.client_id == ctx.client_id, YandexQaDay.day > earliest - timedelta(days=WINDOW_DAYS),
+        YandexQaDay.day <= ctx.end, YandexQaDay.read_age >= final)) if sh.norm_subject(subject or "") == host}
+    last = max(ready, default=None)
+    if last is None or last < earliest:
+        return {"reason": "days_not_final"}
+    first = last - timedelta(days=WINDOW_DAYS - 1)
+    if any(first + timedelta(days=i) not in ready for i in range(WINDOW_DAYS)):
         return {"reason": "days_not_final"}
     mine = {pid for pid, _ in known}
     acc, covered = {}, {}
     for row in ctx.db.scalars(select(ArticleSearchDay).where(
             ArticleSearchDay.client_id == ctx.client_id, ArticleSearchDay.day >= first,
-            ArticleSearchDay.day <= ctx.end)):
+            ArticleSearchDay.day <= last)):
         if row.publication_id not in mine:
             continue
         covered[row.publication_id] = covered.get(row.publication_id, 0) + 1
@@ -489,7 +496,7 @@ def _article_window(ctx) -> dict:
     for slot in acc.values():
         slot["position"] = (round(slot["weighted"] / slot["impressions"], 2)
                             if slot["impressions"] > 0 and slot["pos_known"] else None)
-    return {"pages": acc, "covered": covered, "known": known, "unknown": unknown, "from": first, "to": ctx.end}
+    return {"pages": acc, "covered": covered, "known": known, "unknown": unknown, "from": first, "to": last}
 
 
 def _query_groups(ctx) -> dict:
@@ -574,7 +581,7 @@ def _article_rules(ctx, win: dict, out: dict) -> None:
                  "to": win["to"].isoformat()}]
 
     for pid, day in win["known"]:
-        age = (ctx.end - day).days
+        age = (win["to"] - day).days  # на конец окна Яндекса: статья, вышедшая позже его начала, еще молода
         if age >= min(YOUNG_DAYS, NO_IMPRESSIONS_AGE) and win["covered"].get(pid, 0) < WINDOW_DAYS:
             # статья не участвовала в чтении хотя бы одного дня окна: ее нули и суммы не доказаны (вне охвата)
             outside += 1

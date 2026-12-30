@@ -180,6 +180,12 @@ describe("карточка статьи", () => {
     expect(document.body.textContent).not.toMatch(/правок не было/);
   });
 
+  it("совет без отдельной причины называет, что видно по числам", async () => {
+    show(card({ recommendation: { inputs: "numbers", rules_version: 2, status: "recommendation", status_text: "Одна правка", situation_text: "Яндекс показывает статью, но ее почти не открывают", reason: null, action: { code: "retitle", text: "Уточнить заголовок" }, competing: null, limitations: [] } }));
+    const r = await screen.findByRole("region", { name: "Что можно улучшить" });
+    expect(r.textContent).toContain("Яндекс показывает статью, но ее почти не открывают.");
+  });
+
   it("рекомендация с действием: правка, конкурирующее объяснение и ограничения", async () => {
     show(card({ recommendation: { inputs: "numbers", rules_version: 1, status: "recommendation", status_text: "Одна правка", reason: { code: "x", text: "доля кликов снижается" }, action: { code: "retitle", text: "Уточнить заголовок" }, competing: { code: "ctr_drop", text: "Мог измениться состав запросов" }, limitations: [{ code: "no_segments", text: "разбивки по устройствам нет" }] } }));
     const r = await screen.findByRole("region", { name: "Что можно улучшить" });

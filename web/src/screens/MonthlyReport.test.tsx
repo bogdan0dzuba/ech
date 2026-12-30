@@ -96,8 +96,8 @@ describe("тексты отчета за месяц", () => {
 
 describe("часть чисел источника пуста", () => {
   const src = (over: object) => ({ key: "search", title: "", origin: "Яндекс Вебмастер", status: "partial" as const, reason: "no_numbers", values: null, changes: {}, ...over });
-  it("ноль показов: нет позиции, а не «источник не передал ни одного числа»", () => {
-    const b = monthBlock([src({ values: { impressions: 0, clicks: 0, avg_position: null } })], "yandex");
+  it.each([["ok", null], ["partial", "no_numbers"]])("ноль показов (%s): нет позиции, а не «источник не передал ни одного числа»", (status, reason) => {
+    const b = monthBlock([src({ status, reason, values: { impressions: 0, clicks: 0, avg_position: null } })], "yandex");
     expect(b.tiles.map((t) => t.value)).toEqual(["0", "0", "нет данных"]);
     expect(b.notes).toEqual([{ source: "Средняя позиция", text: "показов за месяц не было, поэтому позиции нет." }]);
   });

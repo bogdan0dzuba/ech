@@ -24,6 +24,8 @@
 - строка `publish`: подключение автоматической публикации так, как его видит клиент (движок сайта, ответ «где выходят
   статьи», состояние, вид канала, причина, доступ к репозиторию, подтвержден ли формат статьи); только короткие коды,
   адресов нет;
+- строка `search split` (Issue #2055): собраны ли переходы по названию компании, по системам и периодам: `ok` или
+  код причины (`few_data`, `no_name`, `no_title`, `empty`), `-` еще не собирали; без значений;
 - строки `fresh <источник>` (решение 937): оперативные числа последних 7 дней: статус, причина, дней с числами из 7,
   есть ли числа сегодня (yes/no), когда обновлено; без значений;
 - строка `channels` (Issue #1131): каналы анонсов `tg` и `vk` как `подключение/анонсы` (`active/on`: разрешение на
@@ -137,6 +139,7 @@ from echo_api.models import (
     PageWatchDay,
     PageWatchPage,
     SearchProblem,
+    SearchSplit,
     Site,
     SiteBaselineItem,
     SiteMetric,
@@ -446,6 +449,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm, why) for k in keys]))
     out["report"] = _report(db, client.id)
     out["month_report"] = _month_report(db, client.id)
+    out["search_split"] = _search_split(db, client.id)
     out["publish"] = _publish(db, client.id, site)
     out["channels"] = _channels(db, client.id)
     out["members"] = _members(db, client.id)
@@ -680,6 +684,7 @@ def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
                 count(WeeklyReportPart, WeeklyReportPart.google),
                 count(MonthlyReportPart, MonthlyReportPart.google),
                 count(WeeklySignal, WeeklySignal.google),
+                count(SearchSplit, SearchSplit.system == conns.GOOGLE),
                 # проверка страниц (page_watch_gate.forget): сама строка page_watch остается, считаются ее итоги
                 count(PageWatchPage), count(PageWatchDay), count(PageTrial),
                 count(SearchProblem, SearchProblem.engine == "google"),
@@ -888,7 +893,8 @@ REPORT_WHY_MAX = 6
 
 def _report_why(db: Session, client_id, got: dict) -> str:
     """Почему недели еще нет или она неполная: отставшие источники или первая неделя нового сайта (`from:дата`), у
-    собранной сбой части (`part:имя`), источник без части дней (`search:incomplete`) или со сбоем в «Здоровье сайта»
+    собранной сбой части (`part:имя`), источник без части дней (`search:incomplete`), без одного из чисел при полных
+    днях (`goals:no_leads`) или со сбоем в «Здоровье сайта»
     (`sitemap:error`). Источники Google одним словом: их состояние поддержке не показываем (решение 110). Только коды,
     не больше REPORT_WHY_MAX: длинную строку echo-ctl не пропустит вместе со всей сводкой."""
     from echo_api import weekly_report as wr
@@ -902,9 +908,14 @@ def _report_why(db: Session, client_id, got: dict) -> str:
         return "from:%s" % first.isoformat() if first is not None and first > week else "-"
     parts = {p.part: p.body or {} for p in db.scalars(select(WeeklyReportPart).where(
         WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == week,
-        WeeklyReportPart.part.in_(("header", "notes"))))}
+        WeeklyReportPart.part.in_(("header", "notes", "summary_yandex"))))}
     why = ["part:%s" % _code(name) for name in parts.get("header", {}).get("failed_parts") or []]
-    why += ["%s:incomplete" % _code(key) for key in parts.get("notes", {}).get("incomplete_sources") or []]
+    built = {s.get("key"): s for s in parts.get("summary_yandex", {}).get("sources") or []}
+    for key in parts.get("notes", {}).get("incomplete_sources") or []:
+        src = built.get(key) or {}
+        lost = ([_code(k) for k, v in src["week"]["values"].items() if v is None]
+                if src.get("status") == "partial" and src.get("reason") in ("no_numbers", "leads_partial") else [])
+        why += ["%s:no_%s" % (_code(key), k) for k in lost] or ["%s:incomplete" % _code(key)]
     why += ["%s:%s" % (_code(s.get("key")), s["status"]) for s in parts.get("header", {}).get("sources") or []
             if s.get("status") in REPORT_WHY]
     more = ["more:%d" % (len(why) - REPORT_WHY_MAX)] if len(why) > REPORT_WHY_MAX else []
@@ -924,6 +935,17 @@ def _report(db: Session, client_id) -> dict:
 
 
 MONTH_STATES = frozenset({"collecting", "delayed", "held", "later", "no_data"})
+
+
+def _search_split(db: Session, client_id) -> str:
+    """Переходы по названию компании отдельно (Issue #2055): собрано ли, по системам и периодам; без чисел."""
+    from echo_api import search_split as split
+    every = db.scalars(select(SearchSplit).where(SearchSplit.client_id == client_id)
+                       .order_by(SearchSplit.system.desc(), SearchSplit.span.desc())).all()
+    recent = sorted({r.span for r in every if r.span != split.LAST})[-2:]  # все месяцы за три года в строку не влезут
+    rows = [r for r in every if r.span == split.LAST or r.span in recent]
+    return " ".join("%s.%s=%s" % (_code(r.system), "last28" if r.span == split.LAST else _date(r.span + "-01")[:7],
+                                  _code(r.reason or r.status)) for r in rows) or "-"
 
 
 def _month_report(db: Session, client_id) -> dict:
@@ -1033,6 +1055,7 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         r = v["report"]
         lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s why=%s" % (
             r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"], r["why"]))
+        lines.append("  search split: " + v["search_split"])
         mr = v["month_report"]
         lines.append("  month report: last=%s status=%s built=%s next=%s next_status=%s" % (
             mr["last"], mr["state"], mr["built"], mr["next"], mr["next_state"]))

@@ -376,6 +376,18 @@ def test_status_of_reports_each_state(db, full):
     assert wr.status_of(db, full, date(2026, 12, 30))["report"] == "partial"
 
 
+@pytest.mark.parametrize("shows,status,reason", [(0, "ok", None), (100, "partial", "no_numbers")])
+def test_no_position_is_a_gap_only_when_there_were_shows(db, cid, shows, status, reason):
+    """Показов за неделю не было: позиции не существует, неделя собрана целиком."""
+    seed(db, cid, "search", W_1, date(2026, 12, 27),
+         lambda i: {"impressions": shows, "clicks": 0, "avg_position": None})
+    build(cid)
+    parts = parts_of(db, cid)
+    (src,) = [s for s in parts["summary_yandex"].body["sources"] if s["key"] == "search"]
+    assert (src["status"], src["reason"], src["week"]["values"]["impressions"]) == (status, reason, shows * 7)
+    assert ("search" in parts["notes"].body["incomplete_sources"]) is (status == "partial")
+
+
 @pytest.mark.parametrize("day_leads,before,now_leads,shown", [
     (lambda i: 1, 0, 9, (9, 0)),  # цель считала обе недели: ноль прошлой недели измерен
     (lambda i: None if i < 7 else 1, 0, 9, (9, None)),  # на прошлой неделе цели не было: роста с нуля нет

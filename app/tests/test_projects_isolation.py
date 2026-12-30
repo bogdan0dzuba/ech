@@ -364,6 +364,7 @@ ISOLATION = {
     # популярные запросы Вебмастера (Issue #679): пишет сборщик, читают админка и сборка стратегии по client_id
     # подробности Вебмастера (Issue #973): пишет сборщик, читает админка по client_id из пути
     "wm_snapshot": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + " (webmaster-details)",
+    "search_split": WORKER + " (сборщики Google и Вебмастера); чтение: аналитика и месячный отчет по client_id",
     "wm_query": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + ", стратегия по client_id",
     # история чисел по дням (Issue #602): пишет site_health.record из сборщиков, кабинет читает ряд по client_id
     "site_metric_history": ROUTE + " (health/history); запись: " + WORKER,

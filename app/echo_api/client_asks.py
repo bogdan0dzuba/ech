@@ -28,7 +28,6 @@ from echo_api import (
     site_probe,
     tg_format,
 )
-from echo_api.access_invites import readable
 from echo_api.models import (
     AuditLog,
     Brief,
@@ -368,7 +367,7 @@ def message(site: str, asks: list[Ask]) -> tg_format.Alert:
 
 
 def site_name(site: Site | None) -> str:
-    return readable(host_of(site.url)) if site is not None else ""
+    return domain_names.shown_host(host_of(site.url)) if site is not None else ""
 
 
 def version(site: str, asks: list[Ask]) -> str:

@@ -34,7 +34,7 @@ from echo_api.audit_leads import LeadError
 from echo_api.client_invite_routes import send
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.domain_names import display_domain
+from echo_api.domain_names import shown_host
 from echo_api.finance import categories
 from echo_api.finance import receipt_routes as receipts
 from echo_api.finance.models import FinTransaction
@@ -246,7 +246,7 @@ def client_add(body: ClientIn, admin: Admin = Depends(require_clients), db: Sess
     except ValueError as e:
         raise bad_url(e) from None
     try:
-        name = projects.clean_name((body.company or "").strip() or display_domain(projects._host(url)))
+        name = projects.clean_name((body.company or "").strip() or shown_host(projects._host(url)))
         if (found := _existing(db, url)) is not None:
             db.rollback()
             return reply({"error": "client_exists", "client_id": str(found)}, 409)

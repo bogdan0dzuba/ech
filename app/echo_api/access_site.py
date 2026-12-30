@@ -311,7 +311,7 @@ def _dns(db, client_id, data) -> dict | None:
         return None
     target = site_target(db, client_id)  # туда же отправит статьи публикатор
     elsewhere = target["kind"] != "blog" and target["reason"] not in ("no_access", "place_conflict")
-    names = {"host": row.host, "name": invites.readable(row.host)}
+    names = {"host": row.host, "name": domain_names.shown_host(row.host)}
     found = blog.view(row, site)
     extra: dict = {}
     if row.verified_at is None:
@@ -378,7 +378,7 @@ def _staff_blog(db: Session, client_id, data) -> dict | None:
     fix: домен подтвержден, а запись пропала или с ошибкой.
     Клиента просим исправить ее, а не добавить (решение 1403)."""
     if host := blog_offer(db, client_id):
-        return {"status": "offer", "host": host, "name": invites.readable(host)}
+        return {"status": "offer", "host": host, "name": domain_names.shown_host(host)}
     found = _dns(db, client_id, data)
     return found and {"status": "fix" if found.get("fix") else found["status"], "host": found["host"],
                       "name": found["name"]}

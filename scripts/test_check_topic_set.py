@@ -51,6 +51,9 @@ class Check(unittest.TestCase):
             self.assertIn(word, errors[0][2], raw)
 
     def test_page_links_are_checked(self):
+        for home in ("https://shop.ru", "https://shop.ru/en/", "https://shop.ru/index.php"):
+            notes = self.run_check(body(topic("кухонный уголок", pages=[home])))[1]
+            self.assertIn("главную страницу", notes[0][2], home)
         url = PAGES[0][0]
         errors, notes, _ = self.run_check(body(topic("кухонный уголок", pages=[url])))
         self.assertEqual((errors, notes), ([], []))
@@ -224,6 +227,74 @@ class Check(unittest.TestCase):
             self.assertEqual(cts.read_pages(Path(d) / "none.tsv"), [])
 
 
+class Returns(unittest.TestCase):
+    """Выводы о прежних статьях и страницах доходят до нового набора (Issue #2067)."""
+
+    def returns(self, *topics, pages=PAGES, previous=(), **found):
+        raw = body(*topics)
+        clean = cts.check(raw, BRIEF, list(pages))[2]
+        errors, notes = cts.returns(raw, clean, list(pages), list(previous), **found)
+        return [f for _, f, _ in errors], [text for _, _, text in notes]
+
+    def test_author_answers_about_own_pages(self):
+        t = topic("кухонный уголок")
+        self.assertEqual(self.returns(t), (["pages"], []))
+        self.assertEqual(self.returns(t, topic("шкаф купе на заказ", pages=None)), (["pages"], []))
+        for value in ([], [PAGES[0][0]]):  # «таких страниц нет» это тоже ответ, хватает одной темы
+            self.assertEqual(self.returns(t, topic("шкаф купе на заказ", pages=value)), ([], []), value)
+        for pages in ((), [("https://shop.ru/", "Мебель", "")]):  # привязывать нечего
+            self.assertEqual(self.returns(t, pages=pages), ([], []))
+
+    def test_page_people_already_find_needs_a_topic(self):
+        first, second = PAGES[0][0], "https://shop.ru/krovati"
+        for named, left in (([first], [second]), ([second, "http://www.shop.ru/divany/"], []), ([], [first, second])):
+            errors, notes = self.returns(topic("шкаф купе на заказ"), topic("кухонный уголок", pages=named), found=[first, second])
+            self.assertEqual((errors, len(notes)), ([], len(left) > 0), named)
+            self.assertEqual([url for url in (first, second) if url in "".join(notes)], left)
+
+    def test_one_address_written_differently_is_one_page(self):
+        for one, other in (("https://a.ru/%d0%b0", "https://A.ru:443/%D0%B0/"), ("https://a.ru/а", "http://www.a.ru/%D0%B0?x=1#y"),
+                           ("https://окна.рф/x", "https://xn--80atjc.xn--p1ai/x")):
+            self.assertEqual(self.returns(topic("кухонный уголок", pages=[one]), found=[other]), ([], []), other)
+        self.assertEqual(len(self.returns(topic("кухонный уголок", pages=["https://a.ru/X"]), found=["https://a.ru/x"])[1]), 1)
+
+    def test_mark_of_found_pages_is_the_servers(self):
+        src = (HERE.parent / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
+        self.assertIn(f'\nFOUND_MARK = "{cts.FOUND_MARK}"\n', src)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "site-pages.tsv"
+            self.assertEqual(cts.read_found(p), [])
+            p.write_text("# new_articles=index_share_hold\n" + cts.FOUND_MARK + "https://a.ru/x\n# url\ttitle\th1\nhttps://a.ru/x\tA\tB\n",
+                         encoding="utf-8")
+            self.assertEqual((cts.read_found(p), cts.read_pages(p)), (["https://a.ru/x"], [("https://a.ru/x", "A", "B")]))
+
+    def test_groups_of_the_former_set_keep_their_names(self):
+        new = [{**topic(q, pages=[]), "cluster": c} for q, c in (
+            ("кухонный уголок", "Подготовка экспертных статей"), ("шкаф купе на заказ", "Продвижение на картах"),
+            ("стол письменный", "Продвижение в соцсетях"))]
+        self.assertEqual(self.returns(*new, previous=["продвижения на карте", "Цены"]), ([], []))
+        errors, notes = self.returns(*new, previous=["Экспертные статьи", "Продвижение", "Разработка сайтов", "Карты", "Продвижение на карте"])
+        self.assertEqual((errors, len(notes)), ([], 4))
+        self.assertIn("«Экспертные статьи»: сервер сочтет ее продолжением «Подготовка экспертных статей»", notes[0])
+        self.assertIn("«Продвижение»: подходит сразу к нескольким («Продвижение на картах», «Продвижение в соцсетях»)", notes[1])
+        self.assertIn("«Разработка сайтов»: в новом наборе не нашлась", notes[2])
+        self.assertIn("«Карты»: в новом наборе не нашлась", notes[3])  # рядом стояла «Продвижение на карте»: это другая группа
+
+    def test_former_set_is_the_last_one_before_today(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(cts.previous_groups(Path(d), b""), [])
+            sets = Path(d) / "topics"
+            sets.mkdir()
+            new = body({**topic("кухонный уголок"), "cluster": "Новая"})
+            for name, raw in (("2026-11-01", body({**topic("стол"), "cluster": "Давняя"})),
+                              ("2026-12-01", body(topic("стул"), topic("диван"))), ("2026-12-02", b"{"),
+                              ("2026-12-03", b'{"topics": [1]}'), ("2026-12-27", new), ("2026-12-28", new + b" "),
+                              ("notes", new + b"  ")):
+                (sets / (name + ".json")).write_bytes(raw)
+            self.assertEqual(cts.previous_groups(Path(d), new, "2026-12-28"), ["Мебель"])
+            self.assertEqual(cts.previous_groups(Path(d), new, "2026-12-29"), ["Новая"])
+
+
 class Cli(unittest.TestCase):
     def test_exit_codes_and_output(self):
         with tempfile.TemporaryDirectory() as d:
@@ -231,6 +302,8 @@ class Cli(unittest.TestCase):
             inp.mkdir(parents=True)
             (inp / "brief-public.md").write_bytes(BRIEF)
             (inp / "site-pages.tsv").write_text("# url\ttitle\th1\n", encoding="utf-8")
+            (inp / "topics").mkdir()
+            (inp / "topics" / "2026-12-01.json").write_bytes(body({**topic("стул"), "cluster": "Стулья"}))
             good, bad = Path(d) / "good.json", Path(d) / "bad.json"
             good.write_bytes(body(topic("кухонный уголок")))
             bad.write_bytes(body(topic("кухонный уголок"), sha="0" * 64))
@@ -239,9 +312,21 @@ class Cli(unittest.TestCase):
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
             self.assertIn("можно загружать", ok.stdout)
             self.assertIn("источник ценности: общая тема 1", ok.stdout)
+            self.assertIn("группа прежнего набора «Стулья»", ok.stdout)
             no = subprocess.run(cmd + [str(bad)], capture_output=True, text=True)
             self.assertEqual(no.returncode, 1)
             self.assertIn("brief_sha", no.stdout)
+            (inp / "site-pages.tsv").write_text("# url\ttitle\th1\nhttps://shop.ru/divany\tДиваны\t\n", encoding="utf-8")
+            no = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
+            self.assertEqual((no.returncode, "поля pages нет ни у одной темы" in no.stdout), (1, True), no.stdout)
+            (inp / "site-pages.tsv").write_text(cts.FOUND_MARK + "https://shop.ru/divany\nhttps://shop.ru/divany\tДиваны\t\n",
+                                                encoding="utf-8")
+            good.write_bytes(body(topic("кухонный уголок", pages=[])))
+            ok = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
+            self.assertEqual((ok.returncode, "ни одна тема не называет: https://shop.ru/divany." in ok.stdout), (0, True), ok.stdout)
+            good.write_bytes(body(topic("кухонный уголок"), source="manual"))  # набор сотрудника решает человек
+            ok = subprocess.run([*cmd, str(good), "--manual"], capture_output=True, text=True)
+            self.assertEqual((ok.returncode, "прежнего набора" in ok.stdout), (0, False), ok.stdout)
 
 
 if __name__ == "__main__":

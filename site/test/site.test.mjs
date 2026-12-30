@@ -451,7 +451,7 @@ test('Вебвизор: ключ отчета аудита не попадает
   const k = read(out, 'kontakty/index.html');
   assert.ok(!/сайт данные не собирает|персональных данных/.test(k.match(/<main id="main">.*<\/main>/s)[0]));
   const priv = read(out, 'politika-konfidencialnosti/index.html');
-  assert.match(priv, /Редакция от 29\.12\.2026/);
+  assert.match(priv, /Редакция от 30\.12\.2026/);
   assert.match(priv, /зарубежная нейросеть Claude через сервис RouterAI/); // решение 1936
   assert.match(priv, /ее рисует зарубежная нейросеть Google Gemini через сервис RouterAI/);
   assert.match(priv, /перед отправкой нейросетям и в GitHub программа заменяет условными метками или не передает совсем/);
@@ -459,11 +459,15 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.match(priv, /Данные получает Яндекс/);
   // решение 1853: передача фраз из запросов Вебмастера названа до ее включения
   assert.match(priv, /общие фразы об услугах, отобранные из поисковых запросов/);
+  // #2067: выводы из Метрики клиента названы до того, как автор тем начнет их получать
+  const conclusions = /Если вы подключили Яндекс Метрику, туда же уходят выводы без чисел: какие страницы вашего сайта люди находят в поиске и какие темы, статьи и посты приводят их чаще\./;
+  assert.match(priv, conclusions);
   assert.match(priv, /кроме данных Яндекс Метрики: их хранит Яндекс/);
-  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-29</);
-  // счетчик отключен: ни политика, ни контакты о Метрике не говорят
+  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-30</);
+  // счетчик отключен: ни политика, ни контакты о нем не говорят (у клиентов сервиса Метрика своя)
   const offDir = build({ METRIKA_ID: 'off' }).out;
-  assert.ok(!/Метрик/.test(read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0]));
+  const off = read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0];
+  assert.ok(!/Метрик/.test(off.replace(conclusions, '')));
   assert.ok(!/Метрик/.test(read(offDir, 'kontakty/index.html').match(/<main id="main">.*<\/main>/s)[0]));
 });
 

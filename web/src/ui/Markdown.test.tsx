@@ -26,6 +26,14 @@ describe("показ Markdown", () => {
     expect(h).not.toContain("x=1");
     expect(h).not.toContain("counter=abc");
   });
+  it("таблица рисуется таблицей, сырой HTML в ячейке остается текстом (Issue #2008)", () => {
+    const h = html("| Не передавайте | Почему |\n|---|---|\n| **Пароль** <img src=x> | не нужен |");
+    expect(h).toContain("<th>Не передавайте</th>");
+    expect(h).toContain("<strong>Пароль</strong>");
+    expect(h).toContain('<td data-label="Почему">не нужен</td>');
+    expect(h).not.toContain("<img");
+    expect(h).not.toContain("|---");
+  });
   it("списки и заголовки", () => {
     const h = html("## Шаги\n\n1. один\n2. два\n\n- пункт");
     expect(h).toContain("<h2>Шаги</h2>");

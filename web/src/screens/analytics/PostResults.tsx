@@ -39,17 +39,17 @@ function Channel({ c, min }: { c: PostChannel; min: number }) {
     <div className="stack" style={{ gap: 8 }} data-channel={c.channel}>
       <h3>{CHANNEL[c.channel] ?? c.channel}</h3>
       <Verdict c={c} min={min} />
-      <div className="table-wrap">
-        <table className="t an-table">
+      <div className="table-wrap cards-sm">
+        <table className="t an-table t-cards dense">
           <thead><tr><th>Пост</th><th>Формат</th><th className="r">Просмотры</th><th className="r">Переходы на сайт</th><th>Отклик</th></tr></thead>
           <tbody>
             {shown.map((p) => (
               <tr key={`${p.day} ${p.title}`}>
-                <td>{p.url ? <a href={p.url} target="_blank" rel="noopener noreferrer">{p.title}</a> : p.title}<div className="small muted">{fmtDate(p.day)}</div></td>
-                <td>{p.format ? FORMAT[p.format] : "Анонс статьи"}</td>
-                <td className="r">{cell(p.views, p.waiting)}</td>
-                <td className="r">{cell(p.visits, p.visits_waiting)}</td>
-                <td>{talk(p) || <span className="muted">–</span>}</td>
+                <td className="card-title">{p.url ? <a href={p.url} target="_blank" rel="noopener noreferrer">{p.title}</a> : p.title}<div className="small muted">{fmtDate(p.day)}</div></td>
+                <td data-label="Формат">{p.format ? FORMAT[p.format] : "Анонс статьи"}</td>
+                <td className="r" data-label="Просмотры">{cell(p.views, p.waiting)}</td>
+                <td className="r" data-label="Переходы на сайт">{cell(p.visits, p.visits_waiting)}</td>
+                <td data-label="Отклик">{talk(p) || <span className="muted">–</span>}</td>
               </tr>
             ))}
           </tbody>

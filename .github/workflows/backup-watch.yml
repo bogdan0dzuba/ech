@@ -4,8 +4,10 @@ name: Контроль резервных копий
 # Только чтение: `echo-ctl status` под echo-deploy, вывод через ops/redact-status.sh (репозиторий публичный, Issue 180),
 # оценка scripts/check_backup_status.py (свежесть копии и проверки хранилища не старше 8 ч, восстановление проверено,
 # ключ age подтвержден, таймер активен). Сбой или «нет данных»: красный запуск (письмо владельцу от GitHub) и задача
-# «Сбой резервного копирования» (создается или дополняется; сама не закрывается, закрывает человек после проверки).
+# «Сбой копий или сторожа сервера» (создается или дополняется; сама не закрывается, закрывает человек после проверки).
 # Копии не создает и не удаляет, ключи S3 и age не читает.
+# Здесь же проверяется сторож сервера (Issue #2048): ходит ли он и доходят ли его сообщения до Telegram. Это второй канал:
+# сам о своем молчании сторож не скажет.
 on:
   schedule:
     - cron: '17 5 * * *'   # 05:17 UTC; копии идут каждые 3 часа (02:30, 05:30 ... UTC, + до 15 минут)
@@ -61,12 +63,12 @@ jobs:
           python3 -I scripts/check_backup_status.py < "$out" > "$RUNNER_TEMP/verdict.txt" || rc=$?
           cat "$RUNNER_TEMP/verdict.txt"
           echo "code=$rc" >> "$GITHUB_OUTPUT"
-      - name: Задача «Сбой резервного копирования»
+      - name: Задача о сбое копий или сторожа
         env:
           CODE: ${{ steps.check.outputs.code }}
         run: |
           set -uo pipefail
-          title='Сбой резервного копирования (автопроверка)'
+          title='Сбой копий или сторожа сервера (автопроверка)'
           # Только задачи, созданные самим сценарием (бот github-actions): в публичном репозитории чужую задачу с таким же заголовком не берем
           num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 --search "\"$title\" in:title" --json number,title,author \
                   --jq "[.[] | select(.title == \"$title\" and (.author.login == \"github-actions\" or .author.login == \"app/github-actions\"))][0].number // empty")
@@ -77,7 +79,7 @@ jobs:
             fi
             exit 0
           fi
-          body=$(printf 'Ежедневная проверка копий нашла проблему (код %s: 1 сбой, 2 нет данных).\n\n```\n%s\n```\n\nЗапуск: %s\nОписание процедур и порядок действий: docs/BACKUP.md (раздел «Что делать при сбое»). Refs #18.\n' "$CODE" "$(cat "$RUNNER_TEMP/verdict.txt")" "$run_url")
+          body=$(printf 'Ежедневная проверка копий и сторожа сервера нашла проблему (код %s: 1 сбой, 2 нет данных).\n\n```\n%s\n```\n\nЗапуск: %s\nОписание процедур и порядок действий: docs/BACKUP.md (раздел «Что делать при сбое»), сторож: docs/TELEGRAM.md («Сторож служб»). Refs #18, #2048.\n' "$CODE" "$(cat "$RUNNER_TEMP/verdict.txt")" "$run_url")
           if [ -n "$num" ]; then
             gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "$body"
           else
@@ -87,4 +89,4 @@ jobs:
         env:
           CODE: ${{ steps.check.outputs.code }}
         run: |
-          if [ "$CODE" != 0 ]; then echo "::error::Проверка копий: код $CODE (1 сбой, 2 нет данных). Подробности выше и в задаче «Сбой резервного копирования»."; exit 1; fi
+          if [ "$CODE" != 0 ]; then echo "::error::Проверка копий и сторожа: код $CODE (1 сбой, 2 нет данных). Подробности выше и в задаче «Сбой копий или сторожа сервера»."; exit 1; fi

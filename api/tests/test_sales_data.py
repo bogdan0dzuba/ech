@@ -133,6 +133,17 @@ class SalesTests(unittest.TestCase):
             self.assertIsInstance(self.run_order(**again), dict)
         self.assertLess(s.REUSE, s.KEEP)
 
+    def test_old_files_are_removed_and_ledgers_stay(self):
+        old, fresh = s.ic.state_dir('sales') / '2026-12-01-1.json', s.ic.state_dir('sales') / '2026-12-02-1.json'
+        compare, ledger = s.ic.state_dir() / 'gen-compare.json', s.ic.state_dir() / 'other.json'
+        for days, left in ((44, True), (46, False)):
+            for path in (old, fresh, compare, ledger):
+                path.write_text('{}')
+                moment = s.time.time() - (0 if path == fresh else days) * 86400
+                s.os.utime(path, (moment, moment))
+            s.drop_old(ORDER['order'])
+            self.assertEqual([p.exists() for p in (old, compare, fresh, ledger)], [left, left, True, True])
+
     def test_old_order_is_not_continued_when_a_new_one_has_paid(self):
         path = s.ic.state_dir('sales') / (ORDER['order'] + '.json')
         self.run_order()

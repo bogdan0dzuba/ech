@@ -213,6 +213,10 @@ def test_address_ask_for_constructor_does_not_mention_domain_payment():
     assert not any("оплачен" in x for x in ask.steps)
 
 
+def test_site_is_named_in_letters():
+    assert client_asks.site_name(Site(url="https://xn--80atjc.xn--p1ai/")) == "окна.рф"
+
+
 def test_blog_record_is_asked_with_its_value(db, kuhni):
     db.execute(delete(WmSync))
     db.add(ClientBlog(client_id=kuhni, host="blog.kuhni.example", verify_token="t" * 32, enabled=True))
@@ -511,7 +515,7 @@ def test_own_projects_are_not_highlighted(web, db, kuhni, mark):
 
 
 def test_engine_steps_and_what_builder_owner_cannot_do():
-    built = {(c, e): client_asks._build(c, e, "kuhni.example") for c in client_asks.ORDER if c != "dns"
+    built = {(c, e): client_asks._build(c, e, "kuhni.example") for c in client_asks.ORDER if c not in ("dns", "facts")
              for e in ("wordpress", "tilda", "other")}
     assert {k for k, v in built.items() if v is None} == {("slow", "tilda"), ("pages", "tilda")}
     said = {k: " ".join(v.steps) for k, v in built.items() if v}
@@ -754,6 +758,6 @@ def test_facts_are_asked_once_and_only_when_nobody_else_has_them(web, db, tg, ku
     shown = client_asks.view(db, kuhni)["items"][1]
     assert shown["code"] == "facts" and not shown["forward"] and "Имена, телефоны" in shown["steps"][-1]
     assert send(web, kuhni, group(db, kuhni), ["facts"]).json() == {"result": "sent"}
-    for days, again in ((1, False), (60, False), (91, True)):
+    for days in (1, 60, 91, 400):  # ответа и нового набора тем нет: test_facts_need
         rows = client_asks.briefly(db, [kuhni], now() + timedelta(days=days))[kuhni]
-        assert ("facts" in [a["code"] for a in rows]) is again, days
+        assert "facts" not in [a["code"] for a in rows], days

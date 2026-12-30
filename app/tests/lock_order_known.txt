@@ -42,3 +42,18 @@ weekly_signal weekly_report_part webmaster_queries.py erase
 # проверка оплаты сама держит клиента раньше его оплат, поэтому навстречу никого. Клиент дальше другой: новый проект,
 # его строку вставил этот же запрос, и имя из адреса берет ее же
 client_payment client finance/finance_db.py covers_service
+# сборка отчета берет сайт и подключение в точке сохранения и сразу ее откатывает: база отпускает эти строки, и дальше
+# сборка их не держит
+* * weekly_report.py _locked
+# строку подключения банка берут раньше счетов. После них ее меняет только тот, кто сам ее вставил (токен ввели снова
+# после удаления), а чужим она до конца транзакции не видна
+fin_account bank_feed finance/bank_sync.py _bank_accounts
+# подтверждают и отменяют только импорт файла. Чтение банка берет счет раньше своих импортов, но это другие строки, и
+# по ним кнопка отвечает отказом, ничего больше не ожидая
+fin_import fin_account finance_routes.py _load
+fin_import fin_transaction finance_routes.py _load
+# людей раньше замка адреса форма берет, только когда оплата обязательна. Режим один на весь сервер: две формы всегда
+# идут одним порядком
+adv:1671 app_user finance/client_add_routes.py _existing
+# подписи меняют только под замком публикации клиента (_hold_owner, _change_draft); без него функцию зовет сам тест
+call_template post_call publishing/post_calls.py save_template

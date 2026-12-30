@@ -101,6 +101,7 @@ from echo_api import (
     repo_access,
     search_problems,
     service_hold,
+    webmaster_recrawl,
     work_access,
 )
 from echo_api import client_progress as progress
@@ -465,9 +466,18 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["baseline"] = _baseline(db, client.id)
     out["google_data"] = _google_data(db, client.id, google)
     out["page_watch"] = _page_watch(db, client, site)
+    out["recrawl"] = _recrawl(db, client.id)
     if client.internal and out["internal"] == OPEN_SITE:
         out["yandex_pages"] = _yandex_pages(db, client.id, site)
     return out
+
+
+def _recrawl(db: Session, client_id) -> dict | None:
+    try:
+        return webmaster_recrawl.summary(db, client_id)
+    except Exception:  # noqa: BLE001 - строка необязательна: остальная сводка клиента важнее
+        db.rollback()
+        return None
 
 
 def _analysis(db: Session, client_id, internal: bool) -> list[tuple[str, str, str]]:
@@ -1113,6 +1123,10 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append("  page watch: state=%s run=%s status=%s why=%s google=%s yandex=%s site=%s check=%s "
                          "check_why=%s" % (pw["state"], pw["run"], pw["status"], pw["why"], pw["google"], pw["yandex"],
                                            pw["site"], pw["check"], pw["check_why"]))
+        rec = v.get("recrawl")
+        if rec is not None:  # просьбы Яндексу обойти страницу (Issue #2053): сколько принято и сколько из них в поиске
+            lines.append("  yandex recrawl: accepted=%d in_search=%d refused=%d last=%s at=%s" % (
+                rec["accepted"], rec["in_search"], rec["refused"], _code(rec["last"]), _moment(rec["at"])))
         yp = v.get("yandex_pages")
         if yp is not None and "error" in yp:
             lines.append("  yandex pages: failed (%s)" % yp["error"])

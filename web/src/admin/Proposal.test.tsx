@@ -16,7 +16,7 @@ const lead: AuditLead = {
   consent_version: "2026-12-10",
   report_status: "done", site_status: "ok", can_recheck: false,
   checked_at: "2026-12-10T09:15:00Z",
-  claimed: false,
+  claimed: false, mail: null,
   page: null,
   test: false,
 };

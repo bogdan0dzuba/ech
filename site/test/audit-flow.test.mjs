@@ -88,6 +88,8 @@ function visit(initial = report(), { serverApi = api, consent = consentVersion }
   add(leadForm, 'h3', { id: 'lead-h' });
   add(leadForm, 'p', { class: 'audit-msg' });
   const input = add(leadForm, 'input', { 'data-f': 'contact' });
+  const mail = add(leadForm, 'input', { 'data-f': 'mail' });
+  const news = add(leadForm, 'input', { 'data-f': 'news', 'data-version': '2026-12-11' });
   const agree = add(leadForm, 'input', { 'data-f': 'consent' });
   add(leadForm, 'button', { 'data-act': 'send' });
   add(leadForm, 'button', { 'data-act': 'close' });
@@ -148,6 +150,7 @@ function visit(initial = report(), { serverApi = api, consent = consentVersion }
       }
       assert.equal(url.pathname, reportPath + '/lead');
       const body = JSON.parse(options.body);
+      if (browser.refuse) return Response.json({ error: browser.refuse }, { status: 422 });
       if (body.consent.version !== browser.report.lead.consent_version) {
         return Response.json({ error: 'consent_version_mismatch' }, { status: 409 });
       }
@@ -157,7 +160,7 @@ function visit(initial = report(), { serverApi = api, consent = consentVersion }
   });
   website.value = 'example.com';
   return Object.assign(browser, {
-    notice, out, dialog, input, agree, document,
+    notice, out, dialog, input, mail, news, agree, document,
     start: () => form.dispatchEvent(new Event('submit', { cancelable: true })),
     tick: () => interval(),
     button: (act) => out.querySelector('[data-act=' + act + ']'),
@@ -348,6 +351,49 @@ test('имя в Telegram уходит как Telegram, опечатка до с�
   browser.submit(' https://t.me/Ivan_Seo/ ');
   await flush();
   assert.deepEqual(JSON.parse(sent()[0].body).contact, { kind: 'telegram', value: '@Ivan_Seo' });
+});
+
+test('почта необязательна: без нее в заявке ее нет, опечатка до сервера не доходит', async () => {
+  const browser = visit();
+  await openForm(browser);
+  const sent = () => browser.requests.filter((r) => r.path.endsWith('/lead'));
+  for (const bad of ['ivan', 'ivan@', 'ivan@site', 'a b@site.ru', 'a@b.ru, c@d.ru', 'a@@b.ru']) {
+    browser.mail.value = bad;
+    browser.submit();
+    await flush();
+    assert.equal(sent().length, 0, bad);
+    assert.match(browser.dialog.textContent, /оставьте поле пустым/);
+  }
+  browser.mail.value = '  ';
+  browser.news.checked = true; // отметка без почты ничего не значит
+  browser.submit();
+  await flush();
+  assert.ok(!('mail' in JSON.parse(sent()[0].body)));
+  assert.match(browser.notice.textContent, /менеджер уточнит/);
+});
+
+for (const news of [false, true]) test(`почта с отчетом ${news ? 'и согласием' : 'без согласия'} на советы и предложения`, async () => {
+  const browser = visit();
+  await openForm(browser);
+  browser.mail.value = ' Ivan@Pochta.example ';
+  browser.news.checked = news;
+  browser.submit();
+  await flush();
+  const { mail } = JSON.parse(browser.requests.find((r) => r.path.endsWith('/lead')).body);
+  assert.deepEqual(mail, { address: 'Ivan@Pochta.example', news, news_version: news ? '2026-12-11' : null });
+  assert.match(browser.notice.textContent, /отправим и на почту/);
+  assert.equal(/нажмите в письме «Подтвердить»/.test(browser.notice.textContent), news);
+});
+
+test('сервер не принял почту: окно остается с объяснением', async () => {
+  const browser = visit();
+  await openForm(browser);
+  browser.refuse = 'bad_mail';
+  browser.mail.value = 'ivan@pochta.example';
+  browser.submit();
+  await flush();
+  assert.ok(browser.dialog.open);
+  assert.match(browser.dialog.textContent, /Проверьте адрес почты/);
 });
 
 for (const consent of ['', consentVersion]) test(`контакты сервер не принимает${consent && ', хотя согласие на сайте есть'}: полный отчет предлагаем запросить письмом, телефон не спрашиваем`, async () => {

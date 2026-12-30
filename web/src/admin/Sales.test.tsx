@@ -48,6 +48,20 @@ describe("«Продажи»: список и доска", () => {
     expect(screen.queryByTestId("contact-value")).toBeNull();
   });
 
+  it("почта заявки: видно, ушел ли отчет и можно ли слать предложения; адрес открывается вместе с контактом", async () => {
+    const mail = { masked: "iv***@pochta.example", report: "sent", news: "waiting" } as const;
+    const reveal = vi.fn().mockResolvedValue({ id: "a", kind: "phone", value: "+79990000000", email: "ivan@pochta.example" });
+    open({ getSales: vi.fn().mockResolvedValue(index([lead("a", { mail }), lead("b", { mail: { ...mail, masked: null, news: "on" } }), lead("c")])), revealAuditLead: reveal });
+    const [a, b] = await screen.findAllByTestId("lead-mail");
+    expect(a.textContent).toBe("Почта · iv***@pochta.example · отчет отправлен · согласие не подтверждено, предложения не слать");
+    expect(b.textContent).toContain("не расшифровалась · отчет отправлен · предложения слать можно");
+    expect(screen.getAllByTestId("lead-mail")).toHaveLength(2);
+    fireEvent.click(screen.getAllByText("Показать контакт")[0]);
+    await screen.findByText("ivan@pochta.example");
+    fireEvent.click(screen.getByText("Скрыть"));
+    expect(screen.queryByText("ivan@pochta.example")).toBeNull();
+  });
+
   it("ушли с вкладки браузера: открытый контакт закрыт, поздний ответ его не вернет", async () => {
     let finish!: (v: { id: string; kind: string; value: string }) => void;
     const reveal = vi.fn().mockResolvedValueOnce({ id: "a", kind: "phone", value: "+79990000000" })

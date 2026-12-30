@@ -1,7 +1,7 @@
 // Сбор контактов и отзыв согласия: общая часть «Продаж» и прежнего списка заявок.
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
-import type { AuditConsent, LeadErase } from "../api/types";
+import type { AuditConsent, LeadContactKind, LeadErase } from "../api/types";
 import { Badge, Banner } from "../ui/kit";
 import { fmtDateTime, isReauth } from "./aiKeysModel";
 import { CONSENT_VERSION_RE, leadErrorText, todayIso } from "./leadsModel";
@@ -145,7 +145,7 @@ export function RevokeCard({ limit, onDone, onRejected }: {
 }) {
   const api = useApi();
   const active = useActivePanel();
-  const [kind, setKind] = useState<"telegram" | "phone">("telegram");
+  const [kind, setKind] = useState<LeadContactKind>("telegram");
   const [value, setValue] = useState("");
   const [received, setReceived] = useState(todayIso());
   const [ask, setAsk] = useState(false);
@@ -192,14 +192,15 @@ export function RevokeCard({ limit, onDone, onRejected }: {
           >
             <div className="field">
               <label htmlFor="revoke-kind">Тип контакта</label>
-              <select id="revoke-kind" className="input" value={kind} onChange={(e) => setKind(e.target.value as "telegram" | "phone")}>
+              <select id="revoke-kind" className="input" value={kind} onChange={(e) => setKind(e.target.value as LeadContactKind)}>
                 <option value="telegram">Telegram</option>
                 <option value="phone">Телефон</option>
+                <option value="email">Почта</option>
               </select>
             </div>
             <div className="field">
               <label htmlFor="revoke-value">Контакт</label>
-              <input id="revoke-value" className="input" value={value} placeholder={kind === "telegram" ? "@имя" : "+79990000000"} maxLength={64} onChange={(e) => setValue(e.target.value)} />
+              <input id="revoke-value" className="input" value={value} placeholder={{ telegram: "@имя", phone: "+79990000000", email: "имя@сайт.ru" }[kind]} maxLength={254} onChange={(e) => setValue(e.target.value)} />
             </div>
             <div className="field">
               <label htmlFor="revoke-date">Отзыв получен</label>

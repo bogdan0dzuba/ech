@@ -11,7 +11,8 @@ from echo_api import email_auth, mail, mail_check, mail_templates
 CFG = mail.MailConfig("key-id", "key-secret", "noreply@echo-ai.tech")
 OFF = "https://api.echo-ai.tech/mail/unsubscribe?t=abc"
 VALUES = dict(project="П", items=["Т"], code="123456", about="ваш сайт", site="a.ru",
-              repo="o/r", how="выходят", end="ответьте.", until="01.01.2027")
+              repo="o/r", how="выходят", end="ответьте.", until="01.01.2027",
+              report="https://api.echo-ai.tech/r", confirm="https://api.echo-ai.tech/c")
 
 
 def letter(name, **values):
@@ -236,6 +237,7 @@ def test_key_or_sender_refusal_blocks_every_letter(error):
 def test_both_versions_say_the_same(name):
     """Текстовая и оформленная версии несут одни слова: код, адреса кнопок и пункты есть в обеих."""
     _, text, html = letter(name)
+    assert not re.search(r"\{\w+\}", text + html), "значение не подставлено"
     words = unescape(re.sub(r"<[^>]+>", " ", html.split("</h1>", 1)[1]))
     for line in filter(None, text.split("\n")):
         shown = line.split(": https://")[0]  # у кнопки и отписки адрес в href
@@ -254,7 +256,8 @@ def test_values_cannot_bring_markup_into_the_letter():
 def test_no_letter_lets_markup_through(name):
     """Название компании и сайт стоят и в скрытой строке предпросмотра, она экранируется отдельно от текста."""
     evil = "<u>зло</u>"
-    html = letter(name, **{k: [evil] if isinstance(v, list) else evil for k, v in VALUES.items()}).html
+    html = letter(name, **{k: [evil] if isinstance(v, list) else evil for k, v in VALUES.items()
+                           if k not in ("report", "confirm")}).html  # эти два адреса собирает сам сервер
     assert "<u>" not in html
 
 

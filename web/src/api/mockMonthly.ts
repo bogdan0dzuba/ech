@@ -100,6 +100,7 @@ export function demoMonthlyReport(st: MockAnalyticsState, month: string): Monthl
       ai_answers: {
         status: first ? "no_data" : "ok",
         body: {
+          enabled: !first,
           systems: first ? [] : [
             { system: "alice", kind: "search", measured_on: "2027-01-18", named: 4, answered: 15, total: 15, note: null },
             { system: "chatgpt", kind: "search", measured_on: "2027-01-18", named: 0, answered: 14, total: 15, note: null },

@@ -167,13 +167,30 @@ export function consentPage() {
     path: '/soglasie/',
     noindex: true,
     title: 'Согласие на обработку персональных данных | Echo AI',
-    description: 'Согласие на обработку телефона или имени в Telegram для получения полного отчета бесплатного аудита сайта Echo AI.',
+    description: 'Согласие на обработку телефона, имени в Telegram или почты для получения полного отчета бесплатного аудита сайта Echo AI.',
     body: html`<section class="sec"><div class="wrap narrow prose">
 <h1>Согласие на обработку персональных данных</h1>
 <p class="muted small">Версия от ${SITE.auditConsentVersion}</p>
 ${raw(SITE.auditConsent)}
 </div></section>`,
     breadcrumbs: [{ name: 'Главная', path: '/' }, { name: 'Согласие на обработку персональных данных', path: '/soglasie/' }],
+  };
+}
+
+// Согласие на письма с советами и предложениями: рекламу по закону разрешают отдельно от обработки заявки.
+export function newsConsentPage() {
+  if (!SITE.auditConsent) return null;
+  return {
+    path: '/soglasie-na-pisma/',
+    noindex: true,
+    title: 'Согласие получать письма с советами и предложениями Echo AI',
+    description: 'Согласие получать на почту советы и предложения Echo AI: какие письма, какие данные нужны, сколько действует и как отписаться.',
+    body: html`<section class="sec"><div class="wrap narrow prose">
+<h1>Согласие на письма с советами и предложениями</h1>
+<p class="muted small">Версия от ${SITE.newsConsentVersion}</p>
+${raw(SITE.newsConsent)}
+</div></section>`,
+    breadcrumbs: [{ name: 'Главная', path: '/' }, { name: 'Согласие на письма', path: '/soglasie-na-pisma/' }],
   };
 }
 

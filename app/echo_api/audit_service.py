@@ -35,6 +35,7 @@ from echo_api import (
     audit_publications,
     audit_source,
     crypto,
+    lead_mail,
     site_plan,
     site_probe,
     vk_reader,
@@ -43,7 +44,8 @@ from echo_api.config import Settings
 from echo_api.database import session_factory
 from echo_api.db_locks import person_first
 from echo_api.domain_names import registrable_domain  # noqa: F401 - совместимость с прежними импортами (Issue #659)
-from echo_api.models import AuditHit, AuditLog, AuditReport, Client, PlatformSetting
+from echo_api.email_auth import normalize_email
+from echo_api.models import AuditHit, AuditLog, AuditMail, AuditReport, Client, PlatformSetting
 
 LOCK_KEY = 55_001  # первый ключ advisory-блокировки (не пересекается с 110_001 из site_check)
 WORKERS = 3  # одновременных проверок сайтов этого процесса
@@ -102,6 +104,11 @@ def _visitor_hmac(value: str) -> str:
     except crypto.KeyUnavailable:
         key = _FALLBACK_KEY  # без TOKEN_ENC_KEY открытый адрес не падает: лимиты работают до перезапуска службы
     return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
+
+
+def mail_subject(address: str) -> str:
+    """HMAC почты для предела писем: по простому хешу адрес можно подобрать."""
+    return _visitor_hmac("mail|" + address)
 
 
 def _address(ip: str | None):
@@ -689,7 +696,22 @@ def _check_lead_consent(db: Session, settings: Settings, version, *, lock: bool 
     return current
 
 
-def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, version, settings: Settings) -> None:
+def _mail_of(version, address, news: bool, news_version) -> str | None:
+    """Почта из заявки: пусто, если ее не указали. Галочка на письма без адреса ни на что не соглашается."""
+    if not (address or "").strip():
+        return None
+    if not lead_mail.named_in(version):
+        raise AuditError("bad_mail")
+    clean = normalize_email(address)
+    if clean is None:
+        raise AuditError("bad_mail")
+    if news and news_version != lead_mail.NEWS_VERSION:
+        raise AuditError("consent_version_mismatch", 409)
+    return clean
+
+
+def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, version, settings: Settings, *,
+                address: str | None = None, news: bool = False, news_version: str | None = None) -> None:
     """Записать заявку: телефон или имя в Telegram (зашифрованы), версию согласия и время. Повтор действующей заявки с
     тем же контактом безвреден. Контакт действующей заявки можно заменить до ее обработки менеджером."""
     _check_lead_consent(db, settings, version)
@@ -698,6 +720,7 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
     contact = normalize_contact(kind, value)
     if contact.startswith("+7") and len(contact) != 12:
         raise AuditError("bad_contact")
+    to = _mail_of(version, address, news, news_version)
     if row.status != "done":
         raise AuditError("not_ready", 409)
     check_hit(db, "lead", visitor_subject(ip), LIMIT_LEAD, scope="visitor")
@@ -715,6 +738,14 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
         except crypto.CryptoError:
             same = False  # прежний контакт нечитаем (ключ сменили без перешифровки): новый его заменяет
         if same:
+            # второй раз из другой вкладки или после потерянного ответа, но уже с почтой: сайт обещает письмо
+            if to is None or lead_mail.known(db, locked.id, to, news):
+                return
+            locked.consent_version = current
+            added = lead_mail.attach(db, locked, to, news)
+            db.commit()
+            lead_mail.send_async(added, row.key)  # type: ignore[attr-defined]
+            db.refresh(row)
             return
         if locked.lead_status != "new":
             raise AuditError("already_processed", 409)
@@ -724,8 +755,12 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
     locked.is_test = contact == audit_source.TEST_CONTACT  # настоящий контакт на месте пробного отметку снимает
     if not audit_source.kept(current):
         locked.page = None
+    db.flush()  # новая заявка: триггер стирает почту и историю прежней, потом пишем новую почту
+    mail_id = lead_mail.attach(db, locked, to, news) if to else None
     db.commit()
     audit_alerts.tell(locked.id)
+    if mail_id is not None:
+        lead_mail.send_async(mail_id, row.key)  # type: ignore[attr-defined]
     db.refresh(row)
 
 
@@ -826,4 +861,6 @@ def peek(db: Session, key, client_id) -> tuple[AuditReport, bool]:
 def rewrap_all(db: Session) -> tuple[int, int]:
     """После смены TOKEN_ENC_KEY: перешифровать контакты заявок новым ключом (как connections.rewrap_all)."""
     rows = select(AuditReport).where(AuditReport.contact_enc.is_not(None))
-    return crypto.rewrap_rows(db, rows, lambda row: [("contact_enc", row.id, "audit", "contact")])
+    done = crypto.rewrap_rows(db, rows, lambda row: [("contact_enc", row.id, "audit", "contact")])
+    mails = crypto.rewrap_rows(db, select(AuditMail), lambda row: [("email_enc", row.id, "audit", "email")])
+    return done[0] + mails[0], done[1] + mails[1]

@@ -4,21 +4,22 @@
 import logging
 import re
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from test_metrika_collect import World, make_client
 from test_publisher import new_article, pub
 
 from echo_api import metrika_collect, numbers_summary
 from echo_api import site_health as sh
+from echo_api import site_page_days as spd
 from echo_api import site_pages as sp
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import Article, Connection, ServicePackage, Site, SiteIndexPage, SitePageWindow, now
+from echo_api.models import Article, Connection, ServicePackage, Site, SiteIndexPage, SitePageDay, SitePageWindow, now
 from echo_api.yandex_api import ApiError
 
 H = {"Origin": ORIGIN}
@@ -499,6 +500,92 @@ def test_no_visits_at_all_is_no_data(db, gw, world):
     assert collect(gw, world, cid) == "ok"
     body = report(db, cid)
     assert body["status"] == "no_data" and body["reason"] == "no_visits_yet" and body["rows"] == []
+
+
+def test_closed_window_is_the_same_all_month():
+    """Последние дни сборщик еще перечитывает: они в окно не входят, иначе вывод менялся бы среди месяца."""
+    assert sp.closed_window(date(2026, 12, 1)) == sp.closed_window(date(2026, 12, 31)) == (
+        date(2026, 8, 24), date(2026, 11, 21))
+    assert sp.closed_window(date(2027, 1, 1)) == (date(2026, 9, 24), date(2026, 12, 22))
+    assert sp.CLOSED_LAG > spd.REFRESH_DAYS
+
+
+def closed_reads(monkeypatch):
+    """Дни концов окон, которые прочитал сборщик, кроме обычных снимков (их конец последний день или сдвиг от него)."""
+    real, seen = sp.fetch, []
+
+    def fetch(api, token, counter, first, last, *a, **kw):
+        if (first, last) == sp.closed_window(last_day()):
+            seen.append(kw.get("lead_ids", a[1] if len(a) > 1 else ()))
+        return real(api, token, counter, first, last, *a, **kw)
+
+    monkeypatch.setattr(sp, "fetch", fetch)
+    return seen
+
+
+def window_of(db, cid, counter="111", today=None):
+    db.expire_all()
+    return sp.closed(db, cid, counter, today or last_day())
+
+
+def test_closed_window_is_read_once_and_kept(db, gw, world, monkeypatch):
+    cid = setup_client(db, world, rows=days(140, lambda i: PAGE_ROWS))
+    seen = closed_reads(monkeypatch)
+    assert window_of(db, cid) is None
+    assert collect(gw, world, cid) == "ok" and collect(gw, world, cid) == "ok"
+    assert seen == [()]  # один отчет без целей на месяц, а снимок 90 дней за это время заменен
+    got = window_of(db, cid)
+    first, last = sp.closed_window(last_day())
+    assert (got["from"], got["to"]) == (first.isoformat(), last.isoformat())
+    # страницы с визитами из поиска по убыванию; «/ceny» без поиска, чужого имени и визитов без адреса нет
+    assert got["rows"] == [["site1.example.ru", 450], ["site1.example.ru/blog/staraya-statya", 450]]
+    assert "closed" not in str(report(db, cid, "90")) and window_of(db, cid, "222") is None
+    # другое имя сайта в наборе: прежние «чужие» адреса стали своими, окно читается заново
+    publish(db, cid, "nasha", "https://other.example/nasha/", last_day())
+    assert collect(gw, world, cid) == "ok" and len(seen) == 2
+
+
+def test_closed_window_keeps_pages_found_in_search_first(db, gw, world, monkeypatch):
+    """Предел строк по людям из поиска, а не по всем визитам: реклама не вытесняет статьи."""
+    monkeypatch.setattr(sp, "TOP_ROWS", 2)
+    cid = setup_client(db, world, rows=days(140, lambda i: [
+        ("ad", SITE + "/akciya", 90, {}), ("organic", SITE + "/akciya", 1, {}), ("organic", SITE + "/a", 3, {}),
+        ("organic", SITE + "/b", 2, {})]))
+    assert collect(gw, world, cid) == "ok"
+    assert window_of(db, cid)["rows"] == [["site1.example.ru/a", 270], ["site1.example.ru/b", 180]]
+
+
+def test_failed_closed_window_leaves_snapshots_and_the_former_window(db, gw, world, monkeypatch):
+    cid = setup_client(db, world)
+    real = sp.fetch
+
+    def fetch(api, token, counter, first, last, *a, **kw):
+        if (first, last) == sp.closed_window(last_day()):
+            raise sp.SourceError("sampled")
+        return real(api, token, counter, first, last, *a, **kw)
+
+    monkeypatch.setattr(sp, "fetch", fetch)
+    notes = Counter()
+    assert collect(gw, world, cid, notes=notes) == "ok" and notes == {"pages_bad_response": 1}
+    row = db.get(SitePageWindow, (cid, "90"))
+    assert (row.status, row.error, "closed" in row.data) == ("ok", None, False)
+    assert db.scalar(select(func.count()).select_from(SitePageDay)) == spd.BACKFILL_DAYS  # дни сбой не остановил
+    former = {"from": "2026-01-01", "to": last_day().isoformat(), "basis": "b", "rows": [["site1.example.ru/a", 5]]}
+    row.data = {**row.data, "closed": former}
+    db.commit()
+    collect(gw, world, cid)
+    assert window_of(db, cid) == former
+
+
+def test_closed_window_of_the_former_counter_is_dropped(db, gw, world):
+    cid = setup_client(db, world)
+    assert collect(gw, world, cid) == "ok" and window_of(db, cid)["rows"]
+    world.add(222, "TOKEN-A", goals=[1], pages=days(140, lambda i: [("organic", SITE + "/novaya", 1, {})]))
+    db.scalar(select(Site).where(Site.client_id == cid)).metrika_counter_id = 222
+    db.commit()
+    assert collect(gw, world, cid) == "ok"
+    assert window_of(db, cid) is None
+    assert [r[0] for r in window_of(db, cid, "222")["rows"]] == ["site1.example.ru/novaya"]
 
 
 def test_older_run_does_not_overwrite_newer(db, gw, world):

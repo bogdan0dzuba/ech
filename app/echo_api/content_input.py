@@ -13,7 +13,7 @@
                    следом FORMATS_MARK, какие форматы постов для соцсетей брать чаще и реже (post_results), без чисел
                    затем article_traits.MARK, какие статьи у клиента работают лучше и хуже (article_review.works),
                    и FOUND_MARK, страницы, которые люди уже находят в поиске (article_review.found_pages): адреса из
-                   этого же списка; без чисел, первая меняется раз в месяц, вторые раз в неделю
+                   этого же списка; без чисел, меняются раз в месяц
   topic-phrases.txt  общие фразы об услугах (phrases_export, #1773): без чисел, дат, ссылок и названий, два слоя защиты
   queries-yandex.tsv  запросы с числами больше не передаются (решение 1853): лежащий файл заменяется пустым
   improve-tasks.json  вышедшие страницы, которым нужен новый заголовок (page_improve.tasks, docs/PAGE-IMPROVE.md):
@@ -256,11 +256,11 @@ def _improve(db: Session, client_id, have: str | None, counts: Counter, served: 
 
 
 def _learned(db: Session, client_id, read, code: str, counts: Counter):
-    """Вывод из article_review на начало недели. Сбой остальному входу не мешает: список страниц уйдет без этих отметок,
+    """Вывод из article_review. Сбой остальному входу не мешает: список страниц уйдет без этих отметок,
     в журнале только тип ошибки."""
     try:
         with db.begin_nested():
-            return read(db, client_id, post_results.monday(now()).date())
+            return read(db, client_id, now().date())
     except Exception as exc:  # noqa: BLE001 - см. выше
         log.warning("%s: вывод не подготовлен (%s)", code, type(exc).__name__)
         counts[code] += 1

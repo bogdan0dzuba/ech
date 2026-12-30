@@ -31,7 +31,14 @@
 
 Правила: нет данных = «нет данных», не ноль; страница без строки это ноль визитов за окно только в снимке со всеми
 страницами (без остатка TOP_ROWS, обрезки cut и визитов без адреса входа), иначе ее число неизвестно (null); у каждого
-числа источник и период; значения и адреса в журнал не пишутся (решение 110), только коды. Собирает сборщик Метрики
+числа источник и период; значения и адреса в журнал не пишутся (решение 110), только коды.
+
+Окно для выводов (closed_window, решение __PR__): раз в месяц одним отчетом за 90 дней читаются страницы с визитами из
+поиска. Метрика не называет страницу, куда за срок отчета вошло меньше 10 человек, поэтому сумма отчетов по дням почти
+пуста. Лежит в строке периода «90» ключом closed, вкладка его не показывает, выводы о статьях и темах берет
+article_review.
+
+Собирает сборщик Метрики
 после разрезов по источнику визита (metrika_collect, тот же токен, блокировка и предел времени), раз в сутки.
 """
 import logging
@@ -56,6 +63,9 @@ PERIODS = ("28", "90", "start")
 MAX_PAGES = 5  # страниц отчета по METRIKA_TABLE_LIMIT строк; больше: снимок неполный (cut), строки по убыванию визитов
 TOP_ROWS = 500  # страниц в снимке окна; остальные одним числом
 FRESH_DAYS = 3  # сбор раз в сутки, запас на выходные (как у разрезов по источнику)
+CLOSED_DAYS = 90
+CLOSED_LAG = 10  # дней до первого числа: сборщик перечитывает последние 7 (site_page_days), остальное запас на досчет
+CLOSED_AGE = 75  # дней от конца окна: месяц его жизни, запас и еще месяц, если новое не прочиталось; старше не судим
 MAX_PATH = 400  # длиннее путь не храним: строка идет в «остальные страницы»
 SAFE_PARAMS = ("p", "page_id")  # номер записи WordPress без ЧПУ: остальные параметры не храним
 # имя сайта и путь страницы входа без параметров запроса (метки, номера кликов, почта в ссылке рассылки к нам не
@@ -190,6 +200,12 @@ def bounds(period: str, last: date, start: date | None) -> tuple:
     first = last - timedelta(days=days - 1)
     prev_last = first - timedelta(days=1)
     return (first, last), (prev_last - timedelta(days=days - 1), prev_last)
+
+
+def closed_window(last: date) -> tuple[date, date]:
+    """Окно для выводов в месяце дня last: его дни уже не изменятся, до следующего первого числа оно одно и то же."""
+    end = last.replace(day=1) - timedelta(days=CLOSED_LAG)
+    return end - timedelta(days=CLOSED_DAYS - 1), end
 
 
 # ---------- чтение Метрики ----------
@@ -344,6 +360,34 @@ def compact(win: dict) -> dict:
             "cut": win.get("cut"), "total": win["total"], "pages": len(ranked)}
 
 
+def _refresh_closed(db: Session, api, token: str, client_id, counter: int, last: date, hosts: frozenset, check) -> None:
+    """Окно для выводов в строке периода «90», если его для этого счетчика, имен сайта и месяца еще нет."""
+    from echo_api import site_page_days  # site_page_days -> site_pages: импорт на месте, без цикла
+
+    first, end = closed_window(last)
+    want = {"from": first.isoformat(), "to": end.isoformat(), "basis": site_page_days.basis(hosts)}
+    row = db.get(SitePageWindow, (client_id, "90"))
+    if (row is None or row.data is None or row.subject != str(counter)  # снимка нет: окно хранить негде
+            or want.items() <= (row.data.get("closed") or {}).items()):
+        db.rollback()
+        return
+    db.rollback()  # на время запроса к Яндексу транзакции нет
+    pages = fetch(api, token, counter, first, end, hosts, check=check)["pages"]
+    found = sorted(((key, v[1]) for key, v in pages.items() if v[1]), key=lambda kv: (-kv[1], kv[0]))
+    row = db.get(SitePageWindow, (client_id, "90"))
+    if row is not None and row.data is not None and row.subject == str(counter):
+        row.data = {**row.data, "closed": want | {"rows": [list(kv) for kv in found[:TOP_ROWS]]}}
+        db.commit()
+
+
+def closed(db: Session, client_id, subject: str, today: date) -> dict | None:
+    """Окно для выводов: {"from", "to", "rows": [[ключ страницы, визиты из поиска], ...] по убыванию} или None. Страницы
+    без строки: из поиска никого или Метрика ее не назвала (меньше 10 человек за окно)."""
+    row = db.get(SitePageWindow, (client_id, "90"))
+    got = (row.data or {}).get("closed") if row is not None and row.subject == subject else None
+    return got if got and today - date.fromisoformat(got["to"]) <= timedelta(days=CLOSED_AGE) else None
+
+
 def _exception_code(e: BaseException) -> str:
     if isinstance(e, SourceError) and str(e) in CODES:
         return "bad_response:" + str(e)
@@ -376,8 +420,11 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
 
     outcome = "ok"
     # дни до «с начала работы»: длинный период у большого сайта может падать каждый день, 7 дней от него не зависят
-    for period in ("28", "90", "days", "start"):
+    for period in ("28", "90", "closed", "days", "start"):
         try:
+            if period == "closed":
+                _refresh_closed(db, api, token, client_id, counter, last, hosts, check)
+                continue
             if period == "days":
                 site_page_days.refresh(db, api, token, client_id, site_id, counter, last, ids, hosts, budget)
                 continue
@@ -399,9 +446,9 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
             if code == "error" and not isinstance(e, ApiError):
                 log.error("страницы метрики клиента %s: ошибка %s", client_id, type(e).__name__)
             outcome = code.split(":", 1)[0] if outcome == "ok" else outcome
-            if period == "days":
-                log.info("страницы по дням клиента %s: %s", client_id, code)
-                continue  # у дней нет строки снимка: собранные дни остаются, «с начала работы» от них не зависит
+            if period not in PERIODS:
+                log.info("страницы (%s) клиента %s: %s", period, client_id, code)
+                continue  # у дней и окна для выводов своей строки снимка нет: собранное остается, другие периоды читаем
             try:
                 _save(db, client_id, site_id, period, subject, started, error=code)
             except Exception as e2:  # noqa: BLE001 - запись сбоя не должна ронять сбор
@@ -432,6 +479,8 @@ def _save(db: Session, client_id, site_id, period: str, subject: str, started: d
         row.data = row.first_day = row.last_day = row.prev_first = row.prev_last = row.leads_set = None
         row.fetched_at = started
     else:
+        if row.subject == subject and row.data is not None and "closed" in row.data:
+            data = data | {"closed": row.data["closed"]}  # окно для выводов живет месяц, снимок сутки
         row.subject, row.status, row.error, row.data, row.leads_set = subject, "ok", None, data, fp
         row.first_day, row.last_day = span
         row.prev_first, row.prev_last = prev if prev else (None, None)

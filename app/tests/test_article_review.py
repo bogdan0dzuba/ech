@@ -31,9 +31,7 @@ from echo_api import (
     article_reading,
     article_results,
     lead_goals,
-    metrika_collect,
     search_updates,
-    site_page_days,
     site_pages,
     topic_groups,
 )
@@ -47,9 +45,10 @@ from echo_api.models import (
     ArticleDay,
     ArticleDayPage,
     ArticleSearchDay,
+    ArticleWindow,
+    ArticleWindowPage,
     Publication,
     Site,
-    SitePageDay,
     SitePageWindow,
     StrategyTopicSet,
     YandexQaDay,
@@ -378,7 +377,8 @@ def test_two_clients_with_the_same_site_do_not_see_each_other(db, full, old, mon
     assert got.topics == {} and rv.collected(db, full, END) is True  # чужие неполные дни нас не держат
     build(full)
     assert str(foreign) not in json.dumps([r.body for r in parts_of(db, full).values()])
-    assert rv.topic_feedback(db, full, TODAY)["clusters"] == {}
+    snapshot(db, other)
+    assert feedback(db, full)["clusters"] == {}
 
 
 def test_week_waits_for_article_days_of_open_sources_only(db, full, old):  # noqa: F811
@@ -569,6 +569,34 @@ def test_limited_reach_codes_exist_in_the_directory_taxonomy():
 FIRST90 = END - 89 * DAY
 
 
+def snapshot(db, cid, fetched=NOW, last=END):  # noqa: F811
+    """Снимок вклада за 90 дней из дней put_days, как если бы один отчет назвал все эти страницы."""
+    db.execute(ArticleWindow.__table__.delete().where(ArticleWindow.client_id == cid))
+    first, known = last - 89 * DAY, article_results.site_pages(db, cid)
+    rows = db.scalars(select(ArticleDay).where(ArticleDay.client_id == cid, ArticleDay.source == "metrika",
+                                               ArticleDay.day.between(first, last))).all()
+    if not rows:
+        return
+    leads, seen = rows[-1].leads_set is not None, article_contribution.pages_in(known, last)
+    db.add(ArticleWindow(
+        client_id=cid, source="metrika", period="90", subject=str(COUNTER), status="ok", attempted_at=fetched,
+        fetched_at=fetched, day_from=first, day_to=last, pages_fp=article_contribution.fingerprint(seen, "metrika"),
+        articles=len(seen), leads_set=rows[-1].leads_set, site_visits=sum(r.site_visits for r in rows),
+        site_leads=sum(r.site_leads or 0 for r in rows) if leads else None,
+        site_visits_rest=sum(r.site_visits_rest or 0 for r in rows),
+        site_leads_rest=sum(r.site_leads_rest or 0 for r in rows) if leads else None))
+    db.flush()
+    for r in article_days._page_sums(db, cid, first, last):
+        db.add(ArticleWindowPage(client_id=cid, source="metrika", period="90", publication_id=r.publication_id,
+                                 visits=r.visits, leads=r.leads if leads else None))
+    db.commit()
+
+
+def feedback(db, cid):  # noqa: F811
+    snapshot(db, cid)
+    return rv.topic_feedback(db, cid, TODAY)
+
+
 def test_feedback_raises_and_lowers_groups(db, full):  # noqa: F811
     fp = pick_goals(db, full)
     topic_set(db, full, topic("remont a", cluster="Ремонт котла"), topic("vybor a", cluster="Выбор"),
@@ -580,7 +608,7 @@ def test_feedback_raises_and_lowers_groups(db, full):  # noqa: F811
         published(db, full, "tiho-%s" % x, long_ago)
     put_days(db, full, "metrika", FIRST90, END - DAY, (10, 1), {a: (1, 1), b: (1, 0)}, leads_set=fp)
     put_days(db, full, "metrika", END, END, (10, 1), {a: (1, 0), b: (1, 0), c: (3, 0)}, leads_set=fp)
-    got = rv.topic_feedback(db, full, TODAY)
+    got = feedback(db, full)
     assert (got["status"], got["from"], got["to"]) == ("ok", FIRST90.isoformat(), END.isoformat())
     assert {k: v["verdict"] for k, v in got["clusters"].items()} == {
         st.topic_key("Ремонт котла"): "leads", st.topic_key("Выбор"): "visits", st.topic_key("Тихо"): "silent"}
@@ -600,12 +628,12 @@ def test_group_is_raised_by_visits_per_article_not_by_their_number(db, full):  #
         published(db, full, "malo-%s" % x, long_ago, url="https://old.example.ru/malo-%s/" % x)
     put_days(db, full, "metrika", FIRST90, END - DAY, (10, 1), {}, leads_set=fp)
     put_days(db, full, "metrika", END, END, (100, 9), {**dict.fromkeys(many, (3, 1)), few: (11, 0)}, leads_set=fp)
-    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    got = feedback(db, full)["clusters"]
     # заявки есть только у «Много»: на статью их больше среднего, поэтому группа поднята за заявки, а не за визиты
     assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Много"): "leads", st.topic_key("Мало"): "visits"}
     db.execute(ArticleDayPage.__table__.update().values(leads=0))
     db.commit()
-    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    got = feedback(db, full)["clusters"]
     assert {k: v["verdict"] for k, v in got.items()} == {
         st.topic_key("Мало"): "visits", st.topic_key("Много"): "below"}
     assert got[st.topic_key("Много")]["points"] == 0
@@ -613,7 +641,7 @@ def test_group_is_raised_by_visits_per_article_not_by_their_number(db, full):  #
     db.execute(ArticleDayPage.__table__.update().where(ArticleDayPage.publication_id == many[0]).values(leads=1))
     db.execute(ArticleDayPage.__table__.update().where(ArticleDayPage.publication_id == few).values(leads=3))
     db.commit()
-    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    got = feedback(db, full)["clusters"]
     assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Мало"): "leads", st.topic_key("Много"): "below"}
 
 
@@ -630,7 +658,7 @@ def test_hidden_pages_give_no_bad_verdict_and_raise_only_for_sure(db, full):  # 
     def verdicts(hidden):
         db.execute(ArticleDay.__table__.update().where(ArticleDay.day == END).values(site_visits_rest=hidden))
         db.commit()
-        return {k: v["verdict"] for k, v in rv.topic_feedback(db, full, TODAY)["clusters"].items()}
+        return {k: v["verdict"] for k, v in feedback(db, full)["clusters"].items()}
 
     quiet, noisy = st.topic_key("Тихо"), st.topic_key("Громко")
     assert verdicts(0) == {quiet: "silent", noisy: "visits"}
@@ -649,7 +677,7 @@ def test_hidden_leads_count_in_the_average(db, full):  # noqa: F811
     def verdict(hidden):
         db.execute(ArticleDay.__table__.update().where(ArticleDay.day == END).values(site_leads_rest=hidden))
         db.commit()
-        return rv.topic_feedback(db, full, TODAY)["clusters"][st.topic_key("Один")]["verdict"]
+        return feedback(db, full)["clusters"][st.topic_key("Один")]["verdict"]
 
     assert (verdict(1), verdict(2)) == ("leads", "visits")  # среднее (1 + 1) / 2 и (1 + 2) / 2
 
@@ -660,7 +688,7 @@ def test_new_group_does_not_lose_by_age(db, full):  # noqa: F811
     old_one, new_one = published(db, full, "staraya-a", END - 95 * DAY), published(db, full, "novaya-a", END - 32 * DAY)
     put_days(db, full, "metrika", FIRST90, END - DAY, (10, None), {}, leads_set=None)
     put_days(db, full, "metrika", END, END, (100, None), {old_one: (45, None), new_one: (16, None)}, leads_set=None)
-    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    got = feedback(db, full)["clusters"]
     assert {v["verdict"] for v in got.values()} == {"visits"} and len(got) == 2
 
 
@@ -680,12 +708,12 @@ def test_silent_group_needs_enough_old_articles_and_a_visible_site(db, full):  #
     for x, day in (("a", FIRST90 - DAY), ("b", FIRST90 - DAY), ("c", END - 40 * DAY)):
         published(db, full, "tiho-%s" % x, day)
     put_days(db, full, "metrika", FIRST90, END, (10, None))
-    assert rv.topic_feedback(db, full, TODAY)["clusters"] == {}  # третья статья моложе 90 дней
+    assert feedback(db, full)["clusters"] == {}  # третья статья моложе 90 дней
     db.execute(Publication.__table__.update().values(published_at=datetime(2026, 9, 1, 9, tzinfo=UTC)))
     db.execute(ArticleDay.__table__.delete())
     db.commit()
     put_days(db, full, "metrika", FIRST90, END, (0, None))
-    got = rv.topic_feedback(db, full, TODAY)
+    got = feedback(db, full)
     assert got["status"] == "ok" and got["clusters"] == {}  # сайт никто не находит: дело не в группе тем
 
 
@@ -695,10 +723,10 @@ def test_one_visit_with_a_goal_is_not_a_reason_to_raise(db, full):  # noqa: F811
     fp = pick_goals(db, full)
     put_days(db, full, "metrika", FIRST90, END - DAY, (10, 1), leads_set=fp)
     put_days(db, full, "metrika", END, END, (10, 1), {pid: (9, 1)}, leads_set=fp)
-    assert rv.topic_feedback(db, full, TODAY)["clusters"] == {}
+    assert feedback(db, full)["clusters"] == {}
     db.execute(ArticleDayPage.__table__.update().values(visits=10))
     db.commit()
-    assert [v["verdict"] for v in rv.topic_feedback(db, full, TODAY)["clusters"].values()] == ["leads"]
+    assert [v["verdict"] for v in feedback(db, full)["clusters"].values()] == ["leads"]
 
 
 @pytest.mark.parametrize("seen_host, tiho_visits, silent", [
@@ -713,7 +741,7 @@ def test_silent_needs_a_counter_that_sees_articles_there(db, full, seen_host, ti
         pages[other] = (1, None)
     put_days(db, full, "metrika", FIRST90, END - DAY, (10, None))
     put_days(db, full, "metrika", END, END, (10, None), pages)
-    got = [v["verdict"] for v in rv.topic_feedback(db, full, TODAY)["clusters"].values()]
+    got = [v["verdict"] for v in feedback(db, full)["clusters"].values()]
     assert got == (["silent"] if silent else [])
 
 
@@ -734,7 +762,7 @@ def test_feedback_ignores_young_articles_and_leads_without_goals(db, full):  # n
         {"client_id": full, "source": "metrika", "day": END, "publication_id": young, "impressions": 0, "clicks": 0,
          "visits": 50, "leads": None}])
     db.commit()
-    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    got = feedback(db, full)["clusters"]
     assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Выбор"): "visits"}
 
 
@@ -747,7 +775,7 @@ def test_articles_whose_addresses_are_taken_are_not_silent(db, full):  # noqa: F
            for x in "abc"]
     put_days(db, full, "metrika", FIRST90, END - DAY, (10, None))
     put_days(db, full, "metrika", END, END, (10, None), {p: (3, None) for p in new})
-    assert rv.topic_feedback(db, full, TODAY)["clusters"] == {}
+    assert feedback(db, full)["clusters"] == {}
 
 
 def test_rules_and_week_do_not_give_zero_to_a_taken_or_foreign_address(db, full, old):  # noqa: F811
@@ -791,10 +819,30 @@ def test_silent_group_keeps_a_named_priority():
     assert (cluster["admitted"], cluster["priority"]) == (1, "low")
 
 
-def test_feedback_without_whole_period_is_no_data(db, full, old):  # noqa: F811
-    put_days(db, full, "metrika", *AFTER, (10, None), {old: (4, None)})
+def test_feedback_needs_a_recent_report(db, full, old):  # noqa: F811
+    """Дни собраны, а отчета за 90 дней нет: их сумма почти пуста, и вывода по ней нет. Давний отчет тоже не годится."""
+    topic_set(db, full, topic("remont kotla", cluster="Ремонт"))
+    put_days(db, full, "metrika", FIRST90 - 9 * DAY, END, (10, None), {old: (4, None)})
     got = rv.topic_feedback(db, full, TODAY)
-    assert (got["status"], got["reason"], got["clusters"]) == ("no_data", "days_missing", {})
+    assert (got["status"], got["reason"], got["clusters"]) == ("no_data", "not_collected_yet", {})
+    for days, status, reason in ((rv.ac.FRESH_DAYS, "ok", None), (rv.ac.FRESH_DAYS + 1, "no_data", "stale")):
+        snapshot(db, full, last=END - days * DAY)
+        got = rv.topic_feedback(db, full, TODAY)
+        assert (got["status"], got["reason"], len(got["clusters"])) == (status, reason, status == "ok")
+        db.commit()
+
+
+def test_article_missing_from_the_report_is_not_silent(db, full):  # noqa: F811
+    """После отчета набор статей сменился: статья без строки могла в нем не участвовать, «никого не привели» не
+    говорим."""
+    topic_set(db, full, *[topic("tiho %s" % x, cluster="Тихо") for x in "abc"])
+    for x in "abc":
+        published(db, full, "tiho-%s" % x, FIRST90 - 10 * DAY)
+    seen = published(db, full, "drugaya", FIRST90 - 10 * DAY)
+    put_days(db, full, "metrika", FIRST90, END, (10, None), {seen: (1, None)})
+    assert [v["verdict"] for v in feedback(db, full)["clusters"].values()] == ["silent"]
+    published(db, full, "vernulas", FIRST90 - 10 * DAY)
+    assert rv.topic_feedback(db, full, TODAY)["clusters"] == {}
 
 
 def test_feedback_changes_only_the_order_of_topics():
@@ -814,7 +862,8 @@ def test_feedback_changes_only_the_order_of_topics():
 def test_strategy_reads_feedback_and_names_the_input(db, full, old, monkeypatch):  # noqa: F811
     monkeypatch.setattr(svc, "now", lambda: NOW)
     topic_set(db, full, topic("ремонт котла", cluster="Ремонт"), topic("котел шумит", cluster="Ремонт"))
-    put_days(db, full, "metrika", BEFORE[0] - 5 * DAY, END, (10, None), {old: (4, None)})
+    put_days(db, full, "metrika", FIRST90, END, (10, None), {old: (4, None)})
+    snapshot(db, full)
     site = db.scalar(select(Site).where(Site.client_id == full))
     result, listed, _ = svc.calculate(db, full, site, db.scalar(select(StrategyTopicSet)))
     assert next(i for i in listed if i["name"] == "article_feedback") == {
@@ -863,7 +912,7 @@ def test_former_group_continues_under_its_new_name(db, full, old_name, now_name)
     put_days(db, full, "metrika", FIRST90, END, (10, None), {pid: (1, None)})
     site = db.scalar(select(Site).where(Site.client_id == full))
     assert rv.topics_by_slug(db, full, site)["proshlaya-a"]["cluster"] == (now_name or old_name)
-    assert set(rv.topic_feedback(db, full, TODAY)["clusters"]) == {st.topic_key(now_name or old_name)}
+    assert set(feedback(db, full)["clusters"]) == {st.topic_key(now_name or old_name)}
 
 
 def test_pair_of_names_without_a_guess():
@@ -890,7 +939,7 @@ def test_group_that_kept_its_name_does_not_take_articles_of_a_neighbour(db, full
         published(db, full, slug, long_ago)
     repair = published(db, full, "remont-a", long_ago)
     put_days(db, full, "metrika", FIRST90, END, (10, None), {repair: (1, None)})
-    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    got = feedback(db, full)["clusters"]
     assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Ремонт"): "visits"}
 
 
@@ -921,6 +970,7 @@ def test_renamed_group_raises_its_new_topics(db, full, monkeypatch):  # noqa: F8
     db.commit()
     topic_set(db, full, topic("котел шумит", cluster="Ремонт газовых котлов"), topic("насос шумит", cluster="Насосы"))
     put_days(db, full, "metrika", FIRST90, END, (10, None), {pid: (1, None)})
+    snapshot(db, full)
     site = db.scalar(select(Site).where(Site.client_id == full))
     result, _, _ = svc.calculate(db, full, site, svc.topic_set_of(db, full, site))
     assert result["article_feedback"]["groups"]["visits"] == 1
@@ -1035,158 +1085,150 @@ def test_strategy_prefers_own_articles_over_old_pages(db, full, old, pages_clock
     assert "по статьям" in both and "по страницам" not in both
 
 
-# ---- страницы, которые люди находят в поиске: отметка автору набора тем --------------------------------------------
+# ---- окно для выводов: страницы, которые люди находят в поиске ------------------------------------------------------
 
-MONDAY = date(2026, 12, 28)
-FOUND_LAST = date(2026, 12, 18)
-FOUND_FIRST = FOUND_LAST - 89 * DAY
+CLOSED = (date(2026, 8, 24), date(2026, 11, 21))  # 90 дней до 1 декабря, последние 10 еще досчитываются
+WORKS_FIRST = CLOSED[0]
 
 
-def put_page_days(db, cid, *rows, first=FOUND_FIRST, last=FOUND_LAST):  # noqa: F811
-    """Собранные дни окна. rows: (ключ страницы, визиты, из них из поиска[, день]); без дня визиты стоят в середине."""
-    site = db.scalar(select(Site).where(Site.client_id == cid))
-    per_day = {}
-    for key, visits, search, *day in rows:
-        per_day.setdefault(day[0] if day else first + 40 * DAY, []).append([key, visits, search, None])
-    for i in range((last - first).days + 1):
-        got = per_day.get(first + i * DAY, [])
-        db.add(SitePageDay(client_id=cid, site_id=site.id, subject=str(site.metrika_counter_id), day=first + i * DAY,
-                           basis="b", leads_set=None, fetched_at=NOW,
-                           data={"rows": got, "other": [0, 0, None], "no_page": [0, 0, None], "cut": None,
-                                 "total": [sum(r[1] for r in got), sum(r[2] for r in got), None]}))
+def put_closed(db, cid, *rows, window=CLOSED):  # noqa: F811
+    """Окно сборщика (site_pages._refresh_closed). rows: (ключ страницы, визиты из поиска)."""
+    row = db.get(SitePageWindow, (cid, "90"))
+    if row is None:
+        put_pages(db, cid)
+        row = db.get(SitePageWindow, (cid, "90"))
+    row.data = {**row.data, "closed": {"from": window[0].isoformat(), "to": window[1].isoformat(), "basis": "b",
+                                       "rows": sorted(map(list, rows), key=lambda r: (-r[1], r[0]))}}
     db.commit()
 
 
 def test_found_pages_are_former_pages_with_visits_from_search(db, full):  # noqa: F811
     published(db, full, "nasha", FIRST90 - DAY)
     ours = site_pages.page_key(article_results.site_pages(db, full)[0][1])
-    put_page_days(db, full, (NAME + "/malo", 90, 2), (NAME + "/hvataet", 3, 3), (NAME + "/mnogo", 40, 40),
-                  *[(key, 99, 99) for key in (NAME, NAME + "/en", NAME + "/index.php", NAME + "/z/*", ours)],
-                  (NAME + "/?p=5", 9, 9))
-    assert rv.found_pages(db, full, MONDAY) == [NAME + "/mnogo", NAME + "/?p=5", NAME + "/hvataet"]
+    put_closed(db, full, (NAME + "/malo", 2), (NAME + "/hvataet", 3), (NAME + "/mnogo", 40), (NAME + "/?p=5", 9),
+               *[(key, 99) for key in (NAME, NAME + "/en", NAME + "/index.php", NAME + "/z/*", ours)])
+    assert rv.found_pages(db, full, TODAY) == [NAME + "/mnogo", NAME + "/?p=5", NAME + "/hvataet"]
     db.execute(Article.__table__.update().values(withdrawn_at=NOW))  # снятая статья «страницей до нас» не была
     db.commit()
-    assert ours not in rv.found_pages(db, full, MONDAY)
+    assert ours not in rv.found_pages(db, full, TODAY)
 
 
-def test_found_window_ends_before_days_the_collector_still_rewrites():
-    """Сборщик каждый день переписывает последние дни. Войди такой день в окно, список менялся бы среди недели, а новая
-    в нем страница выдавала бы, что ее сумма только что дошла до порога."""
-    rewritten = [site_page_days.chunks([], metrika_collect.period(NOW + (MONDAY - TODAY) + i * DAY)[1].date())[0][0]
-                 for i in range(7)]
-    assert min(rewritten) == FOUND_LAST + DAY
-
-
-def test_found_pages_change_once_a_week(db, full):  # noqa: F811
-    outside = [(NAME + "/rano", 9, 9, FOUND_FIRST - DAY), (NAME + "/pozdno", 9, 9, FOUND_LAST + DAY)]
-    put_page_days(db, full, (NAME + "/kray", 2, 2, FOUND_FIRST), (NAME + "/kray", 1, 1, FOUND_LAST), *outside,
-                  first=FOUND_FIRST - 7 * DAY, last=FOUND_LAST + 7 * DAY)
-    assert rv.found_pages(db, full, MONDAY) == [NAME + "/kray"]
-    assert rv.found_pages(db, full, MONDAY + 7 * DAY) == [NAME + "/pozdno"]
-    db.execute(SitePageDay.__table__.delete().where(SitePageDay.day == FOUND_LAST - DAY))
-    db.commit()
-    assert rv.found_pages(db, full, MONDAY) == []  # дня нет: неполную сумму за вывод не выдаем
-
-
-def test_found_pages_belong_to_the_connected_counter_of_the_client(db, full):  # noqa: F811
+def test_conclusions_need_the_window_and_the_connected_counter_of_the_client(db, full):  # noqa: F811
     other = make_client(db, n=2, counter=COUNTER)
     published(db, other, "a", FIRST90 - DAY, url="https://%s/a" % NAME)  # чужая статья нашу страницу не закрывает
-    put_page_days(db, full, (NAME + "/a", 9, 9))
-    assert (rv.found_pages(db, full, MONDAY), rv.found_pages(db, other, MONDAY)) == ([NAME + "/a"], [])
+    assert rv.found_pages(db, full, TODAY) == []
+    put_closed(db, full, (NAME + "/a", 9))
+    assert (rv.found_pages(db, full, TODAY), rv.found_pages(db, other, TODAY)) == ([NAME + "/a"], [])
+    assert rv.works(db, full, TODAY)["status"] == "early" and rv.works(db, other, TODAY)["status"] == "no_data"
+    last = CLOSED[1] + timedelta(days=site_pages.CLOSED_AGE)  # новое окно не читается: месяц ждем, дальше не судим
+    assert rv.found_pages(db, full, last) and rv.found_pages(db, full, last + DAY) == []
     site = db.scalar(select(Site).where(Site.client_id == full))
     site.metrika_counter_id = COUNTER + 1
     db.commit()
-    assert rv.found_pages(db, full, MONDAY) == []
+    assert rv.found_pages(db, full, TODAY) == [] and rv.works(db, full, TODAY)["status"] == "no_data"
     site.metrika_counter_id = COUNTER
     conns.get(db, full).status = "revoked"
     db.commit()
-    assert rv.found_pages(db, full, MONDAY) == []
+    assert rv.found_pages(db, full, TODAY) == [] and rv.works(db, full, TODAY)["status"] == "no_data"
 
 
 # ---- какие статьи работают у этого клиента (Issue #2070) ------------------------------------------------------------
 
-WORKS_LAST = date(2026, 11, 21)  # за десять дней до 1 декабря
-WORKS_FIRST = WORKS_LAST - 89 * DAY
+ONE = "site1.example.ru"
+PRICED = ["Цены на окна"] * 10 + ["Окна"] * 10
+NOTHING = {"more": [], "less": []}
 
 
-def put_articles(db, cid, titles, visits, day=WORKS_FIRST - DAY, host="site1.example.ru", tag="s"):  # noqa: F811
-    """Статьи с заголовками titles и их визиты из поиска за один день окна."""
+def put_articles(db, cid, titles, visits, day=WORKS_FIRST, host=ONE, tag="s"):  # noqa: F811
+    """Статьи с заголовками titles; ответ: строки окна с их визитами из поиска."""
     pids = [published(db, cid, "%s-%d" % (tag, i), day, url="https://%s/%s-%d/" % (host, tag, i))
             for i in range(len(titles))]
     for pid, title in zip(pids, titles, strict=True):
         db.execute(Article.__table__.update().values(title=title).where(
             Article.id == db.get(Publication, pid).article_id))
     db.commit()
-    return dict(zip(pids, visits, strict=True))
-
-
-def put_window(db, cid, visits, skip=()):  # noqa: F811
-    put_days(db, cid, "metrika", WORKS_FIRST, WORKS_LAST, (500, None), skip=skip)
-    db.add_all(ArticleDayPage(client_id=cid, source="metrika", day=WORKS_LAST, publication_id=pid, visits=n)
-               for pid, n in visits.items() if n)
-    db.commit()
-
-
-PRICED = ["Цены на окна %d-й год" % i for i in range(10)] + ["Окна"] * 10
+    return [("%s/%s-%d" % (host, tag, i), n) for i, n in enumerate(visits) if n]
 
 
 def test_works_names_the_kind_of_articles_people_find(db, full):  # noqa: F811
-    got = put_articles(db, full, PRICED, [3] * 10 + [0] * 10)
-    put_window(db, full, got)
-    said = {"status": "ok", "articles": 20, "need": 20, "more": ["price", "number"], "less": []}
-    assert rv.works(db, full, MONDAY) == said
-    assert rv.works(db, full, date(2026, 12, 7)) == said  # весь месяц вывод один
-    assert rv.works(db, full, date(2027, 1, 4))["status"] == "no_data"  # в январе окно другое, его дней еще нет
+    put_closed(db, full, *put_articles(db, full, PRICED, [10] * 10 + [0] * 10))
+    assert rv.works(db, full, TODAY) == {"status": "ok", "articles": 20, "need": 20, "more": ["price"], "less": []}
 
 
 def test_works_of_two_clients_do_not_mix(db, full):  # noqa: F811
     """Тот же счетчик и сайт у соседа, а работает у него обратное."""
     other = make_client(db, n=2, counter=COUNTER)
-    put_window(db, full, put_articles(db, full, PRICED, [3] * 10 + [0] * 10))
-    put_window(db, other, put_articles(db, other, PRICED, [0] * 10 + [3] * 10))
-    assert (rv.works(db, full, MONDAY)["more"], rv.works(db, full, MONDAY)["less"]) == (["price", "number"], [])
-    assert (rv.works(db, other, MONDAY)["more"], rv.works(db, other, MONDAY)["less"]) == ([], ["price", "number"])
+    put_closed(db, full, *put_articles(db, full, PRICED, [30] * 10 + [0] * 10))
+    put_closed(db, other, *put_articles(db, other, PRICED, [0] * 10 + [30] * 10))
+    assert [rv.works(db, full, TODAY)[w] for w in ("more", "less")] == [["price"], []]
+    assert [rv.works(db, other, TODAY)[w] for w in ("more", "less")] == [[], ["price"]]
+
+
+def test_works_has_one_threshold_for_every_article(db, full):  # noqa: F811
+    """Статью с 9 людьми из поиска Метрика не называет, если больше никто не пришел, и называет, если пришли с
+    рекламы. Успехом девять человек не считаются ни там, ни там."""
+    put_closed(db, full, (ONE, 500), *put_articles(db, full, PRICED, [9] * 10 + [0] * 10))
+    assert rv.works(db, full, TODAY) == {"status": "quiet", "articles": 20, "need": 20} | NOTHING
 
 
 def test_works_reads_topic_and_industry_of_the_article(db, full):  # noqa: F811
-    got = put_articles(db, full, ["Окна"] * 20, [3] * 10 + [0] * 10)
+    rows = put_articles(db, full, ["Окна"] * 20, [30] * 10 + [0] * 10)
     topic_set(db, full, *[dict(topic("s %d" % i, intent="сравнение" if i < 10 else "обучение"),
                                asset="Свой расчет: x" if i < 10 else "Общая тема: x") for i in range(20)])
-    winners = [db.get(Publication, pid).article_id for pid, n in got.items() if n]
+    winners = select(Publication.article_id).where(Publication.url.in_(["https://%s/" % key for key, _n in rows]))
     db.execute(Article.__table__.update().values(segment="Клиники").where(Article.id.in_(winners)))
     db.commit()
-    put_window(db, full, got)
-    assert rv.works(db, full, MONDAY) == {"status": "ok", "articles": 20, "need": 20,
-                                          "more": ["compare", "calc", "industry"], "less": ["learn", "general"]}
+    put_closed(db, full, *rows)
+    assert rv.works(db, full, TODAY) == {"status": "ok", "articles": 20, "need": 20,
+                                         "more": ["compare", "calc", "industry"], "less": ["learn", "general"]}
 
 
-@pytest.mark.parametrize("spoil", ["young", "withdrawn", "unseen_host", "same_address"])
-def test_works_judges_only_articles_that_could_be_found(db, full, spoil):  # noqa: F811
+def test_works_compares_articles_of_one_month(db, full):  # noqa: F811
+    """Статьи с ценой вышли в другом месяце и успели больше: внутри месяцев сравнивать не с чем."""
+    early = put_articles(db, full, PRICED[:10], [30] * 10, day=WORKS_FIRST - 40 * DAY, tag="e")
+    put_closed(db, full, *early, *put_articles(db, full, PRICED[10:], [0] * 10))
+    assert rv.works(db, full, TODAY) == {"status": "quiet", "articles": 20, "need": 20} | NOTHING
+
+
+@pytest.mark.parametrize("spoil, status, articles", [
+    ("young", "early", 19), ("withdrawn", "early", 19), ("same_address", "early", 19), ("hidden_address", "early", 19),
+    ("only_parameter", "early", 19), ("unseen_host", "quiet", 20)])
+def test_works_judges_only_articles_that_could_be_found(db, full, spoil, status, articles):  # noqa: F811
     """Последнюю из двадцати статей судить нельзя: сравнения нет, а не «ее не находят»."""
-    got = put_articles(db, full, PRICED[:-1], [3] * 10 + [0] * 9)
+    rows = put_articles(db, full, PRICED[:-1], [30] * 10 + [0] * 9)
     if spoil == "young":
-        put_articles(db, full, ["Окна"], [0], day=WORKS_FIRST, tag="new")
-    elif spoil == "withdrawn":
-        (pid,) = put_articles(db, full, ["Окна"], [0], tag="gone")
-        db.get(Article, db.get(Publication, pid).article_id).withdrawn_at = NOW
+        put_articles(db, full, ["Окна"], [0], day=WORKS_FIRST + DAY, tag="new")
     elif spoil == "unseen_host":
-        put_articles(db, full, ["Окна"], [0], host="blog.site1.example.ru", tag="far")
+        put_articles(db, full, ["Окна"], [0], host="blog." + ONE, tag="far")
     else:
-        pid = next(iter(put_articles(db, full, ["Окна"], [0], day=WORKS_FIRST - 9 * DAY, tag="old")))
-        db.get(Publication, pid).url = "https://site1.example.ru/s-15/"  # адрес заняла более поздняя статья
+        day = WORKS_FIRST - 9 * DAY if spoil == "same_address" else WORKS_FIRST
+        put_articles(db, full, ["Окна"], [0], day=day, tag="x")
+        pub = db.scalar(select(Publication).where(Publication.url == "https://%s/x-0/" % ONE))
+        if spoil == "withdrawn":
+            db.get(Article, pub.article_id).withdrawn_at = NOW
+        else:  # адрес заняла более поздняя статья; Метрика хранит только «/z/*»; адрес отличается одним параметром
+            pub.url = {"same_address": "https://%s/s-15/", "hidden_address": "https://%s/z/12345678",
+                       "only_parameter": "https://%s/?p=5"}[spoil] % ONE
     db.commit()
-    put_window(db, full, got)
-    assert rv.works(db, full, MONDAY) == {"status": "early", "articles": 19, "need": 20, "more": [], "less": []}
+    put_closed(db, full, *rows)
+    assert rv.works(db, full, TODAY) == {"status": status, "articles": articles, "need": 20} | NOTHING
 
 
-def test_works_waits_for_every_day_and_for_the_counter(db, full):  # noqa: F811
-    got = put_articles(db, full, PRICED, [3] * 10 + [0] * 10)
-    put_window(db, full, got, skip=(WORKS_FIRST + 5 * DAY,))
-    empty = {"status": "no_data", "articles": 0, "need": 20, "more": [], "less": []}
-    assert rv.works(db, full, MONDAY) == empty
-    db.execute(ArticleDay.__table__.delete())
-    put_window(db, full, got)
-    assert rv.works(db, full, MONDAY)["status"] == "ok"
-    conns.get(db, full).status = "revoked"
+def test_works_tells_why_there_is_no_conclusion(db, full):  # noqa: F811
+    assert rv.works(db, full, TODAY) == {"status": "no_data", "articles": 0, "need": 20} | NOTHING
+    rows = put_articles(db, full, PRICED, [30, 0] * 10)
+    put_closed(db, full)
+    assert rv.works(db, full, TODAY)["status"] == "quiet"  # статей хватает, людей на них нет
+    put_closed(db, full, *rows)
+    assert rv.works(db, full, TODAY) == {"status": "ok", "articles": 20, "need": 20} | NOTHING  # сравнили, разницы нет
+    db.execute(Article.__table__.update().values(title="Окна"))
     db.commit()
-    assert rv.works(db, full, MONDAY) == empty
+    assert rv.works(db, full, TODAY)["status"] == "quiet"  # статьи одного вида: сравнивать не с чем
+
+
+def test_works_does_not_lose_old_articles_of_a_large_blog(db, full, monkeypatch):  # noqa: F811
+    """Новая статья не вытесняет старую: предел сбора Search Console к сравнению не относится."""
+    monkeypatch.setattr(article_results.site_pages, "__defaults__", (5,))
+    put_closed(db, full, *put_articles(db, full, PRICED, [30] * 10 + [0] * 10))
+    assert len(article_results.site_pages(db, full)) == 5
+    assert (rv.works(db, full, TODAY)["articles"], rv.works(db, full, TODAY)["more"]) == (20, ["price"])

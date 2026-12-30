@@ -28,8 +28,8 @@ import zipfile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import brief as brief_mod
 from echo_api import article_traits, client_slug, labels, page_trials, pii, service_hold, service_package, work_access
+from echo_api import brief as brief_mod
 from echo_api import site_pages as metrika_pages
 from echo_api import strategy as st
 from echo_api import strategy_service as svc

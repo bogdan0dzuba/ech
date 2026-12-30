@@ -190,7 +190,7 @@ def test_start_period_failure_does_not_stop_days(db, gw, world, monkeypatch):
 
     monkeypatch.setattr(sp, "fetch", fetch)
     collect(gw, world, cid)
-    assert order == [28, 28, 90, 90, 101] and count(db) == spd.BACKFILL_DAYS
+    assert order == [28, 28, 90, 90, 90, 101] and count(db) == spd.BACKFILL_DAYS
     # и наоборот: отказ дней не отменяет «с начала работы»
     monkeypatch.setattr(sp, "fetch", real)
 
@@ -483,19 +483,19 @@ def test_numbers_summary_compares_days_with_the_snapshot(db, gw, world):
         return line.split(": ")[1]
 
     cid = setup_client(db, world)
-    assert flags() == "pagedays=- pagedaysum=-"
+    assert flags() == "pagedays=- pagedaysum=- pagefound=-"
     assert collect(gw, world, cid) == "ok"
-    assert flags() == "pagedays=%d pagedaysum=ok" % spd.BACKFILL_DAYS
+    assert flags() == "pagedays=%d pagedaysum=ok pagefound=1-9" % spd.BACKFILL_DAYS
     day = db.scalar(select(SitePageDay).where(SitePageDay.day == last_day()))
     day.data = {**day.data, "total": [15, 0, 0]}
     db.commit()
-    assert flags().endswith("pagedaysum=near")  # 474 против 476
+    assert "pagedaysum=near" in flags()  # 474 против 476
     day.data = {**day.data, "total": [1, 0, 0]}
     db.commit()
-    assert flags().endswith("pagedaysum=differ")
+    assert "pagedaysum=differ" in flags()
     db.execute(delete(SitePageDay).where(SitePageDay.day == last_day() - timedelta(days=5)))
     db.commit()
-    assert flags() == "pagedays=5 pagedaysum=nocmp"
+    assert flags() == "pagedays=5 pagedaysum=nocmp pagefound=1-9"
 
 
 def test_days_before_the_counter_are_collected_as_empty(db, gw, world, monkeypatch):

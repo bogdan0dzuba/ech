@@ -14,13 +14,13 @@ import pathlib
 import subprocess
 import sys
 import zipfile
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 
 import pytest
 from helpers import ORIGIN, stable_text
 from sqlalchemy import select, text
 from sqlalchemy.orm.attributes import flag_modified
-from test_article_review import put_page_days
+from test_article_review import put_closed
 from test_strategy_generation_input import gen_state, load_script, ready
 
 from echo_api import brief as brief_mod
@@ -327,14 +327,12 @@ def test_pages_people_find_are_named_without_numbers(full, db, monkeypatch):
     db.commit()
     plain = item_of(run(db))["files"]["site-pages.tsv"]
     assert "смирнова" not in plain and gen.FOUND_MARK not in plain
-    monday = datetime(2026, 12, 28, 9, tzinfo=UTC)
-    put_page_days(db, cid, ("shop.ru/b", 7, 5), ("shop.ru/ya", 70, 50), ("shop.ru/врачи/анна-смирнова", 90, 90),
-                  ("shop.ru/net-v-spiske", 80, 80))
+    put_closed(db, cid, ("shop.ru/b", 5), ("shop.ru/ya", 50), ("shop.ru/врачи/анна-смирнова", 90),
+               ("shop.ru/net-v-spiske", 80))
     marks = "".join(gen.FOUND_MARK + u + "\n" for u in ("https://shop.ru/b/", "https://shop.ru/ya"))
-    for day in range(7):
-        monkeypatch.setattr(ci, "now", lambda d=day: monday + timedelta(days=d))
-        assert item_of(run(db))["files"]["site-pages.tsv"] == marks + plain
-    monkeypatch.setattr(ci, "now", lambda: monday + timedelta(days=7))  # дни следующей недели еще не собраны
+    monkeypatch.setattr(ci, "now", lambda: datetime(2026, 12, 28, 9, tzinfo=UTC))
+    assert item_of(run(db))["files"]["site-pages.tsv"] == marks + plain
+    monkeypatch.setattr(ci, "now", lambda: datetime(2027, 3, 28, 9, tzinfo=UTC))  # окно давно не обновлялось
     assert item_of(run(db))["files"]["site-pages.tsv"] == plain
 
 
@@ -343,15 +341,15 @@ def test_kinds_of_articles_people_find_reach_the_author(full, db, monkeypatch):
     plain = item_of(run(db))["files"]["site-pages.tsv"]
     asked = []
 
-    def works(_db, client_id, monday):
-        asked.append((client_id, monday))
+    def works(_db, client_id, today):
+        asked.append((client_id, today))
         return {"status": "ok", "articles": 64, "need": 20, "more": ["price"], "less": ["learn", "general"]}
 
     monkeypatch.setattr(ci.article_review, "works", works)
     monkeypatch.setattr(ci, "now", lambda: datetime(2026, 12, 30, 9, tzinfo=UTC))
     line = "# article_traits=чаще: цена в заголовке; реже: намерение обучение, источник Общая тема\n"
     assert item_of(run(db))["files"]["site-pages.tsv"] == line + plain
-    assert asked == [(full[1], date(2026, 12, 28))]
+    assert asked == [(full[1], date(2026, 12, 30))]
     db.add(PageWatch(client_id=full[1], auto_state="held"))
     db.commit()
     assert item_of(run(db))["files"]["site-pages.tsv"] == gen.HOLD_MARK + "\n" + line + plain

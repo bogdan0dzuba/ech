@@ -2383,8 +2383,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         yandex_windows: yandexWindows(day, today, early),
       });
     }
-    const works = { status: "ok" as const, articles: 64, need: 20, more: ["статьи с ценами"], less: ["статьи на общие темы"] };
-    return { google: "ok", yandex: "ok", min_age_days: 14, works, items };
+    return { google: "ok", yandex: "ok", min_age_days: 14, items };
   };
 
   const clientPages = demoPageEditApi(() => true, true);
@@ -4549,6 +4548,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(150);
       return buildPublishedResults();
+    },
+    async getArticleWorks() {
+      need();
+      await delay(120);
+      if (state.scenario === "fresh" || state.scenario === "empty") return { status: "no_data", articles: 0, need: 20, more: [], less: [] };
+      return { status: "ok", articles: 64, need: 20, more: ["статьи с ценами"], less: ["статьи на общие темы"] };
     },
     async getArticleCard(id: string): Promise<ArticleCard> {
       need();

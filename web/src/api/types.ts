@@ -960,9 +960,10 @@ export interface ArticleVisits {
   items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
 }
 
-/** Виды статей словами для клиента: «статьи с ценами». early: статей, которые были в поиске три месяца, меньше need. */
+/** GET /api/published/works (Issue #2070): какие статьи клиента люди чаще находят в поиске, виды словами: «статьи с ценами». early:
+    статей, которые были в поиске три месяца, меньше need; quiet: статей хватает, а людей на них мало или статьи одного вида. */
 export interface ArticleWorks {
-  status: "ok" | "early" | "no_data";
+  status: "ok" | "early" | "quiet" | "no_data";
   articles: number;
   need: number;
   more: string[];
@@ -1006,8 +1007,6 @@ export interface YandexWindow extends Omit<ResultWindow, "status"> {
   status: "ok" | "no_rows" | "gap" | "pending" | "too_early" | "unavailable";
 }
 export interface PublishedResults {
-  /** Какие статьи клиента люди чаще находят в поиске (Issue #2070). Нет поля: старый ответ. */
-  works?: ArticleWorks;
   google: "ok" | "not_connected" | "action_required" | "no_permission" | "no_site";
   /** Можно ли показывать отрезки Яндекса: ok или причина (not_collected, threshold_unset, not_connected, action_required, no_site). Нет поля: старый ответ. */
   yandex?: string;
@@ -5394,6 +5393,7 @@ export interface Api {
   listPublished(): Promise<PublishedList>;
   /** Результаты по вышедшим статьям: индексация, показы и клики до и после выхода (Issue #453). */
   listPublishedResults(): Promise<PublishedResults>;
+  getArticleWorks(): Promise<ArticleWorks>;
   getPostResults(): Promise<PostResults>;
   /** GET /api/articles/{id}/card: карточка статьи по запросу (показы, переходы, цели, история, рекомендации). 404 not_found: чужая и несуществующая одинаково. */
   getArticleCard(id: string): Promise<ArticleCard>;

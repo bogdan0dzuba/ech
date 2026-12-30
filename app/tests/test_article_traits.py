@@ -4,6 +4,7 @@ import re
 from itertools import combinations, product
 
 import pytest
+
 from echo_api import article_traits as at
 from echo_api import page_trials
 from echo_api import strategy as st
@@ -21,6 +22,19 @@ NONE = {"more": [], "less": []}
     ("Какой котел выбрать для дома", ["question"]),
     ("Окна дуют. Что делать?", ["question"]),
     ("7 ошибок при выборе подрядчика", ["number"]),
+    ("Топ-10 подрядчиков", ["number"]),
+    ("Окна за 3-5 дней", ["number"]),
+    ("Кредит до 2,5 млн", ["number"]),
+    ("Лестница за 2000 руб.", ["price", "number"]),  # четыре цифры с рублями это не год
+    ("Рубленые бани на Рублево-Успенском шоссе", []),
+    ("Внедрение 1С, B2B-продажи и 44-ФЗ", []),  # цифра внутри названия ничего не считает
+    ("ЕГЭ-2027 по математике", []),
+    ("Во сколько обойдется замена проводки", ["price", "question"]),
+    ("Сколько стояков в доме", ["question"]),
+    ("В чем разница между ламинатом и паркетом", ["question"]),
+    ("С чего начать ремонт", ["question"]),
+    ("А нужна ли гидроизоляция", ["question"]),
+    ("Как-то раз в старом доме", []),
     ("Оценка бизнеса перед продажей", []),
     ("Ценности бренда и рубашки с логотипом", []),
     ("Комплекс работ, какие бывают котлы", []),
@@ -44,24 +58,27 @@ def test_topic_traits_and_what_is_not_known():
 
 
 def test_exact_is_the_fisher_test_for_any_group_sizes():
-    chance, better = at.exact([(24, 12, 10, 1)])
+    chance, better, least = at.exact([(24, 12, 10, 1)])
     assert chance == pytest.approx(0.0027594561852200836) and better is False
+    assert least == pytest.approx(66 / 1961256)  # ни одной удачной с признаком или все десять: C(12, 10) из C(24, 10)
     for a, b in ((9, 2), (5, 5), (0, 10), (3, 7)):
         assert at.exact([(20, a + b, 10, a)])[0] == pytest.approx(page_trials.fisher(a, b, 10))
 
 
 def test_months_are_added_up_and_not_mixed():
-    """Расклад по двум месяцам сверяем с полным перебором: в каждом месяце признак достается любым статьям этого же месяца."""
-    months = [([1, 1, 0, 0, 0], 2, 2), ([1, 1, 1, 1, 0, 0], 3, 3)]  # удачи статей, сколько с признаком, сколько из них удачных
+    """Расклад по двум месяцам сверяем с полным перебором: в каждом месяце признак достается любым статьям этого же
+    месяца."""
+    # удачи статей, сколько с признаком, сколько из них удачных
+    months = [([1, 1, 0, 0, 0], 2, 2), ([1, 1, 1, 1, 0, 0], 3, 3)]
     sums = [sum(sum(good[i] for i in picked) for (good, _m, _b), picked in zip(months, choice, strict=True))
             for choice in product(*(combinations(range(len(good)), marked) for good, marked, _both in months))]
     share = {k: sums.count(k) / len(sums) for k in set(sums)}
     expected = sum(p for p in share.values() if p <= share[5] + 1e-12)
     assert at.exact([(len(good), sum(good), marked, both) for good, marked, both in months]) == (
-        pytest.approx(expected), True)
+        pytest.approx(expected), True, pytest.approx(min(share.values())))
     # сильный месяц, где все статьи с ценой, не делает цену лучше: внутри месяцев сравнивать не с чем
     rows = [((2026, 1), 50, at.of("Цены"))] * 30 + [((2026, 2), 0, at.of("Окна"))] * 30
-    assert at.compare(rows) == NONE
+    assert at.compare(rows) is None
 
 
 def article(month: int, visits: int, title: str = "Окна", **topic) -> tuple:
@@ -71,9 +88,28 @@ def article(month: int, visits: int, title: str = "Окна", **topic) -> tuple:
 def test_more_and_less_need_enough_articles_on_both_sides():
     good, bad = [article(1, 4, "Цены на окна")] * 10, [article(1, 0)] * 10
     assert at.compare(good + bad) == {"more": ["price"], "less": []}
-    assert at.compare(good[1:] + bad) == at.compare(good + bad[1:]) == NONE  # девяти мало, хотя разница полная
+    assert at.compare(good[1:] + bad) == at.compare(good + bad[1:]) is None  # девяти мало, хотя разница полная
     worse = [article(1, 0, "Какие окна выбрать")] * 10 + [article(1, 4)] * 10
     assert at.compare(worse) == {"more": [], "less": ["question"]}
+
+
+def test_nothing_is_compared_when_no_answer_could_tell():
+    """Людей из поиска видели две статьи: даже обе с ценой ничего не доказали бы. «Разницы нет» тут было бы
+    неправдой."""
+    few = [article(1, 4, "Цены на окна")] * 2 + [article(1, 0, "Цены на окна")] * 20 + [article(1, 0)] * 20
+    assert at.compare(few) is None
+    assert at.compare([article(1, 4, t) for t in ("Цены на окна", "Окна")] * 20) is None  # удачны все
+    even = [article(1, n, t) for t in ("Цены на окна", "Окна") for n in (0, 4)] * 10
+    assert at.compare(even) == NONE  # сравнили, разницы нет
+    assert at.compare([]) is None
+
+
+def test_group_of_nine_is_not_a_group_in_any_month():
+    """Девять статей без признака, а не с ним: тоже мало. Месяц, где темы ни у одной статьи не нашли, не мешает."""
+    rows = [article(1, 4, "Цены на окна")] * 10 + [article(1, 0)] * 9
+    assert at.compare(rows) is None
+    told = [article(1, 4, intent="сравнение")] * 10 + [article(1, 0, intent="обучение")] * 10
+    assert at.compare(told + [article(2, 0)] * 5) == {"more": ["compare"], "less": ["learn"]}
 
 
 def test_strong_site_is_compared_with_its_own_middle():
@@ -87,9 +123,9 @@ def test_article_without_a_topic_is_left_out_of_topic_traits_only():
     assert at.compare(rows) == {"more": ["compare"], "less": ["learn"]}
 
 
-def year(r: random.Random, times: float) -> list:
-    """Выводы за год, раз в месяц: статья в день, люди из поиска есть у трети, у статей с ценами в times раз чаще. Судим, как
-    article_review.works: статьи старше 90 дней, не больше 200 новых."""
+def year(r: random.Random, times: float, found: float = .25) -> list:
+    """Выводы за год, раз в месяц: статья в день, 10 и больше человек из поиска пришли на долю found, на статьи с
+    ценами в times раз чаще. Судим, как article_review.works: все статьи, вышедшие до начала окна."""
     rows = []
     for day in range(480):
         price = r.random() < .3
@@ -97,13 +133,13 @@ def year(r: random.Random, times: float) -> list:
             "?" if r.random() < .4 else "")
         source = r.choice(("Данные компании", "Свой расчет", "Разбор случая", "Общая тема"))
         traits = at.of(title, r.choice(tuple(at.INTENTS)), source + ": что-то", "Клиники" if r.random() < .15 else "")
-        rows.append((day // 30, r.randint(1, 9) if r.random() < .33 * (times if price else 1) else 0, traits))
-    return [at.compare(rows[max(0, day - 290):day - 90]) for day in range(120, 480, 30)]
+        rows.append((day // 30, r.randint(10, 90) if r.random() < found * (times if price else 1) else 0, traits))
+    return [at.compare(rows[:day - 90]) or NONE for day in range(120, 480, 30)]
 
 
 def test_equal_articles_rarely_give_a_conclusion_and_twice_better_are_seen():
-    """«Готово, когда» задачи: у одинаковых статей ложный вывод за весь год не чаще чем у одного клиента из десяти, а статьи,
-    которые находят вдвое чаще, за год видны почти всегда."""
+    """«Готово, когда» задачи: у одинаковых статей ложный вывод за весь год не чаще чем у одного клиента из десяти, а
+    статьи, которые находят вдвое чаще, за год видны почти всегда."""
     r = random.Random(2070)
     wrong = sum(any(got != NONE for got in year(r, 1)) for _ in range(100))
     assert wrong <= 10
@@ -119,9 +155,10 @@ def test_line_for_the_author_has_words_only():
                     "источник Общая тема\n")
     assert at.read("# new_articles=index_share_hold\n" + line + "https://k.example/\tГлавная\tГлавная\n") == works
     assert at.mark(NONE) == "" and at.read("https://k.example/\t# article_traits=чаще: цена в заголовке\t\n") == NONE
-    everything = at.mark({"more": list(at.TRAITS), "less": list(at.TRAITS)})
-    assert not re.search(r"\d", everything) and at.read(everything) == {"more": list(at.TRAITS), "less": list(at.TRAITS)}
-    assert at.read(line.replace("цена в заголовке", "новый признак")) == works | {"more": ["case"]}  # сервер новее правил
+    whole = {"more": list(at.TRAITS), "less": list(at.TRAITS)}
+    assert not re.search(r"\d", at.mark(whole)) and at.read(at.mark(whole)) == whole
+    newer = line.replace("цена в заголовке", "новый признак")  # сервер новее правил автора
+    assert at.read(newer) == works | {"more": ["case"]}
     assert at.told(works | {"status": "ok"}) == {
         "status": "ok", "more": ["статьи с ценами", "разборы случаев из вашей работы"],
         "less": ["статьи, которые учат", "статьи на общие темы"]}

@@ -29,7 +29,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
     getPageEdit: vi.fn(async () => demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [] })),
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
     listPublished: vi.fn(async () => ({ items: [] })),
-    listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
+    getArticleWorks: vi.fn(async () => ({ status: "no_data", articles: 0, need: 20, more: [], less: [] })), listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
     getPostResults: vi.fn(async () => ({ channels: [], age_days: 7, min_posts: 4, next: "2027-01-04" })),
     ...opts.api,
   };
@@ -991,7 +991,7 @@ describe("Аналитика в режиме поддержки", () => {
     const pages = vi.fn(async (p: MetricPeriod) => demoSitePages(st(), p));
     const state = st();
     const traffic = vi.fn(async (d, o) => demoTrafficSources(state, d, o));
-    const api = { me: vi.fn().mockResolvedValue({ ...who, google_available: true }), getTrafficSources: traffic, listPublishedResults: vi.fn(), getPostResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages, getPageEdit: vi.fn(async () => demoPageEdit()) };
+    const api = { me: vi.fn().mockResolvedValue({ ...who, google_available: true }), getTrafficSources: traffic, getArticleWorks: vi.fn(), listPublishedResults: vi.fn(), getPostResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages, getPageEdit: vi.fn(async () => demoPageEdit()) };
     for (const tab of ["sources", "pages"]) {
       const { unmount } = render(
         <MemoryRouter initialEntries={[`/analytics?tab=${tab}`]}>
@@ -1210,7 +1210,7 @@ describe("Аналитика отключенного сайта (№1206, за�
       getPageEdit: vi.fn(async () => demoPageEdit({ available: true, enabled: false, edits: [] })),
       getSiteHealth: vi.fn(async () => ({ generated_at: NOW, site: "https://v.example", sources: [{ key: "indexing", title: "Индексация", origin: "Яндекс Вебмастер", ...closed, observed_at: null, period: null, note: null, items: [] }] })),
       listPublished: vi.fn(async () => ({ site_host: "v.example", items: [{ article_id: "a1", title: "Расчет", channel: "site", manual: false, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a/", host: "v.example", withdrawn: false }] })),
-      listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
+      getArticleWorks: vi.fn(async () => ({ status: "no_data", articles: 0, need: 20, more: [], less: [] })), listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
       getPostResults: vi.fn(async () => ({ channels: [], age_days: 7, min_posts: 4, next: "2027-01-04" })),
     };
   };
@@ -1280,7 +1280,7 @@ describe("Аналитика отключенного сайта (№1206, за�
     const win = (over: object) => ({ from: "2026-12-10", to: "2026-12-16", impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Google Search Console", ...over });
     const item = { publication_id: "p", article_id: "a1", url: "https://v.example/a/", published_on: "2026-12-10", age_days: 14, too_early: false, indexing: { source: "Яндекс Вебмастер", state: "in_search", checked_at: NOW },
       windows: { after7: win({ status: "ok", impressions: 4321, clicks: 7, position: 5 }), after28: win({ status: "pending", ready_on: "2027-01-07" }) }, yandex_windows: {} };
-    const panel = await seen("pages", { listPublishedResults: vi.fn(async () => ({ google: "ok", yandex: "ok", min_age_days: 7, items: [item] })) });
+    const panel = await seen("pages", { getArticleWorks: vi.fn(async () => ({ status: "no_data", articles: 0, need: 20, more: [], less: [] })), listPublishedResults: vi.fn(async () => ({ google: "ok", yandex: "ok", min_age_days: 7, items: [item] })) });
     const list = panel.querySelector("[aria-label='Вышедшие материалы']")!;
     expect(list.querySelector("[data-label='Показы, переходы, позиция Google']")!.textContent).toBe("нет данных");
     expect(list.textContent).not.toMatch(/ждем до|07\.01\.2027/);

@@ -161,10 +161,17 @@ def read_articles(cdir: Path) -> list:
 
 
 def _page(url: str) -> str:
-    """Адрес для сравнения: без схемы, www, порта, %-кодов, якоря, параметров и косой черты на конце, имя сайта в punycode
-    (почти как site_pages.page_key)."""
-    host, slash, path = re.split(r"[?#]", url.split("://", 1)[-1])[0].partition("/")
-    return ca.ascii_host(host.partition(":")[0]).removeprefix("www.") + (slash + urllib.parse.unquote(path)).rstrip("/")
+    """Адрес для сравнения: без схемы, www, порта, %-кодов, якоря, параметров и косой черты на конце, имя сайта в punycode;
+    номер записи WordPress («/?p=5») остается: это отдельная страница (почти как site_pages.page_key)."""
+    address, _, query = url.split("://", 1)[-1].partition("#")[0].partition("?")
+    host, slash, path = address.partition("/")
+    number = "&".join(sorted(x for x in query.split("&") if re.fullmatch(r"(?:p|page_id)=[0-9]{1,12}", x)))
+    return ca.ascii_host(host.partition(":")[0]).removeprefix("www.") + (slash + urllib.parse.unquote(path)).rstrip("/") + (
+        "?" + number if number else "")
+
+
+def _home(url: str) -> bool:
+    return st.is_home(url) and "?" not in _page(url)
 
 
 def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = False,
@@ -228,7 +235,7 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
                     notes.append((i, "query", "слова раздела «%s»: статью с ymyl «нет» остановит проверка, возьмите "
                                               "другой запрос этой отрасли" % name))
         for url in t.get("pages", ()):
-            if st.is_home(url):
+            if _home(url):
                 notes.append((i, "pages", "главную страницу сервер не учтет: она не про одну услугу"))
             elif _page(url) not in known:
                 notes.append((i, "pages", "страницы %s нет в site-pages.tsv: ее визиты, скорее всего, не учтутся" % url))
@@ -260,10 +267,10 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
     return errors, notes, clean
 
 
-def previous_topics(cdir: Path, body_bytes: bytes, today: str | None = None) -> list:
-    """Темы прежнего набора: последний файл topics/<ГГГГ-ММ-ДД>.json входа до сегодняшнего дня (сегодняшний это сам
-    проверяемый набор или его черновик), кроме самого проверяемого."""
-    today = today or dt.datetime.now(dt.UTC).date().isoformat()
+def former_sets(cdir: Path, body_bytes: bytes, today: str | None = None) -> list:
+    """Темы прежних наборов, новые первыми: файлы topics/<ГГГГ-ММ-ДД>.json входа до сегодняшнего дня (сегодняшний это сам
+    проверяемый набор или его черновик), кроме самого проверяемого. Тема без имени группы или запроса не берется."""
+    today, sets = today or dt.datetime.now(dt.UTC).date().isoformat(), []
     for f in sorted((cdir / "topics").glob("*.json"), reverse=True):
         if not SET_RE.fullmatch(f.stem) or f.stem >= today:
             continue
@@ -271,23 +278,30 @@ def previous_topics(cdir: Path, body_bytes: bytes, today: str | None = None) -> 
         if raw == body_bytes:
             continue
         try:
-            return [{**t, "cluster": str(t["cluster"]), "query": str(t["query"])} for t in json.loads(raw)["topics"]]
+            topics = [t for t in json.loads(raw)["topics"]
+                      if isinstance(t["cluster"], str) and isinstance(t["query"], str)]
         except (ValueError, KeyError, TypeError):
             continue
-    return []
+        if topics:
+            sets.append(topics)
+    return sets
 
 
 def leaning(works: dict, topics: list, previous: list) -> list:
-    """Замечания: каких тем по вышедшим статьям клиента (article_traits) должно стать больше или меньше, а не стало. Признаки
+    """Замечания: каких тем по вышедшим статьям клиента (article_traits) должно стать больше или меньше, а не стало. Половины
+    набора хватает, больше признак занимать не обязан; страниц отраслей больше MAX_SEGMENTS набор не вмещает. Признаки
     заголовка смотрим по запросу темы: с него заголовок начинается."""
-    def share(rows: list, key: str) -> float:
-        return sum(bool(at.of(t["query"], t.get("intent"), t.get("asset"), t.get("segment"))[key]) for t in rows) / len(rows)
+    def share(rows: list, key: str) -> float | None:
+        """Доля тем с признаком среди тех, у кого он известен: у давних наборов источника ценности нет."""
+        known = [has for t in rows if (has := at.of(t["query"], t.get("intent"), t.get("asset"), t.get("segment"))[key]) is not None]
+        return sum(known) / len(known) if known else None
 
     notes = []
     for word, keys in works.items():
         for key in keys:
-            new, old = share(topics, key), share(previous, key) if previous else None
-            if new > (old or 0) if word == at.MORE else new == 0 or old is None or new < old:
+            new, old = share(topics, key) or 0.0, share(previous, key)
+            full = new >= 0.5 or key == "industry" and sum("segment" in t for t in topics) >= st.MAX_SEGMENTS
+            if (full or new > (old or 0)) if word == at.MORE else (not new or old is None or new < old):
                 continue
             notes.append((None, "topics", "у этого клиента люди из поиска %s находят статьи, где есть %s, а таких тем в наборе "
                                           "%d%%%s: возьмите их %s или напишите в описании PR, почему нельзя" % (
@@ -297,11 +311,12 @@ def leaning(works: dict, topics: list, previous: list) -> list:
     return notes
 
 
-def returns(body_bytes: bytes, clean: dict, pages: list, previous: list, found: list = ()) -> tuple[list, list]:
-    """(ошибки, замечания): дойдут ли до нового набора выводы о прежних страницах и статьях. previous: имена групп
-    прежнего набора; пару им ищет то же правило, что на сервере (topic_groups). found: страницы из read_found."""
+def returns(body_bytes: bytes, clean: dict, pages: list, former: list, found: list = ()) -> tuple[list, list]:
+    """(ошибки, замечания): дойдут ли до нового набора выводы о прежних страницах и статьях. former: имена групп прежних
+    наборов, новые первыми; говорим о последнем, а пару ищет то же правило, что на сервере (topic_groups), и ему нужны
+    все: стояли рядом когда угодно, значит, группы разные. found: страницы из read_found."""
     errors, notes = [], []
-    if any(not st.is_home(url) for url, _, _ in pages) and not any(
+    if any(not _home(url) for url, _, _ in pages) and not any(
             isinstance(t.get("pages"), list) for t in json.loads(body_bytes)["topics"]):
         errors.append((None, "pages", CODES["no_page_answer"]))
     linked = {_page(url) for t in clean["topics"] for url in t.get("pages", ())}
@@ -311,8 +326,8 @@ def returns(body_bytes: bytes, clean: dict, pages: list, previous: list, found: 
                                      "назовите у тем этой услуги, об остальных (контакты, вакансии) напишите в описании "
                                      "PR, почему не подошли" % ", ".join(loose)))
     names = {st.topic_key(t["cluster"]) for t in clean["topics"]}
-    groups = topic_groups.Groups((t["cluster"] for t in clean["topics"]), [previous])
-    for name in previous:
+    groups = topic_groups.Groups((t["cluster"] for t in clean["topics"]), former)
+    for name in former[0] if former else ():
         if st.topic_key(name) in names or not st.topic_key(name):  # без значимых слов выводов о группе не бывает
             continue
         found = groups.matches(name)
@@ -341,11 +356,11 @@ def main(argv=None) -> int:
     raw, pages = args.set.read_bytes(), read_pages(args.input / "site-pages.tsv")
     errors, notes, clean = check(raw, brief, pages, args.manual, read_articles(args.input), wk.client_rows(args.input)[1])
     if clean is not None and not args.manual:
-        previous, listed = previous_topics(args.input, raw), args.input / "site-pages.tsv"
-        names = list(dict.fromkeys(t["cluster"] for t in previous))
+        former, listed = former_sets(args.input, raw), args.input / "site-pages.tsv"
+        names = [list(dict.fromkeys(t["cluster"] for t in topics)) for topics in former]
         more = returns(raw, clean, pages, names, read_found(listed))
         works = at.read(listed.read_text(encoding="utf-8") if listed.is_file() else "")
-        errors, notes = errors + more[0], notes + more[1] + leaning(works, clean["topics"], previous)
+        errors, notes = errors + more[0], notes + more[1] + leaning(works, clean["topics"], former[0] if former else [])
     if clean is not None:
         keys = wk.client_rows(args.input)[1]
         more = cr.check_topics(args.input, clean["topics"], asked=lambda q: wk.asked(q, keys) is not None)

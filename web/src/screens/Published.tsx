@@ -46,24 +46,28 @@ function NumCell({ c, label, pos, wide }: { c: Cell; label: string; pos?: boolea
   );
 }
 
-/** Какие статьи у клиента работают лучше (Issue #2070). То же слово получают авторы тем и статей, поэтому обещаем сдвиг в плане. */
-function Works({ w }: { w: ArticleWorks }) {
-  if (w.status === "no_data") return null;
+const NO_WORKS: Record<Exclude<ArticleWorks["status"], "no_data">, (w: ArticleWorks) => string> = {
+  early: (w) => `Какие статьи работают у вас лучше, увидим, когда ${plural(w.need, "статья пробудет", "статьи пробудут", "статей пробудут")} в поиске по три месяца.`,
+  quiet: () => "Какие статьи работают у вас лучше, пока не видно: людей из поиска на них мало или статьи похожи между собой.",
+  ok: () => "Заметной разницы между видами ваших статей пока нет.",
+};
+
+/** Какие статьи у клиента работают лучше (Issue #2070). То же слово получают авторы тем и статей. Сайт отключен: статей не
+    пишем, и строка только о том, что видно. Сбой или нет данных: строки нет, списку статей она не мешает. */
+function Works({ off }: { off: boolean }) {
+  const api = useApi();
+  const res = useAsync(() => api.getArticleWorks(), [api]);
+  if (res.status !== "ready" || res.data.status === "no_data") return null;
+  const w = res.data;
   if (w.more.length + w.less.length > 0) {
     return (
       <p data-role="article-works">
-        {w.more.length > 0 && <><b>У вас лучше работают {w.more.join(", ")}:</b> таких тем в плане станет больше. </>}
-        {w.less.length > 0 && <>Слабее работают {w.less.join(", ")}: таких станет меньше.</>}
+        {w.more.length > 0 && <><b>У вас лучше работают {w.more.join(", ")}{off ? "." : ":"}</b>{!off && " будем чаще брать такие темы."} </>}
+        {w.less.length > 0 && <>Слабее работают {w.less.join(", ")}{off ? "." : ": будем брать их реже."}</>}
       </p>
     );
   }
-  return (
-    <p className="small muted" data-role="article-works">
-      {w.status === "early"
-        ? `Какие статьи работают у вас лучше, увидим, когда ${plural(w.need, "статья пробудет", "статьи пробудут", "статей пробудут")} в поиске по три месяца. Пока пишем разные.`
-        : "Заметной разницы между видами ваших статей пока нет: пишем разные."}
-    </p>
-  );
+  return <p className="small muted" data-role="article-works">{NO_WORKS[w.status as keyof typeof NO_WORKS](w)}{!off && " Пока пишем разные."}</p>;
 }
 
 /** Список без шапки: его же показывает вкладка «Страницы и статьи» в Аналитике. */
@@ -207,7 +211,7 @@ export function PublishedList({ tab = "published" }: { tab?: "published" | "anal
           data={{ metric: "clicks" }}
         />
       </KpiRow>
-      {tab === "analytics" && results?.works && <Works w={results.works} />}
+      {tab === "analytics" && <Works off={off} />}
 
       <section className="alist" aria-label="Вышедшие материалы">
         <ListTools>

@@ -1,11 +1,12 @@
-import { waitFor, render, screen, within } from "@testing-library/react";
+import { act, waitFor, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api, PublishedList, PublishedResults, ResultWindow } from "../api/types";
+import type { Api, ArticleWorks, PublishedList, PublishedResults, ResultWindow } from "../api/types";
+import { SessionProvider } from "../auth/session";
 import { card } from "./articles/cardFixture";
-import Published from "./Published";
+import Published, { PublishedList as PublishedItems } from "./Published";
 
 const NONE: PublishedResults = { google: "ok", min_age_days: 14, items: [] };
 
@@ -18,6 +19,54 @@ function show(list: PublishedList | Error, results: PublishedResults | Error = N
     </ApiProvider>,
   );
 }
+
+describe("какие статьи работают лучше (Issue #2070)", () => {
+  const LIST: PublishedList = { site_host: "v.example", items: [
+    { article_id: "a1", title: "Цены на вентиляцию", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/ceny/", host: "v.example", withdrawn: false },
+  ] };
+  const EMPTY: ArticleWorks = { status: "ok", articles: 64, need: 20, more: [], less: [] };
+  const said = async (over: Partial<ArticleWorks> | Error, off = false) => {
+    const getArticleWorks = over instanceof Error ? vi.fn().mockRejectedValue(over) : vi.fn().mockResolvedValue({ ...EMPTY, ...over });
+    const api = {
+      listPublished: vi.fn().mockResolvedValue(LIST), getArticleCard: vi.fn(), getArticleVisits: vi.fn(),
+      listPublishedResults: vi.fn().mockResolvedValue(NONE), getArticleWorks,
+      me: vi.fn().mockResolvedValue({ user: {}, site: {}, client: { site_off: off } }),
+    } as unknown as Api;
+    const { container, unmount } = render(<ApiProvider api={api}><SessionProvider><MemoryRouter><PublishedItems tab="analytics" /></MemoryRouter></SessionProvider></ApiProvider>);
+    await screen.findByText("Цены на вентиляцию");
+    await waitFor(() => { expect(api.me).toHaveBeenCalled(); expect(getArticleWorks).toHaveBeenCalled(); expect(container.querySelector('[aria-busy="true"]')).toBeNull(); });
+    await act(async () => {});
+    const text = container.querySelector('[data-role="article-works"]')?.textContent?.trim() ?? null;
+    unmount();
+    return text;
+  };
+
+  it("вывод одной строкой, без чисел", async () => {
+    expect(await said({ more: ["статьи с ценами"] })).toBe("У вас лучше работают статьи с ценами: будем чаще брать такие темы.");
+    expect(await said({ more: ["статьи с ценами", "статьи с расчетом"], less: ["статьи на общие темы"] })).toBe(
+      "У вас лучше работают статьи с ценами, статьи с расчетом: будем чаще брать такие темы. Слабее работают статьи на общие темы: будем брать их реже.");
+    expect(await said({ less: ["статьи на общие темы"] })).toBe("Слабее работают статьи на общие темы: будем брать их реже.");
+  });
+
+  it("вывода нет: у каждой причины свои слова, а без Метрики и при сбое строки нет вовсе", async () => {
+    expect(await said({ status: "early" })).toBe("Какие статьи работают у вас лучше, начнем сравнивать, когда 20 статей пробудут в поиске по три месяца. Пока пишем разные.");
+    expect(await said({ status: "quiet" })).toBe("Какие статьи работают у вас лучше, пока не видно: людей из поиска на них мало или статьи похожи между собой. Пока пишем разные.");
+    expect(await said({})).toBe("Заметной разницы между видами ваших статей пока нет. Пока пишем разные.");
+    expect(await said({ status: "no_data" })).toBeNull();
+    expect(await said(new Error("500"))).toBeNull();
+  });
+
+  it("сайт отключен: сказано, что видно, а новых тем не обещаем", async () => {
+    expect(await said({ more: ["статьи с ценами"], less: ["статьи на общие темы"] }, true)).toBe("У вас лучше работают статьи с ценами. Слабее работают статьи на общие темы.");
+    expect(await said({}, true)).toBe("Заметной разницы между видами ваших статей пока нет.");
+  });
+
+  it("на вкладке «Вышедшие» вывод не показан и не запрашивается", async () => {
+    show(LIST);  // запроса getArticleWorks в этом api нет: обращение к нему уронило бы экран
+    expect(await screen.findByText("Цены на вентиляцию")).toBeTruthy();
+    expect(document.querySelector('[data-role="article-works"]')).toBeNull();
+  });
+});
 
 describe("вышедшие материалы", () => {
   it("пусто: честное сообщение, без нулей показателей", async () => {

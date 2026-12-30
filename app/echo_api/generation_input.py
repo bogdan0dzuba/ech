@@ -28,8 +28,8 @@ import zipfile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import article_traits, client_slug, labels, page_trials, pii, service_hold, service_package, work_access
 from echo_api import brief as brief_mod
-from echo_api import client_slug, labels, page_trials, pii, service_hold, service_package, work_access
 from echo_api import site_pages as metrika_pages
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
@@ -312,13 +312,14 @@ def hide_personal(pages: list, keep: frozenset[str]) -> list:
 
 
 def site_pages_tsv(pages: list, keep: frozenset[str], hold: bool = False, long_posts: bool = False,
-                   standings: dict | None = None, links_home: bool = False, found: list[str] | None = None) -> str:
+                   standings: dict | None = None, links_home: bool = False, found: list[str] | None = None,
+                   works: dict | None = None) -> str:
     pages = hide_personal(pages, keep)
     if not pages:
         return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
     marks = (HOLD_MARK + "\n" if hold else "") + (LONG_MARK + "\n" if long_posts else "")
     marks += formats_line(standings or {}) + (LINKS_HOME_MARK + "\n" if links_home else "")
-    marks += found_lines(pages, found) if found else ""
+    marks += article_traits.mark(works or {}) + (found_lines(pages, found) if found else "")
     return marks + "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
 
 

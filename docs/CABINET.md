@@ -1000,7 +1000,7 @@ GA4 дополнительный: доступ к нему просится вм
   стирание Google (`connections.erase_google_data`) удаляет части с флагом `google`, остальное остается.
   Срок хранения `site_health.HISTORY_DAYS`;
   CASCADE по клиенту, правило удаления DELETE, при слиянии аккаунтов BLOCK;
-  `echo-ctl numbers` показывает строку `report: week= status= code= reason= built= sent= why=`: `why` называет отставшие источники у недели, которой еще нет, или первую неделю отчета у сайта, который подключили позже (`from:дата`), а у собранной сбой части (`part:имя`) и источник, из-за которого она неполная (`search:incomplete`, `sitemap:error`);
+  `echo-ctl numbers` показывает строку `report: week= status= code= reason= built= sent= why=`: `why` называет отставшие источники у недели, которой еще нет, или первую неделю отчета у сайта, который подключили позже (`from:дата`), а у собранной сбой части (`part:имя`), источник, из-за которого она неполная (`search:incomplete`, `sitemap:error`), или число, которого нет при полных днях (`goals:no_leads`);
   источники Google одним словом `google`.
   Справочник обновлений поиска попадает в релиз копией `content/echo-ai/updates/records` в `echo_api/assets/updates_records` (`deploy.yml`)
 - **weekly_signal (Issue #720, B5.9, решение 786, миграция 0071; план docs/WEEKLY-REPORT.md, раздел 5)**

@@ -147,7 +147,7 @@ def test_declined_post_has_no_mark(sample, db):  # noqa: F811
     assert marks(db, client, aid) == {"site": "waits"} and channel_marks.of(db, client.id, [], set(), now()) == {}
 
 
-def test_dzen_is_named_with_telegram(sample, db, monkeypatch):  # noqa: F811
+def test_dzen_is_named_with_telegram(sample, db):  # noqa: F811
     _, client, aid = sample
     db.execute(update(Client).values(dzen_url="https://dzen.ru/kuhni"))
     db.commit()
@@ -160,10 +160,7 @@ def test_dzen_is_named_with_telegram(sample, db, monkeypatch):  # noqa: F811
     assert [(m["channel"], m["to_dzen"]) for m in got] == [("site", True), ("tg", False)]  # Дзен берет статью лентой
     db.execute(update(Article).values(segment="Стройка"))
     db.commit()
-    assert channel_marks.of(db, client.id, [aid], set(), now())[aid][0]["to_dzen"] is False  # на своем сайте не знаем
-    with monkeypatch.context() as m:  # плагин WordPress отдает все записи нашего пользователя
-        m.setattr(dzen_setup.dzen_feed, "by_plugin", lambda *a: "https://kuhni.ru")
-        assert channel_marks.of(db, client.id, [aid], set(), now())[aid][0]["to_dzen"] is True
+    assert channel_marks.of(db, client.id, [aid], set(), now())[aid][0]["to_dzen"] is False  # это предложение
     db.execute(update(Article).values(segment=""))
     db.execute(update(Publication).where(Publication.channel == "site").values({**OUT, "published_at": now()}))
     db.commit()

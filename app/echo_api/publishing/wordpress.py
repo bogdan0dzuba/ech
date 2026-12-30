@@ -506,6 +506,8 @@ class WordPressAdapter:
             cover = next((i for i in article.images if i.role == media.COVER), None)
             featured = files[cover.name][0] if cover is not None else None
         call = article.call if article.call and (not article.feed or self._hides_call()) else ""
+        if article.offer:
+            html = page_call.off_feed(html)
         html += page_call.for_wordpress(call, article.feed_call)
         body = {"title": article.title, "slug": article.slug, "status": "publish", "content": marker + "\n" + html}
         if featured is not None:

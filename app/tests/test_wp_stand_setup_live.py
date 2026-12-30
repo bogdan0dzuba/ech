@@ -1399,6 +1399,33 @@ def test_dzen_feed_has_only_our_published_posts(plugin):
         php("foreach(%s as $id)wp_delete_post($id,true);update_option('blog_public','0');" % json.dumps(ids))
 
 
+def test_offer_is_on_the_site_but_not_in_dzen(db, plugin):
+    """Issue #2171: страница под отрасль вышла публикатором, на сайте она целиком, в ленте ее нет."""
+    creds = creds_of(allow()[1])
+    cid = make_client(db, slug="offer-" + uuid.uuid4().hex[:8], site=STAND)
+    wpc.connect(db, wpc.Checker(factory), cid, None, STAND, creds.username, creds.app_password, limit=False)
+    slug = "e2e-" + uuid.uuid4().hex[:10]
+    aid = new_article(db, cid, slug=slug)
+    db.get(Article, aid).segment = "Клиники"
+    db.commit()
+    php("update_option('blog_public','1');")
+    try:
+        run_publisher()
+        db.expire_all()
+        row = pub(db, aid)
+        assert row.status == "published", (row.status, row.last_reason)
+        page = httpx.get(row.url, verify=_ctx(), timeout=30, follow_redirects=True).text
+        assert re.search(r"<p>[^<]+", db.get(Article, aid).html)[0] in page
+        assert httpx.get(STAND + "/dzen.xml", verify=_ctx(), timeout=30).status_code == 404  # других записей нет
+        # та же запись без наших комментариев в ленту попала бы: ее держат они
+        php("$p=get_page_by_path('%s',OBJECT,'post');wp_update_post(array('ID'=>$p->ID,'post_content'=>"
+            "str_replace('echo-podpis','x',$p->post_content)));" % slug)
+        assert slug in httpx.get(STAND + "/dzen.xml", verify=_ctx(), timeout=30).text
+    finally:
+        php("update_option('blog_public','0');foreach(get_posts(array('author'=>echo_ai_connect_author()->ID,"
+            "'numberposts'=>-1,'post_status'=>'any')) as $p)wp_delete_post($p->ID,true);")
+
+
 @pytest.mark.parametrize("old_plugin", [False, True])
 def test_signatures_of_the_site_and_dzen_do_not_mix(db, plugin, monkeypatch, old_plugin):
     """Issue #1954: статья вышла публикатором под ролью «Автор»; на странице подпись сайта, в ленте подпись Дзена."""

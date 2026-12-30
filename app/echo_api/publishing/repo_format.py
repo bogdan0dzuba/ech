@@ -36,8 +36,10 @@ NEIGHBORS = ("{slug}.md", "{slug}.mdx", "{slug}/index.md", "{slug}/index.mdx")
 # (echo-ai.tech site/build.mjs, Python-сборщик Лиды): первая часть формата решения 809 (5), записанного там как
 # generator markdown; только тело markdown (сырой HTML такой сборщик может экранировать), без HTML и {{ {% {#.
 GENERATORS = ("astro", "custom")
-# segment: отрасль покупателя у страницы под отрасль, по ней сайт клиента собирает свой раздел «Отрасли»
-OUR_FIELDS = ("title", "description", "date", "updated", "slug", "segment")
+# segment: отрасль покупателя у страницы под отрасль, по ней сайт клиента собирает свой раздел «Отрасли».
+# service: true у страницы услуги. Обе это предложения: лента Дзена на сайте их пропускает
+OFFER_FIELDS = ("segment", "service")  # пишутся только у таких страниц
+OUR_FIELDS = ("title", "description", "date", "updated", "slug", *OFFER_FIELDS)
 DATE_FORMATS = ("date", "datetime")
 BODIES = ("html", "markdown")  # markdown: текст статьи как в файле контента (article.body_md), решение 895
 PRE_RE = re.compile(r"(<pre\b.*?</pre>)", re.S | re.I)
@@ -148,7 +150,7 @@ class RepoFormat:
 
     # ---------- файл ----------
     def render(self, *, slug: str, title: str, description: str, when: datetime, html: str, markdown: str = "",
-               segment: str = "") -> bytes:
+               segment: str = "", service: bool = False) -> bytes:
         """Файл статьи. Ошибка (FormatError) до любого запроса к репозиторию, если файл получился бы испорченным."""
         if any(_bad_chars(x) for x in (title, description, segment)):
             raise FormatError("bad_text")
@@ -157,12 +159,12 @@ class RepoFormat:
         moment = when.astimezone(UTC)
         stamp = moment.date().isoformat() if self.date_format == "date" else moment.strftime("%Y-%m-%dT%H:%M:%SZ")
         values = {"title": title.strip(), "description": description.strip(), "date": stamp, "updated": stamp,
-                  "slug": slug, "segment": segment.strip()}
+                  "slug": slug, "segment": segment.strip(), "service": service}
         lines = ["---"]
         for ours, key in self.fields:
-            if ours in ("description", "segment") and not values[ours]:
+            if ours in ("description", *OFFER_FIELDS) and not values[ours]:
                 continue  # пустое не пишем: «нет данных», а не пустая строка в разметке сайта
-            lines.append("%s: %s" % (key, _yaml_str(values[ours])))
+            lines.append("%s: %s" % (key, "true" if ours == "service" else _yaml_str(str(values[ours]))))
         for key, value in self.static:
             lines.append("%s: %s" % (key, _yaml_scalar(value)))
         lines.append("---")

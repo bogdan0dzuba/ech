@@ -121,6 +121,19 @@ def test_segment_goes_to_its_field_only_for_industry_pages():
     assert len(sent) == 1 and 'industry: "Логистика"' in sent[0].decode()
 
 
+def test_service_page_is_marked_only_when_the_format_names_the_field():
+    gh = FakeGitHub()
+    fields = {**RAW["fields"], "service": "service"}
+    f = fmt(fields=fields)
+    assert RepoFormat.parse(f.to_json(), SITE) == f
+    page = dict(slug="s", title="Т", description="О", when=NOW, html="<p>x</p>")
+    assert b"\nservice: true\n" in f.render(**page, service=True)
+    assert b"service" not in f.render(**page) and b"service" not in fmt().render(**page, service=True)
+    channel(gh, fields=fields).publish(replace(item(), service=True))
+    sent = [data for br in gh.branches.values() for data in br["files"].values()]
+    assert len(sent) == 1 and "\nservice: true\n" in sent[0].decode()
+
+
 MD = ("Первый абзац статьи про кухни и размеры, длиннее сорока знаков.\r\n\r\n## Таблица\r\n\r\n"
       "| a | b |\n|---|---|\n| 1 | 2 |\n")
 CUSTOM = {"generator": "custom", "body": "markdown", "dir": "blog",

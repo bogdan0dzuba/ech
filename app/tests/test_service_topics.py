@@ -117,7 +117,7 @@ def test_blog_export_tells_the_site(db):
 def test_plan_and_card_do_not_promise_dzen(db, monkeypatch):
     w = World(db)
     w.allow()
-    monkeypatch.setattr(dzen_setup, "takes", lambda *a: (True, False))
+    monkeypatch.setattr(dzen_setup, "accepted", lambda *a: True)
     aid = article(db, w.cid)
     art, client = db.get(Article, aid), db.get(Client, w.cid)
     def seen():
@@ -127,5 +127,3 @@ def test_plan_and_card_do_not_promise_dzen(db, monkeypatch):
     assert seen() == ([("site", True), ("tg", False)], True)
     topics(db, w.cid, SERVICE)
     assert seen() == ([("site", False)], False)
-    monkeypatch.setattr(dzen_setup, "takes", lambda *a: (True, True))  # плагин WordPress отдает и предложения
-    assert seen() == ([("site", True)], True)

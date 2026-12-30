@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizePageEdit, normalizePageLinks } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { demoEdit, demoLinks, demoPageEdit, demoPageImprove, demoReadPage } from "../api/mockPageEdit";
+import { demoEdit, demoLinks, demoPageEdit, demoPageImprove, demoPageLift, demoReadPage } from "../api/mockPageEdit";
 import { demoPageMerge } from "../api/mockPageMerge";
 import { demoPageWatch } from "../api/mockPageWatch";
 import { ApiRequestError, type Api, type Me, type PageEditState, type SiteReach } from "../api/types";
@@ -23,6 +23,7 @@ function makeApi(first: PageEditState, role: string, over: Record<string, unknow
     getPageEdit: vi.fn(async () => first),
     getPageMerge: vi.fn(async () => demoPageMerge({ available: false, items: [] })),
     getPageImprove: vi.fn(async () => demoPageImprove()),
+    getPageLift: vi.fn(async () => demoPageLift({ total: 0, pages: [], items: [] })),
     setPageEditPermission: vi.fn(async (enabled: boolean) => demoPageEdit({ enabled })),
     readPageForEdit: vi.fn(async (url: string) => demoReadPage(url)),
     proposePageEdit: vi.fn(async () => demoPageEdit({ edits: [proposed] })),
@@ -51,6 +52,31 @@ describe("Правка страниц", () => {
     expect(screen.queryByText("Согласовать и внести на сайт")).toBeNull();
     expect(screen.getByText("Отклонить")).toBeTruthy();
     expect(screen.getByText("Вернуть прежний текст")).toBeTruthy();
+  });
+
+  it("страницам почти на первой странице ссылки подбирает одна кнопка (Issue #2054)", async () => {
+    const base = demoPageLift().pages[0];
+    const near = demoPageLift({ total: 11, pages: Array.from({ length: 11 }, (_, i) => ({ ...base, url: `${base.url}${i}/` })) }), autoPageLink = vi.fn(async () => demoPageEdit({ edits: [proposed] }));
+    show(demoPageEdit({ edits: [] }), "owner", { getPageLift: vi.fn(async () => near), autoPageLink });
+    const box = await waitFor(() => { const el = document.querySelector('[data-role="near-pages"]'); if (!el) throw new Error("нет"); return el as HTMLElement; });
+    expect(box.textContent).toContain("На второй и третьей странице поиска: 11 страниц.");
+    fireEvent.click(within(box).getByRole("button", { name: "Подобрать ссылки (10)" }));
+    await waitFor(() => expect(autoPageLink).toHaveBeenCalledWith(near.pages[0].url));
+    expect((within(box).getByRole("button", { name: "Подбираем, список ниже" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("сотруднику не говорим, почему страница в списке; без правки страниц списка нет", async () => {
+    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageLift: vi.fn(async () => demoPageLift({ total: 12 })) });
+    const { unmount } = render(<MemoryRouter><ApiProvider api={api as unknown as Api}><PageEditPanel staff /></ApiProvider></MemoryRouter>);
+    const box = await waitFor(() => { const el = document.querySelector('[data-role="near-pages"]'); if (!el) throw new Error("нет"); return el; });
+    expect(box.textContent).toContain("Поможет ссылка: 12 страниц.");
+    expect(box.textContent).toContain("Первые 2");
+    expect(box.textContent).not.toContain("третьей странице");
+    unmount();
+    const off = show(demoPageEdit({ enabled: false, staff: false, edits: [] }), "owner", { getPageLift: vi.fn(async () => demoPageLift()) });
+    await screen.findByText("Правка страниц");
+    await waitFor(() => expect(off.getPageEdit).toHaveBeenCalled());
+    expect(document.querySelector('[data-role="near-pages"]')).toBeNull();
   });
 
   it("правка выключена: про очередь по одной не говорим", async () => {

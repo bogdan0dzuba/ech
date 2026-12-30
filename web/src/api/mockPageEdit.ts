@@ -1,4 +1,4 @@
-import { ApiRequestError, type PageEditItem, type PageEditPage, type PageEditState, type PageImprove, type PageLinkOptions } from "./types";
+import { ApiRequestError, type PageEditItem, type PageEditPage, type PageEditState, type PageImprove, PageLift, type PageLinkOptions } from "./types";
 
 /** Правка страниц в демо: сайт в репозитории, одна правка уже на сайте. Сервер не вызывается. */
 const SITE = "https://example.ru/blog/";
@@ -45,6 +45,15 @@ export const demoPageImprove = (over: Partial<PageImprove> = {}): PageImprove =>
   };
 };
 
+export const demoPageLift = (over: Partial<PageLift> = {}): PageLift => ({
+  total: 2, pages: [{ url: `${SITE}shkafy/`, title: "Шкафы для кухни" }, { url: `${SITE}stoleshnitsy/`, title: "Столешницы" }],
+  raised: 1, waiting: 1,
+  items: [
+    { url: `${SITE}svet/`, engine: "google", placed_at: "2026-12-10T09:00:00+00:00", due_at: "2027-01-17", result: null, reason: null, before: { shows: 210, clicks: 1, position: 16.4, from: null, to: null }, after: null },
+    { url: `${SITE}fartuk/`, engine: "yandex", placed_at: "2026-11-01T09:00:00+00:00", due_at: null, result: "better", reason: null, before: { shows: 340, clicks: 2, position: 17.8, from: null, to: null }, after: { shows: 520, clicks: 19, position: 8.6, from: null, to: null } },
+  ], ...over,
+});
+
 /** Состояние демо и действия над ним. */
 export function demoPageEditApi(connected: () => boolean, enabled = false) {
   let s = demoPageEdit({ enabled });
@@ -57,6 +66,7 @@ export function demoPageEditApi(connected: () => boolean, enabled = false) {
   };
   return {
     getPageEdit: async () => view(),
+    getPageLift: async () => (connected() ? demoPageLift() : demoPageLift({ total: 0, pages: [], raised: 0, waiting: 0, items: [] })),
     setPageEditPermission: async (enabled: boolean) => { s = { ...s, enabled, staff: enabled, auto: enabled }; return view(); },
     readPageForEdit: async (url: string) => demoReadPage(url),
     proposePageEdit: async (i: { url: string; title: string | null; description: string | null }) => {

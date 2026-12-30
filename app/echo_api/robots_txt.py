@@ -136,7 +136,7 @@ class Rules:
         if any(self.allowed(path, agent) for path in PROBE_PATHS):
             return False
         allow = [pattern for group in self._group(agent) for kind, pattern in group[1] if kind == "allow"]
-        opened = any(p not in ("", "/$") and not _FILE.search(p) for p in allow)
+        opened = any(p not in ("", "/", "/*", "/$") and not _FILE.search(p) for p in allow)
         return not (opened and self.allowed("/", agent))
 
     def delay(self, agent="echoai"):

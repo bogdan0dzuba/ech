@@ -165,6 +165,7 @@ CLIENTS = {("/api/admin/clients", "GET"),
            *(("/api/admin/clients/{client_id}/page-merge" + p, "POST") for p in (
                "/proposals", "/approve", "/reject", "/rollback", "/resume", "/check")),
            ("/api/admin/clients/{client_id}/page-edit", "GET"),
+           ("/api/admin/clients/{client_id}/page-edit/near", "GET"),
            *(("/api/admin/clients/{client_id}/page-edit" + p, "POST") for p in (
                "/read", "/proposals", "/links", "/links/proposals", "/links/auto", "/links/approve",
                "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),

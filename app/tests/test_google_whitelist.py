@@ -61,10 +61,12 @@ WRITE_URLS = {ga.SV_TOKEN, ga.SV_VERIFY}
 # gsc_generative_totals: генеративный поиск, тот же searchAnalytics.query со scope=generativeAi (#605)
 # gsc_daily, gsc_generative_daily, ga4_daily: те же чтения с разрезом по дням (догрузка истории, #643)
 # gsc_all_pages, gsc_inspect: показы всех страниц и состояние адреса в индексе (проверка страниц, решение 1344)
+# gsc_brand_split: то же чтение с разрезом «по названию компании и нет», без поисковых фраз (#2055)
 # gsc_site_by_page, gsc_pages: то же чтение по страницам, без поисковых фраз (вклад статей, #604)
 ALLOWED_PUBLIC_METHODS = {"gsc_sites", "ga4_properties", "ga4_property", "ga4_streams", "gsc_totals", "gsc_page_totals",
                           "gsc_generative_totals", "ga4_totals", "check", "gsc_daily", "gsc_generative_daily",
-                          "ga4_daily", "gsc_site_by_page", "gsc_pages", "gsc_all_pages", "gsc_inspect"}
+                          "ga4_daily", "gsc_site_by_page", "gsc_pages", "gsc_all_pages", "gsc_inspect",
+                          "gsc_brand_split"}
 FORBIDDEN_METHODS = {"DELETE", "PUT", "PATCH"}
 # Запрещено всегда (решение 44): удаление, изменение владельцев и пользователей; сюда же ступень 2 пока не добавлена
 # Границы слова: site_address, website_added, sites_added_at не совпадают (приемка «сломай» PR 434, F7)
@@ -324,6 +326,7 @@ def test_runtime_calls_stay_inside_the_whitelist():
     api.gsc_totals("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")
     api.gsc_page_totals("t", "sc-domain:example.ru", "https://example.ru/a/", "2026-01-01", "2026-01-07")
     api.gsc_generative_totals("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")  # scope=generativeAi (#605)
+    api.gsc_brand_split("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")  # brandedClassification (#2055)
     api.ga4_totals("t", "1", "2026-01-01", "2026-01-07")
     api.gsc_daily("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")  # разрез по дням (#643)
     api.gsc_generative_daily("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")

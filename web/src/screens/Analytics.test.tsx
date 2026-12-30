@@ -18,7 +18,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
   const state = opts.state ?? st();
   const api = {
     getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(state, s, p, o)),
-    getFreshNumbers: vi.fn(async () => demoFresh(state)),
+    getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn(async () => demoFresh(state)),
     getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
     getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
     getTrafficSources: vi.fn(async (d, o) => demoTrafficSources(state, d, o)),
@@ -29,7 +29,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
     getPageEdit: vi.fn(async () => demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [] })),
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
     listPublished: vi.fn(async () => ({ items: [] })),
-    listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
+    getArticleWorks: vi.fn(async () => ({ status: "no_data", articles: 0, need: 20, more: [], less: [] })), listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
     getPostResults: vi.fn(async () => ({ channels: [], age_days: 7, min_posts: 4, next: "2027-01-04" })),
     ...opts.api,
   };
@@ -899,7 +899,7 @@ describe("Аналитика", () => {
       const who = { user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true }, client: { id: "c", name: "ВентПром", slug: "v" }, platform_role: "client", membership_role: "member", decides: true, admin_sections: [], connections: [] } as unknown as Me;
       const state = st();
       const api = {
-        me: vi.fn().mockResolvedValue(who), getMetricPeriods, getFreshNumbers: vi.fn(async () => demoFresh(state)),
+        me: vi.fn().mockResolvedValue(who), getMetricPeriods, getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn(async () => demoFresh(state)),
         getTrafficSources: vi.fn(async (d, o) => demoTrafficSources(state, d, o)), getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
         getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)), getArticlesContribution: vi.fn(async () => null),
       };
@@ -994,7 +994,7 @@ describe("Аналитика в режиме поддержки", () => {
     const pages = vi.fn(async (p: MetricPeriod) => demoSitePages(st(), p));
     const state = st();
     const traffic = vi.fn(async (d, o) => demoTrafficSources(state, d, o));
-    const api = { me: vi.fn().mockResolvedValue({ ...who, google_available: true }), getTrafficSources: traffic, listPublishedResults: vi.fn(), getPostResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages, getPageEdit: vi.fn(async () => demoPageEdit()) };
+    const api = { me: vi.fn().mockResolvedValue({ ...who, google_available: true }), getTrafficSources: traffic, getArticleWorks: vi.fn(), listPublishedResults: vi.fn(), getPostResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages, getPageEdit: vi.fn(async () => demoPageEdit()) };
     for (const tab of ["sources", "pages"]) {
       const { unmount } = render(
         <MemoryRouter initialEntries={[`/analytics?tab=${tab}`]}>
@@ -1052,7 +1052,7 @@ describe("Аналитика в режиме поддержки", () => {
       me: vi.fn().mockResolvedValue(who),
       getTrafficSources: vi.fn().mockRejectedValue(new Error("нет")),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
-      getFreshNumbers: vi.fn(async () => demoFresh(state)),
+      getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn(async () => demoFresh(state)),
       getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => {
         const data = demoInsights(state, p, r);
         return { ...data, changes: [...data.changes, { code: "volume" as const, source: "google_search", system: "google" as const, metric: "clicks", label: "Google", now: 987654, before: 1, delta: 987653, pct: null, trend: "up" as const, text: "Google 987654", from: null, to: null }] };
@@ -1099,7 +1099,7 @@ describe("Аналитика: сервер Google не предлагает", ()
     const api = {
       me: vi.fn().mockResolvedValue(who),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
-      getFreshNumbers: vi.fn(async () => demoFresh(state)),
+      getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn(async () => demoFresh(state)),
       getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
@@ -1148,7 +1148,7 @@ describe("Аналитика: GA4 только при выбранном рес�
     const api = {
       me: vi.fn().mockResolvedValue(who(ga4)),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
-      getFreshNumbers: vi.fn(async () => demoFresh(state)),
+      getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn(async () => demoFresh(state)),
       getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
@@ -1202,7 +1202,7 @@ describe("Аналитика отключенного сайта (№1206, за�
       me: vi.fn().mockResolvedValue(who),
       getSiteSetup: vi.fn().mockResolvedValue(null),
       getMetricPeriods: vi.fn(async (s, p, o) => ({ ...demoPeriods(base, s, p, o), ...closed, current: null, previous: null, changes: null, days: [], baseline: null, scope: null })),
-      getFreshNumbers: vi.fn(async () => demoFresh(base)),
+      getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn(async () => demoFresh(base)),
       getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => ({ ...demoInsights(base, p, r), changes: [], not_compared: [{ source: "goals", system: "yandex", title: "Яндекс Метрика", ...closed, text: "подключите Яндекс" }], actions: [{ kind: "client", code: "x", system: "yandex", text: "Подключите Яндекс", link: "/connect", link_text: "Открыть" }], nothing_to_do: false })),
       getMetricHistory: vi.fn(async (s, w) => ({ ...demoSeries(base, s, w), ...closed, points: [], series: [] })),
       getTrafficSources: vi.fn(async (d, o) => ({ ...demoTrafficSources(base, d, o), ...closed, total: null, rows: [], ai: [] })),
@@ -1213,7 +1213,7 @@ describe("Аналитика отключенного сайта (№1206, за�
       getPageEdit: vi.fn(async () => demoPageEdit({ available: true, enabled: false, edits: [] })),
       getSiteHealth: vi.fn(async () => ({ generated_at: NOW, site: "https://v.example", sources: [{ key: "indexing", title: "Индексация", origin: "Яндекс Вебмастер", ...closed, observed_at: null, period: null, note: null, items: [] }] })),
       listPublished: vi.fn(async () => ({ site_host: "v.example", items: [{ article_id: "a1", title: "Расчет", channel: "site", manual: false, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a/", host: "v.example", withdrawn: false }] })),
-      listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
+      getArticleWorks: vi.fn(async () => ({ status: "no_data", articles: 0, need: 20, more: [], less: [] })), listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
       getPostResults: vi.fn(async () => ({ channels: [], age_days: 7, min_posts: 4, next: "2027-01-04" })),
     };
   };
@@ -1283,7 +1283,7 @@ describe("Аналитика отключенного сайта (№1206, за�
     const win = (over: object) => ({ from: "2026-12-10", to: "2026-12-16", impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Google Search Console", ...over });
     const item = { publication_id: "p", article_id: "a1", url: "https://v.example/a/", published_on: "2026-12-10", age_days: 14, too_early: false, indexing: { source: "Яндекс Вебмастер", state: "in_search", checked_at: NOW },
       windows: { after7: win({ status: "ok", impressions: 4321, clicks: 7, position: 5 }), after28: win({ status: "pending", ready_on: "2027-01-07" }) }, yandex_windows: {} };
-    const panel = await seen("pages", { listPublishedResults: vi.fn(async () => ({ google: "ok", yandex: "ok", min_age_days: 7, items: [item] })) });
+    const panel = await seen("pages", { getArticleWorks: vi.fn(async () => ({ status: "no_data", articles: 0, need: 20, more: [], less: [] })), listPublishedResults: vi.fn(async () => ({ google: "ok", yandex: "ok", min_age_days: 7, items: [item] })) });
     const list = panel.querySelector("[aria-label='Вышедшие материалы']")!;
     expect(list.querySelector("[data-label='Показы, переходы, позиция Google']")!.textContent).toBe("нет данных");
     expect(list.textContent).not.toMatch(/ждем до|07\.01\.2027/);

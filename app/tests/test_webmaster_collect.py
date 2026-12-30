@@ -59,6 +59,7 @@ class FakeWm:
         # проба методов (решение 805, (6)): метка метода -> (статус, тело) или ApiError; по умолчанию (200, {})
         self.probe_answer = {}
         self.listed = {}  # список карт Вебмастера -> адреса, которые в нем есть
+        self.recrawl_answer = {"already": False, "left": 90}
         self.probe_calls = []  # (метод HTTP, адрес) каждого вызова пробы
 
     def _auth(self, token):
@@ -132,6 +133,10 @@ class FakeWm:
     def webmaster_submit_sitemap(self, token, host_id, sitemap_url):
         self._hit("submit", token, host_id, (sitemap_url,))
         return {"sitemap_id": "abc", "already_added": False}
+
+    def webmaster_recrawl(self, token, host_id, url):
+        self._hit("recrawl", token, host_id, (url,))
+        return dict(self.recrawl_answer)
 
     def webmaster_sitemap_listed(self, token, host_id, tail, sitemap_url):
         self._hit("listed_" + tail, token, host_id, (sitemap_url,))

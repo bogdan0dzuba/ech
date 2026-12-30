@@ -31,7 +31,7 @@ function show(screen_: "health" | "analytics", me: Me, setup: SiteSetup | null |
     me: vi.fn().mockResolvedValue(me),
     getSiteSetup: vi.fn(() => (setup instanceof Error ? Promise.reject(setup) : Promise.resolve(setup))),
     getSiteHealth: vi.fn().mockResolvedValue({ generated_at: "2026-12-16T10:00:00Z", site: URL, sources }),
-    getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(demo, s, p, o)), getFreshNumbers: vi.fn(async () => demoFresh(demo)),
+    getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(demo, s, p, o)), getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn(async () => demoFresh(demo)),
     getMetricHistory: vi.fn(never), getInsights: vi.fn(never), getTrafficSources: vi.fn(never), getArticlesContribution: vi.fn(never), getChartMarkers: vi.fn(never), listPublished: vi.fn(never), getPostResults: vi.fn(never), getPageWatch: vi.fn(never), getPageEdit: vi.fn(never), getPageMerge: vi.fn(never), getSitePages: vi.fn(never), listPublishedResults: vi.fn(never), ...over,
   };
   const Ready = () => (useSession().state.status === "ready" ? screen_ === "health" ? <SiteHealthScreen /> : <Analytics /> : null);
@@ -198,7 +198,7 @@ describe("«Аналитика»: блоки, которые ждут настр
 
   it("«Сейчас на сайте» при подключенном Google: счетчик и сайт заводит настройка, выбирать не просим", async () => {
     const fresh = (source: string, reason: string) => ({ source, title: "", origin: source, status: "action_required", reason, metrics: [], today: null, yesterday: null, week: null, days: [], fetched_at: null, last_error: null, latest_settled_day: null, settled_through: null });
-    show("analytics", meOf({}, "connected"), setupOf({}, ["check_account"]), [], "/analytics", { getFreshNumbers: vi.fn().mockResolvedValue({ today: "2026-12-18", generated_at: "2026-12-18T10:00:00Z", refreshing: false, sources: [fresh("goals", "counter_not_selected"), fresh("search", "host_not_selected")] }) });
+    show("analytics", meOf({}, "connected"), setupOf({}, ["check_account"]), [], "/analytics", { getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn().mockResolvedValue({ today: "2026-12-18", generated_at: "2026-12-18T10:00:00Z", refreshing: false, sources: [fresh("goals", "counter_not_selected"), fresh("search", "host_not_selected")] }) });
     const line = (key: string) => document.querySelector(`[data-fresh-source="${key}"]`);
     await waitFor(() => expect(line("goals")?.textContent).toContain("Счетчик найдем или создадим сами"));
     expect(line("search")?.textContent).toContain("Сайт добавим в Вебмастер сами");
@@ -208,7 +208,7 @@ describe("«Аналитика»: блоки, которые ждут настр
   });
 
   describe("«Сейчас на сайте»: счетчик есть, свежих визитов нет (замечание 36)", () => {
-    const now = (reason: string, source = "goals", status = "no_data") => ({ getFreshNumbers: vi.fn().mockResolvedValue({ today: "2026-12-18", generated_at: "2026-12-18T10:00:00Z", refreshing: false, sources: [
+    const now = (reason: string, source = "goals", status = "no_data") => ({ getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn().mockResolvedValue({ today: "2026-12-18", generated_at: "2026-12-18T10:00:00Z", refreshing: false, sources: [
       { source, title: "", origin: source, status, reason, metrics: [], today: null, yesterday: null, week: null, days: [], fetched_at: null, last_error: null, latest_settled_day: null, settled_through: null }] }) });
     const line = () => document.querySelector("[data-fresh-source]");
 

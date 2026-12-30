@@ -27,7 +27,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api.models import (
-    PACKAGE_EVENT_ACTIONS,
     AppUser,
     Article,
     Client,
@@ -252,12 +251,6 @@ def month_cap_view(db: Session, client_id) -> dict:
                     "legacy": bool(row.strategy_month_override_legacy),
                     "superseded": bool(row.strategy_month_override_legacy and tariff and tariff["started"])}
     return {"value": value, "source": source, "tariff": tariff, "override": override}
-
-
-def work_started_on(db: Session, client_id) -> date | None:
-    """Дата начала работы по открытому пакету (начало периода «с начала работы», #602, #604); нет пакета: None."""
-    pkg = open_package(db, client_id)
-    return pkg.started_on if pkg is not None else None
 
 
 def _facts(db: Session, client_id, since: date) -> dict:
@@ -666,9 +659,6 @@ def end(db: Session, client_id, actor=None, reason=None) -> ServicePackage:
     db.flush()
     record(db, client_id, "end", actor, pkg, reason)
     return pkg
-
-
-HISTORY_ACTIONS = PACKAGE_EVENT_ACTIONS
 
 
 def changes(db: Session, client_id, money: bool, limit: int = 100) -> list[dict]:

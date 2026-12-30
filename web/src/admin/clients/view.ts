@@ -1,6 +1,6 @@
 // Подписи и правила показа раздела «Клиенты» (админка, 18.12.2026). Без React и сети.
 // Решает всегда сервер: здесь слова для админа. Нет данных = «нет данных», а не ноль и не «все хорошо».
-import type { AdminClient, AdminClientCard, ClientLoginMethod, ClientSourceDetail, OwnerState, ClientSourceKey, ClientSourceState, ClientStage } from "../../api/types";
+import type { AdminClientCard, ClientLoginMethod, ClientSourceDetail, OwnerState, ClientSourceKey, ClientSourceState, ClientStage } from "../../api/types";
 import { setupLine } from "../../siteSetup";
 import type { Tone } from "../../ui/kit";
 import { decodeHost } from "../../domain";
@@ -321,11 +321,6 @@ export function whenText(iso: string | null | undefined, nowMs = Date.now()): st
  * записывалась (история с 18.12.2026): «нет данных», не дата регистрации. */
 export function activityText(activity: string | null | undefined, lastLogin: string | null | undefined, nowMs = Date.now()): string {
   return whenText(activity, nowMs) ?? (lastLogin ? "нет данных" : "Еще не входил");
-}
-
-/** Строка нуждается во внимании админа: сбой источника, сломанная публикация, пауза или нет почты для связи. */
-export function needsAttention(c: AdminClient): boolean {
-  return c.problem || c.publishing_paused !== null;
 }
 
 /** Просьба клиенту привязать почту: текст для копирования (админ связывается с ним сам, любым известным способом). */

@@ -31,8 +31,6 @@ _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f<>]")
 
-HOST_ERRORS = ("bad_host", "host_not_subdomain", "host_reserved", "host_taken")
-
 
 class BlogError(Exception):
     """code: короткий код ответа кабинета (ошибки одной формы {"error": код})."""

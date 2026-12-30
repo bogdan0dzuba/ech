@@ -53,6 +53,7 @@ import json
 import logging
 import re
 import sys
+import traceback
 from collections import Counter
 
 from sqlalchemy import select
@@ -302,6 +303,21 @@ def _size(text: str) -> int:
     return len(text.encode("utf-8"))
 
 
+def _each(db: Session, clients, step, failed: set) -> None:
+    """step для каждого клиента. Сбой у одного откатывает только его незаписанное и остальных не задерживает: в журнале
+    сервера номер клиента, тип ошибки и строка кода. Нет связи с базой: сбой у всех, а запрос следующего прохода
+    остановит запуск."""
+    for client_id, client in [(c.id, c) for c in clients]:  # после отката объекты перечитываются, номер нужен заранее
+        try:
+            step(client)
+        except Exception as exc:  # noqa: BLE001 - см. выше
+            db.rollback()
+            at = [f for f in traceback.extract_tb(exc.__traceback__) if "echo_api" in f.filename][-1]
+            log.warning("вход клиента %s не подготовлен (%s, %s:%s)", client_id, type(exc).__name__,
+                        at.filename.rsplit("/", 1)[-1], at.lineno)
+            failed.add(client_id)
+
+
 def build(db: Session, manifest: dict) -> dict:
     """Что выдать: по каждому клиенту только отсутствующие или устаревшие файлы. Журнал брифа и журнал платформы
     пишутся здесь и коммитятся по клиенту до выдачи (копия, возможно, уже ушла: запись консервативна, повтор строк не
@@ -309,14 +325,18 @@ def build(db: Session, manifest: dict) -> dict:
     рушит весь ответ; когда набрано MAX_TOTAL_BYTES, остальные откладываются до следующего запуска (счетчик
     `deferred_size`, журнал брифа для них не пишется). В счетчиках причины отказа клиента сложены в `blocked`: имена
     причин (остановка обслуживания, заявка на удаление) при двух-трех клиентах выдали бы состояние конкретного клиента
-    в публичный журнал."""
+    в публичный журнал. Непредвиденный сбой у одного клиента остальных не задерживает (`_each`): новых файлов у
+    него нет до следующего запуска, только отзыв запросов, счетчик `client_error`, а запуск workflow в конце красный."""
     counts: Counter = Counter()
+    failed: set = set()
     items = []
     total = 0
     served = set()  # клиенты, у которых запросы Вебмастера уже рассмотрены в основном проходе
     stopped = set()  # клиента не обслуживаем: задания на заголовки стираются
     waiting = set()  # клиента обслуживаем, но бриф не готов: по прежнему плану пишут, отметка о запрете нужна и там
-    for client in db.scalars(select(Client).order_by(Client.slug)).all():
+
+    def give(client: Client) -> None:
+        nonlocal total
         view = tin.preview(db, client)
         if view["blocked"]:
             counts["blocked"] += 1
@@ -324,17 +344,17 @@ def build(db: Session, manifest: dict) -> dict:
                 waiting.add(client.id)
             else:
                 stopped.add(client.id)
-            continue
+            return
         # Случайный slug заменяется читаемым ДО выдачи (решение 825), как в выгрузках админки: папка клиента в
         # ech-content и путь в журнале брифа берутся из slug, а после первой выдачи он уже не меняется.
         # Имя из манифеста занято: такая папка в ech-content может остаться без клиента на сервере. Коммит и без
-        # переименования: auto_assign блокирует строку клиента, а ветки с `continue` ниже ее не отпустили бы.
+        # переименования: auto_assign блокирует строку клиента, а ветки с `return` ниже ее не отпустили бы.
         client_slug.auto_assign(db, client.id, taken=manifest.keys())
         db.commit()
         db.refresh(client)  # сессия не сбрасывает объекты на коммите, а имя мог сменить параллельный запрос
         if client_slug.RANDOM_RE.fullmatch(client.slug) and client_slug.blocker(db, client) is None:
             counts["blocked"] += 1  # имя не назначилось после просмотра: первая выдача закрепила бы c-xxxxxxxx
-            continue
+            return
         if _foreign(db, client, manifest):  # имя назначено раньше, при сохранении сайта: папок там не видно
             client_slug.move_from_folder(db, client.id, manifest.keys())
             db.commit()
@@ -343,15 +363,15 @@ def build(db: Session, manifest: dict) -> dict:
                 _folder_taken(db, client)
                 db.commit()
                 counts["folder_taken"] += 1
-                continue
+                return
         folder = client.slug  # сверенное имя: сбой ниже (rollback) перечитал бы клиента уже с новым
         pages = gen.site_pages(db, client.id)
         if not pages:
             counts["no_pages"] += 1  # бриф за пределы России не уходит, пока темам не с чем сравнивать
-            continue
+            return
         if total >= MAX_TOTAL_BYTES:
             counts["deferred_size"] += 1  # до журнала брифа: файл не выдан, значит и записи нет
-            continue
+            return
         step = _next_plan(db, client.id)
         if step.built is not None:
             counts["next_draft"] += 1
@@ -367,25 +387,25 @@ def build(db: Session, manifest: dict) -> dict:
                                 have.get("brief-public.md") != full_sha)
         if _size(pages_text) > MAX_FILE_BYTES or (plan is not None and _size(plan) > MAX_FILE_BYTES):
             counts["too_large"] += 1
-            continue
+            return
         try:
             exported = brief_mod.export_public(db, client.id, full_sha, None, RECIPIENT, once=True)
         except brief_mod.BriefError:  # изменился между просмотром и выгрузкой (гонка) или закрыт заявкой
             db.rollback()
             counts["blocked"] += 1  # причина в публичный журнал не идет: тот же счетчик, что у отказа выше
-            continue
+            return
         db.refresh(client)  # выгрузка брифа держит строку клиента: дальше имя уже не сменить
         if client.slug != folder:
             db.rollback()  # имя сменили, пока готовили файлы: папку нового имени еще не сверяли, до следующего запуска
             counts["blocked"] += 1
-            continue
+            return
         if exported["journaled"]:
             access.audit(db, None, "brief.export", client.id, sha=full_sha, recipient=RECIPIENT,
                          schema=brief_mod.EXPORT_SCHEMA_VERSION, via="content_input")
         if _size(exported["text"]) > MAX_FILE_BYTES:
             db.commit()  # запись журнала уже сделана и консервативна
             counts["too_large"] += 1
-            continue
+            return
         if have.get("brief-public.md") != full_sha:
             files["brief-public.md"] = exported["text"]
         if have.get("site-pages.tsv") != sha256(pages_text):
@@ -393,7 +413,6 @@ def build(db: Session, manifest: dict) -> dict:
         if plan is not None:
             files["plan.tsv"] = plan
         files |= _searches(db, client.id, have, counts, "pending")
-        served.add(client.id)
         improve = _improve(db, client.id, have.get(IMPROVE), counts)
         if improve is not None:
             files[IMPROVE] = improve
@@ -402,26 +421,33 @@ def build(db: Session, manifest: dict) -> dict:
         # Передачу плана подтверждают план и бриф, лежащие в ech-content; новый список страниц, запросы и
         # задания на заголовки ее не отменяют.
         _record_transfer(db, client.id, None if {"brief-public.md", "plan.tsv"} & set(files) else seen)
+        size = sum(_size(t) for t in files.values())
         db.commit()
+        served.add(client.id)  # после записи: у клиента со сбоем отзыв запросов рассмотрит второй проход
         if files:
             items.append({"slug": client.slug, "files": files})
             counts["items"] += 1
-            total += sum(_size(t) for t in files.values())
+            total += size
             for name in files:
                 counts["file_" + name.split(".")[0].replace("-", "_")] += 1
         else:
             counts["unchanged"] += 1
+
+    _each(db, db.scalars(select(Client).order_by(Client.slug)).all(), give, failed)
+
     # Отзыв запросов Вебмастера не ждет, пока пропущенного клиента снова начнут обслуживать, а запрет новых статей и
     # его снятие не ждут одобрения брифа.
-    for client in db.scalars(select(Client).where(Client.slug.in_(manifest)).order_by(Client.slug)).all():
+    def refresh(client: Client) -> None:
+        nonlocal total
         if client.id in served or _foreign(db, client, manifest):
-            continue
+            return
         files = _searches(db, client.id, manifest[client.slug], counts, "withdrawal")
         # Заголовки вышедших страниц от брифа не зависят: пустеют у остановленного клиента, а не у ждущего одобрения.
         # Признак остановки кладется и туда, где файла еще не было (#1856).
         off = client.id in stopped and _off(db, client.id)
+        # После сбоя неизвестно, обслуживаем ли клиента: лежащая пометка остановки остается, забираются только запросы.
         have_improve = manifest[client.slug].get(IMPROVE)
-        if (off or have_improve) and (client.id in stopped or total < MAX_TOTAL_BYTES):
+        if client.id not in failed and (off or have_improve) and (client.id in stopped or total < MAX_TOTAL_BYTES):
             improve = _improve(db, client.id, have_improve, counts, served=client.id not in stopped, off=off)
             if improve is not None:
                 files[IMPROVE] = improve
@@ -441,14 +467,25 @@ def build(db: Session, manifest: dict) -> dict:
             counts["items"] += 1
             for name in files:
                 counts["file_" + name.split(".")[0].replace("-", "_")] += 1
+
+    _each(db, db.scalars(select(Client).where(Client.slug.in_(manifest)).order_by(Client.slug)).all(), refresh, failed)
+
     # Клиента в базе уже нет, а отзыв до папки не доехал; имя папки мог занять новый клиент (`_foreign`).
     owners = db.scalars(select(Client).where(Client.slug.in_(manifest))).all()
-    gone = set(manifest) - {c.slug for c in owners if not _foreign(db, c, manifest)}
+    gone = set(manifest) - {c.slug for c in owners}
+
+    def newcomer(client: Client) -> None:
+        if _foreign(db, client, manifest):
+            gone.add(client.slug)
+
+    _each(db, owners, newcomer, failed)
     for slug in sorted(gone):
         if manifest[slug].get(phrases_export.NAME, phrases_export.EMPTY) != phrases_export.EMPTY:
             items.append({"slug": slug, "files": {phrases_export.NAME: phrases_export.WITHDRAWN}})
             counts["items"] += 1
             counts["file_topic_phrases"] += 1
+    if failed:
+        counts["client_error"] = len(failed)
     return {"schema": SCHEMA, "items": items, "counts": dict(sorted(counts.items()))}
 
 

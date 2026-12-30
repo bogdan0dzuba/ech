@@ -32,10 +32,6 @@ MODELS_SHOWN = 300
 HINT_MIN_LEN = 20  # короткому ключу 4 последних символа выдали бы заметную часть
 KEY_RE = re.compile(r"[\x21-\x7e]{8,500}")  # печатный ASCII без пробелов: перевод строки в заголовке недопустим
 MODEL_RE = re.compile(r"[A-Za-z0-9._:/@+\-]{0,200}")
-CHECK_ERRORS = (
-    "unauthorized", "not_found", "unreachable", "tls", "timeout", "blocked_address", "bad_response", "key_unreadable",
-    "models_public", "no_list",
-)
 
 
 class InputError(ValueError):

@@ -4,7 +4,7 @@
 @media (max-width: 520px) { .v10-shell { --card-x: 16px; --card-y: 16px; } }
 
 /* Блок: одна рамка, один отступ, одно скругление у карточки, секции и пустого состояния */
-.v10-shell :where(.card:not(.tight), .sec:not(.sec-flush), .state) { padding: var(--card-y) var(--card-x); border-radius: var(--r); }
+.v10-shell :where(.card, .sec:not(.sec-flush), .state) { padding: var(--card-y) var(--card-x); border-radius: var(--r); }
 .v10-shell .sec-flush > .sec-head { padding: var(--card-y) var(--card-x) 0; }
 .v10-shell .state { border-style: solid; }
 .v10-shell .card.stack { align-content: start; }

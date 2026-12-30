@@ -16,3 +16,4 @@
 .ind-opt .i-sheet{border:3px solid #23180b}.ind-opt .i-sheet th{border-bottom:3px solid #23180b;color:var(--fg)}.ind-opt .i-sheet td{border-color:#23180b}
 .ind-opt .i-steps li::before{border-radius:4px;background:#d3a874;color:#23180b}.ind-opt .i-pages li{border:2px solid #23180b}
 @media(max-width:700px){.ind-opt .ih::before{left:auto;right:26px;width:70px}.op-label{padding:20px 18px;transform:none}.op-label dl div{grid-template-columns:96px minmax(0,1fr)}.op-print{width:200px;margin-top:28px}.ind-opt .i-sheet{border:0}.ind-opt .i-sheet tr{border:2px solid #23180b}}
+.ind-opt .ih .audit-msg.err{color:#6b1408}

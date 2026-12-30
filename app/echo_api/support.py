@@ -55,6 +55,7 @@ DENIED_GET = ("/api/me/deletion-request",)
 # поиске» и «Что изменили сами» (числа Google), заявка на удаление, личные выборы владельца.
 VIEWER_GET = (*ALLOWED_GET, *ALLOWED_EXACT_GET, "/api/ai-bots", "/api/ai-panel", "/api/audit/reports", "/api/blog",
               "/api/connections", "/api/published", "/api/publishing", "/api/repo-access", "/api/site/articles",
+              "/api/site/articles-ai",  # числа Google скрыты (решение 110, Issue #2036)
               "/api/site/articles-reading", "/api/site/google/add", "/api/site/post-results", "/api/site/webmaster")
 
 

@@ -25,6 +25,7 @@ import base64
 import json
 import re
 from collections import Counter
+from collections.abc import Container
 from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlsplit
 
@@ -193,7 +194,7 @@ def _safe_dir(path: str) -> bool:
 def is_astro(package_json: str | None) -> bool:
     try:
         data = json.loads(package_json or "")
-    except ValueError:
+    except (ValueError, RecursionError):  # второе: вложенность в сотню тысяч скобок
         return False
     if not isinstance(data, dict):
         return False
@@ -232,7 +233,7 @@ def no_articles(paths: list[str]) -> bool:
     return True
 
 
-def candidate_dirs(paths: list[str], glob_bases: list[str]) -> dict[str, Counter]:
+def candidate_dirs(paths: list[str], glob_bases: Container[str]) -> dict[str, Counter]:
     counts = articles_by_dir(paths)
     keep = {}
     for d, c in counts.items():
@@ -254,12 +255,12 @@ def pick_dir(cands: dict[str, Counter]) -> str | None:
     return sorted(cands, key=rank)[0]
 
 
-def glob_bases(config_text: str | None) -> list[str]:
-    out = []
+def glob_bases(config_text: str | None) -> dict[str, None]:
+    out: dict[str, None] = {}
     for m in GLOB_BASE_RE.finditer(config_text or ""):
         d = m.group(1).strip("/")
-        if d and _safe_dir(d) and d not in out:
-            out.append(d)
+        if d and _safe_dir(d):
+            out[d] = None
     return out
 
 
@@ -359,31 +360,50 @@ class FilterUnparsed(Exception):
     """Запуск работы по push не разобран (необычная запись или шаблон): решать по нему нельзя, админ смотрит сам."""
 
 
-def glob_re(pattern: str) -> re.Pattern:
-    """Фильтр GitHub Actions: `*` без `/`, `**` любые знаки, `?` один знак, `+` повтор предыдущего, `[..]` набор."""
-    out, i = "", 0
+_ANY, _NOT_SLASH = re.compile("."), re.compile("[^/]")
+FILTERS_MAX = 20_000  # знаков во всех фильтрах одного файла, больше: не разбираем, админ смотрит файл сам
+
+
+def glob_tokens(pattern: str) -> list[tuple[str | re.Pattern, bool, bool]]:
+    """Фильтр GitHub Actions по знакам: (какой знак подходит, можно ли без него, можно ли повторять). `*` любые знаки
+    без `/`, `**` любые, `?` один знак, `+` повтор предыдущего, `[..]` набор. Звездочки подряд: одна."""
+    out: list[tuple[str | re.Pattern, bool, bool]] = []
+    i = 0
     while i < len(pattern):
-        ch = pattern[i]
-        if pattern.startswith("**", i):
-            out, i = out + ".*", i + 2
-            continue
+        ch, size = pattern[i], 1
         if ch == "*":
-            out += "[^/]*"
-        elif ch == "?":
-            out += "[^/]"
+            size = 2 if pattern.startswith("**", i) else 1
+            one = _ANY if size == 2 else _NOT_SLASH
+            if out and out[-1][1]:
+                one = _ANY if _ANY in (one, out.pop()[0]) else _NOT_SLASH
+            out.append((one, True, True))
         elif ch == "+":
-            out += "+"
-        elif ch == "[":
-            end = pattern.find("]", i)
-            if end < 0:
-                out += re.escape(ch)
-            else:
-                out, i = out + "[" + re.escape(pattern[i + 1:end]).replace("\\-", "-") + "]", end + 1
-                continue
+            if not out:
+                raise FilterUnparsed  # повторять нечего
+            out[-1] = (out[-1][0], out[-1][1], True)
+        elif ch == "[" and (end := pattern.find("]", i)) >= 0:
+            size = end + 1 - i
+            out.append((re.compile("[" + re.escape(pattern[i + 1:end]).replace("\\-", "-") + "]"), False, False))
         else:
-            out += re.escape(ch)
-        i += 1
-    return re.compile("^" + out + "$")
+            out.append((_NOT_SLASH if ch == "?" else ch, False, False))
+        i += size
+    return out
+
+
+def glob_hit(pattern: str, value: str) -> bool:
+    """Подходит ли значение под фильтр. Идем по значению один раз и помним все места фильтра, где можем быть (бит n:
+    первые n знаков фильтра пройдены), поэтому время не зависит от числа звездочек."""
+    tokens = glob_tokens(pattern)
+    skips = sum(1 << n for n, t in enumerate(tokens) if t[1])  # звездочка подходит и пустой, двух подряд не бывает
+    loops = sum(1 << n for n, t in enumerate(tokens) if t[2])
+    fits = {ch: sum(1 << n for n, t in enumerate(tokens) if (t[0] == ch if isinstance(t[0], str) else t[0].match(ch)))
+            for ch in set(value)}
+    places = 1 | (skips & 1) << 1
+    for ch in value:
+        here = places & fits[ch]
+        places = here << 1 | here & loops
+        places |= (places & skips) << 1
+    return bool(places >> len(tokens) & 1)
 
 
 def _filter_hit(patterns: list[str], value: str) -> bool:
@@ -392,21 +412,47 @@ def _filter_hit(patterns: list[str], value: str) -> bool:
     for p in patterns:
         neg = p.startswith("!")
         try:
-            rx = glob_re(p[1:] if neg else p)
+            found = glob_hit(p[1:] if neg else p, value)
         except re.error:  # шаблон, который GitHub, может быть, понимает иначе ('+', '[]', '[z-a]'): не гадаем
             raise FilterUnparsed from None
-        if rx.match(value):
+        if found:
             hit = not neg
     return hit
 
 
-_QUOTED = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"\\]|\\.)*\"")
+_SIGN = re.compile(r"[\[\]'\"]")
+_IN_DOUBLE = re.compile(r"\\.|\"")  # в двойных кавычках `\"` строку не закрывает
 
 
-def _depth(text: str) -> int:
-    """Глубина скобок `[` без учета кавычек: `'src/[a-z]*'` списка не закрывает и не открывает."""
-    bare = _QUOTED.sub("", text)
-    return bare.count("[") - bare.count("]")
+class _List:
+    """Список `[...]` на нескольких строках: накопленный текст и глубина скобок. Каждая строка читается один раз, кавычка
+    может закрыться на следующей. Скобки внутри кавычек (`'src/[a-z]*'`) список не закрывают и не открывают."""
+
+    def __init__(self, target: str, text: str, at: int):
+        self.target, self.at = target, at  # ключ или "on" и его отступ
+        self.lines: list[str] = []
+        self.depth, self.quote = 0, ""
+        self.add(text)
+
+    def add(self, text: str) -> None:
+        self.lines.append(text)
+        at = 0
+        while m := (_IN_DOUBLE if self.quote == '"' else _SIGN).search(text, at):
+            sign, at = m.group(), m.end()
+            if self.quote:
+                self.quote = "" if sign == self.quote else self.quote
+            elif sign in "'\"":
+                self.quote = sign
+            else:
+                self.depth += {"[": 1, "]": -1}.get(sign, 0)
+
+    @property
+    def open(self) -> bool:
+        return self.depth > 0
+
+    @property
+    def text(self) -> str:
+        return " ".join(self.lines)
 
 
 def _flow_items(text: str) -> list[str]:
@@ -460,17 +506,25 @@ def push_filters(text: str) -> dict[str, list[str]] | None:
     «запустится», ни «не запустится»."""
     found, filters = False, {}
     in_on = in_push = False
-    push_indent = key = key_indent = event_indent = None
-    pending = None  # (ключ или "on", накопленный текст, отступ ключа) незакрытого списка `[...`
+    push_indent = key = event_indent = None
+    key_indent = 0
+    pending: _List | None = None  # незакрытый список `[...`
     push_seen = False  # событие push названо в блоке on: (проверка, что разбор ничего не пропустил)
 
-    def close(target: str, acc: str) -> None:
+    def begin(target: str, text: str, at: int) -> _List | None:
+        started = _List(target, text, at)
+        if started.open:
+            return started
+        close(started)
+        return None
+
+    def close(done: _List) -> None:
         nonlocal found
-        items = _flow_items(acc)
-        if target == "on":
+        items = _flow_items(done.text)
+        if done.target == "on":
             found = found or "push" in items
         else:
-            filters.setdefault(target, []).extend(items)
+            filters.setdefault(done.target, []).extend(items)
 
     for line in text.replace("\r", "").split("\n"):
         stripped = line.split(" #", 1)[0].rstrip() if not line.lstrip().startswith("#") else ""
@@ -479,15 +533,12 @@ def push_filters(text: str) -> dict[str, list[str]] | None:
         indent = len(stripped) - len(stripped.lstrip())
         s = stripped.strip()
         if pending is not None:
-            target, acc, at = pending
-            if indent <= at and not s.startswith("]"):
+            if indent <= pending.at and not s.startswith("]"):
                 raise FilterUnparsed  # список не закрыт, а началась следующая запись
-            acc += " " + s
-            if _depth(acc) > 0:
-                pending = (target, acc, at)
-            else:
+            pending.add(s)
+            if not pending.open:
+                close(pending)
                 pending = None
-                close(target, acc)
             continue
         if indent == 0:
             in_on, in_push, key, event_indent = False, False, None, None
@@ -498,10 +549,7 @@ def push_filters(text: str) -> dict[str, list[str]] | None:
                 if PUSH_EVENT.search(rest):
                     push_seen = True
                 if rest.startswith("["):
-                    if _depth(rest) > 0:
-                        pending = ("on", rest, 0)
-                    else:
-                        close("on", rest)
+                    pending = begin("on", rest, 0)
                 elif rest and not rest.startswith("{"):
                     found = found or _scalar(rest) == "push"
             continue
@@ -532,20 +580,14 @@ def push_filters(text: str) -> dict[str, list[str]] | None:
             rest = m.group(2).strip()
             filters.setdefault(key, [])
             if rest.startswith("["):
-                if _depth(rest) > 0:
-                    pending = (key, rest, key_indent)
-                else:
-                    close(key, rest)
+                pending = begin(key, rest, key_indent)
             elif rest:
                 filters[key].append(_scalar(rest))
         elif key and (indent > key_indent or (indent == key_indent and s.startswith("- "))):  # пункты и на отступе ключа (#781)
             if s.startswith("- "):
                 filters[key].append(_scalar(s[2:]))
             elif s.startswith("["):  # список на строке после ключа
-                if _depth(s) > 0:
-                    pending = (key, s, key_indent)
-                else:
-                    close(key, s)
+                pending = begin(key, s, key_indent)
             else:
                 raise FilterUnparsed
     if pending is not None or (push_seen and not found) or any(not v for v in filters.values()):
@@ -582,6 +624,8 @@ def push_workflows(texts: dict[str, str], default_branch: str, article_path: str
             filters = push_filters(text)
             if filters is None:
                 continue
+            if sum(len(p) for ps in filters.values() for p in ps) > FILTERS_MAX:
+                raise FilterUnparsed
             default_hit = runs_on(filters, default_branch, article_path)
             ours_hit = runs_on(filters, OUR_BRANCH, article_path)
         except FilterUnparsed:

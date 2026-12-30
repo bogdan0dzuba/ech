@@ -1903,6 +1903,36 @@ class WmQuery(Base):
     attempted_at: Mapped[datetime] = _ts(default=now)  # последняя попытка сбора (удачная или нет)
 
 
+class SearchSplit(Base):
+    """Сколько показов и переходов из поиска пришло по названию компании, а сколько по остальным запросам (Issue #2055,
+    миграция 0196): строка на клиента, систему и период. span: last28 (последнее окно 28 дней, заменяется каждым сбором)
+    или календарный месяц ГГГГ-ММ (для месячного отчета; собранный месяц не меняется). Только четыре числа: текстов
+    запросов здесь нет. Google делит запросы сам, Яндекс считает echo_api.search_split по названию клиента и домену.
+    status no_data: система ответила, но разделить нечего (причина в reason), это не ноль; число None: неизвестно.
+    Стирается при отключении своей системы, при слиянии аккаунтов (DROP) и с клиентом (каскад)."""
+
+    __tablename__ = "search_split"
+    __table_args__ = (
+        CheckConstraint("system IN ('yandex', 'google')", name="ck_search_split_system"),
+        CheckConstraint("status IN ('ok', 'no_data')", name="ck_search_split_status"),
+        CheckConstraint("status = 'ok' OR reason IS NOT NULL", name="ck_search_split_reason"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    system: Mapped[str] = mapped_column(String(8), primary_key=True)
+    span: Mapped[str] = mapped_column(String(8), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))  # сайт Вебмастера или Search Console: сменился, числа не его
+    status: Mapped[str] = mapped_column(String(8))
+    reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    brand_shows: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    brand_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    other_shows: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    other_clicks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    rule: Mapped[str | None] = mapped_column(String(16), nullable=True)  # отпечаток правила Яндекса (Brand.mark)
+    period_from: Mapped[date] = mapped_column(Date)
+    period_to: Mapped[date] = mapped_column(Date)
+    fetched_at: Mapped[datetime] = _ts(default=now)
+
+
 class WmSnapshot(Base):
     """Подробности Яндекс Вебмастера сайта клиента (Issue #973, этап 2, пакет П5 направления OpenSEO): последний снимок
     по виду, строка на (client_id, kind). kind: diagnostics (коды проблем сайта с важностью, состоянием и датой),
@@ -3862,7 +3892,8 @@ class ArticleWindow(Base):
     «Статьи Echo AI» блока результатов: сумма по адресам наших вышедших статей и итог сайта на той же основе (доля).
 
     source: google_search (показы и клики Search Console по страницам, сайт aggregationType byPage) или metrika
-    (визиты людей из поиска без роботов по странице входа и заявки этих визитов; сайт = все такие визиты). period:
+    (визиты людей из поиска без роботов по странице входа и заявки этих визитов; сайт = все такие визиты) или
+    google_genai (те же страницы в ответах ИИ Google, только 28 дней и без итога сайта, Issue #2036). period:
     28, 90 дней или start (с даты начала работы, metric_days.start_date). Числа и day_from..day_to это последний
     удачный сбор (снимок целиком, частичных сумм нет); status и error это последняя попытка: при сбое прежний снимок
     остается со своими датами. pages_fp: отпечаток набора статей снимка (вышла новая или снята: снимок пересобирается).
@@ -3871,7 +3902,7 @@ class ArticleWindow(Base):
 
     __tablename__ = "article_window"
     __table_args__ = (
-        CheckConstraint("source IN ('google_search', 'metrika')", name="ck_article_window_source"),
+        CheckConstraint("source IN ('google_search', 'metrika', 'google_genai')", name="ck_article_window_source"),
         CheckConstraint("period IN ('28', '90', 'start')", name="ck_article_window_period"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_article_window_status"),
         CheckConstraint("(status = 'ok') = (error IS NULL)", name="ck_article_window_error"),

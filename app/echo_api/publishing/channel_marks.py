@@ -51,7 +51,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
     since = {} if not home or client.channel_daily_limit == 0 else dict(db.execute(
         select(ChannelAutopost.channel, ChannelAutopost.since).where(
             ChannelAutopost.client_id == client_id, ChannelAutopost.enabled.is_(True),
-            ChannelAutopost.site_url == home)).tuples().all())
+            ChannelAutopost.site_url == home)).all())
     closed = {(r.object_id, r.channel, r.action) for r in db.execute(select(
         AuditLog.object_id, AuditLog.action, AuditLog.detail["channel"].as_string().label("channel")).where(
         AuditLog.client_id == client_id, AuditLog.action.in_(("channel_declined", "announce_skipped")),

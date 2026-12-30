@@ -200,6 +200,12 @@ class QWm(FakeWm):
                 "date_from": "2026-12-09" if self.qa else None, "date_to": "2026-12-22" if self.qa else None}
 
 
+def window_reads(api):
+    """Чтения окна сбора; целые календарные месяцы отдельно читает деление по названию компании (#2055)."""
+    return [c for c in api.calls if c[0] == "popular"
+            and not (c[3] and c[3].day == 1 and (c[4] + timedelta(days=1)).day == 1)]
+
+
 def snap(db, cid):
     db.expire_all()
     return db.get(WmQuery, cid)
@@ -307,7 +313,7 @@ def test_empty_popular_list_is_replaced_by_query_analytics(web, db, gw, on):
     counts = collect(gw, api)
     assert (counts["queries_qa"], counts["queries_ok"], counts["queries_empty"]) == (1, 1, 0)
     assert counts["queries_qa_partial"] == 0
-    assert api.names().count("popular") == 2 and [c[1:3] for c in api.calls if c[0] == "qa_queries"] == [(token, HOST)]
+    assert len(window_reads(api)) == 2 and [c[1:3] for c in api.calls if c[0] == "qa_queries"] == [(token, HOST)]
     row = snap(db, cid)
     assert [r["query"] for r in row.rows] == ["котел купить"] and row.dropped_pii == 1  # тот же фильтр ПДн
     assert (row.period_from, row.period_to) == (date(2026, 12, 9), date(2026, 12, 22))  # период из ответа Яндекса
@@ -392,7 +398,7 @@ def test_query_analytics_stops_with_the_client_time(web, db, gw, on, monkeypatch
     real = collect_budget.Budget.check
 
     def check(self, *a, **kw):
-        if api.names().count("popular") == 2:
+        if len(window_reads(api)) == 2:
             raise collect_budget.ClientTimeout()
         return real(self)
 
@@ -410,14 +416,14 @@ def test_week_is_not_asked_when_client_time_is_over(web, db, gw, on, monkeypatch
             raise collect_budget.ClientTimeout()
 
     monkeypatch.setattr(collect_budget.Budget, "check", check)
-    assert collect(gw, api)["client_timeout"] == 1 and api.names().count("popular") == 1
+    assert collect(gw, api)["client_timeout"] == 1 and len(window_reads(api)) == 1
 
 
 def test_month_with_queries_is_not_asked_twice(web, db, gw, on):
     setup_client(web, db, gw)
     api = QWm()
     counts = collect(gw, api)
-    assert api.names().count("popular") == 1 and not [k for k in counts if k.startswith("queries_retry")]
+    assert len(window_reads(api)) == 1 and not [k for k in counts if k.startswith("queries_retry")]
 
 
 def test_empty_answer_is_no_data_not_zero(web, db, gw, on):

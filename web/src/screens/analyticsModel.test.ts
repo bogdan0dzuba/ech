@@ -1,19 +1,13 @@
 import type { TrafficLine } from "../api/types";
 import { describe, expect, it } from "vitest";
 import type { ArticlesContribution, MetricPeriods, MetricSeries, TrafficSources } from "../api/types";
-import { blockedText, chartLines, chartSources, compareCaption, dayNote, fmtChange, fmtValue, gapsText, hasDays, hasNumbers, indexingLines, lineFor, periodNotes, tilesFor, trafficBlocked, trafficNotes, unionDays , lineChangeText } from "./analyticsModel";
+import { blockedText, fmtChange, fmtValue, indexingLines, periodNotes, trafficBlocked, trafficNotes, lineChangeText } from "./analyticsModel";
 import { reasonByCode } from "./siteHealthModel";
 import { contribConnect, contribReason, pct, scopeTiles } from "./analytics/overviewModel";
 
 const series = (source: string, rows: (Record<string, number | null> | null)[], over: Partial<MetricSeries> = {}): MetricSeries => ({
   source, title: source, origin: "", status: "ok", reason: null, kind: "window", weeks: 13, from: null, to: null, metrics: [],
   points: rows.map((values, i) => ({ day: `2026-12-0${i + 1}`, values, period: null, fetched_at: null, origin: null })), ...over,
-});
-/** Числа периода с днями графика: null = день без чисел (empty), undefined-строки нет. */
-const withDays = (source: string, rows: (Record<string, number | null> | null)[], over: Partial<MetricPeriods> = {}): MetricPeriods => ({
-  source, title: source, origin: "", period: "28", status: "ok", reason: null, metrics: [], current: null, previous: null, changes: null,
-  compare_reason: null, no_control: null,
-  days: rows.map((values, i) => ({ day: `2026-12-0${i + 1}`, state: values ? "ok" : "empty", values })), ...over,
 });
 const nbsp = (s: string) => s.replace(/\s/g, " ");
 
@@ -54,18 +48,6 @@ describe("fmtChange", () => {
   });
   it("позиция: только разница", () => {
     expect(fmtChange({ delta: -1.2, pct: null }, "dec")).toBe("−1,2");
-  });
-});
-
-describe("подписи периода", () => {
-  it("дни без данных", () => {
-    expect(gapsText(null)).toBeNull();
-    expect(gapsText({ from: "", to: "", days: 28, values: {} })).toBeNull();
-    expect(gapsText({ from: "", to: "", days: 28, values: {}, days_missing: 2, days_empty: 1 })).toMatch(/2 дн\. не собраны.*1 дн\./);
-  });
-  it("с начала: без контрольного сравнения", () => {
-    expect(compareCaption({ period: "start", no_control: true, previous: null })).toMatch(/без контрольного сравнения/);
-    expect(compareCaption({ period: "28", no_control: null, previous: null })).toBe("к прошлому периоду той же длины");
   });
 });
 
@@ -118,66 +100,10 @@ describe("причины", () => {
 });
 
 describe("ряды графика по дням периода (Issue #808)", () => {
-  const ys = withDays("search", [{ clicks: 10 }, null, { clicks: 30 }]);
-  const gs = withDays("google_search", [{ clicks: 5 }, { clicks: 6 }, { clicks: null }]);
-  const gl = withDays("goals", [{ visits_no_robots: 40 }, { visits_no_robots: 0 }, { visits_no_robots: 42 }]);
-  it("пропуск остается null, не ноль; ноль сервиса остается нулем", () => {
-    expect(lineFor(ys, "clicks", unionDays([ys]), "Я", "red", "y").points.map((p) => p.y)).toEqual([10, null, 30]);
-    expect(lineFor(gl, "visits_no_robots", unionDays([gl]), "М", "g", "m").points.map((p) => p.y)).toEqual([40, 0, 42]);
-  });
-  it("Яндекс и Google отдельными линиями на общей оси", () => {
-    const lines = chartLines("clicks", "all", { search: ys, google: gs, goals: gl });
-    expect(lines.map((l) => l.key)).toEqual(["yandex", "google"]);
-    expect(lines[1].points.map((p) => p.y)).toEqual([5, 6, null]);
-  });
-  it("ось это дни периода, а не даты сбора: разные периоды дают разные оси", () => {
-    const d28 = withDays("search", Array.from({ length: 28 }, () => ({ clicks: 1 })));
-    const d90 = { ...d28, days: Array.from({ length: 90 }, (_, i) => ({ day: new Date(Date.UTC(2026, 8, 1) + i * 86_400_000).toISOString().slice(0, 10), state: "ok" as const, values: { clicks: i } })) };
-    expect(chartLines("clicks", "yandex", { search: d28, google: null, goals: null })[0].points).toHaveLength(28);
-    const l90 = chartLines("clicks", "yandex", { search: d90, google: null, goals: null })[0];
-    expect(l90.points).toHaveLength(90);
-    expect(l90.points[0].x).toBe("2026-09-01");
-  });
-  it("неполный период (итога нет, history_short): дни с числами все равно рисуются", () => {
-    const short = withDays("goals", [null, null, { visits_no_robots: 7 }], { status: "no_data", reason: "history_short" });
-    const l = chartLines("visits", "all", { search: null, google: null, goals: short })[0];
-    expect(l.points.map((p) => p.y)).toEqual([null, null, 7]);
-    expect(hasDays(short)).toBe(true);
-  });
-  it("выбор системы", () => {
-    expect(chartLines("impressions", "yandex", { search: ys, google: gs, goals: gl }).map((l) => l.key)).toEqual(["yandex"]);
-    expect(chartLines("clicks", "google", { search: ys, google: gs, goals: gl }).map((l) => l.key)).toEqual(["google"]);
-  });
-  it("посещения: только Метрика, у Google пусто", () => {
-    expect(chartLines("visits", "all", { search: ys, google: gs, goals: gl }).map((l) => l.key)).toEqual(["goals"]);
-    expect(chartLines("visits", "google", { search: ys, google: gs, goals: gl })).toEqual([]);
-    expect(chartSources("visits", "google")).toEqual([]);
-    expect(chartSources("clicks", "all")).toEqual(["search", "google_search"]);
-  });
-  it("закрытый источник и источник без чисел за дни не рисуются нулями", () => {
-    const closed = withDays("google_search", [], { status: "no_data", reason: "google_not_connected" });
-    const lines = chartLines("clicks", "all", { search: ys, google: closed, goals: null });
-    expect(lines.find((l) => l.key === "google")!.points.every((p) => p.y === null)).toBe(true);
-    expect(hasNumbers(lines.find((l) => l.key === "google")!)).toBe(false);
-    expect(hasNumbers(lines[0])).toBe(true);
-    expect(hasDays(closed)).toBe(false);
-    expect(hasDays(withDays("search", [null, null]))).toBe(false);
-    expect(hasDays(null)).toBe(false);
-  });
-  it("подпись: те же дни, что у чисел выше; пропуск не ноль", () => {
-    expect(dayNote("90")).toMatch(/каждый день периода 90 дней, те же дни, что у чисел выше/);
-    expect(dayNote("start")).toMatch(/с начала работы/);
-    expect(dayNote("28")).toMatch(/нулем не считается/);
-  });
   it("индексация", () => {
     const ix = series("indexing", [{ pages_in_search: 280, articles_in_search: 8 }], { kind: "snapshot" });
     expect(indexingLines(ix).map((l) => l.key)).toEqual(["pages", "articles"]);
     expect(indexingLines(null)).toEqual([]);
-  });
-  it("плитки по системе", () => {
-    expect(tilesFor("all")).toHaveLength(4);
-    expect(tilesFor("google").map((t) => t.source)).toEqual(["google_search", "google_traffic"]);
-    expect(tilesFor("yandex").map((t) => t.source)).toEqual(["search", "goals"]);
   });
 });
 

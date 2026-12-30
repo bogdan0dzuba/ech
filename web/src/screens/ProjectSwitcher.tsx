@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent
 import { useLocation, useNavigate } from "react-router-dom";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
-import { hasSection } from "../roles";
+import { hasSection, onlySeat } from "../roles";
 import { SiteTags } from "../ui/SiteTags";
 import { toast } from "../ui/kit";
 import type { Me, Project } from "../api/types";
@@ -156,7 +156,7 @@ export function ProjectSwitcher() {
     const twins = projects.filter((x) => domain(x) === site).length > 1;
     const extra = [
       !site ? "сайт не указан" : twins || (staff && !isSiteName(p.name, p.site_url)) ? p.name : "",
-      p.lead || staff ? "" : p.team_shared ? "наш сайт" : p.role === "member" ? "вы участник" : "",
+      p.lead || staff ? "" : p.team_shared ? "наш сайт" : p.role === "member" && !onlySeat(me, projects) ? "вы участник" : "",
     ].filter(Boolean).join(" · ");
     return (
       <button key={p.id} type="button" role="menuitemradio" aria-checked={p.id === selected.id} className="it proj-item" disabled={busy} onClick={() => void choose(p)}>
@@ -216,11 +216,11 @@ export function ProjectSwitcher() {
             close(false);
             navigate(hasSection(me, "clients") ? "/admin/clients" : "/sites");
           }}>{hasSection(me, "clients") ? "Все клиенты" : "Все мои сайты"}</button>
-          <button type="button" role="menuitem" className="it" onClick={() => {
+          {!onlySeat(me, projects) && <button type="button" role="menuitem" className="it" onClick={() => {
             close(false);
             const first = me.platform_role === "client" && projects.length === 1 && !me.site && me.membership_role === "owner";
             navigate(first ? "/connect?step=site&guided=1" : "/sites?add=1");
-          }}>Добавить сайт</button>
+          }}>Добавить сайт</button>}
           </div>
         </div>
       )}

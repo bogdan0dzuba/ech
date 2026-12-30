@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { AiBots, AiQuestionRow, AiResults, AiSystemRow, TrafficAi, TrafficAiRow } from "../api/types";
-import { useMe } from "../auth/session";
+import type { AiBots, ArticleAiItem, AiQuestionRow, AiResults, AiSystemRow, TrafficAi, TrafficAiRow } from "../api/types";
+import { useMe, useSeat } from "../auth/session";
 import { errorText } from "../errors";
 import { isTeam } from "../roles";
 import { Hint } from "../ui/Hint";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
-import { botsEmptyText, botsTotals, flagText, headlines, hitsText, missing, modelText, notNamed, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
+import { articlesAiNote, articlesAiText, botsEmptyText, botsTotals, flagText, headlines, hitsText, missing, modelText, notNamed, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
 import { SourceCard } from "./SiteHealth";
 import { ConnectLink } from "./ConnectLink";
 import { HEALTH_STATUS, needsConnectLink, setupReason } from "./siteHealthModel";
@@ -28,18 +28,19 @@ export default function AiVisibility() {
       <div className="stack-lg ai-page">
         <People support={!!me.support} />
         <Probes support={!!me.support} />
-        <GoogleGenai />
+        <GoogleGenai support={!!me.support} />
         {isTeam(me) && <Robots support={!!me.support} blogPlace={me.site?.blog_place ?? null} blogUrl={me.site?.blog_url ?? null} />}
       </div>
     </>
   );
 }
 
-function GoogleGenai() {
+function GoogleGenai({ support }: { support: boolean }) {
   const api = useApi();
   const res = useAsync(() => api.getSiteHealth(), [api]);
   const genai = res.status === "ready" ? res.data.sources.find((s) => s.key === "google_genai") : undefined;
   const quiet = genai && setupReason(genai) === "google_not_connected";
+  const none = genai && genai.reason === "google_no_rows" && genai.items.length === 0; // Google ответил, показов у сайта нет
   if (res.status === "ready" && !genai) return null;
   return (
     <section className="card stack" aria-labelledby="ai-search">
@@ -49,7 +50,9 @@ function GoogleGenai() {
       {res.status === "ready" && (
         <>
           {/* пустое место без чисел занимает строку, а не карточку */}
-          {genai && !quiet ? <SourceCard s={genai} /> : (
+          {genai && !quiet && !none && <SourceCard s={genai} />}
+          {none && <p className="small muted" data-source="google_genai">Показов в ответах ИИ Google пока не видно. Проверяем раз в сутки.</p>}
+          {quiet && (
             <ul className="ai-lines">
               <li data-source="google_genai">
                 <b>Google, генеративный поиск</b>
@@ -58,9 +61,68 @@ function GoogleGenai() {
               </li>
             </ul>
           )}
+          {/* режиму поддержки сервер этих чисел не отдает (решение 110) */}
+          {genai && !quiet && !support && <GoogleArticles />}
         </>
       )}
     </section>
+  );
+}
+
+const FIRST_ARTICLES = 10;
+
+/** Какие статьи Google показал в ответах ИИ (Issue #2036). Причину закрытого доступа уже назвала карточка выше. */
+function GoogleArticles() {
+  const api = useApi();
+  const res = useAsync(() => api.getArticlesAi(), [api]);
+  if (res.status === "loading") return <LoadingBlock rows={2} />;
+  if (res.status === "error") return <ErrorState title="Не удалось загрузить статьи" hint={errorText(res.error)} onRetry={res.retry} />;
+  const d = res.data;
+  const text = articlesAiText(d);
+  if (!text) return null;
+  const rest = d.items.slice(FIRST_ARTICLES);
+  return (
+    <div className="stack" data-block="articles-ai" data-status={d.status}>
+      <h3>Статьи в ответах ИИ Google</h3>
+      <p>{text}</p>
+      {articlesAiNote(d) && <p className="small muted">{articlesAiNote(d)}</p>}
+      {d.items.length > 0 && <ArticleAiTable items={d.items.slice(0, FIRST_ARTICLES)} />}
+      {rest.length > 0 && (
+        <details>
+          <summary>Остальные статьи: {rest.length}</summary>
+          <ArticleAiTable items={rest} />
+        </details>
+      )}
+    </div>
+  );
+}
+
+function ArticleAiTable({ items }: { items: ArticleAiItem[] }) {
+  return (
+    <div className="table-wrap">
+      <table className="t ai-probes">
+        <thead>
+          <tr>
+            <th>Статья</th>
+            <th className="r">Показы</th>
+            <th className="r">Переходы</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((i) => {
+            const href = safeHref(i.url);
+            const name = i.title || i.url;
+            return (
+              <tr key={i.publication_id}>
+                <td>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{name}</a> : name}</td>
+                <td className="r" data-label="Показы">{nf.format(i.impressions)}</td>
+                <td className="r" data-label="Переходы">{nf.format(i.clicks)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -336,6 +398,7 @@ function PeopleData() {
 }
 
 function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
+  const seat = useSeat();
   const leadsOk = d.leads === "ok" && total.leads !== null;
   return (
     <>
@@ -371,7 +434,7 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
       {!leadsOk && d.leads_text && (
         <p className="small muted">
           {d.leads_text}.
-          {d.leads === "not_chosen" && (
+          {d.leads === "not_chosen" && !seat && (
             <>
               {" "}Отметить, какие цели Метрики считать заявками, можно в <Link to="/settings#lead-goals">«Настройках»</Link>, строка «Заявки с сайта».
             </>

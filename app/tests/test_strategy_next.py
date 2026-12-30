@@ -29,6 +29,7 @@ from echo_api.models import (
     Brief,
     Client,
     Membership,
+    ServicePackage,
     SiteIndex,
     SiteIndexPage,
     SitePlan,
@@ -1241,6 +1242,15 @@ def test_steps_and_build_count_with_the_same_numbers(auto, db, monkeypatch):
     assert seen == [health, None, health]
 
 
+def test_next_plan_is_built_without_health(auto, db, monkeypatch):
+    """Ошибка базы в «Здоровье сайта» откатывает только точку сохранения: следующий план собран без его чисел."""
+    cid, row = auto
+    write(db, cid, planned(row))
+    monkeypatch.setattr(svc.site_health, "build", lambda s, *a, **k: s.execute(text("SELECT 1 / 0")))
+    built = strategy_next.run(db, cid).built
+    assert built is not None and {x["name"]: x["status"] for x in built.inputs}["health"] == "no_data"
+
+
 def test_broken_calculation_does_not_hide_the_steps(auto, db, monkeypatch, caplog):
     cid, row = auto
     write(db, cid, planned(row))
@@ -1319,3 +1329,28 @@ def test_first_plan_on_the_whole_set_does_not_ask_for_a_new_one_at_once(web, db,
     write(db, cid, planned(row))
     got = step(db, cid)
     assert (got["done"], got["code"]) == (False, "no_new_topics")  # план написан: теперь набор действительно нужен
+
+
+def test_uncovered_counts_only_what_a_new_set_must_give(auto, db):
+    """Тем в наборе пять, в плане три: из семи оплаченных статей следующему набору остаются две (#2080)."""
+    cid, row = auto
+    assert strategy_next.uncovered(db, cid) == 0  # тарифа нет
+    pkg = ServicePackage(client_id=cid, plan_title="Месяц", articles_per_month=7, term_months=1,
+                         started_on=date(2026, 11, 20))
+    db.add(pkg)
+    db.commit()
+    assert strategy_next.uncovered(db, cid) == 2
+    free = next(q for q in QUERIES if q not in fresh(row))
+    write(db, cid, fresh(row)[:1])
+    write(db, cid, fresh(row)[1:2], published=False)
+    assert strategy_next.uncovered(db, cid) == 2  # написанная статья больше не тема плана: дважды не вычитается
+    have = strategy_next.stock(db, cid)
+    with pytest.MonkeyPatch.context() as m:  # план до замера спроса заменят: его темы снова свободны и вычитаются раз
+        m.setattr(strategy_next, "stock", lambda *_: have._replace(outdated=True))
+        assert strategy_next.uncovered(db, cid) == 2
+    db.add(StrategyTopicVeto(client_id=cid, site_id=row.site_id, topic_key=svc.st.topic_key(free), query=free, reason=""))
+    db.commit()
+    assert strategy_next.uncovered(db, cid) == 3
+    pkg.articles_per_month = 30  # потолок месяца три: больше набор давать не обязан
+    db.commit()
+    assert strategy_next.uncovered(db, cid) == 3

@@ -1,6 +1,7 @@
 /**
  * Где появиться, чтобы нейросети назвали клиента (Issue #2063): на какие сайты ссылаются ответы и где названы конкуренты,
  * а клиента нет. Сервер: app/echo_api/ai_insights.py, `sources` и `gaps` последнего замера. Замера нет это «нет данных».
+ * Услуги клиента, их страницы и цены (Issue #2065) от замера не зависят: app/echo_api/service_pages.py.
  */
 import { ApiRequestError } from "./types";
 
@@ -18,7 +19,28 @@ export interface AiSite {
 }
 export interface AiGap { question: string; system: string; kind: "search" | "model"; competitors: string[] }
 
+export interface ServicePage {
+  name: string;
+  /** Страница услуги на сайте клиента. null: не нашли. */
+  page: { url: string; title: string; noindex: boolean } | null;
+  /** Строка с ценой с сайта; own: она на странице услуги; sure: названа почти как услуга, иначе только похожа. */
+  price: { value: string; own: boolean; sure: boolean } | null;
+}
+export interface ServicePages {
+  /** Откуда услуги: анкета; сайт, пока списка в анкете нет; none: не знаем. */
+  source: "brief" | "site" | "none";
+  services: ServicePage[];
+  /** Полнота списка страниц сайта. none: страниц не читали, «не нашли» говорить нельзя. */
+  pages: "ok" | "partial" | "none";
+  /** Чего не хватает в неполном списке. */
+  why: string | null;
+  /** День, когда читали цены. null: не читали или сайт почти не прочитался. */
+  prices_on: string | null;
+}
+
 export interface AiPlaces {
+  /** null: сервер не ответил, остальной экран от этого не зависит. */
+  services: ServicePages | null;
   /** Вопросы клиента утверждены; нет: спрашивать нейросети было не о чем. */
   approved: boolean;
   /** Последний замер каждой нейросети по нынешним вопросам. Пусто: полных ответов на них нет, прежние замеры могли быть. */
@@ -60,9 +82,28 @@ const page = (v: unknown): v is string => {
   try { return new URL(v).hostname !== ""; } catch { return false; }
 };
 
-export function normalizeAiPlaces(sources: unknown, gaps: unknown): AiPlaces {
+function servicePages(raw: unknown): ServicePages {
+  const s = obj(raw);
+  return {
+    source: s.source === "brief" || s.source === "site" ? s.source : "none",
+    pages: s.pages === "ok" || s.pages === "partial" ? s.pages : "none",
+    why: typeof s.why === "string" ? s.why : null,
+    prices_on: typeof s.prices_on === "string" ? s.prices_on : null,
+    services: objs(s.services).map((r) => {
+      const at = r.page === null ? null : obj(r.page), price = r.price === null ? null : obj(r.price);
+      return {
+        name: text(r.name),
+        page: at && page(at.url) ? { url: at.url, title: text(at.title), noindex: at.noindex === true } : null,
+        price: price && { value: text(price.value), own: price.own === true, sure: price.sure === true },
+      };
+    }),
+  };
+}
+
+export function normalizeAiPlaces(sources: unknown, gaps: unknown, services: unknown): AiPlaces {
   const s = obj(sources), g = obj(gaps);
   return {
+    services: services === null ? null : servicePages(services),
     approved: s.panel_version !== null,
     asked: objs(s.runs).map((r) => ({ system: text(r.system), kind: kind(r.kind), measured_on: text(r.measured_on) })),
     answers: count(s.ok_answers),

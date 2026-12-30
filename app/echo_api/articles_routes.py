@@ -737,8 +737,7 @@ def rewrite_draft(article_id: str, channel: str, body: RewriteBody, cur: Current
     if got.error == "access":
         ai_gateway.reject_key(db, key)
         db.commit()
-    person_first(db, user_id)
-    content.lock_client(db, client_id)
+    crosspost.lock_change(db, [client_id], user_id)
     art = _article(db, client_id, article_id)
     if art is None:
         db.rollback()
@@ -801,8 +800,7 @@ def draw_picture(article_id: str, channel: str, body: PictureAsk, cur: Current =
     if got[1] == "access":
         ai_gateway.reject_key(db, key)
         db.commit()
-    person_first(db, user_id)
-    content.lock_client(db, client_id)
+    crosspost.lock_change(db, [client_id], user_id)
     art = _article(db, client_id, article_id)
     if art is None:
         db.rollback()
@@ -923,8 +921,7 @@ def keep_draft(article_id: str, channel: str, body: KeepBody, cur: Current = Dep
 
 def _hold_owner(db: Session, cur: Current) -> None:
     """Человек, замок клиента (раньше чтения статьи: импорт и публикатор ждут решения), затем строка клиента."""
-    person_first(db, cur.user.id)
-    content.lock_client(db, cur.client.id)
+    crosspost.lock_change(db, [cur.client.id], cur.user.id)
     if not _may_edit(db, cur.user.id, cur.client.id):
         db.rollback()
         raise HTTPException(403, "owner_only")

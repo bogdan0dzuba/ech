@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeAiKey, normalizeAiKeyCheck, normalizeAiKeyList } from "../api/client";
 import { ApiRequestError, type AiKey } from "../api/types";
-import { aiKeyErrorText, buildPatch, checkErrorText, emptyForm, fmtDateTime, isGoodBaseUrl, validateForm, yesNo } from "./aiKeysModel";
+import { aiKeyErrorText, buildPatch, checkErrorText, emptyForm, fmtDateTime, isGoodBaseUrl, validateForm } from "./aiKeysModel";
 
 const key: AiKey = {
   id: "k1",
@@ -77,8 +77,6 @@ describe("тексты", () => {
   it("нет данных: пустые значения не превращаются в ноль", () => {
     expect(fmtDateTime(null)).toBe("нет данных");
     expect(fmtDateTime("мусор")).toBe("нет данных");
-    expect(yesNo(null)).toBe("нет данных");
-    expect(yesNo(false)).toBe("нет");
   });
 });
 

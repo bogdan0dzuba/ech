@@ -150,6 +150,19 @@ class Apply(unittest.TestCase):
                             "--base", self.base, "--counts-only"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_client_error_turns_the_workflow_red_after_the_rest_is_published(self):
+        """Строка счетчиков и условие в content-input.yml говорят об одном; шаг стоит после пуша остальных клиентов."""
+        flow = (ECH / ".github" / "workflows" / "content-input.yml").read_text(encoding="utf-8")
+        pattern = re.search(r"grep -qE '([^']*client_error=)'", flow).group(1)
+        for counts, red in (({"client_error": 1}, True), ({"blocked": 2, "client_error": 1, "items": 1}, True),
+                            ({"blocked": 2, "improve_error": 1}, False), ({"not_client_error": 1}, False)):
+            src = Path(self.tmp.name) / "in.json"
+            src.write_text(json.dumps(resp(counts=counts)), encoding="utf-8")
+            rc, log = self.run_cli("apply", "--repo", str(self.repo), "--json", str(src))
+            found = subprocess.run(["grep", "-qE", pattern], input=log, text=True).returncode == 0
+            self.assertEqual((rc, found), (0, red), counts)
+        self.assertLess(flow.index("content_input_apply.py publish"), flow.index("steps.apply.outputs.client_error == '1'"))
+
     def test_manifest_after_apply_matches_what_server_would_skip(self):
         files = {"brief-public.md": "бриф\n", "site-pages.tsv": "# нет\n", "plan.tsv": PLAN}
         self.assertEqual(self.apply_json(resp(("shop-ru", files)))[0], 0)

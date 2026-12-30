@@ -59,7 +59,7 @@ SET: dict[str, dict] = {
                      "sha": "a" * 40},
     "platform_audit_log": {"object_id": _ref, "action": "client.test", "actor_role": "admin"},
     "ai_panel": {"status": "approved"},
-    "site_edit": {"field": "title", "link": NULL, "body": NULL},
+    "site_edit": {"field": "title", "link": NULL, "body": NULL, "retire": NULL},
     "deletion_request": {"client_ref": _ref, "status": "approved", "executed_at": NULL, "revoked_at": NULL,
                          "revoke_state": NULL},
     # состояния «все собрано»: вместе с данными ошибки быть не может

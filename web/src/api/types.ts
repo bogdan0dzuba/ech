@@ -55,7 +55,7 @@ export interface Site {
   lead_goal_ids?: string[];
   /**
    * Кто выбрал цели или почему их нет (Issue #2005). human: человек. auto: сервер взял однозначные. declined: человек намеренно оставил пусто.
-   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет. null или нет поля: сервер их еще не смотрел.
+   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет или их больше предела. null или нет поля: сервер их еще не смотрел.
    */
   lead_goals_state?: "human" | "auto" | "declined" | "no_goals" | "unclear" | null;
   /**
@@ -1155,10 +1155,6 @@ export interface ArticleReading {
   min_base: number;
 }
 
-export interface ApiError {
-  error: string;
-}
-
 /** Админка: ключи ИИ (docs/ADMIN.md, серверная часть пишется параллельно). Сам ключ сервер не возвращает никогда: только маску key_hint. */
 /** unverified: адрес отвечает и список моделей есть, но он открыт и без ключа, поэтому сам ключ так не проверить. */
 export type AiKeyStatus = "unchecked" | "ok" | "unverified" | "failed";
@@ -1768,7 +1764,7 @@ export interface WebmasterStatus {
 
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
 export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
-/** cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
+/** Коды неполадок адреса блога. Полноту подсказок сервера (access_site.DNS_FIX) сверяет с этим списком app/tests/test_access_site.py. cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
 export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks" | "caa_critical" | "cname_target_missing" | "cname_target_wrong" | "target_caa_blocks";
 export interface BlogRecord {
   type: string;
@@ -2026,7 +2022,11 @@ export interface AdminClientCard {
   duplicates?: AdminClientDup[];
   /** Ход работы от сайта до вышедших статей и что мешает дальше (client_progress, поручение 18.12). null: не прочитался. */
   progress: ClientProgress | null;
+  /** Фактов о компании не хватит на оплаченные статьи (Issue #2080). null: хватает, считать рано или не прочиталось. */
+  facts?: ClientFactsNeed | null;
 }
+/** wait: клиента пока не спрашиваем: finds находки с сайта ждут сотрудника, site сайт еще не прочитан. asked_at: спросили, ждем ответа. */
+export interface ClientFactsNeed { enough: number; need: number; wait: "finds" | "site" | null; questions: string[]; asked_at: string | null }
 /** own: клиент сам владеет кабинетом; joined: вошел в кабинет сотрудника; invited и expired: приглашение; none: входа нет. */
 export type ClientLogin =
   | { status: "own" }
@@ -3064,6 +3064,33 @@ export interface ArticlesContribution {
   google_search: ContributionBlock | null;
   metrika: ContributionBlock | null;
   top: ContributionTop[];
+}
+
+/**
+ * Статьи в ответах ИИ Google (GET /api/site/articles-ai, Issue #2036): что Google показал в AI Overviews и AI Mode за 28
+ * дней. С числами поиска и замером нейросетей не складывается. Числа только у ok; shown 0 это ответ Google, а не сбой.
+ */
+export interface ArticleAiItem {
+  publication_id: string;
+  title: string | null;
+  url: string;
+  published_on: string | null;
+  impressions: number;
+  clicks: number;
+}
+export interface ArticlesAi {
+  status: "ok" | "no_data" | "error";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  fetched_at: string | null;
+  stale: boolean | null;
+  /** Статей, о которых Google мог сказать; null = нет данных. */
+  articles: number | null;
+  shown: number | null;
+  items: ArticleAiItem[];
+  /** Код сбоя последней попытки: показаны прежние числа. */
+  last_error: string | null;
 }
 
 /** День ряда графика. ok: числа дня (ноль это ноль сервиса); empty: сервис строки не прислал; missing: не собирали. У empty и missing values = null. */
@@ -4198,8 +4225,10 @@ export interface AdminCompanyProfile {
 
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Наши записи: заголовок и краткое описание. Старые записи сайта: еще внутренняя ссылка в тексте и новый текст статьи. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
-/** link: внутренняя ссылка в тексте, text: новый текст статьи; оба только у старых записей. */
-export type SiteEditField = "title" | "excerpt" | "link" | "text";
+/** Только у старых записей: link внутренняя ссылка в тексте, text новый текст статьи, merge адрес ведет на другую статью, trash статья в корзине. */
+export type SiteEditField = "title" | "excerpt" | "link" | "text" | "merge" | "trash";
+/** Статья уходит: куда поведет ее адрес (у корзины пусто) и что теряем. linked: сколько страниц на нее ссылаются; visits: визиты из поиска за 28 дней, только сотруднику. null: данных нет. */
+export interface SiteEditRetire { url: string; title: string; words: number; headings: string[]; linked: number | null; visits: number | null }
 /** Ссылка в тексте записи: куда ведет, на каких словах, и что читатель видит вокруг них. */
 /** line: ссылка встает отдельным абзацем «Читайте также» после абзаца before; иначе ею становятся слова words между before и after. */
 export interface SiteEditLink { url: string; title: string; words: string; before: string; after: string; line: boolean }
@@ -4213,6 +4242,7 @@ export interface SiteEditItem {
   post_url: string;
   field: SiteEditField;
   link: SiteEditLink | null;
+  retire: SiteEditRetire | null;
   before: string;
   after: string;
   basis: string;
@@ -4255,8 +4285,8 @@ export interface SiteEditState {
   posts: SiteEditPost[];
   edits: SiteEditItem[];
   journal: SiteEditEvent[];
-  /** Старые записи сайта. open: их открывает доступ (отметка в плагине); enabled: владелец разрешил; allowed: сотрудник может править сейчас; text: и переписать текст статьи. */
-  old: { open: boolean; enabled: boolean; allowed: boolean; auto: boolean; text: boolean };
+  /** Старые записи сайта. open: их открывает доступ (отметка в плагине); enabled: владелец разрешил; allowed: сотрудник может править сейчас; text: и переписать текст статьи; retire: почему нельзя объединить или убрать статью, null: можно; current: владелец принял нынешний текст разрешения. */
+  old: { open: boolean; enabled: boolean; allowed: boolean; auto: boolean; text: boolean; retire: string | null; current: boolean };
 }
 /** Кусок текста записи для показа. insert: видео, форма, скрипт, картинка или таблица с сайта, n: ее номер; more: граница анонса. */
 export interface OldTextBlock { kind: "h" | "p" | "li" | "quote" | "insert" | "more"; text: string; n: number }
@@ -4267,9 +4297,10 @@ export interface OldTextPair { before: OldTextBlock[]; after: OldTextBlock[]; dr
 /** Правка старых записей сотрудником: /api/admin/clients/{id}/site-edit, раздел «Клиенты». Разрешение включает только владелец. */
 export interface OldPostsApi {
   getOldPosts(): Promise<SiteEditState>;
-  /** Предпросмотр по адресу записи: сайт только читаем. У поля link value это адрес страницы, куда поставить ссылку, у text новый текст в Markdown. */
+  /** Предпросмотр по адресу записи: сайт только читаем. У поля link value это адрес страницы, куда поставить ссылку, у text новый текст в Markdown, у merge адрес сильной статьи, у trash пусто. */
   proposeOldPost(input: { url: string; field: SiteEditField; value: string }): Promise<SiteEditState>;
-  actOldPost(item: Pick<SiteEditItem, "id" | "before_sha">, kind: "approve" | "reject" | "rollback" | "check"): Promise<SiteEditState>;
+  /** confirm: сотрудник отдельно подтвердил корзину. */
+  actOldPost(item: Pick<SiteEditItem, "id" | "before_sha">, kind: "approve" | "reject" | "rollback" | "check", confirm?: boolean): Promise<SiteEditState>;
   /** POST .../text: прочитать прежний текст записи. На сайте ничего не меняется. */
   readOldPost(url: string): Promise<OldText>;
   /** GET .../{id}/text: прежний и новый текст правки. */
@@ -4425,6 +4456,8 @@ export interface WordPressAccess {
   username: string | null;
   /** Право edit_others_posts без unfiltered_html: автоматическая сверка после сбоя связи. */
   can_reconcile: boolean;
+  /** Отметка плагина 1.9.0: можно объединять старые статьи и убирать их в корзину. */
+  can_retire: boolean;
   /** WordPress сам подтвердил, что это пароль приложения. */
   app_password_confirmed: boolean;
   /** Код причины при action_required или revoked. */
@@ -5192,6 +5225,7 @@ export interface Api {
   getTrafficSources(days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }): Promise<TrafficSources>;
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
+  getArticlesAi(): Promise<ArticlesAi>;
   getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: AnalyticsPeriod, range?: DateRange): Promise<SitePages>;
   /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1344). */

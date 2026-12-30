@@ -55,12 +55,12 @@ describe("боевой клиент API", () => {
   });
 
   it("старые записи: разрешение уходит с версией текста и сайтом, действия сотрудника идут на клиента, поля ответа не теряются", async () => {
-    const raw = { available: true, old: { open: true, enabled: true, allowed: true, auto: true, text: true }, edits: [{ id: "o 1", publication_id: null, old: true, status: "proposed", before_sha: "s", can_approve: true, field: "link", link: { url: "https://shop.ru/b/", title: "Б", words: "б", before: "а ", after: ".", line: true } }] };
+    const raw = { available: true, old: { open: true, enabled: true, allowed: true, auto: true, text: true, retire: null, current: true }, edits: [{ id: "o 1", publication_id: null, old: true, status: "proposed", before_sha: "s", can_approve: true, field: "link", link: { url: "https://shop.ru/b/", title: "Б", words: "б", before: "а ", after: ".", line: true } }] };
     const f = vi.fn().mockImplementation(async () => json(raw));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
     const got = await api.setOldPosts(true, { version: "v", site: "https://shop.ru" });
     await api.setOldPosts(false);
-    expect(got.old).toEqual({ open: true, enabled: true, allowed: true, auto: true, text: true });
+    expect(got.old).toEqual({ open: true, enabled: true, allowed: true, auto: true, text: true, retire: null, current: true });
     expect(got.edits[0]).toMatchObject({ old: true, publication_id: "", can_approve: true, field: "link", link: raw.edits[0].link });
     const own = api.clientOldPosts("c 1");
     await own.getOldPosts();
@@ -77,7 +77,7 @@ describe("боевой клиент API", () => {
       ["POST", `${base}/o%201/rollback`, undefined],
     ]);
     f.mockImplementation(async () => json({ old: { open: 1, enabled: "да" }, edits: [{ id: "x" }] }));
-    expect(await api.getSiteEdit()).toMatchObject({ old: { open: false, enabled: false, allowed: false, auto: false, text: false }, edits: [{ old: false, auto: false }] });
+    expect(await api.getSiteEdit()).toMatchObject({ old: { open: false, enabled: false, allowed: false, auto: false, text: false, retire: "retire_tick", current: false }, edits: [{ old: false, auto: false, retire: null }] });
   });
 
   it("новый текст старой записи: адреса запросов, непонятное в ответе показывается простым текстом", async () => {
@@ -447,7 +447,7 @@ describe("«Проверить права» в Вебмастере", () => {
 });
 
 describe("доступ к WordPress", () => {
-  const view = { status: "connected", site_url: "https://a.ru/blog", username: "echo-ai", can_reconcile: true, app_password_confirmed: true, reason: null, checked_at: "2026-12-14T10:00:00Z", updated_at: null };
+  const view = { status: "connected", site_url: "https://a.ru/blog", username: "echo-ai", can_reconcile: true, can_retire: true, app_password_confirmed: true, reason: null, checked_at: "2026-12-14T10:00:00Z", updated_at: null };
 
   it("normalizeWordPress копирует только известные поля и не пропускает пароль", () => {
     const n = normalizeWordPress({ ...view, app_password: "abcd efgh", secret: "x" });
@@ -458,7 +458,7 @@ describe("доступ к WordPress", () => {
     expect(chosen.section).toEqual({ source: "auto", id: 7, name: "Статьи" });
     expect(chosen.sections).toEqual([{ id: 7, name: "Статьи", count: 43 }]);
     expect(normalizeWordPress({ status: "strange" }).status).toBe("not_connected");
-    expect(normalizeWordPress({})).toMatchObject({ status: "not_connected", site_url: null, can_reconcile: false });
+    expect(normalizeWordPress({})).toMatchObject({ status: "not_connected", site_url: null, can_reconcile: false, can_retire: false });
     expect(() => normalizeWordPress(null)).toThrow();
   });
 

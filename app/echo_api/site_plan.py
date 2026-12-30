@@ -28,6 +28,8 @@ MAX_WHERE = 20  # адресов в одном пункте (остальные 
 DEEP_CLICKS = 3  # глубже этого числа переходов от главной страница считается далекой
 # из реестра бесплатного аудита: группа site и закрыт ли сайт роботам, которые ищут ответы для людей (Issue #2064)
 SITE_CHECKS = ("robots", "https", "sitemap", "noindex", "response", "speed", "geo_ai_bots")
+# у проверки название утверждает, что все в порядке: в списке «Что исправить» оно говорило бы обратное
+PROBLEM_TITLES = {"geo_ai_bots": "Сайт закрыт от нейросетей (robots.txt)"}
 NOTE = ("План составлен по тому, что робот Echo AI увидел на сайте за один обход с нашего сервера. Сайт только читается, "
         "ничего на нем не меняется. План не обещает ни позиций, ни трафика, ни попадания в ответы нейросетей.")
 ADAPTER_NOTE = ("Безопасная правка через адаптер движка (Issue #365) еще не включена: включить ее можно в разделе «Безопасная правка». "
@@ -931,7 +933,7 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None, 
             continue
         if c["status"] == audit_checks.PROBLEM:
             sev = c.get("severity") or audit_pages.severity_of_weight(c.get("weight", 5))
-            items.append(_item(c["id"], "speed" if c["id"] == "speed" else "indexing", sev, c["title"], c["summary"], [], 1, 1,
+            items.append(_item(c["id"], "speed" if c["id"] == "speed" else "indexing", sev, PROBLEM_TITLES.get(c["id"], c["title"]), c["summary"], [], 1, 1,
                                probe_src, engine, why=c.get("detail") or "", fix=c.get("fix") or ""))
         coverage.append(_cover(c["id"], c["title"], "speed" if c["id"] == "speed" else "indexing", c["status"],
                                c["summary"] if c["status"] == audit_checks.NO_DATA else None, probe_src))

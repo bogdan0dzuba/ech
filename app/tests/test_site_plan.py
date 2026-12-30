@@ -178,6 +178,7 @@ def test_site_closed_to_an_answer_bot_is_in_the_plan():
     found = item(plan, "geo_ai_bots")
     assert ids(plan) == {"geo_ai_bots"}
     assert (found["priority"], found["group"], found["fix_by"]) == ("medium", "indexing", ["client", "developer"])
+    assert found["title"] == "Сайт закрыт от нейросетей (robots.txt)"  # в «Что исправить» название говорит о беде
     assert "ChatGPT" in found["what"] and "Алиса" not in found["what"] and "oai-searchbot" in found["fix"]
     assert "это ваше решение" in found["why"] and cover(plan)["geo_ai_bots"]["status"] == "problem"
 

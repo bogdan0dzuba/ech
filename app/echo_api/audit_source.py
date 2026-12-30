@@ -13,7 +13,12 @@ PAGE_SINCE = "2026-12-31"
 NAMES = {
     "/": "Главная страница",
     "/audit-sayta/": "Аудит сайта",
+    "/blog/": "Блог",
+    "/kejs/lida/": "Кейс lida-ai.ru",
+    "/kontakty/": "Контакты",
+    "/obnovleniya/": "Радар поиска",
     "/oferta/": "Оферта",
+    "/otrasli/": "Отрасли",
     "/prodvizhenie-avtoservisa/": "Продвижение автосервиса",
     "/prodvizhenie-b2b/": "Продвижение B2B",
     "/prodvizhenie-internet-magazina/": "Продвижение интернет-магазина",

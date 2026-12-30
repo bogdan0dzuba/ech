@@ -4960,6 +4960,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     listPublished: () => must<PublishedList>("GET", "/api/published"),
     listPublishedResults: () => must<PublishedResults>("GET", "/api/published/results"),
+    getArticleWorks: () => must("GET", "/api/published/works"),
     getPostResults: () => must<PostResults>("GET", "/api/site/post-results"),
     getArticleCard: (id: string) => must<ArticleCard>("GET", `/api/articles/${encodeURIComponent(id)}/card`),
     getArticleReading: (id: string) => must<ArticleReading>("GET", `/api/articles/${encodeURIComponent(id)}/reading`),

@@ -2327,6 +2327,9 @@ export const scenarios = {
     check(await speed.getByText("Нет данных").first().isVisible(), "скорость: нет данных, не ноль");
     check(await page.getByText(/позиции не обещаем/).isVisible(), "нет обещаний позиций");
     await noOverflow("здоровье сайта");
+    // на телефоне innerWidth растет вместе с широким содержимым, поэтому ширину сверяем с clientWidth (PR 2078: «Подключить» уезжала за край)
+    const [wide, narrow] = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
+    check(wide <= narrow + 1, `здоровье сайта: вбок ${wide} > ${narrow}`);
     await noYo("здоровье сайта");
     await shot("38-site-health");
     // подсказки «?» у края экрана сдвигаются внутрь и не прокручивают страницу (решение 1335)

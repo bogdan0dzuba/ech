@@ -5,7 +5,9 @@ import hashlib
 import io
 import itertools
 import json
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -18,6 +20,7 @@ from test_article_announcements_api import URL, packet, shown
 from test_client_invites import boss, box  # noqa: F401
 from test_draft_rewrite import HEADERS, KEY, Chat, approve, sample, var_of, world  # noqa: F401
 from test_draft_rewrite import ask as rewrite_ask
+from test_person_locks import act, meet
 from test_publisher import T0
 from test_rewrite_site import MD, SHORT, file
 
@@ -32,6 +35,7 @@ from echo_api.models import (
     Client,
     DraftPicture,
     DraftVersion,
+    Membership,
     PicturePrompt,
     PictureTemplate,
     PlatformSetting,
@@ -1017,3 +1021,42 @@ def test_neighbours_do_not_mix(page, db):
         [cover] = covers_of(db, art.id)
         assert cover.name == "their.jpg" and len([r for r in rows(db, "original") if r.article_id == art.id]) == 1
         assert var_of(db, art.id).body == "Соседи"
+
+
+# ---------- две вкладки одного человека ----------
+
+
+class Slow:
+    """Нейросеть, которая отвечает по команде теста."""
+
+    def __init__(self, ready):
+        self.ready, self.asked, self.answer = ready, threading.Event(), threading.Event()
+
+    def __call__(self, *given):
+        self.asked.set()
+        assert self.answer.wait(20)
+        return self.ready(*given)
+
+
+@pytest.mark.parametrize("step", ["call", "rewrite", "picture"])
+def test_post_and_channel_in_two_tabs(post, db, step):
+    """В одной вкладке человек подключает канал: держит свою строку и ждет замок клиента. В другой меняет пост или
+    получает оплаченный ответ нейросети. Раньше обе стороны ждали друг друга, и база отменяла одну: ответ 500."""
+    web, client, aid = post
+    cid, uid = client.id, db.scalar(select(Membership.user_id).where(Membership.client_id == client.id))
+    connect = act(db, lambda s: crosspost.lock_change(s, [cid], uid))
+    if step == "call":
+        def change():
+            return web.put(f"{URL}/{aid}/announcements/tg/call", json={"text": "Пишите нам"}, headers=HEADERS)
+        _, got = meet(db, connect, "pg_advisory_xact_lock", change)
+    else:
+        press, slow = (rewrite_ask, Slow(Chat())) if step == "rewrite" else (ask, Slow(Draw()))
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(press, web, aid, slow)
+            assert slow.asked.wait(20)
+
+            def change():
+                slow.answer.set()
+                return job.result(timeout=20)
+            _, got = meet(db, connect, "pg_advisory_xact_lock", change)
+    assert got.status_code == 200, got.text

@@ -5,7 +5,7 @@ import { type Project, type ProjectList, type SiteGroup, type SiteSummary } from
 import { useMe } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { decodeHost } from "../domain";
-import { hasSection } from "../roles";
+import { hasSection, onlySeat } from "../roles";
 import { Badge, PageHead } from "../ui/kit";
 import { SiteTags } from "../ui/SiteTags";
 import { Segmented } from "../ui/Segmented";
@@ -126,6 +126,8 @@ function SitesForAccount() {
   const clients = projects.filter((p) => !p.test && !ours.includes(p));
   const firstSite = me.platform_role === "client" && owned.length === 1 && owned[0].id === me.client.id &&
     !owned[0].site_url && !member.length;
+  // Приглашенный клиент (Issue #2011): только его сайт, без пустой группы, счетчика и «Добавить сайт»
+  const seat = list !== null && onlySeat(me, list.projects);
   const room = list && siteLimit(me, list);
   const atLimit = room !== null && room.full;
   const states = summary instanceof Map ? summary : null;
@@ -201,13 +203,13 @@ function SitesForAccount() {
     <section className="card stack my-sites" id="my-sites" aria-labelledby="my-sites-heading">
       <div className="site-head">
         <h2 id="my-sites-heading">Мои сайты</h2>
-        {list && !firstSite && !adding && <button type="button" className="btn" disabled={atLimit || busy} onClick={() => { setAdding(true); setError(null); }}>Добавить сайт</button>}
+        {list && !firstSite && !seat && !adding && <button type="button" className="btn" disabled={atLimit || busy} onClick={() => { setAdding(true); setError(null); }}>Добавить сайт</button>}
       </div>
       {!list && !loadError && <p role="status">Загружаем сайты…</p>}
       {loadError && <div role="alert">{withContact(loadError)} <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></div>}
       {list && <>
         {firstSite && <div><Link className="btn primary" to="/connect?step=site&guided=1">Подключить сайт</Link></div>}
-        {!firstSite && adding && <AddSite list={list} rows={rowsOf} onList={setList} onExisting={showCard} onFull={() => setAttempt((n) => n + 1)} onClose={() => setAdding(false)} />}
+        {!firstSite && !seat && adding && <AddSite list={list} rows={rowsOf} onList={setList} onExisting={showCard} onFull={() => setAttempt((n) => n + 1)} onClose={() => setAdding(false)} />}
         {projects.length > 1 && <div className="site-filters">
           {states && <Segmented label="Какие сайты показать" size="sm" value={filter} onChange={setFilter} options={[
             { id: "all" as const, label: `Все ${projects.length}` },
@@ -231,12 +233,12 @@ function SitesForAccount() {
             {group(null, tests)}
           </details>}
         </> : <>
-        {group(member.length > 0 ? "Вы владелец" : null, owned)}
-        {member.length > 0 && group("Вы участник", member)}
+        {!seat && group(member.length > 0 ? "Вы владелец" : null, owned)}
+        {member.length > 0 && group(seat ? null : "Вы участник", member)}
         </>}
         </>}
         {error && !adding && <div className="err" role="alert">{withContact(error)}</div>}
-        <p className="small muted">Своих сайтов: {owned.length} из {room?.limit}.{atLimit ? " Больше добавить нельзя." : ""}</p>
+        {!seat && <p className="small muted">Своих сайтов: {owned.length} из {room?.limit}.{atLimit ? " Больше добавить нельзя." : ""}</p>}
         {me.platform_role === "super_admin" && <TeamSettings projects={list.projects} onChanged={() => setAttempt((n) => n + 1)} />}
       </>}
     </section>

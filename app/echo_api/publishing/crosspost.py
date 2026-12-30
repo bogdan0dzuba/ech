@@ -61,8 +61,8 @@ BATCH = 200
 
 
 def lock_change(db: Session, client_ids, user_id) -> None:
-    """Перед подключением, отключением канала и переключателем анонсов. Порядок один для всех: человек, замки клиентов
-    (grant и revoke возьмут их же), строка клиента, строка канала. Так же идет согласование статей (articles_routes)."""
+    """Перед подключением и отключением канала или сайта, переключателем анонсов, правкой текста и картинки публикации.
+    Порядок один для всех: человек, замки клиентов (grant и revoke возьмут их же), строка клиента, строка канала."""
     if user_id is not None:
         db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(key_share=True))
     lock_clients(db, client_ids)

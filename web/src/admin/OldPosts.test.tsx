@@ -91,6 +91,60 @@ describe("Старые записи WordPress в карточке клиента
     expect(await screen.findByText(/Исправьте поле в админке сайта/)).toBeTruthy();
   });
 
+  const goal = "https://example.ru/kak-vybrat/";
+  const lost = { words: 210, headings: ["С чего начать", "Сколько стоит"], linked: 2, visits: 3 };
+  const leaving = demoOldEdit({ id: "p7", field: "merge", retire: { url: goal, title: "Как выбрать", ...lost }, before: "Статья «Кухни», слов: 210", after: "Адрес ведет на «Как выбрать»", status: "proposed", verified_at: null, can_approve: true, can_reject: true, can_rollback: false });
+
+  it("объединить: нужен адрес сильной, до согласия видно, что теряем", async () => {
+    const { own } = show(demoOldPosts({ edits: [] }), { proposeOldPost: vi.fn(async () => demoOldPosts({ edits: [leaving] })) });
+    const button = (await screen.findByRole("button", { name: "Показать предпросмотр" })) as HTMLButtonElement;
+    fill(/Адрес записи/, "https://example.ru/a/");
+    fill(/Новое значение/, "Заголовок");
+    fill(/Что менять/, "merge");
+    expect((screen.getByLabelText(/Куда поведет адрес/) as HTMLInputElement).value).toBe("");
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(/Полезное из слабой сначала перенесите в сильную/)).toBeTruthy();
+    fill(/Куда поведет адрес/, goal);
+    fireEvent.click(button);
+    await waitFor(() => expect(own.proposeOldPost).toHaveBeenCalledWith({ url: "https://example.ru/a/", field: "merge", value: goal }));
+    expect(await screen.findByText("Разделы: С чего начать; Сколько стоит. Визитов из поиска за 28 дней: 3. Ссылаются страниц сайта: 2, ссылки продолжат работать.")).toBeTruthy();
+    expect(screen.getByText(`Адрес ведет на «Как выбрать»: ${goal}`)).toBeTruthy();
+    expect(screen.queryByLabelText(/Подтверждаю: статья уходит в корзину/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Согласовать и записать на сайт" }));
+    await waitFor(() => expect(own.actOldPost).toHaveBeenCalledWith(leaving, "approve"));
+  });
+
+  it("корзина: одного согласия мало, подтверждение отдельное и доходит до сервера", async () => {
+    const trash = { ...leaving, id: "p8", field: "trash" as const, retire: { url: "", title: "", ...lost, visits: null } };
+    const { own } = show(demoOldPosts({ edits: [] }), { proposeOldPost: vi.fn(async () => demoOldPosts({ edits: [trash] })) });
+    await screen.findByRole("button", { name: "Показать предпросмотр" });
+    fill(/Адрес записи/, "https://example.ru/a/");
+    fill(/Что менять/, "trash");
+    fireEvent.click(screen.getByRole("button", { name: "Показать предпросмотр" }));
+    await waitFor(() => expect(own.proposeOldPost).toHaveBeenCalledWith({ url: "https://example.ru/a/", field: "trash", value: "" }));
+    expect((await screen.findByText(/Их ссылки сломаются: лучше объединить/)).textContent).not.toContain("Визитов");
+    const agree = screen.getByRole("button", { name: "Убрать в корзину" }) as HTMLButtonElement;
+    expect(agree.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText(/Подтверждаю: статья уходит в корзину/));
+    expect(agree.disabled).toBe(false);
+    fireEvent.click(agree);
+    await waitFor(() => expect(own.actOldPost).toHaveBeenCalledWith(trash, "approve", true));
+  });
+
+  it.each([["retire_permission", /владелец проекта еще не разрешил/], ["retire_tick", /«Сохранить отметку»/]])("объединять нельзя (%s): причина до предпросмотра, остальное работает", async (code, words) => {
+    show(demoOldPosts({ edits: [], old: { open: true, enabled: true, allowed: true, auto: true, text: true, retire: code, current: false } }));
+    const button = (await screen.findByRole("button", { name: "Показать предпросмотр" })) as HTMLButtonElement;
+    fill(/Адрес записи/, "https://example.ru/a/");
+    for (const what of ["merge", "trash"]) {
+      fill(/Что менять/, what);
+      expect(screen.getByRole("status").textContent).toMatch(words);
+      expect(button.disabled).toBe(true);
+    }
+    fill(/Что менять/, "title");
+    fill(/Новое значение/, "Новый");
+    expect(button.disabled).toBe(false);
+  });
+
   const rewritten = demoOldEdit({ id: "p3", field: "text", before: "Прежний текст, слов: 27", after: "Новый текст, слов: 58", status: "proposed", verified_at: null, can_approve: true, can_reject: true, can_rollback: false });
   const chooseText = async () => {
     await screen.findByRole("button", { name: "Показать предпросмотр" });
@@ -169,7 +223,7 @@ describe("Старые записи WordPress в карточке клиента
   });
 
   it("владелец не разрешил новый текст: заголовок править можно, статью нет", async () => {
-    show(demoOldPosts({ edits: [], old: { open: true, enabled: true, allowed: true, auto: true, text: false } }));
+    show(demoOldPosts({ edits: [], old: { open: true, enabled: true, allowed: true, auto: true, text: false, retire: "retire_permission", current: false } }));
     await chooseText();
     expect((await screen.findByRole("status")).textContent).toContain("еще не разрешил");
     expect((screen.getByRole("button", { name: "Прочитать статью" }) as HTMLButtonElement).disabled).toBe(true);

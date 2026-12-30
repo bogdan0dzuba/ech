@@ -6,6 +6,7 @@
 «цены»; отклонение клиента и потолок месяца; план не собирается по набору тем от прежней анкеты.
 """
 import importlib.util
+import math
 import pathlib
 import sys
 import tomllib
@@ -295,9 +296,55 @@ def test_wide_query_is_fine_for_a_site_already_on_the_first_page():
 def test_reach_without_numbers_is_the_minimum():
     for health in (None, {}, "сбой", {"sources": None}, {"sources": [None, {"key": "search", "items": None}]},
                    {"sources": [{"key": "search", "items": [None, {"key": "clicks", "value": None}]}]},
-                   visits(yandex=0), visits(google=10**6)):
+                   visits(yandex=0), visits(yandex="много"), visits(google=10**6)):
         assert st.site_reach(health) == st.REACH, health
     assert st.site_reach(visits(yandex=st.REACH + 1)) == st.REACH + 1
+
+
+def marked(channels, times=7):
+    """Тема из месячного разбора: в channels каналах ниши записи о том же набрали до times раз больше обычного."""
+    reach = ", каналов %d, до %d раз больше обычного" % (channels, times) if channels else ""
+    return {"reason": "Разбор 2026-12 (8 материалов, угол 2%s): спрашивают покупатели" % reach}
+
+
+@pytest.mark.parametrize(("channels", "bonus"), [(0, 0), (1, 0.5), (2, 1), (9, 1)])
+def test_topic_people_read_in_the_niche_gets_points(channels, bonus):
+    """#2060: один канал бывает случайностью, поэтому полный балл только за несколько."""
+    def points(**over):
+        return st._points({**topic(PRECISE, **over), "_stems": frozenset()}, frozenset())
+
+    (score, reasons), (plain, usual) = points(**marked(channels)), points()
+    assert score == plain + bonus and reasons == usual + [st.NICHE_REASON] * bool(bonus)
+
+
+def test_topic_people_read_in_the_niche_goes_first():
+    r = build(topic(PRECISE, demand=demand(40)), topic(WIDE, demand=demand(40), **marked(2)), month=1)
+    assert r["month_plan"]["topics"] == [card(r, WIDE)["key"]]
+    hidden = st.hide_demand(card(r, WIDE))["reasons"]  # причину видит и внешний клиент, чисел в ней нет
+    assert st.NICHE_REASON in hidden and not any(c.isdigit() for c in st.NICHE_REASON)
+
+
+def test_wide_query_people_read_in_the_niche_counts_as_reachable():
+    """Просмотры такой теме дают и посты: широкий запрос ее не опускает, но и выше порога не поднимает."""
+    def points(count, channels, reach=st.REACH):
+        return st._demand_points({"demand": {"count": count}, **marked(channels)}, reach, None)
+
+    top = points(st.REACH, 0)
+    assert points(10**6, 1) == points(st.REACH + 1, 2) == top
+    assert points(10**6, 1, reach=3000) == points(3000, 0, reach=3000) != top
+    assert points(10**6, 0)[1] is True and points(40, 2) == points(40, 0)
+    r = build(topic(WIDE, demand=demand(50_000), **marked(1)))
+    assert st.WIDE_REASON not in card(r, WIDE)["reasons"]
+
+
+def test_industry_page_is_not_put_off_for_a_wide_query():
+    """Страниц под отрасль в плане не больше трети, и пишем мы их под частые запросы (решение 1393)."""
+    query = "обслуживание котлов пекарни"
+    r = build(topic(query, segment="пекарни", demand=demand(50_000)), topic(PRECISE, demand=demand(40)), month=1)
+    assert r["month_plan"]["topics"] == [card(r, query)["key"]]
+    assert st.WIDE_REASON not in card(r, query)["reasons"]
+    assert st._demand_points({"demand": {"count": 10**6}, "segment": "пекарни"}, st.REACH, None) == (
+        1 + math.log10(st.REACH + 1), False)
 
 
 def test_wide_reason_is_shown_to_outside_client_without_numbers():

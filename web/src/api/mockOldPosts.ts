@@ -5,14 +5,14 @@ const SITE = "https://example.ru";
 const at = "2026-12-24T09:00:00+00:00";
 
 export const demoOldEdit = (over: Partial<SiteEditItem> = {}): SiteEditItem => ({
-  id: "o1", publication_id: "", old: true, auto: false, post_url: `${SITE}/kak-vybrat-kuhnyu/`, field: "title", link: null, before: "Кухни", after: "Как выбрать кухню: таблица размеров", basis: "manual",
+  id: "o1", publication_id: "", old: true, auto: false, post_url: `${SITE}/kak-vybrat-kuhnyu/`, field: "title", link: null, retire: null, before: "Кухни", after: "Как выбрать кухню: таблица размеров", basis: "manual",
   status: "verified", status_text: "", error: null, before_sha: "a".repeat(64), created_at: at, expires_at: "2026-12-27T09:00:00+00:00", verified_at: at,
   can_approve: false, can_reject: false, can_rollback: true, can_check: false, ...over,
 });
 
 export const demoOldPosts = (over: Partial<SiteEditState> = {}): SiteEditState => ({
   available: true, reason: null, enabled: false, site_url: SITE, note: "", limits: { per_day: 5, used_today: 1, title_max: 200, excerpt_max: 500 },
-  posts: [], edits: [demoOldEdit()], journal: [], old: { open: true, enabled: true, allowed: true, auto: true, text: true }, ...over,
+  posts: [], edits: [demoOldEdit()], journal: [], old: { open: true, enabled: true, allowed: true, auto: true, text: true, retire: null, current: true }, ...over,
 });
 
 const block = (kind: OldTextBlock["kind"], text: string, n = 0): OldTextBlock => ({ kind, text, n });
@@ -58,6 +58,13 @@ export function demoOldPostsApi(): OldPostsApi {
       if (field === "text") {
         if (value.trim().length < demoOldText.min) throw new ApiRequestError("draft_short", 422);
         s = { ...s, edits: [demoOldEdit({ id: `o${s.edits.length + 1}`, post_url: url.trim(), field, before: "Прежний текст, слов: 27", after: "Новый текст, слов: 58", status: "proposed", verified_at: null, can_approve: true, can_reject: true, can_rollback: false }), ...s.edits] };
+        return s;
+      }
+      if (field === "merge" || field === "trash") {
+        const goal = field === "merge" ? value.trim() : "";
+        if (goal && !goal.includes("example.ru")) throw new ApiRequestError("target_foreign", 409);
+        const retire = { url: goal, title: goal ? "Как выбрать кухню: размеры и сроки" : "", words: 210, headings: ["С чего начать", "Сколько стоит"], linked: 2, visits: 3 };
+        s = { ...s, edits: [demoOldEdit({ id: `o${s.edits.length + 1}`, post_url: url.trim(), field, retire, before: "Статья «Кухни на заказ», слов: 210", after: goal ? `Адрес ведет на «${retire.title}»` : "Статья в корзине WordPress, ее адрес отвечает ошибкой", status: "proposed", verified_at: null, can_approve: true, can_reject: true, can_rollback: false }), ...s.edits] };
         return s;
       }
       if (/[<>]/.test(value)) throw new ApiRequestError("bad_value", 422);

@@ -73,10 +73,10 @@ export default function MonthlyReportPage() {
 }
 
 const SHOWN_TOPICS = 5;
-/** Что нашли в поиске перед выбором тем: площадки не называем, в отметках их нет (docs/TOPIC-RESEARCH.md). */
+/** Что изучили перед выбором тем, статьи из поиска и записи каналов: площадки не называем, в отметках их нет (docs/TOPIC-RESEARCH.md). */
 function researchText({ materials, topics }: { materials: number; topics: string[] }): string {
   const rest = topics.length - SHOWN_TOPICS;
-  return `Перед выбором тем нашли в поиске ${plural(materials, "свежий материал", "свежих материала", "свежих материалов")} о ваших услугах. ` +
+  return `Перед выбором тем изучили ${plural(materials, "свежий материал", "свежих материала", "свежих материалов")} других авторов по вашей теме. ` +
     `В список тем добавили: ${topics.slice(0, SHOWN_TOPICS).map((t) => `«${t}»`).join(", ")}${rest > 0 ? ` и еще ${rest}` : ""}.`;
 }
 

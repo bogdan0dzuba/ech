@@ -1,0 +1,79 @@
+name: Замер ниши клиентов
+
+# Какие записи открытых каналов ниши набирают больше обычного (Issue #2060, docs/NICHE-REACH.md). Список каналов клиента лежит в ech-content
+# (content/<клиент>/reach/sources.txt), снимок возвращается туда же. Читает сервер: Telegram с открытых страниц, ВКонтакте сервисным ключом.
+# Платных запросов нет. Расписания нет: работу запускает помощник очереди перед месячным разбором или человек.
+# Журнал публичный: имена клиентов и каналов, тексты записей и ответ сервера в него не идут, только счетчики. Артефактов нет.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: niche-reach
+  cancel-in-progress: false
+
+jobs:
+  reach:
+    name: Замер ниши
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    env:
+      CONTENT_REPO: bogdan0dzuba/ech-content
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Рабочая копия ech-content и запрос серверу
+        id: ask
+        env:
+          CONTENT_WRITE_KEY: ${{ secrets.CONTENT_WRITE_KEY }}
+        run: |
+          set +x
+          [ -n "$CONTENT_WRITE_KEY" ] || { echo "::error::CONTENT_WRITE_KEY не задан (docs/CONTENT-REPO.md, раздел 6а)"; exit 1; }
+          install -d -m 700 "$RUNNER_TEMP/ck"
+          KEY_TEXT="$CONTENT_WRITE_KEY" bash scripts/content-repo/key-write.sh "$RUNNER_TEMP/ck"
+          cp scripts/content-repo/github-known-hosts "$RUNNER_TEMP/ck/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/ck/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=$RUNNER_TEMP/ck/known_hosts"
+          echo "GIT_SSH_COMMAND=$GIT_SSH_COMMAND" >> "$GITHUB_ENV"
+          if ! git clone -q --no-tags --branch main "git@github.com:$CONTENT_REPO.git" "$RUNNER_TEMP/repo" >/dev/null 2>&1; then
+            bash scripts/content-repo/key-diagnose.sh "$RUNNER_TEMP/ck/key" "$RUNNER_TEMP/ck/known_hosts" "$CONTENT_REPO" "$RUNNER_TEMP/ck/cleaned"
+            echo "::error::Не удалось клонировать ech-content"; exit 1
+          fi
+          out=$(umask 077; python3 -I scripts/niche_reach.py request --repo "$RUNNER_TEMP/repo" --out "$RUNNER_TEMP/request.json") || { echo "$out"; exit 1; }
+          echo "$out"
+          echo "### $out" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$out" == "клиентов к замеру 0,"* ]]; then echo "run=0" >> "$GITHUB_OUTPUT"; else echo "run=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Чтение каналов на сервере (ключ сервера проверяется)
+        if: ${{ steps.ask.outputs.run == '1' }}
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+          known=0
+          ssh $SSH_OPTS echo "grep -qF 'niche-reach)' /opt/echo/bin/echo-ctl && test -f /opt/echo/current/api/echo_api/niche_reach.py" >/dev/null 2>&1 || known=$?
+          if [ $known -eq 255 ]; then echo "::error::нет связи с сервером"; exit 1; fi
+          if [ $known -ne 0 ]; then echo "::error::сервер еще не знает команды niche-reach: нужен выкат и системное обновление (docs/SYSUPDATE.md)"; exit 1; fi
+          # Ответ только в файл раннера; stderr ssh и echo-ctl не печатается: подробности в журнале сервера
+          rc=0
+          (umask 077; ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl niche-reach" < "$RUNNER_TEMP/request.json" > "$RUNNER_TEMP/answer.json" 2>/dev/null) || rc=$?
+          [ $rc -eq 0 ] || { echo "::error::echo-ctl niche-reach завершился с кодом $rc (подробности в журнале сервера)"; exit 1; }
+      - name: Снимки в ech-content
+        if: ${{ steps.ask.outputs.run == '1' }}
+        run: |
+          set +x
+          out=$(python3 -I scripts/niche_reach.py deliver --repo "$RUNNER_TEMP/repo" --json "$RUNNER_TEMP/answer.json") || { echo "$out"; exit 1; }
+          echo "$out"
+          echo "### $out" >> "$GITHUB_STEP_SUMMARY"

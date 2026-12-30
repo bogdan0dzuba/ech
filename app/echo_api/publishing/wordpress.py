@@ -108,14 +108,16 @@ class AccessReport:
     problem: str | None = None
     can_publish: bool = False
     can_reconcile: bool = False
+    can_retire: bool = False  # отметка плагина 1.9.0: объединить старые статьи, убрать в корзину (RETIRE_CAP)
     excessive_caps: tuple = ()
     code: str = ""  # код отказа 401 из ответа самого WordPress; пусто: ответил кто-то перед ним (пароль хостинга)
 
 
 EDIT_FIELDS = ("title", "excerpt")
-PAGE_FIELDS = "link,title,content.protected"  # что читаем о странице, на которую ставим ссылку
+PAGE_FIELDS = "id,link,title,content.protected"  # что читаем о странице, на которую ставим ссылку
 # плагин Echo AI на сайте клиента (Issue #1207, assets/wp-plugin/echo-ai-connect): только эти три значения
 CONNECT_API, CONNECT_ROUTE = "/wp-json/echo-ai-connect/v1", "/settings"
+RETIRE_CAP = "echo_ai_connect_retire"  # право, которое отметка в плагине дает его пользователю (retire.php)
 CONNECT_KEYS = ("metrika_id", "yandex_verification", "google_verification")
 _MARKER_RE = re.compile(r"<!-- ref:[0-9a-f]{24} -->")
 
@@ -804,7 +806,8 @@ class WordPressAdapter:
         excessive = tuple(c for c in EXCESSIVE_CAPS if caps.get(c))
         if excessive:  # пароль не принимается: флагов «можно» не выставляем, чтобы по ним его не приняли
             return AccessReport(False, "excessive_rights", excessive_caps=excessive)
-        return AccessReport(True, None, can_publish=bool(caps.get("publish_posts")), can_reconcile=bool(caps.get("edit_others_posts")))
+        return AccessReport(True, None, can_publish=bool(caps.get("publish_posts")), can_reconcile=bool(caps.get("edit_others_posts")),
+                            can_retire=bool(caps.get("edit_others_posts") and caps.get(RETIRE_CAP)))
 
 
     # --- чтение и правка записи, опубликованной нами (Issue #365, решение 109) --------------------------------------
@@ -823,7 +826,7 @@ class WordPressAdapter:
         return _post_state(_edit_json(status, raw, write=False), text=text)
 
     def find_page(self, slug, deadline=None):
-        """Опубликованные записи и страницы с этим slug: [(адрес, заголовок, под паролем)]. Два GET. Бросает EditError."""
+        """Опубликованные записи и страницы с этим slug: [(адрес, заголовок, под паролем, номер)]. Два GET. Бросает EditError."""
         out = []
         for route in ("/posts", "/pages"):
             err = None
@@ -836,12 +839,12 @@ class WordPressAdapter:
                 raise err
             items = _edit_json(status, raw, write=False)
             if not isinstance(items, list) or not all(
-                    isinstance(i, dict) and isinstance(i.get("link"), str) and isinstance(i.get("title"), dict)
+                    isinstance(i, dict) and type(i.get("id")) is int and isinstance(i.get("link"), str) and isinstance(i.get("title"), dict)
                     and isinstance(i["title"].get("rendered"), str) for i in items):
                 raise EditError("unexpected")
             # WordPress старше 5.3 вложенное поле не отдает: тогда о пароле не знаем
             out += [(i["link"], i["title"]["rendered"],
-                     isinstance(i.get("content"), dict) and i["content"].get("protected") is True) for i in items]
+                     isinstance(i.get("content"), dict) and i["content"].get("protected") is True, i["id"]) for i in items]
         return out
 
     def link_state(self, post_id, deadline=None):
@@ -871,10 +874,36 @@ class WordPressAdapter:
         payload = {"before": before, "after": after, **({"parts": parts} if was is None else {"was": was})}
         return self._put_content("/text/%d" % post_id, payload, deadline)
 
+    def retire_state(self, post_id, to=0, deadline=None):
+        """Где старая статья сейчас (плагин 1.9.0, retire.php): status, content_sha256, to (номер записи, куда ведет ее
+        адрес, 0: никуда), incoming (сколько адресов ведет на нее), trash (корзина на сайте есть), free (прежний адрес
+        статьи из корзины свободен), goal (адрес записи to, если вести на нее можно). None: плагин старый или выключен,
+        отметки нет, запись ему закрыта или ее больше нет. Один GET."""
+        err = None
+        try:
+            status, _, raw = self._request("GET", "/retire/%d" % post_id, params={"to": to} if to else None, api=CONNECT_API,
+                                           deadline=deadline, max_body=SMALL_BODY)
+        except Exception as e:  # без цепочки: в исключении запрос с паролем
+            err = _edit_net_error(e)
+        if err is not None:
+            raise err
+        if status in (403, 404):
+            return None
+        return _retire_view(_edit_json(status, raw, write=False), post_id, write=False)
+
+    def put_retire(self, post_id, do, *, to=0, content=None, undo=False, deadline=None):
+        """do: move (адрес статьи ведет на запись to) или trash (в корзину); undo: вернуть. content: хеш текста статьи,
+        которую видел согласующий. Ошибки как у _put_content."""
+        payload = {"do": do, "undo": bool(undo), **({"to": to} if do == "move" else {}), **({} if undo else {"content": content})}
+        return _retire_view(self._put("/retire/%d" % post_id, payload, deadline), post_id, write=True)
+
     def _put_content(self, route, payload, deadline):
-        """Текст меняет плагин и только если на сайте все еще тот, что в before. Возвращает хеш текста после записи.
-        EditError: conflict (текст другой) и refused (плагин не взялся), в обоих случаях ничего не записано; sent=True:
-        запрос мог дойти до сайта."""
+        """Текст меняет плагин и только если на сайте все еще тот, что в before. Возвращает хеш текста после записи."""
+        return _link_view(self._put(route, payload, deadline), write=True)["content_sha256"]
+
+    def _put(self, route, payload, deadline):
+        """Просьба плагину на сайте. EditError: conflict (на сайте уже не то, о чем договорились) и refused (плагин не
+        взялся), в обоих случаях ничего не записано; sent=True: запрос мог дойти до сайта."""
         err = None
         try:
             status, _, raw = self._request("POST", route, api=CONNECT_API, payload=payload, deadline=deadline,
@@ -887,7 +916,7 @@ class WordPressAdapter:
             raise EditError("conflict")
         if status == 422:
             raise EditError("refused")
-        return _link_view(_edit_json(status, raw, write=True), write=True)["content_sha256"]
+        return _edit_json(status, raw, write=True)
 
     def find_posts(self, slug, deadline=None):
         """Опубликованные записи с этим slug: [(номер, адрес)]. Один GET, ничего не меняет. Бросает EditError."""
@@ -1269,6 +1298,14 @@ def _link_view(data, write):
     rewrite = data.get("rewrite")
     return {"content_sha256": data["content_sha256"], "builder": data["builder"],
             "rewrite": rewrite if isinstance(rewrite, bool) else None}
+
+
+def _retire_view(data, post_id, write):
+    kinds = {"status": str, "content_sha256": str, "to": int, "goal": str, "incoming": int, "trash": bool, "free": bool}
+    if (not isinstance(data, dict) or data.get("plugin") != "echo-ai-connect" or data.get("post") != post_id
+            or any(type(data.get(k)) is not kind for k, kind in kinds.items())):
+        raise EditError("unexpected", sent=write)
+    return {k: data[k] for k in kinds}
 
 
 def _raw(node):

@@ -26,7 +26,7 @@
   .ai-probes tr { display: block; padding: 12px var(--card-x, 14px); }
   .ai-probes tr + tr { border-top: 1px solid var(--line); }
   .ai-page .ai-probes tbody td { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border: 0 !important; }
-  .ai-page .ai-probes tbody td:first-child { display: block; padding-bottom: 6px; }
+  .ai-page .ai-probes tbody td:first-child { display: block; padding-bottom: 6px; overflow-wrap: anywhere; }
   .ai-probes td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: 13px; text-align: left; }
 }
 /* 320 px: последняя колонка таблиц не прячется за прокруткой */

@@ -1,5 +1,6 @@
 """Замер ниши: разбор страниц Telegram и ответов ВКонтакте, сравнение с обычной записью канала. Сети нет."""
 import json
+import re
 import time
 import urllib.parse
 from collections import Counter
@@ -291,8 +292,8 @@ def test_surname_on_the_next_line_is_hidden():
 
 def test_long_words_are_cut():
     title, rest = nr.said("слово " * 60 + "\n" + "дальше " * 90)
-    assert len(title) <= nr.TITLE + 1 and title.endswith("слово…")
-    assert len(rest) <= nr.REST + 1 and rest.endswith("дальше…")
+    assert nr.TITLE - 10 < len(title) <= nr.TITLE + 1 and title.endswith("слово…")
+    assert nr.REST - 10 < len(rest) <= nr.REST + 1 and rest.endswith("дальше…")
     for size in range(150, 162):  # метка длиннее имени, а длиннее предела скрипт не примет ни одного ответа
         names = "Оля и Аня рассказали " + "слово " * 40
         title, rest = nr.said(names[:size] + "\n" + names + names[:size])
@@ -305,6 +306,16 @@ def test_people_on_the_edge_are_hidden_before_the_cut():
         said = " ".join(nr.said(start + "Анна Мельник, +7 916 123-45-67\n" + "дальше " * 20 + start + "Анна Мельник"))
         assert "Мельник" not in said and "+7" not in said and "Анна" not in said, size
     assert nr.said("а" * (nr.TITLE + nr.SPARE + 5)) is None  # одно слово длиннее предела: показывать нечего
+
+
+def test_people_on_the_edge_of_the_spare_are_hidden_too():
+    """Метка короче имени: в плотном списке край запаса после скрытия попадает в показ."""
+    people = "Анна Мельник, Павел Зайцев, Ольга Кузнецова, Игорь Соколов, +7 916 123-45-67, "
+    for size in range(80):
+        names = ("слово " * 20)[:size].rstrip() + " " + people * 6
+        for said in nr.said(names), nr.said("Окна\n" + names):
+            shown = " ".join(said)
+            assert not re.search("Мельник|Зайцев|Кузнецов|Соколов|Анна|Павел|Ольга|Игорь|916", shown), (size, shown)
 
 
 def test_text_that_cannot_be_cleaned_does_not_leave(monkeypatch):

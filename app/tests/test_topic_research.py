@@ -21,6 +21,7 @@ def test_mark(reason, want):
 def test_reach_of_the_measured_posts():
     start = "Разбор 2027-01 (22 материала, угол 3"
     assert tr.reach(start + ", каналов 2, до 7 раз больше обычного): спрос есть") == (2, 7)
+    assert tr.reach(start + ", каналов 2, до 123456789 раз больше обычного): спрос есть") == (2, 123456789)
     assert tr.reach(start + ", каналов 12, до 121 раза больше обычного): спрос есть") == (12, 121)
     assert tr.reach(start + "): вопрос частый") is None and tr.reach("до 7 раз больше обычного") is None
     assert tr.reach(None) is None

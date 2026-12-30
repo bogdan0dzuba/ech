@@ -240,7 +240,8 @@ def paragraphs(raw: str) -> list[Para]:
 
 def shown(text: str) -> str:
     """Текст, каким его видит читатель: без тегов и комментариев, сущности раскрыты, пробелы одиночные."""
-    text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
+    last = text.rfind("-->") + 3  # дальше закрытых комментариев нет: не искать конец у каждого незакрытого до конца записи
+    text = re.sub(r"<!--.*?-->", " ", text[:last], flags=re.S) + text[last:]
     text = re.sub(r"</?(?:%s)\b[^<>]*>" % "|".join(sorted(_INLINE - {"br"})), "", text, flags=re.I)
     return " ".join(html.unescape(re.sub(r"<[^<>]*>", " ", text)).split())
 

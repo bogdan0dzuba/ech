@@ -130,6 +130,7 @@ jobs:
           echo "$out"
           commits=$(git -C "$RUNNER_TEMP/repo" rev-list --count "${{ steps.repo.outputs.base }}..HEAD")
           echo "commits=$commits" >> "$GITHUB_OUTPUT"
+          if grep -qE '^счетчики сервера: (.*, )?client_error=' <<<"$out"; then echo "client_error=1" >> "$GITHUB_OUTPUT"; fi
           echo "### Вход для тредов: $(printf '%s\n' "$out" | head -n 1)" >> "$GITHUB_STEP_SUMMARY"
           if [ "$commits" = 0 ]; then echo "### Без изменений: в ech-content все уже есть" >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Правила статей и граница клиента по каждому клиенту, пуш прошедших в main ech-content
@@ -145,3 +146,9 @@ jobs:
           echo "$out"
           echo "### $(printf '%s\n' "$out" | tail -n 1)" >> "$GITHUB_STEP_SUMMARY"
           exit "${rc:-0}"
+      - name: Сбой входа у части клиентов
+        if: ${{ !cancelled() && steps.apply.outputs.client_error == '1' }}
+        run: |
+          # Файлы остальных клиентов к этому шагу уже проверены и отправлены. Красный итог повторится каждый час, пока причину не исправят.
+          echo "::error::сервер не подготовил вход части клиентов (client_error), итог остальных в шагах выше; место ошибки в журнале сервера"
+          exit 1

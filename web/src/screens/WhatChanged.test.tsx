@@ -2,11 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
+import { createMockApi } from "../api/mock";
+import { SessionProvider, useSession } from "../auth/session";
 import { normalizeInsights } from "../api/client";
 import { demoContribution, demoMarkers, demoFresh, demoPeriods, demoSeries, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import type { Api, InsightChange, Insights, MetricPeriod, Site } from "../api/types";
 import Analytics from "./Analytics";
-import { WhatChangedBody, forSystem } from "./WhatChanged";
+import { WhatChanged, WhatChangedBody, forSystem } from "./WhatChanged";
 
 const change = (over: Partial<InsightChange>): InsightChange => ({
   code: "volume", source: "search", system: "yandex", metric: "clicks", label: "Переходы из поиска Яндекса", now: 560, before: 1120,
@@ -209,5 +211,32 @@ describe("Что изменилось и что делать", () => {
     await waitFor(() => expect(getInsights).toHaveBeenCalledWith("28", undefined));
     fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
     await waitFor(() => expect(getInsights).toHaveBeenCalledWith("90", undefined));
+  });
+});
+
+function Ready({ children }: { children: React.ReactNode }) {
+  return useSession().state.status === "ready" ? <>{children}</> : null;
+}
+
+describe("Приглашенный клиент (Issue #2009)", () => {
+  it("пункты, доступные только владельцу, не показаны: колонки «Нужно от вас» нет", async () => {
+    const m = new Map<string, string>();
+    const storage = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) } as unknown as Storage;
+    const base = createMockApi(storage, "?mock=connected&mock_login=1");
+    const api: Api = { ...base, getInsights: vi.fn().mockResolvedValue(body()), me: async () => ({ ...(await base.me())!, platform_role: "client", membership_role: "member", decides: true }) };
+    render(
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <Ready>
+            <MemoryRouter>
+              <WhatChanged period="28" system="all" />
+            </MemoryRouter>
+          </Ready>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    expect(await screen.findByText(/снизились на 50%/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Выбрать цели-заявки" })).toBeNull();
   });
 });

@@ -4,12 +4,12 @@ import { useApi } from "../api/context";
 import type { StrategyState, StrategyTopic } from "../api/types";
 import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
-import { isOwner, isTeam } from "../roles";
+import { isOwner, isSeat, isTeam } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
 import PlanMonth from "./PlanMonth";
 import { promotionHold } from "./home/PromotionHome";
-import { briefEmpty, DECISION, fmtNumber, generationText, monthPlanNote, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, staleText, strategyErrorText, topicsByKey } from "./strategyModel";
+import { briefEmpty, DECISION, fmtNumber, generationText, monthPlanNote, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, reasonText, staleText, strategyErrorText, topicsByKey } from "./strategyModel";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 
@@ -39,13 +39,13 @@ function TopicRow({ t, owner, act, compact = false, pages, demand = false }: { t
   const d = DECISION[t.decision];
   return (
     <tr data-topic={t.key} data-decision={t.decision} data-vetoed={t.vetoed_now ? "1" : "0"}>
-      <td>
+      <td className="card-title">
         <strong>{t.query}</strong>
         <div className="small muted">{t.intent_text}</div>
       </td>
-      <td className="small">{t.asset ?? <span className="muted">нет</span>}</td>
+      <td className="small wide" data-label="Чем статья будет полезна">{t.asset ?? <span className="muted">нет</span>}</td>
       {!compact && (
-      <td className="small">
+      <td className="small" data-label="Похожая страница на вашем сайте">
         {t.nearest ? (
           <>
             {t.nearest.title ?? "без заголовка"}
@@ -64,14 +64,14 @@ function TopicRow({ t, owner, act, compact = false, pages, demand = false }: { t
       </td>
       )}
       {!compact && demand && (
-      <td className="small">
+      <td className="small" data-label="Сколько ищут">
         <Demand t={t} />
       </td>
       )}
-      <td>
+      <td data-label="Что предлагаем">
         <Badge tone={d.tone}>{d.label}</Badge>
         {t.review?.applied && <div className="small">Решение Echo AI</div>}
-        <div className="small muted">{t.decision_reason}</div>
+        <div className="small muted">{reasonText(t.decision_reason)}</div>
         {/* В коротком плане колонки своей страницы нет: какую страницу обновим, называем здесь, чтобы план не согласовывали вслепую. */}
         {compact && t.decision === "update" && t.nearest && (
           <div className="small" data-nearest="1">
@@ -86,7 +86,7 @@ function TopicRow({ t, owner, act, compact = false, pages, demand = false }: { t
         )}
       </td>
       {!compact && (
-      <td>
+      <td className="wide" data-label="Насколько важно и почему">
         <Badge tone={p.tone}>{p.label}</Badge>
         <ul className="small muted" style={{ margin: "4px 0 0", paddingLeft: 16 }}>
           {t.reasons.map((r) => (
@@ -120,8 +120,8 @@ function TopicRow({ t, owner, act, compact = false, pages, demand = false }: { t
 
 function TopicTable({ topics, owner, act, label, compact = false, pages, demand }: { topics: StrategyTopic[]; owner: boolean; act: Act; label: string; compact?: boolean; pages?: PagesState; demand?: boolean }) {
   return (
-    <div className="table-wrap">
-      <table className="t" aria-label={label}>
+    <div className="table-wrap cards-sm">
+      <table className="t t-cards" aria-label={label}>
         <thead>
           <tr>
             <th>Что ищут люди и зачем</th>
@@ -143,8 +143,8 @@ function TopicTable({ topics, owner, act, label, compact = false, pages, demand 
   );
 }
 
-function Body({ data, owner, team, act, busy, held, onChange }: {
-  data: StrategyState; owner: boolean; team: boolean; act: Act; busy: boolean; held: boolean; onChange: () => void;
+function Body({ data, owner, seat, team, act, busy, held, onChange }: {
+  data: StrategyState; owner: boolean; seat: boolean; team: boolean; act: Act; busy: boolean; held: boolean; onChange: () => void;
 }) {
   const api = useApi();
   const s = data.strategy;
@@ -168,7 +168,7 @@ function Body({ data, owner, team, act, busy, held, onChange }: {
         <Banner kind="warn">
           <span data-testid="brief-empty">
             Анкета не заполнена: цели, регионы, аудитория, услуги и конкуренты пустые, без них темы статей подобрать не на что.{" "}
-            {owner ? <Link to="/brief">Заполнить анкету в «Настройках», вкладка «О компании»</Link> : "Анкету заполняет владелец проекта."}
+            {owner || seat ? <Link to="/brief">Заполнить анкету в «Настройках», вкладка «О компании»</Link> : "Анкету заполняет владелец проекта."}
           </span>
         </Banner>
       )}
@@ -286,6 +286,7 @@ export default function Strategy() {
   const owner = !!session && session.state.status === "ready" && isOwner(session.state.me);
   const hold = session?.state.status === "ready" ? promotionHold(session.state.me) : null;
   const team = !!session && session.state.status === "ready" && isTeam(session.state.me);
+  const seat = !!session && session.state.status === "ready" && isSeat(session.state.me);
   const [view, setView] = useState<{ status: "loading" } | { status: "error"; error: Error } | { status: "ready"; data: StrategyState }>({ status: "loading" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -349,7 +350,7 @@ export default function Strategy() {
             </EmptyState>
           ) : (
             <>
-              {!owner && !hold && <Banner kind="info">{data.auto_approve ? "Менять темы может только владелец проекта." : "Менять темы и согласовывать план может только владелец проекта."}</Banner>}
+              {!owner && !hold && <Banner kind="info">{seat ? "Темы и план ведет ваш менеджер Echo AI, от вас ничего не нужно." : data.auto_approve ? "Менять темы может только владелец проекта." : "Менять темы и согласовывать план может только владелец проекта."}</Banner>}
               {/* план собирается и согласуется сам: клиенту собирать нечего */}
               {owner && !hold && (team || !data.auto_approve) && (
                 <div className="row">
@@ -369,9 +370,9 @@ export default function Strategy() {
                 awaiting_payment: "Сборка стратегии пока недоступна.",
                 completed: "За завершенный период стратегии нет.",
               }[hold]
-              : owner && (data.auto_approve ? `Соберем ее сами, когда будут готовы темы.${team ? " Можно не ждать и нажать «Собрать стратегию»." : ""}` : "Нажмите «Собрать стратегию».")}</EmptyState>
+              : data.auto_approve ? `Соберем ее сами, когда будут готовы темы.${owner && team ? " Можно не ждать и нажать «Собрать стратегию»." : ""}` : owner && "Нажмите «Собрать стратегию»."}</EmptyState>
           )}
-          <Body data={data} owner={owner && !hold} held={!!hold} team={team} act={act} busy={busy} onChange={refresh} />
+          <Body data={data} owner={owner && !hold} seat={seat} held={!!hold} team={team} act={act} busy={busy} onChange={refresh} />
           {data.site !== null && owner && !hold && data.auto_approve !== undefined && (
             <label className="card check-row">
               <input type="checkbox" checked={data.auto_approve} disabled={busy} onChange={(e) => {

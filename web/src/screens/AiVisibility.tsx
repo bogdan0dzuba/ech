@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { AiBots, AiQuestionRow, AiResults, AiSystemRow, TrafficAi, TrafficAiRow } from "../api/types";
-import { useMe } from "../auth/session";
+import { useMe, useSeat } from "../auth/session";
 import { errorText } from "../errors";
 import { isTeam } from "../roles";
 import { Hint } from "../ui/Hint";
@@ -336,6 +336,7 @@ function PeopleData() {
 }
 
 function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
+  const seat = useSeat();
   const leadsOk = d.leads === "ok" && total.leads !== null;
   return (
     <>
@@ -371,7 +372,7 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
       {!leadsOk && d.leads_text && (
         <p className="small muted">
           {d.leads_text}.
-          {d.leads === "not_chosen" && (
+          {d.leads === "not_chosen" && !seat && (
             <>
               {" "}Отметить, какие цели Метрики считать заявками, можно в <Link to="/settings#lead-goals">«Настройках»</Link>, строка «Заявки с сайта».
             </>

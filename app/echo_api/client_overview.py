@@ -29,10 +29,6 @@ from echo_api.models import (
     SiteMetricHistory,
 )
 
-SORTS = ("created", "activity", "name", "domain", "stage", "email", "waiting")
-VIEWS = ("all", "mine", "stalls")
-_SEARCH_MAX = 100
-
 
 def login_methods(user: AppUser) -> list[str]:
     """Способы входа человека: yandex (Яндекс ID), email (почта и одноразовый код). Новые способы (постоянный пароль и

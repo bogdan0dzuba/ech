@@ -349,9 +349,10 @@ def erase_google_data(db: Session, client_id) -> None:
     db.execute(delete(MonthlyReportPart).where(MonthlyReportPart.client_id == client_id, MonthlyReportPart.google))
     # находки сигналов на данных Google (Issue #720): тоже одно условие по флагу
     db.execute(delete(WeeklySignal).where(WeeklySignal.client_id == client_id, WeeklySignal.google))
-    # вклад статей по числам Google (Issue #604): снимки Search Console, строки статей уходят каскадом
+    # вклад статей по числам Google (Issue #604) и статьи в ответах ИИ (Issue #2036): снимки Search Console, строки
+    # статей уходят каскадом
     db.execute(delete(ArticleWindow).where(ArticleWindow.client_id == client_id,
-                                           ArticleWindow.source == "google_search"))
+                                           ArticleWindow.source.in_(("google_search", "google_genai"))))
     db.execute(delete(ArticleDay).where(ArticleDay.client_id == client_id, ArticleDay.source == "google_search"))
     # переходы по названию компании и без него (Issue #2055)
     db.execute(delete(SearchSplit).where(SearchSplit.client_id == client_id, SearchSplit.system == GOOGLE))

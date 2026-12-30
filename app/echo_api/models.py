@@ -3892,7 +3892,8 @@ class ArticleWindow(Base):
     «Статьи Echo AI» блока результатов: сумма по адресам наших вышедших статей и итог сайта на той же основе (доля).
 
     source: google_search (показы и клики Search Console по страницам, сайт aggregationType byPage) или metrika
-    (визиты людей из поиска без роботов по странице входа и заявки этих визитов; сайт = все такие визиты). period:
+    (визиты людей из поиска без роботов по странице входа и заявки этих визитов; сайт = все такие визиты) или
+    google_genai (те же страницы в ответах ИИ Google, только 28 дней и без итога сайта, Issue #2036). period:
     28, 90 дней или start (с даты начала работы, metric_days.start_date). Числа и day_from..day_to это последний
     удачный сбор (снимок целиком, частичных сумм нет); status и error это последняя попытка: при сбое прежний снимок
     остается со своими датами. pages_fp: отпечаток набора статей снимка (вышла новая или снята: снимок пересобирается).
@@ -3901,7 +3902,7 @@ class ArticleWindow(Base):
 
     __tablename__ = "article_window"
     __table_args__ = (
-        CheckConstraint("source IN ('google_search', 'metrika')", name="ck_article_window_source"),
+        CheckConstraint("source IN ('google_search', 'metrika', 'google_genai')", name="ck_article_window_source"),
         CheckConstraint("period IN ('28', '90', 'start')", name="ck_article_window_period"),
         CheckConstraint("status IN ('ok', 'error')", name="ck_article_window_status"),
         CheckConstraint("(status = 'ok') = (error IS NULL)", name="ck_article_window_error"),

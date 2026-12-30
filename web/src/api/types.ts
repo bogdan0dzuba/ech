@@ -55,7 +55,7 @@ export interface Site {
   lead_goal_ids?: string[];
   /**
    * Кто выбрал цели или почему их нет (Issue #2005). human: человек. auto: сервер взял однозначные. declined: человек намеренно оставил пусто.
-   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет. null или нет поля: сервер их еще не смотрел.
+   * no_goals: в счетчике целей нет. unclear: цели есть, однозначных нет или их больше предела. null или нет поля: сервер их еще не смотрел.
    */
   lead_goals_state?: "human" | "auto" | "declined" | "no_goals" | "unclear" | null;
   /**
@@ -1153,10 +1153,6 @@ export interface ArticleReading {
   min_base: number;
 }
 
-export interface ApiError {
-  error: string;
-}
-
 /** Админка: ключи ИИ (docs/ADMIN.md, серверная часть пишется параллельно). Сам ключ сервер не возвращает никогда: только маску key_hint. */
 /** unverified: адрес отвечает и список моделей есть, но он открыт и без ключа, поэтому сам ключ так не проверить. */
 export type AiKeyStatus = "unchecked" | "ok" | "unverified" | "failed";
@@ -1766,7 +1762,7 @@ export interface WebmasterStatus {
 
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
 export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
-/** cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
+/** Коды неполадок адреса блога. Полноту подсказок сервера (access_site.DNS_FIX) сверяет с этим списком app/tests/test_access_site.py. cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
 export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks" | "caa_critical" | "cname_target_missing" | "cname_target_wrong" | "target_caa_blocks";
 export interface BlogRecord {
   type: string;
@@ -3066,6 +3062,33 @@ export interface ArticlesContribution {
   google_search: ContributionBlock | null;
   metrika: ContributionBlock | null;
   top: ContributionTop[];
+}
+
+/**
+ * Статьи в ответах ИИ Google (GET /api/site/articles-ai, Issue #2036): что Google показал в AI Overviews и AI Mode за 28
+ * дней. С числами поиска и замером нейросетей не складывается. Числа только у ok; shown 0 это ответ Google, а не сбой.
+ */
+export interface ArticleAiItem {
+  publication_id: string;
+  title: string | null;
+  url: string;
+  published_on: string | null;
+  impressions: number;
+  clicks: number;
+}
+export interface ArticlesAi {
+  status: "ok" | "no_data" | "error";
+  reason: string | null;
+  from: string | null;
+  to: string | null;
+  fetched_at: string | null;
+  stale: boolean | null;
+  /** Статей, о которых Google мог сказать; null = нет данных. */
+  articles: number | null;
+  shown: number | null;
+  items: ArticleAiItem[];
+  /** Код сбоя последней попытки: показаны прежние числа. */
+  last_error: string | null;
 }
 
 /** День ряда графика. ok: числа дня (ноль это ноль сервиса); empty: сервис строки не прислал; missing: не собирали. У empty и missing values = null. */
@@ -5219,6 +5242,7 @@ export interface Api {
   getTrafficSources(days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }): Promise<TrafficSources>;
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
+  getArticlesAi(): Promise<ArticlesAi>;
   getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: AnalyticsPeriod, range?: DateRange): Promise<SitePages>;
   /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1344). */

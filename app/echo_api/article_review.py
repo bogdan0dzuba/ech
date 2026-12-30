@@ -36,7 +36,16 @@ from sqlalchemy.orm import Session
 from echo_api import article_contribution as ac
 from echo_api import article_days as ad
 from echo_api import article_opportunities as ao
-from echo_api import article_reading, article_results, search_updates, site_page_days, site_pages, topic_groups
+from echo_api import (
+    article_reading,
+    article_results,
+    article_traits,
+    page_address,
+    search_updates,
+    service_topics,
+    site_pages,
+    topic_groups,
+)
 from echo_api import connections as conns
 from echo_api import site_health as sh
 from echo_api import strategy as st
@@ -45,6 +54,7 @@ from echo_api.models import (
     Article,
     ArticleDay,
     ArticleSearchDay,
+    ArticleWindowPage,
     Publication,
     Site,
     StrategyTopicSet,
@@ -69,6 +79,9 @@ LEADS_POINTS, VISITS_POINTS, SILENT_POINTS = 1.0, 0.5, -1.0
 # отметка автору набора тем (found_pages): ниже, чем у вывода о группе, потому что это подсказка, какие страницы к
 # темам привязать, а прибавку к баллу дает сумма по группе
 FOUND_VISITS = 3
+# вывод о видах статей (works): страницу, куда за окно пришло меньше стольких человек, Метрика не называет. Статья,
+# которую она назвала из-за рекламы, а из поиска пришло меньше, считается так же: порог у всех статей один
+WORKS_VISITS = 10
 
 _ORDER = {"technical": 0, "recommendation": 1, "observe": 2, "keep": 3, "no_data": 4, "out_of_scope": 5}
 
@@ -415,9 +428,9 @@ def part(ctx, change, google: bool = False) -> dict:
 # ---------- обратная связь в выбор тем ----------
 
 def topics_by_slug(db: Session, client_id, site: Site) -> dict:
-    """{slug: {"cluster", "intent", "query"}, у страницы услуги еще "service"}:
-    темы всех недавних наборов этого сайта, новые наборы первыми. Выгрузка дает автору
-    slug из запроса темы (generation_input.translit), поэтому по нему статья узнает свою тему и после смены набора.
+    """{slug: {"cluster", "intent", "asset", "query"}, у страницы услуги еще "service"}: темы всех недавних наборов этого
+    сайта, новые наборы первыми. Выгрузка дает автору slug из запроса темы (generation_input.translit), поэтому по нему
+    статья узнает свою тему и после смены набора.
     Группа названа именем из новейшего набора (topic_groups): по нему балл темы находит вывод о прежних статьях."""
     from echo_api.generation_input import translit  # модули ссылаются друг на друга
 
@@ -431,13 +444,14 @@ def topics_by_slug(db: Session, client_id, site: Site) -> dict:
     for t in (t for rows in sets for t in rows):
         slug = translit(t["query"]) if isinstance(t.get("query"), str) else ""
         if slug and slug not in by_slug:
-            by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent"), "query": t["query"],
+            by_slug[slug] = {"cluster": groups.now(t.get("cluster")), "intent": t.get("intent"),
+                             "asset": t.get("asset"), "query": t["query"],
                              **({"service": t["service"]} if t.get("service") else {})}
     return by_slug
 
 
 def topics_by_publication(db: Session, client_id, site: Site | None) -> dict:
-    """{id публикации: {"cluster", "intent"}} вышедших статей (topics_by_slug). Статья без темы не попадает."""
+    """{id публикации: {"cluster", "intent", "asset"}} вышедших статей (topics_by_slug). Статья без темы не попадает."""
     if site is None:
         return {}
     by_slug = topics_by_slug(db, client_id, site)
@@ -456,19 +470,24 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     группам: иначе выше стояла бы группа, где статей просто больше, и следующие статьи снова шли бы в нее. Ниже
     среднего: below, балл не меняется. Сравниваем за день жизни статьи в окне, иначе новая группа проигрывала бы
     возрастом. Статьи на адресе, где счетчик визитов не видел, в среднее не входят.
-    Только полные дни; группа без вывода не попадает."""
-    last = today - timedelta(days=ac.LAG_DAYS)
-    first = last - timedelta(days=FEEDBACK_DAYS - 1)
+    Числа из одного отчета за все дни (снимок вклада статей): за день Метрика почти ни одной страницы не называет
+    (меньше 10 человек за срок отчета), и сумма дней была бы почти пуста. Группа без вывода не попадает."""
     out = {"status": "no_data", "reason": None, "from": None, "to": None, "clusters": {}}
-    view = ad.view(db, client_id, first, last, hide_google=True)
-    block = _whole(view, "metrika")
+    view = ac.view(db, client_id, str(FEEDBACK_DAYS), hide_google=True, today=today)
+    block = view["metrika"] or {"status": "no_data", "reason": view["reason"]}
     if block["status"] != "ok":
         out["reason"] = block["reason"]
+        return out
+    last = date.fromisoformat(block["to"])
+    if (today - last).days > ac.LAG_DAYS + ac.FRESH_DAYS:
+        out["reason"] = "stale"
         return out
     out.update(status="ok", **{"from": block["from"], "to": block["to"]})
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     topics = topics_by_publication(db, client_id, site)
-    rows = {r.publication_id: r for r in ad._page_sums(db, client_id, first, last) if r.source == "metrika"}
+    rows = {r.publication_id: r for r in db.scalars(select(ArticleWindowPage).where(
+        ArticleWindowPage.client_id == client_id, ArticleWindowPage.source == "metrika",
+        ArticleWindowPage.period == str(FEEDBACK_DAYS)))}
     pages = article_results.site_pages(db, client_id)
     shared = ac.shared_addresses(pages, last)
     seen_hosts = {ya.host_of(url) for pid, url, _day in pages if pid in rows and rows[pid].visits}
@@ -503,7 +522,7 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
                                           "сайте срабатывают (%s)" % period)
         elif g["visits"] >= FEEDBACK_VISITS and not_below_average(g, "visits"):
             got = ("visits", VISITS_POINTS, "вышедшие статьи этой группы уже приводят людей из поиска (%s)" % period)
-        elif hidden.get("visits"):
+        elif hidden.get("visits") or block["stale"]:  # stale: статьи с тех пор сменились, молчащей могла стать не та
             continue
         elif g["visits"] >= FEEDBACK_VISITS:  # не поднимает, но важнее вывода по прежним страницам
             got = ("below", 0.0, "вышедшие статьи этой группы приводят людей из поиска, но с учетом возраста статей "
@@ -515,6 +534,57 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
             continue
         out["clusters"][key] = dict(zip(("verdict", "points", "reason"), got, strict=True))
     return out
+
+
+def works(db: Session, client_id, today: date) -> dict:
+    """Какие статьи этого клиента люди чаще находят в поиске (article_traits, Метрика, окно site_pages.closed):
+    {"status", "articles", "need", "more", "less"}. Сравниваются статьи, вышедшие не позже первого дня окна. "no_data":
+    окна нет; "early": таких статей меньше need; "quiet": статей хватает, но людей из поиска на них мало или статьи
+    одного вида, сравнивать нечего; "ok": хоть один признак сравнили, а вывод может быть и пустым. Меняется раз в месяц,
+    вместе с окном. Заголовок тот, с которым статья вышла. Страница услуги не статья (service_topics), ее не сравниваем."""
+    need = 2 * article_traits.MIN_ARTICLES
+    out = {"status": "no_data", "articles": 0, "need": need, "more": [], "less": []}
+    site, window = _closed(db, client_id, today)
+    if window is None:
+        return out
+    visits = {key: n for key, n in window["rows"] if n >= WORKS_VISITS}
+    hosts = {site_pages.split_key(key)[0] for key, _n in window["rows"]}
+    topics = topics_by_publication(db, client_id, site)
+    rows = db.execute(select(Publication.id.label("pid"), Article.id, Article.title, Article.segment, Article.slug,
+                             Article.created_at).join(Article, Article.id == Publication.article_id)
+                      .where(Publication.client_id == client_id, Publication.channel == "site")).all()
+    named = {r.pid: (r.title, r.segment) for r in rows}
+    offers = service_topics.ids(db, client_id, rows)
+    services = {r.pid for r in rows if r.id in offers}
+    pages = article_results.site_pages(db, client_id, limit=None)  # все: старые статьи и есть предмет сравнения
+    shared = ac.shared_addresses(pages, date.fromisoformat(window["to"]))
+    # страницы, которые отличаются одним параметром («/news/?ID=5»): в отчете их визиты вместе или без него
+    mixed = {site_pages.page_key(url) for _pid, url, _day in pages if "?" in (page_address.url_key(url) or "")}
+    old, articles = 0, []
+    for pid, url, published in pages:
+        key = site_pages.page_key(url)
+        if published.isoformat() > window["from"] or pid in shared or pid in services or key is None or key in mixed \
+                or site_pages._hidden(key):
+            continue
+        old += 1
+        if site_pages.split_key(key)[0] not in hosts:
+            continue  # на этом адресе счетчик никого из поиска не видел: может быть, его там нет
+        topic, (title, segment) = topics.get(pid) or {}, named[pid]
+        articles.append(((published.year, published.month), visits.get(key, 0),
+                         article_traits.of(title, topic.get("intent"), topic.get("asset"), segment)))
+    said = article_traits.compare(articles)
+    out.update(status="early" if old < need else "quiet" if said is None else "ok", articles=old)
+    return out | (said or {})
+
+
+def _closed(db: Session, client_id, today: date) -> tuple[Site | None, dict | None]:
+    """(сайт, окно для выводов); окна нет, если Метрика закрыта или его не собрали."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if sh.gate("goals", site, conns.get(db, client_id)) is not None:
+        return site, None
+    subject = sh.subject_of("goals", site) if site is not None else None
+    assert subject is not None  # без сайта и счетчика ответ дал gate
+    return site, site_pages.closed(db, client_id, subject, today)
 
 
 def _one_page(key: str) -> bool:
@@ -529,23 +599,14 @@ def _ours(db: Session, client_id) -> set:
         Publication.client_id == client_id, Publication.channel == "site", Publication.url.is_not(None)))}
 
 
-def found_pages(db: Session, client_id, monday: date) -> list[str]:
-    """Ключи страниц, которые были на сайте до нас и которые люди находят в поиске (Метрика, FEEDBACK_DAYS дней): первой
-    та, куда приходит больше людей. Числа дальше этой функции не идут. Окно кончается раньше дней, которые сборщик на
-    неделе с понедельника monday еще перечитывает, поэтому список меняется раз в неделю. Нет дня окна: пусто."""
-    site = db.scalar(select(Site).where(Site.client_id == client_id))
-    if sh.gate("goals", site, conns.get(db, client_id)) is not None:
-        return []
-    subject = sh.subject_of("goals", site) if site is not None else None
-    assert subject is not None  # без сайта и счетчика ответ дал gate
-    last = monday - timedelta(days=ac.LAG_DAYS + site_page_days.REFRESH_DAYS)
-    window = site_page_days.snapshot(db, client_id, subject, last - timedelta(days=FEEDBACK_DAYS - 1), last, None)
+def found_pages(db: Session, client_id, today: date) -> list[str]:
+    """Ключи страниц, которые были на сайте до нас и которые люди находят в поиске (Метрика, окно site_pages.closed):
+    первой та, куда приходит больше людей. Числа дальше этой функции не идут. Меняются раз в месяц, вместе с окном."""
+    _site, window = _closed(db, client_id, today)
     if window is None:
         return []
     ours = _ours(db, client_id)
-    found = [(-search, key) for key, _visits, search, _leads in window.data["cur"]["rows"]
-             if search >= FOUND_VISITS and key not in ours and _one_page(key)]
-    return [key for _search, key in sorted(found)]
+    return [key for key, search in window["rows"] if search >= FOUND_VISITS and key not in ours and _one_page(key)]
 
 
 def page_feedback(db: Session, client_id, topics) -> dict:

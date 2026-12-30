@@ -4562,6 +4562,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       return buildPublishedResults();
     },
+    async getArticleWorks() {
+      need();
+      await delay(120);
+      if (state.scenario === "fresh" || state.scenario === "empty") return { status: "no_data", articles: 0, need: 20, more: [], less: [] };
+      return { status: "ok", articles: 64, need: 20, more: ["статьи с ценами"], less: ["статьи на общие темы"] };
+    },
     async getArticleCard(id: string): Promise<ArticleCard> {
       need();
       await delay(200);

@@ -956,6 +956,8 @@ GA4 дополнительный: доступ к нему просится вм
   отчет «имя сайта и путь страницы входа без параметров запроса (`ym:s:startURLDomain`, `ym:s:startURLPath`) x источник визита» без роботов, строки по убыванию визитов, принимается без выборки, сумма строк не больше итога;
   до 5 страниц по 10 тысяч строк недостача до итога это визиты без адреса входа (`no_page`), больше: остаток одним числом `cut`;
   при сбое прежний снимок остается со своими датами.
+  У строки `90` в data еще `closed`: окно для выводов о статьях (решение 2160), тот же отчет раз в месяц за 90 дней, которые кончаются за 10 дней до первого числа;
+  до 500 страниц `[ключ, визиты из поиска]` по убыванию визитов из поиска, свои даты, счетчик и отпечаток имен сайта; сбой снимка его не стирает.
   Читает `GET /api/site/pages?period=28|90|start` (кто видит, решает `site_health.gate` источника `goals`;
   поддержке открыт, это числа Метрики).
   При слиянии аккаунтов BLOCK, при удалении данных клиента удаляется
@@ -976,7 +978,8 @@ GA4 дополнительный: доступ к нему просится вм
   Срок хранения `site_health.HISTORY_DAYS`;
   при слиянии аккаунтов BLOCK, при удалении данных клиента удаляется.
   Сверка на сервере: `pagedays` (сколько дней подряд собрано) и `pagedaysum` (`ok`, `near`, `differ`: сумма дней против снимка 28 дней;
-  поздние поправки Метрики старше недели входят только в снимок) в строке `metrika/page days` (`echo-ctl numbers`)
+  поздние поправки Метрики старше недели входят только в снимок) в строке `metrika/page days` (`echo-ctl numbers`);
+  там же `pagefound`: сколько страниц люди находят в поиске в окне для выводов (`0`, `1-9`, `10-99`, `100+`, `-` окна нет)
 - **weekly_report_part (Issue #719, B5.9, решение 744, миграция 0068; план docs/WEEKLY-REPORT.md)**
   client_id (CASCADE), week_start (понедельник по Москве), part (`header`, `summary_yandex`, `traffic`, `articles`, `indexing`, `ai`, `start_yandex`, `notes` и части Google `header_google`, `summary_google`, `start_google`, `notes_google`;
   разбор вышедших статей `article_review` и `article_review_google`, #721;
@@ -3046,6 +3049,12 @@ GA4: текущий день;
   `google`: `ok`, `not_connected`, `action_required`, `no_permission`, `no_site`;
   только чтение, все участники клиента
   PR: 2
+- **GET /api/published/works**
+  Что делает: какие статьи этого клиента люди чаще находят в поиске (решение 2160, docs/STRATEGY.md, раздел 5): `{status, articles, need, more, less}`;
+  `status`: `ok`, `early` (статей старше трех месяцев меньше `need`), `quiet` (статей хватает, но людей из поиска на них мало или статьи одного вида), `no_data`;
+  в `more` и `less` слова для клиента, чисел Google нет;
+  только чтение, все участники клиента
+  PR: 2160
 - **GET /api/site/post-results**
   Что делает: отклик на посты в соцсетях и какой формат берем чаще (Issue #1131, решение 1759, docs/SOCIAL-POSTS.md, раздел 8): `{channels: [{channel, basis, formats: [{format, state, posts, views, visits}], posts: [{title, url, day, format, views, reactions, comments, reposts, visits, waiting, visits_waiting}]}], age_days, min_posts, next}`;
   `basis`: `visits`, `views` или null (сравнивать рано), `state`: `more`, `test`, `less`;

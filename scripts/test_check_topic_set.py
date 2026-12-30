@@ -250,10 +250,10 @@ class Check(unittest.TestCase):
 class Returns(unittest.TestCase):
     """Выводы о прежних статьях и страницах доходят до нового набора (Issue #2067)."""
 
-    def returns(self, *topics, pages=PAGES, previous=(), **found):
+    def returns(self, *topics, pages=PAGES, former=(), **found):
         raw = body(*topics)
         clean = cts.check(raw, BRIEF, list(pages))[2]
-        errors, notes = cts.returns(raw, clean, list(pages), list(previous), **found)
+        errors, notes = cts.returns(raw, clean, list(pages), [list(names) for names in former], **found)
         return [f for _, f, _ in errors], [text for _, _, text in notes]
 
     def test_author_answers_about_own_pages(self):
@@ -278,6 +278,14 @@ class Returns(unittest.TestCase):
             self.assertEqual(self.returns(topic("кухонный уголок", pages=[one]), found=[other]), ([], []), other)
         self.assertEqual(len(self.returns(topic("кухонный уголок", pages=["https://a.ru/X"]), found=["https://a.ru/x"])[1]), 1)
 
+    def test_wordpress_page_number_is_a_page_and_not_the_main_one(self):
+        one, two = "https://a.ru/?p=5&utm_source=x", "https://a.ru/?p=7"
+        t = topic("кухонный уголок", pages=[one])
+        self.assertEqual([two in n for n in self.returns(t, found=["https://a.ru/?p=5", two])[1]], [True])
+        self.assertEqual(self.returns(topic("кухонный уголок"), pages=[(one, "Диваны", "")])[0], ["pages"])
+        notes = cts.check(body(t), BRIEF, [(one, "Диваны", "")])[1]
+        self.assertEqual([n for n in notes if n[1] == "pages"], [])
+
     def test_mark_of_found_pages_is_the_servers(self):
         src = (HERE.parent / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
         self.assertIn(f'\nFOUND_MARK = "{cts.FOUND_MARK}"\n', src)
@@ -292,27 +300,75 @@ class Returns(unittest.TestCase):
         new = [{**topic(q, pages=[]), "cluster": c} for q, c in (
             ("кухонный уголок", "Подготовка экспертных статей"), ("шкаф купе на заказ", "Продвижение на картах"),
             ("стол письменный", "Продвижение в соцсетях"))]
-        self.assertEqual(self.returns(*new, previous=["продвижения на карте", "Цены"]), ([], []))
-        errors, notes = self.returns(*new, previous=["Экспертные статьи", "Продвижение", "Разработка сайтов", "Карты", "Продвижение на карте"])
+        self.assertEqual(self.returns(*new, former=[["продвижения на карте", "Цены"]]), ([], []))
+        errors, notes = self.returns(*new, former=[["Экспертные статьи", "Продвижение", "Разработка сайтов", "Карты", "Продвижение на карте"]])
         self.assertEqual((errors, len(notes)), ([], 4))
         self.assertIn("«Экспертные статьи»: сервер сочтет ее продолжением «Подготовка экспертных статей»", notes[0])
         self.assertIn("«Продвижение»: подходит сразу к нескольким («Продвижение на картах», «Продвижение в соцсетях»)", notes[1])
         self.assertIn("«Разработка сайтов»: в новом наборе не нашлась", notes[2])
         self.assertIn("«Карты»: в новом наборе не нашлась", notes[3])  # рядом стояла «Продвижение на карте»: это другая группа
+        apart = ["Экспертные статьи", "Подготовка экспертных статей"]  # рядом стояли раньше: сервер помнит все наборы
+        self.assertIn("в новом наборе не нашлась", self.returns(*new, former=[["Экспертные статьи"], ["Цены"], apart])[1][0])
 
     def test_former_set_is_the_last_one_before_today(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(cts.previous_groups(Path(d), b""), [])
+            self.assertEqual(cts.former_sets(Path(d), b""), [])
             sets = Path(d) / "topics"
             sets.mkdir()
             new = body({**topic("кухонный уголок"), "cluster": "Новая"})
             for name, raw in (("2026-11-01", body({**topic("стол"), "cluster": "Давняя"})),
                               ("2026-12-01", body(topic("стул"), topic("диван"))), ("2026-12-02", b"{"),
-                              ("2026-12-03", b'{"topics": [1]}'), ("2026-12-27", new), ("2026-12-28", new + b" "),
+                              ("2026-12-03", b'{"topics": [1]}'), ("2026-12-04", body({**topic("шкаф"), "cluster": None})),
+                              ("2026-12-05", body({**topic("шкаф"), "asset": 5})), ("2026-12-27", new), ("2026-12-28", new + b" "),
                               ("notes", new + b"  ")):
                 (sets / (name + ".json")).write_bytes(raw)
-            self.assertEqual(cts.previous_groups(Path(d), new, "2026-12-28"), ["Мебель"])
-            self.assertEqual(cts.previous_groups(Path(d), new, "2026-12-29"), ["Новая"])
+            sets = [[(t["query"], t["cluster"]) for t in topics] for topics in cts.former_sets(Path(d), new, "2026-12-28")]
+            self.assertEqual(sets, [[("стул", "Мебель"), ("диван", "Мебель")], [("стол", "Давняя")]])
+            self.assertEqual([t["cluster"] for t in cts.former_sets(Path(d), new, "2026-12-29")[0]], ["Новая"])
+
+    def test_what_works_must_grow_and_what_does_not_must_shrink(self):
+        """Автору сказано, какие статьи у клиента находят чаще: набор, где их не стало больше, без ответа не пройдет незаметно."""
+        def said(works, new, old):
+            return [text for _n, _f, text in cts.leaning(works, [topic(q, intent=i) for q, i in new],
+                                                          [topic(q, intent=i) for q, i in old])]
+        price, plain, compare = ("цена шкафа", "обучение"), ("шкаф купе", "обучение"), ("шкаф или стеллаж", "сравнение")
+        more, less = {"more": ["price", "compare"], "less": []}, {"more": [], "less": ["price"]}
+        self.assertEqual(said(more, [price, compare], [price, compare, plain]), [])
+        notes = said(more, [price, plain, plain], [price, plain, compare])
+        self.assertEqual(len(notes), 2)
+        self.assertIn("люди из поиска чаще находят статьи, где есть цена в заголовке, а таких тем в наборе 33%, в прежнем 33%: "
+                      "возьмите их больше или напишите в описании PR", notes[0])
+        self.assertIn("намерение сравнение, а таких тем в наборе 0%, в прежнем 33%", notes[1])
+        self.assertEqual(said(more, [price, compare], []), [])  # прежнего набора нет: хватит и одной
+        self.assertEqual([n.split(" а ")[1] for n in said(more, [price], [])], ["таких тем в наборе 0%: возьмите их больше или "
+                                                                                 "напишите в описании PR, почему нельзя"])
+        self.assertEqual(said(less, [price, plain, plain], [price, plain]) + said(less, [price], []), [])
+        self.assertIn("реже находят статьи, где есть цена в заголовке", said(less, [price], [price])[0])
+        self.assertEqual(said(less, [plain], [plain]), [])
+
+    def test_note_is_not_given_when_it_cannot_be_followed(self):
+        def said(key, new, old, word="more"):
+            return len(cts.leaning({word: [key]}, new, old))
+        price, plain = topic("цена шкафа"), topic("шкаф купе")
+        self.assertEqual(said("price", [price, plain], [price]), 0)  # половины набора хватает
+        self.assertEqual(said("price", [price, plain, plain], [price]), 1)
+        page, trade = topic("шкаф купе"), {**topic("шкафы для клиник"), "segment": "Клиники"}
+        self.assertEqual(said("industry", [trade] * 8 + [page] * 22, [trade] * 8 + [page] * 12), 0)  # больше восьми не бывает
+        self.assertEqual(said("industry", [trade] * 7 + [page] * 22, [trade] * 8 + [page] * 12), 1)
+        general, calc, case = (topic("пуф", asset=a + ": x") for a in ("Общая тема", "Свой расчет", "Разбор случая"))
+        self.assertEqual(said("general", [general] * 5 + [calc] * 15, [general] * 5 + [calc] * 10), 0)  # шестая это ошибка
+        self.assertEqual(said("general", [general] * 4 + [calc] * 15, [general] * 5 + [calc] * 10), 1)
+        both = {"more": ["calc", "case"]}  # у темы один источник: больше сразу обоих не взять
+        self.assertEqual(cts.leaning(both, [calc, case], [calc, case]), [])
+        self.assertEqual(len(cts.leaning(both, [calc, general, general, general], [calc, case])), 2)
+        self.assertEqual(len(cts.leaning(both, [calc], [calc, case])), 1)  # второго нет совсем
+
+    def test_former_set_without_sources_of_value_is_not_a_zero(self):
+        general, calc = topic("шкаф купе", asset="Общая тема: x"), topic("пуф", asset="Свой расчет: x")
+        former = topic("стол", asset="таблица размеров")
+        works = {"less": ["general"]}
+        self.assertEqual(cts.leaning(works, [general, calc], [former] * 9), [])  # сколько их было, неизвестно
+        self.assertEqual(cts.leaning(works, [general, calc], [former] * 9 + [general, calc, calc])[0][2].count("в прежнем 33%"), 1)
 
 
 class Cli(unittest.TestCase):
@@ -339,11 +395,12 @@ class Cli(unittest.TestCase):
             (inp / "site-pages.tsv").write_text("# url\ttitle\th1\nhttps://shop.ru/divany\tДиваны\t\n", encoding="utf-8")
             no = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
             self.assertEqual((no.returncode, "поля pages нет ни у одной темы" in no.stdout), (1, True), no.stdout)
-            (inp / "site-pages.tsv").write_text(cts.FOUND_MARK + "https://shop.ru/divany\nhttps://shop.ru/divany\tДиваны\t\n",
-                                                encoding="utf-8")
+            (inp / "site-pages.tsv").write_text(cts.at.mark({"more": ["price"], "less": []}) + cts.FOUND_MARK +
+                                                "https://shop.ru/divany\nhttps://shop.ru/divany\tДиваны\t\n", encoding="utf-8")
             good.write_bytes(body(topic("кухонный уголок", pages=[])))
             ok = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
             self.assertEqual((ok.returncode, "ни одна тема не называет: https://shop.ru/divany." in ok.stdout), (0, True), ok.stdout)
+            self.assertIn("цена в заголовке, а таких тем в наборе 0%, в прежнем 0%", ok.stdout)
             good.write_bytes(body(topic("кухонный уголок"), source="manual"))  # набор сотрудника решает человек
             ok = subprocess.run([*cmd, str(good), "--manual"], capture_output=True, text=True)
             self.assertEqual((ok.returncode, "прежнего набора" in ok.stdout), (0, False), ok.stdout)

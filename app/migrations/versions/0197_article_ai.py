@@ -4,7 +4,7 @@
 Откат кода только вместе с downgrade: прежний код не стирает строки google_genai при отключении Google (решение 110).
 
 Revision ID: 0197
-Revises: 0191
+Revises: 0192
 Create Date: 2026-12-29
 """
 from typing import Sequence, Union
@@ -12,7 +12,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = '0197'
-down_revision: Union[str, Sequence[str], None] = '0191'
+down_revision: Union[str, Sequence[str], None] = '0192'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

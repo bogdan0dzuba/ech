@@ -919,7 +919,7 @@ GA4 дополнительный: доступ к нему просится вм
   Google пишет `page_watch`, нашу проверку `page_check`, Яндекс и сообщение команде `search_problems` (шаг `token_health`).
   Строки Google стираются вместе с состояниями страниц (`page_watch_gate.forget`).
   При слиянии аккаунтов DROP, при удалении данных клиента удаляются
-- **page_check (решения 1925 и [__PR__](decisions/__PR__.md), миграции 0169 и 0200; docs/PAGE-WATCH.md, раздел 8)**
+- **page_check (решения 1925 и [2183](decisions/2183.md), миграции 0169 и 0200; docs/PAGE-WATCH.md, раздел 8)**
   Своя суточная проверка страниц карты сайта: строка на клиента (subject имя сайта, run_at, run_error чем кончилось чтение, trouble карты нет или сайт молчит, total адресов в карте, checked прочитано за проход, cursor место в круге, bad плохие страницы с кодом, до 30 на причину, blog_host и blog_linked ведет ли главная на блог клиента).
   Пишет `echo_api.page_check` (шаг `token_health`). При слиянии аккаунтов DROP, при удалении данных клиента удаляется
 - **page_watch, page_watch_page, page_watch_day, page_task (решения 1344, 1546 и 1833, B5.19, миграции 0112, 0123, 0168; docs/PAGE-WATCH.md)**

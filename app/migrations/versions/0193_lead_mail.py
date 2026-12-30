@@ -5,7 +5,7 @@
 Выкат ручной: замена функции это SQL текстом.
 
 Revision ID: 0193
-Revises: 0198
+Revises: 0199
 Create Date: 2026-12-30
 """
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0193'
-down_revision: Union[str, Sequence[str], None] = '0198'
+down_revision: Union[str, Sequence[str], None] = '0199'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

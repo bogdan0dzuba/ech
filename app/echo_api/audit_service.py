@@ -106,6 +106,11 @@ def _visitor_hmac(value: str) -> str:
     return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
 
 
+def mail_subject(address: str) -> str:
+    """HMAC почты для предела писем: по простому хешу адрес можно подобрать."""
+    return _visitor_hmac("mail|" + address)
+
+
 def _address(ip: str | None):
     addr = ipaddress.ip_address((ip or "").strip())
     return getattr(addr, "ipv4_mapped", None) or addr  # ::ffff:1.2.3.4 это IPv4-адрес, а не сеть

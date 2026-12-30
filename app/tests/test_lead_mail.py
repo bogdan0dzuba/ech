@@ -6,6 +6,7 @@
 - открытие ссылки ничего не меняет, чужая и прежняя ссылка чужой адрес не подпишет;
 - адреса нет ни в списке заявок, ни в журналах; письмо не уходит на один адрес больше трех раз в сутки.
 """
+import hashlib
 import pathlib
 import re
 from datetime import UTC, datetime, timedelta
@@ -16,7 +17,7 @@ from test_audit_api import Prober, prober, pub, start  # noqa: F401
 from test_audit_leads import H, boss, log_rows  # noqa: F401
 
 from echo_api import audit_leads, lead_mail, mail
-from echo_api.models import AuditMail, AuditReport, PlatformSetting
+from echo_api.models import AuditHit, AuditMail, AuditReport, PlatformSetting
 
 V = lead_mail.MAIL_SINCE
 ADDRESS = "Ivan.Petrov@Pochta.example"
@@ -122,6 +123,47 @@ def test_news_works_only_after_the_button_in_the_letter(pub, db, box):  # noqa: 
     assert pub.post(url).status_code == 200 and lead_mail.news_state(one(db)) == "on"  # передумал
 
 
+def test_stop_ends_letters_to_this_address_from_every_lead(pub, db, box):  # noqa: F811
+    urls = []
+    for i, address in enumerate(("mine@example.ru", "Mine@example.ru", "other@example.ru")):
+        ask(pub, start(pub, "site-%d.ru" % i).json()["key"], address, news=True, phone="+7999000000%d" % i)
+        urls.append("/mail/news/confirm" + links(box)["confirm"])
+        pub.post(urls[-1])
+
+    def now_on():
+        db.expire_all()
+        return sorted(lead_mail.address_of(x) for x in lead_mail.subscribed(db))
+
+    assert now_on() == ["mine@example.ru", "other@example.ru"]  # две заявки одной почты это одно письмо
+    first = urls[0].replace("confirm", "stop")
+    assert "Вы отписаны" in pub.post(first).text and now_on() == ["other@example.ru"]
+    assert "Вы отписаны" in pub.get(first).text
+    assert [e.action for e in log_rows(db, "audit_mail")].count("audit_mail.stop") == 2
+    # подписался снова из второго письма: ссылка первого снова предлагает отписку и выполняет ее
+    pub.post(urls[1])
+    assert now_on() == ["mine@example.ru", "other@example.ru"] and "Отписаться от писем" in pub.get(first).text
+    pub.post(first)
+    assert now_on() == ["other@example.ru"]
+
+
+def test_unreadable_address_is_stopped_but_not_promised(pub, db, box):  # noqa: F811
+    ask(pub, start(pub).json()["key"], news=True)
+    url = "/mail/news/confirm" + links(box)["confirm"]
+    pub.post(url)
+    db.execute(update(AuditMail).values(email_enc=b"broken"))
+    db.commit()
+    assert lead_mail.subscribed(db) == []
+    assert "По этой заявке писем не будет" in pub.post(url.replace("confirm", "stop")).text
+    assert lead_mail.news_state(one(db)) == "off"
+
+
+def test_limit_counter_does_not_give_the_address_away(pub, db, box):  # noqa: F811
+    ask(pub, start(pub).json()["key"])
+    hits = db.scalars(select(AuditHit.subject).where(AuditHit.kind == "mail_to")).all()
+    plain = {hashlib.sha256(x.encode()).hexdigest() for x in (ADDRESS.lower(), "mail|" + ADDRESS.lower())}
+    assert len(hits) == 1 and not plain & set(hits) and "pochta" not in hits[0]
+
+
 def test_letter_without_news_gives_no_way_to_subscribe(pub, db, box):  # noqa: F811
     ask(pub, start(pub).json()["key"])
     url = lead_mail.link(lead_mail.CONFIRM, one(db).id).split("//", 1)[1]
@@ -163,7 +205,10 @@ def test_expired_lead_forgets_the_mail_and_its_link(pub, db, box):  # noqa: F811
     db.execute(update(AuditReport).values(lead_at=datetime.now(UTC) - timedelta(days=366)))
     db.commit()
     assert db.scalars(select(AuditMail)).all() == []  # смена lead_at и есть смена заявки
-    assert pub.post(url).status_code == 404 and "Вы отписаны" in pub.get(url.replace("confirm", "stop")).text
+    stop = url.replace("confirm", "stop")
+    assert pub.post(url).status_code == 404
+    for r in (pub.get(stop), pub.post(stop)):  # адреса уже нет: не обещаем того, чего не знаем
+        assert r.status_code == 200 and "По этой заявке писем не будет" in r.text and "Вы отписаны" not in r.text
 
 
 @pytest.mark.parametrize("fail,state", [

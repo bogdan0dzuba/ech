@@ -15,6 +15,7 @@
 """
 import base64
 import binascii
+import contextlib
 import hashlib
 import hmac
 import logging
@@ -90,13 +91,19 @@ def view(item: AuditMail | None) -> dict | None:
     return {"masked": shown, "report": item.state, "news": news_state(item)}
 
 
-def subscribed(db: Session):
-    """Кому сейчас можно послать советы и предложения: согласие подтверждено, не отозвано, срок заявки не вышел."""
+def subscribed(db: Session) -> list[AuditMail]:
+    """Кому сейчас можно послать советы и предложения: согласие подтверждено, не отозвано, срок заявки не вышел.
+    Адрес один раз, даже если его подтвердили в нескольких заявках; нечитаемый ключом пропускаем."""
     from echo_api import audit_leads  # локально: он зовет этот модуль
 
-    return db.scalars(select(AuditMail).join(AuditReport, AuditReport.id == AuditMail.report_id).where(
+    rows = db.scalars(select(AuditMail).join(AuditReport, AuditReport.id == AuditMail.report_id).where(
         AuditMail.news_version.is_not(None), AuditMail.confirmed_at.is_not(None), AuditMail.stopped_at.is_(None),
         AuditReport.lead_at > now() - audit_leads.KEEP).order_by(AuditMail.confirmed_at)).all()
+    found: dict[str, AuditMail] = {}
+    for row in rows:
+        with contextlib.suppress(crypto.CryptoError):
+            found[address_of(row)] = row
+    return list(found.values())
 
 
 # ---------------------------------------------------------------- письмо с отчетом
@@ -104,7 +111,7 @@ def subscribed(db: Session):
 def _allowed(db: Session, address: str) -> bool:
     from echo_api import audit_service  # локально: он зовет этот модуль
 
-    to = hashlib.sha256(("mail|%s" % address).encode()).hexdigest()
+    to = audit_service.mail_subject(address)
     return audit_service.hit_many(db, [("to", "mail_to", to, LIMIT_TO), ("all", "mail_all", "all", LIMIT_ALL)]) is None
 
 
@@ -177,6 +184,9 @@ def read(token: str) -> uuid.UUID | None:
 BROKEN = ("Ссылка не сработала", "<p>Возможно, она скопирована не целиком или заявка уже удалена. "
           "Если остались вопросы, напишите на %s.</p>" % mail_templates.SUPPORT)
 STOPPED = ("Вы отписаны", "<p>Советов и предложений Echo AI на эту почту больше не будет.</p>")
+# по ссылке удаленной или замененной заявки адрес уже не узнать, а он мог подписаться из другой
+ONLY_THIS = ("По этой заявке писем не будет", "<p>Если советы и предложения Echo AI все равно приходят, нажмите "
+             "«Отписаться» в последнем письме или напишите на %s: отпишем вашу почту.</p>" % mail_templates.SUPPORT)
 ACTIVE = "Echo AI будет присылать советы по продвижению сайта и предложения услуг. Отписаться можно в любом письме."
 
 
@@ -196,6 +206,22 @@ def _item(db: Session, token: str, *, lock: bool = False) -> AuditMail | None:
     if lock:
         query = query.with_for_update(of=AuditMail).execution_options(populate_existing=True)
     return db.scalar(query)
+
+
+def _to_stop(db: Session, item: AuditMail) -> tuple[list[uuid.UUID], bool]:
+    """Что выключает отписка: эту строку и подтвержденные подписки той же почты в других заявках. Человек отписывает
+    почту, а не один отчет. Адреса зашифрованы, поэтому сверяем расшифровкой. False: свой адрес прочитать не вышло."""
+    ids = [item.id] if news_state(item) != "off" else []
+    try:
+        wanted = address_of(item)
+    except crypto.CryptoError:
+        return ids, False
+    for row in db.scalars(select(AuditMail).where(
+            AuditMail.confirmed_at.is_not(None), AuditMail.stopped_at.is_(None), AuditMail.id != item.id)):
+        with contextlib.suppress(crypto.CryptoError):
+            if address_of(row) == wanted:
+                ids.append(row.id)
+    return ids, True
 
 
 @router.get(CONFIRM)
@@ -225,8 +251,11 @@ def stop_page(t: str = "", db: Session = Depends(get_db)) -> HTMLResponse:
     if read(t) is None:
         return page(*BROKEN, 404)
     item = _item(db, t)
-    if item is None or news_state(item) == "off":
-        return page(*STOPPED)
+    if item is None:
+        return page(*ONLY_THIS)
+    ids, whole = _to_stop(db, item)
+    if not ids:
+        return page(*(STOPPED if whole else ONLY_THIS))
     return page("Отписаться от писем?", "<p>Советы и предложения Echo AI на эту почту приходить перестанут.</p>%s"
                 % _button(STOP, t, "Отписаться"))
 
@@ -236,9 +265,16 @@ def stop(t: str = "", db: Session = Depends(get_db)) -> HTMLResponse:
     """И кнопка страницы, и почтовая служба по List-Unsubscribe-Post. Повтор безвреден."""
     if read(t) is None:
         return page(*BROKEN, 404)
-    item = _item(db, t, lock=True)
-    if item is not None and news_state(item) != "off":
-        item.stopped_at = func.now()
-        access.audit(db, None, "audit_mail.stop", item.report_id, via="letter")
-        db.commit()
-    return page(*STOPPED)
+    item = _item(db, t)
+    if item is None:
+        return page(*ONLY_THIS)
+    ids, whole = _to_stop(db, item)
+    # блокировка в порядке id: две отписки одной почты не ждут друг друга
+    rows = db.scalars(select(AuditMail).where(AuditMail.id.in_(ids)).order_by(AuditMail.id).with_for_update()
+                      .execution_options(populate_existing=True)).all()
+    for row in rows:
+        if news_state(row) != "off":
+            row.stopped_at = func.now()
+            access.audit(db, None, "audit_mail.stop", row.report_id, via="letter")
+    db.commit()
+    return page(*(STOPPED if whole else ONLY_THIS))

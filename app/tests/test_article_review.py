@@ -589,6 +589,13 @@ def snapshot(db, cid, fetched=NOW, last=END):  # noqa: F811
     for r in article_days._page_sums(db, cid, first, last):
         db.add(ArticleWindowPage(client_id=cid, source="metrika", period="90", publication_id=r.publication_id,
                                  visits=r.visits, leads=r.leads if leads else None))
+    db.flush()
+    for source, period in (("metrika", "start"), ("google_search", "90")):  # соседние снимки выводам о темах не указ
+        db.add(ArticleWindow(client_id=cid, source=source, period=period, subject=str(COUNTER), status="ok",
+                             attempted_at=fetched))
+        db.flush()
+        db.add_all(ArticleWindowPage(client_id=cid, source=source, period=period, publication_id=pid)
+                   for pid in db.scalars(select(Publication.id).where(Publication.client_id == cid)).all())
     db.commit()
 
 

@@ -577,6 +577,24 @@ def test_failed_closed_window_leaves_snapshots_and_the_former_window(db, gw, wor
     assert window_of(db, cid) == former
 
 
+def test_closed_window_read_for_a_former_counter_is_not_kept(db, gw, world, monkeypatch):
+    """Пока шел отчет, счетчик сменили: чужие страницы в строку нового счетчика не пишем."""
+    cid = setup_client(db, world)
+    real = sp.fetch
+
+    def fetch(api, token, counter, first, last, *a, **kw):
+        if (first, last) == sp.closed_window(last_day()):
+            db.execute(update(SitePageWindow).where(SitePageWindow.client_id == cid).values(subject="222"))
+            db.commit()
+        return real(api, token, counter, first, last, *a, **kw)
+
+    monkeypatch.setattr(sp, "fetch", fetch)
+    collect(gw, world, cid)
+    db.expire_all()
+    row = db.get(SitePageWindow, (cid, "90"))
+    assert row.subject == "222" and "closed" not in row.data
+
+
 def test_closed_window_of_the_former_counter_is_dropped(db, gw, world):
     cid = setup_client(db, world)
     assert collect(gw, world, cid) == "ok" and window_of(db, cid)["rows"]

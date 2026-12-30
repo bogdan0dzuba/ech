@@ -496,6 +496,10 @@ def test_numbers_summary_compares_days_with_the_snapshot(db, gw, world):
     db.execute(delete(SitePageDay).where(SitePageDay.day == last_day() - timedelta(days=5)))
     db.commit()
     assert flags() == "pagedays=5 pagedaysum=nocmp pagefound=1-9"
+    row = db.get(SitePageWindow, (cid, "90"))
+    row.data = {k: v for k, v in row.data.items() if k != "closed"}
+    db.commit()
+    assert flags() == "pagedays=5 pagedaysum=nocmp pagefound=-"  # окна для выводов нет: не ноль страниц
 
 
 def test_days_before_the_counter_are_collected_as_empty(db, gw, world, monkeypatch):

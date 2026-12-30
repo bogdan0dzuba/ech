@@ -383,3 +383,17 @@ def test_plugin_removes_only_the_link_with_the_same_words():
         ),
     )
     assert [row[0] for row in json.loads(done.stdout)] == [P, None]
+
+
+@pytest.mark.parametrize("text, seen", [
+    ("а <!-- б --> в", "а в"), ("а <!-- б --> в <!-- г", "а в <!-- г"), ("<!-- а", "<!-- а"),
+    ("<!--а--><!--б-->в", "в"), ("-->а<!--", "-->а<!--"), ("а<!-->б", "а б"),
+])
+def test_comments_are_not_shown(text, seen):
+    assert wl.shown(text) == seen
+
+
+def test_unclosed_comments_do_not_hold_the_server():
+    began = time.process_time()
+    wl.shown("-->" + "<!-- " * 50_000)
+    assert time.process_time() - began < 3

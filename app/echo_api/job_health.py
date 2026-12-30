@@ -266,13 +266,13 @@ def current(db, moment: datetime) -> tuple[list[JobHealth], list[JobHealth], lis
 
 def summary(db, moment: datetime) -> str:
     """Строка `jobs` для `echo-ctl numbers`: журнал запуска публичный, поэтому только коды работ и классы ошибок. Сбоев
-    столько, что строка не помещается: остаются одни коды работ, их хватает (проверено на всех сразу)."""
+    столько, что строка не помещается: остаются одни коды работ и короткое начало (проверено на всех сразу)."""
     rows, silent_rows, failing = current(db, moment)
-    silent = [row.job for row in silent_rows]
-    full, short = ["jobs: known=%d/%d succeeded=%d failing=%s silent=%s" % (
-        len(rows), TOTAL, sum(row.last_ok_at is not None for row in rows), ",".join(names) or "-",
-        ",".join(silent) or "-") for names in (["%s/%d/%s" % (row.job, row.errors, row.error) for row in failing],
-                                              [row.job for row in failing])]
+    counts = len(rows), TOTAL, sum(row.last_ok_at is not None for row in rows)
+    silent = ",".join(row.job for row in silent_rows) or "-"
+    full = "jobs: known=%d/%d succeeded=%d failing=%s silent=%s" % (
+        *counts, ",".join("%s/%d/%s" % (row.job, row.errors, row.error) for row in failing) or "-", silent)
+    short = "jobs: %d/%d ok=%d failing=%s silent=%s" % (*counts, ",".join(row.job for row in failing) or "-", silent)
     return full if len(full) <= SUMMARY_MAX else short
 
 

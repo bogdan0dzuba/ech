@@ -388,6 +388,34 @@ def test_no_position_is_a_gap_only_when_there_were_shows(db, cid, shows, status,
     assert ("search" in parts["notes"].body["incomplete_sources"]) is (status == "partial")
 
 
+@pytest.mark.parametrize("people,skip,shown", [(4, (), 28), (0, (), 0), (11, (), None), (4, ("2026-12-23",), None)])
+def test_people_visits_come_from_sources_when_a_day_lacks_them(db, cid, people, skip, shown):
+    """Метрика не дала визиты без роботов за один день: число недели из источников визитов (тот же фильтр), если они
+    собраны за все дни и не больше всех визитов (10 в день). Прошлая неделя: дни без чисел, сравнения нет."""
+    seed(db, cid, "goals", W0, date(2026, 12, 27),
+         lambda i: dict(goals(10), visits_no_robots=None if i == 2 else 4))
+    put_traffic(db, cid, W_1, date(2026, 12, 27), {"direct": people})
+    db.add(SiteTrafficDay(client_id=make_client(db, 7, counter=COUNTER), subject=str(COUNTER), day=W0, bucket="total",
+                          system="", visits=9, leads=None, leads_set=None, fetched_at=FIRST_SEEN))
+    for day in skip:
+        db.execute(text("DELETE FROM site_traffic_day WHERE day = :d AND client_id = :c"), {"d": day, "c": cid})
+    db.commit()
+    build(cid)
+    parts = parts_of(db, cid)
+    (src,) = [s for s in parts["summary_yandex"].body["sources"] if s["key"] == "goals"]
+    got = src["changes"]["visits_no_robots"]
+    assert (src["week"]["values"]["visits_no_robots"], got["now"], got["before"]) == (shown, shown, None)
+    assert src["status"] == ("ok" if shown is not None else "partial")
+    assert ("goals" in parts["notes"].body["incomplete_sources"]) is (shown is None)
+
+
+def test_people_visits_of_the_day_reports_are_kept(db, full):
+    put_traffic(db, full, W_1, date(2026, 12, 27), {"direct": 3})
+    build(full)
+    (src,) = [s for s in parts_of(db, full)["summary_yandex"].body["sources"] if s["key"] == "goals"]
+    assert src["week"]["values"]["visits_no_robots"] == 350
+
+
 @pytest.mark.parametrize("day_leads,before,now_leads,shown", [
     (lambda i: 1, 0, 9, (9, 0)),  # цель считала обе недели: ноль прошлой недели измерен
     (lambda i: None if i < 7 else 1, 0, 9, (9, None)),  # на прошлой неделе цели не было: роста с нуля нет

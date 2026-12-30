@@ -54,10 +54,11 @@ class Tasks(unittest.TestCase):
         day = TODAY + dt.timedelta(days=1)
         for name, query in (("01-a", "Расчёт кухни"), ("02-b", "как выбрать кухню")):
             self.put(f"{day:%Y-%m}/{name}.md", f"---\ntitle: Т\ndate: {day}\nstatus: published\nprimary_query: {query}\n---\nТекст\n")
+        self.put(f"{day:%Y-%m}/03-c.md", f"---\ntitle: Т\ndate: {day}\nstatus: published\nprimary_query: столы\nservice: Столы\n---\nТекст\n")
         self.put("topics/2026-12-20.json", json.dumps({"topics": [{"query": "расчет  кухни", "service": "Кухни"}, {"query": "как выбрать кухню"}]}))
         for n, broken in enumerate(("{", "[]", '{"topics": [1]}', '{"topics": null}')):
             self.put(f"topics/2026-12-2{n + 1}.json", broken)
-        self.assertEqual([(t["article"][-7:], t["channel"]) for t in self.tasks()], [("01-a.md", "vk"), ("02-b.md", "tg"), ("02-b.md", "vk")])
+        self.assertEqual([(t["article"][-7:], t["channel"]) for t in self.tasks()], [("01-a.md", "vk"), ("02-b.md", "tg"), ("02-b.md", "vk"), ("03-c.md", "vk")])
 
     def test_only_networks_of_the_brief(self):
         self.art("01-a")

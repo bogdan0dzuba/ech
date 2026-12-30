@@ -1164,6 +1164,14 @@ def test_topic_of_two_sets_belongs_to_its_newest_group(db, full):  # noqa: F811
          "query": "remont a"}
 
 
+def test_same_query_twice_in_a_set_belongs_to_the_service_page(db, full):  # noqa: F811
+    """Как в плане: порядок строк набора не важен."""
+    page = dict(topic("okna", intent="покупка", asset="цены и сроки"), service="Окна")
+    topic_set(db, full, topic("okna"), page)
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    assert rv.topics_by_slug(db, full, site)["okna"]["service"] == "Окна"
+
+
 def test_groups_of_another_client_do_not_rename(db, full):  # noqa: F811
     other = make_client(db, n=2, counter=COUNTER)
     topic_set(db, full, topic("statya a", cluster="Экспертные статьи"), "не тема", {"cluster": "Без запроса"})

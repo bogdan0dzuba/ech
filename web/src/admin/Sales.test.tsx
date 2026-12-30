@@ -170,7 +170,7 @@ describe("«Продажи»: список и доска", () => {
   it("пробная заявка помечена в списке и в карточке, страница названа словами", async () => {
     await openCard({}, lead("a", { test: true, page: "Продвижение B2B" }));
     expect(screen.getByText("Тест")).toBeTruthy();
-    expect(screen.getByText(/в воронку не входит/)).toBeTruthy();
+    expect(screen.getByText(/в воронку не входит/i)).toBeTruthy();
     expect(screen.getByText(/С сайта .* · Продвижение B2B/)).toBeTruthy();
   });
   it("в списке у пробной заявки «Тест», у обычной нет", async () => {

@@ -1677,7 +1677,7 @@ export interface AuditLead {
   claimed: boolean;
   /** С какой страницы echo-ai.tech пришли к форме, словами; null: неизвестна. */
   page: string | null;
-  /** Пробная заявка команды: в воронку не входит. */
+  /** Номер из нулей (проба команды или ненастоящий контакт): в воронку не входит. */
   test: boolean;
 }
 export interface AuditLeadCounts {

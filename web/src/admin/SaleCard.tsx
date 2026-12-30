@@ -256,7 +256,7 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
           {lead.claimed && " · отчет в кабинете клиента"}
           {expired ? " · срок хранения вышел, заявка скоро удалится сама" : lead.expires_at && ` · хранится до ${fmtDateTime(lead.expires_at).slice(0, 10)}`}
         </span>
-        {lead.test && <span className="small faint">Пробная заявка команды: номер ненастоящий, в воронку не входит.</span>}
+        {lead.test && <span className="small faint">Номер из нулей ненастоящий: это наша проба или посетитель не захотел оставить контакт. В воронку не входит.</span>}
         {!expired && !isWorkable(lead) && <span className="small faint">Заявка по прежней форме: отчет и заметки для нее недоступны.</span>}
         {error !== null && <Banner kind="crit">{salesErrorText(error)}</Banner>}
         {!expired && step && (lead.status !== "in_work" || !isWorkable(lead)) && (

@@ -263,14 +263,14 @@ function BaselineBlock({ defs, states }: { defs: TileDef[]; states: Record<SiteS
     <Section
       title="С момента подключения"
       label="Сравнение с исходным срезом"
-      aside={<Hint>Исходный срез сделан до начала работы. Числа периода приведены к среднему месяцу (30 дней), как срез. Без контрольной группы: изменение не доказывает, что причина в нашей работе.</Hint>}
+      aside={<Hint>Числа сняты и сохранены до нашей первой статьи на сайте. Нынешние приведены к такому же среднему месяцу (30 дней).</Hint>}
     >
       <div className="an-base-pair">
       {groups.map(({ s, b, rows }) =>
         rows.length ? (
           <div key={s} className="stack" style={{ gap: 4 }} data-baseline={s}>
             <p className="small muted">
-              {SOURCE_TITLE[s]}: в среднем за месяц{b!.from && b!.to ? `, срез ${periodRange({ from: b!.from, to: b!.to }, fmtDate)}` : ""}, без контрольного сравнения
+              {SOURCE_TITLE[s]}: в среднем за месяц{b!.from && b!.to ? `, сравниваем с ${periodRange({ from: b!.from, to: b!.to }, fmtDate)}, до нашей первой статьи на сайте` : ", сравниваем со временем до нашей первой статьи на сайте"}
             </p>
             <ul className="an-base">
               {rows.map((r) => {
@@ -298,6 +298,8 @@ function BaselineBlock({ defs, states }: { defs: TileDef[]; states: Record<SiteS
         ),
       )}
       </div>
+      {/* оговорка видна без «?»: изменение рядом с «до нашей первой статьи» не должно читаться как наш результат (решение 134) */}
+      <p className="small muted">Это наблюдение: изменение могло случиться и по другим причинам.</p>
     </Section>
   );
 }

@@ -345,6 +345,16 @@ describe("Главная: что сделал Echo AI и результат ст
     expect(screen.queryByTestId("home-calm")).toBeNull();
   });
 
+  it("приглашенному клиенту плитка заявок без ссылки на цели: этой строки в «Настройках» у него нет", async () => {
+    await show({ ...base, membership_role: "member", decides: true }, {
+      getHomeResults: vi.fn().mockResolvedValue(res28()),
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) =>
+        Promise.resolve(s === "goals" ? ok(s, p, { visits_no_robots: 1561, leads: null }) : ok(s, p, { clicks: 576 }))),
+    });
+    await waitFor(() => expect(tile("site_leads")?.textContent).toContain("цели-заявки не отмечены"));
+    expect(within(tile("site_leads")!).queryByRole("link")).toBeNull();
+  });
+
   it("заявки всего сайта без числа: причина со ссылкой, не «0» (приемка F8)", async () => {
     await show(base, {
       getHomeResults: vi.fn().mockResolvedValue(res28()),

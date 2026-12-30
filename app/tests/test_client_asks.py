@@ -213,6 +213,10 @@ def test_address_ask_for_constructor_does_not_mention_domain_payment():
     assert not any("оплачен" in x for x in ask.steps)
 
 
+def test_site_is_named_in_letters():
+    assert client_asks.site_name(Site(url="https://xn--80atjc.xn--p1ai/")) == "окна.рф"
+
+
 def test_blog_record_is_asked_with_its_value(db, kuhni):
     db.execute(delete(WmSync))
     db.add(ClientBlog(client_id=kuhni, host="blog.kuhni.example", verify_token="t" * 32, enabled=True))

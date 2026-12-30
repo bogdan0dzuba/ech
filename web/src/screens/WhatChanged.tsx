@@ -1,9 +1,8 @@
 import { Link } from "react-router-dom";
-import { useSessionOptional } from "../auth/session";
+import { useSessionOptional, useSiteOff, useTeam } from "../auth/session";
 import { isSeat } from "../roles";
 import { useSeatText } from "./ConnectLink";
 import { useApi } from "../api/context";
-import { useSiteOff, useTeam } from "../auth/session";
 import type { AnalyticsPeriod, DateRange, InsightChange, Insights } from "../api/types";
 import { errorText } from "../errors";
 import { Hint } from "../ui/Hint";
@@ -72,8 +71,8 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
   const seat = state?.status === "ready" && isSeat(state.me);
   const own = useSeatText();
   const mine = team ? all : forClient(all);
-  // клиенту, чей сайт ведет сотрудник, дела с «Подключениями» не показываем: их делает менеджер
-  const data = seat ? { ...mine, actions: mine.actions.filter((a) => !a.link?.startsWith("/connect")) } : mine;
+  // клиенту, чей сайт ведет сотрудник, не даем дел «Подключений» и дел владельца (цели, переподключение, Issue #2009): их делает менеджер
+  const data = seat ? { ...mine, actions: mine.actions.filter((a) => a.kind !== "client" && !a.link?.startsWith("/connect")) } : mine;
   const off = useSiteOff(); // сайт отключен: только наблюдения, без причин и дел
   const lines = data.changes.filter(notable).slice(0, MAX_LINES);
   const rest = data.changes.filter((c) => !lines.includes(c));

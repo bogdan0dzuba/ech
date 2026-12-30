@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import { useMe, useSession } from "../auth/session";
 import { errorText } from "../errors";
-import { isOwner } from "../roles";
+import { isOwner, isSeat } from "../roles";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { withContact } from "../ui/contact";
 
@@ -132,7 +132,7 @@ export function SiteOffBanner() {
           Включить сайт
         </button>
       ) : (
-        <span>Включить может владелец проекта.</span>
+        <span>{isSeat(me) ? "Включит работу ваш менеджер Echo AI." : "Включить может владелец проекта."}</span>
       )}
       {error && <p className="small">{withContact(error)}</p>}
     </Banner>

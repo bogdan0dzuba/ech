@@ -345,7 +345,7 @@ def test_directions_follow_topic_set_and_strategy(web, db, gw, monkeypatch):
     r = admin_import(b, cid, topics_body(db, cid, t("кухонный уголок"), t("шкаф купе на заказ", asset="калькулятор")))
     assert r.status_code == 201, r.text
     d = one(db, cid)["directions"]
-    assert d == {"state": "action", "reason": "strategy_not_built", "at": None, "detail": {"topics": 2}}
+    assert d == {"state": "action", "reason": "strategy_not_built", "at": None, "detail": {"topics": 2, "auto": True}}
     assert web.post("/api/strategy", headers=H).status_code in (200, 201)
     d = one(db, cid)["directions"]
     assert d["state"] == "done" and d["detail"]["topics"] == 2 and d["at"]

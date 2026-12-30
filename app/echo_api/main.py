@@ -19,6 +19,7 @@ from echo_api import (
     author_admission,
     blog_sweep,
     crypto,
+    db_probe,
     dzen_sweep,
     own_sites,
     page_edit,
@@ -233,4 +234,6 @@ _check_token_key()
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "version": os.getenv("ECHO_VERSION", "development")}
+    """`status` это жизнь процесса и от базы не зависит: по нему и по версии судят проверки снаружи и откат. Связь
+    с базой отдельно в `db` (Issue #2047): ее ждет переключение релиза и проверяет сторож."""
+    return {"status": "ok", "version": os.getenv("ECHO_VERSION", "development"), "db": db_probe.probe.state()}

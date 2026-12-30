@@ -7,7 +7,7 @@ import { leaveAccount, pageNav } from "./accountSwitch";
 import { activeProject, setActiveProject, setTabView, settleBeforeProjectSwitch } from "../api/project";
 import { ApiRequestError, type Me, type PlatformRole, type Project, type ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock, toast } from "../ui/kit";
-import { isTeam } from "../roles";
+import { isSeat, isTeam } from "../roles";
 import { chosenStart, staffStartPath } from "../startPage";
 import { errorText, projectErrorText } from "../errors";
 import { clearDiscoverCache } from "../discoverCache";
@@ -334,6 +334,12 @@ export function useSessionOptional(): Ctx | null {
 export function useTeam(): boolean {
   const c = useContext(SessionCtx);
   return c === null || (c.state.status === "ready" && isTeam(c.state.me));
+}
+
+/** Приглашенный клиент (roles.ts, isSeat): ему не даем ссылок на то, что делает только владелец (Issue #2009). */
+export function useSeat(): boolean {
+  const c = useContext(SessionCtx);
+  return c !== null && c.state.status === "ready" && isSeat(c.state.me);
 }
 
 /** Сайт отключен владельцем (решение 917): работа стоит, блоки «Обзора» ничего не просят и сроков не обещают (№1206, замечание 41). */

@@ -949,7 +949,7 @@ class Topics(Base):
                 if changed:
                     inp.pages = "https://a.example/0\tСтолы\t\n" + inp.pages
                 got = json.loads(ac.next_topics_move(work, inp, 1).text)["topics"][0].get("pages")
-                self.assertEqual(got, None if changed else ["https://a.example/1"])
+                self.assertEqual(got, [] if changed else ["https://a.example/1"])
 
     def test_pushed_but_not_recorded_set_is_found(self):
         real = ast_.State.save

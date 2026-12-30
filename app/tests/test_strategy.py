@@ -611,6 +611,9 @@ def test_service_pages_open_the_month_but_take_only_a_third():
     assert plan(*general, *services, month=6) == ["service"] * 2 + [""] * 4
     assert plan(*general, *services, month=2) == ["service", ""]
     assert plan(*general, *services, month=8) == ["service"] * 2 + [""] * 4 + ["service"] * 2
+    # лишние ждут и тогда, когда по баллу стояли бы выше статей
+    cards = [{"key": n, "decision": "new", "service": n < 4} for n in range(6)]
+    assert [c["key"] for c in st._spread_pages(cards, 6)] == [0, 1, 4, 5, 2, 3]
     assert plan(*services, month=6) == ["service"] * 4  # других тем нет: план не пустеет
     segs = [seg("ремонт котла", n, demand=demand(count=9000)) for n in ("пекарни", "гостиницы", "теплицы")]
     mixed = plan(*general, *services, *segs, month=6)

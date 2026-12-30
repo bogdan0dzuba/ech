@@ -608,8 +608,9 @@ def test_pii_in_topic_query_or_asset_is_not_exported(web, db, gw, monkeypatch):
         assert leaked not in blob
     dirty = {**card(0, "кухни для гостиницы"), "segment": "гостиницы ivan@example.org"}
     assert gen.rows_of(FakeDb(), "cid", [dirty])[0] == []
-    dirty = {**card(0, "кухни на заказ"), "service": "Кухни ivan@example.org"}
-    assert gen.rows_of(FakeDb(), "cid", [dirty])[0] == []
+    for service, kind in (("Кухни ivan@example.org", "email"), ("Кухни Иван Сидоров", "имя человека")):
+        rows, skipped = gen.rows_of(FakeDb(), "cid", [{**card(0, "кухни на заказ"), "service": service}])
+        assert rows == [] and kind in skipped[0]["reason"]
     # такая тема не занимает и места в плане: иначе цикл ждал бы статьи, которой не будет
     topics = SimpleNamespace(topics=[{"query": "кухни на заказ", "asset": "цены и сроки", "intent": "покупка", "service": "Кухни ivan@example.org"},
                                      {"query": "шкафы", "asset": "цены и сроки"}])

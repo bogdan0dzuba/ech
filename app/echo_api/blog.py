@@ -556,11 +556,12 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
     if code != 0 or data.get("state") != "ready":
         return {"schema": 1, "state": "not_ready", "reason": data.get("reason") or data.get("state") or "no_blog"}, 3
     client = db.scalar(select(Client).where(Client.slug == slug))
-    rows = blog_export_rows(db, client.id, data["host"])
+    cid = client.id
+    rows = blog_export_rows(db, cid, data["host"])
     if len(rows) > ARTICLES_MAX:
         raise ValueError("статей блога больше %d" % ARTICLES_MAX)
     items, skipped = [], 0
-    offers = service_topics.ids(db, client.id, [art for art, _ in rows])
+    offers = service_topics.ids(db, cid, [art for art, _ in rows])
     for art, pub in rows:
         if sha256_text(art.html or "") != art.html_sha256:
             skipped += 1  # текст в базе изменен мимо импорта: не согласованная версия, в блог не идет

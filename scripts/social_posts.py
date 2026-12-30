@@ -7,7 +7,8 @@
 
 Печатает JSON: на каждую пару «статья и сеть» файл статьи, файл поста, назначенный формат, запасные, длину и sells: продает ли пост услугу. Берутся вышедшие в
 main статьи клиента с датой от завтрашнего дня на AHEAD дней вперед, у которых поста этой сети еще нет, и только сети из
-строки `channels:` облачного брифа. У одной статьи в разных сетях форматы различаются. Внутри сети форматы чередуются
+строки `channels:` облачного брифа. К странице услуги (docs/STRATEGY.md, раздел 5б) поста в сети без рекламы нет: весь ее
+текст о продаже. У одной статьи в разных сетях форматы различаются. Внутри сети форматы чередуются
 поровну, пока сервер не сделал вывода по откликам (первые строки site-pages.tsv, POSTS_MARK): формат с пометкой more
 берется с весом 3 (примерно каждый второй пост), less 0,5. Совсем ни один не выпадает: иначе нечем было бы проверить, не изменился ли вывод.
 Сам пост пишет автор, проверяет его check_articles.py. Сеть, база и модели не вызываются. Зависимость: snowballstemmer.
@@ -62,6 +63,22 @@ def long_telegram(cdir: Path) -> bool:
     return pages.is_file() and LONG_MARK in pages.read_text(encoding="utf-8", errors="replace").splitlines()
 
 
+def _query(text) -> str:
+    return " ".join(text.lower().replace("ё", "е").split()) if isinstance(text, str) else ""
+
+
+def service_queries(cdir: Path) -> set:
+    """Запросы страниц услуг из наборов тем клиента (topics/*.json). Неразборный файл не в счет: о нем скажет check_topic_set."""
+    out = set()
+    for p in sorted((cdir / "topics").glob("*.json")):
+        try:
+            topics = json.loads(p.read_text(encoding="utf-8"))["topics"]
+            out |= {_query(t.get("query")) for t in topics if t.get("service")}
+        except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+            continue
+    return out - {""}
+
+
 def open_tasks(cdir: Path, today: dt.date, ahead: int = AHEAD) -> list:
     """Задания по порядку выхода статей. Файлы, которые не разобрались, пропускаются: о них скажет check_articles."""
     client = ca.load_client(cdir, [])
@@ -75,9 +92,13 @@ def open_tasks(cdir: Path, today: dt.date, ahead: int = AHEAD) -> list:
     ready = [(day, a) for a in client.articles if a.meta.get("status") == "published" and (day := _day(a)) is not None
              and today < day <= today + dt.timedelta(days=ahead)]
     long_tg, out = long_telegram(cdir), []
+    sells, services = ca.promo_module().SELLS, service_queries(cdir)
     for day, art in sorted(ready, key=lambda x: (x[0], x[1].rel)):
         month, taken = art.path.parent.name, set()
+        offer = _query(art.meta.get("primary_query")) in services
         for net in networks:
+            if offer and net not in sells:
+                continue
             if (month, f"{art.path.stem}.{net}") in done:
                 continue
             # самый недобранный к своему весу формат, одинаковый у двух сетей одной статьи только если других не осталось
@@ -90,7 +111,7 @@ def open_tasks(cdir: Path, today: dt.date, ahead: int = AHEAD) -> list:
             used[net].append(order[0])
             out.append({"article": f"{month}/{art.path.name}", "file": f"{month}/channels/{art.path.stem}.{net}.md",
                         "date": day.isoformat(), "channel": net, "format": order[0], "what": ca.POST_FORMATS[order[0]],
-                        "sells": net in ca.promo_module().SELLS,  # рассказать об услуге компании, без призыва
+                        "sells": net in sells,  # рассказать об услуге компании, без призыва
                         "length": list(ca.LONG_POST) if long_tg and net == "tg" else [ca.CHANNEL_MIN, ca.CHANNEL_LIMITS[net]],
                         "spare": order[1:]})
     return out

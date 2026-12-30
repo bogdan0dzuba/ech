@@ -46,6 +46,7 @@ from echo_api.models import (
     AuditLog,
     PageEdit,
     PageImprove,
+    PageLift,
     PageTask,
     PageWatch,
     PageWatchPage,
@@ -820,10 +821,13 @@ def one_site(db: Session, client_id, deps=None, runner=None, wp: improve_wp.Deps
 def _clients(db: Session) -> list:
     allowed = select(RepoAccess.client_id)  # можно ли править, решает one_site: это включает само подключение
     begun = select(PageImprove.client_id).where(PageImprove.status.in_(ACTIVE))
-    return sorted(set(db.scalars(allowed)) | set(db.scalars(improve_wp.clients())) | set(db.scalars(begun)), key=str)
+    lifted = select(PageLift.client_id).where(PageLift.result.is_(None))  # ссылка ждет итога, хоть доступ и сняли
+    return sorted(set().union(*(db.scalars(q) for q in (allowed, lifted, improve_wp.clients(), begun))), key=str)
 
 
 def sweep_once(deps=None, runner=None, wp: improve_wp.Deps | None = None) -> int:
+    from echo_api import page_lift  # page_lift -> page_improve: импорт на месте
+
     deps = deps or pe.get_deps()
     factory = deps.factory()
     with run_lock(factory, LOCK_KEY) as mine:
@@ -836,6 +840,8 @@ def sweep_once(deps=None, runner=None, wp: improve_wp.Deps | None = None) -> int
             try:
                 with factory() as db:
                     one_site(db, client_id, deps, runner, wp)
+                with factory() as db:
+                    page_lift.step(db, client_id)
             except Exception:  # noqa: BLE001 - сбой одного проекта не останавливает остальных
                 failed, last = failed + 1, type(sys.exc_info()[1]).__name__
                 log.warning("улучшение страниц: обход проекта не выполнен (%s)", last)

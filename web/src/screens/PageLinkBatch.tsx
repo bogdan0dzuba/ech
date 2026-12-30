@@ -18,7 +18,7 @@ const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const path = (url: string) => { try { return decodeURI(url.replace(/^https?:\/\/[^/]+/i, "")) || "/"; } catch { return url; } };
 
 /** Общий список ссылок (docs/PAGE-EDIT.md, раздел 3б): сервер подбирает места по одной странице, согласие одно на все показанные. */
-export function LinkBatch({ state, request, served, busy, onState, onApprove }: { state: PageEditState; request: LinkBatchRequest | null; served: { current: number }; busy: boolean; onState: (s: PageEditState) => void; onApprove: (items: { id: string; preview_sha: string }[]) => void }) {
+export function LinkBatch({ state, request, served, busy, onState, onApprove, onRun }: { state: PageEditState; request: LinkBatchRequest | null; served: { current: number }; busy: boolean; onState: (s: PageEditState) => void; onApprove: (items: { id: string; preview_sha: string }[]) => void; onRun?: (now: boolean) => void }) {
   const api = useApi();
   const [at, setAt] = useState<{ done: number; total: number } | null>(null);
   const [missed, setMissed] = useState<{ url: string; why: string }[]>([]);
@@ -26,14 +26,20 @@ export function LinkBatch({ state, request, served, busy, onState, onApprove }: 
   const [found, setFound] = useState<number | null>(null);
   const alive = useAlive();
   const running = useRef(false);
+  const waiting = useRef<string[][]>([]); // попросили, пока идет прежний подбор: возьмем следом
   const box = useRef<HTMLDivElement>(null);
   const report = useRef(onState);
   report.current = onState;
+  const ran = useRef(onRun);
+  ran.current = onRun;
 
   useEffect(() => {
-    if (!request || request.n <= served.current || running.current) return;
+    if (!request || request.n <= served.current) return;
     served.current = request.n;
+    waiting.current.push(request.urls);
+    if (running.current) return;
     running.current = true;
+    ran.current?.(true);
     const one = async (url: string) => {
       for (let n = 0; ; n += 1) {
         try { return await api.autoPageLink(url); } catch (e) {
@@ -42,11 +48,11 @@ export function LinkBatch({ state, request, served, busy, onState, onApprove }: 
         }
       }
     };
-    const all = async () => {
+    const all = async (urls: string[]) => {
       setMissed([]); setProblem(null); setFound(null);
-      setAt({ done: 0, total: request.urls.length });
+      setAt({ done: 0, total: urls.length });
       let ok = 0;
-      for (const [n, url] of request.urls.entries()) {
+      for (const [n, url] of urls.entries()) {
         if (n > 0) await wait(PAUSE_MS);
         if (!alive.current) return;
         try {
@@ -62,12 +68,18 @@ export function LinkBatch({ state, request, served, busy, onState, onApprove }: 
             setMissed((m) => [...m, { url, why: pageEditError(e) }]);
           }
         }
-        setAt({ done: n + 1, total: request.urls.length });
+        setAt({ done: n + 1, total: urls.length });
       }
       setFound(ok);
       setAt(null);
     };
-    void all().finally(() => { running.current = false; });
+    const rest = async () => {
+      for (let urls = waiting.current.shift(); urls && alive.current; urls = waiting.current.shift()) {
+        await all(urls);
+        if (waiting.current.length) await wait(PAUSE_MS);
+      }
+    };
+    void rest().finally(() => { running.current = false; ran.current?.(false); });
   }, [request, served, api]);
   useEffect(() => { if (request && running.current) box.current?.scrollIntoView?.({ block: "center" }); }, [request]);
 

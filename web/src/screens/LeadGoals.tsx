@@ -11,7 +11,7 @@ import { Badge, Banner, toast } from "../ui/kit";
 const WHY_EMPTY: Record<string, string> = {
   declined: "Цели сняты вручную, поэтому число заявок не показываем.",
   no_goals: "В счетчике Метрики нет целей, поэтому число заявок не показываем. Когда появится цель «отправка формы», «переход в мессенджер» или «звонок», возьмем ее сами.",
-  unclear: "В счетчике Метрики есть цели, но по ним нельзя однозначно сказать, что человек обратился. Если нужная цель есть, отметьте ее вручную.",
+  unclear: "В счетчике Метрики есть цели, но взять их в заявки сами мы не смогли: по ним нельзя однозначно сказать, что человек обратился, или подходящих больше 19. Если нужная цель есть, отметьте ее вручную.",
 };
 
 /**
@@ -32,6 +32,9 @@ export function LeadGoalsCard() {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Пустой список это отказ: сервер цели сам больше не возьмет. Без прежнего выбора снимать нечего (Issue #2086). Прежний
+  // выбор смотрим и в прочитанном списке: сервер мог взять цели уже после открытия страницы.
+  const hadChoice = saved.length > 0 || (list !== null && (list.missing.length > 0 || list.goals.some((g) => g.chosen)));
 
   if (!site || !site.metrika_counter_id) {
     // карточку не прячем: иначе непонятно, где выбираются цели и чего не хватает
@@ -132,10 +135,13 @@ export function LeadGoalsCard() {
               ))}
             </fieldset>
           )}
+          {!hadChoice && !picked.size && list.goals.length > 0 && <p className="small muted">Чтобы сохранить, отметьте хотя бы одну цель.</p>}
           <div className="row">
-            <button className="btn primary" onClick={() => void save(list.counter_id, [...picked])} disabled={busy}>
-              {busy ? "Сохраняем…" : picked.size ? "Сохранить выбор" : "Снять выбор"}
-            </button>
+            {(hadChoice || list.goals.length > 0) && (
+              <button className="btn primary" onClick={() => void save(list.counter_id, [...picked])} disabled={busy || (!picked.size && !hadChoice)}>
+                {busy ? "Сохраняем…" : !picked.size && hadChoice ? "Снять выбор" : "Сохранить выбор"}
+              </button>
+            )}
             <button className="btn ghost" onClick={() => setList(null)} disabled={busy}>
               Отмена
             </button>

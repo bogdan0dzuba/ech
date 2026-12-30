@@ -419,8 +419,8 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
     from echo_api import site_page_days  # site_page_days -> site_pages: импорт на месте, без цикла
 
     outcome = "ok"
-    # дни до «с начала работы»: длинный период у большого сайта может падать каждый день, 7 дней от него не зависят
-    for period in ("28", "90", "closed", "days", "start"):
+    # дни до длинных отчетов: у большого сайта те могут падать каждый день, 7 дней от них не зависят
+    for period in ("28", "90", "days", "closed", "start"):
         try:
             if period == "closed":
                 _refresh_closed(db, api, token, client_id, counter, last, hosts, check)

@@ -1192,7 +1192,7 @@ def test_works_compares_articles_of_one_month(db, full):  # noqa: F811
 
 @pytest.mark.parametrize("spoil, status, articles", [
     ("young", "early", 19), ("withdrawn", "early", 19), ("same_address", "early", 19), ("hidden_address", "early", 19),
-    ("only_parameter", "early", 19), ("unseen_host", "quiet", 20)])
+    ("only_parameter", "early", 19), ("own_parameter", "early", 19), ("unseen_host", "quiet", 20)])
 def test_works_judges_only_articles_that_could_be_found(db, full, spoil, status, articles):  # noqa: F811
     """Последнюю из двадцати статей судить нельзя: сравнения нет, а не «ее не находят»."""
     rows = put_articles(db, full, PRICED[:-1], [30] * 10 + [0] * 9)
@@ -1208,10 +1208,22 @@ def test_works_judges_only_articles_that_could_be_found(db, full, spoil, status,
             db.get(Article, pub.article_id).withdrawn_at = NOW
         else:  # адрес заняла более поздняя статья; Метрика хранит только «/z/*»; адрес отличается одним параметром
             pub.url = {"same_address": "https://%s/s-15/", "hidden_address": "https://%s/z/12345678",
-                       "only_parameter": "https://%s/?p=5"}[spoil] % ONE
+                       "only_parameter": "https://%s/?p=5", "own_parameter": "https://%s/news/?ID=5"}[spoil] % ONE
     db.commit()
     put_closed(db, full, *rows)
     assert rv.works(db, full, TODAY) == {"status": status, "articles": articles, "need": 20} | NOTHING
+
+
+def test_works_does_not_give_every_article_the_visits_of_all(db, full):  # noqa: F811
+    """«/news/?ID=1» и «/news/?ID=2» Метрика отдает одной страницей: чьи это визиты, сказать нельзя, и странице «/news/»
+    тоже."""
+    put_articles(db, full, PRICED, [30] * 10 + [0] * 10)
+    pubs = db.scalars(select(Publication).where(Publication.channel == "site").order_by(Publication.url)).all()
+    for i, pub in enumerate(pubs):
+        pub.url = "https://%s/news/%s" % (ONE, "?ID=%d" % i if i else "")
+    db.commit()
+    put_closed(db, full, ("%s/news" % ONE, 5000))
+    assert rv.works(db, full, TODAY) == {"status": "early", "articles": 0, "need": 20} | NOTHING
 
 
 def test_works_tells_why_there_is_no_conclusion(db, full):  # noqa: F811

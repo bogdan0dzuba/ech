@@ -40,6 +40,7 @@ from echo_api import (
     article_reading,
     article_results,
     article_traits,
+    page_address,
     search_updates,
     site_pages,
     topic_groups,
@@ -552,10 +553,12 @@ def works(db: Session, client_id, today: date) -> dict:
         .where(Publication.client_id == client_id, Publication.channel == "site"))}
     pages = article_results.site_pages(db, client_id, limit=None)  # все: старые статьи и есть предмет сравнения
     shared = ac.shared_addresses(pages, date.fromisoformat(window["to"]))
+    # страницы, которые отличаются одним параметром («/news/?ID=5»): в отчете их визиты вместе или без него
+    mixed = {site_pages.page_key(url) for _pid, url, _day in pages if "?" in (page_address.url_key(url) or "")}
     old, articles = 0, []
     for pid, url, published in pages:
         key = site_pages.page_key(url)
-        if published.isoformat() > window["from"] or pid in shared or key is None or not _named(key):
+        if published.isoformat() > window["from"] or pid in shared or key is None or key in mixed or site_pages._hidden(key):
             continue
         old += 1
         if site_pages.split_key(key)[0] not in hosts:
@@ -576,12 +579,6 @@ def _closed(db: Session, client_id, today: date) -> tuple[Site | None, dict | No
     subject = sh.subject_of("goals", site) if site is not None else None
     assert subject is not None  # без сайта и счетчика ответ дал gate
     return site, site_pages.closed(db, client_id, subject, today)
-
-
-def _named(key: str) -> bool:
-    """Визиты этого адреса в отчете узнаются: он не скрыт под «*» и не отличается только параметром, а его в отчете
-    нет."""
-    return not site_pages._hidden(key) and "?" not in key
 
 
 def _one_page(key: str) -> bool:

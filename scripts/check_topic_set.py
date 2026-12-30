@@ -269,7 +269,7 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
 
 def former_sets(cdir: Path, body_bytes: bytes, today: str | None = None) -> list:
     """Темы прежних наборов, новые первыми: файлы topics/<ГГГГ-ММ-ДД>.json входа до сегодняшнего дня (сегодняшний это сам
-    проверяемый набор или его черновик), кроме самого проверяемого. Тема без имени группы или запроса не берется."""
+    проверяемый набор или его черновик), кроме самого проверяемого. Испорченная тема не берется."""
     today, sets = today or dt.datetime.now(dt.UTC).date().isoformat(), []
     for f in sorted((cdir / "topics").glob("*.json"), reverse=True):
         if not SET_RE.fullmatch(f.stem) or f.stem >= today:
@@ -279,7 +279,8 @@ def former_sets(cdir: Path, body_bytes: bytes, today: str | None = None) -> list
             continue
         try:
             topics = [t for t in json.loads(raw)["topics"]
-                      if isinstance(t["cluster"], str) and isinstance(t["query"], str)]
+                      if isinstance(t["cluster"], str) and isinstance(t["query"], str)
+                      and isinstance(t.get("asset") or "", str)]
         except (ValueError, KeyError, TypeError):
             continue
         if topics:
@@ -289,19 +290,25 @@ def former_sets(cdir: Path, body_bytes: bytes, today: str | None = None) -> list
 
 def leaning(works: dict, topics: list, previous: list) -> list:
     """Замечания: каких тем по вышедшим статьям клиента (article_traits) должно стать больше или меньше, а не стало. Половины
-    набора хватает, больше признак занимать не обязан; страниц отраслей больше MAX_SEGMENTS набор не вмещает. Признаки
-    заголовка смотрим по запросу темы: с него заголовок начинается."""
+    набора хватает, больше признак занимать не обязан, а намерения (и источники) из «чаще» делят ее на всех: у темы одно
+    намерение. Страниц отраслей больше MAX_SEGMENTS и общих тем больше GENERAL_MAX набор не вмещает. Признаки заголовка
+    смотрим по запросу темы: с него заголовок начинается."""
     def share(rows: list, key: str) -> float | None:
         """Доля тем с признаком среди тех, у кого он известен: у давних наборов источника ценности нет."""
         known = [has for t in rows if (has := at.of(t["query"], t.get("intent"), t.get("asset"), t.get("segment"))[key]) is not None]
         return sum(known) / len(known) if known else None
 
+    def full(key: str) -> bool:
+        rivals = next((g for g in (at.INTENTS.values(), at.SOURCES.values()) if key in g), (key,))
+        most = {"industry": st.MAX_SEGMENTS, "general": tv.GENERAL_MAX}.get(key, len(topics))
+        return (sum(share(topics, k) or 0 for k in works.get(at.MORE, ()) if k in rivals) >= 0.5
+                or sum(at.of(t["query"], asset=t.get("asset"), segment=t.get("segment"))[key] or 0 for t in topics) >= most)
+
     notes = []
     for word, keys in works.items():
         for key in keys:
             new, old = share(topics, key) or 0.0, share(previous, key)
-            full = new >= 0.5 or key == "industry" and sum("segment" in t for t in topics) >= st.MAX_SEGMENTS
-            if (full or new > (old or 0)) if word == at.MORE else (not new or old is None or new < old):
+            if (new and full(key) or new > (old or 0)) if word == at.MORE else (not new or old is None or new < old):
                 continue
             notes.append((None, "topics", "у этого клиента люди из поиска %s находят статьи, где есть %s, а таких тем в наборе "
                                           "%d%%%s: возьмите их %s или напишите в описании PR, почему нельзя" % (

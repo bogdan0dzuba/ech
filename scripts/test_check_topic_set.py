@@ -298,7 +298,8 @@ class Returns(unittest.TestCase):
             new = body({**topic("кухонный уголок"), "cluster": "Новая"})
             for name, raw in (("2026-11-01", body({**topic("стол"), "cluster": "Давняя"})),
                               ("2026-12-01", body(topic("стул"), topic("диван"))), ("2026-12-02", b"{"),
-                              ("2026-12-03", b'{"topics": [1]}'), ("2026-12-04", body({**topic("шкаф"), "cluster": None})), ("2026-12-27", new), ("2026-12-28", new + b" "),
+                              ("2026-12-03", b'{"topics": [1]}'), ("2026-12-04", body({**topic("шкаф"), "cluster": None})),
+                              ("2026-12-05", body({**topic("шкаф"), "asset": 5})), ("2026-12-27", new), ("2026-12-28", new + b" "),
                               ("notes", new + b"  ")):
                 (sets / (name + ".json")).write_bytes(raw)
             sets = [[(t["query"], t["cluster"]) for t in topics] for topics in cts.former_sets(Path(d), new, "2026-12-28")]
@@ -334,6 +335,13 @@ class Returns(unittest.TestCase):
         page, trade = topic("шкаф купе"), {**topic("шкафы для клиник"), "segment": "Клиники"}
         self.assertEqual(said("industry", [trade] * 8 + [page] * 22, [trade] * 8 + [page] * 12), 0)  # больше восьми не бывает
         self.assertEqual(said("industry", [trade] * 7 + [page] * 22, [trade] * 8 + [page] * 12), 1)
+        general, calc, case = (topic("пуф", asset=a + ": x") for a in ("Общая тема", "Свой расчет", "Разбор случая"))
+        self.assertEqual(said("general", [general] * 5 + [calc] * 15, [general] * 5 + [calc] * 10), 0)  # шестая это ошибка
+        self.assertEqual(said("general", [general] * 4 + [calc] * 15, [general] * 5 + [calc] * 10), 1)
+        both = {"more": ["calc", "case"]}  # у темы один источник: больше сразу обоих не взять
+        self.assertEqual(cts.leaning(both, [calc, case], [calc, case]), [])
+        self.assertEqual(len(cts.leaning(both, [calc, general, general, general], [calc, case])), 2)
+        self.assertEqual(len(cts.leaning(both, [calc], [calc, case])), 1)  # второго нет совсем
 
     def test_former_set_without_sources_of_value_is_not_a_zero(self):
         general, calc = topic("шкаф купе", asset="Общая тема: x"), topic("пуф", asset="Свой расчет: x")

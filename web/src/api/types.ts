@@ -1687,7 +1687,17 @@ export interface AuditLead {
   page: string | null;
   /** Номер из нулей (проба команды или ненастоящий контакт): в воронку не входит. */
   test: boolean;
+  /** Почта, если человек ее оставил (решение 2088). Адрес целиком приходит вместе с контактом. */
+  mail: LeadMail | null;
 }
+export interface LeadMail {
+  masked: string | null;
+  /** Письмо с отчетом: failed не ушло, limited предел писем, unknown исход неизвестен. */
+  report: "sent" | "failed" | "limited" | "unknown";
+  /** Советы и предложения: писать можно только при on (отметил согласие и подтвердил почту кнопкой в письме). */
+  news: "none" | "waiting" | "on" | "off";
+}
+export type LeadContactKind = "telegram" | "phone" | "email";
 export interface AuditLeadCounts {
   new: number;
   in_work: number;
@@ -1710,6 +1720,7 @@ export interface LeadContact {
   id: string;
   kind: string;
   value: string;
+  email: string | null;
 }
 export interface LeadErase {
   erased: number;
@@ -5635,7 +5646,7 @@ export interface Api {
   /** POST /api/admin/audit-leads/{id}/erase: удалить заявку (отзыв согласия). */
   eraseAuditLead(id: string, input: LeadEraseInput, expectedLeadAt: string): Promise<LeadErase>;
   /** POST /api/admin/audit-leads/erase-by-contact: удалить все заявки человека по его контакту. */
-  eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string, receivedOn?: string): Promise<LeadErase>;
+  eraseAuditLeadsByContact(kind: LeadContactKind, value: string, receivedOn?: string): Promise<LeadErase>;
   /** GET /api/admin/audit-consent: версия согласия, при которой сбор контактов включен, и чего не хватает. */
   getAuditConsent(): Promise<AuditConsent>;
   /** PUT /api/admin/audit-consent (только super_admin): включить сбор для версии согласия. */

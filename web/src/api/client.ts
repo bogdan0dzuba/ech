@@ -176,6 +176,8 @@ import {
   type AuditLeadPage,
   type AuditPage,
   type LeadContact,
+  type LeadContactKind,
+  type LeadMail,
   type LeadErase,
   type LeadEraseInput,
   type LeadStatus,
@@ -1083,6 +1085,19 @@ export function normalizeAuditLead(raw: unknown): AuditLead {
     claimed: r.claimed === true,
     page: strOrNull(r.page),
     test: r.test === true,
+    mail: normalizeLeadMail(r.mail),
+  };
+}
+const MAIL_REPORT = ["sent", "failed", "limited"];
+const MAIL_NEWS = ["waiting", "on", "off"];
+/** Незнакомое состояние согласия читаем как «согласия нет»: лишнее письмо хуже пропущенного. */
+function normalizeLeadMail(raw: unknown): LeadMail | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  return {
+    masked: strOrNull(r.masked),
+    report: MAIL_REPORT.includes(r.report as string) ? (r.report as LeadMail["report"]) : "unknown",
+    news: MAIL_NEWS.includes(r.news as string) ? (r.news as LeadMail["news"]) : "none",
   };
 }
 function completeCounts(raw: unknown, keys: string[]) {
@@ -1111,7 +1126,7 @@ export function normalizeAuditLeadPage(raw: unknown): AuditLeadPage {
 export function normalizeLeadContact(raw: unknown): LeadContact {
   const r = asObj(raw);
   if (typeof r.value !== "string") throw new ApiRequestError("bad_response", 502);
-  return { id: reqId(r.id), kind: str(r.kind), value: r.value };
+  return { id: reqId(r.id), kind: str(r.kind), value: r.value, email: strOrNull(r.email) };
 }
 export function normalizeLeadErase(raw: unknown): LeadErase {
   const r = asObj(raw);
@@ -5149,7 +5164,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status, expected_lead_at: expectedLeadAt })),
     eraseAuditLead: async (id: string, input: LeadEraseInput, expectedLeadAt: string) =>
       normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, { ...input, expected_lead_at: expectedLeadAt })),
-    eraseAuditLeadsByContact: async (kind: "telegram" | "phone", value: string, receivedOn?: string) =>
+    eraseAuditLeadsByContact: async (kind: LeadContactKind, value: string, receivedOn?: string) =>
       normalizeLeadErase(await must<unknown>("POST", "/api/admin/audit-leads/erase-by-contact", { kind, value, ...(receivedOn ? { received_on: receivedOn } : {}) })),
     getAuditConsent: async () => normalizeAuditConsent(await must<unknown>("GET", "/api/admin/audit-consent")),
     setAuditConsent: async (version: string, confirmed: string[]) => normalizeAuditConsent(await must<unknown>("PUT", "/api/admin/audit-consent", { version, confirmed })),

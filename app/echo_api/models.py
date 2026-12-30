@@ -3169,6 +3169,27 @@ class AuditReport(Base):
     is_test: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
+class AuditMail(Base):
+    """Почта в заявке диагностики (echo_api.lead_mail): необязательная, живет и удаляется вместе с заявкой. Адрес
+    зашифрован. news_version: версия текста, по которому человек согласился на советы и предложения; согласие
+    действует после confirmed_at (кнопка по ссылке из письма) и до stopped_at."""
+
+    __tablename__ = "audit_mail"
+    __table_args__ = (
+        CheckConstraint("state IN ('unknown', 'sent', 'failed', 'limited')", name="ck_audit_mail_state"),
+        CheckConstraint("news_version IS NOT NULL OR (confirmed_at IS NULL AND stopped_at IS NULL)",
+                        name="ck_audit_mail_news"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    report_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("audit_report.id", ondelete="CASCADE"), unique=True)
+    email_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    state: Mapped[str] = mapped_column(String(8))  # что стало с письмом, в котором отчет
+    news_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    confirmed_at: Mapped[datetime | None] = _ts(nullable=True)
+    stopped_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
 class AuditHit(Base):
     """Счетчик обращений для лимитов открытого адреса аудита. subject = HMAC адреса посетителя (не сам адрес) или
     домен. Строки старше суток удаляются при очередном запросе."""

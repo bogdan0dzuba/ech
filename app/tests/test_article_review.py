@@ -47,6 +47,7 @@ from echo_api.models import (
     ArticleSearchDay,
     ArticleWindow,
     ArticleWindowPage,
+    Connection,
     Publication,
     Site,
     SitePageWindow,
@@ -134,7 +135,8 @@ def test_windows_are_adjacent_28_days_ending_on_the_week():
     assert BEFORE[1] + DAY == AFTER[0]
 
 
-def test_yandex_threshold_unset_is_no_data_not_zero(db, full, old):  # noqa: F811
+def test_yandex_threshold_unset_is_no_data_not_zero(db, full, old, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 14)
     put_yandex(db, full, old, BEFORE[0], END, 10, 1)
     (search,) = inputs(db, full).article(old).search
     assert (search.system, search.reason, search.before) == ("yandex", "not_collected", None)
@@ -162,14 +164,17 @@ def test_yandex_missing_day_is_not_a_partial_sum(db, full, old, monkeypatch):  #
     assert rv.judge(inp)["inputs"] == "age_only"  # годного числа правила не видели
 
 
-@pytest.mark.parametrize("final,shift", [(3, 0), (5, 2), (10, 7), (11, None)])
+@pytest.mark.parametrize("final,shift", [(3, 0), (5, 2), (10, 7), (13, 10), (13, None)])
 def test_yandex_windows_end_on_the_last_final_day(db, full, monkeypatch, final, shift):  # noqa: F811
     monkeypatch.setattr(article_results, "FINAL_DAYS", final)
     pid = published(db, full, "davno", BEFORE[0] - 20 * DAY)
     put_yandex(db, full, pid, BEFORE[0] - 10 * DAY, END, 40, 4)
+    if shift is None:  # последний окончательный день слишком давно: чтения встали
+        db.execute(YandexQaDay.__table__.delete().where(YandexQaDay.day > END - 12 * DAY))
+        db.commit()
     got = inputs(db, full)
     search = got.article(pid).search[0]
-    if shift is None:  # последний окончательный день слишком давно
+    if shift is None:
         assert (got.yandex_windows, search.reason) == (None, "window_incomplete")
         return
     assert (search.after.last, search.after.complete, search.before.complete) == (END - shift * DAY, True, True)
@@ -196,6 +201,51 @@ def test_article_without_rows_is_out_of_yandex_collection(db, full, old, monkeyp
     other = published(db, full, "drugaya", BEFORE[0] - 9 * DAY)
     put_yandex(db, full, other, BEFORE[0], END, 40, 4)
     assert inputs(db, full).article(old).search[0].reason == "not_in_collection"
+
+
+def test_yandex_numbers_reach_the_rule_without_a_manual_threshold(db, full, old, monkeypatch):  # noqa: F811
+    """Issue #2069: порог меряет сервер, до полного измерения действует предположение, и выводы уже есть."""
+    monkeypatch.setattr(search_updates, "ranking_updates", lambda *a, **k: ())
+    put_yandex(db, full, old, BEFORE[0] - 10 * DAY, BEFORE[1] - 5 * DAY, 40, 4)
+    put_yandex(db, full, old, BEFORE[1] - 4 * DAY, END, 40, 1)
+    got = inputs(db, full)
+    assert got.final == article_results.FINAL_DAYS_ASSUMED and got.yandex_windows[1][1] == TODAY - 8 * DAY
+    assert rv.judge(got.article(old))["situation"] == "ctr_drop"
+
+
+@pytest.mark.parametrize("shows, clicks, site, expected", [
+    (0, 0, 100, ("technical", "not_shown", "check_technical")),
+    (0, 0, 5, ("no_data", None, None)),  # сайт целиком почти не показывают: дело не в статье
+    (20, 0, 100, ("recommendation", "shown_not_opened", "retitle")),
+    (20, 1, 100, ("no_data", None, None)),  # открывают 5 из 100
+    (5, 0, 100, ("no_data", None, None)),  # показов мало
+])
+def test_one_full_yandex_window_is_enough_for_shown_and_not_opened(db, full, monkeypatch, shows, clicks, site,  # noqa: F811
+                                                                  expected):
+    """Статья вышла внутри прежнего окна: сравнить не с чем, но последнее окно целое, и правила его видят."""
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    pid = published(db, full, "vnutri", BEFORE[0] + 3 * DAY)
+    put_yandex(db, full, pid, *AFTER, shows, clicks)
+    db.execute(YandexQaDay.__table__.update().values(impressions=site))
+    db.commit()
+    got = rv.judge(inputs(db, full).article(pid))
+    assert (got["status"], got["situation"], got["action"] and got["action"]["code"]) == expected
+    assert got["inputs"] == ("numbers" if got["situation"] else "age_only")
+
+
+def test_missing_day_in_the_last_window_gives_no_shown_conclusion(db, full, old, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    put_yandex(db, full, old, *AFTER, 0, 0, skip=(AFTER[0] + DAY,))
+    assert rv.judge(inputs(db, full).article(old))["status"] == "no_data"
+
+
+def test_shared_address_has_no_yandex_numbers_of_the_other_article(db, full, old, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    new = published(db, full, "novaya", BEFORE[0], url=db.get(Publication, old).url)
+    put_yandex(db, full, old, BEFORE[0], END, 40, 4)
+    put_yandex(db, full, new, BEFORE[0], END, 40, 4)
+    got = inputs(db, full)
+    assert {got.article(p).search[0].reason for p in (old, new)} == {None, "not_in_collection"}
 
 
 def test_goal_visits_known_only_when_no_goal_reached_and_goal_checked_by_the_site(db, full, old):  # noqa: F811
@@ -817,6 +867,158 @@ def test_week_waits_for_google_days_read_by_the_present_address_rule(db, full, o
     db.get(ArticleDay, (full, "google_search", END)).pages_fp = article_contribution.fingerprint(seen)
     db.commit()
     assert rv.collected(db, full, END) is False
+
+
+def test_article_card_says_what_the_numbers_show(db, full, old, monkeypatch):  # noqa: F811
+    """Совет без основания клиенту непонятен: карточка отдает, что видно по числам."""
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    put_yandex(db, full, old, *AFTER, 40, 0)
+    got = article_card.build(db, full, db.get(Publication, old).article_id, today=TODAY)["recommendation"]
+    assert (got["status"], got["action"]["code"], got["reason"]) == ("recommendation", "retitle", None)
+    assert got["situation_text"] == "Яндекс показывает статью, но ее почти не открывают"
+
+
+def yandex_groups(db, full, monkeypatch, *groups):  # noqa: F811
+    """Группы тем по три старые статьи: groups это (название, показы, клики каждой статьи за день)."""
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    topic_set(db, full, *[topic("%s %s" % (n, x), cluster=n) for n, _s, _c in groups for x in "abc"])
+    out = {}
+    for name, shows, clicks in groups:
+        out[name] = [published(db, full, "%s-%s" % (name, x), FIRST90 - 10 * DAY) for x in "abc"]
+        for pid in out[name]:
+            put_yandex(db, full, pid, *AFTER, shows, clicks)
+    return out
+
+
+def group_verdicts(db, full):  # noqa: F811
+    got = feedback(db, full)
+    return {k: v["verdict"] for k, v in got["clusters"].items()}, got
+
+
+def metrika_quiet(db, full, seen, **kw):  # noqa: F811
+    """Метрика собрана за 90 дней: счетчик видел визиты на статью seen, у остальных ноль. Сайт находят меньше
+    FEEDBACK_SITE_VISITS раз: сама Метрика вывода «никого не привели» не дает."""
+    put_days(db, full, "metrika", FIRST90, END - DAY, (0, None))
+    put_days(db, full, "metrika", END, END, (30, None), {seen: (5, None)}, **kw)
+
+
+def test_yandex_judges_groups_when_metrika_has_no_numbers(db, full, monkeypatch):  # noqa: F811
+    yandex_groups(db, full, monkeypatch, ("alfa", 40, 2), ("beta", 40, 1), ("gamma", 40, 0), ("delta", 0, 0))
+    seen, got = group_verdicts(db, full)
+    # beta открывают реже среднего, gamma показывают без кликов: балла Яндекс им не меняет и вывод по прежним страницам
+    # сайта не вытесняет; delta не показывают, но без Метрики неизвестно, не живет ли группа на Google
+    assert seen == {st.topic_key("alfa"): "visits", st.topic_key("beta"): "visits"}
+    assert (got["status"], got["reason"], got["from"], got["to"]) == (
+        "ok", None, AFTER[0].isoformat(), AFTER[1].isoformat())
+    assert got["clusters"][st.topic_key("alfa")]["points"] == 0.5
+    # в причине только вывод, источник и даты: чисел клиента нет, стирать при отключении Яндекса нечего
+    assert all("Яндекс Вебмастер, 30.11.2026-27.12.2026" in c["reason"] for c in got["clusters"].values())
+    db.execute(YandexQaDay.__table__.delete().where(YandexQaDay.day == AFTER[0]))
+    db.commit()
+    assert group_verdicts(db, full)[1]["status"] == "no_data"  # дня окна нет: вывода нет, а не меньшая сумма
+
+
+def test_yandex_group_below_average_is_not_raised(db, full, monkeypatch):  # noqa: F811
+    yandex_groups(db, full, monkeypatch, ("alfa", 90, 9), ("beta", 90, 1))
+    assert group_verdicts(db, full)[0] == {st.topic_key("alfa"): "visits"}
+
+
+def test_yandex_silent_needs_old_articles_and_a_shown_site(db, full, monkeypatch):  # noqa: F811
+    pids = yandex_groups(db, full, monkeypatch, ("delta", 0, 0), ("alfa", 1, 0))
+    metrika_quiet(db, full, pids["alfa"][0])
+    silent = {st.topic_key("delta"): "silent"}
+    seen, got = group_verdicts(db, full)
+    assert seen == silent and got["clusters"][st.topic_key("delta")]["points"] == -1.0
+    db.execute(YandexQaDay.__table__.update().values(impressions=5))
+    db.commit()
+    assert group_verdicts(db, full)[0] == {}  # сайт целиком почти не показывают
+    db.execute(YandexQaDay.__table__.update().values(impressions=9000))
+    db.execute(YandexQaDay.__table__.update().where(YandexQaDay.day == AFTER[0]).values(impressions=None, clicks=None))
+    db.commit()
+    assert group_verdicts(db, full)[0] == {}  # показы сайта за один день неизвестны: не ноль и не «показывают»
+    db.execute(YandexQaDay.__table__.update().values(impressions=9000, clicks=5))
+    db.commit()
+    assert group_verdicts(db, full)[0] == silent
+    db.execute(Publication.__table__.update().where(Publication.id == pids["delta"][0]).values(
+        published_at=datetime(2026, 11, 1, 9, tzinfo=UTC)))
+    db.commit()
+    assert group_verdicts(db, full)[0] == {}  # старше 90 дней только две статьи
+
+
+@pytest.mark.parametrize("case", ["young", "gap", "visited", "hidden"])
+def test_yandex_does_not_sink_a_group_that_is_alive(db, full, monkeypatch, case):  # noqa: F811
+    """Самопроверка: «ни разу не показал» неправда, если показали молодую статью группы или статью с пропущенным днем;
+    люди из Google и визиты, страницу которых Метрика скрыла, тоже говорят, что группа жива."""
+    pids = yandex_groups(db, full, monkeypatch, ("delta", 0, 0), ("alfa", 1, 0))
+    metrika_quiet(db, full, pids["alfa"][0])
+    assert list(group_verdicts(db, full)[0].values()) == ["silent"]
+    if case in ("young", "gap"):
+        extra = published(db, full, "delta-d", AFTER[0] + 3 * DAY if case == "young" else FIRST90 - 10 * DAY)
+        topic_set(db, full, *[topic("%s %s" % (n, x), cluster=n) for n in ("delta", "alfa") for x in "abcd"])
+        put_yandex(db, full, extra, AFTER[0] + 4 * DAY, AFTER[1], 1, 0)
+    else:
+        db.execute(ArticleDay.__table__.delete())
+        db.execute(ArticleDayPage.__table__.delete())
+        db.commit()
+        if case == "visited":
+            put_days(db, full, "metrika", FIRST90, END - DAY, (0, None))
+            put_days(db, full, "metrika", END, END, (30, None), {pids["alfa"][0]: (5, None),
+                                                                    pids["delta"][0]: (2, None)})
+        else:
+            metrika_quiet(db, full, pids["alfa"][0], rest=8)
+    assert group_verdicts(db, full)[0] == {}
+
+
+def test_old_metrika_snapshot_does_not_confirm_yandex_silence(db, full, monkeypatch):  # noqa: F811
+    """Статьи сменились после снимка Метрики (stale): сама она группу не опускает, и Яндексу подтвердить нечем."""
+    pids = yandex_groups(db, full, monkeypatch, ("delta", 0, 0), ("alfa", 1, 0))
+    metrika_quiet(db, full, pids["alfa"][0])
+    assert list(group_verdicts(db, full)[0].values()) == ["silent"]
+    published(db, full, "novaya", END - 20 * DAY)
+    assert rv.topic_feedback(db, full, TODAY)["clusters"] == {}
+
+
+def test_disconnected_yandex_does_not_judge(db, full, monkeypatch):  # noqa: F811
+    yandex_groups(db, full, monkeypatch, ("alfa", 40, 2))
+    assert len(group_verdicts(db, full)[0]) == 1
+    db.execute(Connection.__table__.update().where(
+        Connection.client_id == full, Connection.provider == "yandex").values(status="revoked"))
+    db.commit()
+    assert group_verdicts(db, full)[1]["status"] == "no_data"
+
+
+@pytest.mark.parametrize("limit", [3, 13])
+def test_any_threshold_leaves_a_window(db, full, monkeypatch, limit):  # noqa: F811
+    """Порог до 13 дней: окно Яндекса есть, а не пустые выводы при qa_threshold_unset=0."""
+    monkeypatch.setattr(article_results, "FINAL_DAYS", limit)
+    last = TODAY - timedelta(days=limit + 1)  # сегодняшнего чтения еще не было
+    pid = published(db, full, "old", FIRST90)
+    put_yandex(db, full, pid, last - 27 * DAY, last, 0, 0)
+    assert rv.Inputs(db, full, END, TODAY, ("yandex",)).yandex_windows[1] == (last - 27 * DAY, last)
+
+
+def test_yandex_corrects_metrika_only_about_silent_groups(db, full, monkeypatch):  # noqa: F811
+    """Метрика «никого не привели»: группу, которую Яндекс много показывает или открывают, не опускаем. Группу, где
+    Метрика видела людей, Яндекс не опускает и ее вывод не меняет."""
+    pids = yandex_groups(db, full, monkeypatch, ("shown", 40, 0), ("few", 1, 0), ("google", 0, 0), ("maybe", 0, 0))
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, None))
+    put_days(db, full, "metrika", END, END, (100, None), {pids["google"][0]: (30, None), pids["maybe"][0]: (3, None)})
+    seen, got = group_verdicts(db, full)
+    assert seen == {st.topic_key("few"): "silent", st.topic_key("google"): "visits"}
+    assert got["from"] == FIRST90.isoformat()  # период ответа прежний, Метрики
+    db.execute(ArticleSearchDay.__table__.update().where(
+        ArticleSearchDay.publication_id == pids["few"][0], ArticleSearchDay.day == AFTER[0]).values(clicks=1))
+    db.commit()
+    assert st.topic_key("few") not in group_verdicts(db, full)[0]  # из Яндекса открывали: «никого» было бы неправдой
+
+
+def test_yandex_groups_do_not_see_another_client(db, full, monkeypatch):  # noqa: F811
+    other = make_client(db, 7)
+    yandex_groups(db, full, monkeypatch, ("alfa", 40, 2))
+    topic_set(db, other, topic("alfa a", cluster="alfa"))
+    published(db, other, "alfa-a", FIRST90 - 10 * DAY)
+    assert group_verdicts(db, other)[1]["status"] == "no_data"
+    assert len(group_verdicts(db, full)[0]) == 1
 
 
 def test_silent_group_keeps_a_named_priority():

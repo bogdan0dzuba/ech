@@ -19,6 +19,7 @@ from echo_api import (
     audit_service,
     robots_txt,
     site_diagnostics,
+    site_plan,
     site_plan_changes,
 )
 from echo_api import site_probe as sp
@@ -60,6 +61,7 @@ ALL, YANDEX, GOOGLE = "blocks_all", "blocks_yandex", "blocks_google"
     ("User-agent: *\nDisallow: /\nAllow: /$\nAllow: /about.html$\n", set()),
     ("User-agent: *\nDisallow: /\nAllow: /catalog/\n", {ALL, YANDEX, GOOGLE}),  # главная закрыта
     ("User-agent: *\nDisallow: /*\n", {ALL, YANDEX, GOOGLE}),
+    ("User-agent: *\nAllow: /\nDisallow: /*\nAllow: /$\n", {ALL, YANDEX, GOOGLE}),  # `Allow: /` короче запрета и не действует
     ("User-agent: *\nDisallow: /*?\nDisallow: /cart\n", set()),
     ("User-agent: *\n" + "Disallow: /p\n" * 6000 + "User-agent: Yandex\nDisallow: /\n", {YANDEX}),  # запрет в конце большого файла
 ])
@@ -382,6 +384,25 @@ def test_broken_link_is_reported_once_with_its_source():
     assert all("pages" not in i and "fix" not in i for i in text["issues"])
 
 
+def test_general_finding_stays_when_the_exact_one_covers_only_some_pages():
+    links = [pg(2)["url"]]
+    crawl = crawl_of([pg(0, links=links), pg(1, status=500), pg(2, status=404)])
+    issues = {i["id"]: i for i in audit_links.extend(audit_checks.build(PROBE, crawl=crawl), crawl)["pages"]["issues"]}
+    assert issues["page_status"]["count"] == 2 and issues["broken_links"]["count"] == 1
+
+
+def test_pages_that_differ_only_in_the_query_are_two_pages():
+    pages = [dict(pg(1), url="https://example.ru/item?id=%d" % n, canonical=None) for n in (1, 2)]
+    assert len(audit_pages.own_pages(pages)) == 2
+
+
+def test_site_that_opens_any_address_is_not_blamed_for_slashes_too():
+    home = {"/": html("Главная", ["/a"]), "/a": html("Чай", ["/"])}
+    assert "dup_slash" in report(dict(home, **{"/a/": html("Чай", ["/"])}))[0]
+    issues = report(home, other=html("Не найдено"))[0]
+    assert "soft_404" in issues and "dup_slash" not in issues
+
+
 def test_error_page_without_links_keeps_the_general_finding():
     crawl = crawl_of([pg(0, links=[]), pg(1, status=500)])
     ids = {i["id"] for i in audit_links.extend(audit_checks.build(PROBE, crawl=crawl), crawl)["pages"]["issues"]}
@@ -413,6 +434,20 @@ def test_right_links_are_not_blamed_for_an_old_address_in_the_sitemap():
     assert issues["sitemap_redirects"]["pages"] == ["/a → /a/"] and "internal_redirects" not in issues
     linked = report(dict(pages, **{"/": html("Главная", ["/a"])}))[0]
     assert linked["internal_redirects"]["pages"] == ["/a → /a/ (ссылок: 1)"]
+
+
+def test_redirect_that_changes_only_http_or_www_shows_whole_addresses():
+    crawl = crawl_of([pg(0, links=["http://example.ru/p1"]),
+                      dict(pg(1), url="https://example.ru/p1", requested="http://example.ru/p1", redirects=1)])
+    issues = {i["id"]: i for i in audit_links.extend(audit_checks.build(PROBE, crawl=crawl), crawl)["pages"]["issues"]}
+    assert issues["internal_redirects"]["pages"] == ["http://example.ru/p1 → https://example.ru/p1 (ссылок: 1)"]
+    assert site_plan._row_addr(issues["internal_redirects"]["pages"][0]) == site_plan._row_addr("/p1 → /p2") == "/p1"
+
+
+def test_page_refused_to_our_robot_is_not_an_error_of_the_site():
+    crawl = crawl_of([pg(0, links=[]), dict(pg(1, status=403), response_class="blocked")])
+    ids = {i["id"] for i in audit_links.extend(audit_checks.build(PROBE, crawl=crawl), crawl)["pages"]["issues"]}
+    assert "pages_blocked" not in ids
 
 
 def test_one_page_site_is_not_told_to_link_somewhere():

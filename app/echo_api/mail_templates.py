@@ -27,6 +27,7 @@ _INVITE_LOGIN = (
         "Если эта почта на Яндексе, можно войти и кнопкой «Войти через Яндекс ID»."),
 )
 _INVITE_NOTE = "Сама ссылка не дает доступа. Если вы не ожидали приглашения, ничего не делайте."
+_REPORT_NOTE = "Если отчет просили не вы, ничего не делайте: других писем не будет."
 
 TEMPLATES: dict[str, tuple] = {
     "test": ("Проверка почты Echo AI", (P, "Если вы читаете это письмо, отправка работает.")),
@@ -129,6 +130,23 @@ TEMPLATES: dict[str, tuple] = {
         *_INVITE_LOGIN,
         (P, "Приглашение действует до {until}."),
         (NOTE, _INVITE_NOTE),
+    ),
+    # отчет бесплатной диагностики по просьбе посетителя сайта (echo_api.lead_mail): одно письмо на заявку, не рассылка.
+    # Во втором виде человек еще отметил советы и предложения: согласие действует после кнопки, второе письмо не шлем
+    "audit_report": (
+        "Echo AI: отчет о сайте {site}",
+        (P, "Вы просили прислать полный отчет о сайте {site}. Он в файле PDF."),
+        (BUTTON, "Скачать отчет", "{report}"),
+        (NOTE, _REPORT_NOTE),
+    ),
+    "audit_report_news": (
+        "Echo AI: отчет о сайте {site}",
+        (P, "Вы просили прислать полный отчет о сайте {site}. Он в файле PDF."),
+        (BUTTON, "Скачать отчет", "{report}"),
+        (P, "Вы также согласились получать советы и предложения Echo AI. Подтвердите, что это ваша почта: "
+            "без подтверждения писать не будем."),
+        (BUTTON, "Подтвердить", "{confirm}"),
+        (NOTE, _REPORT_NOTE),
     ),
     # письмо о том, что по проекту нужно действие (Issue #626, echo_api.client_mail): только тому, кто сам включил
     # письма в «Уведомлениях»; items это список строк, каждая приводится к одной строке
@@ -237,6 +255,7 @@ def render(name: str, app_origin: str, /, *, unsubscribe: str | None = None, **v
         shown = [_html_block(b[0], b[1:], safe) for b in blocks]
         # значок с названием стоит над заголовком, а сам код крупно под ним
         heading = subject.removeprefix("Echo AI: ").split(":")[0]
+        heading = escape(heading[:1].upper() + heading[1:]).format(**safe)
     except (KeyError, IndexError, ValueError) as e:
         raise UnknownTemplate("письмо %s: %s" % (name, type(e).__name__)) from None
     text = "\n\n".join([*parts, "\n".join([*why, *(["Отписаться: %s" % unsubscribe] if unsubscribe else []), AUTO])])
@@ -247,5 +266,4 @@ def render(name: str, app_origin: str, /, *, unsubscribe: str | None = None, **v
         _SMALL, " ".join([*why, AUTO]), _SMALL, links)
     items = next((" ".join(safe[b[1]]) for b in blocks if b[0] == ITEMS), "")
     preview = items or _text_block(blocks[0][0], blocks[0][1:], safe)
-    heading = escape(heading[:1].upper() + heading[1:])
     return Letter(title, text, _page(heading, preview, "".join(shown), footer, escape(app_origin.rstrip("/"))))

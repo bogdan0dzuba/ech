@@ -15,7 +15,7 @@ from test_person_locks import act, meet
 from test_projects_isolation import H, at, world  # noqa: F401
 from test_service_package import plan_of
 
-from echo_api import access, alerts, client_slug, client_stall, hidden_projects, team_project, tg_format
+from echo_api import access, alerts, client_slug, client_stall, hidden_projects, lead_mail, team_project, tg_format
 from echo_api import service_package as sp
 from echo_api.finance import business
 from echo_api.finance.models import ClientPayment, FinAccount, FinTransaction
@@ -491,6 +491,19 @@ def test_consent_withdrawal_reaches_the_hidden_lead(case, db):
     assert (r.status_code, r.json()["erased"]) == (200, 2)
     db.expire_all()
     assert not db.scalar(select(func.count()).select_from(AuditReport).where(AuditReport.contact_enc.is_not(None)))
+
+
+def test_mail_refusal_reaches_the_hidden_lead_without_naming_it(case, db):
+    """Отказ от писем действует и на заявку скрытого проекта, а журнал ее номера сотруднику не выдает."""
+    leads = db.scalars(select(AuditReport.id).where(AuditReport.contact_enc.is_not(None))).all()
+    for rid in leads:
+        lead_mail.attach(db, db.get(AuditReport, rid), "mark-p3@mail.example", True)
+    db.commit()
+    hide(case)
+    r = case.staff.post("/api/admin/audit-leads/stop-mail", headers=H, json={"email": "mark-p3@mail.example"})
+    assert (r.status_code, r.json()) == (200, {"stopped": len(leads), "unreadable": 0}) and leads
+    entry = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.like("audit_mail.%"))).one()
+    assert entry.object_id == "" and not any(str(rid) in str(entry.detail) for rid in leads)
 
 
 def test_used_invite_of_a_hidden_client_is_replaced(case, db):

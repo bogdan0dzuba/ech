@@ -18,7 +18,7 @@ const REQUIRED = ['title', 'description', 'heading', 'short', 'updated'];
 const OPTIONAL = ['updated_label', 'footer', 'industry', 'service', 'posts'];
 // Согласие и политика о персональных данных меняются только с приемкой полного уровня; страница согласия собирается не при всех
 // настройках, поэтому проверки занятых адресов в build.mjs мало.
-const RESERVED = ['soglasie', 'politika-konfidencialnosti'];
+const RESERVED = ['soglasie', 'soglasie-na-pisma', 'politika-konfidencialnosti'];
 
 export function parseTextPage(name, text) {
   const { meta, body } = parseFrontMatter(text, name);

@@ -1,9 +1,17 @@
 // Тексты и правила экрана «Заявки аудита» (Issue #202). Без React и без сети.
-import { ApiRequestError, type LeadStatus } from "../api/types";
+import { ApiRequestError, type LeadMail, type LeadStatus } from "../api/types";
 import { aiKeyErrorText } from "./aiKeysModel";
 
 export const STATUS_LABEL: Record<LeadStatus, string> = { new: "Новая", in_work: "В работе", done: "Обработана" };
 export const KIND_LABEL: Record<string, string> = { telegram: "Telegram", phone: "Телефон" };
+export const MAIL_REPORT_LABEL: Record<LeadMail["report"], string> = {
+  sent: "отчет отправлен", failed: "отчет не ушел", limited: "отчет не ушел: предел писем", unknown: "ушел ли отчет, неизвестно",
+};
+/** Можно ли писать человеку о предложениях. Без подтвержденного согласия реклама на почту запрещена законом. */
+export const MAIL_NEWS_LABEL: Record<LeadMail["news"], string> = {
+  none: "на предложения не соглашался", waiting: "согласие не подтверждено, предложения не слать",
+  on: "предложения слать можно", off: "отписался, предложения не слать",
+};
 export const CONSENT_VERSION_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Следующий шаг по заявке: назад статус не возвращается (сервер ответит bad_transition). */
@@ -50,7 +58,7 @@ export function leadErrorText(e: unknown): string {
       case "bad_date":
         return "Дата получения отзыва не может быть в будущем или старше года.";
       case "bad_contact":
-        return "Контакт не похож на Telegram (@имя) или телефон (+7...).";
+        return "Контакт не похож на имя в Telegram (@имя), телефон (+7...) или почту.";
       case "key_unavailable":
         return "На сервере не настроен ключ шифрования: контакты читать нельзя. Напишите разработчику.";
       case "contact_unreadable":

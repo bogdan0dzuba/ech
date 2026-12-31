@@ -1687,7 +1687,17 @@ export interface AuditLead {
   page: string | null;
   /** Номер из нулей (проба команды или ненастоящий контакт): в воронку не входит. */
   test: boolean;
+  /** Почта, если человек ее оставил (решение 2088). Адрес целиком приходит вместе с контактом. */
+  mail: LeadMail | null;
 }
+export interface LeadMail {
+  masked: string | null;
+  /** Письмо с отчетом: failed не ушло, limited предел писем, unknown исход неизвестен. */
+  report: "sent" | "failed" | "limited" | "unknown";
+  /** Советы и предложения: писать можно только при on (отметил согласие и подтвердил почту кнопкой в письме). */
+  news: "none" | "waiting" | "on" | "off";
+}
+export type LeadContactKind = "telegram" | "phone" | "email";
 export interface AuditLeadCounts {
   new: number;
   in_work: number;
@@ -1710,6 +1720,7 @@ export interface LeadContact {
   id: string;
   kind: string;
   value: string;
+  email: string | null;
 }
 export interface LeadErase {
   erased: number;
@@ -1720,6 +1731,11 @@ export interface LeadErase {
   working_days: number;
   /** Прошло больше 10 рабочих дней с получения отзыва. */
   overdue: boolean;
+}
+/** Отписка по письму человека: сколько согласий на письма выключено, заявки остаются. */
+export interface LeadMailStop {
+  stopped: number;
+  unreadable: number;
 }
 export interface LeadEraseInput {
   reason?: "revocation" | "other";
@@ -3314,6 +3330,8 @@ export interface MonthlyReport {
   articles: { metrika: ContributionBlock; google: ContributionBlock | null; top: MonthTopArticle[] } | null;
   /** Ответы нейросетей; null: отчет собран до появления этой части или она закрыта режиму поддержки, пустой список: замера в этом месяце не было. */
   ai_answers: MonthAiSystem[] | null;
+  /** Был ли замер включен у клиента в день сборки отчета; null: отчет собран раньше, чем это стали записывать. */
+  ai_enabled: boolean | null;
   notes: string[];
   updates: MonthSearchUpdate[];
   search_split: SearchSplit;
@@ -3525,7 +3543,27 @@ export interface PageImprove {
   counts: { total: number; better: number; returned: number; waiting: number };
   items: ImprovedPage[];
 }
-export type PageEditApi = Pick<Api, "getPageEdit" | "setPageEditPermission" | "readPageForEdit" | "proposePageEdit" | "findPageLinks" | "proposePageLink" | "autoPageLink" | "approvePageLinks" | "approvePageEdit" | "actPageEdit">;
+/** Ссылка на страницу с мест 11-30 поиска и что она дала (Issue #2054, docs/PAGE-LIFT.md). */
+export interface LiftedPage {
+  url: string;
+  engine: "google" | "yandex";
+  placed_at: string;
+  due_at: string | null;
+  result: "better" | "worse" | "same" | "unknown" | null;
+  reason: string | null;
+  before: ImproveNumbers | null;
+  after: ImproveNumbers | null;
+}
+export interface PageLift {
+  /** Сколько страниц ждет ссылки; pages это первые из них. */
+  total: number;
+  pages: { url: string; title: string | null }[];
+  /** Дальше только в своем кабинете: сотруднику чисел поиска не показываем. */
+  raised: number;
+  waiting: number;
+  items: LiftedPage[];
+}
+export type PageEditApi = Pick<Api, "getPageLift" | "getPageEdit" | "setPageEditPermission" | "readPageForEdit" | "proposePageEdit" | "findPageLinks" | "proposePageLink" | "autoPageLink" | "approvePageLinks" | "approvePageEdit" | "actPageEdit">;
 /** Слабая страница в списке объединения (Issue #1359, этап 3). moving и returning: ее пачка в работе. */
 export type PageMergeStatus = "proposed" | "queued" | "moving" | "verified" | "returning" | "rolled_back" | "rejected" | "expired" | "stale" | "failed" | "closed";
 /** Строка списка: target null это «убрать из поиска», section это раздел markdown для сильной страницы. */
@@ -5309,6 +5347,8 @@ export interface Api {
   approvePageEdit(id: string, previewSha: string): Promise<PageEditState>;
   /** Те же действия сотрудника над сайтом клиента: /api/admin/clients/{id}/page-edit, раздел «Клиенты». Разрешение включает только владелец. */
   clientPageEdit(clientId: string): PageEditApi;
+  /** GET /api/site/page-lift: каким страницам почти на первой странице поиска нужна ссылка и что дали прежние. */
+  getPageLift(): Promise<PageLift>;
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/site/page-merge: объединение слабых страниц (docs/PAGE-MERGE.md). Ни сайт, ни GitHub не вызываются. */
   getPageMerge(): Promise<PageMergeState>;
@@ -5611,7 +5651,9 @@ export interface Api {
   /** POST /api/admin/audit-leads/{id}/erase: удалить заявку (отзыв согласия). */
   eraseAuditLead(id: string, input: LeadEraseInput, expectedLeadAt: string): Promise<LeadErase>;
   /** POST /api/admin/audit-leads/erase-by-contact: удалить все заявки человека по его контакту. */
-  eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string, receivedOn?: string): Promise<LeadErase>;
+  eraseAuditLeadsByContact(kind: LeadContactKind, value: string, receivedOn?: string): Promise<LeadErase>;
+  /** POST /api/admin/audit-leads/stop-mail: не слать на эту почту советы и предложения, заявки не трогать. */
+  stopAuditLeadMail(email: string): Promise<LeadMailStop>;
   /** GET /api/admin/audit-consent: версия согласия, при которой сбор контактов включен, и чего не хватает. */
   getAuditConsent(): Promise<AuditConsent>;
   /** PUT /api/admin/audit-consent (только super_admin): включить сбор для версии согласия. */

@@ -515,8 +515,8 @@ def test_own_projects_are_not_highlighted(web, db, kuhni, mark):
 
 
 def test_engine_steps_and_what_builder_owner_cannot_do():
-    built = {(c, e): client_asks._build(c, e, "kuhni.example") for c in client_asks.ORDER if c not in ("dns", "facts")
-             for e in ("wordpress", "tilda", "other")}
+    built = {(c, e): client_asks._build(c, e, "kuhni.example") for c in client_asks.ORDER
+             if c not in ("dns", "blog_link", "facts") for e in ("wordpress", "tilda", "other")}
     assert {k for k, v in built.items() if v is None} == {("slow", "tilda"), ("pages", "tilda")}
     said = {k: " ".join(v.steps) for k, v in built.items() if v}
     assert "/wp-admin" in said["sitemap", "wordpress"]

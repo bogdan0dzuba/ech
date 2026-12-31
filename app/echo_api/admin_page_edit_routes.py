@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from echo_api import page_edit as pe
+from echo_api import page_lift
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.page_edit_routes import ApproveIn, ApproveListIn, LinkFindIn, LinkIn, PageIn, ProposalIn
@@ -38,6 +39,11 @@ def _run(db: Session, client_id: str, fn, *, view: bool = True, **kw):
 @router.get("")
 def page_edit_get(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     return _run(db, client_id, pe.view, view=False)
+
+
+@router.get("/near")
+def page_edit_near(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    return _run(db, client_id, page_lift.view, view=False, staff=True)
 
 
 @router.post("/read")

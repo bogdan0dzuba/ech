@@ -89,7 +89,7 @@ a { color: #2146e0 }
 STILL = "Коды для входа и письма о безопасности аккаунта приходить продолжат."
 
 
-def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
+def page(title: str, body: str, status: int = 200) -> HTMLResponse:
     style = base64.b64encode(hashlib.sha256(STYLE.encode()).digest()).decode()
     return HTMLResponse(
         '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" '
@@ -107,12 +107,12 @@ def _settings_link(words: str) -> str:
 
 
 def _broken() -> HTMLResponse:
-    return _page("Ссылка не сработала", "<p>Возможно, она скопирована не целиком. Отключить письма можно в кабинете: "
+    return page("Ссылка не сработала", "<p>Возможно, она скопирована не целиком. Отключить письма можно в кабинете: "
                  "%s.</p>" % _settings_link("«Уведомления»"), 404)
 
 
 def _done() -> HTMLResponse:
-    return _page("Вы отписаны", "<p>Писем об этом проекте больше не будет. %s</p><p>Включить снова: %s.</p>"
+    return page("Вы отписаны", "<p>Писем об этом проекте больше не будет. %s</p><p>Включить снова: %s.</p>"
                  % (STILL, _settings_link("«Уведомления» в кабинете")))
 
 
@@ -124,7 +124,7 @@ def ask(t: str = "", db: Session = Depends(get_db)):
     member, client = db.get(Membership, pair), db.get(Client, pair[1])
     if member is None or client is None or not _subscribed(member):
         return _done()
-    return _page(
+    return page(
         "Отписаться от писем?",
         "<p>Проект «%s». Мы перестанем писать на почту, что нужно ваше действие или готов отчет. "
         "Оставить что-то одно можно в кабинете: %s.</p><p>%s</p>"

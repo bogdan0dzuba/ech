@@ -1,7 +1,7 @@
 // Сбор контактов и отзыв согласия: общая часть «Продаж» и прежнего списка заявок.
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
-import type { AuditConsent, LeadErase } from "../api/types";
+import { ApiRequestError, type AuditConsent, type LeadContactKind, type LeadErase, type LeadMailStop } from "../api/types";
 import { Badge, Banner } from "../ui/kit";
 import { fmtDateTime, isReauth } from "./aiKeysModel";
 import { CONSENT_VERSION_RE, leadErrorText, todayIso } from "./leadsModel";
@@ -16,6 +16,17 @@ export function eraseText(r: LeadErase, limit: number): string {
   parts.push(`С получения отзыва прошло рабочих дней: ${r.working_days} из ${limit}${r.overdue ? ": срок нарушен, запишите причину" : ""}.`);
   return parts.join(" ");
 }
+
+export function stopMailText(r: LeadMailStop): string {
+  const parts = [r.stopped > 0
+    ? "Готово: советы и предложения на эту почту больше не придут. Заявки остались."
+    : "Подписки с такой почтой не нашли, выключать нечего."];
+  if (r.unreadable > 0) parts.push(`Не удалось проверить заявок: ${r.unreadable} (почта не расшифровалась). Сообщите разработчику.`);
+  return parts.join(" ");
+}
+
+const stopErrorText = (e: unknown) =>
+  e instanceof ApiRequestError && e.code === "bad_contact" ? "Проверьте почту: нужен адрес вида имя@сайт.ru." : leadErrorText(e);
 
 function useActivePanel() {
   const active = useRef(false);
@@ -145,7 +156,7 @@ export function RevokeCard({ limit, onDone, onRejected }: {
 }) {
   const api = useApi();
   const active = useActivePanel();
-  const [kind, setKind] = useState<"telegram" | "phone">("telegram");
+  const [kind, setKind] = useState<LeadContactKind>("telegram");
   const [value, setValue] = useState("");
   const [received, setReceived] = useState(todayIso());
   const [ask, setAsk] = useState(false);
@@ -192,14 +203,15 @@ export function RevokeCard({ limit, onDone, onRejected }: {
           >
             <div className="field">
               <label htmlFor="revoke-kind">Тип контакта</label>
-              <select id="revoke-kind" className="input" value={kind} onChange={(e) => setKind(e.target.value as "telegram" | "phone")}>
+              <select id="revoke-kind" className="input" value={kind} onChange={(e) => setKind(e.target.value as LeadContactKind)}>
                 <option value="telegram">Telegram</option>
                 <option value="phone">Телефон</option>
+                <option value="email">Почта</option>
               </select>
             </div>
             <div className="field">
               <label htmlFor="revoke-value">Контакт</label>
-              <input id="revoke-value" className="input" value={value} placeholder={kind === "telegram" ? "@имя" : "+79990000000"} maxLength={64} onChange={(e) => setValue(e.target.value)} />
+              <input id="revoke-value" className="input" value={value} placeholder={{ telegram: "@имя", phone: "+79990000000", email: "имя@сайт.ru" }[kind]} maxLength={254} onChange={(e) => setValue(e.target.value)} />
             </div>
             <div className="field">
               <label htmlFor="revoke-date">Отзыв получен</label>
@@ -225,6 +237,55 @@ export function RevokeCard({ limit, onDone, onRejected }: {
           {error !== null && <Banner kind="crit">{leadErrorText(error)}</Banner>}
         </div>
       </details>
+      <StopMail onDone={onDone} onRejected={onRejected} />
     </section>
+  );
+}
+
+/** Отказ от советов и предложений письмом на info@: заявки и контакт остаются. */
+function StopMail({ onDone, onRejected }: { onDone: (message: string) => void; onRejected: (e: unknown) => void }) {
+  const api = useApi();
+  const active = useActivePanel();
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  async function run(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.stopAuditLeadMail(email.trim());
+      if (!active.current) return;
+      setEmail("");
+      onDone(stopMailText(r));
+    } catch (err) {
+      if (!active.current) return;
+      onRejected(err);
+      setError(err);
+    } finally {
+      if (active.current) setBusy(false);
+    }
+  }
+  return (
+    <details className="set-row">
+      <summary className="set-head set-only">
+        <span>
+          <h2 className="set-name">Отписка от писем</h2>
+          <span className="small muted">Человек просит не присылать советы и предложения. Его заявки остаются.</span>
+        </span>
+      </summary>
+      <div className="set-body stack">
+        <form className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }} onSubmit={(e) => void run(e)}>
+          <div className="field">
+            <label htmlFor="stop-mail">Почта человека</label>
+            <input id="stop-mail" className="input" value={email} placeholder="имя@сайт.ru" maxLength={254} onChange={(e) => setEmail(e.target.value)} />
+          </div>
+          <button className="btn" type="submit" disabled={busy || !email.trim()}>Отписать</button>
+        </form>
+        {error !== null && <Banner kind="crit">{stopErrorText(error)}</Banner>}
+      </div>
+    </details>
   );
 }

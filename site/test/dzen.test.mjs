@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,8 +103,22 @@ test('приглашение к себе в Дзен не идет, совет �
 test('сбой ленты не останавливает сборку: пустой текст и предупреждение', () => {
   assert.equal(dzenFile([post()], () => { throw new Error('поломка'); }), '');
   assert.match(dzenFile([post()]), /<item>/);
-  assert.match(readFileSync(join(root, 'build.mjs'), 'utf8'), /dzenFile\(posts\)/);
+  assert.match(readFileSync(join(root, 'build.mjs'), 'utf8'), /dzenFile\(posts\.filter/);
   assert.match(dzenFeed([post({ scene: undefined })]), /<figure><img src="https:\/\/echo-ai\.tech\/blog\/primer\/cover\.png">/);
+});
+
+test('страницы услуг и отраслей на сайте есть, а в ленте Дзена их нет', () => {
+  const src = join(root, 'test', 'fixtures', 'blog');
+  const text = readFileSync(join(src, '01-primer-stati.md'), 'utf8');
+  const blog = mkdtempSync(join(tmpdir(), 'echo-blog-'));
+  const page = (slug, field) => writeFileSync(join(blog, `${slug}.md`), text.replace(/^slug:.*\n/m, '').replace(/^---\n/, `---\nslug: ${slug}\n${field}`));
+  page('statya', '');
+  page('usluga', 'service: true\n');
+  page('otrasl', 'segment: "Клиники"\n');
+  const out = mkdtempSync(join(tmpdir(), 'echo-dzen-'));
+  execFileSync('node', [join(root, 'build.mjs')], { env: { PATH: process.env.PATH, SITE_OUT: out, BUILD_DATE: '2026-12-08', BLOG_DIR: blog, UPDATES_DIR: join(root, 'test', 'fixtures', 'updates') } });
+  for (const slug of ['statya', 'usluga', 'otrasl']) assert.ok(existsSync(join(out, 'blog', slug, 'index.html')), slug);
+  assert.deepEqual([...readFileSync(join(out, 'dzen.xml'), 'utf8').matchAll(/<link>[^<]*\/blog\/([a-z]+)\/<\/link>/g)].map((m) => m[1]), ['statya']);
 });
 
 test('сборка кладет dzen.xml рядом с картой сайта; закрытый от поиска сайт ленту не отдает', () => {

@@ -22,6 +22,7 @@ from echo_api import (
     numbers_summary,
     page_edit,
     page_improve,
+    page_lift,
     page_merge,
     site_plan_service,
     site_setup,
@@ -481,6 +482,7 @@ def several(module, monkeypatch, outcomes):
     if module is page_improve:
         monkeypatch.setattr(page_improve, "_clients", lambda db: ids)
         monkeypatch.setattr(page_improve, "one_site", one)
+        monkeypatch.setattr(page_lift, "step", lambda *_a: None)
         return page_improve.sweep_once(SimpleNamespace(factory=session_factory))
     if module is site_plan_service:
         monkeypatch.setattr(site_plan_service, "waiting_ids", lambda db, limit: ids)

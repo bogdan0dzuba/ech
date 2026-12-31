@@ -26,6 +26,7 @@ const lead = (id: string, over: Partial<AuditLead> = {}): AuditLead => ({
   can_recheck: false,
   checked_at: "2026-12-10T09:15:00Z",
   claimed: false,
+  mail: null,
   page: null,
   test: false,
   ...over,
@@ -124,7 +125,7 @@ describe("Заявки аудита", () => {
     const pending = new Promise<void>((resolve) => { finish = resolve; });
     const reveal = vi.fn(async () => {
       await pending;
-      return { id: "a", kind: "telegram", value: "@old_contact" };
+      return { id: "a", kind: "telegram", value: "@old_contact", email: null };
     });
     open({ listAuditLeads: vi.fn().mockResolvedValue(page([lead("a")])), getAuditConsent: vi.fn().mockResolvedValue(consent()), revealAuditLead: reveal });
     fireEvent.click(await screen.findByText("Показать контакт"));
@@ -357,6 +358,24 @@ describe("Заявки аудита", () => {
     await waitFor(() => expect(erase).toHaveBeenCalledWith("a", { reason: "revocation" }, leadAt));
     expect(await screen.findByText(/Заявка удалена\. Удалено заявок: 1\./)).toBeTruthy();
     await waitFor(() => expect(list.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("отзыв по почте: ищем именно по ней", async () => {
+    const byContact = vi.fn().mockResolvedValue({ erased: 1, unreadable: 0, incomplete: false, working_days: 0, overdue: false });
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page([])), getAuditConsent: vi.fn().mockResolvedValue(consent()), eraseAuditLeadsByContact: byContact });
+    fireEvent.change(await screen.findByLabelText("Тип контакта"), { target: { value: "email" } });
+    fireEvent.change(screen.getByLabelText("Контакт"), { target: { value: "ivan@pochta.example" } });
+    fireEvent.click(screen.getByText("Найти и удалить"));
+    fireEvent.click(screen.getByText("Да, удалить"));
+    await waitFor(() => expect(byContact).toHaveBeenCalledWith("email", "ivan@pochta.example", todayIso()));
+  });
+
+  it("почта из ответа сервера: незнакомое согласие читаем как «нет»", () => {
+    const one = (mail: unknown) => normalizeAuditLeadPage({ items: [{ id: "x", mail }], counts: {} }).items[0].mail;
+    expect(one(undefined)).toBeNull();
+    expect(one({ masked: "iv***@a.ru", report: "sent", news: "on" })).toEqual({ masked: "iv***@a.ru", report: "sent", news: "on" });
+    expect(one({ masked: 1, report: "x", news: "yes" })).toEqual({ masked: null, report: "unknown", news: "none" });
+    expect(normalizeLeadContact({ id: "x", kind: "phone", value: "+7" }).email).toBeNull();
   });
 
   it("отзыв по контакту: подтверждение, итог и просрочка срока", async () => {

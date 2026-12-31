@@ -1,0 +1,133 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Echo AI · Макет статей</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#19263e;font:14px/1.5 -apple-system,BlinkMacSystemFont,Arial,sans-serif}main,header div{width:min(1060px,94%);margin:auto}header{background:white;border-bottom:1px solid #dee5f2}header div,.bar,.row,.channels{display:flex;align-items:center;gap:10px}header div{height:65px;gap:26px}strong{font-size:21px;letter-spacing:-.7px}i{display:inline-block;background:#2451ed;color:white;border-radius:10px;padding:2px 9px;margin-right:8px}small,.hint{color:#607391;font-size:13px}header small,.bar small{margin-left:auto}h1{font-size:28px;letter-spacing:-1px;margin:20px 0 12px}nav{display:flex;gap:24px;border-bottom:1px solid #dfe6f2;margin-bottom:16px}button,input,textarea{font:inherit;color:inherit;background:white;border:1px solid #ced9ed;border-radius:9px;padding:9px 14px}button{cursor:pointer;font-weight:500}button:hover,input:focus,textarea:focus{border-color:#2451ed;outline:2px solid #dfe8ff}.selected,.primary{background:#2451ed;color:white;border-color:#2451ed}.bar{margin-bottom:14px}input{width:53%}article{background:white;border:1px solid #dce4f1;border-radius:14px;margin-bottom:10px;overflow:hidden}article.open{border-color:#97b4ff;box-shadow:0 4px 14px #253c8110}.row{padding:16px 19px;justify-content:space-between}.name{font-size:16px;font-weight:600;letter-spacing:-.25px}.channels{gap:7px}.channels button{white-space:nowrap;font-size:13px}.channels b{margin-right:6px;color:#2163de}.selected b{color:white}section{display:grid;grid-template-columns:1.16fr 1fr;border-top:1px solid #e1e8f4}section>div{padding:20px 22px}aside{background:#f6f9ff;padding:20px;border-left:1px solid #e1e8f4}p{margin:12px 0 0;line-height:1.6}textarea{width:100%;resize:vertical;min-height:84px;margin:10px 0 6px}aside button{margin:10px 5px 0 0}em{font-style:normal;color:#2451ed;background:#edf3ff;border-radius:6px;padding:4px 8px;font-size:12px;margin-left:10px}summary{cursor:pointer}details{margin-top:12px}
+@media(max-width:850px){.row{align-items:flex-start;flex-direction:column}section{display:block}aside{border:0;border-top:1px solid #e1e8f4}header span,.bar small{display:none}header div{height:52px}h1{margin:10px 0;font-size:24px}.row,aside,section>div{padding:14px}.channels{width:100%;flex-wrap:wrap;gap:5px}.channels button{padding:10px 7px;flex:auto}.channels b{display:none}nav{gap:13px;font-size:13px}input{width:100%}textarea{min-height:72px}body{font-size:14px}}
+</style>
+<header><div><strong><i>///</i>Echo AI</strong><span>Обзор</span><span>Аналитика</span><span style="color:#2451ed">Статьи</span><span>Подключения</span><small>Демо · Дзен подключен</small></div></header>
+<main><h1>Статьи</h1><nav><button class="current" id="pending">До публикации · 4</button><button id="published">Опубликованы</button></nav>
+<div class="bar"><input id="q" placeholder="Поиск по названию" aria-label="Поиск"><button style="margin-left:auto" onclick="settings()">Подписи и призывы</button></div><div id="list"></div></main>
+<script>
+const data=[
+['Как выбрать регион для первых продаж','В каком регионе начать продажи?','Сравните три показателя — число возможных покупателей, срок доставки и расходы на один заказ.','Если в двух регионах спрос одинаковый, начните с того, куда проще доставить пробную партию.'],
+['Кто принимает решение о покупке в компании','Кому отправить предложение?','Узнайте, кто будет пользоваться продуктом и кто утверждает бюджет.','Для первой встречи подготовьте по одному вопросу каждому.'],
+['Как проверить список компаний перед запуском','Сколько компаний в списке подходят вам?','Выберите десять строк и проверьте сайты вручную.','Если три компании уже закрылись, обновите базу до запуска.'],
+['Что обсудить на первой встрече с заказчиком','С чего начать встречу?','Уточните, как заказчик решает задачу сегодня.','Попросите разобрать последний случай и договоритесь о следующем шаге.']]
+const names=['Сайт + Дзен','Telegram','ВКонтакте'],icons=['◎','➤','VK'],draft={},saved={},preview={}
+let active='0-0',destination=0
+function draw(){list.innerHTML=data.map(([title,lead,a,b],i)=>{
+if(!title.toLowerCase().includes(q.value.toLowerCase().trim()))return ''
+let k=active,c=Number(k.split('-')[1]),open=k.startsWith(i+'-'),post=c?'пост':'статью',example=c?lead+' '+b:title+'. '+b+' '+a
+return `<article class="${open?'open':''}"><div class="row"><div><div class="name">${title}</div><small>Готова, ждет выпуска</small></div><div class="channels">${names.map((n,j)=>`<button aria-expanded="${k===i+'-'+j}" class="${k===i+'-'+j?'selected':''}" onclick="active=active==='${i}-${j}'?'':'${i}-${j}';draw()"><b>${icons[j]}</b>${n}</button>`).join('')}</div></div>
+${open?`<section><div><b>${['Статья','Пост в Telegram','Пост ВКонтакте'][c]}</b><em>${preview[k]?'Новый вариант':c?'После выхода статьи':'Ждет выпуска'}</em>
+${preview[k]||saved[k]?`<p>${preview[k]||saved[k]}</p>`:`<p>${[title,lead,'Обсудим вопрос «'+lead+'»'][c]}</p><p>${a}</p><p>${b}</p>`}
+${preview[k]?`<details><summary>Сравнить с текущим текстом</summary><p>${saved[k]||a+' '+b}</p></details>`:''}</div>
+<aside>${preview[k]?`<b>Заменить ${post}?</b><p>Это пример результата. В макете ИИ не подключен.</p><button class="primary" id="accept">Применить вариант</button><button id="cancel">Оставить текущий</button>`:`<b>Что изменить?</b><textarea aria-label="Контекст" placeholder="Например, сократи текст и добавь пример из нашей практики"></textarea><div class="hint">${c?'Изменится только пост в '+names[c]+'.':'Один текст для сайта и Дзена. Посты останутся прежними.'}</div><button class="primary" id="regen">Перегенерировать ${post}</button> <small>${saved[k]?'Применено в макете':'Демо'}</small>`}</aside></section>`:''}</article>`}).join('')||'Ничего не найдено'
+let t=document.querySelector('textarea'),k=active
+if(t){t.value=draft[k]||'';t.oninput=()=>draft[k]=t.value;regen.onclick=()=>{let [title,lead,a,b]=data[+k.split('-')[0]];preview[k]=k.endsWith('-0')?title+'. '+b+' '+a:lead+' '+b;draw()}}
+else if(document.querySelector('#accept')){accept.onclick=()=>{saved[k]=preview[k];delete preview[k];delete draft[k];draw()};cancel.onclick=()=>{delete preview[k];draw()}}
+}
+q.oninput=draw;
+</script>
+<style>
+dialog{border:none;border-radius:18px;padding:24px;width:min(540px,95vw);max-height:94vh;color:inherit;box-shadow:0 20px 70px #19263e33}dialog::backdrop{background:#10224255}dialog h2{margin:0;font-size:22px}dialog label{display:block;font-weight:600;margin:14px 0 5px}dialog input,select{width:100%;border:1px solid #ced9ed;border-radius:9px;padding:10px;font:inherit;background:white;color:inherit}dialog textarea{margin:0;min-height:70px}#sequence{display:flex;gap:5px;margin:9px 0}#sequence span{flex:1;text-align:center;padding:6px 0;background:#e7edf7;border-radius:7px}#sequence .on{background:#2451ed;color:white}.schedule,.foot{background:#f3f7ff;border-radius:12px;padding:13px;margin:14px 0;overflow-wrap:anywhere}.foot button{padding:4px 8px;margin:7px 5px 0 0}.bar button{white-space:nowrap}dialog .bar{margin-bottom:6px}#closeBtn{border:none;font-size:22px;padding:0 6px;margin-left:auto}#feedback{color:#176847} @media(max-width:600px){dialog{padding:16px}.bar input{min-width:0}.bar button{padding:9px}.bar{gap:5px}dialog h2{font-size:19px}}
+</style>
+<dialog id="panel"><form id="form">
+<div class="bar"><h2>Подписи и призывы</h2><button type="button" id="closeBtn" aria-label="Закрыть">×</button></div>
+<div class="hint">В конце публикации · Демо, сохранение в этом браузере</div>
+<label for="network">Площадка</label><select id="network"><option value="0">Сайт</option><option value="3">Дзен</option><option value="1">Telegram</option><option value="2">ВКонтакте</option></select>
+<label for="library">Сохраненные шаблоны</label><div class="bar"><select id="library"></select><button type="button" id="add">+ Создать</button></div>
+<input id="caption" aria-label="Название шаблона" placeholder="Название шаблона" required maxlength="45" hidden>
+<label for="copyText">Текст подписи</label><textarea id="copyText" required maxlength="200"></textarea>
+<div class="hint">До 200 символов, одна ссылка. Без цен, скидок и телефонов.</div>
+<label for="frequency">Добавлять автоматически</label><select id="frequency"><option value="0">Нет, только вручную</option><option value="1">В каждый пост</option><option value="3">В каждый третий пост</option><option value="5">В каждый пятый пост</option></select>
+<div class="schedule"><b id="summaryText"></b><div id="sequence"></div><small>Пример для 10 публикаций. Синим отмечены посты с подписью.</small></div>
+<div class="bar"><button class="primary">Сохранить</button><button type="button" id="once">Только здесь</button></div>
+<small>Одно автоматическое правило на площадку. Ручная подпись важнее.</small>
+</form></dialog>
+<script>
+const defaults=()=>({items:[['Связаться с поддержкой','Остались вопросы? Напишите в поддержку → example.org/help'],['Акция месяца','Посмотрите условия акции → example.org/promo'],['Записаться на встречу','Выберите время встречи → example.org/meet']],idx:0,n:3})
+let rules={0:{items:[['Консультация','Обсудите задачу с экспертом → example.org/meet']],idx:0,n:1},3:{items:[['Подписка на Дзен','Подпишитесь на наш канал в Дзене, чтобы читать новые разборы.']],idx:0,n:3},1:defaults(),2:{...defaults(),n:0},manual:{}},key='echo-signature-demo-v2'
+try{rules=JSON.parse(localStorage.getItem(key))||rules}catch{}
+const $=id=>document.getElementById(id)
+function persist(){try{localStorage.setItem(key,JSON.stringify(rules))}catch{alert('Хранилище недоступно. Изменения действуют до перезагрузки.')}}
+function target(){return active.endsWith('-0')?destination:Number(active.split('-')[1]||0)}
+function slot(){return active.split('-')[0]+'-'+target()}
+function timeline(){let n=+$('frequency').value;$('summaryText').textContent=n?'Подпись в '+Math.floor(10/n)+' из 10 публикаций':'Автоподпись выключена';$('sequence').innerHTML=Array.from({length:10},(_,i)=>'<span class="'+(n&&(i+1)%n===0?'on':'')+'">'+(i+1)+'</span>').join('')}
+function choose(){let item=rules[network.value].items[library.value];caption.hidden=!!item;caption.required=!item;caption.value=item?.[0]||'';copyText.value=item?.[1]||'';once.hidden=!active||+network.value!==target()}
+function populate(){let article=['0','3'].includes(network.value);[...frequency.options].forEach((opt,i)=>opt.textContent=(article?['Нет, только вручную','В каждую статью','В каждую третью статью','В каждую пятую статью']:['Нет, только вручную','В каждый пост','В каждый третий пост','В каждый пятый пост'])[i]);let r=rules[network.value];library.replaceChildren(...r.items.map(([s],i)=>new Option(s,i)));library.value=r.idx;frequency.value=r.n;choose();timeline()}
+function settings(){network.value=target();populate();panel.showModal()}
+network.onchange=populate;library.onchange=choose;frequency.onchange=timeline;closeBtn.onclick=()=>panel.close()
+add.onclick=()=>{if(!library.querySelector('[value="-1"]'))library.add(new Option('Новый шаблон',-1));library.value=-1;choose();caption.focus()}
+function finish(){persist();panel.close();draw()}
+form.onsubmit=e=>{e.preventDefault();if(!caption.value.trim()||!copyText.value.trim())return;let r=rules[network.value];r.idx=+library.value<0?r.items.length:+library.value;r.items[r.idx]=[caption.value.trim(),copyText.value.trim()];r.n=+frequency.value;finish()}
+once.onclick=()=>{if(copyText.value.trim()){rules.manual[slot()]=copyText.value.trim();finish()}}
+const baseDraw=draw
+draw=function(){baseDraw();let box=document.querySelector('section>div'),[i,j]=active.split('-'),r=rules[target()];if(!box||!r)return;if(j==='0'){let tabs=document.createElement('div');tabs.className='bar';[0,3].forEach(d=>{let b=document.createElement('button');b.textContent=d?'Дзен':'Сайт';b.className=d===destination?'selected':'';b.onclick=()=>{destination=d;draw()};tabs.append(b)});box.prepend(tabs)}let pos=+i+3,override=slot() in rules.manual,txt=override?rules.manual[slot()]:r.n&&pos%r.n===0?r.items[r.idx][1]:'',div=document.createElement('div');div.className='foot';div.innerHTML='<small></small><div></div><button onclick="settings()">Настроить подпись</button>';div.firstChild.textContent=network.querySelector('option[value="'+target()+'"]').textContent+' · №'+pos+' · '+(override?'Вручную':r.n?(r.n===1?'В каждой публикации':'Каждая '+r.n+'-я публикация'):'Автоподпись выключена');div.children[1].textContent=txt||'Без подписи';if(txt||override){let btn=document.createElement('button');btn.textContent=override?'Вернуть правило':'Пропустить здесь';btn.onclick=()=>{if(override)delete rules.manual[slot()];else rules.manual[slot()]='';persist();draw()};div.append(btn)}box.append(div)}
+q.oninput=draw;draw()
+</script>
+<style>
+nav button{background:transparent;border:none;border-radius:0;padding:0 2px 10px;color:#607391}
+nav .current{color:#2451ed;border-bottom:2px solid}
+.picture{width:100%;margin-top:12px;color:#234abd}
+#result{white-space:pre-wrap;overflow-wrap:anywhere}
+#art .bar{flex-wrap:wrap}
+#art select{flex:1;min-width:140px}
+</style>
+<dialog id="art"><form id="artForm">
+<div class="bar"><h2>Картинка публикации</h2><button type="button" style="margin-left:auto" onclick="art.close()" aria-label="Закрыть">×</button></div>
+<small id="where"></small>
+<label for="styleList">Шаблон промпта</label>
+<div class="bar"><select id="styleList"></select><button type="button" id="newStyle">+ Создать</button></div>
+<input hidden id="styleName" maxlength="50" placeholder="Название шаблона" aria-label="Название шаблона">
+<label for="styleInput">Стиль и композиция</label>
+<textarea id="styleInput" required maxlength="800"></textarea>
+<button type="button" id="saveStyle">Сохранить шаблон</button>
+<label style="font-weight:400"><input type="checkbox" style="width:auto" id="typical"> По умолчанию для этой площадки</label>
+<label for="scene">Сюжет только для этой публикации</label>
+<textarea id="scene" placeholder="Например, покажи на карте два маршрута доставки" maxlength="800"></textarea>
+<div class="schedule"><b>Итоговый промпт</b><div id="result"></div></div>
+<div class="bar"><button class="primary">Сохранить промпт</button><button type="button" onclick="art.close()">Отмена</button></div>
+<small id="msg" role="status">Макет сохраняет настройки в браузере. Генерация не запускается.</small>
+</form></dialog>
+<script>
+let pics={styles:[['Редакционная иллюстрация','Плоская иллюстрация в синих тонах. Один главный объект, светлый фон, без надписей.'],['Фотография','Естественный свет, крупный план, без логотипов и текста.']],prefs:{},custom:{}}
+const picKey='echo-art-demo-v1'
+try{pics=JSON.parse(localStorage.getItem(picKey))||pics}catch{}
+function keepPics(){try{localStorage.setItem(picKey,JSON.stringify(pics));return true}catch{msg.textContent='Не удалось сохранить в браузере.';return false}}
+function combine(){result.textContent=[data[+active.split('-')[0]][0],styleInput.value.trim(),scene.value.trim()].filter(Boolean).join('\n')}
+function fillStyle(){let s=pics.styles[styleList.value];styleName.hidden=!!s;styleName.value=s?.[0]||'';styleInput.value=s?.[1]||'';typical.checked=pics.prefs[target()]===+styleList.value;combine()}
+function picture(){
+let p=pics.custom[slot()]
+where.textContent=network.querySelector('option[value="'+target()+'"]').textContent+' · '+data[+active.split('-')[0]][0]
+styleList.replaceChildren(...pics.styles.map(([s],i)=>new Option(s,i)))
+styleList.value=p?.index??pics.prefs[target()]??0
+scene.value=p?.scene||'';fillStyle()
+if(p){styleInput.value=p.style;combine()}
+msg.textContent='Демо без генерации. Изменение шаблона не меняет сохраненные промпты.'
+art.showModal()
+}
+styleInput.oninput=scene.oninput=combine;styleList.onchange=fillStyle
+newStyle.onclick=()=>{if(!styleList.querySelector('[value="-1"]'))styleList.add(new Option('Новый шаблон',-1));styleList.value=-1;fillStyle();styleName.focus()}
+saveStyle.onclick=()=>{
+if(!styleName.value.trim()||!styleInput.value.trim()){msg.textContent='Укажите название и стиль.';return}
+let i=+styleList.value<0?pics.styles.length:+styleList.value
+pics.styles[i]=[styleName.value.trim(),styleInput.value.trim()]
+styleList.replaceChildren(...pics.styles.map(([s],j)=>new Option(s,j)));styleList.value=i;styleName.hidden=true
+if(keepPics()){msg.textContent='Шаблон сохранен.';saveStyle.textContent='Шаблон сохранен'}
+}
+artForm.onsubmit=e=>{e.preventDefault();if(+styleList.value<0||!styleInput.value.trim()){msg.textContent='Сначала сохраните новый шаблон и заполните стиль.';return}
+let index=+styleList.value
+if(typical.checked)pics.prefs[target()]=index
+else if(pics.prefs[target()]===index)delete pics.prefs[target()]
+pics.custom[slot()]={index,scene:scene.value,style:styleInput.value}
+if(keepPics()){art.close();draw()}}
+const drawContent=draw
+draw=function(){
+if(published.classList.contains('current')){list.textContent='В демопроекте пока нет опубликованных статей.';return}
+drawContent()
+let box=document.querySelector('section>div')
+if(box){let b=document.createElement('button');b.className='picture';b.textContent=pics.custom[slot()]?'Изменить промпт картинки':'Картинка и шаблон промпта';b.onclick=()=>{saveStyle.textContent='Сохранить шаблон';picture()};box.append(b)}
+}
+for(let tab of [pending,published])tab.onclick=()=>{for(let node of [pending,published])node.classList.toggle('current',node===tab);draw()}
+q.oninput=draw;draw()
+</script></html>

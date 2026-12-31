@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { createHttpApi } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { demoEdit, demoPageEdit, demoReadPage } from "../api/mockPageEdit";
+import { demoEdit, demoPageEdit, demoPageLift, demoReadPage } from "../api/mockPageEdit";
 import { demoPageMerge } from "../api/mockPageMerge";
 import { demoOldPosts } from "../api/mockOldPosts";
 import { demoWebmasterDetails } from "../api/mockWebmasterDetails";
@@ -14,6 +14,7 @@ const proposed = demoEdit({ id: "p1", status: "proposed", pr_url: null, can_appr
 
 function show(first: PageEditState) {
   const pages = {
+    getPageLift: vi.fn(async () => demoPageLift({ pages: [], items: [] })),
     getPageEdit: vi.fn(async () => first),
     readPageForEdit: vi.fn(async (url: string) => demoReadPage(url)),
     approvePageEdit: vi.fn(async () => demoPageEdit()),

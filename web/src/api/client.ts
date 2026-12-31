@@ -176,6 +176,8 @@ import {
   type AuditLeadPage,
   type AuditPage,
   type LeadContact,
+  type LeadContactKind,
+  type LeadMail,
   type LeadErase,
   type LeadEraseInput,
   type LeadStatus,
@@ -358,6 +360,8 @@ import {
   type PageEditPage,
   type PageEditState,
   type PageImprove,
+  type PageLift,
+  type LiftedPage,
   type ImproveNumbers,
   type ImproveStatus,
   type PageEditStatus,
@@ -1081,6 +1085,19 @@ export function normalizeAuditLead(raw: unknown): AuditLead {
     claimed: r.claimed === true,
     page: strOrNull(r.page),
     test: r.test === true,
+    mail: normalizeLeadMail(r.mail),
+  };
+}
+const MAIL_REPORT = ["sent", "failed", "limited"];
+const MAIL_NEWS = ["waiting", "on", "off"];
+/** Незнакомое состояние согласия читаем как «согласия нет»: лишнее письмо хуже пропущенного. */
+function normalizeLeadMail(raw: unknown): LeadMail | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  return {
+    masked: strOrNull(r.masked),
+    report: MAIL_REPORT.includes(r.report as string) ? (r.report as LeadMail["report"]) : "unknown",
+    news: MAIL_NEWS.includes(r.news as string) ? (r.news as LeadMail["news"]) : "none",
   };
 }
 function completeCounts(raw: unknown, keys: string[]) {
@@ -1109,7 +1126,7 @@ export function normalizeAuditLeadPage(raw: unknown): AuditLeadPage {
 export function normalizeLeadContact(raw: unknown): LeadContact {
   const r = asObj(raw);
   if (typeof r.value !== "string") throw new ApiRequestError("bad_response", 502);
-  return { id: reqId(r.id), kind: str(r.kind), value: r.value };
+  return { id: reqId(r.id), kind: str(r.kind), value: r.value, email: strOrNull(r.email) };
 }
 export function normalizeLeadErase(raw: unknown): LeadErase {
   const r = asObj(raw);
@@ -2844,6 +2861,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
   const google = parts.summary_google;
   const leads = tr.leads;
   const metrikaArticles = monthArticles(parts, "articles"), googleArticles = monthArticles(parts, "articles_google");
+  const aiEnabled = partBody(parts, "ai_answers").enabled;
   return {
     month: r.month,
     built_at: str(r.built_at),
@@ -2879,6 +2897,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
       top: monthTop(partBody(parts, googleArticles?.status === "ok" ? "articles_google" : "articles").top),
     },
     ai_answers: isRec(parts.ai_answers) && isRec(parts.ai_answers.body) ? monthAi(partBody(parts, "ai_answers").systems) : null,
+    ai_enabled: typeof aiEnabled === "boolean" ? aiEnabled : null,
     notes: [...recs(notes.notes), ...recs(partBody(parts, "notes_google").notes)].map((n) => str(n.text)).filter(Boolean),
     updates: recs(isRec(notes.updates) ? notes.updates.events : null).filter((e) => typeof e.id === "string").map((e) => ({
       id: str(e.id), platform: str(e.platform), title: str(e.title), event_date: str(e.event_date), end_date: strOrNull(e.end_date),
@@ -3071,6 +3090,21 @@ export function normalizePageImprove(raw: unknown): PageImprove {
       id: str(i.id), wordpress: i.wordpress === true, url: str(i.url), status: i.status as ImproveStatus, before_title: str(i.before_title), after_title: str(i.after_title),
       before_description: strOrNull(i.before_description), after_description: strOrNull(i.after_description), applied_at: strOrNull(i.applied_at), due_at: strOrNull(i.due_at),
       result: (["better", "worse", "same", "unknown"] as const).find((x) => x === i.result) ?? null, reason: strOrNull(i.reason), returned: i.returned === true,
+      before: improveNumbers(i.before), after: improveNumbers(i.after),
+    })),
+  };
+}
+
+/** Страницы почти на первой странице поиска. Сотруднику сервер отдает только адреса: остальное пусто. */
+export function normalizePageLift(raw: unknown): PageLift {
+  const r = asObj(raw);
+  if (!Array.isArray(r.pages)) throw new ApiRequestError("bad_response", 502);
+  return {
+    total: nonNegOrNull(r.total) ?? 0, raised: nonNegOrNull(r.raised) ?? 0, waiting: nonNegOrNull(r.waiting) ?? 0,
+    pages: recs(r.pages).filter((p) => httpUrl(p.url)).map((p) => ({ url: str(p.url), title: strOrNull(p.title) })),
+    items: recs(r.items).filter((i) => httpUrl(i.url) && (i.engine === "google" || i.engine === "yandex")).map((i) => ({
+      url: str(i.url), engine: i.engine as LiftedPage["engine"], placed_at: str(i.placed_at), due_at: strOrNull(i.due_at),
+      result: (["better", "worse", "same", "unknown"] as const).find((x) => x === i.result) ?? null, reason: strOrNull(i.reason),
       before: improveNumbers(i.before), after: improveNumbers(i.after),
     })),
   };
@@ -4487,7 +4521,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     actPageMerge: async (kind, ids) => normalizePageMerge(await must<unknown>("POST", `${base}/${kind}`, { ids })),
     nudgePageMerge: async (kind) => normalizePageMerge(await must<unknown>("POST", `${base}/${kind}`)),
   });
-  const pageEditApi = (base: string): PageEditApi => ({
+  const pageEditApi = (base: string, lift: string): PageEditApi => ({
+    getPageLift: async () => normalizePageLift(await must<unknown>("GET", lift)),
     getPageEdit: async () => normalizePageEdit(await must<unknown>("GET", base)),
     setPageEditPermission: async (enabled, seen) => normalizePageEdit(await must<unknown>("PUT", `${base}/permission`, { enabled, ...seen })),
     readPageForEdit: async (url) => normalizePageEditPage(await must<unknown>("POST", `${base}/read`, { url })),
@@ -4723,12 +4758,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     decidePage: async (input) => normalizePageWatch(await must<unknown>("POST", "/api/site/page-watch/tasks", input)),
     setPageTrial: async (on) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/trial", { on })),
     getPageImprove: async () => normalizePageImprove(await must<unknown>("GET", "/api/site/page-improve")),
-    ...pageEditApi("/api/site/page-edit"),
+    ...pageEditApi("/api/site/page-edit", "/api/site/page-lift"),
     ...pageMergeApi("/api/site/page-merge"),
     clientPageMerge: (clientId) => pageMergeApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-merge`),
     getClientWebmasterDetails: async (clientId) =>
       normalizeWebmasterDetails(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-details`)),
-    clientPageEdit: (clientId) => pageEditApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-edit`),
+    clientPageEdit: (clientId) => pageEditApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-edit`, `/api/admin/clients/${encodeURIComponent(clientId)}/page-edit/near`),
     getSearchSplit: async () => normalizeSearchSplit(await must<unknown>("GET", "/api/site/health/search-split")),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),
@@ -5129,8 +5164,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status, expected_lead_at: expectedLeadAt })),
     eraseAuditLead: async (id: string, input: LeadEraseInput, expectedLeadAt: string) =>
       normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, { ...input, expected_lead_at: expectedLeadAt })),
-    eraseAuditLeadsByContact: async (kind: "telegram" | "phone", value: string, receivedOn?: string) =>
+    eraseAuditLeadsByContact: async (kind: LeadContactKind, value: string, receivedOn?: string) =>
       normalizeLeadErase(await must<unknown>("POST", "/api/admin/audit-leads/erase-by-contact", { kind, value, ...(receivedOn ? { received_on: receivedOn } : {}) })),
+    stopAuditLeadMail: async (email: string) => {
+      const r = asObj(await must<unknown>("POST", "/api/admin/audit-leads/stop-mail", { email }));
+      return { stopped: countOr0(r.stopped), unreadable: countOr0(r.unreadable) };
+    },
     getAuditConsent: async () => normalizeAuditConsent(await must<unknown>("GET", "/api/admin/audit-consent")),
     setAuditConsent: async (version: string, confirmed: string[]) => normalizeAuditConsent(await must<unknown>("PUT", "/api/admin/audit-consent", { version, confirmed })),
     disableAuditConsent: async () => normalizeAuditConsent(await must<unknown>("POST", "/api/admin/audit-consent/off")),

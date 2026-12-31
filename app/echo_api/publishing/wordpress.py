@@ -506,8 +506,11 @@ class WordPressAdapter:
             cover = next((i for i in article.images if i.role == media.COVER), None)
             featured = files[cover.name][0] if cover is not None else None
         call = article.call if article.call and (not article.feed or self._hides_call()) else ""
-        html += page_call.for_wordpress(call, article.feed_call)
-        body = {"title": article.title, "slug": article.slug, "status": "publish", "content": marker + "\n" + html}
+        if article.offer:  # без перевода строки: между комментариями WordPress поставил бы <br>, пустую строку над текстом
+            html = marker + page_call.off_feed(html + page_call.as_html(call))
+        else:
+            html = marker + "\n" + html + page_call.for_wordpress(call, article.feed_call)
+        body = {"title": article.title, "slug": article.slug, "status": "publish", "content": html}
         if featured is not None:
             body["featured_media"] = featured
         if article.section_id is not None:

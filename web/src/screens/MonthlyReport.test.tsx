@@ -270,7 +270,19 @@ describe("что сделали статьи и что ответили нейр
   it("статей и замеров не было: причина словами", async () => {
     page(demo("2026-12"));
     expect((await screen.findByRole("region", { name: "Что сделали наши статьи" })).textContent).toContain("не нашлось наших статей");
-    expect(screen.getByRole("region", { name: "Что отвечают нейросети" }).textContent).toContain("не замеряли ответы нейросетей");
+    const ai = screen.getByRole("region", { name: "Что отвечают нейросети" });
+    expect(ai.textContent).toContain("замер ответов нейросетей не был включен");
+    expect(ai.textContent).not.toContain("не замеряли");
+  });
+  it.each([true, null])("замер включен (%s), но в этом месяце его не было: сказано именно это", async (ai_enabled) => {
+    page({ ...demo("2026-12"), ai_enabled });
+    const ai = await screen.findByRole("region", { name: "Что отвечают нейросети" });
+    expect(ai.textContent).toContain("В этом месяце мы не замеряли ответы нейросетей");
+    expect(ai.textContent).not.toContain("не был включен");
+  });
+  it("включен ли замер, берем из отчета; прежний отчет об этом молчит", () => {
+    const enabled = (body: object) => normalizeMonthlyReport({ month: "2027-01", built_at: "2027-02-03T00:00:00Z", parts: { ai_answers: { status: "no_data", body } } }).ai_enabled;
+    expect([enabled({ systems: [], enabled: false }), enabled({ systems: [], enabled: true }), enabled({ systems: [] })]).toEqual([false, true, null]);
   });
   it("нет данных это причина, а не ноль", () => {
     expect(view(none("days_missing"))).toEqual({ tiles: [], from: null, notes: ["Яндекс Метрика: За часть дней месяца чисел нет, поэтому итог не показан: неполная сумма была бы занижена. Это не ноль."] });

@@ -8,10 +8,10 @@
 """
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.orm import Session
 
-from echo_api import audit_pdf, audit_service
+from echo_api import audit_pdf, audit_publications, audit_service
 from echo_api.audit_service import AuditError, Prober
 from echo_api.config import get_settings
 from echo_api.database import get_db
@@ -34,9 +34,17 @@ class Consent(BaseModel):
     version: str = Field(max_length=32)
 
 
+class Mail(BaseModel):
+    """Почта по желанию: на нее уйдет отчет. news: отдельная галочка на советы и предложения, news_version ее текст."""
+    address: str = Field(max_length=254)
+    news: StrictBool = False
+    news_version: str | None = Field(None, max_length=32)
+
+
 class LeadBody(BaseModel):
     contact: Contact
     consent: Consent | None = None
+    mail: Mail | None = None
 
 
 def client_ip(request: Request) -> str | None:
@@ -98,8 +106,11 @@ def lead(key: str, body: LeadBody, request: Request, db: Session = Depends(get_d
         return reply({"error": "forbidden_origin"}, 403)
     try:
         row = load(db, request, key)
+        mail = body.mail
         audit_service.submit_lead(db, row, client_ip(request), body.contact.kind, body.contact.value,
-                                  body.consent.version if body.consent else None, get_settings())
+                                  body.consent.version if body.consent else None, get_settings(),
+                                  address=mail.address if mail else None, news=mail.news if mail else False,
+                                  news_version=mail.news_version if mail else None)
     except AuditError as exc:
         return error(exc)
     return reply(audit_service.view(row, db, get_settings()), 200)
@@ -137,7 +148,8 @@ def pdf(key: str, request: Request, db: Session = Depends(get_db), scope: audit_
     data = audit_service.audit_checks.full(row.result) if unlocked else audit_service.audit_checks.preview(row.result)
     ac = audit_service.audit_checks
     content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at), row.site_status, data,
-                               unlocked, summary=ac.summary(row.result, unlocked), pages=ac.pages(row.result, unlocked))
+                               unlocked, summary=ac.summary(row.result, unlocked), pages=ac.pages(row.result, unlocked),
+                               activity=audit_publications.seen(row.result, row.site_status))
     name = "echo-ai-audit-%s.pdf" % row.host
     return Response(content, media_type="application/pdf",
                     headers={**HEADERS, "Content-Disposition": 'attachment; filename="%s"' % name})

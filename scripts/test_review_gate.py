@@ -1414,7 +1414,7 @@ class ApiTest(unittest.TestCase):
         for code in (403, 429):
             got, slept, _, left = self.ask(self.spent(20 * 60, code), "ok")
             self.assertIsInstance(got, g.RateLimited)
-            self.assertEqual(str(got), "кончился часовой запас запросов GitHub (15000), ждать до 03:50 МСК, пересчет пройдет сам")
+            self.assertEqual(str(got), "кончился часовой запас запросов GitHub (15000), ждать до 03:50 МСК, пересчет после ближайшего CI")
             self.assertEqual((slept, left), ([], 1))
 
     def test_short_wait_is_waited_once_for_the_whole_run(self):
@@ -1948,7 +1948,7 @@ class RunTest(unittest.TestCase):
 class SweepTest(unittest.TestCase):
     """После сорванного расчета (кончился лимит запросов) ворота сами досчитывают пропущенные PR."""
     NOW = 1798590600
-    LIMIT = g.RateLimited("кончился часовой запас запросов GitHub (15000), ждать до 03:50 МСК, пересчет пройдет сам")
+    LIMIT = g.RateLimited("кончился часовой запас запросов GitHub (15000), ждать до 03:50 МСК, пересчет после ближайшего CI")
 
     def at(self, minutes):
         return g.time.strftime("%Y-%m-%dT%H:%M:%SZ", g.time.gmtime(self.NOW - minutes * 60))
@@ -1970,8 +1970,8 @@ class SweepTest(unittest.TestCase):
 
     def test_only_prs_without_a_fresh_result(self):
         api = self.api(20, p1=(300, "ждет приемки"), p2=(20, "приемка набрана"), p3=(19, "приемка набрана"), p4=None,
-                       p5=(5, g.FAILED + ": KeyError"), p6=(11, g.BEGIN), p7=(9, g.BEGIN), p8=(9, None))
-        self.assertEqual(g.missed(api, "main", self.NOW), [1, 2, 4, 5, 6])
+                       p5=(5, g.FAILED + ": KeyError"), p6=(11, g.BEGIN), p7=(9, g.BEGIN), p8=(9, None), p9=(1, g.RACE))
+        self.assertEqual(g.missed(api, "main", self.NOW), [1, 2, 4, 5, 6, 9])
 
     def main(self, event_name, missed, one):
         calls, out = [], io.StringIO()
@@ -2099,7 +2099,9 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(step["with"]["persist-credentials"], False)
         exprs = [e for e in re.findall(r"\$\{\{(.*?)\}\}", self.text, re.S) if "secrets" in e.lower()]
         self.assertEqual([e.strip() for e in exprs], ["secrets.GITHUB_TOKEN"])  # других секретов в выражениях нет
-        self.assertNotIn("github.event.comment", self.text)  # текст комментария никуда не подставляется
+        # текст комментария никуда не подставляется: его видит только условие «это новая заявка», ответ которого да или нет
+        self.assertEqual(self.text.count(self.CLAIM), 2)
+        self.assertNotIn("github.event.comment", self.text.replace(self.CLAIM, ""))
         self.assertNotIn("head_ref", self.text)
         self.assertNotIn("head_branch", self.text)
         self.assertNotIn("pull_request_target", self.doc.get("on", self.doc.get(True)))
@@ -2127,6 +2129,25 @@ class WorkflowTest(unittest.TestCase):
         # проверка «Приемка» создается скриптом; задание с таким же именем подменило бы ее
         self.assertNotEqual(self.doc["jobs"]["gate"]["name"], g.CHECK_NAME)
         self.assertNotEqual(self.doc["name"], g.CHECK_NAME)
+
+    CLAIM = ("github.event_name == 'issue_comment' && github.event.action == 'created'"
+             " && startsWith(github.event.comment.body, 'Беру приемку')")
+
+    def test_new_claim_starts_no_calculation_and_displaces_none(self):
+        """Заявка запускала расчет наравне с вердиктом: почти половина расчетов тратила общий запас запросов впустую."""
+        self.assertTrue(self.doc["jobs"]["gate"]["if"].endswith("&& !(%s) }}" % self.CLAIM))
+        # своя группа: ждущий расчет вердикта заявка не вытесняет, даже когда ее задание пропущено
+        self.assertTrue(self.doc["concurrency"]["group"].startswith("review-gate-${{ %s && github.run_id || github.event.issue.number" % self.CLAIM))
+
+    def test_claim_never_changes_the_result(self):
+        queue = (ROOT / "scripts" / "review_queue.py").read_text(encoding="utf-8")
+        self.assertIn('"Беру приемку | head %s', queue)  # заявку пишет очередь, условие узнает ее по этому началу
+        claim = {**verdict_comment(9, "сломай"), "body": "Беру приемку | head %s | роль: «сломай»\nsession=%s\nAPPROVED" % (HEAD, S1)}
+        self.assertIsNone(g.parse_verdict(claim))
+        for said in ([], [verdict_comment(1, "документы")], [verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)],
+                     [verdict_comment(1, "сломай", "CHANGES REQUESTED")]):
+            a, b = gate(said).evaluate(), gate([*said, claim]).evaluate()
+            self.assertEqual((a.state, a.title, a.lines), (b.state, b.title, b.lines))
 
     def test_job_filters(self):
         cond = self.doc["jobs"]["gate"]["if"]

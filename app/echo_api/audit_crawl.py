@@ -635,7 +635,7 @@ def crawl(probe_result, fetch=None, clock=time.monotonic, sleep=time.sleep, prog
     detail=True: см. docstring модуля (ссылки страниц, переадресации, карта сайта, варианты адреса).
     exclude_paths: исключаемые пути (clean_exclude): такие адреса не запрашиваются, не входят в число страниц, а в
     результате excluded показывает, сколько адресов пропущено (без полного обхода сирот считать нельзя).
-    dates=True (отчет продаж): order получает probe_result с ключом lastmod (адрес -> день правки по карте сайта), в
+    dates=True (отчет посетителя и отчет продаж): order получает probe_result с ключом lastmod (адрес -> день правки по карте сайта), в
     результате unread: [(непрочитанный адрес, день правки, None: в карте без даты, False: в карте его нет)], sitemap_complete и
     sitemap_lost.
     missing=True (вместе с detail): одним запросом проверить, чем сайт отвечает на адрес, которого нет (result["missing"]).

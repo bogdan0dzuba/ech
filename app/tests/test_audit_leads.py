@@ -149,7 +149,8 @@ def test_lead_status_check_rejects_unknown_status(db):
 
 def test_access_matrix(web, db, gw, monkeypatch):
     for method, path in (("get", "/api/admin/audit-leads"), ("get", "/api/admin/audit-consent"),
-                         ("post", "/api/admin/audit-leads/erase-by-contact"), ("put", "/api/admin/audit-consent"),
+                         ("post", "/api/admin/audit-leads/erase-by-contact"),
+                         ("post", "/api/admin/audit-leads/stop-mail"), ("put", "/api/admin/audit-consent"),
                          ("post", "/api/admin/audit-consent/off")):
         assert getattr(web, method)(path, headers=H).status_code == 401
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
@@ -241,7 +242,7 @@ def test_reveal_returns_contact_and_logs_without_value(boss, db, caplog):
     with caplog.at_level(logging.DEBUG):
         r = boss.post(f"/api/admin/audit-leads/{rid}/contact", json=action_body(db, rid), headers=H)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
-    assert r.json() == {"id": str(rid), "kind": "phone", "value": "+79991112233"}
+    assert r.json() == {"id": str(rid), "kind": "phone", "value": "+79991112233", "email": None}
     entry = log_rows(db)[-1]
     assert (entry.action, entry.object_id, entry.detail) == ("audit_lead.reveal", str(rid), {"kind": "phone"})
     assert "79991112233" not in caplog.text and "79991112233" not in str([e.detail for e in log_rows(db)])
@@ -455,7 +456,7 @@ def test_erase_by_contact_reports_unreadable_and_bad_contact(boss, db, monkeypat
     monkeypatch.setenv("TOKEN_ENC_KEY", "B" * 43)
     r = boss.post("/api/admin/audit-leads/erase-by-contact", json={"kind": "telegram", "value": "@ivan_seo"}, headers=H)
     assert r.json() == {"erased": 0, "unreadable": 1, "scanned": 1, "incomplete": False, "working_days": 0, "overdue": False}
-    assert boss.post("/api/admin/audit-leads/erase-by-contact", json={"kind": "email", "value": "a@b.ru"},
+    assert boss.post("/api/admin/audit-leads/erase-by-contact", json={"kind": "email", "value": "a@b"},
                      headers=H).json() == {"error": "bad_contact"}
     monkeypatch.delenv("TOKEN_ENC_KEY")
     assert boss.post("/api/admin/audit-leads/erase-by-contact", json={"kind": "telegram", "value": "@ivan_seo"},

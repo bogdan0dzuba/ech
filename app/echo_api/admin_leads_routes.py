@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import access, audit_checks, audit_leads, audit_pdf, audit_service
+from echo_api import access, audit_checks, audit_leads, audit_pdf, audit_publications, audit_service, lead_mail
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super, require_super_fresh
 from echo_api.audit_leads import LeadError
 from echo_api.config import Settings, get_settings
@@ -42,8 +42,12 @@ class EraseIn(LeadActionIn):
 
 class EraseByContactIn(BaseModel):
     kind: StrictStr = Field(max_length=16)
-    value: StrictStr = Field(max_length=64)
+    value: StrictStr = Field(max_length=254)
     received_on: date | None = None
+
+
+class StopMailIn(BaseModel):
+    email: StrictStr = Field(max_length=254)
 
 
 class ConsentIn(BaseModel):
@@ -87,6 +91,14 @@ def leads_erase_by_contact(body: EraseByContactIn, admin: Admin = Depends(requir
         return fail(exc)
 
 
+@router.post("/audit-leads/stop-mail")
+def leads_stop_mail(body: StopMailIn, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    try:
+        return reply(lead_mail.stop_by_staff(db, admin.user, body.email))
+    except LeadError as exc:
+        return fail(exc)
+
+
 @router.post("/audit-leads/{report_id}/contact")
 def lead_contact(report_id: str, body: LeadActionIn | None = None,
                  admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
@@ -117,7 +129,7 @@ def lead_pdf(report_id: str, body: LeadActionIn | None = None,
     content = audit_pdf.render(
         audit_service.display_domain(row.host), audit_service._iso(row.checked_at), row.site_status,
         audit_checks.full(row.result), full=True, summary=audit_checks.summary(row.result, True),
-        pages=audit_checks.pages(row.result, True),
+        pages=audit_checks.pages(row.result, True), activity=audit_publications.seen(row.result, row.site_status),
     )
     access.audit(db, admin.user, "audit_lead.pdf", row.id)
     db.commit()

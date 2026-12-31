@@ -32,6 +32,7 @@ from echo_api import (
     site_plan_service,
     site_probe,
     tg_format,
+    webmaster_sitemap,
 )
 from echo_api.models import (
     AuditLog,
@@ -58,7 +59,8 @@ ONCE = ("card", "region", "reviews", "blog_link")  # не поломка, а п�
 FACTS = "facts"  # не поломка, а вопросы: снова только после ответа клиента или нового набора тем (_answered)
 GROUPS = ("group", "supergroup")
 SEND, RESULT = "notify.ask_send", "notify.ask_result"
-SUBMIT = "webmaster.sitemap_submit"  # журнал сборщика Вебмастера о каждой отправке карты
+# журнал сборщика Вебмастера: каждая отправка карты и «Вебмастер ее уже знает» после отказов
+SUBMIT, KNOWN = "webmaster.sitemap_submit", "webmaster.sitemap_known"
 REMEMBER = timedelta(days=90)
 
 # код причины Яндекса -> код просьбы. Остальные причины либо чиним сами, либо клиент их не решает
@@ -218,10 +220,11 @@ def _sitemap_robots(engine: str, site: str, address: str) -> Ask | None:
         return None
     line = "Sitemap: %s" % address
     title, why = "Яндекс не принимает карту сайта", (
-        "Карта сайта это список страниц для поисковиков. Яндекс не принимает ее от нас, но найдет сам, если ее адрес "
+        "Карта сайта это список страниц для поисковиков. Яндекс не принимает ее от нас, но сможет найти сам, "
+        "если ее адрес "
         "записан в служебном файле сайта robots.txt.")
     text = ("Здравствуйте! Добавьте, пожалуйста, в файл robots.txt сайта %s отдельную строку «%s» (без кавычек). "
-            "Остальное в файле не меняйте. Если файла нет, создайте его с этой строкой." % (site, line))
+            "Другие строки ради этого не меняйте. Если файла нет, создайте его с этой строкой." % (site, line))
     check = "Проверить можно так: откройте %s/robots.txt, там должна быть эта строка." % site
     other = ("Перешлите текст ниже тому, кто делал или ведет сайт.", check)
     if engine == "bitrix":
@@ -239,20 +242,23 @@ def _sitemap_robots(engine: str, site: str, address: str) -> Ask | None:
 
 def _refused_sitemaps(db: Session, sites: dict, at: datetime) -> dict:
     """{клиент: адрес карты}, которую Яндекс не принял две попытки подряд по своей вине (yandex_unavailable), а в
-    robots.txt и в списках Вебмастера ее при последней попытке не было. Карту читали и нашли, сайт Вебмастера тот же."""
+    robots.txt и в списках Вебмастера ее при последней попытке не было. Обе попытки по этому сайту и этой карте, между
+    ними Вебмастер ее не узнавал."""
     rows = db.execute(select(WmSync.client_id, WmSync.host_id, WmSync.sitemap_url).where(
         WmSync.client_id.in_(list(sites)), WmSync.updated_at >= at - FRESH, WmSync.read_status == "ok",
         WmSync.submit_status == "yandex_unavailable"))
-    maps = {cid: url for cid, host, url in rows if url and host == sites[cid].webmaster_host_id}
+    maps = {cid: (url, webmaster_sitemap.map_key(host, url)) for cid, host, url in rows
+            if url and host == sites[cid].webmaster_host_id}
     if not maps:
         return {}
     last: dict = defaultdict(list)
     for cid, detail in db.execute(select(AuditLog.client_id, AuditLog.detail).where(
-            AuditLog.client_id.in_(list(maps)), AuditLog.action == SUBMIT,
+            AuditLog.client_id.in_(list(maps)), AuditLog.action.in_((SUBMIT, KNOWN)),
             AuditLog.created_at >= at - FRESH).order_by(AuditLog.created_at.desc(), AuditLog.id.desc())):
         last[cid].append(detail)
-    return {cid: url for cid, url in maps.items()
-            if len(last[cid]) >= 2 and all(d.get("result") == "yandex_unavailable" for d in last[cid][:2])
+    return {cid: url for cid, (url, key) in maps.items()
+            if len(last[cid]) >= 2 and all(
+                d.get("result") == "yandex_unavailable" and d.get("map") == key for d in last[cid][:2])
             and last[cid][0].get("robots") is False and last[cid][0].get("listed") is False}
 
 

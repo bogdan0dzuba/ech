@@ -10,7 +10,7 @@ from sqlalchemy import delete, select, update
 from test_client_stage import make
 from test_search_problems import problem, snap
 
-from echo_api import client_asks, clients_routes, search_problems, site_probe, tg_channel
+from echo_api import client_asks, clients_routes, search_problems, site_probe, tg_channel, webmaster_sitemap
 from echo_api import yandex_oauth as y
 from echo_api.admin_routes import get_notify_transport
 from echo_api.main import app
@@ -768,14 +768,15 @@ def test_facts_are_asked_once_and_only_when_nobody_else_has_them(web, db, tg, ku
 SITEMAP = "https://kuhni.example/sitemap.xml"
 
 
-def refused(db, cid, *entries, status="yandex_unavailable", url=SITEMAP, engine="other"):
+def refused(db, cid, *entries, status="yandex_unavailable", url=SITEMAP, engine="other", key=None):
     """Карта читается, отправки записаны в журнал по порядку (старая первой)."""
     db.execute(update(Site).where(Site.client_id == cid).values(engine=engine))
     db.execute(update(WmSync).where(WmSync.client_id == cid).values(
         read_status="ok", sitemap_url=url, submit_status=status, updated_at=now()))
+    key = key or webmaster_sitemap.map_key(db.scalar(select(WmSync.host_id).where(WmSync.client_id == cid)), url)
     for n, (result, robots, listed) in enumerate(entries):
         db.add(AuditLog(client_id=cid, actor_role="system", action="webmaster.sitemap_submit", object_id="x",
-                        detail={"result": result, "robots": robots, "listed": listed},
+                        detail={"result": result, "robots": robots, "listed": listed, "map": key},
                         created_at=now() - timedelta(days=len(entries) - n)))
     db.commit()
 
@@ -839,7 +840,8 @@ def test_refused_sitemap_ignores_old_and_foreign_records(db, kuhni):
     other = make(db, "Двери", url="https://dveri.example")
     for _ in range(2):
         db.add(AuditLog(client_id=other, actor_role="system", action="webmaster.sitemap_submit", object_id="x",
-                        detail={"result": "yandex_unavailable", "robots": False, "listed": False}))
+                        detail={"result": "yandex_unavailable", "robots": False, "listed": False,
+                                "map": webmaster_sitemap.map_key(HOST, SITEMAP)}))
     db.add(AuditLog(client_id=kuhni, actor_role="system", action="webmaster.other", object_id="x",
                     detail={"result": "ok"}))
     db.commit()
@@ -859,4 +861,15 @@ def test_refused_sitemap_is_not_asked_from_a_builder_address(db, kuhni):
                                                                   webmaster_host_id=host))
     db.execute(update(WmSync).values(host_id=host))
     refused(db, kuhni, FAIL, FAIL, url="https://kuhni.tilda.ws/sitemap.xml")
+    assert "sitemap_robots" not in codes(db, kuhni)
+
+
+def test_refused_sitemap_counts_only_this_map_in_a_row(db, kuhni):
+    refused(db, kuhni, FAIL, key="drugaya-karta")
+    refused(db, kuhni, FAIL)
+    assert "sitemap_robots" not in codes(db, kuhni)
+    refused(db, kuhni, FAIL)
+    assert "sitemap_robots" in codes(db, kuhni)
+    db.add(AuditLog(client_id=kuhni, actor_role="system", action="webmaster.sitemap_known", object_id="x", detail={}))
+    refused(db, kuhni)
     assert "sitemap_robots" not in codes(db, kuhni)

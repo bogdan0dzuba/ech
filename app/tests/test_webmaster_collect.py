@@ -1143,7 +1143,8 @@ def test_sitemap_submitted_once_then_only_on_change(web, db, gw):
     assert row.submit_status == "ok" and row.submit_hash == row.sitemap_hash and row.attempted_at == t0
     entry = journal(db, cid, "webmaster.sitemap_submit")
     assert len(entry) == 1 and entry[0].actor_role == "system"
-    assert entry[0].detail == {"result": "ok", "reason": "first", "urls": 3, "robots": False, "listed": False}
+    assert entry[0].detail == {"result": "ok", "reason": "first", "urls": 3, "robots": False, "listed": False,
+                               "map": sm.map_key(HOST, SM_URL)}
     # дальше: сколько ни запускай, карта не менялась и по таймеру не уходит
     for days in (2, 1, 0):
         counts = collect(gw, api, fetch=site, clock=lambda d=days: now() - timedelta(days=d), force=True)
@@ -2218,3 +2219,14 @@ def test_truncated_robots_without_the_line_is_unknown():
     pages = {SM_URL: resp(SM_URL, body=urlset("/a")),
              address: resp(address, body=b"User-agent: *\n", headers=[("content-type", "text/plain")], truncated=True)}
     assert sm.read(SITE, FakeSite(pages)).in_robots is None
+
+
+def test_known_after_a_refusal_is_journaled_once(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api, t0 = FakeWm(), now() - timedelta(days=3)
+    api.fail["submit"] = ApiError("unavailable")
+    collect(gw, api, clock=lambda: t0)
+    api.listed["sitemaps"] = [SM_URL]
+    for days in (1, 2):
+        collect(gw, api, clock=lambda d=days: t0 + timedelta(days=d), force=True)
+    assert len(journal(db, cid, "webmaster.sitemap_known")) == 1

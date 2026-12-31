@@ -872,8 +872,11 @@ class ClientRun:
             known, listed = self._known(found.url)
             if known:
                 with self.factory() as db:
+                    refused = db.get(WmSync, self.client_id).submit_status not in (None, "ok", "known")
                     sm.finish(db, self.client_id, "known", found.digest)
                     db.commit()
+                if refused:  # отказы до этого и после него не подряд (client_asks)
+                    self._journal("webmaster.sitemap_known", {}, found.digest[:12])
                 return
             with self.factory() as db:  # пока читали списки, доступ могли отозвать: проверяем прямо перед записью
                 blocked = self._blocked(db)
@@ -945,7 +948,8 @@ class ClientRun:
             db.commit()
         # robots и listed читает client_asks: просить ли клиента вписать карту в robots.txt
         self._journal("webmaster.sitemap_submit", {"result": status, "reason": why, "urls": found.count,
-                                                   "robots": found.in_robots, "listed": False if listed else None},
+                                                   "robots": found.in_robots, "listed": False if listed else None,
+                                                   "map": sm.map_key(self.host_id, found.url)},
                       found.digest[:12])
         self.counts["sitemap_submit_" + status] += 1
         if status == "rate_limited":

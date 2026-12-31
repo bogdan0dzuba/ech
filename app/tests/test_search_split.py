@@ -189,6 +189,11 @@ def test_yandex_erase_is_called_with_the_queries(web, db, gw, on):  # noqa: F811
 
 # ---- Google: разбор и сбор ----------------------------------------------------------------------------------------
 
+@pytest.fixture
+def google_on(monkeypatch):
+    monkeypatch.setattr(split, "GOOGLE", True)
+
+
 def google_answer(*rows):
     seen = []
 
@@ -220,8 +225,7 @@ def test_google_unexpected_answer_is_not_guessed(rows):
     assert e.value.code == "unavailable"
 
 
-def test_google_is_not_asked_when_switched_off(genv, web, db, gw, ggw, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(split, "GOOGLE", False)
+def test_google_is_not_asked_until_the_owner_decides(genv, web, db, gw, ggw):  # noqa: F811
     cid = world(web, db, ggw)
     api = FakeApi()
     api.split = GOOD
@@ -229,7 +233,7 @@ def test_google_is_not_asked_when_switched_off(genv, web, db, gw, ggw, monkeypat
     assert api.seen("split") == [] and rows_of(db, cid, "google") == {}
 
 
-def test_google_collects_window_and_months(genv, web, db, gw, ggw):  # noqa: F811
+def test_google_collects_window_and_months(google_on, genv, web, db, gw, ggw):  # noqa: F811
     cid = world(web, db, ggw)
     api = FakeApi()
     api.split = GOOD
@@ -245,7 +249,7 @@ def test_google_collects_window_and_months(genv, web, db, gw, ggw):  # noqa: F81
     assert len(again.seen("split")) == 1
 
 
-def test_google_few_data_is_no_data_and_missing_group_is_unknown(genv, web, db, gw, ggw):  # noqa: F811
+def test_google_few_data_is_no_data_and_missing_group_is_unknown(google_on, genv, web, db, gw, ggw):  # noqa: F811
     cid = world(web, db, ggw)
     api = FakeApi()
     assert google_collect(cid, ggw, api, TODAY)["split_few_data"] == 3
@@ -257,7 +261,7 @@ def test_google_few_data_is_no_data_and_missing_group_is_unknown(genv, web, db, 
     assert got == {split.LAST: (None, None, 900, 40), "2027-01": (None, None, 900, 40), "2026-12": (None,) * 4}
 
 
-def test_google_refusal_of_the_split_is_few_data_and_other_errors_write_nothing(genv, web, db, gw, ggw):  # noqa: F811
+def test_google_refusal_of_the_split_is_few_data_and_other_errors_write_nothing(google_on, genv, web, db, gw, ggw):  # noqa: F811
     cid = world(web, db, ggw)
     api = FakeApi()
     api.split_errors = [ga.ApiError("unavailable", status=503)]
@@ -274,7 +278,7 @@ def test_google_refusal_of_the_split_is_few_data_and_other_errors_write_nothing(
     assert numbers(rows_of(db, cid, "google")[split.LAST]) == (50, 12, 900, 40)  # разовый отказ чисел не стирает
 
 
-def test_google_disconnect_erases_and_late_answer_is_refused(genv, web, db, gw, ggw):  # noqa: F811
+def test_google_disconnect_erases_and_late_answer_is_refused(google_on, genv, web, db, gw, ggw):  # noqa: F811
     cid = world(web, db, ggw)
 
     class Leaves(FakeApi):
@@ -364,7 +368,7 @@ def put(db, cid, system, span, subject, first, last, brand, other):
     db.commit()
 
 
-def test_route_shows_each_system_with_the_rest_of_the_window(genv, web, db, gw, ggw):  # noqa: F811
+def test_route_shows_each_system_with_the_rest_of_the_window(google_on, genv, web, db, gw, ggw):  # noqa: F811
     cid = world(web, db, ggw)
     assert web.get("/api/site/health/search-split").json() == {"yandex": None, "google": None}
     api = FakeApi()
@@ -382,7 +386,7 @@ def test_route_shows_each_system_with_the_rest_of_the_window(genv, web, db, gw, 
     assert split.view(db, cid)["google"] is None  # устарело
 
 
-def test_old_site_numbers_are_not_shown(genv, web, db, gw, ggw):  # noqa: F811
+def test_old_site_numbers_are_not_shown(google_on, genv, web, db, gw, ggw):  # noqa: F811
     cid = world(web, db, ggw)
     google_collect(cid, ggw, FakeApi())
     assert split.view(db, cid)["google"]

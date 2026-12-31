@@ -25,7 +25,7 @@ from echo_api import site_health as sh
 from echo_api.brand_queries import Brand
 from echo_api.models import AppUser, Client, Membership, SearchSplit, Site, SiteMetric, now
 
-GOOGLE = True  # читать ли деление у Google; False останавливает чтение (решение владельца 30.12.2026)
+GOOGLE = False  # читать ли деление у Google: политика обещает сначала спросить согласие, решает владелец (2111)
 LAST = "last28"
 SINCE = date(2026, 11, 1)  # раньше не нужно: первый месячный отчет за декабрь сравнивается с ноябрем
 LAG_DAYS = 3  # данные последних трех дней сервисы еще уточняют

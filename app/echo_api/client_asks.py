@@ -2,10 +2,12 @@
 ботом или скачивает (слова Кати 28.12.2026: «чтобы мы готовое объяснение отправляли»). Описание: docs/ADMIN.md, 4б-3.
 
 Просим только то, чего не можем сами: клиенты не технические, и каждая лишняя просьба хуже ее отсутствия. Повторы
-страниц, слабые тексты, отправку карты сайта в Вебмастер и все, что делает движок, сюда не добавлять.
+страниц, слабые тексты, отправку карты сайта в Вебмастер и все, что делает движок, сюда не добавлять. Только когда
+отправку раз за разом не принимает сам Яндекс, просим вписать карту в robots.txt: там он находит ее сам (Issue #2191).
 
 Данные только сохраненные: причины Яндекса (search_problem), его советы о регионе и справочнике (wm_snapshot), чтение
-карты сайта (wm_sync), запись домена блога, ссылка на него с главной (page_check), анкета и «О компании». Сайты и Яндекс
+карты сайта и отправка ее в Вебмастер (wm_sync, журнал webmaster.sitemap_submit), запись домена блога, ссылка на него
+с главной (page_check), анкета и «О компании». Сайты и Яндекс
 здесь не опрашиваются. Причин и чисел Google нет ни на экране, ни в тексте: Telegram посторонний, а сотруднику без
 доступа к кабинету клиента их не показываем (решение 110).
 """
@@ -56,6 +58,7 @@ ONCE = ("card", "region", "reviews", "blog_link")  # не поломка, а п�
 FACTS = "facts"  # не поломка, а вопросы: снова только после ответа клиента или нового набора тем (_answered)
 GROUPS = ("group", "supergroup")
 SEND, RESULT = "notify.ask_send", "notify.ask_result"
+SUBMIT = "webmaster.sitemap_submit"  # журнал сборщика Вебмастера о каждой отправке карты
 REMEMBER = timedelta(days=90)
 
 # код причины Яндекса -> код просьбы. Остальные причины либо чиним сами, либо клиент их не решает
@@ -66,8 +69,8 @@ YANDEX = {
 }
 # советы Яндекса, а не помехи поиску: в search_problem и сообщения о непопадании в поиск не идут, читаем из снимка
 CARD, REGION = "NOT_IN_SPRAV", "NO_REGIONS"
-ORDER = ("address", "domain", "unavailable", "ssl", "threats", "robots", "sitemap", "sitemap_errors", "pages",
-         "dns", "blog_link", "slow", "card", "region", "facts", "reviews")
+ORDER = ("address", "domain", "unavailable", "ssl", "threats", "robots", "sitemap", "sitemap_robots", "sitemap_errors",
+         "pages", "dns", "blog_link", "slow", "card", "region", "facts", "reviews")
 DOWN = ("domain", "unavailable")  # сайт не открывается: сначала это, остальное потом
 
 
@@ -206,6 +209,51 @@ def _build(code: str, engine: str, site: str) -> Ask | None:
                    "Здравствуйте! Сервер сайта %s долго отвечает роботу Яндекса. Проверьте, пожалуйста, нагрузку и "
                    "скорость ответа и подскажите, что поможет." % site)
     return None
+
+
+def _sitemap_robots(engine: str, site: str, address: str) -> Ask | None:
+    """Строка Sitemap в robots.txt. Сами ее не впишем: в WordPress плагин robots.txt не правит, в репозитории пишем
+    только согласованные статьи и страницы. Тильда собирает robots.txt сама, клиент его не правит."""
+    if engine == "tilda":
+        return None
+    line = "Sitemap: %s" % address
+    title, why = "Яндекс не принимает карту сайта", (
+        "Карта сайта это список страниц для поисковиков. Яндекс не принимает ее от нас, но найдет сам, если ее адрес "
+        "записан в служебном файле сайта robots.txt.")
+    text = ("Здравствуйте! Добавьте, пожалуйста, в файл robots.txt сайта %s отдельную строку «%s» (без кавычек). "
+            "Остальное в файле не меняйте. Если файла нет, создайте его с этой строкой." % (site, line))
+    check = "Проверить можно так: откройте %s/robots.txt, там должна быть эта строка." % site
+    other = ("Перешлите текст ниже тому, кто делал или ведет сайт.", check)
+    if engine == "bitrix":
+        return Ask("sitemap_robots", title, why, (
+            "Войдите на сайт администратором и откройте «Маркетинг», «Поисковая оптимизация», «Настройка robots.txt».",
+            "Добавьте строку %s и сохраните." % line, check,
+            "Не получается? Перешлите текст ниже тому, кто ведет сайт."), text)
+    if engine == "wordpress":
+        return Ask("sitemap_robots", title, why, (
+            "Если на сайте стоит Yoast SEO: в управлении сайтом откройте «Yoast SEO», «Инструменты», «Редактор файлов» "
+            "и добавьте в robots.txt строку %s" % line, check,
+            "Такого раздела нет? Перешлите текст ниже тому, кто ведет сайт."), text)
+    return Ask("sitemap_robots", title, why, other, text)
+
+
+def _refused_sitemaps(db: Session, sites: dict, at: datetime) -> dict:
+    """{клиент: адрес карты}, которую Яндекс не принял две попытки подряд по своей вине (yandex_unavailable), а в
+    robots.txt и в списках Вебмастера ее при последней попытке не было. Карту читали и нашли, сайт Вебмастера тот же."""
+    rows = db.execute(select(WmSync.client_id, WmSync.host_id, WmSync.sitemap_url).where(
+        WmSync.client_id.in_(list(sites)), WmSync.updated_at >= at - FRESH, WmSync.read_status == "ok",
+        WmSync.submit_status == "yandex_unavailable"))
+    maps = {cid: url for cid, host, url in rows if url and host == sites[cid].webmaster_host_id}
+    if not maps:
+        return {}
+    last: dict = defaultdict(list)
+    for cid, detail in db.execute(select(AuditLog.client_id, AuditLog.detail).where(
+            AuditLog.client_id.in_(list(maps)), AuditLog.action == SUBMIT,
+            AuditLog.created_at >= at - FRESH).order_by(AuditLog.created_at.desc(), AuditLog.id.desc())):
+        last[cid].append(detail)
+    return {cid: url for cid, url in maps.items()
+            if len(last[cid]) >= 2 and all(d.get("result") == "yandex_unavailable" for d in last[cid][:2])
+            and last[cid][0].get("robots") is False and last[cid][0].get("listed") is False}
 
 
 def _facts(facts: facts_need.Facts, need: int | None) -> Ask:
@@ -394,11 +442,14 @@ def found(db: Session, ids: list, at: datetime | None = None, quiet=lambda *_: F
         ClientBlog.client_id.in_(list(sites)), ClientBlog.enabled,
         or_(ClientBlog.verified_at.is_(None), ClientBlog.dns_status.is_distinct_from("ok")))))
     unlinked = _no_blog_link(db, sites, at)
+    refused = _refused_sitemaps(db, sites, at)
     for cid, site in sites.items():
         name = site_name(site)
         if "robots" in codes[cid] and site.engine == "tilda":  # шаги те же, и карта появится сама
             codes[cid].discard("sitemap")
         asks = {c: _build(c, site.engine, name) for c in codes[cid]}
+        if cid in refused and not domain_names.on_platform(name):
+            asks["sitemap_robots"] = _sitemap_robots(site.engine, name, refused[cid])
         if cid in facts:
             asks[FACTS] = facts[cid]
         if cid in blogs and (data := access_site._dns(db, cid, {})) is not None:

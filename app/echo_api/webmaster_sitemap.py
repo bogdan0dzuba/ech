@@ -16,7 +16,7 @@ unreadable, а не срез). XML-парсера нет (как в audit_crawl)
 import hashlib
 import html
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, or_, update
@@ -63,6 +63,8 @@ class Sitemap:
     count: int  # сколько разных адресов страниц в ней
     digest: str  # sha256 отсортированного списка адресов
     urls: tuple = field(default=(), compare=False, repr=False)  # сами адреса: их берет page_watch
+    # есть ли в robots.txt строка Sitemap с этим адресом; None: robots.txt не прочитали, «нет» мы не знаем
+    in_robots: bool | None = field(default=None, compare=False)
 
 
 def default_fetch(host: str):
@@ -134,14 +136,19 @@ def read(origin: str, fetch=None, budget=None) -> Sitemap:
     fetch = fetch or default_fetch(host)
     if budget is not None:
         fetch = _budgeted(fetch, budget)
-    candidates = []
+    candidates: list[str] = []
+    lines: list[str] | None = None  # адреса из robots.txt; None: не прочитали
     try:
         robots = fetch(origin + "/robots.txt", site_probe.LIMIT_ROBOTS)
         kind = (robots.header("content-type") or [""])[0].lower()
         if robots.status == 200 and "html" not in kind:
-            for address in declared(origin, robots.text)[:MAX_SITEMAP_CANDIDATES]:
+            listed = declared(origin, robots.text)
+            lines = None if robots.truncated else listed
+            for address in listed[:MAX_SITEMAP_CANDIDATES]:
                 if _same_host(address, host) and address not in candidates:
                     candidates.append(address)
+        elif robots.status in (404, 410):
+            lines = []
     except ProbeError:
         pass  # robots.txt не открылся: остается /sitemap.xml, сбой сайта увидим на нем
     fallback = origin + "/sitemap.xml"
@@ -165,7 +172,7 @@ def read(origin: str, fetch=None, budget=None) -> Sitemap:
                 empty = True  # пустая карта не мешает прочитать следующую (устаревшая в robots.txt, живая рядом)
             continue
         if found is not None:
-            return found
+            return replace(found, in_robots=None if lines is None else found.url in lines)
     for code, flag in (("unreadable", unreadable), ("empty", empty), ("site_unreachable", unreachable)):
         if flag:
             raise SitemapError(code)

@@ -869,7 +869,8 @@ class ClientRun:
                 if blocked not in (None, "permission_missing"):  # без права на запись списки прочитать можно
                     self.counts["sitemap_" + blocked] += 1
                     return
-            if self._known(found.url):
+            known, listed = self._known(found.url)
+            if known:
                 with self.factory() as db:
                     sm.finish(db, self.client_id, "known", found.digest)
                     db.commit()
@@ -884,7 +885,7 @@ class ClientRun:
                 if not sm.claim(db, self.client_id, at):
                     self.counts["sitemap_daily_limit"] += 1
                     return
-            self._submit(found, why)
+            self._submit(found, why, listed)
 
     def _blocked(self, db: Session) -> str | None:
         """Почему сейчас нельзя писать в Вебмастер клиента (хвост счетчика sitemap_*); None: можно."""
@@ -899,17 +900,20 @@ class ClientRun:
             return "connection_changed"
         return None if sm.may_send(conn) else "permission_missing"
 
-    def _known(self, url: str) -> bool:
-        """Знает ли Вебмастер эту карту (чтение списков, в аккаунте клиента ничего не меняется). Сбой чтения списка не
-        ответ «нет»: он виден счетчиком, карта отправляется как раньше. 429 и отвергнутый токен останавливают клиента,
+    def _known(self, url: str) -> tuple[bool, bool]:
+        """(Вебмастер знает карту, оба списка прочитаны). Чтение списков в аккаунте клиента ничего не меняет.
+        Сбой чтения списка не ответ «нет»: он виден счетчиком, карта отправляется как раньше.
+        429 и отвергнутый токен останавливают клиента,
         состояние отправки и суточный предел при этом не трогаются: мы ничего не отправляли."""
+        complete = True
         for tail, name in (("user-added-sitemaps", "added"), ("sitemaps", "found")):
             self.budget.check()
             try:
                 if self.api.webmaster_sitemap_listed(self.token(), self.host_id, tail, url):
                     self.counts["sitemap_known_" + name] += 1
-                    return True
+                    return True, True
             except ApiError as e:
+                complete = False
                 code = self._refusal(e)
                 self.counts["sitemap_list_" + code] += 1
                 self._reply("sitemap_list", e)
@@ -918,7 +922,7 @@ class ClientRun:
                 if code in ("rate_limited", "token_rejected"):
                     self._stop = code
                     raise Stop(self._stop) from None
-        return False
+        return False, complete
 
     @staticmethod
     def _refusal(e: ApiError) -> str:
@@ -927,7 +931,7 @@ class ClientRun:
             return "error"
         return CODE_MAP.get(e.code, "error")
 
-    def _submit(self, found: sm.Sitemap, why: str) -> None:
+    def _submit(self, found: sm.Sitemap, why: str, listed: bool) -> None:
         status, wait = "ok", None
         try:
             self.api.webmaster_submit_sitemap(self.token(), self.host_id, found.url)
@@ -939,7 +943,9 @@ class ClientRun:
         with self.factory() as db:
             sm.finish(db, self.client_id, status, found.digest, self.clock())
             db.commit()
-        self._journal("webmaster.sitemap_submit", {"result": status, "reason": why, "urls": found.count},
+        # robots и listed читает client_asks: просить ли клиента вписать карту в robots.txt
+        self._journal("webmaster.sitemap_submit", {"result": status, "reason": why, "urls": found.count,
+                                                   "robots": found.in_robots, "listed": False if listed else None},
                       found.digest[:12])
         self.counts["sitemap_submit_" + status] += 1
         if status == "rate_limited":

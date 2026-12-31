@@ -516,7 +516,7 @@ def test_own_projects_are_not_highlighted(web, db, kuhni, mark):
 
 def test_engine_steps_and_what_builder_owner_cannot_do():
     built = {(c, e): client_asks._build(c, e, "kuhni.example") for c in client_asks.ORDER
-             if c not in ("dns", "blog_link", "facts") for e in ("wordpress", "tilda", "other")}
+             if c not in ("dns", "blog_link", "facts", "sitemap_robots") for e in ("wordpress", "tilda", "other")}
     assert {k for k, v in built.items() if v is None} == {("slow", "tilda"), ("pages", "tilda")}
     said = {k: " ".join(v.steps) for k, v in built.items() if v}
     assert "/wp-admin" in said["sitemap", "wordpress"]
@@ -761,3 +761,102 @@ def test_facts_are_asked_once_and_only_when_nobody_else_has_them(web, db, tg, ku
     for days in (1, 60, 91, 400):  # ответа и нового набора тем нет: test_facts_need
         rows = client_asks.briefly(db, [kuhni], now() + timedelta(days=days))[kuhni]
         assert "facts" not in [a["code"] for a in rows], days
+
+
+# ---------- карта в robots.txt (Issue #2191) ----------
+
+SITEMAP = "https://kuhni.example/sitemap.xml"
+
+
+def refused(db, cid, *entries, status="yandex_unavailable", url=SITEMAP, engine="other"):
+    """Карта читается, отправки записаны в журнал по порядку (старая первой)."""
+    db.execute(update(Site).where(Site.client_id == cid).values(engine=engine))
+    db.execute(update(WmSync).where(WmSync.client_id == cid).values(
+        read_status="ok", sitemap_url=url, submit_status=status, updated_at=now()))
+    for n, (result, robots, listed) in enumerate(entries):
+        db.add(AuditLog(client_id=cid, actor_role="system", action="webmaster.sitemap_submit", object_id="x",
+                        detail={"result": result, "robots": robots, "listed": listed},
+                        created_at=now() - timedelta(days=len(entries) - n)))
+    db.commit()
+
+
+FAIL = ("yandex_unavailable", False, False)
+
+
+def test_refused_sitemap_is_asked_to_be_written_into_robots(db, kuhni):
+    refused(db, kuhni, FAIL, FAIL)
+    ask = client_asks.found(db, [kuhni])[kuhni][0]
+    assert ask.code == "sitemap_robots" and "«Sitemap: %s»" % SITEMAP in ask.forward
+    assert any("kuhni.example/robots.txt" in s for s in ask.steps)
+
+
+@pytest.mark.parametrize("entries", [
+    (FAIL,),  # одна неудача
+    (FAIL, ("ok", False, False), FAIL),  # не подряд
+    (FAIL, ("error", False, False)),  # отказ не по вине Яндекса
+    (FAIL, ("yandex_unavailable", True, False)),  # строка уже есть
+    (FAIL, ("yandex_unavailable", None, False)),  # robots.txt не прочитали
+    (FAIL, ("yandex_unavailable", False, None)),  # список Вебмастера не прочитали
+])
+def test_refused_sitemap_needs_every_condition(db, kuhni, entries):
+    refused(db, kuhni, *entries)
+    assert "sitemap_robots" not in codes(db, kuhni)
+
+
+def test_refused_sitemap_goes_away_when_yandex_has_it(db, kuhni):
+    refused(db, kuhni, FAIL, FAIL, status="known")
+    assert "sitemap_robots" not in codes(db, kuhni)
+
+
+def test_refused_sitemap_needs_a_fresh_read_of_the_same_site(db, kuhni):
+    refused(db, kuhni, FAIL, FAIL)
+    assert "sitemap_robots" not in codes(db, kuhni, now() + timedelta(days=8))
+    db.execute(update(Site).where(Site.client_id == kuhni).values(webmaster_host_id="https:new.example:443"))
+    db.commit()
+    assert "sitemap_robots" not in codes(db, kuhni)
+
+
+@pytest.mark.parametrize("engine, word", [("wordpress", "Yoast"), ("bitrix", "Настройка robots.txt"),
+                                          ("static", "Перешлите"), ("tilda", None)])
+def test_refused_sitemap_steps_follow_the_engine(db, kuhni, engine, word):
+    refused(db, kuhni, FAIL, FAIL, engine=engine)
+    asks = [a for a in client_asks.found(db, [kuhni])[kuhni] if a.code == "sitemap_robots"]
+    assert (word in asks[0].steps[0]) if word else not asks
+
+
+def test_refused_sitemap_ignores_old_and_foreign_records(db, kuhni):
+    """Старое чтение, нечитаемая сейчас карта, чужие записи журнала и адрес конструктора просьбы не дают."""
+    refused(db, kuhni, FAIL, FAIL)
+    for change in ({"updated_at": now() - timedelta(days=8)}, {"read_status": "not_found"}):
+        db.execute(update(WmSync).values(**change))
+        db.commit()
+        assert "sitemap_robots" not in codes(db, kuhni)
+        db.execute(update(WmSync).values(read_status="ok", updated_at=now()))
+        db.commit()
+    db.execute(update(AuditLog).values(created_at=AuditLog.created_at - timedelta(days=6)))  # первая старше 7 дней
+    db.commit()
+    assert "sitemap_robots" not in codes(db, kuhni)
+    other = make(db, "Двери", url="https://dveri.example")
+    for _ in range(2):
+        db.add(AuditLog(client_id=other, actor_role="system", action="webmaster.sitemap_submit", object_id="x",
+                        detail={"result": "yandex_unavailable", "robots": False, "listed": False}))
+    db.add(AuditLog(client_id=kuhni, actor_role="system", action="webmaster.other", object_id="x",
+                    detail={"result": "ok"}))
+    db.commit()
+    assert "sitemap_robots" not in codes(db, kuhni)
+
+
+def test_refused_sitemap_does_not_count_other_journal_actions(db, kuhni):
+    refused(db, kuhni, FAIL, FAIL)
+    db.add(AuditLog(client_id=kuhni, actor_role="system", action="webmaster.other", object_id="x", detail={}))
+    db.commit()
+    assert "sitemap_robots" in codes(db, kuhni)
+
+
+def test_refused_sitemap_is_not_asked_from_a_builder_address(db, kuhni):
+    host = "https:kuhni.tilda.ws:443"
+    db.execute(update(Site).where(Site.client_id == kuhni).values(url="https://kuhni.tilda.ws",
+                                                                  webmaster_host_id=host))
+    db.execute(update(WmSync).values(host_id=host))
+    refused(db, kuhni, FAIL, FAIL, url="https://kuhni.tilda.ws/sitemap.xml")
+    assert "sitemap_robots" not in codes(db, kuhni)

@@ -1143,7 +1143,7 @@ def test_sitemap_submitted_once_then_only_on_change(web, db, gw):
     assert row.submit_status == "ok" and row.submit_hash == row.sitemap_hash and row.attempted_at == t0
     entry = journal(db, cid, "webmaster.sitemap_submit")
     assert len(entry) == 1 and entry[0].actor_role == "system"
-    assert entry[0].detail == {"result": "ok", "reason": "first", "urls": 3}
+    assert entry[0].detail == {"result": "ok", "reason": "first", "urls": 3, "robots": False, "listed": False}
     # дальше: сколько ни запускай, карта не менялась и по таймеру не уходит
     for days in (2, 1, 0):
         counts = collect(gw, api, fetch=site, clock=lambda d=days: now() - timedelta(days=d), force=True)
@@ -2186,3 +2186,35 @@ def test_probe_keys_of_several_clients_are_capped_together():
     label, field = kept[2:].split("_f_")
     run._probed([(label, "403", None, (field,))])
     assert run.counts[kept] == 1
+
+
+@pytest.mark.parametrize("robots, expected", [
+    (None, False),  # robots.txt нет (404)
+    ("User-agent: *\nDisallow:\n", False),
+    ("Sitemap: %s\n" % SM_URL, True),
+    ("Sitemap: /sitemap.xml\n", True),
+    (500, None),  # не прочитали: «нет» мы не знаем
+])
+def test_read_notes_whether_robots_has_the_sitemap(robots, expected):
+    pages = {SM_URL: resp(SM_URL, body=urlset("/a"))}
+    address = SITE + "/robots.txt"
+    if robots is not None:
+        pages[address] = resp(address, robots) if isinstance(robots, int) else resp(
+            address, body=robots.encode(), headers=[("content-type", "text/plain")])
+    assert sm.read(SITE, FakeSite(pages)).in_robots is expected
+
+
+def test_submit_journal_keeps_unread_lists_apart_from_no_sitemap(web, db, gw):
+    """Список не прочитался: в журнале listed=null, клиента о robots.txt не просим (Issue #2191)."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    api.fail["listed_user-added-sitemaps"] = ApiError("unavailable")
+    collect(gw, api)
+    assert journal(db, cid, "webmaster.sitemap_submit")[0].detail["listed"] is None
+
+
+def test_truncated_robots_without_the_line_is_unknown():
+    address = SITE + "/robots.txt"
+    pages = {SM_URL: resp(SM_URL, body=urlset("/a")),
+             address: resp(address, body=b"User-agent: *\n", headers=[("content-type", "text/plain")], truncated=True)}
+    assert sm.read(SITE, FakeSite(pages)).in_robots is None

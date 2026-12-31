@@ -976,10 +976,14 @@ def _search_split(db: Session, client_id) -> str:
     from echo_api import search_split as split
     every = db.scalars(select(SearchSplit).where(SearchSplit.client_id == client_id)
                        .order_by(SearchSplit.system.desc(), SearchSplit.span.desc())).all()
+    days = sum(len(r.span) == split.DAY_LEN for r in every)
+    every = [r for r in every if len(r.span) != split.DAY_LEN]
     recent = sorted({r.span for r in every if r.span != split.LAST})[-2:]  # все месяцы за три года в строку не влезут
     rows = [r for r in every if r.span == split.LAST or r.span in recent]
-    return " ".join("%s.%s=%s" % (_code(r.system), "last28" if r.span == split.LAST else _date(r.span + "-01")[:7],
-                                  _code(r.reason or r.status)) for r in rows) or "-"
+    out = ["%s.%s=%s" % (_code(r.system), "last28" if r.span == split.LAST else _date(r.span + "-01")[:7],
+                         "part" if r.status == "ok" and r.span != split.LAST and not split.whole_month(r)
+                         else _code(r.reason or r.status)) for r in rows]
+    return " ".join(out + ["yandex.days=%d" % days] * bool(days)) or "-"
 
 
 def _month_report(db: Session, client_id) -> dict:

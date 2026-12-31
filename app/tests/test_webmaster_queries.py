@@ -125,8 +125,9 @@ def test_analytics_queries_request_and_days_are_summed():
     method, url, _headers, body = rec.calls[1]
     assert (method, url) == ("POST", BASE + "query-analytics/list")
     assert body["text_indicator"] == "QUERY" and body["search_location"] == "WEB_LOCATION"
-    assert got == {"rows": [{"query": "ремонт котла", "shows": 100, "clicks": 3, "position": 5.0},
-                            {"query": "котел цена", "shows": 5, "clicks": 1, "position": 9.0}],
+    days = [{"2026-12-08": (30, 2), "2026-12-11": (10, 1), "2026-12-12": (60, 0)}, {"2026-12-10": (5, 1)}]
+    assert got == {"rows": [{"query": "ремонт котла", "shows": 100, "clicks": 3, "position": 5.0, "days": days[0]},
+                            {"query": "котел цена", "shows": 5, "clicks": 1, "position": 9.0, "days": days[1]}],
                    "listed": 4, "total": 4, "partial": False, "date_from": "2026-12-08", "date_to": "2026-12-20"}
 
 

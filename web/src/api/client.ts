@@ -2827,6 +2827,7 @@ function searchSplitPart(v: unknown): SearchSplitPart | null {
     other_clicks: finiteOrNull(v.other_clicks),
     total_clicks: finiteOrNull(v.total_clicks),
     brand_growth_only: v.brand_growth_only === true,
+    partial: v.partial === true,
   };
 }
 export function normalizeSearchSplit(raw: unknown): SearchSplit {

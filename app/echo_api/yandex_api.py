@@ -1301,7 +1301,8 @@ class YandexApi:
 
         Дни запроса складываются: показы и клики суммой, позиция средняя по дням, взвешенная показами (дни без позиции
         не входят). Порядок строк Яндекс не обещает, поэтому читаются все страницы (предел QA_MAX_PAGES), и только потом
-        берутся POPULAR_LIMIT лучших по показам. Ответ той же формы, что у webmaster_popular_queries: listed это число
+        берутся POPULAR_LIMIT лучших по показам. Ответ той же формы, что у webmaster_popular_queries, и у строки
+        еще days, {день: (показы, клики)}: из дней складывается месяц (search_split.put_days). listed это число
         разных запросов до отбора, строка без показов и строка с неверными числами отбрасываются, date_from и date_to
         это первый и последний день, которые прислал Яндекс (None, если дней нет). partial: разных запросов прочитано
         не столько, сколько назвал Яндекс (предел страниц, повторы, нет count), лучшие могли не попасть. Ни одной
@@ -1317,7 +1318,8 @@ class YandexApi:
             weight = sum(d["impressions"] for d in placed)
             rows.append({"query": text_, "shows": shows, "clicks": sum(d["clicks"] for d in days.values()),
                          "position": round(sum(d["position"] * d["impressions"] for d in placed) / weight, 2)
-                         if weight else None})
+                         if weight else None,
+                         "days": {day[:10]: (d["impressions"], d["clicks"]) for day, d in days.items()}})
         if not rows and (got["bad"] or not got["complete"]):
             raise ApiError("bad_response")
         rows.sort(key=lambda row: (-row["shows"], row["query"]))

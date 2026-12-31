@@ -1,7 +1,7 @@
 """Переходы по названию компании отдельно от остальных запросов (Issue #2055, search_split): счет, сбор у Яндекса и
 Google, «мало данных» не ноль, стирание, показ. Внешние сервисы подменены."""
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from helpers import ORIGIN, sign_in
@@ -314,6 +314,157 @@ def test_months_due(web, db, gw):
     assert due(date(2027, 2, 3)) == ["2026-12"]
 
 
+# ---- Яндекс: месяц из дней ---------------------------------------------------------------------------------------
+
+NOV = date(2026, 11, 1), date(2026, 11, 30)  # сборщик не принимает дат из будущего
+DEC = date(2026, 12, 1), date(2026, 12, 31)
+
+
+class Daily(QWm):
+    """За месяц и неделю Яндекс запросов не дает, мониторинг отвечает по дням: в день 2 перехода по названию компании
+    и 3 по услугам."""
+
+    def __init__(self, first, last, partial=False, silent=()):
+        super().__init__([])
+        self.span, self.qa_partial = (first, last), partial
+        days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
+        days = [d.isoformat() for d in days if d not in silent]
+        self.qa = [{"query": q, "shows": 10 * n * len(days), "clicks": n * len(days), "position": 3.0,
+                    "days": {d: (10 * n, n) for d in days}} for q, n in (("вастэко", 2), ("вывоз мусора", 3))]
+
+    def webmaster_query_analytics_queries(self, *args, **kw):
+        return {**super().webmaster_query_analytics_queries(*args, **kw),
+                "date_from": self.span[0].isoformat(), "date_to": self.span[1].isoformat()}
+
+
+def read(gw, day, first, last, **kw):
+    """Сбор в день day; мониторинг отвечает за first..last."""
+    return collect(gw, Daily(first, last, **kw), clock=lambda: datetime(day.year, day.month, day.day, 4, tzinfo=UTC),
+                   force=True)
+
+
+def november(db, cid):
+    return rows_of(db, cid, "yandex").get("2026-11")
+
+
+def test_month_is_built_from_days_and_grows_to_the_whole(web, db, gw, on):  # noqa: F811
+    cid, _ = setup_client(web, db, gw)
+    named(db, cid)
+    read(gw, date(2026, 11, 30), date(2026, 11, 15), date(2026, 11, 28))
+    assert november(db, cid) is None  # месяц еще идет
+    counts = read(gw, date(2026, 12, 3), date(2026, 11, 18), date(2026, 11, 29), silent=[date(2026, 11, 24)])
+    row = november(db, cid)
+    assert counts["split_days"] == 1 and row.status == "ok"
+    # 24 ноября во втором ответе запросов нет: день уточнен нулем, а дни первого ответа остались
+    assert (row.period_from, row.period_to, numbers(row)) == (
+        date(2026, 11, 15), date(2026, 11, 29), (280, 28, 420, 42))
+    seen = split.month_view(db, cid, NOV[0], "https://example.ru", {"yandex": (500, 100)})["yandex"]
+    assert seen["partial"] and seen["total_clicks"] is None and not seen["brand_growth_only"]
+    assert (seen["from"], seen["to"]) == ("2026-11-15", "2026-11-29")
+    assert "yandex.2026-11=part" in numbers_summary._search_split(db, cid)
+    assert numbers_summary._search_split(db, cid).endswith(" yandex.days=15")
+    read(gw, date(2026, 12, 4), date(2026, 11, 1), date(2026, 12, 1))
+    row = november(db, cid)
+    assert split.whole_month(row) and numbers(row) == (600, 60, 900, 90)  # 1 декабря в ноябрь не вошло
+    assert split.months_due(db, cid, "yandex", date(2026, 12, 5)) == []
+    seen = split.month_view(db, cid, NOV[0], "https://example.ru", {"yandex": (500, 100)})["yandex"]
+    assert not seen["partial"] and seen["total_clicks"] == 500
+
+
+def test_part_of_the_month_is_retried_and_survives_empty_answers(web, db, gw, on):  # noqa: F811
+    cid, _ = setup_client(web, db, gw)
+    named(db, cid)
+    read(gw, date(2026, 12, 3), date(2026, 11, 19), date(2026, 11, 30))
+    assert [m for m, _ in split.months_due(db, cid, "yandex", date(2026, 12, 10))] == ["2026-11"]
+    assert split.months_due(db, cid, "yandex", date(2026, 12, 11)) == []
+    db.execute(text("DELETE FROM search_split WHERE length(span) = 8"))
+    db.commit()
+    counts = collect(gw, QWm([]), clock=lambda: datetime(2026, 12, 4, 4, tzinfo=UTC), force=True)
+    assert counts["split_kept"] == 1 and numbers(november(db, cid)) == (240, 24, 360, 36)
+
+
+def test_part_of_the_month_is_not_replaced_by_another_site(web, db, gw):
+    sign_in(web)
+    cid = db.scalar(select(Client.id))
+    put(db, cid, "yandex", "2026-12", HOST, date(2026, 12, 20), DEC[1], 1, 2)
+    good = dict.fromkeys(split.FIELDS, 1)
+    assert not split.keep_part(db, cid, "2026-12", HOST, good) and split.keep_part(db, cid, "2026-12", HOST, None)
+    assert split.keep_part(db, cid, "2026-12", "https:other.ru:443", good)
+    assert not split.keep_part(db, cid, "2026-11", HOST, None)
+    split.put_yandex(db, cid, "2026-12", HOST, DEC, None, "empty")
+    assert not split.keep_part(db, cid, "2026-12", HOST, None)  # беречь нечего
+
+
+def test_incomplete_or_nameless_reading_gives_no_days(web, db, gw):
+    sign_in(web)
+    cid = db.scalar(select(Client.id))
+    named(db, cid)
+    today = date(2026, 12, 31)
+
+    def got(**kw):
+        return Daily(date(2026, 12, 20), date(2026, 12, 29), **kw).webmaster_query_analytics_queries("T", HOST)
+    days, mark = split.daily(db, cid, got(), today)
+    assert len(days) == 10 and mark == Brand("Вастэко").mark()
+    assert days[date(2026, 12, 20)] == {"brand_shows": 20, "brand_clicks": 2, "other_shows": 30, "other_clicks": 3}
+    assert split.daily(db, cid, got(partial=True), today) == ({}, None)  # прочитан не весь список
+    assert split.daily(db, cid, {"rows": [], "date_from": None, "date_to": None}, today) == ({}, None)
+    old = {**got(), "date_from": "1999-01-01", "date_to": "2999-01-01"}
+    assert (min(split.daily(db, cid, old, today)[0]), max(split.daily(db, cid, old, today)[0])) == (
+        today - timedelta(days=split.DAYS_KEPT), today)
+    named(db, cid, "Стоматология")
+    db.execute(text("UPDATE site SET url = 'https://okna.ru', webmaster_host_id = 'https:okna.ru:443'"))
+    db.commit()
+    assert split.daily(db, cid, got(), today) == ({}, None)
+
+
+@pytest.mark.parametrize("gap, start", [
+    (None, 10),
+    ("DELETE FROM search_split WHERE span = '20261215'", 16),  # дня нет: считаем только дни подряд
+    ("UPDATE search_split SET rule = 'x' WHERE span <= '20261215'", 16),  # раньше название искали по-другому
+    ("UPDATE search_split SET subject = 'x' WHERE span <= '20261215'", 16),  # раньше был другой сайт
+    ("DELETE FROM search_split WHERE span = '20261225'", None),  # подряд осталось шесть дней
+])
+def test_only_days_in_a_row_with_one_rule_make_the_month(web, db, gw, gap, start):
+    sign_in(web)
+    cid = db.scalar(select(Client.id))
+    days = {date(2026, 12, n): dict.fromkeys(split.FIELDS, 1) for n in range(10, 32)}
+    split.put_days(db, cid, HOST, days, "m", DEC[1])
+    if gap:
+        db.execute(text(gap))
+    got = split.month_of_days(db, cid, HOST, *DEC)
+    if start is None:
+        assert got is None
+    else:
+        assert got == ((date(2026, 12, start), DEC[1]), {**dict.fromkeys(split.FIELDS, 32 - start), "rule": "m"})
+    assert split.month_of_days(db, cid, HOST, date(2026, 11, 1), date(2026, 11, 30)) is None
+
+
+def test_old_days_are_dropped_and_months_stay(web, db, gw):
+    sign_in(web)
+    cid = db.scalar(select(Client.id))
+    one = dict.fromkeys(split.FIELDS, 1)
+    put(db, cid, "yandex", "2026-10", HOST, date(2026, 10, 1), date(2026, 10, 31), 1, 2)
+    split.put_days(db, cid, HOST, {date(2026, 10, 30): one, date(2026, 10, 31): one}, "m", date(2026, 12, 31))
+    assert set(rows_of(db, cid, "yandex")) == {"2026-10", "20261030", "20261031"}
+    split.put_days(db, cid, HOST, {DEC[1]: one}, "m", date(2027, 1, 1))
+    assert set(rows_of(db, cid, "yandex")) == {"2026-10", "20261031", "20261231"}
+
+
+def test_days_are_not_written_after_disconnect(web, db, gw, on):  # noqa: F811
+    cid, _ = setup_client(web, db, gw)
+    named(db, cid)
+
+    class Gone(Daily):
+        def webmaster_query_analytics_queries(self, *args, **kw):
+            out = super().webmaster_query_analytics_queries(*args, **kw)
+            db.execute(text("UPDATE connection SET refreshed_at = now() + interval '1 day'"))
+            db.commit()
+            return out
+    counts = collect(gw, Gone(date(2026, 12, 16), date(2026, 12, 29)),
+                     clock=lambda: datetime(2026, 12, 30, 4, tzinfo=UTC), force=True)
+    assert rows_of(db, cid, "yandex") == {} and counts["split_days"] == 0
+
+
 def test_old_months_are_dropped_and_other_rows_stay(web, db, gw):
     sign_in(web)
     cid = db.scalar(select(Client.id))
@@ -338,8 +489,9 @@ def test_projects_do_not_touch_each_other(web, db, gw, monkeypatch):
                     webmaster_host_id=HOST if one == cid else "https:tavrolit.ru:443", gsc_site_url=PROPERTY))
         for system, what in (("google", PROPERTY), ("yandex", HOST)):
             put(db, one, system, split.LAST, HOST if system == "yandex" else what, JAN, JAN, 1 if one == cid else 5, 2)
-            for span in ("2020-01", "2019-12", "2019-11"):
-                put(db, one, system, span, what, JAN, JAN, 1, 2)
+            for span, days in (("2020-01", 31), ("2019-12", 31), ("2019-11", 30)):
+                first = date.fromisoformat(span + "-01")
+                put(db, one, system, span, what, first, first.replace(day=days), 1, 2)
     assert [split.brand(db, cid).named(q) for q in ("вастэко", "зубрекс", "ромлекс", "тавролит")] == [1, 1, 0, 0]
     assert [split.brand(db, other).named(q) for q in ("вастэко", "зубрекс", "ромлекс", "тавролит")] == [0, 0, 1, 1]
     assert petr.get("/api/site/health/search-split").json()["yandex"]["brand_clicks"] == 1

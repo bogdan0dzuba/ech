@@ -703,6 +703,8 @@ class ClientRun:
                 if named == (None, None):  # пусто за все окна: так и пишем про первое из них
                     named = period if got_rows["rows"] else (begin, end)
                 self._split(split.LAST, named, got_rows["rows"])
+                if asked_qa:
+                    self._split_days(got_rows, started.date())
                 self._split_months(started.date())
 
     def _split(self, span: str, period: tuple, rows: list) -> None:
@@ -711,6 +713,14 @@ class ClientRun:
         try:
             with self.factory() as db:
                 numbers, reason = split.measure(db, self.client_id, rows)
+                if span != split.LAST:
+                    if not numbers:  # месяца Яндекс не дал: складываем из накопленных дней
+                        summed = split.month_of_days(db, self.client_id, self.host_id, *period)
+                        if summed is not None:
+                            (period, numbers), reason = summed, "ok"
+                    if split.keep_part(db, self.client_id, span, self.host_id, numbers):
+                        self.counts["split_kept"] += 1
+                        return
             with self.factory() as db:
                 outcome = wq._writable(db, self.client_id, self._issued) or split.put_yandex(
                     db, self.client_id, span, self.host_id, period, numbers, reason)
@@ -718,6 +728,23 @@ class ClientRun:
             self.counts["split_" + outcome] += 1
         except Exception as e:  # noqa: BLE001 - текст ошибки мог бы назвать запрос: только ее класс
             log.error("Вебмастер, запросы по названию: ошибка %s", type(e).__name__)
+            self.counts["split_failed"] += 1
+
+    def _split_days(self, got: dict, today: date) -> None:
+        """Дни мониторинга запросов: из них складывается месяц, за который Яндекс запросов не дает."""
+        try:
+            with self.factory() as db:
+                days, mark = split.daily(db, self.client_id, got, today)
+            if not days:
+                return
+            with self.factory() as db:
+                refused = wq._writable(db, self.client_id, self._issued)
+                if refused is None:
+                    split.put_days(db, self.client_id, self.host_id, days, mark, today)
+                db.commit()
+            self.counts["split_days" if refused is None else "split_" + refused] += 1
+        except Exception as e:  # noqa: BLE001 - как в _split: только класс ошибки
+            log.error("Вебмастер, запросы по дням: ошибка %s", type(e).__name__)
             self.counts["split_failed"] += 1
 
     def _split_months(self, today: date) -> None:

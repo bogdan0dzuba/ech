@@ -3264,6 +3264,8 @@ export interface SearchSplitPart {
   total_clicks: number | null;
   /** За месяц прибавились только переходы по названию компании. */
   brand_growth_only: boolean;
+  /** Месячный отчет: числа не за весь месяц, а за дни period. */
+  partial: boolean;
 }
 export interface SearchSplit {
   yandex: SearchSplitPart | null;

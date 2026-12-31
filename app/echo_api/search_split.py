@@ -5,14 +5,16 @@
   данных», не ноль.
 - Яндекс не делит: правило brand_queries по строкам, которые собирает webmaster_collect. Здесь остаются только четыре
   числа, без текста запросов.
-Два вида периода: last28 (окно сборщиков, для «Аналитики») и календарный месяц (для месячного отчета; удачно собранный
-больше не меняется). Яндекс и Google не складываются. Пишется под замком строки подключения своей системы, поэтому
+Два вида периода: last28 (окно сборщиков, для «Аналитики») и календарный месяц (для месячного отчета; собранный целиком
+больше не меняется). За месяц Яндекс запросов может не дать, а мониторинг запросов помнит две недели по дням: дни
+копятся здесь же (span ГГГГММДД) и складываются в месяц или в его часть, даты части показаны как есть.
+Яндекс и Google не складываются. Пишется под замком строки подключения своей системы, поэтому
 после отключения число не появится (стирают webmaster_queries.erase и connections.erase_google_data).
 """
 import re
 from datetime import date, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -33,6 +35,9 @@ RETRY_DAYS = 10  # столько после конца месяца повто�
 STALE_DAYS = 7  # окно last28 не обновлялось дольше: не показываем
 SOURCE = {"yandex": "search", "google": "google_search"}
 GOOGLE_CLASSES = {"BRANDED": "brand", "NON_BRANDED": "other"}
+DAY_LEN = 8  # длина span у дня: ГГГГММДД
+DAYS_KEPT = 62  # столько храним дни Яндекса: месяц и время, пока его еще можно пересобрать
+MIN_DAYS = 7  # меньше недели подряд за месяц не показываем
 FIELDS = ("brand_shows", "brand_clicks", "other_shows", "other_clicks")
 
 
@@ -103,6 +108,75 @@ def known(db: Session, client_id, system: str, span: str, subject: str) -> bool:
     return row is not None and row.status == "ok" and row.subject == sh.norm_subject(subject)
 
 
+def day_span(day: date) -> str:
+    return day.strftime("%Y%m%d")
+
+
+def whole_month(row: SearchSplit) -> bool:
+    """Строка месяца собрана за весь месяц, а не за часть дней."""
+    first = date.fromisoformat(row.span + "-01")
+    return (row.period_from, row.period_to) == (first, pkgs.add_months(first, 1) - timedelta(days=1))
+
+
+def daily(db: Session, client_id, got: dict, today: date) -> tuple[dict[date, dict], str | None]:
+    """Ответ мониторинга запросов (дни у каждой строки) -> ({день: четыре числа}, отпечаток правила). Между первым и
+    последним днем ответа день без запросов это ноль раскрытых запросов. Список прочитан не весь: дней не даем, иначе
+    неполный ответ затер бы полный."""
+    try:
+        first, last = (date.fromisoformat(got[k] or "") for k in ("date_from", "date_to"))
+    except ValueError:
+        return {}, None
+    rows = [r for r in got["rows"] if r.get("days")]
+    first, last = max(first, today - timedelta(days=DAYS_KEPT)), min(last, today)
+    if got.get("partial") or not rows or first > last:
+        return {}, None
+    rule = brand(db, client_id)
+    if rule.reason:
+        return {}, None
+    out = {first + timedelta(days=n): dict.fromkeys(FIELDS, 0) for n in range((last - first).days + 1)}
+    for row in rows:
+        kind = "brand" if rule.named(row["query"]) else "other"
+        for day, (shows, clicks) in row["days"].items():
+            numbers = out.get(date.fromisoformat(day))
+            if numbers is not None:
+                numbers[f"{kind}_shows"] += shows
+                numbers[f"{kind}_clicks"] += clicks
+    return out, rule.mark()
+
+
+def put_days(db: Session, client_id, host_id: str, days: dict[date, dict], mark: str | None, today: date) -> None:
+    """Записать дни поверх прежних: последние дни Яндекс уточняет. Не фиксирует; замок подключения у вызывающего."""
+    for day, numbers in days.items():
+        _put(db, client_id, "yandex", day_span(day), host_id, (day, day), {**numbers, "rule": mark}, None)
+    db.execute(delete(SearchSplit).where(
+        SearchSplit.client_id == client_id, SearchSplit.system == "yandex", func.length(SearchSplit.span) == DAY_LEN,
+        SearchSplit.period_to < today - timedelta(days=DAYS_KEPT)))
+
+
+def month_of_days(db: Session, client_id, host_id: str, first: date, last: date) -> tuple[tuple, dict] | None:
+    """Месяц из накопленных дней: ((с, по), числа) за последние дни подряд, посчитанные одним правилом. None: дней
+    подряд меньше MIN_DAYS."""
+    spans = [day_span(first + timedelta(days=n)) for n in range((last - first).days + 1)]
+    have = {r.period_from: r for r in db.scalars(select(SearchSplit).where(
+        SearchSplit.client_id == client_id, SearchSplit.system == "yandex", SearchSplit.span.in_(spans),
+        SearchSplit.subject == sh.norm_subject(host_id)))}
+    if not have:
+        return None
+    end = start = max(have)
+    while (before := have.get(start - timedelta(days=1))) is not None and before.rule == have[end].rule:
+        start = before.period_from
+    if (end - start).days + 1 < MIN_DAYS:
+        return None
+    rows = [r for day, r in have.items() if day >= start]
+    return (start, end), {**{f: sum(getattr(r, f) for r in rows) for f in FIELDS}, "rule": have[end].rule}
+
+
+def keep_part(db: Session, client_id, span: str, host_id: str, numbers: dict | None) -> bool:
+    """Часть месяца Яндекса уже собрана, и новое чтение ее не заменяет: чисел в нем нет или оно про другой сайт."""
+    row = db.get(SearchSplit, (client_id, "yandex", span))
+    return row is not None and row.status == "ok" and (not numbers or row.subject != sh.norm_subject(host_id))
+
+
 def put_google(db: Session, client_id, span: str, site_url: str, period: tuple, got: dict | None) -> str:
     """got: ответ google_api.gsc_brand_split. Группы, о которой Google промолчал, мы не знаем: None, не ноль."""
     numbers = None
@@ -117,7 +191,8 @@ def put_google(db: Session, client_id, span: str, site_url: str, period: tuple, 
 
 def months_due(db: Session, client_id, system: str, today: date) -> list[tuple[str, tuple[date, date]]]:
     """Какие месяцы пора собрать: последний закончившийся и тот, с которым его сравнивают. Удачный не перечитываем, даже
-    если сайт сменился: отчет того месяца уже собран. Неудачный повторяем раз в сутки до RETRY_DAYS после конца."""
+    если сайт сменился: отчет того месяца уже собран. Неудачный и собранный за часть дней повторяем раз в сутки до
+    RETRY_DAYS после конца."""
     have = {r.span: r for r in db.scalars(select(SearchSplit).where(
         SearchSplit.client_id == client_id, SearchSplit.system == system))}
     out = []
@@ -127,7 +202,7 @@ def months_due(db: Session, client_id, system: str, today: date) -> list[tuple[s
         row = have.get(first.isoformat()[:7])
         if first < SINCE or (today - last).days < LAG_DAYS:
             continue
-        if row is not None and (row.status == "ok" or (today - last).days > RETRY_DAYS):
+        if row is not None and (row.status == "ok" and whole_month(row) or (today - last).days > RETRY_DAYS):
             continue
         out.append((first.isoformat()[:7], (first, last)))
     return out
@@ -151,6 +226,8 @@ def brand_growth_only(row: SearchSplit, before: SearchSplit | None, total: int |
     которых система промолчала, не прибавилось. Чего-то не знаем: вывода нет."""
     if before is None or before.subject != row.subject or before.rule != row.rule:
         return False  # другой сайт, или название между месяцами сменилось и считали по-разному
+    if not (whole_month(row) and whole_month(before)):
+        return False  # часть месяца с целым не сравниваем
     brand_was, brand_now = before.brand_clicks, row.brand_clicks
     if brand_now is None or brand_was is None or total is None or total_was is None:
         return False
@@ -170,10 +247,10 @@ def _domain(address: str | None) -> str | None:
         return None
 
 
-def _show(row: SearchSplit, total: int | None, growth: bool) -> dict:
+def _show(row: SearchSplit, total: int | None, growth: bool, partial: bool = False) -> dict:
     return {"status": row.status, "reason": row.reason, "from": row.period_from.isoformat(),
             "to": row.period_to.isoformat(), **{f: getattr(row, f) for f in FIELDS}, "total_clicks": total,
-            "brand_growth_only": growth}
+            "brand_growth_only": growth, "partial": partial}
 
 
 def _rows(db: Session, client_id, spans: list[str]) -> dict:
@@ -211,5 +288,7 @@ def month_view(db: Session, client_id, month: date, site_url: str | None, totals
                 or _domain(row.subject) != _domain(site_url):
             continue
         total, total_was = totals.get(system, (None, None))
-        out[system] = _show(row, total, brand_growth_only(row, rows.get((system, spans[1])), total, total_was))
+        partial = not whole_month(row)  # все переходы известны только за целый месяц: с частью дней их не сравнить
+        out[system] = _show(row, None if partial else total,
+                            brand_growth_only(row, rows.get((system, spans[1])), total, total_was), partial)
     return out

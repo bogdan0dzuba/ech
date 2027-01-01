@@ -134,6 +134,10 @@ def test_log_tells_saved_numbers_from_nothing_to_measure(db, gw):
     assert first == {"posts": 1, "views_ok": 1, "visits_ok": 1}
     assert collect(cid, gw, api, at=OUT + 10 * DAY) == {
         "posts": 1, "views_saved": 1, "visits_saved": 1, "nothing_to_do": 1}
+    db.execute(Publication.__table__.update().where(Publication.client_id == cid, Publication.channel == "tg")
+               .values(external_id="12"))  # выпущен заново: числа прежнего поста к новому не относятся
+    db.commit()
+    assert collect(cid, gw, at=OUT + 10 * DAY) == {"posts": 1, "views_unavailable": 1, "visits_skipped": 1}
 
 
 def test_channel_of_another_client_is_not_read(db, gw):

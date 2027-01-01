@@ -179,6 +179,14 @@ jobs:
             res=$(systemctl show -p Result --value $t.service 2>&1); code=$(systemctl show -p ExecMainStatus --value $t.service 2>&1)
             echo "$t.timer enabled=$e active=$a last=${last:-нет} next=${next:-нет}; $t.service result=$res status=$code"
           done
+          echo "== последний запуск echo-token-health (echo-ctl token-health-last, Issue 2193: счетчики шагов и классы ошибок; только сведения, не провал; службу не запускает)"
+          if [[ -x /opt/echo/bin/echo-ctl ]]; then
+            tl=$(sudo -n /opt/echo/bin/echo-ctl token-health-last 2>&1); tlrc=$?
+            if grep -q 'команды: status' <<< "$tl"; then echo "echo-ctl на сервере без token-health-last (ops/ еще не доставлен)"
+            else echo "$tl"; [[ $tlrc -eq 0 ]] || echo "итог запуска не показан (код $tlrc)"; fi
+          else
+            echo "echo-ctl еще нет"
+          fi
           # счет роботов нейросетей на блогах (Issue #611): постоянная служба, не таймер
           echo "echo-ai-bots.socket enabled=$(systemctl is-enabled echo-ai-bots.socket 2>&1) active=$(systemctl is-active echo-ai-bots.socket 2>&1)"
           # Журнал роботов в Caddyfile без держателя адреса: Caddy пишет записи (адрес посетителя) в journald. Это провал.

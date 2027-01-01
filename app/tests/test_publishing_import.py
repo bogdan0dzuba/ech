@@ -1019,11 +1019,13 @@ def test_month_cap_comes_from_package_and_override_beats_it(db, cid, tmp_path):
     assert run_import(tmp_path)[2].reason == "month_cap_exceeded 2026-12 2/2 override"
 
 
-def test_month_cap_of_future_package_limits_articles_dated_from_its_start(db, cid, tmp_path):
+def test_month_cap_of_future_package_limits_articles_dated_from_its_start(db, cid, tmp_path, monkeypatch):
     from datetime import date
 
+    from echo_api import service_package
     from echo_api.publishing import importer
 
+    monkeypatch.setattr(service_package, "today", lambda: date(2026, 12, 15))  # тариф еще не начался
     set_cap(db, cid, package=1, started_on=date(2027, 1, 10))
     write_n(tmp_path, 2, month="2026-12", day="2026-12-20")  # до начала тарифа: потолка нет
     write_n(tmp_path, 2, month="2027-01", day="2027-01-10")  # с первого дня тарифа
@@ -1041,11 +1043,13 @@ def test_month_cap_of_started_package_limits_earlier_dates_too(db, cid, tmp_path
     assert [r.reason for r in run_import(tmp_path)] == ["", "month_cap_exceeded 2026-12 1/1 package"]
 
 
-def test_month_left_in_start_month_takes_the_smaller_cap(db, cid):
+def test_month_left_in_start_month_takes_the_smaller_cap(db, cid, monkeypatch):
     from datetime import date
 
+    from echo_api import service_package
     from echo_api.publishing import importer
 
+    monkeypatch.setattr(service_package, "today", lambda: date(2026, 12, 15))  # тариф еще не начался
     set_cap(db, cid, override=1, package=3, legacy=True, started_on=date(2027, 1, 20))
     left = [importer.month_left(db, cid, 2027, m, now=NOW) for m in (1, 2)]
     assert left == [1, 3]  # январь: на даты до начала действует прежнее число

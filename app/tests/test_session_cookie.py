@@ -18,6 +18,12 @@ OLD = "a" * sc.LEGACY_TOKEN_LEN
 NEW = "b" * 48
 
 
+@pytest.fixture(autouse=True)
+def transition(monkeypatch):
+    """Переход с прежнего имени еще идет: после LEGACY_UNTIL (15.02.2027) тесты перехода иначе упали бы сами."""
+    monkeypatch.setattr(sc, "_now", lambda: sc.LEGACY_UNTIL - timedelta(days=1))
+
+
 @pytest.fixture
 def https(web, monkeypatch):
     """Кабинет как на сервере: cookie с Secure и __Host-."""

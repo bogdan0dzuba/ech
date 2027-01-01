@@ -6,7 +6,7 @@ export LC_ALL=C   # как в echo-ctl
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
-FUNC=$(sed -n '/^TH_UNIT=/,/^}/p' "$here/echo-ctl")
+FUNC=$(sed -n '/^TH_UNIT=/,/^TH_WAIT=/p; /^token_health_lines() {/,/^}/p; /^token_health_last() {/,/^}/p; /^token_health_run() {/,/^}/p' "$here/echo-ctl")
 [[ -n "$FUNC" ]] && grep -q '^token_health_run() {' <<< "$FUNC" || fail "token_health_run не найдена в echo-ctl"
 CASE=$(sed -n '/^  token-health-run)$/,/^    exit "\$rc" ;;$/p' "$here/echo-ctl")
 [[ -n "$CASE" ]] || fail "ветка token-health-run не найдена в echo-ctl"
@@ -29,6 +29,7 @@ systemctl() {
     start) [[ -z "${SC_NEWINV:-}" ]] || SC_INV=$SC_NEWINV; return "$SC_START_RC" ;;
     show) case "$3" in
         ConditionResult) echo "$SC_COND" ;; Result) echo "$SC_RESULT" ;; ExecMainStatus) echo "$SC_STATUS" ;; InvocationID) echo "$SC_INV" ;;
+        ActiveState) echo "${SC_ACT:-inactive}" ;; ExecMainExitTimestamp) echo "${SC_END:-Fri 2027-01-01 04:01:02 UTC}" ;;
       esac ;;
   esac
 }
@@ -238,6 +239,30 @@ grep -q 'systemctl start' "$T/calls" && fail "start без unit-файла"; mv 
 SC_COND=no; [[ "$(run)" == 3 ]] || fail "условие службы не выполнено: код не 3 (успех-пустышка)"
 grep -q 'условие службы не выполнено' "$T/log" || fail "нет объяснения про условие"
 SC_COND=yes; [[ "$(run)" == 0 ]] || fail "после возврата условий код не 0"
+
+# 6а. token-health-last (Issue #2193): итог прошлого запуска без нового; те же строки счетчиков и только классы ошибок
+last() { : > "$T/log"; : > "$T/calls"; local rc=0; token_health_last || rc=$?; echo "$rc"; }
+SC_RESULT=exit-code SC_STATUS=1 SC_ACT=failed
+JOURNAL=$'итог: ok=3\nитог webmaster (числа): client_failed=1, clients=5\nERROR echo_api.webmaster_collect: Вебмастер, клиент secret-client: ошибка AttributeError\nERROR echo_api.token_health: Числа дня упали: TypeError\nERROR echo.repo_health: Сверка установок упала: TypeError\nERROR echo_api.x: упал (KeyUnavailable)\nTraceback (most recent call last):\n  File "/opt/x.py", line 1\nsqlalchemy.exc.IntegrityError: (psycopg) secret-client\nERROR echo_api.y: клиент Ivanov\nERROR lib.z: письмо SecretError\nINFO echo_api.y: SecretError'
+[[ "$(last)" == 0 ]] || fail "last: код не 0 после сбоя службы"
+grep -qE 'systemctl (start|restart|stop|kill|reset-failed)' "$T/calls" && fail "last меняет состояние службы"
+grep -qxF 'token-health-last: Result=exit-code ExecMainStatus=1 закончилась=Fri 2027-01-01 04:01:02 UTC' "$T/log" || fail "last: нет итога: $(cat "$T/log")"
+grep -qxF 'token-health-last: итог webmaster (числа): client_failed=1, clients=5' "$T/log" || fail "last: нет строки счетчиков: $(cat "$T/log")"
+grep -qxF 'token-health-last: ошибки в журнале службы: AttributeError=1, IntegrityError=1, KeyUnavailable=1, TypeError=2, прочих строк ERROR: 2' "$T/log" || fail "last: классы ошибок: $(cat "$T/log")"
+grep -q 'secret-client\|Ivanov\|SecretError\|psycopg\|/opt/x' "$T/log" && fail "last: в журнал попал текст строки службы: $(cat "$T/log")"
+JOURNAL='итог: ok=1'; last >/dev/null
+grep -qxF 'token-health-last: ошибки в журнале службы: классов нет, прочих строк ERROR: 0' "$T/log" || fail "last: без ошибок: $(cat "$T/log")"
+SC_ACT=activating; [[ "$(last)" == 0 ]] && grep -q 'еще идет' "$T/log" && ! grep -q 'Result=' "$T/log" || fail "last: идущая проверка: $(cat "$T/log")"
+SC_ACT=inactive SC_RESULT='x; secret' SC_STATUS='1 secret' SC_END='secret'; last >/dev/null
+grep -qxF 'token-health-last: Result=неизвестно ExecMainStatus=неизвестно закончилась=неизвестно' "$T/log" || fail "last: текст systemctl: $(cat "$T/log")"
+SC_INV=''; [[ "$(last)" == 3 ]] || fail "last: нет записи запуска: код не 3"
+JOURNAL=$'Fri 2027-01-01 04:01:02 UTC [s=ab]\n    _SYSTEMD_INVOCATION_ID=aaaabbbbccccddddeeeeffff00001111\nитог: ok=7'
+[[ "$(last)" == 0 ]] || fail "last: запуск не найден по журналу"
+grep -qx 'journalctl _SYSTEMD_INVOCATION_ID=aaaabbbbccccddddeeeeffff00001111 .*' "$T/calls" && grep -qxF 'token-health-last: итог: ok=7' "$T/log" && ! grep -q 'Result=' "$T/log" || fail "last: запуск из журнала: $(cat "$T/calls" "$T/log")"
+SC_INV=0123456789abcdef0123456789abcdef SC_RESULT=success SC_STATUS=0 SC_ACT='' SC_END='' JOURNAL=''
+mv "$T/etc-systemd/echo-token-health.service" "$T/unit.off"; [[ "$(last)" == 3 ]] || fail "last: нет unit-файла: код не 3"; mv "$T/unit.off" "$T/etc-systemd/echo-token-health.service"
+grep -q '^  token-health-last)$' "$here/echo-ctl" && grep -q 'token-health-last' <<< "$(sed -n '/^  \*) die "команды:/p' "$here/echo-ctl")" || fail "команды token-health-last нет в echo-ctl"
+grep -q 'echo-ctl token-health-last' "$here/../.github/workflows/server-verify.yml" || fail "server-verify не показывает token-health-last"
 
 # 7a. выход команды: «еще идет» (2 у функции) это 0 (не красный запуск Actions), прочие коды сохраняются
 BR=$(sed '1d; $ s/ ;;$//' <<< "$CASE")

@@ -155,15 +155,16 @@ def test_reading_probes_send_the_same_requests_as_the_nightly_collection():
     assert sent["r1"]["sort"] == sent["r2"]["sort"] and sent["r1"]["limit"] == "1"
 
 
-def test_reading_probe_counts_rows_the_collection_would_refuse():
+def test_reading_probe_counts_unusual_rows():
     def rows(params):
         u = [{"dimensions": [{"name": n}], "metrics": m} for n, m in (
-            (URL_SENTINEL, [5, 1, 0]), (URL_SENTINEL, [5, None, 0]), (None, [1.5, 0, 0]), ("x", [-1, 0, 0]))]
-        return 200, {"query": {"metrics": params["metrics"].split(",")}, "sampled": False, "total_rows": 4, "data": u}
+            (URL_SENTINEL, [5, 1, 0]), (URL_SENTINEL, [5, None, 0]), (None, [1.5, 0, 0]), ("x", [-1, 0, 0]), ("y", ["2", 0, 0]))]
+        u.append({"dimensions": [{"name": "z"}, {"name": "лишняя"}], "metrics": [1, 0, 0]})
+        return 200, {"query": {"metrics": params["metrics"].split(",")}, "sampled": False, "total_rows": 6, "data": u}
 
     got = probe(Metrika(r2=rows))
-    assert dict(by(got)["r2"].fields) == {"http": 200, "rows": 4, "sampled": 0, "rounded": 0, "query": 1, "cols": 1,
-                                          "nourl": 1, "dup": 1, "nul": 1, "frac": 1, "big": 1}
+    assert dict(by(got)["r2"].fields) == {"http": 200, "rows": 6, "sampled": 0, "rounded": 0, "query": 1, "cols": 1,
+                                          "nourl": 1, "dup": 1, "nul": 1, "frac": 1, "big": 1, "odd": 2}
     assert all(OUT_RE.fullmatch(line) for line in text(got).splitlines()) and URL_SENTINEL not in text(got)
 
 

@@ -24,8 +24,9 @@ READ ONLY): токен у границы срока это отказ `token_exp
   расшифровываются позже, здесь только число строк);
 - r0 -> r1 -> r2 -> r3 -> r4 (Issue #2193): запрос ночного сбора чтения статей (`yandex_api.metrika_reading`) за
   последнюю закрытую неделю: отбор по имени сайта, затем сортировка по адресу, затем полная страница строк; r3 и r4 те
-  же запросы для времени и для переходов. У r2-r4 еще счетчики строк, из-за которых сбор не принимает отчет: без адреса
-  (nourl), с повтором адреса (dup), с пустым (nul), дробным (frac) показателем и вне границ (big). Самих значений нет.
+  же запросы для времени и для переходов. У r2-r4 еще счетчики необычных строк: без адреса (nourl; одну сбор пропускает, с двух отказ), с
+  повтором адреса (dup), с пустым (nul), дробным (frac) показателем (сбор отказывает, только если это наша статья), вне
+  границ (big) и не той формы (odd: группировка не одна или показатель не число). Самих значений нет.
 Полная остановка клиента (service_hold: заявка на удаление одобрена или просрочена, клиент закрыт или удален): отказ
 `service_hold` до обращения к Метрике, как у сборщика (#627).
 Контентная аналитика явно выключена (publisher.enabled = false в параметрах счетчика): пробы p и s не идут
@@ -211,8 +212,8 @@ def _numbers(values, count: int):
 
 
 def _row_faults(page: list) -> tuple:
-    """Сколько строк отчета не примет ночной сбор и почему; сами адреса и числа наружу не идут."""
-    c = dict.fromkeys(("nourl", "dup", "nul", "frac", "big"), 0)
+    """Сколько в отчете необычных строк и каких (см. начало файла); сами адреса и числа наружу не идут."""
+    c = dict.fromkeys(("nourl", "dup", "nul", "frac", "big", "odd"), 0)
     seen = set()
     for r in page:
         dims = r.get("dimensions") if isinstance(r, dict) else None
@@ -227,6 +228,8 @@ def _row_faults(page: list) -> tuple:
         values = r.get("metrics") if isinstance(r, dict) else None
         values = values if isinstance(values, list) else []
         nums = [v for v in values if isinstance(v, int | float) and not isinstance(v, bool)]
+        c["odd"] += (not isinstance(dims, list) or len(dims) != 1 or not isinstance(dims[0], dict)
+                     or len(nums) + sum(v is None for v in values) != len(values))
         c["nul"] += any(v is None for v in values)
         c["frac"] += any(isinstance(v, float) and v % 1 != 0 for v in nums)
         c["big"] += any(not 0 <= v <= METRIKA_MAX_VALUE for v in nums)

@@ -14,6 +14,7 @@
                    затем article_traits.MARK, какие статьи у клиента работают лучше и хуже (article_review.works),
                    и FOUND_MARK, страницы, которые люди уже находят в поиске (article_review.found_pages): адреса из
                    этого же списка; без чисел, меняются раз в месяц
+                   последней MONTH_CAP_MARK, сколько статей месяца примет импорт (потолок тарифа), если он задан
   topic-phrases.txt  общие фразы об услугах (phrases_export, #1773): без чисел, дат, ссылок и названий, два слоя защиты
   queries-yandex.tsv  запросы с числами больше не передаются (решение 1853): лежащий файл заменяется пустым
   improve-tasks.json  вышедшие страницы, которым нужен новый заголовок (page_improve.tasks, docs/PAGE-IMPROVE.md):
@@ -72,6 +73,7 @@ from echo_api import (
     post_results,
     queries_export,
     service_hold,
+    service_package,
     strategy_next,
     work_access,
 )
@@ -277,7 +279,8 @@ def _pages_text(db: Session, client: Client, pages: list, counts: Counter) -> st
     return gen.site_pages_tsv(pages, brief_mod.client_words(db, client.id), hold, long_posts,
                              post_results.standings(db, client.id, at), page_trials.running(db, client.id) is not None,
                              _learned(db, client.id, article_review.found_pages, "found_error", counts),
-                             _learned(db, client.id, article_review.works, "works_error", counts))
+                             _learned(db, client.id, article_review.works, "works_error", counts),
+                             service_package.month_cap(db, client.id)[0])
 
 
 def _foreign(db: Session, client: Client, manifest: dict) -> bool:

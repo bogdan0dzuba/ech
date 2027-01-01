@@ -377,8 +377,22 @@ class Queue(OwnCache):
                 self.assertEqual(naps, [step] * slept)
                 self.assertIn(line, out.getvalue())
                 self.assertEqual("упало" in out.getvalue(), states[-1] in ("cancelled",))
+                self.assertNotIn("head сменился", out.getvalue())
                 self.assertIn("#1 head " + HEAD, out.getvalue())
                 self.assertEqual(w.posts, [])
+
+    def test_checks_command_reports_a_new_head_during_the_wait(self):
+        out, naps, clock = io.StringIO(), [], [0.0]
+        lines = [("#1 head %s, обязательные проверки не закончены: backend" % sha, True) for sha in (HEAD, "f" * 40)]
+
+        def nap(sec):
+            naps.append(sec)
+            clock[0] += sec
+        with mock.patch.object(Q, "checks_line", side_effect=lines), \
+                mock.patch.object(Q, "time", mock.Mock(sleep=nap, monotonic=lambda: clock[0])), contextlib.redirect_stdout(out):
+            self.assertEqual(Q.main(["--checks", "1", "--wait", "9"]), 0)
+        self.assertEqual(len(naps), 1)  # новый head: не ждет дальше, сразу говорит
+        self.assertIn("head сменился (был %s)" % HEAD, out.getvalue())
 
     def test_reviewer_is_told_that_checks_are_running(self):
         for state, told in ((None, True), ("нет", True), ("success", False)):

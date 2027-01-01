@@ -342,15 +342,20 @@ def main(argv=None) -> int:
     def now() -> dt.datetime:
         return dt.datetime.now(dt.timezone.utc)
     until = time.monotonic() + args.wait * 60
+    seen = ""  # head, с которого начали ждать проверки
     while True:
         got, failed = None, ""
         try:
             if args.checks:
                 line, more = checks_line(api, args.checks)
-                if more and time.monotonic() + WAIT_STEP <= until:
+                head = line.split()[2].rstrip(",")
+                seen = seen or head
+                if more and head == seen and time.monotonic() + WAIT_STEP <= until:
                     time.sleep(WAIT_STEP)
                     continue
                 print(line)
+                if head != seen:
+                    print("Во время ожидания head сменился (был %s): прочитай новые коммиты, на старый head APPROVED не публикуй." % seen)
                 return 0
             items = read_queue(api, now())
             memory.save(complete=True)
@@ -379,7 +384,7 @@ def main(argv=None) -> int:
         print("Средний уровень: одна приемка на обе роли, вердикт с ролью «документы»+«сломай» (REVIEW-TIERS §1а)")
     print("Взят #%d, роль «%s», уровень «%s», head %s\n%s" % (got.number, args.take, got.level, got.head, got.title))
     if got.running or got.waits:
-        print("Проверки еще идут. Читай и испытывай сейчас, а APPROVED публикуй только после зеленых (REVIEW-TIERS, У1):\n"
+        print("Проверки еще идут. Читай и испытывай сейчас, а APPROVED публикуй только после зеленых, кроме текстовых страниц раздела 1в (REVIEW-TIERS, У1):\n"
               "python3 scripts/review_queue.py --checks %d --wait %d" % (got.number, WAIT_MAX))
     return 0
 

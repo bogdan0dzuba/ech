@@ -816,8 +816,8 @@ def test_unpicked_account_leaves_even_when_the_bank_is_silent_or_forgot_it(db, b
 
 
 def totals(db):
-    rub = reports.dds(db, reports.parse_period(day(1)[:4]))["currencies"][0]
-    return rub["in_minor"], rub["complete"], business.receipts(db, reports.today())["statement_complete"]
+    years = [reports.dds(db, reports.parse_period(y))["currencies"][0] for y in sorted({day(1)[:4], day(0)[:4]})]  # 1 января их два
+    return sum(rub["in_minor"] or 0 for rub in years), all(rub["complete"] for rub in years), business.receipts(db, reports.today())["statement_complete"]
 
 
 def not_read_today(db):
@@ -886,7 +886,7 @@ def test_choice_of_accounts_never_touches_operations(db, bank):
     assert bonds(db, a) == ("ok", ["matched"], 1)
     choose(db, "2222")
     assert [t.bank_ref for t in live(db)] == ["box"]  # отчет меняется сразу
-    [rub] = reports.income_by_client(db, reports.today().year)["currencies"]
+    [rub] = reports.income_by_client(db, int(day(1)[:4]))["currencies"]  # деньги пришли вчера
     assert rub["total_minor"] == 5000
     got = business.receipts(db, reports.today())
     assert (got["statement_minor"] or 0) + (got["unassigned_minor"] or 0) in (0, 5000)  # 0: вчера был прошлый месяц
@@ -1823,6 +1823,9 @@ def test_last_day_read_before_its_end(db, bank, emptied):
     late = db.scalar(select(FinImport).where(FinImport.account_id == acc.id, FinImport.period_to == today))
     late.period_from = min(late.period_from, closed)
     late.period_to, late.uploaded_at, acc.closed_on = closed, now() - timedelta(days=1), closed
+    # первого числа вчерашний день лежит в выписке прошлого месяца: ее тоже читали вчера
+    db.execute(update(FinImport).where(FinImport.account_id == acc.id, FinImport.period_to == closed)
+               .values(uploaded_at=late.uploaded_at))
     db.commit()
     mine = reports.statements(db).get(acc.id, [])
     state = reports.coverage(mine, closed, closed, today, closed)["state"]

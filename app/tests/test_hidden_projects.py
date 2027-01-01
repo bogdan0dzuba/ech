@@ -66,9 +66,9 @@ def case(world, db, gw):  # noqa: F811
         client = db.get(Client, cid)
         client.test = name == "P3"
         client.name, client.contact_name = mark + " фирма", mark + " контакт"
-        sp.assign(db, cid, boss, plan.id, date(2026, 12, 1), kind="paid", price_minor=100, months=1)
+        sp.assign(db, cid, boss, plan.id, sp.today().replace(day=1), kind="paid", price_minor=100, months=1)
         today = now().date()
-        operation(db, account, (today.month, today.day), "in", 700, category=income, client=client, purpose=mark,
+        operation(db, account, today, "in", 700, category=income, client=client, purpose=mark,
                   counterparty_name=mark + " плательщик", counterparty_inn="7700000009", note="заметка", bank_ref="ref")
         tx = db.scalar(select(FinTransaction.id).where(FinTransaction.client_id == cid))
         db.add(ClientPayment(client_id=cid, amount_minor=700, paid_on=today, period_from=today, period_to=today))
@@ -301,7 +301,7 @@ def test_bank_rows_stay_without_the_name(case, db):
 
 def test_search_still_finds_an_unbound_receipt(case, db):
     today = now().date()
-    operation(db, db.scalar(select(FinAccount)), (today.month, today.day), "in", 5, purpose="Свободный приход")
+    operation(db, db.scalar(select(FinAccount)), today, "in", 5, purpose="Свободный приход")
     hide(case)
     found = case.staff.get("/api/admin/finance/transactions", params={"q": "свободный"}).json()
     assert [x["purpose"] for x in found["items"]] == ["Свободный приход"]
@@ -325,7 +325,7 @@ def test_hiding_while_support_starts_again(case, db, hide_first):
 def test_cost_paid_from_the_bank_account(case, db):
     """Списание связано с проектом только расходом: клиента в самой операции нет, а назначение называет сайт."""
     url, today = "/api/admin/finance/transactions", now().date()
-    operation(db, db.scalar(select(FinAccount)), (today.month, today.day), "out", 555, purpose="Домен mark-p3.example",
+    operation(db, db.scalar(select(FinAccount)), today, "out", 555, purpose="Домен mark-p3.example",
               category=category(db, "Домены"))
     tx = str(db.scalar(select(FinTransaction.id).where(FinTransaction.amount_minor == 555)))
     cost = {"fin_transaction_id": tx, "kind": "acquisition", "occurred_on": today.isoformat(), "amount_minor": 555}

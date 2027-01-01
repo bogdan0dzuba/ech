@@ -31,6 +31,7 @@
 #   set-public NAME          несекретная настройка из stdin: выключатели из перечня PUBLIC_SWITCHES (значение проверяется по правилу перечня), а также ECHO_PAID_ACCESS (observe или enforce), ECHO_SALES_WORKSPACE (on или off), ECHO_SIGNUP (allowlist или closed), ECHO_SIGNUP_ALLOWLIST, ECHO_COMPANY_PROFILE (off, all или clients:<id клиента>,...), ECHO_GH_PROTECTED_REPO_IDS (номера репозиториев продукта через запятую); действует после перезапуска служб
 #   unset-public NAME        убрать строку настройки из api-public.env: выключатель из перечня PUBLIC_SWITCHES (кроме ECHO_AI_PROBE_MODE и тех, что имеют только выключающее значение) или ECHO_SALES_WORKSPACE, если прежнее назначение не включает раздел
 #   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google, результатов статей, сверки репозиториев, скорости PageSpeed, отклика постов, профилей Threads, калитки индексации, вклада статей, проверки страниц в поиске, своей проверки страниц и причин поиска (Issue #454, решение 1021, Issue #38, #875, #1768: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до своего TimeoutStartSec, это не ошибка), 1, 3 (запуск невозможен)
+#   token-health-last        итог последнего запуска той же службы без нового запуска (Issue #2193): Result, время конца, те же строки счетчиков и классы ошибок из журнала; только чтение; коды 0, 3
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
@@ -1169,8 +1170,65 @@ publisher_disable() {  # publisher_disable: выключить таймер пу
 
 TH_UNIT=echo-token-health.service
 TH_WAIT=600   # меньше ожидания чужих команд на блокировке echo-ctl (900 с)
+token_health_lines() {  # token_health_lines ЗАПУСК КОМАНДА: закрытые счетчики и классы ошибок из журнала этого запуска службы
+  local jr sum spec label none line rest l bad sfx='(Error|Exception|Unavailable|Timeout|Detected|Violation)' re_word='^ERROR echo[a-z_.]{0,40}: .*(ошибка|упал|упала|упало|упали|не удалась|не удался):? [(]?([A-Z][A-Za-z]{1,39})[)]?$' re_log re_exc errs='' other=0
+  re_log="^ERROR echo[a-z_.]{0,40}: .*[ (]([A-Z][A-Za-z]{0,39}$sfx)[)]?\$" re_exc="^([A-Za-z_0-9]+[.])*([A-Z][A-Za-z]{0,39}$sfx)(:.*)?\$"
+  # В публичный журнал Actions идут только строки со счетчиками из журнала службы этого запуска: итог проверки токенов и по одной строке сборщиков (решение 133; имена клиентов и тексты ошибок не передаются).
+  jr=$(journalctl "_SYSTEMD_INVOCATION_ID=$1" -o cat --no-pager 2>/dev/null || true)
+  sum=$(grep -E '^итог: ([a-z_]+=[0-9]+(, [a-z_]+=[0-9]+)*|подключений нет)$' <<< "$jr" | tail -n 1 || true)
+  if [[ -n "$sum" ]]; then log "$2: $sum"; else log "$2: строки «итог:» в журнале службы нет"; fi
+  # Строки сборщиков чисел (Метрика, Вебмастер, Google, результаты статей, сверка репозиториев, скорость PageSpeed, отклик постов, профили Threads, вклад статей, страницы в поиске, своя проверка страниц, причины поиска, числа дня, оперативные числа, чтение статей, исчерпанные аккаунты Метрики) и калитки индексации: тот же белый список, только закрытые коды счетчиков и числа
+  # (rights_*, skip_*, clients и т. п.), без значений, имен, адресов и текстов ошибок. Нет строки: сборщик не запускался или упал.
+  for spec in 'итог metrika (числа)|клиентов нет' 'итог webmaster (числа)|клиентов нет' 'итог Google (числа)|подключений нет' 'итог результатов статей|нет работы' 'итог сверки репозиториев|доступов нет' 'итог PageSpeed (скорость)|клиентов нет' 'итог отклика постов|клиентов нет' 'итог Threads|профилей нет' 'итог калитки индексации|нет клиентов' 'итог вклада статей|клиентов нет' 'итог проверки страниц|нет проектов' 'итог своей проверки страниц|нет проектов' 'итог причин поиска|нет проектов' 'итог чисел дня|клиентов нет' 'итог оперативных чисел|клиентов нет' 'итог чтения статей|клиентов нет' 'итог аккаунтов Метрики|исчерпанных нет'; do
+    label=${spec%%|*}; none=${spec##*|}; line=; bad=0
+    while IFS= read -r l; do   # точное начало строки и белый список остатка: строка с меткой в середине или с лишним текстом не проходит
+      [[ "$l" == "$label: "* ]] || continue
+      rest=${l#"$label: "}
+      if [[ "$rest" == "$none" || ( "$rest" =~ ^[a-z_]{1,40}=[0-9]{1,9}(,\ [a-z_]{1,40}=[0-9]{1,9}){0,199}$ ) ]]; then line=$l; else bad=1; fi
+    done <<< "$jr"
+    if [[ -n "$line" ]]; then log "$2: $line"
+    elif [[ "$bad" == 1 ]]; then log "$2: строка «$label» в журнале службы не по белому списку: не печатается"
+    else log "$2: строки «$label» в журнале службы нет (сборщик не запускался или упал)"; fi
+  done
+  # Классы ошибок Python (Issue #2193): у шага, который упал, строки счетчиков нет, а «client_failed=1» не говорит, на чем. Берется только имя класса
+  # в конце строки ERROR или в начале последней строки трассировки; сам текст, номер и метка клиента не печатаются, прочие строки ERROR только считаются.
+  while IFS= read -r l; do
+    if [[ "$l" =~ $re_word ]]; then errs+=${BASH_REMATCH[2]}$'\n'
+    elif [[ "$l" =~ $re_log ]]; then errs+=${BASH_REMATCH[1]}$'\n'
+    elif [[ "$l" =~ $re_exc ]]; then errs+=${BASH_REMATCH[2]}$'\n'
+    elif [[ "$l" == 'ERROR '* ]]; then other=$((other + 1)); fi
+  done <<< "$jr"
+  line=$(sort <<< "${errs%$'\n'}" | uniq -c | awk 'NF == 2 { printf "%s%s=%d", (n++ ? ", " : ""), $2, $1 }')
+  log "$2: ошибки в журнале службы: ${line:-классов нет}, прочих строк ERROR: $other"
+}
+
+token_health_last() {  # token_health_last: итог последнего запуска службы без нового запуска (Issue #2193); только чтение; код 0 показан, 3 показывать нечего
+  local inv res st act end
+  [[ -f /etc/systemd/system/$TH_UNIT ]] || { log "token-health-last: нет unit-файла $TH_UNIT (его ставит root-apply.sh)"; return 3; }
+  inv=$(systemctl show -p InvocationID --value "$TH_UNIT" 2>/dev/null || true)
+  # systemd мог забыть прошлый запуск (перезагрузка, выгруженный unit, решение 1009): тогда берем последний запуск из журнала, а Result и код неизвестны
+  if [[ ! "$inv" =~ ^[0-9a-f]{32}$ ]]; then
+    inv=$(journalctl "_SYSTEMD_UNIT=$TH_UNIT" -n 1 -o verbose --output-fields=_SYSTEMD_INVOCATION_ID --no-pager 2>/dev/null | sed -n 's/^ *_SYSTEMD_INVOCATION_ID=\([0-9a-f]\{32\}\)$/\1/p' | tail -n 1 || true)
+    [[ "$inv" =~ ^[0-9a-f]{32}$ ]] || { log "token-health-last: запусков службы не видно ни в systemd, ни в журнале"; return 3; }
+    log "token-health-last: systemd запуска не помнит, строки последнего запуска из журнала (Result неизвестен)"
+    token_health_lines "$inv" token-health-last
+    return 0
+  fi
+  act=$(systemctl show -p ActiveState --value "$TH_UNIT" 2>/dev/null || true)
+  res=$(systemctl show -p Result --value "$TH_UNIT" 2>/dev/null || true)
+  st=$(systemctl show -p ExecMainStatus --value "$TH_UNIT" 2>/dev/null || true)
+  end=$(systemctl show -p ExecMainExitTimestamp --value "$TH_UNIT" 2>/dev/null || true)
+  [[ "$res" =~ ^[a-z-]{1,40}$ ]] || res=неизвестно
+  [[ "$st" =~ ^[0-9]{1,3}$ ]] || st=неизвестно
+  [[ "$end" =~ ^[A-Z][a-z]{2}\ [0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:]{8}\ [A-Z]{3,4}$ ]] || end=неизвестно
+  if [[ "$act" == activating ]]; then log "token-health-last: проверка еще идет, строки ниже неполные"
+  else log "token-health-last: Result=$res ExecMainStatus=$st закончилась=$end"; fi
+  token_health_lines "$inv" token-health-last
+  return 0
+}
+
 token_health_run() {  # token_health_run: разовый запуск службы проверки токенов и ожидание итога; код 0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен
-  local rc=0 cond res st inv sum inv_before jr spec label none line rest l bad
+  local rc=0 cond res st inv inv_before
   # Условия службы (ConditionPathExists) systemd проверяет молча: без них запуск «успешен» и ничего не делает, поэтому сначала свои проверки с понятным отказом.
   [[ -f $FLAG && ! -L $FLAG ]] || { log "token-health-run: службе API не разрешен запуск (нет $FLAG): проверка не запущена"; return 3; }
   [[ -d $ROOT/current/api ]] || { log "token-health-run: нет текущего релиза ($ROOT/current/api): проверка не запущена"; return 3; }
@@ -1192,26 +1250,8 @@ token_health_run() {  # token_health_run: разовый запуск служб
   [[ "$st" =~ ^[0-9]{1,3}$ ]] || st=неизвестно
   if [[ "$cond" == no ]]; then log "token-health-run: условие службы не выполнено, она не запускалась (Result=$res)"; return 3; fi
   log "token-health-run: Result=$res ExecMainStatus=$st"
-  # В публичный журнал Actions идут только строки со счетчиками из журнала службы этого запуска: итог проверки токенов и по одной строке сборщиков (решение 133; имена клиентов и тексты ошибок не передаются).
   inv=$(systemctl show -p InvocationID --value "$TH_UNIT" 2>/dev/null || true)
-  if [[ "$inv" =~ ^[0-9a-f]{32}$ ]]; then
-    jr=$(journalctl "_SYSTEMD_INVOCATION_ID=$inv" -o cat --no-pager 2>/dev/null || true)
-    sum=$(grep -E '^итог: ([a-z_]+=[0-9]+(, [a-z_]+=[0-9]+)*|подключений нет)$' <<< "$jr" | tail -n 1 || true)
-    if [[ -n "$sum" ]]; then log "token-health-run: $sum"; else log "token-health-run: строки «итог:» в журнале службы нет"; fi
-    # Строки сборщиков чисел (Метрика, Вебмастер, Google, результаты статей, сверка репозиториев, скорость PageSpeed, отклик постов, профили Threads, вклад статей, страницы в поиске, своя проверка страниц, причины поиска, числа дня, оперативные числа, чтение статей, исчерпанные аккаунты Метрики) и калитки индексации: тот же белый список, только закрытые коды счетчиков и числа
-    # (rights_*, skip_*, clients и т. п.), без значений, имен, адресов и текстов ошибок. Нет строки: сборщик не запускался или упал.
-    for spec in 'итог metrika (числа)|клиентов нет' 'итог webmaster (числа)|клиентов нет' 'итог Google (числа)|подключений нет' 'итог результатов статей|нет работы' 'итог сверки репозиториев|доступов нет' 'итог PageSpeed (скорость)|клиентов нет' 'итог отклика постов|клиентов нет' 'итог Threads|профилей нет' 'итог калитки индексации|нет клиентов' 'итог вклада статей|клиентов нет' 'итог проверки страниц|нет проектов' 'итог своей проверки страниц|нет проектов' 'итог причин поиска|нет проектов' 'итог чисел дня|клиентов нет' 'итог оперативных чисел|клиентов нет' 'итог чтения статей|клиентов нет' 'итог аккаунтов Метрики|исчерпанных нет'; do
-      label=${spec%%|*}; none=${spec##*|}; line=; bad=0
-      while IFS= read -r l; do   # точное начало строки и белый список остатка: строка с меткой в середине или с лишним текстом не проходит
-        [[ "$l" == "$label: "* ]] || continue
-        rest=${l#"$label: "}
-        if [[ "$rest" == "$none" || ( "$rest" =~ ^[a-z_]{1,40}=[0-9]{1,9}(,\ [a-z_]{1,40}=[0-9]{1,9}){0,199}$ ) ]]; then line=$l; else bad=1; fi
-      done <<< "$jr"
-      if [[ -n "$line" ]]; then log "token-health-run: $line"
-      elif [[ "$bad" == 1 ]]; then log "token-health-run: строка «$label» в журнале службы не по белому списку: не печатается"
-      else log "token-health-run: строки «$label» в журнале службы нет (сборщик не запускался или упал)"; fi
-    done
-  fi
+  if [[ "$inv" =~ ^[0-9a-f]{32}$ ]]; then token_health_lines "$inv" token-health-run; fi
   [[ "$res" == success && "$st" == 0 ]] || return 1
   return 0
 }
@@ -1897,6 +1937,12 @@ case "$cmd" in
     # Служба идет дольше ожидания (до своего TimeoutStartSec при сборщиках чисел): запуск не провален, итог смотреть позже; красный запуск Actions был бы ложной тревогой
     (( rc != 2 )) || rc=0
     exit "$rc" ;;
+  token-health-last)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
+    rc=0; token_health_last || rc=$?
+    log "token-health-last: код выхода $rc (0 итог показан, 3 показывать нечего)"
+    exit "$rc" ;;
   sync-env)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -f $SECRETS_SRC && ! -L $SECRETS_SRC && $(stat -c '%U:%a' "$SECRETS_SRC") == echo-deploy:600 ]] || die "нет $SECRETS_SRC с правами echo-deploy 0600"
@@ -2120,5 +2166,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | upkeep-status | upkeep-check | upkeep-run | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | niche-reach | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО | client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО | ai-launch ШАГ САЙТ КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | upkeep-status | upkeep-check | upkeep-run | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | niche-reach | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО | client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО | ai-launch ШАГ САЙТ КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | token-health-last | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

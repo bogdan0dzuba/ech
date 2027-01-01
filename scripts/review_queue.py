@@ -384,7 +384,7 @@ def main(argv=None) -> int:
         print("Средний уровень: одна приемка на обе роли, вердикт с ролью «документы»+«сломай» (REVIEW-TIERS §1а)")
     print("Взят #%d, роль «%s», уровень «%s», head %s\n%s" % (got.number, args.take, got.level, got.head, got.title))
     if got.running or got.waits:
-        print("Проверки еще идут. Читай и испытывай сейчас, а APPROVED публикуй только после зеленых (REVIEW-TIERS, У1):\n"
+        print("Проверки еще идут. Читай и испытывай сейчас, а APPROVED публикуй только после зеленых, кроме текстовых страниц раздела 1в (REVIEW-TIERS, У1):\n"
               "python3 scripts/review_queue.py --checks %d --wait %d" % (got.number, WAIT_MAX))
     return 0
 

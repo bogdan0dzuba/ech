@@ -816,8 +816,10 @@ def test_unpicked_account_leaves_even_when_the_bank_is_silent_or_forgot_it(db, b
 
 
 def totals(db):
-    years = [reports.dds(db, reports.parse_period(y))["currencies"][0] for y in sorted({day(1)[:4], day(0)[:4]})]  # 1 января их два
-    return sum(rub["in_minor"] or 0 for rub in years), all(rub["complete"] for rub in years), business.receipts(db, reports.today())["statement_complete"]
+    # 1 января вчерашний день лежит в прошлом году
+    years = [reports.dds(db, reports.parse_period(y))["currencies"][0] for y in sorted({day(1)[:4], day(0)[:4]})]
+    return sum(r["in_minor"] or 0 for r in years), all(r["complete"] for r in years), \
+        business.receipts(db, reports.today())["statement_complete"]
 
 
 def not_read_today(db):

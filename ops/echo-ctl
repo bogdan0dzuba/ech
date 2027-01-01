@@ -1171,7 +1171,8 @@ publisher_disable() {  # publisher_disable: выключить таймер пу
 TH_UNIT=echo-token-health.service
 TH_WAIT=600   # меньше ожидания чужих команд на блокировке echo-ctl (900 с)
 token_health_lines() {  # token_health_lines ЗАПУСК КОМАНДА: закрытые счетчики и классы ошибок из журнала этого запуска службы
-  local jr sum spec label none line rest l bad re_log='^ERROR echo[a-z_.]{0,40}: .*[ (]([A-Z][A-Za-z]{0,39}(Error|Exception|Unavailable|Timeout|Detected|Violation))[)]?$' re_exc='^([a-z_0-9]+[.])*([A-Z][A-Za-z]{1,39}(Error|Exception))(:.*)?$' errs='' other=0
+  local jr sum spec label none line rest l bad sfx='(Error|Exception|Unavailable|Timeout|Detected|Violation)' re_word='^ERROR echo[a-z_.]{0,40}: .*(ошибка|упал|упала|упало|упали|не удалась|не удался):? [(]?([A-Z][A-Za-z]{1,39})[)]?$' re_log re_exc errs='' other=0
+  re_log="^ERROR echo[a-z_.]{0,40}: .*[ (]([A-Z][A-Za-z]{0,39}$sfx)[)]?\$" re_exc="^([A-Za-z_0-9]+[.])*([A-Z][A-Za-z]{0,39}$sfx)(:.*)?\$"
   # В публичный журнал Actions идут только строки со счетчиками из журнала службы этого запуска: итог проверки токенов и по одной строке сборщиков (решение 133; имена клиентов и тексты ошибок не передаются).
   jr=$(journalctl "_SYSTEMD_INVOCATION_ID=$1" -o cat --no-pager 2>/dev/null || true)
   sum=$(grep -E '^итог: ([a-z_]+=[0-9]+(, [a-z_]+=[0-9]+)*|подключений нет)$' <<< "$jr" | tail -n 1 || true)
@@ -1192,7 +1193,8 @@ token_health_lines() {  # token_health_lines ЗАПУСК КОМАНДА: зак
   # Классы ошибок Python (Issue #2193): у шага, который упал, строки счетчиков нет, а «client_failed=1» не говорит, на чем. Берется только имя класса
   # в конце строки ERROR или в начале последней строки трассировки; сам текст, номер и метка клиента не печатаются, прочие строки ERROR только считаются.
   while IFS= read -r l; do
-    if [[ "$l" =~ $re_log ]]; then errs+=${BASH_REMATCH[1]}$'\n'
+    if [[ "$l" =~ $re_word ]]; then errs+=${BASH_REMATCH[2]}$'\n'
+    elif [[ "$l" =~ $re_log ]]; then errs+=${BASH_REMATCH[1]}$'\n'
     elif [[ "$l" =~ $re_exc ]]; then errs+=${BASH_REMATCH[2]}$'\n'
     elif [[ "$l" == 'ERROR '* ]]; then other=$((other + 1)); fi
   done <<< "$jr"

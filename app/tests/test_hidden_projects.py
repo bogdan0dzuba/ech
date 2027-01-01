@@ -1,6 +1,6 @@
 """Проект, скрытый от остальных администраторов (Issue #1671): для них его нет ни в одном маршруте."""
 import uuid
-from datetime import date, timedelta
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import func, select, text

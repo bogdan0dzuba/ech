@@ -243,12 +243,12 @@ SC_COND=yes; [[ "$(run)" == 0 ]] || fail "после возврата услов
 # 6а. token-health-last (Issue #2193): итог прошлого запуска без нового; те же строки счетчиков и только классы ошибок
 last() { : > "$T/log"; : > "$T/calls"; local rc=0; token_health_last || rc=$?; echo "$rc"; }
 SC_RESULT=exit-code SC_STATUS=1 SC_ACT=failed
-JOURNAL=$'итог: ok=3\nитог webmaster (числа): client_failed=1, clients=5\nERROR echo_api.webmaster_collect: Вебмастер, клиент secret-client: ошибка AttributeError\nERROR echo_api.token_health: Числа дня упали: TypeError\nERROR echo.repo_health: Сверка установок упала: TypeError\nERROR echo_api.x: упал (KeyUnavailable)\nTraceback (most recent call last):\n  File "/opt/x.py", line 1\nsqlalchemy.exc.IntegrityError: (psycopg) secret-client\nERROR echo_api.y: клиент Ivanov\nERROR lib.z: письмо SecretError\nINFO echo_api.y: SecretError'
+JOURNAL=$'итог: ok=3\nитог webmaster (числа): client_failed=1, clients=5\nERROR echo_api.webmaster_collect: Вебмастер, клиент secret-client: ошибка AttributeError\nERROR echo_api.token_health: Числа дня упали: TypeError\nERROR echo.repo_health: Сверка установок упала: TypeError\nERROR echo_api.x: упал (KeyUnavailable)\nTraceback (most recent call last):\n  File "/opt/x.py", line 1\nsqlalchemy.exc.IntegrityError: (psycopg) secret-client\nERROR echo_api.z: сбор упал (RateLimited)\npsycopg.errors.UniqueViolation: secret-client\nhttpx.ReadTimeout\nERROR echo_api.y: клиент Ivanov\nERROR lib.z: письмо SecretError\nINFO echo_api.y: SecretError'
 [[ "$(last)" == 0 ]] || fail "last: код не 0 после сбоя службы"
 grep -qE 'systemctl (start|restart|stop|kill|reset-failed)' "$T/calls" && fail "last меняет состояние службы"
 grep -qxF 'token-health-last: Result=exit-code ExecMainStatus=1 закончилась=Fri 2027-01-01 04:01:02 UTC' "$T/log" || fail "last: нет итога: $(cat "$T/log")"
 grep -qxF 'token-health-last: итог webmaster (числа): client_failed=1, clients=5' "$T/log" || fail "last: нет строки счетчиков: $(cat "$T/log")"
-grep -qxF 'token-health-last: ошибки в журнале службы: AttributeError=1, IntegrityError=1, KeyUnavailable=1, TypeError=2, прочих строк ERROR: 2' "$T/log" || fail "last: классы ошибок: $(cat "$T/log")"
+grep -qxF 'token-health-last: ошибки в журнале службы: AttributeError=1, IntegrityError=1, KeyUnavailable=1, RateLimited=1, ReadTimeout=1, TypeError=2, UniqueViolation=1, прочих строк ERROR: 2' "$T/log" || fail "last: классы ошибок: $(cat "$T/log")"
 grep -q 'secret-client\|Ivanov\|SecretError\|psycopg\|/opt/x' "$T/log" && fail "last: в журнал попал текст строки службы: $(cat "$T/log")"
 JOURNAL='итог: ok=1'; last >/dev/null
 grep -qxF 'token-health-last: ошибки в журнале службы: классов нет, прочих строк ERROR: 0' "$T/log" || fail "last: без ошибок: $(cat "$T/log")"
@@ -258,6 +258,7 @@ grep -qxF 'token-health-last: Result=неизвестно ExecMainStatus=неи�
 SC_INV=''; [[ "$(last)" == 3 ]] || fail "last: нет записи запуска: код не 3"
 JOURNAL=$'Fri 2027-01-01 04:01:02 UTC [s=ab]\n    _SYSTEMD_INVOCATION_ID=aaaabbbbccccddddeeeeffff00001111\nитог: ok=7'
 [[ "$(last)" == 0 ]] || fail "last: запуск не найден по журналу"
+grep -q '^journalctl _SYSTEMD_UNIT=echo-token-health.service -n 1 ' "$T/calls" || fail "last: запуск ищется не по своей службе: $(cat "$T/calls")"
 grep -qx 'journalctl _SYSTEMD_INVOCATION_ID=aaaabbbbccccddddeeeeffff00001111 .*' "$T/calls" && grep -qxF 'token-health-last: итог: ok=7' "$T/log" && ! grep -q 'Result=' "$T/log" || fail "last: запуск из журнала: $(cat "$T/calls" "$T/log")"
 SC_INV=0123456789abcdef0123456789abcdef SC_RESULT=success SC_STATUS=0 SC_ACT='' SC_END='' JOURNAL=''
 mv "$T/etc-systemd/echo-token-health.service" "$T/unit.off"; [[ "$(last)" == 3 ]] || fail "last: нет unit-файла: код не 3"; mv "$T/unit.off" "$T/etc-systemd/echo-token-health.service"

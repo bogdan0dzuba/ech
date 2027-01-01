@@ -124,6 +124,35 @@ def test_telegram_numbers_are_taken_once_at_seven_days(db, gw):
     assert len(asked) == 1  # второй раз не спрашиваем: иначе возраст чисел у постов разный
 
 
+def test_log_tells_saved_numbers_from_nothing_to_measure(db, gw):
+    cid = make_client(db)
+    channel(db, cid)
+    post(db, cid)
+    api = Metrika(active=[OUT.date() + n * DAY for n in range(-3, 9)])
+    assert collect(cid, gw, api, at=OUT + DAY) == {"posts": 1, "nothing_to_do": 1}
+    first = collect(cid, gw, api, at=OUT + 9 * DAY, fetch=lambda _url: message(11))
+    assert first == {"posts": 1, "views_ok": 1, "visits_ok": 1}
+    assert collect(cid, gw, api, at=OUT + 10 * DAY) == {
+        "posts": 1, "views_saved": 1, "visits_saved": 1, "nothing_to_do": 1}
+    db.execute(Publication.__table__.update().where(Publication.client_id == cid, Publication.channel == "tg")
+               .values(external_id="12"))  # выпущен заново: числа прежнего поста к новому не относятся
+    db.commit()
+    assert collect(cid, gw, at=OUT + 10 * DAY) == {"posts": 1, "views_unavailable": 1, "visits_skipped": 1}
+
+
+def test_channel_of_another_client_is_not_read(db, gw):
+    cid, stranger = make_client(db), make_client(db)
+    channel(db, stranger)
+    pid = post(db, cid)
+
+    def fetch(_url):
+        raise AssertionError("канал подключен у другого клиента")
+
+    for _ in range(2):  # неудача не считается снятым числом
+        assert collect(cid, gw, fetch=fetch) == {"posts": 1, "views_moved": 1}
+    assert stat(db, pid).views_state == "moved"
+
+
 def test_silent_telegram_is_asked_again_and_is_not_zero(db, gw):
     cid = make_client(db)
     channel(db, cid)

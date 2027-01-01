@@ -377,6 +377,7 @@ class Queue(OwnCache):
                 self.assertEqual(naps, [step] * slept)
                 self.assertIn(line, out.getvalue())
                 self.assertEqual("упало" in out.getvalue(), states[-1] in ("cancelled",))
+                self.assertNotIn("head сменился", out.getvalue())
                 self.assertIn("#1 head " + HEAD, out.getvalue())
                 self.assertEqual(w.posts, [])
 

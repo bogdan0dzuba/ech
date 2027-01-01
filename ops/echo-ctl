@@ -31,7 +31,7 @@
 #   set-public NAME          несекретная настройка из stdin: выключатели из перечня PUBLIC_SWITCHES (значение проверяется по правилу перечня), а также ECHO_PAID_ACCESS (observe или enforce), ECHO_SALES_WORKSPACE (on или off), ECHO_SIGNUP (allowlist или closed), ECHO_SIGNUP_ALLOWLIST, ECHO_COMPANY_PROFILE (off, all или clients:<id клиента>,...), ECHO_GH_PROTECTED_REPO_IDS (номера репозиториев продукта через запятую); действует после перезапуска служб
 #   unset-public NAME        убрать строку настройки из api-public.env: выключатель из перечня PUBLIC_SWITCHES (кроме ECHO_AI_PROBE_MODE и тех, что имеют только выключающее значение) или ECHO_SALES_WORKSPACE, если прежнее назначение не включает раздел
 #   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google, результатов статей, сверки репозиториев, скорости PageSpeed, отклика постов, профилей Threads, калитки индексации, вклада статей, проверки страниц в поиске, своей проверки страниц и причин поиска (Issue #454, решение 1021, Issue #38, #875, #1768: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до своего TimeoutStartSec, это не ошибка), 1, 3 (запуск невозможен)
-#   token-health-last        итог последнего запуска той же службы без нового запуска (Issue #2193): Result, время конца, те же строки счетчиков и классы ошибок из журнала; только чтение; коды 0, 3
+#   token-health-last        итог последнего запуска той же службы и последнего неудачного за 7 дней без нового запуска (Issue #2193): Result, время конца, те же строки счетчиков и классы ошибок из журнала; только чтение; коды 0, 3
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
@@ -1202,6 +1202,18 @@ token_health_lines() {  # token_health_lines ЗАПУСК КОМАНДА: зак
   log "$2: ошибки в журнале службы: ${line:-классов нет}, прочих строк ERROR: $other"
 }
 
+token_health_failed() {  # token_health_failed ПОКАЗАННЫЙ: последний неудачный запуск за 7 дней, если он не тот, что уже показан: повторный удачный запуск не прячет причину сбоя
+  local jr inv at
+  # запись самого systemd «Failed with result» (MESSAGE_ID unit-failure-result) о нашей службе
+  jr=$(journalctl _PID=1 "UNIT=$TH_UNIT" MESSAGE_ID=d9b373ed55a64feb8242e02dbe79a49c --since=-7d -n 1 -o verbose --output-fields=INVOCATION_ID --no-pager 2>/dev/null || true)
+  inv=$(sed -n 's/^ *INVOCATION_ID=\([0-9a-f]\{32\}\)$/\1/p' <<< "$jr" | tail -n 1)
+  [[ "$inv" =~ ^[0-9a-f]{32}$ ]] || { log "token-health-last: неудачных запусков за 7 дней в журнале нет"; return 0; }
+  [[ "$inv" != "$1" ]] || return 0
+  at=$(sed -n 's/^[A-Z][a-z][a-z] \([0-9]\{4\}-[0-9][0-9]-[0-9][0-9] [0-9:]\{8\}\)[.0-9]* \([A-Z]\{3,4\}\) .*/\1 \2/p' <<< "$jr" | tail -n 1)
+  log "token-health-last: ниже последний неудачный запуск, закончился ${at:-неизвестно когда}"
+  token_health_lines "$inv" token-health-failed
+}
+
 token_health_last() {  # token_health_last: итог последнего запуска службы без нового запуска (Issue #2193); только чтение; код 0 показан, 3 показывать нечего
   local inv res st act end
   [[ -f /etc/systemd/system/$TH_UNIT ]] || { log "token-health-last: нет unit-файла $TH_UNIT (его ставит root-apply.sh)"; return 3; }
@@ -1212,6 +1224,7 @@ token_health_last() {  # token_health_last: итог последнего зап
     [[ "$inv" =~ ^[0-9a-f]{32}$ ]] || { log "token-health-last: запусков службы не видно ни в systemd, ни в журнале"; return 3; }
     log "token-health-last: systemd запуска не помнит, строки последнего запуска из журнала (Result неизвестен)"
     token_health_lines "$inv" token-health-last
+    token_health_failed "$inv"
     return 0
   fi
   act=$(systemctl show -p ActiveState --value "$TH_UNIT" 2>/dev/null || true)
@@ -1224,6 +1237,7 @@ token_health_last() {  # token_health_last: итог последнего зап
   if [[ "$act" == activating ]]; then log "token-health-last: проверка еще идет, строки ниже неполные"
   else log "token-health-last: Result=$res ExecMainStatus=$st закончилась=$end"; fi
   token_health_lines "$inv" token-health-last
+  token_health_failed "$inv"
   return 0
 }
 

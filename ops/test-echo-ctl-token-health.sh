@@ -6,7 +6,7 @@ export LC_ALL=C   # как в echo-ctl
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
-FUNC=$(sed -n '/^TH_UNIT=/,/^TH_WAIT=/p; /^token_health_lines() {/,/^}/p; /^token_health_last() {/,/^}/p; /^token_health_run() {/,/^}/p' "$here/echo-ctl")
+FUNC=$(sed -n '/^TH_UNIT=/,/^TH_WAIT=/p; /^token_health_lines() {/,/^}/p; /^token_health_failed() {/,/^}/p; /^token_health_last() {/,/^}/p; /^token_health_run() {/,/^}/p' "$here/echo-ctl")
 [[ -n "$FUNC" ]] && grep -q '^token_health_run() {' <<< "$FUNC" || fail "token_health_run не найдена в echo-ctl"
 CASE=$(sed -n '/^  token-health-run)$/,/^    exit "\$rc" ;;$/p' "$here/echo-ctl")
 [[ -n "$CASE" ]] || fail "ветка token-health-run не найдена в echo-ctl"
@@ -34,7 +34,14 @@ systemctl() {
   esac
 }
 JOURNAL=''
-journalctl() { echo "journalctl $*" >> "$T/calls"; printf '%s\n' "$JOURNAL"; }
+journalctl() {
+  echo "journalctl $*" >> "$T/calls"
+  case "$*" in
+    *MESSAGE_ID=*) printf '%s\n' "${FAILED_REC:-}" ;;
+    *=bbbb0000bbbb0000bbbb0000bbbb0000*) printf '%s\n' "$FAILED_JOURNAL" ;;
+    *) printf '%s\n' "$JOURNAL" ;;
+  esac
+}
 eval "$FUNC"
 run() { : > "$T/log"; : > "$T/calls"; local rc=0; token_health_run || rc=$?; echo "$rc"; }
 
@@ -252,6 +259,20 @@ grep -qxF 'token-health-last: ошибки в журнале службы: Attri
 grep -q 'secret-client\|Ivanov\|SecretError\|psycopg\|/opt/x' "$T/log" && fail "last: в журнал попал текст строки службы: $(cat "$T/log")"
 JOURNAL='итог: ok=1'; last >/dev/null
 grep -qxF 'token-health-last: ошибки в журнале службы: классов нет, прочих строк ERROR: 0' "$T/log" || fail "last: без ошибок: $(cat "$T/log")"
+grep -qxF 'token-health-last: неудачных запусков за 7 дней в журнале нет' "$T/log" || fail "last: нет строки «неудачных нет»: $(cat "$T/log")"
+# удачный повтор не прячет прошлый сбой: он показан отдельно под своим именем
+FAILED_REC=$'Fri 2027-01-01 03:59:41.123456 UTC [s=ab;i=1]\n    INVOCATION_ID=bbbb0000bbbb0000bbbb0000bbbb0000'
+FAILED_JOURNAL=$'итог чисел дня: client_failed=1\nERROR echo_api.metric_days: числа дня: клиент secret-client (TypeError)'
+[[ "$(last)" == 0 ]] || fail "last: неудачный запуск: код не 0"
+for want in 'token-health-last: итог: ok=1' 'token-health-last: ниже последний неудачный запуск, закончился 2027-01-01 03:59:41 UTC' \
+            'token-health-failed: итог чисел дня: client_failed=1' 'token-health-failed: ошибки в журнале службы: TypeError=1, прочих строк ERROR: 0'; do
+  grep -qxF "$want" "$T/log" || fail "last: нет строки «$want»: $(cat "$T/log")"
+done
+grep -q 'secret-client' "$T/log" && fail "last: метка клиента из неудачного запуска"
+grep -q '^journalctl _PID=1 UNIT=echo-token-health.service MESSAGE_ID=' "$T/calls" || fail "last: сбой ищется не по записи systemd о своей службе"
+FAILED_REC="    INVOCATION_ID=$SC_INV"; last >/dev/null
+grep -q 'token-health-failed\|неудачн' "$T/log" && fail "last: показанный запуск напечатан второй раз"
+FAILED_REC='' FAILED_JOURNAL=''
 SC_ACT=activating; [[ "$(last)" == 0 ]] && grep -q 'еще идет' "$T/log" && ! grep -q 'Result=' "$T/log" || fail "last: идущая проверка: $(cat "$T/log")"
 SC_ACT=inactive SC_RESULT='x; secret' SC_STATUS='1 secret' SC_END='secret'; last >/dev/null
 grep -qxF 'token-health-last: Result=неизвестно ExecMainStatus=неизвестно закончилась=неизвестно' "$T/log" || fail "last: текст systemctl: $(cat "$T/log")"

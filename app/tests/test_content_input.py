@@ -415,6 +415,8 @@ def test_month_cap_mark_follows_the_cap_of_import(full, db):
     """Автор ставит даты в пределах потолка месяца: канал и ручная выгрузка называют то же число, что у импорта."""
     first = item_of(run(db))
     client = db.get(Client, full[1])
+    db.add(Client(name="Другой", slug="other-ru", strategy_month_override=7,
+                  strategy_month_override_reason="чужой потолок", strategy_month_override_at=now()))
     for cap in (30, 12):
         client.strategy_month_override, client.strategy_month_override_reason = cap, "тест потолка"
         client.strategy_month_override_at, client.strategy_month_override_legacy = now(), False

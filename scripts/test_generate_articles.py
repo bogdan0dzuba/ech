@@ -202,6 +202,7 @@ class Generate(Base):
     def test_full_month_moves_dates_to_next_month(self):
         """Потолок 30, в месяце 31 день: 31-я статья получает дату следующего месяца, а не отказ импорта."""
         self.month_of(29)
+        self.month_of(20, "2026-11")  # чужой месяц места не занимает
         self.plan([f"tema-{i}\tзапрос номер {i}\t" + CARD for i in range(3)])
         pages = self.cdir / "site-pages.tsv"
         for head, want in (("", ["2026-12-30", "2026-12-31", "2027-01-01"]),
@@ -1312,6 +1313,19 @@ class Thread(Base):
         with self.assertRaises(ga.GenError) as cm:
             self.ingest()
         self.assertIn("предел в день", str(cm.exception))
+
+    def test_ingest_refuses_month_filled_after_prepare(self):
+        self.prepare()
+        self.answer()
+        month = self.cdir / "2026-12"
+        month.mkdir()
+        (month / "05-x5.md").write_text("---\ntitle: x\ndate: 2026-12-30\n---\nтекст\n", encoding="utf-8")
+        pages = self.cdir / "site-pages.tsv"
+        pages.write_text("# month_cap=1\n", encoding="utf-8")
+        with self.assertRaisesRegex(ga.GenError, "потолок месяца"):
+            self.ingest()
+        pages.write_text("# month_cap=2\n", encoding="utf-8")
+        self.ingest()
 
     def test_ingest_rolls_back_partial_write(self):
         self.two_topics()

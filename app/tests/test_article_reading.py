@@ -1048,6 +1048,17 @@ def test_other_refusals_still_raise_the_alarm(db, gw, fr, detail, on, read_befor
         age(db, cid)
 
 
+def test_old_counter_history_does_not_make_a_new_counter_a_failure(db, gw, fr):
+    """Числа прежнего счетчика не доказывают, что новый отдает контентную аналитику."""
+    cid, _, _ = setup(db)
+    assert collect(cid, gw, fr)["ok"]
+    site_of(db, cid).metrika_counter_id = COUNTER + 1
+    db.commit()
+    fr.reading_on, fr.errors["core"] = False, [ya.ApiError("bad_response", detail=REFUSED)] * 20
+    counts = collect(cid, gw, fr)
+    assert counts["content_off"] == 1 and not counts["failed_bad_response"]
+
+
 @pytest.mark.parametrize("status,expected", [(200, True), (400, False), (404, None), (403, None)])
 def test_metrika_reading_on_asks_the_simplest_report(status, expected):
     seen = []

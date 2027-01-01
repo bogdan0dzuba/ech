@@ -6,6 +6,7 @@ from http.client import IncompleteRead, RemoteDisconnected
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -191,6 +192,37 @@ class Generate(Base):
             self.run_gen([ok(), ok(), ok()], max_articles=3)
         self.assertIn("предел в день", str(e.exception))
         self.assertEqual(list(self.cdir.rglob("*.md")), [p for p in self.cdir.rglob("*.md") if p.name == "brief-public.md"])
+
+    def month_of(self, n: int, month: str = "2026-12"):
+        d = self.cdir / month
+        d.mkdir(exist_ok=True)
+        for i in range(1, n + 1):
+            (d / f"{i:02d}-old-{month}-{i}.md").write_text(f"---\ndate: {month}-{i:02d}\n---\nтекст\n", encoding="utf-8")
+
+    def test_full_month_moves_dates_to_next_month(self):
+        """Потолок 30, в месяце 31 день: 31-я статья получает дату следующего месяца, а не отказ импорта."""
+        self.month_of(29)
+        self.plan([f"tema-{i}\tзапрос номер {i}\t" + CARD for i in range(3)])
+        pages = self.cdir / "site-pages.tsv"
+        for head, want in (("", ["2026-12-30", "2026-12-31", "2027-01-01"]),
+                           ("# month_cap=30\n", ["2026-12-30", "2027-01-01", "2027-01-02"]),
+                           ("# month_cap=29\n", ["2027-01-01", "2027-01-02", "2027-01-03"]),
+                           ("# month_cap=0\n", ["2026-12-30", "2026-12-31", "2027-01-01"])):
+            pages.write_text(head + "# url\ttitle\th1\n", encoding="utf-8")
+            sel = ga.select_topics(self.repo, self.cdir.name, 3, None, dt.date(2026, 12, 30), 1, dt.date(2026, 12, 15))
+            self.assertEqual([d.isoformat() for d in sel.days.values()], want, head)
+
+    def test_plan_date_in_full_month_is_refused(self):
+        self.month_of(3)
+        (self.cdir / "site-pages.tsv").write_text("# month_cap=3\n", encoding="utf-8")
+        self.plan(["tema\tзапрос\t" + CARD + "\t2026-12-25"])
+        with self.assertRaisesRegex(ga.GenError, "потолок месяца"):
+            self.run_gen([ok()])
+
+    def test_month_cap_mark_is_the_server_one(self):
+        src = (Path(ga.__file__).parents[1] / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
+        mark = re.search(r'^MONTH_CAP_MARK = "(.+)"$', src, re.M).group(1)
+        self.assertIsNotNone(ga.MONTH_CAP_RE.fullmatch(mark + "30"))
 
     def test_no_brief_no_article(self):
         (self.cdir / "brief-public.md").unlink()

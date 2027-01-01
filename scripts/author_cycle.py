@@ -564,7 +564,7 @@ class Cycle:
         """Первый свободный день клиента. Дальше ahead_days статьи впрок не пишутся: бриф и план успеют смениться."""
         try:
             day = ga.assign_date(ga.Topic(**{**topic.__dict__}), self.today() + dt.timedelta(days=self.cfg.lead_days),
-                                 dict(inp.per_day), self.cfg.per_day)
+                                 dict(inp.per_day), self.cfg.per_day, ga.month_cap(inp.cdir))
         except ga.GenError:
             raise Refusal("date_taken") from None
         if day > self.today() + dt.timedelta(days=self.cfg.ahead_days):

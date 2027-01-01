@@ -277,6 +277,10 @@ FORMATS_MARK = "# post_formats="  # вывод по откликам соцсе�
 LINKS_HOME_MARK = "# links=home"
 
 
+# потолок статей месяца (service_package.month_cap): generate_articles.py не ставит в месяц больше дат, чем он
+MONTH_CAP_MARK = "# month_cap="
+
+
 # страницы, которые люди уже находят в поиске (article_review.found_pages): автор набора тем привязывает их к темам и
 # пишет рядом с ними больше (scripts/check_topic_set.py, тест сверяет строку). Строка на адрес, без чисел
 FOUND_MARK = "# from_search="
@@ -320,13 +324,14 @@ def hide_personal(pages: list, keep: frozenset[str]) -> list:
 
 def site_pages_tsv(pages: list, keep: frozenset[str], hold: bool = False, long_posts: bool = False,
                    standings: dict | None = None, links_home: bool = False, found: list[str] | None = None,
-                   works: dict | None = None) -> str:
+                   works: dict | None = None, month_cap: int | None = None) -> str:
     pages = hide_personal(pages, keep)
     if not pages:
         return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
     marks = (HOLD_MARK + "\n" if hold else "") + (LONG_MARK + "\n" if long_posts else "")
     marks += formats_line(standings or {}) + (LINKS_HOME_MARK + "\n" if links_home else "")
     marks += article_traits.mark(works or {}) + (found_lines(pages, found) if found else "")
+    marks += f"{MONTH_CAP_MARK}{month_cap}\n" if month_cap else ""
     return marks + "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
 
 
@@ -414,7 +419,8 @@ def export(db: Session, client: Client, admin_user, ymyl_given, plan_sha) -> tup
              "plan.tsv": plan_tsv(prep["rows"], ymyl).encode("utf-8"),
              "site-pages.tsv": site_pages_tsv(
                  site_pages(db, client.id), brief_mod.client_words(db, client.id),
-                 links_home=page_trials.running(db, client.id) is not None).encode("utf-8")}
+                 links_home=page_trials.running(db, client.id) is not None,
+                 month_cap=service_package.month_cap(db, client.id)[0]).encode("utf-8")}
     summary = {"version": prep["plan"]["version"], "plan_sha": prep["plan"]["plan_sha"], "topics": len(prep["rows"]),
                "skipped": len(prep["skipped"]), "brief_sha": exported["full_sha"]}
     return archive(client.slug, files), summary

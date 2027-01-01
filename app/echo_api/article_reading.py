@@ -94,6 +94,7 @@ GLOBAL = frozenset({"rate_limited", "quota_exceeded", "token_rejected"})  # об
 CORE = ("ym:s:publisherviews", "ym:s:publisherViewsFullScroll", "ym:s:publisherViewsFullRead")
 TIME = ("ym:s:publisherviews", "ym:s:sumPublisherArticleInvolvedTimeSeconds")
 RECIRC = ("ym:s:publisherviews", "ym:s:publisherusers", "ym:s:publisherArticleUsersRecircled")
+CONTENT_OFF = "content_off"  # счетчик не отдает контентную аналитику: настройка счетчика, не сбой (Issue #2193)
 PROBLEM = frozenset({"not_collected", "error", "no_rows", "inconsistent", "markup_changed", "shared_address"})
 
 
@@ -447,6 +448,21 @@ def _settings(api, token: str, subject: str) -> dict:
         return {"tz": None, "publisher": None}
 
 
+def _content_off(api, token: str, subject: str, e: Exception, rows: dict, first: date, last: date,
+                 budget: Budget) -> bool:
+    """Отказ на запрос (400) потому, что счетчик не отдает контентную аналитику, а не из-за нашего запроса. Только у
+    счетчика, который еще ни разу не читался: если раньше числа приходили, это отказ, и о нем надо сообщить."""
+    if (ac._code(e), getattr(e, "detail", None)) != ("bad_response", "http_bad_request"):
+        return False
+    if any(r.subject == subject and r.fetched_at is not None for r in rows.values()):
+        return False
+    budget.check()
+    try:
+        return not api.metrika_reading_on(token, int(subject), first, last)
+    except ya.ApiError:
+        return False  # не узнали: остается обычный отказ
+
+
 def _public(code: str | None) -> str | None:
     return code.partition(":")[0] if code else code
 
@@ -519,6 +535,15 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
             counts["client_timeout"] += 1
             return counts
         except (ya.ApiError, ac.ReportError) as e:
+            try:
+                off = _content_off(api, box.get("token", ""), subject, e, rows, week, last, budget)
+            except ClientTimeout:
+                counts["client_timeout"] += 1
+                return counts
+            if off:  # настройка счетчика, не сбой: остальные недели ответят так же, завтра спросим снова
+                counts["content_off"] += 1
+                _failure(factory, client_id, week, subject, CONTENT_OFF, started)
+                break
             code = ac._code(e)
             counts["error" if code == "error" else "failed_" + code] += 1
             if code == "bad_response" and e.detail:  # почему не принят: слово из закрытого набора, только буквы
@@ -705,7 +730,8 @@ def _body(items: list, rows: dict, weeks: list, gate: str | None) -> dict:
         body["reason"] = "too_early"
     elif any(i["state"] in ("ok", "not_in_report") for i in items):
         body["status"] = "ok"
-    elif any(r.publisher is False for r in rows.values() if r.fetched_at is not None):
+    elif (any(r.publisher is False for r in rows.values() if r.fetched_at is not None)
+          or any(i["error"] == CONTENT_OFF for i in items)):
         body["reason"] = "content_off"
     elif any(i["state"] == "error" for i in items):
         body["reason"] = "error"

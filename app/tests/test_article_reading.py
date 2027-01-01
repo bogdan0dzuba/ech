@@ -49,6 +49,13 @@ class FakeReading:
         self.sampled = False
         self.settings = {"tz": "Europe/Moscow", "publisher": True}
         self.calls, self.errors, self.page_size = [], {}, 10_000
+        self.reading_on = True
+
+    def metrika_reading_on(self, token, counter_id, date_from, date_to):
+        self.calls.append(("on", date_from, date_to))
+        if isinstance(self.reading_on, Exception):
+            raise self.reading_on
+        return self.reading_on
 
     def metrika_counter_settings(self, token, counter_id):
         self.calls.append(("settings",))
@@ -997,6 +1004,65 @@ def test_alert_after_three_days_and_reset(db, gw, fr, group):
     latest = max(weeks_of(db, cid).values(), key=lambda row: row.attempted_at)
     field = {"core": "error", "time": "time_state", "recirc": "recirc_state"}[group]
     assert ar._streak(latest, latest.attempted_at + timedelta(days=1), field, "bad_response") == "bad_response"
+
+
+REFUSED = "http_bad_request"
+
+
+def test_counter_without_content_analytics_is_a_setting_not_a_failure(db, gw, fr):
+    """01.01.2027: ночная проверка третий день падала, потому что счетчик сайта не отдает контентную аналитику."""
+    cid, article, _ = setup(db)
+    fr.reading_on = False
+    for _ in range(4):
+        fr.calls.clear()
+        fr.errors["core"] = [ya.ApiError("bad_response", detail=REFUSED)] * 20
+        counts = collect(cid, gw, fr)
+        assert not ar.failed(counts) and counts["content_off"] == 1 and not counts["failed_bad_response"]
+        assert [c[0] for c in fr.calls] == ["settings", "core", "on"]  # одна неделя, не все двенадцать
+        assert card(db, cid, article)["reason"] == "content_off"
+        age(db, cid)
+    fr.reading_on, fr.errors["core"] = True, []  # настройку исправили: следующей ночью числа приходят сами
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 5, "scroll": 3, "read": 1, "seconds": 9, "users": 3}}
+    assert collect(cid, gw, fr)["ok"] and card(db, cid, article)["status"] == "ok"
+
+
+@pytest.mark.parametrize("detail,on,read_before", [
+    (REFUSED, True, False),  # простой отчет приходит: не принят именно наш запрос
+    (REFUSED, False, True),  # раньше числа приходили: пропажу не замалчиваем
+    ("shape_data", False, False),  # ответ пришел, но непонятен
+    (REFUSED, ya.ApiError("unavailable"), False),  # не узнали
+])
+def test_other_refusals_still_raise_the_alarm(db, gw, fr, detail, on, read_before):
+    cid, _, _ = setup(db)
+    if read_before:
+        assert collect(cid, gw, fr)["ok"]
+        for row in db.scalars(select(ArticleReadingWeek).where(ArticleReadingWeek.client_id == cid)):
+            row.pages_fp = "0" * len(row.pages_fp)  # статьи изменились: недели пора перечитать
+        db.commit()
+        age(db, cid)
+    fr.reading_on = on
+    for day in range(3):
+        fr.errors["core"] = [ya.ApiError("bad_response", detail=detail)] * 20
+        counts = collect(cid, gw, fr)
+        assert ar.failed(counts) == (day == 2) and not counts["content_off"], counts
+        age(db, cid)
+
+
+@pytest.mark.parametrize("status,expected", [(200, True), (400, False), (404, None), (403, None)])
+def test_metrika_reading_on_asks_the_simplest_report(status, expected):
+    seen = []
+
+    def request(method, url, headers, body=None):
+        seen.append(parse_qs(urlsplit(url).query))
+        return status, {"data": []}
+
+    api = ya.YandexApi(request=request)
+    if expected is None:
+        with pytest.raises(ya.ApiError):
+            api.metrika_reading_on("t", 5, W1, W1 + timedelta(days=6))
+    else:
+        assert api.metrika_reading_on("t", 5, W1, W1 + timedelta(days=6)) is expected
+    assert "filters" not in seen[0] and "sort" not in seen[0] and seen[0]["metrics"] == ["ym:s:publisherviews"]
 
 
 def test_rate_limit_and_gap_break_reading_streak(db, gw, fr):

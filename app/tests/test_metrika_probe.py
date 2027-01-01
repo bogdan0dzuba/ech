@@ -158,7 +158,8 @@ def test_reading_probes_send_the_same_requests_as_the_nightly_collection():
 def test_reading_probe_counts_unusual_rows():
     def rows(params):
         u = [{"dimensions": [{"name": n}], "metrics": m} for n, m in (
-            (URL_SENTINEL, [5, 1, 0]), (URL_SENTINEL, [5, None, 0]), (None, [1.5, 0, 0]), ("x", [-1, 0, 0]), ("y", ["2", 0, 0]))]
+            (URL_SENTINEL, [5, 1, 0]), (URL_SENTINEL, [5, None, 0]), (None, [1.5, 0, 0]), ("x", [-1, 0, 0]),
+            ("y", ["2", 0, 0]))]
         u.append({"dimensions": [{"name": "z"}, {"name": "лишняя"}], "metrics": [1, 0, 0]})
         return 200, {"query": {"metrics": params["metrics"].split(",")}, "sampled": False, "total_rows": 6, "data": u}
 

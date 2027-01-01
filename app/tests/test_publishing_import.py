@@ -1051,9 +1051,12 @@ def test_month_left_in_start_month_takes_the_smaller_cap(db, cid):
     assert left == [1, 3]  # январь: на даты до начала действует прежнее число
 
 
-def test_month_cap_report_names_migrated_number_as_legacy(db, cid, tmp_path):
+def test_month_cap_report_names_migrated_number_as_legacy(db, cid, tmp_path, monkeypatch):
     from datetime import date
 
+    from echo_api import service_package
+
+    monkeypatch.setattr(service_package, "today", lambda: date(2026, 12, 15))  # тариф еще не начался
     set_cap(db, make_client(db, slug="drugoy"), override=1)  # чужой признак не переносится на этого клиента
     set_cap(db, cid, override=1, package=3, legacy=True, started_on=date(2027, 1, 1))
     write_n(tmp_path, 2, month="2026-12")

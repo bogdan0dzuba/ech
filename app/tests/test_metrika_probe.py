@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from sqlalchemy import select
 
+from echo_api import article_reading as ar
 from echo_api import connections as conn_svc
 from echo_api import metrika_probe as mp
 from echo_api import yandex_oauth as y
@@ -27,7 +28,8 @@ URL_SENTINEL = "https://lida-ai.ru/blog/sekretnaya-statya/"
 VISITORS = 987654  # значения показателей не должны попасть в вывод
 # белый список знаков вывода echo-ctl metrika-probe (ASCII без «://» и «@»)
 OUT_RE = re.compile(r"^[A-Za-z0-9 _=:.,()/+-]{0,300}$")
-LABELS = ["m0", "m1", "v0", "v1", "v1g", "p0", "p1", "p2", "p2b", "p2c", "s1", "s2"]
+LABELS = ["m0", "m1", "v0", "v1", "v1g", "p0", "p1", "p2", "p2b", "p2c", "s1", "s2",
+          "r0", "r1", "r2", "r3", "r4"]
 
 
 def label_of(path, params):
@@ -43,6 +45,10 @@ def label_of(path, params):
         return "s1"
     if dims.endswith("publisherArticleReadPart"):
         return "s2"
+    if filters:  # запросы ночного сбора чтения
+        if params["limit"] == "1":
+            return "r1" if "sort" in params else "r0"
+        return "r2" if "ym:s:publisherViewsFullRead" in metrics else "r3" if len(metrics) == 2 else "r4"
     return {1: "p0", 3: "p1", 4: "p2", 5: "p2b", 6: "p2c"}[len(metrics)]
 
 
@@ -91,7 +97,7 @@ class Metrika:
 
 
 def probe(api, goals=(GOAL,)):
-    return mp.run_probe(YandexApi(request=api.request), TOKEN, COUNTER, list(goals), TODAY, pause=0)
+    return mp.run_probe(YandexApi(request=api.request), TOKEN, COUNTER, list(goals), TODAY, "lida-ai.ru", pause=0)
 
 
 def by(results):
@@ -117,7 +123,7 @@ def test_all_probes_succeed_in_order_with_one_field_added_at_a_time():
 def test_requests_are_read_only_closed_period_full_accuracy_one_row():
     api = Metrika()
     probe(api)
-    stat = [c for c in api.calls if c[2] == "/stat/v1/data"]
+    stat = [c for c in api.calls if c[2] == "/stat/v1/data" and not c[0].startswith("r")]
     assert len(stat) == 10
     for _, params, _ in stat:
         assert params["ids"] == str(COUNTER) and params["accuracy"] == "full" and params["limit"] == "1"
@@ -128,6 +134,44 @@ def test_requests_are_read_only_closed_period_full_accuracy_one_row():
     filters = {c[0]: c[1].get("filters") for c in stat}
     assert filters["v0"] is None and filters["v1"] == filters["v1g"] == mp.SEARCH_NO_ROBOTS
     assert "ym:s:goal%dvisits" % GOAL in api.calls[4][1]["metrics"]
+
+
+def test_reading_probes_send_the_same_requests_as_the_nightly_collection():
+    """r2, r3, r4 это в точности запросы article_reading: иначе проба не показала бы, что именно не принимается."""
+    api = Metrika()
+    probe(api)
+    sent = {c[0]: c[1] for c in api.calls}
+    nightly = []
+
+    def request(method, url, headers, body=None):
+        nightly.append({k: v[0] for k, v in parse_qs(urlsplit(url).query).items()})
+        return 200, {"data": [], "total_rows": 0}
+
+    week = date(2026, 12, 7)  # последняя неделя, закрытая к 18.12 с запасом в три дня
+    for metrics in (ar.CORE, ar.TIME, ar.RECIRC):
+        YandexApi(request=request).metrika_reading(TOKEN, COUNTER, metrics, week, date(2026, 12, 13), "lida-ai.ru")
+    assert [sent["r2"], sent["r3"], sent["r4"]] == nightly
+    assert "sort" not in sent["r0"] and sent["r0"]["filters"] == sent["r2"]["filters"]
+    assert sent["r1"]["sort"] == sent["r2"]["sort"] and sent["r1"]["limit"] == "1"
+
+
+def test_reading_probe_counts_rows_the_collection_would_refuse():
+    def rows(params):
+        u = [{"dimensions": [{"name": n}], "metrics": m} for n, m in (
+            (URL_SENTINEL, [5, 1, 0]), (URL_SENTINEL, [5, None, 0]), (None, [1.5, 0, 0]), ("x", [-1, 0, 0]))]
+        return 200, {"query": {"metrics": params["metrics"].split(",")}, "sampled": False, "total_rows": 4, "data": u}
+
+    got = probe(Metrika(r2=rows))
+    assert dict(by(got)["r2"].fields) == {"http": 200, "rows": 4, "sampled": 0, "rounded": 0, "query": 1, "cols": 1,
+                                          "nourl": 1, "dup": 1, "nul": 1, "frac": 1, "big": 1}
+    assert all(OUT_RE.fullmatch(line) for line in text(got).splitlines()) and URL_SENTINEL not in text(got)
+
+
+def test_reading_probe_shows_which_part_of_the_request_is_refused():
+    bad = (400, {"errors": [{"error_type": "invalid_parameter"}]})
+    got = by(probe(Metrika(r1=bad)))
+    assert got["r0"].ok and dict(got["r1"].fields) == {"http": 400, "etype": "invalid_parameter"}
+    assert all(dict(got[k].fields) == {"skipped": "need_r1"} for k in ("r2", "r3", "r4"))
 
 
 def test_output_has_only_codes_no_pages_numbers_ids_or_token():
@@ -141,7 +185,7 @@ def test_output_has_only_codes_no_pages_numbers_ids_or_token():
         assert secret not in out
     assert "7000" not in out and "31.2" not in out
     assert out.splitlines()[0] == "metrika-probe: schema=1 site=lida days=90 to=2026-12-15"
-    assert out.splitlines()[-1] == "done: probes=12 ok=12"
+    assert out.splitlines()[-1] == "done: probes=17 ok=17"
     assert "m1: http=200 id_ok=1 tz=europe_moscow tz_min=180 pub_keys=1 pub_on=1 pub_schema=json_ld" in out
     assert "p1: http=200 rows=3 sampled=0 rounded=0 query=1 cols=1 order=1" in out
 
@@ -254,10 +298,10 @@ def test_content_analytics_off_skips_content_probes_but_not_visits():
     api = Metrika(enabled=False)
     got = by(probe(api))
     assert dict(got["m1"].fields)["pub_on"] == 0
-    for k in ("p0", "p1", "p2", "p2b", "p2c", "s1", "s2"):
+    for k in ("p0", "p1", "p2", "p2b", "p2c", "s1", "s2", "r0", "r2"):
         assert dict(got[k].fields) == {"skipped": "content_off"}
     assert all(got[k].ok for k in ("m0", "m1", "v0", "v1", "v1g"))
-    assert not any(c[0].startswith(("p", "s")) for c in api.calls)
+    assert not any(c[0].startswith(("p", "s", "r")) for c in api.calls)
 
 
 def test_publisher_flag_unknown_is_not_off():
@@ -278,7 +322,7 @@ def test_goal_probe_needs_a_chosen_goal_and_never_prints_its_number():
 
 def test_deadline_stops_the_run():
     ticks = iter(range(0, 10_000, 100))
-    got = mp.run_probe(YandexApi(request=Metrika().request), TOKEN, COUNTER, [GOAL], TODAY, pause=0,
+    got = mp.run_probe(YandexApi(request=Metrika().request), TOKEN, COUNTER, [GOAL], TODAY, "lida-ai.ru", pause=0,
                        clock=lambda: next(ticks))
     reasons = {dict(r.fields).get("skipped") for r in got}
     assert "deadline" in reasons and len(got) == len(LABELS)
@@ -309,6 +353,12 @@ def test_load_target_reads_token_counter_and_goals_without_writing(db):
     assert mp.load_target(db, "lida") == (TOKEN, COUNTER, [GOAL])
     db.rollback()
     assert db.scalar(select(Connection.access_token_enc).where(Connection.client_id == cid)) == before
+
+
+def test_load_target_of_our_site_skips_the_disconnected_project(db):
+    make_site(db, url="https://echo-ai.tech", connect=False, counter=777)
+    make_site(db, url="https://echo-ai.tech")
+    assert mp.load_target(db, "echo")[1] == COUNTER
 
 
 def test_load_target_matches_site_by_host_and_ignores_other_clients(db):
@@ -375,7 +425,7 @@ def test_main_runs_probes_and_prints_whitelisted_lines(db, capsys):
     assert mp.main(["lida"], api=YandexApi(request=Metrika().request), engine=get_engine(), today=TODAY) == 0
     out = capsys.readouterr().out
     assert all(OUT_RE.fullmatch(line) for line in out.splitlines())
-    assert out.splitlines()[-1] == "done: probes=12 ok=12"
+    assert out.splitlines()[-1] == "done: probes=17 ok=17"
     assert str(COUNTER) not in out and TOKEN not in out and str(GOAL) not in out
 
 

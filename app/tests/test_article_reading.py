@@ -231,12 +231,30 @@ def test_metrika_reading_refuses_unknown_input(kwargs, code):
     {"data": "x"},
     {"total_rows": -1},
     {"query": {"metrics": ["ym:s:publisherviews"]}},  # Метрика вернула другой состав
+    {"data": [{"metrics": [1, 0, 0]}]},  # нет группировки
 ])
 def test_metrika_reading_refuses_odd_answers(patch):
     api, _ = api_with(dict(ANSWER, **patch))
     with pytest.raises(ya.ApiError) as e:
         api.metrika_reading("t", 1, METRICS, date(2026, 12, 14), date(2026, 12, 20), "e.ru")
-    assert e.value.code == "bad_response"
+    assert e.value.code == "bad_response" and e.value.detail.startswith("shape")
+
+
+def test_log_says_why_the_reading_was_refused(db, gw, fr):
+    """Issue #2193: «failed_bad_response» не отличал отказ на запрос от непонятого ответа."""
+    cid, _, _ = setup(db)
+    fr.errors["core"] = [ya.ApiError("bad_response", detail="http_bad_request")] * 2 + [
+        ya.ApiError("bad_response", detail="shape_duplicate")]
+    got = collect(cid, gw, fr)
+    assert got["failed_bad_response"] == 3 and got["why_http_bad_request"] == 2 and got["why_shape_duplicate"] == 1
+
+
+def test_log_says_why_a_group_was_refused(db, gw, fr):
+    cid, a, _ = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 5, "scroll": 3, "read": 1, "seconds": 9, "users": 2,
+                                                  "moved": 4}}
+    got = collect(cid, gw, fr)
+    assert got["ok"] and got["why_recirc_users"] == 1 and weeks_of(db, cid)[W1].recirc_state == "bad_response"
 
 
 def test_metrika_counter_settings_reads_zone_and_flag_without_inventing():

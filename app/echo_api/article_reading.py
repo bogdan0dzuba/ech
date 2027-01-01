@@ -218,7 +218,7 @@ def _read_host(api, token, counter: int, metrics: tuple, first: date, last: date
             if url is None:
                 continue  # адрес не пришел: строку не к чему отнести
             if url in out:
-                raise ac.ReportError("bad_response")  # повтор адреса на другой странице: выдача сдвинулась
+                raise ac.ReportError("bad_response", "repeat_page")  # повтор на другой странице: выдача сдвинулась
             out[url] = values
         offset += len(got["rows"])
         # при округленном total_rows идем до неполной страницы: по округленному числу конец не определить
@@ -233,10 +233,10 @@ def _ints(values) -> list:
     out = []
     for v in values:
         if v is None:
-            raise ac.ReportError("bad_response")
+            raise ac.ReportError("bad_response", "empty_number")
         if isinstance(v, float):
             if v != int(v):
-                raise ac.ReportError("bad_response")
+                raise ac.ReportError("bad_response", "fraction")
             v = int(v)
         out.append(v)
     return out
@@ -262,42 +262,42 @@ def _by_key(rows: dict, keys: dict) -> tuple[dict, Counter, int]:
 def _apply_time(out: dict, extra: dict, count: Counter) -> None:
     for pid, values in extra.items():
         if pid not in out or values[0] != out[pid]["views"]:
-            raise ac.ReportError("bad_response")  # отчеты о разных просмотрах: сумму секунд к статье не относим
+            raise ac.ReportError("bad_response", "time_views")  # просмотры разошлись: секунды к статье не относим
         out[pid]["seconds"] = values[1]
     if any(out[pid]["views"] and pid not in extra for pid in out):
-        raise ac.ReportError("bad_response")  # статья с просмотрами без времени: отчет неполный
+        raise ac.ReportError("bad_response", "time_missing")  # статья с просмотрами без времени: отчет неполный
 
 
 def _apply_recirc(out: dict, extra: dict, count: Counter) -> None:
     for pid, values in extra.items():
         if pid not in out or values[0] != out[pid]["views"]:
-            raise ac.ReportError("bad_response")
+            raise ac.ReportError("bad_response", "recirc_views")
         if count[pid] > 1:
             continue  # уникальные посетители двух адресов одной статьи не складываются: нет данных
         users, moved = values[1], values[2]
         if moved > users:
-            raise ac.ReportError("bad_response")
+            raise ac.ReportError("bad_response", "recirc_users")
         out[pid]["users"], out[pid]["recirculated"] = users, moved
 
 
 def fetch_week(api, token: str, counter: int, pages: list, first: date, last: date, budget: Budget) -> dict:
     """Одна неделя: основной отчет (V, S, R) и две дополнительные группы своими отчетами. {"rows": число строк отчета
-    по всем материалам сайтов, "pages": {публикация: {...}}, "time_state", "recirc_state", "foreign"}. Сбой основного
-    отчета это ошибка недели; сбой группы дает только ее состояние (числа группы нет). Общий отказ (токен, лимит)
-    поднимается."""
+    по всем материалам сайтов, "pages": {публикация: {...}}, "time_state", "recirc_state", "foreign", "why": причины
+    отказа групп из закрытого набора}. Сбой основного отчета это ошибка недели; сбой группы дает
+    только ее состояние (числа группы нет). Общий отказ (токен, лимит) поднимается."""
     keys = ac.by_key(pages)
     found = {h for h in (ya.host_of(u) for _, u, _ in pages) if h and ya.METRIKA_READING_HOST_RE.fullmatch(h)}
     # фильтр «адрес содержит имя» у example.ru уже отдает и blog.example.ru: имя, покрытое другим, отдельно не читаем
     hosts = sorted(h for h in found if not any(h.endswith("." + o) for o in found))
     if not hosts:
-        raise ac.ReportError("bad_response")
+        raise ac.ReportError("bad_response", "no_host")
 
     def report(metrics):
         rows = {}
         for host in hosts:
             for url, values in _read_host(api, token, counter, metrics, first, last, host, budget).items():
                 if url in rows:
-                    raise ac.ReportError("bad_response")  # адрес пришел по двум именам сайта
+                    raise ac.ReportError("bad_response", "repeat_host")  # адрес пришел по двум именам сайта
                 rows[url] = values
         return rows
 
@@ -305,7 +305,7 @@ def fetch_week(api, token: str, counter: int, pages: list, first: date, last: da
     core, _, foreign = _by_key(core_rows, keys)
     out = {pid: {"views": v[0], "scroll": v[1], "read": v[2], "seconds": None, "users": None, "recirculated": None}
            for pid, v in core.items()}
-    states = {"time_state": "ok", "recirc_state": "ok"}
+    states, why = {"time_state": "ok", "recirc_state": "ok"}, []
     for name, metrics, apply in (("time_state", TIME, _apply_time), ("recirc_state", RECIRC, _apply_recirc)):
         try:
             extra, count, _ = _by_key(report(metrics), keys)
@@ -315,12 +315,13 @@ def fetch_week(api, token: str, counter: int, pages: list, first: date, last: da
             if code in GLOBAL:
                 raise
             states[name] = code
+            why += [e.detail] if code == "bad_response" and e.detail else []
             for item in out.values():  # группа не принята целиком: ее чисел нет ни у одной статьи
                 if name == "time_state":
                     item["seconds"] = None
                 else:
                     item["users"] = item["recirculated"] = None
-    return {"rows": len(core_rows), "pages": out, "foreign": foreign, **states}
+    return {"rows": len(core_rows), "pages": out, "foreign": foreign, "why": why, **states}
 
 
 # ---------- запись ----------
@@ -520,6 +521,8 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
         except (ya.ApiError, ac.ReportError) as e:
             code = ac._code(e)
             counts["error" if code == "error" else "failed_" + code] += 1
+            if code == "bad_response" and e.detail:  # почему не принят: слово из закрытого набора, только буквы
+                counts["why_" + e.detail] += 1
             stored = _streak(previous, started, "error", code)
             if _failure(factory, client_id, week, subject, stored, started):
                 previous = SimpleNamespace(error=stored, attempted_at=started, time_state=None, recirc_state=None)
@@ -560,6 +563,8 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
         for name in ("time_state", "recirc_state"):
             if got[name] != "ok":
                 counts["group_" + got[name]] += 1
+        for why in got["why"]:
+            counts["why_" + why] += 1
     return counts
 
 

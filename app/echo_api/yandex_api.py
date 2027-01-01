@@ -935,35 +935,37 @@ class YandexApi:
         try:
             raw, total = data["data"], data.get("total_rows")
             if not isinstance(raw, list) or len(raw) > METRIKA_LANDING_LIMIT:
-                raise TypeError("data")
+                raise ValueError("data")
             if isinstance(total, bool) or not isinstance(total, int) or not 0 <= total <= 10**9:
-                raise TypeError("total_rows")
+                raise ValueError("total_rows")
             query = data.get("query")
             got = query.get("metrics") if isinstance(query, dict) else None
             if got is not None and ([str(m).lower() for m in got] != [m.lower() for m in metrics]):
-                raise ValueError("metrics")  # Метрика вернула другой состав или порядок: столбцы нельзя читать
+                raise ValueError("other_metrics")  # Метрика вернула другой состав или порядок: столбцы нельзя читать
             rows, seen = [], set()
             for r in raw:
                 dims = r["dimensions"]
                 if not isinstance(dims, list) or len(dims) != 1 or not isinstance(dims[0], dict):
-                    raise TypeError("dimensions")
+                    raise ValueError("dimensions")
                 url = dims[0].get("name") or dims[0].get("id")
                 if url is not None and not isinstance(url, str):
-                    raise TypeError("url")
+                    raise ValueError("url")
                 values = r["metrics"]
                 if not isinstance(values, list) or len(values) != len(metrics):
-                    raise ValueError("metrics")
+                    raise ValueError("columns")
                 for v in values:
                     if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
                                           or (isinstance(v, float) and not math.isfinite(v))
                                           or not 0 <= v <= METRIKA_MAX_VALUE):
-                        raise ValueError("metric")
+                        raise ValueError("number")
                 if url in seen:
                     raise ValueError("duplicate")
                 seen.add(url)
                 rows.append((None if url is None else url[:METRIKA_URL_MAX], list(values)))
-        except (KeyError, TypeError, ValueError, AttributeError):
-            raise ApiError("bad_response") from None
+        except ValueError as e:  # ValueError здесь только свой, с названием причины (Issue #2193)
+            raise ApiError("bad_response", detail="shape_%s" % e) from None
+        except (KeyError, TypeError, AttributeError):
+            raise ApiError("bad_response", detail="shape") from None
         return {"rows": rows, "total_rows": total, "rounded": data.get("total_rows_rounded") is True,
                 "sampled": data.get("sampled") is True}
 

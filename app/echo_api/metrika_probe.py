@@ -7,7 +7,7 @@
 management/v1/counter и stat/v1/data, настройки счетчика не трогаются, новых прав не просится, посетителей не
 имитирует, внешним моделям данных не передает.
 
-Разрешенные сайты: закрытый список ALLOWED (метка -> домен), сейчас только Лида (внутренний клиент, решение 99);
+Разрешенные сайты: закрытый список ALLOWED (метка -> домен), сейчас Лида и Echo AI (внутренние клиенты, решение 99);
 сайт клиента и счетчик берутся из базы по домену, номер счетчика наружу не идет. Токен читается и расшифровывается
 как у сборщика Метрики, но НЕ обновляется (нет обращения к серверу авторизации Яндекса и записи в базу, сессия базы
 READ ONLY): токен у границы срока это отказ `token_expiring`, сначала `token-health-run`.
@@ -21,7 +21,11 @@ READ ONLY): токен у границы срока это отказ `token_exp
 - p0 -> p1 -> p2 -> p2b -> p2c: просмотры материалов по адресу, затем доскроллы и дочтения (проверка 0 <= R <= S <= V),
   время (сумма, среднее) и посетители;
 - s1, s2: разрезы глубины прокрутки и части прочтения (каждый только после p0 и независимо друг от друга; группы
-  расшифровываются позже, здесь только число строк).
+  расшифровываются позже, здесь только число строк);
+- r0 -> r1 -> r2 -> r3 -> r4 (Issue #2193): запрос ночного сбора чтения статей (`yandex_api.metrika_reading`) за
+  последнюю закрытую неделю: отбор по имени сайта, затем сортировка по адресу, затем полная страница строк; r3 и r4 те
+  же запросы для времени и для переходов. У r2-r4 еще счетчики строк, из-за которых сбор не принимает отчет: без адреса
+  (nourl), с повтором адреса (dup), с пустым (nul), дробным (frac) показателем и вне границ (big). Самих значений нет.
 Полная остановка клиента (service_hold: заявка на удаление одобрена или просрочена, клиент закрыт или удален): отказ
 `service_hold` до обращения к Метрике, как у сборщика (#627).
 Контентная аналитика явно выключена (publisher.enabled = false в параметрах счетчика): пробы p и s не идут
@@ -48,15 +52,23 @@ from typing import NamedTuple
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from echo_api import article_reading, crypto, lead_goals, service_hold
 from echo_api import connections as conns
-from echo_api import crypto, lead_goals, service_hold
 from echo_api.models import Site
-from echo_api.yandex_api import METRIKA_COUNTER, METRIKA_STAT, ApiError, host_of
+from echo_api.yandex_api import (
+    METRIKA_COUNTER,
+    METRIKA_LANDING_LIMIT,
+    METRIKA_MAX_VALUE,
+    METRIKA_READING_DIMENSION,
+    METRIKA_STAT,
+    ApiError,
+    host_of,
+)
 
 log = logging.getLogger("echo_api.metrika_probe")
 
 SCHEMA = 1
-ALLOWED = {"lida": "lida-ai.ru"}  # метка сайта -> домен без www; другие сайты пробе не доступны
+ALLOWED = {"lida": "lida-ai.ru", "echo": "echo-ai.tech"}  # метка сайта -> домен без www; другие сайты пробе не доступны
 PERIOD_DAYS = 90
 GAP_DAYS = 3  # последние дни у Метрики неполные
 PAUSE = 0.3  # секунд между запросами: один последовательный процесс, лимиты Метрики с запасом
@@ -82,6 +94,7 @@ class Step(NamedTuple):
     filters: str | None = None
     goal: bool = False  # к показателям добавляется визит с целью заявки (номер цели из базы)
     content: bool = False  # проба контентной аналитики: не идет, если она явно выключена
+    reading: int = 0  # запрос ночного сбора (Issue #2193): 1 отбор по сайту, 2 и сортировка, 3 и полная страница
 
 
 STEPS = (
@@ -101,6 +114,11 @@ STEPS = (
                                                     P + "publisherusers"), content=True),
     Step("s1", "p0", (P + "publisherArticleScrollDown",), (VIEWS,), content=True),
     Step("s2", "p0", (P + "publisherArticleReadPart",), (VIEWS,), content=True),
+    Step("r0", "p1", (METRIKA_READING_DIMENSION,), article_reading.CORE, content=True, reading=1),
+    Step("r1", "r0", (METRIKA_READING_DIMENSION,), article_reading.CORE, content=True, reading=2),
+    Step("r2", "r1", (METRIKA_READING_DIMENSION,), article_reading.CORE, content=True, reading=3),
+    Step("r3", "r1", (METRIKA_READING_DIMENSION,), article_reading.TIME, content=True, reading=3),
+    Step("r4", "r1", (METRIKA_READING_DIMENSION,), article_reading.RECIRC, content=True, reading=3),
 )
 
 
@@ -192,6 +210,29 @@ def _numbers(values, count: int):
     return values
 
 
+def _row_faults(page: list) -> tuple:
+    """Сколько строк отчета не примет ночной сбор и почему; сами адреса и числа наружу не идут."""
+    c = dict.fromkeys(("nourl", "dup", "nul", "frac", "big"), 0)
+    seen = set()
+    for r in page:
+        dims = r.get("dimensions") if isinstance(r, dict) else None
+        first = dims[0] if isinstance(dims, list) and dims and isinstance(dims[0], dict) else {}
+        url = first.get("name") or first.get("id")
+        if not isinstance(url, str):
+            c["nourl"] += 1
+        elif url in seen:
+            c["dup"] += 1
+        else:
+            seen.add(url)
+        values = r.get("metrics") if isinstance(r, dict) else None
+        values = values if isinstance(values, list) else []
+        nums = [v for v in values if isinstance(v, int | float) and not isinstance(v, bool)]
+        c["nul"] += any(v is None for v in values)
+        c["frac"] += any(isinstance(v, float) and v % 1 != 0 for v in nums)
+        c["big"] += any(not 0 <= v <= METRIKA_MAX_VALUE for v in nums)
+    return tuple(c.items())
+
+
 def _stat_fields(step: Step, metrics: tuple, data: dict) -> tuple[tuple, bool]:
     """Поля пробы отчета и признак успеха. Значений показателей и группировок в полях нет, только счетчики, признаки."""
     rows = data.get("total_rows")
@@ -212,11 +253,28 @@ def _stat_fields(step: Step, metrics: tuple, data: dict) -> tuple[tuple, bool]:
         views, scroll, read = nums if nums else (None, None, None)
         known = nums is not None and None not in nums
         fields.append(("order", "-" if not known else int(0 <= read <= scroll <= views)))
+    if step.reading == 3:
+        fields.extend(_row_faults(page))
     ok = not sampled and qok != 0 and cols != 0
     return tuple(fields), ok
 
 
-def run_probe(api, token: str, counter: int, goal_ids, today: date, pause: float = PAUSE,
+def _reading_query(label: str, today: date, host: str) -> dict:
+    """Чем запрос ночного сбора отличается от остальных проб; у них пусто."""
+    part = next((s.reading for s in STEPS if s.label == label), 0)
+    if not part:
+        return {}
+    week = article_reading.closed_weeks(today)[-1]
+    query: dict = {"date1": week.isoformat(), "date2": (week + timedelta(days=6)).isoformat(),
+                   "filters": "%s=@'%s'" % (METRIKA_READING_DIMENSION, host)}
+    if part > 1:
+        query["sort"] = METRIKA_READING_DIMENSION
+    if part > 2:
+        query.update(offset=1, limit=METRIKA_LANDING_LIMIT)
+    return query
+
+
+def run_probe(api, token: str, counter: int, goal_ids, today: date, host: str, pause: float = PAUSE,
               clock=time.monotonic) -> list[Result]:
     """Пробы по порядку; Result по каждой (в том числе пропущенной). 429, отвергнутый токен и предел времени
     останавливают запуск: оставшиеся пробы получают `skipped reason=<причина>`."""
@@ -276,6 +334,7 @@ def run_probe(api, token: str, counter: int, goal_ids, today: date, pause: float
             query = {**base, "dimensions": ",".join(step.dims), "metrics": ",".join(metrics)}
             if step.filters:
                 query["filters"] = step.filters
+            query.update(_reading_query(label, today, host))
             status, data = _call(api, token, METRIKA_STAT + "?" + urllib.parse.urlencode(query), clock, deadline,
                                  pause)
             if status != 200:
@@ -319,6 +378,10 @@ def load_target(db: Session, label: str):
              if host_of(s.url) == host and s.metrika_counter_id]
     if not sites:
         raise Refused("no_site_or_counter")
+    if len(sites) > 1:  # прежний отключенный проект того же сайта выбору не мешает
+        live = [s for s in sites if not service_hold.is_held(db, s.client_id, service_hold.FULL)
+                and (c := conns.get(db, s.client_id)) is not None and c.status == "active"]
+        sites = live or sites
     if len(sites) > 1:
         raise Refused("many_sites")
     site = sites[0]
@@ -377,7 +440,7 @@ def main(argv=None, api=None, engine=None, today: date | None = None) -> int:
     if api is None:
         from echo_api.yandex_api import YandexApi
         api = YandexApi()
-    print("\n".join(render(label, run_probe(api, token, counter, goals, today), today)))
+    print("\n".join(render(label, run_probe(api, token, counter, goals, today, ALLOWED[label]), today)))
     return 0
 
 

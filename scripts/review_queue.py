@@ -342,15 +342,20 @@ def main(argv=None) -> int:
     def now() -> dt.datetime:
         return dt.datetime.now(dt.timezone.utc)
     until = time.monotonic() + args.wait * 60
+    seen = ""  # head, с которого начали ждать проверки
     while True:
         got, failed = None, ""
         try:
             if args.checks:
                 line, more = checks_line(api, args.checks)
-                if more and time.monotonic() + WAIT_STEP <= until:
+                head = line.split()[2].rstrip(",")
+                seen = seen or head
+                if more and head == seen and time.monotonic() + WAIT_STEP <= until:
                     time.sleep(WAIT_STEP)
                     continue
                 print(line)
+                if head != seen:
+                    print("Во время ожидания head сменился (был %s): прочитай новые коммиты, на старый head APPROVED не публикуй." % seen)
                 return 0
             items = read_queue(api, now())
             memory.save(complete=True)

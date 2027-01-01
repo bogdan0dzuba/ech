@@ -901,6 +901,21 @@ class YandexApi:
         enabled = pub.get("enabled") if isinstance(pub, dict) else None
         return {"tz": tz, "publisher": enabled if isinstance(enabled, bool) else None}
 
+    def metrika_reading_on(self, token, counter_id, date_from, date_to):
+        """Отдает ли счетчик контентную аналитику (Issue #2193): самый простой отчет, адрес материала и просмотры, без
+        фильтра и сортировки. False: Метрика отвечает 400 и на него. На живых счетчиках 01.01.2027: 200 там, где
+        аналитика собирается, 400 invalid_parameter там, где материалов у нее нет. Другой отказ поднимается."""
+        params = {"ids": _positive_id(counter_id), "dimensions": METRIKA_READING_DIMENSION,
+                  "metrics": "ym:s:publisherviews", "date1": date_from.isoformat(), "date2": date_to.isoformat(),
+                  "accuracy": "full", "limit": 1}
+        try:
+            self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
+        except ApiError as e:
+            if e.code == "bad_response" and e.detail == "http_bad_request":
+                return False
+            raise
+        return True
+
     def metrika_reading(self, token, counter_id, metrics, date_from, date_to, host, offset=1):
         """Чтение материалов из контентной аналитики Метрики за date_from..date_to (Issue #858): GET /stat/v1/data с
         единственной группировкой METRIKA_READING_DIMENSION (адрес материала), показателями из METRIKA_READING_METRICS

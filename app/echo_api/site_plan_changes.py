@@ -15,6 +15,8 @@
 MAX_ADDRS = 300  # адресов одного вида проверки в срезе
 MAX_KEYS = 3000  # всего ключей в срезе; больше: срез помечен capped, сравнение «нет данных»
 RULES = 3  # номер правил проверки: поднять, когда та же страница стала оцениваться иначе. Срезы разных правил не сравниваются
+# проверки, которым нужен robots.txt: сервер его не отдал (403, 429), значит, ни «исправлено», ни «новое» по ним сказать нельзя
+FROM_ROBOTS = {"geo_ai_bots", "sitemap"}
 MAX_SHOWN = 50  # строк «исправлено» и «новое» в ответе (остальные считаются числом)
 
 
@@ -32,8 +34,10 @@ def snapshot(items, coverage, checked_at, site_url, known=(), read=()):
         out[item["id"]] = {"title": item["title"], "addrs": sorted(set(keys))}
     if total > MAX_KEYS:
         capped = True
-    checked = sorted(c["id"] for c in coverage if c.get("status") in ("ok", "problem"))
-    return {"at": checked_at, "site_url": site_url, "rules": RULES, "items": out if not capped else {}, "checked": checked, "capped": capped,
+    checked = {c["id"] for c in coverage if c.get("status") in ("ok", "problem")}
+    if any(c["id"] == "robots" and c.get("status") == "no_data" for c in coverage):
+        checked -= FROM_ROBOTS
+    return {"at": checked_at, "site_url": site_url, "rules": RULES, "items": out if not capped else {}, "checked": sorted(checked), "capped": capped,
             "known": known if not capped else [], "read": read if not capped else []}
 
 

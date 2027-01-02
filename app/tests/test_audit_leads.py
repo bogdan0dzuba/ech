@@ -271,7 +271,9 @@ def test_manager_pdf_uses_public_checks_only_and_revocation_closes_access(boss, 
     rid = make_lead(db, kind="phone", value="+79990000000", status="in_work", client=client.id)
     report = row(db, rid)
     report.result = {"checks": [{"group": "site", "id": "test", "title": "Проверка", "status": "ok",
-                                 "summary": "Итог", "detail": "Подробности"}], "preview_ids": []}
+                                 "summary": "Итог", "detail": "Подробности"}], "preview_ids": [],
+                     "activity": {"telegram": {"status": "ok"}}}
+    report.site_status = "ok"
     db.commit()
     calls = []
 
@@ -289,6 +291,7 @@ def test_manager_pdf_uses_public_checks_only_and_revocation_closes_access(boss, 
     assert r.headers["content-disposition"].startswith("attachment;")
     args, kwargs = calls[0]
     assert kwargs["full"] is True and args[3]["checks"][0]["detail"] == "Подробности"
+    assert kwargs["activity"] == {"telegram": {"status": "ok"}}  # раздел публикаций в файле сотрудника
     assert str(client.id) not in str(calls) and "79990000000" not in str(calls)
     assert row(db, rid).lead_status == "in_work"
     assert boss.post(path + "/pdf", json=generation, headers=H).status_code == 429

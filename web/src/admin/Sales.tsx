@@ -452,7 +452,7 @@ function SalesSettings({ limit, onBack, onErased, onRejected }: {
       <button type="button" className="lead-link lead-back" ref={back} disabled={busy} onClick={onBack}>← Все заявки</button>
       <PageHead title="Настройки продаж" />
       {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
-      <RevokeCard limit={limit} onRejected={onRejected} onDone={(message) => { setNotice(message); onErased(); }} />
+      <RevokeCard limit={limit} onStart={() => setNotice(null)} onRejected={onRejected} onDone={(message) => { setNotice(message); onErased(); }} />
       {error !== null ? <ErrorState title="Не удалось загрузить настройки" hint={salesErrorText(error)} onRetry={load} />
         : consent ? <ConsentCard consent={consent} onChanged={setConsent} onReauth={load} busy={busy} setBusy={setBusy} onRejected={onRejected} />
           : <LoadingBlock rows={3} label="Загружаем настройки" />}

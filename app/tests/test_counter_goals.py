@@ -220,7 +220,7 @@ def test_choice_made_during_the_run_stops_us(db):
 
 def test_earlier_consent_does_not_cover_goals(db):
     cid, m = client(db, actions=("counter_create", ss.READING)), Metrika()
-    assert collect(db, cid, m) == ("ok", {"goals_no_consent": 1}) and m.posts == [] and ops(db, cid) == []
+    assert collect(db, cid, m) == ("ok", {}) and m.posts == [] and ops(db, cid) == []
 
 
 def test_without_the_right_or_the_switch_nothing_is_written(db, monkeypatch):

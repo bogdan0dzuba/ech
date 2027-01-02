@@ -32,6 +32,7 @@ GOALS = {FORM: {"name": "Отправка формы (Echo AI)", "type": "form",
          MESSENGER: {"name": "Переход в мессенджер (Echo AI)", "type": "messenger",
                      "conditions": [{"type": "messenger", "url": "all_messengers"}]}}
 RETRY = timedelta(days=7)
+USUAL = ("no_consent", "no_hold")  # разрешения не давали или клиент остановлен: в итог сбора не пишем, это не событие
 CERTAIN = ("forbidden", "rejected", "rate_limited", "token_rejected", "not_found")  # цель точно не создана
 
 

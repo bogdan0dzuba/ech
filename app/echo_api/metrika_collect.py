@@ -187,7 +187,7 @@ def _create_goals(factory, api, token: str, client_id, counter: int, goals: list
         done = counter_goals.ensure(factory, client_id, api, token, counter, goals, budget)
         for word in done:
             log.info("метрика клиента %s: цели-заявки: %s", client_id, word)
-            if notes is not None:
+            if notes is not None and word not in counter_goals.USUAL:
                 notes["goals_" + word] += 1
         return api.metrika_goals(token, counter) if "created" in done else goals
     except ApiError as e:

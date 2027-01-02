@@ -57,7 +57,7 @@ describe("Страницы и статьи: клиент и команда", () 
 
   it.each([
     { name: "проверка стоит", over: { not_ready: "not_connected" }, said: /Проверка страниц стоит/ },
-    { name: "проверки еще не было", over: { indexed: null, checked: null, total: null, history: [] }, said: /покажем после первой проверки/ },
+    { name: "проверки еще не было", over: { indexed: null, checked: null, total: null, history: [], run: { at: null, status: null, error: null } }, said: /покажем после первой проверки/ },
   ])("сайт отключен, $name: просьб и сроков нет, сделанное и числа на месте (№1206, замечание 46)", async ({ over, said }) => {
     const watch = { ...on(true), ...over, decided: [task("/ceny/", { visits: null }), task("/uhod/", { status: "in_work" })] } as PageWatch;
     const asks = [said, /Возобновить выпуск/, /Выпускаем, когда/, /Разрешите нам улучшать/, /покажем, когда накопятся/, /Сейчас улучшаем/];
@@ -139,13 +139,36 @@ describe("Страницы и статьи: клиент и команда", () 
 
   it("выпуск стоит по последним статьям: клиент видит эту причину, а не долю страниц", async () => {
     const w = on(true);
-    show({ ...w, gate: { ...w.gate, auto: "held", by: ["recent"], stuck: 7 } });
+    show({ ...w, gate: { ...w.gate, auto: "held", by: ["recent"], stuck: 7, place: "site" } });
     const box = await outcome();
     expect(box.textContent).toContain("Google пока не берет больше половины последних статей, поэтому сначала улучшаем их. Продолжим, когда Google их возьмет.");
     expect(box.textContent).not.toContain("не меньше 60%");
     document.body.innerHTML = "";
     show({ ...w, gate: { ...w.gate, auto: "held", by: ["share", "recent"], stuck: 7 } });
     expect((await outcome()).textContent).toContain("не меньше 60% страниц сайта и последние статьи он берет.");
+  });
+
+  it.each([
+    ["blog", "Google пока не берет многие из последних статей блога. Продолжим, когда Google их возьмет.", false],
+    ["both", "Google пока не берет больше половины последних статей сайта и блога. Те, что на самом сайте, сначала улучшаем. Продолжим", true],
+    [null, "Google пока не берет больше половины последних статей. Продолжим, когда Google их возьмет.", false],
+  ] as const)("улучшать обещаем только статьи самого сайта: %s", async (place, said, improves) => {
+    const w = on(true);
+    show({ ...w, gate: { ...w.gate, auto: "held", by: ["recent"], stuck: 7, place } });
+    const paused = (await outcome()).querySelector('[data-role="paused"]')!;
+    expect(paused.textContent).toContain(said);
+    expect(/улучш/.test(paused.textContent!)).toBe(improves);
+  });
+
+  it("карту сайта не прочитали: говорим это, а не «после первой проверки»", async () => {
+    const w = { ...on(), total: null, checked: null, indexed: null, history: [] };
+    show({ ...w, run: { at: "2026-12-31T00:40:00Z", status: "error", error: "sitemap_not_found" } });
+    const box = await outcome();
+    expect(box.textContent).toContain("карту сайта прочитать не удалось");
+    expect(box.textContent).not.toContain("после первой проверки");
+    document.body.innerHTML = "";
+    show({ ...w, run: { at: null, status: null, error: null } });
+    expect((await outcome()).textContent).toContain("покажем после первой проверки");
   });
 
   it("запрет при выключенной проверке тоже снимается; участнику кнопки нет", async () => {

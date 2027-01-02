@@ -3741,6 +3741,10 @@ export interface SearchProblem {
   /** Где стоят мертвые ссылки и куда они ведут, только у dead_link. Нет поля: прежний сервер. */
   links?: { page: string; to: string[] }[];
 }
+/** Последняя статья, которую Google не взял; blog: вышла в блоге на поддомене, такие Echo AI не правит. */
+export interface StuckArticle { url: string; title: string | null; blog: boolean; reason: string }
+/** Где статьи, из-за которых стоит выпуск. null: не знаем. */
+export type StuckPlace = "site" | "blog" | "both";
 /** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1344). В режиме поддержки 403. */
 export interface PageWatch {
   enabled: boolean;
@@ -3756,7 +3760,7 @@ export interface PageWatch {
   yandex_in_search: number | null;
   buckets: Record<string, number | null>;
   /** auto: held (запрет поставила сама проверка), released (владелец его снял), null. */
-  gate: { hold_new: boolean; auto: "held" | "released" | null; by: ("share" | "recent" | "owner")[]; stuck: number | null; min_share: number; blocked: boolean; reason: string | null };
+  gate: { hold_new: boolean; auto: "held" | "released" | null; by: ("share" | "recent" | "owner")[]; stuck: number | null; articles: StuckArticle[]; place: StuckPlace | null; min_share: number; blocked: boolean; reason: string | null };
   numbers: { from: string; to: string } | null;
   visits: { search: number | null; previous: number | null; from: string | null; to: string | null };
   groups: { kind: PageTaskKind; count: number; rows: PageWatchRow[] }[];

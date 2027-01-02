@@ -2445,8 +2445,8 @@ GA4: текущий день;
   Повторы тратят только запуски сервера, нажатия кнопки нет (решение [1520](decisions/1520.md)).
   Счет повторов лежит в плане полем `retries` и в ответ не попадает, `waiting` при этом false.
   `plan`: `{v, status ok или no_data, reason, site_url, engine, checked_at, built_at, crawl {checked, found, stop, partial, skipped_by_robots, excluded, unreadable, offsite, files, links_dropped, sitemap}, items[], coverage[], totals, note, pages, changes}`;
-  `changes` (Issue #970, решение 982) сравнение с прошлым полным прогоном по тому же адресу сайта: `{status ok или no_data, reason, since, counts {fixed, new, remaining}, fixed[], new[] (до 50 строк `{id, title, address}`), not_compared, unread}`;
-  неполный обход и первый прогон дают `no_data` с причиной, сравниваются только проверки с результатом в обоих прогонах;
+  `changes` (Issue #970, решение 982) сравнение с прошлым полным прогоном по тому же адресу сайта: `{status ok или no_data, reason, since, counts {fixed, new, remaining}, fixed[], new[] (до 50 строк `{id, title, address}`, у находки про весь сайт `address` пуст), not_compared, unread}`;
+  неполный обход и первый прогон дают `no_data` с причиной, сравниваются только проверки с результатом в обоих прогонах (без прочитанного `robots.txt` не сравниваются и роботы нейросетей с картой сайта);
   находка страницы, которая не прочитана в одном из прогонов (таймаут, 5xx, заглушка защиты), не считается ни «исправленной», ни «новой», их число в `unread`;
   внутренние поля плана `baseline` (срез сравнения) и `links` (входящие ссылки страниц и состояние вышедших статей, решение 1003;
   читает админка) в ответ не попадают;

@@ -5039,6 +5039,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     removeThreadsApp: async () => normalizeThreadsApp(await must<unknown>("DELETE", "/api/admin/threads-app")),
     getEngineState: () => must<EngineState>("GET", "/api/admin/engine"),
     getPublisherGuard: async () => normalizePublisherGuard(await must<unknown>("GET", "/api/admin/publisher/guard")),
+    holdPublisherGuard: async (input) => normalizePublisherGuard(await must<unknown>("POST", "/api/admin/publisher/guard/hold", input)),
     releasePublisherGuard: async (input) => normalizePublisherGuard(await must<unknown>("POST", "/api/admin/publisher/guard/release", input)),
     getDraftRewrite: () => must<DraftRewriteState>("GET", "/api/admin/draft-rewrite"),
     setDraftRewrite: (enabled: boolean) => must<DraftRewriteState>("PUT", "/api/admin/draft-rewrite", { enabled }),

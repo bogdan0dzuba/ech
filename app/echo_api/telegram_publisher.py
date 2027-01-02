@@ -39,7 +39,7 @@ CAPTION_LIMIT = 1024  # подпись к медиа (sendPhoto)
 MIN_TEXT = (
     200  # наши пределы варианта для Telegram: docs/CONTENT-QUALITY.md, раздел 14.1 (после снятия разметки, UTF-16)
 )
-# развернутый пост, который из канала забирает Дзен (docs/SOCIAL-POSTS.md, раздел 7). Обычный пост до 1000 знаков держат
+# длинный пост, новых не просим (docs/SOCIAL-POSTS.md, раздел 7). Обычный пост до 1000 знаков держат
 # announce.LIMITS и check_articles. Длиннее CAPTION_LIMIT обложка уходит внутри оформленного сообщения (send_rich)
 MAX_TEXT = 2900
 URL_LIMIT = 400

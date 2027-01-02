@@ -2428,6 +2428,7 @@ export function normalizeLeadGoals(raw: unknown): LeadGoalsList {
     counter_id: str(r.counter_id),
     goals: r.goals.filter(isObj).filter((g) => typeof g.id === "string" && g.id !== "").map((g) => ({ id: str(g.id), name: str(g.name), type: str(g.type), chosen: g.chosen === true })),
     missing: stringList(r.missing),
+    auto: r.auto === true,
     max: typeof r.max === "number" && Number.isFinite(r.max) && r.max > 0 ? r.max : 19,
   };
 }

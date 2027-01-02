@@ -88,11 +88,12 @@ export interface LeadGoal {
   type: string;
   chosen: boolean;
 }
-/** Цели выбранного счетчика. missing: отмеченные ранее цели, которых в счетчике больше нет. max: предел выбора. */
+/** Цели выбранного счетчика. missing: отмеченные ранее цели, которых в счетчике больше нет. auto: их выбрал сервер. max: предел выбора. */
 export interface LeadGoalsList {
   counter_id: string;
   goals: LeadGoal[];
   missing: string[];
+  auto: boolean;
   max: number;
 }
 

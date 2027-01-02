@@ -60,7 +60,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
     def goes(art, channel: str) -> bool:
         """Уйдет ли пост, отправка которого не начата."""
         pub, var, page = pubs.get((art.id, channel)), texts.get((art.id, channel)), pubs.get((art.id, "site"))
-        if var is None and art.id in offers:  # анонс из страницы услуги сервер не собирает
+        if var is None and art.id in offers:  # анонс из страницы под отрасль или услугу сервер не собирает
             return False
         if channel not in since or art.source != "import" or art.withdrawn_at is not None or art.status not in _OPEN \
                 or art.file_gone or (str(art.id), channel, "channel_declined") in closed:
@@ -78,7 +78,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
         return page.published_at is not None and page.published_at >= max(since[channel], now - WINDOW)
 
     fed = dzen_setup.accepted(db, db.get_one(Client, client_id))  # лентой, но без страниц под отрасли и услуг
-    offers = service_topics.ids(db, client_id, arts)
+    offers = service_topics.offer_ids(db, client_id, arts)
     copied = client.dzen_url is not None and not fed  # Дзен повторяет посты Telegram
     out = {}
     for art in arts:
@@ -86,7 +86,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
         if site is None and art.withdrawn_at is None and art.status in _OPEN:
             agreed = art.status == "approved" and art.approved_sha256 == art.content_sha256
             site = "approved" if agreed else "auto" if art.id in automatic else "waits"
-        marks = [{"channel": "site", "state": site, "to_dzen": fed and not art.segment and art.id not in offers and site in ("waits", "approved", "auto")}] if site else []
+        marks = [{"channel": "site", "state": site, "to_dzen": fed and art.id not in offers and site in ("waits", "approved", "auto")}] if site else []
         for channel in CHANNELS:
             state = _row(pubs.get((art.id, channel)))
             if state is None and goes(art, channel):

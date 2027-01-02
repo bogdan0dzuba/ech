@@ -7,8 +7,8 @@
 
 Печатает JSON: на каждую пару «статья и сеть» файл статьи, файл поста, назначенный формат, запасные, длину и sells: продает ли пост услугу. Берутся вышедшие в
 main статьи клиента с датой от завтрашнего дня на AHEAD дней вперед, у которых поста этой сети еще нет, и только сети из
-строки `channels:` облачного брифа. К странице услуги (docs/STRATEGY.md, раздел 5б) поста в сети без рекламы нет: весь ее
-текст о продаже. У одной статьи в разных сетях форматы различаются. Внутри сети форматы чередуются
+строки `channels:` облачного брифа. К странице под отрасль (поле segment) или услуги (docs/STRATEGY.md, разделы 5а и 5б) поста
+в сети без рекламы нет: весь ее текст о продаже. У одной статьи в разных сетях форматы различаются. Внутри сети форматы чередуются
 поровну, пока сервер не сделал вывода по откликам (первые строки site-pages.tsv, POSTS_MARK): формат с пометкой more
 берется с весом 3 (примерно каждый второй пост), less 0,5. Совсем ни один не выпадает: иначе нечем было бы проверить, не изменился ли вывод.
 Сам пост пишет автор, проверяет его check_articles.py. Сеть, база и модели не вызываются. Зависимость: snowballstemmer.
@@ -95,7 +95,7 @@ def open_tasks(cdir: Path, today: dt.date, ahead: int = AHEAD) -> list:
     sells, services = ca.promo_module().SELLS, service_queries(cdir)
     for day, art in sorted(ready, key=lambda x: (x[0], x[1].rel)):
         month, taken = art.path.parent.name, set()
-        offer = bool(art.meta.get("service")) or _query(art.meta.get("primary_query")) in services
+        offer = bool(art.meta.get("segment") or art.meta.get("service")) or _query(art.meta.get("primary_query")) in services
         for net in networks:
             if offer and net not in sells:
                 continue

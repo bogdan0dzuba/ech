@@ -343,6 +343,9 @@ case "${1:-}" in
   live-checks)
     [[ $# -eq 3 && "$2" =~ ^(ok|red)$ && "$3" =~ ^[0-9]{1,20}$ ]] || die "нужны итог ok или red и номер запуска"
     install -d -m 0700 -o root -g root "${LIVE_CHECKS%/*}"
+    # итог прежнего выката, пришедший позже нового или с перезапуска его задания, новый не затирает: номера запусков растут
+    last=""; [[ ! -f $LIVE_CHECKS ]] || read -r _ last < "$LIVE_CHECKS" || true
+    if [[ "$last" =~ ^[0-9]{1,20}$ ]] && { (( ${#3} < ${#last} )) || [[ ${#3} -eq ${#last} && "$3" < "$last" ]]; }; then log "live-checks: итог запуска $3 не записан, уже есть итог более нового $last"; exit 0; fi
     printf '%s %s\n' "$2" "$3" > "$LIVE_CHECKS.tmp" && mv -T -- "$LIVE_CHECKS.tmp" "$LIVE_CHECKS" || die "итог живых проверок не записан"
     log "live-checks: $2, запуск $3"; exit 0 ;;
 esac

@@ -346,6 +346,9 @@ live ok 778; run; age live 2000; run; chk '[[ $(count) == 2 ]] && last | grep -q
 live red 779; run; chk '[[ $(count) == 3 ]] && last | grep -q "runs/779"' "новый красный после зеленого: сообщение"
 live ok 780; run; live red 781; run; chk '[[ $(count) == 4 ]] && last | grep -q "runs/781"' "красный через один выкат, «прошло» еще не сказано: новая беда"
 live red 782; run; chk '[[ $(count) == 4 ]]' "красный подряд: та же беда, без повтора"
+live ok 9; live ok 781; run; chk '[[ $(cat "$T/state/live-checks") == "red 782" ]]' "поздний итог прежнего выката новый не затирает"
+live ok 1000; live red 999; chk '[[ $(cat "$T/state/live-checks") == "ok 1000" ]]' "номера сравниваются как числа"; rm "$T/state/live-checks"; live red 782
+live red 782; live ok 782; chk '[[ $(cat "$T/state/live-checks") == "ok 782" ]]' "перезапуск того же задания итог меняет"
 live ok 783; run; age live 2000; run; chk '[[ $(count) == 5 ]]' "и одно «прошло»"
 for a in "red 1;id" "maybe 1" "red" "red 1 2"; do chk '! live $a' "итог «$a» не принят"; done
 echo 'red $(id)' > "$T/state/live-checks"; run; chk '[[ $(count) == 5 ]]' "испорченная запись не уходит в чат"

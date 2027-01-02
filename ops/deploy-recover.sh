@@ -133,7 +133,7 @@ publisher_off() {  # прежний код может отправить пос�
   remote "sudo -n /opt/echo/bin/echo-ctl publisher-disable" || rc=$?
   # 3: таймера публикатора на сервере нет
   (( rc == 0 || rc == 3 )) || { echo "публикатор не выключился (код $rc)"; return 1; }
-  (( rc == 3 )) || PUB_OFF=1
+  (( rc == 3 )) || { PUB_OFF=1; on=". Публикатор выключен: «Запуск API», publisher-run, затем publisher-enable"; }   # on: local у rollback_to
 }
 PUB_OFF=0
 rollback_to() {
@@ -167,7 +167,6 @@ rollback_to() {
         publisher_off || { err "публикатор не выключился, релиз не переключен"; return 1; } ;;
       *) err "сервер не сказал, подходит ли база релизу $want, ничего не изменено"; return 1 ;;
     esac
-    (( PUB_OFF == 0 )) || on=". Публикатор выключен: «Запуск API», publisher-run, затем publisher-enable"
     remote "sudo -n $SWITCH rollback $want" || rc=$?
     read_status || { err "после отката нет связи с сервером: состояние неизвестно, повторите запуск$on"; return 1; }
     echo "откат: код $rc, current $before -> ${CUR:-нет}"
@@ -182,8 +181,8 @@ rollback_to() {
     remote "sudo -n $SWITCH switch $want" || true
     vrc=0; verify "$want" "$req" || vrc=$?
   fi
-  if (( vrc == 1 )); then err "после отката сайт не отвечает версией $want"; return 1; fi
-  if (( vrc == 2 )); then err "после отката API не отвечает версией $want (api_required=$req)"; return 1; fi
+  if (( vrc == 1 )); then err "после отката сайт не отвечает версией $want$on"; return 1; fi
+  if (( vrc == 2 )); then err "после отката API не отвечает версией $want (api_required=$req)$on"; return 1; fi
   summary "### Ручной откат: ${RBK:-$before} -> $want, сайт и API подтверждены. Автовыкат стоит до ручного выката исправления полным SHA"
   (( PUB_OFF == 0 )) || { echo "::warning::публикатор выключен до выката исправления"; summary "### Публикатор выключен: прежний код не знает новых отметок базы. После выката исправления: «Запуск API», publisher-run, затем publisher-enable"; }
 }

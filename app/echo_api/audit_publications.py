@@ -80,7 +80,7 @@ def _verdict(a: dict | None, tg: dict, vk: dict, contact: str = "Ответьт�
                     ", ".join("%s: %s" % (name, n[0].lower() + n[1:]) for name, n in found), PER_MONTH))
     if sum(known) < 8:
         # обход сайта оборван, и свежие статьи могли остаться непрочитанными (read_all: не могли)
-        part = bool(a) and not (a["whole"] or a.get("read_all"))
+        part = a is not None and not (a["whole"] or a.get("read_all"))
         return ("Мы увидели не все ваши публикации" if lost or part else "Мы нашли немного ваших публикаций",
                 "%s%sПосты %s мы не считали. Поиск и нейросети отвечают покупателям по тем материалам, которые "
                 "смогли найти. Чем меньше ваших ответов на вопросы покупателей, тем меньше у них поводов назвать вас." % (

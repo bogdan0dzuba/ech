@@ -61,4 +61,17 @@ done
 rm -rf "$work/build" "$T/venv"
 (CONTENT_ID=0; build_venv "$work" "$T/venv") >/dev/null 2>&1 && fail "сборка под занятым идентификатором принята" || true
 [[ ! -e $T/venv ]] || fail "после отказа осталось окружение"
+
+# Issue 2049: уборка в api-install оставляет окружения всех лежащих релизов, иначе откат на них невозможен
+ROOT=$T/opt; VENVS=$ROOT/venvs; mkdir -p "$VENVS"
+eval "$(sed -n '/^lock_id() {/,/}$/p' "$here/echo-ctl" | sed '/^}$/q')"; declare -F lock_id >/dev/null || fail "в echo-ctl нет функции lock_id"
+for i in 1 2 3 4 5 6 7; do
+  api=$ROOT/releases/$(printf "$i%.0s" {1..40})/api; mkdir -p "$api"; echo "x==$i" > "$api/requirements.lock"; v=$(lock_id "$api"); mkdir "$VENVS/$v"; touch -d "@$((1700000000 + i))" "$VENVS/$v"
+  (( i > 2 )) || rm -rf "${api%/api}"   # два самых старых окружения остались без релиза
+done
+vid=$v; sweep=$(sed -n '/^    keep=" \$vid "$/,/^    done$/p; /^    ls -1dt "\$VENVS"/,/^    done$/p' "$here/echo-ctl")
+[[ "$sweep" == *'rm -rf -- "$d"'* ]] || fail "уборка окружений в echo-ctl не найдена"
+eval "$sweep"
+[[ $(find "$VENVS" -mindepth 1 -maxdepth 1 | wc -l) == 5 ]] || fail "уборка: осталось $(ls "$VENVS" | wc -l) окружений, нужно 5"
+for api in "$ROOT"/releases/*/api; do [[ -d $VENVS/$(lock_id "$api") ]] || fail "уборка удалила окружение лежащего релиза ${api%/api}"; done
 echo "test-echo-ctl-venv: окружение собирается отдельным идентификатором и достается root"

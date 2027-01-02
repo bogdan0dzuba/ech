@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
+import { demoWeeklyReports } from "../api/mockWeekly";
 import { demoContribution, demoFresh, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import { fmtDate } from "../ui/kit";
 import { demoPageEdit } from "../api/mockPageEdit";
@@ -17,6 +18,7 @@ const st = (over: Partial<MockAnalyticsState> = {}): MockAnalyticsState => ({ sc
 function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<Record<string, unknown>> } = {}) {
   const state = opts.state ?? st();
   const api = {
+    listWeeklyReports: vi.fn(async () => demoWeeklyReports(state)),
     getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(state, s, p, o)),
     getSearchSplit: vi.fn(async () => ({ yandex: null, google: null })), getFreshNumbers: vi.fn(async () => demoFresh(state)),
     getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
@@ -291,7 +293,7 @@ describe("Аналитика", () => {
   it("Яндекс по статьям: охват (не вошло статей) и с какого дня данные; подпись плиток по группе", async () => {
     const state = st();
     const base = demoPeriods(state, "search", "28");
-    const echo: MetricPeriods = { ...base, scope: { key: "echo", supported: true, reason: null, text: null, basis: "yandex_webmaster_queries_by_page", unsupported_metrics: [], articles: 5, not_covered: 2, data_from: base.days![3].day } };
+    const echo: MetricPeriods = { ...base, scope: { key: "echo", supported: true, reason: null, text: null, basis: "yandex_webmaster_queries_by_page", unsupported_metrics: [], articles: 5, not_covered: 2, data_from: base.days![3].day, data_to: base.days![20].day } };
     show({ state, api: { getMetricPeriods: vi.fn(async (s, p, o) => (s === "search" && o?.scope === "echo" ? echo : demoPeriods(state, s, p))) } });
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
@@ -299,6 +301,7 @@ describe("Аналитика", () => {
     expect(notes()).toMatch(/хотя бы один окончательный день периода/);
     expect(notes()).toMatch(/без их дней вне охвата/);
     expect(notes()).toMatch(/данные по статьям с \d{2}\.\d{2}\.\d{4}/);
+    expect(notes()).toMatch(/числа по статьям по \d{2}\.\d{2}\.\d{4}: данные последних дней Яндекс еще уточняет/);
     expect(screen.getAllByText("Переходы на статьи из Яндекса").length).toBeGreaterThan(0);
   });
 

@@ -15,6 +15,7 @@ import { Pages } from "./analytics/Pages";
 import { TrafficWindow, VisitComparison } from "./analytics/VisitComparison";
 import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analytics/overviewModel";
 import { MonthlyReportList } from "./MonthlyReport";
+import { WeeklyReportList } from "./WeeklyReport";
 import { NUMBERS_WAIT } from "../home";
 import { useSetupPending, useSetupWhy, useStopWhy } from "./setupWhy";
 import { SourceCard } from "./SiteHealth";
@@ -228,6 +229,7 @@ export default function Analytics() {
           {pending === "loading" && <LoadingBlock rows={4} label="Загружаем аналитику" />}
           {pending !== null && pending !== "loading" && <p className="muted" role="status">{NUMBERS_WAIT.setup} {!support && <Link to={pending.to}>{pending.label}</Link>}</p>}
           {filters && tab === "overview" && <Overview period={shownPeriod} range={range} system={system} scope={support ? "site" : scope} google={shown} support={support} noGoogle={noGoogle} openTab={go} />}
+          {tab === "overview" && <WeeklyReportList />}
           {filters && tab === "sources" && <Sources period={shownPeriod} range={range} system={system} />}
           {filters && tab === "pages" && <Pages period={shownPeriod} range={range} week={selection.choice === "7"} support={support} />}
           {tab === "indexing" && <Indexing />}

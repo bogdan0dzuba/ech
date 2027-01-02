@@ -529,7 +529,8 @@ def test_cabinet_shows_queue_and_keeps_visits_before_decision(cid, web, db):
     body = web.get("/api/site/page-watch").json()
     assert groups(body) == {"fix": [], "title": ["/ctr/"], "merge": ["/twin/"], "rework": [], "links": []}
     assert body["visits"]["search"] == 11 and body["visits"]["previous"] == 16
-    assert body["gate"] == {"hold_new": True, "auto": None, "by": ["owner"], "stuck": None, "min_share": 60,
+    assert body["gate"] == {"hold_new": True, "auto": None, "by": ["owner"], "stuck": None, "articles": [],
+                            "place": None, "min_share": 60,
                             "blocked": True, "reason": "no_data", "at": None}
     r = web.post("/api/site/page-watch/tasks", headers=H, json={"url": SITE + "/twin/", "kind": "merge",
                                                                 "status": "in_work"})

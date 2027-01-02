@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ConnectLink } from "./ConnectLink";
 import { useApi } from "../api/context";
-import { ApiRequestError, type PageTaskDone, type PageTaskKind, type PageTaskStatus, type PageTrial, type PageWatch, type PageWatchRow, type SearchProblem } from "../api/types";
+import { ApiRequestError, type PageTaskDone, type PageTaskKind, type PageTaskStatus, type PageTrial, type PageWatch, type PageWatchRow, type SearchProblem, type StuckArticle } from "../api/types";
 import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
@@ -60,6 +60,27 @@ function Page({ url, title }: { url: string; title: string | null }) {
       {title && <div style={{ fontWeight: 500 }}>{title}</div>}
       <a href={url} target="_blank" rel="noopener noreferrer" className={title ? "small muted" : undefined} style={{ overflowWrap: "anywhere" }}>{path(url)}</a>
     </div>
+  );
+}
+
+/** Последние статьи, которых Google не взял: из-за них стоит выпуск. У блога на поддомене страниц в очереди ниже нет, поэтому сказано и что с ними делать. */
+function StuckArticles({ items }: { items: StuckArticle[] }) {
+  if (!items.length) return null;
+  return (
+    <details data-role="stuck-articles">
+      <summary><b>Какие статьи Google не взял</b> ({items.length})</summary>
+      <div className="stack small" style={{ marginTop: 8 }}>
+        {items.some((a) => a.blog) && <p className="muted">Вышедшие статьи блога на поддомене Echo AI не переписывает, и в списках ниже их нет. Помогут ссылки на них с сайта.</p>}
+        <ul className="stack" style={{ margin: 0, paddingLeft: 18 }}>
+          {items.map((a) => (
+            <li key={a.url} style={{ overflowWrap: "anywhere" }}>
+              <a href={a.url} target="_blank" rel="noopener noreferrer">{a.title ?? path(a.url)}</a>
+              <div className="muted">{a.blog ? a.url.replace(/^https?:\/\//i, "").split("/")[0] : ""}{a.blog && ": "}{REASON[a.reason] ?? "нет данных"}</div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </details>
   );
 }
 
@@ -217,7 +238,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
     <>
       {w.not_ready && <p className="small" role="status" data-role="not-ready">Проверка стоит, числа ниже прежние. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <ConnectLink /></p>}
       <div className="an-tiles">
-        <div className="an-tile"><div className="small muted">В индексе Google</div><div className="an-val">{share === null ? "нет данных" : `${share}%`}</div><div className="small muted">{w.total === null ? "первая проверка впереди" : checked === 0 ? `адресов в карте ${fmtValue(w.total)}, проверенных пока нет` : `${fmtValue(w.indexed)} из ${fmtValue(w.total)} адресов карты${all ? "" : `, проверено ${fmtValue(checked)}`}`}</div></div>
+        <div className="an-tile"><div className="small muted">В индексе Google</div><div className="an-val">{share === null ? "нет данных" : `${share}%`}</div><div className="small muted">{w.total === null ? (w.run.at ? "карту сайта пока не прочитали" : "первая проверка впереди") : checked === 0 ? `адресов в карте ${fmtValue(w.total)}, проверенных пока нет` : `${fmtValue(w.indexed)} из ${fmtValue(w.total)} адресов карты${all ? "" : `, проверено ${fmtValue(checked)}`}`}</div></div>
         <div className="an-tile"><div className="small muted">В поиске Яндекса</div><div className="an-val">{fmtValue(w.yandex_in_search)}</div><div className="small muted">адресов карты</div></div>
         <div className="an-tile"><div className="small muted">Визиты из поиска, 28 дней</div><div className="an-val">{fmtValue(w.visits.search)}</div><div className="small muted">Метрика; прошлые 28 дней: {fmtValue(w.visits.previous)}</div></div>
       </div>
@@ -230,6 +251,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
             ? <>Запрет новых статей сняли вручную. Сам он вернется, только если Google сначала возьмет достаточно страниц и последних статей, а потом снова перестанет.</>
             : <>Запрета новых статей нет. Поставим его сами, если в индексе Google меньше {w.gate.min_share}% страниц и хотя бы 50 Google не прочитал или не взял, или если {RECENT_RULE}.</>}
       </p>
+      {w.gate.blocked && <StuckArticles items={w.gate.articles} />}
       <Problems items={w.problems} />
       {w.cycle && <PageCycleBlock cycle={w.cycle} />}
       {groups.length > 0 ? groups.map((g) => <Group key={g.kind} kind={g.kind} count={g.count} rows={g.rows} decide={decide && ((r, s) => decide(r, g.kind, s))} onEdit={onEdit}

@@ -365,7 +365,7 @@ class TildaMcpChannel:
         self._base, self._host = public_base.rstrip("/") + "/", _host(parts.hostname)
         self._profile = profile
         self._options = {"transport": transport, "budget": budget, "clock": clock}
-        self._blocked = ""  # ключ или инструменты не годятся: остальные строки этого прохода не берем
+        self._blocked = ""  # чтение отказано не из-за статьи: остальные строки этого прохода не берем
 
     def target(self) -> str:
         return "tilda:mcp:%s:%s" % (self._project, self._feed)
@@ -393,10 +393,12 @@ class TildaMcpChannel:
                     raise Rejected(_code("schema_mismatch"))
                 posts = self._posts(client)
             except McpFailure as e:
-                if e.code == "key_rejected":
-                    self._blocked = "tilda_mcp_key_rejected"
-                raise _before_write(e) from None
+                error = _before_write(e)
+                if isinstance(error, Rejected):  # само не пройдет и от статьи не зависит: иначе failed вся очередь
+                    self._blocked = "tilda_mcp_" + e.code
+                raise error from None
             except (AttributeError, KeyError, TypeError, ValueError):  # странный ответ: записи еще не было
+                self._blocked = "tilda_mcp_bad_reply"
                 raise Rejected(_code("bad_reply")) from None
             if any(self._same(post, item) for post in posts):
                 raise Unknown(_code("post_already_exists"))
@@ -434,6 +436,8 @@ class TildaMcpChannel:
                 url = next((p.url for p in self._posts(client) if p.id == post_id), "")
         except McpFailure as e:
             raise UnknownNeedsHuman(_code("draft_left_" + e.code), external_id=post_id) from None
+        except Exception:  # черновик уже в потоке: при любой неожиданной ошибке номер записи терять нельзя
+            raise UnknownNeedsHuman(_code("draft_left_bad_reply"), external_id=post_id) from None
         url = self._public(url, item.slug)
         if not url:
             raise UnknownNeedsHuman(_code("unexpected_url"), external_id=post_id)

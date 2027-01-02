@@ -6,7 +6,9 @@ from datetime import timedelta
 
 import pytest
 from fixtures.fake_tilda_mcp import HOST, KEY, PROFILE, FakeTildaMcp
+from test_article_media import setup_published
 from test_publisher import Alerts, FakeClock, Source, make_client, new_article, pub, publisher
+from test_publishing_import import BRIEF_FULL, export_brief
 
 from echo_api import crypto
 from echo_api.publishing import live_page, tilda_mcp
@@ -456,6 +458,88 @@ def test_revoked_key_does_not_burn_the_whole_queue(db):
     ch = channel(server)
     publisher(Source(site=lambda _cid: ch), FakeClock(), Alerts()).run_once()
     assert sorted(pub(db, a).status for a in (first, second)) == ["failed", "pending"]
+
+
+@pytest.mark.parametrize("step,how,code", [
+    ("tools/list", 404, "http_404"), ("fake_list", "tool_error", "tool_error"), ("fake_list", "garbage", "bad_reply"),
+    ("fake_list", ("rpc", -32000), "server_error"),
+])
+def test_general_read_failure_does_not_burn_the_queue(db, step, how, code):
+    server = FakeTildaMcp()
+    server.fail[step] = how
+    cid = make_client(db, site="https://" + HOST)
+    first, second = new_article(db, cid, slug=SLUG), new_article(db, cid, slug="vtoraya")
+    ch = channel(server)
+    publisher(Source(site=lambda _cid: ch), FakeClock(), Alerts()).run_once()
+    assert sorted(pub(db, a).status for a in (first, second)) == ["failed", "pending"]
+    assert ch.ready() == "tilda_mcp_" + code and server.created() == 0
+
+
+@pytest.mark.parametrize("how", ["timeout", 500, 429])
+def test_passing_failure_does_not_block_the_channel(how):
+    server = FakeTildaMcp()
+    server.fail["fake_list"] = how
+    ch = channel(server)
+    with pytest.raises(NotSent):
+        ch.publish(item())
+    assert ch.ready() == ""
+
+
+def test_unexpected_error_while_reading_blocks_the_channel(monkeypatch):
+    server = FakeTildaMcp()
+    ch = channel(server)
+
+    def posts(client):
+        raise TypeError
+
+    monkeypatch.setattr(ch, "_posts", posts)
+    with pytest.raises(Rejected, match="bad_reply"):
+        ch.publish(item())
+    assert ch.ready() == "tilda_mcp_bad_reply" and server.created() == 0
+
+
+def test_unexpected_error_after_draft_keeps_record_number(monkeypatch):
+    server = FakeTildaMcp()
+    server.url_on_publish = False  # адрес придется искать вторым списком
+    ch = channel(server)
+    real, reads = ch._posts, []
+
+    def posts(client):
+        reads.append(1)
+        if len(reads) > 1:
+            raise RecursionError
+        return real(client)
+
+    monkeypatch.setattr(ch, "_posts", posts)
+    with pytest.raises(UnknownNeedsHuman, match="draft_left_bad_reply") as caught:
+        ch.publish(item())
+    assert caught.value.external_id == "p1"
+
+
+def test_publisher_does_not_reconcile_unknown_on_its_own(db):
+    """auto_reconcile = False: спорный исход уходит человеку, к Тильде публикатор больше не обращается."""
+    server = FakeTildaMcp()
+    server.fail["fake_create"] = "timeout"
+    p, clock, aid = _run(db, server)
+    p.run_once()
+    assert (pub(db, aid).status, pub(db, aid).needs_human) == ("unknown", False)
+    sent = len(server.requests)
+    clock.advance(minutes=11)
+    p.run_once()
+    assert (pub(db, aid).status, pub(db, aid).needs_human) == ("unknown", True)
+    assert len(server.requests) == sent
+
+
+def test_publisher_does_not_send_article_with_images(db, tmp_path):
+    """supports_media = False: статья с картинками на канал не уходит."""
+    server = FakeTildaMcp()
+    cid = make_client(db, slug="kuhni")
+    export_brief(db, cid, sha=BRIEF_FULL)
+    article = setup_published(db, cid, tmp_path)
+    publisher(Source(site=lambda _cid: channel(server)), FakeClock(), Alerts()).run_once()
+    row = pub(db, article.id)
+    assert row.status == "failed" and row.last_reason.startswith("media_unsupported")
+    assert server.requests == []
 
 
 def test_publisher_keeps_record_number_of_left_draft(db):

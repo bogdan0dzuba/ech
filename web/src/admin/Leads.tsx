@@ -434,7 +434,7 @@ export default function Leads({ siteAudit = false }: { siteAudit?: boolean }) {
               </button>
             </div>
           )}
-          {page && <RevokeCard onRejected={onRejected} limit={page.revoke_working_days} onDone={(message) => { setNotice(message); void load(); }} />}
+          {page && <RevokeCard onStart={() => setNotice(null)} onRejected={onRejected} limit={page.revoke_working_days} onDone={(message) => { setNotice(message); void load(); }} />}
         </section>
       )}
       {state === "ready" && settings && consent && (

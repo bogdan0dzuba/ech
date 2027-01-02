@@ -2310,6 +2310,36 @@ export const scenarios = {
     check(await block.count() === 0, "сотрудник без прав суперадмина блока не видит");
   },
 
+  async adminHoldAgain({ page, check, go, noOverflow, noYo, shot }) {
+    // Issue #2176: после восстановления базы суперадмин сам включает запрет отправки, и когда его нет, и поверх действующего
+    const block = page.getByRole("region", { name: "Отправка остановлена" });
+    const form = page.getByRole("form", { name: /Включить запрет/ });
+    const turnOn = async (name) => {
+      await page.getByRole("button", { name }).click();
+      await form.getByLabel("Время копии или снимка, по Москве").fill(new Date(Date.now() - 5 * 3600_000 + 3 * 3600_000).toISOString().slice(0, 16));
+      await form.getByRole("button", { name }).click();
+      check(await visible(page.getByText(/без нее запрет не включается/)), `${name}: без отметки отказ`);
+      await noOverflow(name);
+      await noYo(name);
+      await shot(`engine-${name === "Включить запрет" ? "hold-on" : "hold-again"}`);
+      await form.getByLabel(/Базу восстановили из копии/).check();
+      await form.getByRole("button", { name }).click();
+      await form.waitFor({ state: "detached" });
+    };
+    await go("/admin/engine?mock=admin&mock_login=1");
+    await page.getByRole("region", { name: "Требует человека" }).waitFor();
+    check(await block.count() === 0, "запрета нет, блока нет");
+    await turnOn("Включить запрет");
+    await block.waitFor();
+    check(await visible(block.getByText(/Запрет включил сотрудник/)), "после включения виден блок «Отправка остановлена»");
+    check(await visible(page.getByText(/Отправка остановлена, снять запрет/)), "и строка в «Требует человека»");
+    await go("/admin/engine?mock=admin&mock_login=1&mock_hold=run_gap");
+    check(await block.getByText("нужно повторить").count() === 0, "до включения статьи загружены");
+    await turnOn("Включить запрет заново");
+    await visible(block.getByText(/Запрет включил сотрудник/));
+    check(await block.getByText("нужно повторить").count() === 2, "после включения заново статьи нужно загрузить еще раз");
+  },
+
   async adminNotifyBotReauth({ page, check, go, start, noYo, shot }) {
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/telegram-bot");

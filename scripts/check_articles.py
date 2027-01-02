@@ -2030,7 +2030,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, near: Near, out: list):
     limit = CHANNEL_LIMITS[code]
     long_post = code == "tg" and length > limit
     if long_post and not LONG_POST[0] <= length <= LONG_POST[1]:
-        err("variant-length", f"длина {length} (UTF-16), нужно {CHANNEL_MIN}-{limit} или развернутый текст {LONG_POST[0]}-{LONG_POST[1]}")
+        err("variant-length", f"длина {length} (UTF-16), нужно {CHANNEL_MIN}-{limit}")
     elif not long_post and not CHANNEL_MIN <= length <= limit:
         err("variant-length", f"длина {length} (UTF-16, с адресом и метками), нужно {CHANNEL_MIN}-{limit} для «{code}»")
     elif code == "tg" and n_url == 1:

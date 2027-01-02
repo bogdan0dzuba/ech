@@ -35,6 +35,9 @@
   заводит их сама после первого события;
 - «с начала сотрудничества»: средний месяц (30 дней) с даты начала против исходного среза (нулевая точка, решение 85)
   с пометкой «без контрольного сравнения»; дата начала из открытого пакета услуги (#601), пакета нет: «нет данных»;
+- визиты без роботов дня, у которого они не записались, а все визиты есть, дочитываются отдельно (fill_humans,
+  Issue #2166): день без визитов это 0 людей, день без строки в отчете с фильтром тоже 0, если за другие дни того же
+  отчета строки есть;
 - полная остановка обслуживания клиента (service_hold, #627: одобренная или просроченная заявка на удаление, закрыт,
   удален) останавливает и это задание, как сборщики;
 - кто и что видит, решает site_health.gate; числа Google в режиме «поддержка» скрыты (hide_google). Значения в журнал
@@ -79,6 +82,7 @@ NO_ROWS = frozenset(sh.NO_ROWS_REASON.values())  # причины «сервис
 PERIODS = {"28": 28, "90": 90}
 DEPTH_DAYS = 180  # глубина догрузки: период 90 дней и прежний такой же для сравнения
 REFRESH_DAYS = 7  # пустые последние дни перечитываются (данные дня могут прийти позже)
+HUMANS_SPAN = 28  # дней в отчете без роботов: строки соседних дней доказывают, что день без строки это 0 людей
 LEADS_BACK_DAYS = 14  # дочитывание заявок: неделя отчета в среду и прошлая, с которой она сравнивается
 DAYS_MAX = 400  # дней в одном запросе (google_api.DAILY_MAX_ROWS, yandex_api.METRIKA_DAILY_LIMIT)
 MONTH_DAYS = 30  # «средний месяц» периода «с начала»
@@ -566,13 +570,13 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
         visits = values[0]
         # день есть в основном отчете, а в отчете без роботов строки нет: визиты были только роботов, людей 0 (оба
         # отчета за тот же диапазон с точностью full; решение 805)
-        free = humans.get(d.isoformat(), 0 if humans_ok else None)
+        free = humans.get(d.isoformat(), 0 if humans_ok or visits == 0 else None)
         if free is not None and (visits is None or free > visits):
             free = None  # противоречивый ответ: этого числа нет
         out[d] = {"visits": visits, "visits_no_robots": free, "leads": leads,
                   "leads_set": fp if leads is not None else None}
-    # нулевой день: визитов нет; без роботов тоже ноль, если отчет с фильтром пришел; заявки ноль при посчитанных целях
-    zero = {"visits": 0, "visits_no_robots": 0 if humans_ok else None, "leads": 0 if count_goals else None,
+    # нулевой день: визитов нет, значит и людей нет, что бы ни ответил отчет с фильтром; заявки ноль, если цели считали
+    zero = {"visits": 0, "visits_no_robots": 0, "leads": 0 if count_goals else None,
             "leads_set": fp if count_goals else None}
     return _proven_zeros(zero_gaps(out, zero, known), zeros_from, last)
 
@@ -807,6 +811,60 @@ def fill_leads(factory, client_id, subject: str, lead_ids, yandex, tokens: dict,
     return filled
 
 
+def without_humans(data: dict) -> bool:
+    """Все визиты дня записаны, а визитов без роботов нет."""
+    return data.get("visits") is not None and data.get("visits_no_robots") is None
+
+
+def fill_humans(factory, client_id, subject: str, yandex, tokens: dict, budget: Budget, today: date) -> Counter:
+    """Дочитать визиты без роботов дням, где есть только все визиты (Issue #2166). Остальные числа дня, происхождение и
+    время чтения прежние. Ежедневный сбор читает один новый день: ходили только роботы, и отчет с фильтром пуст целиком,
+    а пустой отчет ничего не доказывает. Здесь он читается не меньше чем за HUMANS_SPAN дней. Счетчики дней говорят
+    причину: humans_zero_day (визитов не было), humans_robots_only (строки дня в отчете нет), humans_late (число
+    есть, тогда не записалось), humans_over (людей больше, чем визитов: не пишем), humans_no_report (отчета без
+    роботов нет)."""
+    counts: Counter = Counter()
+    last = today - timedelta(days=DAY_SOURCES["goals"])
+    with factory() as db:
+        rows = day_rows(db, client_id, "goals", subject, last - timedelta(days=DEPTH_DAYS - 1), last)
+        gaps = {d: _data(r)["visits"] for d, r in rows.items() if without_humans(_data(r))}
+        db.rollback()
+    if not gaps:
+        return counts
+    humans: dict = {}
+    if any(gaps.values()):
+        end = max(d for d, visits in gaps.items() if visits)
+        start = min(min(d for d, visits in gaps.items() if visits), end - timedelta(days=HUMANS_SPAN - 1))
+        token = client_token(factory, client_id, conns.PROVIDER, yandex[0], tokens, budget)
+        budget.check()
+        got = yandex[1].metrika_daily(token, int(subject), ["ym:s:visits"], start, end, filters=ya.METRIKA_NO_ROBOTS)
+        humans = {} if got["sampled"] else {d: v[0] for d, v in got["days"].items()}
+    with factory() as db:
+        if not _still_same(db, client_id, "goals", subject):
+            db.rollback()
+            return counts
+        for row in db.scalars(select(SiteMetricHistory).where(
+                SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == "goals",
+                SiteMetricHistory.subject == subject, SiteMetricHistory.grain == GRAIN,
+                SiteMetricHistory.day.in_(gaps)).order_by(SiteMetricHistory.day).with_for_update()):
+            if not without_humans(_data(row)):  # пока читали, число записал другой прогон
+                continue
+            visits, key = row.data["visits"], row.day.isoformat()
+            if not visits:
+                value, why = 0, "humans_zero_day"
+            elif not humans:
+                value, why = None, "humans_no_report"
+            else:
+                value, why = (humans[key], "humans_late") if key in humans else (0, "humans_robots_only")
+                if value is not None and value > visits:
+                    value, why = None, "humans_over"
+            counts[why] += 1
+            if value is not None:
+                row.data = {**row.data, **sh._clean("goals", {"visits_no_robots": value})}
+        db.commit()
+    return counts
+
+
 def collect_client(factory, client_id, yandex, google, budget: Budget, today: date | None = None) -> Counter:
     """Один клиент: каждый источник своим try. Ничего не пишет в site_metric (экран «Здоровье сайта» этим заданием не
     меняется). Возвращает счетчики исходов без данных клиента."""
@@ -903,22 +961,31 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                     db.rollback()
                     counts["rejected"] += 1
                     log.warning("числа дня: источник %s отклонен (%s)", source, e)
-        # Метрика сегодня отказала: за заявками прошлых дней тоже не идем
-        if lead_ids and "goals" in todo and yandex is not None and not yandex_stopped and "goals" not in failed_sources:
-            try:
-                counts["leads_filled"] += fill_leads(factory, client_id, sh.norm_subject(todo["goals"]), lead_ids,
-                                                     yandex, tokens, budget, today, auto)
-            except ClientTimeout:
-                counts["client_timeout"] += 1
-            except ya.ApiError as e:
-                counts["error_" + e.code] += 1
-            except crypto.KeyUnavailable:
-                raise
-            except (y.OAuthError, conns.TemporaryError, crypto.CryptoError) as e:
-                counts["skipped_" + type(e).__name__] += 1
-            except Exception as e:  # noqa: BLE001 - дни уже записаны, заявки дочитает следующий запуск
-                log.error("числа дня: заявки прошлых дней не дочитаны (%s)", type(e).__name__)
-                counts["error"] += 1
+        # Метрика сегодня отказала: за прошлыми днями тоже не идем
+        if "goals" in todo and yandex is not None and not yandex_stopped and "goals" not in failed_sources:
+            subject = sh.norm_subject(todo["goals"])
+            fills = [("визиты без роботов", lambda: fill_humans(factory, client_id, subject, yandex, tokens, budget,
+                                                                 today))]
+            if lead_ids:
+                fills.insert(0, ("заявки", lambda: Counter(leads_filled=fill_leads(
+                    factory, client_id, subject, lead_ids, yandex, tokens, budget, today, auto))))
+            for what, fill in fills:
+                try:
+                    counts.update(fill())
+                except ClientTimeout:
+                    counts["client_timeout"] += 1
+                    break
+                except ya.ApiError as e:
+                    counts["error_" + e.code] += 1
+                    break
+                except crypto.KeyUnavailable:
+                    raise
+                except (y.OAuthError, conns.TemporaryError, crypto.CryptoError) as e:
+                    counts["skipped_" + type(e).__name__] += 1
+                    break
+                except Exception as e:  # noqa: BLE001 - дни уже записаны, остальное дочитает следующий запуск
+                    log.error("числа дня: %s прошлых дней не дочитаны (%s)", what, type(e).__name__)
+                    counts["error"] += 1
     return counts
 
 

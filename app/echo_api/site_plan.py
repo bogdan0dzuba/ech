@@ -594,40 +594,17 @@ def _c_content(site, src, engine, out, cover):
     cover.append(_cover(cid, TITLES[cid], "indexing", "problem" if blocked else "ok", source=src))
 
 
-MAX_LINK_PAGES = 200  # страниц в блоке входящих ссылок
-MAX_ANCHORS_SHOWN = 3  # анкоров на страницу в блоке (до audit_crawl.MAX_ANCHOR знаков каждый)
 MAX_ARTICLES = 200
-MAX_FROM = 10  # страниц-источников ссылок на статью в блоке
 
 
-def _link_sources(site, page):
-    """Страницы, ссылающиеся на page: индексируемые, не оболочки, не сама page. Ссылка на адрес до переадресации
-    считается ссылкой на конечную страницу. Возвращает [(источник, адрес цели как он стоит в links источника)]."""
+def _linked(site, page) -> bool:
+    """Ссылается ли на page другая страница: индексируемая и не оболочка. Ссылка на адрес до переадресации считается
+    ссылкой на конечную страницу."""
     own = _key(page["url"])
     keys = {own} | site.aliases.get(own, set())
     if page.get("requested"):
         keys.add(_key(page["requested"]))
-    found, seen = [], set()
-    for k in sorted(keys):
-        for s in site.inbound.get(k, []):
-            sk = _key(s["url"])
-            if sk == own or sk in seen or not _indexable(s) or s.get("js_shell"):
-                continue
-            seen.add(sk)
-            found.append((s, k))
-    return found
-
-
-def _anchors_of(sources):
-    """Анкоры ссылок на страницу (до MAX_ANCHORS_SHOWN разных, каждый до MAX_ANCHOR знаков)."""
-    out = []
-    for s, k in sources:
-        for target in s.get("links") or []:
-            if _key(target) == k:
-                text = (s.get("anchors") or {}).get(target)
-                if text and text not in out and len(out) < MAX_ANCHORS_SHOWN:
-                    out.append(text[:audit_crawl.MAX_ANCHOR])
-    return out
+    return any(_key(s["url"]) != own and _indexable(s) and not s.get("js_shell") for k in keys for s in site.inbound.get(k, []))
 
 
 def _links_state(site):
@@ -650,56 +627,39 @@ def _links_state(site):
 
 
 def links_block(site, articles):
-    """Блок `links` плана: входящие внутренние ссылки страниц и состояние статей Echo AI (Issue #971, решение 1003). Только
-    по полному обходу, иначе status no_data с причиной, а не нули. Внутренний: клиенту в ответ не отдается (public()), по
-    нему считается пункт плана `article_no_inbound`."""
+    """Блок `links` плана: состояние вышедших статей Echo AI по входящим внутренним ссылкам (Issue #971, решение 1003;
+    поля урезаны до читаемых пунктом, Issue #2223). Только по полному обходу, иначе status no_data с причиной, а не нули.
+    Внутренний: клиенту в ответ не отдается (public()), по нему считается пункт плана `article_no_inbound`."""
     reason = _links_state(site)
     if reason:
-        return {"status": "no_data", "reason": reason, "pages": [], "articles": []}
-    pages = []
-    for p in site.got:
-        if len(pages) >= MAX_LINK_PAGES:
-            break
-        if not _indexable(p) or p.get("js_shell"):
-            continue
-        sources = _link_sources(site, p)
-        pages.append({"url": p["url"][:500], "inbound": len(sources), "anchors": _anchors_of(sources)})
-    return {"status": "ok", "reason": None, "pages": pages, "articles": _article_links(site, articles)}
+        return {"status": "no_data", "reason": reason, "articles": []}
+    return {"status": "ok", "reason": None, "articles": _article_links(site, articles)}
 
 
 def _same_site(site, url):
     return _host_of(url) == _host_of(site.home["url"])
 
 
+def _article_state(site, url) -> str:
+    """ok (есть входящие ссылки), no_inbound (нет ни одной), other_host (статья не на сайте, который обходит Echo AI:
+    например блог на поддомене), noindex, unreachable (страница не открывается)."""
+    if not _same_site(site, url):
+        return "other_host"
+    page = site.by_key.get(_key(url))
+    if page is not None and page.get("noindex"):
+        return "noindex"
+    if page is not None and not _has_html(page):
+        return "unreachable"
+    # страницы, не найденной обходом (ни ссылок, ни карты сайта), в базе обхода нет: ссылки на нее считаем по графу
+    return "ok" if _linked(site, page if page is not None else {"url": url}) else "no_inbound"
+
+
 def _article_links(site, articles):
-    """Состояние каждой вышедшей статьи: ok (есть входящие ссылки), no_inbound (нет ни одной), other_host (статья не на
-    сайте, который обходит Echo AI: например блог на поддомене), noindex, unreachable (страница не открывается)."""
     out = []
     for a in (articles or [])[:MAX_ARTICLES]:
         url = a.get("url") if isinstance(a, dict) else None
-        if not isinstance(url, str) or not url:
-            continue
-        row = {"id": str(a.get("id") or ""), "title": str(a.get("title") or "")[:300], "url": url[:500], "state": None,
-               "inbound": None, "anchors": [], "from": []}
-        out.append(row)
-        if not _same_site(site, url):
-            row["state"] = "other_host"
-            continue
-        page = site.by_key.get(_key(url))
-        if page is not None and page.get("noindex"):
-            row["state"] = "noindex"
-            continue
-        if page is not None and not _has_html(page):
-            row["state"] = "unreachable"
-            continue
-        # страницы, не найденной обходом (ни ссылок, ни карты сайта), в базе обхода нет: ссылки на нее считаем по графу
-        probe = page if page is not None else {"url": url}
-        sources = _link_sources(site, probe)
-        row["inbound"] = len(sources)
-        row["state"] = "ok" if sources else "no_inbound"
-        row["anchors"] = _anchors_of(sources)
-        row["from"] = [s["url"][:500] for s, _k in sources[:MAX_FROM]]
-        row["found_in_crawl"] = page is not None
+        if isinstance(url, str) and url:
+            out.append({"title": str(a.get("title") or "")[:300], "url": url[:500], "state": _article_state(site, url)})
     return out
 
 

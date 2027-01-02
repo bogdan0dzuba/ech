@@ -13,7 +13,7 @@ from sqlalchemy import func, select, update
 from test_metrika_collect import World, make_client
 from test_publisher import new_article, pub
 
-from echo_api import metrika_collect, numbers_summary
+from echo_api import lead_goals, metrika_collect, numbers_summary
 from echo_api import site_health as sh
 from echo_api import site_page_days as spd
 from echo_api import site_pages as sp
@@ -190,6 +190,19 @@ def test_start_period_from_service_package_has_no_previous(db, gw, world):
     assert body["status"] == "ok" and body["range"]["from"] == (last_day() - timedelta(days=9)).isoformat()
     assert body["previous_reason"] == "no_previous_for_start" and row(body, "/")["previous"] is None
     assert row(body, "/")["visits"] == 8 * 10
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_lost_goals_text_depends_on_who_chose_them(db, gw, world, auto):
+    cid = setup_client(db, world)
+    assert collect(gw, world, cid) == "ok"
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    lead_goals.save(site, [2])
+    if auto:
+        site.lead_goals_auto = str(lead_goals.fingerprint([2]))
+    db.commit()
+    body = report(db, cid)
+    assert (body["leads"], body["leads_text"]) == ("no_data", sh.LEADS_NO_DATA_AUTO if auto else sh.LEADS_NO_DATA)
 
 
 def test_leads_not_chosen_are_not_zero(db, gw, world):

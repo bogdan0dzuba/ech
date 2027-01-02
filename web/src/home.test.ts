@@ -3,7 +3,7 @@ import type { SetupStep } from "./setup";
 import type { AiResults, AiRunRow, HomeResults } from "./api/types";
 import { emptyHomeResults } from "./screens/homeStubs";
 
-import { aiSummary, compareSplit, doneText, monthText, neverCollected, planSummary, launchMode, periodReason, queueText, rangeText, resultTiles, siteHost, workTiles } from "./home";
+import { aiSummary, compareSplit, doneText, monthText, neverCollected, planSummary, launchMode, periodReason, reasonWhy, queueText, rangeText, resultTiles, siteHost, workTiles } from "./home";
 
 const step = (id: SetupStep["id"], state: SetupStep["state"], optional = false): SetupStep => ({ id, title: id, state, optional, note: "" });
 
@@ -191,5 +191,12 @@ describe("сводка Главной (решение 880)", () => {
     expect(monthText({ from: "2026-12-04", to: "2027-01-03", due: 4, published: 5, remaining: 0 })).toMatch(/План месяца выполнен/);
     expect(monthText(null)).toBeNull();
     expect(monthText({ from: "a", to: "b", due: null, published: null, remaining: null })).toBeNull();
+  });
+});
+
+describe("Яндекс по адресам статей", () => {
+  it("порог не найден: числа уточняются, а не «не собираем»", () => {
+    expect(reasonWhy("threshold_unset").text).toBe("Яндекс еще уточняет числа по адресам статей");
+    expect(reasonWhy("not_collected").text).toContain("не собираем");
   });
 });

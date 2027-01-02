@@ -20,6 +20,7 @@ from echo_api.models import (
     ArticleSearchDay,
     ArticleWindow,
     ArticleWindowPage,
+    Client,
     Publication,
     Site,
     SiteEdit,
@@ -307,8 +308,9 @@ def test_scope_yandex_echo_by_days_requires_final_days(web, db, cid, monkeypatch
     assert body["previous"]["values"]["impressions"] == 140 and body["changes"]["impressions"]["delta"] == 140
     assert len(body["days"]) == 28 and body["days"][0]["values"] == {"impressions": 10, "clicks": 2}
     assert len(body["previous_days"]) == 28 and body["previous_days"][0]["values"] == {"impressions": 5, "clicks": 1}
-    # один день периода не окончательный: итога периода нет (не сумма без него), день пропущен
-    row = db.get(YandexQaDay, (cid, end))
+    assert "data_to" not in body["scope"]
+    # день внутри периода не окончательный: итога периода нет (не сумма без него), день пропущен
+    row = db.get(YandexQaDay, (cid, end - timedelta(days=9)))
     row.read_age = 1
     db.commit()
     body = periods(web, "search", "28", scope="echo")
@@ -318,6 +320,83 @@ def test_scope_yandex_echo_by_days_requires_final_days(web, db, cid, monkeypatch
     db.commit()
     body = periods(web, "search", "28", scope="echo")
     assert (body["status"], body["reason"], body["current"]) == ("no_data", "days_not_final", None)
+
+
+def yandex_read_once(db, cid, until_age, days=56):
+    """Все дни прочитаны вчера; прежние дни по 5 показов, последние 28 по 10. Последний прочитанный день возраста
+    until_age."""
+    end = today() - timedelta(days=3)
+    put(db, cid, "search", end - timedelta(days=59), end, lambda i: {"impressions": 1000, "clicks": 50})
+    a = published(db, cid, "a", today() - timedelta(days=62), url="https://example.ru/blog/a/")
+    for i in range(days + 3):
+        d = end - timedelta(days=i)
+        age = (today() - d).days - 1
+        if age < until_age:
+            continue
+        db.add(YandexQaDay(client_id=cid, day=d, subject=HOST, read_at=now(), read_age=min(age, 13), impressions=1000,
+                           clicks=50))
+        db.add(ArticleSearchDay(publication_id=a, day=d, client_id=cid, subject=HOST, impressions=10 if i < 28 else 5,
+                                clicks=1))
+    db.commit()
+    return end
+
+
+def test_last_days_yandex_still_counts_do_not_hide_the_period(web, db, cid, monkeypatch):
+    """Issue #2089: порог 8 дней, период кончается три дня назад. Сумма по последний окончательный день, остальные дни
+    названы, прежний период это те же дни недели, что у посчитанной части."""
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 8)
+    end = yandex_read_once(db, cid, 0)
+    body = periods(web, "search", "28", scope="echo")
+    until = end - timedelta(days=6)  # вчера ему было 8 дней
+    assert body["status"] == "ok" and body["scope"]["data_to"] == until.isoformat()
+    assert body["current"]["values"]["impressions"] == 220 and body["current"]["to"] == end.isoformat()
+    assert (body["current"]["days"], body["current"]["days_missing"]) == (28, 6)
+    assert len(body["days"]) == 28 and [d["state"] for d in body["days"][-7:]] == ["ok"] + ["missing"] * 6
+    assert body["previous"]["days"] == 22 and body["previous"]["values"]["impressions"] == 110
+    first = date.fromisoformat(body["current"]["from"])
+    assert body["previous"]["from"] == (first - timedelta(days=28)).isoformat()
+    assert body["changes"]["impressions"]["pct"] == 100.0 and len(body["previous_days"]) == 22
+
+
+def test_article_published_after_the_counted_days_is_not_in_the_coverage(web, db, cid, monkeypatch):
+    """Старая статья вне охвата, новая вышла после последнего посчитанного дня: ноль не выдается за ее показы."""
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 8)
+    yandex_read_once(db, cid, 0)
+    db.execute(ArticleSearchDay.__table__.delete())
+    published(db, cid, "b", today() - timedelta(days=4), url="https://example.ru/blog/b/")
+    scope = periods(web, "search", "28", scope="echo")["scope"]
+    assert (scope["articles"], scope["not_covered"]) == (1, 1)  # экран пишет «нет данных», когда вне охвата все
+
+
+def test_days_lost_by_a_stopped_collection_still_hide_the_period(web, db, cid, monkeypatch):
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    yandex_read_once(db, cid, 9)
+    body = periods(web, "search", "28", scope="echo")
+    assert (body["status"], body["reason"], body["current"], body["days"]) == ("no_data", "days_not_final", None, [])
+    assert "data_to" not in body["scope"]
+
+
+def test_days_read_for_another_client_do_not_fill_ours(web, db, cid, monkeypatch):
+    """У соседа с тем же сайтом день прочитан, у нас нет: чужой день нашу сумму не закрывает."""
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    end = yandex_read_once(db, cid, 0)
+    other = Client(name="Сосед", slug="neighbour")
+    db.add(other)
+    db.flush()
+    day = end - timedelta(days=9)
+    row = db.get(YandexQaDay, (cid, day))
+    db.add(YandexQaDay(client_id=other.id, day=day, subject=HOST, read_at=now(), read_age=row.read_age,
+                       impressions=1000, clicks=50))
+    db.delete(row)
+    db.commit()
+    body = periods(web, "search", "28", scope="echo")
+    assert (body["status"], body["reason"]) == ("no_data", "days_not_final")
+
+
+def test_site_without_a_threshold_says_days_are_not_final(web, db, cid, monkeypatch):
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 14)
+    yandex_read_once(db, cid, 0)
+    assert periods(web, "search", "28", scope="echo")["reason"] == "days_not_final"
 
 
 def test_support_mode_sees_no_google_scope_numbers_but_sees_yandex_ones(web, db, gw, monkeypatch):

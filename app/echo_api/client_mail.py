@@ -56,6 +56,7 @@ from echo_api.models import (
     WeeklyReportPart,
 )
 from echo_api.notify import digest, link
+from echo_api.notify import report as notify_report
 from echo_api.publishing import restore_guard
 
 log = logging.getLogger("echo.client_mail")
@@ -115,11 +116,11 @@ def items(db: Session, client_id, covered: set[str], moment: datetime, seat: boo
 
 
 def report_items(db: Session, client_id, moment: datetime, since: datetime,
-                 seat: bool = False) -> list[tuple[str, str]]:
+                 seat: bool = False) -> list[tuple[str, str | mail_templates.Link]]:
     """Пункты о готовых отчетах, собранных после `since` и не раньше REPORT_FRESH назад."""
     today = moment.astimezone(MSK).date()
     since = max(since, moment - REPORT_FRESH)
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str | mail_templates.Link]] = []
     week = weekly_report.last_complete_week(today)
     # Строка очереди появляется вместе с частями отчета. Нет строки (чат привязан позже) или Telegram не доставил
     # (failed, cancelled): отчет уходит письмом, даже если чат активен
@@ -136,8 +137,9 @@ def report_items(db: Session, client_id, moment: datetime, since: datetime,
                 WeeklyReportPart.part == "summary_yandex",
                 WeeklyReportPart.status.in_(("ok", "partial")))):
         out.append(("%sweek:%s" % (REPORT, week.isoformat()),
-                    "Готов отчет за неделю с %s по %s: в кабинете «Мои сайты», кнопка «Отчет»."
-                    % (week.strftime("%d.%m"), (week + timedelta(days=6)).strftime("%d.%m"))))
+                    mail_templates.Link("Готов отчет за неделю с %s по %s." % (
+                        week.strftime("%d.%m"), (week + timedelta(days=6)).strftime("%d.%m")),
+                        "Открыть отчет", notify_report.week_path(client_id, week))))
     month = monthly_report.last_complete_month(today)
     head = db.get(MonthlyReportPart, (client_id, month, "header"))
     if head is not None and head.built_at > since:
@@ -160,7 +162,7 @@ def without_actions(keys: list | None) -> list[str] | None:
     return [k for k in keys or () if k.startswith(REPORT)] or None
 
 
-def lines_of(found: list[tuple[str, str]]) -> list[str]:
+def lines_of(found: list[tuple[str, str | mail_templates.Link]]) -> list[str | mail_templates.Link]:
     articles = [text for key, text in found if key.startswith("article:")]
     other = [text for key, text in found if not key.startswith("article:")]
     if len(articles) > MAX_TITLES:
@@ -191,7 +193,9 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str,
         if (service_hold.is_held(db, client_id, service_hold.LIGHT, moment)
                 or restore_guard.outbound_block(db) is not None):
             return None
-        found = items(db, client_id, covered_by_telegram(db, client_id, seat), moment, seat) if actions else []
+        found: list[tuple[str, str | mail_templates.Link]] = []
+        if actions:
+            found += items(db, client_id, covered_by_telegram(db, client_id, seat), moment, seat)
         if since is not None:
             found += report_items(db, client_id, moment, since, seat)
         keys = {key for key, _ in found}

@@ -36,27 +36,18 @@ def build(site=None, articles=ARTICLES, with_sitemap=True, **kw):
     return site_plan.build(probe, crawl, engine="wordpress", site_url=H, articles=articles), crawl
 
 
-def link_pages(plan):
-    return {p["url"].replace(H, ""): p for p in plan["links"]["pages"]}
+def states(plan):
+    return {a["url"].replace(H, ""): a["state"] for a in plan["links"]["articles"]}
 
 
-def article(plan, aid):
-    return next(a for a in plan["links"]["articles"] if a["id"] == aid)
+# ---- входящие ссылки и состояния статей -----------------------------------------------------------
 
-
-# ---- входящие ссылки и анкоры ---------------------------------------------------------------------
-
-def test_inbound_counts_anchors_and_states():
+def test_article_states_and_the_block_holds_only_what_the_item_reads():
     plan, _ = build()
-    assert plan["links"]["status"] == "ok"
-    pages = link_pages(plan)
-    assert pages["/blog"]["inbound"] == 4          # главная, диваны, статья о выборе, статья об уходе
-    assert pages["/divany"]["inbound"] == 1 and pages["/divany"]["anchors"] == ["ссылка /divany"]
-    assert pages["/blog/vybor-divana"]["inbound"] == 1
-    assert pages["/blog/uhod-za-divanom"]["inbound"] == 0     # только в карте сайта: страница есть, ссылок на нее нет
-    assert article(plan, "a1")["state"] == "ok" and article(plan, "a1")["inbound"] == 1
-    assert article(plan, "a1")["from"] == [H + "/blog"]
-    assert article(plan, "a2")["state"] == "no_inbound" and article(plan, "a2")["inbound"] == 0
+    assert plan["links"] == {"status": "ok", "reason": None, "articles": [
+        {"title": "Как выбрать диван", "url": H + "/blog/vybor-divana", "state": "ok"},
+        # только в карте сайта: страница есть, ссылок на нее нет
+        {"title": "Уход за диваном", "url": H + "/blog/uhod-za-divanom", "state": "no_inbound"}]}
 
 
 def test_article_without_inbound_links_is_a_finding_with_title_and_key():
@@ -81,15 +72,6 @@ def test_link_from_blog_fixes_it_and_second_run_shows_fixed():
     assert {"id": "article_no_inbound", "title": "Статьи Echo AI без ссылок с других страниц сайта", "address": "/blog/uhod-za-divanom"} in out["fixed"]
 
 
-def test_anchor_is_cut_to_200_chars_and_empty_anchor_is_skipped():
-    long = "слово " * 80
-    site = sample({H + "/kontakty": (200, bad.page("Контакты магазина", h1="Как нас найти",
-                                                     body="x", links=[], extra="<a href='/blog/uhod-za-divanom'>%s</a><a href='/blog/uhod-za-divanom'></a>" % long), [])})
-    plan, _ = build(site)
-    anchors = article(plan, "a2")["anchors"]
-    assert len(anchors) == 1 and len(anchors[0]) <= ac.MAX_ANCHOR and anchors[0].startswith("слово слово")
-
-
 def test_noindex_and_self_links_do_not_count_as_inbound():
     only_noindex = sample({
         H + "/blog": (200, bad.page("Блог магазина", h1="Статьи о мебели", links=["/"]), []),
@@ -98,14 +80,14 @@ def test_noindex_and_self_links_do_not_count_as_inbound():
         H + "/blog/uhod-za-divanom": (200, bad.page("Уход за диваном", h1="Чистка дивана", links=["/blog/uhod-za-divanom"]), []),
     })
     plan, _ = build(only_noindex)
-    assert article(plan, "a2")["state"] == "no_inbound" and article(plan, "a2")["inbound"] == 0
+    assert states(plan)["/blog/uhod-za-divanom"] == "no_inbound"
 
 
 def test_shell_pages_are_not_counted_as_sources_and_block_the_numbers():
     plan, _ = build(sample({H + "/shell": (200, bad.SHELL, []),
                             bad.HOME: (200, bad.page("Мебельный магазин", h1="Главная", links=["/divany", "/blog", "/kontakty", "/shell"],
                                                      head="<link rel=canonical href='%s'>" % bad.HOME), [])}))
-    assert plan["links"]["status"] == "no_data" and "скрипт" in plan["links"]["reason"] and plan["links"]["pages"] == []
+    assert plan["links"]["status"] == "no_data" and "скрипт" in plan["links"]["reason"] and plan["links"]["articles"] == []
     c = {x["id"]: x for x in plan["coverage"]}["article_no_inbound"]
     assert c["status"] == "no_data" and not [i for i in plan["items"] if i["id"] == "article_no_inbound"]
 
@@ -113,7 +95,7 @@ def test_shell_pages_are_not_counted_as_sources_and_block_the_numbers():
 def test_partial_crawl_gives_no_data_not_zeros():
     plan, crawl = build(max_pages=3)
     assert crawl["stop"] == "cap"
-    assert plan["links"]["status"] == "no_data" and "неполный" in plan["links"]["reason"] and plan["links"]["pages"] == []
+    assert plan["links"]["status"] == "no_data" and "неполный" in plan["links"]["reason"] and plan["links"]["articles"] == []
     assert {x["id"]: x for x in plan["coverage"]}["article_no_inbound"]["status"] == "no_data"
     assert not [i for i in plan["items"] if i["id"] == "article_no_inbound"]
 
@@ -134,8 +116,8 @@ def test_article_on_another_host_or_noindex_or_broken_is_not_judged():
                    H + "/blog/gone": (404, "no", [])})
     site.pages[H + "/blog"] = (200, bad.page("Блог магазина", h1="Статьи", links=["/", "/blog/vybor-divana", "/blog/gone"]), [])
     plan, _ = build(site, articles=arts)
-    states = {a["id"]: a["state"] for a in plan["links"]["articles"]}
-    assert states["b1"] == "other_host" and states["n1"] == "noindex" and states["x1"] == "unreachable"
+    got = {a["title"]: a["state"] for a in plan["links"]["articles"]}
+    assert got["На поддомене"] == "other_host" and got["Закрыта"] == "noindex" and got["Не открывается"] == "unreachable"
     item = next(i for i in plan["items"] if i["id"] == "article_no_inbound")
     assert item["of"] == 2  # судим только по двум статьям этого сайта
 
@@ -143,12 +125,11 @@ def test_article_on_another_host_or_noindex_or_broken_is_not_judged():
 def test_article_missing_in_crawl_counts_as_no_inbound_when_crawl_is_complete():
     arts = [{"id": "z", "title": "Нигде не видна", "url": H + "/blog/hidden"}]
     plan, _ = build(articles=arts)
-    row = article(plan, "z")
-    assert row["state"] == "no_inbound" and row["found_in_crawl"] is False
+    assert states(plan) == {"/blog/hidden": "no_inbound"}
     # а ссылка на нее с найденной страницы делает статью «ok» даже без самой страницы в обходе (страница закрыта robots.txt)
     site = sample({H + "/blog": (200, bad.page("Блог", links=["/", "/cart/hidden"]), [])})
     plan, _ = build(site, articles=[{"id": "c", "title": "В закрытом разделе", "url": H + "/cart/hidden"}])
-    assert article(plan, "c")["state"] == "ok" and article(plan, "c")["found_in_crawl"] is False
+    assert states(plan) == {"/cart/hidden": "ok"}
 
 
 def test_no_articles_or_unknown_list_is_no_data_not_ok():
@@ -195,7 +176,7 @@ def test_unread_source_page_gives_no_data_and_no_false_article_finding(answer):
     plan, crawl = build(sample({H + "/blog": answer}))
     assert crawl["stop"] in (None, "limited"), crawl["stop"]
     cov = {c["id"]: c for c in plan["coverage"]}
-    assert plan["links"]["status"] == "no_data" and plan["links"]["articles"] == [] and plan["links"]["pages"] == []
+    assert plan["links"]["status"] == "no_data" and plan["links"]["articles"] == []
     assert cov["article_no_inbound"]["status"] == "no_data" and not [i for i in plan["items"] if i["id"] == "article_no_inbound"]
     # то же правило у сирот и глубины (решение 982): нет данных, а не «на страницу никто не ссылается»
     assert cov["orphans"]["status"] == "no_data" and cov["deep_pages"]["status"] == "no_data"
@@ -210,7 +191,7 @@ def test_missing_page_404_is_not_an_unread_page():
                                      head="<link rel=canonical href='%s'>" % bad.HOME), [])
     plan, _ = build(bad.BadSite(pages))
     assert plan["links"]["status"] == "ok"
-    assert {a["id"]: a["state"] for a in plan["links"]["articles"]} == {"a1": "ok", "a2": "no_inbound"}
+    assert states(plan) == {"/blog/vybor-divana": "ok", "/blog/uhod-za-divanom": "no_inbound"}
     assert {c["id"]: c for c in plan["coverage"]}["orphans"]["status"] != "no_data"
 
 
@@ -221,35 +202,9 @@ def test_foreign_host_redirect_error_is_not_an_unread_page():
     assert plan["links"]["status"] == "ok" or "не прочитана" not in str(plan["links"]["reason"])
 
 
-def test_noindex_page_does_not_enter_the_links_block_and_a_noindex_source_is_ignored():
-    pages = dict(sample().pages)
-    pages[H + "/kontakty"] = (200, bad.page("Контакты магазина", h1="Как нас найти", links=["/", "/divany"],
-                                            head="<meta name=robots content=noindex>"), [])
-    plan, _ = build(bad.BadSite(pages))
-    got = link_pages(plan)
-    assert "/kontakty" not in got
-    pages[H + "/kontakty"] = (200, bad.page("Контакты магазина", h1="Как нас найти", links=["/", "/divany"]), [])
-    assert link_pages(build(bad.BadSite(pages))[0])["/divany"]["inbound"] == 2  # без noindex: главная и /kontakty
-    assert got["/divany"]["inbound"] == 1  # noindex-страница /kontakty источником не считается
-
-
-def test_links_block_limits(monkeypatch):
-    monkeypatch.setattr(site_plan, "MAX_LINK_PAGES", 2)
-    monkeypatch.setattr(site_plan, "MAX_ANCHORS_SHOWN", 1)
-    monkeypatch.setattr(site_plan, "MAX_FROM", 1)
-    pages = dict(sample().pages)
-    pages[H + "/blog"] = (200, bad.page("Блог магазина", h1="Статьи о мебели", links=["/", "/blog/vybor-divana"]), [])
-    pages[H + "/divany"] = (200, bad.page("Диваны в Москве с доставкой", h1="Купить диван", links=["/", "/blog/vybor-divana"]), [])
-    plan, _ = build(bad.BadSite(pages))
-    assert len(plan["links"]["pages"]) == 2
-    art = {a["id"]: a for a in plan["links"]["articles"]}["a1"]
-    assert art["inbound"] >= 2 and len(art["from"]) == 1 and len(art["anchors"]) <= 1
-
-
 def test_link_to_the_address_before_a_redirect_counts_for_the_final_page():
     pages = dict(sample().pages)
     pages[H + "/old-article"] = ("redirect", H + "/blog/uhod-za-divanom")
     pages[H + "/kontakty"] = (200, bad.page("Контакты магазина", h1="Как нас найти", links=["/", "/old-article"]), [])
     plan, _ = build(bad.BadSite(pages))
-    art = {a["id"]: a for a in plan["links"]["articles"]}["a2"]
-    assert art["state"] == "ok" and art["inbound"] == 1
+    assert states(plan)["/blog/uhod-za-divanom"] == "ok"

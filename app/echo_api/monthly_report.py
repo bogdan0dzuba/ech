@@ -31,6 +31,7 @@ from echo_api import (
     alerts,
     article_days,
     job_health,
+    outlook,
     search_split,
     search_updates,
     service_hold,
@@ -351,7 +352,8 @@ def build_parts(ctx: wr.Ctx) -> dict:
         "header": {"status": "ok", "body": {
             "month": {"from": ctx.week.isoformat(), "to": ctx.end.isoformat()},
             "previous_month": {"from": ctx.prev_start.isoformat(), "to": ctx.prev_end.isoformat()},
-            "built_on": ctx.today.isoformat(), "site": ctx.site.url if ctx.site is not None else None}},
+            "built_on": ctx.today.isoformat(), "site": ctx.site.url if ctx.site is not None else None,
+            "outlook": outlook.view(ctx.db, ctx.client_id, ctx.end)["text"]}},
         "materials": part_materials(ctx),
         "articles": articles,
         "articles_google": articles_google,

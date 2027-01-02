@@ -312,3 +312,16 @@ describe("Главная: ваш пакет и ход работы", () => {
     expect(block.textContent).not.toContain("не запущены");
   });
 });
+
+describe("Главная: чего обычно ждать (Issue #2203)", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it("строка сервера стоит на обзоре; без нее блока нет", async () => {
+    const text = "Статьи выходят 10 дней, статей на сайте: 2. Обычно в первый месяц поиск только находит статьи, людей из поиска может еще не быть.";
+    await show({ getHomeResults: vi.fn(async () => ({ ...emptyHomeResults("28"), outlook: text })) });
+    expect((await screen.findByTestId("home-outlook")).textContent).toBe(text);
+    cleanup();
+    await show();
+    expect(screen.queryByTestId("home-outlook")).toBeNull();
+  });
+});

@@ -7,6 +7,7 @@ from datetime import timedelta
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import delete, select, text, update
+from test_article_results import published
 from test_client_stage import CHOSEN, make, rec
 
 from echo_api import client_overview, client_stall, clients_routes, publish_connection, site_health, sites_overview
@@ -550,3 +551,16 @@ def test_broken_summary_leaves_the_list(web, db, gw, monkeypatch):
     monkeypatch.setattr(sites_overview, "_rows", fail)
     out = views(b)
     assert [i["name"] for i in out["items"]] == ["Клиент"] and out["items"][0]["summary"] is None
+
+
+def test_card_marks_results_behind_only_after_ninety_days(web, db, gw, monkeypatch):
+    """Пометка «Проверьте результат» только команде и только когда после 90 дней людей из поиска не видно."""
+    b = boss(web, monkeypatch)
+    cid = make(db, "Срок", **CHOSEN)
+    today = now().astimezone(site_health.MSK).date()
+    url = "/api/admin/clients/%s/overview" % cid
+    assert b.get(url).json()["outlook_behind"] is None  # статей нет
+    published(db, cid, "fresh", today - timedelta(days=30))
+    assert b.get(url).json()["outlook_behind"] is None  # рано
+    published(db, cid, "old", today - timedelta(days=120))
+    assert b.get(url).json()["outlook_behind"] == 120

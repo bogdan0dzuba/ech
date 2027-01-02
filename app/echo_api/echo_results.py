@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import article_contribution, article_results, client_progress, metric_days, release_stop
+from echo_api import article_contribution, article_results, client_progress, metric_days, outlook, release_stop
 from echo_api import connections as conns
 from echo_api import service_package as sp
 from echo_api.models import (
@@ -218,7 +218,7 @@ def _yandex_clicks(db: Session, client_id, site: Site | None, pages: list, span)
     gate = _yandex_gate(site, conns.get(db, client_id))
     if gate is None and not (article_results.yandex_enabled() and article_results.search_was_read(db, client_id)):
         gate = "not_collected"
-    limit = article_results.final_days(db)
+    limit = article_results.final_days(db, client_id)
     if gate is None and limit is None:
         gate = "threshold_unset"
     if gate is None and not pages:
@@ -377,4 +377,5 @@ def view(db: Session, client_id, period: str, hide_google: bool = False, today: 
         "done_total": done_total,
         "planned": _planned(db, client_id, today),
         "google_hidden": hide_google,
+        "outlook": outlook.view(db, client_id, today)["text"],
     }

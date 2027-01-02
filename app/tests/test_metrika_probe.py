@@ -28,12 +28,14 @@ URL_SENTINEL = "https://lida-ai.ru/blog/sekretnaya-statya/"
 VISITORS = 987654  # значения показателей не должны попасть в вывод
 # белый список знаков вывода echo-ctl metrika-probe (ASCII без «://» и «@»)
 OUT_RE = re.compile(r"^[A-Za-z0-9 _=:.,()/+-]{0,300}$")
-LABELS = ["m0", "m1", "v0", "v1", "v1g", "p0", "p1", "p2", "p2b", "p2c", "s1", "s2",
+LABELS = ["m0", "m1", "g0", "v0", "v1", "v1g", "p0", "p1", "p2", "p2b", "p2c", "s1", "s2",
           "r0", "r1", "r2", "r3", "r4"]
 
 
 def label_of(path, params):
     """Какая проба это запрос: по пути и составу полей."""
+    if path.endswith("/goals"):
+        return "g0"
     if "/management/v1/counter/" in path:
         return "m1" if params.get("field") == "publisher_options" else "m0"
     dims, metrics, filters = params["dimensions"], params["metrics"].split(","), params.get("filters")
@@ -77,6 +79,8 @@ class Metrika:
             return answer
         if label in ("m0", "m1"):
             return 200, self.counter(label)
+        if label == "g0":
+            return 200, {"goals": []}
         return 200, self.report(label, params)
 
     def counter(self, label):
@@ -132,10 +136,11 @@ def test_requests_are_read_only_closed_period_full_accuracy_one_row():
         assert params["date1"] == "2026-09-17" and params["date2"] == "2026-12-15"  # 90 дней, последний: сегодня - 3
         assert "timezone" not in params  # часовой пояс счетчика
     counters = [c for c in api.calls if c[2] != "/stat/v1/data"]
-    assert [c[2] for c in counters] == ["/management/v1/counter/%d" % COUNTER] * 2
+    counter = "/management/v1/counter/%d" % COUNTER
+    assert [c[2] for c in counters] == [counter, counter, counter + "/goals"]
     filters = {c[0]: c[1].get("filters") for c in stat}
     assert filters["v0"] is None and filters["v1"] == filters["v1g"] == mp.SEARCH_NO_ROBOTS
-    assert "ym:s:goal%dvisits" % GOAL in api.calls[4][1]["metrics"]
+    assert "ym:s:goal%dvisits" % GOAL in api.calls[5][1]["metrics"]
 
 
 def test_reading_probes_send_the_same_requests_as_the_nightly_collection():
@@ -189,9 +194,9 @@ def test_output_has_only_codes_no_pages_numbers_ids_or_token():
         assert secret not in out
     assert "7000" not in out and "31.2" not in out
     assert out.splitlines()[0] == "metrika-probe: schema=1 site=lida days=90 to=2026-12-15"
-    assert out.splitlines()[-1] == "done: probes=17 ok=17"
+    assert out.splitlines()[-1] == "done: probes=18 ok=18"
     assert ("m1: http=200 id_ok=1 tz=europe_moscow tz_min=180 pub_keys=1 pub_on=1 pub_schema=json_ld "
-            "pub_options=microdata+other perm=own") in out
+            "pub_options=microdata+other perm=own autogoals=-") in out
     assert "p1: http=200 rows=3 sampled=0 rounded=0 query=1 cols=1 order=1" in out
 
 
@@ -322,7 +327,7 @@ def test_goal_probe_needs_a_chosen_goal_and_never_prints_its_number():
     assert dict(got["v1g"].fields) == {"skipped": "no_goal"} and got["v1"].ok
     api = Metrika()
     out = text(probe(api, goals=(GOAL, 11)))
-    assert str(GOAL) not in out and "ym:s:goal11visits" in api.calls[4][1]["metrics"]  # первая по номеру
+    assert str(GOAL) not in out and "ym:s:goal11visits" in api.calls[5][1]["metrics"]  # первая по номеру
 
 
 def test_deadline_stops_the_run():
@@ -430,7 +435,7 @@ def test_main_runs_probes_and_prints_whitelisted_lines(db, capsys):
     assert mp.main(["lida"], api=YandexApi(request=Metrika().request), engine=get_engine(), today=TODAY) == 0
     out = capsys.readouterr().out
     assert all(OUT_RE.fullmatch(line) for line in out.splitlines())
-    assert out.splitlines()[-1] == "done: probes=17 ok=17" and "\na0: write_scope=0\n" in out
+    assert out.splitlines()[-1] == "done: probes=18 ok=18" and "\na0: write_scope=0\n" in out
     assert str(COUNTER) not in out and TOKEN not in out and str(GOAL) not in out
 
 
@@ -529,3 +534,46 @@ def test_rounded_row_count_flag_is_reported():
 
     got = by(probe(Metrika(p0=rounded)))
     assert dict(got["p0"].fields)["rounded"] == 1 and got["p0"].ok
+
+
+def test_goals_probe_shows_kinds_without_names_values_and_numbers():
+    goal = {"id": GOAL, "name": "Секретная заявка", "goal_source": "auto", "status": "Active", "Плохое": 1}
+    goals = [{**goal, "type": "messenger", "conditions": [{"type": "messenger", "url": "all_messengers"}]},
+             {**goal, "type": "form", "conditions": [{"type": "form_id", "url": "secret-form"},
+                                                       {"type": "x", "url": ""}]},
+             {**goal, "type": "form", "conditions": [{"type": "form_id", "url": "other-form"}, {"type": "x"}]},
+             {**goal, "type": "url\nBAD", "goal_source": "user", "status": None, "conditions": None}]
+    out = text(probe(Metrika(g0=(200, {"goals": goals}))))
+    assert all(OUT_RE.fullmatch(line) for line in out.splitlines())
+    assert not any(s in out for s in ("Секрет", "secret", "other-form", str(GOAL), "BAD", "Плохое"))
+    lines = [line for line in out.splitlines() if line.startswith("g0")]
+    assert lines == [
+        "g0: http=200 goals=4 cond_keys=type+url keys=conditions+goal_source+id+name+status+type",
+        "g0.1: type=form source=auto state=active cond=form_id=set+x=empty",
+        "g0.2: type=messenger source=auto state=active cond=messenger=all_messengers",
+        "g0.3: type=other source=user state=other cond=none"]
+
+
+@pytest.mark.parametrize("answer,line", [
+    ((403, {"errors": [{"error_type": "access_denied"}]}), "g0: http=403 etype=access_denied"),
+    ((200, {}), "g0: http=200 shape=0"), ((200, {"goals": [5]}), "g0: http=200 shape=0")])
+def test_goals_probe_failure_does_not_stop_the_rest(answer, line):
+    got = probe(Metrika(g0=answer))
+    assert line in text(got).splitlines() and not by(got)["g0"].ok and by(got)["r4"].ok
+
+
+def test_goals_probe_output_stays_within_the_server_limit():
+    many = [{"type": "a" * 24, "goal_source": "s" * 24, "status": "a" * 24, **{"k%d_%s" % (i, "x" * 30): 1},
+             "conditions": [{"type": chr(97 + n) * 24, "url": "all_" + "m" * 20, "c%d_%s" % (i, "y" * 30): 1}
+                            for n in range(9)]} for i in range(40)]
+    many += [{"type": "t" + chr(97 + i)} for i in range(25)]
+    lines = text(probe(Metrika(g0=(200, {"goals": many})))).splitlines()
+    assert all(OUT_RE.fullmatch(line) for line in lines)
+    assert sum(line.startswith("g0.") for line in lines) == mp.GOAL_KINDS
+
+
+@pytest.mark.parametrize("value,shown", [(True, "true"), (False, "false"), (1, "1"), (0, "0"), ("да", "other"),
+                                         (None, "other")])
+def test_counter_shows_how_the_autogoals_flag_is_written(value, shown):
+    counter = {**Metrika().counter("m0")["counter"], "autogoals_enabled": value}
+    assert dict(by(probe(Metrika(m0=(200, {"counter": counter}))))["m0"].fields)["autogoals"] == shown

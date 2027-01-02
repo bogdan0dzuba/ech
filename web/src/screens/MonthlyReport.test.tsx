@@ -328,3 +328,16 @@ describe("что сделали статьи и что ответили нейр
     expect([hidden.articles?.google, hidden.articles?.top[0].url]).toEqual([null, "https://m.example/"]);
   });
 });
+
+describe("чего обычно ждать (Issue #2203)", () => {
+  it("строка сервера стоит в отчете; у отчета, собранного раньше, ее нет", async () => {
+    const r = demo();
+    page(r);
+    await screen.findByText(/Что вышло/);
+    expect(document.querySelector('[data-role="outlook"]')!.textContent).toBe(`На конец месяца. ${r.outlook}`);
+    cleanup();
+    page({ ...r, outlook: null });
+    await screen.findByText(/Что вышло/);
+    expect(document.querySelector('[data-role="outlook"]')).toBeNull();
+  });
+});

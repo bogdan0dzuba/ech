@@ -1023,11 +1023,23 @@ def _collect_yandex(name: str, title: str, session_factory, started: float, dead
         return True
     _line("итог %s (числа): " % name + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items()))
                                         or "клиентов нет"))
+    if name == "webmaster":
+        _watch_final(session_factory)
     if module.failed(mcounts):
         alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта»: %s, смотрите журнал echo-token-health."
                     % (title, _numbers_problem(mcounts)))
         return True
     return False
+
+
+def _watch_final(session_factory) -> None:
+    """Не пропал ли после сбора общий порог окончательности дня Яндекса (Issue #2147). Сбой сверки сбор не роняет."""
+    from echo_api import article_results
+
+    try:
+        article_results.watch_final(session_factory())
+    except Exception as e:  # noqa: BLE001 - числа уже записаны, порог сверит следующий запуск
+        log.error("Порог дней Яндекса не сверен: %s", type(e).__name__)
 
 
 def _collect_speed(session_factory, started: float, deadline: float | None = None) -> bool:

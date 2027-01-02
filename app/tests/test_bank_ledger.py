@@ -9,6 +9,8 @@ from notify_support import make_user
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import OperationalError
 from test_bank_income import BANK_TOKEN, BOX, OWN_INN, RS, FakeBank, op
+from test_client_payments import add
+from test_person_locks import meet, staff_site
 
 from echo_api import bank_api, bank_income
 from echo_api.database import session_factory
@@ -1342,6 +1344,24 @@ def test_moved_time_is_matched_by_the_sender_account(db, bank):
     bank.ops[RS] = [{**ops[i], "operationId": f"new{i}", "operationDate": day(0, "00:30:00")} for i in (1, 0)]
     go(db, bank)
     assert whose(db) == {"new0": a, "new1": b}
+
+
+def test_reading_the_bank_never_waits_for_the_client(web, db, bank, monkeypatch):
+    """Оплату привязывают к операции (клиент, потом операция), а чтение банка в эту секунду отдает ее отметку операции с
+    новым номером и заводит новые. Клиента чтение не берет, поэтому навстречу никого (Issue #2134)."""
+    db.execute(update(AppUser).values(platform_role="client"))  # суперадмин один
+    db.commit()
+    cid, _ = staff_site(web, db, monkeypatch)
+    ops = twins(db, bank, cid, clocks=("10:00:00",), accts=("8",))
+    row = db.scalar(select(FinTransaction.id))
+    bank.ops[RS] = [{**ops[0], "operationId": "new"}, came("x", "7"), came("y", "8")]
+    db.execute(text("UPDATE bank_feed SET ledger_at = NULL"))
+    db.commit()
+    paid, read = meet(db, lambda: add(web, cid, fin_transaction_id=str(row)),
+                      r"FROM finance.fin_transaction .*FOR UPDATE$", lambda: bank_sync.run(session_factory(), bank))
+    db.expire_all()
+    assert (paid.status_code, read["added"]) == (200, 2), paid.text
+    assert whose(db) == {"new": cid, "x": None, "y": None}
 
 
 @pytest.mark.parametrize("left", [2, 1])

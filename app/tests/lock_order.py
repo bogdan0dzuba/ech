@@ -61,8 +61,11 @@ def statement_locks(sql, params, parents, place):
     def referenced(child, columns, touched=set.issubset):
         # проверка внешнего ключа берет строку родителя FOR KEY SHARE; пустая ссылка ничего не проверяет
         given = params if isinstance(params, dict) else {}
+        # несколько строк одной вставкой: параметры названы client_id__0, client_id__1
+        tails = {m[1] for name in given if (m := re.fullmatch(r"\w+?(__\d+)", name))} or {""}
         return [(p, KEY_SHARE) for cols, p in parents.get(child, ())
-                if p != child and touched(set(cols), columns) and all(given.get(c, "") is not None for c in cols)]
+                if p != child and touched(set(cols), columns)
+                and any(all(given.get(c + n, given.get(c, "")) is not None for c in cols) for n in tails)]
 
     if m := re.match(r'UPDATE ([\w".]+) SET (.*?)(?: WHERE|$)', sql):
         changed = set(re.findall(r"(\w+)\s*=", m[2]))

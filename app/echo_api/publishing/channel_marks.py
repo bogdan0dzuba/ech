@@ -60,7 +60,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
     def goes(art, channel: str) -> bool:
         """Уйдет ли пост, отправка которого не начата."""
         pub, var, page = pubs.get((art.id, channel)), texts.get((art.id, channel)), pubs.get((art.id, "site"))
-        if var is None and art.id in offers:  # анонс из страницы услуги или отрасли сервер не собирает
+        if var is None and art.id in offers:  # анонс из страницы под отрасль или услугу сервер не собирает
             return False
         if channel not in since or art.source != "import" or art.withdrawn_at is not None or art.status not in _OPEN \
                 or art.file_gone or (str(art.id), channel, "channel_declined") in closed:
@@ -78,7 +78,7 @@ def of(db: Session, client_id, ids: list, automatic: set, now: datetime) -> dict
         return page.published_at is not None and page.published_at >= max(since[channel], now - WINDOW)
 
     fed = dzen_setup.accepted(db, db.get_one(Client, client_id))  # лентой, но без страниц под отрасли и услуг
-    offers = service_topics.offers(db, client_id, arts)
+    offers = service_topics.offer_ids(db, client_id, arts)
     copied = client.dzen_url is not None and not fed  # Дзен повторяет посты Telegram
     out = {}
     for art in arts:

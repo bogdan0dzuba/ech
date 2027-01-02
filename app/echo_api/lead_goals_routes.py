@@ -62,10 +62,12 @@ def list_goals(
     api: YandexApi = Depends(get_api),
 ):
     """Цели выбранного счетчика и отметка, какие из них считаются заявками. `missing`: выбранные ранее цели, которых
-    в счетчике больше нет (заявки по ним не считаются, пока выбор не обновят). Ответ строится по живому списку Яндекса;
+    в счетчике больше нет (заявки по ним не считаются, пока выбор не обновят). `auto`: этот выбор сделал сервер, и он
+    сам его пересмотрит при ближайшем сборе. Ответ строится по живому списку Яндекса;
     это не запись, поэтому ограничение частоты то же, что у поиска счетчиков."""
     site = _site_with_counter(db, cur)
     counter, picked = site.metrika_counter_id, lead_goals.chosen(site)
+    auto = lead_goals.state(site) == lead_goals.AUTO
     goals = _counter_goals(db, cur, gateway, api, counter)
     db.rollback()
     now_ids = {g["id"] for g in goals}
@@ -74,6 +76,7 @@ def list_goals(
         "goals": [{"id": str(g["id"]), "name": g["name"], "type": g["type"], "chosen": g["id"] in picked}
                   for g in goals],
         "missing": [str(i) for i in picked if i not in now_ids],
+        "auto": auto,
         "max": lead_goals.MAX_CHOSEN,
     }
 

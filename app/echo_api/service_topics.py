@@ -1,9 +1,11 @@
-"""Какие статьи на деле страницы услуг (docs/STRATEGY.md, раздел 5б): предложение, а не материал для чтения.
+"""Какие статьи на деле страницы услуг (docs/STRATEGY.md, раздел 5б) и предложения вообще: вместе со страницами под
+отрасли (раздел 5а, `article.segment`). Предложение это не материал для чтения.
 
-Такую страницу не берет лента Дзена, и анонс сервер из нее не собирает: рассказ об услуге в Telegram и
-Threads не публикуем (docs/SOCIAL-POSTS.md, раздел 1а). Отдельного столбца нет: признак дает набор тем, по которому
-статья написана, то есть последний загруженный до нее. Наборы только добавляются, поэтому ответ со временем не меняется:
-страница не вернется в ленту, а прежняя статья не выпадет из нее, если такой же запрос позже отдадут услуге.
+Такую страницу не берет лента Дзена, и анонс сервер из нее не собирает: рассказ об услуге в Telegram и Threads не
+публикуем (docs/SOCIAL-POSTS.md, раздел 1а). У страницы услуги отдельного столбца нет: признак дает набор тем, по
+которому статья написана, то есть последний загруженный до нее. Наборы только добавляются, поэтому ответ со временем
+не меняется: страница не вернется в ленту, а прежняя статья не выпадет из нее, если такой же запрос позже отдадут
+услуге.
 """
 from sqlalchemy import case, cast, column, func, select, true
 from sqlalchemy.dialects.postgresql import JSONB
@@ -39,15 +41,15 @@ def ids(db: Session, client_id, articles) -> frozenset:
     return frozenset(found)
 
 
-def offers(db: Session, client_id, articles) -> frozenset:
-    """Номера страниц под отрасль или услугу среди `articles` (нужны id, slug, created_at, segment)."""
-    return ids(db, client_id, articles) | {a.id for a in articles if a.segment}
-
-
 def is_page(db: Session, article) -> bool:
     return article.id in ids(db, article.client_id, [article])
 
 
+def offer_ids(db: Session, client_id, articles) -> frozenset:
+    """Номера страниц под отрасль или услугу среди `articles` (нужны id, slug, created_at, segment)."""
+    return ids(db, client_id, articles) | {a.id for a in articles if a.segment}
+
+
 def is_offer(db: Session, article) -> bool:
-    """Страница под отрасль или услугу: предложение. В ленту Дзена не идет, анонс сервер из нее не собирает."""
+    """Страница под отрасль или услугу: предложение, в ленту Дзена не идет, анонс сервер из нее не собирает."""
     return bool(article.segment) or is_page(db, article)

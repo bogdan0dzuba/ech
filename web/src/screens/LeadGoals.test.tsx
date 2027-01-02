@@ -23,6 +23,7 @@ const LIST: LeadGoalsList = {
     { id: "2", name: "Клик по телефону", type: "action", chosen: false },
   ],
   missing: [],
+  auto: false,
   max: 19,
 };
 
@@ -94,6 +95,7 @@ describe("заявки на сайте: выбор целей Метрики", (
     expect(screen.getByText(/отметьте хотя бы одну цель/)).toBeTruthy();
     await user.click(screen.getByRole("checkbox", { name: /Отправка формы/ }));
     expect((save as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText(/отметьте хотя бы одну цель/)).toBeNull();
     await user.click(screen.getByRole("checkbox", { name: /Отправка формы/ }));
     await user.click(save);
     expect(api.chooseLeadGoals).not.toHaveBeenCalled();
@@ -111,6 +113,7 @@ describe("заявки на сайте: выбор целей Метрики", (
   it.each([
     ["цель отмечена в списке", ["1"], { ...LIST, goals: [{ ...LIST.goals[0]!, chosen: true }] }],
     ["цель пропала из счетчика", ["9"], { ...LIST, goals: [], missing: ["9"] }],
+    ["цели взял сервер, человек снял с них отметку", ["1"], { ...LIST, auto: true, goals: [{ ...LIST.goals[0]!, chosen: true }] }],
     ["сервер взял цели после открытия страницы", [], { ...LIST, goals: [{ ...LIST.goals[0]!, chosen: true }] }],
   ])("выбор был (%s): его можно снять пустым списком", async (_, ids, list) => {
     const user = userEvent.setup();
@@ -119,6 +122,30 @@ describe("заявки на сайте: выбор целей Метрики", (
     for (const box of screen.queryAllByRole("checkbox")) if ((box as HTMLInputElement).checked) await user.click(box);
     await user.click(await screen.findByRole("button", { name: "Снять выбор" }));
     await waitFor(() => expect(api.chooseLeadGoals).toHaveBeenCalledWith("777", []));
+  });
+
+  it("все цели сервера пропали из счетчика: отказ не предлагаем, свои цели отметить можно", async () => {
+    const user = userEvent.setup();
+    const api = show({ ...base, site: { ...base.site!, lead_goal_ids: ["8", "9"], lead_goals_state: "auto" } }, { listLeadGoals: vi.fn().mockResolvedValue({ ...LIST, auto: true, missing: ["8", "9"] }) });
+    await user.click(await screen.findByRole("button", { name: "Изменить цели" }));
+    expect(await screen.findByText(/Цели с номерами 8, 9 в счетчике больше нет.*возьмем сами при ближайшем сборе данных, сохранять ничего не нужно/)).toBeTruthy();
+    expect(screen.queryByText(/Сохраните выбор заново/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Снять выбор" })).toBeNull();
+    const save = screen.getByRole("button", { name: "Сохранить выбор" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    await user.click(save);
+    expect(api.chooseLeadGoals).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("checkbox", { name: /Отправка формы/ }));
+    await user.click(save);
+    await waitFor(() => expect(api.chooseLeadGoals).toHaveBeenCalledWith("777", ["1"]));
+  });
+
+  it("цели сервера пропали, других в счетчике нет: кнопки сохранения нет", async () => {
+    const user = userEvent.setup();
+    show({ ...base, site: { ...base.site!, lead_goal_ids: ["9"], lead_goals_state: "auto" } }, { listLeadGoals: vi.fn().mockResolvedValue({ ...LIST, auto: true, goals: [], missing: ["9"] }) });
+    await user.click(await screen.findByRole("button", { name: "Изменить цели" }));
+    await screen.findByRole("button", { name: "Отмена" });
+    expect(screen.queryByRole("button", { name: /Сохранить выбор|Снять выбор/ })).toBeNull();
   });
 
   it("выбор в кабинете устарел (сменили счетчик): в новом списке выбора нет, отказ не записать", async () => {
@@ -146,7 +173,7 @@ describe("заявки на сайте: выбор целей Метрики", (
     show({ ...base, site: { ...base.site!, lead_goal_ids: ["9"] } }, { listLeadGoals: vi.fn().mockResolvedValue({ ...LIST, missing: ["9"] }) });
     expect(await screen.findByText("Целей отмечено: 1")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Изменить цели" }));
-    expect(await screen.findByText(/Цели с номерами 9 в счетчике больше нет/)).toBeTruthy();
+    expect(await screen.findByText(/Цели с номерами 9 в счетчике больше нет.*Сохраните выбор заново/)).toBeTruthy();
   });
 
   it("ошибка Яндекса показана понятным текстом, выбор не теряется", async () => {

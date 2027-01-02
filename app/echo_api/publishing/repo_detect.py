@@ -364,28 +364,35 @@ _ANY, _NOT_SLASH = re.compile("."), re.compile("[^/]")
 FILTERS_MAX = 20_000  # знаков во всех фильтрах одного файла, больше: не разбираем, админ смотрит файл сам
 
 
-def glob_tokens(pattern: str) -> list[tuple[str | re.Pattern, bool, bool]]:
-    """Фильтр GitHub Actions по знакам: (какой знак подходит, можно ли без него, можно ли повторять). `*` любые знаки
-    без `/`, `**` любые, `?` один знак, `+` повтор предыдущего, `[..]` набор. Звездочки подряд: одна."""
-    out: list[tuple[str | re.Pattern, bool, bool]] = []
+def glob_tokens(pattern: str) -> list[tuple[str | re.Pattern, bool, bool, bool]]:
+    """Фильтр GitHub Actions по знакам: (какой знак подходит, можно ли без него, можно ли повторять, можно ли пропустить
+    вместе со следующим). `*` любые знаки без `/`, `**` любые, `?` ноль или один предыдущий, `+` повтор предыдущего,
+    `[..]` набор. `**/` в начале и после `/` подходит и без папки: `docs/**/*.md` это и `docs/a.md`. Подряд идущие
+    звездочки и `**/` это одна."""
+    out: list[tuple[str | re.Pattern, bool, bool, bool]] = []
     i = 0
     while i < len(pattern):
         ch, size = pattern[i], 1
-        if ch == "*":
+        if pattern.startswith("**/", i) and (not out or out[-1][:2] == ("/", False)):
+            size = 3
+            if not (len(out) > 1 and out[-2][3]):
+                out += [(_ANY, True, True, True), ("/", False, False, False)]
+        elif ch == "*":
             size = 2 if pattern.startswith("**", i) else 1
             one = _ANY if size == 2 else _NOT_SLASH
-            if out and out[-1][1]:
+            if out and out[-1][0] in (_ANY, _NOT_SLASH):
                 one = _ANY if _ANY in (one, out.pop()[0]) else _NOT_SLASH
-            out.append((one, True, True))
-        elif ch == "+":
+            out.append((one, True, True, False))
+        elif ch in "+?":
             if not out:
-                raise FilterUnparsed  # повторять нечего
-            out[-1] = (out[-1][0], out[-1][1], True)
+                raise FilterUnparsed  # повторять и пропускать нечего
+            was = out[-1]
+            out[-1] = (was[0], was[1] or ch == "?", was[2] or ch == "+", was[3])
         elif ch == "[" and (end := pattern.find("]", i)) >= 0:
             size = end + 1 - i
-            out.append((re.compile("[" + re.escape(pattern[i + 1:end]).replace("\\-", "-") + "]"), False, False))
+            out.append((re.compile("[" + re.escape(pattern[i + 1:end]).replace("\\-", "-") + "]"), False, False, False))
         else:
-            out.append((_NOT_SLASH if ch == "?" else ch, False, False))
+            out.append((ch, False, False, False))
         i += size
     return out
 
@@ -394,15 +401,27 @@ def glob_hit(pattern: str, value: str) -> bool:
     """Подходит ли значение под фильтр. Идем по значению один раз и помним все места фильтра, где можем быть (бит n:
     первые n знаков фильтра пройдены), поэтому время не зависит от числа звездочек."""
     tokens = glob_tokens(pattern)
-    skips = sum(1 << n for n, t in enumerate(tokens) if t[1])  # звездочка подходит и пустой, двух подряд не бывает
-    loops = sum(1 << n for n, t in enumerate(tokens) if t[2])
+    skips, loops, jumps = (sum(1 << n for n, t in enumerate(tokens) if t[k]) for k in (1, 2, 3))
     fits = {ch: sum(1 << n for n, t in enumerate(tokens) if (t[0] == ch if isinstance(t[0], str) else t[0].match(ch)))
             for ch in set(value)}
-    places = 1 | (skips & 1) << 1
+
+    runs = [skips]  # runs[k]: отсюда можно пропустить 2**k знаков подряд, так длинная цепочка `a?b?..` проходится за log шагов
+    while runs[-1]:
+        runs.append(runs[-1] & runs[-1] >> (1 << len(runs) - 1))
+
+    def reach(places: int) -> int:
+        """Куда еще можно попасть без знака: через `**/` целиком (перед ним всегда обязательный `/`) и через
+        необязательные знаки."""
+        places |= (places & jumps) << 2
+        for k, run in enumerate(runs):
+            places |= (places & run) << (1 << k)
+        return places
+
+    places = reach(1)
     for ch in value:
         here = places & fits[ch]
-        places = here << 1 | here & loops
-        places |= (places & skips) << 1
+        stay = here & loops  # знак повторяется: `**/` отсюда уже не пропустить, его папка началась
+        places = reach((here | stay & skips) << 1) | stay
     return bool(places >> len(tokens) & 1)
 
 

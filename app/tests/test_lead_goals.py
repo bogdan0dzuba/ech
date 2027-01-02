@@ -69,7 +69,7 @@ def test_list_shows_goals_with_marks_and_only_reads(web, db, world):
     assert choose(web, "555", [2]).status_code == 200
     r = post_list(web, db)
     assert r.status_code == 200
-    assert r.json() == {"counter_id": "555", "max": lead_goals.MAX_CHOSEN, "missing": [], "goals": [
+    assert r.json() == {"counter_id": "555", "max": lead_goals.MAX_CHOSEN, "missing": [], "auto": False, "goals": [
         {"id": "1", "name": "g1", "type": "action", "chosen": False},
         {"id": "2", "name": "g2", "type": "action", "chosen": True},
         {"id": "3", "name": "g3", "type": "action", "chosen": False}]}
@@ -84,6 +84,21 @@ def test_list_names_chosen_goals_that_vanished_from_the_counter(web, db, world):
     world.counters[555]["goals"] = [1, 2]  # цель 3 удалили в Метрике
     body = post_list(web, db).json()
     assert body["missing"] == ["3"] and [g["id"] for g in body["goals"] if g["chosen"]] == ["2"]
+
+
+def test_list_says_that_the_server_chose_the_goals(web, db, world):
+    """Цели сервера пропали из счетчика: кабинет по этой отметке не предлагает отказ (Issue #2162)."""
+    cid = setup_client(db, web, world)
+    site = site_of(db, cid)
+    site.lead_goal_ids, site.lead_goals_counter = [8, 9], 555
+    site.lead_goals_auto = str(lead_goals.fingerprint([8, 9]))
+    db.commit()
+    before = (site.lead_goal_ids, site.lead_goals_counter, site.lead_goals_auto)
+    body = post_list(web, db).json()
+    assert (body["auto"], body["missing"], any(g["chosen"] for g in body["goals"])) == (True, ["8", "9"], False)
+    db.expire_all()
+    site = site_of(db, cid)
+    assert (site.lead_goal_ids, site.lead_goals_counter, site.lead_goals_auto) == before  # чтение набор не меняет
 
 
 def test_list_without_counter_and_rate_limit(web, db, world):

@@ -3,7 +3,7 @@
 Чистые функции, сети и базы нет. Идея из исследования OpenSEO (docs/research/openseo/README.md, пакет П1а; 04-site-audit.md,
 строки A14-A19: «сравнения прогонов в коде нет»), своя реализация.
 
-Ключ находки: вид проверки + адрес страницы (у проверок всего сайта адрес пуст, `_addrs`). Сравниваются два последних ПОЛНЫХ
+Ключ находки: вид проверки + адрес страницы (у проверок всего сайта адрес пуст). Сравниваются два последних ПОЛНЫХ
 прогона по одному адресу сайта. Неполный прогон (обход остановлен, по сайту «нет данных») не сравнивается и прежний полный
 не затирает: иначе страницы, которые мы просто не успели увидеть, выглядели бы как «исправлено». Сравниваются только те
 виды проверок, у которых в ОБОИХ прогонах был результат (ok или problem): проверка, которой в одном из прогонов не хватило
@@ -14,7 +14,9 @@
 """
 MAX_ADDRS = 300  # адресов одного вида проверки в срезе
 MAX_KEYS = 3000  # всего ключей в срезе; больше: срез помечен capped, сравнение «нет данных»
-RULES = 2  # номер правил проверки: поднять, когда та же страница стала оцениваться иначе. Срезы разных правил не сравниваются
+RULES = 3  # номер правил проверки: поднять, когда та же страница стала оцениваться иначе. Срезы разных правил не сравниваются
+# проверки, которым нужен robots.txt: сервер его не отдал (403, 429), значит, ни «исправлено», ни «новое» по ним сказать нельзя
+FROM_ROBOTS = {"geo_ai_bots", "sitemap"}
 MAX_SHOWN = 50  # строк «исправлено» и «новое» в ответе (остальные считаются числом)
 
 
@@ -25,22 +27,18 @@ def snapshot(items, coverage, checked_at, site_url, known=(), read=()):
     known, read = sorted({str(a) for a in known}), sorted({str(a) for a in read})
     out, total, capped = {}, len(known) + len(read), False
     for item in items:
-        keys = [k for k in item.get("_keys") or []]
+        keys = list(item.get("_keys") or [""])  # у находки про весь сайт адресов нет: один пустой ключ, иначе ее не сравнить
         if len(keys) > MAX_ADDRS:
             keys, capped = keys[:MAX_ADDRS], True
         total += len(keys)
         out[item["id"]] = {"title": item["title"], "addrs": sorted(set(keys))}
     if total > MAX_KEYS:
         capped = True
-    checked = sorted(c["id"] for c in coverage if c.get("status") in ("ok", "problem"))
-    return {"at": checked_at, "site_url": site_url, "rules": RULES, "items": out if not capped else {}, "checked": checked, "capped": capped,
+    checked = {c["id"] for c in coverage if c.get("status") in ("ok", "problem")}
+    if any(c["id"] == "robots" and c.get("status") == "no_data" for c in coverage):
+        checked -= FROM_ROBOTS
+    return {"at": checked_at, "site_url": site_url, "rules": RULES, "items": out if not capped else {}, "checked": sorted(checked), "capped": capped,
             "known": known if not capped else [], "read": read if not capped else []}
-
-
-def _addrs(snap, cid):
-    """Адреса находки. Находка без адресов относится ко всему сайту: ее адрес пустая строка."""
-    item = snap["items"].get(cid)
-    return set() if item is None else set(item.get("addrs") or ("",))
 
 
 def compare(old, new):
@@ -54,7 +52,8 @@ def compare(old, new):
     old_known, old_read = set(old.get("known") or []), set(old.get("read") or [])
     new_read = set(new.get("read") or [])
     for cid in sorted(comparable):
-        before, after = _addrs(old, cid), _addrs(new, cid)
+        before = set((old["items"].get(cid) or {}).get("addrs") or [])
+        after = set((new["items"].get(cid) or {}).get("addrs") or [])
         remaining += len(before & after)
         for addr in sorted(before - after):
             # страница была в прежнем обходе, а сейчас не прочитана (таймаут, 5xx, защита): не «исправлено», а «нет данных»

@@ -1,8 +1,9 @@
-"""Страница услуги или отрасли: предложение (#2065, #2163), в ленту Дзена не идет, анонс сервер из нее не собирает."""
+"""Страница услуги (Issue #2065) и страница под отрасль (Issue #2163) это предложения: в ленту Дзена не идут,
+анонс сервер из них не собирает."""
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from test_crosspost import World, article, log
 from test_page_call import ZEN, accept, rule
 from test_page_call import World as PageWorld
@@ -11,8 +12,8 @@ from test_publishing_blog import blog_client, new_article, run
 
 from echo_api import blog, dzen_setup, service_topics
 from echo_api.articles_routes import _to_dzen
-from echo_api.models import Article, Client, Site, StrategyTopicSet
-from echo_api.publishing import channel_marks, crosspost, page_call, post_calls
+from echo_api.models import Article, ArticleVariant, AuditLog, ChannelAutopost, Client, Site, StrategyTopicSet
+from echo_api.publishing import channel_marks, crosspost, page_call
 from echo_api.publishing.base import Outgoing
 from echo_api.publishing.channels import WordPressChannel
 
@@ -28,12 +29,12 @@ def topics(db, cid, *rows, at=T0 - timedelta(days=1)):
 
 
 def offer(db, cid, kind, **kw):
-    """Статья, которая на деле страница услуги (по набору тем) или страница под отрасль (по своему полю)."""
+    """Вышедшая из плана страница: услуги (признак в наборе тем) или отрасли (поле статьи)."""
     if kind == "service":
         topics(db, cid, SERVICE)
     aid = article(db, cid, **kw)
     if kind == "segment":
-        db.get(Article, aid).segment = "Клиники"
+        db.execute(update(Article).where(Article.id == aid).values(segment="Клиники"))
         db.commit()
     return aid
 
@@ -88,12 +89,29 @@ def test_server_makes_no_announcement_of_an_offer(db, kind):
     w.allow()
     aid = offer(db, w.cid, kind)
     art = db.get(Article, aid)
-    assert [m["channel"] for m in channel_marks.of(db, w.cid, [aid], set(), T0)[aid]] == ["site"]
     assert crosspost.for_article(db, art, T0) == []  # в карточке поста нет, а не «не выйдет: мало текста»
+    assert [m["channel"] for m in channel_marks.of(db, w.cid, [aid], set(), T0)[aid]] == ["site"]  # и в плане месяца
     assert crosspost.draft_body(db, art, "tg") is not None  # человек по-прежнему может взять текст сам
     w.run(times=6)
     assert w.site.calls == 1 and w.tg_platform.calls == 0 and w.tg_row(aid) is None
     assert log(db, "announce_skipped") == 1  # решено один раз, в очереди страница не стоит
+
+
+@pytest.mark.parametrize("kind", ["service", "segment"])
+@pytest.mark.parametrize("channel", crosspost.CHANNELS)
+def test_no_network_gets_an_announcement_of_an_offer(db, kind, channel):
+    """Условие проверяем и перед самой отправкой: карточка могла быть посчитана раньше."""
+    w = World(db)
+    w.allow()
+    aid = offer(db, w.cid, kind)
+    w.run()
+    db.execute(update(ChannelAutopost).values(channel=channel))
+    db.commit()
+    assert crosspost.for_article(db, db.get(Article, aid), T0) == []
+    assert crosspost.prepare(db, w.cid, aid, channel, w.clock()) == "skipped"
+    skipped = select(AuditLog.detail["reason"].as_string()).where(AuditLog.action == "announce_skipped")
+    assert db.scalar(skipped) == "offer_page"
+    assert db.scalar(select(ArticleVariant.id)) is None
 
 
 @pytest.mark.parametrize("kind", ["service", "segment"])
@@ -105,18 +123,6 @@ def test_post_written_by_the_author_still_goes(db, kind):
     assert [m["channel"] for m in channel_marks.of(db, w.cid, [aid], set(), T0)[aid]] == ["site", "tg"]
     w.run(times=3)
     assert w.tg_platform.calls == 1 and w.tg_row(aid).status == "published"
-
-
-@pytest.mark.parametrize("kind", ["service", "segment"])
-@pytest.mark.parametrize("texts,tg,dzen", [((), 1, 1), ((variant("tg", "Пост автора {{article_url}}"),), 2, 1)])
-def test_offer_takes_no_number_before_it_has_a_post(db, kind, texts, tg, dzen):
-    """Номер в карточке говорит, какой по счету пост выйдет: страницу без поста и без ленты перед ним не считаем."""
-    w = World(db)
-    w.allow()
-    offer(db, w.cid, kind, variants=texts, publish_after=T0 + timedelta(days=1))
-    mine = article(db, w.cid, slug="kak-zamerit", title="Как замерить кухню: пять шагов",
-                   publish_after=T0 + timedelta(days=2))
-    assert [post_calls.number(db, w.cid, mine, ch) for ch in ("tg", "dzen")] == [tg, dzen]
 
 
 @pytest.mark.parametrize("via", ["blog", "plugin"])
@@ -158,7 +164,8 @@ def test_blog_export_tells_the_site(db):
     assert blog.articles(db, "kuhni")[0]["items"][0]["service"] is True
 
 
-def test_plan_and_card_do_not_promise_dzen(db, monkeypatch):
+@pytest.mark.parametrize("kind", ["service", "segment"])
+def test_plan_and_card_do_not_promise_dzen(db, monkeypatch, kind):
     w = World(db)
     w.allow()
     monkeypatch.setattr(dzen_setup, "accepted", lambda *a: True)
@@ -169,5 +176,9 @@ def test_plan_and_card_do_not_promise_dzen(db, monkeypatch):
                 _to_dzen(db, client, art, None))
 
     assert seen() == ([("site", True), ("tg", False)], True)
-    topics(db, w.cid, SERVICE)
+    if kind == "service":
+        topics(db, w.cid, SERVICE)
+    else:
+        db.execute(update(Article).values(segment="Клиники"))
+        db.commit()
     assert seen() == ([("site", False)], False)

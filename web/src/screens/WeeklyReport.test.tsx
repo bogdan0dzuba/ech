@@ -297,7 +297,7 @@ describe("служебное и оговорки о неполных числа�
     const unnamed = { ...r, articles: { ...r.articles!, metrika: { ...r.articles!.metrika!, status: "ok" as const, unnamed: { visits: 4, leads: 0 } } } };
     page(unnamed);
     await screen.findByRole("region", { name: "Весь сайт: Яндекс" });
-    expect(screen.getByRole("region", { name: "Статьи Echo AI" }).textContent).toContain("не меньше");
+    expect(document.querySelector('[data-source="articles"][data-metric="visits"] .kpi-val')!.textContent).toContain("не меньше");
   });
   it("доля упоминаний только у замера с выводом", () => {
     const runs = [false, true].map((conclusion) => ({ system: "alice", kind: "search", measured_on: "2027-02-09", conclusion, mention_share: 0.4 }));

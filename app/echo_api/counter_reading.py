@@ -8,14 +8,15 @@ docs/SITE-SETUP.md, раздел 4). Раньше это делал челове
 - Пишем только с согласием на действие counter_reading, правом metrika:write и в счетчик этого сайта
   (`site_setup.reading_block`). Иначе ничего не меняем: чего не хватает, скажет карточка «Настройка сайта».
 - Меняем одно поле publisher_options. После записи счетчик перечитывается: если изменилось что-то из KEPT, возвращаем
-  прежнее, и до разбора человеком больше ни одному клиенту не пишем (`SIDE`, сбор при этом завершается сбоем).
+  прежнее, и до разбора человеком (`SIDE_SINCE`) больше ни одному клиенту не пишем, а сбор каждую ночь завершается
+  сбоем (`ALARM`).
 - Строка журнала `site_setup_op` фиксируется до записи. Исход неизвестен: решает следующее чтение.
 - Включили, а настройку потом сменили: это выбор человека, второй раз не пишем. Отказ повторяем через RETRY.
 В журнал службы идут только коды."""
 import hashlib
 import json
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -30,6 +31,9 @@ ACTION = site_setup.READING
 JSON_LD, MICRODATA, OPENGRAPH = "json_ld", "microdata", "opengraph"
 RETRY = timedelta(days=7)
 SIDE = "side_effect"  # запись изменила и другие настройки счетчика
+# остановку из-за SIDE снимает человек: разобрал причину и сдвинул это время вперед своим PR
+SIDE_SINCE = datetime(2027, 1, 1, tzinfo=UTC)
+ALARM = (SIDE, "stopped")  # сбор завершается сбоем каждую ночь, пока остановку не сняли
 # что обязано остаться прежним после записи; дополнительные поля просит yandex_api.METRIKA_COUNTER_FULL
 KEPT = ("name", "site", "site2", "mirrors", "mirrors2", "goals", "filters", "operations", "code_options", "webvisor",
         "time_zone_name", "time_zone_offset", "visit_threshold", "filter_robots", "autogoals_enabled",
@@ -37,8 +41,9 @@ KEPT = ("name", "site", "site2", "mirrors", "mirrors2", "goals", "filters", "ope
 READ_ONLY = ("permission", "type")
 READY = ("ready", "changed")  # настройка верная: чтение появится с просмотрами
 CERTAIN = ("forbidden", "rejected", "rate_limited", "token_rejected", "not_found")  # счетчик точно не изменен
-_OG_ARTICLE = re.compile(r"<meta\b(?=[^>]*\bproperty\s*=\s*[\"']?og:type\b)(?=[^>]*\bcontent\s*=\s*[\"']?article\b)",
-                         re.IGNORECASE)
+_META = re.compile(r"<meta\b[^<>]{0,1000}>", re.IGNORECASE)  # с пределом: битая страница не задержит сбор у всех
+_OG_TYPE = re.compile(r"\bproperty\s*=\s*[\"']?og:type\b", re.IGNORECASE)
+_ARTICLE = re.compile(r"\bcontent\s*=\s*[\"']?article\b", re.IGNORECASE)
 
 
 def markup(text: str) -> tuple[str, ...]:
@@ -52,7 +57,7 @@ def markup(text: str) -> tuple[str, ...]:
     return tuple(kind for kind, found in (
         (JSON_LD, ac.ARTICLE_TYPES & set(ac._ld_types(parser.ld_raw)[0])),
         (MICRODATA, ac.ARTICLE_TYPES & parser.item_types),
-        (OPENGRAPH, _OG_ARTICLE.search(text))) if found)
+        (OPENGRAPH, any(_OG_TYPE.search(tag) and _ARTICLE.search(tag) for tag in _META.findall(text)))) if found)
 
 
 def _kinds(url: str, hosted, budget: Budget, fetch) -> tuple[str, ...] | None:
@@ -66,6 +71,13 @@ def _kinds(url: str, hosted, budget: Budget, fetch) -> tuple[str, ...] | None:
     except site_probe.ProbeError:
         return None
     return markup(page.text) if page.status == 200 else None
+
+
+def _host(counter: dict) -> str | None:
+    """Имя сайта, для которого заведен счетчик."""
+    site2 = counter.get("site2")
+    site = (site2.get("site") if isinstance(site2, dict) else None) or counter.get("site")
+    return host_of(site) if isinstance(site, str) else None
 
 
 def _kept(counter: dict) -> dict:
@@ -110,7 +122,8 @@ def _open(factory, client_id, subject: str, before: dict, after: dict):
         block = site_setup.reading_block(db, client_id, subject)
         if block is not None:
             return None, "no_" + block
-        if db.scalar(select(SiteSetupOp.id).where(SiteSetupOp.action == ACTION, SiteSetupOp.error == SIDE).limit(1)):
+        if db.scalar(select(SiteSetupOp.id).where(SiteSetupOp.action == ACTION, SiteSetupOp.error == SIDE,
+                                                 SiteSetupOp.created_at >= SIDE_SINCE).limit(1)):
             return None, "stopped"
         setup = site_setup.setup_of(db, client_id)
         if setup is None or setup.consent_at is None:
@@ -164,7 +177,7 @@ def ensure(factory, client_id, api, token: str, subject: str, url: str, hosted, 
         host = setup.host if setup is not None else None
     if host is None:
         return "no_consent"
-    if host_of((raw.get("site2") or {}).get("site") or raw.get("site")) != host:
+    if _host(raw) != host:
         return "other_address"
     # слово берем в том написании, в котором его назвала сама Метрика
     want = next((o for kind in kinds for o in was["options"] if o.lower() == kind), None)

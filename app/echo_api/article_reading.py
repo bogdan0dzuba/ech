@@ -639,7 +639,8 @@ def run(factory, yandex=None, deadline: float | None = None, hard_stop: float | 
 
 def failed(counts: Counter) -> bool:
     """Сбой ключа, наша ошибка, три дня отказов Метрики подряд или запись, задевшая чужие настройки счетчика."""
-    names = ("setting_" + counter_reading.SIDE, "reading_rejected", "key_unavailable", "client_failed", "error")
+    names = (*("setting_" + word for word in counter_reading.ALARM),
+             "reading_rejected", "key_unavailable", "client_failed", "error")
     return any(counts[name] for name in names)
 
 

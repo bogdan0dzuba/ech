@@ -2,6 +2,7 @@
 остальные настройки счетчика не меняются. Метрика подменена."""
 import copy
 import json
+import time
 from collections import Counter
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -35,7 +36,7 @@ class Metrika:
                         "goals": [{"id": 1}, {"id": 2}], "mirrors2": [{"site": "m.example.ru"}],
                         "publisher_options": {"enabled": on, "schema": schema, "schema_options": list(words)}}
         self.puts, self.wipe, self.errors, self.read_errors = [], (), [], []
-        self.deaf = False
+        self.deaf, self.drop = False, ()
 
     def metrika_reading_settings(self, token, counter_id):
         if self.puts and self.read_errors:
@@ -56,6 +57,8 @@ class Metrika:
             self.counter[k] = {**self.counter[k], **v} if k == "publisher_options" else copy.deepcopy(v)
         for k in self.wipe if len(self.puts) == 1 else ():
             self.counter[k] = []
+        for k in self.drop if len(self.puts) == 1 else ():
+            del self.counter[k]
 
 
 @pytest.fixture(autouse=True)
@@ -118,6 +121,20 @@ def test_turns_on_reading_with_the_markup_of_the_page(db, on, schema):
                                          ('<meta property="og:type" content="website">', ()), ("<p>", ())])
 def test_markup_is_read_from_the_page(page, kinds):
     assert cr.markup(page) == kinds
+
+
+def test_broken_page_does_not_slow_the_night():
+    started = time.monotonic()
+    assert cr.markup("<meta property=og:type " * 20000) == ()
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("site2, site", [("x", 5), (None, None), ({"site": 7}, None)])
+def test_odd_site_of_the_counter_is_not_ours(db, site2, site):
+    cid = client(db)
+    api = metrika(db, cid)
+    api.counter.update(site2=site2, site=site)
+    assert ensure(db, cid, api) == "other_address" and api.puts == []
 
 
 def test_own_choice_that_fits_the_page_is_kept(db):
@@ -243,7 +260,7 @@ def test_accepted_but_not_applied_is_a_failure(db):
 
 
 @pytest.mark.parametrize("back", [True, False])
-def test_touched_settings_are_restored_and_everyone_stops(db, back):
+def test_touched_settings_are_restored_and_everyone_stops(db, back, monkeypatch):
     cid, other = client(db), client(db, "okna")
     api = metrika(db, cid)
     api.wipe = ("goals", "mirrors2")
@@ -262,7 +279,62 @@ def test_touched_settings_are_restored_and_everyone_stops(db, back):
     assert bool(api.counter["goals"]) is back and ("values" in op.before) is not back
     second = metrika(db, other)
     assert ensure(db, other, second) == "stopped" and second.puts == []
-    assert ar.failed(Counter({"setting_" + cr.SIDE: 1}))
+    for word in (cr.SIDE, "stopped"):
+        assert ar.failed(Counter({"setting_" + word: 1}))
+    assert all(not {"permission"} & set(fields) for fields in api.puts)  # право это ответ Метрики, а не настройка
+    monkeypatch.setattr(cr, "SIDE_SINCE", now() + timedelta(seconds=1))  # человек разобрал и снял остановку
+    assert ensure(db, other, second) == "changed"
+
+
+def test_setting_gone_from_the_answer_is_a_change_too(db):
+    cid = client(db)
+    api = metrika(db, cid)
+    api.drop = ("mirrors2",)
+    assert ensure(db, cid, api) == cr.SIDE and ops(db, cid)[0].before["changed"] == ["mirrors2"]
+    assert api.counter["mirrors2"] == [{"site": "m.example.ru"}]
+
+
+def test_new_click_does_not_wait_for_a_week(db):
+    cid = client(db)
+    api = metrika(db, cid)
+    api.errors = [ApiError("forbidden")]
+    ensure(db, cid, api)
+    assert ensure(db, cid, api) == "waiting"
+    ss.setup_of(db, cid).consent_at = now()
+    db.commit()
+    assert ensure(db, cid, api) == "changed"
+
+
+def test_unknown_write_to_the_previous_counter_is_not_this_one(db):
+    cid = client(db)
+    api = metrika(db, cid)
+    api.errors = [ApiError("unavailable")]
+    ensure(db, cid, api)
+    db.execute(update(SiteSetupOp).values(resource="777"))
+    db.commit()
+    api.counter["publisher_options"].update(enabled=True, schema="JSON_LD")
+    assert ensure(db, cid, api) == "ready"
+    assert (ops(db, cid)[0].status, ops(db, cid)[0].error) == ("failed", "not_applied")
+
+
+def test_restored_database_and_changed_address_forbid_writing(db, monkeypatch):
+    cid = client(db)
+    assert ss.reading_block(db, cid, str(NUM)) is None
+    with monkeypatch.context() as m:
+        m.setattr(ss.restore_guard, "outbound_block", lambda *a: "restore_hold")
+        assert ss.reading_block(db, cid, str(NUM)) == "hold"
+    db.execute(update(Site).where(Site.client_id == cid).values(url="https://drugoy.ru"))
+    db.commit()
+    db.expire_all()
+    assert ss.reading_block(db, cid, str(NUM)) == "consent"
+
+
+def test_reading_state_of_another_project_with_the_same_counter_is_not_ours(db):
+    cid, other = client(db, actions=()), client(db, "okna", actions=())
+    db.add(ArticleReadingWeek(client_id=other, week_start=date(2026, 12, 21), subject=str(NUM), status="error",
+                              error=ar.CONTENT_OFF, attempted_at=now()))
+    db.commit()
+    assert ss._reading_off(db, other, NUM) and not ss._reading_off(db, cid, NUM)
 
 
 # ---- ночной сбор и карточка ----------------------------------------------------------------------------------------
@@ -309,6 +381,25 @@ def test_night_without_consent_leaves_content_off_and_the_card_offers_it(db):
     assert counts["setting_no_consent"] == 1 and errors == [ar.CONTENT_OFF] and offered()
 
 
+def test_counter_with_numbers_is_not_checked(db):
+    cid = client(db)
+    host = site_name(db, cid)
+    published(db, cid, "a1", date(2026, 12, 8), url="https://%s/blog/a/" % host)
+    db.add(ArticleReadingWeek(client_id=cid, week_start=date(2026, 12, 7), subject=str(NUM), status="ok", rows_total=3,
+                              articles=1, pages_fp="x", attempted_at=now(), fetched_at=now()))
+    db.commit()
+    api = Nightly(site=host)
+    counts, _ = night(db, cid, api)
+    assert not [k for k in counts if k.startswith("setting_")] and api.puts == []
+
+
+@pytest.mark.parametrize("old, new", [(ar.CONTENT_OFF, ar.CONTENT_WAIT), (ar.CONTENT_WAIT, ar.CONTENT_OFF)])
+def test_last_check_explains_why_there_are_no_numbers(old, new):
+    items = [{"state": "error", "error": e, "markup": "external", "week_start": "2026-12-14", "tz": None}
+             for e in (old, new)]
+    assert ar._body(items, {}, [1, 2], None)["reason"] == new
+
+
 def test_new_counter_consent_covers_reading(db):
     cid = client(db, actions=())
     db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=None))
@@ -321,6 +412,15 @@ def test_setup_asks_for_the_right_only_when_reading_is_off(db):
     world = SiteWorld()
     cid, uid = make(db, world, scope=READ)
     db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=NUM))
+    db.commit()
+    begin(db, cid, uid, actions=["webmaster_add"])
+    db.add(ArticleReadingWeek(client_id=cid, week_start=date(2026, 12, 21), subject=str(NUM), status="error",
+                              error=ar.CONTENT_OFF, attempted_at=now()))
+    db.commit()
+    ss.run(cid, world)
+    db.expire_all()
+    assert "grant_counter_reading" not in [n["code"] for n in ss.setup_of(db, cid).needs]  # об этом не просили
+    db.query(ArticleReadingWeek).delete()
     db.commit()
     begin(db, cid, uid, actions=[ss.READING])
     asks = lambda: "grant_counter_reading" in [n["code"] for n in ss.setup_of(db, cid).needs]  # noqa: E731

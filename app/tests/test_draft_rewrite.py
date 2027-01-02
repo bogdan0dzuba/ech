@@ -502,7 +502,9 @@ def test_endless_and_short_answers_get_their_own_words():
     assert rewrite._length_words(120, 900) == "Пост слишком короткий: 120 знаков, а нужно не меньше 250."
 
 
-@pytest.mark.parametrize("size, usual, top, more", [(700, 700, 900, 787), (100, 400, 900, 787), (2880, 2450, 2800, 2450)])
+@pytest.mark.parametrize(
+    "size, usual, top, more", [(700, 700, 900, 787), (100, 400, 900, 787), (2880, 2450, 2800, 2450)]
+)
 def test_request_names_the_size_in_sentences(size, usual, top, more):
     """Обычный размер: черновик, но не под самый предел площадки. Просят подробнее: 7/8 предела.
     Дзен повторяет посты, а короткий остается коротким."""

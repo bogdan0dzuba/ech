@@ -7,7 +7,7 @@ import type { MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type Api, type Connection, type Me, type Site, type WeeklyReport, type WeeklyReports } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import WeeklyReportPage, { WeeklyReportList } from "./WeeklyReport";
-import { articlesYandexText, isWeekKey, noteFor, pendingText, signalText, weekDelta, weekLabel } from "./weeklyReportModel";
+import { articlesYandexText, isWeekKey, noteFor, pendingText, ruleTitle, signalText, weekDelta, weekLabel } from "./weeklyReportModel";
 import { normalizeWeeklyReport } from "../api/client";
 import { dayWords } from "./monthlyReportModel";
 
@@ -71,6 +71,21 @@ describe("тексты отчета за неделю", () => {
   it("у наблюдения только числа, по которым оно сработало", () => {
     const item = demo().signals.items.find((i) => i.rule === "near_top")!;
     expect(signalText(item, () => "")).toBe("Средняя позиция 11,4, показов за 28 дней: 86. До первой десятки недалеко.");
+  });
+  it("у запроса срок показов это даты снимка, а не 28 дней; без начала срок не называем", () => {
+    const item = demo().signals.items.find((i) => i.rule === "low_ctr")!;
+    expect(signalText(item, () => "")).toContain("показов с 8 февраля 2027 по 14 февраля 2027: 140");
+    const open = signalText({ ...item, numbers: { ...item.numbers, window: { from: null, to: "2027-02-14" } } }, () => "");
+    expect(open).toContain("показов: 140");
+    expect(open).not.toContain("28 дней");
+  });
+  it("место внутри первой десятки не называем «почти в десятке»", () => {
+    const item = demo().signals.items.find((i) => i.rule === "near_top")!;
+    const at = (position: number) => ({ ...item.numbers, position });
+    expect(ruleTitle("near_top", at(8.4))).toBe("Внизу первой десятки");
+    expect(signalText({ ...item, numbers: at(8.4) }, () => "")).toContain("Это нижняя часть первой десятки.");
+    expect(signalText({ ...item, numbers: at(10) }, () => "")).not.toContain("недалеко");
+    expect(ruleTitle("near_top", at(10.4))).toBe("Почти в первой десятке");
   });
 });
 
@@ -263,5 +278,30 @@ describe("чего нельзя сказать клиенту", () => {
     const note = { code: "metrika", text: "заявки «Здоровья сайта»" };
     expect(noteFor(note, false)).not.toContain("Здоровья сайта");
     expect(noteFor(note, true)).toBe(note.text);
+  });
+});
+
+describe("служебное и оговорки о неполных числах", () => {
+  it("«не считалось» видит команда, а не клиент", async () => {
+    const r = demo();
+    const skipped = { ...r, signals: { ...r.signals, not_counted: [{ rule: "site_drop", system: "yandex", text: "не хватает дней" }] } };
+    page(skipped, me({ platform_role: "admin" }));
+    await screen.findByText(/не считалось, не хватает дней/);
+    cleanup();
+    page(skipped, me({}));
+    await screen.findByRole("region", { name: "Весь сайт: Яндекс" });
+    expect(text()).not.toContain("не считалось");
+  });
+  it("визиты статей при неназванных страницах это «не меньше», а не точное число", async () => {
+    const r = demo();
+    const unnamed = { ...r, articles: { ...r.articles!, metrika: { ...r.articles!.metrika!, status: "ok" as const, unnamed: { visits: 4, leads: 0 } } } };
+    page(unnamed);
+    await screen.findByRole("region", { name: "Весь сайт: Яндекс" });
+    expect(screen.getByRole("region", { name: "Статьи Echo AI" }).textContent).toContain("не меньше");
+  });
+  it("доля упоминаний только у замера с выводом", () => {
+    const runs = [false, true].map((conclusion) => ({ system: "alice", kind: "search", measured_on: "2027-02-09", conclusion, mention_share: 0.4 }));
+    const r = normalizeWeeklyReport({ week_start: DEMO_WEEK, status: "ok", parts: { ai: { status: "ok", body: { citation: { status: "ok", runs } } } } });
+    expect(r.ai!.runs.map((x) => x.mention_share)).toEqual([null, 0.4]);
   });
 });

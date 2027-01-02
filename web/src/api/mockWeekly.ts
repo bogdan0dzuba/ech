@@ -67,7 +67,7 @@ export function demoWeeklyReport(st: MockAnalyticsState, week: string, { team = 
       ];
   const items = [
     { rule: "near_top", system: "yandex", audience: "client", subject_kind: "article", subject: "p1", is_new: true, numbers: { impressions: 86, clicks: 2, position: 11.4, window_days: 28 }, label: { title: "Как выбрать вентиляцию для производственного цеха", url: `${SITE}/blog/ventilyaciya-ceha/` } },
-    { rule: "low_ctr", system: "yandex", audience: "client", subject_kind: "query", subject: "q1", is_new: true, numbers: { impressions: 140, clicks: 1, position: 6.2, ctr: 0.71 }, query: { text: "обслуживание приточной установки", queries: 2 } },
+    { rule: "low_ctr", system: "yandex", audience: "client", subject_kind: "query", subject: "q1", is_new: true, numbers: { impressions: 140, clicks: 1, position: 6.2, ctr: 0.71, window: { from: "2027-02-08", to: "2027-02-14" } }, query: { text: "обслуживание приточной установки", queries: 2 } },
     { rule: "no_impressions", system: "yandex", audience: "client", subject_kind: "article", subject: "p2", is_new: true, numbers: { age_days: 33, window_days: 28 }, label: { title: "Сколько стоит обслуживание приточной установки", url: `${SITE}/blog/obsluzhivanie/` } },
     { rule: "site_problems", system: "yandex", audience: "team", subject_kind: "site", subject: "critical", is_new: false, numbers: { severity: "critical", count: 2, previous_count: 1 } },
   ];

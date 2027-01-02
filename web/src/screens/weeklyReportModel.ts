@@ -136,19 +136,28 @@ export const RULE_TITLE: Record<string, string> = {
   site_drop: "Заметное падение",
 };
 export const systemName = (s: string): string => SYSTEM[s] ?? "Сайт";
-export const ruleTitle = (rule: string): string => RULE_TITLE[rule] ?? "Наблюдение";
+/** Правило near_top берет места 8-20: до 10 включительно это уже первая десятка. */
+const inTopTen = (position: unknown): boolean => typeof position === "number" && Math.round(position * 10) <= 100;
+export const ruleTitle = (rule: string, numbers?: Record<string, unknown>): string =>
+  rule === "near_top" && inTopTen(numbers?.position) ? "Внизу первой десятки" : RULE_TITLE[rule] ?? "Наблюдение";
 
 const n = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const num = (v: unknown, d = 0): string => (n(v) === null ? "нет данных" : ru(n(v)!, d));
+/** За какой срок показы: у статьи окно в днях, у запроса даты снимка Вебмастера. Срока нет: не называем. */
+function showsPeriod(x: Record<string, unknown>): string {
+  const w = x.window as { from?: unknown; to?: unknown } | null | undefined;
+  if (w) return typeof w.from === "string" && typeof w.to === "string" ? ` с ${dayWords(w.from)} по ${dayWords(w.to)}` : "";
+  return n(x.window_days) === null ? "" : ` за ${num(x.window_days)} дней`;
+}
 
 /** Наблюдение по правилу словами: только числа, по которым оно сработало, без причин и обещаний. */
 export function signalText(i: WeeklySignalItem, sourceTitle: (key: string) => string): string {
   const x = i.numbers;
   switch (i.rule) {
     case "near_top":
-      return `Средняя позиция ${num(x.position, 1)}, показов за 28 дней: ${num(x.impressions)}. До первой десятки недалеко.`;
+      return `Средняя позиция ${num(x.position, 1)}, показов${showsPeriod(x)}: ${num(x.impressions)}. ${inTopTen(x.position) ? "Это нижняя часть первой десятки." : "До первой десятки недалеко."}`;
     case "low_ctr":
-      return `Позиция ${num(x.position, 1)}, показов за 28 дней: ${num(x.impressions)}, переходят ${num(x.ctr, 2)}% увидевших.`;
+      return `Позиция ${num(x.position, 1)}, показов${showsPeriod(x)}: ${num(x.impressions)}, переходят ${num(x.ctr, 2)}% увидевших.`;
     case "no_impressions":
       return `За 28 дней ни одного показа. Дней с выхода: ${num(x.age_days)}.`;
     case "yandex_not_in_search":

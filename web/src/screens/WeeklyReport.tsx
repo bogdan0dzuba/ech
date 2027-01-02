@@ -359,7 +359,7 @@ function Signals({ r }: { r: WeeklyReport }) {
           {s.items.map((i) => (
             <li key={`${i.rule}-${i.system}-${i.subject}`} data-rule={i.rule}>
               <span className="mr-title">
-                <strong>{ruleTitle(i.rule)}</strong> <span className="small muted">{systemName(i.system)}{i.is_new ? ", новое" : ""}{i.audience === "team" ? ", видит команда" : ""}</span>
+                <strong>{ruleTitle(i.rule, i.numbers)}</strong> <span className="small muted">{systemName(i.system)}{i.is_new ? ", новое" : ""}{i.audience === "team" ? ", видит команда" : ""}</span>
               </span>
               {i.article && (i.article.url ? <a className="mr-title" href={i.article.url} target="_blank" rel="noopener noreferrer">{i.article.title}</a> : <span className="mr-title">{i.article.title}</span>)}
               {i.subject_kind === "query" && <span className="mr-title">{i.query ? `«${i.query}»` : "Запрос больше не в списке Яндекса, его текст не хранится."}</span>}

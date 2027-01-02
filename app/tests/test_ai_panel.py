@@ -11,7 +11,6 @@ from echo_api.models import (
     AiBrandAlias,
     AiPanel,
     AiPanelQuestion,
-    AuditLog,
     Brief,
     Client,
     Site,
@@ -307,53 +306,15 @@ def test_discard_draft_keeps_the_approved_panel(db):
         svc.discard_draft(db, cid)
 
 
-def test_client_suggestion_is_checked_stored_and_changes_nothing(db):
-    cid = make_client(db)
-    with pytest.raises(svc.PanelError) as err:
-        svc.suggest(db, cid, None, "g01", "Как выбрать диван для маленькой кухни?")
-    assert err.value.code == "no_panel"
-    svc.start_draft(db, cid, None)
-    svc.approve(db, cid, None)
-    db.commit()
-    before = svc.client_view(db, cid)["panel"]["questions"][0]["text"]
-    for text_, code in [("Мало", "bad_text_length"),
-                        ("Какие диваны Ромашка лучше всего покупать в городе?", "brand_in_general"),
-                        ("Позвоните 8 (900) 123-45-67 про диваны?", "pii")]:
-        with pytest.raises(svc.PanelError) as err:
-            svc.suggest(db, cid, None, "g01", text_)
-        assert err.value.code == code
-    with pytest.raises(svc.PanelError) as err:
-        svc.suggest(db, cid, None, "zz", "Как выбрать диван для маленькой кухни?")
-    assert err.value.code == "question_not_found"
-    svc.suggest(db, cid, None, "g01", "Как выбрать диван для маленькой кухни?")
-    db.commit()
-    view = svc.client_view(db, cid)["panel"]
-    first = view["questions"][0]
-    assert first["text"] == before and first["suggestion"].startswith("Как выбрать диван для")
-    log = db.scalars(select(AuditLog).where(AuditLog.action == "ai_panel.suggest")).one()
-    assert log.detail == {"key": "g01"} and "диван" not in str(log.detail)  # в журнале только ключ
-    # одно предложение на вопрос: новое заменяет прежнее; в сутки не больше предела
-    for i in range(svc.SUGGESTION_MAX_PER_DAY):
-        try:
-            svc.suggest(db, cid, None, "g02", "Как выбрать кровать для комнаты номер %d?" % i)
-        except svc.PanelError as exc:
-            assert exc.code == "rate_limited" and i == svc.SUGGESTION_MAX_PER_DAY - 1
-    # предложение к выбранному вопросу не попадает в следующую версию само
-    nxt = svc.start_draft(db, cid, None)
-    assert all(q.suggested_text is None for q in svc.questions_of(db, nxt.id))
-
-
-def test_views_hide_aliases_and_competitors_from_the_client(db):
+def test_admin_view_shows_the_approved_panel(db):
     cid = make_client(db)
     svc.start_draft(db, cid, None)
     svc.approve(db, cid, None)
     db.commit()
-    client_side = str(svc.client_view(db, cid))
-    for secret in ("Лотос", "lotos.ru", "tulip.ru", "brief_sha", "brands", "competitors", "domains", "transfer_ack"):
-        assert secret not in client_side, secret
     admin = svc.admin_view(db, cid)
     assert admin["approved"]["brands"] == ["ООО «Ромашка»"] and admin["draft"] is None and admin["versions"] == 1
-    assert svc.client_view(db, make_client(db, "other", url="https://other.ru")) == {"panel": None}
+    other = svc.admin_view(db, make_client(db, "other", url="https://other.ru"))
+    assert other == {"approved": None, "draft": None, "versions": 0}
 
 
 # --- ключи и ограничения базы -------------------------------------------------------------------------------------

@@ -2234,7 +2234,7 @@ GA4: текущий день;
 - **GET /api/ai-panel/results, GET /api/ai-panel/results/{key}**
   Что делает: раздел «Нейросети», блок «Что отвечают нейросети» (контрольные вопросы, Issue #610, решение 159 предв.;
   только чтение, любой участник клиента;
-  режим «поддержка» 403, как `/api/ai-panel`).
+  режим «поддержка» 403).
   `results`: `{panel_version (null: вопросы не утверждены), next_planned (не раньше какой даты следующий замер, `ai_probe_runner.next_day`; только пока замер включен на сервере и в админке, иначе null), systems[], questions[]}`;
   у системы `system`, `kind` (search или model), `model`, `model_version`, `region_applied`, `history[]` (до 12 закрытых замеров `live`, новые сверху: `planned_for`, `measured_on` (день окончания замера по Москве: его показывает экран, замер мог ждать ключа или службы), `status`, `panel_version`, `conclusion`, `mention_share` и `link_share` (null без вывода), `note` (`small_sample`, `limit`, `not_done`), `general_total`, `general_answered`, `branded` {total, answered, linked}, `series_break`);
   незавершенный замер (`failed`) прежний замер с ответами не заслоняет: вопросы и ответы остаются от прежнего;
@@ -2247,7 +2247,7 @@ GA4: текущий день;
   PR: #610
 - **GET /api/ai-bots?days=1..90 (по умолчанию 30)**
   Что делает: роботы нейросетей на статьях клиента (Issue #611, решение 152 предв., docs/AI-BOTS.md): только чтение, проект вкладки, любой участник клиента;
-  режим «поддержка» 403, как `/api/ai-panel`.
+  режим «поддержка» 403.
   `{state (no_blog: блога на нашем поддомене нет, данных нет, а не ноль; blog_not_live; no_collector: служба еще не писала; ok), host, days, since, until, statuses (подписи статусов), collector {flushed_at, fresh (запись не старше 30 минут)}, classes[] {class, label, hits, confirmed}, families[] {family, publisher, class, hits, by_status}, fake_hits (подделки отдельно, в классы не входят), top_paths[] {path, hits} (только роботы нейросетей, без поисковиков и подделок), note («визит робота не цитирование и не рекомендация»)}`;
   при state, отличном от ok, только note, days, since, until, statuses, state и host (если блог есть).
   Адресов и строк агента в ответе нет.
@@ -2553,19 +2553,6 @@ GA4: текущий день;
   GET читают все участники и режим «поддержка» (без кода подтверждения сайта), остальное только владелец клиента;
   архив плагина открыт без входа.
   Договор, коды и пределы: docs/SITE-SETUP.md
-- **GET /api/admin/clients/{id}/site-links**
-  Что делает: входящие ссылки сайта клиента и вышедшие статьи Echo AI без ссылок (Issue #971, решение 1003): `{status ok или no_data, reason, checked_at, site_url, partial, pages[] {url, inbound, anchors[]}, articles[] {id, title, url, state ok, no_inbound, other_host, noindex или unreachable, inbound, anchors[], from[], found_in_crawl}}`;
-  только по полному обходу сохраненного плана ТЕКУЩЕГО адреса сайта, иначе `no_data` с причиной (в том числе после смены адреса, пока новый не проверен: страницы прежнего сайта не отдаются, решение 987);
-  `found_in_crawl` есть только у статей в состояниях `ok` и `no_inbound`;
-  сайт не запрашивается.
-  Раздел «clients», только чтение, `no-store`, чужой клиент 404.
-- **GET /api/admin/clients/{id}/site-links/suggest?article_id=|topic=**
-  Что делает: до трех страниц сайта, откуда стоит поставить ссылку на статью или тему (решение 1003): `{status ok или no_data, reason, topic, pages[] {url, title, h1, inbound, matched[], share}}`;
-  ровно один из параметров (иначе 422), статья только этого клиента (иначе 404);
-  сопоставление по основам слов title и h1, без модели;
-  не предлагаются noindex, сама статья и страницы, уже ссылающиеся на нее.
-  Только по полному обходу плана текущего адреса сайта (после смены адреса `no_data` с причиной).
-  Раздел «clients», только чтение, `no-store`.
 - **GET /api/admin/clients/{id}/webmaster-details**
   Что делает: подробности Яндекс Вебмастера клиента (Issue #973): `{host_id (нынешний сайт Вебмастера клиента), kinds: {diagnostics, events, links_samples, links_history}}`, у каждого вида `{status ok, error или no_data, reason, attempted_at, fetched_at, error, api_count, truncated, stale, stale_reason (other_host: снимок относится не к нынешнему сайту, old: старше 7 дней), snapshot_host_id, items}`;
   нет строки это `no_data` с причиной (не ноль и не пустой список);

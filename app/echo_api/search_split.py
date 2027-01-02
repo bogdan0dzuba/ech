@@ -99,8 +99,6 @@ def put_yandex(db: Session, client_id, span: str, host_id: str, period: tuple, n
     if None in period:
         return "no_period"
     _put(db, client_id, "yandex", span, host_id, period, numbers, reason)
-    if span == LAST:
-        drop_old_days(db, client_id, now().date())  # новых дней может не быть, а срок у прежних вышел
     return reason
 
 
@@ -154,6 +152,7 @@ def put_days(db: Session, client_id, host_id: str, days: dict[date, dict], mark:
 
 
 def drop_old_days(db: Session, client_id, today: date) -> None:
+    """today: день сбора, а не настоящие часы: дни пришли с тем же днем."""
     db.execute(delete(SearchSplit).where(
         SearchSplit.client_id == client_id, SearchSplit.system == "yandex", func.length(SearchSplit.span) == DAY_LEN,
         SearchSplit.period_to < today - timedelta(days=DAYS_KEPT)))

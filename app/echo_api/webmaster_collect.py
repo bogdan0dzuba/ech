@@ -702,13 +702,14 @@ class ClientRun:
                 named = (wq._day(got_rows.get("date_from")), wq._day(got_rows.get("date_to")))
                 if named == (None, None):  # пусто за все окна: так и пишем про первое из них
                     named = period if got_rows["rows"] else (begin, end)
-                self._split(split.LAST, named, got_rows["rows"])
+                self._split(split.LAST, named, got_rows["rows"], started.date())
                 if asked_qa:
                     self._split_days(got_rows, started.date())
                 self._split_months(started.date())
 
-    def _split(self, span: str, period: tuple, rows: list) -> None:
+    def _split(self, span: str, period: tuple, rows: list, today: date | None = None) -> None:
         """Сколько из этих строк про название компании (search_split, Issue #2055): в базу идут только четыре числа.
+        today: день сбора, с ним стираются дни старше срока, даже когда новых нет.
         Сбой счета не трогает ни снимок запросов, ни остальные шаги."""
         try:
             with self.factory() as db:
@@ -722,8 +723,10 @@ class ClientRun:
                         self.counts["split_kept"] += 1
                         return
             with self.factory() as db:
-                outcome = wq._writable(db, self.client_id, self._issued) or split.put_yandex(
-                    db, self.client_id, span, self.host_id, period, numbers, reason)
+                refused = wq._writable(db, self.client_id, self._issued)
+                if refused is None and today is not None:
+                    split.drop_old_days(db, self.client_id, today)
+                outcome = refused or split.put_yandex(db, self.client_id, span, self.host_id, period, numbers, reason)
                 db.commit()
             self.counts["split_" + outcome] += 1
         except Exception as e:  # noqa: BLE001 - текст ошибки мог бы назвать запрос: только ее класс

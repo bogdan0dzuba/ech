@@ -484,16 +484,21 @@ def test_days_are_refused_when_access_changes_after_the_snapshot(web, db, gw, on
     assert set(rows_of(db, cid, "yandex")) == {split.LAST}  # окно записано раньше, дней нет
 
 
-def test_window_collection_drops_days_out_of_term(web, db, gw):
-    sign_in(web)
-    cid = db.scalar(select(Client.id))
-    today, one = now().date(), dict.fromkeys(split.FIELDS, 1)
+def test_collection_drops_days_out_of_term_by_its_own_clock(web, db, gw, on):  # noqa: F811
+    """Популярные запросы есть, мониторинг не читается, новых дней нет: срок прежних все равно кончается."""
+    cid, _ = setup_client(web, db, gw)
+    named(db, cid)
+    neighbour = Client(name="Ромлекс", slug="neighbour")
+    db.add(neighbour)
+    db.flush()
+    today, one = date(2026, 12, 20), dict.fromkeys(split.FIELDS, 1)
     edge = today - timedelta(days=split.DAYS_KEPT)
-    split.put_days(db, cid, HOST, {edge: one, edge - timedelta(days=1): one}, "m", edge)
-    split.put_yandex(db, cid, "2026-12", HOST, DEC, None, "empty")
-    assert len(rows_of(db, cid, "yandex")) == 3  # месяц дней не трогает
-    split.put_yandex(db, cid, split.LAST, HOST, (edge, today), None, "empty")
-    assert set(rows_of(db, cid, "yandex")) == {split.LAST, "2026-12", split.day_span(edge)}
+    for owner in (cid, neighbour.id):
+        split.put_days(db, owner, HOST, {edge: one, edge - timedelta(days=1): one}, "m", edge)
+    db.commit()
+    collect(gw, QWm(ROWS), clock=lambda: datetime(2026, 12, 20, 4, tzinfo=UTC), force=True)
+    assert set(rows_of(db, cid, "yandex")) == {split.LAST, "2026-11", split.day_span(edge)}
+    assert len(rows_of(db, neighbour.id, "yandex")) == 2  # сосед сегодня не собирался
 
 
 @pytest.mark.parametrize("first, only", [(1, True), (10, False)])

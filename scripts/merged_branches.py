@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 REPO = os.environ.get("GITHUB_REPOSITORY") or "bogdan0dzuba/ech"
 URL = f"https://github.com/{REPO}"
-PREFIXES = ("claude/", "claude-d.b.a/", "codex/", "chatgpt/", "dependabot/", "docs/", "pilot/", "review/", "updates/")
+PREFIXES = ("claude/", "claude-d.b.a/", "codex/", "chatgpt/", "dependabot/", "docs/", "review/", "updates/")
 KEEP_DAYS = 2  # тред сразу после слияния может продолжать в той же ветке
 IDLE_DAYS = 7  # брошенная ветка уходит
 WARN_DAYS = 2  # с этого дня ветка или открытый PR без движения видны в задаче-списке

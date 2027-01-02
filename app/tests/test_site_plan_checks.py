@@ -540,14 +540,13 @@ def test_canonical_is_read_from_the_fifth_link_header_and_rel_is_case_insensitiv
     assert ac.header_canonical(r([("link", '<https://a.ru/c>; rel="Canonical"')])) == "https://a.ru/c"
 
 
-def test_anchors_are_collected_with_limits_and_not_leaked_into_the_plan_or_baseline():
+def test_anchors_are_collected_with_limits_and_stay_out_of_the_crawl():
     page = parse("<a href='/a'>  Диваны   в  наличии </a><a href='/b'><img src=x alt=''></a><a href='/a'>повтор</a>"
                  "<a href='/c'>%s</a>" % ("слово " * 100))
     assert page["anchors"]["/a"] == "Диваны в наличии" and "/b" not in page["anchors"]  # первый текст, пустой не берется
     assert len(page["anchors"]["/c"]) <= ac.MAX_ANCHOR
     plan, crawl = run()
-    assert any(p.get("anchors") for p in crawl["pages"] if "anchors" in p)
-    assert "anchors" not in str(plan) and "anchors" not in str(plan["baseline"])
+    assert "anchors" not in str(crawl) and "anchors" not in str(plan)
 
 
 def test_cut_page_is_not_claimed_to_have_no_outgoing_links():

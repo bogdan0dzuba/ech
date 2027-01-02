@@ -240,6 +240,10 @@ def test_size_counts_the_signature_and_a_long_post_has_its_own_limit(sample, db)
     assert shown(web, aid)[0]["size"]["now"] == 500 + 2 + 13 + len(BOT) + 2
     db.execute(update(Client).where(Client.id == client.id).values(dzen_url="https://dzen.ru/kuhni"))
     db.commit()
+    assert shown(web, aid)[0]["size"]["max"] == announce.LIMITS["tg"]  # канал в Дзене предела не меняет
+    long = text.replace("\n\n", "\n\n" + "я" * 1000 + "\n\n", 1)
+    content.import_article(db, client.id, packet(variants=[variant("tg", long)]), now=T0)
+    db.commit()
     assert shown(web, aid)[0]["size"]["max"] == telegram_publisher.MAX_TEXT
 
 

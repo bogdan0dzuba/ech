@@ -51,7 +51,7 @@ from .marker import ARTICLE_URL_MARK, LINK_END, LINK_START, channel_key, post_sh
 CLIENT_MONTH_KOP = 30_000  # 300 рублей в месяц на клиента: выбор Кати 29.12.2026, поднять можно только решением
 ASKS_PER_MONTH = 30
 MAX_ASK = 600
-MAX_TOKENS = 3000  # развернутый пост 2900 знаков и разметка ответа
+MAX_TOKENS = 3000  # длинный пост 2900 знаков и разметка ответа
 TRIES = 2
 BUSY = crosspost.REWRITE_BUSY
 AT_ONCE = 10  # запросов сразу от всех клиентов: каждый держит поток сервера до нескольких минут
@@ -479,7 +479,7 @@ def _length_words(now: int, longest: int) -> str:
 
 def _request(art: Article, channel: str, wish: str, body: str, item: dict, company: str,
              names: labels.Labels) -> tuple[list, int, str]:
-    top = MAX_TEXT if crosspost.long_post(body, channel, item["to_dzen"]) else LIMITS[channel]
+    top = MAX_TEXT if crosspost.long_post(body, channel) else LIMITS[channel]
     longest = max(MIN_LEN + 60, min(top - 100, top - item["room"] - 10))
     draft = names.hide(body)
     source = shorten(names.hide_lines("Статья «%s»:\n%s" % (art.title, (art.body_md or "").strip())), 14_000)

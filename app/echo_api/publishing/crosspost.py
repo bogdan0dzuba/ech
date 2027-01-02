@@ -502,7 +502,7 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
         call = size = None
         if body is not None:
             body, call = _with_call(db, art, body, channel, pub if state in ("publishing", "published", "unknown") else None)
-            size = _size(db, art, body, channel, copied)
+            size = _size(db, art, body, channel)
         out.append({"channel": channel, "state": state, "body": body, "url": url, "call": call, "size": size,
                     "to_dzen": channel == "tg" and copied and body is not None,
                     "cover": covers.shown(var.cover) if var is not None and body and var.picture_id is None else None,
@@ -511,19 +511,19 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
     return out
 
 
-def long_post(body: str, channel: str, to_dzen: bool) -> bool:
-    """Развернутый пост Telegram: его повторит Дзен или таким его написал автор. Предел у него свой."""
-    return channel == "tg" and (to_dzen or announce.utf16(body) > announce.LIMITS["tg"])
+def long_post(body: str, channel: str) -> bool:
+    """Длинный пост Telegram: таким его написал автор. Предел у него свой."""
+    return channel == "tg" and announce.utf16(body) > announce.LIMITS["tg"]
 
 
-def _size(db: Session, art: Article, body: str, channel: str, copied: bool) -> dict | None:
+def _size(db: Session, art: Article, body: str, channel: str) -> dict | None:
     """Длина поста вместе с призывом и ссылкой и предел: {now, max}. None: адрес статьи не подходит, поста не будет."""
     try:
         link = sample_link(db, art, channel)
     except VariantError:
         return None
     now = post_calls.size(body.replace(announce.ARTICLE_URL_MARK, link), channel, link)
-    return {"now": now, "max": telegram_publisher.MAX_TEXT if long_post(body, channel, copied) else announce.LIMITS[channel]}
+    return {"now": now, "max": telegram_publisher.MAX_TEXT if long_post(body, channel) else announce.LIMITS[channel]}
 
 
 def _with_call(db: Session, art: Article, body: str, channel: str, sent: Publication | None) -> tuple[str, dict]:

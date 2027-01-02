@@ -2340,6 +2340,44 @@ export const scenarios = {
     check(await block.getByText("нужно повторить").count() === 2, "после включения заново статьи нужно загрузить еще раз");
   },
 
+  async adminIndexGate({ page, check, go, noOverflow, noYo, shot }) {
+    // Issue #2128: пороги тревоги «Яндекс не берет новые статьи» меняют в карточке клиента
+    await go("/admin/clients/c2?mock=admin&mock_login=1");
+    await page.getByRole("button", { name: /^Страницы в поиске/ }).first().click();
+    const panel = page.getByRole("region", { name: /^Страницы в поиске/ });
+    check(await visible(panel.getByText(/В поиске 8 из 20/)), "виден итог последнего расчета");
+    check(await visible(panel.getByText(/Яндекс не берет новые статьи/)), "тревога названа");
+    await noOverflow("страницы в поиске");
+    await noYo("страницы в поиске");
+    await panel.scrollIntoViewIfNeeded();
+    await shot("client-index-gate");
+    await panel.getByLabel(/если в поиске меньше/).fill("101");
+    await panel.getByRole("button", { name: "Сохранить" }).click();
+    check(await visible(panel.getByText(/целое число от 1 до 100/)), "порог вне пределов не принимается");
+    await panel.getByLabel(/если в поиске меньше/).fill("30");
+    await panel.getByRole("button", { name: "Сохранить" }).click();
+    check(await visible(panel.getByText("Пороги сохранены.")), "порог сохранен");
+    check(await visible(panel.getByText("В порядке")), "итог пересчитан по новому порогу");
+  },
+
+  async adminPanelQuestion({ page, check, go, noOverflow, noYo, shot }) {
+    // Issue #2128: вопрос в черновик панели добавляют на экране, лишний о нише можно убрать
+    await go("/admin/ai-probe?mock=admin&mock_login=1");
+    await page.getByText("ВентПром (демо)").first().click();
+    await page.getByRole("button", { name: "Подготовить вопросы" }).click();
+    await page.getByRole("button", { name: "Добавить вопрос" }).click();
+    await page.getByRole("textbox", { name: "Новый вопрос" }).fill("Сколько стоит вентиляция для кафе на 50 мест?");
+    await noOverflow("новый вопрос");
+    await noYo("новый вопрос");
+    await shot("panel-question");
+    await page.getByRole("button", { name: "Добавить", exact: true }).click();
+    const added = page.getByRole("listitem").filter({ hasText: "вентиляция для кафе" });
+    check(await visible(added), "вопрос в списке");
+    await added.getByRole("button", { name: /^Убрать вопрос/ }).click();
+    await added.waitFor({ state: "detached" });
+    check(await page.getByRole("button", { name: "Утвердить вопросы" }).isEnabled(), "после удаления утвердить можно");
+  },
+
   async adminNotifyBotReauth({ page, check, go, start, noYo, shot }) {
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/telegram-bot");

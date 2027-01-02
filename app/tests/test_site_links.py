@@ -1,9 +1,9 @@
-"""Входящие ссылки сайта и страницы для ссылок на новую статью (Issue #971, решение 1003): чистая часть.
+"""Входящие ссылки сайта в плане оптимизации (Issue #971, решение 1003): чистая часть.
 
 Сайт подменен словарем страниц, обход идет через настоящий audit_crawl, план собирает настоящий site_plan.
 """
 from echo_api import audit_crawl as ac
-from echo_api import site_links, site_plan
+from echo_api import site_plan
 from tests.fixtures import badseo_site as bad
 
 H = bad.HOST
@@ -173,76 +173,6 @@ def names(out):
     return [p["url"].replace(H, "") for p in out["pages"]]
 
 
-def test_suggest_matches_title_and_h1_and_excludes_the_article():
-    plan, _ = build()
-    out = site_links.suggest(plan, "Как выбрать диван для гостиной", article_url=H + "/blog/vybor-divana")
-    assert out["status"] == "ok"
-    got = names(out)
-    assert got == ["/divany", "/blog/uhod-za-divanom"]                    # статья о выборе дивана себя не предлагает
-    first = out["pages"][0]
-    assert first["inbound"] == 1 and first["matched"] == ["диваны", "диван"] and first["share"] == 0.33
-    assert first["title"] == "Диваны в Москве с доставкой" and first["h1"] == "Купить диван"
-    assert names(site_links.suggest(plan, "Статьи о мебели"))[0] == "/blog"  # совпали «статьи» и «мебели» (h1 и title)
-
-
-def test_suggest_more_matched_words_beat_more_inbound_and_inbound_breaks_ties():
-    site = sample({H + "/divany2": (200, bad.page("Угловые диваны для гостиной", h1="Диваны для дома", links=["/"]), []),
-                   H + "/kontakty": (200, bad.page("Контакты магазина", h1="Как нас найти", links=["/", "/divany2"]), []),
-                   H + "/blog": (200, bad.page("Блог магазина", h1="Статьи", links=["/", "/blog/vybor-divana", "/divany2"]), [])})
-    plan, _ = build(site, articles=[])
-    pages = link_pages(plan)
-    assert pages["/divany2"]["inbound"] == 2 and pages["/divany"]["inbound"] == 1
-    out = site_links.suggest(plan, "угловой диван в гостиную")
-    assert names(out)[0] == "/divany2" and out["pages"][0]["share"] > 0.5      # больше совпавших основ
-    tie = site_links.suggest(plan, "диван")
-    inbound = [p["inbound"] for p in tie["pages"]]
-    assert names(tie)[0] == "/divany2" and inbound == sorted(inbound, reverse=True)
-
-
-def test_suggest_excludes_noindex_the_article_itself_and_pages_already_linking():
-    site = sample({H + "/skrytaya": (200, bad.page("Диваны скрытая страница", links=["/"], head="<meta name=robots content=noindex>"), []),
-                   bad.HOME: (200, bad.page("Мебельный магазин", h1="Главная", links=["/divany", "/blog", "/kontakty", "/skrytaya"],
-                                            head="<link rel=canonical href='%s'>" % bad.HOME), [])})
-    plan, _ = build(site)
-    out = site_links.suggest(plan, "диван")
-    got = names(out)
-    assert "/skrytaya" not in got and "/blog/vybor-divana" in got   # без article_url статья обычная страница
-    out = site_links.suggest(plan, "диван", article_url=H + "/blog/vybor-divana", linked_from=[H + "/blog"])
-    assert "/blog/vybor-divana" not in names(out) and "/blog" not in names(out)
-
-
-def test_suggest_threshold_commercial_and_geo_words_and_limit():
-    plan, _ = build()
-    # слова «цена», «москва» отброшены как у стратегии: остается «диван»
-    assert names(site_links.suggest(plan, "диван цена москва"))[0] in ("/divany", "/blog/vybor-divana")
-    # одно совпавшее слово из четырех (25%) ниже порога
-    assert site_links.suggest(plan, "диван ремонт обивка перетяжка")["pages"] == []
-    two = site_links.suggest(plan, "диван обивка")  # 1 из 2 = 50% проходит
-    assert two["status"] == "ok" and two["pages"]
-    assert len(site_links.suggest(plan, "диван магазин статьи контакты блог", limit=2)["pages"]) <= 2
-    assert site_links.suggest(plan, "цена в москве")["status"] == "no_data"   # значимых слов нет
-    assert site_links.suggest(plan, "")["status"] == "no_data" and site_links.suggest(plan, None)["status"] == "no_data"
-
-
-def test_suggest_without_full_crawl_is_no_data_with_reason():
-    plan, _ = build(max_pages=3)
-    out = site_links.suggest(plan, "диван")
-    assert out["status"] == "no_data" and "неполный" in out["reason"] and out["pages"] == []
-    assert site_links.suggest(None, "диван")["status"] == "no_data"
-    assert site_links.suggest(site_plan.failed("https://a.ru", "сбой"), "диван")["status"] == "no_data"
-    legacy, _ = build()
-    legacy.pop("links")
-    assert site_links.suggest(legacy, "диван")["status"] == "no_data"
-
-
-def test_suggest_never_offers_a_page_the_index_marks_noindex_even_if_links_list_it():
-    plan = {"status": "ok", "pages": [{"url": H + "/closed", "title": "Диваны закрытая", "h1": "Диваны", "noindex": True},
-                                      {"url": H + "/open", "title": "Диваны открытая", "h1": "Диваны", "noindex": False}],
-            "links": {"status": "ok", "reason": None, "pages": [{"url": H + "/closed", "inbound": 9, "anchors": []},
-                                                              {"url": H + "/open", "inbound": 1, "anchors": []}], "articles": []}}
-    assert names(site_links.suggest(plan, "диван")) == ["/open"]
-
-
 def test_public_view_strips_internal_blocks_even_without_a_baseline():
     from echo_api import site_plan_changes as ch
 
@@ -270,7 +200,6 @@ def test_unread_source_page_gives_no_data_and_no_false_article_finding(answer):
     # то же правило у сирот и глубины (решение 982): нет данных, а не «на страницу никто не ссылается»
     assert cov["orphans"]["status"] == "no_data" and cov["deep_pages"]["status"] == "no_data"
     assert ("не прочитана" in cov["orphans"]["reason"] or "неполный" in cov["orphans"]["reason"]) and not [i for i in plan["items"] if i["id"] == "orphans"]
-    assert site_links.suggest(plan, "диваны")["status"] == "no_data"
 
 
 def test_missing_page_404_is_not_an_unread_page():

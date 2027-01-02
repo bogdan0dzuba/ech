@@ -11,9 +11,9 @@ from helpers import ORIGIN, sign_in
 from notify_support import make_article
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
-from test_ai_panel_api import BRIEF, admin_url
+from test_ai_panel_api import BRIEF
 from test_audit_cabinet import report
-from test_strategy_api import client_of, sign_boss
+from test_strategy_api import client_of
 
 from echo_api import work_access
 from echo_api.models import AppUser, Client
@@ -51,17 +51,11 @@ def prepare(web, db, gw, monkeypatch, act):
     if act == "first_brief":  # первое сохранение вставляет строку и держит клиента
         return cid, lambda: web.put("/api/brief", json={"data": BRIEF}, headers=H)
     assert web.put("/api/brief", json={"data": BRIEF}, headers=H).status_code == 200
-    if act == "brief":
-        sha = web.get("/api/brief/public").json()["full_sha"]
-        return cid, lambda: web.post("/api/brief/public/approve", json={"sha": sha}, headers=H)
-    boss = sign_boss(gw, monkeypatch)
-    assert boss.post(admin_url(cid) + "/draft", headers=H).status_code == 201
-    assert boss.post(admin_url(cid) + "/draft/approve", headers=H).status_code == 200
-    body = {"key": "g03", "text": "Как выбрать диван для большой семьи?"}
-    return cid, lambda: web.post("/api/ai-panel/suggestions", json=body, headers=H)
+    sha = web.get("/api/brief/public").json()["full_sha"]
+    return cid, lambda: web.post("/api/brief/public/approve", json={"sha": sha}, headers=H)
 
 
-@pytest.mark.parametrize("act", ["off", "on", "delete", "article", "brief", "question", "report", "first_brief"])
+@pytest.mark.parametrize("act", ["off", "on", "delete", "article", "brief", "report", "first_brief"])
 def test_owner_button_and_saving_the_site_do_not_deadlock(web, db, gw, monkeypatch, act):
     cid, press = prepare(web, db, gw, monkeypatch, act)
     user = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))

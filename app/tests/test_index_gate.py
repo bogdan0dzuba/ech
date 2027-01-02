@@ -122,6 +122,7 @@ def test_test_and_archived_projects_are_silent(db, cid, column):
     assert run(sent) == Counter() and gate(db, cid) is None
     enable(db, cid)
     assert gate(db, cid).alert_pending is True
+    assert ig.view(db, cid)["silent"] is True  # экран говорит, что расчета и сообщений не будет
     assert run(sent) == Counter() and sent.texts == []
 
 
@@ -367,6 +368,7 @@ def test_admin_enables_sees_state_and_list_mark(admin, db, cid):
     assert (body["state"], body["sample"], body["in_search"], body["share"]) == ("closed", 20, 3, 15)
     assert (body["min_share"], body["min_pages"], body["custom"]) == (60, 20, {"min_share": None, "min_pages": None})
     assert body["closed_since"] and body["alert_pending"] is True and body["publishing_paused"] is False
+    assert body["silent"] is False
     assert body["pause_reason"].startswith("Выпуск приостановлен: поисковик не успевает индексировать")
     item = [i for i in admin.get("/api/admin/clients").json()["items"] if i["id"] == str(cid)][0]
     assert item["index_gate_closed"] is True and item["publishing_paused"] is None

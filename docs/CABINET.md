@@ -1394,6 +1394,7 @@ unit-файлы и ops/ не менялись;
 решение 1762), `итог калитки индексации` (состояния калитки и сбои расчета, решение 1846), `итог проверки страниц` (Google), `итог своей проверки страниц` (`pages` прочитано страниц, `ok` сайтов без остановки, `stopped_<код>` чем кончилось чтение, `held` и `skipped`), `итог причин поиска`, `итог чисел дня`, `итог оперативных чисел`, `итог чтения статей` (`failed_<код>` и `group_<код>` отказы, `why_<причина>` почему отчет Метрики не принят: `http_bad_request` не принят наш запрос, `shape_*` непонятен ответ, остальные слова о сверке строк;
 `reading_rejected` третий день отказов подряд, код 1;
 `content_off` счетчик не отдает контентную аналитику, это его настройка, не сбой, решение 2198;
+`setting_<итог>` проверка этой настройки и ее исправление, решение 2229 (`setting_side_effect`, `setting_stopped`: запись задела другие настройки, код 1);
 решение 2197), `итог аккаунтов Метрики` (`spent` исчерпанных аккаунтов, `clients` клиентов на них или «исчерпанных нет») и `итог вклада статей` (`google_*` и `metrika_*` это исходы снимков за период по источникам: `ok` запрос прошел и снимок записан, `fresh` снимок на месте и перечитывать не пора, `failed_<код>`, `skipped_<отказ>` и `last_failed` сбой;
 `why_<причина>` уточняет `failed_bad_response` (`http_bad_request` и `http_other` отказ запроса, `shape` форма ответа, `no_totals`, `totals_more`, `rows_short` (отчет оборван, хотя Метрика ничего не скрывала), `fraction`, `negative` числа не сошлись, `above_site` (только у Google) у статьи больше кликов, чем у сайта, `goals` (только у Метрики) непонятен ответ о целях;
 у дней так же `google_day_why_<причина>` и `metrika_day_why_<причина>`);
@@ -2237,7 +2238,7 @@ GA4: текущий день;
 - **GET /api/ai-panel/results, GET /api/ai-panel/results/{key}**
   Что делает: раздел «Нейросети», блок «Что отвечают нейросети» (контрольные вопросы, Issue #610, решение 159 предв.;
   только чтение, любой участник клиента;
-  режим «поддержка» 403, как `/api/ai-panel`).
+  режим «поддержка» 403).
   `results`: `{panel_version (null: вопросы не утверждены), next_planned (не раньше какой даты следующий замер, `ai_probe_runner.next_day`; только пока замер включен на сервере и в админке, иначе null), systems[], questions[]}`;
   у системы `system`, `kind` (search или model), `model`, `model_version`, `region_applied`, `history[]` (до 12 закрытых замеров `live`, новые сверху: `planned_for`, `measured_on` (день окончания замера по Москве: его показывает экран, замер мог ждать ключа или службы), `status`, `panel_version`, `conclusion`, `mention_share` и `link_share` (null без вывода), `note` (`small_sample`, `limit`, `not_done`), `general_total`, `general_answered`, `branded` {total, answered, linked}, `series_break`);
   незавершенный замер (`failed`) прежний замер с ответами не заслоняет: вопросы и ответы остаются от прежнего;
@@ -2250,7 +2251,7 @@ GA4: текущий день;
   PR: #610
 - **GET /api/ai-bots?days=1..90 (по умолчанию 30)**
   Что делает: роботы нейросетей на статьях клиента (Issue #611, решение 152 предв., docs/AI-BOTS.md): только чтение, проект вкладки, любой участник клиента;
-  режим «поддержка» 403, как `/api/ai-panel`.
+  режим «поддержка» 403.
   `{state (no_blog: блога на нашем поддомене нет, данных нет, а не ноль; blog_not_live; no_collector: служба еще не писала; ok), host, days, since, until, statuses (подписи статусов), collector {flushed_at, fresh (запись не старше 30 минут)}, classes[] {class, label, hits, confirmed}, families[] {family, publisher, class, hits, by_status}, fake_hits (подделки отдельно, в классы не входят), top_paths[] {path, hits} (только роботы нейросетей, без поисковиков и подделок), note («визит робота не цитирование и не рекомендация»)}`;
   при state, отличном от ok, только note, days, since, until, statuses, state и host (если блог есть).
   Адресов и строк агента в ответе нет.
@@ -2559,19 +2560,6 @@ GA4: текущий день;
   GET читают все участники и режим «поддержка» (без кода подтверждения сайта), остальное только владелец клиента;
   архив плагина открыт без входа.
   Договор, коды и пределы: docs/SITE-SETUP.md
-- **GET /api/admin/clients/{id}/site-links**
-  Что делает: входящие ссылки сайта клиента и вышедшие статьи Echo AI без ссылок (Issue #971, решение 1003): `{status ok или no_data, reason, checked_at, site_url, partial, pages[] {url, inbound, anchors[]}, articles[] {id, title, url, state ok, no_inbound, other_host, noindex или unreachable, inbound, anchors[], from[], found_in_crawl}}`;
-  только по полному обходу сохраненного плана ТЕКУЩЕГО адреса сайта, иначе `no_data` с причиной (в том числе после смены адреса, пока новый не проверен: страницы прежнего сайта не отдаются, решение 987);
-  `found_in_crawl` есть только у статей в состояниях `ok` и `no_inbound`;
-  сайт не запрашивается.
-  Раздел «clients», только чтение, `no-store`, чужой клиент 404.
-- **GET /api/admin/clients/{id}/site-links/suggest?article_id=|topic=**
-  Что делает: до трех страниц сайта, откуда стоит поставить ссылку на статью или тему (решение 1003): `{status ok или no_data, reason, topic, pages[] {url, title, h1, inbound, matched[], share}}`;
-  ровно один из параметров (иначе 422), статья только этого клиента (иначе 404);
-  сопоставление по основам слов title и h1, без модели;
-  не предлагаются noindex, сама статья и страницы, уже ссылающиеся на нее.
-  Только по полному обходу плана текущего адреса сайта (после смены адреса `no_data` с причиной).
-  Раздел «clients», только чтение, `no-store`.
 - **GET /api/admin/clients/{id}/webmaster-details**
   Что делает: подробности Яндекс Вебмастера клиента (Issue #973): `{host_id (нынешний сайт Вебмастера клиента), kinds: {diagnostics, events, links_samples, links_history}}`, у каждого вида `{status ok, error или no_data, reason, attempted_at, fetched_at, error, api_count, truncated, stale, stale_reason (other_host: снимок относится не к нынешнему сайту, old: старше 7 дней), snapshot_host_id, items}`;
   нет строки это `no_data` с причиной (не ноль и не пустой список);
@@ -3048,7 +3036,7 @@ GA4: текущий день;
   PR: Issue #2036
 - **GET /api/site/articles/{publication_id}/reading?weeks=1..12**
   Что делает: чтение одной статьи читателями (Issue #858, решение 886): только чтение, сервисы не вызываются.
-  Ответ: `status` (ok, no_data), `reason` (`not_published`, `not_connected`, `no_counter`, `action_required`, `too_early`, `not_collected_yet`, `content_off`, `no_rows`, `error`, `inconsistent`, `markup_changed`, `shared_address`), `boundary_confirmed` (false: граница текста статьи в разметке еще не подтверждена в отладчике Метрики), `min_base` (30), `weeks[]` по возрастанию: `week_start`, `week_end`, `state` (ok, not_in_report, no_rows, not_collected, error, inconsistent, markup_changed, shared_address: числа недели у другой статьи с тем же адресом), `first_week`, `markup`, `tz`, `views`, `full_scroll`, `full_read`, `seconds`, `users`, `recirculated` (null = нет данных, не ноль), `time_state`, `recirc_state`, `shares` и `recirculation` с подписью основания (`label`, `basis`, `base`, `percent`, `reason`: no_data, zero, small_base);
+  Ответ: `status` (ok, no_data), `reason` (`not_published`, `not_connected`, `no_counter`, `action_required`, `too_early`, `not_collected_yet`, `content_off`, `content_wait` (учет включен, просмотров еще не было), `no_rows`, `error`, `inconsistent`, `markup_changed`, `shared_address`), `boundary_confirmed` (false: граница текста статьи в разметке еще не подтверждена в отладчике Метрики), `min_base` (30), `weeks[]` по возрастанию: `week_start`, `week_end`, `state` (ok, not_in_report, no_rows, not_collected, error, inconsistent, markup_changed, shared_address: числа недели у другой статьи с тем же адресом), `first_week`, `markup`, `tz`, `views`, `full_scroll`, `full_read`, `seconds`, `users`, `recirculated` (null = нет данных, не ноль), `time_state`, `recirc_state`, `shares` и `recirculation` с подписью основания (`label`, `basis`, `base`, `percent`, `reason`: no_data, zero, small_base);
   `window`: суммы и доли за недели одной серии, `series`, `other_series`, `weeks_with_data`, `weeks_without_rows`, `complete`;
   `goals`: входы из поиска и заявки через статью по периодам снимков вклада (#604) со своим `definition`.
   404 при публикации не этого клиента, 422 при `weeks` вне 1..12;

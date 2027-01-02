@@ -199,6 +199,7 @@ import {
   type ClientAsk,
   type ClientAsks,
   type GoogleCheck,
+  type IndexGate,
   type ClientContacts,
   type ClientProgress,
   type ClientProgressStep,
@@ -1939,6 +1940,20 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     ],
   };
   const demoAsksSent: Record<string, string> = {};
+  // у второго демо-клиента Яндекс не берет новые статьи, у остальных все в порядке
+  const demoGates: Record<string, { enabled: boolean; min_share: number | null; min_pages: number | null }> = {};
+  const demoGate = (id: string): IndexGate => {
+    const own = demoGates[id] ?? { enabled: true, min_share: null, min_pages: null };
+    const min_share = own.min_share ?? 60, min_pages = own.min_pages ?? 20, sample = min_pages, in_search = Math.floor(sample * (id === "c2" ? 0.4 : 0.85));
+    const share = Math.floor((in_search * 100) / sample), closed = share < min_share, on = own.enabled;
+    return {
+      enabled: on, min_share, min_pages, custom: { min_share: own.min_share, min_pages: own.min_pages }, defaults: { min_share: 60, min_pages: 20 }, limits: { min_share: [1, 100], min_pages: [5, 100] },
+      min_age_days: 14, fresh_days: 7, reopen_margin: 10, state: on ? (closed ? "closed" : "open") : null, reason: null,
+      sample: on ? sample : null, in_search: on ? in_search : null, no_data: on ? 0 : null, share: on ? share : null,
+      evaluated_at: on ? new Date().toISOString() : null, closed_since: on && closed ? new Date().toISOString() : null, publishing_paused: false,
+      pause_reason: "Выпуск приостановлен: поисковик не успевает индексировать новые статьи. Статьи, которые не вышли из-за паузы, не пропадают: они переносятся на следующий месяц.", silent: false,
+    };
+  };
   const demoGoogle: Record<string, GoogleCheck["last"]> = {};
   const demoGoogleCheck = (id: string): GoogleCheck => {
     const c = demoClient(id);
@@ -5518,6 +5533,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         version: "demo", items: demoAsks(clientId), nothing: "ok", can_send: true, bot: true,
         groups: DEMO_ASKS[clientId] ? [{ id: `${clientId}-chat`, title: "Клиент и Echo AI", state: "active" }] : [],
       };
+    },
+    async getIndexGate(clientId) {
+      await delay(120);
+      needAdmin();
+      return demoGate(clientId);
+    },
+    async setIndexGate(clientId, input) {
+      await delay(120);
+      needAdmin();
+      demoGates[clientId] = input;
+      return demoGate(clientId);
     },
     async getGoogleCheck(clientId: string): Promise<GoogleCheck> {
       await delay(120);

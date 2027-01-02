@@ -24,13 +24,6 @@ from echo_api.route_tools import reply
 router = APIRouter(prefix="/api/admin/ai-probe", dependencies=[Depends(require_admin)])
 
 
-class LimitIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: StrictStr
-    kop: StrictInt
-    system: StrictStr | None = None
-
-
 class LiveIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: Literal[False]  # включает только `launch`: там сверяются сумма и ключи
@@ -95,18 +88,6 @@ def launch(body: LaunchIn, admin: Admin = Depends(require_super_fresh), db: Sess
         if any(live.key_state(db, s) != "ok" for s in specs):
             raise lim.LimitError("no_key", 409)
         lim.launch(db, admin.user, {s.system: s.quote_kop for s in specs}, body.per_month, body.month_kop)
-        db.commit()
-    except lim.LimitError as exc:
-        db.rollback()
-        return reply({"error": exc.code}, exc.status)
-    return reply(_state(db))
-
-
-@router.put("/limits")
-def limit_set(body: LimitIn, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
-    try:
-        lim.lock(db)
-        lim.set_limit(db, admin.user, body.name, body.kop, body.system)
         db.commit()
     except lim.LimitError as exc:
         db.rollback()

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, update
 
-from echo_api import alerts, mail, mfa, projects, team_project, totp
+from echo_api import alerts, mail, mfa, projects, totp
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import (
@@ -18,7 +18,6 @@ from echo_api.models import (
     Membership,
     PlatformAuditLog,
     Site,
-    SiteTrafficDay,
     UserSession,
     UserTotp,
     now,
@@ -84,7 +83,8 @@ def close_sections(boss, db, login_name):
 
 
 def viewer(session, pid):
-    return session.get(f"/api/projects/team/{pid}")
+    """Общий проект открывается тем же кабинетом, что у клиента: чтение с заголовком проекта."""
+    return session.get("/api/articles", headers={projects.HEADER: pid})
 
 
 def test_assignment_requires_verified_mfa_and_ownership(boss, db, gw):
@@ -92,7 +92,6 @@ def test_assignment_requires_verified_mfa_and_ownership(boss, db, gw):
     foreign = login(gw, "2002", "petr")
     foreign_id = project(foreign, "Рабочий", "work.example")
     assert boss.get("/api/projects/team").json() == {"project_id": None}
-    assert viewer(boss, pid).status_code == 404
     assert assign(boss, pid).status_code == 403  # без приложения входа недостаточно
     enroll(boss)
     # Одинаковые названия и домены не дают права.
@@ -139,9 +138,6 @@ def test_existing_and_new_admin_get_only_safe_view_and_revoke_live(boss, db, gw)
         assert entry["id"] == pid and entry["role"] == "team_viewer" and entry["team_shared"] is True
         view = viewer(admin, pid)
         assert view.status_code == 200 and view.headers["cache-control"] == "no-store"
-        assert set(view.json()) == {"id", "name", "site_url", "slug", "published_articles", "articles", "metrics"}
-        assert view.json()["published_articles"] == 0
-        assert view.json()["metrics"]["visits_28d"] is None
         headers = {**H, projects.HEADER: pid}
         assert admin.get("/api/brief", headers=headers).status_code == 200  # тот же кабинет, что у клиента
         for method, path in (("PUT", "/api/brief"), ("PUT", "/api/site"), ("POST", "/api/connections/yandex/start")):
@@ -172,7 +168,6 @@ def test_independent_membership_survives_reassignment_and_cookie_fallback(boss, 
     assert next(p for p in items if p["id"] == pid)["role"] == "member"
     assert admin.get("/api/brief", headers={**H, projects.HEADER: pid}).status_code == 200
     assert assign(boss, replacement).status_code == 200
-    assert viewer(admin, pid).status_code == 404
     assert viewer(admin, replacement).status_code == 200
     assert admin.get("/api/brief", headers={**H, projects.HEADER: pid}).status_code == 200
     assert assign(boss, None).status_code == 200
@@ -240,29 +235,10 @@ def test_support_cannot_use_team_view_or_change_setting(boss, db, gw):
     assert assign(boss, pid).status_code == 200
     response = boss.post("/api/support/start", json={"client_id": foreign, "reason": "Проверка"}, headers=H)
     assert response.status_code == 200, response.text
-    assert viewer(boss, pid).status_code == 403
+    assert viewer(boss, pid).status_code == 409  # открыт клиент поддержки, другой проект из нее не читается
     assert assign(boss, None).status_code == 403
     assert boss.post("/api/support/end", headers=H).status_code == 200
     assert viewer(boss, pid).status_code == 200
-
-
-def test_view_counts_only_published_site_articles_of_shared_project(boss, db, gw):
-    from notify_support import make_published
-
-    pid = project(boss, "Рабочий", "work.example")
-    other = project(boss, "Другой", "other.example")
-    admin = login(gw, "3003", "olga")
-    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
-    sign_in(admin)  # выдача роли закрыла прежний сеанс
-    db.expire_all()
-    shared = db.get(Client, uuid.UUID(pid))
-    foreign = db.get(Client, uuid.UUID(other))
-    make_published(db, shared, "Первая", now())
-    make_published(db, shared, "Вторая", now(), channel="tg")
-    make_published(db, foreign, "Чужая", now())
-    enroll(boss)
-    assert assign(boss, pid).status_code == 200
-    assert viewer(admin, pid).json()["published_articles"] == 1
 
 
 def test_admin_with_totp_needs_verified_session_for_team_view(boss, db, gw):
@@ -344,96 +320,6 @@ def test_revoked_and_reinvited_admin_gets_only_current_assignment(boss, db, gw):
     assert viewer(client, replacement).status_code == 200
 
 
-def test_team_articles_are_scoped_read_only_and_revoked_live(boss, db, gw):
-    from notify_support import make_article, make_published
-
-    pid = project(boss, "Рабочий", "work.example")
-    other = project(boss, "Другой", "other.example")
-    client = login(gw, "4004", "petr")
-    admin = login(gw, "3003", "olga")
-    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
-    sign_in(admin)  # выдача роли закрыла прежний сеанс
-    close_sections(boss, db, "olga")
-    shared = db.get(Client, uuid.UUID(pid))
-    foreign = db.get(Client, uuid.UUID(other))
-    draft = make_article(db, shared, "Черновик")
-    draft.html = ("<p>Текст черновика</p><script>секрет</script><style>скрыто</style>"
-                  "<!--комментарий--><p>Вторая строка</p>")
-    draft.body_md = "Текст черновика\n\nВторая строка"
-    db.commit()
-    published = make_published(db, shared, "Опубликованная", now())
-    secret = make_article(db, foreign, "Чужой черновик")
-    draft_id, published_id, secret_id = str(draft.id), str(published.id), str(secret.id)
-    enroll(boss)
-    assert assign(boss, pid).status_code == 200
-    overview = viewer(admin, pid)
-    assert overview.status_code == 200
-    articles = {item["id"]: item for item in overview.json()["articles"]}
-    assert set(articles) == {draft_id, published_id}
-    assert articles[draft_id] == {
-        "id": draft_id, "title": "Черновик", "status": "in_review", "publish_at": None,
-        "places": [],
-    }
-    assert articles[published_id]["status"] == "published"
-    assert articles[published_id]["publish_at"] is not None
-    assert "text" not in articles[draft_id]
-    path = f"/api/projects/team/{pid}/articles/"
-    for aid in (draft_id, published_id):
-        response = admin.get(path + aid)
-        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
-        assert response.json()["id"] == aid
-        assert isinstance(response.json()["text"], str)
-        assert "<p>" not in response.json()["text"]
-    text = admin.get(path + draft_id).json()["text"]
-    assert "Текст черновика" in text and "Вторая строка" in text
-    assert not any(hidden in text for hidden in ("секрет", "скрыто", "комментарий"))
-    assert admin.get(path + secret_id).status_code == 404
-    assert admin.get(f"/api/projects/team/{other}/articles/{secret_id}").status_code == 404
-    assert client.get(path + draft_id).status_code == 404
-    assert admin.post(path + draft_id, json={}, headers=H).status_code in (404, 405)
-    assert admin.post(f"/api/articles/{draft_id}/decision", json={"decision": "approve"},
-                      headers={**H, projects.HEADER: pid}).status_code == 403
-    assert assign(boss, None).status_code == 200
-    assert admin.get(path + draft_id).status_code == 404
-
-
-def test_team_metrics_use_only_current_counter_and_complete_days(boss, db, gw):
-    pid = project(boss, "Рабочий", "work.example")
-    other = project(boss, "Другой", "other.example")
-    admin = login(gw, "3003", "olga")
-    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
-    sign_in(admin)  # выдача роли закрыла прежний сеанс
-    site = db.scalar(select(Site).where(Site.client_id == uuid.UUID(pid)))
-    site.metrika_counter_id = 123
-    today = now().astimezone(timezone(timedelta(hours=3))).date()
-    days = [today - timedelta(days=n) for n in range(28, 0, -1)]
-
-    def traffic(client_id, subject, day, visits):
-        return SiteTrafficDay(client_id=uuid.UUID(client_id), subject=subject, day=day, bucket="total",
-                              system="", visits=visits, fetched_at=now())
-
-    db.add_all(traffic(pid, "123", day, 2) for day in days[:-1])
-    db.add(traffic(other, "123", days[-1], 500))
-    db.add(traffic(pid, "456", days[-1], 600))
-    db.add(traffic(pid, "123", today, 700))
-    db.commit()
-    enroll(boss)
-    assert assign(boss, pid).status_code == 200
-    metrics = viewer(admin, pid).json()["metrics"]
-    assert metrics["visits_28d"] is None
-    assert metrics["visits_trend"] == [
-        {"day": day.isoformat(), "visits": 2 if day != days[-1] else None} for day in days
-    ]
-    db.add(traffic(pid, "123", days[-1], 3))
-    db.commit()
-    metrics = viewer(admin, pid).json()["metrics"]
-    assert metrics["visits_28d"] == 57
-    assert metrics["visits_trend"][-1] == {"day": days[-1].isoformat(), "visits": 3}
-    site.metrika_counter_id = 789
-    db.commit()
-    assert viewer(admin, pid).json()["metrics"]["visits_28d"] is None
-
-
 def staff(boss, gw):
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
@@ -486,99 +372,6 @@ def test_team_site_blocks_new_domain_move_only(boss, db, gw):
     assert domain_move_routes._limit_error(db, person, "https://work.example", exclude=str(uuid.uuid4())) is None
 
 
-def test_team_articles_match_cabinet(boss, db, gw):
-    """Порядок, статус и дата каждой статьи те же, что в кабинете владельца; снятая не считается вышедшей."""
-    from notify_support import make_article, make_published
-
-    from echo_api.models import Publication
-
-    pid = project(boss, "Рабочий", "work.example")
-    admin = staff(boss, gw)
-    c = db.get(Client, uuid.UUID(pid))
-    expected = {"Вышла": "published"}
-    make_published(db, c, "Вышла", now())
-    for title, status in (("Снята с согласования", "in_review"), ("Снята утвержденная", "approved")):
-        art = make_article(db, c, title)
-        art.status, art.withdrawn_at = status, now()
-        expected[title] = "withdrawn"
-    make_published(db, c, "Снята вышедшая", now()).withdrawn_at = now()
-    expected["Снята вышедшая"] = "withdrawn"
-    for title, status, target, shown in (
-            ("Сбой", "failed", None, "failed"), ("Без подтверждения", "unknown", None, "failed"),
-            ("Ждет слияния", "awaiting", None, "awaiting_merge"),
-            ("Ждет страницу", "awaiting", "tilda:1", "awaiting_page")):
-        art = make_published(db, c, title, now())
-        db.flush()
-        row = db.scalar(select(Publication).where(Publication.article_id == art.id))
-        row.status, row.published_at = status, None
-        if target:
-            row.target = target
-        expected[title] = shown
-    planned = make_article(db, c, "В расписании")
-    planned.status, planned.publish_after = "approved", now() + timedelta(days=3)
-    db.add(Publication(client_id=c.id, article_id=planned.id, channel="site", status="pending",
-                       idempotency_key="echo-planned"))
-    expected["В расписании"] = "scheduled"
-    db.commit()
-    enroll(boss)
-    assert assign(boss, pid).status_code == 200
-    seen = viewer(admin, pid).json()
-    assert {a["title"]: a["status"] for a in seen["articles"]} == expected
-    assert seen["published_articles"] == 1
-    cabinet = boss.get("/api/articles", headers={projects.HEADER: pid}).json()
-    keys = ("id", "title", "status", "publish_at")
-    assert [{k: a[k] for k in keys} for a in seen["articles"]] == [{k: a[k] for k in keys} for a in cabinet]
-    for item in seen["articles"]:
-        detail = admin.get(f"/api/projects/team/{pid}/articles/{item['id']}").json()
-        assert {k: detail[k] for k in (*keys, "places")} == item
-
-
-def test_team_article_places_are_only_published_and_own(boss, db, gw):
-    """Метки площадок: только вышедшие строки этой статьи этого проекта, у каждой своя ссылка."""
-    from notify_support import make_article, make_published
-
-    from echo_api.models import ArticleVariant, Publication
-
-    pid = project(boss, "Рабочий", "work.example")
-    foreign = login(gw, "4004", "petr")
-    other = db.get(Client, uuid.UUID(project(foreign, "Чужой", "other.example")))
-    admin = staff(boss, gw)
-    c = db.get(Client, uuid.UUID(pid))
-
-    def channel(client, art, name, status, url):
-        variant = ArticleVariant(client_id=client.id, article_id=art.id, channel=name, body="Анонс",
-                                 body_sha256="b" * 64, content_sha256=art.content_sha256)
-        db.add(variant)
-        db.flush()
-        db.add(Publication(client_id=client.id, article_id=art.id, variant_id=variant.id, channel=name, status=status,
-                           url=url, published_at=now() if status == "published" else None,
-                           idempotency_key=f"{name}-{art.id}"))
-
-    first = make_published(db, c, "Первая", now() - timedelta(days=1))
-    second = make_published(db, c, "Вторая", now() - timedelta(days=1))
-    draft = make_article(db, c, "Черновик")
-    alien = make_published(db, other, "Чужая", now())
-    db.flush()
-    channel(c, first, "vk", "published", "https://vk.com/wall-1_1")
-    channel(c, first, "tg", "pending", None)
-    channel(c, second, "dzen", "failed", "https://dzen.ru/a/1")
-    channel(other, alien, "vk", "published", "https://vk.com/wall-2_2")
-    db.commit()
-    enroll(boss)
-    assert assign(boss, pid).status_code == 200
-    seen = {a["title"]: a["places"] for a in viewer(admin, pid).json()["articles"]}
-    assert set(seen) == {"Первая", "Вторая", "Черновик"}
-    assert [p["channel"] for p in seen["Первая"]] == ["site", "vk"]
-    assert seen["Первая"][1]["url"] == "https://vk.com/wall-1_1" and seen["Первая"][1]["published_at"]
-    assert [p["channel"] for p in seen["Вторая"]] == ["site"]
-    assert seen["Черновик"] == []
-    assert set(team_project.article_places(db, c.id)) == {first.id, second.id}  # чужих строк нет и в самой выборке
-    assert set(team_project.article_places(db, c.id, second.id)) == {second.id}
-    for art in (first, second, draft):
-        detail = admin.get(f"/api/projects/team/{pid}/articles/{art.id}").json()
-        assert detail["places"] == seen[detail["title"]]
-
-
 def test_paged_search_counts_only_memberships(boss, db, gw):
     """Общий сайт идет первым в полном списке и не попадает в страницы поиска: иначе он повторялся бы на каждой."""
     pid = project(boss, "Рабочий", "work.example")
@@ -590,13 +383,6 @@ def test_paged_search_counts_only_memberships(boss, db, gw):
     assert (page["projects"], page["total"]) == ([], 0)
     page = admin.get("/api/projects?limit=1").json()
     assert len(page["projects"]) == page["total"] == 1 and page["projects"][0]["id"] != pid
-
-
-def test_plain_text_separates_table_cells():
-    from echo_api.team_project import plain_text
-
-    assert plain_text("<table><tr><th>Услуга</th><th>Цена</th></tr><tr><td>Выезд</td><td>100</td></tr></table>") == \
-        "Услуга\nЦена\nВыезд\n100"
 
 
 def test_staff_led_projects_are_visible_to_other_admins(boss, db, gw):
@@ -616,7 +402,6 @@ def test_staff_led_projects_are_visible_to_other_admins(boss, db, gw):
         alone = next(p for p in listed(session) if p["id"] == outside)  # сайт ведет сам клиент
         assert alone["role"] == "team_viewer" and "lead" not in alone
         assert viewer(session, pid).status_code == 200
-        assert session.get(f"/api/projects/team/{pid}/articles/{draft}").status_code == 200
         assert pid in {s["id"] for s in session.get("/api/projects/overview").json()["sites"]}
         head = {**H, projects.HEADER: pid}
         me = session.get("/api/me", headers=head).json()

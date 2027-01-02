@@ -12,8 +12,9 @@
 - Строка журнала `site_setup_op` фиксируется до записи, на каждую цель своя. Исход неизвестен: решает следующее чтение.
 - Создали, а цель потом удалили: это выбор человека, второй раз не создаем. Отказ повторяем через RETRY.
 Звонок не создаем: эту цель Метрика заводит сама, когда к ней приходят данные о звонках.
+- Ноль заявок за дни до создания цели ничего не значит: его не показываем (`counts_from`).
 В журнал службы идут только коды."""
-from datetime import timedelta
+from datetime import date, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -38,9 +39,22 @@ def _same_action(kind: str) -> tuple[str, ...]:
     return next(types for types in lead_goals.LEAD_ACTIONS if kind in types)
 
 
-def _has(goals: list[dict], kind: str) -> bool:
-    """Есть ли в счетчике цель на это действие; выключенная тоже: выключил ее человек."""
-    return any(g.get("type") in _same_action(kind) for g in goals)
+def _find(goals: list[dict], kind: str) -> dict | None:
+    """Цель счетчика на это действие; выключенная тоже: выключил ее человек."""
+    return next((g for g in goals if g.get("type") in _same_action(kind)), None)
+
+
+def _counts_leads(goals: list[dict]) -> bool:
+    """Есть ли работающая цель, которая однозначно значит обращение."""
+    return any(g.get("type") in types for g in lead_goals.active(goals) for types in lead_goals.LEAD_ACTIONS)
+
+
+def counts_from(db, client_id, subject: str, ids: list[int]) -> date:
+    """С какого дня ноль по целям ids измерен: следующий после создания последней из них. Цели не наши: с любого."""
+    made = [op.created_at for op in db.scalars(select(SiteSetupOp).where(
+        SiteSetupOp.client_id == client_id, SiteSetupOp.action == ACTION, SiteSetupOp.resource == subject,
+        SiteSetupOp.status == "done")).all() if op.after.get("goal") in {str(i) for i in ids}]
+    return max(made).astimezone(site_setup.MSK).date() + timedelta(days=1) if made else date.min
 
 
 def _settle(factory, client_id, subject: str, goals: list[dict]) -> bool:
@@ -51,8 +65,10 @@ def _settle(factory, client_id, subject: str, goals: list[dict]) -> bool:
                 SiteSetupOp.client_id == client_id, SiteSetupOp.action == ACTION,
                 SiteSetupOp.status.in_(site_setup.OPEN))).all():
             mine = op.resource == subject
-            if mine and _has(goals, op.after.get("type", "")):
-                site_setup._finish_op(db, op.id, site_setup.OPEN, "done")
+            goal = _find(goals, op.after.get("type", "")) if mine else None
+            if goal is not None:
+                site_setup._finish_op(db, op.id, site_setup.OPEN, "done",
+                                      after={**op.after, "goal": str(goal["id"])})
             elif mine and op.created_at > now() - site_setup.RECONCILE_AFTER:
                 wait = True
             else:
@@ -66,9 +82,9 @@ def _missing(factory, client_id, subject: str, goals: list[dict]) -> list[str]:
         ours = {op.after.get("type") for op in db.scalars(select(SiteSetupOp).where(
             SiteSetupOp.client_id == client_id, SiteSetupOp.action == ACTION, SiteSetupOp.resource == subject,
             SiteSetupOp.status == "done")).all()}
-    if not ours and lead_goals.pick(goals)[0]:
+    if not ours and _counts_leads(goals):
         return []
-    return [kind for kind in GOALS if kind not in ours and not _has(goals, kind)]
+    return [kind for kind in GOALS if kind not in ours and _find(goals, kind) is None]
 
 
 def _open(factory, client_id, subject: str, kind: str):

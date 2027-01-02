@@ -299,9 +299,12 @@ def _reading_off(db: Session, client_id, counter) -> bool:
     return last is not None and (last.error == "content_off" or last.status == "ok" and last.publisher is False)
 
 
-def _lacks_goals(site: Site | None) -> bool:
-    """Последний сбор смотрел цели счетчика, и считать заявки не по чему."""
-    return lead_goals.state(site) in (lead_goals.NO_GOALS, lead_goals.UNCLEAR)
+def _lacks_goals(db: Session, site: Site) -> bool:
+    """Последний сбор смотрел цели счетчика, и считать заявки не по чему. Наши цели удалил человек: так и надо."""
+    return (lead_goals.state(site) in (lead_goals.NO_GOALS, lead_goals.UNCLEAR)
+            and db.scalar(select(SiteSetupOp.id).where(
+                SiteSetupOp.site_id == site.id, SiteSetupOp.action == GOALS, SiteSetupOp.status == "done",
+                SiteSetupOp.resource == str(site.metrika_counter_id)).limit(1)) is None)
 
 
 def _unproven(db: Session, conn, site: Site, setup: SiteSetup | None) -> bool:
@@ -1056,7 +1059,7 @@ class Pass:
                 raise Stopped()
             site = db.get(Site, self.site_id)
             wanted = {READING: _reading_off(db, self.client_id, self.counter),
-                      GOALS: site is not None and site.metrika_counter_id == self.counter and _lacks_goals(site)}
+                      GOALS: site is not None and site.metrika_counter_id == self.counter and _lacks_goals(db, site)}
             lacks = [a for a, need in wanted.items()
                      if need and a in self.actions and not setting_granted(conn, setup, a)]
         if lacks:
@@ -2252,7 +2255,9 @@ def _offer(db: Session, client_id, site: Site, channel: str, conn, setup: SiteSe
         out.append("counter_create")
     if create or y.write_enabled() and _reading_off(db, client_id, site.metrika_counter_id):
         out.append(READING)  # у нового счетчика сразу, у прежнего, только когда настройка мешает
-    if create or y.write_enabled() and _lacks_goals(site):
+    # цели прежнего счетчика еще не смотрели: разрешение берем сразу, иначе о нем пришлось бы спрашивать второй раз
+    if create or y.write_enabled() and not _foreign(setup) and (
+            _lacks_goals(db, site) or setup is None and lead_goals.state(site) is None):
         out.append(GOALS)
     if not (site.wm_state == "VERIFIED" and wm.host_matches(site)):
         out.append("webmaster_add")

@@ -40,7 +40,7 @@ from types import SimpleNamespace
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from echo_api import article_results, crypto, lead_goals, metric_days, service_hold
+from echo_api import article_results, counter_goals, crypto, lead_goals, metric_days, service_hold
 from echo_api import connections as conns
 from echo_api import google_api as ga
 from echo_api import google_metrics as gm
@@ -279,6 +279,12 @@ def fetch_metrika(api, token: str, counter: int, pages: list, first: date, last:
             "leads_set": lead_goals.fingerprint(ids) if count_goals else None}
 
 
+def without_leads(got: dict) -> dict:
+    """Снимок без заявок: цели создали уже внутри периода, и ноль по ним не измерен (counter_goals)."""
+    return {**got, "leads": False, "leads_set": None, "site": {**got["site"], "leads": None},
+            "rest": {**got["rest"], "leads": None}, "pages": {k: (v, None) for k, (v, _) in got["pages"].items()}}
+
+
 # ---------- запись ----------
 
 def _row(db: Session, client_id, source: str, period: str) -> ArticleWindow | None:
@@ -411,6 +417,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
         site = db.scalar(select(Site).where(Site.client_id == client_id))
         lead_ids = lead_goals.chosen(site) if site is not None else []
         current_set = lead_goals.fingerprint(lead_ids) if lead_ids else None
+        zeros_from = counter_goals.counts_from(db, client_id, str(todo.get("metrika", "")), lead_ids)
         rows = {(r.source, r.period): SimpleNamespace(**{k: getattr(r, k) for k in _DUE_FIELDS})
                 for r in db.scalars(select(ArticleWindow).where(ArticleWindow.client_id == client_id))}
         db.rollback()
@@ -460,6 +467,8 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
             try:
                 got = _fetch(factory, client_id, source, subject, win, first, last, service, tokens, lead_ids,
                              budget)
+                if source == "metrika" and first < zeros_from and not got["site"]["leads"]:
+                    got = without_leads(got)
             except ClientTimeout:
                 counts["client_timeout"] += 1
                 return counts

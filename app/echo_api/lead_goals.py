@@ -100,10 +100,15 @@ def open_to_auto(site) -> bool:
     return bool(site is not None and site.metrika_counter_id) and state(site) not in (HUMAN, DECLINED)
 
 
+def active(goals: list[dict]) -> list[dict]:
+    """Работающие цели: цель из архива новых чисел не дает."""
+    return [g for g in goals if g.get("status") in (None, "", "Active")]
+
+
 def pick(goals: list[dict]) -> tuple[list[int], str | None]:
     """Однозначные цели-заявки из списка целей счетчика (YandexApi.metrika_goals): (номера, None) или ([], причина).
     Одно действие это одна цель, чтобы обращение не посчиталось дважды (`_one_per_action`)."""
-    goals = [g for g in goals if g.get("status") in (None, "", "Active")]  # цель из архива новых чисел не дает
+    goals = active(goals)
     if not goals:
         return [], NO_GOALS
     out = []

@@ -1,6 +1,7 @@
 """Ежедневный сбор Яндекс Метрики клиентов (Issue #35): `python -m echo_api.metrika_collect`.
 
-Только чтение (право metrika:read; счетчик создает site_setup, решения 1247 и 1284; целей за клиента не создаем).
+Чтение (право metrika:read; счетчик создает site_setup, решения 1247 и 1284). Пишет одно: недостающие цели-заявки, если
+клиент разрешил (counter_goals, Issue #2233).
 Для каждого клиента с активным подключением Яндекса и выбранным счетчиком:
 1. токен берется только из подключения этого клиента (connections.access, обновление под блокировкой строки);
 2. читается счетчик (проверка доступа) и итоги за окно PERIOD_DAYS суток, закончившееся PERIOD_GAP_DAYS суток назад
@@ -289,6 +290,10 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                 if by_server:
                     picked, goals = _auto_goals(factory, db, api, token, client_id, counter, budget, notes)
                 numbers = fetch(api, token, counter, first, last, picked, budget, goals)
+                if numbers["leads"] == 0 and first.date() < counter_goals.counts_from(db, client_id, subject, picked):
+                    # цель создали мы внутри этого окна: до первой заявки или полного окна это «нет данных», не ноль
+                    numbers.update(leads=None, leads_set=None)
+                db.rollback()
             except ApiError as e:
                 _fail(db, client_id, subject, ERROR_MAP.get(e.code, "error"), started)
                 log.info("метрика клиента %s: сбой %s%s", client_id, e.code,

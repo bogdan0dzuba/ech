@@ -1,19 +1,30 @@
 """Цели-заявки в счетчике Метрики создаем сами (Issue #2233, counter_goals): когда пишем, когда нет, и что чужие цели
 не трогаем. Прогон настоящий (`metrika_collect.collect_client`), Метрика подменена на уровне HTTP-запроса."""
 from collections import Counter
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import select, update
+from test_article_results import published
 from test_metrika_collect import World
 from test_site_setup import READ, WRITE, Gateway, SiteWorld, begin, codes, go, make
 
-from echo_api import account_limit, connections, lead_goals, metrika_collect, service_hold
+from echo_api import (
+    account_limit,
+    article_contribution,
+    connections,
+    fresh_numbers,
+    lead_goals,
+    metric_days,
+    metrika_collect,
+    service_hold,
+)
 from echo_api import counter_goals as cg
 from echo_api import site_setup as ss
 from echo_api import yandex_oauth as y
+from echo_api.collect_budget import Budget
 from echo_api.database import session_factory
-from echo_api.models import Connection, Site, SiteSetupOp, now
+from echo_api.models import ArticleWindow, Connection, Site, SiteMetric, SiteSetupOp, SiteTrafficDay, now
 from echo_api.yandex_api import ApiError, YandexApi, host_of
 
 NUM = 555001
@@ -89,6 +100,10 @@ def site(db, cid):
     return db.scalar(select(Site).where(Site.client_id == cid).execution_options(populate_existing=True))
 
 
+def numbers(db, cid):
+    return db.get(SiteMetric, (cid, "goals"), populate_existing=True).data
+
+
 def older(db, **kw):
     db.execute(update(SiteSetupOp).values(created_at=now() - timedelta(**kw)))
     db.commit()
@@ -98,12 +113,50 @@ def older(db, **kw):
 def test_counter_without_lead_goals_gets_both_and_counts_them_at_once(db, goals):
     cid, m = client(db), Metrika(goals=goals, reaches={10 + len(goals): 3, 11 + len(goals): 2})
     assert collect(db, cid, m) == ("ok", {"goals_created": 2})
+    assert numbers(db, cid)["leads"] == 5
     assert [g["type"] for g in m.posts] == ["form", "messenger"] and m.goals[:len(goals)] == goals
     assert [(o.status, o.resource, o.after["type"]) for o in ops(db, cid)] == [
         ("done", str(NUM), "form"), ("done", str(NUM), "messenger")]
     assert lead_goals.state(site(db, cid)) == "auto"
     assert lead_goals.chosen(site(db, cid)) == [g["id"] for g in m.goals[len(goals):]]
     assert collect(db, cid, m) == ("ok", {}) and len(m.posts) == 2
+
+
+def test_no_leads_before_the_goal_existed_is_not_zero(db):
+    """Окно отчета целиком или частью до создания целей: «нет данных», пока нет заявки или окно не стало полным."""
+    cid, m = client(db), Metrika()
+    collect(db, cid, m)
+    assert len(lead_goals.chosen(site(db, cid))) == 2
+    for days, leads in ((0, None), (30, None), (32, 0)):  # окно 28 дней кончается 3 дня назад
+        older(db, days=days)
+        collect(db, cid, m)
+        assert numbers(db, cid)["leads"] == leads and numbers(db, cid)["visits"] == 40, days
+        stored = set(db.scalars(select(SiteTrafficDay.leads).where(SiteTrafficDay.client_id == cid)))
+        assert stored == {leads}, days
+
+
+def test_goal_found_after_a_lost_answer_keeps_its_number(db):
+    cid, m = client(db), Metrika()
+    m.lose = 1
+    collect(db, cid, m)
+    collect(db, cid, m)
+    assert [o.after["goal"] for o in ops(db, cid)] == [str(g["id"]) for g in m.goals]
+
+
+def test_days_of_our_goal_are_counted_from_its_birth(db):
+    cid, m = client(db), Metrika()
+    collect(db, cid, m)
+    ids = [g["id"] for g in m.goals]
+    born = ops(db, cid)[-1].created_at.astimezone(ss.MSK).date()
+    assert cg.counts_from(db, cid, str(NUM), ids) == born + timedelta(days=1)
+    assert cg.counts_from(db, cid, str(NUM), [3]) == cg.counts_from(db, cid, "777", ids) == date.min
+
+
+def test_too_many_goals_of_a_person_are_still_his(db):
+    many = [{"id": i, "name": "f", "type": "form", "conditions": [{"type": "form", "url": str(i)}]}
+            for i in range(20, 42)]
+    cid, m = client(db), Metrika(goals=many)
+    assert collect(db, cid, m) == ("ok", {}) and m.posts == [] and lead_goals.state(site(db, cid)) == "unclear"
 
 
 def test_api_that_remembers_answers_reads_the_new_goals(db):
@@ -300,7 +353,8 @@ def test_card_offers_goals_and_asks_for_the_right_only_when_they_are_missing(db)
     cid = client(db, actions=("webmaster_add",), world=world, scope=READ)
     offered = lambda: ss.GOALS in [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]  # noqa: E731
     assert not offered()
-    collect(db, cid, Metrika())
+    m = Metrika()
+    collect(db, cid, m)
     assert offered()
     user = db.scalar(select(Connection).where(Connection.client_id == cid)).created_by
     begin(db, cid, user, actions=[ss.READING])
@@ -313,10 +367,52 @@ def test_card_offers_goals_and_asks_for_the_right_only_when_they_are_missing(db)
     db.commit()
     go(db, cid, world)
     assert "grant_counter_goals" not in codes(db, cid)
-    collect(db, cid, Metrika())
-    assert not offered()
+    collect(db, cid, m)
+    assert len(m.goals) == 2 and not offered()
+    m.goals.clear()  # удалил человек: больше не предлагаем и права не просим
+    collect(db, cid, m)
+    assert lead_goals.state(site(db, cid)) == "no_goals" and not offered()
+
+
+def test_card_offers_goals_before_the_counter_was_looked_at(db):
+    cid = client(db, actions=())
+    assert ss.GOALS in [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
 
 
 def test_site_host_is_the_host_of_the_setup(db):
     cid = client(db)
     assert cg._host(session_factory(), cid) == host_of(site(db, cid).url)
+
+
+# ---- ноль до создания цели в других числах ------------------------------------------------------------------------
+
+def our_goal(db, days_ago):
+    """Клиент, у которого цель 10 создали мы days_ago дней назад и взяли в заявки."""
+    cid = client(db)
+    setup, row = ss.setup_of(db, cid), site(db, cid)
+    db.add(SiteSetupOp(client_id=cid, site_id=setup.site_id, host=setup.host, action=ss.GOALS, status="done",
+                       resource=str(NUM), before={}, after={"type": "form", "goal": "10"}, actor_role="client",
+                       created_at=now() - timedelta(days=days_ago)))
+    lead_goals.refresh_auto(row, [{"id": 10, "name": "", "type": "form", "status": "", "source": "user",
+                                   "targets": []}])
+    db.commit()
+    return cid
+
+
+def test_last_days_take_zero_only_after_the_goal_was_born(db, monkeypatch):
+    cid, seen = our_goal(db, 2), {}
+    monkeypatch.setattr(metric_days, "_fetch", lambda *a, **kw: seen.update(kw) or {})
+    fresh_numbers.collect_client(session_factory(), cid, (None, None), None, Budget(60))
+    assert seen["zeros_from"] == (now() - timedelta(days=2)).astimezone(ss.MSK).date() + timedelta(days=1)
+
+
+@pytest.mark.parametrize("days_ago, leads, kept", [(2, 0, None), (2, 1, 1), (200, 0, 0)])
+def test_articles_take_zero_only_after_the_goal_was_born(db, monkeypatch, days_ago, leads, kept):
+    cid = our_goal(db, days_ago)
+    published(db, cid, "a1", date(2026, 6, 1), url="https://client.example/blog/a/")
+    got = {"site": {"visits": 9, "leads": leads}, "rest": {"visits": 0, "leads": 0}, "pages": {}, "leads": True,
+           "leads_set": lead_goals.fingerprint([10]), "notes": []}
+    monkeypatch.setattr(article_contribution, "_fetch", lambda *a: got)
+    article_contribution.collect_client(session_factory(), cid, (None, None), None, Budget(60))
+    row = db.scalar(select(ArticleWindow).where(ArticleWindow.client_id == cid, ArticleWindow.period == "28"))
+    assert (row.site_visits, row.site_leads) == (9, kept)

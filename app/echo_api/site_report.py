@@ -50,14 +50,15 @@ def latest(db: Session, client_id) -> tuple[date, str, str | None] | None:
         parts = {name: {"status": r.status, "body": r.body} for name, r in weeks[week].items()}
         head = weeks[week].get("header")
         as_of = head.data_as_of if head else None
-        text = notify_report.render(parts, week, as_of)
+        text, rich = notify_report.message(client_id, week, parts, as_of)
         if text is not None:
-            return week, text, notify_report.table_of(parts, week, as_of)
+            return week, text, rich
     return None
 
 
 def _lines(text: str) -> list[str]:
-    return [line for line in text.split("\n") if line != FOOTER]
+    """Строки для экрана и PDF: без отписки и ссылки, они нужны только в чате."""
+    return [line for line in text.split("\n") if line != FOOTER and not line.startswith(notify_report.OPEN)]
 
 
 def group_url(chat: NotifyChat) -> str | None:

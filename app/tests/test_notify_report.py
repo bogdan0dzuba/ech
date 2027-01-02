@@ -3,6 +3,7 @@
 Telegram, настоящих запросов нет."""
 import hashlib
 import json
+import re
 from collections import Counter
 from datetime import date, timedelta
 
@@ -235,6 +236,47 @@ def test_one_telegram_chat_two_projects_each_text_names_its_site(db, full):
     wr.build_week(session_factory(), other, W0, False, date(2026, 12, 30))
     texts = {r.chat_id: r.text for r in rows(db)}
     assert "Сайт: site1.example.ru" in texts[a.id] and "Сайт: other.example.ru" in texts[b.id]
+    for row in rows(db):  # и ссылка каждого ведет на неделю своего проекта, в тексте и в таблице
+        mine, foreign = (full, other) if row.chat_id == a.id else (other, full)
+        page = "https://app.echo-ai.tech/analytics/weeks/2026-12-21?project=%s" % mine
+        assert links(row.text) == links(row.rich) == [page]
+        assert str(foreign) not in row.text + row.rich
+
+
+def links(said):
+    return re.findall(r"https?://[^\s\"<]+", said)
+
+
+def test_link_promises_nothing_and_fits_the_limit(db, full):
+    """Отчет в группе читают и люди без кабинета: рядом со ссылкой сказано, кому она откроется. Место: перед отпиской."""
+    chat = tick(db, full, -1002, chat_type="group")
+    built(full)
+    (row,) = rows(db, chat)
+    assert row.text.split("\n")[-2] == "%s: %s" % (nr.OPEN, nr.week_url(full, W0)) and "если у вас есть доступ" in nr.OPEN
+    assert "если у вас есть доступ к этому сайту" in row.rich.split("<a href=")[1]
+    assert nr.tg_len(row.text) <= nr.TEXT_LIMIT
+
+
+def test_rebuild_keeps_the_link_of_its_week(db, full):
+    chat = tick(db, full)
+    built(full)
+    wr.rebuild(session_factory(), client_row(db, full).slug, W0, "проба", today=date(2026, 12, 30))
+    (row,) = rows(db, chat)
+    assert links(row.text) == links(row.rich) == [nr.week_url(full, W0)]
+
+
+def test_no_https_cabinet_no_link(db, full, monkeypatch):
+    monkeypatch.setenv("ECHO_APP_ORIGIN", "http://localhost:5173")
+    chat = tick(db, full)
+    built(full)
+    (row,) = rows(db, chat)
+    assert row.status == "pending" and links(row.text) == links(row.rich) == [] and nr.OPEN not in row.text
+
+
+def test_sample_has_no_link():
+    """Недели с вымышленными числами в кабинете нет: вести некуда."""
+    for period in ("week_sample", "month_sample"):
+        assert links("".join(nr.sample(period, "example.ru", date(2026, 12, 30)))) == []
 
 
 def test_queue_failure_does_not_cancel_the_report(db, full, monkeypatch, caplog):
@@ -384,7 +426,7 @@ def test_text_never_carries_start_position_queries_pages_or_google_numbers(db, f
         seed(db, full, source, date(2026, 12, 7), date(2026, 12, 29), lambda i, v=val: v, subject="sc-domain:x.ru")
     chat = tick(db, full)
     built(full)
-    t = text_of(db, chat)
+    t = text_of(db, chat).replace(nr.week_url(full, W0), "")  # кроме страницы отчета в кабинете
     for bad in ("123456", "7654", "424242", "с начала", "позици", "запрос", "http", "avg", "CTR"):
         assert bad.lower() not in t.lower(), bad
     assert SiteMetricHistory  # Google в таблице есть, в тексте только строка «Google: в кабинете» или ничего

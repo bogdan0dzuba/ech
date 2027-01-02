@@ -370,6 +370,24 @@ def queued(db, client, chat, status, week=date(2026, 11, 30)):
     db.commit()
 
 
+def test_weekly_letter_opens_the_week_of_its_own_site(db, report_mail):
+    """Два сайта у разных людей: у каждого письма ссылка на свою неделю, в тексте и в оформленной версии."""
+    worlds = [report_world(db), report_world(db, name="Окна", owner="olga", email="olga@example.ru")]
+    for client, _ in worlds:
+        weekly(db, client)
+    sent = {}
+    client_mail.run(session_factory(), now=DAY, app_origin=ORIGIN,
+                    send=lambda to, subject, text, html, unsubscribe: sent.update({to: (text, html)}))
+    assert len(sent) == 2
+    for client, user in worlds:
+        body, html = sent[user.email]
+        page = "%sanalytics/weeks/2026-11-30?project=%s" % (ORIGIN, client.id)
+        assert "Готов отчет за неделю с 30.11 по 06.12. Открыть отчет: %s\n" % page in body
+        assert '<a href="%s"' % page in html and "project=" not in html.replace(page, "")
+        first_line = html.split("overflow:hidden;opacity:0;\">")[1].split("</div>")[0]  # ее показывает список писем
+        assert first_line == "Готов отчет за неделю с 30.11 по 06.12."
+
+
 def test_old_mark_is_not_consent_to_report_letters(db, gw, report_mail):
     """Issue #1461: прежняя отметка о письмах о действии писем об отчете не дает, отдельная дает."""
     web = web_user(gw, "u1", "ivan")
@@ -775,6 +793,7 @@ def test_staff_private_chat_does_not_replace_letters_to_the_client(db, report_ma
     assert bool(box.sent) is mailed
     if mailed:
         assert "ждет согласования" in box.sent[0][2] and "Готов отчет" in box.sent[0][2]
+        assert "/analytics/weeks/2026-11-30?project=%s" % client.id in box.sent[0][2]  # и рядом с просьбой о действии
 
 
 def test_plain_member_gets_no_letters_even_with_the_mark(db, report_mail):

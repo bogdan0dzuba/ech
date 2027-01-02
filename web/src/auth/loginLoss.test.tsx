@@ -51,6 +51,7 @@ function setup(path: string | string[], api: Partial<Api>) {
               <Route path="brief" element={<p>анкета</p>} />
               <Route path="connect" element={<p>мастер</p>} />
               <Route path="articles/:id" element={<p>статья</p>} />
+              <Route path="analytics/weeks/:week" element={<p>неделя</p>} />
               <Route path="admin/team" element={<p>команда</p>} />
             </Route>
           </Routes>
@@ -148,6 +149,16 @@ describe("истекший сеанс (#575)", () => {
     await screen.findByRole("heading", { name: "Вход в кабинет" });
     expect(JSON.parse(sessionStorage.getItem("echo.returnTo") ?? "{}").path).toBe("/articles/7");
     expect(screen.queryByText(/Сеанс закончился/)).toBeNull(); // пришел без входа: не «закончился»
+  });
+
+  it("ссылка на неделю из сообщения без входа: после входа та же неделя того же сайта (#2245)", async () => {
+    const link = "/analytics/weeks/2026-12-21?project=other";
+    setup(link, { me: vi.fn().mockResolvedValue(null) });
+    await screen.findByRole("heading", { name: "Вход в кабинет" });
+    document.body.innerHTML = "";
+    setup("/", { me: vi.fn().mockResolvedValue(me) }); // вошли, в кабинете выбран сайт «c»
+    await screen.findByText("неделя");
+    expect(where()).toBe(link);
   });
 
   it("свой выход ничего не запоминает и не пишет «Сеанс закончился»", async () => {

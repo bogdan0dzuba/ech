@@ -294,14 +294,22 @@ def due(row: SearchProblem, total: int | None) -> bool:
     return True
 
 
-def _stopped(internal: bool, stuck: int) -> tuple[str, str, str]:
+# что делать со статьями, из-за которых встал выпуск: вышедшую статью блога на поддомене не переписать (импорт отказывает)
+STOPPED_TODO = {
+    "blog": "Это статьи блога: поставить на них ссылки с сайта, слабые снять. Переписать вышедшую статью блога нельзя",
+    "both": "Те, что на сайте, улучшить. На статьи блога поставить ссылки с сайта, слабые снять: переписать их нельзя",
+}
+
+
+def _stopped(internal: bool, stuck: int, place: str | None) -> tuple[str, str, str]:
     """Строка об остановке выпуска по последним статьям. stuck 0: с тех пор состояния стерли или Google взял часть
-    статей, числа не называем."""
+    статей, числа не называем. place: где эти статьи (page_watch_recent.stuck_articles)."""
     if not internal:
         return "Новые статьи остановлены", NO_COUNT, "Причину видит в кабинете тот, кто ведет сайт"
     return ("Новые статьи остановлены: Google не взял больше половины из %d последних" % page_watch_recent.ARTICLES,
             str(stuck) if stuck else NO_COUNT,
-            "Улучшить эти статьи и поставить на них ссылки. Возобновим сами, когда Google их возьмет")
+            STOPPED_TODO.get(place or "", "Улучшить эти статьи и поставить на них ссылки")
+            + ". Возобновим сами, когда Google их возьмет")
 
 
 def _rows(internal: bool, rows: list) -> list[tuple[str, str, str]]:
@@ -379,10 +387,11 @@ def _told_by(r: SearchProblem, told: dict[str, int]) -> bool:
             and not _grown(r.pages or 0, told[r.code]))
 
 
-def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem], list[SearchProblem], int | None]:
+def _look(db: Session, client_id, at: datetime
+          ) -> tuple[int, list[SearchProblem], list[SearchProblem], tuple[int, str | None] | None]:
     """Обновить причины Яндекса клиента; ответ: сколько причин открыто, о каких пора сказать, какие причины Google
     считаются сказанными вместе с ними (ту же причину называет наша проверка) и, если пора сказать об остановке выпуска
-    по последним статьям, скольких из них Google не взял."""
+    по последним статьям, скольких из них Google не взял и где они."""
     lock(db, client_id)
     yandex_step(db, client_id, at)
     whole = _whole_map(db, client_id)
@@ -406,8 +415,10 @@ def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem
             r.alerted_pages = r.pages
     db.commit()
     stopped = watch is not None and watch.recent_state == "held" and watch.recent_alerted_at is None
-    got = page_watch_recent.look(db, client_id, at) if stopped else None
-    return len(rows), new, twins, (got.stuck if got.bad else 0) if got is not None else None
+    if not stopped:
+        return len(rows), new, twins, None
+    got = page_watch_recent.look(db, client_id, at)
+    return len(rows), new, twins, (got.stuck if got.bad else 0, page_watch_recent.stuck_articles(db, client_id, at)[1])
 
 
 def _mark(db: Session, client_id, keys: list, stopped: bool, at: datetime) -> None:
@@ -449,10 +460,10 @@ def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: b
                     if service_hold.is_held(db, cid, service_hold.LIGHT):
                         counts["held"] += 1
                         continue
-                    opened, new, twins, stuck = _look(db, cid, at)
+                    opened, new, twins, stop = _look(db, cid, at)
                     counts["open"] += opened
-                    if (new or stuck is not None) and cid not in silent:
-                        stopped = [_stopped(internal, stuck)] if stuck is not None else []
+                    if (new or stop is not None) and cid not in silent:
+                        stopped = [_stopped(internal, *stop)] if stop is not None else []
                         found.append(Found(cid, site_name(url, slug), stopped + _rows(internal, new),
                                            [(r.engine, r.code, r.pages) for r in new + twins], bool(stopped)))
             except Exception as e:  # noqa: BLE001 - один клиент не должен остановить остальных

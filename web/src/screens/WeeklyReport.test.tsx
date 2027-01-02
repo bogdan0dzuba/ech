@@ -196,6 +196,28 @@ describe("страница недели", () => {
     show("/analytics", { listWeeklyReports: vi.fn(async () => demoWeeklyReports(st({ scenario: "fresh" }))) }, off);
     await screen.findByText(/Пока сайт отключен/);
     expect(text()).not.toContain("в среду");
+    cleanup();
+    const ready = demoWeeklyReports(st());
+    const waiting = { ...ready, pending: { week_start: "2027-02-15", state: "waiting" as const, reason: "sources_incomplete" } };
+    show("/analytics", { listWeeklyReports: vi.fn(async () => waiting) }, off);
+    await screen.findByRole("link", { name: "8-14 февраля 2027" });
+    expect(text()).not.toContain("ждем числа");
+  });
+  it("поддержка по ссылке другого сайта проект не переключает", async () => {
+    const selectProject = vi.fn(), get = vi.fn();
+    show(`/analytics/weeks/${DEMO_WEEK}?project=fourth`, { getWeeklyReport: get, selectProject }, me({ platform_role: "admin", support: { expires_at: "2099-01-01T00:00:00Z" } } as Partial<Me>));
+    await screen.findByText(/Режим поддержки открыт только для этого/);
+    expect([selectProject.mock.calls.length, get.mock.calls.length]).toEqual([0, 0]);
+  });
+  it("скрытые находки Google: команде только число, клиенту ничего", async () => {
+    const r = demo();
+    const hidden = { ...r, signals: { ...r.signals, google_counts: [{ rule: "site_drop", count: 2 }], complete: false } };
+    page(hidden, me({ platform_role: "admin" }));
+    await screen.findByText(/Наблюдений по Google: 2/);
+    cleanup();
+    page(hidden, me({}));
+    await screen.findByRole("region", { name: "Весь сайт: Яндекс" });
+    expect(text()).not.toContain("Наблюдений по Google");
   });
   it("сеть оборвалась при переходе на сайт отчета: это не «нет доступа», есть повтор", async () => {
     const selectProject = vi.fn(async () => { throw new ApiRequestError("network", 0); });

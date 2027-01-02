@@ -3,14 +3,17 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import select
 from test_article_results import published
 from test_echo_results import TODAY, index_row, view
 from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
 from test_google_metrics import world as gworld
 
-from echo_api import monthly_report, outlook
+from echo_api import connections as conns
+from echo_api import lead_goals, monthly_report, outlook
 from echo_api import weekly_report as wr
-from echo_api.models import ArticleDay, ArticleDayPage, Client
+from echo_api.models import ArticleDay, ArticleDayPage, Client, DeletionRequest, ServicePackage, Site, now
+from echo_api.site_health import MSK
 
 # обещания и слова об отставании: в строке клиента их нет ни при каком сроке
 BANNED = ("гарант", "обещ", "точно", "обязательно", "отста", "медлен", "уже пора", "будут")
@@ -136,3 +139,77 @@ def test_month_end_line_ignores_later_stop(web, db, genv, ggw):  # noqa: F811
 
 def test_day_zero_reads_well_in_any_report():
     assert outlook.text(0, 1).startswith("Первая статья только что вышла, статей на сайте: 1.")
+
+
+def today_msk():
+    return now().astimezone(MSK).date()
+
+
+def package(db, cid, **over):
+    row = ServicePackage(client_id=cid, plan_title="Тест", articles_per_month=4, term_months=6,
+                         start_day=today_msk() - timedelta(days=100), **over)
+    db.add(row)
+    db.commit()
+    return row
+
+
+@pytest.mark.parametrize("how", ["suspended", "deletion_request", "ended", "setup", "awaiting_payment"])
+def test_current_states_without_work_give_no_expectations(web, db, genv, ggw, how):  # noqa: F811
+    cid = gworld(web, db, ggw)
+    published(db, cid, "a", today_msk() - timedelta(days=45))
+    client = db.get(Client, cid)
+    client.internal = False
+    if how == "suspended":
+        client.status = "suspended"
+    elif how == "deletion_request":
+        db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
+    elif how == "ended":
+        package(db, cid, closed_at=now(), closed_reason="ended")
+    elif how == "awaiting_payment":
+        package(db, cid, kind="paid")  # открытый платный тариф без оплаты за сегодня
+    db.commit()
+    text = outlook.view(db, cid, today_msk())["text"]
+    assert outlook.STOPPED_TEXT in text and "Обычно" not in text
+
+
+def test_not_connected_yet_and_no_articles_is_not_stopped(web, db, genv, ggw):  # noqa: F811
+    cid = gworld(web, db, ggw)
+    db.get(Client, cid).internal = False
+    db.commit()
+    assert outlook.view(db, cid, today_msk())["text"].endswith("Сроки считаем с первой вышедшей статьи.")
+
+
+def test_month_end_line_knows_the_tariff_had_ended(web, db, genv, ggw):  # noqa: F811
+    cid = gworld(web, db, ggw)
+    end = today_msk() - timedelta(days=10)
+    published(db, cid, "a", end - timedelta(days=60))
+    package(db, cid, closed_at=now() - timedelta(days=30), closed_reason="ended")
+    assert outlook.STOPPED_TEXT in outlook.view(db, cid, end)["text"]
+    assert outlook.STOPPED_TEXT not in outlook.view(db, cid, end - timedelta(days=40))["text"]  # тогда еще шел
+    package(db, cid)  # новый тариф: работа снова идет
+    assert outlook.STOPPED_TEXT not in outlook.view(db, cid, end)["text"]
+
+
+def test_leads_are_named_only_for_the_current_goals(web, db, genv, ggw):  # noqa: F811
+    cid = gworld(web, db, ggw)
+    pid = published(db, cid, "a", TODAY - timedelta(days=45))
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.metrika_counter_id = site.lead_goals_counter = "1"
+    site.lead_goal_ids = [7]
+    db.commit()
+    metrika_day(db, cid, pid, TODAY - timedelta(days=4), visits=3, leads=1, leads_set=lead_goals.fingerprint([7]))
+    assert "Через статьи уже есть заявки." in outlook.view(db, cid, TODAY)["text"]
+    site.lead_goal_ids = [8]  # выбрали другие цели: прежние числа заявок к ним не относятся
+    db.commit()
+    text = outlook.view(db, cid, TODAY)["text"]
+    assert "есть заявки" not in text and "визитов за все время не меньше 3" in text
+
+
+def test_yandex_index_counts_only_with_working_access(web, db, genv, ggw):  # noqa: F811
+    cid = gworld(web, db, ggw)
+    pid = published(db, cid, "a", TODAY - timedelta(days=45))
+    index_row(db, cid, pid, "in_search")
+    assert "в поиске Яндекса" in outlook.view(db, cid, TODAY)["text"]
+    conns.get(db, cid).status = "needs_action"
+    db.commit()
+    assert "в поиске Яндекса" not in outlook.view(db, cid, TODAY)["text"]

@@ -1460,6 +1460,10 @@ Slug клиента это имя его папки статей `content/<slug>
 | `POST .../asks/telegram` `{chat_id, codes, version}` | `{"result": "sent"}` или `"unknown"`; 403 `owner_only`; 409 `asks_changed`, `already_sent`, `facts_asked`, `group_busy`, `too_long`, `not_group`, `service_hold` и отказы группы (`chat_*`, `topic_*`); 503 `telegram_unavailable` |
 
 Список и карточка отдают `asks: [{code, title}]`, `null` при сбое чтения.
+
+**Проверьте результат (`outlook_behind` только в карточке, Issue #2203, [HOME-RESULTS.md](HOME-RESULTS.md)).**
+С первой статьи на сайте прошло больше 90 дней, а визитов из поиска по статьям и статей в поиске Яндекса в данных нет: значение это число дней, иначе `null`.
+Это пометка команде в «Что мешает», клиенту ничего не пишется и не отправляется.
 В журнале клиента `notify.ask_send` (до отправки) и `notify.ask_result`: коды просьб и итог, без текста;
 у вопросов о фактах еще число фактов на момент отправки.
 

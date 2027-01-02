@@ -16,7 +16,10 @@ from echo_api.models import ArticleDay, ArticleDayPage, ArticleResult, Client, S
 from echo_api.site_health import MSK
 
 BEHIND_AFTER = 90  # дней с первой статьи, после которых без людей из поиска разбирается команда
-STOPPED = ("paused", "completed")  # состояния work_access.project_state, при которых работа стоит
+# состояния work_access.project_state, при которых работа стоит: те же, при которых кабинет вместо «Обзора» говорит о
+# паузе, завершении или ожидании. Без вышедших статей «не подключено» и «ждем» не остановка: работа еще не начиналась
+STOPPED = ("paused", "completed")
+NOT_RUNNING = ("setup", "awaiting_payment", "scheduled")
 
 STOPPED_TEXT = "Сейчас работа по сайту остановлена, поэтому сроки не называем."
 
@@ -70,13 +73,14 @@ def text(days: int | None, articles: int, *, visits: int = 0, leads: bool = Fals
     return " ".join(p for p in (head, *tail) if p)
 
 
-def _stopped(db: Session, client: Client, day: date) -> bool:
+def _stopped(db: Session, client: Client, day: date, started: bool) -> bool:
     """Стояла ли работа на день day. Отчет за месяц собирается позже конца месяца: то, что остановили уже после него,
     в строку на конец месяца не попадает."""
     if any(at is not None and _day(at) <= day for at in (client.publishing_paused_at, client.site_off_at)):
         return True
     if day >= now().astimezone(MSK).date():
-        return work_access.project_state(db, client.id) in STOPPED
+        state = work_access.project_state(db, client.id)
+        return state in STOPPED or (started and state in NOT_RUNNING)
     # прошедший день: тариф закончился к нему и нового нет
     packages = list(db.execute(select(ServicePackage.closed_at, ServicePackage.closed_reason)
                                .where(ServicePackage.client_id == client.id)))
@@ -92,7 +96,7 @@ def view(db: Session, client_id, today: date) -> dict:
     """{text, days, behind} на день today по Москве (в отчете за месяц это последний день месяца)."""
     client = db.get(Client, client_id)
     pages = [p for p in article_results.site_pages(db, client_id, limit=None) if p[2] <= today]
-    stopped = client is not None and _stopped(db, client, today)
+    stopped = client is not None and _stopped(db, client, today, bool(pages))
     if not pages:
         return {"text": text(None, 0, stopped=stopped), "days": None, "behind": False}
     first = min(p[2] for p in pages)

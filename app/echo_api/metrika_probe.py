@@ -255,7 +255,7 @@ def _goal_results(label: str, status: int, data: dict) -> list[Result]:
         raw = g.get("conditions")
         found = [c for c in raw if isinstance(c, dict)] if isinstance(raw, list) else []
         conditions += found
-        shown = sorted({_condition(c) for c in found})[:4]
+        shown = sorted({_condition(c) for c in found})[:3]
         kinds.add((("type", _word(g.get("type"))), ("source", _word(g.get("goal_source"))),
                    ("state", _word(g.get("status"))), ("cond", "+".join(shown) or "none")))
     head = Result(label, True, (("http", status), ("goals", len(goals)), ("cond_keys", _keys(conditions)[:60]),

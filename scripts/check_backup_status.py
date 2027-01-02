@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Оценка разделов «== копии» и «== сторож» из вывода `echo-ctl status` (stdin). Только стандартная библиотека.
+"""Оценка разделов «== копии», «== сторож» и «== запас» из вывода `echo-ctl status` (stdin). Только стандартная библиотека.
 
 Используется сценарием backup-watch.yml и руками: `echo-ctl status | python3 -I scripts/check_backup_status.py`.
 Код выхода: 0 все проверки прошли; 1 есть сбой; 2 нет данных (раздела «копии» нет, вывод пуст или не тот).
@@ -13,6 +13,8 @@ import time
 MAX_AGE_H = 8  # копия каждые 3 часа; тот же предел в echo-backup, echo-watch и server-verify
 DRILL_MAX_DAYS = 9  # проверка восстановления боевой копии идет раз в неделю (backup-drill.yml): неделя и два дня запаса
 WATCH_MAX_MIN = 45  # сторож ходит раз в 10 минут, один проход не дольше 15 (echo-watch.service)
+# Пороги роста (Issue #2050, что делать у каждого: docs/BACKUP.md, «Запас сервера»). Это заранее, а не сбой: код выхода не меняют
+ROOM = (("db-mb", 1000, "база, МБ"), ("pictures-mb", 500, "картинки в базе, МБ"), ("connections", 70, "соединения базы"))
 CHANNEL_MAX_H = 3  # Telegram спрашивается каждый проход: один сбой связи не тревога
 
 
@@ -129,7 +131,23 @@ def evaluate(text, now=None):
         if m.startswith("СБОЙ: "):
             bad += 1
         msgs.append(m)
+    msgs += room(parse(text, "запас"))
     return (1 if bad else (2 if nodata else 0)), msgs
+
+
+def room(d):
+    """Сколько места до порогов роста. «ПОРОГ:» backup-watch.yml превращает в отдельную задачу."""
+    if not d:
+        return ["заметка: на сервере echo-ctl без раздела «запас»"]
+    out = []
+    for key, limit, title in ROOM:
+        if not re.match(r"^\d{1,9}$", d.get(key) or ""):
+            out.append(f"заметка: запас сервера: {title}: нет данных")
+        elif int(d[key]) >= limit:
+            out.append(f"ПОРОГ: {title}: {d[key]}, порог {limit}")
+        else:
+            out.append(f"ok: {title}: {d[key]}, порог {limit}")
+    return out
 
 
 def watch(d, now):

@@ -146,6 +146,7 @@ jobs:
           grep -q 'deploy-switch' <<< "$lst" || bad "нет разрешения на deploy-switch"
           ! grep -qE '\(ALL( : ALL)?\) (NOPASSWD: )?ALL' <<< "$lst" || bad "у echo-deploy полный sudo"
           echo "== версия релиза"; sudo -n /opt/echo/bin/deploy-switch status 2>&1 || bad "deploy-switch status"
+          echo "== на какие релизы можно откатиться («Выкат» с rollback и sha в ref), от нового к старому"; sudo -n /opt/echo/bin/deploy-switch targets 2>&1 || bad "deploy-switch targets"
           echo "== SSH (директивы)"
           ssh_cfg=$(grep -hiE '^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PubkeyAuthentication)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null); echo "$ssh_cfg"
           echo "== подкачка и диск"; swapon --show | grep -q swapfile || bad "подкачка не включена"; swapon --show; df -h / | tail -1; free -h | head -2

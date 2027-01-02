@@ -1,6 +1,6 @@
 #!/bin/bash
 # Переключение релиза Echo AI. Запускается через sudo пользователем echo-deploy.
-# Команды: switch <40 hex sha> | rollback | status. Код релиза не выполняется.
+# Команды: switch <40 hex sha> | rollback [<40 hex sha>] | targets | status. Код релиза не выполняется.
 set -Eeuo pipefail
 umask 022
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -108,6 +108,25 @@ set_rolled_back() {  # $1 пусто: отметка убирается
     rm -f -- "$ROOT/rolled-back"
   fi
 }
+# Релизы, которые работали на этом сервере, от старого к текущему (Issue #2049). Запись появляется, только когда API релиза
+# ответил, и пропадает, когда с релиза ушли откатом. Поэтому откат идет только назад, на проверенное работой; вперед ведет выкат.
+worked() {
+  if [[ -f "$ROOT/worked" ]]; then grep -xE '[0-9a-f]{40}' "$ROOT/worked" || true; return 0; fi
+  # первый вызов после обновления этого скрипта: о прошлом известны текущий релиз и прежний, если с него не ушли откатом
+  local p c; p=$(cat "$ROOT/previous" 2>/dev/null || true); c=$(current_id)
+  [[ "$p" != "$c" && "$p" != "$(rolled_back)" ]] || p=""
+  printf '%s\n' "$p" "$c" | grep -xE '[0-9a-f]{40}' || true
+}
+set_worked() {  # stdin: новый список
+  tail -n 50 > "$ROOT/worked.tmp"; mv -T -- "$ROOT/worked.tmp" "$ROOT/worked"
+}
+targets() {  # на что можно откатиться по SHA: отработавшие раньше текущего и еще лежащие на диске, от нового к старому
+  local id cur; cur=$(current_id)
+  while read -r id; do
+    [[ "$id" != "$cur" ]] || break
+    [[ ! -d "$ROOT/releases/$id" ]] || printf '%s\n' "$id"
+  done < <(worked) | tac
+}
 # API на новом релизе не поднялся: вернуть симлинк на $1 (релиз, который работал до переключения) и перезапустить его API.
 # $2 и $3: значения previous и отметки отката, которые надо восстановить. Выход 10 или 11, не возвращается.
 revert_failed_switch() {
@@ -134,6 +153,9 @@ revert_failed_switch() {
 }
 
 case "${1:-}" in
+  targets)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    targets ;;
   status)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     printf 'current=%s\nprevious=%s\n' "$(current_id)" "$(cat "$ROOT/previous" 2>/dev/null || true)"
@@ -145,6 +167,7 @@ case "${1:-}" in
     cur=$(current_id)
     old_prev=$(cat "$ROOT/previous" 2>/dev/null || true)
     old_mark=$(rolled_back)
+    history=$(worked)   # до смены previous и current: первый вызов выводит список из них
     if [[ "$cur" == "$id" ]]; then
       # Повтор того же релиза (после обрыва связи или сбоя) тоже перезапускает API: прошлый вызов мог остановиться
       # между переключением симлинка и перезапуском, и тогда служба держит старый код.
@@ -170,26 +193,49 @@ case "${1:-}" in
       fi
       log "ОШИБКА: echo-api на релизе $id не поднялся, возвращаю предыдущий релиз"
       revert_failed_switch "$back" "$prev_file" "$mark"
-    fi ;;
+    fi
+    # все, что в списке после прежнего текущего, это релизы, с которых ушел сам сервер: они не отработали
+    { sed "/^$cur\$/q" <<< "$history" | grep -vx "$id" || true; printf '%s\n' "$id"; } | set_worked ;;
   rollback)
-    [[ $# -eq 1 ]] || die "лишние аргументы"
+    [[ $# -le 2 ]] || die "лишние аргументы"
     cur=$(current_id)
+    if [[ $# -eq 2 ]]; then
+      # Откат на любой отработавший релиз, который еще лежит на диске (Issue #2049). Подходит ли ему нынешняя база, заранее
+      # проверяет ops/deploy-recover.sh (echo-ctl rollback-check): здесь код релиза не выполняется.
+      id=$2
+      check_release "$id"
+      [[ "$id" != "$cur" ]] || die "rollback: $id уже текущий релиз; ничего не изменено"
+      history=$(worked)
+      targets | grep -x "$id" >/dev/null || die "rollback: релиз $id не работал на этом сервере до текущего или с него ушли откатом; ничего не изменено (список: deploy-switch targets)"
+      old_prev=$(cat "$ROOT/previous" 2>/dev/null || true)
+      old_mark=$(rolled_back)
+      sed "/^$id\$/q" <<< "$history" | set_worked   # до переключения: обрыв не оставит в списке релиз, с которого уходим
+      set_rolled_back "$cur"
+      point "$id"
+      set_previous "$cur"
+      log "rollback: $cur -> $id (выбран по SHA)"
+      restart_api "$id" db && exit 0
+      # Выбранный релиз не поднялся: нынешний хотя бы отвечает. Возврат выходит с кодом 10 или 11
+      log "ОШИБКА: echo-api на релизе $id не поднялся, возвращаю $cur"
+      set_worked <<< "$history"
+      revert_failed_switch "$cur" "$old_prev" "$old_mark"
+    fi
     prev=$(cat "$ROOT/previous" 2>/dev/null || true)
     # Обрыв switch или rollback между записью previous и сменой current оставляет их равными: текущий релиз рабочий, снимать его нельзя (Issue 630)
     [[ "$prev" != "$cur" ]] || die "rollback: previous совпадает с текущим релизом (${cur:-нет обоих}), откатываться некуда; ничего не изменено"
-    [[ -z "$(rolled_back)" ]] || die "rollback: с релиза $prev уже ушли откатом, повтор вернул бы его; ничего не изменено (другая версия: выкат по полному SHA)"
+    [[ -z "$(rolled_back)" ]] || die "rollback: с релиза $prev уже ушли откатом, повтор вернул бы его; ничего не изменено (другой релиз: rollback <sha> из списка deploy-switch targets)"
     if [[ -z "$prev" ]]; then
       # Откатываться некуда (первый выкат): убираем битый релиз из выдачи.
-      rm -f -- "$ROOT/current"
-      rm -f -- "$ROOT/previous"
+      rm -f -- "$ROOT/current" "$ROOT/previous" "$ROOT/worked"
       log "rollback: предыдущего релиза нет, current снят (было $cur); сайт отвечает 503"
     else
       check_release "$prev"
+      { worked | grep -vx "$cur" || true; } | set_worked
       set_rolled_back "$cur"   # до previous: пока они не равны, отметка не действует
       point "$prev"
       set_previous "$cur"
       log "rollback: $cur -> $prev"
       restart_api "$prev" || { log "ОШИБКА: откат не удался: current на $prev, но echo-api не поднялся (нужен человек)"; exit "$RC_ROLLBACK_FAILED"; }
     fi ;;
-  *) die "команды: switch <sha> | rollback | status" ;;
+  *) die "команды: switch <sha> | rollback [<sha>] | targets | status" ;;
 esac

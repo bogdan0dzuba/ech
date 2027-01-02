@@ -877,7 +877,7 @@ describe("Настройка сайта: журнал и отмена", () => {
 });
 
 describe("Настройка сайта: тексты и ответ сервера", () => {
-  const CODES = ["close_repo_pr", "check_account", "connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "counter_shared", "site_closed", "site_no_https", "write_consent", "grant_counter_write", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible", "blog_old_counter", "counter_other_address"];
+  const CODES = ["close_repo_pr", "check_account", "connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "counter_shared", "site_closed", "site_no_https", "write_consent", "grant_counter_write", "grant_counter_reading", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible", "blog_old_counter", "counter_other_address"];
 
   it("у каждой причины сервера свой текст, служебных кодов на экране нет", () => {
     const unknown = needText(need("незнакомый"), active()).title;
@@ -913,7 +913,7 @@ describe("Настройка сайта: тексты и ответ сервер
   });
 
   it("доступ по ссылке: просим клиента, а не сотрудника подключить свой Яндекс", () => {
-    for (const code of ["reconnect_yandex", "grant_webmaster", "write_consent", "grant_counter_write"]) {
+    for (const code of ["reconnect_yandex", "grant_webmaster", "write_consent", "grant_counter_write", "grant_counter_reading"]) {
       expect(needText(need(code, { link: true }), active()).act, code).toEqual({ kind: "to", label: "Запросить доступ", to: "/connect#access-invite" });
       if (code !== "write_consent") expect(needText(need(code), active()).act?.kind, code).toBe("yandex");
     }

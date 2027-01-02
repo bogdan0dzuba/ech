@@ -88,7 +88,7 @@ def test_start_check_stop_and_undo_through_the_cabinet(web, db, world):
     v = web.get("/api/site/setup").json()
     assert (v["status"], v["consent"], v["yandex"], v["channel"]) == ("off", None, True, "wordpress")
     assert [a["code"] for a in v["offer"]["actions"]] == [
-        "counter_create", "webmaster_add", "install_wordpress", "counter_new"]
+        "counter_create", "counter_reading", "webmaster_add", "install_wordpress", "counter_new"]
     assert [a["code"] for a in v["offer"]["actions"] if a["separate"]] == ["counter_new"]
     r = web.post("/api/site/setup", json=START, headers=H)
     assert r.status_code == 202, r.text

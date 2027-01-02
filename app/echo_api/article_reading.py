@@ -54,7 +54,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from echo_api import article_contribution as ac
-from echo_api import article_results, crypto, lead_goals, service_hold, site_probe
+from echo_api import article_results, counter_reading, crypto, lead_goals, service_hold, site_probe
 from echo_api import connections as conns
 from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
@@ -95,6 +95,7 @@ CORE = ("ym:s:publisherviews", "ym:s:publisherViewsFullScroll", "ym:s:publisherV
 TIME = ("ym:s:publisherviews", "ym:s:sumPublisherArticleInvolvedTimeSeconds")
 RECIRC = ("ym:s:publisherviews", "ym:s:publisherusers", "ym:s:publisherArticleUsersRecircled")
 CONTENT_OFF = "content_off"  # счетчик не отдает контентную аналитику: настройка счетчика, не сбой (Issue #2193)
+CONTENT_WAIT = "content_wait"  # настройка верная, но Метрика чтение еще не отдает: первых просмотров не было
 PROBLEM = frozenset({"not_collected", "error", "no_rows", "inconsistent", "markup_changed", "shared_address"})
 
 
@@ -387,7 +388,8 @@ def record_failure(db: Session, client_id, week: date, subject: str, code: str, 
 
 # ---------- сбор ----------
 
-_DUE_FIELDS = ("error", "status", "subject", "attempted_at", "fetched_at", "pages_fp", "time_state", "recirc_state")
+_DUE_FIELDS = ("error", "status", "subject", "attempted_at", "fetched_at", "pages_fp", "time_state", "recirc_state",
+               "rows_total")
 
 
 def due(row, subject: str, pages: list, at: datetime) -> bool:
@@ -481,7 +483,16 @@ def _streak(previous, started: datetime, field: str, code: str) -> str:
     return code if days == 1 else f"{code}:{min(days, 3)}"
 
 
-def collect_client(factory, client_id, yandex, budget: Budget, today: date | None = None) -> Counter:
+def _tune(factory, client_id, api, token: str, subject: str, url: str, hosted, budget: Budget, fetch) -> str:
+    """Проверить и, если можно, исправить настройку счетчика (`counter_reading`). Сбой этого шага чтению не мешает:
+    отказ доступа и предел Метрики тут же встретит само чтение."""
+    try:
+        return counter_reading.ensure(factory, client_id, api, token, subject, url, hosted, budget, fetch)
+    except ya.ApiError as e:
+        return "failed_" + ac._code(e)
+
+
+def collect_client(factory, client_id, yandex, budget: Budget, today: date | None = None, fetch=None) -> Counter:
     """Один клиент: каждая неделя своим try. Счетчики исходов без данных клиента."""
     counts = Counter()
     today = today or now().date()
@@ -505,6 +516,7 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
     gateway, api = yandex
     box, settings, done, fails = {}, None, 0, 0
     first_reads, retries = [], []
+    setting = "read" if any(r.subject == subject and r.rows_total for r in rows.values()) else None
     for week in reversed(closed_weeks(today)):  # новые первыми
         last = week + timedelta(days=6)
         win = ac.pages_in(pages, last)
@@ -527,6 +539,9 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
         started = now()
         try:
             token = _token(factory, client_id, gateway, box, budget)
+            if setting is None:  # счетчик еще не показал ни одной строки чтения
+                setting = _tune(factory, client_id, api, token, subject, pages[0][1], hosted, budget, fetch)
+                counts["setting_" + setting] += 1
             if settings is None:
                 budget.check()
                 settings = _settings(api, token, subject)
@@ -542,7 +557,8 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
                 return counts
             if off:  # настройка счетчика, не сбой: остальные недели ответят так же, завтра спросим снова
                 counts["content_off"] += 1
-                _failure(factory, client_id, week, subject, CONTENT_OFF, started)
+                ready = setting in counter_reading.READY
+                _failure(factory, client_id, week, subject, CONTENT_WAIT if ready else CONTENT_OFF, started)
                 break
             code = ac._code(e)
             counts["error" if code == "error" else "failed_" + code] += 1
@@ -622,8 +638,9 @@ def run(factory, yandex=None, deadline: float | None = None, hard_stop: float | 
 
 
 def failed(counts: Counter) -> bool:
-    """Сбой ключа, наша ошибка или три дня отказов Метрики подряд."""
-    return bool(counts["reading_rejected"] or counts["key_unavailable"] or counts["client_failed"] or counts["error"])
+    """Сбой ключа, наша ошибка, три дня отказов Метрики подряд или запись, задевшая чужие настройки счетчика."""
+    names = ("setting_" + counter_reading.SIDE, "reading_rejected", "key_unavailable", "client_failed", "error")
+    return any(counts[name] for name in names)
 
 
 # ---------- ответ кабинета ----------
@@ -724,15 +741,17 @@ def _load(db: Session, client_id, weeks: list, pids=None) -> tuple[dict, dict]:
 def _body(items: list, rows: dict, weeks: list, gate: str | None) -> dict:
     """status, reason и окно по неделям статьи."""
     body = {"status": "no_data", "reason": None, "window": window(items)}
+    marks = [i["error"] for i in items if i["error"] in (CONTENT_OFF, CONTENT_WAIT)]
     if gate is not None:
         body["reason"] = gate
     elif not weeks:
         body["reason"] = "too_early"
     elif any(i["state"] in ("ok", "not_in_report") for i in items):
         body["status"] = "ok"
-    elif (any(r.publisher is False for r in rows.values() if r.fetched_at is not None)
-          or any(i["error"] == CONTENT_OFF for i in items)):
-        body["reason"] = "content_off"
+    elif marks:  # последняя проверка настройки вернее прежних недель
+        body["reason"] = marks[-1]
+    elif any(r.publisher is False for r in rows.values() if r.fetched_at is not None):
+        body["reason"] = CONTENT_OFF
     elif any(i["state"] == "error" for i in items):
         body["reason"] = "error"
     elif any(i["state"] == "no_rows" for i in items):

@@ -28,7 +28,7 @@ from test_weekly_report_api import GSC, add_published, connect_google
 
 from echo_api import article_results as ar
 from echo_api import connections as conns
-from echo_api import crypto
+from echo_api import crypto, numbers_summary
 from echo_api import site_health as sh
 from echo_api import strategy as st
 from echo_api import weekly_report as wr
@@ -451,8 +451,9 @@ def test_week_sum_of_article_shows_says_how_many_articles_were_outside_the_read(
                     "preliminary": False, "from": "2026-12-21", "to": "2026-12-27", "days": 7, "days_total": 7}
 
 
-def week_read(db, cid, monkeypatch, final, age=3, shown=7, skip=()):
-    """Неделя отчета прочитана один раз, в возрасте age у воскресенья; показы сайта есть в первых shown днях."""
+def week_read(db, cid, monkeypatch, final, age=3, shown=7, skip=(), monday=False):
+    """Неделя отчета прочитана один раз, в возрасте age у воскресенья; показы сайта есть в первых shown днях. monday:
+    показы есть и в понедельник после недели."""
     monkeypatch.setattr(ar, "FINAL_DAYS", final)
     pid = add_published(db, cid, "a", date(2026, 10, 1))
     for i in range(7):
@@ -463,6 +464,9 @@ def week_read(db, cid, monkeypatch, final, age=3, shown=7, skip=()):
                            impressions=50 if seen else 0, clicks=0))
         db.add(ArticleSearchDay(publication_id=pid, day=day, client_id=cid, subject=HOST, impressions=3 if seen else 0,
                                 clicks=1 if seen else 0, position=None, read_at=NOW))
+    if monday:
+        db.add(YandexQaDay(client_id=cid, day=W0 + timedelta(days=7), subject=HOST, read_at=NOW, read_age=age - 1,
+                           impressions=50, clicks=0))
     db.commit()
     build(cid)
     return parts_of(db, cid)["articles"].body["yandex"]
@@ -481,6 +485,38 @@ def test_days_yandex_has_not_sent_yet_are_not_zeros_of_the_week(db, full, monkey
     got = week_read(db, full, monkeypatch, 8, shown=5)
     assert (got["impressions"], got["preliminary"]) == (15, True)
     assert (got["to"], got["days"], got["days_total"]) == ("2026-12-25", 5, 7)
+
+
+def test_sunday_without_shows_is_a_zero_once_monday_arrived(db, full, monkeypatch):
+    """Понедельник уже пришел с показами, значит воскресный ноль сайта настоящий и входит в сумму."""
+    got = week_read(db, full, monkeypatch, 8, shown=6, monday=True)
+    assert (got["impressions"], got["to"], got["days"], got["preliminary"]) == (18, "2026-12-27", 7, True)
+
+
+def test_week_with_final_days_only_is_preliminary_until_the_weekend_arrives(db, full, monkeypatch):
+    """Пришедшие дни (с понедельника по пятницу) окончательные, выходных еще нет: это не итог недели."""
+    got = week_read(db, full, monkeypatch, 5, shown=5)
+    assert (got["impressions"], got["to"], got["days"], got["preliminary"]) == (15, "2026-12-25", 5, True)
+
+
+@pytest.mark.parametrize("options, want", [
+    ({"final": 3}, "ok"), ({}, "ok:preliminary"), ({"shown": 0, "final": 14}, "no_data:days_not_final"),
+    ({"skip": (2,)}, "no_data:days_missing"), ({"skip": range(7)}, "no_data:monitoring_not_enabled")])
+def test_server_check_names_the_state_of_the_week_sum_without_numbers(db, full, monkeypatch, options, want):
+    assert numbers_summary._report(db, full)["yandex"] == "-"  # недели еще нет
+    week_read(db, full, monkeypatch, **{"final": 8, **options})
+    line = next(s for s in numbers_summary.render(numbers_summary.collect(db), NOW) if "  report: " in s)
+    assert " yandex=%s why=" % want in line
+
+
+def test_server_check_takes_the_week_sum_of_this_client_and_week_only(db, full, monkeypatch):
+    week_read(db, full, monkeypatch, 3)
+    other = Client(name="Сосед", slug="neighbour")
+    db.add(other)
+    db.commit()
+    assert numbers_summary._report_yandex(db, full, W0.isoformat()) == "ok"
+    assert numbers_summary._report_yandex(db, other.id, W0.isoformat()) == "-"
+    assert numbers_summary._report_yandex(db, full, (W0 - timedelta(days=7)).isoformat()) == "-"
 
 
 def test_too_fresh_reads_wait_like_the_site_numbers(db, full, monkeypatch):

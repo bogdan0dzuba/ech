@@ -967,6 +967,21 @@ def _report_why(db: Session, client_id, got: dict) -> str:
     return ",".join(why[:REPORT_WHY_MAX] + more) or "-"
 
 
+REPORT_YANDEX = frozenset({"monitoring_not_enabled", "days_not_final", "days_missing"})
+
+
+def _report_yandex(db: Session, client_id, week: str) -> str:
+    """Сумма Яндекса по статьям в отчете недели (Issue #2247), без чисел: ok, ok:preliminary, no_data:<причина>,
+    `-` отчета или этой части нет."""
+    body = db.scalar(select(WeeklyReportPart.body).where(
+        WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == date.fromisoformat(week),
+        WeeklyReportPart.part == "articles"))
+    got = (body or {}).get("yandex") or {}
+    if got.get("status") == "ok":
+        return "ok:preliminary" if got.get("preliminary") else "ok"
+    return "no_data:%s" % _code(got.get("reason"), REPORT_YANDEX) if got else "-"
+
+
 def _report(db: Session, client_id) -> dict:
     """Недельный отчет (Issue #719): итог последней полной недели без чисел: сборка отдельно от отправки в Telegram
     (sent=, Issue #722). Только коды из закрытых списков."""
@@ -976,7 +991,8 @@ def _report(db: Session, client_id) -> dict:
     return {"week": _date(got["week"]), "state": _code(got["report"], REPORT_STATES),
             "code": "-" if got["code"] is None else str(int(got["code"])) if str(got["code"]).isdigit() else "other",
             "reason": _code(got["reason"], REPORT_REASONS), "built": _date(got["built"]),
-            "why": _report_why(db, client_id, got), "sent": _code(_report_sent(db, client_id), REPORT_SENT)}
+            "yandex": _report_yandex(db, client_id, got["week"]), "why": _report_why(db, client_id, got),
+            "sent": _code(_report_sent(db, client_id), REPORT_SENT)}
 
 
 MONTH_STATES = frozenset({"collecting", "delayed", "held", "later", "no_data"})
@@ -1106,8 +1122,9 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         lines.append("  members: total=%d owners=%d email=%d yandex=%d staff=%d" % (
             m["total"], m["owners"], m["email"], m["yandex"], m["staff"]))
         r = v["report"]
-        lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s why=%s" % (
-            r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"], r["why"]))
+        lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s yandex=%s why=%s" % (
+            r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"], r["yandex"],
+            r["why"]))
         lines.append("  search split: " + v["search_split"])
         mr = v["month_report"]
         lines.append("  month report: last=%s status=%s built=%s next=%s next_status=%s" % (

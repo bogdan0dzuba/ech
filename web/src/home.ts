@@ -297,13 +297,13 @@ export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
     why: mOk && m!.values.visits !== null ? undefined : hidden("visits") ? { text: UNNAMED_WHY } : mWhy,
     hint: `Визиты людей из Яндекса, Google и других поисковиков, которые пришли на сайт через страницу нашей статьи. Роботы не считаются.${hidden("visits") ? ` ${UNNAMED_WHY}, поэтому визитов через статьи может быть больше.` : ""}`,
   });
-  const leadsWhy = m?.leads_reason === "not_chosen" ? { text: "Цели-заявки не выбраны", link: "/settings#lead-goals", linkText: "Выбрать" } : hidden("leads") ? { text: UNNAMED_WHY } : mWhy;
+  const articleLeadsWhy = m?.leads_reason === "not_chosen" ? { text: "Цели-заявки не выбраны", link: "/settings#lead-goals", linkText: "Выбрать" } : hidden("leads") ? { text: UNNAMED_WHY } : mWhy;
   out.push({
     id: "leads",
     label: "Заявки через статьи",
     value: mOk && m!.values.leads !== null ? atLeast(n0(m!.values.leads), m!.unnamed, "leads") : null,
     foot: mOk ? `Метрика, цели-заявки, ${range}` : "Метрика, цели-заявки",
-    why: mOk && m!.values.leads !== null ? undefined : leadsWhy,
+    why: mOk && m!.values.leads !== null ? undefined : articleLeadsWhy,
     hint: "Достижения целей, которые считаются заявками, в визитах, начавшихся со страницы нашей статьи. Это достижения целей, а не оплаченные заказы.",
   });
   const gs = a.google_search;

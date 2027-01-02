@@ -365,6 +365,15 @@ describe("Главная: что сделал Echo AI и результат ст
     expect(within(tile("site_leads")!).queryByRole("link")).toBeNull();
   });
 
+  it("ноль заявок это число, а не причина", async () => {
+    await show(base, {
+      getHomeResults: vi.fn().mockResolvedValue(res28()),
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(s === "goals" ? ok(s, p, { visits_no_robots: 1561, leads: 0 }) : ok(s, p, { clicks: 576 }))),
+    });
+    await waitFor(() => expect(tile("site_leads")?.textContent).toMatch(/\b0\b/));
+    expect(tile("site_leads")!.textContent).not.toContain("Нет данных");
+  });
+
   it("заявки всего сайта без числа: причина со ссылкой, не «0» (приемка F8)", async () => {
     await show(base, {
       getHomeResults: vi.fn().mockResolvedValue(res28()),

@@ -465,6 +465,47 @@ def test_days_are_not_written_after_disconnect(web, db, gw, on):  # noqa: F811
     assert rows_of(db, cid, "yandex") == {} and counts["split_days"] == 0
 
 
+@pytest.mark.parametrize("change, counter", [
+    ("UPDATE connection SET refreshed_at = now() + interval '1 day'", "split_reissued"),
+    ("UPDATE connection SET status = 'revoked'", "split_revoked"),
+])
+def test_days_are_refused_when_access_changes_after_the_snapshot(web, db, gw, on, monkeypatch, change, counter):  # noqa: F811
+    cid, _ = setup_client(web, db, gw)
+    named(db, cid)
+    daily = split.daily
+
+    def late(*args):
+        db.execute(text(change))
+        db.commit()
+        return daily(*args)
+    monkeypatch.setattr(split, "daily", late)
+    counts = read(gw, date(2026, 11, 30), date(2026, 11, 15), date(2026, 11, 28))
+    assert counts[counter] >= 1 and counts["split_days"] == 0
+    assert set(rows_of(db, cid, "yandex")) == {split.LAST}  # окно записано раньше, дней нет
+
+
+def test_window_collection_drops_days_out_of_term(web, db, gw):
+    sign_in(web)
+    cid = db.scalar(select(Client.id))
+    today, one = now().date(), dict.fromkeys(split.FIELDS, 1)
+    edge = today - timedelta(days=split.DAYS_KEPT)
+    split.put_days(db, cid, HOST, {edge: one, edge - timedelta(days=1): one}, "m", edge)
+    split.put_yandex(db, cid, "2026-12", HOST, DEC, None, "empty")
+    assert len(rows_of(db, cid, "yandex")) == 3  # месяц дней не трогает
+    split.put_yandex(db, cid, split.LAST, HOST, (edge, today), None, "empty")
+    assert set(rows_of(db, cid, "yandex")) == {split.LAST, "2026-12", split.day_span(edge)}
+
+
+@pytest.mark.parametrize("first, only", [(1, True), (10, False)])
+def test_growth_is_not_judged_after_a_part_of_the_month(web, db, gw, first, only):
+    sign_in(web)
+    cid = db.scalar(select(Client.id))
+    put(db, cid, "yandex", "2026-12", HOST, date(2026, 12, first), DEC[1], 50, 1)
+    put(db, cid, "yandex", "2027-01", HOST, JAN, date(2027, 1, 31), 350, 1)
+    got = split.month_view(db, cid, JAN, "https://example.ru", {"yandex": (450, 150)})["yandex"]
+    assert got["brand_growth_only"] is only and not got["partial"]
+
+
 def test_old_months_are_dropped_and_other_rows_stay(web, db, gw):
     sign_in(web)
     cid = db.scalar(select(Client.id))

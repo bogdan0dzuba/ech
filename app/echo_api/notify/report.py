@@ -19,6 +19,8 @@
    #483): текст читает только части без флага `google`, о Google в нем строка «Google: в кабинете».
 Уходит таблицей (`table_of`, sendRichMessage), а если Telegram ее не принял, текстом (`render`): смысл один.
 Месячный (docs/MONTHLY-REPORT.md) подчинен тем же правилам; пример это те же функции на вымышленных числах.
+Последней перед отпиской идет ссылка на страницу этой недели в кабинете (`week_url`): в ней номер проекта, поэтому у
+двух сайтов в одном чате ссылки разные. Права проверяет кабинет, в группе ее видят и люди без доступа.
 Чтение частей Google ограничено статусом `summary_google` (есть ли в кабинете что смотреть), ни одного числа оттуда.
 """
 import hashlib
@@ -36,6 +38,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from echo_api import tg_format
+from echo_api.config import get_settings
 from echo_api.models import NotifyChat, NotifyReportMessage
 from echo_api.notify import link
 from echo_api.notify.digest import FOOTER, TEXT_LIMIT, clean
@@ -66,6 +69,20 @@ WHY = {
     "action_required": "источник требует действия в кабинете",
     "error": "сбой чтения, повторим сами",
 }
+
+
+OPEN = "Подробно в кабинете, если у вас есть доступ к этому сайту"  # начало строки со ссылкой
+
+
+def week_path(client_id, week: date) -> str:
+    """Страница недели в кабинете. Проект в адресе: без него открылась бы та же неделя сайта, выбранного сейчас."""
+    return "/analytics/weeks/%s?project=%s" % (week.isoformat(), client_id)
+
+
+def week_url(client_id, week: date) -> Optional[str]:
+    """Полный адрес страницы недели. Без https-адреса кабинета ссылки нет, как у кнопок (`tg_format.keyboard`)."""
+    origin = get_settings().app_origin.rstrip("/")
+    return origin + week_path(client_id, week) if origin.startswith("https://") else None
 
 
 def in_window(moment: datetime) -> bool:
@@ -199,10 +216,10 @@ def _has_numbers(*sources: Optional[dict]) -> bool:
     return False
 
 
-def render(parts: dict, week: date, data_as_of: Optional[date] = None) -> Optional[str]:
+def render(parts: dict, week: date, data_as_of: Optional[date] = None, url: Optional[str] = None) -> Optional[str]:
     """Текст отчета недели или None, если сказать нечего (ни одного числа Яндекса и Метрики). parts: части отчета
     {имя: {status, body}}; читаются header, summary_yandex, articles, article_review и статус summary_google (в
-    Telegram только строка «Google: в кабинете»)."""
+    Telegram только строка «Google: в кабинете»). url: страница недели (`week_url`)."""
     search, goals = _source(parts, "summary_yandex", "search"), _source(parts, "summary_yandex", "goals")
     if not _has_numbers(search, goals):
         return None
@@ -227,6 +244,8 @@ def render(parts: dict, week: date, data_as_of: Optional[date] = None) -> Option
     lines.append("%s%s." % (
         FIRST if head.get("first") else "Числа прошлой недели пересчитаны и могут отличаться от прошлого отчета",
         ", данные на %s" % data_as_of.strftime("%d.%m.%Y") if data_as_of else ""))
+    if url:
+        lines.append("%s: %s" % (OPEN, url))
     lines.append(FOOTER)
     text = "\n".join(lines)
     if tg_len(text) > TEXT_LIMIT:  # при нынешнем составе недостижимо; длинный текст не уходит обрезанным
@@ -286,7 +305,8 @@ def _source_rows(source: Optional[dict], key: str) -> list[Row]:
     return out
 
 
-def _html(title: str, host: str, column: str, rows: list[Row], facts: list, notes: list[str]) -> str:
+def _html(title: str, host: str, column: str, rows: list[Row], facts: list, notes: list[str],
+          url: Optional[str] = None) -> str:
     esc = tg_format.esc
     out = ["<h3>%s</h3>" % esc(title)]
     if host:
@@ -301,6 +321,8 @@ def _html(title: str, host: str, column: str, rows: list[Row], facts: list, note
             said.setdefault(r.note, []).append(r.label)
     out += ["<p>%s: %s.</p>" % (esc(", ".join(labels)), esc(note)) for note, labels in said.items()]
     out += ["<p>%s</p>" % esc(n) for n in notes]
+    if url:
+        out.append('<p><a href="%s">Открыть отчет в кабинете</a>, если у вас есть доступ к этому сайту.</p>' % esc(url))
     return "".join(out) + "<footer>%s</footer>" % esc(FOOTER)
 
 
@@ -308,7 +330,8 @@ def _google(parts: dict) -> bool:
     return (parts.get("summary_google") or {}).get("status") in ("ok", "partial")
 
 
-def table_of(parts: dict, week: date, data_as_of: Optional[date] = None, sample: bool = False) -> Optional[str]:
+def table_of(parts: dict, week: date, data_as_of: Optional[date] = None, sample: bool = False,
+             url: Optional[str] = None) -> Optional[str]:
     """Отчет недели таблицей или None, если сказать нечего (как `render`)."""
     search, goals = _source(parts, "summary_yandex", "search"), _source(parts, "summary_yandex", "goals")
     if not _has_numbers(search, goals):
@@ -338,7 +361,7 @@ def table_of(parts: dict, week: date, data_as_of: Optional[date] = None, sample:
     end = week + timedelta(days=6)
     title = "Отчет за неделю %s - %s" % (week.strftime("%d.%m"), end.strftime("%d.%m.%Y"))
     return _html(SAMPLE % title if sample else title, site_host(_head(parts).get("site")), "За неделю", rows, facts,
-                 [SAMPLE_NOTE, *notes[:1]] if sample else notes)
+                 [SAMPLE_NOTE, *notes[:1]] if sample else notes, url)
 
 
 def _head(parts: dict) -> dict:
@@ -442,6 +465,12 @@ def listening() -> tuple:
     return (*_receives(), NotifyChat.kinds.overlap(list(link.REPORT_KINDS)))
 
 
+def message(client_id, week: date, parts: dict, data_as_of: Optional[date]) -> tuple[Optional[str], Optional[str]]:
+    """(текст, таблица) недели со ссылкой на ее страницу у этого клиента; (None, None): сказать нечего."""
+    url = week_url(client_id, week)
+    return render(parts, week, data_as_of, url), table_of(parts, week, data_as_of, url=url)
+
+
 def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime, now: datetime,
             data_as_of: Optional[date] = None, period: str = "week") -> Counter:
     """Строки очереди для чатов клиента с видом отчета этого периода; week: его первый день. Вызывается при сборке в
@@ -461,7 +490,7 @@ def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime,
     if period == "month":
         text, table = month(parts, week, data_as_of) or (None, None)
     else:
-        text, table = render(parts, week, data_as_of), table_of(parts, week, data_as_of)
+        text, table = message(client_id, week, parts, data_as_of)
     body = text or ""
     for chat in chats:
         made = db.execute(pg_insert(NotifyReportMessage).values(
@@ -479,7 +508,7 @@ def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime,
 def refresh(db: Session, client_id, week: date, parts: dict, data_as_of: Optional[date] = None) -> int:
     """Пересборка недели: текст, который еще ждет отправки, заменяется новым; сказать стало нечего: не отправляется.
     Отправленные и отправляемые строки не трогаются, новых нет. Возвращает число обновленных строк."""
-    text, table = render(parts, week, data_as_of), table_of(parts, week, data_as_of)
+    text, table = message(client_id, week, parts, data_as_of)
     values = ({"status": "skipped", "error": "no_numbers"} if text is None else
               {"text": text, "rich": table, "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
     return len(db.execute(update(NotifyReportMessage).where(

@@ -2,8 +2,8 @@
 // новым входом через Яндекс ID: браузер уходит из кабинета и возвращается на «/». Перед уходом запоминаем страницу админки
 // и то, что человек уже ввел (логин в «Команде»); после входа возвращаем на страницу и подставляем введенное.
 // То же при истекшей сессии (Issue #575): человека выкинуло на вход посреди работы, после входа возвращаем на тот же экран.
-// Хранится в sessionStorage вкладки не дольше 30 минут: адрес только из списка экранов кабинета (без строки запроса и чужих
-// хостов), значения короткие, пароли и секреты сюда не попадают (поля помечает сам экран, регистрируя их через registerDraft).
+// Хранится в sessionStorage вкладки не дольше 30 минут: адрес только из списка экранов кабинета (без чужих хостов; из строки
+// запроса только шаг мастера и сайт недельного отчета), значения короткие, пароли и секреты сюда не попадают (поля помечает сам экран, регистрируя их через registerDraft).
 
 import { wizardPath } from "../connectReturn";
 
@@ -14,6 +14,10 @@ const MAX_VALUE = 320;
 // Сегмент из одних точек (.., .) не допускается.
 const PATH = /^\/(?:account|overview|analytics|ai|admin|articles|published|audit|connect|brief|health|plan|strategy|edit|notifications|guides|help|settings|sites)(\/(?!\.+(?:\/|$))[A-Za-z0-9._~-]+)*\/?$/;
 
+/** Страница недели: ссылка из Telegram и письма несет сайт, без него открылась бы та же неделя другого сайта (#2245). */
+const WEEK = /^\/analytics\/weeks\/\d{4}-\d{2}-\d{2}$/;
+const SITE_ID = /^[A-Za-z0-9-]{1,64}$/;
+
 interface Saved {
   path: string;
   at: number;
@@ -23,9 +27,11 @@ interface Saved {
   guided?: boolean;
   /** Проект, в котором человек работал: в другом проекте чужой шаг не открываем. */
   project?: string | null;
+  /** Сайт из ссылки на недельный отчет. */
+  site?: string;
 }
 
-/** Откуда уходим: строка запроса (берем из нее только шаг мастера) и открытый проект. */
+/** Откуда уходим: строка запроса (берем из нее только шаг мастера и сайт недельного отчета) и открытый проект. */
 export interface ReturnPlace {
   search: string;
   project: string | null;
@@ -67,8 +73,10 @@ export function rememberReturn(path: string, store: Storage = sessionStorage, no
   const params = new URLSearchParams(safe === "/connect" ? place?.search : "");
   const step = params.get("step") ?? "";
   const wizard = wizardPath(step, false) ? { step, guided: params.get("guided") === "1", project: place?.project ?? null } : {};
+  const site = WEEK.test(safe) ? (new URLSearchParams(place?.search).get("project") ?? "") : "";
+  const report = SITE_ID.test(site) ? { site } : {};
   try {
-    store.setItem(KEY, JSON.stringify({ path: safe, at: nowMs, drafts, ...wizard } satisfies Saved));
+    store.setItem(KEY, JSON.stringify({ path: safe, at: nowMs, drafts, ...wizard, ...report } satisfies Saved));
   } catch {
     // нет места или хранилище закрыто
   }
@@ -98,6 +106,7 @@ export function takeReturn(store: Storage = sessionStorage, nowMs: number = Date
     }
     pending = { drafts, at: nowMs };
     if (path === "/connect" && typeof v.step === "string" && (!v.project || v.project === project)) return wizardPath(v.step, v.guided === true) ?? path;
+    if (WEEK.test(path) && typeof v.site === "string" && SITE_ID.test(v.site)) return `${path}?project=${v.site}`;
     return path;
   } catch {
     return null;

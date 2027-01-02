@@ -48,6 +48,24 @@ describe("возврат после повторного входа (решен�
     expect(takeReturn(sessionStorage, NOW, "p1")).toBe("/connect");
   });
 
+  it("неделя отчета: возвращает сайт из ссылки, даже если в кабинете был открыт другой (#2245)", () => {
+    const week = "/analytics/weeks/2026-12-21";
+    const go = (path: string, search: string) => {
+      rememberReturn(path, sessionStorage, NOW, { search, project: "p1" });
+      expect(sessionStorage.getItem("echo.returnTo")).not.toMatch(/secret|evil/);
+      return takeReturn(sessionStorage, NOW + 1000, "p1");
+    };
+    expect(go(week, "?project=p2")).toBe(`${week}?project=p2`);
+    expect(go(week, "?project=p2&code=secret")).toBe(`${week}?project=p2`);
+    expect(go(week, "?project=p2%26next%3Dhttps://evil.example")).toBe(week);
+    expect(go(week, "")).toBe(week);
+    expect(go("/analytics", "?project=p2")).toBe("/analytics"); // остальные экраны сайт из адреса не читают
+    rememberReturn("/analytics", sessionStorage, NOW, { search: "?project=p2", project: "p1" });
+    expect(sessionStorage.getItem("echo.returnTo")).not.toContain("p2"); // и в хранилище его не кладут
+    sessionStorage.setItem("echo.returnTo", JSON.stringify({ path: week, at: NOW, drafts: {}, site: "p2&x=evil" }));
+    expect(takeReturn(sessionStorage, NOW, "p1")).toBe(week);
+  });
+
   it("через 30 минут и из будущего не возвращает", () => {
     rememberReturn("/admin/team", sessionStorage, NOW);
     expect(takeReturn(sessionStorage, NOW + 31 * 60_000)).toBeNull();

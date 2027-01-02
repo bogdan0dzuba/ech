@@ -55,6 +55,7 @@ def test_report_is_read_without_opening_the_site(web, db, mine):
     assert body["waiting"] is None and body["bot"] is False
     text = "\n".join(body["lines"])
     assert "Визиты без роботов (Метрика): 350" in text and "/stop" not in text
+    assert "http" not in text  # ссылка нужна в чате, на экране и в PDF ее нет
     chat = body["chats"][0]
     assert (chat["title"], chat["weekly"], chat["state"], chat["sent"]) == ("Кухни", False, "active", None)
     assert web.get("/api/me").json()["client"]["id"] == web.headers["X-Echo-Project"] != str(client_id)
@@ -68,8 +69,10 @@ def test_pdf_keeps_google_out(monkeypatch):
     shown, real = [], site_report.Paragraph
     monkeypatch.setattr(site_report, "Paragraph", lambda text, style: shown.append(text) or real(text, style))
     text = "Echo AI: отчет за неделю\nСайт: example.ru\nВизиты без роботов (Метрика): 5\nGoogle: в кабинете"
+    text += "\n%s: https://app.echo-ai.tech/x" % site_report.notify_report.OPEN
     assert site_report.pdf(text, W0).startswith(b"%PDF")
     assert [x for x in shown if "Google" in x] == ["Данные Google в этот файл не входят."] and "5" in shown
+    assert not [x for x in shown if "http" in x]
 
 
 def test_no_numbers_no_report(web, db, mine, cid):  # noqa: F811
@@ -112,6 +115,8 @@ def test_send_goes_once_to_this_chat_and_turns_weekly_on(web, db, mine, tgw):  #
     run(tgw)
     sent = [r for r in rows(db) if r.status == "sent"]
     assert [r.chat_id for r in sent] == [chat.id] and "Визиты без роботов" in sent[0].text
+    page = "/analytics/weeks/2026-12-21?project=%s" % client_id  # сайт строки списка, а не открытый во вкладке
+    assert page in sent[0].text and page in sent[0].rich
     again = send(web, client_id, chat.id)
     assert (again.status_code, again.json()["error"]) == (409, "already_sent")
     assert len(rows(db)) == 1

@@ -15,6 +15,13 @@ WHY = "Вы получаете это письмо, потому что согл
 SITE = "https://echo-ai.tech"
 
 
+class Link(NamedTuple):
+    """Строка списка ITEMS со ссылкой в кабинет; path: адрес внутри кабинета."""
+    text: str
+    label: str
+    path: str
+
+
 class Letter(NamedTuple):
     subject: str
     text: str
@@ -194,6 +201,19 @@ def _clean(value) -> str:
     return " ".join(str(value).split())[:200]
 
 
+def _item(value, origin: str) -> str:
+    if not isinstance(value, Link):
+        return _clean(value)
+    return "%s %s: %s" % (_clean(value.text), value.label, origin + value.path)
+
+
+def _item_html(value, origin: str) -> str:
+    if not isinstance(value, Link):
+        return escape(_clean(value))
+    return '%s <a href="%s" style="color:#2146e0;">%s</a>' % (
+        escape(_clean(value.text)), escape(origin + value.path), escape(value.label))
+
+
 _FONT = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;"
 _TEXT = _FONT + "font-size:16px;line-height:24px;color:#1d1d1f;"
 _SMALL = _FONT + "font-size:13px;line-height:20px;color:#5e5e64;"
@@ -260,14 +280,23 @@ def render(name: str, app_origin: str, /, *, unsubscribe: str | None = None, **v
     if name not in TEMPLATES or (unsubscribe is None) == (name in OPTIONAL):
         raise UnknownTemplate(name)
     subject, *blocks = TEMPLATES[name]
-    values = {k: list(map(_clean, v)) if isinstance(v, list) else _clean(v)
-              for k, v in values.items() if k != "app_origin"}
-    values["app_origin"] = app_origin.rstrip("/")
-    safe = {k: list(map(escape, v)) if isinstance(v, list) else escape(v) for k, v in values.items()}
+    origin = app_origin.rstrip("/")
+    plain: dict = {"app_origin": origin}
+    safe: dict = {"app_origin": escape(origin)}
+    told: list[str] = []  # строки списка без ссылок: для первой строки письма в списке входящих
+    for key, value in values.items():
+        if key == "app_origin":
+            continue
+        if isinstance(value, list):
+            told += [escape(_clean(v.text if isinstance(v, Link) else v)) for v in value]
+            plain[key], safe[key] = [_item(v, origin) for v in value], [_item_html(v, origin) for v in value]
+        else:
+            plain[key] = _clean(value)
+            safe[key] = escape(plain[key])
     why = [WHY] if unsubscribe else []
     try:
-        title = subject.format(**values)
-        parts = [_text_block(b[0], b[1:], values) for b in blocks]
+        title = subject.format(**plain)
+        parts = [_text_block(b[0], b[1:], plain) for b in blocks]
         shown = [_html_block(b[0], b[1:], safe) for b in blocks]
         # значок с названием стоит над заголовком, а сам код крупно под ним
         heading = subject.removeprefix("Echo AI: ").split(":")[0]
@@ -280,6 +309,5 @@ def render(name: str, app_origin: str, /, *, unsubscribe: str | None = None, **v
         links = '<a href="%s" style="color:#5e5e64;">Отписаться</a> &nbsp;·&nbsp; %s' % (escape(unsubscribe), links)
     footer = '<p style="margin:0 0 8px;%s">%s</p><p style="margin:0;%s">%s</p>' % (
         _SMALL, " ".join([*why, AUTO]), _SMALL, links)
-    items = next((" ".join(safe[b[1]]) for b in blocks if b[0] == ITEMS), "")
-    preview = items or _text_block(blocks[0][0], blocks[0][1:], safe)
+    preview = " ".join(told) or _text_block(blocks[0][0], blocks[0][1:], safe)
     return Letter(title, text, _page(heading, preview, "".join(shown), footer, escape(app_origin.rstrip("/"))))

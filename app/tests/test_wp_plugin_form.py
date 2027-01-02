@@ -107,6 +107,17 @@ function esc_html($v) { return esc_attr($v); }
 function is_singular($type) { return $type === 'post' && !empty($GLOBALS['in']['single']); }
 function get_queried_object() { return (object) $GLOBALS['in']['single']; }
 function wp_strip_all_tags($v) { return strip_tags($v); }
+function in_the_loop() { return $GLOBALS['in']['loop'] ?? true; }
+function is_main_query() { return true; }
+function get_the_ID() { return $GLOBALS['in']['now'] ?? 5; }
+function get_queried_object_id() { return 5; }
+function get_the_author_meta($field) { return $GLOBALS['in'][$field] ?? $field; }
+function get_the_title($post) { return $post->post_title ?? 'Кухня'; }
+function get_permalink() { return $GLOBALS['in']['link'] ?? 'https://site.example/kuhnya/'; }
+function get_post_datetime($post, $field) {
+    return empty($post->dates) ? false : new DateTimeImmutable($post->dates[$field]); }
+function get_the_post_thumbnail_url($post) { return $post->image ?? false; }
+function wp_json_encode($v, $flags) { return json_encode($v, $flags); }
 function wp_dropdown_users($a) { printf('<select name="%s" data-selected="%d"></select>', $a['name'], $a['selected']); }
 require $argv[1];
 $out = array();
@@ -125,6 +136,12 @@ if (isset($in['posts'])) {
 } elseif (isset($in['page'])) {
     $page = str_replace('{place}', ECHO_AI_CONNECT_PLACE, $in['page']);
     $out = echo_ai_connect_describe($page, 'О &quot;статье&quot;', true);
+} elseif (isset($in['marked'])) {
+    $page = str_replace(array('{place}', '{end}'), array(ECHO_AI_CONNECT_PLACE, ECHO_AI_CONNECT_ARTICLE),
+        $in['marked']);
+    $out = echo_ai_connect_markup($page, '{"ours":1}', $in['whole'] ?? true);
+} elseif (isset($in['content'])) {
+    $out = echo_ai_connect_article_place($in['content']);
 } elseif (isset($in['single'])) {
     $GLOBALS['hooks']['template_redirect']();
     echo '<head>';
@@ -225,6 +242,11 @@ def test_version_is_the_same_everywhere():
 
 # ---------- описание для поиска у записи Echo AI (Issue #1206, замечание 59) ----------
 
+def bare(page_):
+    """Страница без разметки статьи: о ней отдельные тесты ниже."""
+    return re.sub(r'<script type="application/ld\+json">.*?</script>\n?', "", page_)
+
+
 THEIRS = '<meta name="description" content="x">'
 MINE = '<meta name="description" content="О &quot;статье&quot;" />'
 
@@ -256,8 +278,8 @@ def test_description_is_added_once_when_there_is_no_other(near):
 def test_description_only_at_open_posts_of_our_user(post, says):
     post = {"post_status": "publish", "post_password": "", "post_author": "7",
             "post_excerpt": ' <b>О "кухне"</b> ', **post}
-    line = '<meta name="description" content="О &quot;кухне&quot;" />\n' if says else ""
-    assert php(single=post, head=["wp_head"])["html"] == "<head>" + line + "</head>"
+    line = '<meta name="description" content="О &quot;кухне&quot;" />' if says else ""
+    assert bare(php(single=post, head=["wp_head"])["html"]).replace("\n", "") == "<head>" + line + "</head>"
 
 
 @pytest.mark.parametrize("head", [
@@ -266,12 +288,97 @@ def test_description_only_at_open_posts_of_our_user(post, says):
 ])
 def test_theme_that_sends_the_page_in_parts_gets_no_second_description(head):
     post = {"post_status": "publish", "post_password": "", "post_author": "7", "post_excerpt": "Кухня"}
-    html = php(single=post, head=head)["html"]
+    html = bare(php(single=post, head=head)["html"])
     assert html.replace("\n", "") == "<head>" + THEIRS + "</head>"
 
 
 def test_page_without_our_place_is_not_touched():
     assert php(page="<head></head>")["out"] == "<head></head>"
+
+
+# ---------- разметка статьи для Метрики и поиска (Issue #2234) ----------
+
+OUR_LD = '<script type="application/ld+json">{"ours":1}</script>'
+OPEN = {"post_status": "publish", "post_password": "", "post_author": "7", "post_excerpt": "Кухня"}
+
+
+def ld(single, **more):
+    """Разметка, которую плагин поставил на страницу записи, или None."""
+    html = php(single={**OPEN, **single}, head=["wp_head"], **more)["html"]
+    found = re.findall(r'<script type="application/ld\+json">(.*?)</script>', html, re.DOTALL)
+    assert len(found) <= 1 and html.count("<script") == len(found)
+    return json.loads(found[0]) if found else None
+
+
+@pytest.mark.parametrize("other", [
+    '<div itemscope itemtype="https://schema.org/Article">',
+    "<article itemtype='http://schema.org/BlogPosting' itemscope>",
+    "<main class=x itemtype=https://schema.org/NewsArticle>", '<div title="a > b" typeof="schema:TechArticle">',
+    '<script type="application/ld+json">{"@type": "Article"}</script>',
+    "<script class='seo' type='application/ld+json'>\n"
+    "{\"@graph\":[{\"@type\" : [\"WebPage\", \"BlogPosting\"]}]}</script>",
+    '<script type="application/ld+json">{"@type":"https:\\/\\/schema.org\\/NewsArticle"}</script>',
+])
+def test_article_markup_of_a_theme_or_plugin_is_never_doubled(other):
+    for page_ in ("<head>{place}</head><p>Т</p>{end}%s", "<head>%s{place}</head><p>Т</p>{end}",
+                  "<head>{place}</head>%s"):
+        want = page_.replace("{end}", "").replace("{place}", "<!-- echo-ai-connect: description -->") % other
+        assert php(marked=page_ % other)["out"] == want
+
+
+@pytest.mark.parametrize("near", [
+    "", '<script type="application/ld+json">{"@type":"Organization","name":"Article"}</script>',
+    '<script type="application/ld+json">{"@type":"JobPosting"}</script>', '<div itemtype="https://schema.org/WebPage">',
+    '<meta property="og:type" content="article">', '<code>{"@type": "BlogPosting"}</code>',
+    '<p>itemtype="https://schema.org/Article"</p>', '<article class="Article">',
+])
+def test_article_markup_stands_right_after_the_text(near):
+    """Границы статьи Метрика берет по блоку с разметкой: в начале страницы в них попали бы меню и подвал."""
+    page_ = "<head>{place}</head>" + near + "<div><p>Т</p>{end}</div>"
+    place = "<!-- echo-ai-connect: description -->"
+    assert php(marked=page_)["out"] == page_.replace("{end}", OUR_LD).replace("{place}", place)
+    assert php(marked=page_, whole=False)["out"] == page_.replace("{end}", "").replace("{place}", place)
+    twice = php(marked=page_ + "{end}")["out"]
+    assert twice == page_.replace("{end}", OUR_LD).replace("{place}", place)  # тема вывела текст дважды
+
+
+def test_article_markup_goes_to_the_head_when_the_theme_shows_the_text_by_itself():
+    place = "<!-- echo-ai-connect: description -->"
+    assert php(marked="<head>{place}</head>")["out"] == "<head>" + OUR_LD + "\n" + place + "</head>"
+    assert php(marked="<head>{place}</head>", whole=False)["out"] == "<head>" + place + "</head>"
+    assert php(marked="<head></head>")["out"] == "<head></head>"
+
+
+def test_only_the_text_of_this_very_post_gets_the_place():
+    mark = "<p>Т</p>\n<!-- echo-ai-connect: article -->"
+    assert php(content="<p>Т</p>")["out"] == mark
+    assert php(content="<p>Т</p>", now=6)["out"] == "<p>Т</p>"  # похожая статья под текстом
+    assert php(content="<p>Т</p>", loop=False)["out"] == "<p>Т</p>"  # SEO-плагин собирает описание
+
+
+def test_article_markup_names_the_article_its_dates_and_the_company():
+    site = {"@type": "Organization", "name": "Кухни «Вега» & Ко", "url": "https://site.example"}
+    db = {"blogname": "Кухни «Вега» &amp; Ко"}
+    link = "https://site.example/kuhnya/"
+    dates = {"date": "2026-12-30T10:00:00+03:00", "modified": "2027-01-02T12:30:00+03:00"}
+    got = ld({"post_title": "Кухня &lt;5 м&gt; <i>за</i> &laquo;час&raquo; &lt;/script&gt;",
+              "post_excerpt": 'О "кухне" </script>',
+              "dates": dates, "image": "https://site.example/a.jpg"}, db=db)
+    assert got == {"@context": "https://schema.org", "@type": "BlogPosting", "@id": link, "url": link,
+                   "mainEntityOfPage": link, "headline": "Кухня <5 м> за «час» </script>", "author": site,
+                   "publisher": site,
+                   "description": 'О "кухне"', "datePublished": dates["date"], "dateModified": dates["modified"],
+                   "image": "https://site.example/a.jpg"}
+    plain = ld({"post_excerpt": ""}, db=db, display_name="Прежнее название")  # сайт переименовали после подключения
+    assert plain["author"] == site and not {"description", "image", "datePublished", "dateModified"} & set(plain)
+    anna = ld({}, db=db, display_name="Анна Петрова", nickname="Анна Петрова")  # имя вписал администратор
+    assert anna["author"] == {"@type": "Person", "name": "Анна Петрова"} and anna["publisher"] == site
+
+
+@pytest.mark.parametrize("post", [{"post_author": 8}, {"post_status": "private"}, {"post_password": "x"},
+                                  {"post_title": " <b></b> "}])
+def test_article_markup_only_at_open_posts_of_our_user(post):
+    assert ld({}) is not None and ld(post) is None
 
 
 # ---------- кого читатель видит автором (Issue #2075) ----------

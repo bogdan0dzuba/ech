@@ -36,7 +36,7 @@ from test_wp_stand_live import (  # noqa: F401
     run_publisher,
 )
 
-from echo_api import dzen_feed, dzen_setup, improve_wp, page_improve, site_probe
+from echo_api import counter_reading, dzen_feed, dzen_setup, improve_wp, page_improve, site_probe
 from echo_api import site_edit as se
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
@@ -1331,6 +1331,69 @@ def test_article_of_the_publisher_reaches_search_with_its_description(db, plugin
     row = pub(db, aid)
     assert row.status == "published", (row.status, row.last_reason)
     assert shown(int(row.external_id)) == [text]
+
+
+def marked(post):
+    """Разметка статьи на живой странице записи и страница целиком; ее же видит counter_reading."""
+    page = httpx.get(php("echo get_permalink(%d);" % post).strip(), verify=_ctx(), timeout=30).text
+    assert "echo-ai-connect: " not in page and page.rstrip().endswith("</html>")
+    found = re.findall(r'<script type="application/ld\+json">(.*?)</script>', page, re.DOTALL)
+    return [json.loads(x) for x in found], page
+
+
+@pytest.fixture(params=["php", "blocks"])
+def theme(request):
+    """Тема стенда и такая же из блоков: у них WordPress выводит текст записи разными путями."""
+    if request.param == "php":
+        yield
+        return
+    made = Path(WWW, "wp-content/themes/echo-stand-blocks")
+    try:
+        (made / "templates").mkdir(parents=True, exist_ok=True)
+        (made / "style.css").write_text("/*\nTheme Name: Echo stand blocks\n*/", "utf-8")
+        for name in ("index", "single"):
+            (made / "templates" / (name + ".html")).write_text(
+                "<!-- wp:post-title /-->\n<!-- wp:post-content /-->\n<!-- wp:paragraph --><p>Подвал</p>"
+                "<!-- /wp:paragraph -->", "utf-8")
+        php("switch_theme('echo-stand-blocks');")
+        yield
+    finally:
+        php("switch_theme('echo-stand');")
+        shutil.rmtree(made, ignore_errors=True)
+
+
+def test_our_post_gets_article_markup_only_when_the_page_has_none(plugin, theme):
+    """Issue #2234: без разметки статьи Метрика не считает чтение. Обычная тема и тема из блоков."""
+    creds = creds_of(allow()[1])
+    r = rest(creds, "POST", "/posts", json={"title": 'Кухня & «час» <5 м', "content": "<p>Последний абзац.</p>",
+                                            "status": "publish", "excerpt": "Коротко </script> о кухне"})
+    assert r.status_code == 201, r.text
+    ours = r.json()["id"]
+    php("update_option('blogname', 'Кухни «Вега»');")
+    [found], page = marked(ours)
+    assert (found["@type"], found["headline"]) == ("BlogPosting", "Кухня & «час» <5 м")
+    assert found["@id"] == found["url"] == php("echo get_permalink(%d);" % ours).strip()
+    assert found["author"]["name"] == found["publisher"]["name"] == "Кухни «Вега»"
+    assert re.fullmatch(r"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", found["datePublished"])
+    assert re.search(r"Последний абзац\.</p>\s*<script type=.application/ld", page)  # в блоке текста статьи
+    assert counter_reading.markup(page) == (counter_reading.JSON_LD,)
+    assert marked(made_by_admin(post_status="publish", post_excerpt="Чужая"))[0] == []
+    mu = Path(WWW, "wp-content/mu-plugins")
+    mu.mkdir(exist_ok=True)
+    for code, kind in (
+            ("add_action('wp_footer', function () { echo '<script type=\"application/ld+json\">"
+             "{\"@graph\":[{\"@type\":\"Article\"}]}</script>'; });", "json_ld"),
+            ("add_action('wp_footer', function () { echo '<div itemscope itemtype=\"https://schema.org/Article\">"
+             "</div>'; });", "microdata")):
+        other = mu / ("echo-stand-%s.php" % uuid.uuid4().hex)
+        try:
+            other.write_text("<?php " + code, "utf-8")
+            left, page = marked(ours)
+            assert all("headline" not in x for x in left) and counter_reading.markup(page) == (kind,)
+        finally:
+            other.unlink()
+    php("deactivate_plugins('echo-ai-connect/echo-ai-connect.php');")
+    assert marked(ours)[0] == []
 
 
 DZEN_POST = """<!-- echo-ai:key --><p>Начало про фасады &amp; кромку. Закажите замер в «Кухнях Ромашке».</p>

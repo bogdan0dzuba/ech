@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Echo AI Connect
  * Plugin URI: https://echo-ai.tech/
- * Description: Подключает сайт к Echo AI: по кнопке администратора создает отдельного пользователя с ролью «Автор», ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google, добавляет описание для поиска к записям Echo AI, если его на странице нет, и отдает эти записи лентой для Дзена. Исправлять старые записи сайта разрешает только отдельная отметка администратора. Произвольный код не принимает.
- * Version: 1.10.0
+ * Description: Подключает сайт к Echo AI: по кнопке администратора создает отдельного пользователя с ролью «Автор», ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google, добавляет к записям Echo AI описание для поиска и разметку статьи Schema.org, если их на странице нет, и отдает эти записи лентой для Дзена. Исправлять старые записи сайта разрешает только отдельная отметка администратора. Произвольный код не принимает.
+ * Version: 1.11.0
  * Requires at least: 5.6
  * Requires PHP: 7.2
  * Author: Echo AI
@@ -631,12 +631,14 @@ ym(<?php echo esc_js($id); ?>,"init",{clickmap:true,trackLinks:true,accurateTrac
 }, 1);
 
 /**
- * Описание для поиска у записи, которую создал наш пользователь: ее краткое описание (отрывок). Без SEO-плагина WordPress
- * его в код страницы не выводит. Описание может стоять и в шаблоне темы, поэтому список известных плагинов не поможет:
- * в начале страницы оставляем метку, а когда страница собрана целиком, смотрим, есть ли на ней другое описание.
- * Начинаем последними и заканчиваем первыми: плагины кеша и сжатия получают страницу уже с описанием.
+ * Описание для поиска и разметка статьи (Schema.org, JSON-LD) у записи, которую создал наш пользователь. Описание это ее
+ * краткое описание (отрывок), без SEO-плагина WordPress его в код страницы не выводит. По разметке Яндекс Метрика считает
+ * чтение статьи. То и другое может стоять и в шаблоне темы, поэтому список известных плагинов не поможет: оставляем на
+ * странице метки, а когда она собрана целиком, смотрим, есть ли на ней другое описание и другая разметка статьи.
+ * Начинаем последними и заканчиваем первыми: плагины кеша и сжатия получают страницу уже готовой.
  */
 const ECHO_AI_CONNECT_PLACE = '<!-- echo-ai-connect: description -->';
+const ECHO_AI_CONNECT_ARTICLE = '<!-- echo-ai-connect: article -->';
 
 add_action('template_redirect', 'echo_ai_connect_description', PHP_INT_MAX);
 function echo_ai_connect_description() {
@@ -644,13 +646,14 @@ function echo_ai_connect_description() {
     if (!$post || $post->post_status !== 'publish' || $post->post_password !== '' || !echo_ai_connect_is_marked((int) $post->post_author)) {
         return;
     }
-    $text = esc_attr(trim(wp_strip_all_tags($post->post_excerpt, true)));
-    if ($text === '') {
-        return;
-    }
+    $text = trim(wp_strip_all_tags($post->post_excerpt, true));
+    $article = echo_ai_connect_article($post, $text);
+    $text = esc_attr($text);
     add_action('wp_head', 'echo_ai_connect_place', 1);
-    ob_start(function ($page, $phase) use ($text) {
-        return echo_ai_connect_describe($page, $text, $phase === (PHP_OUTPUT_HANDLER_START | PHP_OUTPUT_HANDLER_FINAL));
+    add_filter('the_content', 'echo_ai_connect_article_place', PHP_INT_MAX);
+    ob_start(function ($page, $phase) use ($text, $article) {
+        $whole = $phase === (PHP_OUTPUT_HANDLER_START | PHP_OUTPUT_HANDLER_FINAL);
+        return echo_ai_connect_describe(echo_ai_connect_markup($page, $article, $whole), $text, $whole);
     });
     $level = ob_get_level();
     add_action('shutdown', function () use ($level) {
@@ -665,6 +668,14 @@ function echo_ai_connect_place() {
 }
 
 /**
+ * Место разметки: конец текста статьи. Метрика берет границы статьи по блоку, в котором стоит разметка: из начала страницы
+ * она посчитала бы текстом статьи и меню, и подвал. Свой блок вокруг текста не ставим: он сломал бы отступы темы.
+ */
+function echo_ai_connect_article_place($content) {
+    return in_the_loop() && is_main_query() && get_the_ID() === get_queried_object_id() ? $content . "\n" . ECHO_AI_CONNECT_ARTICLE : $content;
+}
+
+/**
  * Страница с описанием на месте метки. Метка просто убирается, если другое описание есть, страницу разобрать не вышло
  * или видна только ее часть ($whole, </head>): тема отдает страницу по кускам, и описание может стоять в другом куске.
  */
@@ -673,15 +684,75 @@ function echo_ai_connect_describe($page, $text, $whole) {
     if (count($parts) < 2) {
         return $page;
     }
-    $whole = $whole && stripos($parts[1], '</head') !== false;
+    $whole = $whole && $text !== '' && stripos($parts[1], '</head') !== false;
     $other = preg_match('~<meta\s(?:[^>"\']|"[^"]*"|\'[^\']*\')*?(?<![\w-])name\s*=\s*["\']?\s*description(?![\w:.-])~i', $page);
     return $parts[0] . ($whole && $other === 0 ? '<meta name="description" content="' . $text . '" />' : '') . $parts[1];
+}
+
+/** Разметка статьи строкой JSON или '', если собрать ее не вышло. «<» и «>» в ней закодированы: закрыть script нечем. */
+function echo_ai_connect_article($post, $about) {
+    $site = array('@type' => 'Organization', 'name' => echo_ai_connect_name(), 'url' => home_url('/'));
+    $name = (string) get_the_author_meta('display_name', $post->post_author);
+    // имя, которое администратор вписал в поле «Ник», это человек; иначе автором стоит название сайта, возможно прежнее
+    $person = $name !== '' && $name === (string) get_the_author_meta('nickname', $post->post_author);
+    $link = get_permalink($post);
+    $article = array(
+        '@context' => 'https://schema.org',
+        '@type' => 'BlogPosting',
+        '@id' => $link,
+        'url' => $link,
+        'mainEntityOfPage' => $link,
+        'headline' => trim(html_entity_decode(wp_strip_all_tags(get_the_title($post), true), ENT_QUOTES | ENT_HTML5, 'UTF-8')),
+        'author' => $person ? array('@type' => 'Person', 'name' => $name) : $site,
+        'publisher' => $site,
+    );
+    if ($about !== '') {
+        $article['description'] = html_entity_decode($about, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    }
+    foreach (array('datePublished' => 'date', 'dateModified' => 'modified') as $key => $field) {
+        $date = get_post_datetime($post, $field);
+        if ($date) {
+            $article[$key] = $date->format('c');
+        }
+    }
+    $image = get_the_post_thumbnail_url($post, 'full');
+    if ($image) {
+        $article['image'] = $image;
+    }
+    $json = $link && $article['headline'] !== '' ? wp_json_encode($article, JSON_HEX_TAG | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : '';
+    return is_string($json) ? $json : '';
+}
+
+/** Есть ли на странице разметка статьи от темы или другого плагина. Страницу разобрать не вышло: считаем, что есть. */
+function echo_ai_connect_has_article($page) {
+    $types = '(?:[a-z]*Article|(?:Live)?BlogPosting|SocialMediaPosting)';
+    $tag = '~<[a-z](?:[^>"\']|"[^"]*"|\'[^\']*\')*?\s(?:itemtype|typeof)\s*=\s*(?:"[^"]*|\'[^\']*|[^\s>"\']*)\b' . $types . '\b~i';
+    if (preg_match($tag, $page) !== 0 || preg_match_all('~<script\b[^>]*ld\+json[^>]*>(.*?)</script~is', $page, $found) === false) {
+        return true;
+    }
+    foreach ($found[1] as $json) {
+        if (preg_match('~"@type"\s*:\s*(?:\[[^\]]*)?"(?:https?:\\\\?/\\\\?/schema\.org\\\\?/)?' . $types . '"~i', $json) !== 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Страница с разметкой статьи: в конце ее текста, а если тема вывела текст мимо the_content, то в начале страницы. */
+function echo_ai_connect_markup($page, $json, $whole) {
+    $script = $whole && $json !== '' && !echo_ai_connect_has_article($page) ? '<script type="application/ld+json">' . $json . '</script>' : '';
+    $parts = explode(ECHO_AI_CONNECT_ARTICLE, $page);
+    if (count($parts) > 1) { // текст вывели дважды: разметка одна
+        return array_shift($parts) . $script . implode('', $parts);
+    }
+    $at = $script !== '' ? strpos($page, ECHO_AI_CONNECT_PLACE) : false;
+    return $at === false ? $page : substr_replace($page, $script . "\n", $at, 0);
 }
 
 function echo_ai_connect_reply($status = 200, $extra = array()) {
     $data = array(
         'plugin' => 'echo-ai-connect',
-        'version' => '1.10.0',
+        'version' => '1.11.0',
         'can_write' => echo_ai_connect_can_write(),
         'keeps_text' => echo_ai_connect_is_marked(get_current_user_id()), // правка заголовка не портит текст записи (echo_ai_connect_unchanged)
         'hides_call' => true, // подпись сайта в ленту Дзена не попадает (dzen.php, echo_ai_connect_dzen_html)
@@ -698,7 +769,7 @@ add_action('rest_api_init', function () {
         'methods' => 'GET',
         'permission_callback' => '__return_true',
         'callback' => function () {
-            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.10.0'));
+            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.11.0'));
         },
     ));
     register_rest_route('echo-ai-connect/v1', '/link/(?P<post>\d+)', array(
@@ -1014,7 +1085,7 @@ function echo_ai_connect_page() {
     echo '<p class="description">Выберите пользователя, доступ которого подключен в кабинете Echo AI. Он сможет менять только эти три значения и метатег Дзена, другие настройки сайта ему не открываются. Пользователю с логином echo-ai, которого создала кнопка «Разрешить», это уже можно.</p>';
     echo '</td></tr></table>';
     submit_button('Сохранить');
-    echo '</form><p>Пустое поле ничего не выводит на сайт. Удаление плагина стирает и код, и настройки. Описание для поиска плагин добавляет только к записям пользователя «Echo AI»: смените у записи автора, и описание пропадет. Старые записи для Echo AI закрываются, когда плагин выключают. Доступ к своим записям остается: чтобы закрыть и его, удалите пользователя «Echo AI».</p>';
+    echo '</form><p>Пустое поле ничего не выводит на сайт. Удаление плагина стирает и код, и настройки. Описание для поиска и разметку статьи плагин добавляет только к записям пользователя «Echo AI»: смените у записи автора, и они пропадут. Старые записи для Echo AI закрываются, когда плагин выключают. Доступ к своим записям остается: чтобы закрыть и его, удалите пользователя «Echo AI».</p>';
     echo_ai_connect_dzen_form();
     echo '</div>';
 }

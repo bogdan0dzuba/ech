@@ -1,15 +1,15 @@
 import "../styles/analytics.css";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type WeeklyReport, type MonthTrafficLine } from "../api/types";
-import { useSessionOptional, useTeam } from "../auth/session";
+import { useSessionOptional, useSiteOff, useTeam } from "../auth/session";
 import { SITE_URL } from "../brand";
 import { decodeHost } from "../domain";
 import { errorText, projectErrorText } from "../errors";
 import { googleVisible } from "../google";
 import { GOOGLE_HIDDEN } from "../roles";
-import { atLeast } from "../unnamed";
+import { atLeast, hasUnnamed, UNNAMED_WHY } from "../unnamed";
 import { Section } from "../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../ui/KpiTile";
 import { withContact } from "../ui/contact";
@@ -17,7 +17,7 @@ import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsy
 import { noteText, systemTitle } from "./aiVisibilityModel";
 import { contribReason, pct } from "./analytics/overviewModel";
 import { fmtValue, periodRange } from "./analyticsModel";
-import { articlesYandexText, isWeekKey, pendingText, ruleTitle, signalText, systemName, weekBlock, weekDelta, weekLabel, weekReason } from "./weeklyReportModel";
+import { articlesYandexText, failedText, isWeekKey, noteFor, pendingText, ruleTitle, signalText, systemName, weekBlock, weekDelta, weekLabel, weekReason } from "./weeklyReportModel";
 
 const LIST = "/analytics";
 const SHOWN = 4;
@@ -27,13 +27,22 @@ export function WeeklyReportList() {
   const api = useApi();
   const q = useAsync(async () => api.listWeeklyReports(), [api]);
   const [all, setAll] = useState(false);
+  // отключенному сайту отчеты не собираются: сроков не обещаем
+  const off = useSiteOff();
   if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем отчеты по неделям" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить отчеты по неделям" hint={errorText(q.error)} onRetry={q.retry} />;
-  const { weeks, pending, project_id } = q.data;
+  const { weeks, project_id } = q.data;
+  const pending = off ? null : q.data.pending;
   if (!weeks.length) {
+    // у нового сайта сервер называет прошлую неделю, даже если она раньше первой собираемой: неделю и день не называем
+    const first = off
+      ? "Пока сайт отключен, новые отчеты не собираются."
+      : pending && pending.reason !== "no_data_yet"
+        ? pendingText(pending)
+        : "Первый отчет появится после первой полной недели с числами, обычно в среду после нее.";
     return (
       <Section title="Отчеты по неделям">
-        <p className="small" data-role="weekly-empty">Отчетов по неделям пока нет. {pending ? withContact(pendingText(pending)) : "Первый отчет появится после первой полной недели с числами."}</p>
+        <p className="small" data-role="weekly-empty">Отчетов по неделям пока нет. {withContact(first)}</p>
       </Section>
     );
   }
@@ -70,28 +79,39 @@ export default function WeeklyReportPage() {
   const want = params.get("project");
   const other = Boolean(want && current && want !== current);
   const visit = `${key}:${week}:${want}`;
-  const left = other && opened.has(visit);
-  const [failed, setFailed] = useState<string | null>(null);
+  const [lost, setLost] = useState(false);
+  const left = other && (lost || opened.has(visit));
+  const [failed, setFailed] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
+  const asked = useRef<string | null>(null);
   const switchProject = session?.switchProject;
   const support = Boolean(me?.support);
   useEffect(() => {
     if (want && want === current) opened.add(visit);
   }, [want, current, visit]);
   useEffect(() => {
-    if (!other || left || support || !want || !switchProject) return;
-    void switchProject(want).catch((e) => setFailed(projectErrorText(e)));
-  }, [other, left, support, want, switchProject]);
+    if (!other || left || support || !want || !switchProject || asked.current === `${want}:${attempt}`) return;
+    asked.current = `${want}:${attempt}`;
+    // false: пока переключали, человек выбрал другой сайт
+    void switchProject(want).then((done) => { if (!done) setLost(true); }, setFailed);
+  }, [other, left, support, want, switchProject, attempt]);
   // человек сам переключил сайт: отчет остался у прежнего, уходим к списку нынешнего
   if (left) return <Navigate to={LIST} replace />;
   const title = isWeekKey(week) ? `Отчет за неделю ${weekLabel(week)}` : "Отчет за неделю";
   const back = <Link className="btn sm" to={LIST}>Все отчеты</Link>;
   if (other) {
     // без переключения открылась бы та же неделя другого сайта
-    const why = support ? "Он относится к другому сайту. Режим поддержки открыт только для этого." : failed;
+    const denied = failed instanceof ApiRequestError && failed.code === "project_not_found";
     return (
       <>
         <PageHead title={title}>{back}</PageHead>
-        {why ? <EmptyState title="Нет доступа к этому отчету">{why}</EmptyState> : <LoadingBlock rows={6} label="Открываем нужный сайт" />}
+        {support
+          ? <EmptyState title="Нет доступа к этому отчету">Он относится к другому сайту. Режим поддержки открыт только для этого.</EmptyState>
+          : denied
+            ? <EmptyState title="Нет доступа к этому отчету">{projectErrorText(failed)}</EmptyState>
+            : failed
+              ? <ErrorState title="Не удалось открыть отчет" hint={projectErrorText(failed)} onRetry={() => { setFailed(null); setAttempt((n) => n + 1); }} />
+              : <LoadingBlock rows={6} label="Открываем нужный сайт" />}
       </>
     );
   }
@@ -117,6 +137,7 @@ function Report({ week, title, back }: { week: string; title: string; back: Reac
     <>
       <PageHead title={title} sub={[host, `по данным на ${fmtDate(r.built_at)}`, r.late && "собран позже обычного"].filter(Boolean).join(" · ")}>{back}</PageHead>
       <div className="stack-lg">
+        {failedText(r.failed) && <p className="card" role="status" data-role="weekly-failed">{failedText(r.failed)}</p>}
         <Numbers r={r} />
         <Articles r={r} />
         <Indexing r={r} />
@@ -203,6 +224,8 @@ function Articles({ r }: { r: WeeklyReport }) {
         </div>
       )}
       {metrika && metrika.status !== "ok" && <p className="small mr-notes">Яндекс Метрика по статьям: {metrika.reason === "days_missing" ? "за часть дней чисел нет. Это не ноль." : contribReason(metrika.reason, "metrika")}</p>}
+      {google && google.status !== "ok" && !["not_connected", "no_permission", "action_required", "no_site", "site_missing"].includes(google.reason ?? "") && <p className="small mr-notes">Google по статьям: {google.reason === "days_missing" ? "за часть дней чисел нет. Это не ноль." : contribReason(google.reason, "google_search")}</p>}
+      {metrika?.status === "ok" && hasUnnamed(metrika.unnamed, "visits") && <p className="small muted mr-notes">{UNNAMED_WHY}, поэтому у статей их может быть больше.</p>}
       {yandex && <p className="small mr-notes" data-role="articles-yandex">{yandex}</p>}
       {a.young > 0 && <p className="small muted">Статей младше 28 дней: {a.young}. Судить по их числам рано.</p>}
     </Section>
@@ -324,10 +347,12 @@ function Signals({ r }: { r: WeeklyReport }) {
   const s = r.signals;
   const notCounted = team ? s.not_counted : [];
   const quiet = s.built && !s.items.length && s.complete;
-  if (!s.items.length && !notCounted.length && !quiet) return null;
+  const hidden = team ? s.google_counts.reduce((sum, g) => sum + g.count, 0) : 0;
+  if (!s.items.length && !notCounted.length && !quiet && !hidden) return null;
   const sourceTitle = (key: string) => r.team.sources.find((x) => x.key === key)?.title || "Источник";
   return (
-    <Section title="Что заметили" aside={<span className="small muted">по данным за 28 дней</span>}>
+    <Section title="Что заметили">
+      {hidden > 0 && <p className="small">Наблюдений по Google: {hidden}. Что в них, видит только тот, кто ведет сайт.</p>}
       {quiet && <p className="small">Правила за эту неделю ничего не заметили.</p>}
       {s.items.length > 0 && (
         <ul className="mr-items">
@@ -353,10 +378,11 @@ function Signals({ r }: { r: WeeklyReport }) {
 }
 
 function Notes({ r }: { r: WeeklyReport }) {
+  const team = useTeam();
   if (!r.notes.length && !r.updates.length) return null;
   return (
     <Section title="Как читать эти числа">
-      <ul className="an-notes">{r.notes.map((n) => <li key={n}>{n}</li>)}</ul>
+      <ul className="an-notes">{r.notes.map((n) => <li key={n.text}>{noteFor(n, team)}</li>)}</ul>
       {r.updates.length > 0 && (
         <ul className="an-notes mr-notes" aria-label="Обновления поиска за неделю">
           {r.updates.map((u) => (

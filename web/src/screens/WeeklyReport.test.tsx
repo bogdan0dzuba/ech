@@ -7,7 +7,8 @@ import type { MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type Api, type Connection, type Me, type Site, type WeeklyReport, type WeeklyReports } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import WeeklyReportPage, { WeeklyReportList } from "./WeeklyReport";
-import { articlesYandexText, isWeekKey, pendingText, signalText, weekDelta, weekLabel } from "./weeklyReportModel";
+import { articlesYandexText, isWeekKey, noteFor, pendingText, signalText, weekDelta, weekLabel } from "./weeklyReportModel";
+import { normalizeWeeklyReport } from "../api/client";
 import { dayWords } from "./monthlyReportModel";
 
 afterEach(cleanup);
@@ -85,7 +86,9 @@ describe("список отчетов по неделям", () => {
   it("новый проект: отчетов нет, сказано, когда ждать", async () => {
     list(demoWeeklyReports(st({ scenario: "fresh" })));
     await screen.findByText(/Отчетов по неделям пока нет/);
-    expect(text()).toContain("соберется в среду");
+    // сервер называет прошлую неделю, а она может быть раньше первой собираемой: ее и день не обещаем
+    expect(text()).toContain("после первой полной недели");
+    expect(text()).not.toContain("8-14 февраля");
   });
   it("сбой загрузки не выдается за «отчетов нет»", async () => {
     show("/analytics", { listWeeklyReports: vi.fn(async () => { throw new ApiRequestError("boom", 500); }) });
@@ -188,6 +191,20 @@ describe("страница недели", () => {
     await screen.findByText("список");
     expect(selected).toBe("third");
   });
+  it("отключенному сайту отчет не обещаем", async () => {
+    const off = me({ site: { url: "https://ventprom.example" }, client: { id: "demo", name: "Сайт", site_off: true } } as unknown as Partial<Me>);
+    show("/analytics", { listWeeklyReports: vi.fn(async () => demoWeeklyReports(st({ scenario: "fresh" }))) }, off);
+    await screen.findByText(/Пока сайт отключен/);
+    expect(text()).not.toContain("в среду");
+  });
+  it("сеть оборвалась при переходе на сайт отчета: это не «нет доступа», есть повтор", async () => {
+    const selectProject = vi.fn(async () => { throw new ApiRequestError("network", 0); });
+    // свой номер сайта: у MemoryRouter ключ первой записи один на все тесты, и прежний переход «уже открывали»
+    show(`/analytics/weeks/${DEMO_WEEK}?project=third`, { getWeeklyReport: vi.fn(), selectProject }, me({}));
+    await screen.findByText("Не удалось открыть отчет");
+    fireEvent.click(screen.getByRole("button", { name: /Повторить/ }));
+    await waitFor(() => expect(selectProject.mock.calls.length).toBeGreaterThan(2));
+  });
   it("список раскрывается целиком", async () => {
     const r = demoWeeklyReports(st());
     const many = { ...r, weeks: Array.from({ length: 6 }, (_, i) => ({ ...r.weeks[0], week_start: new Date(Date.parse("2027-02-08") - i * 7 * 86400_000).toISOString().slice(0, 10) })) };
@@ -197,5 +214,32 @@ describe("страница недели", () => {
     expect(links()).toHaveLength(4);
     fireEvent.click(screen.getByRole("button", { name: "Показать все" }));
     await waitFor(() => expect(links()).toHaveLength(6));
+  });
+});
+
+describe("чего нельзя сказать клиенту", () => {
+  const raw = (over: { parts?: Record<string, unknown>; signals?: Record<string, unknown> }) =>
+    normalizeWeeklyReport({ week_start: DEMO_WEEK, status: "ok", built_at: "2027-02-17T07:10:00+00:00", parts: over.parts ?? {}, signals: over.signals ?? { status: "not_available" } });
+  const rule = (reason: string | null) => ({ rule: "site_drop", system: "google", status: "counted", reason });
+  it("«ничего не заметили» только когда правда ничего: не при находках команды и не при скрытых находках Google", () => {
+    expect(raw({ signals: { status: "ok", rules: [rule(null)], items: [] } }).signals.complete).toBe(true);
+    expect(raw({ signals: { status: "ok", rules: [rule("team_review")], items: [] } }).signals.complete).toBe(false);
+    const hidden = raw({ signals: { status: "ok", rules: [rule(null)], items: [], google_counts: [{ rule: "site_drop", count: 2 }] } }).signals;
+    expect([hidden.complete, hidden.google_counts]).toEqual([false, [{ rule: "site_drop", count: 2 }]]);
+  });
+  it("часть не собралась по нашей ошибке: сказано прямо, страница не пустая", async () => {
+    const broken = { status: "no_data", body: { reason: "internal" } };
+    page(raw({ parts: { summary_yandex: broken, traffic: broken, articles: broken } }));
+    await screen.findByText(/Не удалось собрать: числа Яндекса по всему сайту, источники визитов, статьи Echo AI/);
+  });
+  it("прошлая неделя статей, посчитанная не по всем страницам, не выдается за точное число", () => {
+    const r = raw({ parts: { articles: { status: "ok", body: { published_week: 0, published_total: 1, contribution: {
+      status: "ok", values: { visits: 10 }, site: {}, share: {}, previous: { visits: 3 }, changes: { visits: { now: 10, before: null } } } } } } });
+    expect(r.articles!.metrika_previous.visits).toBeNull();
+  });
+  it("оговорка Метрики клиенту не отсылает на экран команды", () => {
+    const note = { code: "metrika", text: "заявки «Здоровья сайта»" };
+    expect(noteFor(note, false)).not.toContain("Здоровья сайта");
+    expect(noteFor(note, true)).toBe(note.text);
   });
 });

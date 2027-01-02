@@ -2491,7 +2491,7 @@ export const scenarios = {
     await page.getByText("Такого отчета нет").waitFor();
     // новый проект: отчетов нет, сказано, когда ждать
     await start("fresh", "/analytics");
-    await page.getByText(/Отчетов по неделям пока нет/).waitFor();
+    await page.getByText(/Отчетов по неделям пока нет. Первый отчет появится после первой полной недели/).waitFor();
     await noOverflow("новый проект");
     await noYo("новый проект");
     await shot("3-new");

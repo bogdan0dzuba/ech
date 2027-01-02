@@ -2919,6 +2919,8 @@ function trafficPart(tr: Record<string, unknown>): MonthlyReport["traffic"] {
   };
 }
 
+const shiftDay = (iso: string, days: number) => new Date(Date.parse(iso) + days * 86400_000).toISOString().slice(0, 10);
+
 /** Список недельных отчетов (Issue #723). Битая строка пропускается. */
 export function normalizeWeeklyReports(raw: unknown): WeeklyReports {
   const r = asObj(raw);
@@ -2945,10 +2947,13 @@ function weeklySignals(v: unknown): WeeklyReport["signals"] {
     article: isRec(i.label) && typeof i.label.title === "string" ? { title: i.label.title, url: httpUrl(i.label.url) } : null,
   }));
   const rules = recs(s.rules);
+  const google_counts = recs(s.google_counts).flatMap((g) => { const count = intOr0(g.count); return typeof g.rule === "string" && count ? [{ rule: g.rule, count }] : []; });
   return {
     built,
     items,
-    complete: built && rules.length > 0 && rules.every((r) => r.status === "counted"),
+    google_counts,
+    // team_review: у правила есть находки только для команды, клиенту нельзя говорить «ничего не заметили»
+    complete: built && rules.length > 0 && !google_counts.length && rules.every((r) => r.status === "counted" && r.reason !== "team_review"),
     not_counted: rules.filter((r) => r.status === "not_counted").map((r) => ({ rule: str(r.rule), system: str(r.system), text: str(r.reason_text) })),
   };
 }
@@ -2983,7 +2988,7 @@ export function normalizeWeeklyReport(raw: unknown): WeeklyReport {
     late: r.late === true,
     built_at: str(r.built_at),
     site: strOrNull(head.site),
-    previous_week: dateRange(partBody(parts, "summary_yandex").previous_week),
+    previous_week: { from: shiftDay(week, -7), to: shiftDay(week, -1) },
     yandex: sources("summary_yandex"),
     google: sources("summary_google"),
     google_hidden: hidden("summary_google"),
@@ -2995,7 +3000,8 @@ export function normalizeWeeklyReport(raw: unknown): WeeklyReport {
           young: intOr0(art.young_articles),
           package: isRec(pkg) ? { obligation: intOr0(pkg.obligation), published: intOr0(pkg.published) } : null,
           metrika: contributionBlock(contrib),
-          metrika_previous: nonNegMap(contrib?.previous),
+          // из changes, а не из previous: при неназванных страницах прошлой недели сервер там число убирает (это «не меньше»)
+          metrika_previous: Object.fromEntries(Object.entries(isRec(contrib?.changes) ? contrib.changes : {}).map(([k, c]) => [k, isRec(c) ? finiteOrNull(c.before) : null])),
           google: contributionBlock(gcontrib),
           yandex: {
             status: ya.status === "ok" ? "ok" : "no_data",
@@ -3025,7 +3031,8 @@ export function normalizeWeeklyReport(raw: unknown): WeeklyReport {
       .filter((s) => typeof s.source === "string" && s.status === "ok")
       .map((s) => normalizeMetricPeriods(s, "start")),
     signals: weeklySignals(r.signals),
-    notes: [...recs(notes.notes), ...recs(partBody(parts, "notes_google").notes)].map((n) => str(n.text)).filter(Boolean),
+    failed: Object.keys(parts).filter((name) => partBody(parts, name).reason === "internal"),
+    notes: [...recs(notes.notes), ...recs(partBody(parts, "notes_google").notes)].map((n) => ({ code: str(n.code), text: str(n.text) })).filter((n) => n.text),
     updates: searchUpdates(isRec(notes.updates) ? notes.updates.events : null),
     team: {
       sources: [...recs(head.sources), ...recs(partBody(parts, "header_google").sources)].filter((s) => typeof s.key === "string").map((s) => ({

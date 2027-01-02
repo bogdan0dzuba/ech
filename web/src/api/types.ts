@@ -3416,8 +3416,12 @@ export interface WeeklyReport {
     /** Все ли правила посчитаны: иначе «ничего не заметили» сказать нельзя. */
     complete: boolean;
     not_counted: { rule: string; system: string; text: string }[];
+    /** Режим поддержки: находки Google приходят только числом по правилу (решение 110). */
+    google_counts: { rule: string; count: number }[];
   };
-  notes: string[];
+  /** Части, которые сервер не собрал из-за своей ошибки: это не «нет данных» и не ноль. */
+  failed: string[];
+  notes: { code: string; text: string }[];
   updates: MonthSearchUpdate[];
   /** Служебное для команды: свежесть источников и сколько статей в каком состоянии. */
   team: {

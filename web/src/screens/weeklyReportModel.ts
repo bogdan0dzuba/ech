@@ -112,7 +112,7 @@ export function articlesYandexText(y: NonNullable<WeeklyReport["articles"]>["yan
     const outside = y.not_covered ? ` Статей вне этой суммы: ${y.not_covered}.` : "";
     return `${head}${early}: показов ${ru(y.impressions)}, переходов ${ru(y.clicks)}.${outside}`;
   }
-  if (y.reason === "days_not_final") return "Яндекс еще досчитывает эту неделю по страницам статей, поэтому этих чисел в отчете нет.";
+  if (y.reason === "days_not_final") return "К сборке отчета Яндекс еще не досчитал эту неделю по страницам статей, поэтому этих чисел здесь нет.";
   return team ? "Чисел Яндекса по страницам статей нет: мониторинг запросов по адресам не включен." : null;
 }
 
@@ -158,12 +158,31 @@ export function signalText(i: WeeklySignalItem, sourceTitle: (key: string) => st
     case "source_stale":
       return `${sourceTitle(i.subject)}: ${blockedText(x.status === "action_required" ? "action_required" : x.status === "error" ? "error" : "stale", typeof x.reason === "string" ? x.reason : null, i.subject)}`;
     case "empty_days":
-      return `${sourceTitle(i.subject)}: подряд без ${METRIC[String(x.metric)]?.[1] ?? "чисел"} дней: ${num(x.longest_run)}.`;
+      return `${sourceTitle(i.subject)}: на этой неделе подряд без ${METRIC[String(x.metric)]?.[1] ?? "чисел"} дней: ${num(x.longest_run)}.`;
     case "site_drop": {
       const pct = n(x.pct);
-      return `${METRIC[String(x.metric)]?.[0] ?? "Числа"}: было ${num(x.before)}, стало ${num(x.now)}${pct === null ? "" : ` (\u2212${ru(Math.abs(pct), 1)}%)`}.`;
+      return `${METRIC[String(x.metric)]?.[0] ?? "Числа"} за неделю к прошлой: было ${num(x.before)}, стало ${num(x.now)}${pct === null ? "" : ` (\u2212${ru(Math.abs(pct), 1)}%)`}.`;
     }
     default:
       return "Сработало правило, описания которого в этой версии кабинета еще нет.";
   }
 }
+
+const FAILED: Record<string, string> = {
+  summary_yandex: "числа Яндекса по всему сайту",
+  summary_google: "числа Google по всему сайту",
+  traffic: "источники визитов",
+  articles: "статьи Echo AI",
+  ai: "ответы нейросетей",
+  start_yandex: "сравнение с началом работы",
+  start_google: "сравнение с началом работы",
+};
+/** Что не собралось по нашей ошибке, словами; о служебных частях клиенту не пишем. */
+export function failedText(failed: string[]): string | null {
+  const names = [...new Set(failed.flatMap((f) => (FAILED[f] ? [FAILED[f]] : [])))];
+  return names.length ? `Не удалось собрать: ${names.join(", ")}. Это сбой на нашей стороне, а не ноль.` : null;
+}
+
+/** Оговорка Метрики на сервере ссылается на «Здоровье сайта», а его видит только команда. */
+export const noteFor = (n: { code: string; text: string }, team: boolean): string =>
+  !team && n.code === "metrika" ? "Метрика: визиты без роботов; числа последних 7 дней Метрика еще может уточнить." : n.text;

@@ -101,9 +101,10 @@ export function demoWeeklyReport(st: MockAnalyticsState, week: string, { team = 
         package: { obligation: 8, published: 5 },
         contribution: bad
           ? { source: "Яндекс Метрика", status: "no_data", reason: "days_missing", values: null, site: null, share: null, previous: null }
-          : { source: "Яндекс Метрика", status: "ok", reason: null, from: week, to: range.to, values: { visits: 23, leads: 1 }, site: { visits: 112, leads: 3 }, share: { visits: 20.5, leads: 33.3 }, previous: { visits: 17, leads: 0 } },
+          : { source: "Яндекс Метрика", status: "ok", reason: null, from: week, to: range.to, values: { visits: 23, leads: 1 }, site: { visits: 112, leads: 3 }, share: { visits: 20.5, leads: 33.3 }, previous: { visits: 17, leads: 0 }, changes: { visits: change(23, 17), leads: change(1, 0, 5) } },
         yandex: bad
           ? { status: "no_data", reason: "days_not_final" }
+          // preliminary, from, to, days, days_total сервер начнет слать с #2089; у собранных раньше отчетов их нет
           : { status: "ok", impressions: 210, clicks: 14, articles: 7, not_covered: 0, preliminary: true, from: week, to: from(3), days: 4, days_total: 7 },
       }),
       article_review: part({ counts: { growing: 2, early: 5 }, items: [{ status: "growing", status_text: "растет" }, { status: "early", status_text: "рано судить" }] }),

@@ -67,7 +67,7 @@ export function SiteNow({ period, google, insights }: { period: MetricPeriod; go
           const prev = data.previous?.values[t.key];
           const known = typeof cur === "number" && Number.isFinite(cur);
           if (!known && t.key === "leads") {
-            // заявок нет в ответе при «ok»: цели-заявки не отмечены или набор целей сменился (решение 138); не ноль
+            // экран только у отключенного сайта. Заявок нет в ответе при «ok»: цели-заявки не отмечены или набор целей сменился (решение 138); не ноль
             return <SumTile key={t.id} t={{ id: `site_${t.id}`, label: t.label, value: null, foot: FOOT[t.id], why: leadsWhy(false) }} />;
           }
           const range = rangeText(data.current.from, data.current.to);

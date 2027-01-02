@@ -361,7 +361,7 @@ describe("Главная: что сделал Echo AI и результат ст
       getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) =>
         Promise.resolve(s === "goals" ? ok(s, p, { visits_no_robots: 1561, leads: null }) : ok(s, p, { clicks: 576 }))),
     });
-    await waitFor(() => expect(tile("site_leads")?.textContent).toContain("цели выбраны автоматически"));
+    await waitFor(() => expect(tile("site_leads")?.textContent).toContain("посчитаны не за все дни"));
     expect(within(tile("site_leads")!).queryByRole("link")).toBeNull();
   });
 

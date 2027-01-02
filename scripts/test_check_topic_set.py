@@ -340,7 +340,8 @@ class Returns(unittest.TestCase):
             for name, raw in (("2026-11-01", body({**topic("стол"), "cluster": "Давняя"})),
                               ("2026-12-01", body(topic("стул"), topic("диван"))), ("2026-12-02", b"{"),
                               ("2026-12-03", b'{"topics": [1]}'), ("2026-12-04", body({**topic("шкаф"), "cluster": None})),
-                              ("2026-12-05", body({**topic("шкаф"), "asset": 5})), ("2026-12-27", new), ("2026-12-28", new + b" "),
+                              ("2026-12-05", body({**topic("шкаф"), "asset": 5})), ("2026-12-06", body({**topic("шкаф"), "asset": []})),
+                              ("2026-12-27", new), ("2026-12-28", new + b" "),
                               ("notes", new + b"  ")):
                 (sets / (name + ".json")).write_bytes(raw)
             sets = [[(t["query"], t["cluster"]) for t in topics] for topics in cts.former_sets(Path(d), new, "2026-12-28")]

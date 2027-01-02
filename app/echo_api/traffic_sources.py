@@ -765,7 +765,7 @@ def report(db: Session, client_id, days: int = 28, window: tuple | None = None, 
     if fp is None:
         body.update(leads="not_chosen", leads_text=sh.LEADS_NOT_CHOSEN)
     elif not cur["leads_ok"]:
-        body.update(leads="no_data", leads_text=sh.LEADS_NO_DATA)
+        body.update(leads="no_data", leads_text=sh.leads_no_data(site))
     else:
         body["leads"] = "ok"
     body["rows"] = [_line(k, LABELS[k], cur, prev) for k in BUCKETS]

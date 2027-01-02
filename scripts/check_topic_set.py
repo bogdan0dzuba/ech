@@ -312,7 +312,7 @@ def former_sets(cdir: Path, body_bytes: bytes, today: str | None = None) -> list
         try:
             topics = [t for t in json.loads(raw)["topics"]
                       if isinstance(t["cluster"], str) and isinstance(t["query"], str)
-                      and isinstance(t.get("asset") or "", str)]
+                      and isinstance(t.get("asset"), str | None)]
         except (ValueError, KeyError, TypeError):
             continue
         if topics:

@@ -262,6 +262,11 @@ def test_changed_lead_goals_hide_old_leads_until_full_recollect(db, gw, world):
     body = report(db, cid)
     assert body["leads"] == "no_data" and body["leads_text"] == sh.LEADS_NO_DATA
     assert line(body, "direct")["leads"] is None and line(body, "direct")["visits"] == 4 * 28  # визиты остаются
+    site.lead_goals_auto = str(lead_goals.fingerprint([2]))  # те же цели выбрал сервер
+    db.commit()
+    assert report(db, cid)["leads_text"] == sh.LEADS_NO_DATA_AUTO
+    site.lead_goals_auto = None
+    db.commit()
     world.calls.clear()
     assert collect(gw, world, cid) == "ok"
     assert table_calls(world)[0][2]["date1"] == (last_day() - timedelta(days=ts.BACKFILL_DAYS - 1)).isoformat()

@@ -17,10 +17,10 @@ export function eraseText(r: LeadErase, limit: number): string {
   return parts.join(" ");
 }
 
-export function stopMailText(r: LeadMailStop): string {
+export function stopMailText(r: LeadMailStop, email: string): string {
   const parts = [r.stopped > 0
-    ? "Готово: советы и предложения на эту почту больше не придут. Заявки остались."
-    : "Подписки с такой почтой не нашли, выключать нечего."];
+    ? `Готово: советы и предложения на ${email} больше не придут. Заявки остались.`
+    : `Подписки с почтой ${email} не нашли, выключать нечего.`];
   if (r.unreadable > 0) parts.push(`Не удалось проверить заявок: ${r.unreadable} (почта не расшифровалась). Сообщите разработчику.`);
   return parts.join(" ");
 }
@@ -151,8 +151,8 @@ export function ConsentCard({ consent, onChanged, onReauth, busy, setBusy, onRej
 }
 
 /** Отзыв согласия: человек написал «удалите мои данные» и назвал контакт. Удаляет все его заявки. */
-export function RevokeCard({ limit, onDone, onRejected }: {
-  limit: number; onDone: (message: string) => void; onRejected: (e: unknown) => void;
+export function RevokeCard({ limit, onStart, onDone, onRejected }: {
+  limit: number; onStart: () => void; onDone: (message: string) => void; onRejected: (e: unknown) => void;
 }) {
   const api = useApi();
   const active = useActivePanel();
@@ -166,6 +166,7 @@ export function RevokeCard({ limit, onDone, onRejected }: {
   async function run() {
     setBusy(true);
     setError(null);
+    onStart();
     try {
       const r = await api.eraseAuditLeadsByContact(kind, value, received);
       if (!active.current) return;
@@ -237,13 +238,13 @@ export function RevokeCard({ limit, onDone, onRejected }: {
           {error !== null && <Banner kind="crit">{leadErrorText(error)}</Banner>}
         </div>
       </details>
-      <StopMail onDone={onDone} onRejected={onRejected} />
+      <StopMail onStart={onStart} onDone={onDone} onRejected={onRejected} />
     </section>
   );
 }
 
 /** Отказ от советов и предложений письмом на info@: заявки и контакт остаются. */
-function StopMail({ onDone, onRejected }: { onDone: (message: string) => void; onRejected: (e: unknown) => void }) {
+function StopMail({ onStart, onDone, onRejected }: { onStart: () => void; onDone: (message: string) => void; onRejected: (e: unknown) => void }) {
   const api = useApi();
   const active = useActivePanel();
   const [email, setEmail] = useState("");
@@ -255,11 +256,12 @@ function StopMail({ onDone, onRejected }: { onDone: (message: string) => void; o
     if (busy) return;
     setBusy(true);
     setError(null);
+    onStart(); // итог прошлого действия не должен стоять рядом с отказом нового
     try {
       const r = await api.stopAuditLeadMail(email.trim());
       if (!active.current) return;
       setEmail("");
-      onDone(stopMailText(r));
+      onDone(stopMailText(r, email.trim()));
     } catch (err) {
       if (!active.current) return;
       onRejected(err);

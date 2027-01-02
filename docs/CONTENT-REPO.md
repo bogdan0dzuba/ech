@@ -318,7 +318,7 @@ Workflow `content-deliver.yml` в `ech` (по пульсу доставки не
    так были заданы оба секрета 18.12.2026) и ключ OpenSSH одной строкой собирает заново по признаку начала тела ключа OpenSSH;
    в журнале об этом строка «работа собрала ключ заново».
 3. Только для платного пути генерации (#320, запасной по решению 130; для генерации тредами Claude не нужно), в `ech-content`:
-   1. Секрет `router_ai_ru`: Settings → Secrets and variables → Actions → Secrets. Лучше отдельный ключ routerai.ru, а не ключ пилота `ech`: расход и лимит генерации видны отдельно.
+   1. Секрет `router_ai_ru`: Settings → Secrets and variables → Actions → Secrets. Лучше отдельный ключ routerai.ru, а не ключ репозитория `ech`: расход и лимит генерации видны отдельно.
    2. Лимит расходов на статьи (решение 49: около 0,03 евро за статью по расчету, замера на клиенте нет).
    3. Settings → Actions → General → Workflow permissions → включить «Allow GitHub Actions to create and approve pull requests» (на 21.12.2026 выключено;
       почасовому исполнителю не нужно, PR он не открывает).

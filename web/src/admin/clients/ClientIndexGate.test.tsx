@@ -37,6 +37,7 @@ describe("«Страницы в поиске» (Issue #2128)", () => {
     [{ state: "insufficient", reason: "no_data", closed_since: null, no_data: 2 }, /О 2 статьях Яндекс за 7 дней ничего не сказал/],
     [{ state: "insufficient", reason: "no_yandex", closed_since: null }, /Яндекс у клиента не подключен/],
     [{ state: "insufficient", reason: "few_pages" }, /Яндекс не берет новые статьи Ждем 20 статей.*Тревога с 30\.12\.2026/],
+    [{ min_share: 95 }, /снимется при 100%\./],
     [{ state: "insufficient", reason: "новая", closed_since: null }, /неизвестна/],
     [{ state: null, closed_since: null }, /Еще не считали/],
     [{ enabled: false, state: null, closed_since: null }, /Не следим/],
@@ -126,6 +127,9 @@ describe("«Страницы в поиске» (Issue #2128)", () => {
     cleanup();
     await draw(gate({ state: "open", closed_since: null }));
     expect(screen.queryByRole("button", { name: /на паузу/ })).toBeNull();
+    cleanup();
+    await draw(gate({ state: "insufficient", reason: "few_pages" })); // данных мало, но тревога не снята
+    expect(screen.getByRole("button", { name: /на паузу/ })).toBeTruthy();
   });
 
   it("не загрузилось: не «все хорошо», а повтор", async () => {

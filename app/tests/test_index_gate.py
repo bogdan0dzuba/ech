@@ -460,6 +460,7 @@ def test_held_client_is_not_evaluated_and_alert_waits(db, cid):
     sent = Sent()
     counts = run(sent)
     assert counts["held"] == 1 and sent.texts == [] and gate(db, cid).alert_pending is True
+    assert ig.view(db, cid)["silent"] is True
     db.execute(text("UPDATE client SET status = 'active' WHERE id = :c"), {"c": cid})
     db.commit()
     run(sent)

@@ -148,6 +148,11 @@ def put_days(db: Session, client_id, host_id: str, days: dict[date, dict], mark:
     """Записать дни поверх прежних: последние дни Яндекс уточняет. Не фиксирует; замок подключения у вызывающего."""
     for day, numbers in days.items():
         _put(db, client_id, "yandex", day_span(day), host_id, (day, day), {**numbers, "rule": mark}, None)
+    drop_old_days(db, client_id, today)
+
+
+def drop_old_days(db: Session, client_id, today: date) -> None:
+    """today: день сбора, а не настоящие часы: дни пришли с тем же днем."""
     db.execute(delete(SearchSplit).where(
         SearchSplit.client_id == client_id, SearchSplit.system == "yandex", func.length(SearchSplit.span) == DAY_LEN,
         SearchSplit.period_to < today - timedelta(days=DAYS_KEPT)))

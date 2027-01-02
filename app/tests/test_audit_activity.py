@@ -406,7 +406,8 @@ def test_offer_does_not_call_unknown_a_zero(draw, telegram, words):
 def test_offer_is_careful_when_not_everything_was_read(draw):
     part = {**ARTICLES, "d30": 0, "d90": 4, "whole": False}
     out = draw(part)
-    assert "Мы нашли немного ваших публикаций" in out and "Не меньше 4" in out and "Не нашли" in out
+    assert "Мы увидели не все ваши публикации" in out and "прочитали не все страницы сайта" in out
+    assert "Не меньше 4" in out and "Не нашли" in out
     assert "Среди 40 проверенных страниц" in out
     assert "Не меньше 1" in draw(telegram={**CHANNEL, "whole": False})
     assert "Мы нашли немного" in draw(telegram={"status": "none"})

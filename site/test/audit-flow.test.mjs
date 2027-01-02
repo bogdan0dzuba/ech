@@ -381,7 +381,7 @@ for (const news of [false, true]) test(`почта с отчетом ${news ? '�
   await flush();
   const { mail } = JSON.parse(browser.requests.find((r) => r.path.endsWith('/lead')).body);
   assert.deepEqual(mail, { address: 'Ivan@Pochta.example', news, news_version: news ? '2026-12-11' : null });
-  assert.match(browser.notice.textContent, /отправим и на почту/);
+  assert.match(browser.notice.textContent, /отправим и на почту\. Если письмо не придет, отчет можно скачать здесь\./);
   assert.equal(/нажмите в письме «Подтвердить»/.test(browser.notice.textContent), news);
 });
 

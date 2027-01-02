@@ -2295,7 +2295,10 @@ GA4: текущий день;
   `not_ready` заполнен и при включенной проверке, если доступ Google пропал;
   `run.error` может быть `property_partial` или `property_mismatch` (сайт Search Console покрывает не все адреса карты или ни одного);
   `indexed` null, пока ни один адрес не проверен.
-  `gate`: `hold_new` true при запрете владельца или самой проверки, `auto` (`held`, `released`, null), `by` (кто держит выпуск: `share` доля страниц, `recent` последние статьи, `owner` запрет владельца), `stuck` (скольких из 10 последних статей нет у Google, только при `recent`), `articles` (каких: `url`, `title`, `blog` (в блоге на поддомене), `reason` (`not_crawled`, `google_not_taken`); пусто без `recent`), `place` (где они: `site`, `blog`, `both`; ни одной не знаем: где все последние статьи; null: не знаем и этого), `blocked`, `reason`, `min_share`, `at` (решения 1546 и 1833).
+  `gate`: `hold_new` true при запрете владельца или самой проверки, `auto` (`held`, `released`, null), `by` (кто держит выпуск: `share` доля страниц, `recent` последние статьи, `owner` запрет владельца), `stuck` (скольких из 10 последних статей нет у Google, только при `recent`), `articles` (каких: `url`, `title`, `blog` (в блоге на поддомене), `reason` (`not_crawled`, `google_not_taken`);
+  пусто без `recent`), `place` (где они: `site`, `blog`, `both`;
+  ни одной не знаем: где все последние статьи;
+  null: не знаем и этого), `blocked`, `reason`, `min_share`, `at` (решения 1546 и 1833).
   Все отвечают одним видом: `enabled`, `not_ready`, `run`, `total`, `checked`, `indexed`, `yandex_in_search`, `buckets`, `gate`, `numbers`, `visits`, `groups[]`, `decided[]`, `history[]`.
   Нет данных = null.
   Google и Яндекс не вызываются
